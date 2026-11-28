@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use fmine_claim::{AdditivityClass, Claim, ClaimId, Representation, SpatialSupport, UuTerm};
 use fmine_core::{codec::Encoder, hash::blake3_hash};
 use fmine_evidence::{EvidenceClass, KnowledgeState, Refusal, RefusalCode};
+use fmine_flow::balance::ExtensiveQuantities;
 use fmine_metalacct::{AccountClose, Route, StockBasis, StockClass, StockInput, close_stocks};
 use fmine_units::{Currency, ExactQty, Money, UnitsError};
 
@@ -206,41 +207,55 @@ fn in_currency(amount: Money, currency: Currency) -> Result<ExactQty, Refusal> {
     Ok(ExactQty::from_integer(amount.minor))
 }
 
-#[derive(Clone, Copy)]
 struct CostPool {
-    dry_tonnes: ExactQty,
+    stock: ExtensiveQuantities,
     minor: ExactQty,
 }
 
 impl CostPool {
-    fn deposit(&mut self, dry_tonnes: ExactQty, minor: ExactQty) -> Result<(), Refusal> {
-        if dry_tonnes == ZERO && minor != ZERO {
+    fn deposit(
+        &mut self,
+        quantity: &ExtensiveQuantities,
+        minor: ExactQty,
+        context: &str,
+    ) -> Result<(), Refusal> {
+        if quantity.dry_mass == ZERO && minor != ZERO {
             return Err(Refusal::new(
                 RefusalCode::NotObservable202,
-                "nonzero cost without a dry-tonne allocation basis",
+                format!("{context} has nonzero cost without a dry-tonne allocation basis"),
             ));
         }
-        self.dry_tonnes = self
-            .dry_tonnes
-            .checked_add(dry_tonnes)
-            .map_err(arithmetic)?;
+        let after = self
+            .stock
+            .checked_add(quantity)
+            .map_err(|error| error.to_refusal())?;
+        require_dry_driver(&after, context)?;
+        self.stock = after;
         self.minor = self.minor.checked_add(minor).map_err(arithmetic)?;
         Ok(())
     }
 
-    fn withdraw(&mut self, dry_tonnes: ExactQty) -> Result<ExactQty, Refusal> {
-        if dry_tonnes == ZERO {
-            return Ok(ZERO);
-        }
+    fn withdraw(
+        &mut self,
+        quantity: &ExtensiveQuantities,
+        context: &str,
+    ) -> Result<ExactQty, Refusal> {
         // Physical replay already checked the withdrawal against this account.
-        let fraction = dry_tonnes
-            .checked_div(self.dry_tonnes)
-            .map_err(arithmetic)?;
-        let cost = self.minor.checked_mul(fraction).map_err(arithmetic)?;
-        self.dry_tonnes = self
-            .dry_tonnes
-            .checked_sub(dry_tonnes)
-            .map_err(arithmetic)?;
+        let after = self
+            .stock
+            .checked_sub(quantity)
+            .map_err(|error| error.to_refusal())?;
+        require_dry_driver(&after, context)?;
+        let cost = if quantity.dry_mass == ZERO {
+            ZERO
+        } else {
+            let fraction = quantity
+                .dry_mass
+                .checked_div(self.stock.dry_mass)
+                .map_err(arithmetic)?;
+            self.minor.checked_mul(fraction).map_err(arithmetic)?
+        };
+        self.stock = after;
         self.minor = self.minor.checked_sub(cost).map_err(arithmetic)?;
         Ok(cost)
     }
@@ -326,12 +341,8 @@ fn check_nrv(
     })
 }
 
-fn require_dry_driver<'a>(
-    dry_tonnes: ExactQty,
-    mut metals: impl Iterator<Item = &'a ExactQty>,
-    context: &str,
-) -> Result<(), Refusal> {
-    if dry_tonnes == ZERO && metals.any(|metal| *metal != ZERO) {
+fn require_dry_driver(quantity: &ExtensiveQuantities, context: &str) -> Result<(), Refusal> {
+    if quantity.dry_mass == ZERO && quantity.elements.values().any(|metal| *metal != ZERO) {
         return Err(Refusal::new(
             RefusalCode::NotObservable202,
             format!("{context} needs a cost driver for metal without dry tonnes"),
@@ -398,38 +409,34 @@ pub fn value_stocks(
     }
     let mut pools = BTreeMap::new();
     for (id, opening) in &stock.value.openings {
-        let closing = &physical.value.accounts[id].closing;
-        require_dry_driver(
-            opening.quantity.dry_mass,
-            opening.quantity.elements.values(),
-            id,
-        )?;
-        require_dry_driver(closing.dry_mass, closing.elements.values(), id)?;
         let mut cost_pool = CostPool {
-            dry_tonnes: ZERO,
+            stock: ExtensiveQuantities::zero(),
             minor: ZERO,
         };
         cost_pool.deposit(
-            opening.quantity.dry_mass,
+            &opening.quantity,
             in_currency(value.opening_costs[id], currency)?,
+            id,
         )?;
         pools.insert(id.clone(), cost_pool);
     }
     let mut issued = ZERO;
     for step in &stock.value.movements {
-        let dry = step.quantity.dry_mass;
-        require_dry_driver(dry, step.quantity.elements.values(), &step.id)?;
+        require_dry_driver(&step.quantity, &step.id)?;
         match &step.route {
             Route::Receipt { into, .. } => {
-                pool(&mut pools, into)?
-                    .deposit(dry, in_currency(value.receipt_costs[&step.id], currency)?)?;
+                pool(&mut pools, into)?.deposit(
+                    &step.quantity,
+                    in_currency(value.receipt_costs[&step.id], currency)?,
+                    &step.id,
+                )?;
             }
             Route::Transfer { from, into } => {
-                let amount = pool(&mut pools, from)?.withdraw(dry)?;
-                pool(&mut pools, into)?.deposit(dry, amount)?;
+                let amount = pool(&mut pools, from)?.withdraw(&step.quantity, &step.id)?;
+                pool(&mut pools, into)?.deposit(&step.quantity, amount, &step.id)?;
             }
             Route::Issue { from, .. } => {
-                let cost = pool(&mut pools, from)?.withdraw(dry)?;
+                let cost = pool(&mut pools, from)?.withdraw(&step.quantity, &step.id)?;
                 issued = issued.checked_add(cost).map_err(arithmetic)?;
             }
         }
@@ -504,7 +511,6 @@ mod tests {
     use fmine_claim::Confidentiality;
     use fmine_core::{anchor::SourceAnchor, hash::sha256};
     use fmine_evidence::EpistemicStatus;
-    use fmine_flow::balance::ExtensiveQuantities;
     use fmine_metalacct::{AccountOpening, Movement};
 
     fn qty(decimal: &str) -> ExactQty {
@@ -595,6 +601,10 @@ mod tests {
                 },
             ],
         };
+        bind_physical(value)
+    }
+
+    fn bind_physical(value: StockInput) -> Claim<StockInput> {
         let tag = value.canonical_tag();
         bound(
             fmine_metalacct::INPUT_METRIC,
@@ -700,19 +710,10 @@ mod tests {
 
     #[test]
     fn test_dry_tonne_costing_refuses_metal_without_a_carrier() {
-        let rebind = |physical: StockInput| {
-            let tag = physical.canonical_tag();
-            bound(
-                fmine_metalacct::INPUT_METRIC,
-                physical,
-                &tag,
-                Confidentiality::public(),
-            )
-        };
         let mut opening = physical().value;
         opening.movements.clear();
         opening.openings.get_mut("pile").unwrap().quantity.dry_mass = ZERO;
-        let opening = rebind(opening);
+        let opening = bind_physical(opening);
         let mut valuation = terms(&opening);
         valuation.opening_costs.insert("pile".into(), usd(0));
         valuation.receipt_costs.clear();
@@ -725,13 +726,44 @@ mod tests {
 
         let mut closing = physical().value;
         closing.movements[2].quantity.dry_mass = qty("80");
-        let closing = rebind(closing);
+        let closing = bind_physical(closing);
         assert_eq!(
             value_stocks(&closing, &term_claim(terms(&closing)))
                 .unwrap_err()
                 .code,
             "FMINE-REF-202"
         );
+    }
+
+    #[test]
+    fn test_later_receipt_cannot_hide_an_exhausted_dry_carrier() {
+        let mut movements = physical().value;
+        movements.movements[2].route = Route::Transfer {
+            from: "pile".into(),
+            into: "rom".into(),
+        };
+        movements.movements[2].quantity.dry_mass = qty("80");
+        movements.movements.push(Movement {
+            id: "refill".into(),
+            at_ns: 190,
+            route: Route::Receipt {
+                source: "pit".into(),
+                into: "pile".into(),
+            },
+            quantity: volume("10", "0.2"),
+        });
+        let stock = bind_physical(movements);
+        assert_eq!(
+            close_stocks(&stock).unwrap().value.accounts["pile"]
+                .closing
+                .dry_mass,
+            qty("10")
+        );
+        let mut valuation = terms(&stock);
+        valuation.receipt_costs.insert("refill".into(), usd(250));
+        let refusal = value_stocks(&stock, &term_claim(valuation)).unwrap_err();
+        assert_eq!(refusal.code, "FMINE-REF-202");
+        assert!(refusal.what.contains("draw"));
     }
 
     #[test]

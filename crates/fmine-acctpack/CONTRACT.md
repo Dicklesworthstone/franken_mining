@@ -38,7 +38,8 @@ ownership and calibration and flags book discrepancies outside tolerance.
 Internal stock transfers carry their cost with them. Opening and receipt costs equal
 closing and issued costs in exact arithmetic. Carrying cost moves by dry tonnes. The
 physical replay validates the source and quantity balances before valuation.
-Positive metal requires a dry-tonne carrier on openings, closings and movements.
+Positive metal requires a dry-tonne carrier on openings, movements and every resulting
+pool balance.
 
 The heap report matches pad, element, ownership basis and both UTC month boundaries.
 It uses the terminal book period and compares exact scenario kilograms before adding
@@ -98,5 +99,6 @@ Exact carrying cost conservation and declared NRV semantics are exercised by
 `test_nrv_refuses_missing_costs_fx_and_unsupportable_recovery`.
 `test_cost_close_runs_before_valuation_quotes_are_available` checks the independent cost path.
 `test_dry_tonne_costing_refuses_metal_without_a_carrier` checks opening and closing support.
+`test_later_receipt_cannot_hide_an_exhausted_dry_carrier` checks support after each posting.
 `test_monthly_heap_report_narrows_after_panel_evidence` exercises the lift and panel routes,
 and the heap boundary tests cover exact equality, missing reported values and mismatches.
