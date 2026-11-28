@@ -108,7 +108,7 @@ fn assay(id: &str, sample_id: &str, dispatch_id: &str, grade_frac: f64) -> Assay
         sample_id: sample_id.to_string(),
         dispatch_id: dispatch_id.to_string(),
         analyte: "Au".to_string(),
-        method: AssayMethod::FireAssay,
+        method: AssayMethod::FireAssayAas,
         value: AssayValue::Measured {
             mass_fraction: grade_frac,
         },
@@ -117,7 +117,7 @@ fn assay(id: &str, sample_id: &str, dispatch_id: &str, grade_frac: f64) -> Assay
         certificate: CertificateRef::Certificate {
             certificate_id: "CERT-1".to_string(),
         },
-        qaqc_regime: QaqcRegime::Modern,
+        qaqc_regime: QaqcRegime::Current,
         received_at_ns: 1_100,
     }
 }
@@ -360,7 +360,7 @@ fn test_po_core_5_wall_differential_public_and_unwalled_projections_and_composit
         weighting: Weighting::Length,
         residual: Residual::Keep,
         additivity: AdditivityClass::IntensiveWeighted,
-        input_support: SpatialSupport::CoreSample { length_mm: 2_000 },
+        input_support: SpatialSupport::PointCore,
     };
     let comp_with_mnpi = composite(&domains, &inputs_with_mnpi, &rule).expect("comp mnpi");
     let comp_clean = composite(&domains, &inputs_clean, &rule).expect("comp clean");
