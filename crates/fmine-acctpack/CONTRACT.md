@@ -6,19 +6,22 @@ DESIGN (BD-220, plan §21.5). Carry exact dry-tonne moving-average stock costs a
 net realizable value (NRV) under an explicitly declared inventory price policy.
 DESIGN (BD-264, GATE-CRUC-03). Render a month-end comparison of a sourced heap
 posterior and recoverable book stock.
+DESIGN (BD-295, plan §20.8). Value stockpile metal at modeled recovery on its scheduled
+reclaim date when the policy supplies a degradation card.
 
 - **Crate:** `fmine-acctpack`
 - **Layer:** E
 - **Subsystem:** Bullion
 - **LOC budget:** 22,000 planned / 25,000 ceiling
-- **Allowed Module Families:** `[lib, heap]`
+- **Allowed Module Families:** `[lib, heap, reclaim]`
 
 ## 2. Inputs
 
 One physical stock source from `fmine-metalacct` and a separate source Claim that binds it.
 Terms cover each opening cost and external receipt, one common currency, and each selected
-account's named policy revision, pricing basis, recoverable metal kilograms and costs to
-complete and sell.
+account's named policy revision, pricing basis, recovery terms and costs to complete and
+sell. For scheduled recovery, the terms bind the pile, the age at the physical close,
+the sulphur-class degradation card and the UTC reclaim instant.
 Carrying costs can close independently of valuation quotes.
 
 `heap::monthly_heap_report` takes a UTC calendar month, an anchored lift or panel
@@ -29,6 +32,8 @@ input, a book snapshot ending at that close, and a choice of carried or reported
 Per-account carrying amounts, total closing and issued costs, optional per-account NRV
 checks and signed headroom. Single-metal positive-recovery checks also give cost per
 recoverable troy ounce. Money results use exact rationals in the currency's Money units.
+Scheduled recovery retains the card and reclaim instant, the conditional mean and
+standard deviation, the sulphur-class recovery range and the recoverable kilograms.
 The monthly heap Claim carries the book row, exact threshold in kilograms, posterior
 percentiles and conditional probability strictly below book. Its text format labels
 ownership and calibration and flags book discrepancies outside tolerance.
@@ -40,6 +45,9 @@ closing and issued costs in exact arithmetic. Carrying cost moves by dry tonnes.
 physical replay validates the source and quantity balances before valuation.
 Positive metal requires a dry-tonne carrier on openings, movements and every resulting
 pool balance.
+Scheduled recovery uses the close-time age plus elapsed time to reclaim. It applies the
+conditional mean fraction to the exact closing contained kilograms of the same element.
+The recovery statistics are rounded to billionths of a fraction before exact valuation.
 
 The heap report matches pad, element, ownership basis and both UTC month boundaries.
 It uses the terminal book period and compares exact scenario kilograms before adding
@@ -55,16 +63,19 @@ calibration, FMINE-REF-207 for arithmetic failure, FMINE-REF-502 for stale terms
 FMINE-REF-507 for mutated terms. Physical replay refusals propagate.
 The heap report propagates source refusals and requires exact support and basis alignment
 and availability of the selected book reference.
+Reclaim recovery refuses a different pile or a pre-close reclaim (102), invalid close-time
+metallurgy or a schedule beyond the linear card's recovery domain (109).
 
 ## 6. Determinism class
 
-Costing is Exact. The heap report is DeterministicPerIsa, inheriting the likelihood computation.
+Costing and declared-quantity NRV are Exact. Scheduled recovery and the heap report are
+DeterministicPerIsa, inheriting the underlying statistical computation.
 
 ## 7. Evidence class of outputs
 
 Derived restricted by both source classes. The combined Claim retains both parents,
 anchors, uncertainty metadata and the confidentiality join. The state is at most Estimated.
-The heap report meets the posterior and book evidence with ModelledUncalibrated.
+The reclaim valuation and heap report meet the source evidence with ModelledUncalibrated.
 
 ## 8. Validity domain
 
@@ -72,11 +83,16 @@ Declared moving-average custody pools supported by dry solid tonnes and explicit
 recovery and price assumptions. Long-term pricing is admitted only for a declared stockpile
 with a named policy revision. Signed NRV can be negative. No allocation of joint cost to
 individual elements or determination of a write-down is attempted.
+Scheduled recovery uses a single close-time state per stockpile and saleable element,
+with constant exposure rate and linear loss. All three class recoveries must remain in
+the physical range. The reported range varies the sulphur class under the supplied card.
 
 ## 9. Oracles
 
 Hand-computed synthetic ROM and stockpile costs, issue cost, recovery-price proceeds,
 completion and selling deductions, troy-ounce cost, and fractional Money conservation.
+The synthetic reclaim known answer holds price, contained gold and carrying cost fixed
+and compares independently calculated NRV at two scheduled dates.
 
 ## 10. Known gaps
 
@@ -84,11 +100,13 @@ Controller-reviewed posting, other costing policies, multi-period cost basis and
 reversals, and calibrated downside distributions require other slices.
 The heap report currently uses UTC calendar boundaries. Site-specific fiscal cuts,
 field validation and controller workflow integration remain open.
+Observed degradation, parcel-level reclaim sequencing and calibrated reclaim uncertainty
+remain open.
 
 ## 11. Public API
 
 `value_stocks`, `StockValuation`, `AccountValuation`, `ValuationTerms`, `NrvTerms`,
-`NrvCheck`, `SaleableMetal` and `PriceBasis`.
+`NrvCheck`, `SaleableMetal`, `NrvRecovery`, `ReclaimRecovery`, `ReclaimEstimate` and `PriceBasis`.
 `heap::monthly_heap_report`, `HeapModel`, `UtcMonth`, `BookReference` and `MonthlyHeapReport`.
 
 ## 12. Proof obligations
@@ -100,5 +118,8 @@ Exact carrying cost conservation and declared NRV semantics are exercised by
 `test_cost_close_runs_before_valuation_quotes_are_available` checks the independent cost path.
 `test_dry_tonne_costing_refuses_metal_without_a_carrier` checks opening and closing support.
 `test_later_receipt_cannot_hide_an_exhausted_dry_carrier` checks support after each posting.
+`test_scheduled_reclaim_changes_stockpile_nrv` checks two dates and the associated recovery
+uncertainty. `test_reclaim_rejects_wrong_support_and_outside_card_domain` and
+`test_reclaim_schedule_and_card_are_bound_in_valuation_terms` check source admission.
 `test_monthly_heap_report_narrows_after_panel_evidence` exercises the lift and panel routes,
 and the heap boundary tests cover exact equality, missing reported values and mismatches.

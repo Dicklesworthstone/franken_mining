@@ -14,6 +14,7 @@ fmine-evidence = { path = "../fmine-evidence" }
 fmine-flow = { path = "../fmine-flow" }
 fmine-metalacct = { path = "../fmine-metalacct" }
 fmine-plant = { path = "../fmine-plant" }
+fmine-recon = { path = "../fmine-recon" }
 fmine-time = { path = "../fmine-time" }
 fmine-units = { path = "../fmine-units" }
 

@@ -1,5 +1,6 @@
-//! DESIGN (BD-220, plan §21.5). Dry-tonne moving-average cost and point NRV.
-//! Determinism: Exact
+//! DESIGN (BD-220, BD-295, plan §20.8 and §21.5). Dry-tonne cost and point NRV.
+//! Determinism: DeterministicPerIsa
+//! Dry-tonne costing and declared-quantity NRV use exact arithmetic.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -11,6 +12,9 @@ use fmine_metalacct::{AccountClose, Route, StockBasis, StockClass, StockInput, c
 use fmine_units::{Currency, ExactQty, Money, UnitsError};
 
 pub mod heap;
+mod reclaim;
+
+pub use reclaim::{ReclaimEstimate, ReclaimRecovery};
 
 pub const TERMS_METRIC: &str = "bullion.stock_valuation_terms/1";
 pub const OUTPUT_METRIC: &str = "bullion.stock_valuation/1";
@@ -24,13 +28,19 @@ pub enum PriceBasis {
     PolicyLongTermStockpile = 2,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
+pub enum NrvRecovery {
+    DeclaredKg(ExactQty),
+    AtReclaim(ReclaimRecovery),
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct SaleableMetal {
-    pub recoverable_kg: ExactQty,
+    pub recovery: NrvRecovery,
     pub price_per_kg: Money,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct NrvTerms {
     pub policy_revision: String,
     pub price_basis: PriceBasis,
@@ -43,7 +53,7 @@ pub struct NrvTerms {
 /// Cost and price terms already expressed on the physical source's ownership
 /// basis. Opening costs cover every account. Receipt costs cover each external
 /// receipt, including explicitly zero cost.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ValuationTerms {
     pub stock_source: ClaimId,
     pub currency: Currency,
@@ -64,6 +74,8 @@ pub struct NrvCheck {
     pub headroom_minor: ExactQty,
     /// Omitted for multiple saleable elements or zero recovery.
     pub cost_minor_per_recoverable_troy_oz: Option<ExactQty>,
+    /// Scheduled model results keyed by element. Declared quantities have no estimate here.
+    pub reclaim_by_element: BTreeMap<String, ReclaimEstimate>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,7 +110,14 @@ fn money(enc: &mut Encoder, amount: Money) {
 
 impl ValuationTerms {
     pub fn canonical_tag(&self) -> String {
-        let mut enc = Encoder::new_frame(*b"SVTR", 1);
+        // DESIGN: Preserve the identity of terms that only declare point kilograms.
+        let scheduled = self.nrv_by_account.values().any(|terms| {
+            terms
+                .metals
+                .values()
+                .any(|quote| matches!(quote.recovery, NrvRecovery::AtReclaim(_)))
+        });
+        let mut enc = Encoder::new_frame(*b"SVTR", if scheduled { 2 } else { 1 });
         enc.put_str(&self.stock_source.to_string());
         enc.put_str(&format!("{:?}", self.currency));
         for entries in [&self.opening_costs, &self.receipt_costs] {
@@ -116,7 +135,18 @@ impl ValuationTerms {
             enc.put_u64(terms.metals.len() as u64);
             for (element, quote) in &terms.metals {
                 enc.put_str(element);
-                exact(&mut enc, quote.recoverable_kg);
+                match &quote.recovery {
+                    NrvRecovery::DeclaredKg(kg) => {
+                        if scheduled {
+                            enc.put_u8(0);
+                        }
+                        exact(&mut enc, *kg);
+                    }
+                    NrvRecovery::AtReclaim(inputs) => {
+                        enc.put_u8(1);
+                        inputs.encode(&mut enc);
+                    }
+                }
                 money(&mut enc, quote.price_per_kg);
             }
             money(&mut enc, terms.completion_cost);
@@ -264,6 +294,8 @@ impl CostPool {
 fn check_nrv(
     terms: &NrvTerms,
     stock: &AccountClose,
+    account: &str,
+    close_ns: i64,
     carrying: ExactQty,
     currency: Currency,
 ) -> Result<NrvCheck, Refusal> {
@@ -286,17 +318,34 @@ fn check_nrv(
         ));
     }
     let mut gross = ZERO;
+    let mut recovered = ZERO;
+    let mut reclaim_by_element = BTreeMap::new();
     for (element, quote) in &terms.metals {
-        let contained = stock.closing.elements.get(element).ok_or_else(|| {
+        let &contained = stock.closing.elements.get(element).ok_or_else(|| {
             Refusal::new(
                 RefusalCode::SupportMismatch102,
                 format!("NRV element {element} is absent from physical stock"),
             )
         })?;
-        if quote.recoverable_kg.signum() < 0
-            || quote
-                .recoverable_kg
-                .checked_cmp(*contained)
+        recovered = match &quote.recovery {
+            NrvRecovery::DeclaredKg(kg) => *kg,
+            NrvRecovery::AtReclaim(inputs) => {
+                if stock.class != StockClass::Stockpile || inputs.metallurgy.stockpile_id != account
+                {
+                    return Err(Refusal::new(
+                        RefusalCode::SupportMismatch102,
+                        "reclaim recovery must describe this stockpile account",
+                    ));
+                }
+                let estimate = inputs.evaluate_at_reclaim(close_ns, contained)?;
+                let kg = estimate.recoverable_kg;
+                reclaim_by_element.insert(element.clone(), estimate);
+                kg
+            }
+        };
+        if recovered.signum() < 0
+            || recovered
+                .checked_cmp(contained)
                 .map_err(arithmetic)?
                 .is_gt()
         {
@@ -307,7 +356,7 @@ fn check_nrv(
         }
         let price = in_currency(quote.price_per_kg, currency)?;
         gross = price
-            .checked_mul(quote.recoverable_kg)
+            .checked_mul(recovered)
             .and_then(|part| gross.checked_add(part))
             .map_err(arithmetic)?;
     }
@@ -318,16 +367,14 @@ fn check_nrv(
         .and_then(|net| net.checked_sub(selling))
         .map_err(arithmetic)?;
     let headroom = nrv.checked_sub(carrying).map_err(arithmetic)?;
-    let cost_per_ounce = match terms.metals.values().next() {
-        Some(quote) if terms.metals.len() == 1 && quote.recoverable_kg != ZERO => {
-            let ounces = quote
-                .recoverable_kg
-                .checked_mul(ExactQty::from_integer(1_000))
-                .and_then(ExactQty::grams_to_troy_oz)
-                .map_err(arithmetic)?;
-            Some(carrying.checked_div(ounces).map_err(arithmetic)?)
-        }
-        _ => None,
+    let cost_per_ounce = if terms.metals.len() == 1 && recovered != ZERO {
+        let ounces = recovered
+            .checked_mul(ExactQty::from_integer(1_000))
+            .and_then(ExactQty::grams_to_troy_oz)
+            .map_err(arithmetic)?;
+        Some(carrying.checked_div(ounces).map_err(arithmetic)?)
+    } else {
+        None
     };
     Ok(NrvCheck {
         policy_revision: terms.policy_revision.clone(),
@@ -338,6 +385,7 @@ fn check_nrv(
         nrv_minor: nrv,
         headroom_minor: headroom,
         cost_minor_per_recoverable_troy_oz: cost_per_ounce,
+        reclaim_by_element,
     })
 }
 
@@ -443,6 +491,7 @@ pub fn value_stocks(
     }
     let mut accounts = BTreeMap::new();
     let mut closing = ZERO;
+    let mut recovery_evidence = EvidenceClass::Derived;
     let mut enc = Encoder::new_frame(*b"SVCL", 1);
     enc.put_str(&physical.claim_id.to_string());
     enc.put_str(&terms.claim_id.to_string());
@@ -450,13 +499,34 @@ pub fn value_stocks(
         let nrv = value
             .nrv_by_account
             .get(&key)
-            .map(|policy| check_nrv(policy, &physical.value.accounts[&key], cost.minor, currency))
+            .map(|policy| {
+                check_nrv(
+                    policy,
+                    &physical.value.accounts[&key],
+                    &key,
+                    physical.value.end_ns,
+                    cost.minor,
+                    currency,
+                )
+            })
             .transpose()?;
         closing = closing.checked_add(cost.minor).map_err(arithmetic)?;
         enc.put_str(&key);
         exact(&mut enc, cost.minor);
         if let Some(check) = &nrv {
             exact(&mut enc, check.nrv_minor);
+            if !check.reclaim_by_element.is_empty() {
+                recovery_evidence = EvidenceClass::ModelledUncalibrated;
+                enc.put_u64(check.reclaim_by_element.len() as u64);
+                for (element, estimate) in &check.reclaim_by_element {
+                    enc.put_str(element);
+                    exact(&mut enc, estimate.expected_fraction);
+                    exact(&mut enc, estimate.fraction_sd);
+                    for bound in estimate.fraction_range {
+                        exact(&mut enc, bound);
+                    }
+                }
+            }
         }
         accounts.insert(
             key,
@@ -487,7 +557,7 @@ pub fn value_stocks(
         physical
             .evidence
             .meet(terms.evidence)
-            .meet(EvidenceClass::Derived),
+            .meet(recovery_evidence),
         physical.epistemic.and(terms.epistemic),
         physical
             .state
@@ -512,6 +582,8 @@ mod tests {
     use fmine_core::{anchor::SourceAnchor, hash::sha256};
     use fmine_evidence::EpistemicStatus;
     use fmine_metalacct::{AccountOpening, Movement};
+    use fmine_recon::stockpile::{MetallurgicalStateRequest, SulfurDegradationCard};
+    use fmine_time::NS_PER_DAY;
 
     fn qty(decimal: &str) -> ExactQty {
         ExactQty::from_decimal_str(decimal).unwrap()
@@ -628,7 +700,7 @@ mod tests {
                     metals: BTreeMap::from([(
                         "Au".into(),
                         SaleableMetal {
-                            recoverable_kg: qty("2"),
+                            recovery: NrvRecovery::DeclaredKg(qty("2")),
                             price_per_kg: usd(550),
                         },
                     )]),
@@ -661,6 +733,7 @@ mod tests {
         assert_eq!(nrv.gross_proceeds_minor, qty("11000000"));
         assert_eq!(nrv.nrv_minor, qty("8900000"));
         assert_eq!(nrv.headroom_minor, qty("-1000000"));
+        assert!(nrv.reclaim_by_element.is_empty());
         assert_eq!(
             nrv.cost_minor_per_recoverable_troy_oz,
             Some(qty("153962.21016"))
@@ -669,6 +742,131 @@ mod tests {
         assert_eq!(calculated.anchors.len(), 2);
         assert_eq!(calculated.confidentiality(), terms.confidentiality());
         assert_eq!(calculated, value_stocks(&stock, &terms).unwrap());
+    }
+
+    fn synthetic_reclaim(reclaim_at_ns: i64) -> ReclaimRecovery {
+        ReclaimRecovery {
+            reclaim_at_ns,
+            metallurgy: MetallurgicalStateRequest {
+                stockpile_id: "pile".into(),
+                stot_pct_mean: 7.0,
+                stot_pct_sd: 0.1,
+                sulfide_s_pct_mean: 4.0,
+                corg_pct_mean: 1.0,
+                exposure_days: 5.0,
+                oxidation_rate_per_day: 0.05,
+                card: SulfurDegradationCard {
+                    card_id: "synthetic-sulphur@1".into(),
+                    ore_type: "synthetic sulphide".into(),
+                    l1_max_stot_pct: 7.0,
+                    l2_max_stot_pct: 8.5,
+                    recovery_l1: 0.9,
+                    recovery_l2: 0.7,
+                    recovery_l3: 0.7,
+                    oxidation_penalty_per_unit: 1.0,
+                },
+            },
+        }
+    }
+
+    fn terms_at_reclaim(stock: &Claim<StockInput>, model: ReclaimRecovery) -> ValuationTerms {
+        let mut value = terms(stock);
+        let quote = value
+            .nrv_by_account
+            .get_mut("pile")
+            .unwrap()
+            .metals
+            .get_mut("Au")
+            .unwrap();
+        quote.recovery = NrvRecovery::AtReclaim(model);
+        quote.price_per_kg = usd(400);
+        value
+    }
+
+    #[test]
+    fn test_scheduled_reclaim_changes_stockpile_nrv() {
+        let stock = physical();
+        let mut reclaim = synthetic_reclaim(stock.value.end_ns + 5 * NS_PER_DAY);
+        let early_terms = term_claim(terms_at_reclaim(&stock, reclaim.clone()));
+        reclaim.reclaim_at_ns += 20 * NS_PER_DAY;
+        let late_terms = term_claim(terms_at_reclaim(&stock, reclaim));
+        let early = value_stocks(&stock, &early_terms).unwrap();
+        let late = value_stocks(&stock, &late_terms).unwrap();
+        let before = early.value.accounts["pile"].nrv.as_ref().unwrap();
+        let after = late.value.accounts["pile"].nrv.as_ref().unwrap();
+        let early_estimate = &before.reclaim_by_element["Au"];
+        let late_estimate = &after.reclaim_by_element["Au"];
+        // DESIGN: The two sides of the L1 cut have equal probability. Recovery
+        // starts at 80%, with 0.002/day loss. Total exposure is 10 versus 30 days.
+        assert_eq!(early_estimate.expected_fraction, qty("0.78"));
+        assert_eq!(late_estimate.expected_fraction, qty("0.74"));
+        assert_eq!(late_estimate.fraction_sd, qty("0.10"));
+        assert_eq!(late_estimate.fraction_range, [qty("0.64"), qty("0.84")]);
+        assert_eq!(early_estimate.recoverable_kg, qty("3.12"));
+        assert_eq!(late_estimate.recoverable_kg, qty("2.96"));
+        assert_eq!(
+            late_estimate.reclaim_at_ns,
+            stock.value.end_ns + 25 * NS_PER_DAY
+        );
+        assert_eq!(late_estimate.card_id, "synthetic-sulphur@1");
+        // 4 kg contained. USD 400/kg proceeds less USD 210 completion and sale costs.
+        assert_eq!(before.nrv_minor, qty("10380000"));
+        assert_eq!(after.nrv_minor, qty("9740000"));
+        assert_eq!(before.headroom_minor, qty("480000"));
+        assert_eq!(after.headroom_minor, qty("-160000"));
+        assert_eq!(
+            early.value.closing_cost_minor,
+            late.value.closing_cost_minor
+        );
+        assert_eq!(late.parents, [stock.claim_id, late_terms.claim_id]);
+        assert_eq!(late.confidentiality(), late_terms.confidentiality());
+        assert_eq!(late, value_stocks(&stock, &late_terms).unwrap());
+        assert_ne!(early.claim_id, late.claim_id);
+    }
+
+    #[test]
+    fn test_reclaim_rejects_wrong_support_and_outside_card_domain() {
+        let stock = physical();
+        let valid = synthetic_reclaim(stock.value.end_ns + 10 * NS_PER_DAY);
+        let refusal = |reclaim| {
+            value_stocks(&stock, &term_claim(terms_at_reclaim(&stock, reclaim)))
+                .unwrap_err()
+                .code
+        };
+        let mut model = valid.clone();
+        model.metallurgy.stockpile_id = "neighbor".into();
+        assert_eq!(refusal(model), "FMINE-REF-102");
+        let mut model = valid.clone();
+        model.reclaim_at_ns = stock.value.end_ns - 1;
+        assert_eq!(refusal(model), "FMINE-REF-102");
+        let mut model = valid.clone();
+        model.metallurgy.exposure_days = -1.0;
+        assert_eq!(refusal(model), "FMINE-REF-109");
+        let mut model = valid.clone();
+        model.metallurgy.sulfide_s_pct_mean = 8.0;
+        assert_eq!(refusal(model), "FMINE-REF-109");
+        let mut model = valid;
+        model.reclaim_at_ns += 400 * NS_PER_DAY;
+        assert_eq!(refusal(model), "FMINE-REF-109");
+    }
+
+    #[test]
+    fn test_reclaim_schedule_and_card_are_bound_in_valuation_terms() {
+        let stock = physical();
+        let model = synthetic_reclaim(stock.value.end_ns + 10 * NS_PER_DAY);
+        let terms = term_claim(terms_at_reclaim(&stock, model.clone()));
+        let mut changed_date = model.clone();
+        changed_date.reclaim_at_ns += NS_PER_DAY;
+        let mut changed_card = model;
+        changed_card.metallurgy.card.recovery_l1 = 0.8;
+        for model in [changed_date, changed_card] {
+            let mut mutated = terms.clone();
+            mutated.value = terms_at_reclaim(&stock, model);
+            assert_eq!(
+                value_stocks(&stock, &mutated).unwrap_err().code,
+                "FMINE-REF-507"
+            );
+        }
     }
 
     #[test]
@@ -683,7 +881,7 @@ mod tests {
             .metals
             .get_mut("Au")
             .unwrap()
-            .recoverable_kg = ZERO;
+            .recovery = NrvRecovery::DeclaredKg(ZERO);
         let output = value_stocks(&stock, &term_claim(value)).unwrap().value;
         assert_eq!(output.issued_cost_minor, qty("3300000.25"));
         assert_eq!(output.closing_cost_minor, qty("26700000.75"));
@@ -799,7 +997,7 @@ mod tests {
             .metals
             .get_mut("Au")
             .unwrap()
-            .recoverable_kg = qty("4.1");
+            .recovery = NrvRecovery::DeclaredKg(qty("4.1"));
         assert_eq!(
             value_stocks(&stock, &term_claim(value)).unwrap_err().code,
             "FMINE-REF-109"
