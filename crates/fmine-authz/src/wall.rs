@@ -1494,9 +1494,10 @@ mod tests {
             .expect("both ventures");
         assert_eq!(both_slice.visible_count, 2);
 
-        // 4. compile_clearance rejects blank Scope and rejects public_read mixed with private caveats.
-        let empty_scope_tok = ring
-            .mint(
+        // 4. mint refuses empty Scope; compile_clearance rejects whitespace-padded Scope and
+        //    rejects public_read mixed with private caveats.
+        assert!(matches!(
+            ring.mint(
                 "tok-empty-scope",
                 "fmine://corp",
                 vec![
@@ -1506,10 +1507,24 @@ mod tests {
                     },
                     Caveat::Scope(String::new()),
                 ],
+            ),
+            Err(AuthzError::WireFormat { .. })
+        ));
+        let padded_scope_tok = ring
+            .mint(
+                "tok-padded-scope",
+                "fmine://corp",
+                vec![
+                    Caveat::Principal {
+                        kind: PrincipalKind::Human,
+                        id: "u".into(),
+                    },
+                    Caveat::Scope(" read ".into()),
+                ],
             )
             .expect("mint");
         assert!(matches!(
-            compile_clearance(&ring, &empty_scope_tok, &reg, 3_000),
+            compile_clearance(&ring, &padded_scope_tok, &reg, 3_000),
             Err(AuthzError::SignatureInvalid { .. })
         ));
         let mixed_pub_tok = ring
