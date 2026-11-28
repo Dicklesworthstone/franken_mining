@@ -20,6 +20,7 @@ fmine-sync = { path = "../fmine-sync" }
 
 [dev-dependencies]
 fmine-array = { path = "../fmine-array" }
+fmine-authz = { path = "../fmine-authz" }
 fmine-calib = { path = "../fmine-calib" }
 fmine-claim = { path = "../fmine-claim" }
 fmine-cli = { path = "../fmine-cli" }

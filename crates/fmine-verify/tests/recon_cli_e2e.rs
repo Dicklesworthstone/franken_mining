@@ -281,12 +281,13 @@ fn test_bd162_recon_run_and_attested_close_verified_by_fmine_verify() {
     );
 
     // 11. Duplicate terms in a constraint, period_index overflow, and long site/period filenames.
-    let dup_terms_toml = fs::read_to_string(root.join("tests/recon/posterior_gb24.toml"))
-        .expect("read fixture")
-        .replace(
-            "terms = \"truck_t:1, mill_t:-1, sp_delta_t:-1\"",
-            "terms = \"truck_t:1, truck_t:-1, mill_t:-1\"",
-        );
+    let base_recon =
+        fs::read_to_string(root.join("tests/recon/posterior_gb24.toml")).expect("read fixture");
+    let dup_terms_toml = base_recon.replace(
+        "terms = \"truck_tonnes:1,mill_tonnes:-1,stockpile_delta:-1\"",
+        "terms = \"truck_tonnes:1,truck_tonnes:-1,mill_tonnes:-1\"",
+    );
+    assert_ne!(dup_terms_toml, base_recon, "fixture replacement must apply");
     let dup_terms_path = work.join("dup_terms.toml");
     fs::write(&dup_terms_path, &dup_terms_toml).expect("write dup_terms");
     let (dt_out, dt_code) = fmine_cli::run(
@@ -302,19 +303,40 @@ fn test_bd162_recon_run_and_attested_close_verified_by_fmine_verify() {
     assert_ne!(dt_code, 0, "duplicate terms must refuse: {dt_out}");
     assert!(dt_out.contains("FMINE-REF-506"));
 
+    // period_index exceeding u32::MAX must refuse cleanly (no silent `as u32` truncation).
+    let overflow_period_toml = base_recon.replace(
+        "label = \"f2_monthly_gap\"",
+        "label = \"f2_monthly_gap\"\nperiod_index = \"4294967296\"",
+    );
+    assert_ne!(overflow_period_toml, base_recon);
+    let op_path = work.join("overflow_period.toml");
+    fs::write(&op_path, &overflow_period_toml).expect("write overflow_period");
+    let (op_out, op_code) = fmine_cli::run(
+        &[
+            "recon".to_string(),
+            "run".to_string(),
+            "--input".to_string(),
+            op_path.to_string_lossy().to_string(),
+            "--json".to_string(),
+        ],
+        &root,
+    );
+    assert_ne!(op_code, 0, "period_index > u32::MAX must refuse: {op_out}");
+    assert!(op_out.contains("FMINE-REF-506"));
+
     // Long site and period names produce a bounded input_locator that closes & verifies cleanly.
     let long_site = "S".repeat(200);
     let long_period = "P".repeat(200);
-    let long_toml = fs::read_to_string(root.join("tests/recon/posterior_gb24.toml"))
-        .expect("read fixture")
+    let long_toml = base_recon
         .replace(
-            "site = \"synthetic_gb24_open_pit\"",
+            "site = \"synthetic_cu_au_01\"",
             &format!("site = \"{long_site}\""),
         )
         .replace(
-            "period = \"2026-06\"",
+            "period = \"2026Q1\"",
             &format!("period = \"{long_period}\""),
         );
+    assert_ne!(long_toml, base_recon);
     let long_path = work.join("long_names.toml");
     fs::write(&long_path, &long_toml).expect("write long_names");
     let long_close_dir = work.join("close_long_names");
@@ -409,7 +431,8 @@ fn test_bd174_cli_drill_verify_index_renders_deterministically() {
 
     let base = fs::read_to_string(root.join("tests/drill/data_verification_index.toml"))
         .expect("read verify-index fixture");
-    let underflow_toml = base.replace("cv_avr_pct = \"6.1\"", "cv_avr_pct = \"1e-400\"");
+    let underflow_toml = base.replace("cv_avr_pct = \"6.4\"", "cv_avr_pct = \"1e-400\"");
+    assert_ne!(underflow_toml, base, "cv_avr_pct replacement must apply");
     let uf_path = work.join("underflow.toml");
     fs::write(&uf_path, &underflow_toml).expect("write underflow");
     let (uf_out, uf_code) = fmine_cli::run(
@@ -423,12 +446,13 @@ fn test_bd174_cli_drill_verify_index_renders_deterministically() {
         &root,
     );
     assert_ne!(uf_code, 0, "underflowing float must refuse: {uf_out}");
-    assert!(uf_out.contains("FMINE-REF-506"));
+    assert!(uf_out.contains("FMINE-REF-208"), "got: {uf_out}");
 
     let dup_ref_toml = base.replace(
-        "original_refs = \"CERT-2025-01, SURV-2025-01\"",
-        "original_refs = \"CERT-2025-01, CERT-2025-01\"",
+        "original_refs = \"CERT-ALS-2026-001,SURV-GYRO-2026\"",
+        "original_refs = \"CERT-ALS-2026-001,CERT-ALS-2026-001\"",
     );
+    assert_ne!(dup_ref_toml, base, "original_refs replacement must apply");
     let dr_path = work.join("dup_ref.toml");
     fs::write(&dr_path, &dup_ref_toml).expect("write dup_ref");
     let (dr_out, dr_code) = fmine_cli::run(
@@ -442,5 +466,5 @@ fn test_bd174_cli_drill_verify_index_renders_deterministically() {
         &root,
     );
     assert_ne!(dr_code, 0, "duplicate original_refs must refuse: {dr_out}");
-    assert!(dr_out.contains("FMINE-REF-506"));
+    assert!(dr_out.contains("FMINE-REF-208"), "got: {dr_out}");
 }

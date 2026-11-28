@@ -4,7 +4,9 @@
 //! monotone taint export guard (`PO-SEC-2`, `INV-007`), and hash-chained insider-list-ready
 //! `AccessEvent` logging (`BD-093`, plan §31.1–§31.2).
 
-use fmine_claim::{Confidentiality, LabelRegistry, WallId};
+use std::collections::{BTreeMap, BTreeSet};
+
+use fmine_claim::{Confidentiality, LabelRegistry, VentureId, WallId};
 use fmine_core::codec::Encoder;
 use fmine_core::hash::sha256;
 use fmine_evidence::RefusalCode;
@@ -52,10 +54,20 @@ pub fn compile_clearance(
     let mut can_cross_venture = false;
     let mut issued_at_ns: Option<i64> = None;
     let mut expires_at_ns: Option<i64> = None;
+    let mut ventures_claimed: BTreeSet<VentureId> = BTreeSet::new();
 
     for caveat in &token.caveats {
         match caveat {
             Caveat::Principal { kind, id } => {
+                if id.is_empty()
+                    || id.len() > 256
+                    || id.trim() != id
+                    || id.chars().any(char::is_control)
+                {
+                    return Err(AuthzError::SignatureInvalid {
+                        detail: "malformed Principal caveat id".to_string(),
+                    });
+                }
                 if principal.replace((*kind, id.clone())).is_some() {
                     return Err(AuthzError::SignatureInvalid {
                         detail: "multiple Principal caveats in clearance token".to_string(),
@@ -71,6 +83,7 @@ pub fn compile_clearance(
                     .map_err(|_| AuthzError::VentureWallRefused {
                         detail: format!("unregistered venture caveat '{v}'"),
                     })?;
+                ventures_claimed.insert(vid.clone());
                 clearance = clearance.join(&Confidentiality::venture(vid));
             }
             Caveat::MnpiWall(w) => {
@@ -91,6 +104,13 @@ pub fn compile_clearance(
         }
     }
 
+    if let (Some(issued), Some(exp)) = (issued_at_ns, expires_at_ns)
+        && issued > exp
+    {
+        return Err(AuthzError::TokenTemporalInvalid {
+            detail: format!("contradictory token validity window: issued {issued} > expires {exp}"),
+        });
+    }
     if let Some(issued) = issued_at_ns
         && now_ns < issued
     {
@@ -112,6 +132,16 @@ pub fn compile_clearance(
 
     if has_internal_scope && clearance.is_public() {
         clearance = Confidentiality::internal();
+    }
+
+    // §31.2: holding multiple distinct venture clearances requires explicit CrossVenture capability.
+    if ventures_claimed.len() > 1 && !can_cross_venture {
+        return Err(AuthzError::VentureWallRefused {
+            detail: format!(
+                "principal '{principal_id}' claims {} ventures without cross_venture capability",
+                ventures_claimed.len()
+            ),
+        });
     }
 
     // §31.1 / §30.4: only a human principal may hold `mnpi_release`.
@@ -279,6 +309,31 @@ impl AccessLog {
             .filter(|ev| ev.walls_touched.iter().any(|w| w == wall_id))
             .collect()
     }
+
+    /// Returns all access events touching a specific joint venture id.
+    #[must_use]
+    pub fn events_for_venture(&self, venture_id: &str) -> Vec<&AccessEvent> {
+        self.events
+            .iter()
+            .filter(|ev| ev.ventures_touched.iter().any(|v| v == venture_id))
+            .collect()
+    }
+
+    /// Returns the deduplicated, sorted list of principal IDs that have an `Allowed` access event
+    /// touching `wall_id` (insider-list-ready per-wall roster, plan §31.1).
+    #[must_use]
+    pub fn insider_principals_for_wall(&self, wall_id: &str) -> Vec<String> {
+        let set: BTreeSet<String> = self
+            .events
+            .iter()
+            .filter(|ev| {
+                ev.decision == AccessDecision::Allowed
+                    && ev.walls_touched.iter().any(|w| w == wall_id)
+            })
+            .map(|ev| ev.principal_id.clone())
+            .collect();
+        set.into_iter().collect()
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -344,6 +399,22 @@ impl<T> WallRecord<T> {
             _ => self.label.clone(),
         }
     }
+
+    /// Effective label at `now_ns`: if [`DisclosureState::Released`] is scheduled in the future
+    /// (`now_ns < released_at_ns`), the record is at least `Internal` (never publicly exportable
+    /// before its release valid time).
+    #[must_use]
+    pub fn effective_label_at(&self, now_ns: i64) -> Confidentiality {
+        match &self.disclosure {
+            Some(DisclosureState::Embargoed { wall, .. }) => {
+                self.label.join(&Confidentiality::mnpi(wall.clone()))
+            }
+            Some(DisclosureState::Released { released_at_ns, .. }) if now_ns < *released_at_ns => {
+                self.label.join(&Confidentiality::internal())
+            }
+            _ => self.label.clone(),
+        }
+    }
 }
 
 /// Wall-scoped query output (`PO-SEC-1`): contains ONLY visible records and their count,
@@ -357,7 +428,7 @@ pub struct WallQueryResult<T> {
 /// In-memory wall-scoped store enforcing `PO-SEC-1`, `PO-SEC-2`, and `AccessLog` recording.
 #[derive(Debug, Clone)]
 pub struct WallScopedCatalog<T> {
-    records: Vec<WallRecord<T>>,
+    records: BTreeMap<String, WallRecord<T>>,
     log: AccessLog,
 }
 
@@ -371,13 +442,57 @@ impl<T> WallScopedCatalog<T> {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            records: Vec::new(),
+            records: BTreeMap::new(),
             log: AccessLog::new(),
         }
     }
 
-    pub fn insert(&mut self, record: WallRecord<T>) {
-        self.records.push(record);
+    /// Inserts a record by unique `object_id`. If an entry with the same `object_id` already
+    /// exists, its effective confidentiality label is monotonically joined (`INV-007`) so
+    /// re-inserting can never silently lower taint.
+    pub fn insert(&mut self, mut record: WallRecord<T>) {
+        if let Some(prev) = self.records.get(&record.object_id) {
+            record.label = prev.effective_label().join(&record.label);
+        }
+        self.records.insert(record.object_id.clone(), record);
+    }
+
+    /// Strict append-only insert refusing empty/control-char IDs or duplicate `object_id`s.
+    pub fn try_insert(&mut self, record: WallRecord<T>) -> Result<(), AuthzError> {
+        if record.object_id.is_empty()
+            || record.object_id.trim() != record.object_id
+            || record.object_id.chars().any(char::is_control)
+        {
+            return Err(AuthzError::WireFormat {
+                detail: "invalid wall record object_id".to_string(),
+            });
+        }
+        if self.records.contains_key(&record.object_id) {
+            return Err(AuthzError::WireFormat {
+                detail: format!("duplicate wall record object_id '{}'", record.object_id),
+            });
+        }
+        self.records.insert(record.object_id.clone(), record);
+        Ok(())
+    }
+
+    /// Returns a fresh catalog purged of all records above `clearance` at `now_ns` (`PO-SEC-1` /
+    /// `BD-348` non-interference oracle).
+    #[must_use]
+    pub fn purge_above(&self, clearance: &CompiledClearance, now_ns: i64) -> Self
+    where
+        T: Clone,
+    {
+        let records = self
+            .records
+            .iter()
+            .filter(|(_, rec)| rec.effective_label_at(now_ns).leq(&clearance.clearance))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        Self {
+            records,
+            log: AccessLog::new(),
+        }
     }
 
     #[must_use]
@@ -391,38 +506,44 @@ impl<T> WallScopedCatalog<T> {
     where
         T: Clone,
     {
+        self.query_filtered(clearance, now_ns, |_, _| true)
+    }
+
+    /// Runs a wall-scoped filtered query (`PO-SEC-1`): the clearance check ALWAYS executes before
+    /// `predicate`, so caller predicates never observe or branch on hidden records.
+    pub fn query_filtered<F>(
+        &mut self,
+        clearance: &CompiledClearance,
+        now_ns: i64,
+        mut predicate: F,
+    ) -> WallQueryResult<T>
+    where
+        T: Clone,
+        F: FnMut(&str, &T) -> bool,
+    {
         let mut items = Vec::new();
-        let mut touched_walls = Vec::new();
-        let mut touched_ventures = Vec::new();
-        for rec in &self.records {
-            let eff = rec.effective_label();
-            if eff.leq(&clearance.clearance) {
+        let mut touched_walls = BTreeSet::new();
+        let mut touched_ventures = BTreeSet::new();
+        for rec in self.records.values() {
+            let eff = rec.effective_label_at(now_ns);
+            if eff.leq(&clearance.clearance) && predicate(&rec.object_id, &rec.payload) {
                 for w in eff.walls() {
-                    let s = w.as_str().to_string();
-                    if !touched_walls.contains(&s) {
-                        touched_walls.push(s);
-                    }
+                    touched_walls.insert(w.as_str().to_string());
                 }
                 for v in eff.ventures() {
-                    let s = v.as_str().to_string();
-                    if !touched_ventures.contains(&s) {
-                        touched_ventures.push(s);
-                    }
+                    touched_ventures.insert(v.as_str().to_string());
                 }
                 items.push((rec.object_id.clone(), rec.payload.clone()));
             }
         }
-        items.sort_by(|a, b| a.0.cmp(&b.0));
-        touched_walls.sort();
-        touched_ventures.sort();
         let visible_count = items.len();
         self.log.record(
             now_ns,
             clearance,
             AccessAction::Query,
             format!("query:visible={visible_count}"),
-            touched_walls,
-            touched_ventures,
+            touched_walls.into_iter().collect(),
+            touched_ventures.into_iter().collect(),
             AccessDecision::Allowed,
         );
         WallQueryResult {
@@ -431,11 +552,151 @@ impl<T> WallScopedCatalog<T> {
         }
     }
 
+    /// Executes a venture-scoped query enforcing plan §31.2:
+    /// - Unknown venture ids refuse with `FMINE-REF-302`.
+    /// - Spanning more than one distinct venture without `CrossVenture` refuses with `FMINE-REF-302`.
+    /// - Requesting any venture outside the principal's clearance refuses with `FMINE-REF-302`
+    ///   without revealing whether matching records exist.
+    pub fn query_ventures(
+        &mut self,
+        clearance: &CompiledClearance,
+        requested_ventures: &[&str],
+        registry: &LabelRegistry,
+        now_ns: i64,
+    ) -> Result<WallQueryResult<T>, AuthzError>
+    where
+        T: Clone,
+    {
+        let mut resolved = BTreeSet::new();
+        for &v in requested_ventures {
+            let vid = registry
+                .venture(v)
+                .map_err(|_| AuthzError::VentureWallRefused {
+                    detail: format!("unregistered venture '{v}' in venture query"),
+                })?;
+            resolved.insert(vid);
+        }
+        if resolved.is_empty() {
+            return Err(AuthzError::VentureWallRefused {
+                detail: "venture query requires at least one venture".to_string(),
+            });
+        }
+        let req_names: Vec<String> = resolved.iter().map(|v| v.as_str().to_string()).collect();
+        if resolved.len() > 1 && !clearance.can_cross_venture {
+            self.log.record(
+                now_ns,
+                clearance,
+                AccessAction::Query,
+                format!("query_ventures:{}", req_names.join("+")),
+                Vec::new(),
+                req_names,
+                AccessDecision::Refused(RefusalCode::VentureWall302),
+            );
+            return Err(AuthzError::VentureWallRefused {
+                detail: "query spans multiple ventures without cross_venture capability"
+                    .to_string(),
+            });
+        }
+        for vid in &resolved {
+            if !Confidentiality::venture(vid.clone()).leq(&clearance.clearance) {
+                self.log.record(
+                    now_ns,
+                    clearance,
+                    AccessAction::Query,
+                    format!("query_ventures:{}", req_names.join("+")),
+                    Vec::new(),
+                    Vec::new(),
+                    AccessDecision::Refused(RefusalCode::VentureWall302),
+                );
+                return Err(AuthzError::VentureWallRefused {
+                    detail: "requested venture is outside principal clearance".to_string(),
+                });
+            }
+        }
+        let mut items = Vec::new();
+        let mut touched_walls = BTreeSet::new();
+        let mut touched_ventures = BTreeSet::new();
+        for rec in self.records.values() {
+            let eff = rec.effective_label_at(now_ns);
+            if eff.leq(&clearance.clearance) && eff.ventures().any(|v| resolved.contains(v)) {
+                for w in eff.walls() {
+                    touched_walls.insert(w.as_str().to_string());
+                }
+                for v in eff.ventures() {
+                    touched_ventures.insert(v.as_str().to_string());
+                }
+                items.push((rec.object_id.clone(), rec.payload.clone()));
+            }
+        }
+        let visible_count = items.len();
+        self.log.record(
+            now_ns,
+            clearance,
+            AccessAction::Query,
+            format!(
+                "query_ventures:{}:visible={visible_count}",
+                req_names.join("+")
+            ),
+            touched_walls.into_iter().collect(),
+            touched_ventures.into_iter().collect(),
+            AccessDecision::Allowed,
+        );
+        Ok(WallQueryResult {
+            visible_count,
+            items,
+        })
+    }
+
+    /// Reads one object by ID (`PO-SEC-1` existence-hiding): missing objects and objects above
+    /// `clearance` return the exact same refusal so outside principals cannot probe existence or
+    /// wall names.
+    pub fn read_object(
+        &mut self,
+        clearance: &CompiledClearance,
+        object_id: &str,
+        now_ns: i64,
+    ) -> Result<T, AuthzError>
+    where
+        T: Clone,
+    {
+        if let Some(rec) = self.records.get(object_id) {
+            let eff = rec.effective_label_at(now_ns);
+            if eff.leq(&clearance.clearance) {
+                let walls: Vec<String> = eff.walls().map(|w| w.as_str().to_string()).collect();
+                let ventures: Vec<String> =
+                    eff.ventures().map(|v| v.as_str().to_string()).collect();
+                self.log.record(
+                    now_ns,
+                    clearance,
+                    AccessAction::ReadObject,
+                    object_id,
+                    walls,
+                    ventures,
+                    AccessDecision::Allowed,
+                );
+                return Ok(rec.payload.clone());
+            }
+        }
+        self.log.record(
+            now_ns,
+            clearance,
+            AccessAction::ReadObject,
+            object_id,
+            Vec::new(),
+            Vec::new(),
+            AccessDecision::Refused(RefusalCode::MnpiWall301),
+        );
+        Err(AuthzError::MnpiWallRefused {
+            detail: format!("object '{object_id}' not found or not visible"),
+        })
+    }
+
     /// Exports one object to the public lane (`PO-SEC-2`, `INV-007`):
     /// - Any MNPI-tainted or embargoed object is refused (`FMINE-REF-301`) unless the principal is a
     ///   human holding `can_release_mnpi` AND full clearance for the object's label.
     /// - Any venture-labeled or internal object without public clearance is refused (`FMINE-REF-302`
     ///   for venture boundary, `FMINE-REF-301` for internal/MNPI boundary).
+    /// - Unauthorized refusal text never leaks hidden wall or venture names.
     pub fn export_public(
         &mut self,
         clearance: &CompiledClearance,
@@ -445,12 +706,21 @@ impl<T> WallScopedCatalog<T> {
     where
         T: Clone,
     {
-        let Some(rec) = self.records.iter().find(|r| r.object_id == object_id) else {
+        let Some(rec) = self.records.get(object_id) else {
+            self.log.record(
+                now_ns,
+                clearance,
+                AccessAction::PublicExport,
+                object_id,
+                Vec::new(),
+                Vec::new(),
+                AccessDecision::Refused(RefusalCode::MnpiWall301),
+            );
             return Err(AuthzError::MnpiWallRefused {
                 detail: format!("object '{object_id}' not found or not visible"),
             });
         };
-        let eff = rec.effective_label();
+        let eff = rec.effective_label_at(now_ns);
         let walls: Vec<String> = eff.walls().map(|w| w.as_str().to_string()).collect();
         let ventures: Vec<String> = eff.ventures().map(|v| v.as_str().to_string()).collect();
 
@@ -467,7 +737,7 @@ impl<T> WallScopedCatalog<T> {
             return Ok(rec.payload.clone());
         }
 
-        // First check whether the principal can even see this label.
+        // First check whether the principal can even see this label; never leak hidden wall names.
         if let Some(code) = eff.refusal_over(&clearance.clearance) {
             self.log.record(
                 now_ns,
@@ -480,10 +750,12 @@ impl<T> WallScopedCatalog<T> {
             );
             return Err(match code {
                 RefusalCode::VentureWall302 => AuthzError::VentureWallRefused {
-                    detail: format!("object '{object_id}' crosses venture wall ({eff})"),
+                    detail: format!("object '{object_id}' crosses venture wall outside clearance"),
                 },
                 _ => AuthzError::MnpiWallRefused {
-                    detail: format!("object '{object_id}' crosses MNPI/internal wall ({eff})"),
+                    detail: format!(
+                        "object '{object_id}' crosses MNPI/internal wall outside clearance"
+                    ),
                 },
             });
         }
@@ -520,7 +792,7 @@ impl<T> WallScopedCatalog<T> {
             );
             return Err(AuthzError::MnpiWallRefused {
                 detail: format!(
-                    "embargoed/non-public object '{object_id}' ({eff}) refused on public export without human mnpi_release"
+                    "embargoed/non-public object '{object_id}' refused on public export without human mnpi_release"
                 ),
             });
         }
@@ -792,5 +1064,237 @@ mod tests {
             "embargoed-assay"
         );
         assert!(catalog.access_log().verify_chain());
+    }
+
+    /// §31.1–§31.2 security hardening regressions:
+    /// 1. Multiple Venture caveats without CrossVenture refuse with FMINE-REF-302.
+    /// 2. `read_object` returns identical refusal for missing vs hidden-wall objects (zero existence/name leak).
+    /// 3. `query_ventures` enforces CrossVenture and clearance boundaries.
+    /// 4. Pre-release `DisclosureState::Released` stays non-public until `released_at_ns`.
+    /// 5. `insert` on duplicate object_id monotonically joins taint (`INV-007`), `try_insert` rejects duplicates.
+    /// 6. Tampering any `AccessEvent` breaks `verify_chain()`, and `insider_principals_for_wall` tracks insiders.
+    #[test]
+    fn test_bd093_cross_venture_read_existence_hiding_prerelease_and_log_tamper() {
+        let ring = test_ring();
+        let reg = test_registry();
+        let ngm = reg.venture("ngm").expect("ngm");
+        let reko = reg.venture("reko_diq").expect("reko");
+        let w_drill = reg.wall("W-DRILL-26").expect("w_drill");
+
+        // 1. Multi-venture token without CrossVenture is refused at compile_clearance (FMINE-REF-302).
+        let multi_no_cv = ring
+            .mint(
+                "tok-multi-no-cv",
+                "fmine://corp",
+                vec![
+                    Caveat::Principal {
+                        kind: PrincipalKind::Human,
+                        id: "analyst-multi".into(),
+                    },
+                    Caveat::Venture("ngm".into()),
+                    Caveat::Venture("reko_diq".into()),
+                ],
+            )
+            .expect("mint");
+        let err_cv = compile_clearance(&ring, &multi_no_cv, &reg, 1_000).expect_err("must refuse");
+        assert_eq!(err_cv.to_refusal().code, "FMINE-REF-302");
+
+        // With CrossVenture it compiles cleanly.
+        let multi_cv = multi_no_cv
+            .attenuate(Caveat::CrossVenture)
+            .expect("attenuate");
+        let cv_clear = compile_clearance(&ring, &multi_cv, &reg, 1_000).expect("compile cv");
+        assert!(cv_clear.can_cross_venture);
+
+        // Contradictory issued > expires window is refused.
+        let bad_win = ring
+            .mint(
+                "tok-bad-win",
+                "fmine://corp",
+                vec![
+                    Caveat::Principal {
+                        kind: PrincipalKind::Human,
+                        id: "u1".into(),
+                    },
+                    Caveat::IssuedAtNs(2_000),
+                    Caveat::ExpiresAtNs(1_000),
+                ],
+            )
+            .expect("mint");
+        assert!(matches!(
+            compile_clearance(&ring, &bad_win, &reg, 1_500),
+            Err(AuthzError::TokenTemporalInvalid { .. })
+        ));
+
+        // 2. read_object existence-hiding & no wall-name leak on unauthorized export.
+        let ngm_tok = ring
+            .mint(
+                "tok-ngm-only",
+                "fmine://ngm",
+                vec![
+                    Caveat::Principal {
+                        kind: PrincipalKind::Human,
+                        id: "partner-1".into(),
+                    },
+                    Caveat::Venture("ngm".into()),
+                ],
+            )
+            .expect("mint");
+        let ngm_clear = compile_clearance(&ring, &ngm_tok, &reg, 1_000).expect("compile");
+
+        let mut store = WallScopedCatalog::new();
+        store
+            .try_insert(WallRecord {
+                object_id: "ngm-plan".into(),
+                label: Confidentiality::venture(ngm),
+                disclosure: None,
+                payload: "ngm-data",
+            })
+            .expect("insert ngm");
+        store
+            .try_insert(WallRecord {
+                object_id: "reko-secret".into(),
+                label: Confidentiality::venture(reko),
+                disclosure: None,
+                payload: "reko-data",
+            })
+            .expect("insert reko");
+        store
+            .try_insert(WallRecord {
+                object_id: "scheduled-release".into(),
+                label: Confidentiality::public(),
+                disclosure: Some(DisclosureState::Released {
+                    public_ref: "PR-2026-07".into(),
+                    released_at_ns: 2_000,
+                }),
+                payload: "q3-release",
+            })
+            .expect("insert scheduled");
+        // Duplicate try_insert refuses.
+        assert!(
+            store
+                .try_insert(WallRecord {
+                    object_id: "reko-secret".into(),
+                    label: Confidentiality::public(),
+                    disclosure: None,
+                    payload: "overwrite",
+                })
+                .is_err()
+        );
+        // Re-inserting via `insert` preserves monotone taint (cannot downgrade reko-secret to public!).
+        let mut mono_store = store.clone();
+        mono_store.insert(WallRecord {
+            object_id: "reko-secret".into(),
+            label: Confidentiality::public(),
+            disclosure: None,
+            payload: "overwrite",
+        });
+        assert!(
+            mono_store
+                .read_object(&ngm_clear, "reko-secret", 1_000)
+                .is_err()
+        );
+
+        let err_hidden = store
+            .read_object(&ngm_clear, "reko-secret", 1_000)
+            .expect_err("hidden");
+        let err_missing = store
+            .read_object(&ngm_clear, "nonexistent", 1_000)
+            .expect_err("missing");
+        // Exact same refusal kind and no leak of "reko_diq" wall name!
+        assert_eq!(err_hidden.to_refusal().code, err_missing.to_refusal().code);
+        assert!(!err_hidden.to_string().contains("reko_diq"));
+
+        // Unauthorized export_public also never leaks hidden venture/wall names.
+        let exp_err = store
+            .export_public(&ngm_clear, "reko-secret", 1_000)
+            .expect_err("venture export refused");
+        assert_eq!(exp_err.to_refusal().code, "FMINE-REF-302");
+        assert!(!exp_err.to_string().contains("reko_diq"));
+
+        // 3. query_ventures refuses multi-venture query without CrossVenture, succeeds with CrossVenture.
+        assert_eq!(
+            store
+                .query_ventures(&ngm_clear, &["ngm", "reko_diq"], &reg, 1_000)
+                .expect_err("multi-venture refused")
+                .to_refusal()
+                .code,
+            "FMINE-REF-302"
+        );
+        let cv_res = store
+            .query_ventures(&cv_clear, &["ngm", "reko_diq"], &reg, 1_000)
+            .expect("cross-venture allowed");
+        assert_eq!(cv_res.visible_count, 2);
+
+        // 4. Pre-release record is blocked from public export before released_at_ns=2_000 and open at 2_000.
+        let pub_tok = ring
+            .mint(
+                "tok-pub2",
+                "fmine://public",
+                vec![
+                    Caveat::Principal {
+                        kind: PrincipalKind::Agent,
+                        id: "pub-bot".into(),
+                    },
+                    Caveat::Scope("public_read".into()),
+                ],
+            )
+            .expect("mint");
+        let pub_clear = compile_clearance(&ring, &pub_tok, &reg, 1_500).expect("compile");
+        assert_eq!(
+            store
+                .export_public(&pub_clear, "scheduled-release", 1_500)
+                .expect_err("pre-release refused")
+                .to_refusal()
+                .code,
+            "FMINE-REF-301"
+        );
+        assert_eq!(
+            store
+                .export_public(&pub_clear, "scheduled-release", 2_000)
+                .expect("at release time allowed"),
+            "q3-release"
+        );
+
+        // 5. Insider-list roster and hash-chain tamper detection.
+        store
+            .try_insert(WallRecord {
+                object_id: "drill-embargo".into(),
+                label: Confidentiality::internal(),
+                disclosure: Some(DisclosureState::Embargoed {
+                    wall: w_drill,
+                    since_ns: 100,
+                }),
+                payload: "assay-gold",
+            })
+            .expect("insert embargo");
+        let ins_tok = ring
+            .mint(
+                "tok-ins2",
+                "fmine://corp",
+                vec![
+                    Caveat::Principal {
+                        kind: PrincipalKind::Human,
+                        id: "vp-exploration".into(),
+                    },
+                    Caveat::MnpiWall("W-DRILL-26".into()),
+                ],
+            )
+            .expect("mint");
+        let ins_clear = compile_clearance(&ring, &ins_tok, &reg, 1_500).expect("compile");
+        assert_eq!(
+            store
+                .read_object(&ins_clear, "drill-embargo", 1_500)
+                .expect("insider read"),
+            "assay-gold"
+        );
+        assert_eq!(
+            store.access_log().insider_principals_for_wall("W-DRILL-26"),
+            vec!["vp-exploration".to_string()]
+        );
+        assert!(store.access_log().verify_chain());
+        let mut tampered_log = store.access_log().clone();
+        tampered_log.events[0].target_id = "tampered".to_string();
+        assert!(!tampered_log.verify_chain());
     }
 }

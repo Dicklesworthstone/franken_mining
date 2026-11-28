@@ -13,6 +13,7 @@ workspace = true
 
 [dependencies]
 fmine-array = { path = "../fmine-array" }
+fmine-authz = { path = "../fmine-authz" }
 fmine-calib = { path = "../fmine-calib" }
 fmine-claim = { path = "../fmine-claim" }
 fmine-core = { path = "../fmine-core" }

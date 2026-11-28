@@ -10,7 +10,7 @@ Testpit T-layer synthetic-truth world generator and sealed scoring harness (`BD-
 - **Layer:** T
 - **Subsystem:** Testpit
 - **LOC budget:** 20,000 planned / 23,000 ceiling
-- **Allowed Module Families:** `["seal", "worlds", "harness", "geology", "cu_au_world", "biases", "drillholes", "dispatch", "mill_balance", "fa_book", "metamorphic", "plant_twin", "pilot_power", "pilot_card", "origin_coverage", "review", "det_families", "sbc", "junior"]`
+- **Allowed Module Families:** `["seal", "worlds", "harness", "geology", "cu_au_world", "biases", "drillholes", "dispatch", "mill_balance", "fa_book", "metamorphic", "plant_twin", "pilot_power", "pilot_card", "origin_coverage", "review", "det_families", "sbc", "junior", "company_walls"]`
 
 ## 2. Inputs
 - Deterministic `seed_root: u64`, `WorldCondition` (`CorrectlySpecified`, `Misspecified`, `IdentifiabilityProbe`), and world configuration (`OpenPitAuConfig`).
@@ -73,6 +73,7 @@ Synthetic only (`EvidenceClass::ModelledUncalibrated` / synthetic test harness);
 - `det_families::{FamilyDigest, evaluate_all_bitwise_portable_families}` (`BD-141`, 18 `BitwisePortable` families pinned in `fixtures/det/bitwise_portable_families.txt`)
 - `sbc::{MAX_SBC_REPLICATES, MAX_SBC_POSTERIOR_DRAWS, MAX_SBC_BINS, SbcConfig, SbcReplicate, SbcCoverageRow, SbcDiagnosis, SbcReport, NormalNormalControl, GammaPoissonControl, BetaBinomialControl, chi_square_sf, clopper_pearson_interval, evaluate_sbc_replicates, run_sbc, sample_gamma, sample_beta, sample_poisson, sample_binomial}` (`BD-144`, Talts et al. 2018 SBC rank-histogram & empirical-coverage harness)
 - `junior::{SYNTHETIC_JUNIOR_LABEL, JuniorSeedClass, JuniorCampaignConfig, JuniorReleasePacket, JuniorWorldTruth, JuniorAuditOutput, ClassDetectionStats, HoleGapHypothesisScore, JuniorCampaignScorecard, JuniorScoringHarness}` (`BD-350.S5`, sealed-truth synthetic junior drill-release campaign generator & 90% Clopper–Pearson detector scorer)
+- `company_walls::{SYNTHETIC_COMPANY_LABEL, CompanySiteSpec, CompanyRecordKind, CompanyRecordPayload, CompanyPrincipalRole, CompiledPrincipalFixture, MultiSiteCompanyConfig, MultiSiteCompanyWorld, WallQueryProbeKind, CrossWallQueryPair, generate_multi_site_company_world, generate_cross_wall_query_pairs}` (`BD-135`, synthetic multi-site mining group with JV venture walls, MNPI walls, monotone-taint derived composites, and deterministic cross-wall query-pair generator for `GATE-WALL-01`)
 
 ## 12. Proof obligations
 - `GATE-GEN-01` (sealed truth inaccessible outside scoring harness): `seal.rs` `compile_fail` doctests + `harness::tests::test_sealed_truth_isolation_and_deterministic_replay` + `junior::tests::test_engine_input_has_no_seed_labels`.

@@ -80,3 +80,4 @@ Policy authorization verdicts and audit events (`AccessEvent`, `VerifiedHumanGra
 - `PO-SEC-3`: `test_po_sec_3_human_token_single_use_15min_ttl_and_effect_digest_binding` (`src/human_token.rs`).
 - `PO-SEC-1`: `test_po_sec_1_wall_differential_hides_data_counts_and_absence_across_walls` (`src/wall.rs`).
 - `PO-SEC-2`: `test_po_sec_2_embargoed_and_mnpi_derived_bytes_refused_on_public_export` (`src/wall.rs`).
+- `BD-093` cross-venture, existence-hiding read, pre-release embargo, monotone re-insert, and tamper-evident `AccessLog`: `test_bd093_cross_venture_read_existence_hiding_prerelease_and_log_tamper` (`src/wall.rs`).
