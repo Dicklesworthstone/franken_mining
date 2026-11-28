@@ -696,6 +696,7 @@ dependencies = [
 name = "fmine-cli"
 version = "0.1.0"
 dependencies = [
+ "fmine-acctpack",
  "fmine-array",
  "fmine-calib",
  "fmine-capital",
@@ -711,6 +712,7 @@ dependencies = [
  "fmine-io",
  "fmine-ledger",
  "fmine-lp",
+ "fmine-metalacct",
  "fmine-metrics",
  "fmine-numerics",
  "fmine-object",

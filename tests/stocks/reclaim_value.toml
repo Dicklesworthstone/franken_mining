@@ -1,0 +1,79 @@
+# DESIGN: synthetic one-metal USD stock close with a scheduled reclaim valuation.
+schema = "fmine.stock-value.v1"
+site = "North Basin synthetic"
+element = "Au"
+currency = "USD"
+ownership = "project_total"
+start_ns = 1790812800000000000
+end_ns = 1793491200000000000
+
+[[opening]]
+id = "rom"
+class = "run_of_mine"
+dry_t = "100"
+water_t = "0"
+contained_kg = "4"
+opening_usd = "1000"
+
+[[opening]]
+id = "pile"
+class = "stockpile"
+dry_t = "50"
+water_t = "0"
+contained_kg = "3"
+opening_usd = "900"
+
+[[movement]]
+id = "receive"
+route = "receipt"
+from = "pit"
+to = "rom"
+at_ns = 1791590400000000000
+dry_t = "50"
+water_t = "0"
+contained_kg = "2"
+receipt_usd = "1100"
+
+[[movement]]
+id = "stack"
+route = "transfer"
+from = "rom"
+to = "pile"
+at_ns = 1792454400000000000
+dry_t = "30"
+water_t = "0"
+contained_kg = "1.5"
+
+[[movement]]
+id = "draw"
+route = "issue"
+from = "pile"
+to = "mill"
+at_ns = 1792886400000000000
+dry_t = "20"
+water_t = "0"
+contained_kg = "0.5"
+
+[[valuation]]
+account = "pile"
+policy_revision = "synthetic-stock-1"
+price_basis = "policy_long_term_stockpile"
+price_usd_per_kg = "400"
+completion_usd = "180"
+selling_usd = "30"
+recovery = "scheduled"
+reclaim_at_ns = 1795651200000000000
+card_id = "synthetic-sulphur@1"
+ore_type = "synthetic sulphide"
+stot_pct_mean = "7"
+stot_pct_sd = "0.1"
+sulfide_s_pct_mean = "4"
+corg_pct_mean = "1"
+exposure_days = "5"
+oxidation_rate_per_day = "0.05"
+l1_max_stot_pct = "7"
+l2_max_stot_pct = "8.5"
+recovery_l1 = "0.9"
+recovery_l2 = "0.7"
+recovery_l3 = "0.7"
+oxidation_penalty_per_unit = "1"

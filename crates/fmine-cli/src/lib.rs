@@ -44,6 +44,7 @@ mod route_blend;
 pub mod schedule;
 mod screen_target;
 mod spatial;
+mod stock_value;
 mod tables;
 mod track_record;
 mod track_record_as_of;
@@ -93,6 +94,8 @@ pub enum CliCommand {
     DrillVerifyIndex(drill_verify_index::Command),
     /// Calculate a declared complete cost population under an explicitly selected AISC/AIC definition.
     MetricsCost(cost::Command),
+    /// Value a declared physical stock close and selected reclaim schedules.
+    MetricsStockValue(PathBuf),
     /// Compare unchanged production quantities under explicit named and versioned price decks.
     MetricsGeo(geo::Command),
     /// Explain public AISC or TCC changes using two quarters' original releases.
@@ -641,6 +644,7 @@ fn verb_hint(args: &[String]) -> &'static str {
                         "geo" => return "metrics geo",
                         "waterfall" => return "metrics waterfall",
                         "roce" => return "metrics roce",
+                        "stock-value" => return stock_value::VERB,
                         _ => return "metrics cost",
                     }
                 }
@@ -1304,6 +1308,7 @@ pub fn parse_args(
     if matches!(
         verb,
         "metrics cost"
+            | stock_value::VERB
             | "metrics geo"
             | "metrics waterfall"
             | "metrics roce"
@@ -1343,6 +1348,7 @@ pub fn parse_args(
         let (words, format, root) = common_options(args, default_root)?;
         let command = match verb {
             "metrics cost" => CliCommand::MetricsCost(cost::parse(&words)?),
+            stock_value::VERB => CliCommand::MetricsStockValue(stock_value::parse(&words)?),
             "metrics geo" => CliCommand::MetricsGeo(geo::parse(&words)?),
             "metrics waterfall" if waterfall::worksheets::selected(&words) => {
                 CliCommand::MetricsCopperWaterfall(waterfall::worksheets::parse(&words)?)
@@ -2482,6 +2488,7 @@ pub fn execute_command(cmd: &CliCommand, workspace_root: &Path) -> Envelope {
             drill_verify_index::execute(command, workspace_root)
         }
         CliCommand::MetricsCost(command) => cost::execute(command, workspace_root),
+        CliCommand::MetricsStockValue(input) => stock_value::execute(input, workspace_root),
         CliCommand::MetricsGeo(command) => geo::execute(command, workspace_root),
         CliCommand::MetricsWaterfall(command) => waterfall::execute(command, workspace_root),
         CliCommand::MetricsCopperWaterfall(command) => {
@@ -2867,6 +2874,7 @@ pub fn execute_command(cmd: &CliCommand, workspace_root: &Path) -> Envelope {
                 .collect();
             let verbs = [
                 cost::USAGE,
+                stock_value::USAGE,
                 geo::USAGE,
                 waterfall::USAGE,
                 waterfall::worksheets::USAGE,
@@ -3041,6 +3049,8 @@ pub fn execute_command(cmd: &CliCommand, workspace_root: &Path) -> Envelope {
             payload.push_str(reserve::ROBOT_DOCS_JSON);
             payload.push_str(",\"cost_worksheet\":");
             payload.push_str(cost::ROBOT_DOCS_JSON);
+            payload.push_str(",\"stock_valuation\":");
+            payload.push_str(stock_value::ROBOT_DOCS_JSON);
             payload.push_str(",\"copper_cost_waterfall\":");
             payload.push_str(waterfall::worksheets::ROBOT_DOCS_JSON);
             payload.push_str(",\"guidance_clusters\":");

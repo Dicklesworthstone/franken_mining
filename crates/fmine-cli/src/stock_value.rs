@@ -1,0 +1,622 @@
+//! DESIGN: Read one declared stock worksheet and render the existing Bullion valuation.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+use fmine_acctpack::{
+    NrvCheck, NrvRecovery, NrvTerms, PriceBasis, ReclaimRecovery, SaleableMetal, StockValuation,
+    ValuationTerms, value_stocks,
+};
+use fmine_claim::{AdditivityClass, Claim, Confidentiality, Representation, SpatialSupport};
+use fmine_core::{anchor::SourceAnchor, hash::sha256};
+use fmine_evidence::{EpistemicStatus, EvidenceClass, KnowledgeState, Refusal, RefusalCode};
+use fmine_flow::balance::ExtensiveQuantities;
+use fmine_metalacct::{AccountOpening, Movement, Route, StockBasis, StockClass, StockInput};
+use fmine_recon::stockpile::{MetallurgicalStateRequest, SulfurDegradationCard};
+use fmine_registry::toml_subset::{TomlField, TomlValue, parse_subset};
+use fmine_time::{CivilDate, NS_PER_DAY};
+use fmine_units::{Currency, ExactQty, Money};
+
+use crate::{Envelope, json_string, worksheet_input};
+
+pub(crate) const VERB: &str = "metrics stock-value";
+pub(crate) const USAGE: &str = "metrics stock-value --input <worksheet.toml>";
+const SCHEMA: &str = "fmine.stock-value.v1";
+const BOUNDARY: &str = "Internal valuation from declared inputs. Modeled recovery is conditional and uncalibrated. Posting authority stays with the controller.";
+const SCALE: ExactQty = ExactQty::from_integer(Money::SCALE);
+pub(crate) const ROBOT_DOCS_JSON: &str = r#"{"schema":"fmine.stock-value.v1","command":"metrics stock-value --input <worksheet.toml>","input":"One UTF-8 TOML worksheet up to 1 MiB. One declared element and USD. UTC Unix nanoseconds are integer timestamps. Quantities, USD and fractions are quoted exact decimals.","fields":["schema","site","element","currency","start_ns","end_ns","ownership"],"ownership":"project_total or attributable with explicit interest fraction; all quantities and costs already use this basis","opening":["id","class","dry_t","water_t","contained_kg","opening_usd"],"movement":["id","route","from","to","at_ns","dry_t","water_t","contained_kg"],"routes":"receipt, transfer or issue; only receipt requires receipt_usd. Preserve posting order for ties.","valuation":["account","policy_revision","price_basis","price_usd_per_kg","completion_usd","selling_usd","recovery"],"price_basis":"expected_selling or policy_long_term_stockpile","declared_recovery":["recoverable_kg"],"scheduled_recovery":["reclaim_at_ns","card_id","ore_type","stot_pct_mean","stot_pct_sd","sulfide_s_pct_mean","corg_pct_mean","exposure_days","oxidation_rate_per_day","l1_max_stot_pct","l2_max_stot_pct","recovery_l1","recovery_l2","recovery_l3","oxidation_penalty_per_unit"],"output":"Exact amounts with 10,000 minor units per USD, whole custody close before costing, optional NRV and conditional reclaim bounds, source hash and claim IDs","example":"tests/stocks/reclaim_value.toml"}"#;
+
+pub(crate) fn parse(words: &[String]) -> Result<PathBuf, String> {
+    match words {
+        [group, command, flag, path]
+            if group == "metrics"
+                && command == "stock-value"
+                && flag == "--input"
+                && !path.trim().is_empty()
+                && !path.starts_with("--") =>
+        {
+            Ok(path.into())
+        }
+        _ => Err(USAGE.into()),
+    }
+}
+
+fn invalid(what: impl Into<String>) -> Refusal {
+    Refusal::new(RefusalCode::UndeclaredUnitBasisOrTz107, what)
+}
+
+struct Fields<'a> {
+    label: String,
+    entries: BTreeMap<&'a str, &'a TomlValue>,
+}
+
+impl<'a> Fields<'a> {
+    fn new(label: String, entries: &'a [TomlField]) -> Self {
+        Self {
+            label,
+            entries: entries
+                .iter()
+                .map(|field| (field.key.as_str(), &field.value))
+                .collect(),
+        }
+    }
+
+    fn bad_field(&self, key: &str, expected: &str) -> Refusal {
+        invalid(format!("{} requires {key} as {expected}", self.label))
+    }
+
+    fn text(&mut self, key: &str) -> Result<&'a str, Refusal> {
+        match self.entries.remove(key) {
+            Some(TomlValue::Str(text))
+                if !text.is_empty()
+                    && text.trim() == text
+                    && !text.chars().any(char::is_control) =>
+            {
+                Ok(text)
+            }
+            _ => Err(self.bad_field(key, "a nonblank quoted string")),
+        }
+    }
+
+    fn instant(&mut self, key: &str) -> Result<i64, Refusal> {
+        match self.entries.remove(key) {
+            Some(TomlValue::Int(ns)) => Ok(*ns),
+            _ => Err(self.bad_field(key, "an integer UTC Unix nanosecond")),
+        }
+    }
+
+    fn quantity(&mut self, key: &str) -> Result<ExactQty, Refusal> {
+        ExactQty::from_decimal_str(self.text(key)?)
+            .map_err(|_| self.bad_field(key, "an exact decimal"))
+    }
+
+    fn model_input(&mut self, key: &str, maximum: Option<i128>) -> Result<ExactQty, Refusal> {
+        let exact = self.quantity(key)?;
+        let projected = exact.to_f64();
+        if !projected.is_finite() || exact.signum() < 0 || (exact.signum() != 0 && projected == 0.0)
+        {
+            return Err(self.bad_field(key, "a representable model parameter"));
+        }
+        if let Some(maximum) = maximum {
+            let order = exact
+                .checked_cmp(ExactQty::from_integer(maximum))
+                .map_err(|_| self.bad_field(key, "a model parameter within numeric range"))?;
+            if order.is_gt() {
+                return Err(
+                    self.bad_field(key, "a model parameter inside its exact physical bounds")
+                );
+            }
+        }
+        Ok(exact)
+    }
+
+    fn money(&mut self, key: &str) -> Result<Money, Refusal> {
+        let minor = self
+            .quantity(key)?
+            .checked_mul(SCALE)
+            .map_err(|_| self.bad_field(key, "a representable USD amount"))?;
+        if minor.den() != 1 || minor.signum() < 0 {
+            return Err(self.bad_field(key, "nonnegative USD in exact 0.0001 units"));
+        }
+        Ok(Money::from_minor(Currency::USD, minor.num()))
+    }
+
+    fn masses(&mut self, element: &str) -> Result<ExtensiveQuantities, Refusal> {
+        ExtensiveQuantities::new(
+            self.quantity("dry_t")?,
+            self.quantity("water_t")?,
+            BTreeMap::from([(element.into(), self.quantity("contained_kg")?)]),
+        )
+        .map_err(|error| error.to_refusal())
+    }
+
+    fn finish(self) -> Result<(), Refusal> {
+        if let Some(key) = self.entries.keys().next() {
+            return Err(invalid(format!(
+                "{} has unsupported field {key}",
+                self.label
+            )));
+        }
+        Ok(())
+    }
+}
+
+fn stock_class(value: &str) -> Result<StockClass, Refusal> {
+    Ok(match value {
+        "run_of_mine" => StockClass::RunOfMine,
+        "stockpile" => StockClass::Stockpile,
+        "heap" => StockClass::Heap,
+        "circuit" => StockClass::Circuit,
+        "dore" => StockClass::Dore,
+        "concentrate" => StockClass::Concentrate,
+        "cathode" => StockClass::Cathode,
+        "supplies" => StockClass::Supplies,
+        _ => return Err(invalid(format!("unknown opening stock class {value}"))),
+    })
+}
+
+fn recovery(row: &mut Fields<'_>, account: &str) -> Result<NrvRecovery, Refusal> {
+    match row.text("recovery")? {
+        "declared" => Ok(NrvRecovery::DeclaredKg(row.quantity("recoverable_kg")?)),
+        "scheduled" => {
+            let stot = row.model_input("stot_pct_mean", Some(100))?;
+            let sulfide = row.model_input("sulfide_s_pct_mean", Some(100))?;
+            if sulfide
+                .checked_cmp(stot)
+                .map_err(|_| invalid("sulphur comparison overflows"))?
+                .is_gt()
+            {
+                return Err(invalid("sulphide sulphur cannot exceed total sulphur"));
+            }
+            Ok(NrvRecovery::AtReclaim(ReclaimRecovery {
+                reclaim_at_ns: row.instant("reclaim_at_ns")?,
+                metallurgy: MetallurgicalStateRequest {
+                    stockpile_id: account.into(),
+                    stot_pct_mean: stot.to_f64(),
+                    stot_pct_sd: row.model_input("stot_pct_sd", None)?.to_f64(),
+                    sulfide_s_pct_mean: sulfide.to_f64(),
+                    corg_pct_mean: row.model_input("corg_pct_mean", Some(100))?.to_f64(),
+                    exposure_days: row.model_input("exposure_days", None)?.to_f64(),
+                    oxidation_rate_per_day: row
+                        .model_input("oxidation_rate_per_day", None)?
+                        .to_f64(),
+                    card: SulfurDegradationCard {
+                        card_id: row.text("card_id")?.into(),
+                        ore_type: row.text("ore_type")?.into(),
+                        l1_max_stot_pct: row.model_input("l1_max_stot_pct", Some(100))?.to_f64(),
+                        l2_max_stot_pct: row.model_input("l2_max_stot_pct", Some(100))?.to_f64(),
+                        recovery_l1: row.model_input("recovery_l1", Some(1))?.to_f64(),
+                        recovery_l2: row.model_input("recovery_l2", Some(1))?.to_f64(),
+                        recovery_l3: row.model_input("recovery_l3", Some(1))?.to_f64(),
+                        oxidation_penalty_per_unit: row
+                            .model_input("oxidation_penalty_per_unit", None)?
+                            .to_f64(),
+                    },
+                },
+            }))
+        }
+        _ => Err(invalid("recovery must be declared or scheduled")),
+    }
+}
+
+fn bound<T>(metric: &str, value: T, tag: &str, source: SourceAnchor, coverage: &str) -> Claim<T> {
+    let source = SourceAnchor::new(source.artifact_path, source.artifact_sha256, coverage);
+    Claim::new(
+        metric,
+        value,
+        tag,
+        Representation::Deterministic,
+        SpatialSupport::PeriodAggregate,
+        AdditivityClass::NonAdditive,
+        EvidenceClass::Assumed,
+        EpistemicStatus::KnownKnown,
+        KnowledgeState::Known,
+        Confidentiality::internal(),
+        vec![],
+        vec![],
+        vec![source],
+    )
+}
+
+#[derive(Debug)]
+struct WorksheetValuation {
+    element: String,
+    claim: Claim<StockValuation>,
+}
+
+fn evaluate(text: &str, source: &SourceAnchor) -> Result<WorksheetValuation, Refusal> {
+    if sha256(text.as_bytes()).0 != source.artifact_sha256 {
+        return Err(Refusal::new(
+            RefusalCode::DigestMismatch505,
+            "stock worksheet differs from retained SHA-256",
+        ));
+    }
+    let doc = parse_subset(text).map_err(|error| invalid(error.to_string()))?;
+    let mut top = Fields::new("stock worksheet".into(), &doc.top);
+    if top.text("schema")? != SCHEMA || top.text("currency")? != "USD" {
+        return Err(invalid(
+            "stock worksheet requires fmine.stock-value.v1 and USD",
+        ));
+    }
+    let element = top.text("element")?;
+    let basis = match top.text("ownership")? {
+        "project_total" => StockBasis::ProjectTotal,
+        "attributable" => StockBasis::Attributable {
+            interest: top.quantity("interest")?,
+        },
+        _ => return Err(invalid("ownership must be project_total or attributable")),
+    };
+    let mut stock = StockInput {
+        site: top.text("site")?.into(),
+        basis,
+        start_ns: top.instant("start_ns")?,
+        end_ns: top.instant("end_ns")?,
+        tracked_elements: BTreeSet::from([element.into()]),
+        openings: BTreeMap::new(),
+        movements: Vec::new(),
+    };
+    top.finish()?;
+    let mut opening_costs = BTreeMap::new();
+    let mut receipt_costs = BTreeMap::new();
+    let mut nrv_by_account = BTreeMap::new();
+    for section in &doc.rows {
+        let mut row = Fields::new(
+            format!("{} line {}", section.table, section.line),
+            &section.fields,
+        );
+        match section.table.as_str() {
+            "opening" => {
+                let id = row.text("id")?;
+                let opening = AccountOpening {
+                    class: stock_class(row.text("class")?)?,
+                    quantity: row.masses(element)?,
+                };
+                if stock.openings.insert(id.into(), opening).is_some() {
+                    return Err(invalid(format!("duplicate opening account {id}")));
+                }
+                opening_costs.insert(id.into(), row.money("opening_usd")?);
+            }
+            "movement" => {
+                let id = row.text("id")?;
+                let from = row.text("from")?.to_owned();
+                let to = row.text("to")?.to_owned();
+                let route = match row.text("route")? {
+                    "receipt" => {
+                        if receipt_costs
+                            .insert(id.into(), row.money("receipt_usd")?)
+                            .is_some()
+                        {
+                            return Err(invalid(format!("duplicate receipt {id}")));
+                        }
+                        Route::Receipt {
+                            source: from,
+                            into: to,
+                        }
+                    }
+                    "transfer" => Route::Transfer { from, into: to },
+                    "issue" => Route::Issue {
+                        from,
+                        destination: to,
+                    },
+                    _ => return Err(invalid("route must be receipt, transfer or issue")),
+                };
+                stock.movements.push(Movement {
+                    id: id.into(),
+                    at_ns: row.instant("at_ns")?,
+                    route,
+                    quantity: row.masses(element)?,
+                });
+            }
+            "valuation" => {
+                let account = row.text("account")?;
+                let price_basis = match row.text("price_basis")? {
+                    "expected_selling" => PriceBasis::ExpectedSelling,
+                    "policy_long_term_stockpile" => PriceBasis::PolicyLongTermStockpile,
+                    _ => return Err(invalid("unknown valuation price basis")),
+                };
+                let quote = SaleableMetal {
+                    recovery: recovery(&mut row, account)?,
+                    price_per_kg: row.money("price_usd_per_kg")?,
+                };
+                let terms = NrvTerms {
+                    policy_revision: row.text("policy_revision")?.into(),
+                    price_basis,
+                    metals: BTreeMap::from([(element.into(), quote)]),
+                    completion_cost: row.money("completion_usd")?,
+                    selling_cost: row.money("selling_usd")?,
+                };
+                if nrv_by_account.insert(account.into(), terms).is_some() {
+                    return Err(invalid(format!("duplicate valuation for {account}")));
+                }
+            }
+            _ => {
+                return Err(invalid(format!(
+                    "unsupported stock worksheet section {}",
+                    section.table
+                )));
+            }
+        }
+        row.finish()?;
+    }
+    let tag = stock.canonical_tag();
+    let stock = bound(
+        fmine_metalacct::INPUT_METRIC,
+        stock,
+        &tag,
+        source.clone(),
+        "worksheet: physical openings and movements",
+    );
+    let terms = ValuationTerms {
+        stock_source: stock.claim_id,
+        currency: Currency::USD,
+        opening_costs,
+        receipt_costs,
+        nrv_by_account,
+    };
+    let tag = terms.canonical_tag();
+    let terms = bound(
+        fmine_acctpack::TERMS_METRIC,
+        terms,
+        &tag,
+        source.clone(),
+        "worksheet: opening/receipt costs and valuation terms",
+    );
+    Ok(WorksheetValuation {
+        element: element.into(),
+        claim: value_stocks(&stock, &terms)?,
+    })
+}
+
+fn exact_text(value: ExactQty) -> String {
+    if value.den() == 1 {
+        value.num().to_string()
+    } else {
+        format!("{}/{}", value.num(), value.den())
+    }
+}
+
+fn exact_json(value: ExactQty) -> String {
+    json_string(&exact_text(value))
+}
+
+fn usd(value: ExactQty) -> String {
+    value
+        .checked_div(SCALE)
+        .map(exact_text)
+        .unwrap_or_else(|_| format!("{} × 0.0001", exact_text(value)))
+}
+
+fn nrv_json(check: &NrvCheck) -> String {
+    let modeled = check.reclaim_by_element.iter().map(|(element, estimate)| {
+        format!(r#"{{"element":{},"card_id":{},"reclaim_at_ns":"{}","expected_fraction":{},"fraction_sd":{},"fraction_range":[{},{}],"recoverable_kg":{}}}"#,
+            json_string(element), json_string(&estimate.card_id), estimate.reclaim_at_ns,
+            exact_json(estimate.expected_fraction), exact_json(estimate.fraction_sd),
+            exact_json(estimate.fraction_range[0]), exact_json(estimate.fraction_range[1]), exact_json(estimate.recoverable_kg))
+    }).collect::<Vec<_>>().join(",");
+    let bounds = check.reclaim_bounds.as_ref().map_or_else(
+        || "null".into(),
+        |bounds| {
+            format!(
+                r#"{{"reclaim_at_ns":"{}","nrv_minor":[{},{}],"headroom_minor":[{},{}]}}"#,
+                bounds.reclaim_at_ns,
+                exact_json(bounds.nrv_minor[0]),
+                exact_json(bounds.nrv_minor[1]),
+                exact_json(bounds.headroom_minor[0]),
+                exact_json(bounds.headroom_minor[1])
+            )
+        },
+    );
+    format!(
+        r#"{{"policy_revision":{},"price_basis":{},"gross_proceeds_minor":{},"completion_minor":{},"selling_minor":{},"nrv_minor":{},"headroom_minor":{},"cost_minor_per_recoverable_troy_oz":{},"recoveries":[{modeled}],"reclaim_bounds":{bounds}}}"#,
+        json_string(&check.policy_revision),
+        json_string(match check.price_basis {
+            PriceBasis::ExpectedSelling => "expected_selling",
+            PriceBasis::PolicyLongTermStockpile => "policy_long_term_stockpile",
+        }),
+        exact_json(check.gross_proceeds_minor),
+        exact_json(check.completion_minor),
+        exact_json(check.selling_minor),
+        exact_json(check.nrv_minor),
+        exact_json(check.headroom_minor),
+        check
+            .cost_minor_per_recoverable_troy_oz
+            .map_or_else(|| "null".into(), exact_json)
+    )
+}
+
+fn utc_day(ns: i64) -> String {
+    let CivilDate { year, month, day } = CivilDate::from_epoch_days(ns.div_euclid(NS_PER_DAY));
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+fn render(worksheet: &WorksheetValuation, source: &SourceAnchor, source_bytes: usize) -> Envelope {
+    let result = &worksheet.claim;
+    let value = &result.value;
+    let (ownership, interest) = match value.basis {
+        StockBasis::ProjectTotal => ("project_total", None),
+        StockBasis::Attributable { interest } => ("attributable", Some(interest)),
+    };
+    let mut markdown = format!(
+        "# Stock valuation for {}\n\nValued element is {}. Ownership is {}{}. The stock close falls on {} UTC.\n\n| Account | Carrying cost (USD) | NRV (USD) | Headroom (USD) | Reclaim headroom range (USD) | Reclaim date (UTC) |\n|---|---:|---:|---:|---:|---|\n",
+        worksheet_input::markdown_cell(&value.site),
+        worksheet_input::markdown_cell(&worksheet.element),
+        ownership,
+        interest.map_or_else(String::new, |i| format!(" at interest {}", exact_text(i))),
+        utc_day(value.end_ns)
+    );
+    let mut accounts = Vec::new();
+    for (id, account) in &value.accounts {
+        let cell = worksheet_input::markdown_cell(id);
+        let carrying = usd(account.carrying_minor);
+        let nrv = if let Some(check) = &account.nrv {
+            let (range, reclaim_day) = check.reclaim_bounds.as_ref().map_or_else(
+                || ("—".into(), "—".into()),
+                |bounds| {
+                    (
+                        format!(
+                            "{} to {}",
+                            usd(bounds.headroom_minor[0]),
+                            usd(bounds.headroom_minor[1])
+                        ),
+                        utc_day(bounds.reclaim_at_ns),
+                    )
+                },
+            );
+            let _ = writeln!(
+                &mut markdown,
+                "| {cell} | {carrying} | {} | {} | {range} | {reclaim_day} |",
+                usd(check.nrv_minor),
+                usd(check.headroom_minor)
+            );
+            nrv_json(check)
+        } else {
+            let _ = writeln!(&mut markdown, "| {cell} | {carrying} | — | — | — | — |");
+            "null".into()
+        };
+        accounts.push(format!(
+            r#"{{"id":{},"carrying_minor":{},"nrv":{nrv}}}"#,
+            json_string(id),
+            exact_json(account.carrying_minor)
+        ));
+    }
+    let _ = writeln!(
+        &mut markdown,
+        "\nClosing cost is USD {}. Issued cost is USD {}.\n\nSource SHA-256 `{}`.\n\n{BOUNDARY}",
+        usd(value.closing_cost_minor),
+        usd(value.issued_cost_minor),
+        fmine_core::Digest32(source.artifact_sha256)
+    );
+    let parents = result
+        .parents
+        .iter()
+        .map(|id| json_string(&id.to_string()))
+        .collect::<Vec<_>>()
+        .join(",");
+    let payload = format!(
+        r#"{{"schema":"{SCHEMA}","site":{},"element":{},"ownership":"{ownership}","interest":{},"start_ns":"{}","end_ns":"{}","currency":"USD","minor_per_usd":10000,"evidence":"assumed","confidentiality":"internal","source":{},"claim_id":{},"parents":[{parents}],"closing_cost_minor":{},"issued_cost_minor":{},"accounts":[{}]}}"#,
+        json_string(&value.site),
+        json_string(&worksheet.element),
+        interest.map_or_else(|| "null".into(), exact_json),
+        value.start_ns,
+        value.end_ns,
+        worksheet_input::source_json(source, source_bytes),
+        json_string(&result.claim_id.to_string()),
+        exact_json(value.closing_cost_minor),
+        exact_json(value.issued_cost_minor),
+        accounts.join(",")
+    );
+    let mut envelope = Envelope::ok(VERB, payload, vec![]);
+    envelope.no_claim = Some(BOUNDARY);
+    envelope.rendered_markdown = Some(markdown);
+    envelope
+}
+
+pub(crate) fn execute(input: &Path, root: &Path) -> Envelope {
+    let run = || {
+        let (text, source) =
+            worksheet_input::read(&root.join(input), "stock worksheet", 1024 * 1024)?;
+        Ok(render(&evaluate(&text, &source)?, &source, text.len()))
+    };
+    run().unwrap_or_else(|refusal| Envelope::refused(VERB, refusal, vec![]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SOURCE: &str = include_str!("../../../tests/stocks/reclaim_value.toml");
+
+    fn anchor(text: &str) -> SourceAnchor {
+        SourceAnchor::new("synthetic.toml", sha256(text.as_bytes()).0, "worksheet")
+    }
+
+    #[test]
+    fn worksheet_refuses_invalid_price_basis_fields_source_and_model_boundary() {
+        for (from, to, expected) in [
+            ("currency = \"USD\"", "currency = \"CAD\"", "FMINE-REF-107"),
+            (
+                "ownership = \"project_total\"",
+                "ownership = \"project_total\"\ninterest = \"0.6\"",
+                "FMINE-REF-107",
+            ),
+            (
+                "receipt_usd = \"1100\"",
+                "receipt_usd = \"1100.00001\"",
+                "FMINE-REF-107",
+            ),
+            (
+                "price_usd_per_kg = \"400\"",
+                "wet_price = \"400\"",
+                "FMINE-REF-107",
+            ),
+            (
+                "recovery_l1 = \"0.9\"",
+                "recovery_l1 = \"1.000000000000000001\"",
+                "FMINE-REF-107",
+            ),
+            (
+                "reclaim_at_ns = 1795651200000000000",
+                "reclaim_at_ns = 1793491199999999999",
+                "FMINE-REF-102",
+            ),
+        ] {
+            let changed = SOURCE.replace(from, to);
+            assert_ne!(changed, SOURCE);
+            assert_eq!(
+                evaluate(&changed, &anchor(&changed)).unwrap_err().code,
+                expected,
+                "{from}"
+            );
+        }
+        let internal_receipt = SOURCE.replace("from = \"pit\"", "from = \"pile\"");
+        let refusal = evaluate(&internal_receipt, &anchor(&internal_receipt)).unwrap_err();
+        assert_eq!(refusal.code, "FMINE-REF-107");
+        assert!(
+            refusal
+                .what
+                .ends_with(": invalid route for movement receive")
+        );
+        let mutated = format!("{SOURCE}\n# different bytes\n");
+        assert_eq!(
+            evaluate(&mutated, &anchor(SOURCE)).unwrap_err().code,
+            "FMINE-REF-505"
+        );
+    }
+
+    #[test]
+    fn worksheet_supports_cost_only_and_same_basis_declared_valuation() {
+        let (costs, _) = SOURCE.split_once("[[valuation]]").unwrap();
+        let cost_only = evaluate(costs, &anchor(costs)).unwrap().claim;
+        assert_eq!(
+            cost_only.value.closing_cost_minor,
+            ExactQty::from_integer(26_700_000)
+        );
+        assert!(
+            cost_only
+                .value
+                .accounts
+                .values()
+                .all(|account| account.nrv.is_none())
+        );
+
+        let valuation = "[[valuation]]\naccount = \"pile\"\npolicy_revision = \"synthetic\"\nprice_basis = \"expected_selling\"\nprice_usd_per_kg = \"400\"\ncompletion_usd = \"180\"\nselling_usd = \"30\"\nrecovery = \"declared\"\nrecoverable_kg = \"3\"\n";
+        let attributable = costs.replace(
+            "ownership = \"project_total\"",
+            "ownership = \"attributable\"\ninterest = \"0.6\"",
+        );
+        let text = format!("{attributable}{valuation}");
+        let result = evaluate(&text, &anchor(&text)).unwrap().claim;
+        assert_eq!(
+            result.value.basis,
+            StockBasis::Attributable {
+                interest: ExactQty::new(3, 5).unwrap()
+            }
+        );
+        let nrv = result.value.accounts["pile"].nrv.as_ref().unwrap();
+        assert_eq!(nrv.nrv_minor, ExactQty::from_integer(9_900_000));
+        assert!(nrv.reclaim_bounds.is_none());
+        assert_eq!(result.parents.len(), 2);
+        assert_eq!(result.anchors.len(), 2);
+    }
+}

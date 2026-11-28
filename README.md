@@ -1308,6 +1308,19 @@ inputs use major USD units with at most four decimal places. Quantities and shar
 fractions. The calculation does not pass through floating point, and JSON retains exact rational results
 and complete canonical input/output Claims, bound to the actual worksheet and metric-registry hashes.
 
+### Value stock on its scheduled reclaim date
+
+```bash
+cargo run -p fmine-cli -- metrics stock-value --input tests/stocks/reclaim_value.toml --format markdown
+```
+
+The [synthetic worksheet](tests/stocks/reclaim_value.toml) declares opening stock and receipt costs,
+posted movements, an ownership basis and a reclaim schedule for one metal in USD. The command
+replays the physical stock close and applies dry-tonne moving-average costing. The synthetic pile's
+NRV is **USD 974** against **USD 990** of carrying cost, with modeled headroom of **−176 to +144 USD**.
+Use `--json` for exact rational values, the recovery card results and the worksheet SHA-256.
+Use `robot-docs` for the field list. Omitting valuation rows returns the cost close on its own.
+
 ### Classify project costs before calculating AISC and AIC
 
 DESIGN (BD-060/061): optional `[[project_cost]]` rows carry the assumptions needed by the registered
