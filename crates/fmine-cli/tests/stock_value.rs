@@ -43,6 +43,8 @@ fn stock_value_reports_exact_reclaim_headroom_from_bound_worksheet()
         r#""nrv_minor":["8140000","11340000"],"headroom_minor":["-1760000","1440000"]"#,
         r#""expected_fraction":"37/50""#,
         r#""reclaim_at_ns":"1795651200000000000""#,
+        r#""id":"earlier","account":"pile","reclaim_at_ns":"1793923200000000000","delta_nrv_minor":"640000""#,
+        r#""id":"one-hour-later","account":"pile","reclaim_at_ns":"1795654800000000000","delta_nrv_minor":"-166666/125""#,
         r#""confidentiality":"internal""#,
         &format!(r#""sha256":"{sha}""#),
     ] {
@@ -64,7 +66,11 @@ fn stock_value_markdown_and_robot_docs_expose_the_operator_path()
     ])?;
     assert!(report.status.success());
     let report = String::from_utf8(report.stdout)?;
-    assert!(report.contains("| pile | 990 | 974 | -16 | -176 to 144 | 2026-11-26 |"));
+    assert!(report.contains("| pile | 990 | 974 | -16 | -176 to 144 | 2026-11-26T00:00:00Z |"));
+    assert!(report.contains("| earlier | pile | 2026-11-06T00:00:00Z | 1038 | 64 | 48 |"));
+    assert!(report.contains(
+        "| one-hour-later | pile | 2026-11-26T01:00:00Z | 973.8666672 | -0.1333328 | -16.1333328 |"
+    ));
     assert!(report.contains("Source SHA-256"));
     let docs = run(&["robot-docs", "--json"])?;
     assert!(docs.status.success());

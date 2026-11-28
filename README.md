@@ -1319,6 +1319,10 @@ posted movements, an ownership basis and a reclaim schedule for one metal in USD
 replays the physical stock close and applies dry-tonne moving-average costing. The synthetic pile's
 NRV is **USD 974** against **USD 990** of carrying cost, with modeled headroom of **−176 to +144 USD**.
 Use `--json` for exact rational values, the recovery card results and the worksheet SHA-256.
+Each optional `[[reclaim_option]]` supplies an ID, an account with scheduled recovery, and an exact
+UTC reclaim instant. The comparison uses the same stock close, prices and costs. In the example,
+reclaiming on November 6 raises NRV by USD 64 against the November 26 baseline. The one-hour delay
+on November 26 is also visible with its distinct UTC instant and exact change in value.
 Use `robot-docs` for the field list. Omitting valuation rows returns the cost close on its own.
 
 ### Classify project costs before calculating AISC and AIC

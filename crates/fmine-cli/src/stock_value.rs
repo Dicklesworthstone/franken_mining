@@ -8,14 +8,17 @@ use fmine_acctpack::{
     NrvCheck, NrvRecovery, NrvTerms, PriceBasis, ReclaimRecovery, SaleableMetal, StockValuation,
     ValuationTerms, value_stocks,
 };
-use fmine_claim::{AdditivityClass, Claim, Confidentiality, Representation, SpatialSupport};
+use fmine_calib::record::format_utc;
+use fmine_claim::{
+    AdditivityClass, Claim, ClaimId, Confidentiality, Representation, SpatialSupport,
+};
 use fmine_core::{anchor::SourceAnchor, hash::sha256};
 use fmine_evidence::{EpistemicStatus, EvidenceClass, KnowledgeState, Refusal, RefusalCode};
 use fmine_flow::balance::ExtensiveQuantities;
 use fmine_metalacct::{AccountOpening, Movement, Route, StockBasis, StockClass, StockInput};
 use fmine_recon::stockpile::{MetallurgicalStateRequest, SulfurDegradationCard};
 use fmine_registry::toml_subset::{TomlField, TomlValue, parse_subset};
-use fmine_time::{CivilDate, NS_PER_DAY};
+use fmine_time::NS_PER_SEC;
 use fmine_units::{Currency, ExactQty, Money};
 
 use crate::{Envelope, json_string, worksheet_input};
@@ -25,7 +28,12 @@ pub(crate) const USAGE: &str = "metrics stock-value --input <worksheet.toml>";
 const SCHEMA: &str = "fmine.stock-value.v1";
 const BOUNDARY: &str = "Internal valuation from declared inputs. Modeled recovery is conditional and uncalibrated. Posting authority stays with the controller.";
 const SCALE: ExactQty = ExactQty::from_integer(Money::SCALE);
-pub(crate) const ROBOT_DOCS_JSON: &str = r#"{"schema":"fmine.stock-value.v1","command":"metrics stock-value --input <worksheet.toml>","input":"One UTF-8 TOML worksheet up to 1 MiB. One declared element and USD. UTC Unix nanoseconds are integer timestamps. Quantities, USD and fractions are quoted exact decimals.","fields":["schema","site","element","currency","start_ns","end_ns","ownership"],"ownership":"project_total or attributable with explicit interest fraction; all quantities and costs already use this basis","opening":["id","class","dry_t","water_t","contained_kg","opening_usd"],"movement":["id","route","from","to","at_ns","dry_t","water_t","contained_kg"],"routes":"receipt, transfer or issue; only receipt requires receipt_usd. Preserve posting order for ties.","valuation":["account","policy_revision","price_basis","price_usd_per_kg","completion_usd","selling_usd","recovery"],"price_basis":"expected_selling or policy_long_term_stockpile","declared_recovery":["recoverable_kg"],"scheduled_recovery":["reclaim_at_ns","card_id","ore_type","stot_pct_mean","stot_pct_sd","sulfide_s_pct_mean","corg_pct_mean","exposure_days","oxidation_rate_per_day","l1_max_stot_pct","l2_max_stot_pct","recovery_l1","recovery_l2","recovery_l3","oxidation_penalty_per_unit"],"output":"Exact amounts with 10,000 minor units per USD, whole custody close before costing, optional NRV and conditional reclaim bounds, source hash and claim IDs","example":"tests/stocks/reclaim_value.toml"}"#;
+const MAX_RECLAIM_OPTIONS: usize = 32;
+pub(crate) const ROBOT_DOCS_JSON: &str = concat!(
+    r#"{"schema":"fmine.stock-value.v1","command":"metrics stock-value --input <worksheet.toml>","input":"One UTF-8 TOML worksheet up to 1 MiB. One declared element and USD. UTC Unix nanoseconds are integer timestamps. Quantities, USD and fractions are quoted exact decimals.","fields":["schema","site","element","currency","start_ns","end_ns","ownership"],"ownership":"project_total or attributable with explicit interest fraction; all quantities and costs already use this basis","opening":["id","class","dry_t","water_t","contained_kg","opening_usd"],"movement":["id","route","from","to","at_ns","dry_t","water_t","contained_kg"],"routes":"receipt, transfer or issue; only receipt requires receipt_usd. Preserve posting order for ties.","#,
+    r#""valuation":["account","policy_revision","price_basis","price_usd_per_kg","completion_usd","selling_usd","recovery"],"price_basis":"expected_selling or policy_long_term_stockpile","declared_recovery":["recoverable_kg"],"scheduled_recovery":["reclaim_at_ns","card_id","ore_type","stot_pct_mean","stot_pct_sd","sulfide_s_pct_mean","corg_pct_mean","exposure_days","oxidation_rate_per_day","l1_max_stot_pct","l2_max_stot_pct","recovery_l1","recovery_l2","recovery_l3","oxidation_penalty_per_unit"],"#,
+    r#""reclaim_option":{"fields":["id","account","reclaim_at_ns"],"rules":"Up to 32 separate options with unique IDs and unique instants per account, each differing from its scheduled baseline. Each option varies that account's time against the same close, card, prices and costs."},"output":"Exact amounts with 10,000 minor units per USD, whole custody close before costing, optional NRV and conditional reclaim bounds, source hash and claim IDs","example":"tests/stocks/reclaim_value.toml"}"#,
+);
 
 pub(crate) fn parse(words: &[String]) -> Result<PathBuf, String> {
     match words {
@@ -223,6 +231,115 @@ fn bound<T>(metric: &str, value: T, tag: &str, source: SourceAnchor, coverage: &
 struct WorksheetValuation {
     element: String,
     claim: Claim<StockValuation>,
+    reclaim_options: Vec<ReclaimOptionValue>,
+}
+
+#[derive(Debug)]
+struct ReclaimOption {
+    id: String,
+    account: String,
+    at_ns: i64,
+    line: usize,
+}
+
+#[derive(Debug)]
+struct ReclaimOptionValue {
+    option: ReclaimOption,
+    nrv: NrvCheck,
+    delta_nrv_minor: ExactQty,
+    claim_id: ClaimId,
+    terms_claim_id: ClaimId,
+}
+
+fn value_reclaim_options(
+    stock: &Claim<StockInput>,
+    terms: &Claim<ValuationTerms>,
+    baseline: &StockValuation,
+    element: &str,
+    options: Vec<ReclaimOption>,
+    source: &SourceAnchor,
+) -> Result<Vec<ReclaimOptionValue>, Refusal> {
+    let mut ids = BTreeSet::new();
+    let mut instants = BTreeSet::new();
+    let mut values = Vec::with_capacity(options.len());
+    for option in options {
+        if !ids.insert(option.id.clone())
+            || !instants.insert((option.account.clone(), option.at_ns))
+        {
+            return Err(invalid(format!(
+                "duplicate reclaim option or account time at line {}",
+                option.line
+            )));
+        }
+        let unsupported = || {
+            Refusal::new(
+                RefusalCode::SupportMismatch102,
+                format!(
+                    "reclaim option {} requires scheduled baseline recovery for {}",
+                    option.id, option.account
+                ),
+            )
+        };
+        let mut changed_terms = terms.value.clone();
+        let quote = changed_terms
+            .nrv_by_account
+            .get_mut(&option.account)
+            .and_then(|account| account.metals.get_mut(element))
+            .ok_or_else(unsupported)?;
+        let NrvRecovery::AtReclaim(recovery) = &mut quote.recovery else {
+            return Err(unsupported());
+        };
+        if recovery.reclaim_at_ns == option.at_ns {
+            return Err(invalid(format!(
+                "reclaim option {} repeats the baseline instant",
+                option.id
+            )));
+        }
+        recovery.reclaim_at_ns = option.at_ns;
+        let tag = changed_terms.canonical_tag();
+        let changed_terms = bound(
+            fmine_acctpack::TERMS_METRIC,
+            changed_terms,
+            &tag,
+            source.clone(),
+            &format!(
+                "worksheet: valuation terms and reclaim option at line {}",
+                option.line
+            ),
+        );
+        let result = value_stocks(stock, &changed_terms)?;
+        let mut accounts = result.value.accounts;
+        let base = baseline
+            .accounts
+            .get(&option.account)
+            .ok_or_else(unsupported)?;
+        let changed = accounts.remove(&option.account).ok_or_else(unsupported)?;
+        let nrv = changed.nrv.ok_or_else(unsupported)?;
+        let base_nrv = base.nrv.as_ref().ok_or_else(unsupported)?;
+        if changed.carrying_minor != base.carrying_minor {
+            return Err(Refusal::new(
+                RefusalCode::NumericalCertificateFailed207,
+                "reclaim timing changed carrying cost",
+            ));
+        }
+        let delta = nrv
+            .nrv_minor
+            .checked_sub(base_nrv.nrv_minor)
+            .map_err(|error| {
+                Refusal::new(
+                    RefusalCode::NumericalCertificateFailed207,
+                    error.to_string(),
+                )
+            })?;
+        values.push(ReclaimOptionValue {
+            option,
+            nrv,
+            delta_nrv_minor: delta,
+            claim_id: result.claim_id,
+            terms_claim_id: changed_terms.claim_id,
+        });
+    }
+    Ok(values)
 }
 
 fn evaluate(text: &str, source: &SourceAnchor) -> Result<WorksheetValuation, Refusal> {
@@ -260,6 +377,7 @@ fn evaluate(text: &str, source: &SourceAnchor) -> Result<WorksheetValuation, Ref
     let mut opening_costs = BTreeMap::new();
     let mut receipt_costs = BTreeMap::new();
     let mut nrv_by_account = BTreeMap::new();
+    let mut reclaim_options = Vec::new();
     for section in &doc.rows {
         let mut row = Fields::new(
             format!("{} line {}", section.table, section.line),
@@ -330,6 +448,19 @@ fn evaluate(text: &str, source: &SourceAnchor) -> Result<WorksheetValuation, Ref
                     return Err(invalid(format!("duplicate valuation for {account}")));
                 }
             }
+            "reclaim_option" => {
+                if reclaim_options.len() == MAX_RECLAIM_OPTIONS {
+                    return Err(invalid(format!(
+                        "at most {MAX_RECLAIM_OPTIONS} reclaim options are supported"
+                    )));
+                }
+                reclaim_options.push(ReclaimOption {
+                    id: row.text("id")?.into(),
+                    account: row.text("account")?.into(),
+                    at_ns: row.instant("reclaim_at_ns")?,
+                    line: section.line,
+                });
+            }
             _ => {
                 return Err(invalid(format!(
                     "unsupported stock worksheet section {}",
@@ -362,9 +493,19 @@ fn evaluate(text: &str, source: &SourceAnchor) -> Result<WorksheetValuation, Ref
         source.clone(),
         "worksheet: opening/receipt costs and valuation terms",
     );
+    let claim = value_stocks(&stock, &terms)?;
+    let reclaim_options = value_reclaim_options(
+        &stock,
+        &terms,
+        &claim.value,
+        element,
+        reclaim_options,
+        source,
+    )?;
     Ok(WorksheetValuation {
         element: element.into(),
-        claim: value_stocks(&stock, &terms)?,
+        claim,
+        reclaim_options,
     })
 }
 
@@ -381,10 +522,34 @@ fn exact_json(value: ExactQty) -> String {
 }
 
 fn usd(value: ExactQty) -> String {
-    value
-        .checked_div(SCALE)
-        .map(exact_text)
-        .unwrap_or_else(|_| format!("{} × 0.0001", exact_text(value)))
+    let Ok(amount) = value.checked_div(SCALE) else {
+        return format!("{} × 0.0001", exact_text(value));
+    };
+    let denominator = amount.den().unsigned_abs();
+    let mut factors = denominator;
+    for prime in [2, 5] {
+        while factors.is_multiple_of(prime) {
+            factors /= prime;
+        }
+    }
+    if factors != 1 {
+        return exact_text(amount);
+    }
+    let magnitude = amount.num().unsigned_abs();
+    let sign = if amount.signum() < 0 { "-" } else { "" };
+    let mut text = format!("{sign}{}", magnitude / denominator);
+    let mut remainder = magnitude % denominator;
+    if remainder != 0 {
+        text.push('.');
+    }
+    while remainder != 0 {
+        let Some(shifted) = remainder.checked_mul(10) else {
+            return exact_text(amount);
+        };
+        text.push(char::from(b'0' + (shifted / denominator) as u8));
+        remainder = shifted % denominator;
+    }
+    text
 }
 
 fn nrv_json(check: &NrvCheck) -> String {
@@ -425,9 +590,55 @@ fn nrv_json(check: &NrvCheck) -> String {
     )
 }
 
-fn utc_day(ns: i64) -> String {
-    let CivilDate { year, month, day } = CivilDate::from_epoch_days(ns.div_euclid(NS_PER_DAY));
-    format!("{year:04}-{month:02}-{day:02}")
+fn utc_time(ns: i64) -> String {
+    let seconds = format_utc(ns.div_euclid(NS_PER_SEC));
+    let fraction = ns.rem_euclid(NS_PER_SEC);
+    if fraction != 0
+        && let Some(prefix) = seconds.strip_suffix('Z')
+    {
+        return format!("{prefix}.{fraction:09}Z");
+    }
+    seconds
+}
+
+fn headroom_range(check: &NrvCheck) -> String {
+    check.reclaim_bounds.as_ref().map_or_else(
+        || "—".into(),
+        |bounds| {
+            format!(
+                "{} to {}",
+                usd(bounds.headroom_minor[0]),
+                usd(bounds.headroom_minor[1])
+            )
+        },
+    )
+}
+
+fn render_reclaim_options(options: &[ReclaimOptionValue], markdown: &mut String) -> String {
+    if options.is_empty() {
+        return String::new();
+    }
+    markdown.push_str("\n## Reclaim timing options\n\nAll options use the worksheet’s stock close, prices and costs.\n\n| Option | Account | Reclaim (UTC) | NRV (USD) | NRV change (USD) | Headroom (USD) | Headroom range (USD) |\n|---|---|---|---:|---:|---:|---:|\n");
+    let mut json = Vec::with_capacity(options.len());
+    for result in options {
+        let option = &result.option;
+        let nrv = &result.nrv;
+        let _ = writeln!(
+            markdown,
+            "| {} | {} | {} | {} | {} | {} | {} |",
+            worksheet_input::markdown_cell(&option.id),
+            worksheet_input::markdown_cell(&option.account),
+            utc_time(option.at_ns),
+            usd(nrv.nrv_minor),
+            usd(result.delta_nrv_minor),
+            usd(nrv.headroom_minor),
+            headroom_range(nrv)
+        );
+        json.push(format!(r#"{{"id":{},"account":{},"reclaim_at_ns":"{}","delta_nrv_minor":{},"claim_id":{},"terms_claim_id":{},"nrv":{}}}"#,
+            json_string(&option.id), json_string(&option.account), option.at_ns, exact_json(result.delta_nrv_minor),
+            json_string(&result.claim_id.to_string()), json_string(&result.terms_claim_id.to_string()), nrv_json(nrv)));
+    }
+    format!(",\"reclaim_options\":[{}]", json.join(","))
 }
 
 fn render(worksheet: &WorksheetValuation, source: &SourceAnchor, source_bytes: usize) -> Envelope {
@@ -438,34 +649,26 @@ fn render(worksheet: &WorksheetValuation, source: &SourceAnchor, source_bytes: u
         StockBasis::Attributable { interest } => ("attributable", Some(interest)),
     };
     let mut markdown = format!(
-        "# Stock valuation for {}\n\nValued element is {}. Ownership is {}{}. The stock close falls on {} UTC.\n\n| Account | Carrying cost (USD) | NRV (USD) | Headroom (USD) | Reclaim headroom range (USD) | Reclaim date (UTC) |\n|---|---:|---:|---:|---:|---|\n",
+        "# Stock valuation for {}\n\nValued element is {}. Ownership is {}{}. The stock close is {}.\n\n| Account | Carrying cost (USD) | NRV (USD) | Headroom (USD) | Reclaim headroom range (USD) | Reclaim (UTC) |\n|---|---:|---:|---:|---:|---|\n",
         worksheet_input::markdown_cell(&value.site),
         worksheet_input::markdown_cell(&worksheet.element),
         ownership,
         interest.map_or_else(String::new, |i| format!(" at interest {}", exact_text(i))),
-        utc_day(value.end_ns)
+        utc_time(value.end_ns)
     );
     let mut accounts = Vec::new();
     for (id, account) in &value.accounts {
         let cell = worksheet_input::markdown_cell(id);
         let carrying = usd(account.carrying_minor);
         let nrv = if let Some(check) = &account.nrv {
-            let (range, reclaim_day) = check.reclaim_bounds.as_ref().map_or_else(
-                || ("—".into(), "—".into()),
-                |bounds| {
-                    (
-                        format!(
-                            "{} to {}",
-                            usd(bounds.headroom_minor[0]),
-                            usd(bounds.headroom_minor[1])
-                        ),
-                        utc_day(bounds.reclaim_at_ns),
-                    )
-                },
-            );
+            let range = headroom_range(check);
+            let reclaim_time = check
+                .reclaim_bounds
+                .as_ref()
+                .map_or_else(|| "—".into(), |bounds| utc_time(bounds.reclaim_at_ns));
             let _ = writeln!(
                 &mut markdown,
-                "| {cell} | {carrying} | {} | {} | {range} | {reclaim_day} |",
+                "| {cell} | {carrying} | {} | {} | {range} | {reclaim_time} |",
                 usd(check.nrv_minor),
                 usd(check.headroom_minor)
             );
@@ -480,6 +683,7 @@ fn render(worksheet: &WorksheetValuation, source: &SourceAnchor, source_bytes: u
             exact_json(account.carrying_minor)
         ));
     }
+    let options = render_reclaim_options(&worksheet.reclaim_options, &mut markdown);
     let _ = writeln!(
         &mut markdown,
         "\nClosing cost is USD {}. Issued cost is USD {}.\n\nSource SHA-256 `{}`.\n\n{BOUNDARY}",
@@ -494,7 +698,7 @@ fn render(worksheet: &WorksheetValuation, source: &SourceAnchor, source_bytes: u
         .collect::<Vec<_>>()
         .join(",");
     let payload = format!(
-        r#"{{"schema":"{SCHEMA}","site":{},"element":{},"ownership":"{ownership}","interest":{},"start_ns":"{}","end_ns":"{}","currency":"USD","minor_per_usd":10000,"evidence":"assumed","confidentiality":"internal","source":{},"claim_id":{},"parents":[{parents}],"closing_cost_minor":{},"issued_cost_minor":{},"accounts":[{}]}}"#,
+        r#"{{"schema":"{SCHEMA}","site":{},"element":{},"ownership":"{ownership}","interest":{},"start_ns":"{}","end_ns":"{}","currency":"USD","minor_per_usd":10000,"evidence":"assumed","confidentiality":"internal","source":{},"claim_id":{},"parents":[{parents}],"closing_cost_minor":{},"issued_cost_minor":{},"accounts":[{}]{options}}}"#,
         json_string(&value.site),
         json_string(&worksheet.element),
         interest.map_or_else(|| "null".into(), exact_json),
@@ -586,6 +790,20 @@ mod tests {
 
     #[test]
     fn worksheet_supports_cost_only_and_same_basis_declared_valuation() {
+        let (scheduled, _) = SOURCE.split_once("[[reclaim_option]]").unwrap();
+        let baseline = evaluate(scheduled, &anchor(scheduled)).unwrap();
+        let comparison = evaluate(SOURCE, &anchor(SOURCE)).unwrap();
+        assert!(baseline.reclaim_options.is_empty());
+        assert_eq!(baseline.claim.value, comparison.claim.value);
+        assert_eq!(comparison.reclaim_options.len(), 2);
+        assert_ne!(
+            comparison.reclaim_options[0].claim_id,
+            comparison.claim.claim_id
+        );
+        assert_ne!(
+            comparison.reclaim_options[0].terms_claim_id,
+            comparison.claim.parents[1]
+        );
         let (costs, _) = SOURCE.split_once("[[valuation]]").unwrap();
         let cost_only = evaluate(costs, &anchor(costs)).unwrap().claim;
         assert_eq!(
@@ -618,5 +836,71 @@ mod tests {
         assert!(nrv.reclaim_bounds.is_none());
         assert_eq!(result.parents.len(), 2);
         assert_eq!(result.anchors.len(), 2);
+
+        let declared_option = format!(
+            "{text}\n[[reclaim_option]]\nid = \"unsupported\"\naccount = \"pile\"\nreclaim_at_ns = 1793923200000000000\n"
+        );
+        assert_eq!(
+            evaluate(&declared_option, &anchor(&declared_option))
+                .unwrap_err()
+                .code,
+            "FMINE-REF-102"
+        );
+    }
+
+    #[test]
+    fn worksheet_refuses_ambiguous_or_unsupported_reclaim_options() {
+        for (from, to, code) in [
+            (
+                "id = \"one-hour-later\"",
+                "id = \"earlier\"",
+                "FMINE-REF-107",
+            ),
+            (
+                "1795654800000000000",
+                "1793923200000000000",
+                "FMINE-REF-107",
+            ),
+            (
+                "1795654800000000000",
+                "1795651200000000000",
+                "FMINE-REF-107",
+            ),
+            (
+                "1795654800000000000",
+                "1793491199999999999",
+                "FMINE-REF-102",
+            ),
+            (
+                "1795654800000000000",
+                "1795654800000000000\ncompletion_usd = \"0\"",
+                "FMINE-REF-107",
+            ),
+            (
+                "id = \"earlier\"\naccount = \"pile\"",
+                "id = \"earlier\"\naccount = \"rom\"",
+                "FMINE-REF-102",
+            ),
+        ] {
+            let changed = SOURCE.replace(from, to);
+            assert_ne!(changed, SOURCE);
+            assert_eq!(
+                evaluate(&changed, &anchor(&changed)).unwrap_err().code,
+                code,
+                "{from}"
+            );
+        }
+    }
+
+    #[test]
+    fn render_preserves_subsecond_instants_and_exact_signed_money() {
+        assert_eq!(utc_time(-1), "1969-12-31T23:59:59.999999999Z");
+        assert_eq!(utc_time(1), "1970-01-01T00:00:00.000000001Z");
+        assert_eq!(usd(ExactQty::from_integer(-500)), "-0.05");
+        assert_eq!(usd(ExactQty::new(10_000, 3).unwrap()), "1/3");
+        assert_eq!(
+            usd(ExactQty::new(1_217_333_334, 125).unwrap()),
+            "973.8666672"
+        );
     }
 }

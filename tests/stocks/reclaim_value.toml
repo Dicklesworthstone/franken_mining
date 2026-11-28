@@ -77,3 +77,13 @@ recovery_l1 = "0.9"
 recovery_l2 = "0.7"
 recovery_l3 = "0.7"
 oxidation_penalty_per_unit = "1"
+
+[[reclaim_option]]
+id = "earlier"
+account = "pile"
+reclaim_at_ns = 1793923200000000000
+
+[[reclaim_option]]
+id = "one-hour-later"
+account = "pile"
+reclaim_at_ns = 1795654800000000000

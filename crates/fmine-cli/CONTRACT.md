@@ -13,7 +13,10 @@ The `fmine` CLI binary and command-execution library (`WP-06`, `BD-111`–`BD-11
   amount and range, ownership, source and parent Claim IDs stay visible. Without valuation rows the
   output is a carrying-cost close. The synthetic command proof covers scheduled recovery, signed
   headroom, stable JSON and Markdown, and schema discovery. Output is Internal and conditional on the
-  supplied inputs.
+  supplied inputs. Each optional reclaim timing row selects one scheduled account and varies its
+  exact UTC instant against the same stock close, price terms and costs. Options report individually
+  bound exact NRV changes and signed headroom. Markdown renders full UTC instants and uses an
+  exact ratio when a dollar amount cannot be rendered as an exact decimal within integer bounds.
 
 - DESIGN (BD-188, plan §12.2). `drill desurvey --input <manifest.toml> --cas <directory>`
   joins quarantined acQuire collar, survey and assay exports to Corebox minimum-curvature geometry.
