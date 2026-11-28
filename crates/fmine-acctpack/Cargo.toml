@@ -12,6 +12,8 @@ fmine-claim = { path = "../fmine-claim" }
 fmine-core = { path = "../fmine-core" }
 fmine-evidence = { path = "../fmine-evidence" }
 fmine-metalacct = { path = "../fmine-metalacct" }
+fmine-plant = { path = "../fmine-plant" }
+fmine-time = { path = "../fmine-time" }
 fmine-units = { path = "../fmine-units" }
 
 [dev-dependencies]

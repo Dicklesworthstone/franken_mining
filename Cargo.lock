@@ -634,6 +634,8 @@ dependencies = [
  "fmine-evidence",
  "fmine-flow",
  "fmine-metalacct",
+ "fmine-plant",
+ "fmine-time",
  "fmine-units",
 ]
 

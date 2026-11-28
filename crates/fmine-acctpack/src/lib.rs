@@ -3,11 +3,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use fmine_claim::{AdditivityClass, Claim, ClaimId, Representation, SpatialSupport};
+use fmine_claim::{AdditivityClass, Claim, ClaimId, Representation, SpatialSupport, UuTerm};
 use fmine_core::{codec::Encoder, hash::blake3_hash};
 use fmine_evidence::{EvidenceClass, KnowledgeState, Refusal, RefusalCode};
 use fmine_metalacct::{AccountClose, Route, StockBasis, StockClass, StockInput, close_stocks};
 use fmine_units::{Currency, ExactQty, Money, UnitsError};
+
+pub mod heap;
 
 pub const TERMS_METRIC: &str = "bullion.stock_valuation_terms/1";
 pub const OUTPUT_METRIC: &str = "bullion.stock_valuation/1";
@@ -324,6 +326,35 @@ fn check_nrv(
     })
 }
 
+fn require_dry_driver<'a>(
+    dry_tonnes: ExactQty,
+    mut metals: impl Iterator<Item = &'a ExactQty>,
+    context: &str,
+) -> Result<(), Refusal> {
+    if dry_tonnes == ZERO && metals.any(|metal| *metal != ZERO) {
+        return Err(Refusal::new(
+            RefusalCode::NotObservable202,
+            format!("{context} needs a cost driver for metal without dry tonnes"),
+        ));
+    }
+    Ok(())
+}
+
+fn merge_uu(left: &[UuTerm], right: &[UuTerm]) -> Result<Vec<UuTerm>, Refusal> {
+    let mut uu = BTreeMap::new();
+    for term in left.iter().chain(right) {
+        if let Some(previous) = uu.insert(&term.scenario_id, term)
+            && previous != term
+        {
+            return Err(Refusal::new(
+                RefusalCode::UnbudgetedUnknowns204,
+                "conflicting unknown-unknown metadata",
+            ));
+        }
+    }
+    Ok(uu.into_values().cloned().collect())
+}
+
 fn pool<'a>(
     pools: &'a mut BTreeMap<String, CostPool>,
     account: &str,
@@ -367,6 +398,13 @@ pub fn value_stocks(
     }
     let mut pools = BTreeMap::new();
     for (id, opening) in &stock.value.openings {
+        let closing = &physical.value.accounts[id].closing;
+        require_dry_driver(
+            opening.quantity.dry_mass,
+            opening.quantity.elements.values(),
+            id,
+        )?;
+        require_dry_driver(closing.dry_mass, closing.elements.values(), id)?;
         let mut cost_pool = CostPool {
             dry_tonnes: ZERO,
             minor: ZERO,
@@ -380,15 +418,7 @@ pub fn value_stocks(
     let mut issued = ZERO;
     for step in &stock.value.movements {
         let dry = step.quantity.dry_mass;
-        if dry == ZERO && step.quantity.elements.values().any(|metal| *metal != ZERO) {
-            return Err(Refusal::new(
-                RefusalCode::NotObservable202,
-                format!(
-                    "movement {} needs a cost driver for metal without dry tonnes",
-                    step.id
-                ),
-            ));
-        }
+        require_dry_driver(dry, step.quantity.elements.values(), &step.id)?;
         match &step.route {
             Route::Receipt { into, .. } => {
                 pool(&mut pools, into)?
@@ -430,17 +460,6 @@ pub fn value_stocks(
         );
     }
     exact(&mut enc, issued);
-    let mut uu = BTreeMap::new();
-    for term in stock.uu_terms.iter().chain(&terms.uu_terms) {
-        if let Some(previous) = uu.insert(&term.scenario_id, term)
-            && previous != term
-        {
-            return Err(Refusal::new(
-                RefusalCode::UnbudgetedUnknowns204,
-                "conflicting unknown-unknown metadata",
-            ));
-        }
-    }
     let result = StockValuation {
         site: physical.value.site.clone(),
         basis: physical.value.basis,
@@ -468,7 +487,7 @@ pub fn value_stocks(
             .and(terms.state)
             .and(KnowledgeState::Estimated),
         physical.confidentiality().join(terms.confidentiality()),
-        uu.into_values().cloned().collect(),
+        merge_uu(&stock.uu_terms, &terms.uu_terms)?,
         vec![stock.claim_id, terms.claim_id],
         stock
             .anchors
@@ -676,6 +695,42 @@ mod tests {
                 .accounts
                 .values()
                 .all(|account| account.nrv.is_none())
+        );
+    }
+
+    #[test]
+    fn test_dry_tonne_costing_refuses_metal_without_a_carrier() {
+        let rebind = |physical: StockInput| {
+            let tag = physical.canonical_tag();
+            bound(
+                fmine_metalacct::INPUT_METRIC,
+                physical,
+                &tag,
+                Confidentiality::public(),
+            )
+        };
+        let mut opening = physical().value;
+        opening.movements.clear();
+        opening.openings.get_mut("pile").unwrap().quantity.dry_mass = ZERO;
+        let opening = rebind(opening);
+        let mut valuation = terms(&opening);
+        valuation.opening_costs.insert("pile".into(), usd(0));
+        valuation.receipt_costs.clear();
+        assert_eq!(
+            value_stocks(&opening, &term_claim(valuation))
+                .unwrap_err()
+                .code,
+            "FMINE-REF-202"
+        );
+
+        let mut closing = physical().value;
+        closing.movements[2].quantity.dry_mass = qty("80");
+        let closing = rebind(closing);
+        assert_eq!(
+            value_stocks(&closing, &term_claim(terms(&closing)))
+                .unwrap_err()
+                .code,
+            "FMINE-REF-202"
         );
     }
 

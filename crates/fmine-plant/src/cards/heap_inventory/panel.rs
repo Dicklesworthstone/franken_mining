@@ -70,7 +70,7 @@ pub struct PanelHeapInventoryInput {
 
 impl PanelHeapInventoryInput {
     pub fn canonical_tag(&self) -> String {
-        let mut enc = Encoder::new_frame(*b"HPPL", 1);
+        let mut enc = Encoder::new_frame(*b"HPPL", 2);
         enc.put_str(&self.heap.canonical_tag());
         enc.put_u64(self.panels.len() as u64);
         for (id, panel) in &self.panels {

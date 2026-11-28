@@ -1152,6 +1152,9 @@ recovery fraction (`R_card`). Production is a separately typed debit. The result
 recoverable ounces. The calculation carries its own close into the next period and retains the
 comparison with any reported close at the caller's explicit rounding tolerance.
 
+Lift and panel model inputs carry the ownership basis already applied to their quantities.
+The basis is bound into their source identity and travels with the estimate for BD-264.
+
 The pinned Veladero Table 13-3 replay (E275) opens with the observed 2013 year-end balance and
 checks the four subsequent years. It uses the disclosed recoverable placements, so the inferred
 physical ultimate recovery does not enter the book formula.

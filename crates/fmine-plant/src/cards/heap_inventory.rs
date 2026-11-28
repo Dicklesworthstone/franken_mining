@@ -23,6 +23,8 @@ const NS_PER_DAY: f64 = 86_400_000_000_000.0;
 pub mod book;
 pub mod panel;
 
+pub use book::BookOwnership as HeapOwnership;
+
 /// Cumulative fraction mobilized since irrigation started. The declared
 /// error is Gaussian on this fraction. Observations across lifts are assumed
 /// conditionally independent within a scenario.
@@ -65,6 +67,8 @@ pub struct HeapScenario {
 pub struct HeapInventoryInput {
     pub pad: String,
     pub element: String,
+    /// Ownership basis already applied to all lift amounts.
+    pub ownership: HeapOwnership,
     pub as_of_ns: i64,
     pub lifts: BTreeMap<String, HeapLift>,
     pub scenarios: BTreeMap<String, HeapScenario>,
@@ -72,9 +76,16 @@ pub struct HeapInventoryInput {
 
 impl HeapInventoryInput {
     pub fn canonical_tag(&self) -> String {
-        let mut enc = Encoder::new_frame(*b"HPIN", 1);
+        let mut enc = Encoder::new_frame(*b"HPIN", 2);
         enc.put_str(&self.pad);
         enc.put_str(&self.element);
+        match self.ownership {
+            HeapOwnership::ProjectTotal => enc.put_u8(1),
+            HeapOwnership::Attributable { interest } => {
+                enc.put_u8(2);
+                put_exact(&mut enc, interest);
+            }
+        }
         enc.put_i64(self.as_of_ns);
         enc.put_u64(self.lifts.len() as u64);
         for (id, lift) in &self.lifts {
@@ -124,6 +135,7 @@ pub struct HeapPosteriorMember {
 pub struct HeapInventoryEstimate {
     pub pad: String,
     pub element: String,
+    pub ownership: HeapOwnership,
     pub as_of_ns: i64,
     pub observation_count: usize,
     pub members: BTreeMap<String, HeapPosteriorMember>,
@@ -255,6 +267,14 @@ pub fn estimate_heap_inventory(
 }
 
 fn validate_population(value: &HeapInventoryInput) -> Result<()> {
+    if let HeapOwnership::Attributable { interest } = value.ownership
+        && (!is_fraction(interest) || interest.signum() == 0)
+    {
+        return Err(Refusal::new(
+            RefusalCode::BasisMismatch105,
+            "heap model requires a positive attributable interest of at most 100%",
+        ));
+    }
     if !named(&value.pad)
         || !named(&value.element)
         || !(1..=MAX_LIFTS).contains(&value.lifts.len())
@@ -384,7 +404,7 @@ fn estimate_population<T>(
     let normalizer: f64 = relative_weights.iter().sum();
     let mut totals = Vec::new();
     let mut members = BTreeMap::new();
-    let mut enc = Encoder::new_frame(*b"HPRC", 4);
+    let mut enc = Encoder::new_frame(*b"HPRC", 5);
     inventory::put_source_envelope(&mut enc, input, 1);
     for ((id, balance), weight) in evaluated.into_iter().zip(relative_weights) {
         enc.put_str(id);
@@ -437,6 +457,7 @@ fn estimate_population<T>(
     let summary = HeapInventoryEstimate {
         pad: value.pad.clone(),
         element: value.element.clone(),
+        ownership: value.ownership,
         as_of_ns: value.as_of_ns,
         observation_count: evidence.len(),
         members,
@@ -509,6 +530,7 @@ mod tests {
         HeapInventoryInput {
             pad: "synthetic-pad".into(),
             element: "Au".into(),
+            ownership: HeapOwnership::ProjectTotal,
             as_of_ns: 2 * DAY,
             lifts: BTreeMap::from([
                 ("north".into(), lift(1000, 200, 10)),
