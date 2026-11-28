@@ -485,6 +485,7 @@ pub fn verify_author_attestation(
 ///   only `PublishedValueReproduction` and `PreRegisteredForecastScoring` are admitted.
 /// - Under [`PublicLaneLifecycle::Open`] or [`PublicLaneLifecycle::FrozenAtGateData01`],
 ///   [`PublicLaneActivity::NewPublicAnalysis`] requires at least one verified walled human author.
+#[allow(clippy::too_many_arguments)]
 pub fn verify_public_lane_access(
     keyring: &FmKeyRing,
     issuer: &str,
@@ -618,6 +619,7 @@ fn check_clean_id(field: &str, value: &str) -> Result<(), Refusal> {
 }
 
 #[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 mod tests {
     use super::*;
     use fmine_authz::macaroon::{KeyId, SecretKey};
