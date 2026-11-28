@@ -20,6 +20,7 @@ const MAX_LIFTS: usize = 64;
 const MAX_SCENARIOS: usize = 256;
 const NS_PER_DAY: f64 = 86_400_000_000_000.0;
 
+pub mod book;
 pub mod panel;
 
 /// Cumulative fraction mobilized since irrigation started. The declared
@@ -363,23 +364,40 @@ fn estimate_population<T>(
                 "no heap scenario can cover the recorded metal debits",
             )
         })?;
-    let relative_log_weights: Vec<_> = evaluated
+    let identical_likelihood = evaluated
         .iter()
-        .map(|(_, balance)| {
-            balance.as_ref().map_or(f64::NEG_INFINITY, |candidate| {
-                log_odds(candidate, reference, &evidence)
+        .filter_map(|(_, scenario)| scenario.as_ref())
+        .all(|scenario| scenario.predictions == reference.predictions);
+    let relative_weights: Vec<_> = if identical_likelihood {
+        // The likelihood cancels exactly. Preserve integer prior weights
+        // through the percentile comparisons instead of taking logs or ratios.
+        evaluated
+            .iter()
+            .map(|(_, scenario)| {
+                scenario
+                    .as_ref()
+                    .map_or(0.0, |scenario| f64::from(scenario.weight))
             })
-        })
-        .collect();
-    let max_score = relative_log_weights.iter().copied().fold(0.0_f64, f64::max);
-    let relative_weights: Vec<_> = relative_log_weights
-        .iter()
-        .map(|&score| det::exp(score - max_score))
-        .collect();
+            .collect()
+    } else {
+        let scores: Vec<_> = evaluated
+            .iter()
+            .map(|(_, balance)| {
+                balance.as_ref().map_or(f64::NEG_INFINITY, |candidate| {
+                    log_odds(candidate, reference, &evidence)
+                })
+            })
+            .collect();
+        let max_score = scores.iter().copied().fold(0.0_f64, f64::max);
+        scores
+            .into_iter()
+            .map(|score| det::exp(score - max_score))
+            .collect()
+    };
     let normalizer: f64 = relative_weights.iter().sum();
     let mut totals = Vec::new();
     let mut members = BTreeMap::new();
-    let mut enc = Encoder::new_frame(*b"HPRC", 2);
+    let mut enc = Encoder::new_frame(*b"HPRC", 3);
     inventory::put_source_envelope(&mut enc, input, 1);
     for ((id, balance), weight) in evaluated.into_iter().zip(relative_weights) {
         enc.put_str(id);
@@ -389,7 +407,7 @@ fn estimate_population<T>(
         }) = balance
         {
             let probability = weight / normalizer;
-            totals.push((total.to_f64(), probability));
+            totals.push((total.to_f64(), weight));
             put_exact(&mut enc, total);
             (Some(balances), probability)
         } else {
@@ -405,14 +423,18 @@ fn estimate_population<T>(
         );
     }
     totals.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mean: f64 = totals.iter().map(|(total, weight)| total * weight).sum();
-    let quantile = |p| {
+    let mean = totals
+        .iter()
+        .map(|(total, weight)| total * weight)
+        .sum::<f64>()
+        / normalizer;
+    let quantile = |tenths| {
         let mut sum = 0.0;
         totals
             .iter()
             .find(|(_, weight)| {
                 sum += *weight;
-                sum >= p
+                10.0 * sum >= f64::from(tenths) * normalizer
             })
             .map(|(total, _)| *total)
             .ok_or_else(|| {
@@ -422,9 +444,9 @@ fn estimate_population<T>(
                 )
             })
     };
-    let p10 = quantile(0.1)?;
-    let p50 = quantile(0.5)?;
-    let p90 = quantile(0.9)?;
+    let p10 = quantile(1)?;
+    let p50 = quantile(5)?;
+    let p90 = quantile(9)?;
     let summary = HeapInventoryEstimate {
         pad: value.pad.clone(),
         element: value.element.clone(),
@@ -603,6 +625,24 @@ mod tests {
         request.lifts.get_mut("north").unwrap().observation = Some(observation("0.35", "0.025"));
         let conditioned = estimate_heap_inventory(&source(request)).unwrap();
         assert!((weight(&conditioned) - 3.0 / (3.0 + (-8.0_f64).exp())).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_heap_quantiles_include_exact_prior_weight_boundaries() {
+        for scale in [1, 7, 1_000_000] {
+            for tenths in [1, 5, 9] {
+                let mut input = request();
+                input.scenarios.get_mut("south-favorable").unwrap().weight = scale * tenths;
+                input.scenarios.get_mut("north-favorable").unwrap().weight = scale * (10 - tenths);
+                let estimate = estimate_heap_inventory(&source(input)).unwrap();
+                let actual = match tenths {
+                    1 => estimate.value.p10_kg.value(),
+                    5 => estimate.value.p50_kg.value(),
+                    _ => estimate.value.p90_kg.value(),
+                };
+                assert_eq!(actual, 650.0, "P{} at exact cumulative mass", tenths * 10);
+            }
+        }
     }
 
     #[test]

@@ -1127,7 +1127,9 @@ scenario that cannot cover a lift's debits keeps its identity with zero weight. 
 population refuses. Quantiles use the joint pad totals and therefore retain dependencies between lifts.
 The calculation preserves source evidence and confidentiality and reports an Estimated Claim without
 calibration. Gaussian log odds compare predictions directly and preserve prior odds when scenarios
-share a likelihood term. Book roll-forward and field validation remain BD-290 and BD-264.
+share a likelihood term. When all feasible predictions agree, percentile comparisons use the
+original integer weights so an exact cumulative boundary selects the lower quantity. Field validation
+remains BD-264.
 
 `cards::heap_inventory::panel::estimate_heap_inventory_from_panels` (DESIGN, BD-183) accepts a
 complete partition of the lift masses and one optional matched interval of pregnant and entering
@@ -1142,3 +1144,15 @@ likelihood maps both measurement boundaries backward through the declared positi
 application history and integrates the first-order curve on that mobilization interval. Recorded lift
 recoveries and losses determine the inventory debits. This model assumes uninterrupted irrigation and
 a matched background solution balance over each measured interval.
+
+`cards::heap_inventory::book::roll_forward_heap_book` (DESIGN, BD-290, GB-20) rolls a declared
+opening balance through ordered periods in exact troy ounces. Every row uses the one declared
+project-total or attributable basis. A placement contributes either
+published recoverable ounces or contained ounces multiplied by a versioned, supplied book
+recovery fraction (`R_card`). Production is a separately typed debit. The resulting stock is
+recoverable ounces. The calculation carries its own close into the next period and retains the
+comparison with any reported close at the caller's explicit rounding tolerance.
+
+The pinned Veladero Table 13-3 replay (E275) opens with the observed 2013 year-end balance and
+checks the four subsequent years. It uses the disclosed recoverable placements, so the inferred
+physical ultimate recovery does not enter the book formula.
