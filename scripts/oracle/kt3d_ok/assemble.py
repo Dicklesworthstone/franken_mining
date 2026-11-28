@@ -45,9 +45,9 @@ UPSTREAM = {
 }
 AGENT = "OpenAI File Downloader, XaiImageApiFetch/1.0"
 SHAPES = {"spherical": 1, "exponential": 2, "gaussian": 3}
-# A target is regenerated when a sample sits this close to the search ellipsoid's surface, or the last sample
-# taken is this close in scaled squared distance to the first one left out, so rounding cannot change the
-# neighbourhood between the oracle and the code under test.
+# A target is dropped when a sample sits this close to the search ellipsoid's surface, or two samples inside it
+# are this close in scaled squared distance (which covers the cut at max_samples), so rounding cannot change the
+# neighbourhood or its order between the oracle and the code under test.
 MARGIN = 1e-6
 
 
@@ -134,7 +134,8 @@ class Case:
 
     def clear(self, t):
         """No sample near the ellipsoid's surface, no near-tie in distance, and no sample within 1 cm of a
-        discretisation point it does not sit on (kt3d drops the nugget below 1 mm, cova3 only at 0)."""
+        discretisation point it does not sit on. kt3d leaves the nugget out of a point-to-block covariance below
+        1 mm, and cova3 takes a lag below about 1e-5 m as zero; DeclaredOk does either only at an exact zero."""
         for s in self.samples:
             lag = [float(s[i]) - float(t[i]) for i in range(3)]
             if abs(scaled_sq(self.rot, self.radius, lag) - 1.0) < MARGIN:
@@ -304,7 +305,7 @@ def main():
             print(f"target {' '.join(t)} {na} {est!r} {var!r} {lagr!r}")
             taken = []
             for u in used:
-                x, y, z, v, w = (float(v) for v in u[1:6])
+                x, y, z, v, w = (float(field) for field in u[1:6])
                 i = by_value[v]
                 s = c.samples[i]
                 if max(abs(x - float(s[0])), abs(y - float(s[1])), abs(z - float(s[2]))) > 1e-9:
@@ -314,7 +315,8 @@ def main():
             if taken != near:
                 sys.exit(f"{c.name} {t}: kt3d used {taken}, a brute-force search orders {near}")
         print("end")
-    print(f"inputs_digest sha256:{sha256(('\n'.join(digests) + '\n').encode())}", file=sys.stderr)
+    listing = "\n".join(digests) + "\n"
+    print(f"inputs_digest sha256:{sha256(listing.encode())}", file=sys.stderr)
     for d in digests:
         print(d, file=sys.stderr)
 

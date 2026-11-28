@@ -8,7 +8,8 @@
 //! At every target the neighbourhood must be `kt3d`'s, sample for sample and in order, and a target `kt3d` left
 //! unestimated must be unestimated with the same count. Estimates and kriging variances must agree within 10⁻⁶
 //! relative (the variance's reference is floored at 10⁻⁶ of the total sill, for targets on a datum, where both
-//! are zero to rounding), and weights and the Lagrange multiplier within 10⁻⁶ of 1 and of the sill.
+//! are zero to rounding). Weights must agree within 10⁻⁶ absolute (they sum to 1), and the Lagrange multiplier
+//! within 10⁻⁶ of the total sill.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 

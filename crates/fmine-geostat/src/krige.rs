@@ -481,6 +481,37 @@ mod tests {
         assert!(matches!(err, GeostatError::NotObservable { .. }), "{err}");
     }
 
+    /// The neighbourhood is nearest first, and samples at one distance go in sample order: with room for two, a
+    /// sample 5 m away is taken, then the first of two samples 10 m straight below and above the target.
+    #[test]
+    fn test_the_nearest_samples_are_taken_and_ties_go_to_the_lower_index() {
+        let ok = OkParams::new(
+            spherical(0.1, 0.9, 60.0),
+            search(30.0, 2, 2),
+            BlockSupport::Point,
+        )
+        .unwrap();
+        let samples = set(&[
+            ([0.0, 0.0, -10.0], 1.0),
+            ([5.0, 0.0, 0.0], 2.0),
+            ([0.0, 0.0, 10.0], 3.0),
+        ]);
+        let Kriged::Estimate { weights, .. } = ordinary(&ok, &samples, [0.0; 3]).unwrap() else {
+            panic!("estimated");
+        };
+        assert_eq!(weights.iter().map(|w| w.sample).collect::<Vec<_>>(), [1, 0]);
+        let flipped = set(&[
+            ([0.0, 0.0, 10.0], 3.0),
+            ([5.0, 0.0, 0.0], 2.0),
+            ([0.0, 0.0, -10.0], 1.0),
+        ]);
+        let Kriged::Estimate { weights, .. } = ordinary(&ok, &flipped, [0.0; 3]).unwrap() else {
+            panic!("estimated");
+        };
+        assert_eq!(weights.iter().map(|w| w.sample).collect::<Vec<_>>(), [1, 0]);
+    }
+
+    /// Each parameter outside its domain, and a target that is not finite, is refused as invalid.
     #[test]
     fn test_parameters_outside_their_domain_are_refused() {
         let model = spherical(0.1, 0.9, 60.0);
@@ -512,9 +543,15 @@ mod tests {
             block([10.0, 10.0, 5.0], [11, 10, 10])
         ));
         let none = Model::new(0.0, Vec::new()).unwrap();
-        assert!(OkParams::new(none, search(30.0, 2, 8), BlockSupport::Point).is_err());
+        assert!(matches!(
+            OkParams::new(none, search(30.0, 2, 8), BlockSupport::Point),
+            Err(GeostatError::Invalid { .. })
+        ));
         let ok = OkParams::new(model, search(30.0, 2, 8), BlockSupport::Point).unwrap();
         let samples = set(&[([0.0, 0.0, 0.0], 1.0)]);
-        assert!(ordinary(&ok, &samples, [f64::NAN, 0.0, 0.0]).is_err());
+        assert!(matches!(
+            ordinary(&ok, &samples, [f64::NAN, 0.0, 0.0]),
+            Err(GeostatError::Invalid { .. })
+        ));
     }
 }

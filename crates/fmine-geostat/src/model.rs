@@ -7,9 +7,9 @@
 //! - exponential: 1 − exp(−3h). Its range is the practical range, where it reaches 95% of its sill;
 //! - Gaussian: 1 − exp(−3h²), with a practical range in the same sense.
 //!
-//! The spherical and exponential shapes are GSLIB `cova3`'s. Its Gaussian, as pygslib distributes it, is
-//! 1 − exp(−(3h)²): this Gaussian with every range divided by √3 (`tests/krige.rs` checks the mapping against
-//! `kt3d`).
+//! The spherical and exponential shapes are GSLIB `cova3`'s. The Gaussian in `cova3`, as pygslib distributes it,
+//! is 1 − exp(−(3h)²), which is this Gaussian with every range divided by √3 (`tests/krige.rs` checks the mapping
+//! against `kt3d`).
 //!
 //! Anisotropy is geometric. A rotation takes a lag into the structure's frame, and each frame component is divided
 //! by that axis's range. The rotation is GSLIB's `setrot`: the major axis points along `azimuth_deg` (clockwise
@@ -233,8 +233,8 @@ impl Model {
         self.sill() - self.gamma(lag)
     }
 
-    /// The covariance at `lag` without the nugget: each structure's sill less its γ. It equals
-    /// [`Self::covariance`] at every lag but the zero lag, where it is the total sill less the nugget.
+    /// The covariance at `lag` without the nugget: the sum of each structure's sill less its γ. Away from the zero
+    /// lag it is [`Self::covariance`] up to rounding; at the zero lag it is the total sill less the nugget.
     pub(crate) fn structured_covariance(&self, lag: [f64; 3]) -> f64 {
         let mut c = 0.0;
         for (s, f) in self.structures.iter().zip(&self.frames) {
