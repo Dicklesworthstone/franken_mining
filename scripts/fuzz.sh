@@ -11,6 +11,10 @@
 #   $FUZZ_DIR (default: the rch target base, beside the build), never in the repository.
 # - Runs each target's binary directly for the given time, with a 2 GiB RSS limit and a 10-second per-input
 #   timeout. An unbounded allocation therefore shows as an out-of-memory finding, and a hang as a timeout.
+# - Runs with -reload=0. By default libFuzzer re-reads the corpus directory every second, and it exits 1 when
+#   opendir fails. Its signal handlers are installed without SA_RESTART, so the timeout alarm can interrupt that
+#   opendir: six 24 h runs on 2026-11-27 ended at "Interrupted system call: <corpus dir>; exiting" after 6 minutes to
+#   13 hours, with no artifact. Each run here is the only writer of its corpus, so there is nothing to re-read.
 #
 # Output: one JSON line per target {target, seconds, exit, runs, cov, ft, corpus, artifacts, log}, then
 # {"targets": N, "failures": M}. Exits 1 if any target found a crash, a timeout or an out-of-memory input.
@@ -50,7 +54,7 @@ for t in "${targets[@]}"; do
   mkdir -p "$corpus" "$artifacts" "$(dirname "$log")"
   stamp="$fuzz_dir/logs/.start-$t"
   : >"$stamp"
-  "$bin_dir/$t" "$corpus" "$fuzz_dir/seeds/$t" -max_total_time="$secs" -rss_limit_mb=2048 -timeout=10 \
+  "$bin_dir/$t" "$corpus" "$fuzz_dir/seeds/$t" -max_total_time="$secs" -rss_limit_mb=2048 -timeout=10 -reload=0 \
     -artifact_prefix="$artifacts/" -print_final_stats=1 >"$log" 2>&1
   rc=$?
   runs="$(sed -n 's/^stat::number_of_executed_units: *//p' "$log" | tail -1)"
