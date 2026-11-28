@@ -73,7 +73,7 @@ FMINE-REF-504
 FMINE-REF-505
 FMINE-REF-506
 FMINE-REF-507
-[verbs] 103
+[verbs] 105
 decide card
 decide production
 decide investment
@@ -146,6 +146,7 @@ repair plan
 repair apply
 robot-docs
 recon run
+recon close
 plant balance
 plant reconcile
 plant reconcile-raw
@@ -176,4 +177,5 @@ drill blanks
 drill duplicates
 drill monitor
 drill censored
+drill verify-index
 metrics roce
