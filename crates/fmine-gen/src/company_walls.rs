@@ -432,6 +432,7 @@ pub fn generate_multi_site_company_world(
 
     let mut catalog = WallScopedCatalog::new();
     let mut object_ids = Vec::new();
+    let mut digest_entries: Vec<(String, String, i64)> = Vec::new();
     let mut parent_labels: Vec<(String, Confidentiality)> = Vec::new();
 
     for (s_idx, site) in sites.iter().enumerate() {
@@ -525,7 +526,9 @@ pub fn generate_multi_site_company_world(
             };
             // Use effective_label_at(T_PRE_RELEASE_NS) so composites derived before T_RELEASE_NS
             // from scheduled releases inherit Internal taint monotonically (`INV-007`).
-            parent_labels.push((obj_id.clone(), rec.effective_label_at(T_PRE_RELEASE_NS)));
+            let eff_pre = rec.effective_label_at(T_PRE_RELEASE_NS);
+            digest_entries.push((obj_id.clone(), eff_pre.to_string(), metric_bps));
+            parent_labels.push((obj_id.clone(), eff_pre));
             catalog
                 .try_insert(rec)
                 .map_err(|e| GenError::InvalidConfig {
@@ -556,6 +559,7 @@ pub fn generate_multi_site_company_world(
         let site = &sites[c % sites.len()];
         let obj_id = format!("SYN-DERIVED-COMP-{c:03}");
         let metric_bps = 500 + ((rng.next_u64() % 9_000) as i64);
+        digest_entries.push((obj_id.clone(), joined.to_string(), metric_bps));
         catalog
             .try_insert(WallRecord {
                 object_id: obj_id.clone(),
@@ -578,6 +582,7 @@ pub fn generate_multi_site_company_world(
     }
 
     object_ids.sort();
+    digest_entries.sort_by(|a, b| a.0.cmp(&b.0));
 
     let mut enc = Encoder::new_frame(*b"CWLD", 1);
     enc.put_str(&cfg.group_id);
@@ -593,9 +598,11 @@ pub fn generate_multi_site_company_world(
         enc.put_str(&p.clearance.principal_id);
         enc.put_str(&p.clearance.clearance.to_string());
     }
-    enc.put_u32(object_ids.len() as u32);
-    for id in &object_ids {
+    enc.put_u32(digest_entries.len() as u32);
+    for (id, eff_label, metric_bps) in &digest_entries {
         enc.put_str(id);
+        enc.put_str(eff_label);
+        enc.put_i64(*metric_bps);
     }
     let fixture_digest_hex = blake3_hash(&enc.finish()).to_hex();
 

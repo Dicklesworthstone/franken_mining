@@ -49,6 +49,7 @@ pub fn compile_clearance(
 
     let mut principal: Option<(PrincipalKind, String)> = None;
     let mut clearance = Confidentiality::public();
+    let mut has_public_read_scope = false;
     let mut has_internal_scope = false;
     let mut wants_mnpi_release = false;
     let mut can_cross_venture = false;
@@ -74,8 +75,18 @@ pub fn compile_clearance(
                     });
                 }
             }
-            Caveat::Scope(s) if s != "public_read" => {
-                has_internal_scope = true;
+            Caveat::Scope(s) => {
+                if s.is_empty() || s.len() > 128 || s.trim() != s || s.chars().any(char::is_control)
+                {
+                    return Err(AuthzError::SignatureInvalid {
+                        detail: "malformed Scope caveat".to_string(),
+                    });
+                }
+                if s == "public_read" {
+                    has_public_read_scope = true;
+                } else {
+                    has_internal_scope = true;
+                }
             }
             Caveat::Venture(v) => {
                 let vid = registry
@@ -129,6 +140,18 @@ pub fn compile_clearance(
     let (principal_kind, principal_id) = principal.ok_or_else(|| AuthzError::SignatureInvalid {
         detail: "clearance token missing Principal caveat".to_string(),
     })?;
+
+    // §31.1: a public-lane (`public_read`) token may not carry private scopes, venture/MNPI walls,
+    // `mnpi_release`, or `cross_venture` capabilities.
+    if has_public_read_scope
+        && (has_internal_scope || !clearance.is_public() || wants_mnpi_release || can_cross_venture)
+    {
+        return Err(AuthzError::MnpiWallRefused {
+            detail: format!(
+                "public_read token for principal '{principal_id}' cannot carry private scope or wall caveats"
+            ),
+        });
+    }
 
     if has_internal_scope && clearance.is_public() {
         clearance = Confidentiality::internal();
@@ -243,6 +266,12 @@ impl AccessLog {
     ) -> &AccessEvent {
         let seq = (self.events.len() as u64) + 1;
         let target_id = target_id.into();
+        let mut walls_touched = walls_touched;
+        walls_touched.sort();
+        walls_touched.dedup();
+        let mut ventures_touched = ventures_touched;
+        ventures_touched.sort();
+        ventures_touched.dedup();
         let prev_digest = self.head_digest;
         let event_digest = compute_event_digest(
             seq,
@@ -448,16 +477,44 @@ impl<T> WallScopedCatalog<T> {
     }
 
     /// Inserts a record by unique `object_id`. If an entry with the same `object_id` already
-    /// exists, its effective confidentiality label is monotonically joined (`INV-007`) so
-    /// re-inserting can never silently lower taint.
+    /// exists, its effective confidentiality label and any future `Released` embargo timestamp
+    /// are monotonically tightened (`INV-007`) so re-inserting can never silently lower taint
+    /// or move a scheduled disclosure earlier.
     pub fn insert(&mut self, mut record: WallRecord<T>) {
         if let Some(prev) = self.records.get(&record.object_id) {
             record.label = prev.effective_label().join(&record.label);
+            record.disclosure = match (&prev.disclosure, record.disclosure) {
+                (
+                    Some(DisclosureState::Released {
+                        public_ref: prev_ref,
+                        released_at_ns: prev_ts,
+                    }),
+                    None,
+                ) => Some(DisclosureState::Released {
+                    public_ref: prev_ref.clone(),
+                    released_at_ns: *prev_ts,
+                }),
+                (
+                    Some(DisclosureState::Released {
+                        released_at_ns: prev_ts,
+                        ..
+                    }),
+                    Some(DisclosureState::Released {
+                        public_ref,
+                        released_at_ns,
+                    }),
+                ) => Some(DisclosureState::Released {
+                    public_ref,
+                    released_at_ns: (*prev_ts).max(released_at_ns),
+                }),
+                (_, incoming) => incoming,
+            };
         }
         self.records.insert(record.object_id.clone(), record);
     }
 
-    /// Strict append-only insert refusing empty/control-char IDs or duplicate `object_id`s.
+    /// Strict append-only insert refusing empty/control-char IDs, malformed disclosure references,
+    /// or duplicate `object_id`s.
     pub fn try_insert(&mut self, record: WallRecord<T>) -> Result<(), AuthzError> {
         if record.object_id.is_empty()
             || record.object_id.trim() != record.object_id
@@ -465,6 +522,16 @@ impl<T> WallScopedCatalog<T> {
         {
             return Err(AuthzError::WireFormat {
                 detail: "invalid wall record object_id".to_string(),
+            });
+        }
+        if let Some(DisclosureState::Released { public_ref, .. }) = &record.disclosure
+            && (public_ref.is_empty()
+                || public_ref.len() > 256
+                || public_ref.trim() != public_ref
+                || public_ref.chars().any(char::is_control))
+        {
+            return Err(AuthzError::WireFormat {
+                detail: "invalid wall record disclosure public_ref".to_string(),
             });
         }
         if self.records.contains_key(&record.object_id) {
@@ -618,7 +685,13 @@ impl<T> WallScopedCatalog<T> {
         let mut touched_ventures = BTreeSet::new();
         for rec in self.records.values() {
             let eff = rec.effective_label_at(now_ns);
-            if eff.leq(&clearance.clearance) && eff.ventures().any(|v| resolved.contains(v)) {
+            // Only return records whose venture set is a non-empty SUBSET of `resolved`,
+            // preventing cross-venture composites from leaking out-of-scope venture data
+            // when a CrossVenture principal requests a narrower venture slice.
+            if eff.leq(&clearance.clearance)
+                && eff.ventures().next().is_some()
+                && eff.ventures().all(|v| resolved.contains(v))
+            {
                 for w in eff.walls() {
                     touched_walls.insert(w.as_str().to_string());
                 }
@@ -1296,5 +1369,190 @@ mod tests {
         let mut tampered_log = store.access_log().clone();
         tampered_log.events[0].target_id = "tampered".to_string();
         assert!(!tampered_log.verify_chain());
+    }
+
+    /// Fresh-eyes security regressions:
+    /// 1. `insert` never drops or moves earlier a scheduled `DisclosureState::Released` timestamp.
+    /// 2. `try_insert` rejects blank/control-char `DisclosureState::Released::public_ref`.
+    /// 3. `query_ventures` enforces subset matching so cross-venture composites never leak into a
+    ///    single-venture scoped extract requested by a `CrossVenture` principal.
+    /// 4. `compile_clearance` rejects malformed `Scope` caveats and rejects mixing `Scope("public_read")`
+    ///    with private scopes, walls, ventures, `MnpiRelease`, or `CrossVenture`.
+    /// 5. `AccessLog::record` canonicalizes unsorted/duplicate wall and venture lists before hashing.
+    #[test]
+    fn test_fresh_eyes_disclosure_monotonicity_subset_ventures_scope_and_log_canonicalization() {
+        let ring = test_ring();
+        let reg = test_registry();
+        let ngm = reg.venture("ngm").expect("ngm");
+        let reko = reg.venture("reko_diq").expect("reko");
+
+        // 1. insert preserves future Released timestamp and never pulls it earlier.
+        let mut catalog = WallScopedCatalog::new();
+        catalog.insert(WallRecord {
+            object_id: "sched-1".into(),
+            label: Confidentiality::public(),
+            disclosure: Some(DisclosureState::Released {
+                public_ref: "PR-2026-09".into(),
+                released_at_ns: 5_000,
+            }),
+            payload: "v1",
+        });
+        // Re-inserting with disclosure: None must NOT wipe out the future release guard!
+        catalog.insert(WallRecord {
+            object_id: "sched-1".into(),
+            label: Confidentiality::public(),
+            disclosure: None,
+            payload: "v2",
+        });
+        let pub_tok = ring
+            .mint(
+                "tok-pub-re",
+                "fmine://public",
+                vec![
+                    Caveat::Principal {
+                        kind: PrincipalKind::Agent,
+                        id: "pub-bot".into(),
+                    },
+                    Caveat::Scope("public_read".into()),
+                ],
+            )
+            .expect("mint");
+        let pub_clear = compile_clearance(&ring, &pub_tok, &reg, 3_000).expect("compile");
+        assert!(catalog.export_public(&pub_clear, "sched-1", 3_000).is_err());
+        // Re-inserting with an earlier timestamp (2_000 < 5_000) keeps 5_000.
+        catalog.insert(WallRecord {
+            object_id: "sched-1".into(),
+            label: Confidentiality::public(),
+            disclosure: Some(DisclosureState::Released {
+                public_ref: "PR-2026-09-REV".into(),
+                released_at_ns: 2_000,
+            }),
+            payload: "v3",
+        });
+        assert!(catalog.export_public(&pub_clear, "sched-1", 4_999).is_err());
+        assert_eq!(
+            catalog
+                .export_public(&pub_clear, "sched-1", 5_000)
+                .expect("at 5_000"),
+            "v3"
+        );
+
+        // 2. try_insert rejects empty or control-char public_ref.
+        assert!(
+            catalog
+                .try_insert(WallRecord {
+                    object_id: "bad-ref".into(),
+                    label: Confidentiality::public(),
+                    disclosure: Some(DisclosureState::Released {
+                        public_ref: "   ".into(),
+                        released_at_ns: 1_000,
+                    }),
+                    payload: "x",
+                })
+                .is_err()
+        );
+
+        // 3. query_ventures subset rule prevents cross-venture composite leak into single-venture query.
+        catalog
+            .try_insert(WallRecord {
+                object_id: "ngm-only".into(),
+                label: Confidentiality::venture(ngm.clone()),
+                disclosure: None,
+                payload: "ngm",
+            })
+            .expect("insert ngm-only");
+        catalog
+            .try_insert(WallRecord {
+                object_id: "ngm-plus-reko".into(),
+                label: Confidentiality::venture(ngm).join(&Confidentiality::venture(reko)),
+                disclosure: None,
+                payload: "composite-mixed",
+            })
+            .expect("insert mixed");
+        let cv_tok = ring
+            .mint(
+                "tok-cv-exec",
+                "fmine://corp",
+                vec![
+                    Caveat::Principal {
+                        kind: PrincipalKind::Human,
+                        id: "cfo".into(),
+                    },
+                    Caveat::Venture("ngm".into()),
+                    Caveat::Venture("reko_diq".into()),
+                    Caveat::CrossVenture,
+                ],
+            )
+            .expect("mint cv");
+        let cv_clear = compile_clearance(&ring, &cv_tok, &reg, 3_000).expect("compile cv");
+        let ngm_slice = catalog
+            .query_ventures(&cv_clear, &["ngm"], &reg, 3_000)
+            .expect("single venture slice");
+        assert_eq!(ngm_slice.items, vec![("ngm-only".to_string(), "ngm")]);
+        let both_slice = catalog
+            .query_ventures(&cv_clear, &["ngm", "reko_diq"], &reg, 3_000)
+            .expect("both ventures");
+        assert_eq!(both_slice.visible_count, 2);
+
+        // 4. compile_clearance rejects blank Scope and rejects public_read mixed with private caveats.
+        let empty_scope_tok = ring
+            .mint(
+                "tok-empty-scope",
+                "fmine://corp",
+                vec![
+                    Caveat::Principal {
+                        kind: PrincipalKind::Human,
+                        id: "u".into(),
+                    },
+                    Caveat::Scope(String::new()),
+                ],
+            )
+            .expect("mint");
+        assert!(matches!(
+            compile_clearance(&ring, &empty_scope_tok, &reg, 3_000),
+            Err(AuthzError::SignatureInvalid { .. })
+        ));
+        let mixed_pub_tok = ring
+            .mint(
+                "tok-mixed-pub",
+                "fmine://public",
+                vec![
+                    Caveat::Principal {
+                        kind: PrincipalKind::Human,
+                        id: "u".into(),
+                    },
+                    Caveat::Scope("public_read".into()),
+                    Caveat::MnpiWall("W-DRILL-26".into()),
+                ],
+            )
+            .expect("mint");
+        assert!(matches!(
+            compile_clearance(&ring, &mixed_pub_tok, &reg, 3_000),
+            Err(AuthzError::MnpiWallRefused { .. })
+        ));
+
+        // 5. AccessLog::record canonicalizes wall/venture ordering and duplicates.
+        let mut log_a = AccessLog::new();
+        let mut log_b = AccessLog::new();
+        log_a.record(
+            100,
+            &cv_clear,
+            AccessAction::Query,
+            "q",
+            vec!["W-B".into(), "W-A".into(), "W-B".into()],
+            vec!["reko_diq".into(), "ngm".into()],
+            AccessDecision::Allowed,
+        );
+        log_b.record(
+            100,
+            &cv_clear,
+            AccessAction::Query,
+            "q",
+            vec!["W-A".into(), "W-B".into()],
+            vec!["ngm".into(), "reko_diq".into(), "ngm".into()],
+            AccessDecision::Allowed,
+        );
+        assert_eq!(log_a.head_digest(), log_b.head_digest());
+        assert!(log_a.verify_chain());
     }
 }

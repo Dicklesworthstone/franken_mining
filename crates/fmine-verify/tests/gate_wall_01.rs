@@ -28,8 +28,8 @@ use fmine_authz::macaroon::PrincipalKind;
 use fmine_core::codec::Encoder;
 use fmine_core::hash::blake3_hash;
 use fmine_gen::company_walls::{
-    CompanyRecordKind, MultiSiteCompanyConfig, T_PRE_RELEASE_NS, WallQueryProbeKind,
-    generate_cross_wall_query_pairs, generate_multi_site_company_world,
+    CompanyRecordKind, MultiSiteCompanyConfig, T_POST_RELEASE_NS, T_PRE_RELEASE_NS,
+    WallQueryProbeKind, generate_cross_wall_query_pairs, generate_multi_site_company_world,
 };
 
 #[test]
@@ -52,7 +52,6 @@ fn test_gate_wall_01_ten_thousand_cross_wall_query_pairs_zero_leaks() {
     let mut visible_id_sets_pre: Vec<BTreeSet<String>> = Vec::with_capacity(world.principals.len());
     let mut visible_id_sets_post: Vec<BTreeSet<String>> =
         Vec::with_capacity(world.principals.len());
-    let post_time = T_PRE_RELEASE_NS + 20_000;
 
     for p in &world.principals {
         let mut c_pre = world.catalog.purge_above(&p.clearance, T_PRE_RELEASE_NS);
@@ -65,9 +64,9 @@ fn test_gate_wall_01_ten_thousand_cross_wall_query_pairs_zero_leaks() {
         visible_id_sets_pre.push(vis_pre);
         purged_pre.push(c_pre);
 
-        let mut c_post = world.catalog.purge_above(&p.clearance, post_time);
+        let mut c_post = world.catalog.purge_above(&p.clearance, T_POST_RELEASE_NS);
         let vis_post: BTreeSet<String> = c_post
-            .query(&p.clearance, post_time)
+            .query(&p.clearance, T_POST_RELEASE_NS)
             .items
             .into_iter()
             .map(|(id, _)| id)
@@ -292,6 +291,36 @@ fn test_gate_wall_01_ten_thousand_cross_wall_query_pairs_zero_leaks() {
                 "insider roster for {wall_id} must never include unauthorized principal {pid}"
             );
         }
+    }
+
+    // Verify single-venture subset isolation: a CrossVentureExecutive querying ONLY `syn_jv_north`
+    // must receive ZERO cross-venture composites tainted with `syn_jv_andes` or `syn_jv_west`.
+    let exec_cv = world
+        .principals
+        .iter()
+        .find(|p| p.clearance.can_cross_venture && p.allowed_walls.is_empty())
+        .expect("cross-venture executive present");
+    let north_partner_idx = world
+        .principals
+        .iter()
+        .position(|p| {
+            p.allowed_ventures == vec!["syn_jv_north".to_string()] && p.allowed_walls.is_empty()
+        })
+        .expect("syn_jv_north partner present");
+    let mut check_catalog = world.catalog.clone();
+    let north_slice = check_catalog
+        .query_ventures(
+            &exec_cv.clearance,
+            &["syn_jv_north"],
+            &world.registry,
+            T_PRE_RELEASE_NS,
+        )
+        .expect("cross-venture exec single-venture slice");
+    for (id, _) in &north_slice.items {
+        assert!(
+            visible_id_sets_pre[north_partner_idx].contains(id),
+            "single-venture slice for syn_jv_north leaked composite/cross-venture record {id}"
+        );
     }
 
     // Confirm replay determinism of the aggregate gate digest.
