@@ -367,8 +367,10 @@ pub fn check_oracle(root: &Path) -> Result<oracle::Report, Vec<String>> {
     oracle::check(root)
 }
 
-/// Check capability rules (`L-3`, `BD-006`): ban `open_child_region` and `ambient_root` outside `fmine-runtime`,
-/// and ban `std::fs`, `std::net`, `std::process`, `SystemTime::now` in `S0`, `K`, and `E` production `src/` files.
+/// Check capability rules (`L-3`, `BD-006`, `BD-073`): ban `open_child_region` and `ambient_root` outside
+/// `fmine-runtime`; ban `std::fs`, `std::net`, `std::process`, `SystemTime::now` in `S0`, `K`, and `E` production
+/// `src/` files; and in every crate, ban the [`HOST_CAPABILITIES`] outside their owners. A file that a
+/// `#[cfg(test)] mod name;` declaration brings in is test code and is not checked ([`test_module_paths`]).
 pub fn check_caps(root: &Path) -> Result<(), Vec<String>> {
     let report = check_loc_budget(root)?;
     let crate_layers: BTreeMap<String, String> =
@@ -382,10 +384,20 @@ pub fn check_caps(root: &Path) -> Result<(), Vec<String>> {
         }
         let layer = crate_layers.get(&pkg_name).cloned().unwrap_or_default();
         let src_dir = member_toml.parent().unwrap_or(root).join("src");
-        for rs_file in collect_rs_files(&src_dir) {
-            let content = fs::read_to_string(&rs_file).unwrap_or_default();
-            let prod_code = strip_cfg_test(&content);
-            check_caps_in_source(&pkg_name, &layer, &rs_file, &prod_code)
+        let sources: Vec<(PathBuf, String)> = collect_rs_files(&src_dir)
+            .into_iter()
+            .map(|p| {
+                let content = fs::read_to_string(&p).unwrap_or_default();
+                (p, content)
+            })
+            .collect();
+        let test_only = test_module_paths(&sources);
+        for (rs_file, content) in &sources {
+            if test_only.iter().any(|t| rs_file.starts_with(t)) {
+                continue;
+            }
+            let prod_code = strip_cfg_test(content);
+            check_caps_in_source(&pkg_name, &layer, rs_file, &prod_code)
                 .err()
                 .into_iter()
                 .for_each(|e| errors.push(e));
@@ -436,6 +448,21 @@ pub fn check_caps_in_source(
             }
         }
     }
+    for cap in &HOST_CAPABILITIES {
+        let owned = cap.owners.iter().any(|(owner, file)| {
+            *owner == pkg_name && file.is_none_or(|f| path.ends_with(Path::new("src").join(f)))
+        });
+        if owned {
+            continue;
+        }
+        if let Some(found) = cap.uses.iter().find(|u| names_path(prod_code, u)) {
+            return Err(format!(
+                "{}: `{found}` in {pkg_name} is {} (BD-073, THREAT-MODEL-M0 T4)",
+                path.display(),
+                cap.what
+            ));
+        }
+    }
     if pkg_name != "fmine-runtime" && pkg_name != "fmine-lab" {
         for forbidden in DETACHED_OR_AMBIENT {
             if prod_code.contains(forbidden) {
@@ -447,6 +474,126 @@ pub fn check_caps_in_source(
         }
     }
     Ok(())
+}
+
+/// The paths that a crate's top-level `#[cfg(test)] mod name;` declarations bring in: `name.rs` and everything
+/// under `name/`, beside a `lib.rs`, `main.rs` or `mod.rs` and in `foo/` for `foo.rs`. A declaration nested in an
+/// inline module is not followed (as in [`declared_modules`]), so its file is still checked as production code.
+fn test_module_paths(sources: &[(PathBuf, String)]) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for (file, text) in sources {
+        let (Some(parent), Some(stem)) = (file.parent(), file.file_stem()) else {
+            continue;
+        };
+        let dir = match file.file_name().and_then(|n| n.to_str()) {
+            Some("lib.rs" | "main.rs" | "mod.rs") => parent.to_path_buf(),
+            _ => parent.join(stem),
+        };
+        let mut cfg_test = false;
+        for line in text.lines() {
+            let t = line.trim();
+            if t.is_empty() || t.starts_with("//") {
+                continue;
+            }
+            if t.starts_with("#[") {
+                cfg_test |= t == "#[cfg(test)]";
+                continue;
+            }
+            if cfg_test
+                && !line.starts_with(char::is_whitespace)
+                && t.ends_with(';')
+                && let Some(name) = module_name(t)
+            {
+                out.push(dir.join(format!("{name}.rs")));
+                out.push(dir.join(name));
+            }
+            cfg_test = false;
+        }
+    }
+    out
+}
+
+/// A capability that reaches outside the process: the paths that use it, and the code that may (`BD-073`,
+/// THREAT-MODEL-M0 §4 and T4). An owner is a package, or a package and one file under its `src/`.
+struct HostCapability {
+    what: &'static str,
+    uses: &'static [&'static str],
+    owners: &'static [(&'static str, Option<&'static str>)],
+}
+
+/// The host capabilities [`check_caps`] bans in every crate outside their owners.
+const HOST_CAPABILITIES: [HostCapability; 5] = [
+    HostCapability {
+        what: "an IP socket; no product code talks to the network",
+        uses: &[
+            "std::net",
+            "TcpStream",
+            "TcpListener",
+            "UdpSocket",
+            "ToSocketAddrs",
+        ],
+        owners: &[],
+    },
+    HostCapability {
+        what: "a Unix-domain socket; only fmine-service's local endpoint opens one",
+        uses: &["unix::net", "UnixStream", "UnixListener", "UnixDatagram"],
+        owners: &[("fmine-service", None)],
+    },
+    HostCapability {
+        what: "a subprocess; only fmine-runtime's bounded runner and the RFC 3161 `openssl` check start one",
+        uses: &[
+            "process::Command",
+            "process::Child",
+            "process::Stdio",
+            "Command::new",
+        ],
+        owners: &[
+            ("fmine-runtime", None),
+            ("fmine-io", Some("forecast/timestamp.rs")),
+        ],
+    },
+    HostCapability {
+        what: "an environment read; behaviour comes from arguments and registries",
+        uses: &[
+            "env::var",
+            "env::var_os",
+            "env::vars",
+            "env::vars_os",
+            "env::home_dir",
+        ],
+        owners: &[],
+    },
+    HostCapability {
+        what: "a read of `TMPDIR`; only the `openssl` check's trust-root snapshot is written there",
+        uses: &["env::temp_dir"],
+        owners: &[("fmine-io", Some("forecast/timestamp.rs"))],
+    },
+];
+
+/// Whether `code` names the path `needle`, with no identifier character either side (so `CliCommand::new` is not
+/// `Command::new`), or names its last segment in a `use` group (`env::{var, vars}`).
+fn names_path(code: &str, needle: &str) -> bool {
+    let ident = |c: char| c.is_alphanumeric() || c == '_';
+    if code.match_indices(needle).any(|(at, _)| {
+        !code[..at].ends_with(ident) && !code[at + needle.len()..].starts_with(ident)
+    }) {
+        return true;
+    }
+    let Some((module, last)) = needle.rsplit_once("::") else {
+        return false;
+    };
+    let group = format!("{module}::{{");
+    code.match_indices(&group).any(|(at, _)| {
+        !code[..at].ends_with(ident)
+            && code[at + group.len()..]
+                .split('}')
+                .next()
+                .is_some_and(|items| {
+                    items
+                        .split(',')
+                        .any(|item| item.split_whitespace().next() == Some(last))
+                })
+    })
 }
 
 /// INT-AS-001's criterion 9 in our own code (BD-325): every layer, except the two crates that own these.
@@ -1464,6 +1611,112 @@ mod tests {
         );
     }
 
+    /// BD-073 (THREAT-MODEL-M0 T4): an IP socket or an environment read is refused in every crate, a Unix-domain
+    /// socket outside fmine-service, a subprocess outside fmine-runtime and the `openssl` timestamp check, and a
+    /// `TMPDIR` read outside that check. A longer identifier, a compile-time `env!` and the process's arguments are
+    /// not uses.
+    #[test]
+    fn test_seeded_host_capability_fails_outside_its_owner() {
+        let cli = Path::new("crates/fmine-cli/src/lib.rs");
+        for code in [
+            "let s = std::net::TcpStream::connect(a);",
+            "use std::net::{TcpStream, UdpSocket};",
+            "let l = TcpListener::bind(a);",
+            "use std::os::unix::net::UnixStream;",
+            "let c = std::process::Command::new(\"sh\");",
+            "use std::process::{Child, Stdio};",
+            "let c = Command::new(\"openssl\");",
+            "let v = std::env::var(\"HOME\");",
+            "use std::env::{self, var_os as get};",
+            "let all: Vec<_> = env::vars().collect();",
+            "let dir = std::env::temp_dir();",
+        ] {
+            let err = check_caps_in_source("fmine-cli", "U", cli, code).expect_err(code);
+            assert!(err.contains("BD-073"), "{err}");
+        }
+        for code in [
+            "let c = CliCommand::new(args);",
+            "let v = env!(\"CARGO_PKG_VERSION\");",
+            "let a: Vec<String> = std::env::args().collect();",
+            "use std::process::ExitCode;",
+            "struct MyTcpStreamish;",
+            "use std::env::{args, current_dir};",
+        ] {
+            assert_eq!(
+                check_caps_in_source("fmine-cli", "U", cli, code),
+                Ok(()),
+                "{code}"
+            );
+        }
+        let socket = Path::new("crates/fmine-service/src/socket.rs");
+        let unix = "use std::os::unix::net::{UnixListener, UnixStream};";
+        assert_eq!(
+            check_caps_in_source("fmine-service", "V", socket, unix),
+            Ok(())
+        );
+        let tcp = "use std::net::TcpListener;";
+        assert!(check_caps_in_source("fmine-service", "V", socket, tcp).is_err());
+        let runner = Path::new("crates/fmine-runtime/src/process.rs");
+        let spawn = "let mut command = Command::new(\"sh\");";
+        assert_eq!(
+            check_caps_in_source("fmine-runtime", "S1", runner, spawn),
+            Ok(())
+        );
+        let stamp = Path::new("crates/fmine-io/src/forecast/timestamp.rs");
+        assert_eq!(check_caps_in_source("fmine-io", "V", stamp, spawn), Ok(()));
+        let other = Path::new("crates/fmine-io/src/acquire.rs");
+        assert!(check_caps_in_source("fmine-io", "V", other, spawn).is_err());
+        let tmp = "let dir = std::env::temp_dir();";
+        assert_eq!(check_caps_in_source("fmine-io", "V", stamp, tmp), Ok(()));
+        assert!(check_caps_in_source("fmine-io", "V", other, tmp).is_err());
+        let var = "let v = std::env::var(\"HOME\");";
+        assert!(check_caps_in_source("fmine-io", "V", stamp, var).is_err());
+    }
+
+    /// A file that a top-level `#[cfg(test)] mod name;` brings in is test code, with everything under `name/`; an
+    /// ordinary module, an inline test module and a declaration nested in an inline module are not followed.
+    #[test]
+    fn test_test_module_paths_follow_cfg_test_declarations() {
+        let src = Path::new("crates/c/src");
+        let sources = vec![
+            (
+                src.join("lib.rs"),
+                "pub mod drill;\n#[cfg(test)]\nmod tests;\n".to_string(),
+            ),
+            (
+                src.join("drill.rs"),
+                "pub fn f() {}\n#[cfg(test)]\n#[allow(dead_code)]\nmod tests;\nmod inner;\n"
+                    .to_string(),
+            ),
+            (
+                src.join("ok.rs"),
+                "#[cfg(test)]\nmod tests {}\nmod outer {\n    #[cfg(test)]\n    mod nested;\n}\n"
+                    .to_string(),
+            ),
+        ];
+        let paths = test_module_paths(&sources);
+        let test_only = |p: &str| paths.iter().any(|t| src.join(p).starts_with(t));
+        for p in [
+            "tests.rs",
+            "tests/mod.rs",
+            "tests/helpers.rs",
+            "drill/tests.rs",
+        ] {
+            assert!(test_only(p), "{p}");
+        }
+        for p in [
+            "lib.rs",
+            "drill.rs",
+            "drill/inner.rs",
+            "ok/tests.rs",
+            "ok/nested.rs",
+            "ok/outer/nested.rs",
+            "tests_extra.rs",
+        ] {
+            assert!(!test_only(p), "{p}");
+        }
+    }
+
     #[test]
     fn test_seeded_bare_f64_quantity_fails() {
         let res = check_bare_quantity_signature(
@@ -1671,7 +1924,10 @@ mod tests {
         // BD-237 adds fmine-geostat's six modules: lib, error, samples, experimental, model and fit.
         // FACT (53c7c86e, d0ca6345): fmine-cli adds drill_quality, its blanks and duplicates
         // modules, and drill_censored. The count covers src/ and excludes integration tests.
-        assert_eq!(report.bitwise_files, 181, "{report:?}");
+        // FACT (4f0096d9, 43da82b9, 334277a6, 1eec7230): fmine-cli::drill_verify_index and
+        // fmine-qaqc::verification_index, fmine-drill::embargo and fmine-public::lane,
+        // fmine-gen::company_walls, and fmine-geostat::krige.
+        assert_eq!(report.bitwise_files, 187, "{report:?}");
     }
 
     /// A broken registry fails `check-all`, naming the file and line; the workspace's own registry passes.

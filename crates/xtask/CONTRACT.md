@@ -55,7 +55,7 @@ The T-layer verifier of the workspace (GATE-LAYERS-00, BD-015). `check-all` chec
 - **A failed program is an error, never a pass.** An external program that does not run (`cargo tree`, `git`, `openssl`) fails its check, with one exception: inside `check-all`, a root that is not a git work tree's top level makes `check-amend` warn instead.
 - **Each check has a seeded negative test**, beside the workspace pass `test_workspace_check_all_gate_layers_00_passes`. Seeded negatives:
   - `check_layers`: `test_seeded_upward_layer_edge_fails`;
-  - `check_caps`: `test_seeded_open_child_region_fails`, `test_seeded_detached_worker_or_timer_fails_outside_the_runtime`;
+  - `check_caps`: `test_seeded_open_child_region_fails`, `test_seeded_detached_worker_or_timer_fails_outside_the_runtime`, `test_seeded_host_capability_fails_outside_its_owner`, `test_test_module_paths_follow_cfg_test_declarations`;
   - `check_deps`: `test_seeded_tokio_fails_check_deps_in_every_declaration_form`;
   - `check_claims`: `test_seeded_bare_f64_quantity_fails`, `test_l6_any_bare_f64_parameter_fails_on_one_line_or_several`, `test_l6_allow_rows_excuse_their_sites_and_refuse_stale_or_empty_ones`;
   - `check_det`: `test_seeded_std_transcendental_in_bitwise_portable_fails`;
@@ -138,7 +138,7 @@ Not applicable: no Claims are emitted.
   - The banned crates are the `[bans] deny` rows, one per line. A row with `wrappers` still bans its crate here, and `skip` rows ban nothing.
   - A `deny.toml` with no readable rows, or one unreadable deny row, fails.
   - Transitive closures are B(i), and `cargo deny` in CI (BD-326).
-- `check_caps(root: &Path) -> Result<(), Vec<String>>` (L-3, BD-006): bans `open_child_region` outside `fmine-runtime`, and bans `std::fs`, `std::net`, `std::process` and `SystemTime::now` in S0, K and E production files. It also bans `thread::spawn`, `thread::Builder`, `thread::sleep`, `Instant::now` and `SystemTime::now` in production code outside `fmine-runtime` and `fmine-lab`.
+- `check_caps(root: &Path) -> Result<(), Vec<String>>` (L-3, BD-006): bans `open_child_region` outside `fmine-runtime`, and bans `std::fs`, `std::net`, `std::process` and `SystemTime::now` in S0, K and E production files. It also bans `thread::spawn`, `thread::Builder`, `thread::sleep`, `Instant::now` and `SystemTime::now` in production code outside `fmine-runtime` and `fmine-lab`. In every crate (BD-073, THREAT-MODEL-M0 T4), it bans IP sockets (`std::net`, `TcpStream`, `TcpListener`, `UdpSocket`, `ToSocketAddrs`) and environment reads (`env::var`, `env::var_os`, `env::vars`, `env::vars_os`, `env::home_dir`). It bans Unix-domain sockets outside `fmine-service`, subprocesses (`process::Command`, `process::Child`, `process::Stdio`, `Command::new`) outside `fmine-runtime` and `fmine-io`'s `src/forecast/timestamp.rs`, and `env::temp_dir` outside that file. A path counts only with no identifier character on either side, or as the last segment in a `use` group. A file that a top-level `#[cfg(test)] mod name;` brings in, with everything under `name/`, is test code and is not checked.
 - `int_as::{check_int_as_001a, evaluate, parse_tree_line}` (BD-325; command `check-int-as-001a [--json]`, and `check-all` prints its line). Each production closure must have:
   - one package id for each crate in `SINGLE_ID`;
   - none of `BANNED_RUNTIMES`, with a finding naming the path that brought one in;
