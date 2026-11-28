@@ -35,6 +35,7 @@ members = [
     "crates/fmine-decide",
     "crates/fmine-capital",
     "crates/fmine-metalacct",
+    "crates/fmine-acctpack",
     "crates/fmine-io",
     "crates/fmine-public",
     "crates/fmine-projection",

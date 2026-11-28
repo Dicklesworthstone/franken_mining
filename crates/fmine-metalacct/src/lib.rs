@@ -38,7 +38,7 @@ pub struct AccountOpening {
     pub quantity: ExtensiveQuantities,
 }
 
-/// A receipt or issue names its counterparty or other external boundary.
+/// A receipt or issue names a counterparty outside the declared account set.
 /// A transfer posts the same physical quantities at both internal endpoints.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Route {
@@ -359,7 +359,7 @@ pub fn close_stocks(input: &Claim<StockInput>) -> Result<Claim<StockClose>, Refu
         previous_ns = movement.at_ns;
         validate_quantity(&movement.quantity, &value.tracked_elements, &movement.id)?;
         match &movement.route {
-            Route::Receipt { source, into } if named(source) => {
+            Route::Receipt { source, into } if named(source) && !accounts.contains_key(source) => {
                 post(&mut accounts, into, movement, false)?;
                 receipts = receipts
                     .checked_add(&movement.quantity)
@@ -369,7 +369,9 @@ pub fn close_stocks(input: &Claim<StockInput>) -> Result<Claim<StockClose>, Refu
                 post(&mut accounts, from, movement, true)?;
                 post(&mut accounts, into, movement, false)?;
             }
-            Route::Issue { from, destination } if named(destination) => {
+            Route::Issue { from, destination }
+                if named(destination) && !accounts.contains_key(destination) =>
+            {
                 post(&mut accounts, from, movement, true)?;
                 issues = issues.checked_add(&movement.quantity).map_err(arithmetic)?;
             }
@@ -605,6 +607,29 @@ mod tests {
         assert_eq!(
             close_stocks(&source(input)).unwrap_err().code,
             "FMINE-REF-101"
+        );
+    }
+
+    #[test]
+    fn test_internal_accounts_cannot_masquerade_as_external_counterparties() {
+        let mut input = declared();
+        input.movements[0].route = Route::Receipt {
+            source: "product".into(),
+            into: "rom".into(),
+        };
+        assert_eq!(
+            close_stocks(&source(input)).unwrap_err().code,
+            "FMINE-REF-107"
+        );
+
+        let mut input = declared();
+        input.movements[3].route = Route::Issue {
+            from: "product".into(),
+            destination: "rom".into(),
+        };
+        assert_eq!(
+            close_stocks(&source(input)).unwrap_err().code,
+            "FMINE-REF-107"
         );
     }
 

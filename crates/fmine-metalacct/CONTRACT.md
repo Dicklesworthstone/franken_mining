@@ -28,6 +28,7 @@ is the parent.
 ## 4. Invariants
 
 An internal transfer posts the same dry solids, water and elemental masses to both endpoints.
+Receipts and issues require a counterparty outside the internal account set.
 Every intermediate account balance is nonnegative. Missing opening accounts never default to
 zero. Movement IDs are unique within a close. The posted history is immutable through the
 input Claim's canonical tag.

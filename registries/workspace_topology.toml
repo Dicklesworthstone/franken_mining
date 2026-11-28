@@ -121,6 +121,10 @@ from = "fmine-capital"
 to = "fmine-decide"
 
 [[allowed_same_layer_edge]]
+from = "fmine-acctpack"
+to = "fmine-metalacct"
+
+[[allowed_same_layer_edge]]
 from = "fmine-metrics"
 to = "fmine-decide"
 
