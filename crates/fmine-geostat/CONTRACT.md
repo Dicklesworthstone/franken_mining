@@ -1,25 +1,27 @@
 # CONTRACT.md — `fmine-geostat`
 
 ## 1. Purpose
-Strata variography (`BD-237`, plan §13, WP-16), the first slice of the geostatistics crate. Drill composites of one domain and one support become sample points on their desurveyed traces. Directional experimental semivariograms are computed over them with lag, angle and bandwidth tolerances. A model is a nugget and up to four nested spherical, exponential or Gaussian structures, each with geometric anisotropy under a GSLIB rotation. It is fitted to the experimental values by weighted least squares: exact non-negative least squares for the nugget and sills, Nelder–Mead over the logarithms of the free ranges. Kriging (`BD-238`), change of support and conditional simulation, the rest of the crate's charter, come in later slices.
+Strata variography (`BD-237`, plan §13, WP-16), the first slice of the geostatistics crate. Drill composites of one domain and one support become sample points on their desurveyed traces. Directional experimental semivariograms are computed over them with lag, angle and bandwidth tolerances. A model is a nugget and up to four nested spherical, exponential or Gaussian structures, each with geometric anisotropy under a GSLIB rotation. It is fitted to the experimental values by weighted least squares: exact non-negative least squares for the nugget and sills, Nelder–Mead over the logarithms of the free ranges. Ordinary kriging of points and discretised blocks to GSLIB `kt3d`'s conventions is the declared estimator `DeclaredOk` (`BD-238`, plan §13.1). Change of support and conditional simulation, the rest of the crate's charter, come in later slices.
 
 - **Crate:** `fmine-geostat`
 - **Layer:** K2
 - **Subsystem:** Strata
 - **LOC budget:** 40,000 planned / 46,000 ceiling
-- **Allowed Module Families:** `["error", "experimental", "fit", "model", "samples"]`
+- **Allowed Module Families:** `["error", "experimental", "fit", "krige", "model", "samples"]`
 
 ## 2. Inputs
 - Desurveyed traces (`fmine_drill::desurvey::Trace`) with each hole's composite set (`fmine_drill::composite::CompositeSet`), a domain code, the support to take (`fmine_claim::SpatialSupport`) and a rule for censored composites (`samples::Censored`: refuse, lower bound, upper bound or midpoint). Or a `samples::SampleSet` built directly: a CRS, one support, the hole names, and points with values.
 - For experimental variograms: up to 64 `experimental::Direction`s (azimuth, dip, angle tolerance, horizontal and vertical bandwidths), `experimental::Lags` (count up to 1,000, width, tolerance above 0 and at most the width) and a `Pairs` scope (any pair, pairs within a hole, pairs across holes).
 - For a fit: experimental variograms and a `fit::Spec`: whether there is a nugget, the structures (shape, and isotropic or anisotropic ranges each fixed or free from an initial value, under a fixed rotation), and the lag weights (`Pairs`: N, or `PairsOverDistanceSquared`: N / h²).
-- Dependencies: `fmine-core` (`det` arithmetic), `fmine-evidence` (refusals), `fmine-claim` (`SpatialSupport`), `fmine-drill` (traces and composites) and `fmine-numerics` (`cholesky_solve`) (`K2 -> S0`, `K2 -> K0`, `K2 -> K1`). Zero external crates.
+- For kriging: a `model::Model`, a `krige::Search` (an ellipsoid given as radii and a `setrot` rotation, with the fewest and most samples to take) and a `krige::BlockSupport` (a point, or a block's size and its discretisation points along each axis), then a sample set and a target point.
+- Dependencies: `fmine-core` (`det` arithmetic), `fmine-evidence` (refusals), `fmine-claim` (`SpatialSupport`), `fmine-drill` (traces and composites) and `fmine-numerics` (`cholesky_solve`, for the fit and the kriging system) (`K2 -> S0`, `K2 -> K0`, `K2 -> K1`). Zero external crates.
 
 ## 3. Outputs
 - `samples::FromComposites`: the sample set (each kept composite at the trace point of its mid-depth, rounded down to the millimetre) and the count of composites left out because they had another support, no value, part of their core unsampled, or censored bounds (counted whether substituted or refused).
 - `experimental::ExperimentalSet`: per direction, the lags that hold a pair, each with its index, pair count, mean distance, γ = Σ (z_head − z_tail)² / 2N and the head and tail means; the lag scheme and pair scope; and the number of coincident pairs, which count in no lag.
 - `model::Model`: γ and the covariance at any lag vector, and the total sill. `SampleSet::variance` gives the population variance of the values, the usual reference for a total sill.
 - `fit::Fit`: the fitted model, the weighted sum of squares it leaves (weights scaled to average 1), the number of lags fitted, the objective evaluations spent and the restarts of the range search.
+- `krige::Kriged`: at a target, either the estimate Σλz, the kriging variance C̄(V, V) − Σλc̄ − μ, the Lagrange multiplier μ and each sample's weight, nearest first; or `Unestimated` with the count of samples found. `OkParams::block_covariance` gives C̄(V, V).
 
 ## 4. Invariants
 - **One support, one CRS (`INV-014`):** a sample set holds one declared support and one CRS by construction. `from_composites` takes only composites of the requested support and counts the rest; traces in two CRSs are refused.
@@ -31,16 +33,18 @@ Strata variography (`BD-237`, plan §13, WP-16), the first slice of the geostati
 - **A noisy fit is the oracle's optimum:** on 40 lags of a spherical model with ±0.04 noise, under both weightings, the objective, nugget and sill equal an independent closed-form two-coefficient solve at the fitted range to 10⁻⁹. No range on a grid from 1 m to 1,000 m at 0.05% steps fits better, and a 10⁻⁶ relative step either way does not improve it (`fit::test_a_noisy_fit_is_the_global_least_squares_optimum_an_oracle_finds`).
 - **What the lags cannot determine is refused:** a free range of an anisotropic structure that the directions do not separate from its other free ranges (the columns (e_a·u)² of the free axes must have full rank), fewer lags than parameters, and a fitted range at the edge of the search on a structure with a positive sill (`fit::test_a_minor_range_no_direction_sees_is_refused_and_fits_once_fixed`, `fit::test_fits_the_lags_cannot_support_are_refused`).
 - **Models are valid:** sills and nugget are finite and non-negative, ranges positive and finite, angles finite. A nested anisotropic model's covariance matrix over scattered points is positive definite (`model::tests::test_a_nested_anisotropic_covariance_is_positive_definite`).
-- **GSLIB conventions:** spherical 1.5h − 0.5h³, exponential 1 − exp(−3h) and Gaussian 1 − exp(−3h²) by practical range; rotations follow `setrot` (`model::tests::test_structures_take_their_textbook_values`, `model::tests::test_rotations_follow_gslib_setrot`, `model::tests::test_each_range_lies_on_its_axis_for_any_rotation`).
+- **GSLIB conventions:** spherical 1.5h − 0.5h³, exponential 1 − exp(−3h) and Gaussian 1 − exp(−3h²) by practical range; rotations follow `setrot` (`model::tests::test_structures_take_their_textbook_values`, `model::tests::test_rotations_follow_gslib_setrot`, `model::tests::test_each_range_lies_on_its_axis_for_any_rotation`). The spherical and exponential shapes are `cova3`'s. Its Gaussian, as pygslib distributes it, is exp(−(3h/a)²), which is this crate's Gaussian with every range divided by √3.
+- **`DeclaredOk` reproduces `kt3d`:** over 155 estimates and 17 unestimated targets in six cases, kriging takes `kt3d`'s neighbourhood sample for sample and in order, leaves the same targets unestimated with the same counts, and matches its estimates and kriging variances within 10⁻⁶ relative (worst 1.5 × 10⁻¹⁰ and 1.1 × 10⁻¹⁰), weights within 10⁻⁶ (worst 6.8 × 10⁻¹¹) and μ within 10⁻⁶ of the sill. The cases are points and 4×4×2 and 3×3×3 blocks, a nugget with nested spherical, exponential and Gaussian structures each rotated, rotated anisotropic searches, sparse data, and targets on samples (`krige::test_declared_ok_reproduces_kt3d_ordinary_kriging`). The worst errors are of the size of `kt3d`'s π, which `setrot` truncates to 3.141592654.
+- **Kriging known answers:** two samples symmetric about a point take half the weight each, with μ and the variance worked by hand; a block's C̄(V, V) is the nugget-free covariance averaged over its points; point kriging returns a datum at its location with zero variance (`krige::tests::test_two_symmetric_samples_give_the_answer_worked_by_hand`, `krige::tests::test_a_block_averages_the_covariance_without_the_nugget`, `krige::tests::test_a_datum_is_honoured_one_sample_is_unestimated_and_duplicates_are_refused`).
 
 ## 5. Refusals
-- `GeostatError::Invalid` → `FMINE-REF-109`: an empty CRS or domain, no holes, a hole named twice, a sample of a hole not named, a non-finite coordinate or value, more samples than `MAX_SAMPLES`; lags or directions outside their domains, no directions or more than 64, points spread over more than 10⁹ times the farthest lag; a model parameter outside its domain or more than four structures; a fit with no nugget and no structures, a fixed or initial range that is not positive and finite, an initial free range outside the search, a lag with no pairs or a non-finite or negative value, or an anisotropic structure fitted to an omnidirectional variogram.
+- `GeostatError::Invalid` → `FMINE-REF-109`: an empty CRS or domain, no holes, a hole named twice, a sample of a hole not named, a non-finite coordinate or value, more samples than `MAX_SAMPLES`; lags or directions outside their domains, no directions or more than 64, points spread over more than 10⁹ times the farthest lag; a model parameter outside its domain or more than four structures; a fit with no nugget and no structures, a fixed or initial range that is not positive and finite, an initial free range outside the search, a lag with no pairs or a non-finite or negative value, or an anisotropic structure fitted to an omnidirectional variogram; kriging under a model with no sill, a search radius that is not positive and finite, `min_samples` 0, `max_samples` below `min_samples` or 2 or above `MAX_NEIGHBOURS` (256), a block size that is not positive and finite, a discretisation with an axis of no points or more than `MAX_DISCRETISATION` (1,000) points, or a target that is not finite (`krige::tests::test_parameters_outside_their_domain_are_refused`).
 - `GeostatError::CrsMismatch` → `FMINE-REF-106`: traces in more than one CRS.
-- `GeostatError::NotObservable` → `FMINE-REF-202`: a censored composite under `Censored::Refuse`; a fit with no lags or fewer lags than parameters, a free range the directions do not determine, or a range that runs to the edge of the search.
+- `GeostatError::NotObservable` → `FMINE-REF-202`: a censored composite under `Censored::Refuse`; a fit with no lags or fewer lags than parameters, a free range the directions do not determine, or a range that runs to the edge of the search; a kriging neighbourhood whose covariance matrix is singular, as two samples at one point make it (`kt3d` finds the same matrix singular).
 - `GeostatError::NoConvergence` → `FMINE-REF-207`: the range search spent `MAX_EVALUATIONS` (200,000) objective evaluations, or was still improving after 20 restarts (`error::tests::test_each_error_names_its_registered_refusal`).
 
 ## 6. Determinism class
-`BitwisePortable` (plan §29.2): IEEE-754 `+ − × ÷`, `sqrt` and `floor`, with `exp`, `ln` and `sin_cos` through `fmine_core::det`. Pair sums run in (first sample, second sample) index order, the order of a scan over every pair; the neighbour grid sorts its candidates into that order. The fit's subsets, Nelder–Mead steps and restarts run in a fixed order, and its sorts are stable under `total_cmp`.
+`BitwisePortable` (plan §29.2): IEEE-754 `+ − × ÷`, `sqrt` and `floor`, with `exp`, `ln` and `sin_cos` through `fmine_core::det`. Pair sums run in (first sample, second sample) index order, the order of a scan over every pair; the neighbour grid sorts its candidates into that order. The fit's subsets, Nelder–Mead steps and restarts run in a fixed order, and its sorts are stable under `total_cmp`. Kriging sorts its neighbourhood by scaled distance and then sample index, fills the covariance matrix in index order and solves it by `cholesky_solve`.
 
 ## 7. Evidence class of outputs
 Not applicable: no Claims are emitted, so no `EvidenceClass` or `KnowledgeState` is assigned. A fitted model is a derived description of the samples given; it is not a resource estimate and carries no QP acceptance.
@@ -51,15 +55,21 @@ Not applicable: no Claims are emitted, so no `EvidenceClass` or `KnowledgeState`
 - Samples sit at composite mid-depths; a composite's value is taken at a point. Censored values are substituted by the caller's chosen rule or refused; no censored-data likelihood is used.
 - The fit treats each direction's lags as lying exactly along its unit vector, at the lag's mean distance; the angle cone and bandwidths are not modelled. Rotations are fixed by the caller, not fitted.
 - Free ranges are searched between a thousandth of the shortest lag and a thousand times the longest.
+- Kriging is ordinary kriging only, under `kt3d`'s conventions: a target needs at least `min_samples` and at least two samples; point support takes the full sill at the zero lag, so it honours data; block averages leave out the nugget. Where `DeclaredOk` and `kt3d` differ: `kt3d`'s `cova3` treats a lag below about 10⁻⁵ m (scaled by the first structure's anisotropy) as zero, and `DeclaredOk` only an exact zero; where a sample lies within 1 mm of a block's discretisation point but not on it, `kt3d` subtracts the nugget a second time; and on the search ellipsoid's surface, rounding can put a sample on either side. The parity fixture keeps clear of all three.
 
 ## 9. Oracles
 - Experimental variograms: a brute-force double loop over every pair, written in the test with every lag tested and no candidate pruning; two vertical holes composited by `fmine_drill::composite` and desurveyed by `fmine_drill::desurvey`, with γ, head and tail means and pair counts worked by hand.
 - Fit: models evaluated at their own lags (exact recovery); a closed-form solve of the four candidate supports of a nugget and one sill, written in the test, scanned over the range; the KKT conditions computed in the test from the fitted model.
 - Models: textbook values of each shape, GSLIB `setrot` matrices, ranges reached on each axis, and a Cholesky factorization of a nested covariance matrix.
+- Kriging: GSLIB `kt3d` as pygslib distributes it (commit c26c3bf), compiled in double precision outside the workspace by `scripts/oracle/kt3d_ok/assemble.py`. Its answers are `fixtures/fmine-geostat/kt3d_ok.txt`, with capture record. The script also checks that `kt3d`'s neighbourhood equals a brute-force search at every target. Known answers worked by hand for two samples and a two-point block.
+- Kriging mutants: a nugget in the block variance, a neighbourhood taken in sample order rather than by distance, and a search that ignores its rotation each fail the `kt3d` test.
 - Planted mutants: dropping the positivity test in the NNLS, ignoring the 1/h² weights, skipping the identifiability check and skipping the edge check each fail a fit test; skipping the cells below in the neighbour search, not sorting the neighbours, swapping head and tail and narrowing the candidate lags each fail an experimental test. Removing Nelder–Mead's expansion step passes: it slows the search and leaves the answers.
 
 ## 10. Known gaps
-- No kriging (`BD-238`, `DeclaredOk` parity), change of support or conditional simulation yet: the rest of the crate's charter (plan §13).
+- No change of support or conditional simulation yet: the rest of the crate's charter (plan §13).
+- Kriging is ordinary kriging only: no simple kriging, drift, external drift, octant search, per-hole limit, cross-validation or indicator kriging (`kt3d`'s other options). The neighbourhood search scans every sample for each target; there is no spatial index yet.
+- The `kt3d` fixture was captured by the agent that wrote the code under test, on one machine, from a GSLIB port (pygslib) rather than the original GSLIB distribution, which is sold through Statios. Whether the original `cova3` writes the Gaussian as pygslib's does is not verified.
+- GATE-STRATA-G1 also asks for desurvey within 1 mm per 1,000 m and identical composite intervals against a reference; those are `fmine-drill`'s, and this crate does not test them.
 - No declustering, trend removal, normal-score transform, indicator or cross variograms, or robust estimators (Cressie–Hawkins, madogram).
 - The range search is local, restarted from its own best point. On the noisy oracle case it finds the global optimum; nothing guarantees that for multi-structure models with several local optima. Fitted ranges carry no uncertainty.
 - Shapes are spherical, exponential and Gaussian only: no power, hole-effect or cubic models, and no zonal anisotropy.
@@ -71,6 +81,7 @@ Not applicable: no Claims are emitted, so no `EvidenceClass` or `KnowledgeState`
 - `experimental::{MAX_LAGS, MAX_DIRECTIONS, Direction, Lags, Pairs, Lag, Experimental, ExperimentalSet, experimental}`
 - `model::{MAX_STRUCTURES, Shape, Rotation, Ranges, Structure, Model}`
 - `fit::{MAX_EVALUATIONS, RANGE_REACH, Weights, Range, RangeSpec, StructureSpec, Spec, Fit, fit}`
+- `krige::{MAX_NEIGHBOURS, MAX_DISCRETISATION, Search, BlockSupport, OkParams, Weight, Kriged, ordinary}`
 
 ## 12. Proof obligations
 - `BD-237` (variography, `tests/experimental.rs`, `tests/fit.rs`, `src/model.rs`):
@@ -83,3 +94,10 @@ Not applicable: no Claims are emitted, so no `EvidenceClass` or `KnowledgeState`
   - `fit::test_a_negative_nugget_is_held_at_zero_where_the_kkt_conditions_hold`
   - `fit::test_fits_the_lags_cannot_support_are_refused`
   - `model::tests::test_a_nested_anisotropic_covariance_is_positive_definite`
+- `BD-238` (`DeclaredOk`, `tests/krige.rs`, `src/krige.rs`):
+  - `krige::test_declared_ok_reproduces_kt3d_ordinary_kriging`
+  - `krige::test_the_fixture_is_the_recorded_capture`
+  - `krige::tests::test_two_symmetric_samples_give_the_answer_worked_by_hand`
+  - `krige::tests::test_a_block_averages_the_covariance_without_the_nugget`
+  - `krige::tests::test_a_datum_is_honoured_one_sample_is_unestimated_and_duplicates_are_refused`
+  - `krige::tests::test_parameters_outside_their_domain_are_refused`

@@ -6,7 +6,7 @@ rust-version.workspace = true
 publish = false
 license.workspace = true
 authors.workspace = true
-description = "Strata variography: directional experimental semivariograms of drill composites, nested anisotropic variogram models and their weighted least-squares fit (BD-237)."
+description = "Strata variography and kriging: directional experimental semivariograms of drill composites, nested anisotropic variogram models, their weighted least-squares fit (BD-237), and ordinary kriging to GSLIB kt3d conventions (BD-238)."
 
 [lints]
 workspace = true

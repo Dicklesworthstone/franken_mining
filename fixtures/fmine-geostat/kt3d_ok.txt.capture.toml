@@ -1,0 +1,25 @@
+# Capture record (§33.2) for kt3d_ok.txt: GSLIB kt3d's ordinary-kriging answers for fmine-geostat's DeclaredOk
+# parity test (bd-238, PO-STRATA-5, GATE-STRATA-G1). scripts/oracle/kt3d_ok/assemble.py fetches pygslib's kt3d.f90
+# and the nine GSLIB routines it calls at the pinned commit, each checked against its sha256, takes `Module
+# Commons` and `subroutine kt3d` from kt3d.f90 line for line, and compiles them with driver.f90, the only new
+# Fortran, under -fdefault-real-8 -fdefault-double-8, so kt3d computes in IEEE doubles. Nothing of pygslib is kept
+# in this repository. Six seeded cases: point kriging under one isotropic spherical structure (27 targets);
+# point and 4x4x2-block kriging under a nugget with nested spherical and exponential structures, each rotated,
+# and a rotated anisotropic search (40 and 30 targets); 3x3x3-block kriging on a sparse grid where nine targets
+# have one sample and are left unestimated (40); point kriging at five sample locations and five other points
+# (10); and point kriging under a rotated anisotropic Gaussian structure nested with a spherical one (25). kt3d's
+# Gaussian is exp(-(3h/a)^2), fmine-geostat's 1 - exp(-3(h/a)^2), so the fixture keeps kt3d's ranges and the test
+# divides them by sqrt(3). assemble.py drops any target with a sample within 1e-6 (scaled squared distance) of the
+# search ellipsoid's surface, a near-tie in distance, or a sample within 1 cm of a discretisation point it does
+# not sit on, and exits unless kt3d's neighbourhood equals a brute-force search, in order, at every target.
+# inputs_digest is the sha256 of the lines `sha256:<hex> <name>` for the ten upstream files, driver.f90 and the
+# oracle's input kt3d.in, as assemble.py prints them on stderr. Two runs into empty directories gave identical bytes.
+oracle = "GSLIB kt3d as distributed in pygslib (for_code/kt3d/kt3d.f90, with gslib/cova3, setrot, ktsol, getindx, picksupr, setsupr, sortem, sqdist and srchsupr), unmodified, ktype 1"
+version = "opengeostat/pygslib commit c26c3bff20c7cc16583c94fb850e17600b9a610d; GNU Fortran (Homebrew GCC 16.2.0) 16.2.0, -O0 -fdefault-real-8 -fdefault-double-8"
+platform = "aarch64-apple-darwin (macOS 27.0.1)"
+inputs_digest = "sha256:f6c2c16dd6028ddb0abad51f8130b1f605a06f35144429a133954b7831358d25"
+outputs_digest = "sha256:9aa779636ad01f393d0c99059025db994c4efc2c8de5e7b2f3d612a02fa92f7d"
+command = "python3 -I scripts/oracle/kt3d_ok/assemble.py <empty dir> > fixtures/fmine-geostat/kt3d_ok.txt"
+captured_by = "coding agent that wrote the fmine-geostat code under test (no separate lab runner)"
+date = "2026-11-28"
+licence = "kt3d.f90 is GPL-2.0-or-later by its header; the gslib/ routines carry no header, and pygslib's repository LICENSE is MIT. The file holds only the program's answers and the generated inputs; assemble.py and driver.f90 are this repository's licence"

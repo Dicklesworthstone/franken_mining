@@ -7,11 +7,15 @@
 //! - exponential: 1 − exp(−3h). Its range is the practical range, where it reaches 95% of its sill;
 //! - Gaussian: 1 − exp(−3h²), with a practical range in the same sense.
 //!
-//! These are GSLIB's definitions (`cova3`). Anisotropy is geometric. A rotation takes a lag into the structure's
-//! frame, and each frame component is divided by that axis's range. The rotation is GSLIB's `setrot`: the major
-//! axis points along `azimuth_deg` (clockwise from north) and `dip_deg` (negative downward), and `rake_deg` turns
-//! the other two axes about it. With no rake the semi-major axis is horizontal, 90° anticlockwise from the major
-//! axis in plan, and the minor axis completes a right-handed frame.
+//! The spherical and exponential shapes are GSLIB `cova3`'s. Its Gaussian, as pygslib distributes it, is
+//! 1 − exp(−(3h)²): this Gaussian with every range divided by √3 (`tests/krige.rs` checks the mapping against
+//! `kt3d`).
+//!
+//! Anisotropy is geometric. A rotation takes a lag into the structure's frame, and each frame component is divided
+//! by that axis's range. The rotation is GSLIB's `setrot`: the major axis points along `azimuth_deg` (clockwise
+//! from north) and `dip_deg` (negative downward), and `rake_deg` turns the other two axes about it. With no rake
+//! the semi-major axis is horizontal, 90° anticlockwise from the major axis in plan, and the minor axis completes
+//! a right-handed frame.
 
 use fmine_core::det;
 
@@ -92,7 +96,7 @@ impl Rotation {
         ]
     }
 
-    fn check(&self, field: &str) -> Result<(), GeostatError> {
+    pub(crate) fn check(&self, field: &str) -> Result<(), GeostatError> {
         for (name, angle) in [
             ("azimuth_deg", self.azimuth_deg),
             ("dip_deg", self.dip_deg),
@@ -228,6 +232,16 @@ impl Model {
     pub fn covariance(&self, lag: [f64; 3]) -> f64 {
         self.sill() - self.gamma(lag)
     }
+
+    /// The covariance at `lag` without the nugget: each structure's sill less its γ. It equals
+    /// [`Self::covariance`] at every lag but the zero lag, where it is the total sill less the nugget.
+    pub(crate) fn structured_covariance(&self, lag: [f64; 3]) -> f64 {
+        let mut c = 0.0;
+        for (s, f) in self.structures.iter().zip(&self.frames) {
+            c += s.sill * (1.0 - s.shape.at(scaled(f, lag)));
+        }
+        c
+    }
 }
 
 /// The matrix taking a lag to the scaled frame of a structure with `rotation` and `ranges`.
@@ -264,7 +278,7 @@ pub(crate) fn check_sill(field: &str, sill: f64) -> Result<(), GeostatError> {
     }
 }
 
-fn check_ranges(field: &str, ranges: &Ranges) -> Result<(), GeostatError> {
+pub(crate) fn check_ranges(field: &str, ranges: &Ranges) -> Result<(), GeostatError> {
     for (name, range) in [
         ("major_m", ranges.major_m),
         ("semi_m", ranges.semi_m),
