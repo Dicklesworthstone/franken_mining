@@ -7,7 +7,7 @@ The public-filings assurance, five-state identity ledger, keyed public Claim ind
 - **Layer:** V
 - **Subsystem:** Portal
 - **LOC budget:** 24,000 planned / 28,000 ceiling
-- **Allowed Module Families:** `["sources", "aisc", "mine_stats", "mine_ledger", "synthetic", "live", "citation", "key", "consistency", "transcribe", "forecast", "guidance", "waterfall", "recovery", "lint", "html", "mirror", "markdown_lines"]`
+- **Allowed Module Families:** `["sources", "aisc", "mine_stats", "mine_ledger", "synthetic", "live", "citation", "key", "lane", "consistency", "transcribe", "forecast", "guidance", "waterfall", "recovery", "lint", "html", "mirror", "markdown_lines"]`
 
 ## 2. Inputs
 ### Mathematical & Domain Formulation
@@ -1375,6 +1375,23 @@ history and point values refuses candidate generation. No capital values are sca
 ownership basis. Frozen-record scoring and comparators retain the same scope and basis requirements.
 Status-derived zeros cannot become numeric capex observations. Existing six production/cost targets
 retain their prior receipts and admission rules.
+
+- DESIGN (BD-069, plan §31.1, R7-C136, R7-C137, G-HALL-5): `lane` enforces public-lane separation,
+  the `public-lane` Cargo build profile (`PUBLIC_LANE_BUILD_PROFILE`), signed human no-private-access
+  attestations (`AuthorAccessAttestation`), `GATE-DATA-01` freeze/default-retirement lifecycle
+  (`PublicLaneLifecycle`), and the `G-HALL-5` public-renderer sensitivity guard. Every author
+  attestation is cryptographically bound via a first-party `fmine-authz` macaroon carrying
+  `Caveat::Principal { kind: Human, .. }`, `Caveat::Scope("public_read")`, temporal bounds, and
+  `Caveat::EffectDigest` over the canonical `PLAA` v1 attestation frame. Verification refuses AI
+  agents and services (`FMINE-REF-304`, exit 7), private-access authors (`on_insider_list`,
+  `party_to_data_agreement`, `received_non_public_info`, or appearance in any `AccessLog`
+  per-wall insider roster -> `FMINE-REF-301`, exit 7), private/wall-cleared tokens (`FMINE-REF-301`),
+  and tampered/expired tokens (`FMINE-REF-505` / `FMINE-REF-301`). At `GATE-DATA-01`, retirement is
+  the default when no eligible walled human author exists; retired lanes admit only
+  `PublishedValueReproduction` and `PreRegisteredForecastScoring` and refuse `NewPublicAnalysis`.
+  `enforce_g_hall_5_public_renderer` refuses any non-public `Confidentiality` label or internal
+  sensitivity block (`FMINE-REF-301`, exit 7). Every verified run emits a canonical BLAKE3
+  `PublicLaneReceipt` (`PLLA` v1).
 
 ### JV mirror pair registry (`BD-346.S2`, `bd-xzvb.2`)
 

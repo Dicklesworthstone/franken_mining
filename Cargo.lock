@@ -759,6 +759,7 @@ dependencies = [
 name = "fmine-drill"
 version = "0.1.0"
 dependencies = [
+ "fmine-authz",
  "fmine-claim",
  "fmine-core",
  "fmine-evidence",
@@ -998,6 +999,7 @@ dependencies = [
 name = "fmine-public"
 version = "0.1.0"
 dependencies = [
+ "fmine-authz",
  "fmine-calib",
  "fmine-claim",
  "fmine-core",

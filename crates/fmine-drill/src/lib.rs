@@ -20,6 +20,7 @@
 pub mod checks;
 pub mod composite;
 pub mod desurvey;
+pub mod embargo;
 pub mod join;
 pub mod lab;
 pub mod qaqc;

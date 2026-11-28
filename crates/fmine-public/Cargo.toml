@@ -7,7 +7,12 @@ rust-version.workspace = true
 publish = false
 description = "Public filing source registry (registries/sources/*.toml), public-basis Claim builder, and the registered-corpus loader."
 
+[features]
+# BD-069 (§31.1): isolated public-lane build profile enforcing zero private-site overlay linkage.
+public-lane = []
+
 [dependencies]
+fmine-authz = { path = "../fmine-authz" }
 fmine-core = { path = "../fmine-core" }
 fmine-units = { path = "../fmine-units" }
 fmine-time = { path = "../fmine-time" }

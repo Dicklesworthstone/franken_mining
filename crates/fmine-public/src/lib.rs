@@ -14,6 +14,7 @@ pub mod forecast;
 pub mod guidance;
 pub mod html;
 pub mod key;
+pub mod lane;
 pub mod lint;
 pub mod live;
 mod markdown_lines;

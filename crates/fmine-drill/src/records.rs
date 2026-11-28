@@ -75,6 +75,12 @@ pub enum DrillError {
         /// The pairs not accepted.
         detail: String,
     },
+    /// An assay result is embargoed behind an MNPI wall or unlabelled for public release (`BD-170`,
+    /// `PO-CORE-5`, `FMINE-REF-301`).
+    MnpiEmbargoed {
+        /// Non-leaking explanation of the refusal.
+        detail: String,
+    },
 }
 
 impl DrillError {
@@ -102,6 +108,7 @@ impl DrillError {
             Self::NonAdditive { .. } => RefusalCode::NonAdditiveAverage103,
             Self::Conservation { .. } => RefusalCode::Conservation101,
             Self::MissingAcceptance { .. } => RefusalCode::MissingHumanToken304,
+            Self::MnpiEmbargoed { .. } => RefusalCode::MnpiWall301,
         };
         Refusal::new(code, self.to_string())
     }
@@ -124,6 +131,7 @@ impl fmt::Display for DrillError {
             Self::NonAdditive { detail } => write!(f, "additivity: {detail}"),
             Self::Conservation { detail } => write!(f, "conservation: {detail}"),
             Self::MissingAcceptance { detail } => write!(f, "G-TWIN: {detail}"),
+            Self::MnpiEmbargoed { detail } => write!(f, "MNPI embargo: {detail}"),
         }
     }
 }
@@ -199,6 +207,8 @@ tagged_enum! {
         SampleDiscard = 12, "discard";
         /// [`BatchFlag`].
         BatchFlag = 13, "flag";
+        /// [`ResultEmbargo`].
+        ResultEmbargo = 14, "embargo";
     }
 }
 
@@ -698,6 +708,41 @@ pub struct BatchFlag {
     pub flagged_at_ns: i64,
 }
 
+/// MNPI embargo lifecycle state on an [`AssayResult`] (`BD-170`, plan §12.1, §31.1, `PO-CORE-5`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EmbargoStatus {
+    /// Result is embargoed behind MNPI wall `wall_id` since `since_ns` (ns since Unix epoch, UTC).
+    Embargoed {
+        /// Registered MNPI wall id (`W-...`).
+        wall_id: String,
+        /// When the embargo took effect, ns since Unix epoch, UTC.
+        since_ns: i64,
+    },
+    /// Result was publicly released from `wall_id` citing `public_ref` at `released_at_ns`.
+    Released {
+        /// The MNPI wall id under which the result was held prior to release.
+        wall_id: String,
+        /// Original embargo start time, ns since Unix epoch, UTC.
+        since_ns: i64,
+        /// Public disclosure reference (news release, filing, or technical report citation).
+        public_ref: String,
+        /// Valid time of public disclosure, ns since Unix epoch, UTC.
+        released_at_ns: i64,
+        /// Human principal id authorized to release the embargo (`PrincipalKind::Human` + `mnpi_release`).
+        released_by_human_id: String,
+    },
+}
+
+/// MNPI embargo state attached to one [`AssayResult`] (`BD-170`, `PO-CORE-5`).
+/// Stored at `drill/embargo/<result_id>`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResultEmbargo {
+    /// The assay result this embargo governs; also this record's id.
+    pub result_id: String,
+    /// Current embargo or disclosure state.
+    pub state: EmbargoStatus,
+}
+
 /// What a QC insertion is.
 #[derive(Clone, Debug, PartialEq)]
 pub enum QcKind {
@@ -793,6 +838,8 @@ pub enum DrillRecord {
     SampleDiscard(SampleDiscard),
     /// [`BatchFlag`].
     BatchFlag(BatchFlag),
+    /// [`ResultEmbargo`].
+    ResultEmbargo(ResultEmbargo),
 }
 
 impl DrillRecord {
@@ -813,6 +860,7 @@ impl DrillRecord {
             Self::TwinAcceptance(_) => RecordKind::TwinAcceptance,
             Self::SampleDiscard(_) => RecordKind::SampleDiscard,
             Self::BatchFlag(_) => RecordKind::BatchFlag,
+            Self::ResultEmbargo(_) => RecordKind::ResultEmbargo,
         }
     }
 
@@ -833,6 +881,7 @@ impl DrillRecord {
             Self::TwinAcceptance(r) => &r.acceptance_id,
             Self::SampleDiscard(r) => &r.sample_id,
             Self::BatchFlag(r) => &r.flag_id,
+            Self::ResultEmbargo(r) => &r.result_id,
         }
     }
 
@@ -841,6 +890,7 @@ impl DrillRecord {
     pub fn references(&self) -> Vec<(RecordKind, &str)> {
         match self {
             Self::Collar(_) | Self::LabCertificate(_) | Self::BatchFlag(_) => Vec::new(),
+            Self::ResultEmbargo(r) => vec![(RecordKind::AssayResult, r.result_id.as_str())],
             Self::SampleDiscard(r) => vec![(RecordKind::Sample, r.sample_id.as_str())],
             Self::Survey(r) => vec![(RecordKind::Collar, r.hole_id.as_str())],
             Self::Interval(r) => vec![(RecordKind::Collar, r.hole_id.as_str())],
@@ -941,6 +991,57 @@ impl DrillRecord {
                 check_text("flag.lab_batch", &r.lab_batch)?;
                 check_name("flag.finding", &r.finding)
             }
+            Self::ResultEmbargo(r) => validate_result_embargo(r),
+        }
+    }
+}
+
+fn check_wall_id(field: &str, wall_id: &str) -> Result<(), DrillError> {
+    check_id(field, wall_id)?;
+    if !wall_id.starts_with("W-")
+        || wall_id.len() <= 2
+        || !wall_id
+            .as_bytes()
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        return Err(DrillError::invalid(
+            field,
+            format!("MNPI wall id '{wall_id}' must start with 'W-' and use ASCII [A-Za-z0-9._-]"),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_result_embargo(r: &ResultEmbargo) -> Result<(), DrillError> {
+    check_id("embargo.result_id", &r.result_id)?;
+    match &r.state {
+        EmbargoStatus::Embargoed { wall_id, .. } => check_wall_id("embargo.wall_id", wall_id),
+        EmbargoStatus::Released {
+            wall_id,
+            since_ns,
+            public_ref,
+            released_at_ns,
+            released_by_human_id,
+        } => {
+            check_wall_id("embargo.wall_id", wall_id)?;
+            check_name("embargo.public_ref", public_ref)?;
+            if public_ref.trim() != public_ref || public_ref.chars().any(char::is_control) {
+                return Err(DrillError::invalid(
+                    "embargo.public_ref",
+                    "public disclosure reference must have no surrounding whitespace or control characters",
+                ));
+            }
+            check_id("embargo.released_by_human_id", released_by_human_id)?;
+            if *released_at_ns < *since_ns {
+                return Err(DrillError::invalid(
+                    "embargo.released_at_ns",
+                    format!(
+                        "release time {released_at_ns} ns precedes embargo since_ns {since_ns} ns"
+                    ),
+                ));
+            }
+            Ok(())
         }
     }
 }
@@ -1504,6 +1605,30 @@ fn put_record(enc: &mut Encoder, record: &DrillRecord) -> Result<(), DrillError>
             enc.put_str(&r.finding);
             enc.put_i64(r.flagged_at_ns);
         }
+        DrillRecord::ResultEmbargo(r) => {
+            enc.put_str(&r.result_id);
+            match &r.state {
+                EmbargoStatus::Embargoed { wall_id, since_ns } => {
+                    enc.put_u8(1);
+                    enc.put_str(wall_id);
+                    enc.put_i64(*since_ns);
+                }
+                EmbargoStatus::Released {
+                    wall_id,
+                    since_ns,
+                    public_ref,
+                    released_at_ns,
+                    released_by_human_id,
+                } => {
+                    enc.put_u8(2);
+                    enc.put_str(wall_id);
+                    enc.put_i64(*since_ns);
+                    enc.put_str(public_ref);
+                    enc.put_i64(*released_at_ns);
+                    enc.put_str(released_by_human_id);
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -1793,6 +1918,23 @@ impl Reader<'_, '_> {
                 lab_batch: self.text()?,
                 finding: self.text()?,
                 flagged_at_ns: self.i64()?,
+            }),
+            RecordKind::ResultEmbargo => DrillRecord::ResultEmbargo(ResultEmbargo {
+                result_id: self.text()?,
+                state: match self.u8()? {
+                    1 => EmbargoStatus::Embargoed {
+                        wall_id: self.text()?,
+                        since_ns: self.i64()?,
+                    },
+                    2 => EmbargoStatus::Released {
+                        wall_id: self.text()?,
+                        since_ns: self.i64()?,
+                        public_ref: self.text()?,
+                        released_at_ns: self.i64()?,
+                        released_by_human_id: self.text()?,
+                    },
+                    other => return Err(DrillError::corrupt(format!("embargo state tag {other}"))),
+                },
             }),
         })
     }

@@ -11,6 +11,10 @@ description = "FrankenMining CLI (fmine): FMT-ENV-1 response envelope, exit code
 name = "fmine"
 path = "src/main.rs"
 
+[features]
+# BD-069 (§31.1): public-lane CLI build profile propagating `fmine-public/public-lane`.
+public-lane = ["fmine-public/public-lane"]
+
 [dependencies]
 fmine-core = { path = "../fmine-core" }
 fmine-units = { path = "../fmine-units" }

@@ -40,8 +40,8 @@ use fmine_ledger::cell::CellLease;
 use fmine_ledger::l0::{L0Error, L0Ledger};
 
 use crate::records::{
-    AssayResult, Dispatch, DrillError, DrillRecord, QcKind, RecordKind, RecordVersion, Sample,
-    SampleType, decode_version, encode_version,
+    AssayResult, Dispatch, DrillError, DrillRecord, EmbargoStatus, QcKind, RecordKind,
+    RecordVersion, ResultEmbargo, Sample, SampleType, decode_version, encode_version,
 };
 
 /// Prefix of every drillhole record key.
@@ -273,6 +273,15 @@ pub fn drill_law(ledger: &L0Ledger, batch: &DeltaBatch) -> Result<(), String> {
                 ));
             }
         }
+        if op.kind == DeltaKind::Put
+            && let DrillRecord::ResultEmbargo(emb) = &version.record
+            && !matches!(emb.state, EmbargoStatus::Embargoed { .. })
+        {
+            return Err(format!(
+                "embargo '{}': initial Put must start in Embargoed state (fail-closed BD-170)",
+                emb.result_id
+            ));
+        }
         if op.kind == DeltaKind::Supersede
             && let Some(old) = recorded(ledger, cell_id, &op.key)?
         {
@@ -312,6 +321,9 @@ pub fn drill_law(ledger: &L0Ledger, batch: &DeltaBatch) -> Result<(), String> {
                         "sample '{}': a correction cannot change whether it is inserted QC material",
                         new.sample_id
                     ));
+                }
+                (DrillRecord::ResultEmbargo(old), DrillRecord::ResultEmbargo(new)) => {
+                    check_embargo_transition(old, new)?;
                 }
                 _ => {}
             }
@@ -458,6 +470,80 @@ pub fn drill_law(ledger: &L0Ledger, batch: &DeltaBatch) -> Result<(), String> {
 
 fn is_qc_material(sample: &Sample) -> bool {
     sample.sample_type == SampleType::QcMaterial
+}
+
+fn check_embargo_transition(old: &ResultEmbargo, new: &ResultEmbargo) -> Result<(), String> {
+    match (&old.state, &new.state) {
+        (
+            EmbargoStatus::Embargoed {
+                since_ns: old_since,
+                ..
+            },
+            EmbargoStatus::Embargoed {
+                since_ns: new_since,
+                ..
+            },
+        ) => {
+            if old_since != new_since {
+                return Err(format!(
+                    "embargo '{}': supersession cannot alter since_ns ({old_since} -> {new_since})",
+                    new.result_id
+                ));
+            }
+            Ok(())
+        }
+        (
+            EmbargoStatus::Embargoed {
+                wall_id: old_wall,
+                since_ns: old_since,
+            },
+            EmbargoStatus::Released {
+                wall_id: new_wall,
+                since_ns: new_since,
+                ..
+            },
+        ) => {
+            if old_wall != new_wall || old_since != new_since {
+                return Err(format!(
+                    "embargo '{}': release must preserve original wall_id '{old_wall}' and since_ns {old_since}",
+                    new.result_id
+                ));
+            }
+            Ok(())
+        }
+        (EmbargoStatus::Released { .. }, EmbargoStatus::Embargoed { .. }) => Err(format!(
+            "embargo '{}': released result cannot revert to Embargoed",
+            new.result_id
+        )),
+        (
+            EmbargoStatus::Released {
+                wall_id: old_wall,
+                since_ns: old_since,
+                released_at_ns: old_rel,
+                ..
+            },
+            EmbargoStatus::Released {
+                wall_id: new_wall,
+                since_ns: new_since,
+                released_at_ns: new_rel,
+                ..
+            },
+        ) => {
+            if old_wall != new_wall || old_since != new_since {
+                return Err(format!(
+                    "embargo '{}': release update must preserve wall_id '{old_wall}' and since_ns {old_since}",
+                    new.result_id
+                ));
+            }
+            if new_rel < old_rel {
+                return Err(format!(
+                    "embargo '{}': release update cannot move released_at_ns earlier ({old_rel} -> {new_rel})",
+                    new.result_id
+                ));
+            }
+            Ok(())
+        }
+    }
 }
 
 fn check_dispatch_correction(old: &Dispatch, new: &Dispatch) -> Result<(), String> {
