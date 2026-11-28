@@ -355,7 +355,6 @@ pub fn value_stocks(
         .collect();
     if !value.opening_costs.keys().eq(stock.value.openings.keys())
         || !value.receipt_costs.keys().eq(receipts)
-        || value.nrv_by_account.is_empty()
         || !value
             .nrv_by_account
             .keys()
@@ -363,7 +362,7 @@ pub fn value_stocks(
     {
         return Err(Refusal::new(
             RefusalCode::NotObservable202,
-            "require complete costs and a declared NRV account population",
+            "require complete costs and declared accounts for the supplied NRV terms",
         ));
     }
     let mut pools = BTreeMap::new();
@@ -662,6 +661,22 @@ mod tests {
         let nrv = output.accounts["pile"].nrv.as_ref().unwrap();
         assert_eq!(nrv.nrv_minor, qty("-2100000"));
         assert_eq!(nrv.cost_minor_per_recoverable_troy_oz, None);
+    }
+
+    #[test]
+    fn test_cost_close_runs_before_valuation_quotes_are_available() {
+        let stock = physical();
+        let mut cost_terms = terms(&stock);
+        cost_terms.nrv_by_account.clear();
+        let result = value_stocks(&stock, &term_claim(cost_terms)).unwrap().value;
+        assert_eq!(result.closing_cost_minor, qty("26700000"));
+        assert_eq!(result.issued_cost_minor, qty("3300000"));
+        assert!(
+            result
+                .accounts
+                .values()
+                .all(|account| account.nrv.is_none())
+        );
     }
 
     #[test]

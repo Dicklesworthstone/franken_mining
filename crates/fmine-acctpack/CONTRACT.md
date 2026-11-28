@@ -17,6 +17,7 @@ One physical stock source from `fmine-metalacct` and a separate source Claim tha
 Terms cover each opening cost and external receipt, one common currency, and each selected
 account's named policy revision, pricing basis, recoverable metal kilograms and costs to
 complete and sell.
+Carrying costs can close independently of valuation quotes.
 
 ## 3. Outputs
 
@@ -76,3 +77,4 @@ Exact carrying cost conservation and declared NRV semantics are exercised by
 `test_moving_average_stockpile_valuation_and_nrv_known_answer`,
 `test_fractional_cost_conservation_and_signed_nrv` and
 `test_nrv_refuses_missing_costs_fx_and_unsupportable_recovery`.
+`test_cost_close_runs_before_valuation_quotes_are_available` checks the independent cost path.
