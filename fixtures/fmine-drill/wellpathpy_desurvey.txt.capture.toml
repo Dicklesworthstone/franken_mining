@@ -1,0 +1,24 @@
+# Capture record (§33.2) for wellpathpy_desurvey.txt: wellpathpy's minimum-curvature positions for fmine-drill's
+# desurvey parity test (bd-238, PO-CORE-1, GATE-STRATA-G1's desurvey clause).
+# scripts/oracle/wellpathpy_desurvey/assemble.py fetches the wellpathpy 0.5.2 wheel from PyPI, checks its sha256,
+# unpacks it outside the repository and imports it unmodified. Nothing of wellpathpy is kept in this repository.
+# `deviation(md, inc, azi).minimum_curvature()` gives the stations and `resample(depths)` the points between them, by
+# spherical interpolation on each leg's arc; inclination is 90 degrees plus fmine-drill's dip, and up is minus
+# wellpathpy's vertical depth. Seven seeded holes start at the collar: 600 m of 30 m legs turning 0.5 to 2.9 degrees;
+# 1,028 m of irregular legs from 3.5 m to 60 m turning 1.8 to 27.8 degrees (up to 19.4 degrees per 30 m); an azimuth
+# from 355 degrees across north; 400 m near vertical (dip -89.45 to -89.95) with a random azimuth at every station; a
+# 300 m up-hole; a 375 m turn of 6 degrees per leg within 2 degrees of horizontal; and 2,000 m of 50 m legs. The 991
+# depths are every station, 1 mm inside each end of every leg, and three seeded depths per leg. Every leg turns,
+# because wellpathpy's resample cannot interpolate a straight one. assemble.py exits on a value that is not finite, or
+# if resampling at a station moves it. inputs_digest is the sha256 of the lines `sha256:<hex> <name>` for the wheel
+# and the oracle's input desurvey.in, as assemble.py prints them on stderr. Two runs into empty directories gave
+# identical bytes.
+oracle = "wellpathpy 0.5.2 (PyPI wheel wellpathpy-0.5.2-py2.py3-none-any.whl, sha256 c73e6d33bdf6e5c47f3c8ff93697222c9681025040a7d6e0d4d2cd54804e43f7), unmodified: deviation.minimum_curvature and minimum_curvature.resample"
+version = "wellpathpy 0.5.2; numpy 2.5.4; Python 3.15.0"
+platform = "aarch64-apple-darwin (macOS 27.0.1)"
+inputs_digest = "sha256:84070adaa0be12f21751c1d883bed75f0361e1cc26d81094212b03efedeb1506"
+outputs_digest = "sha256:fcc4fd345352d63e21939a45d2694508f91c70e96a3f67271992a486be489d8a"
+command = "python3 -I scripts/oracle/wellpathpy_desurvey/assemble.py <empty dir> > fixtures/fmine-drill/wellpathpy_desurvey.txt"
+captured_by = "coding agent that wrote the parity test; fmine-drill's desurvey came earlier (bd-164, commit 58e35911); no separate lab runner"
+date = "2026-11-28"
+licence = "wellpathpy is LGPL-3.0 by its PyPI metadata and LICENSE. The file holds only the program's answers and the generated inputs; assemble.py is this repository's licence"
