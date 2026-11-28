@@ -34,6 +34,8 @@ checks and signed headroom. Single-metal positive-recovery checks also give cost
 recoverable troy ounce. Money results use exact rationals in the currency's Money units.
 Scheduled recovery retains the card and reclaim instant, the conditional mean and
 standard deviation, the sulphur-class recovery range and the recoverable kilograms.
+Scheduled account checks include exact lower and upper NRV and carrying-cost headroom
+over those recovery ranges, with declared quantities, price and costs held fixed.
 The monthly heap Claim carries the book row, exact threshold in kilograms, posterior
 percentiles and conditional probability strictly below book. Its text format labels
 ownership and calibration and flags book discrepancies outside tolerance.
@@ -48,6 +50,8 @@ pool balance.
 Scheduled recovery uses the close-time age plus elapsed time to reclaim. It applies the
 conditional mean fraction to the exact closing contained kilograms of the same element.
 The recovery statistics are rounded to billionths of a fraction before exact valuation.
+All modeled elements in one stockpile account share one reclaim instant. The monetary
+bounds sum the lowest or highest proceeds for each element and deduct the costs once.
 
 The heap report matches pad, element, ownership basis and both UTC month boundaries.
 It uses the terminal book period and compares exact scenario kilograms before adding
@@ -65,6 +69,8 @@ The heap report propagates source refusals and requires exact support and basis 
 and availability of the selected book reference.
 Reclaim recovery refuses a different pile or a pre-close reclaim (102), invalid close-time
 metallurgy or a schedule beyond the linear card's recovery domain (109).
+Conflicting reclaim instants within a stockpile refuse (102), and positive expected
+recovery below the representable rounding threshold refuses (207).
 
 ## 6. Determinism class
 
@@ -86,6 +92,8 @@ individual elements or determination of a write-down is attempted.
 Scheduled recovery uses a single close-time state per stockpile and saleable element,
 with constant exposure rate and linear loss. All three class recoveries must remain in
 the physical range. The reported range varies the sulphur class under the supplied card.
+The monetary bounds are conditional on the supplied cards and pricing. For multiple
+metals they are outer bounds, with no assumed joint class probabilities.
 
 ## 9. Oracles
 
@@ -106,7 +114,8 @@ remain open.
 ## 11. Public API
 
 `value_stocks`, `StockValuation`, `AccountValuation`, `ValuationTerms`, `NrvTerms`,
-`NrvCheck`, `SaleableMetal`, `NrvRecovery`, `ReclaimRecovery`, `ReclaimEstimate` and `PriceBasis`.
+`NrvCheck`, `SaleableMetal`, `NrvRecovery`, `ReclaimRecovery`, `ReclaimEstimate`,
+`ReclaimNrvBounds` and `PriceBasis`.
 `heap::monthly_heap_report`, `HeapModel`, `UtcMonth`, `BookReference` and `MonthlyHeapReport`.
 
 ## 12. Proof obligations
@@ -121,5 +130,8 @@ Exact carrying cost conservation and declared NRV semantics are exercised by
 `test_scheduled_reclaim_changes_stockpile_nrv` checks two dates and the associated recovery
 uncertainty. `test_reclaim_rejects_wrong_support_and_outside_card_domain` and
 `test_reclaim_schedule_and_card_are_bound_in_valuation_terms` check source admission.
+`test_same_pile_cannot_value_metals_at_different_reclaim_dates` checks temporal support.
+`test_reclaim_bounds_add_declared_and_modeled_metals` checks proceeds and signed headroom,
+and `test_reclaim_distinguishes_true_zero_from_subresolution_recovery` checks the rounding edge.
 `test_monthly_heap_report_narrows_after_panel_evidence` exercises the lift and panel routes,
 and the heap boundary tests cover exact equality, missing reported values and mismatches.

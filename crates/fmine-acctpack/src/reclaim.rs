@@ -99,16 +99,42 @@ impl ReclaimRecovery {
             .recovery_l1
             .max(state.card.recovery_l2)
             .max(state.card.recovery_l3);
-        let expected_fraction = quantize_fraction(evaluated.expected_recovery)?;
+        let low = min_recovery - penalty;
+        let high = max_recovery - penalty;
+        // DESIGN: Identical class recoveries have zero spread and need no weighted sum.
+        let (mean, sd) = if low == high {
+            (low, 0.0)
+        } else {
+            (evaluated.expected_recovery, evaluated.recovery_sd)
+        };
+        let expected_fraction = quantize_fraction(mean)?;
+        if mean > 0.0 && expected_fraction.signum() == 0 {
+            return Err(Refusal::new(
+                RefusalCode::NumericalCertificateFailed207,
+                "positive modeled recovery falls below the supported fractional resolution",
+            ));
+        }
+        let fraction_range = [quantize_fraction(low)?, quantize_fraction(high)?];
+        if expected_fraction
+            .checked_cmp(fraction_range[0])
+            .map_err(arithmetic)?
+            .is_lt()
+            || expected_fraction
+                .checked_cmp(fraction_range[1])
+                .map_err(arithmetic)?
+                .is_gt()
+        {
+            return Err(Refusal::new(
+                RefusalCode::NumericalCertificateFailed207,
+                "modeled recovery lies outside its class bounds at the supported precision",
+            ));
+        }
         Ok(ReclaimEstimate {
             reclaim_at_ns: self.reclaim_at_ns,
             card_id: evaluated.card_id,
             expected_fraction,
-            fraction_sd: quantize_fraction(evaluated.recovery_sd)?,
-            fraction_range: [
-                quantize_fraction(min_recovery - penalty)?,
-                quantize_fraction(max_recovery - penalty)?,
-            ],
+            fraction_sd: quantize_fraction(sd)?,
+            fraction_range,
             recoverable_kg: contained_kg
                 .checked_mul(expected_fraction)
                 .map_err(arithmetic)?,
