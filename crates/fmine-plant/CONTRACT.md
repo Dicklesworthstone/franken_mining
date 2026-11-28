@@ -1126,10 +1126,9 @@ Ultimate recoverable kg minus exact recovered and lost kg gives each lift's rema
 scenario that cannot cover a lift's debits keeps its identity with zero weight. An empty feasible
 population refuses. Quantiles use the joint pad totals and therefore retain dependencies between lifts.
 The calculation preserves source evidence and confidentiality and reports an Estimated Claim without
-calibration. Gaussian log odds compare predictions directly and preserve prior odds when scenarios
-share a likelihood term. When all feasible predictions agree, percentile comparisons use the
-original integer weights so an exact cumulative boundary selects the lower quantity. Field validation
-remains BD-264.
+calibration. Gaussian likelihood ratios compare predictions directly so shared observation terms
+cancel. The prior remains outside the log transform, preserving exact cumulative percentile boundaries
+when the feasible scenarios have equal likelihood. Field validation remains BD-264.
 
 `cards::heap_inventory::panel::estimate_heap_inventory_from_panels` (DESIGN, BD-183) accepts a
 complete partition of the lift masses and one optional matched interval of pregnant and entering

@@ -905,6 +905,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "fmine-metalacct"
+version = "0.1.0"
+dependencies = [
+ "fmine-claim",
+ "fmine-core",
+ "fmine-evidence",
+ "fmine-flow",
+ "fmine-units",
+]
+
+[[package]]
 name = "fmine-metrics"
 version = "0.1.0"
 dependencies = [

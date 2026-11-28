@@ -208,17 +208,14 @@ struct FeasibleScenario {
     predictions: Vec<f64>,
 }
 
-fn log_odds(
+fn log_likelihood_ratio(
     candidate: &FeasibleScenario,
     reference: &FeasibleScenario,
     evidence: &[GaussianObservation],
 ) -> f64 {
-    // Compare Gaussian losses directly. Forming absolute squared residual sums
-    // can erase a finite prior or another observation before subtraction.
-    let (mut sum, mut correction) = (
-        det::ln(f64::from(candidate.weight) / f64::from(reference.weight)),
-        0.0,
-    );
+    // Compare Gaussian losses directly so a shared observation cancels
+    // before its squared residual can drown out other observations.
+    let (mut sum, mut correction) = (0.0_f64, 0.0);
     for ((&predicted, &baseline), obs) in candidate
         .predictions
         .iter()
@@ -352,7 +349,7 @@ fn estimate_population<T>(
         .iter()
         .filter_map(|(_, balance)| balance.as_ref())
         .reduce(|current, candidate| {
-            if log_odds(candidate, current, &evidence) > 0.0 {
+            if log_likelihood_ratio(candidate, current, &evidence) > 0.0 {
                 candidate
             } else {
                 current
@@ -364,40 +361,30 @@ fn estimate_population<T>(
                 "no heap scenario can cover the recorded metal debits",
             )
         })?;
-    let identical_likelihood = evaluated
+    let scores: Vec<_> = evaluated
         .iter()
-        .filter_map(|(_, scenario)| scenario.as_ref())
-        .all(|scenario| scenario.predictions == reference.predictions);
-    let relative_weights: Vec<_> = if identical_likelihood {
-        // The likelihood cancels exactly. Preserve integer prior weights
-        // through the percentile comparisons instead of taking logs or ratios.
-        evaluated
-            .iter()
-            .map(|(_, scenario)| {
-                scenario
-                    .as_ref()
-                    .map_or(0.0, |scenario| f64::from(scenario.weight))
+        .map(|(_, balance)| {
+            balance.as_ref().map_or(f64::NEG_INFINITY, |candidate| {
+                log_likelihood_ratio(candidate, reference, &evidence)
             })
-            .collect()
-    } else {
-        let scores: Vec<_> = evaluated
-            .iter()
-            .map(|(_, balance)| {
-                balance.as_ref().map_or(f64::NEG_INFINITY, |candidate| {
-                    log_odds(candidate, reference, &evidence)
-                })
+        })
+        .collect();
+    let max_score = scores.iter().copied().fold(0.0_f64, f64::max);
+    // Multiply the prior after exponentiation so tied likelihoods retain
+    // their original integer weights at an exact cumulative boundary.
+    let relative_weights: Vec<_> = evaluated
+        .iter()
+        .zip(scores)
+        .map(|((_, balance), score)| {
+            balance.as_ref().map_or(0.0, |candidate| {
+                f64::from(candidate.weight) * det::exp(score - max_score)
             })
-            .collect();
-        let max_score = scores.iter().copied().fold(0.0_f64, f64::max);
-        scores
-            .into_iter()
-            .map(|score| det::exp(score - max_score))
-            .collect()
-    };
+        })
+        .collect();
     let normalizer: f64 = relative_weights.iter().sum();
     let mut totals = Vec::new();
     let mut members = BTreeMap::new();
-    let mut enc = Encoder::new_frame(*b"HPRC", 3);
+    let mut enc = Encoder::new_frame(*b"HPRC", 4);
     inventory::put_source_envelope(&mut enc, input, 1);
     for ((id, balance), weight) in evaluated.into_iter().zip(relative_weights) {
         enc.put_str(id);
@@ -642,6 +629,44 @@ mod tests {
                 };
                 assert_eq!(actual, 650.0, "P{} at exact cumulative mass", tenths * 10);
             }
+        }
+    }
+
+    #[test]
+    fn test_heap_percentile_preserves_prior_when_predictions_swap() {
+        let mut input = request();
+        for lift in input.lifts.values_mut() {
+            lift.observation = Some(LeachObservation {
+                observed_at_ns: DAY,
+                available_at_ns: 2 * DAY,
+                cumulative_fraction: qty("0.35"),
+                standard_deviation: qty("0.025"),
+            });
+        }
+        // The models make the same two predictions in opposite order.
+        // The lower-inventory group's prior weight lands exactly on each cutoff.
+        for (tenths, weights) in [(1, [1, 1, 9, 9]), (5, [4, 6, 5, 5]), (9, [6, 21, 1, 2])] {
+            input.scenarios = ["a-lower", "b-lower", "c-higher", "d-higher"]
+                .into_iter()
+                .zip(weights)
+                .enumerate()
+                .map(|(index, (id, weight))| {
+                    let mut member = if index < 2 {
+                        scenario("0.5", "0.7")
+                    } else {
+                        scenario("0.7", "0.5")
+                    };
+                    member.weight = weight;
+                    (id.into(), member)
+                })
+                .collect();
+            let estimate = estimate_heap_inventory(&source(input.clone())).unwrap();
+            let actual = match tenths {
+                1 => estimate.value.p10_kg.value(),
+                5 => estimate.value.p50_kg.value(),
+                _ => estimate.value.p90_kg.value(),
+            };
+            assert_eq!(actual, 730.0, "P{} at exact cumulative mass", tenths * 10);
         }
     }
 

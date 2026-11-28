@@ -82,7 +82,8 @@ impl ExtensiveQuantities {
         })
     }
 
-    fn checked_add(&self, other: &Self) -> Result<Self, FlowError> {
+    /// Add matching extensive channels in the same declared units and basis.
+    pub fn checked_add(&self, other: &Self) -> Result<Self, FlowError> {
         let dry_mass = self.dry_mass.checked_add(other.dry_mass)?;
         let water_mass = self.water_mass.checked_add(other.water_mass)?;
         let mut elements = self.elements.clone();
@@ -100,7 +101,8 @@ impl ExtensiveQuantities {
         })
     }
 
-    fn checked_sub(&self, other: &Self) -> Result<Self, FlowError> {
+    /// Subtract matching extensive channels. A signed residual may be negative.
+    pub fn checked_sub(&self, other: &Self) -> Result<Self, FlowError> {
         let dry_mass = self.dry_mass.checked_sub(other.dry_mass)?;
         let water_mass = self.water_mass.checked_sub(other.water_mass)?;
         let mut elements = self.elements.clone();

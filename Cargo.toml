@@ -34,6 +34,7 @@ members = [
     "crates/fmine-plant",
     "crates/fmine-decide",
     "crates/fmine-capital",
+    "crates/fmine-metalacct",
     "crates/fmine-io",
     "crates/fmine-public",
     "crates/fmine-projection",
