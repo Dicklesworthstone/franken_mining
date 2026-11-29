@@ -2301,8 +2301,9 @@ fn feed_choices_replay_the_original_comparison_and_keep_refusals_atomic() {
 
 #[test]
 fn whole_feed_actions_respect_the_decision_journal_id_boundary() {
+    const ACTION_LIMIT: usize = 256; // Documented CLI limit, independent of the implementation.
     let f = Fixture::new();
-    let max_id_bytes = fmine_decide::card::model::JOURNAL_CHOICE_MAX_BYTES - "hold-back:".len();
+    let max_id_bytes = ACTION_LIMIT - "hold-back:".len();
     let fits = "a".repeat(max_id_bytes);
     let too_long = "b".repeat(max_id_bytes + 1);
     let worksheet = SHIFT_FEED
@@ -2331,10 +2332,7 @@ fn whole_feed_actions_respect_the_decision_journal_id_boundary() {
     };
     let action = action_for(&fits).as_str().unwrap();
     assert_eq!(action, format!("hold-back:{fits}"));
-    assert_eq!(
-        action.len(),
-        fmine_decide::card::model::JOURNAL_CHOICE_MAX_BYTES
-    );
+    assert_eq!(action.len(), ACTION_LIMIT);
     assert_eq!(action_for(&too_long), &Json::Null);
     let markdown = comparison.rendered_markdown.as_ref().unwrap();
     assert!(markdown.contains("Action ID exceeds the journal limit"));
