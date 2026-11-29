@@ -20,8 +20,9 @@ use fmine_claim::{AdditivityClass, LabelRegistry, SpatialSupport};
 use fmine_core::hash::sha256;
 use fmine_drill::composite::{Domain, Residual, Rule, Weighting, composite};
 use fmine_drill::embargo::{
-    ResultProjectionBasis, collect_ledger_results_for_basis, export_result_public,
-    prepare_embargo_release, project_results_for_basis, public_sample_inputs,
+    ResultProjectionBasis, collect_ledger_results_as_of_seq, collect_ledger_results_for_basis,
+    export_result_public, prepare_embargo_release, prepare_embargo_release_logged,
+    project_results_for_basis, public_sample_inputs,
 };
 use fmine_drill::join::Span;
 use fmine_drill::records::{
@@ -600,4 +601,145 @@ fn test_po_core_5_human_release_gates_insider_logging_and_drill_law_invariants()
         None,
     );
     assert!(projected.is_empty());
+
+    // 8. Fresh-eyes security regressions:
+    // (a) Confused-deputy: a Released ResultEmbargo for R-PUB keyed under R-EMBARGO or passed to
+    //     export_result_public(&r_embargo, Some(&emb_pub), ...) MUST fail closed!
+    let r_embargo_again = assay("R-EMBARGO", "S-2", "D-1", 45.0e-6);
+    let emb_pub = match current(&ledger, "cell-drill-1", RecordKind::ResultEmbargo, "R-PUB")
+        .expect("read pub")
+        .expect("present")
+        .record
+    {
+        DrillRecord::ResultEmbargo(e) => e,
+        _ => panic!("expected ResultEmbargo"),
+    };
+    let mut poisoned_map = BTreeMap::new();
+    poisoned_map.insert("R-EMBARGO".to_string(), emb_pub.clone());
+    assert!(
+        project_results_for_basis(
+            std::slice::from_ref(&r_embargo_again),
+            &poisoned_map,
+            ResultProjectionBasis::Public { as_of_ns: 5_000 },
+            None,
+        )
+        .is_empty(),
+        "mismatched ResultEmbargo.result_id must never expose an assay publicly"
+    );
+    assert!(
+        project_results_for_basis(
+            std::slice::from_ref(&r_embargo_again),
+            &poisoned_map,
+            ResultProjectionBasis::Walled {
+                clearance: &insider_clear,
+                registry: &reg,
+                as_of_ns: 5_000,
+            },
+            None,
+        )
+        .is_empty(),
+        "mismatched ResultEmbargo.result_id must fail closed even on walled read"
+    );
+    let cd_err = export_result_public(
+        &r_embargo_again,
+        Some(&emb_pub),
+        &outsider_clear,
+        &reg,
+        5_000,
+        &mut access_log,
+    )
+    .expect_err("confused-deputy export refused");
+    assert_eq!(
+        (cd_err.to_refusal().code, cd_err.to_refusal().exit_code),
+        ("FMINE-REF-301", 7)
+    );
+
+    // (b) as_of prefix replay (INV-016): before batch 1 (release batch), R-PUB is NOT public even
+    //     when as_of_ns >= 2_000; after batch 1 (committed_count = 2), R-PUB is public.
+    let before_release_batch = collect_ledger_results_as_of_seq(
+        &ledger,
+        "cell-drill-1",
+        1,
+        ResultProjectionBasis::Public { as_of_ns: 5_000 },
+        None,
+    )
+    .expect("as_of seq 1");
+    assert!(before_release_batch.is_empty());
+    let after_release_batch = collect_ledger_results_as_of_seq(
+        &ledger,
+        "cell-drill-1",
+        2,
+        ResultProjectionBasis::Public { as_of_ns: 5_000 },
+        None,
+    )
+    .expect("as_of seq 2");
+    assert_eq!(after_release_batch.len(), 1);
+    assert_eq!(after_release_batch[0].result_id, "R-PUB");
+
+    // (c) drill_law forbids swapping wall_id on Embargoed -> Embargoed supersession (INV-007).
+    let swap_wall = Change::Supersede {
+        record: DrillRecord::ResultEmbargo(ResultEmbargo {
+            result_id: "R-EMBARGO".to_string(),
+            state: EmbargoStatus::Embargoed {
+                wall_id: "W-DRILL-OTHER".to_string(),
+                since_ns: 1_000,
+            },
+        }),
+        reason: "attempt to launder wall".to_string(),
+    };
+    assert!(commit(&mut ledger, &lease, &[swap_wall]).is_err());
+
+    // (d) prepare_embargo_release_logged appends verifiable AccessEvents on both refusal and success.
+    let mut release_log = AccessLog::new();
+    let _ = prepare_embargo_release_logged(
+        &ring,
+        &wrong_wall_human,
+        &reg,
+        &emb_active,
+        "NR-2026-10",
+        3_000,
+        2_500,
+        "wrong wall attempt",
+        Some(&mut release_log),
+    )
+    .expect_err("wrong wall refused");
+    assert_eq!(release_log.events().len(), 1);
+    assert!(
+        release_log
+            .insider_principals_for_wall("W-DRILL-26")
+            .is_empty()
+    );
+
+    let ok_human = ring
+        .mint(
+            "tok-ok-rel",
+            "fmine://corebox",
+            vec![
+                Caveat::Principal {
+                    kind: PrincipalKind::Human,
+                    id: "vp-geo-release".to_string(),
+                },
+                Caveat::MnpiWall("W-DRILL-26".to_string()),
+                Caveat::MnpiRelease,
+            ],
+        )
+        .expect("mint");
+    let _ = prepare_embargo_release_logged(
+        &ring,
+        &ok_human,
+        &reg,
+        &emb_active,
+        "NR-2026-10",
+        3_000,
+        2_500,
+        "authorized public release",
+        Some(&mut release_log),
+    )
+    .expect("authorized release");
+    assert_eq!(release_log.events().len(), 2);
+    assert!(release_log.verify_chain());
+    assert_eq!(
+        release_log.insider_principals_for_wall("W-DRILL-26"),
+        vec!["vp-geo-release".to_string()]
+    );
 }

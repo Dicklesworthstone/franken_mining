@@ -499,6 +499,30 @@ impl ShardedDrillStore<'_> {
         })
     }
 
+    /// As [`DrillStore::hole_records_public`], gathered across all shards (`BD-170`, `PO-CORE-5`).
+    ///
+    /// # Errors
+    /// [`DrillStoreError::ShardsApart`] after a stop between commits; otherwise as
+    /// [`DrillStore::hole_records_public`].
+    pub fn hole_records_public(
+        &self,
+        cell_id: &str,
+        hole_id: &str,
+        as_of_ns: i64,
+    ) -> Result<HoleRecords, DrillStoreError> {
+        self.in_step()?;
+        super::hole_records_public_through(hole_id, as_of_ns, |parents, kinds| {
+            let cell = cell_id.to_string();
+            let parents: Vec<String> = parents.iter().map(|p| (*p).to_string()).collect();
+            let kinds = kinds.to_vec();
+            let found: Vec<Vec<(String, DrillRecord)>> = self.on_all(move |s| {
+                let parents: Vec<&str> = parents.iter().map(String::as_str).collect();
+                s.children(&cell, &parents, &kinds)
+            })?;
+            Ok(found.concat())
+        })
+    }
+
     /// Reread every shard's marks.
     fn reread_marks(&mut self) -> Result<(), DrillStoreError> {
         self.marks = self.on_all(|s| s.stored_marks())?;

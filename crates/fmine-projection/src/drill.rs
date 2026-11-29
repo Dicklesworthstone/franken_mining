@@ -316,6 +316,7 @@ fn parent_of(record: &DrillRecord) -> Option<&str> {
         DrillRecord::Interval(i) => Some(&i.hole_id),
         DrillRecord::Sample(s) => s.interval_ids.first().map(String::as_str),
         DrillRecord::AssayResult(r) => Some(&r.sample_id),
+        DrillRecord::ResultEmbargo(e) => Some(&e.result_id),
         _ => None,
     }
 }
@@ -1078,6 +1079,24 @@ impl DrillStore {
         hole_id: &str,
     ) -> Result<HoleRecords, DrillStoreError> {
         hole_records_through(hole_id, |parents, kinds| {
+            self.children(cell_id, parents, kinds)
+        })
+    }
+
+    /// Public-basis view of [`DrillStore::hole_records`] at `as_of_ns` (`BD-170`, `PO-CORE-5`):
+    /// joins each assay result against its [`fmine_drill::records::ResultEmbargo`] and fails
+    /// closed, excluding embargoed, pre-release (`as_of_ns < released_at_ns`), and unlabelled
+    /// results.
+    ///
+    /// # Errors
+    /// As [`DrillStore::hole_records`].
+    pub fn hole_records_public(
+        &self,
+        cell_id: &str,
+        hole_id: &str,
+        as_of_ns: i64,
+    ) -> Result<HoleRecords, DrillStoreError> {
+        hole_records_public_through(hole_id, as_of_ns, |parents, kinds| {
             self.children(cell_id, parents, kinds)
         })
     }
@@ -2045,6 +2064,44 @@ pub(crate) fn hole_records_through(
         .sort_by(|a, b| a.interval_id.cmp(&b.interval_id));
     out.samples.sort_by(|a, b| a.sample_id.cmp(&b.sample_id));
     out.results.sort_by(|a, b| a.result_id.cmp(&b.result_id));
+    Ok(out)
+}
+
+/// Public-basis [`hole_records_through`] (`BD-170`, `PO-CORE-5`): fetches each assay result's
+/// sibling [`fmine_drill::records::ResultEmbargo`] and filters `results` through
+/// [`fmine_drill::embargo::project_results_for_basis`] on `ResultProjectionBasis::Public`.
+pub(crate) fn hole_records_public_through(
+    hole_id: &str,
+    as_of_ns: i64,
+    mut children: impl FnMut(
+        &[&str],
+        &[RecordKind],
+    ) -> Result<Vec<(String, DrillRecord)>, DrillStoreError>,
+) -> Result<HoleRecords, DrillStoreError> {
+    let mut out = hole_records_through(hole_id, &mut children)?;
+    if out.results.is_empty() {
+        return Ok(out);
+    }
+    let result_ids: Vec<&str> = out.results.iter().map(|r| r.result_id.as_str()).collect();
+    let mut seen = BTreeSet::new();
+    let mut embargoes = BTreeMap::new();
+    for (key, record) in children(&result_ids, &[RecordKind::ResultEmbargo])? {
+        if let (true, DrillRecord::ResultEmbargo(e)) = (seen.insert(key.clone()), record) {
+            if parse_key(&key) != Some((RecordKind::ResultEmbargo, e.result_id.as_str())) {
+                return Err(DrillStoreError::Record {
+                    key,
+                    error: format!("embargo payload targets result '{}'", e.result_id),
+                });
+            }
+            embargoes.insert(e.result_id.clone(), e);
+        }
+    }
+    out.results = fmine_drill::embargo::project_results_for_basis(
+        &out.results,
+        &embargoes,
+        fmine_drill::embargo::ResultProjectionBasis::Public { as_of_ns },
+        None,
+    );
     Ok(out)
 }
 
