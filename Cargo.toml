@@ -27,6 +27,7 @@ members = [
     "crates/fmine-econ",
     "crates/fmine-explore",
     "crates/fmine-infer",
+    "crates/fmine-prospect",
     "crates/fmine-geom",
     "crates/fmine-optimize",
     "crates/fmine-lp",
