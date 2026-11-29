@@ -173,6 +173,16 @@ impl Drop for FadGuard {
                 .arg(&self.book_dir)
                 .arg("--json")
                 .output();
+            let deadline = Instant::now() + Duration::from_millis(500);
+            loop {
+                if let Ok(Some(_)) = child.try_wait() {
+                    return;
+                }
+                if Instant::now() >= deadline {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(25));
+            }
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -259,6 +269,7 @@ impl EnvelopeAudit {
             return;
         }
 
+        let mut saw_error_event = false;
         for (idx, line) in non_empty_lines.iter().enumerate() {
             match parse_json(line) {
                 Err(e) => {
@@ -266,12 +277,21 @@ impl EnvelopeAudit {
                         .push(format!("{verb_label} line {idx}: invalid JSON ({e})"));
                 }
                 Ok(val) => {
+                    if val.get("event").and_then(JsonVal::as_str) == Some("error") {
+                        saw_error_event = true;
+                    }
                     if let Err(reason) = validate_fa_envelope(&val, res.exit_code) {
                         self.violations
                             .push(format!("{verb_label} line {idx}: {reason}"));
                     }
                 }
             }
+        }
+        if res.exit_code != 0 && !saw_error_event {
+            self.violations.push(format!(
+                "{verb_label} (exit {}): non-zero exit emitted no 'error' envelope",
+                res.exit_code
+            ));
         }
     }
 }
@@ -305,7 +325,10 @@ pub fn validate_fa_envelope(val: &JsonVal, process_exit: i32) -> Result<(), Stri
     {
         return Err("envelope 'next_actions' must be an array".to_string());
     }
-    if process_exit != 0 && event == "error" {
+    if event == "error" {
+        if process_exit == 0 {
+            return Err("envelope emitted event 'error' with process exit 0".to_string());
+        }
         let reported_exit = obj
             .get("data")
             .and_then(|d| d.get("exit"))
@@ -432,10 +455,10 @@ fn exec_binary(
         .map_err(|e| format!("spawn {}: {e}", bin.display()))?;
     if let Some(input) = stdin_bytes
         && let Some(mut stdin) = child.stdin.take()
+        && let Err(e) = stdin.write_all(input)
+        && e.kind() != std::io::ErrorKind::BrokenPipe
     {
-        stdin
-            .write_all(input)
-            .map_err(|e| format!("write stdin to {}: {e}", bin.display()))?;
+        return Err(format!("write stdin to {}: {e}", bin.display()));
     }
     let output = child
         .wait_with_output()
@@ -510,8 +533,22 @@ mod tests {
         .expect("json");
         assert!(validate_fa_envelope(&bad_exit, 3).is_ok());
         assert!(validate_fa_envelope(&bad_exit, 7).is_err());
+        assert!(validate_fa_envelope(&bad_exit, 0).is_err());
 
         let missing = parse_json(r#"{"v":1,"event":"posted","data":{}}"#).expect("json");
         assert!(validate_fa_envelope(&missing, 0).is_err());
+
+        // Non-zero exit with only non-error event must fail EnvelopeAudit.
+        let mut audit = EnvelopeAudit::default();
+        let non_err_line = r#"{"v":1,"event":"posted","authority":{},"book":"abc","certificate":null,"coordinate":{},"data":{},"warnings":[],"next_actions":[]}"#;
+        let fake = CmdResult {
+            exit_code: 3,
+            stdout: non_err_line.to_string(),
+            stderr: String::new(),
+            events: vec![parse_json(non_err_line).expect("json")],
+            elapsed_ms: 1.0,
+        };
+        audit.record("fa post", &fake);
+        assert_eq!(audit.violations.len(), 1);
     }
 }

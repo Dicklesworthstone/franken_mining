@@ -756,7 +756,7 @@ fn run_fa_acc_04(runner: &mut FaRunner) -> AccResult {
             .and_then(JsonVal::as_str)
             .ok_or_else(|| "missing bad detail oid".to_string())?
             .to_string();
-        let _ = runner.fa_book(
+        let rev = runner.fa_book(
             &tb.book,
             &[
                 "document",
@@ -768,6 +768,12 @@ fn run_fa_acc_04(runner: &mut FaRunner) -> AccResult {
             ],
             None,
         )?;
+        if rev.exit_code != 0 {
+            return Err(format!(
+                "bad-detail attest review failed (exit {}): {}",
+                rev.exit_code, rev.stderr
+            ));
+        }
         let dref = format!("D:{oid}");
         let feed = runner.fa_book(
             &tb.book,
@@ -810,16 +816,25 @@ fn run_fa_acc_04(runner: &mut FaRunner) -> AccResult {
         && res129.exit_code == 2
         && bad_refused.0
     {
+        let r112_note = if res112.exit_code == 0 {
+            "112 balanced rows accepted".to_string()
+        } else {
+            format!(
+                "112 balanced rows also refused ({r112_code} exit {})",
+                res112.exit_code
+            )
+        };
         AccResult {
             id: "FA-ACC-04",
             title: "External Workpaper 128/129 rows & non-folding",
             verdict: Verdict::Partial,
             evidence: format!(
-                "SPEC CLASH FOUND LIVE: 128-row detail refused with FA-REF-192 (exit 3, 8192-byte wire bound exceeded); 112 balanced rows also refused ({r112_code} exit {}), while 110 balanced rows ({bytes_110} B) succeeded and passed `fa subledger feed` + `verify-feed`. 129-row refused (exit 2) and non-folding detail refused ({}).",
-                res112.exit_code, bad_refused.1
+                "SPEC CLASH FOUND LIVE: 128-row detail refused with FA-REF-192 (exit 3, 8192-byte wire bound exceeded); {r112_note}, while 110 balanced rows ({bytes_110} B) succeeded and passed `fa subledger feed` + `verify-feed`. 129-row refused (exit 2) and non-folding detail refused ({}).",
+                bad_refused.1
             ),
             metrics: vec![
                 ("rows_110_bytes".to_string(), bytes_110.to_string()),
+                ("rows_112_exit".to_string(), res112.exit_code.to_string()),
                 ("rows_112_refusal".to_string(), r112_code),
                 ("rows_128_refusal".to_string(), r128_code),
                 ("rows_129_exit".to_string(), res129.exit_code.to_string()),
@@ -1972,17 +1987,48 @@ fn run_fa_acc_12(runner: &mut FaRunner, cfg: &SuiteConfig) -> AccResult {
         };
         fad2.stop();
 
+        let rec1 = commit1
+            .first_data()
+            .and_then(|d| d.get("already_recorded"))
+            .and_then(JsonVal::as_bool);
         let rec2 = commit2
             .first_data()
             .and_then(|d| d.get("already_recorded"))
             .and_then(JsonVal::as_bool);
-        if commit1.exit_code != 0 || commit2.exit_code != 0 || rec2 != Some(true) {
+        let vid1 = commit1
+            .first_data()
+            .and_then(|d| d.get("vid"))
+            .and_then(JsonVal::as_str);
+        let vid2 = commit2
+            .first_data()
+            .and_then(|d| d.get("vid"))
+            .and_then(JsonVal::as_str);
+        let seq1 = commit1
+            .events
+            .first()
+            .and_then(|e| e.get("coordinate"))
+            .and_then(|c| c.get("known_at"))
+            .and_then(JsonVal::as_i64);
+        let seq2 = commit2
+            .events
+            .first()
+            .and_then(|e| e.get("coordinate"))
+            .and_then(|c| c.get("known_at"))
+            .and_then(JsonVal::as_i64);
+        if commit1.exit_code != 0
+            || commit2.exit_code != 0
+            || rec1 == Some(true)
+            || rec2 != Some(true)
+            || vid1.is_none()
+            || vid1 != vid2
+            || seq1 != seq2
+        {
             return fail(
                 "FA-ACC-12",
                 "Kill fad between dry-run and commit",
                 format!(
-                    "seed {seed} replan commit=({}, {}), retry already_recorded={:?}",
-                    commit1.exit_code, commit2.exit_code, rec2
+                    "seed {seed} replan commit=({}, {}), rec=({rec1:?},{rec2:?}), vid=({vid1:?},{vid2:?}), seq=({seq1:?},{seq2:?})",
+                    commit1.exit_code, commit2.exit_code
                 ),
             );
         }
@@ -2095,7 +2141,7 @@ fn run_fa_acc_13(runner: &mut FaRunner) -> AccResult {
             "missing sl_oid".to_string(),
         );
     };
-    let _ = runner.fa_book(
+    let sl_rev = match runner.fa_book(
         &tb.book,
         &[
             "document",
@@ -2106,7 +2152,24 @@ fn run_fa_acc_13(runner: &mut FaRunner) -> AccResult {
             "reviewer_jane",
         ],
         None,
-    );
+    ) {
+        Ok(r) if r.exit_code == 0 => r,
+        Ok(r) => {
+            return fail(
+                "FA-ACC-13",
+                "PostBatch with external-subledger summaries (OPEN-B4-03)",
+                format!("attest review failed (exit {}): {}", r.exit_code, r.stderr),
+            );
+        }
+        Err(e) => {
+            return fail(
+                "FA-ACC-13",
+                "PostBatch with external-subledger summaries (OPEN-B4-03)",
+                e,
+            );
+        }
+    };
+    let _ = sl_rev;
 
     // 1. Attempt PostBatch member citing the reviewed detail Workpaper, then verify-feed on it.
     let batch_json = format!(

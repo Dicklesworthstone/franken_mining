@@ -224,15 +224,23 @@ impl<'a> Parser<'a> {
         if self.peek() == Some(b'-') {
             self.pos += 1;
         }
-        let mut is_float = false;
+        let int_start = self.pos;
         while let Some(b'0'..=b'9') = self.peek() {
             self.pos += 1;
         }
+        if self.pos == int_start {
+            return Err(format!("missing integer digits at offset {start}"));
+        }
+        let mut is_float = false;
         if self.peek() == Some(b'.') {
             is_float = true;
             self.pos += 1;
+            let frac_start = self.pos;
             while let Some(b'0'..=b'9') = self.peek() {
                 self.pos += 1;
+            }
+            if self.pos == frac_start {
+                return Err(format!("missing fractional digits at offset {start}"));
             }
         }
         if matches!(self.peek(), Some(b'e' | b'E')) {
@@ -241,8 +249,12 @@ impl<'a> Parser<'a> {
             if matches!(self.peek(), Some(b'+' | b'-')) {
                 self.pos += 1;
             }
+            let exp_start = self.pos;
             while let Some(b'0'..=b'9') = self.peek() {
                 self.pos += 1;
+            }
+            if self.pos == exp_start {
+                return Err(format!("missing exponent digits at offset {start}"));
             }
         }
         let raw = std::str::from_utf8(&self.bytes[start..self.pos])
@@ -252,11 +264,13 @@ impl<'a> Parser<'a> {
                 .parse::<f64>()
                 .map_err(|e| format!("invalid float '{raw}': {e}"))?;
             Ok(JsonVal::Float(f))
-        } else {
-            let n = raw
-                .parse::<i64>()
-                .map_err(|e| format!("invalid int '{raw}': {e}"))?;
+        } else if let Ok(n) = raw.parse::<i64>() {
             Ok(JsonVal::Int(n))
+        } else {
+            let f = raw
+                .parse::<f64>()
+                .map_err(|e| format!("invalid large integer '{raw}': {e}"))?;
+            Ok(JsonVal::Float(f))
         }
     }
 
@@ -347,5 +361,15 @@ mod tests {
     fn test_rejects_excessive_empty_container_depth() {
         let deep = format!("{}{}", "[".repeat(MAX_DEPTH + 4), "]".repeat(MAX_DEPTH + 4));
         assert!(parse_json(&deep).is_err());
+    }
+
+    #[test]
+    fn test_number_strictness_and_u64_overflow_fallback() {
+        assert!(parse_json("1.").is_err());
+        assert!(parse_json("1e").is_err());
+        assert!(parse_json("-").is_err());
+        // u64 > i64::MAX must parse cleanly as Float rather than failing valid JSON envelopes.
+        let big = parse_json("18446744073709551615").expect("u64 max parses");
+        assert!(matches!(big, JsonVal::Float(_)));
     }
 }
