@@ -1037,6 +1037,10 @@ Every retained numeric issuer assertion is `Assertion { source: Issuer }` (`Know
 - `crates/xtask/tests/public_exact_feas_oracle.rs` (closed-form rate/footing oracle), `public_exact_feas_blame.rs`, `public_laap_2023.rs`, `public_registry.rs`, `public_mine_stats_inventory.rs`, `public_mine_stats_vintages.rs`, `public_transcriptions.rs`, `public_mine_ledger.rs`, `public_report_contract.rs`, `public_citations.rs`, `public_track_record.rs`.
 - `GATE-BULL-01` (parts 1–3a/3b/3c): Mine Stats population reproduces T16 and all nine known changes with 30 region-map exclusions citing E461.
 - E866–E867 independently match all registered cross-vintage workbook pairs and dispositions through 2026Q3.
+- Fuzz target `fuzz/fuzz_targets/lint.rs` (`scripts/fuzz.sh`): `lint_cited` and `lint_discover` over the synthetic
+  snapshot keep statement and finding spans ordered, disjoint and on UTF-8 boundaries and give the same report twice,
+  and one shared `lint::EqualityTargets`, asked about each finding against every claim, gives the fresh answer on
+  every yes, every cited claim and a sample of the rest.
 
 ## 10. Known gaps
 - DESIGN (BD-504e): original-quarter gold cost/sold figures now receive a separate same-release workbook

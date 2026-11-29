@@ -223,6 +223,7 @@ dependencies = [
  "fmine-ledger",
  "fmine-object",
  "fmine-optimize",
+ "fmine-public",
  "fmine-registry",
  "fmine-units",
  "libfuzzer-sys",

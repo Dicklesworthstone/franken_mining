@@ -26,6 +26,7 @@ fmine-evidence = { path = "../crates/fmine-evidence" }
 fmine-ledger = { path = "../crates/fmine-ledger" }
 fmine-optimize = { path = "../crates/fmine-optimize" }
 fmine-object = { path = "../crates/fmine-object" }
+fmine-public = { path = "../crates/fmine-public" }
 
 [workspace]
 members = ["."]
@@ -197,6 +198,13 @@ bench = false
 [[bin]]
 name = "numtok"
 path = "fuzz_targets/numtok.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lint"
+path = "fuzz_targets/lint.rs"
 test = false
 doc = false
 bench = false

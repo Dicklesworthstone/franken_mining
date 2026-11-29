@@ -456,7 +456,7 @@ def main() -> None:
                                      ("codec", "anchor", "journal", "xlsx", "numfmt", "registry", "record", "html",
                                       "cli", "cli_run", "pit", "cpit", "pcpsp", "omf", "ledger",
                                       "segment", "cas", "dxf", "las", "csv", "quarantine", "acquire",
-                                      "strings", "numtok")}
+                                      "strings", "numtok", "lint")}
 
     # omf: every geometry and attribute type in v1 and v2 pages, then with pages and row groups split small and
     # bit-packed levels; then the omf-rust samples, when FMINE_OMF_DIR names a checkout.
@@ -818,6 +818,21 @@ def main() -> None:
         "0.000000000000000000000000000000000000001 (-708) ($708) -US$708 .50 1.60 2.50 million 9m USD",
     ]
     seeds["numtok"] += [bytes([s]) + d.encode() for d in drafts for s in (0, 3, 6)]
+
+    # lint: sentences that the synthetic lane verifies (cited by the synthetic claims' ids, and by discovery), a wrong
+    # claim, two links in one statement, `fmine:#n` citations, and the numtok drafts. Selector bit 0 is discovery.
+    a = "Site A Q1 2030 ownership basis unprinted"
+    aisc, cost = "fmine:clm_afd8b7eff0ccefec3fbd9260f8994c6f", "fmine:clm_4390c0e9057991c3ff58e041b122d613"
+    cited = [
+        f"{a} AISC per ounce sold is [$1,250/oz]({aisc}).\n{a} cost of sales per ounce sold is [$1,250/oz]({cost}).",
+        f"{a} AISC per ounce sold is [$1,260/oz]({cost}). Site A Q1 2030 AISC was [$1,250/oz]({aisc}) and "
+        f"[$1,250/oz]({cost}).",
+        f"{a} AISC per\nounce sold is\r\n[$1,250/oz](fmine:#7); Site H Q1 2030 AISC was [1,667](fmine:#42) [x](fmine:#",
+    ]
+    plain = [f"{a} AISC per ounce sold is $1,250/oz. {a} cost of sales per ounce sold is $1,250/oz.",
+             "Site Bb's AISC was $2,000/oz in Q1 2030; Region North AISC per ounce sold was $2,830/oz in Q1 2030."]
+    seeds["lint"] += [bytes([s]) + d.encode() for d in cited for s in (0, 6)]
+    seeds["lint"] += [bytes([s]) + d.encode() for d in plain + drafts for s in (1, 7)]
 
     for target, items in seeds.items():
         d = out / target
