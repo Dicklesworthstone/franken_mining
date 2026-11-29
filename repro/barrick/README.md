@@ -138,7 +138,8 @@ the files existed (bd-s9j3; GATE-BULL-01's blind-layout clause). Barrick's Quart
    to the sealed directory from step 3. The script checks the sealed workbook population, historical pin,
    and `blind_record.json` binary digest before opening run receipts. It verifies the SHA-256 of the retained
    `run-binary/fmine` copy before each invocation. The comparison requires both ordered invocation starts after
-   the seal, the original preflight pin and seal, and both successful exits. Each exit records the SHA-256
+   the seal, the original preflight pin and seal, the exact source registry from preflight, and both successful
+   exits. Older logs that lack the registry digest report `registry_bytes_equal: null`. Each exit records the SHA-256
    of its output. The comparer checks each receipt hash before decoding that receipt. Older logs with no
    receipt hashes report `receipt_bytes_equal: null`. A child failure or disagreement in the workbook
    hashes or census returns nonzero. The expanded run and sealed census must

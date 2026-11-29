@@ -44,10 +44,13 @@ def jsonl(path):
 
 
 def registry(ws):
-    """(top-level keys, [[source]] rows) of registries/sources/barrick.toml, in the subset fetch.sh reads."""
+    """Top-level keys, [[source]] rows, and SHA-256 of the same registry bytes."""
     path = os.path.join(ws, "registries", "sources", "barrick.toml")
+    with open(path, encoding="utf-8", newline="") as h:
+        lines = h.readlines()
+    sha = hashlib.sha256("".join(lines).encode("utf-8")).hexdigest()
     top, rows, table, row = {}, [], None, None
-    for n, raw in enumerate(text_lines(path), 1):
+    for n, raw in enumerate(lines, 1):
         s = raw.strip()
         if not s or s.startswith("#"):
             continue
@@ -63,7 +66,7 @@ def registry(ws):
             refuse("%s line %d is outside the subset this helper reads" % (path, n))
         value = m.group(2) if m.group(2) is not None else int(m.group(3).replace("_", ""))
         (top if table is None else row)[m.group(1)] = value
-    return top, rows
+    return top, rows, sha
 
 
 def grouped(n):
@@ -134,7 +137,7 @@ def filing_toml(row):
 
 
 def cmd_rows(ws, dir_, dry_run):
-    top, rows = registry(ws)
+    top, rows, _ = registry(ws)
     known = {r.get("sha256"): r for r in rows}
     out = []
     for f in fetched(dir_):
@@ -191,7 +194,7 @@ def snapshot_workbook(source, snapshot, expected_bytes, expected_sha256, changed
 
 def cmd_oracle(ws, dir_):
     import census2, fidelity
-    top, rows = registry(ws)
+    top, rows, _ = registry(ws)
     root = os.path.join(dir_, "oracle_root")
     corpus = os.path.join(root, "corpus_of_input_docs", "downloaded", "mine_stats")
     os.makedirs(corpus)
@@ -273,16 +276,19 @@ def sealed_population(oracle, registered, bound):
 
 def cmd_sealed(ws, dir_, bound):
     seal, oracle = sealed(dir_, jsonl(os.path.join(dir_, "log.jsonl")))
-    _, registered = registry(ws)
+    _, registered, registry_sha = registry(ws)
     sealed_population(oracle, registered, bound)
     pin, _ = historical_pin(ws, bound, registered)
-    line(**preflight_event(seal, pin))
+    line(**preflight_event(seal, pin, registry_sha))
 
 
-def preflight_event(seal, pin):
-    return dict(stage="oracle_check", oracle_sha256=seal["oracle_sha256"], oracle_utc=seal["utc"], intact=True,
-                historical_epoch=pin["registry_epoch"], historical_pin_root=pin["state_root"],
-                historical_pin_anchor=pin["anchor_id"])
+def preflight_event(seal, pin, registry_sha=None):
+    event = dict(stage="oracle_check", oracle_sha256=seal["oracle_sha256"], oracle_utc=seal["utc"], intact=True,
+                 historical_epoch=pin["registry_epoch"], historical_pin_root=pin["state_root"],
+                 historical_pin_anchor=pin["anchor_id"])
+    if registry_sha is not None:
+        event["registry_sha256"] = registry_sha
+    return event
 
 
 def cmd_binary(path, record, got):
@@ -384,10 +390,13 @@ def cmd_diff(ws, dir_, bound):
     log = jsonl(os.path.join(dir_, "log.jsonl"))
     seal, oracle = sealed(dir_, log)
     preflight, receipt_digests = check_invocation_log(log, seal)
-    _, registered = registry(ws)
+    _, registered, registry_sha = registry(ws)
     sealed_files, oracle_ledger, expanded_population = sealed_population(oracle, registered, bound)
     pin, historical = historical_pin(ws, bound, registered)
-    if preflight is not None and preflight != preflight_event(seal, pin):
+    registry_logged = preflight is not None and "registry_sha256" in preflight
+    if registry_logged and preflight["registry_sha256"] != registry_sha:
+        refuse("the source registry changed after preflight", 1)
+    if preflight is not None and preflight != preflight_event(seal, pin, registry_sha if registry_logged else None):
         refuse("the historical pin or oracle seal changed after preflight", 1)
     runs = {mode: read_run_receipt(dir_, mode, receipt_digests.get(mode)) for mode in ("all", "through")}
     for k, v in runs.items():
@@ -438,6 +447,7 @@ def cmd_diff(ws, dir_, bound):
     line(stage="diff", bound=bound, root_all=pay["all"]["state_root"], root_through=pay["through"]["state_root"],
          census_equal=census_equal, source_bytes_equal=source_bytes_equal,
          receipt_bytes_equal=True if receipt_digests else None,
+         registry_bytes_equal=True if registry_logged else None,
          expanded_population_equal=expanded_equal, sealed_census_population_equal=True,
          sealed_new_population_equal=True,
          historical_epoch=pin["registry_epoch"], historical_pin_root=pin["state_root"],

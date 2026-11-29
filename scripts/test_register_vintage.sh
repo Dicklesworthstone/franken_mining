@@ -317,6 +317,10 @@ ws_pin_changed="$scratch/ws-pin-changed"
 mkdir -p "$ws_pin_changed/registries/sources" "$ws_pin_changed/repro/barrick"
 cp "$ws1/registries/sources/barrick.toml" "$ws_pin_changed/registries/sources/"
 cp "$ws1/repro/barrick/expected.toml" "$ws_pin_changed/repro/barrick/"
+ws_registry_changed="$scratch/ws-registry-changed"
+mkdir -p "$ws_registry_changed/registries/sources" "$ws_registry_changed/repro/barrick"
+cp "$ws1/registries/sources/barrick.toml" "$ws_registry_changed/registries/sources/"
+cp "$ws1/repro/barrick/expected.toml" "$ws_registry_changed/repro/barrick/"
 ws_stale="$scratch/ws-stale-seal"
 registry "$ws_stale" "$(digest "$alternate_aisc")"
 mkdir -p "$ws_stale/corpus"
@@ -369,6 +373,9 @@ ledger = dict(totals={}, instances=0, exceptions=[], table_refusals=[], unregist
 payload = dict(issuer="barrick", lane="public", through=through, sources=sources,
                state_root=root, anchor_id=anchor, identity_ledger=ledger)
 print(json.dumps(dict(status="ok", exit_code=0, certificate=root, anchor_id=anchor, payload=payload)))
+if not through and case == "registry_changed":
+    source = workspace / "registries/sources/barrick.toml"
+    source.write_text(source.read_text().replace("2026/q2/AISC_Q2_2026.xlsx", "2026/archive/AISC_Q2_2026.xlsx"))
 if through and case == "original_binary_replaced":
     # Replace only this test's copy of the requested executable, after the through invocation began.
     pathlib.Path(os.environ["VINTAGE_TEST_ORIGINAL_BIN"]).write_text("#!/bin/sh\nexit 7\n")
@@ -394,6 +401,8 @@ rehearse() {
     run_ws="$scratch/$scenario"
   elif [[ $scenario == historical_pin_changed ]]; then
     run_ws="$ws_pin_changed"
+  elif [[ $scenario == registry_changed ]]; then
+    run_ws="$ws_registry_changed"
   elif [[ $scenario == original_binary_replaced ]]; then
     selected_bin="$scratch/replaced-fmine"
     cp -p "$receipt" "$selected_bin" || return 1
@@ -412,7 +421,8 @@ rehearse() {
 rehearse positive
 matching_receipts() {
   [[ $code -eq 0 && "$out" == *'"stage":"diff"'*'"census_equal":true,"source_bytes_equal":true'* &&
-    "$out" == *'"historical_pin_equal":true'* && "$out" == *'"receipt_bytes_equal":true'* ]]
+    "$out" == *'"historical_pin_equal":true'* && "$out" == *'"receipt_bytes_equal":true'* &&
+    "$out" == *'"registry_bytes_equal":true'* ]]
 }
 check matching_receipts_accepted "exit $code: $err" matching_receipts
 dir_ok="$ws1/corpus_of_input_docs/incoming/case-positive"
@@ -533,6 +543,13 @@ historical_pin_change_refused() {
     (($(grep -c '"stage":"fmine_exit"' "$rehearsal_dir/log.jsonl") == 2))
 }
 check historical_pin_cannot_change_after_preflight "exit $code: $err" historical_pin_change_refused
+
+rehearse registry_changed
+registry_change_refused() {
+  [[ $code -eq 1 && "$err" == *"source registry changed after preflight"* && "$out" != *'"stage":"diff"'* ]] &&
+    (($(grep -c '"stage":"fmine_exit"' "$rehearsal_dir/log.jsonl") == 2))
+}
+check source_metadata_cannot_change_after_preflight "exit $code: $err" registry_change_refused
 
 rehearse retained_binary_changed
 retained_binary_change_refused() {
