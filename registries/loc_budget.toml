@@ -1,10 +1,10 @@
 # registries/loc_budget.toml — Per-Crate LOC Budgets and Ceilings (§28.3, §28.4, BD-003)
 # Total: 59 crates across 7 layers (S0..T) plus gated fmine-simbridge.
-# Planned sum = 1,216,200 LOC; Ceiling sum = 1,388,200 LOC.
+# Planned sum = 1,217,000 LOC; Ceiling sum = 1,389,000 LOC.
 
 schema_version = 1
-program_planned_loc = 1216200
-program_ceiling_loc = 1388200
+program_planned_loc = 1217000
+program_ceiling_loc = 1389000
 
 [[crate]]
 name = "fmine-core"
