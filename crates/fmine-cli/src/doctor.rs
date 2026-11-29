@@ -303,7 +303,11 @@ fn diagnose_issuers(workspace_root: &Path, findings: &mut Vec<String>) -> Vec<St
                 let rows: Vec<String> = checks
                     .iter()
                     .map(|(file, [present, bytes_ok, digest_ok])| {
-                        if *present && (!*bytes_ok || !*digest_ok) {
+                        if !*present {
+                            findings.push(format!(
+                                "issuer:{name}:{file}: registered workbook was not found or could not be accessed"
+                            ));
+                        } else if !*bytes_ok || !*digest_ok {
                             findings.push(format!(
                                 "issuer:{name}:{file}: present corpus entry unreadable or failed byte/digest check"
                             ));

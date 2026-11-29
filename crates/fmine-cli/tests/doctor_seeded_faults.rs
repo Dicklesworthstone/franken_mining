@@ -125,6 +125,37 @@ fn run_doctor(root: &Path, extra_args: &[String]) -> (String, u8) {
 }
 
 #[test]
+fn missing_registered_workbook_changes_doctor_health_until_restored() {
+    let workspace = build_clean_temp_workspace("missing-workbook");
+    let root = &workspace.0;
+    fmine_public::synthetic::write_issuer_workspace(root).expect("synthetic issuer workspace");
+    let profile = fmine_public::sources::load_issuer_profile(root, "synthetic").expect("registry");
+    let first = &profile.sources[0];
+    let path = root.join(&profile.corpus_dir).join(&first.file_name);
+    let saved = path.with_extension("saved");
+
+    let (clean, code) = run_doctor(root, &[]);
+    assert_eq!(code, 0);
+    assert!(clean.contains("\"healthy\":true"), "{clean}");
+    fs::rename(&path, &saved).expect("set aside the scratch workbook");
+    let (incomplete, code) = run_doctor(root, &[]);
+    assert_eq!(code, 0);
+    assert!(incomplete.contains("\"healthy\":false"), "{incomplete}");
+    assert!(incomplete.contains("\"findings_count\":1"), "{incomplete}");
+    assert!(
+        incomplete.contains(&format!(
+            "issuer:synthetic:{}: registered workbook was not found or could not be accessed",
+            first.file_name
+        )),
+        "{incomplete}"
+    );
+    fs::rename(&saved, &path).expect("restore the scratch workbook");
+    let (restored, code) = run_doctor(root, &[]);
+    assert_eq!(code, 0);
+    assert_eq!(restored, clean);
+}
+
+#[test]
 fn test_doctor_finds_seeded_faults() {
     let guard = build_clean_temp_workspace("seeded");
     let ws = &guard.0;

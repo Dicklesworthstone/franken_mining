@@ -339,7 +339,8 @@ pub enum CliCommand {
 const FLAGS_JSON: &str = "{\"reserve_disclosure_claim\":false,\"execution_authorized\":false,\
                           \"geotechnical_signoff\":false,\"regulatory_compliance_claim\":false}";
 
-/// A command worth running next, and why (`next_actions`). Every command parses with [`parse_args`].
+/// A command worth running next, and why (`next_actions`). An `fmine` command parses with [`parse_args`].
+/// A bundled script is named by its path relative to the repository root.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NextAction {
     pub command: String,
@@ -361,7 +362,7 @@ const ENVELOPE_FIELDS: &str = "{\"schema_version\":\"fmine.env.v1\",\"verb\":\"t
 \"status\":\"ok, refused or usage_error\",\"exit_code\":\"0, 2 (usage error) or the refusal's exit code\",\
 \"anchor_id\":\"the report's ledger anchor, or null\",\"flags\":\"the four INV-002 flags, always false\",\
 \"certificate\":\"the report's state root (hex), or null\",\"warnings\":\"array of strings\",\
-\"next_actions\":\"array of {command, why}; every command parses\",\
+\"next_actions\":\"array of {command, why}; an fmine command or repository-relative script\",\
 \"no_claim\":\"report verbs only: what the report does not claim\",\
 \"payload\":\"the verb's result, refusal diagnostics when available, otherwise null\",\"refusal\":\"{code, exit_code, what, fix}, or null\"}";
 
@@ -2603,10 +2604,29 @@ pub fn execute_command(cmd: &CliCommand, workspace_root: &Path) -> Envelope {
                 Ok(section) => section,
                 Err(refusal) => return Envelope::refused("assure public", refusal, to_doctor()),
             };
-            // BD-339 adds its reproduction kit to the refusal's next actions once it exists.
             match run_public_assurance(&profile, workspace_root) {
                 Ok(report) => report_envelope(&report, cutoffs.as_deref()),
-                Err(refusal) => Envelope::refused("assure public", refusal, to_doctor()),
+                Err(refusal) => {
+                    let mut next_actions = to_doctor();
+                    if issuer == "barrick"
+                        && profile.issuer == "barrick"
+                        && refusal.code == RefusalCode::InputMissingOrUnreadable506.as_str()
+                    {
+                        let corpus = workspace_root.join(&profile.corpus_dir);
+                        let missing = profile.sources.iter().any(|source| {
+                            // A dangling link still occupies the path used by the fetch script.
+                            std::fs::symlink_metadata(corpus.join(&source.file_name))
+                                .is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
+                        });
+                        if missing {
+                            next_actions.push(NextAction::new(
+                                "repro/barrick/fetch.sh",
+                                "from the repository checkout, fetch missing Barrick workbooks and verify the full registered corpus after resolving doctor findings for existing entries. Set FMINE_WORKSPACE if assurance uses another workspace",
+                            ));
+                        }
+                    }
+                    Envelope::refused("assure public", refusal, next_actions)
+                }
             }
         }
         CliCommand::AssureSynthetic => match run_synthetic_assurance(&[]) {

@@ -1359,8 +1359,11 @@ The `fmine` binary and library surface (`WP-06`, `BD-111`–`BD-117`, `BD-071`).
   - `reliance init|issue|reissue|check|reuse|withdraw|supersede|refresh|recall --journal <path>`: local issued-output
     status and exact artifact reuse, with capability-authorized mutations and generic recipient roles (BD-347);
   - `doctor`: per registered issuer, `sources_registered`, `sources_present`, `sources_verified` and one row
-    per file, `{file, present, bytes_ok, digest_ok}` against the registry's size and sha256 (BD-339.S2). A
-    mismatch is reported, never refused: doctor stays exit 0, status ok;
+    per file, `{file, present, bytes_ok, digest_ok}` against the registry's size and sha256 (BD-339.S2).
+    Missing, unreadable and unverified workbooks produce named findings and mark the workspace unhealthy.
+    Source findings keep exit 0 and status ok for this read-only command;
+  - a Barrick workbook refusal that finds an empty registered path in the requested vintage scope lists
+    `repro/barrick/fetch.sh` after `fmine doctor`. The script fetches and verifies the full registered corpus;
   - bare `fmine` (no verb; only `--json`, `--format` or `--workspace`): triage, envelope verb `triage`,
     payload schema `fmine.triage.v1` (BD-114, plan §30.2). From doctor's checks, `attention` holds one row per
     issuer whose `assure public --issuer` run would refuse (a registered source missing or failing its length or

@@ -794,6 +794,10 @@ mod tests {
             "fmine doctor",
             "which registered files are present, and whether every registry loads",
         );
+        let fetch_kit = action(
+            "repro/barrick/fetch.sh",
+            "from the repository checkout, fetch missing Barrick workbooks and verify the full registered corpus after resolving doctor findings for existing entries. Set FMINE_WORKSPACE if assurance uses another workspace",
+        );
         let no_claim = "\"no_claim\":\"Reproduces and checks the issuer's published AISC reconciliation tables \
                         as printed. It makes no reserve, resource, geotechnical, regulatory or investment claim \
                         and implies no issuer affiliation.\",";
@@ -814,7 +818,7 @@ mod tests {
                 head("assure public", "ok", 0, "\"<anchor>\"")
             ),
             format!(
-                "{}\"certificate\":null,\"warnings\":[],\"next_actions\":[{doctor}],\"payload\":null,\
+                "{}\"certificate\":null,\"warnings\":[],\"next_actions\":[{doctor},{fetch_kit}],\"payload\":null,\
                  \"refusal\":{{\"code\":\"FMINE-REF-506\",\"exit_code\":5,\"what\":\"<what>\",\"fix\":\"{fix_506}\"}}}}",
                 head("assure public", "refused", 5, "null")
             ),
@@ -905,7 +909,7 @@ mod tests {
                 checked += 1;
             }
         }
-        assert_eq!(checked, 12);
+        assert_eq!(checked, 13);
         let _ = std::fs::remove_dir_all(&ok_ws);
         let _ = std::fs::remove_dir_all(&none_ws);
     }
@@ -930,8 +934,59 @@ mod tests {
             .iter()
             .map(|a| a.command.as_str())
             .collect();
-        assert_eq!(commands, ["fmine doctor"]);
+        assert_eq!(commands, ["fmine doctor", "repro/barrick/fetch.sh"]);
         assert_eq!((env.certificate.as_deref(), env.no_claim), (None, None));
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn fetch_hint_requires_an_absent_workbook_in_the_selected_vintage() {
+        let ws = no_corpus_workspace("refused-kit-scope");
+        let profile = load_issuer_profile(&ws, "barrick").expect("Barrick registry");
+        let historical = profile
+            .clone()
+            .through("2024Q1")
+            .expect("historical profile");
+        assert!(!historical.sources.is_empty());
+        assert!(historical.sources.len() < profile.sources.len());
+        for source in &historical.sources {
+            std::fs::create_dir_all(ws.join(&profile.corpus_dir).join(&source.file_name))
+                .expect("block the registered path with a directory");
+        }
+        let env = execute_command(
+            &CliCommand::AssurePublic {
+                issuer: "barrick".into(),
+                through: Some("2024Q1".into()),
+            },
+            &ws,
+        );
+        let refusal = env.refusal.expect("a directory is not a workbook");
+        assert_eq!(
+            refusal.code,
+            RefusalCode::InputMissingOrUnreadable506.as_str()
+        );
+        assert!(refusal.what.contains("unreadable:"));
+        let commands: Vec<_> = env
+            .next_actions
+            .iter()
+            .map(|a| a.command.as_str())
+            .collect();
+        assert_eq!(commands, ["fmine doctor"]);
+
+        let current = execute_command(
+            &CliCommand::AssurePublic {
+                issuer: "barrick".into(),
+                through: None,
+            },
+            &ws,
+        );
+        assert!(
+            current
+                .next_actions
+                .iter()
+                .any(|action| action.command == "repro/barrick/fetch.sh"),
+            "the full scope includes workbooks absent from the cache"
+        );
         let _ = std::fs::remove_dir_all(&ws);
     }
 
