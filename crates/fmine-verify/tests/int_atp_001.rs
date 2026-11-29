@@ -35,6 +35,14 @@ fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
+struct TempDirGuard(PathBuf);
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 #[test]
 fn test_int_atp_001_end_to_end_quic_only_residency_ob_seal_resume_and_sync_cert() {
     let root = workspace_root();
@@ -84,6 +92,73 @@ fn test_int_atp_001_end_to_end_quic_only_residency_ob_seal_resume_and_sync_cert(
             &token,
             &ring,
             "reko_diq",
+            2_000,
+        ),
+        Err(SyncError::TlsPolicyViolation { .. })
+    ));
+
+    // TLS < 1.3, missing mTLS, wrong ALPN, expired macaroon, and wrong-site macaroon must refuse.
+    let mut tls12_peer = peer.clone();
+    tls12_peer.tls_version_1_3 = false;
+    assert!(matches!(
+        AuthenticatedSyncSession::establish(
+            TransportScheme::QuicTls13Atp,
+            &tls12_peer,
+            &token,
+            &ring,
+            "reko_diq",
+            2_000,
+        ),
+        Err(SyncError::TlsPolicyViolation { .. })
+    ));
+
+    let mut no_mtls_peer = peer.clone();
+    no_mtls_peer.mtls_verified = false;
+    assert!(matches!(
+        AuthenticatedSyncSession::establish(
+            TransportScheme::QuicTls13Atp,
+            &no_mtls_peer,
+            &token,
+            &ring,
+            "reko_diq",
+            2_000,
+        ),
+        Err(SyncError::TlsPolicyViolation { .. })
+    ));
+
+    let mut wrong_alpn_peer = peer.clone();
+    wrong_alpn_peer.alpn = "http/1.1".to_string();
+    assert!(matches!(
+        AuthenticatedSyncSession::establish(
+            TransportScheme::QuicTls13Atp,
+            &wrong_alpn_peer,
+            &token,
+            &ring,
+            "reko_diq",
+            2_000,
+        ),
+        Err(SyncError::TlsPolicyViolation { .. })
+    ));
+
+    assert!(matches!(
+        AuthenticatedSyncSession::establish(
+            TransportScheme::QuicTls13Atp,
+            &peer,
+            &token,
+            &ring,
+            "reko_diq",
+            10_001,
+        ),
+        Err(SyncError::TlsPolicyViolation { .. })
+    ));
+
+    assert!(matches!(
+        AuthenticatedSyncSession::establish(
+            TransportScheme::QuicTls13Atp,
+            &peer,
+            &token,
+            &ring,
+            "lumwana",
             2_000,
         ),
         Err(SyncError::TlsPolicyViolation { .. })
@@ -149,13 +224,20 @@ fn test_int_atp_001_end_to_end_quic_only_residency_ob_seal_resume_and_sync_cert(
     assert_eq!(plan.total_planned_bytes, 16_384);
 
     // 3. BD-104 GB-36 plain WantHaveManifest vs Merkle set-diff sizing + S3(e) OB-SEAL resume.
-    let gb36 = measure_gb36_comparison(2_048, 30, 12);
+    let gb36_chunk_size: u32 = 4 * 1024 * 1024;
+    let gb36_chunks: Vec<(Digest32, u32)> = (0u32..2_048)
+        .map(|i| (sha256(&i.to_le_bytes()), gb36_chunk_size))
+        .collect();
+    let gb36_manifest = WantHaveManifest::from_chunk_digests(gb36_chunk_size, gb36_chunks)
+        .expect("build GB-36 2,048-chunk manifest");
+    let gb36 = measure_gb36_comparison(&gb36_manifest, 614, 12, 24);
     assert!(
-        gb36.plain_manifest_wire_bytes < gb36.merkle_diff_estimated_bytes,
+        gb36.plain_manifest_wins,
         "GB-36: plain manifest ({}) must beat Merkle set-diff ({})",
-        gb36.plain_manifest_wire_bytes,
-        gb36.merkle_diff_estimated_bytes
+        gb36.encoded_manifest_bytes, gb36.merkle_diff_bytes
     );
+    assert_eq!(gb36.raw_manifest_bytes, 65_536);
+    assert_eq!(gb36.merkle_diff_bytes, 943_104);
 
     let payload: Vec<u8> = (0u32..16_384).map(|i| ((i * 31 + 7) % 251) as u8).collect();
     let chunked = chunk_bytes(&payload, 4_096).expect("chunk 16 KiB payload into 4x 4 KiB");
@@ -169,11 +251,16 @@ fn test_int_atp_001_end_to_end_quic_only_residency_ob_seal_resume_and_sync_cert(
     // Simulate enterprise already holding chunk 0 from an earlier sync.
     local_have.insert(chunked[0].0.sha256);
     let want = diff_manifest(&want_have, &local_have);
-    assert_eq!(want.missing_digests.len(), 3);
+    assert_eq!(want.already_have_chunks, 1);
+    assert_eq!(want.missing_chunks.len(), 3);
+    assert_eq!(want.missing_bytes, 3 * 4_096);
 
-    let tmp = std::env::temp_dir().join(format!("fmine_int_atp_001_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(&tmp).expect("create temp dir");
+    let tmp_guard = TempDirGuard(
+        std::env::temp_dir().join(format!("fmine_int_atp_001_{}", std::process::id())),
+    );
+    let tmp = &tmp_guard.0;
+    let _ = std::fs::remove_dir_all(tmp);
+    std::fs::create_dir_all(tmp).expect("create temp dir");
     let store = CasStore::open(tmp.join("cas")).expect("open CasStore");
     let receipt_path = tmp.join("ob_seal.obsr");
 
@@ -250,35 +337,39 @@ fn test_int_atp_001_end_to_end_quic_only_residency_ob_seal_resume_and_sync_cert(
     let b1 = sha256(b"atp-batch-1");
     let b2 = sha256(b"atp-batch-2");
     let b3 = sha256(b"atp-batch-3");
-    mmr.push(b1);
+    mmr.push(b1.as_bytes()).expect("push batch 1");
     let root_1 = mmr.root();
-    mmr.push(b2);
-    mmr.push(b3);
-    let cert =
-        SyncCert::issue("CELL-SITE(reko_diq)", 1, 1, 3, &[b1, b2, b3]).expect("issue SyncCert");
+    mmr.push(b2.as_bytes()).expect("push batch 2");
+    mmr.push(b3.as_bytes()).expect("push batch 3");
+    let cert = SyncCert::build_from_mmr("CELL-SITE(reko_diq)", 1, &mmr, 1, 3)
+        .expect("build SyncCert from MMR");
 
     let mut replica = ReplicaLogState {
         cell_id: "CELL-SITE(reko_diq)".to_string(),
-        epoch: 1,
+        highest_epoch: 1,
         committed_seq: 1,
         mmr_root: root_1,
         stale: false,
     };
-    let outcome = cert
-        .verify_and_apply(&mut replica)
+    let outcome = replica
+        .verify_and_apply(&cert)
         .expect("apply valid SyncCert");
-    assert!(matches!(
+    assert_eq!(
         outcome,
-        SyncApplyOutcome::Applied { new_seq: 3, .. }
-    ));
+        SyncApplyOutcome::Advanced {
+            new_seq: 3,
+            new_root: mmr.root(),
+        }
+    );
     assert_eq!(replica.committed_seq, 3);
     assert_eq!(replica.mmr_root, mmr.root());
+    assert!(!replica.stale);
+
     // Exact retransmission is idempotent.
-    assert!(matches!(
-        cert.verify_and_apply(&mut replica)
-            .expect("idempotent replay"),
-        SyncApplyOutcome::AlreadyApplied { current_seq: 3 }
-    ));
+    assert_eq!(
+        replica.verify_and_apply(&cert).expect("idempotent replay"),
+        SyncApplyOutcome::AlreadyApplied
+    );
 
     // Offline verification of the wire SyncCert bytes succeeds, and one-byte tamper fails.
     let wire = cert.to_bytes();
@@ -290,7 +381,18 @@ fn test_int_atp_001_end_to_end_quic_only_residency_ob_seal_resume_and_sync_cert(
     }
     assert!(SyncCert::from_bytes(&tampered_wire).is_err());
 
-    // Confirm Digest32 formatting sanity & clean temp dir.
-    let _ = Digest32::default();
-    let _ = std::fs::remove_dir_all(&tmp);
+    // Diverged prefix / tampered consistency proof marks replica stale without advancing seq (PO-BED-2).
+    let mut forged = cert;
+    forged.from_seq = 3;
+    forged.to_seq = 4;
+    forged.mmr_root_before = sha256(b"forged-divergent-prefix");
+    let err = replica
+        .verify_and_apply(&forged)
+        .expect_err("diverged SyncCert must refuse");
+    assert!(matches!(
+        err,
+        SyncError::SyncCertInvalid { .. } | SyncError::Mmr(_)
+    ));
+    assert!(replica.stale);
+    assert_eq!(replica.committed_seq, 3);
 }
