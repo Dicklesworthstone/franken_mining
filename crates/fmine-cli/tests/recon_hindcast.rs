@@ -121,6 +121,9 @@ fn native_hindcast_refits_at_each_cut_with_correct_predictive_noise_and_prior() 
         fixture.freeze(),
         "same input must reproduce the complete envelope"
     );
+    let (markdown, status) = fixture.run(&["--format", "markdown"]);
+    assert_eq!(status, 0, "{markdown}");
+    assert!(!markdown.contains("Outcome worksheet "), "{markdown}");
 }
 
 #[test]
@@ -204,6 +207,15 @@ fn native_hindcast_scores_the_pinned_population_and_keeps_missing_outcomes() {
     ]);
     assert_eq!(status, 0, "{markdown}");
     assert!(markdown.contains("Scored 1 of 2 frozen origins"));
+    let outcome_hash = fmine_core::hash::sha256(OUTCOMES.as_bytes()).to_hex();
+    assert_eq!(
+        string(report.get("outcome_source").unwrap(), "sha256"),
+        outcome_hash
+    );
+    assert!(markdown.lines().any(|line| {
+        line.starts_with("Outcome worksheet ")
+            && line.ends_with(&format!("/outcomes.toml (SHA-256 `{outcome_hash}`)."))
+    }));
     assert!(
         markdown
             .lines()

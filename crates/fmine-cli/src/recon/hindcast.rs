@@ -249,10 +249,18 @@ fn render(
             f.admitted_observations.iter().map(|o| markdown_cell(&o.label)).collect::<Vec<_>>().join(", "), f.withheld_observations));
     }
     markdown.push_str(&format!(
-        "\nWorksheet {} (SHA-256 `{}`).\n\n{NO_CLAIM}\n",
+        "\nWorksheet {} (SHA-256 `{}`).\n",
         markdown_cell(&source.artifact_path),
         Digest32(source.artifact_sha256)
     ));
+    if let Some((source, _)) = outcome_source {
+        markdown.push_str(&format!(
+            "Outcome worksheet {} (SHA-256 `{}`).\n",
+            markdown_cell(&source.artifact_path),
+            Digest32(source.artifact_sha256)
+        ));
+    }
+    markdown.push_str(&format!("\n{NO_CLAIM}\n"));
     let outcome_json = outcome_source.map_or_else(
         || "null".to_owned(),
         |(s, n)| worksheet_input::source_json(s, n),
