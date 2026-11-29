@@ -1041,11 +1041,12 @@ fn best_parent_celf_bundle(
             continue;
         }
         if evaluated_at == step {
-            let g = compiled.apply_hole(&mut surv, h_idx);
-            if g <= 0.0 {
-                // Submodularity guarantees no remaining hole in this parent can do better if key <= 0.
-                continue;
+            let g_check = compiled.marginal_gain(&surv, h_idx);
+            if g_check <= 0.0 {
+                // Max-heap + submodularity: no remaining hole in this parent can yield positive gain.
+                break;
             }
+            let g = compiled.apply_hole(&mut surv, h_idx);
             chosen.push(h_idx);
             cum_cost += c;
             cum_gain += g;
@@ -1235,6 +1236,22 @@ impl CandidatePortfolio {
     }
 }
 
+/// Returns true iff appending `added` to `existing` respects all laminar-matroid caps and exact
+/// `cost_and_valid <= budget` (preventing 1-ULP floating-point drift from either breaking the
+/// outer greedy loop prematurely or producing an infeasible portfolio).
+fn addition_is_exact_feasible(
+    compiled: &CompiledProblem,
+    existing: &[usize],
+    added: &[usize],
+    budget: f64,
+) -> bool {
+    let mut trial = Vec::with_capacity(existing.len() + added.len());
+    trial.extend_from_slice(existing);
+    trial.extend_from_slice(added);
+    let (trial_cost, _, _, _, trial_valid) = compiled.cost_and_valid(&trial);
+    trial_valid && trial_cost <= budget
+}
+
 /// Run outer bundle greedy across pads, parents, and already-open holes.
 fn run_bundle_greedy(
     compiled: &CompiledProblem,
@@ -1277,6 +1294,9 @@ fn run_bundle_greedy(
                 }
                 let c = compiled.holes[h_idx].incremental_cost;
                 if c > rem_budget {
+                    continue;
+                }
+                if !addition_is_exact_feasible(compiled, &chosen_holes, &[h_idx], budget) {
                     continue;
                 }
                 let g = compiled.marginal_gain(&surv, h_idx);
@@ -1322,7 +1342,8 @@ fn run_bundle_greedy(
                     rem_budget,
                     true,
                     mode,
-                ) && best_cand.as_ref().is_none_or(|b| cand.is_better_than(b))
+                ) && addition_is_exact_feasible(compiled, &chosen_holes, &cand.holes, budget)
+                    && best_cand.as_ref().is_none_or(|b| cand.is_better_than(b))
                 {
                     best_cand = Some(cand);
                 }
@@ -1336,6 +1357,7 @@ fn run_bundle_greedy(
             }
             if let Some(cand) =
                 best_pad_bundle(compiled, &surv, &selected_flags, p_idx, rem_budget, mode)
+                && addition_is_exact_feasible(compiled, &chosen_holes, &cand.holes, budget)
                 && best_cand.as_ref().is_none_or(|b| cand.is_better_than(b))
             {
                 best_cand = Some(cand);
@@ -1345,13 +1367,6 @@ fn run_bundle_greedy(
         let Some(chosen_bundle) = best_cand else {
             break;
         };
-        // Guard against floating-point drift relative to exact cost_and_valid(budget) check.
-        let mut trial_holes = chosen_holes.clone();
-        trial_holes.extend_from_slice(&chosen_bundle.holes);
-        let (trial_cost, _, _, _, trial_valid) = compiled.cost_and_valid(&trial_holes);
-        if !trial_valid || trial_cost > budget {
-            break;
-        }
         let mut added_ids = Vec::with_capacity(chosen_bundle.holes.len());
         let mut actual_inc_cost = 0.0_f64;
         let mut actual_gain = 0.0_f64;
@@ -1598,25 +1613,6 @@ fn minimize_lagrangian_dual(
     deltas: &[f64],
     budget: f64,
 ) -> Result<(f64, f64), Refusal> {
-    let mut lambda_max = 0.0_f64;
-    for (h_idx, &d) in deltas.iter().enumerate() {
-        if d > 0.0 {
-            let ratio = d / compiled.holes[h_idx].incremental_cost;
-            if !ratio.is_finite() {
-                return Err(Refusal::new(
-                    RefusalCode::NumericalCertificateFailed207,
-                    "Lagrangian dual lambda_max overflowed f64",
-                ));
-            }
-            if ratio > lambda_max {
-                lambda_max = ratio;
-            }
-        }
-    }
-    if lambda_max == 0.0 {
-        return Ok((0.0, 0.0));
-    }
-
     let (l0, cost0) = eval_lagrangian_dual(compiled, deltas, budget, 0.0);
     if !l0.is_finite() {
         return Err(Refusal::new(
@@ -1624,33 +1620,76 @@ fn minimize_lagrangian_dual(
             "Lagrangian dual L(0) became non-finite",
         ));
     }
-    // If the unconstrained maximizer at lambda=0 already fits inside budget, lambda*=0 is exact!
+    if l0 == 0.0 {
+        return Ok((0.0, 0.0));
+    }
+    // If the unconstrained maximizer at lambda=0 already fits inside budget, lambda*=0 is exact.
     if cost0 <= budget {
         return Ok((0.0, l0));
     }
 
-    let (l_hi, _) = eval_lagrangian_dual(compiled, deltas, budget, lambda_max);
-    let (mut best_lambda, mut best_val) = if l_hi < l0 {
-        (lambda_max, l_hi)
+    // Tightest finite upper bracket on lambda*:
+    // - For lambda >= max_h (delta_h / c_h), every hole has net <= 0 so U_p(lambda) = 0.
+    // - Whenever budget > 0, L(lambda) >= lambda * budget > L(0) for all lambda > L(0) / budget,
+    //   so lambda* MUST lie in [0, min(ratio_max, L(0) / budget)], guaranteeing lambda * budget <= L(0) < inf.
+    let mut ratio_max = 0.0_f64;
+    let mut ratio_finite = true;
+    for (h_idx, &d) in deltas.iter().enumerate() {
+        if d > 0.0 {
+            let ratio = d / compiled.holes[h_idx].incremental_cost;
+            if !ratio.is_finite() {
+                ratio_finite = false;
+                break;
+            }
+            if ratio > ratio_max {
+                ratio_max = ratio;
+            }
+        }
+    }
+    let lambda_hi = if budget > 0.0 {
+        let convex_hi = l0 / budget;
+        if ratio_finite && ratio_max > 0.0 {
+            if convex_hi.is_finite() {
+                ratio_max.min(convex_hi)
+            } else {
+                ratio_max
+            }
+        } else if convex_hi.is_finite() {
+            convex_hi
+        } else {
+            return Err(Refusal::new(
+                RefusalCode::NumericalCertificateFailed207,
+                "Lagrangian dual upper bracket overflowed f64",
+            ));
+        }
+    } else if ratio_finite {
+        ratio_max
+    } else {
+        return Err(Refusal::new(
+            RefusalCode::NumericalCertificateFailed207,
+            "Lagrangian dual lambda_max overflowed f64 at zero budget",
+        ));
+    };
+    if lambda_hi == 0.0 {
+        return Ok((0.0, l0));
+    }
+
+    let (l_hi, _) = eval_lagrangian_dual(compiled, deltas, budget, lambda_hi);
+    let (mut best_lambda, mut best_val) = if l_hi.is_finite() && l_hi < l0 {
+        (lambda_hi, l_hi)
     } else {
         (0.0, l0)
     };
 
     let mut lo = 0.0_f64;
-    let mut hi = lambda_max;
+    let mut hi = lambda_hi;
     for _ in 0..LAGRANGIAN_BISECTION_ITERS {
         let mid = 0.5 * (lo + hi);
         if mid == lo || mid == hi {
             break;
         }
         let (l_mid, cost_mid) = eval_lagrangian_dual(compiled, deltas, budget, mid);
-        if !l_mid.is_finite() {
-            return Err(Refusal::new(
-                RefusalCode::NumericalCertificateFailed207,
-                "Lagrangian dual evaluation became non-finite",
-            ));
-        }
-        if l_mid < best_val {
+        if l_mid.is_finite() && l_mid < best_val {
             best_val = l_mid;
             best_lambda = mid;
         }

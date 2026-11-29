@@ -633,3 +633,135 @@ fn test_fourmile_dual_basis_ngm_transfer_price_wall_and_refusals() {
     assert_eq!(zero_cert.expected_value_usd_m, 0.0);
     assert_eq!(zero_cert.upper_bound_usd_m, 0.0);
 }
+
+#[test]
+fn test_fresh_eyes_regressions_knife_edge_budget_extreme_dual_and_zero_gain_holes() {
+    // 1. Knife-edge floating-point budget (0.1 + 0.2 == 0.30000000000000004 > 0.3) must NOT
+    //    abort greedy early when another strictly smaller hole fits inside the remaining budget.
+    let shadows =
+        ProcessingShadowValues::new(false, UsdPerOz(1000.0), UsdPerOz(1000.0), UsdPerOz(1000.0))
+            .expect("shadows");
+    let knife_problem = DrillPortfolioProblem {
+        n_targets: 3,
+        shadow_values: shadows,
+        pads: vec![PadSpec {
+            pad_id: "PAD-KNIFE".to_string(),
+            kind: PadKind::SurfacePad,
+            earliest_year: 2026,
+            setup_cost_usd_m: 0.0,
+            max_parents: None,
+            parents: vec![ParentHoleSpec {
+                parent_id: "PARENT-KNIFE".to_string(),
+                setup_cost_usd_m: 0.0,
+                max_wedges: None,
+                wedges: vec![
+                    WedgeHoleSpec {
+                        hole_id: "H-FIRST".to_string(),
+                        incremental_cost_usd_m: 0.1,
+                        detection_probs: vec![0.8, 0.0, 0.0],
+                    },
+                    WedgeHoleSpec {
+                        hole_id: "H-KNIFE-OVERSHOOT".to_string(),
+                        incremental_cost_usd_m: 0.2,
+                        detection_probs: vec![0.0, 0.7, 0.0],
+                    },
+                    WedgeHoleSpec {
+                        hole_id: "H-SMALL-FITS".to_string(),
+                        incremental_cost_usd_m: 0.15,
+                        detection_probs: vec![0.0, 0.0, 0.5],
+                    },
+                    // Zero-gain hole exercises early-exit branch cleanly.
+                    WedgeHoleSpec {
+                        hole_id: "H-ZERO-GAIN".to_string(),
+                        incremental_cost_usd_m: 0.05,
+                        detection_probs: vec![0.0, 0.0, 0.0],
+                    },
+                ],
+            }],
+        }],
+        realizations: vec![PosteriorRealization {
+            weight: 1.0,
+            targets: vec![
+                DepositScenarioTarget {
+                    target_idx: 0,
+                    ore_feed: OreFeedClass::OxideCil,
+                    contained_oz_k: 10.0,
+                    deal_net_share: 1.0,
+                },
+                DepositScenarioTarget {
+                    target_idx: 1,
+                    ore_feed: OreFeedClass::OxideCil,
+                    contained_oz_k: 10.0,
+                    deal_net_share: 1.0,
+                },
+                DepositScenarioTarget {
+                    target_idx: 2,
+                    ore_feed: OreFeedClass::OxideCil,
+                    contained_oz_k: 10.0,
+                    deal_net_share: 1.0,
+                },
+            ],
+        }],
+    };
+    let cert = optimize_drill_portfolio(
+        &knife_problem,
+        UsdM(0.3),
+        &PortfolioOptimizerConfig::default(),
+    )
+    .expect("knife-edge budget");
+    let exact = solve_exact_brute_force(&knife_problem, UsdM(0.3)).expect("exact knife-edge");
+    assert!(cert.total_cost_usd_m <= 0.3);
+    assert_eq!(cert.selected_hole_ids(), vec!["H-FIRST", "H-SMALL-FITS"]);
+    assert!((cert.expected_value_usd_m - exact.optimal_value_usd_m).abs() < 1.0e-12);
+    assert!(cert.upper_bound_usd_m + 1.0e-12 >= exact.optimal_value_usd_m);
+
+    // 2. Extreme scale where delta_h / c_h overflows f64 (1e200 / 1e-150 = inf) MUST still
+    //    succeed cleanly using the exact convex upper bracket L(0) / budget!
+    let extreme_problem = DrillPortfolioProblem {
+        n_targets: 1,
+        shadow_values: shadows,
+        pads: vec![PadSpec {
+            pad_id: "PAD-EXTREME".to_string(),
+            kind: PadKind::SurfacePad,
+            earliest_year: 2026,
+            setup_cost_usd_m: 1.0,
+            max_parents: None,
+            parents: vec![ParentHoleSpec {
+                parent_id: "PARENT-EXTREME".to_string(),
+                setup_cost_usd_m: 0.0,
+                max_wedges: None,
+                wedges: vec![
+                    WedgeHoleSpec {
+                        hole_id: "H-TINY-COST".to_string(),
+                        incremental_cost_usd_m: 1.0e-150,
+                        detection_probs: vec![0.5],
+                    },
+                    WedgeHoleSpec {
+                        hole_id: "H-SECOND".to_string(),
+                        incremental_cost_usd_m: 2.0,
+                        detection_probs: vec![0.5],
+                    },
+                ],
+            }],
+        }],
+        realizations: vec![PosteriorRealization {
+            weight: 1.0,
+            targets: vec![DepositScenarioTarget {
+                target_idx: 0,
+                ore_feed: OreFeedClass::OxideCil,
+                contained_oz_k: 1.0e200,
+                deal_net_share: 1.0,
+            }],
+        }],
+    };
+    let ext_cert = optimize_drill_portfolio(
+        &extreme_problem,
+        UsdM(1.5),
+        &PortfolioOptimizerConfig::default(),
+    )
+    .expect("convex bracket L(0)/B avoids ratio overflow");
+    let ext_exact = solve_exact_brute_force(&extreme_problem, UsdM(1.5)).expect("exact extreme");
+    assert!((ext_cert.expected_value_usd_m - ext_exact.optimal_value_usd_m).abs() <= 1.0e188);
+    assert!(ext_cert.upper_bound_usd_m >= ext_exact.optimal_value_usd_m * (1.0 - 1.0e-12));
+    assert!(ext_cert.upper_bound_usd_m.is_finite());
+}
