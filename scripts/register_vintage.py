@@ -4,6 +4,7 @@ Subcommands, each printing one JSON line per step:
   row <issuer> <url_prefix> <url> <bytes> <sha256> <utc> [<filing-pdf-url> <filing-sha256> <page> [<accession>]]
   rows <workspace> <dir> [--dry-run]                     candidate rows for dir/fetch.jsonl into dir/rows.toml
   oracle <workspace> <dir>                               the independent reader on the fetched files, blind
+  sealed <workspace> <dir> <bound>                       verify the seal against the registry before launch
   diff <workspace> <dir> <bound>                         dir/run_all.json and dir/run_through.json vs the oracle
 
 The oracle step runs scripts/oracle/fidelity.py and census2.py unchanged. The diff prints the independent
@@ -228,19 +229,43 @@ def cmd_oracle(ws, dir_):
     line(stage="oracle_ledger", counts=dict(sorted(counts.items())), instances=len(res), oracle_sha256=digest)
 
 
-def sealed(dir_):
-    """The oracle record: its sha256 must still match, and its time precedes every fmine run."""
-    log = jsonl(os.path.join(dir_, "log.jsonl"))
-    seals =[o for o in log if o.get("stage") == "oracle_sealed"]
+def sealed(dir_, log):
+    """Decode exactly the census bytes that matched the recorded seal."""
+    seals = [o for o in log if o.get("stage") == "oracle_sealed"]
     if len(seals) != 1:
         refuse("expected one oracle_sealed record in %s/log.jsonl, found %d" % (dir_, len(seals)))
-    if sha256_file(os.path.join(dir_, "oracle.jsonl")) != seals[0]["oracle_sha256"]:
+    with open(os.path.join(dir_, "oracle.jsonl"), "rb") as h:
+        contents = h.read()
+    if hashlib.sha256(contents).hexdigest() != seals[0]["oracle_sha256"]:
         refuse("oracle.jsonl changed after it was sealed")
-    return seals[0]
+    try:
+        records = [json.loads(s) for s in contents.splitlines() if s.strip()]
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        refuse("the sealed oracle is not valid JSON Lines")
+    return seals[0], records
 
 
-def cmd_sealed(dir_):
-    s = sealed(dir_)
+def sealed_population(oracle, registered, bound):
+    sealed_files = [o for o in oracle if "file" in o]
+    if not sealed_files:
+        refuse("the sealed oracle contains no fetched workbooks", 1)
+    ledgers = [o for o in oracle if "ledger" in o]
+    if len(ledgers) != 1:
+        refuse("the sealed oracle must contain exactly one ledger census", 1)
+    ledger = ledgers[0]
+    expanded = sorted((r["file"], r["sha256"]) for r in registered)
+    if ledger.get("files") != [name for name, _ in expanded] or ledger.get("source_sha256") != dict(expanded):
+        refuse("the sealed census workbook population or hashes do not match the expanded registry", 1)
+    added = sorted((r["file"], r["sha256"]) for r in registered if r["quarter"] > bound)
+    if added != sorted((o["file"], o["sha256"]) for o in sealed_files):
+        refuse("the sealed new workbook population does not match the registry after " + bound, 1)
+    return sealed_files, ledger, expanded
+
+
+def cmd_sealed(ws, dir_, bound):
+    s, oracle = sealed(dir_, jsonl(os.path.join(dir_, "log.jsonl")))
+    _, registered = registry(ws)
+    sealed_population(oracle, registered, bound)
     line(stage="oracle_check", oracle_sha256=s["oracle_sha256"], oracle_utc=s["utc"], intact=True)
 
 
@@ -273,12 +298,32 @@ def historical_pin(ws, bound, sources):
     refuse(f"no historical pin through {bound} for registry epoch {epoch}", 1)
 
 
+def check_invocation_log(log, seal):
+    events = [r for r in log if r.get("stage") in ("fmine", "fmine_exit")]
+    expected = [("fmine", "through"), ("fmine_exit", "through"), ("fmine", "all"), ("fmine_exit", "all")]
+    if [(r.get("stage"), r.get("mode")) for r in events] != expected or log.index(events[0]) <= log.index(seal):
+        refuse("the fmine invocation log must show both ordered starts and exits after the seal", 1)
+    stamps = [seal.get("utc"), events[0].get("utc"), events[2].get("utc")]
+    if not all(isinstance(stamp, str) and stamp.endswith("Z") for stamp in stamps):
+        refuse("the fmine invocation log must show UTC timestamps for the seal and both starts", 1)
+    try:
+        seal_time, through_time, all_time = (datetime.datetime.fromisoformat(stamp) for stamp in stamps)
+    except ValueError:
+        refuse("the fmine invocation log contains an invalid UTC timestamp", 1)
+    if not seal_time < through_time < all_time:
+        refuse("the fmine invocation log must show increasing start times after the seal", 1)
+    exit_codes = [events[1].get("exit"), events[3].get("exit")]
+    if any(type(code) is not int or code != 0 for code in exit_codes):
+        refuse("the fmine invocation log must show both successful exits", 1)
+
+
 def cmd_diff(ws, dir_, bound):
-    seal = sealed(dir_)
+    log = jsonl(os.path.join(dir_, "log.jsonl"))
+    seal, oracle = sealed(dir_, log)
+    check_invocation_log(log, seal)
+    _, registered = registry(ws)
+    sealed_files, oracle_ledger, expanded_population = sealed_population(oracle, registered, bound)
     runs = {k: json.loads("".join(text_lines(os.path.join(dir_, "run_%s.json" % k)))) for k in ("all", "through")}
-    for o in jsonl(os.path.join(dir_, "log.jsonl")):
-        if o.get("stage") == "fmine" and not o["utc"] > seal["utc"]:
-            refuse("an fmine run at %s does not follow the oracle seal at %s" % (o["utc"], seal["utc"]))
     for k, v in runs.items():
         if not isinstance(v.get("payload"), dict):
             refuse("the fmine run on %s has no payload (status %s, exit %s)" % (k, v.get("status"),
@@ -298,20 +343,7 @@ def cmd_diff(ws, dir_, bound):
     prior = pay["through"]
     pin = historical_pin(ws, bound, prior["sources"])
     pin_equal = prior["state_root"] == pin["state_root"] and prior["anchor_id"] == pin["anchor_id"]
-    oracle = jsonl(os.path.join(dir_, "oracle.jsonl"))
-    sealed_files = [o for o in oracle if "file" in o]
-    if not sealed_files:
-        refuse("the sealed oracle contains no fetched workbooks", 1)
-    oracle_ledger = next((o for o in oracle if "ledger" in o), None)
-    if oracle_ledger is None:
-        refuse("the sealed oracle contains no ledger census", 1)
-    _, registered = registry(ws)
-    expanded_population = sorted((r["file"], r["sha256"]) for r in registered)
     expanded_equal = expanded_population == sorted((s["file"], s["sha256"]) for s in pay["all"]["sources"])
-    sealed_census_equal = (oracle_ledger.get("files") == [name for name, _ in expanded_population]
-                           and oracle_ledger.get("source_sha256") == dict(expanded_population))
-    sealed_new_equal = (sorted((r["file"], r["sha256"]) for r in registered if r["quarter"] > bound)
-                        == sorted((o["file"], o["sha256"]) for o in sealed_files))
     sources = {s["file"]: s for s in pay["all"]["sources"]}
     census_equal = True
     source_bytes_equal = True
@@ -338,8 +370,8 @@ def cmd_diff(ws, dir_, bound):
             line(stage=k, item=item)
     line(stage="diff", bound=bound, root_all=pay["all"]["state_root"], root_through=pay["through"]["state_root"],
          census_equal=census_equal, source_bytes_equal=source_bytes_equal,
-         expanded_population_equal=expanded_equal, sealed_census_population_equal=sealed_census_equal,
-         sealed_new_population_equal=sealed_new_equal,
+         expanded_population_equal=expanded_equal, sealed_census_population_equal=True,
+         sealed_new_population_equal=True,
          historical_epoch=pin["registry_epoch"], historical_pin_root=pin["state_root"],
          historical_pin_anchor=pin["anchor_id"], historical_pin_equal=pin_equal,
          counts={"through": ledger["through"]["totals"], "all": ledger["all"]["totals"],
@@ -350,10 +382,6 @@ def cmd_diff(ws, dir_, bound):
         refuse("the fmine run disagrees with the sealed workbook bytes or extraction census", 1)
     if not expanded_equal:
         refuse("the expanded workbook population does not match the registry", 1)
-    if not sealed_census_equal:
-        refuse("the sealed census workbook population or hashes do not match the expanded registry", 1)
-    if not sealed_new_equal:
-        refuse("the sealed new workbook population does not match the registry after " + bound, 1)
     if not pin_equal:
         refuse(f"the historical assurance root or anchor changed through {bound}", 1)
 
@@ -374,8 +402,8 @@ if __name__ == "__main__":
         cmd_rows(a[1], a[2], a[3:] == ["--dry-run"])
     elif a[:1] == ["oracle"] and len(a) == 3:
         cmd_oracle(a[1], a[2])
-    elif a[:1] == ["sealed"] and len(a) == 2:
-        cmd_sealed(a[1])
+    elif a[:1] == ["sealed"] and len(a) == 4:
+        cmd_sealed(a[1], a[2], a[3])
     elif a[:1] == ["diff"] and len(a) == 4:
         cmd_diff(a[1], a[2], a[3])
     else:

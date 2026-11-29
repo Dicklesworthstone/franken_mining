@@ -55,7 +55,7 @@ if [[ "${1:-}" == "--run" ]]; then
   dir="$3"
   [[ "$bound" =~ ^20[0-9]{2}Q[1-4]$ ]] || die "bound $bound is not YYYYQn"
   [[ -f "$dir/oracle.jsonl" && -f "$dir/log.jsonl" ]] || die "$dir has no sealed oracle"
-  "${helper[@]}" sealed "$dir"
+  "${helper[@]}" sealed "$ws" "$dir" "$bound"
   bin="${FMINE_BIN:-$ws/target/release/fmine}"
   record="${FMINE_BLIND_RECORD:-$ws/repro/barrick/blind_record.json}"
   [[ -x "$bin" ]] || die "no fmine binary at $bin"

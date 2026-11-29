@@ -235,20 +235,6 @@ run() {
     2>"$scratch/err")" || code=$?
   err="$(cat "$scratch/err")"
 }
-run "$ws1" "$dir1" "$scratch/record-other.json"
-other_binary() {
-  [[ $code -eq 1 && "$err" == *"binary differs from the recorded blind binary"* ]] &&
-    [[ ! -e "$dir1/run_all.json" && ! -e "$dir1/run_through.json" ]]
-}
-check other_binary_refused "exit $code: $err" other_binary
-
-run "$ws2" "$dir2" "$scratch/record-fake.json"
-no_payload() {
-  [[ $code -eq 1 && "$err" == *"has no payload"* && "$out" == *'"stage":"oracle_check"'* ]] &&
-    [[ "$out" == *'"stage":"binary"'*'"equal":true'* ]] && (($(grep -c '"stage":"fmine"' "$dir2/log.jsonl") == 2))
-}
-check recorded_binary_runs_after_seal "exit $code: $err" no_payload
-
 # DESIGN: exercise the shell and comparison boundary with invented CLI receipts. Real-workbook
 # reproduction uses an unmodified native binary separately.
 mkdir -p "$ws1/repro/barrick"
@@ -271,6 +257,23 @@ state_root = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 anchor_id = "anc_later"
 EOF
 cat "$rows" >>"$ws1/registries/sources/barrick.toml"
+run "$ws1" "$dir1" "$scratch/record-other.json"
+other_binary() {
+  [[ $code -eq 1 && "$err" == *"binary differs from the recorded blind binary"* ]] &&
+    [[ ! -e "$dir1/run_all.json" && ! -e "$dir1/run_through.json" ]]
+}
+check other_binary_refused "exit $code: $err" other_binary
+
+vintage "$ws1" t-empty-payload "${urls[@]}"
+dir_empty_payload="$ws1/corpus_of_input_docs/incoming/t-empty-payload"
+run "$ws1" "$dir_empty_payload" "$scratch/record-fake.json"
+no_payload() {
+  [[ $code -eq 1 && "$err" == *"has no payload"* && "$out" == *'"stage":"oracle_check"'* ]] &&
+    [[ "$out" == *'"stage":"binary"'*'"equal":true'* ]] &&
+    (($(grep -c '"stage":"fmine"' "$dir_empty_payload/log.jsonl") == 2))
+}
+check recorded_binary_runs_after_seal "exit $code: $err" no_payload
+
 ws_partial="$scratch/ws-partial-seal"
 mkdir -p "$ws_partial/registries/sources" "$ws_partial/repro/barrick"
 cp "$ws1/registries/sources/barrick.toml" "$ws_partial/registries/sources/"
@@ -343,9 +346,10 @@ rehearse() {
     cp "$aisc" "$ws1/corpus/Barrick_Q3_2026_AISC.xlsx"
     inputs=("${urls[0]}")
   fi
+  rehearsal_dir="$seal_ws/corpus_of_input_docs/incoming/case-$scenario"
   vintage "$seal_ws" "case-$scenario" "${inputs[@]}"
   [[ $code -eq 0 ]] || return 1
-  run "$run_ws" "$seal_ws/corpus_of_input_docs/incoming/case-$scenario" "$scratch/record-receipt.json" "$receipt" "$scenario"
+  run "$run_ws" "$rehearsal_dir" "$scratch/record-receipt.json" "$receipt" "$scenario"
 }
 rehearse positive
 matching_receipts() {
@@ -354,6 +358,29 @@ matching_receipts() {
 }
 check matching_receipts_accepted "exit $code: $err" matching_receipts
 dir_ok="$ws1/corpus_of_input_docs/incoming/case-positive"
+
+invocation_log_refused() {
+  local variant="$1" copy="$scratch/log-$1"
+  mkdir "$copy" || return 1
+  cp "$dir_ok/oracle.jsonl" "$dir_ok/run_through.json" "$dir_ok/run_all.json" "$copy/" || return 1
+  local log="$dir_ok/log.jsonl"
+  case "$variant" in
+    absent) grep '"stage": "oracle_sealed"' "$log" ;;
+    failed) sed 's/"stage":"fmine_exit","mode":"all","exit":0/"stage":"fmine_exit","mode":"all","exit":7/' "$log" ;;
+    reordered) awk 'NR == 3 { exit_event = $0; next } { print } NR == 4 { print exit_event }' "$log" ;;
+    bad_time) sed '/"stage":"fmine","mode":"all"/s/"utc":"[^"]*"/"utc":"z"/' "$log" ;;
+    boolean_exit) sed 's/"stage":"fmine_exit","mode":"all","exit":0/"stage":"fmine_exit","mode":"all","exit":false/' "$log" ;;
+  esac >"$copy/log.jsonl"
+  local comparison_code=0
+  python3 -I "$here/register_vintage.py" diff "$ws1" "$copy" 2026Q2 >"$copy/out" 2>"$copy/err" || comparison_code=$?
+  [[ $comparison_code -eq 1 ]] && has "$copy/err" 'invocation log' && ! has "$copy/out" '"stage":"diff"'
+}
+check missing_invocations_cannot_qualify 'a seal and two JSON receipts alone must fail' invocation_log_refused absent
+check failed_invocation_cannot_qualify 'successful receipts with a failed logged exit must fail' invocation_log_refused failed
+check reordered_invocations_cannot_qualify 'the all run cannot start before through exits' invocation_log_refused reordered
+check invalid_invocation_utc_cannot_qualify 'an arbitrary string cannot prove UTC ordering' invocation_log_refused bad_time
+check boolean_invocation_exit_cannot_qualify 'a false Boolean is not a logged success code' invocation_log_refused boolean_exit
+
 before="$(digest "$dir_ok/run_through.json")"
 run "$ws1" "$dir_ok" "$scratch/record-receipt.json" "$receipt" wrong_census
 receipts_preserved() {
@@ -393,14 +420,18 @@ rehearse duplicate_prior
 check expanded_receipt_cannot_repeat_history "exit $code: $err" expanded_population_disagrees
 
 rehearse partial_seal
-partial_seal_refused() { [[ $code -eq 1 && "$err" == *"sealed census workbook population"* ]]; }
+no_invocation() {
+  [[ ! -e "$rehearsal_dir/run_through.json" && ! -e "$rehearsal_dir/run_all.json" ]] &&
+    ! has "$rehearsal_dir/log.jsonl" '"stage":"fmine"'
+}
+partial_seal_refused() { [[ $code -eq 1 && "$err" == *"sealed census workbook population"* ]] && no_invocation; }
 check sealed_census_requires_the_historical_population "exit $code: $err" partial_seal_refused
 
 rehearse stale_prior_seal
 check sealed_census_must_bind_the_historical_bytes "exit $code: $err" partial_seal_refused
 
 rehearse unsealed_new
-unsealed_new_refused() { [[ $code -eq 1 && "$err" == *"sealed new workbook population"* ]]; }
+unsealed_new_refused() { [[ $code -eq 1 && "$err" == *"sealed new workbook population"* ]] && no_invocation; }
 check added_workbooks_require_a_sealed_per_file_census "exit $code: $err" unsealed_new_refused
 
 rehearse child_failed
