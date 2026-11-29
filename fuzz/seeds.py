@@ -456,7 +456,7 @@ def main() -> None:
                                      ("codec", "anchor", "journal", "xlsx", "numfmt", "registry", "record", "html",
                                       "cli", "cli_run", "pit", "cpit", "pcpsp", "omf", "ledger",
                                       "segment", "cas", "dxf", "las", "csv", "quarantine", "acquire",
-                                      "strings")}
+                                      "strings", "numtok")}
 
     # omf: every geometry and attribute type in v1 and v2 pages, then with pages and row groups split small and
     # bit-packed levels; then the omf-rust samples, when FMINE_OMF_DIR names a checkout.
@@ -805,6 +805,19 @@ def main() -> None:
         b"2, 8642130.00, 376485.00, 1308.00, TOE_1308\n0, 0.000, 0.000, 0.000, END\n",
         b"\x01XP,YP,ZP\n551200.5,4521000.2,1650.0\n551225.0,4521015.8,1650.0\n",
     ]
+
+    # numtok: the tokenizer's own grammar (amounts, signs, scale words, units, ranges, hedges, periods, bases) in
+    # invented draft sentences, with and without byte-built citation spans; the i128 edges; malformed grouping.
+    drafts = [
+        "Barrick's FY2025 AISC was US$1,637/oz on an attributable basis, about 1.6 thousand, up 12% from Q2 2026.",
+        "C1 cash costs are US$1.25/lb; production was 200–230 koz in the first half of 2026 (100% basis).",
+        "Total capex of $9M 2030 budget, sustaining (708) and project −708, close to 1.6 thousand gold ounces.",
+        "Grade 2.50 g/t, 2.50 grams per tonne, 3.40 to 3.75 Moz, US$1.6–1.8 thousand/oz, equity share, by-product.",
+        "nine months of 2026, 9M2026, 2026Q2, 2023–25, 2025FY, approximately 1.6 thousand, consolidated, ATTRIBUTABLE",
+        "170141183460469231731687303715884105727 -170141183460469231731687303715884105728 1,,000 "
+        "0.000000000000000000000000000000000000001 (-708) ($708) -US$708 .50 1.60 2.50 million 9m USD",
+    ]
+    seeds["numtok"] += [bytes([s]) + d.encode() for d in drafts for s in (0, 3, 6)]
 
     for target, items in seeds.items():
         d = out / target

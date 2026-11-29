@@ -193,3 +193,10 @@ path = "fuzz_targets/strings.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "numtok"
+path = "fuzz_targets/numtok.rs"
+test = false
+doc = false
+bench = false
