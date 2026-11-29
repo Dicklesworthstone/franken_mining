@@ -1,10 +1,10 @@
 # registries/loc_budget.toml — Per-Crate LOC Budgets and Ceilings (§28.3, §28.4, BD-003)
 # Total: 59 crates across 7 layers (S0..T) plus gated fmine-simbridge.
-# Planned sum = 1,192k LOC; Ceiling sum = 1,375k LOC.
+# Planned sum = 1,198k LOC; Ceiling sum = 1,388k LOC.
 
 schema_version = 1
-program_planned_loc = 1192000
-program_ceiling_loc = 1381000
+program_planned_loc = 1198000
+program_ceiling_loc = 1388000
 
 [[crate]]
 name = "fmine-core"
@@ -173,8 +173,8 @@ name = "fmine-calib"
 layer = "K0"
 subsystem = "Plumb"
 phase = "A"
-planned_loc = 27000
-ceiling_loc = 31000
+planned_loc = 33000
+ceiling_loc = 38000
 charter = "Forecast registration, proper scoring, calibration records, surprise monitors, reference classes (§10)"
 
 [[crate]]

@@ -494,6 +494,158 @@ fn cluster_projection_retains_tied_guidance_without_arbitrarily_choosing_its_ran
 }
 
 #[test]
+fn crossed_complete_synthetic_source_panel_emits_intervals_for_both_bound_vintages() {
+    use fmine_public::guidance::track_record::clusters::{self, Axis};
+
+    // Synthetic, canonically bound source projections through the real dated adapter;
+    // no invented workbook is represented as an authenticated issuer document.
+    let (mut profile, mut transcripts, templates) = fixture();
+    let document = profile.documents[0].clone();
+    let checked = transcripts.documents[0].clone();
+    let guidance = transcripts
+        .agreement
+        .accepted
+        .iter()
+        .find(|a| a.quantity.contains("example_mine"))
+        .unwrap()
+        .clone();
+    let template = &templates[0];
+    profile.sources.clear();
+    profile.documents.clear();
+    transcripts.documents.clear();
+    transcripts.agreement.accepted.clear();
+    let mut cells = Vec::new();
+    for year in 2010_u16..2030 {
+        let mut doc = document.clone();
+        doc.file = format!("Synthetic_guidance_{year}.txt");
+        doc.published_at = format!("{year}-01-15");
+        doc.sha256 = sha256(doc.file.as_bytes()).to_hex();
+        let mut verified = checked.clone();
+        verified.file = doc.file.clone();
+        verified.published_at = doc.published_at.clone();
+        verified.sha256 = doc.sha256.clone();
+        transcripts.documents.push(verified);
+        for site in 0..20 {
+            let mut row = guidance.clone();
+            row.locator.doc = doc.file.clone();
+            row.locator.row = format!("Site {site}");
+            row.quantity = format!("guidance_site{site}_production_koz");
+            row.period = format!("{year}FY");
+            row.doc_sha256 = doc.sha256.clone();
+            transcripts.agreement.accepted.push(row);
+        }
+        profile.documents.push(doc);
+        for latest in [false, true] {
+            let release = format!("{}Q4", year + u16::from(latest));
+            let file = format!("Synthetic_panel_{year}_{latest}.xlsx");
+            let digest = sha256(file.as_bytes());
+            profile.sources.push(RegisteredSource {
+                retrieved_utc: None,
+                published_at: None,
+                published_at_basis: None,
+                file_name: file.clone(),
+                kind: SourceKind::MineStats,
+                quarter: release.clone(),
+                url: "https://example.invalid/crossed-synthetic.xlsx".into(),
+                url_basis: "synthetic".into(),
+                bytes: 1,
+                sha256_hex: digest.to_hex(),
+            });
+            for site in 0..20 {
+                let value = 110
+                    + if year < 2020 { -20 } else { 20 }
+                    + if site < 10 { -20 } else { 20 }
+                    + if latest { 5 } else { 0 };
+                let mut c = template.clone();
+                c.key.subject = format!("Site{site}");
+                c.key.valid_period.year = year;
+                c.key.reporting_vintage.release = release.clone();
+                c.key.reporting_vintage.file_sha256 = digest.to_hex();
+                let locator = format!("YTD!C{}", site + 4);
+                c.locator = format!("{file}:{locator}");
+                let public_value = PublicValue::Number {
+                    stored: value.to_string(),
+                    displayed: Ok(value.to_string()),
+                    under_status: None,
+                };
+                let old = &c.claim;
+                c.claim = Claim::new(
+                    &c.key.line.label,
+                    public_value.clone(),
+                    &canonical_value_tag(&c.key, &public_value),
+                    old.representation.clone(),
+                    old.support,
+                    old.additivity,
+                    old.evidence,
+                    old.epistemic,
+                    old.state,
+                    old.confidentiality().clone(),
+                    old.uu_terms.clone(),
+                    old.parents.clone(),
+                    vec![fmine_core::anchor::SourceAnchor::new(
+                        &file, digest.0, &locator,
+                    )],
+                );
+                cells.push(c);
+            }
+        }
+    }
+    transcripts.entries = transcripts.agreement.accepted.len() * 2;
+    let source = run(&profile, &transcripts, &cells);
+    assert!(source.synthetic);
+    assert_eq!(source.rows.len(), 400);
+    let bytes = source.to_json();
+    let source_digest = source.digest;
+    let projection = clusters::assess(source, Axis::Crossed).unwrap();
+    assert_eq!(projection.source().to_json(), bytes);
+    assert_eq!(projection.source().digest, source_digest);
+    assert_eq!(projection.groups().len(), 2);
+    for group in projection.groups() {
+        assert_eq!(group.assessment.n_members, 400);
+        assert_eq!(group.assessment.n_unresolved, 0);
+        assert_eq!(group.assessment.years.len(), 20);
+        assert_eq!(group.assessment.sites.len(), 20);
+        assert!(group.assessment.hit.interval_90.is_some());
+        assert!(group.assessment.bias.interval_90.is_some());
+        assert!(
+            group
+                .assessment
+                .bias
+                .interval_90_rounding_enclosure
+                .is_some()
+        );
+        assert_eq!(
+            group.assessment.bias.point,
+            Some(if group.selector == "first_published" {
+                Rat::from_integer(0)
+            } else {
+                Rat::new(1, 2).unwrap()
+            })
+        );
+        assert!(group.sources.iter().all(|s| s.guidance.len() == 1
+            && s.outcomes.len() == 1
+            && s.outcome_claims.len() == 1));
+    }
+    let json = projection.to_json();
+    assert!(json.contains("\"lane\":\"synthetic\""));
+    assert!(json.contains("\"complete_site_year_panel\":true"));
+    assert!(json.contains("\"n_unrepresented_cells\":0"));
+    assert!(json.contains("\"nominal_90_percentile_interval\":{\"lo\":"));
+    assert!(json.contains("\"equal_cell_point\":\"1/2\""));
+    let markdown = projection.to_markdown();
+    assert!(markdown.contains("Equal-cell mean"));
+    assert!(markdown.contains("first_published") && markdown.contains("latest_registered"));
+    cells.reverse();
+    transcripts.agreement.accepted.reverse();
+    assert_eq!(
+        json,
+        clusters::assess(run(&profile, &transcripts, &cells), Axis::Crossed)
+            .unwrap()
+            .to_json()
+    );
+}
+
+#[test]
 fn altered_projection_unregistered_digest_and_pending_reading_cannot_score() {
     let (p, mut t, c) = fixture();
     let mut altered = c.clone();
