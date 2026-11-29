@@ -3,6 +3,7 @@
 
 use std::path::Path;
 
+use fmine_core::hash::sha256;
 use fmine_decide::{bounds, card};
 use fmine_evidence::Refusal;
 
@@ -101,8 +102,9 @@ pub(crate) fn execute(model: &Path, root: &Path, view: View) -> Envelope {
             };
             (evaluated.to_json(), markdown, String::new())
         };
+        let card_sha256 = sha256(json.as_bytes()).to_hex();
         let payload = format!(
-            "{{\"mode\":\"{mode}\",\"source\":{},{action_fields}\"card\":{}}}",
+            "{{\"mode\":\"{mode}\",\"source\":{},\"card_sha256\":\"{card_sha256}\",{action_fields}\"card\":{}}}",
             worksheet_input::source_json(&source, text.len()),
             json,
         );
@@ -113,7 +115,9 @@ pub(crate) fn execute(model: &Path, root: &Path, view: View) -> Envelope {
         } else {
             "Declared-model inputs are Assumed; state probabilities and test likelihoods are uncalibrated.".into()
         });
-        envelope.rendered_markdown = Some(markdown);
+        envelope.rendered_markdown = Some(format!(
+            "{markdown}\nJournal card SHA-256 `{card_sha256}`.\n"
+        ));
         Ok(envelope)
     };
     run().unwrap_or_else(|refusal| {

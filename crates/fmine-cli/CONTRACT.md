@@ -716,6 +716,9 @@ The `fmine` binary and library surface (`WP-06`, `BD-111`–`BD-117`, `BD-071`).
   requires a known action or admitted option/policy and a unique decision id, then compares the expected final head under the
   writer lock before appending and syncing. Each operation retains the exact source model and evaluated
   JSON card, both SHA-256 digests, the output Claim id and an explicitly declared Git revision. The
+  optional `--expected-card-sha256` must match the exact evaluated JSON before append. The ordinary
+  decision card and recovery card expose this digest as `payload.card_sha256` and in Markdown.
+  This pins the comparison across worksheet edits that leave a choice ID valid. The
   existing 64 KiB encoded-operation limit bounds the complete snapshot; oversized records refuse
   before appending. `show` checks the chain, canonical operations and retained content digests without
   reading mutable source files or re-evaluating cards under newer code. It exposes original artifact

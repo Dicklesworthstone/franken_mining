@@ -434,6 +434,7 @@ impl Fixture {
             journal: self.journal.clone(),
             expected_head,
             model: self.model.clone(),
+            expected_card_sha256: None,
             decision_id: id.into(),
             choice: Choice::ActNow(action.into()),
             rationale: "Keep this explicit choice beside every compared alternative".into(),
@@ -827,11 +828,21 @@ fn exact_model_and_card_survive_source_changes_and_choices_append() {
         .strip_suffix('}')
         .unwrap()
         .to_owned();
-    let first = successful(execute_with_clock(
-        &f.record(f.initial, "choice-one", "smaller"),
-        &f.root,
-        &Clock(200),
-    ));
+    let expected_digest = sha256(expected_card.as_bytes());
+    assert_eq!(
+        field(&comparison.payload_json, "card_sha256"),
+        expected_digest.to_hex()
+    );
+    let mut command = f.record(f.initial, "choice-one", "smaller");
+    let Command::Record {
+        expected_card_sha256,
+        ..
+    } = &mut command
+    else {
+        panic!("expected a journal record command");
+    };
+    *expected_card_sha256 = Some(expected_digest);
+    let first = successful(execute_with_clock(&command, &f.root, &Clock(200)));
     let first_head = head(&first);
     assert!(
         first
@@ -2347,6 +2358,88 @@ fn whole_feed_actions_respect_the_decision_journal_id_boundary() {
         &f.root,
         &Clock(210),
     ));
+}
+
+#[test]
+fn recovery_record_pins_the_reviewed_card_even_when_the_action_stays_valid() {
+    let f = Fixture::new();
+    fs::write(&f.model, SHIFT_FEED).unwrap();
+    let invoke = |args: &[&str]| {
+        let args = args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+        fmine_cli::invoke(&args, &f.root).0
+    };
+    let model = f.model.to_str().unwrap();
+    let journal = f.journal.to_str().unwrap();
+    let read_card = || {
+        let envelope = successful(invoke(&["decide", "recovery-bounds", model]));
+        let payload = parse_json(envelope.payload_json.as_bytes()).unwrap();
+        (envelope, payload)
+    };
+    let (reviewed, original) = read_card();
+    let original_pin = json_field(&original, &["card_sha256"]).as_str().unwrap();
+    assert!(reviewed.rendered_markdown.unwrap().contains(original_pin));
+    let action = "hold-back:high-grade-pocket";
+    let contains_action = |card: &Json| {
+        json_field(card, &["feed_journal_actions"])
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| json_field(row, &["action"]).as_str() == Some(action))
+    };
+    assert!(contains_action(&original));
+
+    let revised = SHIFT_FEED.replace("threshold = \"0.85\"", "threshold = \"0.75\"");
+    fs::write(&f.model, revised).unwrap();
+    let (_, current) = read_card();
+    assert!(contains_action(&current));
+    let current_pin = json_field(&current, &["card_sha256"]).as_str().unwrap();
+    assert_ne!(original_pin, current_pin);
+    let record = |pin: &str| {
+        invoke(&[
+            "decide",
+            "journal",
+            "record",
+            "--journal",
+            journal,
+            "--expected-head",
+            &f.initial.to_hex(),
+            "--model",
+            model,
+            "--expected-card-sha256",
+            pin,
+            "--decision",
+            "reviewed-shift",
+            "--action",
+            action,
+            "--reason",
+            "Record the reviewed comparison",
+            "--code-revision",
+            REVISION,
+            "--trust-host-clock",
+        ])
+    };
+    let before = fs::read(&f.journal).unwrap();
+    assert_eq!(record("not-a-digest").exit_code, 2);
+    let stale = record(original_pin);
+    assert_eq!(stale.refusal.unwrap().code, "FMINE-REF-505");
+    assert_eq!(fs::read(&f.journal).unwrap(), before);
+
+    let recorded = successful(record(current_pin));
+    let replay = successful(f.show(Some(head(&recorded))));
+    let payload = parse_json(replay.payload_json.as_bytes()).unwrap();
+    let decisions = json_field(&payload, &["decisions"]).as_array().unwrap();
+    assert_eq!(decisions.len(), 1);
+    let artifact = json_field(&decisions[0], &["snapshot", "artifact"]);
+    let bytes = json_field(artifact, &["content"]).as_str().unwrap();
+    assert_eq!(
+        json_field(artifact, &["sha256"]).as_str(),
+        Some(current_pin)
+    );
+    assert_eq!(sha256(bytes.as_bytes()).to_hex(), current_pin);
+    assert_eq!(
+        parse_json(bytes.as_bytes()).unwrap(),
+        *json_field(&current, &["card"])
+    );
 }
 
 #[test]

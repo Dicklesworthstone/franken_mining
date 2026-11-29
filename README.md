@@ -3098,6 +3098,9 @@ calculation assumes the split preserves grade and recovery bounds, with no repla
 Record the chosen scenario with `decide journal record`. For all feed or a whole-lot holdback, copy
 the journal action from the Markdown row or match `held_back` in `payload.feed_journal_actions`.
 The full-feed row has `held_back: null`, and rows whose action exceeds the journal limit have `action: null`.
+Use `--expected-card-sha256` with the displayed journal card SHA-256 or `payload.card_sha256` to
+record only the comparison you reviewed. A revised worksheet can change the comparison while keeping
+the same action ID. A digest mismatch leaves the journal untouched.
 For a proper partial split, copy the action from Markdown or the `payload.partial_holdback_action` JSON field.
 The 85% example gives
 `--action hold-back-partial:high-grade-pocket:71/72`. The journal checks the named lot and exact fraction
@@ -3216,7 +3219,9 @@ resolved.
 
 DESIGN (bounded BD-225/227): `decide journal` records an explicit act-now choice or an information option
 and its selected contingent policy, the rationale, and the exact model and evaluated card that supported
-it. It uses the existing locked, append-only journal. Initialize
+it. To require the comparison shown by `decide card` or `decide recovery-bounds`, pass its
+`payload.card_sha256` as `--expected-card-sha256`. The journal checks the exact evaluated JSON bytes.
+It uses the existing locked, append-only journal. Initialize
 a new file, then set `FMINE_DECISION_HEAD` to the returned head and `FMINE_CODE_REVISION` to the declared
 40- or 64-character lowercase Git revision of the evaluator:
 
