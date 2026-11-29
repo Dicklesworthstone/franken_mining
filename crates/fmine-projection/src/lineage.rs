@@ -260,6 +260,12 @@ pub enum LineageStoreError {
         node_id: String,
         seq: u64,
     },
+    /// Requested `as_of_seq` / `max_seq` has not yet been applied to this projection (`FMINE-REF-502`).
+    SeqNotApplied {
+        cell_id: String,
+        requested_seq: u64,
+        applied: u64,
+    },
     Range {
         what: &'static str,
         value: u64,
@@ -271,7 +277,9 @@ impl LineageStoreError {
     #[must_use]
     pub fn to_refusal(&self) -> Refusal {
         match self {
-            Self::UnknownNode { .. } => Refusal::new(RefusalCode::StaleAnchor502, self.to_string()),
+            Self::UnknownNode { .. } | Self::SeqNotApplied { .. } => {
+                Refusal::new(RefusalCode::StaleAnchor502, self.to_string())
+            }
             Self::Sql { .. } | Self::Schema { .. } | Self::Record { .. } | Self::Range { .. } => {
                 Refusal::new(RefusalCode::InputMissingOrUnreadable506, self.to_string())
             }
@@ -297,6 +305,14 @@ impl fmt::Display for LineageStoreError {
             } => write!(
                 f,
                 "lineage projection: node '{node_id}' does not exist in cell '{cell_id}' at seq <= {seq}"
+            ),
+            Self::SeqNotApplied {
+                cell_id,
+                requested_seq,
+                applied,
+            } => write!(
+                f,
+                "lineage projection: cell '{cell_id}' has applied {applied} batches; seq {requested_seq} is not yet projected"
             ),
             Self::Range { what, value } => {
                 write!(f, "lineage projection: {what} {value} exceeds SQLite i64")
@@ -388,6 +404,8 @@ pub struct HistoricalLineageReport {
     pub nodes: BTreeMap<String, HistoricalNodeView>,
     /// Directed `(child_id, parent_id)` edges present strictly at `as_of_seq`.
     pub edges: BTreeSet<(String, String)>,
+    /// Parent IDs referenced by reachable nodes at `as_of_seq` that did not exist at `as_of_seq`.
+    pub missing_parents: BTreeSet<String>,
     pub subgraph_digest: Digest32,
 }
 
@@ -437,6 +455,7 @@ impl CellLineageIndex {
 pub struct LineageStore {
     conn: Connection,
     cells: BTreeMap<String, CellLineageIndex>,
+    marks: BTreeMap<String, HighWaterMark>,
 }
 
 impl fmt::Debug for LineageStore {
@@ -505,12 +524,31 @@ impl LineageStore {
         let mut store = Self {
             conn,
             cells: BTreeMap::new(),
+            marks: BTreeMap::new(),
         };
         store.hydrate_from_sql()?;
         Ok(store)
     }
 
+    fn check_seq_applied(
+        &self,
+        cell_id: &str,
+        requested_seq: u64,
+    ) -> Result<(), LineageStoreError> {
+        let applied = self.marks.get(cell_id).map_or(0, |m| m.applied);
+        if requested_seq >= applied {
+            return Err(LineageStoreError::SeqNotApplied {
+                cell_id: cell_id.to_string(),
+                requested_seq,
+                applied,
+            });
+        }
+        Ok(())
+    }
+
     fn hydrate_from_sql(&mut self) -> Result<(), LineageStoreError> {
+        self.marks = self.stored_marks()?;
+
         let mut edge_stmt = self
             .conn
             .prepare_cached(
@@ -534,6 +572,12 @@ impl LineageStore {
         let mut parents_by_rev: BTreeMap<(String, String, u64), Vec<String>> = BTreeMap::new();
         for (cell_id, seq_raw, child_id, parent_id) in edge_rows {
             let seq = nat("lineage_edge.seq", seq_raw)?;
+            if child_id.is_empty() || parent_id.is_empty() || child_id == parent_id {
+                return Err(LineageStoreError::Record {
+                    key: child_id,
+                    detail: format!("corrupt stored lineage_edge to '{parent_id}' at seq {seq}"),
+                });
+            }
             parents_by_rev
                 .entry((cell_id, child_id, seq))
                 .or_default()
@@ -543,8 +587,8 @@ impl LineageStore {
         let mut rev_stmt = self
             .conn
             .prepare_cached(
-                "SELECT cell_id, node_id, seq, kind, available_at_ns, status FROM lineage_revision \
-                 ORDER BY cell_id, node_id, seq",
+                "SELECT cell_id, node_id, seq, kind, available_at_ns, status, payload \
+                 FROM lineage_revision ORDER BY cell_id, node_id, seq",
             )
             .map_err(sql("prepare revision hydration"))?;
         let rev_rows = rev_stmt
@@ -556,13 +600,15 @@ impl LineageStore {
                     r.get::<_, i64>(3)?,
                     r.get::<_, i64>(4)?,
                     r.get::<_, i64>(5)?,
+                    r.get::<_, Vec<u8>>(6)?,
                 ))
             })
             .map_err(sql("query revisions for hydration"))?
             .collect::<Result<Vec<_>, _>>()
             .map_err(sql("read revisions for hydration"))?;
 
-        for (cell_id, node_id, seq_raw, kind_raw, available_at_ns, status_raw) in rev_rows {
+        for (cell_id, node_id, seq_raw, kind_raw, available_at_ns, status_raw, payload) in rev_rows
+        {
             let seq = nat("lineage_revision.seq", seq_raw)?;
             let kind_u8 = u8::try_from(kind_raw).map_err(|_| LineageStoreError::Record {
                 key: node_id.clone(),
@@ -577,6 +623,26 @@ impl LineageStore {
             let parents = parents_by_rev
                 .remove(&(cell_id.clone(), node_id.clone(), seq))
                 .unwrap_or_default();
+
+            // Verify stored FMNE payload CRC and fields match the indexed SQL columns fail-closed.
+            let decoded = decode_node(&payload).map_err(|e| LineageStoreError::Record {
+                key: node_id.clone(),
+                detail: format!("corrupt stored payload at seq {seq}: {e}"),
+            })?;
+            if decoded.node_id != node_id
+                || decoded.kind != kind
+                || decoded.available_at_ns != available_at_ns
+                || decoded.status != status
+                || decoded.parents != parents
+            {
+                return Err(LineageStoreError::Record {
+                    key: node_id,
+                    detail: format!(
+                        "stored SQL columns/edges disagree with FMNE payload at seq {seq}"
+                    ),
+                });
+            }
+
             self.cells.entry(cell_id).or_default().insert_revision(
                 node_id,
                 StoredRevision {
@@ -587,6 +653,15 @@ impl LineageStore {
                     parents,
                 },
             );
+        }
+
+        if let Some(((cell_id, child_id, seq), _)) = parents_by_rev.into_iter().next() {
+            return Err(LineageStoreError::Record {
+                key: child_id,
+                detail: format!(
+                    "orphan lineage_edge without matching lineage_revision in cell '{cell_id}' at seq {seq}"
+                ),
+            });
         }
         Ok(())
     }
@@ -609,6 +684,7 @@ impl LineageStore {
         decision_ns: i64,
         max_seq: u64,
     ) -> Result<AvailabilityCutReport, LineageStoreError> {
+        self.check_seq_applied(cell_id, max_seq)?;
         let cell = self
             .cells
             .get(cell_id)
@@ -717,6 +793,7 @@ impl LineageStore {
         source_id: &str,
         max_seq: u64,
     ) -> Result<BlastRadiusReport, LineageStoreError> {
+        self.check_seq_applied(cell_id, max_seq)?;
         let cell = self
             .cells
             .get(cell_id)
@@ -797,6 +874,7 @@ impl LineageStore {
         root_id: &str,
         as_of_seq: u64,
     ) -> Result<HistoricalLineageReport, LineageStoreError> {
+        self.check_seq_applied(cell_id, as_of_seq)?;
         let cell = self
             .cells
             .get(cell_id)
@@ -815,6 +893,7 @@ impl LineageStore {
 
         let mut nodes: BTreeMap<String, HistoricalNodeView> = BTreeMap::new();
         let mut edges: BTreeSet<(String, String)> = BTreeSet::new();
+        let mut missing_parents: BTreeSet<String> = BTreeSet::new();
         let mut queue = VecDeque::new();
 
         nodes.insert(
@@ -847,17 +926,27 @@ impl LineageStore {
                         );
                         queue.push_back(parent.clone());
                     }
+                } else {
+                    missing_parents.insert(parent.clone());
                 }
             }
         }
 
-        let subgraph_digest = digest_q3(cell_id, root_id, as_of_seq, &nodes, &edges);
+        let subgraph_digest = digest_q3(
+            cell_id,
+            root_id,
+            as_of_seq,
+            &nodes,
+            &edges,
+            &missing_parents,
+        );
         Ok(HistoricalLineageReport {
             cell_id: cell_id.to_string(),
             root_id: root_id.to_string(),
             as_of_seq,
             nodes,
             edges,
+            missing_parents,
             subgraph_digest,
         })
     }
@@ -872,6 +961,7 @@ impl Projector for LineageStore {
 
         // Stage and validate every lineage op BEFORE touching SQLite or the in-memory index.
         let mut staged: Vec<(LineageNodeSpec, Vec<u8>)> = Vec::new();
+        let mut seen_ids: BTreeSet<String> = BTreeSet::new();
         for op in &batch.deltas {
             let Some(suffix) = op.key.strip_prefix(KEY_PREFIX) else {
                 continue;
@@ -892,6 +982,15 @@ impl Projector for LineageStore {
                     ),
                 });
             }
+            if !seen_ids.insert(spec.node_id.clone()) {
+                return Err(LineageStoreError::Record {
+                    key: op.key.clone(),
+                    detail: format!(
+                        "duplicate lineage node '{}' in batch seq {}",
+                        spec.node_id, batch.seq
+                    ),
+                });
+            }
             staged.push((spec, op.payload.clone()));
         }
 
@@ -901,6 +1000,12 @@ impl Projector for LineageStore {
 
         let write_result = (|| -> Result<(), LineageStoreError> {
             for (spec, payload) in &staged {
+                self.conn
+                    .execute(
+                        "DELETE FROM lineage_edge WHERE cell_id = ?1 AND seq = ?2 AND child_id = ?3",
+                        params![batch.cell_id.as_str(), seq_i64, spec.node_id.as_str()],
+                    )
+                    .map_err(sql("clear prior lineage edges"))?;
                 self.conn
                     .execute(
                         "INSERT OR REPLACE INTO lineage_revision \
@@ -955,7 +1060,8 @@ impl Projector for LineageStore {
             }
         }
 
-        // Only update the in-memory adjacency index after SQLite COMMIT succeeded.
+        // Only update the in-memory adjacency index and high-water marks after SQLite COMMIT succeeded.
+        self.marks.insert(batch.cell_id.clone(), *mark);
         let cell = self.cells.entry(batch.cell_id.clone()).or_default();
         for (spec, _) in staged {
             cell.insert_revision(
@@ -1078,6 +1184,7 @@ fn digest_q3(
     as_of_seq: u64,
     nodes: &BTreeMap<String, HistoricalNodeView>,
     edges: &BTreeSet<(String, String)>,
+    missing_parents: &BTreeSet<String>,
 ) -> Digest32 {
     let mut buf = Vec::with_capacity(256);
     buf.extend_from_slice(b"fmine:lineage:q3:v1\0");
@@ -1096,6 +1203,12 @@ fn digest_q3(
     for (child, parent) in edges {
         put_len_str(&mut buf, child);
         put_len_str(&mut buf, parent);
+    }
+    buf.extend_from_slice(
+        &(u32::try_from(missing_parents.len()).unwrap_or(u32::MAX)).to_le_bytes(),
+    );
+    for m in missing_parents {
+        put_len_str(&mut buf, m);
     }
     blake3_hash(&buf)
 }
@@ -1301,5 +1414,224 @@ mod tests {
             .lineage_as_of_seq("CELL-LINEAGE", "assay-2", 0)
             .expect_err("assay-2 did not exist at seq 0");
         assert_eq!(err.to_refusal().code, RefusalCode::StaleAnchor502.as_str());
+    }
+
+    #[test]
+    fn test_fresh_eyes_future_seq_duplicate_key_dangling_parent_and_cycle_guards() {
+        let mut ledger = L0Ledger::new();
+        let lease = ledger.create_cell("CELL-FE", "steward-fe").unwrap();
+
+        // Batch 0: cycle a <-> b, plus c -> missing-parent
+        let specs = [
+            LineageNodeSpec {
+                node_id: "a".to_string(),
+                kind: LineageNodeKind::Claim,
+                available_at_ns: 100,
+                status: LineageStatus::Active,
+                parents: vec!["b".to_string()],
+            },
+            LineageNodeSpec {
+                node_id: "b".to_string(),
+                kind: LineageNodeKind::Claim,
+                available_at_ns: 200,
+                status: LineageStatus::Active,
+                parents: vec!["a".to_string()],
+            },
+            LineageNodeSpec {
+                node_id: "c".to_string(),
+                kind: LineageNodeKind::Decision,
+                available_at_ns: 300,
+                status: LineageStatus::Active,
+                parents: vec!["missing-parent".to_string()],
+            },
+        ];
+        let h0 = commit_specs(
+            &mut ledger,
+            &lease,
+            0,
+            GENESIS_PREV_HASH,
+            &[
+                (&specs[0], DeltaKind::Put),
+                (&specs[1], DeltaKind::Put),
+                (&specs[2], DeltaKind::Put),
+            ],
+        );
+
+        let mut proj = Projection::open(LineageStore::open_in_memory().unwrap()).unwrap();
+        proj.catch_up_with(&ledger, "CELL-FE").unwrap();
+
+        // 1. Future seq (>= applied=1) MUST refuse with SeqNotApplied (FMINE-REF-502) across Q1/Q2/Q3.
+        for err in [
+            proj.projector()
+                .ancestors_within_availability_cut("CELL-FE", "a", 500, 1)
+                .unwrap_err(),
+            proj.projector()
+                .downstream_blast_radius("CELL-FE", "a", 1)
+                .unwrap_err(),
+            proj.projector()
+                .lineage_as_of_seq("CELL-FE", "a", 1)
+                .unwrap_err(),
+            proj.projector()
+                .lineage_as_of_seq("CELL-FE", "a", 99)
+                .unwrap_err(),
+        ] {
+            assert!(
+                matches!(err, LineageStoreError::SeqNotApplied { applied: 1, .. }),
+                "expected SeqNotApplied, got {err:?}"
+            );
+            assert_eq!(err.to_refusal().code, RefusalCode::StaleAnchor502.as_str());
+        }
+
+        // 2. Cyclic lineage (a <-> b) MUST terminate cleanly in Q1, Q2, and Q3.
+        let q1_cycle = proj
+            .projector()
+            .ancestors_within_availability_cut("CELL-FE", "a", 500, 0)
+            .unwrap();
+        assert_eq!(q1_cycle.ancestors.len(), 2);
+        let q2_cycle = proj
+            .projector()
+            .downstream_blast_radius("CELL-FE", "a", 0)
+            .unwrap();
+        assert_eq!(q2_cycle.affected.get("b"), Some(&1));
+        assert!(!q2_cycle.affected.contains_key("a"));
+        let q3_cycle = proj
+            .projector()
+            .lineage_as_of_seq("CELL-FE", "a", 0)
+            .unwrap();
+        assert_eq!(q3_cycle.nodes.len(), 2);
+        assert_eq!(q3_cycle.edges.len(), 2);
+
+        // 3. Dangling parent reference MUST surface in both Q1 and Q3 missing_parents.
+        let q1_miss = proj
+            .projector()
+            .ancestors_within_availability_cut("CELL-FE", "c", 500, 0)
+            .unwrap();
+        assert!(q1_miss.missing_parents.contains("missing-parent"));
+        let q3_miss = proj
+            .projector()
+            .lineage_as_of_seq("CELL-FE", "c", 0)
+            .unwrap();
+        assert!(q3_miss.missing_parents.contains("missing-parent"));
+
+        // 4. Duplicate node_id in one batch MUST fail apply without advancing marks.
+        let mut store = proj.into_projector();
+        let marks_before = store.stored_marks().unwrap();
+        let dup_spec = LineageNodeSpec {
+            node_id: "dup-1".to_string(),
+            kind: LineageNodeKind::Observation,
+            available_at_ns: 400,
+            status: LineageStatus::Active,
+            parents: Vec::new(),
+        };
+        let dup_batch = DeltaBatch {
+            format_version: FMT_LEDGER_V1,
+            cell_id: "CELL-FE".to_string(),
+            epoch: lease.epoch,
+            seq: 1,
+            prev_hash: h0,
+            anchor: LedgerAnchor {
+                format_version: FMT_ANCHOR_V1,
+                cell_id: "CELL-FE".to_string(),
+                ledger_epoch: lease.epoch,
+                commit_sequence: 1,
+                adapter_registry_epoch: 1,
+                schema_epoch: 1,
+                policy_epoch: 1,
+                privacy_epoch: 1,
+                residency_epoch: 1,
+                state_root: sha256(b"dup"),
+            },
+            deltas: vec![
+                DeltaOp::new(node_key("dup-1"), DeltaKind::Put, encode_node(&dup_spec)),
+                DeltaOp::new(node_key("dup-1"), DeltaKind::Put, encode_node(&dup_spec)),
+            ],
+            witnesses: Vec::new(),
+            cross_cell_refs: Vec::new(),
+        };
+        let dup_err = store
+            .apply(
+                &dup_batch,
+                &HighWaterMark {
+                    applied: 2,
+                    head: sha256(b"dup-head"),
+                },
+            )
+            .unwrap_err();
+        assert_eq!(
+            dup_err.to_refusal().code,
+            RefusalCode::InputMissingOrUnreadable506.as_str()
+        );
+        assert_eq!(store.stored_marks().unwrap(), marks_before);
+    }
+
+    #[test]
+    fn test_fresh_eyes_hydrate_detects_orphan_edge_and_sql_payload_tampering() {
+        let dir = std::env::temp_dir().join(format!(
+            "fmine_lineage_tamper_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let db_orphan = dir.join("orphan.db");
+        let db_tamper = dir.join("tamper.db");
+
+        // Build two valid stores with one node each.
+        for path in [&db_orphan, &db_tamper] {
+            let mut ledger = L0Ledger::new();
+            let lease = ledger.create_cell("CELL-T", "steward-t").unwrap();
+            let node = LineageNodeSpec {
+                node_id: "obs-t".to_string(),
+                kind: LineageNodeKind::Observation,
+                available_at_ns: 10,
+                status: LineageStatus::Active,
+                parents: Vec::new(),
+            };
+            commit_specs(
+                &mut ledger,
+                &lease,
+                0,
+                GENESIS_PREV_HASH,
+                &[(&node, DeltaKind::Put)],
+            );
+            let mut proj = Projection::open(LineageStore::open(path).unwrap()).unwrap();
+            proj.catch_up_with(&ledger, "CELL-T").unwrap();
+        }
+
+        // Tamper 1: inject an orphan lineage_edge row without a matching lineage_revision.
+        {
+            let conn = Connection::open(&db_orphan).unwrap();
+            conn.execute(
+                "INSERT INTO lineage_edge(cell_id, seq, child_id, parent_id) \
+                 VALUES ('CELL-T', 0, 'ghost-child', 'obs-t')",
+                params![],
+            )
+            .unwrap();
+        }
+        let orphan_err = LineageStore::open(&db_orphan).unwrap_err();
+        assert_eq!(
+            orphan_err.to_refusal().code,
+            RefusalCode::InputMissingOrUnreadable506.as_str()
+        );
+
+        // Tamper 2: alter SQL status column without changing the signed FMNE payload.
+        {
+            let conn = Connection::open(&db_tamper).unwrap();
+            conn.execute(
+                "UPDATE lineage_revision SET status = 2 WHERE cell_id = 'CELL-T' AND node_id = 'obs-t'",
+                params![],
+            )
+            .unwrap();
+        }
+        let tamper_err = LineageStore::open(&db_tamper).unwrap_err();
+        assert_eq!(
+            tamper_err.to_refusal().code,
+            RefusalCode::InputMissingOrUnreadable506.as_str()
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

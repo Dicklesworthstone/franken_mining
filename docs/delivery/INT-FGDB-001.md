@@ -49,10 +49,12 @@ Verified in `crates/fmine-projection/src/lineage.rs` (`test_lineage_three_querie
 - **Historical `AS OF SEQ` isolation:** Q3 at `mid_seq = 7` excluded `assay-late-99999` (committed at `seq = 8`) while Q3 at `final_seq = 8` included it (`mid_digest != final_digest`).
 - **Disk reopen & certified rebuild parity:** Dropping and reopening `LineageStore::open(&db_path)` AND running `Projection::rebuild(&ledger, LineageStore::open_in_memory())` produced bit-identical `Anchor` marks and bit-identical Q1 and Q3 BLAKE3 digests:
   - `N = 1,000` Q1 (`final_seq`) BLAKE3 digest: `f0d0260a410e1bf551d7f5373bd5678154859379f7c43d056c2d0e581b137cc8`
-  - `N = 1,000` Q3 (`mid_seq`) BLAKE3 digest: `9f66c061984eb09c1c074164cce5638a370a7c397c4f049c50f0e9f146ff33ec`
-- **Negative controls:**
-  - Malformed `lineage/node/...` payload rejected with `FMINE-REF-506` (`RefusalCode::InputMissingOrUnreadable506`), transaction rolled back, and `stored_marks()` left unchanged.
-  - Querying a node prior to its creation `seq` refused fail-closed with `FMINE-REF-502` (`RefusalCode::StaleAnchor502`).
+  - `N = 1,000` Q3 (`mid_seq`, hashing `nodes`, `edges`, and `missing_parents`) BLAKE3 digest: `3fd97eee85381621e073d47017a52bbb2f9e84236d41c25b7f5c3838fbdfe924`
+- **Negative controls & fresh-eyes hardening:**
+  - Malformed `lineage/node/...` payload or duplicate `node_id` in one batch rejected with `FMINE-REF-506` (`RefusalCode::InputMissingOrUnreadable506`), transaction rolled back, and `stored_marks()` left unchanged.
+  - Querying a future unprojected sequence (`seq >= applied`) or a node prior to its creation `seq` refused fail-closed with `FMINE-REF-502` (`RefusalCode::StaleAnchor502`).
+  - On-disk SQLite tampering (orphan `lineage_edge` without matching revision, or altered SQL columns disagreeing with the CRC32C-checked `FMNE` payload) fails `LineageStore::open` with `FMINE-REF-506`.
+  - Cyclic lineage graphs terminate cleanly, and dangling parent IDs surface explicitly in both Q1 and Q3 `missing_parents`.
 
 ---
 
@@ -98,8 +100,8 @@ Because `fgdb` cannot be linked in-process without violating `INT-AS-001a`, the 
 All checks exited `0` (`rustc 1.100`, `--locked`, RCH):
 
 - `cargo fmt --check` (local: exit `0`)
-- `cargo test -p fmine-projection --lib lineage --locked -j 4 -- --nocapture` (`vmi1149989`, `j-30130950578897315`: `1 passed; 0 failed`, `0.13s`)
-- `cargo test -p fmine-verify --test int_fgdb_001 --locked -j 4 -- --nocapture` (`vmi1227854`, `j-30130950578897317`: `1 passed; 0 failed`, `28.72s`)
-- `cargo clippy -p fmine-projection -p fmine-verify --test int_fgdb_001 --locked -j 4 -- -D warnings` (`vmi1227854`, `j-30130950578897323`: exit `0`)
+- `cargo test -p fmine-projection --lib lineage --locked -j 4 -- --nocapture` (`vmi1264463`, `j-30130950578897449`: `3 passed; 0 failed`, `0.55s`)
+- `cargo test -p fmine-verify --test int_fgdb_001 --locked -j 4 -- --nocapture` (`vmi1264463`: `1 passed; 0 failed`, `37.52s`, `N=5,000` `dev` `q1_p99=626.0 μs`, `q2_p99=702.2 μs`, `q3_p99=1,162.3 μs`)
+- `cargo clippy -p fmine-projection -p fmine-verify --test int_fgdb_001 --locked -j 4 -- -D warnings` (`vmi1264463`, `j-30130950578897470`: exit `0`)
 - `cargo run -p xtask --locked -j 4 -- check-all` (`vmi1167313`, `j-30130950578897329`: exit `0`)
 - `cargo run -p xtask --locked -j 4 -- contracts` (`vmi1227854`, `j-30130950578897332`: exit `0`)
