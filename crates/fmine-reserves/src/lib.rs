@@ -16,7 +16,9 @@
 //!   (`ExactRatio`) with zero rounding plugs and complete permutation invariance.
 
 pub mod ledger;
+pub mod ownership;
 pub mod register;
+pub mod render;
 pub mod rollforward;
 
 use std::fmt;

@@ -7,7 +7,7 @@ Hallmark resource and reserve register, signed human `CompetentPersonAct` author
 - **Layer:** K4
 - **Subsystem:** Hallmark
 - **LOC budget:** 20,000 planned / 23,000 ceiling
-- **Allowed Module Families:** `["ledger", "register", "rollforward"]`
+- **Allowed Module Families:** `["ledger", "ownership", "register", "render", "rollforward"]`
 
 ## 2. Inputs
 - Human-authored [`register::CompetentPersonAct`] records (RPO membership, experience document reference, deposit scope, per-domain classification decisions with rationale, support-pack reference, non-zero signature digest, effective date).
@@ -50,24 +50,28 @@ Authoritative register records (`CompetentPersonAct`, `EstimateStatement`) carry
 ## 8. Validity domain
 - Exact rational arithmetic uses `i128` numerators and positive `i128` denominators; arithmetic overflow refuses with `FMINE-REF-109` rather than wrapping or truncating.
 - Multi-factor Shapley decomposition supports `1 <= k <= 4` orthogonal factors (`2^k` lattice points, `k! <= 24`).
-- `StatementRow` in this first slice carries single-metal exact quantities and scalar attributable ownership `(0, 1]`; multi-metal per-row attributes, two-significant-digit disclosure renderers (`BD-293`), classification support packs (`BD-223`), and full bitemporal `OwnershipRef` / `Tenure` `G-HALL-6` (`BD-294`) build directly on top of this register.
+- Exact significant-digit and fixed-decimal renderers (`render.rs`, `BD-293`, `PO-HALL-1`) support `1..=18` significant digits and `0..=12` decimal places on exact scaled rationals down to `10^-36` without floating-point arithmetic.
+- Bitemporal `OwnershipRef` / `OwnershipTimeline` and `TenureClaim` `G-HALL-6` evaluation (`ownership.rs`, `BD-294`) operate on Gregorian `DateYmd` intervals with exact 100% conservation of equity, economic benefit, and capex funding shares.
 
 ## 9. Oracles
 - Exact algebraic identities for `PO-HALL-2`: `opening + Σ(drivers) == closing` and `Σ_i φ_i == v(all_new) - v(all_old)` across all `24` (`4!`) factor permutations and `200` seeded random `PhiloxStream` roll-forward reconciliations.
-- Hand-worked multi-factor Shapley decomposition (exact rational synergy splitting `1/2`, `1/3`, `1/6` weights) and hand-worked reserve replacement ratios (`190% = 19/10`, `100% = 1/1`).
-- Negative controls: non-zero closure gap (`FMINE-REF-101`), unit mismatch (`FMINE-REF-105`), missing/uncovered `CompetentPersonAct` (`FMINE-REF-304`), non-public render (`FMINE-REF-301`), tampered canonical frame (`FMINE-REF-505`), and `reserves_law` commit refusals.
+- Pueblo Viejo February 2026 published Reserves (p.213) and Resources (p.208) two-significant-digit tables reproduced cell-for-cell from unrounded internal multi-metal rows (`BD-293`, `PO-HALL-1`, `E251`, `E252`, `E261`, `E262`).
+- Five canonical real-world public ownership/tenure fixtures (`BD-294`, `G-HALL-6`): Veladero 2017 mid-year 100% -> 50/50 split & marketing agent (`E273`), Porgera 2011 -> 2023 reset / Q2–Q3 2024 label conflict / SML expiry & refusal (`E293`, `E296`, `E425–E432`, `E468–E469`), Reko Diq funded vs free-carried capex conservation (`E302–E303`), Pueblo Viejo Naranjo ungranted permit (`E269–E270`), and Kibali 2029/2030 permit expiry vs 2043 LOM (`E245`, `E444`).
+- Negative controls: non-zero closure gap (`FMINE-REF-101`), unit/stage mismatch (`FMINE-REF-105`), missing/uncovered `CompetentPersonAct` (`FMINE-REF-304`), non-public/sensitivity render (`FMINE-REF-301`), S-K 1300 missing cut-off (`FMINE-REF-109`), tampered canonical frame (`FMINE-REF-505`), and `reserves_law` commit refusals.
 
 ## 10. Known gaps
-- Classification support pack assembly without class labels (`BD-223`) is not yet implemented.
-- Code-specific disclosure renderers (`JORC 2012`, `JORC 2026 draft`, `NI 43-101`, `S-K 1300`, `CRIRSCO`) and two-significant-digit Pueblo Viejo table rendering (`BD-293`, `PO-HALL-1`) are downstream beads.
-- Bitemporal `OwnershipRef` (funded vs free-carried, control vs economic interest) and `Tenure` permit-expiry `G-HALL-6` flags (`BD-294`) are downstream beads.
-- Public-lane Barrick 2019–2025 reserve roll-forward fixture verification (`GATE-HALL-01`) belongs to `BD-224` / `BD-293`.
+- Classification support pack assembly without class labels (`BD-223`) and independent QP replay harness (`BD-224`) are downstream beads.
+- Public-lane Barrick 2019–2025 reserve roll-forward fixture verification (`GATE-HALL-01`) belongs to `BD-224` / `fmine-verify`.
 
 ## 11. Public API
 - `RESERVE_DISCLOSURE_CLAIM`, `ReservesError`
-- `register::{ExactRatio, MetalUnit, ExactQuantity, DryTonnes, DateYmd, SnapshotTriple, StatementKind, ResourceClass, ReserveClass, ClassificationLabel, SourceKind, ProcessRoute, PointOfReference, MetalStage, ProcessInventoryInclusion, ResourceInclusion, QpRelationship, Item22Treatment, StatementRow, ClassificationDecision, CompetentPersonAct, EstimateStatement, IssuerReserveRow, verify_statement_cp_coverage, guard_public_render, guard_no_software_classification}`
+- `register::{ExactRatio, MetalUnit, ExactQuantity, DryTonnes, DateYmd, SnapshotTriple, StatementKind, ResourceClass, ReserveClass, ClassificationLabel, SourceKind, ProcessRoute, PointOfReference, MetalStage, ProcessInventoryInclusion, ResourceInclusion, QpRelationship, Item22Treatment, CoMetalEntry, CutoffSpec, StatementRow, ClassificationDecision, CompetentPersonAct, EstimateStatement, IssuerReserveRow, verify_statement_cp_coverage, guard_public_render, guard_no_software_classification}`
 - `ledger::{KEY_PREFIX, ReservesRecordKind, ReservesRecord, ReservesVersion, ReservesChange, record_key, parse_key, encode_version, decode_version, delta_ops, batch_for, reserves_law, commit, current_statement, current_cp_act, statement_history}`
 - `rollforward::{RollForwardDriverKind, RollForwardDriver, ReserveReplacementDef, FactorSpec, StatementReconciliation, reconcile_statements, compute_reserve_replacement, shapley_decompose_factors}`
+- `render::{RENDERED_TABLE_TAG, RENDERED_TABLE_VERSION, DRAFT_STANDARD_BANNER, RoundingMode, NumberRounding, TableRoundingRule, DisclosureCode, RenderLane, OwnershipBasis, TableRenderSpec, RenderedMetalCell, RenderedRow, RenderedSubtotal, RenderedTable, format_exact_sig_figs, format_exact_decimals, format_exact_number, render_statement_table}`
+- `ownership::{OWNERSHIP_TAG, TENURE_ASSESSMENT_TAG, HolderKind, InterestBasis, OwnershipInterest, ControlBasis, OfftakeArrangement, OwnershipRef, OwnershipTimeline, SeriesOwnershipSegment, OwnershipConflictState, check_document_ownership_conflict, RenewalState, TenureClaim, TenureFlagKind, TenureFlag, TenureAssessment, evaluate_tenure_g_hall_6}`
 
 ## 12. Proof obligations
+- `PO-HALL-1` (`BD-293`): `bd_293_pueblo_viejo_render::test_bd293_pueblo_viejo_2026_reserves_and_resources_two_sig_digit_render`, `bd_293_pueblo_viejo_render::test_bd293_renderer_guards_g_hall_2_3_4_5_and_po_hall_1_sensitivity`, `render::tests::test_exact_sig_figs_and_decimals_edge_cases`.
 - `PO-HALL-2` (`BD-222`): `po_hall_2_rollforward::test_po_hall_2_shapley_and_reconciliation_exact_and_permutation_invariant`, `po_hall_2_rollforward::test_po_hall_2_seeded_property_200_reconciliations_exact_and_order_independent`, `po_hall_2_rollforward::test_po_hall_2_refuses_closure_gap_unit_mismatch_and_zero_depletion`, `po_hall_2_rollforward::test_g_hall_3_cp_act_ledger_law_inv_002_and_g_hall_5_guards`.
+- `G-HALL-6` (`BD-294`): `bd_294_ownership_tenure::test_bd294_veladero_2017_bitemporal_split_and_marketing_agent`, `bd_294_ownership_tenure::test_bd294_porgera_ownership_reset_document_conflict_and_sml_tenure`, `bd_294_ownership_tenure::test_bd294_reko_diq_funded_and_free_carried_exact_conservation`, `bd_294_ownership_tenure::test_bd294_pueblo_viejo_and_kibali_tenure_g_hall_6_flags`.

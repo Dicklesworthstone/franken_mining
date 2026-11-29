@@ -225,7 +225,7 @@ impl fmt::Display for ExactRatio {
     }
 }
 
-fn gcd_u128(mut a: u128, mut b: u128) -> u128 {
+pub(crate) fn gcd_u128(mut a: u128, mut b: u128) -> u128 {
     while b != 0 {
         let t = a % b;
         a = b;
@@ -294,6 +294,16 @@ impl MetalUnit {
             Self::Kilogram => "kg",
             Self::Tonne => "t",
             Self::Pound => "lb",
+        }
+    }
+
+    /// Exact grams per unit by international SI / 1959 Yard-and-Pound definition (`L-6`, zero `f64`).
+    pub fn grams_per_unit(self) -> Result<ExactRatio, ReservesError> {
+        match self {
+            Self::TroyOz => ExactRatio::new(311_034_768, 10_000_000),
+            Self::Kilogram => Ok(ExactRatio::from_i64(1_000)),
+            Self::Tonne => Ok(ExactRatio::from_i64(1_000_000)),
+            Self::Pound => ExactRatio::new(45_359_237, 100_000),
         }
     }
 }
@@ -678,7 +688,48 @@ pub enum Item22Treatment {
     ProducingIssuerExemption,
 }
 
-/// One row of an [`EstimateStatement`] (plan §24.3).
+/// Additional co-product / by-product metal carried on the same [`StatementRow`] dry tonnes
+/// (`BD-293`, plan §24.3 — e.g. Pueblo Viejo Au + Ag on the same ROM tonnes without double-counting).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoMetalEntry {
+    pub metal: String,
+    pub metal_qty: ExactQuantity,
+}
+
+/// Cut-off grade / value specification declared on an [`EstimateStatement`] (`BD-293`, `G-HALL-4`, §24.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CutoffSpec {
+    pub domain: String,
+    pub metal: String,
+    pub value: ExactRatio,
+    pub unit: String,
+    pub basis_note: String,
+}
+
+impl CutoffSpec {
+    pub fn validate(&self) -> Result<(), ReservesError> {
+        check_id("cutoff.domain", &self.domain)?;
+        check_id("cutoff.metal", &self.metal)?;
+        if self.value.is_negative() {
+            return Err(ReservesError::invalid(
+                "cutoff.value",
+                format!("cut-off value must be non-negative, got {}", self.value),
+            ));
+        }
+        if self.unit.trim().is_empty()
+            || self.unit.len() > 64
+            || self.unit.chars().any(char::is_control)
+        {
+            return Err(ReservesError::invalid(
+                "cutoff.unit",
+                "cut-off unit must be 1..=64 printable bytes (e.g. 'g/t', '%', 'USD/t')",
+            ));
+        }
+        check_text("cutoff.basis_note", &self.basis_note)
+    }
+}
+
+/// One row of an [`EstimateStatement`] (plan §24.3, `BD-293`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatementRow {
     pub row_id: String,
@@ -692,9 +743,40 @@ pub struct StatementRow {
     pub class: ClassificationLabel,
     pub metal: String,
     pub metal_qty: ExactQuantity,
+    /// Optional additional metals (e.g. Ag alongside Au) sharing `self.tonnes` without double-counting.
+    pub co_metals: Vec<CoMetalEntry>,
 }
 
 impl StatementRow {
+    /// Returns the exact quantity for `metal` on this row (checking primary `metal` and `co_metals`).
+    #[must_use]
+    pub fn metal_quantity(&self, metal: &str) -> Option<ExactQuantity> {
+        if self.metal == metal {
+            return Some(self.metal_qty);
+        }
+        self.co_metals
+            .iter()
+            .find(|c| c.metal == metal)
+            .map(|c| c.metal_qty)
+    }
+
+    /// Computes exact derived grade in grams per dry metric tonne (`g/t`) from unrounded `metal`
+    /// quantity and `tonnes`. Returns `Ok(None)` when `metal` is absent, `tonnes` is `None`
+    /// (`ProcessInventory`), or `tonnes` is zero.
+    pub fn grade_gpt(&self, metal: &str) -> Result<Option<ExactRatio>, ReservesError> {
+        let Some(qty) = self.metal_quantity(metal) else {
+            return Ok(None);
+        };
+        let Some(tonnes) = self.tonnes else {
+            return Ok(None);
+        };
+        if tonnes.0.is_zero() {
+            return Ok(None);
+        }
+        let grams = qty.amount.checked_mul(qty.unit.grams_per_unit()?)?;
+        Ok(Some(grams.checked_div(tonnes.0)?))
+    }
+
     pub fn validate(
         &self,
         statement_kind: StatementKind,
@@ -763,6 +845,44 @@ impl StatementRow {
                     self.row_id, self.source, self.metal_qty.amount
                 ),
             ));
+        }
+        if self.co_metals.len() > MAX_ITEMS {
+            return Err(ReservesError::invalid(
+                "row.co_metals",
+                format!("co_metals count exceeds {MAX_ITEMS}"),
+            ));
+        }
+        let mut seen_metals = BTreeSet::new();
+        seen_metals.insert(self.metal.as_str());
+        for co in &self.co_metals {
+            check_id("row.co_metals.metal", &co.metal)?;
+            if !seen_metals.insert(co.metal.as_str()) {
+                return Err(ReservesError::invalid(
+                    "row.co_metals",
+                    format!("row '{}' lists duplicate metal '{}'", self.row_id, co.metal),
+                ));
+            }
+            if co.metal_qty.amount.is_negative() {
+                return Err(ReservesError::invalid(
+                    "row.co_metals",
+                    format!(
+                        "row '{}' co-metal '{}' quantity must be non-negative",
+                        self.row_id, co.metal
+                    ),
+                ));
+            }
+            if self.source != SourceKind::ProcessInventory
+                && self.tonnes == Some(DryTonnes::zero())
+                && co.metal_qty.amount.is_positive()
+            {
+                return Err(ReservesError::invalid(
+                    "row.tonnes",
+                    format!(
+                        "row '{}' ({:?}) carries positive co-metal '{}' with zero dry tonnes",
+                        self.row_id, self.source, co.metal
+                    ),
+                ));
+            }
         }
         Ok(())
     }
@@ -950,6 +1070,8 @@ pub struct EstimateStatement {
     pub snapshot: SnapshotTriple,
     pub process_inventory: ProcessInventoryInclusion,
     pub price_deck_ref: String,
+    /// Declared cut-off specifications (required by S-K 1300 `G-HALL-4`, plan §24.3).
+    pub cutoffs: Vec<CutoffSpec>,
     /// Attributable ownership fraction in `(0, 1]` (exact rational, e.g. `615/1000` for NGM Barrick).
     pub ownership_share: ExactRatio,
     pub resource_inclusion: ResourceInclusion,
@@ -977,6 +1099,15 @@ impl EstimateStatement {
         self.effective_date.validate()?;
         self.snapshot.validate()?;
         check_id("statement.price_deck_ref", &self.price_deck_ref)?;
+        if self.cutoffs.len() > MAX_ITEMS {
+            return Err(ReservesError::invalid(
+                "statement.cutoffs",
+                format!("cutoffs count exceeds {MAX_ITEMS}"),
+            ));
+        }
+        for c in &self.cutoffs {
+            c.validate()?;
+        }
         if !self.ownership_share.is_positive() || self.ownership_share > ExactRatio::one() {
             return Err(ReservesError::invalid(
                 "statement.ownership_share",
@@ -1040,7 +1171,7 @@ impl EstimateStatement {
     ) -> Result<Option<bool>, ReservesError> {
         let mut stage: Option<bool> = None;
         for row in &self.rows {
-            if row.metal != metal {
+            if row.metal_quantity(metal).is_none() {
                 continue;
             }
             let is_contained = matches!(row.metal_stage, MetalStage::Contained);
@@ -1060,7 +1191,7 @@ impl EstimateStatement {
         Ok(stage)
     }
 
-    /// Exact total metal across all rows matching `metal` in explicit `unit`.
+    /// Exact total metal across all rows matching `metal` (primary or co-metal) in explicit `unit`.
     /// Refuses (`FMINE-REF-105`) if matching rows mix [`MetalUnit`]s or mix `Contained` and
     /// `Recoverable` metal stages.
     pub fn total_metal(
@@ -1071,8 +1202,8 @@ impl EstimateStatement {
         let _ = self.metal_stage_is_contained(metal)?;
         let mut acc = ExactQuantity::zero(unit);
         for row in &self.rows {
-            if row.metal == metal {
-                acc = acc.checked_add(row.metal_qty)?;
+            if let Some(qty) = row.metal_quantity(metal) {
+                acc = acc.checked_add(qty)?;
             }
         }
         Ok(acc)
@@ -1108,6 +1239,14 @@ impl EstimateStatement {
             ProcessInventoryInclusion::Excluded => 2,
         });
         enc.put_str(&self.price_deck_ref);
+        enc.put_u32(self.cutoffs.len() as u32);
+        for c in &self.cutoffs {
+            enc.put_str(&c.domain);
+            enc.put_str(&c.metal);
+            put_ratio(&mut enc, c.value);
+            enc.put_str(&c.unit);
+            enc.put_str(&c.basis_note);
+        }
         put_ratio(&mut enc, self.ownership_share);
         enc.put_u8(match self.resource_inclusion {
             ResourceInclusion::Inclusive => 1,
@@ -1158,6 +1297,12 @@ impl EstimateStatement {
             enc.put_str(&row.metal);
             put_ratio(&mut enc, row.metal_qty.amount);
             enc.put_u8(row.metal_qty.unit.tag());
+            enc.put_u32(row.co_metals.len() as u32);
+            for co in &row.co_metals {
+                enc.put_str(&co.metal);
+                put_ratio(&mut enc, co.metal_qty.amount);
+                enc.put_u8(co.metal_qty.unit.tag());
+            }
         }
         enc.put_u32(self.cp_acts.len() as u32);
         for id in &self.cp_acts {
@@ -1234,6 +1379,27 @@ impl EstimateStatement {
             }
         };
         let price_deck_ref = get_str(&mut dec, MAX_ID_BYTES)?;
+        let n_cut = dec
+            .get_u32()
+            .map_err(|e| ReservesError::corrupt(e.to_string()))? as usize;
+        if n_cut > MAX_ITEMS {
+            return Err(ReservesError::corrupt("cutoffs count overflow"));
+        }
+        let mut cutoffs = Vec::with_capacity(n_cut);
+        for _ in 0..n_cut {
+            let domain = get_str(&mut dec, MAX_ID_BYTES)?;
+            let metal = get_str(&mut dec, MAX_ID_BYTES)?;
+            let value = get_ratio(&mut dec)?;
+            let unit = get_str(&mut dec, MAX_ID_BYTES)?;
+            let basis_note = get_str(&mut dec, MAX_TEXT_BYTES)?;
+            cutoffs.push(CutoffSpec {
+                domain,
+                metal,
+                value,
+                unit,
+                basis_note,
+            });
+        }
         let ownership_share = get_ratio(&mut dec)?;
         let resource_inclusion = match get_u8(&mut dec)? {
             1 => ResourceInclusion::Inclusive,
@@ -1309,6 +1475,22 @@ impl EstimateStatement {
             let metal = get_str(&mut dec, MAX_ID_BYTES)?;
             let amount = get_ratio(&mut dec)?;
             let unit = MetalUnit::from_tag(get_u8(&mut dec)?)?;
+            let n_co =
+                dec.get_u32()
+                    .map_err(|e| ReservesError::corrupt(e.to_string()))? as usize;
+            if n_co > MAX_ITEMS {
+                return Err(ReservesError::corrupt("co_metals count overflow"));
+            }
+            let mut co_metals = Vec::with_capacity(n_co);
+            for _ in 0..n_co {
+                let cm_metal = get_str(&mut dec, MAX_ID_BYTES)?;
+                let cm_amount = get_ratio(&mut dec)?;
+                let cm_unit = MetalUnit::from_tag(get_u8(&mut dec)?)?;
+                co_metals.push(CoMetalEntry {
+                    metal: cm_metal,
+                    metal_qty: ExactQuantity::new(cm_amount, cm_unit),
+                });
+            }
             rows.push(StatementRow {
                 row_id,
                 domain,
@@ -1320,6 +1502,7 @@ impl EstimateStatement {
                 class,
                 metal,
                 metal_qty: ExactQuantity::new(amount, unit),
+                co_metals,
             });
         }
         let nc = dec
@@ -1358,6 +1541,7 @@ impl EstimateStatement {
             },
             process_inventory,
             price_deck_ref,
+            cutoffs,
             ownership_share,
             resource_inclusion,
             qp_relationship,
@@ -1526,7 +1710,7 @@ pub(crate) fn check_text(field: &str, text: &str) -> Result<(), ReservesError> {
     Ok(())
 }
 
-fn put_date(enc: &mut Encoder, date: DateYmd) {
+pub(crate) fn put_date(enc: &mut Encoder, date: DateYmd) {
     enc.put_u16(date.year);
     enc.put_u8(date.month);
     enc.put_u8(date.day);

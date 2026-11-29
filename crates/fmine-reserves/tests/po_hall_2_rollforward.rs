@@ -81,6 +81,7 @@ fn sample_statement(
         },
         process_inventory: ProcessInventoryInclusion::Excluded,
         price_deck_ref: "DECK-AU-1400-2025".to_string(),
+        cutoffs: Vec::new(),
         ownership_share: ExactRatio::new(615, 1000).expect("share"),
         resource_inclusion: ResourceInclusion::Exclusive,
         qp_relationship: QpRelationship::Employee,
@@ -97,6 +98,7 @@ fn sample_statement(
                 class: ClassificationLabel::Reserve(ReserveClass::Proved),
                 metal: "Au".to_string(),
                 metal_qty: ExactQuantity::new(ExactRatio::from_i64(oxide_oz), MetalUnit::TroyOz),
+                co_metals: Vec::new(),
             },
             StatementRow {
                 row_id: "ROW-SUL".to_string(),
@@ -109,6 +111,7 @@ fn sample_statement(
                 class: ClassificationLabel::Reserve(ReserveClass::Probable),
                 metal: "Au".to_string(),
                 metal_qty: ExactQuantity::new(ExactRatio::from_i64(sulphide_oz), MetalUnit::TroyOz),
+                co_metals: Vec::new(),
             },
         ],
         cp_acts: vec![cp_act_id.to_string()],
@@ -644,6 +647,7 @@ fn test_g_hall_3_cp_act_ledger_law_inv_002_and_g_hall_5_guards() {
         class: ClassificationLabel::Reserve(ReserveClass::Probable),
         metal: "Au".to_string(),
         metal_qty: ExactQuantity::new(ExactRatio::from_i64(50_000), MetalUnit::TroyOz),
+        co_metals: Vec::new(),
     });
     let mut acts_map = BTreeMap::new();
     acts_map.insert(cp_act.act_id.clone(), cp_act.clone());
@@ -715,6 +719,7 @@ fn test_g_hall_3_cp_act_ledger_law_inv_002_and_g_hall_5_guards() {
         class: ClassificationLabel::Reserve(ReserveClass::Proved),
         metal: "Au".to_string(),
         metal_qty: ExactQuantity::new(ExactRatio::from_i64(102_000), MetalUnit::TroyOz),
+        co_metals: Vec::new(),
     };
     pi_stmt
         .validate()
