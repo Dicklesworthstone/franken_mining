@@ -20,6 +20,7 @@ pub mod ownership;
 pub mod register;
 pub mod render;
 pub mod rollforward;
+pub mod support_pack;
 
 use std::fmt;
 

@@ -7,7 +7,7 @@ Hallmark resource and reserve register, signed human `CompetentPersonAct` author
 - **Layer:** K4
 - **Subsystem:** Hallmark
 - **LOC budget:** 20,000 planned / 23,000 ceiling
-- **Allowed Module Families:** `["ledger", "ownership", "register", "render", "rollforward"]`
+- **Allowed Module Families:** `["ledger", "ownership", "register", "render", "rollforward", "support_pack"]`
 
 ## 2. Inputs
 - Human-authored [`register::CompetentPersonAct`] records (RPO membership, experience document reference, deposit scope, per-domain classification decisions with rationale, support-pack reference, non-zero signature digest, effective date).
@@ -60,7 +60,7 @@ Authoritative register records (`CompetentPersonAct`, `EstimateStatement`) carry
 - Negative controls: non-zero closure gap (`FMINE-REF-101`), unit/stage mismatch (`FMINE-REF-105`), missing/uncovered `CompetentPersonAct` (`FMINE-REF-304`), non-public/sensitivity render (`FMINE-REF-301`), S-K 1300 missing cut-off (`FMINE-REF-109`), tampered canonical frame (`FMINE-REF-505`), and `reserves_law` commit refusals.
 
 ## 10. Known gaps
-- Classification support pack assembly without class labels (`BD-223`) and independent QP replay harness (`BD-224`) are downstream beads.
+- Independent QP replay harness from the snapshot triple (`BD-224`, `PO-HALL-3`) is a downstream bead.
 - Public-lane Barrick 2019–2025 reserve roll-forward fixture verification (`GATE-HALL-01`) belongs to `BD-224` / `fmine-verify`.
 
 ## 11. Public API
@@ -70,8 +70,10 @@ Authoritative register records (`CompetentPersonAct`, `EstimateStatement`) carry
 - `rollforward::{RollForwardDriverKind, RollForwardDriver, ReserveReplacementDef, FactorSpec, StatementReconciliation, reconcile_statements, compute_reserve_replacement, shapley_decompose_factors}`
 - `render::{RENDERED_TABLE_TAG, RENDERED_TABLE_VERSION, DRAFT_STANDARD_BANNER, RoundingMode, NumberRounding, TableRoundingRule, DisclosureCode, RenderLane, OwnershipBasis, TableRenderSpec, RenderedMetalCell, RenderedRow, RenderedSubtotal, RenderedTable, format_exact_sig_figs, format_exact_decimals, format_exact_number, render_statement_table}`
 - `ownership::{OWNERSHIP_TAG, TENURE_ASSESSMENT_TAG, HolderKind, InterestBasis, OwnershipInterest, ControlBasis, OfftakeArrangement, OwnershipRef, OwnershipTimeline, SeriesOwnershipSegment, OwnershipConflictState, check_document_ownership_conflict, RenewalState, TenureClaim, TenureFlagKind, TenureFlag, TenureAssessment, evaluate_tenure_g_hall_6}`
+- `support_pack::{SUPPORT_PACK_TAG, SUPPORT_PACK_VERSION, CAVEAT_MARGIN_SENSITIVITY, CAVEAT_PRODUCTION_VOLUME_STATIONARITY, ProductionPeriod, HeuristicPolicyTriple, VariogramParticleProb, SimulationHeuristicCheck, HypothesisMetalShare, DomainReconciliationSummary, DomainSupportMetrics, SupportPackLane, ClassificationSupportPack, RenderedSupportPack, refuse_metric_threshold_classification}`
 
 ## 12. Proof obligations
 - `PO-HALL-1` (`BD-293`): `bd_293_pueblo_viejo_render::test_bd293_pueblo_viejo_2026_reserves_and_resources_two_sig_digit_render`, `bd_293_pueblo_viejo_render::test_bd293_renderer_guards_g_hall_2_3_4_5_and_po_hall_1_sensitivity`, `render::tests::test_exact_sig_figs_and_decimals_edge_cases`.
 - `PO-HALL-2` (`BD-222`): `po_hall_2_rollforward::test_po_hall_2_shapley_and_reconciliation_exact_and_permutation_invariant`, `po_hall_2_rollforward::test_po_hall_2_seeded_property_200_reconciliations_exact_and_order_independent`, `po_hall_2_rollforward::test_po_hall_2_refuses_closure_gap_unit_mismatch_and_zero_depletion`, `po_hall_2_rollforward::test_g_hall_3_cp_act_ledger_law_inv_002_and_g_hall_5_guards`.
+- `G-HALL-1` / `G-HALL-5` (`BD-223`): `bd_223_support_pack::test_bd223_support_pack_renders_without_class_labels_and_is_deterministic`, `bd_223_support_pack::test_bd223_g_hall_1_class_smuggling_g_hall_5_internal_inventory_and_conservation`.
 - `G-HALL-6` (`BD-294`): `bd_294_ownership_tenure::test_bd294_veladero_2017_bitemporal_split_and_marketing_agent`, `bd_294_ownership_tenure::test_bd294_porgera_ownership_reset_document_conflict_and_sml_tenure`, `bd_294_ownership_tenure::test_bd294_reko_diq_funded_and_free_carried_exact_conservation`, `bd_294_ownership_tenure::test_bd294_pueblo_viejo_and_kibali_tenure_g_hall_6_flags`.
