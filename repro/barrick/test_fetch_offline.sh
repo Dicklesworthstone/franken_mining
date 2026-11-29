@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Offline test of repro/barrick/fetch.sh (BD-339.S2). A scratch workspace registers three small invented files,
-# served through file:// under URL names that differ from the registered names. No network, no corpus.
+# served through file:// under URL names that differ from the registered names. The race control
+# uses loopback HTTP with the same invented files. No external network or issuer corpus.
 #
 # Cases: the happy path; a second run that only verifies; a served file with one byte changed (exit 1, "issuer
 # file changed", nothing saved); a present file with one byte changed (exit 1, "present file does not match the
@@ -35,12 +36,12 @@ registry() {
   {
     printf 'schema = "fmine.sources.v1"\nissuer = "barrick"\ncorpus_dir = "corpus"\n'
     printf 'url_prefix = "https://example.org/files/" # replaced by FMINE_FETCH_BASE\n'
-    local row
+    local row file rel
     for row in "$first q1/AISC_Q1.xlsx" "Invented_Q1_Stats.xlsx q1/Stats_Q1.xlsx" \
       "Invented_Q2_AISC.xlsx q2/AISC_Q2.xlsx"; do
-      set -- $row
-      printf '\n[[source]]\nfile = "%s"\nkind = "aisc"\nquarter = "2024Q1"\npath = "%s"\n' "$1" "$2"
-      printf 'bytes = %s\nsha256 = "%s"\n' "$(size "$srv/$2")" "$(digest "$srv/$2")"
+      IFS=' ' read -r file rel <<<"$row"
+      printf '\n[[source]]\nfile = "%s"\nkind = "aisc"\nquarter = "2024Q1"\npath = "%s"\n' "$file" "$rel"
+      printf 'bytes = %s\nsha256 = "%s"\n' "$(size "$srv/$rel")" "$(digest "$srv/$rel")"
     done
   } >"$ws/registries/sources/barrick.toml"
 }
@@ -66,7 +67,14 @@ check() {
   fi
   printf '{"case":"%s","ok":%s,"exit":%s,"detail":"%s"}\n' "$1" "$ok" "$status" "$3"
 }
-no_temp_left() { ! ls -A "$1/corpus" | grep -q '^\.fetch\.'; }
+no_temp_left() {
+  local tmp
+  for tmp in "$1/corpus"/.fetch.*; do
+    if [[ -e "$tmp" || -L "$tmp" ]]; then
+      return 1
+    fi
+  done
+}
 
 ws="$scratch/ws"
 registry "$ws"
@@ -77,8 +85,11 @@ run "$ws"
 check happy_path $? "three files saved under their registered names"
 
 run "$ws"
-[[ $status == 0 && "$(grep -c '"ok":true,"cached":true' <<<"$out")" == 3 ]]
-check second_run_verifies $? "three present files verified, none downloaded"
+second_run=1
+if [[ $status == 0 && "$(grep -c '"ok":true,"cached":true' <<<"$out")" == 3 ]]; then
+  second_run=0
+fi
+check second_run_verifies "$second_run" "three present files verified, none downloaded"
 
 ws2="$scratch/ws_changed"
 registry "$ws2"
@@ -107,6 +118,73 @@ registry "$ws3" "../escape.xlsx"
 run "$ws3"
 [[ $status == 2 && "$err" == *"is not a bare name"* && ! -e "$ws3/escape.xlsx" && ! -e "$ws3/corpus" ]]
 check file_name_not_bare $? "a registered name with a path refuses before any download"
+
+# Install a competing entry after curl requests the first file, before returning its bytes.
+# Compare both bytes and inode so replacing an identical entry also fails the test.
+for competing in matching changed; do
+  race_ws="$scratch/ws_race_$competing"
+  registry "$race_ws"
+  python3 -I - "$fetch" "$race_ws" "$srv" "$competing" <<'PY'
+import http.server
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import threading
+
+fetch, workspace, served, competing = sys.argv[1:]
+target = Path(workspace) / "corpus" / "Invented_Q1_AISC.xlsx"
+expected = (Path(served) / "q1/AISC_Q1.xlsx").read_bytes()
+competing_bytes = expected if competing == "matching" else b"X" + expected[1:]
+installed_inode = None
+
+class Handler(http.server.SimpleHTTPRequestHandler):
+    def __init__(self, *args):
+        super().__init__(*args, directory=served)
+
+    def do_GET(self):
+        global installed_inode
+        if self.path == "/q1/AISC_Q1.xlsx":
+            with target.open("xb") as existing:
+                existing.write(competing_bytes)
+            installed_inode = target.stat().st_ino
+        super().do_GET()
+
+    def log_message(self, *args):
+        pass
+
+with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        outcome = subprocess.run(
+            ["bash", fetch],
+            env=dict(os.environ, FMINE_WORKSPACE=workspace, FMINE_FETCH_SLEEP="0",
+                     FMINE_FETCH_BASE=f"http://127.0.0.1:{server.server_port}/",
+                     FMINE_FETCH_UA="OpenAI File Downloader, XaiImageApiFetch/1.0",
+                     NO_PROXY="127.0.0.1", no_proxy="127.0.0.1"),
+            capture_output=True, text=True, timeout=20,
+        )
+    finally:
+        server.shutdown()
+        thread.join()
+
+records = [json.loads(line) for line in outcome.stdout.splitlines()]
+entry = next((record for record in records if record.get("file") == target.name), {})
+matching = competing == "matching"
+correct_result = (outcome.returncode == (0 if matching else 1)
+                  and entry.get("cached") is True and entry.get("ok") is matching
+                  and (matching or "register a new vintage" in outcome.stderr))
+if not (correct_result and installed_inode is not None and target.is_file()
+        and target.stat().st_ino == installed_inode and target.read_bytes() == competing_bytes
+        and not list(target.parent.glob(".fetch.*"))):
+    sys.stderr.write(outcome.stdout + outcome.stderr)
+    sys.exit(f"{competing} concurrent entry was not preserved with the expected result")
+PY
+  status=$?
+  check "concurrent_$competing" "$status" "the competing entry keeps its bytes and inode"
+done
 
 echo "{\"cases\": $cases, \"failures\": $failures}"
 ((failures == 0))

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Fetches the issuer workbooks registered in registries/sources/barrick.toml into the gitignored corpus directory
 # and checks each against its registered size and sha256 (BD-339.S2). Needs bash, awk, curl and sha256sum or
-# shasum; no build.
+# shasum; Python 3 to publish downloads atomically. No build.
 #
 #   repro/barrick/fetch.sh          fetch what is missing, verify what is present
 #   repro/barrick/fetch.sh --list   print "file<TAB>url<TAB>bytes<TAB>sha256" per registered row, fetch nothing
@@ -123,23 +123,44 @@ log() {
     "$1" "$2" "$eff" "${4:-0}" "$5" "$6" "$7" "$err"
 }
 
+verify_present() {
+  local file="$1" url="$2" target="$3" bytes="$4" sha="$5" got_bytes="" got_sha=""
+  if [[ -f "$target" ]] &&
+     got_bytes="$(size "$target")" && got_sha="$(digest "$target")" &&
+     [[ "$got_bytes" == "$bytes" && "$got_sha" == "$sha" ]]; then
+    ok=$((ok + 1))
+    log "$file" "$url" "" "$got_bytes" "$got_sha" true true
+  else
+    failed+=("$file")
+    log "$file" "$url" "" "$got_bytes" "$got_sha" false true "present file does not match the registry: $changed"
+    echo "fetch.sh: $file: present file does not match the registry: $changed" >&2
+  fi
+}
+
+publish_download() {
+  # Link the verified temporary file at the exact destination. Unlike mv, this can't replace it.
+  python3 -I -c '
+import os
+import sys
+
+try:
+    os.link(sys.argv[1], sys.argv[2])
+except FileExistsError:
+    sys.exit(17)
+except OSError as error:
+    sys.exit(f"fetch.sh: cannot publish verified download: {error}")
+' "$1" "$2"
+}
+
 while IFS=$'\t' read -r _ file path bytes sha; do
   files=$((files + 1))
   url="$base$path"
   target="$corpus/$file"
-  if [[ -e "$target" ]]; then
-    got_bytes="$(size "$target")"
-    got_sha="$(digest "$target")"
-    if [[ "$got_bytes" == "$bytes" && "$got_sha" == "$sha" ]]; then
-      ok=$((ok + 1))
-      log "$file" "$url" "" "$got_bytes" "$got_sha" true true
-    else
-      failed+=("$file")
-      log "$file" "$url" "" "$got_bytes" "$got_sha" false true "present file does not match the registry: $changed"
-      echo "fetch.sh: $file: present file does not match the registry: $changed" >&2
-    fi
+  if [[ -e "$target" || -L "$target" ]]; then
+    verify_present "$file" "$url" "$target" "$bytes" "$sha"
     continue
   fi
+  command -v python3 >/dev/null 2>&1 || die "needs Python 3 to publish downloads atomically"
   if ((downloads > 0)); then
     sleep "$pause"
   fi
@@ -158,9 +179,16 @@ while IFS=$'\t' read -r _ file path bytes sha; do
     got_sha="$(digest "$tmp")"
   fi
   if [[ "$got_bytes" == "$bytes" && "$got_sha" == "$sha" ]]; then
-    mv "$tmp" "$target"
-    ok=$((ok + 1))
-    log "$file" "$url" "$eff" "$got_bytes" "$got_sha" true false
+    if publish_download "$tmp" "$target"; then
+      ok=$((ok + 1))
+      log "$file" "$url" "$eff" "$got_bytes" "$got_sha" true false
+    elif [[ $? == 17 ]]; then
+      verify_present "$file" "$url" "$target" "$bytes" "$sha"
+    else
+      failed+=("$file")
+      log "$file" "$url" "$eff" "$got_bytes" "$got_sha" false false "cannot publish verified download"
+    fi
+    rm -f "$tmp"
   else
     [[ -n "$got_sha" ]] || got_sha="$(digest "$tmp")"
     rm -f "$tmp"

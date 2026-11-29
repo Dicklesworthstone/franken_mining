@@ -82,8 +82,9 @@ link the repository's `scripts/` directory, and link only the 18 sources from th
 `corpus_of_input_docs/downloaded/mine_stats/`. Verify their recorded sizes and SHA-256 digests before running.
 
 `fetch.sh` reads `registries/sources/barrick.toml`. It downloads only the files that are missing, two seconds
-apart, saves each under its registered name only when its size and SHA-256 match, and verifies every file
-already present without overwriting it. It prints one JSON line per file and a summary line.
+apart, and installs verified downloads atomically on a filesystem that supports hard links. If another run
+installs a file during the download, the script verifies that copy in place. A size or SHA-256 mismatch
+causes a refusal and leaves the existing file in place. The script prints one JSON line per file and a summary.
 
 To see the root and anchor yourself:
 
