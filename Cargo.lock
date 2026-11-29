@@ -801,6 +801,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "fmine-fa-bridge"
+version = "0.1.0"
+dependencies = [
+ "fmine-core",
+ "fmine-evidence",
+ "fmine-registry",
+]
+
+[[package]]
 name = "fmine-flow"
 version = "0.1.0"
 dependencies = [

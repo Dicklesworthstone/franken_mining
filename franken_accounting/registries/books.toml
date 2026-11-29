@@ -1,0 +1,23 @@
+# franken_accounting/registries/books.toml — FA book topology and ledger_of_record mode
+# (plan §21.3.2, ADR-ERP-MIRROR-01, bd-l7mc.1).
+#
+# Every FA book carries a fixed ledger_of_record mode for the life of the book:
+#   - "fa": FA is FrankenMining's sole book of record; bridge posts summaries to trunk.
+#   - "erp:<system>": the ERP stays the statutory ledger and FA is a reconciling analytical
+#     book whose trunk receives money solely through the ERP mirror (rule I3).
+#
+# Synthetic rows only; never commit real issuer books, company codes or personal data.
+
+schema_version = 1
+
+[[book]]
+book_id = "BK-SYN-USD-IFRS"
+site = "SYN"
+legal_entity = "SYN1"
+ledger_of_record = "erp:sap"
+
+[[book]]
+book_id = "BK-SYN-FA-USD-IFRS"
+site = "SYN-FA"
+legal_entity = "SYN2"
+ledger_of_record = "fa"

@@ -7,7 +7,7 @@ Parses and validates the canonical TOML registries in `registries/` (`loc_budget
 - **Layer:** S0
 - **Subsystem:** Bedrock
 - **LOC budget:** 8,000 planned / 9,000 ceiling
-- **Allowed Module Families:** `["calendars", "catalog", "metrics", "parser", "reserve_replacement", "sources", "table_identities", "toml_subset", "transcriptions"]`
+- **Allowed Module Families:** `["books", "calendars", "catalog", "metrics", "parser", "reserve_replacement", "sources", "table_identities", "toml_subset", "transcriptions"]`
 
 ## 2. Inputs
 Read-only TOML registry files under `registries/` (plus caller-supplied UTF-8 TOML slices for pure parsers). Depends on `fmine-core`, `fmine-units`, `fmine-time`, `fmine-evidence`.
@@ -97,6 +97,7 @@ Validated `RegistryCatalog`, `SiteCalendars`, `MetricRegistry`, `SourcesRegistry
   includes every required reading. Parsing, validation and ordering are Exact; document eligibility,
   point-value binding and numerical-domain checks belong to the metrics source adapter.
 - `RegistryCatalog`, `RegistryError`
+- `books::{BooksRegistry, BookRow, LedgerOfRecord, BOOKS_REGISTRY_REL_PATH, BOOKS_SCHEMA_VERSION}` (`bd-l7mc.1`, `ADR-ERP-MIRROR-01`): strict TOML-subset loader for `franken_accounting/registries/books.toml`; validates `schema_version = 1`, `ledger_of_record ∈ { "fa", "erp:[a-z0-9_-]+" }`, unique `book_id`, and at most one book per `(site, legal_entity, mode)`.
 - `toml_subset::{parse_subset, TomlDoc, TomlRow, TomlField, TomlValue, SubsetError}`: a strict TOML subset (`[[table]]` rows, basic strings, integers, comments); anything else refuses naming the line (bd-s9j3.1)
 - `sources::{parse_sources_registry, load_sources_registry, SourcesRegistry, SourceRow, ReconstructionRow, BasisRow, MissingFactRow, MineStatsLabelRow, ShareRow, RegionMemberRow, SourcesError, is_quarter, is_url_basis, URL_BASES, URL_BASIS_FETCHED}`, `SourcesRegistry::members_of`, `RegionMemberRow::holds_for`: issuer source registries (each `url_basis` is `"W1 table"`, `"W1 naming rule"` or `"fetched and verified YYYY-MM-DD"` with a calendar date, BD-339.S3; each `[[reconstruction]]` declares `basis = "reconstructed"`, or `"stated"` with `quote_doc` (a registered file), `quote_locator` (`sheet!cell`) and `quote_prefix`, BD-331.S2; optional `[[missing_fact]]` rows, BD-331.S2: `subject`, `family`, `text` (prose with no digits), `evidence`, optional `closing_document`, once per subject and family; optional `[[mine_stats_label]]` rows: `label`, optional `section`, duplicates refused; optional `kind = "site" | "region"` on `[[subject]]`; optional `[[share]]` rows, BD-331.S3: `subject` (a registered non-region subject, once), positive `num` ≤ `den`, `evidence`, optional Mine Stats `label`; optional `[[region_member]]` rows, BD-331.S4: `region` (a registered region), `member` (a registered non-region subject), release quarter `first` and optional `last` ≥ `first`, no two rows of one member over overlapping releases) `registries/sources/<issuer>.toml` (`fmine.sources.v1`), checked on load
 - `sources::SubtotalMemberRow`, `SourcesRegistry::subtotal_members` (BD-331.S4): optional

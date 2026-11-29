@@ -41,6 +41,7 @@ members = [
     "crates/fmine-io",
     "crates/fmine-public",
     "crates/fmine-projection",
+    "crates/fmine-fa-bridge",
     "crates/fmine-service",
     "crates/fmine-metrics",
     "crates/fmine-cli",

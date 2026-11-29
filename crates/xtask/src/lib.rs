@@ -1070,6 +1070,16 @@ pub fn check_calendars(root: &Path) -> Result<String, Vec<String>> {
     }
 }
 
+/// `franken_accounting/registries/books.toml` loads and validates (`bd-l7mc.1`, `ADR-ERP-MIRROR-01`):
+/// `schema_version = 1`, `ledger_of_record` is `fa` or `erp:[a-z0-9_-]+`, unique `book_id`, and at most
+/// one book per `(site, legal_entity, mode)`.
+pub fn check_books(root: &Path) -> Result<String, Vec<String>> {
+    match fmine_registry::books::BooksRegistry::load_from_root(root) {
+        Ok(reg) => Ok(reg.log_line()),
+        Err(e) => Err(vec![format!("check-books: {e}")]),
+    }
+}
+
 /// Run all `GATE-LAYERS-00` checks (`BD-015`).
 pub fn check_all(root: &Path) -> Result<LocReport, Vec<String>> {
     let mut all_errors = Vec::new();
@@ -1114,6 +1124,9 @@ pub fn check_all(root: &Path) -> Result<LocReport, Vec<String>> {
         all_errors.extend(e);
     }
     if let Err(e) = check_calendars(root) {
+        all_errors.extend(e);
+    }
+    if let Err(e) = check_books(root) {
         all_errors.extend(e);
     }
     if let Err(e) = refusals::check_refusals(root) {

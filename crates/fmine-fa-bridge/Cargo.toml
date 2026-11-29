@@ -1,0 +1,16 @@
+[package]
+name = "fmine-fa-bridge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Posting-slot automaton over fa --json, ERP-mode single-channel trunk guard, and origin-token reconciliation (ADR-ERP-MIRROR-01, bd-l7mc)."
+
+[dependencies]
+fmine-core = { path = "../fmine-core" }
+fmine-evidence = { path = "../fmine-evidence" }
+fmine-registry = { path = "../fmine-registry" }
+
+[lints]
+workspace = true

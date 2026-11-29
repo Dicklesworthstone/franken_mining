@@ -1,5 +1,6 @@
 //! Schema-validated loader and cross-reference verifier for `registries/*.toml` (`BD-030`, `BD-031`).
 
+pub mod books;
 pub mod calendars;
 pub mod metrics;
 pub mod reserve_replacement;
@@ -193,6 +194,23 @@ mod tests {
         let compiled: Vec<&str> = CATALOG.iter().map(|s| s.code).collect();
         assert_eq!(catalog.refusal_codes, compiled);
         assert!(catalog.verb_names.iter().any(|v| v == "assure public"));
+        let books =
+            books::BooksRegistry::load_from_root(&root).expect("books.toml registry must validate");
+        assert!(
+            books.get("BK-SYN-USD-IFRS").is_some_and(
+                |b| b.ledger_of_record == books::LedgerOfRecord::Erp("sap".to_string())
+            ),
+            "workspace books.toml must declare synthetic erp:sap book BK-SYN-USD-IFRS"
+        );
+        assert_eq!(
+            books.log_line(),
+            format!(
+                "{{\"registry\":\"books.toml\",\"rows\":{},\"fa\":{},\"erp\":{}}}",
+                books.books.len(),
+                books.fa_count(),
+                books.erp_count()
+            )
+        );
     }
 
     /// `BD-030`: the whole catalog, in order, against `testdata/catalog.golden`, which a separate Python reader wrote
