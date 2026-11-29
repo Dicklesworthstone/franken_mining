@@ -19,7 +19,7 @@ pub(super) struct Assessment {
 }
 
 pub(super) fn assess(
-    draft: &str,
+    targets: &mut EqualityTargets<'_>,
     f: &LintFinding,
     cells: &[KeyedCell],
     profile: &IssuerProfile,
@@ -50,7 +50,7 @@ pub(super) fn assess(
         };
         p.printed_basis = p.key.ownership_basis;
         p.basis_evidence = None;
-        Some((c, equality_target(draft, f.span, &p)?, kind, to_full_mine))
+        Some((c, targets.get(f.span, &p)?, kind, to_full_mine))
     })?;
     let mut evidence: Vec<_> = cells
         .iter()

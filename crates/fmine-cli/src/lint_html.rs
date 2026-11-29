@@ -17,7 +17,7 @@ use fmine_public::html::{HtmlClaim, HtmlClaimsReport};
 use fmine_public::key::{
     KeyedCell, OwnershipBasis, Period, PeriodKind, PublicValue, Scope, canonical_value_tag,
 };
-use fmine_public::lint::{LintFinding, LintReport, equality_target};
+use fmine_public::lint::{EqualityTargets, LintFinding, LintReport};
 use fmine_public::sources::is_issuer_name;
 use fmine_registry::sources::is_date;
 
@@ -424,7 +424,7 @@ fn difference(
 }
 
 fn arithmetic_finding(
-    draft: &str,
+    targets: &mut EqualityTargets<'_>,
     finding: &LintFinding,
     snapshot: &HtmlClaimsReport,
 ) -> Result<Option<(String, String)>, Refusal> {
@@ -438,11 +438,7 @@ fn arithmetic_finding(
         .iter()
         .filter_map(|source| {
             let kind = quantity(&source.cell)?;
-            Some((
-                source,
-                equality_target(draft, finding.span, &source.cell)?,
-                kind,
-            ))
+            Some((source, targets.get(finding.span, &source.cell)?, kind))
         })
         .collect();
     let Some((prototype, target, (amount_kind, quantity))) = matching.first().copied() else {
@@ -628,11 +624,12 @@ fn arithmetic_report(
 ) -> Result<(String, String), Refusal> {
     let mut findings = Vec::new();
     let mut markdown = String::new();
+    let mut targets = EqualityTargets::new(draft);
     for finding in &lint.findings {
-        if let Some((json, text)) = arithmetic_finding(draft, finding, snapshot)? {
+        if let Some((json, text)) = arithmetic_finding(&mut targets, finding, snapshot)? {
             findings.push(json);
             markdown.push_str(&text);
-        } else if let Some((json, text)) = rate::finding(draft, finding, snapshot)? {
+        } else if let Some((json, text)) = rate::finding(&mut targets, finding, snapshot)? {
             findings.push(json);
             markdown.push_str(&text);
         }

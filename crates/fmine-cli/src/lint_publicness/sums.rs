@@ -81,7 +81,7 @@ pub(super) fn interpret(c: &KeyedCell, kind: Quantity) -> Result<Claim<Amount>, 
 
 /// Grammar prototypes identify semantic series only; their amounts never select an operand.
 pub(super) fn assess(
-    draft: &str,
+    targets: &mut EqualityTargets<'_>,
     f: &LintFinding,
     cells: &[KeyedCell],
     profile: &IssuerProfile,
@@ -92,7 +92,7 @@ pub(super) fn assess(
         .iter()
         .filter_map(|c| {
             let kind = quantity(c)?;
-            let target = equality_target(draft, f.span, c)?;
+            let target = targets.get(f.span, c)?;
             (matches!(
                 target.period.kind,
                 PeriodKind::H1 | PeriodKind::NineMonths | PeriodKind::FullYear

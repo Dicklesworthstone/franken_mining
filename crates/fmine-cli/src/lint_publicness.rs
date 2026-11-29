@@ -16,7 +16,7 @@ use fmine_public::key::{
     KeyedCell, OwnershipBasis, Period, PeriodKind, PublicValue, Scope, canonical_value_tag,
 };
 use fmine_public::lint::{
-    LintFinding, LintMode, LintReport, Verdict, equality_target, lint_cited, statement_spans,
+    EqualityTargets, LintFinding, LintMode, LintReport, Verdict, lint_cited, statement_spans,
 };
 use fmine_public::sources::{IssuerProfile, RegisteredSource};
 use fmine_registry::sources::{PUBLISHED_AT_BASES, is_date};
@@ -371,7 +371,7 @@ fn printed(c: &KeyedCell) -> Option<Printed> {
 }
 
 fn derivation(
-    draft: &str,
+    targets: &mut EqualityTargets<'_>,
     f: &LintFinding,
     cells: &[KeyedCell],
     profile: &IssuerProfile,
@@ -384,7 +384,7 @@ fn derivation(
         .iter()
         .filter_map(|c| {
             let kind = quantity(c)?;
-            let target = equality_target(draft, f.span, c)?;
+            let target = targets.get(f.span, c)?;
             let PeriodKind::Quarter(q @ 2..=4) = target.period.kind else {
                 return None;
             };
@@ -598,6 +598,7 @@ pub(super) fn assess(
     }
     let mut findings = Vec::with_capacity(lint.findings.len());
     let statements = statement_spans(draft);
+    let mut targets = EqualityTargets::new(draft);
     for f in &lint.findings {
         let mut keys: BTreeSet<_> = f
             .source
@@ -690,10 +691,11 @@ pub(super) fn assess(
                 result.reason = "source_identity_or_evidence_admission_failed";
             }
         }
-        result.derivation = derivation(draft, f, cells, profile, &publications, as_of);
-        result.quarter_sum = sums::assess(draft, f, cells, profile, &publications, as_of);
-        result.ownership = ownership::assess(draft, f, cells, profile, &publications, as_of);
-        result.cost_rate = rates::assess(draft, f, cells, profile, &publications, as_of, sources);
+        let t = &mut targets;
+        result.derivation = derivation(t, f, cells, profile, &publications, as_of);
+        result.quarter_sum = sums::assess(t, f, cells, profile, &publications, as_of);
+        result.ownership = ownership::assess(t, f, cells, profile, &publications, as_of);
+        result.cost_rate = rates::assess(t, f, cells, profile, &publications, as_of, sources);
         let derived_reason = [
             (
                 result.derivation.as_ref().map(|d| d.report.status) == Some(Status::Derived),

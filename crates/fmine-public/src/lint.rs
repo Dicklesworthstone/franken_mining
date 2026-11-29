@@ -739,51 +739,91 @@ pub struct EqualityTarget {
     pub step: Dec,
 }
 
-/// Parses one bounded equality at the exact amount span, retaining the existing metric/basis grammar.
-/// The caller must independently admit source evidence and resolve competing ownership shares.
+/// [`equality_target`] for the amounts of one draft against many prototypes. The draft is split once, each
+/// statement is tokenized and linked once, and a statement's context, which depends on a prototype only through
+/// its subject, is built once per subject.
+pub struct EqualityTargets<'a> {
+    draft: &'a str,
+    statements: Vec<Span>,
+    /// A statement's tokens and its claim link, if any. No tokens when its links admit no amount: more than one
+    /// link, or `fmine:` text that is not a link.
+    parsed: BTreeMap<usize, (Vec<Token>, Option<Link>)>,
+    contexts: BTreeMap<(usize, String), Context>,
+}
+
+impl<'a> EqualityTargets<'a> {
+    #[must_use]
+    pub fn new(draft: &'a str) -> Self {
+        let (statements, parsed, contexts) =
+            (statement_spans(draft), BTreeMap::new(), BTreeMap::new());
+        Self {
+            draft,
+            statements,
+            parsed,
+            contexts,
+        }
+    }
+
+    /// Parses one bounded equality at the exact amount span, retaining the existing metric/basis grammar.
+    /// The caller must independently admit source evidence and resolve competing ownership shares.
+    pub fn get(&mut self, span: Span, prototype: &KeyedCell) -> Option<EqualityTarget> {
+        self.draft.get(span.0..span.1)?;
+        // Statements, and a statement's tokens, are disjoint and in order: only the first ending at or after the
+        // amount can hold it, and only the first starting at or after it can be it.
+        let i = self.statements.partition_point(|s| s.1 < span.1);
+        let sentence = *self.statements.get(i).filter(|s| s.0 <= span.0)?;
+        let text = self.draft.get(sentence.0..sentence.1)?;
+        let (tokens, link) = &*self.parsed.entry(i).or_insert_with(|| {
+            let links = links(text);
+            if links.len() > 1 || (links.is_empty() && text.contains("fmine:")) {
+                return (Vec::new(), None);
+            }
+            (tokenize(text), links.into_iter().next())
+        });
+        let local = (span.0 - sentence.0, span.1 - sentence.0);
+        let at = tokens.partition_point(|t| t.span().0 < local.0);
+        let Some(Token::Number(amount)) = tokens.get(at).filter(|t| t.span() == local) else {
+            return None;
+        };
+        if amount.range_with.is_some()
+            || link.as_ref().is_some_and(|l| {
+                l.label != amount.span || text[l.label.0..l.label.1].trim() != amount.raw.trim()
+            })
+        {
+            return None;
+        }
+        let metric = metric(prototype)?;
+        let subject = prototype.key.subject.to_ascii_lowercase();
+        let citations: Vec<Span> = link.iter().map(|l| l.span).collect();
+        let build = || equality::context(text, tokens, &citations, std::slice::from_ref(&subject));
+        let ctx = &*self
+            .contexts
+            .entry((i, subject.clone()))
+            .or_insert_with(build);
+        if !ctx.supported
+            || ctx.numbers != 1
+            || ctx.subjects.as_slice() != [subject]
+            || ctx.metrics.as_slice() != [metric]
+            || ctx.periods.len() != 1
+            || !has_unit(ctx, amount, metric)
+            || !units_match(ctx, amount, prototype, metric)
+            || !basis_findings(ctx, prototype, metric).is_empty()
+        {
+            return None;
+        }
+        let (value, step) = amount_in_source_units(amount, metric)?;
+        Some(EqualityTarget {
+            period: period(ctx.periods[0])?,
+            value,
+            step,
+        })
+    }
+}
+
+/// [`EqualityTargets::get`] for a single amount and prototype.
 #[must_use]
 pub fn equality_target(draft: &str, span: Span, prototype: &KeyedCell) -> Option<EqualityTarget> {
-    draft.get(span.0..span.1)?;
-    let sentence = statement_spans(draft)
-        .into_iter()
-        .find(|s| s.0 <= span.0 && span.1 <= s.1)?;
-    let text = draft.get(sentence.0..sentence.1)?;
-    let tokens = tokenize(text);
-    let amount = tokens.iter().find_map(|token| match token {
-        Token::Number(n) if (sentence.0 + n.span.0, sentence.0 + n.span.1) == span => Some(n),
-        _ => None,
-    })?;
-    let links = links(text);
-    if amount.range_with.is_some()
-        || links.len() > 1
-        || (text.contains("fmine:") && links.len() != 1)
-        || links.iter().any(|link| {
-            link.label != amount.span
-                || text[link.label.0..link.label.1].trim() != amount.raw.trim()
-        })
-    {
-        return None;
-    }
-    let index = Index::new(std::slice::from_ref(prototype));
-    let ctx = context(text, &tokens, &links, &index);
-    let metric = metric(prototype)?;
-    if !ctx.supported
-        || ctx.numbers != 1
-        || ctx.subjects.as_slice() != [prototype.key.subject.to_ascii_lowercase()]
-        || ctx.metrics.as_slice() != [metric]
-        || ctx.periods.len() != 1
-        || !has_unit(&ctx, amount, metric)
-        || !units_match(&ctx, amount, prototype, metric)
-        || !basis_findings(&ctx, prototype, metric).is_empty()
-    {
-        return None;
-    }
-    let (value, step) = amount_in_source_units(amount, metric)?;
-    Some(EqualityTarget {
-        period: period(ctx.periods[0])?,
-        value,
-        step,
-    })
+    EqualityTargets::new(draft).get(span, prototype)
 }
 
 fn finding(

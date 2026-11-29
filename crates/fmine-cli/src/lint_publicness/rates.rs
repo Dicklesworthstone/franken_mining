@@ -130,7 +130,7 @@ fn column(c: &KeyedCell) -> Option<(&str, u32)> {
 }
 
 pub(super) fn assess(
-    draft: &str,
+    targets: &mut EqualityTargets<'_>,
     f: &LintFinding,
     cells: &[KeyedCell],
     profile: &IssuerProfile,
@@ -150,7 +150,7 @@ pub(super) fn assess(
             let mut p = sold.clone();
             p.key.line.label = kind.rate_label.into();
             p.key.unit = kind.unit.rate_unit().into();
-            Some((sold, equality_target(draft, f.span, &p)?, kind))
+            Some((sold, targets.get(f.span, &p)?, kind))
         })
     })?;
     let mut evidence: Vec<_> = cells

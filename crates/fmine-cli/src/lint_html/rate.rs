@@ -70,7 +70,7 @@ fn printed(source: &HtmlClaim, rate: bool) -> Result<Printed, Refusal> {
 }
 
 pub(super) fn finding(
-    draft: &str,
+    targets: &mut EqualityTargets<'_>,
     finding: &LintFinding,
     snapshot: &HtmlClaimsReport,
 ) -> Result<Option<(String, String)>, Refusal> {
@@ -80,7 +80,7 @@ pub(super) fn finding(
     let Some((prototype, target, family)) = snapshot.claims.iter().find_map(|source| {
         Some((
             source,
-            equality_target(draft, finding.span, &source.cell)?,
+            targets.get(finding.span, &source.cell)?,
             family(&source.cell)?,
         ))
     }) else {
