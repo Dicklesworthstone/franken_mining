@@ -182,15 +182,17 @@ pub fn evaluate_named_action(
                 }
             }
             _ => {
-                let selected_lot = action.strip_prefix("hold-back:").ok_or_else(|| {
-                    missing("use all-feed, hold-back:<lot-id>, or the partial holdback action from the recovery card")
-                })?;
-                if !lots
-                    .iter()
-                    .any(|row| row.held_back.as_deref() == Some(selected_lot))
+                if !action.starts_with(crate::bounds::parcels::WHOLE_HOLDBACK_ACTION_PREFIX) {
+                    return Err(missing(
+                        "use all-feed, hold-back:<lot-id>, or the partial holdback action from the recovery card",
+                    ));
+                }
+                if !card
+                    .feed_journal_actions()
+                    .any(|(_, candidate)| candidate.as_deref() == Some(action))
                 {
                     return Err(missing(
-                        "selected feed lot is absent from the evaluated worksheet",
+                        "selected feed lot is absent or its journal action exceeds the ID limit",
                     ));
                 }
             }

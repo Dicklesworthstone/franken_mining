@@ -2229,11 +2229,27 @@ fn feed_choices_replay_the_original_comparison_and_keep_refusals_atomic() {
         "FMINE-REF-506",
     );
     let mut pin = f.initial;
-    let actions = [
-        "all-feed",
-        "hold-back:high-grade-pocket",
-        "hold-back:base-stockpile",
-    ];
+    let actions: Vec<_> = json
+        .get("feed_journal_actions")
+        .expect("recovery CLI lists exact whole-feed actions")
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row.get("action").unwrap().as_str().unwrap())
+        .collect();
+    assert_eq!(
+        actions,
+        [
+            "all-feed",
+            "hold-back:base-stockpile",
+            "hold-back:high-grade-pocket",
+            "hold-back:marginal-pad",
+        ]
+    );
+    let markdown = comparison.rendered_markdown.as_ref().unwrap();
+    for action in &actions {
+        assert!(markdown.contains(&format!("`{action}`")));
+    }
     for (i, action) in actions.iter().enumerate() {
         let recorded = successful(execute_with_clock(
             &f.record(pin, &format!("shift-{i}"), action),
@@ -2281,6 +2297,58 @@ fn feed_choices_replay_the_original_comparison_and_keep_refusals_atomic() {
             sha256(bytes.as_bytes()).to_hex()
         );
     }
+}
+
+#[test]
+fn whole_feed_actions_respect_the_decision_journal_id_boundary() {
+    let f = Fixture::new();
+    let max_id_bytes = fmine_decide::card::model::JOURNAL_CHOICE_MAX_BYTES - "hold-back:".len();
+    let fits = "a".repeat(max_id_bytes);
+    let too_long = "b".repeat(max_id_bytes + 1);
+    let worksheet = SHIFT_FEED
+        .replace("high-grade-pocket", &fits)
+        .replace("marginal-pad", &too_long);
+    fs::write(&f.model, &worksheet).unwrap();
+    let (envelope, _) = fmine_cli::invoke(
+        &[
+            "decide".into(),
+            "recovery-bounds".into(),
+            f.model.display().to_string(),
+        ],
+        &f.root,
+    );
+    let comparison = successful(envelope);
+    let payload = parse_json(comparison.payload_json.as_bytes()).unwrap();
+    let choices = json_field(&payload, &["feed_journal_actions"])
+        .as_array()
+        .unwrap();
+    let action_for = |lot: &str| {
+        let row = choices
+            .iter()
+            .find(|row| json_field(row, &["held_back"]).as_str() == Some(lot))
+            .expect("every evaluated lot has a choice row");
+        json_field(row, &["action"])
+    };
+    let action = action_for(&fits).as_str().unwrap();
+    assert_eq!(action, format!("hold-back:{fits}"));
+    assert_eq!(
+        action.len(),
+        fmine_decide::card::model::JOURNAL_CHOICE_MAX_BYTES
+    );
+    assert_eq!(action_for(&too_long), &Json::Null);
+    let markdown = comparison.rendered_markdown.as_ref().unwrap();
+    assert!(markdown.contains("Action ID exceeds the journal limit"));
+    assert!(!markdown.contains(&format!("`hold-back:{too_long}`")));
+    f.refuses_without_append(
+        &f.record(f.initial, "too-long", &format!("hold-back:{too_long}")),
+        180,
+        "FMINE-REF-107",
+    );
+    successful(execute_with_clock(
+        &f.record(f.initial, "at-limit", action),
+        &f.root,
+        &Clock(210),
+    ));
 }
 
 #[test]

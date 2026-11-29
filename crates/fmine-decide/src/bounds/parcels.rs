@@ -74,6 +74,15 @@ pub struct PartialHoldback {
 }
 
 pub(crate) const PARTIAL_HOLDBACK_ACTION_PREFIX: &str = "hold-back-partial:";
+pub(crate) const WHOLE_HOLDBACK_ACTION_PREFIX: &str = "hold-back:";
+
+pub(super) fn whole_feed_action(held_back: Option<&str>) -> Option<String> {
+    let action = held_back.map_or_else(
+        || "all-feed".into(),
+        |lot| format!("{WHOLE_HOLDBACK_ACTION_PREFIX}{lot}"),
+    );
+    (action.len() <= JOURNAL_CHOICE_MAX_BYTES).then_some(action)
+}
 
 impl PartialHoldback {
     /// Bind the named lot and the exact evaluated fraction to the journal choice.
@@ -95,10 +104,9 @@ impl PartialHoldback {
     pub(super) fn selection_action(&self) -> Option<String> {
         let fraction = self.minimum.as_ref().ok()?.fraction;
         if fraction == ZERO {
-            Some("all-feed".into())
+            whole_feed_action(None)
         } else if fraction == ONE {
-            let action = format!("hold-back:{}", self.lot);
-            (action.len() <= JOURNAL_CHOICE_MAX_BYTES).then_some(action)
+            whole_feed_action(Some(&self.lot))
         } else {
             self.journal_action()
         }

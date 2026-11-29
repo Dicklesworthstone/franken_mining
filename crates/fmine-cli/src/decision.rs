@@ -58,14 +58,34 @@ pub(crate) fn execute(model: &Path, root: &Path, view: View) -> Envelope {
             "decision model",
             "declared decision model",
         )?;
-        let (json, markdown, journal_action) = if recovery_bounds {
+        let (json, markdown, action_fields) = if recovery_bounds {
             let inputs = bounds::model::parse(&text, source.clone())?;
             let evaluated = bounds::evaluate(&inputs)?;
-            let journal_action = match evaluated.summary().partial_holdbacks.as_slice() {
-                [option] => option.journal_action(),
-                _ => None,
-            };
-            (evaluated.to_json(), evaluated.to_markdown(), journal_action)
+            let mut action_fields = String::new();
+            if let [option] = evaluated.summary().partial_holdbacks.as_slice()
+                && let Some(action) = option.journal_action()
+            {
+                action_fields.push_str(&format!(
+                    "\"partial_holdback_action\":{},",
+                    json_string(&action)
+                ));
+            }
+            if !evaluated.summary().parcel_cases.is_empty() {
+                let choices = evaluated
+                    .feed_journal_actions()
+                    .map(|(case, action)| {
+                        let held_back = case
+                            .held_back
+                            .as_deref()
+                            .map_or_else(|| "null".into(), json_string);
+                        let action = action.as_deref().map_or_else(|| "null".into(), json_string);
+                        format!(r#"{{"held_back":{held_back},"action":{action}}}"#)
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",");
+                action_fields.push_str(&format!("\"feed_journal_actions\":[{choices}],"));
+            }
+            (evaluated.to_json(), evaluated.to_markdown(), action_fields)
         } else {
             let inputs = card::model::parse(&text, source.clone())?;
             let evaluated = card::evaluate(&inputs)?;
@@ -79,13 +99,10 @@ pub(crate) fn execute(model: &Path, root: &Path, view: View) -> Envelope {
             } else {
                 evaluated.to_markdown()
             };
-            (evaluated.to_json(), markdown, None)
+            (evaluated.to_json(), markdown, String::new())
         };
-        let action_field = journal_action.map_or_else(String::new, |action| {
-            format!("\"partial_holdback_action\":{},", json_string(&action))
-        });
         let payload = format!(
-            "{{\"mode\":\"{mode}\",\"source\":{},{action_field}\"card\":{}}}",
+            "{{\"mode\":\"{mode}\",\"source\":{},{action_fields}\"card\":{}}}",
             worksheet_input::source_json(&source, text.len()),
             json,
         );

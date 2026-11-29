@@ -339,6 +339,15 @@ fn windows_json(rule: &str, windows: super::Result<super::ShareWindows>) -> Stri
 }
 
 impl BoundCard {
+    /// Evaluated whole-feed choices with their exact journal actions, when the action fits.
+    /// Actions are a view of the comparison and do not enter the bound card's digest.
+    pub fn feed_journal_actions(&self) -> impl Iterator<Item = (&FeedCase, Option<String>)> + '_ {
+        self.summary().parcel_cases.iter().map(|case| {
+            let action = super::parcels::whole_feed_action(case.held_back.as_deref());
+            (case, action)
+        })
+    }
+
     /// Deterministic exact report; the digest binds full input metadata and the checked summary.
     #[must_use]
     pub fn to_json(&self) -> String {
@@ -406,8 +415,8 @@ impl BoundCard {
             };
         write_windows(&mut out, self.share_ranges());
         if !summary.parcel_cases.is_empty() {
-            out.push_str("\n## Whole-lot holdbacks\n\nEach row uses the remaining feed without replacement. Forgone metal is the recovery lost this period with the same feed and recovery assumptions. Recovery percentages are rounded for display. Verdicts use the exact bounds in the JSON card. Record the selected row with `decide journal record --action all-feed` or `--action hold-back:<lot-id>`.\n\n| Feed scenario | Dry tonnes | Contained metal (g) | Recovered metal (g) | Forgone metal (g) | Recovery (%) | Target verdict |\n|---|---:|---:|---:|---:|---:|---|\n");
-            for case in &summary.parcel_cases {
+            out.push_str("\n## Whole-lot holdbacks\n\nEach row uses the remaining feed without replacement. Forgone metal is the recovery lost this period with the same feed and recovery assumptions. Recovery percentages are rounded for display. Verdicts use the exact bounds in the JSON card. Pass the selected row's journal action to `decide journal record --action`.\n\n| Feed scenario | Dry tonnes | Contained metal (g) | Recovered metal (g) | Forgone metal (g) | Recovery (%) | Target verdict | Journal action |\n|---|---:|---:|---:|---:|---:|---|---|\n");
+            for (case, action) in self.feed_journal_actions() {
                 let label = case
                     .held_back
                     .as_ref()
@@ -419,9 +428,13 @@ impl BoundCard {
                     ),
                     Err(e) => ("—".into(), format!("{} · {}", e.code, md(&e.what))),
                 };
+                let action = action.map_or_else(
+                    || "Action ID exceeds the journal limit".into(),
+                    |id| format!("`{id}`"),
+                );
                 let _ = writeln!(
                     out,
-                    "| {label} | {} | {} | {} | {} | {recovery} | {status} |",
+                    "| {label} | {} | {} | {} | {} | {recovery} | {status} | {action} |",
                     lot_range(case.dry_tonnes, short_decimal),
                     lot_range(case.contained_grams, short_decimal),
                     lot_range(case.recovered_grams, short_decimal),

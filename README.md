@@ -3095,8 +3095,11 @@ held and retained dry tonnes, recovered metal and forgone recovery. It can also 
 already meets the target, or that splitting this lot cannot guarantee it with positive retained metal. This
 calculation assumes the split preserves grade and recovery bounds, with no replacement feed.
 
-Record the chosen scenario with `decide journal record`. For a partial split, copy the action from
-Markdown or the `payload.partial_holdback_action` JSON field. The 85% example gives
+Record the chosen scenario with `decide journal record`. For all feed or a whole-lot holdback, copy
+the journal action from the Markdown row or match `held_back` in `payload.feed_journal_actions`.
+The full-feed row has `held_back: null`, and rows whose action exceeds the journal limit have `action: null`.
+For a proper partial split, copy the action from Markdown or the `payload.partial_holdback_action` JSON field.
+The 85% example gives
 `--action hold-back-partial:high-grade-pocket:71/72`. The journal checks the named lot and exact fraction
 against the current worksheet before it appends. Use `--action all-feed` for the full feed or a zero
 split, and `--action hold-back:<lot-id>` for a whole-lot holdback or a full split. Journal action IDs
