@@ -31,4 +31,5 @@ fmine-lab = { path = "../fmine-lab" }
 fmine-optimize = { path = "../fmine-optimize" }
 fmine-projection = { path = "../fmine-projection" }
 fmine-recon = { path = "../fmine-recon" }
+fmine-reserves = { path = "../fmine-reserves" }
 fmine-units = { path = "../fmine-units" }

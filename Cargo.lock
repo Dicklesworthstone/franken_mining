@@ -1143,6 +1143,7 @@ dependencies = [
  "fmine-optimize",
  "fmine-projection",
  "fmine-recon",
+ "fmine-reserves",
  "fmine-sync",
  "fmine-units",
 ]

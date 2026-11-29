@@ -19,6 +19,7 @@ pub mod ledger;
 pub mod ownership;
 pub mod register;
 pub mod render;
+pub mod replay;
 pub mod rollforward;
 pub mod support_pack;
 
