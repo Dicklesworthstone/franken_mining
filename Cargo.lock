@@ -2911,6 +2911,7 @@ dependencies = [
  "fmine-cli",
  "fmine-core",
  "fmine-evidence",
+ "fmine-fa-bridge",
  "fmine-gen",
  "fmine-io",
  "fmine-lp",

@@ -351,6 +351,9 @@ fn main() -> ExitCode {
                 if let Ok(line) = xtask::check_books(&root) {
                     println!("{line}");
                 }
+                if let Ok(line) = xtask::check_posting_automaton(&root) {
+                    println!("{line}");
+                }
                 if let Ok(report) = xtask::refusals::check_refusals(&root) {
                     println!("{}", report.log_line());
                     for w in &report.warnings {

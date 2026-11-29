@@ -202,6 +202,7 @@ Not applicable: no Claims are emitted.
 - `check_sources_registry(root: &Path) -> Result<Vec<String>, Vec<String>>` (`registry-check`): on success, one `{"stage":"registry",…}` JSON log line per `registries/sources/*.toml`.
 - `check_calendars(root: &Path) -> Result<String, Vec<String>>` (BD-029). `check-all` runs it and prints `{"check":"calendars","sites","tzdata"}`. `fmine_registry::calendars::load_site_calendars` must join `registries/calendars.toml` with the zone snapshot `registries/zones.toml`.
 - `check_books(root: &Path) -> Result<String, Vec<String>>` (`bd-l7mc.1`). `check-all` runs it and prints `{"registry":"books.toml","rows","fa","erp"}`. `fmine_registry::books::BooksRegistry::load_from_root` validates `franken_accounting/registries/books.toml`.
+- `check_posting_automaton(root: &Path) -> Result<String, Vec<String>>` (`BD-214`, `§26.9 A1`). `check-all` runs it and prints `{"check":"a1-posting","states","transitions","reachable","fa_reachable","erp_reachable","non_terminal","max_live_obligations","max_live_originals"}`. `fmine_fa_bridge::check_a1` validates `registries/automata/posting.toml`.
 - `refusals::{check_refusals, gen_refusals}` (BD-328). The commands are `check-refusals` and `gen-refusals`; `check-all` runs the check and prints `{"check":"check-refusals","rows","active","proposed","reserved",…}`.
   - `gen_refusals` renders `registries/refusals.toml` (schema 2) into the `RefusalCode` enum and `CATALOG`, and writes the file only when its text changes.
   - `check_refusals` fails unless all of these hold:

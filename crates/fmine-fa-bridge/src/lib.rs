@@ -1,11 +1,17 @@
-//! FrankenMining Bullion accounting bridge (`§21.3`, `ADR-ERP-MIRROR-01`, `bd-l7mc`).
+//! FrankenMining Bullion accounting bridge (`§21.3`, `ADR-ERP-MIRROR-01`, `bd-l7mc`, `BD-214`).
 //!
 //! Determinism: Exact
 
+pub mod automaton;
 pub mod erp_match;
 pub mod token;
 pub mod trunk_guard;
 
+pub use automaton::{
+    A1Report, AUTOMATON_SCHEMA_VERSION, AutomatonLoadError, AutomatonMode, ModeScope,
+    ObligationCounts, ObligationLedger, POSTING_AUTOMATON_REL_PATH, PostingAutomaton, SlotRuntime,
+    StateKind, StateSpec, TransitionLogEntry, TransitionSpec, check_a1,
+};
 pub use erp_match::{
     AccountI2, ManualMatchAttestation, MatchItem, MatchReport, MatchState, PostingLeg, Proposal,
     RawSapExtractRow, ReversalLink, ReviewedWorkpaper, SapLine, match_period,

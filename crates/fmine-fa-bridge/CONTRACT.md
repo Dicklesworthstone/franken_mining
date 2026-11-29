@@ -7,20 +7,23 @@ The Bullion accounting bridge (`§21.3`, `ADR-ERP-MIRROR-01`, `bd-l7mc`): enforc
 - **Layer:** V
 - **Subsystem:** Bullion
 - **LOC budget:** 15,000 planned / 17,000 ceiling
-- **Allowed Module Families:** `["erp_match", "token", "trunk_guard"]`
+- **Allowed Module Families:** `["automaton", "erp_match", "token", "trunk_guard"]`
 
 ## 2. Inputs
 - Validated `BookRow` entries from `fmine_registry::books::BooksRegistry` (`franken_accounting/registries/books.toml`, `schema_version = 1`).
+- `registries/automata/posting.toml` (`schema_version = 1`), parsed under `fmine_registry::toml_subset`.
 - `TrunkChannel` (`BridgePost` or `ErpMirror`) and `TrunkPostIntent` (`book_id`, `period`, `idempotency_key` ≤ 64 bytes per FA `limits.toml`, `intent_path`, `workpaper_digest`).
 - `SiteExtractProfile` (`token_column`, `fm_doc_type`), `ReviewedWorkpaper`s, sanitized `SapLine`s (in exact signed integer minor units `i128`; raw SAP personal user fields are dropped on ingest), and optional explicit human `ManualMatchAttestation`s.
 - Dependencies: `fmine-core`, `fmine-evidence`, `fmine-registry` (`V -> S0`).
 
 ## 3. Outputs
+- `PostingAutomaton` / `SlotRuntime` / `TransitionLogEntry` / `A1Report` (`automaton` module, `BD-214`): single table-driven `step(state, event)` state transitions, Petri obligation conservation ledger, deterministic BLAKE3 replay digests, and `§26.9 A1` static verification reports.
 - `Result<FaCommand, Refusal>` from `plan_trunk_post`: either an explicit `fa --json` argv specification (`FaCommand`) or a typed `fmine_evidence::Refusal` returned before any `FaCommand` exists.
 - Deterministic 12-character RFC 4648 base32 origin `Token`s (`"FM"` + 10 base32 chars = 50 bits of `BLAKE3`) from `issue_token`.
 - `MatchReport` from `match_period` / `match_period_with_attestations`, carrying all 10 `MatchState`s, advisory `Proposal`s, explicit `ReversalLink`s, per-account exact `AccountI2` bridges, and structured JSON debug log lines. No `Claim`s are emitted directly.
 
 ## 4. Invariants
+- **A1 protocol-automaton checks (`BD-214`, `§26.9 A1`, `PO-BED-4`, `PO-BED-5`, `PO-BED-9`):** every declared state is reachable; no non-terminal state is dead; every non-terminal state has an explicit cancel edge resolving live obligations; `reserved == committed + aborted + live` per obligation kind and path-independent live-obligation sets hold across every reachable state (`0` live on quiescent states); `live_originals <= 1` per slot; `erp` mode never reaches `PlannedAtFa` or `Committed`; and transition logs replay deterministically across 1,000 `PhiloxStream` seeds (`automaton::tests::test_workspace_posting_automaton_passes_all_a1_checks`, `test_erp_mode_refuses_fa_trunk_transitions_and_reaches_matched_or_exception`, `test_1000_seeded_philox_traces_replay_deterministically_and_conserve_obligations`, `test_a1_catches_unreachable_dead_uncancellable_leaky_and_erp_escape_mutations`).
 - **Rule I3 (one channel per amount, `ADR-ERP-MIRROR-01`):** for any `BookRow` with `LedgerOfRecord::Erp(_)`, `plan_trunk_post(book, TrunkChannel::BridgePost, intent)` refuses before constructing any `FaCommand` (`trunk_guard::tests::test_erp_book_refuses_bridge_trunk_post_before_any_fa_command`).
 - **Mode/channel exclusivity:** `LedgerOfRecord::Fa` accepts `TrunkChannel::BridgePost` and refuses `TrunkChannel::ErpMirror`; `LedgerOfRecord::Erp(_)` accepts `TrunkChannel::ErpMirror` and refuses `TrunkChannel::BridgePost` (`trunk_guard::tests::test_fa_book_bridge_post_planned`, `test_erp_book_mirror_post_planned`, `test_fa_book_refuses_erp_mirror_channel`).
 - **Intent/book integrity:** mismatched `intent.book_id != book.book_id`, empty `period`/`intent_path`/`idempotency_key`, or `idempotency_key.len() > 64` are refused before constructing any `FaCommand` (`trunk_guard::tests::test_mismatched_book_id_and_overlong_key_refused`).
@@ -53,17 +56,19 @@ Command-planning gate (`FaCommand` / `Refusal`) and deterministic reconciliation
 
 ## 10. Known gaps
 - Mirror entry planner, `I1` `fa assert-balance` attestation, and `FA-ACC-14` (`bd-l7mc.3`).
-- Posting-slot automaton (`BD-214`), `fa --json` subprocess client (`BD-215`), signed intent outbox (`BD-216`), and Merkle folding (`BD-217`).
+- `fa --json` subprocess client (`BD-215`), signed intent outbox (`BD-216`), and Merkle folding (`BD-217`).
 - Recording immutable `ledger_of_record` mode in the book's first outbox record (`BD-216`).
 - Verification of which SAP extract fields and lengths survive in pilot extracts (`OPEN` until pilot extracts exist).
 - Dedicated 1xx refusal number for rule `I3` (`OPEN`, `BD-328`; currently emits active 1xx `FMINE-REF-101`, exit `3`).
 
 ## 11. Public API
 - Re-exports from `fmine-registry`: `BookRow`, `BooksRegistry`, `LedgerOfRecord`.
+- `automaton::{AutomatonMode, ModeScope, StateKind, StateSpec, TransitionSpec, AutomatonLoadError, PostingAutomaton, ObligationCounts, ObligationLedger, TransitionLogEntry, SlotRuntime, A1Report, POSTING_AUTOMATON_REL_PATH, AUTOMATON_SCHEMA_VERSION, check_a1}`.
 - `trunk_guard::{TrunkChannel, TrunkPostIntent, FaCommand, FA_MAX_IDEMPOTENCY_KEY_BYTES, plan_trunk_post}`.
 - `token::{Token, TokenBinding, TokenRegistry, SiteExtractProfile, ORIGIN_TOKEN_DOMAIN, ORIGIN_TOKEN_LEN, derive_token, issue_token}`.
 - `erp_match::{PostingLeg, ReviewedWorkpaper, RawSapExtractRow, SapLine, ManualMatchAttestation, MatchState, ReversalLink, Proposal, MatchItem, AccountI2, MatchReport, match_period, match_period_with_attestations}`.
 
 ## 12. Proof obligations
+- `BD-214` / `§26.9 A1` / `PO-BED-4` / `PO-BED-5` / `PO-BED-9`: `automaton::tests::test_workspace_posting_automaton_passes_all_a1_checks`, `automaton::tests::test_erp_mode_refuses_fa_trunk_transitions_and_reaches_matched_or_exception`, `automaton::tests::test_1000_seeded_philox_traces_replay_deterministically_and_conserve_obligations`, `automaton::tests::test_a1_catches_unreachable_dead_uncancellable_leaky_and_erp_escape_mutations`.
 - `ADR-ERP-MIRROR-01` / `I3` (`bd-l7mc.1`): `trunk_guard::tests::test_erp_book_refuses_bridge_trunk_post_before_any_fa_command`, `trunk_guard::tests::test_fa_book_bridge_post_planned`, `trunk_guard::tests::test_erp_book_mirror_post_planned`, `trunk_guard::tests::test_fa_book_refuses_erp_mirror_channel`, `trunk_guard::tests::test_mismatched_book_id_and_overlong_key_refused`.
 - `ADR-ERP-MIRROR-01` / `I2` (`bd-l7mc.2`): `token::tests::test_token_deterministic`, `token::tests::test_token_g0_g1_differ`, `token::tests::test_token_collision_refused_at_issue`, `token::tests::test_token_depends_on_workpaper_digest`, `erp_match::tests::test_worked_example_2027_p03_known_answers`, `erp_match::tests::test_state_matched`, `erp_match::tests::test_state_amount_differs`, `erp_match::tests::test_state_partial`, `erp_match::tests::test_state_duplicate`, `erp_match::tests::test_state_reversed`, `erp_match::tests::test_state_unposted`, `erp_match::tests::test_state_foreign_token`, `erp_match::tests::test_state_doctype_without_token`, `erp_match::tests::test_state_token_without_doctype`, `erp_match::tests::test_proposal_requires_person_confirmation`, `erp_match::tests::test_stripped_token_never_double_counts`, `erp_match::tests::test_token_on_two_documents_flagged`, `erp_match::tests::test_edited_amount_is_amount_differs`.

@@ -1,0 +1,330 @@
+# registries/automata/posting.toml — Posting-slot protocol automaton
+# (plan §21.3.4, §26.9 A1, PO-BED-4, PO-BED-5, ADR-ERP-MIRROR-01, BD-214).
+#
+# Strict TOML subset (fmine-registry::toml_subset): top-level metadata, [[state]] rows, and
+# [[transition]] rows. Every runtime transition passes through the single table-driven
+# PostingAutomaton::step(state, event) entrypoint; there are no ad-hoc state flips.
+#
+# Invariants verified by A1 CI checks (xtask check-all):
+#   1. Every declared state is reachable from initial state "Planned".
+#      In mode = "erp", PlannedAtFa and Committed (and all FA-only states) are unreachable (I3).
+#   2. No non_terminal state is dead (each has at least one non-cancel forward edge).
+#   3. Every non_terminal state has an explicit cancel edge resolving any live obligation.
+#   4. Petri token conservation holds per obligation kind: reserved = committed + aborted + live,
+#      every reachable state has a unique path-independent live-obligation set (at most 1 token),
+#      all terminal/terminal_live states hold zero live obligations, and live_originals <= 1.
+#   5. Transition logs replay deterministically to the same state, obligations and BLAKE3 digest.
+
+schema_version = 1
+automaton_id = "posting"
+initial_state = "Planned"
+
+# --- States ---
+
+[[state]]
+name = "Planned"
+kind = "initial"
+mode_scope = "any"
+
+[[state]]
+name = "Prepared"
+kind = "non_terminal"
+mode_scope = "any"
+
+[[state]]
+name = "Imported"
+kind = "non_terminal"
+mode_scope = "any"
+
+[[state]]
+name = "Reviewed"
+kind = "non_terminal"
+mode_scope = "any"
+
+[[state]]
+name = "PlannedAtFa"
+kind = "non_terminal"
+mode_scope = "fa"
+
+[[state]]
+name = "Indeterminate"
+kind = "non_terminal"
+mode_scope = "fa"
+
+[[state]]
+name = "Replan"
+kind = "non_terminal"
+mode_scope = "fa"
+
+[[state]]
+name = "Committed"
+kind = "terminal_live"
+mode_scope = "fa"
+
+[[state]]
+name = "Drift"
+kind = "non_terminal"
+mode_scope = "fa"
+
+[[state]]
+name = "Refused"
+kind = "terminal"
+mode_scope = "fa"
+
+[[state]]
+name = "Alarm"
+kind = "terminal"
+mode_scope = "fa"
+
+[[state]]
+name = "Replaced"
+kind = "terminal"
+mode_scope = "fa"
+
+[[state]]
+name = "Adjusted"
+kind = "terminal"
+mode_scope = "fa"
+
+[[state]]
+name = "HandedToController"
+kind = "non_terminal"
+mode_scope = "erp"
+
+[[state]]
+name = "MatchedInErp"
+kind = "terminal"
+mode_scope = "erp"
+
+[[state]]
+name = "Exception"
+kind = "terminal"
+mode_scope = "erp"
+
+[[state]]
+name = "Cancelled"
+kind = "terminal"
+mode_scope = "any"
+
+# --- Shared front-end transitions (FA and ERP modes) ---
+
+[[transition]]
+from = "Planned"
+event = "prepare"
+to = "Prepared"
+guard_mode = "any"
+is_cancel = "no"
+reserve = "OB-PREP"
+
+[[transition]]
+from = "Planned"
+event = "cancel"
+to = "Cancelled"
+guard_mode = "any"
+is_cancel = "yes"
+
+[[transition]]
+from = "Prepared"
+event = "import"
+to = "Imported"
+guard_mode = "any"
+is_cancel = "no"
+commit = "OB-PREP"
+reserve = "OB-REVIEW"
+
+[[transition]]
+from = "Prepared"
+event = "cancel"
+to = "Cancelled"
+guard_mode = "any"
+is_cancel = "yes"
+abort = "OB-PREP"
+
+[[transition]]
+from = "Imported"
+event = "review"
+to = "Reviewed"
+guard_mode = "any"
+is_cancel = "no"
+commit = "OB-REVIEW"
+
+[[transition]]
+from = "Imported"
+event = "cancel"
+to = "Cancelled"
+guard_mode = "any"
+is_cancel = "yes"
+abort = "OB-REVIEW"
+
+[[transition]]
+from = "Reviewed"
+event = "cancel"
+to = "Cancelled"
+guard_mode = "any"
+is_cancel = "yes"
+
+# --- FA-mode trunk posting branch (ledger_of_record = "fa") ---
+
+[[transition]]
+from = "Reviewed"
+event = "dry_run"
+to = "PlannedAtFa"
+guard_mode = "fa"
+is_cancel = "no"
+reserve = "OB-POST"
+
+[[transition]]
+from = "PlannedAtFa"
+event = "commit_ok"
+to = "Committed"
+guard_mode = "fa"
+is_cancel = "no"
+commit = "OB-POST"
+grants_live_original = "yes"
+
+[[transition]]
+from = "PlannedAtFa"
+event = "fa_refused"
+to = "Refused"
+guard_mode = "fa"
+is_cancel = "no"
+abort = "OB-POST"
+
+[[transition]]
+from = "PlannedAtFa"
+event = "fa_conflict_replan"
+to = "Replan"
+guard_mode = "fa"
+is_cancel = "no"
+abort = "OB-POST"
+
+[[transition]]
+from = "PlannedAtFa"
+event = "fa_conflict_alarm"
+to = "Alarm"
+guard_mode = "fa"
+is_cancel = "no"
+abort = "OB-POST"
+
+[[transition]]
+from = "PlannedAtFa"
+event = "commit_timeout"
+to = "Indeterminate"
+guard_mode = "fa"
+is_cancel = "no"
+
+[[transition]]
+from = "PlannedAtFa"
+event = "cancel"
+to = "Cancelled"
+guard_mode = "fa"
+is_cancel = "yes"
+abort = "OB-POST"
+
+[[transition]]
+from = "Indeterminate"
+event = "reconcile_committed"
+to = "Committed"
+guard_mode = "fa"
+is_cancel = "no"
+commit = "OB-POST"
+grants_live_original = "yes"
+
+[[transition]]
+from = "Indeterminate"
+event = "reconcile_absent"
+to = "Planned"
+guard_mode = "fa"
+is_cancel = "no"
+abort = "OB-POST"
+
+[[transition]]
+from = "Indeterminate"
+event = "cancel"
+to = "Cancelled"
+guard_mode = "fa"
+is_cancel = "yes"
+abort = "OB-POST"
+
+[[transition]]
+from = "Replan"
+event = "dry_run"
+to = "PlannedAtFa"
+guard_mode = "fa"
+is_cancel = "no"
+reserve = "OB-POST"
+
+[[transition]]
+from = "Replan"
+event = "cancel"
+to = "Cancelled"
+guard_mode = "fa"
+is_cancel = "yes"
+
+[[transition]]
+from = "Committed"
+event = "recompute_differs"
+to = "Drift"
+guard_mode = "fa"
+is_cancel = "no"
+reserve = "OB-DRIFT"
+
+[[transition]]
+from = "Drift"
+event = "replace_open_period"
+to = "Replaced"
+guard_mode = "fa"
+is_cancel = "no"
+commit = "OB-DRIFT"
+
+[[transition]]
+from = "Drift"
+event = "adjust_closed_period"
+to = "Adjusted"
+guard_mode = "fa"
+is_cancel = "no"
+commit = "OB-DRIFT"
+
+[[transition]]
+from = "Drift"
+event = "cancel"
+to = "Committed"
+guard_mode = "fa"
+is_cancel = "yes"
+abort = "OB-DRIFT"
+
+# --- ERP-mode branch (ledger_of_record = "erp:<system>"; ADR-ERP-MIRROR-01) ---
+# Never reaches PlannedAtFa or Committed; Workpaper is handed off by origin token
+# and reconciled against ERP extracts.
+
+[[transition]]
+from = "Reviewed"
+event = "hand_off"
+to = "HandedToController"
+guard_mode = "erp"
+is_cancel = "no"
+reserve = "OB-ERP-RECON"
+
+[[transition]]
+from = "HandedToController"
+event = "match_in_erp"
+to = "MatchedInErp"
+guard_mode = "erp"
+is_cancel = "no"
+commit = "OB-ERP-RECON"
+
+[[transition]]
+from = "HandedToController"
+event = "match_exception"
+to = "Exception"
+guard_mode = "erp"
+is_cancel = "no"
+commit = "OB-ERP-RECON"
+
+[[transition]]
+from = "HandedToController"
+event = "cancel"
+to = "Cancelled"
+guard_mode = "erp"
+is_cancel = "yes"
+abort = "OB-ERP-RECON"

@@ -1080,6 +1080,15 @@ pub fn check_books(root: &Path) -> Result<String, Vec<String>> {
     }
 }
 
+/// `registries/automata/posting.toml` passes all five `§26.9 A1` checks, `PO-BED-4`/`PO-BED-5`, and
+/// `ADR-ERP-MIRROR-01` ERP isolation (`BD-214`).
+pub fn check_posting_automaton(root: &Path) -> Result<String, Vec<String>> {
+    let automaton = fmine_fa_bridge::PostingAutomaton::load_from_root(root)
+        .map_err(|e| vec![format!("check-posting-automaton: {e}")])?;
+    let report = fmine_fa_bridge::check_a1(&automaton)?;
+    Ok(report.log_line())
+}
+
 /// Run all `GATE-LAYERS-00` checks (`BD-015`).
 pub fn check_all(root: &Path) -> Result<LocReport, Vec<String>> {
     let mut all_errors = Vec::new();
@@ -1127,6 +1136,9 @@ pub fn check_all(root: &Path) -> Result<LocReport, Vec<String>> {
         all_errors.extend(e);
     }
     if let Err(e) = check_books(root) {
+        all_errors.extend(e);
+    }
+    if let Err(e) = check_posting_automaton(root) {
         all_errors.extend(e);
     }
     if let Err(e) = refusals::check_refusals(root) {
