@@ -1,4 +1,5 @@
 //! Synthetic known answers and adversarial histories for BD-161; no field-data claim.
+//! Determinism: DeterministicPerIsa
 
 use super::*;
 use crate::bias::{BiasTargetKind, MiningSourceKind, StandaloneNodePrior};

@@ -103,6 +103,22 @@ fn markdown(command: &Command, report: &WaterfallReport) -> String {
     );
     for pair in &report.pairs {
         let _ = writeln!(out, "## {}\n", text(&pair.subject));
+        if !pair.aggregate_perimeters.is_empty() {
+            out.push_str("Declared aggregate accounting bridge. Each member keeps its own printed ownership share; no aggregate grade, recovery or single ownership percentage is inferred. Membership does not establish complete issuer consolidation.\n\n| Period | Region or subtotal | Member | Stated share |\n|---|---|---|---|\n");
+            for perimeter in &pair.aggregate_perimeters {
+                for member in &perimeter.members {
+                    let _ = writeln!(
+                        out,
+                        "| {} | {} | {} | {} |",
+                        perimeter.period.code(),
+                        text(&member.region),
+                        text(&member.subject),
+                        number(member.share)
+                    );
+                }
+            }
+            out.push('\n');
+        }
         match &pair.outcome {
             Err(refusal) => {
                 let _ = writeln!(

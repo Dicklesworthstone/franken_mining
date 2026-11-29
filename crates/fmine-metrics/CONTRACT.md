@@ -642,6 +642,13 @@ The other modules have local errors with no refusal code:
 
 ### Explicit copper cost bridges (BD-064 / BD-333)
 
+DESIGN (BD-064/BD-333): gold waterfall `BasisTag::AttributableAggregate` names an authenticated
+aggregate perimeter supplied by the source adapter. Empty or unequal perimeter identities refuse.
+This basis always uses the signed additive accounting decomposition, even if physical factor values
+are supplied, and never represents a single percentage or authorizes scaling site physical quantities.
+The direct `aggregate_perimeters_force_exact_accounting_and_refuse_basis_substitution` control checks
+independent exact cost/sales effects and preserves independently printed rate gaps.
+
 DESIGN. `lmdi::waterfall::copper::decompose` compares two declared copper C1 or AISC periods in
 USD/lb. Both must name the same definition, ownership basis and signed component population. Inputs
 use USD millions and explicit sold pounds, million pounds or kilotonnes; conversion uses the exact

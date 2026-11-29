@@ -49,7 +49,14 @@ pub enum Factor {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BasisTag {
     Consolidated100,
-    Attributable { share: Rat },
+    Attributable {
+        share: Rat,
+    },
+    /// A caller-authenticated aggregate of different site shares, identified by its full perimeter.
+    /// This is not a single percentage and must never be used to scale a physical site quantity.
+    AttributableAggregate {
+        perimeter: String,
+    },
     Unprinted,
 }
 
@@ -204,6 +211,12 @@ fn check_basis(b: &BasisTag) -> Calc<()> {
                 "waterfall attributable share must be in (0,1]",
             ))
         }
+        BasisTag::AttributableAggregate { perimeter } if perimeter.trim().is_empty() => {
+            Err(Refusal::new(
+                RefusalCode::UndeclaredUnitBasisOrTz107,
+                "waterfall attributable aggregate has no authenticated perimeter",
+            ))
+        }
         _ => Ok(()),
     }
 }
@@ -283,6 +296,10 @@ pub fn decompose_aisc_waterfall(p0: &WaterfallPeriod, p1: &WaterfallPeriod) -> C
         ));
     }
     let mut reasons = Vec::new();
+    if matches!(p0.basis, BasisTag::AttributableAggregate { .. }) {
+        reasons
+            .push("aggregate accounting perimeter: no common physical-factor decomposition".into());
+    }
     for (period, p) in [p0, p1].into_iter().enumerate() {
         let q = bounds(&p.oz_sold)?;
         if q[0].signum() <= 0 {

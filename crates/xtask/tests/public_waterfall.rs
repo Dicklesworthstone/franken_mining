@@ -317,6 +317,328 @@ fn selected_metric(
     .unwrap()
 }
 
+fn aggregate_fixture(
+    mut edit: impl FnMut(&str, &mut Vec<MinimalSheet>),
+) -> (IssuerProfile, Vec<LoadedSource>) {
+    let (mut profile, sources) = fixture(|file, sheets| {
+        if file.ends_with("aisc.xlsx") {
+            let later = file.starts_with("2031");
+            let sheet = &mut sheets[0];
+            sheet
+                .cells
+                .push(("A3".into(), text("($ millions, except per ounce data)")));
+            for (column, subject, multiple) in [
+                ("P", "Region A", 2),
+                ("Q", "Region B", 2),
+                ("R", "Total", 4),
+            ] {
+                sheet.cells.push((format!("{column}2"), text(subject)));
+                let (tcc, sustaining, sold, rate) = if later {
+                    (75, 15, 60, 1501)
+                } else {
+                    (50, 10, 50, 1201)
+                };
+                for (row, amount) in [
+                    (4, 2 * tcc),
+                    (5, -tcc),
+                    (6, tcc),
+                    (7, sustaining),
+                    (8, tcc + sustaining),
+                    (9, sold),
+                ] {
+                    sheet
+                        .cells
+                        .push((format!("{column}{row}"), number(amount * multiple)));
+                }
+                for (row, amount) in [(10, 1000 * tcc / sold), (11, 1000 * tcc / sold), (12, rate)]
+                {
+                    sheet.cells.push((format!("{column}{row}"), number(amount)));
+                }
+            }
+            if later {
+                replace(sheets, "Q2 2031", "G9", number(60));
+            }
+        } else if file == "2031_stats.xlsx" {
+            replace(sheets, "QTD", "D7", number(60));
+            replace(sheets, "Minestats1", "G9", number(60));
+        }
+        edit(file, sheets);
+    });
+    profile
+        .subjects
+        .extend(["Region A".into(), "Region B".into()]);
+    profile.regions = vec!["Region A".into(), "Region B".into()];
+    profile.region_members = [
+        ("Region A", "Lmdi Site"),
+        ("Region A", "Heap Site"),
+        ("Region B", "Zero Site"),
+        ("Region B", "Basis Site"),
+    ]
+    .into_iter()
+    .map(|(region, member)| fmine_public::sources::RegionMemberRow {
+        region: region.into(),
+        member: member.into(),
+        first: "2030Q1".into(),
+        last: None,
+    })
+    .collect();
+    (profile, sources)
+}
+
+#[test]
+fn selected_aggregate_bridges_recover_exact_cost_and_sales_effects_with_source_perimeters() {
+    let (profile, sources) = aggregate_fixture(|_, _| {});
+    let report = assess(&profile, Lane::Synthetic, sources);
+    for metric in [WaterfallMetric::Aisc, WaterfallMetric::TotalCashCost] {
+        let selected = selected_metric(&profile, &report, metric);
+        for subject in ["Region A", "Region B", "Total Gold"] {
+            let pair = site(&selected, subject);
+            let bridge = bridge(&selected, subject);
+            assert_eq!(pair.kind(), "additive_fallback");
+            assert_eq!(pair.aggregate_perimeters.len(), 2);
+            let expected = if metric == WaterfallMetric::Aisc {
+                300
+            } else {
+                250
+            };
+            assert_eq!(bridge.gap().total_delta, Rat::from_integer(expected));
+            let exact_sum = bridge
+                .bars()
+                .iter()
+                .try_fold(Rat::from_integer(0), |sum, bar| {
+                    let BarPoint::Exact(value) = bar.point else {
+                        panic!("aggregate midpoint must be exact")
+                    };
+                    sum.checked_add(value)
+                })
+                .unwrap();
+            assert_eq!(exact_sum, Rat::from_integer(expected));
+            for bar in bridge.bars() {
+                assert!(
+                    bar.enclosure[0] <= bar.point.as_f64()
+                        && bar.point.as_f64() <= bar.enclosure[1]
+                );
+                let share_cells = if subject == "Region B" {
+                    ["2030_stats.xlsx:QTD!A7", "2030_stats.xlsx:QTD!A8"]
+                } else {
+                    ["2030_stats.xlsx:QTD!A5", "2030_stats.xlsx:QTD!A6"]
+                };
+                assert!(
+                    bar.inputs
+                        .iter()
+                        .any(|at| share_cells.contains(&at.as_str()))
+                );
+            }
+            assert!(
+                pair.aggregate_perimeters
+                    .iter()
+                    .flat_map(|p| &p.members)
+                    .all(|m| m.share == Rat::new(1, 2).unwrap())
+            );
+            if metric == WaterfallMetric::Aisc {
+                assert_eq!(bridge.gap().printed_rate_gap_0, Rat::from_integer(1));
+                assert_eq!(bridge.gap().printed_rate_gap_1, Rat::from_integer(1));
+                for (id, expected) in [
+                    (
+                        "line:total_cash_costs_aggregate",
+                        Rat::new(1375, 3).unwrap(),
+                    ),
+                    ("line:minesite sustaining#0", Rat::new(275, 3).unwrap()),
+                    ("volume", Rat::from_integer(-250)),
+                ] {
+                    assert_eq!(
+                        bridge.bars().iter().find(|b| b.id == id).unwrap().point,
+                        BarPoint::Exact(expected)
+                    );
+                }
+            }
+        }
+        assert!(selected.to_json().contains("\"aggregate_perimeters\""));
+    }
+    // Automatic assurance and each existing site retain their old scope and numerical behavior.
+    assert!(site(&report.waterfall, "Region A").outcome.is_err());
+    assert!(
+        report
+            .waterfall
+            .pairs
+            .iter()
+            .all(|p| p.aggregate_perimeters.is_empty())
+    );
+    let selected = selected_metric(&profile, &report, WaterfallMetric::Aisc);
+    for subject in SITES {
+        assert_eq!(
+            site(&selected, subject).kind(),
+            site(&report.waterfall, subject).kind()
+        );
+        if let (Ok(a), Ok(b)) = (
+            &site(&selected, subject).outcome,
+            &site(&report.waterfall, subject).outcome,
+        ) {
+            assert_eq!(a, b);
+        }
+    }
+}
+
+#[test]
+fn aggregate_names_preserve_existing_site_header_selection_and_digest() {
+    let (profile, sources) = fixture(|file, sheets| {
+        if file.ends_with("aisc.xlsx") {
+            for col in 2..=10 {
+                sheets[0]
+                    .cells
+                    .push((format!("{}3", col_index_to_letters(col)), text("Total")));
+            }
+        }
+    });
+    let report = assess(&profile, Lane::Synthetic, sources);
+    let selected = selected_metric(&profile, &report, WaterfallMetric::Aisc);
+    assert_eq!(selected.to_json(), report.waterfall.to_json());
+    assert_eq!(selected.digest(), report.waterfall.digest());
+}
+
+#[test]
+fn aggregate_bridges_refuse_changed_maps_overlapping_members_and_changed_shares() {
+    for fault in ["map", "overlap", "share", "status", "omitted"] {
+        let (mut profile, sources) = aggregate_fixture(|file, sheets| {
+            if fault == "share" && file == "2031_stats.xlsx" {
+                replace(sheets, "QTD", "A5", text("Lmdi Site (75%)"));
+            }
+        });
+        match fault {
+            "map" => {
+                profile.region_members[0].last = Some("2030Q2".into());
+                profile
+                    .region_members
+                    .push(fmine_public::sources::RegionMemberRow {
+                        region: "Region A".into(),
+                        member: "Zero Site".into(),
+                        first: "2031Q1".into(),
+                        last: None,
+                    });
+            }
+            "overlap" => profile.region_members[2].member = "Lmdi Site".into(),
+            "omitted" => profile
+                .region_members
+                .retain(|row| row.member != "Heap Site"),
+            "status" => profile
+                .subject_statuses
+                .push(fmine_public::key::SubjectStatus {
+                    subject: "Lmdi Site".into(),
+                    kind: fmine_public::key::StatusKind::Withheld,
+                    first: (2031, 4),
+                    last: Some((2031, 6)),
+                    evidence: "synthetic partial reporting".into(),
+                }),
+            _ => {}
+        }
+        let report = assess(&profile, Lane::Synthetic, sources);
+        let result = selected_metric(&profile, &report, WaterfallMetric::Aisc);
+        assert!(site(&result, "Total Gold").outcome.is_err(), "{fault}");
+        if !matches!(fault, "overlap" | "omitted") {
+            assert!(site(&result, "Region A").outcome.is_err(), "{fault}");
+        }
+    }
+}
+
+#[test]
+fn aggregate_bridges_require_explicit_units_and_original_sources() {
+    for fault in ["currency", "denominator", "title", "missing", "duplicate"] {
+        let (profile, mut sources) = aggregate_fixture(|file, sheets| {
+            if file == "2031_aisc.xlsx" {
+                match fault {
+                    "currency" => {
+                        replace(sheets, "Q2 2031", "A3", text("(Canadian dollars millions)"))
+                    }
+                    "denominator" => replace(
+                        sheets,
+                        "Q2 2031",
+                        "A9",
+                        text("Ounces sold (000s ounces, consolidated basis)"),
+                    ),
+                    "title" => replace(
+                        sheets,
+                        "Q2 2031",
+                        "A1",
+                        text("Reconciliation of copper cost of sales to all-in sustaining costs"),
+                    ),
+                    _ => {}
+                }
+            }
+        });
+        if fault == "missing" {
+            sources.retain(|s| s.file_name != "2031_aisc.xlsx");
+        } else if fault == "duplicate" {
+            let duplicate = sources
+                .iter()
+                .find(|s| s.file_name == "2031_aisc.xlsx")
+                .unwrap()
+                .clone();
+            sources.push(duplicate);
+        }
+        let report = assess(&profile, Lane::Synthetic, sources);
+        let result = selected_metric(&profile, &report, WaterfallMetric::Aisc);
+        for subject in ["Region A", "Total Gold"] {
+            assert!(
+                site(&result, subject).outcome.is_err(),
+                "{fault}: {subject}"
+            );
+        }
+    }
+}
+
+#[test]
+fn aggregate_bridge_printed_rate_changes_keep_bars_but_move_gap_and_digest() {
+    let (profile, original) = aggregate_fixture(|_, _| {});
+    let (_, changed) = aggregate_fixture(|file, sheets| {
+        if file == "2031_aisc.xlsx" {
+            replace(sheets, "Q2 2031", "P12", number(1502));
+        }
+    });
+    let baseline = selected_metric(
+        &profile,
+        &assess(&profile, Lane::Synthetic, original),
+        WaterfallMetric::Aisc,
+    );
+    let mutated = selected_metric(
+        &profile,
+        &assess(&profile, Lane::Synthetic, changed),
+        WaterfallMetric::Aisc,
+    );
+    let (a, b) = (bridge(&baseline, "Region A"), bridge(&mutated, "Region A"));
+    assert_eq!(a.bars(), b.bars());
+    assert_eq!(a.gap().printed_rate_gap, Rat::from_integer(0));
+    assert_eq!(b.gap().printed_rate_gap, Rat::from_integer(1));
+    assert_ne!(baseline.digest(), mutated.digest());
+}
+
+#[test]
+fn aggregate_bridges_refuse_nonpositive_sales_changed_lines_and_unusable_claims() {
+    for fault in ["sales", "line", "stale", "identity"] {
+        let (profile, sources) = aggregate_fixture(|file, sheets| {
+            if file == "2031_aisc.xlsx" {
+                match fault {
+                    "sales" => replace(sheets, "Q2 2031", "P9", number(0)),
+                    "line" => replace(sheets, "Q2 2031", "A7", text("Different cost pool")),
+                    "identity" => replace(sheets, "Q2 2031", "P8", number(100)),
+                    _ => {}
+                }
+            }
+        });
+        let mut report = assess(&profile, Lane::Synthetic, sources);
+        if fault == "stale" {
+            report
+                .public_claims
+                .cells
+                .get_mut("2031_aisc.xlsx:Q2 2031!P8")
+                .unwrap()
+                .claim
+                .stale = true;
+        }
+        let result = selected_metric(&profile, &report, WaterfallMetric::Aisc);
+        assert!(site(&result, "Region A").outcome.is_err(), "{fault}");
+    }
+}
+
 #[test]
 fn tcc_waterfall_recovers_selected_rate_and_signed_first_block_known_answers() {
     let (profile, mut sources) = fixture(|_, _| {});
@@ -690,7 +1012,7 @@ fn explicit_waterfall_cli_reads_registered_workbooks_and_preserves_citations() {
         num_fmts: vec![(164, "0;(0);\"—\"".into())],
         xfs: vec![0, 2, 9, 164],
     };
-    let (profile, mut sources) = fixture(|file, sheets| {
+    let (profile, mut sources) = aggregate_fixture(|file, sheets| {
         if file == "2031_stats.xlsx" {
             let mut ytd = sheets.iter().find(|s| s.name == "QTD").unwrap().clone();
             ytd.name = "YTD".to_string();
@@ -784,6 +1106,17 @@ fn explicit_waterfall_cli_reads_registered_workbooks_and_preserves_citations() {
     }
     for subject in &profile.subjects {
         writeln!(registry, "\n[[subject]]\nname = \"{subject}\"").unwrap();
+        if profile.regions.contains(subject) {
+            writeln!(registry, "kind = \"region\"").unwrap();
+        }
+    }
+    for member in &profile.region_members {
+        writeln!(
+            registry,
+            "\n[[region_member]]\nregion = \"{}\"\nmember = \"{}\"\nfirst = \"{}\"",
+            member.region, member.member, member.first
+        )
+        .unwrap();
     }
     for share in &profile.shares {
         writeln!(
@@ -869,6 +1202,31 @@ fn explicit_waterfall_cli_reads_registered_workbooks_and_preserves_citations() {
         tcc.to_json(),
         fmine_cli::invoke(&tcc_args, &root).0.to_json()
     );
+    for subject in ["Region A", "Total Gold"] {
+        let mut aggregate_args = args.to_vec();
+        *aggregate_args.last_mut().unwrap() = subject.into();
+        let (aggregate, _) = fmine_cli::invoke(&aggregate_args, &root);
+        assert_eq!(aggregate.exit_code, 0, "{}", aggregate.to_json());
+        assert!(
+            aggregate
+                .payload_json
+                .contains("\"kind\":\"additive_fallback\""),
+            "{}",
+            aggregate.to_json()
+        );
+        assert!(aggregate.payload_json.contains("\"aggregate_perimeters\""));
+        assert!(
+            aggregate
+                .rendered_markdown
+                .as_ref()
+                .unwrap()
+                .contains("Declared aggregate accounting bridge")
+        );
+        assert_eq!(
+            aggregate.to_json(),
+            fmine_cli::invoke(&aggregate_args, &root).0.to_json()
+        );
+    }
     std::fs::write(root.join("corpus/2030_aisc.xlsx"), b"altered source").unwrap();
     let (refused, _) = fmine_cli::invoke(&args, &root);
     assert_eq!(refused.exit_code, 8, "{}", refused.to_json());
