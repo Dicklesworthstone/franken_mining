@@ -49,6 +49,23 @@ fn temp_node_dir(tag: &str) -> TempDirGuard {
     TempDirGuard(dir)
 }
 
+#[cfg(unix)]
+fn temp_socket_dir(tag: &str) -> TempDirGuard {
+    use std::os::unix::fs::DirBuilderExt;
+
+    // The runner's temp root can be longer than the filesystem socket address limit.
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("current time after Unix epoch")
+        .as_nanos();
+    let dir = PathBuf::from("/tmp").join(format!("fmine-{tag}-{}-{stamp}", std::process::id()));
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&dir)
+        .expect("create private Unix socket directory");
+    TempDirGuard(dir)
+}
+
 #[test]
 fn test_all_four_roles_compile_appspec_isolate_regions_and_enforce_inv_002() {
     let guard = temp_node_dir("roles");
@@ -327,23 +344,10 @@ fn test_leases_fencing_epochs_and_po_bed_1_oracle() {
 #[cfg(unix)]
 #[test]
 fn test_unix_socket_ipc_persists_verified_fmt_seg_1_and_enforces_degraded_exit_4() {
-    use std::os::unix::fs::DirBuilderExt;
-
     use fmine_service::socket::{FminedClient, FminedServer};
 
     let guard = temp_node_dir("ipc");
-    // Keep ledger storage under the runner's temp root and the Unix address below its OS limit.
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("current time after Unix epoch")
-        .as_nanos();
-    let socket_dir =
-        PathBuf::from("/tmp").join(format!("fmine-ipc-{}-{stamp}", std::process::id()));
-    fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&socket_dir)
-        .expect("create private Unix socket directory");
-    let socket_guard = TempDirGuard(socket_dir);
+    let socket_guard = temp_socket_dir("ipc");
     let cell = "CELL-SITE(pueblo_viejo)";
     let mut cfg = NodeConfig::new("site-pv", Role::Site, &guard.0).expect("cfg");
     cfg.socket_path = socket_guard.0.join("fmined.sock");
@@ -498,6 +502,64 @@ fn test_unix_socket_refuses_an_overlong_address_before_creating_its_parent() {
         !socket_parent.exists(),
         "invalid address created its parent"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn test_unix_socket_recovers_abandoned_stream_and_preserves_replacement_on_drop() {
+    use std::os::unix::net::{UnixListener, UnixStream};
+
+    use fmine_service::socket::FminedServer;
+
+    let guard = temp_node_dir("socket-replace");
+    let socket_guard = temp_socket_dir("ipc-replace");
+    let path = socket_guard.0.join("fmined.sock");
+    drop(UnixListener::bind(&path).expect("leave an abandoned stream socket"));
+    let mut cfg = NodeConfig::new("site-recover", Role::Site, &guard.0).expect("cfg");
+    cfg.socket_path = path.clone();
+    let node = Arc::new(Mutex::new(FminedNode::boot(cfg, 1_000).expect("boot")));
+    let server = FminedServer::bind(node).expect("recover the abandoned socket");
+    UnixStream::connect(&path).expect("the recovered stream accepts connections");
+
+    fs::rename(&path, socket_guard.0.join("old.sock")).expect("move old listener aside");
+    let replacement = UnixListener::bind(&path).expect("bind a replacement listener");
+    drop(server);
+
+    let _client = UnixStream::connect(&path).expect("shutdown preserved the replacement listener");
+    replacement
+        .accept()
+        .expect("replacement receives connection");
+}
+
+#[cfg(unix)]
+#[test]
+fn test_unix_socket_preserves_live_datagram_endpoint_on_probe_error() {
+    use std::os::unix::net::UnixDatagram;
+
+    use fmine_service::socket::FminedServer;
+
+    let guard = temp_node_dir("socket-datagram");
+    let socket_guard = temp_socket_dir("ipc-dgram");
+    let path = socket_guard.0.join("fmined.sock");
+    let datagram = UnixDatagram::bind(&path).expect("bind live datagram endpoint");
+    let mut cfg = NodeConfig::new("site-dgram", Role::Site, &guard.0).expect("cfg");
+    cfg.socket_path = path.clone();
+    let node = Arc::new(Mutex::new(FminedNode::boot(cfg, 1_000).expect("boot")));
+    let error = FminedServer::bind(node)
+        .err()
+        .expect("refuse other endpoint");
+    assert!(
+        matches!(error, ServiceError::Io { ref detail } if detail.contains("failed to probe socket")),
+        "{error}"
+    );
+    UnixDatagram::unbound()
+        .expect("open datagram sender")
+        .send_to(b"live", &path)
+        .expect("datagram path survived the stream probe");
+    datagram.set_nonblocking(true).expect("nonblocking receive");
+    let mut message = [0; 4];
+    assert_eq!(datagram.recv(&mut message).expect("receive datagram"), 4);
+    assert_eq!(&message, b"live");
 }
 
 #[test]

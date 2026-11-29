@@ -2,8 +2,8 @@
 //! (`BD-119`, plan §30.3: serves `<node>/fmined.sock`).
 
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::fs::FileTypeExt;
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,11 +20,25 @@ pub const MAX_IPC_LINE_BYTES: usize = 64 * 1024;
 
 const CLIENT_IO_TIMEOUT: Duration = Duration::from_secs(5);
 
+fn socket_identity(metadata: &fs::Metadata) -> Option<(u64, u64)> {
+    metadata
+        .file_type()
+        .is_socket()
+        .then(|| (metadata.dev(), metadata.ino()))
+}
+
+fn socket_at(path: &Path) -> Option<(u64, u64)> {
+    fs::symlink_metadata(path)
+        .ok()
+        .and_then(|metadata| socket_identity(&metadata))
+}
+
 /// Live Unix domain socket server wrapping a shared [`FminedNode`].
 ///
-/// Cleans up its bound socket file automatically on [`Drop`].
+/// Cleans up its socket on [`Drop`] if the path still names the observed bound socket.
 pub struct FminedServer {
     socket_path: PathBuf,
+    socket_id: (u64, u64),
     listener: UnixListener,
     node: Arc<Mutex<FminedNode>>,
     stop_flag: Arc<AtomicBool>,
@@ -34,8 +48,8 @@ impl FminedServer {
     /// Binds the configured Unix socket, which defaults to `<node>/fmined.sock`.
     ///
     /// Refuses with [`ServiceError::SocketInUse`] if another live daemon is already accepting
-    /// connections at `socket_path`. Removes a dead/stale socket file only after confirming a
-    /// connect probe fails.
+    /// connections at `socket_path`. Removes a stale socket file only after the connection
+    /// is refused and the same socket is still observed at that path.
     pub fn bind(node: Arc<Mutex<FminedNode>>) -> Result<Self, ServiceError> {
         let socket_path = {
             let guard = node.lock().map_err(|_| ServiceError::Io {
@@ -57,21 +71,29 @@ impl FminedServer {
             })?;
         }
         if let Ok(meta) = fs::symlink_metadata(&socket_path) {
-            if !meta.file_type().is_socket() {
+            let Some(previous_socket) = socket_identity(&meta) else {
                 return Err(ServiceError::Io {
                     detail: format!(
                         "refusing to overwrite non-socket path '{}'",
                         socket_path.display()
                     ),
                 });
-            }
+            };
             match UnixStream::connect(&socket_path) {
                 Ok(_) => {
                     return Err(ServiceError::SocketInUse {
                         path: socket_path.display().to_string(),
                     });
                 }
-                Err(_) => {
+                Err(error) if error.kind() == ErrorKind::ConnectionRefused => {
+                    if socket_at(&socket_path) != Some(previous_socket) {
+                        return Err(ServiceError::Io {
+                            detail: format!(
+                                "socket path '{}' changed during startup; retry the bind",
+                                socket_path.display()
+                            ),
+                        });
+                    }
                     fs::remove_file(&socket_path).map_err(|e| ServiceError::Io {
                         detail: format!(
                             "failed to clear stale socket '{}': {e}",
@@ -79,13 +101,25 @@ impl FminedServer {
                         ),
                     })?;
                 }
+                Err(error) => {
+                    return Err(ServiceError::Io {
+                        detail: format!(
+                            "failed to probe socket '{}': {error}",
+                            socket_path.display()
+                        ),
+                    });
+                }
             }
         }
         let listener = UnixListener::bind_addr(&address).map_err(|e| ServiceError::Io {
             detail: format!("failed to bind socket '{}': {e}", socket_path.display()),
         })?;
+        let socket_id = socket_at(&socket_path).ok_or_else(|| ServiceError::Io {
+            detail: format!("cannot identify bound socket '{}'", socket_path.display()),
+        })?;
         Ok(Self {
             socket_path,
+            socket_id,
             listener,
             node,
             stop_flag: Arc::new(AtomicBool::new(false)),
@@ -282,7 +316,9 @@ impl FminedServer {
 
 impl Drop for FminedServer {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.socket_path);
+        if socket_at(&self.socket_path) == Some(self.socket_id) {
+            let _ = fs::remove_file(&self.socket_path);
+        }
     }
 }
 

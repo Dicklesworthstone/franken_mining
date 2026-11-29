@@ -26,7 +26,10 @@ Node composition crate producing the `fmined` daemon binary (`BD-119`, plan §26
 - **PO-BED-1 (single-writer leases and fencing):** each local cell has at most one active writer lease per epoch; lease transfer monotonically increments the epoch; stale-epoch commits are refused (`FMINE-REF-502`) and lower-epoch replica batches are quarantined (`F6`) without mutating cell state (`daemon_lab::test_leases_fencing_epochs_and_po_bed_1_oracle`).
 - **Read-only degraded mode (`BD-079`, §26.7):** after `RESTARTS` (5) restarts within `WINDOW_NS` (60 s), the next `LedgerWriter` failure escalates to `Outcome::ReadOnly`, stops all ledger writers, revokes all active write leases, closes segment writer handles, and refuses all subsequent writes and writer restarts with exit `4` until a new process starts after `fmine doctor` verifies the hash chain (`daemon_lab::test_supervisor_restart_intensity_escalates_writer_to_read_only_exit_4_and_isolates_stale_peer`).
 - **Peer-stale isolation:** `PeerSession` escalation marks only that peer stale while local authority writes and other peers remain healthy.
-- **Socket exclusivity & cleanup:** `socket::FminedServer` refuses to overwrite a live listening socket (`SocketInUse`) and removes its socket path cleanly on drop (`daemon_lab::test_unix_socket_ipc_persists_verified_fmt_seg_1_and_enforces_degraded_exit_4`).
+- **Socket exclusivity & cleanup:** `socket::FminedServer` refuses to overwrite a live stream socket
+  (`SocketInUse`). Stale recovery requires a refused connection and a matching filesystem socket identity.
+  Shutdown removes the pathname only when it still names the observed bound socket
+  (`daemon_lab::test_unix_socket_recovers_abandoned_stream_and_preserves_replacement_on_drop`).
 
 ## 5. Refusals
 - `ServiceError::ReadOnlyDegraded` -> exit `4` (`FMINE-REF-502`): write, cell registration, or lease transfer attempted after ledger writer escalation.
@@ -45,6 +48,8 @@ Operational node status and ledger commit receipts; emits no domain `Claim`s and
 - Single-node local daemon serving `<node>/fmined.sock` over Unix domain sockets (`#[cfg(unix)]`).
 - The socket address must fit the host's Unix pathname limit. For a deeply nested `--data-dir`, use
   `--socket` to select a shorter address. Invalid addresses are refused before creating their socket parent.
+- Keep the socket directory under the daemon operator's control. Coordinate pathname changes with
+  daemon startup and shutdown because the filesystem identity check and unlink are separate operations.
 - Does not implement multi-host QUIC/ATP wire transport (`fmine-sync`), HTTP/MCP serving (`fmine-mcp`), or TUI rendering (`fmine-tui`).
 
 ## 9. Oracles
