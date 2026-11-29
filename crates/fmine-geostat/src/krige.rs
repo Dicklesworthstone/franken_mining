@@ -326,8 +326,9 @@ fn offsets(support: &BlockSupport) -> Result<Vec<[f64; 3]>, GeostatError> {
             ));
         }
     }
-    let total = u64::from(points[0]) * u64::from(points[1]) * u64::from(points[2]);
-    if total > u64::from(MAX_DISCRETISATION) {
+    // Three u32 axis counts can require up to 96 bits before the cap is applied.
+    let total = u128::from(points[0]) * u128::from(points[1]) * u128::from(points[2]);
+    if total > u128::from(MAX_DISCRETISATION) {
         return Err(GeostatError::invalid(
             "ok.support.points",
             format!("{total} points; at most {MAX_DISCRETISATION}"),
@@ -445,6 +446,32 @@ mod tests {
         let want = (2.0 * 0.7 + 2.0 * 0.7 * sph(10.0 / 40.0)) / 4.0;
         assert!((ok.block_covariance() - want).abs() < 1e-15);
         assert_eq!(ok.offsets, vec![[-5.0, 0.0, 0.0], [5.0, 0.0, 0.0]]);
+    }
+
+    #[test]
+    fn test_block_point_cap_is_exact_even_when_the_product_exceeds_u64() {
+        let params = |points| {
+            OkParams::new(
+                spherical(0.3, 0.7, 40.0),
+                search(100.0, 2, 8),
+                BlockSupport::Block {
+                    size_m: [20.0, 4.0, 4.0],
+                    points,
+                },
+            )
+        };
+        let err = params([u32::MAX; 3]).unwrap_err();
+        let GeostatError::Invalid { field, detail } = err else {
+            panic!("expected invalid block point count: {err}");
+        };
+        assert_eq!(field, "ok.support.points");
+        assert!(
+            detail.starts_with("79228162458924105385300197375 points"),
+            "{detail}"
+        );
+
+        let supported = params([10, 10, 10]).unwrap();
+        assert_eq!(supported.offsets.len(), MAX_DISCRETISATION as usize);
     }
 
     /// Point kriging honours a sample at its own location; one sample in reach leaves a target unestimated; two
