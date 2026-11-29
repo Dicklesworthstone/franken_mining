@@ -33,4 +33,9 @@ fmine-optimize = { path = "../fmine-optimize" }
 fmine-projection = { path = "../fmine-projection" }
 fmine-recon = { path = "../fmine-recon" }
 fmine-reserves = { path = "../fmine-reserves" }
+fmine-runtime = { path = "../fmine-runtime" }
 fmine-units = { path = "../fmine-units" }
+
+# Native-only dev-dep for live INT-AS-001b admission test (production fmine-verify stays std-only).
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+asupersync = { version = "=0.6.2", default-features = false, features = ["runtime-core", "native-runtime"] }

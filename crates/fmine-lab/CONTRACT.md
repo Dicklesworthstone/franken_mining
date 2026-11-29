@@ -13,7 +13,7 @@ Testpit `S1` deterministic virtual-time simulation harness, Dynamic Partial-Orde
 - Deterministic 64-bit seeds (`0..999` in CI, `0..10_000` nightly), `SchedulerPolicy`, `DiagnosticLevel`, virtual timestamps, and protocol actor scripts.
 - `ChaosProfile` fault specifications (link drops, reorder delays, network partition windows, crash boundaries) and serialized `CrashPack` byte buffers.
 - `fmine-runtime::region::{REGIONS, Role, profile}` and `fmine-runtime::supervise::AppSpec` for runtime capability-mask and escalation audits.
-- Dependencies: `fmine-core`, `fmine-evidence`, `fmine-time` (`S1 -> S0`) and declared same-layer edge `fmine-lab -> fmine-runtime` (`S1 -> S1`, `registries/workspace_topology.toml`). Zero external crates.
+- Dependencies: `fmine-core`, `fmine-evidence`, `fmine-time` (`S1 -> S0`), declared same-layer edge `fmine-lab -> fmine-runtime` (`S1 -> S1`, `registries/workspace_topology.toml`), and native-only (`not(wasm32)`) `asupersync =0.6.2` (`FD-AS-00` via root `[patch.crates-io]`, single package ID).
 
 ## 3. Outputs
 - `LabRunReport` with canonical BLAKE3 `trace_digest`, `authoritative_state_digest`, virtual timestamps, and event trace.
@@ -42,16 +42,17 @@ Testpit `S1` deterministic virtual-time simulation harness, Dynamic Partial-Orde
 Verification/lab evidence only (Testpit); never production operational measurements (`INV-006`).
 
 ## 8. Validity domain
-- Models protocol schedules, virtual clocks, fault injection, and `fmine-runtime` capability/supervision state machines deterministically.
-- `asupersync =0.6.2` is in `Cargo.lock` since `021a58e6`, through `fsqlite` in `fmine-projection` only (`INT-AS-001a = PASS`). This crate does not link it: `INT-AS-001b` (`BD-257`) and `BD-337` must re-run criterion 8 against the live `asupersync` executor.
+- Models protocol schedules, virtual clocks, fault injection, and `fmine-runtime` capability/supervision state machines deterministically across all targets (including `wasm32`).
+- On native targets (`not(wasm32)`), `invariance::asupersync_c8` links the workspace's single `asupersync =0.6.2` (`a5d23e8d`) package ID directly (`LabRuntime`, `RuntimeBuilder`, `ObservabilityConfig`, `LyapunovGovernor`) to prove `INT-AS-001b` criteria 1, 2, 4, and 8 (`BD-337`, `BD-257`).
 
 ## 9. Oracles
 - Seeded known-answer concurrent lease-fencing race (caught deterministically by `DporExplorer` and by `ChaosProfile` crash-at-boundary campaign).
 - `fmine-runtime::region::REGIONS` (itself verified against plan §26.6) for `PO-BED-8`.
+- `asupersync =0.6.2` built-in `quiescence`, `task_leak`, and `obligation_leak` oracles, plus four criterion-8 mutation controls (`LogCountLeak`, `UnsortedArrivalOrder`, `GovernorBranch`, `SharedSamplerRng`).
 
 ## 10. Known gaps
-- The `asupersync` native `LabRuntime` adapter is not written. `asupersync =0.6.2` is admitted (`INT-AS-001a` / `BD-325`), so it waits only on `INT-AS-001b` (`BD-257`).
-- 1,000-seed partition and crash chaos campaign wiring all FM oracles against live `fmine-sync` replicas belongs to `GATE-SYNC-01` (`BD-109`).
+- `asupersync_c8` is native-only (`not(wasm32)`) so `INT-AS-001a`'s `wasm32` closure remains runtime-free.
+- Live multi-host QUIC/ATP socket timing remains gated on `GATE-SYNC-02` (`BD-267`).
 
 ## 11. Public API
 - `LabError`
@@ -59,6 +60,7 @@ Verification/lab evidence only (Testpit); never production operational measureme
 - `chaos::{PartitionWindow, CrashBoundary, ChaosProfile, ChaosOutcome, CrashPack, run_chaos_campaign, replay_crash_pack}`
 - `cap_audit::{CapabilityAuditReport, audit_all_runtime_capability_profiles}`
 - `invariance::{AuthoritativeOp, InvarianceReport, verify_scheduler_and_diagnostic_invariance}`
+- `invariance::asupersync_c8::{LabProtocol, AsupersyncDiagMode, GovernorMode, Criterion8Mutation, Criterion8Row, Criterion8Divergence, ProtocolInvarianceSummary, AsupersyncCriterion8Report, run_protocol_in_asupersync_lab, run_protocol_in_production_runtime, verify_asupersync_criterion_8_matrix}` (native targets)
 - `oracles::{ProofObligation, OracleViolation, LeaseEvent, CasTraceEvent, PostingEvent, BridgeIntent, BridgeReplayState, check_po_bed_1_single_writer, check_po_bed_2_prefix_consistency, check_po_bed_3_root_last_cas, check_po_bed_4_exactly_once_posting, check_po_bed_10_bridge_idempotency}` (`BD-101`)
 
 ## 12. Proof obligations
@@ -66,4 +68,4 @@ Verification/lab evidence only (Testpit); never production operational measureme
 - `BD-100` (`Failing seed reproduces` via `CrashPack`): `chaos::tests::test_chaos_profiles_and_crash_pack_reproduce_failing_seed`.
 - `BD-097` (`PO-BED-8` runtime capability-mask lab test): `cap_audit::tests::test_po_bed_8_runtime_capability_masks_and_supervisor_profiles`.
 - `BD-101` (`FM oracles PO-BED-1, 2, 3, 4, 10` firing on seeded bugs): `oracles::tests::test_all_five_fm_oracles_pass_clean_and_fire_on_seeded_bugs`.
-- `BD-337` (`INT-AS-001` criterion 8 over seeds `0..999` × 3 diagnostic levels): `invariance::tests::test_int_as_001_criterion_8_authoritative_invariance_1000_seeds`.
+- `BD-337` (`INT-AS-001` criterion 8 over 4 protocols × seeds `0..999` × 3 `ObservabilityConfig` × 2 `LyapunovGovernor` + 4 mutations on live `asupersync =0.6.2`): `invariance::tests::test_asupersync_062_criterion_8_four_protocols_1000_seeds_and_mutations`, `invariance::tests::test_int_as_001_criterion_8_authoritative_invariance_1000_seeds`.

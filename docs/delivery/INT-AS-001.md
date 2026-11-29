@@ -30,8 +30,9 @@
   8b38c0b67ada133a0cc0c3d8ef4b315153b4334194fd5a55d91e8ff9ce973034` (the `Cargo.lock` SHA-256 at `021a58e6`):
   one asupersync package id per closure (A), no second runtime, detached worker or ambient timer (B(i), B(ii)),
   and the patch at the `franken-stack.lock` revision (C). Tests:
-  `xtask::int_as::tests::test_workspace_closures_pass_on_every_target` and the 7 others in `int_as`. INT-AS-001b
-  (criteria 1–8): PENDING, WP-05, M1.
+  `xtask::int_as::tests::test_workspace_closures_pass_on_every_target` and the 7 others in `int_as`. **INT-AS-001b
+  (criteria 1–8):** **PASS** (2026-11-29, `BD-257` & `BD-337`, tracked `Cargo.lock` SHA-256
+  `191c843142404587819898273eca770f0aa5274dab5e354ca771d8e2f444f451`; see `docs/delivery/INT-AS-001b.md`).
 - **Superseded status (kept):** INT-AS-001a: NOT_APPLICABLE. asupersync was absent from `Cargo.lock` at `d1d3b18`
   (16 workspace packages, 0 `source` lines); `xtask check-int-as-001a`, run by `check-all` in CI, printed this line
   until it was present (checks wired: `4416b0a`).

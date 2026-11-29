@@ -894,6 +894,7 @@ dependencies = [
 name = "fmine-lab"
 version = "0.1.0"
 dependencies = [
+ "asupersync",
  "fmine-core",
  "fmine-evidence",
  "fmine-runtime",
@@ -1163,6 +1164,7 @@ dependencies = [
 name = "fmine-verify"
 version = "0.1.0"
 dependencies = [
+ "asupersync",
  "fmine-array",
  "fmine-authz",
  "fmine-calib",
@@ -1181,6 +1183,7 @@ dependencies = [
  "fmine-projection",
  "fmine-recon",
  "fmine-reserves",
+ "fmine-runtime",
  "fmine-sync",
  "fmine-units",
 ]
