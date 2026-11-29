@@ -25,5 +25,10 @@ fmine-runtime = { path = "../fmine-runtime" }
 fmine-units = { path = "../fmine-units" }
 lz4_flex = { version = "=0.14.2", default-features = false, features = ["std", "safe-encode", "safe-decode", "checked-decode"] }
 
+[features]
+# `quarantine::DigestOnlyStore`, for fuzz targets only: the fuzz workspace (fuzz/) enables it, nothing in this
+# workspace does, so no product build has a source store that writes nothing.
+fuzzing = []
+
 [lints]
 workspace = true

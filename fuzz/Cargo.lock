@@ -224,6 +224,7 @@ dependencies = [
  "fmine-object",
  "fmine-optimize",
  "fmine-registry",
+ "fmine-units",
  "libfuzzer-sys",
 ]
 

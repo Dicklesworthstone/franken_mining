@@ -455,7 +455,8 @@ def main() -> None:
     seeds: dict[str, list[bytes]] = {t: [] for t in
                                      ("codec", "anchor", "journal", "xlsx", "numfmt", "registry", "record", "html",
                                       "cli", "cli_run", "pit", "cpit", "pcpsp", "omf", "ledger",
-                                      "segment", "cas", "dxf", "las", "csv")}
+                                      "segment", "cas", "dxf", "las", "csv", "quarantine", "acquire",
+                                      "strings")}
 
     # omf: every geometry and attribute type in v1 and v2 pages, then with pages and row groups split small and
     # bit-packed levels; then the omf-rust samples, when FMINE_OMF_DIR names a checkout.
@@ -736,6 +737,74 @@ def main() -> None:
     seeds["csv"] += [b'hole_id,from_m,to_m,au_gpt\r\nDH-1,0,1.5,0.42\r\n"DH-2","1.5","3","0,51"\r\n',
                      b'a,"b ""quoted"" c","multi\nline\r\nfield"\n\n,,\nx,,y\rlast',
                      b'"a"b,"",""""\n"unterminated,1\n']
+
+    # quarantine: for every registered dialect (fuzz_targets/quarantine.rs picks them in id order), its declared
+    # columns with an admitted row, placeholders, a formula error, a negative quantity, a short row and an undeclared
+    # numeric column, without and with a privacy-officer key; then the drill tables under their own dialects and
+    # the invented workbook as the collar sheet. PII columns hold an invented name and an example.invalid address.
+    dialects: dict[str, list[tuple[str, str, str]]] = {}
+    block: dict[str, str] = {}
+    for line in (root / "registries" / "io_dialects.toml").read_text().splitlines() + ["[[end]]"]:
+        if line.startswith("[["):
+            if "dialect" in block and "column" in block:
+                dialects.setdefault(block["dialect"], []).append(
+                    (block["column"], block.get("unit", "none"), block.get("pii_class", "none")))
+            elif "id" in block:
+                dialects.setdefault(block["id"], [])
+            block = {}
+        elif " = " in line:
+            k, v = line.split(" = ", 1)
+            block[k.strip()] = v.strip().strip('"')
+    ids = sorted(dialects)
+
+    def cell(column: str, unit: str, pii: str, n: int) -> str:
+        if pii != "none":
+            return f"Synthetic Person {n} <person{n}@example.invalid>"
+        return f"{12.5 * n}" if unit != "none" else f"SYN-{n:02d}"
+
+    for i, d in enumerate(ids):
+        cols = dialects[d]
+        head = ",".join(c for c, _, _ in cols)
+        rows = [",".join(cell(c, u, p, n) for c, u, p in cols) for n in (1, 2)]
+        rows.append(",".join("NSS" if u != "none" else cell(c, u, p, 3) for c, u, p in cols))
+        rows.append(",".join("#REF!" if u != "none" else cell(c, u, p, 4) for c, u, p in cols))
+        rows.append(",".join("-3" if u != "none" else cell(c, u, p, 5) for c, u, p in cols))
+        rows.append(",".join(cell(c, u, p, 6) for c, u, p in cols[:-1]))
+        text = "\n".join([head] + rows) + "\n"
+        undeclared = "\n".join([head + ",UNDECLARED"] + [r + ",5" for r in rows[:2]]) + "\n"
+        for body in (text, undeclared):
+            seeds["quarantine"] += [bytes([i << 2]) + body.encode(), bytes([i << 2 | 2]) + body.encode()]
+    drill = {name: (root / "tests" / "drill" / f"{name}.csv").read_bytes() for name in ("collars", "surveys", "assays")}
+    for name, dialect in (("collars", "acquire_collar_v1"), ("surveys", "acquire_survey_v1"),
+                          ("assays", "acquire_assay_v1")):
+        seeds["quarantine"].append(bytes([ids.index(dialect) << 2]) + drill[name])
+    seeds["quarantine"].append(bytes([ids.index("acquire_collar_v1") << 2 | 1]) + workbook(zipfile.ZIP_DEFLATED))
+
+    # acquire: the drill tables as one bundle, with a key and with each site CRS choice; then a bundle that breaks
+    # each cross-table rule once: a duplicate collar, a non-positive MAXDEPTH, a survey past MAXDEPTH and one with an
+    # azimuth of 360, a repeated station, an assay past MAXDEPTH, overlapping assays and an orphan assay.
+    def bundle(selector: int, *tables: bytes) -> bytes:
+        return bytes([selector]) + b"".join(struct.pack("<I", len(t)) + t for t in tables)
+    for selector in (0, 8, 16, 32):
+        seeds["acquire"].append(bundle(selector, drill["collars"], drill["surveys"], drill["assays"]))
+    seeds["acquire"].append(bundle(
+        0,
+        b"HOLEID,PROJECTCODE,EAST,NORTH,RL,MAXDEPTH\nSYN-01,SYN,500000,4500000,1500,200\n"
+        b"SYN-01,SYN,500001,4500001,1500,200\nSYN-02,SYN,500100,4500100,1490,0\nSYN-03,SYN,500200,4500200,1480,80.5\n",
+        b"HOLEID,DEPTH,AZIMUTH,DIP,SURVEYTYPE\nSYN-01,0,0,-60,GYRO\nSYN-01,250,10,-60,GYRO\n"
+        b"SYN-01,50,360,-60,GYRO\nSYN-03,40,90,-90,GYRO\nSYN-03,40,91,-89,GYRO\n",
+        b"HOLEID,SAMPLEID,FROM,TO,AU_GPT,CU_PCT\nSYN-01,A,0,10,1.2,0.1\nSYN-01,B,5,15,0.8,<0.01\n"
+        b"SYN-01,C,190,210,0.5,0.2\nSYN-03,D,0,80.5,BDL,NSS\nSYN-09,E,0,1,1,1\n"))
+
+    # strings: the Surpac file of strings.rs's test (two segments, one bad point, the END marker) and the Datamine
+    # export of the same test.
+    seeds["strings"] += [
+        b"\x00lumwana_pit_crest, 20-Nov-26, synthetic pit bench crest, \n0, 0.000, 0.000, 0.000, 0.000, 0.000, 0.000\n"
+        b"1, 8642100.50, 376450.25, 1320.00, CREST_1320\n1, 8642125.00, 376480.75, 1320.00, CREST_1320\n"
+        b"0, 0.000, 0.000, 0.000\n2, 8642105.00, 376455.00, 1308.00, TOE_1308\n2, NOT_A_NUM, 376460.00, 1308.00, BAD_PT\n"
+        b"2, 8642130.00, 376485.00, 1308.00, TOE_1308\n0, 0.000, 0.000, 0.000, END\n",
+        b"\x01XP,YP,ZP\n551200.5,4521000.2,1650.0\n551225.0,4521015.8,1650.0\n",
+    ]
 
     for target, items in seeds.items():
         d = out / target

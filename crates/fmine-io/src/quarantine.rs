@@ -19,7 +19,7 @@ use std::fmt;
 use fmine_core::codec::Encoder;
 use fmine_core::hash::{Digest32, sha256};
 use fmine_evidence::{Refusal, RefusalCode};
-use fmine_object::cas::{CasError, DEFAULT_CHUNK_BYTES};
+use fmine_object::cas::{CasError, CasManifest, DEFAULT_CHUNK_BYTES};
 use fmine_object::store::CasStore;
 use fmine_units::UNREGISTERED_UNIT;
 
@@ -31,6 +31,52 @@ use crate::xlsx::{CellValue, Workbook};
 pub const MAX_QUARANTINE_BYTES: usize = 32 * 1024 * 1024;
 /// Hard quarantine row cap (250,000 rows per import batch).
 pub const MAX_QUARANTINE_ROWS: usize = 250_000;
+
+/// Where an importer keeps the original bytes before it parses them (step 1): one `FMT-CAS-1` object,
+/// published root-last, whose manifest every report cites. Sealed: [`CasStore`] is the only store in a
+/// product build. The `fuzzing` feature, enabled only by the fuzz workspace, adds [`DigestOnlyStore`].
+pub trait SourceStore: sealed::Sealed {
+    /// Persists `bytes` as one object of `media_type` and returns its published manifest.
+    fn persist_source(&self, media_type: &str, bytes: &[u8]) -> Result<CasManifest, CasError>;
+}
+
+mod sealed {
+    pub trait Sealed {}
+    impl Sealed for fmine_object::store::CasStore {}
+    #[cfg(feature = "fuzzing")]
+    impl Sealed for super::DigestOnlyStore {}
+}
+
+impl SourceStore for CasStore {
+    fn persist_source(&self, media_type: &str, bytes: &[u8]) -> Result<CasManifest, CasError> {
+        let staged = self.stage_object(media_type, bytes, DEFAULT_CHUNK_BYTES)?;
+        self.publish_staged(&staged)
+    }
+}
+
+/// Computes the manifest a [`CasStore`] would publish for the same bytes, writing nothing. For fuzz
+/// targets only: through a real store, a 24 h run would write one object per novel input.
+#[cfg(feature = "fuzzing")]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DigestOnlyStore;
+
+#[cfg(feature = "fuzzing")]
+impl SourceStore for DigestOnlyStore {
+    fn persist_source(&self, media_type: &str, bytes: &[u8]) -> Result<CasManifest, CasError> {
+        digest_only_manifest(media_type, bytes)
+    }
+}
+
+/// The manifest `CasStore::stage_object` builds before it writes anything; the tests hold it equal
+/// to the one `CasStore` publishes.
+#[cfg(any(test, feature = "fuzzing"))]
+fn digest_only_manifest(media_type: &str, bytes: &[u8]) -> Result<CasManifest, CasError> {
+    let refs = fmine_object::cas::chunk_bytes(bytes, DEFAULT_CHUNK_BYTES)?
+        .into_iter()
+        .map(|(r, _)| r)
+        .collect();
+    CasManifest::from_chunks(media_type, DEFAULT_CHUNK_BYTES as u32, refs)
+}
 
 /// One admitted row leaving quarantine (with any PII already redacted on ingest).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,7 +177,7 @@ impl std::error::Error for QuarantineError {}
 /// into `store` (`FMT-CAS-1`, root-last) and returning an [`ImportReport`] explaining every rejection.
 #[allow(clippy::too_many_arguments)]
 pub fn import_csv_through_quarantine(
-    store: &CasStore,
+    store: &impl SourceStore,
     dialects: &IoDialectRegistry,
     dialect_id: &str,
     raw_bytes: &[u8],
@@ -148,11 +194,8 @@ pub fn import_csv_through_quarantine(
 
     // Step 1: persist immutable original bytes into FMT-CAS-1 BEFORE parsing.
     let source_sha256 = sha256(raw_bytes).to_hex();
-    let staged = store
-        .stage_object("text/csv", raw_bytes, DEFAULT_CHUNK_BYTES)
-        .map_err(QuarantineError::Cas)?;
     let manifest = store
-        .publish_staged(&staged)
+        .persist_source("text/csv", raw_bytes)
         .map_err(QuarantineError::Cas)?;
 
     // Step 2: decode UTF-8 and parse RFC 4180 CSV under row budget.
@@ -190,7 +233,7 @@ pub fn import_csv_through_quarantine(
 /// `None`) through the exact same dialect/validation/redaction pipeline as CSV.
 #[allow(clippy::too_many_arguments)]
 pub fn import_xlsx_sheet_through_quarantine(
-    store: &CasStore,
+    store: &impl SourceStore,
     dialects: &IoDialectRegistry,
     dialect_id: &str,
     raw_bytes: &[u8],
@@ -208,15 +251,11 @@ pub fn import_xlsx_sheet_through_quarantine(
 
     // Step 1: persist immutable original .xlsx bytes into FMT-CAS-1 BEFORE parsing.
     let source_sha256 = sha256(raw_bytes).to_hex();
-    let staged = store
-        .stage_object(
+    let manifest = store
+        .persist_source(
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             raw_bytes,
-            DEFAULT_CHUNK_BYTES,
         )
-        .map_err(QuarantineError::Cas)?;
-    let manifest = store
-        .publish_staged(&staged)
         .map_err(QuarantineError::Cas)?;
 
     // Step 2: parse workbook via own pure-Rust OOXML reader (no fp-io; BD-187).
@@ -785,6 +824,24 @@ D5,500000,4500000,1500,100,SYNTHETIC_PERSON,123456789\n";
             store.read_object(&report.source_cas_root).expect("source"),
             csv
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The fuzz targets' `DigestOnlyStore` cites the root a real import would publish: the same
+    /// manifest for empty input, one byte, one chunk exactly and one byte past it.
+    #[test]
+    fn test_digest_only_manifest_equals_the_published_manifest() {
+        let dir = std::env::temp_dir().join(format!("fmine-io-digest-only-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let store = CasStore::open(&dir).expect("open cas");
+        for len in [0, 1, DEFAULT_CHUNK_BYTES, DEFAULT_CHUNK_BYTES + 1] {
+            let bytes: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+            assert_eq!(
+                digest_only_manifest("text/csv", &bytes),
+                store.persist_source("text/csv", &bytes),
+                "{len} bytes"
+            );
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 

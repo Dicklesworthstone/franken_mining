@@ -16,8 +16,10 @@ libfuzzer-sys = "0.4"
 fmine-core = { path = "../crates/fmine-core" }
 fmine-crs = { path = "../crates/fmine-crs" }
 fmine-claim = { path = "../crates/fmine-claim" }
-fmine-io = { path = "../crates/fmine-io" }
+# `fuzzing` adds quarantine::DigestOnlyStore, so the importer targets digest their sources without writing them.
+fmine-io = { path = "../crates/fmine-io", features = ["fuzzing"] }
 fmine-registry = { path = "../crates/fmine-registry" }
+fmine-units = { path = "../crates/fmine-units" }
 fmine-calib = { path = "../crates/fmine-calib" }
 fmine-cli = { path = "../crates/fmine-cli" }
 fmine-evidence = { path = "../crates/fmine-evidence" }
@@ -167,6 +169,27 @@ bench = false
 [[bin]]
 name = "csv"
 path = "fuzz_targets/csv.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "quarantine"
+path = "fuzz_targets/quarantine.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "acquire"
+path = "fuzz_targets/acquire.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "strings"
+path = "fuzz_targets/strings.rs"
 test = false
 doc = false
 bench = false

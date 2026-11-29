@@ -33,12 +33,11 @@ use std::fmt;
 use fmine_core::codec::Encoder;
 use fmine_core::hash::{Digest32, blake3_hash};
 use fmine_evidence::{Refusal, RefusalCode};
-use fmine_object::store::CasStore;
 use fmine_units::ExactQty;
 
 use crate::dialects::{ColumnBasis, IoDialectRegistry, ResolvedColumn, ResolvedCrs, ResolvedUnit};
 use crate::quarantine::{
-    ImportReport, QuarantineError, RejectedRow, import_csv_through_quarantine,
+    ImportReport, QuarantineError, RejectedRow, SourceStore, import_csv_through_quarantine,
     import_xlsx_sheet_through_quarantine, normalize_decimal,
 };
 use crate::redact::scrub_free_text;
@@ -365,7 +364,7 @@ impl std::error::Error for AcquireError {}
 /// Imports a multi-table acQuire drillhole export (collar + survey + assay) through CAS quarantine,
 /// dialect resolution, PII redaction, and Corebox physical/referential integrity checks (`BD-188`).
 pub fn import_acquire_export_bundle(
-    store: &CasStore,
+    store: &impl SourceStore,
     dialects: &IoDialectRegistry,
     input: &AcquireBundleInput<'_>,
     registered_units: &BTreeSet<String>,
@@ -920,7 +919,7 @@ pub fn import_acquire_export_bundle(
 
 #[allow(clippy::too_many_arguments)]
 fn run_table_quarantine(
-    store: &CasStore,
+    store: &impl SourceStore,
     dialects: &IoDialectRegistry,
     table: AcquireTableKind,
     dialect_id: &str,
@@ -1285,6 +1284,7 @@ fn compute_bundle_digest(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fmine_object::store::CasStore;
     use fmine_registry::RegistryCatalog;
     use std::fs;
     use std::path::PathBuf;

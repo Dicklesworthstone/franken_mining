@@ -15,15 +15,13 @@
 
 use std::collections::BTreeSet;
 
-use fmine_core::hash::{Digest32, sha256};
-use fmine_evidence::{Refusal, RefusalCode};
-use fmine_object::cas::DEFAULT_CHUNK_BYTES;
-use fmine_object::store::CasStore;
-
 use crate::dialects::{IoDialectRegistry, ResolvedCrs};
 use crate::quarantine::{
-    ImportReport, MAX_QUARANTINE_BYTES, QuarantineError, RejectedRow, import_csv_through_quarantine,
+    ImportReport, MAX_QUARANTINE_BYTES, QuarantineError, RejectedRow, SourceStore,
+    import_csv_through_quarantine,
 };
+use fmine_core::hash::{Digest32, sha256};
+use fmine_evidence::{Refusal, RefusalCode};
 
 /// One 3-D vertex in a Surpac `.str` polyline segment (Surpac order: Y=northing, X=easting, Z=RL).
 #[derive(Debug, Clone, PartialEq)]
@@ -57,7 +55,7 @@ pub struct SurpacImport {
 
 /// Parses and imports a Surpac ASCII `.str` string file through CAS quarantine (`BD-189`).
 pub fn import_surpac_str_through_quarantine(
-    store: &CasStore,
+    store: &impl SourceStore,
     dialects: &IoDialectRegistry,
     raw_bytes: &[u8],
     registered_units: &BTreeSet<String>,
@@ -80,11 +78,8 @@ pub fn import_surpac_str_through_quarantine(
     let crs = cols.first().map_or(ResolvedCrs::None, |c| c.crs.clone());
 
     let source_sha256 = sha256(raw_bytes).to_hex();
-    let staged = store
-        .stage_object("text/x-surpac-str", raw_bytes, DEFAULT_CHUNK_BYTES)
-        .map_err(QuarantineError::Cas)?;
     let manifest = store
-        .publish_staged(&staged)
+        .persist_source("text/x-surpac-str", raw_bytes)
         .map_err(QuarantineError::Cas)?;
 
     let text = std::str::from_utf8(raw_bytes).map_err(|_| QuarantineError::CsvSyntax {
@@ -245,7 +240,7 @@ pub fn import_surpac_str_through_quarantine(
 
 /// Imports a Datamine CSV string/collar export through CAS quarantine using `datamine_string_v1`.
 pub fn import_datamine_csv_through_quarantine(
-    store: &CasStore,
+    store: &impl SourceStore,
     dialects: &IoDialectRegistry,
     raw_bytes: &[u8],
     registered_units: &BTreeSet<String>,
@@ -265,6 +260,7 @@ pub fn import_datamine_csv_through_quarantine(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fmine_object::store::CasStore;
     use fmine_registry::RegistryCatalog;
     use std::fs;
     use std::path::PathBuf;
