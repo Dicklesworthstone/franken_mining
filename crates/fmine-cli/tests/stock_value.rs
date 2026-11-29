@@ -319,11 +319,7 @@ fn stock_value_keeps_a_valid_close_when_an_option_fails_recovery_precision()
     Ok(())
 }
 
-#[test]
-fn stock_value_isolates_an_unrepresentable_nrv_change() -> Result<(), Box<dyn std::error::Error>> {
-    // DESIGN: The stress price and exact mass make both NRVs fit individually.
-    // The recovery change from 3/4 to 1/10^9 has a reduced numerator above i128::MAX.
-    let text = r#"
+const COMPARISON_WORKSHEET: &str = r#"
 schema = "fmine.stock-value.v1"
 site = "Synthetic comparison"
 element = "Au"
@@ -363,7 +359,13 @@ recovery_l1 = "0.75"
 recovery_l2 = "0.75"
 recovery_l3 = "0.75"
 oxidation_penalty_per_unit = "1"
+"#;
 
+#[test]
+fn stock_value_isolates_an_unrepresentable_nrv_change() -> Result<(), Box<dyn std::error::Error>> {
+    // DESIGN: Both NRVs fit. The value of the recovery change from 3/4 to 1/10^9 does not.
+    let text = format!(
+        r#"{COMPARISON_WORKSHEET}
 [[reclaim_option]]
 id = "near-zero"
 account = "pile"
@@ -373,13 +375,14 @@ reclaim_at_ns = 1793750399999654400
 id = "usable"
 account = "pile"
 reclaim_at_ns = 1793577600000000000
-"#;
+"#
+    );
     let input = TempWorksheet(
         std::env::temp_dir().join(format!("fmine-stock-delta-{}.toml", std::process::id())),
     );
     let path = input.0.to_str().ok_or("non-UTF-8 test path")?;
     let args = ["metrics", "stock-value", "--input", path, "--json"];
-    fs::write(&input.0, text)?;
+    fs::write(&input.0, &text)?;
     let output = run(&args)?;
     let report = String::from_utf8(output.stdout)?;
     assert!(output.status.success(), "{report}");
@@ -423,6 +426,58 @@ reclaim_at_ns = 1793577600000000000
     assert!(output.status.success(), "{report}");
     assert!(
         report.contains(r#""nrv_minor":"4000000000001000004000000000001/1000000000000000000000""#)
+    );
+    Ok(())
+}
+
+#[test]
+fn stock_value_recovers_exact_nrv_change_after_intermediate_overflow()
+-> Result<(), Box<dyn std::error::Error>> {
+    // DESIGN: The change from 3/4 to 5/8 is -1/8 of full proceeds. Both NRVs
+    // fit after fixed costs, but cross-multiplying the two reduced amounts overflows.
+    let worksheet = COMPARISON_WORKSHEET
+        .replace("100000000000000.0001", "750000000000000000000.0001")
+        .replace("completion_usd = \"0\"", "completion_usd = \"100\"")
+        .replace("selling_usd = \"0\"", "selling_usd = \"20\"");
+    let text = format!(
+        "{worksheet}\n[[reclaim_option]]\nid = \"twelve-hours-later\"\naccount = \"pile\"\nreclaim_at_ns = 1793534400000000000\n"
+    );
+    let input = TempWorksheet(std::env::temp_dir().join(format!(
+        "fmine-stock-intermediate-{}.toml",
+        std::process::id()
+    )));
+    fs::write(&input.0, text)?;
+    let path = input.0.to_str().ok_or("non-UTF-8 test path")?;
+    let output = run(&["metrics", "stock-value", "--input", path, "--json"])?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let report = parse(&output.stdout)?;
+    let payload = report.get("payload").ok_or("missing payload")?;
+    let options = payload
+        .get("reclaim_options")
+        .and_then(Json::as_array)
+        .ok_or("missing options")?;
+    let [option] = options else {
+        return Err("expected one reclaim option".into());
+    };
+    assert_eq!(
+        option.get("status").and_then(Json::as_str),
+        Some("valued"),
+        "{option:?}"
+    );
+    assert_eq!(
+        option
+            .get("nrv")
+            .and_then(|nrv| nrv.get("nrv_minor"))
+            .and_then(Json::as_str),
+        Some("30000000000007499998080004000000000001/1600000000000")
+    );
+    assert_eq!(
+        option.get("delta_nrv_minor").and_then(Json::as_str),
+        Some("-30000000000007500000000004000000000001/8000000000000")
     );
     Ok(())
 }

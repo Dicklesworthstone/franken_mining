@@ -300,6 +300,7 @@ fn value_reclaim_options(
                 option.id
             )));
         }
+        let price_minor_per_kg = ExactQty::from_integer(quote.price_per_kg.minor);
         recovery.reclaim_at_ns = option.at_ns;
         let tag = changed_terms.canonical_tag();
         let changed_terms = bound(
@@ -350,6 +351,20 @@ fn value_reclaim_options(
         let value = nrv
             .nrv_minor
             .checked_sub(base_nrv.nrv_minor)
+            .or_else(|overflow| {
+                let (Some(recovery), Some(base_recovery)) = (
+                    nrv.reclaim_by_element.get(element),
+                    base_nrv.reclaim_by_element.get(element),
+                ) else {
+                    return Err(overflow);
+                };
+                // DESIGN: Only this element's recovery changes. Cancel fixed costs before
+                // multiplying by the unchanged quote to avoid oversized money intermediates.
+                recovery
+                    .recoverable_kg
+                    .checked_sub(base_recovery.recoverable_kg)?
+                    .checked_mul(price_minor_per_kg)
+            })
             .map(|delta_nrv_minor| ReclaimOptionValue {
                 nrv,
                 delta_nrv_minor,

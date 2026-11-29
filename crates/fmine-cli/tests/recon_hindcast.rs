@@ -2,6 +2,7 @@
 
 #![cfg(test)]
 
+use fmine_io::omf::json::{Json, parse};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -47,30 +48,30 @@ impl Fixture {
     }
 }
 
-fn string<'a>(text: &'a str, key: &str) -> &'a str {
-    text.split_once(&format!("\"{key}\":\""))
+fn payload(text: &str) -> Json {
+    parse(text.as_bytes())
         .unwrap()
-        .1
-        .split('"')
-        .next()
+        .get("payload")
         .unwrap()
+        .clone()
 }
 
-fn number(text: &str, key: &str) -> f64 {
-    text.split_once(&format!("\"{key}\":"))
-        .unwrap()
-        .1
-        .split([',', '}'])
-        .next()
-        .unwrap()
-        .parse()
-        .unwrap()
+fn string<'a>(row: &'a Json, key: &str) -> &'a str {
+    row.get(key).and_then(Json::as_str).unwrap()
 }
 
-fn forecast<'a>(text: &'a str, id: &str) -> &'a str {
-    text.split_once(&format!("\"origin_id\":\"{id}\""))
+fn number(row: &Json, key: &str) -> f64 {
+    row.get(key).and_then(Json::f64).unwrap()
+}
+
+fn forecast<'a>(payload: &'a Json, id: &str) -> &'a Json {
+    payload
+        .get("forecasts")
+        .and_then(Json::as_array)
         .unwrap()
-        .1
+        .iter()
+        .find(|row| row.get("origin_id").and_then(Json::as_str) == Some(id))
+        .unwrap()
 }
 
 fn close(actual: f64, expected: f64) {
@@ -84,8 +85,9 @@ fn close(actual: f64, expected: f64) {
 fn native_hindcast_refits_at_each_cut_with_correct_predictive_noise_and_prior() {
     let fixture = Fixture::new(MODEL);
     let result = fixture.freeze();
-    let early = forecast(&result, "early");
-    let later = forecast(&result, "later");
+    let report = payload(&result);
+    let early = forecast(&report, "early");
+    let later = forecast(&report, "later");
     // Independent conjugate answers: precision 1 + n, mean sum(y)/(1+n).
     close(number(early, "mean"), 1.0);
     close(number(later, "mean"), 2.0);
@@ -94,11 +96,26 @@ fn native_hindcast_refits_at_each_cut_with_correct_predictive_noise_and_prior() 
     close(number(early, "standard_deviation"), 1.5_f64.sqrt());
     close(number(later, "standard_deviation"), (4.0_f64 / 3.0).sqrt());
     close(number(early, "observation_variance"), 1.0);
-    assert!(early.contains("\"withheld_observations\":1"), "{result}");
-    assert!(later.contains("\"withheld_observations\":0"), "{result}");
-    assert!(result.contains("\"paired_outcomes\":0,\"unresolved\":2"));
-    assert!(result.contains("\"uncalibrated\":true,\"issued\":false"));
-    assert!(result.contains(&fmine_core::hash::sha256(MODEL.as_bytes()).to_hex()));
+    assert_eq!(
+        early.get("withheld_observations").and_then(Json::u64),
+        Some(1)
+    );
+    assert_eq!(
+        later.get("withheld_observations").and_then(Json::u64),
+        Some(0)
+    );
+    let summary = report.get("summary").unwrap();
+    assert_eq!(summary.get("paired_outcomes").and_then(Json::u64), Some(0));
+    assert_eq!(summary.get("unresolved").and_then(Json::u64), Some(2));
+    assert_eq!(
+        report.get("uncalibrated").and_then(Json::as_bool),
+        Some(true)
+    );
+    assert_eq!(report.get("issued").and_then(Json::as_bool), Some(false));
+    assert_eq!(
+        string(report.get("source").unwrap(), "sha256"),
+        fmine_core::hash::sha256(MODEL.as_bytes()).to_hex()
+    );
     assert_eq!(
         result,
         fixture.freeze(),
@@ -109,13 +126,13 @@ fn native_hindcast_refits_at_each_cut_with_correct_predictive_noise_and_prior() 
 #[test]
 fn native_hindcast_future_and_delayed_values_cannot_change_the_early_forecast() {
     let fixture = Fixture::new(MODEL);
-    let before = fixture.freeze();
+    let before = payload(&fixture.freeze());
     std::fs::write(
         fixture.dir.join("model.toml"),
         MODEL.replace("value = \"4\"", "value = \"40\""),
     )
     .unwrap();
-    let after = fixture.freeze();
+    let after = payload(&fixture.freeze());
     assert_eq!(
         string(forecast(&before, "early"), "forecast_digest"),
         string(forecast(&after, "early"), "forecast_digest")
@@ -124,7 +141,10 @@ fn native_hindcast_future_and_delayed_values_cannot_change_the_early_forecast() 
         string(forecast(&before, "later"), "forecast_digest"),
         string(forecast(&after, "later"), "forecast_digest")
     );
-    assert_ne!(string(&before, "sha256"), string(&after, "sha256"));
+    assert_ne!(
+        string(before.get("source").unwrap(), "sha256"),
+        string(after.get("source").unwrap(), "sha256")
+    );
     close(number(forecast(&after, "early"), "mean"), 1.0);
 
     let start = MODEL
@@ -133,7 +153,7 @@ fn native_hindcast_future_and_delayed_values_cannot_change_the_early_forecast() 
     let end = start + MODEL[start..].find("[[origin]]").unwrap();
     let purged = format!("{}{}", &MODEL[..start], &MODEL[end..]);
     std::fs::write(fixture.dir.join("model.toml"), purged).unwrap();
-    let purged = fixture.freeze();
+    let purged = payload(&fixture.freeze());
     assert_eq!(
         string(forecast(&before, "early"), "forecast_digest"),
         string(forecast(&purged, "early"), "forecast_digest")
@@ -144,22 +164,36 @@ fn native_hindcast_future_and_delayed_values_cannot_change_the_early_forecast() 
 #[test]
 fn native_hindcast_scores_the_pinned_population_and_keeps_missing_outcomes() {
     let fixture = Fixture::new(MODEL);
-    let before = fixture.freeze();
+    let before = payload(&fixture.freeze());
     let pin = string(&before, "frozen_set_digest");
     let (json, status) = fixture.run(&["--outcomes", "outcomes.toml", "--against-digest", pin]);
     assert_eq!(status, 0, "{json}");
-    assert_eq!(string(&json, "frozen_set_digest"), pin);
-    assert!(json.contains("\"paired_outcomes\":1,\"unresolved\":1"));
-    assert!(forecast(&json, "later").contains("\"outcome\":{\"status\":\"unresolved\"}"));
+    let report = payload(&json);
+    assert_eq!(string(&report, "frozen_set_digest"), pin);
+    let summary = report.get("summary").unwrap();
+    assert_eq!(summary.get("population").and_then(Json::u64), Some(2));
+    assert_eq!(summary.get("paired_outcomes").and_then(Json::u64), Some(1));
+    assert_eq!(summary.get("unresolved").and_then(Json::u64), Some(1));
+    assert_eq!(
+        string(forecast(&report, "later").get("outcome").unwrap(), "status"),
+        "unresolved"
+    );
+    let early = forecast(&report, "early").get("outcome").unwrap();
+    assert_eq!(string(early, "status"), "scored");
+    let learned = early.get("learned").unwrap();
     // At y = mean, CRPS = sigma (sqrt(2)-1)/sqrt(pi), NLL = log(2*pi*sigma^2)/2.
     let expected = 1.5_f64.sqrt() * (2.0_f64.sqrt() - 1.0) / std::f64::consts::PI.sqrt();
-    close(number(&json, "crps"), expected);
+    close(number(learned, "crps"), expected);
     close(
-        number(&json, "negative_log_density"),
+        number(learned, "negative_log_density"),
         (3.0 * std::f64::consts::PI).ln() / 2.0,
     );
-    assert!(json.contains("\"learned_covered\":1,\"prior_covered\":1"));
-    assert!(json.contains("\"skill_claim\":false"));
+    assert_eq!(summary.get("learned_covered").and_then(Json::u64), Some(1));
+    assert_eq!(summary.get("prior_covered").and_then(Json::u64), Some(1));
+    assert_eq!(
+        summary.get("skill_claim").and_then(Json::as_bool),
+        Some(false)
+    );
     let (markdown, status) = fixture.run(&[
         "--outcomes",
         "outcomes.toml",
@@ -170,14 +204,17 @@ fn native_hindcast_scores_the_pinned_population_and_keeps_missing_outcomes() {
     ]);
     assert_eq!(status, 0, "{markdown}");
     assert!(markdown.contains("Scored 1 of 2 frozen origins"));
-    assert!(markdown.contains("following-sampler-audit") || markdown.contains("| later |"));
-    assert!(markdown.contains("unresolved"));
+    assert!(
+        markdown
+            .lines()
+            .any(|row| row.starts_with("| later |") && row.contains("| unresolved |"))
+    );
 }
 
 #[test]
 fn native_hindcast_checks_the_pin_before_opening_the_outcome_file() {
     let fixture = Fixture::new(MODEL);
-    let before = fixture.freeze();
+    let before = payload(&fixture.freeze());
     let pin = string(&before, "frozen_set_digest");
     std::fs::write(
         fixture.dir.join("model.toml"),
@@ -212,7 +249,7 @@ fn native_hindcast_refuses_post_cut_model_ancestors_and_unknown_rows() {
 #[test]
 fn native_hindcast_refuses_wrong_outcome_support_units_and_duplicate_members() {
     let fixture = Fixture::new(MODEL);
-    let frozen = fixture.freeze();
+    let frozen = payload(&fixture.freeze());
     let pin = string(&frozen, "frozen_set_digest");
     let duplicate = OUTCOMES.find("[[outcome]]").unwrap();
     for outcome in [

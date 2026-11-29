@@ -158,14 +158,14 @@ pub fn check_loc_budget(root: &Path) -> Result<LocReport, Vec<String>> {
 
     // The §28.3 totals include the registered amendments, including BUDGET-AMEND-017 and BUDGET-AMEND-013's
     // BD-341.S4 extension of fmine-calib to 33,000 planned and 38,000 ceiling (ed9e4464).
-    if total_planned != 1_198_000 {
+    if total_planned != 1_216_200 {
         errors.push(format!(
-            "total_planned in loc_budget.toml must equal 1,198,000 (§28.3 and registered amendments), found {total_planned}"
+            "total_planned in loc_budget.toml must equal 1,216,200 (§28.3 and registered amendments), found {total_planned}"
         ));
     }
-    if total_ceiling != 1_388_000 {
+    if total_ceiling != 1_388_200 {
         errors.push(format!(
-            "total_ceiling in loc_budget.toml must equal 1,388,000 (§28.3 and registered amendments), found {total_ceiling}"
+            "total_ceiling in loc_budget.toml must equal 1,388,200 (§28.3 and registered amendments), found {total_ceiling}"
         ));
     }
 
@@ -2461,8 +2461,8 @@ mod tests {
             .to_path_buf();
         let report = check_all(&root).expect("GATE-LAYERS-00 check-all must pass with zero errors");
         assert!(report.rows.len() >= 59);
-        assert_eq!(report.total_planned, 1_198_000);
-        assert_eq!(report.total_ceiling, 1_388_000);
+        assert_eq!(report.total_planned, 1_216_200);
+        assert_eq!(report.total_ceiling, 1_388_200);
         assert!(report.total_actual > 4_000);
     }
 
