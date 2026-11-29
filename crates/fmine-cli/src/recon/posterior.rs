@@ -159,15 +159,19 @@ pub fn parse_close(args: &[String]) -> Result<CloseCommand, String> {
     })
 }
 
-fn input_err(detail: impl Into<String>) -> Refusal {
+pub(super) fn input_err(detail: impl Into<String>) -> Refusal {
     Refusal::new(RefusalCode::InputMissingOrUnreadable506, detail)
 }
 
-fn domain_err(detail: impl Into<String>) -> Refusal {
+pub(super) fn domain_err(detail: impl Into<String>) -> Refusal {
     Refusal::new(RefusalCode::OutsidePhysicalDomain109, detail)
 }
 
-fn check_keys(fields: &[TomlField], required: &[&str], optional: &[&str]) -> Result<(), Refusal> {
+pub(super) fn check_keys(
+    fields: &[TomlField],
+    required: &[&str],
+    optional: &[&str],
+) -> Result<(), Refusal> {
     let mut seen = BTreeSet::new();
     for f in fields {
         if !required.contains(&f.key.as_str()) && !optional.contains(&f.key.as_str()) {
@@ -191,11 +195,11 @@ fn check_keys(fields: &[TomlField], required: &[&str], optional: &[&str]) -> Res
     Ok(())
 }
 
-fn get_field<'a>(fields: &'a [TomlField], key: &str) -> Option<&'a TomlValue> {
+pub(super) fn get_field<'a>(fields: &'a [TomlField], key: &str) -> Option<&'a TomlValue> {
     fields.iter().find(|f| f.key == key).map(|f| &f.value)
 }
 
-fn req_str<'a>(fields: &'a [TomlField], key: &str) -> Result<&'a str, Refusal> {
+pub(super) fn req_str<'a>(fields: &'a [TomlField], key: &str) -> Result<&'a str, Refusal> {
     match get_field(fields, key) {
         Some(TomlValue::Str(s))
             if !s.trim().is_empty()
@@ -211,7 +215,7 @@ fn req_str<'a>(fields: &'a [TomlField], key: &str) -> Result<&'a str, Refusal> {
     }
 }
 
-fn opt_str<'a>(fields: &'a [TomlField], key: &str) -> Result<Option<&'a str>, Refusal> {
+pub(super) fn opt_str<'a>(fields: &'a [TomlField], key: &str) -> Result<Option<&'a str>, Refusal> {
     match get_field(fields, key) {
         None => Ok(None),
         Some(TomlValue::Str(s))
@@ -246,7 +250,7 @@ fn parse_f64_token(token: &str, key: &str) -> Result<f64, Refusal> {
     Ok(val)
 }
 
-fn req_f64(fields: &[TomlField], key: &str) -> Result<f64, Refusal> {
+pub(super) fn req_f64(fields: &[TomlField], key: &str) -> Result<f64, Refusal> {
     match get_field(fields, key) {
         Some(TomlValue::Int(n)) => Ok(*n as f64),
         Some(TomlValue::Str(s)) => parse_f64_token(s, key),
@@ -275,7 +279,7 @@ fn opt_u64(fields: &[TomlField], key: &str, default: u64) -> Result<u64, Refusal
     }
 }
 
-fn parse_bool_field(
+pub(super) fn parse_bool_field(
     fields: &[TomlField],
     key: &str,
     default: Option<bool>,
@@ -290,7 +294,7 @@ fn parse_bool_field(
     }
 }
 
-fn parse_terms(spec: &str, key: &str) -> Result<Vec<(String, f64)>, Refusal> {
+pub(super) fn parse_terms(spec: &str, key: &str) -> Result<Vec<(String, f64)>, Refusal> {
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
     for raw in spec.split(',') {
@@ -351,7 +355,7 @@ fn parse_channel(raw: &str, id: &str) -> Result<ExtensiveChannel, Refusal> {
     }
 }
 
-fn parse_mining_source(raw: &str) -> Result<MiningSourceKind, Refusal> {
+pub(super) fn parse_mining_source(raw: &str) -> Result<MiningSourceKind, Refusal> {
     match raw {
         "open_pit" => Ok(MiningSourceKind::OpenPit),
         "underground" => Ok(MiningSourceKind::Underground),
@@ -362,7 +366,7 @@ fn parse_mining_source(raw: &str) -> Result<MiningSourceKind, Refusal> {
     }
 }
 
-fn parse_bias_target(raw: &str) -> Result<BiasTargetKind, Refusal> {
+pub(super) fn parse_bias_target(raw: &str) -> Result<BiasTargetKind, Refusal> {
     match raw {
         "in_situ_metal" => Ok(BiasTargetKind::InSituMetal),
         "dilution" => Ok(BiasTargetKind::Dilution),

@@ -3,6 +3,7 @@
 //! Determinism: BitwisePortable for matched-cohort screening; DeterministicPerIsa for posterior
 //! reconciliation and certificate sealing.
 
+pub mod hindcast;
 pub mod posterior;
 
 use std::collections::BTreeSet;

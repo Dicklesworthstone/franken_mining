@@ -775,6 +775,9 @@ mod tests {
         assert!(VERB_CATALOG.iter().any(|v| v.path == "recon close"
             && v.subsystem == "Touchstone"
             && v.mutates_authority));
+        assert!(VERB_CATALOG.iter().any(|v| v.path == "recon hindcast"
+            && v.subsystem == "Touchstone"
+            && !v.mutates_authority));
         assert!(
             VERB_CATALOG
                 .iter()

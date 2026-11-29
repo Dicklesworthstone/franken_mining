@@ -1,0 +1,77 @@
+# Invented known-answer example. Times are small integer UTC nanoseconds for legibility.
+# No source clock, site history or calibrated error model is asserted.
+schema = "fmine.recon-hindcast.v1"
+case_id = "synthetic-sampler-history"
+target_unit = "dimensionless_residual"
+material_boundary = "same declared mill-feed sampling boundary"
+confidence_level = "0.8"
+model_available_ns = 1
+model_recorded_ns = 1
+model_record_seq = 1
+dependencies = "assumed-error-model"
+
+[[dependency]]
+id = "assumed-error-model"
+kind = "reference_prior"
+available_ns = 1
+recorded_ns = 1
+record_seq = 1
+
+[[node]]
+id = "sampler"
+source = "plant"
+target = "mill_sampler"
+prior_mean = "0"
+prior_sd = "1"
+
+[[observation]]
+id = "first-period"
+period_index = 0
+physical_start_ns = 2
+physical_end_ns = 3
+collection_ns = 3
+available_ns = 4
+recorded_ns = 4
+record_seq = 2
+terms = "sampler:1"
+value = "2"
+sd = "1"
+
+[[observation]]
+id = "delayed-assay"
+period_index = 1
+physical_start_ns = 4
+physical_end_ns = 5
+collection_ns = 5
+available_ns = 12
+recorded_ns = 12
+record_seq = 3
+terms = "sampler:1"
+value = "4"
+sd = "1"
+
+[[origin]]
+id = "early"
+cut_ns = 10
+anchor_seq = 2
+target_id = "next-sampler-audit"
+physical_start_ns = 11
+physical_end_ns = 12
+target_available_ns = 1
+target_recorded_ns = 1
+target_record_seq = 1
+terms = "sampler:1"
+observation_sd = "1"
+
+[[origin]]
+id = "later"
+cut_ns = 20
+anchor_seq = 3
+target_id = "following-sampler-audit"
+physical_start_ns = 21
+physical_end_ns = 22
+target_available_ns = 1
+target_recorded_ns = 1
+target_record_seq = 1
+terms = "sampler:1"
+observation_sd = "1"
