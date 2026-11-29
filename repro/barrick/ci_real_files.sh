@@ -66,13 +66,19 @@ stage test_public cargo test -p fmine-public -- --ignored --skip barrick_live_le
 # lane excludes public_recovery and the CLI recovery/PDF-conflict checks; they run with the supplied local inputs.
 # The E177 recovery-audit check reads a local Markdown extraction of the Turquoise Ridge technical report, which is
 # gitignored and not fetched here, so it is skipped too.
+# The CLI's real-file tests run from xtask (cli_public_contract pins the --through 2026Q2 root and anchor through
+# `fmine assure public`), as do claim show, draft lint, the AISC co-product keys and the annual track-record bindings.
+# Each reads only the registered workbooks fetched above; the recovery check among them needs local transcriptions.
 stage test_public_integration cargo test -p xtask \
   --test public_corpus --test public_exact_feas_blame --test public_laap_2023 \
   --test public_keys_aisc --test public_keys_mine_stats --test public_mine_stats_inventory \
   --test public_mine_stats_vintages --test public_transcriptions \
   --test public_consistency --test public_waterfall --test public_manifest --test public_lint \
   --test public_report_contract --test public_workbook_reading \
-  -- --ignored --skip barrick_live_leaves_one_per_instance
+  --test cli_public_contract --test public_aisc_coproduct --test public_claim_inspection \
+  --test public_lint_commands --test track_record_binding \
+  -- --ignored --skip barrick_live_leaves_one_per_instance \
+  --skip test_real_recovery_is_embedded_in_assurance_with_separate_digest
 stage live_leaves cargo test --release -p xtask --test public_report_contract -- --ignored --exact \
   tests::live_dependency::barrick_live_leaves_one_per_instance --nocapture
 stage test_cli cargo test -p fmine-cli -- --ignored \

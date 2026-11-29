@@ -433,7 +433,9 @@ mod tests {
     }
 
     /// Gate run on the real registered workbooks (public lane; the files are not in git). Run with
-    /// `cargo test -p fmine-cli -- --ignored` where `corpus_of_input_docs/downloaded/mine_stats/` is present.
+    /// `cargo test -p xtask --test cli_public_contract -- --ignored` where
+    /// `corpus_of_input_docs/downloaded/mine_stats/` is present; the real-files CI job runs it in stage
+    /// test_public_integration.
     #[test]
     #[ignore = "needs the registered Barrick workbooks (through 2026Q2) under corpus_of_input_docs/downloaded/mine_stats/"]
     fn test_cli_assure_public_barrick_real_files() {
