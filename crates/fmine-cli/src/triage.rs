@@ -11,7 +11,7 @@ use std::path::Path;
 use fmine_evidence::{Refusal, RefusalCode};
 use fmine_registry::RegistryCatalog;
 
-use crate::doctor::{SourceChecks, diagnose_forecasts, issuer_source_checks};
+use crate::doctor::{SourceChecks, diagnose_forecasts, issuer_source_checks, source_counts};
 use crate::{DOCTOR_WHY, Envelope, NextAction, ROBOT_DOCS_WHY, escape_json};
 
 /// What each plan §30.2 triage item lacks in a workspace today.
@@ -40,20 +40,12 @@ pub(crate) const ROBOT_DOCS_JSON: &str = concat!(
     "not_covered names the plan's triage items this workspace cannot show yet\"}"
 );
 
-/// One issuer's source state: `(registered, present, verified)`, where verified means length and digest both
-/// match the registry.
-fn counts(files: &[(String, [bool; 3])]) -> (usize, usize, usize) {
-    let present = files.iter().filter(|(_, [p, _, _])| *p).count();
-    let verified = files.iter().filter(|(_, c)| c.iter().all(|ok| *ok)).count();
-    (files.len(), present, verified)
-}
-
 /// Why `fmine assure public --issuer <name>` would refuse today, or `None` when every registered source verifies.
 fn refusal_ahead(checks: &SourceChecks) -> Option<String> {
     match checks {
         Err(why) => Some(format!("its source registry does not load: {why}")),
         Ok(files) => {
-            let (registered, present, verified) = counts(files);
+            let (registered, present, verified) = source_counts(files);
             (verified < registered).then(|| {
                 format!(
                     "{} of {registered} registered sources missing, {} failing their length or digest check",
@@ -82,7 +74,7 @@ pub(crate) fn execute(workspace_root: &Path) -> Envelope {
         let issuer = escape_json(name);
         rows.push(match checks {
             Ok(files) => {
-                let (registered, present, verified) = counts(files);
+                let (registered, present, verified) = source_counts(files);
                 format!(
                     "{{\"issuer\":\"{issuer}\",\"registry_ok\":true,\"sources_registered\":{registered},\"sources_present\":{present},\"sources_verified\":{verified}}}"
                 )

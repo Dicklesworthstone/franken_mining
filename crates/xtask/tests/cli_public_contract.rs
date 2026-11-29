@@ -395,10 +395,75 @@ mod tests {
         let json = execute_command(&CliCommand::Doctor, &ws).to_json();
         assert!(
             json.contains(&format!(
+                "\"sources_present\":{},\"sources_verified\":{},",
+                n - 1,
+                n - 2
+            )),
+            "{json}"
+        );
+        assert!(
+            json.contains(&format!(
                 "{{\"file\":\"{}\",\"present\":false,\"bytes_ok\":false,\"digest_ok\":false}}",
                 missing.file_name
             )),
             "{json}"
+        );
+    }
+
+    #[test]
+    fn test_doctor_length_mismatch_agrees_with_triage_and_assurance() {
+        let ws = doctor_workspace("doctor-length");
+        let profile = load_issuer_profile(&ws, "synthetic").expect("synthetic registry");
+        let first = &profile.sources[0];
+        let n = profile.sources.len();
+        let registry = registry_path(&ws, "synthetic");
+        let text = std::fs::read_to_string(&registry).expect("read scratch registry");
+        let pin = format!(
+            "\nbytes = {}\nsha256 = \"{}\"",
+            first.bytes, first.sha256_hex
+        );
+        let wrong_pin = format!(
+            "\nbytes = {}\nsha256 = \"{}\"",
+            first.bytes + 1,
+            first.sha256_hex
+        );
+        assert_eq!(text.matches(&pin).count(), 1);
+        std::fs::write(&registry, text.replacen(&pin, &wrong_pin, 1))
+            .expect("change only the length");
+
+        let expected = format!(
+            "\"issuer\":\"synthetic\",\"registry_ok\":true,\"sources_registered\":{n},\"sources_present\":{n},\"sources_verified\":{}",
+            n - 1
+        );
+        let (triage, _) = invoke(&[], &ws);
+        assert_eq!((triage.exit_code, triage.status), (0, "ok"));
+        assert!(
+            triage.payload_json.contains(&format!("{{{expected}}}")),
+            "{}",
+            triage.to_json()
+        );
+
+        let (assurance, _) = invoke(&args(&["assure", "public", "--issuer", "synthetic"]), &ws);
+        assert_eq!((assurance.exit_code, assurance.status), (8, "refused"));
+        assert_eq!(
+            assurance.refusal.as_ref().map(|r| r.code),
+            Some(RefusalCode::DigestMismatch505.as_str())
+        );
+
+        let (doctor, _) = invoke(&args(&["doctor"]), &ws);
+        assert_eq!((doctor.exit_code, doctor.status), (0, "ok"));
+        assert!(
+            doctor.payload_json.contains(&format!("{{{expected},")),
+            "{}",
+            doctor.to_json()
+        );
+        assert!(
+            doctor.payload_json.contains(&format!(
+                "{{\"file\":\"{}\",\"present\":true,\"bytes_ok\":false,\"digest_ok\":true}}",
+                first.file_name
+            )),
+            "{}",
+            doctor.to_json()
         );
     }
 

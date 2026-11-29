@@ -252,6 +252,16 @@ pub fn execute(cmd: &Command, workspace_root: &Path) -> Envelope {
 /// source registry does not load.
 pub(crate) type SourceChecks = Result<Vec<(String, [bool; 3])>, String>;
 
+/// Returns (registered, present, verified). Verification requires both registered pins to match.
+pub(crate) fn source_counts(files: &[(String, [bool; 3])]) -> (usize, usize, usize) {
+    let present = files.iter().filter(|(_, [present, _, _])| *present).count();
+    let verified = files
+        .iter()
+        .filter(|(_, [present, bytes_ok, digest_ok])| *present && *bytes_ok && *digest_ok)
+        .count();
+    (files.len(), present, verified)
+}
+
 /// Every registered issuer's sources, read from its corpus directory. Bare `fmine` triage reads the same checks.
 pub(crate) fn issuer_source_checks(workspace_root: &Path) -> Vec<(String, SourceChecks)> {
     registered_issuers(workspace_root)
@@ -286,7 +296,7 @@ fn diagnose_issuers(workspace_root: &Path, findings: &mut Vec<String>) -> Vec<St
         .iter()
         .map(|(name, checks)| match checks {
             Ok(checks) => {
-                let count = |idx: usize| checks.iter().filter(|(_, c)| c[idx]).count();
+                let (registered, present, verified) = source_counts(checks);
                 let rows: Vec<String> = checks
                     .iter()
                     .map(|(file, [present, bytes_ok, digest_ok])| {
@@ -302,11 +312,8 @@ fn diagnose_issuers(workspace_root: &Path, findings: &mut Vec<String>) -> Vec<St
                     })
                     .collect();
                 format!(
-                    "{{\"issuer\":\"{}\",\"registry_ok\":true,\"sources_registered\":{},\"sources_present\":{},\"sources_verified\":{},\"sources\":[{}]}}",
+                    "{{\"issuer\":\"{}\",\"registry_ok\":true,\"sources_registered\":{registered},\"sources_present\":{present},\"sources_verified\":{verified},\"sources\":[{}]}}",
                     escape_json(name),
-                    checks.len(),
-                    count(0),
-                    count(2),
                     rows.join(",")
                 )
             }
