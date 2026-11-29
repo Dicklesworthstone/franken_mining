@@ -304,6 +304,20 @@ pub fn verify_mcp_parity(
                             "prepare_* tool inputSchema must require idempotency_key (§30.2)",
                         );
                     }
+                    let req_human_const = tool
+                        .output_schema
+                        .get("properties")
+                        .and_then(|p| p.get("requires_human_authority_token"))
+                        .and_then(|v| v.get("const"))
+                        .and_then(JsonValue::as_bool);
+                    if req_human_const != Some(true) {
+                        push_violation(
+                            &mut violations,
+                            "INT-FMCP-001",
+                            &tool.tool_name,
+                            "prepare_* outputSchema must pin requires_human_authority_token const:true",
+                        );
+                    }
                 } else if !tool.tool_name.starts_with("fmine_")
                     || tool.kind != ToolKind::Read
                     || tool.requires_human_authority_token
@@ -314,6 +328,27 @@ pub fn verify_mcp_parity(
                         "INT-FMCP-001",
                         &tool.tool_name,
                         "mutates_authority=false verb must map to ToolKind::Read with readOnlyHint=true",
+                    );
+                }
+                let expected_schema_ver = if row.mutates_authority {
+                    "fmine.mcp.prepare.v1"
+                } else {
+                    "fmine.env.v1"
+                };
+                let actual_schema_ver = tool
+                    .output_schema
+                    .get("properties")
+                    .and_then(|p| p.get("schema_version"))
+                    .and_then(|v| v.get("const"))
+                    .and_then(JsonValue::as_str);
+                if actual_schema_ver != Some(expected_schema_ver) {
+                    push_violation(
+                        &mut violations,
+                        "PO-ADIT-2",
+                        &tool.tool_name,
+                        format!(
+                            "outputSchema schema_version.const {actual_schema_ver:?} != {expected_schema_ver:?}"
+                        ),
                     );
                 }
             }
@@ -368,7 +403,7 @@ pub fn verify_mcp_parity(
 
     // 2. Check cluster partition invariants: 1 <= size <= MAX_CLUSTER_TOOLS (7) and exact tool coverage.
     let mut seen_cluster_names = BTreeSet::new();
-    let mut clustered_tools = BTreeMap::<&str, &str>::new();
+    let mut clustered_tools = BTreeMap::<&str, (&str, &str)>::new();
     let mut max_cluster_size = 0usize;
 
     for cluster in &catalog.clusters {
@@ -409,7 +444,10 @@ pub fn verify_mcp_parity(
                     format!("cluster references unknown tool {tname:?}"),
                 );
             }
-            if let Some(prev) = clustered_tools.insert(tname.as_str(), cluster.name.as_str()) {
+            if let Some((prev, _)) = clustered_tools.insert(
+                tname.as_str(),
+                (cluster.name.as_str(), cluster.subsystem.as_str()),
+            ) {
                 push_violation(
                     &mut violations,
                     "INT-FMCP-001",
@@ -431,16 +469,30 @@ pub fn verify_mcp_parity(
                 &tool.tool_name,
                 "tool not assigned to any cluster",
             ),
-            Some(&cname) if cname != tool.cluster => push_violation(
-                &mut violations,
-                "INT-FMCP-001",
-                &tool.tool_name,
-                format!(
-                    "tool.cluster {:?} disagrees with cluster membership {cname:?}",
-                    tool.cluster
-                ),
-            ),
-            Some(_) => {}
+            Some(&(cname, csub)) => {
+                if cname != tool.cluster {
+                    push_violation(
+                        &mut violations,
+                        "INT-FMCP-001",
+                        &tool.tool_name,
+                        format!(
+                            "tool.cluster {:?} disagrees with cluster membership {cname:?}",
+                            tool.cluster
+                        ),
+                    );
+                }
+                if csub != tool.subsystem {
+                    push_violation(
+                        &mut violations,
+                        "INT-FMCP-001",
+                        &tool.tool_name,
+                        format!(
+                            "tool subsystem {:?} disagrees with cluster {cname:?} subsystem {csub:?}",
+                            tool.subsystem
+                        ),
+                    );
+                }
+            }
         }
     }
 

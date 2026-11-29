@@ -798,19 +798,23 @@ pub fn build_tool_output_schema(mutates_authority: bool) -> JsonValue {
             ("minLength", JsonValue::Int(1)),
         ]),
     );
+    let status_enum = if mutates_authority {
+        vec![
+            JsonValue::Str("prepared".to_string()),
+            JsonValue::Str("refused".to_string()),
+        ]
+    } else {
+        vec![
+            JsonValue::Str("ok".to_string()),
+            JsonValue::Str("refused".to_string()),
+            JsonValue::Str("usage_error".to_string()),
+        ]
+    };
     props.insert(
         "status".to_string(),
         JsonValue::object([
             ("type", JsonValue::Str("string".to_string())),
-            (
-                "enum",
-                JsonValue::Array(vec![
-                    JsonValue::Str("ok".to_string()),
-                    JsonValue::Str("prepared".to_string()),
-                    JsonValue::Str("refused".to_string()),
-                    JsonValue::Str("usage_error".to_string()),
-                ]),
-            ),
+            ("enum", JsonValue::Array(status_enum)),
         ]),
     );
     props.insert("flags".to_string(), inv002_flags_schema);
@@ -860,21 +864,24 @@ pub fn project_mcp_catalog(registry_bytes: &[u8], rows: &[VerbRow]) -> Result<Mc
     }
     let registry_sha256 = sha256(registry_bytes).0;
 
-    // Group verbs by semantic base cluster in deterministic BTreeMap order, then split any group
-    // exceeding MAX_CLUSTER_TOOLS (7) into balanced sequential parts (<base>, <base>_2, ...).
-    let mut grouped: BTreeMap<String, Vec<&VerbRow>> = BTreeMap::new();
+    // Group verbs by (subsystem, semantic base cluster) in deterministic BTreeMap order, then
+    // split any group exceeding MAX_CLUSTER_TOOLS (7) into balanced sequential parts. Keying by
+    // subsystem as well prevents two distinct subsystems from ever merging into one cluster.
+    let mut grouped: BTreeMap<(String, String), Vec<&VerbRow>> = BTreeMap::new();
     for row in rows {
         let base = base_cluster_for_verb(row);
-        grouped.entry(base).or_default().push(row);
+        grouped
+            .entry((row.subsystem.clone(), base))
+            .or_default()
+            .push(row);
     }
 
     let mut clusters: Vec<McpCluster> = Vec::new();
     let mut tool_cluster_map: BTreeMap<String, String> = BTreeMap::new();
     let mut seen_cluster_names: BTreeSet<String> = BTreeSet::new();
 
-    for (base_name, group_rows) in grouped {
+    for ((subsystem, base_name), group_rows) in grouped {
         let n_chunks = group_rows.len().div_ceil(MAX_CLUSTER_TOOLS);
-        let subsystem = group_rows[0].subsystem.clone();
         for (chunk_idx, chunk) in group_rows.chunks(MAX_CLUSTER_TOOLS).enumerate() {
             let mut cname = if n_chunks == 1 {
                 base_name.clone()
