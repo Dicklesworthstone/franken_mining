@@ -271,4 +271,35 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn run_program_passes_ordered_argv_stdin_and_enforces_output_limit() {
+        let args = vec![
+            OsString::from("-c"),
+            OsString::from("printf '%s:%s:' \"$1\" \"$2\"; cat"),
+            OsString::from("sh"),
+            OsString::from("alpha"),
+            OsString::from("beta"),
+        ];
+        let result = run_program(Path::new("/bin/sh"), &args, b"payload", 64)
+            .expect("run_program executes bounded subprocess");
+        assert!(result.output.status.success());
+        assert!(result.input_error.is_none());
+        assert_eq!(result.output.stdout, b"alpha:beta:payload");
+
+        let overflow = run_program(
+            Path::new("/bin/sh"),
+            &[OsString::from("-c"), OsString::from("exec cat /dev/zero")],
+            b"",
+            16,
+        )
+        .expect_err("run_program must enforce output bound");
+        assert!(matches!(
+            overflow,
+            ProcessError::OutputLimit {
+                stream: "stdout",
+                limit: 16
+            }
+        ));
+    }
 }
