@@ -14,6 +14,9 @@
 //! section, from the value. Both roundings are also hypotheses about Excel; `scripts/oracle/as_shown_check.sh`
 //! compares with LibreOffice's "as shown" text. Never via `f64`.
 
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+
 use crate::styles::NumberFormat;
 
 /// A construct this interpreter does not support, named.
@@ -518,9 +521,35 @@ pub fn display(raw: &str, fmt: &NumberFormat) -> Result<Displayed, DisplayRefusa
     if code.eq_ignore_ascii_case("general") {
         return display_general(&v);
     }
-    let spec = parse_format(&code)
-        .map_err(|u| refusal(UNSUPPORTED_FORMAT, format!("{code:?}: {}", u.0)))?;
-    display_spec(&v, &spec, pick_section, half_away_from_zero)
+    with_spec(&code, |spec| match spec {
+        Ok(spec) => display_spec(&v, spec, pick_section, half_away_from_zero),
+        Err(u) => Err(refusal(UNSUPPORTED_FORMAT, format!("{code:?}: {}", u.0))),
+    })
+}
+
+/// Distinct format codes kept per thread. A workbook uses a few dozen; past this many the cache starts over, so
+/// arbitrary input (a fuzzer's) cannot grow it without bound.
+const SPEC_CACHE_LIMIT: usize = 256;
+
+thread_local! {
+    static SPEC_CACHE: RefCell<BTreeMap<String, Result<FormatSpec, Unsupported>>> =
+        const { RefCell::new(BTreeMap::new()) };
+}
+
+/// Calls `f` with `parse_format(code)`, parsed once per thread and code. `parse_format` is a pure function of the
+/// code, so the result is what parsing every time gives. (Parsing on every cell read was 17% of a Barrick
+/// live-dependency run, 2026-11-29.)
+fn with_spec<R>(code: &str, f: impl FnOnce(&Result<FormatSpec, Unsupported>) -> R) -> R {
+    SPEC_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if !cache.contains_key(code) {
+            if cache.len() >= SPEC_CACHE_LIMIT {
+                cache.clear();
+            }
+            cache.insert(code.to_string(), parse_format(code));
+        }
+        f(&cache[code])
+    })
 }
 
 #[cfg(test)]
@@ -747,6 +776,73 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The per-thread spec cache gives what parsing every time gives: cold, warm, and after it starts over.
+    #[test]
+    fn test_cached_spec_equals_parsing_every_time() {
+        fn uncached(raw: &str, code: &str) -> Result<Displayed, DisplayRefusal> {
+            let v = Decimal::parse(raw)
+                .ok_or_else(|| refusal(BAD_STORED_TEXT, format!("{raw:?} is not a decimal")))?;
+            if code.eq_ignore_ascii_case("general") {
+                return display_general(&v);
+            }
+            let spec = parse_format(code)
+                .map_err(|u| refusal(UNSUPPORTED_FORMAT, format!("{code:?}: {}", u.0)))?;
+            display_spec(&v, &spec, pick_section, half_away_from_zero)
+        }
+        let mut codes: Vec<String> = [
+            "0",
+            "0.00",
+            "#,##0",
+            "#,##0.00",
+            "0%",
+            "0.00%",
+            ACCOUNTING,
+            ACCOUNTING_DASH,
+            EM_DASH,
+            "General",
+            "m/d/yyyy",
+            "0.00E+00",
+            "[>100]0",
+            "@",
+            "0;0;0;@;0",
+            "0.00.0",
+        ]
+        .map(String::from)
+        .to_vec();
+        // More distinct codes than the cache holds, so it starts over mid-sweep.
+        codes.extend(
+            (0..SPEC_CACHE_LIMIT + 40).map(|i| format!("0.{};\"n{i}\"0", "0".repeat(i % 9))),
+        );
+        let raws = [
+            "0",
+            "-0",
+            "12",
+            "-37.899642999999998",
+            "0.125",
+            "2.5",
+            "-2.5",
+            "1E+40",
+            "x",
+            "1234567.891",
+        ];
+        for round in 0..2 {
+            for code in &codes {
+                for raw in raws {
+                    assert_eq!(
+                        display(raw, &custom(code)),
+                        uncached(raw, code),
+                        "round {round}: {raw} under {code}"
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            display("1", &NumberFormat::Builtin(4)),
+            uncached("1", "#,##0.00")
+        );
+        SPEC_CACHE.with(|c| assert!(c.borrow().len() <= SPEC_CACHE_LIMIT));
     }
 
     /// Mutation: choosing the first section for negatives loses K8's minus.
