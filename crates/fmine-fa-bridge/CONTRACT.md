@@ -7,51 +7,63 @@ The Bullion accounting bridge (`§21.3`, `ADR-ERP-MIRROR-01`, `bd-l7mc`): enforc
 - **Layer:** V
 - **Subsystem:** Bullion
 - **LOC budget:** 15,000 planned / 17,000 ceiling
-- **Allowed Module Families:** `["trunk_guard"]`
+- **Allowed Module Families:** `["erp_match", "token", "trunk_guard"]`
 
 ## 2. Inputs
 - Validated `BookRow` entries from `fmine_registry::books::BooksRegistry` (`franken_accounting/registries/books.toml`, `schema_version = 1`).
 - `TrunkChannel` (`BridgePost` or `ErpMirror`) and `TrunkPostIntent` (`book_id`, `period`, `idempotency_key` ≤ 64 bytes per FA `limits.toml`, `intent_path`, `workpaper_digest`).
+- `SiteExtractProfile` (`token_column`, `fm_doc_type`), `ReviewedWorkpaper`s, sanitized `SapLine`s (in exact signed integer minor units `i128`; raw SAP personal user fields are dropped on ingest), and optional explicit human `ManualMatchAttestation`s.
 - Dependencies: `fmine-core`, `fmine-evidence`, `fmine-registry` (`V -> S0`).
 
 ## 3. Outputs
-- `Result<FaCommand, Refusal>` from `plan_trunk_post`: either an explicit `fa --json` argv specification (`FaCommand`) or a typed `fmine_evidence::Refusal` returned before any `FaCommand` exists. No `Claim`s are emitted directly by the trunk guard.
+- `Result<FaCommand, Refusal>` from `plan_trunk_post`: either an explicit `fa --json` argv specification (`FaCommand`) or a typed `fmine_evidence::Refusal` returned before any `FaCommand` exists.
+- Deterministic 12-character RFC 4648 base32 origin `Token`s (`"FM"` + 10 base32 chars = 50 bits of `BLAKE3`) from `issue_token`.
+- `MatchReport` from `match_period` / `match_period_with_attestations`, carrying all 10 `MatchState`s, advisory `Proposal`s, explicit `ReversalLink`s, per-account exact `AccountI2` bridges, and structured JSON debug log lines. No `Claim`s are emitted directly.
 
 ## 4. Invariants
 - **Rule I3 (one channel per amount, `ADR-ERP-MIRROR-01`):** for any `BookRow` with `LedgerOfRecord::Erp(_)`, `plan_trunk_post(book, TrunkChannel::BridgePost, intent)` refuses before constructing any `FaCommand` (`trunk_guard::tests::test_erp_book_refuses_bridge_trunk_post_before_any_fa_command`).
 - **Mode/channel exclusivity:** `LedgerOfRecord::Fa` accepts `TrunkChannel::BridgePost` and refuses `TrunkChannel::ErpMirror`; `LedgerOfRecord::Erp(_)` accepts `TrunkChannel::ErpMirror` and refuses `TrunkChannel::BridgePost` (`trunk_guard::tests::test_fa_book_bridge_post_planned`, `test_erp_book_mirror_post_planned`, `test_fa_book_refuses_erp_mirror_channel`).
 - **Intent/book integrity:** mismatched `intent.book_id != book.book_id`, empty `period`/`intent_path`/`idempotency_key`, or `idempotency_key.len() > 64` are refused before constructing any `FaCommand` (`trunk_guard::tests::test_mismatched_book_id_and_overlong_key_refused`).
-- **No ERP write path and no FA crate linkage:** pure command planning only; zero network or ERP write capability.
+- **Origin-token determinism & collision refusal (`bd-l7mc.2`):** tokens depend unambiguously on `"fmine:erp-origin:v1" || idempotency_key || workpaper_digest`, separate `g0` from `g1`, and refuse collisions at issue (`token::tests::test_token_deterministic`, `test_token_g0_g1_differ`, `test_token_collision_refused_at_issue`, `test_token_depends_on_workpaper_digest`).
+- **No auto-confirmed proposals, no silent reversal netting, and zero personal SAP user data:** proposals require explicit human `ManualMatchAttestation` bound to `workpaper_digest`; reversals join via `reversed_doc_ref` and preserve `ReversalLink`s; personal SAP user fields are dropped on ingest (`erp_match::tests::test_proposal_requires_person_confirmation`, `test_state_reversed`, `test_worked_example_2027_p03_known_answers`).
+- **Exact integer minor-unit I2 identity:** zero floats; every account satisfies `reviewed_minor == matched_minor + proposed_minor + sap_exception_posted_minor + unmatched_residual_minor` (`erp_match::tests::test_worked_example_2027_p03_known_answers`, `test_stripped_token_never_double_counts`).
+- **No ERP write path and no FA crate linkage:** pure command planning and pure matching only; zero network or ERP write capability.
 
 ## 5. Refusals
 - `FMINE-REF-101` (family `1xx`, exit `3`, active): rule `I3` violation when `TrunkChannel::BridgePost` is requested on a `LedgerOfRecord::Erp(_)` book (dedicated 1xx single-channel code is OPEN under `BD-328`).
+- `FMINE-REF-104` (family `1xx`, exit `3`, active): origin-token collision at issue in `TokenRegistry` (attribution would be non-identifiable across two Workpapers).
 - `FMINE-REF-105` (family `1xx`, exit `3`, active): `TrunkChannel::ErpMirror` requested on a `LedgerOfRecord::Fa` book, or `intent.book_id` does not match `book.book_id`.
-- `FMINE-REF-109` (family `1xx`, exit `3`, proposed): empty `period`/`intent_path`/`idempotency_key` or `idempotency_key` exceeding FA's 64-byte limit (`limits.toml:34-35`).
+- `FMINE-REF-109` (family `1xx`, exit `3`, proposed): empty `period`/`intent_path`/`idempotency_key`/`book_id`/profile fields, malformed origin token, or `idempotency_key` exceeding FA's 64-byte limit (`limits.toml:34-35`).
 
 ## 6. Determinism class
-`Exact` (`plan §29.2`): pure string/byte validation and deterministic `Vec<String>` command construction; zero floating-point operations and zero hash-map iteration. Every module carries `//! Determinism: Exact`.
+`Exact` (`plan §29.2`): pure string/byte validation, BLAKE3 + RFC 4648 base32 encoding, `BTreeMap`/`BTreeSet` ordered aggregations, and exact `i128` integer minor-unit arithmetic; zero floating-point operations and zero hash-map iteration. Every module carries `//! Determinism: Exact`.
 
 ## 7. Evidence class of outputs
-Command-planning gate (`FaCommand` / `Refusal`); does not mint or upgrade evidence classes (`INV-006`). Workpapers remain `Generated` evidence bound by their 32-byte `workpaper_digest`.
+Command-planning gate (`FaCommand` / `Refusal`) and deterministic reconciliation report (`MatchReport`); does not mint or upgrade evidence classes (`INV-006`). Workpapers remain `Generated` evidence bound by their 32-byte `workpaper_digest`; `Proposal`s are advisory until explicitly attested by a human.
 
 ## 8. Validity domain
 - Books declared in `franken_accounting/registries/books.toml` (`schema_version = 1`) with fixed `ledger_of_record ∈ { "fa", "erp:[a-z0-9_-]+" }`.
-- Idempotency keys in `1..=64` non-whitespace ASCII bytes.
-- Synthetic fixtures only in repository tests (`BK-SYN-USD-IFRS`, `SYN`, `SYN1`).
+- Idempotency keys in `1..=64` non-whitespace ASCII bytes; origin tokens in `"FM[A-Z2-7]{10}"`.
+- Exact integer minor units (`i128`, Debit `+`, Credit `-`).
+- Synthetic fixtures only in repository tests (`BK-SYN-USD-IFRS`, `SYN`, `SYN1`, `2027-P03`).
 
 ## 9. Oracles
-- Known-answer guard matrix in `src/trunk_guard.rs` (`test_erp_book_refuses_bridge_trunk_post_before_any_fa_command`, `test_fa_book_bridge_post_planned`, `test_erp_book_mirror_post_planned`, `test_fa_book_refuses_erp_mirror_channel`, `test_mismatched_book_id_and_overlong_key_refused`).
+- Known-answer guard matrix in `src/trunk_guard.rs` (`bd-l7mc.1`).
+- Known-answer synthetic 2027-P03 worked example (`W1 Matched`, `W2 AmountDiffers -30,000 minor units on 2610`, `W3 DocTypeWithoutToken + Proposal`, Identity I2 on `1410`: `-83,800,000 = -125,000,000 + 41,200,000`) plus per-state synthetic fixtures covering all 10 `MatchState`s and 3 negative controls in `src/erp_match.rs` (`bd-l7mc.2`).
 
 ## 10. Known gaps
-- Origin token issuer and 10-state integer-minor-unit SAP-line matcher (`bd-l7mc.2`).
 - Mirror entry planner, `I1` `fa assert-balance` attestation, and `FA-ACC-14` (`bd-l7mc.3`).
 - Posting-slot automaton (`BD-214`), `fa --json` subprocess client (`BD-215`), signed intent outbox (`BD-216`), and Merkle folding (`BD-217`).
 - Recording immutable `ledger_of_record` mode in the book's first outbox record (`BD-216`).
+- Verification of which SAP extract fields and lengths survive in pilot extracts (`OPEN` until pilot extracts exist).
 - Dedicated 1xx refusal number for rule `I3` (`OPEN`, `BD-328`; currently emits active 1xx `FMINE-REF-101`, exit `3`).
 
 ## 11. Public API
 - Re-exports from `fmine-registry`: `BookRow`, `BooksRegistry`, `LedgerOfRecord`.
 - `trunk_guard::{TrunkChannel, TrunkPostIntent, FaCommand, FA_MAX_IDEMPOTENCY_KEY_BYTES, plan_trunk_post}`.
+- `token::{Token, TokenBinding, TokenRegistry, SiteExtractProfile, ORIGIN_TOKEN_DOMAIN, ORIGIN_TOKEN_LEN, derive_token, issue_token}`.
+- `erp_match::{PostingLeg, ReviewedWorkpaper, RawSapExtractRow, SapLine, ManualMatchAttestation, MatchState, ReversalLink, Proposal, MatchItem, AccountI2, MatchReport, match_period, match_period_with_attestations}`.
 
 ## 12. Proof obligations
 - `ADR-ERP-MIRROR-01` / `I3` (`bd-l7mc.1`): `trunk_guard::tests::test_erp_book_refuses_bridge_trunk_post_before_any_fa_command`, `trunk_guard::tests::test_fa_book_bridge_post_planned`, `trunk_guard::tests::test_erp_book_mirror_post_planned`, `trunk_guard::tests::test_fa_book_refuses_erp_mirror_channel`, `trunk_guard::tests::test_mismatched_book_id_and_overlong_key_refused`.
+- `ADR-ERP-MIRROR-01` / `I2` (`bd-l7mc.2`): `token::tests::test_token_deterministic`, `token::tests::test_token_g0_g1_differ`, `token::tests::test_token_collision_refused_at_issue`, `token::tests::test_token_depends_on_workpaper_digest`, `erp_match::tests::test_worked_example_2027_p03_known_answers`, `erp_match::tests::test_state_matched`, `erp_match::tests::test_state_amount_differs`, `erp_match::tests::test_state_partial`, `erp_match::tests::test_state_duplicate`, `erp_match::tests::test_state_reversed`, `erp_match::tests::test_state_unposted`, `erp_match::tests::test_state_foreign_token`, `erp_match::tests::test_state_doctype_without_token`, `erp_match::tests::test_state_token_without_doctype`, `erp_match::tests::test_proposal_requires_person_confirmation`, `erp_match::tests::test_stripped_token_never_double_counts`, `erp_match::tests::test_token_on_two_documents_flagged`, `erp_match::tests::test_edited_amount_is_amount_differs`.
