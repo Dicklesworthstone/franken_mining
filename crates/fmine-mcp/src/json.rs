@@ -347,6 +347,11 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_array(&mut self, depth: usize) -> Result<JsonValue, Refusal> {
+        if depth > MAX_JSON_DEPTH {
+            return Err(json_err(format!(
+                "JSON nesting depth exceeds MAX_JSON_DEPTH ({MAX_JSON_DEPTH})"
+            )));
+        }
         if self.next_byte()? != b'[' {
             return Err(json_err("expected '['"));
         }
@@ -372,6 +377,11 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_object(&mut self, depth: usize) -> Result<JsonValue, Refusal> {
+        if depth > MAX_JSON_DEPTH {
+            return Err(json_err(format!(
+                "JSON nesting depth exceeds MAX_JSON_DEPTH ({MAX_JSON_DEPTH})"
+            )));
+        }
         if self.next_byte()? != b'{' {
             return Err(json_err("expected '{'"));
         }
