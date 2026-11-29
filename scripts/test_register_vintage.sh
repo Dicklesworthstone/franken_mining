@@ -124,6 +124,26 @@ happy() {
 }
 check happy_path "rows, oracle seal and log lines" happy
 
+quoted_ws="$scratch/operator\"copy\\q"
+registry "$quoted_ws" "$prior_sha"
+mkdir -p "$quoted_ws/corpus"
+cp "$prior_aisc" "$quoted_ws/corpus/"
+vintage "$quoted_ws" quoted-workspace "${urls[@]}"
+quoted_workspace_receipts() {
+  [[ $code -eq 0 && "$out" == *'"stage":"oracle_ledger"'* ]] || return 1
+  python3 -I - "$quoted_ws/corpus_of_input_docs/incoming/quoted-workspace" "$out" <<'PY'
+import json, sys
+from pathlib import Path
+directory = Path(sys.argv[1])
+rows = [json.loads(line) for line in (directory / "fetch.jsonl").read_text().splitlines()]
+assert len(rows) == 2 and all(Path(row["path"]).is_file() for row in rows)
+assert all(Path(row["path"]).parent == directory / "fetched" for row in rows)
+fetches = [row for row in map(json.loads, sys.argv[2].splitlines()) if row["stage"] == "fetch"]
+assert len(fetches) == 2 and all(Path(row["dir"]) == directory for row in fetches)
+PY
+}
+check quoted_workspace_keeps_valid_json "exit $code: $err" quoted_workspace_receipts
+
 ws_bad="$scratch/ws-changed-prior"
 registry "$ws_bad" "$prior_sha"
 mkdir -p "$ws_bad/corpus"
@@ -272,6 +292,13 @@ other_binary() {
 }
 check other_binary_refused "exit $code: $err" other_binary
 
+printf '{"binary_sha256":false}\n' >"$scratch/record-invalid.json"
+run "$ws1" "$dir1" "$scratch/record-invalid.json"
+invalid_binary_record() {
+  [[ $code -eq 1 && "$err" == *"valid binary_sha256"* && ! -e "$dir1/run_through.json" ]]
+}
+check invalid_binary_record_refused_before_launch "exit $code: $err" invalid_binary_record
+
 vintage "$ws1" t-empty-payload "${urls[@]}"
 dir_empty_payload="$ws1/corpus_of_input_docs/incoming/t-empty-payload"
 run "$ws1" "$dir_empty_payload" "$scratch/record-fake.json"
@@ -370,6 +397,9 @@ rehearse() {
   elif [[ $scenario == original_binary_replaced ]]; then
     selected_bin="$scratch/replaced-fmine"
     cp -p "$receipt" "$selected_bin" || return 1
+  elif [[ $scenario == quoted_binary ]]; then
+    selected_bin="$scratch/fmine\"copy\\q"
+    cp -p "$receipt" "$selected_bin" || return 1
   elif [[ $scenario == unsealed_new ]]; then
     cp "$aisc" "$ws1/corpus/Barrick_Q3_2026_AISC.xlsx"
     inputs=("${urls[0]}")
@@ -386,6 +416,17 @@ matching_receipts() {
 }
 check matching_receipts_accepted "exit $code: $err" matching_receipts
 dir_ok="$ws1/corpus_of_input_docs/incoming/case-positive"
+
+rehearse quoted_binary
+quoted_binary_receipt() {
+  [[ $code -eq 0 && "$out" == *'"receipt_bytes_equal":true'* ]] || return 1
+  python3 -I - "$scratch/fmine\"copy\\q" "$out" <<'PY'
+import json, sys
+binary, = (row for row in map(json.loads, sys.argv[2].splitlines()) if row["stage"] == "binary")
+assert binary["path"] == sys.argv[1] and binary["equal"]
+PY
+}
+check quoted_binary_keeps_valid_json "exit $code: $err" quoted_binary_receipt
 
 invocation_log_refused() {
   local variant="$1" copy="$scratch/log-$1" diagnostic="invocation log"

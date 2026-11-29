@@ -38,9 +38,9 @@ die() {
 }
 now() { python3 -I -c 'import datetime; print(datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ"))'; }
 if command -v sha256sum >/dev/null 2>&1; then
-  digest() { sha256sum "$1" | cut -d' ' -f1; }
+  digest() { sha256sum <"$1" | cut -d' ' -f1; }
 elif command -v shasum >/dev/null 2>&1; then
-  digest() { shasum -a 256 "$1" | cut -d' ' -f1; }
+  digest() { shasum -a 256 <"$1" | cut -d' ' -f1; }
 else
   die "needs sha256sum or shasum"
 fi
@@ -61,15 +61,8 @@ if [[ "${1:-}" == "--run" ]]; then
   record="${FMINE_BLIND_RECORD:-$ws/repro/barrick/blind_record.json}"
   [[ -x "$bin" ]] || die "no fmine binary at $bin"
   [[ -f "$record" ]] || die "no blind record at $record (bd-s9j3.1 writes it when the binary is pushed)"
-  want="$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["binary_sha256"])' "$record")"
-  got="$(digest "$bin")"
-  equal=false
-  [[ "$got" == "$want" ]] && equal=true
-  printf '{"stage":"binary","path":"%s","sha256":"%s","blind_sha256":"%s","equal":%s}\n' "$bin" "$got" "$want" "$equal"
-  if [[ "$equal" != true ]]; then
-    echo "register_vintage.sh: binary differs from the recorded blind binary" >&2
-    exit 1
-  fi
+  binary_sha256="$(digest "$bin")"
+  "${helper[@]}" binary "$bin" "$record" "$binary_sha256"
   for mode in through all; do
     if [[ -e "$dir/run_$mode.json" || -L "$dir/run_$mode.json" ]]; then
       die "$dir already has a run receipt; use a fresh incoming directory"
@@ -87,7 +80,7 @@ if [[ "${1:-}" == "--run" ]]; then
   for mode in through all; do
     args=(assure public --issuer barrick --workspace "$ws" --format json)
     [[ "$mode" == through ]] && args+=(--through "$bound")
-    if [[ "$(digest "$run_bin")" != "$want" ]]; then
+    if [[ "$(digest "$run_bin")" != "$binary_sha256" ]]; then
       echo "register_vintage.sh: the executable copy differs from the recorded blind binary before the $mode run" >&2
       exit 1
     fi
@@ -142,10 +135,7 @@ for url in "$@"; do
   t="$(now)"
   b="$(size "$out")"
   s="$(digest "$out")"
-  printf '{"url":"%s","url_effective":"%s","path":"%s","bytes":%s,"sha256":"%s","utc":"%s"}\n' \
-    "$url" "$eff" "$out" "$b" "$s" "$t" >>"$dir/fetch.jsonl"
-  printf '{"stage":"fetch","url":"%s","url_effective":"%s","bytes":%s,"sha256":"%s","dir":"%s"}\n' \
-    "$url" "$eff" "$b" "$s" "$dir"
+  "${helper[@]}" log-fetch "$dir" "$url" "$eff" "$out" "$b" "$s" "$t"
 done
 
 "${helper[@]}" oracle "$ws" "$dir"

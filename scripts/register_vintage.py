@@ -2,9 +2,11 @@
 
 Subcommands, each printing one JSON line per step:
   row <issuer> <url_prefix> <url> <bytes> <sha256> <utc> [<filing-pdf-url> <filing-sha256> <page> [<accession>]]
+  log-fetch <dir> <url> <effective-url> <path> <bytes> <sha256> <utc>  record a completed fetch
   rows <workspace> <dir> [--dry-run]                     candidate rows for dir/fetch.jsonl into dir/rows.toml
   oracle <workspace> <dir>                               the independent reader on the fetched files, blind
   sealed <workspace> <dir> <bound>                       verify the seal against the registry before launch
+  binary <path> <blind-record> <sha256>                  check and report the binary identity before launch
   diff <workspace> <dir> <bound>                         dir/run_all.json and dir/run_through.json vs the oracle
 
 The oracle step runs scripts/oracle/fidelity.py and census2.py unchanged. The diff prints the independent
@@ -118,6 +120,13 @@ def candidate(issuer, prefix, url, nbytes, sha, utc):
 
 def fetched(dir_):
     return jsonl(os.path.join(dir_, "fetch.jsonl"))
+
+
+def cmd_log_fetch(dir_, url, effective_url, path, nbytes, sha, utc):
+    with open(os.path.join(dir_, "fetch.jsonl"), "a", encoding="utf-8") as h:
+        receipt = dict(url=url, url_effective=effective_url, path=path, bytes=nbytes, sha256=sha, utc=utc)
+        h.write(json.dumps(receipt, separators=(",", ":")) + "\n")
+    line(stage="fetch", url=url, url_effective=effective_url, bytes=nbytes, sha256=sha, dir=dir_)
 
 
 def filing_toml(row):
@@ -274,6 +283,20 @@ def preflight_event(seal, pin):
     return dict(stage="oracle_check", oracle_sha256=seal["oracle_sha256"], oracle_utc=seal["utc"], intact=True,
                 historical_epoch=pin["registry_epoch"], historical_pin_root=pin["state_root"],
                 historical_pin_anchor=pin["anchor_id"])
+
+
+def cmd_binary(path, record, got):
+    try:
+        with open(record, encoding="utf-8") as h:
+            blind = json.load(h)
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError) as e:
+        refuse(f"cannot read blind record: {e}", 1)
+    want = blind.get("binary_sha256") if isinstance(blind, dict) else None
+    if not isinstance(want, str) or not re.fullmatch(r"[0-9a-f]{64}", want):
+        refuse("blind record needs a valid binary_sha256", 1)
+    line(stage="binary", path=path, sha256=got, blind_sha256=want, equal=got == want)
+    if got != want:
+        refuse("binary differs from the recorded blind binary", 1)
 
 
 def historical_pin(ws, bound, registered):
@@ -443,12 +466,16 @@ if __name__ == "__main__":
                 refuse("filing-page must be an integer")
             text += filing_toml(filing)
         sys.stdout.write(text)
+    elif a[:1] == ["log-fetch"] and len(a) == 8:
+        cmd_log_fetch(a[1], a[2], a[3], a[4], int(a[5]), a[6], a[7])
     elif a[:1] == ["rows"] and len(a) in (3, 4):
         cmd_rows(a[1], a[2], a[3:] == ["--dry-run"])
     elif a[:1] == ["oracle"] and len(a) == 3:
         cmd_oracle(a[1], a[2])
     elif a[:1] == ["sealed"] and len(a) == 4:
         cmd_sealed(a[1], a[2], a[3])
+    elif a[:1] == ["binary"] and len(a) == 4:
+        cmd_binary(a[1], a[2], a[3])
     elif a[:1] == ["diff"] and len(a) == 4:
         cmd_diff(a[1], a[2], a[3])
     else:
