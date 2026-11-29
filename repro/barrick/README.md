@@ -110,6 +110,8 @@ the files existed (bd-s9j3; GATE-BULL-01's blind-layout clause). Barrick's Quart
 2026 release on 2026-11-09; the registered workbooks were retrieved on 2026-11-10 (E859).
 
 1. **Before the release.**
+   - Run `repro/barrick/fetch.sh` against the current registry to verify every historical workbook for the
+     independent census.
    - Push the revision that will run.
    - Build it on GitHub: the Blind binary workflow (`.github/workflows/blind-binary.yml`, run by hand) builds
      `fmine` for aarch64-apple-darwin from the pushed commit, prints its SHA-256 and keeps it as an artifact for 90
@@ -134,11 +136,12 @@ the files existed (bd-s9j3; GATE-BULL-01's blind-layout clause). Barrick's Quart
    latest already pinned quarter before the new release (`2026Q2` when adding `2026Q3`), and `incoming_dir`
    to the sealed directory from step 3. The script checks the seal and the binary against `blind_record.json`,
    then prints the roots and diffs against the sealed readers for the expanded corpus. A child failure or
-   disagreement in the workbook hashes or census returns nonzero. The script also checks
-   the exact registered workbook population through the bound and requires its root and anchor to match
+   disagreement in the workbook hashes or census returns nonzero. The expanded run and sealed census must
+   match every registered workbook by name and SHA-256. Every addition needs a sealed per-file census.
+   The bounded run uses the historical workbook population. Its root and anchor must match
    the latest pin for that source epoch in `expected.toml`. Use Python 3.11 or newer. The two invocation
-   receipts stay in the incoming directory. A second attempt uses a fresh directory so the original
-   results remain available.
+   receipts stay in the incoming directory. If an earlier seal lacks the complete workbook hashes, repeat
+   step 3 in a fresh directory and preserve the original seal and receipts.
 6. **Record a new E id** with the blind record, the rows, the sealed readers' numbers and the printed diffs.
 
 E859 records the Q3 2026 source admission and a known-file run with unchanged source selectors. The pre-release

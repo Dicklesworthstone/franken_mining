@@ -11,6 +11,8 @@
 # - --run refuses an oracle.jsonl changed after its seal (exit 2);
 # - --run with the recorded binary runs it after the seal and refuses its output when it has no payload (exit 1).
 # - --run retains the prior bound's registered bytes, pinned root and anchor across a new quarter.
+# - --run checks the complete expanded receipt and sealed census populations.
+# - sealing refuses changed historical workbook bytes.
 #
 # Output: one JSON line per case, then {"cases": N, "failures": M}. Exits 1 if any case fails. The scratch
 # directory is left in place and named in the first line.
@@ -33,11 +35,13 @@ group() {
 }
 zeros=0000000000000000000000000000000000000000000000000000000000000000
 
-# Two synthetic one-sheet workbooks, byte-stable (fixed zip times), holding different numbers.
+# Synthetic one-sheet workbooks, byte-stable (fixed zip times), holding different numbers.
 mkdir -p "$srv/2026/q3"
 stats="$srv/2026/q3/Barrick_Q3_2026_Mine_Stats.xlsx"
 aisc="$srv/2026/q3/AISC_Q3_2026.xlsx"
-python3 -I - "$stats" "$aisc" <<'PY'
+prior_aisc="$scratch/Barrick_Q2_2026_AISC.xlsx"
+alternate_aisc="$scratch/alternate-historical.xlsx"
+python3 -I - "$stats" "$aisc" "$prior_aisc" "$alternate_aisc" <<'PY'
 import sys, zipfile
 main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -71,7 +75,7 @@ registry() {
     >>"$1/registries/sources/barrick.toml"
   printf 'url_basis = "W1 naming rule"\n' \
     >>"$1/registries/sources/barrick.toml"
-  printf 'bytes = 1\nsha256 = "%s"\n' "$2" >>"$1/registries/sources/barrick.toml"
+  printf 'bytes = %s\nsha256 = "%s"\n' "$(size "$prior_aisc")" "$2" >>"$1/registries/sources/barrick.toml"
 }
 
 cases=0
@@ -101,7 +105,10 @@ has() { grep -qF -- "$2" "$1"; }
 count() { grep -cF -- "$2" <<<"$1"; }
 
 ws1="$scratch/ws1"
-registry "$ws1" "$zeros"
+prior_sha="$(digest "$prior_aisc")"
+registry "$ws1" "$prior_sha"
+mkdir -p "$ws1/corpus"
+cp "$prior_aisc" "$ws1/corpus/"
 vintage "$ws1" t1 "${urls[@]}"
 dir1="$ws1/corpus_of_input_docs/incoming/t1"
 rows="$dir1/rows.toml"
@@ -115,6 +122,17 @@ happy() {
     has "$dir1/log.jsonl" '"stage": "oracle_sealed"' && [[ "$out" == *'"stage":"rows"'*'"count":2'* ]]
 }
 check happy_path "rows, oracle seal and log lines" happy
+
+ws_bad="$scratch/ws-changed-prior"
+registry "$ws_bad" "$prior_sha"
+mkdir -p "$ws_bad/corpus"
+cp "$aisc" "$ws_bad/corpus/Barrick_Q2_2026_AISC.xlsx"
+vintage "$ws_bad" changed "${urls[@]}"
+changed_prior() {
+  [[ $code -eq 2 && "$err" == *"registered workbook changed before the oracle read: Barrick_Q2_2026_AISC.xlsx"* ]] &&
+    [[ ! -e "$ws_bad/corpus_of_input_docs/incoming/changed/oracle.jsonl" ]]
+}
+check changed_workbook_cannot_be_sealed "exit $code: $err" changed_prior
 
 retrieval_bounds() {
   python3 -I - "$here/register_vintage.py" "$dir1" <<'PY'
@@ -225,7 +243,7 @@ check recorded_binary_runs_after_seal "exit $code: $err" no_payload
 # DESIGN: exercise the shell and comparison boundary with invented CLI receipts. Real-workbook
 # reproduction uses an unmodified native binary separately.
 mkdir -p "$ws1/repro/barrick"
-prior_epoch="$(printf 'Barrick_Q2_2026_AISC.xlsx\t%s\n' "$zeros" | python3 -I -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')"
+prior_epoch="$(printf 'Barrick_Q2_2026_AISC.xlsx\t%s\n' "$prior_sha" | python3 -I -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')"
 cat >"$ws1/repro/barrick/expected.toml" <<EOF
 schema = "fmine.expected_roots.v1"
 issuer = "barrick"
@@ -243,6 +261,15 @@ registry_epoch = "$zeros"
 state_root = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 anchor_id = "anc_later"
 EOF
+cat "$rows" >>"$ws1/registries/sources/barrick.toml"
+ws_partial="$scratch/ws-partial-seal"
+mkdir -p "$ws_partial/registries/sources" "$ws_partial/repro/barrick"
+cp "$ws1/registries/sources/barrick.toml" "$ws_partial/registries/sources/"
+cp "$ws1/repro/barrick/expected.toml" "$ws_partial/repro/barrick/"
+ws_stale="$scratch/ws-stale-seal"
+registry "$ws_stale" "$(digest "$alternate_aisc")"
+mkdir -p "$ws_stale/corpus"
+cp "$alternate_aisc" "$ws_stale/corpus/Barrick_Q2_2026_AISC.xlsx"
 receipt="$scratch/receipt-fmine"
 cat >"$receipt" <<'PY'
 #!/usr/bin/env python3
@@ -250,10 +277,13 @@ import json
 import os
 import pathlib
 import sys
+import tomllib
 
 directory = pathlib.Path(os.environ["VINTAGE_TEST_DIR"])
 case = os.environ["VINTAGE_TEST_CASE"]
 through = sys.argv[sys.argv.index("--through") + 1] if "--through" in sys.argv else None
+workspace = pathlib.Path(sys.argv[sys.argv.index("--workspace") + 1])
+registered = tomllib.loads((workspace / "registries/sources/barrick.toml").read_text())["source"]
 hashes = {pathlib.Path(row["path"]).name: row["sha256"]
           for row in map(json.loads, (directory / "fetch.jsonl").read_text().splitlines())}
 census = [row for row in map(json.loads, (directory / "oracle.jsonl").read_text().splitlines())
@@ -270,10 +300,16 @@ if case == "wrong_hash":
     sources[0]["sha256"] = "0" * 64
 if case == "wrong_census":
     sources[0]["numeric_cells"] += 1
-prior = dict(file="Barrick_Q2_2026_AISC.xlsx", sha256="0" * 64)
+prior = {k: registered[0][k] for k in ("file", "sha256")}
+if case == "unsealed_new":
+    sources.append({k: registered[-1][k] for k in ("file", "sha256")})
 sources = [prior] if through else [prior, *sources]
 if through and case == "wrong_prior_source":
     prior["sha256"] = "1" * 64
+if not through and case == "omitted_prior":
+    sources.pop(0)
+if not through and case == "duplicate_prior":
+    sources.append(prior)
 root = "b" * 64 if not through or case == "wrong_prior_root" else "a" * 64
 anchor = "anc_other" if through and case == "wrong_prior_anchor" else "anc_test"
 if case == "wrong_bound":
@@ -287,10 +323,20 @@ PY
 chmod +x "$receipt"
 printf '{"binary_sha256":"%s"}\n' "$(digest "$receipt")" >"$scratch/record-receipt.json"
 rehearse() {
-  local scenario="$1"
-  vintage "$ws1" "case-$scenario" "${urls[@]}"
+  local scenario="$1" seal_ws="$ws1" run_ws="$ws1"
+  local inputs=("${urls[@]}")
+  if [[ $scenario == partial_seal ]]; then
+    seal_ws="$ws_partial"
+    run_ws="$ws_partial"
+  elif [[ $scenario == stale_prior_seal ]]; then
+    seal_ws="$ws_stale"
+  elif [[ $scenario == unsealed_new ]]; then
+    cp "$aisc" "$ws1/corpus/Barrick_Q3_2026_AISC.xlsx"
+    inputs=("${urls[0]}")
+  fi
+  vintage "$seal_ws" "case-$scenario" "${inputs[@]}"
   [[ $code -eq 0 ]] || return 1
-  run "$ws1" "$ws1/corpus_of_input_docs/incoming/case-$scenario" "$scratch/record-receipt.json" "$receipt" "$scenario"
+  run "$run_ws" "$seal_ws/corpus_of_input_docs/incoming/case-$scenario" "$scratch/record-receipt.json" "$receipt" "$scenario"
 }
 rehearse positive
 matching_receipts() {
@@ -329,6 +375,24 @@ check changed_historical_root_refused "exit $code: $err" prior_root_disagrees
 rehearse wrong_prior_anchor
 prior_anchor_disagrees() { [[ $code -eq 1 && "$out" == *'"historical_pin_equal":false'* ]]; }
 check changed_historical_anchor_refused "exit $code: $err" prior_anchor_disagrees
+
+expanded_population_disagrees() { [[ $code -eq 1 && "$err" == *"expanded workbook population"* ]]; }
+rehearse omitted_prior
+check expanded_receipt_cannot_drop_history "exit $code: $err" expanded_population_disagrees
+
+rehearse duplicate_prior
+check expanded_receipt_cannot_repeat_history "exit $code: $err" expanded_population_disagrees
+
+rehearse partial_seal
+partial_seal_refused() { [[ $code -eq 1 && "$err" == *"sealed census workbook population"* ]]; }
+check sealed_census_requires_the_historical_population "exit $code: $err" partial_seal_refused
+
+rehearse stale_prior_seal
+check sealed_census_must_bind_the_historical_bytes "exit $code: $err" partial_seal_refused
+
+rehearse unsealed_new
+unsealed_new_refused() { [[ $code -eq 1 && "$err" == *"sealed new workbook population"* ]]; }
+check added_workbooks_require_a_sealed_per_file_census "exit $code: $err" unsealed_new_refused
 
 rehearse child_failed
 child_fails() { [[ $code -eq 7 && "$out" == *'"exit":7'* && "$out" != *'"stage":"diff"'* ]]; }

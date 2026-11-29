@@ -179,10 +179,14 @@ def cmd_oracle(ws, dir_):
         digests[row["file"]] = digest
     # Registered files present in the corpus, except a name a fetched file already takes (a dry run).
     registered = os.path.join(ws, top["corpus_dir"])
+    source_sha256 = dict(digests)
     for r in rows:
         src = os.path.join(registered, r["file"])
         if r["file"] not in digests and os.path.exists(src):
+            if os.path.getsize(src) != r["bytes"] or sha256_file(src) != r["sha256"]:
+                refuse("registered workbook changed before the oracle read: " + r["file"])
             os.symlink(src, os.path.join(corpus, r["file"]))
+            source_sha256[r["file"]] = r["sha256"]
     _, res = census2.run(root, displayed=True)
     counts = {}
     for x in res:
@@ -196,7 +200,8 @@ def cmd_oracle(ws, dir_):
                                 "text": o["text"], "digest": o["digest"],
                                 "instances": sum(1 for x in res if x[0] == name)}, separators=(",", ":")) + "\n")
         h.write(json.dumps({"ledger": dict(sorted(counts.items())), "instances": len(res),
-                            "files": sorted(os.listdir(corpus))}, separators=(",", ":")) + "\n")
+                            "files": sorted(os.listdir(corpus)), "source_sha256": dict(sorted(source_sha256.items()))},
+                           separators=(",", ":")) + "\n")
     digest = sha256_file(out)
     utc = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
     with open(os.path.join(dir_, "log.jsonl"), "a", encoding="utf-8") as h:
@@ -279,13 +284,24 @@ def cmd_diff(ws, dir_, bound):
     pin = historical_pin(ws, bound, prior["sources"])
     pin_equal = prior["state_root"] == pin["state_root"] and prior["anchor_id"] == pin["anchor_id"]
     oracle = jsonl(os.path.join(dir_, "oracle.jsonl"))
-    per_file = {o["file"]: o for o in oracle if "file" in o}
-    if not per_file:
+    sealed_files = [o for o in oracle if "file" in o]
+    if not sealed_files:
         refuse("the sealed oracle contains no fetched workbooks", 1)
+    oracle_ledger = next((o for o in oracle if "ledger" in o), None)
+    if oracle_ledger is None:
+        refuse("the sealed oracle contains no ledger census", 1)
+    _, registered = registry(ws)
+    expanded_population = sorted((r["file"], r["sha256"]) for r in registered)
+    expanded_equal = expanded_population == sorted((s["file"], s["sha256"]) for s in pay["all"]["sources"])
+    sealed_census_equal = (oracle_ledger.get("files") == [name for name, _ in expanded_population]
+                           and oracle_ledger.get("source_sha256") == dict(expanded_population))
+    sealed_new_equal = (sorted((r["file"], r["sha256"]) for r in registered if r["quarter"] > bound)
+                        == sorted((o["file"], o["sha256"]) for o in sealed_files))
     sources = {s["file"]: s for s in pay["all"]["sources"]}
     census_equal = True
     source_bytes_equal = True
-    for name, o in sorted(per_file.items()):
+    for o in sorted(sealed_files, key=lambda o: o["file"]):
+        name = o["file"]
         s = sources.get(name)
         got = None if s is None else [s["visible_sheets"], s["hidden_sheets"], s["numeric_cells"],
                                       s["placeholder_cells"], s["formula_error_cells"], s["text_cells"],
@@ -297,7 +313,7 @@ def cmd_diff(ws, dir_, bound):
         source_bytes_equal = source_bytes_equal and same_bytes
         line(stage="census", file=name, registered=s is not None, equal=equal, source_bytes_equal=same_bytes)
     ledger = {k: pay[k]["identity_ledger"] for k in pay}
-    new_files = set(per_file)
+    new_files = {o["file"] for o in sealed_files}
     new_exceptions = [e for e in ledger["all"]["exceptions"] if e["file"] in new_files]
     for e in new_exceptions:
         line(stage="new_instance", file=e["file"], sheet=e["sheet"], cell=e["cell"], subject=e["subject"],
@@ -305,9 +321,10 @@ def cmd_diff(ws, dir_, bound):
     for k in ("unregistered_headers", "table_refusals"):
         for item in ledger["all"][k]:
             line(stage=k, item=item)
-    oracle_ledger = next(o for o in oracle if "ledger" in o)
     line(stage="diff", bound=bound, root_all=pay["all"]["state_root"], root_through=pay["through"]["state_root"],
          census_equal=census_equal, source_bytes_equal=source_bytes_equal,
+         expanded_population_equal=expanded_equal, sealed_census_population_equal=sealed_census_equal,
+         sealed_new_population_equal=sealed_new_equal,
          historical_epoch=pin["registry_epoch"], historical_pin_root=pin["state_root"],
          historical_pin_anchor=pin["anchor_id"], historical_pin_equal=pin_equal,
          counts={"through": ledger["through"]["totals"], "all": ledger["all"]["totals"],
@@ -316,6 +333,12 @@ def cmd_diff(ws, dir_, bound):
          new_exceptions=len(new_exceptions))
     if not census_equal or not source_bytes_equal:
         refuse("the fmine run disagrees with the sealed workbook bytes or extraction census", 1)
+    if not expanded_equal:
+        refuse("the expanded workbook population does not match the registry", 1)
+    if not sealed_census_equal:
+        refuse("the sealed census workbook population or hashes do not match the expanded registry", 1)
+    if not sealed_new_equal:
+        refuse("the sealed new workbook population does not match the registry after " + bound, 1)
     if not pin_equal:
         refuse(f"the historical assurance root or anchor changed through {bound}", 1)
 
