@@ -43,6 +43,8 @@ Operational node status and ledger commit receipts; emits no domain `Claim`s and
 
 ## 8. Validity domain
 - Single-node local daemon serving `<node>/fmined.sock` over Unix domain sockets (`#[cfg(unix)]`).
+- The socket address must fit the host's Unix pathname limit. For a deeply nested `--data-dir`, use
+  `--socket` to select a shorter address. Invalid addresses are refused before creating their socket parent.
 - Does not implement multi-host QUIC/ATP wire transport (`fmine-sync`), HTTP/MCP serving (`fmine-mcp`), or TUI rendering (`fmine-tui`).
 
 ## 9. Oracles

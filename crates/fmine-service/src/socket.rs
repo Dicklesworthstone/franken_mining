@@ -4,7 +4,7 @@
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::FileTypeExt;
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -31,7 +31,7 @@ pub struct FminedServer {
 }
 
 impl FminedServer {
-    /// Binds `node`'s configured `<node>/fmined.sock`.
+    /// Binds the configured Unix socket, which defaults to `<node>/fmined.sock`.
     ///
     /// Refuses with [`ServiceError::SocketInUse`] if another live daemon is already accepting
     /// connections at `socket_path`. Removes a dead/stale socket file only after confirming a
@@ -43,6 +43,12 @@ impl FminedServer {
             })?;
             guard.config().socket_path.clone()
         };
+        let address = SocketAddr::from_pathname(&socket_path).map_err(|e| ServiceError::Io {
+            detail: format!(
+                "invalid Unix socket path '{}': {e}. Set --socket to a valid path within the OS address limit",
+                socket_path.display()
+            ),
+        })?;
         if let Some(parent) = socket_path.parent()
             && !parent.as_os_str().is_empty()
         {
@@ -75,7 +81,7 @@ impl FminedServer {
                 }
             }
         }
-        let listener = UnixListener::bind(&socket_path).map_err(|e| ServiceError::Io {
+        let listener = UnixListener::bind_addr(&address).map_err(|e| ServiceError::Io {
             detail: format!("failed to bind socket '{}': {e}", socket_path.display()),
         })?;
         Ok(Self {

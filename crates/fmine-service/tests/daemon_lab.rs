@@ -11,7 +11,7 @@
 //!      while other peers and local authority writes keep running.
 //! 3. Single-writer leases and monotonic fencing epochs (`PO-BED-1`), stale-epoch refusal,
 //!    split-brain replica quarantine, and `fmine-lab` `check_po_bed_1_single_writer` oracle.
-//! 4. Live Unix domain socket `<node>/fmined.sock` IPC persisting verified `FMT-SEG-1` segments,
+//! 4. Live Unix domain socket IPC persisting verified `FMT-SEG-1` segments,
 //!    refusing duplicate bind on live socket, returning `exit_code: 4` in degraded mode, and
 //!    cleaning up the socket on shutdown.
 //! 5. Real compiled `fmined` binary execution (`--once-status` and invalid-role exit `2`).
@@ -327,11 +327,26 @@ fn test_leases_fencing_epochs_and_po_bed_1_oracle() {
 #[cfg(unix)]
 #[test]
 fn test_unix_socket_ipc_persists_verified_fmt_seg_1_and_enforces_degraded_exit_4() {
+    use std::os::unix::fs::DirBuilderExt;
+
     use fmine_service::socket::{FminedClient, FminedServer};
 
     let guard = temp_node_dir("ipc");
+    // Keep ledger storage under the runner's temp root and the Unix address below its OS limit.
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("current time after Unix epoch")
+        .as_nanos();
+    let socket_dir =
+        PathBuf::from("/tmp").join(format!("fmine-ipc-{}-{stamp}", std::process::id()));
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&socket_dir)
+        .expect("create private Unix socket directory");
+    let socket_guard = TempDirGuard(socket_dir);
     let cell = "CELL-SITE(pueblo_viejo)";
     let mut cfg = NodeConfig::new("site-pv", Role::Site, &guard.0).expect("cfg");
+    cfg.socket_path = socket_guard.0.join("fmined.sock");
     cfg.cells = vec![cell.to_string()];
     cfg.persist_segments = true;
 
@@ -449,13 +464,40 @@ fn test_unix_socket_ipc_persists_verified_fmt_seg_1_and_enforces_degraded_exit_4
     }
 
     // 6. Server refuses to overwrite a regular non-socket file at socket_path.
-    let regular_file = guard.0.join("do_not_delete.txt");
+    let regular_file = socket_guard.0.join("do_not_delete.txt");
     fs::write(&regular_file, b"keep-me").expect("write regular file");
     let mut cfg_reg = NodeConfig::new("site-guard", Role::Site, guard.0.join("g")).expect("cfg");
     cfg_reg.socket_path = regular_file.clone();
     let guard_node = Arc::new(Mutex::new(FminedNode::boot(cfg_reg, 1_000).expect("boot")));
-    assert!(FminedServer::bind(guard_node).is_err());
+    let err = FminedServer::bind(guard_node)
+        .err()
+        .expect("refuse non-socket path");
+    assert!(
+        matches!(err, ServiceError::Io { ref detail } if detail.contains("refusing to overwrite non-socket path")),
+        "{err}"
+    );
     assert_eq!(fs::read(&regular_file).expect("still intact"), b"keep-me");
+}
+
+#[cfg(unix)]
+#[test]
+fn test_unix_socket_refuses_an_overlong_address_before_creating_its_parent() {
+    use fmine_service::socket::FminedServer;
+
+    let guard = temp_node_dir("long-ipc");
+    let socket_parent = guard.0.join("x".repeat(108));
+    let mut cfg = NodeConfig::new("site-long", Role::Site, &guard.0).expect("cfg");
+    cfg.socket_path = socket_parent.join("fmined.sock");
+    let node = Arc::new(Mutex::new(FminedNode::boot(cfg, 1_000).expect("boot")));
+    let err = FminedServer::bind(node).err().expect("refuse long path");
+    assert!(
+        matches!(err, ServiceError::Io { ref detail } if detail.contains("--socket")),
+        "{err}"
+    );
+    assert!(
+        !socket_parent.exists(),
+        "invalid address created its parent"
+    );
 }
 
 #[test]
