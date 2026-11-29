@@ -28,6 +28,8 @@ use fmine_core::rand::{PhiloxStream, RngKey};
 use crate::error::ReconError;
 use crate::linear::solve_equilibrated_spd;
 
+pub mod hindcast;
+
 /// Maximum total hierarchical parameters (`groups + nodes`) in one exact joint update.
 pub const MAX_HIERARCHICAL_PARAMS: usize = 128;
 

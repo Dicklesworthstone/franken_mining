@@ -376,6 +376,7 @@ dependencies = [
  "fmine-evidence",
  "fmine-flow",
  "fmine-numerics",
+ "fmine-time",
 ]
 
 [[package]]

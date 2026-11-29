@@ -12,7 +12,7 @@ Touchstone reconciliation kernel (`BD-149`, `BD-150`, `BD-151`, `BD-152`, `BD-15
 ## 2. Inputs
 - Validated `fmine_flow::graph::FlowGraph` topologies and typed domain requests (`LinearFlowRequest`, `NamedLinearRequest`, `PartialFlowRequest`, `BiasIdentifiabilityRequest`, `GrossErrorPolicy`, `BiasVectorSpec`, `BilinearFlowRequest`, `DirectGradeReconciliationAttempt`, `HierarchicalBiasRequest`, `PosteriorSampleRequest`, `FactorMultiplierAttempt`, `IdentifiabilityRequest`, `MeasurementVoiRequest`, `ReconciliationCertificateRequest`).
 - Zero bare `f64` parameters in public functions (`L-6`).
-- Strictly downward dependencies: `fmine-claim`, `fmine-core`, `fmine-evidence` (`S0`), `fmine-numerics` (`K0`), `fmine-flow` (`K1`). Zero external crates; zero I/O, network, or ambient clock APIs (`L-3`).
+- Strictly downward dependencies: `fmine-claim`, `fmine-core`, `fmine-evidence`, `fmine-time` (`S0`), `fmine-numerics` (`K0`), `fmine-flow` (`K1`). Zero external crates; zero I/O, network, or ambient clock APIs (`L-3`).
 
 ## 3. Outputs
 - `linear::LinearReconResult` and `linear::PartialReconResult`: reconciled extensive estimates, adjustments, full prior/posterior/adjustment covariances, raw and reconciled residuals, max relative closure error (`PO-TOUCH-1`), global `chi_square`, degrees of freedom, normalized adjustments, `|corr| > 0.8` high-correlation diagnostics, and BLAKE3 determinism digest (`PO-TOUCH-6`).
@@ -63,7 +63,9 @@ Derived state estimates, hierarchical bias posteriors, and statistical gross-err
 - `FMT-CERT-1` offline round-trip & single-bit tamper exit-8 verification via `fmine-verify` (`BD-156`).
 
 ## 10. Known gaps
-- 3D voxel/lift-parcel stockpile provenance (`BD-312`, `StockpileVoxelTwin`) and rolling-origin hindcast CLI (`BD-161`) remain in downstream Touchstone beads.
+- 3D voxel/lift-parcel stockpile provenance (`BD-312`, `StockpileVoxelTwin`) remains downstream. The BD-161
+  rolling-origin slice below predicts declared stationary Gaussian bias contrasts; it does not reconstruct
+  a historical mine model, estimate changing bias processes, or establish pilot hindcast performance.
 - Live site pilot parity (`GATE-TOUCH-03`, `BD-206`) remains downstream.
 
 ## 11. Public API
@@ -107,3 +109,42 @@ Derived state estimates, hierarchical bias posteriors, and statistical gross-err
   - `gate_touch_06::test_gate_touch_06_kibali_pueblo_viejo_and_porgera_public_known_answers`
 - `BD-261`, `KILL-PLUMB-6` (`crates/fmine-verify/tests/kill_plumb_6.rs`):
   - `kill_plumb_6::test_kill_plumb_6_control_mine_quarterly_false_alarm_rate_and_shift_power`
+
+### Rolling-origin bias forecasts (DESIGN; BD-161, BD-344, INV-016)
+
+`bias::hindcast::freeze_rolling_origins` admits a common `HindcastModel`, dated observations,
+explicit `HindcastOrigin` cuts and future `PredictionTarget`s, and the existing `TemporalGraph`.
+At most 128 origins and 4,096 observation rows are accepted; the existing 128-parameter limit applies.
+Each origin fits the common prior afresh using only observations whose complete physical window has ended,
+whose availability is at or before the cut, and whose commit is held by its anchor. Admitted rows have unique
+labels and roots. Duplicate operator terms refuse. Model, recipe and admitted-observation roots pass the
+complete temporal-cone check. A row's stamp must match its root's effective availability and record exactly.
+
+For a declared contrast h and independent future observation variance s², the forecast reports h·μ and
+hΣhᵀ+s², retaining every covariance term, a central predictive interval and the full fitted posterior.
+The fixed prior predictive baseline uses the same contrast, future noise and interval level. Neither
+routine accepts outcomes. A caller can subsequently score the frozen predictions with `fmine-calib`.
+Unavailable records remain counted as withheld; they never influence the fit or the forecast digest.
+
+The RHBF version-1 digest binds the model's complete numerical priors and metadata, the target operator,
+noise and physical window, origin, admitted row values and stamps, checked temporal cones and predictions.
+Future append/change/delete therefore preserves earlier forecast identities. Origins, rows, parameters and
+terms use canonical order. The operation is `DeterministicPerIsa`, matching its posterior owner.
+Invalid domains refuse through the existing 109/207 codes, nonfuture targets through 108, and temporal
+ancestry or stamp contradictions through 110. No uncertainty is silently clamped and no row is discarded
+for having an inconvenient value.
+
+Validity remains conditional on stationary biases, supplied Gaussian prior/error scales, independent row
+errors, a complete declared history/ancestry and truthful clocks. Unknown or misspecified error correlation,
+selection or changing biases are not inferred. This is a historical replay, not proof of a prospective
+registration, authentic site evidence, calibrated forecasting skill, or permission to apply bias factors.
+GATE-TOUCH-05's 8–12 historical site quarters remain outside these synthetic known answers.
+
+Direct tests in `bias::hindcast::tests` include:
+- `rolling_origins_match_conjugate_answers_and_count_each_observation_once`
+- `twelve_origins_match_an_independent_scalar_precision_sum`
+- `signed_predictive_contrasts_keep_full_posterior_and_hierarchical_prior_covariance`
+- `appending_changing_or_deleting_later_evidence_preserves_earlier_forecast_digest`
+- `late_ancestors_in_models_targets_and_admitted_observations_refuse`
+- `inconsistent_stamp_record_or_availability_cannot_bypass_ancestry_admission`
+- `numerical_inputs_and_non_numerical_prior_metadata_bind_the_forecast`
