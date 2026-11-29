@@ -107,6 +107,32 @@ pub fn effective_result_label(
     }
 }
 
+/// Evaluates the effective [`Confidentiality`] label of assay result `result_id` from its optional
+/// [`ResultEmbargo`] at `as_of_ns` (`PO-CORE-5` fail-closed), refusing any mismatched
+/// `embargo.result_id != result_id` so a released embargo for one result can never authorize
+/// another.
+///
+/// # Errors
+/// [`DrillError::MnpiEmbargoed`] if `embargo.result_id != result_id` or if an active/pre-release
+/// `wall_id` is not registered in `registry` (fail-closed).
+pub fn effective_result_label_for(
+    result_id: &str,
+    embargo: Option<&ResultEmbargo>,
+    registry: &LabelRegistry,
+    as_of_ns: i64,
+) -> Result<Confidentiality, DrillError> {
+    if let Some(e) = embargo
+        && e.result_id != result_id
+    {
+        return Err(DrillError::MnpiEmbargoed {
+            detail: format!(
+                "embargo record does not match assay result '{result_id}' (fail-closed)"
+            ),
+        });
+    }
+    effective_result_label(embargo, registry, as_of_ns)
+}
+
 /// Returns `true` iff `embargo` authorizes public/unwalled visibility at `as_of_ns`.
 #[must_use]
 pub const fn is_publicly_released_at(embargo: Option<&ResultEmbargo>, as_of_ns: i64) -> bool {
@@ -119,11 +145,28 @@ pub const fn is_publicly_released_at(embargo: Option<&ResultEmbargo>, as_of_ns: 
     }
 }
 
+/// Returns `true` iff `embargo` matches `result_id` AND authorizes public/unwalled visibility at
+/// `as_of_ns` (prevents confused-deputy reuse of one result's release record on another result).
+#[must_use]
+pub fn is_result_publicly_released_at(
+    result_id: &str,
+    embargo: Option<&ResultEmbargo>,
+    as_of_ns: i64,
+) -> bool {
+    match embargo {
+        Some(ResultEmbargo {
+            result_id: emb_id,
+            state: EmbargoStatus::Released { released_at_ns, .. },
+        }) => emb_id == result_id && as_of_ns >= *released_at_ns,
+        _ => false,
+    }
+}
+
 /// Projects `results` under `basis`, enforcing `PO-CORE-5` fail-closed non-interference.
 ///
-/// For `Public` and `Unwalled`, the output depends strictly on results with an explicit
+/// For `Public` and `Unwalled`, the output depends strictly on results with a matching
 /// [`EmbargoStatus::Released`] record at `released_at_ns <= as_of_ns`; adding, removing, or
-/// mutating embargoed or unlabelled results changes NOTHING in the returned vector.
+/// mutating embargoed, mismatched, or unlabelled results changes NOTHING in the returned vector.
 /// For `Walled`, visible embargoed/pre-release reads are logged to `access_log` (if supplied) so
 /// per-wall insider rosters stay complete and hash-chained.
 pub fn project_results_for_basis(
@@ -136,7 +179,9 @@ pub fn project_results_for_basis(
         ResultProjectionBasis::Public { as_of_ns }
         | ResultProjectionBasis::Unwalled { as_of_ns } => results
             .iter()
-            .filter(|r| is_publicly_released_at(embargoes.get(&r.result_id), as_of_ns))
+            .filter(|r| {
+                is_result_publicly_released_at(&r.result_id, embargoes.get(&r.result_id), as_of_ns)
+            })
             .cloned()
             .collect(),
         ResultProjectionBasis::Walled {
@@ -148,10 +193,13 @@ pub fn project_results_for_basis(
             let mut touched_walls = BTreeSet::new();
             let mut touched_ventures = BTreeSet::new();
             for r in results {
-                let Ok(eff) =
-                    effective_result_label(embargoes.get(&r.result_id), registry, as_of_ns)
-                else {
-                    // Fail-closed: unregistered wall is never visible.
+                let Ok(eff) = effective_result_label_for(
+                    &r.result_id,
+                    embargoes.get(&r.result_id),
+                    registry,
+                    as_of_ns,
+                ) else {
+                    // Fail-closed: mismatched result_id or unregistered wall is never visible.
                     continue;
                 };
                 if eff.leq(&clearance.clearance) {
@@ -180,17 +228,20 @@ pub fn project_results_for_basis(
     }
 }
 
-/// Collects the live [`AssayResult`] records from authority-ledger `cell_id`, filtered through
-/// `basis` against the live [`ResultEmbargo`] state (`PO-CORE-5`).
+/// Collects the live [`AssayResult`] records from authority-ledger `cell_id` as of
+/// `committed_count` committed batches (`seq < committed_count`, `INV-016`), filtered through
+/// `basis` against the live [`ResultEmbargo`] state as of that exact prefix (`PO-CORE-5`).
 ///
-/// Results are returned sorted canonically by `result_id`.
+/// Results are returned sorted canonically by `result_id`. Refuses any stored record whose key id
+/// disagrees with its decoded payload id (`DrillError::Corrupt`).
 ///
 /// # Errors
 /// [`StoreError::Ledger`] for an unknown cell, or [`StoreError::Record`] if any stored drill
-/// record version fails canonical decoding.
-pub fn collect_ledger_results_for_basis(
+/// record version fails canonical decoding or key/payload identity matching.
+pub fn collect_ledger_results_as_of_seq(
     ledger: &L0Ledger,
     cell_id: &str,
+    committed_count: u64,
     basis: ResultProjectionBasis<'_>,
     access_log: Option<&mut AccessLog>,
 ) -> Result<Vec<AssayResult>, StoreError> {
@@ -198,6 +249,9 @@ pub fn collect_ledger_results_for_basis(
     let mut live_embargoes: BTreeMap<String, ResultEmbargo> = BTreeMap::new();
 
     for batch in ledger.batches(cell_id)? {
+        if batch.seq >= committed_count {
+            break;
+        }
         for op in &batch.deltas {
             let Some((kind, id)) = parse_key(&op.key) else {
                 continue;
@@ -205,14 +259,34 @@ pub fn collect_ledger_results_for_basis(
             match kind {
                 RecordKind::AssayResult => {
                     let version = decode_version(&op.payload)?;
-                    if let DrillRecord::AssayResult(r) = version.record {
-                        live_results.insert(id.to_string(), r);
+                    match version.record {
+                        DrillRecord::AssayResult(r) if r.result_id == id => {
+                            live_results.insert(id.to_string(), r);
+                        }
+                        _ => {
+                            return Err(StoreError::Record(DrillError::Corrupt {
+                                detail: format!(
+                                    "key '{}' does not match decoded AssayResult id",
+                                    op.key
+                                ),
+                            }));
+                        }
                     }
                 }
                 RecordKind::ResultEmbargo => {
                     let version = decode_version(&op.payload)?;
-                    if let DrillRecord::ResultEmbargo(e) = version.record {
-                        live_embargoes.insert(id.to_string(), e);
+                    match version.record {
+                        DrillRecord::ResultEmbargo(e) if e.result_id == id => {
+                            live_embargoes.insert(id.to_string(), e);
+                        }
+                        _ => {
+                            return Err(StoreError::Record(DrillError::Corrupt {
+                                detail: format!(
+                                    "key '{}' does not match decoded ResultEmbargo id",
+                                    op.key
+                                ),
+                            }));
+                        }
                     }
                 }
                 _ => {}
@@ -227,6 +301,24 @@ pub fn collect_ledger_results_for_basis(
         basis,
         access_log,
     ))
+}
+
+/// Collects the live [`AssayResult`] records from authority-ledger `cell_id` at its current head,
+/// filtered through `basis` against the live [`ResultEmbargo`] state (`PO-CORE-5`).
+///
+/// Results are returned sorted canonically by `result_id`.
+///
+/// # Errors
+/// [`StoreError::Ledger`] for an unknown cell, or [`StoreError::Record`] if any stored drill
+/// record version fails canonical decoding or key/payload identity matching.
+pub fn collect_ledger_results_for_basis(
+    ledger: &L0Ledger,
+    cell_id: &str,
+    basis: ResultProjectionBasis<'_>,
+    access_log: Option<&mut AccessLog>,
+) -> Result<Vec<AssayResult>, StoreError> {
+    let head_count = ledger.committed_count(cell_id)?;
+    collect_ledger_results_as_of_seq(ledger, cell_id, head_count, basis, access_log)
 }
 
 /// Builds compositing inputs for `hole` and `analyte` on the **Public** basis at `as_of_ns`
@@ -277,29 +369,92 @@ pub fn prepare_embargo_release(
     now_ns: i64,
     reason: &str,
 ) -> Result<Change, DrillError> {
+    prepare_embargo_release_logged(
+        keyring,
+        token,
+        registry,
+        current_embargo,
+        public_ref,
+        released_at_ns,
+        now_ns,
+        reason,
+        None,
+    )
+}
+
+/// Like [`prepare_embargo_release`], and when `access_log` is `Some`, records a hash-chained
+/// [`AccessAction::PublicExport`] audit event (both `Allowed` and `Refused`) for the release act.
+///
+/// # Errors
+/// As [`prepare_embargo_release`].
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_embargo_release_logged(
+    keyring: &FmKeyRing,
+    token: &Macaroon,
+    registry: &LabelRegistry,
+    current_embargo: &ResultEmbargo,
+    public_ref: &str,
+    released_at_ns: i64,
+    now_ns: i64,
+    reason: &str,
+    mut access_log: Option<&mut AccessLog>,
+) -> Result<Change, DrillError> {
     let clearance = compile_clearance(keyring, token, registry, now_ns).map_err(|_| {
         DrillError::MnpiEmbargoed {
             detail: "embargo release refused: invalid or unauthorized clearance token".to_string(),
         }
     })?;
-    if clearance.principal_kind != PrincipalKind::Human || !clearance.can_release_mnpi {
-        return Err(DrillError::MnpiEmbargoed {
-            detail: "embargo release requires a human principal holding mnpi_release capability"
-                .to_string(),
-        });
-    }
     let EmbargoStatus::Embargoed { wall_id, since_ns } = &current_embargo.state else {
         return Err(DrillError::invalid(
             "embargo.state",
             format!("result '{}' is already released", current_embargo.result_id),
         ));
     };
-    let wid = registry
-        .wall(wall_id)
-        .map_err(|_| DrillError::MnpiEmbargoed {
+    if clearance.principal_kind != PrincipalKind::Human || !clearance.can_release_mnpi {
+        if let Some(log) = access_log.as_deref_mut() {
+            log.record(
+                now_ns,
+                &clearance,
+                AccessAction::PublicExport,
+                format!("release:{}", current_embargo.result_id),
+                vec![wall_id.clone()],
+                Vec::new(),
+                AccessDecision::Refused(RefusalCode::MnpiWall301),
+            );
+        }
+        return Err(DrillError::MnpiEmbargoed {
+            detail: "embargo release requires a human principal holding mnpi_release capability"
+                .to_string(),
+        });
+    }
+    let wid = registry.wall(wall_id).map_err(|_| {
+        if let Some(log) = access_log.as_deref_mut() {
+            log.record(
+                now_ns,
+                &clearance,
+                AccessAction::PublicExport,
+                format!("release:{}", current_embargo.result_id),
+                Vec::new(),
+                Vec::new(),
+                AccessDecision::Refused(RefusalCode::MnpiWall301),
+            );
+        }
+        DrillError::MnpiEmbargoed {
             detail: "embargo release refused: wall is not registered".to_string(),
-        })?;
+        }
+    })?;
     if !Confidentiality::mnpi(wid).leq(&clearance.clearance) {
+        if let Some(log) = access_log.as_deref_mut() {
+            log.record(
+                now_ns,
+                &clearance,
+                AccessAction::PublicExport,
+                format!("release:{}", current_embargo.result_id),
+                vec![wall_id.clone()],
+                Vec::new(),
+                AccessDecision::Refused(RefusalCode::MnpiWall301),
+            );
+        }
         return Err(DrillError::MnpiEmbargoed {
             detail: "embargo release refused: principal lacks clearance for this MNPI wall"
                 .to_string(),
@@ -315,11 +470,22 @@ pub fn prepare_embargo_release(
             since_ns: *since_ns,
             public_ref: public_ref.to_string(),
             released_at_ns,
-            released_by_human_id: clearance.principal_id,
+            released_by_human_id: clearance.principal_id.clone(),
         },
     };
     let record = DrillRecord::ResultEmbargo(released);
     record.validate()?;
+    if let Some(log) = access_log {
+        log.record(
+            now_ns,
+            &clearance,
+            AccessAction::PublicExport,
+            format!("release:{}", current_embargo.result_id),
+            vec![wall_id.clone()],
+            Vec::new(),
+            AccessDecision::Allowed,
+        );
+    }
     Ok(Change::Supersede {
         record,
         reason: reason.to_string(),
@@ -329,7 +495,10 @@ pub fn prepare_embargo_release(
 /// Guards direct public export of one [`AssayResult`] (`PO-CORE-5`, `PO-SEC-2`), recording a
 /// hash-chained [`AccessAction::PublicExport`] event in `access_log`.
 ///
-/// - Publicly released results (`released_at_ns <= now_ns`) export cleanly.
+/// - Publicly released results whose embargo record matches `result.result_id` and satisfies
+///   `released_at_ns <= now_ns` export cleanly.
+/// - Mismatched `embargo.result_id != result.result_id` unconditionally refuses (`FMINE-REF-301`,
+///   exit 7).
 /// - Embargoed, pre-release, or unlabelled results refuse with `FMINE-REF-301` (`exit 7`) unless
 ///   `clearance` belongs to a [`PrincipalKind::Human`] with `can_release_mnpi` AND full clearance
 ///   for the result's effective confidentiality label.
@@ -345,7 +514,26 @@ pub fn export_result_public<'a>(
     now_ns: i64,
     access_log: &mut AccessLog,
 ) -> Result<&'a AssayResult, DrillError> {
-    if is_publicly_released_at(embargo, now_ns) {
+    if let Some(e) = embargo
+        && e.result_id != result.result_id
+    {
+        access_log.record(
+            now_ns,
+            clearance,
+            AccessAction::PublicExport,
+            &result.result_id,
+            Vec::new(),
+            Vec::new(),
+            AccessDecision::Refused(RefusalCode::MnpiWall301),
+        );
+        return Err(DrillError::MnpiEmbargoed {
+            detail: format!(
+                "embargo record does not match assay result '{}' and cannot authorize public export",
+                result.result_id
+            ),
+        });
+    }
+    if is_result_publicly_released_at(&result.result_id, embargo, now_ns) {
         access_log.record(
             now_ns,
             clearance,
@@ -358,7 +546,7 @@ pub fn export_result_public<'a>(
         return Ok(result);
     }
 
-    let eff = match effective_result_label(embargo, registry, now_ns) {
+    let eff = match effective_result_label_for(&result.result_id, embargo, registry, now_ns) {
         Ok(lbl) => lbl,
         Err(err) => {
             access_log.record(

@@ -476,17 +476,17 @@ fn check_embargo_transition(old: &ResultEmbargo, new: &ResultEmbargo) -> Result<
     match (&old.state, &new.state) {
         (
             EmbargoStatus::Embargoed {
+                wall_id: old_wall,
                 since_ns: old_since,
-                ..
             },
             EmbargoStatus::Embargoed {
+                wall_id: new_wall,
                 since_ns: new_since,
-                ..
             },
         ) => {
-            if old_since != new_since {
+            if old_wall != new_wall || old_since != new_since {
                 return Err(format!(
-                    "embargo '{}': supersession cannot alter since_ns ({old_since} -> {new_since})",
+                    "embargo '{}': supersession cannot alter wall_id ('{old_wall}' -> '{new_wall}') or since_ns ({old_since} -> {new_since}) (INV-007)",
                     new.result_id
                 ));
             }

@@ -156,15 +156,15 @@ impl AuthorAccessAttestation {
     /// Canonical SHA-256 digest of the `FMNE` `PLAA` v1 attestation body (excluding `token`).
     #[must_use]
     pub fn attestation_digest(&self) -> Digest32 {
-        let mut enc = Encoder::new_frame(*b"PLAA", 1);
-        enc.put_str(&self.author_id);
-        enc.put_str(&self.issuer);
-        enc.put_u8(u8::from(self.on_insider_list));
-        enc.put_u8(u8::from(self.party_to_data_agreement));
-        enc.put_u8(u8::from(self.received_non_public_info));
-        enc.put_i64(self.attested_at_ns);
-        enc.put_i64(self.expires_at_ns);
-        sha256(&enc.finish())
+        compute_attestation_digest(
+            &self.author_id,
+            &self.issuer,
+            self.on_insider_list,
+            self.party_to_data_agreement,
+            self.received_non_public_info,
+            self.attested_at_ns,
+            self.expires_at_ns,
+        )
     }
 
     /// Mints and cryptographically binds a compliant human no-private-access attestation.
@@ -188,32 +188,23 @@ impl AuthorAccessAttestation {
                 ),
             ));
         }
-        let mut draft = Self {
-            author_id: author_id.clone(),
-            issuer: issuer.clone(),
-            on_insider_list: false,
-            party_to_data_agreement: false,
-            received_non_public_info: false,
+        let digest = compute_attestation_digest(
+            &author_id,
+            &issuer,
+            false,
+            false,
+            false,
             attested_at_ns,
             expires_at_ns,
-            // Replaced immediately after computing canonical body digest.
-            token: keyring
-                .mint(
-                    "placeholder",
-                    "fmine://public-lane",
-                    vec![Caveat::Scope("public_read".to_string())],
-                )
-                .map_err(|e| e.to_refusal())?,
-        };
-        let digest = draft.attestation_digest();
-        draft.token = keyring
+        );
+        let token = keyring
             .mint(
                 token_id,
                 format!("fmine://public-lane/{issuer}"),
                 vec![
                     Caveat::Principal {
                         kind: PrincipalKind::Human,
-                        id: author_id,
+                        id: author_id.clone(),
                     },
                     Caveat::Scope("public_read".to_string()),
                     Caveat::IssuedAtNs(attested_at_ns),
@@ -222,8 +213,40 @@ impl AuthorAccessAttestation {
                 ],
             )
             .map_err(|e| e.to_refusal())?;
-        Ok(draft)
+        Ok(Self {
+            author_id,
+            issuer,
+            on_insider_list: false,
+            party_to_data_agreement: false,
+            received_non_public_info: false,
+            attested_at_ns,
+            expires_at_ns,
+            token,
+        })
     }
+}
+
+/// Computes the canonical SHA-256 digest of a `PLAA` v1 attestation body without constructing a
+/// placeholder token.
+#[must_use]
+pub fn compute_attestation_digest(
+    author_id: &str,
+    issuer: &str,
+    on_insider_list: bool,
+    party_to_data_agreement: bool,
+    received_non_public_info: bool,
+    attested_at_ns: i64,
+    expires_at_ns: i64,
+) -> Digest32 {
+    let mut enc = Encoder::new_frame(*b"PLAA", 1);
+    enc.put_str(author_id);
+    enc.put_str(issuer);
+    enc.put_u8(u8::from(on_insider_list));
+    enc.put_u8(u8::from(party_to_data_agreement));
+    enc.put_u8(u8::from(received_non_public_info));
+    enc.put_i64(attested_at_ns);
+    enc.put_i64(expires_at_ns);
+    sha256(&enc.finish())
 }
 
 /// Extracts the union of all insider principal IDs across `wall_ids` from a verified [`AccessLog`]
@@ -242,6 +265,28 @@ pub fn insider_roster_from_access_log(
     for wall_id in wall_ids {
         for pid in log.insider_principals_for_wall(wall_id) {
             insiders.insert(pid);
+        }
+    }
+    Ok(insiders)
+}
+
+/// Extracts EVERY principal ID with an `Allowed` access event touching ANY MNPI wall in a verified
+/// [`AccessLog`], preventing callers from accidentally omitting a newly opened wall from the
+/// public-lane exclusion roster. Refuses (`FMINE-REF-505`) if the hash chain is broken.
+pub fn all_insider_principals_from_access_log(
+    log: &AccessLog,
+) -> Result<BTreeSet<String>, Refusal> {
+    if !log.verify_chain() {
+        return Err(Refusal::new(
+            RefusalCode::DigestMismatch505,
+            "AccessLog hash chain verification failed while building full insider roster",
+        ));
+    }
+    let mut insiders = BTreeSet::new();
+    for ev in log.events() {
+        if ev.decision == fmine_authz::wall::AccessDecision::Allowed && !ev.walls_touched.is_empty()
+        {
+            insiders.insert(ev.principal_id.clone());
         }
     }
     Ok(insiders)
@@ -501,21 +546,66 @@ pub fn verify_public_lane_access(
         enforce_public_build_profile()?;
     }
 
-    if let PublicLaneLifecycle::Retired { reason, .. } = lifecycle
-        && activity == PublicLaneActivity::NewPublicAnalysis
-    {
-        return Err(Refusal::new(
-            RefusalCode::MnpiWall301,
-            format!(
-                "public lane for '{issuer}' is retired ({reason}); only PublishedValueReproduction \
-                 and PreRegisteredForecastScoring are permitted"
-            ),
-        ));
+    match lifecycle {
+        PublicLaneLifecycle::Open => {}
+        PublicLaneLifecycle::FrozenAtGateData01 { frozen_at_ns, .. } => {
+            if now_ns < *frozen_at_ns {
+                return Err(Refusal::new(
+                    RefusalCode::OutsidePhysicalDomain109,
+                    format!(
+                        "evaluation time {now_ns} precedes GATE-DATA-01 freeze time {frozen_at_ns}"
+                    ),
+                ));
+            }
+        }
+        PublicLaneLifecycle::Retired {
+            retired_at_ns,
+            reason,
+            ..
+        } => {
+            if reason.trim().is_empty() {
+                return Err(Refusal::new(
+                    RefusalCode::OutsidePhysicalDomain109,
+                    "retired public-lane lifecycle requires a non-empty reason",
+                ));
+            }
+            if now_ns < *retired_at_ns {
+                return Err(Refusal::new(
+                    RefusalCode::OutsidePhysicalDomain109,
+                    format!(
+                        "evaluation time {now_ns} precedes public-lane retirement time {retired_at_ns}"
+                    ),
+                ));
+            }
+            if activity == PublicLaneActivity::NewPublicAnalysis {
+                return Err(Refusal::new(
+                    RefusalCode::MnpiWall301,
+                    format!(
+                        "public lane for '{issuer}' is retired ({reason}); only PublishedValueReproduction \
+                         and PreRegisteredForecastScoring are permitted"
+                    ),
+                ));
+            }
+        }
     }
 
     let mut verified_authors = BTreeSet::new();
     for att in attestations {
         verify_author_attestation(keyring, att, issuer, issuer_insider_roster, now_ns)?;
+        // §31.1: post-GATE-DATA-01 NewPublicAnalysis requires attestations signed at or after the
+        // GATE-DATA-01 freeze boundary so stale pre-data-room attestations cannot bypass walling.
+        if let PublicLaneLifecycle::FrozenAtGateData01 { frozen_at_ns, .. } = lifecycle
+            && activity == PublicLaneActivity::NewPublicAnalysis
+            && att.attested_at_ns < *frozen_at_ns
+        {
+            return Err(Refusal::new(
+                RefusalCode::MnpiWall301,
+                format!(
+                    "author '{}' attestation at {} precedes GATE-DATA-01 freeze {}; re-attestation required (§31.1)",
+                    att.author_id, att.attested_at_ns, frozen_at_ns
+                ),
+            ));
+        }
         if !verified_authors.insert(att.author_id.clone()) {
             return Err(Refusal::new(
                 RefusalCode::OutsidePhysicalDomain109,
@@ -928,7 +1018,7 @@ mod tests {
             ("FMINE-REF-301", 7)
         );
 
-        // FrozenAtGateData01 allows NewPublicAnalysis ONLY with verified walled human author(s).
+        // FrozenAtGateData01 allows NewPublicAnalysis ONLY with verified post-freeze walled human author(s).
         let frozen = PublicLaneLifecycle::default_post_gate_data_01(5_000, root, true);
         assert!(matches!(
             frozen,
@@ -949,17 +1039,72 @@ mod tests {
             .code,
             "FMINE-REF-304"
         );
+        // Stale pre-GATE-DATA-01 attestation (attested_at_ns = 1_000 < frozen_at_ns = 5_000) is REFUSED!
+        assert_eq!(
+            verify_public_lane_access(
+                &ring,
+                "barrick",
+                &frozen,
+                PublicLaneActivity::NewPublicAnalysis,
+                PublicLanePolicy::standard(),
+                std::slice::from_ref(&att),
+                &roster,
+                6_000,
+            )
+            .expect_err("stale pre-GATE-DATA-01 attestation must be refused")
+            .code,
+            "FMINE-REF-301"
+        );
+        // Post-freeze re-attestation (attested_at_ns = 5_500 >= frozen_at_ns = 5_000) is admitted.
+        let post_freeze_att = AuthorAccessAttestation::sign_no_access(
+            &ring,
+            "att-post-freeze",
+            "alice",
+            "barrick",
+            5_500,
+            10_000,
+        )
+        .expect("sign post-freeze");
         verify_public_lane_access(
             &ring,
             "barrick",
             &frozen,
             PublicLaneActivity::NewPublicAnalysis,
             PublicLanePolicy::standard(),
-            &[att],
+            &[post_freeze_att],
             &roster,
             6_000,
         )
-        .expect("walled human author admitted under FrozenAtGateData01");
+        .expect("post-freeze walled human author admitted under FrozenAtGateData01");
+
+        // Verify all_insider_principals_from_access_log captures every walled insider across any wall.
+        let reg = LabelRegistry::new(["ngm"], ["W-NEW-99"]).expect("reg");
+        let ins_tok = ring
+            .mint(
+                "tok-any-wall",
+                "fmine://corp",
+                vec![
+                    Caveat::Principal {
+                        kind: PrincipalKind::Human,
+                        id: "hidden-wall-insider".to_string(),
+                    },
+                    Caveat::MnpiWall("W-NEW-99".to_string()),
+                ],
+            )
+            .expect("mint");
+        let ins_clear = compile_clearance(&ring, &ins_tok, &reg, 5_600).expect("compile");
+        let mut any_log = AccessLog::new();
+        any_log.record(
+            5_600,
+            &ins_clear,
+            AccessAction::ReadObject,
+            "obj-1",
+            vec!["W-NEW-99".to_string()],
+            Vec::new(),
+            AccessDecision::Allowed,
+        );
+        let full_roster = all_insider_principals_from_access_log(&any_log).expect("full roster");
+        assert!(full_roster.contains("hidden-wall-insider"));
 
         // G-HALL-5 public renderer guard.
         enforce_g_hall_5_public_renderer(&Confidentiality::public(), false).expect("public clean");
