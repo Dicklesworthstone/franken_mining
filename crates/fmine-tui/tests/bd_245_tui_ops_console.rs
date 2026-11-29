@@ -448,13 +448,41 @@ fn test_inv007_mnpi_and_venture_walls_plus_ansi_escape_injection_defense() {
 
 #[test]
 fn test_live_fmined_node_and_unix_socket_polling_including_degraded_mode() {
-    let tmp = std::env::temp_dir().join(format!("fmine_tui_fmined_test_{}", std::process::id()));
-    let _ = std::fs::create_dir_all(&tmp);
-    let sock_path = tmp.join("fmined.sock");
+    struct TestDir(PathBuf);
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
 
-    let mut cfg = NodeConfig::new("node-site-carlin", Role::Site, tmp.join("data"))
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("current time after Unix epoch")
+        .as_nanos();
+    let name = format!("fmine-tui-{}-{stamp}", std::process::id());
+    let tmp = std::env::temp_dir().join(&name);
+    std::fs::create_dir(&tmp).expect("create test data directory");
+    let tmp = TestDir(tmp);
+
+    #[cfg(unix)]
+    let socket_dir = {
+        use std::os::unix::fs::DirBuilderExt;
+
+        // Socket addresses must stay short even when the runner's temp root is deeply nested.
+        let dir = PathBuf::from("/tmp").join(format!("{name}-ipc"));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&dir)
+            .expect("create private Unix socket directory");
+        TestDir(dir)
+    };
+    #[cfg(unix)]
+    let sock_path = socket_dir.0.join("fmined.sock");
+
+    let mut cfg = NodeConfig::new("node-site-carlin", Role::Site, tmp.0.join("data"))
         .expect("build NodeConfig");
-    cfg.socket_path = sock_path.clone();
+    #[cfg(unix)]
+    cfg.socket_path.clone_from(&sock_path);
     cfg.cells = vec![
         "CELL-SITE(carlin)".to_string(),
         "CELL-SITE(cortez)".to_string(),
@@ -517,12 +545,12 @@ fn test_live_fmined_node_and_unix_socket_polling_including_degraded_mode() {
         );
         assert_eq!(deg_snap.overall_severity(), Severity::Critical);
 
-        let _ = FminedClient::send_request(&sock_path, "{\"op\":\"shutdown\"}");
+        FminedClient::send_request(&sock_path, "{\"op\":\"shutdown\"}")
+            .expect("send shutdown through live socket");
         let srv_res = handle.join().expect("join fmined server thread");
         assert!(srv_res.is_ok());
+        assert!(!sock_path.exists(), "daemon removed its socket on shutdown");
     }
-
-    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 #[test]
