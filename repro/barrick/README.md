@@ -22,18 +22,25 @@ FrankenMining is not affiliated with Barrick; these are Barrick's public files, 
 
 ## Run it
 
-You need git, bash, awk, curl, `sha256sum` or `shasum`, and Rust through rustup. The repository's
-`rust-toolchain.toml` picks the version.
+You need git, bash, awk, curl, `sha256sum` or `shasum`, Python 3.11 or newer, and Rust through rustup.
+The repository's `rust-toolchain.toml` picks the Rust version.
 
 ```sh
 git clone https://github.com/Dicklesworthstone/franken_mining
 cd franken_mining
 repro/barrick/fetch.sh
-cargo test -p fmine-public -p fmine-cli -- --ignored
-cargo test -p xtask --test public_corpus --test public_exact_feas_blame --test public_laap_2023 \
+cargo test --locked -p fmine-public -p fmine-cli --lib -- --ignored \
+  --skip barrick_pdf_packets_cover_registered_conflicts
+cargo test --locked -p xtask --test cli_public_contract \
+  --test public_corpus --test public_exact_feas_blame --test public_laap_2023 \
   --test public_keys_aisc --test public_keys_mine_stats --test public_consistency \
-  --test public_mine_stats_inventory --test public_mine_stats_vintages -- --ignored
+  --test public_mine_stats_inventory --test public_mine_stats_vintages -- --ignored \
+  --skip test_real_recovery_is_embedded_in_assurance_with_separate_digest
 ```
+
+`cli_public_contract` checks the historical Q2 CLI pin. `public_corpus` checks the Q3 pin and the sealed
+reader results. The separate recovery and PDF-conflict tests require local two-reader transcriptions or a
+local technical-report extraction.
 
 To reproduce the first-registered AISC counts independently of Rust after fetching the workbooks:
 
@@ -81,7 +88,7 @@ already present without overwriting it. It prints one JSON line per file and a s
 To see the root and anchor yourself:
 
 ```sh
-cargo run -q -p fmine-cli -- assure public --issuer barrick --through 2026Q3
+cargo run --locked -q -p fmine-cli -- assure public --issuer barrick --through 2026Q3 --json
 ```
 
 The envelope's `certificate` is the state root and `anchor_id` is the anchor. Compare them with the latest row of
@@ -123,9 +130,11 @@ the files existed (bd-s9j3; GATE-BULL-01's blind-layout clause). Barrick's Quart
    the candidate rows to add the same-quarter MD&A PDF URL, the digest of the retrieved PDF and the one-based
    PDF page where the reconciliation starts. Record its SEC accession when available. Keep the frozen subjects
    and labels. Then run `repro/barrick/fetch.sh`.
-5. **Run `scripts/register_vintage.sh --run 2026Q2 <incoming dir>`.** It refuses unless the seal holds and the
-   binary matches `blind_record.json`. It then prints the roots and diffs against the sealed readers. A
-   child failure or disagreement in the workbook hashes or census returns nonzero. The script also checks
+5. **Run `scripts/register_vintage.sh --run "$prior_quarter" "$incoming_dir"`.** Set `prior_quarter` to the
+   latest already pinned quarter before the new release (`2026Q2` when adding `2026Q3`), and `incoming_dir`
+   to the sealed directory from step 3. The script checks the seal and the binary against `blind_record.json`,
+   then prints the roots and diffs against the sealed readers for the expanded corpus. A child failure or
+   disagreement in the workbook hashes or census returns nonzero. The script also checks
    the exact registered workbook population through the bound and requires its root and anchor to match
    the latest pin for that source epoch in `expected.toml`. Use Python 3.11 or newer. The two invocation
    receipts stay in the incoming directory. A second attempt uses a fresh directory so the original
