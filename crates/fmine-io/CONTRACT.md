@@ -533,6 +533,10 @@ would permit a concurrent withdrawal race.
   `scripts/oracle/ezdxf_dxf/assemble.py` (pinned PyPI wheels, BD-195). `tests/dxf_ezdxf.rs` requires every entity
   exactly in WCS, the skipped types, and the named refusals; closed layers' certified volumes hold the exact
   rational volume, which ezdxf's binary64 sum misses by 0.2 m³ at UTM coordinates.
+- `fixtures/fmine-io/laspy_las.txt`: fifteen LAS files written by laspy 2.7.0 and its reading of each, via
+  `scripts/oracle/laspy_las/assemble.py` (pinned PyPI wheel, BD-196; the plan's PDAL and LAStools are not installed).
+  `tests/las_laspy.rs` requires LAS 1.4 point formats 0 to 10, WKT, Extra Bytes and an EVLR field for field, and
+  refuses the LAS 1.2 and 1.3 files by version.
 - Fuzz targets `fuzz/fuzz_targets/{xlsx,numfmt,html,journal,omf}.rs`.
 
 ## 10. Known gaps

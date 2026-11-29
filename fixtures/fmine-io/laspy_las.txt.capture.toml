@@ -1,0 +1,24 @@
+# Capture record (§33.2) for laspy_las.txt: fifteen LAS files written by laspy, in hex, each followed by laspy's own
+# reading of it, for fmine-io's LAS parity test (bd-196, GATE-PORT-01). The plan names PDAL or LAStools as the LAS
+# oracle (§32.2); neither is installed here, and laspy is the pure-Python LAS library that ships as a wheel.
+# scripts/oracle/laspy_las/assemble.py fetches the laspy 2.7.0 wheel from PyPI, checks its sha256, unpacks it
+# outside the repository and imports it unmodified. Nothing of laspy is kept in this repository. The files are LAS
+# 1.4 in every point data record format, 0 to 10, 24 seeded points each at UTM scale, north and south offsets,
+# scales 0.001 and 0.0001, an OGC WKT VLR (EPSG:32641) with the WKT global-encoding bit for formats 6 to 10; one
+# with an Extra Bytes VLR and 4 extra bytes a point; one with a 70,144-byte EVLR; and LAS 1.2 and 1.3 files, which
+# fmine-io's LAS 1.4 reader refuses. The flag bits that share bytes with the returns and the classification
+# (synthetic, key point, withheld, overlap, scan direction, edge of flight line, scanner channel) are set at random.
+# laspy.read gives the header, the VLRs and EVLRs (payload sha256) and every point: x, y, z as X * scale + offset,
+# intensity, returns, classification, raw scan angle, user data, point source id, GPS time, RGB and NIR where the
+# format has them. Each file's `expect` line is this repository's policy, not laspy's. inputs_digest is the sha256
+# of the line `sha256:<hex> <wheel>`, as assemble.py prints it on stderr. Two runs into empty directories gave
+# identical bytes.
+oracle = "laspy 2.7.0 (PyPI wheel laspy-2.7.0-py3-none-any.whl, sha256 15f5344c62a1023461996bdf5d1ba5fdd813e96694a524fee712931134f3792f), unmodified, pure Python: LasData.write and laspy.read"
+version = "laspy 2.7.0; numpy 2.5.4; Python 3.15.0"
+platform = "aarch64-apple-darwin (macOS 27.0.1)"
+inputs_digest = "sha256:e9db81ba72b7aadb9cefd02e4389c6d7d9bdda0933759efccc5fa35cc26784ba"
+outputs_digest = "sha256:e0f3423abf663c477583444ce7c6353de8376b09595463d5ffd4089f6ecb6a86"
+command = "python3 -I scripts/oracle/laspy_las/assemble.py <empty dir> > fixtures/fmine-io/laspy_las.txt"
+captured_by = "coding agent that wrote the parity test; the reader came earlier (bd-196); no separate lab runner"
+date = "2026-11-28"
+licence = "laspy is BSD-2-Clause by its PyPI metadata and LICENSE.txt. The file holds the generated LAS files and the program's answers; assemble.py is this repository's licence"
