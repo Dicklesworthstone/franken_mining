@@ -51,6 +51,44 @@ fn sum(bridge: &Bridge) -> f64 {
 }
 
 #[test]
+fn aggregate_perimeters_force_exact_accounting_and_refuse_basis_substitution() {
+    let mut p0 = period("aggregate0", "60", "50", "1201");
+    let mut p1 = period("aggregate1", "90", "60", "1501");
+    p0.basis = BasisTag::AttributableAggregate {
+        perimeter: "declared-population".into(),
+    };
+    p1.basis = p0.basis.clone();
+    // Even supplied positive physical factors cannot turn a mixed-site aggregate into an LMDI model.
+    let bridge = decompose_aisc_waterfall(&p0, &p1).unwrap();
+    assert!(matches!(bridge, Bridge::AdditiveFallback { .. }));
+    assert_eq!(
+        bar_named(&bridge, "line:total").point,
+        BarPoint::Exact(r("550"))
+    );
+    assert_eq!(
+        bar_named(&bridge, "volume").point,
+        BarPoint::Exact(r("-250"))
+    );
+    assert_eq!(bridge.gap().total_delta, r("300"));
+    assert_eq!(bridge.gap().printed_rate_gap_0, ONE);
+    assert_eq!(bridge.gap().printed_rate_gap_1, ONE);
+    p1.basis = BasisTag::AttributableAggregate {
+        perimeter: "different-population".into(),
+    };
+    assert_eq!(
+        decompose_aisc_waterfall(&p0, &p1).unwrap_err().code,
+        "FMINE-REF-105"
+    );
+    p1.basis = BasisTag::AttributableAggregate {
+        perimeter: String::new(),
+    };
+    assert_eq!(
+        decompose_aisc_waterfall(&p0, &p1).unwrap_err().code,
+        "FMINE-REF-107"
+    );
+}
+
+#[test]
 fn test_synthetic_total_1285_sales_timing_536_915() {
     // Invented inputs from the historical GB-26 test; these are not published Barrick physical states.
     let mut p0 = period("synthetic0", "60.959", "47", "1297");

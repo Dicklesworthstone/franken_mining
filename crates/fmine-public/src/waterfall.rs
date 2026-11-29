@@ -1,12 +1,14 @@
 //! DESIGN (BD-064, BD-333.S2): cited, descriptive gold-site AISC or TCC bridges between selected quarters,
 //! or between the same quarter in adjacent years for the automatic assurance population.
-//! A release is eligible only for its own quarter. Later comparatives, hidden sheets, and aggregate scope
-//! never supply a missing site input. Arithmetic closure does not identify a cause.
+//! A release is eligible only for its own quarter. Later comparatives and aggregate scope never supply
+//! a missing site input. Explicit-quarter selections also support declared aggregate accounting bridges.
+//! Arithmetic closure does not identify a cause.
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use fmine_claim::{AdditivityClass, Representation, SpatialSupport};
 use fmine_core::{Encoder, blake3_hash, hash::Digest32};
-use fmine_evidence::{Refusal, RefusalCode};
+use fmine_evidence::{EvidenceClass, KnowledgeState, Refusal, RefusalCode};
 use fmine_io::xlsx::{CellValue, Sheet, col_index_to_letters, parse_a1_ref};
 use fmine_metrics::lmdi::{
     Bar, BasisTag, Factor, PrintedQty, WATERFALL_NO_CLAIM, WATERFALL_RULES_VERSION,
@@ -56,6 +58,21 @@ impl WaterfallMetric {
     }
 }
 
+/// One declared member of an aggregate's reporting perimeter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AggregateMember {
+    pub region: String,
+    pub subject: String,
+    /// The member's own stated share, never a fabricated aggregate percentage.
+    pub share: Rat,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AggregatePerimeter {
+    pub period: Period,
+    pub members: Vec<AggregateMember>,
+}
+
 /// A classified candidate, including inputs retained when a later validation refuses the bridge.
 #[derive(Debug, Clone)]
 pub struct PairOutcome {
@@ -66,6 +83,8 @@ pub struct PairOutcome {
     pub inputs: Vec<KeyedCell>,
     /// Live title, denominator and ownership-label citations, including their source digests.
     pub context: Vec<(String, String)>,
+    /// Empty for the unchanged site and automatic-assurance paths.
+    pub aggregate_perimeters: Vec<AggregatePerimeter>,
     pub outcome: Result<Bridge, Refusal>,
 }
 
@@ -90,16 +109,22 @@ impl WaterfallReport {
     /// The frame binds exact reconciliations, all citations/refusals, and the IEEE bits of approximate bars.
     #[must_use]
     pub fn digest(&self) -> Digest32 {
+        let aggregate = self
+            .pairs
+            .iter()
+            .any(|p| !p.aggregate_perimeters.is_empty());
         let mut enc = Encoder::new_frame(
             *b"WFLW",
-            if self.metric == WaterfallMetric::Aisc {
+            if aggregate {
+                3
+            } else if self.metric == WaterfallMetric::Aisc {
                 1
             } else {
                 2
             },
         );
         enc.put_str(self.metric.rules_version());
-        if self.metric != WaterfallMetric::Aisc {
+        if aggregate || self.metric != WaterfallMetric::Aisc {
             enc.put_str(self.metric.as_str());
         }
         enc.put_u64(self.pairs.len() as u64);
@@ -112,6 +137,13 @@ impl WaterfallReport {
             for (at, sha) in &p.context {
                 enc.put_str(at);
                 enc.put_str(sha);
+            }
+            if aggregate {
+                enc.put_u64(p.aggregate_perimeters.len() as u64);
+                for perimeter in &p.aggregate_perimeters {
+                    enc.put_str(&perimeter.period.code());
+                    encode_members(&mut enc, &perimeter.members);
+                }
             }
             enc.put_str(p.kind());
             let bridge = match &p.outcome {
@@ -235,6 +267,15 @@ fn encode_strings(enc: &mut Encoder, values: &[String]) {
     }
 }
 
+fn encode_members(enc: &mut Encoder, members: &[AggregateMember]) {
+    enc.put_u64(members.len() as u64);
+    for member in members {
+        enc.put_str(&member.region);
+        enc.put_str(&member.subject);
+        enc.put_str(&rat_text(member.share));
+    }
+}
+
 fn strings(values: &[String]) -> String {
     values.iter().map(|s| js(s)).collect::<Vec<_>>().join(",")
 }
@@ -270,6 +311,35 @@ fn bar_json(b: &Bar, metric: WaterfallMetric) -> String {
 }
 
 fn pair_json(p: &PairOutcome, metric: WaterfallMetric) -> String {
+    let perimeters = if p.aggregate_perimeters.is_empty() {
+        String::new()
+    } else {
+        let values = p
+            .aggregate_perimeters
+            .iter()
+            .map(|perimeter| {
+                let members = perimeter
+                    .members
+                    .iter()
+                    .map(|member| {
+                        format!(
+                            "{{\"region\":{},\"subject\":{},\"share\":{}}}",
+                            js(&member.region),
+                            js(&member.subject),
+                            js(&rat_text(member.share))
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",");
+                format!(
+                    "{{\"period\":{},\"members\":[{members}]}}",
+                    js(&perimeter.period.code())
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        format!("\"aggregate_perimeters\":[{values}],")
+    };
     let inputs = p
         .inputs
         .iter()
@@ -360,7 +430,7 @@ fn pair_json(p: &PairOutcome, metric: WaterfallMetric) -> String {
     };
     format!(
         "{{\"subject\":{},\"from\":{},\"to\":{},\"scope\":{},\"kind\":{},\"reason\":{reason},\
-        \"refusal\":{refusal},\"inputs\":[{inputs}],\"context\":[{context}],{detail}}}",
+        \"refusal\":{refusal},\"inputs\":[{inputs}],\"context\":[{context}],{perimeters}{detail}}}",
         js(&p.subject),
         js(&p.from.code()),
         js(&p.to.code()),
@@ -390,6 +460,7 @@ struct Context<'a> {
     aisc_instances: &'a [IdentityInstance],
     mine_ledger: &'a MineLedger,
     metric: WaterfallMetric,
+    aggregate_bridges: bool,
 }
 
 #[derive(Default)]
@@ -440,8 +511,9 @@ pub fn pair_sites(
         aisc_instances,
         mine_ledger,
         metric: WaterfallMetric::Aisc,
+        aggregate_bridges: false,
     };
-    let endpoints = endpoints(profile, sources, reads);
+    let endpoints = endpoints(profile, sources, reads, false);
     let mut pairs = Vec::new();
     for ((subject, to), later) in &endpoints {
         let Some(year) = to.year.checked_sub(1) else {
@@ -523,8 +595,9 @@ pub fn pair_sites_between_for_metric(
         aisc_instances,
         mine_ledger,
         metric,
+        aggregate_bridges: true,
     };
-    let endpoints = endpoints(profile, sources, reads);
+    let endpoints = endpoints(profile, sources, reads, true);
     let subjects: BTreeSet<_> = endpoints
         .keys()
         .filter(|(_, period)| *period == from || *period == to)
@@ -556,8 +629,22 @@ fn endpoints<'a>(
     profile: &IssuerProfile,
     sources: &'a [LoadedSource],
     reads: &'a [(String, MineStatsRead)],
+    aggregate_bridges: bool,
 ) -> BTreeMap<(String, Period), Endpoint<'a>> {
     let mut endpoints: BTreeMap<(String, Period), Endpoint<'_>> = BTreeMap::new();
+    let mut subjects = profile.subjects.clone();
+    if aggregate_bridges {
+        for subject in profile
+            .regions
+            .iter()
+            .map(String::as_str)
+            .chain(["Total", "Total Gold"])
+        {
+            if !subjects.iter().any(|existing| existing == subject) {
+                subjects.push(subject.to_string());
+            }
+        }
+    }
     for source in sources
         .iter()
         .filter(|s| s.kind == SourceKind::AiscReconciliation)
@@ -569,7 +656,15 @@ fn endpoints<'a>(
             if !matches!(period.kind, PeriodKind::Quarter(_)) || period.code() != source.quarter {
                 continue;
             }
-            let Ok(Some(table)) = aisc::locate_table(sheet, &profile.subjects) else {
+            // Preserve the established site header before trying newly supported aggregate names.
+            let table = aisc::locate_table(sheet, &profile.subjects).or_else(|error| {
+                if aggregate_bridges {
+                    aisc::locate_table(sheet, &subjects)
+                } else {
+                    Err(error)
+                }
+            });
+            let Ok(Some(table)) = table else {
                 continue;
             };
             for cell in sheet.row_cells(table.header_row) {
@@ -577,8 +672,13 @@ fn endpoints<'a>(
                     continue;
                 };
                 let header = header.split_whitespace().collect::<Vec<_>>().join(" ");
-                let Some(subject) = aisc::match_subject(&header, &profile.subjects) else {
+                let Some(subject) = aisc::match_subject(&header, &subjects) else {
                     continue;
+                };
+                let subject = if aggregate_bridges && subject == "Total" {
+                    "Total Gold"
+                } else {
+                    subject
                 };
                 endpoints
                     .entry((subject.to_string(), period))
@@ -637,6 +737,7 @@ fn pair(
     b: &Endpoint<'_>,
 ) -> PairOutcome {
     let mut inputs = Inputs::default();
+    let mut aggregate_perimeters = Vec::new();
     for e in [a, b] {
         for t in &e.aisc {
             inputs
@@ -669,6 +770,14 @@ fn pair(
             from.code(),
             to.code()
         )))
+    } else if cx.aggregate_bridges && matches!(scopes[0], Scope::Region { .. } | Scope::Company) {
+        aggregate_period(cx, subject, a, &mut inputs).and_then(|(p0, perimeter0)| {
+            aggregate_perimeters.push(perimeter0);
+            aggregate_period(cx, subject, b, &mut inputs).and_then(|(p1, perimeter1)| {
+                aggregate_perimeters.push(perimeter1);
+                decompose_periods(&p0, &p1, &inputs)
+            })
+        })
     } else if !matches!(scopes[0], Scope::Site) {
         Err(basis_refusal(format!(
             "unsupported_aggregate_scope: {subject}; only site bridges are supported"
@@ -679,30 +788,7 @@ fn pair(
         ))
     } else {
         prepare(cx, subject, a, &mut inputs).and_then(|p0| {
-            prepare(cx, subject, b, &mut inputs).and_then(|p1| {
-                let mut bridge = decompose_aisc_waterfall(&p0, &p1)?;
-                let bars = match &mut bridge {
-                    Bridge::Lmdi { bars, .. } | Bridge::AdditiveFallback { bars, .. } => bars,
-                };
-                for bar in bars {
-                    // C's component-sum half-width depends on its signed lines, even for an LMDI bar.
-                    for p in [&p0, &p1] {
-                        if bar.inputs.contains(&p.cost.at) {
-                            bar.inputs.extend(
-                                inputs
-                                    .cells
-                                    .values()
-                                    .filter(|c| c.key.unit == "usd_m")
-                                    .map(|c| c.locator.clone()),
-                            );
-                        }
-                    }
-                    bar.inputs.extend(inputs.context.keys().cloned());
-                    bar.inputs.sort();
-                    bar.inputs.dedup();
-                }
-                Ok(bridge)
-            })
+            prepare(cx, subject, b, &mut inputs).and_then(|p1| decompose_periods(&p0, &p1, &inputs))
         })
     };
     PairOutcome {
@@ -712,8 +798,344 @@ fn pair(
         scope,
         inputs: inputs.cells.into_values().collect(),
         context: inputs.context.into_iter().collect(),
+        aggregate_perimeters,
         outcome,
     }
+}
+
+fn decompose_periods(
+    p0: &WaterfallPeriod,
+    p1: &WaterfallPeriod,
+    inputs: &Inputs,
+) -> Result<Bridge, Refusal> {
+    let mut bridge = decompose_aisc_waterfall(p0, p1)?;
+    let bars = match &mut bridge {
+        Bridge::Lmdi { bars, .. } | Bridge::AdditiveFallback { bars, .. } => bars,
+    };
+    for bar in bars {
+        // C's component-sum half-width depends on its signed lines, even for an LMDI bar.
+        for period in [p0, p1] {
+            if bar.inputs.contains(&period.cost.at) {
+                bar.inputs.extend(
+                    inputs
+                        .cells
+                        .values()
+                        .filter(|c| c.key.unit == "usd_m")
+                        .map(|c| c.locator.clone()),
+                );
+            }
+        }
+        bar.inputs.extend(inputs.context.keys().cloned());
+        bar.inputs.sort();
+        bar.inputs.dedup();
+    }
+    Ok(bridge)
+}
+
+/// Only declared gold aggregate populations qualify. The map and each member's source-printed share
+/// are retained, not inferred from amounts or replaced by a blended percentage.
+fn aggregate_period(
+    cx: &Context<'_>,
+    subject: &str,
+    endpoint: &Endpoint<'_>,
+    inputs: &mut Inputs,
+) -> Result<(WaterfallPeriod, AggregatePerimeter), Refusal> {
+    let [t] = endpoint.aisc.as_slice() else {
+        return Err(refuse(format!(
+            "aggregate_original_missing_or_ambiguous: {subject}"
+        )));
+    };
+    let period = key::parse_sheet_period(&t.sheet.name).map_err(|e| refuse(e.to_string()))?;
+    let scope = key::scope_for(cx.profile, subject, &t.source.quarter);
+    let title = normalized(&aisc::cell_text(t.sheet, 1, 1).unwrap_or_default());
+    let units = normalized(&aisc::cell_text(t.sheet, 3, 1).unwrap_or_default());
+    let sold = normalized(&aisc::cell_text(t.sheet, t.table.ounces_row, 1).unwrap_or_default());
+    if subject == "Total Copper"
+        || !title.contains("reconciliation of gold cost of sales")
+        || !title.contains("all-in sustaining costs")
+        || !aisc::is_usd_millions_label(&units)
+        || !sold.starts_with("ounces sold")
+        || !sold.contains("attributable basis")
+        || !(sold.contains("000s ounces") || sold.contains("thousands of ounces"))
+    {
+        return Err(basis_refusal(
+            "aggregate requires stated gold reconciliation, USD millions and attributable thousand ounces sold",
+        ));
+    }
+    let stats: Vec<_> = cx
+        .sources
+        .iter()
+        .filter(|s| s.kind == SourceKind::MineStats && s.quarter == t.source.quarter)
+        .collect();
+    let [stats] = stats.as_slice() else {
+        return Err(basis_refusal(
+            "aggregate requires exactly one same-release Mine Stats source",
+        ));
+    };
+    let summary =
+        aisc::find_qtd_sheet(&stats.workbook.sheets, &t.source.quarter).map_err(basis_refusal)?;
+    let rows: Vec<_> = cx
+        .profile
+        .region_members
+        .iter()
+        .filter(|row| {
+            row.holds_for(&t.source.quarter) && (subject == "Total Gold" || row.region == subject)
+        })
+        .collect();
+    if rows.is_empty()
+        || rows
+            .iter()
+            .any(|row| !cx.profile.regions.contains(&row.region))
+    {
+        return Err(basis_refusal(
+            "aggregate has no complete registered region population",
+        ));
+    }
+    let mut members = Vec::new();
+    let mut seen = BTreeSet::new();
+    for row in rows {
+        if !seen.insert(row.member.as_str()) {
+            return Err(basis_refusal(
+                "aggregate region populations overlap or repeat a member",
+            ));
+        }
+        members.push(AggregateMember {
+            region: row.region.clone(),
+            subject: row.member.clone(),
+            share: aggregate_member_share(cx, stats, summary, &row.member, inputs)?,
+        });
+        // A region member may be a declared flat subtotal (for example NGM). Its constituent
+        // membership is part of the perimeter too, so a changed mine cannot hide behind its name.
+        for child in cx.profile.subtotal_members.iter().filter(|child| {
+            child.subtotal == row.member
+                && child.covers_period(&t.source.quarter, &t.source.quarter)
+        }) {
+            if !seen.insert(child.member.as_str()) {
+                return Err(basis_refusal(
+                    "aggregate subtotal populations overlap or repeat a member",
+                ));
+            }
+            members.push(AggregateMember {
+                region: format!("{}/{}", row.region, row.member),
+                subject: child.member.clone(),
+                share: aggregate_member_share(cx, stats, summary, &child.member, inputs)?,
+            });
+        }
+    }
+    members.sort_by(|a, b| (&a.region, &a.subject).cmp(&(&b.region, &b.subject)));
+    if subject == "Total Gold" {
+        let read = cx
+            .reads
+            .iter()
+            .find(|(file, _)| *file == stats.file_name)
+            .ok_or_else(|| basis_refusal("company population has no original summary read"))?;
+        let summary_prefix = format!("{}:{}!", t.source.quarter, summary.name);
+        if read
+            .1
+            .refusals
+            .iter()
+            .any(|r| r.locator.starts_with(&summary_prefix))
+        {
+            return Err(basis_refusal(
+                "company population has unreadable original summary cells",
+            ));
+        }
+        let printed: BTreeSet<_> = read
+            .1
+            .values
+            .iter()
+            .filter(|v| {
+                v.view == View::Summary
+                    && v.sheet == summary.name
+                    && v.period == t.source.quarter
+                    && v.label == "au_sold_attr_koz"
+            })
+            .map(|v| {
+                cx.profile
+                    .shares
+                    .iter()
+                    .find(|s| s.label == v.site)
+                    .map_or(v.site.as_str(), |s| s.subject.as_str())
+            })
+            .filter(|name| *name != "Total Gold" && !cx.profile.regions.iter().any(|r| r == name))
+            .collect();
+        if printed.is_empty() || printed != seen {
+            return Err(basis_refusal(format!(
+                "company declared population differs from original gold summary: omitted {:?}; unprinted {:?}",
+                printed.difference(&seen).collect::<Vec<_>>(),
+                seen.difference(&printed).collect::<Vec<_>>()
+            )));
+        }
+        let mapped: BTreeSet<_> = members.iter().map(|m| m.region.as_str()).collect();
+        for cell in t.sheet.row_cells(t.table.header_row) {
+            if let CellValue::Text(header) = &cell.value
+                && let Some(region) = aisc::match_subject(header, &cx.profile.regions)
+                && !mapped.contains(region)
+            {
+                return Err(basis_refusal(format!(
+                    "printed region has no declared company membership: {region}"
+                )));
+            }
+        }
+    }
+    let mut enc = Encoder::new_frame(*b"WPER", 1);
+    enc.put_str(&cx.profile.issuer);
+    enc.put_str(subject);
+    encode_members(&mut enc, &members);
+    let basis = BasisTag::AttributableAggregate {
+        perimeter: blake3_hash(&enc.finish()).to_hex(),
+    };
+    for row in [1, 3, t.table.ounces_row] {
+        inputs.context.insert(
+            cited_at(t.source, &t.sheet.name, &format!("A{row}")),
+            sha(t.source),
+        );
+    }
+    let value = monetary_period(cx, t, inputs, basis)?;
+    let last = if cx.metric == WaterfallMetric::Aisc {
+        t.table.aisc_row
+    } else {
+        t.table.tcc_row
+    };
+    for row in t.table.cos_row..last {
+        if row != t.table.tcc_row
+            && !t.table.block1.contains(&row)
+            && !t.table.block2.contains(&row)
+            && t.sheet
+                .cell(row, t.col)
+                .is_some_and(|cell| matches!(cell.value, CellValue::Number(_)))
+        {
+            return Err(refuse(
+                "aggregate has an unlabelled numeric cost line; no omitted-line netting",
+            ));
+        }
+    }
+    for cell in inputs
+        .cells
+        .values()
+        .filter(|cell| cell.key.reporting_vintage.release == t.source.quarter)
+    {
+        cell.claim.check_id()?;
+        let prefix = format!("{}:{}!", t.source.file_name, t.sheet.name);
+        let cell_ref = cell.locator.strip_prefix(&prefix).ok_or_else(|| {
+            basis_refusal("aggregate Claim points outside the selected source table")
+        })?;
+        let (row, col) = parse_a1_ref(cell_ref)
+            .ok_or_else(|| basis_refusal("aggregate Claim has an invalid source coordinate"))?;
+        let actual = key::classify(t.sheet.cell(row, col), None)
+            .map_err(|e| basis_refusal(e.to_string()))?;
+        let numeric = matches!(cell.claim.value, PublicValue::Number { .. });
+        let additivity = if cell.key.unit == "usd_per_oz" {
+            AdditivityClass::IntensiveWeighted
+        } else {
+            AdditivityClass::ExtensiveAdditive
+        };
+        let numeric_state = !matches!(cell.claim.value, PublicValue::Number { .. })
+            || matches!(
+                cell.claim.state,
+                KnowledgeState::Known | KnowledgeState::Estimated
+            )
+            || (cx.profile.issuer == crate::synthetic::SYNTHETIC_ISSUER
+                && cell.claim.evidence == EvidenceClass::Assumed
+                && cell.claim.state == KnowledgeState::Unknown);
+        if cell.key.issuer != cx.profile.issuer
+            || cell.key.subject != subject
+            || cell.key.scope != scope
+            || cell.claim.value_tag() != key::canonical_value_tag(&cell.key, &cell.claim.value)
+            || cell.claim.metric_key != cell.key.line.label
+            || !cell.claim.parents.is_empty()
+            || cell.claim.stale
+            || cell.claim.calibration_failed
+            || !numeric_state
+            || cell.claim.value != actual
+            || col != t.col
+            || !cell
+                .claim
+                .anchors
+                .contains(&t.source.workbook.make_anchor(&t.sheet.name, cell_ref))
+            || cell.claim.support != SpatialSupport::PeriodAggregate
+            || cell.claim.additivity != additivity
+            || (numeric && cell.claim.representation != Representation::Deterministic)
+            || !cell.claim.confidentiality().is_public()
+            || matches!(
+                cell.claim.value,
+                PublicValue::Number {
+                    under_status: Some(_),
+                    ..
+                }
+            )
+        {
+            return Err(basis_refusal(
+                "aggregate selected Claim has an incompatible issuer, subject or perimeter",
+            ));
+        }
+    }
+    guard_states(cx, subject, &t.source.quarter, inputs)?;
+    Ok((value, AggregatePerimeter { period, members }))
+}
+
+fn aggregate_member_share(
+    cx: &Context<'_>,
+    source: &LoadedSource,
+    summary: &Sheet,
+    member: &str,
+    inputs: &mut Inputs,
+) -> Result<Rat, Refusal> {
+    let registered = cx
+        .profile
+        .shares
+        .iter()
+        .find(|share| share.subject == member);
+    let period = key::parse_period_code(&source.quarter)
+        .ok_or_else(|| basis_refusal("invalid original release period"))?;
+    if cx.profile.subject_statuses.iter().any(|status| {
+        let (first, last) = period.months();
+        status.subject == member
+            && status.first <= last
+            && status.last.is_none_or(|end| first <= end)
+    }) {
+        return Err(basis_refusal(format!(
+            "aggregate member has a status-qualified reporting period: {member}"
+        )));
+    }
+    let name = registered.map_or(member, |share| share.label.as_str());
+    let candidates: Vec<_> = summary
+        .cells_by_coord
+        .keys()
+        .filter(|(_, col)| *col == 1)
+        .filter_map(|&(row, col)| aisc::cell_text(summary, row, col).map(|text| (row, text)))
+        .filter(|(_, text)| {
+            text.strip_prefix(name)
+                .is_some_and(|rest| rest.trim_start().starts_with('('))
+        })
+        .collect();
+    let [(row, text)] = candidates.as_slice() else {
+        return Err(basis_refusal(format!(
+            "aggregate member ownership missing or ambiguous: {member}"
+        )));
+    };
+    let share = match key::parse_ownership(text).map_err(|e| basis_refusal(e.to_string()))? {
+        OwnershipBasis::Attributable { num, den, .. } => Rat::new(i128::from(num), i128::from(den)),
+        OwnershipBasis::Consolidated100 => Ok(Rat::from_integer(1)),
+        OwnershipBasis::Unprinted => {
+            return Err(basis_refusal(format!(
+                "aggregate member share unprinted: {member}"
+            )));
+        }
+    }
+    .map_err(|_| basis_refusal("aggregate member ownership overflow"))?;
+    if let Some(registered) = registered
+        && Rat::new(i128::from(registered.num), i128::from(registered.den)).ok() != Some(share)
+    {
+        return Err(basis_refusal(format!(
+            "aggregate member printed share disagrees with registration: {member}"
+        )));
+    }
+    inputs.context.insert(
+        cited_at(source, &summary.name, &format!("A{row}")),
+        sha(source),
+    );
+    Ok(share)
 }
 
 fn prepare(
@@ -790,6 +1212,30 @@ fn prepare(
         },
         OwnershipBasis::Unprinted => BasisTag::Unprinted,
     };
+    let mut period = monetary_period(cx, t, inputs, basis)?;
+    let mut physical = |name, label, section, unit| {
+        physical_factor(cx, endpoint, name, label, section, unit, inputs)
+    };
+    period.tonnes = physical("tonnes", "tonnes processed (thousands)", None, "kt")?;
+    period.grade = physical(
+        "grade",
+        "processed",
+        Some("average grade (grams per tonne)"),
+        "g_per_t",
+    )?;
+    period.recovery = physical("recovery", "recovery rate (percent)", None, "recovery")?;
+    period.produced = physical("produced", "production (thousands of ounces)", None, "koz")?;
+    guard_states(cx, subject, &t.source.quarter, inputs)?;
+    Ok(period)
+}
+
+/// Read the identical signed accounting frontier for sites and declared aggregates.
+fn monetary_period(
+    cx: &Context<'_>,
+    t: &TableColumn<'_>,
+    inputs: &mut Inputs,
+    basis: BasisTag,
+) -> Result<WaterfallPeriod, Refusal> {
     let quantity = |row, zero, inputs: &mut Inputs| {
         let cell = format!("{}{row}", col_index_to_letters(t.col));
         read_quantity(cx, t.source, t.sheet, &cell, "usd_m", zero, inputs)
@@ -849,28 +1295,19 @@ fn prepare(
         WaterfallMetric::TotalCashCost => t.table.tcc_rate_row,
     };
     let printed_rate = at_row(rate_row, "usd_per_oz")?;
-    let mut physical = |name, label, section, unit| {
-        physical_factor(cx, endpoint, name, label, section, unit, inputs)
+    let not_aggregated = Factor::NotPublished {
+        token: "physical factors not aggregated across member sites".into(),
+        at: cited_at(t.source, &t.sheet.name, "A1"),
     };
-    let tonnes = physical("tonnes", "tonnes processed (thousands)", None, "kt")?;
-    let grade = physical(
-        "grade",
-        "processed",
-        Some("average grade (grams per tonne)"),
-        "g_per_t",
-    )?;
-    let recovery = physical("recovery", "recovery rate (percent)", None, "recovery")?;
-    let produced = physical("produced", "production (thousands of ounces)", None, "koz")?;
-    guard_states(cx, subject, &t.source.quarter, inputs)?;
     Ok(WaterfallPeriod {
         cost,
         lines,
         oz_sold,
         printed_rate,
-        tonnes,
-        grade,
-        recovery,
-        produced,
+        tonnes: not_aggregated.clone(),
+        grade: not_aggregated.clone(),
+        recovery: not_aggregated.clone(),
+        produced: not_aggregated,
         basis,
     })
 }

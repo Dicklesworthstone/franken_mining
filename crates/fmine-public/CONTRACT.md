@@ -947,6 +947,21 @@ The public lane of M0 (`fmine assure public`).
   - Cross-crate checks live in `xtask/tests/public_waterfall.rs`; the independent reader and high-precision
     known answers are in `repro/barrick/waterfall_census.py`. The existing synthetic CLI profile has no
     year-on-year source pair; the four-outcome synthetic bridge fixture is an integration test.
+  - DESIGN (BD-064/BD-333): explicit-quarter selections also admit gold region and `Total Gold`
+    accounting bridges. The same original-release AISC/TCC columns supply signed costs, selected
+    component lines, attributable thousand ounces sold and independently printed rates. Both endpoints
+    must retain the same nonempty declared region/subtotal population and every member's source-printed
+    ownership share. Company membership must exactly cover the original QTD gold site/subtotal population,
+    including nil and zero rows; unreadable summary cells or omitted members refuse. Overlaps, missing
+    or disputed shares, status-qualified members, changed maps,
+    unlabelled numeric lines, incompatible units, changed frontiers and affected identity refusals remain
+    named failures. An `AttributableAggregate` basis identifies this perimeter without inventing a single
+    ownership percentage. The existing exact additive kernel supplies cost-line and sales effects;
+    physical factors are never averaged across sites. Printed-rate gaps stay separate. Source Claims,
+    source labels and the explicit `aggregate_perimeters` enter WFLW v3. The automatic assurance population
+    and existing site-only v1/v2 bytes retain their previous behavior. Direct source-XLSX controls in
+    `xtask/tests/public_waterfall.rs` establish the arithmetic and refusal boundaries, not complete company
+    consolidation, authentic issuer acceptance or causal attribution.
 
 ## 5. Refusals
 - A run names every registered file that is missing, digest-mismatched or unparseable, and never substitutes
