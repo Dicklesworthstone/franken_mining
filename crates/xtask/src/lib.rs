@@ -480,6 +480,8 @@ pub fn check_caps_in_source(
 /// The paths that a crate's top-level `#[cfg(test)] mod name;` declarations bring in: `name.rs` and everything
 /// under `name/`, beside a `lib.rs`, `main.rs` or `mod.rs` and in `foo/` for `foo.rs`. A declaration nested in an
 /// inline module is not followed (as in [`declared_modules`]), so its file is still checked as production code.
+/// Nor is a name that the file also declares without `#[cfg(test)]` (`#[cfg(not(test))] mod name;` brings in the
+/// same file for production), or one declared with `#[path]`, whose file is elsewhere and is checked.
 fn test_module_paths(sources: &[(PathBuf, String)]) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for (file, text) in sources {
@@ -490,7 +492,8 @@ fn test_module_paths(sources: &[(PathBuf, String)]) -> Vec<PathBuf> {
             Some("lib.rs" | "main.rs" | "mod.rs") => parent.to_path_buf(),
             _ => parent.join(stem),
         };
-        let mut cfg_test = false;
+        let (mut test_only, mut compiled) = (BTreeSet::new(), BTreeSet::new());
+        let (mut cfg_test, mut path_attr) = (false, false);
         for line in text.lines() {
             let t = line.trim();
             if t.is_empty() || t.starts_with("//") {
@@ -498,17 +501,24 @@ fn test_module_paths(sources: &[(PathBuf, String)]) -> Vec<PathBuf> {
             }
             if t.starts_with("#[") {
                 cfg_test |= t == "#[cfg(test)]";
+                path_attr |= t.starts_with("#[path");
                 continue;
             }
-            if cfg_test
-                && !line.starts_with(char::is_whitespace)
+            if !line.starts_with(char::is_whitespace)
                 && t.ends_with(';')
                 && let Some(name) = module_name(t)
             {
-                out.push(dir.join(format!("{name}.rs")));
-                out.push(dir.join(name));
+                if cfg_test && !path_attr {
+                    test_only.insert(name);
+                } else {
+                    compiled.insert(name);
+                }
             }
-            cfg_test = false;
+            (cfg_test, path_attr) = (false, false);
+        }
+        for name in test_only.difference(&compiled) {
+            out.push(dir.join(format!("{name}.rs")));
+            out.push(dir.join(name));
         }
     }
     out
@@ -1675,7 +1685,8 @@ mod tests {
     }
 
     /// A file that a top-level `#[cfg(test)] mod name;` brings in is test code, with everything under `name/`; an
-    /// ordinary module, an inline test module and a declaration nested in an inline module are not followed.
+    /// ordinary module, an inline test module, a declaration nested in an inline module, a name also declared for
+    /// production and a `#[path]` declaration are not followed.
     #[test]
     fn test_test_module_paths_follow_cfg_test_declarations() {
         let src = Path::new("crates/c/src");
@@ -1692,6 +1703,12 @@ mod tests {
             (
                 src.join("ok.rs"),
                 "#[cfg(test)]\nmod tests {}\nmod outer {\n    #[cfg(test)]\n    mod nested;\n}\n"
+                    .to_string(),
+            ),
+            (
+                src.join("gated.rs"),
+                "#[cfg(test)]\nmod imp;\n#[cfg(not(test))]\nmod imp;\n\
+                 #[cfg(test)]\n#[path = \"elsewhere.rs\"]\nmod moved;\n"
                     .to_string(),
             ),
         ];
@@ -1713,6 +1730,8 @@ mod tests {
             "ok/nested.rs",
             "ok/outer/nested.rs",
             "tests_extra.rs",
+            "gated/imp.rs",
+            "gated/moved.rs",
         ] {
             assert!(!test_only(p), "{p}");
         }
