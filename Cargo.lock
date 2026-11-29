@@ -1162,6 +1162,7 @@ dependencies = [
  "fmine-gen",
  "fmine-lab",
  "fmine-ledger",
+ "fmine-mcp",
  "fmine-object",
  "fmine-optimize",
  "fmine-projection",

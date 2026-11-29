@@ -28,6 +28,7 @@ fmine-drill = { path = "../fmine-drill" }
 fmine-flow = { path = "../fmine-flow" }
 fmine-gen = { path = "../fmine-gen" }
 fmine-lab = { path = "../fmine-lab" }
+fmine-mcp = { path = "../fmine-mcp" }
 fmine-optimize = { path = "../fmine-optimize" }
 fmine-projection = { path = "../fmine-projection" }
 fmine-recon = { path = "../fmine-recon" }

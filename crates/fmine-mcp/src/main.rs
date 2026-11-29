@@ -17,10 +17,22 @@ fn usage() -> &'static str {
     "Usage: fmine-mcp [--workspace <dir>] [--fmine-bin <path>] [--cluster <name>]... [--read-only] [--list-clusters | --check-parity]"
 }
 
+fn default_fmine_bin() -> PathBuf {
+    if let Ok(exe) = env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let sibling = dir.join(if cfg!(windows) { "fmine.exe" } else { "fmine" });
+        if sibling.is_file() {
+            return sibling;
+        }
+    }
+    PathBuf::from("fmine")
+}
+
 fn run() -> Result<u8, (u8, String)> {
     let mut workspace_root = env::current_dir()
         .map_err(|e| (3u8, format!("failed to resolve current directory: {e}")))?;
-    let mut fmine_bin = PathBuf::from("fmine");
+    let mut fmine_bin = default_fmine_bin();
     let mut exposure_mode = ExposureMode::FullPrepare;
     let mut clusters: BTreeSet<String> = BTreeSet::new();
     let mut list_clusters = false;
@@ -34,20 +46,29 @@ fn run() -> Result<u8, (u8, String)> {
                 return Ok(0);
             }
             "--workspace" => {
-                let Some(val) = args.next() else {
-                    return Err((2, format!("--workspace requires a path\n{}", usage())));
+                let Some(val) = args.next().filter(|s| !s.trim().is_empty()) else {
+                    return Err((
+                        2,
+                        format!("--workspace requires a non-empty path\n{}", usage()),
+                    ));
                 };
                 workspace_root = PathBuf::from(val);
             }
             "--fmine-bin" => {
-                let Some(val) = args.next() else {
-                    return Err((2, format!("--fmine-bin requires a path\n{}", usage())));
+                let Some(val) = args.next().filter(|s| !s.trim().is_empty()) else {
+                    return Err((
+                        2,
+                        format!("--fmine-bin requires a non-empty path\n{}", usage()),
+                    ));
                 };
                 fmine_bin = PathBuf::from(val);
             }
             "--cluster" => {
-                let Some(val) = args.next() else {
-                    return Err((2, format!("--cluster requires a name\n{}", usage())));
+                let Some(val) = args.next().filter(|s| !s.trim().is_empty()) else {
+                    return Err((
+                        2,
+                        format!("--cluster requires a non-empty name\n{}", usage()),
+                    ));
                 };
                 clusters.insert(val);
             }
@@ -84,6 +105,11 @@ fn run() -> Result<u8, (u8, String)> {
     }
 
     let catalog = load_workspace_mcp_catalog(&workspace_root).map_err(|r| (r.exit_code, r.what))?;
+    if !clusters.is_empty() {
+        let _ = catalog
+            .visible_tools(exposure_mode, Some(&clusters))
+            .map_err(|r| (r.exit_code, r.what))?;
+    }
     if list_clusters {
         let effective = if exposure_mode == ExposureMode::ReadOnlyPilot {
             catalog.read_only_view()
@@ -93,6 +119,7 @@ fn run() -> Result<u8, (u8, String)> {
         let items: Vec<JsonValue> = effective
             .clusters
             .iter()
+            .filter(|c| clusters.is_empty() || clusters.contains(&c.name))
             .map(|c| {
                 JsonValue::object([
                     ("name", JsonValue::Str(c.name.clone())),

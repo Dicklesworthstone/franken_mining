@@ -83,6 +83,14 @@ impl ToolExecutor for SubprocessFmineExecutor {
             )
         })?;
         let output = piped.output;
+        if output.status.success()
+            && let Some(err) = piped.input_error
+        {
+            return Err(Refusal::new(
+                RefusalCode::NumericalCertificateFailed207,
+                format!("fmine CLI stdin write failed: {err}"),
+            ));
+        }
         let stdout = String::from_utf8(output.stdout).map_err(|_| {
             Refusal::new(
                 RefusalCode::NumericalCertificateFailed207,
@@ -127,8 +135,10 @@ pub fn validate_safe_cli_args(args: &[String]) -> Result<(), Refusal> {
             arg.as_str(),
             "--workspace" | "--json" | "--format" | "--output" | "-o"
         ) || arg.starts_with("--workspace=")
+            || arg.starts_with("--json=")
             || arg.starts_with("--format=")
             || arg.starts_with("--output=")
+            || arg.starts_with("-o")
         {
             return Err(Refusal::new(
                 RefusalCode::OutsidePhysicalDomain109,
@@ -142,7 +152,8 @@ pub fn validate_safe_cli_args(args: &[String]) -> Result<(), Refusal> {
 }
 
 /// Verify that a live `FMT-ENV-1` JSON envelope satisfies `PO-ADIT-1` (all four `INV-002` flags
-/// strictly `false`) and `PO-ADIT-2` (any emitted refusal code exists in `fmine_evidence::CATALOG`).
+/// strictly `false`) and `PO-ADIT-2` (structural envelope fields and any emitted refusal code exist
+/// in `fmine_evidence::CATALOG`).
 pub fn validate_fmt_env_1_json(envelope: &JsonValue) -> Result<(), Refusal> {
     let schema_ver = envelope
         .get("schema_version")
@@ -159,6 +170,46 @@ pub fn validate_fmt_env_1_json(envelope: &JsonValue) -> Result<(), Refusal> {
             format!(
                 "unexpected envelope schema_version {schema_ver:?} (expected \"fmine.env.v1\")"
             ),
+        ));
+    }
+    let verb = envelope
+        .get("verb")
+        .and_then(JsonValue::as_str)
+        .unwrap_or("");
+    if verb.trim().is_empty() {
+        return Err(Refusal::new(
+            RefusalCode::NumericalCertificateFailed207,
+            "FMT-ENV-1 envelope missing non-empty string verb",
+        ));
+    }
+    let status = envelope
+        .get("status")
+        .and_then(JsonValue::as_str)
+        .ok_or_else(|| {
+            Refusal::new(
+                RefusalCode::NumericalCertificateFailed207,
+                "FMT-ENV-1 envelope missing string status",
+            )
+        })?;
+    if !matches!(status, "ok" | "refused" | "usage_error") {
+        return Err(Refusal::new(
+            RefusalCode::NumericalCertificateFailed207,
+            format!("FMT-ENV-1 envelope has invalid status {status:?}"),
+        ));
+    }
+    let exit_code = envelope
+        .get("exit_code")
+        .and_then(JsonValue::as_i64)
+        .ok_or_else(|| {
+            Refusal::new(
+                RefusalCode::NumericalCertificateFailed207,
+                "FMT-ENV-1 envelope missing integer exit_code",
+            )
+        })?;
+    if !(0..=9).contains(&exit_code) {
+        return Err(Refusal::new(
+            RefusalCode::NumericalCertificateFailed207,
+            format!("FMT-ENV-1 envelope exit_code {exit_code} outside 0..=9"),
         ));
     }
     let flags = envelope
@@ -178,23 +229,60 @@ pub fn validate_fmt_env_1_json(envelope: &JsonValue) -> Result<(), Refusal> {
             ));
         }
     }
-    if let Some(refusal) = envelope.get("refusal")
-        && !matches!(refusal, JsonValue::Null)
-    {
-        let code = refusal
-            .get("code")
-            .and_then(JsonValue::as_str)
-            .ok_or_else(|| {
-                Refusal::new(
+    match envelope.get("refusal") {
+        None | Some(JsonValue::Null) => {
+            if status == "refused" {
+                return Err(Refusal::new(
                     RefusalCode::NumericalCertificateFailed207,
-                    "FMT-ENV-1 refusal object missing string code",
-                )
-            })?;
-        if !CATALOG.iter().any(|spec| spec.code == code) {
-            return Err(Refusal::new(
-                RefusalCode::NumericalCertificateFailed207,
-                format!("FMT-ENV-1 emitted unregistered refusal code {code:?} (PO-ADIT-2)"),
-            ));
+                    "FMT-ENV-1 envelope has status=\"refused\" with null or missing refusal object",
+                ));
+            }
+        }
+        Some(refusal) => {
+            let code = refusal
+                .get("code")
+                .and_then(JsonValue::as_str)
+                .ok_or_else(|| {
+                    Refusal::new(
+                        RefusalCode::NumericalCertificateFailed207,
+                        "FMT-ENV-1 refusal object missing string code",
+                    )
+                })?;
+            if !CATALOG.iter().any(|spec| spec.code == code) {
+                return Err(Refusal::new(
+                    RefusalCode::NumericalCertificateFailed207,
+                    format!("FMT-ENV-1 emitted unregistered refusal code {code:?} (PO-ADIT-2)"),
+                ));
+            }
+            let r_exit = refusal
+                .get("exit_code")
+                .and_then(JsonValue::as_i64)
+                .ok_or_else(|| {
+                    Refusal::new(
+                        RefusalCode::NumericalCertificateFailed207,
+                        "FMT-ENV-1 refusal object missing integer exit_code",
+                    )
+                })?;
+            if !(1..=9).contains(&r_exit) {
+                return Err(Refusal::new(
+                    RefusalCode::NumericalCertificateFailed207,
+                    format!("FMT-ENV-1 refusal exit_code {r_exit} outside 1..=9"),
+                ));
+            }
+            if refusal
+                .get("what")
+                .and_then(JsonValue::as_str)
+                .is_none_or(str::is_empty)
+                || refusal
+                    .get("fix")
+                    .and_then(JsonValue::as_str)
+                    .is_none_or(str::is_empty)
+            {
+                return Err(Refusal::new(
+                    RefusalCode::NumericalCertificateFailed207,
+                    "FMT-ENV-1 refusal object missing non-empty what/fix",
+                ));
+            }
         }
     }
     Ok(())
@@ -279,6 +367,19 @@ impl<E: ToolExecutor> McpServer<E> {
             )));
         };
         let id = obj.get("id").cloned();
+        if let Some(ref raw_id) = id
+            && !matches!(
+                raw_id,
+                JsonValue::Null | JsonValue::Int(_) | JsonValue::Number(_) | JsonValue::Str(_)
+            )
+        {
+            return Some(to_canonical_json(&jsonrpc_error(
+                JsonValue::Null,
+                -32600,
+                "JSON-RPC field \"id\" must be a string, number, or null",
+                None,
+            )));
+        }
         if obj.get("jsonrpc").and_then(JsonValue::as_str) != Some("2.0") {
             return Some(to_canonical_json(&jsonrpc_error(
                 id.unwrap_or(JsonValue::Null),
@@ -300,8 +401,8 @@ impl<E: ToolExecutor> McpServer<E> {
         // Notifications carry no `id` and expect no reply per JSON-RPC 2.0.
         let req_id = id?;
         let response = match method {
-            "initialize" => self.handle_initialize(req_id),
-            "ping" => jsonrpc_ok(req_id, JsonValue::object([])),
+            "initialize" => self.handle_initialize(req_id, params),
+            "ping" => self.handle_ping(req_id, params),
             "tools/list" => self.handle_tools_list(req_id, params),
             "tools/call" => self.handle_tools_call(req_id, params),
             other => jsonrpc_error(
@@ -314,52 +415,69 @@ impl<E: ToolExecutor> McpServer<E> {
         Some(to_canonical_json(&response))
     }
 
-    /// Run a newline-delimited JSON-RPC 2.0 MCP loop over `(reader, writer)`.
+    /// Run a newline-delimited JSON-RPC 2.0 MCP loop over `(reader, writer)` with bounded per-line
+    /// memory (`MAX_JSON_BYTES`) so oversized lines cannot exhaust memory before parsing.
     pub fn serve_stdio<R: BufRead, W: Write>(
         &self,
         mut reader: R,
         mut writer: W,
     ) -> Result<(), Refusal> {
-        let mut line = String::new();
+        let mut buf = Vec::new();
         loop {
-            line.clear();
-            let n = reader.read_line(&mut line).map_err(|e| {
-                Refusal::new(
-                    RefusalCode::NumericalCertificateFailed207,
-                    format!("fmine-mcp stdin read failed: {e}"),
-                )
-            })?;
-            if n == 0 {
-                return Ok(());
-            }
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            if let Some(reply) = self.handle_message(trimmed) {
-                writer.write_all(reply.as_bytes()).map_err(|e| {
-                    Refusal::new(
-                        RefusalCode::NumericalCertificateFailed207,
-                        format!("fmine-mcp stdout write failed: {e}"),
-                    )
-                })?;
-                writer.write_all(b"\n").map_err(|e| {
-                    Refusal::new(
-                        RefusalCode::NumericalCertificateFailed207,
-                        format!("fmine-mcp stdout newline failed: {e}"),
-                    )
-                })?;
-                writer.flush().map_err(|e| {
-                    Refusal::new(
-                        RefusalCode::NumericalCertificateFailed207,
-                        format!("fmine-mcp stdout flush failed: {e}"),
-                    )
-                })?;
+            match read_bounded_line(&mut reader, &mut buf, MAX_JSON_BYTES)? {
+                BoundedLine::Eof => return Ok(()),
+                BoundedLine::Oversized => {
+                    let r = Refusal::new(
+                        RefusalCode::OutsidePhysicalDomain109,
+                        format!("fmine-mcp stdin line exceeds MAX_JSON_BYTES ({MAX_JSON_BYTES})"),
+                    );
+                    let reply = to_canonical_json(&jsonrpc_error(
+                        JsonValue::Null,
+                        -32700,
+                        &r.what,
+                        Some(refusal_to_json(&r)),
+                    ));
+                    write_reply_line(&mut writer, &reply)?;
+                }
+                BoundedLine::Line => {
+                    let line = match std::str::from_utf8(&buf) {
+                        Ok(s) => s,
+                        Err(_) => {
+                            let r = Refusal::new(
+                                RefusalCode::OutsidePhysicalDomain109,
+                                "fmine-mcp stdin line is not valid UTF-8",
+                            );
+                            let reply = to_canonical_json(&jsonrpc_error(
+                                JsonValue::Null,
+                                -32700,
+                                &r.what,
+                                Some(refusal_to_json(&r)),
+                            ));
+                            write_reply_line(&mut writer, &reply)?;
+                            continue;
+                        }
+                    };
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    if let Some(reply) = self.handle_message(trimmed) {
+                        write_reply_line(&mut writer, &reply)?;
+                    }
+                }
             }
         }
     }
 
-    fn handle_initialize(&self, id: JsonValue) -> JsonValue {
+    fn handle_initialize(&self, id: JsonValue, params: Option<&JsonValue>) -> JsonValue {
+        if !matches!(params, None | Some(JsonValue::Null | JsonValue::Object(_))) {
+            return jsonrpc_error(
+                id,
+                -32602,
+                "initialize params must be a JSON object if provided",
+                None,
+            );
+        }
         let result = JsonValue::object([
             (
                 "protocolVersion",
@@ -393,12 +511,44 @@ impl<E: ToolExecutor> McpServer<E> {
         jsonrpc_ok(id, result)
     }
 
+    fn handle_ping(&self, id: JsonValue, params: Option<&JsonValue>) -> JsonValue {
+        if !matches!(params, None | Some(JsonValue::Null | JsonValue::Object(_))) {
+            return jsonrpc_error(
+                id,
+                -32602,
+                "ping params must be a JSON object if provided",
+                None,
+            );
+        }
+        jsonrpc_ok(id, JsonValue::object([]))
+    }
+
     fn handle_tools_list(&self, id: JsonValue, params: Option<&JsonValue>) -> JsonValue {
+        let params_obj = match params {
+            None | Some(JsonValue::Null) => None,
+            Some(JsonValue::Object(map)) => Some(map),
+            Some(_) => {
+                return jsonrpc_error(
+                    id,
+                    -32602,
+                    "tools/list params must be a JSON object if provided",
+                    None,
+                );
+            }
+        };
+
         let mut effective_clusters = self.config.allowed_clusters.clone();
-        if let Some(req_cluster) = params
-            .and_then(|p| p.get("cluster"))
-            .and_then(JsonValue::as_str)
+        if let Some(raw_cluster) = params_obj.and_then(|m| m.get("cluster"))
+            && !matches!(raw_cluster, JsonValue::Null)
         {
+            let Some(req_cluster) = raw_cluster.as_str().filter(|s| !s.trim().is_empty()) else {
+                return jsonrpc_error(
+                    id,
+                    -32602,
+                    "tools/list params.cluster must be a non-empty string",
+                    None,
+                );
+            };
             if let Some(ref allowed) = effective_clusters
                 && !allowed.contains(req_cluster)
             {
@@ -460,7 +610,11 @@ impl<E: ToolExecutor> McpServer<E> {
                 code,
                 "agent session clearance cannot read walled workspace data (INV-007, §30.4)",
             );
-            return jsonrpc_ok(id, mcp_refusal_tool_result(name, &r));
+            let (kind, verb) = self
+                .catalog
+                .tool_by_name(name)
+                .map_or((ToolKind::Read, name), |t| (t.kind, t.verb_path.as_str()));
+            return jsonrpc_ok(id, mcp_refusal_tool_result(kind, verb, &r));
         }
 
         // 2. Look up tool and enforce cluster + exposure-mode boundaries.
@@ -499,12 +653,14 @@ impl<E: ToolExecutor> McpServer<E> {
                         "unexpected argument field {key:?} for MCP tool {name:?} (additionalProperties=false)"
                     ),
                 );
-                return jsonrpc_ok(id, mcp_refusal_tool_result(&tool.verb_path, &r));
+                return jsonrpc_ok(id, mcp_refusal_tool_result(tool.kind, &tool.verb_path, &r));
             }
         }
         let args = match parse_args_field(&arguments) {
             Ok(v) => v,
-            Err(r) => return jsonrpc_ok(id, mcp_refusal_tool_result(&tool.verb_path, &r)),
+            Err(r) => {
+                return jsonrpc_ok(id, mcp_refusal_tool_result(tool.kind, &tool.verb_path, &r));
+            }
         };
 
         // 3. Authority discipline (§30.3 & §30.4): agents NEVER write authority directly.
@@ -516,23 +672,25 @@ impl<E: ToolExecutor> McpServer<E> {
                         "tool {name:?} mutates authority and is blocked in read-only pilot mode (§30.4)"
                     ),
                 );
-                return jsonrpc_ok(id, mcp_refusal_tool_result(&tool.verb_path, &r));
+                return jsonrpc_ok(id, mcp_refusal_tool_result(tool.kind, &tool.verb_path, &r));
             }
             if let Err(r) = validate_safe_cli_args(&args) {
-                return jsonrpc_ok(id, mcp_refusal_tool_result(&tool.verb_path, &r));
+                return jsonrpc_ok(id, mcp_refusal_tool_result(tool.kind, &tool.verb_path, &r));
             }
             let Some(idem) = arguments
                 .get("idempotency_key")
                 .and_then(JsonValue::as_str)
-                .filter(|s| !s.trim().is_empty())
+                .filter(|s| {
+                    !s.trim().is_empty() && s.len() <= 256 && !s.chars().any(char::is_control)
+                })
             else {
                 let r = Refusal::new(
                     RefusalCode::OutsidePhysicalDomain109,
                     format!(
-                        "prepare tool {name:?} requires a non-empty string idempotency_key (§30.2, §30.4)"
+                        "prepare tool {name:?} requires a non-empty string idempotency_key (<= 256 bytes, no control chars; §30.2, §30.4)"
                     ),
                 );
-                return jsonrpc_ok(id, mcp_refusal_tool_result(&tool.verb_path, &r));
+                return jsonrpc_ok(id, mcp_refusal_tool_result(tool.kind, &tool.verb_path, &r));
             };
             let rationale = match arguments.get("rationale") {
                 None => "",
@@ -542,7 +700,7 @@ impl<E: ToolExecutor> McpServer<E> {
                         RefusalCode::OutsidePhysicalDomain109,
                         "prepare tool arguments.rationale must be a string",
                     );
-                    return jsonrpc_ok(id, mcp_refusal_tool_result(&tool.verb_path, &r));
+                    return jsonrpc_ok(id, mcp_refusal_tool_result(tool.kind, &tool.verb_path, &r));
                 }
             };
             let draft = build_prepare_draft_envelope(tool, &args, idem, rationale);
@@ -565,7 +723,7 @@ impl<E: ToolExecutor> McpServer<E> {
 
         // 4. Read-only tool: invoke executor, enforce INV-002 & CATALOG refusal parity, and return.
         if let Err(r) = validate_safe_cli_args(&args) {
-            return jsonrpc_ok(id, mcp_refusal_tool_result(&tool.verb_path, &r));
+            return jsonrpc_ok(id, mcp_refusal_tool_result(tool.kind, &tool.verb_path, &r));
         }
         match self
             .executor
@@ -573,7 +731,7 @@ impl<E: ToolExecutor> McpServer<E> {
         {
             Ok(out) => {
                 if let Err(r) = validate_fmt_env_1_json(&out.envelope) {
-                    return jsonrpc_ok(id, mcp_refusal_tool_result(&tool.verb_path, &r));
+                    return jsonrpc_ok(id, mcp_refusal_tool_result(tool.kind, &tool.verb_path, &r));
                 }
                 let is_err = out.exit_code != 0
                     || out.envelope.get("status").and_then(JsonValue::as_str) != Some("ok");
@@ -593,7 +751,7 @@ impl<E: ToolExecutor> McpServer<E> {
                     ]),
                 )
             }
-            Err(r) => jsonrpc_ok(id, mcp_refusal_tool_result(&tool.verb_path, &r)),
+            Err(r) => jsonrpc_ok(id, mcp_refusal_tool_result(tool.kind, &tool.verb_path, &r)),
         }
     }
 }
@@ -690,16 +848,111 @@ fn refusal_to_json(r: &Refusal) -> JsonValue {
     ])
 }
 
-fn mcp_refusal_tool_result(verb: &str, r: &Refusal) -> JsonValue {
-    let env = JsonValue::object([
-        ("schema_version", JsonValue::Str("fmine.env.v1".to_string())),
-        ("verb", JsonValue::Str(verb.to_string())),
-        ("status", JsonValue::Str("refused".to_string())),
-        ("exit_code", JsonValue::Int(i64::from(r.exit_code))),
-        ("flags", inv002_flags_false_json()),
-        ("no_claim", JsonValue::Str(MCP_NO_CLAIM.to_string())),
-        ("refusal", refusal_to_json(r)),
-    ]);
+enum BoundedLine {
+    Eof,
+    Line,
+    Oversized,
+}
+
+fn read_bounded_line<R: BufRead>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+    max_bytes: usize,
+) -> Result<BoundedLine, Refusal> {
+    buf.clear();
+    let mut oversized = false;
+    let mut saw_any = false;
+    loop {
+        let avail = reader.fill_buf().map_err(|e| {
+            Refusal::new(
+                RefusalCode::NumericalCertificateFailed207,
+                format!("fmine-mcp stdin read failed: {e}"),
+            )
+        })?;
+        if avail.is_empty() {
+            if !saw_any {
+                return Ok(BoundedLine::Eof);
+            }
+            return Ok(if oversized {
+                BoundedLine::Oversized
+            } else {
+                BoundedLine::Line
+            });
+        }
+        saw_any = true;
+        let (chunk, consumed, done) = match avail.iter().position(|&b| b == b'\n') {
+            Some(pos) => (&avail[..pos], pos + 1, true),
+            None => (avail, avail.len(), false),
+        };
+        if !oversized {
+            if buf.len().saturating_add(chunk.len()) > max_bytes {
+                oversized = true;
+                buf.clear();
+            } else {
+                buf.extend_from_slice(chunk);
+            }
+        }
+        reader.consume(consumed);
+        if done {
+            return Ok(if oversized {
+                BoundedLine::Oversized
+            } else {
+                BoundedLine::Line
+            });
+        }
+    }
+}
+
+fn write_reply_line<W: Write>(writer: &mut W, reply: &str) -> Result<(), Refusal> {
+    writer.write_all(reply.as_bytes()).map_err(|e| {
+        Refusal::new(
+            RefusalCode::NumericalCertificateFailed207,
+            format!("fmine-mcp stdout write failed: {e}"),
+        )
+    })?;
+    writer.write_all(b"\n").map_err(|e| {
+        Refusal::new(
+            RefusalCode::NumericalCertificateFailed207,
+            format!("fmine-mcp stdout newline failed: {e}"),
+        )
+    })?;
+    writer.flush().map_err(|e| {
+        Refusal::new(
+            RefusalCode::NumericalCertificateFailed207,
+            format!("fmine-mcp stdout flush failed: {e}"),
+        )
+    })
+}
+
+fn mcp_refusal_tool_result(kind: ToolKind, verb: &str, r: &Refusal) -> JsonValue {
+    let mut map = BTreeMap::new();
+    let schema_ver = match kind {
+        ToolKind::Read => "fmine.env.v1",
+        ToolKind::Prepare => "fmine.mcp.prepare.v1",
+    };
+    map.insert(
+        "schema_version".to_string(),
+        JsonValue::Str(schema_ver.to_string()),
+    );
+    map.insert("verb".to_string(), JsonValue::Str(verb.to_string()));
+    map.insert("status".to_string(), JsonValue::Str("refused".to_string()));
+    map.insert(
+        "exit_code".to_string(),
+        JsonValue::Int(i64::from(r.exit_code)),
+    );
+    map.insert("flags".to_string(), inv002_flags_false_json());
+    map.insert(
+        "no_claim".to_string(),
+        JsonValue::Str(MCP_NO_CLAIM.to_string()),
+    );
+    map.insert("refusal".to_string(), refusal_to_json(r));
+    if kind == ToolKind::Prepare {
+        map.insert(
+            "requires_human_authority_token".to_string(),
+            JsonValue::Bool(true),
+        );
+    }
+    let env = JsonValue::Object(map);
     let text = to_canonical_json(&env);
     JsonValue::object([
         (

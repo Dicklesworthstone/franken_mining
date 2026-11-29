@@ -12,10 +12,10 @@ use fmine_claim::{Confidentiality, LabelRegistry};
 use fmine_evidence::{CATALOG, Refusal, RefusalCode};
 use fmine_mcp::catalog::VERBS_REGISTRY_REL_PATH;
 use fmine_mcp::{
-    ExposureMode, JsonValue, MAX_CLUSTER_TOOLS, MAX_JSON_DEPTH, McpServer, McpServerConfig,
-    ToolExecutor, ToolInvocationOutput, ToolKind, load_workspace_mcp_catalog, parse_json,
-    parse_verbs_registry, project_mcp_catalog, to_canonical_json, verify_mcp_parity,
-    verify_workspace_mcp_parity,
+    ExposureMode, JsonValue, MAX_CLUSTER_TOOLS, MAX_JSON_BYTES, MAX_JSON_DEPTH, McpServer,
+    McpServerConfig, SubprocessFmineExecutor, ToolExecutor, ToolInvocationOutput, ToolKind,
+    load_workspace_mcp_catalog, parse_json, parse_verbs_registry, project_mcp_catalog,
+    to_canonical_json, validate_fmt_env_1_json, verify_mcp_parity, verify_workspace_mcp_parity,
 };
 
 fn workspace_root() -> PathBuf {
@@ -282,6 +282,42 @@ fn test_int_fmcp_001_planted_mutants_all_fail_parity_gate() {
             .iter()
             .any(|v| v.detail.contains("refusal enum drift")),
         "mutant 6 must flag refusal code drift"
+    );
+
+    // Mutant 7: cluster subsystem disagrees with member tool subsystem.
+    let mut m7 = base_catalog.clone();
+    m7.clusters[0].subsystem = "Testpit".to_string();
+    let r7 = verify_mcp_parity(reg_text.as_bytes(), &rows, &m7, &refusal_codes);
+    assert!(!r7.passed);
+    assert!(
+        r7.violations
+            .iter()
+            .any(|v| v.detail.contains("disagrees with cluster")),
+        "mutant 7 must flag cluster/tool subsystem mismatch"
+    );
+
+    // Mutant 8: outputSchema schema_version.const drifted on a Prepare tool.
+    let mut m8 = base_catalog.clone();
+    let prep_tool = m8
+        .tools
+        .iter_mut()
+        .find(|t| t.kind == ToolKind::Prepare)
+        .expect("workspace has prepare tools");
+    if let JsonValue::Object(ref mut props) = prep_tool.output_schema
+        && let Some(JsonValue::Object(top_props)) = props.get_mut("properties")
+    {
+        top_props.insert(
+            "schema_version".to_string(),
+            JsonValue::object([("const", JsonValue::Str("fmine.env.v1".to_string()))]),
+        );
+    }
+    let r8 = verify_mcp_parity(reg_text.as_bytes(), &rows, &m8, &refusal_codes);
+    assert!(!r8.passed);
+    assert!(
+        r8.violations
+            .iter()
+            .any(|v| v.detail.contains("schema_version.const")),
+        "mutant 8 must flag outputSchema schema_version.const drift"
     );
 }
 
@@ -556,13 +592,319 @@ fn test_json_rfc8259_surrogates_depth_and_duplicate_key_refusals() {
     assert!(parse_json("{\"k\":1,\"k\":2}").is_err());
     // Unescaped control byte refused.
     assert!(parse_json("{\"k\":\"a\nb\"}").is_err());
-    // Excessive nesting depth refused.
-    let deep = format!(
+    // Excessive nesting depth refused — including empty containers at MAX_JSON_DEPTH + 1.
+    let deep_empty_arr = format!(
         "{}{}",
-        "[".repeat(MAX_JSON_DEPTH + 2),
-        "]".repeat(MAX_JSON_DEPTH + 2)
+        "[".repeat(MAX_JSON_DEPTH + 1),
+        "]".repeat(MAX_JSON_DEPTH + 1)
     );
-    assert!(parse_json(&deep).is_err());
+    assert!(parse_json(&deep_empty_arr).is_err());
+    let deep_ok_arr = format!(
+        "{}{}",
+        "[".repeat(MAX_JSON_DEPTH),
+        "]".repeat(MAX_JSON_DEPTH)
+    );
+    assert!(parse_json(&deep_ok_arr).is_ok());
+
+    let mut deep_empty_obj = String::new();
+    for _ in 0..MAX_JSON_DEPTH {
+        deep_empty_obj.push_str("{\"a\":");
+    }
+    deep_empty_obj.push_str("{}");
+    for _ in 0..MAX_JSON_DEPTH {
+        deep_empty_obj.push('}');
+    }
+    assert!(parse_json(&deep_empty_obj).is_err());
+
+    // RFC 8259 malformed numbers & surrogates refused; valid edge numbers preserved.
+    assert!(parse_json("01").is_err());
+    assert!(parse_json("[-01]").is_err());
+    assert!(parse_json("-").is_err());
+    assert!(parse_json("1.").is_err());
+    assert!(parse_json("1e+").is_err());
+    assert!(parse_json("\"\\uD83D\"").is_err());
+    assert!(parse_json("\"\\uDE00\"").is_err());
+    assert_eq!(parse_json("-0").expect("-0"), JsonValue::Int(0));
+    assert_eq!(
+        parse_json("99999999999999999999999999").expect("bigint lexeme"),
+        JsonValue::Number("99999999999999999999999999".to_string())
+    );
+}
+
+#[test]
+fn test_fresh_eyes_hardening_bounded_stdio_jsonrpc_walls_prepare_schema_and_subprocess_executor() {
+    let root = workspace_root();
+    let catalog = load_workspace_mcp_catalog(&root).expect("load workspace catalog");
+
+    // 1. Bounded stdio line reader rejects > MAX_JSON_BYTES line and invalid UTF-8 without OOM or
+    //    crashing, then continues serving subsequent requests cleanly.
+    let srv = McpServer::new(
+        catalog.clone(),
+        McpServerConfig {
+            workspace_root: root.clone(),
+            exposure_mode: ExposureMode::FullPrepare,
+            allowed_clusters: None,
+            session_clearance: Confidentiality::public(),
+            workspace_data_label: Confidentiality::public(),
+        },
+        StubExecutor::new(StubMode::ValidOk),
+    )
+    .expect("server");
+    let mut stream = Vec::with_capacity(MAX_JSON_BYTES + 2048);
+    stream.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"blob\":\"");
+    stream.resize(MAX_JSON_BYTES + 128, b'x');
+    stream.extend_from_slice(b"\"}\n");
+    stream.extend_from_slice(b"\xff\xfe\xfd\n");
+    stream.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":\"after\",\"method\":\"ping\"}\n");
+    let mut out_buf = Vec::new();
+    srv.serve_stdio(Cursor::new(stream), &mut out_buf)
+        .expect("serve_stdio survives oversized and non-utf8 lines");
+    let replies: Vec<JsonValue> = String::from_utf8(out_buf)
+        .expect("utf8")
+        .lines()
+        .map(|l| parse_json(l).expect("json reply"))
+        .collect();
+    assert_eq!(replies.len(), 3);
+    assert_eq!(
+        replies[0]
+            .get("error")
+            .and_then(|e| e.get("code"))
+            .and_then(JsonValue::as_i64),
+        Some(-32700)
+    );
+    assert_eq!(
+        replies[1]
+            .get("error")
+            .and_then(|e| e.get("code"))
+            .and_then(JsonValue::as_i64),
+        Some(-32700)
+    );
+    assert_eq!(
+        replies[2].get("id").and_then(JsonValue::as_str),
+        Some("after")
+    );
+
+    // 2. JSON-RPC 2.0 id & params strictness.
+    let bad_id = parse_json(
+        &srv.handle_message("{\"jsonrpc\":\"2.0\",\"id\":{\"bad\":1},\"method\":\"ping\"}")
+            .expect("reply"),
+    )
+    .expect("json");
+    assert_eq!(
+        bad_id
+            .get("error")
+            .and_then(|e| e.get("code"))
+            .and_then(JsonValue::as_i64),
+        Some(-32600)
+    );
+    let bad_list_params = parse_json(
+        &srv.handle_message(
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":[]}",
+        )
+        .expect("reply"),
+    )
+    .expect("json");
+    assert_eq!(
+        bad_list_params
+            .get("error")
+            .and_then(|e| e.get("code"))
+            .and_then(JsonValue::as_i64),
+        Some(-32602)
+    );
+    let bad_cluster_type = parse_json(
+        &srv.handle_message(
+            "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/list\",\"params\":{\"cluster\":123}}",
+        )
+        .expect("reply"),
+    )
+    .expect("json");
+    assert_eq!(
+        bad_cluster_type
+            .get("error")
+            .and_then(|e| e.get("code"))
+            .and_then(JsonValue::as_i64),
+        Some(-32602)
+    );
+
+    // 3. Prepare tool refusal envelope matches its advertised outputSchema (`fmine.mcp.prepare.v1`
+    //    + `requires_human_authority_token: true`), and rejects control chars / oversized keys / `-o*` / `--json=*`.
+    let prep_ref = parse_json(
+        &srv.handle_message(
+            "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"prepare_fmine_assure_public\",\"arguments\":{\"idempotency_key\":\"bad\\nkey\"}}}",
+        )
+        .expect("reply"),
+    )
+    .expect("json");
+    let prep_sc = prep_ref
+        .get("result")
+        .and_then(|r| r.get("structuredContent"))
+        .expect("structuredContent");
+    assert_eq!(
+        prep_sc.get("schema_version").and_then(JsonValue::as_str),
+        Some("fmine.mcp.prepare.v1")
+    );
+    assert_eq!(
+        prep_sc
+            .get("requires_human_authority_token")
+            .and_then(JsonValue::as_bool),
+        Some(true)
+    );
+    assert_eq!(
+        prep_sc
+            .get("refusal")
+            .and_then(|r| r.get("code"))
+            .and_then(JsonValue::as_str),
+        Some(RefusalCode::OutsidePhysicalDomain109.as_str())
+    );
+
+    for bad_flag in ["-o/tmp/evil", "--json=false"] {
+        let msg = format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{{\"name\":\"fmine_doctor\",\"arguments\":{{\"args\":[{bad_flag:?}]}}}}}}"
+        );
+        let rep = parse_json(&srv.handle_message(&msg).expect("reply")).expect("json");
+        assert_eq!(
+            rep.get("result")
+                .and_then(|r| r.get("structuredContent"))
+                .and_then(|s| s.get("refusal"))
+                .and_then(|r| r.get("code"))
+                .and_then(JsonValue::as_str),
+            Some(RefusalCode::OutsidePhysicalDomain109.as_str()),
+            "flag {bad_flag} must be blocked"
+        );
+    }
+    assert_eq!(srv.executor().call_count(), 0);
+
+    // 4. Venture wall refusal (`FMINE-REF-302`) blocks unauthorized cross-venture access.
+    let labels = LabelRegistry::new(["NGM", "KIBALI"], ["W-FM"]).expect("labels");
+    let ngm = labels.venture("NGM").expect("ngm");
+    let kibali = labels.venture("KIBALI").expect("kibali");
+    let jv_srv = McpServer::new(
+        catalog,
+        McpServerConfig {
+            workspace_root: root.clone(),
+            exposure_mode: ExposureMode::ReadOnlyPilot,
+            allowed_clusters: None,
+            session_clearance: Confidentiality::venture(ngm),
+            workspace_data_label: Confidentiality::venture(kibali),
+        },
+        StubExecutor::new(StubMode::ValidOk),
+    )
+    .expect("jv server");
+    let jv_rep = parse_json(
+        &jv_srv
+            .handle_message("{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{\"name\":\"fmine_doctor\",\"arguments\":{}}}")
+            .expect("reply"),
+    )
+    .expect("json");
+    assert_eq!(
+        jv_rep
+            .get("result")
+            .and_then(|r| r.get("structuredContent"))
+            .and_then(|s| s.get("refusal"))
+            .and_then(|r| r.get("code"))
+            .and_then(JsonValue::as_str),
+        Some(RefusalCode::VentureWall302.as_str())
+    );
+    assert_eq!(jv_srv.executor().call_count(), 0);
+
+    // 5. Tightened validate_fmt_env_1_json rejects status="refused" with refusal=null and bogus status.
+    let bad_ref_null = parse_json(
+        r#"{"schema_version":"fmine.env.v1","verb":"doctor","status":"refused","exit_code":3,"flags":{"reserve_disclosure_claim":false,"execution_authorized":false,"geotechnical_signoff":false,"regulatory_compliance_claim":false},"refusal":null}"#,
+    )
+    .expect("json");
+    assert!(validate_fmt_env_1_json(&bad_ref_null).is_err());
+    let bad_status = parse_json(
+        r#"{"schema_version":"fmine.env.v1","verb":"doctor","status":"bogus","exit_code":0,"flags":{"reserve_disclosure_claim":false,"execution_authorized":false,"geotechnical_signoff":false,"regulatory_compliance_claim":false},"refusal":null}"#,
+    )
+    .expect("json");
+    assert!(validate_fmt_env_1_json(&bad_status).is_err());
+
+    // 6. Real SubprocessFmineExecutor exercised end-to-end via fmine_runtime::process::run_program.
+    #[cfg(unix)]
+    {
+        let ok_exec = SubprocessFmineExecutor::new(PathBuf::from("/bin/sh"));
+        let ok_out = ok_exec
+            .invoke(
+                "-c",
+                &[r#"printf '%s\n' '{"schema_version":"fmine.env.v1","verb":"doctor","status":"ok","exit_code":0,"flags":{"reserve_disclosure_claim":false,"execution_authorized":false,"geotechnical_signoff":false,"regulatory_compliance_claim":false},"refusal":null}'"#
+                    .to_string()],
+                &root,
+            );
+        // Note: SubprocessFmineExecutor prepends `--json --workspace <root>` before verb_path,
+        // so use a tiny script file for real argv testing without relying on /bin/sh flags.
+        assert!(ok_out.is_err());
+
+        let tmp =
+            std::env::temp_dir().join(format!("fmine_mcp_subproc_test_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        let script_path = tmp.join("fake_fmine.sh");
+        let script = r#"#!/bin/sh
+mode="$5"
+case "$mode" in
+  ok)
+    printf '%s\n' '{"schema_version":"fmine.env.v1","verb":"doctor","status":"ok","exit_code":0,"flags":{"reserve_disclosure_claim":false,"execution_authorized":false,"geotechnical_signoff":false,"regulatory_compliance_claim":false},"refusal":null}'
+    exit 0
+    ;;
+  refused)
+    printf '%s\n' '{"schema_version":"fmine.env.v1","verb":"doctor","status":"refused","exit_code":3,"flags":{"reserve_disclosure_claim":false,"execution_authorized":false,"geotechnical_signoff":false,"regulatory_compliance_claim":false},"refusal":{"code":"FMINE-REF-109","exit_code":3,"what":"bad input","fix":"check input"}}'
+    exit 3
+    ;;
+  poison)
+    printf '%s\n' '{"schema_version":"fmine.env.v1","verb":"doctor","status":"ok","exit_code":0,"flags":{"reserve_disclosure_claim":true,"execution_authorized":false,"geotechnical_signoff":false,"regulatory_compliance_claim":false},"refusal":null}'
+    exit 0
+    ;;
+  *)
+    printf 'not json\n'
+    exit 1
+    ;;
+esac
+"#;
+        std::fs::write(&script_path, script).expect("write helper script");
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = std::fs::metadata(&script_path).expect("meta").permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script_path, perms).expect("chmod");
+
+        let sub_exec = SubprocessFmineExecutor::new(script_path.clone());
+        let ok_res = sub_exec
+            .invoke("doctor", &["ok".to_string()], &root)
+            .expect("valid FMT-ENV-1 from subprocess");
+        assert_eq!(ok_res.exit_code, 0);
+        assert_eq!(
+            ok_res.envelope.get("status").and_then(JsonValue::as_str),
+            Some("ok")
+        );
+
+        let ref_res = sub_exec
+            .invoke("doctor", &["refused".to_string()], &root)
+            .expect("valid refused FMT-ENV-1 from subprocess");
+        assert_eq!(ref_res.exit_code, 3);
+        assert_eq!(
+            ref_res
+                .envelope
+                .get("refusal")
+                .and_then(|r| r.get("code"))
+                .and_then(JsonValue::as_str),
+            Some(RefusalCode::OutsidePhysicalDomain109.as_str())
+        );
+
+        assert_eq!(
+            sub_exec
+                .invoke("doctor", &["poison".to_string()], &root)
+                .expect_err("INV-002 poison refused")
+                .code,
+            RefusalCode::NumericalCertificateFailed207.as_str()
+        );
+        assert_eq!(
+            sub_exec
+                .invoke("doctor", &["garbled".to_string()], &root)
+                .expect_err("non-json stdout refused")
+                .code,
+            RefusalCode::NumericalCertificateFailed207.as_str()
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }
 
 #[test]
@@ -598,16 +940,22 @@ fn test_fmine_mcp_binary_check_parity_and_list_clusters() {
         .arg("--workspace")
         .arg(&root)
         .arg("--read-only")
+        .arg("--cluster")
+        .arg("adit_ops")
         .arg("--list-clusters")
         .output()
-        .expect("run fmine-mcp --read-only --list-clusters");
+        .expect("run fmine-mcp --read-only --cluster adit_ops --list-clusters");
     assert!(list_out.status.success());
     let list_json = parse_json(std::str::from_utf8(&list_out.stdout).expect("utf8")).expect("json");
     let clusters = list_json
         .get("clusters")
         .and_then(JsonValue::as_array)
         .expect("clusters array");
-    assert!(!clusters.is_empty());
+    assert_eq!(clusters.len(), 1);
+    assert_eq!(
+        clusters[0].get("name").and_then(JsonValue::as_str),
+        Some("adit_ops")
+    );
     for c in clusters {
         let tools = c
             .get("tools")
