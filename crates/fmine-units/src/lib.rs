@@ -379,8 +379,8 @@ impl ExactQty {
         // gcd ≤ d ≤ i128::MAX, so the cast is exact.
         let g = gcd_i128(n.unsigned_abs(), d.unsigned_abs()) as i128;
         Ok(Self {
-            num: n / g,
-            den: d / g,
+            num: div_by_gcd(n, g),
+            den: div_by_gcd(d, g),
         })
     }
 
@@ -424,7 +424,7 @@ impl ExactQty {
     /// `self + rhs`, exactly.
     pub fn checked_add(self, rhs: Self) -> Result<Self, UnitsError> {
         let g = gcd_i128(self.den.unsigned_abs(), rhs.den.unsigned_abs()) as i128;
-        let (bd, dd) = (self.den / g, rhs.den / g);
+        let (bd, dd) = (div_by_gcd(self.den, g), div_by_gcd(rhs.den, g));
         let n = self
             .num
             .checked_mul(dd)
@@ -482,11 +482,11 @@ impl ExactQty {
     pub fn checked_mul(self, rhs: Self) -> Result<Self, UnitsError> {
         let g1 = gcd_i128(self.num.unsigned_abs(), rhs.den.unsigned_abs()) as i128;
         let g2 = gcd_i128(rhs.num.unsigned_abs(), self.den.unsigned_abs()) as i128;
-        let n = (self.num / g1)
-            .checked_mul(rhs.num / g2)
+        let n = div_by_gcd(self.num, g1)
+            .checked_mul(div_by_gcd(rhs.num, g2))
             .ok_or(UnitsError::Overflow)?;
-        let d = (self.den / g2)
-            .checked_mul(rhs.den / g1)
+        let d = div_by_gcd(self.den, g2)
+            .checked_mul(div_by_gcd(rhs.den, g1))
             .ok_or(UnitsError::Overflow)?;
         Self::new(n, d)
     }
@@ -564,13 +564,42 @@ impl ExactQty {
     }
 }
 
+/// The greatest common divisor, with `gcd(0, 0) = 1` so that dividing by it is always defined. Euclid's algorithm,
+/// finished in 64-bit arithmetic once both operands fit: a `u128` remainder is a library call, a `u64` remainder
+/// one hardware divide. The result is the same. (128-bit division was a fifth of a Barrick assurance run, mostly
+/// from the exact simplex's pivots.)
+#[allow(clippy::cast_possible_truncation)]
 const fn gcd_i128(mut a: u128, mut b: u128) -> u128 {
+    const U64_MAX: u128 = u64::MAX as u128;
     while b != 0 {
+        if a <= U64_MAX && b <= U64_MAX {
+            let (mut x, mut y) = (a as u64, b as u64);
+            while y != 0 {
+                let r = x % y;
+                x = y;
+                y = r;
+            }
+            // `b` was not zero, so neither is the gcd.
+            return x as u128;
+        }
         let r = a % b;
         a = b;
         b = r;
     }
     if a == 0 { 1 } else { a }
+}
+
+/// `n / g` for `g ≥ 1`, as `i128` division gives it: no divide when `g` is 1 (most operands are already reduced),
+/// and one 64-bit hardware divide when both fit. `g` is never -1, so the 64-bit quotient cannot overflow.
+#[inline]
+fn div_by_gcd(n: i128, g: i128) -> i128 {
+    if g == 1 {
+        return n;
+    }
+    match (i64::try_from(n), i64::try_from(g)) {
+        (Ok(n), Ok(g)) => i128::from(n / g),
+        _ => n / g,
+    }
 }
 
 // --- Money & Currency (BD-025) ---
@@ -1109,6 +1138,81 @@ impl HazardousByproduct {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Euclid in `u128` throughout, as `gcd_i128` was before its 64-bit finish.
+    fn gcd_reference(mut a: u128, mut b: u128) -> u128 {
+        while b != 0 {
+            let r = a % b;
+            a = b;
+            b = r;
+        }
+        if a == 0 { 1 } else { a }
+    }
+
+    #[test]
+    fn test_gcd_and_division_fast_paths_equal_128_bit_arithmetic() {
+        let mut state = 0x5EED_0000_0000_0024_u64;
+        let mut next = || {
+            // SplitMix64.
+            state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        };
+        let edges = [
+            0,
+            1,
+            2,
+            u128::from(u64::MAX),
+            u128::from(u64::MAX) + 1,
+            1 << 127,
+            u128::MAX,
+        ];
+        for &a in &edges {
+            for &b in &edges {
+                assert_eq!(gcd_i128(a, b), gcd_reference(a, b), "gcd({a}, {b})");
+            }
+        }
+        for i in 0..40_000_u32 {
+            let wide = |hi: u64, lo: u64| (u128::from(hi) << 64) | u128::from(lo);
+            let (x, y) = match i % 4 {
+                0 => (u128::from(next() >> 40), u128::from(next() >> 40)),
+                1 => (u128::from(next()), u128::from(next())),
+                2 => (wide(next() >> 1, next()), u128::from(next())),
+                _ => (wide(next() >> 1, next()), wide(next() >> 1, next())),
+            };
+            // A shared factor below 2^20 on operands below 2^99, so the gcd is often more than 1 and the 64-bit
+            // finish starts mid-way.
+            let k = u128::from(next() >> 44) + 1;
+            for (a, b) in [
+                (x, y),
+                (y, x),
+                ((x >> 28) * k, (y >> 28) * k),
+                (x, 0),
+                (0, y),
+            ] {
+                let g = gcd_i128(a, b);
+                assert_eq!(g, gcd_reference(a, b), "gcd({a}, {b})");
+                // As ExactQty uses it: a signed value divided by the gcd of its magnitude and another.
+                let Ok(n) = i128::try_from(a) else { continue };
+                let Ok(g) = i128::try_from(g) else { continue };
+                for n in [n, -n] {
+                    assert_eq!(div_by_gcd(n, g), n / g, "{n} / {g}");
+                }
+            }
+        }
+        for n in [
+            i128::from(i64::MIN),
+            i128::from(i64::MIN) - 1,
+            i128::from(i64::MAX) + 1,
+            i128::MIN + 1,
+        ] {
+            for g in [1, 2, 3, i128::from(i64::MAX), i128::from(i64::MAX) + 1] {
+                assert_eq!(div_by_gcd(n, g), n / g, "{n} / {g}");
+            }
+        }
+    }
 
     /// PO-UNIT-3 (BD-024): splitting or merging lots leaves the blended grade and the contained metal unchanged.
     /// Seeded, on float masses, so the tolerance is relative.
