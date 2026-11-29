@@ -6,7 +6,7 @@ Pure calibration, forecast pre-registration (`INV-008`), strictly proper scoring
 - **Crate:** `fmine-calib`
 - **Layer:** K0
 - **Subsystem:** Plumb
-- **LOC budget:** 27,000 planned / 31,000 ceiling
+- **LOC budget:** 33,000 planned / 38,000 ceiling
 - **Allowed Module Families:** `["ledger", "scoring", "prior", "pit", "record", "guidance_scores", "spatial"]`
 
 ## 2. Inputs
