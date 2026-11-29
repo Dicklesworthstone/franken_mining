@@ -17,7 +17,7 @@ use crate::register::{
     ClassificationLabel, CompetentPersonAct, DateYmd, EstimateStatement, ExactQuantity, ExactRatio,
     Item22Treatment, MetalStage, MetalUnit, PointOfReference, ProcessInventoryInclusion,
     ProcessRoute, QpRelationship, ResourceClass, ResourceInclusion, SourceKind, StatementKind,
-    gcd_u128, guard_public_render, put_date, put_ratio, verify_statement_cp_coverage,
+    check_id, gcd_u128, guard_public_render, put_date, put_ratio, verify_statement_cp_coverage,
 };
 use crate::{RESERVE_DISCLOSURE_CLAIM, ReservesError};
 
@@ -373,20 +373,28 @@ pub fn format_exact_decimals(
     let num = value.num().unsigned_abs();
     let den = value.den().unsigned_abs();
 
-    let (sn, sd) = scale_pow10(num, den, i32::from(places))?;
-    let rounded = round_u128_ratio(sn, sd, mode);
+    // Split integer and fractional parts BEFORE scaling by 10^places so large integers up to
+    // i128::MAX never spuriously overflow u128 during fractional rounding.
+    let mut int_part = num / den;
+    let rem = num % den;
+    let scale = 10_u128.pow(u32::from(places));
+    let (sn, sd) = scale_pow10(rem, den, i32::from(places))?;
+    let mut frac_part = round_u128_ratio(sn, sd, mode);
+    if frac_part >= scale {
+        int_part = int_part
+            .checked_add(1)
+            .ok_or_else(|| ReservesError::invalid("rounding", "integer carry overflow"))?;
+        frac_part -= scale;
+    }
 
     let mut out = String::new();
-    if neg && rounded != 0 {
+    if neg && (int_part != 0 || frac_part != 0) {
         out.push('-');
     }
     if places == 0 {
-        out.push_str(&rounded.to_string());
+        out.push_str(&int_part.to_string());
         return Ok(out);
     }
-    let scale = 10_u128.pow(u32::from(places));
-    let int_part = rounded / scale;
-    let frac_part = rounded % scale;
     let frac_width = usize::from(places);
     out.push_str(&format!("{int_part}.{frac_part:0frac_width$}"));
     Ok(out)
@@ -446,6 +454,7 @@ pub fn render_statement_table(
     }
     let mut seen_metals = BTreeSet::new();
     for (metal, _) in &spec.metals {
+        check_id("render_spec.metals", metal)?;
         if !seen_metals.insert(metal.as_str()) {
             return Err(ReservesError::invalid(
                 "render_spec.metals",
@@ -940,6 +949,22 @@ mod tests {
             )
             .expect("fmt"),
             "0.00"
+        );
+        // Large integer up to i128::MAX never spuriously overflows u128 in format_exact_decimals!
+        let big = ExactRatio::from_int(i128::MAX).expect("big");
+        assert_eq!(
+            format_exact_decimals(big, 12, RoundingMode::HalfAwayFromZero).expect("big fmt"),
+            format!("{}.000000000000", i128::MAX)
+        );
+        // Carry from fractional rounding increments integer part cleanly: 9.999 -> "10.00".
+        assert_eq!(
+            format_exact_decimals(
+                ExactRatio::new(9999, 1000).expect("r"),
+                2,
+                RoundingMode::HalfAwayFromZero
+            )
+            .expect("carry"),
+            "10.00"
         );
     }
 }

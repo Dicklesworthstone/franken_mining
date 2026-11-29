@@ -461,9 +461,15 @@ impl RenderedSupportPack {
 }
 
 impl ClassificationSupportPack {
-    /// Attaches flags from a [`TenureAssessment`] (`G-HALL-6`, `BD-294`) directly into this QP pack.
+    /// Attaches flags matching `self.deposit_id` from a [`TenureAssessment`] (`G-HALL-6`, `BD-294`)
+    /// directly into this QP pack (ignoring unrelated deposits from a multi-site assessment).
     pub fn with_tenure_assessment(mut self, assessment: &TenureAssessment) -> Self {
-        self.tenure_flags = assessment.flags.clone();
+        self.tenure_flags = assessment
+            .flags
+            .iter()
+            .filter(|f| f.deposit_id == self.deposit_id)
+            .cloned()
+            .collect();
         self
     }
 
@@ -471,8 +477,13 @@ impl ClassificationSupportPack {
         check_id("support_pack.pack_id", &self.pack_id)?;
         check_id("support_pack.deposit_id", &self.deposit_id)?;
         check_no_class_label_smuggling("support_pack.pack_id", &self.pack_id)?;
+        check_no_class_label_smuggling("support_pack.deposit_id", &self.deposit_id)?;
         self.as_of_date.validate()?;
         check_id(
+            "support_pack.data_verification_ref",
+            &self.data_verification_ref,
+        )?;
+        check_no_class_label_smuggling(
             "support_pack.data_verification_ref",
             &self.data_verification_ref,
         )?;
@@ -499,6 +510,15 @@ impl ClassificationSupportPack {
             }
         }
         for flag in &self.tenure_flags {
+            if flag.deposit_id != self.deposit_id {
+                return Err(ReservesError::BasisMismatch {
+                    detail: format!(
+                        "tenure flag '{}' targets deposit '{}', not support pack deposit '{}'",
+                        flag.instrument_id, flag.deposit_id, self.deposit_id
+                    ),
+                });
+            }
+            check_no_class_label_smuggling("tenure_flag.instrument_id", &flag.instrument_id)?;
             check_no_class_label_smuggling("tenure_flag.detail", &flag.detail)?;
         }
         Ok(())
@@ -561,7 +581,17 @@ impl ClassificationSupportPack {
                 v.extrapolated,
                 tag_note
             ));
-            for chk in &v.simulation_checks {
+            let mut sorted_checks: Vec<&SimulationHeuristicCheck> =
+                v.simulation_checks.iter().collect();
+            sorted_checks.sort_by(|a, b| {
+                a.policy
+                    .period
+                    .cmp(&b.policy.period)
+                    .then_with(|| a.policy.tolerance_frac.cmp(&b.policy.tolerance_frac))
+                    .then_with(|| a.policy.confidence_frac.cmp(&b.policy.confidence_frac))
+                    .then_with(|| a.production_volume_tonnes.cmp(&b.production_volume_tonnes))
+            });
+            for chk in sorted_checks {
                 lines.push(format!(
                     "  HEURISTIC {} +/-{} @ {}: prod_vol={}t, P_ensemble={}",
                     chk.policy.period.code(),
@@ -570,20 +600,32 @@ impl ClassificationSupportPack {
                     chk.production_volume_tonnes,
                     chk.ensemble_probability
                 ));
-                for p in &chk.particle_sensitivity {
+                let mut sorted_particles: Vec<&VariogramParticleProb> =
+                    chk.particle_sensitivity.iter().collect();
+                sorted_particles.sort_by(|a, b| a.particle_id.cmp(&b.particle_id));
+                for p in sorted_particles {
                     lines.push(format!(
                         "    particle {} (rho_bar={}): P={}",
                         p.particle_id, p.mean_smu_correlation, p.probability_within_tol
                     ));
                 }
             }
-            for h in &v.hypothesis_shares {
+            let mut sorted_hyps: Vec<&HypothesisMetalShare> = v.hypothesis_shares.iter().collect();
+            sorted_hyps.sort_by(|a, b| a.hypothesis_id.cmp(&b.hypothesis_id));
+            for h in sorted_hyps {
                 lines.push(format!(
                     "  HYPOTHESIS {}: weight={}, metal_share={}",
                     h.hypothesis_id, h.posterior_weight, h.metal_share_if_true
                 ));
             }
-            for rec in &v.reconciliation_record {
+            let mut sorted_recons: Vec<&DomainReconciliationSummary> =
+                v.reconciliation_record.iter().collect();
+            sorted_recons.sort_by(|a, b| {
+                a.analogous_domain_id
+                    .cmp(&b.analogous_domain_id)
+                    .then_with(|| a.period_label.cmp(&b.period_label))
+            });
+            for rec in sorted_recons {
                 lines.push(format!(
                     "  RECONCILIATION {} ({}): tonnes={}, grade={}, metal={}",
                     rec.analogous_domain_id,
@@ -594,7 +636,14 @@ impl ClassificationSupportPack {
                 ));
             }
         }
-        for f in &self.tenure_flags {
+        let mut sorted_flags: Vec<&TenureFlag> = self.tenure_flags.iter().collect();
+        sorted_flags.sort_by(|a, b| {
+            a.deposit_id
+                .cmp(&b.deposit_id)
+                .then_with(|| a.instrument_id.cmp(&b.instrument_id))
+                .then_with(|| a.detail.cmp(&b.detail))
+        });
+        for f in sorted_flags {
             lines.push(format!(
                 "TENURE_FLAG [{}] {}: {}",
                 f.deposit_id, f.instrument_id, f.detail
@@ -626,8 +675,18 @@ impl ClassificationSupportPack {
             put_ratio(&mut enc, v.distance_to_data_m);
             enc.put_u8(u8::from(v.extrapolated));
             enc.put_str(v.internal_working_tag.as_deref().unwrap_or(""));
-            enc.put_u32(v.simulation_checks.len() as u32);
-            for chk in &v.simulation_checks {
+            let mut sorted_checks: Vec<&SimulationHeuristicCheck> =
+                v.simulation_checks.iter().collect();
+            sorted_checks.sort_by(|a, b| {
+                a.policy
+                    .period
+                    .cmp(&b.policy.period)
+                    .then_with(|| a.policy.tolerance_frac.cmp(&b.policy.tolerance_frac))
+                    .then_with(|| a.policy.confidence_frac.cmp(&b.policy.confidence_frac))
+                    .then_with(|| a.production_volume_tonnes.cmp(&b.production_volume_tonnes))
+            });
+            enc.put_u32(sorted_checks.len() as u32);
+            for chk in sorted_checks {
                 enc.put_u8(chk.policy.period.tag());
                 put_ratio(&mut enc, chk.policy.tolerance_frac);
                 put_ratio(&mut enc, chk.policy.confidence_frac);
@@ -672,6 +731,8 @@ pub(crate) fn check_no_class_label_smuggling(field: &str, text: &str) -> Result<
         "suggested_class",
         "class map",
         "class_map",
+        "colour-coded class",
+        "color-coded class",
     ] {
         if lower.contains(phrase) {
             return Err(ReservesError::ClassifierForbidden {

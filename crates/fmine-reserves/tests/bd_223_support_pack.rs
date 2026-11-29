@@ -153,6 +153,44 @@ fn test_bd223_support_pack_renders_without_class_labels_and_is_deterministic() {
     assert!(!rendered.emits_class_labels());
     assert!(!rendered.reserve_disclosure_claim());
 
+    // Fresh-eyes regression: permuting particles, hypotheses, and simulation checks leaves text & digest IDENTICAL!
+    let mut permuted = pack;
+    permuted.volumes[0].simulation_checks.reverse();
+    for chk in &mut permuted.volumes[0].simulation_checks {
+        chk.particle_sensitivity.reverse();
+    }
+    permuted.volumes[0].hypothesis_shares.reverse();
+    let rendered_perm = permuted
+        .render(SupportPackLane::PublicMethodology)
+        .expect("permuted render");
+    assert_eq!(rendered, rendered_perm);
+
+    // Fresh-eyes regression: cross-deposit tenure flag is filtered by with_tenure_assessment and refused on direct injection!
+    let kibali_claim = TenureClaim {
+        instrument_id: "KIBALI-PE-2029".to_string(),
+        deposit_id: "kibali".to_string(),
+        jurisdiction: "DRC".to_string(),
+        expiry: Some(ymd(2029, 5, 11)),
+        renewal_state: RenewalState::Granted,
+        depended_on_from: ymd(2026, 1, 1),
+        depended_on_to: ymd(2043, 12, 31),
+        condition_note: None,
+        evidence_ref: "E245".to_string(),
+    };
+    let kibali_assess = evaluate_tenure_g_hall_6(&[kibali_claim], ymd(2026, 2, 27)).expect("kib");
+    let filtered = sample_pack(false).with_tenure_assessment(&kibali_assess);
+    assert!(filtered.tenure_flags.is_empty());
+    let mut injected = sample_pack(false);
+    injected.tenure_flags.push(kibali_assess.flags[0].clone());
+    assert_eq!(
+        injected
+            .render(SupportPackLane::InternalQp)
+            .expect_err("cross-deposit tenure flag refused")
+            .to_refusal()
+            .code,
+        "FMINE-REF-105"
+    );
+
     // Mandatory §24.4 caveats (E388 & E159) always present!
     assert!(rendered.text.contains(CAVEAT_MARGIN_SENSITIVITY));
     assert!(

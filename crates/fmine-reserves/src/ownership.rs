@@ -174,8 +174,15 @@ impl OfftakeArrangement {
                     "MarketingAgent requires at least one principal_id",
                 ));
             }
+            let mut seen_p = BTreeSet::new();
             for p in principal_ids {
                 check_id("arrangement.principal_id", p)?;
+                if !seen_p.insert(p.as_str()) {
+                    return Err(ReservesError::invalid(
+                        "arrangement.principal_ids",
+                        format!("duplicate principal_id '{p}'"),
+                    ));
+                }
             }
         }
         Ok(())
@@ -305,8 +312,14 @@ impl OwnershipRef {
                 put_date(&mut enc, d);
             }
         }
-        enc.put_u32(self.interests.len() as u32);
-        for s in &self.interests {
+        let mut sorted_interests: Vec<&OwnershipInterest> = self.interests.iter().collect();
+        sorted_interests.sort_by(|a, b| {
+            a.holder_id
+                .cmp(&b.holder_id)
+                .then_with(|| a.basis.cmp(&b.basis))
+        });
+        enc.put_u32(sorted_interests.len() as u32);
+        for s in sorted_interests {
             enc.put_str(&s.holder_id);
             enc.put_u8(s.holder_kind.tag());
             enc.put_u8(s.basis.tag());
@@ -330,10 +343,12 @@ impl OwnershipRef {
                 agent_id,
                 principal_ids,
             } => {
+                let mut sorted_p: Vec<&str> = principal_ids.iter().map(String::as_str).collect();
+                sorted_p.sort_unstable();
                 enc.put_u8(3);
                 enc.put_str(agent_id);
-                enc.put_u32(principal_ids.len() as u32);
-                for p in principal_ids {
+                enc.put_u32(sorted_p.len() as u32);
+                for p in sorted_p {
                     enc.put_str(p);
                 }
             }
@@ -484,6 +499,16 @@ pub fn check_document_ownership_conflict(
     printed_label_share: ExactRatio,
     implied_value_share: ExactRatio,
 ) -> Result<OwnershipConflictState, ReservesError> {
+    recorded.validate()?;
+    check_id("ownership.holder_id", holder_id)?;
+    if !recorded.interests.iter().any(|s| s.holder_id == holder_id) {
+        return Ok(OwnershipConflictState::Conflicted {
+            detail: format!(
+                "deposit '{}' has no recorded interest slice for holder '{holder_id}'",
+                recorded.deposit_id
+            ),
+        });
+    }
     let (eq, econ, _) = recorded.holder_totals(holder_id)?;
     let label_matches = printed_label_share == eq || printed_label_share == econ;
     let value_matches = implied_value_share == eq || implied_value_share == econ;
@@ -670,13 +695,13 @@ pub fn evaluate_tenure_g_hall_6(
                     evidence_ref: c.evidence_ref.clone(),
                 });
             }
-            if as_of > exp && c.renewal_state != RenewalState::Granted {
+            if as_of > exp {
                 flags.push(TenureFlag {
                     instrument_id: c.instrument_id.clone(),
                     deposit_id: c.deposit_id.clone(),
                     kind: TenureFlagKind::ExpiredAsOf { expiry: exp, as_of },
                     detail: format!(
-                        "G-HALL-6: '{}' expired on {} (as of {as_of}) without Granted renewal",
+                        "G-HALL-6: '{}' expired on {} (as of {as_of}); active permit expiry must be renewed",
                         c.instrument_id, exp
                     ),
                     evidence_ref: c.evidence_ref.clone(),
@@ -727,8 +752,15 @@ pub fn evaluate_tenure_g_hall_6(
             TenureFlagKind::PermitNotGranted { state } => {
                 enc.put_u8(3);
                 enc.put_u8(state.tag());
+                match state {
+                    RenewalState::Applied { submitted_on } => put_date(&mut enc, submitted_on),
+                    RenewalState::Pending { expected } => put_date(&mut enc, expected),
+                    RenewalState::Refused { refused_on } => put_date(&mut enc, refused_on),
+                    RenewalState::Granted | RenewalState::NotApplied => {}
+                }
             }
         }
+        enc.put_str(&f.detail);
         enc.put_str(&f.evidence_ref);
     }
     enc.put_u8(0); // decides_classification == false

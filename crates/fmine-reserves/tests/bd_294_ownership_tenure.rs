@@ -128,6 +128,39 @@ fn test_bd294_veladero_2017_bitemporal_split_and_marketing_agent() {
         pre_jv.content_digest().expect("d1"),
         post_jv.content_digest().expect("d2")
     );
+
+    // Order-independence of OwnershipRef::content_digest when interests & principals are reversed!
+    let mut post_rev = post_jv.clone();
+    post_rev.interests.reverse();
+    if let OfftakeArrangement::MarketingAgent {
+        ref mut principal_ids,
+        ..
+    } = post_rev.arrangement
+    {
+        principal_ids.reverse();
+    }
+    assert_eq!(
+        post_jv.content_digest().expect("d2"),
+        post_rev.content_digest().expect("d2 rev")
+    );
+
+    // Duplicate principal_id in MarketingAgent is refused; unregistered holder flagged Conflicted!
+    let mut dup_agent = post_jv.clone();
+    dup_agent.arrangement = OfftakeArrangement::MarketingAgent {
+        agent_id: "barrick".to_string(),
+        principal_ids: vec!["barrick".to_string(), "barrick".to_string()],
+    };
+    assert!(dup_agent.validate().is_err());
+    assert!(matches!(
+        check_document_ownership_conflict(
+            &post_jv,
+            "ghost_holder",
+            ExactRatio::zero(),
+            ExactRatio::zero()
+        )
+        .expect("check unknown holder"),
+        OwnershipConflictState::Conflicted { .. }
+    ));
 }
 
 /// Fixture 2: Porgera bitemporal reset (95/5 -> New Porgera 51% PNG / 49% Porgera Jersey with
@@ -462,7 +495,11 @@ fn test_bd294_pueblo_viejo_and_kibali_tenure_g_hall_6_flags() {
     )
     .expect("assess a");
     let b = evaluate_tenure_g_hall_6(
-        &[kibali_pe_2030, pv_naranjo, kibali_pe_2029],
+        &[
+            kibali_pe_2030.clone(),
+            pv_naranjo.clone(),
+            kibali_pe_2029.clone(),
+        ],
         ymd(2026, 2, 27),
     )
     .expect("assess b");
@@ -472,6 +509,28 @@ fn test_bd294_pueblo_viejo_and_kibali_tenure_g_hall_6_flags() {
     // G-HALL-6 highlights for QP pack & §35 register; NEVER decides classification!
     assert!(!a.decides_classification());
     assert!(!a.reserve_disclosure_claim());
+
+    // Fresh-eyes regression 1: changing Pending expected date changes TNRG digest!
+    let mut pv_delayed = pv_naranjo;
+    pv_delayed.renewal_state = RenewalState::Pending {
+        expected: ymd(2028, 6, 30),
+    };
+    let c = evaluate_tenure_g_hall_6(
+        &[pv_delayed, kibali_pe_2029.clone(), kibali_pe_2030],
+        ymd(2026, 2, 27),
+    )
+    .expect("assess c");
+    assert_ne!(a.digest, c.digest);
+
+    // Fresh-eyes regression 2: stale Granted permit past expiry (e.g. Kibali PE-2029 evaluated in
+    // June 2029 without renewed expiry) MUST still emit ExpiredAsOf!
+    let past_expiry =
+        evaluate_tenure_g_hall_6(&[kibali_pe_2029], ymd(2029, 6, 1)).expect("past expiry");
+    assert!(past_expiry.flags.iter().any(|f| matches!(
+        f.kind,
+        TenureFlagKind::ExpiredAsOf { expiry, as_of }
+            if expiry == ymd(2029, 5, 11) && as_of == ymd(2029, 6, 1)
+    )));
 
     // Exactly 3 flags: Kibali PE-2029 expiry < 2043, Kibali PE-2030 expiry < 2043, PV Naranjo PermitNotGranted!
     assert_eq!(a.flags.len(), 3);
