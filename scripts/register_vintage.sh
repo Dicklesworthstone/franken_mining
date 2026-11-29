@@ -11,7 +11,7 @@
 #   scripts/register_vintage.sh --run <YYYYQn> <incoming dir>
 #     After the human's data-only commit of the rows, and repro/barrick/fetch.sh, which places the new files in
 #     the corpus and checks their digests. It checks the oracle seal and that the fmine binary is the one the
-#     blind record names. It runs the binary on all sources and on --through <YYYYQn>, and prints the diffs:
+#     blind record names. It retains a digest-checked executable copy for both runs and prints the diffs:
 #     the two roots, the census per new file against the oracle, the ledger counts, new exceptions, table
 #     refusals and unregistered headers. A failed run or disagreement exits nonzero and keeps its receipts.
 #
@@ -78,6 +78,14 @@ if [[ "${1:-}" == "--run" ]]; then
   if ! (set -o noclobber; : >"$dir/run_through.json"); then
     die "could not create the first run receipt in $dir"
   fi
+  # A publisher may rebuild the original path while the first comparison is running.
+  mkdir "$dir/run-binary"
+  run_bin="$dir/run-binary/fmine"
+  cp -p "$bin" "$run_bin"
+  if [[ "$(digest "$run_bin")" != "$want" ]]; then
+    echo "register_vintage.sh: the executable copy differs from the recorded blind binary" >&2
+    exit 1
+  fi
   failed=0
   for mode in through all; do
     args=(assure public --issuer barrick --workspace "$ws" --format json)
@@ -85,7 +93,7 @@ if [[ "${1:-}" == "--run" ]]; then
     t="$(now)"
     printf '{"stage":"fmine","mode":"%s","utc":"%s"}\n' "$mode" "$t" >>"$dir/log.jsonl"
     code=0
-    "$bin" "${args[@]}" >"$dir/run_$mode.json" || code=$?
+    "$run_bin" "${args[@]}" >"$dir/run_$mode.json" || code=$?
     printf '{"stage":"fmine_exit","mode":"%s","exit":%d}\n' "$mode" "$code" | tee -a "$dir/log.jsonl"
     if ((failed == 0 && code != 0)); then
       failed="$code"

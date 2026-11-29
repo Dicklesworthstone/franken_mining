@@ -231,6 +231,7 @@ printf '{"binary_sha256":"%s"}\n' "$(digest "$fake")" >"$scratch/record-fake.jso
 run() {
   code=0
   out="$(FMINE_WORKSPACE="$1" FMINE_BIN="${4:-$fake}" FMINE_BLIND_RECORD="$3" VINTAGE_TEST_CASE="${5:-}" \
+    VINTAGE_TEST_ORIGINAL_BIN="${4:-$fake}" \
     VINTAGE_TEST_DIR="$2" bash "$script" --run 2026Q2 "$2" \
     2>"$scratch/err")" || code=$?
   err="$(cat "$scratch/err")"
@@ -246,17 +247,24 @@ through = "2026Q3"
 [[expected]]
 registry_epoch = "$prior_epoch"
 state_root = "$zeros"
-anchor_id = "anc_old"
+anchor_id = "anc_11111111111111111111111111111111"
 [[expected]]
 registry_epoch = "$prior_epoch"
 state_root = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-anchor_id = "anc_test"
+anchor_id = "anc_22222222222222222222222222222222"
 [[expected]]
 registry_epoch = "$zeros"
 state_root = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-anchor_id = "anc_later"
+anchor_id = "anc_33333333333333333333333333333333"
 EOF
 cat "$rows" >>"$ws1/registries/sources/barrick.toml"
+for pin_case in missing_pin invalid_pin; do
+  mkdir -p "$scratch/$pin_case/registries/sources"
+  cp "$ws1/registries/sources/barrick.toml" "$scratch/$pin_case/registries/sources/"
+done
+mkdir -p "$scratch/invalid_pin/repro/barrick"
+sed 's/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/not-a-root/' \
+  "$ws1/repro/barrick/expected.toml" >"$scratch/invalid_pin/repro/barrick/expected.toml"
 run "$ws1" "$dir1" "$scratch/record-other.json"
 other_binary() {
   [[ $code -eq 1 && "$err" == *"binary differs from the recorded blind binary"* ]] &&
@@ -323,25 +331,33 @@ if not through and case == "omitted_prior":
 if not through and case == "duplicate_prior":
     sources.append(prior)
 root = "b" * 64 if not through or case == "wrong_prior_root" else "a" * 64
-anchor = "anc_other" if through and case == "wrong_prior_anchor" else "anc_test"
+anchor = "anc_ffffffffffffffffffffffffffffffff" if through and case == "wrong_prior_anchor" else "anc_22222222222222222222222222222222"
 if case == "wrong_bound":
     through = None
 ledger = dict(totals={}, instances=0, exceptions=[], table_refusals=[], unregistered_headers=[])
 payload = dict(issuer="barrick", lane="public", through=through, sources=sources,
                state_root=root, anchor_id=anchor, identity_ledger=ledger)
 print(json.dumps(dict(status="ok", exit_code=0, certificate=root, anchor_id=anchor, payload=payload)))
+if through and case == "original_binary_replaced":
+    # Replace only this test's copy of the requested executable, after the through invocation began.
+    pathlib.Path(os.environ["VINTAGE_TEST_ORIGINAL_BIN"]).write_text("#!/bin/sh\nexit 7\n")
 sys.exit(7 if case == "child_failed" else 0)
 PY
 chmod +x "$receipt"
 printf '{"binary_sha256":"%s"}\n' "$(digest "$receipt")" >"$scratch/record-receipt.json"
 rehearse() {
-  local scenario="$1" seal_ws="$ws1" run_ws="$ws1"
+  local scenario="$1" seal_ws="$ws1" run_ws="$ws1" selected_bin="$receipt"
   local inputs=("${urls[@]}")
   if [[ $scenario == partial_seal ]]; then
     seal_ws="$ws_partial"
     run_ws="$ws_partial"
   elif [[ $scenario == stale_prior_seal ]]; then
     seal_ws="$ws_stale"
+  elif [[ $scenario == missing_pin || $scenario == invalid_pin ]]; then
+    run_ws="$scratch/$scenario"
+  elif [[ $scenario == original_binary_replaced ]]; then
+    selected_bin="$scratch/replaced-fmine"
+    cp -p "$receipt" "$selected_bin" || return 1
   elif [[ $scenario == unsealed_new ]]; then
     cp "$aisc" "$ws1/corpus/Barrick_Q3_2026_AISC.xlsx"
     inputs=("${urls[0]}")
@@ -349,7 +365,7 @@ rehearse() {
   rehearsal_dir="$seal_ws/corpus_of_input_docs/incoming/case-$scenario"
   vintage "$seal_ws" "case-$scenario" "${inputs[@]}"
   [[ $code -eq 0 ]] || return 1
-  run "$run_ws" "$rehearsal_dir" "$scratch/record-receipt.json" "$receipt" "$scenario"
+  run "$run_ws" "$rehearsal_dir" "$scratch/record-receipt.json" "$selected_bin" "$scenario"
 }
 rehearse positive
 matching_receipts() {
@@ -426,6 +442,22 @@ no_invocation() {
 }
 partial_seal_refused() { [[ $code -eq 1 && "$err" == *"sealed census workbook population"* ]] && no_invocation; }
 check sealed_census_requires_the_historical_population "exit $code: $err" partial_seal_refused
+
+rehearse missing_pin
+missing_pin_refused() { [[ $code -eq 1 && "$err" == *"cannot read historical pins"* ]] && no_invocation; }
+check missing_pin_refused_before_launch "exit $code: $err" missing_pin_refused
+
+rehearse invalid_pin
+invalid_pin_refused() { [[ $code -eq 1 && "$err" == *"invalid historical pin state_root"* ]] && no_invocation; }
+check invalid_pin_refused_before_launch "exit $code: $err" invalid_pin_refused
+
+rehearse original_binary_replaced
+both_runs_use_verified_copy() {
+  [[ $code -eq 0 && "$out" == *'"historical_pin_equal":true'* ]] &&
+    [[ "$(digest "$rehearsal_dir/run-binary/fmine")" == "$(digest "$receipt")" ]] &&
+    [[ "$(digest "$scratch/replaced-fmine")" != "$(digest "$receipt")" ]]
+}
+check source_binary_replacement_does_not_change_the_second_run "exit $code: $err" both_runs_use_verified_copy
 
 rehearse stale_prior_seal
 check sealed_census_must_bind_the_historical_bytes "exit $code: $err" partial_seal_refused

@@ -266,22 +266,21 @@ def cmd_sealed(ws, dir_, bound):
     s, oracle = sealed(dir_, jsonl(os.path.join(dir_, "log.jsonl")))
     _, registered = registry(ws)
     sealed_population(oracle, registered, bound)
+    historical_pin(ws, bound, registered)
     line(stage="oracle_check", oracle_sha256=s["oracle_sha256"], oracle_utc=s["utc"], intact=True)
 
 
-def historical_pin(ws, bound, sources):
+def historical_pin(ws, bound, registered):
     try:
         import tomllib
     except ImportError:
         refuse("--run needs Python 3.11 or newer to read historical pins", 1)
 
-    _, rows = registry(ws)
-    registered = sorted((r["file"], r["sha256"]) for r in rows if r["quarter"] <= bound)
-    observed = sorted((r["file"], r["sha256"]) for r in sources)
-    if not registered or registered != observed:
-        refuse("the historical workbook population does not match the registry through " + bound, 1)
+    historical = sorted((r["file"], r["sha256"]) for r in registered if r["quarter"] <= bound)
+    if not historical:
+        refuse("no registered historical workbooks through " + bound, 1)
     # BD-339.S1 binds pins to an epoch of registered file names and hashes, not the latest quarter.
-    epoch = hashlib.sha256("".join(f"{file}\t{sha}\n" for file, sha in registered).encode()).hexdigest()
+    epoch = hashlib.sha256("".join(f"{file}\t{sha}\n" for file, sha in historical).encode()).hexdigest()
     path = os.path.join(ws, "repro", "barrick", "expected.toml")
     try:
         with open(path, "rb") as h:
@@ -292,9 +291,11 @@ def historical_pin(ws, bound, sources):
         refuse("invalid historical pin registry: " + path, 1)
     for pin in reversed(pins.get("expected", [])):
         if pin.get("registry_epoch") == epoch:
-            if not pin.get("state_root") or not pin.get("anchor_id"):
-                refuse(f"incomplete historical pin through {bound} for registry epoch {epoch}", 1)
-            return pin
+            for field, pattern in (("state_root", r"[0-9a-f]{64}"), ("anchor_id", r"anc_[0-9a-f]{32}")):
+                value = pin.get(field)
+                if not isinstance(value, str) or not re.fullmatch(pattern, value):
+                    refuse(f"invalid historical pin {field} through {bound} for registry epoch {epoch}", 1)
+            return pin, historical
     refuse(f"no historical pin through {bound} for registry epoch {epoch}", 1)
 
 
@@ -341,7 +342,9 @@ def cmd_diff(ws, dir_, bound):
             refuse("the fmine run on %s has inconsistent root or anchor evidence" % k, 1)
     pay = {k: v["payload"] for k, v in runs.items()}
     prior = pay["through"]
-    pin = historical_pin(ws, bound, prior["sources"])
+    pin, historical = historical_pin(ws, bound, registered)
+    if sorted((s["file"], s["sha256"]) for s in prior["sources"]) != historical:
+        refuse("the historical workbook population does not match the registry through " + bound, 1)
     pin_equal = prior["state_root"] == pin["state_root"] and prior["anchor_id"] == pin["anchor_id"]
     expanded_equal = expanded_population == sorted((s["file"], s["sha256"]) for s in pay["all"]["sources"])
     sources = {s["file"]: s for s in pay["all"]["sources"]}

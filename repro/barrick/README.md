@@ -135,8 +135,9 @@ the files existed (bd-s9j3; GATE-BULL-01's blind-layout clause). Barrick's Quart
    and labels. Then run `repro/barrick/fetch.sh`.
 5. **Run `scripts/register_vintage.sh --run "$prior_quarter" "$incoming_dir"`.** Set `prior_quarter` to the
    latest already pinned quarter before the new release (`2026Q2` when adding `2026Q3`), and `incoming_dir`
-   to the sealed directory from step 3. The script checks the sealed workbook population against the registry
-   and the binary against `blind_record.json` before opening run receipts. The comparison requires both
+   to the sealed directory from step 3. The script checks the sealed workbook population, historical pin,
+   and `blind_record.json` binary digest before opening run receipts. Both runs use the same verified executable
+   copy retained in `run-binary/fmine`. The comparison requires both
    ordered invocation starts after the seal and both successful exits. A child failure or disagreement in
    the workbook hashes or census returns nonzero. The expanded run and sealed census must
    match every registered workbook by name and SHA-256. Every addition needs a sealed per-file census.
