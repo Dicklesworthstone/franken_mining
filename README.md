@@ -1323,6 +1323,10 @@ Each optional `[[reclaim_option]]` supplies an ID, an account with scheduled rec
 UTC reclaim instant. The comparison uses the same stock close, prices and costs. In the example,
 reclaiming on November 6 raises NRV by USD 64 against the November 26 baseline. The one-hour delay
 on November 26 is also visible with its distinct UTC instant and exact change in value.
+Modeled coverage shows whether every recovery class covers carrying cost, every class falls short,
+or coverage depends on the class. A well-formed date outside the card domain is marked `refused`
+on its own row. The report retains the baseline and other options. JSON consumers should check each
+option's `status` before reading its valuation.
 Use `robot-docs` for the field list. Omitting valuation rows returns the cost close on its own.
 
 ### Classify project costs before calculating AISC and AIC

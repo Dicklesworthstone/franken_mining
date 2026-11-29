@@ -32,7 +32,7 @@ const MAX_RECLAIM_OPTIONS: usize = 32;
 pub(crate) const ROBOT_DOCS_JSON: &str = concat!(
     r#"{"schema":"fmine.stock-value.v1","command":"metrics stock-value --input <worksheet.toml>","input":"One UTF-8 TOML worksheet up to 1 MiB. One declared element and USD. UTC Unix nanoseconds are integer timestamps. Quantities, USD and fractions are quoted exact decimals.","fields":["schema","site","element","currency","start_ns","end_ns","ownership"],"ownership":"project_total or attributable with explicit interest fraction; all quantities and costs already use this basis","opening":["id","class","dry_t","water_t","contained_kg","opening_usd"],"movement":["id","route","from","to","at_ns","dry_t","water_t","contained_kg"],"routes":"receipt, transfer or issue; only receipt requires receipt_usd. Preserve posting order for ties.","#,
     r#""valuation":["account","policy_revision","price_basis","price_usd_per_kg","completion_usd","selling_usd","recovery"],"price_basis":"expected_selling or policy_long_term_stockpile","declared_recovery":["recoverable_kg"],"scheduled_recovery":["reclaim_at_ns","card_id","ore_type","stot_pct_mean","stot_pct_sd","sulfide_s_pct_mean","corg_pct_mean","exposure_days","oxidation_rate_per_day","l1_max_stot_pct","l2_max_stot_pct","recovery_l1","recovery_l2","recovery_l3","oxidation_penalty_per_unit"],"#,
-    r#""reclaim_option":{"fields":["id","account","reclaim_at_ns"],"rules":"Up to 32 separate options with unique IDs and unique instants per account, each differing from its scheduled baseline. Each option varies that account's time against the same close, card, prices and costs."},"output":"Exact amounts with 10,000 minor units per USD, whole custody close before costing, optional NRV and conditional reclaim bounds, source hash and claim IDs","example":"tests/stocks/reclaim_value.toml"}"#,
+    r#""reclaim_option":{"fields":["id","account","reclaim_at_ns"],"rules":"Up to 32 separate options with unique IDs and unique instants per account, each differing from its scheduled baseline. Each option varies that account's time against the same close, card, prices and costs. A well-formed option outside the card domain returns status refused without values. Check status on each row."},"output":"Exact amounts with 10,000 minor units per USD, whole custody close before costing, optional NRV, conditional reclaim bounds and carrying-cost coverage across recovery classes, source hash and claim IDs","example":"tests/stocks/reclaim_value.toml"}"#,
 );
 
 pub(crate) fn parse(words: &[String]) -> Result<PathBuf, String> {
@@ -231,7 +231,7 @@ fn bound<T>(metric: &str, value: T, tag: &str, source: SourceAnchor, coverage: &
 struct WorksheetValuation {
     element: String,
     claim: Claim<StockValuation>,
-    reclaim_options: Vec<ReclaimOptionValue>,
+    reclaim_options: Vec<ReclaimOptionResult>,
 }
 
 #[derive(Debug)]
@@ -244,11 +244,16 @@ struct ReclaimOption {
 
 #[derive(Debug)]
 struct ReclaimOptionValue {
-    option: ReclaimOption,
     nrv: NrvCheck,
     delta_nrv_minor: ExactQty,
     claim_id: ClaimId,
+}
+
+#[derive(Debug)]
+struct ReclaimOptionResult {
+    option: ReclaimOption,
     terms_claim_id: ClaimId,
+    value: Result<ReclaimOptionValue, Refusal>,
 }
 
 fn value_reclaim_options(
@@ -258,7 +263,7 @@ fn value_reclaim_options(
     element: &str,
     options: Vec<ReclaimOption>,
     source: &SourceAnchor,
-) -> Result<Vec<ReclaimOptionValue>, Refusal> {
+) -> Result<Vec<ReclaimOptionResult>, Refusal> {
     let mut ids = BTreeSet::new();
     let mut instants = BTreeSet::new();
     let mut values = Vec::with_capacity(options.len());
@@ -307,7 +312,19 @@ fn value_reclaim_options(
                 option.line
             ),
         );
-        let result = value_stocks(stock, &changed_terms)?;
+        let result = match value_stocks(stock, &changed_terms) {
+            Ok(result) => result,
+            // DESIGN: The baseline has already passed, and the only changed input is this date.
+            Err(refusal) if refusal.code == RefusalCode::OutsidePhysicalDomain109.spec().code => {
+                values.push(ReclaimOptionResult {
+                    option,
+                    terms_claim_id: changed_terms.claim_id,
+                    value: Err(refusal),
+                });
+                continue;
+            }
+            Err(refusal) => return Err(refusal),
+        };
         let mut accounts = result.value.accounts;
         let base = baseline
             .accounts
@@ -331,12 +348,14 @@ fn value_reclaim_options(
                     error.to_string(),
                 )
             })?;
-        values.push(ReclaimOptionValue {
+        values.push(ReclaimOptionResult {
             option,
-            nrv,
-            delta_nrv_minor: delta,
-            claim_id: result.claim_id,
             terms_claim_id: changed_terms.claim_id,
+            value: Ok(ReclaimOptionValue {
+                nrv,
+                delta_nrv_minor: delta,
+                claim_id: result.claim_id,
+            }),
         });
     }
     Ok(values)
@@ -563,12 +582,13 @@ fn nrv_json(check: &NrvCheck) -> String {
         || "null".into(),
         |bounds| {
             format!(
-                r#"{{"reclaim_at_ns":"{}","nrv_minor":[{},{}],"headroom_minor":[{},{}]}}"#,
+                r#"{{"reclaim_at_ns":"{}","nrv_minor":[{},{}],"headroom_minor":[{},{}],"carrying_cost_coverage":"{}"}}"#,
                 bounds.reclaim_at_ns,
                 exact_json(bounds.nrv_minor[0]),
                 exact_json(bounds.nrv_minor[1]),
                 exact_json(bounds.headroom_minor[0]),
-                exact_json(bounds.headroom_minor[1])
+                exact_json(bounds.headroom_minor[1]),
+                carrying_cost_coverage(bounds.headroom_minor).0
             )
         },
     );
@@ -614,29 +634,66 @@ fn headroom_range(check: &NrvCheck) -> String {
     )
 }
 
-fn render_reclaim_options(options: &[ReclaimOptionValue], markdown: &mut String) -> String {
+fn carrying_cost_coverage([low, high]: [ExactQty; 2]) -> (&'static str, &'static str) {
+    if low.signum() >= 0 {
+        ("covers_carrying_cost", "Covers carrying cost")
+    } else if high.signum() < 0 {
+        ("below_carrying_cost", "Below carrying cost")
+    } else {
+        ("depends_on_recovery_class", "Depends on recovery class")
+    }
+}
+
+fn coverage_text(check: &NrvCheck) -> &'static str {
+    check.reclaim_bounds.as_ref().map_or("—", |bounds| {
+        carrying_cost_coverage(bounds.headroom_minor).1
+    })
+}
+
+fn render_reclaim_options(options: &[ReclaimOptionResult], markdown: &mut String) -> String {
     if options.is_empty() {
         return String::new();
     }
-    markdown.push_str("\n## Reclaim timing options\n\nAll options use the worksheet’s stock close, prices and costs.\n\n| Option | Account | Reclaim (UTC) | NRV (USD) | NRV change (USD) | Headroom (USD) | Headroom range (USD) |\n|---|---|---|---:|---:|---:|---:|\n");
+    markdown.push_str("\n## Reclaim timing options\n\nAll options use the worksheet’s stock close, prices and costs.\n\n| Option | Account | Reclaim (UTC) | NRV (USD) | NRV change (USD) | Headroom (USD) | Headroom range (USD) | Modeled carrying-cost coverage |\n|---|---|---|---:|---:|---:|---:|---|\n");
     let mut json = Vec::with_capacity(options.len());
     for result in options {
         let option = &result.option;
-        let nrv = &result.nrv;
+        let row = format!(
+            r#""id":{},"account":{},"reclaim_at_ns":"{}""#,
+            json_string(&option.id),
+            json_string(&option.account),
+            option.at_ns
+        );
+        let id = worksheet_input::markdown_cell(&option.id);
+        let account = worksheet_input::markdown_cell(&option.account);
+        let instant = utc_time(option.at_ns);
+        let terms_id = json_string(&result.terms_claim_id.to_string());
+        let value = match &result.value {
+            Ok(value) => value,
+            Err(refusal) => {
+                let _ = writeln!(
+                    markdown,
+                    "| {id} | {account} | {instant} | — | — | — | — | Refused ({}) {} |",
+                    refusal.code,
+                    worksheet_input::markdown_cell(&refusal.what)
+                );
+                json.push(format!(r#"{{{row},"status":"refused","terms_claim_id":{terms_id},"refusal":{{"code":{},"what":{},"fix":{}}}}}"#,
+                    json_string(refusal.code), json_string(&refusal.what), json_string(refusal.fix)));
+                continue;
+            }
+        };
+        let nrv = &value.nrv;
         let _ = writeln!(
             markdown,
-            "| {} | {} | {} | {} | {} | {} | {} |",
-            worksheet_input::markdown_cell(&option.id),
-            worksheet_input::markdown_cell(&option.account),
-            utc_time(option.at_ns),
+            "| {id} | {account} | {instant} | {} | {} | {} | {} | {} |",
             usd(nrv.nrv_minor),
-            usd(result.delta_nrv_minor),
+            usd(value.delta_nrv_minor),
             usd(nrv.headroom_minor),
-            headroom_range(nrv)
+            headroom_range(nrv),
+            coverage_text(nrv)
         );
-        json.push(format!(r#"{{"id":{},"account":{},"reclaim_at_ns":"{}","delta_nrv_minor":{},"claim_id":{},"terms_claim_id":{},"nrv":{}}}"#,
-            json_string(&option.id), json_string(&option.account), option.at_ns, exact_json(result.delta_nrv_minor),
-            json_string(&result.claim_id.to_string()), json_string(&result.terms_claim_id.to_string()), nrv_json(nrv)));
+        json.push(format!(r#"{{{row},"delta_nrv_minor":{},"status":"valued","claim_id":{},"terms_claim_id":{terms_id},"nrv":{}}}"#,
+            exact_json(value.delta_nrv_minor), json_string(&value.claim_id.to_string()), nrv_json(nrv)));
     }
     format!(",\"reclaim_options\":[{}]", json.join(","))
 }
@@ -649,7 +706,7 @@ fn render(worksheet: &WorksheetValuation, source: &SourceAnchor, source_bytes: u
         StockBasis::Attributable { interest } => ("attributable", Some(interest)),
     };
     let mut markdown = format!(
-        "# Stock valuation for {}\n\nValued element is {}. Ownership is {}{}. The stock close is {}.\n\n| Account | Carrying cost (USD) | NRV (USD) | Headroom (USD) | Reclaim headroom range (USD) | Reclaim (UTC) |\n|---|---:|---:|---:|---:|---|\n",
+        "# Stock valuation for {}\n\nValued element is {}. Ownership is {}{}. The stock close is {}.\n\n| Account | Carrying cost (USD) | NRV (USD) | Headroom (USD) | Reclaim headroom range (USD) | Reclaim (UTC) | Modeled carrying-cost coverage |\n|---|---:|---:|---:|---:|---|---|\n",
         worksheet_input::markdown_cell(&value.site),
         worksheet_input::markdown_cell(&worksheet.element),
         ownership,
@@ -668,13 +725,14 @@ fn render(worksheet: &WorksheetValuation, source: &SourceAnchor, source_bytes: u
                 .map_or_else(|| "—".into(), |bounds| utc_time(bounds.reclaim_at_ns));
             let _ = writeln!(
                 &mut markdown,
-                "| {cell} | {carrying} | {} | {} | {range} | {reclaim_time} |",
+                "| {cell} | {carrying} | {} | {} | {range} | {reclaim_time} | {} |",
                 usd(check.nrv_minor),
-                usd(check.headroom_minor)
+                usd(check.headroom_minor),
+                coverage_text(check)
             );
             nrv_json(check)
         } else {
-            let _ = writeln!(&mut markdown, "| {cell} | {carrying} | — | — | — | — |");
+            let _ = writeln!(&mut markdown, "| {cell} | {carrying} | — | — | — | — | — |");
             "null".into()
         };
         accounts.push(format!(
@@ -711,6 +769,17 @@ fn render(worksheet: &WorksheetValuation, source: &SourceAnchor, source_bytes: u
         accounts.join(",")
     );
     let mut envelope = Envelope::ok(VERB, payload, vec![]);
+    let refused = worksheet
+        .reclaim_options
+        .iter()
+        .filter(|row| row.value.is_err())
+        .count();
+    if refused > 0 {
+        envelope.warnings.push(format!(
+            "{refused} of {} reclaim options fall outside the recovery card domain. Check each option's status.",
+            worksheet.reclaim_options.len()
+        ));
+    }
     envelope.no_claim = Some(BOUNDARY);
     envelope.rendered_markdown = Some(markdown);
     envelope
@@ -797,7 +866,11 @@ mod tests {
         assert_eq!(baseline.claim.value, comparison.claim.value);
         assert_eq!(comparison.reclaim_options.len(), 2);
         assert_ne!(
-            comparison.reclaim_options[0].claim_id,
+            comparison.reclaim_options[0]
+                .value
+                .as_ref()
+                .unwrap()
+                .claim_id,
             comparison.claim.claim_id
         );
         assert_ne!(
@@ -834,6 +907,7 @@ mod tests {
         let nrv = result.value.accounts["pile"].nrv.as_ref().unwrap();
         assert_eq!(nrv.nrv_minor, ExactQty::from_integer(9_900_000));
         assert!(nrv.reclaim_bounds.is_none());
+        assert_eq!(coverage_text(nrv), "—");
         assert_eq!(result.parents.len(), 2);
         assert_eq!(result.anchors.len(), 2);
 
@@ -846,6 +920,23 @@ mod tests {
                 .code,
             "FMINE-REF-102"
         );
+    }
+
+    #[test]
+    fn modeled_coverage_respects_both_exact_endpoints() {
+        let cases = [
+            ([-2, -1], "below_carrying_cost"),
+            ([-2, 0], "depends_on_recovery_class"),
+            ([-2, 1], "depends_on_recovery_class"),
+            ([0, 0], "covers_carrying_cost"),
+            ([0, 1], "covers_carrying_cost"),
+        ];
+        for (bounds, expected) in cases {
+            assert_eq!(
+                carrying_cost_coverage(bounds.map(ExactQty::from_integer)).0,
+                expected
+            );
+        }
     }
 
     #[test]
