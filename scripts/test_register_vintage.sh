@@ -382,13 +382,13 @@ rehearse() {
 rehearse positive
 matching_receipts() {
   [[ $code -eq 0 && "$out" == *'"stage":"diff"'*'"census_equal":true,"source_bytes_equal":true'* &&
-    "$out" == *'"historical_pin_equal":true'* ]]
+    "$out" == *'"historical_pin_equal":true'* && "$out" == *'"receipt_bytes_equal":true'* ]]
 }
 check matching_receipts_accepted "exit $code: $err" matching_receipts
 dir_ok="$ws1/corpus_of_input_docs/incoming/case-positive"
 
 invocation_log_refused() {
-  local variant="$1" copy="$scratch/log-$1"
+  local variant="$1" copy="$scratch/log-$1" diagnostic="invocation log"
   mkdir "$copy" || return 1
   cp "$dir_ok/oracle.jsonl" "$dir_ok/run_through.json" "$dir_ok/run_all.json" "$copy/" || return 1
   local log="$dir_ok/log.jsonl"
@@ -399,10 +399,20 @@ invocation_log_refused() {
     bad_time) sed '/"stage":"fmine","mode":"all"/s/"utc":"[^"]*"/"utc":"z"/' "$log" ;;
     boolean_exit) sed 's/"stage":"fmine_exit","mode":"all","exit":0/"stage":"fmine_exit","mode":"all","exit":false/' "$log" ;;
     mismatched_preflight) sed '/"stage":"fmine","mode":"all"/s/"intact":true/"intact":false/' "$log" ;;
+    missing_receipt_digest) sed '/"stage":"fmine_exit","mode":"all"/s/,"receipt_sha256":"[^"]*"//' "$log" ;;
+    replaced_receipt)
+      sed 's/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc/g' \
+        "$dir_ok/run_all.json" >"$copy/run_all.json" || return 1
+      diagnostic="all run receipt differs from its logged SHA-256"
+      cat "$log" ;;
+    edited_receipt)
+      printf ' ' >>"$copy/run_through.json" || return 1
+      diagnostic="through run receipt differs from its logged SHA-256"
+      cat "$log" ;;
   esac >"$copy/log.jsonl"
   local comparison_code=0
   python3 -I "$here/register_vintage.py" diff "$ws1" "$copy" 2026Q2 >"$copy/out" 2>"$copy/err" || comparison_code=$?
-  [[ $comparison_code -eq 1 ]] && has "$copy/err" 'invocation log' && ! has "$copy/out" '"stage":"diff"'
+  [[ $comparison_code -eq 1 ]] && has "$copy/err" "$diagnostic" && ! has "$copy/out" '"stage":"diff"'
 }
 check missing_invocations_cannot_qualify 'a seal and two JSON receipts alone must fail' invocation_log_refused absent
 check failed_invocation_cannot_qualify 'successful receipts with a failed logged exit must fail' invocation_log_refused failed
@@ -410,6 +420,9 @@ check reordered_invocations_cannot_qualify 'the all run cannot start before thro
 check invalid_invocation_utc_cannot_qualify 'an arbitrary string cannot prove UTC ordering' invocation_log_refused bad_time
 check boolean_invocation_exit_cannot_qualify 'a false Boolean is not a logged success code' invocation_log_refused boolean_exit
 check differing_preflights_cannot_qualify 'both starts must refer to the same preflight' invocation_log_refused mismatched_preflight
+check replaced_expanded_receipt_cannot_qualify 'a different root with matching sources and census must fail' invocation_log_refused replaced_receipt
+check edited_bounded_receipt_cannot_qualify 'the digest binds even a whitespace-only receipt edit' invocation_log_refused edited_receipt
+check only_one_receipt_digest_cannot_qualify 'both exits must name a digest if either does' invocation_log_refused missing_receipt_digest
 
 before="$(digest "$dir_ok/run_through.json")"
 run "$ws1" "$dir_ok" "$scratch/record-receipt.json" "$receipt" wrong_census

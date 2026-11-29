@@ -319,28 +319,54 @@ def check_invocation_log(log, seal):
         refuse("the fmine invocation log contains an invalid UTC timestamp", 1)
     if not seal_time < through_time < all_time:
         refuse("the fmine invocation log must show increasing start times after the seal", 1)
-    exit_codes = [events[1].get("exit"), events[3].get("exit")]
+    exits = (events[1], events[3])
+    exit_codes = [event.get("exit") for event in exits]
     if any(type(code) is not int or code != 0 for code in exit_codes):
         refuse("the fmine invocation log must show both successful exits", 1)
+
+    receipt_digests = {}
+    if any("receipt_sha256" in event for event in exits):
+        for event in exits:
+            sha = event.get("receipt_sha256")
+            if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{64}", sha):
+                refuse("the fmine invocation log must show a valid receipt digest for both exits", 1)
+            receipt_digests[event["mode"]] = sha
     through, expanded = events[0], events[2]
     if "preflight" not in through and "preflight" not in expanded:
-        return None  # Earlier receipts record the seal and invocation times without the preflight pin.
+        return None, receipt_digests  # Earlier receipts lack the preflight pin.
     preflight = through.get("preflight")
     if not isinstance(preflight, dict) or preflight != expanded.get("preflight"):
         refuse("the fmine invocation log must show the same preflight at both starts", 1)
-    return preflight
+    return preflight, receipt_digests
+
+
+def read_run_receipt(dir_, mode, sha):
+    try:
+        with open(os.path.join(dir_, f"run_{mode}.json"), "rb") as h:
+            contents = h.read()
+    except OSError as e:
+        refuse(f"cannot read the {mode} run receipt: {e}", 1)
+    if sha is not None and hashlib.sha256(contents).hexdigest() != sha:
+        refuse(f"the {mode} run receipt differs from its logged SHA-256", 1)
+    try:
+        receipt = json.loads(contents)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        refuse(f"the {mode} run receipt is not valid JSON", 1)
+    if not isinstance(receipt, dict):
+        refuse(f"the {mode} run receipt must be a JSON object", 1)
+    return receipt
 
 
 def cmd_diff(ws, dir_, bound):
     log = jsonl(os.path.join(dir_, "log.jsonl"))
     seal, oracle = sealed(dir_, log)
-    preflight = check_invocation_log(log, seal)
+    preflight, receipt_digests = check_invocation_log(log, seal)
     _, registered = registry(ws)
     sealed_files, oracle_ledger, expanded_population = sealed_population(oracle, registered, bound)
     pin, historical = historical_pin(ws, bound, registered)
     if preflight is not None and preflight != preflight_event(seal, pin):
         refuse("the historical pin or oracle seal changed after preflight", 1)
-    runs = {k: json.loads("".join(text_lines(os.path.join(dir_, "run_%s.json" % k)))) for k in ("all", "through")}
+    runs = {mode: read_run_receipt(dir_, mode, receipt_digests.get(mode)) for mode in ("all", "through")}
     for k, v in runs.items():
         if not isinstance(v.get("payload"), dict):
             refuse("the fmine run on %s has no payload (status %s, exit %s)" % (k, v.get("status"),
@@ -388,6 +414,7 @@ def cmd_diff(ws, dir_, bound):
             line(stage=k, item=item)
     line(stage="diff", bound=bound, root_all=pay["all"]["state_root"], root_through=pay["through"]["state_root"],
          census_equal=census_equal, source_bytes_equal=source_bytes_equal,
+         receipt_bytes_equal=True if receipt_digests else None,
          expanded_population_equal=expanded_equal, sealed_census_population_equal=True,
          sealed_new_population_equal=True,
          historical_epoch=pin["registry_epoch"], historical_pin_root=pin["state_root"],

@@ -94,8 +94,11 @@ if [[ "${1:-}" == "--run" ]]; then
     t="$(now)"
     printf '{"stage":"fmine","mode":"%s","utc":"%s","preflight":%s}\n' "$mode" "$t" "$preflight" >>"$dir/log.jsonl"
     code=0
-    "$run_bin" "${args[@]}" >"$dir/run_$mode.json" || code=$?
-    printf '{"stage":"fmine_exit","mode":"%s","exit":%d}\n' "$mode" "$code" | tee -a "$dir/log.jsonl"
+    receipt="$dir/run_$mode.json"
+    "$run_bin" "${args[@]}" >"$receipt" || code=$?
+    receipt_sha256="$(digest "$receipt")"
+    printf '{"stage":"fmine_exit","mode":"%s","exit":%d,"receipt_sha256":"%s"}\n' \
+      "$mode" "$code" "$receipt_sha256" | tee -a "$dir/log.jsonl"
     if ((failed == 0 && code != 0)); then
       failed="$code"
     fi
