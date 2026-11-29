@@ -8,6 +8,7 @@
 //! No affiliation: the issuer's files are public disclosures read as published.
 
 use std::collections::BTreeMap;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use fmine_evidence::{Refusal, RefusalCode};
@@ -23,6 +24,18 @@ pub use fmine_registry::sources::{
 
 use crate::aisc::{ExplanationBasis, IdentityFamily};
 use crate::key::{StatusKind, SubjectStatus};
+
+/// Reads a registered workbook input from a regular file, allowing a link to a regular file.
+/// Callers still check the registered length and digest before using these bytes.
+pub fn read_workbook_source(path: &Path) -> io::Result<Vec<u8>> {
+    if !path.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "registered workbook must be a regular file",
+        ));
+    }
+    std::fs::read(path)
+}
 
 /// A registered explanation for one identity instance whose printed numbers close only when a component
 /// published elsewhere is added (plan §21.6 state (ii)). `basis` says whether an issuer note states the rule.

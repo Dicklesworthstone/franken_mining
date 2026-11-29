@@ -2,9 +2,8 @@
 //!
 //! DESIGN: triage reads only what `fmine doctor` reads and points to it for detail. Of the plan's five triage
 //! items, the one a workspace shows today is the refusal `fmine assure public --issuer <name>` would give: a
-//! registered source that is missing or fails its length or digest check, or an issuer registry that does not
-//! load. `not_covered` names the five items' gaps, so an empty `attention` list never reads as a clean bill for
-//! something triage cannot see.
+//! registered source that is missing, unreadable, or fails its length or digest check, or an issuer registry
+//! that does not load. `not_covered` names the plan items outside this triage view.
 
 use std::path::Path;
 
@@ -48,7 +47,7 @@ fn refusal_ahead(checks: &SourceChecks) -> Option<String> {
             let (registered, present, verified) = source_counts(files);
             (verified < registered).then(|| {
                 format!(
-                    "{} of {registered} registered sources missing, {} failing their length or digest check",
+                    "{} of {registered} registered sources missing, {} unreadable or failing their length or digest check",
                     registered - present,
                     present - verified
                 )
@@ -140,12 +139,16 @@ mod tests {
         assert_eq!(refusal_ahead(&files(&[])), None);
         assert_eq!(
             refusal_ahead(&files(&[[true; 3], [false; 3], [true, true, false]])).as_deref(),
-            Some("1 of 3 registered sources missing, 1 failing their length or digest check")
+            Some(
+                "1 of 3 registered sources missing, 1 unreadable or failing their length or digest check"
+            )
         );
         // DESIGN: a digest that matches at the wrong length still fails; the registry pins both.
         assert_eq!(
             refusal_ahead(&files(&[[true, false, true]])).as_deref(),
-            Some("0 of 1 registered sources missing, 1 failing their length or digest check")
+            Some(
+                "0 of 1 registered sources missing, 1 unreadable or failing their length or digest check"
+            )
         );
         assert_eq!(
             refusal_ahead(&Err("line 3: unknown key".into())).as_deref(),

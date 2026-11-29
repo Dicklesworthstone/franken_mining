@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use fmine_core::hash::sha256;
 use fmine_evidence::{Refusal, RefusalCode};
 use fmine_ledger::verify::verify_segment;
-use fmine_public::sources::{load_issuer_profile, registered_issuers};
+use fmine_public::sources::{load_issuer_profile, read_workbook_source, registered_issuers};
 use fmine_registry::RegistryCatalog;
 use fmine_runtime::obligations::DurableObligationRegistry;
 use fmine_units::ExactQty;
@@ -273,13 +273,16 @@ pub(crate) fn issuer_source_checks(workspace_root: &Path) -> Vec<(String, Source
                     p.sources
                         .iter()
                         .map(|s| {
-                            let check = match std::fs::read(dir.join(&s.file_name)) {
+                            let path = dir.join(&s.file_name);
+                            let check = match read_workbook_source(&path) {
                                 Ok(bytes) => [
                                     true,
                                     bytes.len() as u64 == s.bytes,
                                     sha256(&bytes).to_hex() == s.sha256_hex,
                                 ],
-                                Err(_) => [false; 3],
+                                Err(e) if e.kind() == std::io::ErrorKind::NotFound => [false; 3],
+                                // Record presence only if the path can be observed.
+                                Err(_) => [path.exists(), false, false],
                             };
                             (s.file_name.clone(), check)
                         })
@@ -302,7 +305,7 @@ fn diagnose_issuers(workspace_root: &Path, findings: &mut Vec<String>) -> Vec<St
                     .map(|(file, [present, bytes_ok, digest_ok])| {
                         if *present && (!*bytes_ok || !*digest_ok) {
                             findings.push(format!(
-                                "issuer:{name}:{file}: present corpus file failed byte/digest check"
+                                "issuer:{name}:{file}: present corpus entry unreadable or failed byte/digest check"
                             ));
                         }
                         format!(

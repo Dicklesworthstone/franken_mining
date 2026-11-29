@@ -59,6 +59,7 @@ use crate::mine_stats::{CellRefusal, LabelVocabulary, MineStatsRead, read_mine_s
 pub use crate::sources::load_issuer_profile;
 use crate::sources::{
     ExpectedRoot, IssuerProfile, RegisteredMissingFact, RegisteredReconstruction, SourceKind,
+    read_workbook_source,
 };
 
 /// Converts an extracted cell into a public-basis `Claim<Option<f64>>` (`BD-058`): a number is the issuer's
@@ -343,10 +344,14 @@ pub fn load_registered_sources(
     let mut altered = Vec::new();
     let mut unreadable = Vec::new();
     for src in &profile.sources {
-        let bytes = match std::fs::read(dir.join(&src.file_name)) {
+        let bytes = match read_workbook_source(&dir.join(&src.file_name)) {
             Ok(b) => b,
-            Err(e) => {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 missing.push(format!("{} ({e})", src.file_name));
+                continue;
+            }
+            Err(e) => {
+                unreadable.push(format!("{} ({e})", src.file_name));
                 continue;
             }
         };

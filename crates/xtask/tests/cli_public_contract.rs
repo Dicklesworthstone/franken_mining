@@ -467,6 +467,68 @@ mod tests {
         );
     }
 
+    #[test]
+    fn test_registered_workbook_path_can_be_present_but_unreadable() {
+        let ws = doctor_workspace("doctor-nonregular");
+        let profile = load_issuer_profile(&ws, "synthetic").expect("synthetic registry");
+        let first = &profile.sources[0];
+        let n = profile.sources.len();
+        let path = ws.join(&profile.corpus_dir).join(&first.file_name);
+        let original = path.with_extension("saved");
+        std::fs::rename(&path, &original).expect("set aside the scratch workbook");
+        std::fs::create_dir(&path).expect("place a directory at its registered path");
+
+        let (doctor, _) = invoke(&args(&["doctor"]), &ws);
+        let (triage, _) = invoke(&[], &ws);
+        let issuer_args = args(&["assure", "public", "--issuer", "synthetic"]);
+        let (assurance, _) = invoke(&issuer_args, &ws);
+        let refusal = assurance.refusal.expect("assurance refuses the directory");
+        assert_eq!(
+            refusal.code,
+            RefusalCode::InputMissingOrUnreadable506.as_str()
+        );
+        let expected_counts = format!(
+            "\"sources_registered\":{n},\"sources_present\":{n},\"sources_verified\":{}",
+            n - 1,
+        );
+        let diagnosed = doctor.payload_json.contains(&format!("{expected_counts},"));
+        let triaged = triage
+            .payload_json
+            .contains(&format!("{expected_counts}}}"));
+        let refused = refusal
+            .what
+            .contains(&format!("unreadable: {}", first.file_name));
+        assert!(
+            diagnosed && triaged && refused,
+            "doctor: {}\ntriage: {}\nassurance: {}",
+            doctor.payload_json,
+            triage.payload_json,
+            refusal.what,
+        );
+        assert!(doctor.payload_json.contains(&format!(
+            "{{\"file\":\"{}\",\"present\":true,\"bytes_ok\":false,\"digest_ok\":false}}",
+            first.file_name
+        )));
+        assert!(
+            refusal
+                .what
+                .contains("registered workbook must be a regular file")
+        );
+
+        #[cfg(unix)]
+        {
+            std::fs::rename(&path, path.with_extension("directory"))
+                .expect("set aside the directory");
+            std::os::unix::fs::symlink(&original, &path).expect("link to the regular workbook");
+            let (assurance, _) = invoke(&issuer_args, &ws);
+            assert_eq!((assurance.exit_code, assurance.status), (0, "ok"));
+            let (doctor, _) = invoke(&args(&["doctor"]), &ws);
+            assert!(doctor.payload_json.contains(&format!(
+                "\"sources_registered\":{n},\"sources_present\":{n},\"sources_verified\":{n},"
+            )));
+        }
+    }
+
     /// BD-339.S2: a digest mismatch is a diagnosis, not a refusal.
     #[test]
     fn test_doctor_never_refuses_on_digest_mismatch() {
