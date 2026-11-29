@@ -813,16 +813,13 @@ fn finding(
         later: Vec::new(),
         candidates: Vec::new(),
     };
-    let links: Vec<_> = link_set
-        .iter()
-        .filter(|l| l.label.0 <= n.span.0 && n.span.1 <= l.label.1)
-        .collect();
-    if links.len() != 1 {
+    // `links` returns disjoint labels in order: only the first ending at or after the number can hold it.
+    let at = link_set.partition_point(|l| l.label.1 < n.span.1);
+    let Some(link) = link_set.get(at).filter(|l| l.label.0 <= n.span.0) else {
         f.verdict = Verdict::Uncited;
         f.reason = "claim_link_required";
         return f;
-    }
-    let link = links[0];
+    };
     f.claim_id = Some(link.id.clone());
     let Some(candidates) = index.ids.get(&link.id).filter(|c| c.len() == 1) else {
         f.verdict = Verdict::Ambiguous;
@@ -925,18 +922,19 @@ fn finding(
     f
 }
 
+/// `ctx` is the statement's uncited context, which is the same for every number in it.
 fn discover(
     n: &NumberToken,
     offset: usize,
     text: &str,
     tokens: &[Token],
     index: &Index<'_>,
+    ctx: &Context,
 ) -> LintFinding {
     let mut f = finding(n, offset, text, tokens, &[], index);
     f.mode = LintMode::Discovered;
     f.verdict = Verdict::Unchecked;
     f.reason = "unsupported_discovery_predicate";
-    let ctx = context(text, tokens, &[], index);
     if !ctx.supported
         || n.range_with.is_some()
         || !matches!(
@@ -959,7 +957,7 @@ fn discover(
     {
         return f;
     }
-    if ctx.subjects.len() != 1 || ctx.periods.len() != 1 || !has_unit(&ctx, n, ctx.metrics[0]) {
+    if ctx.subjects.len() != 1 || ctx.periods.len() != 1 || !has_unit(ctx, n, ctx.metrics[0]) {
         f.verdict = Verdict::Ambiguous;
         f.reason = "complete_equality_context_required";
         return f;
@@ -970,7 +968,7 @@ fn discover(
         return f;
     };
     let m = ctx.metrics[0];
-    if missing_basis(&ctx, m).is_some() {
+    if missing_basis(ctx, m).is_some() {
         f.verdict = Verdict::Ambiguous;
         f.reason = "explicit_discovery_basis_required";
         return f;
@@ -984,8 +982,8 @@ fn discover(
         .flatten()
         .copied()
         .filter(|c| {
-            units_match(&ctx, n, c, m)
-                && basis_findings(&ctx, c, m).iter().all(|(_, reason)| {
+            units_match(ctx, n, c, m)
+                && basis_findings(ctx, c, m).iter().all(|(_, reason)| {
                     matches!(
                         *reason,
                         "registered_printed_basis_conflict" | "source_credit_basis_unstated"
@@ -1051,17 +1049,16 @@ fn lint(draft: &str, claims: &[KeyedCell], mode: LintMode) -> LintReport {
         }
         let tokens = tokenize(text);
         let links = links(text);
+        let ctx = (mode == LintMode::Discovered && links.is_empty() && !text.contains("fmine:"))
+            .then(|| context(text, &tokens, &[], &index));
         let before = report.findings.len();
         for token in &tokens {
             match token {
-                Token::Number(n) => report.findings.push(
-                    if mode == LintMode::Discovered && links.is_empty() && !text.contains("fmine:")
-                    {
-                        discover(n, span.0, text, &tokens, &index)
-                    } else {
-                        finding(n, span.0, text, &tokens, &links, &index)
-                    },
-                ),
+                Token::Number(n) => report.findings.push(if let Some(ctx) = &ctx {
+                    discover(n, span.0, text, &tokens, &index, ctx)
+                } else {
+                    finding(n, span.0, text, &tokens, &links, &index)
+                }),
                 Token::UnsupportedNumber {
                     span: s,
                     raw,
