@@ -37,8 +37,9 @@ jobs:
   ubuntu:
     name: real files (ubuntu-latest)
     runs-on: ubuntu-latest
-    # The stages took 58 min before test_cli on 2026-11-27, live_leaves 38 of them; the rest add about 13.
-    timeout-minutes: 120
+    # The first green run since 2026-11-09 (ci:46030538380, 2026-11-27) took 106 min: test_public_integration 32,
+    # live_leaves 64, the rest 10. 180 leaves room for a slower runner.
+    timeout-minutes: 180
     outputs:
       root: ${{ steps.run.outputs.root }}
       root_q3: ${{ steps.run.outputs.root_q3 }}
@@ -92,7 +93,7 @@ jobs:
     name: real files (macos-15)
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.corrupt_one_cached_file)
     runs-on: macos-15
-    timeout-minutes: 120
+    timeout-minutes: 180
     outputs:
       root: ${{ steps.run.outputs.root }}
       root_q3: ${{ steps.run.outputs.root_q3 }}
