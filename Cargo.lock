@@ -1008,6 +1008,7 @@ dependencies = [
 name = "fmine-projection"
 version = "0.1.0"
 dependencies = [
+ "fmine-claim",
  "fmine-core",
  "fmine-drill",
  "fmine-evidence",

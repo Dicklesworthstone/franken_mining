@@ -11,6 +11,7 @@ description = "Projector framework and the fsqlite drillhole projection: derived
 workspace = true
 
 [dependencies]
+fmine-claim = { path = "../fmine-claim" }
 fmine-core = { path = "../fmine-core" }
 fmine-drill = { path = "../fmine-drill" }
 fmine-evidence = { path = "../fmine-evidence" }

@@ -13,3 +13,5 @@ pub mod drill;
 pub mod lineage;
 pub mod mark;
 pub mod projection;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod search;
