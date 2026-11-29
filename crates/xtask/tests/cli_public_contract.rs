@@ -278,7 +278,7 @@ mod tests {
     /// bd-306n.3 over the real workbooks: one line per workbook, then a summary. Run at the 2026Q2 bound, so a
     /// later quarter's registry row changes neither the file set nor E822's count.
     #[test]
-    #[ignore = "needs the registered Barrick workbooks (through 2026Q2) under corpus_of_input_docs/downloaded_docs"]
+    #[ignore = "needs the registered Barrick workbooks (through 2026Q2) under corpus_of_input_docs/downloaded/mine_stats/"]
     fn test_assure_public_reports_every_barrick_instance_as_issuer_assertion() {
         let root = workspace_root();
         let (cmd, _, ws) = parse_args(

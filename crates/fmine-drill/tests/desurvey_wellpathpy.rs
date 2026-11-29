@@ -4,8 +4,8 @@
 //!
 //! Seven holes from the collar: gentle 30 m legs, severe curvature on irregular legs from 3.5 m to 60 m (up to
 //! 27.8° in one leg), an azimuth that crosses north, a near-vertical hole whose azimuth jumps at every station,
-//! an up-hole, a turn within 2° of horizontal and a 2 km hole. At each of 991 depths, `Trace::at` must lie within 1 mm per
-//! 1,000 m along the hole of wellpathpy's point, plus 10 nm for rounding at UTM-sized coordinates.
+//! an up-hole, a turn within 2° of horizontal and a 2 km hole. At each of 991 depths, `Trace::at` must lie within
+//! 1 mm per 1,000 m along the hole of wellpathpy's point, plus 10 nm for rounding at UTM-sized coordinates.
 
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 

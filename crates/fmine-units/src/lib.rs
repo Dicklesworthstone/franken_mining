@@ -1182,7 +1182,7 @@ mod tests {
                 2 => (wide(next() >> 1, next()), u128::from(next())),
                 _ => (wide(next() >> 1, next()), wide(next() >> 1, next())),
             };
-            // A shared factor below 2^20 on operands below 2^99, so the gcd is often more than 1 and the 64-bit
+            // A shared factor of at most 2^20 on operands below 2^99, so the gcd is often more than 1 and the 64-bit
             // finish starts mid-way.
             let k = u128::from(next() >> 44) + 1;
             for (a, b) in [

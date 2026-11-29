@@ -1,5 +1,6 @@
 //! Displayed values of numeric cells (bd-jg43.2): the subset of the number-format grammar that the registered
-//! files use, interpreted exactly on the stored decimal text. Pure functions, no I/O.
+//! files use, interpreted exactly on the stored decimal text. Pure functions, no I/O; `display` keeps each thread's
+//! parsed codes in a cache, which does not change what it returns.
 //!
 //! A code splits on `;` outside quotes, escapes (`\x`), padding (`_x`), fill (`*x`) and brackets. It may have
 //! up to four sections; the fourth is text and is not read. Each of the first three is read for the digit

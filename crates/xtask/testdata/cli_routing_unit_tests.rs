@@ -63,7 +63,7 @@ mod tests {
 
     /// BD-274 over the real workbooks: the gate-eligible run's payload ends with the seven published cut-offs.
     #[test]
-    #[ignore = "needs the registered Barrick workbooks (through 2026Q2) under corpus_of_input_docs/downloaded_docs"]
+    #[ignore = "needs the registered Barrick workbooks (through 2026Q2) under corpus_of_input_docs/downloaded/mine_stats/"]
     fn test_assure_public_issuer_run_carries_the_published_cutoffs() {
         let env = envelope_for(&[
             "assure",
