@@ -4269,11 +4269,14 @@ Sources: R4 (the FA fit, read at FA `53c6e953`), B4 §5 (bridge design) and B3 �
 
 ### 21.1 Doctrine
 
-1. **FA is FrankenMining's only book of record.** FrankenMining never computes an authoritative balance.
-   Balances are FA folds, read through certified reads and cited by certificate (FACT, R4 §7.1). At a company
-   that already runs an ERP, the ERP stays the statutory ledger, and FA is a reconciling analytical book that must
-   agree with the ERP's trial balance; every difference is a cited register item, and Workpapers support entries
-   the controllers post in their own ERP (DESIGN, §1.5).
+1. **Book-scoped ledger of record (`ADR-ERP-MIRROR-01`, DESIGN, §1.5).** In a book whose `ledger_of_record` is `fa`,
+   FA is FrankenMining's only book of record: FrankenMining never computes an authoritative balance, and balances are
+   FA folds read through certified reads and cited by certificate (FACT, R4 §7.1). In a book whose `ledger_of_record`
+   is `erp:<system>` (for example at an issuer running SAP S/4HANA; FACT, E024; no affiliation implied), the ERP stays
+   the statutory ledger and FA is a reconciling analytical book: the ERP mirror is the sole trunk channel, FM-prepared
+   entries enter FA trunk only as controllers post them in their ERP and the mirror imports them, Workpapers attach as
+   evidence matched by origin token, and every difference is a cited exception register item. FrankenMining never
+   replaces or writes to the ERP.
 2. **FrankenMining owns operational truth and estimates; FA owns the mechanical record.** Every FrankenMining
    estimate that moves money enters FA as a certified computation document (`Workpaper`) on the entry it supports.
    This covers NRV, depletion rates, ARO PV, impairment, MTM, stream drawdown, royalties and survey true-ups.
@@ -4321,7 +4324,8 @@ Sources: R4 (the FA fit, read at FA `53c6e953`), B4 §5 (bridge design) and B3 �
 - When the company is JV operator, each JV entity has its own book, and partners receive `.fab` bundles verifiable
   with `fa-verify`. When the company is a non-operating partner, the operator's certified statements are imported
   as evidence.
-- `registries/books.toml` maps (site, legal entity) → books.
+- `franken_accounting/registries/books.toml` maps `(site, legal_entity)` → books and carries
+  `ledger_of_record = "fa" | "erp:<system>"`, fixed for the life of each book (`ADR-ERP-MIRROR-01`, DESIGN).
 
 **21.3.3 Granularity (DESIGN).**
 - **One external-subledger summary per (site, flow family, month, book).** The flow families are:
@@ -4358,6 +4362,10 @@ Planned ─prepare─▶ Prepared{workpaper_digest, payload}
             │timeout  ─▶ Indeterminate ─reconcile by key─▶ Committed | Planned
 Committed ─recompute differs─▶ Drift ─▶ Replace (open period: Reversal + Replacement, g+1)
                                     └▶ Adjusting EstimateChange (closed period, new slot)
+
+ERP-mode branch (`ledger_of_record = "erp:<system>"`; never reaches `Planned@FA` or `Committed`; ADR-ERP-MIRROR-01):
+Planned ─prepare─▶ Prepared ─import─▶ Imported ─review─▶ Reviewed
+  ─hand-off─▶ HandedToController{token} ─reconcile─▶ MatchedInErp{sap_doc_refs} | Exception{kind}
 ```
 
 **21.3.5 The evidence grading triple (B4 §5.5).** Every summary entry cites three things:
@@ -4396,6 +4404,7 @@ and stays correct afterwards:
 | FA-ACC-11 | A second `fad` on the same book | `FA-REF-018`, exit 6; the bridge degrades to the outbox |
 | FA-ACC-12 | Kill `fad` between dry-run and commit, over 1,000 LabRuntime seeds | No duplicate; plan invalidated → replan |
 | FA-ACC-13 | `PostBatch` whose members are external-subledger summaries | Accept, or document per-entry posting (OPEN-B4-03) |
+| FA-ACC-14 | `fa assert-balance` exact and ±1 minor unit | Exact attests; ±1 refuses `FA-REF-140`, unchanged fold |
 
 ✖ **KILL-1 (FA scale and fit; the single definition, cited by §37.3).** Two triggers, two tiers of fallback:
 - **(a) Scale, month 9.** FA-ACC-09 fails at the FA rev pinned by month 9 (p99 > 10 s at 10⁵ entries) →
@@ -7286,7 +7295,7 @@ It is std-only, small (budget 12k) and has its own conformance fixtures.
 | INT-AS-001 | asupersync 0.5.0 | The nine admission criteria below (from FSS-DD §2.9); one asupersync package id per posture | §27.5 |
 | INT-AS-SEC-001 | asupersync 0.5.0 | Mitigation tests for defects S3(a)–(d) | §31.4 |
 | INT-ATP-001 | ATP | QUIC/TLS only; chunk-receipt resume without the 0.6.0 journal; lab partition matrix green | §26.7, §31.4 |
-| INT-FA-001 | franken_accounting | FA-ACC-01…13 green at the pinned FA revision | §21.3 |
+| INT-FA-001 | franken_accounting | FA-ACC-01…14 green at the pinned FA revision | §21.3 |
 | INT-FSQL-001 | frankensqlite | The ten admission criteria below (from FSS-DD §3.10), in the projection role; R-tree bbox p99 ≤ 50 ms over 10⁷ intervals | §27.4 |
 | INT-FGDB-001 | frankengraphdb | Projection only; certified replay; measured benefit on 3 named queries (else KILL-2) | §27.4 |
 | INT-FSEARCH-001 | frankensearch | quill + hash/model2vec only; no ort/fastembed; wall-scoped indexes | §27.4 |
@@ -8262,10 +8271,10 @@ structured logs (§33.5). A bead that would exceed its crate's budget needs a BU
 | BD-215 | `fa --json` subprocess client in FinanceBridgeRegion | BD-214, BD-077 | FA-ACC-01 |
 | BD-216 | Signed intent outbox and replay | BD-215 | PO-BED-10 over 1,000 seeds |
 | BD-217 | Merkle folding into ≤ 128 rows / 32 legs / 8 KiB (FMT-POST-1) | BD-214, BD-083 | FA-ACC-04 |
-| BD-218 | GATE-POST-01: 3 sites × 3 months synthetic close | BD-216, BD-217, BD-134 | Gate record PASS |
+| BD-218 | GATE-POST-01: 3 sites × 3 months synthetic close | BD-216, BD-217, BD-134, NEW-fa-sap | Gate record PASS |
 | BD-219 | Metal-accounting subledger | BD-147, BD-026 | Exact balances |
 | BD-220 | Domain-pack NRV and stockpile costing slice | BD-219 | Known answers |
-| BD-221 | Synthetic FA book reproduces AISC variants to $0.01/oz | BD-061, BD-134 | GATE-BULL-02 |
+| BD-221 | Synthetic FA book reproduces AISC variants to $0.01/oz | BD-061, BD-134, NEW-fa-sap | GATE-BULL-02 |
 | BD-222 | Reserves register, CompetentPersonAct, roll-forward | BD-040, BD-084 | PO-HALL-2 |
 | BD-223 | Classification support pack (no class labels) | BD-222, BD-174 | Pack renders; G-HALL checks |
 | BD-224 | Independent QP replay harness from the snapshot triple | BD-223, BD-140 | Harness ready; GATE-HALL-02 closes with GATE-STRATA-G5 (BD-269) |
@@ -8278,6 +8287,7 @@ structured logs (§33.5). A bead that would exceed its crate's budget needs a BU
 | BD-342 | Guidance completion test: required remaining production and AISC numerator from year-to-date actuals, tested against the site's own quarterly envelope and its technical-report nameplate | BD-341, BD-340 | North Mara H1 2026 (E587) reproduced; seasonality labelled; every result names its envelope tier |
 | BD-346 | JV mirror: one asset as reported by both partners (NGM and Pueblo Viejo with Newmont, Kibali with AngloGold Ashanti); consistent, explained, conflict or refused per metric at the coarsest common perimeter | BD-340, BD-332, BD-273 | Production mirrors for FY2023–FY2025 reproduce both filings' cells |
 | BD-355 | Comparability engine: per-issuer definition rows from each issuer's own non-GAAP reconciliation; rank intervals; checks of comparative claims; no bridge transferred between assets | BD-346 | Synthetic claim set classified correctly; refusals name the missing definition |
+| NEW-fa-sap | One channel per amount: SAP-mirror rule (`bd-l7mc`) | BD-214, BD-215, BD-213 | FA-ACC-14, I1–I3 PASS |
 
 ### WP-14 · Helm (epics)
 
@@ -8775,6 +8785,7 @@ Each row is an ask with FrankenMining's interim posture and the switch-over rule
 | FD-FA-14 | franken_accounting | SoD with authenticated principals (V19) | P0 for production | Draft books only | V19 verified |
 | FD-FA-15 | franken_accounting | `PostBatch` with external-subledger members (FA-ACC-13; OPEN-B4-03) | P1 | Per-entry posting | Accepted by FA |
 | FD-FA-16 | franken_accounting | Explain and fix O(n) per-post growth (OPEN-BULL-2) | P0 for scale | Monthly posting, ≤ 300 publications per book (KILL-1 (a)) | FA-ACC-09 passes |
+| FD-FA-17 | franken_accounting | ERP-mirror open-period import (F.2.2) | OPEN | Mirror via `fa --json` | FA-ACC-14 |
 | FD-FSIM-01 | frankensim | Rock, ore, mineral, soil, slurry, tailings, liner and Bond Wi bundles in the v8 pack schema (sealed-corpus clause already met upstream; see F.2.1) | P2 (recommended down from P1; owner decides) | `fmine-materials` sealed private corpus | — |
 | FD-FSIM-02 | frankensim | Mohr–Coulomb and Hoek–Brown `SmallStrainLaw` implementations in `fs-material`, plus a locking-free element (mixed/B-bar) and limit-load continuation in `fs-solid` for SSR (see F.2.1) | P2 (recommended down from P1; owner decides) | LEM only; numerical analysis as attested external results (KILL-HIGH-2) | GATE-FSIM-RECONV plus benchmark parity |
 | FD-FSIM-03 | frankensim | Unconfined (Richards) seepage and coupled consolidation (see F.2.1) | P2 (recommended down from P1; owner decides) | `fmine-geotech::pore` quasi-3-D model | As above |
@@ -8825,6 +8836,20 @@ rows. Re-read at each `GATE-FSIM-DRIFT` review (§27.1; OPEN: assign a recurring
   `20463525d:crates/fs-thermochem/src/lib.rs:674-681`). No bead consumes it (Crucible uses validity-boxed cards,
   §17.1/§17.3; ARD uses static acid–base accounting, §18.5). Trigger to file an ask: the first Crucible or
   Freeboard bead that requires a condensed/aqueous thermodynamic solver.
+
+#### F.2.2 franken_accounting ERP-mirror ask (`FD-FA-17`; `FACT` / `DESIGN`, `ADR-ERP-MIRROR-01`)
+
+- **Ask:** a recurring ERP-mirror import verb accepting SAF-T (`oecd_saft_v2`) and CSV-GL (`csv_gl_v1`) as entries
+  into open periods.
+- **Verified pin facts (`FACT`, FA pin `41363acb` from `franken-stack.lock`):** both `oecd_saft_v2`
+  (`41363acb:registries/formats.toml:79-84`) and `csv_gl_v1` (`41363acb:registries/formats.toml:105-110`) are
+  registered as `direction = "both"`, but `fa-cli` calls their readers (`fa_formats::saft::read_saft_xml` and
+  `fa_formats::csv_gl::read_csv_gl`) only in `verify_export` to re-read FA's own exports
+  (`41363acb:crates/fa-cli/src/export.rs:847,921-922`).
+- **Interim posture (`DESIGN`):** `fmine-fa-bridge` posts one balanced mirror entry per `(book, company_code, period)`
+  through `fa --json`.
+- **Switch-over rule (`DESIGN`):** the FA recurring mirror-import verb is accepted and `FA-ACC-14` passes.
+- **Priority (`OPEN`):** owner decides (recommended `P1`; see `docs/adr/ADR-ERP-MIRROR-01.md`).
 
 ## Appendix G · Evidence register index
 
