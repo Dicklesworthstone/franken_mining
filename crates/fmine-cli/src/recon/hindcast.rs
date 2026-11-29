@@ -1,5 +1,6 @@
 //! DESIGN (BD-161): rolling-origin reconciliation predictions and separately pinned outcome scores.
-//! Determinism: DeterministicPerIsa; exact source hashes accompany the historical forecast receipts.
+//! Determinism: DeterministicPerIsa
+//! Exact source hashes accompany the historical forecast receipts.
 
 mod input;
 

@@ -1,5 +1,6 @@
 //! Declared, row-addressed inputs for rolling reconciliation hindcasts (`BD-161`).
-//! Determinism: Exact; row identities use sorted fields, never the future-inclusive file digest.
+//! Determinism: Exact
+//! Row identities are derived from their own sorted fields.
 
 use std::collections::{BTreeMap, BTreeSet};
 
