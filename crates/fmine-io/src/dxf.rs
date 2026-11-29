@@ -5,9 +5,19 @@
 //! - `HEADER`: `$ACADVER`, `$INSUNITS` (Autodesk unit codes; explicit unit reporting, never silent
 //!   feet-to-metres conversion);
 //! - `ENTITIES`: `3DFACE` (triangles and quads split consistently into two triangles), `LINE`,
-//!   `POINT`, `LWPOLYLINE` (2D + elevation, open or closed; non-zero bulge explicitly refused so
-//!   curved arcs are never silently chord-approximated), and `POLYLINE` / `VERTEX` / `SEQEND`
-//!   (both 3D polylines and `PFACE` polyface meshes).
+//!   `POINT`, `LWPOLYLINE` (2D + elevation, open or closed), and `POLYLINE` / `VERTEX` / `SEQEND`
+//!   (2D and 3D polylines and `PFACE` polyface meshes), all in world coordinates (WCS).
+//! - A 2D polyline (`LWPOLYLINE`, or `POLYLINE` without flag 8, 16 or 64) lies in its object
+//!   coordinate system (OCS) at its elevation: a 2D `POLYLINE`'s elevation is its own group 30,
+//!   and a vertex's z where that is 0. Extrusion +Z is WCS, and -Z (a mirrored entity) puts OCS
+//!   (x, y, z) at WCS (-x, y, -z), by DXF's arbitrary-axis rule. Any other extrusion is refused.
+//! - Refused rather than approximated: a non-zero bulge (an arc segment) on any polyline vertex, and
+//!   a curve- or spline-fit `POLYLINE` (flag 2 or 4), whose vertex list mixes frame control points
+//!   with the drawn curve.
+//! - Skipped and named in `skipped_entity_types`: other entity types, polygon-mesh `POLYLINE`s
+//!   (flag 16), as `POLYLINE (polygon mesh)`, and every paper-space entity (group 67 = 1), as
+//!   `<type> (paper space)`. Only the `ENTITIES` section is read, so blocks are not expanded.
+//! - `tests/dxf_ezdxf.rs` holds the reader to ezdxf 1.4.5's reading of nine files it wrote.
 //!
 //! Security & honesty invariants:
 //! - Hard byte (`MAX_DXF_BYTES`), entity (`MAX_DXF_ENTITIES`), and vertex (`MAX_DXF_VERTICES`) caps
@@ -98,6 +108,8 @@ pub enum DxfError {
     MalformedGroupPair { line: usize, detail: String },
     NonFiniteCoordinate { line: usize, detail: String },
     UnsupportedBulge { line: usize, layer: String },
+    UnsupportedExtrusion { line: usize, layer: String },
+    UnsupportedFitPolyline { line: usize, layer: String },
     InvalidPolyfaceIndex { line: usize, detail: String },
     UndeclaredOrNonMetricUnits { declared: Option<DxfUnits> },
     EmptySurface,
@@ -150,8 +162,22 @@ impl fmt::Display for DxfError {
             Self::UnsupportedBulge { line, layer } => {
                 write!(
                     f,
-                    "DXF LWPOLYLINE on layer '{layer}' at line {line} contains non-zero bulge arc; \
+                    "DXF polyline on layer '{layer}' at line {line} contains non-zero bulge arc; \
                      refusing silent chord approximation"
+                )
+            }
+            Self::UnsupportedExtrusion { line, layer } => {
+                write!(
+                    f,
+                    "DXF polyline on layer '{layer}' at line {line} lies in a plane tilted from \
+                     world XY (extrusion neither +Z nor -Z); refusing to place it"
+                )
+            }
+            Self::UnsupportedFitPolyline { line, layer } => {
+                write!(
+                    f,
+                    "DXF POLYLINE on layer '{layer}' at line {line} is curve- or spline-fit; its \
+                     vertices mix frame control points with the drawn curve, so it is refused"
                 )
             }
             Self::InvalidPolyfaceIndex { line, detail } => {
@@ -309,6 +335,54 @@ fn same_point_bits(a: [f64; 3], b: [f64; 3]) -> bool {
     a[0] == b[0] && a[1] == b[1] && a[2] == b[2]
 }
 
+/// The object coordinate system of a 2D polyline, from its extrusion (groups 210/220/230).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ocs {
+    /// Extrusion +Z: OCS is WCS.
+    World,
+    /// Extrusion -Z: the arbitrary-axis rule gives OCS axes (-1, 0, 0), (0, 1, 0), (0, 0, -1).
+    Mirrored,
+}
+
+impl Ocs {
+    fn of(extrusion: [f64; 3], line: usize, layer: &str) -> Result<Self, DxfError> {
+        match extrusion {
+            [x, y, z] if x == 0.0 && y == 0.0 && z == 1.0 => Ok(Self::World),
+            [x, y, z] if x == 0.0 && y == 0.0 && z == -1.0 => Ok(Self::Mirrored),
+            _ => Err(DxfError::UnsupportedExtrusion {
+                line,
+                layer: layer.to_string(),
+            }),
+        }
+    }
+
+    fn to_wcs(self, [x, y, z]: [f64; 3]) -> [f64; 3] {
+        match self {
+            Self::World => [x, y, z],
+            Self::Mirrored => [-x, y, -z],
+        }
+    }
+}
+
+/// The index of the next group pair with code 0 at or after `i`.
+fn next_entity(pairs: &[GroupPair<'_>], mut i: usize) -> usize {
+    while i < pairs.len() && pairs[i].code != 0 {
+        i += 1;
+    }
+    i
+}
+
+/// Whether the entity whose group pairs start at `i` is in paper space (group 67 not 0).
+fn in_paper_space(pairs: &[GroupPair<'_>], mut i: usize) -> Result<bool, DxfError> {
+    while i < pairs.len() && pairs[i].code != 0 {
+        if pairs[i].code == 67 {
+            return Ok(parse_i32(pairs[i].value, pairs[i].line)? != 0);
+        }
+        i += 1;
+    }
+    Ok(false)
+}
+
 fn tokenize_ascii_dxf(bytes: &[u8]) -> Result<Vec<GroupPair<'_>>, DxfError> {
     if bytes.len() > MAX_DXF_BYTES {
         return Err(DxfError::ByteBudgetExceeded {
@@ -419,6 +493,23 @@ pub fn parse_ascii_dxf(bytes: &[u8], crs_id: CrsId) -> Result<DxfDocument, DxfEr
                     let entity_type = pairs[i].value.trim().to_ascii_uppercase();
                     let entity_line = pairs[i].line;
                     i += 1;
+
+                    if in_paper_space(&pairs, i)? {
+                        skipped_entity_types.insert(format!("{entity_type} (paper space)"));
+                        i = next_entity(&pairs, i);
+                        // A POLYLINE's VERTEX records and its SEQEND belong to it.
+                        while entity_type == "POLYLINE" && i < pairs.len() {
+                            let sub = pairs[i].value.trim().to_ascii_uppercase();
+                            if sub != "VERTEX" && sub != "SEQEND" {
+                                break;
+                            }
+                            i = next_entity(&pairs, i + 1);
+                            if sub == "SEQEND" {
+                                break;
+                            }
+                        }
+                        continue;
+                    }
 
                     match entity_type.as_str() {
                         "POINT" => {
@@ -540,6 +631,7 @@ pub fn parse_ascii_dxf(bytes: &[u8], crs_id: CrsId) -> Result<DxfDocument, DxfEr
                             let mut layer = "0".to_string();
                             let mut closed = false;
                             let mut elevation = 0.0_f64;
+                            let mut extrusion = [0.0, 0.0, 1.0];
                             let mut xy: Vec<[f64; 2]> = Vec::new();
                             let mut cur_x: Option<f64> = None;
                             let mut cur_y: Option<f64> = None;
@@ -548,6 +640,9 @@ pub fn parse_ascii_dxf(bytes: &[u8], crs_id: CrsId) -> Result<DxfDocument, DxfEr
                                 match p.code {
                                     8 => layer = p.value.trim().to_string(),
                                     38 => elevation = parse_f64_finite(p.value, p.line)?,
+                                    210 => extrusion[0] = parse_f64_finite(p.value, p.line)?,
+                                    220 => extrusion[1] = parse_f64_finite(p.value, p.line)?,
+                                    230 => extrusion[2] = parse_f64_finite(p.value, p.line)?,
                                     70 => {
                                         let flags = parse_i32(p.value, p.line)?;
                                         closed = (flags & 1) != 0;
@@ -583,7 +678,11 @@ pub fn parse_ascii_dxf(bytes: &[u8], crs_id: CrsId) -> Result<DxfDocument, DxfEr
                                     limit: MAX_DXF_VERTICES,
                                 });
                             }
-                            let verts = xy.into_iter().map(|[x, y]| [x, y, elevation]).collect();
+                            let ocs = Ocs::of(extrusion, entity_line, &layer)?;
+                            let verts = xy
+                                .into_iter()
+                                .map(|[x, y]| ocs.to_wcs([x, y, elevation]))
+                                .collect();
                             polylines.push(DxfPolyline {
                                 layer,
                                 closed,
@@ -593,16 +692,36 @@ pub fn parse_ascii_dxf(bytes: &[u8], crs_id: CrsId) -> Result<DxfDocument, DxfEr
                         "POLYLINE" => {
                             let mut layer = "0".to_string();
                             let mut poly_flags = 0_i32;
+                            let mut elevation = 0.0_f64;
+                            let mut extrusion = [0.0, 0.0, 1.0];
                             while i < pairs.len() && pairs[i].code != 0 {
-                                match pairs[i].code {
-                                    8 => layer = pairs[i].value.trim().to_string(),
-                                    70 => poly_flags = parse_i32(pairs[i].value, pairs[i].line)?,
+                                let p = pairs[i];
+                                match p.code {
+                                    8 => layer = p.value.trim().to_string(),
+                                    70 => poly_flags = parse_i32(p.value, p.line)?,
+                                    30 => elevation = parse_f64_finite(p.value, p.line)?,
+                                    210 => extrusion[0] = parse_f64_finite(p.value, p.line)?,
+                                    220 => extrusion[1] = parse_f64_finite(p.value, p.line)?,
+                                    230 => extrusion[2] = parse_f64_finite(p.value, p.line)?,
                                     _ => {}
                                 }
                                 i += 1;
                             }
                             let is_polyface = (poly_flags & 64) != 0;
+                            let is_mesh = !is_polyface && (poly_flags & 16) != 0;
+                            let is_2d = !is_polyface && !is_mesh && (poly_flags & 8) == 0;
                             let is_closed = (poly_flags & 1) != 0;
+                            if !is_polyface && !is_mesh && (poly_flags & 6) != 0 {
+                                return Err(DxfError::UnsupportedFitPolyline {
+                                    line: entity_line,
+                                    layer,
+                                });
+                            }
+                            let ocs = if is_2d {
+                                Ocs::of(extrusion, entity_line, &layer)?
+                            } else {
+                                Ocs::World
+                            };
                             let mut mesh_verts: Vec<[f64; 3]> = Vec::new();
                             let mut poly_verts: Vec<[f64; 3]> = Vec::new();
                             let mut seen_seqend = false;
@@ -640,6 +759,14 @@ pub fn parse_ascii_dxf(bytes: &[u8], crs_id: CrsId) -> Result<DxfDocument, DxfEr
                                         20 => pt[1] = parse_f64_finite(p.value, p.line)?,
                                         30 => pt[2] = parse_f64_finite(p.value, p.line)?,
                                         70 => vflags = parse_i32(p.value, p.line)?,
+                                        42 if !is_polyface && !is_mesh => {
+                                            if parse_f64_finite(p.value, p.line)? != 0.0 {
+                                                return Err(DxfError::UnsupportedBulge {
+                                                    line: p.line,
+                                                    layer,
+                                                });
+                                            }
+                                        }
                                         71 => fidx[0] = parse_i32(p.value, p.line)?,
                                         72 => fidx[1] = parse_i32(p.value, p.line)?,
                                         73 => fidx[2] = parse_i32(p.value, p.line)?,
@@ -697,7 +824,13 @@ pub fn parse_ascii_dxf(bytes: &[u8], crs_id: CrsId) -> Result<DxfDocument, DxfEr
                                             limit: MAX_DXF_VERTICES,
                                         });
                                     }
-                                    poly_verts.push(pt);
+                                    if is_2d {
+                                        // ezdxf's rule: the polyline's elevation, else the vertex's z.
+                                        let z = if elevation != 0.0 { elevation } else { pt[2] };
+                                        poly_verts.push(ocs.to_wcs([pt[0], pt[1], z]));
+                                    } else {
+                                        poly_verts.push(pt);
+                                    }
                                 }
                             }
                             if !seen_seqend {
@@ -706,7 +839,9 @@ pub fn parse_ascii_dxf(bytes: &[u8], crs_id: CrsId) -> Result<DxfDocument, DxfEr
                                     detail: "unterminated POLYLINE missing SEQEND".to_string(),
                                 });
                             }
-                            if !is_polyface {
+                            if is_mesh {
+                                skipped_entity_types.insert("POLYLINE (polygon mesh)".to_string());
+                            } else if !is_polyface {
                                 polylines.push(DxfPolyline {
                                     layer,
                                     closed: is_closed,

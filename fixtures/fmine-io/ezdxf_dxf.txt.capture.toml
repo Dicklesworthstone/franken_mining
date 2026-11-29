@@ -1,0 +1,25 @@
+# Capture record (§33.2) for ezdxf_dxf.txt: nine DXF files written by ezdxf, each followed by ezdxf's own reading of
+# it, for fmine-io's DXF parity test (bd-195, GATE-PORT-01's "DXF entities exact", plan §32.2's ezdxf oracle).
+# scripts/oracle/ezdxf_dxf/assemble.py fetches the ezdxf 1.4.5 wheel and its pure-Python dependencies (pyparsing
+# 3.3.3, typing_extensions 4.16.0, fontTools 4.68.0) from PyPI, checks each sha256, unpacks them outside the
+# repository and imports them unmodified. Nothing of them is kept in this repository. The drawings are built from
+# seeded coordinates with ezdxf's writer (R2000 and R12) and read back with ezdxf's reader: model-space POINT, LINE,
+# 3DFACE, LWPOLYLINE (vertices_in_wcs), 2D and 3D POLYLINE (points_in_wcs) and polyface meshes
+# (MeshBuilder.from_polyface), in WCS; a mirrored (-Z extrusion) LWPOLYLINE and 2D POLYLINE; a 2D POLYLINE whose
+# heights are on its vertices; the entities a reader skips (a polygon mesh, CIRCLE, TEXT, an INSERT of a block that
+# holds a 3DFACE, a paper-space LINE); MeshDiagnose's volume of a polyface frustum and a 3DFACE block, beside the
+# exact rational volume of the same faces (Python's fractions, rounded once to binary64), because MeshDiagnose sums
+# binary64 tetrahedra about the origin and at UTM-sized coordinates is 0.2 m3 low on the frustum; and the
+# files the reader must refuse (a bulge on an LWPOLYLINE and on a 2D POLYLINE, a tilted extrusion on each, a
+# spline-fit POLYLINE). Each file's `expect` line is this repository's policy, not ezdxf's. inputs_digest is the
+# sha256 of the lines `sha256:<hex> <wheel>`, as assemble.py prints them on stderr. Two runs into empty directories
+# gave identical bytes.
+oracle = "ezdxf 1.4.5 (PyPI wheel ezdxf-1.4.5-py3-none-any.whl, sha256 70a79ec7d40990f60453e3c87ffe9f668907ee061cf6f4c0a3794d032ec2b40e), unmodified, pure Python: its DXF writer and reader, OCS.to_wcs, Polyline.points_in_wcs, MeshBuilder.from_polyface and MeshDiagnose.volume; exact volumes by Python's fractions in assemble.py"
+version = "ezdxf 1.4.5; pyparsing 3.3.3; typing_extensions 4.16.0; fontTools 4.68.0; numpy 2.5.4; Python 3.15.0"
+platform = "aarch64-apple-darwin (macOS 27.0.1)"
+inputs_digest = "sha256:9454ed01d21cbe4b73deb1ada81f07957df1ecc11f14798771941dfaa9140e8b"
+outputs_digest = "sha256:7b626b142b7742b544f02da221d2420b20ab24cf9a9f1358aee87e06a626378d"
+command = "python3 -I scripts/oracle/ezdxf_dxf/assemble.py <empty dir> > fixtures/fmine-io/ezdxf_dxf.txt"
+captured_by = "coding agent that wrote the parity test and the reader fixes it led to; the reader came earlier (bd-195); no separate lab runner"
+date = "2026-11-28"
+licence = "ezdxf, pyparsing and fontTools are MIT, typing_extensions PSF-2.0, by their PyPI metadata. The file holds the generated drawings and the program's answers; assemble.py is this repository's licence"

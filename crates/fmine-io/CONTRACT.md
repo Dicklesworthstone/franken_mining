@@ -529,11 +529,18 @@ would permit a concurrent withdrawal race.
   99.2 (BD-057). `html_sec_filed_cost_cells_match_reviewed_tokens_and_origins` checks the
   pinned complete submission, original embedded exhibit and every selected cell.
 - `fixtures/fmine-io/omf_section_schedule_highs_{columns,rows}.txt`: HiGHS solution of `testdata/omf_section_schedule.mps` via `scripts/oracle/highs_lp.py` (`scipy 1.18.1`, independent parser).
+- `fixtures/fmine-io/ezdxf_dxf.txt`: nine DXF files written by ezdxf 1.4.5 and its reading of each, via
+  `scripts/oracle/ezdxf_dxf/assemble.py` (pinned PyPI wheels, BD-195). `tests/dxf_ezdxf.rs` requires every entity
+  exactly in WCS, the skipped types, and the named refusals; closed layers' certified volumes hold the exact
+  rational volume, which ezdxf's binary64 sum misses by 0.2 m³ at UTM coordinates.
 - Fuzz targets `fuzz/fuzz_targets/{xlsx,numfmt,html,journal,omf}.rs`.
 
 ## 10. Known gaps
 Reads cells and adapts the reliance model to local files; does not interpret tables (`fmine-public`) or compute
 metrics (`fmine-metrics`).
+The DXF reader reads model-space POINT, LINE, 3DFACE, LWPOLYLINE, POLYLINE and polyface meshes from ASCII DXF. It
+refuses arcs (bulges), fit polylines and polylines tilted from world XY, and skips polygon meshes, blocks, paper
+space and other entity types, naming them in `skipped_entity_types`.
 The OMF reader reads; it does not write OMF, decode images, transform geometry into world coordinates, or turn a
 block model into the engines' types beyond the parent grid that block proportions take. It reads OMF 2 only: OMF 1
 files and Parquet from other writers outside the subset are refused, not converted. Block proportions do not handle
