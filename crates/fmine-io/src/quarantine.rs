@@ -580,8 +580,10 @@ fn parse_strict_decimal(s: &str) -> Option<f64> {
     normalize_decimal(s)?.parse::<f64>().ok()
 }
 
-/// Pure-Rust RFC 4180 CSV parser bounded by [`MAX_QUARANTINE_ROWS`].
-fn parse_csv_rows(text: &str) -> Result<Vec<Vec<String>>, QuarantineError> {
+/// Pure-Rust RFC 4180 CSV parser bounded by [`MAX_QUARANTINE_ROWS`]: the decoder step of
+/// [`import_csv_through_quarantine`], public so the `csv` fuzz target can run it without a CAS store.
+/// Rows whose fields are all empty are skipped; a quote opens a quoted field only at a field's start.
+pub fn parse_csv_rows(text: &str) -> Result<Vec<Vec<String>>, QuarantineError> {
     let mut rows = Vec::new();
     let mut current_row = Vec::new();
     let mut field = String::new();

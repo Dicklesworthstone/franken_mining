@@ -968,5 +968,21 @@ mod tests {
             parse_las14(&base[..base.len() - 5]),
             Err(LasError::TruncatedPointData { .. })
         ));
+
+        // 6. A NaN or infinite scale, offset or bound is refused (read_f64_le): a NaN max_x would otherwise let
+        // x = 10 pass the box check, and a NaN scale passes `scale <= 0`.
+        for (at, v) in [
+            (131, f64::NAN),
+            (155, f64::INFINITY),
+            (179, f64::NAN),
+            (219, f64::NEG_INFINITY),
+        ] {
+            let mut bad = base.clone();
+            bad[at..at + 8].copy_from_slice(&v.to_bits().to_le_bytes());
+            assert!(
+                matches!(parse_las14(&bad), Err(LasError::MalformedHeader { .. })),
+                "{v} at byte {at}"
+            );
+        }
     }
 }

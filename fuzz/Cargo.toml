@@ -14,6 +14,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 fmine-core = { path = "../crates/fmine-core" }
+fmine-crs = { path = "../crates/fmine-crs" }
 fmine-claim = { path = "../crates/fmine-claim" }
 fmine-io = { path = "../crates/fmine-io" }
 fmine-registry = { path = "../crates/fmine-registry" }
@@ -145,6 +146,27 @@ bench = false
 [[bin]]
 name = "cas"
 path = "fuzz_targets/cas.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dxf"
+path = "fuzz_targets/dxf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "las"
+path = "fuzz_targets/las.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "csv"
+path = "fuzz_targets/csv.rs"
 test = false
 doc = false
 bench = false

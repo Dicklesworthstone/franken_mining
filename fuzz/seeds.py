@@ -455,7 +455,7 @@ def main() -> None:
     seeds: dict[str, list[bytes]] = {t: [] for t in
                                      ("codec", "anchor", "journal", "xlsx", "numfmt", "registry", "record", "html",
                                       "cli", "cli_run", "pit", "cpit", "pcpsp", "omf", "ledger",
-                                      "segment", "cas")}
+                                      "segment", "cas", "dxf", "las", "csv")}
 
     # omf: every geometry and attribute type in v1 and v2 pages, then with pages and row groups split small and
     # bit-packed levels; then the omf-rust samples, when FMINE_OMF_DIR names a checkout.
@@ -699,6 +699,43 @@ def main() -> None:
             ("--tsa-roots", "trusted.pem")),
         run("lint", "draft.md", "--synthetic"),
     ]
+
+    # dxf: every file of the ezdxf corpus (fixtures/fmine-io/ezdxf_dxf.txt) as ezdxf wrote it, then two small
+    # ENTITIES-only files: every supported entity, and a closed polyface tetrahedron with a quad face.
+    # las: every file of the laspy corpus (fixtures/fmine-io/laspy_las.txt), its hex decoded.
+    dxf_lines = (root / "fixtures" / "fmine-io" / "ezdxf_dxf.txt").read_text().split("\n")
+    for i, line in enumerate(dxf_lines):
+        if line.startswith("dxf "):
+            n = int(line.split()[2])
+            seeds["dxf"].append(("\n".join(dxf_lines[i + 1:i + 1 + n]) + "\n").encode())
+    entities = ("0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n6\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n"
+                "0\nPOINT\n8\nP\n10\n1.5\n20\n2\n30\n3\n0\nLINE\n8\nL\n10\n0\n20\n0\n30\n0\n11\n1\n21\n1\n31\n1\n"
+                "0\n3DFACE\n8\nF\n10\n0\n20\n0\n30\n0\n11\n1\n21\n0\n31\n0\n12\n1\n22\n1\n32\n0\n13\n0\n23\n1\n33\n0\n"
+                "0\nLWPOLYLINE\n8\nW\n90\n2\n70\n1\n38\n5\n10\n0\n20\n0\n10\n4\n20\n0\n210\n0\n220\n0\n230\n-1\n"
+                "0\nPOLYLINE\n8\nC\n66\n1\n30\n7\n70\n0\n0\nVERTEX\n10\n0\n20\n0\n30\n0\n0\nVERTEX\n10\n2\n20\n1\n30\n0\n"
+                "0\nSEQEND\n0\nENDSEC\n0\nEOF\n")
+    tetra = ("0\nSECTION\n2\nENTITIES\n0\nPOLYLINE\n8\nT\n66\n1\n70\n64\n71\n4\n72\n4\n"
+             + "".join(f"0\nVERTEX\n10\n{x}\n20\n{y}\n30\n{z}\n70\n192\n"
+                       for x, y, z in ((0, 0, 0), (6, 0, 0), (0, 6, 0), (0, 0, 6)))
+             + "".join(f"0\nVERTEX\n70\n128\n71\n{a}\n72\n{b}\n73\n{c}\n" + (f"74\n{d}\n" if d else "")
+                       for a, b, c, d in ((1, 3, 2, 0), (1, 2, 4, 0), (2, 3, 4, -2), (1, 4, 3, 0)))
+             + "0\nSEQEND\n0\nENDSEC\n0\nEOF\n")
+    seeds["dxf"] += [entities.encode(), tetra.encode()]
+    las_lines = (root / "fixtures" / "fmine-io" / "laspy_las.txt").read_text().split("\n")
+    for i, line in enumerate(las_lines):
+        if line.startswith("las "):
+            n, hexed, j = int(line.split()[2]), "", i + 1
+            while len(hexed) < 2 * n:
+                hexed, j = hexed + las_lines[j], j + 1
+            seeds["las"].append(bytes.fromhex(hexed))
+
+    # csv: the synthetic drill tables (tests/drill), then quoting edge cases: escaped quotes, an embedded comma
+    # and line breaks, CRLF and bare CR endings, blank rows, text after a closing quote and an unterminated quote.
+    for p in sorted((root / "tests" / "drill").glob("*.csv")):
+        seeds["csv"].append(p.read_bytes())
+    seeds["csv"] += [b'hole_id,from_m,to_m,au_gpt\r\nDH-1,0,1.5,0.42\r\n"DH-2","1.5","3","0,51"\r\n',
+                     b'a,"b ""quoted"" c","multi\nline\r\nfield"\n\n,,\nx,,y\rlast',
+                     b'"a"b,"",""""\n"unterminated,1\n']
 
     for target, items in seeds.items():
         d = out / target

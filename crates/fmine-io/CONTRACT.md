@@ -537,7 +537,7 @@ would permit a concurrent withdrawal race.
   `scripts/oracle/laspy_las/assemble.py` (pinned PyPI wheel, BD-196; the plan's PDAL and LAStools are not installed).
   `tests/las_laspy.rs` requires LAS 1.4 point formats 0 to 10, WKT, Extra Bytes and an EVLR field for field, and
   refuses the LAS 1.2 and 1.3 files by version.
-- Fuzz targets `fuzz/fuzz_targets/{xlsx,numfmt,html,journal,omf}.rs`.
+- Fuzz targets `fuzz/fuzz_targets/{xlsx,numfmt,html,journal,omf,dxf,las,csv}.rs`.
 
 ## 10. Known gaps
 Reads cells and adapts the reliance model to local files; does not interpret tables (`fmine-public`) or compute

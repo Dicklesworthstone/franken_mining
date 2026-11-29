@@ -217,6 +217,7 @@ dependencies = [
  "fmine-claim",
  "fmine-cli",
  "fmine-core",
+ "fmine-crs",
  "fmine-evidence",
  "fmine-io",
  "fmine-ledger",

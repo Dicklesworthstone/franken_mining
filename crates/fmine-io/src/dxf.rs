@@ -40,7 +40,8 @@ use fmine_geom::winding::Soup;
 pub const MAX_DXF_BYTES: usize = 32 * 1024 * 1024;
 /// Maximum admitted entity count per DXF document.
 pub const MAX_DXF_ENTITIES: usize = 500_000;
-/// Maximum admitted vertices across all polylines/meshes in one DXF document.
+/// Maximum admitted vertices in one DXF document: 1 a point, polyline vertex or polyface vertex, 2 a line,
+/// and 3 a triangle, from a 3DFACE or a polyface face.
 pub const MAX_DXF_VERTICES: usize = 2_000_000;
 
 /// Autodesk DXF `$INSUNITS` header code (plan §25 unit hygiene: never silently convert feet to metres).
@@ -795,6 +796,13 @@ pub fn parse_ascii_dxf(bytes: &[u8], crs_id: CrsId) -> Result<DxfDocument, DxfEr
                                         let a = resolve(fidx[0])?;
                                         let b = resolve(fidx[1])?;
                                         let c = resolve(fidx[2])?;
+                                        // Each triangle costs 3 vertices, as a 3DFACE's do.
+                                        vertex_count += 3;
+                                        if vertex_count > MAX_DXF_VERTICES {
+                                            return Err(DxfError::VertexBudgetExceeded {
+                                                limit: MAX_DXF_VERTICES,
+                                            });
+                                        }
                                         triangles.push(DxfTriangle {
                                             layer: layer.clone(),
                                             vertices: [a, b, c],
@@ -802,6 +810,12 @@ pub fn parse_ascii_dxf(bytes: &[u8], crs_id: CrsId) -> Result<DxfDocument, DxfEr
                                         if fidx[3] != 0 {
                                             let d = resolve(fidx[3])?;
                                             if !same_point_bits(d, c) && !same_point_bits(d, a) {
+                                                vertex_count += 3;
+                                                if vertex_count > MAX_DXF_VERTICES {
+                                                    return Err(DxfError::VertexBudgetExceeded {
+                                                        limit: MAX_DXF_VERTICES,
+                                                    });
+                                                }
                                                 triangles.push(DxfTriangle {
                                                     layer: layer.clone(),
                                                     vertices: [a, c, d],
@@ -1066,5 +1080,20 @@ mod tests {
                 .code,
             RefusalCode::OutsidePhysicalDomain109.spec().code
         );
+
+        // 5. Polyface faces count 3 vertices each against MAX_DXF_VERTICES, as a 3DFACE's triangle does. One
+        // POLYLINE is one entity, so the entity cap never sees its face records: before faces were counted, the
+        // tetrahedron's 4 positions with 666,667 faces (about 21 MB) was read as 2,000,001 triangle vertices.
+        let faces = MAX_DXF_VERTICES / 3 + 1;
+        let mut big = String::from(&pface[..pface.find("0\nVERTEX\n70\n128").unwrap()]);
+        for _ in 0..faces {
+            big.push_str("0\nVERTEX\n70\n128\n71\n1\n72\n3\n73\n2\n");
+        }
+        big.push_str("0\nSEQEND\n0\nENDSEC\n0\nEOF\n");
+        assert!(big.len() <= MAX_DXF_BYTES);
+        assert!(matches!(
+            parse_ascii_dxf(big.as_bytes(), CrsId::REKO_DIQ_UTM41N),
+            Err(DxfError::VertexBudgetExceeded { .. })
+        ));
     }
 }
