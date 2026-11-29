@@ -562,7 +562,7 @@ fn test_fmine_tui_binary_check_gate_demo_once_and_interactive_stdin() {
         assert!(!once_stdout.contains(seq));
     }
 
-    // 3. Interactive inline stdin loop switches panels and quits cleanly on `q`.
+    // 3. Interactive inline stdin loop honors Tab (`\t`), Space (` `), numeric panels, and quits on `q`.
     let mut child = Command::new(bin)
         .args(["--demo", "--plain", "--width", "120", "--height", "18"])
         .stdin(Stdio::piped())
@@ -573,14 +573,77 @@ fn test_fmine_tui_binary_check_gate_demo_once_and_interactive_stdin() {
     {
         let mut stdin = child.stdin.take().expect("stdin");
         stdin
-            .write_all(b"2\n5\n6\nj\nq\n")
+            .write_all(b"\t\n \n5\n6\nj\nq\n")
             .expect("write interactive commands");
     }
     let out = child.wait_with_output().expect("wait interactive");
     assert!(out.status.success());
     let text = String::from_utf8(out.stdout).expect("utf8");
+    // Tab from Overview -> SyncLag shows CELL-SITE(carlin); 5 -> PostingSlots; 6 -> Refusals.
     assert!(text.contains("CELL-SITE(carlin)"));
     assert!(text.contains("SLOT-CARLIN-001"));
     assert!(text.contains("FMINE-REF-501"));
     assert!(!text.contains('\x1b'));
+}
+
+#[test]
+fn test_fresh_eyes_hardening_po_bed_7_strict_json_dcs_sanitization_and_strict_verbs_gate() {
+    let now_ns = 1_780_000_000_000_000_000;
+
+    // 1. PO-BED-7: offered > capacity without ContinuityReceipts MUST refuse with FMINE-REF-101.
+    let err = IngestSiteRow::from_receipts("site-overload", 100, 150, &[], 100, 200)
+        .expect_err("silent drop without ContinuityReceipt refused");
+    assert_eq!(err.code, RefusalCode::Conservation101.as_str());
+
+    // 2. ring_retained > ring_capacity MUST refuse with FMINE-REF-109.
+    let err_ring = IngestSiteRow::from_receipts("site-ok", 100, 80, &[], 201, 200)
+        .expect_err("ring_retained > ring_capacity refused");
+    assert_eq!(
+        err_ring.code,
+        RefusalCode::OutsidePhysicalDomain109.as_str()
+    );
+
+    // 3. Malformed leases / running_regions JSON types MUST fail closed instead of being ignored.
+    let bad_leases = r#"{"ok":true,"exit_code":0,"status":{"schema":"fmine.fmined.status.v1","node_id":"n1","role":"site","mode":"running","read_only_cell":null,"restarts_total":0,"running_regions":[],"stale_peers":[],"leases":123,"open_obligations_count":0,"flags":{"reserve_disclosure_claim":false,"execution_authorized":false,"geotechnical_signoff":false,"regulatory_compliance_claim":false}}}"#;
+    assert_eq!(
+        parse_fmined_status_json(bad_leases, now_ns)
+            .expect_err("non-array leases refused")
+            .code,
+        RefusalCode::OutsidePhysicalDomain109.as_str()
+    );
+    let bad_regions = r#"{"ok":true,"exit_code":0,"status":{"schema":"fmine.fmined.status.v1","node_id":"n1","role":"site","mode":"running","read_only_cell":null,"restarts_total":0,"running_regions":[42],"stale_peers":[],"leases":[],"open_obligations_count":0,"flags":{"reserve_disclosure_claim":false,"execution_authorized":false,"geotechnical_signoff":false,"regulatory_compliance_claim":false}}}"#;
+    assert_eq!(
+        parse_fmined_status_json(bad_regions, now_ns)
+            .expect_err("non-string running_regions item refused")
+            .code,
+        RefusalCode::OutsidePhysicalDomain109.as_str()
+    );
+
+    // 4. DCS/APC/PM string escape sequences are stripped completely by sanitize_terminal_text.
+    assert_eq!(
+        sanitize_terminal_text("ok\x1bP+q544e\x1b\\_clean\x1b_Ga=T\x1b\\!"),
+        "ok_clean!"
+    );
+
+    // 5. Strict verbs.toml gate parser rejects duplicate verb paths and missing schema_version.
+    let snap = demo_synthetic_snapshot(now_ns).expect("demo");
+    let dup_verbs = b"schema_version = 1\n[[verb]]\npath = \"doctor\"\nmutates_authority = false\n[[verb]]\npath = \"doctor\"\nmutates_authority = true\n";
+    let dup_rep = verify_int_ftui_001(dup_verbs, &["doctor"], &snap);
+    assert!(!dup_rep.passed);
+    assert!(
+        dup_rep
+            .violations
+            .iter()
+            .any(|v| v.detail.contains("duplicate [[verb]]"))
+    );
+
+    let no_ver = b"[[verb]]\npath = \"doctor\"\nmutates_authority = false\n";
+    let no_ver_rep = verify_int_ftui_001(no_ver, &["doctor"], &snap);
+    assert!(!no_ver_rep.passed);
+    assert!(
+        no_ver_rep
+            .violations
+            .iter()
+            .any(|v| v.detail.contains("schema_version = 1"))
+    );
 }

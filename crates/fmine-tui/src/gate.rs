@@ -302,53 +302,88 @@ pub fn verify_workspace_int_ftui_001(workspace_root: &Path) -> Result<TuiGateRep
 fn parse_verbs_mutates_map(bytes: &[u8]) -> Result<BTreeMap<String, bool>, String> {
     let text =
         std::str::from_utf8(bytes).map_err(|_| "verbs.toml is not valid UTF-8".to_string())?;
+    let mut saw_schema_version = false;
+    let mut in_verb = false;
     let mut map = BTreeMap::new();
     let mut cur_path: Option<String> = None;
     let mut cur_mut: Option<bool> = None;
-    let flush = |path: &mut Option<String>,
+    let flush = |in_verb: bool,
+                 path: &mut Option<String>,
                  mutates: &mut Option<bool>,
-                 map: &mut BTreeMap<String, bool>| {
-        if let (Some(p), Some(m)) = (path.take(), mutates.take()) {
-            map.insert(p, m);
-        } else {
-            *path = None;
-            *mutates = None;
+                 map: &mut BTreeMap<String, bool>|
+     -> Result<(), String> {
+        if !in_verb {
+            return Ok(());
         }
+        let p = path
+            .take()
+            .ok_or_else(|| "[[verb]] entry missing path".to_string())?;
+        let m = mutates
+            .take()
+            .ok_or_else(|| format!("[[verb]] {p:?} missing mutates_authority"))?;
+        if map.insert(p.clone(), m).is_some() {
+            return Err(format!("duplicate [[verb]] path {p:?}"));
+        }
+        Ok(())
     };
-    for raw in text.lines() {
+    for (idx, raw) in text.lines().enumerate() {
+        let line = idx + 1;
         let s = raw.trim();
         if s.is_empty() || s.starts_with('#') {
             continue;
         }
         if s.starts_with("[[verb]]") {
-            flush(&mut cur_path, &mut cur_mut, &mut map);
+            if !saw_schema_version {
+                return Err(format!(
+                    "line {line}: schema_version = 1 must precede first [[verb]]"
+                ));
+            }
+            flush(in_verb, &mut cur_path, &mut cur_mut, &mut map)?;
+            in_verb = true;
             continue;
         }
         if let Some((k, v)) = s.split_once('=') {
             let key = k.trim();
             let val = v.trim();
-            if key == "path" {
-                if let Some(stripped) = val.strip_prefix('"')
-                    && let Some(end) = stripped.find('"')
-                {
-                    cur_path = Some(stripped[..end].to_string());
+            if !in_verb {
+                if key == "schema_version" {
+                    let tok = val
+                        .split(|c: char| c.is_whitespace() || c == '#')
+                        .next()
+                        .unwrap_or("");
+                    if tok != "1" {
+                        return Err(format!("line {line}: unsupported schema_version {tok:?}"));
+                    }
+                    saw_schema_version = true;
                 }
+                continue;
+            }
+            if key == "path" {
+                let Some(stripped) = val.strip_prefix('"') else {
+                    return Err(format!("line {line}: path must be a basic quoted string"));
+                };
+                let Some(end) = stripped.find('"') else {
+                    return Err(format!("line {line}: unterminated path string"));
+                };
+                cur_path = Some(stripped[..end].to_string());
             } else if key == "mutates_authority" {
                 let tok = val
                     .split(|c: char| c.is_whitespace() || c == '#')
                     .next()
                     .unwrap_or("");
-                if tok == "true" {
-                    cur_mut = Some(true);
-                } else if tok == "false" {
-                    cur_mut = Some(false);
+                match tok {
+                    "true" => cur_mut = Some(true),
+                    "false" => cur_mut = Some(false),
+                    other => {
+                        return Err(format!("line {line}: invalid mutates_authority {other:?}"));
+                    }
                 }
             }
         }
     }
-    flush(&mut cur_path, &mut cur_mut, &mut map);
-    if map.is_empty() {
-        return Err("verbs.toml contained zero parsed [[verb]] entries".to_string());
+    flush(in_verb, &mut cur_path, &mut cur_mut, &mut map)?;
+    if !saw_schema_version || map.is_empty() {
+        return Err("verbs.toml requires schema_version = 1 and at least one [[verb]]".to_string());
     }
     Ok(map)
 }

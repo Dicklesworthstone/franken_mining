@@ -99,17 +99,24 @@ pub fn snapshot_from_fmined_node(
                 .mmr_root(&lease.cell_id)
                 .map(|d| short_hex(&d.to_hex()))
                 .unwrap_or_else(|_| "-".to_string());
+            let is_degraded_cell =
+                read_only_degraded_cell.as_deref() == Some(lease.cell_id.as_str());
+            let node_degraded = matches!(node.mode(), NodeMode::ReadOnlyDegraded { .. });
             rows.push(SyncCellRow {
                 cell_id: lease.cell_id.clone(),
                 epoch: lease.epoch,
                 local_seq: committed,
                 remote_seq: committed,
                 missing_batches: 0,
-                status_label: "local_leased".to_string(),
+                status_label: if is_degraded_cell {
+                    "read_only_degraded".to_string()
+                } else {
+                    "local_leased".to_string()
+                },
                 stale_age_ms: None,
                 mmr_root_short: mmr,
                 holder_id: lease.holder_id.clone(),
-                severity: if matches!(node.mode(), NodeMode::ReadOnlyDegraded { .. }) {
+                severity: if is_degraded_cell || node_degraded {
                     Severity::Critical
                 } else {
                     Severity::Nominal
@@ -128,17 +135,28 @@ pub fn snapshot_from_fmined_node(
                 .mmr_root(&lease.cell_id)
                 .map(|d| short_hex(&d.to_hex()))
                 .unwrap_or_else(|_| "-".to_string());
+            let is_degraded_cell =
+                read_only_degraded_cell.as_deref() == Some(lease.cell_id.as_str());
+            let node_degraded = matches!(node.mode(), NodeMode::ReadOnlyDegraded { .. });
             sync_cells.push(SyncCellRow {
                 cell_id: lease.cell_id.clone(),
                 epoch: lease.epoch,
                 local_seq: committed,
                 remote_seq: committed,
                 missing_batches: 0,
-                status_label: "local_leased".to_string(),
+                status_label: if is_degraded_cell {
+                    "read_only_degraded".to_string()
+                } else {
+                    "local_leased".to_string()
+                },
                 stale_age_ms: None,
                 mmr_root_short: mmr,
                 holder_id: lease.holder_id.clone(),
-                severity: Severity::Nominal,
+                severity: if is_degraded_cell || node_degraded {
+                    Severity::Critical
+                } else {
+                    Severity::Nominal
+                },
             });
         }
     }
@@ -269,23 +287,35 @@ pub fn parse_fmined_status_json(raw: &str, now_ns: i64) -> Result<OpsSnapshot, R
         }
     };
     let restarts_total = parse_nonneg_u64(status_obj.get("restarts_total"), "restarts_total")?;
-    let running_regions = string_array(status_obj.get("running_regions"));
-    let stale_peers = string_array(status_obj.get("stale_peers"));
+    let running_regions = parse_string_array(status_obj.get("running_regions"), "running_regions")?;
+    let stale_peers = parse_string_array(status_obj.get("stale_peers"), "stale_peers")?;
 
     let mut sync_cells = Vec::new();
-    if let Some(leases) = status_obj.get("leases").and_then(Json::as_array) {
+    if let Some(raw_leases) = status_obj.get("leases") {
+        let leases = raw_leases.as_array().ok_or_else(|| {
+            Refusal::new(
+                RefusalCode::OutsidePhysicalDomain109,
+                "fmined status field \"leases\" must be an array",
+            )
+        })?;
         for item in leases {
-            let Some(l) = item.as_object() else {
-                continue;
-            };
+            let l = item.as_object().ok_or_else(|| {
+                Refusal::new(
+                    RefusalCode::OutsidePhysicalDomain109,
+                    "every element of fmined status \"leases\" must be an object",
+                )
+            })?;
             let cell_id = l
                 .get("cell_id")
                 .and_then(Json::as_str)
-                .unwrap_or("")
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| {
+                    Refusal::new(
+                        RefusalCode::OutsidePhysicalDomain109,
+                        "fmined status lease entry missing non-empty string cell_id",
+                    )
+                })?
                 .to_string();
-            if cell_id.trim().is_empty() {
-                continue;
-            }
             let epoch = parse_nonneg_u64(l.get("epoch"), "leases[].epoch")?;
             let committed = parse_nonneg_u64(l.get("committed_count"), "leases[].committed_count")?;
             let holder_id = l
@@ -575,15 +605,27 @@ fn parse_nonneg_u64(val: Option<&Json>, field: &str) -> Result<u64, Refusal> {
     }
 }
 
-fn string_array(val: Option<&Json>) -> Vec<String> {
-    val.and_then(Json::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Json::as_str)
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default()
+fn parse_string_array(val: Option<&Json>, field: &str) -> Result<Vec<String>, Refusal> {
+    let Some(v) = val else {
+        return Ok(Vec::new());
+    };
+    let arr = v.as_array().ok_or_else(|| {
+        Refusal::new(
+            RefusalCode::OutsidePhysicalDomain109,
+            format!("fmined status field {field:?} must be an array of strings"),
+        )
+    })?;
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let s = item.as_str().ok_or_else(|| {
+            Refusal::new(
+                RefusalCode::OutsidePhysicalDomain109,
+                format!("every element of fmined status field {field:?} must be a string"),
+            )
+        })?;
+        out.push(s.to_string());
+    }
+    Ok(out)
 }
 
 fn json_err(msg: impl Into<String>) -> Refusal {

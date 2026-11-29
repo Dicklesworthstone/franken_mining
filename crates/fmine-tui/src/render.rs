@@ -69,7 +69,7 @@ pub fn sanitize_terminal_text(raw: &str) -> String {
                         }
                     }
                 }
-                Some(']') => {
+                Some(']' | 'P' | 'X' | '^' | '_') => {
                     let _ = chars.next();
                     while let Some(c) = chars.next() {
                         if c == '\x07' {

@@ -3,8 +3,9 @@
 //! `fmine-tui` inline-mode operations console binary (`BD-245`, `INT-FTUI-001`, plan §30.3).
 
 use std::env;
-use std::io::{self, BufRead, Write};
-use std::path::PathBuf;
+use std::fs::File;
+use std::io::{self, BufRead, Read, Write};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use fmine_claim::Confidentiality;
@@ -16,6 +17,27 @@ use fmine_tui::{
     parse_fmined_status_json, parse_key_bytes, render_frame, render_inline_update,
     verify_workspace_int_ftui_001,
 };
+
+const MAX_STATUS_FILE_BYTES: usize = 256 * 1024;
+
+fn read_bounded_status_file(path: &Path) -> Result<String, (u8, String)> {
+    let file =
+        File::open(path).map_err(|e| (5u8, format!("failed to open {}: {e}", path.display())))?;
+    let mut buf = Vec::new();
+    file.take(MAX_STATUS_FILE_BYTES as u64 + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| (5u8, format!("failed to read {}: {e}", path.display())))?;
+    if buf.len() > MAX_STATUS_FILE_BYTES {
+        return Err((
+            3u8,
+            format!(
+                "{} exceeds maximum status file size ({MAX_STATUS_FILE_BYTES} bytes)",
+                path.display()
+            ),
+        ));
+    }
+    String::from_utf8(buf).map_err(|_| (3u8, format!("{} is not valid UTF-8", path.display())))
+}
 
 fn usage() -> &'static str {
     "Usage: fmine-tui [--workspace <dir>] [--socket <fmined.sock> | --status-file <json> | --demo] [--panel <overview|sync|ingest|obligations|posting|refusals>] [--width <40..=320>] [--height <12..=120>] [--plain] [--once] [--check-gate]"
@@ -146,8 +168,7 @@ fn run() -> Result<u8, (u8, String)> {
             ));
         }
     } else if let Some(ref file) = status_file {
-        let text = std::fs::read_to_string(file)
-            .map_err(|e| (5u8, format!("failed to read {}: {e}", file.display())))?;
+        let text = read_bounded_status_file(file)?;
         parse_fmined_status_json(&text, now_ns).map_err(|r| (r.exit_code, r.what))?
     } else if demo {
         demo_synthetic_snapshot(now_ns).map_err(|r| (r.exit_code, r.what))?
@@ -230,10 +251,19 @@ fn run() -> Result<u8, (u8, String)> {
         let Ok(line) = std::str::from_utf8(&buf) else {
             continue;
         };
-        let cmd = line.trim();
-        if cmd.is_empty() {
+        let raw_cmd = line.trim_end_matches(['\r', '\n']);
+        if raw_cmd.is_empty() {
             continue;
         }
+        let cmd = if raw_cmd == "\t" || raw_cmd == " " {
+            raw_cmd
+        } else {
+            let trimmed = raw_cmd.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            trimmed
+        };
         let action = if let Some(q) = cmd.strip_prefix('/') {
             Some(TuiAction::SetFilter(q.to_string()))
         } else if cmd == "r" {
@@ -248,6 +278,11 @@ fn run() -> Result<u8, (u8, String)> {
                 {
                     None
                 }
+            } else if let Some(ref file) = status_file {
+                let text = read_bounded_status_file(file)?;
+                let refreshed = parse_fmined_status_json(&text, current_now_ns())
+                    .map_err(|r| (r.exit_code, r.what))?;
+                Some(TuiAction::RefreshSnapshot(Box::new(refreshed)))
             } else {
                 None
             }

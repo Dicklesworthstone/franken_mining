@@ -194,6 +194,14 @@ impl IngestSiteRow {
                 format!("ingest site {site_id:?} capacity_samples must be > 0"),
             ));
         }
+        if ring_retained > ring_capacity {
+            return Err(Refusal::new(
+                RefusalCode::OutsidePhysicalDomain109,
+                format!(
+                    "ingest site {site_id:?} ring_retained ({ring_retained}) exceeds ring_capacity ({ring_capacity})"
+                ),
+            ));
+        }
         let mut total_offered = 0u64;
         let mut total_admitted = 0u64;
         let mut total_dropped = 0u64;
@@ -218,8 +226,16 @@ impl IngestSiteRow {
             });
         }
         if receipts.is_empty() {
+            if offered_in_window > capacity_samples {
+                return Err(Refusal::new(
+                    RefusalCode::Conservation101,
+                    format!(
+                        "PO-BED-7 silent-drop violation for site {site_id:?}: offered ({offered_in_window}) > capacity ({capacity_samples}) with zero ContinuityReceipts"
+                    ),
+                ));
+            }
             total_offered = offered_in_window;
-            total_admitted = offered_in_window.min(capacity_samples);
+            total_admitted = offered_in_window;
         }
         let rho_bps = compute_rho_bps(offered_in_window, capacity_samples);
         let severity = if rho_bps >= RHO_BPS_SCALE || total_dropped > 0 {
@@ -781,10 +797,12 @@ impl OpsSnapshot {
         enc.put_u64(self.obligations.total_aborted as u64);
         enc.put_u64(self.obligations.overdue_count as u64);
         enc.put_i64(self.obligations.oldest_open_age_ms);
+        enc.put_u64(self.obligations.open_by_kind.len() as u64);
         for (k, &v) in &self.obligations.open_by_kind {
             enc.put_str(k);
             enc.put_u64(v as u64);
         }
+        enc.put_u64(self.obligations.open_items.len() as u64);
         for it in &self.obligations.open_items {
             enc.put_str(&it.obligation_id);
             enc.put_str(&it.kind_code);
