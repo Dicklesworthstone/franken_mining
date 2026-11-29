@@ -6,6 +6,7 @@ pub mod company_walls;
 pub mod cu_au_world;
 pub mod det_families;
 pub mod dispatch;
+pub mod district;
 pub mod drillholes;
 pub mod fa_book;
 pub mod geology;

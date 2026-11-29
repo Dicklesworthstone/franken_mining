@@ -43,6 +43,8 @@ const MAX_COMPOUND_COX_EXPECTED_DEPOSITS: f64 = 10_000.0;
 
 /// Partition tag `"COXM"` (`0x434F_584D`) for compound Cox mark Monte Carlo streams.
 const COX_MARK_PARTITION: u32 = 0x434F_584D;
+/// Partition tag `"COXI"` (`0x434F_5849`) for Laplace-guided importance resampling streams.
+const COX_IS_PARTITION: u32 = 0x434F_5849;
 
 // ---------------------------------------------------------------------------
 // Numerically stable elementary helpers (BitwisePortable det::* math)
@@ -787,6 +789,142 @@ impl CoxLaplaceFit {
         }
     }
 
+    /// Evaluate the exact unnormalized SPDE–Cox log-posterior $\ell_{\text{post}}(w)$ at latent
+    /// field `w`.
+    pub fn log_posterior_at(&self, w: &[f64]) -> Result<f64, Refusal> {
+        let n = self.mesh.n_nodes();
+        if w.len() != n {
+            return Err(Refusal::new(
+                RefusalCode::OutsidePhysicalDomain109,
+                format!("log_posterior_at expected length {n}, got {}", w.len()),
+            ));
+        }
+        let areas = self.mesh.lump_mass_diag();
+        let mut tmp = vec![0.0_f64; n];
+        eval_cox_log_posterior(
+            &self.mesh,
+            &self.spde,
+            &areas,
+            &self.prior_offset,
+            &self.pi_lo,
+            &self.observed_deposits,
+            w,
+            &mut tmp,
+            None,
+            None,
+            None,
+        )
+    }
+
+    /// Draw `n_draws` exact importance-corrected posterior latent fields from `n_proposals`
+    /// Perturb-and-Map Laplace Gaussian proposals (`BD-233`, `BD-234`), returning
+    /// `(draws, kish_ess_ratio)` where `kish_ess_ratio = ESS / n_proposals in (0, 1]`.
+    ///
+    /// Exact log importance weight cancels the Gaussian quadratic term identically:
+    /// $\log \omega_m = \ell_{\text{post}}(w^{(m)}) + \frac{1}{2}(w^{(m)} - w^*)^T H(w^*)(w^{(m)} - w^*)$.
+    pub fn sample_importance_weighted_posterior(
+        &self,
+        n_proposals: usize,
+        n_draws: usize,
+        seed_root: u64,
+    ) -> Result<(Vec<Vec<f64>>, f64), Refusal> {
+        if n_proposals == 0 || n_draws == 0 {
+            return Err(Refusal::new(
+                RefusalCode::OutsidePhysicalDomain109,
+                "sample_importance_weighted_posterior requires n_proposals >= 1 and n_draws >= 1",
+            ));
+        }
+        let n = self.mesh.n_nodes();
+        let areas = self.mesh.lump_mass_diag();
+        let mut tmp = vec![0.0_f64; n];
+        let mut diff = vec![0.0_f64; n];
+        let mut proposals = Vec::with_capacity(n_proposals);
+        let mut log_weights = Vec::with_capacity(n_proposals);
+        let mut max_lw = f64::NEG_INFINITY;
+
+        for m in 0..n_proposals {
+            let w_m = self.sample_latent_posterior(seed_root, m as u64)?;
+            let lp_target = eval_cox_log_posterior(
+                &self.mesh,
+                &self.spde,
+                &areas,
+                &self.prior_offset,
+                &self.pi_lo,
+                &self.observed_deposits,
+                &w_m,
+                &mut tmp,
+                None,
+                None,
+                None,
+            )?;
+            for i in 0..n {
+                diff[i] = w_m[i] - self.mode_w[i];
+            }
+            let quad_q = half_quadratic_form_q(&self.mesh, &self.spde, &diff, &mut tmp)?;
+            let mut quad_d = 0.0_f64;
+            for i in 0..n {
+                quad_d += 0.5 * self.hessian_diag_add[i] * diff[i] * diff[i];
+            }
+            let lw = lp_target + quad_q + quad_d;
+            if !lw.is_finite() {
+                return Err(Refusal::new(
+                    RefusalCode::NumericalCertificateFailed207,
+                    format!("importance weight became non-finite at proposal {m}"),
+                ));
+            }
+            if lw > max_lw {
+                max_lw = lw;
+            }
+            proposals.push(w_m);
+            log_weights.push(lw);
+        }
+
+        let mut weights = Vec::with_capacity(n_proposals);
+        let mut sum_w = 0.0_f64;
+        for &lw in &log_weights {
+            let w = det::exp(lw - max_lw);
+            weights.push(w);
+            sum_w += w;
+        }
+        if !sum_w.is_finite() || sum_w <= 0.0 {
+            return Err(Refusal::new(
+                RefusalCode::NumericalCertificateFailed207,
+                "importance weights normalization failed",
+            ));
+        }
+        let mut sum_sq = 0.0_f64;
+        for w in &mut weights {
+            *w /= sum_w;
+            sum_sq += (*w) * (*w);
+        }
+        let ess = 1.0 / sum_sq;
+        let ess_ratio = ess / (n_proposals as f64);
+
+        // Deterministic systematic resampling on keyed PhiloxStream.
+        let mut rng = PhiloxStream::new(RngKey {
+            seed_root,
+            partition: COX_IS_PARTITION,
+            domain: 0,
+            var_group: 0,
+            realization: 0,
+            brick: 0,
+        });
+        let u0 = ((rng.next_u64() >> 11) as f64 + 0.5) * (1.0 / ((1u64 << 53) as f64));
+        let step = 1.0 / (n_draws as f64);
+        let mut out = Vec::with_capacity(n_draws);
+        let mut cdf = weights[0];
+        let mut idx = 0usize;
+        for k in 0..n_draws {
+            let threshold = (u0 + (k as f64)) * step;
+            while threshold > cdf && idx + 1 < n_proposals {
+                idx += 1;
+                cdf += weights[idx];
+            }
+            out.push(proposals[idx].clone());
+        }
+        Ok((out, ess_ratio))
+    }
+
     /// Per-node mode intensity $\lambda^*(s_i) = \exp(\mu_i + w^*_i)$.
     #[must_use]
     pub fn mode_intensity(&self) -> Vec<f64> {
@@ -925,6 +1063,8 @@ pub fn fit_cox_laplace(
     let mut qw = vec![0.0_f64; n];
     let mut grad = vec![0.0_f64; n];
     let mut diag = vec![0.0_f64; n];
+    let mut grad_trial = vec![0.0_f64; n];
+    let mut diag_trial = vec![0.0_f64; n];
 
     let mut obj = eval_cox_log_posterior(
         &model.mesh,
@@ -1051,8 +1191,11 @@ pub fn fit_cox_laplace(
             ));
         }
 
-        // Backtracking Armijo line search on strictly concave log-posterior.
+        // Backtracking Armijo line search on strictly concave log-posterior, with near-mode
+        // gradient-reduction acceptance when the expected objective gain lies below f64 ULP noise
+        // (~32 * eps * (1 + |obj|)), preventing floating-point rounding stalls near sqrt(eps).
         const ARMIJO_C1: f64 = 1.0e-4;
+        let obj_ulp_band = 32.0 * f64::EPSILON * (1.0 + obj.abs());
         let mut alpha = 1.0_f64;
         let mut accepted = false;
         let mut new_obj = obj;
@@ -1060,7 +1203,27 @@ pub fn fit_cox_laplace(
             for i in 0..n {
                 w_trial[i] = w[i] + alpha * delta[i];
             }
-            if let Ok(trial_obj) = eval_cox_log_posterior(
+            if alpha * slope <= obj_ulp_band {
+                if let Ok(trial_obj) = eval_cox_log_posterior(
+                    &model.mesh,
+                    &model.spde,
+                    &areas,
+                    &mu,
+                    &pi_lo,
+                    &y,
+                    &w_trial,
+                    &mut tmp,
+                    Some(&mut qw),
+                    Some(&mut grad_trial),
+                    Some(&mut diag_trial),
+                ) && trial_obj >= obj - obj_ulp_band
+                    && inf_norm(&grad_trial) < g_inf
+                {
+                    new_obj = trial_obj;
+                    accepted = true;
+                    break;
+                }
+            } else if let Ok(trial_obj) = eval_cox_log_posterior(
                 &model.mesh,
                 &model.spde,
                 &areas,

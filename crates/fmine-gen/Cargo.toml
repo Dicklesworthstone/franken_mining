@@ -23,6 +23,7 @@ fmine-evidence = { path = "../fmine-evidence" }
 fmine-explore = { path = "../fmine-explore" }
 fmine-flow = { path = "../fmine-flow" }
 fmine-geom = { path = "../fmine-geom" }
+fmine-infer = { path = "../fmine-infer" }
 fmine-io = { path = "../fmine-io" }
 fmine-metrics = { path = "../fmine-metrics" }
 fmine-numerics = { path = "../fmine-numerics" }

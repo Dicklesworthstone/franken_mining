@@ -826,6 +826,7 @@ dependencies = [
  "fmine-explore",
  "fmine-flow",
  "fmine-geom",
+ "fmine-infer",
  "fmine-io",
  "fmine-metrics",
  "fmine-numerics",
