@@ -286,6 +286,10 @@ ws_partial="$scratch/ws-partial-seal"
 mkdir -p "$ws_partial/registries/sources" "$ws_partial/repro/barrick"
 cp "$ws1/registries/sources/barrick.toml" "$ws_partial/registries/sources/"
 cp "$ws1/repro/barrick/expected.toml" "$ws_partial/repro/barrick/"
+ws_pin_changed="$scratch/ws-pin-changed"
+mkdir -p "$ws_pin_changed/registries/sources" "$ws_pin_changed/repro/barrick"
+cp "$ws1/registries/sources/barrick.toml" "$ws_pin_changed/registries/sources/"
+cp "$ws1/repro/barrick/expected.toml" "$ws_pin_changed/repro/barrick/"
 ws_stale="$scratch/ws-stale-seal"
 registry "$ws_stale" "$(digest "$alternate_aisc")"
 mkdir -p "$ws_stale/corpus"
@@ -330,7 +334,7 @@ if not through and case == "omitted_prior":
     sources.pop(0)
 if not through and case == "duplicate_prior":
     sources.append(prior)
-root = "b" * 64 if not through or case == "wrong_prior_root" else "a" * 64
+root = "b" * 64 if not through or case in ("wrong_prior_root", "historical_pin_changed") else "a" * 64
 anchor = "anc_ffffffffffffffffffffffffffffffff" if through and case == "wrong_prior_anchor" else "anc_22222222222222222222222222222222"
 if case == "wrong_bound":
     through = None
@@ -341,6 +345,12 @@ print(json.dumps(dict(status="ok", exit_code=0, certificate=root, anchor_id=anch
 if through and case == "original_binary_replaced":
     # Replace only this test's copy of the requested executable, after the through invocation began.
     pathlib.Path(os.environ["VINTAGE_TEST_ORIGINAL_BIN"]).write_text("#!/bin/sh\nexit 7\n")
+if through and case == "historical_pin_changed":
+    pins = workspace / "repro/barrick/expected.toml"
+    pins.write_text(pins.read_text().replace('state_root = "' + "a" * 64, 'state_root = "' + root))
+if through and case == "retained_binary_changed":
+    with pathlib.Path(sys.argv[0]).open("a") as executable:
+        executable.write("\n# changed test executable\n")
 sys.exit(7 if case == "child_failed" else 0)
 PY
 chmod +x "$receipt"
@@ -355,6 +365,8 @@ rehearse() {
     seal_ws="$ws_stale"
   elif [[ $scenario == missing_pin || $scenario == invalid_pin ]]; then
     run_ws="$scratch/$scenario"
+  elif [[ $scenario == historical_pin_changed ]]; then
+    run_ws="$ws_pin_changed"
   elif [[ $scenario == original_binary_replaced ]]; then
     selected_bin="$scratch/replaced-fmine"
     cp -p "$receipt" "$selected_bin" || return 1
@@ -386,6 +398,7 @@ invocation_log_refused() {
     reordered) awk 'NR == 3 { exit_event = $0; next } { print } NR == 4 { print exit_event }' "$log" ;;
     bad_time) sed '/"stage":"fmine","mode":"all"/s/"utc":"[^"]*"/"utc":"z"/' "$log" ;;
     boolean_exit) sed 's/"stage":"fmine_exit","mode":"all","exit":0/"stage":"fmine_exit","mode":"all","exit":false/' "$log" ;;
+    mismatched_preflight) sed '/"stage":"fmine","mode":"all"/s/"intact":true/"intact":false/' "$log" ;;
   esac >"$copy/log.jsonl"
   local comparison_code=0
   python3 -I "$here/register_vintage.py" diff "$ws1" "$copy" 2026Q2 >"$copy/out" 2>"$copy/err" || comparison_code=$?
@@ -396,6 +409,7 @@ check failed_invocation_cannot_qualify 'successful receipts with a failed logged
 check reordered_invocations_cannot_qualify 'the all run cannot start before through exits' invocation_log_refused reordered
 check invalid_invocation_utc_cannot_qualify 'an arbitrary string cannot prove UTC ordering' invocation_log_refused bad_time
 check boolean_invocation_exit_cannot_qualify 'a false Boolean is not a logged success code' invocation_log_refused boolean_exit
+check differing_preflights_cannot_qualify 'both starts must refer to the same preflight' invocation_log_refused mismatched_preflight
 
 before="$(digest "$dir_ok/run_through.json")"
 run "$ws1" "$dir_ok" "$scratch/record-receipt.json" "$receipt" wrong_census
@@ -458,6 +472,20 @@ both_runs_use_verified_copy() {
     [[ "$(digest "$scratch/replaced-fmine")" != "$(digest "$receipt")" ]]
 }
 check source_binary_replacement_does_not_change_the_second_run "exit $code: $err" both_runs_use_verified_copy
+
+rehearse historical_pin_changed
+historical_pin_change_refused() {
+  [[ $code -eq 1 && "$err" == *"changed after preflight"* && "$out" != *'"stage":"diff"'* ]] &&
+    (($(grep -c '"stage":"fmine_exit"' "$rehearsal_dir/log.jsonl") == 2))
+}
+check historical_pin_cannot_change_after_preflight "exit $code: $err" historical_pin_change_refused
+
+rehearse retained_binary_changed
+retained_binary_change_refused() {
+  [[ $code -eq 1 && "$err" == *"executable copy differs"* && -s "$rehearsal_dir/run_through.json" &&
+    ! -e "$rehearsal_dir/run_all.json" ]] && ! has "$rehearsal_dir/log.jsonl" '"stage":"fmine","mode":"all"'
+}
+check retained_binary_is_verified_before_second_launch "exit $code: $err" retained_binary_change_refused
 
 rehearse stale_prior_seal
 check sealed_census_must_bind_the_historical_bytes "exit $code: $err" partial_seal_refused

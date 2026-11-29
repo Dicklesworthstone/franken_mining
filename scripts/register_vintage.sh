@@ -55,7 +55,8 @@ if [[ "${1:-}" == "--run" ]]; then
   dir="$3"
   [[ "$bound" =~ ^20[0-9]{2}Q[1-4]$ ]] || die "bound $bound is not YYYYQn"
   [[ -f "$dir/oracle.jsonl" && -f "$dir/log.jsonl" ]] || die "$dir has no sealed oracle"
-  "${helper[@]}" sealed "$ws" "$dir" "$bound"
+  preflight="$("${helper[@]}" sealed "$ws" "$dir" "$bound")"
+  printf '%s\n' "$preflight"
   bin="${FMINE_BIN:-$ws/target/release/fmine}"
   record="${FMINE_BLIND_RECORD:-$ws/repro/barrick/blind_record.json}"
   [[ -x "$bin" ]] || die "no fmine binary at $bin"
@@ -82,16 +83,16 @@ if [[ "${1:-}" == "--run" ]]; then
   mkdir "$dir/run-binary"
   run_bin="$dir/run-binary/fmine"
   cp -p "$bin" "$run_bin"
-  if [[ "$(digest "$run_bin")" != "$want" ]]; then
-    echo "register_vintage.sh: the executable copy differs from the recorded blind binary" >&2
-    exit 1
-  fi
   failed=0
   for mode in through all; do
     args=(assure public --issuer barrick --workspace "$ws" --format json)
     [[ "$mode" == through ]] && args+=(--through "$bound")
+    if [[ "$(digest "$run_bin")" != "$want" ]]; then
+      echo "register_vintage.sh: the executable copy differs from the recorded blind binary before the $mode run" >&2
+      exit 1
+    fi
     t="$(now)"
-    printf '{"stage":"fmine","mode":"%s","utc":"%s"}\n' "$mode" "$t" >>"$dir/log.jsonl"
+    printf '{"stage":"fmine","mode":"%s","utc":"%s","preflight":%s}\n' "$mode" "$t" "$preflight" >>"$dir/log.jsonl"
     code=0
     "$run_bin" "${args[@]}" >"$dir/run_$mode.json" || code=$?
     printf '{"stage":"fmine_exit","mode":"%s","exit":%d}\n' "$mode" "$code" | tee -a "$dir/log.jsonl"

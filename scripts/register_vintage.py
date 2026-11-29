@@ -263,11 +263,17 @@ def sealed_population(oracle, registered, bound):
 
 
 def cmd_sealed(ws, dir_, bound):
-    s, oracle = sealed(dir_, jsonl(os.path.join(dir_, "log.jsonl")))
+    seal, oracle = sealed(dir_, jsonl(os.path.join(dir_, "log.jsonl")))
     _, registered = registry(ws)
     sealed_population(oracle, registered, bound)
-    historical_pin(ws, bound, registered)
-    line(stage="oracle_check", oracle_sha256=s["oracle_sha256"], oracle_utc=s["utc"], intact=True)
+    pin, _ = historical_pin(ws, bound, registered)
+    line(**preflight_event(seal, pin))
+
+
+def preflight_event(seal, pin):
+    return dict(stage="oracle_check", oracle_sha256=seal["oracle_sha256"], oracle_utc=seal["utc"], intact=True,
+                historical_epoch=pin["registry_epoch"], historical_pin_root=pin["state_root"],
+                historical_pin_anchor=pin["anchor_id"])
 
 
 def historical_pin(ws, bound, registered):
@@ -316,14 +322,24 @@ def check_invocation_log(log, seal):
     exit_codes = [events[1].get("exit"), events[3].get("exit")]
     if any(type(code) is not int or code != 0 for code in exit_codes):
         refuse("the fmine invocation log must show both successful exits", 1)
+    through, expanded = events[0], events[2]
+    if "preflight" not in through and "preflight" not in expanded:
+        return None  # Earlier receipts record the seal and invocation times without the preflight pin.
+    preflight = through.get("preflight")
+    if not isinstance(preflight, dict) or preflight != expanded.get("preflight"):
+        refuse("the fmine invocation log must show the same preflight at both starts", 1)
+    return preflight
 
 
 def cmd_diff(ws, dir_, bound):
     log = jsonl(os.path.join(dir_, "log.jsonl"))
     seal, oracle = sealed(dir_, log)
-    check_invocation_log(log, seal)
+    preflight = check_invocation_log(log, seal)
     _, registered = registry(ws)
     sealed_files, oracle_ledger, expanded_population = sealed_population(oracle, registered, bound)
+    pin, historical = historical_pin(ws, bound, registered)
+    if preflight is not None and preflight != preflight_event(seal, pin):
+        refuse("the historical pin or oracle seal changed after preflight", 1)
     runs = {k: json.loads("".join(text_lines(os.path.join(dir_, "run_%s.json" % k)))) for k in ("all", "through")}
     for k, v in runs.items():
         if not isinstance(v.get("payload"), dict):
@@ -342,7 +358,6 @@ def cmd_diff(ws, dir_, bound):
             refuse("the fmine run on %s has inconsistent root or anchor evidence" % k, 1)
     pay = {k: v["payload"] for k, v in runs.items()}
     prior = pay["through"]
-    pin, historical = historical_pin(ws, bound, registered)
     if sorted((s["file"], s["sha256"]) for s in prior["sources"]) != historical:
         refuse("the historical workbook population does not match the registry through " + bound, 1)
     pin_equal = prior["state_root"] == pin["state_root"] and prior["anchor_id"] == pin["anchor_id"]
