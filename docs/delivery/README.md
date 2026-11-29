@@ -2,13 +2,17 @@
 
 This directory holds machine- and human-verifiable admission records (`INT-*`), milestone gate records (`GATE-*`), and budget amendments (`BUDGET-AMEND-*`). Per `§0.7` and `§28.4`, delivery logs live here rather than mutating the architecture specification.
 
-## Admission records (none admitted)
-- [`INT-AS-001.md`](./INT-AS-001.md) — `asupersync =0.5.0` and `franken-evidence` / `franken-decision` adapter boundary (`BD-257`) (not admitted).
-- [`INT-NUM-001.md`](./INT-NUM-001.md) — Numerics foundation stack (`fsci =0.4.0`, `fp`, `fnp`, `fj`) closure & cross-ISA determinism scope (`BD-308`) (not admitted).
+## Admission records
+
+- FACT. The `asupersync =0.6.2` dependency and adapter checks and the live criteria 1–8 matrix have separate
+  PASS records. [Closure and adapters](./INT-AS-001.md) · [Live runtime](./INT-AS-001b.md)
+- DESIGN. The numerics stack has its own closure and cross-ISA qualification scope. [INT-NUM-001](./INT-NUM-001.md)
+- FACT. Lineage and scoped text search use the recorded `fsqlite` fallbacks. [Lineage](./INT-FGDB-001.md) ·
+  [Search](./INT-FSEARCH-001.md)
 
 ## Gate records
 - FACT. The layering checks passed locally at `2f87dfd` and on both operating systems in dev and release at `eddeb7d`. [GATE-LAYERS-00](./GATE-LAYERS-00.md)
-- FACT. The 18-family determinism record still awaits the complete cross-ISA CI matrix. [GATE-DET-01](./GATE-DET-01.md)
+- FACT. All 18 pinned families matched across the four hosted ISA/profile combinations at `26c065c`. [GATE-DET-01](./GATE-DET-01.md)
 - FACT. No oracle crate is in the production closure (191 packages), and all 11 fixtures have capture records, measured locally at `e9400927`; check-all re-measures it in every CI job. [GATE-ORACLE-01](./GATE-ORACLE-01.md)
 - [`GATE-BM-01.md`](./GATE-BM-01.md) — lifted `VdbGrid` at 10⁸ active cells (`BD-191`): PASS measured locally at `ef49fcf` (ratio 1.352 ≤ 2.5); self-verified; the test is ignored in CI.
 - [`GATE-PUSH-PIT1.md`](./GATE-PUSH-PIT1.md) — MineLib UPIT exact with verified closure (`BD-250`): PASS measured locally at `ef49fcf` on all 11 instances; self-verified; MineLib's files are not committed, so CI cannot run it.
@@ -32,7 +36,83 @@ FACT. Five approvals dated November 20 are recorded for the
 [metrics](./BUDGET-AMEND-003-fmine-metrics.md), [calibration](./BUDGET-AMEND-004-fmine-calib.md) and
 [capital](./BUDGET-AMEND-005-fmine-capital.md) crates.
 
-## Project reality check, November 22, 2026
+## Project reality check, November 29, 2026
+
+**INFERENCE.** FrankenMining delivers useful public arithmetic and a set of source-bound decision tools. Its
+largest remaining gaps are an independently accepted public assurance run, a time-proved forecast that can be
+scored, and a decision an operator uses before the outcome. More synthetic choices are a poor proxy for
+progress on any of those three. This snapshot supports the next M0 funding and work-order decision. Supersede
+it when the M0 verdict and forecast are recorded.
+
+**FACT.** Audited public `main` and `master` both resolved to `93756df8` at intake, with 50 workspace members and
+50 contracts. The local source review extends through `f585788a`, which records wall-scoped search. The hosted
+website responded with the product demonstration. GitHub listed zero Releases at intake. The web demonstration,
+native tools and signed offline distribution have distinct acceptance evidence. [Live demonstration](https://frankenmining.com/) ·
+[Release list](https://github.com/Dicklesworthstone/franken_mining/releases)
+
+**FACT. Fresh public checks.** All 20 local registered workbook files matched their sizes and SHA-256 values.
+The existing Mac binary (SHA-256 `af90cdebb7803f224e92d625ecd1b09d3e8ca888defd77b22fbdfe708550c0fa`, build
+revision unverified) reproduced the two pinned assurance certificates: Q2 `0effa0b4…d0e2f264`, Q3
+`a969738f…8ddf025a`. The known-file independent census and source citation results are recorded below. Hosted
+run `46030538380@91ad1eac` passed Ubuntu real files and its LibreOffice displayed-value comparison. It was a
+push run, so both macOS and the cross-host comparison were skipped. The last two scheduled runs failed.
+The published revision's new run was pending at intake. [Expected roots](../../repro/barrick/expected.toml) ·
+[Ubuntu run](https://github.com/Dicklesworthstone/franken_mining/actions/runs/46030538380) ·
+[Current-revision run](https://github.com/Dicklesworthstone/franken_mining/actions/runs/46319909700)
+
+**FACT. Fresh forecast and decision checks.** The same Mac binary built 22 unissued, uncalibrated FY2026 draft
+rows at `2026-11-10T23:59:59Z`. The model's interval endpoints equal persistence's on those inputs. Both
+checked-in RFC 3161 rules receipts verified. The directory contains neither the reviewed forecast CSV and
+manifest nor a time proof of a record. A clean RCH run at `93756df8`,
+`cargo test --locked -j 2 -p fmine-cli --test executive`, passed 21/21 tests that invoke the real binary on
+synthetic decision inputs. The copper and potash cases choose different actions. Operator preparation time,
+sponsor use and realized outcomes remain unmeasured. [Frozen rules](../../forecasts/fy2026/rules.toml) ·
+[Decision tests](../../crates/fmine-cli/tests/executive.rs) · [Pilot fixtures and limits](./EXECUTIVE_DECISION_PILOT.md)
+
+### Vision and acceptance map
+
+**DESIGN.** Group the plan's 25 goals by the result a consumer can verify. A passing component gate is evidence
+for that component. Full `implemented` status still requires the seven conditions in plan §0.2.
+
+| Plan goals | Current evidence and status | Next decision and Beads |
+|---|---|---|
+| 001, 003, 022, 024 · Evidence, walls, sync and replay | **Working slices.** Typed Claims, append-only stores, offline verification, live lab/runtime admission, sync and wall negative controls, and the 18-family cross-ISA pass. Site scale, actual IT isolation and hardware coverage remain partial. | Rebuild and verify a fixed anchor from the selected site export. Run the no-egress check on the site node and apply the existing split-cell and data preconditions. `bd-202`, `bd-203`, `bd-135`, `bd-107`. |
+| 002 · Prospective forecasts and calibration | **Partial.** Source-bound draft, authenticated rules, original/revised outcome separation, scoring and durable journals. The real forecast, elapsed original publication and any skill inference are open. | Deliver FY2026 and Q1 2027 as separate cohorts before their respective cutoffs. Score originals and frozen comparators on the full denominator. `bd-067`, `bd-0545.3`, `bd-068`, `bd-lkat`, `bd-076`, `bd-263`. |
+| 018, 021 · Metrics, reserves and disclosure | **Working arithmetic, partial M0.** Matched known workbooks, cited discrepancies, reserve/cut-off adapters and bounded lint. Signed filed-page and second-reader checks, full live-leaf proof, real PDF coverage and QP workflow are open. | Close the remaining evidence against the same Q3 epoch. Call the Q3 frozen-artifact refusal a failed blind path and adjudicate §21.8 without awarding a fidelity percentage to an invocation that refused before extraction. `bd-prmn.9`, `bd-i7d6.3`, `bd-r7lp`, `bd-plx1`, `bd-s9j3.3`, `bd-s9j3.4`, `bd-074`, `bd-224`. |
+| 006, 013, 016, 025 · Corebox, Crucible, Touchstone and synthetic truth | **Partial.** acQuire/QC, plant balances and source-bound production reports run. Corebox rebuild, synthetic balance, bias recovery, sampler power and monitor gates have scoped records. Field sampling, ore-response and actual monthly reconciliation remain unproven. | Reproduce one operator's original pack on admitted read-only exports, freeze the hypotheses that explain its material residual, obtain metallurgist disposition, then score forward. `bd-163`, `bd-184`, `bd-204`, `bd-207`, `bd-210`, `bd-263`. |
+| 023 · CLI, daemon, MCP, TUI and agent read path | **Working slices.** CLI commands, local daemon IPC, MCP parity and TUI exist. Lineage and search projections have library and integration-test callers. The intended client cannot yet fetch a pinned historical lineage from that store. Customer integration and a packaged offline release remain open. | Require one authorized historical trace with the same retained anchor and digest through a real client. Qualify the signed offline package and run the existing 20-task agent acceptance test separately. `bd-sa9g`, `bd-073`, `bd-125`, `bd-onu6`. |
+| 017 · Accounting | **Partial.** Report packs and a live FA conformance harness exist. The FA baseline recorded 9 passes, 2 partial checks and 2 pending checks out of 13. | Exercise the documented per-entry fallback and certify a month of summary output with review, replay and offline verification, or record the specific remaining FA blockers. `bd-213`, `bd-215`, `bd-221`. |
+| 019, 020 · Helm decisions and capital | **Working conditional calculators, unproven adoption.** Purchase, equity, contingent investment, operating review and interruption tools show exact reversals and preserve alternatives. The reference-class fit, original-cut hindcasts and live committee use remain open. | Run one dated, operator-controlled purchase comparison with a genuine cross-project effect and the current process as baseline. Keep the sponsor's use or no-use result. Do the five-case historical capital test separately. `bd-50m6`, `bd-2jow`, `bd-230`, `bd-212`. |
+| 004, 005, 007, 008 · Exploration, geology and lifted science | **Partial.** Typed absence, exploration kernels, drill import, geometry, OMF and bounded kriging/volume paths exist. USGS parity, a temporal district hindcast and regenerable authority at the full support remain open. The separate-clone simulation dependency spike failed. | Run effort-aware holdout with complete positives, geography/time cuts, calibrated intervals and the declared fallback. Use pinned lifts until re-convergence qualifies more. `bd-233`, `bd-235`, `bd-237`, `bd-240`, `bd-315`. [Lift-only decision](./INT-FSIM-001.md) |
+| 009, 014, 015 · Highwall, Freeboard and Muster | **Not started as operational subsystems.** Plans and fixtures exist. Dated closure funding arithmetic exists in Helm. | Establish one cited physical evidence state with staleness and review evidence, then test the named shadow trigger, water outcome and competency denominator on their separate lanes. `bd-247`, `bd-248`, `bd-249`, `bd-0pnt`, `bd-g8t5`. |
+| 010, 011, 012 · Planning and operating twin | **Partial.** Ultimate-pit parity passed on 11/11 MineLib instances. Scheduling bounds, ore routing and stockpile known answers run on declared inputs. Telemetry primitives and views exist. Field calibration, all three planning gaps and fleet/historian joins remain open. | Prove the same-plan stochastic decision against the deterministic oracle, replay a matched shift and verify a read-only answer from an external client. `bd-253`, `bd-255`, `bd-256`, `bd-sw2g`. |
+
+### Work order
+
+1. **DESIGN · Deadline first.** Choose and review the FY2026 candidate under the existing frozen rules. Replay
+   the admitted original inputs and report the information-set difference and the unchanged interval baseline.
+   Prepare the manifest and complete independent proof by December 31, before issuer-insider access and before
+   the applicable first outcome. `bd-067` now relates to the blind Q3 task without waiting for its verdict. Its
+   registered-input and sealed-rules prerequisites remain. Run `bd-lkat` in parallel: the current quarterly
+   builder couples Q1 to a Q4 persistence point. A pre-January record needs a prospectively frozen admissible
+   earlier source or a compatible source-bound journal. Exercise exact start-boundary and original-vintage
+   controls. The December clock governs both issuance tasks, with their own declarations and proofs.
+2. **DESIGN · Finish the public wedge.** Use the existing reader/reproduction tasks for the remaining cited
+   review. Retain refusals, blinded source integrity and the signed independent read on one revision and epoch.
+   Complete hosted paired roots and the corruption control. Rehearse the frozen Q4 binary and registry
+   together. Keep the public review decision and blind acceptance honest if either criterion fails.
+3. **DESIGN · Try one operator decision once the evidence is available.** Use the existing synthetic buy-hold-
+   wait examples for rehearsal. `bd-50m6` requires an approved operator workspace and an actual sponsor decision.
+   Compare one card with the incumbent process using the same dated supplier, schedule and treasury evidence.
+   Take agreement, a material reversal, a missing assumption, and no use as distinct outcomes. Extend this
+   test to other phases only if the first comparison warrants it. Apply the original month-12 stop rule before
+   M3 spending. [Program gate](../../COMPREHENSIVE_PLAN_FOR_THE_DESIGN_OF_FRANKENMINING.md#345-the-program-gate-month-12)
+4. **DESIGN · Connect the smallest complete evidence read.** `bd-sa9g` uses the existing lineage projection
+   to reproduce an authorized historical Claim after supersession from a retained anchor. Check that current,
+   stale and inaccessible histories yield the intended result through a real client. Keep the signed offline
+   package, robot, operator shadow, accounting and QP readiness tests on their existing paths.
+
+### Project reality check, November 22, 2026, historical snapshot
 
 **INFERENCE.** A reviewer can reproduce Barrick workbook values, trace their source cells, and challenge
 inconsistent identities today. The open M0 deliverable is an independently reviewable assurance report and an
