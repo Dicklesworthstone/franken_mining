@@ -147,6 +147,7 @@ repair plan
 repair apply
 robot-docs
 recon run
+recon hindcast
 recon close
 plant balance
 plant reconcile

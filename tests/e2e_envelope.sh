@@ -91,6 +91,7 @@ run "robot-docs" 0 ok 0 - -- robot-docs
 run "robot schema" 0 ok 0 - -- robot schema
 run "robot schema" 0 ok 0 - -- robot schema envelope
 run "robot schema" 2 usage_error 0 - -- robot schema bogus
+run "recon hindcast" 0 ok 0 - -- recon hindcast --input tests/recon/hindcast.toml
 run "repair plan" 2 usage_error 0 - -- repair plan
 run "repair apply" 2 usage_error 0 - -- repair apply
 run "claim show" 3 refused 0 FMINE-REF-201 -- claim show clm_0001

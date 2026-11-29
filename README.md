@@ -553,6 +553,32 @@ shows both differences even though the actual-to-plan ratios are undefined. JSON
 signed differences and the source line for each cohort. Different call and actual supports refuse.
 This screen does not estimate stockpile flows or identify the cause of a variance.
 
+### Replay reconciliation forecasts at historical cuts
+
+`recon hindcast` refits the hierarchical bias model independently at each historical origin, using
+only observations whose physical window, availability and declared ledger commit precede the cut.
+It checks the temporal ancestry of the prior, prediction recipe and admitted observations. Run the
+invented two-origin example, then score its separately supplied outcome against the frozen population:
+
+```bash
+hindcast_digest="$(cargo run -q -p fmine-cli -- recon hindcast \
+  --input tests/recon/hindcast.toml --json | jq -er '.payload.frozen_set_digest')"
+cargo run -p fmine-cli -- recon hindcast --input tests/recon/hindcast.toml \
+  --outcomes tests/recon/hindcast_outcomes.toml --against-digest "$hindcast_digest" --format markdown
+```
+
+The first origin cannot use the delayed assay. Its predicted mean is 1 and variance is 1.5, including
+future observation noise. At the second origin that assay is available; the mean becomes 2 and the
+variance becomes 4/3. Changing or removing later evidence leaves the earlier forecast digest unchanged.
+The full-file source hash still identifies the exact worksheet supplied in the current run.
+
+Scoring checks the frozen-set digest before opening the outcome file and compares the learned forecast
+with its fixed-prior baseline using CRPS, negative log density and interval scores on the same outcomes.
+One of the example's two origins remains unresolved. Declared clocks, prior assumptions and missing
+ancestry are not independently authenticated; these retrospective forecasts remain **Assumed, Internal
+and uncalibrated**. This command supplies no historical issuance, site-validation or skill claim.
+`fmine robot-docs` describes the worksheet and separate outcome schemas.
+
 ### Run declared plant accounting
 
 DESIGN: the plant CLI accepts explicit elemental inventory worksheets and preserves the submitted source
@@ -6317,7 +6343,14 @@ is missing. The ordinary assurance report continues to use its same-quarter year
 The bridge uses each selected quarter's own registered AISC and Mine Stats workbooks. Earlier original
 Mine Stats releases from the selected years support the cumulative identity checks; a later comparative
 never fills a missing original. The files must match their registered lengths and SHA-256 hashes.
-Unavailable evidence, incompatible ownership, aggregate scope and unsupported copper bases remain explicit.
+Unavailable evidence, incompatible ownership and unsupported copper bases remain explicit.
+
+An exact registered region name or `--site "Total Gold"` also selects an additive accounting bridge
+for that aggregate. Both endpoints must have the same declared members and each member's original
+printed ownership share; company membership must cover every original gold summary member, including
+zero and nil rows. Changed or incomplete populations and ambiguous sources refuse. The output retains
+both reporting perimeters and their source labels. Aggregate grade, recovery and a blended ownership
+percentage are not inferred; the report does not establish complete accounting consolidation.
 
 The output shows the recomputed and printed rates, component effects, rounding enclosures, and source
 Claims with cell locators. It keeps the printed-rate gap separate from the decomposition. These are

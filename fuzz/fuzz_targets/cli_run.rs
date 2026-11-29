@@ -31,6 +31,7 @@ const VERBS: &str = include_str!("../../registries/verbs.toml");
 
 /// Every option a verb parser in fmine-cli matches on.
 const FLAGS: &[&str] = &[
+    "--against-digest",
     "--all-claims",
     "--artifact",
     "--artifact-format",
@@ -66,6 +67,7 @@ const FLAGS: &[&str] = &[
     "--max-skew-ns",
     "--metric",
     "--now",
+    "--outcomes",
     "--output",
     "--period",
     "--price-subject",
@@ -98,6 +100,10 @@ const FLAGS: &[&str] = &[
 /// parser needs several options at once; one byte per option lets the fuzzer reach the verb behind the parser.
 const PAIRS: &[(&str, &str)] = &[
     ("--input", "worksheet.toml"),
+    (
+        "--against-digest",
+        "0000000000000000000000000000000000000000000000000000000000000000",
+    ),
     ("--artifact", "report.json"),
     ("--artifact-format", "json"),
     ("--as-of", "2026-10-31"),
@@ -149,6 +155,7 @@ const PAIRS: &[(&str, &str)] = &[
     ("--max-skew-ns", "0"),
     ("--metric", "sold"),
     ("--now", "2026-11-01T00:00:00Z"),
+    ("--outcomes", "outcomes.toml"),
     ("--output", "report.md"),
     ("--period", "2025"),
     ("--price-subject", "barrick"),

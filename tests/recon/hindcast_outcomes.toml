@@ -1,0 +1,13 @@
+# Only the early origin has a supplied outcome. The later origin remains unresolved.
+schema = "fmine.recon-hindcast-outcomes.v1"
+case_id = "synthetic-sampler-history"
+target_unit = "dimensionless_residual"
+material_boundary = "same declared mill-feed sampling boundary"
+
+[[outcome]]
+origin_id = "early"
+target_id = "next-sampler-audit"
+physical_start_ns = 11
+physical_end_ns = 12
+available_ns = 13
+value = "1"

@@ -15,7 +15,7 @@ pub struct VerbSpec {
 }
 
 /// Every registered CLI verb, in registry order.
-pub const VERB_CATALOG: [VerbSpec; 106] = [
+pub const VERB_CATALOG: [VerbSpec; 107] = [
     VerbSpec {
         path: "decide card",
         subsystem: "Helm",
@@ -453,6 +453,12 @@ pub const VERB_CATALOG: [VerbSpec; 106] = [
         subsystem: "Touchstone",
         mutates_authority: false,
         description: "Run matched-cohort reconciliation screening or Touchstone posterior balance, bias, and identifiability analysis without mutating authority",
+    },
+    VerbSpec {
+        path: "recon hindcast",
+        subsystem: "Touchstone",
+        mutates_authority: false,
+        description: "Refit reconciliation bias predictions at historical cuts and score separately pinned outcomes against a fixed-prior baseline",
     },
     VerbSpec {
         path: "recon close",

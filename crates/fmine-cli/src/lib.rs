@@ -122,6 +122,8 @@ pub enum CliCommand {
     ReconRun(PathBuf),
     /// Seal an attested Touchstone ReconciliationCertificate and offline-verifiable FMT-CERT-1.
     ReconClose(recon::CloseCommand),
+    /// Refit historical reconciliation bias forecasts and score separately pinned outcomes.
+    ReconHindcast(recon::hindcast::Command),
     /// Project exact registered HTML cells with source-verified semantic labels into canonical Claims.
     HtmlClaims(html::Command),
     /// Compute complete registered reserve-replacement windows from explicitly selected PDF assertions.
@@ -692,6 +694,7 @@ fn verb_hint(args: &[String]) -> &'static str {
                         "--format" | "--workspace" => next += 2,
                         "--json" => next += 1,
                         "close" => return recon::CLOSE_VERB,
+                        "hindcast" => return recon::hindcast::VERB,
                         _ => return "recon run",
                     }
                 }
@@ -1338,6 +1341,7 @@ pub fn parse_args(
             | "plant"
             | "recon run"
             | recon::CLOSE_VERB
+            | recon::hindcast::VERB
             | "doctor"
             | "robot schema"
             | "robot"
@@ -1459,6 +1463,7 @@ pub fn parse_args(
                 _ => return Err(recon::USAGE.to_owned()),
             },
             recon::CLOSE_VERB => CliCommand::ReconClose(recon::parse_close(&words)?),
+            recon::hindcast::VERB => CliCommand::ReconHindcast(recon::hindcast::parse(&words)?),
             "doctor" => {
                 let parsed = doctor::parse(&words)?;
                 if parsed.is_default() {
@@ -2504,6 +2509,7 @@ pub fn execute_command(cmd: &CliCommand, workspace_root: &Path) -> Envelope {
         CliCommand::Plant(command) => plant::execute(command, workspace_root),
         CliCommand::ReconRun(path) => recon::execute(path, workspace_root),
         CliCommand::ReconClose(command) => recon::execute_close(command, workspace_root),
+        CliCommand::ReconHindcast(command) => recon::hindcast::execute(command, workspace_root),
         CliCommand::HtmlClaims(command) => html::execute(command, workspace_root),
         CliCommand::ReserveReplacement(command) => reserve::execute(command, workspace_root),
         CliCommand::DecideCard { model } => {
@@ -2891,6 +2897,7 @@ pub fn execute_command(cmd: &CliCommand, workspace_root: &Path) -> Envelope {
                 plant::TWO_PRODUCT_USAGE,
                 recon::USAGE,
                 recon::CLOSE_USAGE,
+                recon::hindcast::USAGE,
                 plant::RECONCILE_USAGE,
                 plant::RAW_BALANCE_USAGE,
                 plant::PROJECT_USAGE,
@@ -3129,6 +3136,8 @@ pub fn execute_command(cmd: &CliCommand, workspace_root: &Path) -> Envelope {
             payload.push_str(drill_verify_index::ROBOT_DOCS_JSON);
             payload.push_str(",\"recon\":");
             payload.push_str(recon::ROBOT_DOCS_JSON);
+            payload.push_str(",\"recon_hindcast\":");
+            payload.push_str(recon::hindcast::ROBOT_DOCS_JSON);
             payload.push_str(",\"forecast_cusum_monitor\":");
             payload.push_str(forecast::CUSUM_MONITOR_JSON);
             payload.push_str(",\"forecast_event_log\":");

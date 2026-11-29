@@ -96,6 +96,23 @@ The `fmine` CLI binary and command-execution library (`WP-06`, `BD-111`–`BD-11
   `recon_certificate.rcrt` + `recon_certificate.cert` (`FMT-CERT-1`) + `inputs/<locator>` verified offline
   by `fmine-verify cert --inputs-dir`.
 
+- DESIGN (BD-161, plan §20). `recon hindcast --input <worksheet.toml>` reads the bounded,
+  SHA-256-bound `fmine.recon-hindcast.v1` declaration and refits the existing hierarchical Gaussian
+  bias model from its original prior at every historical origin. An observation must have completed
+  its physical window, become available and reached the origin's declared ledger anchor. Complete
+  temporal ancestry of the model, prediction recipe and admitted observations must pass that cut.
+  Forecasts retain full covariance, explicit future observation noise, prior-predictive baselines and
+  deterministic identities that exclude withheld future rows. Current-file source hashes and Claim
+  identities still describe the full supplied worksheet. All clocks, parents and anchors are declared.
+  `--outcomes <outcomes.toml> --against-digest <frozen-set-digest>` checks the exact forecast population
+  before opening outcomes, then binds each outcome's target, unit, material boundary and physical
+  window. Gaussian CRPS, negative log density and interval scores compare learned and prior forecasts
+  on identical outcomes; missing outcomes remain unresolved in the original population. JSON and
+  Markdown are read-only, Assumed, Internal and uncalibrated. Neither output establishes external
+  registration, authentic site history, calibrated skill, factor-multiplier authority or issuance.
+  Native-binary controls use `tests/recon/hindcast.toml` and `hindcast_outcomes.toml` as invented
+  conjugate known answers, with late-ancestor, stale-pin, future-edit and mismatched-outcome refusals.
+
 - DESIGN (BD-167, BD-282). `drill_qaqc` exposes `drill qaqc --input <batch.toml>` over the numerical
   CRM engine. A bounded `fmine.crm-batch.v1` declaration supplies CRM, lab, analyte, method, unit,
   certificate-source label, evidence lane, omitted uncertainty, certified mean, all three named SD
@@ -1894,10 +1911,16 @@ and a FIFO that must refuse before it can hold a journal lock indefinitely.
   Q4 to Q1 and nonadjacent years. It loads their original registered workbooks and preceding same-year
   Mine Stats originals needed by cumulative identity checks. Later comparatives never replace a missing
   original. All subjects observed at either endpoint remain in the result unless an exact named site is
-  requested; missing counterparts, incompatible ownership, aggregates and unsupported copper bases retain
+  requested; missing counterparts, incompatible ownership and unsupported copper bases retain
   named refusals. JSON (`fmine.selected-waterfall.v1`) and Markdown retain source Claim IDs, locators,
   hashes, rounding enclosures, arithmetic methods and the separate printed-rate gap. The selected result
   has its own digest and does not change the normal assurance population or claim M0 acceptance.
+  DESIGN: explicit region and `Total Gold` selections use an exact additive accounting bridge over the
+  same nonempty declared member population and each member's original printed share. Company membership
+  must cover every original QTD gold site/subtotal row, including zero and nil rows. Missing or changed
+  members, status-qualified periods and ambiguous sources refuse. JSON and Markdown retain both
+  perimeters; the digest binds them and the source labels. No single aggregate ownership percentage,
+  grade or recovery is inferred, and the result does not establish complete accounting consolidation.
 - DESIGN (BD-064/BD-333): the selected bridge also accepts `--metric aisc|tcc`, defaulting to AISC.
   TCC uses its own reported total, per-sold-ounce rate and signed first-block reconciliation components.
   Sustaining adjustments do not enter its arithmetic; unrelated AISC and cost-of-sales identity failures
