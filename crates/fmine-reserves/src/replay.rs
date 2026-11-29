@@ -18,7 +18,7 @@
 //!   strictly to a pilot human QP; [`ReviewerKind::SyntheticDryRun`] is **unconditionally refused**
 //!   from satisfying `GATE-HALL-03` (`FMINE-REF-304`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use fmine_core::codec::{Decoder, Encoder};
 use fmine_core::hash::{Digest32, blake3_hash};
@@ -40,6 +40,8 @@ pub const QP_REPLAY_REPORT_TAG: [u8; 4] = *b"QPRP";
 pub const QP_DISPOSITION_TAG: [u8; 4] = *b"QPDP";
 /// Canonical frame version for `QPRP` and `QPDP`.
 pub const REPLAY_FRAME_VERSION: u16 = 1;
+/// Maximum allowed epoch advance per replayed batch (defends offline auditor against epoch-DoS).
+pub const MAX_REPLAY_EPOCH_STEP: u64 = 1024;
 
 /// Complete self-contained inputs an independent QP supplies to [`replay_from_snapshot_triple`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,6 +121,17 @@ pub fn replay_from_snapshot_triple(
                     batch.cell_id, input.cell_id
                 ),
             });
+        }
+        if batch.epoch == 0 {
+            return Err(ReservesError::corrupt(
+                "PO-HALL-3: replayed batch has invalid epoch 0",
+            ));
+        }
+        if batch.epoch.saturating_sub(lease.epoch) > MAX_REPLAY_EPOCH_STEP {
+            return Err(ReservesError::corrupt(format!(
+                "PO-HALL-3: batch epoch jump {} -> {} exceeds MAX_REPLAY_EPOCH_STEP ({MAX_REPLAY_EPOCH_STEP})",
+                lease.epoch, batch.epoch
+            )));
         }
         while lease.epoch < batch.epoch {
             lease = ledger.transfer_lease(&input.cell_id, "qp-independent-replay")?;
@@ -219,6 +232,21 @@ pub fn replay_from_snapshot_triple(
             ),
         });
     }
+    let pack_referenced = acts.values().any(|act| {
+        act.support_pack_ref == input.support_pack.pack_id
+            || act
+                .decisions
+                .iter()
+                .any(|d| d.support_pack_ref == input.support_pack.pack_id)
+    });
+    if !pack_referenced {
+        return Err(ReservesError::BasisMismatch {
+            detail: format!(
+                "support pack '{}' is not referenced by any cited CompetentPersonAct on statement '{}'",
+                input.support_pack.pack_id, statement.statement_id
+            ),
+        });
+    }
 
     // 5. Re-render both disclosure table (PO-HALL-1) and support pack (G-HALL-1) and verify exact digests!
     let rendered_table = render_statement_table(&statement, &acts, &input.render_spec)?;
@@ -253,6 +281,11 @@ pub fn replay_from_snapshot_triple(
         enc.put_fixed(&h.0);
     }
     enc.put_fixed(&statement_digest.0);
+    enc.put_u32(acts.len() as u32);
+    for (act_id, act) in &acts {
+        enc.put_str(act_id);
+        enc.put_fixed(&act.content_digest()?.0);
+    }
     enc.put_fixed(&rendered_table.digest.0);
     enc.put_fixed(&rendered_support_pack.digest.0);
     enc.put_u8(u8::from(RESERVE_DISCLOSURE_CLAIM));
@@ -391,8 +424,15 @@ impl QpIndexDisposition {
                 "unresolved_entries exceeds MAX_ITEMS",
             ));
         }
+        let mut seen_items = BTreeSet::new();
         for u in &self.unresolved_entries {
             u.validate()?;
+            if !seen_items.insert(u.item_code.as_str()) {
+                return Err(ReservesError::invalid(
+                    "disposition.unresolved_entries",
+                    format!("duplicate unresolved item_code '{}'", u.item_code),
+                ));
+            }
         }
         if self.verdict == QpDispositionVerdict::UsableForTechnicalReport
             && self.unresolved_entries.iter().any(|u| u.blocking)
@@ -400,6 +440,14 @@ impl QpIndexDisposition {
             return Err(ReservesError::invalid(
                 "disposition.verdict",
                 "UsableForTechnicalReport cannot coexist with blocking unresolved_entries; use UsableWithConditions or RefusedByQp",
+            ));
+        }
+        if self.verdict == QpDispositionVerdict::UsableWithConditions
+            && self.unresolved_entries.is_empty()
+        {
+            return Err(ReservesError::invalid(
+                "disposition.verdict",
+                "UsableWithConditions requires at least one explicit unresolved_entries condition",
             ));
         }
         self.disposition_date.validate()?;

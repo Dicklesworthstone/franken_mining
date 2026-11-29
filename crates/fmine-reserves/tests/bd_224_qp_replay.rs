@@ -264,11 +264,38 @@ fn test_bd224_independent_qp_replay_bit_identical_and_tamper_refusals() {
     );
 
     // Tamper 5: wrong expected_support_pack_digest -> FMINE-REF-505!
-    let mut bad_pack = input;
+    let mut bad_pack = input.clone();
     bad_pack.expected_support_pack_digest.0[0] ^= 0x01;
     assert_eq!(
         replay_from_snapshot_triple(batches, &bad_pack)
             .expect_err("support pack digest mismatch refused")
+            .to_refusal()
+            .code,
+        "FMINE-REF-505"
+    );
+
+    // Fresh-eyes regression 1: unreferenced support_pack (different pack_id for same deposit) refuses FMINE-REF-105!
+    let mut wrong_pack_ref = input.clone();
+    wrong_pack_ref.support_pack.pack_id = "SPK-STALE-2019".to_string();
+    let stale_rendered = wrong_pack_ref
+        .support_pack
+        .render(SupportPackLane::PublicMethodology)
+        .expect("stale render");
+    wrong_pack_ref.expected_support_pack_digest = stale_rendered.digest;
+    assert_eq!(
+        replay_from_snapshot_triple(batches, &wrong_pack_ref)
+            .expect_err("unreferenced support pack refused")
+            .to_refusal()
+            .code,
+        "FMINE-REF-105"
+    );
+
+    // Fresh-eyes regression 2: hostile epoch jump (DoS defense) refuses FMINE-REF-505 immediately!
+    let mut hostile_batches = batches.to_vec();
+    hostile_batches[1].epoch = u64::MAX;
+    assert_eq!(
+        replay_from_snapshot_triple(&hostile_batches, &input)
+            .expect_err("hostile epoch jump refused without spinning")
             .to_refusal()
             .code,
         "FMINE-REF-505"
@@ -369,5 +396,29 @@ fn test_bd224_gate_hall_03_pilot_qp_disposition_refuses_synthetic_reviewers() {
             .to_refusal()
             .code,
         "FMINE-REF-505"
+    );
+
+    // 6. Fresh-eyes regressions: duplicate unresolved item_code & empty-conditions UsableWithConditions refused!
+    let mut dup_items = human_accept.clone();
+    let cloned = dup_items.unresolved_entries[0].clone();
+    dup_items.unresolved_entries.push(cloned);
+    assert_eq!(
+        dup_items
+            .validate()
+            .expect_err("duplicate unresolved item_code refused")
+            .to_refusal()
+            .code,
+        "FMINE-REF-109"
+    );
+
+    let mut empty_conds = human_accept;
+    empty_conds.unresolved_entries.clear();
+    assert_eq!(
+        empty_conds
+            .validate()
+            .expect_err("UsableWithConditions without entries refused")
+            .to_refusal()
+            .code,
+        "FMINE-REF-109"
     );
 }
