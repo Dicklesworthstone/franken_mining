@@ -1325,9 +1325,9 @@ reclaiming on November 6 raises NRV by USD 64 against the November 26 baseline. 
 on November 26 is also visible with its distinct UTC instant and exact change in value.
 Recovery bounds round outward to one billionth of a fraction. Modeled coverage is `coverage_uncertain`
 if the lower bound falls short of carrying cost and the upper bound reaches or exceeds it.
-A well-formed date outside the card domain is marked `refused`
-on its own row. The report retains the baseline and other options. JSON consumers should check each
-option's `status` before reading its valuation.
+A date before the stock close, outside the card domain, or below supported valuation precision is
+marked `refused` on its own row. The report retains the baseline and other options. JSON consumers
+should check each option's `status` before reading its valuation.
 Use `robot-docs` for the field list. Omitting valuation rows returns the cost close on its own.
 
 ### Classify project costs before calculating AISC and AIC

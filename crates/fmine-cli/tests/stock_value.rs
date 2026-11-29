@@ -95,12 +95,16 @@ fn stock_value_markdown_and_robot_docs_expose_the_operator_path()
 }
 
 #[test]
-fn stock_value_preserves_valued_rows_when_an_option_exceeds_the_card_domain()
+fn stock_value_preserves_valued_rows_when_options_fail_date_admission()
 -> Result<(), Box<dyn std::error::Error>> {
     let source = include_str!("../../../tests/stocks/reclaim_value.toml");
     let text = source.replace(
         "[[reclaim_option]]\nid = \"one-hour-later\"",
-        "[[reclaim_option]]\nid = \"too-late\"\naccount = \"pile\"\nreclaim_at_ns = 1828051200000000000\n\n[[reclaim_option]]\nid = \"one-hour-later\"",
+        concat!(
+            "[[reclaim_option]]\nid = \"too-late\"\naccount = \"pile\"\nreclaim_at_ns = 1828051200000000000\n\n",
+            "[[reclaim_option]]\nid = \"pre-close\"\naccount = \"pile\"\nreclaim_at_ns = 1793491199999999999\n\n",
+            "[[reclaim_option]]\nid = \"one-hour-later\"",
+        ),
     );
     assert_ne!(text, source);
     let input = TempWorksheet(std::env::temp_dir().join(format!(
@@ -125,14 +129,18 @@ fn stock_value_preserves_valued_rows_when_an_option_exceeds_the_card_domain()
         result
             .get("warnings")
             .and_then(Json::as_array)
-            .is_some_and(|warnings| warnings.len() == 1)
+            .is_some_and(|warnings| warnings.iter().any(|warning| {
+                warning
+                    .as_str()
+                    .is_some_and(|text| text.contains("2 of 4 reclaim options could not be valued"))
+            }))
     );
     let options = payload
         .get("reclaim_options")
         .and_then(Json::as_array)
         .ok_or("missing options")?;
-    let [earlier, refused, later] = options else {
-        return Err("expected three ordered alternatives".into());
+    let [earlier, too_late, pre_close, later] = options else {
+        return Err("expected four ordered alternatives".into());
     };
     assert_eq!(
         earlier.get("delta_nrv_minor").and_then(Json::as_str),
@@ -151,30 +159,6 @@ fn stock_value_preserves_valued_rows_when_an_option_exceeds_the_card_domain()
             .and_then(Json::as_str),
         Some("coverage_uncertain")
     );
-    assert_eq!(refused.get("id").and_then(Json::as_str), Some("too-late"));
-    assert_eq!(
-        refused.get("status").and_then(Json::as_str),
-        Some("refused")
-    );
-    assert_eq!(
-        refused
-            .get("refusal")
-            .and_then(|row| row.get("code"))
-            .and_then(Json::as_str),
-        Some("FMINE-REF-109")
-    );
-    assert!(
-        refused
-            .get("terms_claim_id")
-            .and_then(Json::as_str)
-            .is_some()
-    );
-    for field in ["nrv", "delta_nrv_minor", "claim_id"] {
-        assert!(
-            refused.get(field).is_none(),
-            "refused option exposes {field}"
-        );
-    }
     let markdown = run(&[
         "metrics",
         "stock-value",
@@ -185,13 +169,34 @@ fn stock_value_preserves_valued_rows_when_an_option_exceeds_the_card_domain()
     ])?;
     assert!(markdown.status.success());
     let markdown = String::from_utf8(markdown.stdout)?;
-    let refused_row = markdown
-        .lines()
-        .find(|line| line.starts_with("| too-late |"))
-        .ok_or("missing refused Markdown row")?;
-    assert!(refused_row.contains("| — | — | — | — | Refused (FMINE-REF-109)"));
+    for (refused, id, code) in [
+        (too_late, "too-late", "FMINE-REF-109"),
+        (pre_close, "pre-close", "FMINE-REF-102"),
+    ] {
+        assert_refused_option(refused, id, code);
+        let refused_row = markdown
+            .lines()
+            .find(|line| line.starts_with(&format!("| {id} |")))
+            .ok_or("missing refused Markdown row")?;
+        assert!(refused_row.contains(&format!("| — | — | — | — | Refused ({code})")));
+    }
     assert!(markdown.contains("| -112.0000016 to 208.0000016 | Coverage uncertain |"));
     Ok(())
+}
+
+fn assert_refused_option(row: &Json, id: &str, code: &str) {
+    assert_eq!(row.get("id").and_then(Json::as_str), Some(id));
+    assert_eq!(row.get("status").and_then(Json::as_str), Some("refused"));
+    assert_eq!(
+        row.get("refusal")
+            .and_then(|value| value.get("code"))
+            .and_then(Json::as_str),
+        Some(code)
+    );
+    assert!(row.get("terms_claim_id").and_then(Json::as_str).is_some());
+    for field in ["nrv", "delta_nrv_minor", "claim_id"] {
+        assert!(row.get(field).is_none(), "refused option exposes {field}");
+    }
 }
 
 #[test]
@@ -203,14 +208,20 @@ fn stock_value_distinguishes_exact_break_even_from_rounded_point_estimates()
         std::process::id()
     )));
     let path = input.0.to_str().ok_or("non-UTF-8 test path")?;
-    for (fraction, lower, coverage) in [
-        ("0.7499999998", "-2/125", "coverage_uncertain"),
-        ("0.75", "0", "covers_carrying_cost"),
+    for (fraction, rate, lower, coverage) in [
+        ("0.7499999998", "0", "-2/125", "coverage_uncertain"),
+        (
+            "0.75",
+            "0.000000000000000001",
+            "-2/125",
+            "coverage_uncertain",
+        ),
+        ("0.75", "0", "0", "covers_carrying_cost"),
     ] {
         let text = source
             .replace(
                 "oxidation_rate_per_day = \"0.05\"",
-                "oxidation_rate_per_day = \"0\"",
+                &format!("oxidation_rate_per_day = \"{rate}\""),
             )
             .replace(
                 "recovery_l1 = \"0.9\"",
@@ -259,5 +270,51 @@ fn stock_value_distinguishes_exact_break_even_from_rounded_point_estimates()
             [Some(lower), Some("0")]
         );
     }
+    Ok(())
+}
+
+#[test]
+fn stock_value_keeps_a_valid_close_when_an_option_fails_recovery_precision()
+-> Result<(), Box<dyn std::error::Error>> {
+    let source = include_str!("../../../tests/stocks/reclaim_value.toml");
+    let mut text = source
+        .replace("recovery_l1 = \"0.9\"", "recovery_l1 = \"0.7600000001\"")
+        .replace("recovery_l2 = \"0.7\"", "recovery_l2 = \"0.7600000001\"")
+        .replace("recovery_l3 = \"0.7\"", "recovery_l3 = \"0.7600000001\"");
+    // DESIGN: At day 375 the exposure age is 380 days. The loss is 0.76, leaving
+    // positive recovery of about 1e-10, beneath the half-tick point threshold.
+    text.push_str(concat!(
+        "\n[[reclaim_option]]\nid = \"subresolution\"\naccount = \"pile\"\n",
+        "reclaim_at_ns = 1825891200000000000\n",
+    ));
+    let input = TempWorksheet(
+        std::env::temp_dir().join(format!("fmine-stock-precision-{}.toml", std::process::id())),
+    );
+    fs::write(&input.0, text)?;
+    let path = input.0.to_str().ok_or("non-UTF-8 test path")?;
+    let output = run(&["metrics", "stock-value", "--input", path, "--json"])?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let report = parse(&output.stdout)?;
+    let payload = report.get("payload").ok_or("missing payload")?;
+    assert_eq!(
+        payload.get("closing_cost_minor").and_then(Json::as_str),
+        Some("26700000")
+    );
+    let options = payload
+        .get("reclaim_options")
+        .and_then(Json::as_array)
+        .ok_or("missing options")?;
+    let [earlier, later, subresolution] = options else {
+        return Err("expected three ordered alternatives".into());
+    };
+    for valued in [earlier, later] {
+        assert_eq!(valued.get("status").and_then(Json::as_str), Some("valued"));
+        assert!(valued.get("nrv").is_some());
+    }
+    assert_refused_option(subresolution, "subresolution", "FMINE-REF-207");
     Ok(())
 }

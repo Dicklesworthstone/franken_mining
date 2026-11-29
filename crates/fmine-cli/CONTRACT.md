@@ -19,9 +19,10 @@ The `fmine` CLI binary and command-execution library (`WP-06`, `BD-111`–`BD-11
   exact ratio when a dollar amount cannot be rendered as an exact decimal within integer bounds.
   Scheduled rows classify coverage at the outward-rounded class bounds, with zero headroom covering
   carrying cost. A range spanning a shortfall and break-even or better has status `coverage_uncertain`.
-  A valid option outside the recovery card domain carries a row-level refusal and an attempted
-  terms Claim ID. The baseline and other options remain available. Invalid worksheet structure,
-  unsupported account references and numerical failures still refuse the worksheet.
+  An option that precedes the close, exceeds the recovery card domain or fails the valuation
+  precision check carries a row-level refusal and an attempted terms Claim ID. The baseline and
+  other options remain available. Invalid worksheet structure, unsupported account references
+  and an invalid baseline refuse the worksheet.
 
 - DESIGN (BD-188, plan §12.2). `drill desurvey --input <manifest.toml> --cas <directory>`
   joins quarantined acQuire collar, survey and assay exports to Corebox minimum-curvature geometry.

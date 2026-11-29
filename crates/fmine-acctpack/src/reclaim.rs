@@ -116,6 +116,18 @@ impl ReclaimRecovery {
                 "positive modeled recovery falls below the supported fractional resolution",
             ));
         }
+        // DESIGN: With each class recovery >= penalty, FastTwoSum recovers the subtraction
+        // residual. Preserve a loss smaller than one float step before rounding to grid ticks.
+        let low = if (min_recovery - low) - penalty < 0.0 {
+            low.next_down()
+        } else {
+            low
+        };
+        let high = if (max_recovery - high) - penalty > 0.0 {
+            high.next_up()
+        } else {
+            high
+        };
         let fraction_range = enclose_recovery(low, high)?;
         if expected_fraction
             .checked_cmp(fraction_range[0])
