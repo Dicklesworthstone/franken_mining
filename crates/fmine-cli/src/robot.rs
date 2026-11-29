@@ -177,6 +177,7 @@ mod tests {
     use std::path::PathBuf;
 
     use fmine_evidence::{Refusal, RefusalCode};
+    use fmine_registry::toml_subset::{TomlValue, parse_subset};
 
     fn workspace_root() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -680,8 +681,38 @@ mod tests {
             validate_schema(refusal_schema, &parsed, r.code).expect("refusal validates");
         }
 
-        // 3. Validate every compiled verb in VERB_CATALOG against verbs schema (and reject unknown).
-        assert_eq!(VERB_CATALOG.len(), 106);
+        // 3. Validate the compiled catalogue's coverage of the registry and the verbs schema.
+        let registry = std::fs::read_to_string(root.join("registries/verbs.toml"))
+            .expect("read verb registry");
+        // DESIGN: Compare paths here. xtask's verb check validates the remaining registry fields.
+        let paths = registry
+            .lines()
+            .filter(|line| {
+                line.trim_start().starts_with("[[")
+                    || line
+                        .split_once('=')
+                        .is_some_and(|(key, _)| key.trim() == "path")
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let registry = parse_subset(&paths).expect("parse verb registry paths");
+        let mut declared: Vec<_> = registry
+            .rows_of("verb")
+            .map(
+                |row| match &row.get("path").expect("registered verb path").value {
+                    TomlValue::Str(path) => path.as_str(),
+                    path => panic!("expected a string verb path, found {path:?}"),
+                },
+            )
+            .collect();
+        declared.sort_unstable();
+        assert!(
+            declared.windows(2).all(|pair| pair[0] != pair[1]),
+            "duplicate registered verb path"
+        );
+        let mut compiled: Vec<_> = VERB_CATALOG.iter().map(|verb| verb.path).collect();
+        compiled.sort_unstable();
+        assert_eq!(compiled, declared, "compiled and registered verb paths");
         assert!(
             VERB_CATALOG
                 .iter()
