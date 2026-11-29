@@ -1949,7 +1949,9 @@ mod tests {
         // fmine-gen::company_walls, and fmine-geostat::krige.
         // FACT (0c093450, 4b298ab8, efa90fba): fmine-reserves adds seven modules: lib, ledger,
         // register, rollforward, ownership, render and support_pack.
-        assert_eq!(report.bitwise_files, 194, "{report:?}");
+        // FACT (2c8bcca4, be27edee): BD-224 adds fmine-reserves::replay, and BD-315 adds
+        // fmine-prospect's lib, fourmile and portfolio modules.
+        assert_eq!(report.bitwise_files, 198, "{report:?}");
     }
 
     /// A broken registry fails `check-all`, naming the file and line; the workspace's own registry passes.
