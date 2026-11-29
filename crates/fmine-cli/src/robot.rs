@@ -619,6 +619,18 @@ mod tests {
                 "--input",
                 "/nonexistent/fmine/lane-cutoff.json",
             ],
+            &[
+                "metrics",
+                "stock-value",
+                "--input",
+                "tests/stocks/reclaim_value.toml",
+            ],
+            &[
+                "metrics",
+                "stock-value",
+                "--input",
+                "/nonexistent/fmine/stock-value.toml",
+            ],
             &["forecast", "record", "check"],
             &[
                 "plant",
@@ -637,6 +649,17 @@ mod tests {
         for argv in sample_invocations {
             let args: Vec<String> = argv.iter().map(|s| (*s).to_string()).collect();
             let (env, _) = crate::invoke(&args, &root);
+            if let ["metrics", "stock-value", "--input", input] = *argv {
+                assert_eq!(env.verb, crate::stock_value::VERB);
+                let expected = if *input == "tests/stocks/reclaim_value.toml" {
+                    0
+                } else {
+                    let missing = RefusalCode::InputMissingOrUnreadable506.spec();
+                    assert_eq!(env.refusal.as_ref().map(|r| r.code), Some(missing.code));
+                    missing.exit_code
+                };
+                assert_eq!(env.exit_code, expected, "{}", env.to_json());
+            }
             let parsed = Parser::parse(&env.to_json())
                 .unwrap_or_else(|e| panic!("failed to parse JSON for {argv:?}: {e}"));
             validate_schema(envelope_schema, &parsed, &format!("envelope({argv:?})"))
@@ -658,7 +681,14 @@ mod tests {
         }
 
         // 3. Validate every compiled verb in VERB_CATALOG against verbs schema (and reject unknown).
-        assert_eq!(VERB_CATALOG.len(), 105);
+        assert_eq!(VERB_CATALOG.len(), 106);
+        assert!(
+            VERB_CATALOG
+                .iter()
+                .any(|verb| verb.path == crate::stock_value::VERB
+                    && verb.subsystem == "Bullion"
+                    && !verb.mutates_authority)
+        );
         for path in [
             "drill composite",
             "drill qaqc",

@@ -9,6 +9,8 @@ use fmine_units::ExactQty;
 
 use super::arithmetic;
 
+const RECOVERY_SCALE: i128 = 1_000_000_000;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReclaimRecovery {
     /// Exposure days are the age at the bound physical stock close.
@@ -24,7 +26,7 @@ pub struct ReclaimEstimate {
     /// Uncalibrated conditional mean and standard deviation from sulphur-class uncertainty.
     pub expected_fraction: ExactQty,
     pub fraction_sd: ExactQty,
-    /// Minimum and maximum over the three recovery classes, at the same scheduled age.
+    /// Minimum and maximum over the three recovery classes, rounded outward at the same age.
     pub fraction_range: [ExactQty; 2],
     pub recoverable_kg: ExactQty,
 }
@@ -114,7 +116,7 @@ impl ReclaimRecovery {
                 "positive modeled recovery falls below the supported fractional resolution",
             ));
         }
-        let fraction_range = [quantize_fraction(low)?, quantize_fraction(high)?];
+        let fraction_range = enclose_recovery(low, high)?;
         if expected_fraction
             .checked_cmp(fraction_range[0])
             .map_err(arithmetic)?
@@ -143,12 +145,58 @@ impl ReclaimRecovery {
 }
 
 fn quantize_fraction(value: f64) -> Result<ExactQty, Refusal> {
+    ExactQty::new(scaled_fraction(value)?.round() as i128, RECOVERY_SCALE).map_err(arithmetic)
+}
+
+fn scaled_fraction(value: f64) -> Result<f64, Refusal> {
     if !(0.0..=1.0).contains(&value) {
         return Err(Refusal::new(
             RefusalCode::NumericalCertificateFailed207,
             "modeled recovery statistic must be a finite unit fraction",
         ));
     }
-    const BILLION: i128 = 1_000_000_000;
-    ExactQty::new((value * BILLION as f64).round() as i128, BILLION).map_err(arithmetic)
+    Ok(value * RECOVERY_SCALE as f64)
+}
+
+fn enclose_recovery(low: f64, high: f64) -> Result<[ExactQty; 2], Refusal> {
+    let scale = RECOVERY_SCALE as f64;
+    let lower_tick = scaled_fraction(low)?.floor();
+    let upper_tick = scaled_fraction(high)?.ceil();
+    // DESIGN: A rounded multiplication can land on a grid tick from either side.
+    // Fused residuals retain the side of the tick before that rounding.
+    let lower = lower_tick as i128 - i128::from(low.mul_add(scale, -lower_tick) < 0.0);
+    let upper = upper_tick as i128 + i128::from(high.mul_add(scale, -upper_tick) > 0.0);
+    Ok([
+        ExactQty::new(lower, RECOVERY_SCALE).map_err(arithmetic)?,
+        ExactQty::new(upper, RECOVERY_SCALE).map_err(arithmetic)?,
+    ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recovery_bounds_enclose_values_even_when_scaling_rounds_to_a_tick() {
+        let cases = [
+            (0.0, [0, 0]),
+            (0.600_123_458_5, [600_123_458, 600_123_459]),
+            (0.7, [699_999_999, 700_000_000]),
+            (0.9, [900_000_000, 900_000_001]),
+            (0.749_999_999_8, [749_999_999, 750_000_000]),
+            (0.75, [750_000_000, 750_000_000]),
+            (0.750_000_000_2, [750_000_000, 750_000_001]),
+            (1.0, [RECOVERY_SCALE, RECOVERY_SCALE]),
+        ];
+        for (fraction, ticks) in cases {
+            assert_eq!(
+                enclose_recovery(fraction, fraction).unwrap(),
+                ticks.map(|tick| ExactQty::new(tick, RECOVERY_SCALE).unwrap())
+            );
+        }
+        assert_eq!(
+            quantize_fraction(0.600_123_458_5).unwrap(),
+            ExactQty::new(600_123_459, RECOVERY_SCALE).unwrap()
+        );
+    }
 }

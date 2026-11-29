@@ -49,7 +49,8 @@ Positive metal requires a dry-tonne carrier on openings, movements and every res
 pool balance.
 Scheduled recovery uses the close-time age plus elapsed time to reclaim. It applies the
 conditional mean fraction to the exact closing contained kilograms of the same element.
-The recovery statistics are rounded to billionths of a fraction before exact valuation.
+The point statistics round to the nearest billionth of a fraction before exact valuation. The class
+range rounds outward on the same grid, including when the point estimate rounds to a bound.
 All modeled elements in one stockpile account share one reclaim instant. The monetary
 bounds sum the lowest or highest proceeds for each element and deduct the costs once.
 

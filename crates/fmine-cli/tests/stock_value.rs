@@ -53,7 +53,7 @@ fn stock_value_reports_exact_reclaim_headroom_from_bound_worksheet()
         r#""issued_cost_minor":"3300000""#,
         r#""id":"pile","carrying_minor":"9900000""#,
         r#""nrv_minor":"9740000","headroom_minor":"-160000""#,
-        r#""nrv_minor":["8140000","11340000"],"headroom_minor":["-1760000","1440000"]"#,
+        r#""nrv_minor":["1017499998/125","1417500002/125"],"headroom_minor":["-220000002/125","180000002/125"]"#,
         r#""expected_fraction":"37/50""#,
         r#""reclaim_at_ns":"1795651200000000000""#,
         r#""id":"earlier","account":"pile","reclaim_at_ns":"1793923200000000000","delta_nrv_minor":"640000""#,
@@ -79,7 +79,9 @@ fn stock_value_markdown_and_robot_docs_expose_the_operator_path()
     ])?;
     assert!(report.status.success());
     let report = String::from_utf8(report.stdout)?;
-    assert!(report.contains("| pile | 990 | 974 | -16 | -176 to 144 | 2026-11-26T00:00:00Z |"));
+    assert!(report.contains(
+        "| pile | 990 | 974 | -16 | -176.0000016 to 144.0000016 | 2026-11-26T00:00:00Z |"
+    ));
     assert!(report.contains("| earlier | pile | 2026-11-06T00:00:00Z | 1038 | 64 | 48 |"));
     assert!(report.contains(
         "| one-hour-later | pile | 2026-11-26T01:00:00Z | 973.8666672 | -0.1333328 | -16.1333328 |"
@@ -147,7 +149,7 @@ fn stock_value_preserves_valued_rows_when_an_option_exceeds_the_card_domain()
             .and_then(|nrv| nrv.get("reclaim_bounds"))
             .and_then(|bounds| bounds.get("carrying_cost_coverage"))
             .and_then(Json::as_str),
-        Some("depends_on_recovery_class")
+        Some("coverage_uncertain")
     );
     assert_eq!(refused.get("id").and_then(Json::as_str), Some("too-late"));
     assert_eq!(
@@ -188,6 +190,74 @@ fn stock_value_preserves_valued_rows_when_an_option_exceeds_the_card_domain()
         .find(|line| line.starts_with("| too-late |"))
         .ok_or("missing refused Markdown row")?;
     assert!(refused_row.contains("| — | — | — | — | Refused (FMINE-REF-109)"));
-    assert!(markdown.contains("| -112 to 208 | Depends on recovery class |"));
+    assert!(markdown.contains("| -112.0000016 to 208.0000016 | Coverage uncertain |"));
+    Ok(())
+}
+
+#[test]
+fn stock_value_distinguishes_exact_break_even_from_rounded_point_estimates()
+-> Result<(), Box<dyn std::error::Error>> {
+    let source = include_str!("../../../tests/stocks/reclaim_value.toml");
+    let input = TempWorksheet(std::env::temp_dir().join(format!(
+        "fmine-stock-break-even-{}.toml",
+        std::process::id()
+    )));
+    let path = input.0.to_str().ok_or("non-UTF-8 test path")?;
+    for (fraction, lower, coverage) in [
+        ("0.7499999998", "-2/125", "coverage_uncertain"),
+        ("0.75", "0", "covers_carrying_cost"),
+    ] {
+        let text = source
+            .replace(
+                "oxidation_rate_per_day = \"0.05\"",
+                "oxidation_rate_per_day = \"0\"",
+            )
+            .replace(
+                "recovery_l1 = \"0.9\"",
+                &format!("recovery_l1 = \"{fraction}\""),
+            )
+            .replace(
+                "recovery_l2 = \"0.7\"",
+                &format!("recovery_l2 = \"{fraction}\""),
+            )
+            .replace(
+                "recovery_l3 = \"0.7\"",
+                &format!("recovery_l3 = \"{fraction}\""),
+            );
+        fs::write(&input.0, text)?;
+        let output = run(&["metrics", "stock-value", "--input", path, "--json"])?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let report = parse(&output.stdout)?;
+        let accounts = report
+            .get("payload")
+            .and_then(|p| p.get("accounts"))
+            .and_then(Json::as_array)
+            .ok_or("missing accounts")?;
+        let nrv = accounts
+            .iter()
+            .find(|a| a.get("id").and_then(Json::as_str) == Some("pile"))
+            .and_then(|a| a.get("nrv"))
+            .ok_or("missing pile valuation")?;
+        // DESIGN: 4 kg at USD 400/kg needs 75% recovery to pay USD 1,200 including carrying cost.
+        // One billionth of recovery moves headroom by USD 0.0000016, or 2/125 of a minor unit.
+        assert_eq!(nrv.get("headroom_minor").and_then(Json::as_str), Some("0"));
+        let bounds = nrv.get("reclaim_bounds").ok_or("missing recovery bounds")?;
+        assert_eq!(
+            bounds.get("carrying_cost_coverage").and_then(Json::as_str),
+            Some(coverage)
+        );
+        let headroom = bounds
+            .get("headroom_minor")
+            .and_then(Json::as_array)
+            .ok_or("missing headroom bounds")?;
+        assert_eq!(
+            headroom.iter().map(Json::as_str).collect::<Vec<_>>(),
+            [Some(lower), Some("0")]
+        );
+    }
     Ok(())
 }

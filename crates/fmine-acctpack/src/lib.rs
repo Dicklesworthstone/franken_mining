@@ -898,8 +898,11 @@ mod tests {
         assert_eq!(nrv.nrv_minor, qty("11280000"));
         let bounds = nrv.reclaim_bounds.as_ref().unwrap();
         // USD 90 from the silver quote goes into both endpoints of the gold range.
-        assert_eq!(bounds.nrv_minor, [qty("9680000"), qty("12880000")]);
-        assert_eq!(bounds.headroom_minor, [qty("-220000"), qty("2980000")]);
+        assert_eq!(bounds.nrv_minor, [qty("9679999.984"), qty("12880000.016")]);
+        assert_eq!(
+            bounds.headroom_minor,
+            [qty("-220000.016"), qty("2980000.016")]
+        );
         assert_eq!(nrv.cost_minor_per_recoverable_troy_oz, None);
 
         terms
@@ -914,8 +917,14 @@ mod tests {
         let nrv = modeled.value.accounts["pile"].nrv.as_ref().unwrap();
         assert_eq!(nrv.nrv_minor, qty("11784000"));
         let bounds = nrv.reclaim_bounds.as_ref().unwrap();
-        assert_eq!(bounds.nrv_minor, [qty("10004000"), qty("13564000")]);
-        assert_eq!(bounds.headroom_minor, [qty("104000"), qty("3664000")]);
+        assert_eq!(
+            bounds.nrv_minor,
+            [qty("10003999.9822"), qty("13564000.0178")]
+        );
+        assert_eq!(
+            bounds.headroom_minor,
+            [qty("103999.9822"), qty("3664000.0178")]
+        );
         assert_eq!(nrv.reclaim_by_element.len(), 2);
     }
 
@@ -952,18 +961,18 @@ mod tests {
         model.metallurgy.stot_pct_sd = 1.5;
         let card = &mut model.metallurgy.card;
         card.oxidation_penalty_per_unit = 0.0;
-        card.recovery_l1 = 0.600_123_458_5;
+        card.recovery_l1 = 0.75;
         card.recovery_l2 = card.recovery_l1;
         card.recovery_l3 = card.recovery_l1;
         let result = value_stocks(&stock, &term_claim(terms_at_reclaim(&stock, model))).unwrap();
         let nrv = result.value.accounts["pile"].nrv.as_ref().unwrap();
         let recovery = &nrv.reclaim_by_element["Au"];
-        assert_eq!(recovery.expected_fraction, qty("0.600123459"));
-        assert_eq!(recovery.fraction_range, [recovery.expected_fraction; 2]);
+        assert_eq!(recovery.expected_fraction, qty("0.75"));
+        assert_eq!(recovery.fraction_range, [qty("0.75"); 2]);
         assert_eq!(recovery.fraction_sd, ZERO);
         assert_eq!(
             nrv.reclaim_bounds.as_ref().unwrap().nrv_minor,
-            [nrv.nrv_minor; 2]
+            [qty("9900000"); 2]
         );
     }
 
@@ -985,7 +994,10 @@ mod tests {
         assert_eq!(early_estimate.expected_fraction, qty("0.78"));
         assert_eq!(late_estimate.expected_fraction, qty("0.74"));
         assert_eq!(late_estimate.fraction_sd, qty("0.10"));
-        assert_eq!(late_estimate.fraction_range, [qty("0.64"), qty("0.84")]);
+        assert_eq!(
+            late_estimate.fraction_range,
+            [qty("0.639999999"), qty("0.840000001")]
+        );
         assert_eq!(early_estimate.recoverable_kg, qty("3.12"));
         assert_eq!(late_estimate.recoverable_kg, qty("2.96"));
         assert_eq!(
@@ -1000,10 +1012,13 @@ mod tests {
         assert_eq!(after.headroom_minor, qty("-160000"));
         let late_bounds = after.reclaim_bounds.as_ref().unwrap();
         assert_eq!(late_bounds.reclaim_at_ns, late_estimate.reclaim_at_ns);
-        assert_eq!(late_bounds.nrv_minor, [qty("8140000"), qty("11340000")]);
+        assert_eq!(
+            late_bounds.nrv_minor,
+            [qty("8139999.984"), qty("11340000.016")]
+        );
         assert_eq!(
             late_bounds.headroom_minor,
-            [qty("-1760000"), qty("1440000")]
+            [qty("-1760000.016"), qty("1440000.016")]
         );
         assert_eq!(
             early.value.closing_cost_minor,

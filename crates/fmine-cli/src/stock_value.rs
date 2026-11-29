@@ -21,7 +21,7 @@ use fmine_registry::toml_subset::{TomlField, TomlValue, parse_subset};
 use fmine_time::NS_PER_SEC;
 use fmine_units::{Currency, ExactQty, Money};
 
-use crate::{Envelope, json_string, worksheet_input};
+use crate::{Envelope, NextAction, json_string, worksheet_input};
 
 pub(crate) const VERB: &str = "metrics stock-value";
 pub(crate) const USAGE: &str = "metrics stock-value --input <worksheet.toml>";
@@ -32,7 +32,7 @@ const MAX_RECLAIM_OPTIONS: usize = 32;
 pub(crate) const ROBOT_DOCS_JSON: &str = concat!(
     r#"{"schema":"fmine.stock-value.v1","command":"metrics stock-value --input <worksheet.toml>","input":"One UTF-8 TOML worksheet up to 1 MiB. One declared element and USD. UTC Unix nanoseconds are integer timestamps. Quantities, USD and fractions are quoted exact decimals.","fields":["schema","site","element","currency","start_ns","end_ns","ownership"],"ownership":"project_total or attributable with explicit interest fraction; all quantities and costs already use this basis","opening":["id","class","dry_t","water_t","contained_kg","opening_usd"],"movement":["id","route","from","to","at_ns","dry_t","water_t","contained_kg"],"routes":"receipt, transfer or issue; only receipt requires receipt_usd. Preserve posting order for ties.","#,
     r#""valuation":["account","policy_revision","price_basis","price_usd_per_kg","completion_usd","selling_usd","recovery"],"price_basis":"expected_selling or policy_long_term_stockpile","declared_recovery":["recoverable_kg"],"scheduled_recovery":["reclaim_at_ns","card_id","ore_type","stot_pct_mean","stot_pct_sd","sulfide_s_pct_mean","corg_pct_mean","exposure_days","oxidation_rate_per_day","l1_max_stot_pct","l2_max_stot_pct","recovery_l1","recovery_l2","recovery_l3","oxidation_penalty_per_unit"],"#,
-    r#""reclaim_option":{"fields":["id","account","reclaim_at_ns"],"rules":"Up to 32 separate options with unique IDs and unique instants per account, each differing from its scheduled baseline. Each option varies that account's time against the same close, card, prices and costs. A well-formed option outside the card domain returns status refused without values. Check status on each row."},"output":"Exact amounts with 10,000 minor units per USD, whole custody close before costing, optional NRV, conditional reclaim bounds and carrying-cost coverage across recovery classes, source hash and claim IDs","example":"tests/stocks/reclaim_value.toml"}"#,
+    r#""reclaim_option":{"fields":["id","account","reclaim_at_ns"],"rules":"Up to 32 separate options with unique IDs and unique instants per account, each differing from its scheduled baseline. Each option varies that account's time against the same close, card, prices and costs. A well-formed option outside the card domain returns status refused without values. Check status on each row."},"output":"Exact amounts with 10,000 minor units per USD, whole custody close before costing, optional NRV, outward-rounded reclaim bounds and carrying-cost coverage, source hash and claim IDs","carrying_cost_coverage":["covers_carrying_cost","below_carrying_cost","coverage_uncertain"],"example":"tests/stocks/reclaim_value.toml"}"#,
 );
 
 pub(crate) fn parse(words: &[String]) -> Result<PathBuf, String> {
@@ -640,7 +640,7 @@ fn carrying_cost_coverage([low, high]: [ExactQty; 2]) -> (&'static str, &'static
     } else if high.signum() < 0 {
         ("below_carrying_cost", "Below carrying cost")
     } else {
-        ("depends_on_recovery_class", "Depends on recovery class")
+        ("coverage_uncertain", "Coverage uncertain")
     }
 }
 
@@ -791,7 +791,12 @@ pub(crate) fn execute(input: &Path, root: &Path) -> Envelope {
             worksheet_input::read(&root.join(input), "stock worksheet", 1024 * 1024)?;
         Ok(render(&evaluate(&text, &source)?, &source, text.len()))
     };
-    run().unwrap_or_else(|refusal| Envelope::refused(VERB, refusal, vec![]))
+    let mut envelope = run().unwrap_or_else(|refusal| Envelope::refused(VERB, refusal, vec![]));
+    envelope.next_actions.push(NextAction::new(
+        "fmine robot-docs",
+        "inspect stock valuation worksheet fields and reclaim coverage rules",
+    ));
+    envelope
 }
 
 #[cfg(test)]
@@ -926,8 +931,8 @@ mod tests {
     fn modeled_coverage_respects_both_exact_endpoints() {
         let cases = [
             ([-2, -1], "below_carrying_cost"),
-            ([-2, 0], "depends_on_recovery_class"),
-            ([-2, 1], "depends_on_recovery_class"),
+            ([-2, 0], "coverage_uncertain"),
+            ([-2, 1], "coverage_uncertain"),
             ([0, 0], "covers_carrying_cost"),
             ([0, 1], "covers_carrying_cost"),
         ];
