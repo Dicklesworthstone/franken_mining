@@ -1,0 +1,25 @@
+[package]
+name = "fmine-tui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license.workspace = true
+authors.workspace = true
+description = "Adit inline-mode ops console binary (`fmine-tui`): sync lag per cell, ingest rho, obligation queues, posting slots, refusals, and INT-FTUI-001 gate (BD-245, plan §30.3)."
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "fmine-tui"
+path = "src/main.rs"
+
+[dependencies]
+fmine-claim = { path = "../fmine-claim" }
+fmine-core = { path = "../fmine-core" }
+fmine-evidence = { path = "../fmine-evidence" }
+fmine-runtime = { path = "../fmine-runtime" }
+fmine-service = { path = "../fmine-service" }
+fmine-sync = { path = "../fmine-sync" }
+fmine-telemetry = { path = "../fmine-telemetry" }

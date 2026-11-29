@@ -45,6 +45,7 @@ members = [
     "crates/fmine-metrics",
     "crates/fmine-cli",
     "crates/fmine-mcp",
+    "crates/fmine-tui",
     "crates/fmine-report",
     "crates/fmine-view",
     "crates/fmine-gen",

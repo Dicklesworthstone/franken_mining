@@ -1,0 +1,586 @@
+//! `BD-245` (`INT-FTUI-001`, plan §30.3) integration tests:
+//! - Live `INT-FTUI-001` gate against `registries/verbs.toml` + planted drift mutants.
+//! - Live `FminedNode` & `FminedServer` Unix-socket polling via `FminedClient` (including
+//!   read-only degraded mode exit 4).
+//! - Real wiring to `fmine-sync::version_vector::detect_lag`, `fmine-telemetry::backpressure`
+//!   `ContinuityReceipt` verification (and tamper refusal `FMINE-REF-505`), `fmine-runtime`
+//!   `ObligationRegistry`, read-only posting slots, and `fmine-evidence::CATALOG` refusals.
+//! - `INV-002`, `INV-007` MNPI/venture walls (`FMINE-REF-301`/`302`), ANSI escape injection
+//!   neutralization, narrow viewport width bounds, and live `fmine-tui` binary execution.
+
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+
+use fmine_claim::{Confidentiality, LabelRegistry};
+use fmine_core::hash::sha256;
+use fmine_evidence::{Refusal, RefusalCode};
+use fmine_runtime::obligations::{ObligationKind, ObligationRegistry};
+use fmine_runtime::region::{RegionKind, Role};
+use fmine_runtime::supervise::Child;
+use fmine_service::config::NodeConfig;
+use fmine_service::node::FminedNode;
+use fmine_sync::version_vector::{CellWatermark, VersionVector, detect_lag};
+use fmine_telemetry::backpressure::{ContinuityReceipt, DropReason};
+use fmine_tui::gate::{REFERENCED_READ_VERBS, VERBS_REGISTRY_REL_PATH};
+use fmine_tui::render::FORBIDDEN_ALT_SCREEN_SEQUENCES;
+use fmine_tui::snapshot::{RHO_BPS_SCALE, compute_rho_bps};
+use fmine_tui::{
+    IngestSiteRow, ObligationQueueSummary, OpsApp, OpsSnapshot, PostingSlotRow, PostingSlotState,
+    RefusalRow, RenderMode, Severity, SyncCellRow, TUI_NO_CLAIM, TuiAction, TuiPanel,
+    UpdateOutcome, demo_synthetic_snapshot, parse_fmined_status_json, parse_key_bytes,
+    render_frame, render_inline_update, sanitize_terminal_text, snapshot_from_fmined_node,
+    verify_int_ftui_001, verify_workspace_int_ftui_001,
+};
+
+fn workspace_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+#[test]
+fn test_int_ftui_001_workspace_gate_and_planted_mutants() {
+    let root = workspace_root();
+    let report = verify_workspace_int_ftui_001(&root).expect("verify INT-FTUI-001");
+    report
+        .require_passed()
+        .expect("live workspace INT-FTUI-001 gate must pass");
+    assert!(report.passed);
+    assert_eq!(report.panels_checked, TuiPanel::ALL.len());
+    assert_eq!(report.referenced_verbs_checked, REFERENCED_READ_VERBS.len());
+
+    // Determinism check (INV-010).
+    let report2 = verify_workspace_int_ftui_001(&root).expect("verify 2");
+    assert_eq!(report.gate_digest, report2.gate_digest);
+
+    let reg_bytes =
+        std::fs::read(root.join(VERBS_REGISTRY_REL_PATH)).expect("read registries/verbs.toml");
+    let snap = demo_synthetic_snapshot(1_780_000_000_000_000_000).expect("demo snapshot");
+
+    // Mutant 1: referencing a mutates_authority=true verb fails INT-FTUI-001.
+    let m1 = verify_int_ftui_001(&reg_bytes, &["doctor", "assure public"], &snap);
+    assert!(!m1.passed);
+    assert!(
+        m1.violations
+            .iter()
+            .any(|v| v.subject == "assure public" && v.detail.contains("mutates_authority=true"))
+    );
+    assert_eq!(
+        m1.require_passed().expect_err("mutant 1 refuses").code,
+        RefusalCode::NumericalCertificateFailed207.as_str()
+    );
+
+    // Mutant 2: referencing an unregistered verb fails INT-FTUI-001.
+    let m2 = verify_int_ftui_001(&reg_bytes, &["ghost verb"], &snap);
+    assert!(!m2.passed);
+    assert!(
+        m2.violations
+            .iter()
+            .any(|v| v.subject == "ghost verb" && v.detail.contains("absent"))
+    );
+
+    // Mutant 3: INV-002 flag tampered to true fails gate.
+    let mut bad_inv002 = snap.clone();
+    bad_inv002.execution_authorized = true;
+    let m3 = verify_int_ftui_001(&reg_bytes, &REFERENCED_READ_VERBS, &bad_inv002);
+    assert!(!m3.passed);
+    assert!(m3.violations.iter().any(|v| v.rule == "INV-002"));
+
+    // Mutant 4: unregistered refusal code fails gate.
+    let mut bad_ref = snap;
+    bad_ref.refusals.push(RefusalRow {
+        seq: 99,
+        occurred_at_ns: 1000,
+        subsystem: "Adit".to_string(),
+        code: ["FMINE", "REF", "999"].join("-"),
+        exit_code: 3,
+        what: "bogus".to_string(),
+        fix: "none".to_string(),
+    });
+    let m4 = verify_int_ftui_001(&reg_bytes, &REFERENCED_READ_VERBS, &bad_ref);
+    assert!(!m4.passed);
+    assert!(
+        m4.violations
+            .iter()
+            .any(|v| v.detail.contains("unregistered refusal code"))
+    );
+}
+
+#[test]
+fn test_all_five_panels_sync_lag_ingest_rho_obligations_posting_and_refusals() {
+    let now_ns: i64 = 1_000_000_000_000;
+    let mut local = VersionVector::new();
+    let mut remote = VersionVector::new();
+    let h1 = sha256(b"h1");
+    let h2 = sha256(b"h2");
+    let h3 = sha256(b"h3");
+    local.upsert(CellWatermark {
+        cell_id: "CELL-SITE(lumwana)".into(),
+        epoch: 2,
+        commit_seq: 10,
+        mmr_root: h1,
+        last_contact_ns: now_ns - 1_000_000_000,
+    });
+    remote.upsert(CellWatermark {
+        cell_id: "CELL-SITE(lumwana)".into(),
+        epoch: 2,
+        commit_seq: 10,
+        mmr_root: h1,
+        last_contact_ns: now_ns - 1_000_000_000,
+    });
+    local.upsert(CellWatermark {
+        cell_id: "CELL-SITE(pv)".into(),
+        epoch: 1,
+        commit_seq: 5,
+        mmr_root: h2,
+        last_contact_ns: now_ns - 1_000_000_000,
+    });
+    remote.upsert(CellWatermark {
+        cell_id: "CELL-SITE(pv)".into(),
+        epoch: 1,
+        commit_seq: 5,
+        mmr_root: h3,
+        last_contact_ns: now_ns - 1_000_000_000,
+    });
+
+    let lag = detect_lag(&local, &remote, now_ns, 60_000_000_000);
+    let sync_rows = SyncCellRow::from_lag_report(&lag, &local, &remote);
+    assert_eq!(sync_rows.len(), 2);
+    assert_eq!(sync_rows[0].severity, Severity::Nominal);
+    assert_eq!(sync_rows[1].severity, Severity::Critical);
+    assert!(sync_rows[1].status_label.starts_with("diverged"));
+
+    // Fixed-point rho arithmetic checks.
+    assert_eq!(compute_rho_bps(0, 500), 0);
+    assert_eq!(compute_rho_bps(250, 500), 5_000);
+    assert_eq!(compute_rho_bps(500, 500), RHO_BPS_SCALE);
+    assert_eq!(compute_rho_bps(640, 500), 12_800);
+    assert_eq!(compute_rho_bps(u64::MAX, 1), u32::MAX);
+
+    // ContinuityReceipt tamper MUST refuse with FMINE-REF-505.
+    let mut dropped_by_sig = BTreeMap::new();
+    dropped_by_sig.insert(7u32, 40u64);
+    let mut receipt = ContinuityReceipt {
+        site_id: "lumwana-mill".to_string(),
+        receipt_seq: 1,
+        early_sealed_segment_root: sha256(b"seg1"),
+        window_start_ns: 10,
+        window_end_ns: 20,
+        total_offered: 100,
+        admitted_count: 60,
+        dropped_count: 40,
+        downsample_stride: 2,
+        drop_reason: DropReason::QueueOverloadDownsampled,
+        ring_retained_count: 100,
+        dropped_by_signal: dropped_by_sig,
+        receipt_digest: fmine_core::Digest32([0u8; 32]),
+    };
+    receipt.receipt_digest = receipt.compute_digest().expect("digest");
+    let ok_ingest =
+        IngestSiteRow::from_receipts("lumwana-mill", 80, 100, &[receipt.clone()], 100, 200)
+            .expect("verified receipt accepted");
+    assert_eq!(ok_ingest.rho_display(), "1.25");
+    assert_eq!(ok_ingest.severity, Severity::Critical);
+
+    let mut tampered = receipt;
+    tampered.dropped_count = 39; // breaks conservation & digest
+    let err = IngestSiteRow::from_receipts("lumwana-mill", 80, 100, &[tampered], 100, 200)
+        .expect_err("tampered ContinuityReceipt must refuse");
+    assert_eq!(err.code, RefusalCode::DigestMismatch505.as_str());
+
+    // Durable obligations wired from ObligationRegistry.
+    let mut reg = ObligationRegistry::new();
+    reg.open(
+        "ob-1",
+        ObligationKind::ObTarp,
+        RegionKind::Operations,
+        now_ns - 5_000_000_000,
+    )
+    .expect("open ob-1");
+    reg.open(
+        "ob-2",
+        ObligationKind::ObSyncAck,
+        RegionKind::Sync,
+        now_ns - 500_000_000_000,
+    )
+    .expect("open ob-2");
+    reg.resolve("ob-2", now_ns - 100_000_000_000, "acked")
+        .expect("resolve ob-2");
+    let ob_summary = ObligationQueueSummary::from_registry(&reg, now_ns, 60_000_000_000);
+    assert_eq!(ob_summary.total_open, 1);
+    assert_eq!(ob_summary.total_resolved, 1);
+    assert_eq!(ob_summary.open_items[0].kind_code, "OB-TARP");
+    assert_eq!(ob_summary.open_items[0].severity, Severity::Critical);
+
+    let snap = OpsSnapshot::build(
+        "node-lumwana",
+        "site",
+        "running",
+        None,
+        1,
+        vec!["Process".into(), "Ingest".into(), "Sync".into()],
+        vec![],
+        now_ns,
+        false,
+        Confidentiality::public(),
+        sync_rows,
+        vec![ok_ingest],
+        ob_summary,
+        vec![PostingSlotRow {
+            slot_id: "SLOT-1".into(),
+            site_id: "lumwana".into(),
+            period: "2026Q2".into(),
+            state: PostingSlotState::Prepared,
+            ob_post_id: Some("ob-post-1".into()),
+            entry_ref: None,
+            certificate_digest_short: None,
+            refusal_code: None,
+        }],
+        vec![RefusalRow::from_refusal(
+            1,
+            now_ns,
+            "Sync",
+            &Refusal::new(
+                RefusalCode::StaleAnchor502,
+                "peer diverged on CELL-SITE(pv)",
+            ),
+        )],
+    )
+    .expect("snapshot");
+
+    // Verify navigation, inline redraw without alt-screen, and narrow 40x12 viewport width bounds!
+    let mut app = OpsApp::new(
+        snap,
+        Confidentiality::public(),
+        40,
+        12,
+        RenderMode::InlineAnsi,
+    )
+    .expect("narrow app");
+    let mut prev = 0usize;
+    for panel in TuiPanel::ALL {
+        assert_eq!(
+            app.update(TuiAction::SelectPanel(panel)).expect("select"),
+            UpdateOutcome::Redraw
+        );
+        let frame = render_frame(&app).expect("render narrow");
+        assert_eq!(frame.plain_lines.len(), 12);
+        for line in &frame.plain_lines {
+            assert!(
+                line.chars().count() <= 40,
+                "plain line exceeded 40 cols: {line:?}"
+            );
+        }
+        let stream = render_inline_update(&frame, prev, true);
+        if prev > 0 {
+            assert!(stream.starts_with("\x1b[12A\r\x1b[J"));
+        }
+        for seq in FORBIDDEN_ALT_SCREEN_SEQUENCES {
+            assert!(!stream.contains(seq), "forbidden alt-screen escape {seq:?}");
+        }
+        prev = frame.plain_lines.len();
+    }
+
+    assert_eq!(
+        parse_key_bytes(b"3"),
+        Some(TuiAction::SelectPanel(TuiPanel::IngestRho))
+    );
+    assert_eq!(parse_key_bytes(b"\x1b[B"), Some(TuiAction::SelectNextRow));
+    assert_eq!(parse_key_bytes(b"q"), Some(TuiAction::Quit));
+}
+
+#[test]
+fn test_inv007_mnpi_and_venture_walls_plus_ansi_escape_injection_defense() {
+    let now_ns = 1_780_000_000_000_000_000;
+    let labels = LabelRegistry::new(["NGM", "KIBALI"], ["W-FOURMILE"]).expect("labels");
+    let wall = labels.wall("W-FOURMILE").expect("wall");
+    let ngm = labels.venture("NGM").expect("ngm");
+    let kibali = labels.venture("KIBALI").expect("kibali");
+
+    // 1. MNPI wall refuses public session (FMINE-REF-301), admits cleared session.
+    let mut mnpi_snap = demo_synthetic_snapshot(now_ns).expect("demo");
+    mnpi_snap.confidentiality = Confidentiality::mnpi(wall.clone());
+    let err = OpsApp::new(
+        mnpi_snap.clone(),
+        Confidentiality::public(),
+        120,
+        24,
+        RenderMode::PlainText,
+    )
+    .expect_err("public session refused on MNPI snapshot");
+    assert_eq!(err.code, RefusalCode::MnpiWall301.as_str());
+    assert!(
+        OpsApp::new(
+            mnpi_snap,
+            Confidentiality::mnpi(wall),
+            120,
+            24,
+            RenderMode::PlainText,
+        )
+        .is_ok()
+    );
+
+    // 2. Cross-venture wall refuses wrong JV partner (FMINE-REF-302).
+    let mut jv_snap = demo_synthetic_snapshot(now_ns).expect("demo");
+    jv_snap.confidentiality = Confidentiality::venture(kibali);
+    let err2 = OpsApp::new(
+        jv_snap,
+        Confidentiality::venture(ngm),
+        120,
+        24,
+        RenderMode::PlainText,
+    )
+    .expect_err("NGM clearance refused on Kibali snapshot");
+    assert_eq!(err2.code, RefusalCode::VentureWall302.as_str());
+
+    // 3. ANSI escape injection in untrusted node_id/cell_id/refusal text is neutralized.
+    let hostile_snap = OpsSnapshot::build(
+        "node\x1b[?1049h-evil\x1b]0;pwn\x07",
+        "site",
+        "running",
+        None,
+        0,
+        vec![],
+        vec![],
+        now_ns,
+        false,
+        Confidentiality::public(),
+        vec![],
+        vec![],
+        ObligationQueueSummary::empty(),
+        vec![],
+        vec![RefusalRow::from_refusal(
+            1,
+            now_ns,
+            "Adit",
+            &Refusal::new(
+                RefusalCode::OutsidePhysicalDomain109,
+                "bad\x1b[2J\x1b[?1049h\r\nvalue",
+            ),
+        )],
+    )
+    .expect("hostile snap");
+    let mut app = OpsApp::new(
+        hostile_snap,
+        Confidentiality::public(),
+        180,
+        24,
+        RenderMode::PlainText,
+    )
+    .expect("app");
+    app.update(TuiAction::SelectPanel(TuiPanel::Refusals))
+        .expect("select refusals");
+    let frame = render_frame(&app).expect("render");
+    assert!(!frame.rendered.contains('\x1b'));
+    assert!(!frame.rendered.contains('\x07'));
+    assert!(!frame.rendered.contains('\r'));
+    assert_eq!(sanitize_terminal_text("a\x1b[31mb\x1b]0;x\x07c"), "abc");
+
+    // 4. parse_fmined_status_json refuses INV-002 poison AND negative integer counters.
+    let poison = r#"{"ok":true,"exit_code":0,"status":{"schema":"fmine.fmined.status.v1","node_id":"n1","role":"site","mode":"running","read_only_cell":null,"restarts_total":0,"running_regions":[],"stale_peers":[],"leases":[],"open_obligations_count":0,"flags":{"reserve_disclosure_claim":false,"execution_authorized":true,"geotechnical_signoff":false,"regulatory_compliance_claim":false}}}"#;
+    let err3 = parse_fmined_status_json(poison, now_ns).expect_err("INV-002 poison refused");
+    assert_eq!(
+        err3.code,
+        RefusalCode::NumericalCertificateFailed207.as_str()
+    );
+
+    let neg_epoch = r#"{"ok":true,"exit_code":0,"status":{"schema":"fmine.fmined.status.v1","node_id":"n1","role":"site","mode":"running","read_only_cell":null,"restarts_total":0,"running_regions":[],"stale_peers":[],"leases":[{"cell_id":"C1","epoch":-1,"holder_id":"h","committed_count":0,"head_hash":"","mmr_root":""}],"open_obligations_count":0,"flags":{"reserve_disclosure_claim":false,"execution_authorized":false,"geotechnical_signoff":false,"regulatory_compliance_claim":false}}}"#;
+    let err4 = parse_fmined_status_json(neg_epoch, now_ns).expect_err("negative epoch refused");
+    assert_eq!(err4.code, RefusalCode::OutsidePhysicalDomain109.as_str());
+
+    // 5. Sliding viewport window scrolls cleanly when selected_row exceeds visible table height.
+    let many_cells: Vec<SyncCellRow> = (0..15)
+        .map(|i| SyncCellRow {
+            cell_id: format!("CELL-{i:02}"),
+            epoch: 1,
+            local_seq: i as u64,
+            remote_seq: i as u64,
+            missing_batches: 0,
+            status_label: "in_sync".to_string(),
+            stale_age_ms: None,
+            mmr_root_short: "abcdef012345".to_string(),
+            holder_id: "h1".to_string(),
+            severity: Severity::Nominal,
+        })
+        .collect();
+    let big_snap = OpsSnapshot::build(
+        "node-scroll",
+        "site",
+        "running",
+        None,
+        0,
+        vec![],
+        vec![],
+        now_ns,
+        false,
+        Confidentiality::public(),
+        many_cells,
+        vec![],
+        ObligationQueueSummary::empty(),
+        vec![],
+        vec![],
+    )
+    .expect("big snap");
+    let mut scroll_app = OpsApp::new(
+        big_snap,
+        Confidentiality::public(),
+        100,
+        12,
+        RenderMode::PlainText,
+    )
+    .expect("scroll app");
+    scroll_app
+        .update(TuiAction::SelectPanel(TuiPanel::SyncLag))
+        .expect("select sync");
+    for _ in 0..14 {
+        scroll_app
+            .update(TuiAction::SelectNextRow)
+            .expect("next row");
+    }
+    assert_eq!(scroll_app.selected_row(), 14);
+    let scrolled_frame = render_frame(&scroll_app).expect("render scrolled");
+    assert!(
+        scrolled_frame.rendered.contains("CELL-14"),
+        "scrolled viewport must display selected row CELL-14: {}",
+        scrolled_frame.rendered
+    );
+}
+
+#[test]
+fn test_live_fmined_node_and_unix_socket_polling_including_degraded_mode() {
+    let tmp = std::env::temp_dir().join(format!("fmine_tui_fmined_test_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&tmp);
+    let sock_path = tmp.join("fmined.sock");
+
+    let mut cfg = NodeConfig::new("node-site-carlin", Role::Site, tmp.join("data"))
+        .expect("build NodeConfig");
+    cfg.socket_path = sock_path.clone();
+    cfg.cells = vec![
+        "CELL-SITE(carlin)".to_string(),
+        "CELL-SITE(cortez)".to_string(),
+    ];
+    cfg.peers = vec!["peer-enterprise".to_string()];
+    cfg.persist_segments = false;
+    let mut node = FminedNode::boot(cfg, 1_000).expect("boot FminedNode");
+    node.commit_put("CELL-SITE(carlin)", "k1", b"v1".to_vec(), 2_000)
+        .expect("commit put");
+
+    // Direct in-process projection from live FminedNode.
+    let snap = snapshot_from_fmined_node(
+        &node,
+        None,
+        vec![],
+        None,
+        vec![],
+        vec![],
+        3_000,
+        60_000_000_000,
+        Confidentiality::public(),
+    )
+    .expect("snapshot from node");
+    assert_eq!(snap.node_id, "node-site-carlin");
+    assert_eq!(snap.mode, "running");
+    assert_eq!(snap.sync_cells.len(), 2);
+    assert_eq!(snap.sync_cells[0].local_seq, 1);
+
+    // Live Unix-socket polling against real FminedServer.
+    #[cfg(unix)]
+    {
+        use fmine_service::socket::{FminedClient, FminedServer};
+        use fmine_tui::poll_fmined_socket;
+        use std::sync::{Arc, Mutex};
+
+        let shared = Arc::new(Mutex::new(node));
+        let server = FminedServer::bind(Arc::clone(&shared)).expect("bind fmined.sock");
+        let handle = std::thread::spawn(move || server.serve_until_shutdown());
+
+        let live_snap = poll_fmined_socket(&sock_path, 4_000).expect("poll live fmined.sock");
+        assert_eq!(live_snap.node_id, "node-site-carlin");
+        assert_eq!(live_snap.role, "site");
+        assert_eq!(live_snap.mode, "running");
+        assert_eq!(live_snap.sync_cells.len(), 2);
+        assert_eq!(live_snap.sync_cells[0].local_seq, 1);
+
+        // Escalate writer failure to force ReadOnlyDegraded mode (exit 4) and re-poll live socket!
+        {
+            let mut guard = shared.lock().expect("lock node");
+            let writer = Child::keyed(RegionKind::LedgerWriter, "CELL-SITE(carlin)");
+            for t in 1..=6u64 {
+                let _ = guard.report_failure(&writer, 10_000 + t * 1_000);
+            }
+        }
+        let deg_snap = poll_fmined_socket(&sock_path, 20_000).expect("poll degraded fmined.sock");
+        assert_eq!(deg_snap.mode, "read_only_degraded");
+        assert_eq!(
+            deg_snap.read_only_degraded_cell.as_deref(),
+            Some("CELL-SITE(carlin)")
+        );
+        assert_eq!(deg_snap.overall_severity(), Severity::Critical);
+
+        let _ = FminedClient::send_request(&sock_path, "{\"op\":\"shutdown\"}");
+        let srv_res = handle.join().expect("join fmined server thread");
+        assert!(srv_res.is_ok());
+    }
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn test_fmine_tui_binary_check_gate_demo_once_and_interactive_stdin() {
+    let root = workspace_root();
+    let bin = env!("CARGO_BIN_EXE_fmine-tui");
+
+    // 1. --check-gate exits 0 and emits passed=true INT-FTUI-001 JSON.
+    let gate_out = Command::new(bin)
+        .arg("--workspace")
+        .arg(&root)
+        .arg("--check-gate")
+        .output()
+        .expect("run fmine-tui --check-gate");
+    assert!(
+        gate_out.status.success(),
+        "fmine-tui --check-gate failed: {}",
+        String::from_utf8_lossy(&gate_out.stderr)
+    );
+    let gate_stdout = String::from_utf8(gate_out.stdout).expect("utf8");
+    assert!(gate_stdout.contains("\"gate\":\"INT-FTUI-001\""));
+    assert!(gate_stdout.contains("\"passed\":true"));
+
+    // 2. --demo --once renders inline ANSI frame with permanent INV-002 footer and zero alt-screen.
+    let once_out = Command::new(bin)
+        .args([
+            "--demo", "--once", "--panel", "ingest", "--width", "180", "--height", "20",
+        ])
+        .output()
+        .expect("run fmine-tui --demo --once");
+    assert!(once_out.status.success());
+    let once_stdout = String::from_utf8(once_out.stdout).expect("utf8");
+    assert!(once_stdout.contains("SYNTHETIC DEMO"));
+    assert!(once_stdout.contains("cortez-mill"));
+    assert!(once_stdout.contains(TUI_NO_CLAIM));
+    for seq in FORBIDDEN_ALT_SCREEN_SEQUENCES {
+        assert!(!once_stdout.contains(seq));
+    }
+
+    // 3. Interactive inline stdin loop switches panels and quits cleanly on `q`.
+    let mut child = Command::new(bin)
+        .args(["--demo", "--plain", "--width", "120", "--height", "18"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn interactive fmine-tui");
+    {
+        let mut stdin = child.stdin.take().expect("stdin");
+        stdin
+            .write_all(b"2\n5\n6\nj\nq\n")
+            .expect("write interactive commands");
+    }
+    let out = child.wait_with_output().expect("wait interactive");
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).expect("utf8");
+    assert!(text.contains("CELL-SITE(carlin)"));
+    assert!(text.contains("SLOT-CARLIN-001"));
+    assert!(text.contains("FMINE-REF-501"));
+    assert!(!text.contains('\x1b'));
+}

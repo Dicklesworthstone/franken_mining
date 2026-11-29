@@ -1140,6 +1140,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "fmine-tui"
+version = "0.1.0"
+dependencies = [
+ "fmine-claim",
+ "fmine-core",
+ "fmine-evidence",
+ "fmine-runtime",
+ "fmine-service",
+ "fmine-sync",
+ "fmine-telemetry",
+]
+
+[[package]]
 name = "fmine-units"
 version = "0.1.0"
 dependencies = [

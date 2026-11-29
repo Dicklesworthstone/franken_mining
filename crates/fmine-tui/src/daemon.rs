@@ -1,0 +1,846 @@
+//! Determinism: BitwisePortable
+//!
+//! Live `fmined` daemon adapter (`FminedNode` direct projection + `<node>/fmined.sock` Unix-socket
+//! polling strictly via `fmine_service::socket::FminedClient` per `THREAT-MODEL-M0 T4`) plus an
+//! explicitly labelled synthetic demo snapshot (`BD-245`, plan §30.3).
+
+use std::collections::BTreeMap;
+#[cfg(unix)]
+use std::path::Path;
+
+use fmine_claim::Confidentiality;
+use fmine_core::hash::sha256;
+use fmine_evidence::{Refusal, RefusalCode};
+use fmine_runtime::obligations::{ObligationKind, ObligationRegistry};
+use fmine_runtime::region::{RegionKind, Role};
+use fmine_service::node::{FminedNode, NodeMode, STATUS_SCHEMA};
+#[cfg(unix)]
+use fmine_service::socket::FminedClient;
+use fmine_sync::version_vector::{CellWatermark, LagReport, VersionVector, detect_lag};
+use fmine_telemetry::backpressure::{ContinuityReceipt, DropReason};
+
+use crate::snapshot::{
+    IngestSiteRow, ObligationQueueSummary, OpsSnapshot, PostingSlotRow, PostingSlotState,
+    RefusalRow, Severity, SyncCellRow, short_hex,
+};
+
+/// Maximum JSON status payload size parsed from `fmined` (`256 KiB`).
+const MAX_STATUS_JSON_BYTES: usize = 256 * 1024;
+const MAX_STATUS_JSON_DEPTH: usize = 32;
+
+const INV002_FLAGS: [&str; 4] = [
+    "reserve_disclosure_claim",
+    "execution_authorized",
+    "geotechnical_signoff",
+    "regulatory_compliance_claim",
+];
+
+fn role_str(role: Role) -> &'static str {
+    match role {
+        Role::Site => "site",
+        Role::Regional => "regional",
+        Role::Enterprise => "enterprise",
+        Role::Relay => "relay",
+    }
+}
+
+/// Build an [`OpsSnapshot`] directly from an in-process [`FminedNode`] plus optional sync lag,
+/// telemetry ingest, obligation registry, posting slots, and refusal feed (`BD-245`).
+#[allow(clippy::too_many_arguments)]
+pub fn snapshot_from_fmined_node(
+    node: &FminedNode,
+    lag_pair: Option<(&LagReport, &VersionVector, &VersionVector)>,
+    ingest_sites: Vec<IngestSiteRow>,
+    obligations: Option<&ObligationRegistry>,
+    posting_slots: Vec<PostingSlotRow>,
+    refusals: Vec<RefusalRow>,
+    now_ns: i64,
+    overdue_threshold_ns: i64,
+    confidentiality: Confidentiality,
+) -> Result<OpsSnapshot, Refusal> {
+    let read_only_degraded_cell = match node.mode() {
+        NodeMode::ReadOnlyDegraded { failed_cell } => Some(failed_cell.clone()),
+        _ => None,
+    };
+    let running_regions: Vec<String> = node
+        .supervisor()
+        .running()
+        .iter()
+        .map(|c| match (&c.key, &c.peer) {
+            (Some(k), Some(p)) if c.region == RegionKind::Transfer => {
+                format!("{:?}({k}@{p})", c.region)
+            }
+            (Some(k), _) => format!("{:?}({k})", c.region),
+            (None, _) => format!("{:?}", c.region),
+        })
+        .collect();
+    let stale_peers: Vec<String> = node
+        .config()
+        .peers
+        .iter()
+        .filter(|p| node.supervisor().is_stale(p))
+        .cloned()
+        .collect();
+
+    let mut sync_cells = if let Some((lag, local, remote)) = lag_pair {
+        let mut rows = SyncCellRow::from_lag_report(lag, local, remote);
+        for row in &mut rows {
+            if let Some(lease) = node.active_leases().get(&row.cell_id) {
+                row.holder_id = lease.holder_id.clone();
+            }
+        }
+        rows
+    } else {
+        let mut rows = Vec::new();
+        for lease in node.active_leases().values() {
+            let committed = node.ledger().committed_count(&lease.cell_id).unwrap_or(0);
+            let mmr = node
+                .ledger()
+                .mmr_root(&lease.cell_id)
+                .map(|d| short_hex(&d.to_hex()))
+                .unwrap_or_else(|_| "-".to_string());
+            rows.push(SyncCellRow {
+                cell_id: lease.cell_id.clone(),
+                epoch: lease.epoch,
+                local_seq: committed,
+                remote_seq: committed,
+                missing_batches: 0,
+                status_label: "local_leased".to_string(),
+                stale_age_ms: None,
+                mmr_root_short: mmr,
+                holder_id: lease.holder_id.clone(),
+                severity: if matches!(node.mode(), NodeMode::ReadOnlyDegraded { .. }) {
+                    Severity::Critical
+                } else {
+                    Severity::Nominal
+                },
+            });
+        }
+        rows
+    };
+
+    // Ensure every active node lease is visible even when absent from an external LagReport.
+    for lease in node.active_leases().values() {
+        if !sync_cells.iter().any(|c| c.cell_id == lease.cell_id) {
+            let committed = node.ledger().committed_count(&lease.cell_id).unwrap_or(0);
+            let mmr = node
+                .ledger()
+                .mmr_root(&lease.cell_id)
+                .map(|d| short_hex(&d.to_hex()))
+                .unwrap_or_else(|_| "-".to_string());
+            sync_cells.push(SyncCellRow {
+                cell_id: lease.cell_id.clone(),
+                epoch: lease.epoch,
+                local_seq: committed,
+                remote_seq: committed,
+                missing_batches: 0,
+                status_label: "local_leased".to_string(),
+                stale_age_ms: None,
+                mmr_root_short: mmr,
+                holder_id: lease.holder_id.clone(),
+                severity: Severity::Nominal,
+            });
+        }
+    }
+
+    let ob_summary = match obligations {
+        Some(reg) => ObligationQueueSummary::from_registry(reg, now_ns, overdue_threshold_ns),
+        None => ObligationQueueSummary::empty(),
+    };
+
+    OpsSnapshot::build(
+        node.node_id(),
+        role_str(node.role()),
+        node.mode().as_str(),
+        read_only_degraded_cell,
+        node.restarts_total(),
+        running_regions,
+        stale_peers,
+        now_ns,
+        false,
+        confidentiality,
+        sync_cells,
+        ingest_sites,
+        ob_summary,
+        posting_slots,
+        refusals,
+    )
+}
+
+/// Poll a live `<node>/fmined.sock` daemon via `FminedClient::send_request` (`{"op":"status"}`)
+/// and parse the returned `fmine.fmined.status.v1` JSON into an [`OpsSnapshot`].
+#[cfg(unix)]
+pub fn poll_fmined_socket(socket_path: &Path, now_ns: i64) -> Result<OpsSnapshot, Refusal> {
+    let raw = FminedClient::send_request(socket_path, "{\"op\":\"status\"}")
+        .map_err(|e| e.to_refusal())?;
+    parse_fmined_status_json(&raw, now_ns)
+}
+
+/// Parse a `fmined` `{"op":"status"}` IPC reply OR a bare `fmine.fmined.status.v1` JSON object
+/// into a validated [`OpsSnapshot`], verifying `INV-002` all-false authority flags (`FMINE-REF-207`).
+pub fn parse_fmined_status_json(raw: &str, now_ns: i64) -> Result<OpsSnapshot, Refusal> {
+    let doc = parse_json(raw)?;
+    let status_obj = if let Some(inner) = doc.get("status").and_then(Json::as_object) {
+        if doc.get("ok").and_then(Json::as_bool) != Some(true) {
+            let msg = doc
+                .get("error")
+                .and_then(Json::as_str)
+                .unwrap_or("fmined returned ok=false");
+            return Err(Refusal::new(
+                RefusalCode::NumericalCertificateFailed207,
+                format!("fmined status failed: {msg}"),
+            ));
+        }
+        inner
+    } else if let Some(obj) = doc.as_object() {
+        obj
+    } else {
+        return Err(Refusal::new(
+            RefusalCode::OutsidePhysicalDomain109,
+            "fmined status JSON must be an object",
+        ));
+    };
+
+    let schema = status_obj
+        .get("schema")
+        .and_then(Json::as_str)
+        .unwrap_or("");
+    if schema != STATUS_SCHEMA {
+        return Err(Refusal::new(
+            RefusalCode::NumericalCertificateFailed207,
+            format!("unexpected fmined status schema {schema:?} (expected {STATUS_SCHEMA:?})"),
+        ));
+    }
+
+    // Enforce INV-002 all-false flags on live daemon status payloads.
+    let flags = status_obj
+        .get("flags")
+        .and_then(Json::as_object)
+        .ok_or_else(|| {
+            Refusal::new(
+                RefusalCode::NumericalCertificateFailed207,
+                "fmined status missing flags object (INV-002)",
+            )
+        })?;
+    for &flag in &INV002_FLAGS {
+        if flags.get(flag).and_then(Json::as_bool) != Some(false) {
+            return Err(Refusal::new(
+                RefusalCode::NumericalCertificateFailed207,
+                format!("INV-002 violation in fmined status: flag {flag:?} is not false"),
+            ));
+        }
+    }
+
+    let node_id = status_obj
+        .get("node_id")
+        .and_then(Json::as_str)
+        .ok_or_else(|| {
+            Refusal::new(
+                RefusalCode::OutsidePhysicalDomain109,
+                "fmined status missing string node_id",
+            )
+        })?;
+    let role = status_obj
+        .get("role")
+        .and_then(Json::as_str)
+        .ok_or_else(|| {
+            Refusal::new(
+                RefusalCode::OutsidePhysicalDomain109,
+                "fmined status missing string role",
+            )
+        })?;
+    let mode = status_obj
+        .get("mode")
+        .and_then(Json::as_str)
+        .ok_or_else(|| {
+            Refusal::new(
+                RefusalCode::OutsidePhysicalDomain109,
+                "fmined status missing string mode",
+            )
+        })?;
+    let read_only_degraded_cell = match status_obj.get("read_only_cell") {
+        None | Some(Json::Null) => None,
+        Some(Json::Str(s)) => Some(s.clone()),
+        Some(_) => {
+            return Err(Refusal::new(
+                RefusalCode::OutsidePhysicalDomain109,
+                "fmined status read_only_cell must be string or null",
+            ));
+        }
+    };
+    let restarts_total = parse_nonneg_u64(status_obj.get("restarts_total"), "restarts_total")?;
+    let running_regions = string_array(status_obj.get("running_regions"));
+    let stale_peers = string_array(status_obj.get("stale_peers"));
+
+    let mut sync_cells = Vec::new();
+    if let Some(leases) = status_obj.get("leases").and_then(Json::as_array) {
+        for item in leases {
+            let Some(l) = item.as_object() else {
+                continue;
+            };
+            let cell_id = l
+                .get("cell_id")
+                .and_then(Json::as_str)
+                .unwrap_or("")
+                .to_string();
+            if cell_id.trim().is_empty() {
+                continue;
+            }
+            let epoch = parse_nonneg_u64(l.get("epoch"), "leases[].epoch")?;
+            let committed = parse_nonneg_u64(l.get("committed_count"), "leases[].committed_count")?;
+            let holder_id = l
+                .get("holder_id")
+                .and_then(Json::as_str)
+                .unwrap_or("")
+                .to_string();
+            let mmr = l
+                .get("mmr_root")
+                .and_then(Json::as_str)
+                .map(short_hex)
+                .unwrap_or_else(|| "-".to_string());
+            let is_degraded_cell = read_only_degraded_cell.as_deref() == Some(cell_id.as_str());
+            sync_cells.push(SyncCellRow {
+                cell_id,
+                epoch,
+                local_seq: committed,
+                remote_seq: committed,
+                missing_batches: 0,
+                status_label: if is_degraded_cell {
+                    "read_only_degraded".to_string()
+                } else {
+                    "leased".to_string()
+                },
+                stale_age_ms: None,
+                mmr_root_short: mmr,
+                holder_id,
+                severity: if is_degraded_cell || mode == "read_only_degraded" {
+                    Severity::Critical
+                } else {
+                    Severity::Nominal
+                },
+            });
+        }
+    }
+
+    let mut obligations = ObligationQueueSummary::empty();
+    let open_cnt = parse_nonneg_u64(
+        status_obj.get("open_obligations_count"),
+        "open_obligations_count",
+    )?;
+    obligations.total_open = usize::try_from(open_cnt).unwrap_or(usize::MAX);
+
+    OpsSnapshot::build(
+        node_id,
+        role,
+        mode,
+        read_only_degraded_cell,
+        restarts_total,
+        running_regions,
+        stale_peers,
+        now_ns,
+        false,
+        Confidentiality::public(),
+        sync_cells,
+        Vec::new(),
+        obligations,
+        Vec::new(),
+        Vec::new(),
+    )
+}
+
+/// Deterministic, explicitly labelled `SYNTHETIC DEMO` operational snapshot exercising all 5
+/// plan §30.3 ops panels with real `VersionVector`/`detect_lag`, verified `ContinuityReceipt`s,
+/// `ObligationRegistry`, read-only posting slots, and compiled `Refusal`s.
+pub fn demo_synthetic_snapshot(now_ns: i64) -> Result<OpsSnapshot, Refusal> {
+    let mut local = VersionVector::new();
+    let mut remote = VersionVector::new();
+    let r1 = sha256(b"demo-cell-carlin-seq42");
+    let r2_loc = sha256(b"demo-cell-cortez-seq18");
+    let r2_rem = sha256(b"demo-cell-cortez-seq25");
+    let r3 = sha256(b"demo-cell-kibali-seq9");
+
+    local.upsert(CellWatermark {
+        cell_id: "CELL-SITE(carlin)".to_string(),
+        epoch: 3,
+        commit_seq: 42,
+        mmr_root: r1,
+        last_contact_ns: now_ns.saturating_sub(2_000_000_000),
+    });
+    remote.upsert(CellWatermark {
+        cell_id: "CELL-SITE(carlin)".to_string(),
+        epoch: 3,
+        commit_seq: 42,
+        mmr_root: r1,
+        last_contact_ns: now_ns.saturating_sub(2_000_000_000),
+    });
+    local.upsert(CellWatermark {
+        cell_id: "CELL-SITE(cortez)".to_string(),
+        epoch: 2,
+        commit_seq: 18,
+        mmr_root: r2_loc,
+        last_contact_ns: now_ns.saturating_sub(5_000_000_000),
+    });
+    remote.upsert(CellWatermark {
+        cell_id: "CELL-SITE(cortez)".to_string(),
+        epoch: 2,
+        commit_seq: 25,
+        mmr_root: r2_rem,
+        last_contact_ns: now_ns.saturating_sub(4_000_000_000),
+    });
+    local.upsert(CellWatermark {
+        cell_id: "CELL-SITE(kibali)".to_string(),
+        epoch: 1,
+        commit_seq: 9,
+        mmr_root: r3,
+        last_contact_ns: now_ns.saturating_sub(900_000_000_000),
+    });
+    remote.upsert(CellWatermark {
+        cell_id: "CELL-SITE(kibali)".to_string(),
+        epoch: 1,
+        commit_seq: 9,
+        mmr_root: r3,
+        last_contact_ns: now_ns.saturating_sub(900_000_000_000),
+    });
+
+    let lag = detect_lag(&local, &remote, now_ns, 300_000_000_000);
+    let mut sync_cells = SyncCellRow::from_lag_report(&lag, &local, &remote);
+    for c in &mut sync_cells {
+        c.holder_id = "fmined-site-demo".to_string();
+    }
+
+    // Verified ContinuityReceipt for overloaded synthetic site (admitted + dropped == offered).
+    let mut dropped_by_signal = BTreeMap::new();
+    dropped_by_signal.insert(101u32, 320u64);
+    let mut receipt = ContinuityReceipt {
+        site_id: "cortez-mill".to_string(),
+        receipt_seq: 1,
+        early_sealed_segment_root: sha256(b"demo-early-seal-cortez"),
+        window_start_ns: 1_000,
+        window_end_ns: 61_000,
+        total_offered: 640,
+        admitted_count: 320,
+        dropped_count: 320,
+        downsample_stride: 2,
+        drop_reason: DropReason::QueueOverloadDownsampled,
+        ring_retained_count: 640,
+        dropped_by_signal,
+        receipt_digest: fmine_core::Digest32([0u8; 32]),
+    };
+    receipt.receipt_digest = receipt.compute_digest().map_err(|e| e.to_refusal())?;
+
+    let ingest_sites = vec![
+        IngestSiteRow::from_receipts("carlin-mill", 500, 310, &[], 500, 1000)?,
+        IngestSiteRow::from_receipts("cortez-mill", 500, 640, &[receipt], 640, 1000)?,
+    ];
+
+    let mut reg = ObligationRegistry::new();
+    let _ = reg.open(
+        "ob-sync-cortez-25",
+        ObligationKind::ObSyncAck,
+        RegionKind::Sync,
+        now_ns.saturating_sub(45_000_000_000),
+    );
+    let _ = reg.open(
+        "ob-post-2026Q2-carlin",
+        ObligationKind::ObPost,
+        RegionKind::FinanceBridge,
+        now_ns.saturating_sub(420_000_000_000),
+    );
+    let obligations = ObligationQueueSummary::from_registry(&reg, now_ns, 300_000_000_000);
+
+    let posting_slots = vec![
+        PostingSlotRow {
+            slot_id: "SLOT-CARLIN-001".to_string(),
+            site_id: "carlin".to_string(),
+            period: "2026Q2".to_string(),
+            state: PostingSlotState::Reconciled,
+            ob_post_id: Some("ob-post-2026Q2-carlin".to_string()),
+            entry_ref: Some("FA-ENT-2026Q2-001".to_string()),
+            certificate_digest_short: Some(short_hex(&sha256(b"demo-post-cert-1").to_hex())),
+            refusal_code: None,
+        },
+        PostingSlotRow {
+            slot_id: "SLOT-CORTEZ-002".to_string(),
+            site_id: "cortez".to_string(),
+            period: "2026Q2".to_string(),
+            state: PostingSlotState::Refused,
+            ob_post_id: Some("ob-post-2026Q2-cortez".to_string()),
+            entry_ref: None,
+            certificate_digest_short: None,
+            refusal_code: Some(RefusalCode::FaRefusalRelayed501.as_str().to_string()),
+        },
+    ];
+
+    let refusals = vec![RefusalRow::from_refusal(
+        1,
+        now_ns.saturating_sub(10_000_000_000),
+        "Bullion",
+        &Refusal::new(
+            RefusalCode::FaRefusalRelayed501,
+            "synthetic demo: FA period 2026Q2 closed awaiting adjusting approval",
+        ),
+    )];
+
+    OpsSnapshot::build(
+        "node-enterprise-demo",
+        "enterprise",
+        "running",
+        None,
+        0,
+        vec![
+            "Process".to_string(),
+            "Node".to_string(),
+            "Authority".to_string(),
+            "Sync".to_string(),
+            "FinanceBridge".to_string(),
+            "Operations".to_string(),
+        ],
+        vec!["peer-kibali-sat".to_string()],
+        now_ns,
+        true,
+        Confidentiality::public(),
+        sync_cells,
+        ingest_sites,
+        obligations,
+        posting_slots,
+        refusals,
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Minimal strict bounded JSON parser for `fmine.fmined.status.v1` IPC replies
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+enum Json {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Number,
+    Str(String),
+    Array(Vec<Json>),
+    Object(BTreeMap<String, Json>),
+}
+
+impl Json {
+    fn as_object(&self) -> Option<&BTreeMap<String, Json>> {
+        match self {
+            Self::Object(m) => Some(m),
+            _ => None,
+        }
+    }
+
+    fn as_array(&self) -> Option<&[Json]> {
+        match self {
+            Self::Array(a) => Some(a),
+            _ => None,
+        }
+    }
+
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::Str(s) => Some(s.as_str()),
+            _ => None,
+        }
+    }
+
+    fn as_bool(&self) -> Option<bool> {
+        match self {
+            Self::Bool(b) => Some(*b),
+            _ => None,
+        }
+    }
+
+    fn as_u64(&self) -> Option<u64> {
+        match self {
+            Self::Int(v) => u64::try_from(*v).ok(),
+            _ => None,
+        }
+    }
+
+    fn get(&self, key: &str) -> Option<&Json> {
+        self.as_object().and_then(|m| m.get(key))
+    }
+}
+
+fn parse_nonneg_u64(val: Option<&Json>, field: &str) -> Result<u64, Refusal> {
+    match val {
+        None => Ok(0),
+        Some(v) => v.as_u64().ok_or_else(|| {
+            Refusal::new(
+                RefusalCode::OutsidePhysicalDomain109,
+                format!("fmined status field {field:?} must be a non-negative integer"),
+            )
+        }),
+    }
+}
+
+fn string_array(val: Option<&Json>) -> Vec<String> {
+    val.and_then(Json::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Json::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn json_err(msg: impl Into<String>) -> Refusal {
+    Refusal::new(
+        RefusalCode::OutsidePhysicalDomain109,
+        format!("fmine-tui status json: {}", msg.into()),
+    )
+}
+
+fn parse_json(input: &str) -> Result<Json, Refusal> {
+    if input.len() > MAX_STATUS_JSON_BYTES {
+        return Err(json_err("status payload exceeds MAX_STATUS_JSON_BYTES"));
+    }
+    let mut p = JsonParser {
+        bytes: input.as_bytes(),
+        pos: 0,
+    };
+    p.skip_ws();
+    let v = p.parse_value(0)?;
+    p.skip_ws();
+    if p.pos != p.bytes.len() {
+        return Err(json_err("trailing content after status JSON"));
+    }
+    Ok(v)
+}
+
+struct JsonParser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> JsonParser<'a> {
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn next_byte(&mut self) -> Result<u8, Refusal> {
+        let b = self
+            .bytes
+            .get(self.pos)
+            .copied()
+            .ok_or_else(|| json_err("unexpected EOF"))?;
+        self.pos += 1;
+        Ok(b)
+    }
+
+    fn skip_ws(&mut self) {
+        while matches!(self.peek(), Some(b' ' | b'\t' | b'\r' | b'\n')) {
+            self.pos += 1;
+        }
+    }
+
+    fn expect_lit(&mut self, lit: &[u8]) -> Result<(), Refusal> {
+        if self.bytes.get(self.pos..self.pos + lit.len()) == Some(lit) {
+            self.pos += lit.len();
+            Ok(())
+        } else {
+            Err(json_err("invalid JSON literal"))
+        }
+    }
+
+    fn parse_value(&mut self, depth: usize) -> Result<Json, Refusal> {
+        if depth > MAX_STATUS_JSON_DEPTH {
+            return Err(json_err("JSON nesting depth exceeded"));
+        }
+        self.skip_ws();
+        match self.peek().ok_or_else(|| json_err("unexpected EOF"))? {
+            b'n' => {
+                self.expect_lit(b"null")?;
+                Ok(Json::Null)
+            }
+            b't' => {
+                self.expect_lit(b"true")?;
+                Ok(Json::Bool(true))
+            }
+            b'f' => {
+                self.expect_lit(b"false")?;
+                Ok(Json::Bool(false))
+            }
+            b'"' => self.parse_string().map(Json::Str),
+            b'[' => self.parse_array(depth + 1),
+            b'{' => self.parse_object(depth + 1),
+            b'-' | b'0'..=b'9' => self.parse_number(),
+            _ => Err(json_err("unexpected token")),
+        }
+    }
+
+    fn parse_hex4(&mut self) -> Result<u16, Refusal> {
+        let mut acc = 0u16;
+        for _ in 0..4 {
+            let b = self.next_byte()?;
+            let d = match b {
+                b'0'..=b'9' => u16::from(b - b'0'),
+                b'a'..=b'f' => u16::from(b - b'a' + 10),
+                b'A'..=b'F' => u16::from(b - b'A' + 10),
+                _ => return Err(json_err("invalid \\uXXXX hex")),
+            };
+            acc = (acc << 4) | d;
+        }
+        Ok(acc)
+    }
+
+    fn parse_string(&mut self) -> Result<String, Refusal> {
+        if self.next_byte()? != b'"' {
+            return Err(json_err("expected '\"'"));
+        }
+        let mut out = String::new();
+        loop {
+            let b = self.next_byte()?;
+            match b {
+                b'"' => return Ok(out),
+                b'\\' => match self.next_byte()? {
+                    b'"' => out.push('"'),
+                    b'\\' => out.push('\\'),
+                    b'/' => out.push('/'),
+                    b'b' => out.push('\u{08}'),
+                    b'f' => out.push('\u{0C}'),
+                    b'n' => out.push('\n'),
+                    b'r' => out.push('\r'),
+                    b't' => out.push('\t'),
+                    b'u' => {
+                        let code = self.parse_hex4()?;
+                        if (0xD800..=0xDBFF).contains(&code) {
+                            if self.next_byte()? != b'\\' || self.next_byte()? != b'u' {
+                                return Err(json_err("unpaired surrogate"));
+                            }
+                            let low = self.parse_hex4()?;
+                            if !(0xDC00..=0xDFFF).contains(&low) {
+                                return Err(json_err("invalid low surrogate"));
+                            }
+                            let cp = 0x1_0000
+                                + ((u32::from(code) - 0xD800) << 10)
+                                + (u32::from(low) - 0xDC00);
+                            out.push(char::from_u32(cp).ok_or_else(|| json_err("invalid scalar"))?);
+                        } else if (0xDC00..=0xDFFF).contains(&code) {
+                            return Err(json_err("unexpected low surrogate"));
+                        } else {
+                            out.push(
+                                char::from_u32(u32::from(code))
+                                    .ok_or_else(|| json_err("invalid scalar"))?,
+                            );
+                        }
+                    }
+                    _ => return Err(json_err("invalid escape")),
+                },
+                c if c < 0x20 => return Err(json_err("unescaped control byte")),
+                c if c < 0x80 => out.push(char::from(c)),
+                _ => {
+                    let start = self.pos - 1;
+                    while self.pos < self.bytes.len() && (self.bytes[self.pos] & 0xC0) == 0x80 {
+                        self.pos += 1;
+                    }
+                    let s = std::str::from_utf8(&self.bytes[start..self.pos])
+                        .map_err(|_| json_err("invalid UTF-8"))?;
+                    out.push_str(s);
+                }
+            }
+        }
+    }
+
+    fn parse_array(&mut self, depth: usize) -> Result<Json, Refusal> {
+        if depth > MAX_STATUS_JSON_DEPTH {
+            return Err(json_err("JSON nesting depth exceeded"));
+        }
+        let _ = self.next_byte()?;
+        self.skip_ws();
+        let mut items = Vec::new();
+        if self.peek() == Some(b']') {
+            self.pos += 1;
+            return Ok(Json::Array(items));
+        }
+        loop {
+            items.push(self.parse_value(depth)?);
+            self.skip_ws();
+            match self.next_byte()? {
+                b',' => continue,
+                b']' => return Ok(Json::Array(items)),
+                _ => return Err(json_err("expected ',' or ']'")),
+            }
+        }
+    }
+
+    fn parse_object(&mut self, depth: usize) -> Result<Json, Refusal> {
+        if depth > MAX_STATUS_JSON_DEPTH {
+            return Err(json_err("JSON nesting depth exceeded"));
+        }
+        let _ = self.next_byte()?;
+        self.skip_ws();
+        let mut map = BTreeMap::new();
+        if self.peek() == Some(b'}') {
+            self.pos += 1;
+            return Ok(Json::Object(map));
+        }
+        loop {
+            self.skip_ws();
+            let k = self.parse_string()?;
+            self.skip_ws();
+            if self.next_byte()? != b':' {
+                return Err(json_err("expected ':'"));
+            }
+            let v = self.parse_value(depth)?;
+            if map.insert(k, v).is_some() {
+                return Err(json_err("duplicate object key"));
+            }
+            self.skip_ws();
+            match self.next_byte()? {
+                b',' => continue,
+                b'}' => return Ok(Json::Object(map)),
+                _ => return Err(json_err("expected ',' or '}'")),
+            }
+        }
+    }
+
+    fn parse_number(&mut self) -> Result<Json, Refusal> {
+        let start = self.pos;
+        if self.peek() == Some(b'-') {
+            self.pos += 1;
+        }
+        match self.peek() {
+            Some(b'0') => self.pos += 1,
+            Some(b'1'..=b'9') => {
+                self.pos += 1;
+                while matches!(self.peek(), Some(b'0'..=b'9')) {
+                    self.pos += 1;
+                }
+            }
+            _ => return Err(json_err("malformed number")),
+        }
+        let mut is_float = false;
+        if self.peek() == Some(b'.') {
+            is_float = true;
+            self.pos += 1;
+            if !matches!(self.peek(), Some(b'0'..=b'9')) {
+                return Err(json_err("missing fraction digits"));
+            }
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+        }
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            is_float = true;
+            self.pos += 1;
+            if matches!(self.peek(), Some(b'+' | b'-')) {
+                self.pos += 1;
+            }
+            if !matches!(self.peek(), Some(b'0'..=b'9')) {
+                return Err(json_err("missing exponent digits"));
+            }
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+        }
+        let lex = std::str::from_utf8(&self.bytes[start..self.pos])
+            .map_err(|_| json_err("invalid number utf8"))?;
+        if !is_float && let Ok(v) = lex.parse::<i64>() {
+            return Ok(Json::Int(v));
+        }
+        Ok(Json::Number)
+    }
+}
