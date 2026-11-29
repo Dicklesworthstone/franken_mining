@@ -2,9 +2,11 @@
 //! Every pipe worker is scoped and joined. Startup/read failures and output limits kill/reap the child;
 //! this adapter supplies no timeout, ambient clock, detached task or command policy.
 
+use std::ffi::OsString;
 use std::fmt;
 use std::io::{self, Read, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::mpsc::{self, Sender};
 use std::thread::{self, Scope, ScopedJoinHandle};
@@ -185,6 +187,20 @@ pub fn output_with_input(
             input_error,
         })
     })
+}
+
+/// Run an explicit program path with ordered `argv` arguments, exact stdin bytes, and bounded
+/// stdout/stderr capture (`THREAT-MODEL-M0 T4`: keeps `std::process::Command` confined strictly
+/// inside `fmine-runtime`).
+pub fn run_program(
+    program: &Path,
+    args: &[OsString],
+    input: &[u8],
+    limit: usize,
+) -> Result<PipedOutput, ProcessError> {
+    let mut command = Command::new(program);
+    command.args(args);
+    output_with_input(&mut command, input, limit)
 }
 
 #[cfg(all(test, unix))]

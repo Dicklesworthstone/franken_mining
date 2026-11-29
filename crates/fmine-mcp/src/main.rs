@@ -1,0 +1,159 @@
+//! `fmine-mcp` binary entry point (`BD-244`, `INT-FMCP-001`, plan §30.3).
+//! Determinism: BitwisePortable
+
+use std::collections::BTreeSet;
+use std::env;
+use std::io;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use fmine_claim::Confidentiality;
+use fmine_mcp::{
+    ExposureMode, JsonValue, McpServer, McpServerConfig, SubprocessFmineExecutor,
+    load_workspace_mcp_catalog, to_canonical_json, verify_workspace_mcp_parity,
+};
+
+fn usage() -> &'static str {
+    "Usage: fmine-mcp [--workspace <dir>] [--fmine-bin <path>] [--cluster <name>]... [--read-only] [--list-clusters | --check-parity]"
+}
+
+fn run() -> Result<u8, (u8, String)> {
+    let mut workspace_root = env::current_dir()
+        .map_err(|e| (3u8, format!("failed to resolve current directory: {e}")))?;
+    let mut fmine_bin = PathBuf::from("fmine");
+    let mut exposure_mode = ExposureMode::FullPrepare;
+    let mut clusters: BTreeSet<String> = BTreeSet::new();
+    let mut list_clusters = false;
+    let mut check_parity = false;
+
+    let mut args = env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--help" | "-h" => {
+                println!("{}", usage());
+                return Ok(0);
+            }
+            "--workspace" => {
+                let Some(val) = args.next() else {
+                    return Err((2, format!("--workspace requires a path\n{}", usage())));
+                };
+                workspace_root = PathBuf::from(val);
+            }
+            "--fmine-bin" => {
+                let Some(val) = args.next() else {
+                    return Err((2, format!("--fmine-bin requires a path\n{}", usage())));
+                };
+                fmine_bin = PathBuf::from(val);
+            }
+            "--cluster" => {
+                let Some(val) = args.next() else {
+                    return Err((2, format!("--cluster requires a name\n{}", usage())));
+                };
+                clusters.insert(val);
+            }
+            "--read-only" => {
+                exposure_mode = ExposureMode::ReadOnlyPilot;
+            }
+            "--list-clusters" => {
+                list_clusters = true;
+            }
+            "--check-parity" => {
+                check_parity = true;
+            }
+            other => {
+                return Err((2, format!("unknown argument {other:?}\n{}", usage())));
+            }
+        }
+    }
+
+    if list_clusters && check_parity {
+        return Err((
+            2,
+            format!(
+                "--list-clusters and --check-parity are mutually exclusive\n{}",
+                usage()
+            ),
+        ));
+    }
+
+    if check_parity {
+        let report =
+            verify_workspace_mcp_parity(&workspace_root).map_err(|r| (r.exit_code, r.what))?;
+        println!("{}", to_canonical_json(&report.to_json()));
+        return if report.passed { Ok(0) } else { Ok(3) };
+    }
+
+    let catalog = load_workspace_mcp_catalog(&workspace_root).map_err(|r| (r.exit_code, r.what))?;
+    if list_clusters {
+        let effective = if exposure_mode == ExposureMode::ReadOnlyPilot {
+            catalog.read_only_view()
+        } else {
+            catalog
+        };
+        let items: Vec<JsonValue> = effective
+            .clusters
+            .iter()
+            .map(|c| {
+                JsonValue::object([
+                    ("name", JsonValue::Str(c.name.clone())),
+                    ("subsystem", JsonValue::Str(c.subsystem.clone())),
+                    ("count", JsonValue::Int(c.tool_names.len() as i64)),
+                    (
+                        "tools",
+                        JsonValue::Array(
+                            c.tool_names
+                                .iter()
+                                .map(|t| JsonValue::Str(t.clone()))
+                                .collect(),
+                        ),
+                    ),
+                ])
+            })
+            .collect();
+        let doc = JsonValue::object([
+            (
+                "exposure_mode",
+                JsonValue::Str(exposure_mode.as_str().to_string()),
+            ),
+            (
+                "catalog_digest",
+                JsonValue::Str(effective.catalog_digest.to_hex()),
+            ),
+            ("clusters", JsonValue::Array(items)),
+        ]);
+        println!("{}", to_canonical_json(&doc));
+        return Ok(0);
+    }
+
+    let allowed_clusters = if clusters.is_empty() {
+        None
+    } else {
+        Some(clusters)
+    };
+    let config = McpServerConfig {
+        workspace_root,
+        exposure_mode,
+        allowed_clusters,
+        session_clearance: Confidentiality::public(),
+        workspace_data_label: Confidentiality::public(),
+    };
+    let server = McpServer::new(catalog, config, SubprocessFmineExecutor::new(fmine_bin))
+        .map_err(|r| (r.exit_code, r.what))?;
+
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    server
+        .serve_stdio(stdin.lock(), stdout.lock())
+        .map_err(|r| (r.exit_code, r.what))?;
+    Ok(0)
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(code) => ExitCode::from(code),
+        Err((code, msg)) => {
+            eprintln!("error: {msg}");
+            ExitCode::from(code)
+        }
+    }
+}

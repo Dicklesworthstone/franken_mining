@@ -1,0 +1,24 @@
+[package]
+name = "fmine-mcp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "FrankenMining MCP server (fmine-mcp): <=7-tool task clusters over registries/verbs.toml, prepare-only agent guard, INV-002 envelope verification, and INT-FMCP-001 parity gate (BD-244)"
+
+[[bin]]
+name = "fmine-mcp"
+path = "src/main.rs"
+
+[dependencies]
+fmine-claim = { path = "../fmine-claim" }
+fmine-core = { path = "../fmine-core" }
+fmine-evidence = { path = "../fmine-evidence" }
+fmine-runtime = { path = "../fmine-runtime" }
+
+[lints]
+workspace = true

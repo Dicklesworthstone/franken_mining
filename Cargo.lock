@@ -927,6 +927,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fmine-mcp"
+version = "0.1.0"
+dependencies = [
+ "fmine-claim",
+ "fmine-core",
+ "fmine-evidence",
+ "fmine-runtime",
+]
+
+[[package]]
 name = "fmine-metalacct"
 version = "0.1.0"
 dependencies = [
