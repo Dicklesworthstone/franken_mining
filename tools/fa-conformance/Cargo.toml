@@ -1,0 +1,26 @@
+# Isolated FrankenAccounting subprocess conformance workspace (`BD-213`, plan §21.3.1, §21.3.7).
+#
+# Own `[workspace]` so FA's toolchain/pins never enter the root `Cargo.lock` (L-4, AGENTS.md).
+# Pure `std` Rust with zero external crates: compiles in <1s and runs `FA-ACC-01..13` live
+# against compiled `fa`, `fad`, and `fa-verify` binaries via argv subprocesses.
+[package]
+name = "fmine-fa-conformance"
+version = "0.1.0"
+publish = false
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+
+[workspace]
+members = ["."]
+
+[lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+correctness = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
