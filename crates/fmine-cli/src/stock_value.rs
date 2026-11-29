@@ -32,7 +32,7 @@ const MAX_RECLAIM_OPTIONS: usize = 32;
 pub(crate) const ROBOT_DOCS_JSON: &str = concat!(
     r#"{"schema":"fmine.stock-value.v1","command":"metrics stock-value --input <worksheet.toml>","input":"One UTF-8 TOML worksheet up to 1 MiB. One declared element and USD. UTC Unix nanoseconds are integer timestamps. Quantities, USD and fractions are quoted exact decimals.","fields":["schema","site","element","currency","start_ns","end_ns","ownership"],"ownership":"project_total or attributable with explicit interest fraction; all quantities and costs already use this basis","opening":["id","class","dry_t","water_t","contained_kg","opening_usd"],"movement":["id","route","from","to","at_ns","dry_t","water_t","contained_kg"],"routes":"receipt, transfer or issue; only receipt requires receipt_usd. Preserve posting order for ties.","#,
     r#""valuation":["account","policy_revision","price_basis","price_usd_per_kg","completion_usd","selling_usd","recovery"],"price_basis":"expected_selling or policy_long_term_stockpile","declared_recovery":["recoverable_kg"],"scheduled_recovery":["reclaim_at_ns","card_id","ore_type","stot_pct_mean","stot_pct_sd","sulfide_s_pct_mean","corg_pct_mean","exposure_days","oxidation_rate_per_day","l1_max_stot_pct","l2_max_stot_pct","recovery_l1","recovery_l2","recovery_l3","oxidation_penalty_per_unit"],"#,
-    r#""reclaim_option":{"fields":["id","account","reclaim_at_ns"],"rules":"Up to 32 separate options with unique IDs and unique instants per account, each differing from its scheduled baseline. Each option varies that account's time against the same close, card, prices and costs. A date that precedes the close, exceeds the card domain or fails the valuation precision check returns status refused without values. Check status on each row."},"output":"Exact amounts with 10,000 minor units per USD, whole custody close before costing, optional NRV, outward-rounded reclaim bounds and carrying-cost coverage, source hash and claim IDs","carrying_cost_coverage":["covers_carrying_cost","below_carrying_cost","coverage_uncertain"],"example":"tests/stocks/reclaim_value.toml"}"#,
+    r#""reclaim_option":{"fields":["id","account","reclaim_at_ns"],"rules":"Up to 32 separate options with unique IDs and unique instants per account, each differing from its scheduled baseline. Each option varies that account's time against the same close, card, prices and costs. A date that precedes the close, exceeds the card domain or fails exact valuation or comparison returns status refused without values. Check status on each row."},"output":"Exact amounts with 10,000 minor units per USD, whole custody close before costing, optional NRV, outward-rounded reclaim bounds and carrying-cost coverage, source hash and claim IDs","carrying_cost_coverage":["covers_carrying_cost","below_carrying_cost","coverage_uncertain"],"example":"tests/stocks/reclaim_value.toml"}"#,
 );
 
 pub(crate) fn parse(words: &[String]) -> Result<PathBuf, String> {
@@ -347,23 +347,24 @@ fn value_reclaim_options(
                 "reclaim timing changed carrying cost",
             ));
         }
-        let delta = nrv
+        let value = nrv
             .nrv_minor
             .checked_sub(base_nrv.nrv_minor)
+            .map(|delta_nrv_minor| ReclaimOptionValue {
+                nrv,
+                delta_nrv_minor,
+                claim_id: result.claim_id,
+            })
             .map_err(|error| {
                 Refusal::new(
                     RefusalCode::NumericalCertificateFailed207,
-                    error.to_string(),
+                    format!("cannot represent the NRV change from the scheduled baseline: {error}"),
                 )
-            })?;
+            });
         values.push(ReclaimOptionResult {
             option,
             terms_claim_id: changed_terms.claim_id,
-            value: Ok(ReclaimOptionValue {
-                nrv,
-                delta_nrv_minor: delta,
-                claim_id: result.claim_id,
-            }),
+            value,
         });
     }
     Ok(values)

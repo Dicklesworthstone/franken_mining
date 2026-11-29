@@ -318,3 +318,111 @@ fn stock_value_keeps_a_valid_close_when_an_option_fails_recovery_precision()
     assert_refused_option(subresolution, "subresolution", "FMINE-REF-207");
     Ok(())
 }
+
+#[test]
+fn stock_value_isolates_an_unrepresentable_nrv_change() -> Result<(), Box<dyn std::error::Error>> {
+    // DESIGN: The stress price and exact mass make both NRVs fit individually.
+    // The recovery change from 3/4 to 1/10^9 has a reduced numerator above i128::MAX.
+    let text = r#"
+schema = "fmine.stock-value.v1"
+site = "Synthetic comparison"
+element = "Au"
+currency = "USD"
+ownership = "project_total"
+start_ns = 1790812800000000000
+end_ns = 1793491200000000000
+
+[[opening]]
+id = "pile"
+class = "stockpile"
+dry_t = "50"
+water_t = "0"
+contained_kg = "4.000000000001"
+opening_usd = "0"
+
+[[valuation]]
+account = "pile"
+policy_revision = "synthetic-stock-1"
+price_basis = "policy_long_term_stockpile"
+price_usd_per_kg = "100000000000000.0001"
+completion_usd = "0"
+selling_usd = "0"
+recovery = "scheduled"
+reclaim_at_ns = 1793491200000000000
+card_id = "synthetic-sulphur@1"
+ore_type = "synthetic sulphide"
+stot_pct_mean = "100"
+stot_pct_sd = "0.1"
+sulfide_s_pct_mean = "100"
+corg_pct_mean = "1"
+exposure_days = "0"
+oxidation_rate_per_day = "0.25"
+l1_max_stot_pct = "7"
+l2_max_stot_pct = "8.5"
+recovery_l1 = "0.75"
+recovery_l2 = "0.75"
+recovery_l3 = "0.75"
+oxidation_penalty_per_unit = "1"
+
+[[reclaim_option]]
+id = "near-zero"
+account = "pile"
+reclaim_at_ns = 1793750399999654400
+
+[[reclaim_option]]
+id = "usable"
+account = "pile"
+reclaim_at_ns = 1793577600000000000
+"#;
+    let input = TempWorksheet(
+        std::env::temp_dir().join(format!("fmine-stock-delta-{}.toml", std::process::id())),
+    );
+    let path = input.0.to_str().ok_or("non-UTF-8 test path")?;
+    let args = ["metrics", "stock-value", "--input", path, "--json"];
+    fs::write(&input.0, text)?;
+    let output = run(&args)?;
+    let report = String::from_utf8(output.stdout)?;
+    assert!(output.status.success(), "{report}");
+    assert!(report.contains(r#""nrv_minor":"12000000000003000012000000000003/4000000000000""#));
+    let report = parse(report.as_bytes())?;
+    let options = report
+        .get("payload")
+        .and_then(|p| p.get("reclaim_options"))
+        .and_then(Json::as_array)
+        .ok_or("missing options")?;
+    let [refused, usable] = options else {
+        return Err("expected two ordered alternatives".into());
+    };
+    assert_refused_option(refused, "near-zero", "FMINE-REF-207");
+    assert!(
+        refused
+            .get("refusal")
+            .and_then(|r| r.get("what"))
+            .and_then(Json::as_str)
+            .is_some_and(|what| what.contains("cannot represent the NRV change"))
+    );
+    assert_eq!(usable.get("id").and_then(Json::as_str), Some("usable"));
+    assert_eq!(usable.get("status").and_then(Json::as_str), Some("valued"));
+    assert_eq!(
+        usable.get("delta_nrv_minor").and_then(Json::as_str),
+        Some("-4000000000001000004000000000001/4000000000000")
+    );
+
+    let (standalone, _) = text
+        .split_once("[[reclaim_option]]")
+        .ok_or("missing options")?;
+    fs::write(
+        &input.0,
+        standalone.replace(
+            "reclaim_at_ns = 1793491200000000000",
+            "reclaim_at_ns = 1793750399999654400",
+        ),
+    )?;
+    let output = run(&args)?;
+    let report = String::from_utf8(output.stdout)?;
+    assert!(output.status.success(), "{report}");
+    assert!(
+        report.contains(r#""nrv_minor":"4000000000001000004000000000001/1000000000000000000000""#)
+    );
+    Ok(())
+}

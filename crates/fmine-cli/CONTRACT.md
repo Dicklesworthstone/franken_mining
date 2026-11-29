@@ -19,8 +19,8 @@ The `fmine` CLI binary and command-execution library (`WP-06`, `BD-111`–`BD-11
   exact ratio when a dollar amount cannot be rendered as an exact decimal within integer bounds.
   Scheduled rows classify coverage at the outward-rounded class bounds, with zero headroom covering
   carrying cost. A range spanning a shortfall and break-even or better has status `coverage_uncertain`.
-  An option that precedes the close, exceeds the recovery card domain or fails the valuation
-  precision check carries a row-level refusal and an attempted terms Claim ID. The baseline and
+  An option that precedes the close, exceeds the recovery card domain or fails exact valuation
+  or comparison carries a row-level refusal and an attempted terms Claim ID. The baseline and
   other options remain available. Invalid worksheet structure, unsupported account references
   and an invalid baseline refuse the worksheet.
 

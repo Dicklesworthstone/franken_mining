@@ -1,5 +1,7 @@
 //! Synthetic native-binary controls for `BD-161`. No site or historical issuance claim.
 
+#![cfg(test)]
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
