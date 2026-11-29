@@ -1,0 +1,17 @@
+[package]
+name = "fmine-reserves"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Hallmark resource and reserve register, CompetentPersonAct authority records, and exact order-independent statement-to-statement roll-forward (BD-222, PO-HALL-2, plan §24)."
+
+[dependencies]
+fmine-claim = { path = "../fmine-claim" }
+fmine-core = { path = "../fmine-core" }
+fmine-evidence = { path = "../fmine-evidence" }
+fmine-ledger = { path = "../fmine-ledger" }
+
+[lints]
+workspace = true

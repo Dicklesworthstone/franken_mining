@@ -1058,6 +1058,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fmine-reserves"
+version = "0.1.0"
+dependencies = [
+ "fmine-claim",
+ "fmine-core",
+ "fmine-evidence",
+ "fmine-ledger",
+]
+
+[[package]]
 name = "fmine-runtime"
 version = "0.1.0"
 dependencies = [

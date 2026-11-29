@@ -1,0 +1,1628 @@
+//! Determinism: BitwisePortable
+//!
+//! Hallmark reserves register data model (`BD-222`, plan §24.3): exact rational quantities
+//! (`ExactRatio`, zero bare `f64` per `L-6`), [`CompetentPersonAct`], [`EstimateStatement`],
+//! distinct public-lane [`IssuerReserveRow`], canonical `FMNE` framing, and guards `G-HALL-1`,
+//! `G-HALL-3`, and `G-HALL-5`.
+
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+use fmine_claim::Confidentiality;
+use fmine_core::codec::{Decoder, Encoder};
+use fmine_core::hash::{Digest32, blake3_hash};
+
+use crate::{RESERVE_DISCLOSURE_CLAIM, ReservesError};
+
+/// Inner frame tag for canonical [`CompetentPersonAct`] encoding (`FMNE` + `CPAC` + CRC32C).
+pub const CP_ACT_TAG: [u8; 4] = *b"CPAC";
+/// Inner frame tag for canonical [`EstimateStatement`] encoding (`FMNE` + `ESTM` + CRC32C).
+pub const STATEMENT_TAG: [u8; 4] = *b"ESTM";
+/// Canonical frame version for `CPAC` and `ESTM`.
+pub const REGISTER_FRAME_VERSION: u16 = 1;
+/// Maximum identifier length in bytes.
+pub const MAX_ID_BYTES: usize = 128;
+/// Maximum free-text field length in bytes.
+pub const MAX_TEXT_BYTES: usize = 4096;
+/// Maximum collection items in one record.
+pub const MAX_ITEMS: usize = 4096;
+
+/// Exact reduced rational number `num / den` (`den > 0`, `gcd(|num|, den) == 1`) used throughout
+/// Hallmark for zero-drift conservation (`PO-HALL-2`) and `L-6` compliance (zero bare `f64`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ExactRatio {
+    num: i128,
+    den: i128,
+}
+
+impl ExactRatio {
+    /// Exact zero (`0 / 1`).
+    #[must_use]
+    pub const fn zero() -> Self {
+        Self { num: 0, den: 1 }
+    }
+
+    /// Exact one (`1 / 1`).
+    #[must_use]
+    pub const fn one() -> Self {
+        Self { num: 1, den: 1 }
+    }
+
+    /// Exact integer `n / 1` from `i64` (infallible; guaranteed never `i128::MIN`).
+    #[must_use]
+    pub const fn from_i64(n: i64) -> Self {
+        Self {
+            num: n as i128,
+            den: 1,
+        }
+    }
+
+    /// Exact integer `n / 1` from `i128`, refusing `i128::MIN` so every constructible
+    /// [`ExactRatio`] is closed under negation and canonical wire round-tripping.
+    pub fn from_int(n: i128) -> Result<Self, ReservesError> {
+        Self::new(n, 1)
+    }
+
+    /// Constructs a reduced rational `num / den`, refusing `den == 0` or `i128::MIN` negation overflow.
+    pub fn new(num: i128, den: i128) -> Result<Self, ReservesError> {
+        if den == 0 {
+            return Err(ReservesError::invalid(
+                "exact_ratio.den",
+                "denominator must be non-zero",
+            ));
+        }
+        if num == i128::MIN || den == i128::MIN {
+            return Err(ReservesError::invalid(
+                "exact_ratio",
+                "i128::MIN out of representable exact rational range",
+            ));
+        }
+        let (n, d) = if den < 0 { (-num, -den) } else { (num, den) };
+        if n == 0 {
+            return Ok(Self::zero());
+        }
+        let g = gcd_u128(n.unsigned_abs(), d.unsigned_abs()) as i128;
+        Ok(Self {
+            num: n / g,
+            den: d / g,
+        })
+    }
+
+    #[must_use]
+    pub const fn num(self) -> i128 {
+        self.num
+    }
+
+    #[must_use]
+    pub const fn den(self) -> i128 {
+        self.den
+    }
+
+    #[must_use]
+    pub const fn is_zero(self) -> bool {
+        self.num == 0
+    }
+
+    #[must_use]
+    pub const fn is_positive(self) -> bool {
+        self.num > 0
+    }
+
+    #[must_use]
+    pub const fn is_negative(self) -> bool {
+        self.num < 0
+    }
+
+    /// Exact negation, refusing overflow.
+    pub fn checked_neg(self) -> Result<Self, ReservesError> {
+        let n = self
+            .num
+            .checked_neg()
+            .ok_or_else(|| ReservesError::invalid("exact_ratio", "negation overflow"))?;
+        Self::new(n, self.den)
+    }
+
+    /// Exact addition `self + rhs` with pre-reduction to minimize intermediate growth.
+    pub fn checked_add(self, rhs: Self) -> Result<Self, ReservesError> {
+        let g = gcd_u128(self.den.unsigned_abs(), rhs.den.unsigned_abs()) as i128;
+        let a = self
+            .num
+            .checked_mul(rhs.den / g)
+            .ok_or_else(|| ReservesError::invalid("exact_ratio", "addition overflow"))?;
+        let b = rhs
+            .num
+            .checked_mul(self.den / g)
+            .ok_or_else(|| ReservesError::invalid("exact_ratio", "addition overflow"))?;
+        let num = a
+            .checked_add(b)
+            .ok_or_else(|| ReservesError::invalid("exact_ratio", "addition overflow"))?;
+        let den = (self.den / g)
+            .checked_mul(rhs.den)
+            .ok_or_else(|| ReservesError::invalid("exact_ratio", "denominator overflow"))?;
+        Self::new(num, den)
+    }
+
+    /// Exact subtraction `self - rhs`.
+    pub fn checked_sub(self, rhs: Self) -> Result<Self, ReservesError> {
+        self.checked_add(rhs.checked_neg()?)
+    }
+
+    /// Exact multiplication `self * rhs` with cross-cancellation.
+    pub fn checked_mul(self, rhs: Self) -> Result<Self, ReservesError> {
+        if self.is_zero() || rhs.is_zero() {
+            return Ok(Self::zero());
+        }
+        let g1 = gcd_u128(self.num.unsigned_abs(), rhs.den.unsigned_abs()) as i128;
+        let g2 = gcd_u128(rhs.num.unsigned_abs(), self.den.unsigned_abs()) as i128;
+        let num = (self.num / g1)
+            .checked_mul(rhs.num / g2)
+            .ok_or_else(|| ReservesError::invalid("exact_ratio", "multiplication overflow"))?;
+        let den = (self.den / g2)
+            .checked_mul(rhs.den / g1)
+            .ok_or_else(|| ReservesError::invalid("exact_ratio", "denominator overflow"))?;
+        Self::new(num, den)
+    }
+
+    /// Exact division `self / rhs`, refusing division by zero.
+    pub fn checked_div(self, rhs: Self) -> Result<Self, ReservesError> {
+        if rhs.is_zero() {
+            return Err(ReservesError::invalid(
+                "exact_ratio",
+                "division by zero in exact rational arithmetic",
+            ));
+        }
+        let inv = Self::new(rhs.den, rhs.num)?;
+        self.checked_mul(inv)
+    }
+}
+
+impl Ord for ExactRatio {
+    fn cmp(&self, other: &Self) -> Ordering {
+        // Exact comparison without overflow via sign check + cross-product in i128 when small,
+        // falling back to continued-fraction-free integer division decomposition.
+        match (self.num.cmp(&0), other.num.cmp(&0)) {
+            (Ordering::Less, Ordering::Equal | Ordering::Greater) => return Ordering::Less,
+            (Ordering::Equal | Ordering::Greater, Ordering::Less) => return Ordering::Greater,
+            (Ordering::Equal, Ordering::Equal) => return Ordering::Equal,
+            _ => {}
+        }
+        if let (Some(lhs), Some(rhs)) = (
+            self.num.checked_mul(other.den),
+            other.num.checked_mul(self.den),
+        ) {
+            return lhs.cmp(&rhs);
+        }
+        // Fallback: split into quotient + remainder (always exact for positive denominators).
+        let (q1, r1) = (self.num.div_euclid(self.den), self.num.rem_euclid(self.den));
+        let (q2, r2) = (
+            other.num.div_euclid(other.den),
+            other.num.rem_euclid(other.den),
+        );
+        match q1.cmp(&q2) {
+            Ordering::Equal => {
+                // Compare r1/d1 vs r2/d2 where 0 <= r < d using wide 256-bit product via u128 halves.
+                cmp_u128_prod(r1 as u128, other.den as u128, r2 as u128, self.den as u128)
+            }
+            ord => ord,
+        }
+    }
+}
+
+impl PartialOrd for ExactRatio {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl fmt::Display for ExactRatio {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.den == 1 {
+            write!(f, "{}", self.num)
+        } else {
+            write!(f, "{}/{}", self.num, self.den)
+        }
+    }
+}
+
+fn gcd_u128(mut a: u128, mut b: u128) -> u128 {
+    while b != 0 {
+        let t = a % b;
+        a = b;
+        b = t;
+    }
+    a
+}
+
+fn mul_u128_wide(a: u128, b: u128) -> (u128, u128) {
+    let a_lo = a as u64 as u128;
+    let a_hi = a >> 64;
+    let b_lo = b as u64 as u128;
+    let b_hi = b >> 64;
+
+    let lo_lo = a_lo * b_lo;
+    let hi_lo = a_hi * b_lo;
+    let lo_hi = a_lo * b_hi;
+    let hi_hi = a_hi * b_hi;
+
+    let mid = (lo_lo >> 64) + (hi_lo as u64 as u128) + (lo_hi as u64 as u128);
+    let lo = (lo_lo & u128::from(u64::MAX)) | ((mid & u128::from(u64::MAX)) << 64);
+    let hi = hi_hi + (hi_lo >> 64) + (lo_hi >> 64) + (mid >> 64);
+    (hi, lo)
+}
+
+fn cmp_u128_prod(a: u128, b: u128, c: u128, d: u128) -> Ordering {
+    mul_u128_wide(a, b).cmp(&mul_u128_wide(c, d))
+}
+
+/// Physical metal mass unit (explicit; units never convert implicitly).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum MetalUnit {
+    TroyOz,
+    Kilogram,
+    Tonne,
+    Pound,
+}
+
+impl MetalUnit {
+    #[must_use]
+    pub const fn tag(self) -> u8 {
+        match self {
+            Self::TroyOz => 1,
+            Self::Kilogram => 2,
+            Self::Tonne => 3,
+            Self::Pound => 4,
+        }
+    }
+
+    pub fn from_tag(tag: u8) -> Result<Self, ReservesError> {
+        match tag {
+            1 => Ok(Self::TroyOz),
+            2 => Ok(Self::Kilogram),
+            3 => Ok(Self::Tonne),
+            4 => Ok(Self::Pound),
+            other => Err(ReservesError::corrupt(format!(
+                "unknown MetalUnit tag {other}"
+            ))),
+        }
+    }
+
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::TroyOz => "toz",
+            Self::Kilogram => "kg",
+            Self::Tonne => "t",
+            Self::Pound => "lb",
+        }
+    }
+}
+
+/// Exact metal quantity carrying its explicit [`MetalUnit`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExactQuantity {
+    pub amount: ExactRatio,
+    pub unit: MetalUnit,
+}
+
+impl ExactQuantity {
+    #[must_use]
+    pub const fn new(amount: ExactRatio, unit: MetalUnit) -> Self {
+        Self { amount, unit }
+    }
+
+    #[must_use]
+    pub const fn zero(unit: MetalUnit) -> Self {
+        Self {
+            amount: ExactRatio::zero(),
+            unit,
+        }
+    }
+
+    /// Exact addition; refuses mismatched units (`FMINE-REF-105`).
+    pub fn checked_add(self, rhs: Self) -> Result<Self, ReservesError> {
+        if self.unit != rhs.unit {
+            return Err(ReservesError::BasisMismatch {
+                detail: format!(
+                    "cannot add metal quantities in {} and {} without explicit conversion",
+                    self.unit.code(),
+                    rhs.unit.code()
+                ),
+            });
+        }
+        Ok(Self {
+            amount: self.amount.checked_add(rhs.amount)?,
+            unit: self.unit,
+        })
+    }
+
+    /// Exact subtraction; refuses mismatched units (`FMINE-REF-105`).
+    pub fn checked_sub(self, rhs: Self) -> Result<Self, ReservesError> {
+        if self.unit != rhs.unit {
+            return Err(ReservesError::BasisMismatch {
+                detail: format!(
+                    "cannot subtract metal quantities in {} and {} without explicit conversion",
+                    self.unit.code(),
+                    rhs.unit.code()
+                ),
+            });
+        }
+        Ok(Self {
+            amount: self.amount.checked_sub(rhs.amount)?,
+            unit: self.unit,
+        })
+    }
+}
+
+/// Exact non-negative dry metric tonnes (wet and dry tonnes never mix).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct DryTonnes(pub ExactRatio);
+
+impl DryTonnes {
+    pub fn new(amount: ExactRatio) -> Result<Self, ReservesError> {
+        if amount.is_negative() {
+            return Err(ReservesError::invalid(
+                "dry_tonnes",
+                format!("dry tonnes must be non-negative, got {amount}"),
+            ));
+        }
+        Ok(Self(amount))
+    }
+
+    #[must_use]
+    pub const fn zero() -> Self {
+        Self(ExactRatio::zero())
+    }
+}
+
+/// Validated Gregorian calendar date (YYYY-MM-DD), avoiding direct `chrono`/`time` dependencies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct DateYmd {
+    pub year: u16,
+    pub month: u8,
+    pub day: u8,
+}
+
+impl DateYmd {
+    pub fn new(year: u16, month: u8, day: u8) -> Result<Self, ReservesError> {
+        let d = Self { year, month, day };
+        d.validate()?;
+        Ok(d)
+    }
+
+    pub fn validate(&self) -> Result<(), ReservesError> {
+        if !(1900..=2200).contains(&self.year) {
+            return Err(ReservesError::invalid(
+                "date.year",
+                format!("year {} outside [1900, 2200]", self.year),
+            ));
+        }
+        if !(1..=12).contains(&self.month) {
+            return Err(ReservesError::invalid(
+                "date.month",
+                format!("month {} outside 1..=12", self.month),
+            ));
+        }
+        let max_day = days_in_month(self.year, self.month);
+        if self.day < 1 || self.day > max_day {
+            return Err(ReservesError::invalid(
+                "date.day",
+                format!(
+                    "day {} invalid for {:04}-{:02}",
+                    self.day, self.year, self.month
+                ),
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Display for DateYmd {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:04}-{:02}-{:02}", self.year, self.month, self.day)
+    }
+}
+
+const fn is_leap_year(year: u16) -> bool {
+    (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400)
+}
+
+const fn days_in_month(year: u16, month: u8) -> u8 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if is_leap_year(year) => 29,
+        2 => 28,
+        _ => 0,
+    }
+}
+
+/// Snapshot triple anchoring an [`EstimateStatement`] to reproducible inputs (plan §13.2, §24.3, `G-HALL-3`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnapshotTriple {
+    /// Content digest of the authority-ledger evidence cut.
+    pub evidence_cut: Digest32,
+    /// Content digest of the declared estimation / modifying-factor specification.
+    pub spec_hash: Digest32,
+    /// Ordered content digests of the projection receipts consumed.
+    pub projection_receipt_hashes: Vec<Digest32>,
+}
+
+impl SnapshotTriple {
+    pub fn validate(&self) -> Result<(), ReservesError> {
+        if self.evidence_cut.0 == [0u8; 32] {
+            return Err(ReservesError::MissingCompetentPersonAct {
+                detail: "snapshot.evidence_cut cannot be all-zero (G-HALL-3)".to_string(),
+            });
+        }
+        if self.spec_hash.0 == [0u8; 32] {
+            return Err(ReservesError::MissingCompetentPersonAct {
+                detail: "snapshot.spec_hash cannot be all-zero (G-HALL-3)".to_string(),
+            });
+        }
+        if self.projection_receipt_hashes.is_empty()
+            || self.projection_receipt_hashes.len() > MAX_ITEMS
+        {
+            return Err(ReservesError::MissingCompetentPersonAct {
+                detail: format!(
+                    "snapshot.projection_receipt_hashes must have 1..={MAX_ITEMS} entries (G-HALL-3)"
+                ),
+            });
+        }
+        if self
+            .projection_receipt_hashes
+            .iter()
+            .any(|h| h.0 == [0u8; 32])
+        {
+            return Err(ReservesError::MissingCompetentPersonAct {
+                detail:
+                    "snapshot.projection_receipt_hashes cannot contain all-zero digest (G-HALL-3)"
+                        .to_string(),
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Whether an [`EstimateStatement`] reports Mineral Resources or Mineral Reserves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum StatementKind {
+    Resource,
+    Reserve,
+}
+
+impl StatementKind {
+    #[must_use]
+    pub const fn tag(self) -> u8 {
+        match self {
+            Self::Resource => 1,
+            Self::Reserve => 2,
+        }
+    }
+
+    pub fn from_tag(tag: u8) -> Result<Self, ReservesError> {
+        match tag {
+            1 => Ok(Self::Resource),
+            2 => Ok(Self::Reserve),
+            other => Err(ReservesError::corrupt(format!(
+                "unknown StatementKind tag {other}"
+            ))),
+        }
+    }
+}
+
+/// Human-assigned Mineral Resource confidence class (NEVER generated by software; `G-HALL-1`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ResourceClass {
+    Measured,
+    Indicated,
+    Inferred,
+}
+
+/// Human-assigned Mineral Reserve confidence class (NEVER generated by software; `G-HALL-1`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ReserveClass {
+    Proved,
+    Probable,
+}
+
+/// Human-assigned classification label recorded in a [`CompetentPersonAct`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ClassificationLabel {
+    Resource(ResourceClass),
+    Reserve(ReserveClass),
+}
+
+impl ClassificationLabel {
+    #[must_use]
+    pub const fn statement_kind(self) -> StatementKind {
+        match self {
+            Self::Resource(_) => StatementKind::Resource,
+            Self::Reserve(_) => StatementKind::Reserve,
+        }
+    }
+
+    #[must_use]
+    pub const fn tag(self) -> u8 {
+        match self {
+            Self::Resource(ResourceClass::Measured) => 1,
+            Self::Resource(ResourceClass::Indicated) => 2,
+            Self::Resource(ResourceClass::Inferred) => 3,
+            Self::Reserve(ReserveClass::Proved) => 4,
+            Self::Reserve(ReserveClass::Probable) => 5,
+        }
+    }
+
+    pub fn from_tag(tag: u8) -> Result<Self, ReservesError> {
+        match tag {
+            1 => Ok(Self::Resource(ResourceClass::Measured)),
+            2 => Ok(Self::Resource(ResourceClass::Indicated)),
+            3 => Ok(Self::Resource(ResourceClass::Inferred)),
+            4 => Ok(Self::Reserve(ReserveClass::Proved)),
+            5 => Ok(Self::Reserve(ReserveClass::Probable)),
+            other => Err(ReservesError::corrupt(format!(
+                "unknown ClassificationLabel tag {other}"
+            ))),
+        }
+    }
+}
+
+/// Source material category for a [`StatementRow`] (plan §24.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SourceKind {
+    InSituOpenPit,
+    InSituUnderground,
+    Stockpile,
+    ProcessInventory,
+}
+
+impl SourceKind {
+    const fn tag(self) -> u8 {
+        match self {
+            Self::InSituOpenPit => 1,
+            Self::InSituUnderground => 2,
+            Self::Stockpile => 3,
+            Self::ProcessInventory => 4,
+        }
+    }
+
+    fn from_tag(tag: u8) -> Result<Self, ReservesError> {
+        match tag {
+            1 => Ok(Self::InSituOpenPit),
+            2 => Ok(Self::InSituUnderground),
+            3 => Ok(Self::Stockpile),
+            4 => Ok(Self::ProcessInventory),
+            other => Err(ReservesError::corrupt(format!(
+                "unknown SourceKind tag {other}"
+            ))),
+        }
+    }
+}
+
+/// Metallurgical processing route for a [`StatementRow`] (plan §24.3, E288).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ProcessRoute {
+    HeapLeach,
+    DumpLeach,
+    Mill,
+    FlotationPox,
+    Autoclave,
+    Roaster,
+    Other(String),
+}
+
+/// Per-row point of reference (plan §24.3, C4 P2, E261).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum PointOfReference {
+    InSitu,
+    RomAtCrusher,
+    PlantFeed,
+    Product,
+}
+
+impl PointOfReference {
+    const fn tag(self) -> u8 {
+        match self {
+            Self::InSitu => 1,
+            Self::RomAtCrusher => 2,
+            Self::PlantFeed => 3,
+            Self::Product => 4,
+        }
+    }
+
+    fn from_tag(tag: u8) -> Result<Self, ReservesError> {
+        match tag {
+            1 => Ok(Self::InSitu),
+            2 => Ok(Self::RomAtCrusher),
+            3 => Ok(Self::PlantFeed),
+            4 => Ok(Self::Product),
+            other => Err(ReservesError::corrupt(format!(
+                "unknown PointOfReference tag {other}"
+            ))),
+        }
+    }
+}
+
+/// Metal accounting stage for a [`StatementRow`] (plan §24.3, §25.2).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum MetalStage {
+    Contained,
+    Recoverable { card_ref: String },
+}
+
+/// Whether process inventory is included in the statement (Pueblo Viejo excludes; Veladero/Porgera include).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProcessInventoryInclusion {
+    Included,
+    Excluded,
+}
+
+/// Whether Mineral Resources are reported inclusive or exclusive of Mineral Reserves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResourceInclusion {
+    Inclusive,
+    Exclusive,
+}
+
+/// QP/CP independence status (plan §24.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QpRelationship {
+    Independent,
+    Employee,
+}
+
+/// NI 43-101 Item 22 economic-analysis treatment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Item22Treatment {
+    Included,
+    ProducingIssuerExemption,
+}
+
+/// One row of an [`EstimateStatement`] (plan §24.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatementRow {
+    pub row_id: String,
+    pub domain: String,
+    pub source: SourceKind,
+    pub route: Option<ProcessRoute>,
+    pub point_of_reference: PointOfReference,
+    pub metal_stage: MetalStage,
+    /// `None` is permitted ONLY for [`SourceKind::ProcessInventory`] (plan §24.3, Porgera 102 koz).
+    pub tonnes: Option<DryTonnes>,
+    pub class: ClassificationLabel,
+    pub metal: String,
+    pub metal_qty: ExactQuantity,
+}
+
+impl StatementRow {
+    pub fn validate(
+        &self,
+        statement_kind: StatementKind,
+        process_inventory: ProcessInventoryInclusion,
+    ) -> Result<(), ReservesError> {
+        check_id("row.row_id", &self.row_id)?;
+        check_id("row.domain", &self.domain)?;
+        check_id("row.metal", &self.metal)?;
+        if let Some(ProcessRoute::Other(name)) = &self.route {
+            check_text("row.route", name)?;
+        }
+        if let MetalStage::Recoverable { card_ref } = &self.metal_stage {
+            check_id("row.metal_stage.card_ref", card_ref)?;
+        }
+        if self.class.statement_kind() != statement_kind {
+            return Err(ReservesError::invalid(
+                "row.class",
+                format!(
+                    "row '{}' class {:?} does not match statement kind {:?}",
+                    self.row_id, self.class, statement_kind
+                ),
+            ));
+        }
+        if self.source == SourceKind::ProcessInventory
+            && process_inventory == ProcessInventoryInclusion::Excluded
+        {
+            return Err(ReservesError::invalid(
+                "row.source",
+                format!(
+                    "row '{}' is ProcessInventory but statement declares ProcessInventoryInclusion::Excluded",
+                    self.row_id
+                ),
+            ));
+        }
+        if self.tonnes.is_none() && self.source != SourceKind::ProcessInventory {
+            return Err(ReservesError::invalid(
+                "row.tonnes",
+                format!(
+                    "row '{}' ({:?}) requires dry tonnes; None is permitted only for ProcessInventory",
+                    self.row_id, self.source
+                ),
+            ));
+        }
+        if let Some(t) = self.tonnes
+            && t.0.is_negative()
+        {
+            return Err(ReservesError::invalid(
+                "row.tonnes",
+                format!("row '{}' dry tonnes must be non-negative", self.row_id),
+            ));
+        }
+        if self.metal_qty.amount.is_negative() {
+            return Err(ReservesError::invalid(
+                "row.metal_qty",
+                format!("row '{}' metal quantity must be non-negative", self.row_id),
+            ));
+        }
+        if self.source != SourceKind::ProcessInventory
+            && self.tonnes == Some(DryTonnes::zero())
+            && self.metal_qty.amount.is_positive()
+        {
+            return Err(ReservesError::invalid(
+                "row.tonnes",
+                format!(
+                    "row '{}' ({:?}) carries positive metal {} with zero dry tonnes",
+                    self.row_id, self.source, self.metal_qty.amount
+                ),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// One human classification decision recorded inside a [`CompetentPersonAct`] (plan §24.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClassificationDecision {
+    pub domain: String,
+    pub assigned_class: ClassificationLabel,
+    pub rationale: String,
+    pub support_pack_ref: String,
+}
+
+impl ClassificationDecision {
+    pub fn validate(&self) -> Result<(), ReservesError> {
+        check_id("cp_act.decision.domain", &self.domain)?;
+        check_text("cp_act.decision.rationale", &self.rationale)?;
+        check_id("cp_act.decision.support_pack_ref", &self.support_pack_ref)
+    }
+}
+
+/// Signed, versioned human classification act (`BD-222`, plan §24.1, §24.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompetentPersonAct {
+    pub act_id: String,
+    pub person_ref: String,
+    pub rpo_membership: String,
+    pub relevant_experience_doc: String,
+    pub scope_deposit_id: String,
+    pub decisions: Vec<ClassificationDecision>,
+    pub support_pack_ref: String,
+    pub signature_digest: Digest32,
+    pub date: DateYmd,
+}
+
+impl CompetentPersonAct {
+    /// Hard-wired `false` (`INV-002`): recording a CP act never constitutes a software disclosure claim.
+    #[must_use]
+    pub const fn reserve_disclosure_claim(&self) -> bool {
+        RESERVE_DISCLOSURE_CLAIM
+    }
+
+    pub fn validate(&self) -> Result<(), ReservesError> {
+        check_id("cp_act.act_id", &self.act_id)?;
+        check_id("cp_act.person_ref", &self.person_ref)?;
+        check_text("cp_act.rpo_membership", &self.rpo_membership)?;
+        check_id(
+            "cp_act.relevant_experience_doc",
+            &self.relevant_experience_doc,
+        )?;
+        check_id("cp_act.scope_deposit_id", &self.scope_deposit_id)?;
+        check_id("cp_act.support_pack_ref", &self.support_pack_ref)?;
+        self.date.validate()?;
+        if self.signature_digest.0 == [0u8; 32] {
+            return Err(ReservesError::MissingCompetentPersonAct {
+                detail: format!("cp_act '{}' has all-zero signature_digest", self.act_id),
+            });
+        }
+        if self.decisions.is_empty() || self.decisions.len() > MAX_ITEMS {
+            return Err(ReservesError::invalid(
+                "cp_act.decisions",
+                format!(
+                    "expected 1..={MAX_ITEMS} decisions, got {}",
+                    self.decisions.len()
+                ),
+            ));
+        }
+        let mut seen = BTreeSet::new();
+        for d in &self.decisions {
+            d.validate()?;
+            if !seen.insert((d.domain.as_str(), d.assigned_class)) {
+                return Err(ReservesError::invalid(
+                    "cp_act.decisions",
+                    format!(
+                        "duplicate decision for domain '{}' class {:?}",
+                        d.domain, d.assigned_class
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Canonical `FMNE` `CPAC` v1 bytes.
+    pub fn canonical_bytes(&self) -> Result<Vec<u8>, ReservesError> {
+        self.validate()?;
+        let mut enc = Encoder::new_frame(CP_ACT_TAG, REGISTER_FRAME_VERSION);
+        enc.put_str(&self.act_id);
+        enc.put_str(&self.person_ref);
+        enc.put_str(&self.rpo_membership);
+        enc.put_str(&self.relevant_experience_doc);
+        enc.put_str(&self.scope_deposit_id);
+        enc.put_u32(self.decisions.len() as u32);
+        for d in &self.decisions {
+            enc.put_str(&d.domain);
+            enc.put_u8(d.assigned_class.tag());
+            enc.put_str(&d.rationale);
+            enc.put_str(&d.support_pack_ref);
+        }
+        enc.put_str(&self.support_pack_ref);
+        enc.put_fixed(&self.signature_digest.0);
+        put_date(&mut enc, self.date);
+        enc.put_u8(u8::from(RESERVE_DISCLOSURE_CLAIM));
+        Ok(enc.finish())
+    }
+
+    /// Decodes canonical `FMNE` `CPAC` v1 bytes and verifies byte-for-byte canonicality.
+    pub fn decode_canonical(bytes: &[u8]) -> Result<Self, ReservesError> {
+        let mut dec = Decoder::open_frame(
+            bytes,
+            CP_ACT_TAG,
+            REGISTER_FRAME_VERSION,
+            REGISTER_FRAME_VERSION,
+        )
+        .map_err(|e| ReservesError::corrupt(e.to_string()))?;
+        let act_id = get_str(&mut dec, MAX_ID_BYTES)?;
+        let person_ref = get_str(&mut dec, MAX_ID_BYTES)?;
+        let rpo_membership = get_str(&mut dec, MAX_TEXT_BYTES)?;
+        let relevant_experience_doc = get_str(&mut dec, MAX_ID_BYTES)?;
+        let scope_deposit_id = get_str(&mut dec, MAX_ID_BYTES)?;
+        let n = dec
+            .get_u32()
+            .map_err(|e| ReservesError::corrupt(e.to_string()))? as usize;
+        if n > MAX_ITEMS {
+            return Err(ReservesError::corrupt("decision count exceeds MAX_ITEMS"));
+        }
+        let mut decisions = Vec::with_capacity(n);
+        for _ in 0..n {
+            let domain = get_str(&mut dec, MAX_ID_BYTES)?;
+            let assigned_class = ClassificationLabel::from_tag(get_u8(&mut dec)?)?;
+            let rationale = get_str(&mut dec, MAX_TEXT_BYTES)?;
+            let support_pack_ref = get_str(&mut dec, MAX_ID_BYTES)?;
+            decisions.push(ClassificationDecision {
+                domain,
+                assigned_class,
+                rationale,
+                support_pack_ref,
+            });
+        }
+        let support_pack_ref = get_str(&mut dec, MAX_ID_BYTES)?;
+        let sig = dec
+            .get_fixed::<32>()
+            .map_err(|e| ReservesError::corrupt(e.to_string()))?;
+        let date = get_date(&mut dec)?;
+        let claim_flag = get_u8(&mut dec)?;
+        if claim_flag != 0 {
+            return Err(ReservesError::corrupt(
+                "INV-002 violation: reserve_disclosure_claim byte must be 0",
+            ));
+        }
+        dec.finish()
+            .map_err(|e| ReservesError::corrupt(e.to_string()))?;
+        let act = Self {
+            act_id,
+            person_ref,
+            rpo_membership,
+            relevant_experience_doc,
+            scope_deposit_id,
+            decisions,
+            support_pack_ref,
+            signature_digest: Digest32(sig),
+            date,
+        };
+        if act.canonical_bytes()? != bytes {
+            return Err(ReservesError::corrupt(
+                "CPAC bytes are not canonical encoding",
+            ));
+        }
+        Ok(act)
+    }
+
+    pub fn content_digest(&self) -> Result<Digest32, ReservesError> {
+        Ok(blake3_hash(&self.canonical_bytes()?))
+    }
+}
+
+/// Authoritative Mineral Resource or Reserve statement in the Hallmark register (`BD-222`, §24.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EstimateStatement {
+    pub statement_id: String,
+    pub deposit_id: String,
+    pub effective_date: DateYmd,
+    pub kind: StatementKind,
+    pub snapshot: SnapshotTriple,
+    pub process_inventory: ProcessInventoryInclusion,
+    pub price_deck_ref: String,
+    /// Attributable ownership fraction in `(0, 1]` (exact rational, e.g. `615/1000` for NGM Barrick).
+    pub ownership_share: ExactRatio,
+    pub resource_inclusion: ResourceInclusion,
+    pub qp_relationship: QpRelationship,
+    pub item22: Item22Treatment,
+    pub rows: Vec<StatementRow>,
+    /// Sorted unique [`CompetentPersonAct::act_id`] references covering all classified rows (`G-HALL-3`).
+    pub cp_acts: Vec<String>,
+    /// Confidentiality / MNPI label (`G-HALL-5`).
+    pub mnpi: Confidentiality,
+    /// Optional prior `statement_id` superseded by this statement (`INV-003`).
+    pub supersedes: Option<String>,
+}
+
+impl EstimateStatement {
+    /// Hard-wired `false` (`INV-002`, `NONGOAL-003`).
+    #[must_use]
+    pub const fn reserve_disclosure_claim(&self) -> bool {
+        RESERVE_DISCLOSURE_CLAIM
+    }
+
+    pub fn validate(&self) -> Result<(), ReservesError> {
+        check_id("statement.statement_id", &self.statement_id)?;
+        check_id("statement.deposit_id", &self.deposit_id)?;
+        self.effective_date.validate()?;
+        self.snapshot.validate()?;
+        check_id("statement.price_deck_ref", &self.price_deck_ref)?;
+        if !self.ownership_share.is_positive() || self.ownership_share > ExactRatio::one() {
+            return Err(ReservesError::invalid(
+                "statement.ownership_share",
+                format!(
+                    "ownership share must lie in (0, 1], got {}",
+                    self.ownership_share
+                ),
+            ));
+        }
+        if self.rows.is_empty() || self.rows.len() > MAX_ITEMS {
+            return Err(ReservesError::invalid(
+                "statement.rows",
+                format!("expected 1..={MAX_ITEMS} rows, got {}", self.rows.len()),
+            ));
+        }
+        let mut seen_rows = BTreeSet::new();
+        for row in &self.rows {
+            row.validate(self.kind, self.process_inventory)?;
+            if !seen_rows.insert(row.row_id.as_str()) {
+                return Err(ReservesError::invalid(
+                    "statement.rows",
+                    format!("duplicate row_id '{}'", row.row_id),
+                ));
+            }
+        }
+        if self.cp_acts.is_empty() || self.cp_acts.len() > MAX_ITEMS {
+            return Err(ReservesError::MissingCompetentPersonAct {
+                detail: format!(
+                    "statement '{}' requires at least one CompetentPersonAct (G-HALL-3)",
+                    self.statement_id
+                ),
+            });
+        }
+        for id in &self.cp_acts {
+            check_id("statement.cp_acts", id)?;
+        }
+        if self.cp_acts.windows(2).any(|w| w[0] >= w[1]) {
+            return Err(ReservesError::invalid(
+                "statement.cp_acts",
+                "cp_acts must be strictly ascending without duplicates",
+            ));
+        }
+        if let Some(prev) = &self.supersedes {
+            check_id("statement.supersedes", prev)?;
+            if prev == &self.statement_id {
+                return Err(ReservesError::invalid(
+                    "statement.supersedes",
+                    "statement cannot supersede itself",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Returns `Some(true)` if every row for `metal` is `Contained`, `Some(false)` if every row
+    /// is `Recoverable`, `None` if no row matches `metal`, or refuses (`FMINE-REF-105`) if the
+    /// statement mixes contained and recoverable rows for the same metal.
+    pub(crate) fn metal_stage_is_contained(
+        &self,
+        metal: &str,
+    ) -> Result<Option<bool>, ReservesError> {
+        let mut stage: Option<bool> = None;
+        for row in &self.rows {
+            if row.metal != metal {
+                continue;
+            }
+            let is_contained = matches!(row.metal_stage, MetalStage::Contained);
+            match stage {
+                None => stage = Some(is_contained),
+                Some(prev) if prev != is_contained => {
+                    return Err(ReservesError::BasisMismatch {
+                        detail: format!(
+                            "statement '{}' mixes Contained and Recoverable rows for metal '{metal}'",
+                            self.statement_id
+                        ),
+                    });
+                }
+                Some(_) => {}
+            }
+        }
+        Ok(stage)
+    }
+
+    /// Exact total metal across all rows matching `metal` in explicit `unit`.
+    /// Refuses (`FMINE-REF-105`) if matching rows mix [`MetalUnit`]s or mix `Contained` and
+    /// `Recoverable` metal stages.
+    pub fn total_metal(
+        &self,
+        metal: &str,
+        unit: MetalUnit,
+    ) -> Result<ExactQuantity, ReservesError> {
+        let _ = self.metal_stage_is_contained(metal)?;
+        let mut acc = ExactQuantity::zero(unit);
+        for row in &self.rows {
+            if row.metal == metal {
+                acc = acc.checked_add(row.metal_qty)?;
+            }
+        }
+        Ok(acc)
+    }
+
+    /// Exact total dry tonnes across all rows carrying tonnes (`ProcessInventory` rows with `None` contribute 0).
+    pub fn total_tonnes(&self) -> Result<DryTonnes, ReservesError> {
+        let mut acc = ExactRatio::zero();
+        for row in &self.rows {
+            if let Some(t) = row.tonnes {
+                acc = acc.checked_add(t.0)?;
+            }
+        }
+        DryTonnes::new(acc)
+    }
+
+    /// Canonical `FMNE` `ESTM` v1 bytes.
+    pub fn canonical_bytes(&self) -> Result<Vec<u8>, ReservesError> {
+        self.validate()?;
+        let mut enc = Encoder::new_frame(STATEMENT_TAG, REGISTER_FRAME_VERSION);
+        enc.put_str(&self.statement_id);
+        enc.put_str(&self.deposit_id);
+        put_date(&mut enc, self.effective_date);
+        enc.put_u8(self.kind.tag());
+        enc.put_fixed(&self.snapshot.evidence_cut.0);
+        enc.put_fixed(&self.snapshot.spec_hash.0);
+        enc.put_u32(self.snapshot.projection_receipt_hashes.len() as u32);
+        for h in &self.snapshot.projection_receipt_hashes {
+            enc.put_fixed(&h.0);
+        }
+        enc.put_u8(match self.process_inventory {
+            ProcessInventoryInclusion::Included => 1,
+            ProcessInventoryInclusion::Excluded => 2,
+        });
+        enc.put_str(&self.price_deck_ref);
+        put_ratio(&mut enc, self.ownership_share);
+        enc.put_u8(match self.resource_inclusion {
+            ResourceInclusion::Inclusive => 1,
+            ResourceInclusion::Exclusive => 2,
+        });
+        enc.put_u8(match self.qp_relationship {
+            QpRelationship::Independent => 1,
+            QpRelationship::Employee => 2,
+        });
+        enc.put_u8(match self.item22 {
+            Item22Treatment::Included => 1,
+            Item22Treatment::ProducingIssuerExemption => 2,
+        });
+        enc.put_u32(self.rows.len() as u32);
+        for row in &self.rows {
+            enc.put_str(&row.row_id);
+            enc.put_str(&row.domain);
+            enc.put_u8(row.source.tag());
+            match &row.route {
+                None => enc.put_u8(0),
+                Some(ProcessRoute::HeapLeach) => enc.put_u8(1),
+                Some(ProcessRoute::DumpLeach) => enc.put_u8(2),
+                Some(ProcessRoute::Mill) => enc.put_u8(3),
+                Some(ProcessRoute::FlotationPox) => enc.put_u8(4),
+                Some(ProcessRoute::Autoclave) => enc.put_u8(5),
+                Some(ProcessRoute::Roaster) => enc.put_u8(6),
+                Some(ProcessRoute::Other(s)) => {
+                    enc.put_u8(7);
+                    enc.put_str(s);
+                }
+            }
+            enc.put_u8(row.point_of_reference.tag());
+            match &row.metal_stage {
+                MetalStage::Contained => enc.put_u8(1),
+                MetalStage::Recoverable { card_ref } => {
+                    enc.put_u8(2);
+                    enc.put_str(card_ref);
+                }
+            }
+            match row.tonnes {
+                None => enc.put_u8(0),
+                Some(t) => {
+                    enc.put_u8(1);
+                    put_ratio(&mut enc, t.0);
+                }
+            }
+            enc.put_u8(row.class.tag());
+            enc.put_str(&row.metal);
+            put_ratio(&mut enc, row.metal_qty.amount);
+            enc.put_u8(row.metal_qty.unit.tag());
+        }
+        enc.put_u32(self.cp_acts.len() as u32);
+        for id in &self.cp_acts {
+            enc.put_str(id);
+        }
+        // Encode Confidentiality structurally (tag 0 = Public, 1 = Internal/Venture/Mnpi + lists).
+        if self.mnpi.is_public() {
+            enc.put_u8(0);
+        } else {
+            enc.put_u8(1);
+            let ventures: Vec<&str> = self.mnpi.ventures().map(|v| v.as_str()).collect();
+            enc.put_u32(ventures.len() as u32);
+            for v in ventures {
+                enc.put_str(v);
+            }
+            let walls: Vec<&str> = self.mnpi.walls().map(|w| w.as_str()).collect();
+            enc.put_u32(walls.len() as u32);
+            for w in walls {
+                enc.put_str(w);
+            }
+        }
+        match &self.supersedes {
+            None => enc.put_u8(0),
+            Some(prev) => {
+                enc.put_u8(1);
+                enc.put_str(prev);
+            }
+        }
+        enc.put_u8(u8::from(RESERVE_DISCLOSURE_CLAIM));
+        Ok(enc.finish())
+    }
+
+    /// Decodes canonical `FMNE` `ESTM` v1 bytes, verifying canonicality.
+    pub fn decode_canonical(bytes: &[u8]) -> Result<Self, ReservesError> {
+        let mut dec = Decoder::open_frame(
+            bytes,
+            STATEMENT_TAG,
+            REGISTER_FRAME_VERSION,
+            REGISTER_FRAME_VERSION,
+        )
+        .map_err(|e| ReservesError::corrupt(e.to_string()))?;
+        let statement_id = get_str(&mut dec, MAX_ID_BYTES)?;
+        let deposit_id = get_str(&mut dec, MAX_ID_BYTES)?;
+        let effective_date = get_date(&mut dec)?;
+        let kind = StatementKind::from_tag(get_u8(&mut dec)?)?;
+        let evidence_cut = Digest32(
+            dec.get_fixed::<32>()
+                .map_err(|e| ReservesError::corrupt(e.to_string()))?,
+        );
+        let spec_hash = Digest32(
+            dec.get_fixed::<32>()
+                .map_err(|e| ReservesError::corrupt(e.to_string()))?,
+        );
+        let nh = dec
+            .get_u32()
+            .map_err(|e| ReservesError::corrupt(e.to_string()))? as usize;
+        if nh > MAX_ITEMS {
+            return Err(ReservesError::corrupt("projection_receipt_hashes overflow"));
+        }
+        let mut projection_receipt_hashes = Vec::with_capacity(nh);
+        for _ in 0..nh {
+            projection_receipt_hashes.push(Digest32(
+                dec.get_fixed::<32>()
+                    .map_err(|e| ReservesError::corrupt(e.to_string()))?,
+            ));
+        }
+        let process_inventory = match get_u8(&mut dec)? {
+            1 => ProcessInventoryInclusion::Included,
+            2 => ProcessInventoryInclusion::Excluded,
+            other => {
+                return Err(ReservesError::corrupt(format!(
+                    "unknown ProcessInventoryInclusion tag {other}"
+                )));
+            }
+        };
+        let price_deck_ref = get_str(&mut dec, MAX_ID_BYTES)?;
+        let ownership_share = get_ratio(&mut dec)?;
+        let resource_inclusion = match get_u8(&mut dec)? {
+            1 => ResourceInclusion::Inclusive,
+            2 => ResourceInclusion::Exclusive,
+            other => {
+                return Err(ReservesError::corrupt(format!(
+                    "unknown ResourceInclusion tag {other}"
+                )));
+            }
+        };
+        let qp_relationship = match get_u8(&mut dec)? {
+            1 => QpRelationship::Independent,
+            2 => QpRelationship::Employee,
+            other => {
+                return Err(ReservesError::corrupt(format!(
+                    "unknown QpRelationship tag {other}"
+                )));
+            }
+        };
+        let item22 = match get_u8(&mut dec)? {
+            1 => Item22Treatment::Included,
+            2 => Item22Treatment::ProducingIssuerExemption,
+            other => {
+                return Err(ReservesError::corrupt(format!(
+                    "unknown Item22Treatment tag {other}"
+                )));
+            }
+        };
+        let nr = dec
+            .get_u32()
+            .map_err(|e| ReservesError::corrupt(e.to_string()))? as usize;
+        if nr > MAX_ITEMS {
+            return Err(ReservesError::corrupt("statement row count overflow"));
+        }
+        let mut rows = Vec::with_capacity(nr);
+        for _ in 0..nr {
+            let row_id = get_str(&mut dec, MAX_ID_BYTES)?;
+            let domain = get_str(&mut dec, MAX_ID_BYTES)?;
+            let source = SourceKind::from_tag(get_u8(&mut dec)?)?;
+            let route = match get_u8(&mut dec)? {
+                0 => None,
+                1 => Some(ProcessRoute::HeapLeach),
+                2 => Some(ProcessRoute::DumpLeach),
+                3 => Some(ProcessRoute::Mill),
+                4 => Some(ProcessRoute::FlotationPox),
+                5 => Some(ProcessRoute::Autoclave),
+                6 => Some(ProcessRoute::Roaster),
+                7 => Some(ProcessRoute::Other(get_str(&mut dec, MAX_TEXT_BYTES)?)),
+                other => {
+                    return Err(ReservesError::corrupt(format!(
+                        "unknown ProcessRoute tag {other}"
+                    )));
+                }
+            };
+            let point_of_reference = PointOfReference::from_tag(get_u8(&mut dec)?)?;
+            let metal_stage = match get_u8(&mut dec)? {
+                1 => MetalStage::Contained,
+                2 => MetalStage::Recoverable {
+                    card_ref: get_str(&mut dec, MAX_ID_BYTES)?,
+                },
+                other => {
+                    return Err(ReservesError::corrupt(format!(
+                        "unknown MetalStage tag {other}"
+                    )));
+                }
+            };
+            let tonnes = match get_u8(&mut dec)? {
+                0 => None,
+                1 => Some(DryTonnes::new(get_ratio(&mut dec)?)?),
+                other => return Err(ReservesError::corrupt(format!("tonnes tag {other}"))),
+            };
+            let class = ClassificationLabel::from_tag(get_u8(&mut dec)?)?;
+            let metal = get_str(&mut dec, MAX_ID_BYTES)?;
+            let amount = get_ratio(&mut dec)?;
+            let unit = MetalUnit::from_tag(get_u8(&mut dec)?)?;
+            rows.push(StatementRow {
+                row_id,
+                domain,
+                source,
+                route,
+                point_of_reference,
+                metal_stage,
+                tonnes,
+                class,
+                metal,
+                metal_qty: ExactQuantity::new(amount, unit),
+            });
+        }
+        let nc = dec
+            .get_u32()
+            .map_err(|e| ReservesError::corrupt(e.to_string()))? as usize;
+        if nc > MAX_ITEMS {
+            return Err(ReservesError::corrupt("cp_acts count overflow"));
+        }
+        let mut cp_acts = Vec::with_capacity(nc);
+        for _ in 0..nc {
+            cp_acts.push(get_str(&mut dec, MAX_ID_BYTES)?);
+        }
+        let mnpi = decode_confidentiality(&mut dec)?;
+        let supersedes = match get_u8(&mut dec)? {
+            0 => None,
+            1 => Some(get_str(&mut dec, MAX_ID_BYTES)?),
+            other => return Err(ReservesError::corrupt(format!("supersedes tag {other}"))),
+        };
+        let claim_flag = get_u8(&mut dec)?;
+        if claim_flag != 0 {
+            return Err(ReservesError::corrupt(
+                "INV-002 violation: reserve_disclosure_claim byte must be 0",
+            ));
+        }
+        dec.finish()
+            .map_err(|e| ReservesError::corrupt(e.to_string()))?;
+        let stmt = Self {
+            statement_id,
+            deposit_id,
+            effective_date,
+            kind,
+            snapshot: SnapshotTriple {
+                evidence_cut,
+                spec_hash,
+                projection_receipt_hashes,
+            },
+            process_inventory,
+            price_deck_ref,
+            ownership_share,
+            resource_inclusion,
+            qp_relationship,
+            item22,
+            rows,
+            cp_acts,
+            mnpi,
+            supersedes,
+        };
+        if stmt.canonical_bytes()? != bytes {
+            return Err(ReservesError::corrupt(
+                "ESTM bytes are not canonical encoding",
+            ));
+        }
+        Ok(stmt)
+    }
+
+    pub fn content_digest(&self) -> Result<Digest32, ReservesError> {
+        Ok(blake3_hash(&self.canonical_bytes()?))
+    }
+}
+
+/// Public-lane imported issuer reserve assertion (plan §24.3, B7).
+/// Kept type-separate from [`EstimateStatement`] so unattested public filing rows can never
+/// enter the authoritative register (`G-HALL-3`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IssuerReserveRow {
+    pub issuer: String,
+    pub deposit_id: String,
+    pub filing_vintage: String,
+    pub price_deck_ref: String,
+    pub effective_date: DateYmd,
+    pub metal: String,
+    pub quantity: ExactQuantity,
+    pub source_sha256: Digest32,
+    pub locator: String,
+}
+
+impl IssuerReserveRow {
+    pub fn validate(&self) -> Result<(), ReservesError> {
+        check_id("issuer_row.issuer", &self.issuer)?;
+        check_id("issuer_row.deposit_id", &self.deposit_id)?;
+        check_id("issuer_row.filing_vintage", &self.filing_vintage)?;
+        check_id("issuer_row.price_deck_ref", &self.price_deck_ref)?;
+        self.effective_date.validate()?;
+        check_id("issuer_row.metal", &self.metal)?;
+        if self.quantity.amount.is_negative() {
+            return Err(ReservesError::invalid(
+                "issuer_row.quantity",
+                "issuer reserve quantity must be non-negative",
+            ));
+        }
+        if self.source_sha256.0 == [0u8; 32] {
+            return Err(ReservesError::invalid(
+                "issuer_row.source_sha256",
+                "source_sha256 cannot be all-zero",
+            ));
+        }
+        check_text("issuer_row.locator", &self.locator)
+    }
+}
+
+/// Guard `G-HALL-3` (plan §24.9): verifies that every `cp_act` referenced by `statement` exists in
+/// `acts`, targets `statement.deposit_id`, is valid, and together the cited acts explicitly cover
+/// every `(domain, class)` pair present in `statement.rows`.
+pub fn verify_statement_cp_coverage(
+    statement: &EstimateStatement,
+    acts: &BTreeMap<String, CompetentPersonAct>,
+) -> Result<(), ReservesError> {
+    statement.validate()?;
+    let mut covered: BTreeSet<(&str, ClassificationLabel)> = BTreeSet::new();
+    for act_id in &statement.cp_acts {
+        let act = acts
+            .get(act_id)
+            .ok_or_else(|| ReservesError::MissingCompetentPersonAct {
+                detail: format!(
+                    "statement '{}' cites unrecorded CompetentPersonAct '{act_id}'",
+                    statement.statement_id
+                ),
+            })?;
+        act.validate()?;
+        if act.scope_deposit_id != statement.deposit_id {
+            return Err(ReservesError::MissingCompetentPersonAct {
+                detail: format!(
+                    "CompetentPersonAct '{act_id}' scopes deposit '{}', not statement deposit '{}'",
+                    act.scope_deposit_id, statement.deposit_id
+                ),
+            });
+        }
+        for d in &act.decisions {
+            covered.insert((d.domain.as_str(), d.assigned_class));
+        }
+    }
+    for row in &statement.rows {
+        if !covered.contains(&(row.domain.as_str(), row.class)) {
+            return Err(ReservesError::MissingCompetentPersonAct {
+                detail: format!(
+                    "statement '{}' row '{}' (domain '{}', class {:?}) is not covered by any cited CompetentPersonAct",
+                    statement.statement_id, row.row_id, row.domain, row.class
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Guard `G-HALL-5` (plan §24.9, §31.1): refuses non-public statements or internal sensitivity
+/// content from crossing into a public renderer (`FMINE-REF-301`, exit 7).
+pub fn guard_public_render(
+    statement: &EstimateStatement,
+    contains_internal_sensitivity: bool,
+) -> Result<(), ReservesError> {
+    if !statement.mnpi.is_public() {
+        return Err(ReservesError::MnpiWall {
+            detail: format!(
+                "statement '{}' carries non-public confidentiality label and cannot reach a public renderer",
+                statement.statement_id
+            ),
+        });
+    }
+    if contains_internal_sensitivity {
+        return Err(ReservesError::MnpiWall {
+            detail: format!(
+                "statement '{}' carries internal sensitivity content refused at public renderer boundary",
+                statement.statement_id
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// Guard `G-HALL-1` (plan §24.9, E023, E031): explicit refusal for any software attempt to assign,
+/// suggest, or threshold metrics into resource/reserve class labels.
+#[must_use]
+pub fn guard_no_software_classification(context: &str) -> ReservesError {
+    ReservesError::ClassifierForbidden {
+        detail: format!(
+            "software classification is forbidden ({context}); resource/reserve classes require a signed human CompetentPersonAct"
+        ),
+    }
+}
+
+pub(crate) fn check_id(field: &str, id: &str) -> Result<(), ReservesError> {
+    if id.is_empty() || id.len() > MAX_ID_BYTES {
+        return Err(ReservesError::invalid(
+            field,
+            format!("id must be 1..={MAX_ID_BYTES} bytes, got {}", id.len()),
+        ));
+    }
+    if let Some(c) = id.chars().find(|&c| !c.is_ascii_graphic() || c == '/') {
+        return Err(ReservesError::invalid(
+            field,
+            format!("id must be printable ASCII without '/', found {c:?}"),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn check_text(field: &str, text: &str) -> Result<(), ReservesError> {
+    if text.trim().is_empty() || text.len() > MAX_TEXT_BYTES || text.chars().any(char::is_control) {
+        return Err(ReservesError::invalid(
+            field,
+            format!("text must be non-empty, <= {MAX_TEXT_BYTES} bytes, without control chars"),
+        ));
+    }
+    Ok(())
+}
+
+fn put_date(enc: &mut Encoder, date: DateYmd) {
+    enc.put_u16(date.year);
+    enc.put_u8(date.month);
+    enc.put_u8(date.day);
+}
+
+fn get_date(dec: &mut Decoder<'_>) -> Result<DateYmd, ReservesError> {
+    let year = dec
+        .get_u16()
+        .map_err(|e| ReservesError::corrupt(e.to_string()))?;
+    let month = get_u8(dec)?;
+    let day = get_u8(dec)?;
+    DateYmd::new(year, month, day)
+}
+
+pub(crate) fn put_ratio(enc: &mut Encoder, r: ExactRatio) {
+    enc.put_fixed(&r.num().to_le_bytes());
+    enc.put_fixed(&r.den().to_le_bytes());
+}
+
+fn get_ratio(dec: &mut Decoder<'_>) -> Result<ExactRatio, ReservesError> {
+    let num = i128::from_le_bytes(
+        dec.get_fixed::<16>()
+            .map_err(|e| ReservesError::corrupt(e.to_string()))?,
+    );
+    let den = i128::from_le_bytes(
+        dec.get_fixed::<16>()
+            .map_err(|e| ReservesError::corrupt(e.to_string()))?,
+    );
+    ExactRatio::new(num, den)
+}
+
+fn get_u8(dec: &mut Decoder<'_>) -> Result<u8, ReservesError> {
+    dec.get_u8()
+        .map_err(|e| ReservesError::corrupt(e.to_string()))
+}
+
+fn get_str(dec: &mut Decoder<'_>, max_bytes: usize) -> Result<String, ReservesError> {
+    dec.get_str(max_bytes)
+        .map(str::to_string)
+        .map_err(|e| ReservesError::corrupt(e.to_string()))
+}
+
+/// Decodes a structurally encoded [`Confidentiality`] label from `dec`.
+fn decode_confidentiality(dec: &mut Decoder<'_>) -> Result<Confidentiality, ReservesError> {
+    match get_u8(dec)? {
+        0 => Ok(Confidentiality::public()),
+        1 => {
+            let nv = dec
+                .get_u32()
+                .map_err(|e| ReservesError::corrupt(e.to_string()))? as usize;
+            if nv > MAX_ITEMS {
+                return Err(ReservesError::corrupt(
+                    "confidentiality venture count overflow",
+                ));
+            }
+            let mut ventures = Vec::with_capacity(nv);
+            for _ in 0..nv {
+                ventures.push(get_str(dec, MAX_ID_BYTES)?);
+            }
+            let nw = dec
+                .get_u32()
+                .map_err(|e| ReservesError::corrupt(e.to_string()))? as usize;
+            if nw > MAX_ITEMS {
+                return Err(ReservesError::corrupt(
+                    "confidentiality wall count overflow",
+                ));
+            }
+            let mut walls = Vec::with_capacity(nw);
+            for _ in 0..nw {
+                walls.push(get_str(dec, MAX_ID_BYTES)?);
+            }
+            if ventures.is_empty() && walls.is_empty() {
+                return Ok(Confidentiality::internal());
+            }
+            let reg = fmine_claim::LabelRegistry::new(
+                ventures.iter().map(String::as_str),
+                walls.iter().map(String::as_str),
+            )
+            .map_err(|e| ReservesError::corrupt(format!("invalid Confidentiality label: {e:?}")))?;
+            let mut label = Confidentiality::internal();
+            for v in &ventures {
+                let vid = reg
+                    .venture(v)
+                    .map_err(|e| ReservesError::corrupt(format!("{e:?}")))?;
+                label = label.join(&Confidentiality::venture(vid));
+            }
+            for w in &walls {
+                let wid = reg
+                    .wall(w)
+                    .map_err(|e| ReservesError::corrupt(format!("{e:?}")))?;
+                label = label.join(&Confidentiality::mnpi(wid));
+            }
+            Ok(label)
+        }
+        other => Err(ReservesError::corrupt(format!(
+            "invalid Confidentiality tag {other}"
+        ))),
+    }
+}
