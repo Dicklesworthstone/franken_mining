@@ -57,8 +57,16 @@ fn check_surpac(s: &SurpacImport) {
             assert_eq!(p.string_id, seg.string_id);
             let coords = [p.northing_y, p.easting_x, p.elevation_z];
             assert!(coords.iter().all(|c| c.is_finite()), "{coords:?}");
-            assert!(p.line_number > last_line, "line {} out of order", p.line_number);
-            assert!(!rejected.contains(&p.line_number), "line {} admitted and rejected", p.line_number);
+            assert!(
+                p.line_number > last_line,
+                "line {} out of order",
+                p.line_number
+            );
+            assert!(
+                !rejected.contains(&p.line_number),
+                "line {} admitted and rejected",
+                p.line_number
+            );
             last_line = p.line_number;
         }
     }
@@ -71,7 +79,13 @@ fuzz_target!(|data: &[u8]| {
     let reg = registries();
     if selector & 1 == 0 {
         let run = || {
-            import_surpac_str_through_quarantine(&DigestOnlyStore, &reg.dialects, file, &reg.units, &reg.crs)
+            import_surpac_str_through_quarantine(
+                &DigestOnlyStore,
+                &reg.dialects,
+                file,
+                &reg.units,
+                &reg.crs,
+            )
         };
         let first = run();
         match &first {
@@ -83,7 +97,13 @@ fuzz_target!(|data: &[u8]| {
         assert_eq!(first, run());
     } else {
         let run = || {
-            import_datamine_csv_through_quarantine(&DigestOnlyStore, &reg.dialects, file, &reg.units, &reg.crs)
+            import_datamine_csv_through_quarantine(
+                &DigestOnlyStore,
+                &reg.dialects,
+                file,
+                &reg.units,
+                &reg.crs,
+            )
         };
         let first = run();
         match &first {

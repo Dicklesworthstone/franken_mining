@@ -110,7 +110,9 @@ fn check(b: &AcquireExportBundle) {
     for c in &b.collars {
         assert!(c.max_depth_m.signum() > 0, "collar {} MAXDEPTH", c.hole_id);
         assert!(
-            max_depth.insert(c.hole_id.as_str(), c.max_depth_m).is_none(),
+            max_depth
+                .insert(c.hole_id.as_str(), c.max_depth_m)
+                .is_none(),
             "collar {} admitted twice",
             c.hole_id
         );
