@@ -95,16 +95,32 @@ impl fmt::Display for CodecError {
 
 impl std::error::Error for CodecError {}
 
-/// Compute Castagnoli CRC32C (polynomial `0x1EDC6F41`, reflected `0x82F63B78`) (`BD-017`).
+/// The CRC32C of each byte value with a zero register: eight reflected shifts of `0x82F63B78`, built at compile time.
+const CRC32C_TABLE: [u32; 256] = {
+    let mut table = [0u32; 256];
+    let mut i = 0;
+    while i < 256 {
+        #[allow(clippy::cast_possible_truncation)]
+        let mut crc = i as u32;
+        let mut bit = 0;
+        while bit < 8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0x82F6_3B78 & mask);
+            bit += 1;
+        }
+        table[i] = crc;
+        i += 1;
+    }
+    table
+};
+
+/// Compute Castagnoli CRC32C (polynomial `0x1EDC6F41`, reflected `0x82F63B78`) (`BD-017`), one table lookup per
+/// byte. Every frame's `finish` and `open_frame` run it; bit by bit it was 11% of a Barrick assurance run.
 #[must_use]
 pub fn crc32c(bytes: &[u8]) -> u32 {
     let mut crc = 0xFFFF_FFFFu32;
     for &b in bytes {
-        crc ^= u32::from(b);
-        for _ in 0..8 {
-            let mask = (crc & 1).wrapping_neg();
-            crc = (crc >> 1) ^ (0x82F6_3B78 & mask);
-        }
+        crc = CRC32C_TABLE[((crc ^ u32::from(b)) & 0xFF) as usize] ^ (crc >> 8);
     }
     !crc
 }
@@ -389,6 +405,46 @@ mod tests {
     fn test_crc32c_iscsi_known_answer() {
         // RFC 3720 / iSCSI standard check value for "123456789" is 0xE3069283.
         assert_eq!(crc32c(b"123456789"), 0xE306_9283);
+    }
+
+    /// The bit-at-a-time definition the table is built from.
+    fn crc32c_bitwise(bytes: &[u8]) -> u32 {
+        let mut crc = 0xFFFF_FFFFu32;
+        for &b in bytes {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                let mask = (crc & 1).wrapping_neg();
+                crc = (crc >> 1) ^ (0x82F6_3B78 & mask);
+            }
+        }
+        !crc
+    }
+
+    #[test]
+    fn test_crc32c_table_equals_the_bitwise_definition() {
+        // RFC 3720 B.4's 32-byte vectors: zeros, ones, ascending and descending bytes.
+        let ascending: Vec<u8> = (0..32).collect();
+        let descending: Vec<u8> = (0..32).rev().collect();
+        assert_eq!(crc32c(&[0u8; 32]), 0x8A91_36AA);
+        assert_eq!(crc32c(&[0xFFu8; 32]), 0x62A8_AB43);
+        assert_eq!(crc32c(&ascending), 0x46DD_794E);
+        assert_eq!(crc32c(&descending), 0x113F_DB5C);
+        assert_eq!(crc32c(&[]), crc32c_bitwise(&[]));
+        for b in 0..=255u8 {
+            assert_eq!(crc32c(&[b]), crc32c_bitwise(&[b]), "byte {b}");
+        }
+        // Seeded random strings of every length up to 1,024 bytes.
+        let mut bytes = Vec::new();
+        for len in 0..=1024u32 {
+            bytes.clear();
+            for word in 0..len.div_ceil(16) {
+                let block =
+                    crate::rand::philox4x32_10([len, word, 0, 0], [0xC5C3_2C00, 0x0000_0017]);
+                bytes.extend(block.iter().flat_map(|w| w.to_le_bytes()));
+            }
+            bytes.truncate(len as usize);
+            assert_eq!(crc32c(&bytes), crc32c_bitwise(&bytes), "length {len}");
+        }
     }
 
     #[test]
