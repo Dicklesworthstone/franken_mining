@@ -6,6 +6,13 @@ on:
     branches: [main]
   pull_request:
 
+# One run at a time per ref. A push that lands during a run waits, and a newer push replaces the waiting one, so
+# the run that starts finishes and the next tests the newest commit. Without this every push queued all seven jobs:
+# on 2026-11-28, 49 runs were queued and the oldest running one had waited 7.5 h for its first runner.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   # Keep the focused product regressions executable even when an independent workspace gate fails.
   forecast-and-production:
