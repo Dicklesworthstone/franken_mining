@@ -72,6 +72,12 @@ synthetic decision inputs. The copper and potash cases choose different actions.
 sponsor use and realized outcomes remain unmeasured. [Frozen rules](../../forecasts/fy2026/rules.toml) ·
 [Decision tests](../../crates/fmine-cli/tests/executive.rs) · [Pilot fixtures and limits](./EXECUTIVE_DECISION_PILOT.md)
 
+**FACT. Fresh native integration checks.** At `f585788a`, a clean Linux RCH run on `vmi1293453` passed 4/4 tests
+with `cargo test --locked -j 2 -p fmine-verify --test bd_244_mcp_cli_e2e --test int_as_001b --test int_fgdb_001
+--test int_fsearch_001 --no-fail-fast`. It exercised the actual MCP/CLI path and the runtime, lineage and
+wall-search tests. The native lineage and search tests call their projections directly. Verification of the
+complete workspace suite and a signed distribution remains open on this revision.
+
 ### Vision and acceptance map
 
 **DESIGN.** Group the plan's 25 goals by the result a consumer can verify. A passing component gate is evidence
@@ -115,7 +121,7 @@ for that component. Full `implemented` status still requires the seven condition
    stale and inaccessible histories yield the intended result through a real client. Keep the signed offline
    package, robot, operator shadow, accounting and QP readiness tests on their existing paths.
 
-### Project reality check, November 22, 2026, historical snapshot
+## Project reality check, November 22, 2026, historical snapshot
 
 **INFERENCE.** A reviewer can reproduce Barrick workbook values, trace their source cells, and challenge
 inconsistent identities today. The open M0 deliverable is an independently reviewable assurance report and an
