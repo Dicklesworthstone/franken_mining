@@ -186,8 +186,8 @@ key = "numerical_certificate_failed"
 exit_code = 3
 status = "proposed"
 plan_text = "numerical certificate failed (non-SPD, solver residual)"
-what = "Numerical certificate failed (a matrix not square or not positive definite, or a residual over its bound)"
-fix = "Inspect the input for duplicate or collinear rows; never perturb a matrix to force a solve."
+what = "Numerical certificate failed"
+fix = "For arithmetic errors, check input magnitudes, units and supported precision. For solver errors, check matrix dimensions, conditioning and residuals. Preserve valid inputs and leave unsupported results unreported."
 
 [[refusal]]
 code = "FMINE-REF-208"

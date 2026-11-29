@@ -697,9 +697,10 @@ fn render_reclaim_options(options: &[ReclaimOptionResult], markdown: &mut String
             Err(refusal) => {
                 let _ = writeln!(
                     markdown,
-                    "| {id} | {account} | {instant} | — | — | — | — | Refused ({}) {} |",
+                    "| {id} | {account} | {instant} | — | — | — | — | Refused ({}) {}. {} |",
                     refusal.code,
-                    worksheet_input::markdown_cell(&refusal.what)
+                    worksheet_input::markdown_cell(refusal.what.trim_end_matches('.')),
+                    worksheet_input::markdown_cell(refusal.fix)
                 );
                 json.push(format!(r#"{{{row},"status":"refused","terms_claim_id":{terms_id},"refusal":{{"code":{},"what":{},"fix":{}}}}}"#,
                     json_string(refusal.code), json_string(&refusal.what), json_string(refusal.fix)));

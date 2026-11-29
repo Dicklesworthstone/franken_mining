@@ -397,13 +397,35 @@ reclaim_at_ns = 1793577600000000000
         return Err("expected two ordered alternatives".into());
     };
     assert_refused_option(refused, "near-zero", "FMINE-REF-207");
-    assert!(
-        refused
-            .get("refusal")
-            .and_then(|r| r.get("what"))
-            .and_then(Json::as_str)
-            .is_some_and(|what| what.contains("cannot represent the NRV change"))
-    );
+    let refusal = refused.get("refusal").ok_or("missing refusal")?;
+    let reason = refusal
+        .get("what")
+        .and_then(Json::as_str)
+        .ok_or("missing cause")?;
+    assert!(reason.starts_with("Numerical certificate failed: cannot represent the NRV change"));
+    assert!(reason.ends_with("exact arithmetic overflow"));
+    let fix = refusal
+        .get("fix")
+        .and_then(Json::as_str)
+        .ok_or("missing guidance")?;
+    assert!(fix.starts_with(
+        "For arithmetic errors, check input magnitudes, units and supported precision."
+    ));
+    let output = run(&[
+        "metrics",
+        "stock-value",
+        "--input",
+        path,
+        "--format",
+        "markdown",
+    ])?;
+    assert!(output.status.success());
+    let markdown = String::from_utf8(output.stdout)?;
+    let row = markdown
+        .lines()
+        .find(|line| line.starts_with("| near-zero |"))
+        .ok_or("missing refused Markdown row")?;
+    assert!(row.contains(reason) && row.contains(fix), "{row}");
     assert_eq!(usable.get("id").and_then(Json::as_str), Some("usable"));
     assert_eq!(usable.get("status").and_then(Json::as_str), Some("valued"));
     assert_eq!(
