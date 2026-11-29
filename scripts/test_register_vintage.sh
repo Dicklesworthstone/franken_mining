@@ -5,7 +5,7 @@
 # Cases:
 # - the happy path prints two rows spelled as the registry spells them, and seals the oracle;
 # - per-source retrieval bounds retain whole seconds and round fractional seconds up, including year rollover;
-# - a reused incoming directory refuses (exit 2);
+# - every reused incoming directory refuses (exit 2), including an empty claim;
 # - an already-registered sha256 prints no row, and with --dry-run it does;
 # - --run refuses a binary whose sha256 differs from the blind record (exit 1) and runs nothing;
 # - --run refuses an oracle.jsonl changed after its seal (exit 2);
@@ -13,6 +13,7 @@
 # - --run retains the prior bound's registered bytes, pinned root and anchor across a new quarter.
 # - --run checks the complete expanded receipt and sealed census populations.
 # - sealing refuses changed historical workbook bytes.
+# - later source changes leave the verified reader inputs intact.
 #
 # Output: one JSON line per case, then {"cases": N, "failures": M}. Exits 1 if any case fails. The scratch
 # directory is left in place and named in the first line.
@@ -163,8 +164,16 @@ PY
 check source_retrieval_bounds "each fetched source retains its conservative retrieval time" retrieval_bounds
 
 vintage "$ws1" t1 "${urls[@]}"
-reuse() { [[ $code -eq 2 && "$err" == *"is not empty"* ]]; }
+reuse() { [[ $code -eq 2 && "$err" == *"an incoming directory is never reused"* ]]; }
 check reused_directory_refused "exit $code: $err" reuse
+
+empty_claim="$ws1/corpus_of_input_docs/incoming/claimed-empty"
+mkdir "$empty_claim"
+vintage "$ws1" claimed-empty "${urls[@]}"
+preserved_claim() {
+  [[ $code -eq 2 && "$err" == *"an incoming directory is never reused"* && ! -e "$empty_claim/fetch.jsonl" ]]
+}
+check empty_directory_cannot_be_reclaimed "exit $code: $err" preserved_claim
 
 ws2="$scratch/ws2"
 registry "$ws2" "$(digest "$aisc")"
@@ -397,6 +406,17 @@ check added_workbooks_require_a_sealed_per_file_census "exit $code: $err" unseal
 rehearse child_failed
 child_fails() { [[ $code -eq 7 && "$out" == *'"exit":7'* && "$out" != *'"stage":"diff"'* ]]; }
 check child_failure_preserved "exit $code: $err" child_fails
+
+snapshot_keeps_verified_bytes() {
+  local reader_inputs="$dir_ok/oracle_root/corpus_of_input_docs/downloaded/mine_stats"
+  local historical="$reader_inputs/Barrick_Q2_2026_AISC.xlsx" added="$reader_inputs/Barrick_Q3_2026_AISC.xlsx"
+  # Change only the source files in this invented workspace after the independent read.
+  cp "$alternate_aisc" "$ws1/corpus/Barrick_Q2_2026_AISC.xlsx" &&
+    cp "$alternate_aisc" "$dir_ok/fetched/AISC_Q3_2026.xlsx" &&
+    [[ -f "$historical" && -f "$added" ]] &&
+    [[ "$(digest "$historical")" == "$prior_sha" && "$(digest "$added")" == "$(digest "$aisc")" ]]
+}
+check snapshot_preserves_verified_reader_inputs "the historical and incoming workbook copies must survive source changes" snapshot_keeps_verified_bytes
 
 printf ' ' >>"$dir1/oracle.jsonl"
 run "$ws1" "$dir1" "$scratch/record-fake.json"

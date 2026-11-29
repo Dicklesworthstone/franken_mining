@@ -9,8 +9,8 @@ Subcommands, each printing one JSON line per step:
 The oracle step runs scripts/oracle/fidelity.py and census2.py unchanged. The diff prints the independent
 displayed-value baseline and the product's ledger counts. Registered share and other evidence rules can
 change those counts. census2.py reads
-<root>/corpus_of_input_docs/downloaded/mine_stats, so the step builds that layout in <dir>/oracle_root. It holds
-links to the registered files present in the corpus and the fetched files under their candidate names. Its
+<root>/corpus_of_input_docs/downloaded/mine_stats, so the step builds that layout in <dir>/oracle_root with
+verified copies of the registered files present in the corpus and the fetched files under their candidate names. Its
 output, dir/oracle.jsonl, is written and its sha256 and time are recorded in dir/log.jsonl before any fmine
 run; --run checks the sha256 before it runs fmine.
 """
@@ -161,6 +161,24 @@ def sha256_file(p):
     return h.hexdigest()
 
 
+def snapshot_workbook(source, snapshot, expected_bytes, expected_sha256, changed):
+    """Give the readers the same bytes that were checked, even if the source is later replaced."""
+    copied = 0
+    digest = hashlib.sha256()
+    try:
+        with open(source, "rb") as input_file, open(snapshot, "xb") as output_file:
+            for chunk in iter(lambda: input_file.read(1 << 16), b""):
+                copied += len(chunk)
+                if copied > expected_bytes:
+                    refuse(changed)
+                digest.update(chunk)
+                output_file.write(chunk)
+    except OSError as error:
+        refuse(f"cannot snapshot {source}: {error}")
+    if copied != expected_bytes or digest.hexdigest() != expected_sha256:
+        refuse(changed)
+
+
 def cmd_oracle(ws, dir_):
     import census2, fidelity
     top, rows = registry(ws)
@@ -172,20 +190,17 @@ def cmd_oracle(ws, dir_):
         row, _, _ = candidate(top["issuer"], top["url_prefix"], f["url"], f["bytes"], f["sha256"], f["utc"])
         if row["file"] in digests:
             refuse("two fetched files would both be %s" % row["file"])
-        digest = sha256_file(f["path"])
-        if digest != f["sha256"]:
-            refuse("download changed before the oracle read: %s" % row["file"])
-        os.symlink(os.path.abspath(f["path"]), os.path.join(corpus, row["file"]))
-        digests[row["file"]] = digest
+        snapshot_workbook(f["path"], os.path.join(corpus, row["file"]), f["bytes"], f["sha256"],
+                          "download changed before the oracle read: " + row["file"])
+        digests[row["file"]] = f["sha256"]
     # Registered files present in the corpus, except a name a fetched file already takes (a dry run).
     registered = os.path.join(ws, top["corpus_dir"])
     source_sha256 = dict(digests)
     for r in rows:
         src = os.path.join(registered, r["file"])
         if r["file"] not in digests and os.path.exists(src):
-            if os.path.getsize(src) != r["bytes"] or sha256_file(src) != r["sha256"]:
-                refuse("registered workbook changed before the oracle read: " + r["file"])
-            os.symlink(src, os.path.join(corpus, r["file"]))
+            snapshot_workbook(src, os.path.join(corpus, r["file"]), r["bytes"], r["sha256"],
+                              "registered workbook changed before the oracle read: " + r["file"])
             source_sha256[r["file"]] = r["sha256"]
     _, res = census2.run(root, displayed=True)
     counts = {}

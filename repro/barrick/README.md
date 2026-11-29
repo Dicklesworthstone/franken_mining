@@ -123,8 +123,9 @@ the files existed (bd-s9j3; GATE-BULL-01's blind-layout clause). Barrick's Quart
    rule has already changed once (`Barrick_Q3_2024_AISC.xlsx`, then `AISC_Q1_2025.xlsx`, and Q1 2025 sits under
    `2025/01/`).
 3. **Run `scripts/register_vintage.sh <url>...`.** It fetches the files into a new
-   `corpus_of_input_docs/incoming/<stamp>/`. It runs the independent readers and seals their output before any
-   fmine run, then prints candidate `[[source]]` rows, each carrying its own conservative `retrieved_utc`.
+   `corpus_of_input_docs/incoming/<stamp>/`. Each intake needs its own stamp, even if a previous directory is
+   empty. The script snapshots and verifies the workbook bytes for the independent readers and seals their
+   output before any fmine run. It then prints candidate `[[source]]` rows with conservative `retrieved_utc`.
    Each sealed extraction census includes the fetched workbook's SHA-256. A dry run carries forward
    reviewed publication evidence and filed-page references when the candidate matches the registered source identity.
    Keep the registry's historical retrieval default unchanged.

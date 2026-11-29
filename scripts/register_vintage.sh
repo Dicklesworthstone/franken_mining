@@ -5,7 +5,7 @@
 #   scripts/register_vintage.sh [--dry-run] <url>...
 #     Fetches each URL, sequentially, into a new, empty corpus_of_input_docs/incoming/<UTC stamp>/ (gitignored,
 #     untrusted input). It runs the independent reader (scripts/oracle/fidelity.py and census2.py, unchanged) on
-#     the files and seals its output, oracle.jsonl, with its sha256 and time before any fmine run. It then
+#     verified local copies and seals its output, oracle.jsonl, with its sha256 and time before any fmine run. It then
 #     prints candidate [[source]] rows for a human to paste into registries/sources/barrick.toml, also written
 #     to <dir>/rows.toml. A file whose sha256 is already registered prints no row, except with --dry-run.
 #   scripts/register_vintage.sh --run <YYYYQn> <incoming dir>
@@ -106,10 +106,10 @@ prefix="$(awk -F'"' '/^url_prefix[ \t]*=/ { print $2; exit }' "$registry")"
 stamp="${FMINE_INCOMING_STAMP:-$(date -u +%Y%m%dT%H%M%SZ)}"
 [[ "$stamp" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "stamp $stamp is not a bare name"
 dir="$ws/corpus_of_input_docs/incoming/$stamp"
-if [[ -e "$dir" && -n "$(ls -A "$dir")" ]]; then
-  die "$dir is not empty: an incoming directory is never reused"
-fi
-mkdir -p "$dir/fetched"
+mkdir -p "${dir%/*}"
+# Reserve the stamp before writing any receipts, including when two invocations start in the same second.
+mkdir "$dir" || die "could not create $dir: an incoming directory is never reused"
+mkdir "$dir/fetched"
 : >"$dir/fetch.jsonl"
 
 n=0
