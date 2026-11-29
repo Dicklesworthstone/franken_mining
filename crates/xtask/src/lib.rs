@@ -1951,7 +1951,9 @@ mod tests {
         // register, rollforward, ownership, render and support_pack.
         // FACT (2c8bcca4, be27edee): BD-224 adds fmine-reserves::replay, and BD-315 adds
         // fmine-prospect's lib, fourmile and portfolio modules.
-        assert_eq!(report.bitwise_files, 198, "{report:?}");
+        // FACT (63d70cf1, abcc436f): BD-244 adds six fmine-mcp modules and BD-245 adds seven
+        // fmine-tui modules, including each binary entry point.
+        assert_eq!(report.bitwise_files, 211, "{report:?}");
     }
 
     /// A broken registry fails `check-all`, naming the file and line; the workspace's own registry passes.
