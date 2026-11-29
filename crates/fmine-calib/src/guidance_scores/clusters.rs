@@ -1,10 +1,11 @@
-//! DESIGN (BD-341.S4): exact cluster summaries and a declared one-axis block bootstrap.
+//! DESIGN (BD-341.S4): exact cluster summaries and explicit one-axis or crossed resampling.
 //! Determinism: Exact (integer resampling and inverse empirical CDF on keyed Philox draws).
 //!
-//! The estimand is the equally weighted mean of cluster means, not the observation-weighted
+//! The one-axis estimand is the equally weighted mean of cluster means, not the observation-weighted
 //! mean. Within-cluster dependence is retained; independence of the selected clusters is an
 //! unverified assumption. Selecting years does not account for persistent site effects across
-//! years, and selecting sites does not account for common year effects across sites.
+//! years, and selecting sites does not account for common year effects across sites. Crossed
+//! resampling uses an equal-cell estimand and requires a complete rectangular site/year panel.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -12,6 +13,8 @@ use fmine_core::rand::{PhiloxStream, RngKey};
 use fmine_evidence::{Refusal, RefusalCode};
 
 use super::{Guidance, GuidanceScore, Interval, PrintedOutcome, Rat, Side};
+
+mod crossed;
 
 pub const RULE: &str = "guidance.cluster-bootstrap/1";
 pub const REPLICATES: usize = 1999;
@@ -30,6 +33,8 @@ type Result<T> = std::result::Result<T, Refusal>;
 pub enum Axis {
     Year,
     Site,
+    /// Independently resample years and sites, retaining their crossed intersections.
+    Crossed,
 }
 
 impl Axis {
@@ -38,6 +43,23 @@ impl Axis {
         match self {
             Self::Year => "year",
             Self::Site => "site",
+            Self::Crossed => "crossed",
+        }
+    }
+
+    #[must_use]
+    pub const fn rule(self) -> &'static str {
+        match self {
+            Self::Crossed => crossed::RULE,
+            Self::Year | Self::Site => RULE,
+        }
+    }
+
+    #[must_use]
+    pub const fn method(self) -> &'static str {
+        match self {
+            Self::Crossed => crossed::METHOD,
+            Self::Year | Self::Site => METHOD,
         }
     }
 }
@@ -340,7 +362,7 @@ fn projection(
     Ok(result)
 }
 
-/// Summarize both partitions, and condition inference only on the explicitly selected one.
+/// Summarize both partitions and condition inference on the explicitly selected resampling policy.
 /// The source adapter owns compatible metric/basis selection and source authentication.
 pub fn assess(members: &[Member], axis: Axis) -> Result<ClusterReport> {
     assess_with_replicates(members, axis, REPLICATES)
@@ -360,6 +382,11 @@ fn assess_with_replicates(
     ordered.sort_by(|a, b| a.id.cmp(&b.id));
     let (mut years, mut sites) = (BTreeMap::new(), BTreeMap::new());
     let mut n_unresolved = 0;
+    let mut scored = if axis == Axis::Crossed {
+        Vec::with_capacity(members.len())
+    } else {
+        Vec::new()
+    };
     for member in ordered {
         if member.id.trim().is_empty()
             || member.site.trim().is_empty()
@@ -388,6 +415,9 @@ fn assess_with_replicates(
             .map(|(g, o)| exact(super::score(g, o)))
             .transpose()?;
         n_unresolved += usize::from(score.is_none());
+        if axis == Axis::Crossed {
+            scored.push((member, score));
+        }
         years
             .entry(member.year.to_string())
             .or_insert_with(Vec::new)
@@ -408,13 +438,24 @@ fn assess_with_replicates(
         .into_iter()
         .map(|(id, rows)| cluster(id, &rows))
         .collect::<Result<Vec<_>>>()?;
-    let selected = if axis == Axis::Year { &years } else { &sites };
+    let (hit, bias) = if axis == Axis::Crossed {
+        (
+            crossed::projection(&scored, years.len(), sites.len(), false, replicates)?,
+            crossed::projection(&scored, years.len(), sites.len(), true, replicates)?,
+        )
+    } else {
+        let selected = if axis == Axis::Year { &years } else { &sites };
+        (
+            projection(selected, axis, false, replicates)?,
+            projection(selected, axis, true, replicates)?,
+        )
+    };
     Ok(ClusterReport {
         selected_axis: axis,
         n_members: members.len(),
         n_unresolved,
-        hit: projection(selected, axis, false, replicates)?,
-        bias: projection(selected, axis, true, replicates)?,
+        hit,
+        bias,
         years,
         sites,
     })

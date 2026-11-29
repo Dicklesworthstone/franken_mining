@@ -4283,6 +4283,24 @@ Independent, year-dominant and site-dominant synthetic controls exercise that di
 coverage checks use 399 resamples per panel and do not establish real issuer coverage or the full BD-341 gate.
 Ordinary `track-record` output keeps its existing schema and meaning.
 
+For guidance observations that share both site and year effects, select the crossed mode explicitly:
+
+```bash
+cargo run -p fmine-cli -- track-record clusters --issuer barrick --as-of 2026-11-16 --axis crossed
+```
+
+DESIGN (BD-341.S4): this mode uses the [pigeonhole bootstrap of Owen (2007)](https://arxiv.org/pdf/0712.1111),
+resampling years and sites independently and weighting each cell by both multiplicities. Its estimand is
+the equally weighted mean of declared site-year cells. The separate v2 report retains the original
+source report, both outcome vintages, source-rounding bounds and the number of unrepresented intersections.
+Sampling intervals require a complete rectangular panel, resolved observations, varying values and at
+least 20 sites **and** 20 years; normalized bias additionally requires range guidance in every cell.
+The current short public history therefore remains descriptive. No missing cell is filled or silently removed.
+
+These nominal 90% percentile intervals are approximate and may be conservative when cell-specific noise
+dominates. The admission threshold does not establish coverage, and the method does not model serial
+year dependence or trends. It does not confer calibration or establish forecasting skill.
+
 Inclusive one-sided guidance is also accepted from agreed printed tokens: `<= 120`, `≤120`,
 `at most 120`, `>= 120`, `≥120` and `at least 120`. Hit and miss counts include these targets, with
 exact inclusive-boundary and printed-rounding ambiguity checks. They have no midpoint, normalized deviation,

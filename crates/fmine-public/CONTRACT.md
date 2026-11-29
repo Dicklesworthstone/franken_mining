@@ -1037,7 +1037,8 @@ Every retained numeric issuer assertion is `Assertion { source: Issuer }` (`Know
   Inconsistent fields name their paths in `FMINE-REF-208`. The projection has its own digest. The authentic
   T18 census and complete gate passage remain open.
 - Complete `GATE-BULL-01` issuer-consistency delivery record and prospective Q4 blind-layout run remain open.
-- Full all-verb JSON uncited-number validator (`BD-329`) and two-way cluster inference (`BD-341.S4`) remain open.
+- Full all-verb JSON uncited-number validator (`BD-329`), unbalanced crossed-cluster inference and full
+  empirical qualification (`BD-341.S4`) remain open.
 - See scope notes below under Public API / Proof obligations.
 
 ## 11. Public API
@@ -1320,6 +1321,13 @@ Every retained numeric issuer assertion is `Assertion { source: Issuer }` (`Know
   outcome in their place. The kernel's independent-cluster assumption is unverified, its equal-cluster
   estimand differs from the existing pooled mean, and it supplies no two-way robustness, automatic
   effective sample size, calibration or site ranking. Legacy report bytes and digests are unchanged.
+- DESIGN (BD-341.S4): an explicit crossed selection uses `fmine.guidance.track-record.clusters.v2`
+  and `GTCL` v2, leaving year/site v1 output unchanged. It delegates to the complete-panel pigeonhole
+  kernel, reports an `equal_cell_point` plus the number of unrepresented site/year intersections,
+  and binds the crossed resampling rule and assumptions. The complete source report, both original
+  and latest outcome selectors, ambiguous guidance and all source links remain retained. Sampling
+  admission requires at least 20 sites and 20 years, a complete rectangle and usable values; current
+  short public histories consequently remain descriptive. No robust-coverage guarantee is supplied.
 - DESIGN (BD-329.S2, bounded runtime citation integrity): both public and synthetic assurance entry points
   validate canonical source Claims and the AISC ledger's emitted source operands and registered derivations
   before returning a report. The check includes rendered hidden-sheet exceptions. It binds each footing
@@ -1352,7 +1360,8 @@ Every retained numeric issuer assertion is `Assertion { source: Issuer }` (`Know
 - The ordinary guidance track record does not establish a complete historical population, authentic prior
   forecast registration, calibrated coverage, independence, effective sample size, a bias sampling interval or
   a site ranking. Its separate `clusters` projection supplies nominal 90% one-axis sampling intervals under
-  explicit unverified assumptions; simultaneous site/year inference and empirical qualification remain open.
+  explicit unverified assumptions. Explicit crossed inference is restricted to complete site/year panels;
+  unbalanced inference and empirical qualification remain open.
   Ordinary cost scores remain unconditional, with separate price sensitivities rather than attribution to
   controllable operations. These report slices do not close the full BD-341 data gate.
 - Recovery comparison is descriptive and non-identifying. Ore type, grind, throughput, concentrate mass

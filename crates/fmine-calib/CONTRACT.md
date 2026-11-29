@@ -762,7 +762,7 @@ other Claims or create an InvestigationCase (plan §10.5). Pure calibration and 
 
 ## 10. Known gaps
 - Spatial front alarm does not yet emit an `InvestigationCase` (plan §10.5) or downgrade downstream Claims.
-- Clustered bias interval and its 200-replicate coverage gate (`BD-341.S4`) remain open; `GATE-HELM-01` remains open.
+- Full clustered bias qualification and its coverage gate (`BD-341.S4`) remain open; `GATE-HELM-01` remains open.
 - Cohort store is in memory; durable storage and external timestamp authority live in `fmine-io`/`fmine-ledger`.
 
 ### Forecast-monitor investigation lifecycle
@@ -804,6 +804,25 @@ partitions and every unresolved member remain available. Exact integer-coordinat
 Direct controls live in `guidance_scores::clusters::tests`, including exact equal-cluster weighting,
 whole-block replication invariance, unit invariance, rounding separation and a 200-panel-per-scenario
 synthetic comparison of correct and deliberately misspecified axes. The broad BD-341.S4 gate remains open.
+
+DESIGN (BD-341.S4): explicit `Axis::Crossed` adds the complete-panel pigeonhole bootstrap from
+[Owen (2007), section 3.2](https://arxiv.org/pdf/0712.1111), DOI `10.1214/07-AOAS122`.
+Years and sites are independently resampled with replacement using separate keyed Philox streams;
+each cell receives the product of its two multiplicities. The estimand is the equally weighted
+mean of declared site-year cells. The 1,999 exact integer-coordinate replicates preserve source
+rounding through the same nonnegative weights. Sampling intervals require a complete rectangular
+panel, at least 20 distinct levels on each axis, resolved outcomes and varying values; bias also
+requires range guidance at every cell. Missing members and unrepresented intersections never
+produce imputed outcomes or a smaller accepted population. Single-axis behavior is unchanged.
+
+The threshold is a declared admission rule, not a coverage theorem. Exchangeability across the
+levels of each axis, absence of serial dependence and a representative population remain assumed.
+The primary paper supplies approximate variance results, not a guarantee for these percentile
+intervals; cell-specific noise can produce conservative intervals. No uniform or two-way-robust
+coverage claim, effective sample size or calibrated evidence label is emitted. Unbalanced-panel
+sampling inference and full empirical qualification remain open. Controls include all sixteen
+literal resamples of a two-by-two table, simultaneous row/column shocks, source-rounding and unit
+invariance, population-preserving refusals, and separate shared-effect/cell-only synthetic panels.
 
 The cohort store is in memory. Its canonical assessment bytes can be retained by an adapter; this slice adds no
 durable ledger or external timestamp authority. Caller-supplied times are ordering inputs, not time proofs

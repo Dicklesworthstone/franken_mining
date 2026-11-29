@@ -195,6 +195,198 @@ fn exact_bootstrap_overflow_refuses_instead_of_approximating_or_dropping_a_clust
 }
 
 #[test]
+fn crossed_panel_retains_both_shocks_exact_means_rounding_and_order_invariance() {
+    let mut rows: Vec<_> = (0..20)
+        .flat_map(|year| {
+            (0..20).map(move |site| {
+                let value = r(
+                    (if year < 10 { -2 } else { 2 }) + (if site < 10 { -2 } else { 2 }),
+                    1,
+                );
+                let mut row = member(site, 2000 + year, value);
+                row.outcome.as_mut().unwrap().interval = closed(
+                    value.checked_sub(r(1, 10)).unwrap(),
+                    value.checked_add(r(1, 10)).unwrap(),
+                );
+                row
+            })
+        })
+        .collect();
+    let report = assess(&rows, Axis::Crossed).unwrap();
+    assert_eq!(report.bias.point, Some(r(0, 1)));
+    assert_eq!(
+        report.bias.rounding_bounds,
+        Some(closed(r(-1, 10), r(1, 10)))
+    );
+    assert_eq!(report.hit.point, Some(r(1, 2)));
+    let bounds = report.bias.interval_90.unwrap();
+    let rounded = report.bias.interval_90_rounding_enclosure.unwrap();
+    assert_eq!(rounded.lo, bounds.lo.checked_sub(r(1, 10)).unwrap());
+    assert_eq!(rounded.hi, bounds.hi.checked_add(r(1, 10)).unwrap());
+    // Both latent components contribute to uncertainty. Selecting either axis alone
+    // conditions away the other shared component on this fixed balanced control.
+    for axis in [Axis::Year, Axis::Site] {
+        let one = assess(&rows, axis).unwrap().bias.interval_90.unwrap();
+        assert!(
+            bounds.lo.checked_cmp(one.lo).unwrap().is_lt()
+                && bounds.hi.checked_cmp(one.hi).unwrap().is_gt()
+        );
+    }
+    rows.reverse();
+    assert_eq!(report, assess(&rows, Axis::Crossed).unwrap());
+    for row in &mut rows {
+        let factor = r(311034768, 10000000);
+        let scale = |x: Rat| x.checked_mul(factor).unwrap();
+        row.guidance = Some(Guidance::Range {
+            lo: scale(r(-1, 1)),
+            hi: scale(r(1, 1)),
+        });
+        let outcome = row.outcome.as_mut().unwrap();
+        outcome.value = scale(outcome.value);
+        outcome.interval = closed(scale(outcome.interval.lo), scale(outcome.interval.hi));
+    }
+    assert_eq!(report, assess(&rows, Axis::Crossed).unwrap());
+}
+
+#[test]
+fn crossed_admission_never_silently_drops_missing_cells_or_nonrange_targets() {
+    let rows: Vec<_> = (0..20)
+        .flat_map(|year| {
+            (0..20).map(move |site| {
+                member(
+                    site,
+                    2000 + year,
+                    r(i128::from(year) + site as i128 - 19, 10),
+                )
+            })
+        })
+        .collect();
+    let mut changed = rows.clone();
+    changed.pop();
+    let incomplete = assess(&changed, Axis::Crossed).unwrap();
+    assert_eq!(incomplete.n_members, 399);
+    assert_eq!(incomplete.years.len(), 20);
+    assert_eq!(incomplete.sites.len(), 20);
+    assert_eq!(
+        incomplete.bias.unavailable,
+        Some("incomplete_site_year_panel")
+    );
+    assert!(incomplete.bias.point.is_some());
+    assert!(incomplete.bias.interval_90.is_none());
+
+    let mut changed = rows.clone();
+    changed[0].outcome = None;
+    let missing = assess(&changed, Axis::Crossed).unwrap();
+    assert_eq!(missing.n_members, 400);
+    assert_eq!(missing.n_unresolved, 1);
+    assert_eq!(missing.bias.unavailable, Some("unresolved_members"));
+    assert!(missing.bias.point.is_none());
+    let completion = missing.hit.completion_bounds.unwrap();
+    assert_eq!(completion.hi.checked_sub(completion.lo).unwrap(), r(1, 400));
+
+    let mut changed = rows.clone();
+    changed[0].guidance = Some(Guidance::AtMost { upper: r(1, 1) });
+    let nonrange = assess(&changed, Axis::Crossed).unwrap();
+    assert_eq!(
+        nonrange.bias.unavailable,
+        Some("member_without_range_guidance")
+    );
+    assert!(nonrange.hit.interval_90.is_some());
+
+    let sparse: Vec<_> = rows
+        .iter()
+        .filter(|row| row.site != "site-19")
+        .cloned()
+        .collect();
+    assert_eq!(
+        assess(&sparse, Axis::Crossed).unwrap().bias.unavailable,
+        Some("fewer_than_20_clusters_on_either_axis")
+    );
+    let constant: Vec<_> = rows
+        .iter()
+        .map(|row| Member {
+            outcome: Some(PrintedOutcome {
+                value: r(0, 1),
+                interval: closed(r(0, 1), r(0, 1)),
+            }),
+            ..row.clone()
+        })
+        .collect();
+    assert_eq!(
+        assess(&constant, Axis::Crossed).unwrap().bias.unavailable,
+        Some("no_between_member_variation")
+    );
+    assert_eq!(
+        assess(&[], Axis::Crossed).unwrap().hit.unavailable,
+        Some("empty_population")
+    );
+}
+
+#[test]
+fn crossed_synthetic_coverage_keeps_cell_only_conservatism_visible() {
+    // DESIGN: two-way shared shocks are present simultaneously, unlike the one-axis controls.
+    // A second cell-only case records conservatism rather than claiming nominal coverage there.
+    let truth_hit = fmine_core::det::norm_cdf(0.8) - fmine_core::det::norm_cdf(-1.2);
+    let contains = |interval: Option<Interval>, truth: f64| {
+        interval.is_some_and(|i| i.lo.to_f64() <= truth && truth <= i.hi.to_f64())
+    };
+    for (scenario, shared_sd, residual_sd) in [
+        (
+            "crossed_shared",
+            fmine_core::det::sqrt(0.45),
+            fmine_core::det::sqrt(0.1),
+        ),
+        ("cell_only", 0.0, 1.0),
+    ] {
+        let (mut bias_cover, mut hit_cover) = (0, 0);
+        for replication in 0..200 {
+            let mut rng = PhiloxStream::new(RngKey {
+                seed_root: 0x0341_c205,
+                partition: 341,
+                domain: 99,
+                var_group: 0,
+                realization: replication,
+                brick: 0,
+            });
+            let years: Vec<_> = (0..20).map(|_| shared_sd * rng.next_normal()).collect();
+            let sites: Vec<_> = (0..20).map(|_| shared_sd * rng.next_normal()).collect();
+            let mut rows = Vec::with_capacity(400);
+            for (y, effect_y) in years.iter().enumerate() {
+                for (s, effect_s) in sites.iter().enumerate() {
+                    let z = 0.2 + effect_y + effect_s + residual_sd * rng.next_normal();
+                    rows.push(member(
+                        s,
+                        2000 + y as u16,
+                        r((z * 1_000_000.0).round() as i128, 1_000_000),
+                    ));
+                }
+            }
+            let report = assess_with_replicates(&rows, Axis::Crossed, 399).unwrap();
+            bias_cover += usize::from(contains(report.bias.interval_90, 0.2));
+            hit_cover += usize::from(contains(report.hit.interval_90, truth_hit));
+        }
+        println!(
+            "synthetic_guidance_crossed scenario={scenario} panels=200 sites=20 years=20 bootstrap_replicates=399 bias_cover={bias_cover}/200 hit_cover={hit_cover}/200"
+        );
+        if scenario == "crossed_shared" {
+            assert!(
+                (170..=190).contains(&bias_cover),
+                "{bias_cover}/200 bias coverage"
+            );
+            assert!(
+                (170..=190).contains(&hit_cover),
+                "{hit_cover}/200 hit coverage"
+            );
+        } else {
+            assert!(
+                bias_cover >= 190 && hit_cover >= 190,
+                "cell-only conservatism was not reproduced: {bias_cover}/{hit_cover}"
+            );
+        }
+    }
+}
+
+#[test]
 fn synthetic_coverage_reports_correct_and_wrong_cluster_axes_over_200_panels() {
     // DESIGN: 40x40 balanced panels, mu=0.2, unit marginal variance. The two dominant
     // cases deliberately have only one nonzero shared component. The opposite axis is

@@ -2636,15 +2636,22 @@ None: every failure is a usage error or a typed refusal.
   JSON and Markdown label the selected cost metric throughout. Optional technical comparisons
   concern production only. The command refuses missing or incompatible required evidence rather
   than substituting AISC; authentic issuer TCC acceptance and calibration remain open.
-- DESIGN (BD-341.S4): `track-record clusters --issuer <issuer> --as-of YYYY-MM-DD --axis year|site`
+- DESIGN (BD-341.S4): `track-record clusters --issuer <issuer> --as-of YYYY-MM-DD --axis year|site|crossed`
   optionally selects one site and delegates to the registered evidence-cut loader plus the separate
-  cluster projection. `--synthetic --axis year|site` uses explicitly invented evidence. The axis is
+  cluster projection. `--synthetic --axis year|site|crossed` uses explicitly invented evidence. The axis is
   mandatory; `both`, implicit axis selection, through/cohort/price selectors and duplicate options refuse
   as usage errors. JSON retains the complete unchanged source report, both outcome vintages, citations,
   year/site partitions, nominal 90% conditional bootstrap intervals and explicit unavailable reasons;
   Markdown exposes the same counts, source comparison and digests. Sparse, incomplete and degenerate
   populations are successful descriptive reports without a sampling interval. Selected source tampering
   retains its typed refusal. No authority flag is enabled, and legacy track-record commands are unchanged.
+  The explicit crossed selection uses the v2 schema and equal-cell point, with complete-panel support
+  metadata and its own digest/no-claim statement. Pigeonhole resampling retains simultaneous shared
+  site and year effects under declared assumptions; nominal percentile coverage is approximate and
+  can be conservative. Sampling inference requires at least 20 distinct sites and 20 distinct years,
+  a complete rectangular panel, resolved outcomes and varying values; bias needs range targets
+  throughout. Unbalanced panels and short public histories retain descriptive output without a
+  sampling interval. The existing year/site v1 calculations and report formats are unchanged.
 - DESIGN (BD-063): `reserve replacement --issuer <issuer> --bindings <path> [--as-of YYYY-MM-DD]`
   authenticates explicitly selected PDF operands and delegates complete annual-window arithmetic to
   `fmine-metrics::reserve_replacement`. Exact ratios of sums retain independently printed aggregate points,
@@ -2831,8 +2838,8 @@ None: every failure is a usage error or a typed refusal.
   issuer census. Guidance has no inferred probability level. The binomial reference interval is conditional
   on independent trials; source-rounding and missing-outcome bounds have separate meanings. Evidence-cut
   reports retain their unconditional scores alongside separate first-published and latest-registered price
-  sensitivities. The opt-in `clusters` projection adds conditional one-axis inference; simultaneous site/year
-  inference, empirical qualification and the full guidance data gate remain open. These track-record paths
+  sensitivities. The opt-in `clusters` projection adds conditional one-axis or complete-panel crossed
+  inference; unbalanced inference, empirical qualification and the full guidance data gate remain open. These track-record paths
   neither attribute controllable cost causes nor register forecasts.
 
 ### Quarterly capex record sources
