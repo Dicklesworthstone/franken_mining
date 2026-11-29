@@ -12,10 +12,11 @@ use fmine_infer::{
     DetectionHypothesis, DiagnosticThresholds, EconomicMarkFilter, GradeTonnageMarkModel,
     IngredientProxy, LaplaceBackend, LaplaceConfig, MineralSystemsPrior, NegativeDrillSpec,
     NodeObservation, NutsConfig, Polygon2D, PolygonQueryConfig, Real, RegularMesh2D, SearchMode,
-    SpdeParams, SplicedLognormalGpd, ThinnedCoxModel, TierOneDefinition,
+    SpdeParams, SplicedLognormalGpd, ThinnedCoxModel, TierOneDefinition, apply_k_matrix_free,
     apply_negative_drill_update, apply_q_matrix_free, assemble_k_csr, assemble_q_plus_diag_csr,
     detection_probability_from_hazard, diag_q_exact, fit_cox_laplace, fit_cox_nuts,
     half_quadratic_form_q, query_polygon, sample_spde_prior_direct, sample_spde_prior_pcg,
+    solve_hessian_pcg, solve_k_pcg,
 };
 use fmine_numerics::sparse::direct::{DirectOrdering, Inertia, LdltOptions, SymbolicLdlt};
 
@@ -1258,5 +1259,254 @@ fn test_gate_lode_p6_one_million_nodes_laplace_and_polygon_query() {
     assert!(
         query_secs < 1.0,
         "GATE-LODE-P6 polygon query exceeded 1s: {query_secs:.4}s"
+    );
+}
+
+#[test]
+fn test_fresh_eyes_regressions_struct_bypass_partial_marks_overflow_and_digests() {
+    // 1. Struct-literal bypass of RegularMesh2D, SpdeParams, and SplicedLognormalGpd must refuse.
+    let bad_mesh = RegularMesh2D {
+        crs: CrsId::NGM_UTM11N,
+        origin_x: 0.0,
+        origin_y: 0.0,
+        nx: 0,
+        ny: 4,
+        hx: 1.0,
+        hy: 1.0,
+    };
+    let good_spde = SpdeParams::new(Real(3.0), Real(0.5)).expect("valid spde");
+    assert_eq!(
+        assemble_k_csr(&bad_mesh, &good_spde)
+            .expect_err("nx=0 must refuse")
+            .code,
+        RefusalCode::OutsidePhysicalDomain109.as_str()
+    );
+
+    let good_mesh = RegularMesh2D::new(
+        CrsId::NGM_UTM11N,
+        Real(0.0),
+        Real(0.0),
+        4,
+        4,
+        Real(1.0),
+        Real(1.0),
+    )
+    .expect("4x4 mesh");
+    let bad_spde = SpdeParams {
+        range_m: -2.0,
+        marginal_sd: 0.5,
+    };
+    assert_eq!(
+        assemble_q_plus_diag_csr(&good_mesh, &bad_spde, None)
+            .expect_err("range_m<=0 must refuse")
+            .code,
+        RefusalCode::OutsidePhysicalDomain109.as_str()
+    );
+    let mut out = vec![0.0; good_mesh.n_nodes()];
+    assert_eq!(
+        apply_k_matrix_free(&good_mesh, &bad_spde, &out.clone(), &mut out)
+            .expect_err("apply_k_matrix_free must refuse invalid spde")
+            .code,
+        RefusalCode::OutsidePhysicalDomain109.as_str()
+    );
+
+    // 2. Huge finite rhs causing L2 norm overflow in PCG must refuse (never fake rel=0.0).
+    let huge_rhs = vec![1.0e200; good_mesh.n_nodes()];
+    assert_eq!(
+        solve_k_pcg(&good_mesh, &good_spde, &huge_rhs, Real(1.0e-8), 20)
+            .expect_err("overflowing rhs norm must refuse")
+            .code,
+        RefusalCode::NumericalCertificateFailed207.as_str()
+    );
+    let q_diag = diag_q_exact(&good_mesh, &good_spde);
+    let zero_d = vec![0.0; good_mesh.n_nodes()];
+    assert_eq!(
+        solve_hessian_pcg(
+            &good_mesh,
+            &good_spde,
+            &zero_d,
+            &q_diag,
+            &huge_rhs,
+            Real(1.0e-8),
+            20
+        )
+        .expect_err("overflowing hessian rhs norm must refuse")
+        .code,
+        RefusalCode::NumericalCertificateFailed207.as_str()
+    );
+
+    // 3. Struct-literal SplicedLognormalGpd with xi >= 1 must refuse in quantile() and validate().
+    let bad_tonnage = SplicedLognormalGpd {
+        mu_log_tonnes: 3.0,
+        sigma_log_tonnes: 0.8,
+        splice_threshold_tonnes: 100.0,
+        gpd_xi: 1.2,
+        gpd_beta: 50.0,
+    };
+    assert_eq!(
+        bad_tonnage
+            .quantile(Real(0.5))
+            .expect_err("xi>=1 struct literal must refuse")
+            .code,
+        RefusalCode::OutsidePhysicalDomain109.as_str()
+    );
+
+    // 4. Partial mark config or n_posterior_draws == 0 with mark_model must refuse;
+    //    PGQR digest must commit deck_id and contained_metal summary.
+    let model = ThinnedCoxModel {
+        mesh: good_mesh.clone(),
+        spde: good_spde,
+        prior: MineralSystemsPrior::constant(Real(-1.5)).expect("prior"),
+        observations: vec![
+            NodeObservation {
+                cumulative_hazard: 0.25,
+                coverage: CoverageConfidence::High,
+                manski_era_pi_max: 0.0,
+                observed_deposits: 0,
+            };
+            good_mesh.n_nodes()
+        ],
+    };
+    let fit = fit_cox_laplace(&model, &LaplaceConfig::default()).expect("fit");
+    let poly = Polygon2D::rect(
+        CrsId::NGM_UTM11N,
+        Real(0.0),
+        Real(0.0),
+        Real(3.0),
+        Real(3.0),
+    )
+    .expect("poly");
+    let valid_tonnage = SplicedLognormalGpd::new(
+        Real(det::ln(30.0)),
+        Real(0.9),
+        Real(120.0),
+        Real(0.2),
+        Real(60.0),
+    )
+    .expect("valid tonnage");
+    let mark = GradeTonnageMarkModel {
+        tonnage: valid_tonnage,
+        log_grade_mean: det::ln(2.0),
+        log_grade_sd: 0.3,
+        grade_tonnage_corr: -0.1,
+        max_depth_m: 500.0,
+        post_discovery_growth: 1.0,
+    };
+    let filter_a = EconomicMarkFilter {
+        deck_id: "DECK-A".to_string(),
+        min_contained_metal: 10.0,
+        min_grade: 0.5,
+        max_depth_m: 500.0,
+    };
+    let filter_b = EconomicMarkFilter {
+        deck_id: "DECK-B".to_string(),
+        ..filter_a.clone()
+    };
+
+    // Partial: mark_model without economic_filter
+    assert_eq!(
+        query_polygon(
+            &fit,
+            &poly,
+            &PolygonQueryConfig {
+                n_posterior_draws: 16,
+                mark_model: Some(mark),
+                economic_filter: None,
+                ..PolygonQueryConfig::default()
+            }
+        )
+        .expect_err("mark_model without economic_filter must refuse")
+        .code,
+        RefusalCode::OutsidePhysicalDomain109.as_str()
+    );
+    // Partial: tier_one without mark_model
+    assert_eq!(
+        query_polygon(
+            &fit,
+            &poly,
+            &PolygonQueryConfig {
+                n_posterior_draws: 16,
+                tier_one: Some(TierOneDefinition {
+                    definition_id: "T1".to_string(),
+                    min_contained_metal: 500.0,
+                }),
+                ..PolygonQueryConfig::default()
+            }
+        )
+        .expect_err("tier_one without mark_model must refuse")
+        .code,
+        RefusalCode::OutsidePhysicalDomain109.as_str()
+    );
+    // Degenerate: mark_model with n_posterior_draws == 0
+    assert_eq!(
+        query_polygon(
+            &fit,
+            &poly,
+            &PolygonQueryConfig {
+                n_posterior_draws: 0,
+                mark_model: Some(mark),
+                economic_filter: Some(filter_a.clone()),
+                ..PolygonQueryConfig::default()
+            }
+        )
+        .expect_err("mark_model with n_posterior_draws==0 must refuse")
+        .code,
+        RefusalCode::OutsidePhysicalDomain109.as_str()
+    );
+
+    // PGQR digest sensitivity to deck_id & contained_metal payload.
+    let rep_a = query_polygon(
+        &fit,
+        &poly,
+        &PolygonQueryConfig {
+            n_posterior_draws: 32,
+            seed_root: 0xFACE,
+            mark_model: Some(mark),
+            economic_filter: Some(filter_a),
+            ..PolygonQueryConfig::default()
+        },
+    )
+    .expect("rep_a");
+    let rep_b = query_polygon(
+        &fit,
+        &poly,
+        &PolygonQueryConfig {
+            n_posterior_draws: 32,
+            seed_root: 0xFACE,
+            mark_model: Some(mark),
+            economic_filter: Some(filter_b),
+            ..PolygonQueryConfig::default()
+        },
+    )
+    .expect("rep_b");
+    assert_ne!(
+        rep_a.report_digest, rep_b.report_digest,
+        "PGQR digest must commit deck_id and contained_metal"
+    );
+
+    // 5. SRCH digest sensitivity to detection hypotheses even when dry_hole_count == 0
+    //    (where before/after/probs are identical, so digest MUST still commit hypotheses).
+    let before = vec![0.4, 0.6];
+    let spec_1 = NegativeDrillSpec {
+        target_cell: 0,
+        dry_hole_count: 0,
+        detection_hypotheses: vec![DetectionHypothesis {
+            weight: 1.0,
+            hole_detection_prob: 0.25,
+        }],
+    };
+    let spec_2 = NegativeDrillSpec {
+        target_cell: 0,
+        dry_hole_count: 0,
+        detection_hypotheses: vec![DetectionHypothesis {
+            weight: 1.0,
+            hole_detection_prob: 0.50,
+        }],
+    };
+    let u1 = apply_negative_drill_update(SearchMode::Cox, &before, &spec_1).expect("u1");
+    let u2 = apply_negative_drill_update(SearchMode::Cox, &before, &spec_2).expect("u2");
+    assert_ne!(
+        u1.update_digest, u2.update_digest,
+        "SRCH digest must commit detection hypotheses and posterior weights"
     );
 }

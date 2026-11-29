@@ -168,6 +168,14 @@ impl SyntheticDistrictConfig {
 
     /// Validate all dimensions, hazards, mark model, and polygon CRS.
     pub fn validate(&self) -> Result<(), GenError> {
+        self.mesh.validate().map_err(|e| GenError::InvalidConfig {
+            field: "district.mesh",
+            detail: e.what,
+        })?;
+        self.spde.validate().map_err(|e| GenError::InvalidConfig {
+            field: "district.spde",
+            detail: e.what,
+        })?;
         let n = self.mesh.n_nodes();
         if self.hazards.len() != n {
             return Err(GenError::InvalidConfig {
@@ -198,12 +206,19 @@ impl SyntheticDistrictConfig {
                 field: "district.mark_model",
                 detail: e.what,
             })?;
-        self.mesh
+        let poly_weights = self
+            .mesh
             .polygon_node_weights(&self.query_polygon)
             .map_err(|e| GenError::InvalidConfig {
                 field: "district.query_polygon",
                 detail: e.what,
             })?;
+        if poly_weights.is_empty() {
+            return Err(GenError::InvalidConfig {
+                field: "district.query_polygon",
+                detail: "query_polygon has zero overlap with mesh".to_string(),
+            });
+        }
         if self.n_is_proposals < 16 {
             return Err(GenError::InvalidConfig {
                 field: "district.n_is_proposals",
@@ -261,6 +276,15 @@ pub struct DistrictGateReport {
     pub report_digest: Digest32,
 }
 
+#[inline]
+fn canon_f64_bits(v: f64) -> u64 {
+    if v == 0.0 {
+        0.0_f64.to_bits()
+    } else {
+        v.to_bits()
+    }
+}
+
 fn sample_contained_metal(
     rng: &mut PhiloxStream,
     mark: &GradeTonnageMarkModel,
@@ -278,7 +302,13 @@ fn sample_contained_metal(
         let z_t = (det::ln(tonnes) - mark.tonnage.mu_log_tonnes) / mark.tonnage.sigma_log_tonnes;
         let z_g = mark.grade_tonnage_corr * z_t + sqrt_one_minus_r2 * det::norm_ppf(u_g);
         let grade = det::exp(mark.log_grade_mean + mark.log_grade_sd * z_g);
-        sum_metal += tonnes * grade;
+        let metal = tonnes * grade;
+        if !grade.is_finite() || !metal.is_finite() {
+            return Err(GenError::InvalidPrediction {
+                detail: "synthetic district grade/metal draw overflowed f64".to_string(),
+            });
+        }
+        sum_metal += metal;
     }
     if !sum_metal.is_finite() {
         return Err(GenError::InvalidPrediction {
@@ -342,10 +372,13 @@ fn simulate_one_district(
     let mut enc = Encoder::new_frame(*b"DSTR", 1);
     enc.put_u64(replicate as u64);
     enc.put_u64(center_idx as u64);
-    enc.put_u64(w_true[center_idx].to_bits());
-    enc.put_u64(true_lambda_undisc.to_bits());
+    enc.put_u64(w_true.len() as u64);
+    for &w in &w_true {
+        enc.put_u64(canon_f64_bits(w));
+    }
+    enc.put_u64(canon_f64_bits(true_lambda_undisc));
     enc.put_u64(true_undisc_count);
-    enc.put_u64(true_undisc_metal.to_bits());
+    enc.put_u64(canon_f64_bits(true_undisc_metal));
     let truth_bytes = enc.finish();
 
     let truth = SyntheticDistrictTruth {
@@ -626,7 +659,7 @@ fn run_district_sbc_internal(
     let mut enc = Encoder::new_frame(*b"LDP1", 1);
     enc.put_u64(sbc_config.replicates as u64);
     enc.put_u64(sbc_config.posterior_draws as u64);
-    enc.put_u64(mean_is_ess_ratio.to_bits());
+    enc.put_u64(canon_f64_bits(mean_is_ess_ratio));
     enc.put_fixed(&sbc_center_latent.canonical_digest().0);
     enc.put_fixed(&sbc_lambda_undisc.canonical_digest().0);
     enc.put_fixed(&sbc_undisc_count.canonical_digest().0);
@@ -819,5 +852,33 @@ mod tests {
         let r1 = run_synthetic_district_sbc(&cfg, &sbc_cfg, 0xABCD_1234).expect("run 1");
         let r2 = run_synthetic_district_sbc(&cfg, &sbc_cfg, 0xABCD_1234).expect("run 2");
         assert_eq!(r1.report_digest, r2.report_digest);
+
+        // Fresh-eyes regressions: disjoint query polygon and invalid struct-literal mesh/spde refuse.
+        let mut disjoint_cfg = cfg.clone();
+        disjoint_cfg.query_polygon = Polygon2D::rect(
+            CrsId::NGM_UTM11N,
+            Real(500.0),
+            Real(500.0),
+            Real(600.0),
+            Real(600.0),
+        )
+        .expect("disjoint rect");
+        assert!(matches!(
+            disjoint_cfg.validate(),
+            Err(GenError::InvalidConfig {
+                field: "district.query_polygon",
+                ..
+            })
+        ));
+
+        let mut bad_spde_cfg = cfg;
+        bad_spde_cfg.spde.range_m = -10.0;
+        assert!(matches!(
+            bad_spde_cfg.validate(),
+            Err(GenError::InvalidConfig {
+                field: "district.spde",
+                ..
+            })
+        ));
     }
 }

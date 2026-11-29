@@ -123,6 +123,56 @@ impl RegularMesh2D {
         })
     }
 
+    /// Validate an existing [`RegularMesh2D`] (guards against mutated or literal-constructed structs).
+    pub fn validate(&self) -> Result<(), Refusal> {
+        validate_planar_crs(self.crs)?;
+        if !(self.origin_x.is_finite()
+            && self.origin_y.is_finite()
+            && self.hx.is_finite()
+            && self.hy.is_finite()
+            && self.hx > 0.0
+            && self.hy > 0.0)
+        {
+            return Err(Refusal::new(
+                RefusalCode::OutsidePhysicalDomain109,
+                "RegularMesh2D requires finite origin and strictly positive finite spacing",
+            ));
+        }
+        if self.nx < 2 || self.ny < 2 {
+            return Err(Refusal::new(
+                RefusalCode::OutsidePhysicalDomain109,
+                format!(
+                    "RegularMesh2D requires nx >= 2 and ny >= 2, got {}x{}",
+                    self.nx, self.ny
+                ),
+            ));
+        }
+        let n = self.nx.checked_mul(self.ny).ok_or_else(|| {
+            Refusal::new(
+                RefusalCode::OutsidePhysicalDomain109,
+                format!(
+                    "RegularMesh2D dimensions {}x{} overflow usize",
+                    self.nx, self.ny
+                ),
+            )
+        })?;
+        if n > MAX_MESH_NODES {
+            return Err(Refusal::new(
+                RefusalCode::OutsidePhysicalDomain109,
+                format!("RegularMesh2D node count {n} exceeds MAX_MESH_NODES ({MAX_MESH_NODES})"),
+            ));
+        }
+        let x_extent = self.origin_x + ((self.nx - 1) as f64) * self.hx;
+        let y_extent = self.origin_y + ((self.ny - 1) as f64) * self.hy;
+        if !x_extent.is_finite() || !y_extent.is_finite() || !self.total_area().is_finite() {
+            return Err(Refusal::new(
+                RefusalCode::OutsidePhysicalDomain109,
+                "RegularMesh2D domain extents or area overflow f64",
+            ));
+        }
+        Ok(())
+    }
+
     /// Total number of mesh vertices `nx * ny`.
     #[must_use]
     pub const fn n_nodes(&self) -> usize {
@@ -327,6 +377,7 @@ impl RegularMesh2D {
     /// `polygon`. Uses AABB index clipping so querying a sub-region on a $10^6$-node mesh visits
     /// only nodes inside the polygon's bounding box (`GATE-LODE-P6`).
     pub fn polygon_node_weights(&self, polygon: &Polygon2D) -> Result<Vec<(usize, f64)>, Refusal> {
+        self.validate()?;
         polygon.validate()?;
         check_same_crs(self.crs, polygon.crs())?;
         let (bx0, by0, bx1, by1) = polygon.aabb();
@@ -524,10 +575,11 @@ impl Polygon2D {
                         ));
                     }
                 }
-                if polygon_signed_area(vertices).abs() <= 0.0 {
+                let area = polygon_signed_area(vertices).abs();
+                if !area.is_finite() || area <= 0.0 {
                     return Err(Refusal::new(
                         RefusalCode::OutsidePhysicalDomain109,
-                        "Polygon2D::Simple has zero area",
+                        "Polygon2D::Simple has zero or non-finite area",
                     ));
                 }
             }
@@ -721,6 +773,32 @@ impl SpdeParams {
         Ok(params)
     }
 
+    /// Validate an existing [`SpdeParams`] (guards against struct-literal bypass of `new`).
+    pub fn validate(&self) -> Result<(), Refusal> {
+        if !(self.range_m.is_finite()
+            && self.marginal_sd.is_finite()
+            && self.range_m > 0.0
+            && self.marginal_sd > 0.0)
+        {
+            return Err(Refusal::new(
+                RefusalCode::OutsidePhysicalDomain109,
+                format!(
+                    "SPDE range_m ({}) and marginal_sd ({}) must be finite and strictly positive",
+                    self.range_m, self.marginal_sd
+                ),
+            ));
+        }
+        let k = self.kappa();
+        let t2 = self.tau_sq();
+        if !k.is_finite() || !t2.is_finite() || k <= 0.0 || t2 <= 0.0 {
+            return Err(Refusal::new(
+                RefusalCode::OutsidePhysicalDomain109,
+                "SPDE derived (kappa, tau^2) overflowed or underflowed f64",
+            ));
+        }
+        Ok(())
+    }
+
     /// Spatial inverse-range scale $\kappa = \sqrt{8} / \rho$.
     #[must_use]
     pub fn kappa(&self) -> f64 {
@@ -754,6 +832,8 @@ impl SpdeParams {
 
 /// Assemble the strictly SPD 5-point operator $K = \kappa^2 \tilde{C} + G$ as canonical CSR.
 pub fn assemble_k_csr(mesh: &RegularMesh2D, params: &SpdeParams) -> Result<Csr, Refusal> {
+    mesh.validate()?;
+    params.validate()?;
     let n = mesh.n_nodes();
     let kappa = params.kappa();
     let kappa_sq = kappa * kappa;
@@ -791,6 +871,8 @@ pub fn assemble_q_plus_diag_csr(
     params: &SpdeParams,
     diag_add: Option<&[f64]>,
 ) -> Result<Csr, Refusal> {
+    mesh.validate()?;
+    params.validate()?;
     let n = mesh.n_nodes();
     if let Some(d) = diag_add {
         if d.len() != n {
@@ -861,6 +943,8 @@ pub fn apply_k_matrix_free(
     x: &[f64],
     out: &mut [f64],
 ) -> Result<(), Refusal> {
+    mesh.validate()?;
+    params.validate()?;
     let n = mesh.n_nodes();
     if x.len() != n || out.len() != n {
         return Err(Refusal::new(
@@ -921,6 +1005,8 @@ pub fn apply_q_matrix_free(
     tmp: &mut [f64],
     out: &mut [f64],
 ) -> Result<(), Refusal> {
+    mesh.validate()?;
+    params.validate()?;
     let n = mesh.n_nodes();
     if x.len() != n || tmp.len() != n || out.len() != n {
         return Err(Refusal::new(
@@ -953,6 +1039,8 @@ pub fn half_quadratic_form_q(
     w: &[f64],
     tmp: &mut [f64],
 ) -> Result<f64, Refusal> {
+    mesh.validate()?;
+    params.validate()?;
     apply_k_matrix_free(mesh, params, w, tmp)?;
     let tau_sq = params.tau_sq();
     let nx = mesh.nx;
@@ -1020,6 +1108,8 @@ pub fn solve_hessian_pcg(
     rel_tol: Real,
     max_iters: usize,
 ) -> Result<(Vec<f64>, PcgStats), Refusal> {
+    mesh.validate()?;
+    params.validate()?;
     let n = mesh.n_nodes();
     let tol = rel_tol.validate()?.get();
     if tol <= 0.0 || max_iters == 0 {
@@ -1041,6 +1131,12 @@ pub fn solve_hessian_pcg(
         ));
     }
     let rhs_norm = det::sqrt(dot(rhs, rhs));
+    if !rhs_norm.is_finite() {
+        return Err(Refusal::new(
+            RefusalCode::NumericalCertificateFailed207,
+            "solve_hessian_pcg rhs L2 norm overflowed f64",
+        ));
+    }
     if rhs_norm == 0.0 {
         return Ok((
             vec![0.0; n],
@@ -1148,6 +1244,8 @@ pub fn solve_k_pcg(
     rel_tol: Real,
     max_iters: usize,
 ) -> Result<(Vec<f64>, PcgStats), Refusal> {
+    mesh.validate()?;
+    params.validate()?;
     let n = mesh.n_nodes();
     let tol = rel_tol.validate()?.get();
     if tol <= 0.0 || max_iters == 0 {
@@ -1163,6 +1261,12 @@ pub fn solve_k_pcg(
         ));
     }
     let rhs_norm = det::sqrt(dot(rhs, rhs));
+    if !rhs_norm.is_finite() {
+        return Err(Refusal::new(
+            RefusalCode::NumericalCertificateFailed207,
+            "solve_k_pcg rhs L2 norm overflowed f64",
+        ));
+    }
     if rhs_norm == 0.0 {
         return Ok((
             vec![0.0; n],
@@ -1204,6 +1308,12 @@ pub fn solve_k_pcg(
     }
     let mut p = z.clone();
     let mut rz = dot(&r, &z);
+    if !rz.is_finite() || rz <= 0.0 {
+        return Err(Refusal::new(
+            RefusalCode::NumericalCertificateFailed207,
+            "K-PCG initial preconditioned inner product non-positive or non-finite",
+        ));
+    }
     let mut kp = vec![0.0_f64; n];
 
     for iter in 1..=max_iters {
@@ -1221,6 +1331,12 @@ pub fn solve_k_pcg(
             r[i] -= alpha * kp[i];
         }
         let rel = det::sqrt(dot(&r, &r)) / rhs_norm;
+        if !rel.is_finite() {
+            return Err(Refusal::new(
+                RefusalCode::NumericalCertificateFailed207,
+                format!("K-PCG residual became non-finite at iter {iter}"),
+            ));
+        }
         if rel <= tol {
             return Ok((
                 x,
@@ -1315,6 +1431,8 @@ pub fn sample_spde_prior_with_factor(
     seed_root: u64,
     realization: u64,
 ) -> Result<Vec<f64>, Refusal> {
+    mesh.validate()?;
+    params.validate()?;
     let n = mesh.n_nodes();
     let z = draw_standard_normal_vec(seed_root, SPDE_PRIOR_PARTITION, 0, realization, n);
     let inv_tau = 1.0 / params.tau();
@@ -1340,6 +1458,8 @@ pub fn sample_spde_prior_pcg(
     rel_tol: Real,
     max_iters: usize,
 ) -> Result<Vec<f64>, Refusal> {
+    mesh.validate()?;
+    params.validate()?;
     let n = mesh.n_nodes();
     let z = draw_standard_normal_vec(seed_root, SPDE_PRIOR_PARTITION, 0, realization, n);
     let inv_tau = 1.0 / params.tau();
@@ -1362,6 +1482,8 @@ pub(crate) fn perturb_and_map_rhs(
     seed_root: u64,
     realization: u64,
 ) -> Result<Vec<f64>, Refusal> {
+    mesh.validate()?;
+    params.validate()?;
     let n = mesh.n_nodes();
     if diag_add.len() != n {
         return Err(Refusal::new(

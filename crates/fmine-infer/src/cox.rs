@@ -345,6 +345,8 @@ pub struct ThinnedCoxModel {
 impl ThinnedCoxModel {
     /// Validate mesh, SPDE hyperparameters, mineral-systems prior, and per-node observations.
     pub fn validate(&self) -> Result<Vec<f64>, Refusal> {
+        self.mesh.validate()?;
+        self.spde.validate()?;
         let n = self.mesh.n_nodes();
         if self.observations.len() != n {
             return Err(Refusal::new(
@@ -436,6 +438,34 @@ impl SplicedLognormalGpd {
         })
     }
 
+    /// Validate an existing [`SplicedLognormalGpd`] (guards against struct-literal bypass of `new`).
+    pub fn validate(&self) -> Result<(), Refusal> {
+        if !(self.mu_log_tonnes.is_finite()
+            && self.sigma_log_tonnes.is_finite()
+            && self.sigma_log_tonnes > 0.0
+            && self.splice_threshold_tonnes.is_finite()
+            && self.splice_threshold_tonnes > 0.0
+            && self.gpd_xi.is_finite()
+            && self.gpd_xi >= 0.0
+            && self.gpd_xi < 1.0
+            && self.gpd_beta.is_finite()
+            && self.gpd_beta > 0.0)
+        {
+            return Err(Refusal::new(
+                RefusalCode::OutsidePhysicalDomain109,
+                format!(
+                    "SplicedLognormalGpd requires finite mu, sigma>0, threshold>0, beta>0, xi in [0,1); got mu={}, sigma={}, u={}, beta={}, xi={}",
+                    self.mu_log_tonnes,
+                    self.sigma_log_tonnes,
+                    self.splice_threshold_tonnes,
+                    self.gpd_beta,
+                    self.gpd_xi
+                ),
+            ));
+        }
+        Ok(())
+    }
+
     /// Probability mass in the lognormal body $T \le u$: $p_{\text{body}} = \Phi((\ln u - \mu)/\sigma)$.
     #[must_use]
     pub fn body_probability(&self) -> f64 {
@@ -462,6 +492,7 @@ impl SplicedLognormalGpd {
 
     /// Exact inverse-CDF evaluation at $q \in (0, 1)$.
     pub fn quantile(&self, q: Real) -> Result<f64, Refusal> {
+        self.validate()?;
         let p = q.validate()?.get();
         if p <= 0.0 || p >= 1.0 {
             return Err(Refusal::new(
@@ -518,6 +549,7 @@ pub struct GradeTonnageMarkModel {
 impl GradeTonnageMarkModel {
     /// Validate mark parameters without clamping.
     pub fn validate(&self) -> Result<(), Refusal> {
+        self.tonnage.validate()?;
         if !(self.log_grade_mean.is_finite()
             && self.log_grade_sd.is_finite()
             && self.log_grade_sd > 0.0
@@ -1560,6 +1592,24 @@ pub fn query_polygon(
     polygon: &Polygon2D,
     config: &PolygonQueryConfig,
 ) -> Result<PolygonDecisionReport, Refusal> {
+    if config.mark_model.is_some() != config.economic_filter.is_some() {
+        return Err(Refusal::new(
+            RefusalCode::OutsidePhysicalDomain109,
+            "PolygonQueryConfig requires mark_model and economic_filter to be provided together",
+        ));
+    }
+    if config.tier_one.is_some() && config.mark_model.is_none() {
+        return Err(Refusal::new(
+            RefusalCode::OutsidePhysicalDomain109,
+            "PolygonQueryConfig tier_one requires both mark_model and economic_filter",
+        ));
+    }
+    if config.mark_model.is_some() && config.n_posterior_draws == 0 {
+        return Err(Refusal::new(
+            RefusalCode::OutsidePhysicalDomain109,
+            "PolygonQueryConfig with mark_model requires n_posterior_draws >= 1",
+        ));
+    }
     if let Some(m) = &config.mark_model {
         m.validate()?;
     }
@@ -1702,19 +1752,31 @@ pub fn query_polygon(
                 let u_t = ((rng.next_u64() >> 11) as f64 + 0.5) * (1.0 / ((1u64 << 53) as f64));
                 let u_g = ((rng.next_u64() >> 11) as f64 + 0.5) * (1.0 / ((1u64 << 53) as f64));
                 let u_z = ((rng.next_u64() >> 11) as f64 + 0.5) * (1.0 / ((1u64 << 53) as f64));
-                let tonnes = mark.tonnage.quantile_unchecked(u_t);
+                let tonnes = mark.tonnage.quantile(Real(u_t))?;
                 let z_t =
                     (det::ln(tonnes) - mark.tonnage.mu_log_tonnes) / mark.tonnage.sigma_log_tonnes;
                 let z_g = mark.grade_tonnage_corr * z_t + sqrt_one_minus_r2 * det::norm_ppf(u_g);
                 let grade = det::exp(mark.log_grade_mean + mark.log_grade_sd * z_g);
                 let depth = u_z * mark.max_depth_m;
                 let metal = tonnes * grade;
+                if !grade.is_finite() || !metal.is_finite() {
+                    return Err(Refusal::new(
+                        RefusalCode::NumericalCertificateFailed207,
+                        "compound Cox mark draw overflowed f64",
+                    ));
+                }
                 if metal >= filter.min_contained_metal
                     && grade >= filter.min_grade
                     && depth <= filter.max_depth_m
                 {
                     econ_passed_deposits += 1;
                     sum_metal += metal;
+                    if !sum_metal.is_finite() {
+                        return Err(Refusal::new(
+                            RefusalCode::NumericalCertificateFailed207,
+                            "compound Cox accumulated contained metal overflowed f64",
+                        ));
+                    }
                     if let Some(t1) = &config.tier_one
                         && metal >= t1.min_contained_metal
                     {
@@ -1728,6 +1790,12 @@ pub fn query_polygon(
             metals.push(sum_metal);
         }
         let mean_metal = metals.iter().sum::<f64>() / (n_draws as f64);
+        if !mean_metal.is_finite() {
+            return Err(Refusal::new(
+                RefusalCode::NumericalCertificateFailed207,
+                "compound Cox mean contained metal overflowed f64",
+            ));
+        }
         metals.sort_by(|a, b| a.total_cmp(b));
         let pass_rate = if total_sampled_deposits == 0 {
             0.0
@@ -1771,6 +1839,44 @@ pub fn query_polygon(
         enc.put_u8(1);
         enc.put_u64(canon_f64_bits(lo));
         enc.put_u64(canon_f64_bits(hi));
+    } else {
+        enc.put_u8(0);
+    }
+    if let Some(ing) = limiting_ingredient {
+        enc.put_u8(1);
+        let ing_tag: u8 = match ing {
+            Ingredient::Source => 1,
+            Ingredient::Energy => 2,
+            Ingredient::Pathway => 3,
+            Ingredient::Trap => 4,
+            Ingredient::Preservation => 5,
+            Ingredient::Cover => 6,
+        };
+        enc.put_u8(ing_tag);
+    } else {
+        enc.put_u8(0);
+    }
+    if let Some(ref cm) = contained_metal {
+        enc.put_u8(1);
+        enc.put_str(&cm.deck_id);
+        if let Some(ref tid) = cm.tier_one_definition_id {
+            enc.put_u8(1);
+            enc.put_str(tid);
+        } else {
+            enc.put_u8(0);
+        }
+        enc.put_u64(cm.n_draws as u64);
+        enc.put_u64(canon_f64_bits(cm.mean_contained_metal));
+        enc.put_u64(canon_f64_bits(cm.p10_contained_metal));
+        enc.put_u64(canon_f64_bits(cm.p50_contained_metal));
+        enc.put_u64(canon_f64_bits(cm.p90_contained_metal));
+        if let Some(p_t1) = cm.prob_at_least_one_tier_one {
+            enc.put_u8(1);
+            enc.put_u64(canon_f64_bits(p_t1));
+        } else {
+            enc.put_u8(0);
+        }
+        enc.put_u64(canon_f64_bits(cm.economic_mark_pass_rate));
     } else {
         enc.put_u8(0);
     }
@@ -2068,6 +2174,16 @@ pub fn apply_negative_drill_update(
     enc.put_u64(canon_f64_bits(target_prob_before));
     enc.put_u64(canon_f64_bits(target_prob_after));
     enc.put_u64(canon_f64_bits(mass_moved_elsewhere));
+    enc.put_u64(spec.detection_hypotheses.len() as u64);
+    for (h, &wp) in spec
+        .detection_hypotheses
+        .iter()
+        .zip(post_hyp_weights.iter())
+    {
+        enc.put_u64(canon_f64_bits(h.weight));
+        enc.put_u64(canon_f64_bits(h.hole_detection_prob));
+        enc.put_u64(canon_f64_bits(wp));
+    }
     let update_digest = blake3_hash(&enc.finish());
 
     Ok(SearchUpdate {
