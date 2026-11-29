@@ -8,11 +8,14 @@ license.workspace = true
 authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
-description = "Lodestar Bayesian inference engine: BitwisePortable NUTS, bijectors, reverse-mode AD, and Vehtari R-hat/ESS certificates (BD-232)"
+description = "Lodestar Bayesian inference engine: BitwisePortable NUTS, bijectors, reverse-mode AD, Vehtari R-hat/ESS certificates, and SPDE/GMRF thinned marked Cox posteriors (BD-232, BD-233)"
 
 [dependencies]
 fmine-core = { path = "../fmine-core" }
+fmine-crs = { path = "../fmine-crs" }
 fmine-evidence = { path = "../fmine-evidence" }
+fmine-explore = { path = "../fmine-explore" }
+fmine-numerics = { path = "../fmine-numerics" }
 
 [lints]
 workspace = true

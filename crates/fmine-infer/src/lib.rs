@@ -1,4 +1,4 @@
-//! Lodestar Bayesian inference engine (`BD-232`, plan §27.3, §28.3, §39, `FD-FJ-00`, `PO-TOUCH-4`).
+//! Lodestar Bayesian inference engine (`BD-232`, `BD-233`, plan §11.4, §27.3, §28.3, §39, `FD-FJ-00`, `PO-TOUCH-4`, `PO-LODE-1..6`).
 //! Determinism: BitwisePortable
 //!
 //! Provides:
@@ -12,11 +12,19 @@
 //!   windowed diagonal mass-matrix adaptation, and `Philox4x32-10` RNG streams (`BD-020`).
 //! - [`diagnostics`]: Vehtari et al. (2021) rank-normalized split-$\hat{R}$ (bulk + folded),
 //!   Bulk ESS, Tail ESS, E-BFMI, and fail-closed [`RhatEssCertificate`] (`PO-TOUCH-4`).
+//! - [`spde`]: 2D Lindgren–Rue–Lindström (2011) SPDE–Matérn($\nu = 1$) GMRF operators, sparse
+//!   AMD LDLᵀ assembly, matrix-free Jacobi-PCG, and Perturb-and-Map GMRF samplers (`BD-233`).
+//! - [`cox`]: thinned marked Cox point-process Laplace/INLA-lite solver (`LaplaceCertificate`,
+//!   `PO-LODE-4`), NUTS district fallback, spliced lognormal–GPD marks (`GB-05`), Manski bounds
+//!   (`GATE-LODE-P4`), polygon decision queries (`PO-LODE-2`, `PO-LODE-3`, `GB-03`, `GATE-LODE-P6`),
+//!   and typed `Cox`/`SingleTarget` negative-drilling search updates (`PO-LODE-6`, `GB-02`).
 
 pub mod ad;
 pub mod bijector;
+pub mod cox;
 pub mod diagnostics;
 pub mod nuts;
+pub mod spde;
 
 use std::collections::BTreeSet;
 
@@ -25,12 +33,28 @@ use fmine_evidence::{Refusal, RefusalCode};
 
 pub use ad::{LogDensity, Real, Tape, TapeLogDensity, Var};
 pub use bijector::Bijector;
+pub use cox::{
+    ContainedMetalSummary, CoxLaplaceFit, CoxLatentLogDensity, DetectionHypothesis,
+    EconomicMarkFilter, GATE_LODE_P4_MIN_DIGITIZED_FRACTION, GradeTonnageMarkModel,
+    IngredientProxy, LaplaceBackend, LaplaceCertificate, LaplaceConfig,
+    MANSKI_UNKNOWN_AREA_THRESHOLD, MineralSystemsPrior, NegativeDrillSpec, NodeObservation,
+    PolygonDecisionReport, PolygonQueryConfig, SearchMode, SearchUpdate, SplicedLognormalGpd,
+    ThinnedCoxModel, TierOneDefinition, apply_negative_drill_update,
+    detection_probability_from_hazard, fit_cox_laplace, fit_cox_nuts, query_polygon,
+};
 pub use diagnostics::{
     ChainRuntimeStats, DiagnosticFailure, DiagnosticThresholds, DiagnosticVerdict,
     ParameterDiagnostics, RhatEssCertificate, certify_chains, compute_ebfmi,
     compute_parameter_diagnostics,
 };
 pub use nuts::{NutsConfig, NutsResult, sample_nuts};
+pub use spde::{
+    MAX_MESH_NODES, PcgStats, Polygon2D, RegularMesh2D, SpdeParams, apply_k_matrix_free,
+    apply_q_matrix_free, assemble_k_csr, assemble_q_plus_diag_csr, check_same_crs, diag_q_exact,
+    half_quadratic_form_q, sample_laplace_posterior_pcg, sample_laplace_posterior_with_factor,
+    sample_spde_prior_direct, sample_spde_prior_pcg, sample_spde_prior_with_factor,
+    solve_hessian_pcg, solve_k_pcg,
+};
 
 /// Exact pinned `frankenjax` Git revision recorded in `franken-stack.lock` (`FD-FJ-00`).
 pub const FJ_PIN_REV: &str = "fa93fb775e1cd73471cd9b2b3e3a014762d1066c";

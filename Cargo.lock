@@ -861,7 +861,10 @@ name = "fmine-infer"
 version = "0.1.0"
 dependencies = [
  "fmine-core",
+ "fmine-crs",
  "fmine-evidence",
+ "fmine-explore",
+ "fmine-numerics",
 ]
 
 [[package]]
