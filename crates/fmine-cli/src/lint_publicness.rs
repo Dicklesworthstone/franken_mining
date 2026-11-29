@@ -601,7 +601,8 @@ pub(super) fn assess(
     for f in &lint.findings {
         let mut keys: BTreeSet<_> = f
             .source
-            .iter()
+            .as_deref()
+            .into_iter()
             .chain(f.candidates.iter())
             .map(family)
             .collect();

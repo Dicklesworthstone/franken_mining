@@ -740,7 +740,7 @@ fn copper_aisc_and_cost_of_sales_follow_registered_pound_denominators() {
                 report.to_json()
             );
             assert_eq!(
-                report.findings[0].source.as_ref().map(KeyedCell::to_json),
+                report.findings[0].source.as_deref().map(KeyedCell::to_json),
                 Some(source.to_json())
             );
             for changed in [
@@ -876,7 +876,7 @@ fn physical_equalities_use_canonical_units_and_displayed_percent_precision() {
             assert_eq!(finding.verdict, Verdict::Verified, "{}", report.to_json());
             assert_eq!(&text[finding.span.0..finding.span.1], amount);
             assert_eq!(
-                finding.source.as_ref().map(KeyedCell::to_json),
+                finding.source.as_deref().map(KeyedCell::to_json),
                 Some(claim.to_json())
             );
             let cited = text.replace(
@@ -1743,7 +1743,7 @@ fn report_binds_inputs_findings_and_exact_spans_without_copying_prose() {
     assert_eq!(report.draft_digest, sha256(draft.as_bytes()));
     let f = &report.findings[0];
     assert_eq!(&draft[f.span.0..f.span.1], f.raw);
-    assert_eq!(f.source.as_ref().expect("canonical source"), &c);
+    assert_eq!(f.source.as_deref().expect("canonical source"), &c);
     let json = report.to_json();
     assert!(json.contains("\"numbers\":\"1\""));
     assert!(json.contains("\"draft_sha256\""));
@@ -1778,7 +1778,7 @@ fn discovery_unique_claim_runs_the_same_exact_checks_and_preserves_spans() {
         assert_eq!(report.findings.len(), 1);
         let f = &report.findings[0];
         assert_eq!((f.mode, f.verdict), (LintMode::Discovered, expected));
-        assert_eq!(f.source.as_ref(), Some(&c));
+        assert_eq!(f.source.as_deref(), Some(&c));
         assert_eq!(
             f.claim_id.as_deref(),
             Some(c.claim.claim_id.to_string().as_str())

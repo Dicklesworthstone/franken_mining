@@ -124,8 +124,8 @@ pub struct LintFinding {
     pub verdict: Verdict,
     pub also: Vec<Verdict>,
     pub reason: &'static str,
-    /// The exact canonical source assertion, not a Claim manufactured from the draft.
-    pub source: Option<KeyedCell>,
+    /// The exact canonical source assertion, not a Claim manufactured from the draft. Boxed: most findings have none.
+    pub source: Option<Box<KeyedCell>>,
     pub later: Vec<KeyedCell>,
     /// All semantically matching candidates when discovery cannot choose uniquely. Numeric agreement
     /// never removes a competing candidate, and older registered vintages are not silently discarded.
@@ -150,7 +150,7 @@ impl LintFinding {
             js(self.reason),
             js(self.verdict.fix()),
             self.source
-                .as_ref()
+                .as_deref()
                 .map_or_else(|| "null".into(), KeyedCell::to_json),
             join_json(&self.later, KeyedCell::to_json),
             join_json(&self.candidates, KeyedCell::to_json),
@@ -827,7 +827,7 @@ fn finding(
         return f;
     };
     let claim = candidates[0];
-    f.source = Some(claim.clone());
+    f.source = Some(Box::new(claim.clone()));
     if claim.claim.check_id().is_err()
         || claim.claim.metric_key != claim.key.line.label
         || claim.claim.value_tag() != canonical_value_tag(&claim.key, &claim.claim.value)

@@ -95,7 +95,8 @@ fn finding_dates(finding: &LintFinding, snapshot: &HtmlClaimsReport) -> Result<S
     let mut ids = BTreeSet::new();
     let sources = finding
         .source
-        .iter()
+        .as_deref()
+        .into_iter()
         .chain(&finding.candidates)
         .chain(&finding.later)
         .filter(|cell| ids.insert(cell.claim.claim_id))

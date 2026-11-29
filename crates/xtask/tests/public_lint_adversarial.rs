@@ -131,7 +131,7 @@ fn old_claim_identity_cannot_verify_changed_values_or_semantics() {
             assert_eq!(finding.reason, "source_claim_identity_mismatch");
             assert_eq!(finding.claim_id.as_deref(), Some(original_id.as_str()));
             assert_eq!(
-                finding.source.as_ref().map(KeyedCell::to_json),
+                finding.source.as_deref().map(KeyedCell::to_json),
                 Some(changed.to_json())
             );
         }
