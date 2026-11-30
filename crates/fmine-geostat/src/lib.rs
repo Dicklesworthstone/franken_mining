@@ -14,6 +14,8 @@
 //! - [`fit`]: the fit. Sills are exact non-negative least squares; ranges come from Nelder–Mead over their
 //!   logarithms.
 //! - [`krige`]: ordinary kriging of points and discretised blocks, the declared estimator `DeclaredOk`.
+//! - [`multisupport`]: heteroscedastic multi-support block-covariance kriging for joint DD + BH conditioning
+//!   with product Gauss–Legendre quadrature and blasthole bias filtering (`BD-316`, plan §13.7).
 //! - [`sim`]: normal-score transform, `G-STRATA-11` physical-space regularization, Simple Kriging, keyed-stream
 //!   SGS and 3D continuous Turning-Bands simulation, `8×8×8` regenerate-don't-store bricks (`G-STRATA-5`),
 //!   `<= 64 B` SMU summaries, and variance-preserving soft-contact CRN blending (`BD-317`).
@@ -26,6 +28,7 @@ pub mod experimental;
 pub mod fit;
 pub mod krige;
 pub mod model;
+pub mod multisupport;
 pub mod samples;
 pub mod sim;
 pub mod validate;

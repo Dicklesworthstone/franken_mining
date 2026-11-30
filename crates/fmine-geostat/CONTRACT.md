@@ -7,7 +7,7 @@ Strata variography, kriging, conditional simulation and validation (`BD-237`, `B
 - **Layer:** K2
 - **Subsystem:** Strata
 - **LOC budget:** 40,000 planned / 46,000 ceiling
-- **Allowed Module Families:** `["error", "experimental", "fit", "krige", "model", "samples", "sim", "validate"]`
+- **Allowed Module Families:** `["error", "experimental", "fit", "krige", "model", "multisupport", "samples", "sim", "validate"]`
 
 ## 2. Inputs
 - Desurveyed traces (`fmine_drill::desurvey::Trace`) with each hole's composite set (`fmine_drill::composite::CompositeSet`), a domain code, the support to take (`fmine_claim::SpatialSupport`) and a rule for censored composites (`samples::Censored`: refuse, lower bound, upper bound or midpoint). Or a `samples::SampleSet` built directly: a CRS, one support, the hole names, and points with values.
@@ -69,7 +69,7 @@ Not applicable: no Claims are emitted, so no `EvidenceClass` or `KnowledgeState`
 - Planted mutants: dropping the positivity test in the NNLS, ignoring the 1/h² weights, skipping the identifiability check and skipping the edge check each fail a fit test; skipping the cells below in the neighbour search, not sorting the neighbours, swapping head and tail and narrowing the candidate lags each fail an experimental test. Removing Nelder–Mead's expansion step passes: it slows the search and leaves the answers.
 
 ## 10. Known gaps
-- Change-of-support parity estimators (DGM, UC, LUC), multivariate decorrelators (ILR, MAF, PPMT) and multi-support DD + BH heteroscedastic block-covariance kriging (`BD-316`) are not yet implemented; `sim` provides univariate normal-score transform, `G-STRATA-11` physical-space regularization, SGS, 3D Turning Bands, `8×8×8` brick regeneration and soft-contact CRN blending, and `validate` provides typed slope / `Estimator::Luc` validity checks.
+- Change-of-support parity estimators (DGM, UC, LUC) and multivariate decorrelators (ILR, MAF, PPMT) are not yet implemented; `sim` provides univariate normal-score transform, `G-STRATA-11` physical-space regularization, SGS, 3D Turning Bands, `8×8×8` brick regeneration and soft-contact CRN blending, `multisupport` provides heteroscedastic multi-support DD + BH block-covariance kriging with product Gauss–Legendre quadrature and blasthole bias drift (`BD-316`), and `validate` provides typed slope / `Estimator::Luc` validity checks (`BD-298`).
 - Kriging offers `DeclaredOk` (ordinary kriging) and point `simple_krige`; drift, external drift, octant search, per-hole limit, cross-validation and indicator kriging (`kt3d`'s other options) are not yet implemented. The neighbourhood search scans every sample for each target; there is no spatial index yet.
 - `GATE-STRATA-G2`'s 64-core throughput target (`10⁷` blocks × `100` realizations `≤ 3.3 min`) is not yet benchmarked on target hardware; the brick regeneration engine establishes bitwise reproducibility, face continuity, `G-STRATA-5` digest verification and `<= 64 B` SMU summaries.
 - Plan §13.1 calls `DeclaredOk`'s parity bit for bit. What is shown is agreement to rounding (10⁻¹⁰ against `kt3d` as distributed, 10⁻¹⁵ against a full-precision-π build), within GATE-STRATA-G1's 10⁻⁶ threshold: the system is solved by Cholesky where `kt3d` uses Gaussian elimination, so the bits differ.
@@ -87,6 +87,7 @@ Not applicable: no Claims are emitted, so no `EvidenceClass` or `KnowledgeState`
 - `model::{MAX_STRUCTURES, Shape, Rotation, Ranges, Structure, Model}`
 - `fit::{MAX_EVALUATIONS, RANGE_REACH, Weights, Range, RangeSpec, StructureSpec, Spec, Fit, fit}`
 - `krige::{MAX_NEIGHBOURS, MAX_DISCRETISATION, Search, BlockSupport, OkParams, Weight, Kriged, ordinary}`
+- `multisupport::{QuadratureOrder, ObservationSupport, ObservationSource, MultiSupportObservation, BiasMode, MultiSupportParams, MultiSupportWeight, MultiSupportKriged, support_covariance, multisupport_krige}`
 - `sim::{BRICK_EDGE, BRICK_NODES, MAX_TURNING_BANDS_LINES, MAX_BRICK_COORD, STRATA_BG_PARTITION_NAME, strata_bg_partition, background_rng_key, NormalScore, OriginalValue, GaussianMean, SignedDistanceM, TransitionWidthM, CrossCorrelation, TailModel, NormalScoreTransform, ValueSpace, SubCellNode, TransformedSubCell, RegularizedBlock, regularize_subcells, back_transform_and_regularize, ConditioningPoint, SkParams, SkResult, simple_krige, SgsConfig, SgsResult, sgs_simulate, TurningBandsConfig, TurningBandsField, TurningBandsResult, turning_bands_simulate, BrickCoord, BrickGridSpec, RegeneratedBrick, BrickRegenSpec, regenerate_brick, verify_brick_regeneration, brick_merkle_root, SmuSummary, SmuSummaryMeta, summarize_smu_ensemble, SoftContactSpec, blend_soft_contact, blend_soft_contact_fields}`
 - `validate::{SlopeScalar, GradeCutoff, DistanceM, RegressionSlope, RmaSlope, TypedSlope, RegressionSlopeThreshold, check_slope_against_regression_threshold, ValidationPair, CutoffDeviation, ValidationStats, ValidationPolicy, ValidationFailureReason, ValidationVerdict, EstimatorKind, LucValidityDomain, LucDomainMetrics, LucViolation, ValidityVerdict}`
 
@@ -125,3 +126,8 @@ Not applicable: no Claims are emitted, so no `EvidenceClass` or `KnowledgeState`
   - `validate::test_gb11_flip_passes_when_all_criteria_hold`
   - `validate::test_luc_validity_domain_enforces_all_four_e353_guards`
   - `validate::test_validation_refuses_degenerate_and_invalid_inputs`
+- `BD-316` (heteroscedastic multi-support DD + BH kriging, `tests/multisupport.rs`):
+  - `multisupport::test_gauss_legendre_segment_covariance_matches_analytical_exponential_integral`
+  - `multisupport::test_joint_dd_bh_kriging_passes_exact_synthetic_mass_conservation`
+  - `multisupport::test_heteroscedastic_error_downweights_noisy_blasthole_and_filter_eliminates_bh_bias`
+  - `multisupport::test_multisupport_refuses_non_identifiable_bh_only_bias_and_invalid_inputs`
