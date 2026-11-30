@@ -467,7 +467,7 @@ pub fn fold_slot(
 ///    `amount_minor`; strictly ordered `<= 8` dimensions; declared `unit_decimals`.
 /// 3. Exact MMR descent (`PO-BULL-3`): every embedded [`LeafInclusionProof`] hashes cleanly and
 ///    passes `fmine_ledger::mmr::verify_inclusion` against `row.source_digest`, and the proof
-///    amounts sum exactly to `row.amount_minor`.
+///    amounts sum exactly to `row.amount_minor`. A source line occurs once across all rows.
 /// 4. Exact folding (`FA-ACC-04`): folding `rows` by `LegKey` equals `summary_legs` identically
 ///    (any tampering or non-folding summary refuses with `FMINE-REF-101`).
 /// 5. Exact balance (`INV-005`): debits equal credits per currency unit (zero plugs).
@@ -527,6 +527,7 @@ pub fn verify_folded_batch(batch: &FoldedBatch) -> Result<Digest32, Refusal> {
     // Verify strictly increasing non-zero source digests, positive amounts, MMR inclusion proofs,
     // and recompute expected summary legs from detail rows.
     let mut prev_digest: Option<Digest32> = None;
+    let mut seen_leaf_keys = BTreeSet::new();
     let mut folded_map: BTreeMap<LegKey, i128> = BTreeMap::new();
     for row in &batch.rows {
         if row.source_digest == Digest32([0; 32]) {
@@ -581,6 +582,12 @@ pub fn verify_folded_batch(batch: &FoldedBatch) -> Result<Digest32, Refusal> {
                 ));
             }
             prev_leaf_key = Some(cur_leaf_key);
+            if !seen_leaf_keys.insert(cur_leaf_key) {
+                return Err(Refusal::new(
+                    RefusalCode::OutsidePhysicalDomain109,
+                    "proof source (ledger_batch_digest, movement_id, line_seq) already occurs in another detail row",
+                ));
+            }
             if lp.ledger_batch_digest == Digest32([0; 32]) || lp.amount_minor <= 0 {
                 return Err(Refusal::new(
                     RefusalCode::OutsidePhysicalDomain109,
@@ -1642,6 +1649,40 @@ mod tests {
 
         movement.lines.reverse();
         assert_eq!(fold_slot(&req, &[movement]).expect("reverse lines"), folded);
+    }
+
+    #[test]
+    fn test_workpaper_rejects_source_line_repeated_across_rows() {
+        let req = usd_request(FoldGranularity::PerMovementSlice);
+        let movement = balanced_pair("first", "CC1", "AU", "1410", "1000", 40, vec![]);
+        let folded = fold_slot(&req, &[movement]).expect("balanced slices");
+        let mut batch = folded.batches[0].clone();
+        let original = batch.rows[0].leaf_proofs[0].clone();
+        let repeated_row = &mut batch.rows[1];
+        let repeated = &mut repeated_row.leaf_proofs[0];
+        repeated.line_seq = original.line_seq;
+        repeated_row.source_digest = leaf_hash(&encode_leaf_payload(
+            &repeated_row.key,
+            &repeated.ledger_batch_digest,
+            &repeated.movement_id,
+            repeated.line_seq,
+            repeated.amount_minor,
+        ));
+        batch.rows.sort_by_key(|row| row.source_digest);
+        batch.batch_digest = compute_batch_digest(&batch);
+
+        let mut enc = Encoder::new_frame(FMT_POST_1_TAG, FMT_POST_1_VERSION);
+        encode_batch_body(&mut enc, &batch);
+        enc.put_fixed(batch.batch_digest.as_bytes());
+        let frame = enc.finish();
+        for result in [
+            verify_folded_batch(&batch).map(|_| ()),
+            decode_fmt_post_1(&frame).map(|_| ()),
+        ] {
+            let err = result.expect_err("the same ledger line cannot support two detail rows");
+            assert_eq!(err.code, RefusalCode::OutsidePhysicalDomain109.as_str());
+            assert!(err.what.contains("already occurs in another detail row"));
+        }
     }
 
     #[test]
