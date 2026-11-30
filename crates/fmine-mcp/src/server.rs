@@ -425,6 +425,9 @@ pub struct McpServerConfig {
     /// Optional server-owned path to the `FMT-MAC-1` clearance macaroon file forwarded by
     /// [`SubprocessFmineExecutor`] on socket-backed historical `claim trace` calls.
     pub clearance_token_path: Option<PathBuf>,
+    /// Optional server-pinned `fmined` Unix socket path. Required whenever `clearance_token_path`
+    /// is configured so an untrusted caller cannot redirect `--socket` to exfiltrate the macaroon.
+    pub allowed_fmined_socket: Option<PathBuf>,
     /// Deterministic timestamp (ns) bound to `clearance_token_path` and `AccessLog` records.
     pub token_now_ns: Option<i64>,
 }
@@ -445,6 +448,7 @@ impl McpServerConfig {
             risk_17_decision_id: None,
             require_risk_17_decision: false,
             clearance_token_path: None,
+            allowed_fmined_socket: None,
             token_now_ns: None,
         }
     }
@@ -498,9 +502,18 @@ impl McpServerConfig {
     /// Attaches the server-owned path to the `FMT-MAC-1` macaroon file forwarded on `--socket`
     /// historical `claim trace` calls. Preserves the verified `token_now_ns` established by
     /// [`Self::bind_caveated_token`] so the verification timestamp cannot drift after binding.
+    /// Pair with [`Self::with_allowed_fmined_socket`] so callers cannot redirect `--socket`.
     #[must_use]
     pub fn with_clearance_token_path(mut self, path: PathBuf) -> Self {
         self.clearance_token_path = Some(path);
+        self
+    }
+
+    /// Pins the single `fmined` Unix socket path callers may query via `--socket`. Mandatory when
+    /// [`Self::with_clearance_token_path`] is set so callers cannot exfiltrate server macaroons.
+    #[must_use]
+    pub fn with_allowed_fmined_socket(mut self, socket: PathBuf) -> Self {
+        self.allowed_fmined_socket = Some(socket);
         self
     }
 
@@ -550,10 +563,26 @@ impl<E: ToolExecutor> McpServer<E> {
                 ),
             ));
         }
+        if config
+            .allowed_fmined_socket
+            .as_ref()
+            .is_some_and(|p| p.as_os_str().is_empty())
+        {
+            return Err(Refusal::new(
+                RefusalCode::OutsidePhysicalDomain109,
+                "allowed_fmined_socket must be a non-empty path when configured",
+            ));
+        }
         if config.clearance_token_path.is_some() && config.token_now_ns.is_none() {
             return Err(Refusal::new(
                 RefusalCode::OutsidePhysicalDomain109,
                 "clearance_token_path requires token_now_ns to be set",
+            ));
+        }
+        if config.clearance_token_path.is_some() && config.allowed_fmined_socket.is_none() {
+            return Err(Refusal::new(
+                RefusalCode::OutsidePhysicalDomain109,
+                "clearance_token_path requires allowed_fmined_socket to pin the target fmined socket",
             ));
         }
         if config.require_risk_17_decision {
@@ -1179,9 +1208,40 @@ impl<E: ToolExecutor> McpServer<E> {
             );
         }
 
-        // 4. Read-only tool: validate args, record pre-read AccessEvent (§31.1), invoke executor,
-        //    enforce INV-002 & CATALOG refusal parity, and link any downstream refusal into AccessLog.
+        // 4. Read-only tool: validate args, enforce pinned `--socket`, record pre-read AccessEvent
+        //    (§31.1), invoke executor, enforce INV-002 & CATALOG refusal parity, and link any
+        //    downstream refusal into AccessLog.
         if let Err(r) = validate_safe_cli_args(&args) {
+            if let Err(lock_err) = self.audit_refusal_call(name, &args_digest, access_action, &r) {
+                return jsonrpc_ok(
+                    id,
+                    mcp_refusal_tool_result(tool.kind, &tool.verb_path, &lock_err),
+                );
+            }
+            return jsonrpc_ok(id, mcp_refusal_tool_result(tool.kind, &tool.verb_path, &r));
+        }
+        let requested_socket = match extract_requested_socket(&args) {
+            Ok(sock) => sock,
+            Err(r) => {
+                if let Err(lock_err) =
+                    self.audit_refusal_call(name, &args_digest, access_action, &r)
+                {
+                    return jsonrpc_ok(
+                        id,
+                        mcp_refusal_tool_result(tool.kind, &tool.verb_path, &lock_err),
+                    );
+                }
+                return jsonrpc_ok(id, mcp_refusal_tool_result(tool.kind, &tool.verb_path, &r));
+            }
+        };
+        if let Some(req_sock) = requested_socket
+            && let Some(ref allowed) = self.config.allowed_fmined_socket
+            && Path::new(req_sock) != allowed.as_path()
+        {
+            let r = Refusal::new(
+                RefusalCode::OutsidePhysicalDomain109,
+                "MCP tool --socket argument does not match this session's pinned allowed_fmined_socket",
+            );
             if let Err(lock_err) = self.audit_refusal_call(name, &args_digest, access_action, &r) {
                 return jsonrpc_ok(
                     id,
@@ -1280,6 +1340,50 @@ impl<E: ToolExecutor> McpServer<E> {
             }
         }
     }
+}
+
+fn extract_requested_socket(args: &[String]) -> Result<Option<&str>, Refusal> {
+    let mut found: Option<&str> = None;
+    let mut i = 0usize;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--socket" {
+            let Some(val) = args
+                .get(i + 1)
+                .map(String::as_str)
+                .filter(|s| !s.is_empty())
+            else {
+                return Err(Refusal::new(
+                    RefusalCode::OutsidePhysicalDomain109,
+                    "MCP tool argument --socket requires a non-empty socket path",
+                ));
+            };
+            if found.replace(val).is_some() {
+                return Err(Refusal::new(
+                    RefusalCode::OutsidePhysicalDomain109,
+                    "MCP tool argument --socket may be supplied at most once",
+                ));
+            }
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--socket=") {
+            if val.is_empty() {
+                return Err(Refusal::new(
+                    RefusalCode::OutsidePhysicalDomain109,
+                    "MCP tool argument --socket= requires a non-empty socket path",
+                ));
+            }
+            if found.replace(val).is_some() {
+                return Err(Refusal::new(
+                    RefusalCode::OutsidePhysicalDomain109,
+                    "MCP tool argument --socket may be supplied at most once",
+                ));
+            }
+            i += 1;
+        } else {
+            i += 1;
+        }
+    }
+    Ok(found)
 }
 
 fn parse_args_field(arguments: &BTreeMap<String, JsonValue>) -> Result<Vec<String>, Refusal> {

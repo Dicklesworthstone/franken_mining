@@ -30,7 +30,7 @@ Adit Model Context Protocol (MCP) surface and registry parity gate (`BD-244`, `I
 - `INV-010`: Bitwise-identical catalogue, schemas, parity reports, and JSON serializations (`BTreeMap` canonical key order).
 
 ## 5. Refusals
-- `FMINE-REF-109` (exit 3): malformed `registries/verbs.toml`, unknown cluster/tool name, forbidden CLI override flag (`--workspace`, `--format`, `--output`, `--clearance-token`, `--now-ns`, `--fmined-bin`, NUL byte), missing `idempotency_key` on `prepare_*`, or JSON size/depth/syntax error.
+- `FMINE-REF-109` (exit 3): malformed `registries/verbs.toml`, unknown cluster/tool name, forbidden CLI override flag (`--workspace`, `--format`, `--output`, `--clearance-token`, `--now-ns`, `--fmined-bin`, NUL byte), unpinned `clearance_token_path` without `allowed_fmined_socket`, duplicate or mismatched `--socket` redirect, missing `idempotency_key` on `prepare_*`, or JSON size/depth/syntax error.
 - `FMINE-REF-207` (exit 3): `INT-FMCP-001` parity gate failure, non-JSON/malformed `FMT-ENV-1` envelope from `fmine`, missing or `true` `INV-002` flag in a live response, or unregistered refusal code in a live response.
 - `FMINE-REF-301` (exit 7): caller session lacks required MNPI wall clearance (`INV-007`).
 - `FMINE-REF-302` (exit 7): caller session lacks required venture clearance (`INV-007`).

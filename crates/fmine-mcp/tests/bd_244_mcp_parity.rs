@@ -1136,6 +1136,70 @@ fn test_pilot_risk_17_gate_caveated_macaroon_binding_and_access_log_chain() {
         RefusalCode::OutsidePhysicalDomain109.as_str()
     );
 
+    // Bound clearance_token_path WITHOUT pinned allowed_fmined_socket refuses FMINE-REF-109 to
+    // prevent macaroon exfiltration to an attacker-supplied `--socket`.
+    let unpinned_sock_err = McpServer::new(
+        catalog.clone(),
+        McpServerConfig::pilot_read_only(root.clone(), Some("RISK-17-2026-01".into()))
+            .bind_caveated_token(&keyring, &ngm_tok, &labels, now_ns)
+            .expect("bind")
+            .with_clearance_token_path(root.join("pilot.mac")),
+        StubExecutor::new(StubMode::ValidOk),
+    )
+    .err()
+    .expect("clearance_token_path without allowed_fmined_socket must refuse");
+    assert_eq!(
+        unpinned_sock_err.code,
+        RefusalCode::OutsidePhysicalDomain109.as_str()
+    );
+
+    // Pinned socket blocks rogue `--socket` redirect and duplicate `--socket` with 0 executor calls.
+    let pinned_cfg = McpServerConfig::pilot_read_only(root.clone(), Some("RISK-17-2026-01".into()))
+        .bind_caveated_token(&keyring, &ngm_tok, &labels, now_ns)
+        .expect("bind")
+        .with_clearance_token_path(root.join("pilot.mac"))
+        .with_allowed_fmined_socket(PathBuf::from("/tmp/legit_fmined.sock"));
+    let pinned_srv = McpServer::new(
+        catalog.clone(),
+        pinned_cfg,
+        StubExecutor::new(StubMode::ValidOk),
+    )
+    .expect("pinned socket server boots");
+    for rogue_req in [
+        r#"{"jsonrpc":"2.0","id":40,"method":"tools/call","params":{"name":"fmine_claim_trace","arguments":{"args":["clm_1","--socket","/tmp/attacker.sock"]}}}"#,
+        r#"{"jsonrpc":"2.0","id":41,"method":"tools/call","params":{"name":"fmine_claim_trace","arguments":{"args":["clm_1","--socket","/tmp/legit_fmined.sock","--socket=/tmp/attacker.sock"]}}}"#,
+    ] {
+        let rep = parse_json(&pinned_srv.handle_message(rogue_req).expect("reply")).expect("json");
+        assert_eq!(
+            rep.get("result")
+                .and_then(|r| r.get("structuredContent"))
+                .and_then(|s| s.get("refusal"))
+                .and_then(|r| r.get("code"))
+                .and_then(JsonValue::as_str),
+            Some(RefusalCode::OutsidePhysicalDomain109.as_str())
+        );
+    }
+    assert_eq!(
+        pinned_srv.executor().call_count(),
+        0,
+        "rogue --socket redirect must never invoke executor"
+    );
+    let legit_rep = parse_json(
+        &pinned_srv
+            .handle_message(r#"{"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"fmine_claim_trace","arguments":{"args":["clm_1","--socket","/tmp/legit_fmined.sock"]}}}"#)
+            .expect("legit reply"),
+    )
+    .expect("json");
+    assert_eq!(
+        legit_rep
+            .get("result")
+            .and_then(|r| r.get("isError"))
+            .and_then(JsonValue::as_bool),
+        Some(false)
+    );
+    assert_eq!(pinned_srv.executor().call_count(), 1);
+    assert!(pinned_srv.verify_access_log_chain().expect("pinned chain"));
+
     assert!(srv.verify_access_log_chain().expect("verify chain"));
     let log = srv.access_log_snapshot().expect("log snapshot");
     assert_eq!(log.events().len(), 2);

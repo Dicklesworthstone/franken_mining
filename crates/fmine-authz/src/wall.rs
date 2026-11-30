@@ -1224,7 +1224,14 @@ impl DisclosureCalendar {
         }) {
             match latest {
                 None => latest = Some((r.at_utc_ns, r.event)),
-                Some((ts, _)) if r.at_utc_ns >= ts => latest = Some((r.at_utc_ns, r.event)),
+                Some((ts, prev))
+                    if r.at_utc_ns > ts
+                        || (r.at_utc_ns == ts
+                            && r.event == DisclosureEventKind::BlackoutStart
+                            && prev != DisclosureEventKind::BlackoutStart) =>
+                {
+                    latest = Some((r.at_utc_ns, r.event));
+                }
                 _ => {}
             }
         }
@@ -1402,6 +1409,13 @@ fn parse_toml_basic_string(raw: &str, line_no: usize) -> Result<String, AuthzErr
     let mut out = String::with_capacity(bytes.len() - 2);
     let mut chars = raw[1..raw.len() - 1].chars();
     while let Some(ch) = chars.next() {
+        if ch == '"' || ch.is_control() {
+            return Err(AuthzError::WireFormat {
+                detail: format!(
+                    "disclosure_calendar line {line_no}: unescaped quote or control character in string"
+                ),
+            });
+        }
         if ch == '\\' {
             match chars.next() {
                 Some('"') => out.push('"'),
@@ -1464,7 +1478,8 @@ impl<T> NonInterferenceObject<T> {
 
     /// Implements the `BD-348` purge rule: keep object `o` iff:
     /// 1. `effective_label_at(now_ns) <= clearance` in the confidentiality join-semilattice; AND
-    /// 2. for `Public` recipients, `o.is_public_filing || t_pub_ns.is_some_and(|cut| o.available_at_ns <= cut)`.
+    /// 2. for `Public` recipients, `o.available_at_ns <= now_ns` AND
+    ///    (`o.is_public_filing || t_pub_ns.is_some_and(|cut| o.available_at_ns <= cut)`).
     #[must_use]
     pub fn visible_to(
         &self,
@@ -1476,6 +1491,9 @@ impl<T> NonInterferenceObject<T> {
             return false;
         }
         if clearance.clearance.is_public() {
+            if self.available_at_ns > now_ns {
+                return false;
+            }
             return self.is_public_filing
                 || t_pub_ns.is_some_and(|cut| self.available_at_ns <= cut);
         }
@@ -1733,12 +1751,48 @@ where
         };
     }
 
-    // 4. Divergence detected: find an inclusion-minimal influencing set from `hidden_view`.
-    let influencers = if hidden_view.is_empty() {
-        Vec::new()
+    // 4. Divergence detected: first confirm `eval` is deterministic on `purged_view` itself so a
+    //    secretly non-deterministic verb cannot falsely blame innocent hidden records.
+    let purged_recheck = if hidden_view.is_empty() {
+        false
     } else {
-        find_minimal_influencers(&purged_view, &hidden_view, out_purged.digest(), &eval)
+        eval(&purged_view).digest() == out_purged.digest()
     };
+    if hidden_view.is_empty() || !purged_recheck {
+        wall_log.record(
+            req.now_ns,
+            req.clearance,
+            AccessAction::PublicExport,
+            format!("ni-nondet-runtime:{}:{}", req.verb, req.recipient_id),
+            Vec::new(),
+            Vec::new(),
+            AccessDecision::Refused(RefusalCode::MnpiWall301),
+        );
+        let audit = BoundaryCheckRecord {
+            verb: req.verb.to_string(),
+            recipient: req.recipient_id.to_string(),
+            clearance: clearance_summary,
+            t_pub_ns: req.t_pub_ns,
+            digest_full: Some(full_hex),
+            digest_purged: Some(purged_hex),
+            verdict: "refused_nondeterministic",
+            n_influencers: 0,
+        };
+        return NonInterferenceVerdict::Refused {
+            refusal: Refusal::new(
+                RefusalCode::MnpiWall301,
+                format!(
+                    "verb '{}' produced diverging digests across identical store views and was refused at the wall boundary (BD-348)",
+                    req.verb
+                ),
+            ),
+            audit,
+        };
+    }
+
+    // 5. True interference detected: find an inclusion-minimal influencing set from `hidden_view`.
+    let influencers =
+        find_minimal_influencers(&purged_view, &hidden_view, out_purged.digest(), &eval);
 
     let refusal_code = classify_influencer_refusal(&influencers, req.clearance, req.now_ns);
     let (inf_walls, inf_ventures) = collect_labels(&influencers, req.now_ns);
@@ -1780,17 +1834,10 @@ where
     };
 
     // Outbound refusal NEVER discloses hidden object IDs, contents, or influencer counts.
-    let detail = if hidden_view.is_empty() {
-        format!(
-            "verb '{}' produced diverging digests across identical store views and was refused at the wall boundary (BD-348)",
-            req.verb
-        )
-    } else {
-        format!(
-            "output of verb '{}' depends on records outside recipient clearance or public cut and was refused at the wall boundary (BD-348)",
-            req.verb
-        )
-    };
+    let detail = format!(
+        "output of verb '{}' depends on records outside recipient clearance or public cut and was refused at the wall boundary (BD-348)",
+        req.verb
+    );
     NonInterferenceVerdict::Refused {
         refusal: Refusal::new(refusal_code, detail),
         audit,
@@ -2725,8 +2772,41 @@ source_sha256 = "000000000000000000000000000000000000000000000000000000000000000
         assert!(synthetic_cal.in_blackout("syn", t_mid_bo));
         assert!(!synthetic_cal.in_blackout("syn", t_after_bo));
 
-        // 4. Malformed calendars fail closed (bad schema, bad sha256, unknown key, duplicate row).
+        // Exact timestamp tie between blackout_start and blackout_end fails closed (in_blackout == true).
+        let tie_cal = DisclosureCalendar::parse(
+            r#"
+schema = "fmine.disclosure_calendar/1"
+calendar_epoch = 1
+
+[[row]]
+issuer = "tie"
+event = "blackout_start"
+period = "2026Q3"
+at = "2026-10-01T00:00:00Z"
+source_locator = "tie_policy.pdf"
+source_sha256 = "0000000000000000000000000000000000000000000000000000000000000001"
+
+[[row]]
+issuer = "tie"
+event = "blackout_end"
+period = "2026Q3"
+at = "2026-10-01T00:00:00Z"
+source_locator = "tie_policy.pdf"
+source_sha256 = "0000000000000000000000000000000000000000000000000000000000000002"
+"#,
+        )
+        .expect("parse tie cal");
+        let t_tie = parse_rfc3339_utc_ns("2026-10-01T00:00:00Z").expect("tie");
+        assert!(tie_cal.in_blackout("tie", t_tie));
+
+        // 4. Malformed calendars fail closed (bad schema, bad sha256, unknown key, unescaped inner quote, duplicate row).
         assert!(DisclosureCalendar::parse("schema = \"wrong\"\ncalendar_epoch = 1\n").is_err());
+        assert!(
+            DisclosureCalendar::parse(
+                "schema = \"fmine.disclosure_calendar/1\"\ncalendar_epoch = 1\n[[row]]\nissuer = \"a\" junk \"b\"\nevent = \"annual\"\nperiod = \"2025\"\nat = \"2026-02-05T00:00:00Z\"\nsource_locator = \"x\"\nsource_sha256 = \"0000000000000000000000000000000000000000000000000000000000000001\"\n"
+            )
+            .is_err()
+        );
         assert!(
             DisclosureCalendar::parse(
                 "schema = \"fmine.disclosure_calendar/1\"\ncalendar_epoch = 1\n[[row]]\nissuer = \"a\"\nevent = \"annual\"\nperiod = \"2025\"\nat = \"2026-02-05T00:00:00Z\"\nsource_locator = \"x\"\nsource_sha256 = \"NOTHEX\"\n"
@@ -2831,6 +2911,18 @@ source_sha256 = "000000000000000000000000000000000000000000000000000000000000000
                 .map(|o| o.object_id.as_str())
                 .collect();
         assert_eq!(purged_pub, vec!["pub_q2_site_a", "pub_q2_site_b"]);
+
+        // Future-dated public filing (available_at_ns > now_ns) must NOT be visible before now_ns.
+        let future_filing = NonInterferenceObject {
+            object_id: "pub_future_q4".to_string(),
+            label: Confidentiality::public(),
+            disclosure: None,
+            available_at_ns: now_ns + 1_000,
+            is_public_filing: true,
+            payload: ("Site A", 999i64, false),
+        };
+        assert!(!future_filing.visible_to(&pub_clearance, now_ns, Some(t_pub)));
+        assert!(future_filing.visible_to(&pub_clearance, now_ns + 1_000, Some(t_pub)));
 
         let mut wall_log = AccessLog::new();
 
@@ -2975,6 +3067,24 @@ source_sha256 = "000000000000000000000000000000000000000000000000000000000000000
             }
             NonInterferenceVerdict::Crosses { .. } => {
                 panic!("duplicate object_id must refuse");
+            }
+        }
+        // 7. Secretly non-deterministic eval declared as Deterministic is detected on the purged
+        //    re-check and refused as `refused_nondeterministic` with 0 blamed hidden influencers.
+        let calls = std::cell::Cell::new(0u64);
+        let flaky_verdict = check_wall_non_interference(&objects, &pub_req, &mut wall_log, |_| {
+            let n = calls.get();
+            calls.set(n + 1);
+            BoundaryOutput::from_bytes(format!("flaky_call={n}").into_bytes())
+        });
+        match flaky_verdict {
+            NonInterferenceVerdict::Refused { refusal, audit } => {
+                assert_eq!(refusal.code, RefusalCode::MnpiWall301.as_str());
+                assert_eq!(audit.verdict, "refused_nondeterministic");
+                assert_eq!(audit.n_influencers, 0);
+            }
+            NonInterferenceVerdict::Crosses { .. } => {
+                panic!("secretly non-deterministic eval must be refused");
             }
         }
         assert!(wall_log.verify_chain());

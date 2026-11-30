@@ -472,14 +472,16 @@ mod onu6_e2e {
         .expect("pilot slice must refuse without RISK-17 decision id");
         assert_eq!(r17_err.code, RefusalCode::MissingHumanToken304.as_str());
 
-        // Configure pilot read-only MCP server with recorded RISK-17 decision id + caveated agent token.
+        // Configure pilot read-only MCP server with recorded RISK-17 decision id, caveated agent
+        // token, and pinned `fmined` socket (preventing macaroon exfiltration via `--socket`).
         let pilot_cfg = McpServerConfig::pilot_read_only(
             root.clone(),
             Some("RISK-17-PILOT-SYNTH-2026-01".to_string()),
         )
         .bind_caveated_token(&keyring, &agent_mac, &labels, now_ns)
         .expect("bind agent macaroon")
-        .with_clearance_token_path(agent_tok_path.clone());
+        .with_clearance_token_path(agent_tok_path.clone())
+        .with_allowed_fmined_socket(sock_path.clone());
 
         let mcp = McpServer::new(
             catalog.clone(),
@@ -783,6 +785,34 @@ mod onu6_e2e {
             Some(RefusalCode::VentureWall302.as_str())
         );
 
+        // Rogue `--socket` redirect is refused fail-closed (FMINE-REF-109) before any IPC or
+        // macaroon forwarding occurs.
+        let rogue_sock_args = vec![
+            "clm_pilot_recovery_q1".to_string(),
+            "--socket".to_string(),
+            dir.join("attacker.sock").display().to_string(),
+            "--cell".to_string(),
+            ngm_cell.to_string(),
+        ];
+        let rogue_resp = parse_json(
+            &mcp.handle_message(&mcp_tools_call_req(
+                32,
+                "fmine_claim_trace",
+                &rogue_sock_args,
+            ))
+            .expect("rogue socket reply"),
+        )
+        .expect("parse rogue socket reply");
+        assert_eq!(
+            rogue_resp
+                .get("result")
+                .and_then(|r| r.get("structuredContent"))
+                .and_then(|s| s.get("refusal"))
+                .and_then(|r| r.get("code"))
+                .and_then(JsonValue::as_str),
+            Some(RefusalCode::OutsidePhysicalDomain109.as_str())
+        );
+
         // Clean shutdown of live `fmined` socket server.
         let _ = FminedClient::send_request(&sock_path, "{\"op\":\"shutdown\"}");
         server_thread.join().expect("fmined socket server join");
@@ -823,8 +853,9 @@ mod onu6_e2e {
             "venture wall refusal must leave an AccessEvent in MCP AccessLog"
         );
         let audit_records = mcp.call_audit_records().expect("audit records");
-        // 7 MCP tools/call invocations: forced prepare, show, why, trace, ngm trace, mnpi trace, kibali trace.
-        assert_eq!(audit_records.len(), 7);
+        // 8 MCP tools/call invocations: forced prepare, show, why, trace, ngm trace, mnpi trace,
+        // kibali trace, and rogue --socket redirect refusal.
+        assert_eq!(audit_records.len(), 8);
         for rec in &audit_records {
             let line_json = rec.to_json();
             assert!(line_json.get("tool").and_then(JsonValue::as_str).is_some());

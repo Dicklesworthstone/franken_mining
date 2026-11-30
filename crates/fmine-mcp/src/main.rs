@@ -14,7 +14,7 @@ use fmine_mcp::{
 };
 
 fn usage() -> &'static str {
-    "Usage: fmine-mcp [--workspace <dir>] [--fmine-bin <path>] [--fmined-bin <path>] [--cluster <name>]... [--read-only] [--risk-17-decision <id>] [--require-risk-17] [--list-clusters | --check-parity]"
+    "Usage: fmine-mcp [--workspace <dir>] [--fmine-bin <path>] [--fmined-bin <path>] [--fmined-socket <path>] [--cluster <name>]... [--read-only] [--risk-17-decision <id>] [--require-risk-17] [--list-clusters | --check-parity]"
 }
 
 fn default_fmine_bin() -> PathBuf {
@@ -34,6 +34,7 @@ fn run() -> Result<u8, (u8, String)> {
         .map_err(|e| (3u8, format!("failed to resolve current directory: {e}")))?;
     let mut fmine_bin = default_fmine_bin();
     let mut fmined_bin: Option<PathBuf> = None;
+    let mut allowed_fmined_socket: Option<PathBuf> = None;
     let mut exposure_mode = ExposureMode::FullPrepare;
     let mut clusters: BTreeSet<String> = BTreeSet::new();
     let mut risk_17_decision_id: Option<String> = None;
@@ -74,6 +75,15 @@ fn run() -> Result<u8, (u8, String)> {
                     ));
                 };
                 fmined_bin = Some(PathBuf::from(val));
+            }
+            "--fmined-socket" => {
+                let Some(val) = args.next().filter(|s| !s.trim().is_empty()) else {
+                    return Err((
+                        2,
+                        format!("--fmined-socket requires a non-empty path\n{}", usage()),
+                    ));
+                };
+                allowed_fmined_socket = Some(PathBuf::from(val));
             }
             "--cluster" => {
                 let Some(val) = args.next().filter(|s| !s.trim().is_empty()) else {
@@ -192,6 +202,7 @@ fn run() -> Result<u8, (u8, String)> {
         workspace_data_label: Confidentiality::public(),
         risk_17_decision_id,
         require_risk_17_decision,
+        allowed_fmined_socket,
         ..McpServerConfig::public_read_only(PathBuf::new())
     };
     let mut executor = SubprocessFmineExecutor::new(fmine_bin);
