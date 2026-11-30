@@ -749,7 +749,16 @@ The public lane of M0 (`fmine assure public`).
   - **Size:** the real payload is about 7.3 MB.
   - **Not yet:**
     - totals and census counts as count citations;
-    - the uncited-number validator (S2).
+    - automatic strict validation of every command's entire payload (S2).
+  - DESIGN (BD-329.S2): `citation::uncited` audits serialized JSON through the existing bounded parser.
+    A saved `fmine.env.v1` envelope selects its required object payload; paths retain the `$.payload`
+    prefix. Raw payloads start at `$`. Numeric leaves require extracted source locators and matching
+    declared digests, or registered versioned rules and source input locators. `ledger.instance_count`
+    recomputes whole or family/state-filtered counts over the payload's canonical identity population,
+    including legitimate zero counts. Malformed JSON, duplicate sources, mixed citation modes and
+    numbers hidden in explanatory prose remain explicit findings. The audit reads no referenced files
+    and does not establish source authenticity or derived arithmetic. The CLI's `check citations`
+    exposes the audit while legacy payload migration remains incomplete.
 - **Structured states** (bd-sjrh.1 part 1):
   - `aisc::{RefusedReason, NotPublishedReason}`: each has a unique snake_case `code()` and a `why()` text with no
     digits.
@@ -1358,7 +1367,8 @@ Every retained numeric issuer assertion is `Assertion { source: Issuer }` (`Know
   emits assurance, table-check or challenge output; changing their Mine Stats source identities also
   refuses. Historical M0 certificate frames and valid report bytes are unchanged. This is integrity
   checking against the original assessment, not an independent solver replay or a public-data gate.
-  The full all-verb JSON uncited-number validator remains open.
+  The serialized audit is separately available through `citation::uncited`; automatic strict
+  enforcement for every verb remains open until their uncited payload fields have migrated.
 - DESIGN (BD-331.S8): the cross-vintage ledger projects each later source appearance against its earliest
   registered release into a separate numeric denominator. Unchanged numbers are state i; verified stated
   and reconstructed silent restatements are distinct state ii explanations; source assertion conflicts

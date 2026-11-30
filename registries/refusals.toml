@@ -348,3 +348,13 @@ status = "proposed"
 plan_text = "frozen record mutation attempted"
 what = "Frozen record mutation attempted"
 fix = "Append a new, timestamped record; a frozen record is never changed."
+
+[[refusal]]
+code = "FMINE-REF-508"
+family = "5xx"
+key = "uncited_output"
+exit_code = 8
+status = "proposed"
+plan_text = "output contains an uncited number or an invalid numeric citation"
+what = "Output contains an uncited number or an invalid numeric citation"
+fix = "Inspect the reported JSON paths and retain each value's source digest and locator or registered derivation and inputs."

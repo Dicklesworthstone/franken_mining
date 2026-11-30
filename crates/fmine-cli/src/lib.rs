@@ -182,6 +182,8 @@ pub enum CliCommand {
     CheckDrillRelease(PathBuf),
     /// Compare three timing conventions over a cited developer cash-flow schedule.
     CheckDeveloperNpv(PathBuf),
+    /// Audit the numeric citations in a saved JSON payload or envelope (BD-329.S2).
+    CheckCitations(PathBuf),
     /// Screen a pack of local drill-release and developer NPV worksheets.
     ScreenTarget {
         docs: PathBuf,
@@ -715,6 +717,7 @@ fn verb_hint(args: &[String]) -> &'static str {
                         "--json" => next += 1,
                         "drill-release" => return capital::drill_release::VERB,
                         "developer-npv" => return capital::npv_replay::VERB,
+                        "citations" => return tables::CITATIONS_VERB,
                         _ => break,
                     }
                 }
@@ -1332,6 +1335,7 @@ pub fn parse_args(
             | "decide hindcast"
             | capital::drill_release::VERB
             | capital::npv_replay::VERB
+            | tables::CITATIONS_VERB
             | screen_target::VERB
             | "compare"
             | "plan pit"
@@ -1383,6 +1387,17 @@ pub fn parse_args(
             }
             "decide hindcast" => CliCommand::CapitalHindcast(capital::hindcast::parse(&words)?),
             screen_target::VERB => screen_target::parse(&words)?,
+            tables::CITATIONS_VERB => match words.as_slice() {
+                [check, citations, path]
+                    if check == "check"
+                        && citations == "citations"
+                        && !path.trim().is_empty()
+                        && !path.starts_with("--") =>
+                {
+                    CliCommand::CheckCitations(path.into())
+                }
+                _ => return Err("expected 'fmine check citations <payload.json>'".into()),
+            },
             capital::drill_release::VERB | capital::npv_replay::VERB => match words.as_slice() {
                 [check, mode, path]
                     if check == "check"
@@ -2488,10 +2503,13 @@ fn track_record_envelope(
     }
 }
 
+fn to_doctor() -> Vec<NextAction> {
+    vec![NextAction::new("fmine doctor", DOCTOR_WHY)]
+}
+
 /// Executes a parsed `CliCommand` against `workspace_root` and returns an `FMT-ENV-1` `Envelope`.
 #[must_use]
 pub fn execute_command(cmd: &CliCommand, workspace_root: &Path) -> Envelope {
-    let to_doctor = || vec![NextAction::new("fmine doctor", DOCTOR_WHY)];
     match cmd {
         CliCommand::DrillDesurvey(command) => drill::execute(command, workspace_root),
         CliCommand::DrillComposite(command) => drill::execute_composite(command, workspace_root),
@@ -2568,6 +2586,7 @@ pub fn execute_command(cmd: &CliCommand, workspace_root: &Path) -> Envelope {
             capital::drill_release::execute(path, workspace_root)
         }
         CliCommand::CheckDeveloperNpv(path) => capital::npv_replay::execute(path, workspace_root),
+        CliCommand::CheckCitations(path) => tables::check_citations(path, workspace_root),
         CliCommand::ScreenTarget { docs, table_as_of } => {
             screen_target::execute(docs, workspace_root, table_as_of.as_deref())
         }
@@ -3068,6 +3087,8 @@ pub fn execute_command(cmd: &CliCommand, workspace_root: &Path) -> Envelope {
             payload.push_str(forecast_candidate::ROBOT_DOCS_JSON);
             payload.push_str(",\"forecast_record_check\":");
             payload.push_str(forecast_preflight::ROBOT_DOCS_JSON);
+            payload.push_str(",\"citation_check\":");
+            payload.push_str(tables::CITATIONS_DOCS_JSON);
             payload.push_str(concat!(
                 ",\"table_checks\":{\"schema\":\"fmine.table-check.v1\",",
                 "\"workbooks\":\"Existing assurance identities, source citations and ledger certificate\",",

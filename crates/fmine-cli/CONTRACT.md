@@ -7,6 +7,15 @@ The `fmine` CLI binary and command-execution library (`WP-06`, `BD-111`–`BD-11
 - **Layer:** U
 - **Subsystem:** Adit
 
+- DESIGN (BD-329.S2). `check citations <payload.json>` audits a bounded saved JSON payload, or the
+  object payload of an `fmine.env.v1` envelope, with `fmine_public::citation::uncited`. Its exact input
+  bytes are SHA-256 bound. A clean structural audit exits zero; malformed JSON, naked numbers and
+  unsupported citations refuse with `FMINE-REF-508`, exit eight, retaining every deterministic JSON
+  path in `payload.findings` and Markdown. Missing or unreadable inputs retain `FMINE-REF-506`.
+  The schema is `fmine.citation-check.v1`; `robot-docs` and the registered verb describe its scope.
+  This command does not read referenced source files or establish source authenticity or arithmetic
+  correctness. Existing payloads retain explicit migration gaps; a clean all-verb gate is not claimed.
+
 - DESIGN (BD-295, plan §20.8). `metrics stock-value --input <worksheet.toml>` reads one SHA-256-bound
   one-metal USD worksheet. It joins explicit opening costs and ordered stock movements to selected
   manual or scheduled recovery terms through the existing custody and valuation engines. The exact

@@ -13,7 +13,9 @@ use crate::aisc::{
 };
 use crate::js;
 
+mod output;
 mod validation;
+pub use output::{MAX_CITATION_JSON_BYTES, uncited};
 pub(crate) use validation::MineStatsAssessmentBinding;
 pub use validation::{CitationFinding, report_findings, validate_report};
 
@@ -28,9 +30,17 @@ pub const RESIDUAL: &str = "aisc.footing.residual";
 pub const RATE_INTERVAL: &str = "aisc.rate_interval";
 /// How many of the listed cells hold a number.
 pub const COUNT: &str = "ledger.count";
+/// Number of identity records selected from the payload's complete `instances` array.
+pub const INSTANCE_COUNT: &str = "ledger.instance_count";
 
 /// The registered derivation rules.
-pub const RULES: [&str; 4] = [COMPONENT_SUM, RESIDUAL, RATE_INTERVAL, COUNT];
+pub const RULES: [&str; 5] = [
+    COMPONENT_SUM,
+    RESIDUAL,
+    RATE_INTERVAL,
+    COUNT,
+    INSTANCE_COUNT,
+];
 
 /// One cited number.
 #[derive(Debug, Clone, PartialEq, Eq)]
