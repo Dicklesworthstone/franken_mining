@@ -29,7 +29,7 @@ mod gate_robot_01 {
     use fmine_evidence::{Refusal, RefusalCode};
     use fmine_ledger::batch::{DeltaBatch, DeltaKind, DeltaOp, FMT_LEDGER_V2};
     use fmine_mcp::{
-        JsonValue, McpServer, McpServerConfig, ToolExecutor, ToolInvocationOutput,
+        ExposureMode, JsonValue, McpServer, McpServerConfig, ToolExecutor, ToolInvocationOutput,
         load_workspace_mcp_catalog, parse_json, to_canonical_json, validate_fmt_env_1_json,
         validate_safe_cli_args,
     };
@@ -760,11 +760,12 @@ mod gate_robot_01 {
         )
         .expect("build ReadOnlyPilot MCP server");
 
-        let full_cfg = McpServerConfig::public_read_only(root.clone())
+        let mut full_cfg = McpServerConfig::public_read_only(root.clone())
             .bind_caveated_token(&keyring, &agent_mac, &labels, now_ns)
             .expect("bind agent macaroon for FullPrepare")
             .with_clearance_token_path(agent_tok_path)
             .with_allowed_fmined_socket(sock_path.clone());
+        full_cfg.exposure_mode = ExposureMode::FullPrepare;
         let full_prepare_mcp = McpServer::new(
             catalog,
             full_cfg,
