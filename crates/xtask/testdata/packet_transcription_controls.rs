@@ -209,7 +209,17 @@ fn pdf_context_mismatch_never_claims_a_numeric_discrepancy() {
         ("unit", "Mlb"),
         ("period", "2029"),
     ] {
-        let packets = pdf_packets(&fixture(&["5.2", "61"], Some(context)).report);
+        let mut f = fixture(&["5.2", "61"], Some(context));
+        let t = f
+            .report
+            .transcriptions
+            .as_ref()
+            .expect("loader checked both documents");
+        assert_eq!(
+            t.tie, None,
+            "no rounding model across incompatible {context:?}"
+        );
+        let packets = pdf_packets(&f.report);
         assert_eq!(packets.len(), 1);
         assert_eq!(packets[0].findings[0].state, "quantity_context_mismatch");
         assert!(packets[0].to_json().contains("\"rounding\":null"));
@@ -219,11 +229,50 @@ fn pdf_context_mismatch_never_claims_a_numeric_discrepancy() {
                 .contains("\"numeric_comparability\":\"not_established\"")
         );
         assert!(packets[0].to_json().contains(&js(context.1)));
+
+        // Replaying a valid same-context numeric finding against these rows must fail.
+        let forged = fixture(&["5.2", "61"], None)
+            .report
+            .transcriptions
+            .expect("control")
+            .tie;
+        f.report.transcriptions.as_mut().expect("report").tie = forged;
+        assert_eq!(
+            packets_from_report(&f.report)
+                .expect_err("forged comparison")
+                .code,
+            "FMINE-REF-208"
+        );
     }
     let packets = pdf_packets(&fixture(&["5.2", "5.2"], Some(("basis", "consolidated"))).report);
     assert_eq!(
         packets[0].findings[0].state, "quantity_context_mismatch",
         "matching digits do not establish comparable quantities"
+    );
+}
+
+#[test]
+fn pdf_bounds_also_participate_in_quantity_context() {
+    let f = fixture(
+        &["5.2", "at most 40", "61"],
+        Some(("basis", "consolidated")),
+    );
+    let t = f.report.transcriptions.as_ref().expect("loaded");
+    assert!(
+        t.tie.is_none(),
+        "filtering out the differently scoped bound would leave a false numeric conflict"
+    );
+    let packets = pdf_packets(&f.report);
+    assert_eq!(packets.len(), 1);
+    assert_eq!(packets[0].findings[0].state, "quantity_context_mismatch");
+    assert_eq!(
+        packets[0]
+            .transcription_evidence
+            .as_ref()
+            .expect("all readings")
+            .assertions
+            .len(),
+        3
     );
 }
 

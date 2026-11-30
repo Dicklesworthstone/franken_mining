@@ -251,6 +251,48 @@ mod tests {
     }
 
     #[test]
+    fn mixed_basis_key_is_cited_without_changing_independent_convention_findings() {
+        let source = workspace("mixed-context-control", &rows());
+        let expected = run(&source)
+            .expect("control")
+            .transcriptions
+            .expect("readings");
+        let mut mixed = rows();
+        for reader in ["reader_a", "reader_b"] {
+            mixed.push(entry(
+                reader,
+                "Deck.pdf",
+                13,
+                "Production",
+                "7.25",
+                "production",
+            ));
+            mixed.push(
+                entry(reader, "Mda.pdf", 70, "Production", "29.50", "production")
+                    .replace("attributable", "consolidated"),
+            );
+        }
+        let source = workspace("mixed-context", &mixed);
+        let report = run(&source).expect("mixed context");
+        let t = report.transcriptions.as_ref().expect("readings");
+        assert_eq!(t.agreement.accepted.len(), 6);
+        assert_eq!(
+            t.tie, expected.tie,
+            "an unrelated context mismatch must not train the rounding model"
+        );
+        let json = transcription_json(Some(t));
+        assert!(json.contains(concat!(
+            "\"quantity_context_mismatches\":[{\"quantity\":\"production\",\"assertions\":[",
+            "{\"at\":\"Deck.pdf:p13:Reserves roll-forward:Production/2030\",\"unit\":\"Moz\",",
+            "\"basis\":\"attributable\",\"period\":\"2030\"},",
+            "{\"at\":\"Mda.pdf:p70:Reserves roll-forward:Production/2030\",\"unit\":\"Moz\",",
+            "\"basis\":\"consolidated\",\"period\":\"2030\"}]}]"
+        )));
+        assert!(!json.contains("7.25") && !json.contains("29.50"));
+        assert!(report.to_json().contains(&json));
+    }
+
+    #[test]
     fn test_irreconcilable_quantity_is_a_conflict_and_left_out() {
         // E692's shape: the later document prints the prior year's net change as 79, the first as 6.7.
         let mut rows = rows();

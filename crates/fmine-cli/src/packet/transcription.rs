@@ -14,7 +14,9 @@ use fmine_numerics::exact_feas::discover::{
 };
 use fmine_numerics::exact_feas::{Bound, Convention, Rat};
 use fmine_public::PublicAssuranceReport;
-use fmine_public::transcribe::{CheckedDocument, TieOutcome, TranscriptionReport};
+use fmine_public::transcribe::{
+    CheckedDocument, TieOutcome, TranscriptionReport, matching_context, tie_outcome,
+};
 use fmine_registry::transcriptions::{Accepted, Agreement, Decimal, Token, parse_token};
 
 const BINDING: &str = "The transcription loader checks document bytes. These retained document hashes and accepted rows are bound by the packet, separately from the workbook ledger root. Matching reader roles are not an independent human review of this packet.";
@@ -194,63 +196,6 @@ fn points(accepted: &[Accepted]) -> Result<Vec<Printed>, ()> {
         .collect()
 }
 
-// Match the existing report's population, including its global document limit and re-run after conflicts.
-// A refusal remains unknown; it is never upgraded by running a smaller, selectively chosen comparison.
-fn recompute(accepted: &[Accepted]) -> Option<Result<TieOutcome, ()>> {
-    let printed = match points(accepted) {
-        Ok(p) => p,
-        Err(()) => return Some(Err(())),
-    };
-    let mut documents: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
-    for p in &printed {
-        documents
-            .entry(&p.quantity)
-            .or_default()
-            .insert(&p.document);
-    }
-    let printed: Vec<_> = printed
-        .iter()
-        .filter(|p| documents[p.quantity.as_str()].len() > 1)
-        .cloned()
-        .collect();
-    if printed.is_empty() {
-        return None;
-    }
-    Some((|| {
-        let first = discover_tie_conventions(&printed).map_err(|_| ())?;
-        let conflicts: Vec<_> = first
-            .conflicts
-            .iter()
-            .map(|q| {
-                let locators = accepted
-                    .iter()
-                    .filter(|a| &a.quantity == q && matches!(a.value, Token::Point(_)))
-                    .map(|a| a.locator.clone())
-                    .collect();
-                (q.clone(), locators)
-            })
-            .collect();
-        let discovery = if conflicts.is_empty() {
-            Some(first)
-        } else {
-            let rest: Vec<_> = printed
-                .into_iter()
-                .filter(|p| !first.conflicts.contains(&p.quantity))
-                .collect();
-            let docs: BTreeSet<_> = rest.iter().map(|p| &p.document).collect();
-            if docs.len() > 1 {
-                Some(discover_tie_conventions(&rest).map_err(|_| ())?)
-            } else {
-                None
-            }
-        };
-        Ok(TieOutcome {
-            conflicts,
-            discovery,
-        })
-    })())
-}
-
 fn canonical_outcome(mut outcome: TieOutcome) -> TieOutcome {
     for (_, at) in &mut outcome.conflicts {
         at.sort();
@@ -280,8 +225,9 @@ fn checked_conflicts(
             "PDF accepted and pending rows do not account for the registered entry count",
         ));
     }
-    match (recompute(accepted), &t.tie) {
-        (None, None) | (Some(Err(())), Some(Err(_))) => Ok(BTreeSet::new()),
+    match (tie_outcome(accepted), &t.tie) {
+        (None, None) => Ok(BTreeSet::new()),
+        (Some(Err(actual)), Some(Err(supplied))) if &actual == supplied => Ok(BTreeSet::new()),
         (Some(Ok(actual)), Some(Ok(supplied)))
             if canonical_outcome(actual.clone()) == canonical_outcome(supplied.clone()) =>
         {
@@ -466,9 +412,7 @@ pub(super) fn add_packets(
             continue;
         }
         let first = &assertions[0];
-        let mismatch = assertions
-            .iter()
-            .any(|a| (&a.unit, &a.basis, &a.period) != (&first.unit, &first.basis, &first.period));
+        let mismatch = !matching_context(assertions.iter());
         if !mismatch && !conflicts.contains(quantity) {
             continue;
         }
