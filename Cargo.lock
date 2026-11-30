@@ -1081,6 +1081,7 @@ dependencies = [
  "fmine-core",
  "fmine-evidence",
  "fmine-flow",
+ "fmine-geom",
  "fmine-numerics",
  "fmine-time",
 ]

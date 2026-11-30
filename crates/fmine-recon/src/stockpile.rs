@@ -14,6 +14,8 @@ use fmine_flow::graph::StockpileMixingModel;
 use crate::error::ReconError;
 use crate::linear::solve_equilibrated_spd;
 
+pub mod voxel;
+
 /// Exact SI grams per troy ounce (`31.1034768`), used when tonnes are in `kt` (`10^3 t`),
 /// grades in `g/t`, and metal in `koz` (`10^3 troy oz`), since `kt * (g/t) / 31.1034768 = koz`.
 pub const GRAMS_PER_TROY_OZ: f64 = 31.103_476_8;

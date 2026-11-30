@@ -584,7 +584,8 @@ impl StockpileVoxelTwin {
         let active: Vec<u32> = self.grid.iter_active().map(|(_, idx)| idx).collect();
         let current_t: f64 = active
             .iter()
-            .filter_map(|&idx| (idx > 0).then(|| self.slots[(idx - 1) as usize].dry_tonnes))
+            .filter(|&&idx| idx > 0)
+            .map(|&idx| self.slots[(idx - 1) as usize].dry_tonnes)
             .sum();
         if !(current_t.is_finite() && current_t > 0.0) {
             return Err(ReconError::invalid(
@@ -798,7 +799,8 @@ impl StockpileVoxelTwin {
         let remaining_tonnes: f64 = self
             .grid
             .iter_active()
-            .filter_map(|(_, idx)| (idx > 0).then(|| self.slots[(idx - 1) as usize].dry_tonnes))
+            .filter(|&(_, idx)| idx > 0)
+            .map(|(_, idx)| self.slots[(idx - 1) as usize].dry_tonnes)
             .sum();
         let remaining_active_voxels = self.grid.active_count();
         let vdb_stats = self.grid.memory_stats();
@@ -1428,7 +1430,7 @@ fn validate_dump_parcel(parcel: &DumpParcel) -> Result<(), ReconError> {
 
 fn floor_div_index(coord_m: f64, voxel_size_m: f64) -> Result<i32, ReconError> {
     let q = (coord_m / voxel_size_m).floor();
-    if !(q.is_finite() && q >= -1_000_000.0 && q <= 1_000_000.0) {
+    if !(q.is_finite() && (-1_000_000.0..=1_000_000.0).contains(&q)) {
         return Err(ReconError::invalid(
             "stockpile.voxel.coord",
             format!("voxel coordinate {coord_m} exceeds grid index range"),

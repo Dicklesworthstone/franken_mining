@@ -12,7 +12,7 @@ Touchstone reconciliation kernel (`BD-149`, `BD-150`, `BD-151`, `BD-152`, `BD-15
 ## 2. Inputs
 - Validated `fmine_flow::graph::FlowGraph` topologies and typed domain requests (`LinearFlowRequest`, `NamedLinearRequest`, `PartialFlowRequest`, `BiasIdentifiabilityRequest`, `GrossErrorPolicy`, `BiasVectorSpec`, `BilinearFlowRequest`, `DirectGradeReconciliationAttempt`, `HierarchicalBiasRequest`, `PosteriorSampleRequest`, `FactorMultiplierAttempt`, `IdentifiabilityRequest`, `MeasurementVoiRequest`, `ReconciliationCertificateRequest`).
 - Zero bare `f64` parameters in public functions (`L-6`).
-- Strictly downward dependencies: `fmine-claim`, `fmine-core`, `fmine-evidence`, `fmine-time` (`S0`), `fmine-numerics` (`K0`), `fmine-flow` (`K1`). Zero external crates; zero I/O, network, or ambient clock APIs (`L-3`).
+- Strictly downward dependencies: `fmine-claim`, `fmine-core`, `fmine-evidence`, `fmine-time` (`S0`), `fmine-geom`, `fmine-numerics` (`K0`), `fmine-flow` (`K1`). Zero external crates; zero I/O, network, or ambient clock APIs (`L-3`).
 
 ## 3. Outputs
 - `linear::LinearReconResult` and `linear::PartialReconResult`: reconciled extensive estimates, adjustments, full prior/posterior/adjustment covariances, raw and reconciled residuals, max relative closure error (`PO-TOUCH-1`), global `chi_square`, degrees of freedom, normalized adjustments, `|corr| > 0.8` high-correlation diagnostics, and BLAKE3 determinism digest (`PO-TOUCH-6`).
@@ -63,8 +63,7 @@ Derived state estimates, hierarchical bias posteriors, and statistical gross-err
 - `FMT-CERT-1` offline round-trip & single-bit tamper exit-8 verification via `fmine-verify` (`BD-156`).
 
 ## 10. Known gaps
-- 3D voxel/lift-parcel stockpile provenance (`BD-312`, `StockpileVoxelTwin`) remains downstream. The BD-161
-  rolling-origin slice below predicts declared stationary Gaussian bias contrasts; it does not reconstruct
+- The BD-161 rolling-origin slice below predicts declared stationary Gaussian bias contrasts; it does not reconstruct
   a historical mine model, estimate changing bias processes, or establish pilot hindcast performance.
 - Live site pilot parity (`GATE-TOUCH-03`, `BD-206`) remains downstream.
 
@@ -77,6 +76,7 @@ Derived state estimates, hierarchical bias posteriors, and statistical gross-err
 - `identifiability::{CandidateMeasurementKind, IdentifiabilityRequest, DeterminedContrastBasis, ParameterIdentifiability, ConfoundedBiasPair, IdentifiabilityReport, CandidateMeasurement, MeasurementVoiRequest, MeasurementVoiScore, analyze_identifiability, analyze_hierarchical_identifiability, require_full_identifiability, require_parameter_identifiable, evaluate_measurement_voi}`
 - `certificate::{TAG_RECON_CERT, FMT_RECON_CERT_V1, RECON_CERT_SUBJECT_KIND, MAX_CERT_STR_BYTES, MAX_CERT_ITEMS, ParityDifferenceStatus, ParityExplanation, NodeBalanceRecord, BalanceCertificateSummary, CertifiedFactorInterval, CertifiedQuantityInterval, PosteriorCertificateSummary, RefusedPairVoiRecord, IdentifiabilityCertificateSummary, RegisteredForecastScore, AttestationStatus, ReconciliationCertificateRequest, ReconciliationCertificate}`
 - `stockpile::{GRAMS_PER_TROY_OZ, MAX_STOCKPILE_PERIODS, StockpileStatePrior, StockpileObservation, StockpileFlowStep, StockpileStateSpaceRequest, StockpilePeriodEstimate, StockpilePeriodDelta, StockpileTrajectoryPosterior, BatchGaussianStockpileSolution, run_stockpile_kalman_smoother, solve_batch_gaussian_stockpile, StockpileParcel, ReclaimObservation, MixingComparisonRequest, MixingModelScore, MixingModelComparison, compare_mixing_models, SulfurDegradationCard, MetallurgicalStateRequest, StockpileMetallurgicalState, evaluate_stockpile_metallurgical_state, StockpileAdditionInferenceRequest, StockpileAdditionInference, infer_stockpile_additions_and_cone}`
+- `stockpile::voxel::{MAX_VOXELS, MAX_PERCOLATION_STEPS, MAX_PERCOLATION_CELLS, VoxelGridSpec, DumpParcel, OxidationKineticsSpec, OxidationAdvanceRequest, SonicDrillIntercept, SonicConditioningResult, VolumetricSurveyUpdate, VolumetricSurveyResult, ReclaimCutSpec, ReclaimCutResult, VoxelParcelState, StockpileVoxelSummary, StockpileVoxelTwin, PlantConeMonthInput, PlantConeScheduleRequest, PlantConeMonthState, PlantConeScheduleResult, simulate_plant_cone_balance, HeapLiftCellSpec, HeapPercolationRequest, HeapPercolationResult, convolve_heap_percolation}` (`BD-312`, plan §20.8, `E194`, `E666`)
 
 ## 12. Proof obligations
 - `BD-149`, `PO-TOUCH-1`, `PO-TOUCH-2`, `G-TOUCH-1`, `G-TOUCH-2`, `G-TOUCH-3` (`tests/recon_known_answers.rs`):
