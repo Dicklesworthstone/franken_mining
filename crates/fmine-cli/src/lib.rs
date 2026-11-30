@@ -324,6 +324,8 @@ pub enum CliCommand {
         through: Option<String>,
         synthetic: bool,
     },
+    /// `fmine claim trace <node_id> --socket ...` (`bd-sa9g`): pinned historical lineage read via `fmined`.
+    ClaimTraceHistorical(claim_inspection::HistoricalTraceArgs),
     /// `fmine doctor --segment ... --journal ...` (`BD-117`).
     DoctorInspect(doctor::Command),
     /// `fmine robot schema [target]` (`BD-116`).
@@ -1478,6 +1480,9 @@ pub fn parse_args(
             _ => CliCommand::HtmlClaims(html::parse(&words)?),
         };
         return Ok((command, format, root));
+    }
+    if verb_hint(args) == "claim trace" && claim_inspection::has_historical_flags(args) {
+        return claim_inspection::parse_historical(args, default_root);
     }
     if verb_hint(args) == "reserve replacement" {
         return reserve::parse(args, default_root).map(|(command, format, root)| {
@@ -2811,6 +2816,7 @@ pub fn execute_command(cmd: &CliCommand, workspace_root: &Path) -> Envelope {
         CliCommand::DoctorInspect(cmd) => doctor::execute(cmd, workspace_root),
         CliCommand::RobotSchema(cmd) => robot::execute(cmd, workspace_root),
         CliCommand::Repair(cmd) => repair::execute(cmd, workspace_root),
+        CliCommand::ClaimTraceHistorical(args) => claim_inspection::run_historical(args),
         CliCommand::ClaimShow {
             id,
             issuer,
@@ -3013,6 +3019,7 @@ pub fn execute_command(cmd: &CliCommand, workspace_root: &Path) -> Envelope {
                 "claim show <id> [--issuer <issuer> [--through YYYYQn] | --synthetic]",
                 "claim why <id> [--issuer <issuer> [--through YYYYQn] | --synthetic]",
                 "claim trace <id> [--issuer <issuer> [--through YYYYQn] | --synthetic]",
+                claim_inspection::HISTORICAL_TRACE_USAGE,
                 "robot-docs",
                 robot::USAGE,
             ].map(|verb| format!("\"{}\"", escape_json(verb))).join(",");

@@ -133,12 +133,20 @@ pub fn validate_safe_cli_args(args: &[String]) -> Result<(), Refusal> {
         }
         if matches!(
             arg.as_str(),
-            "--workspace" | "--json" | "--format" | "--output" | "-o"
+            "--workspace"
+                | "--json"
+                | "--format"
+                | "--output"
+                | "-o"
+                | "--clearance-token"
+                | "--now-ns"
         ) || arg.starts_with("--workspace=")
             || arg.starts_with("--json=")
             || arg.starts_with("--format=")
             || arg.starts_with("--output=")
             || arg.starts_with("-o")
+            || arg.starts_with("--clearance-token=")
+            || arg.starts_with("--now-ns=")
         {
             return Err(Refusal::new(
                 RefusalCode::OutsidePhysicalDomain109,

@@ -698,6 +698,7 @@ version = "0.1.0"
 dependencies = [
  "fmine-acctpack",
  "fmine-array",
+ "fmine-authz",
  "fmine-calib",
  "fmine-capital",
  "fmine-claim",
@@ -718,11 +719,13 @@ dependencies = [
  "fmine-object",
  "fmine-optimize",
  "fmine-plant",
+ "fmine-projection",
  "fmine-public",
  "fmine-qaqc",
  "fmine-recon",
  "fmine-registry",
  "fmine-runtime",
+ "fmine-service",
  "fmine-time",
  "fmine-units",
 ]
@@ -1114,11 +1117,14 @@ dependencies = [
 name = "fmine-service"
 version = "0.1.0"
 dependencies = [
+ "fmine-authz",
+ "fmine-claim",
  "fmine-core",
  "fmine-evidence",
  "fmine-lab",
  "fmine-ledger",
  "fmine-object",
+ "fmine-projection",
  "fmine-runtime",
 ]
 
@@ -1194,6 +1200,7 @@ dependencies = [
  "fmine-recon",
  "fmine-reserves",
  "fmine-runtime",
+ "fmine-service",
  "fmine-sync",
  "fmine-units",
 ]

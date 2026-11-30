@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use fmine_projection::historical_read::{HistoricalTraceQuery, parse_digest32_hex};
 use fmine_runtime::{HostWallClock, WallClock};
 
 use crate::node::FminedNode;
@@ -255,6 +256,7 @@ impl FminedServer {
                 ),
                 false,
             ),
+            "claim_trace_historical" => (handle_claim_trace_historical(&node, line), false),
             "commit" => {
                 let Some(cell_id) = extract_json_string(line, "cell_id") else {
                     return (
@@ -372,6 +374,180 @@ fn error_json(exit_code: u8, code: &str, detail: &str) -> String {
         escape_json(code),
         escape_json(detail)
     )
+}
+
+fn handle_claim_trace_historical(node: &FminedNode, line: &str) -> String {
+    let Some(cell_id) = extract_json_string(line, "cell_id") else {
+        return error_json(
+            3,
+            "FMINE-REF-109",
+            "claim_trace_historical missing string 'cell_id'",
+        );
+    };
+    let Some(root_id) = extract_json_string(line, "root_id") else {
+        return error_json(
+            3,
+            "FMINE-REF-109",
+            "claim_trace_historical missing string 'root_id'",
+        );
+    };
+    let Some(as_of_seq) = extract_json_u64(line, "as_of_seq") else {
+        return error_json(
+            3,
+            "FMINE-REF-109",
+            "claim_trace_historical missing unsigned integer 'as_of_seq'",
+        );
+    };
+    let Some(anchor_applied) = extract_json_u64(line, "anchor_applied") else {
+        return error_json(
+            3,
+            "FMINE-REF-109",
+            "claim_trace_historical missing unsigned integer 'anchor_applied'",
+        );
+    };
+    let Some(anchor_head_hex) = extract_json_string(line, "anchor_head") else {
+        return error_json(
+            3,
+            "FMINE-REF-109",
+            "claim_trace_historical missing string 'anchor_head'",
+        );
+    };
+    let anchor_head = match parse_digest32_hex(&anchor_head_hex) {
+        Ok(d) => d,
+        Err(r) => return error_json(r.exit_code, r.code, &r.what),
+    };
+
+    let token_bytes = match extract_json_string(line, "clearance_token_hex") {
+        None => None,
+        Some(hex) => match decode_hex_bytes(&hex) {
+            Ok(bytes) => Some(bytes),
+            Err(detail) => return error_json(3, "FMINE-REF-109", &detail),
+        },
+    };
+    let now_ns = extract_json_i64(line, "now_ns");
+
+    let query = HistoricalTraceQuery {
+        cell_id,
+        root_id,
+        as_of_seq,
+        anchor_applied,
+        anchor_head,
+    };
+
+    match node.query_historical_lineage(&query, token_bytes.as_deref(), now_ns) {
+        Ok(resp) => {
+            let out = format!(
+                "{{\"ok\":true,\"exit_code\":0,\"payload\":{}}}",
+                resp.to_json()
+            );
+            if out.len() > MAX_IPC_LINE_BYTES {
+                return error_json(
+                    3,
+                    "FMINE-REF-207",
+                    &format!(
+                        "historical lineage response exceeds {MAX_IPC_LINE_BYTES} byte IPC cap"
+                    ),
+                );
+            }
+            out
+        }
+        Err(refusal) => error_json(refusal.exit_code, refusal.code, &refusal.what),
+    }
+}
+
+fn decode_hex_bytes(hex: &str) -> Result<Vec<u8>, String> {
+    let trimmed = hex.trim();
+    if trimmed.is_empty() || trimmed.len() % 2 != 0 {
+        return Err("clearance_token_hex must be non-empty even-length hex".to_string());
+    }
+    let bytes = trimmed.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    for pair in bytes.chunks_exact(2) {
+        let hi = hex_nibble(pair[0])?;
+        let lo = hex_nibble(pair[1])?;
+        out.push((hi << 4) | lo);
+    }
+    Ok(out)
+}
+
+fn hex_nibble(b: u8) -> Result<u8, String> {
+    match b {
+        b'0'..=b'9' => Ok(b - b'0'),
+        b'a'..=b'f' => Ok(b - b'a' + 10),
+        b'A'..=b'F' => Ok(b - b'A' + 10),
+        _ => Err("clearance_token_hex contains non-hexadecimal byte".to_string()),
+    }
+}
+
+fn extract_json_raw_scalar(json: &str, key: &str) -> Option<String> {
+    let trimmed = json.trim();
+    if !trimmed.starts_with('{') || !trimmed.ends_with('}') {
+        return None;
+    }
+    let bytes = trimmed.as_bytes();
+    let mut i = 1usize;
+    let end = bytes.len() - 1;
+    while i < end {
+        while i < end && (bytes[i].is_ascii_whitespace() || bytes[i] == b',') {
+            i += 1;
+        }
+        if i >= end {
+            break;
+        }
+        let (field_name, next_i) = parse_json_string_at(trimmed, i)?;
+        i = next_i;
+        while i < end && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= end || bytes[i] != b':' {
+            return None;
+        }
+        i += 1;
+        while i < end && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= end {
+            return None;
+        }
+        if bytes[i] == b'"' {
+            let (_, after_val) = parse_json_string_at(trimmed, i)?;
+            i = after_val;
+        } else {
+            let start = i;
+            let mut depth = 0usize;
+            while i < end {
+                match bytes[i] {
+                    b'"' => {
+                        let (_, after) = parse_json_string_at(trimmed, i)?;
+                        i = after;
+                        continue;
+                    }
+                    b'{' | b'[' => depth += 1,
+                    b'}' | b']' => {
+                        if depth == 0 {
+                            break;
+                        }
+                        depth -= 1;
+                    }
+                    b',' if depth == 0 => break,
+                    _ => {}
+                }
+                i += 1;
+            }
+            if field_name == key {
+                return Some(trimmed[start..i].trim().to_string());
+            }
+        }
+    }
+    None
+}
+
+fn extract_json_u64(json: &str, key: &str) -> Option<u64> {
+    extract_json_raw_scalar(json, key)?.parse::<u64>().ok()
+}
+
+fn extract_json_i64(json: &str, key: &str) -> Option<i64> {
+    extract_json_raw_scalar(json, key)?.parse::<i64>().ok()
 }
 
 fn current_unix_ns() -> u64 {

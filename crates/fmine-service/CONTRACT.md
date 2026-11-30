@@ -12,8 +12,8 @@ Node composition crate producing the `fmined` daemon binary (`BD-119`, plan §26
 ## 2. Inputs
 - CLI arguments / `config::NodeConfig`: `node_id`, `role` (`site | regional | enterprise | relay`), `data_dir`, optional `socket_path` (default `<data_dir>/fmined.sock`), initial local `cells`, initial `peers`, and `persist_segments` toggle.
 - Explicit monotonic virtual timestamps (`now_ns: u64`) on `node::FminedNode` state transitions (so lab tests drive restart windows and escalations deterministically without ambient wall clocks).
-- Bounded line-delimited JSON requests over `<node>/fmined.sock` (`ping`, `status`, `leases`, `commit`, `shutdown`; max 64 KiB per line).
-- Dependencies: `fmine-core`, `fmine-evidence`, `fmine-ledger`, `fmine-object`, `fmine-runtime` (strictly downward `V -> S1 / S0`; zero external crates). Dev-dependency: `fmine-lab` for `PO-BED-1` oracle verification in lab tests.
+- Bounded line-delimited JSON requests over `<node>/fmined.sock` (`ping`, `status`, `leases`, `commit`, `claim_trace_historical`, `shutdown`; max 64 KiB per line).
+- Dependencies: `fmine-authz`, `fmine-claim`, `fmine-core`, `fmine-evidence`, `fmine-ledger`, `fmine-object`, `fmine-projection`, `fmine-runtime` (`V -> S1 / S0` plus permitted V-layer DAG edge `fmine-service -> fmine-projection`). Dev-dependency: `fmine-lab` for `PO-BED-1` oracle verification in lab tests.
 
 ## 3. Outputs
 - Binary `fmined` serving `<node>/fmined.sock` or emitting deterministic `--once-status` JSON (`fmine.fmined.status.v1`).

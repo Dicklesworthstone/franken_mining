@@ -7,7 +7,7 @@ The projector framework (`BD-120`, plan §26.1) and its first production project
 - **Layer:** V
 - **Subsystem:** Bedrock
 - **LOC budget:** 20,000 planned / 23,000 ceiling
-- **Allowed Module Families:** `["drill", "lineage", "mark", "projection", "search"]`
+- **Allowed Module Families:** `["drill", "historical_read", "lineage", "mark", "projection", "search"]`
 
 ## 2. Inputs
 - Committed `fmine_ledger::batch::DeltaBatch`es, from `L0Ledger::batches` or from a segment (`SegmentReader::open(..).batches`).
@@ -91,7 +91,7 @@ Derived views; never evidence or authority (plan §26.1). An answer's anchor nam
 - `projection::{Projector, Fed, ProjectionError, Projection}`
 - `drill::{DrillStore, DrillStoreError, HoleRecords, Index, IndexState, IndexStates, IntervalRef, IntervalRow, StoredRecord, UnlocatedHole, IndexGarbage, SCHEMA, RTREE_ROWS_PER_STATEMENT, TEXT_INDEX_MAX_ROWS}` (native only)
 - `drill::sharded::ShardedDrillStore` (native only)
-- **Public API (additions):** `lineage::{LineageStore, LineageStoreError, LineageNodeSpec, LineageNodeKind, LineageStatus, AvailabilityCutReport, AvailabilityViolation, BlastRadiusReport, HistoricalLineageReport, HistoricalNodeView, SCHEMA, KEY_PREFIX, node_key, encode_node, decode_node}` (native only, `BD-126` / `KILL-2` evidence-lineage projector over `fsqlite` tables + in-memory adjacency index); `search::{WallSearchStore, WallSearchError, SearchDocSpec, SearchHit, WallIndexState, WallSearchReport, SCHEMA, KEY_PREFIX, TEXT_INDEX_MAX_ROWS, doc_key, encode_doc, decode_doc}` (native only, `BD-262` / `INT-FSEARCH-001` physically wall-isolated `fsqlite` FTS5 document search projector).
+- **Public API (additions):** `lineage::{LineageStore, LineageStoreError, LineageNodeSpec, LineageNodeKind, LineageStatus, AvailabilityCutReport, AvailabilityViolation, BlastRadiusReport, HistoricalLineageReport, HistoricalNodeView, SCHEMA, KEY_PREFIX, node_key, encode_node, decode_node}` (native only, `BD-126` / `KILL-2` evidence-lineage projector over `fsqlite` tables + in-memory adjacency index); `historical_read::{AdmittedCellPolicy, HistoricalTraceQuery, VerifiedAnchor, HistoricalTraceResponse, HISTORICAL_TRACE_SCHEMA, MAX_HISTORICAL_TRACE_NODES, WALL_DENIED_DETAIL, execute_historical_trace, parse_digest32_hex}` (native only, `bd-sa9g` wall-authorized, anchor-verified read-only historical lineage query barrier); `search::{WallSearchStore, WallSearchError, SearchDocSpec, SearchHit, WallIndexState, WallSearchReport, SCHEMA, KEY_PREFIX, TEXT_INDEX_MAX_ROWS, doc_key, encode_doc, decode_doc}` (native only, `BD-262` / `INT-FSEARCH-001` physically wall-isolated `fsqlite` FTS5 document search projector).
 - `drill::boxes::{Box3, interval_box, ROUNDING_M}`
 
 ## 12. Proof obligations

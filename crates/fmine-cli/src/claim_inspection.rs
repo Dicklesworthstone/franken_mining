@@ -6,7 +6,11 @@ use fmine_metrics::recovery::render::{fit, projection, quantity, rational};
 use fmine_public::{PublicAssuranceReport, recovery::RecoveryReport, sources::IssuerProfile};
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::{ClaimView, Envelope, NextAction, claim_actions, escape_json, json_string as js};
+use crate::{
+    ClaimView, CliCommand, Envelope, NextAction, OutputFormat, claim_actions, escape_json,
+    json_string as js,
+};
+use std::path::{Path, PathBuf};
 fn ids(values: impl IntoIterator<Item = ClaimId>) -> String {
     values
         .into_iter()
@@ -226,6 +230,380 @@ pub(super) fn selected(
         payload,
         claim_actions(id, view, selector),
     )
+}
+
+/// Usage line for the pinned historical lineage trace mode (`bd-sa9g`).
+pub const HISTORICAL_TRACE_USAGE: &str = "claim trace <node_id> --socket <fmined.sock> --cell <cell_id> --as-of-seq <seq> --anchor-applied <n> --anchor-head <64-hex> [--clearance-token <path> --now-ns <i64>]";
+
+const MAX_IPC_LINE_BYTES: usize = 64 * 1024;
+const MAX_CLEARANCE_TOKEN_BYTES: usize = 16 * 1024;
+
+/// Parsed CLI arguments for `fmine claim trace <node_id> --socket ...` (`bd-sa9g`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoricalTraceArgs {
+    pub root_id: String,
+    pub socket: PathBuf,
+    pub cell_id: String,
+    pub as_of_seq: u64,
+    pub anchor_applied: u64,
+    pub anchor_head: String,
+    pub clearance_token: Option<PathBuf>,
+    pub now_ns: Option<i64>,
+}
+
+/// Returns `true` when `args` carry any pinned historical lineage flag.
+pub(crate) fn has_historical_flags(args: &[String]) -> bool {
+    args.iter().any(|a| {
+        matches!(
+            a.as_str(),
+            "--socket"
+                | "--cell"
+                | "--as-of-seq"
+                | "--anchor-applied"
+                | "--anchor-head"
+                | "--clearance-token"
+                | "--now-ns"
+        )
+    })
+}
+
+/// Parses `fmine claim trace <node_id> --socket <path> --cell <id> --as-of-seq <seq> --anchor-applied <n> --anchor-head <hex>`.
+pub(crate) fn parse_historical(
+    args: &[String],
+    default_root: &Path,
+) -> Result<(CliCommand, OutputFormat, PathBuf), String> {
+    let mut format = OutputFormat::Json;
+    let mut workspace = default_root.to_path_buf();
+    let mut positional: Vec<String> = Vec::new();
+    let mut socket: Option<PathBuf> = None;
+    let mut cell_id: Option<String> = None;
+    let mut as_of_seq: Option<u64> = None;
+    let mut anchor_applied: Option<u64> = None;
+    let mut anchor_head: Option<String> = None;
+    let mut clearance_token: Option<PathBuf> = None;
+    let mut now_ns: Option<i64> = None;
+
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--json" => format = OutputFormat::Json,
+            "--format" => {
+                i += 1;
+                match args.get(i).map(String::as_str) {
+                    Some("json") => format = OutputFormat::Json,
+                    Some("markdown") => format = OutputFormat::Markdown,
+                    Some(other) => {
+                        return Err(format!(
+                            "unsupported --format '{other}' (expected json|markdown)"
+                        ));
+                    }
+                    None => return Err("missing value for --format".to_string()),
+                }
+            }
+            "--workspace" => {
+                i += 1;
+                workspace = PathBuf::from(args.get(i).ok_or("missing value for --workspace")?);
+            }
+            "--socket" => {
+                i += 1;
+                let v = args.get(i).ok_or("missing value for --socket")?;
+                if socket.replace(PathBuf::from(v)).is_some() {
+                    return Err("--socket may be supplied only once".to_string());
+                }
+            }
+            "--cell" => {
+                i += 1;
+                let v = args.get(i).ok_or("missing value for --cell")?;
+                if cell_id.replace(v.clone()).is_some() {
+                    return Err("--cell may be supplied only once".to_string());
+                }
+            }
+            "--as-of-seq" => {
+                i += 1;
+                let v = args.get(i).ok_or("missing value for --as-of-seq")?;
+                let parsed = v
+                    .parse::<u64>()
+                    .map_err(|_| format!("--as-of-seq '{v}' must be an unsigned integer"))?;
+                if as_of_seq.replace(parsed).is_some() {
+                    return Err("--as-of-seq may be supplied only once".to_string());
+                }
+            }
+            "--anchor-applied" => {
+                i += 1;
+                let v = args.get(i).ok_or("missing value for --anchor-applied")?;
+                let parsed = v
+                    .parse::<u64>()
+                    .map_err(|_| format!("--anchor-applied '{v}' must be an unsigned integer"))?;
+                if anchor_applied.replace(parsed).is_some() {
+                    return Err("--anchor-applied may be supplied only once".to_string());
+                }
+            }
+            "--anchor-head" => {
+                i += 1;
+                let v = args.get(i).ok_or("missing value for --anchor-head")?;
+                if anchor_head.replace(v.clone()).is_some() {
+                    return Err("--anchor-head may be supplied only once".to_string());
+                }
+            }
+            "--clearance-token" => {
+                i += 1;
+                let v = args.get(i).ok_or("missing value for --clearance-token")?;
+                if clearance_token.replace(PathBuf::from(v)).is_some() {
+                    return Err("--clearance-token may be supplied only once".to_string());
+                }
+            }
+            "--now-ns" => {
+                i += 1;
+                let v = args.get(i).ok_or("missing value for --now-ns")?;
+                let parsed = v
+                    .parse::<i64>()
+                    .map_err(|_| format!("--now-ns '{v}' must be a signed 64-bit integer"))?;
+                if now_ns.replace(parsed).is_some() {
+                    return Err("--now-ns may be supplied only once".to_string());
+                }
+            }
+            flag if flag.starts_with("--") => {
+                return Err(format!(
+                    "unsupported flag '{flag}' for historical claim trace (usage: fmine {HISTORICAL_TRACE_USAGE})"
+                ));
+            }
+            arg => positional.push(arg.to_string()),
+        }
+        i += 1;
+    }
+
+    if positional.len() != 3 || positional[0] != "claim" || positional[1] != "trace" {
+        return Err(format!("expected 'fmine {HISTORICAL_TRACE_USAGE}'"));
+    }
+    if clearance_token.is_some() != now_ns.is_some() {
+        return Err("--clearance-token and --now-ns must be supplied together".to_string());
+    }
+
+    let parsed = HistoricalTraceArgs {
+        root_id: positional[2].clone(),
+        socket: socket.ok_or("historical claim trace requires --socket <path>")?,
+        cell_id: cell_id.ok_or("historical claim trace requires --cell <cell_id>")?,
+        as_of_seq: as_of_seq.ok_or("historical claim trace requires --as-of-seq <u64>")?,
+        anchor_applied: anchor_applied
+            .ok_or("historical claim trace requires --anchor-applied <u64>")?,
+        anchor_head: anchor_head.ok_or("historical claim trace requires --anchor-head <64-hex>")?,
+        clearance_token,
+        now_ns,
+    };
+    Ok((CliCommand::ClaimTraceHistorical(parsed), format, workspace))
+}
+
+/// Executes a pinned historical claim lineage trace over the local `fmined` Unix socket (`bd-sa9g`).
+#[cfg(unix)]
+pub(crate) fn run_historical(args: &HistoricalTraceArgs) -> Envelope {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::os::unix::net::UnixStream;
+    use std::time::Duration;
+
+    let verb = "claim trace";
+    let actions = || {
+        vec![NextAction::new(
+            "fmine doctor",
+            "verify workspace integrity and authority chain health",
+        )]
+    };
+
+    let token_field = match (&args.clearance_token, args.now_ns) {
+        (Some(path), Some(ts)) => {
+            let bytes = match std::fs::read(path) {
+                Ok(b) if !b.is_empty() && b.len() <= MAX_CLEARANCE_TOKEN_BYTES => b,
+                Ok(b) => {
+                    return Envelope::refused(
+                        verb,
+                        Refusal::new(
+                            RefusalCode::OutsidePhysicalDomain109,
+                            format!(
+                                "clearance token length {} outside 1..={MAX_CLEARANCE_TOKEN_BYTES}",
+                                b.len()
+                            ),
+                        ),
+                        actions(),
+                    );
+                }
+                Err(e) => {
+                    return Envelope::refused(
+                        verb,
+                        Refusal::new(
+                            RefusalCode::InputMissingOrUnreadable506,
+                            format!("failed to read clearance token '{}': {e}", path.display()),
+                        ),
+                        actions(),
+                    );
+                }
+            };
+            let mut hex = String::with_capacity(bytes.len() * 2);
+            for b in bytes {
+                use std::fmt::Write as _;
+                let _ = write!(&mut hex, "{b:02x}");
+            }
+            format!(",\"clearance_token_hex\":\"{hex}\",\"now_ns\":{ts}")
+        }
+        (None, None) => String::new(),
+        _ => {
+            return Envelope::usage_error(
+                verb,
+                "--clearance-token and --now-ns must be supplied together",
+            );
+        }
+    };
+
+    let request = format!(
+        "{{\"op\":\"claim_trace_historical\",\"cell_id\":{},\"root_id\":{},\"as_of_seq\":{},\"anchor_applied\":{},\"anchor_head\":{}{token_field}}}",
+        js(&args.cell_id),
+        js(&args.root_id),
+        args.as_of_seq,
+        args.anchor_applied,
+        js(&args.anchor_head),
+    );
+    if request.len() > MAX_IPC_LINE_BYTES {
+        return Envelope::refused(
+            verb,
+            Refusal::new(
+                RefusalCode::OutsidePhysicalDomain109,
+                "historical claim trace request exceeds IPC line budget",
+            ),
+            actions(),
+        );
+    }
+
+    let mut stream = match UnixStream::connect(&args.socket) {
+        Ok(s) => s,
+        Err(e) => {
+            return Envelope::refused(
+                verb,
+                Refusal::new(
+                    RefusalCode::InputMissingOrUnreadable506,
+                    format!(
+                        "failed to connect to fmined socket '{}': {e}",
+                        args.socket.display()
+                    ),
+                ),
+                actions(),
+            );
+        }
+    };
+    let timeout = Duration::from_secs(5);
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
+    if let Err(e) = stream
+        .write_all(request.as_bytes())
+        .and_then(|()| stream.write_all(b"\n"))
+        .and_then(|()| stream.flush())
+    {
+        return Envelope::refused(
+            verb,
+            Refusal::new(
+                RefusalCode::InputMissingOrUnreadable506,
+                format!("failed to send historical trace request to fmined: {e}"),
+            ),
+            actions(),
+        );
+    }
+
+    let mut raw = Vec::new();
+    let read_res = {
+        let mut limited = (&stream).take((MAX_IPC_LINE_BYTES + 1) as u64);
+        let mut reader = BufReader::new(&mut limited);
+        reader.read_until(b'\n', &mut raw)
+    };
+    if let Err(e) = read_res {
+        return Envelope::refused(
+            verb,
+            Refusal::new(
+                RefusalCode::InputMissingOrUnreadable506,
+                format!("failed to read historical trace response from fmined: {e}"),
+            ),
+            actions(),
+        );
+    }
+    if raw.len() > MAX_IPC_LINE_BYTES {
+        return Envelope::refused(
+            verb,
+            Refusal::new(
+                RefusalCode::NumericalCertificateFailed207,
+                "fmined historical trace response exceeded IPC line limit",
+            ),
+            actions(),
+        );
+    }
+    let Ok(line) = std::str::from_utf8(&raw) else {
+        return Envelope::refused(
+            verb,
+            Refusal::new(
+                RefusalCode::InputMissingOrUnreadable506,
+                "fmined returned non-UTF-8 response",
+            ),
+            actions(),
+        );
+    };
+    let trimmed = line.trim();
+    if let Some(payload) = extract_ipc_payload(trimmed) {
+        return Envelope::ok(verb, payload.to_string(), actions());
+    }
+    let code_str = extract_flat_string(trimmed, "code");
+    let detail = extract_flat_string(trimmed, "error")
+        .unwrap_or_else(|| "fmined refused historical claim trace".to_string());
+    let code = code_str
+        .as_deref()
+        .and_then(|c| RefusalCode::ALL.iter().copied().find(|rc| rc.as_str() == c))
+        .unwrap_or(RefusalCode::InputMissingOrUnreadable506);
+    let summary_prefix = format!("{}: ", code.spec().summary);
+    let clean_detail = detail
+        .strip_prefix(&summary_prefix)
+        .unwrap_or(&detail)
+        .to_string();
+    Envelope::refused(verb, Refusal::new(code, clean_detail), actions())
+}
+
+#[cfg(not(unix))]
+pub(crate) fn run_historical(_args: &HistoricalTraceArgs) -> Envelope {
+    Envelope::refused(
+        "claim trace",
+        Refusal::new(
+            RefusalCode::SiblingUnavailable503,
+            "pinned historical claim lineage socket client requires Unix domain sockets",
+        ),
+        vec![NextAction::new(
+            "fmine doctor",
+            "check runtime capabilities",
+        )],
+    )
+}
+
+#[cfg(unix)]
+fn extract_ipc_payload(resp: &str) -> Option<&str> {
+    let prefix = "{\"ok\":true,\"exit_code\":0,\"payload\":";
+    let rest = resp.strip_prefix(prefix)?;
+    let payload = rest.strip_suffix('}')?;
+    (payload.starts_with('{') && payload.ends_with('}')).then_some(payload)
+}
+
+#[cfg(unix)]
+fn extract_flat_string(json: &str, key: &str) -> Option<String> {
+    let needle = format!("\"{key}\":\"");
+    let start = json.find(&needle)? + needle.len();
+    let mut out = String::new();
+    let mut chars = json[start..].chars();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' => return Some(out),
+            '\\' => match chars.next()? {
+                '"' => out.push('"'),
+                '\\' => out.push('\\'),
+                'n' => out.push('\n'),
+                'r' => out.push('\r'),
+                't' => out.push('\t'),
+                other => out.push(other),
+            },
+            c => out.push(c),
+        }
+    }
+    None
 }
 
 include!("../../xtask/testdata/cli_claim_inspection_unit_tests.rs");

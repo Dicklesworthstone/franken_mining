@@ -117,6 +117,10 @@ from = "fmine-public"
 to = "fmine-io"
 
 [[allowed_same_layer_edge]]
+from = "fmine-service"
+to = "fmine-projection"
+
+[[allowed_same_layer_edge]]
 from = "fmine-capital"
 to = "fmine-decide"
 

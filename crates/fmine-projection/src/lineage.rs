@@ -950,6 +950,21 @@ impl LineageStore {
             subgraph_digest,
         })
     }
+
+    /// Returns the canonically sorted parent IDs of `node_id` in `cell_id` as of `as_of_seq`,
+    /// or `None` if no revision of `node_id` existed at `seq <= as_of_seq`.
+    #[must_use]
+    pub fn node_parents_at(
+        &self,
+        cell_id: &str,
+        node_id: &str,
+        as_of_seq: u64,
+    ) -> Option<&[String]> {
+        self.cells
+            .get(cell_id)?
+            .effective_at(node_id, as_of_seq)
+            .map(|rev| rev.parents.as_slice())
+    }
 }
 
 impl Projector for LineageStore {

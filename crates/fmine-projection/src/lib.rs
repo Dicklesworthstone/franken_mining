@@ -10,6 +10,8 @@
 #[cfg(not(target_arch = "wasm32"))]
 pub mod drill;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod historical_read;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod lineage;
 pub mod mark;
 pub mod projection;

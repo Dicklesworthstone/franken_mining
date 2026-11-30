@@ -13,13 +13,29 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+#[cfg(not(target_arch = "wasm32"))]
+use fmine_authz::macaroon::{FmKeyRing, Macaroon};
+#[cfg(not(target_arch = "wasm32"))]
+use fmine_authz::wall::compile_clearance;
+#[cfg(not(target_arch = "wasm32"))]
+use fmine_claim::{Confidentiality, LabelRegistry};
 use fmine_core::anchor::{FMT_ANCHOR_V1, LedgerAnchor};
 use fmine_core::hash::{Digest32, sha256};
+#[cfg(not(target_arch = "wasm32"))]
+use fmine_evidence::{Refusal, RefusalCode};
 use fmine_ledger::batch::{DeltaBatch, DeltaKind, DeltaOp, FMT_LEDGER_V2};
 use fmine_ledger::cell::{AdmitOutcome, CellLease};
 use fmine_ledger::l0::L0Ledger;
 use fmine_ledger::segment::SemanticSegmentWriter;
 use fmine_object::store::CasStore;
+#[cfg(not(target_arch = "wasm32"))]
+use fmine_projection::historical_read::{
+    AdmittedCellPolicy, HistoricalTraceQuery, HistoricalTraceResponse, execute_historical_trace,
+};
+#[cfg(not(target_arch = "wasm32"))]
+use fmine_projection::lineage::LineageStore;
+#[cfg(not(target_arch = "wasm32"))]
+use fmine_projection::projection::Projection;
 use fmine_runtime::region::{RegionKind, Role};
 use fmine_runtime::supervise::{AppSpec, Child, CompiledSupervisor, Outcome};
 
@@ -74,6 +90,12 @@ pub struct FminedNode {
     segment_writers: BTreeMap<String, SemanticSegmentWriter>,
     cas_store: Option<CasStore>,
     restarts_total: u64,
+    #[cfg(not(target_arch = "wasm32"))]
+    admitted_lineage_cells: BTreeMap<String, AdmittedCellPolicy>,
+    #[cfg(not(target_arch = "wasm32"))]
+    authz_keyring: Option<(FmKeyRing, LabelRegistry)>,
+    #[cfg(not(target_arch = "wasm32"))]
+    lineage_projection: Option<Projection<LineageStore>>,
 }
 
 impl FminedNode {
@@ -151,6 +173,12 @@ impl FminedNode {
             segment_writers: BTreeMap::new(),
             cas_store,
             restarts_total: 0,
+            #[cfg(not(target_arch = "wasm32"))]
+            admitted_lineage_cells: BTreeMap::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            authz_keyring: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            lineage_projection: None,
         };
 
         for cell in &config.cells {
@@ -467,6 +495,100 @@ impl FminedNode {
         self.active_leases.clear();
         self.segment_writers.clear();
         self.mode = NodeMode::Stopped;
+    }
+
+    /// Admits one authority cell for pinned read-only historical lineage queries with its fixed
+    /// server-enforced [`Confidentiality`] wall label (`bd-sa9g`, `INV-007`).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn admit_lineage_cell(
+        &mut self,
+        cell_id: impl Into<String>,
+        confidentiality: Confidentiality,
+    ) {
+        let cell_id = cell_id.into();
+        self.admitted_lineage_cells.insert(
+            cell_id.clone(),
+            AdmittedCellPolicy {
+                cell_id,
+                confidentiality,
+            },
+        );
+    }
+
+    /// Installs this node's server-side [`FmKeyRing`] and [`LabelRegistry`] used to verify
+    /// caller-supplied `FMT-MAC-1` clearance macaroons (`bd-sa9g`, `S3(b)`, `S3(c)`).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn set_authz_keyring(&mut self, keyring: FmKeyRing, labels: LabelRegistry) {
+        self.authz_keyring = Some((keyring, labels));
+    }
+
+    /// Attaches a derived [`Projection<LineageStore>`] served by this node (`bd-sa9g`, `BD-126`).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn attach_lineage_projection(&mut self, projection: Projection<LineageStore>) {
+        self.lineage_projection = Some(projection);
+    }
+
+    /// Catches up the attached [`Projection<LineageStore>`] for `cell_id` from this node's
+    /// authoritative [`L0Ledger`]. Separated from read queries so reads never mutate state.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn catch_up_lineage_cell(&mut self, cell_id: &str) -> Result<(), ServiceError> {
+        let Some(proj) = self.lineage_projection.as_mut() else {
+            return Err(ServiceError::Protocol {
+                detail: "no LineageStore projection attached to this fmined node".to_string(),
+            });
+        };
+        proj.catch_up_with(&self.ledger, cell_id)
+            .map_err(|e| ServiceError::Protocol {
+                detail: format!("lineage projection catch-up failed: {e}"),
+            })?;
+        Ok(())
+    }
+
+    /// Executes an authorized, anchor-verified, strictly read-only historical claim lineage query
+    /// (`bd-sa9g`). Takes `&self` so no authority or projection write can occur.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn query_historical_lineage(
+        &self,
+        query: &HistoricalTraceQuery,
+        clearance_token_bytes: Option<&[u8]>,
+        now_ns: Option<i64>,
+    ) -> Result<HistoricalTraceResponse, Refusal> {
+        let clearance = match (clearance_token_bytes, now_ns) {
+            (None, None) => Confidentiality::public(),
+            (Some(_), None) | (None, Some(_)) => {
+                return Err(Refusal::new(
+                    RefusalCode::OutsidePhysicalDomain109,
+                    "clearance_token and now_ns must be provided together",
+                ));
+            }
+            (Some(bytes), Some(ts)) => {
+                let Some((ref keyring, ref labels)) = self.authz_keyring else {
+                    return Err(Refusal::new(
+                        RefusalCode::MissingHumanToken304,
+                        "node has no configured authorization keyring for clearance tokens",
+                    ));
+                };
+                let mac = Macaroon::decode(bytes).map_err(|e| e.to_refusal())?;
+                let compiled =
+                    compile_clearance(keyring, &mac, labels, ts).map_err(|e| e.to_refusal())?;
+                compiled.clearance
+            }
+        };
+
+        let Some(ref proj) = self.lineage_projection else {
+            return Err(Refusal::new(
+                RefusalCode::SiblingUnavailable503,
+                "historical lineage projection is not enabled on this fmined node",
+            ));
+        };
+
+        execute_historical_trace(
+            &self.admitted_lineage_cells,
+            &clearance,
+            &self.ledger,
+            proj,
+            query,
+        )
     }
 
     /// Renders a deterministic status JSON snapshot carrying role, mode, running regions, active

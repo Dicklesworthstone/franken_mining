@@ -46,5 +46,10 @@ fmine-plant = { path = "../fmine-plant" }
 fmine-acctpack = { path = "../fmine-acctpack" }
 fmine-metalacct = { path = "../fmine-metalacct" }
 
+[dev-dependencies]
+fmine-authz = { path = "../fmine-authz" }
+fmine-projection = { path = "../fmine-projection" }
+fmine-service = { path = "../fmine-service" }
+
 [lints]
 workspace = true

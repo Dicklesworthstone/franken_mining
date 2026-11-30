@@ -12,10 +12,13 @@ name = "fmined"
 path = "src/main.rs"
 
 [dependencies]
+fmine-authz = { path = "../fmine-authz" }
+fmine-claim = { path = "../fmine-claim" }
 fmine-core = { path = "../fmine-core" }
 fmine-evidence = { path = "../fmine-evidence" }
 fmine-ledger = { path = "../fmine-ledger" }
 fmine-object = { path = "../fmine-object" }
+fmine-projection = { path = "../fmine-projection" }
 fmine-runtime = { path = "../fmine-runtime" }
 
 [dev-dependencies]
