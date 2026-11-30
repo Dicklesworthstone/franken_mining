@@ -14,6 +14,7 @@ pub mod coverage;
 pub mod model;
 pub mod parcels;
 mod render;
+pub mod scheme;
 #[cfg(test)]
 mod tests;
 

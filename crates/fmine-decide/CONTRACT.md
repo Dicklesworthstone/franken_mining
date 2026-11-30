@@ -471,6 +471,18 @@ interactions refuse (`FMINE-REF-103`), and coverage reports older than testwork 
 bound card. `CoverageBoundsBatch::to_ndjson_events` emits `geomet_bound` per domain and a final
 `geomet_bound_summary`. The real metallurgical commitment/testwork choice (COD-28 kill check) remains open.
 
+DESIGN (`BD-353`, `bd-dvp6`, plan §3 & §23.6, `BS-COD-02`, `E605–E608`): `bounds::scheme::{SchemeSpec,
+SchemeComponent, MetricRef, AdjustmentPolicy, MetricDirection, ThresholdOp, PayoutSchedule, StepTier,
+LinearKnot, AdmittedMetricBranch, SchemeEvalInput, ImagePiece, ImageSet, SchemeDisposition,
+SchemeEvaluation, evaluate_scheme_exposure, public_circular_2026_aisc_ambiguity_spec}` computes the
+exact finite union of points and closed rational intervals achieved by a piecewise-constant (`Step`)
+or piecewise-linear compensation-scheme formula over admitted metric definitions and rounding intervals.
+Distinct definition branches stay separate and combine across components by exact Minkowski sum; ranges
+straddling thresholds are never collapsed to midpoints. Wrong metric vintages refuse (`FMINE-REF-502`),
+safety gates refuse (`G-HELM-1`, `FMINE-REF-109`), and undisclosed adjustment bridges (`AdjustmentPolicy::Unresolved`,
+such as FY2025 AISC `$1,637 -> $1,423`, `E608`) emit `SchemeDisposition::AmbiguityWarning` naming the
+missing clause without printing a factor. Zero personal-data fields exist in any spec or output.
+
 The CLI entry point is `fmine decide recovery-bounds <model-file> [--json|--format markdown]`.
 `crates/xtask/tests/recovery_bounds.rs` independently checks endpoint arithmetic with Python Fraction,
 strict threshold ties, source and UU identity, refusals and real-binary/library output agreement.
