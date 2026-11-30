@@ -739,7 +739,9 @@ fn persistence(
         return Err(invalid("persistence resolver needs a persistence rule"));
     };
     let quarters = pool_from.through(pool_through);
-    let lag = rules.persistence_lag().map_err(invalid)?;
+    let lag = rules
+        .persistence_lag()
+        .map_err(|e| invalid(e.to_string()))?;
     if quarters.len() < 2 || quarters.len() > 200 || pool_through >= point {
         return Err(invalid(
             "persistence pool must contain 2..=200 prior quarters",
