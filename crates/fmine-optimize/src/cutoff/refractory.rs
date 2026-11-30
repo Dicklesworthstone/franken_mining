@@ -82,7 +82,16 @@ fn r_cmp(a: Rat, b: Rat) -> Result<Ordering, Refusal> {
 }
 
 fn enc_rat(enc: &mut Encoder, value: Rat) {
-    enc.put_str(&value.to_string());
+    enc.put_bytes(&value.num().to_le_bytes());
+    enc.put_bytes(&value.den().to_le_bytes());
+}
+
+fn fmt_rat(value: Rat) -> String {
+    if value.den() == 1 {
+        format!("{}", value.num())
+    } else {
+        format!("{}/{}", value.num(), value.den())
+    }
 }
 
 fn is_valid_id(s: &str) -> bool {
@@ -130,12 +139,18 @@ impl BlendWindowForm {
     /// `PlanCertificate.inputs` without breaking `FMT-PCERT-1` v1 wire compatibility (`BD-306`).
     #[must_use]
     pub fn to_input_digest(self, rule_id: &str) -> InputDigest {
+        let locator = if rule_id.trim().is_empty() {
+            self.as_str().to_string()
+        } else {
+            rule_id.trim().to_string()
+        };
         let mut enc = Encoder::new_frame(*b"BLDF", 1);
         enc.put_str(self.as_str());
-        enc.put_str(rule_id.trim());
+        enc.put_str(&locator);
         InputDigest {
             role: format!("{BLEND_WINDOW_FORM_ROLE_PREFIX}{}", self.as_str()),
-            digest: sha256(&enc.finish()),
+            locator,
+            sha256: sha256(&enc.finish()),
         }
     }
 }
@@ -223,8 +238,9 @@ pub fn evaluate_block_blend_penalty(
     })?;
     if assay.signum() < 0 {
         return Err(domain(format!(
-            "assay '{}' ({assay}) must be nonnegative",
-            rule.assay_name
+            "assay '{}' ({}) must be nonnegative",
+            rule.assay_name,
+            fmt_rat(assay)
         )));
     }
     let net_cost = if r_cmp(assay, rule.penalty_threshold_pct)?.is_gt() {
@@ -419,7 +435,10 @@ pub fn solve_fixed_point_cutoff(
             let rec = r_sub(*intercept_fraction, r_div(tail_term, g)?)?;
             if r_cmp(rec, *min_recovery)?.is_lt() || r_cmp(rec, *max_recovery)?.is_gt() {
                 return Err(domain(format!(
-                    "fixed-point recovery ({rec}) lies outside declared validity range [{min_recovery}, {max_recovery}]"
+                    "fixed-point recovery ({}) lies outside declared validity range [{}, {}]",
+                    fmt_rat(rec),
+                    fmt_rat(*min_recovery),
+                    fmt_rat(*max_recovery)
                 )));
             }
             (g, rec)
@@ -769,8 +788,10 @@ impl RefractoryCircuitWindow {
                 && r_cmp(lo, hi)?.is_gt()
             {
                 return Err(domain(format!(
-                    "assay limit '{}' has min ({lo}) > max ({hi})",
-                    lim.assay_name
+                    "assay limit '{}' has min ({}) > max ({})",
+                    lim.assay_name,
+                    fmt_rat(lo),
+                    fmt_rat(hi)
                 )));
             }
         }
@@ -778,7 +799,8 @@ impl RefractoryCircuitWindow {
             if !is_valid_id(src) || cap.signum() < 0 || r_cmp(cap, Rat::from_integer(100))?.is_gt()
             {
                 return Err(domain(format!(
-                    "invalid source preg-rob cap for '{src}': {cap}"
+                    "invalid source preg-rob cap for '{src}': {}",
+                    fmt_rat(cap)
                 )));
             }
         }
@@ -1235,6 +1257,7 @@ pub struct FourCornersBlockInput {
 /// - Tail grade `T = 1.821e-5 * As + 0.127 * g - 4.890e-4` (`opt`)
 /// - Recovered grade `g_rec = g - T = 0.873 * g - 1.821e-5 * As + 4.890e-4` (`opt`)
 /// - Implied fractional recovery `R = g_rec / g`
+///
 /// Enters the LP directly as an exact per-block affine coefficient rather than a separate As penalty.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FourCornersRecoveryResult {
@@ -1266,7 +1289,9 @@ pub fn evaluate_four_corners_roaster(
     {
         return Err(domain(format!(
             "Four Corners block '{}' (g={} opt, As={} ppm) lies outside fitted range",
-            input.block_id, input.grade_opt, input.arsenic_ppm
+            input.block_id,
+            fmt_rat(input.grade_opt),
+            fmt_rat(input.arsenic_ppm)
         )));
     }
 
@@ -1298,7 +1323,9 @@ pub fn evaluate_four_corners_roaster(
         || r_cmp(recovered_grade_opt, input.grade_opt)?.is_gt()
     {
         return Err(domain(format!(
-            "Four Corners affine tail ({tail_grade_opt}) or recovered grade ({recovered_grade_opt}) left physical bounds [0, g]"
+            "Four Corners affine tail ({}) or recovered grade ({}) left physical bounds [0, g]",
+            fmt_rat(tail_grade_opt),
+            fmt_rat(recovered_grade_opt)
         )));
     }
     let recovery_fraction = r_div(recovered_grade_opt, input.grade_opt)?;
@@ -1566,15 +1593,18 @@ impl PuebloViejoSulfurCostCard {
         }
         if r_cmp(sulfur_fraction, ONE)?.is_gt() {
             return Err(unit_refusal(format!(
-                "G-UNIT-4 violation: sulfur input ({sulfur_fraction}) > 1.0 looks like percent instead of weight fraction (use 0.0904, never 9.04)"
+                "G-UNIT-4 violation: sulfur input ({}) > 1.0 looks like percent instead of weight fraction (use 0.0904, never 9.04)",
+                fmt_rat(sulfur_fraction)
             )));
         }
         if r_cmp(sulfur_fraction, self.valid_sulfur_min_frac)?.is_lt()
             || r_cmp(sulfur_fraction, self.valid_sulfur_max_frac)?.is_gt()
         {
             return Err(domain(format!(
-                "sulfur_fraction ({sulfur_fraction}) outside fitted card domain [{}, {}]",
-                self.valid_sulfur_min_frac, self.valid_sulfur_max_frac
+                "sulfur_fraction ({}) outside fitted card domain [{}, {}]",
+                fmt_rat(sulfur_fraction),
+                fmt_rat(self.valid_sulfur_min_frac),
+                fmt_rat(self.valid_sulfur_max_frac)
             )));
         }
         // Horner evaluation of quartic plant cost in exact rationals.
@@ -1748,7 +1778,8 @@ pub fn solve_pueblo_viejo_pox_split(
         if r_cmp(p.sulfur_fraction, ONE)?.is_gt() {
             return Err(unit_refusal(format!(
                 "G-UNIT-4 violation on parcel '{}': sulfur_fraction ({}) > 1.0",
-                p.parcel_id, p.sulfur_fraction
+                p.parcel_id,
+                fmt_rat(p.sulfur_fraction)
             )));
         }
         if p.available_dry_tonnes.signum() < 0
@@ -2053,8 +2084,8 @@ pub fn solve_inter_complex_routing(
                 return Err(not_observable(format!(
                     "arc '{}' crosses ownership boundary ({} -> {}) without a declared shadow_toll_usd_per_t (E658)",
                     arc.arc_id,
-                    req.parcels[pi].ownership_fraction,
-                    req.plants[pj].ownership_fraction
+                    fmt_rat(req.parcels[pi].ownership_fraction),
+                    fmt_rat(req.plants[pj].ownership_fraction)
                 )));
             }
             (_, Some(t)) => {

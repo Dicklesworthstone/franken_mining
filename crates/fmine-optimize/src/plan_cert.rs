@@ -16,6 +16,7 @@ use fmine_core::plan_cert::{
 };
 use fmine_evidence::{Refusal, RefusalCode};
 
+use crate::cutoff::refractory::{BLEND_WINDOW_FORM_ROLE_PREFIX, BlendWindowForm};
 use crate::pitflow::{self, ClosureProblem, PitSolution};
 use crate::toposort::cpit::RATE_SCALE;
 use crate::toposort::pcpsp::{self, PcpspModel};
@@ -39,6 +40,28 @@ pub struct PlanCertMetadata {
     pub calibration: PlanCalibrationStatus,
     pub inputs: Vec<InputDigest>,
     pub extra_refusal_codes: Vec<String>,
+}
+
+impl PlanCertMetadata {
+    /// Record the registered [`BlendWindowForm`] (`BD-306`, plan §15.6) as a canonical input digest
+    /// sealed inside `PlanCertificate` without altering `FMT-PCERT-1` v1 wire compatibility.
+    #[must_use]
+    pub fn with_blend_window_form(mut self, form: BlendWindowForm, rule_id: &str) -> Self {
+        self.inputs
+            .retain(|inp| !inp.role.starts_with(BLEND_WINDOW_FORM_ROLE_PREFIX));
+        self.inputs.push(form.to_input_digest(rule_id));
+        self
+    }
+}
+
+/// Extract the sealed [`BlendWindowForm`] recorded on a [`PlanCertificate`], if present (`BD-306`).
+#[must_use]
+pub fn blend_window_form_of(cert: &PlanCertificate) -> Option<BlendWindowForm> {
+    cert.inputs.iter().find_map(|inp| {
+        inp.role
+            .strip_prefix(BLEND_WINDOW_FORM_ROLE_PREFIX)
+            .and_then(BlendWindowForm::parse)
+    })
 }
 
 /// Recheck a whole-block schedule and full-model Lagrangian bound before sealing it.
