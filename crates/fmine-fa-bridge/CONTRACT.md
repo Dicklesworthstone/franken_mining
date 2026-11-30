@@ -56,6 +56,11 @@ The Bullion accounting bridge (`§21.3`, `ADR-ERP-MIRROR-01`, `bd-l7mc`): enforc
   with an independently trusted digest. `ExternalPostIntent::restore_plan` checks both inputs,
   the registered book scope and the sealed plan and certificate digests. Its result can feed receipt
   verification or readback after restart.
+- DESIGN (BD-215). `ExternalPostIntent::commit_reviewed_via` accepts an operator-reviewed checkpoint
+  and a token-bound daemon. It checks the checkpoint, Original intent identity and sealed plan and
+  certificate before sending the exact plan hex to `fa --json commit --via fad --plan -`. FA owns
+  the capability and plan authentication checks. An attempted invocation without a verified receipt
+  returns `CommitUnconfirmed` with its cause for readback. No automatic retry or replan occurs.
 - DESIGN (BD-216). `outbox::stage_original` writes an FA-mode Original draft to an existing
   operator-controlled Unix directory. The record is an Ed25519 signature followed by the S0 FOUT
   frame. The idempotency key determines its file name. Under an exclusive file lock, exact
@@ -74,7 +79,7 @@ The Bullion accounting bridge (`§21.3`, `ADR-ERP-MIRROR-01`, `bd-l7mc`): enforc
 - **Origin-token determinism & collision refusal (`bd-l7mc.2`):** tokens depend unambiguously on `"fmine:erp-origin:v1" || idempotency_key || workpaper_digest`, separate `g0` from `g1`, and refuse collisions at issue (`token::tests::test_token_deterministic`, `test_token_g0_g1_differ`, `test_token_collision_refused_at_issue`, `test_token_depends_on_workpaper_digest`).
 - **No auto-confirmed proposals, no silent reversal netting, and zero personal SAP user data:** proposals require explicit human `ManualMatchAttestation` bound to `workpaper_digest`; reversals join via `reversed_doc_ref` and preserve `ReversalLink`s; personal SAP user fields are dropped on ingest (`erp_match::tests::test_proposal_requires_person_confirmation`, `test_state_reversed`, `test_worked_example_2027_p03_known_answers`).
 - **Exact integer minor-unit I2 identity:** zero floats; every account satisfies `reviewed_minor == matched_minor + proposed_minor + sap_exception_posted_minor + unmatched_residual_minor` (`erp_match::tests::test_worked_example_2027_p03_known_answers`, `test_stripped_token_never_double_counts`).
-- **FA dry run (BD-215):** passes unchanged intent bytes on stdin to `fa --json post --via fad --intent - --dry-run` with an explicit local book and required daemon transport. Rejects batch intents and mismatched keys before the subprocess. Admits a plan only on exit 0 with the expected event, period and hex key; preserves accounting error data only when its exit agrees with the process. Uses bounded byte capture. No FA commit, ERP write path, network API or linked FA crate.
+- **FA dry run (BD-215):** passes unchanged intent bytes on stdin to `fa --json post --via fad --intent - --dry-run` with an explicit local book and required daemon transport. Rejects batch intents and mismatched keys before the subprocess. Admits a plan only on exit 0 with the expected event, period and hex key; preserves accounting error data only when its exit agrees with the process. Uses bounded byte capture. The dry run has no write path. There is no ERP write path, network API or linked FA crate.
 
 ## 5. Refusals
 - `FMINE-REF-101` (family `1xx`, exit `3`, active): rule `I3` violation when `TrunkChannel::BridgePost` is requested on a `LedgerOfRecord::Erp(_)` book (dedicated 1xx single-channel code is OPEN under `BD-328`).
@@ -101,8 +106,8 @@ Command-planning gate (`FaCommand` / `Refusal`) and deterministic reconciliation
 ## 10. Known gaps
 - Mirror entry planner, `I1` `fa assert-balance` attestation, and `FA-ACC-14` (`bd-l7mc.3`).
 - The default command entry points use the plan's 120-second debug allowance. Deployment must
-  bind the FA executable, book and issued token. Pinned live FA and daemon conformance and the
-  enterprise commit invocation remain open (`BD-215`). Signed intent outbox remains open (`BD-216`).
+  bind the FA executable, book and issued token. Pinned live FA and daemon conformance and enterprise
+  deployment remain open (`BD-215`). Signed intent outbox remains open (`BD-216`).
 - Book-level genesis and mode binding, operator key provisioning, and automated outbox replay
   remain open (`BD-216`). The individual staged record is scoped to an FA-mode Original.
 - Verification of which SAP extract fields and lengths survive in pilot extracts (`OPEN` until pilot extracts exist).

@@ -1,4 +1,4 @@
-//! DESIGN (BD-215): prepare external Workpapers and request single-entry plans through the FA CLI.
+//! DESIGN (BD-215): prepare external Workpapers and submit reviewed single-entry plans through FA.
 //! Determinism: Exact for admission and wire validation; the plan reflects the external book snapshot.
 
 use std::collections::BTreeSet;
@@ -35,7 +35,12 @@ pub enum FaClientError {
     InvalidInput(&'static str),
     Process(ProcessError),
     Protocol(&'static str),
-    Accounting { exit: i64, data: Json },
+    Accounting {
+        exit: i64,
+        data: Json,
+    },
+    /// An invocation was attempted without obtaining a verified commit receipt.
+    CommitUnconfirmed(Box<FaClientError>),
 }
 
 pub use FaClientError as DryRunError;
@@ -47,11 +52,19 @@ impl fmt::Display for FaClientError {
             Self::InvalidInput(detail) | Self::Protocol(detail) => f.write_str(detail),
             Self::Process(error) => write!(f, "FA subprocess: {error}"),
             Self::Accounting { exit, .. } => write!(f, "FA subprocess returned exit {exit}"),
+            Self::CommitUnconfirmed(error) => write!(f, "FA commit unconfirmed: {error}"),
         }
     }
 }
 
-impl std::error::Error for FaClientError {}
+impl std::error::Error for FaClientError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::CommitUnconfirmed(error) => Some(error.as_ref()),
+            _ => None,
+        }
+    }
+}
 
 /// Local FA daemon endpoint. The caller supplies trusted paths and the executable's build class.
 pub struct FaDaemon<'a> {
@@ -425,6 +438,53 @@ impl ExternalPostIntent {
         };
         self.entry_lookup(&plan)?;
         Ok(plan)
+    }
+
+    /// Submit one reviewed Original plan through an explicitly token-bound daemon.
+    /// The caller supplies the checkpoint approved by the finance reviewer. FA checks the
+    /// issued token, the plan's authentication, and the book and trunk identity at commit.
+    /// After an unconfirmed result, reconcile the exact plan by readback. No retry is attempted.
+    pub fn commit_reviewed_via(
+        &self,
+        cx: &Cx<<FinanceBridgeRegion as Region>::Caps>,
+        daemon: &FaDaemon<'_>,
+        book: &BookRow,
+        plan: &DryRunPlan,
+        approved_checkpoint: Digest32,
+    ) -> Result<CommitReceipt, FaClientError> {
+        external_slot_period(book, &self.trunk.idempotency_key)?;
+        validate_target(cx, daemon.executable, daemon.book_directory)?;
+        if daemon.token_file.is_none() {
+            return Err(FaClientError::InvalidInput(
+                "FA commit requires an explicitly issued capability token",
+            ));
+        }
+        if plan.checkpoint_digest() != approved_checkpoint {
+            return Err(FaClientError::Admission(Refusal::new(
+                RefusalCode::DigestMismatch505,
+                "FA commit plan disagrees with the reviewed checkpoint",
+            )));
+        }
+        self.entry_lookup(plan)?;
+        let data = reply_data(plan.envelope())?;
+        checked_post_plan_digests(data)?;
+        let bytes =
+            text(data, "bytes").ok_or(FaClientError::Protocol("FA plan has no canonical bytes"))?;
+        // FACT (FA 41363acb, fa-cli `read_post_plan`): stdin accepts complete plan hex.
+        let args = vec![
+            OsString::from("--json"),
+            OsString::from("commit"),
+            OsString::from("--book"),
+            daemon.book_directory.as_os_str().to_owned(),
+            OsString::from("--via"),
+            OsString::from("fad"),
+            OsString::from("--plan"),
+            OsString::from("-"),
+        ];
+        daemon
+            .invoke(args, bytes.as_bytes())
+            .and_then(|(exit, stdout)| self.check_commit_receipt(plan, exit, &stdout))
+            .map_err(|error| FaClientError::CommitUnconfirmed(Box::new(error)))
     }
 
     /// Check a complete FA commit acknowledgement supplied by the finance runner.
@@ -1894,6 +1954,91 @@ case "$(cat)" in
             draft.check_commit_receipt(&plan, 0, stale),
             Err(FaClientError::Protocol(_))
         ));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+
+            use fmine_runtime::region::NodeRegion;
+
+            let root = std::env::temp_dir().join(format!(
+                "fmine-fa-reviewed-commit-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            std::fs::create_dir(&root).unwrap();
+            let executable = root.join("fa-fixture");
+            let calls = root.join("fa-fixture.calls");
+            // Synthetic IPC fixture: tests argv, exact transport bytes, and reply handling.
+            let refusal = std::str::from_utf8(stale).unwrap();
+            let script = format!(
+                r#"#!/bin/sh
+printf '%s\n' called >> "$0.calls" || exit 1
+[ "$#" -eq 10 ] && [ "$1" = --json ] && [ "$2" = commit ] && [ "$3" = --book ] &&
+  [ "$4" = '/synthetic book' ] && [ "$5" = --via ] && [ "$6" = fad ] &&
+  [ "$7" = --plan ] && [ "$8" = - ] && [ "$9" = --token ] &&
+  [ "${{10}}" = '/synthetic token file' ] && [ "$(cat)" = '{bytes}' ] || exit 1
+case "$(wc -l < "$0.calls" | tr -d ' ')" in
+  1) printf '%s\n' '{first}' ;;
+  2) printf '%s\n' '{replay}' ;;
+  3) printf '%s\n' '{refusal}'; exit 6 ;;
+  4) printf '%s\n' '{{"v":1,"event":"plan_committed","data":{{}}}}' ;;
+  *) exit 1 ;;
+esac
+"#
+            );
+            std::fs::write(&executable, script).unwrap();
+            std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let cx = Cx::ambient_root()
+                .open::<NodeRegion>()
+                .open::<FinanceBridgeRegion>();
+            let directory = Path::new("/synthetic book");
+            let daemon = FaDaemon::token_bound(
+                &executable,
+                directory,
+                Path::new("/synthetic token file"),
+                FaBuild::Release,
+            )
+            .unwrap();
+            let untokened = FaDaemon::default_authority(&executable, directory);
+            assert!(matches!(
+                draft.commit_reviewed_via(&cx, &untokened, &book, &plan, checkpoint),
+                Err(FaClientError::InvalidInput(_))
+            ));
+            for result in [
+                draft.commit_reviewed_via(&cx, &daemon, &book, &plan, Digest32([0; 32])),
+                other_draft.commit_reviewed_via(&cx, &daemon, &book, &plan, checkpoint),
+                draft.commit_reviewed_via(&cx, &daemon, &wrong_book, &plan, checkpoint),
+                draft.commit_reviewed_via(
+                    &cx,
+                    &daemon,
+                    &book,
+                    &wrong_certificate,
+                    wrong_certificate.checkpoint_digest(),
+                ),
+            ] {
+                assert!(matches!(result, Err(FaClientError::Admission(_))));
+            }
+            assert!(!calls.exists());
+            let commit = || draft.commit_reviewed_via(&cx, &daemon, &book, &plan, checkpoint);
+            assert_eq!(commit().unwrap(), receipt);
+            assert_eq!(commit().unwrap(), repeated);
+            assert!(matches!(
+                commit(),
+                Err(FaClientError::CommitUnconfirmed(cause))
+                    if matches!(*cause, FaClientError::Accounting { exit: 6, .. })
+            ));
+            assert_eq!(std::fs::read_to_string(&calls).unwrap().lines().count(), 3);
+            assert!(matches!(
+                commit(),
+                Err(FaClientError::CommitUnconfirmed(cause))
+                    if matches!(*cause, FaClientError::Protocol(_))
+            ));
+            assert_eq!(std::fs::read_to_string(&calls).unwrap().lines().count(), 4);
+        }
     }
 
     #[test]
