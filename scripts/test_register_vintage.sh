@@ -372,6 +372,29 @@ if case == "wrong_bound":
 ledger = dict(totals={}, instances=0, exceptions=[], table_refusals=[], unregistered_headers=[])
 payload = dict(issuer="barrick", lane="public", through=through, sources=sources,
                state_root=root, anchor_id=anchor, identity_ledger=ledger)
+if not through and case in ("comparatives", "unbound_comparative"):
+    def assertion(source, cell, displayed, subject):
+        return dict(sha256=source["sha256"], at=source["file"] + ":QTD!" + cell,
+                    vintage=source["quarter"], period="2026Q1", subject=subject,
+                    value=dict(kind="number", stored=displayed, displayed=displayed))
+    def change(state):
+        return dict(state=state, disclosures=[])
+    prior_assertion = assertion(registered[0], "G9", "105", "West")
+    current_assertions = [assertion(registered[2], "H9", "111", "West"),
+                          assertion(registered[2], "I9", "112", "West")]
+    if case == "unbound_comparative":
+        prior_assertion["sha256"] = registered[1]["sha256"]
+    older = dict(first=[prior_assertion], previous=[], current=[prior_assertion],
+                 against_first=change("conflict"), against_previous=None)
+    added = dict(first=[prior_assertion], previous=[prior_assertion], current=current_assertions,
+                 against_first=change("conflict"), against_previous=change("conflict"))
+    payload["issuer_consistency"] = {}
+    payload["issuer_consistency"]["aisc_vintages"] = dict(scope="aisc", rules_version="public-vintages/2",
+        by_vintage={"2026Q3": dict(appearances=4, comparisons=3, by_state={"unchanged":2, "conflict":1, "first_registered":1})},
+        items=[older, added])
+    payload["issuer_consistency"]["mine_stats_vintages"] = dict(scope="mine_stats", rules_version="public-vintages/2",
+        by_vintage={"2026Q3": dict(appearances=7, comparisons=5, by_state={"unchanged":5, "first_registered":2})},
+        items=[])
 print(json.dumps(dict(status="ok", exit_code=0, certificate=root, anchor_id=anchor, payload=payload)))
 if not through and case == "registry_changed":
     source = workspace / "registries/sources/barrick.toml"
@@ -426,6 +449,34 @@ matching_receipts() {
 }
 check matching_receipts_accepted "exit $code: $err" matching_receipts
 dir_ok="$ws1/corpus_of_input_docs/incoming/case-positive"
+
+legacy_comparatives() {
+  python3 -I -c 'import sys, json
+rows = [x for x in map(json.loads, sys.stdin) if x["stage"] == "release_comparisons"]
+assert {x["scope"] for x in rows} == {"mine_stats", "aisc"}
+assert all(x["status"] == "not_reported" and x["counts"] is None and x["listed_findings"] is None for x in rows)' <<<"$out"
+}
+check legacy_receipt_marks_vintages_unreported "exit $code: $err" legacy_comparatives
+
+rehearse comparatives
+new_release_findings() {
+  [[ $code -eq 0 ]] || return 1
+  python3 -I -c 'import sys, json
+rows = list(map(json.loads, sys.stdin))
+finding, = [x for x in rows if x["stage"] == "release_finding"]
+assert finding["scope"] == "aisc" and finding["release"] == "2026Q3"
+assert finding["against_previous"]["state"] == finding["against_first"]["state"] == "conflict"
+assert finding["first"] == finding["previous"] and finding["first"][0]["value"]["displayed"] == "105"
+assert [x["at"].split("!")[1] for x in finding["current"]] == ["H9", "I9"]
+summaries = {x["scope"]: x for x in rows if x["stage"] == "release_comparisons"}
+assert summaries["aisc"]["counts"]["comparisons"] == 3 and summaries["aisc"]["listed_findings"] == 1
+assert summaries["mine_stats"]["counts"]["by_state"]["unchanged"] == 5 and summaries["mine_stats"]["listed_findings"] == 0' <<<"$out"
+}
+check new_release_comparisons_preserve_both_assertions "exit $code: $err" new_release_findings
+
+rehearse unbound_comparative
+foreign_digest() { [[ $code -eq 1 && "$err" == *"unbound first citation"* ]]; }
+check comparative_refuses_other_workbook_digest "exit $code: $err" foreign_digest
 
 rehearse quoted_binary
 quoted_binary_receipt() {

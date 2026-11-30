@@ -147,7 +147,11 @@ the files existed (bd-s9j3; GATE-BULL-01's blind-layout clause). Barrick's Quart
    match every registered workbook by name and SHA-256. Every addition needs a sealed per-file census.
    The bounded run uses the historical workbook population. Its root and anchor must match
    the latest pin for that source epoch in `expected.toml`. Use Python 3.11 or newer. The two invocation
-   receipts stay in the incoming directory. If an earlier seal lacks the complete workbook hashes, repeat
+   receipts stay in the incoming directory. For each admitted release, `release_comparisons` gives the
+   Mine Stats and AISC appearance counts by state against the earliest registered release, including unchanged
+   figures. Each `release_finding` retains the current, previous and earliest source assertions, exact locators
+   and workbook hashes, and the importer's two comparisons. A conflict can contain multiple assertions from
+   the same release. Older binaries without a comparison report produce `not_reported` with null counts. If an earlier seal lacks the complete workbook hashes, repeat
    step 3 in a fresh directory and preserve the original seal and receipts.
 6. **Record a new E id** with the blind record, the rows, the sealed readers' numbers and the printed diffs.
 

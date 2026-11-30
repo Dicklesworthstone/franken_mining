@@ -386,6 +386,61 @@ def read_run_receipt(dir_, mode, sha):
     return receipt
 
 
+def release_comparisons(payload, registered, bound):
+    """Project the importer's own classified comparisons onto the newly admitted releases."""
+    consistency = payload.get("issuer_consistency", {})
+    if not isinstance(consistency, dict):
+        refuse("invalid issuer_consistency comparison report", 1)
+    for scope, kind in (("mine_stats", "mine_stats"), ("aisc", "aisc_reconciliation")):
+        sources = {s["sha256"]: s for s in registered if s["kind"] == kind}
+        quarters = sorted({s["quarter"] for s in sources.values() if s["quarter"] > bound})
+        if not quarters:
+            continue
+        key = scope + "_vintages"
+        if key not in consistency:
+            # The pre-release binary is immutable. Missing coverage in an older receipt is unknown.
+            for quarter in quarters:
+                line(stage="release_comparisons", scope=scope, release=quarter, status="not_reported",
+                     counts=None, listed_findings=None)
+            continue
+        report = consistency[key]
+        if (not isinstance(report, dict) or report.get("scope") != scope
+                or not isinstance(report.get("by_vintage"), dict) or not isinstance(report.get("items"), list)):
+            refuse(f"invalid {key} comparison report", 1)
+        findings = dict.fromkeys(quarters, 0)
+        for item in report["items"]:
+            try:
+                current = item["current"]
+                release = current[0]["vintage"]
+                if release <= bound:
+                    continue
+                if release not in findings:
+                    refuse(f"{key} finding has an unregistered release {release}", 1)
+                for role in ("first", "previous", "current"):
+                    for claim in item[role]:
+                        source = sources.get(claim["sha256"])
+                        if (source is None or source["quarter"] != claim["vintage"]
+                                or not claim["at"].startswith(source["file"] + ":")
+                                or (role == "current" and claim["vintage"] != release)):
+                            refuse(f"{key} finding has an unbound {role} citation for {release}", 1)
+                # Keep all cited assertions for ambiguous releases and both classifications. A value
+                # can match its earliest publication and still differ from the immediately prior one.
+                line(stage="release_finding", scope=scope, release=release,
+                     against_first=item["against_first"], against_previous=item["against_previous"],
+                     first=item["first"], previous=item["previous"], current=current)
+            except (KeyError, IndexError, TypeError, AttributeError):
+                refuse(f"malformed finding in {key}", 1)
+            findings[release] += 1
+        for quarter, listed in findings.items():
+            counts = report["by_vintage"].get(quarter)
+            if listed and counts is None:
+                refuse(f"{key} has findings without release counts for {quarter}", 1)
+            line(stage="release_comparisons", scope=scope, release=quarter,
+                 status="reported" if counts is not None else "no_projected_claims",
+                 counts=counts, listed_findings=listed, rules_version=report.get("rules_version"),
+                 input_claims_digest=report.get("input_claims_digest"))
+
+
 def cmd_diff(ws, dir_, bound):
     log = jsonl(os.path.join(dir_, "log.jsonl"))
     seal, oracle = sealed(dir_, log)
@@ -444,6 +499,7 @@ def cmd_diff(ws, dir_, bound):
     for k in ("unregistered_headers", "table_refusals"):
         for item in ledger["all"][k]:
             line(stage=k, item=item)
+    release_comparisons(pay["all"], registered, bound)
     line(stage="diff", bound=bound, root_all=pay["all"]["state_root"], root_through=pay["through"]["state_root"],
          census_equal=census_equal, source_bytes_equal=source_bytes_equal,
          receipt_bytes_equal=True if receipt_digests else None,
