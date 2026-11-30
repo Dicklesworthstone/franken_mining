@@ -6,11 +6,12 @@
 //! (`FMINE-REF-505`, exit 8) file. It then applies the two-reader check and refuses (`FMINE-REF-202`, not
 //! observable; exit 3), naming the locators, if any readers disagree; a locator only
 //! one reader has entered is pending and reported. Accepted values that two or more documents print under one
-//! quantity key form a tie, and [`discover_tie_conventions`] finds which rounding convention each document
-//! uses. A quantity no convention reconciles is reported as a conflict with its locators, and the discovery is
+//! quantity key with the same unit, basis and period form a tie. [`discover_tie_conventions`] then finds
+//! which rounding convention each document uses. A quantity no convention reconciles is reported as a conflict with its locators, and the discovery is
 //! re-run without it. Everything here is report-only: never a state, not in the state root. The file is absent
 //! in CI and in a fresh clone (git-ignored pending OPEN-R7-1), and then the section is `null`.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -126,27 +127,49 @@ fn tie_refusal(e: &TieRefusal) -> String {
     }
 }
 
-/// The tie over accepted point values that two or more documents print under one quantity key.
-pub fn tie_outcome(accepted: &[Accepted]) -> Option<Result<TieOutcome, String>> {
-    let points: Vec<(&Accepted, Decimal)> = accepted
-        .iter()
-        .filter_map(|a| match a.value {
-            Token::Point(d) => Some((a, d)),
-            Token::Range(..) | Token::AtMost(_) | Token::AtLeast(_) => None,
-        })
-        .collect();
-    let shared = |q: &str| {
-        let mut docs: Vec<&str> = points
-            .iter()
-            .filter(|(a, _)| a.quantity == q)
-            .map(|(a, _)| a.locator.doc.as_str())
-            .collect();
-        docs.sort_unstable();
-        docs.dedup();
-        docs.len() > 1
+fn by_quantity(accepted: &[Accepted]) -> BTreeMap<&str, Vec<&Accepted>> {
+    let mut groups = BTreeMap::new();
+    for reading in accepted {
+        groups
+            .entry(reading.quantity.as_str())
+            .or_insert_with(Vec::new)
+            .push(reading);
+    }
+    groups
+}
+
+/// Whether the cited readings declare one unit, ownership/metric basis and physical period.
+/// Every accepted reading participates, including a range or bound that cannot enter a point comparison.
+pub fn matching_context<'a>(mut readings: impl Iterator<Item = &'a Accepted>) -> bool {
+    let Some(first) = readings.next() else {
+        return true;
     };
-    let tied: Vec<&(&Accepted, Decimal)> =
-        points.iter().filter(|(a, _)| shared(&a.quantity)).collect();
+    readings.all(|a| a.unit == first.unit && a.basis == first.basis && a.period == first.period)
+}
+
+/// Compare only shared, like-for-like point values. A context mismatch disqualifies its entire key
+/// so selecting a subset of a mixed group cannot manufacture a convention or conflict.
+pub fn tie_outcome(accepted: &[Accepted]) -> Option<Result<TieOutcome, String>> {
+    let mut tied = Vec::new();
+    for group in by_quantity(accepted).into_values() {
+        if !matching_context(group.iter().copied()) {
+            continue;
+        }
+        let points: Vec<_> = group
+            .into_iter()
+            .filter_map(|a| match a.value {
+                Token::Point(d) => Some((a, d)),
+                _ => None,
+            })
+            .collect();
+        if let Some((first, _)) = points.first()
+            && points
+                .iter()
+                .any(|(other, _)| other.locator.doc != first.locator.doc)
+        {
+            tied.extend(points);
+        }
+    }
     if tied.is_empty() {
         return None;
     }
@@ -512,6 +535,39 @@ pub fn transcription_json(report: Option<&TranscriptionReport>) -> String {
             )
         })
         .collect();
+    let mut mismatches = Vec::new();
+    for (quantity, mut group) in by_quantity(&r.agreement.accepted) {
+        if matching_context(group.iter().copied()) {
+            continue;
+        }
+        group.sort_unstable_by(|a, b| a.locator.cmp(&b.locator));
+        let citations = group
+            .iter()
+            .map(|a| {
+                format!(
+                    "{{\"at\":{},\"unit\":{},\"basis\":{},\"period\":{}}}",
+                    js(&a.locator.to_string()),
+                    js(&a.unit),
+                    js(&a.basis),
+                    js(&a.period)
+                )
+            })
+            .collect::<Vec<_>>();
+        mismatches.push(format!(
+            "{{\"quantity\":{},\"assertions\":[{}]}}",
+            js(quantity),
+            citations.join(",")
+        ));
+    }
+    // Keep the canonical rendering of reports whose inputs have always been comparable.
+    let context_json = if mismatches.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\"quantity_context_mismatches\":[{}],",
+            mismatches.join(",")
+        )
+    };
     let tie = match &r.tie {
         None => "null".to_string(),
         Some(Err(e)) => format!("{{\"refused\":{}}}", js(e)),
@@ -539,7 +595,7 @@ pub fn transcription_json(report: Option<&TranscriptionReport>) -> String {
     format!(
         "\"transcriptions\":{{\"report_only\":\"values transcribed from registered PDF documents by two readers; \
          never a state, not in the state root\",\"registry\":{},\"documents\":[{}],\"entries\":{},\"accepted\":{},\
-         \"accepted_digest\":{},\"single_reader\":[{}],\"tie\":{}}},",
+         \"accepted_digest\":{},\"single_reader\":[{}],{context_json}\"tie\":{}}},",
         js(&r.registry),
         documents.join(","),
         r.entries,

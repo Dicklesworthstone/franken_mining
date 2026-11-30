@@ -616,9 +616,12 @@ The public lane of M0 (`fmine assure public`).
   - applies the two-reader check and refuses (`FMINE-REF-202`, not observable, exit 3: the evidence conflicts)
     naming each locator where readers disagree, with
     the differing field names and never their values; a locator one reader has entered is pending and listed;
-  - feeds the accepted point values that two or more documents print under one quantity key to
-    `discover_tie_conventions`. A quantity whose prints no convention reconciles (its `Closed` meet is empty)
-    is a conflict, listed with its locators, and the discovery re-runs without it.
+  - compares accepted point readings of a shared quantity only when every agreed assertion for that key
+    declares the same unit, basis and physical period. Mixed keys appear under `quantity_context_mismatches`
+    with each page locator and its declared context. They supply no evidence for a document's rounding
+    convention. Other comparable keys still enter `discover_tie_conventions`. A quantity irreconcilable
+    under both the closed intervals and every supported strict assignment is reported with its locators.
+    Discovery then runs again without those numerical conflicts.
   - The guidance-specific as-of loader filters future documents before byte checks, reader agreement and tie
     analysis; it still validates registry syntax and document identities. General assurance checks all cited
     documents as before.
