@@ -71,7 +71,7 @@ Policy authorization verdicts and audit events (`AccessEvent`, `VerifiedHumanGra
 - `macaroon::{KeyId, SecretKey, FmKeyRing, PrincipalKind, Caveat, Macaroon, hmac_sha256, encode_macaroon, decode_macaroon, MAC_FORMAT_MAGIC}`
 - `residency::{DataClass, ResidencyRule, ResidencyStatus, ResidencyRow, ResidencyRegistry, ResidencyDecision}`
 - `human_token::{MAX_HUMAN_TOKEN_TTL_NS, HumanAuthorityMintRequest, HumanTokenVerifier, VerifiedHumanGrant, DualAttestationGrant, mint_human_authority_token}`
-- `wall::{DisclosureState, CompiledClearance, AccessAction, AccessDecision, AccessEvent, AccessLog, WallRecord, WallQueryResult, WallScopedCatalog, compile_clearance}`
+- `wall::{DisclosureState, CompiledClearance, AccessAction, AccessDecision, AccessEvent, AccessLog, WallRecord, WallQueryResult, WallScopedCatalog, compile_clearance, DISCLOSURE_CALENDAR_SCHEMA, DISCLOSURE_CALENDAR_REL_PATH, DisclosureEventKind, DisclosureEventRow, DisclosureCalendar, parse_rfc3339_utc_ns, VerbDeterminism, NonInterferenceObject, BoundaryOutput, NonInterferenceRequest, BoundaryCheckRecord, NonInterferenceVerdict, purge_for_recipient, check_wall_non_interference}`
 
 ## 12. Proof obligations
 - `INT-AS-SEC-001 (b)`: `test_int_as_sec_001_b_random_retired_key_and_zero_signature_rejected` (`src/macaroon.rs`).
@@ -81,3 +81,4 @@ Policy authorization verdicts and audit events (`AccessEvent`, `VerifiedHumanGra
 - `PO-SEC-1`: `test_po_sec_1_wall_differential_hides_data_counts_and_absence_across_walls` (`src/wall.rs`).
 - `PO-SEC-2`: `test_po_sec_2_embargoed_and_mnpi_derived_bytes_refused_on_public_export` (`src/wall.rs`).
 - `BD-093` cross-venture, existence-hiding read, pre-release embargo, monotone re-insert, and tamper-evident `AccessLog`: `test_bd093_cross_venture_read_existence_hiding_prerelease_and_log_tamper` (`src/wall.rs`).
+- `BD-348` (`bd-rxeb`) wall-crossing non-interference check & disclosure calendar: `test_bd348_rfc3339_timezones_and_committed_disclosure_calendar_golden`, `test_bd348_purge_partial_order_ranking_count_absence_and_nondet_refusals` (`src/wall.rs`), and `fmine-verify::tests/bd_348_wall_non_interference` (seeded property suite, stale-cache mutation proof, and `BD-135` multi-site venture world e2e).

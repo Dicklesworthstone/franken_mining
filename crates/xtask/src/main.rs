@@ -230,10 +230,13 @@ fn main() -> ExitCode {
         ),
         "registry-check" => run_one(
             "registry-check",
-            xtask::check_sources_registry(&root).map(|lines| {
+            xtask::check_sources_registry(&root).and_then(|lines| {
+                let cal = xtask::check_disclosure_calendar(&root)?;
                 for line in lines {
                     println!("{line}");
                 }
+                println!("{cal}");
+                Ok(())
             }),
         ),
         "forecast-rules-hash"
@@ -349,6 +352,9 @@ fn main() -> ExitCode {
                     println!("{line}");
                 }
                 if let Ok(line) = xtask::check_books(&root) {
+                    println!("{line}");
+                }
+                if let Ok(line) = xtask::check_disclosure_calendar(&root) {
                     println!("{line}");
                 }
                 if let Ok(line) = xtask::check_posting_automaton(&root) {

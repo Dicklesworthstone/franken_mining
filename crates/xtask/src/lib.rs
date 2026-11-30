@@ -1080,6 +1080,20 @@ pub fn check_books(root: &Path) -> Result<String, Vec<String>> {
     }
 }
 
+/// Validates `registries/disclosure_calendar.toml` (`BD-348`, `bd-rxeb`): schema
+/// `fmine.disclosure_calendar/1`, valid RFC 3339 timestamps with offsets, 64-hex SHA-256 source
+/// citations, and unique `(issuer, event, at)` rows.
+pub fn check_disclosure_calendar(root: &Path) -> Result<String, Vec<String>> {
+    match fmine_authz::wall::DisclosureCalendar::load_from_workspace(root) {
+        Ok(cal) => Ok(format!(
+            "{{\"check\":\"disclosure_calendar\",\"rows\":{},\"digest\":\"{}\"}}",
+            cal.rows().len(),
+            cal.digest_hex()
+        )),
+        Err(e) => Err(vec![format!("check-disclosure-calendar: {e}")]),
+    }
+}
+
 /// `registries/automata/posting.toml` passes all five `§26.9 A1` checks, `PO-BED-4`/`PO-BED-5`, and
 /// `ADR-ERP-MIRROR-01` ERP isolation (`BD-214`).
 pub fn check_posting_automaton(root: &Path) -> Result<String, Vec<String>> {
@@ -1136,6 +1150,9 @@ pub fn check_all(root: &Path) -> Result<LocReport, Vec<String>> {
         all_errors.extend(e);
     }
     if let Err(e) = check_books(root) {
+        all_errors.extend(e);
+    }
+    if let Err(e) = check_disclosure_calendar(root) {
         all_errors.extend(e);
     }
     if let Err(e) = check_posting_automaton(root) {

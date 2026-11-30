@@ -1,0 +1,106 @@
+# registries/disclosure_calendar.toml — issuer public disclosure calendar (BD-348, plan §31.1, §37.3).
+# Supplies the public-filing cut `t_pub` (latest public filing at or before `now_ns`) for wall-crossing
+# non-interference checks (`fmine-authz::wall::DisclosureCalendar`).
+#
+# Labels: from public filings; no affiliation implied. Research/evidence calendar only; never legal advice
+# or statutory disclosure clearance (counsel and the disclosure committee decide what may be released).
+#
+# event ∈ {quarterly_results, annual, aif, blackout_start, blackout_end}
+# at: RFC 3339 timestamp with explicit timezone offset.
+# source_sha256: lowercase 64-hex SHA-256 of the cited filing or issuer announcement PDF.
+
+schema = "fmine.disclosure_calendar/1"
+calendar_epoch = 1
+
+# FACT (registries/sources/barrick.toml, E865): Barrick 2024Q1-2026Q2 MD&A filings and Q3 2026 release.
+# Where only the filing date (YYYY-MM-DD) is registered in registries/sources/barrick.toml without an exact
+# intraday clock time, the timestamp records 00:00:00Z of that filing date (conservative earliest-day bound)
+# unless the issuer's announcement PDF states an exact release time (Q3 2026: 06:00 ET, plan §37.3 M0).
+
+[[row]]
+issuer = "barrick"
+event = "quarterly_results"
+period = "2024Q1"
+at = "2024-05-01T00:00:00Z"
+source_locator = "Barrick_Q1_2024_MD-A.pdf (SEC 6-K 0001193125-24-128219; registries/sources/barrick.toml)"
+source_sha256 = "09a50ed4ce1eb71351692ba5beaaa851c472ac1a979b582280190d1812a5583d"
+
+[[row]]
+issuer = "barrick"
+event = "quarterly_results"
+period = "2024Q2"
+at = "2024-08-12T00:00:00Z"
+source_locator = "Barrick_Q2_2024_MD-A.pdf (SEC 6-K 0001193125-24-198723; registries/sources/barrick.toml)"
+source_sha256 = "3ddfc7dcbc1721f7c54bea7f309979d29972ffbee98348a71644c4edcadcdd24"
+
+[[row]]
+issuer = "barrick"
+event = "quarterly_results"
+period = "2024Q3"
+at = "2024-11-07T00:00:00Z"
+source_locator = "Barrick_Q3_2024_MD-A.pdf (SEC 6-K 0001193125-24-253060; registries/sources/barrick.toml)"
+source_sha256 = "3ca53761402bf20e0e1419e3c1ab546dc0e134e1015c5435f9def4dda9ed4bf4"
+
+[[row]]
+issuer = "barrick"
+event = "annual"
+period = "2024Q4"
+at = "2025-02-12T00:00:00Z"
+source_locator = "Barrick_Q4_2024_MD-A.pdf (SEC 6-K 0001193125-25-025337; registries/sources/barrick.toml)"
+source_sha256 = "43dcfca7aadc48b47ade474b60405db0c027434f68095823e5e9adbac6cf4924"
+
+[[row]]
+issuer = "barrick"
+event = "quarterly_results"
+period = "2025Q1"
+at = "2025-05-07T00:00:00Z"
+source_locator = "Barrick_Q1_2025_MD-A.pdf (SEC 6-K 0001193125-25-114445; registries/sources/barrick.toml)"
+source_sha256 = "a8734b98dddf941624a17223c0e3a9000bdb77de962f2c2fff0d79b9ff728259"
+
+[[row]]
+issuer = "barrick"
+event = "quarterly_results"
+period = "2025Q2"
+at = "2025-08-11T00:00:00Z"
+source_locator = "Barrick_Q2_2025_MD-A.pdf (SEC 6-K 0001193125-25-178085; registries/sources/barrick.toml)"
+source_sha256 = "849b54b343e2109e82aa75caa3aaf11492e150325b9c65f1487dfa49f10435ce"
+
+[[row]]
+issuer = "barrick"
+event = "quarterly_results"
+period = "2025Q3"
+at = "2025-11-10T00:00:00Z"
+source_locator = "Barrick_Q3_2025_MD-A.pdf (SEC 6-K 0001193125-25-274144; registries/sources/barrick.toml)"
+source_sha256 = "076819436e309d82698314c47ab848062b6e6061a6d76dbbd6bdc828d7eb0311"
+
+[[row]]
+issuer = "barrick"
+event = "annual"
+period = "2025Q4"
+at = "2026-02-05T00:00:00Z"
+source_locator = "Barrick_Q4_2025_MD-A.pdf (SEC 6-K 0001193125-26-039501; registries/sources/barrick.toml)"
+source_sha256 = "63b3af0b98436900159f6ddac7f2920a0178f0e8651f1ee262d07bbaa690d281"
+
+[[row]]
+issuer = "barrick"
+event = "quarterly_results"
+period = "2026Q1"
+at = "2026-05-11T00:00:00Z"
+source_locator = "Barrick_Q1_2026_MD-A.pdf (SEC 6-K 0001193125-26-216613; registries/sources/barrick.toml)"
+source_sha256 = "2bbc4b75b00b440a81b6d782f68b869abf1ac47ec3018069f06a39493551e1bc"
+
+[[row]]
+issuer = "barrick"
+event = "quarterly_results"
+period = "2026Q2"
+at = "2026-08-10T00:00:00Z"
+source_locator = "Barrick_Q2_2026_MD-A.pdf (SEC 6-K 0001193125-26-343857; registries/sources/barrick.toml)"
+source_sha256 = "08ee992f8a98886c79ef79909bf7dc690d16f0f7d169b5b8d470e9bc22e05139"
+
+[[row]]
+issuer = "barrick"
+event = "quarterly_results"
+period = "2026Q3"
+at = "2026-11-09T06:00:00-05:00"
+source_locator = "Barrick-to-Report-Third-Quarter-2026-Results-on-November-9.pdf (plan §37.3 M0; SEC 6-K 0001193125-26-453391)"
+source_sha256 = "4f98457a2b6f358b87468ce300e92a44b65d50967d102e0c857b0731f09e5809"
