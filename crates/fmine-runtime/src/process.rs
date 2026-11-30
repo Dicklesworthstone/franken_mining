@@ -1,6 +1,6 @@
 //! Owned synchronous subprocesses with exact stdin bytes and bounded output capture.
 //! Every pipe worker is scoped and joined. Startup/read failures and output limits kill/reap the child;
-//! this adapter supplies no timeout, ambient clock, detached task or command policy.
+//! the optional Unix deadline path owns a private process group and uses nonblocking pipes.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -10,6 +10,10 @@ use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::mpsc::{self, Sender};
 use std::thread::{self, Scope, ScopedJoinHandle};
+use std::time::Duration;
+
+#[cfg(unix)]
+mod deadline;
 
 #[derive(Debug)]
 pub enum ProcessError {
@@ -27,6 +31,9 @@ pub enum ProcessError {
     MissingPipe,
     WorkerPanicked,
     InvalidLimit,
+    PipeMode(io::Error),
+    DeadlineExceeded(Duration),
+    DeadlineUnsupported,
 }
 
 impl fmt::Display for ProcessError {
@@ -40,6 +47,9 @@ impl fmt::Display for ProcessError {
             Self::MissingPipe => f.write_str("child pipe is unavailable"),
             Self::WorkerPanicked => f.write_str("child pipe worker panicked"),
             Self::InvalidLimit => f.write_str("output bound is outside the supported range"),
+            Self::PipeMode(e) => write!(f, "cannot make child pipes nonblocking: {e}"),
+            Self::DeadlineExceeded(timeout) => write!(f, "child exceeded its {timeout:?} deadline"),
+            Self::DeadlineUnsupported => f.write_str("bounded subprocess deadlines require Unix"),
         }
     }
 }
@@ -201,6 +211,27 @@ pub fn run_program(
     let mut command = Command::new(program);
     command.args(args);
     output_with_input(&mut command, input, limit)
+}
+
+/// Run an explicit program with a monotonic elapsed-time budget including pipe I/O and exit.
+/// On Unix, a timeout or transport failure kills the child's private process group and reaps
+/// the direct child. Dropping nonblocking pipes does not wait for a surviving file descriptor.
+pub fn run_program_with_timeout(
+    program: &Path,
+    args: &[OsString],
+    input: &[u8],
+    limit: usize,
+    timeout: Duration,
+) -> Result<PipedOutput, ProcessError> {
+    #[cfg(unix)]
+    {
+        deadline::run(program, args, input, limit, timeout)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (program, args, input, limit, timeout);
+        Err(ProcessError::DeadlineUnsupported)
+    }
 }
 
 #[cfg(all(test, unix))]

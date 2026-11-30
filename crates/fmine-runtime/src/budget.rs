@@ -121,6 +121,16 @@ pub enum FaBuild {
     Release,
 }
 
+impl FaBuild {
+    #[must_use]
+    pub const fn post_deadline_ns(self) -> u64 {
+        match self {
+            Self::Debug => 120 * S,
+            Self::Release => 10 * S,
+        }
+    }
+}
+
 /// The values §26.7 leaves to the run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Params {
@@ -179,10 +189,7 @@ pub fn budget_table(p: &Params) -> Result<[BudgetRow; 5], BudgetError> {
             cost_unit: cost.map(|c| c.1),
             on_exhaust,
         };
-    let fa_deadline = match p.fa_build {
-        FaBuild::Debug => 120 * S,
-        FaBuild::Release => 10 * S,
-    };
+    let fa_deadline = p.fa_build.post_deadline_ns();
     Ok([
         row(
             RegionKind::LedgerWriter,

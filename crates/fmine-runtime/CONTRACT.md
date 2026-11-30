@@ -24,7 +24,7 @@ A reading claims no synchronisation, uncertainty bound, monotonicity or authorit
 - **A run's budget parameters and a meter's times and costs**, through `budget_table(&Params)`, `Meter::poll(now_ns)` and `Meter::charge(cost, now_ns)`. The meter reads no clock.
 - **A node's starts and failures with their times**, through `CompiledSupervisor::start(child, now_ns)` and `fail(&child, now_ns)`. The supervisor reads no clock and starts nothing.
 - **An obligation journal segment**, through `DurableObligationRegistry::create` and `open`. It is read and written through `fmine-ledger` (S1, an allowed same-layer edge) and `fmine-core`'s frame codec.
-- **Nothing else.** It has no external dependencies, and reads no other files or registries.
+- **Unix subprocess deadlines.** A caller chooses an elapsed-time budget. `rustix` supplies safe access to nonblocking descriptors and process-group signals. The runtime reads no other files or registries.
 
 ## 3. Outputs
 - **`WallClock::now_ns() -> Result<i64, ClockError>`**: nanoseconds since the Unix epoch, in 0 to `i64::MAX` inclusive.
@@ -110,7 +110,7 @@ A reading claims no synchronisation, uncertainty bound, monotonicity or authorit
 - **`BudgetError::{Zero(name), Overflow, BeforeStart}`** and **`Stop::{Exhausted(Exhausted{limit, on_exhaust}), Invalid(BudgetError)}`**, local. Running out of budget is `Stop::Exhausted`, an expected outcome that carries the region's action. A bad input is `Stop::Invalid`.
 
 ## 6. Determinism class
-`src/lib.rs` has no `//! Determinism:` header. The conversion is exact integer arithmetic. The reading is external, so `HostWallClock` gives a different value on every call by design. A deterministic consumer injects a fixed `WallClock`. A subprocess result depends on the executable and environment the caller supplies. No timeout and no host-clock sample is added.
+`src/lib.rs` has no `//! Determinism:` header. The conversion is exact integer arithmetic. The reading is external, so `HostWallClock` gives a different value on every call by design. A deterministic consumer injects a fixed `WallClock`. A subprocess result depends on the executable and environment the caller supplies. The timed runner uses elapsed monotonic time, with no civil-clock timestamp.
 
 ## 7. Evidence class of outputs
 Not applicable: it emits no Claim. A reading is not evidence of the true time, and a subprocess's output is not endorsed here.
@@ -141,13 +141,13 @@ No fixture. The clock tests are known answers at the conversion's edges: the epo
 - **Bedrock obligations that name the runtime are not discharged here:** PO-BED-5 (obligation closure on region close) and PO-BED-8 (K/E crates never obtain IO or REMOTE). `check-caps` is the static half of PO-BED-8 only.
 - **No clock-quality validator, synchronisation service or authority ledger.** A trusted time comes only from the caller's own policy.
 - **No `clock` module.** The listed family `clock` is the code in `src/lib.rs`.
-- **No async executor, detached tasks, timers or NTP client.** The subprocess helper does not choose a command, endorse its output, authenticate a timestamp or interpret a shell. Its pipe workers live only for the call.
+- **Synchronous subprocesses.** The untimed helper joins its pipe workers. The Unix timed helper uses nonblocking pipes in the caller and reaps the child after killing its process group on failure. It drops the pipes even if a subprocess outside that group still holds a descriptor. It does not authenticate program output.
 
 ## 11. Public API
 - `trait WallClock { fn now_ns(&self) -> Result<i64, ClockError>; }`
 - `HostWallClock` (`Debug, Clone, Copy, Default`), which implements `WallClock`.
 - `ClockError::{BeforeUnixEpoch, NanosecondOverflow}`, with `Display` and `Error`.
-- `process::{output_with_input, PipedOutput, ProcessError}`.
+- `process::{output_with_input, run_program, run_program_with_timeout, PipedOutput, ProcessError}`.
 - `region::{CapSet, Mask, Caps, Within, Has, Spawn, Time, Random, Io, Remote}`. The narrowing rule's `rule::{Bit, Allowed}` is public but hidden, because `Within`'s impl names it.
 - `region::{Region, RegionKind, RegionSpec, Supervisor, Instances, Role, REGIONS, profile}`, and one unit type per region (`ProcessRegion` … `OperationsRegion`).
 - `region::Cx` with `ambient_root`, `open`, `narrow`, `caps`, `region`, `clock` and `run`.
