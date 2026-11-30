@@ -265,6 +265,7 @@ impl Observation {
 struct Lookup {
     value: Availability<Rat>,
     basis: Option<OwnershipBasis>,
+    printed_basis: Option<OwnershipBasis>,
     locators: Vec<String>,
 }
 
@@ -273,6 +274,7 @@ impl Lookup {
         Self {
             value: unavailable(reason),
             basis: None,
+            printed_basis: None,
             locators: Vec::new(),
         }
     }
@@ -578,6 +580,7 @@ impl Inventory {
                     "ambiguous original source cells"
                 }),
                 basis: None,
+                printed_basis: None,
                 locators,
             });
         };
@@ -646,6 +649,12 @@ impl Inventory {
                 .as_ref()
                 .ok()
                 .map(|c| c.key.ownership_basis)
+                .filter(|b| *b != OwnershipBasis::Unprinted),
+            printed_basis: observation
+                .keyed
+                .as_ref()
+                .ok()
+                .map(|c| c.printed_basis)
                 .filter(|b| *b != OwnershipBasis::Unprinted),
             locators,
         })
@@ -720,6 +729,7 @@ fn infer_outcome(
     Ok(Lookup {
         value,
         basis: annual.basis,
+        printed_basis: annual.printed_basis,
         locators: annual.locators.into_iter().chain(nine.locators).collect(),
     })
 }
@@ -1439,12 +1449,23 @@ fn resolve_inner(
             if TargetMetric::from_target(target).is_some_and(|m| !m.is_production())
                 && site.status == SiteStatus::Live
             {
+                let advance_cost = !capex && rules.target_quarter.is_some();
+                let use_point = capex || advance_cost;
+                let comparison_basis = |cell: &Lookup| {
+                    if advance_cost {
+                        cell.printed_basis
+                    } else {
+                        cell.basis
+                    }
+                };
                 let reference = rules.baselines.iter().find_map(|b| match b.kind {
                     BaselineKind::Persistence {
                         pool_through,
                         point,
                         ..
-                    } if b.target == target.id => Some(if capex { point } else { pool_through }),
+                    } if b.target == target.id => {
+                        Some(if use_point { point } else { pool_through })
+                    }
                     _ => None,
                 });
                 let old = if let Some(q) = reference {
@@ -1461,16 +1482,17 @@ fn resolve_inner(
                     if capex && number(&previous.value).is_none() {
                         None
                     } else {
-                        previous.basis
+                        comparison_basis(&previous)
                     }
                 } else {
                     None
                 };
-                let changed = observed.basis.zip(old).map(|(now, before)| {
+                let outcome_basis = comparison_basis(&observed);
+                let changed = outcome_basis.zip(old).map(|(now, before)| {
                     SeriesOwnershipBasis::from(now) != SeriesOwnershipBasis::from(before)
                 });
                 inventory.evidence.bindings.push(format!("{{\"role\":\"outcome_basis_comparison\",\"site\":{},\"target\":{},\"basis_changed\":{},\"reference_basis\":{},\"outcome_basis\":{}}}",
-                    js(&site.name), js(&target.id), changed.map_or_else(|| "null".into(), |v| v.to_string()), old.map_or_else(|| "null".into(), |v| js(&basis(v))), observed.basis.map_or_else(|| "null".into(), |v| js(&basis(v)))));
+                    js(&site.name), js(&target.id), changed.map_or_else(|| "null".into(), |v| v.to_string()), old.map_or_else(|| "null".into(), |v| js(&basis(v))), outcome_basis.map_or_else(|| "null".into(), |v| js(&basis(v)))));
                 if capex {
                     if number(&observed.value).is_some() && changed != Some(false) {
                         observed.value = unavailable(
@@ -1482,8 +1504,13 @@ fn resolve_inner(
                         site.name, target.id
                     ));
                 } else {
-                    inventory.evidence.notes.push(format!("{} {} ownership basis: frozen pool-through {}; outcome {}; basis_changed={}. Cost rates retain their printed basis and are not rescaled.",
-                        site.name, target.id, old.map_or_else(|| "unavailable".into(), basis), observed.basis.map_or_else(|| "unavailable".into(), basis), changed.map_or_else(|| "unknown".into(), |v| v.to_string())));
+                    let reference_role = if use_point {
+                        "persistence point"
+                    } else {
+                        "pool-through"
+                    };
+                    inventory.evidence.notes.push(format!("{} {} ownership basis: frozen {reference_role} {}; outcome {}; basis_changed={}. Cost rates retain their printed basis and are not rescaled.",
+                        site.name, target.id, old.map_or_else(|| "unavailable".into(), basis), outcome_basis.map_or_else(|| "unavailable".into(), basis), changed.map_or_else(|| "unknown".into(), |v| v.to_string())));
                 }
             }
             outcomes.push(OutcomeRow {

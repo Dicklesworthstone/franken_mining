@@ -1615,6 +1615,124 @@ fn latest_guidance_requires_agreement_and_converts_its_own_share_before_subtract
 }
 
 #[test]
+fn advance_cost_score_compares_ownership_to_the_frozen_point() {
+    let root = std::env::temp_dir().join(format!(
+        "fmine-advance-basis-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(root.join("corpus")).unwrap();
+    std::fs::create_dir_all(root.join("registries/sources")).unwrap();
+    let mut registry = String::from(
+        "schema = \"fmine.sources.v1\"\nissuer = \"synthetic\"\ncorpus_dir = \"corpus\"\nretrieved_utc = \"2031-05-01T00:00:00Z\"\nurl_prefix = \"https://example.invalid/\"\n",
+    );
+    let mut inputs = Vec::new();
+    for (file, release, end, year, share, published) in [
+        ("pool.xlsx", "2030Q2", "June 30", 2030, 75, "2030-07-02"),
+        (
+            "point.xlsx",
+            "2030Q3",
+            "September 30",
+            2030,
+            50,
+            "2030-10-02",
+        ),
+        ("actual.xlsx", "2031Q1", "March 31", 2031, 50, "2031-04-02"),
+    ] {
+        let bytes = build_minimal_xlsx(&[MinimalSheet {
+            name: "QTD".into(),
+            hidden: false,
+            cells: vec![
+                (
+                    "A3".into(),
+                    MinimalCell::Text(format!("For the three months ended {end},")),
+                ),
+                ("B3".into(), MinimalCell::Number(f64::from(year))),
+                (
+                    "B4".into(),
+                    MinimalCell::Text("All-in sustaining costs ($/oz)".into()),
+                ),
+                ("A5".into(), MinimalCell::Text(format!("Site A ({share}%)"))),
+                ("B5".into(), MinimalCell::Number(1200.0)),
+            ],
+        }]);
+        std::fs::write(root.join("corpus").join(file), &bytes).unwrap();
+        let doc = input(file, &bytes, published);
+        registry.push_str(&format!(
+            "\n[[source]]\nfile = \"{file}\"\nkind = \"mine_stats\"\nquarter = \"{release}\"\npath = \"{file}\"\nurl_basis = \"W1 table\"\nbytes = {}\nsha256 = \"{}\"\npublished_at = \"{published}\"\npublished_at_basis = \"FACT: synthetic original workbook\"\n",
+            doc.bytes, sha256(&bytes).to_hex()
+        ));
+        if file != "actual.xlsx" {
+            inputs.push(doc);
+        }
+    }
+    registry.push_str("\n[[subject]]\nname = \"Site A\"\n\n[[printed_share_correction]]\nsubject = \"Site A\"\nprinted = \"50\"\nnum = 1\nden = 4\nevidence = \"synthetic basis correction\"\n");
+    std::fs::write(root.join("registries/sources/synthetic.toml"), registry).unwrap();
+    let mut rules =
+        record::parse_rules(include_str!("../../../forecasts/fy2026/rules.toml")).unwrap();
+    rules.issuer = "synthetic".into();
+    rules.targets = vec![Target {
+        outcome: Outcome::QuarterQtd,
+        ..target(false)
+    }];
+    rules.sites.truncate(1);
+    rules.sites[0].name = "Site A".into();
+    rules
+        .baselines
+        .retain(|baseline| baseline.target == "unit_cost");
+    for baseline in &mut rules.baselines {
+        if let BaselineKind::Persistence {
+            pool_from,
+            pool_through,
+            point,
+        } = &mut baseline.kind
+        {
+            *pool_from = Quarter { year: 2030, q: 1 };
+            *pool_through = Quarter { year: 2030, q: 2 };
+            *point = Quarter { year: 2030, q: 3 };
+        }
+    }
+    rules.target_quarter = Some(Quarter { year: 2031, q: 1 });
+    rules.dates = record::RecordDates {
+        nowcast_from: parse_utc("2031-01-01T00:00:00Z").unwrap(),
+        proof_by: parse_utc("2030-12-31T23:59:59Z").unwrap(),
+    };
+    let mut frozen = manifest(inputs);
+    frozen.label = Label::Forecast;
+    let as_of = parse_utc("2031-05-01T00:00:00Z").unwrap();
+    let resolved = resolve(&root, &rules, &frozen, as_of).unwrap();
+    assert_eq!(
+        number(&resolved.outcomes[0].value),
+        Some(Rat::from_integer(1200))
+    );
+    assert!(
+        resolved
+            .evidence_json
+            .contains("\"basis\":\"attributable:1/4\",\"printed_basis\":\"attributable:1/2\"")
+    );
+    assert!(resolved.evidence_json.contains("\"basis_changed\":false,\"reference_basis\":\"attributable:1/2\",\"outcome_basis\":\"attributable:1/2\""));
+    assert!(
+        resolved
+            .evidence_markdown
+            .contains("frozen persistence point attributable:1/2")
+    );
+    frozen.inputs.retain(|doc| doc.doc_id != "point.xlsx");
+    let unbound = resolve(&root, &rules, &frozen, as_of).unwrap();
+    assert_eq!(
+        number(&unbound.outcomes[0].value),
+        Some(Rat::from_integer(1200))
+    );
+    assert!(
+        unbound
+            .evidence_json
+            .contains("\"basis_changed\":null,\"reference_basis\":null")
+    );
+}
+
+#[test]
 fn post_quarter_nowcast_source_scores_require_prepublication_proof_and_keep_missing_members() {
     let root = std::env::temp_dir().join(format!(
         "fmine-nowcast-source-{}-{}",
