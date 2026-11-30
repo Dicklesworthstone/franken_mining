@@ -7,7 +7,7 @@ The Bullion accounting bridge (`§21.3`, `ADR-ERP-MIRROR-01`, `bd-l7mc`): enforc
 - **Layer:** V
 - **Subsystem:** Bullion
 - **LOC budget:** 15,000 planned / 17,000 ceiling
-- **Allowed Module Families:** `["automaton", "client", "erp_match", "token", "trunk_guard"]`
+- **Allowed Module Families:** `["automaton", "client", "erp_match", "merkle_fold", "token", "trunk_guard"]`
 
 ## 2. Inputs
 - Validated `BookRow` entries from `fmine_registry::books::BooksRegistry` (`franken_accounting/registries/books.toml`, `schema_version = 1`).
@@ -15,7 +15,7 @@ The Bullion accounting bridge (`§21.3`, `ADR-ERP-MIRROR-01`, `bd-l7mc`): enforc
 - `TrunkChannel` (`BridgePost` or `ErpMirror`) and `TrunkPostIntent` (`book_id`, `period`, `idempotency_key` ≤ 64 bytes per FA `limits.toml`, `intent_path`, `workpaper_digest`).
 - `SiteExtractProfile` (`token_column`, `fm_doc_type`), `ReviewedWorkpaper`s, sanitized `SapLine`s (in exact signed integer minor units `i128`; raw SAP personal user fields are dropped on ingest), and optional explicit human `ManualMatchAttestation`s.
 - The FA dry run takes a `FinanceBridgeRegion` context, trusted absolute paths to the executable and local book directory, and one exact JSON intent snapshot. The caller supplies the trusted association between the book directory and its registry row.
-- Dependencies: `fmine-core`, `fmine-evidence`, `fmine-registry`, and `fmine-runtime` for the owned process runner. The allowed same-layer edge to `fmine-io` reuses the bounded JSON reader.
+- Dependencies: `fmine-core`, `fmine-evidence`, `fmine-ledger` (RFC 6962 MMR roots & inclusion proofs for `BD-217`), `fmine-registry`, and `fmine-runtime` for the owned process runner. The allowed same-layer edge to `fmine-io` reuses the bounded JSON reader.
 
 ## 3. Outputs
 - `PostingAutomaton` / `SlotRuntime` / `TransitionLogEntry` / `A1Report` (`automaton` module, `BD-214`): single table-driven `step(state, event)` state transitions, Petri obligation conservation ledger, deterministic BLAKE3 replay digests, and `§26.9 A1` static verification reports.
@@ -58,7 +58,7 @@ Command-planning gate (`FaCommand` / `Refusal`) and deterministic reconciliation
 
 ## 10. Known gaps
 - Mirror entry planner, `I1` `fa assert-balance` attestation, and `FA-ACC-14` (`bd-l7mc.3`).
-- The Unix dry run uses the plan's 120-second debug allowance. Pinned live FA and daemon conformance, enterprise selection of the FA build budget, and commit/recovery transport remain open (`BD-215`); signed intent outbox (`BD-216`) and Merkle folding (`BD-217`).
+- The Unix dry run uses the plan's 120-second debug allowance. Pinned live FA and daemon conformance, enterprise selection of the FA build budget, and commit/recovery transport remain open (`BD-215`); signed intent outbox (`BD-216`).
 - Recording immutable `ledger_of_record` mode in the book's first outbox record (`BD-216`).
 - Verification of which SAP extract fields and lengths survive in pilot extracts (`OPEN` until pilot extracts exist).
 - Dedicated 1xx refusal number for rule `I3` (`OPEN`, `BD-328`; currently emits active 1xx `FMINE-REF-101`, exit `3`).
@@ -68,6 +68,7 @@ Command-planning gate (`FaCommand` / `Refusal`) and deterministic reconciliation
 - `automaton::{AutomatonMode, ModeScope, StateKind, StateSpec, TransitionSpec, AutomatonLoadError, PostingAutomaton, ObligationCounts, ObligationLedger, TransitionLogEntry, SlotRuntime, A1Report, POSTING_AUTOMATON_REL_PATH, AUTOMATON_SCHEMA_VERSION, check_a1}`.
 - `trunk_guard::{TrunkChannel, TrunkPostIntent, FaCommand, FA_MAX_IDEMPOTENCY_KEY_BYTES, plan_trunk_post}`.
 - `client::{dry_run, DryRunPlan, DryRunError}`.
+- `merkle_fold::{fold_slot, verify_folded_batch, encode_fmt_post_1, decode_fmt_post_1, fa_external_detail_wire_bytes, build_idempotency_key, format_minor_amount, FoldSlotRequest, FoldSlotResult, FoldedBatch, DetailRow, SummaryLeg, LeafInclusionProof, SourceMovement, SourceLine, LegKey, DimensionTag, PostingSide, FoldGranularity}` (`BD-217`, `FMT-POST-1`).
 - `token::{Token, TokenBinding, TokenRegistry, SiteExtractProfile, ORIGIN_TOKEN_DOMAIN, ORIGIN_TOKEN_LEN, derive_token, issue_token}`.
 - `erp_match::{PostingLeg, ReviewedWorkpaper, RawSapExtractRow, SapLine, ManualMatchAttestation, MatchState, ReversalLink, Proposal, MatchItem, AccountI2, MatchReport, match_period, match_period_with_attestations}`.
 
@@ -75,3 +76,4 @@ Command-planning gate (`FaCommand` / `Refusal`) and deterministic reconciliation
 - `BD-214` / `§26.9 A1` / `PO-BED-4` / `PO-BED-5` / `PO-BED-9`: `automaton::tests::test_workspace_posting_automaton_passes_all_a1_checks`, `automaton::tests::test_erp_mode_refuses_fa_trunk_transitions_and_reaches_matched_or_exception`, `automaton::tests::test_1000_seeded_philox_traces_replay_deterministically_and_conserve_obligations`, `automaton::tests::test_a1_catches_unreachable_dead_uncancellable_leaky_and_erp_escape_mutations`.
 - `ADR-ERP-MIRROR-01` / `I3` (`bd-l7mc.1`): `trunk_guard::tests::test_erp_book_refuses_bridge_trunk_post_before_any_fa_command`, `trunk_guard::tests::test_fa_book_bridge_post_planned`, `trunk_guard::tests::test_erp_book_mirror_post_planned`, `trunk_guard::tests::test_fa_book_refuses_erp_mirror_channel`, `trunk_guard::tests::test_mismatched_book_id_and_overlong_key_refused`.
 - `ADR-ERP-MIRROR-01` / `I2` (`bd-l7mc.2`): `token::tests::test_token_deterministic`, `token::tests::test_token_g0_g1_differ`, `token::tests::test_token_collision_refused_at_issue`, `token::tests::test_token_depends_on_workpaper_digest`, `erp_match::tests::test_worked_example_2027_p03_known_answers`, `erp_match::tests::test_state_matched`, `erp_match::tests::test_state_amount_differs`, `erp_match::tests::test_state_partial`, `erp_match::tests::test_state_duplicate`, `erp_match::tests::test_state_reversed`, `erp_match::tests::test_state_unposted`, `erp_match::tests::test_state_foreign_token`, `erp_match::tests::test_state_doctype_without_token`, `erp_match::tests::test_state_token_without_doctype`, `erp_match::tests::test_proposal_requires_person_confirmation`, `erp_match::tests::test_stripped_token_never_double_counts`, `erp_match::tests::test_token_on_two_documents_flagged`, `erp_match::tests::test_edited_amount_is_amount_differs`.
+- `BD-217` / `PO-BULL-3` / `FA-ACC-04` (`FMT-POST-1` Merkle folding): `merkle_fold::tests::test_exact_fa_wire_bytes_matches_int_fa_001_empirical_measurement`, `merkle_fold::tests::test_fa_acc_04_accepts_bounded_refuses_129_rows_oversize_wire_and_non_folding_summary`, `merkle_fold::tests::test_overflow_splits_by_cost_center_then_product_then_balanced_chunks_and_conserves_totals`, `merkle_fold::tests::test_po_bull_3_200_seeded_philox_months_preserve_bounds_mmr_proofs_and_conservation`, `merkle_fold::tests::test_idempotency_key_grammar_and_64_byte_cap`, `merkle_fold::tests::test_fa_subledger_json_emits_entity_party_and_refuses_unsupported_dimensions`.

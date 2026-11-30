@@ -810,6 +810,7 @@ dependencies = [
  "fmine-core",
  "fmine-evidence",
  "fmine-io",
+ "fmine-ledger",
  "fmine-registry",
  "fmine-runtime",
 ]

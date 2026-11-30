@@ -5,6 +5,7 @@
 pub mod automaton;
 pub mod client;
 pub mod erp_match;
+pub mod merkle_fold;
 pub mod token;
 pub mod trunk_guard;
 
@@ -19,6 +20,14 @@ pub use erp_match::{
     match_period_with_attestations,
 };
 pub use fmine_registry::books::{BookRow, BooksRegistry, LedgerOfRecord};
+pub use merkle_fold::{
+    DetailRow, DimensionTag, FA_EXTERNAL_SUBLEDGER_FORMAT, FA_MAX_BATCH_KEY_BYTES,
+    FA_MAX_FEED_BYTES, FMT_POST_1_TAG, FMT_POST_1_VERSION, FoldGranularity, FoldSlotRequest,
+    FoldSlotResult, FoldedBatch, LeafInclusionProof, LegKey, MAX_DETAIL_BYTES, MAX_DETAIL_ROWS,
+    MAX_DIMENSIONS_PER_LEG, MAX_SUMMARY_LEGS, PostingSide, SourceLine, SourceMovement, SummaryLeg,
+    build_idempotency_key, decode_fmt_post_1, encode_fmt_post_1, fa_external_detail_wire_bytes,
+    fold_slot, format_minor_amount, verify_folded_batch,
+};
 pub use token::{
     ORIGIN_TOKEN_DOMAIN, ORIGIN_TOKEN_LEN, SiteExtractProfile, Token, TokenBinding, TokenRegistry,
     derive_token, issue_token,
