@@ -233,7 +233,7 @@ pub(super) fn selected(
 }
 
 /// Usage line for the pinned historical lineage trace mode (`bd-sa9g`).
-pub const HISTORICAL_TRACE_USAGE: &str = "claim trace <node_id> --socket <fmined.sock> --cell <cell_id> --as-of-seq <seq> --anchor-applied <n> --anchor-head <64-hex> [--clearance-token <path> --now-ns <i64>]";
+pub const HISTORICAL_TRACE_USAGE: &str = "claim trace <node_id> --socket <fmined.sock> --cell <cell_id> --as-of-seq <seq> --anchor-applied <n> --anchor-head <64-hex> [--clearance-token <path> --now-ns <i64>] [--fmined-bin <path>]";
 
 const MAX_IPC_LINE_BYTES: usize = 64 * 1024;
 const MAX_CLEARANCE_TOKEN_BYTES: usize = 16 * 1024;
@@ -249,21 +249,25 @@ pub struct HistoricalTraceArgs {
     pub anchor_head: String,
     pub clearance_token: Option<PathBuf>,
     pub now_ns: Option<i64>,
+    pub fmined_bin: Option<PathBuf>,
 }
 
 /// Returns `true` when `args` carry any pinned historical lineage flag.
 pub(crate) fn has_historical_flags(args: &[String]) -> bool {
+    const FLAGS: [&str; 8] = [
+        "--socket",
+        "--cell",
+        "--as-of-seq",
+        "--anchor-applied",
+        "--anchor-head",
+        "--clearance-token",
+        "--now-ns",
+        "--fmined-bin",
+    ];
     args.iter().any(|a| {
-        matches!(
-            a.as_str(),
-            "--socket"
-                | "--cell"
-                | "--as-of-seq"
-                | "--anchor-applied"
-                | "--anchor-head"
-                | "--clearance-token"
-                | "--now-ns"
-        )
+        FLAGS
+            .iter()
+            .any(|f| a == f || a.starts_with(f) && a.as_bytes().get(f.len()) == Some(&b'='))
     })
 }
 
@@ -282,6 +286,7 @@ pub(crate) fn parse_historical(
     let mut anchor_head: Option<String> = None;
     let mut clearance_token: Option<PathBuf> = None;
     let mut now_ns: Option<i64> = None;
+    let mut fmined_bin: Option<PathBuf> = None;
 
     let mut i = 0usize;
     while i < args.len() {
@@ -362,6 +367,13 @@ pub(crate) fn parse_historical(
                     return Err("--now-ns may be supplied only once".to_string());
                 }
             }
+            "--fmined-bin" => {
+                i += 1;
+                let v = args.get(i).ok_or("missing value for --fmined-bin")?;
+                if fmined_bin.replace(PathBuf::from(v)).is_some() {
+                    return Err("--fmined-bin may be supplied only once".to_string());
+                }
+            }
             flag if flag.starts_with("--") => {
                 return Err(format!(
                     "unsupported flag '{flag}' for historical claim trace (usage: fmine {HISTORICAL_TRACE_USAGE})"
@@ -389,17 +401,14 @@ pub(crate) fn parse_historical(
         anchor_head: anchor_head.ok_or("historical claim trace requires --anchor-head <64-hex>")?,
         clearance_token,
         now_ns,
+        fmined_bin,
     };
     Ok((CliCommand::ClaimTraceHistorical(parsed), format, workspace))
 }
 
-/// Executes a pinned historical claim lineage trace over the local `fmined` Unix socket (`bd-sa9g`).
-#[cfg(unix)]
+/// Executes a pinned historical claim lineage trace via `fmined --ipc-send <socket>` through
+/// `fmine_runtime::process::run_program` (`bd-sa9g`, `BD-073` capability confinement).
 pub(crate) fn run_historical(args: &HistoricalTraceArgs) -> Envelope {
-    use std::io::{BufRead, BufReader, Read, Write};
-    use std::os::unix::net::UnixStream;
-    use std::time::Duration;
-
     let verb = "claim trace";
     let actions = || {
         vec![NextAction::new(
@@ -453,7 +462,7 @@ pub(crate) fn run_historical(args: &HistoricalTraceArgs) -> Envelope {
     };
 
     let request = format!(
-        "{{\"op\":\"claim_trace_historical\",\"cell_id\":{},\"root_id\":{},\"as_of_seq\":{},\"anchor_applied\":{},\"anchor_head\":{}{token_field}}}",
+        "{{\"op\":\"claim_trace_historical\",\"cell_id\":{},\"root_id\":{},\"as_of_seq\":{},\"anchor_applied\":{},\"anchor_head\":{}{token_field}}}\n",
         js(&args.cell_id),
         js(&args.root_id),
         args.as_of_seq,
@@ -471,67 +480,58 @@ pub(crate) fn run_historical(args: &HistoricalTraceArgs) -> Envelope {
         );
     }
 
-    let mut stream = match UnixStream::connect(&args.socket) {
-        Ok(s) => s,
+    let helper_bin = resolve_fmined_bin(args.fmined_bin.as_deref());
+    let argv = [
+        std::ffi::OsString::from("--ipc-send"),
+        args.socket.as_os_str().to_os_string(),
+    ];
+    let piped = match fmine_runtime::process::run_program(
+        &helper_bin,
+        &argv,
+        request.as_bytes(),
+        MAX_IPC_LINE_BYTES,
+    ) {
+        Ok(p) => p,
         Err(e) => {
             return Envelope::refused(
                 verb,
                 Refusal::new(
-                    RefusalCode::InputMissingOrUnreadable506,
+                    RefusalCode::SiblingUnavailable503,
                     format!(
-                        "failed to connect to fmined socket '{}': {e}",
-                        args.socket.display()
+                        "failed to execute fmined IPC helper '{}': {e}",
+                        helper_bin.display()
                     ),
                 ),
                 actions(),
             );
         }
     };
-    let timeout = Duration::from_secs(5);
-    let _ = stream.set_read_timeout(Some(timeout));
-    let _ = stream.set_write_timeout(Some(timeout));
-    if let Err(e) = stream
-        .write_all(request.as_bytes())
-        .and_then(|()| stream.write_all(b"\n"))
-        .and_then(|()| stream.flush())
-    {
+    if !piped.output.status.success() {
+        let stderr = String::from_utf8_lossy(&piped.output.stderr)
+            .trim()
+            .to_string();
+        let detail = if stderr.is_empty() {
+            format!("fmined IPC helper exited with {}", piped.output.status)
+        } else {
+            stderr
+        };
+        return Envelope::refused(
+            verb,
+            Refusal::new(RefusalCode::InputMissingOrUnreadable506, detail),
+            actions(),
+        );
+    }
+    if let Some(err) = piped.input_error {
         return Envelope::refused(
             verb,
             Refusal::new(
                 RefusalCode::InputMissingOrUnreadable506,
-                format!("failed to send historical trace request to fmined: {e}"),
+                format!("failed to write request to fmined IPC helper: {err}"),
             ),
             actions(),
         );
     }
-
-    let mut raw = Vec::new();
-    let read_res = {
-        let mut limited = (&stream).take((MAX_IPC_LINE_BYTES + 1) as u64);
-        let mut reader = BufReader::new(&mut limited);
-        reader.read_until(b'\n', &mut raw)
-    };
-    if let Err(e) = read_res {
-        return Envelope::refused(
-            verb,
-            Refusal::new(
-                RefusalCode::InputMissingOrUnreadable506,
-                format!("failed to read historical trace response from fmined: {e}"),
-            ),
-            actions(),
-        );
-    }
-    if raw.len() > MAX_IPC_LINE_BYTES {
-        return Envelope::refused(
-            verb,
-            Refusal::new(
-                RefusalCode::NumericalCertificateFailed207,
-                "fmined historical trace response exceeded IPC line limit",
-            ),
-            actions(),
-        );
-    }
-    let Ok(line) = std::str::from_utf8(&raw) else {
+    let Ok(line) = std::str::from_utf8(&piped.output.stdout) else {
         return Envelope::refused(
             verb,
             Refusal::new(
@@ -560,22 +560,40 @@ pub(crate) fn run_historical(args: &HistoricalTraceArgs) -> Envelope {
     Envelope::refused(verb, Refusal::new(code, clean_detail), actions())
 }
 
-#[cfg(not(unix))]
-pub(crate) fn run_historical(_args: &HistoricalTraceArgs) -> Envelope {
-    Envelope::refused(
-        "claim trace",
-        Refusal::new(
-            RefusalCode::SiblingUnavailable503,
-            "pinned historical claim lineage socket client requires Unix domain sockets",
-        ),
-        vec![NextAction::new(
-            "fmine doctor",
-            "check runtime capabilities",
-        )],
-    )
+fn resolve_fmined_bin(explicit: Option<&Path>) -> PathBuf {
+    if let Some(path) = explicit {
+        return path.to_path_buf();
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let sibling = dir.join("fmined");
+        if sibling.is_file() {
+            return sibling;
+        }
+        if dir.file_name().and_then(|n| n.to_str()) == Some("deps")
+            && let Some(parent) = dir.parent()
+        {
+            let up = parent.join("fmined");
+            if up.is_file() {
+                return up;
+            }
+        }
+        // Cargo build-dir test layout: `<profile>/build/<pkg>/<hash>/out/<test_bin>`.
+        if dir.file_name().and_then(|n| n.to_str()) == Some("out")
+            && let Some(build_dir) = dir.ancestors().nth(3)
+            && build_dir.file_name().and_then(|n| n.to_str()) == Some("build")
+            && let Some(profile_dir) = build_dir.parent()
+        {
+            let up = profile_dir.join("fmined");
+            if up.is_file() {
+                return up;
+            }
+        }
+    }
+    PathBuf::from("fmined")
 }
 
-#[cfg(unix)]
 fn extract_ipc_payload(resp: &str) -> Option<&str> {
     let prefix = "{\"ok\":true,\"exit_code\":0,\"payload\":";
     let rest = resp.strip_prefix(prefix)?;
@@ -583,10 +601,18 @@ fn extract_ipc_payload(resp: &str) -> Option<&str> {
     (payload.starts_with('{') && payload.ends_with('}')).then_some(payload)
 }
 
-#[cfg(unix)]
 fn extract_flat_string(json: &str, key: &str) -> Option<String> {
     let needle = format!("\"{key}\":\"");
-    let start = json.find(&needle)? + needle.len();
+    let mut offset = 0usize;
+    let start = loop {
+        let rel = json[offset..].find(&needle)?;
+        let pos = offset + rel;
+        let prev = json[..pos].trim_end().as_bytes().last().copied();
+        if matches!(prev, Some(b'{' | b',')) {
+            break pos + needle.len();
+        }
+        offset = pos + 1;
+    };
     let mut out = String::new();
     let mut chars = json[start..].chars();
     while let Some(ch) = chars.next() {

@@ -75,3 +75,6 @@ Operational node status and ledger commit receipts; emits no domain `Claim`s and
   - `daemon_lab::test_leases_fencing_epochs_and_po_bed_1_oracle`
   - `daemon_lab::test_unix_socket_ipc_persists_verified_fmt_seg_1_and_enforces_degraded_exit_4`
   - `daemon_lab::test_fmined_binary_once_status_across_roles`
+- `bd-sa9g` (pinned read-only historical claim lineage IPC `claim_trace_historical` on `fmined.sock`, `fmined --ipc-send <socket>`, `node::FminedNode::{admit_lineage_cell, set_authz_keyring, attach_lineage_projection_at, catch_up_lineage_cell, query_historical_lineage}`):
+  - `fmine-cli::tests/historical_lineage_cli::test_built_fmine_binary_reads_pinned_historical_lineage_and_stays_invariant_after_supersession`
+  - `fmine-verify::tests/bd_sa9g_historical_lineage_client::test_bd_sa9g_historical_lineage_cli_mcp_supersession_walls_and_zero_writes`

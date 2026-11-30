@@ -14,7 +14,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 #[cfg(not(target_arch = "wasm32"))]
-use fmine_authz::macaroon::{FmKeyRing, Macaroon};
+use fmine_authz::macaroon::{FmKeyRing, decode_macaroon};
 #[cfg(not(target_arch = "wasm32"))]
 use fmine_authz::wall::compile_clearance;
 #[cfg(not(target_arch = "wasm32"))]
@@ -34,6 +34,8 @@ use fmine_projection::historical_read::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 use fmine_projection::lineage::LineageStore;
+#[cfg(not(target_arch = "wasm32"))]
+use fmine_projection::mark::HighWaterMark;
 #[cfg(not(target_arch = "wasm32"))]
 use fmine_projection::projection::Projection;
 use fmine_runtime::region::{RegionKind, Role};
@@ -95,7 +97,9 @@ pub struct FminedNode {
     #[cfg(not(target_arch = "wasm32"))]
     authz_keyring: Option<(FmKeyRing, LabelRegistry)>,
     #[cfg(not(target_arch = "wasm32"))]
-    lineage_projection: Option<Projection<LineageStore>>,
+    lineage_db_path: Option<PathBuf>,
+    #[cfg(not(target_arch = "wasm32"))]
+    lineage_open_marks: BTreeMap<String, HighWaterMark>,
 }
 
 impl FminedNode {
@@ -178,7 +182,9 @@ impl FminedNode {
             #[cfg(not(target_arch = "wasm32"))]
             authz_keyring: None,
             #[cfg(not(target_arch = "wasm32"))]
-            lineage_projection: None,
+            lineage_db_path: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            lineage_open_marks: BTreeMap::new(),
         };
 
         for cell in &config.cells {
@@ -522,30 +528,57 @@ impl FminedNode {
         self.authz_keyring = Some((keyring, labels));
     }
 
-    /// Attaches a derived [`Projection<LineageStore>`] served by this node (`bd-sa9g`, `BD-126`).
+    /// Attaches a durable on-disk [`LineageStore`] projection path served by this node (`bd-sa9g`,
+    /// `BD-126`). Validates the store immediately and snapshots its open marks while keeping
+    /// [`FminedNode`] `Send` without detached threads.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn attach_lineage_projection(&mut self, projection: Projection<LineageStore>) {
-        self.lineage_projection = Some(projection);
+    pub fn attach_lineage_projection_at(
+        &mut self,
+        db_path: impl Into<PathBuf>,
+    ) -> Result<(), ServiceError> {
+        let path = db_path.into();
+        let store = LineageStore::open(&path).map_err(|e| ServiceError::Protocol {
+            detail: format!("failed to open LineageStore '{}': {e}", path.display()),
+        })?;
+        let proj = Projection::open(store).map_err(|e| ServiceError::Protocol {
+            detail: format!("failed to open lineage projection: {e}"),
+        })?;
+        self.lineage_open_marks = proj.anchor().marks.clone();
+        self.lineage_db_path = Some(path);
+        Ok(())
     }
 
-    /// Catches up the attached [`Projection<LineageStore>`] for `cell_id` from this node's
+    /// Catches up the attached [`LineageStore`] projection for `cell_id` from this node's
     /// authoritative [`L0Ledger`]. Separated from read queries so reads never mutate state.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn catch_up_lineage_cell(&mut self, cell_id: &str) -> Result<(), ServiceError> {
-        let Some(proj) = self.lineage_projection.as_mut() else {
+        let Some(ref path) = self.lineage_db_path else {
             return Err(ServiceError::Protocol {
                 detail: "no LineageStore projection attached to this fmined node".to_string(),
             });
         };
+        let store = LineageStore::open(path).map_err(|e| ServiceError::Protocol {
+            detail: format!("failed to open LineageStore '{}': {e}", path.display()),
+        })?;
+        let mut proj = Projection::open(store).map_err(|e| ServiceError::Protocol {
+            detail: format!("failed to open lineage projection: {e}"),
+        })?;
+        if proj.anchor().marks.get(cell_id) != self.lineage_open_marks.get(cell_id) {
+            return Err(ServiceError::Protocol {
+                detail: format!("persisted lineage mark for '{cell_id}' diverged out of band"),
+            });
+        }
         proj.catch_up_with(&self.ledger, cell_id)
             .map_err(|e| ServiceError::Protocol {
                 detail: format!("lineage projection catch-up failed: {e}"),
             })?;
+        self.lineage_open_marks = proj.anchor().marks.clone();
         Ok(())
     }
 
     /// Executes an authorized, anchor-verified, strictly read-only historical claim lineage query
-    /// (`bd-sa9g`). Takes `&self` so no authority or projection write can occur.
+    /// (`bd-sa9g`). Takes `&self` so no authority write can occur; remains available in
+    /// `NodeMode::ReadOnlyDegraded` and refuses only when `NodeMode::Stopped`.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn query_historical_lineage(
         &self,
@@ -553,6 +586,12 @@ impl FminedNode {
         clearance_token_bytes: Option<&[u8]>,
         now_ns: Option<i64>,
     ) -> Result<HistoricalTraceResponse, Refusal> {
+        if self.mode == NodeMode::Stopped {
+            return Err(Refusal::new(
+                RefusalCode::SiblingUnavailable503,
+                "fmined node has shut down",
+            ));
+        }
         let clearance = match (clearance_token_bytes, now_ns) {
             (None, None) => Confidentiality::public(),
             (Some(_), None) | (None, Some(_)) => {
@@ -568,27 +607,40 @@ impl FminedNode {
                         "node has no configured authorization keyring for clearance tokens",
                     ));
                 };
-                let mac = Macaroon::decode(bytes).map_err(|e| e.to_refusal())?;
+                let mac = decode_macaroon(bytes).map_err(|e| e.to_refusal())?;
                 let compiled =
                     compile_clearance(keyring, &mac, labels, ts).map_err(|e| e.to_refusal())?;
                 compiled.clearance
             }
         };
 
-        let Some(ref proj) = self.lineage_projection else {
+        let Some(ref path) = self.lineage_db_path else {
             return Err(Refusal::new(
                 RefusalCode::SiblingUnavailable503,
                 "historical lineage projection is not enabled on this fmined node",
             ));
         };
+        let store = LineageStore::open(path)
+            .map_err(|e| Refusal::new(RefusalCode::InputMissingOrUnreadable506, e.to_string()))?;
+        let proj = Projection::open(store).map_err(|e| e.to_refusal())?;
 
-        execute_historical_trace(
+        // Run the full fail-closed barrier (syntax -> wall admission -> clearance -> anchor ->
+        // persisted marks -> status -> Q3) BEFORE inspecting this node's open-mark cache so
+        // cross-wall callers never observe whether a walled cell exists or changed.
+        let response = execute_historical_trace(
             &self.admitted_lineage_cells,
             &clearance,
             &self.ledger,
-            proj,
+            &proj,
             query,
-        )
+        )?;
+        if proj.anchor().marks.get(&query.cell_id) != self.lineage_open_marks.get(&query.cell_id) {
+            return Err(Refusal::new(
+                RefusalCode::DigestMismatch505,
+                "persisted lineage projection mark diverged from fmined open mark",
+            ));
+        }
+        Ok(response)
     }
 
     /// Renders a deterministic status JSON snapshot carrying role, mode, running regions, active

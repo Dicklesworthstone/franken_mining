@@ -80,6 +80,10 @@ pub struct HistoricalTraceResponse {
     pub as_of_seq: u64,
     pub anchor: VerifiedAnchor,
     pub nodes: BTreeMap<String, HistoricalNodeView>,
+    /// Canonical declared parent IDs for each node in `nodes` strictly at `as_of_seq`
+    /// (includes parents later listed in `missing_parents`, so `parents.is_empty()` matches
+    /// `leaf_ancestry` membership exactly).
+    pub node_parents: BTreeMap<String, Vec<String>>,
     pub edges: BTreeSet<(String, String)>,
     /// True zero-parent leaf ancestor node IDs present in `nodes` at `as_of_seq`.
     pub leaf_ancestry: BTreeSet<String>,
@@ -96,11 +100,14 @@ impl HistoricalTraceResponse {
         let mut nodes_json = Vec::with_capacity(self.nodes.len());
         for (node_id, view) in &self.nodes {
             let parents: Vec<String> = self
-                .edges
-                .iter()
-                .filter(|(child, _)| child == node_id)
-                .map(|(_, parent)| format!("\"{}\"", escape_json(parent)))
-                .collect();
+                .node_parents
+                .get(node_id)
+                .map(|ps| {
+                    ps.iter()
+                        .map(|parent| format!("\"{}\"", escape_json(parent)))
+                        .collect()
+                })
+                .unwrap_or_default();
             nodes_json.push(format!(
                 "{{\"node_id\":\"{}\",\"kind\":\"{}\",\"revision_seq\":{},\"available_at_ns\":{},\
                  \"status\":\"{}\",\"parents\":[{}]}}",
@@ -201,36 +208,31 @@ pub fn execute_historical_trace(
         ));
     }
 
-    let batches = authority_ledger.batches(&query.cell_id).map_err(|e| {
-        Refusal::new(
-            RefusalCode::StaleAnchor502,
-            format!("authority read failed: {e}"),
-        )
-    })?;
-    let mut digests = Vec::with_capacity(batches.len());
-    for batch in batches {
-        let d = batch
-            .digest()
-            .map_err(|e| Refusal::new(RefusalCode::DigestMismatch505, e.to_string()))?;
-        digests.push(d);
-    }
-
-    let anchor_idx = usize::try_from(query.anchor_applied - 1).map_err(|_| {
-        Refusal::new(
-            RefusalCode::StaleAnchor502,
-            "retained anchor applied count exceeds host index range",
-        )
-    })?;
-    let Some(&actual_anchor_head) = digests.get(anchor_idx) else {
+    let committed = authority_ledger
+        .committed_count(&query.cell_id)
+        .map_err(|e| {
+            Refusal::new(
+                RefusalCode::StaleAnchor502,
+                format!("authority read failed: {e}"),
+            )
+        })?;
+    if query.anchor_applied > committed {
         return Err(Refusal::new(
             RefusalCode::StaleAnchor502,
             format!(
-                "retained anchor applied={} exceeds verified authority prefix length {}",
-                query.anchor_applied,
-                digests.len()
+                "retained anchor applied={} exceeds verified authority prefix length {committed}",
+                query.anchor_applied
             ),
         ));
-    };
+    }
+    let actual_anchor_head = authority_ledger
+        .prev_hash_at(&query.cell_id, query.anchor_applied)
+        .map_err(|e| {
+            Refusal::new(
+                RefusalCode::StaleAnchor502,
+                format!("authority anchor lookup failed: {e}"),
+            )
+        })?;
     if actual_anchor_head != query.anchor_head {
         return Err(Refusal::new(
             RefusalCode::DigestMismatch505,
@@ -244,7 +246,7 @@ pub fn execute_historical_trace(
         .projector()
         .stored_marks()
         .map_err(|e| Refusal::new(RefusalCode::InputMissingOrUnreadable506, e.to_string()))?;
-    let mem_mark = projection.mark(&query.cell_id);
+    let mem_mark = projection.anchor().marks.get(&query.cell_id);
     let stored_mark = persisted_marks.get(&query.cell_id);
     if mem_mark != stored_mark {
         return Err(Refusal::new(
@@ -278,7 +280,8 @@ pub fn execute_historical_trace(
         ));
     }
 
-    // 5. Execute Q3 (`lineage_as_of_seq`), enforce node bound, compute true zero-parent leaf ancestry.
+    // 5. Execute Q3 (`lineage_as_of_seq`), enforce node bound, record declared parents, and compute
+    //    true zero-parent leaf ancestry.
     let report = projection
         .projector()
         .lineage_as_of_seq(&query.cell_id, &query.root_id, query.as_of_seq)
@@ -294,15 +297,18 @@ pub fn execute_historical_trace(
         ));
     }
 
+    let mut node_parents = BTreeMap::new();
     let mut leaf_ancestry = BTreeSet::new();
     for node_id in report.nodes.keys() {
-        if projection
+        let parents = projection
             .projector()
             .node_parents_at(&query.cell_id, node_id, query.as_of_seq)
-            .is_some_and(<[String]>::is_empty)
-        {
+            .map(<[String]>::to_vec)
+            .unwrap_or_default();
+        if parents.is_empty() {
             leaf_ancestry.insert(node_id.clone());
         }
+        node_parents.insert(node_id.clone(), parents);
     }
 
     Ok(HistoricalTraceResponse {
@@ -315,6 +321,7 @@ pub fn execute_historical_trace(
             head: query.anchor_head,
         },
         nodes: report.nodes,
+        node_parents,
         edges: report.edges,
         leaf_ancestry,
         missing_parents: report.missing_parents,
@@ -386,6 +393,10 @@ fn escape_json(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                use std::fmt::Write as _;
+                let _ = write!(&mut out, "\\u{:04x}", c as u32);
+            }
             c => out.push(c),
         }
     }

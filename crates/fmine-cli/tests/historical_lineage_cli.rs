@@ -15,9 +15,8 @@ mod unix_e2e {
     use fmine_core::hash::sha256;
     use fmine_ledger::batch::{DeltaBatch, DeltaKind, DeltaOp, FMT_LEDGER_V2};
     use fmine_projection::lineage::{
-        LineageNodeKind, LineageNodeSpec, LineageStatus, LineageStore, encode_node, node_key,
+        LineageNodeKind, LineageNodeSpec, LineageStatus, encode_node, node_key,
     };
-    use fmine_projection::projection::Projection;
     use fmine_runtime::region::Role;
     use fmine_service::config::NodeConfig;
     use fmine_service::node::FminedNode;
@@ -86,8 +85,8 @@ mod unix_e2e {
 
         let mut node = FminedNode::boot(cfg, 1_000).expect("boot");
         node.admit_lineage_cell(cell, Confidentiality::public());
-        let store = LineageStore::open(dir.join("lineage.db")).expect("open LineageStore");
-        node.attach_lineage_projection(Projection::open(store).expect("open Projection"));
+        node.attach_lineage_projection_at(dir.join("lineage.db"))
+            .expect("attach LineageStore");
 
         // seq 0: leaf assay A0; seq 1: claim C1 -> A0.
         commit_nodes(

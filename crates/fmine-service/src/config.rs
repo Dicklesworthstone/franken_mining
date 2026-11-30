@@ -10,7 +10,7 @@ use fmine_runtime::region::Role;
 use crate::ServiceError;
 
 /// CLI usage summary for `fmined`.
-pub const USAGE: &str = "fmined --role <site|regional|enterprise|relay> --node-id <id> --data-dir <dir> [--socket <path>] [--cell <cell_id>]... [--peer <peer_id>]... [--once-status]";
+pub const USAGE: &str = "fmined --role <site|regional|enterprise|relay> --node-id <id> --data-dir <dir> [--socket <path>] [--cell <cell_id>]... [--peer <peer_id>]... [--once-status] | fmined --ipc-send <socket>";
 
 /// Validated node daemon configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,6 +129,8 @@ pub struct CliArgs {
     pub once_status: bool,
     /// If `true`, print usage and exit `0`.
     pub help: bool,
+    /// If `Some(path)`, send one bounded NDJSON line from stdin to `<path>` and print the reply.
+    pub ipc_send_socket: Option<PathBuf>,
 }
 
 /// Parses `fmined` command-line arguments (excluding argv\[0\]).
@@ -147,6 +149,28 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliArgs, String> {
             config: placeholder,
             once_status: true,
             help: true,
+            ipc_send_socket: None,
+        });
+    }
+    if args.first().map(String::as_str) == Some("--ipc-send") {
+        if args.len() != 2 || args[1].is_empty() || args[1].starts_with("--") {
+            return Err(format!("expected '--ipc-send <socket>'; usage: {USAGE}"));
+        }
+        let sock = PathBuf::from(&args[1]);
+        let placeholder = NodeConfig {
+            node_id: "ipc-client".to_string(),
+            role: Role::Site,
+            data_dir: PathBuf::from("."),
+            socket_path: sock.clone(),
+            cells: Vec::new(),
+            peers: Vec::new(),
+            persist_segments: false,
+        };
+        return Ok(CliArgs {
+            config: placeholder,
+            once_status: false,
+            help: false,
+            ipc_send_socket: Some(sock),
         });
     }
 
@@ -244,5 +268,6 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliArgs, String> {
         config,
         once_status,
         help: false,
+        ipc_send_socket: None,
     })
 }

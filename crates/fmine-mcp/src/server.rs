@@ -140,6 +140,7 @@ pub fn validate_safe_cli_args(args: &[String]) -> Result<(), Refusal> {
                 | "-o"
                 | "--clearance-token"
                 | "--now-ns"
+                | "--fmined-bin"
         ) || arg.starts_with("--workspace=")
             || arg.starts_with("--json=")
             || arg.starts_with("--format=")
@@ -147,6 +148,7 @@ pub fn validate_safe_cli_args(args: &[String]) -> Result<(), Refusal> {
             || arg.starts_with("-o")
             || arg.starts_with("--clearance-token=")
             || arg.starts_with("--now-ns=")
+            || arg.starts_with("--fmined-bin=")
         {
             return Err(Refusal::new(
                 RefusalCode::OutsidePhysicalDomain109,

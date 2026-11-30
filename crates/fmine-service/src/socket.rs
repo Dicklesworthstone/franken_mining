@@ -417,14 +417,18 @@ fn handle_claim_trace_historical(node: &FminedNode, line: &str) -> String {
         Err(r) => return error_json(r.exit_code, r.code, &r.what),
     };
 
-    let token_bytes = match extract_json_string(line, "clearance_token_hex") {
-        None => None,
-        Some(hex) => match decode_hex_bytes(&hex) {
+    let token_bytes = match extract_optional_json_string(line, "clearance_token_hex") {
+        Ok(None) => None,
+        Ok(Some(hex)) => match decode_hex_bytes(&hex) {
             Ok(bytes) => Some(bytes),
             Err(detail) => return error_json(3, "FMINE-REF-109", &detail),
         },
+        Err(detail) => return error_json(3, "FMINE-REF-109", &detail),
     };
-    let now_ns = extract_json_i64(line, "now_ns");
+    let now_ns = match extract_optional_json_i64(line, "now_ns") {
+        Ok(v) => v,
+        Err(detail) => return error_json(3, "FMINE-REF-109", &detail),
+    };
 
     let query = HistoricalTraceQuery {
         cell_id,
@@ -457,12 +461,12 @@ fn handle_claim_trace_historical(node: &FminedNode, line: &str) -> String {
 
 fn decode_hex_bytes(hex: &str) -> Result<Vec<u8>, String> {
     let trimmed = hex.trim();
-    if trimmed.is_empty() || trimmed.len() % 2 != 0 {
+    if trimmed.is_empty() || !trimmed.len().is_multiple_of(2) {
         return Err("clearance_token_hex must be non-empty even-length hex".to_string());
     }
     let bytes = trimmed.as_bytes();
     let mut out = Vec::with_capacity(bytes.len() / 2);
-    for pair in bytes.chunks_exact(2) {
+    for pair in bytes.as_chunks::<2>().0 {
         let hi = hex_nibble(pair[0])?;
         let lo = hex_nibble(pair[1])?;
         out.push((hi << 4) | lo);
@@ -479,14 +483,20 @@ fn hex_nibble(b: u8) -> Result<u8, String> {
     }
 }
 
-fn extract_json_raw_scalar(json: &str, key: &str) -> Option<String> {
+enum JsonFieldVal {
+    Str(String),
+    Raw(String),
+}
+
+fn find_top_level_field(json: &str, key: &str) -> Result<Option<JsonFieldVal>, String> {
     let trimmed = json.trim();
     if !trimmed.starts_with('{') || !trimmed.ends_with('}') {
-        return None;
+        return Err("IPC request is not a JSON object".to_string());
     }
     let bytes = trimmed.as_bytes();
     let mut i = 1usize;
     let end = bytes.len() - 1;
+    let mut found: Option<JsonFieldVal> = None;
     while i < end {
         while i < end && (bytes[i].is_ascii_whitespace() || bytes[i] == b',') {
             i += 1;
@@ -494,31 +504,35 @@ fn extract_json_raw_scalar(json: &str, key: &str) -> Option<String> {
         if i >= end {
             break;
         }
-        let (field_name, next_i) = parse_json_string_at(trimmed, i)?;
+        let (field_name, next_i) = parse_json_string_at(trimmed, i)
+            .ok_or_else(|| "malformed JSON field name".to_string())?;
         i = next_i;
         while i < end && bytes[i].is_ascii_whitespace() {
             i += 1;
         }
         if i >= end || bytes[i] != b':' {
-            return None;
+            return Err("malformed JSON object missing ':'".to_string());
         }
         i += 1;
         while i < end && bytes[i].is_ascii_whitespace() {
             i += 1;
         }
         if i >= end {
-            return None;
+            return Err("malformed JSON object missing field value".to_string());
         }
-        if bytes[i] == b'"' {
-            let (_, after_val) = parse_json_string_at(trimmed, i)?;
+        let value = if bytes[i] == b'"' {
+            let (val, after_val) = parse_json_string_at(trimmed, i)
+                .ok_or_else(|| "malformed JSON string value".to_string())?;
             i = after_val;
+            JsonFieldVal::Str(val)
         } else {
             let start = i;
             let mut depth = 0usize;
             while i < end {
                 match bytes[i] {
                     b'"' => {
-                        let (_, after) = parse_json_string_at(trimmed, i)?;
+                        let (_, after) = parse_json_string_at(trimmed, i)
+                            .ok_or_else(|| "malformed JSON nested string".to_string())?;
                         i = after;
                         continue;
                     }
@@ -534,20 +548,44 @@ fn extract_json_raw_scalar(json: &str, key: &str) -> Option<String> {
                 }
                 i += 1;
             }
-            if field_name == key {
-                return Some(trimmed[start..i].trim().to_string());
+            JsonFieldVal::Raw(trimmed[start..i].trim().to_string())
+        };
+        if field_name == key {
+            if found.is_some() {
+                return Err(format!("duplicate JSON field '{key}'"));
             }
+            found = Some(value);
         }
     }
-    None
+    Ok(found)
 }
 
 fn extract_json_u64(json: &str, key: &str) -> Option<u64> {
-    extract_json_raw_scalar(json, key)?.parse::<u64>().ok()
+    match find_top_level_field(json, key).ok()?? {
+        JsonFieldVal::Raw(raw) => raw.parse::<u64>().ok(),
+        JsonFieldVal::Str(_) => None,
+    }
 }
 
-fn extract_json_i64(json: &str, key: &str) -> Option<i64> {
-    extract_json_raw_scalar(json, key)?.parse::<i64>().ok()
+fn extract_optional_json_string(json: &str, key: &str) -> Result<Option<String>, String> {
+    match find_top_level_field(json, key)? {
+        None => Ok(None),
+        Some(JsonFieldVal::Str(s)) => Ok(Some(s)),
+        Some(JsonFieldVal::Raw(raw)) if raw == "null" => Ok(None),
+        Some(JsonFieldVal::Raw(_)) => Err(format!("field '{key}' must be a JSON string")),
+    }
+}
+
+fn extract_optional_json_i64(json: &str, key: &str) -> Result<Option<i64>, String> {
+    match find_top_level_field(json, key)? {
+        None => Ok(None),
+        Some(JsonFieldVal::Raw(raw)) if raw == "null" => Ok(None),
+        Some(JsonFieldVal::Raw(raw)) => raw
+            .parse::<i64>()
+            .map(Some)
+            .map_err(|_| format!("field '{key}' must be a signed 64-bit integer")),
+        Some(JsonFieldVal::Str(_)) => Err(format!("field '{key}' must be a signed 64-bit integer")),
+    }
 }
 
 fn current_unix_ns() -> u64 {

@@ -11,25 +11,25 @@ mod sa9g_e2e {
     use std::sync::{Arc, Mutex};
     use std::thread;
 
-    use fmine_authz::macaroon::{Caveat, FmKeyRing, KeyId, PrincipalKind, SecretKey};
+    use fmine_authz::macaroon::{
+        Caveat, FmKeyRing, KeyId, PrincipalKind, SecretKey, encode_macaroon,
+    };
     use fmine_claim::{Confidentiality, LabelRegistry};
     use fmine_core::anchor::{FMT_ANCHOR_V1, LedgerAnchor};
-    use fmine_core::codec::Encoder;
     use fmine_core::hash::{Digest32, blake3_hash, sha256};
     use fmine_evidence::{Refusal, RefusalCode};
     use fmine_ledger::batch::{DeltaBatch, DeltaKind, DeltaOp, FMT_LEDGER_V2};
-    use fmine_mcp::catalog::{ExposureMode, McpCatalog};
+    use fmine_mcp::catalog::load_workspace_mcp_catalog;
     use fmine_mcp::json::{JsonValue, parse_json};
     use fmine_mcp::server::{
         McpServer, McpServerConfig, SubprocessFmineExecutor, ToolExecutor, ToolInvocationOutput,
         validate_fmt_env_1_json, validate_safe_cli_args,
     };
     use fmine_projection::lineage::{
-        HistoricalNodeView, LineageNodeKind, LineageNodeSpec, LineageStatus, LineageStore,
-        encode_node, node_key,
+        HistoricalNodeView, LineageNodeKind, LineageNodeSpec, LineageStatus, encode_node, node_key,
     };
-    use fmine_projection::projection::Projection;
-    use fmine_runtime::region::Role;
+    use fmine_runtime::region::{RegionKind, Role};
+    use fmine_runtime::supervise::Child;
     use fmine_service::config::NodeConfig;
     use fmine_service::node::FminedNode;
     use fmine_service::socket::{FminedClient, FminedServer};
@@ -126,29 +126,34 @@ mod sa9g_e2e {
                 }
             }
 
-            // Recompute canonical Q3 digest independently.
-            let mut enc = Encoder::new_frame(*b"LNQ3", 1);
-            enc.put_str(cell_id);
-            enc.put_str(root_id);
-            enc.put_u64(as_of_seq);
-            enc.put_u32(nodes.len() as u32);
+            // Recompute canonical Q3 digest independently (`fmine:lineage:q3:v1\0` wire spec).
+            fn put_s(buf: &mut Vec<u8>, s: &str) {
+                buf.extend_from_slice(&(s.len() as u32).to_le_bytes());
+                buf.extend_from_slice(s.as_bytes());
+            }
+            let mut buf = Vec::with_capacity(256);
+            buf.extend_from_slice(b"fmine:lineage:q3:v1\0");
+            put_s(&mut buf, cell_id);
+            put_s(&mut buf, root_id);
+            buf.extend_from_slice(&as_of_seq.to_le_bytes());
+            buf.extend_from_slice(&(nodes.len() as u32).to_le_bytes());
             for (id, v) in &nodes {
-                enc.put_str(id);
-                enc.put_u64(v.seq);
-                enc.put_u8(v.kind as u8);
-                enc.put_i64(v.available_at_ns);
-                enc.put_u8(v.status as u8);
+                put_s(&mut buf, id);
+                buf.extend_from_slice(&v.seq.to_le_bytes());
+                buf.push(v.kind as u8);
+                buf.extend_from_slice(&v.available_at_ns.to_le_bytes());
+                buf.push(v.status as u8);
             }
-            enc.put_u32(edges.len() as u32);
+            buf.extend_from_slice(&(edges.len() as u32).to_le_bytes());
             for (c, p) in &edges {
-                enc.put_str(c);
-                enc.put_str(p);
+                put_s(&mut buf, c);
+                put_s(&mut buf, p);
             }
-            enc.put_u32(missing_parents.len() as u32);
+            buf.extend_from_slice(&(missing_parents.len() as u32).to_le_bytes());
             for m in &missing_parents {
-                enc.put_str(m);
+                put_s(&mut buf, m);
             }
-            let digest_hex = blake3_hash(&enc.finish()).to_hex();
+            let digest_hex = blake3_hash(&buf).to_hex();
 
             ReferenceEval {
                 nodes,
@@ -176,7 +181,7 @@ mod sa9g_e2e {
             argv.extend(args.iter().cloned());
             let (cmd, _fmt, root) = fmine_cli::parse_args(&argv, workspace_root)
                 .map_err(|e| Refusal::new(RefusalCode::OutsidePhysicalDomain109, e))?;
-            let env = fmine_cli::execute(&cmd, &root);
+            let env = fmine_cli::execute_command(&cmd, &root);
             let json = parse_json(&env.to_json())?;
             validate_fmt_env_1_json(&json)?;
             Ok(ToolInvocationOutput {
@@ -228,7 +233,7 @@ mod sa9g_e2e {
     fn cli_call(args: &[&str], root: &Path) -> fmine_cli::Envelope {
         let owned: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
         let (cmd, _fmt, ws) = fmine_cli::parse_args(&owned, root).expect("parse cli args");
-        fmine_cli::execute(&cmd, &ws)
+        fmine_cli::execute_command(&cmd, &ws)
     }
 
     fn assert_inv002_all_false(env: &JsonValue) {
@@ -310,10 +315,20 @@ mod sa9g_e2e {
 
     fn locate_built_fmine_bin() -> Option<PathBuf> {
         let exe = std::env::current_exe().ok()?;
-        let deps_dir = exe.parent()?;
-        let debug_dir = deps_dir.parent()?;
-        let candidate = debug_dir.join("fmine");
-        candidate.is_file().then_some(candidate)
+        let dir = exe.parent()?;
+        if dir.file_name().and_then(|n| n.to_str()) == Some("deps") {
+            let candidate = dir.parent()?.join("fmine");
+            return candidate.is_file().then_some(candidate);
+        }
+        if dir.file_name().and_then(|n| n.to_str()) == Some("out") {
+            let build_dir = dir.ancestors().nth(3)?;
+            if build_dir.file_name().and_then(|n| n.to_str()) == Some("build") {
+                let candidate = build_dir.parent()?.join("fmine");
+                return candidate.is_file().then_some(candidate);
+            }
+        }
+        let sibling = dir.join("fmine");
+        sibling.is_file().then_some(sibling)
     }
 
     #[test]
@@ -343,9 +358,9 @@ mod sa9g_e2e {
 
         let mut node = FminedNode::boot(cfg, 1_000).expect("boot");
 
-        let mut labels = LabelRegistry::new();
-        let mnpi_wall = labels.register_wall("W-EXPL-01").expect("wall");
-        let venture = labels.register_venture("NGM").expect("venture");
+        let labels = LabelRegistry::new(["NGM"], ["W-EXPL-01"]).expect("labels");
+        let mnpi_wall = labels.wall("W-EXPL-01").expect("wall");
+        let venture = labels.venture("NGM").expect("venture");
 
         let keyring = FmKeyRing::new(
             KeyId::new("k-active").expect("kid"),
@@ -358,7 +373,7 @@ mod sa9g_e2e {
             .mint(
                 "tok-mnpi-1",
                 "fmined-sa9g",
-                &[
+                vec![
                     Caveat::Principal {
                         kind: PrincipalKind::Human,
                         id: "qp-reviewer-1".to_string(),
@@ -371,16 +386,16 @@ mod sa9g_e2e {
             )
             .expect("mint mnpi macaroon");
         let mnpi_tok_path = dir.join("mnpi.mac");
-        fs::write(&mnpi_tok_path, mnpi_mac.encode()).expect("write mac");
+        fs::write(&mnpi_tok_path, encode_macaroon(&mnpi_mac).expect("encode")).expect("write mac");
 
         node.set_authz_keyring(keyring, labels);
         node.admit_lineage_cell(pub_cell, Confidentiality::public());
-        node.admit_lineage_cell(mnpi_cell, Confidentiality::mnpi_wall(mnpi_wall));
+        node.admit_lineage_cell(mnpi_cell, Confidentiality::mnpi(mnpi_wall));
         node.admit_lineage_cell(jv_cell, Confidentiality::venture(venture));
         node.admit_lineage_cell(stale_cell, Confidentiality::public());
 
-        let store = LineageStore::open(dir.join("lineage.db")).expect("open LineageStore");
-        node.attach_lineage_projection(Projection::open(store).expect("open Projection"));
+        node.attach_lineage_projection_at(dir.join("lineage.db"))
+            .expect("attach LineageStore");
 
         // Build public historical DAG with a leaf, an intermediate model, a missing parent, and a root claim.
         let mut ref_hist = ReferenceHistory::new();
@@ -535,6 +550,27 @@ mod sa9g_e2e {
             &ref_pre,
             &anchor_v1_head,
         );
+        // Verify node.parents includes declared missing parents so callers know which node has the gap
+        // and node.parents.is_empty() matches leaf_ancestry membership exactly.
+        let model_gap_parents: BTreeSet<String> = pre_json
+            .get("payload")
+            .and_then(|p| p.get("nodes"))
+            .and_then(JsonValue::as_array)
+            .expect("nodes array")
+            .iter()
+            .find(|n| n.get("node_id").and_then(JsonValue::as_str) == Some("model_with_gap"))
+            .expect("model_with_gap node")
+            .get("parents")
+            .and_then(JsonValue::as_array)
+            .expect("model_with_gap parents")
+            .iter()
+            .map(|v| v.as_str().expect("parent str").to_string())
+            .collect();
+        assert_eq!(
+            model_gap_parents,
+            BTreeSet::from(["assay_leaf_v0".to_string(), "missing_parent_x".to_string(),]),
+            "node.parents must expose declared missing parents alongside resolved parents"
+        );
 
         // Verify zero authority writes during pre-supersession read.
         assert_eq!(
@@ -638,13 +674,8 @@ mod sa9g_e2e {
         );
 
         // 5. Generated MCP server path (`fmine_claim_trace`) with identical authorization.
-        let catalog = McpCatalog::from_workspace_root(&root).expect("load MCP catalog");
-        let mcp_cfg = McpServerConfig::new(
-            root.clone(),
-            ExposureMode::ReadOnlyPilot,
-            Confidentiality::public(),
-            Confidentiality::public(),
-        );
+        let catalog = load_workspace_mcp_catalog(&root).expect("load MCP catalog");
+        let mcp_cfg = McpServerConfig::public_read_only(root.clone());
         let mcp_args = vec![
             "clm_report_1".to_string(),
             "--socket".to_string(),
@@ -666,8 +697,10 @@ mod sa9g_e2e {
                 .collect::<Vec<_>>()
                 .join(",")
         );
-        let mcp_inproc = McpServer::new(catalog.clone(), mcp_cfg.clone(), InProcessCliExecutor);
-        let mcp_resp = mcp_inproc.handle_line(&mcp_req);
+        let mcp_inproc =
+            McpServer::new(catalog.clone(), mcp_cfg.clone(), InProcessCliExecutor).expect("mcp");
+        let mcp_reply = mcp_inproc.handle_message(&mcp_req).expect("mcp reply");
+        let mcp_resp = parse_json(&mcp_reply).expect("parse mcp json");
         let mcp_env = mcp_resp
             .get("result")
             .and_then(|r| r.get("structuredContent"))
@@ -685,8 +718,10 @@ mod sa9g_e2e {
                 catalog.clone(),
                 mcp_cfg.clone(),
                 SubprocessFmineExecutor::new(fmine_bin),
-            );
-            let sub_resp = mcp_sub.handle_line(&mcp_req);
+            )
+            .expect("mcp subprocess");
+            let sub_reply = mcp_sub.handle_message(&mcp_req).expect("sub reply");
+            let sub_resp = parse_json(&sub_reply).expect("parse sub json");
             assert_eq!(
                 sub_resp, mcp_resp,
                 "live SubprocessFmineExecutor MCP output must match in-process CLI identically"
@@ -850,9 +885,10 @@ mod sa9g_e2e {
         assert!(!mnpi_existing.to_json().contains("mnpi_secret_claim"));
         assert!(!mnpi_existing.to_json().contains(mnpi_cell));
 
-        // Venture wall emits FMINE-REF-302 (exit 7) with zero leakage.
+        // Public caller probing a venture cell receives the exact same FMINE-REF-301 refusal
+        // as MNPI/unadmitted cells (cannot even distinguish wall class without internal clearance).
         let jv_head = jv_r0.batch_digest.to_hex();
-        let jv_denied = cli_call(
+        let jv_public_denied = cli_call(
             &[
                 "--json",
                 "claim",
@@ -871,12 +907,45 @@ mod sa9g_e2e {
             ],
             &root,
         );
-        assert_eq!(jv_denied.exit_code, 7);
+        assert_eq!(jv_public_denied.exit_code, 7);
         assert_eq!(
-            jv_denied.refusal.as_ref().map(|r| r.code),
+            jv_public_denied.to_json(),
+            mnpi_existing.to_json(),
+            "public caller cannot distinguish MNPI vs venture cells"
+        );
+        assert!(!jv_public_denied.to_json().contains("jv_partner_claim"));
+
+        // Internal caller lacking venture NGM receives FMINE-REF-302 (exit 7) with zero leakage.
+        let jv_internal_denied = cli_call(
+            &[
+                "--json",
+                "claim",
+                "trace",
+                "jv_partner_claim",
+                "--socket",
+                sock_str,
+                "--cell",
+                jv_cell,
+                "--as-of-seq",
+                "0",
+                "--anchor-applied",
+                "1",
+                "--anchor-head",
+                &jv_head,
+                "--clearance-token",
+                mnpi_tok_path.to_str().expect("tok path"),
+                "--now-ns",
+                "5000",
+            ],
+            &root,
+        );
+        assert_eq!(jv_internal_denied.exit_code, 7);
+        assert_eq!(
+            jv_internal_denied.refusal.as_ref().map(|r| r.code),
             Some("FMINE-REF-302")
         );
-        assert!(!jv_denied.to_json().contains("jv_partner_claim"));
+        assert!(!jv_internal_denied.to_json().contains("jv_partner_claim"));
+        assert!(!jv_internal_denied.to_json().contains(jv_cell));
 
         // Authorized signed FMT-MAC-1 macaroon succeeds on CLI for MNPI cell.
         let mnpi_authed = cli_call(
@@ -910,7 +979,10 @@ mod sa9g_e2e {
             "{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"fmine_claim_trace\",\"arguments\":{{\"args\":[\"mnpi_secret_claim\",\"--socket\",\"{sock_str}\",\"--cell\",\"{mnpi_cell}\",\"--as-of-seq\",\"0\",\"--anchor-applied\",\"1\",\"--anchor-head\",\"{mnpi_head}\",\"--clearance-token\",\"{}\",\"--now-ns\",\"5000\"]}}}}}}",
             mnpi_tok_path.display()
         );
-        let mcp_esc_resp = mcp_inproc.handle_line(&mcp_escalate_req);
+        let mcp_esc_reply = mcp_inproc
+            .handle_message(&mcp_escalate_req)
+            .expect("mcp escalate reply");
+        let mcp_esc_resp = parse_json(&mcp_esc_reply).expect("parse mcp escalate");
         assert_eq!(
             mcp_esc_resp
                 .get("result")
@@ -928,11 +1000,68 @@ mod sa9g_e2e {
             Some("FMINE-REF-109")
         );
 
-        // 8. Unsupported daemon ops remain explicitly unavailable (no reverse blast / text search).
+        // 8. Unsupported daemon ops and malformed optional fields refuse fail-closed.
         let unsupported = FminedClient::send_request(&sock, "{\"op\":\"lineage_reverse_blast\"}")
             .expect("send unsupported op");
         assert!(unsupported.contains("\"ok\":false"));
         assert!(unsupported.contains("FMINE-REF-208"));
+
+        let bogus_now_ns = FminedClient::send_request(
+            &sock,
+            &format!(
+                "{{\"op\":\"claim_trace_historical\",\"cell_id\":\"{pub_cell}\",\"root_id\":\"clm_report_1\",\"as_of_seq\":1,\"anchor_applied\":2,\"anchor_head\":\"{anchor_v1_head}\",\"now_ns\":\"bogus\"}}"
+            ),
+        )
+        .expect("send bogus now_ns");
+        assert!(
+            bogus_now_ns.contains("\"ok\":false") && bogus_now_ns.contains("FMINE-REF-109"),
+            "malformed optional now_ns must refuse with FMINE-REF-109, got {bogus_now_ns}"
+        );
+
+        // 8b. ReadOnlyDegraded mode refuses writes (exit 4) while pinned historical lineage reads
+        //     continue returning bit-identical answers!
+        {
+            let mut n = shared.lock().expect("lock");
+            let writer = Child::keyed(RegionKind::LedgerWriter, stale_cell);
+            for k in 0..6u64 {
+                let _ = n.report_failure(&writer, 50_000 + k).expect("report fail");
+            }
+        }
+        let degraded_write = FminedClient::send_request(
+            &sock,
+            &format!(
+                "{{\"op\":\"commit\",\"cell_id\":\"{pub_cell}\",\"key\":\"k\",\"value\":\"v\"}}"
+            ),
+        )
+        .expect("send degraded write");
+        assert!(
+            degraded_write.contains("\"exit_code\":4"),
+            "degraded node must refuse writes with exit 4, got {degraded_write}"
+        );
+        let degraded_read = cli_call(
+            &[
+                "--json",
+                "claim",
+                "trace",
+                "clm_report_1",
+                "--socket",
+                sock_str,
+                "--cell",
+                pub_cell,
+                "--as-of-seq",
+                "1",
+                "--anchor-applied",
+                "2",
+                "--anchor-head",
+                &anchor_v1_head,
+            ],
+            &root,
+        );
+        assert_eq!(
+            degraded_read.to_json(),
+            env_pre.to_json(),
+            "pinned historical trace must remain available and bit-identical in ReadOnlyDegraded mode"
+        );
 
         // 9. Zero authority writes across the entire read & negative-control battery.
         assert_eq!(

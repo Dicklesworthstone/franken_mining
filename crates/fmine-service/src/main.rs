@@ -30,6 +30,47 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    if let Some(socket_path) = parsed.ipc_send_socket {
+        #[cfg(unix)]
+        {
+            use std::io::Read as _;
+            let mut raw = Vec::new();
+            let max = fmine_service::socket::MAX_IPC_LINE_BYTES;
+            if let Err(e) = std::io::stdin()
+                .take((max + 1) as u64)
+                .read_to_end(&mut raw)
+            {
+                eprintln!("failed to read IPC request from stdin: {e}");
+                return ExitCode::from(5);
+            }
+            if raw.len() > max {
+                eprintln!("IPC request exceeds {max} byte limit");
+                return ExitCode::from(3);
+            }
+            let Ok(text) = std::str::from_utf8(&raw) else {
+                eprintln!("IPC request is not valid UTF-8");
+                return ExitCode::from(3);
+            };
+            let line = text.trim();
+            match fmine_service::socket::FminedClient::send_request(&socket_path, line) {
+                Ok(reply) => {
+                    println!("{reply}");
+                    return ExitCode::SUCCESS;
+                }
+                Err(err) => {
+                    eprintln!("{err}");
+                    return ExitCode::from(err.exit_code());
+                }
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = socket_path;
+            eprintln!("fmined --ipc-send requires Unix domain sockets");
+            return ExitCode::from(5);
+        }
+    }
+
     let node = match FminedNode::boot(parsed.config, now_unix_ns()) {
         Ok(n) => n,
         Err(err) => {
