@@ -61,6 +61,24 @@ mod tests {
         assert!(markdown.contains("Synthetic invented evidence"));
     }
 
+    #[test]
+    fn changed_mine_stats_projection_refuses_before_emitting_json_or_markdown() {
+        let mut report = run_synthetic_assurance(&[]).expect("synthetic");
+        report.mine_ledger.components += 1;
+        let env = report_envelope(&report, None);
+        assert_eq!((env.status, env.exit_code), ("refused", 3));
+        assert_eq!(env.payload_json, "null");
+        assert!(env.anchor_id.is_none());
+        assert!(env.certificate.is_none());
+        assert!(env.rendered_markdown.is_none());
+        let refusal = env.refusal.as_ref().expect("refusal");
+        assert_eq!(refusal.code, "FMINE-REF-208");
+        assert!(refusal.what.contains("$.mine_stats_ledger"));
+        let refusal = challenge_envelope(&report).expect_err("changed assessment");
+        assert_eq!(refusal.code, "FMINE-REF-208");
+        assert!(refusal.what.contains("$.mine_stats_ledger"));
+    }
+
     /// BD-274 over the real workbooks: the gate-eligible run's payload ends with the seven published cut-offs.
     #[test]
     #[ignore = "needs the registered Barrick workbooks (through 2026Q2) under corpus_of_input_docs/downloaded/mine_stats/"]

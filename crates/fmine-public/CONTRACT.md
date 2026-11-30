@@ -1352,7 +1352,13 @@ Every retained numeric issuer assertion is `Assertion { source: Issuer }` (`Know
   before returning a report. The check includes rendered hidden-sheet exceptions. It binds each footing
   discrepancy's printed total, component sum, residual, cell list and sign-flip witness to the calculation
   and its operands. A mismatch produces `FMINE-REF-208` with the affected report path. Hidden-sheet lookup
-  applies only to hidden exceptions. The full all-verb JSON uncited-number validator remains open.
+  applies only to hidden exceptions. A private assessment binding also preserves the Mine Stats ledger,
+  its component membership and correction states, the exact company cost-layer projection and the
+  consistency histories. Changing or omitting any of these after assessment refuses before the CLI
+  emits assurance, table-check or challenge output; changing their Mine Stats source identities also
+  refuses. Historical M0 certificate frames and valid report bytes are unchanged. This is integrity
+  checking against the original assessment, not an independent solver replay or a public-data gate.
+  The full all-verb JSON uncited-number validator remains open.
 - DESIGN (BD-331.S8): the cross-vintage ledger projects each later source appearance against its earliest
   registered release into a separate numeric denominator. Unchanged numbers are state i; verified stated
   and reconstructed silent restatements are distinct state ii explanations; source assertion conflicts

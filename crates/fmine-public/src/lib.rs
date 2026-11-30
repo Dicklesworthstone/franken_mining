@@ -474,6 +474,8 @@ pub struct PublicAssuranceReport {
     /// The Mine Stats identity ledger (BD-331.S4): ownership and quarter sums on the summary sheets. Bound into
     /// the state root in its own section; counted apart from `instances` and the totals.
     pub mine_ledger: MineLedger,
+    /// Private binding prevents an edited projection from acquiring a fresh report digest on emission.
+    mine_stats_assessment: citation::MineStatsAssessmentBinding,
     /// Cited physical-period membership rules for subtotal identities; bound in M0AS v9 when present.
     pub subtotal_members: Vec<sources::SubtotalMemberRow>,
     /// The same families run over hidden worksheets (BD-331.S2). Bound into the state root in its own section
@@ -2232,6 +2234,13 @@ fn assess_inner(
     enc.put_fixed(&waterfall.digest().0);
     let state_root = blake3_hash(&enc.finish());
     let ledger_anchor = ledger_anchor(issuer, lane, sources.len(), state_root);
+    let mine_stats_assessment = citation::MineStatsAssessmentBinding::capture(
+        issuer,
+        lane,
+        &sources,
+        &mine_ledger,
+        &mine_stats_consistency,
+    );
     PublicAssuranceReport {
         issuer: issuer.to_string(),
         lane,
@@ -2273,6 +2282,7 @@ fn assess_inner(
         disclosures,
         waterfall,
         mine_ledger,
+        mine_stats_assessment,
         subtotal_members: profile.subtotal_members.clone(),
         hidden_scope: hidden,
         one_cell,

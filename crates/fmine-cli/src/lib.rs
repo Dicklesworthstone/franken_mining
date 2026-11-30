@@ -2326,6 +2326,9 @@ fn report_envelope(
     report: &fmine_public::PublicAssuranceReport,
     cutoffs: Option<&str>,
 ) -> Envelope {
+    if let Err(refusal) = fmine_public::citation::validate_report(report) {
+        return Envelope::refused("assure public", refusal, to_doctor());
+    }
     let next_actions = report
         .next_actions()
         .into_iter()
@@ -2371,6 +2374,7 @@ fn report_envelope(
 }
 
 fn challenge_envelope(report: &fmine_public::PublicAssuranceReport) -> Result<Envelope, Refusal> {
+    fmine_public::citation::validate_report(report)?;
     let packets = packet::packets_from_report(report)?;
     let bodies: Vec<String> = packets
         .iter()

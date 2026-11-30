@@ -7,13 +7,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use fmine_core::hash::Digest32;
+use fmine_core::codec::Encoder;
+use fmine_core::hash::{Digest32, blake3_hash};
 use fmine_evidence::{Refusal, RefusalCode};
 use fmine_io::xlsx::{CellValue, Sheet, col_index_to_letters, parse_a1_ref};
 
 use super::{Cited, RULES, derived, locator};
 use crate::aisc::{self, Calc, IdentityInstance, IdentityState, OperandRole, OperandValue};
+use crate::consistency::mine_stats::MineStatsConsistency;
 use crate::key::{self, KeyedCell, NilReason, PublicValue, StatusKind};
+use crate::mine_ledger::{MineLedger, Reason, State};
 use crate::sources::SourceKind;
 use crate::{Lane, LoadedSource, PublicAssuranceReport};
 
@@ -27,6 +30,83 @@ pub struct CitationFinding {
 }
 
 type Sources<'a> = BTreeMap<&'a str, &'a LoadedSource>;
+
+/// DESIGN: bind mutable report projections to the assessment that produced them, without rerunning
+/// the joint solver. This private in-memory binding is not a durable certificate or independent proof.
+#[derive(Debug, Clone)]
+pub(crate) struct MineStatsAssessmentBinding {
+    sources: Digest32,
+    ledger: Digest32,
+    cost_layers: Digest32,
+    consistency: String,
+}
+
+impl MineStatsAssessmentBinding {
+    pub(crate) fn capture(
+        issuer: &str,
+        lane: Lane,
+        sources: &[LoadedSource],
+        ledger: &MineLedger,
+        consistency: &MineStatsConsistency,
+    ) -> Self {
+        let mut source_frame = Encoder::new_frame(*b"MSAB", 1);
+        source_frame.put_str(issuer);
+        source_frame.put_str(lane.as_str());
+        let inputs: Vec<_> = sources
+            .iter()
+            .filter(|s| s.kind == SourceKind::MineStats)
+            .collect();
+        source_frame.put_u64(inputs.len() as u64);
+        for source in inputs {
+            source_frame.put_str(&source.file_name);
+            source_frame.put_str(&source.quarter);
+            source_frame.put_fixed(&source.workbook.sha256);
+        }
+
+        let mut frame = Encoder::new_frame(*b"MLAB", 1);
+        crate::encode_mine_ledger(&mut frame, ledger);
+        // The durable M0 encoder intentionally omits these report details. Bind them here without
+        // changing historical certificate bytes or conflating a numeric range with an unavailable one.
+        frame.put_u64(ledger.instances.len() as u64);
+        for instance in &ledger.instances {
+            match &instance.state {
+                State::Refused {
+                    reason: Reason::KernelIndeterminate(detail),
+                    ..
+                } => {
+                    frame.put_u8(1);
+                    frame.put_str(detail);
+                }
+                _ => frame.put_u8(0),
+            }
+        }
+        frame.put_u64(ledger.infeasible.len() as u64);
+        for component in &ledger.infeasible {
+            frame.put_u64(component.instances.len() as u64);
+            for index in &component.instances {
+                frame.put_u64(*index as u64);
+            }
+            frame.put_u64(component.corrections.len() as u64);
+            for correction in &component.corrections {
+                frame.put_u64(correction.implied.len() as u64);
+                for (_, range) in &correction.implied {
+                    frame.put_u8(u8::from(range.is_ok()));
+                }
+            }
+        }
+        frame.put_u64(ledger.indeterminate.len() as u64);
+        for (id, reason) in &ledger.indeterminate {
+            frame.put_str(id);
+            frame.put_str(reason);
+        }
+        Self {
+            sources: blake3_hash(&source_frame.finish()),
+            ledger: blake3_hash(&frame.finish()),
+            cost_layers: ledger.cost_layers.digest(),
+            consistency: consistency.digest(),
+        }
+    }
+}
 
 fn resolve<'a>(
     sources: &Sources<'a>,
@@ -399,6 +479,8 @@ fn workbook_findings(
 
 /// Rechecks canonical workbook Claims, visible AISC citations and rendered hidden exceptions against loaded sources.
 /// Blank cells, placeholders, unsupported displays and ledger refusals retain their meanings.
+/// Mine Stats ledger, company cost layers and consistency histories must still match their original
+/// assessment; this checks post-assessment integrity rather than independently replaying the solver.
 /// File-byte authentication remains the loader's responsibility; registry interpretations
 /// are not re-proved here. This is not the general uncited-JSON-number validator of BD-329.S2.
 ///
@@ -477,6 +559,36 @@ pub fn report_findings(report: &PublicAssuranceReport) -> Vec<CitationFinding> {
         );
     }
     workbook_findings(report, &sources, &mut add);
+    let current = MineStatsAssessmentBinding::capture(
+        &report.issuer,
+        report.lane,
+        &report.sources,
+        &report.mine_ledger,
+        &report.mine_stats_consistency,
+    );
+    let assessed = &report.mine_stats_assessment;
+    if current.sources != assessed.sources {
+        add(
+            "$.mine_stats_ledger.sources".into(),
+            "assessment_source_mismatch",
+            "",
+        );
+    }
+    for (path, matches) in [
+        ("$.mine_stats_ledger", current.ledger == assessed.ledger),
+        (
+            "$.company_cost_layers",
+            current.cost_layers == assessed.cost_layers,
+        ),
+        (
+            "$.mine_stats_consistency",
+            current.consistency == assessed.consistency,
+        ),
+    ] {
+        if !matches {
+            add(path.into(), "assessment_projection_mismatch", "");
+        }
+    }
     findings.sort();
     findings.dedup();
     findings

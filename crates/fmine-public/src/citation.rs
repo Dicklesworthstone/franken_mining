@@ -14,6 +14,7 @@ use crate::aisc::{
 use crate::js;
 
 mod validation;
+pub(crate) use validation::MineStatsAssessmentBinding;
 pub use validation::{CitationFinding, report_findings, validate_report};
 
 /// The version of the derivation rules below. A change to any rule's arithmetic bumps it.

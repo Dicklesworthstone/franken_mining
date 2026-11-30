@@ -8,7 +8,9 @@ use fmine_io::xlsx::MinimalCell;
 use fmine_public::aisc::{Calc, IdentityState, OperandRole, OperandValue};
 use fmine_public::citation::{report_findings, validate_report};
 use fmine_public::key::{self, PublicValue};
+use fmine_public::mine_ledger::{CostLayerUnavailable, CostLayerValue, Family, State};
 use fmine_public::{PublicAssuranceReport, run_synthetic_assurance};
+use fmine_units::ExactQty as Rat;
 
 fn fixture() -> PublicAssuranceReport {
     run_synthetic_assurance(&[]).expect("invented source-to-report run")
@@ -438,5 +440,293 @@ fn every_loader_placeholder_token_preserves_the_existing_arithmetic() {
                 })
         );
         validate_report(&report).expect("placeholder semantics agree with the loader");
+    }
+}
+
+/// Invented source bytes with a computable company residual and an ownership discrepancy.
+/// The unused site's inconsistent share also supplies an exact correction witness to mutate.
+fn mine_projection_fixture(blank_region_sales: bool) -> PublicAssuranceReport {
+    use fmine_io::xlsx::{MinimalSheet, Workbook, build_minimal_xlsx};
+    use fmine_public::sources::{RegionMemberRow, SourceKind};
+    let text = |s: &str| MinimalCell::Text(s.into());
+    let mut cells = vec![
+        ("A3".into(), text("For the three months ended March 31,")),
+        ("B3".into(), MinimalCell::Number(2030.0)),
+    ];
+    let columns = ["B", "C", "D", "E", "F", "G"];
+    for (column, label) in columns.iter().zip([
+        "Gold produced (000s oz 100%)",
+        "Gold produced (000s oz attributable)",
+        "Gold sold (000s oz attributable)",
+        "Cost of sales ($/oz)",
+        "Total cash costs ($/oz)",
+        "All-in sustaining costs ($/oz)",
+    ]) {
+        cells.push((format!("{column}4"), text(label)));
+    }
+    for (index, (subject, values)) in [
+        ("Region North", [100, 100, 100, 1000, 1000, 1000]),
+        ("Region South", [300, 300, 300, 2000, 2000, 2000]),
+        ("Total Gold", [400, 400, 400, 1800, 1750, 1700]),
+        ("Site A (100%)", [100, 100, 100, 1000, 1000, 1000]),
+        ("Site B (100%)", [300, 300, 300, 2000, 2000, 2000]),
+        ("Site C (50%)", [100, 80, 80, 900, 900, 900]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let row = index + 5;
+        cells.push((format!("A{row}"), text(subject)));
+        for (column, value) in columns.iter().zip(values) {
+            if !(blank_region_sales && row == 5 && *column == "D") {
+                cells.push((format!("{column}{row}"), MinimalCell::Number(value.into())));
+            }
+        }
+    }
+    let file = "citation_mine_stats.xlsx";
+    let bytes = build_minimal_xlsx(&[MinimalSheet {
+        name: "QTD".into(),
+        hidden: false,
+        cells,
+    }]);
+    let workbook = Workbook::from_bytes(file, &bytes).expect("invented Mine Stats source");
+    let source = fmine_public::LoadedSource {
+        file_name: file.into(),
+        kind: SourceKind::MineStats,
+        quarter: "2030Q1".into(),
+        url: "https://example.invalid/citation_mine_stats.xlsx".into(),
+        url_basis: "synthetic".into(),
+        bytes: bytes.len() as u64,
+        census: workbook.cell_census(),
+        workbook,
+    };
+    let mut profile = fmine_public::synthetic::synthetic_profile();
+    profile.subjects = ["Site A", "Site B", "Site C"].map(str::to_owned).into();
+    profile.regions = ["Region North", "Region South"].map(str::to_owned).into();
+    profile.shares.clear();
+    profile.reconstructions.clear();
+    profile.missing_facts.clear();
+    profile.region_members = [("Region North", "Site A"), ("Region South", "Site B")]
+        .into_iter()
+        .map(|(region, member)| RegionMemberRow {
+            region: region.into(),
+            member: member.into(),
+            first: "2030Q1".into(),
+            last: None,
+        })
+        .collect();
+    fmine_public::assess(&profile, fmine_public::Lane::Synthetic, vec![source])
+}
+
+#[test]
+fn assessed_mine_stats_projections_preserve_their_source_derived_results() {
+    let report = mine_projection_fixture(false);
+    validate_report(&report).expect("unchanged assessment projections");
+    assert_eq!(report.mine_ledger.cost_layers.rows.len(), 3);
+    assert!(
+        report
+            .mine_ledger
+            .instances
+            .iter()
+            .any(|i| i.state == State::Discrepancy)
+    );
+    assert!(!report.mine_ledger.infeasible.is_empty());
+    let cost = report
+        .mine_ledger
+        .cost_layers
+        .rows
+        .iter()
+        .find(|row| row.field == "cos_usd_per_oz")
+        .expect("cost of sales residual");
+    let amounts = cost.result.as_ref().expect("source-derived residual");
+    assert_eq!(amounts.weighted_point, Rat::from_integer(1750));
+    assert_eq!(amounts.point, Rat::from_integer(50));
+    assert_eq!(
+        amounts.interval,
+        (Rat::new(191, 4).unwrap(), Rat::new(209, 4).unwrap())
+    );
+    let cloned = report.clone();
+    validate_report(&cloned).expect("cloning retains assessment bindings");
+    assert_eq!(report.to_json(), cloned.to_json());
+    assert_eq!(report.to_json(), mine_projection_fixture(false).to_json());
+}
+
+#[test]
+fn mine_stats_states_counts_and_corrections_cannot_change_after_assessment() {
+    let base = mine_projection_fixture(false);
+    for mutation in 0..8 {
+        let mut report = base.clone();
+        let ledger = &mut report.mine_ledger;
+        match mutation {
+            0 => ledger.components += 1,
+            1 => {
+                ledger
+                    .instances
+                    .iter_mut()
+                    .find(|i| i.state == State::Discrepancy)
+                    .expect("ownership discrepancy")
+                    .state = State::Consistent;
+            }
+            2 => ledger.instances[0].cells[0] = Some("2030Q1:QTD!G7".into()),
+            3 => ledger.instances[0].share = Some(Rat::new(7, 10).unwrap()),
+            4 => {
+                ledger.instances.pop();
+            }
+            5 => ledger.infeasible[0].instances.clear(),
+            6 => ledger.infeasible[0].cells.clear(),
+            _ => {
+                let (_, range) = ledger
+                    .infeasible
+                    .iter_mut()
+                    .flat_map(|c| &mut c.corrections)
+                    .flat_map(|c| &mut c.implied)
+                    .next()
+                    .expect("exact correction range");
+                *range = Err("invented range refusal".into());
+            }
+        }
+        has(
+            &report,
+            "$.mine_stats_ledger",
+            "assessment_projection_mismatch",
+        );
+    }
+}
+
+#[test]
+fn company_cost_values_bounds_and_population_cannot_change_after_assessment() {
+    let base = mine_projection_fixture(false);
+    for mutation in 0..6 {
+        let mut report = base.clone();
+        let rows = &mut report.mine_ledger.cost_layers.rows;
+        match mutation {
+            0..=2 => {
+                let amounts = rows[0].result.as_mut().expect("numeric company residual");
+                let value = match mutation {
+                    0 => &mut amounts.point,
+                    1 => &mut amounts.interval.1,
+                    _ => &mut amounts.weighted_point,
+                };
+                *value = value.checked_add(Rat::from_integer(1)).unwrap();
+            }
+            3 => {
+                rows[0].result = Err(CostLayerUnavailable {
+                    reason: "invented missing input",
+                    at: None,
+                });
+            }
+            4 => rows.clear(),
+            _ => rows.push(rows[0].clone()),
+        }
+        has(
+            &report,
+            "$.company_cost_layers",
+            "assessment_projection_mismatch",
+        );
+    }
+}
+
+#[test]
+fn company_cost_sources_membership_and_operands_cannot_be_relabelled_after_assessment() {
+    let base = mine_projection_fixture(false);
+    for mutation in 0..6 {
+        let mut report = base.clone();
+        let row = &mut report.mine_ledger.cost_layers.rows[0];
+        match mutation {
+            0 => row.company.at = Some("2030Q1:QTD!G7".into()),
+            1 => row.sources[0].1 = Digest32([0; 32]),
+            2 => row.region_map[0].member = "Other site".into(),
+            3 => row.regions[0].mapped = false,
+            4 => {
+                row.regions.pop();
+            }
+            _ => {
+                let CostLayerValue::Number { step, .. } = &mut row.regions[0].rate.value else {
+                    panic!("numeric source rate");
+                };
+                *step = Rat::from_integer(10);
+            }
+        }
+        has(
+            &report,
+            "$.company_cost_layers",
+            "assessment_projection_mismatch",
+        );
+    }
+}
+
+#[test]
+fn unavailable_company_cost_results_remain_unavailable_without_new_source_evidence() {
+    let mut report = mine_projection_fixture(true);
+    validate_report(&report).expect("source-backed missing sales remain unavailable");
+    assert!(
+        report
+            .mine_ledger
+            .cost_layers
+            .rows
+            .iter()
+            .all(|row| row.result.is_err())
+    );
+    report.mine_ledger.cost_layers.rows[0].result = mine_projection_fixture(false)
+        .mine_ledger
+        .cost_layers
+        .rows[0]
+        .result
+        .clone();
+    has(
+        &report,
+        "$.company_cost_layers",
+        "assessment_projection_mismatch",
+    );
+}
+
+#[test]
+fn mine_stats_consistency_counts_and_histories_cannot_change_after_assessment() {
+    let base = mine_projection_fixture(false);
+    assert!(!base.mine_stats_consistency.histories.is_empty());
+    for mutation in 0..4 {
+        let mut report = base.clone();
+        let consistency = &mut report.mine_stats_consistency;
+        match mutation {
+            0 => {
+                *consistency
+                    .identities
+                    .all_files
+                    .entry((Family::Ownership, "i"))
+                    .or_default() += 1;
+            }
+            1 => consistency.identities.histories.clear(),
+            2 => consistency.identities.histories[0].sequence[0].sha256 = "0".repeat(64),
+            _ => {
+                consistency
+                    .subject_labels
+                    .insert("Site A".into(), "Other site".into());
+            }
+        }
+        has(
+            &report,
+            "$.mine_stats_consistency",
+            "assessment_projection_mismatch",
+        );
+    }
+}
+
+#[test]
+fn mine_stats_projection_bindings_reject_a_changed_source_context() {
+    let base = mine_projection_fixture(false);
+    for mutation in 0..4 {
+        let mut report = base.clone();
+        let source = &mut report.sources[0];
+        match mutation {
+            0 => source.file_name = "another.xlsx".into(),
+            1 => source.quarter = "2030Q2".into(),
+            2 => source.workbook.sha256[0] ^= 1,
+            _ => source.kind = fmine_public::sources::SourceKind::AiscReconciliation,
+        }
+        has(
+            &report,
+            "$.mine_stats_ledger.sources",
+            "assessment_source_mismatch",
+        );
     }
 }

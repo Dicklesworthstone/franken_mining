@@ -502,6 +502,9 @@ fn document_markdown(
 }
 
 fn workbook_envelope(report: &PublicAssuranceReport) -> Envelope {
+    if let Err(refusal) = fmine_public::citation::validate_report(report) {
+        return Envelope::refused("check tables", refusal, actions());
+    }
     // Reuse the authoritative workbook ledger and its exact certificate; never reconstruct a second verdict.
     let payload = format!(
         "{{\"schema\":\"fmine.table-check.v1\",\"mode\":\"workbooks\",\"lane\":{},\
@@ -585,4 +588,24 @@ fn workbook_envelope(report: &PublicAssuranceReport) -> Envelope {
     }
     envelope.rendered_markdown = Some(out);
     envelope
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workbook_envelope_refuses_a_changed_assessment() {
+        let mut report = run_synthetic_assurance(&[]).expect("synthetic");
+        report.mine_ledger.components += 1;
+        let envelope = workbook_envelope(&report);
+        assert_eq!((envelope.status, envelope.exit_code), ("refused", 3));
+        assert_eq!(envelope.payload_json, "null");
+        assert!(envelope.anchor_id.is_none());
+        assert!(envelope.certificate.is_none());
+        assert!(envelope.rendered_markdown.is_none());
+        let refusal = envelope.refusal.as_ref().expect("refusal");
+        assert_eq!(refusal.code, "FMINE-REF-208");
+        assert!(refusal.what.contains("$.mine_stats_ledger"));
+    }
 }
