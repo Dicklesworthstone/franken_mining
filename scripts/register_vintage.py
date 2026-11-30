@@ -18,6 +18,7 @@ output, dir/oracle.jsonl, is written and its sha256 and time are recorded in dir
 run; --run checks the sha256 before it runs fmine.
 """
 import datetime, hashlib, json, os, re, sys
+from collections import Counter
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "oracle"))
@@ -192,6 +193,11 @@ def snapshot_workbook(source, snapshot, expected_bytes, expected_sha256, changed
         refuse(changed)
 
 
+# The independent reader names the two footing and three per-ounce checks differently.
+AISC_FAMILIES = {"TCC": "tcc_footing", "AISC": "aisc_footing", "COS/oz": "cos_per_oz",
+                 "TCC/oz": "tcc_per_oz", "AISC/oz": "aisc_per_oz"}
+
+
 def cmd_oracle(ws, dir_):
     import census2, fidelity
     top, rows, _ = registry(ws)
@@ -223,7 +229,11 @@ def cmd_oracle(ws, dir_):
     with open(out, "w", encoding="utf-8") as h:
         for name, digest in digests.items():
             o = fidelity.read(os.path.join(corpus, name))
-            h.write(json.dumps({"file": name, "sha256": digest, "visible": o["visible"], "hidden": o["hidden"],
+            # "column" rows diagnose unregistered headers; they are not arithmetic identities.
+            identities = sorted((sheet, col, AISC_FAMILIES[family])
+                                for file, sheet, col, _, family, _, _ in res
+                                if file == name and family != "column")
+            h.write(json.dumps({"file": name, "aisc_identities": identities, "sha256": digest, "visible": o["visible"], "hidden": o["hidden"],
                                 "numeric": o["numeric"], "placeholder": o["placeholder"], "error": o["error"],
                                 "text": o["text"], "digest": o["digest"],
                                 "instances": sum(1 for x in res if x[0] == name)}, separators=(",", ":")) + "\n")
@@ -386,6 +396,47 @@ def read_run_receipt(dir_, mode, sha):
     return receipt
 
 
+def identity_coverage(payload, sealed_files, registered):
+    """Compare newly admitted AISC identity populations, preserving multiplicity and each discrepancy."""
+    aisc = {s["file"] for s in registered if s["kind"] == "aisc_reconciliation"}
+    expected = {}
+    for source in sealed_files:
+        name = source["file"]
+        if name not in aisc:
+            continue
+        if "aisc_identities" not in source:
+            line(stage="aisc_identity_coverage", file=name, status="not_sealed", equal=None)
+        else:
+            expected[name] = Counter(tuple(row) for row in source["aisc_identities"])
+    if not expected:
+        return True
+    if not isinstance(payload.get("instances"), list):
+        refuse("the expanded receipt does not list the AISC identities needed for the sealed comparison", 1)
+    actual = {file: Counter() for file in expected}
+    for instance in payload["instances"]:
+        at = instance.get("at") if isinstance(instance, dict) else None
+        if not isinstance(at, str) or ":" not in at:
+            refuse("the expanded AISC ledger has an instance without a workbook locator", 1)
+        file, location = at.split(":", 1)
+        if file in actual:
+            sheet, separator, cell = location.rpartition("!")
+            ref = re.fullmatch(r"([A-Z]+)[1-9][0-9]*", cell)
+            if not (separator and sheet and ref and isinstance(instance.get("family"), str)):
+                refuse(f"invalid AISC identity at {at}", 1)
+            actual[file][(sheet, ref[1], instance["family"])] += 1
+    equal = True
+    for file, want in expected.items():
+        got = actual[file]
+        for kind, differences in (("missing", want - got), ("unexpected", got - want)):
+            for (sheet, column, family), count in sorted(differences.items()):
+                line(stage="aisc_identity_difference", file=file, sheet=sheet, column=column,
+                     family=family, difference=kind, count=count)
+        line(stage="aisc_identity_coverage", file=file, status="compared",
+             expected=want.total(), observed=got.total(), equal=(want == got))
+        equal = equal and want == got
+    return equal
+
+
 def release_comparisons(payload, registered, bound):
     """Project the importer's own classified comparisons onto the newly admitted releases."""
     consistency = payload.get("issuer_consistency", {})
@@ -499,6 +550,7 @@ def cmd_diff(ws, dir_, bound):
     for k in ("unregistered_headers", "table_refusals"):
         for item in ledger["all"][k]:
             line(stage=k, item=item)
+    coverage_equal = identity_coverage(pay["all"], sealed_files, registered)
     release_comparisons(pay["all"], registered, bound)
     line(stage="diff", bound=bound, root_all=pay["all"]["state_root"], root_through=pay["through"]["state_root"],
          census_equal=census_equal, source_bytes_equal=source_bytes_equal,
@@ -514,6 +566,8 @@ def cmd_diff(ws, dir_, bound):
          new_exceptions=len(new_exceptions))
     if not census_equal or not source_bytes_equal:
         refuse("the fmine run disagrees with the sealed workbook bytes or extraction census", 1)
+    if not coverage_equal:
+        refuse("the new AISC identity population disagrees with the sealed reader", 1)
     if not expanded_equal:
         refuse("the expanded workbook population does not match the registry", 1)
     if not pin_equal:

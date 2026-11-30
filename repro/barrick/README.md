@@ -127,7 +127,8 @@ the files existed (bd-s9j3; GATE-BULL-01's blind-layout clause). Barrick's Quart
    `corpus_of_input_docs/incoming/<stamp>/`. Each intake needs its own stamp, even if a previous directory is
    empty. The script snapshots and verifies the workbook bytes for the independent readers and seals their
    output before any fmine run. It then prints candidate `[[source]]` rows with conservative `retrieved_utc`.
-   Each sealed extraction census includes the fetched workbook's SHA-256. A dry run carries forward
+   Each sealed extraction census includes the fetched workbook's SHA-256. For new AISC workbooks the reader
+   also seals the identity families in each visible sheet and subject column. A dry run carries forward
    reviewed publication evidence and filed-page references when the candidate matches the registered source identity.
    Keep the registry's historical retrieval default unchanged.
 4. **Commit the rows alone.** Paste them into `registries/sources/barrick.toml`, then confirm each `kind`. Edit
@@ -149,7 +150,10 @@ the files existed (bd-s9j3; GATE-BULL-01's blind-layout clause). Barrick's Quart
    the latest pin for that source epoch in `expected.toml`. Use Python 3.11 or newer. The two invocation
    receipts stay in the incoming directory. For each admitted release, `release_comparisons` gives the
    Mine Stats and AISC appearance counts by state against the earliest registered release, including unchanged
-   figures. Each `release_finding` retains the current, previous and earliest source assertions, exact locators
+   figures. `aisc_identity_coverage` compares each new AISC workbook to the independent reader on sheet,
+   column and family. Missing or unexpected identities appear individually and fail the comparison, including
+   substitutions that leave overall counts unchanged. Older seals report `not_sealed`. Accounting states and
+   the exact row within a column are outside this population check. Each `release_finding` retains the current, previous and earliest source assertions, exact locators
    and workbook hashes, and the importer's two comparisons. A conflict can contain multiple assertions from
    the same release. Older binaries without a comparison report produce `not_reported` with null counts. If an earlier seal lacks the complete workbook hashes, repeat
    step 3 in a fresh directory and preserve the original seal and receipts.

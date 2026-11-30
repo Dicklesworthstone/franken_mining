@@ -59,6 +59,13 @@ for n, path in enumerate(sys.argv[1:], 1):
         "xl/worksheets/sheet1.xml": '<worksheet xmlns="%s"><sheetData><row r="1"><c r="A1"><v>%d</v></c></row>'
                                     '</sheetData></worksheet>' % (main, n),
     }
+    if n == 2:  # One visible AISC subject produces two footing identities and three per-ounce checks.
+        labels = ["Cost of sales applicable to gold production", "Total cash costs", "All-in sustaining costs",
+                  "Ounces sold", "Cost of sales per ounce", "Total cash costs per ounce", "All-in sustaining costs per ounce"]
+        rows = ['<row r="1"><c r="B1" t="str"><v>Carlin</v></c></row>']
+        for r, (label, value) in enumerate(zip(labels, [2, 2, 2, 10, 200, 200, 200]), 2):
+            rows.append(f'<row r="{r}"><c r="A{r}" t="str"><v>{label}</v></c><c r="B{r}"><v>{value}</v></c></row>')
+        parts["xl/worksheets/sheet1.xml"] = f'<worksheet xmlns="{main}"><sheetData>{"".join(rows)}</sheetData></worksheet>'
     with zipfile.ZipFile(path, "w") as z:
         for name, body in parts.items():
             z.writestr(zipfile.ZipInfo(name, (1980, 1, 1, 0, 0, 0)), body)
@@ -372,6 +379,15 @@ if case == "wrong_bound":
 ledger = dict(totals={}, instances=0, exceptions=[], table_refusals=[], unregistered_headers=[])
 payload = dict(issuer="barrick", lane="public", through=through, sources=sources,
                state_root=root, anchor_id=anchor, identity_ledger=ledger)
+families = [("tcc_footing", 3), ("aisc_footing", 4), ("cos_per_oz", 6), ("tcc_per_oz", 7), ("aisc_per_oz", 8)]
+instances = [] if through else [dict(at=f"Barrick_Q3_2026_AISC.xlsx:S!B{row}", family=family)
+                                for family, row in families]
+if instances and case == "missing_identity":
+    instances.pop()
+if instances and case == "shifted_identity":
+    instances[-1]["at"] = instances[-1]["at"].replace("!B", "!C")
+payload["instances"] = instances
+ledger["instances"] = len(instances)
 if not through and case in ("comparatives", "unbound_comparative"):
     def assertion(source, cell, displayed, subject):
         return dict(sha256=source["sha256"], at=source["file"] + ":QTD!" + cell,
@@ -477,6 +493,23 @@ check new_release_comparisons_preserve_both_assertions "exit $code: $err" new_re
 rehearse unbound_comparative
 foreign_digest() { [[ $code -eq 1 && "$err" == *"unbound first citation"* ]]; }
 check comparative_refuses_other_workbook_digest "exit $code: $err" foreign_digest
+
+rehearse missing_identity
+missing_identity() {
+  [[ $code -eq 1 && "$err" == *"AISC identity population disagrees"* &&
+    "$out" == *'"family":"aisc_per_oz","difference":"missing","count":1'* &&
+    "$out" == *'"expected":5,"observed":4,"equal":false'* ]]
+}
+check missing_aisc_identity_refused "exit $code: $err" missing_identity
+
+rehearse shifted_identity
+shifted_identity() {
+  [[ $code -eq 1 && "$err" == *"AISC identity population disagrees"* &&
+    "$out" == *'"column":"B","family":"aisc_per_oz","difference":"missing"'* &&
+    "$out" == *'"column":"C","family":"aisc_per_oz","difference":"unexpected"'* &&
+    "$out" == *'"expected":5,"observed":5,"equal":false'* ]]
+}
+check same_count_wrong_aisc_column_refused "exit $code: $err" shifted_identity
 
 rehearse quoted_binary
 quoted_binary_receipt() {
