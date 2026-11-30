@@ -1316,6 +1316,57 @@ fn markdown_and_robot_docs_expose_candidate_status_and_export() {
 }
 
 #[test]
+fn pre_quarter_cli_drafts_a_target_without_the_previous_quarter_workbook() {
+    let rules = RULES
+        .replace("fy_minus_9m", "quarter_qtd")
+        .replace("q4_qtd", "quarter_qtd")
+        .replace("2030-10-01T00:00:00Z", "2031-01-01T00:00:00Z")
+        .replace("pool_from = \"2030Q1\"", "pool_from = \"2029Q4\"")
+        .replacen("[[target]]", "target_quarter = \"2031Q1\"\n[[target]]", 1);
+    let fixture = Fixture::with_quarters(
+        &rules,
+        "Gold produced (000s oz, 100%)",
+        "All-in sustaining costs ($/oz)",
+        &[(2029, 4, 2), (2030, 1, 1), (2030, 2, 2), (2030, 3, 3)],
+    );
+    let mut args = fixture.args();
+    let (exit, envelope, first) = invoke(&args);
+    assert_eq!(exit, 0, "{envelope:?}");
+    assert_eq!(invoke(&args).2, first);
+    let report = at(&envelope, &["payload"]);
+    assert_eq!(at(report, &["outcome_quarter"]).as_str(), Some("2031Q1"));
+    assert_eq!(at(report, &["timing_mode"]).as_str(), Some("pre_quarter"));
+    assert_eq!(at(report, &["label"]).as_str(), Some("forecast"));
+    assert_eq!(at(report, &["history_lag_quarters"]).i64(), Some(2));
+    assert_eq!(at(report, &["issued"]).as_bool(), Some(false));
+    assert_eq!(at(report, &["input_manifest"]).as_array().unwrap().len(), 4);
+    for pool in at(report, &["pools"]).as_array().unwrap() {
+        assert_eq!(at(pool, &["ratio_count"]).i64(), Some(2));
+    }
+    assert_eq!(
+        at(report, &["forecasts_csv"]).as_str(),
+        Some(concat!(
+            "site,target,point,p10,p90,uncalibrated\n",
+            "Site A,production,300.00,300.00,300.00,true\n",
+            "Site A,unit_cost,1500.00,1500.00,1500.00,true\n",
+            "Site B,production,80.00,80.00,80.00,true\n",
+            "Site B,unit_cost,3000.00,3000.00,3000.00,true\n",
+        )),
+    );
+    let cut = args.iter().position(|arg| arg == "--as-of").unwrap() + 1;
+    for (value, code) in [
+        ("2031-01-01T00:00:00Z", "FMINE-REF-206"),
+        ("2030-10-02T10:00:30Z", "FMINE-REF-108"),
+    ] {
+        args[cut] = value.into();
+        let (exit, envelope, _) = invoke(&args);
+        assert_ne!(exit, 0, "{envelope:?}");
+        assert_eq!(at(&envelope, &["refusal", "code"]).as_str(), Some(code));
+        assert_eq!(at(&envelope, &["payload"]), &Json::Null);
+    }
+}
+
+#[test]
 fn post_quarter_nowcast_cli_exposes_separate_schema_and_frozen_release_policy() {
     let rules = RULES
         .replace("fy_minus_9m", "quarter_qtd_nowcast")

@@ -674,8 +674,12 @@ Enforces pre-registration of forecasts prior to outcome observation (`INV-008`) 
     `RecordRules::outcome_quarter` requires one common persistence point and refuses mixed annual/quarterly
     targets; annual records retain their Q3-to-Q4 meaning. Rules parsing, CSV admission and both direct
     scoring APIs enforce that shared horizon whenever a target uses `quarter_qtd`; constructing or mutating
-    typed rules cannot bypass it. Legacy annual numerical admission is unchanged.
-    `Quarter::end_utc` supplies the exclusive calendar
+    typed rules cannot bypass it. An explicit `target_quarter` is only supported for `quarter_qtd` and must
+    follow the persistence point. `nowcast_from_utc` equals target start and `proof_by_utc` strictly precedes
+    it. Candidates and persistence use the same number of quarters as the point-to-target gap, requiring
+    admissible intervening observations. The original target QTD release remains the resolving vintage.
+    Legacy annual numerical admission is unchanged.
+    `Quarter::start_utc` and `Quarter::end_utc` supply the calendar
     boundary, including year rollover, and rejects invalid or unrepresentable quarters. Shared persistence
     pool validation is reused by the candidate and public source adapter.
     Production is additive on the 100% basis; sold-metal cost rates are neither subtracted nor

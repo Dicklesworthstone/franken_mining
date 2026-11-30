@@ -566,18 +566,24 @@ impl Quarter {
         }
     }
 
-    /// The exclusive UTC end of this quarter; invalid or unrepresentable dates are unavailable.
+    /// The inclusive UTC start of this quarter.
     #[must_use]
-    pub fn end_utc(self) -> Option<i64> {
+    pub fn start_utc(self) -> Option<i64> {
         if !(1..=9_999).contains(&self.year) || !(1..=4).contains(&self.q) {
             return None;
         }
-        let next = self.next();
         parse_utc(&format!(
             "{:04}-{:02}-01T00:00:00Z",
-            next.year,
-            3 * (next.q - 1) + 1
+            self.year,
+            3 * (self.q - 1) + 1
         ))
+    }
+
+    /// The exclusive UTC end of this quarter; invalid or unrepresentable dates are unavailable.
+    #[must_use]
+    pub fn end_utc(self) -> Option<i64> {
+        self.start_utc()?;
+        self.next().start_utc()
     }
 
     /// The quarters from `self` to `last`, both included; empty when `last` is earlier.
@@ -841,6 +847,8 @@ pub struct RecordRules {
     pub coverage_level: Rat,
     pub calibration_claim_min_n: u64,
     pub dates: RecordDates,
+    /// Opt-in pre-quarter forecast of an explicit original QTD outcome.
+    pub target_quarter: Option<Quarter>,
     /// Required only for explicit post-quarter nowcasts, and bound by the exact rules digest.
     pub nowcast_availability: Option<NowcastAvailability>,
     pub targets: Vec<Target>,
@@ -893,9 +901,8 @@ impl RecordRules {
             .any(|target| target.outcome == Outcome::QuarterQtdNowcast)
     }
 
-    /// Source adapters derive the scored quarter from a single frozen persistence point. The original
-    /// annual rules retain their Q3-to-Q4 meaning. Quarterly records use original QTD values only;
-    /// forecast and post-quarter nowcast modes cannot share one record.
+    /// The original annual and legacy quarterly rules derive the scored quarter from the point.
+    /// An explicit quarterly target uses the original QTD release and requires a pre-start proof.
     pub fn outcome_quarter(&self) -> Result<Quarter, RecordError> {
         let invalid = |reason: &str| RecordError::Forecast {
             line: 0,
@@ -925,10 +932,25 @@ impl RecordRules {
                 "annual outcome rules require a Q3 persistence point",
             ));
         }
-        let outcome = point.next();
+        let outcome = self.target_quarter.unwrap_or_else(|| point.next());
         let end = outcome
             .end_utc()
             .ok_or_else(|| invalid("scored quarter is outside the supported UTC calendar"))?;
+        if self.target_quarter.is_some() {
+            let start = outcome
+                .start_utc()
+                .ok_or_else(|| invalid("unsupported explicit target quarter"))?;
+            if first.outcome != Outcome::QuarterQtd || point >= outcome {
+                return Err(invalid(
+                    "target_quarter requires quarter_qtd and a strictly earlier persistence point",
+                ));
+            }
+            if self.dates.nowcast_from != start || self.dates.proof_by >= start {
+                return Err(invalid(
+                    "target_quarter requires nowcast_from at quarter start and proof_by strictly before it",
+                ));
+            }
+        }
         if first.outcome == Outcome::QuarterQtdNowcast {
             let availability = self.nowcast_availability.as_ref().ok_or_else(|| {
                 invalid("post-quarter nowcasts require a declared earliest outcome release and its basis")
@@ -951,10 +973,21 @@ impl RecordRules {
         Ok(outcome)
     }
 
+    /// Historical windows span the same number of quarters as the frozen forecast horizon.
+    pub fn persistence_lag(&self) -> Result<usize, RecordError> {
+        if self.target_quarter.is_none() {
+            return Ok(1);
+        }
+        let outcome = self.outcome_quarter()?;
+        let (_, _, point) = self.persistence_pool(&self.targets[0].id)?;
+        let quarters = 4 * (outcome.year - point.year) + i32::from(outcome.q) - i32::from(point.q);
+        usize::try_from(quarters).map_err(|_| RecordError::Overflow)
+    }
+
     // Quarterly rules share one horizon even when callers construct structs directly. The older
     // annual numerical APIs retain their existing admission behavior.
     fn validate_quarterly_period(&self) -> Result<(), RecordError> {
-        if self.targets.iter().any(|t| t.outcome.is_quarterly()) {
+        if self.target_quarter.is_some() || self.targets.iter().any(|t| t.outcome.is_quarterly()) {
             self.outcome_quarter()?;
         }
         Ok(())
@@ -968,7 +1001,7 @@ const RULES_PROSE_KEYS: [&str; 5] = [
     "outcome_vintage",
     "excluded_rows",
 ];
-const RULES_TOP_KEYS: [&str; 18] = [
+const RULES_TOP_KEYS: [&str; 19] = [
     "rules_id",
     "record_id",
     "issuer",
@@ -980,6 +1013,7 @@ const RULES_TOP_KEYS: [&str; 18] = [
     "calibration_claim_min_n",
     "nowcast_from_utc",
     "proof_by_utc",
+    "target_quarter",
     "earliest_outcome_release_utc",
     "outcome_release_basis",
     "interval_score",
@@ -1229,6 +1263,11 @@ pub fn parse_rules(text: &str) -> Result<RecordRules, RecordError> {
         dates: RecordDates {
             nowcast_from: top.parsed("nowcast_from_utc", utc, parse_utc)?,
             proof_by: top.parsed("proof_by_utc", utc, parse_utc)?,
+        },
+        target_quarter: if doc.top.iter().any(|field| field.key == "target_quarter") {
+            Some(top.parsed("target_quarter", "a quarter YYYYQn", Quarter::parse)?)
+        } else {
+            None
         },
         nowcast_availability: if doc.top.iter().any(|field| {
             matches!(
@@ -1552,11 +1591,27 @@ pub fn ratio_quantiles(
 /// The persistence pool: every ratio `v[t+1] / v[t]` of consecutive quarters within each site's series. A pair
 /// with either value `None` (not a positive printed number) is left out and counted, never imputed.
 pub fn pooled_ratios(series: &[Vec<Option<Rat>>]) -> Result<(Vec<Rat>, usize), RecordError> {
+    pooled_ratios_with_lag(series, 1)
+}
+
+/// Equal-horizon changes over complete runs of positive quarterly values.
+pub fn pooled_ratios_with_lag(
+    series: &[Vec<Option<Rat>>],
+    lag: usize,
+) -> Result<(Vec<Rat>, usize), RecordError> {
+    let width = lag
+        .checked_add(1)
+        .filter(|_| lag > 0)
+        .ok_or(RecordError::Overflow)?;
     let (mut ratios, mut left_out) = (Vec::new(), 0);
     for s in series {
-        for pair in s.windows(2) {
-            match (pair[0], pair[1]) {
-                (Some(a), Some(b)) if a.signum() > 0 && b.signum() > 0 => {
+        for values in s.windows(width) {
+            match (values[0], values[lag]) {
+                (Some(a), Some(b))
+                    if values
+                        .iter()
+                        .all(|value| value.is_some_and(|v| v.signum() > 0)) =>
+                {
                     ratios.push(exact(b.checked_div(a))?);
                 }
                 _ => left_out += 1,

@@ -2,7 +2,9 @@
 
 use fmine_calib::record::candidate::{CandidateSeries, build_candidate};
 use fmine_calib::record::{
-    BaselineKind, Outcome, Quarter, Rat, RecordRules, TargetMetric, parse_rules, parse_utc,
+    ATTESTATION, BaselineKind, Contact, Finding, Label, Outcome, ProofTimes, Quarter, Rat,
+    RecordManifest, RecordRules, TargetMetric, parse_rules, parse_utc, pooled_ratios_with_lag,
+    rules_digest, validate,
 };
 
 const ANNUAL: &str = include_str!("../../../forecasts/fy2026/rules.toml");
@@ -120,6 +122,65 @@ fn quarterly_rules_parser_rejects_mixed_modes_and_conflicting_points() {
                 .contains("targets must share one persistence point and outcome mode")
         );
     }
+}
+
+#[test]
+fn explicit_target_freezes_pre_start_proof_and_equal_horizon_ratios() {
+    let text = ANNUAL
+        .replace("fy_minus_9m", "quarter_qtd")
+        .replace("q4_qtd", "quarter_qtd")
+        .replace("2026-11-09T11:00:00Z", "2027-01-01T00:00:00Z")
+        .replacen("[[target]]", "target_quarter = \"2027Q1\"\n[[target]]", 1);
+    let rules = parse_rules(&text).unwrap();
+    let start = parse_utc("2027-01-01T00:00:00Z").unwrap();
+    assert_eq!(rules.outcome_quarter().unwrap().to_string(), "2027Q1");
+    assert_eq!(rules.outcome_quarter().unwrap().start_utc(), Some(start));
+    assert_eq!(rules.persistence_lag().unwrap(), 2);
+    assert_eq!(rules.dates.proof_by, start - 1);
+    let mut manifest = RecordManifest {
+        record_id: rules.record_id.clone(),
+        author_role: "test-forecaster".into(),
+        attestation: ATTESTATION.into(),
+        contact: Contact::PreContact,
+        label: Label::Forecast,
+        rules_sha256: rules_digest(text.as_bytes()).0,
+        information_cutoff_utc: start - 10,
+        inputs: vec![],
+    };
+    let timely = ProofTimes {
+        lower_utc: start - 4,
+        upper_utc: start - 1,
+    };
+    assert!(validate(&manifest, &[], Some(timely), rules.dates).is_empty());
+    let crossing = ProofTimes {
+        upper_utc: start,
+        ..timely
+    };
+    assert!(
+        validate(&manifest, &[], Some(crossing), rules.dates)
+            .contains(&Finding::ProofAfterDeadline)
+    );
+    manifest.information_cutoff_utc = start;
+    assert!(
+        validate(&manifest, &[], None, rules.dates).contains(&Finding::CutoffNotBeforeDeadline)
+    );
+
+    for invalid in [
+        text.replace("2026-12-31T23:59:59Z", "2027-01-01T00:00:00Z"),
+        text.replace("2027-01-01T00:00:00Z", "2027-04-01T00:00:00Z"),
+        text.replace("target_quarter = \"2027Q1\"", "target_quarter = \"2026Q3\""),
+        text.replace("quarter_qtd", "q4_qtd"),
+        text.replace("quarter_qtd", "quarter_qtd_nowcast"),
+    ] {
+        assert!(parse_rules(&invalid).is_err(), "{invalid}");
+    }
+    let value = |n| Some(Rat::from_integer(n));
+    let series = vec![vec![value(100), None, value(120), value(130), value(150)]];
+    assert_eq!(
+        pooled_ratios_with_lag(&series, 2).unwrap(),
+        (vec![Rat::new(5, 4).unwrap()], 2),
+        "a missing intermediate quarter must not be bridged"
+    );
 }
 
 #[test]

@@ -284,6 +284,11 @@ struct Inventory {
     evidence: Evidence,
 }
 
+struct InventoryTiming {
+    assessment_cut: i64,
+    freeze_benchmarks: bool,
+}
+
 impl Inventory {
     fn load(
         root: &Path,
@@ -292,7 +297,7 @@ impl Inventory {
         wanted: &BTreeSet<Quarter>,
         publications: &BTreeMap<String, Publication>,
         outcome_quarters: &BTreeSet<Quarter>,
-        as_of: i64,
+        timing: InventoryTiming,
     ) -> Result<Self> {
         let vocabulary = profile
             .mine_stats_labels
@@ -358,7 +363,7 @@ impl Inventory {
                     "{} availability evidence precedes completion of its declared quarter",
                     source.file_name
                 )),
-                Some(at) if at <= as_of => None,
+                Some(at) if at <= timing.assessment_cut => None,
                 Some(at) => Some(format!(
                     "{} availability evidence {} is after the assessment cut",
                     source.file_name,
@@ -371,6 +376,11 @@ impl Inventory {
             } else {
                 benchmark.clone()
             };
+            let benchmark = if timing.freeze_benchmarks {
+                frozen.clone().or(benchmark)
+            } else {
+                benchmark
+            };
             let mut release = Release {
                 benchmark_reason: benchmark,
                 outcome_reason: outcome,
@@ -378,7 +388,7 @@ impl Inventory {
             };
             let mut selected = profile.clone();
             selected.sources = vec![(**source).clone()];
-            let loaded = if release.benchmark_reason.is_none() {
+            let loaded = if release.benchmark_reason.is_none() || release.outcome_reason.is_none() {
                 match fmine_public::load_registered_sources(&selected, root) {
                     Ok(sources) => sources.into_iter().next(),
                     Err(error) if error.code == "FMINE-REF-506" => {
@@ -729,6 +739,7 @@ fn persistence(
         return Err(invalid("persistence resolver needs a persistence rule"));
     };
     let quarters = pool_from.through(pool_through);
+    let lag = rules.persistence_lag().map_err(invalid)?;
     if quarters.len() < 2 || quarters.len() > 200 || pool_through >= point {
         return Err(invalid(
             "persistence pool must contain 2..=200 prior quarters",
@@ -755,9 +766,10 @@ fn persistence(
                 )
             })
             .collect::<Result<Vec<_>>>()?;
-        for (i, pair) in values.windows(2).enumerate() {
-            if number(&pair[0].value).is_none_or(|v| v.signum() <= 0)
-                || number(&pair[1].value).is_none_or(|v| v.signum() <= 0)
+        for (i, window) in values.windows(lag + 1).enumerate() {
+            if let Some(blocking_offset) = window
+                .iter()
+                .position(|row| number(&row.value).is_none_or(|v| v.signum() <= 0))
             {
                 let pair_reason = |value: &Availability<Rat>| match value {
                     Availability::Unavailable(why) => why.clone(),
@@ -766,8 +778,17 @@ fn persistence(
                     }
                     Availability::Available(_) => "available_positive".into(),
                 };
-                omitted.push(format!("{{\"site\":{},\"from\":{},\"through\":{},\"from_reason\":{},\"through_reason\":{}}}", js(&site.name), js(&quarters[i].to_string()), js(&quarters[i + 1].to_string()),
-                    js(&pair_reason(&pair[0].value)), js(&pair_reason(&pair[1].value))));
+                let first_blocking = if lag > 1 {
+                    format!(
+                        ",\"first_blocking_quarter\":{},\"first_blocking_reason\":{}",
+                        js(&quarters[i + blocking_offset].to_string()),
+                        js(&pair_reason(&window[blocking_offset].value))
+                    )
+                } else {
+                    String::new()
+                };
+                omitted.push(format!("{{\"site\":{},\"from\":{},\"through\":{},\"from_reason\":{},\"through_reason\":{}{first_blocking}}}", js(&site.name), js(&quarters[i].to_string()), js(&quarters[i + lag].to_string()),
+                    js(&pair_reason(&window[0].value)), js(&pair_reason(&window[lag].value))));
             }
         }
         if capex {
@@ -797,7 +818,7 @@ fn persistence(
         }
         series.push(values.iter().map(|v| number(&v.value)).collect::<Vec<_>>());
     }
-    let (ratios, left_out) = exact(record::pooled_ratios(&series))?;
+    let (ratios, left_out) = exact(record::pooled_ratios_with_lag(&series, lag))?;
     let blocked = basis_refusal.or_else(|| {
         quarters.iter().find_map(|q| {
             inventory
@@ -852,7 +873,11 @@ fn persistence(
             _ => unavailable(blocked.clone().unwrap_or_else(|| {
                 reason(&point_value.value)
                     .unwrap_or(if ratios.is_empty() {
-                        "no eligible positive consecutive pairs"
+                        if lag == 1 {
+                            "no eligible positive consecutive pairs"
+                        } else {
+                            "no eligible positive equal-horizon windows"
+                        }
                     } else {
                         "persistence point is not a printed number"
                     })
@@ -1238,7 +1263,17 @@ fn resolve_inner(
         .map_err(|e| invalid(e.to_string()))?;
     let quarterly = rules.targets.iter().any(|t| t.outcome.is_quarterly());
     let post_quarter = rules.is_post_quarter_nowcast();
-    if post_quarter {
+    if rules.target_quarter.is_some() {
+        if manifest.label != record::Label::Forecast
+            || manifest.information_cutoff_utc >= rules.dates.proof_by
+            || proof_upper_utc.is_some_and(|upper| upper > rules.dates.proof_by)
+        {
+            return Err(refusal(
+                RefusalCode::LateRegistration206,
+                "explicit target quarter requires an advance forecast before its frozen pre-start deadline",
+            ));
+        }
+    } else if post_quarter {
         if manifest.label != record::Label::Nowcast
             || manifest.information_cutoff_utc < after_quarter(outcome_quarter)?
             || !proof_upper_utc.is_some_and(|upper| {
@@ -1352,7 +1387,10 @@ fn resolve_inner(
         &wanted,
         &publications,
         &outcome_quarters,
-        as_of_utc,
+        InventoryTiming {
+            assessment_cut: as_of_utc,
+            freeze_benchmarks: rules.target_quarter.is_some(),
+        },
     )?;
     for source in &nowcast_publications {
         inventory.evidence.bindings.push(format!(
@@ -1504,8 +1542,17 @@ fn resolve_inner(
     } else {
         "Q3"
     };
+    let benchmark_timing = if rules.target_quarter.is_some() {
+        format!(
+            "Fixed {point_name} and historical benchmark observations must be in the frozen input manifest by the information cutoff, and the historical windows match the target horizon."
+        )
+    } else {
+        format!(
+            "Fixed {point_name} and historical benchmark observations may follow that cutoff and need not be forecast inputs. The methods are not asserted to have the same information set."
+        )
+    };
     let evidence_markdown = format!(
-        "## Source bindings\n\nOriginal releases supply outcomes and the fixed benchmark observations by the assessment cut. Guidance itself must be strictly before the forecast information cutoff; same-day guidance requires an earlier retrieval declared in the exact frozen manifest. Fixed {point_name} and historical benchmark observations may follow that cutoff and need not be forecast inputs. The methods are not asserted to have the same information set. New source availability uses an explicit registered publication date when available (conservatively through the end of that day), otherwise the registry retrieval bound. Retrieval is never relabelled as publication. Printed zero remains numeric under the frozen record rule.\n\n| Source locator | Claim or reader | SHA-256 | Raw token | Unit, basis and interpretation |\n|---|---|---|---|---|\n{}\n\n{}\n",
+        "## Source bindings\n\nOriginal releases supply outcomes and the fixed benchmark observations by the assessment cut. Guidance itself must be strictly before the forecast information cutoff; same-day guidance requires an earlier retrieval declared in the exact frozen manifest. {benchmark_timing} New source availability uses an explicit registered publication date when available (conservatively through the end of that day), otherwise the registry retrieval bound. Retrieval is never relabelled as publication. Printed zero remains numeric under the frozen record rule.\n\n| Source locator | Claim or reader | SHA-256 | Raw token | Unit, basis and interpretation |\n|---|---|---|---|---|\n{}\n\n{}\n",
         evidence
             .markdown
             .values()
@@ -1526,7 +1573,9 @@ fn resolve_inner(
     } else {
         "original_yearQ4_FY_minus_original_yearQ3_9M_for_production;original_yearQ4_QTD_for_unit_cost;never_later_comparatives"
     };
-    let baseline_policy = if quarterly {
+    let baseline_policy = if rules.target_quarter.is_some() {
+        "matching_quarter_guidance_strictly_before_forecast_cut;annual_guidance_ineligible;equal_horizon_original_point_and_history_in_frozen_manifest"
+    } else if quarterly {
         "matching_quarter_guidance_strictly_before_forecast_cut;annual_guidance_ineligible;fixed_original_point_and_history_by_assessment_cut_may_be_outside_forecast_manifest"
     } else {
         "guidance_strictly_before_forecast_cut;fixed_original_Q3_and_history_by_assessment_cut_may_be_outside_forecast_manifest"

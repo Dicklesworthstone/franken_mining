@@ -222,7 +222,14 @@ fn prepare(rules_bytes: &[u8], registry_bytes: &[u8], as_of: &str) -> Result<Pre
     let outcome = rules
         .outcome_quarter()
         .map_err(|e| invalid(e.to_string()))?;
-    if rules.is_post_quarter_nowcast() {
+    if rules.target_quarter.is_some() {
+        if cut >= rules.dates.proof_by {
+            return Err(refuse(
+                RefusalCode::LateRegistration206,
+                "pre-quarter candidate cut must leave time for proof by the frozen pre-start deadline",
+            ));
+        }
+    } else if rules.is_post_quarter_nowcast() {
         if cut < after_quarter(outcome)? || cut >= rules.dates.proof_by {
             return Err(refuse(
                 RefusalCode::LateRegistration206,

@@ -175,6 +175,7 @@ pub fn build_candidate_with_model(
     decimal_places: u32,
     model: CandidateModel,
 ) -> Result<Candidate, RecordError> {
+    let lag = rules.persistence_lag()?;
     let seasonal_destination_quarter = if model.is_seasonal() {
         Some(rules.outcome_quarter()?.q)
     } else {
@@ -318,34 +319,40 @@ pub fn build_candidate_with_model(
                     quarters.len()
                 )));
             }
-            for (dates, values) in quarters.windows(2).zip(s.history.windows(2)) {
-                if seasonal_destination_quarter.is_some_and(|q| dates[1].q != q) {
+            for (dates, values) in quarters.windows(lag + 1).zip(s.history.windows(lag + 1)) {
+                if seasonal_destination_quarter.is_some_and(|q| dates[lag].q != q) {
                     off_season_pairs.push(ExcludedPair {
                         site: (*site).to_string(),
                         from: dates[0],
-                        to: dates[1],
+                        to: dates[lag],
                         before: values[0],
-                        after: values[1],
+                        after: values[lag],
                     });
                     continue;
                 }
-                match (values[0], values[1]) {
+                match (values[0], values[lag]) {
                     (Some(a), Some(b))
                         if model.is_additive()
-                            && (target.permits_signed_forecast()
-                                || (a.signum() >= 0 && b.signum() >= 0)) =>
+                            && values.iter().all(|value| {
+                                value.is_some_and(|v| {
+                                    target.permits_signed_forecast() || v.signum() >= 0
+                                })
+                            }) =>
                     {
                         changes.push(exact(b.checked_sub(a))?);
                     }
                     (Some(a), Some(b))
-                        if !model.is_additive() && a.signum() > 0 && b.signum() > 0 =>
+                        if !model.is_additive()
+                            && values
+                                .iter()
+                                .all(|value| value.is_some_and(|v| v.signum() > 0)) =>
                     {
                         changes.push(exact(b.checked_div(a))?);
                     }
                     (before, after) => excluded_pairs.push(ExcludedPair {
                         site: (*site).to_string(),
                         from: dates[0],
-                        to: dates[1],
+                        to: dates[lag],
                         before,
                         after,
                     }),
@@ -353,13 +360,18 @@ pub fn build_candidate_with_model(
             }
         }
         if changes.is_empty() {
+            let history = if lag == 1 {
+                "adjacent-quarter".into()
+            } else {
+                format!("{lag}-quarter")
+            };
             return Err(invalid(format!(
                 "{} has no {}{}",
                 target.id,
                 if model.is_additive() {
-                    "admissible adjacent-quarter change"
+                    format!("admissible {history} change")
                 } else {
-                    "positive adjacent-quarter ratio"
+                    format!("positive {history} ratio")
                 },
                 seasonal_destination_quarter.map_or_else(String::new, |q| format!(" into Q{q}")),
             )));

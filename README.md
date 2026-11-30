@@ -4957,6 +4957,14 @@ uses original QTD outcomes and exact quarterly guidance, including Q4-to-Q1 year
 optional persistence-point workbook leaves the model result and any usable guidance comparison intact,
 with the comparator's source error reported explicitly.
 
+DESIGN (bd-lkat): For advance forecasts, set the top-level `target_quarter = "2027Q1"` with
+`quarter_qtd` on every target. The common persistence point may be `2026Q3`, so the draft can use
+available originals without waiting for Q4. Set `nowcast_from_utc` to the target quarter's UTC start and
+`proof_by_utc` strictly before it. The information cut must precede the deadline and the complete
+timestamp interval must fit by the deadline. Candidates and the persistence comparator use changes
+over the same number of quarters as the point-to-target gap, with contiguous admissible history. The
+point and history for the persistence comparator must be in the frozen input manifest. The score
+still resolves to the target quarter's original QTD release.
 
 #### Quarterly capital expenditure forecasts
 

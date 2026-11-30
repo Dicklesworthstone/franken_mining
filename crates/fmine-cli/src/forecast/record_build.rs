@@ -20,10 +20,10 @@ use crate::{Envelope, NextAction, OutputFormat, json_string as js};
 pub const USAGE: &str = "forecast record build --rules <rules.toml> --model pooled-quarterly-ratio-empirical-v1|seasonal-quarterly-ratio-empirical-v1|pooled-quarterly-change-empirical-v1|seasonal-quarterly-change-empirical-v1 --as-of YYYY-MM-DDTHH:MM:SSZ [--decimal-places 6]";
 pub const ROBOT_DOCS_JSON: &str = concat!(
     r#"{"schema":"fmine.forecast-record-candidate.v1","additive_schema":"fmine.forecast-record-candidate.v2","model":"pooled-quarterly-ratio-empirical-v1","models":["pooled-quarterly-ratio-empirical-v1","seasonal-quarterly-ratio-empirical-v1","pooled-quarterly-change-empirical-v1","seasonal-quarterly-change-empirical-v1"],"#,
-    r#""seasonal":"Explicit seasonal models select adjacent transitions whose destination calendar quarter matches the common forecast horizon, across all frozen live sites and years. All original sources remain required; other-season transitions retain both endpoints in off_season_pairs. Missing or inadmissible in-season pairs remain in excluded_pairs. Empty seasonal pools refuse without fallback. Model identity is receipt-bound; the registered all-season ratio persistence comparator is unchanged. This is an uncalibrated modeling assumption, not evidence of seasonality or forecasting skill.","#,
+    r#""seasonal":"Explicit seasonal models select equal-horizon windows whose destination calendar quarter matches the scored quarter, across all frozen live sites and years. All original sources remain required; other-season transitions retain both endpoints in off_season_pairs. Missing or inadmissible in-season windows remain in excluded_pairs. Empty seasonal pools refuse without fallback. Model identity is receipt-bound; the registered all-season ratio persistence comparator is unchanged. This is an uncalibrated modeling assumption, not evidence of seasonality or forecasting skill.","#,
     r#""additive":"Explicit change models pool exact after-before differences separately for each target. Signed or zero cost/capex histories remain admissible; production histories must be nonnegative. Point and interval are latest + Q(1/2) and latest + [Q(alpha/2),Q(1-alpha/2)] in the target's unit. Negative production bounds refuse before decimal rounding; nothing is clamped. Zero cost/capital points can therefore retain nonzero predictive width. Pooling absolute changes across sites assumes transferable changes, not relative growth or estimated site effects. Additive reports use v2 schemas, changes/change_count/lower_change/median_change/upper_change and an explicit change_unit; ratio v1 output, frozen rules, CSV and comparator semantics remain unchanged.","#,
     r#""status":"draft; uncalibrated; not issued or externally timestamped","targets":{"fy_minus_9m":["au_prod_100_koz","cu_prod_100_kt"],"q4_qtd":["aisc_usd_per_oz","tcc_usd_per_oz","c1_usd_per_lb","aisc_usd_per_lb"],"quarter_qtd":["au_prod_100_koz","cu_prod_100_kt","aisc_usd_per_oz","tcc_usd_per_oz","c1_usd_per_lb","aisc_usd_per_lb","capex_usd_m","capex_sustaining_usd_m","capex_projects_usd_m"],"quarter_qtd_nowcast":["au_prod_100_koz","cu_prod_100_kt","aisc_usd_per_oz","tcc_usd_per_oz","c1_usd_per_lb","aisc_usd_per_lb","capex_usd_m","capex_sustaining_usd_m","capex_projects_usd_m"]},"#,
-    r#""quarterly":"All quarterly targets use the quarter after one common persistence point, including year rollover; original quarterly outcomes and matching quarterly guidance only. Legacy quarter_qtd cut/proof must precede quarter end.","#,
+    r#""quarterly":"Quarterly targets use the quarter after one common persistence point unless rules declare target_quarter with quarter_qtd. That opt-in freezes a later original QTD target, a proof deadline strictly before quarter start, and equal-horizon historical windows. It sets nowcast_from_utc to target start. Original quarterly outcomes and matching quarterly guidance only. Legacy quarter_qtd cut/proof must precede quarter end.","#,
     r#""post_quarter_nowcast":"Every target explicitly declares quarter_qtd_nowcast; nowcast_from_utc equals quarter end and proof_by_utc is later but strictly before mandatory earliest_outcome_release_utc. outcome_release_basis must cover preliminary announcements, not just later workbooks. Cut/proof follow quarter end; candidate cuts and authenticated scoring proofs must precede every FACT-cited original workbook/HTML publication day. Scoring requires an original Mine Stats release and label=nowcast. Distinct candidate/assessment schemas prevent mixing with advance forecasts; legacy rules are unchanged.","#,
     r#""inputs":"Explicit rules and evidence cut; only required original Mine Stats releases with verified hashes and semantic source Claims","live_points":"Ratio models require positive production points. Additive models also admit an unflagged numeric zero production point, retaining nonnegative predicted bounds without clamping. Supported cost and capex targets retain signed or zero printed values with verified ownership and no overlapping site status. Ratio history requires positive observations; additive admission checks ownership and numeric status on every signed or zero history and point observation.","#,
     r#""estimate":"Ratio models multiply the point-quarter observation by their historical quarterly-ratio median; change models add the median difference.","interval":"Ratio models multiply the latest observation by inverse empirical CDF tails, ordering products for signed amounts. Only the all-season ratio model's exact bounds equal the registered persistence baseline. Additive models use ordered translated tails.","#,
@@ -41,6 +41,9 @@ const CHANGE_NO_CLAIM: &str = "Uncalibrated additive-change draft under an expli
 const SYNTHETIC_CHANGE_NO_CLAIM: &str = "Synthetic, uncalibrated additive-change draft from invented source workbooks. It demonstrates absolute adjacent-quarter changes in the target's unit, not an actual issuer forecast. Pooling across sites and any seasonal selection are declared assumptions, with no calibrated coverage or forecasting-skill claim. The registered all-season ratio persistence comparator is unchanged; decimal export may widen candidate bounds. This does not issue or time-prove a forecast or supply an author attestation.";
 
 fn no_claim(report: &PublicCandidate) -> &'static str {
+    if report.rules.target_quarter.is_some() {
+        return "Uncalibrated pre-quarter draft. Equal-horizon historical changes are model inputs. Output retains the declared evidence lane and requires separate author review and a timestamped record.";
+    }
     if matches!(
         report.candidate.model_id,
         CHANGE_MODEL_ID | SEASONAL_CHANGE_MODEL_ID
@@ -408,10 +411,10 @@ fn render_json(report: &PublicCandidate, inputs: Option<&str>) -> String {
     {
         format!(
             ",\"outcome_quarter\":{}",
-            candidate.pools.first().map_or_else(
-                || "null".into(),
-                |pool| js(&pool.point_quarter.next().to_string())
-            )
+            report
+                .rules
+                .outcome_quarter()
+                .map_or_else(|_| "null".into(), |quarter| js(&quarter.to_string())),
         )
     } else {
         String::new()
@@ -445,6 +448,14 @@ fn render_json(report: &PublicCandidate, inputs: Option<&str>) -> String {
         );
         format!(
             "{horizon},\"label\":\"nowcast\",\"timing_mode\":\"post_quarter_prepublication\",\"declared_outcome_release\":{availability},\"publication_boundaries\":[{publications}]"
+        )
+    } else if let (Some(_), Ok(lag)) = (report.rules.target_quarter, report.rules.persistence_lag())
+    {
+        format!(
+            "{horizon},\"label\":\"forecast\",\"timing_mode\":\"pre_quarter\",\"history_lag_quarters\":{lag},\"proof_deadline_utc\":{}",
+            js(&fmine_calib::record::format_utc(
+                report.rules.dates.proof_by
+            )),
         )
     } else {
         horizon
@@ -541,14 +552,16 @@ fn render_markdown(report: &PublicCandidate, inputs: Option<&str>) -> String {
         .targets
         .iter()
         .any(|t| t.outcome.is_quarterly())
-        && let Some(pool) = report.candidate.pools.first()
+        && let Ok(quarter) = report.rules.outcome_quarter()
     {
         let _ = writeln!(
             out,
             "Scored quarter: **{}**, from that quarter's original QTD release. Annual guidance is ineligible. {}\n",
-            pool.point_quarter.next(),
+            quarter,
             if report.rules.is_post_quarter_nowcast() {
                 "Post-quarter nowcast: scored separately from advance forecasts. The complete proof must meet the frozen deadline and precede every registered original publication day."
+            } else if report.rules.target_quarter.is_some() {
+                "The information cut and complete proof interval must meet the frozen deadline before quarter start."
             } else {
                 "The information cut and complete record time proof must precede quarter end."
             }
@@ -583,10 +596,15 @@ fn render_markdown(report: &PublicCandidate, inputs: Option<&str>) -> String {
         );
     }
     out.push_str("\n## Historical pools\n\n");
+    let excluded = if report.rules.target_quarter.is_some() {
+        "excluded equal-horizon windows"
+    } else {
+        "excluded adjacent pairs"
+    };
     for pool in &report.candidate.pools {
         let _ = writeln!(
             out,
-            "- {}: {} {}, {} excluded adjacent pairs, {} through {}; latest observation {}.",
+            "- {}: {} {}, {} {excluded}, {} through {}; latest observation {}.",
             pool.target,
             pool.changes.len(),
             match pool.kind {

@@ -1,7 +1,7 @@
 //! Registered comparator information sets for the authenticated forecast-record assessment.
 //! Determinism: Exact. Comparator evidence is optional: a refusal preserves the model's outcome scores.
-//! Frozen point observations and historical persistence pools need not be forecast-manifest inputs. Guidance,
-//! however, must precede the frozen cutoff. These different information sets are disclosed, not equated.
+//! Explicit pre-quarter rules require the point and history in the forecast manifest. Legacy persistence
+//! uses separate registered inputs and discloses membership. Guidance always precedes the frozen cutoff.
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -164,7 +164,13 @@ type History = (KeyedClaims, ReportedNumbers);
 
 /// Missing registrations are not a license to shorten the fixed training pool. A registered unreadable
 /// workbook refuses the optional comparator, while the separately authenticated outcomes remain usable.
-fn history(root: &Path, profile: &IssuerProfile, from: Quarter, through: Quarter) -> Res<History> {
+fn history(
+    root: &Path,
+    profile: &IssuerProfile,
+    from: Quarter,
+    through: Quarter,
+    frozen: Option<&RecordManifest>,
+) -> Res<History> {
     let quarters: Vec<String> = from
         .through(through)
         .iter()
@@ -180,6 +186,32 @@ fn history(root: &Path, profile: &IssuerProfile, from: Quarter, through: Quarter
     }).collect();
     if !problems.is_empty() {
         return Err(problems);
+    }
+    if let Some(manifest) = frozen {
+        let unbound: Vec<_> = selected
+            .sources
+            .iter()
+            .filter(|source| {
+                !manifest.inputs.iter().any(|input| {
+                    input.doc_id == source.file_name
+                        && input.url == source.url
+                        && input.bytes == source.bytes
+                        && record::parse_hex32(&source.sha256_hex) == Some(input.sha256)
+                        && input.publication_day
+                            <= manifest.information_cutoff_utc.div_euclid(86_400)
+                        && input.retrieved_utc <= manifest.information_cutoff_utc
+                })
+            })
+            .map(|source| {
+                format!(
+                    "{} is absent from the frozen persistence inputs",
+                    source.file_name
+                )
+            })
+            .collect();
+        if !unbound.is_empty() {
+            return Err(unbound);
+        }
     }
     observations(&selected, root)
 }
@@ -332,13 +364,20 @@ fn persistence(
             }
             series.push(values);
         }
-        let (ratios, left_out) = record::pooled_ratios(&series).map_err(|e| vec![e.to_string()])?;
+        let lag = loaded
+            .rules
+            .persistence_lag()
+            .map_err(|e| vec![e.to_string()])?;
+        let (ratios, left_out) =
+            record::pooled_ratios_with_lag(&series, lag).map_err(|e| vec![e.to_string()])?;
         out.ratios = ratios;
         out.excluded_pairs = Some(left_out);
         if out.ratios.is_empty() {
-            return Err(vec![
-                "no eligible positive consecutive-quarter pairs in the frozen pool".into(),
-            ]);
+            return Err(vec![if lag == 1 {
+                "no eligible positive consecutive-quarter pairs in the frozen pool".into()
+            } else {
+                format!("no eligible positive {lag}-quarter windows in the frozen pool")
+            }]);
         }
         out.quantiles = Some(
             record::ratio_quantiles(&out.ratios, loaded.rules.alpha, loaded.rules.estimator)
@@ -583,6 +622,7 @@ pub(super) fn assess(
         .targets
         .iter()
         .any(|target| target.outcome.is_quarterly());
+    let frozen = loaded.rules.target_quarter.map(|_| &loaded.manifest);
     // A quarterly point is comparator evidence, not an outcome operand. Loading it inside this
     // optional adapter preserves unconditional model scores if an unbound point body is unavailable.
     let quarterly_points = if quarterly {
@@ -592,11 +632,15 @@ pub(super) fn assess(
             .persistence_pool(&target.id)
             .map_err(|e| vec![e.to_string()])?
             .2;
-        let mut point_profile = profile.clone();
-        point_profile.sources.retain(|source| {
-            source.kind == SourceKind::MineStats && source.quarter == point.to_string()
-        });
-        Some(observations(&point_profile, root))
+        Some(if frozen.is_some() {
+            history(root, profile, point, point, frozen)
+        } else {
+            let mut point_profile = profile.clone();
+            point_profile.sources.retain(|source| {
+                source.kind == SourceKind::MineStats && source.quarter == point.to_string()
+            });
+            observations(&point_profile, root)
+        })
     } else {
         None
     };
@@ -652,7 +696,7 @@ pub(super) fn assess(
         {
             let history = histories
                 .entry((pool_from, pool_through))
-                .or_insert_with(|| history(root, profile, pool_from, pool_through));
+                .or_insert_with(|| history(root, profile, pool_from, pool_through, frozen));
             persistence_rows.push(persistence(
                 loaded,
                 profile,
@@ -685,8 +729,15 @@ pub(super) fn assess(
     } else {
         ("q3_release_gate", "Q3")
     };
+    let persistence_information = if frozen.is_some() {
+        "the original point and equal-horizon history must be in the frozen input manifest".into()
+    } else {
+        format!(
+            "the frozen original {point_label} observations and historical persistence pool are separate registered benchmark inputs, with manifest membership disclosed"
+        )
+    };
     Ok(format!(
-        "{{\"guidance_information_cutoff_utc\":{},\"guidance_document_date_bound\":{},\"guidance_errors\":{},\"guidance_nominal_probability\":null,\"score_alpha\":{},\"information_sets\":\"guidance is strictly pre-cut; the frozen original {point_label} observations and historical persistence pool are separate registered benchmark inputs, with manifest membership disclosed\",\"{gate}_utc\":{},\"{gate}_after_cutoff\":{},\"release_gate_basis\":\"frozen_rules_schedule_not_observed_publication_timestamp\",\"same_information_set_claim\":false,\"skill_claim\":false,\"calibration_claim\":false,\"guidance\":[{}],\"persistence\":[{}],\"comparisons\":[{}]}}",
+        "{{\"guidance_information_cutoff_utc\":{},\"guidance_document_date_bound\":{},\"guidance_errors\":{},\"guidance_nominal_probability\":null,\"score_alpha\":{},\"information_sets\":\"guidance is strictly pre-cut; {persistence_information}\",\"{gate}_utc\":{},\"{gate}_after_cutoff\":{},\"release_gate_basis\":\"frozen_rules_schedule_not_observed_publication_timestamp\",\"same_information_set_claim\":false,\"skill_claim\":false,\"calibration_claim\":false,\"guidance\":[{}],\"persistence\":[{}],\"comparisons\":[{}]}}",
         js(&format_utc(loaded.manifest.information_cutoff_utc)),
         js(&date_bound),
         names(&guidance_errors),
@@ -712,6 +763,45 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
     use super::*;
+
+    #[test]
+    fn pre_quarter_persistence_refuses_unbound_or_post_cut_source_before_io() {
+        let mut profile = fmine_public::synthetic::synthetic_profile();
+        let point = Quarter { year: 2026, q: 3 };
+        let mut manifest = loaded().manifest;
+        let input = record::InputDoc {
+            doc_id: "unopened.xlsx".into(),
+            url: "https://example.invalid/unopened.xlsx".into(),
+            publication_day: manifest.information_cutoff_utc.div_euclid(86_400),
+            retrieved_utc: manifest.information_cutoff_utc + 1,
+            bytes: 10,
+            sha256: [7; 32],
+            line: 1,
+        };
+        profile.sources = vec![fmine_public::sources::RegisteredSource {
+            file_name: input.doc_id.clone(),
+            kind: SourceKind::MineStats,
+            quarter: point.to_string(),
+            url: input.url.clone(),
+            url_basis: "synthetic test".into(),
+            bytes: input.bytes,
+            sha256_hex: Digest32(input.sha256).to_hex(),
+            retrieved_utc: None,
+            published_at: None,
+            published_at_basis: None,
+        }];
+        let resolve = |manifest: &RecordManifest| {
+            history(Path::new(""), &profile, point, point, Some(manifest))
+                .err()
+                .expect("fixture body is intentionally absent")
+        };
+        let reason = vec!["unopened.xlsx is absent from the frozen persistence inputs".to_string()];
+        assert_eq!(resolve(&manifest), reason);
+        manifest.inputs.push(input);
+        assert_eq!(resolve(&manifest), reason);
+        manifest.inputs[0].retrieved_utc = manifest.information_cutoff_utc;
+        assert_ne!(resolve(&manifest), reason, "a bound source reaches IO");
+    }
 
     #[test]
     fn quarterly_guidance_scales_production_without_subtracting_or_using_annual_ranges() {
