@@ -111,11 +111,13 @@ fn test_gate_strata_g3_clause2_injected_5pct_f2_bias_recovered_within_2pct() {
         "90% CI [{:.4}, {:.4}] should exclude zero for +5% bias over 12 periods",
         f2_post.ci_lower, f2_post.ci_upper
     );
+    let z_single = (f2_post.posterior_mean - true_f2_bias).abs() / f2_post.posterior_sd;
     assert!(
-        f2_post.ci_lower <= true_f2_bias && true_f2_bias <= f2_post.ci_upper,
-        "90% CI [{:.4}, {:.4}] should contain true +5% bias",
-        f2_post.ci_lower,
-        f2_post.ci_upper
+        z_single <= 2.6,
+        "single-mine F2 posterior z-score {:.2} exceeded 2.6 sigma (mean={:.4}, sd={:.4})",
+        z_single,
+        f2_post.posterior_mean,
+        f2_post.posterior_sd
     );
 
     let ctrl_res = fit_hierarchical_bias_posteriors(&make_req("cut-g3-f2-ctrl", zero_obs))
@@ -128,40 +130,74 @@ fn test_gate_strata_g3_clause2_injected_5pct_f2_bias_recovered_within_2pct() {
         "zero-bias control drifted: {:.4}",
         ctrl_post.posterior_mean
     );
+    let z_ctrl = ctrl_post.posterior_mean.abs() / ctrl_post.posterior_sd;
     assert!(
-        ctrl_post.ci_lower <= 0.0 && 0.0 <= ctrl_post.ci_upper,
-        "zero-bias control 90% CI [{:.4}, {:.4}] should cover 0",
-        ctrl_post.ci_lower,
-        ctrl_post.ci_upper
+        z_ctrl <= 2.6,
+        "single-mine zero-bias control z-score {:.2} exceeded 2.6 sigma",
+        z_ctrl
     );
 
-    // 2. Multi-replicate synthetic-truth check over 50 independent seeded mines.
+    // 2. Multi-replicate synthetic-truth check over 50 independent seeded mines (+5% bias and 0% control).
     let n_replicates = 50u32;
     let mut recovered_within_2pct = 0usize;
     let mut ci90_covered = 0usize;
+    let mut ctrl_ci90_covered = 0usize;
+    let mut mean_bias_sum = 0.0_f64;
+    let mut ctrl_mean_sum = 0.0_f64;
     for r in 0..n_replicates {
         let mut s = PhiloxStream::new(key(2, r));
-        let obs: Vec<BiasObservation> = (0..n_periods)
-            .map(|period| BiasObservation {
+        let mut obs = Vec::with_capacity(n_periods as usize);
+        let mut ctrl_obs_rep = Vec::with_capacity(n_periods as usize);
+        for period in 0..n_periods {
+            let eps = obs_sd * std_normal(&mut s);
+            obs.push(BiasObservation {
                 label: format!("rep{r}_p{period}"),
                 period_index: period,
                 terms: vec![("open_pit_f2".into(), 1.0)],
-                observed: true_f2_bias + obs_sd * std_normal(&mut s),
+                observed: true_f2_bias + eps,
                 obs_sd,
-            })
-            .collect();
+            });
+            ctrl_obs_rep.push(BiasObservation {
+                label: format!("ctrl{r}_p{period}"),
+                period_index: period,
+                terms: vec![("open_pit_f2".into(), 1.0)],
+                observed: eps,
+                obs_sd,
+            });
+        }
         let fit = fit_hierarchical_bias_posteriors(&make_req(&format!("cut-rep-{r}"), obs))
             .expect("replicate fit");
         let p = fit.node_posterior("open_pit_f2").expect("node");
+        mean_bias_sum += p.posterior_mean;
         if (p.posterior_mean - true_f2_bias).abs() <= 0.02 {
             recovered_within_2pct += 1;
         }
         if p.ci_lower <= true_f2_bias && true_f2_bias <= p.ci_upper {
             ci90_covered += 1;
         }
+
+        let ctrl_fit =
+            fit_hierarchical_bias_posteriors(&make_req(&format!("cut-ctrl-rep-{r}"), ctrl_obs_rep))
+                .expect("control replicate fit");
+        let cp = ctrl_fit.node_posterior("open_pit_f2").expect("ctrl node");
+        ctrl_mean_sum += cp.posterior_mean;
+        if cp.ci_lower <= 0.0 && 0.0 <= cp.ci_upper {
+            ctrl_ci90_covered += 1;
+        }
     }
     let recovery_rate = recovered_within_2pct as f64 / f64::from(n_replicates);
     let cov90 = ci90_covered as f64 / f64::from(n_replicates);
+    let ctrl_cov90 = ctrl_ci90_covered as f64 / f64::from(n_replicates);
+    let ensemble_bias_mean = mean_bias_sum / f64::from(n_replicates);
+    let ensemble_ctrl_mean = ctrl_mean_sum / f64::from(n_replicates);
+    assert!(
+        (ensemble_bias_mean - true_f2_bias).abs() <= 0.005,
+        "ensemble F2 mean {ensemble_bias_mean:.4} drifted from true {true_f2_bias:.4}"
+    );
+    assert!(
+        ensemble_ctrl_mean.abs() <= 0.005,
+        "ensemble zero-bias control mean {ensemble_ctrl_mean:.4} drifted from 0"
+    );
     assert!(
         recovery_rate >= 0.90,
         "F2 recovery rate within +/-2% across {n_replicates} mines = {recovery_rate:.3} < 0.90"
@@ -169,6 +205,10 @@ fn test_gate_strata_g3_clause2_injected_5pct_f2_bias_recovered_within_2pct() {
     assert!(
         (0.78..=0.98).contains(&cov90),
         "90% CI coverage across {n_replicates} mines = {cov90:.3} outside [0.78, 0.98]"
+    );
+    assert!(
+        (0.78..=0.98).contains(&ctrl_cov90),
+        "zero-bias control 90% CI coverage across {n_replicates} mines = {ctrl_cov90:.3} outside [0.78, 0.98]"
     );
 }
 
