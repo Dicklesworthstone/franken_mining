@@ -863,6 +863,17 @@ mod tests {
         }
         let quarter = scored_quarter(&d.rules).unwrap();
         assert_eq!(quarter, Quarter { year: 2031, q: 1 });
+        d.rules.target_quarter = Some(quarter);
+        let start = quarter.start_utc().unwrap();
+        d.rules.dates.nowcast_from = start;
+        d.rules.dates.proof_by = start - 1;
+        for baseline in &mut d.rules.baselines {
+            if let BaselineKind::Persistence { point, .. } = &mut baseline.kind {
+                *point = Quarter { year: 2030, q: 3 };
+            }
+        }
+        let quarter = scored_quarter(&d.rules).unwrap();
+        assert_eq!(quarter, Quarter { year: 2031, q: 1 });
         d.cells.extend(fixture(
             &mut d.profile,
             &mut d.reported,

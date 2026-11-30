@@ -1,0 +1,61 @@
+# DESIGN (bd-lkat): public draft rules, for review before external time proof.
+# The three named mines are a bounded cohort, with Carlin, Pueblo Viejo and Veladero drawn from
+# different reporting perimeters. No reserve, economics or issuer forecast claim is made.
+rules_id = "FM-2027Q1-gold-production-rules-v1"
+record_id = "FM-2027Q1-gold-production-v1"
+issuer = "barrick"
+alpha = "0.2"
+interval_score = "central interval score at alpha = 0.2, with exact arithmetic"
+quantile_estimator = "inverse_ecdf"
+rho_low = "0"
+rho_high = "0.5"
+coverage_level = "0.95"
+report = "report every named mine; show coverage and interval scores, with baseline comparisons on the common cohort"
+calibration_claim_min_n = 35
+calibration_claim = "the bounded cohort demonstrates the protocol; no calibration or skill claim"
+target_quarter = "2027Q1"
+nowcast_from_utc = "2027-01-01T00:00:00Z"
+proof_by_utc = "2026-12-31T23:59:59Z"
+outcome_vintage = "first-published 2027Q1 Mine Stats QTD only; later revisions and comparisons cannot substitute"
+excluded_rows = "a bounded three-mine cohort; other sites and all aggregate rows are outside its denominator"
+
+[[target]]
+id = "production"
+quantity = "gold produced, thousand ounces, 100% basis"
+scored_quantity = "the printed 100%-basis production cell on QTD from the first-published 2027Q1 Mine Stats"
+field = "au_prod_100_koz"
+outcome = "quarter_qtd"
+
+[[basis_rule]]
+id = "original_project_basis"
+rule = "read original QTD 100%-basis production only; a published zero is numeric; preserve unresolved rows and make no ownership conversion"
+
+[[baseline]]
+id = "issuer_guidance"
+target = "production"
+rule = "use only two-reader evidence of guidance for 2027Q1 on the matching site and basis and strictly before the information cut; report missing or ambiguous guidance"
+source = "registered, cited public guidance; annual guidance is ineligible"
+
+[[baseline]]
+id = "run_rate_persistence"
+target = "production"
+rule = "scale Q3 2026 production by the central empirical quantiles of two-quarter production ratios over contiguous positive QTD values within the named mines"
+source = "original Mine Stats 2024Q1 through 2026Q3, registries/sources/barrick.toml"
+pool_from = "2024Q1"
+pool_through = "2026Q2"
+point_quarter = "2026Q3"
+
+[[site]]
+name = "Carlin"
+status = "live"
+locator = "Barrick_Q3_2026_Mine_Stats.xlsx:QTD!A5"
+
+[[site]]
+name = "Pueblo Viejo"
+status = "live"
+locator = "Barrick_Q3_2026_Mine_Stats.xlsx:QTD!A10"
+
+[[site]]
+name = "Veladero"
+status = "live"
+locator = "Barrick_Q3_2026_Mine_Stats.xlsx:QTD!A13"
