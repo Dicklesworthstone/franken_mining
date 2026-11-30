@@ -752,7 +752,13 @@ impl<E: ToolExecutor> McpServer<E> {
                 RefusalCode::OutsidePhysicalDomain109,
                 "wall-crossing recipient_id must be a trimmed non-empty string (<= 128 bytes, no control chars)",
             );
-            self.audit_refusal_call(tool_name, &args_digest, AccessAction::PublicExport, &r)?;
+            self.audit_refusal_call_at(
+                tool_name,
+                &args_digest,
+                AccessAction::PublicExport,
+                &r,
+                now_ns,
+            )?;
             return Err(r);
         }
 
@@ -761,7 +767,13 @@ impl<E: ToolExecutor> McpServer<E> {
                 RefusalCode::OutsidePhysicalDomain109,
                 format!("unknown MCP tool {tool_name:?} at wall boundary"),
             );
-            self.audit_refusal_call(tool_name, &args_digest, AccessAction::PublicExport, &r)?;
+            self.audit_refusal_call_at(
+                tool_name,
+                &args_digest,
+                AccessAction::PublicExport,
+                &r,
+                now_ns,
+            )?;
             return Err(r);
         };
         if let Some(ref allowed) = self.config.allowed_clusters
@@ -774,7 +786,13 @@ impl<E: ToolExecutor> McpServer<E> {
                     tool.cluster
                 ),
             );
-            self.audit_refusal_call(tool_name, &args_digest, AccessAction::PublicExport, &r)?;
+            self.audit_refusal_call_at(
+                tool_name,
+                &args_digest,
+                AccessAction::PublicExport,
+                &r,
+                now_ns,
+            )?;
             return Err(r);
         }
         if tool.kind == ToolKind::Prepare {
@@ -784,7 +802,13 @@ impl<E: ToolExecutor> McpServer<E> {
                     "authority-mutating MCP tool {tool_name:?} cannot cross a read/export wall boundary (§30.4, BD-348)"
                 ),
             );
-            self.audit_refusal_call(tool_name, &args_digest, AccessAction::PublicExport, &r)?;
+            self.audit_refusal_call_at(
+                tool_name,
+                &args_digest,
+                AccessAction::PublicExport,
+                &r,
+                now_ns,
+            )?;
             return Err(r);
         }
         if let Some(bound_ns) = self.config.token_now_ns
@@ -794,7 +818,13 @@ impl<E: ToolExecutor> McpServer<E> {
                 RefusalCode::OutsidePhysicalDomain109,
                 "wall-crossing check now_ns disagrees with session token_now_ns",
             );
-            self.audit_refusal_call(tool_name, &args_digest, AccessAction::PublicExport, &r)?;
+            self.audit_refusal_call_at(
+                tool_name,
+                &args_digest,
+                AccessAction::PublicExport,
+                &r,
+                now_ns,
+            )?;
             return Err(r);
         }
 
@@ -903,6 +933,21 @@ impl<E: ToolExecutor> McpServer<E> {
         target_id: &str,
         decision: AccessDecision,
     ) -> Result<(u64, String), Refusal> {
+        self.record_access_event_at(
+            action,
+            target_id,
+            decision,
+            self.config.token_now_ns.unwrap_or(0),
+        )
+    }
+
+    fn record_access_event_at(
+        &self,
+        action: AccessAction,
+        target_id: &str,
+        decision: AccessDecision,
+        timestamp_ns: i64,
+    ) -> Result<(u64, String), Refusal> {
         let walls_touched: Vec<String> = self
             .config
             .workspace_data_label
@@ -916,7 +961,6 @@ impl<E: ToolExecutor> McpServer<E> {
             .map(|v| v.as_str().to_string())
             .collect();
         let clearance = self.config.compiled_clearance();
-        let timestamp_ns = self.config.token_now_ns.unwrap_or(0);
         let mut guard = self.access_log.lock().map_err(|_| {
             Refusal::new(
                 RefusalCode::NumericalCertificateFailed207,
@@ -953,9 +997,30 @@ impl<E: ToolExecutor> McpServer<E> {
         action: AccessAction,
         refusal: &Refusal,
     ) -> Result<(), Refusal> {
+        self.audit_refusal_call_at(
+            tool_name,
+            args_digest,
+            action,
+            refusal,
+            self.config.token_now_ns.unwrap_or(0),
+        )
+    }
+
+    fn audit_refusal_call_at(
+        &self,
+        tool_name: &str,
+        args_digest: &str,
+        action: AccessAction,
+        refusal: &Refusal,
+        timestamp_ns: i64,
+    ) -> Result<(), Refusal> {
         let rc = parse_refusal_code(refusal.code).unwrap_or(RefusalCode::OutsidePhysicalDomain109);
-        let (access_seq, access_event_id) =
-            self.record_access_event(action, tool_name, AccessDecision::Refused(rc))?;
+        let (access_seq, access_event_id) = self.record_access_event_at(
+            action,
+            tool_name,
+            AccessDecision::Refused(rc),
+            timestamp_ns,
+        )?;
         self.push_audit_record(McpCallAuditRecord {
             tool: tool_name.to_string(),
             args_digest: args_digest.to_string(),

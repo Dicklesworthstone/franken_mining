@@ -1505,7 +1505,8 @@ source_sha256 = "000000000000000000000000000000000000000000000000000000000000000
             .any(|e| e.target_id.contains("mnpi_q3_flash_site_b"))
     );
 
-    // 3c. Prepare tool refuses FMINE-REF-304; NonDeterministic refuses FMINE-REF-301.
+    // 3c. Prepare tool refuses FMINE-REF-304 (with consistent AccessLog timestamp `now_ns`);
+    //     NonDeterministic refuses FMINE-REF-301.
     let prep_err = wc_srv
         .check_wall_crossing(
             "prepare_fmine_assure_public",
@@ -1517,6 +1518,16 @@ source_sha256 = "000000000000000000000000000000000000000000000000000000000000000
         )
         .expect_err("prepare tool cannot cross wall boundary");
     assert_eq!(prep_err.code, RefusalCode::MissingHumanToken304.as_str());
+    assert_eq!(
+        wc_srv
+            .access_log_snapshot()
+            .expect("log")
+            .events()
+            .last()
+            .expect("prep refusal event")
+            .timestamp_ns,
+        t_between_q2_q3
+    );
 
     let nd = wc_srv
         .check_wall_crossing(

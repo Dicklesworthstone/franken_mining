@@ -41,7 +41,7 @@ use fmine_projection::historical_read::{
 #[cfg(not(target_arch = "wasm32"))]
 use fmine_projection::lineage::{LineageNodeSpec, LineageStore};
 #[cfg(not(target_arch = "wasm32"))]
-use fmine_projection::mark::HighWaterMark;
+use fmine_projection::mark::{HighWaterMark, Status};
 #[cfg(not(target_arch = "wasm32"))]
 use fmine_projection::projection::Projection;
 use fmine_runtime::region::{RegionKind, Role};
@@ -853,7 +853,8 @@ impl FminedNode {
             .map_err(|e| Refusal::new(RefusalCode::InputMissingOrUnreadable506, e.to_string()))?;
         let proj = Projection::open(store).map_err(|e| e.to_refusal())?;
 
-        // Fail closed if any admitted cell's persisted mark diverged out-of-band.
+        // Fail closed if any admitted cell's persisted mark diverged out-of-band OR lags the
+        // authoritative L0Ledger (prevents stale-projection MNPI bypass without naming which cell).
         let mut objects: Vec<NonInterferenceObject<WallCrossingLineageNode>> = Vec::new();
         for (cell_id, policy) in &self.admitted_lineage_cells {
             if proj.anchor().marks.get(cell_id) != self.lineage_open_marks.get(cell_id) {
@@ -861,6 +862,24 @@ impl FminedNode {
                     RefusalCode::DigestMismatch505,
                     "persisted lineage projection mark diverged from fmined open mark",
                 ));
+            }
+            match proj
+                .status(&self.ledger, cell_id)
+                .map_err(|e| e.to_refusal())?
+            {
+                Status::Current => {}
+                Status::Behind { .. } => {
+                    return Err(Refusal::new(
+                        RefusalCode::StaleAnchor502,
+                        "lineage projection lags authoritative ledger; catch up admitted cells before wall-crossing evaluation",
+                    ));
+                }
+                Status::Diverged => {
+                    return Err(Refusal::new(
+                        RefusalCode::DigestMismatch505,
+                        "lineage projection diverged from authoritative ledger",
+                    ));
+                }
             }
             let is_public_filing =
                 policy.confidentiality.is_public() && public_filing_cells.contains(cell_id);

@@ -984,6 +984,84 @@ fn test_bd348_e2e_fmined_node_and_mcp_server_wall_crossing_boundaries() {
             .any(|e| e.decision == AccessDecision::Allowed)
     );
 
+    // 3b. Stale-projection freshness barrier: committing a new batch to CELL-MNPI-Q3 without
+    //     running `catch_up_lineage_cell` MUST refuse `evaluate_wall_crossing_lineage` fail-closed
+    //     with FMINE-REF-502 (never leaking "CELL-MNPI-Q3" in the refusal message!).
+    {
+        let lease = node.active_leases()["CELL-MNPI-Q3"].clone();
+        let seq = node.ledger().committed_count("CELL-MNPI-Q3").expect("cnt");
+        let prev_hash = node.ledger().head_hash("CELL-MNPI-Q3").expect("head");
+        let fresh_spec = LineageNodeSpec {
+            node_id: "clm_mnpi_q3_uncaught_up".to_string(),
+            kind: LineageNodeKind::Observation,
+            available_at_ns: t_mid_oct - 50,
+            status: LineageStatus::Active,
+            parents: Vec::new(),
+        };
+        let batch = DeltaBatch {
+            format_version: FMT_LEDGER_V2,
+            cell_id: "CELL-MNPI-Q3".to_string(),
+            epoch: lease.epoch,
+            seq,
+            prev_hash,
+            anchor: LedgerAnchor {
+                format_version: FMT_ANCHOR_V1,
+                cell_id: "CELL-MNPI-Q3".to_string(),
+                ledger_epoch: lease.epoch,
+                commit_sequence: seq,
+                adapter_registry_epoch: 1,
+                schema_epoch: 1,
+                policy_epoch: 1,
+                privacy_epoch: 1,
+                residency_epoch: 1,
+                state_root: sha256(format!("CELL-MNPI-Q3:{seq}").as_bytes()),
+            },
+            deltas: vec![DeltaOp::new(
+                node_key(&fresh_spec.node_id),
+                DeltaKind::Put,
+                encode_node(&fresh_spec),
+            )],
+            witnesses: Vec::new(),
+            cross_cell_refs: Vec::new(),
+        };
+        node.commit_batch(&lease, batch, 20_000)
+            .expect("commit uncaught-up MNPI batch");
+    }
+    let stale_err = node
+        .evaluate_wall_crossing_lineage(
+            "claim summary-q2",
+            VerbDeterminism::Deterministic,
+            "external-ir",
+            None,
+            t_mid_oct,
+            &public_filing_cells,
+            |_| panic!("stale projection must refuse before eval"),
+        )
+        .expect_err("uncaught-up MNPI commit must refuse with FMINE-REF-502");
+    assert_eq!(stale_err.code, RefusalCode::StaleAnchor502.as_str());
+    assert!(!stale_err.what.contains("CELL-MNPI-Q3"));
+    node.catch_up_lineage_cell("CELL-MNPI-Q3")
+        .expect("catch up new MNPI batch");
+    assert!(matches!(
+        node.evaluate_wall_crossing_lineage(
+            "claim summary-q2",
+            VerbDeterminism::Deterministic,
+            "external-ir",
+            None,
+            t_mid_oct,
+            &public_filing_cells,
+            |view| {
+                let n = view
+                    .iter()
+                    .filter(|o| o.payload.cell_id == "CELL-PUB-Q2")
+                    .count();
+                BoundaryOutput::from_bytes(format!("pub_q2_claims={n}").into_bytes())
+            },
+        )
+        .expect("after catch-up"),
+        NonInterferenceVerdict::Crosses { .. }
+    ));
+
     // 4. Mirror the exact same disclosure calendar & store check through `McpServer::check_wall_crossing`.
     let catalog = load_workspace_mcp_catalog(&root).expect("load MCP catalog");
     let mcp_cfg = McpServerConfig::public_read_only(root).with_disclosure_calendar(cal, "barrick");
