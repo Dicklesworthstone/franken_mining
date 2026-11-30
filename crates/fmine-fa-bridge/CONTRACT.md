@@ -46,6 +46,11 @@ The Bullion accounting bridge (`§21.3`, `ADR-ERP-MIRROR-01`, `bd-l7mc`): enforc
 - DESIGN (BD-215). `ExternalPostIntent::dry_run_via` and `read_back_via` accept the same
   `FaDaemon` endpoint. Every request through that endpoint carries `--token` and `--via fad`
   and uses the configured build's deadline.
+- DESIGN (BD-215). `ExternalPostIntent::check_commit_receipt` checks the trusted finance runner's
+  exit status and NDJSON acknowledgement against the exact admitted Original plan. It rehashes
+  the binary plan and its framed certificate, then checks the receipt's entry identity, both
+  digests, same-book trunk coordinate, publication sequence and fresh or replay period.
+  `CommitReceipt` retains FA's entry digest and original publication sequence.
 - Deterministic 12-character RFC 4648 base32 origin `Token`s (`"FM"` + 10 base32 chars = 50 bits of `BLAKE3`) from `issue_token`.
 - `MatchReport` from `match_period` / `match_period_with_attestations`, carrying all 10 `MatchState`s, advisory `Proposal`s, explicit `ReversalLink`s, per-account exact `AccountI2` bridges, and structured JSON debug log lines. No `Claim`s are emitted directly.
 
@@ -84,8 +89,8 @@ Command-planning gate (`FaCommand` / `Refusal`) and deterministic reconciliation
 ## 10. Known gaps
 - Mirror entry planner, `I1` `fa assert-balance` attestation, and `FA-ACC-14` (`bd-l7mc.3`).
 - The default command entry points use the plan's 120-second debug allowance. Deployment must
-  bind the FA executable, book and issued token. Pinned live FA and daemon conformance and exact
-  commit receipt handling remain open (`BD-215`). Signed intent outbox remains open (`BD-216`).
+  bind the FA executable, book and issued token. Pinned live FA and daemon conformance and the
+  enterprise commit invocation remain open (`BD-215`). Signed intent outbox remains open (`BD-216`).
 - Recording immutable `ledger_of_record` mode in the book's first outbox record (`BD-216`).
 - Verification of which SAP extract fields and lengths survive in pilot extracts (`OPEN` until pilot extracts exist).
 - Dedicated 1xx refusal number for rule `I3` (`OPEN`, `BD-328`; currently emits active 1xx `FMINE-REF-101`, exit `3`).
@@ -94,7 +99,7 @@ Command-planning gate (`FaCommand` / `Refusal`) and deterministic reconciliation
 - Re-exports from `fmine-registry`: `BookRow`, `BooksRegistry`, `LedgerOfRecord`.
 - `automaton::{AutomatonMode, ModeScope, StateKind, StateSpec, TransitionSpec, AutomatonLoadError, PostingAutomaton, ObligationCounts, ObligationLedger, TransitionLogEntry, SlotRuntime, A1Report, POSTING_AUTOMATON_REL_PATH, AUTOMATON_SCHEMA_VERSION, check_a1}`.
 - `trunk_guard::{TrunkChannel, TrunkPostIntent, FaCommand, FA_MAX_IDEMPOTENCY_KEY_BYTES, plan_trunk_post}`.
-- `client::{prepare_external_workpaper, PreparedExternalWorkpaper, ExternalPostIntent, EXTERNAL_WORKPAPER_MIME, FaDaemon, FaClientError, dry_run, DryRunPlan, DryRunError, EntryReadback, MatchingEntry}`.
+- `client::{prepare_external_workpaper, PreparedExternalWorkpaper, ExternalPostIntent, EXTERNAL_WORKPAPER_MIME, FaDaemon, FaClientError, dry_run, DryRunPlan, DryRunError, EntryReadback, MatchingEntry, CommitReceipt}`.
 - `merkle_fold::{fold_slot, verify_folded_batch, encode_fmt_post_1, decode_fmt_post_1, fa_external_detail_wire_bytes, build_idempotency_key, format_minor_amount, FoldSlotRequest, FoldSlotResult, FoldedBatch, DetailRow, SummaryLeg, LeafInclusionProof, SourceMovement, SourceLine, LegKey, DimensionTag, PostingSide, FoldGranularity}` (`BD-217`, `FMT-POST-1`).
 - `token::{Token, TokenBinding, TokenRegistry, SiteExtractProfile, ORIGIN_TOKEN_DOMAIN, ORIGIN_TOKEN_LEN, derive_token, issue_token}`.
 - `erp_match::{PostingLeg, ReviewedWorkpaper, RawSapExtractRow, SapLine, ManualMatchAttestation, MatchState, ReversalLink, Proposal, MatchItem, AccountI2, MatchReport, match_period, match_period_with_attestations}`.

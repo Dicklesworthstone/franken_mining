@@ -228,6 +228,17 @@ pub struct MatchingEntry {
     pub recorded_at: u64,
 }
 
+/// A checked acknowledgement from the trusted FA invocation of one exact Original plan.
+#[derive(Debug, PartialEq, Eq)]
+pub struct CommitReceipt {
+    pub entry_vid: u128,
+    pub entry: MatchingEntry,
+    pub plan_digest: Digest32,
+    pub certificate_digest: Digest32,
+    pub known_at: u64,
+    pub already_recorded: bool,
+}
+
 impl ExternalPostIntent {
     #[must_use]
     pub fn trunk(&self) -> &TrunkPostIntent {
@@ -313,6 +324,72 @@ impl ExternalPostIntent {
         ];
         let (exit, stdout) = daemon.invoke(args, &[])?;
         self.entry_reply(exit, &stdout, &target)
+    }
+
+    /// Check a complete FA commit acknowledgement supplied by the finance runner.
+    /// The caller is responsible for capturing the exit status and stdout from its trusted FA.
+    pub fn check_commit_receipt(
+        &self,
+        plan: &DryRunPlan,
+        exit: i64,
+        stdout: &[u8],
+    ) -> Result<CommitReceipt, FaClientError> {
+        if stdout.len() > MAX_REPLY_BYTES {
+            return Err(FaClientError::Protocol(
+                "FA commit reply exceeds the byte limit",
+            ));
+        }
+        let target = self.entry_lookup(plan)?;
+        let envelope = checked_reply(exit, stdout, "plan_committed")?;
+        let data = reply_data(&envelope)?;
+        let known_at = trunk_head(&envelope, &self.native_book)?;
+        let (plan_digest, certificate_digest) =
+            checked_post_plan_digests(reply_data(plan.envelope())?)?;
+        if text(data, "vid") != Some(format!("{:032x}", target.vid).as_str())
+            || required_digest(data, "plan_digest")? != plan_digest
+            || required_digest(data, "certificate_digest")? != certificate_digest
+        {
+            return Err(FaClientError::Admission(Refusal::new(
+                RefusalCode::DigestMismatch505,
+                "FA commit receipt refers to a different entry, plan or certificate",
+            )));
+        }
+        let already_recorded =
+            data.get("already_recorded")
+                .and_then(Json::as_bool)
+                .ok_or(FaClientError::Protocol(
+                    "FA commit reply lacks its replay flag",
+                ))?;
+        // FACT (FA 41363acb, fa-cli cli.rs). The first commit names its period.
+        // An exact replay has no new period effect and reports null.
+        let period_matches = if already_recorded {
+            data.get("period") == Some(&Json::Null)
+        } else {
+            text(data, "period") == Some(self.trunk.period.as_str())
+        };
+        let recorded_at = data
+            .get("recorded_at")
+            .and_then(Json::u64)
+            .filter(|&seq| target.snapshot < seq && seq <= known_at)
+            .ok_or(FaClientError::Protocol(
+                "FA commit has no valid recorded sequence",
+            ))?;
+        if !period_matches {
+            return Err(FaClientError::Protocol(
+                "FA commit period disagrees with the plan or replay flag",
+            ));
+        }
+        Ok(CommitReceipt {
+            entry_vid: target.vid,
+            entry: MatchingEntry {
+                entry_digest: required_digest(data, "entry_digest")?,
+                recorded_at,
+            },
+            plan_digest,
+            certificate_digest,
+            known_at,
+            already_recorded,
+        })
     }
 
     fn entry_lookup(&self, plan: &DryRunPlan) -> Result<EntryLookup, FaClientError> {
@@ -457,6 +534,45 @@ fn required_digest(data: &Json, field: &str) -> Result<Digest32, FaClientError> 
         .and_then(|bytes| bytes.try_into().ok())
         .map(Digest32)
         .ok_or(FaClientError::Protocol("FA reply lacks a required digest"))
+}
+
+fn checked_post_plan_digests(data: &Json) -> Result<(Digest32, Digest32), FaClientError> {
+    let bytes = text(data, "bytes")
+        .and_then(|hex| decode_hex(hex, hex.len() / 2))
+        .ok_or(FaClientError::Protocol("FA plan has no canonical bytes"))?;
+    let certificate = post_plan_certificate(&bytes)
+        .ok_or(FaClientError::Protocol("FA plan has invalid v1 framing"))?;
+    // FACT (FA 41363acb, fa-intents lib.rs and fa-model ids.rs). The two digests
+    // hash separately length-prefixed binary artifacts in distinct domains.
+    let digest = |domain: &[u8], artifact: &[u8]| {
+        blake3_hash(&[domain, &(artifact.len() as u32).to_le_bytes(), artifact].concat())
+    };
+    let plan_digest = digest(b"fa:post-plan:v1", &bytes);
+    let certificate_digest = digest(b"fa:post-plan-certificate:v1", certificate);
+    if required_digest(data, "plan_digest")? != plan_digest
+        || required_digest(data, "certificate_digest")? != certificate_digest
+    {
+        return Err(FaClientError::Admission(Refusal::new(
+            RefusalCode::DigestMismatch505,
+            "FA plan or certificate digest disagrees with its canonical bytes",
+        )));
+    }
+    Ok((plan_digest, certificate_digest))
+}
+
+fn post_plan_certificate(bytes: &[u8]) -> Option<&[u8]> {
+    // FACT (FA 41363acb, fa-intents lib.rs). A v1 PostPlan is a header and three
+    // framed values for the intent, prepared entry and certificate, in order.
+    let mut remaining = bytes.strip_prefix(b"FA-POST-PLAN\0\x01\0\0\0")?;
+    let mut field: &[u8] = &[];
+    for _ in 0..3 {
+        let (size, payload) = remaining.split_first_chunk::<4>()?;
+        (field, remaining) = payload.split_at_checked(u32::from_le_bytes(*size) as usize)?;
+        if field.is_empty() {
+            return None;
+        }
+    }
+    (remaining.is_empty() && field.starts_with(b"FA-POST-CERT\0\x01\0\0\0")).then_some(field)
 }
 
 /// Translate one verified external-subledger part into the pinned FA Workpaper format.
@@ -1368,6 +1484,119 @@ case "$(cat)" in
         assert!(matches!(
             draft.entry_reply(0, conflict.as_bytes(), &target),
             Err(FaClientError::Admission(refusal)) if refusal.code == RefusalCode::DigestMismatch505.as_str()
+        ));
+    }
+
+    #[test]
+    fn commit_receipt_binds_sealed_plan_certificate_and_publication() {
+        let book = BookRow {
+            book_id: "SYN".into(),
+            site: "SITE".into(),
+            legal_entity: "SYN".into(),
+            ledger_of_record: LedgerOfRecord::Fa,
+        };
+        let batch = folded_parts().remove(0);
+        let prepared = workpaper_reply(0, detail_envelope(&batch, 0).as_bytes(), &batch).unwrap();
+        let draft = prepared.post_intent(&book, &[Digest32([2; 32])]).unwrap();
+        let other_draft = prepared.post_intent(&book, &[Digest32([3; 32])]).unwrap();
+        let native_book = "01".repeat(16);
+        let proposal_digest = Digest32([4; 32]);
+        let entry_digest = Digest32([5; 32]);
+        // Synthetic framing vector with independent b3sum known answers. Intent,
+        // entry and certificate payloads here exercise framing only.
+        let bytes = "46412d504f53542d504c414e00010000000b000000746573742d696e74656e740a000000746573742d656e7472792100000046412d504f53542d434552540001000000746573742d6365727469666963617465";
+        let plan_digest = "e26e53b709bef93016833e62f21cc60ad9fb4d5c8ff61bfb7918fd574aca2a48";
+        let certificate_digest = "7d95fcd88f558b78518e61102ec5f8364f85913c78335269268d5c356852ccb2";
+        let plan_json = format!(
+            r#"{{"book":"{native_book}","coordinate":{{"branch":"trunk","known_at":7}},"data":{{"class":"Original","period":"FY2026-P03","effective_date":"2026-03-31","principal":"00000000000000000000000000000102","snapshot_seq":7,"proposal_digest":"{proposal_digest}","bytes":"{bytes}","plan_digest":"{plan_digest}","certificate_digest":"{certificate_digest}"}}}}"#
+        );
+        let plan_from = |json: &str| DryRunPlan {
+            envelope: json::parse(json.as_bytes()).unwrap(),
+            intent_snapshot_digest: blake3_hash(draft.as_bytes()),
+        };
+        let plan = plan_from(&plan_json);
+        let vid = original_entry_vid(&[1; 16], 0x102, &batch.idempotency_key);
+        let first = format!(
+            r#"{{"v":1,"event":"plan_committed","book":"{native_book}","coordinate":{{"branch":"trunk","known_at":8}},"data":{{"vid":"{vid:032x}","entry_digest":"{entry_digest}","plan_digest":"{plan_digest}","certificate_digest":"{certificate_digest}","already_recorded":false,"period":"FY2026-P03","recorded_at":8}}}}"#
+        );
+        let receipt = draft
+            .check_commit_receipt(&plan, 0, first.as_bytes())
+            .unwrap();
+        assert_eq!(receipt.entry_vid, vid);
+        assert_eq!(receipt.known_at, 8);
+        assert_eq!(
+            receipt.entry,
+            MatchingEntry {
+                entry_digest,
+                recorded_at: 8
+            }
+        );
+        assert!(!receipt.already_recorded);
+        let replay = first
+            .replace(r#""known_at":8"#, r#""known_at":9"#)
+            .replace(r#""already_recorded":false"#, r#""already_recorded":true"#)
+            .replace(r#""period":"FY2026-P03""#, r#""period":null"#);
+        let repeated = draft
+            .check_commit_receipt(&plan, 0, replay.as_bytes())
+            .unwrap();
+        assert!(repeated.already_recorded);
+        assert_eq!(repeated.known_at, 9);
+        assert_eq!(repeated.entry, receipt.entry);
+        assert_eq!(repeated.plan_digest, receipt.plan_digest);
+        assert_eq!(repeated.certificate_digest, receipt.certificate_digest);
+
+        for wrong in [
+            first.replace(&format!("{vid:032x}"), &"11".repeat(16)),
+            first.replace(plan_digest, &"02".repeat(32)),
+            replay.replace(certificate_digest, &"03".repeat(32)),
+        ] {
+            assert!(matches!(
+                draft.check_commit_receipt(&plan, 0, wrong.as_bytes()),
+                Err(FaClientError::Admission(r)) if r.code == RefusalCode::DigestMismatch505.as_str()
+            ));
+        }
+        for malformed in [
+            first.replace(&native_book, &"02".repeat(16)),
+            first.replace("trunk", "draft"),
+            first.replace(r#""recorded_at":8"#, r#""recorded_at":7"#),
+            first.replace(r#""recorded_at":8"#, r#""recorded_at":9"#),
+            first.replace("FY2026-P03", "FY2026-P04"),
+            replay.replace(r#""period":null"#, r#""period":"FY2026-P03""#),
+            replay.replace(r#","period":null"#, ""),
+        ] {
+            assert!(matches!(
+                draft.check_commit_receipt(&plan, 0, malformed.as_bytes()),
+                Err(FaClientError::Protocol(_))
+            ));
+        }
+        for wrong_plan in [
+            plan_json.replace(bytes, &format!("{bytes}00")),
+            plan_json.replace(bytes, "0102"),
+            plan_json.replace(
+                bytes,
+                &bytes.replace("746573742d696e74656e74", "746573742d696e74656e75"),
+            ),
+            plan_json.replace(certificate_digest, &"04".repeat(32)),
+        ] {
+            assert!(
+                draft
+                    .check_commit_receipt(&plan_from(&wrong_plan), 0, first.as_bytes())
+                    .is_err()
+            );
+        }
+        assert!(matches!(
+            other_draft.check_commit_receipt(&plan, 0, first.as_bytes()),
+            Err(FaClientError::Admission(_))
+        ));
+        let stale = br#"{"v":1,"event":"error","data":{"exit":6,"refusal_id":"FA-REF-034"}}"#;
+        assert!(matches!(
+            draft.check_commit_receipt(&plan, 6, stale),
+            Err(FaClientError::Accounting { exit: 6, data })
+                if text(&data, "refusal_id") == Some("FA-REF-034")
+        ));
+        assert!(matches!(
+            draft.check_commit_receipt(&plan, 0, stale),
+            Err(FaClientError::Protocol(_))
         ));
     }
 
