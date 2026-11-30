@@ -52,6 +52,70 @@ impl fmt::Display for FaClientError {
 
 impl std::error::Error for FaClientError {}
 
+/// Local FA daemon endpoint. The caller supplies trusted paths and the executable's build class.
+pub struct FaDaemon<'a> {
+    executable: &'a Path,
+    book_directory: &'a Path,
+    token_file: Option<&'a Path>,
+    build: FaBuild,
+}
+
+impl<'a> FaDaemon<'a> {
+    /// Use an operator-issued capability on every request. FA reads and verifies the token file.
+    pub fn token_bound(
+        executable: &'a Path,
+        book_directory: &'a Path,
+        token_file: &'a Path,
+        build: FaBuild,
+    ) -> Result<Self, FaClientError> {
+        if !executable.is_absolute() || !book_directory.is_absolute() || !token_file.is_absolute() {
+            return Err(FaClientError::InvalidInput(
+                "FA requires absolute executable, book and token paths",
+            ));
+        }
+        if book_directory.to_str().is_none() || token_file.to_str().is_none() {
+            return Err(FaClientError::InvalidInput(
+                "FA requires UTF-8 book and token paths",
+            ));
+        }
+        Ok(Self {
+            executable,
+            book_directory,
+            token_file: Some(token_file),
+            build,
+        })
+    }
+
+    fn default_authority(executable: &'a Path, book_directory: &'a Path) -> Self {
+        Self {
+            executable,
+            book_directory,
+            token_file: None,
+            build: FaBuild::Debug,
+        }
+    }
+
+    fn invoke(
+        &self,
+        mut args: Vec<OsString>,
+        input: &[u8],
+    ) -> Result<(i64, Vec<u8>), FaClientError> {
+        if let Some(token_file) = self.token_file {
+            args.extend([OsString::from("--token"), token_file.as_os_str().to_owned()]);
+        }
+        let result = run_program_with_timeout(
+            self.executable,
+            &args,
+            input,
+            MAX_REPLY_BYTES,
+            Duration::from_nanos(self.build.post_deadline_ns()),
+        )
+        .map_err(FaClientError::Process)?;
+        let exit = child_exit(&result.output.status, result.input_error.is_some())?;
+        Ok((exit, result.output.stdout))
+    }
+}
+
 /// Exact FA-native document ready for a controller to retain and arrange independent review.
 #[derive(Debug, PartialEq, Eq)]
 pub struct PreparedExternalWorkpaper {
@@ -184,11 +248,23 @@ impl ExternalPostIntent {
         book_directory: &Path,
         book: &BookRow,
     ) -> Result<DryRunPlan, FaClientError> {
-        external_slot_period(book, &self.trunk.idempotency_key)?;
-        dry_run(
+        self.dry_run_via(
             cx,
-            executable,
-            book_directory,
+            &FaDaemon::default_authority(executable, book_directory),
+            book,
+        )
+    }
+
+    /// Ask the explicitly configured daemon to plan this exact Workpaper intent.
+    pub fn dry_run_via(
+        &self,
+        cx: &Cx<<FinanceBridgeRegion as Region>::Caps>,
+        daemon: &FaDaemon<'_>,
+        book: &BookRow,
+    ) -> Result<DryRunPlan, FaClientError> {
+        external_slot_period(book, &self.trunk.idempotency_key)?;
+        daemon.dry_run(
+            cx,
             book,
             TrunkChannel::BridgePost,
             &self.trunk,
@@ -206,29 +282,37 @@ impl ExternalPostIntent {
         book: &BookRow,
         plan: &DryRunPlan,
     ) -> Result<EntryReadback, FaClientError> {
+        self.read_back_via(
+            cx,
+            &FaDaemon::default_authority(executable, book_directory),
+            book,
+            plan,
+        )
+    }
+
+    /// Look up the admitted proposal using the configured daemon's read authority.
+    pub fn read_back_via(
+        &self,
+        cx: &Cx<<FinanceBridgeRegion as Region>::Caps>,
+        daemon: &FaDaemon<'_>,
+        book: &BookRow,
+        plan: &DryRunPlan,
+    ) -> Result<EntryReadback, FaClientError> {
         external_slot_period(book, &self.trunk.idempotency_key)?;
-        validate_target(cx, executable, book_directory)?;
+        validate_target(cx, daemon.executable, daemon.book_directory)?;
         let target = self.entry_lookup(plan)?;
-        let args = [
+        let args = vec![
             OsString::from("--json"),
             OsString::from("entry"),
             OsString::from("show"),
             OsString::from(format!("{:032x}", target.vid)),
             OsString::from("--book"),
-            book_directory.as_os_str().to_owned(),
+            daemon.book_directory.as_os_str().to_owned(),
             OsString::from("--via"),
             OsString::from("fad"),
         ];
-        let result = run_program_with_timeout(
-            executable,
-            &args,
-            &[],
-            MAX_REPLY_BYTES,
-            Duration::from_nanos(FaBuild::Debug.post_deadline_ns()),
-        )
-        .map_err(FaClientError::Process)?;
-        let exit = child_exit(&result.output.status, result.input_error.is_some())?;
-        self.entry_reply(exit, &result.output.stdout, &target)
+        let (exit, stdout) = daemon.invoke(args, &[])?;
+        self.entry_reply(exit, &stdout, &target)
     }
 
     fn entry_lookup(&self, plan: &DryRunPlan) -> Result<EntryLookup, FaClientError> {
@@ -642,52 +726,59 @@ pub fn dry_run(
     intent: &TrunkPostIntent,
     intent_json: &[u8],
 ) -> Result<DryRunPlan, DryRunError> {
-    let admitted = plan_trunk_post(book, channel, intent).map_err(DryRunError::Admission)?;
-    validate_target(cx, executable, book_directory)?;
-    if intent_json.len() > MAX_INTENT_BYTES {
-        return Err(DryRunError::InvalidInput(
-            "FA dry-run intent exceeds the input byte limit",
-        ));
-    }
-    let parsed = json::parse(intent_json)
-        .map_err(|_| DryRunError::InvalidInput("FA dry-run intent is invalid JSON"))?;
-    if parsed.get("intents").is_some()
-        || text(&parsed, "idempotency_key") != Some(admitted.idempotency_key.as_str())
-    {
-        return Err(DryRunError::InvalidInput(
-            "FA dry run needs one intent with the admitted idempotency key",
-        ));
-    }
-    let args = [
-        OsString::from("--json"),
-        OsString::from("post"),
-        OsString::from("--book"),
-        book_directory.as_os_str().to_owned(),
-        OsString::from("--via"),
-        OsString::from("fad"),
-        OsString::from("--intent"),
-        OsString::from("-"),
-        OsString::from("--dry-run"),
-    ];
-    let result = run_program_with_timeout(
-        executable,
-        &args,
+    FaDaemon::default_authority(executable, book_directory).dry_run(
+        cx,
+        book,
+        channel,
+        intent,
         intent_json,
-        MAX_REPLY_BYTES,
-        Duration::from_nanos(FaBuild::Debug.post_deadline_ns()),
     )
-    .map_err(DryRunError::Process)?;
-    let exit = child_exit(&result.output.status, result.input_error.is_some())?;
-    let envelope = plan_reply(
-        exit,
-        &result.output.stdout,
-        &intent.period,
-        &admitted.idempotency_key,
-    )?;
-    Ok(DryRunPlan {
-        envelope,
-        intent_snapshot_digest: blake3_hash(intent_json),
-    })
+}
+
+impl FaDaemon<'_> {
+    /// Request a single-entry plan through the configured daemon.
+    pub fn dry_run(
+        &self,
+        cx: &Cx<<FinanceBridgeRegion as Region>::Caps>,
+        book: &BookRow,
+        channel: TrunkChannel,
+        intent: &TrunkPostIntent,
+        intent_json: &[u8],
+    ) -> Result<DryRunPlan, DryRunError> {
+        let admitted = plan_trunk_post(book, channel, intent).map_err(DryRunError::Admission)?;
+        validate_target(cx, self.executable, self.book_directory)?;
+        if intent_json.len() > MAX_INTENT_BYTES {
+            return Err(DryRunError::InvalidInput(
+                "FA dry-run intent exceeds the input byte limit",
+            ));
+        }
+        let parsed = json::parse(intent_json)
+            .map_err(|_| DryRunError::InvalidInput("FA dry-run intent is invalid JSON"))?;
+        if parsed.get("intents").is_some()
+            || text(&parsed, "idempotency_key") != Some(admitted.idempotency_key.as_str())
+        {
+            return Err(DryRunError::InvalidInput(
+                "FA dry run needs one intent with the admitted idempotency key",
+            ));
+        }
+        let args = vec![
+            OsString::from("--json"),
+            OsString::from("post"),
+            OsString::from("--book"),
+            self.book_directory.as_os_str().to_owned(),
+            OsString::from("--via"),
+            OsString::from("fad"),
+            OsString::from("--intent"),
+            OsString::from("-"),
+            OsString::from("--dry-run"),
+        ];
+        let (exit, stdout) = self.invoke(args, intent_json)?;
+        let envelope = plan_reply(exit, &stdout, &intent.period, &admitted.idempotency_key)?;
+        Ok(DryRunPlan {
+            envelope,
+            intent_snapshot_digest: blake3_hash(intent_json),
+        })
+    }
 }
 
 fn validate_target(
@@ -994,8 +1085,9 @@ mod tests {
         let mut script = format!(
             r#"#!/bin/sh
 if [ "$2" = entry ]; then
-  [ "$#" -eq 8 ] && [ "$1" = --json ] && [ "$3" = show ] && [ "$4" = '{target:032x}' ] &&
+  [ "$#" -eq 10 ] && [ "$1" = --json ] && [ "$3" = show ] && [ "$4" = '{target:032x}' ] &&
     [ "$5" = --book ] && [ "$6" = '/synthetic book' ] && [ "$7" = --via ] && [ "$8" = fad ] &&
+    [ "$9" = --token ] && [ "${{10}}" = '/synthetic token file' ] &&
     [ -z "$(cat)" ] || exit 1
   printf '%s\n' '{{"v":1,"event":"entry","book":"{native_book}","coordinate":{{"branch":"trunk","known_at":41}},"data":{{"vid":"{target:032x}","found":false}}}}'
   exit 0
@@ -1005,9 +1097,10 @@ fi
         script.push_str(
             r#"
 if [ "$2" = post ]; then
-  [ "$#" -eq 9 ] && [ "$1" = --json ] && [ "$3" = --book ] &&
+  [ "$#" -eq 11 ] && [ "$1" = --json ] && [ "$3" = --book ] &&
     [ "$4" = '/synthetic book' ] && [ "$5" = --via ] && [ "$6" = fad ] &&
-    [ "$7" = --intent ] && [ "$8" = - ] && [ "$9" = --dry-run ] || exit 1
+    [ "$7" = --intent ] && [ "$8" = - ] && [ "$9" = --dry-run ] &&
+    [ "${10}" = --token ] && [ "${11}" = '/synthetic token file' ] || exit 1
   case "$(cat)" in
 "#,
         );
@@ -1062,6 +1155,13 @@ case "$(cat)" in
             .open::<NodeRegion>()
             .open::<FinanceBridgeRegion>();
         let directory = Path::new("/synthetic book");
+        let daemon = FaDaemon::token_bound(
+            &path,
+            directory,
+            Path::new("/synthetic token file"),
+            FaBuild::Release,
+        )
+        .unwrap();
         for (index, batch) in parts.iter().enumerate() {
             let workpaper =
                 prepare_external_workpaper(&cx, &path, directory, &book, batch).unwrap();
@@ -1071,14 +1171,12 @@ case "$(cat)" in
             let draft = workpaper.post_intent(&book, &[supporting_oid]).unwrap();
             assert_eq!(draft.trunk().workpaper_digest, batch.batch_digest.0);
             assert_eq!(draft.trunk().period, "FY2026-P03");
-            let result = draft.dry_run(&cx, &path, directory, &book);
+            let result = draft.dry_run_via(&cx, &daemon, &book);
             if index == 0 {
                 let plan = result.unwrap();
                 assert_eq!(text(plan.envelope(), "event"), Some("plan"));
                 assert_eq!(
-                    draft
-                        .read_back(&cx, &path, directory, &book, &plan)
-                        .unwrap(),
+                    draft.read_back_via(&cx, &daemon, &book, &plan).unwrap(),
                     EntryReadback {
                         entry_vid: target,
                         known_at: 41,
@@ -1298,6 +1396,24 @@ case "$(cat)" in
             assert!(matches!(
                 plan_reply(wrong, refused, "2027-P03", "fm"),
                 Err(DryRunError::Protocol(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn token_bound_daemon_refuses_implicit_paths() {
+        let executable = Path::new("/fa");
+        let book_directory = Path::new("/book");
+        let token_file = Path::new("/token");
+        for (executable, book_directory, token_file) in [
+            (Path::new("fa"), book_directory, token_file),
+            (executable, Path::new("book"), token_file),
+            (executable, book_directory, Path::new("token")),
+            (executable, book_directory, Path::new("-")),
+        ] {
+            assert!(matches!(
+                FaDaemon::token_bound(executable, book_directory, token_file, FaBuild::Release),
+                Err(FaClientError::InvalidInput(_))
             ));
         }
     }
