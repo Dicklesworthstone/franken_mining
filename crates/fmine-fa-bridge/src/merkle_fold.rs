@@ -232,6 +232,7 @@ pub struct FoldSlotResult {
 /// Builds and validates a §21.3.4 canonical idempotency key (`<= 64` bytes).
 ///
 /// Format: `fmine1:<book>:<slot_kind>:<site>:<family_or_step>:<period>:g<gen>`.
+/// The separator `:` is excluded from components and `.p<digits>` is reserved for split parts.
 pub fn build_idempotency_key(
     book_id: &str,
     slot_kind: &str,
@@ -240,11 +241,48 @@ pub fn build_idempotency_key(
     period: &str,
     generation: u32,
 ) -> Result<String, Refusal> {
-    validate_fa_ident(book_id, 32, "book_id")?;
-    validate_fa_ident(slot_kind, 16, "slot_kind")?;
-    validate_fa_ident(site_id, 24, "site_id")?;
-    validate_fa_ident(family_or_step, 32, "family_or_step")?;
-    validate_fa_ident(period, 16, "period")?;
+    if let Some((_, part)) = family_or_step.rsplit_once(".p")
+        && !part.is_empty()
+        && part.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return Err(Refusal::new(
+            RefusalCode::OutsidePhysicalDomain109,
+            "family_or_step cannot end in .p followed by digits, which denotes a split part",
+        ));
+    }
+    format_idempotency_key(
+        book_id,
+        slot_kind,
+        site_id,
+        family_or_step,
+        period,
+        generation,
+    )
+}
+
+fn format_idempotency_key(
+    book_id: &str,
+    slot_kind: &str,
+    site_id: &str,
+    family_or_step: &str,
+    period: &str,
+    generation: u32,
+) -> Result<String, Refusal> {
+    for (value, limit, field) in [
+        (book_id, 32, "book_id"),
+        (slot_kind, 16, "slot_kind"),
+        (site_id, 24, "site_id"),
+        (family_or_step, 32, "family_or_step"),
+        (period, 16, "period"),
+    ] {
+        validate_fa_ident(value, limit, field)?;
+        if value.contains(':') {
+            return Err(Refusal::new(
+                RefusalCode::OutsidePhysicalDomain109,
+                format!("{field} cannot contain the idempotency key separator ':'"),
+            ));
+        }
+    }
     if !matches!(slot_kind, "extsub" | "close" | "sale" | "mirror") {
         return Err(Refusal::new(
             RefusalCode::OutsidePhysicalDomain109,
@@ -336,7 +374,7 @@ pub fn fold_slot(
 
     let mut groups: Vec<(String, Vec<&SourceMovement>)> = Vec::new();
     for (cc, cc_moves) in by_cc {
-        if fits_single_batch(req, &cc_moves)? {
+        if fits_split_batch(req, groups.len(), &cc_moves)? {
             groups.push((format!("cc:{cc}"), cc_moves));
             continue;
         }
@@ -346,7 +384,7 @@ pub fn fold_slot(
             by_prod.entry(m.product.as_str()).or_default().push(m);
         }
         for (prod, prod_moves) in by_prod {
-            if fits_single_batch(req, &prod_moves)? {
+            if fits_split_batch(req, groups.len(), &prod_moves)? {
                 groups.push((format!("cc:{cc}/prod:{prod}"), prod_moves));
                 continue;
             }
@@ -355,27 +393,29 @@ pub fn fold_slot(
             let mut chunk: Vec<&SourceMovement> = Vec::new();
             let mut chunk_idx = 0usize;
             for m in prod_moves {
-                if !fits_single_batch(req, &[m])? {
-                    return Err(Refusal::new(
-                        RefusalCode::NumericalCertificateFailed207,
-                        format!(
-                            "atomic movement '{}' alone exceeds FA detail limits (<= {MAX_DETAIL_ROWS} rows, <= {MAX_SUMMARY_LEGS} legs, <= {MAX_DETAIL_BYTES} B)",
-                            m.movement_id
-                        ),
-                    ));
+                chunk.push(m);
+                if fits_split_batch(req, groups.len(), &chunk)? {
+                    continue;
                 }
-                let mut candidate = chunk.clone();
-                candidate.push(m);
-                if fits_single_batch(req, &candidate)? {
-                    chunk = candidate;
-                } else {
+                let _ = chunk.pop();
+                if !chunk.is_empty() {
                     groups.push((
                         format!("cc:{cc}/prod:{prod}/part:{chunk_idx}"),
                         std::mem::take(&mut chunk),
                     ));
                     chunk_idx += 1;
                     chunk.push(m);
+                    if fits_split_batch(req, groups.len(), &chunk)? {
+                        continue;
+                    }
                 }
+                return Err(Refusal::new(
+                    RefusalCode::NumericalCertificateFailed207,
+                    format!(
+                        "atomic movement '{}' alone exceeds FA detail limits (<= {MAX_DETAIL_ROWS} rows, <= {MAX_SUMMARY_LEGS} legs, <= {MAX_DETAIL_BYTES} B)",
+                        m.movement_id
+                    ),
+                ));
             }
             if !chunk.is_empty() {
                 groups.push((format!("cc:{cc}/prod:{prod}/part:{chunk_idx}"), chunk));
@@ -385,15 +425,7 @@ pub fn fold_slot(
 
     let mut batches = Vec::with_capacity(groups.len());
     for (idx, (label, grp)) in groups.into_iter().enumerate() {
-        let split_family = format!("{}.p{idx}", req.family_or_step);
-        let idempotency_key = build_idempotency_key(
-            &req.book_id,
-            &req.slot_kind,
-            &req.site_id,
-            &split_family,
-            &req.period,
-            req.generation,
-        )?;
+        let idempotency_key = split_idempotency_key(req, idx)?;
         let Some(batch) =
             try_build_bounded_batch(req, &idempotency_key, &idempotency_key, &label, &grp)?
         else {
@@ -1075,24 +1107,24 @@ fn sum_movements_by_leg(movements: &[SourceMovement]) -> Result<BTreeMap<LegKey,
     Ok(totals)
 }
 
-fn fits_single_batch(
+fn split_idempotency_key(req: &FoldSlotRequest, index: usize) -> Result<String, Refusal> {
+    format_idempotency_key(
+        &req.book_id,
+        &req.slot_kind,
+        &req.site_id,
+        &format!("{}.p{index}", req.family_or_step),
+        &req.period,
+        req.generation,
+    )
+}
+
+fn fits_split_batch(
     req: &FoldSlotRequest,
+    index: usize,
     movements: &[&SourceMovement],
 ) -> Result<bool, Refusal> {
-    // Use the worst-case split key length (up to FA_MAX_IDEMPOTENCY_KEY_BYTES) when testing
-    // overflow boundaries so a group that passes sizing never overflows once its `.p<i>` suffix is
-    // appended.
-    let probe_key_len = req
-        .book_id
-        .len()
-        .saturating_add(req.slot_kind.len())
-        .saturating_add(req.site_id.len())
-        .saturating_add(req.family_or_step.len())
-        .saturating_add(req.period.len())
-        .saturating_add(20)
-        .min(FA_MAX_IDEMPOTENCY_KEY_BYTES);
-    let probe_key = "k".repeat(probe_key_len);
-    Ok(try_build_bounded_batch(req, &probe_key, &probe_key, "probe", movements)?.is_some())
+    let key = split_idempotency_key(req, index)?;
+    Ok(try_build_bounded_batch(req, &key, &key, "probe", movements)?.is_some())
 }
 
 fn try_build_bounded_batch(
@@ -1776,6 +1808,42 @@ mod tests {
     }
 
     #[test]
+    fn test_split_batches_count_the_final_key_at_the_fa_wire_limit() {
+        let mut req = usd_request(FoldGranularity::PerMovementSlice);
+        req.generation = u32::MAX;
+        req.feed = "f".repeat(44);
+        let moves: Vec<_> = (0..56)
+            .map(|i| {
+                balanced_pair(
+                    &format!("wire_{i:02}"),
+                    "CC1",
+                    "AU",
+                    "1410",
+                    "1000",
+                    500,
+                    vec![],
+                )
+            })
+            .collect();
+
+        let at_limit = fold_slot(&req, &moves).expect("the first part fits exactly");
+        assert_eq!(at_limit.batches.len(), 2);
+        assert_eq!(at_limit.batches[0].rows.len(), 110);
+        assert_eq!(at_limit.batches[0].fa_wire_bytes, MAX_DETAIL_BYTES);
+        assert_eq!(at_limit.batches[1].rows.len(), 2);
+
+        req.feed.push('f');
+        let over_limit = fold_slot(&req, &moves).expect("move a whole pair to the next part");
+        assert_eq!(over_limit.batches.len(), 2);
+        assert_eq!(over_limit.batches[0].rows.len(), 108);
+        assert_eq!(over_limit.batches[1].rows.len(), 4);
+        assert_eq!(over_limit.total_folded_by_leg, at_limit.total_folded_by_leg);
+        for batch in &over_limit.batches {
+            verify_folded_batch(batch).expect("both split batches remain valid");
+        }
+    }
+
+    #[test]
     fn test_po_bull_3_200_seeded_philox_months_preserve_bounds_mmr_proofs_and_conservation() {
         let accounts_dr = [
             "1410", "1420", "1430", "1440", "1450", "1460", "1470", "1480",
@@ -1881,6 +1949,18 @@ mod tests {
             err_long.code,
             RefusalCode::OutsidePhysicalDomain109.as_str()
         );
+
+        for (book, site, family, period) in [
+            ("BK:USD", "SITE-NV01", "ore", "2027-03"),
+            ("BK-USD", "SITE:NV01", "ore", "2027-03"),
+            ("BK-USD", "SITE", "NV01:ore", "2027-03"),
+            ("BK-USD", "SITE-NV01", "ore", "2027:03"),
+            ("BK-USD", "SITE-NV01", "ore.p0", "2027-03"),
+        ] {
+            let err = build_idempotency_key(book, "extsub", site, family, period, 0)
+                .expect_err("ambiguous base slot key must refuse");
+            assert_eq!(err.code, RefusalCode::OutsidePhysicalDomain109.as_str());
+        }
     }
 
     #[test]
