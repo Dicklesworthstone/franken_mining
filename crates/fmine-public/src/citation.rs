@@ -15,9 +15,12 @@ use crate::js;
 
 mod output;
 mod validation;
+mod workbooks;
 pub use output::{MAX_CITATION_JSON_BYTES, uncited};
 pub(crate) use validation::MineStatsAssessmentBinding;
 pub use validation::{CitationFinding, report_findings, validate_report};
+
+pub use workbooks::{WorkbookCitationAudit, audit_workbook_citations};
 
 /// The version of the derivation rules below. A change to any rule's arithmetic bumps it.
 pub const RULES_VERSION: &str = "m0-ledger/1";

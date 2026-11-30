@@ -23,22 +23,34 @@ pub const MAX_CITATION_JSON_BYTES: usize = 32 * 1024 * 1024;
 /// A valid selector may produce zero records. No bytes outside this JSON are read or authenticated.
 #[must_use]
 pub fn uncited(text: &str) -> Vec<CitationFinding> {
-    if text.len() > MAX_CITATION_JSON_BYTES {
-        return vec![finding("$", "input_too_large", "")];
+    match parse_document(text) {
+        Ok(root) => match payload(&root) {
+            Ok((value, path)) => findings(value, path),
+            Err(error) => vec![error],
+        },
+        Err(error) => vec![error],
     }
-    let root = match json::parse(text.as_bytes()) {
-        Ok(root) => root,
-        Err(detail) => return vec![finding("$", "malformed_json", &detail)],
-    };
-    let (payload, path) =
-        if root.get("schema_version").and_then(Json::as_str) == Some("fmine.env.v1") {
-            match root.get("payload") {
-                Some(payload @ Json::Object(_)) => (payload, "$.payload"),
-                _ => return vec![finding("$.payload", "invalid_envelope_payload", "")],
-            }
-        } else {
-            (&root, "$")
-        };
+}
+
+pub(super) fn parse_document(text: &str) -> Result<Json, CitationFinding> {
+    if text.len() > MAX_CITATION_JSON_BYTES {
+        return Err(finding("$", "input_too_large", ""));
+    }
+    json::parse(text.as_bytes()).map_err(|detail| finding("$", "malformed_json", &detail))
+}
+
+pub(super) fn payload(root: &Json) -> Result<(&Json, &'static str), CitationFinding> {
+    if root.get("schema_version").and_then(Json::as_str) == Some("fmine.env.v1") {
+        match root.get("payload") {
+            Some(payload @ Json::Object(_)) => Ok((payload, "$.payload")),
+            _ => Err(finding("$.payload", "invalid_envelope_payload", "")),
+        }
+    } else {
+        Ok((root, "$"))
+    }
+}
+
+pub(super) fn findings(payload: &Json, path: &str) -> Vec<CitationFinding> {
     let mut audit = Audit {
         root: payload,
         sources: BTreeMap::new(),
@@ -51,7 +63,7 @@ pub fn uncited(text: &str) -> Vec<CitationFinding> {
     audit.findings
 }
 
-fn finding(path: &str, kind: &'static str, at: &str) -> CitationFinding {
+pub(super) fn finding(path: &str, kind: &'static str, at: &str) -> CitationFinding {
     CitationFinding {
         path: path.to_owned(),
         kind,
@@ -60,7 +72,7 @@ fn finding(path: &str, kind: &'static str, at: &str) -> CitationFinding {
 }
 
 /// Use bracketed JSON strings for keys that would otherwise make a path ambiguous.
-fn child_path(path: &str, key: &str) -> String {
+pub(super) fn child_path(path: &str, key: &str) -> String {
     if !key.is_empty()
         && key
             .bytes()

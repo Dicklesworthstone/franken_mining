@@ -13,8 +13,13 @@ The `fmine` CLI binary and command-execution library (`WP-06`, `BD-111`–`BD-11
   unsupported citations refuse with `FMINE-REF-508`, exit eight, retaining every deterministic JSON
   path in `payload.findings` and Markdown. Missing or unreadable inputs retain `FMINE-REF-506`.
   The schema is `fmine.citation-check.v1`; `robot-docs` and the registered verb describe its scope.
-  This command does not read referenced source files or establish source authenticity or arithmetic
-  correctness. Existing payloads retain explicit migration gaps; a clean all-verb gate is not claimed.
+  With `--issuer <name>`, the audit checks each declared workbook against the local issuer registry,
+  verifies its bytes, and resolves cited numeric operands to visible cells. An extracted `v` is the
+  displayed magnitude (percentages in percentage points). Set `"value_basis":"stored"` on the
+  citation to compare the exact stored decimal instead. The receipt records the verified files,
+  hashes and number of matching values. Missing cells and forged values or declarations produce
+  path-specific findings. Derivation inputs must resolve to present cells. General derived arithmetic,
+  issuer authorship and publication time remain outside the workbook check.
 
 - DESIGN (BD-295, plan §20.8). `metrics stock-value --input <worksheet.toml>` reads one SHA-256-bound
   one-metal USD worksheet. It joins explicit opening costs and ordered stock movements to selected

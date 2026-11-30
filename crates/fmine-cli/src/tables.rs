@@ -25,14 +25,50 @@ const NO_CLAIM: &str = "Checks arithmetic under explicitly declared identities, 
     publication dates, not independently authenticated publication timestamps or historical transcription records.";
 
 pub(super) const CITATIONS_VERB: &str = "check citations";
-pub(super) const CITATIONS_DOCS_JSON: &str = r#"{"command":"check citations <payload.json>","schema":"fmine.citation-check.v1","input":"One regular UTF-8 JSON file, at most 32 MiB; exact submitted bytes are SHA-256 bound. Accepts a raw payload or the object payload of an fmine.env.v1 envelope","checks":"Numeric leaves require a source locator and matching source digest, or a registered derivation version and inputs. Instance-count selectors are recomputed against the payload. Prose fields cannot hide numeric literals","findings":"Deterministic JSON paths, kind and source locator; every finding remains in the payload on refusal","exit":"Zero for no findings; FMINE-REF-508 and exit 8 for invalid citations or malformed JSON; unreadable inputs retain FMINE-REF-506","scope":"Structural citation audit only. Source files are not opened, arithmetic is not recomputed and source authenticity is not established. Existing assurance output still has uncited fields; this audit does not claim completion of the all-verb gate"}"#;
+pub(super) const CITATIONS_DOCS_JSON: &str = r#"{"command":"check citations <payload.json> [--issuer <name>]","schema":"fmine.citation-check.v1","input":"One regular UTF-8 JSON file, at most 32 MiB; exact submitted bytes are SHA-256 bound. Accepts a raw payload or the object payload of an fmine.env.v1 envelope","checks":"Numeric leaves require a source locator and matching source digest, or a registered derivation version and inputs. Instance-count selectors are recomputed against the payload. Prose fields cannot hide numeric literals","findings":"Deterministic JSON paths, kind and source locator; every finding remains in the payload on refusal","exit":"Zero for no findings; FMINE-REF-508 and exit 8 for invalid citations or malformed JSON; unreadable inputs retain FMINE-REF-506","scope":"Without an issuer, checks the submitted declarations only. With --issuer, verifies the named registered workbook files, checks extracted numbers against visible cells and resolves derivation inputs. Numbers default to displayed magnitude (percentages in percentage points); value_basis=stored requests the exact stored decimal. The registry is the trust root; general derived arithmetic and issuer truth are outside this audit"}"#;
 const CITATIONS_NO_CLAIM: &str = "Checks serialized citation structure and declared source references. \
     Source bytes, publisher authenticity and derived arithmetic are not independently verified. \
     A clean audit establishes neither correctness nor completion of the all-verb assurance gate.";
 
+const WORKBOOK_NO_CLAIM: &str = "Checks cited numbers against visible cells in the named registered workbooks. The local registry supplies the expected hashes. Derived input addresses are checked; except for instance counts, derived arithmetic is outside this audit.";
+
+pub(super) fn parse_citations(words: &[String]) -> Result<crate::CliCommand, String> {
+    const USAGE: &str = "expected 'fmine check citations <payload.json> [--issuer <name>]'";
+    let [check, citations, args @ ..] = words else {
+        return Err(USAGE.into());
+    };
+    if check != "check" || citations != "citations" {
+        return Err(USAGE.into());
+    }
+    let (path, issuer) = match args {
+        [path] => (path, None),
+        [path, flag, name] if flag == "--issuer" => (path, Some(name)),
+        [flag, name, path] if flag == "--issuer" => (path, Some(name)),
+        _ => return Err(USAGE.into()),
+    };
+    if path.trim().is_empty() || path.starts_with("--") {
+        return Err(USAGE.into());
+    }
+    match issuer {
+        None => Ok(crate::CliCommand::CheckCitations(path.into())),
+        Some(name) if fmine_public::sources::is_issuer_name(name) => {
+            Ok(crate::CliCommand::CheckWorkbookCitations {
+                input: path.into(),
+                issuer: name.clone(),
+            })
+        }
+        _ => Err(USAGE.into()),
+    }
+}
+
 /// DESIGN (BD-329.S2): make the strict emitted-number check usable on saved output before all legacy
 /// payloads have migrated. Findings survive the refusal rather than becoming an empty result.
-pub(super) fn check_citations(input: &Path, root: &Path) -> Envelope {
+pub(super) fn check_citations(input: &Path, root: &Path, issuer: Option<&str>) -> Envelope {
+    if issuer.is_some()
+        && let Err(refusal) = fmine_public::refuse_if_salted(root)
+    {
+        return Envelope::refused(CITATIONS_VERB, refusal, Vec::new());
+    }
     let (text, source) = match fmine_io::source::read(
         &root.join(input),
         "citation audit",
@@ -41,7 +77,32 @@ pub(super) fn check_citations(input: &Path, root: &Path) -> Envelope {
         Ok(source) => source,
         Err(refusal) => return Envelope::refused(CITATIONS_VERB, refusal, Vec::new()),
     };
-    let findings = fmine_public::citation::uncited(&text);
+    let (findings, verification, no_claim) = if let Some(issuer) = issuer {
+        let audit = match load_issuer_profile(root, issuer).and_then(|profile| {
+            fmine_public::citation::audit_workbook_citations(&text, profile, root)
+        }) {
+            Ok(audit) => audit,
+            Err(refusal) => return Envelope::refused(CITATIONS_VERB, refusal, actions()),
+        };
+        let files = audit
+            .workbooks
+            .iter()
+            .map(|(file, hash)| format!(r#"{{"file":{},"sha256":{}}}"#, js(file), js(hash)))
+            .collect::<Vec<_>>()
+            .join(",");
+        let receipt = format!(
+            r#","workbook_verification":{{"issuer":{},"matching_cell_values":{},"workbooks":[{files}]}}"#,
+            js(issuer),
+            audit.matching_cell_values
+        );
+        (audit.findings, receipt, WORKBOOK_NO_CLAIM)
+    } else {
+        (
+            fmine_public::citation::uncited(&text),
+            String::new(),
+            CITATIONS_NO_CLAIM,
+        )
+    };
     let rows = findings
         .iter()
         .map(|finding| {
@@ -56,7 +117,7 @@ pub(super) fn check_citations(input: &Path, root: &Path) -> Envelope {
         .join(",");
     let digest = fmine_core::Digest32(source.artifact_sha256).to_hex();
     let payload = format!(
-        "{{\"schema\":\"fmine.citation-check.v1\",\"rules_version\":{},\"input\":{{\"path\":{},\"sha256\":{}}},\"valid\":{},\"findings\":[{rows}]}}",
+        "{{\"schema\":\"fmine.citation-check.v1\",\"rules_version\":{},\"input\":{{\"path\":{},\"sha256\":{}}},\"valid\":{},\"findings\":[{rows}]{verification}}}",
         js(fmine_public::citation::RULES_VERSION),
         js(&source.artifact_path),
         js(&digest),
@@ -76,11 +137,17 @@ pub(super) fn check_citations(input: &Path, root: &Path) -> Envelope {
         refused.payload_json = payload;
         refused
     };
-    envelope.no_claim = Some(CITATIONS_NO_CLAIM);
+    envelope.no_claim = Some(no_claim);
     let mut markdown = format!(
-        "# Numeric citation audit\n\nResult: **{}**.\n\nInput SHA-256: `{digest}`.\n\n{CITATIONS_NO_CLAIM}\n",
+        "# Numeric citation audit\n\nResult: **{}**.\n\nInput SHA-256: `{digest}`.\n\n{no_claim}\n",
         envelope.status,
     );
+    if let Some(issuer) = issuer {
+        let _ = writeln!(
+            markdown,
+            "\nWorkbook registry: `{issuer}`. The JSON receipt lists each verified file and digest."
+        );
+    }
     if !findings.is_empty() {
         markdown.push_str("\n| JSON path | Finding | Source locator |\n|---|---|---|\n");
         for finding in &findings {
@@ -679,17 +746,17 @@ mod tests {
             "{{\"sources\":[{{\"file\":\"Example.xlsx\",\"sha256\":\"{source_sha}\"}}],\"amount\":{{\"v\":-2.5e-3,\"at\":\"Example.xlsx:Sheet!A1\",\"sha256\":\"{source_sha}\"}}}}"
         );
         std::fs::write(root.join("valid.json"), &valid).expect("valid payload");
-        let ok = check_citations(Path::new("valid.json"), &root);
+        let ok = check_citations(Path::new("valid.json"), &root, None);
         assert_eq!((ok.status, ok.exit_code), ("ok", 0));
         assert!(ok.payload_json.contains(&sha256(valid.as_bytes()).to_hex()));
         assert_eq!(
             ok.to_json(),
-            check_citations(Path::new("valid.json"), &root).to_json()
+            check_citations(Path::new("valid.json"), &root, None).to_json()
         );
 
         let bad = r#"{"schema_version":"fmine.env.v1","exit_code":0,"payload":{"rogue":1637}}"#;
         std::fs::write(root.join("bad.json"), bad).expect("invalid payload");
-        let refused = check_citations(Path::new("bad.json"), &root);
+        let refused = check_citations(Path::new("bad.json"), &root, None);
         assert_eq!((refused.status, refused.exit_code), ("refused", 8));
         assert_eq!(
             refused.refusal.as_ref().expect("refusal").code,
@@ -724,13 +791,96 @@ mod tests {
 
         std::fs::write(root.join("malformed.json"), "{\"amount\":").expect("malformed");
         assert_eq!(
-            check_citations(Path::new("malformed.json"), &root).exit_code,
+            check_citations(Path::new("malformed.json"), &root, None).exit_code,
             8
         );
         assert_eq!(
-            check_citations(Path::new("absent.json"), &root).exit_code,
+            check_citations(Path::new("absent.json"), &root, None).exit_code,
             5
         );
+    }
+
+    #[test]
+    fn citation_command_replays_displayed_and_stored_values_from_registered_bytes() {
+        use fmine_public::synthetic::{SYNTHETIC_AISC_FILE as FILE, write_issuer_workspace};
+
+        let root =
+            std::env::temp_dir().join(format!("fmine-workbook-citation-{}", std::process::id()));
+        write_issuer_workspace(&root).expect("source workbooks");
+        let profile = load_issuer_profile(&root, "synthetic").expect("profile");
+        let source = profile
+            .sources
+            .iter()
+            .find(|row| row.file_name == FILE)
+            .unwrap();
+        let digest = &source.sha256_hex;
+        let at = format!("{FILE}:Q1 2030!G5");
+        let original = format!(
+            r#"{{"sources":[{{"file":"{FILE}","sha256":"{digest}"}}],"printed":{{"v":100,"at":"{at}","sha256":"{digest}"}},"stored":{{"v":1.004e2,"value_basis":"stored","at":"{at}","sha256":"{digest}"}}}}"#
+        );
+        let args =
+            ["check", "citations", "amount.json", "--issuer", "synthetic"].map(str::to_owned);
+        let (cmd, _, _) = crate::parse_args(&args, &root).expect("issuer audit");
+        let run = |input: &str| {
+            std::fs::write(root.join("amount.json"), input).unwrap();
+            crate::execute_command(&cmd, &root)
+        };
+        let valid = run(&original);
+        assert_eq!(
+            (valid.status, valid.exit_code),
+            ("ok", 0),
+            "{}",
+            valid.to_json()
+        );
+        assert!(valid.payload_json.contains(r#""matching_cell_values":2"#));
+
+        for (forged, path, kind) in [
+            (
+                original.replace("1.004e2", "100.400000000000001"),
+                "$.stored.v",
+                "source_value_mismatch",
+            ),
+            (
+                original.replace(digest, &"f".repeat(64)),
+                "$.sources[0].sha256",
+                "registered_digest_mismatch",
+            ),
+            (
+                original.replace("!G5", "!B2"),
+                "$.printed.at",
+                "non_numeric_source_cell",
+            ),
+            (
+                original.replace("!G5", "!Z999"),
+                "$.printed.at",
+                "missing_source_cell",
+            ),
+            (
+                original.replace(FILE, "Other.xlsx"),
+                "$.sources[0].file",
+                "unregistered_workbook",
+            ),
+        ] {
+            let rejected = run(&forged);
+            assert_eq!((rejected.status, rejected.exit_code), ("refused", 8));
+            assert!(
+                rejected.payload_json.contains(path) && rejected.payload_json.contains(kind),
+                "{}",
+                rejected.payload_json
+            );
+        }
+
+        let derivation = format!(
+            r#"{{"sources":[{{"file":"{FILE}","sha256":"{digest}"}}],"sum":{{"v":100,"rule":"aisc.footing.component_sum","rules_version":"m0-ledger/1","in":["{at}"]}}}}"#
+        );
+        assert_eq!(run(&derivation).exit_code, 0);
+        let missing_input = run(&derivation.replace("!G5", "!Z999"));
+        assert_eq!(missing_input.exit_code, 8);
+        assert!(missing_input.payload_json.contains("$.sum.in[0]"));
+
+        std::fs::write(root.join(&profile.corpus_dir).join(FILE), b"changed source").unwrap();
+        let refused = run(&original);
+        assert_eq!(refused.refusal.unwrap().code, "FMINE-REF-505");
     }
 
     #[test]

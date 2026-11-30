@@ -184,6 +184,11 @@ pub enum CliCommand {
     CheckDeveloperNpv(PathBuf),
     /// Audit the numeric citations in a saved JSON payload or envelope (BD-329.S2).
     CheckCitations(PathBuf),
+    /// Verify cited numeric values and operand addresses against the selected registry's original workbooks.
+    CheckWorkbookCitations {
+        input: PathBuf,
+        issuer: String,
+    },
     /// Screen a pack of local drill-release and developer NPV worksheets.
     ScreenTarget {
         docs: PathBuf,
@@ -1387,17 +1392,7 @@ pub fn parse_args(
             }
             "decide hindcast" => CliCommand::CapitalHindcast(capital::hindcast::parse(&words)?),
             screen_target::VERB => screen_target::parse(&words)?,
-            tables::CITATIONS_VERB => match words.as_slice() {
-                [check, citations, path]
-                    if check == "check"
-                        && citations == "citations"
-                        && !path.trim().is_empty()
-                        && !path.starts_with("--") =>
-                {
-                    CliCommand::CheckCitations(path.into())
-                }
-                _ => return Err("expected 'fmine check citations <payload.json>'".into()),
-            },
+            tables::CITATIONS_VERB => tables::parse_citations(&words)?,
             capital::drill_release::VERB | capital::npv_replay::VERB => match words.as_slice() {
                 [check, mode, path]
                     if check == "check"
@@ -2586,7 +2581,10 @@ pub fn execute_command(cmd: &CliCommand, workspace_root: &Path) -> Envelope {
             capital::drill_release::execute(path, workspace_root)
         }
         CliCommand::CheckDeveloperNpv(path) => capital::npv_replay::execute(path, workspace_root),
-        CliCommand::CheckCitations(path) => tables::check_citations(path, workspace_root),
+        CliCommand::CheckCitations(path) => tables::check_citations(path, workspace_root, None),
+        CliCommand::CheckWorkbookCitations { input, issuer } => {
+            tables::check_citations(input, workspace_root, Some(issuer))
+        }
         CliCommand::ScreenTarget { docs, table_as_of } => {
             screen_target::execute(docs, workspace_root, table_as_of.as_deref())
         }

@@ -29,7 +29,7 @@ pub struct CitationFinding {
     pub at: String,
 }
 
-type Sources<'a> = BTreeMap<&'a str, &'a LoadedSource>;
+pub(super) type Sources<'a> = BTreeMap<&'a str, &'a LoadedSource>;
 
 /// DESIGN: bind mutable report projections to the assessment that produced them, without rerunning
 /// the joint solver. This private in-memory binding is not a durable certificate or independent proof.
@@ -108,7 +108,7 @@ impl MineStatsAssessmentBinding {
     }
 }
 
-fn resolve<'a>(
+pub(super) fn resolve<'a>(
     sources: &Sources<'a>,
     at: &str,
     include_hidden: bool,
