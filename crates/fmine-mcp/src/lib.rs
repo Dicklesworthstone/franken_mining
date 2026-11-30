@@ -17,6 +17,7 @@ pub use json::{
 };
 pub use parity::{ParityReport, ParityViolation, verify_mcp_parity, verify_workspace_mcp_parity};
 pub use server::{
-    MCP_NO_CLAIM, MCP_PROTOCOL_VERSION, McpServer, McpServerConfig, SubprocessFmineExecutor,
-    ToolExecutor, ToolInvocationOutput, validate_fmt_env_1_json,
+    MCP_NO_CLAIM, MCP_PROTOCOL_VERSION, McpCallAuditRecord, McpServer, McpServerConfig,
+    SubprocessFmineExecutor, ToolExecutor, ToolInvocationOutput, validate_fmt_env_1_json,
+    validate_safe_cli_args,
 };

@@ -946,6 +946,7 @@ dependencies = [
 name = "fmine-mcp"
 version = "0.1.0"
 dependencies = [
+ "fmine-authz",
  "fmine-claim",
  "fmine-core",
  "fmine-evidence",

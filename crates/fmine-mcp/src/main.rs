@@ -14,7 +14,7 @@ use fmine_mcp::{
 };
 
 fn usage() -> &'static str {
-    "Usage: fmine-mcp [--workspace <dir>] [--fmine-bin <path>] [--cluster <name>]... [--read-only] [--list-clusters | --check-parity]"
+    "Usage: fmine-mcp [--workspace <dir>] [--fmine-bin <path>] [--fmined-bin <path>] [--cluster <name>]... [--read-only] [--risk-17-decision <id>] [--require-risk-17] [--list-clusters | --check-parity]"
 }
 
 fn default_fmine_bin() -> PathBuf {
@@ -33,8 +33,11 @@ fn run() -> Result<u8, (u8, String)> {
     let mut workspace_root = env::current_dir()
         .map_err(|e| (3u8, format!("failed to resolve current directory: {e}")))?;
     let mut fmine_bin = default_fmine_bin();
+    let mut fmined_bin: Option<PathBuf> = None;
     let mut exposure_mode = ExposureMode::FullPrepare;
     let mut clusters: BTreeSet<String> = BTreeSet::new();
+    let mut risk_17_decision_id: Option<String> = None;
+    let mut require_risk_17_decision = false;
     let mut list_clusters = false;
     let mut check_parity = false;
 
@@ -63,6 +66,15 @@ fn run() -> Result<u8, (u8, String)> {
                 };
                 fmine_bin = PathBuf::from(val);
             }
+            "--fmined-bin" => {
+                let Some(val) = args.next().filter(|s| !s.trim().is_empty()) else {
+                    return Err((
+                        2,
+                        format!("--fmined-bin requires a non-empty path\n{}", usage()),
+                    ));
+                };
+                fmined_bin = Some(PathBuf::from(val));
+            }
             "--cluster" => {
                 let Some(val) = args.next().filter(|s| !s.trim().is_empty()) else {
                     return Err((
@@ -74,6 +86,21 @@ fn run() -> Result<u8, (u8, String)> {
             }
             "--read-only" => {
                 exposure_mode = ExposureMode::ReadOnlyPilot;
+            }
+            "--risk-17-decision" => {
+                let Some(val) = args.next().filter(|s| !s.trim().is_empty()) else {
+                    return Err((
+                        2,
+                        format!(
+                            "--risk-17-decision requires a non-empty decision id\n{}",
+                            usage()
+                        ),
+                    ));
+                };
+                risk_17_decision_id = Some(val);
+            }
+            "--require-risk-17" => {
+                require_risk_17_decision = true;
             }
             "--list-clusters" => {
                 list_clusters = true;
@@ -163,9 +190,15 @@ fn run() -> Result<u8, (u8, String)> {
         allowed_clusters,
         session_clearance: Confidentiality::public(),
         workspace_data_label: Confidentiality::public(),
+        risk_17_decision_id,
+        require_risk_17_decision,
+        ..McpServerConfig::public_read_only(PathBuf::new())
     };
-    let server = McpServer::new(catalog, config, SubprocessFmineExecutor::new(fmine_bin))
-        .map_err(|r| (r.exit_code, r.what))?;
+    let mut executor = SubprocessFmineExecutor::new(fmine_bin);
+    if let Some(bin) = fmined_bin {
+        executor = executor.with_fmined_bin(bin);
+    }
+    let server = McpServer::new(catalog, config, executor).map_err(|r| (r.exit_code, r.what))?;
 
     let stdin = io::stdin();
     let stdout = io::stdout();

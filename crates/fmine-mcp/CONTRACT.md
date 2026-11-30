@@ -14,7 +14,7 @@ Adit Model Context Protocol (MCP) surface and registry parity gate (`BD-244`, `I
 - Compiled refusal catalogue `fmine_evidence::CATALOG` (`registries/refusals.toml`).
 - JSON-RPC 2.0 MCP requests over stdio (`initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`) bounded to `MAX_JSON_BYTES` (4 MiB) and `MAX_JSON_DEPTH` (64).
 - Server session policy: [`ExposureMode`] (`FullPrepare` vs. `ReadOnlyPilot`), optional cluster filter, session [`Confidentiality`] clearance (`fmine-claim`), and workspace root path.
-- Dependencies: `fmine-core`, `fmine-evidence`, `fmine-claim`, `fmine-runtime` (`U -> S1/S0`, strictly downward per `L-1`; bounded subprocess execution confined to `fmine-runtime::process::run_program` per `BD-073` / `THREAT-MODEL-M0 T4`).
+- Dependencies: `fmine-core`, `fmine-evidence`, `fmine-claim`, `fmine-authz`, `fmine-runtime` (`U -> S1/S0`, strictly downward per `L-1`; bounded subprocess execution confined to `fmine-runtime::process::run_program` per `BD-073` / `THREAT-MODEL-M0 T4`).
 
 ## 3. Outputs
 - [`McpCatalog`] and [`McpCluster`] projections with canonical `MCPC` v1 BLAKE3 `catalog_digest`.
@@ -57,7 +57,7 @@ Adit Model Context Protocol (MCP) surface and registry parity gate (`BD-244`, `I
 - `json`: `MAX_JSON_BYTES`, `MAX_JSON_DEPTH`, `JsonValue`, `parse_json`, `to_canonical_json`, `escape_json_str`
 - `catalog`: `MAX_CLUSTER_TOOLS`, `VerbRow`, `ToolKind`, `ExposureMode`, `McpToolAnnotations`, `McpToolSpec`, `McpCluster`, `McpCatalog`, `parse_verbs_registry`, `project_mcp_catalog`, `load_workspace_mcp_catalog`
 - `parity`: `ParityViolation`, `ParityReport`, `verify_mcp_parity`, `verify_workspace_mcp_parity`
-- `server`: `MCP_PROTOCOL_VERSION`, `MCP_NO_CLAIM`, `ToolInvocationOutput`, `ToolExecutor`, `SubprocessFmineExecutor`, `McpServerConfig`, `McpServer`, `validate_fmt_env_1_json`
+- `server`: `MCP_PROTOCOL_VERSION`, `MCP_NO_CLAIM`, `McpCallAuditRecord`, `ToolInvocationOutput`, `ToolExecutor`, `SubprocessFmineExecutor`, `McpServerConfig`, `McpServer`, `validate_fmt_env_1_json`, `validate_safe_cli_args`
 
 ## 12. Proof obligations
 - `BD-244`, `INT-FMCP-001`, `PO-ADIT-1`, `PO-ADIT-2`: full 107-verb `registries/verbs.toml` parity gate passes with every cluster `1 <= len <= 7`, exact `fmine_evidence::CATALOG` refusal parity, all 4 `INV-002` flags pinned `const: false`; 6 planted drift mutants each fail parity; `ReadOnlyPilot` hides and refuses `prepare_*` tools (`FMINE-REF-304`); `FullPrepare` produces non-committing `fmine.mcp.prepare.v1` drafts requiring `idempotency_key` without invoking the mutating binary; wall clearance refuses unauthorized reads (`FMINE-REF-301`); live stdio JSON-RPC 2.0 tests verify `initialize`, `tools/list`, and `tools/call` against both a mock executor and the real `fmine` binary.

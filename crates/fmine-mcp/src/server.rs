@@ -7,8 +7,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
-use fmine_claim::Confidentiality;
+use fmine_authz::macaroon::{Caveat, FmKeyRing, Macaroon, PrincipalKind};
+use fmine_authz::wall::{
+    AccessAction, AccessDecision, AccessLog, CompiledClearance, compile_clearance,
+};
+use fmine_claim::{Confidentiality, LabelRegistry};
 use fmine_core::codec::Encoder;
 use fmine_core::hash::blake3_hash;
 use fmine_evidence::{CATALOG, Refusal, RefusalCode};
@@ -23,6 +28,43 @@ pub const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
 
 /// Mandatory no-claim notice attached to `initialize` instructions and `prepare_*` drafts (`INV-002`).
 pub const MCP_NO_CLAIM: &str = "fmine-mcp exposes read-only queries and non-committing prepare_* drafts only. No reserve disclosure claim, no execution authorization, no geotechnical sign-off and no regulatory compliance claim is made. Authority changes require a HumanAuthorityToken.";
+
+/// Per-call audit record emitted for every MCP `tools/call` (`bd-onu6`, plan §30.4, §31.1).
+///
+/// Links each tool invocation and its canonical argument digest to its hash-chained
+/// [`fmine_authz::wall::AccessEvent`] digest in the server's [`AccessLog`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpCallAuditRecord {
+    pub tool: String,
+    pub args_digest: String,
+    pub exit_code: i32,
+    pub refusal_code: Option<String>,
+    pub access_event_id: String,
+    pub access_seq: u64,
+}
+
+impl McpCallAuditRecord {
+    /// Renders the canonical one-line audit JSON object (`tool`, `args_digest`, `exit`,
+    /// `refusal_code`, `access_event_id`) required by `bd-onu6`.
+    #[must_use]
+    pub fn to_json(&self) -> JsonValue {
+        JsonValue::object([
+            ("tool", JsonValue::Str(self.tool.clone())),
+            ("args_digest", JsonValue::Str(self.args_digest.clone())),
+            ("exit", JsonValue::Int(i64::from(self.exit_code))),
+            (
+                "refusal_code",
+                self.refusal_code
+                    .as_ref()
+                    .map_or(JsonValue::Null, |c| JsonValue::Str(c.clone())),
+            ),
+            (
+                "access_event_id",
+                JsonValue::Str(self.access_event_id.clone()),
+            ),
+        ])
+    }
+}
 
 /// Result of invoking a read-only `fmine` CLI verb.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,6 +83,20 @@ pub trait ToolExecutor {
         args: &[String],
         workspace_root: &Path,
     ) -> Result<ToolInvocationOutput, Refusal>;
+
+    /// Session-aware variant that lets `SubprocessFmineExecutor` attach the server-bound caveated
+    /// clearance token (`--clearance-token`, `--now-ns`) to pinned historical `fmined` trace calls
+    /// without ever allowing untrusted MCP callers to supply those flags.
+    fn invoke_with_session(
+        &self,
+        verb_path: &str,
+        args: &[String],
+        workspace_root: &Path,
+        _clearance_token_path: Option<&Path>,
+        _token_now_ns: Option<i64>,
+    ) -> Result<ToolInvocationOutput, Refusal> {
+        self.invoke(verb_path, args, workspace_root)
+    }
 }
 
 /// Production subprocess executor invoking `fmine --json --workspace <root> <verb...> <args...>`
@@ -48,35 +104,29 @@ pub trait ToolExecutor {
 #[derive(Debug, Clone)]
 pub struct SubprocessFmineExecutor {
     pub fmine_bin: PathBuf,
+    /// Optional server-owned `fmined` binary forwarded via `--fmined-bin` on socket-backed
+    /// historical `claim trace` calls.
+    pub fmined_bin: Option<PathBuf>,
 }
 
 impl SubprocessFmineExecutor {
     #[must_use]
     pub fn new(fmine_bin: PathBuf) -> Self {
-        Self { fmine_bin }
+        Self {
+            fmine_bin,
+            fmined_bin: None,
+        }
     }
-}
 
-impl ToolExecutor for SubprocessFmineExecutor {
-    fn invoke(
-        &self,
-        verb_path: &str,
-        args: &[String],
-        workspace_root: &Path,
-    ) -> Result<ToolInvocationOutput, Refusal> {
-        validate_safe_cli_args(args)?;
-        let mut argv: Vec<OsString> = vec![
-            OsString::from("--json"),
-            OsString::from("--workspace"),
-            workspace_root.as_os_str().to_os_string(),
-        ];
-        for seg in verb_path.split(' ') {
-            argv.push(OsString::from(seg));
-        }
-        for arg in args {
-            argv.push(OsString::from(arg));
-        }
-        let piped = run_program(&self.fmine_bin, &argv, b"", MAX_JSON_BYTES).map_err(|e| {
+    /// Configures the server-owned `fmined` executable used for `--socket` historical trace calls.
+    #[must_use]
+    pub fn with_fmined_bin(mut self, fmined_bin: PathBuf) -> Self {
+        self.fmined_bin = Some(fmined_bin);
+        self
+    }
+
+    fn execute_argv(&self, argv: &[OsString]) -> Result<ToolInvocationOutput, Refusal> {
+        let piped = run_program(&self.fmine_bin, argv, b"", MAX_JSON_BYTES).map_err(|e| {
             Refusal::new(
                 RefusalCode::NumericalCertificateFailed207,
                 format!("failed to execute {:?}: {e}", self.fmine_bin),
@@ -117,6 +167,56 @@ impl ToolExecutor for SubprocessFmineExecutor {
             exit_code,
             envelope,
         })
+    }
+}
+
+impl ToolExecutor for SubprocessFmineExecutor {
+    fn invoke(
+        &self,
+        verb_path: &str,
+        args: &[String],
+        workspace_root: &Path,
+    ) -> Result<ToolInvocationOutput, Refusal> {
+        self.invoke_with_session(verb_path, args, workspace_root, None, None)
+    }
+
+    fn invoke_with_session(
+        &self,
+        verb_path: &str,
+        args: &[String],
+        workspace_root: &Path,
+        clearance_token_path: Option<&Path>,
+        token_now_ns: Option<i64>,
+    ) -> Result<ToolInvocationOutput, Refusal> {
+        validate_safe_cli_args(args)?;
+        let mut argv: Vec<OsString> = vec![
+            OsString::from("--json"),
+            OsString::from("--workspace"),
+            workspace_root.as_os_str().to_os_string(),
+        ];
+        for seg in verb_path.split(' ') {
+            argv.push(OsString::from(seg));
+        }
+        for arg in args {
+            argv.push(OsString::from(arg));
+        }
+        let is_socket_trace = verb_path == "claim trace"
+            && args
+                .iter()
+                .any(|a| a == "--socket" || a.starts_with("--socket="));
+        if is_socket_trace {
+            if let (Some(tok_path), Some(now_ns)) = (clearance_token_path, token_now_ns) {
+                argv.push(OsString::from("--clearance-token"));
+                argv.push(tok_path.as_os_str().to_os_string());
+                argv.push(OsString::from("--now-ns"));
+                argv.push(OsString::from(now_ns.to_string()));
+            }
+            if let Some(ref fmined) = self.fmined_bin {
+                argv.push(OsString::from("--fmined-bin"));
+                argv.push(fmined.as_os_str().to_os_string());
+            }
+        }
+        self.execute_argv(&argv)
     }
 }
 
@@ -309,6 +409,24 @@ pub struct McpServerConfig {
     pub session_clearance: Confidentiality,
     /// Minimum confidentiality label required to access data in this session (defaults to `Public`).
     pub workspace_data_label: Confidentiality,
+    /// Principal category recorded in every [`fmine_authz::wall::AccessEvent`] (§30.4, §31.1).
+    pub principal_kind: PrincipalKind,
+    /// Stable principal identifier recorded in every `AccessEvent` (§30.4, §31.1).
+    pub principal_id: String,
+    /// Whether the bound principal carries `Caveat::MnpiRelease` (strictly forbidden for non-humans).
+    pub can_release_mnpi: bool,
+    /// Whether the bound principal carries `Caveat::CrossVenture`.
+    pub can_cross_venture: bool,
+    /// Optional recorded `RISK-17` decision identifier gating pilot MCP activation (`bd-onu6`, AC 4).
+    pub risk_17_decision_id: Option<String>,
+    /// When `true`, [`McpServer::new`] refuses to start without a valid `risk_17_decision_id`
+    /// (`FMINE-REF-304`, `bd-onu6` AC 4).
+    pub require_risk_17_decision: bool,
+    /// Optional server-owned path to the `FMT-MAC-1` clearance macaroon file forwarded by
+    /// [`SubprocessFmineExecutor`] on socket-backed historical `claim trace` calls.
+    pub clearance_token_path: Option<PathBuf>,
+    /// Deterministic timestamp (ns) bound to `clearance_token_path` and `AccessLog` records.
+    pub token_now_ns: Option<i64>,
 }
 
 impl McpServerConfig {
@@ -320,26 +438,148 @@ impl McpServerConfig {
             allowed_clusters: None,
             session_clearance: Confidentiality::public(),
             workspace_data_label: Confidentiality::public(),
+            principal_kind: PrincipalKind::Agent,
+            principal_id: "mcp-agent".to_string(),
+            can_release_mnpi: false,
+            can_cross_venture: false,
+            risk_17_decision_id: None,
+            require_risk_17_decision: false,
+            clearance_token_path: None,
+            token_now_ns: None,
+        }
+    }
+
+    /// Pilot-node read-only agent configuration (`bd-onu6`): sets `ExposureMode::ReadOnlyPilot`
+    /// and requires a recorded `RISK-17` decision id (`FMINE-REF-304` if omitted or blank).
+    #[must_use]
+    pub fn pilot_read_only(workspace_root: PathBuf, risk_17_decision_id: Option<String>) -> Self {
+        Self {
+            risk_17_decision_id,
+            require_risk_17_decision: true,
+            ..Self::public_read_only(workspace_root)
+        }
+    }
+
+    /// Compiles and verifies a first-party caveated [`Macaroon`] against `keyring` and `registry`
+    /// at `now_ns`, binding the resulting principal identity and [`Confidentiality`] clearance
+    /// onto this session configuration (`§30.4`, `§31.1`, `bd-onu6`).
+    pub fn bind_caveated_token(
+        mut self,
+        keyring: &FmKeyRing,
+        token: &Macaroon,
+        registry: &LabelRegistry,
+        now_ns: i64,
+    ) -> Result<Self, Refusal> {
+        let compiled =
+            compile_clearance(keyring, token, registry, now_ns).map_err(|e| e.to_refusal())?;
+        if self.exposure_mode == ExposureMode::ReadOnlyPilot {
+            for caveat in &token.caveats {
+                if let Caveat::Scope(scope) = caveat
+                    && is_mutating_scope(scope)
+                {
+                    return Err(Refusal::new(
+                        RefusalCode::MissingHumanToken304,
+                        format!(
+                            "read-only pilot MCP session refuses mutating token scope {scope:?} (§30.4)"
+                        ),
+                    ));
+                }
+            }
+        }
+        self.principal_kind = compiled.principal_kind;
+        self.principal_id = compiled.principal_id;
+        self.session_clearance = compiled.clearance;
+        self.can_release_mnpi = compiled.can_release_mnpi;
+        self.can_cross_venture = compiled.can_cross_venture;
+        self.token_now_ns = Some(now_ns);
+        Ok(self)
+    }
+
+    /// Attaches the server-owned path to the `FMT-MAC-1` macaroon file forwarded on `--socket`
+    /// historical `claim trace` calls. Preserves the verified `token_now_ns` established by
+    /// [`Self::bind_caveated_token`] so the verification timestamp cannot drift after binding.
+    #[must_use]
+    pub fn with_clearance_token_path(mut self, path: PathBuf) -> Self {
+        self.clearance_token_path = Some(path);
+        self
+    }
+
+    fn compiled_clearance(&self) -> CompiledClearance {
+        CompiledClearance {
+            principal_kind: self.principal_kind,
+            principal_id: self.principal_id.clone(),
+            clearance: self.session_clearance.clone(),
+            can_release_mnpi: self.can_release_mnpi,
+            can_cross_venture: self.can_cross_venture,
         }
     }
 }
 
 /// JSON-RPC 2.0 MCP server projecting [`McpCatalog`] clusters and enforcing `INV-002`, `INV-007`,
-/// and §30.3–§30.4 `prepare_*` agent boundaries.
+/// hash-chained `AccessLog` auditing (`§31.1`), `RISK-17` pilot gating (`bd-onu6`), and
+/// §30.3–§30.4 `prepare_*` agent boundaries.
 pub struct McpServer<E: ToolExecutor> {
     catalog: McpCatalog,
     config: McpServerConfig,
     executor: E,
+    access_log: Mutex<AccessLog>,
+    call_audit: Mutex<Vec<McpCallAuditRecord>>,
 }
 
 impl<E: ToolExecutor> McpServer<E> {
-    /// Construct and validate an [`McpServer`] (refuses unknown cluster names in `allowed_clusters`).
+    /// Construct and validate an [`McpServer`], enforcing cluster validity, principal sanity,
+    /// `§31.1` non-human `mnpi_release` prohibition, and `RISK-17` pilot gating (`bd-onu6`).
     pub fn new(catalog: McpCatalog, config: McpServerConfig, executor: E) -> Result<Self, Refusal> {
         let _ = catalog.visible_tools(config.exposure_mode, config.allowed_clusters.as_ref())?;
+        if config.principal_id.is_empty()
+            || config.principal_id.len() > 256
+            || config.principal_id.trim() != config.principal_id
+            || config.principal_id.chars().any(char::is_control)
+        {
+            return Err(Refusal::new(
+                RefusalCode::OutsidePhysicalDomain109,
+                "fmine-mcp principal_id must be a trimmed non-empty string (<= 256 bytes, no control chars)",
+            ));
+        }
+        if config.can_release_mnpi && config.principal_kind != PrincipalKind::Human {
+            return Err(Refusal::new(
+                RefusalCode::MnpiWall301,
+                format!(
+                    "non-human MCP principal ({:?} {:?}) cannot hold mnpi_release (§30.4, §31.1)",
+                    config.principal_kind, config.principal_id
+                ),
+            ));
+        }
+        if config.clearance_token_path.is_some() && config.token_now_ns.is_none() {
+            return Err(Refusal::new(
+                RefusalCode::OutsidePhysicalDomain109,
+                "clearance_token_path requires token_now_ns to be set",
+            ));
+        }
+        if config.require_risk_17_decision {
+            match config.risk_17_decision_id.as_deref() {
+                Some(id) if is_valid_risk_17_id(id) => {}
+                _ => {
+                    return Err(Refusal::new(
+                        RefusalCode::MissingHumanToken304,
+                        "pilot read-only MCP slice cannot start without a recorded RISK-17 decision id in node configuration (bd-onu6, plan RISK-17)",
+                    ));
+                }
+            }
+        } else if let Some(ref id) = config.risk_17_decision_id
+            && !is_valid_risk_17_id(id)
+        {
+            return Err(Refusal::new(
+                RefusalCode::OutsidePhysicalDomain109,
+                "risk_17_decision_id must be a trimmed non-empty string (<= 128 bytes, no control chars)",
+            ));
+        }
         Ok(Self {
             catalog,
             config,
             executor,
+            access_log: Mutex::new(AccessLog::new()),
+            call_audit: Mutex::new(Vec::new()),
         })
     }
 
@@ -349,8 +589,115 @@ impl<E: ToolExecutor> McpServer<E> {
     }
 
     #[must_use]
+    pub const fn config(&self) -> &McpServerConfig {
+        &self.config
+    }
+
+    #[must_use]
     pub const fn executor(&self) -> &E {
         &self.executor
+    }
+
+    /// Returns a cloned snapshot of the hash-chained [`AccessLog`] recorded across this session.
+    pub fn access_log_snapshot(&self) -> Result<AccessLog, Refusal> {
+        let guard = self.access_log.lock().map_err(|_| {
+            Refusal::new(
+                RefusalCode::NumericalCertificateFailed207,
+                "fmine-mcp access log lock poisoned",
+            )
+        })?;
+        Ok(guard.clone())
+    }
+
+    /// Verifies every hash link in the session's [`AccessLog`] chain (`§31.1`).
+    pub fn verify_access_log_chain(&self) -> Result<bool, Refusal> {
+        let guard = self.access_log.lock().map_err(|_| {
+            Refusal::new(
+                RefusalCode::NumericalCertificateFailed207,
+                "fmine-mcp access log lock poisoned",
+            )
+        })?;
+        Ok(guard.verify_chain())
+    }
+
+    /// Returns a snapshot of every per-call [`McpCallAuditRecord`] emitted during this session.
+    pub fn call_audit_records(&self) -> Result<Vec<McpCallAuditRecord>, Refusal> {
+        let guard = self.call_audit.lock().map_err(|_| {
+            Refusal::new(
+                RefusalCode::NumericalCertificateFailed207,
+                "fmine-mcp call audit lock poisoned",
+            )
+        })?;
+        Ok(guard.clone())
+    }
+
+    fn record_access_event(
+        &self,
+        action: AccessAction,
+        target_id: &str,
+        decision: AccessDecision,
+    ) -> Result<(u64, String), Refusal> {
+        let walls_touched: Vec<String> = self
+            .config
+            .workspace_data_label
+            .walls()
+            .map(|w| w.as_str().to_string())
+            .collect();
+        let ventures_touched: Vec<String> = self
+            .config
+            .workspace_data_label
+            .ventures()
+            .map(|v| v.as_str().to_string())
+            .collect();
+        let clearance = self.config.compiled_clearance();
+        let timestamp_ns = self.config.token_now_ns.unwrap_or(0);
+        let mut guard = self.access_log.lock().map_err(|_| {
+            Refusal::new(
+                RefusalCode::NumericalCertificateFailed207,
+                "fmine-mcp access log lock poisoned",
+            )
+        })?;
+        let ev = guard.record(
+            timestamp_ns,
+            &clearance,
+            action,
+            target_id,
+            walls_touched,
+            ventures_touched,
+            decision,
+        );
+        Ok((ev.seq, encode_digest_hex(&ev.event_digest)))
+    }
+
+    fn push_audit_record(&self, record: McpCallAuditRecord) -> Result<(), Refusal> {
+        let mut guard = self.call_audit.lock().map_err(|_| {
+            Refusal::new(
+                RefusalCode::NumericalCertificateFailed207,
+                "fmine-mcp call audit lock poisoned",
+            )
+        })?;
+        guard.push(record);
+        Ok(())
+    }
+
+    fn audit_refusal_call(
+        &self,
+        tool_name: &str,
+        args_digest: &str,
+        action: AccessAction,
+        refusal: &Refusal,
+    ) -> Result<(), Refusal> {
+        let rc = parse_refusal_code(refusal.code).unwrap_or(RefusalCode::OutsidePhysicalDomain109);
+        let (access_seq, access_event_id) =
+            self.record_access_event(action, tool_name, AccessDecision::Refused(rc))?;
+        self.push_audit_record(McpCallAuditRecord {
+            tool: tool_name.to_string(),
+            args_digest: args_digest.to_string(),
+            exit_code: i32::from(refusal.exit_code),
+            refusal_code: Some(refusal.code.to_string()),
+            access_event_id,
+            access_seq,
+        })
     }
 
     /// Handle one JSON-RPC 2.0 request line, returning `None` for notifications and `Some(json)`
@@ -512,10 +859,16 @@ impl<E: ToolExecutor> McpServer<E> {
             ),
             (
                 "instructions",
-                JsonValue::Str(format!(
-                    "{MCP_NO_CLAIM} Exposure mode: {}.",
-                    self.config.exposure_mode.as_str()
-                )),
+                JsonValue::Str(match self.config.risk_17_decision_id.as_deref() {
+                    Some(id) => format!(
+                        "{MCP_NO_CLAIM} Exposure mode: {}. RISK-17 decision: {id}.",
+                        self.config.exposure_mode.as_str()
+                    ),
+                    None => format!(
+                        "{MCP_NO_CLAIM} Exposure mode: {}.",
+                        self.config.exposure_mode.as_str()
+                    ),
+                }),
             ),
         ]);
         jsonrpc_ok(id, result)
@@ -610,6 +963,8 @@ impl<E: ToolExecutor> McpServer<E> {
             }
         };
 
+        let args_digest = compute_args_digest(name, &arguments);
+
         // 1. Confidentiality wall gate (INV-007) before any tool executes.
         if let Some(code) = self
             .config
@@ -624,16 +979,35 @@ impl<E: ToolExecutor> McpServer<E> {
                 .catalog
                 .tool_by_name(name)
                 .map_or((ToolKind::Read, name), |t| (t.kind, t.verb_path.as_str()));
+            let wall_action = if verb.starts_with("claim ") {
+                AccessAction::ReadObject
+            } else {
+                AccessAction::Query
+            };
+            if let Err(lock_err) = self.audit_refusal_call(name, &args_digest, wall_action, &r) {
+                return jsonrpc_ok(id, mcp_refusal_tool_result(kind, verb, &lock_err));
+            }
             return jsonrpc_ok(id, mcp_refusal_tool_result(kind, verb, &r));
         }
 
-        // 2. Look up tool and enforce cluster + exposure-mode boundaries.
+        // 2. Look up tool and enforce cluster + exposure-mode boundaries BEFORE schema validation
+        //    so forced calls to hidden `prepare_*` tools in ReadOnlyPilot never leak schema details.
         let Some(tool) = self.catalog.tool_by_name(name) else {
             let r = Refusal::new(
                 RefusalCode::OutsidePhysicalDomain109,
                 format!("unknown MCP tool {name:?}"),
             );
+            if let Err(lock_err) =
+                self.audit_refusal_call(name, &args_digest, AccessAction::Query, &r)
+            {
+                return jsonrpc_error(id, -32603, &lock_err.what, Some(refusal_to_json(&lock_err)));
+            }
             return jsonrpc_error(id, -32602, &r.what, Some(refusal_to_json(&r)));
+        };
+        let access_action = if tool.verb_path.starts_with("claim ") {
+            AccessAction::ReadObject
+        } else {
+            AccessAction::Query
         };
         if let Some(ref allowed) = self.config.allowed_clusters
             && !allowed.contains(&tool.cluster)
@@ -645,7 +1019,27 @@ impl<E: ToolExecutor> McpServer<E> {
                     tool.cluster
                 ),
             );
+            if let Err(lock_err) = self.audit_refusal_call(name, &args_digest, access_action, &r) {
+                return jsonrpc_error(id, -32603, &lock_err.what, Some(refusal_to_json(&lock_err)));
+            }
             return jsonrpc_error(id, -32602, &r.what, Some(refusal_to_json(&r)));
+        }
+        if tool.kind == ToolKind::Prepare
+            && self.config.exposure_mode == ExposureMode::ReadOnlyPilot
+        {
+            let r = Refusal::new(
+                RefusalCode::MissingHumanToken304,
+                format!(
+                    "tool {name:?} mutates authority and is blocked in read-only pilot mode (§30.4)"
+                ),
+            );
+            if let Err(lock_err) = self.audit_refusal_call(name, &args_digest, access_action, &r) {
+                return jsonrpc_ok(
+                    id,
+                    mcp_refusal_tool_result(tool.kind, &tool.verb_path, &lock_err),
+                );
+            }
+            return jsonrpc_ok(id, mcp_refusal_tool_result(tool.kind, &tool.verb_path, &r));
         }
 
         // Enforce inputSchema additionalProperties: false and parse optional `args: string[]`.
@@ -663,28 +1057,43 @@ impl<E: ToolExecutor> McpServer<E> {
                         "unexpected argument field {key:?} for MCP tool {name:?} (additionalProperties=false)"
                     ),
                 );
+                if let Err(lock_err) =
+                    self.audit_refusal_call(name, &args_digest, access_action, &r)
+                {
+                    return jsonrpc_ok(
+                        id,
+                        mcp_refusal_tool_result(tool.kind, &tool.verb_path, &lock_err),
+                    );
+                }
                 return jsonrpc_ok(id, mcp_refusal_tool_result(tool.kind, &tool.verb_path, &r));
             }
         }
         let args = match parse_args_field(&arguments) {
             Ok(v) => v,
             Err(r) => {
+                if let Err(lock_err) =
+                    self.audit_refusal_call(name, &args_digest, access_action, &r)
+                {
+                    return jsonrpc_ok(
+                        id,
+                        mcp_refusal_tool_result(tool.kind, &tool.verb_path, &lock_err),
+                    );
+                }
                 return jsonrpc_ok(id, mcp_refusal_tool_result(tool.kind, &tool.verb_path, &r));
             }
         };
 
         // 3. Authority discipline (§30.3 & §30.4): agents NEVER write authority directly.
         if tool.kind == ToolKind::Prepare {
-            if self.config.exposure_mode == ExposureMode::ReadOnlyPilot {
-                let r = Refusal::new(
-                    RefusalCode::MissingHumanToken304,
-                    format!(
-                        "tool {name:?} mutates authority and is blocked in read-only pilot mode (§30.4)"
-                    ),
-                );
-                return jsonrpc_ok(id, mcp_refusal_tool_result(tool.kind, &tool.verb_path, &r));
-            }
             if let Err(r) = validate_safe_cli_args(&args) {
+                if let Err(lock_err) =
+                    self.audit_refusal_call(name, &args_digest, access_action, &r)
+                {
+                    return jsonrpc_ok(
+                        id,
+                        mcp_refusal_tool_result(tool.kind, &tool.verb_path, &lock_err),
+                    );
+                }
                 return jsonrpc_ok(id, mcp_refusal_tool_result(tool.kind, &tool.verb_path, &r));
             }
             let Some(idem) = arguments
@@ -700,6 +1109,14 @@ impl<E: ToolExecutor> McpServer<E> {
                         "prepare tool {name:?} requires a non-empty string idempotency_key (<= 256 bytes, no control chars; §30.2, §30.4)"
                     ),
                 );
+                if let Err(lock_err) =
+                    self.audit_refusal_call(name, &args_digest, access_action, &r)
+                {
+                    return jsonrpc_ok(
+                        id,
+                        mcp_refusal_tool_result(tool.kind, &tool.verb_path, &lock_err),
+                    );
+                }
                 return jsonrpc_ok(id, mcp_refusal_tool_result(tool.kind, &tool.verb_path, &r));
             };
             let rationale = match arguments.get("rationale") {
@@ -710,9 +1127,40 @@ impl<E: ToolExecutor> McpServer<E> {
                         RefusalCode::OutsidePhysicalDomain109,
                         "prepare tool arguments.rationale must be a string",
                     );
+                    if let Err(lock_err) =
+                        self.audit_refusal_call(name, &args_digest, access_action, &r)
+                    {
+                        return jsonrpc_ok(
+                            id,
+                            mcp_refusal_tool_result(tool.kind, &tool.verb_path, &lock_err),
+                        );
+                    }
                     return jsonrpc_ok(id, mcp_refusal_tool_result(tool.kind, &tool.verb_path, &r));
                 }
             };
+            let (access_seq, access_event_id) =
+                match self.record_access_event(access_action, name, AccessDecision::Allowed) {
+                    Ok(ev) => ev,
+                    Err(lock_err) => {
+                        return jsonrpc_ok(
+                            id,
+                            mcp_refusal_tool_result(tool.kind, &tool.verb_path, &lock_err),
+                        );
+                    }
+                };
+            if let Err(lock_err) = self.push_audit_record(McpCallAuditRecord {
+                tool: name.to_string(),
+                args_digest,
+                exit_code: 0,
+                refusal_code: None,
+                access_event_id,
+                access_seq,
+            }) {
+                return jsonrpc_ok(
+                    id,
+                    mcp_refusal_tool_result(tool.kind, &tool.verb_path, &lock_err),
+                );
+            }
             let draft = build_prepare_draft_envelope(tool, &args, idem, rationale);
             let text = to_canonical_json(&draft);
             return jsonrpc_ok(
@@ -731,17 +1179,75 @@ impl<E: ToolExecutor> McpServer<E> {
             );
         }
 
-        // 4. Read-only tool: invoke executor, enforce INV-002 & CATALOG refusal parity, and return.
+        // 4. Read-only tool: validate args, record pre-read AccessEvent (§31.1), invoke executor,
+        //    enforce INV-002 & CATALOG refusal parity, and link any downstream refusal into AccessLog.
         if let Err(r) = validate_safe_cli_args(&args) {
+            if let Err(lock_err) = self.audit_refusal_call(name, &args_digest, access_action, &r) {
+                return jsonrpc_ok(
+                    id,
+                    mcp_refusal_tool_result(tool.kind, &tool.verb_path, &lock_err),
+                );
+            }
             return jsonrpc_ok(id, mcp_refusal_tool_result(tool.kind, &tool.verb_path, &r));
         }
-        match self
-            .executor
-            .invoke(&tool.verb_path, &args, &self.config.workspace_root)
-        {
+        let (pre_seq, pre_event_id) =
+            match self.record_access_event(access_action, name, AccessDecision::Allowed) {
+                Ok(ev) => ev,
+                Err(lock_err) => {
+                    return jsonrpc_ok(
+                        id,
+                        mcp_refusal_tool_result(tool.kind, &tool.verb_path, &lock_err),
+                    );
+                }
+            };
+        match self.executor.invoke_with_session(
+            &tool.verb_path,
+            &args,
+            &self.config.workspace_root,
+            self.config.clearance_token_path.as_deref(),
+            self.config.token_now_ns,
+        ) {
             Ok(out) => {
                 if let Err(r) = validate_fmt_env_1_json(&out.envelope) {
+                    if let Err(lock_err) =
+                        self.audit_refusal_call(name, &args_digest, access_action, &r)
+                    {
+                        return jsonrpc_ok(
+                            id,
+                            mcp_refusal_tool_result(tool.kind, &tool.verb_path, &lock_err),
+                        );
+                    }
                     return jsonrpc_ok(id, mcp_refusal_tool_result(tool.kind, &tool.verb_path, &r));
+                }
+                let downstream_refusal = refusal_code_from_envelope(&out.envelope);
+                let (record_seq, record_event_id, refusal_str) = if let Some(rc) =
+                    downstream_refusal
+                {
+                    match self.record_access_event(access_action, name, AccessDecision::Refused(rc))
+                    {
+                        Ok((seq, ev_id)) => (seq, ev_id, Some(rc.as_str().to_string())),
+                        Err(lock_err) => {
+                            return jsonrpc_ok(
+                                id,
+                                mcp_refusal_tool_result(tool.kind, &tool.verb_path, &lock_err),
+                            );
+                        }
+                    }
+                } else {
+                    (pre_seq, pre_event_id, None)
+                };
+                if let Err(lock_err) = self.push_audit_record(McpCallAuditRecord {
+                    tool: name.to_string(),
+                    args_digest,
+                    exit_code: out.exit_code,
+                    refusal_code: refusal_str,
+                    access_event_id: record_event_id,
+                    access_seq: record_seq,
+                }) {
+                    return jsonrpc_ok(
+                        id,
+                        mcp_refusal_tool_result(tool.kind, &tool.verb_path, &lock_err),
+                    );
                 }
                 let is_err = out.exit_code != 0
                     || out.envelope.get("status").and_then(JsonValue::as_str) != Some("ok");
@@ -761,7 +1267,17 @@ impl<E: ToolExecutor> McpServer<E> {
                     ]),
                 )
             }
-            Err(r) => jsonrpc_ok(id, mcp_refusal_tool_result(tool.kind, &tool.verb_path, &r)),
+            Err(r) => {
+                if let Err(lock_err) =
+                    self.audit_refusal_call(name, &args_digest, access_action, &r)
+                {
+                    return jsonrpc_ok(
+                        id,
+                        mcp_refusal_tool_result(tool.kind, &tool.verb_path, &lock_err),
+                    );
+                }
+                jsonrpc_ok(id, mcp_refusal_tool_result(tool.kind, &tool.verb_path, &r))
+            }
         }
     }
 }
@@ -997,4 +1513,57 @@ fn jsonrpc_error(id: JsonValue, code: i64, message: &str, data: Option<JsonValue
         ("id", id),
         ("error", JsonValue::Object(err)),
     ])
+}
+
+fn compute_args_digest(tool_name: &str, arguments: &BTreeMap<String, JsonValue>) -> String {
+    let mut enc = Encoder::new_frame(*b"MCCA", 1);
+    enc.put_str(tool_name);
+    let canonical = to_canonical_json(&JsonValue::Object(arguments.clone()));
+    enc.put_str(&canonical);
+    blake3_hash(&enc.finish()).to_hex()
+}
+
+fn is_valid_risk_17_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 128 && id.trim() == id && !id.chars().any(char::is_control)
+}
+
+fn is_mutating_scope(scope: &str) -> bool {
+    let lower = scope.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "write"
+            | "admin"
+            | "authority_write"
+            | "post"
+            | "commit"
+            | "mutate"
+            | "approve"
+            | "release"
+    ) || lower.starts_with("write:")
+        || lower.starts_with("admin:")
+        || lower.starts_with("authority:")
+}
+
+fn encode_digest_hex(bytes: &[u8; 32]) -> String {
+    let mut out = String::with_capacity(64);
+    for b in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+fn parse_refusal_code(code: &str) -> Option<RefusalCode> {
+    RefusalCode::ALL
+        .iter()
+        .copied()
+        .find(|rc| rc.as_str() == code)
+}
+
+fn refusal_code_from_envelope(envelope: &JsonValue) -> Option<RefusalCode> {
+    let code = envelope
+        .get("refusal")
+        .and_then(|r| r.get("code"))
+        .and_then(JsonValue::as_str)?;
+    parse_refusal_code(code)
 }

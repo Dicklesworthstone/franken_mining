@@ -358,6 +358,7 @@ fn test_mcp_stdio_jsonrpc_protocol_prepare_guard_wall_clearance_and_inv002_enfor
         allowed_clusters: Some(allowed.clone()),
         session_clearance: Confidentiality::public(),
         workspace_data_label: Confidentiality::public(),
+        ..McpServerConfig::public_read_only(root.clone())
     };
     let exec = StubExecutor::new(StubMode::ValidOk);
     let server = McpServer::new(catalog.clone(), cfg, exec).expect("server");
@@ -478,6 +479,7 @@ fn test_mcp_stdio_jsonrpc_protocol_prepare_guard_wall_clearance_and_inv002_enfor
         allowed_clusters: Some(allowed),
         session_clearance: Confidentiality::public(),
         workspace_data_label: Confidentiality::public(),
+        ..McpServerConfig::public_read_only(root.clone())
     };
     let ro_server = McpServer::new(
         catalog.clone(),
@@ -551,11 +553,12 @@ fn test_mcp_stdio_jsonrpc_protocol_prepare_guard_wall_clearance_and_inv002_enfor
     let wall = labels.wall("W-FOURMILE").expect("wall");
     let walled_exec = StubExecutor::new(StubMode::ValidOk);
     let walled_cfg = McpServerConfig {
-        workspace_root: root,
+        workspace_root: root.clone(),
         exposure_mode: ExposureMode::ReadOnlyPilot,
         allowed_clusters: None,
         session_clearance: Confidentiality::public(),
         workspace_data_label: Confidentiality::mnpi(wall),
+        ..McpServerConfig::public_read_only(root)
     };
     let walled_srv = McpServer::new(catalog, walled_cfg, walled_exec).expect("walled server");
     let w_reply = parse_json(
@@ -646,6 +649,7 @@ fn test_fresh_eyes_hardening_bounded_stdio_jsonrpc_walls_prepare_schema_and_subp
             allowed_clusters: None,
             session_clearance: Confidentiality::public(),
             workspace_data_label: Confidentiality::public(),
+            ..McpServerConfig::public_read_only(root.clone())
         },
         StubExecutor::new(StubMode::ValidOk),
     )
@@ -786,6 +790,7 @@ fn test_fresh_eyes_hardening_bounded_stdio_jsonrpc_walls_prepare_schema_and_subp
             allowed_clusters: None,
             session_clearance: Confidentiality::venture(ngm),
             workspace_data_label: Confidentiality::venture(kibali),
+            ..McpServerConfig::public_read_only(root.clone())
         },
         StubExecutor::new(StubMode::ValidOk),
     )
@@ -970,4 +975,214 @@ fn test_fmine_mcp_binary_check_parity_and_list_clusters() {
             );
         }
     }
+
+    // RISK-17 gate on CLI binary: `--require-risk-17` without `--risk-17-decision` refuses (exit 7).
+    let no_r17 = Command::new(bin)
+        .arg("--workspace")
+        .arg(&root)
+        .arg("--read-only")
+        .arg("--require-risk-17")
+        .output()
+        .expect("run fmine-mcp --read-only --require-risk-17");
+    assert_eq!(no_r17.status.code(), Some(7));
+}
+
+#[test]
+fn test_pilot_risk_17_gate_caveated_macaroon_binding_and_access_log_chain() {
+    use fmine_authz::macaroon::{Caveat, FmKeyRing, KeyId, PrincipalKind, SecretKey};
+    use fmine_authz::wall::AccessDecision;
+
+    let root = workspace_root();
+    let catalog = load_workspace_mcp_catalog(&root).expect("load workspace catalog");
+
+    // 1. RISK-17 pilot gate refuses missing, blank, or control-char decision ids with FMINE-REF-304.
+    for bad_id in [
+        None,
+        Some(String::new()),
+        Some("  ".to_string()),
+        Some("R17\nBAD".to_string()),
+    ] {
+        let err = McpServer::new(
+            catalog.clone(),
+            McpServerConfig::pilot_read_only(root.clone(), bad_id),
+            StubExecutor::new(StubMode::ValidOk),
+        )
+        .err()
+        .expect("missing/invalid RISK-17 decision id must refuse");
+        assert_eq!(err.code, RefusalCode::MissingHumanToken304.as_str());
+    }
+
+    // 2. Caveated macaroon binding enforces signature, expiry, non-human mnpi_release ban, and
+    //    mutating-scope ban under ReadOnlyPilot.
+    let keyring = FmKeyRing::with_derived_retired(
+        KeyId::new("pilot-k1").expect("key id"),
+        SecretKey::from_bytes([0x42; 32], "active").expect("secret key"),
+        b"pilot-retired-entropy-seed",
+    )
+    .expect("keyring");
+    let labels = LabelRegistry::new(["NGM", "KIBALI"], ["W-PILOT-Q4"]).expect("labels");
+    let now_ns = 1_760_000_000_000_000_000i64;
+
+    let mutating_tok = keyring
+        .mint(
+            "tok-write",
+            "pilot-site",
+            vec![
+                Caveat::Principal {
+                    kind: PrincipalKind::Agent,
+                    id: "pilot-bot".to_string(),
+                },
+                Caveat::Scope("write".to_string()),
+                Caveat::IssuedAtNs(now_ns - 60),
+                Caveat::ExpiresAtNs(now_ns + 60),
+            ],
+        )
+        .expect("mint write tok");
+    let write_err = McpServerConfig::pilot_read_only(root.clone(), Some("RISK-17-2026-01".into()))
+        .bind_caveated_token(&keyring, &mutating_tok, &labels, now_ns)
+        .expect_err("ReadOnlyPilot must reject mutating token scope");
+    assert_eq!(write_err.code, RefusalCode::MissingHumanToken304.as_str());
+
+    let expired_tok = keyring
+        .mint(
+            "tok-exp",
+            "pilot-site",
+            vec![
+                Caveat::Principal {
+                    kind: PrincipalKind::Agent,
+                    id: "pilot-bot".to_string(),
+                },
+                Caveat::Scope("pilot_read".to_string()),
+                Caveat::IssuedAtNs(now_ns - 120),
+                Caveat::ExpiresAtNs(now_ns - 1),
+            ],
+        )
+        .expect("mint expired tok");
+    let exp_err = McpServerConfig::pilot_read_only(root.clone(), Some("RISK-17-2026-01".into()))
+        .bind_caveated_token(&keyring, &expired_tok, &labels, now_ns)
+        .expect_err("expired macaroon must be refused");
+    assert_eq!(exp_err.code, RefusalCode::MissingHumanToken304.as_str());
+
+    // Valid read-only caveated agent token scoped to NGM venture only.
+    let ngm_tok = keyring
+        .mint(
+            "tok-ngm-ro",
+            "pilot-site",
+            vec![
+                Caveat::Principal {
+                    kind: PrincipalKind::Agent,
+                    id: "pilot-ro-agent".to_string(),
+                },
+                Caveat::Scope("pilot_read".to_string()),
+                Caveat::Venture("NGM".to_string()),
+                Caveat::IssuedAtNs(now_ns - 60),
+                Caveat::ExpiresAtNs(now_ns + 3_600),
+            ],
+        )
+        .expect("mint ngm tok");
+    let ngm = labels.venture("NGM").expect("ngm");
+    let mut cfg = McpServerConfig::pilot_read_only(root.clone(), Some("RISK-17-2026-01".into()))
+        .bind_caveated_token(&keyring, &ngm_tok, &labels, now_ns)
+        .expect("bind valid pilot agent macaroon");
+    cfg.workspace_data_label = Confidentiality::venture(ngm);
+    assert_eq!(cfg.principal_kind, PrincipalKind::Agent);
+    assert_eq!(cfg.principal_id, "pilot-ro-agent");
+
+    let srv = McpServer::new(catalog.clone(), cfg, StubExecutor::new(StubMode::ValidOk))
+        .expect("pilot server boots with RISK-17 id");
+    let init = parse_json(
+        &srv.handle_message(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#)
+            .expect("init reply"),
+    )
+    .expect("json");
+    assert!(
+        init.get("result")
+            .and_then(|r| r.get("instructions"))
+            .and_then(JsonValue::as_str)
+            .is_some_and(|s| s.contains("RISK-17-2026-01"))
+    );
+
+    // Execute one allowed read and one forced prepare_* refusal (even with rogue arguments,
+    // ReadOnlyPilot must refuse FMINE-REF-304 without leaking prepare_* schema details).
+    let _ = srv
+        .handle_message(r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"fmine_doctor","arguments":{"args":[]}}}"#)
+        .expect("read reply");
+    let forced_rogue = parse_json(
+        &srv.handle_message(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"prepare_fmine_assure_public","arguments":{"rogue_field":123}}}"#)
+            .expect("forced prepare reply"),
+    )
+    .expect("json");
+    assert_eq!(
+        forced_rogue
+            .get("result")
+            .and_then(|r| r.get("structuredContent"))
+            .and_then(|s| s.get("refusal"))
+            .and_then(|r| r.get("code"))
+            .and_then(JsonValue::as_str),
+        Some(RefusalCode::MissingHumanToken304.as_str())
+    );
+
+    // Unbound clearance_token_path (without bind_caveated_token setting token_now_ns) refuses FMINE-REF-109.
+    let unbound_path_err = McpServer::new(
+        catalog.clone(),
+        McpServerConfig::pilot_read_only(root.clone(), Some("RISK-17-2026-01".into()))
+            .with_clearance_token_path(root.join("nonexistent.mac")),
+        StubExecutor::new(StubMode::ValidOk),
+    )
+    .err()
+    .expect("clearance_token_path without token_now_ns must refuse");
+    assert_eq!(
+        unbound_path_err.code,
+        RefusalCode::OutsidePhysicalDomain109.as_str()
+    );
+
+    assert!(srv.verify_access_log_chain().expect("verify chain"));
+    let log = srv.access_log_snapshot().expect("log snapshot");
+    assert_eq!(log.events().len(), 2);
+    assert_eq!(log.events()[0].principal_id, "pilot-ro-agent");
+    assert_eq!(log.events()[0].decision, AccessDecision::Allowed);
+    assert_eq!(
+        log.events()[1].decision,
+        AccessDecision::Refused(RefusalCode::MissingHumanToken304)
+    );
+    assert_eq!(log.events_for_venture("NGM").len(), 2);
+
+    let audit = srv.call_audit_records().expect("audit records");
+    assert_eq!(audit.len(), 2);
+    assert_eq!(audit[0].tool, "fmine_doctor");
+    assert_eq!(audit[0].exit_code, 0);
+    assert_eq!(audit[0].refusal_code, None);
+    assert_eq!(audit[0].args_digest.len(), 64);
+    assert_eq!(audit[0].access_event_id.len(), 64);
+    assert_eq!(audit[1].tool, "prepare_fmine_assure_public");
+    assert_eq!(audit[1].exit_code, 7);
+    assert_eq!(
+        audit[1].refusal_code.as_deref(),
+        Some(RefusalCode::MissingHumanToken304.as_str())
+    );
+    let rec_json = audit[1].to_json();
+    assert_eq!(
+        rec_json.get("tool").and_then(JsonValue::as_str),
+        Some("prepare_fmine_assure_public")
+    );
+    assert_eq!(rec_json.get("exit").and_then(JsonValue::as_i64), Some(7));
+
+    // 3. Cross-wall MNPI refusal records FMINE-REF-301 and touches the MNPI wall in AccessLog.
+    let mnpi_wall = labels.wall("W-PILOT-Q4").expect("wall");
+    let mut mnpi_cfg = McpServerConfig::pilot_read_only(root, Some("RISK-17-2026-01".into()))
+        .bind_caveated_token(&keyring, &ngm_tok, &labels, now_ns)
+        .expect("bind");
+    mnpi_cfg.workspace_data_label = Confidentiality::mnpi(mnpi_wall);
+    let mnpi_srv =
+        McpServer::new(catalog, mnpi_cfg, StubExecutor::new(StubMode::ValidOk)).expect("mnpi srv");
+    let _ = mnpi_srv
+        .handle_message(r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"fmine_doctor","arguments":{}}}"#)
+        .expect("mnpi reply");
+    assert!(mnpi_srv.verify_access_log_chain().expect("verify chain"));
+    let mnpi_log = mnpi_srv.access_log_snapshot().expect("mnpi log");
+    assert_eq!(mnpi_log.events_for_wall("W-PILOT-Q4").len(), 1);
+    assert_eq!(
+        mnpi_log.events()[0].decision,
+        AccessDecision::Refused(RefusalCode::MnpiWall301)
+    );
 }
