@@ -14,7 +14,7 @@
 //!
 //! Determinism: Exact
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 use fmine_core::codec::{Decoder, Encoder};
 use fmine_core::hash::{Digest32, blake3_hash};
@@ -136,7 +136,7 @@ pub enum FoldGranularity {
     /// Plan §21.3.4 default: aggregates lines sharing `(account, side, unit, dimensions)` into
     /// one Merkle-rooted detail row per bucket.
     AggregateByBucket,
-    /// Preserves one detail row per `(movement, line)` slice while still folding into summary
+    /// Preserves one detail row per `(movement, ledger batch, line)` slice while folding into summary
     /// legs by `(account, side, unit, dimensions)` — exercises the 128-row & 8 KiB wire limits
     /// independently of the 32-leg summary cap (`FA-ACC-04`).
     PerMovementSlice,
@@ -320,11 +320,13 @@ pub fn fa_external_detail_wire_bytes(
         .saturating_add(feed.len())
         .saturating_add(batch_key.len());
     for dims in row_dim_counts {
-        total = total
-            .saturating_add(73)
-            .saturating_add(dims.saturating_mul(20));
+        total = total.saturating_add(fa_detail_row_wire_bytes(dims));
     }
     total
+}
+
+fn fa_detail_row_wire_bytes(dimensions: usize) -> usize {
+    73usize.saturating_add(dimensions.saturating_mul(20))
 }
 
 /// Folds balanced FrankenMining operational movements into one or more verified `FMT-POST-1`
@@ -374,7 +376,7 @@ pub fn fold_slot(
 
     let mut groups: Vec<(String, Vec<&SourceMovement>)> = Vec::new();
     for (cc, cc_moves) in by_cc {
-        if fits_split_batch(req, groups.len(), &cc_moves)? {
+        if fitting_split_prefix(req, groups.len(), &cc_moves)? == cc_moves.len() {
             groups.push((format!("cc:{cc}"), cc_moves));
             continue;
         }
@@ -384,41 +386,32 @@ pub fn fold_slot(
             by_prod.entry(m.product.as_str()).or_default().push(m);
         }
         for (prod, prod_moves) in by_prod {
-            if fits_split_batch(req, groups.len(), &prod_moves)? {
+            if fitting_split_prefix(req, groups.len(), &prod_moves)? == prod_moves.len() {
                 groups.push((format!("cc:{cc}/prod:{prod}"), prod_moves));
                 continue;
             }
             // Overflow split step 3: pack whole balanced movements greedily (never splitting a
             // single movement or inserting a plug).
-            let mut chunk: Vec<&SourceMovement> = Vec::new();
-            let mut chunk_idx = 0usize;
-            for m in prod_moves {
-                chunk.push(m);
-                if fits_split_batch(req, groups.len(), &chunk)? {
-                    continue;
-                }
-                let _ = chunk.pop();
-                if !chunk.is_empty() {
-                    groups.push((
-                        format!("cc:{cc}/prod:{prod}/part:{chunk_idx}"),
-                        std::mem::take(&mut chunk),
+            let mut remaining = prod_moves.as_slice();
+            let mut chunk_idx = 0;
+            while let Some(first) = remaining.first() {
+                let fit = fitting_split_prefix(req, groups.len(), remaining)?;
+                if fit == 0 {
+                    return Err(Refusal::new(
+                        RefusalCode::NumericalCertificateFailed207,
+                        format!(
+                            "atomic movement '{}' alone exceeds workpaper limits (<= {MAX_DETAIL_ROWS} rows, <= {MAX_SUMMARY_LEGS} legs, <= {MAX_DETAIL_BYTES} FA wire bytes, <= {MAX_PROOFS_PER_ROW} proofs per row)",
+                            first.movement_id
+                        ),
                     ));
-                    chunk_idx += 1;
-                    chunk.push(m);
-                    if fits_split_batch(req, groups.len(), &chunk)? {
-                        continue;
-                    }
                 }
-                return Err(Refusal::new(
-                    RefusalCode::NumericalCertificateFailed207,
-                    format!(
-                        "atomic movement '{}' alone exceeds FA detail limits (<= {MAX_DETAIL_ROWS} rows, <= {MAX_SUMMARY_LEGS} legs, <= {MAX_DETAIL_BYTES} B)",
-                        m.movement_id
-                    ),
+                let (chunk, rest) = remaining.split_at(fit);
+                groups.push((
+                    format!("cc:{cc}/prod:{prod}/part:{chunk_idx}"),
+                    chunk.to_vec(),
                 ));
-            }
-            if !chunk.is_empty() {
-                groups.push((format!("cc:{cc}/prod:{prod}/part:{chunk_idx}"), chunk));
+                remaining = rest;
+                chunk_idx += 1;
             }
         }
     }
@@ -1118,13 +1111,91 @@ fn split_idempotency_key(req: &FoldSlotRequest, index: usize) -> Result<String, 
     )
 }
 
-fn fits_split_batch(
+fn fitting_split_prefix(
     req: &FoldSlotRequest,
     index: usize,
     movements: &[&SourceMovement],
-) -> Result<bool, Refusal> {
+) -> Result<usize, Refusal> {
     let key = split_idempotency_key(req, index)?;
-    Ok(try_build_bounded_batch(req, &key, &key, "probe", movements)?.is_some())
+    Ok(match group_bounded_rows(req, &key, movements) {
+        BatchRows::Fits { .. } => movements.len(),
+        BatchRows::Overflow { fit } => fit,
+    })
+}
+
+struct Contrib<'a> {
+    ledger_batch_digest: Digest32,
+    movement_id: &'a str,
+    line_seq: u32,
+    amount_minor: i128,
+}
+
+type RowGroupKey<'a> = (LegKey, Option<(Digest32, &'a str, u32)>);
+
+enum BatchRows<'a> {
+    Fits {
+        groups: BTreeMap<RowGroupKey<'a>, Vec<Contrib<'a>>>,
+        wire_bytes: usize,
+    },
+    Overflow {
+        // Exclude the entire movement whose first non-fitting line was reached.
+        fit: usize,
+    },
+}
+
+fn group_bounded_rows<'a>(
+    req: &FoldSlotRequest,
+    batch_key: &str,
+    movements: &[&'a SourceMovement],
+) -> BatchRows<'a> {
+    let mut groups: BTreeMap<RowGroupKey<'_>, Vec<Contrib<'_>>> = BTreeMap::new();
+    let mut summary_keys = BTreeSet::new();
+    let mut wire_bytes = fa_external_detail_wire_bytes(&req.feed, batch_key, []);
+    for (index, movement) in movements.iter().enumerate() {
+        for line in &movement.lines {
+            let key = LegKey {
+                account: line.account.clone(),
+                side: line.side,
+                unit: line.unit.clone(),
+                dimensions: line.dimensions.clone(),
+            };
+            let slice_tag = match req.granularity {
+                FoldGranularity::AggregateByBucket => None,
+                FoldGranularity::PerMovementSlice => Some((
+                    line.ledger_batch_digest,
+                    movement.movement_id.as_str(),
+                    line.line_seq,
+                )),
+            };
+            let row_count = groups.len();
+            let contributions = match groups.entry((key, slice_tag)) {
+                Entry::Occupied(row) => row.into_mut(),
+                Entry::Vacant(row) => {
+                    let leg = &row.key().0;
+                    wire_bytes =
+                        wire_bytes.saturating_add(fa_detail_row_wire_bytes(leg.dimensions.len()));
+                    summary_keys.insert(leg.clone());
+                    if row_count == MAX_DETAIL_ROWS
+                        || wire_bytes > MAX_DETAIL_BYTES
+                        || summary_keys.len() > MAX_SUMMARY_LEGS
+                    {
+                        return BatchRows::Overflow { fit: index };
+                    }
+                    row.insert(Vec::new())
+                }
+            };
+            if contributions.len() == MAX_PROOFS_PER_ROW {
+                return BatchRows::Overflow { fit: index };
+            }
+            contributions.push(Contrib {
+                ledger_batch_digest: line.ledger_batch_digest,
+                movement_id: movement.movement_id.as_str(),
+                line_seq: line.line_seq,
+                amount_minor: line.amount_minor,
+            });
+        }
+    }
+    BatchRows::Fits { groups, wire_bytes }
 }
 
 fn try_build_bounded_batch(
@@ -1134,60 +1205,16 @@ fn try_build_bounded_batch(
     split_label: &str,
     movements: &[&SourceMovement],
 ) -> Result<Option<FoldedBatch>, Refusal> {
-    // Group leaves either by LegKey (AggregateByBucket) or by (movement_id, line_seq, LegKey)
-    // (PerMovementSlice).
-    struct Contrib<'a> {
-        ledger_batch_digest: Digest32,
-        movement_id: &'a str,
-        line_seq: u32,
-        amount_minor: i128,
-    }
-
-    type RowGroupKey<'a> = (LegKey, Option<(&'a str, u32)>);
-
-    let mut row_groups: BTreeMap<RowGroupKey<'_>, Vec<Contrib<'_>>> = BTreeMap::new();
-    for m in movements {
-        for line in &m.lines {
-            let key = LegKey {
-                account: line.account.clone(),
-                side: line.side,
-                unit: line.unit.clone(),
-                dimensions: line.dimensions.clone(),
-            };
-            let slice_tag = match req.granularity {
-                FoldGranularity::AggregateByBucket => None,
-                FoldGranularity::PerMovementSlice => Some((m.movement_id.as_str(), line.line_seq)),
-            };
-            row_groups
-                .entry((key, slice_tag))
-                .or_default()
-                .push(Contrib {
-                    ledger_batch_digest: line.ledger_batch_digest,
-                    movement_id: m.movement_id.as_str(),
-                    line_seq: line.line_seq,
-                    amount_minor: line.amount_minor,
-                });
-        }
-    }
-
-    if row_groups.len() > MAX_DETAIL_ROWS {
+    let BatchRows::Fits { groups, wire_bytes } = group_bounded_rows(req, batch_key, movements)
+    else {
         return Ok(None);
-    }
-
-    let wire_bytes = fa_external_detail_wire_bytes(
-        &req.feed,
-        batch_key,
-        row_groups.keys().map(|(k, _)| k.dimensions.len()),
-    );
-    if wire_bytes > MAX_DETAIL_BYTES {
-        return Ok(None);
-    }
+    };
 
     let mut summary_map: BTreeMap<LegKey, i128> = BTreeMap::new();
-    let mut rows = Vec::with_capacity(row_groups.len());
+    let mut rows = Vec::with_capacity(groups.len());
     let mut used_units = BTreeMap::new();
 
-    for ((key, _slice_tag), mut contribs) in row_groups {
+    for ((key, _slice_tag), mut contribs) in groups {
         contribs.sort_by(|a, b| {
             a.ledger_batch_digest
                 .cmp(&b.ledger_batch_digest)
@@ -1263,10 +1290,6 @@ fn try_build_bounded_batch(
             amount_minor: row_total,
             leaf_proofs,
         });
-    }
-
-    if summary_map.len() > MAX_SUMMARY_LEGS {
-        return Ok(None);
     }
 
     // Sort detail rows strictly ascending by `source_digest` per FA `external_subledger.rs:109`.
@@ -1579,6 +1602,75 @@ mod tests {
                 },
             ],
         }
+    }
+
+    #[test]
+    fn test_per_slice_rows_keep_batch_local_sequences_distinct() {
+        let req = usd_request(FoldGranularity::PerMovementSlice);
+        let mut movement = balanced_pair("first", "CC1", "AU", "1410", "1000", 40, vec![]);
+        let second = balanced_pair("second", "CC1", "AU", "1410", "1000", 60, vec![]);
+        movement.lines.extend(second.lines);
+
+        let folded = fold_slot(&req, std::slice::from_ref(&movement)).expect("balanced slices");
+        let batch = &folded.batches[0];
+        assert_eq!(batch.rows.len(), 4);
+        let sources: BTreeSet<_> = batch
+            .rows
+            .iter()
+            .map(|row| {
+                assert_eq!(row.leaf_proofs.len(), 1);
+                let proof = &row.leaf_proofs[0];
+                (
+                    proof.ledger_batch_digest,
+                    proof.line_seq,
+                    proof.amount_minor,
+                )
+            })
+            .collect();
+        assert_eq!(
+            sources,
+            movement
+                .lines
+                .iter()
+                .map(|line| (line.ledger_batch_digest, line.line_seq, line.amount_minor))
+                .collect()
+        );
+        assert_eq!(batch.summary_legs.len(), 2);
+        assert!(batch.summary_legs.iter().all(|leg| leg.amount_minor == 100));
+        let frame = encode_fmt_post_1(batch).expect("encode");
+        assert_eq!(&decode_fmt_post_1(&frame).expect("decode"), batch);
+
+        movement.lines.reverse();
+        assert_eq!(fold_slot(&req, &[movement]).expect("reverse lines"), folded);
+    }
+
+    #[test]
+    fn test_split_capacity_counts_proofs_and_keeps_whole_movements() {
+        let req = usd_request(FoldGranularity::AggregateByBucket);
+        let mut bulk = balanced_pair("bulk", "CC1", "AU", "1410", "1000", 1, vec![]);
+        let next = balanced_pair("next", "CC1", "AU", "1410", "1000", 1, vec![]);
+        bulk.lines[1].amount_minor = i128::try_from(MAX_PROOFS_PER_ROW).unwrap();
+        let debit = bulk.lines[0].clone();
+        bulk.lines
+            .extend((2..=MAX_PROOFS_PER_ROW).map(|sequence| SourceLine {
+                line_seq: u32::try_from(sequence).unwrap(),
+                ..debit.clone()
+            }));
+        let movements = [bulk, next];
+        validate_movements(&req, &movements).expect("both movements balance");
+
+        let [bulk, next] = movements.each_ref();
+        let key = split_idempotency_key(&req, 0).expect("split key");
+        let BatchRows::Fits { groups, .. } = group_bounded_rows(&req, &key, &[bulk]) else {
+            panic!("exact proof count should fit");
+        };
+        assert_eq!(groups.len(), 2);
+        assert_eq!(
+            groups.values().map(Vec::len).max(),
+            Some(MAX_PROOFS_PER_ROW)
+        );
+        assert_eq!(fitting_split_prefix(&req, 0, &[bulk, next]).unwrap(), 1);
+        assert_eq!(fitting_split_prefix(&req, 1, &[next]).unwrap(), 1);
     }
 
     #[test]
