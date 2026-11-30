@@ -818,7 +818,7 @@ fn persistence(
                 .iter()
                 .filter(|v| number(&v.value).is_some_and(|n| n.signum() > 0))
                 .chain(std::iter::once(&point_value).filter(|v| number(&v.value).is_some()))
-                .filter_map(|v| v.basis.map(SeriesOwnershipBasis::from))
+                .filter_map(|v| v.printed_basis.map(SeriesOwnershipBasis::from))
                 .collect::<BTreeSet<_>>();
             if bases.len() > 1 {
                 basis_refusal = Some(format!(
@@ -1169,7 +1169,7 @@ impl Guidance {
                 },
                 true,
             )?;
-            let compatible = match point_value.basis {
+            let compatible = match point_value.printed_basis {
                 Some(OwnershipBasis::Consolidated100) => basis_text == "100%",
                 Some(OwnershipBasis::Attributable { num, den, .. }) => {
                     basis_text.starts_with("attributable:")
@@ -1452,7 +1452,7 @@ fn resolve_inner(
                 let advance_cost = !capex && rules.target_quarter.is_some();
                 let use_point = capex || advance_cost;
                 let comparison_basis = |cell: &Lookup| {
-                    if advance_cost {
+                    if use_point {
                         cell.printed_basis
                     } else {
                         cell.basis

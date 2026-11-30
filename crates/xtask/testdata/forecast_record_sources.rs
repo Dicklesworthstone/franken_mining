@@ -208,6 +208,15 @@ fn capital_observation(
     let mut profile = fmine_public::synthetic::synthetic_profile();
     profile.sources.clear();
     profile.subject_statuses.clear();
+    profile
+        .printed_share_corrections
+        .push(fmine_registry::sources::PrintedShareCorrection {
+            subject: "Site A".into(),
+            printed: "50".into(),
+            num: 3,
+            den: 4,
+            evidence: "DESIGN: invented correction from 50% to 75%".into(),
+        });
     if let Some(kind) = status {
         profile.subject_statuses.push(SubjectStatus {
             subject: "Site A".into(),
@@ -465,6 +474,13 @@ fn capex_persistence_orders_signed_bounds_and_refuses_gaps_and_ownership_drift()
     );
     sources.observations[1] =
         capital_observation("2030Q2", period(2030, 2), &target, "50", "75%", None);
+    let halfway = sources.observations[0].keyed.as_ref().unwrap();
+    let three_quarters = sources.observations[1].keyed.as_ref().unwrap();
+    assert_eq!(
+        SeriesOwnershipBasis::from(halfway.key.ownership_basis),
+        SeriesOwnershipBasis::from(three_quarters.key.ownership_basis)
+    );
+    assert_ne!(halfway.printed_basis, three_quarters.printed_basis);
     let drift = persistence(&mut sources, &rules, &target, &rule).unwrap();
     assert!(
         matches!(&drift["Site A"], Availability::Unavailable(why) if why.contains("ownership"))
@@ -1615,7 +1631,7 @@ fn latest_guidance_requires_agreement_and_converts_its_own_share_before_subtract
 }
 
 #[test]
-fn advance_cost_score_compares_ownership_to_the_frozen_point() {
+fn advance_score_compares_printed_cost_and_capex_ownership_to_the_frozen_point() {
     let root = std::env::temp_dir().join(format!(
         "fmine-advance-basis-{}-{}",
         std::process::id(),
@@ -1642,7 +1658,7 @@ fn advance_cost_score_compares_ownership_to_the_frozen_point() {
         ),
         ("actual.xlsx", "2031Q1", "March 31", 2031, 50, "2031-04-02"),
     ] {
-        let bytes = build_minimal_xlsx(&[MinimalSheet {
+        let qtd = MinimalSheet {
             name: "QTD".into(),
             hidden: false,
             cells: vec![
@@ -1658,7 +1674,30 @@ fn advance_cost_score_compares_ownership_to_the_frozen_point() {
                 ("A5".into(), MinimalCell::Text(format!("Site A ({share}%)"))),
                 ("B5".into(), MinimalCell::Number(1200.0)),
             ],
-        }]);
+        };
+        let capital_share = if file == "actual.xlsx" { 25 } else { share };
+        let capex = MinimalSheet {
+            name: "Minestats1".into(),
+            hidden: false,
+            cells: vec![
+                (
+                    "B2".into(),
+                    MinimalCell::Text(format!("Site A ({capital_share}%)")),
+                ),
+                (
+                    "A3".into(),
+                    MinimalCell::Text("For the three months ended".into()),
+                ),
+                ("B3".into(), MinimalCell::Number(f64::from(year))),
+                (
+                    "A4".into(),
+                    MinimalCell::Text("Capital expenditures ($ millions)".into()),
+                ),
+                ("A5".into(), MinimalCell::Text("Minesite sustaining".into())),
+                ("B5".into(), MinimalCell::Number(6.0)),
+            ],
+        };
+        let bytes = build_minimal_xlsx(&[qtd, capex]);
         std::fs::write(root.join("corpus").join(file), &bytes).unwrap();
         let doc = input(file, &bytes, published);
         registry.push_str(&format!(
@@ -1674,10 +1713,14 @@ fn advance_cost_score_compares_ownership_to_the_frozen_point() {
     let mut rules =
         record::parse_rules(include_str!("../../../forecasts/fy2026/rules.toml")).unwrap();
     rules.issuer = "synthetic".into();
-    rules.targets = vec![Target {
-        outcome: Outcome::QuarterQtd,
-        ..target(false)
-    }];
+    let capex = capex_target("capex_sustaining_usd_m");
+    rules.targets = vec![
+        Target {
+            outcome: Outcome::QuarterQtd,
+            ..target(false)
+        },
+        capex.clone(),
+    ];
     rules.sites.truncate(1);
     rules.sites[0].name = "Site A".into();
     rules
@@ -1695,6 +1738,15 @@ fn advance_cost_score_compares_ownership_to_the_frozen_point() {
             *point = Quarter { year: 2030, q: 3 };
         }
     }
+    let capex_persistence = rules
+        .baselines
+        .iter()
+        .find(|baseline| matches!(baseline.kind, BaselineKind::Persistence { .. }))
+        .unwrap();
+    rules.baselines.push(BaselineRule {
+        target: capex.id,
+        ..capex_persistence.clone()
+    });
     rules.target_quarter = Some(Quarter { year: 2031, q: 1 });
     rules.dates = record::RecordDates {
         nowcast_from: parse_utc("2031-01-01T00:00:00Z").unwrap(),
@@ -1714,6 +1766,11 @@ fn advance_cost_score_compares_ownership_to_the_frozen_point() {
             .contains("\"basis\":\"attributable:1/4\",\"printed_basis\":\"attributable:1/2\"")
     );
     assert!(resolved.evidence_json.contains("\"basis_changed\":false,\"reference_basis\":\"attributable:1/2\",\"outcome_basis\":\"attributable:1/2\""));
+    assert!(resolved.evidence_json.contains("\"basis_changed\":true,\"reference_basis\":\"attributable:1/2\",\"outcome_basis\":\"attributable:1/4\""));
+    assert!(matches!(
+        &resolved.outcomes[1].value,
+        Availability::Unavailable(reason) if reason.contains("same printed ownership")
+    ));
     assert!(
         resolved
             .evidence_markdown
