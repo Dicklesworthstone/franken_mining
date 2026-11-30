@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use crate::fa_client::{FaRunner, FadGuard, TempDirGuard, write_file};
+use crate::fa_client::{CmdResult, FaRunner, FadGuard, TempDirGuard, write_file};
 use crate::json::JsonVal;
 
 /// Strict, non-inflating verdict for each `FA-ACC-*` acceptance check.
@@ -1948,89 +1948,27 @@ fn run_fa_acc_12(runner: &mut FaRunner, cfg: &SuiteConfig) -> AccResult {
             Err(e) => return fail("FA-ACC-12", "Kill fad between dry-run and commit", e),
         };
         let stale_code = stale.refusal_code().unwrap_or("none").to_string();
-        let fresh_hex = stale
+        let fresh_plan = stale
             .first_data()
             .and_then(|d| d.get("detail"))
-            .and_then(|d| d.get("fresh_plan"))
-            .and_then(|f| f.get("bytes"))
-            .and_then(JsonVal::as_str)
-            .unwrap_or("")
-            .to_string();
-        if stale.exit_code != 6 || stale_code != "FA-REF-034" || fresh_hex.is_empty() {
-            fad2.stop();
+            .and_then(|d| d.get("fresh_plan"));
+        let Some(fresh_plan) =
+            fresh_plan.filter(|_| stale.exit_code == 6 && stale_code == "FA-REF-034")
+        else {
             return fail(
                 "FA-ACC-12",
                 "Kill fad between dry-run and commit",
                 format!(
-                    "seed {seed} stale commit expected FA-REF-034 exit 6 with fresh_plan, got exit {} ({stale_code}), fresh_len={}",
-                    stale.exit_code,
-                    fresh_hex.len()
+                    "seed {seed} stale commit expected FA-REF-034 exit 6 with fresh_plan, got exit {} ({stale_code})",
+                    stale.exit_code
                 ),
             );
-        }
-
-        // Commit fresh plan, then replay the exact same commit to prove zero duplicates.
-        let commit1 = match runner.fa_book(
-            &tb.book,
-            &["commit", "--plan", "-", "--via", "fad"],
-            Some(fresh_hex.as_bytes()),
-        ) {
-            Ok(r) => r,
-            Err(e) => return fail("FA-ACC-12", "Kill fad between dry-run and commit", e),
         };
-        let commit2 = match runner.fa_book(
-            &tb.book,
-            &["commit", "--plan", "-", "--via", "fad"],
-            Some(fresh_hex.as_bytes()),
-        ) {
-            Ok(r) => r,
-            Err(e) => return fail("FA-ACC-12", "Kill fad between dry-run and commit", e),
-        };
-        fad2.stop();
-
-        let rec1 = commit1
-            .first_data()
-            .and_then(|d| d.get("already_recorded"))
-            .and_then(JsonVal::as_bool);
-        let rec2 = commit2
-            .first_data()
-            .and_then(|d| d.get("already_recorded"))
-            .and_then(JsonVal::as_bool);
-        let vid1 = commit1
-            .first_data()
-            .and_then(|d| d.get("vid"))
-            .and_then(JsonVal::as_str);
-        let vid2 = commit2
-            .first_data()
-            .and_then(|d| d.get("vid"))
-            .and_then(JsonVal::as_str);
-        let seq1 = commit1
-            .events
-            .first()
-            .and_then(|e| e.get("coordinate"))
-            .and_then(|c| c.get("known_at"))
-            .and_then(JsonVal::as_i64);
-        let seq2 = commit2
-            .events
-            .first()
-            .and_then(|e| e.get("coordinate"))
-            .and_then(|c| c.get("known_at"))
-            .and_then(JsonVal::as_i64);
-        if commit1.exit_code != 0
-            || commit2.exit_code != 0
-            || rec1 == Some(true)
-            || rec2 != Some(true)
-            || vid1.is_none()
-            || vid1 != vid2
-            || seq1 != seq2
-        {
+        if let Err(e) = check_publication_after_crash(runner, &tb, fad2, fresh_plan) {
             return fail(
                 "FA-ACC-12",
-                "Kill fad between dry-run and commit",
-                format!(
-                    "seed {seed} replan commit=({}, {}), rec=({rec1:?},{rec2:?}), vid=({vid1:?},{vid2:?}), seq=({seq1:?},{seq2:?})",
-                    commit1.exit_code, commit2.exit_code
-                ),
+                "Kill fad before and after commit -> one publication",
+                format!("seed {seed}: {e}"),
             );
         }
     }
@@ -2040,22 +1978,164 @@ fn run_fa_acc_12(runner: &mut FaRunner, cfg: &SuiteConfig) -> AccResult {
     } else {
         Verdict::Partial
     };
-    let evidence = if seeds >= 1_000 {
-        format!(
-            "{seeds}/{seeds} live SIGKILL crash cycles passed: stale plan refused FA-REF-034 (exit 6) with fresh_plan, replan committed cleanly, retry returned already_recorded=true (0 duplicates)."
-        )
-    } else {
-        format!(
-            "{seeds}/{seeds} live OS SIGKILL crash-and-replan cycles passed (FA-REF-034 exit 6 -> fresh_plan commit -> already_recorded=true, 0 duplicates); full 1,000-seed LabRuntime campaign runs in M3 `fmine-fa-bridge` (re-run with `--crash-seeds 1000` for 1,000 live OS kills)."
-        )
-    };
+    let mut evidence = format!(
+        "{seeds}/{seeds} live two-crash cycles passed. FA refused the stale plan with FA-REF-034 (exit 6). Post-publication recovery found the entry and the exact replay returned the original receipt at the same trunk head (0 duplicates)."
+    );
+    if verdict == Verdict::Partial {
+        evidence.push_str(" The full campaign requires 1,000 seeds.");
+    }
     AccResult {
         id: "FA-ACC-12",
-        title: "Kill fad between dry-run and commit -> replan, no dup",
+        title: "Kill fad before and after commit -> one publication",
         verdict,
         evidence,
         metrics: vec![("live_sigkill_cycles".to_string(), seeds.to_string())],
     }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct CommitPublication<'a> {
+    book: &'a str,
+    vid: &'a str,
+    entry_digest: &'a str,
+    plan_digest: &'a str,
+    certificate_digest: &'a str,
+    recorded_at: i64,
+    head: i64,
+}
+
+fn commit_publication(reply: &CmdResult, replay: bool) -> Option<CommitPublication<'_>> {
+    let [event] = reply.events.as_slice() else {
+        return None;
+    };
+    let data = event.get("data")?;
+    let coordinate = event.get("coordinate")?;
+    let period = data.get("period")?;
+    let expected_period = if replay {
+        matches!(period, JsonVal::Null)
+    } else {
+        period.as_str() == Some("FY2026-P03")
+    };
+    if reply.exit_code != 0
+        || event.get("event")?.as_str()? != "plan_committed"
+        || coordinate.get("branch")?.as_str()? != "trunk"
+        || data.get("already_recorded")?.as_bool()? != replay
+        || !expected_period
+    {
+        return None;
+    }
+    let head = coordinate.get("known_at")?.as_i64()?;
+    let recorded_at = data.get("recorded_at")?.as_i64()?;
+    if recorded_at <= 0 || recorded_at > head {
+        return None;
+    }
+    let valid_hex = |value: &str, digits| {
+        value.len() == digits
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    };
+    let book = event.get("book")?.as_str()?;
+    let vid = data.get("vid")?.as_str()?;
+    let entry_digest = data.get("entry_digest")?.as_str()?;
+    let plan_digest = data.get("plan_digest")?.as_str()?;
+    let certificate_digest = data.get("certificate_digest")?.as_str()?;
+    if !valid_hex(book, 32)
+        || !valid_hex(vid, 32)
+        || ![entry_digest, plan_digest, certificate_digest]
+            .into_iter()
+            .all(|value| valid_hex(value, 64))
+    {
+        return None;
+    }
+    Some(CommitPublication {
+        book,
+        vid,
+        entry_digest,
+        plan_digest,
+        certificate_digest,
+        recorded_at,
+        head,
+    })
+}
+
+fn check_publication_after_crash(
+    runner: &mut FaRunner,
+    tb: &TestBook,
+    fad: FadGuard,
+    fresh_plan: &JsonVal,
+) -> Result<(), String> {
+    let bytes = fresh_plan
+        .get("bytes")
+        .and_then(JsonVal::as_str)
+        .filter(|bytes| !bytes.is_empty())
+        .ok_or("FA did not return fresh plan bytes")?;
+    let args = ["commit", "--plan", "-", "--via", "fad"];
+    let first = runner.fa_book(&tb.book, &args, Some(bytes.as_bytes()))?;
+    let publication = commit_publication(&first, false).ok_or_else(|| {
+        format!(
+            "invalid first commit acknowledgement (exit {}): {}",
+            first.exit_code, first.stderr
+        )
+    })?;
+    if fresh_plan.get("plan_digest").and_then(JsonVal::as_str) != Some(publication.plan_digest)
+        || fresh_plan
+            .get("certificate_digest")
+            .and_then(JsonVal::as_str)
+            != Some(publication.certificate_digest)
+        || !fresh_plan
+            .get("snapshot_seq")
+            .and_then(JsonVal::as_i64)
+            .is_some_and(|seq| seq < publication.recorded_at)
+    {
+        return Err(
+            "first commit receipt disagrees with the fresh plan identity or snapshot".into(),
+        );
+    }
+
+    // Keep the first acknowledgement as the oracle, then crash before doing any
+    // reconciliation or retry. The recovery request uses the same sealed bytes.
+    fad.hard_kill()?;
+    let reopened = FadGuard::spawn(&runner.bins.fad, &tb.book, &tb.root)?;
+    let lookup = runner.fa_book(
+        &tb.book,
+        &["entry", "show", publication.vid, "--via", "fad"],
+        None,
+    )?;
+    let [event] = lookup.events.as_slice() else {
+        return Err(format!(
+            "unexpected entry lookup envelope count (exit {})",
+            lookup.exit_code
+        ));
+    };
+    let data = event.get("data").ok_or("entry lookup has no data")?;
+    let coordinate = event
+        .get("coordinate")
+        .ok_or("entry lookup has no coordinate")?;
+    if lookup.exit_code != 0
+        || event.get("event").and_then(JsonVal::as_str) != Some("entry")
+        || event.get("book").and_then(JsonVal::as_str) != Some(publication.book)
+        || coordinate.get("branch").and_then(JsonVal::as_str) != Some("trunk")
+        || coordinate.get("known_at").and_then(JsonVal::as_i64) != Some(publication.head)
+        || data.get("found").and_then(JsonVal::as_bool) != Some(true)
+        || data.get("vid").and_then(JsonVal::as_str) != Some(publication.vid)
+        || data.get("entry_digest").and_then(JsonVal::as_str) != Some(publication.entry_digest)
+        || data.get("recorded_at").and_then(JsonVal::as_i64) != Some(publication.recorded_at)
+    {
+        return Err(format!(
+            "reopened ledger disagrees with the publication (lookup exit {})",
+            lookup.exit_code
+        ));
+    }
+    let replay = runner.fa_book(&tb.book, &args, Some(bytes.as_bytes()))?;
+    if commit_publication(&replay, true).as_ref() != Some(&publication) {
+        return Err(format!(
+            "replay changed or lost the original publication (exit {}): {}",
+            replay.exit_code, replay.stderr
+        ));
+    }
+    reopened.stop();
+    Ok(())
 }
 
 fn run_fa_acc_13(runner: &mut FaRunner) -> AccResult {
