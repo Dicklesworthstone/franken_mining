@@ -792,8 +792,7 @@ mod tests {
         }];
         let resolve = |manifest: &RecordManifest| {
             history(Path::new(""), &profile, point, point, Some(manifest))
-                .err()
-                .expect("fixture body is intentionally absent")
+                .expect_err("fixture body is intentionally absent")
         };
         let reason = vec!["unopened.xlsx is absent from the frozen persistence inputs".to_string()];
         assert_eq!(resolve(&manifest), reason);
