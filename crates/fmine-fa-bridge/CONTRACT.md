@@ -7,7 +7,7 @@ The Bullion accounting bridge (`§21.3`, `ADR-ERP-MIRROR-01`, `bd-l7mc`): enforc
 - **Layer:** V
 - **Subsystem:** Bullion
 - **LOC budget:** 15,000 planned / 17,000 ceiling
-- **Allowed Module Families:** `["automaton", "client", "erp_match", "merkle_fold", "token", "trunk_guard"]`
+- **Allowed Module Families:** `["automaton", "client", "erp_match", "merkle_fold", "outbox", "token", "trunk_guard"]`
 
 ## 2. Inputs
 - Validated `BookRow` entries from `fmine_registry::books::BooksRegistry` (`franken_accounting/registries/books.toml`, `schema_version = 1`).
@@ -56,6 +56,13 @@ The Bullion accounting bridge (`§21.3`, `ADR-ERP-MIRROR-01`, `bd-l7mc`): enforc
   with an independently trusted digest. `ExternalPostIntent::restore_plan` checks both inputs,
   the registered book scope and the sealed plan and certificate digests. Its result can feed receipt
   verification or readback after restart.
+- DESIGN (BD-216). `outbox::stage_original` writes an FA-mode Original draft to an existing
+  operator-controlled Unix directory. The record is an Ed25519 signature followed by the S0 FOUT
+  frame. The idempotency key determines its file name. Under an exclusive file lock, exact
+  retries sync the existing record or complete its matching prefix. Conflicting bytes refuse.
+  Lock contention returns a retryable error for the same key.
+  `outbox::load_original` holds a reader lock, verifies the caller's trusted public key and
+  book scope, and restores the exact draft for the existing FA planning path.
 - Deterministic 12-character RFC 4648 base32 origin `Token`s (`"FM"` + 10 base32 chars = 50 bits of `BLAKE3`) from `issue_token`.
 - `MatchReport` from `match_period` / `match_period_with_attestations`, carrying all 10 `MatchState`s, advisory `Proposal`s, explicit `ReversalLink`s, per-account exact `AccountI2` bridges, and structured JSON debug log lines. No `Claim`s are emitted directly.
 
@@ -96,11 +103,13 @@ Command-planning gate (`FaCommand` / `Refusal`) and deterministic reconciliation
 - The default command entry points use the plan's 120-second debug allowance. Deployment must
   bind the FA executable, book and issued token. Pinned live FA and daemon conformance and the
   enterprise commit invocation remain open (`BD-215`). Signed intent outbox remains open (`BD-216`).
-- Recording immutable `ledger_of_record` mode in the book's first outbox record (`BD-216`).
+- Book-level genesis and mode binding, operator key provisioning, and automated outbox replay
+  remain open (`BD-216`). The individual staged record is scoped to an FA-mode Original.
 - Verification of which SAP extract fields and lengths survive in pilot extracts (`OPEN` until pilot extracts exist).
 - Dedicated 1xx refusal number for rule `I3` (`OPEN`, `BD-328`; currently emits active 1xx `FMINE-REF-101`, exit `3`).
 
 ## 11. Public API
+- `outbox::{stage_original, load_original, OutboxError}`
 - Re-exports from `fmine-registry`: `BookRow`, `BooksRegistry`, `LedgerOfRecord`.
 - `automaton::{AutomatonMode, ModeScope, StateKind, StateSpec, TransitionSpec, AutomatonLoadError, PostingAutomaton, ObligationCounts, ObligationLedger, TransitionLogEntry, SlotRuntime, A1Report, POSTING_AUTOMATON_REL_PATH, AUTOMATON_SCHEMA_VERSION, check_a1}`.
 - `trunk_guard::{TrunkChannel, TrunkPostIntent, FaCommand, FA_MAX_IDEMPOTENCY_KEY_BYTES, plan_trunk_post}`.

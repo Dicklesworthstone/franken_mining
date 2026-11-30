@@ -8,6 +8,7 @@ publish = false
 description = "Posting-slot automaton over fa --json, ERP-mode single-channel trunk guard, and origin-token reconciliation (ADR-ERP-MIRROR-01, bd-l7mc)."
 
 [dependencies]
+ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["zeroize"] }
 fmine-core = { path = "../fmine-core" }
 fmine-evidence = { path = "../fmine-evidence" }
 fmine-io = { path = "../fmine-io" }

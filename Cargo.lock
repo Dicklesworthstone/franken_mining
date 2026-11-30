@@ -486,6 +486,7 @@ dependencies = [
  "fiat-crypto",
  "rustc_version",
  "subtle",
+ "zeroize",
 ]
 
 [[package]]
@@ -583,6 +584,7 @@ dependencies = [
  "sha2 0.10.9",
  "signature",
  "subtle",
+ "zeroize",
 ]
 
 [[package]]
@@ -808,6 +810,7 @@ dependencies = [
 name = "fmine-fa-bridge"
 version = "0.1.0"
 dependencies = [
+ "ed25519-dalek",
  "fmine-core",
  "fmine-evidence",
  "fmine-io",

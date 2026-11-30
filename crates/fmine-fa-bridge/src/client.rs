@@ -9,6 +9,7 @@ use std::process::ExitStatus;
 use std::time::Duration;
 
 use fmine_core::hash::{Digest32, blake3_hash};
+use fmine_core::outbox::FaOutboxIntent;
 use fmine_evidence::{Refusal, RefusalCode};
 use fmine_io::omf::json::{self, Json};
 use fmine_registry::books::{BookRow, LedgerOfRecord};
@@ -240,6 +241,74 @@ pub struct CommitReceipt {
 }
 
 impl ExternalPostIntent {
+    pub(crate) fn outbox_frame<'a>(
+        &'a self,
+        book: &'a BookRow,
+    ) -> Result<FaOutboxIntent<'a>, FaClientError> {
+        external_slot_period(book, &self.trunk.idempotency_key)?;
+        plan_trunk_post(book, TrunkChannel::BridgePost, &self.trunk)
+            .map_err(FaClientError::Admission)?;
+        Ok(FaOutboxIntent {
+            book: &book.book_id,
+            site: &book.site,
+            legal_entity: &book.legal_entity,
+            period: &self.trunk.period,
+            key: &self.trunk.idempotency_key,
+            date: &self.effective_date,
+            native_book: self.native_book,
+            workpaper_digest: self.trunk.workpaper_digest,
+            json: &self.json,
+        })
+    }
+
+    pub(crate) fn from_outbox_frame(
+        book: &BookRow,
+        key: &str,
+        record: FaOutboxIntent<'_>,
+    ) -> Result<Self, FaClientError> {
+        let period = external_slot_period(book, key)?;
+        if record.book != book.book_id
+            || record.site != book.site
+            || record.legal_entity != book.legal_entity
+            || record.key != key
+            || record.period != period
+        {
+            return Err(FaClientError::Admission(Refusal::new(
+                RefusalCode::BasisMismatch105,
+                "signed outbox intent disagrees with its registered book or slot",
+            )));
+        }
+        let json = json::parse(record.json.as_bytes())
+            .map_err(|_| FaClientError::InvalidInput("invalid signed outbox intent JSON"))?;
+        if text(&json, "idempotency_key") != Some(key)
+            || text(&json, "class") != Some("Original")
+            || text(&json, "effective_date") != Some(record.date)
+            || json.get("intents").is_some()
+            || !text(&json, "external_subledger")
+                .and_then(|value| value.strip_prefix("D:"))
+                .is_some_and(|oid| decode_hex(oid, 32).is_some())
+        {
+            return Err(FaClientError::InvalidInput(
+                "signed outbox draft disagrees with its Original intent",
+            ));
+        }
+        let trunk = TrunkPostIntent {
+            book_id: record.book.into(),
+            period: record.period.into(),
+            idempotency_key: record.key.into(),
+            intent_path: "-".into(),
+            workpaper_digest: record.workpaper_digest,
+        };
+        plan_trunk_post(book, TrunkChannel::BridgePost, &trunk)
+            .map_err(FaClientError::Admission)?;
+        Ok(Self {
+            trunk,
+            native_book: record.native_book,
+            effective_date: record.date.into(),
+            json: record.json.into(),
+        })
+    }
+
     #[must_use]
     pub fn trunk(&self) -> &TrunkPostIntent {
         &self.trunk
@@ -648,7 +717,7 @@ pub fn prepare_external_workpaper(
     workpaper_reply(exit, &result.output.stdout, batch)
 }
 
-fn external_slot_period<'a>(
+pub(crate) fn external_slot_period<'a>(
     book: &BookRow,
     idempotency_key: &'a str,
 ) -> Result<&'a str, FaClientError> {
@@ -1561,6 +1630,118 @@ case "$(cat)" in
         assert_ne!(
             digest,
             plan_checkpoint_digest(blake3_hash(b"other"), b"reply\n")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn signed_outbox_reopens_exact_intent_and_resumes_a_torn_record() {
+        use crate::outbox::{OutboxError, load_original, stage_original};
+        use ed25519_dalek::SigningKey;
+        use fmine_runtime::region::NodeRegion;
+
+        let cx = Cx::ambient_root()
+            .open::<NodeRegion>()
+            .open::<FinanceBridgeRegion>();
+        let root = std::env::temp_dir().join(format!(
+            "fmine-outbox-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let book = BookRow {
+            book_id: "SYN".into(),
+            site: "SITE".into(),
+            legal_entity: "SYN".into(),
+            ledger_of_record: LedgerOfRecord::Fa,
+        };
+        let batch = folded_parts().remove(0);
+        let prepared = workpaper_reply(0, detail_envelope(&batch, 0).as_bytes(), &batch).unwrap();
+        let draft = prepared.post_intent(&book, &[Digest32([2; 32])]).unwrap();
+        let another = prepared.post_intent(&book, &[Digest32([3; 32])]).unwrap();
+        let signer = SigningKey::from_bytes(&[31; 32]);
+        let trusted = signer.verifying_key();
+        let path = stage_original(&cx, &root, &book, &draft, &signer).unwrap();
+        let sealed = std::fs::read(&path).unwrap();
+        let key = &draft.trunk().idempotency_key;
+        assert_eq!(
+            load_original(&cx, &root, &book, key, &trusted).unwrap(),
+            draft
+        );
+        assert_eq!(
+            stage_original(&cx, &root, &book, &draft, &signer).unwrap(),
+            path
+        );
+        assert!(matches!(
+            stage_original(&cx, &root, &book, &another, &signer),
+            Err(OutboxError::Conflict)
+        ));
+        let locked = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        locked.try_lock().unwrap();
+        assert!(matches!(
+            load_original(&cx, &root, &book, key, &trusted),
+            Err(OutboxError::Busy)
+        ));
+        assert!(matches!(
+            stage_original(&cx, &root, &book, &draft, &signer),
+            Err(OutboxError::Busy)
+        ));
+        locked.unlock().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), sealed);
+        assert!(matches!(
+            load_original(
+                &cx,
+                &root,
+                &book,
+                key,
+                &SigningKey::from_bytes(&[47; 32]).verifying_key()
+            ),
+            Err(OutboxError::Signature)
+        ));
+        let wrong_entity = BookRow {
+            legal_entity: "OTHER".into(),
+            ..book.clone()
+        };
+        assert!(matches!(
+            load_original(&cx, &root, &wrong_entity, key, &trusted),
+            Err(OutboxError::Intent(_))
+        ));
+        let erp = BookRow {
+            ledger_of_record: LedgerOfRecord::Erp("sap".into()),
+            ..book.clone()
+        };
+        assert!(matches!(
+            stage_original(&cx, &root, &erp, &draft, &signer),
+            Err(OutboxError::Intent(_))
+        ));
+        assert!(matches!(
+            load_original(&cx, &root, &erp, key, &trusted),
+            Err(OutboxError::Intent(_))
+        ));
+
+        let restart = root.join("restart");
+        std::fs::create_dir(&restart).unwrap();
+        let interrupted = restart.join(path.file_name().unwrap());
+        std::fs::write(&interrupted, &sealed[..sealed.len() - 5]).unwrap();
+        assert!(matches!(
+            load_original(&cx, &restart, &book, key, &trusted),
+            Err(OutboxError::Signature)
+        ));
+        assert_eq!(
+            stage_original(&cx, &restart, &book, &draft, &signer).unwrap(),
+            interrupted
+        );
+        assert_eq!(std::fs::read(interrupted).unwrap(), sealed);
+        assert_eq!(
+            load_original(&cx, &restart, &book, key, &trusted).unwrap(),
+            draft
         );
     }
 

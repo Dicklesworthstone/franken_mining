@@ -7,6 +7,7 @@ pub mod codec;
 pub mod det;
 pub mod hash;
 pub mod id;
+pub mod outbox;
 pub mod plan_cert;
 pub mod rand;
 

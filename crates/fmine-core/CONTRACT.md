@@ -9,13 +9,16 @@ Three files are lifted from frankensim at `20463525d9775a18c1b237d2676f364f36717
 - **Layer:** S0
 - **Subsystem:** Bedrock
 - **LOC budget:** 12,000 planned / 14,000 ceiling
-- **Allowed Module Families:** `["id", "codec", "hash", "det", "rand", "anchor", "cert", "plan_cert"]`
+- **Allowed Module Families:** `["id", "codec", "hash", "det", "rand", "anchor", "cert", "plan_cert", "outbox"]`
 
 ## 2. Inputs
 Byte slices (hashing, frame decoding), ID strings (`ObjectId` parsing), `f64` arguments (`det`), `RngKey` 6-tuples `(seed_root, partition, domain, var_group, realization, brick)` (`rand`), and `LedgerAnchor` fields. It reads no files and no registries.
 
 ## 3. Outputs
 `Digest32` (BLAKE3, SHA-256, `mmr_parent`), `ObjectId` and its canonical text, `FMNE` frames (`Encoder::finish`), `f64` results, Philox blocks and Sobol/Owen points, and `LedgerAnchor` frames. None is a Claim.
+
+- DESIGN (BD-216). `FaOutboxIntent` frames the exact FA-mode Original draft and its slot and book
+  scope with the `FOUT` v1 tag. The bridge adds a 64-byte Ed25519 signature over this frame.
 
 ## 4. Invariants
 - A frame decodes only with its magic, tag, a supported version (N or N-1), in-bounds lengths, no trailing bytes and a matching CRC32C: `test_frame_roundtrip_and_tamper_detection`, `test_crc32c_iscsi_known_answer`.
@@ -53,6 +56,7 @@ Not applicable: the crate emits digests, identifiers and numbers, not Claims, so
 - No frame format uses `put_canonical_seq`/`get_canonical_seq` yet. `fmine-claim`'s reliance codec checks its Claim-id order by hand (`decode_claims`) and refuses disorder with FMINE-REF-107; moving it onto the shared reader would turn that into the 502 its codec errors map to, which is the reliance owner's call.
 
 ## 11. Public API
+- `outbox::{FaOutboxIntent, MAX_FA_OUTBOX_BYTES, signed_fa_outbox_bytes, split_signed_fa_outbox}`
 - `id::{PrefixKind, ObjectId, IdParseError}`
 - `codec::{MAGIC_FMNE, MAX_FRAME_BYTES, CodecError, Encoder, Decoder, crc32c}`
 - `hash::{Blake3, Digest32, blake3_hash, sha256, mmr_parent}`

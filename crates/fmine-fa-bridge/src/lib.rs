@@ -6,6 +6,7 @@ pub mod automaton;
 pub mod client;
 pub mod erp_match;
 pub mod merkle_fold;
+pub mod outbox;
 pub mod token;
 pub mod trunk_guard;
 
