@@ -586,6 +586,54 @@ fn capex_candidates_bind_three_quarterly_scopes_with_signed_and_zero_points() {
 }
 
 #[test]
+fn capex_candidates_refuse_printed_ownership_drift_hidden_by_a_registry_correction() {
+    let rules = capex_rules();
+    for point_share in ["50%", "75%"] {
+        let (mut registry, sources) = fixture(|q, sheet| {
+            capex_sheet(q, sheet);
+            if q == 3 {
+                replace_cell(
+                    sheet,
+                    "B2",
+                    MinimalCell::Text(format!("Site A ({point_share})")),
+                );
+            }
+        });
+        registry.push_str(
+            "\n[[printed_share_correction]]\nsubject = \"Site A\"\nprinted = \"50\"\nnum = 3\nden = 4\nevidence = \"DESIGN: invented correction from 50% to 75%\"\n",
+        );
+        let candidate = finish(
+            prepare(rules.as_bytes(), registry.as_bytes(), CUT).unwrap(),
+            sources,
+            2,
+        );
+        if point_share == "50%" {
+            let candidate = candidate.unwrap();
+            assert_eq!(candidate.candidate.exact_rows.len(), 6);
+            assert!(
+                candidate
+                    .observations
+                    .iter()
+                    .filter(|row| row.site == "Site A")
+                    .all(|row| {
+                        let claim = row.claim.as_ref().unwrap();
+                        SeriesOwnershipBasis::from(claim.key.ownership_basis)
+                            != SeriesOwnershipBasis::from(claim.printed_basis)
+                    })
+            );
+        } else {
+            let refusal = candidate.unwrap_err();
+            assert_eq!(refusal.code, RefusalCode::BasisMismatch105.as_str());
+            assert!(
+                refusal
+                    .what
+                    .contains("Site A capex_usd_m has changing ownership")
+            );
+        }
+    }
+}
+
+#[test]
 fn capex_candidates_refuse_wrong_scope_period_units_ownership_and_status_zeros() {
     let rules = capex_rules();
     for defect in 0..7 {

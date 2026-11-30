@@ -642,14 +642,22 @@ fn finish(
             let point_row = observations
                 .last()
                 .ok_or_else(|| source_error("missing point observation"))?;
-            if TargetMetric::from_target(target).is_some_and(|m| !m.is_production()) {
+            if let Some(metric) = TargetMetric::from_target(target)
+                && !metric.is_production()
+            {
                 let mut bases = BTreeSet::new();
                 for row in &observations[start..] {
                     if row.value.is_some_and(|x| {
                         x.signum() > 0 || row.role == "point" || prepared.model.is_additive()
                     }) && let Some(claim) = &row.claim
                     {
-                        bases.insert(SeriesOwnershipBasis::from(claim.key.ownership_basis));
+                        // Capital values use the displayed amount and its printed share together.
+                        let basis = if metric.is_capex() {
+                            claim.printed_basis
+                        } else {
+                            claim.key.ownership_basis
+                        };
+                        bases.insert(SeriesOwnershipBasis::from(basis));
                     }
                 }
                 if bases.len() > 1 {
