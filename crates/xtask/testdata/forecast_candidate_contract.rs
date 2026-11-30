@@ -1195,6 +1195,35 @@ fn complete_draft_uses_displayed_original_sources_and_independent_quantile_answe
 }
 
 #[test]
+fn unsigned_candidate_replays_against_a_reviewed_receipt() {
+    let fixture = Fixture::new();
+    let mut args = fixture.args();
+    let (exit, original, original_bytes) = invoke(&args);
+    assert_eq!(exit, 0);
+    let receipt = at(&original, &["payload", "receipt_digest"]).as_str().unwrap();
+    args.extend(["--expect-receipt".into(), receipt.into()]);
+    let (exit, _, replayed_bytes) = invoke(&args);
+    assert_eq!(exit, 0);
+    assert_eq!(replayed_bytes, original_bytes);
+
+    let cut = args.iter().position(|v| v == "--as-of").unwrap() + 1;
+    args[cut] = "2030-10-04T00:00:00Z".into();
+    let (exit, changed, _) = invoke(&args);
+    assert_ne!(exit, 0);
+    assert_eq!(at(&changed, &["payload"]), &Json::Null);
+    assert_eq!(at(&changed, &["refusal", "code"]).as_str(), Some("FMINE-REF-505"));
+    assert!(at(&changed, &["refusal", "what"]).as_str().unwrap().contains(receipt));
+
+    *args.last_mut().unwrap() = "not-a-digest".into();
+    let (exit, invalid, _) = invoke(&args);
+    assert_eq!(exit, 2);
+    assert_eq!(
+        at(&invalid, &["payload", "error"]).as_str(),
+        Some("--expect-receipt requires 64 lowercase hexadecimal digits")
+    );
+}
+
+#[test]
 fn altered_source_and_unavailable_evidence_refuse_without_any_candidate_rows() {
     let fixture = Fixture::new();
     let mut early = fixture.args();
