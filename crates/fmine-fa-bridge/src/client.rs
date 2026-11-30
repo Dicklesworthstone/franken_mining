@@ -1,13 +1,14 @@
 //! DESIGN (BD-215): prepare external Workpapers and request single-entry plans through the FA CLI.
 //! Determinism: Exact for admission and wire validation; the plan reflects the external book snapshot.
 
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fmt;
 use std::path::Path;
 use std::process::ExitStatus;
 use std::time::Duration;
 
-use fmine_core::hash::Digest32;
+use fmine_core::hash::{Digest32, blake3_hash};
 use fmine_evidence::{Refusal, RefusalCode};
 use fmine_io::omf::json::{self, Json};
 use fmine_registry::books::{BookRow, LedgerOfRecord};
@@ -21,6 +22,10 @@ use crate::trunk_guard::{TrunkChannel, TrunkPostIntent, plan_trunk_post};
 const MAX_INTENT_BYTES: usize = 1 << 20;
 const MAX_REPLY_BYTES: usize = 4 << 20;
 const MAX_WORKPAPER_REPLY_BYTES: usize = 64 << 10;
+// FACT (FA 41363acb, fa-model limits.rs): the entry reserves one citation for the Workpaper.
+const MAX_SUPPORTING_DOCUMENTS: usize = 1023;
+const FA_DOCUMENT_CHUNK_BYTES: usize = 4096;
+const FA_WORKPAPER_KIND: u8 = 21;
 pub const EXTERNAL_WORKPAPER_MIME: &str = "application/vnd.franken.subledger-detail.v1";
 
 #[derive(Debug)]
@@ -50,11 +55,123 @@ impl std::error::Error for FaClientError {}
 /// Exact FA-native document ready for a controller to retain and arrange independent review.
 #[derive(Debug, PartialEq, Eq)]
 pub struct PreparedExternalWorkpaper {
-    pub source_batch_digest: Digest32,
-    pub idempotency_key: String,
-    pub document_oid: Digest32,
-    pub document_commit: Digest32,
-    pub bytes: Vec<u8>,
+    source_batch_digest: Digest32,
+    idempotency_key: String,
+    effective_date: String,
+    document_oid: Digest32,
+    document_commit: Digest32,
+    bytes: Vec<u8>,
+}
+
+impl PreparedExternalWorkpaper {
+    #[must_use]
+    pub fn source_batch_digest(&self) -> Digest32 {
+        self.source_batch_digest
+    }
+
+    #[must_use]
+    pub fn idempotency_key(&self) -> &str {
+        &self.idempotency_key
+    }
+
+    #[must_use]
+    pub fn document_oid(&self) -> Digest32 {
+        self.document_oid
+    }
+
+    #[must_use]
+    pub fn document_commit(&self) -> Digest32 {
+        self.document_commit
+    }
+
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// Build a deterministic FA PostEntry snapshot citing this exact Workpaper and explicit
+    /// supporting documents. FA resolves those references and checks the Workpaper review at plan time.
+    pub fn post_intent(
+        &self,
+        book: &BookRow,
+        supporting_documents: &[Digest32],
+    ) -> Result<ExternalPostIntent, FaClientError> {
+        let period = external_slot_period(book, &self.idempotency_key)?;
+        if supporting_documents.is_empty() || supporting_documents.len() > MAX_SUPPORTING_DOCUMENTS
+        {
+            return Err(FaClientError::InvalidInput(
+                "external-subledger intent needs 1 through 1023 supporting document OIDs",
+            ));
+        }
+        let mut evidence = BTreeSet::new();
+        for &oid in supporting_documents {
+            if oid == self.document_oid || oid == Digest32::default() || !evidence.insert(oid) {
+                return Err(FaClientError::InvalidInput(
+                    "supporting document OIDs must be unique, nonzero and distinct from the Workpaper",
+                ));
+            }
+        }
+        let evidence = evidence
+            .iter()
+            .map(|oid| format!("\"D:{oid}\""))
+            .collect::<Vec<_>>()
+            .join(",");
+        // The verified key and ISO date admit no JSON delimiters. OIDs render as lowercase hex.
+        let json = format!(
+            r#"{{"class":"Original","effective_date":"{}","idempotency_key":"{}","external_subledger":"D:{}","evidence":[{evidence}]}}"#,
+            self.effective_date, self.idempotency_key, self.document_oid
+        );
+        Ok(ExternalPostIntent {
+            trunk: TrunkPostIntent {
+                book_id: book.book_id.clone(),
+                period: period.to_string(),
+                idempotency_key: self.idempotency_key.clone(),
+                intent_path: "-".to_string(),
+                workpaper_digest: self.source_batch_digest.0,
+            },
+            json,
+        })
+    }
+}
+
+/// The exact single-entry intent bytes and their bound FrankenMining posting metadata.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ExternalPostIntent {
+    trunk: TrunkPostIntent,
+    json: String,
+}
+
+impl ExternalPostIntent {
+    #[must_use]
+    pub fn trunk(&self) -> &TrunkPostIntent {
+        &self.trunk
+    }
+
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        self.json.as_bytes()
+    }
+
+    /// Ask FA to plan the exact snapshot through fad. The book must already retain the
+    /// Workpaper and its independent review. FA remains the authority on this evidence.
+    pub fn dry_run(
+        &self,
+        cx: &Cx<<FinanceBridgeRegion as Region>::Caps>,
+        executable: &Path,
+        book_directory: &Path,
+        book: &BookRow,
+    ) -> Result<DryRunPlan, FaClientError> {
+        external_slot_period(book, &self.trunk.idempotency_key)?;
+        dry_run(
+            cx,
+            executable,
+            book_directory,
+            book,
+            TrunkChannel::BridgePost,
+            &self.trunk,
+            self.as_bytes(),
+        )
+    }
 }
 
 /// Translate one verified external-subledger part into the pinned FA Workpaper format.
@@ -66,33 +183,11 @@ pub fn prepare_external_workpaper(
     book: &BookRow,
     batch: &FoldedBatch,
 ) -> Result<PreparedExternalWorkpaper, FaClientError> {
-    if book.ledger_of_record != LedgerOfRecord::Fa {
-        return Err(FaClientError::Admission(Refusal::new(
-            RefusalCode::Conservation101,
-            "rule I3: external-subledger bridge preparation requires an FA-mode book",
-        )));
-    }
-    let mut key = batch.idempotency_key.split(':');
-    if key.next() != Some("fmine1")
-        || key.next() != Some(book.book_id.as_str())
-        || key.next() != Some("extsub")
-        || key.next() != Some(book.site.as_str())
-        || !key.next().is_some_and(|family| !family.is_empty())
-        || !key.next().is_some_and(|period| !period.is_empty())
-        || !key
-            .next()
-            .and_then(|generation| generation.strip_prefix('g'))
-            .is_some_and(|generation| {
-                generation
-                    .parse::<u32>()
-                    .is_ok_and(|value| generation == value.to_string())
-            })
-        || key.next().is_some()
-        || batch.idempotency_key != batch.batch_key
-    {
+    external_slot_period(book, &batch.idempotency_key)?;
+    if batch.idempotency_key != batch.batch_key {
         return Err(FaClientError::Admission(Refusal::new(
             RefusalCode::BasisMismatch105,
-            "external-subledger workpaper key disagrees with the registered book, site or batch",
+            "external-subledger batch key must match its posting idempotency key",
         )));
     }
     validate_target(cx, executable, book_directory)?;
@@ -118,6 +213,49 @@ pub fn prepare_external_workpaper(
     .map_err(FaClientError::Process)?;
     let exit = child_exit(&result.output.status, result.input_error.is_some())?;
     workpaper_reply(exit, &result.output.stdout, batch)
+}
+
+fn external_slot_period<'a>(
+    book: &BookRow,
+    idempotency_key: &'a str,
+) -> Result<&'a str, FaClientError> {
+    if book.ledger_of_record != LedgerOfRecord::Fa {
+        return Err(FaClientError::Admission(Refusal::new(
+            RefusalCode::Conservation101,
+            "rule I3: external-subledger bridge requires an FA-mode book",
+        )));
+    }
+    let mut key = idempotency_key.split(':');
+    let scope_matches = [
+        "fmine1",
+        book.book_id.as_str(),
+        "extsub",
+        book.site.as_str(),
+    ]
+    .into_iter()
+    .all(|field| key.next() == Some(field));
+    let family = key.next().filter(|family| !family.is_empty());
+    let period = key.next().filter(|period| !period.is_empty());
+    let generation_valid = key
+        .next()
+        .and_then(|generation| generation.strip_prefix('g'))
+        .is_some_and(|generation| {
+            generation
+                .parse::<u32>()
+                .is_ok_and(|value| generation == value.to_string())
+        });
+    if let Some(period) = period
+        && scope_matches
+        && family.is_some()
+        && generation_valid
+        && key.next().is_none()
+    {
+        return Ok(period);
+    }
+    Err(FaClientError::Admission(Refusal::new(
+        RefusalCode::BasisMismatch105,
+        "external-subledger workpaper key disagrees with the registered book or site",
+    )))
 }
 
 fn workpaper_reply(
@@ -148,24 +286,80 @@ fn workpaper_reply(
             "FA Workpaper row identity, side or minor units disagree with the folded batch",
         ));
     }
+    let (document_oid, document_commit) = workpaper_identity(&bytes).ok_or(
+        FaClientError::Protocol("invalid native FA Workpaper identity inputs"),
+    )?;
+    if text(data, "document_oid") != Some(document_oid.to_hex().as_str())
+        || text(data, "doc_commit") != Some(document_commit.to_hex().as_str())
+    {
+        return Err(FaClientError::Protocol(
+            "FA Workpaper document identity does not commit to the returned bytes",
+        ));
+    }
     Ok(PreparedExternalWorkpaper {
         source_batch_digest: batch.batch_digest,
         idempotency_key: batch.idempotency_key.clone(),
-        document_oid: reply_digest(data, "document_oid")?,
-        document_commit: reply_digest(data, "doc_commit")?,
+        effective_date: batch.effective_date.clone(),
+        document_oid,
+        document_commit,
         bytes,
     })
 }
 
-fn reply_digest(data: &Json, name: &str) -> Result<Digest32, FaClientError> {
-    text(data, name)
-        .and_then(|hex| decode_hex(hex, 32))
-        .and_then(|bytes| bytes.try_into().ok())
-        .map(Digest32)
-        .filter(|digest| *digest != Digest32::default())
-        .ok_or(FaClientError::Protocol(
-            "invalid FA Workpaper document identity",
-        ))
+// FACT (FA 41363acb, fa-journal evidence.rs and fa-model ids.rs). Native detail fits at
+// most two evidence chunks. The OID binds the Workpaper commitment to the native book ID.
+fn workpaper_identity(bytes: &[u8]) -> Option<(Digest32, Digest32)> {
+    if bytes.len() > MAX_DETAIL_BYTES {
+        return None;
+    }
+    let book = bytes
+        .strip_prefix(FA_EXTERNAL_SUBLEDGER_FORMAT.as_bytes())?
+        .get(..16)?;
+    let mut leaves = bytes
+        .chunks(FA_DOCUMENT_CHUNK_BYTES)
+        .enumerate()
+        .map(|(index, chunk)| {
+            blake3_hash(
+                &[
+                    b"fa:doc:leaf:v1".as_slice(),
+                    &(index as u64).to_le_bytes(),
+                    &(chunk.len() as u64).to_le_bytes(),
+                    chunk,
+                ]
+                .concat(),
+            )
+        });
+    let first = leaves.next()?;
+    let root = leaves.next().map_or(first, |second| {
+        blake3_hash(
+            &[
+                b"fa:doc:node:v1".as_slice(),
+                first.as_bytes(),
+                second.as_bytes(),
+            ]
+            .concat(),
+        )
+    });
+    let commitment = blake3_hash(
+        &[
+            b"fa:doc:v1".as_slice(),
+            &[FA_WORKPAPER_KIND],
+            &(bytes.len() as u64).to_le_bytes(),
+            root.as_bytes(),
+        ]
+        .concat(),
+    );
+    let oid = blake3_hash(
+        &[
+            b"fa:oid:document:v1".as_slice(),
+            &16u32.to_le_bytes(),
+            book,
+            &32u32.to_le_bytes(),
+            commitment.as_bytes(),
+        ]
+        .concat(),
+    );
+    Some((oid, commitment))
 }
 
 fn decode_hex(value: &str, len: usize) -> Option<Vec<u8>> {
@@ -410,12 +604,12 @@ mod tests {
             effective_date: "2026-03-31".into(),
             feed: "mine".into(),
             unit_decimals: [("USD".into(), 2)].into(),
-            granularity: FoldGranularity::AggregateByBucket,
+            granularity: FoldGranularity::PerMovementSlice,
         };
-        let movements: Vec<_> = (0..17)
+        let movements: Vec<_> = (0..20)
             .map(|id| SourceMovement {
                 movement_id: format!("m{id}"),
-                cost_center: if id < 16 { "A".into() } else { "B".into() },
+                cost_center: if id < 19 { "A".into() } else { "B".into() },
                 product: "ore".into(),
                 lines: [PostingSide::Debit, PostingSide::Credit]
                     .into_iter()
@@ -423,7 +617,7 @@ mod tests {
                     .map(|(i, side)| SourceLine {
                         ledger_batch_digest: Digest32([1; 32]),
                         line_seq: i as u32,
-                        account: format!("1{id:02}{i}"),
+                        account: format!("1{:02}{i}", if id == 19 { id } else { id % 16 }),
                         side,
                         unit: "USD".into(),
                         amount_minor: i128::from(id) + 125,
@@ -446,6 +640,7 @@ mod tests {
         let folded = fold_slot(&req, &movements).unwrap();
         assert!(folded.was_split);
         assert_eq!(folded.batches.len(), 2);
+        assert!(folded.batches[0].fa_wire_bytes > FA_DOCUMENT_CHUNK_BYTES);
         folded.batches
     }
 
@@ -461,9 +656,9 @@ mod tests {
         }
         bytes.extend(20_543i32.to_le_bytes()); // 2026-03-31
         bytes.extend((batch.rows.len() as u32).to_le_bytes());
-        for (index, row) in batch.rows.iter().enumerate() {
+        for row in &batch.rows {
             bytes.extend(row.source_digest.0);
-            bytes.extend([u8::try_from(index + 1).unwrap(); 16]);
+            bytes.extend(row.key.account.parse::<u128>().unwrap().to_le_bytes());
             bytes.push(row.key.side.tag());
             bytes.extend(1u32.to_le_bytes());
             bytes.extend((row.amount_minor + amount_delta).to_le_bytes());
@@ -473,6 +668,7 @@ mod tests {
                 bytes.extend([3; 16]);
             }
         }
+        let (document_oid, document_commit) = workpaper_identity(&bytes).unwrap();
         let mut hex = String::new();
         for byte in bytes {
             write!(hex, "{byte:02x}").unwrap();
@@ -484,9 +680,45 @@ mod tests {
             batch.effective_date,
             batch.rows.len(),
             batch.summary_legs.len(),
-            batch.batch_digest,
-            Digest32([7; 32])
+            document_oid,
+            document_commit
         )
+    }
+
+    #[test]
+    fn workpaper_identity_matches_native_fa_documents() {
+        // FACT. These identities come from FA on an isolated synthetic USD book. The
+        // second reference is a retained Workpaper with a deterministic two-chunk payload.
+        let native_hex = concat!(
+            "66613a65787465726e616c2d7375626c65646765722d64657461696c3a7631b8b89b1728ce7b71e15363661cd3f6e1",
+            "040000006d696e6528000000666d696e65313a53594e3a6578747375623a534954453a6f72653a4659323032362d5030333a67303f50000002000000",
+            "010101010101010101010101010101010101010101010101010101010101010180489ad6a3b0c303791a0b944b4183ef00000000007d00000000000000000000000000000000000000",
+            "0202020202020202020202020202020202020202020202020202020202020202bab1b794deb7629016ad6c2b2da16df901000000007d00000000000000000000000000000000000000",
+        );
+        let mut bytes = decode_hex(native_hex, 253).unwrap();
+        let (oid, commitment) = workpaper_identity(&bytes).unwrap();
+        assert_eq!(
+            oid.to_hex(),
+            "2eb362bc83611715a28cefcd2c46b1a5267c0e47e48acacae426c66a09748f48"
+        );
+        assert_eq!(
+            commitment.to_hex(),
+            "6d7cb65d606198732573e39f5db5ac46f659f85ea176c6f954726fa67b540f39"
+        );
+
+        bytes.truncate(FA_EXTERNAL_SUBLEDGER_FORMAT.len() + 16);
+        bytes.resize(MAX_DETAIL_BYTES, b'a');
+        let (oid, commitment) = workpaper_identity(&bytes).unwrap();
+        assert_eq!(
+            oid.to_hex(),
+            "8d25b311a2ca164d23fd808e70e315475bc135f259eb57f2bbeded5c7619172d"
+        );
+        assert_eq!(
+            commitment.to_hex(),
+            "9e7aaa444a3d9b9434d152013223c580a08ba2e26cf5189ce88cd1e0b54c0b99"
+        );
+        bytes.push(b'a');
+        assert!(workpaper_identity(&bytes).is_none());
     }
 
     #[test]
@@ -496,8 +728,6 @@ mod tests {
         let correct = detail_envelope(batch, 0);
         let prepared = workpaper_reply(0, correct.as_bytes(), batch).unwrap();
         assert_eq!(prepared.source_batch_digest, batch.batch_digest);
-        assert_eq!(prepared.document_oid, batch.batch_digest);
-        assert_eq!(prepared.document_commit, Digest32([7; 32]));
         assert_eq!(prepared.bytes.len(), batch.fa_wire_bytes);
         assert!(workpaper_reply(0, correct.as_bytes(), &parts[1]).is_err());
         let mismatch = detail_envelope(batch, 1);
@@ -512,7 +742,17 @@ mod tests {
             Err(FaClientError::Protocol(message)) if message.contains("row identity")
         ));
         assert!(matches!(
-            workpaper_reply(0, correct.replace(&"07".repeat(32), &"00".repeat(32)).as_bytes(), batch),
+            workpaper_reply(0, correct.replace(&prepared.document_commit().to_hex(), &"00".repeat(32)).as_bytes(), batch),
+            Err(FaClientError::Protocol(message)) if message.contains("document identity")
+        ));
+        let other =
+            workpaper_reply(0, detail_envelope(&parts[1], 0).as_bytes(), &parts[1]).unwrap();
+        let other_oid = correct.replace(
+            &prepared.document_oid().to_hex(),
+            &other.document_oid().to_hex(),
+        );
+        assert!(matches!(
+            workpaper_reply(0, other_oid.as_bytes(), batch),
             Err(FaClientError::Protocol(message)) if message.contains("document identity")
         ));
         let refused = br#"{"v":1,"event":"error","data":{"exit":3,"refusal_id":"FA-REF-192"}}"#;
@@ -545,6 +785,37 @@ mod tests {
         ));
         let mut script = String::from(
             r#"#!/bin/sh
+if [ "$2" = post ]; then
+  [ "$#" -eq 9 ] && [ "$1" = --json ] && [ "$3" = --book ] &&
+    [ "$4" = '/synthetic book' ] && [ "$5" = --via ] && [ "$6" = fad ] &&
+    [ "$7" = --intent ] && [ "$8" = - ] && [ "$9" = --dry-run ] || exit 1
+  case "$(cat)" in
+"#,
+        );
+        let supporting_oid = Digest32([9; 32]);
+        // Synthetic IPC replies isolate forwarding and refusal handling. FA owns review.
+        for (index, batch) in parts.iter().enumerate() {
+            let key = &batch.idempotency_key;
+            let detail = json::parse(detail_envelope(batch, 0).as_bytes()).unwrap();
+            let oid = text(reply_data(&detail).unwrap(), "document_oid").unwrap();
+            let key_hex: String = key.bytes().map(|byte| format!("{byte:02x}")).collect();
+            let expected = format!(
+                r#"{{"class":"Original","effective_date":"2026-03-31","idempotency_key":"{key}","external_subledger":"D:{oid}","evidence":["D:{supporting_oid}"]}}"#
+            );
+            if index == 0 {
+                writeln!(script,
+                    "'{expected}') printf '%s\\n' '{{\"v\":1,\"event\":\"plan\",\"data\":{{\"intent_kind\":\"PostEntry\",\"period\":\"FY2026-P03\",\"idempotency_key\":\"{key_hex}\",\"bytes\":\"0102\"}}}}'; exit 0 ;;"
+                ).unwrap();
+            } else {
+                writeln!(script,
+                    "'{expected}') printf '%s\\n' '{{\"v\":1,\"event\":\"error\",\"data\":{{\"exit\":3,\"refusal_id\":\"FA-REF-192\"}}}}'; exit 3 ;;"
+                ).unwrap();
+            }
+        }
+        script.push_str(
+            r#"  *) exit 1 ;;
+  esac
+fi
 [ "$#" -eq 7 ] && [ "$1" = --json ] && [ "$2" = subledger ] && [ "$3" = detail ] &&
   [ "$4" = --book ] && [ "$5" = '/synthetic book' ] && [ "$6" = --input ] && [ "$7" = - ] || exit 1
 case "$(cat)" in
@@ -572,12 +843,25 @@ case "$(cat)" in
             .open::<NodeRegion>()
             .open::<FinanceBridgeRegion>();
         let directory = Path::new("/synthetic book");
-        for batch in &parts {
+        for (index, batch) in parts.iter().enumerate() {
             let workpaper =
                 prepare_external_workpaper(&cx, &path, directory, &book, batch).unwrap();
-            assert_eq!(workpaper.idempotency_key, batch.idempotency_key);
-            assert_eq!(workpaper.source_batch_digest, batch.batch_digest);
-            assert_eq!(workpaper.bytes.len(), batch.fa_wire_bytes);
+            assert_eq!(workpaper.idempotency_key(), batch.idempotency_key);
+            assert_eq!(workpaper.source_batch_digest(), batch.batch_digest);
+            assert_eq!(workpaper.bytes().len(), batch.fa_wire_bytes);
+            let draft = workpaper.post_intent(&book, &[supporting_oid]).unwrap();
+            assert_eq!(draft.trunk().workpaper_digest, batch.batch_digest.0);
+            assert_eq!(draft.trunk().period, "FY2026-P03");
+            let result = draft.dry_run(&cx, &path, directory, &book);
+            if index == 0 {
+                assert_eq!(text(result.unwrap().envelope(), "event"), Some("plan"));
+            } else {
+                assert!(matches!(
+                    result,
+                    Err(FaClientError::Accounting { exit: 3, data })
+                        if text(&data, "refusal_id") == Some("FA-REF-192")
+                ));
+            }
         }
         // The missing executable distinguishes refusal before any subprocess.
         let missing = Path::new("/missing-fa-test-executable");
@@ -592,6 +876,75 @@ case "$(cat)" in
             prepare_external_workpaper(&cx, missing, directory, &book, &parts[0]),
             Err(FaClientError::Admission(r)) if r.code == RefusalCode::Conservation101.as_str()
         ));
+    }
+
+    #[test]
+    fn external_post_intent_preserves_part_scope_and_evidence() {
+        let parts = folded_parts();
+        let mut book = BookRow {
+            book_id: "SYN".into(),
+            site: "SITE".into(),
+            legal_entity: "SYN".into(),
+            ledger_of_record: LedgerOfRecord::Fa,
+        };
+        let mut drafts = Vec::new();
+        let early = Digest32([3; 32]);
+        let late = Digest32([4; 32]);
+        for batch in &parts {
+            let reply = detail_envelope(batch, 0);
+            let prepared = workpaper_reply(0, reply.as_bytes(), batch).unwrap();
+            let draft = prepared.post_intent(&book, &[late, early]).unwrap();
+            assert_eq!(draft, prepared.post_intent(&book, &[early, late]).unwrap());
+            let json = json::parse(draft.as_bytes()).unwrap();
+            assert_eq!(text(&json, "class"), Some("Original"));
+            assert_eq!(text(&json, "effective_date"), Some("2026-03-31"));
+            assert_eq!(
+                text(&json, "idempotency_key"),
+                Some(batch.idempotency_key.as_str())
+            );
+            assert_eq!(
+                text(&json, "external_subledger"),
+                Some(format!("D:{}", prepared.document_oid()).as_str())
+            );
+            assert_eq!(
+                json.get("evidence").and_then(Json::as_array).unwrap(),
+                [
+                    Json::String(format!("D:{early}")),
+                    Json::String(format!("D:{late}"))
+                ]
+            );
+            assert!(json.get("legs").is_none());
+            for invalid in [
+                &[][..],
+                &[early, early],
+                &[Digest32::default()],
+                &[prepared.document_oid()],
+            ] {
+                assert!(matches!(
+                    prepared.post_intent(&book, invalid),
+                    Err(FaClientError::InvalidInput(_))
+                ));
+            }
+            let too_many = vec![early; MAX_SUPPORTING_DOCUMENTS + 1];
+            assert!(matches!(
+                prepared.post_intent(&book, &too_many),
+                Err(FaClientError::InvalidInput(_))
+            ));
+            book.site = "OTHER".into();
+            assert!(matches!(
+                prepared.post_intent(&book, &[early]),
+                Err(FaClientError::Admission(_))
+            ));
+            book.site = "SITE".into();
+            book.ledger_of_record = LedgerOfRecord::Erp("sap".into());
+            assert!(matches!(
+                prepared.post_intent(&book, &[early]),
+                Err(FaClientError::Admission(_))
+            ));
+            book.ledger_of_record = LedgerOfRecord::Fa;
+            drafts.push(draft);
+        }
+        assert_ne!(drafts[0].as_bytes(), drafts[1].as_bytes());
     }
 
     #[test]
