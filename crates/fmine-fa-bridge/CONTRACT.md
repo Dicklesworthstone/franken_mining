@@ -51,6 +51,11 @@ The Bullion accounting bridge (`§21.3`, `ADR-ERP-MIRROR-01`, `bd-l7mc`): enforc
   the binary plan and its framed certificate, then checks the receipt's entry identity, both
   digests, same-book trunk coordinate, publication sequence and fresh or replay period.
   `CommitReceipt` retains FA's entry digest and original publication sequence.
+- DESIGN (BD-215). `DryRunPlan` exposes the exact FA response bytes and a checkpoint digest
+  covering that response and the exact originating intent. The finance runner retains the response
+  with an independently trusted digest. `ExternalPostIntent::restore_plan` checks both inputs,
+  the registered book scope and the sealed plan and certificate digests. Its result can feed receipt
+  verification or readback after restart.
 - Deterministic 12-character RFC 4648 base32 origin `Token`s (`"FM"` + 10 base32 chars = 50 bits of `BLAKE3`) from `issue_token`.
 - `MatchReport` from `match_period` / `match_period_with_attestations`, carrying all 10 `MatchState`s, advisory `Proposal`s, explicit `ReversalLink`s, per-account exact `AccountI2` bridges, and structured JSON debug log lines. No `Claim`s are emitted directly.
 

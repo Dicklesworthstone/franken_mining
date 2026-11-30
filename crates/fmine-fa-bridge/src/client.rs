@@ -326,6 +326,38 @@ impl ExternalPostIntent {
         self.entry_reply(exit, &stdout, &target)
     }
 
+    /// Restore a retained Original plan for receipt checks or readback after restart.
+    /// The expected digest comes from independently trusted checkpoint state.
+    pub fn restore_plan(
+        &self,
+        book: &BookRow,
+        response: &[u8],
+        expected_checkpoint: Digest32,
+    ) -> Result<DryRunPlan, FaClientError> {
+        external_slot_period(book, &self.trunk.idempotency_key)?;
+        if response.len() > MAX_REPLY_BYTES {
+            return Err(FaClientError::Protocol(
+                "retained FA plan exceeds the reply byte limit",
+            ));
+        }
+        let intent_snapshot_digest = blake3_hash(self.as_bytes());
+        if plan_checkpoint_digest(intent_snapshot_digest, response) != expected_checkpoint {
+            return Err(FaClientError::Admission(Refusal::new(
+                RefusalCode::DigestMismatch505,
+                "retained FA plan or exact intent disagrees with the checkpoint",
+            )));
+        }
+        let envelope = plan_reply(0, response, &self.trunk.period, &self.trunk.idempotency_key)?;
+        checked_post_plan_digests(reply_data(&envelope)?)?;
+        let plan = DryRunPlan {
+            envelope,
+            intent_snapshot_digest,
+            response: response.to_vec(),
+        };
+        self.entry_lookup(&plan)?;
+        Ok(plan)
+    }
+
     /// Check a complete FA commit acknowledgement supplied by the finance runner.
     /// The caller is responsible for capturing the exit status and stdout from its trusted FA.
     pub fn check_commit_receipt(
@@ -822,6 +854,7 @@ fn matching_detail_rows(bytes: &[u8], batch: &FoldedBatch) -> Option<()> {
 pub struct DryRunPlan {
     envelope: Json,
     intent_snapshot_digest: Digest32,
+    response: Vec<u8>,
 }
 
 impl DryRunPlan {
@@ -829,6 +862,29 @@ impl DryRunPlan {
     pub fn envelope(&self) -> &Json {
         &self.envelope
     }
+
+    /// Exact FA stdout for retention alongside the reviewed intent.
+    #[must_use]
+    pub fn response_bytes(&self) -> &[u8] {
+        &self.response
+    }
+
+    /// Bind the intent and exact response for an independently trusted checkpoint.
+    #[must_use]
+    pub fn checkpoint_digest(&self) -> Digest32 {
+        plan_checkpoint_digest(self.intent_snapshot_digest, self.response_bytes())
+    }
+}
+
+fn plan_checkpoint_digest(intent: Digest32, response: &[u8]) -> Digest32 {
+    blake3_hash(
+        &[
+            b"fmine:fa-dry-run-checkpoint:v1".as_slice(),
+            intent.as_bytes(),
+            blake3_hash(response).as_bytes(),
+        ]
+        .concat(),
+    )
 }
 
 /// Ask FA to admit an exact intent snapshot. The caller supplies the trusted local executable and
@@ -893,6 +949,7 @@ impl FaDaemon<'_> {
         Ok(DryRunPlan {
             envelope,
             intent_snapshot_digest: blake3_hash(intent_json),
+            response: stdout,
         })
     }
 }
@@ -1420,11 +1477,13 @@ case "$(cat)" in
         let other_draft = prepared.post_intent(&book, &[Digest32([3; 32])]).unwrap();
         let native_book = "01".repeat(16);
         let proposal_digest = Digest32([4; 32]);
+        let response = format!(
+            r#"{{"book":"{native_book}","coordinate":{{"branch":"trunk","known_at":7}},"data":{{"class":"Original","period":"FY2026-P03","effective_date":"2026-03-31","principal":"00000000000000000000000000000102","snapshot_seq":7,"proposal_digest":"{proposal_digest}"}}}}"#
+        ).into_bytes();
         let plan = DryRunPlan {
-            envelope: json::parse(format!(
-                r#"{{"book":"{native_book}","coordinate":{{"branch":"trunk","known_at":7}},"data":{{"class":"Original","period":"FY2026-P03","effective_date":"2026-03-31","principal":"00000000000000000000000000000102","snapshot_seq":7,"proposal_digest":"{proposal_digest}"}}}}"#
-            ).as_bytes()).unwrap(),
+            envelope: json::parse(&response).unwrap(),
             intent_snapshot_digest: blake3_hash(draft.as_bytes()),
+            response,
         };
         assert!(matches!(
             other_draft.entry_lookup(&plan),
@@ -1488,6 +1547,24 @@ case "$(cat)" in
     }
 
     #[test]
+    fn checkpoint_digest_binds_intent_and_exact_fa_response() {
+        // Independently calculated from the two raw inputs using b3sum.
+        let digest = plan_checkpoint_digest(blake3_hash(b"intent"), b"reply\n");
+        assert_eq!(
+            digest.to_hex(),
+            "a8de5e9c34d144a87f41b9052f6811f5e379007bbc76bc0c7112e499193406f8"
+        );
+        assert_ne!(
+            digest,
+            plan_checkpoint_digest(blake3_hash(b"intent"), b"reply")
+        );
+        assert_ne!(
+            digest,
+            plan_checkpoint_digest(blake3_hash(b"other"), b"reply\n")
+        );
+    }
+
+    #[test]
     fn commit_receipt_binds_sealed_plan_certificate_and_publication() {
         let book = BookRow {
             book_id: "SYN".into(),
@@ -1507,14 +1584,52 @@ case "$(cat)" in
         let bytes = "46412d504f53542d504c414e00010000000b000000746573742d696e74656e740a000000746573742d656e7472792100000046412d504f53542d434552540001000000746573742d6365727469666963617465";
         let plan_digest = "e26e53b709bef93016833e62f21cc60ad9fb4d5c8ff61bfb7918fd574aca2a48";
         let certificate_digest = "7d95fcd88f558b78518e61102ec5f8364f85913c78335269268d5c356852ccb2";
+        let key_hex = batch
+            .idempotency_key
+            .bytes()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
         let plan_json = format!(
-            r#"{{"book":"{native_book}","coordinate":{{"branch":"trunk","known_at":7}},"data":{{"class":"Original","period":"FY2026-P03","effective_date":"2026-03-31","principal":"00000000000000000000000000000102","snapshot_seq":7,"proposal_digest":"{proposal_digest}","bytes":"{bytes}","plan_digest":"{plan_digest}","certificate_digest":"{certificate_digest}"}}}}"#
+            r#"{{"v":1,"event":"plan","book":"{native_book}","coordinate":{{"branch":"trunk","known_at":7}},"data":{{"intent_kind":"PostEntry","idempotency_key":"{key_hex}","class":"Original","period":"FY2026-P03","effective_date":"2026-03-31","principal":"00000000000000000000000000000102","snapshot_seq":7,"proposal_digest":"{proposal_digest}","bytes":"{bytes}","plan_digest":"{plan_digest}","certificate_digest":"{certificate_digest}"}}}}"#
         );
         let plan_from = |json: &str| DryRunPlan {
             envelope: json::parse(json.as_bytes()).unwrap(),
             intent_snapshot_digest: blake3_hash(draft.as_bytes()),
+            response: json.as_bytes().to_vec(),
         };
-        let plan = plan_from(&plan_json);
+        let (retained, checkpoint) = {
+            let admitted = plan_from(&plan_json);
+            (
+                admitted.response_bytes().to_vec(),
+                admitted.checkpoint_digest(),
+            )
+        };
+        let plan = draft.restore_plan(&book, &retained, checkpoint).unwrap();
+        assert_eq!(plan.response_bytes(), retained);
+        assert_eq!(plan.checkpoint_digest(), checkpoint);
+        assert!(matches!(
+            other_draft.restore_plan(&book, &retained, checkpoint),
+            Err(FaClientError::Admission(r)) if r.code == RefusalCode::DigestMismatch505.as_str()
+        ));
+        let mut altered = retained;
+        altered.push(b'\n');
+        assert!(matches!(
+            draft.restore_plan(&book, &altered, checkpoint),
+            Err(FaClientError::Admission(r)) if r.code == RefusalCode::DigestMismatch505.as_str()
+        ));
+        let wrong_book = BookRow {
+            ledger_of_record: LedgerOfRecord::Erp("sap".into()),
+            ..book.clone()
+        };
+        assert!(matches!(
+            draft.restore_plan(&wrong_book, plan.response_bytes(), checkpoint),
+            Err(FaClientError::Admission(r)) if r.code == RefusalCode::Conservation101.as_str()
+        ));
+        let wrong_certificate = plan_from(&plan_json.replace(certificate_digest, &"04".repeat(32)));
+        assert!(matches!(
+            draft.restore_plan(&book, wrong_certificate.response_bytes(), wrong_certificate.checkpoint_digest()),
+            Err(FaClientError::Admission(r)) if r.code == RefusalCode::DigestMismatch505.as_str()
+        ));
         let vid = original_entry_vid(&[1; 16], 0x102, &batch.idempotency_key);
         let first = format!(
             r#"{{"v":1,"event":"plan_committed","book":"{native_book}","coordinate":{{"branch":"trunk","known_at":8}},"data":{{"vid":"{vid:032x}","entry_digest":"{entry_digest}","plan_digest":"{plan_digest}","certificate_digest":"{certificate_digest}","already_recorded":false,"period":"FY2026-P03","recorded_at":8}}}}"#
@@ -1693,6 +1808,10 @@ printf '%s\n' '{"v":1,"event":"plan","data":{"intent_kind":"PostEntry","period":
         let bytes = br#"{ "idempotency_key" : "fm" }"#;
         let plan = dry_run(&cx, &path, directory, &book, channel, &intent, bytes).unwrap();
         assert_eq!(text(plan.envelope(), "event"), Some("plan"));
+        assert_eq!(
+            plan.response_bytes(),
+            b"{\"v\":1,\"event\":\"plan\",\"data\":{\"intent_kind\":\"PostEntry\",\"period\":\"2027-P03\",\"idempotency_key\":\"666d\",\"bytes\":\"0102\"}}\n"
+        );
         assert!(matches!(
             dry_run(
                 &cx,
