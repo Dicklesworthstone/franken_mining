@@ -1,4 +1,4 @@
-//! Durable signed staging for FA-mode Original intents (BD-216).
+//! Durable staging for signed FA-mode Originals and their reviewed plans (BD-216).
 //! Determinism: Exact
 
 use std::fmt;
@@ -8,14 +8,16 @@ use std::path::{Path, PathBuf};
 
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use fmine_core::codec::CodecError;
-use fmine_core::hash::blake3_hash;
+use fmine_core::hash::{Digest32, blake3_hash};
 use fmine_core::outbox::{
     FaOutboxIntent, MAX_FA_OUTBOX_BYTES, signed_fa_outbox_bytes, split_signed_fa_outbox,
 };
 use fmine_registry::books::BookRow;
 use fmine_runtime::region::{Cx, FinanceBridgeRegion, Region, RegionKind};
 
-use crate::client::{ExternalPostIntent, FaClientError, external_slot_period};
+use crate::client::{
+    DryRunPlan, ExternalPostIntent, FaClientError, MAX_REPLY_BYTES, external_slot_period,
+};
 
 #[derive(Debug)]
 pub enum OutboxError {
@@ -56,29 +58,11 @@ pub fn stage_original(
     signer: &SigningKey,
 ) -> Result<PathBuf, OutboxError> {
     let intent = draft.outbox_frame(book).map_err(OutboxError::Intent)?;
-    let path = slot(cx, directory, intent.key)?;
+    let path = slot(cx, directory, &intent_name(intent.key))?;
     let frame = intent.encode().map_err(OutboxError::Frame)?;
     let signature = signer.sign(&frame).to_bytes();
     let bytes = signed_fa_outbox_bytes(&signature, &frame);
-    let mut options = OpenOptions::new();
-    options.read(true).append(true).create(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(0o600);
-    }
-    let mut file = options.open(&path).map_err(OutboxError::Io)?;
-    file.try_lock().map_err(lock_error)?;
-    let current = bounded_read(&file)?;
-    let suffix = bytes
-        .strip_prefix(current.as_slice())
-        .ok_or(OutboxError::Conflict)?;
-    file.write_all(suffix)
-        .and_then(|()| file.sync_all())
-        .map_err(OutboxError::Io)?;
-    File::open(directory)
-        .and_then(|dir| dir.sync_all())
-        .map_err(OutboxError::Io)?;
+    append_record(directory, &path, &bytes, MAX_FA_OUTBOX_BYTES)?;
     Ok(path)
 }
 
@@ -91,10 +75,8 @@ pub fn load_original(
     trusted: &VerifyingKey,
 ) -> Result<ExternalPostIntent, OutboxError> {
     external_slot_period(book, key).map_err(OutboxError::Intent)?;
-    let path = slot(cx, directory, key)?;
-    let file = File::open(path).map_err(OutboxError::Io)?;
-    file.try_lock_shared().map_err(lock_error)?;
-    let bytes = bounded_read(&file)?;
+    let path = slot(cx, directory, &intent_name(key))?;
+    let bytes = read_record(&path, MAX_FA_OUTBOX_BYTES)?;
     let (signature, frame) = split_signed_fa_outbox(&bytes).ok_or(OutboxError::Signature)?;
     trusted
         .verify_strict(frame, &Signature::from_bytes(signature))
@@ -103,10 +85,92 @@ pub fn load_original(
     ExternalPostIntent::from_outbox_frame(book, key, record).map_err(OutboxError::Intent)
 }
 
+/// Retain the exact reviewed response beside its signed Original before submission.
+/// A newly reviewed plan gets its own checkpoint path under the same idempotency key.
+pub fn stage_reviewed_plan(
+    cx: &Cx<<FinanceBridgeRegion as Region>::Caps>,
+    directory: &Path,
+    book: &BookRow,
+    key: &str,
+    trusted: &VerifyingKey,
+    plan: &DryRunPlan,
+    approved_checkpoint: Digest32,
+) -> Result<PathBuf, OutboxError> {
+    let draft = load_original(cx, directory, book, key, trusted)?;
+    let response = plan.response_bytes();
+    draft
+        .restore_plan(book, response, approved_checkpoint)
+        .map_err(OutboxError::Intent)?;
+    let path = slot(cx, directory, &plan_name(key, approved_checkpoint))?;
+    append_record(directory, &path, response, MAX_REPLY_BYTES)?;
+    Ok(path)
+}
+
+/// Restore a signed Original and its reviewed response without invoking FA.
+/// The approval must come from trusted review state, independently of the outbox files.
+pub fn load_reviewed_plan(
+    cx: &Cx<<FinanceBridgeRegion as Region>::Caps>,
+    directory: &Path,
+    book: &BookRow,
+    key: &str,
+    trusted: &VerifyingKey,
+    approved_checkpoint: Digest32,
+) -> Result<(ExternalPostIntent, DryRunPlan), OutboxError> {
+    let draft = load_original(cx, directory, book, key, trusted)?;
+    let path = slot(cx, directory, &plan_name(key, approved_checkpoint))?;
+    let response = read_record(&path, MAX_REPLY_BYTES)?;
+    let plan = draft
+        .restore_plan(book, &response, approved_checkpoint)
+        .map_err(OutboxError::Intent)?;
+    Ok((draft, plan))
+}
+
+fn intent_name(key: &str) -> String {
+    format!("{}.fmout", blake3_hash(key.as_bytes()))
+}
+
+fn plan_name(key: &str, checkpoint: Digest32) -> String {
+    format!("{}.{checkpoint}.fmplan", blake3_hash(key.as_bytes()))
+}
+
+fn append_record(
+    directory: &Path,
+    path: &Path,
+    bytes: &[u8],
+    limit: usize,
+) -> Result<(), OutboxError> {
+    let mut options = OpenOptions::new();
+    options.read(true).append(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path).map_err(OutboxError::Io)?;
+    file.try_lock().map_err(lock_error)?;
+    let current = bounded_read(&file, limit)?;
+    let suffix = bytes
+        .strip_prefix(current.as_slice())
+        .ok_or(OutboxError::Conflict)?;
+    file.write_all(suffix)
+        .and_then(|()| file.sync_all())
+        .map_err(OutboxError::Io)?;
+    File::open(directory)
+        .and_then(|dir| dir.sync_all())
+        .map_err(OutboxError::Io)?;
+    Ok(())
+}
+
+fn read_record(path: &Path, limit: usize) -> Result<Vec<u8>, OutboxError> {
+    let file = File::open(path).map_err(OutboxError::Io)?;
+    file.try_lock_shared().map_err(lock_error)?;
+    bounded_read(&file, limit)
+}
+
 fn slot(
     cx: &Cx<<FinanceBridgeRegion as Region>::Caps>,
     directory: &Path,
-    key: &str,
+    name: &str,
 ) -> Result<PathBuf, OutboxError> {
     if !cfg!(unix) {
         return Err(OutboxError::Io(io::ErrorKind::Unsupported.into()));
@@ -119,7 +183,7 @@ fn slot(
     {
         return Err(OutboxError::InvalidPath);
     }
-    let path = directory.join(format!("{}.fmout", blake3_hash(key.as_bytes())));
+    let path = directory.join(name);
     match fs::symlink_metadata(&path) {
         Ok(metadata) if !metadata.is_file() => return Err(OutboxError::InvalidPath),
         Ok(_) => {}
@@ -136,7 +200,7 @@ fn lock_error(error: TryLockError) -> OutboxError {
     }
 }
 
-fn bounded_read(file: &File) -> Result<Vec<u8>, OutboxError> {
+fn bounded_read(file: &File, limit: usize) -> Result<Vec<u8>, OutboxError> {
     let metadata = file.metadata().map_err(OutboxError::Io)?;
     if !metadata.is_file() {
         return Err(OutboxError::InvalidPath);
@@ -149,10 +213,10 @@ fn bounded_read(file: &File) -> Result<Vec<u8>, OutboxError> {
         }
     }
     let mut bytes = Vec::new();
-    file.take((MAX_FA_OUTBOX_BYTES + 1) as u64)
+    file.take((limit + 1) as u64)
         .read_to_end(&mut bytes)
         .map_err(OutboxError::Io)?;
-    if bytes.len() > MAX_FA_OUTBOX_BYTES {
+    if bytes.len() > limit {
         return Err(OutboxError::Conflict);
     }
     Ok(bytes)

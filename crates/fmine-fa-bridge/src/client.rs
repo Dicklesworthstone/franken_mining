@@ -21,7 +21,7 @@ use crate::merkle_fold::{FA_EXTERNAL_SUBLEDGER_FORMAT, FoldedBatch, MAX_DETAIL_B
 use crate::trunk_guard::{TrunkChannel, TrunkPostIntent, plan_trunk_post};
 
 const MAX_INTENT_BYTES: usize = 1 << 20;
-const MAX_REPLY_BYTES: usize = 4 << 20;
+pub(crate) const MAX_REPLY_BYTES: usize = 4 << 20;
 const MAX_WORKPAPER_REPLY_BYTES: usize = 64 << 10;
 // FACT (FA 41363acb, fa-model limits.rs): the entry reserves one citation for the Workpaper.
 const MAX_SUPPORTING_DOCUMENTS: usize = 1023;
@@ -1995,6 +1995,8 @@ esac
             let cx = Cx::ambient_root()
                 .open::<NodeRegion>()
                 .open::<FinanceBridgeRegion>();
+            let (recovered_draft, recovered_plan) =
+                check_reviewed_plan_restarts(&cx, &root, &book, &draft, &plan);
             let directory = Path::new("/synthetic book");
             let daemon = FaDaemon::token_bound(
                 &executable,
@@ -2023,7 +2025,15 @@ esac
                 assert!(matches!(result, Err(FaClientError::Admission(_))));
             }
             assert!(!calls.exists());
-            let commit = || draft.commit_reviewed_via(&cx, &daemon, &book, &plan, checkpoint);
+            let commit = || {
+                recovered_draft.commit_reviewed_via(
+                    &cx,
+                    &daemon,
+                    &book,
+                    &recovered_plan,
+                    checkpoint,
+                )
+            };
             assert_eq!(commit().unwrap(), receipt);
             assert_eq!(commit().unwrap(), repeated);
             assert!(matches!(
@@ -2039,6 +2049,88 @@ esac
             ));
             assert_eq!(std::fs::read_to_string(&calls).unwrap().lines().count(), 4);
         }
+    }
+
+    #[cfg(unix)]
+    fn check_reviewed_plan_restarts(
+        cx: &Cx<<FinanceBridgeRegion as Region>::Caps>,
+        directory: &Path,
+        book: &BookRow,
+        draft: &ExternalPostIntent,
+        plan: &DryRunPlan,
+    ) -> (ExternalPostIntent, DryRunPlan) {
+        use crate::outbox::{OutboxError, load_reviewed_plan, stage_original, stage_reviewed_plan};
+        use ed25519_dalek::SigningKey;
+
+        let signer = SigningKey::from_bytes(&[83; 32]);
+        let trusted = signer.verifying_key();
+        let key = draft.trunk().idempotency_key.as_str();
+        let checkpoint = plan.checkpoint_digest();
+        assert!(matches!(
+            stage_reviewed_plan(cx, directory, book, key, &trusted, plan, checkpoint),
+            Err(OutboxError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound
+        ));
+        stage_original(cx, directory, book, draft, &signer).unwrap();
+        assert!(matches!(
+            stage_reviewed_plan(cx, directory, book, key, &trusted, plan, Digest32([0; 32])),
+            Err(OutboxError::Intent(FaClientError::Admission(_)))
+        ));
+        let path =
+            stage_reviewed_plan(cx, directory, book, key, &trusted, plan, checkpoint).unwrap();
+        let exact = plan.response_bytes();
+        assert_eq!(std::fs::read(&path).unwrap(), exact);
+
+        let restart = directory.join("restart");
+        std::fs::create_dir(&restart).unwrap();
+        stage_original(cx, &restart, book, draft, &signer).unwrap();
+        let torn = restart.join(path.file_name().unwrap());
+        std::fs::write(&torn, &exact[..exact.len() - 1]).unwrap();
+        assert!(matches!(
+            load_reviewed_plan(cx, &restart, book, key, &trusted, checkpoint),
+            Err(OutboxError::Intent(FaClientError::Admission(_)))
+        ));
+        assert_eq!(
+            stage_reviewed_plan(cx, &restart, book, key, &trusted, plan, checkpoint).unwrap(),
+            torn
+        );
+        assert_eq!(
+            stage_reviewed_plan(cx, &restart, book, key, &trusted, plan, checkpoint).unwrap(),
+            torn
+        );
+        let loaded = load_reviewed_plan(cx, &restart, book, key, &trusted, checkpoint).unwrap();
+        assert_eq!(&loaded.0, draft);
+        assert_eq!(loaded.1.response_bytes(), exact);
+        assert_eq!(loaded.1.checkpoint_digest(), checkpoint);
+        let wrong_key = SigningKey::from_bytes(&[91; 32]).verifying_key();
+        assert!(matches!(
+            load_reviewed_plan(cx, &restart, book, key, &wrong_key, checkpoint),
+            Err(OutboxError::Signature)
+        ));
+
+        let mut newer = exact.to_vec();
+        newer.push(b'\n');
+        let newer_checkpoint = plan_checkpoint_digest(blake3_hash(draft.as_bytes()), &newer);
+        let newer = draft.restore_plan(book, &newer, newer_checkpoint).unwrap();
+        let newer_path =
+            stage_reviewed_plan(cx, &restart, book, key, &trusted, &newer, newer_checkpoint)
+                .unwrap();
+        assert_ne!(torn, newer_path);
+        assert_eq!(std::fs::read(&torn).unwrap(), exact);
+        assert_eq!(
+            load_reviewed_plan(cx, &restart, book, key, &trusted, newer_checkpoint)
+                .unwrap()
+                .1
+                .response_bytes(),
+            newer.response_bytes()
+        );
+        let conflict = directory.join(newer_path.file_name().unwrap());
+        std::fs::write(&conflict, b"conflicting bytes").unwrap();
+        assert!(matches!(
+            stage_reviewed_plan(cx, directory, book, key, &trusted, &newer, newer_checkpoint),
+            Err(OutboxError::Conflict)
+        ));
+        assert_eq!(std::fs::read(conflict).unwrap(), b"conflicting bytes");
+        loaded
     }
 
     #[test]

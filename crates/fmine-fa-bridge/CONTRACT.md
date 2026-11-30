@@ -68,6 +68,12 @@ The Bullion accounting bridge (`§21.3`, `ADR-ERP-MIRROR-01`, `bd-l7mc`): enforc
   Lock contention returns a retryable error for the same key.
   `outbox::load_original` holds a reader lock, verifies the caller's trusted public key and
   book scope, and restores the exact draft for the existing FA planning path.
+- DESIGN (BD-216). `outbox::stage_reviewed_plan` verifies the signed Original and binds the
+  exact FA plan response to the operator-supplied approved checkpoint. Each checkpoint has its
+  own `.fmplan` file under the intent key, so a fresh review preserves prior checkpoints.
+  Staging completes a matching partial record and refuses conflicting bytes. After restart,
+  `outbox::load_reviewed_plan` selects the trusted checkpoint and revalidates both records
+  before returning the Original and plan for readback or explicit review-bound submission.
 - Deterministic 12-character RFC 4648 base32 origin `Token`s (`"FM"` + 10 base32 chars = 50 bits of `BLAKE3`) from `issue_token`.
 - `MatchReport` from `match_period` / `match_period_with_attestations`, carrying all 10 `MatchState`s, advisory `Proposal`s, explicit `ReversalLink`s, per-account exact `AccountI2` bridges, and structured JSON debug log lines. No `Claim`s are emitted directly.
 
@@ -114,7 +120,7 @@ Command-planning gate (`FaCommand` / `Refusal`) and deterministic reconciliation
 - Dedicated 1xx refusal number for rule `I3` (`OPEN`, `BD-328`; currently emits active 1xx `FMINE-REF-101`, exit `3`).
 
 ## 11. Public API
-- `outbox::{stage_original, load_original, OutboxError}`
+- `outbox::{stage_original, load_original, stage_reviewed_plan, load_reviewed_plan, OutboxError}`
 - Re-exports from `fmine-registry`: `BookRow`, `BooksRegistry`, `LedgerOfRecord`.
 - `automaton::{AutomatonMode, ModeScope, StateKind, StateSpec, TransitionSpec, AutomatonLoadError, PostingAutomaton, ObligationCounts, ObligationLedger, TransitionLogEntry, SlotRuntime, A1Report, POSTING_AUTOMATON_REL_PATH, AUTOMATON_SCHEMA_VERSION, check_a1}`.
 - `trunk_guard::{TrunkChannel, TrunkPostIntent, FaCommand, FA_MAX_IDEMPOTENCY_KEY_BYTES, plan_trunk_post}`.
