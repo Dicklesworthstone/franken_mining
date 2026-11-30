@@ -198,11 +198,13 @@ pub fn import_csv_through_quarantine(
         .persist_source("text/csv", raw_bytes)
         .map_err(QuarantineError::Cas)?;
 
-    // Step 2: decode UTF-8 and parse RFC 4180 CSV under row budget.
+    // Step 2: decode UTF-8 (stripping a leading UTF-8 BOM if present while retaining exact raw bytes
+    // in FMT-CAS-1) and parse RFC 4180 CSV under row budget.
     let text = std::str::from_utf8(raw_bytes).map_err(|_| QuarantineError::CsvSyntax {
         line: 1,
         detail: "invalid UTF-8 bytes".to_string(),
     })?;
+    let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
     let rows = parse_csv_rows(text)?;
     let Some((header_row, data_rows)) = rows.split_first() else {
         return Err(QuarantineError::EmptyInput);
@@ -627,6 +629,7 @@ pub fn parse_csv_rows(text: &str) -> Result<Vec<Vec<String>>, QuarantineError> {
     let mut current_row = Vec::new();
     let mut field = String::new();
     let mut in_quotes = false;
+    let mut field_quoted = false;
     let mut line_no = 1usize;
     let mut chars = text.chars().peekable();
 
@@ -647,15 +650,16 @@ pub fn parse_csv_rows(text: &str) -> Result<Vec<Vec<String>>, QuarantineError> {
             }
         } else {
             match ch {
-                '"' if field.is_empty() => in_quotes = true,
                 ',' => {
                     current_row.push(std::mem::take(&mut field));
+                    field_quoted = false;
                 }
                 '\r' => {
                     if chars.peek() == Some(&'\n') {
                         chars.next();
                     }
                     current_row.push(std::mem::take(&mut field));
+                    field_quoted = false;
                     if !current_row.iter().all(|c| c.is_empty()) {
                         rows.push(std::mem::take(&mut current_row));
                         if rows.len() > MAX_QUARANTINE_ROWS + 1 {
@@ -670,6 +674,7 @@ pub fn parse_csv_rows(text: &str) -> Result<Vec<Vec<String>>, QuarantineError> {
                 }
                 '\n' => {
                     current_row.push(std::mem::take(&mut field));
+                    field_quoted = false;
                     if !current_row.iter().all(|c| c.is_empty()) {
                         rows.push(std::mem::take(&mut current_row));
                         if rows.len() > MAX_QUARANTINE_ROWS + 1 {
@@ -681,6 +686,16 @@ pub fn parse_csv_rows(text: &str) -> Result<Vec<Vec<String>>, QuarantineError> {
                         current_row.clear();
                     }
                     line_no += 1;
+                }
+                _ if field_quoted => {
+                    return Err(QuarantineError::CsvSyntax {
+                        line: line_no,
+                        detail: "unexpected character after closing quote".to_string(),
+                    });
+                }
+                '"' if field.is_empty() => {
+                    in_quotes = true;
+                    field_quoted = true;
                 }
                 other => field.push(other),
             }
@@ -697,6 +712,11 @@ pub fn parse_csv_rows(text: &str) -> Result<Vec<Vec<String>>, QuarantineError> {
         current_row.push(field);
         if !current_row.iter().all(|c| c.is_empty()) {
             rows.push(current_row);
+            if rows.len() > MAX_QUARANTINE_ROWS + 1 {
+                return Err(QuarantineError::RowBudgetExceeded {
+                    limit: MAX_QUARANTINE_ROWS,
+                });
+            }
         }
     }
     Ok(rows)

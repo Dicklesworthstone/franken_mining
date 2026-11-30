@@ -1,0 +1,17 @@
+# Capture record (§33.2) for python_csv_dialects.txt: nine CSV test cases spanning every CSV dialect
+# registered in registries/io_dialects.toml (acquire_assay_v1, acquire_collar_v1, acquire_survey_v1,
+# datamine_string_v1, met_balance_shift_v1, esia_stakeholder_v1) plus RFC 4180 torture cases (CRLF,
+# LF, CR-only, quoted commas, doubled quotes, embedded newlines, UTF-8 BOM, missing trailing newline,
+# mid-field literal quotes, empty quoted fields, blank separator lines, and strict syntax errors),
+# paired with Python 3.15 stdlib csv.reader(..., strict=True) output for GATE-PORT-01 (BD-198).
+# No external package is fetched; Python stdlib `csv` runs unmodified under `-I` (isolated mode).
+# Two independent runs produced identical bytes (diff -u exit 0).
+oracle = "Python 3.15.0 stdlib csv.reader(strict=True) with utf-8-sig decoding, unmodified"
+version = "Python 3.15.0"
+platform = "aarch64-apple-darwin (macOS 27.0.1)"
+inputs_digest = "sha256:d34a2b2312830e1396869eb2943e0642885749a5f514171cc6a1da2792105a97"
+outputs_digest = "sha256:112d439ad52f40ab3540aeec7d3fc982408f8ee7ce890238f825de4a8e9a3dd8"
+command = "python3 -I scripts/oracle/python_csv_dialects/assemble.py > fixtures/fmine-io/python_csv_dialects.txt"
+captured_by = "coding agent that wrote the GATE-PORT-01 CSV dialects parity test (bd-198)"
+date = "2026-11-30"
+licence = "Python Software Foundation License Version 2 for stdlib csv; fixture and assemble.py are this repository's licence"

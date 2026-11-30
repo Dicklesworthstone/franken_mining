@@ -537,6 +537,12 @@ would permit a concurrent withdrawal race.
   `scripts/oracle/laspy_las/assemble.py` (pinned PyPI wheel, BD-196; the plan's PDAL and LAStools are not installed).
   `tests/las_laspy.rs` requires LAS 1.4 point formats 0 to 10, WKT, Extra Bytes and an EVLR field for field, and
   refuses the LAS 1.2 and 1.3 files by version.
+- `fixtures/fmine-io/python_csv_dialects.txt`: nine CSV inputs spanning all six CSV dialects registered in
+  `registries/io_dialects.toml` plus RFC 4180 edge cases (CRLF/LF/CR-only, quoted commas, doubled quotes,
+  embedded newlines, UTF-8 BOM, missing trailing newline, strict post-quote and unterminated-quote rejections),
+  parsed by Python 3.15 stdlib `csv.reader(..., strict=True)` via `scripts/oracle/python_csv_dialects/assemble.py`
+  (`BD-198`, `GATE-PORT-01`). `tests/csv_dialects_oracle.rs` verifies exact cell parity, quarantine dialect
+  semantics, BOM transparency, PII redaction, and EOF `MAX_QUARANTINE_ROWS` budget enforcement.
 - Fuzz targets `fuzz/fuzz_targets/{xlsx,numfmt,html,journal,omf,dxf,las,csv,numtok,quarantine,acquire,strings}.rs`.
   The last three run the CAS-backed importers against `quarantine::DigestOnlyStore` (feature `fuzzing`, enabled
   only by the fuzz workspace), which digests each source as `CasStore` would publish it and writes nothing.
