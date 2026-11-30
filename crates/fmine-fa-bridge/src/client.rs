@@ -4,11 +4,13 @@
 use std::ffi::OsString;
 use std::fmt;
 use std::path::Path;
+use std::time::Duration;
 
 use fmine_evidence::Refusal;
 use fmine_io::omf::json::{self, Json};
 use fmine_registry::books::BookRow;
-use fmine_runtime::process::{ProcessError, run_program};
+use fmine_runtime::budget::FaBuild;
+use fmine_runtime::process::{ProcessError, run_program_with_timeout};
 use fmine_runtime::region::{Cx, FinanceBridgeRegion, Region, RegionKind};
 
 use crate::trunk_guard::{TrunkChannel, TrunkPostIntent, plan_trunk_post};
@@ -96,8 +98,14 @@ pub fn dry_run(
         OsString::from("-"),
         OsString::from("--dry-run"),
     ];
-    let result = run_program(executable, &args, intent_json, MAX_REPLY_BYTES)
-        .map_err(DryRunError::Process)?;
+    let result = run_program_with_timeout(
+        executable,
+        &args,
+        intent_json,
+        MAX_REPLY_BYTES,
+        Duration::from_nanos(FaBuild::Debug.post_deadline_ns()),
+    )
+    .map_err(DryRunError::Process)?;
     let exit = result
         .output
         .status

@@ -58,7 +58,7 @@ Command-planning gate (`FaCommand` / `Refusal`) and deterministic reconciliation
 
 ## 10. Known gaps
 - Mirror entry planner, `I1` `fa assert-balance` attestation, and `FA-ACC-14` (`bd-l7mc.3`).
-- Pinned live FA and daemon conformance, subprocess deadline handling, and commit/recovery transport (`BD-215`); signed intent outbox (`BD-216`) and Merkle folding (`BD-217`).
+- The Unix dry run uses the plan's 120-second debug allowance. Pinned live FA and daemon conformance, enterprise selection of the FA build budget, and commit/recovery transport remain open (`BD-215`); signed intent outbox (`BD-216`) and Merkle folding (`BD-217`).
 - Recording immutable `ledger_of_record` mode in the book's first outbox record (`BD-216`).
 - Verification of which SAP extract fields and lengths survive in pilot extracts (`OPEN` until pilot extracts exist).
 - Dedicated 1xx refusal number for rule `I3` (`OPEN`, `BD-328`; currently emits active 1xx `FMINE-REF-101`, exit `3`).
