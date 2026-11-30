@@ -10,7 +10,9 @@ description = "Posting-slot automaton over fa --json, ERP-mode single-channel tr
 [dependencies]
 fmine-core = { path = "../fmine-core" }
 fmine-evidence = { path = "../fmine-evidence" }
+fmine-io = { path = "../fmine-io" }
 fmine-registry = { path = "../fmine-registry" }
+fmine-runtime = { path = "../fmine-runtime" }
 
 [lints]
 workspace = true

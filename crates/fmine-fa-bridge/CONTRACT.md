@@ -7,18 +7,20 @@ The Bullion accounting bridge (`§21.3`, `ADR-ERP-MIRROR-01`, `bd-l7mc`): enforc
 - **Layer:** V
 - **Subsystem:** Bullion
 - **LOC budget:** 15,000 planned / 17,000 ceiling
-- **Allowed Module Families:** `["automaton", "erp_match", "token", "trunk_guard"]`
+- **Allowed Module Families:** `["automaton", "client", "erp_match", "token", "trunk_guard"]`
 
 ## 2. Inputs
 - Validated `BookRow` entries from `fmine_registry::books::BooksRegistry` (`franken_accounting/registries/books.toml`, `schema_version = 1`).
 - `registries/automata/posting.toml` (`schema_version = 1`), parsed under `fmine_registry::toml_subset`.
 - `TrunkChannel` (`BridgePost` or `ErpMirror`) and `TrunkPostIntent` (`book_id`, `period`, `idempotency_key` ≤ 64 bytes per FA `limits.toml`, `intent_path`, `workpaper_digest`).
 - `SiteExtractProfile` (`token_column`, `fm_doc_type`), `ReviewedWorkpaper`s, sanitized `SapLine`s (in exact signed integer minor units `i128`; raw SAP personal user fields are dropped on ingest), and optional explicit human `ManualMatchAttestation`s.
-- Dependencies: `fmine-core`, `fmine-evidence`, `fmine-registry` (`V -> S0`).
+- The FA dry run takes a `FinanceBridgeRegion` context, trusted absolute paths to the executable and local book directory, and one exact JSON intent snapshot. The caller supplies the trusted association between the book directory and its registry row.
+- Dependencies: `fmine-core`, `fmine-evidence`, `fmine-registry`, and `fmine-runtime` for the owned process runner. The allowed same-layer edge to `fmine-io` reuses the bounded JSON reader.
 
 ## 3. Outputs
 - `PostingAutomaton` / `SlotRuntime` / `TransitionLogEntry` / `A1Report` (`automaton` module, `BD-214`): single table-driven `step(state, event)` state transitions, Petri obligation conservation ledger, deterministic BLAKE3 replay digests, and `§26.9 A1` static verification reports.
-- `Result<FaCommand, Refusal>` from `plan_trunk_post`: either an explicit `fa --json` argv specification (`FaCommand`) or a typed `fmine_evidence::Refusal` returned before any `FaCommand` exists.
+- `Result<FaCommand, Refusal>` from `plan_trunk_post`: admitted book, channel and key or a typed `fmine_evidence::Refusal`.
+- `client::dry_run` returns the single FA v1 `plan` envelope with retained canonical plan bytes in hex, or a typed transport/protocol error or accounting refusal.
 - Deterministic 12-character RFC 4648 base32 origin `Token`s (`"FM"` + 10 base32 chars = 50 bits of `BLAKE3`) from `issue_token`.
 - `MatchReport` from `match_period` / `match_period_with_attestations`, carrying all 10 `MatchState`s, advisory `Proposal`s, explicit `ReversalLink`s, per-account exact `AccountI2` bridges, and structured JSON debug log lines. No `Claim`s are emitted directly.
 
@@ -30,7 +32,7 @@ The Bullion accounting bridge (`§21.3`, `ADR-ERP-MIRROR-01`, `bd-l7mc`): enforc
 - **Origin-token determinism & collision refusal (`bd-l7mc.2`):** tokens depend unambiguously on `"fmine:erp-origin:v1" || idempotency_key || workpaper_digest`, separate `g0` from `g1`, and refuse collisions at issue (`token::tests::test_token_deterministic`, `test_token_g0_g1_differ`, `test_token_collision_refused_at_issue`, `test_token_depends_on_workpaper_digest`).
 - **No auto-confirmed proposals, no silent reversal netting, and zero personal SAP user data:** proposals require explicit human `ManualMatchAttestation` bound to `workpaper_digest`; reversals join via `reversed_doc_ref` and preserve `ReversalLink`s; personal SAP user fields are dropped on ingest (`erp_match::tests::test_proposal_requires_person_confirmation`, `test_state_reversed`, `test_worked_example_2027_p03_known_answers`).
 - **Exact integer minor-unit I2 identity:** zero floats; every account satisfies `reviewed_minor == matched_minor + proposed_minor + sap_exception_posted_minor + unmatched_residual_minor` (`erp_match::tests::test_worked_example_2027_p03_known_answers`, `test_stripped_token_never_double_counts`).
-- **No ERP write path and no FA crate linkage:** pure command planning and pure matching only; zero network or ERP write capability.
+- **FA dry run (BD-215):** passes unchanged intent bytes on stdin to `fa --json post --via fad --intent - --dry-run` with an explicit local book and required daemon transport. Rejects batch intents and mismatched keys before the subprocess. Admits a plan only on exit 0 with the expected event, period and hex key; preserves accounting error data only when its exit agrees with the process. Uses bounded byte capture. No FA commit, ERP write path, network API or linked FA crate.
 
 ## 5. Refusals
 - `FMINE-REF-101` (family `1xx`, exit `3`, active): rule `I3` violation when `TrunkChannel::BridgePost` is requested on a `LedgerOfRecord::Erp(_)` book (dedicated 1xx single-channel code is OPEN under `BD-328`).
@@ -56,7 +58,7 @@ Command-planning gate (`FaCommand` / `Refusal`) and deterministic reconciliation
 
 ## 10. Known gaps
 - Mirror entry planner, `I1` `fa assert-balance` attestation, and `FA-ACC-14` (`bd-l7mc.3`).
-- `fa --json` subprocess client (`BD-215`), signed intent outbox (`BD-216`), and Merkle folding (`BD-217`).
+- Pinned live FA and daemon conformance, subprocess deadline handling, and commit/recovery transport (`BD-215`); signed intent outbox (`BD-216`) and Merkle folding (`BD-217`).
 - Recording immutable `ledger_of_record` mode in the book's first outbox record (`BD-216`).
 - Verification of which SAP extract fields and lengths survive in pilot extracts (`OPEN` until pilot extracts exist).
 - Dedicated 1xx refusal number for rule `I3` (`OPEN`, `BD-328`; currently emits active 1xx `FMINE-REF-101`, exit `3`).
@@ -65,6 +67,7 @@ Command-planning gate (`FaCommand` / `Refusal`) and deterministic reconciliation
 - Re-exports from `fmine-registry`: `BookRow`, `BooksRegistry`, `LedgerOfRecord`.
 - `automaton::{AutomatonMode, ModeScope, StateKind, StateSpec, TransitionSpec, AutomatonLoadError, PostingAutomaton, ObligationCounts, ObligationLedger, TransitionLogEntry, SlotRuntime, A1Report, POSTING_AUTOMATON_REL_PATH, AUTOMATON_SCHEMA_VERSION, check_a1}`.
 - `trunk_guard::{TrunkChannel, TrunkPostIntent, FaCommand, FA_MAX_IDEMPOTENCY_KEY_BYTES, plan_trunk_post}`.
+- `client::{dry_run, DryRunPlan, DryRunError}`.
 - `token::{Token, TokenBinding, TokenRegistry, SiteExtractProfile, ORIGIN_TOKEN_DOMAIN, ORIGIN_TOKEN_LEN, derive_token, issue_token}`.
 - `erp_match::{PostingLeg, ReviewedWorkpaper, RawSapExtractRow, SapLine, ManualMatchAttestation, MatchState, ReversalLink, Proposal, MatchItem, AccountI2, MatchReport, match_period, match_period_with_attestations}`.
 

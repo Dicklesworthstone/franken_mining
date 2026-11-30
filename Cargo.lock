@@ -809,7 +809,9 @@ version = "0.1.0"
 dependencies = [
  "fmine-core",
  "fmine-evidence",
+ "fmine-io",
  "fmine-registry",
+ "fmine-runtime",
 ]
 
 [[package]]

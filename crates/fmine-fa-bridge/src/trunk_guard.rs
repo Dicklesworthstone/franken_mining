@@ -39,13 +39,9 @@ pub struct TrunkPostIntent {
     pub workpaper_digest: [u8; 32],
 }
 
-/// Planned `fa --json` subprocess command (pure argv specification; no process is spawned here).
+/// Trunk admission for a later dry run on a separately identified local book.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FaCommand {
-    /// Executable name (`"fa"`).
-    pub program: &'static str,
-    /// Deterministic command-line arguments.
-    pub args: Vec<String>,
     /// Book targeted by this command.
     pub book_id: String,
     /// Verified trunk channel that authorized this command.
@@ -101,30 +97,7 @@ pub fn plan_trunk_post(
         | (LedgerOfRecord::Erp(_), TrunkChannel::ErpMirror) => {}
     }
 
-    let channel_label = match channel {
-        TrunkChannel::BridgePost => "bridge-post",
-        TrunkChannel::ErpMirror => "erp-mirror",
-    };
-
-    let args = vec![
-        "--json".to_string(),
-        "post".to_string(),
-        "--book".to_string(),
-        book.book_id.clone(),
-        "--period".to_string(),
-        intent.period.clone(),
-        "--intent".to_string(),
-        intent.intent_path.clone(),
-        "--idempotency-key".to_string(),
-        intent.idempotency_key.clone(),
-        "--channel".to_string(),
-        channel_label.to_string(),
-        "--dry-run".to_string(),
-    ];
-
     Ok(FaCommand {
-        program: "fa",
-        args,
         book_id: book.book_id.clone(),
         channel,
         idempotency_key: intent.idempotency_key.clone(),
@@ -246,15 +219,9 @@ mod tests {
         let intent = synthetic_intent(&book.book_id, key);
         let cmd = plan_trunk_post(&book, TrunkChannel::BridgePost, &intent)
             .expect("FA book must plan BridgePost");
-        assert_eq!(cmd.program, "fa");
         assert_eq!(cmd.book_id, book.book_id);
         assert_eq!(cmd.channel, TrunkChannel::BridgePost);
         assert_eq!(cmd.idempotency_key, key);
-        assert!(
-            cmd.args
-                .starts_with(&["--json".to_string(), "post".to_string()])
-        );
-        assert!(cmd.args.contains(&"--dry-run".to_string()));
     }
 
     #[test]
@@ -264,11 +231,9 @@ mod tests {
         let intent = synthetic_intent(&book.book_id, key);
         let cmd = plan_trunk_post(&book, TrunkChannel::ErpMirror, &intent)
             .expect("ERP book must plan ErpMirror");
-        assert_eq!(cmd.program, "fa");
         assert_eq!(cmd.book_id, book.book_id);
         assert_eq!(cmd.channel, TrunkChannel::ErpMirror);
         assert_eq!(cmd.idempotency_key, key);
-        assert!(cmd.args.contains(&"erp-mirror".to_string()));
     }
 
     #[test]
