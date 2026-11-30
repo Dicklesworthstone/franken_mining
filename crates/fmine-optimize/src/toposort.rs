@@ -30,6 +30,7 @@ pub mod cpit;
 pub mod lp;
 pub mod pcpsp;
 pub mod search;
+pub mod stochastic;
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;

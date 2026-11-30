@@ -27,11 +27,13 @@ fmine-cli = { path = "../fmine-cli" }
 fmine-drill = { path = "../fmine-drill" }
 fmine-flow = { path = "../fmine-flow" }
 fmine-gen = { path = "../fmine-gen" }
+fmine-geostat = { path = "../fmine-geostat" }
 fmine-lab = { path = "../fmine-lab" }
 fmine-mcp = { path = "../fmine-mcp" }
 fmine-optimize = { path = "../fmine-optimize" }
 fmine-projection = { path = "../fmine-projection" }
 fmine-recon = { path = "../fmine-recon" }
+fmine-report = { path = "../fmine-report" }
 fmine-reserves = { path = "../fmine-reserves" }
 fmine-runtime = { path = "../fmine-runtime" }
 fmine-service = { path = "../fmine-service" }

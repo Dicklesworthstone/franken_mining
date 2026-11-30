@@ -1,4 +1,4 @@
-#![allow(clippy::expect_used, clippy::unwrap_used)]
+#![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 //! Layer-T `GATE-ROBOT-01` end-to-end verification (`BD-125`, plan §30.6 & §39 WP-03).
 //!
 //! Proves that a fresh agent bootstrapped exclusively from live `fmine robot-docs --json`,

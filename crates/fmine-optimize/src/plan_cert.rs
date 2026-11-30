@@ -21,6 +21,7 @@ use crate::pitflow::{self, ClosureProblem, PitSolution};
 use crate::toposort::cpit::RATE_SCALE;
 use crate::toposort::pcpsp::{self, PcpspModel};
 use crate::toposort::search::{DISCOUNT_SCALE, discount_factors, discounted_value};
+use crate::toposort::stochastic::StochasticVssEvaluation;
 use crate::toposort::{ScheduleProblem, check, lp};
 
 /// Caller-supplied plan metadata, sampling/VSS gaps, and calibration status for [`PlanCertificate`] sealing.
@@ -50,6 +51,16 @@ impl PlanCertMetadata {
         self.inputs
             .retain(|inp| !inp.role.starts_with(BLEND_WINDOW_FORM_ROLE_PREFIX));
         self.inputs.push(form.to_input_digest(rule_id));
+        self
+    }
+
+    /// Attach out-of-sample SAA sampling gap and paired [`VssCertificate`] from a certified
+    /// [`StochasticVssEvaluation`] (`BD-270`, `G-PUSH-4`, `G-PUSH-5`, plan §15.2 & §15.9).
+    #[must_use]
+    pub fn with_stochastic_vss(mut self, eval: &StochasticVssEvaluation) -> Self {
+        self.opt_set_id = eval.sto_saa_gap.opt_set_id.clone();
+        self.saa = Some(eval.sto_saa_gap.clone());
+        self.vss = Some(eval.vss_certificate.clone());
         self
     }
 }
