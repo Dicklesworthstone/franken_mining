@@ -21,6 +21,12 @@ The Bullion accounting bridge (`§21.3`, `ADR-ERP-MIRROR-01`, `bd-l7mc`): enforc
 - `PostingAutomaton` / `SlotRuntime` / `TransitionLogEntry` / `A1Report` (`automaton` module, `BD-214`): single table-driven `step(state, event)` state transitions, Petri obligation conservation ledger, deterministic BLAKE3 replay digests, and `§26.9 A1` static verification reports.
 - `Result<FaCommand, Refusal>` from `plan_trunk_post`: admitted book, channel and key or a typed `fmine_evidence::Refusal`.
 - `client::dry_run` returns the single FA v1 `plan` envelope with retained canonical plan bytes in hex, or a typed transport/protocol error or accounting refusal.
+- DESIGN (bd-1df7). `client::prepare_external_workpaper` sends a verified external-subledger part to
+  `fa --json subledger detail --input -` on a local FA-mode book. It checks the registered book and site
+  against the part's key, then binds the reply to the source batch digest, feed, part, date, row and leg
+  counts, ordered row source digests, sides and exact minor-unit amounts. The reply carries the native
+  Workpaper bytes and FA's document identity for retention and independent review. The executable and
+  local book binding are trusted inputs. This operation prepares bytes in memory and makes no book writes.
 - Deterministic 12-character RFC 4648 base32 origin `Token`s (`"FM"` + 10 base32 chars = 50 bits of `BLAKE3`) from `issue_token`.
 - `MatchReport` from `match_period` / `match_period_with_attestations`, carrying all 10 `MatchState`s, advisory `Proposal`s, explicit `ReversalLink`s, per-account exact `AccountI2` bridges, and structured JSON debug log lines. No `Claim`s are emitted directly.
 
@@ -67,7 +73,7 @@ Command-planning gate (`FaCommand` / `Refusal`) and deterministic reconciliation
 - Re-exports from `fmine-registry`: `BookRow`, `BooksRegistry`, `LedgerOfRecord`.
 - `automaton::{AutomatonMode, ModeScope, StateKind, StateSpec, TransitionSpec, AutomatonLoadError, PostingAutomaton, ObligationCounts, ObligationLedger, TransitionLogEntry, SlotRuntime, A1Report, POSTING_AUTOMATON_REL_PATH, AUTOMATON_SCHEMA_VERSION, check_a1}`.
 - `trunk_guard::{TrunkChannel, TrunkPostIntent, FaCommand, FA_MAX_IDEMPOTENCY_KEY_BYTES, plan_trunk_post}`.
-- `client::{dry_run, DryRunPlan, DryRunError}`.
+- `client::{prepare_external_workpaper, PreparedExternalWorkpaper, EXTERNAL_WORKPAPER_MIME, FaClientError, dry_run, DryRunPlan, DryRunError}`.
 - `merkle_fold::{fold_slot, verify_folded_batch, encode_fmt_post_1, decode_fmt_post_1, fa_external_detail_wire_bytes, build_idempotency_key, format_minor_amount, FoldSlotRequest, FoldSlotResult, FoldedBatch, DetailRow, SummaryLeg, LeafInclusionProof, SourceMovement, SourceLine, LegKey, DimensionTag, PostingSide, FoldGranularity}` (`BD-217`, `FMT-POST-1`).
 - `token::{Token, TokenBinding, TokenRegistry, SiteExtractProfile, ORIGIN_TOKEN_DOMAIN, ORIGIN_TOKEN_LEN, derive_token, issue_token}`.
 - `erp_match::{PostingLeg, ReviewedWorkpaper, RawSapExtractRow, SapLine, ManualMatchAttestation, MatchState, ReversalLink, Proposal, MatchItem, AccountI2, MatchReport, match_period, match_period_with_attestations}`.

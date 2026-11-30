@@ -47,6 +47,12 @@ pub const FA_MAX_BATCH_KEY_BYTES: usize = 128;
 const LEAF_DOMAIN_TAG: &[u8] = b"fmine:post:leaf:v1\0";
 const MAX_PROOFS_PER_ROW: usize = 65_536;
 const MAX_PROOF_DEPTH: usize = 64;
+const MAX_MOVEMENT_ID_BYTES: usize = 128;
+const MAX_SPLIT_LABEL_BYTES: usize = 256;
+const MAX_UNIT_DECLARATIONS: usize = 64;
+// FACT (FA 41363acb, fa-model ids.rs): these are the JSON detail adapter's two dimension IDs.
+const FA_ENTITY_DIMENSION: u32 = 1;
+const FA_PARTY_DIMENSION: u32 = 12;
 
 /// Accounting posting side matching FA's `Side` tag (`Debit = 0`, `Credit = 1`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -481,6 +487,18 @@ pub fn verify_folded_batch(batch: &FoldedBatch) -> Result<Digest32, Refusal> {
         "idempotency_key",
     )?;
     validate_iso_date(&batch.effective_date)?;
+    if batch.split_label.len() > MAX_SPLIT_LABEL_BYTES
+        || batch.unit_decimals.is_empty()
+        || batch.unit_decimals.len() > MAX_UNIT_DECLARATIONS
+    {
+        return Err(Refusal::new(
+            RefusalCode::OutsidePhysicalDomain109,
+            "FMT-POST-1 split label or unit declaration count exceeds its encoding bounds",
+        ));
+    }
+    for (unit, &scale) in &batch.unit_decimals {
+        validate_unit_scale(unit, scale)?;
+    }
 
     if batch.rows.is_empty() || batch.rows.len() > MAX_DETAIL_ROWS {
         return Err(Refusal::new(
@@ -582,6 +600,7 @@ pub fn verify_folded_batch(batch: &FoldedBatch) -> Result<Digest32, Refusal> {
                 ));
             }
             prev_leaf_key = Some(cur_leaf_key);
+            validate_fa_ident(&lp.movement_id, MAX_MOVEMENT_ID_BYTES, "movement_id")?;
             if !seen_leaf_keys.insert(cur_leaf_key) {
                 return Err(Refusal::new(
                     RefusalCode::OutsidePhysicalDomain109,
@@ -741,10 +760,13 @@ pub fn decode_fmt_post_1(bytes: &[u8]) -> Result<FoldedBatch, Refusal> {
         .map_err(codec_err)?
         .to_string();
     let effective_date = dec.get_str(16).map_err(codec_err)?.to_string();
-    let split_label = dec.get_str(256).map_err(codec_err)?.to_string();
+    let split_label = dec
+        .get_str(MAX_SPLIT_LABEL_BYTES)
+        .map_err(codec_err)?
+        .to_string();
 
     let unit_count = dec.get_u32().map_err(codec_err)? as usize;
-    if unit_count == 0 || unit_count > 64 {
+    if unit_count == 0 || unit_count > MAX_UNIT_DECLARATIONS {
         return Err(Refusal::new(
             RefusalCode::OutsidePhysicalDomain109,
             "FMT-POST-1 unit_decimals count outside 1..=64",
@@ -786,7 +808,10 @@ pub fn decode_fmt_post_1(bytes: &[u8]) -> Result<FoldedBatch, Refusal> {
             let leaf_index = dec.get_u64().map_err(codec_err)?;
             let tree_size = dec.get_u64().map_err(codec_err)?;
             let ledger_batch_digest = Digest32(dec.get_fixed::<32>().map_err(codec_err)?);
-            let movement_id = dec.get_str(128).map_err(codec_err)?.to_string();
+            let movement_id = dec
+                .get_str(MAX_MOVEMENT_ID_BYTES)
+                .map_err(codec_err)?
+                .to_string();
             let line_seq = dec.get_u32().map_err(codec_err)?;
             let lp_amount = dec.get_i128().map_err(codec_err)?;
             let path_len = dec.get_u32().map_err(codec_err)? as usize;
@@ -862,9 +887,8 @@ impl FoldedBatch {
     /// (`FACT`, verified against `franken_accounting/crates/fa-cli/src/external_subledger.rs:81-143`).
     ///
     /// Current FA `subledger detail` JSON accepts only `entity` and `party` dimension fields on a
-    /// row (other custom dimension kinds use chart-leaf encoding per §21.3.6 while remaining intact
-    /// in `FMT-POST-1` binary frames). Any non-`entity`/`party` dimension is refused fail-closed
-    /// rather than silently dropped.
+    /// row, and resolves those fields to fixed dimension IDs. Custom kinds require chart-leaf
+    /// encoding per §21.3.6 and remain intact in `FMT-POST-1` binary frames.
     pub fn to_fa_subledger_json(&self) -> Result<String, Refusal> {
         verify_folded_batch(self)?;
         let mut row_strs = Vec::with_capacity(self.rows.len());
@@ -879,28 +903,15 @@ impl FoldedBatch {
             let mut entity: Option<&str> = None;
             let mut party: Option<&str> = None;
             for dim in &row.key.dimensions {
-                match dim.key.as_str() {
-                    "entity" => {
-                        if entity.replace(dim.value.as_str()).is_some() {
-                            return Err(Refusal::new(
-                                RefusalCode::OutsidePhysicalDomain109,
-                                "duplicate 'entity' dimension on detail row",
-                            ));
-                        }
-                    }
-                    "party" => {
-                        if party.replace(dim.value.as_str()).is_some() {
-                            return Err(Refusal::new(
-                                RefusalCode::OutsidePhysicalDomain109,
-                                "duplicate 'party' dimension on detail row",
-                            ));
-                        }
-                    }
-                    other => {
+                match (dim.key.as_str(), dim.kind_id) {
+                    ("entity", FA_ENTITY_DIMENSION) => entity = Some(dim.value.as_str()),
+                    ("party", FA_PARTY_DIMENSION) => party = Some(dim.value.as_str()),
+                    _ => {
                         return Err(Refusal::new(
                             RefusalCode::UndeclaredUnitBasisOrTz107,
                             format!(
-                                "dimension '{other}' cannot be serialized into fa subledger detail JSON (only 'entity' and 'party' are admitted; encode custom dimensions via chart leaves per §21.3.6)"
+                                "dimension '{}' with ID {} cannot be serialized into FA detail JSON (declare 'entity' with ID {FA_ENTITY_DIMENSION} or 'party' with ID {FA_PARTY_DIMENSION}, or use chart leaves)",
+                                dim.key, dim.kind_id
                             ),
                         ));
                     }
@@ -981,13 +992,18 @@ fn validate_request(req: &FoldSlotRequest) -> Result<(), Refusal> {
         ));
     }
     for (unit, &scale) in &req.unit_decimals {
-        validate_fa_ident(unit, 16, "unit")?;
-        if scale > 12 {
-            return Err(Refusal::new(
-                RefusalCode::UndeclaredUnitBasisOrTz107,
-                format!("unit '{unit}' decimal scale {scale} exceeds max 12"),
-            ));
-        }
+        validate_unit_scale(unit, scale)?;
+    }
+    Ok(())
+}
+
+fn validate_unit_scale(unit: &str, scale: u8) -> Result<(), Refusal> {
+    validate_fa_ident(unit, 16, "unit")?;
+    if scale > 12 {
+        return Err(Refusal::new(
+            RefusalCode::UndeclaredUnitBasisOrTz107,
+            format!("unit '{unit}' decimal scale {scale} exceeds max 12"),
+        ));
     }
     Ok(())
 }
@@ -1001,7 +1017,7 @@ fn validate_movements(req: &FoldSlotRequest, movements: &[SourceMovement]) -> Re
     }
     let mut seen_ids = BTreeSet::new();
     for m in movements {
-        validate_fa_ident(&m.movement_id, 128, "movement_id")?;
+        validate_fa_ident(&m.movement_id, MAX_MOVEMENT_ID_BYTES, "movement_id")?;
         validate_fa_ident(&m.cost_center, 64, "cost_center")?;
         validate_fa_ident(&m.product, 64, "product")?;
         if !seen_ids.insert(m.movement_id.as_str()) {
@@ -1686,6 +1702,25 @@ mod tests {
     }
 
     #[test]
+    fn test_workpaper_encoding_refuses_out_of_bounds_metadata() {
+        let req = usd_request(FoldGranularity::AggregateByBucket);
+        let movement = balanced_pair("first", "CC1", "AU", "1410", "1000", 125, vec![]);
+        let batch = fold_slot(&req, &[movement]).unwrap().batches.remove(0);
+
+        let mut oversized = batch.clone();
+        oversized.split_label = "x".repeat(MAX_SPLIT_LABEL_BYTES + 1);
+        oversized.batch_digest = compute_batch_digest(&oversized);
+        let err = encode_fmt_post_1(&oversized).expect_err("decoder bounds must hold on encode");
+        assert_eq!(err.code, RefusalCode::OutsidePhysicalDomain109.as_str());
+
+        let mut invalid_scale = batch;
+        invalid_scale.unit_decimals.insert("USD".into(), 13);
+        invalid_scale.batch_digest = compute_batch_digest(&invalid_scale);
+        let err = encode_fmt_post_1(&invalid_scale).expect_err("unsupported currency scale");
+        assert_eq!(err.code, RefusalCode::UndeclaredUnitBasisOrTz107.as_str());
+    }
+
+    #[test]
     fn test_split_capacity_counts_proofs_and_keeps_whole_movements() {
         let req = usd_request(FoldGranularity::AggregateByBucket);
         let mut bulk = balanced_pair("bulk", "CC1", "AU", "1410", "1000", 1, vec![]);
@@ -2113,19 +2148,29 @@ mod tests {
                     value: "SYN1".to_string(),
                 },
                 DimensionTag {
-                    kind_id: 2,
+                    kind_id: FA_PARTY_DIMENSION,
                     key: "party".to_string(),
                     value: "SMELTER-A".to_string(),
                 },
             ],
         );
-        let folded_ep = fold_slot(&req, &[with_ep]).expect("fold entity+party");
+        let folded_ep = fold_slot(&req, std::slice::from_ref(&with_ep)).expect("fold entity+party");
         let json = folded_ep.batches[0]
             .to_fa_subledger_json()
             .expect("entity+party serializes to FA subledger JSON");
         assert!(json.contains("\"entity\":\"SYN1\""));
         assert!(json.contains("\"party\":\"SMELTER-A\""));
         assert!(!json.contains("\"dimensions\""));
+
+        let mut mistyped = with_ep;
+        for line in &mut mistyped.lines {
+            line.dimensions[1].kind_id = 2;
+        }
+        let mistyped = fold_slot(&req, &[mistyped]).expect("FMT-POST-1 preserves local IDs");
+        let err = mistyped.batches[0]
+            .to_fa_subledger_json()
+            .expect_err("FA's fixed party ID must agree with the folded leg");
+        assert_eq!(err.code, RefusalCode::UndeclaredUnitBasisOrTz107.as_str());
 
         let with_custom = balanced_pair(
             "m_cc",
