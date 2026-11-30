@@ -34,6 +34,12 @@ The Bullion accounting bridge (`§21.3`, `ADR-ERP-MIRROR-01`, `bd-l7mc`): enforc
   book-scoped OID derive from the returned native bytes. `ExternalPostIntent::dry_run` rechecks book and site scope
   and forwards the exact snapshot through the guarded fad client. FA resolves the citations against the
   selected book and checks its retained Workpaper review before emitting a plan.
+- DESIGN (BD-215). `ExternalPostIntent::read_back` binds the exact request bytes to the admitted
+  Original plan, derives its FA entry VID from the native book, principal and idempotency key, and
+  reads that VID through fad. The reply must be at a trunk head of the same book at or after the
+  plan snapshot. `EntryReadback` reports absence at that head or a `MatchingEntry` with FA's entry
+  digest and recorded sequence. A conflicting proposal is refused. Establishing the original
+  plan certificate and authorizing a write require separate evidence.
 - Deterministic 12-character RFC 4648 base32 origin `Token`s (`"FM"` + 10 base32 chars = 50 bits of `BLAKE3`) from `issue_token`.
 - `MatchReport` from `match_period` / `match_period_with_attestations`, carrying all 10 `MatchState`s, advisory `Proposal`s, explicit `ReversalLink`s, per-account exact `AccountI2` bridges, and structured JSON debug log lines. No `Claim`s are emitted directly.
 

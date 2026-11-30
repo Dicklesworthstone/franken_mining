@@ -129,6 +129,10 @@ impl PreparedExternalWorkpaper {
                 intent_path: "-".to_string(),
                 workpaper_digest: self.source_batch_digest.0,
             },
+            native_book: *native_workpaper_book(&self.bytes).ok_or(FaClientError::Protocol(
+                "prepared Workpaper has no native book identity",
+            ))?,
+            effective_date: self.effective_date.clone(),
             json,
         })
     }
@@ -138,7 +142,26 @@ impl PreparedExternalWorkpaper {
 #[derive(Debug, PartialEq, Eq)]
 pub struct ExternalPostIntent {
     trunk: TrunkPostIntent,
+    native_book: [u8; 16],
+    effective_date: String,
     json: String,
+}
+
+/// Read-only observation at a particular FA trunk head.
+#[derive(Debug, PartialEq, Eq)]
+pub struct EntryReadback {
+    pub entry_vid: u128,
+    pub known_at: u64,
+    /// Same proposal observed at this VID, if present.
+    pub entry: Option<MatchingEntry>,
+}
+
+/// FA's checked entry digest and recorded sequence. A matching proposal does not prove
+/// which invocation or plan certificate wrote the entry.
+#[derive(Debug, PartialEq, Eq)]
+pub struct MatchingEntry {
+    pub entry_digest: Digest32,
+    pub recorded_at: u64,
 }
 
 impl ExternalPostIntent {
@@ -172,6 +195,184 @@ impl ExternalPostIntent {
             self.as_bytes(),
         )
     }
+
+    /// Read FA's entry at the VID derived from this exact draft and its admitted plan.
+    /// An absent observation is at one trunk head. It carries no authorization to retry a write.
+    pub fn read_back(
+        &self,
+        cx: &Cx<<FinanceBridgeRegion as Region>::Caps>,
+        executable: &Path,
+        book_directory: &Path,
+        book: &BookRow,
+        plan: &DryRunPlan,
+    ) -> Result<EntryReadback, FaClientError> {
+        external_slot_period(book, &self.trunk.idempotency_key)?;
+        validate_target(cx, executable, book_directory)?;
+        let target = self.entry_lookup(plan)?;
+        let args = [
+            OsString::from("--json"),
+            OsString::from("entry"),
+            OsString::from("show"),
+            OsString::from(format!("{:032x}", target.vid)),
+            OsString::from("--book"),
+            book_directory.as_os_str().to_owned(),
+            OsString::from("--via"),
+            OsString::from("fad"),
+        ];
+        let result = run_program_with_timeout(
+            executable,
+            &args,
+            &[],
+            MAX_REPLY_BYTES,
+            Duration::from_nanos(FaBuild::Debug.post_deadline_ns()),
+        )
+        .map_err(FaClientError::Process)?;
+        let exit = child_exit(&result.output.status, result.input_error.is_some())?;
+        self.entry_reply(exit, &result.output.stdout, &target)
+    }
+
+    fn entry_lookup(&self, plan: &DryRunPlan) -> Result<EntryLookup, FaClientError> {
+        if plan.intent_snapshot_digest != blake3_hash(self.as_bytes()) {
+            return Err(FaClientError::Admission(Refusal::new(
+                RefusalCode::DigestMismatch505,
+                "FA plan was obtained for a different intent snapshot",
+            )));
+        }
+        let data = reply_data(plan.envelope())?;
+        let Some(snapshot) = data.get("snapshot_seq").and_then(Json::u64) else {
+            return Err(FaClientError::Protocol(
+                "FA plan lacks its snapshot sequence",
+            ));
+        };
+        if trunk_head(plan.envelope(), &self.native_book)? != snapshot
+            || text(data, "class") != Some("Original")
+            || text(data, "effective_date") != Some(self.effective_date.as_str())
+            || text(data, "period") != Some(self.trunk.period.as_str())
+        {
+            return Err(FaClientError::Protocol(
+                "FA plan book, class, date or snapshot disagrees with the Original draft",
+            ));
+        }
+        let principal = text(data, "principal")
+            .and_then(|value| decode_hex(value, 16))
+            .and_then(|bytes| <[u8; 16]>::try_from(bytes).ok())
+            .map(u128::from_be_bytes)
+            .ok_or(FaClientError::Protocol("FA plan lacks its principal VID"))?;
+        Ok(EntryLookup {
+            vid: original_entry_vid(&self.native_book, principal, &self.trunk.idempotency_key),
+            proposal_digest: required_digest(data, "proposal_digest")?,
+            snapshot,
+        })
+    }
+
+    fn entry_reply(
+        &self,
+        exit: i64,
+        stdout: &[u8],
+        target: &EntryLookup,
+    ) -> Result<EntryReadback, FaClientError> {
+        let envelope = checked_reply(exit, stdout, "entry")?;
+        let known_at = trunk_head(&envelope, &self.native_book)?;
+        let data = reply_data(&envelope)?;
+        if text(data, "vid") != Some(format!("{:032x}", target.vid).as_str())
+            || known_at < target.snapshot
+        {
+            return Err(FaClientError::Protocol(
+                "FA entry VID or read head disagrees with the query",
+            ));
+        }
+        let entry = match data.get("found").and_then(Json::as_bool) {
+            Some(false) => None,
+            Some(true) => {
+                if required_digest(data, "proposal_digest")? != target.proposal_digest
+                    || text(data, "class") != Some("Original")
+                    || text(data, "effective_date") != Some(self.effective_date.as_str())
+                {
+                    return Err(FaClientError::Admission(Refusal::new(
+                        RefusalCode::DigestMismatch505,
+                        "the FA entry identity is occupied by a different proposal",
+                    )));
+                }
+                let recorded_at = data
+                    .get("recorded_at")
+                    .and_then(Json::u64)
+                    .filter(|&seq| seq > 0 && seq <= known_at)
+                    .ok_or(FaClientError::Protocol(
+                        "FA entry has no valid recorded sequence",
+                    ))?;
+                Some(MatchingEntry {
+                    entry_digest: required_digest(data, "entry_digest")?,
+                    recorded_at,
+                })
+            }
+            None => {
+                return Err(FaClientError::Protocol(
+                    "FA entry reply lacks the found flag",
+                ));
+            }
+        };
+        Ok(EntryReadback {
+            entry_vid: target.vid,
+            known_at,
+            entry,
+        })
+    }
+}
+
+struct EntryLookup {
+    vid: u128,
+    proposal_digest: Digest32,
+    snapshot: u64,
+}
+
+// FACT (FA 41363acb, fa-journal plan.rs and fa-model ids.rs). This identity law is for an
+// Original entry. Reversals and resolutions use different domains.
+fn original_entry_vid(book: &[u8; 16], principal: u128, key: &str) -> u128 {
+    let digest = blake3_hash(
+        &[
+            b"fa:vid:entry:v1".as_slice(),
+            &16u32.to_le_bytes(),
+            book,
+            &16u32.to_le_bytes(),
+            &principal.to_le_bytes(),
+            &(key.len() as u32).to_le_bytes(),
+            key.as_bytes(),
+        ]
+        .concat(),
+    );
+    let mut low = [0; 16];
+    low.copy_from_slice(&digest.as_bytes()[..16]);
+    u128::from_le_bytes(low)
+}
+
+fn trunk_head(envelope: &Json, book: &[u8; 16]) -> Result<u64, FaClientError> {
+    let Some(coordinate) = envelope.get("coordinate") else {
+        return Err(FaClientError::Protocol("FA reply has no book coordinate"));
+    };
+    if text(envelope, "book")
+        .and_then(|value| decode_hex(value, 16))
+        .as_deref()
+        != Some(book.as_slice())
+        || text(coordinate, "branch") != Some("trunk")
+    {
+        return Err(FaClientError::Protocol(
+            "FA reply is for a different book or branch",
+        ));
+    }
+    coordinate
+        .get("known_at")
+        .and_then(Json::u64)
+        .ok_or(FaClientError::Protocol(
+            "FA reply has no trunk head sequence",
+        ))
+}
+
+fn required_digest(data: &Json, field: &str) -> Result<Digest32, FaClientError> {
+    text(data, field)
+        .and_then(|value| decode_hex(value, 32))
+        .and_then(|bytes| bytes.try_into().ok())
+        .map(Digest32)
+        .ok_or(FaClientError::Protocol("FA reply lacks a required digest"))
 }
 
 /// Translate one verified external-subledger part into the pinned FA Workpaper format.
@@ -312,9 +513,7 @@ fn workpaper_identity(bytes: &[u8]) -> Option<(Digest32, Digest32)> {
     if bytes.len() > MAX_DETAIL_BYTES {
         return None;
     }
-    let book = bytes
-        .strip_prefix(FA_EXTERNAL_SUBLEDGER_FORMAT.as_bytes())?
-        .get(..16)?;
+    let book = native_workpaper_book(bytes)?;
     let mut leaves = bytes
         .chunks(FA_DOCUMENT_CHUNK_BYTES)
         .enumerate()
@@ -360,6 +559,12 @@ fn workpaper_identity(bytes: &[u8]) -> Option<(Digest32, Digest32)> {
         .concat(),
     );
     Some((oid, commitment))
+}
+
+fn native_workpaper_book(bytes: &[u8]) -> Option<&[u8; 16]> {
+    bytes
+        .strip_prefix(FA_EXTERNAL_SUBLEDGER_FORMAT.as_bytes())?
+        .first_chunk()
 }
 
 fn decode_hex(value: &str, len: usize) -> Option<Vec<u8>> {
@@ -416,6 +621,7 @@ fn matching_detail_rows(bytes: &[u8], batch: &FoldedBatch) -> Option<()> {
 #[derive(Debug)]
 pub struct DryRunPlan {
     envelope: Json,
+    intent_snapshot_digest: Digest32,
 }
 
 impl DryRunPlan {
@@ -472,12 +678,16 @@ pub fn dry_run(
     )
     .map_err(DryRunError::Process)?;
     let exit = child_exit(&result.output.status, result.input_error.is_some())?;
-    plan_reply(
+    let envelope = plan_reply(
         exit,
         &result.output.stdout,
         &intent.period,
         &admitted.idempotency_key,
-    )
+    )?;
+    Ok(DryRunPlan {
+        envelope,
+        intent_snapshot_digest: blake3_hash(intent_json),
+    })
 }
 
 fn validate_target(
@@ -553,12 +763,7 @@ fn checked_reply(exit: i64, stdout: &[u8], expected_event: &str) -> Result<Json,
     Ok(envelope)
 }
 
-fn plan_reply(
-    exit: i64,
-    stdout: &[u8],
-    period: &str,
-    key: &str,
-) -> Result<DryRunPlan, DryRunError> {
+fn plan_reply(exit: i64, stdout: &[u8], period: &str, key: &str) -> Result<Json, DryRunError> {
     let envelope = checked_reply(exit, stdout, "plan")?;
     let data = reply_data(&envelope)?;
     let digits = b"0123456789abcdef";
@@ -581,7 +786,7 @@ fn plan_reply(
             "FA plan is missing canonical bytes or does not match the admitted period and key",
         ));
     }
-    Ok(DryRunPlan { envelope })
+    Ok(envelope)
 }
 
 #[cfg(test)]
@@ -783,8 +988,22 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
-        let mut script = String::from(
+        let native_book = "01".repeat(16);
+        let proposal_digest = Digest32([3; 32]);
+        let target = original_entry_vid(&[1; 16], 0x102, &parts[0].idempotency_key);
+        let mut script = format!(
             r#"#!/bin/sh
+if [ "$2" = entry ]; then
+  [ "$#" -eq 8 ] && [ "$1" = --json ] && [ "$3" = show ] && [ "$4" = '{target:032x}' ] &&
+    [ "$5" = --book ] && [ "$6" = '/synthetic book' ] && [ "$7" = --via ] && [ "$8" = fad ] &&
+    [ -z "$(cat)" ] || exit 1
+  printf '%s\n' '{{"v":1,"event":"entry","book":"{native_book}","coordinate":{{"branch":"trunk","known_at":41}},"data":{{"vid":"{target:032x}","found":false}}}}'
+  exit 0
+fi
+"#
+        );
+        script.push_str(
+            r#"
 if [ "$2" = post ]; then
   [ "$#" -eq 9 ] && [ "$1" = --json ] && [ "$3" = --book ] &&
     [ "$4" = '/synthetic book' ] && [ "$5" = --via ] && [ "$6" = fad ] &&
@@ -804,7 +1023,7 @@ if [ "$2" = post ]; then
             );
             if index == 0 {
                 writeln!(script,
-                    "'{expected}') printf '%s\\n' '{{\"v\":1,\"event\":\"plan\",\"data\":{{\"intent_kind\":\"PostEntry\",\"period\":\"FY2026-P03\",\"idempotency_key\":\"{key_hex}\",\"bytes\":\"0102\"}}}}'; exit 0 ;;"
+                    "'{expected}') printf '%s\\n' '{{\"v\":1,\"event\":\"plan\",\"book\":\"{native_book}\",\"coordinate\":{{\"branch\":\"trunk\",\"known_at\":40}},\"data\":{{\"intent_kind\":\"PostEntry\",\"class\":\"Original\",\"effective_date\":\"2026-03-31\",\"period\":\"FY2026-P03\",\"principal\":\"00000000000000000000000000000102\",\"snapshot_seq\":40,\"proposal_digest\":\"{proposal_digest}\",\"idempotency_key\":\"{key_hex}\",\"bytes\":\"0102\"}}}}'; exit 0 ;;"
                 ).unwrap();
             } else {
                 writeln!(script,
@@ -854,7 +1073,18 @@ case "$(cat)" in
             assert_eq!(draft.trunk().period, "FY2026-P03");
             let result = draft.dry_run(&cx, &path, directory, &book);
             if index == 0 {
-                assert_eq!(text(result.unwrap().envelope(), "event"), Some("plan"));
+                let plan = result.unwrap();
+                assert_eq!(text(plan.envelope(), "event"), Some("plan"));
+                assert_eq!(
+                    draft
+                        .read_back(&cx, &path, directory, &book, &plan)
+                        .unwrap(),
+                    EntryReadback {
+                        entry_vid: target,
+                        known_at: 41,
+                        entry: None
+                    },
+                );
             } else {
                 assert!(matches!(
                     result,
@@ -945,6 +1175,102 @@ case "$(cat)" in
             drafts.push(draft);
         }
         assert_ne!(drafts[0].as_bytes(), drafts[1].as_bytes());
+    }
+
+    #[test]
+    fn original_entry_vid_matches_fa_framing_and_byte_order() {
+        // FACT (FA 41363acb, fa-model ids.rs). Expected VID calculated with b3sum
+        // from the length-framed book, little-endian principal and UTF-8 key.
+        assert_eq!(
+            original_entry_vid(
+                &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+                0x11223344556677889900aabbccddeeff,
+                "fmine1:SYN:extsub:SITE:power:FY2026-P03:g3:p000001",
+            ),
+            0x9d94a9c33089ae8a1abe750bfc9f7b95,
+        );
+    }
+
+    #[test]
+    fn entry_readback_distinguishes_a_match_an_absence_and_a_conflict() {
+        let book = BookRow {
+            book_id: "SYN".into(),
+            site: "SITE".into(),
+            legal_entity: "SYN".into(),
+            ledger_of_record: LedgerOfRecord::Fa,
+        };
+        let batch = folded_parts().remove(0);
+        let reply = detail_envelope(&batch, 0);
+        let prepared = workpaper_reply(0, reply.as_bytes(), &batch).unwrap();
+        let draft = prepared.post_intent(&book, &[Digest32([2; 32])]).unwrap();
+        let other_draft = prepared.post_intent(&book, &[Digest32([3; 32])]).unwrap();
+        let native_book = "01".repeat(16);
+        let proposal_digest = Digest32([4; 32]);
+        let plan = DryRunPlan {
+            envelope: json::parse(format!(
+                r#"{{"book":"{native_book}","coordinate":{{"branch":"trunk","known_at":7}},"data":{{"class":"Original","period":"FY2026-P03","effective_date":"2026-03-31","principal":"00000000000000000000000000000102","snapshot_seq":7,"proposal_digest":"{proposal_digest}"}}}}"#
+            ).as_bytes()).unwrap(),
+            intent_snapshot_digest: blake3_hash(draft.as_bytes()),
+        };
+        assert!(matches!(
+            other_draft.entry_lookup(&plan),
+            Err(FaClientError::Admission(_))
+        ));
+        let target = draft.entry_lookup(&plan).unwrap();
+
+        let missing = format!(
+            r#"{{"v":1,"event":"entry","book":"{native_book}","coordinate":{{"branch":"trunk","known_at":7}},"data":{{"vid":"{:032x}","found":false}}}}"#,
+            target.vid
+        );
+        assert_eq!(
+            draft.entry_reply(0, missing.as_bytes(), &target).unwrap(),
+            EntryReadback {
+                entry_vid: target.vid,
+                known_at: 7,
+                entry: None
+            }
+        );
+        for rejected in [
+            missing.replace(r#""known_at":7"#, r#""known_at":6"#),
+            missing.replace(&native_book, &"02".repeat(16)),
+            missing.replace("trunk", "draft"),
+            missing.replace(&format!("{:032x}", target.vid), &"11".repeat(16)),
+        ] {
+            assert!(matches!(
+                draft.entry_reply(0, rejected.as_bytes(), &target),
+                Err(FaClientError::Protocol(_))
+            ));
+        }
+        let entry_digest = Digest32([5; 32]);
+        let found = format!(
+            r#"{{"v":1,"event":"entry","book":"{native_book}","coordinate":{{"branch":"trunk","known_at":9}},"data":{{"vid":"{:032x}","found":true,"class":"Original","effective_date":"2026-03-31","proposal_digest":"{proposal_digest}","entry_digest":"{entry_digest}","recorded_at":8}}}}"#,
+            target.vid
+        );
+        assert_eq!(
+            draft
+                .entry_reply(0, found.as_bytes(), &target)
+                .unwrap()
+                .entry,
+            Some(MatchingEntry {
+                entry_digest,
+                recorded_at: 8
+            })
+        );
+        assert!(matches!(
+            draft.entry_reply(
+                0,
+                found
+                    .replace(r#""recorded_at":8"#, r#""recorded_at":10"#)
+                    .as_bytes(),
+                &target
+            ),
+            Err(FaClientError::Protocol(_))
+        ));
+        let conflict = found.replace(&proposal_digest.to_hex(), &"06".repeat(32));
+        assert!(matches!(
+            draft.entry_reply(0, conflict.as_bytes(), &target),
+            Err(FaClientError::Admission(refusal)) if refusal.code == RefusalCode::DigestMismatch505.as_str()
+        ));
     }
 
     #[test]
