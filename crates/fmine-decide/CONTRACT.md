@@ -341,7 +341,7 @@ refusal for the entire request; it never returns a partial ranking or substitute
 `DecisionCard` displays the expected-NPV Claim's evidence class, epistemic status, knowledge state, and colour without promoting them (`NL-1`, `NL-2`). `EvaluatedCard` and `RecoveryBoundCard` meet the weakest input evidence and cap model-derived outputs at `ModelledUncalibrated`.
 
 ## 8. Validity domain
-Invalid or unanchored decision inputs fail closed with typed `Refusal`. Finite-state VOI requires strictly valid discrete probability distributions and nonnegative costs. `card::evaluate` requires at least two alternatives, one explicit do-nothing action, and exact weights summing to 1. Depends on `fmine-core`, `fmine-units`, `fmine-time`, `fmine-evidence`, `fmine-claim`, `fmine-numerics`, `fmine-calib`, and `fmine-registry`.
+Invalid or unanchored decision inputs fail closed with typed `Refusal`. Finite-state VOI requires strictly valid discrete probability distributions and nonnegative costs. `card::evaluate` requires at least two alternatives, one explicit do-nothing action, and exact weights summing to 1. Depends on `fmine-core`, `fmine-units`, `fmine-time`, `fmine-evidence`, `fmine-claim`, `fmine-numerics`, `fmine-calib`, `fmine-registry`, and `fmine-plant`.
 
 ## 9. Oracles
 - `crates/xtask/testdata/decision_card_oracle.py` and `decision_sensitivity_oracle.py`, driven by `crates/xtask/tests/decision_card.rs`.
@@ -386,7 +386,7 @@ The Helm constructors take unit-bearing quantities and exact currency amounts un
 ## 11. Public API
 - `DecisionCard`, `RetrospectiveDecisionCard`, `FlipMargin`, `rank_voi_campaigns`, `render_one_pager_markdown`.
 - `card::{WeightSet, ActionRole, ActionPayoffs, DecisionInputs, evaluate, EvaluatedCard}`.
-- `bounds::{evaluate, model::parse}` (untested-ore recovery bounds).
+- `bounds::{evaluate, model::parse, strata_from_coverage, evaluate_coverage_batch, coverage::{TestworkSample, TestworkSet, TwoStrata, UntestedRecoveryBound, DomainDecisionSpec, DomainBoundOutcome, CoverageBoundsBatch}}` (untested-ore recovery bounds and `BD-351.S2` Crucible coverage wiring).
 
 ### Untested-ore recovery bounds (DESIGN; BD-351.S1, plan §17.4)
 
@@ -454,8 +454,22 @@ no calibration, disclosure, reserve classification, VOI price or execution autho
 Tests cover independent known answers, the tonne-weight trap, threshold equality, interval narrowing,
 zero-weight and impossible-test cases, enclosure over 10,000 Philox completions, source/metadata binding
 and refusal of invalid inputs. The synthetic examples are `tests/decisions/untested_ore.toml` and
-`tests/decisions/untested_ore_tonnes.toml`. Evidence-qualified testwork ingestion, BD-351.S2 coverage
-wiring and the real metallurgical commitment/testwork choice remain open.
+`tests/decisions/untested_ore_tonnes.toml`.
+
+DESIGN (`BD-351.S2`, `bd-zpu6.2`): `bounds::coverage::{strata_from_coverage, evaluate_coverage_batch,
+TwoStrata, TestworkSet, TestworkSample, UntestedRecoveryBound, DomainDecisionSpec, DomainBoundOutcome,
+CoverageBoundsBatch}` maps Crucible's SMU-support `fmine_plant::cards::coverage::CoverageReport` (`BD-300`)
+and `BD-352` evidence-origin relations (`fmine_claim::origin::{OriginId, OriginRelation, RelationStatus}`)
+onto S1's exact contained-metal recovery-bounds kernel. Covered bands form stratum `T` and all uncovered
+bands collapse into one stratum `U`; weights use exact contained-metal shares (never tonne shares), with
+point weights marked `point_weight_degenerate` on the card. `PublicationCopy`, `RepeatedReading`,
+`TechnicalReplicate`, and duplicate rows follow `BD-352` origin accounting and never narrow `R_T`.
+Default `R_U` is physical `[0, 1]` classed `Assumed` unless a cited narrower `Elicited`/`Transferred`/`Assumed`
+bound is supplied. Missing band metal refuses (`FMINE-REF-202` naming the band), declared blending
+interactions refuse (`FMINE-REF-103`), and coverage reports older than testwork refuse (`FMINE-REF-502`,
+`INV-013`). `OutsideValidity` cards from `evaluate_card_against_coverage` remain untouched beside the
+bound card. `CoverageBoundsBatch::to_ndjson_events` emits `geomet_bound` per domain and a final
+`geomet_bound_summary`. The real metallurgical commitment/testwork choice (COD-28 kill check) remains open.
 
 The CLI entry point is `fmine decide recovery-bounds <model-file> [--json|--format markdown]`.
 `crates/xtask/tests/recovery_bounds.rs` independently checks endpoint arithmetic with Python Fraction,

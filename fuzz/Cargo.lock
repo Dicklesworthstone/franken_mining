@@ -170,6 +170,7 @@ dependencies = [
  "fmine-core",
  "fmine-evidence",
  "fmine-numerics",
+ "fmine-plant",
  "fmine-registry",
  "fmine-time",
  "fmine-units",

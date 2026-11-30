@@ -10,11 +10,17 @@ use fmine_evidence::{
 use fmine_numerics::exact_feas::Rat;
 use fmine_units::UnitsError;
 
+pub mod coverage;
 pub mod model;
 pub mod parcels;
 mod render;
 #[cfg(test)]
 mod tests;
+
+pub use coverage::{
+    CoverageBoundsBatch, DomainBoundOutcome, DomainDecisionSpec, TestworkSample, TestworkSet,
+    TwoStrata, UntestedRecoveryBound, evaluate_coverage_batch, strata_from_coverage,
+};
 
 type Result<T> = std::result::Result<T, Refusal>;
 const ZERO: Rat = Rat::from_integer(0);
