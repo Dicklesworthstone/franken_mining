@@ -1,0 +1,798 @@
+//! Integration tests for SGS & Turning-Bands simulation (`BD-239`), regenerate-don't-store bricks
+//! and compact SMU summaries (`BD-240`, `G-STRATA-5`), `G-STRATA-11` physical-space regularization,
+//! and soft-contact CRN blending (`BD-317`, `GB-12`).
+
+use fmine_core::det;
+use fmine_core::hash::blake3_hash;
+use fmine_core::rand::{PhiloxStream, RngKey};
+use fmine_geostat::GeostatError;
+use fmine_geostat::krige::Search;
+use fmine_geostat::model::{Model, Ranges, Rotation, Shape, Structure};
+use fmine_geostat::sim::{
+    BRICK_NODES, BrickCoord, BrickGridSpec, BrickRegenSpec, ConditioningPoint, CrossCorrelation,
+    GaussianMean, NormalScore, NormalScoreTransform, OriginalValue, SgsConfig, SignedDistanceM,
+    SkParams, SkResult, SmuSummary, SmuSummaryMeta, SoftContactSpec, SubCellNode, TailModel,
+    TransformedSubCell, TransitionWidthM, TurningBandsConfig, TurningBandsField, ValueSpace,
+    back_transform_and_regularize, background_rng_key, blend_soft_contact,
+    blend_soft_contact_fields, brick_merkle_root, regenerate_brick, regularize_subcells,
+    sgs_simulate, simple_krige, strata_bg_partition, summarize_smu_ensemble,
+    turning_bands_simulate, verify_brick_regeneration,
+};
+
+fn iso_ranges(r: f64) -> Ranges {
+    Ranges {
+        major_m: r,
+        semi_m: r,
+        minor_m: r,
+    }
+}
+
+fn default_search(radius: f64) -> Search {
+    Search {
+        radii: iso_ranges(radius),
+        rotation: Rotation::NONE,
+        min_samples: 0,
+        max_samples: 24,
+    }
+}
+
+fn base_key(realization: u32) -> RngKey {
+    RngKey {
+        seed_root: 0x51A7_A001,
+        partition: 1,
+        domain: 7,
+        var_group: 1,
+        realization,
+        brick: 0,
+    }
+}
+
+#[test]
+fn test_normal_score_roundtrip_monotone_and_tails() {
+    let values = [0.15, 0.40, 0.40, 0.85, 1.30, 2.10, 3.80, 6.50, 12.0];
+    let tails = TailModel::linear(OriginalValue(0.0), OriginalValue(20.0));
+    let nst = NormalScoreTransform::fit(&values, tails).unwrap();
+
+    // Training normal scores are symmetric around 0 with unit-scale dispersion.
+    let scores = nst.training_scores();
+    let mean = scores.iter().sum::<f64>() / scores.len() as f64;
+    assert!(mean.abs() < 1e-12, "symmetric Hazen scores mean = {mean}");
+
+    // Strict monotonicity of back-transform across [-4, +4].
+    let mut prev = f64::NEG_INFINITY;
+    for step in -80..=80 {
+        let y = f64::from(step) * 0.05;
+        let z = nst.back_transform(NormalScore(y)).unwrap().0;
+        assert!(
+            z >= prev && (0.0..=20.0).contains(&z),
+            "non-monotone or out-of-bounds back-transform at y={y}: z={z}, prev={prev}"
+        );
+        prev = z;
+    }
+
+    // Round-trip at distinct interior values.
+    for &v in &[0.15, 0.85, 1.30, 2.10, 3.80, 6.50, 12.0] {
+        let y = nst.forward(OriginalValue(v)).unwrap();
+        let back = nst.back_transform(y).unwrap().0;
+        assert!((back - v).abs() < 1e-10, "v={v}, back={back}");
+    }
+
+    // Out-of-tail-bounds forward is refused (FMINE-REF-109).
+    let err = nst.forward(OriginalValue(-0.1)).unwrap_err();
+    assert_eq!(err.to_refusal().code, "FMINE-REF-109");
+    let err = nst.forward(OriginalValue(25.0)).unwrap_err();
+    assert_eq!(err.to_refusal().code, "FMINE-REF-109");
+}
+
+#[test]
+fn test_g_strata_11_refuses_transformed_space_averaging_and_proves_jensen_gap() {
+    let subcells = [
+        SubCellNode {
+            volume_m3: 10.0,
+            dry_density_t_per_m3: 2.6,
+            grade: 0.4,
+        },
+        SubCellNode {
+            volume_m3: 10.0,
+            dry_density_t_per_m3: 4.2,
+            grade: 5.0,
+        },
+    ];
+
+    // G-STRATA-11: averaging in any transformed space is refused with FMINE-REF-103.
+    for space in [
+        ValueSpace::NormalScore,
+        ValueSpace::Ilr,
+        ValueSpace::Maf,
+        ValueSpace::Ppmt,
+    ] {
+        let err = regularize_subcells(space, &subcells).unwrap_err();
+        assert!(matches!(err, GeostatError::NonAdditiveAverage { .. }));
+        assert_eq!(err.to_refusal().code, "FMINE-REF-103");
+    }
+
+    // Physical-space regularization is mass-conservative and density-weighted (not arithmetic mean 2.7).
+    let block = regularize_subcells(ValueSpace::Physical, &subcells).unwrap();
+    let want_mass = 10.0 * 2.6 + 10.0 * 4.2; // 68 t
+    let want_metal = 10.0 * 2.6 * 0.4 + 10.0 * 4.2 * 5.0; // 220.4
+    assert!((block.dry_mass_t - want_mass).abs() < 1e-12);
+    assert!((block.contained_metal - want_metal).abs() < 1e-12);
+    assert!((block.mean_grade - want_metal / want_mass).abs() < 1e-12);
+    assert!((block.mean_grade - 2.7).abs() > 0.5);
+
+    // Strongly right-skewed grade anamorphosis demonstrates Jensen's inequality gap when averaging
+    // in normal-score space vs back-transforming first (G-STRATA-11).
+    let grade_samples = [0.05, 0.10, 0.20, 0.40, 0.80, 1.60, 4.00, 10.0, 25.0];
+    let density_samples = [2.4, 2.5, 2.6, 2.7, 2.8, 3.0, 3.3, 3.7, 4.2];
+    let g_tr = NormalScoreTransform::fit(
+        &grade_samples,
+        TailModel::linear(OriginalValue(0.0), OriginalValue(40.0)),
+    )
+    .unwrap();
+    let d_tr = NormalScoreTransform::fit(
+        &density_samples,
+        TailModel::linear(OriginalValue(2.0), OriginalValue(5.0)),
+    )
+    .unwrap();
+
+    let nodes = [
+        TransformedSubCell {
+            volume_m3: 15.625,
+            density_score: NormalScore(-1.2),
+            grade_score: NormalScore(-1.2),
+        },
+        TransformedSubCell {
+            volume_m3: 15.625,
+            density_score: NormalScore(1.2),
+            grade_score: NormalScore(1.2),
+        },
+    ];
+    let phys_block = back_transform_and_regularize(&g_tr, &d_tr, &nodes).unwrap();
+    // Naive normal-score average would be y = 0.0 -> back-transformed median ~0.80 g/t, grossly understating true block grade!
+    let naive_y_avg = g_tr.back_transform(NormalScore(0.0)).unwrap().0;
+    assert!(
+        phys_block.mean_grade > naive_y_avg * 4.0,
+        "physical regularized grade ({:.3}) must exceed naive score-average grade ({:.3}) by Jensen's gap",
+        phys_block.mean_grade,
+        naive_y_avg
+    );
+}
+
+#[test]
+fn test_sgs_honours_hard_data_and_converges_to_sk_moments() {
+    let model = Model::new(
+        0.15,
+        vec![Structure {
+            shape: Shape::Spherical,
+            sill: 0.85,
+            ranges: iso_ranges(40.0),
+            rotation: Rotation::NONE,
+        }],
+    )
+    .unwrap();
+    let sk = SkParams::new(model, default_search(100.0), GaussianMean(0.0)).unwrap();
+
+    let conditioning = [
+        ConditioningPoint {
+            pos_m: [0.0, 0.0, 0.0],
+            value: 1.8,
+        },
+        ConditioningPoint {
+            pos_m: [30.0, 0.0, 0.0],
+            value: -0.9,
+        },
+        ConditioningPoint {
+            pos_m: [15.0, 25.0, 0.0],
+            value: 0.4,
+        },
+    ];
+    let targets = [
+        [0.0, 0.0, 0.0],   // exact datum -> must be honoured to 0 error even with nugget!
+        [15.0, 5.0, 0.0],  // interior point
+        [10.0, 12.0, 0.0], // interior point
+        [25.0, 15.0, 0.0], // near edge
+    ];
+
+    // Bitwise-identical replay for identical RngKey.
+    let cfg0 = SgsConfig {
+        sk: sk.clone(),
+        rng_key: base_key(0),
+    };
+    let run_a = sgs_simulate(&cfg0, &conditioning, &targets).unwrap();
+    let run_b = sgs_simulate(&cfg0, &conditioning, &targets).unwrap();
+    assert_eq!(run_a, run_b);
+    assert_eq!(run_a.digest, run_b.digest);
+
+    // Distinct realization ID gives distinct values.
+    let cfg1 = SgsConfig {
+        sk: sk.clone(),
+        rng_key: base_key(1),
+    };
+    let run_1 = sgs_simulate(&cfg1, &conditioning, &targets).unwrap();
+    assert_ne!(run_a.digest, run_1.digest);
+
+    // Exact SK reference at each target.
+    let sk_refs: Vec<(f64, f64)> = targets
+        .iter()
+        .map(|&t| match simple_krige(&sk, &conditioning, t).unwrap() {
+            SkResult::Estimate {
+                value, variance, ..
+            } => (value, variance.max(0.0)),
+            SkResult::Unestimated { .. } => unreachable!(),
+        })
+        .collect();
+
+    // Ensemble convergence over R = 400 independent realizations.
+    let r_count = 400u32;
+    let mut sums = vec![0.0; targets.len()];
+    let mut sum_sq = vec![0.0; targets.len()];
+    for r in 0..r_count {
+        let cfg = SgsConfig {
+            sk: sk.clone(),
+            rng_key: base_key(r),
+        };
+        let res = sgs_simulate(&cfg, &conditioning, &targets).unwrap();
+        // Hard datum at targets[0] is honoured bit-exactly in every single realization!
+        assert_eq!(res.values[0], 1.8);
+        for (k, &v) in res.values.iter().enumerate() {
+            sums[k] += v;
+            sum_sq[k] += v * v;
+        }
+    }
+
+    for k in 1..targets.len() {
+        let emp_mean = sums[k] / f64::from(r_count);
+        let emp_var = sum_sq[k] / f64::from(r_count) - emp_mean * emp_mean;
+        let (sk_mean, sk_var) = sk_refs[k];
+        assert!(
+            (emp_mean - sk_mean).abs() < 0.14,
+            "target {k}: SGS ensemble mean {emp_mean:.4} vs SK {sk_mean:.4}"
+        );
+        assert!(
+            (emp_var - sk_var).abs() < 0.16,
+            "target {k}: SGS ensemble var {emp_var:.4} vs SK {sk_var:.4}"
+        );
+    }
+}
+
+#[test]
+fn test_turning_bands_reproduces_spherical_exponential_gaussian_anisotropic_covariances() {
+    let models = [
+        (
+            "spherical_aniso",
+            Model::new(
+                0.10,
+                vec![Structure {
+                    shape: Shape::Spherical,
+                    sill: 0.90,
+                    ranges: Ranges {
+                        major_m: 60.0,
+                        semi_m: 30.0,
+                        minor_m: 15.0,
+                    },
+                    rotation: Rotation {
+                        azimuth_deg: 35.0,
+                        dip_deg: -15.0,
+                        rake_deg: 10.0,
+                    },
+                }],
+            )
+            .unwrap(),
+        ),
+        (
+            "exponential_iso",
+            Model::new(
+                0.0,
+                vec![Structure {
+                    shape: Shape::Exponential,
+                    sill: 1.0,
+                    ranges: iso_ranges(50.0),
+                    rotation: Rotation::NONE,
+                }],
+            )
+            .unwrap(),
+        ),
+        (
+            "gaussian_nested",
+            Model::new(
+                0.05,
+                vec![
+                    Structure {
+                        shape: Shape::Gaussian,
+                        sill: 0.65,
+                        ranges: iso_ranges(40.0),
+                        rotation: Rotation::NONE,
+                    },
+                    Structure {
+                        shape: Shape::Spherical,
+                        sill: 0.30,
+                        ranges: iso_ranges(20.0),
+                        rotation: Rotation::NONE,
+                    },
+                ],
+            )
+            .unwrap(),
+        ),
+    ];
+
+    let origin = [500_000.0, 4_500_000.0, 1_200.0]; // Realistic UTM coordinates!
+    let lags = [
+        [0.0, 0.0, 0.0],
+        [10.0, 0.0, 0.0],
+        [25.0, 15.0, -5.0],
+        [0.0, 40.0, 0.0],
+        [80.0, 0.0, 0.0],
+    ];
+    let n_realizations = 400u32;
+
+    for (name, model) in models {
+        let mut cov_acc = vec![0.0; lags.len()];
+        let mut mean_acc = 0.0;
+        for r in 0..n_realizations {
+            let cfg = TurningBandsConfig::new(model.clone(), 128, origin, base_key(r)).unwrap();
+            let field = TurningBandsField::new(&cfg).unwrap();
+            let z0 = field.eval_unconditional(origin).unwrap();
+            mean_acc += z0;
+            for (k, &lag) in lags.iter().enumerate() {
+                let p = [origin[0] + lag[0], origin[1] + lag[1], origin[2] + lag[2]];
+                let zp = field.eval_unconditional(p).unwrap();
+                cov_acc[k] += z0 * zp;
+            }
+        }
+        let emp_mean = mean_acc / f64::from(n_realizations);
+        assert!(
+            emp_mean.abs() < 0.14,
+            "{name}: unconditional mean {emp_mean:.4} drifted from 0"
+        );
+        for (k, &lag) in lags.iter().enumerate() {
+            let emp_cov = cov_acc[k] / f64::from(n_realizations);
+            let want_cov = model.covariance(lag);
+            assert!(
+                (emp_cov - want_cov).abs() < 0.14,
+                "{name} lag {lag:?}: empirical cov {emp_cov:.4} vs theoretical {want_cov:.4}"
+            );
+        }
+    }
+}
+
+#[test]
+fn test_turning_bands_conditional_honours_data_and_matches_sk_moments() {
+    let model = Model::new(
+        0.20,
+        vec![Structure {
+            shape: Shape::Spherical,
+            sill: 0.80,
+            ranges: iso_ranges(45.0),
+            rotation: Rotation::NONE,
+        }],
+    )
+    .unwrap();
+    let search = default_search(120.0);
+    let sk = SkParams::new(model.clone(), search, GaussianMean(0.0)).unwrap();
+
+    let conditioning = [
+        ConditioningPoint {
+            pos_m: [10.0, 10.0, 0.0],
+            value: 1.5,
+        },
+        ConditioningPoint {
+            pos_m: [40.0, 10.0, 0.0],
+            value: -1.1,
+        },
+        ConditioningPoint {
+            pos_m: [25.0, 35.0, 0.0],
+            value: 0.6,
+        },
+    ];
+    let targets = [
+        [10.0, 10.0, 0.0], // exact hard datum
+        [25.0, 15.0, 0.0], // interior
+        [32.0, 22.0, 0.0], // interior
+    ];
+
+    let sk_refs: Vec<(f64, f64)> = targets
+        .iter()
+        .map(|&t| match simple_krige(&sk, &conditioning, t).unwrap() {
+            SkResult::Estimate {
+                value, variance, ..
+            } => (value, variance.max(0.0)),
+            SkResult::Unestimated { .. } => unreachable!(),
+        })
+        .collect();
+
+    let r_count = 350u32;
+    let mut sums = vec![0.0; targets.len()];
+    let mut sum_sq = vec![0.0; targets.len()];
+    for r in 0..r_count {
+        let cfg = TurningBandsConfig::new(model.clone(), 128, [0.0; 3], base_key(r)).unwrap();
+        let res = turning_bands_simulate(&cfg, &search, GaussianMean(0.0), &conditioning, &targets)
+            .unwrap();
+        // Exact data honouring even with 20% nugget!
+        assert!(
+            (res.values[0] - 1.5).abs() < 1e-12,
+            "hard datum mismatch: {}",
+            res.values[0]
+        );
+        for (k, &v) in res.values.iter().enumerate() {
+            sums[k] += v;
+            sum_sq[k] += v * v;
+        }
+    }
+
+    for k in 1..targets.len() {
+        let emp_mean = sums[k] / f64::from(r_count);
+        let emp_var = sum_sq[k] / f64::from(r_count) - emp_mean * emp_mean;
+        let (sk_mean, sk_var) = sk_refs[k];
+        assert!(
+            (emp_mean - sk_mean).abs() < 0.14,
+            "TB target {k}: mean {emp_mean:.4} vs SK {sk_mean:.4}"
+        );
+        assert!(
+            (emp_var - sk_var).abs() < 0.16,
+            "TB target {k}: var {emp_var:.4} vs SK {sk_var:.4}"
+        );
+    }
+}
+
+#[test]
+fn test_brick_regeneration_is_bitwise_identical_continuous_across_faces_and_enforces_g_strata_5() {
+    // Storage budget check (plan §13.5, BD-240): <= 64 B per SMU block.
+    assert!(std::mem::size_of::<SmuSummary>() <= 64);
+
+    let model = Model::new(
+        0.0,
+        vec![Structure {
+            shape: Shape::Spherical,
+            sill: 1.0,
+            ranges: iso_ranges(40.0),
+            rotation: Rotation::NONE,
+        }],
+    )
+    .unwrap();
+    let spec = BrickRegenSpec {
+        spec_hash: blake3_hash(b"test-belief-spec-v1"),
+        seed_root: 0xBEEF_CAFE,
+        partition: 1,
+        domain: 2,
+        var_group: 1,
+        model,
+        n_lines: 128,
+        search: default_search(80.0),
+        prior_mean: GaussianMean(0.0),
+        grid: BrickGridSpec::new([1000.0, 2000.0, 100.0], [2.5, 2.5, 2.5]).unwrap(),
+    };
+    let conditioning = [ConditioningPoint {
+        pos_m: [1010.0, 2010.0, 110.0],
+        value: 0.75,
+    }];
+
+    let c0 = BrickCoord::new(0, 0, 0).unwrap();
+    let c1 = BrickCoord::new(1, 0, 0).unwrap();
+
+    // Bit-identical independent regeneration.
+    let b0_a = regenerate_brick(&spec, 42, c0, &conditioning).unwrap();
+    let b0_b = regenerate_brick(&spec, 42, c0, &conditioning).unwrap();
+    assert_eq!(b0_a.values.len(), BRICK_NODES);
+    assert_eq!(b0_a, b0_b);
+    verify_brick_regeneration(b0_a.digest, &b0_b).unwrap();
+
+    // G-STRATA-5: tampering a single node value is refused with FMINE-REF-505.
+    let mut tampered = b0_a.clone();
+    tampered.values[123] += 1e-9;
+    let err = verify_brick_regeneration(b0_a.digest, &tampered).unwrap_err();
+    assert!(matches!(err, GeostatError::DigestMismatch { .. }));
+    assert_eq!(err.to_refusal().code, "FMINE-REF-505");
+
+    // G-STRATA-5: mismatched expected digest against an intact brick is also refused.
+    let b1 = regenerate_brick(&spec, 42, c1, &conditioning).unwrap();
+    let err = verify_brick_regeneration(b0_a.digest, &b1).unwrap_err();
+    assert_eq!(err.to_refusal().code, "FMINE-REF-505");
+
+    // Merkle root is order-independent and tamper-sensitive.
+    let root_ab = brick_merkle_root(&[(c0, b0_a.digest), (c1, b1.digest)]);
+    let root_ba = brick_merkle_root(&[(c1, b1.digest), (c0, b0_a.digest)]);
+    assert_eq!(root_ab, root_ba);
+    let root_only_a = brick_merkle_root(&[(c0, b0_a.digest)]);
+    assert_ne!(root_ab, root_only_a);
+
+    // Continuity across shared face between brick (0,0,0) ix=7 and brick (1,0,0) ix=0 (spacing 2.5 m, range 40 m):
+    // theoretical correlation is 1 - 1.5*(2.5/40) + 0.5*(2.5/40)^3 ≈ 0.906!
+    let mut sum_xy = 0.0;
+    let mut sum_x2 = 0.0;
+    let mut sum_y2 = 0.0;
+    for r in 0..80u32 {
+        let left = regenerate_brick(&spec, r, c0, &[]).unwrap();
+        let right = regenerate_brick(&spec, r, c1, &[]).unwrap();
+        for iy in 0..8 {
+            for iz in 0..8 {
+                let x = left.values[7 * 64 + iy * 8 + iz];
+                let y = right.values[iy * 8 + iz];
+                sum_xy += x * y;
+                sum_x2 += x * x;
+                sum_y2 += y * y;
+            }
+        }
+    }
+    let face_corr = sum_xy / det::sqrt(sum_x2 * sum_y2);
+    assert!(
+        face_corr > 0.85,
+        "adjacent bricks must be continuous across shared face (got corr = {face_corr:.4}, expected ~0.91)"
+    );
+
+    // Compact SMU summary accuracy check.
+    let ensemble = [0.2, 0.5, 0.9, 1.1, 1.5, 2.0, 2.5, 3.0, 4.0, 6.0];
+    let meta = SmuSummaryMeta {
+        cutoffs: [0.5, 1.0, 2.0, 5.0],
+        distance_to_data_m: 12.5,
+        domain_probs: [0.75, 0.25, 0.0, 0.0],
+        domain_ids: [1, 2, 0, 0],
+        soft_contact: true,
+    };
+    let summary = summarize_smu_ensemble(&ensemble, &meta).unwrap();
+    assert!((f64::from(summary.e_type) - 2.17).abs() < 1e-4);
+    assert!((f64::from(summary.prob_above_cutoffs[0]) - 0.8).abs() < 1e-5);
+    assert!((f64::from(summary.prob_above_cutoffs[1]) - 0.7).abs() < 1e-5);
+    assert!((f64::from(summary.prob_above_cutoffs[2]) - 0.4).abs() < 1e-5);
+    assert!((f64::from(summary.prob_above_cutoffs[3]) - 0.1).abs() < 1e-5);
+    assert_eq!(summary.realization_count, 10);
+    assert_eq!(summary.flags, 3);
+}
+
+#[test]
+fn test_soft_contact_preserves_unit_variance_and_bd317_5m_shift_correlation_ge_090() {
+    // Verify background stream key is domain-agnostic ("strata_bg", domain = 0).
+    let bg_key = background_rng_key(99, 3, 12, 0);
+    assert_eq!(bg_key.partition, strata_bg_partition());
+    assert_eq!(bg_key.domain, 0);
+
+    // 1. Unit-variance preservation proof across signed distances for correlated standard normals (rho_ab = 0.6).
+    let rho_ab = 0.60;
+    let spec = SoftContactSpec::new(TransitionWidthM(10.0), CrossCorrelation(rho_ab)).unwrap();
+    let mut rng = PhiloxStream::new(bg_key);
+    let n_draws = 4_000usize;
+    let sqrt_comp = det::sqrt(1.0 - rho_ab * rho_ab);
+    let mut za = Vec::with_capacity(n_draws);
+    let mut zb = Vec::with_capacity(n_draws);
+    for _ in 0..n_draws {
+        let u1 = rng.next_normal();
+        let u2 = rng.next_normal();
+        za.push(u1);
+        zb.push(rho_ab * u1 + sqrt_comp * u2);
+    }
+    for &phi in &[-30.0, -5.0, 0.0, 5.0, 30.0] {
+        let phis = vec![phi; n_draws];
+        let blended = blend_soft_contact_fields(&za, &zb, &phis, &spec).unwrap();
+        let mean = blended.iter().sum::<f64>() / n_draws as f64;
+        let var = blended
+            .iter()
+            .map(|&v| (v - mean) * (v - mean))
+            .sum::<f64>()
+            / n_draws as f64;
+        assert!(
+            (var - 1.0).abs() < 0.08,
+            "soft-contact variance at phi={phi} m drifted from 1.0: got {var:.4}"
+        );
+    }
+
+    // 2. BD-317 acceptance test: 5 m L1 contact shift across a 3D panel straddling x = 0 preserves
+    // paired realization correlation rho >= 0.90 when keyed on the domain-agnostic background stream.
+    let model_a = Model::new(
+        0.05,
+        vec![Structure {
+            shape: Shape::Spherical,
+            sill: 0.95,
+            ranges: Ranges {
+                major_m: 60.0,
+                semi_m: 45.0,
+                minor_m: 30.0,
+            },
+            rotation: Rotation::NONE,
+        }],
+    )
+    .unwrap();
+    let model_b = Model::new(
+        0.10,
+        vec![Structure {
+            shape: Shape::Spherical,
+            sill: 0.90,
+            ranges: Ranges {
+                major_m: 50.0,
+                semi_m: 40.0,
+                minor_m: 25.0,
+            },
+            rotation: Rotation::NONE,
+        }],
+    )
+    .unwrap();
+
+    // 4x4x4 panel of 2.5 m sub-cells spanning x in [-30, +30] m across the contact x = 0 -> x = 5 m.
+    let mut coords = Vec::new();
+    for ix in -6..6 {
+        for iy in 0..4 {
+            for iz in 0..2 {
+                coords.push([
+                    (f64::from(ix) + 0.5) * 5.0,
+                    (f64::from(iy) + 0.5) * 5.0,
+                    (f64::from(iz) + 0.5) * 5.0,
+                ]);
+            }
+        }
+    }
+    let phi_before: Vec<f64> = coords.iter().map(|c| c[0]).collect();
+    let phi_after: Vec<f64> = coords.iter().map(|c| c[0] - 5.0).collect(); // 5 m contact shift!
+
+    let blend_spec = SoftContactSpec::new(TransitionWidthM(8.0), CrossCorrelation(0.95)).unwrap();
+    let r_count = 160u32;
+    let mut metal_before = Vec::with_capacity(r_count as usize);
+    let mut metal_after = Vec::with_capacity(r_count as usize);
+
+    for r in 0..r_count {
+        // Shared domain-agnostic background Philox key ("strata_bg", domain = 0) drives BOTH domains!
+        let bg = background_rng_key(0xBD31_7001, 1, r, 0);
+        let cfg_a = TurningBandsConfig::new(model_a.clone(), 96, [0.0; 3], bg).unwrap();
+        let cfg_b = TurningBandsConfig::new(model_b.clone(), 96, [0.0; 3], bg).unwrap();
+        let field_a = TurningBandsField::new(&cfg_a).unwrap();
+        let field_b = TurningBandsField::new(&cfg_b).unwrap();
+
+        let vals_a: Vec<f64> = coords
+            .iter()
+            .map(|&p| field_a.eval_unconditional(p).unwrap())
+            .collect();
+        let vals_b: Vec<f64> = coords
+            .iter()
+            .map(|&p| field_b.eval_unconditional(p).unwrap())
+            .collect();
+
+        let z_before =
+            blend_soft_contact_fields(&vals_a, &vals_b, &phi_before, &blend_spec).unwrap();
+        let z_after = blend_soft_contact_fields(&vals_a, &vals_b, &phi_after, &blend_spec).unwrap();
+
+        // Lognormal back-transform to physical metal (g/t) and sum across the panel.
+        let m_before: f64 = z_before.iter().map(|&z| det::exp(0.5 * z)).sum();
+        let m_after: f64 = z_after.iter().map(|&z| det::exp(0.5 * z)).sum();
+        metal_before.push(m_before);
+        metal_after.push(m_after);
+    }
+
+    let mean_b = metal_before.iter().sum::<f64>() / f64::from(r_count);
+    let mean_a = metal_after.iter().sum::<f64>() / f64::from(r_count);
+    let mut cov = 0.0;
+    let mut var_b = 0.0;
+    let mut var_a = 0.0;
+    for (&mb, &ma) in metal_before.iter().zip(&metal_after) {
+        let db = mb - mean_b;
+        let da = ma - mean_a;
+        cov += db * da;
+        var_b += db * db;
+        var_a += da * da;
+    }
+    let paired_rho = cov / det::sqrt(var_b * var_a);
+    assert!(
+        paired_rho >= 0.90,
+        "BD-317 requires paired realization correlation >= 0.90 across a 5 m contact shift, got {paired_rho:.4}"
+    );
+}
+
+#[test]
+fn test_simulation_refusals_cover_domain_and_singularity() {
+    let model = Model::new(
+        0.1,
+        vec![Structure {
+            shape: Shape::Spherical,
+            sill: 0.9,
+            ranges: iso_ranges(30.0),
+            rotation: Rotation::NONE,
+        }],
+    )
+    .unwrap();
+    let sk = SkParams::new(model.clone(), default_search(60.0), GaussianMean(0.0)).unwrap();
+    let cfg = SgsConfig {
+        sk,
+        rng_key: base_key(0),
+    };
+
+    // Duplicate targets are refused with FMINE-REF-109.
+    let err = sgs_simulate(&cfg, &[], &[[1.0, 2.0, 3.0], [1.0, 2.0, 3.0]]).unwrap_err();
+    assert_eq!(err.to_refusal().code, "FMINE-REF-109");
+
+    // Duplicate conditioning data at a target are refused as singular (FMINE-REF-202).
+    let dup_cond = [
+        ConditioningPoint {
+            pos_m: [1.0, 2.0, 3.0],
+            value: 0.5,
+        },
+        ConditioningPoint {
+            pos_m: [1.0, 2.0, 3.0],
+            value: 0.7,
+        },
+    ];
+    let err = sgs_simulate(&cfg, &dup_cond, &[[1.0, 2.0, 3.0]]).unwrap_err();
+    assert_eq!(err.to_refusal().code, "FMINE-REF-202");
+
+    // Invalid turning-bands line count, non-finite prior_mean with conditioning, invalid search with empty
+    // conditioning, and anti-correlated soft-contact rho = -1.0 refused.
+    assert_eq!(
+        TurningBandsConfig::new(model.clone(), 0, [0.0; 3], base_key(0))
+            .unwrap_err()
+            .to_refusal()
+            .code,
+        "FMINE-REF-109"
+    );
+    let valid_tb = TurningBandsConfig::new(model, 32, [0.0; 3], base_key(0)).unwrap();
+    assert_eq!(
+        turning_bands_simulate(
+            &valid_tb,
+            &default_search(50.0),
+            GaussianMean(f64::NAN),
+            &[ConditioningPoint {
+                pos_m: [0.0, 0.0, 0.0],
+                value: 1.0,
+            }],
+            &[[5.0, 0.0, 0.0]],
+        )
+        .unwrap_err()
+        .to_refusal()
+        .code,
+        "FMINE-REF-109"
+    );
+    let bad_search = Search {
+        radii: iso_ranges(50.0),
+        rotation: Rotation::NONE,
+        min_samples: 0,
+        max_samples: 0,
+    };
+    assert_eq!(
+        turning_bands_simulate(
+            &valid_tb,
+            &bad_search,
+            GaussianMean(0.0),
+            &[],
+            &[[5.0, 0.0, 0.0]],
+        )
+        .unwrap_err()
+        .to_refusal()
+        .code,
+        "FMINE-REF-109"
+    );
+    assert_eq!(
+        SoftContactSpec::new(TransitionWidthM(5.0), CrossCorrelation(-1.0))
+            .unwrap_err()
+            .to_refusal()
+            .code,
+        "FMINE-REF-109"
+    );
+    assert_eq!(
+        blend_soft_contact(
+            NormalScore(0.0),
+            NormalScore(0.0),
+            SignedDistanceM(f64::NAN),
+            &SoftContactSpec::new(TransitionWidthM(5.0), CrossCorrelation(0.5)).unwrap()
+        )
+        .unwrap_err()
+        .to_refusal()
+        .code,
+        "FMINE-REF-109"
+    );
+    assert_eq!(
+        BrickCoord::new(2_000_000, 0, 0)
+            .unwrap_err()
+            .to_refusal()
+            .code,
+        "FMINE-REF-109"
+    );
+    // Domain probabilities summing above 1.0 are refused.
+    let bad_meta = SmuSummaryMeta {
+        cutoffs: [0.5, 1.0, 2.0, 5.0],
+        distance_to_data_m: 10.0,
+        domain_probs: [0.7, 0.6, 0.0, 0.0],
+        domain_ids: [1, 2, 0, 0],
+        soft_contact: false,
+    };
+    assert_eq!(
+        summarize_smu_ensemble(&[1.0, 2.0], &bad_meta)
+            .unwrap_err()
+            .to_refusal()
+            .code,
+        "FMINE-REF-109"
+    );
+}

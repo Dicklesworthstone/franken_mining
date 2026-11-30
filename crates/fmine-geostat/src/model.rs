@@ -233,6 +233,11 @@ impl Model {
         self.sill() - self.gamma(lag)
     }
 
+    /// The scaled frames per structure, for simulation and turning-bands projections.
+    pub(crate) fn frames(&self) -> &[[[f64; 3]; 3]] {
+        &self.frames
+    }
+
     /// The covariance at `lag` without the nugget: the sum of each structure's sill less its γ. Away from the zero
     /// lag it is [`Self::covariance`] up to rounding; at the zero lag it is the total sill less the nugget.
     pub(crate) fn structured_covariance(&self, lag: [f64; 3]) -> f64 {

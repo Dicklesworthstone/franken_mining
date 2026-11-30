@@ -34,6 +34,25 @@ pub enum GeostatError {
         /// Where it stopped.
         detail: String,
     },
+    /// A non-additive average attempted across supports in a transformed space before back-transformation
+    /// (`G-STRATA-11`, `FMINE-REF-103`).
+    NonAdditiveAverage {
+        /// What transformed-space average was refused.
+        detail: String,
+    },
+    /// An estimator or projection requested outside its declared validity domain (`FMINE-REF-203`).
+    OutsideValidity {
+        /// Which validity-domain bounds were breached.
+        detail: String,
+    },
+    /// A regenerated realization brick did not match its expected cryptographic digest (`G-STRATA-5`,
+    /// `FMINE-REF-505`).
+    DigestMismatch {
+        /// Expected hex digest.
+        expected: String,
+        /// Observed hex digest.
+        actual: String,
+    },
 }
 
 impl GeostatError {
@@ -50,6 +69,18 @@ impl GeostatError {
         }
     }
 
+    pub(crate) fn non_additive_average(detail: impl Into<String>) -> Self {
+        Self::NonAdditiveAverage {
+            detail: detail.into(),
+        }
+    }
+
+    pub(crate) fn outside_validity(detail: impl Into<String>) -> Self {
+        Self::OutsideValidity {
+            detail: detail.into(),
+        }
+    }
+
     /// The refusal this error stands for.
     #[must_use]
     pub fn to_refusal(&self) -> Refusal {
@@ -58,6 +89,9 @@ impl GeostatError {
             Self::CrsMismatch { .. } => RefusalCode::CrsUnregisteredOrIncompatible106,
             Self::NotObservable { .. } => RefusalCode::NotObservable202,
             Self::NoConvergence { .. } => RefusalCode::NumericalCertificateFailed207,
+            Self::NonAdditiveAverage { .. } => RefusalCode::NonAdditiveAverage103,
+            Self::OutsideValidity { .. } => RefusalCode::OutsideAoa203,
+            Self::DigestMismatch { .. } => RefusalCode::DigestMismatch505,
         };
         Refusal::new(code, self.to_string())
     }
@@ -70,7 +104,16 @@ impl fmt::Display for GeostatError {
             Self::CrsMismatch { first, other } => {
                 write!(f, "samples in {first} and in {other}; one CRS is required")
             }
-            Self::NotObservable { detail } | Self::NoConvergence { detail } => f.write_str(detail),
+            Self::NotObservable { detail }
+            | Self::NoConvergence { detail }
+            | Self::NonAdditiveAverage { detail }
+            | Self::OutsideValidity { detail } => f.write_str(detail),
+            Self::DigestMismatch { expected, actual } => {
+                write!(
+                    f,
+                    "brick digest mismatch: expected {expected}, got {actual}"
+                )
+            }
         }
     }
 }
@@ -98,6 +141,21 @@ mod tests {
                     detail: "budget".to_string(),
                 },
                 "FMINE-REF-207",
+            ),
+            (
+                GeostatError::non_additive_average("normal-score average"),
+                "FMINE-REF-103",
+            ),
+            (
+                GeostatError::outside_validity("high nugget"),
+                "FMINE-REF-203",
+            ),
+            (
+                GeostatError::DigestMismatch {
+                    expected: "aa".to_string(),
+                    actual: "bb".to_string(),
+                },
+                "FMINE-REF-505",
             ),
         ];
         for (error, code) in cases {

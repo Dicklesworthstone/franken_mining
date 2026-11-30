@@ -1,13 +1,13 @@
 # CONTRACT.md — `fmine-geostat`
 
 ## 1. Purpose
-Strata variography (`BD-237`, plan §13, WP-16), the first slice of the geostatistics crate. Drill composites of one domain and one support become sample points on their desurveyed traces. Directional experimental semivariograms are computed over them with lag, angle and bandwidth tolerances. A model is a nugget and up to four nested spherical, exponential or Gaussian structures, each with geometric anisotropy under a GSLIB rotation. It is fitted to the experimental values by weighted least squares: exact non-negative least squares for the nugget and sills, Nelder–Mead over the logarithms of the free ranges. Ordinary kriging of points and discretised blocks to GSLIB `kt3d`'s conventions is the declared estimator `DeclaredOk` (`BD-238`, plan §13.1). Change of support and conditional simulation, the rest of the crate's charter, come in later slices.
+Strata variography, kriging, conditional simulation and validation (`BD-237`, `BD-238`, `BD-239`, `BD-240`, `BD-298`, `BD-317`, plan §13, WP-16). Drill composites of one domain and one support become sample points on their desurveyed traces. Directional experimental semivariograms are computed over them with lag, angle and bandwidth tolerances. A model is a nugget and up to four nested spherical, exponential or Gaussian structures, each with geometric anisotropy under a GSLIB rotation. It is fitted to the experimental values by weighted least squares: exact non-negative least squares for the nugget and sills, Nelder–Mead over the logarithms of the free ranges. Ordinary kriging of points and discretised blocks to GSLIB `kt3d`'s conventions is the declared estimator `DeclaredOk` (`BD-238`, plan §13.1). Conditional Gaussian simulation on keyed `PhiloxStream`s covers Sequential Gaussian Simulation (SGS) and 3D continuous Turning Bands with Simple Kriging conditioning (`BD-239`), `8×8×8` regenerate-don't-store voxel bricks with `G-STRATA-5` digest verification and `<= 64 B` SMU summaries (`BD-240`), `G-STRATA-11` physical-space sub-cell regularization, and domain-free `"strata_bg"` variance-preserving soft-contact CRN blending (`BD-317`). Validation enforces typed regression vs. RMA slopes, correlation, variance ratio, cut-off grade–tonnage deviations, and the `Estimator::Luc` validity domain (`BD-298`).
 
 - **Crate:** `fmine-geostat`
 - **Layer:** K2
 - **Subsystem:** Strata
 - **LOC budget:** 40,000 planned / 46,000 ceiling
-- **Allowed Module Families:** `["error", "experimental", "fit", "krige", "model", "samples"]`
+- **Allowed Module Families:** `["error", "experimental", "fit", "krige", "model", "samples", "sim", "validate"]`
 
 ## 2. Inputs
 - Desurveyed traces (`fmine_drill::desurvey::Trace`) with each hole's composite set (`fmine_drill::composite::CompositeSet`), a domain code, the support to take (`fmine_claim::SpatialSupport`) and a rule for censored composites (`samples::Censored`: refuse, lower bound, upper bound or midpoint). Or a `samples::SampleSet` built directly: a CRS, one support, the hole names, and points with values.
@@ -41,7 +41,10 @@ Strata variography (`BD-237`, plan §13, WP-16), the first slice of the geostati
 - `GeostatError::Invalid` → `FMINE-REF-109`: an empty CRS or domain, no holes, a hole named twice, a sample of a hole not named, a non-finite coordinate or value, more samples than `MAX_SAMPLES`; lags or directions outside their domains, no directions or more than 64, points spread over more than 10⁹ times the farthest lag; a model parameter outside its domain or more than four structures; a fit with no nugget and no structures, a fixed or initial range that is not positive and finite, an initial free range outside the search, a lag with no pairs or a non-finite or negative value, or an anisotropic structure fitted to an omnidirectional variogram; kriging under a model with no sill, a search radius that is not positive and finite, `min_samples` 0, `max_samples` below `min_samples` or 2 or above `MAX_NEIGHBOURS` (256), a block size that is not positive and finite, a discretisation with an axis of no points or more than `MAX_DISCRETISATION` (1,000) points, or a target that is not finite (`krige::tests::test_parameters_outside_their_domain_are_refused`).
 - `GeostatError::CrsMismatch` → `FMINE-REF-106`: traces in more than one CRS.
 - `GeostatError::NotObservable` → `FMINE-REF-202`: a censored composite under `Censored::Refuse`; a fit with no lags or fewer lags than parameters, a free range the directions do not determine, or a range that runs to the edge of the search; a kriging neighbourhood whose covariance matrix is singular, as two samples at one point make it (`kt3d` finds the same matrix singular).
-- `GeostatError::NoConvergence` → `FMINE-REF-207`: the range search spent `MAX_EVALUATIONS` (200,000) objective evaluations, or was still improving after 20 restarts (`error::tests::test_each_error_names_its_registered_refusal`).
+- `GeostatError::NoConvergence` → `FMINE-REF-207`: the range search spent `MAX_EVALUATIONS` (200,000) objective evaluations, or was still improving after 20 restarts, or Simple Kriging inside SGS produced a variance below numerical tolerance (`error::tests::test_each_error_names_its_registered_refusal`).
+- `GeostatError::NonAdditiveAverage` → `FMINE-REF-103`: `G-STRATA-11` refusal of sub-cell averaging across supports in `NormalScore`, `Ilr`, `Maf` or `Ppmt` space prior to back-transformation (`sim::test_g_strata_11_refuses_transformed_space_averaging_and_proves_jensen_gap`).
+- `GeostatError::OutsideValidity` → `FMINE-REF-203`: `Estimator::Luc` requested outside its `LucValidityDomain` (`validate::test_luc_validity_domain_enforces_all_four_e353_guards`).
+- `GeostatError::DigestMismatch` → `FMINE-REF-505`: `G-STRATA-5` refusal when a regenerated `8×8×8` brick fails canonical `FMNEBRCK` digest verification (`sim::test_brick_regeneration_is_bitwise_identical_continuous_across_faces_and_enforces_g_strata_5`).
 
 ## 6. Determinism class
 `BitwisePortable` (plan §29.2): IEEE-754 `+ − × ÷`, `sqrt` and `floor`, with `exp`, `ln` and `sin_cos` through `fmine_core::det`. Pair sums run in (first sample, second sample) index order, the order of a scan over every pair; the neighbour grid sorts its candidates into that order. The fit's subsets, Nelder–Mead steps and restarts run in a fixed order, and its sorts are stable under `total_cmp`. Kriging sorts its neighbourhood by scaled distance and then sample index, fills the covariance matrix in index order and solves it by `cholesky_solve`.
@@ -66,12 +69,13 @@ Not applicable: no Claims are emitted, so no `EvidenceClass` or `KnowledgeState`
 - Planted mutants: dropping the positivity test in the NNLS, ignoring the 1/h² weights, skipping the identifiability check and skipping the edge check each fail a fit test; skipping the cells below in the neighbour search, not sorting the neighbours, swapping head and tail and narrowing the candidate lags each fail an experimental test. Removing Nelder–Mead's expansion step passes: it slows the search and leaves the answers.
 
 ## 10. Known gaps
-- No change of support or conditional simulation yet: the rest of the crate's charter (plan §13).
-- Kriging is ordinary kriging only: no simple kriging, drift, external drift, octant search, per-hole limit, cross-validation or indicator kriging (`kt3d`'s other options). The neighbourhood search scans every sample for each target; there is no spatial index yet.
+- Change-of-support parity estimators (DGM, UC, LUC), multivariate decorrelators (ILR, MAF, PPMT) and multi-support DD + BH heteroscedastic block-covariance kriging (`BD-316`) are not yet implemented; `sim` provides univariate normal-score transform, `G-STRATA-11` physical-space regularization, SGS, 3D Turning Bands, `8×8×8` brick regeneration and soft-contact CRN blending, and `validate` provides typed slope / `Estimator::Luc` validity checks.
+- Kriging offers `DeclaredOk` (ordinary kriging) and point `simple_krige`; drift, external drift, octant search, per-hole limit, cross-validation and indicator kriging (`kt3d`'s other options) are not yet implemented. The neighbourhood search scans every sample for each target; there is no spatial index yet.
+- `GATE-STRATA-G2`'s 64-core throughput target (`10⁷` blocks × `100` realizations `≤ 3.3 min`) is not yet benchmarked on target hardware; the brick regeneration engine establishes bitwise reproducibility, face continuity, `G-STRATA-5` digest verification and `<= 64 B` SMU summaries.
 - Plan §13.1 calls `DeclaredOk`'s parity bit for bit. What is shown is agreement to rounding (10⁻¹⁰ against `kt3d` as distributed, 10⁻¹⁵ against a full-precision-π build), within GATE-STRATA-G1's 10⁻⁶ threshold: the system is solved by Cholesky where `kt3d` uses Gaussian elimination, so the bits differ.
 - The `kt3d` fixture was captured by the agent that wrote the code under test, on one machine, from a GSLIB port (pygslib) rather than the original GSLIB distribution, which is sold through Statios. Whether the original `cova3` writes the Gaussian as pygslib's does is not verified.
 - GATE-STRATA-G1 also asks for desurvey within 1 mm per 1,000 m and identical composite intervals against a reference; those are `fmine-drill`'s, and this crate does not test them. Desurvey has one: wellpathpy 0.5.2 (`fmine-drill`'s `desurvey_wellpathpy` test). Composite intervals have none. pygslib's `__composite1dh` cuts from depth 0 regardless of domains and drops any composite with less than half its length sampled. dhcomp 0.4.7's `SoftComposite` cuts from one offset down the whole hole and drops intervals 10% covered or less, and its `HardComposite` never splits a sample. None of them is `fmine-drill`'s rule, which starts at each domain run's top and handles the bottom piece as the rule declares.
-- No declustering, trend removal, normal-score transform, indicator or cross variograms, or robust estimators (Cressie–Hawkins, madogram).
+- No declustering, trend removal, indicator or cross variograms, or robust estimators (Cressie–Hawkins, madogram).
 - The range search is local, restarted from its own best point. On the noisy oracle case it finds the global optimum; nothing guarantees that for multi-structure models with several local optima. Fitted ranges carry no uncertainty.
 - Shapes are spherical, exponential and Gaussian only: no power, hole-effect or cubic models, and no zonal anisotropy.
 - The fit weights are N and N/h²; Cressie's weights, which use the model's own γ, are not offered.
@@ -83,6 +87,8 @@ Not applicable: no Claims are emitted, so no `EvidenceClass` or `KnowledgeState`
 - `model::{MAX_STRUCTURES, Shape, Rotation, Ranges, Structure, Model}`
 - `fit::{MAX_EVALUATIONS, RANGE_REACH, Weights, Range, RangeSpec, StructureSpec, Spec, Fit, fit}`
 - `krige::{MAX_NEIGHBOURS, MAX_DISCRETISATION, Search, BlockSupport, OkParams, Weight, Kriged, ordinary}`
+- `sim::{BRICK_EDGE, BRICK_NODES, MAX_TURNING_BANDS_LINES, MAX_BRICK_COORD, STRATA_BG_PARTITION_NAME, strata_bg_partition, background_rng_key, NormalScore, OriginalValue, GaussianMean, SignedDistanceM, TransitionWidthM, CrossCorrelation, TailModel, NormalScoreTransform, ValueSpace, SubCellNode, TransformedSubCell, RegularizedBlock, regularize_subcells, back_transform_and_regularize, ConditioningPoint, SkParams, SkResult, simple_krige, SgsConfig, SgsResult, sgs_simulate, TurningBandsConfig, TurningBandsField, TurningBandsResult, turning_bands_simulate, BrickCoord, BrickGridSpec, RegeneratedBrick, BrickRegenSpec, regenerate_brick, verify_brick_regeneration, brick_merkle_root, SmuSummary, SmuSummaryMeta, summarize_smu_ensemble, SoftContactSpec, blend_soft_contact, blend_soft_contact_fields}`
+- `validate::{SlopeScalar, GradeCutoff, DistanceM, RegressionSlope, RmaSlope, TypedSlope, RegressionSlopeThreshold, check_slope_against_regression_threshold, ValidationPair, CutoffDeviation, ValidationStats, ValidationPolicy, ValidationFailureReason, ValidationVerdict, EstimatorKind, LucValidityDomain, LucDomainMetrics, LucViolation, ValidityVerdict}`
 
 ## 12. Proof obligations
 - `BD-237` (variography, `tests/experimental.rs`, `tests/fit.rs`, `src/model.rs`):
@@ -103,3 +109,19 @@ Not applicable: no Claims are emitted, so no `EvidenceClass` or `KnowledgeState`
   - `krige::tests::test_a_datum_is_honoured_one_sample_is_unestimated_and_duplicates_are_refused`
   - `krige::tests::test_the_nearest_samples_are_taken_and_ties_go_to_the_lower_index`
   - `krige::tests::test_parameters_outside_their_domain_are_refused`
+- `BD-239`, `BD-240`, `BD-317` (simulation, bricks, regularization, soft-contact CRN, `tests/sim.rs`):
+  - `sim::test_normal_score_roundtrip_monotone_and_tails`
+  - `sim::test_g_strata_11_refuses_transformed_space_averaging_and_proves_jensen_gap`
+  - `sim::test_sgs_honours_hard_data_and_converges_to_sk_moments`
+  - `sim::test_turning_bands_reproduces_spherical_exponential_gaussian_anisotropic_covariances`
+  - `sim::test_turning_bands_conditional_honours_data_and_matches_sk_moments`
+  - `sim::test_brick_regeneration_is_bitwise_identical_continuous_across_faces_and_enforces_g_strata_5`
+  - `sim::test_soft_contact_preserves_unit_variance_and_bd317_5m_shift_correlation_ge_090`
+  - `sim::test_simulation_refusals_cover_domain_and_singularity`
+- `BD-298` (typed slope & `Estimator::Luc` validity domain, `tests/validate.rs`, `src/validate.rs` doctests):
+  - `validate::test_rma_vs_regression_comparison_is_refused`
+  - `validate::test_gb11_conditional_bias_and_abzalov_rma_identity`
+  - `validate::test_e358_1x1m_synthetic_case_is_flagged_inadequate_despite_high_slope`
+  - `validate::test_gb11_flip_passes_when_all_criteria_hold`
+  - `validate::test_luc_validity_domain_enforces_all_four_e353_guards`
+  - `validate::test_validation_refuses_degenerate_and_invalid_inputs`
