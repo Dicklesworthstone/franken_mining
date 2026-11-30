@@ -201,36 +201,14 @@ pub fn execute_historical_trace(
         ));
     }
 
-    let batches = authority_ledger.batches(&query.cell_id).map_err(|e| {
-        Refusal::new(
-            RefusalCode::StaleAnchor502,
-            format!("authority read failed: {e}"),
-        )
-    })?;
-    let mut digests = Vec::with_capacity(batches.len());
-    for batch in batches {
-        let d = batch
-            .digest()
-            .map_err(|e| Refusal::new(RefusalCode::DigestMismatch505, e.to_string()))?;
-        digests.push(d);
-    }
-
-    let anchor_idx = usize::try_from(query.anchor_applied - 1).map_err(|_| {
-        Refusal::new(
-            RefusalCode::StaleAnchor502,
-            "retained anchor applied count exceeds host index range",
-        )
-    })?;
-    let Some(&actual_anchor_head) = digests.get(anchor_idx) else {
-        return Err(Refusal::new(
-            RefusalCode::StaleAnchor502,
-            format!(
-                "retained anchor applied={} exceeds verified authority prefix length {}",
-                query.anchor_applied,
-                digests.len()
-            ),
-        ));
-    };
+    let actual_anchor_head = authority_ledger
+        .prev_hash_at(&query.cell_id, query.anchor_applied)
+        .map_err(|e| {
+            Refusal::new(
+                RefusalCode::StaleAnchor502,
+                format!("retained anchor is outside the available authority prefix: {e}"),
+            )
+        })?;
     if actual_anchor_head != query.anchor_head {
         return Err(Refusal::new(
             RefusalCode::DigestMismatch505,
@@ -246,7 +224,7 @@ pub fn execute_historical_trace(
         .map_err(|e| Refusal::new(RefusalCode::InputMissingOrUnreadable506, e.to_string()))?;
     let mem_mark = projection.mark(&query.cell_id);
     let stored_mark = persisted_marks.get(&query.cell_id);
-    if mem_mark != stored_mark {
+    if mem_mark != stored_mark.copied().unwrap_or_default() {
         return Err(Refusal::new(
             RefusalCode::DigestMismatch505,
             "projection persisted mark diverges from open projection mark",
