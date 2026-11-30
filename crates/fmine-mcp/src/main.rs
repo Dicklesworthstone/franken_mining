@@ -7,6 +7,7 @@ use std::io;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use fmine_authz::wall::DisclosureCalendar;
 use fmine_claim::Confidentiality;
 use fmine_mcp::{
     ExposureMode, JsonValue, McpServer, McpServerConfig, SubprocessFmineExecutor,
@@ -14,7 +15,7 @@ use fmine_mcp::{
 };
 
 fn usage() -> &'static str {
-    "Usage: fmine-mcp [--workspace <dir>] [--fmine-bin <path>] [--fmined-bin <path>] [--fmined-socket <path>] [--cluster <name>]... [--read-only] [--risk-17-decision <id>] [--require-risk-17] [--list-clusters | --check-parity]"
+    "Usage: fmine-mcp [--workspace <dir>] [--fmine-bin <path>] [--fmined-bin <path>] [--fmined-socket <path>] [--disclosure-calendar <path>] [--issuer <name>] [--now-ns <i64>] [--block-public-blackout] [--cluster <name>]... [--read-only] [--risk-17-decision <id>] [--require-risk-17] [--list-clusters | --check-parity]"
 }
 
 fn default_fmine_bin() -> PathBuf {
@@ -35,6 +36,10 @@ fn run() -> Result<u8, (u8, String)> {
     let mut fmine_bin = default_fmine_bin();
     let mut fmined_bin: Option<PathBuf> = None;
     let mut allowed_fmined_socket: Option<PathBuf> = None;
+    let mut disclosure_calendar_path: Option<PathBuf> = None;
+    let mut disclosure_issuer: Option<String> = None;
+    let mut token_now_ns: Option<i64> = None;
+    let mut block_public_during_blackout = false;
     let mut exposure_mode = ExposureMode::FullPrepare;
     let mut clusters: BTreeSet<String> = BTreeSet::new();
     let mut risk_17_decision_id: Option<String> = None;
@@ -84,6 +89,39 @@ fn run() -> Result<u8, (u8, String)> {
                     ));
                 };
                 allowed_fmined_socket = Some(PathBuf::from(val));
+            }
+            "--disclosure-calendar" => {
+                let Some(val) = args.next().filter(|s| !s.trim().is_empty()) else {
+                    return Err((
+                        2,
+                        format!(
+                            "--disclosure-calendar requires a non-empty path\n{}",
+                            usage()
+                        ),
+                    ));
+                };
+                disclosure_calendar_path = Some(PathBuf::from(val));
+            }
+            "--issuer" => {
+                let Some(val) = args.next().filter(|s| !s.trim().is_empty()) else {
+                    return Err((
+                        2,
+                        format!("--issuer requires a non-empty name\n{}", usage()),
+                    ));
+                };
+                disclosure_issuer = Some(val);
+            }
+            "--now-ns" => {
+                let Some(val) = args.next().and_then(|s| s.parse::<i64>().ok()) else {
+                    return Err((
+                        2,
+                        format!("--now-ns requires an i64 timestamp\n{}", usage()),
+                    ));
+                };
+                token_now_ns = Some(val);
+            }
+            "--block-public-blackout" => {
+                block_public_during_blackout = true;
             }
             "--cluster" => {
                 let Some(val) = args.next().filter(|s| !s.trim().is_empty()) else {
@@ -189,6 +227,44 @@ fn run() -> Result<u8, (u8, String)> {
         return Ok(0);
     }
 
+    let disclosure_calendar = match disclosure_calendar_path {
+        Some(ref path) => {
+            const MAX_CALENDAR_BYTES: u64 = 1_048_576;
+            let meta = std::fs::metadata(path).map_err(|e| {
+                (
+                    5u8,
+                    format!(
+                        "failed to stat disclosure calendar '{}': {e}",
+                        path.display()
+                    ),
+                )
+            })?;
+            if !meta.is_file() || meta.len() > MAX_CALENDAR_BYTES {
+                return Err((
+                    3u8,
+                    format!(
+                        "disclosure calendar '{}' must be a regular file <= {MAX_CALENDAR_BYTES} bytes",
+                        path.display()
+                    ),
+                ));
+            }
+            let text = std::fs::read_to_string(path).map_err(|e| {
+                (
+                    5u8,
+                    format!(
+                        "failed to read disclosure calendar '{}': {e}",
+                        path.display()
+                    ),
+                )
+            })?;
+            Some(DisclosureCalendar::parse(&text).map_err(|e| {
+                let r = e.to_refusal();
+                (r.exit_code, r.what)
+            })?)
+        }
+        None => None,
+    };
+
     let allowed_clusters = if clusters.is_empty() {
         None
     } else {
@@ -203,6 +279,10 @@ fn run() -> Result<u8, (u8, String)> {
         risk_17_decision_id,
         require_risk_17_decision,
         allowed_fmined_socket,
+        token_now_ns,
+        disclosure_calendar,
+        disclosure_issuer,
+        block_public_during_blackout,
         ..McpServerConfig::public_read_only(PathBuf::new())
     };
     let mut executor = SubprocessFmineExecutor::new(fmine_bin);

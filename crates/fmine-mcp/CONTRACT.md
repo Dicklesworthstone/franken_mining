@@ -26,7 +26,7 @@ Adit Model Context Protocol (MCP) surface and registry parity gate (`BD-244`, `I
 - `PO-ADIT-2` (`INT-FMCP-001`): Exact 1-to-1 bijection between `registries/verbs.toml` and the projected MCP tool catalogue; zero missing or ghost tools; refusal code enum equals `fmine_evidence::CATALOG`.
 - §30.3 cluster legibility cap: Every MCP task cluster satisfies `1 <= tools.len() <= 7` (`MAX_CLUSTER_TOOLS = 7`), with deterministic overflow chunking for future registry growth.
 - §30.3 / §30.4 read-mostly agent boundary: `mutates_authority = true` verbs map strictly to `prepare_fmine_*` tools with `requires_human_authority_token = true`, NEVER commit authority state directly, and are withheld completely in `ExposureMode::ReadOnlyPilot` (`FMINE-REF-304`).
-- `INV-007`: Session confidentiality clearance is checked before tool execution (`FMINE-REF-301` / `FMINE-REF-302`).
+- `INV-007`: Session confidentiality clearance is checked before tool execution (`FMINE-REF-301` / `FMINE-REF-302`), and `BD-348` (`bd-rxeb`) wall-crossing non-interference checks (`McpServer::check_wall_crossing` + optional `DisclosureCalendar` blackout gate) verify full-vs-purged digest equality while logging inclusion-minimal hidden influencer IDs exclusively inside the internal hash-chained `AccessLog`.
 - `INV-010`: Bitwise-identical catalogue, schemas, parity reports, and JSON serializations (`BTreeMap` canonical key order).
 
 ## 5. Refusals

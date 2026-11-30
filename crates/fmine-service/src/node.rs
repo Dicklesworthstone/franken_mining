@@ -559,8 +559,20 @@ impl FminedNode {
         &mut self,
         calendar: DisclosureCalendar,
         issuer: impl Into<String>,
-    ) {
-        self.disclosure_calendar = Some((calendar, issuer.into()));
+    ) -> Result<(), Refusal> {
+        let issuer = issuer.into();
+        if issuer.is_empty()
+            || issuer.len() > 128
+            || issuer.trim() != issuer
+            || issuer.chars().any(char::is_control)
+        {
+            return Err(Refusal::new(
+                RefusalCode::OutsidePhysicalDomain109,
+                "disclosure_calendar issuer must be a trimmed non-empty string (<= 128 bytes, no control chars)",
+            ));
+        }
+        self.disclosure_calendar = Some((calendar, issuer));
+        Ok(())
     }
 
     /// Returns the installed [`DisclosureCalendar`] and issuer name, if configured.
@@ -742,26 +754,23 @@ impl FminedNode {
             Ok(response)
         });
 
-        let (walls, ventures) = self
-            .admitted_lineage_cells
-            .get(&query.cell_id)
-            .map_or_else(
-                || (Vec::new(), Vec::new()),
-                |policy| {
-                    (
-                        policy
-                            .label
-                            .walls()
-                            .map(|w| w.as_str().to_string())
-                            .collect(),
-                        policy
-                            .label
-                            .ventures()
-                            .map(|v| v.as_str().to_string())
-                            .collect(),
-                    )
-                },
-            );
+        let (walls, ventures) = self.admitted_lineage_cells.get(&query.cell_id).map_or_else(
+            || (Vec::new(), Vec::new()),
+            |policy| {
+                (
+                    policy
+                        .confidentiality
+                        .walls()
+                        .map(|w| w.as_str().to_string())
+                        .collect(),
+                    policy
+                        .confidentiality
+                        .ventures()
+                        .map(|v| v.as_str().to_string())
+                        .collect(),
+                )
+            },
+        );
         let decision = match &outcome {
             Ok(_) => AccessDecision::Allowed,
             Err(r) => AccessDecision::Refused(Self::parse_refusal_code(r.code)),
@@ -777,7 +786,7 @@ impl FminedNode {
                 now_ns.unwrap_or(0),
                 &compiled,
                 AccessAction::ReadObject,
-                format!("historical-trace:{}:{}", query.cell_id, query.node_id),
+                format!("historical-trace:{}:{}", query.cell_id, query.root_id),
                 walls,
                 ventures,
                 decision,
@@ -816,6 +825,15 @@ impl FminedNode {
                 "fmined node has shut down",
             ));
         }
+        let valid_token = |s: &str| {
+            !s.is_empty() && s.len() <= 128 && s.trim() == s && !s.chars().any(char::is_control)
+        };
+        if !valid_token(verb) || !valid_token(recipient_id) {
+            return Err(Refusal::new(
+                RefusalCode::OutsidePhysicalDomain109,
+                "wall-crossing verb and recipient_id must be trimmed non-empty strings (<= 128 bytes, no control chars)",
+            ));
+        }
         let compiled = self.resolve_compiled_clearance(clearance_token_bytes, Some(now_ns))?;
         let t_pub_ns = if compiled.clearance.is_public() {
             self.disclosure_calendar
@@ -845,13 +863,14 @@ impl FminedNode {
                 ));
             }
             let is_public_filing =
-                policy.label.is_public() && public_filing_cells.contains(cell_id);
-            for (spec, seq) in proj.store().cell_latest_nodes(cell_id) {
+                policy.confidentiality.is_public() && public_filing_cells.contains(cell_id);
+            let latest_nodes = proj.answer(|s| s.cell_latest_nodes(cell_id)).value;
+            for (spec, seq) in latest_nodes {
                 let object_id = format!("{cell_id}::{}", spec.node_id);
                 let available_at_ns = spec.available_at_ns;
                 objects.push(NonInterferenceObject {
                     object_id,
-                    label: policy.label.clone(),
+                    label: policy.confidentiality.clone(),
                     disclosure: None,
                     available_at_ns,
                     is_public_filing,
@@ -879,10 +898,7 @@ impl FminedNode {
             )
         })?;
         Ok(check_wall_non_interference(
-            &objects,
-            &ni_req,
-            &mut log,
-            eval,
+            &objects, &ni_req, &mut log, eval,
         ))
     }
 

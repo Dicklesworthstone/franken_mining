@@ -64,7 +64,7 @@ Operational node status and ledger commit receipts; emits no domain `Claim`s and
 ## 11. Public API
 - `ServiceError`
 - `config::{NodeConfig, CliArgs, parse_role, role_name, parse_cli_args}`
-- `node::{STATUS_SCHEMA, NodeMode, CommitReceipt, FminedNode}`
+- `node::{STATUS_SCHEMA, NodeMode, CommitReceipt, WallCrossingLineageNode, FminedNode}`
 - `socket::{MAX_IPC_LINE_BYTES, FminedServer, FminedClient}` (`#[cfg(unix)]`)
 - Binary `fmined` (`--role`, `--node-id`, `--data-dir`, `--socket`, `--cell`, `--peer`, `--once-status`).
 
@@ -78,3 +78,5 @@ Operational node status and ledger commit receipts; emits no domain `Claim`s and
 - `bd-sa9g` (pinned read-only historical claim lineage IPC `claim_trace_historical` on `fmined.sock`, `fmined --ipc-send <socket>`, `node::FminedNode::{admit_lineage_cell, set_authz_keyring, attach_lineage_projection_at, catch_up_lineage_cell, query_historical_lineage}`):
   - `fmine-cli::tests/historical_lineage_cli::test_built_fmine_binary_reads_pinned_historical_lineage_and_stays_invariant_after_supersession`
   - `fmine-verify::tests/bd_sa9g_historical_lineage_client::test_bd_sa9g_historical_lineage_cli_mcp_supersession_walls_and_zero_writes`
+- `bd-rxeb` (`BD-348` wall-crossing non-interference and `DisclosureCalendar` wired into `FminedNode::{set_disclosure_calendar, access_log_snapshot, verify_access_log_chain, evaluate_wall_crossing_lineage}`):
+  - `fmine-verify::tests/bd_348_wall_non_interference::test_bd348_e2e_fmined_node_and_mcp_server_wall_crossing_boundaries`

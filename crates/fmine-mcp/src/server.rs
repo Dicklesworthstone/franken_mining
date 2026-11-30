@@ -11,7 +11,9 @@ use std::sync::Mutex;
 
 use fmine_authz::macaroon::{Caveat, FmKeyRing, Macaroon, PrincipalKind};
 use fmine_authz::wall::{
-    AccessAction, AccessDecision, AccessLog, CompiledClearance, compile_clearance,
+    AccessAction, AccessDecision, AccessLog, BoundaryCheckRecord, BoundaryOutput,
+    CompiledClearance, DisclosureCalendar, NonInterferenceObject, NonInterferenceRequest,
+    NonInterferenceVerdict, VerbDeterminism, check_wall_non_interference, compile_clearance,
 };
 use fmine_claim::{Confidentiality, LabelRegistry};
 use fmine_core::codec::Encoder;
@@ -428,8 +430,17 @@ pub struct McpServerConfig {
     /// Optional server-pinned `fmined` Unix socket path. Required whenever `clearance_token_path`
     /// is configured so an untrusted caller cannot redirect `--socket` to exfiltrate the macaroon.
     pub allowed_fmined_socket: Option<PathBuf>,
-    /// Deterministic timestamp (ns) bound to `clearance_token_path` and `AccessLog` records.
+    /// Deterministic timestamp (ns) bound to `clearance_token_path`, `AccessLog` records, and
+    /// `DisclosureCalendar` blackout evaluation.
     pub token_now_ns: Option<i64>,
+    /// Optional validated issuer [`DisclosureCalendar`] (`BD-348`, `bd-rxeb`) supplying `t_pub`
+    /// and blackout windows for `Public`-clearance MCP sessions.
+    pub disclosure_calendar: Option<DisclosureCalendar>,
+    /// Issuer name looked up in `disclosure_calendar` (required when `disclosure_calendar` is set).
+    pub disclosure_issuer: Option<String>,
+    /// When `true`, refuses `Public`-clearance `tools/call` and wall-crossing checks during an
+    /// active issuer blackout window (`FMINE-REF-301`, requires `disclosure_calendar` + `token_now_ns`).
+    pub block_public_during_blackout: bool,
 }
 
 impl McpServerConfig {
@@ -450,6 +461,9 @@ impl McpServerConfig {
             clearance_token_path: None,
             allowed_fmined_socket: None,
             token_now_ns: None,
+            disclosure_calendar: None,
+            disclosure_issuer: None,
+            block_public_during_blackout: false,
         }
     }
 
@@ -514,6 +528,28 @@ impl McpServerConfig {
     #[must_use]
     pub fn with_allowed_fmined_socket(mut self, socket: PathBuf) -> Self {
         self.allowed_fmined_socket = Some(socket);
+        self
+    }
+
+    /// Attaches a validated issuer [`DisclosureCalendar`] (`BD-348`, `bd-rxeb`) used to compute
+    /// `t_pub` and evaluate issuer blackout windows for `Public` recipients.
+    #[must_use]
+    pub fn with_disclosure_calendar(
+        mut self,
+        calendar: DisclosureCalendar,
+        issuer: impl Into<String>,
+    ) -> Self {
+        self.disclosure_calendar = Some(calendar);
+        self.disclosure_issuer = Some(issuer.into());
+        self
+    }
+
+    /// Enables or disables fail-closed blackout blocking (`FMINE-REF-301`) for `Public` sessions
+    /// during declared issuer blackout windows. Requires [`Self::with_disclosure_calendar`] and an
+    /// explicit `token_now_ns`.
+    #[must_use]
+    pub fn with_block_public_during_blackout(mut self, block: bool) -> Self {
+        self.block_public_during_blackout = block;
         self
     }
 
@@ -583,6 +619,30 @@ impl<E: ToolExecutor> McpServer<E> {
             return Err(Refusal::new(
                 RefusalCode::OutsidePhysicalDomain109,
                 "clearance_token_path requires allowed_fmined_socket to pin the target fmined socket",
+            ));
+        }
+        if config.disclosure_calendar.is_some() {
+            match config.disclosure_issuer.as_deref() {
+                Some(iss) if is_valid_risk_17_id(iss) => {}
+                _ => {
+                    return Err(Refusal::new(
+                        RefusalCode::OutsidePhysicalDomain109,
+                        "disclosure_calendar requires a valid non-empty disclosure_issuer",
+                    ));
+                }
+            }
+        } else if config.disclosure_issuer.is_some() {
+            return Err(Refusal::new(
+                RefusalCode::OutsidePhysicalDomain109,
+                "disclosure_issuer requires disclosure_calendar to be configured",
+            ));
+        }
+        if config.block_public_during_blackout
+            && (config.disclosure_calendar.is_none() || config.token_now_ns.is_none())
+        {
+            return Err(Refusal::new(
+                RefusalCode::OutsidePhysicalDomain109,
+                "block_public_during_blackout requires both disclosure_calendar and explicit token_now_ns",
             ));
         }
         if config.require_risk_17_decision {
@@ -658,6 +718,183 @@ impl<E: ToolExecutor> McpServer<E> {
             )
         })?;
         Ok(guard.clone())
+    }
+
+    /// Evaluates a deterministic MCP tool output across a confidentiality wall boundary (`BD-348`,
+    /// `bd-rxeb`) via [`check_wall_non_interference`].
+    ///
+    /// Enforces catalog membership, cluster scope, `ToolKind::Read` exclusivity (refusing
+    /// `Prepare` tools with `FMINE-REF-304`), macaroon-bound `token_now_ns` consistency, optional
+    /// issuer blackout blocking (`FMINE-REF-301`), and `DisclosureCalendar`-derived `t_pub` cuts
+    /// for `Public` recipients. Every boundary check — including internal-only inclusion-minimal
+    /// influencer IDs — is recorded directly into this server's hash-chained [`AccessLog`] and
+    /// linked to a [`McpCallAuditRecord`].
+    pub fn check_wall_crossing<T, F>(
+        &self,
+        tool_name: &str,
+        determinism: VerbDeterminism,
+        recipient_id: &str,
+        now_ns: i64,
+        store: &[NonInterferenceObject<T>],
+        eval: F,
+    ) -> Result<NonInterferenceVerdict, Refusal>
+    where
+        F: Fn(&[&NonInterferenceObject<T>]) -> BoundaryOutput,
+    {
+        let mut enc = Encoder::new_frame(*b"MCWC", 1);
+        enc.put_str(tool_name);
+        enc.put_str(recipient_id);
+        enc.put_i64(now_ns);
+        let args_digest = blake3_hash(&enc.finish()).to_hex();
+
+        if !is_valid_risk_17_id(recipient_id) {
+            let r = Refusal::new(
+                RefusalCode::OutsidePhysicalDomain109,
+                "wall-crossing recipient_id must be a trimmed non-empty string (<= 128 bytes, no control chars)",
+            );
+            self.audit_refusal_call(tool_name, &args_digest, AccessAction::PublicExport, &r)?;
+            return Err(r);
+        }
+
+        let Some(tool) = self.catalog.tool_by_name(tool_name) else {
+            let r = Refusal::new(
+                RefusalCode::OutsidePhysicalDomain109,
+                format!("unknown MCP tool {tool_name:?} at wall boundary"),
+            );
+            self.audit_refusal_call(tool_name, &args_digest, AccessAction::PublicExport, &r)?;
+            return Err(r);
+        };
+        if let Some(ref allowed) = self.config.allowed_clusters
+            && !allowed.contains(&tool.cluster)
+        {
+            let r = Refusal::new(
+                RefusalCode::OutsidePhysicalDomain109,
+                format!(
+                    "MCP tool {tool_name:?} (cluster {:?}) is outside this session's allowed clusters",
+                    tool.cluster
+                ),
+            );
+            self.audit_refusal_call(tool_name, &args_digest, AccessAction::PublicExport, &r)?;
+            return Err(r);
+        }
+        if tool.kind == ToolKind::Prepare {
+            let r = Refusal::new(
+                RefusalCode::MissingHumanToken304,
+                format!(
+                    "authority-mutating MCP tool {tool_name:?} cannot cross a read/export wall boundary (§30.4, BD-348)"
+                ),
+            );
+            self.audit_refusal_call(tool_name, &args_digest, AccessAction::PublicExport, &r)?;
+            return Err(r);
+        }
+        if let Some(bound_ns) = self.config.token_now_ns
+            && bound_ns != now_ns
+        {
+            let r = Refusal::new(
+                RefusalCode::OutsidePhysicalDomain109,
+                "wall-crossing check now_ns disagrees with session token_now_ns",
+            );
+            self.audit_refusal_call(tool_name, &args_digest, AccessAction::PublicExport, &r)?;
+            return Err(r);
+        }
+
+        let clearance = self.config.compiled_clearance();
+        let t_pub_ns = if clearance.clearance.is_public() {
+            if let (Some(cal), Some(issuer)) = (
+                self.config.disclosure_calendar.as_ref(),
+                self.config.disclosure_issuer.as_deref(),
+            ) {
+                if self.config.block_public_during_blackout && cal.in_blackout(issuer, now_ns) {
+                    let r = Refusal::new(
+                        RefusalCode::MnpiWall301,
+                        format!(
+                            "public MCP wall crossing for tool {tool_name:?} refused during active issuer blackout window (BD-348)"
+                        ),
+                    );
+                    let (access_seq, access_event_id) = {
+                        let mut guard = self.access_log.lock().map_err(|_| {
+                            Refusal::new(
+                                RefusalCode::NumericalCertificateFailed207,
+                                "fmine-mcp access log lock poisoned",
+                            )
+                        })?;
+                        let ev = guard.record(
+                            now_ns,
+                            &clearance,
+                            AccessAction::PublicExport,
+                            format!("ni-blackout:{}:{recipient_id}", tool.verb_path),
+                            Vec::new(),
+                            Vec::new(),
+                            AccessDecision::Refused(RefusalCode::MnpiWall301),
+                        );
+                        (ev.seq, encode_digest_hex(&ev.event_digest))
+                    };
+                    self.push_audit_record(McpCallAuditRecord {
+                        tool: tool_name.to_string(),
+                        args_digest,
+                        exit_code: i32::from(r.exit_code),
+                        refusal_code: Some(r.code.to_string()),
+                        access_event_id,
+                        access_seq,
+                    })?;
+                    return Ok(NonInterferenceVerdict::Refused {
+                        refusal: r,
+                        audit: BoundaryCheckRecord {
+                            verb: tool.verb_path.clone(),
+                            recipient: recipient_id.to_string(),
+                            clearance: "Public".to_string(),
+                            t_pub_ns: cal.last_public_filing_ns(issuer, now_ns),
+                            digest_full: None,
+                            digest_purged: None,
+                            verdict: "refused_blackout",
+                            n_influencers: 0,
+                        },
+                    });
+                }
+                cal.last_public_filing_ns(issuer, now_ns)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let ni_req = NonInterferenceRequest {
+            verb: &tool.verb_path,
+            determinism,
+            recipient_id,
+            clearance: &clearance,
+            now_ns,
+            t_pub_ns,
+        };
+        let (verdict, access_seq, access_event_id) = {
+            let mut guard = self.access_log.lock().map_err(|_| {
+                Refusal::new(
+                    RefusalCode::NumericalCertificateFailed207,
+                    "fmine-mcp access log lock poisoned",
+                )
+            })?;
+            let verdict = check_wall_non_interference(store, &ni_req, &mut guard, eval);
+            let (seq, ev_hex) = guard.events().last().map_or((0, String::new()), |e| {
+                (e.seq, encode_digest_hex(&e.event_digest))
+            });
+            (verdict, seq, ev_hex)
+        };
+        let (exit_code, refusal_code) = match &verdict {
+            NonInterferenceVerdict::Crosses { .. } => (0, None),
+            NonInterferenceVerdict::Refused { refusal, .. } => {
+                (i32::from(refusal.exit_code), Some(refusal.code.to_string()))
+            }
+        };
+        self.push_audit_record(McpCallAuditRecord {
+            tool: tool_name.to_string(),
+            args_digest,
+            exit_code,
+            refusal_code,
+            access_event_id,
+            access_seq,
+        })?;
+        Ok(verdict)
     }
 
     fn record_access_event(
@@ -1014,6 +1251,32 @@ impl<E: ToolExecutor> McpServer<E> {
                 AccessAction::Query
             };
             if let Err(lock_err) = self.audit_refusal_call(name, &args_digest, wall_action, &r) {
+                return jsonrpc_ok(id, mcp_refusal_tool_result(kind, verb, &lock_err));
+            }
+            return jsonrpc_ok(id, mcp_refusal_tool_result(kind, verb, &r));
+        }
+
+        // 1b. Issuer disclosure blackout gate (BD-348) for Public sessions when enabled.
+        if self.config.block_public_during_blackout
+            && self.config.session_clearance.is_public()
+            && let (Some(cal), Some(issuer), Some(now_ns)) = (
+                self.config.disclosure_calendar.as_ref(),
+                self.config.disclosure_issuer.as_deref(),
+                self.config.token_now_ns,
+            )
+            && cal.in_blackout(issuer, now_ns)
+        {
+            let r = Refusal::new(
+                RefusalCode::MnpiWall301,
+                "public MCP session blocked during active issuer disclosure blackout window (BD-348)",
+            );
+            let (kind, verb) = self
+                .catalog
+                .tool_by_name(name)
+                .map_or((ToolKind::Read, name), |t| (t.kind, t.verb_path.as_str()));
+            if let Err(lock_err) =
+                self.audit_refusal_call(name, &args_digest, AccessAction::PublicExport, &r)
+            {
                 return jsonrpc_ok(id, mcp_refusal_tool_result(kind, verb, &lock_err));
             }
             return jsonrpc_ok(id, mcp_refusal_tool_result(kind, verb, &r));

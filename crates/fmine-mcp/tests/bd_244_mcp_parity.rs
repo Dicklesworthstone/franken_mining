@@ -1250,3 +1250,352 @@ fn test_pilot_risk_17_gate_caveated_macaroon_binding_and_access_log_chain() {
         AccessDecision::Refused(RefusalCode::MnpiWall301)
     );
 }
+
+#[test]
+fn test_bd348_mcp_disclosure_calendar_blackout_and_wall_crossing_boundary() {
+    use fmine_authz::macaroon::{Caveat, FmKeyRing, KeyId, PrincipalKind, SecretKey};
+    use fmine_authz::wall::{
+        AccessDecision, BoundaryOutput, DisclosureCalendar, DisclosureState, NonInterferenceObject,
+        NonInterferenceVerdict, VerbDeterminism, parse_rfc3339_utc_ns,
+    };
+
+    let root = workspace_root();
+    let catalog = load_workspace_mcp_catalog(&root).expect("load workspace catalog");
+
+    let synthetic_cal = DisclosureCalendar::parse(
+        r#"
+schema = "fmine.disclosure_calendar/1"
+calendar_epoch = 1
+
+[[row]]
+issuer = "syn"
+event = "quarterly_results"
+period = "2026Q2"
+at = "2026-08-10T06:00:00-04:00"
+source_locator = "syn_q2.pdf"
+source_sha256 = "0000000000000000000000000000000000000000000000000000000000000001"
+
+[[row]]
+issuer = "syn"
+event = "blackout_start"
+period = "2026Q3"
+at = "2026-10-01T00:00:00-04:00"
+source_locator = "syn_policy.pdf"
+source_sha256 = "0000000000000000000000000000000000000000000000000000000000000002"
+
+[[row]]
+issuer = "syn"
+event = "blackout_end"
+period = "2026Q3"
+at = "2026-11-11T00:00:00-05:00"
+source_locator = "syn_policy.pdf"
+source_sha256 = "0000000000000000000000000000000000000000000000000000000000000003"
+"#,
+    )
+    .expect("parse synthetic cal");
+    let t_mid_bo = parse_rfc3339_utc_ns("2026-10-15T12:00:00Z").expect("mid bo");
+    let t_after_bo = parse_rfc3339_utc_ns("2026-11-12T12:00:00Z").expect("after bo");
+
+    // 1. Misconfigured calendar / blackout configs refuse fail-closed with FMINE-REF-109.
+    let bad_issuer = McpServerConfig {
+        disclosure_calendar: Some(synthetic_cal.clone()),
+        disclosure_issuer: None,
+        ..McpServerConfig::public_read_only(root.clone())
+    };
+    assert_eq!(
+        McpServer::new(
+            catalog.clone(),
+            bad_issuer,
+            StubExecutor::new(StubMode::ValidOk)
+        )
+        .err()
+        .expect("calendar without issuer refuses")
+        .code,
+        RefusalCode::OutsidePhysicalDomain109.as_str()
+    );
+    let orphan_issuer = McpServerConfig {
+        disclosure_calendar: None,
+        disclosure_issuer: Some("syn".to_string()),
+        ..McpServerConfig::public_read_only(root.clone())
+    };
+    assert_eq!(
+        McpServer::new(
+            catalog.clone(),
+            orphan_issuer,
+            StubExecutor::new(StubMode::ValidOk)
+        )
+        .err()
+        .expect("issuer without calendar refuses")
+        .code,
+        RefusalCode::OutsidePhysicalDomain109.as_str()
+    );
+    let bad_blackout = McpServerConfig::public_read_only(root.clone())
+        .with_disclosure_calendar(synthetic_cal.clone(), "syn")
+        .with_block_public_during_blackout(true);
+    assert_eq!(
+        McpServer::new(
+            catalog.clone(),
+            bad_blackout,
+            StubExecutor::new(StubMode::ValidOk)
+        )
+        .err()
+        .expect("blackout without token_now_ns refuses")
+        .code,
+        RefusalCode::OutsidePhysicalDomain109.as_str()
+    );
+
+    // 2. Active blackout blocks both JSON-RPC `tools/call` (0 executor calls) AND
+    //    `check_wall_crossing` (`verdict == "refused_blackout"`) with FMINE-REF-301.
+    let mut bo_cfg = McpServerConfig::public_read_only(root.clone())
+        .with_disclosure_calendar(synthetic_cal.clone(), "syn")
+        .with_block_public_during_blackout(true);
+    bo_cfg.token_now_ns = Some(t_mid_bo);
+    let bo_srv = McpServer::new(
+        catalog.clone(),
+        bo_cfg,
+        StubExecutor::new(StubMode::ValidOk),
+    )
+    .expect("blackout server");
+    let bo_rpc = parse_json(
+        &bo_srv
+            .handle_message(r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"fmine_doctor","arguments":{}}}"#)
+            .expect("rpc reply"),
+    )
+    .expect("json");
+    assert_eq!(
+        bo_rpc
+            .get("result")
+            .and_then(|r| r.get("structuredContent"))
+            .and_then(|s| s.get("refusal"))
+            .and_then(|r| r.get("code"))
+            .and_then(JsonValue::as_str),
+        Some(RefusalCode::MnpiWall301.as_str())
+    );
+    assert_eq!(bo_srv.executor().call_count(), 0);
+
+    let bo_wc = bo_srv
+        .check_wall_crossing::<(), _>(
+            "fmine_doctor",
+            VerbDeterminism::Deterministic,
+            "external-ir",
+            t_mid_bo,
+            &[],
+            |_| panic!("blackout gate must refuse BEFORE invoking eval"),
+        )
+        .expect("verdict");
+    match bo_wc {
+        NonInterferenceVerdict::Refused { refusal, audit } => {
+            assert_eq!(refusal.code, RefusalCode::MnpiWall301.as_str());
+            assert_eq!(audit.verdict, "refused_blackout");
+        }
+        NonInterferenceVerdict::Crosses { .. } => panic!("blackout must refuse"),
+    }
+    assert!(bo_srv.verify_access_log_chain().expect("chain"));
+    assert_eq!(bo_srv.call_audit_records().expect("audit").len(), 2);
+
+    // 3. Committed workspace `registries/disclosure_calendar.toml` wired into `McpServer`:
+    //    public historical query crosses; MNPI leak refuses with influencer ONLY in AccessLog;
+    //    Prepare tool refuses FMINE-REF-304; NonDeterministic refuses FMINE-REF-301; mismatched
+    //    `now_ns` against macaroon-bound `token_now_ns` refuses FMINE-REF-109.
+    let barrick_cal =
+        DisclosureCalendar::load_from_workspace(&root).expect("load barrick disclosure calendar");
+    let t_between_q2_q3 = parse_rfc3339_utc_ns("2026-10-15T12:00:00Z").expect("between q2 q3");
+    let t_q2_filing = parse_rfc3339_utc_ns("2026-08-10T00:00:00Z").expect("q2 filing");
+    let labels = LabelRegistry::new(["NGM"], ["W-Q3-FLASH"]).expect("labels");
+    let wall = labels.wall("W-Q3-FLASH").expect("wall");
+
+    let store = vec![
+        NonInterferenceObject {
+            object_id: "pub_q2_site_a".to_string(),
+            label: Confidentiality::public(),
+            disclosure: None,
+            available_at_ns: t_q2_filing - 100,
+            is_public_filing: true,
+            payload: ("Site A", 1_450i64),
+        },
+        NonInterferenceObject {
+            object_id: "pub_q2_site_b".to_string(),
+            label: Confidentiality::public(),
+            disclosure: None,
+            available_at_ns: t_q2_filing - 100,
+            is_public_filing: true,
+            payload: ("Site B", 1_400i64),
+        },
+        NonInterferenceObject {
+            object_id: "mnpi_q3_flash_site_b".to_string(),
+            label: Confidentiality::mnpi(wall.clone()),
+            disclosure: Some(DisclosureState::Embargoed {
+                wall,
+                since_ns: t_q2_filing + 1_000,
+            }),
+            available_at_ns: t_between_q2_q3 - 10,
+            is_public_filing: false,
+            payload: ("Site B", 2_200i64),
+        },
+    ];
+
+    let wc_cfg = McpServerConfig::public_read_only(root.clone())
+        .with_disclosure_calendar(barrick_cal, "barrick");
+    let wc_srv = McpServer::new(
+        catalog.clone(),
+        wc_cfg,
+        StubExecutor::new(StubMode::ValidOk),
+    )
+    .expect("wc server");
+
+    // 3a. Purely public historical query crosses cleanly.
+    let cross = wc_srv
+        .check_wall_crossing(
+            "fmine_claim_show",
+            VerbDeterminism::Deterministic,
+            "external-ir",
+            t_between_q2_q3,
+            &store,
+            |view| {
+                let a = view
+                    .iter()
+                    .find(|o| o.object_id == "pub_q2_site_a")
+                    .map_or(0, |o| o.payload.1);
+                BoundaryOutput::from_bytes(format!("aisc_site_a={a}").into_bytes())
+            },
+        )
+        .expect("cross verdict");
+    match cross {
+        NonInterferenceVerdict::Crosses { output, audit } => {
+            assert_eq!(output.payload_bytes(), b"aisc_site_a=1450");
+            assert_eq!(audit.verdict, "crosses");
+            assert_eq!(audit.t_pub_ns, Some(t_q2_filing));
+        }
+        NonInterferenceVerdict::Refused { refusal, .. } => panic!("expected cross: {refusal:?}"),
+    }
+
+    // 3b. MNPI-influenced ranking refuses FMINE-REF-301 with zero outbound leakage and exact
+    //     minimal influencer recorded exclusively in `wc_srv.access_log_snapshot()`.
+    let leak = wc_srv
+        .check_wall_crossing(
+            "fmine_claim_show",
+            VerbDeterminism::Deterministic,
+            "external-ir",
+            t_between_q2_q3,
+            &store,
+            |view| {
+                let top = view
+                    .iter()
+                    .max_by(|a, b| a.payload.1.cmp(&b.payload.1))
+                    .map_or("none", |o| o.payload.0);
+                BoundaryOutput::from_bytes(format!("top={top}").into_bytes())
+            },
+        )
+        .expect("leak verdict");
+    match leak {
+        NonInterferenceVerdict::Refused { refusal, audit } => {
+            assert_eq!(refusal.code, RefusalCode::MnpiWall301.as_str());
+            assert!(!refusal.what.contains("mnpi_q3_flash_site_b"));
+            assert!(!audit.to_log_json().contains("mnpi_q3_flash_site_b"));
+            assert_eq!(audit.n_influencers, 1);
+        }
+        NonInterferenceVerdict::Crosses { .. } => panic!("MNPI ranking leak MUST refuse"),
+    }
+    let wc_log = wc_srv.access_log_snapshot().expect("wc log");
+    assert!(wc_log.verify_chain());
+    assert!(
+        wc_log
+            .events_for_wall("W-Q3-FLASH")
+            .iter()
+            .any(|e| e.target_id.contains("mnpi_q3_flash_site_b"))
+    );
+
+    // 3c. Prepare tool refuses FMINE-REF-304; NonDeterministic refuses FMINE-REF-301.
+    let prep_err = wc_srv
+        .check_wall_crossing(
+            "prepare_fmine_assure_public",
+            VerbDeterminism::Deterministic,
+            "external-ir",
+            t_between_q2_q3,
+            &store,
+            |_| panic!("prepare tool must refuse before eval"),
+        )
+        .expect_err("prepare tool cannot cross wall boundary");
+    assert_eq!(prep_err.code, RefusalCode::MissingHumanToken304.as_str());
+
+    let nd = wc_srv
+        .check_wall_crossing(
+            "fmine_claim_show",
+            VerbDeterminism::NonDeterministic,
+            "external-ir",
+            t_between_q2_q3,
+            &store,
+            |_| panic!("non-deterministic verb must refuse before eval"),
+        )
+        .expect("nd verdict");
+    assert!(matches!(
+        nd,
+        NonInterferenceVerdict::Refused { ref audit, .. } if audit.verdict == "refused_nondeterministic"
+    ));
+
+    // 3d. Macaroon-bound session refuses `now_ns != token_now_ns` with FMINE-REF-109, and
+    //     post-blackout public session allows regular `tools/call`.
+    let keyring = FmKeyRing::with_derived_retired(
+        KeyId::new("k-wc").expect("k"),
+        SecretKey::from_bytes([0x55; 32], "active").expect("sk"),
+        b"wc-retired-seed",
+    )
+    .expect("keyring");
+    let tok = keyring
+        .mint(
+            "tok-wc-1",
+            "site-1",
+            vec![
+                Caveat::Principal {
+                    kind: PrincipalKind::Agent,
+                    id: "wc-agent".to_string(),
+                },
+                Caveat::Scope("pilot_read".to_string()),
+                Caveat::IssuedAtNs(t_after_bo - 60),
+                Caveat::ExpiresAtNs(t_after_bo + 3_600),
+            ],
+        )
+        .expect("mint");
+    let post_cfg = McpServerConfig::public_read_only(root)
+        .bind_caveated_token(&keyring, &tok, &labels, t_after_bo)
+        .expect("bind")
+        .with_disclosure_calendar(synthetic_cal, "syn")
+        .with_block_public_during_blackout(true);
+    let post_srv =
+        McpServer::new(catalog, post_cfg, StubExecutor::new(StubMode::ValidOk)).expect("post srv");
+    let drift_err = post_srv
+        .check_wall_crossing(
+            "fmine_claim_show",
+            VerbDeterminism::Deterministic,
+            "external-ir",
+            t_after_bo + 10_000,
+            &store,
+            |_| panic!("clock drift must refuse before eval"),
+        )
+        .expect_err("now_ns != token_now_ns refuses");
+    assert_eq!(
+        drift_err.code,
+        RefusalCode::OutsidePhysicalDomain109.as_str()
+    );
+    let post_rpc = parse_json(
+        &post_srv
+            .handle_message(r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"fmine_doctor","arguments":{}}}"#)
+            .expect("post rpc"),
+    )
+    .expect("json");
+    assert_eq!(
+        post_rpc
+            .get("result")
+            .and_then(|r| r.get("isError"))
+            .and_then(JsonValue::as_bool),
+        Some(false)
+    );
+    assert!(
+        post_srv
+            .access_log_snapshot()
+            .expect("post log")
+            .events()
+            .iter()
+            .any(|e| e.decision == AccessDecision::Allowed)
+    );
+}

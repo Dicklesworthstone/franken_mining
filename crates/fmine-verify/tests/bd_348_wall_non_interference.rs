@@ -562,3 +562,479 @@ fn test_bd348_e2e_bd135_multisite_venture_world_and_disclosure_calendar() {
 
     assert!(wall_log.verify_chain());
 }
+
+/// Live Layer-T end-to-end verification of `BD-348` (`bd-rxeb`) boundary wiring across BOTH
+/// `FminedNode` (`fmine-service`, real `L0Ledger` + persisted `LineageStore` + caveated macaroons +
+/// committed `registries/disclosure_calendar.toml`) and `McpServer` (`fmine-mcp`).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn test_bd348_e2e_fmined_node_and_mcp_server_wall_crossing_boundaries() {
+    use std::collections::BTreeSet;
+    use std::fs;
+    use std::path::PathBuf;
+
+    use fmine_authz::macaroon::{Caveat, FmKeyRing, KeyId, SecretKey, encode_macaroon};
+    use fmine_authz::wall::AccessDecision;
+    use fmine_core::anchor::{FMT_ANCHOR_V1, LedgerAnchor};
+    use fmine_core::hash::{Digest32, sha256};
+    use fmine_ledger::batch::{DeltaBatch, DeltaKind, DeltaOp, FMT_LEDGER_V2};
+    use fmine_mcp::{
+        McpServer, McpServerConfig, ToolExecutor, ToolInvocationOutput, load_workspace_mcp_catalog,
+    };
+    use fmine_projection::historical_read::HistoricalTraceQuery;
+    use fmine_projection::lineage::{
+        LineageNodeKind, LineageNodeSpec, LineageStatus, encode_node, node_key,
+    };
+    use fmine_runtime::region::Role;
+    use fmine_service::config::NodeConfig;
+    use fmine_service::node::FminedNode;
+
+    struct TempDirGuard(PathBuf);
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    struct UnusedExecutor;
+    impl ToolExecutor for UnusedExecutor {
+        fn invoke(
+            &self,
+            _verb_path: &str,
+            _args: &[String],
+            _workspace_root: &std::path::Path,
+        ) -> Result<ToolInvocationOutput, fmine_evidence::Refusal> {
+            panic!("check_wall_crossing must not invoke CLI subprocess")
+        }
+    }
+
+    fn commit_one(node: &mut FminedNode, cell: &str, spec: &LineageNodeSpec) -> Digest32 {
+        let lease = node.active_leases()[cell].clone();
+        let seq = node.ledger().committed_count(cell).expect("cnt");
+        let prev_hash = node.ledger().head_hash(cell).expect("head");
+        let batch = DeltaBatch {
+            format_version: FMT_LEDGER_V2,
+            cell_id: cell.to_string(),
+            epoch: lease.epoch,
+            seq,
+            prev_hash,
+            anchor: LedgerAnchor {
+                format_version: FMT_ANCHOR_V1,
+                cell_id: cell.to_string(),
+                ledger_epoch: lease.epoch,
+                commit_sequence: seq,
+                adapter_registry_epoch: 1,
+                schema_epoch: 1,
+                policy_epoch: 1,
+                privacy_epoch: 1,
+                residency_epoch: 1,
+                state_root: sha256(format!("{cell}:{seq}").as_bytes()),
+            },
+            deltas: vec![DeltaOp::new(
+                node_key(&spec.node_id),
+                DeltaKind::Put,
+                encode_node(spec),
+            )],
+            witnesses: Vec::new(),
+            cross_cell_refs: Vec::new(),
+        };
+        let receipt = node
+            .commit_batch(&lease, batch, 10_000 + seq)
+            .expect("commit lineage node");
+        node.catch_up_lineage_cell(cell).expect("catch up cell");
+        receipt.batch_digest
+    }
+
+    let root = workspace_root();
+    let cal =
+        DisclosureCalendar::load_from_workspace(&root).expect("load disclosure_calendar.toml");
+
+    // Barrick Q2 2026 filing: 2026-08-10T00:00:00Z (registries/disclosure_calendar.toml).
+    // Barrick Q3 2026 filing: 2026-11-09T06:00:00-05:00 (11:00:00Z).
+    let t_q2 = parse_rfc3339_utc_ns("2026-08-10T00:00:00Z").expect("t_q2");
+    let t_mid_oct = parse_rfc3339_utc_ns("2026-10-15T12:00:00Z").expect("t_mid_oct");
+    let t_q3 = parse_rfc3339_utc_ns("2026-11-09T11:00:00Z").expect("t_q3");
+
+    let dir = std::env::temp_dir().join(format!(
+        "fmine_bd348_e2e_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    fs::create_dir_all(&dir).expect("mkdir");
+    let _guard = TempDirGuard(dir.clone());
+
+    let labels = LabelRegistry::new(["NGM", "KIBALI"], ["W-Q3-OPS"]).expect("labels");
+    let ngm = labels.venture("NGM").expect("ngm");
+    let kibali = labels.venture("KIBALI").expect("kibali");
+    let wall_q3 = labels.wall("W-Q3-OPS").expect("w-q3-ops");
+
+    let keyring = FmKeyRing::with_derived_retired(
+        KeyId::new("bd348-k1").expect("kid"),
+        SecretKey::from_bytes([0x39; 32], "active").expect("sk"),
+        b"bd348-retired-seed",
+    )
+    .expect("keyring");
+
+    let ngm_mac = keyring
+        .mint(
+            "tok-ngm-bd348",
+            "site-01",
+            vec![
+                Caveat::Principal {
+                    kind: PrincipalKind::Agent,
+                    id: "jv-ngm-agent".to_string(),
+                },
+                Caveat::Scope("pilot_read".to_string()),
+                Caveat::Venture("NGM".to_string()),
+                Caveat::IssuedAtNs(t_q2 - 60_000_000_000),
+                Caveat::ExpiresAtNs(t_q3 + 3_600_000_000_000),
+            ],
+        )
+        .expect("mint ngm mac");
+    let ngm_tok_bytes = encode_macaroon(&ngm_mac).expect("encode ngm mac");
+
+    let mut cfg = NodeConfig::new("bd348-node-01", Role::Site, &dir).expect("node cfg");
+    cfg.cells = vec![
+        "CELL-PUB-Q2".to_string(),
+        "CELL-PUB-POSTCUT".to_string(),
+        "CELL-NGM".to_string(),
+        "CELL-KIBALI".to_string(),
+        "CELL-MNPI-Q3".to_string(),
+    ];
+    let mut node = FminedNode::boot(cfg, 1_000).expect("boot node");
+    node.set_authz_keyring(keyring.clone(), labels.clone());
+    node.set_disclosure_calendar(cal.clone(), "barrick")
+        .expect("set disclosure calendar");
+    node.admit_lineage_cell("CELL-PUB-Q2", Confidentiality::public());
+    node.admit_lineage_cell("CELL-PUB-POSTCUT", Confidentiality::public());
+    node.admit_lineage_cell("CELL-NGM", Confidentiality::venture(ngm));
+    node.admit_lineage_cell("CELL-KIBALI", Confidentiality::venture(kibali));
+    node.admit_lineage_cell("CELL-MNPI-Q3", Confidentiality::mnpi(wall_q3));
+    node.attach_lineage_projection_at(dir.join("lineage.db"))
+        .expect("attach lineage.db");
+
+    let pub_q2_head = commit_one(
+        &mut node,
+        "CELL-PUB-Q2",
+        &LineageNodeSpec {
+            node_id: "clm_q2_aisc_site_a".to_string(),
+            kind: LineageNodeKind::Claim,
+            available_at_ns: t_q2,
+            status: LineageStatus::Active,
+            parents: Vec::new(),
+        },
+    );
+    let _ = commit_one(
+        &mut node,
+        "CELL-PUB-POSTCUT",
+        &LineageNodeSpec {
+            node_id: "clm_oct_draft_metric".to_string(),
+            kind: LineageNodeKind::Claim,
+            available_at_ns: t_mid_oct - 1_000,
+            status: LineageStatus::Active,
+            parents: Vec::new(),
+        },
+    );
+    let _ = commit_one(
+        &mut node,
+        "CELL-NGM",
+        &LineageNodeSpec {
+            node_id: "clm_ngm_plan_q3".to_string(),
+            kind: LineageNodeKind::Forecast,
+            available_at_ns: t_mid_oct - 500,
+            status: LineageStatus::Active,
+            parents: Vec::new(),
+        },
+    );
+    let _ = commit_one(
+        &mut node,
+        "CELL-KIBALI",
+        &LineageNodeSpec {
+            node_id: "clm_kibali_plan_q3".to_string(),
+            kind: LineageNodeKind::Forecast,
+            available_at_ns: t_mid_oct - 500,
+            status: LineageStatus::Active,
+            parents: Vec::new(),
+        },
+    );
+    let mnpi_head = commit_one(
+        &mut node,
+        "CELL-MNPI-Q3",
+        &LineageNodeSpec {
+            node_id: "clm_mnpi_q3_throughput_drop".to_string(),
+            kind: LineageNodeKind::Observation,
+            available_at_ns: t_mid_oct - 100,
+            status: LineageStatus::Active,
+            parents: Vec::new(),
+        },
+    );
+
+    let mut public_filing_cells = BTreeSet::new();
+    public_filing_cells.insert("CELL-PUB-Q2".to_string());
+
+    // 1. Public recipient at mid-October (`t_pub == Q2 2026`):
+    //    1a. Query depending only on CELL-PUB-Q2 CROSSES cleanly.
+    let v_pub_ok = node
+        .evaluate_wall_crossing_lineage(
+            "claim summary-q2",
+            VerbDeterminism::Deterministic,
+            "external-ir",
+            None,
+            t_mid_oct,
+            &public_filing_cells,
+            |view| {
+                let n = view
+                    .iter()
+                    .filter(|o| o.payload.cell_id == "CELL-PUB-Q2")
+                    .count();
+                BoundaryOutput::from_bytes(format!("pub_q2_claims={n}").into_bytes())
+            },
+        )
+        .expect("v_pub_ok");
+    match v_pub_ok {
+        NonInterferenceVerdict::Crosses { output, audit } => {
+            assert_eq!(output.payload_bytes(), b"pub_q2_claims=1");
+            assert_eq!(audit.t_pub_ns, Some(t_q2));
+            assert_eq!(audit.verdict, "crosses");
+        }
+        NonInterferenceVerdict::Refused { refusal, .. } => {
+            panic!("pure Q2 public query must cross: {refusal:?}")
+        }
+    }
+
+    //    1b. Query counting observations (picks up CELL-MNPI-Q3) REFUSES with FMINE-REF-301,
+    //        hiding the MNPI node ID outbound while logging `CELL-MNPI-Q3::clm_mnpi_q3_throughput_drop`
+    //        inside `node.access_log_snapshot()`.
+    let v_mnpi_leak = node
+        .evaluate_wall_crossing_lineage(
+            "ops active-observations",
+            VerbDeterminism::Deterministic,
+            "external-ir",
+            None,
+            t_mid_oct,
+            &public_filing_cells,
+            |view| {
+                let n = view
+                    .iter()
+                    .filter(|o| o.payload.spec.kind == LineageNodeKind::Observation)
+                    .count();
+                BoundaryOutput::from_bytes(format!("observations={n}").into_bytes())
+            },
+        )
+        .expect("v_mnpi_leak");
+    match v_mnpi_leak {
+        NonInterferenceVerdict::Refused { refusal, audit } => {
+            assert_eq!(refusal.code, RefusalCode::MnpiWall301.as_str());
+            assert!(!refusal.what.contains("clm_mnpi_q3_throughput_drop"));
+            assert!(!audit.to_log_json().contains("clm_mnpi_q3_throughput_drop"));
+            assert_eq!(audit.n_influencers, 1);
+        }
+        NonInterferenceVerdict::Crosses { .. } => panic!("MNPI observation count leak must refuse"),
+    }
+
+    //    1c. Post-t_pub unfiled public node (`CELL-PUB-POSTCUT`) is purged at `t_mid_oct` (refuses),
+    //        then becomes visible at `t_q3` (`2026-11-09T11:00:00Z`) when Barrick Q3 filing advances
+    //        `t_pub` -> CROSSES!
+    let v_postcut_before = node
+        .evaluate_wall_crossing_lineage(
+            "claim count-public",
+            VerbDeterminism::Deterministic,
+            "external-ir",
+            None,
+            t_mid_oct,
+            &public_filing_cells,
+            |view| {
+                let n = view
+                    .iter()
+                    .filter(|o| o.payload.spec.kind == LineageNodeKind::Claim)
+                    .count();
+                BoundaryOutput::from_bytes(format!("claims={n}").into_bytes())
+            },
+        )
+        .expect("v_postcut_before");
+    assert!(matches!(
+        v_postcut_before,
+        NonInterferenceVerdict::Refused { ref refusal, ref audit }
+            if refusal.code == RefusalCode::MnpiWall301.as_str() && audit.n_influencers == 1
+    ));
+
+    let v_postcut_at_q3 = node
+        .evaluate_wall_crossing_lineage(
+            "claim count-public",
+            VerbDeterminism::Deterministic,
+            "external-ir",
+            None,
+            t_q3,
+            &public_filing_cells,
+            |view| {
+                let n = view
+                    .iter()
+                    .filter(|o| o.payload.spec.kind == LineageNodeKind::Claim)
+                    .count();
+                BoundaryOutput::from_bytes(format!("claims={n}").into_bytes())
+            },
+        )
+        .expect("v_postcut_at_q3");
+    match v_postcut_at_q3 {
+        NonInterferenceVerdict::Crosses { output, audit } => {
+            assert_eq!(output.payload_bytes(), b"claims=2");
+            assert_eq!(audit.t_pub_ns, Some(t_q3));
+        }
+        NonInterferenceVerdict::Refused { refusal, .. } => {
+            panic!("after Q3 filing advances t_pub, post-Q2 public claim must cross: {refusal:?}")
+        }
+    }
+
+    // 2. Caveated Venture(NGM) agent:
+    //    2a. Query touching CELL-KIBALI forecasts REFUSES with FMINE-REF-302 (venture wall)!
+    let v_jv_leak = node
+        .evaluate_wall_crossing_lineage(
+            "forecast count-all-ventures",
+            VerbDeterminism::Deterministic,
+            "jv-partner-ngm",
+            Some(&ngm_tok_bytes),
+            t_mid_oct,
+            &public_filing_cells,
+            |view| {
+                let n = view
+                    .iter()
+                    .filter(|o| o.payload.spec.kind == LineageNodeKind::Forecast)
+                    .count();
+                BoundaryOutput::from_bytes(format!("forecasts={n}").into_bytes())
+            },
+        )
+        .expect("v_jv_leak");
+    match v_jv_leak {
+        NonInterferenceVerdict::Refused { refusal, audit } => {
+            assert_eq!(refusal.code, RefusalCode::VentureWall302.as_str());
+            assert_eq!(audit.n_influencers, 1);
+            assert!(!refusal.what.contains("clm_kibali_plan_q3"));
+        }
+        NonInterferenceVerdict::Crosses { .. } => panic!("cross-venture forecast leak must refuse"),
+    }
+
+    //    2b. Query scoped to CELL-NGM forecasts CROSSES cleanly for Venture(NGM) agent!
+    let v_ngm_ok = node
+        .evaluate_wall_crossing_lineage(
+            "forecast count-ngm",
+            VerbDeterminism::Deterministic,
+            "jv-partner-ngm",
+            Some(&ngm_tok_bytes),
+            t_mid_oct,
+            &public_filing_cells,
+            |view| {
+                let n = view
+                    .iter()
+                    .filter(|o| {
+                        o.payload.cell_id == "CELL-NGM"
+                            && o.payload.spec.kind == LineageNodeKind::Forecast
+                    })
+                    .count();
+                BoundaryOutput::from_bytes(format!("ngm_forecasts={n}").into_bytes())
+            },
+        )
+        .expect("v_ngm_ok");
+    assert!(matches!(
+        v_ngm_ok,
+        NonInterferenceVerdict::Crosses { ref output, .. } if output.payload_bytes() == b"ngm_forecasts=1"
+    ));
+
+    // 3. Direct `query_historical_lineage` also appends hash-chained AccessEvents to `FminedNode`.
+    let q_pub = HistoricalTraceQuery {
+        cell_id: "CELL-PUB-Q2".to_string(),
+        root_id: "clm_q2_aisc_site_a".to_string(),
+        as_of_seq: 0,
+        anchor_applied: 1,
+        anchor_head: pub_q2_head,
+    };
+    assert!(node.query_historical_lineage(&q_pub, None, None).is_ok());
+    let q_mnpi = HistoricalTraceQuery {
+        cell_id: "CELL-MNPI-Q3".to_string(),
+        root_id: "clm_mnpi_q3_throughput_drop".to_string(),
+        as_of_seq: 0,
+        anchor_applied: 1,
+        anchor_head: mnpi_head,
+    };
+    let mnpi_err = node
+        .query_historical_lineage(&q_mnpi, Some(&ngm_tok_bytes), Some(t_mid_oct))
+        .expect_err("NGM agent must be refused MNPI historical trace");
+    assert_eq!(mnpi_err.code, RefusalCode::MnpiWall301.as_str());
+
+    assert!(node.verify_access_log_chain().expect("node chain valid"));
+    let node_log = node.access_log_snapshot().expect("node access log");
+    assert!(
+        node_log.events_for_wall("W-Q3-OPS").iter().any(|e| e
+            .target_id
+            .contains("CELL-MNPI-Q3::clm_mnpi_q3_throughput_drop")),
+        "FminedNode internal AccessLog must record the exact MNPI influencer node ID"
+    );
+    assert!(
+        node_log
+            .events_for_venture("KIBALI")
+            .iter()
+            .any(|e| e.target_id.contains("CELL-KIBALI::clm_kibali_plan_q3")),
+        "FminedNode internal AccessLog must record the exact cross-venture influencer node ID"
+    );
+    assert!(
+        node_log
+            .events()
+            .iter()
+            .any(|e| e.decision == AccessDecision::Allowed)
+    );
+
+    // 4. Mirror the exact same disclosure calendar & store check through `McpServer::check_wall_crossing`.
+    let catalog = load_workspace_mcp_catalog(&root).expect("load MCP catalog");
+    let mcp_cfg = McpServerConfig::public_read_only(root).with_disclosure_calendar(cal, "barrick");
+    let mcp = McpServer::new(catalog, mcp_cfg, UnusedExecutor).expect("mcp server");
+    let mcp_objects = vec![
+        NonInterferenceObject {
+            object_id: "CELL-PUB-Q2::clm_q2_aisc_site_a".to_string(),
+            label: Confidentiality::public(),
+            disclosure: None,
+            available_at_ns: t_q2,
+            is_public_filing: true,
+            payload: 1_450i64,
+        },
+        NonInterferenceObject {
+            object_id: "CELL-PUB-POSTCUT::clm_oct_draft_metric".to_string(),
+            label: Confidentiality::public(),
+            disclosure: None,
+            available_at_ns: t_mid_oct - 1_000,
+            is_public_filing: false,
+            payload: 1_510i64,
+        },
+    ];
+    let mcp_before = mcp
+        .check_wall_crossing(
+            "fmine_claim_show",
+            VerbDeterminism::Deterministic,
+            "external-ir",
+            t_mid_oct,
+            &mcp_objects,
+            |view| BoundaryOutput::from_bytes(format!("n={}", view.len()).into_bytes()),
+        )
+        .expect("mcp_before");
+    assert!(matches!(
+        mcp_before,
+        NonInterferenceVerdict::Refused { ref refusal, .. }
+            if refusal.code == RefusalCode::MnpiWall301.as_str()
+    ));
+    let mcp_at_q3 = mcp
+        .check_wall_crossing(
+            "fmine_claim_show",
+            VerbDeterminism::Deterministic,
+            "external-ir",
+            t_q3,
+            &mcp_objects,
+            |view| BoundaryOutput::from_bytes(format!("n={}", view.len()).into_bytes()),
+        )
+        .expect("mcp_at_q3");
+    assert!(matches!(
+        mcp_at_q3,
+        NonInterferenceVerdict::Crosses { ref output, .. } if output.payload_bytes() == b"n=2"
+    ));
+    assert!(mcp.verify_access_log_chain().expect("mcp chain valid"));
+    assert_eq!(mcp.call_audit_records().expect("mcp audit").len(), 2);
+}
