@@ -99,7 +99,7 @@ fn parse_args() -> Result<Option<CliOpts>, String> {
 
 fn print_help() {
     println!(
-        "fmine-fa-conformance — Live INT-FA-001 (FA-ACC-01..13) subprocess conformance runner (BD-213)\n\
+        "fmine-fa-conformance — Live INT-FA-001 (FA-ACC-01..14) subprocess conformance runner (BD-213)\n\
          \n\
          USAGE:\n\
            fmine-fa-conformance [--fa-bin-dir <dir>] [--fa-repo <dir>] [--json]\n\

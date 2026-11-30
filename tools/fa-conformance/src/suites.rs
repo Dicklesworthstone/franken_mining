@@ -1,5 +1,5 @@
-//! Live `INT-FA-001` (`FA-ACC-01`..`FA-ACC-13`) conformance test implementations (`BD-213`,
-//! plan §21.3.7).
+//! Live `INT-FA-001` (`FA-ACC-01`..`FA-ACC-14`) conformance test implementations (`BD-213`,
+//! `ADR-ERP-MIRROR-01`, plan §21.3.7).
 
 use std::fs;
 use std::path::PathBuf;
@@ -61,7 +61,7 @@ impl Default for SuiteConfig {
     }
 }
 
-/// Runs all 13 `FA-ACC-01..13` live conformance tests and returns results in canonical ID order.
+/// Runs all 14 `FA-ACC-01..14` live conformance tests and returns results in canonical ID order.
 pub fn run_all(runner: &mut FaRunner, cfg: &SuiteConfig) -> Vec<AccResult> {
     // Also exercise read-only discovery verb so FA-ACC-01 audits it too.
     let _ = runner.fa_global(&["capabilities"]);
@@ -76,12 +76,13 @@ pub fn run_all(runner: &mut FaRunner, cfg: &SuiteConfig) -> Vec<AccResult> {
     let r11 = run_fa_acc_11(runner);
     let r12 = run_fa_acc_12(runner, cfg);
     let r13 = run_fa_acc_13(runner);
+    let r14 = run_fa_acc_14(runner);
 
     // Evaluate FA-ACC-01 LAST so it audits every single `fa --json` call executed above.
     let r01 = evaluate_fa_acc_01(runner);
 
     vec![
-        r01, r02.0, r02.1, r04, r05, r06, r07, r08, r09, r10, r11, r12, r13,
+        r01, r02.0, r02.1, r04, r05, r06, r07, r08, r09, r10, r11, r12, r13, r14,
     ]
 }
 
@@ -2310,6 +2311,211 @@ fn run_fa_acc_13(runner: &mut FaRunner) -> AccResult {
                 vf_batch.map(|r| r.exit_code),
                 per_entry.exit_code,
                 vf_per_entry.map(|r| r.exit_code)
+            ),
+        )
+    }
+}
+
+/// `FA-ACC-14` (`ADR-ERP-MIRROR-01`, plan §21.3.7, `bd-l7mc.3`): `fa assert-balance` records a
+/// `RegisterEquals` attestation for exact debit and credit balances, and refuses both `+1` and
+/// `-1` minor unit perturbations with `FA-REF-140` (exit 3), writing nothing (both `known_at` and
+/// the read-only trial-balance fold bytes remain unchanged).
+fn run_fa_acc_14(runner: &mut FaRunner) -> AccResult {
+    let title = "fa assert-balance exact and +-1 minor unit (FA-REF-140)";
+    let tb = match setup_test_book(runner, "acc14") {
+        Ok(b) => b,
+        Err(e) => return fail("FA-ACC-14", title, e),
+    };
+
+    let intent_json = format!(
+        r#"{{"class":"Original","effective_date":"2026-03-20","idempotency_key":"fmine1:BK-USD:acc14:g0","evidence":["D:{oid}"],"legs":[{{"side":"debit","account":"1200","amount":"1500.00 USD"}},{{"side":"credit","account":"1000","amount":"1500.00 USD"}}]}}"#,
+        oid = tb.reviewed_invoice_oid
+    );
+    let intent_path = match write_file(&tb.root.join("acc14_intent.json"), &intent_json) {
+        Ok(p) => p,
+        Err(e) => return fail("FA-ACC-14", title, e),
+    };
+    let post = match runner.fa_book(&tb.book, &["post", "--intent", &intent_path], None) {
+        Ok(r) => r,
+        Err(e) => return fail("FA-ACC-14", title, e),
+    };
+    if post.exit_code != 0 {
+        return fail(
+            "FA-ACC-14",
+            title,
+            format!(
+                "setup post failed (exit {}): {}",
+                post.exit_code, post.stderr
+            ),
+        );
+    }
+
+    // 1. Exact assertions on both debit (+1500.00 USD on 1200) and credit (-1500.00 USD on 1000).
+    let exact_dr = match runner.fa_book(
+        &tb.book,
+        &[
+            "assert-balance",
+            "--account",
+            "1200",
+            "--period",
+            "FY2026-P03",
+            "--balance",
+            "1500.00 USD",
+            "--evidence",
+            &tb.reviewed_invoice_oid,
+            "--grant",
+            "reconcile",
+        ],
+        None,
+    ) {
+        Ok(r) => r,
+        Err(e) => return fail("FA-ACC-14", title, e),
+    };
+    let exact_cr = match runner.fa_book(
+        &tb.book,
+        &[
+            "assert-balance",
+            "--account",
+            "1000",
+            "--period",
+            "FY2026-P03",
+            "--balance",
+            "-1500.00 USD",
+            "--evidence",
+            &tb.reviewed_invoice_oid,
+            "--grant",
+            "reconcile",
+        ],
+        None,
+    ) {
+        Ok(r) => r,
+        Err(e) => return fail("FA-ACC-14", title, e),
+    };
+
+    let exact_cr_seq = exact_cr
+        .events
+        .first()
+        .and_then(|e| e.get("coordinate"))
+        .and_then(|c| c.get("known_at"))
+        .and_then(JsonVal::as_i64);
+
+    // Read-only trial balance snapshot (without `--certify`, which itself records a certification
+    // event and advances `known_at`).
+    let tb_before = match runner.fa_book(&tb.book, &["tb", "--period", "FY2026-P03"], None) {
+        Ok(r) => r,
+        Err(e) => return fail("FA-ACC-14", title, e),
+    };
+    let seq_before = tb_before
+        .events
+        .first()
+        .and_then(|e| e.get("coordinate"))
+        .and_then(|c| c.get("known_at"))
+        .and_then(JsonVal::as_i64);
+
+    // 2. +-1 minor-unit perturbations on both debit and credit accounts must refuse FA-REF-140 (exit 3).
+    let perturbations = [
+        ("1200", "1500.01 USD"),
+        ("1200", "1499.99 USD"),
+        ("1000", "-1500.01 USD"),
+        ("1000", "-1499.99 USD"),
+    ];
+    let mut pm1_ok = true;
+    let mut pm1_details = Vec::with_capacity(perturbations.len());
+    for (acct, bal) in perturbations {
+        let res = match runner.fa_book(
+            &tb.book,
+            &[
+                "assert-balance",
+                "--account",
+                acct,
+                "--period",
+                "FY2026-P03",
+                "--balance",
+                bal,
+                "--evidence",
+                &tb.reviewed_invoice_oid,
+                "--grant",
+                "reconcile",
+            ],
+            None,
+        ) {
+            Ok(r) => r,
+            Err(e) => return fail("FA-ACC-14", title, e),
+        };
+        let code = res.refusal_code().unwrap_or("none").to_string();
+        let ref_seq = res
+            .events
+            .first()
+            .and_then(|e| e.get("coordinate"))
+            .and_then(|c| c.get("known_at"))
+            .and_then(JsonVal::as_i64);
+        if res.exit_code != 3
+            || code != "FA-REF-140"
+            || (ref_seq.is_some() && ref_seq != seq_before)
+        {
+            pm1_ok = false;
+        }
+        pm1_details.push(format!("{acct}@{bal}=>{code}(exit {})", res.exit_code));
+    }
+
+    let tb_after = match runner.fa_book(&tb.book, &["tb", "--period", "FY2026-P03"], None) {
+        Ok(r) => r,
+        Err(e) => return fail("FA-ACC-14", title, e),
+    };
+    let seq_after = tb_after
+        .events
+        .first()
+        .and_then(|e| e.get("coordinate"))
+        .and_then(|c| c.get("known_at"))
+        .and_then(JsonVal::as_i64);
+
+    let dr_attested =
+        exact_dr.exit_code == 0 && exact_dr.event_data("attestation_recorded").is_some();
+    let cr_attested =
+        exact_cr.exit_code == 0 && exact_cr.event_data("attestation_recorded").is_some();
+    let unchanged_fold = tb_before.exit_code == 0
+        && tb_after.exit_code == 0
+        && seq_before.is_some()
+        && exact_cr_seq == seq_before
+        && seq_before == seq_after
+        && tb_before.stdout == tb_after.stdout;
+
+    if dr_attested && cr_attested && pm1_ok && unchanged_fold {
+        AccResult {
+            id: "FA-ACC-14",
+            title,
+            verdict: Verdict::Pass,
+            evidence: format!(
+                "Exact debit (+1500.00 USD on 1200) and credit (-1500.00 USD on 1000) recorded RegisterEquals attestations (exit 0); all four +-1 minor-unit perturbations refused FA-REF-140 (exit 3: {}); known_at ({:?}) and read-only TB fold bytes ({} B) stayed unchanged.",
+                pm1_details.join(", "),
+                seq_before,
+                tb_before.stdout.len()
+            ),
+            metrics: vec![
+                (
+                    "exact_debit_exit".to_string(),
+                    exact_dr.exit_code.to_string(),
+                ),
+                (
+                    "exact_credit_exit".to_string(),
+                    exact_cr.exit_code.to_string(),
+                ),
+                ("pm1_all_fa_ref_140".to_string(), "true".to_string()),
+                ("known_at_unchanged".to_string(), format!("{seq_before:?}")),
+            ],
+        }
+    } else {
+        fail(
+            "FA-ACC-14",
+            title,
+            format!(
+                "dr_attested={dr_attested} (exit {}), cr_attested={cr_attested} (exit {}), pm1_ok={pm1_ok} [{}], unchanged_fold={unchanged_fold} (exact_cr_seq={exact_cr_seq:?}, seq {:?} -> {:?}, stdout_eq={})",
+                exact_dr.exit_code,
+                exact_cr.exit_code,
+                pm1_details.join(", "),
+                seq_before,
+                seq_after,
+                tb_before.stdout == tb_after.stdout
             ),
         )
     }

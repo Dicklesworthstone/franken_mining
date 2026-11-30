@@ -1,4 +1,4 @@
-# `tools/fa-conformance` — Live `INT-FA-001` (`FA-ACC-01`…`FA-ACC-13`) Conformance Suite
+# `tools/fa-conformance` — Live `INT-FA-001` (`FA-ACC-01`…`FA-ACC-14`) Conformance Suite
 
 Isolated standalone Cargo workspace (`BD-213`, plan §21.3.1 & §21.3.7) verifying the
 `franken_accounting` subprocess contract (`fa --json`, `fad`, `fa-verify`) without linking any
@@ -24,4 +24,4 @@ cargo run --manifest-path tools/fa-conformance/Cargo.toml -- \
 - `--scale-entries <N>` / `--scale-summaries <M>` / `--release-verified`: full `FA-ACC-09`
   release-scale latency & slope gate (`p99 <= 2000 ms`, `slope <= 0.02 ms/entry`).
 - `--json`: emit deterministic JSON report to stdout.
-- `--strict-all-pass`: exit non-zero unless every single `FA-ACC-01..13` verdict is `PASS`.
+- `--strict-all-pass`: exit non-zero unless every single `FA-ACC-01..14` verdict is `PASS`.
