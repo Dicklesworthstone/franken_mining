@@ -12,11 +12,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::Mutex;
 
 #[cfg(not(target_arch = "wasm32"))]
-use fmine_authz::macaroon::{FmKeyRing, decode_macaroon};
+use fmine_authz::macaroon::{FmKeyRing, PrincipalKind, decode_macaroon};
 #[cfg(not(target_arch = "wasm32"))]
-use fmine_authz::wall::compile_clearance;
+use fmine_authz::wall::{
+    AccessAction, AccessDecision, AccessLog, BoundaryOutput, CompiledClearance, DisclosureCalendar,
+    NonInterferenceObject, NonInterferenceRequest, NonInterferenceVerdict, VerbDeterminism,
+    check_wall_non_interference, compile_clearance,
+};
 #[cfg(not(target_arch = "wasm32"))]
 use fmine_claim::{Confidentiality, LabelRegistry};
 use fmine_core::anchor::{FMT_ANCHOR_V1, LedgerAnchor};
@@ -33,7 +39,7 @@ use fmine_projection::historical_read::{
     AdmittedCellPolicy, HistoricalTraceQuery, HistoricalTraceResponse, execute_historical_trace,
 };
 #[cfg(not(target_arch = "wasm32"))]
-use fmine_projection::lineage::LineageStore;
+use fmine_projection::lineage::{LineageNodeSpec, LineageStore};
 #[cfg(not(target_arch = "wasm32"))]
 use fmine_projection::mark::HighWaterMark;
 #[cfg(not(target_arch = "wasm32"))]
@@ -79,6 +85,16 @@ pub struct CommitReceipt {
     pub mmr_root: Digest32,
 }
 
+/// Snapshot of one projected lineage node materialized for `BD-348` wall-crossing non-interference
+/// evaluation across [`FminedNode`]'s admitted cells.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WallCrossingLineageNode {
+    pub cell_id: String,
+    pub seq: u64,
+    pub spec: LineageNodeSpec,
+}
+
 /// Live `fmined` node state (supervisor + leases + ledger + optional disk persistence).
 pub struct FminedNode {
     config: NodeConfig,
@@ -96,6 +112,10 @@ pub struct FminedNode {
     admitted_lineage_cells: BTreeMap<String, AdmittedCellPolicy>,
     #[cfg(not(target_arch = "wasm32"))]
     authz_keyring: Option<(FmKeyRing, LabelRegistry)>,
+    #[cfg(not(target_arch = "wasm32"))]
+    disclosure_calendar: Option<(DisclosureCalendar, String)>,
+    #[cfg(not(target_arch = "wasm32"))]
+    access_log: Mutex<AccessLog>,
     #[cfg(not(target_arch = "wasm32"))]
     lineage_db_path: Option<PathBuf>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -181,6 +201,10 @@ impl FminedNode {
             admitted_lineage_cells: BTreeMap::new(),
             #[cfg(not(target_arch = "wasm32"))]
             authz_keyring: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            disclosure_calendar: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            access_log: Mutex::new(AccessLog::new()),
             #[cfg(not(target_arch = "wasm32"))]
             lineage_db_path: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -528,6 +552,90 @@ impl FminedNode {
         self.authz_keyring = Some((keyring, labels));
     }
 
+    /// Installs this node's validated issuer [`DisclosureCalendar`] (`BD-348`, `bd-rxeb`) used to
+    /// derive `t_pub` (the last public-filing cut at or before `now_ns`) for public recipients.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn set_disclosure_calendar(
+        &mut self,
+        calendar: DisclosureCalendar,
+        issuer: impl Into<String>,
+    ) {
+        self.disclosure_calendar = Some((calendar, issuer.into()));
+    }
+
+    /// Returns the installed [`DisclosureCalendar`] and issuer name, if configured.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[must_use]
+    pub fn disclosure_calendar(&self) -> Option<(&DisclosureCalendar, &str)> {
+        self.disclosure_calendar
+            .as_ref()
+            .map(|(cal, issuer)| (cal, issuer.as_str()))
+    }
+
+    /// Returns a cloned snapshot of this node's internal hash-chained [`AccessLog`] (`§31.1`).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn access_log_snapshot(&self) -> Result<AccessLog, Refusal> {
+        let guard = self.access_log.lock().map_err(|_| {
+            Refusal::new(
+                RefusalCode::NumericalCertificateFailed207,
+                "fmined access log lock poisoned",
+            )
+        })?;
+        Ok(guard.clone())
+    }
+
+    /// Verifies every hash link in this node's internal [`AccessLog`] (`§31.1`).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn verify_access_log_chain(&self) -> Result<bool, Refusal> {
+        let guard = self.access_log.lock().map_err(|_| {
+            Refusal::new(
+                RefusalCode::NumericalCertificateFailed207,
+                "fmined access log lock poisoned",
+            )
+        })?;
+        Ok(guard.verify_chain())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn resolve_compiled_clearance(
+        &self,
+        clearance_token_bytes: Option<&[u8]>,
+        now_ns: Option<i64>,
+    ) -> Result<CompiledClearance, Refusal> {
+        match (clearance_token_bytes, now_ns) {
+            (None, _) => Ok(CompiledClearance {
+                principal_kind: PrincipalKind::Agent,
+                principal_id: "anonymous-public".to_string(),
+                clearance: Confidentiality::public(),
+                can_release_mnpi: false,
+                can_cross_venture: false,
+            }),
+            (Some(_), None) => Err(Refusal::new(
+                RefusalCode::OutsidePhysicalDomain109,
+                "clearance_token and now_ns must be provided together",
+            )),
+            (Some(bytes), Some(ts)) => {
+                let Some((ref keyring, ref labels)) = self.authz_keyring else {
+                    return Err(Refusal::new(
+                        RefusalCode::MissingHumanToken304,
+                        "node has no configured authorization keyring for clearance tokens",
+                    ));
+                };
+                let mac = decode_macaroon(bytes).map_err(|e| e.to_refusal())?;
+                compile_clearance(keyring, &mac, labels, ts).map_err(|e| e.to_refusal())
+            }
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn parse_refusal_code(code: &str) -> RefusalCode {
+        RefusalCode::ALL
+            .iter()
+            .copied()
+            .find(|rc| rc.as_str() == code)
+            .unwrap_or(RefusalCode::OutsidePhysicalDomain109)
+    }
+
     /// Attaches a durable on-disk [`LineageStore`] projection path served by this node (`bd-sa9g`,
     /// `BD-126`). Validates the store immediately and snapshots its open marks while keeping
     /// [`FminedNode`] `Send` without detached threads.
@@ -578,7 +686,8 @@ impl FminedNode {
 
     /// Executes an authorized, anchor-verified, strictly read-only historical claim lineage query
     /// (`bd-sa9g`). Takes `&self` so no authority write can occur; remains available in
-    /// `NodeMode::ReadOnlyDegraded` and refuses only when `NodeMode::Stopped`.
+    /// `NodeMode::ReadOnlyDegraded` and refuses only when `NodeMode::Stopped`. Records every
+    /// allowed read and wall refusal into the node's internal hash-chained [`AccessLog`].
     #[cfg(not(target_arch = "wasm32"))]
     pub fn query_historical_lineage(
         &self,
@@ -592,27 +701,14 @@ impl FminedNode {
                 "fmined node has shut down",
             ));
         }
-        let clearance = match (clearance_token_bytes, now_ns) {
-            (None, None) => Confidentiality::public(),
-            (Some(_), None) | (None, Some(_)) => {
-                return Err(Refusal::new(
-                    RefusalCode::OutsidePhysicalDomain109,
-                    "clearance_token and now_ns must be provided together",
-                ));
-            }
-            (Some(bytes), Some(ts)) => {
-                let Some((ref keyring, ref labels)) = self.authz_keyring else {
-                    return Err(Refusal::new(
-                        RefusalCode::MissingHumanToken304,
-                        "node has no configured authorization keyring for clearance tokens",
-                    ));
-                };
-                let mac = decode_macaroon(bytes).map_err(|e| e.to_refusal())?;
-                let compiled =
-                    compile_clearance(keyring, &mac, labels, ts).map_err(|e| e.to_refusal())?;
-                compiled.clearance
-            }
-        };
+        if clearance_token_bytes.is_none() && now_ns.is_some() {
+            return Err(Refusal::new(
+                RefusalCode::OutsidePhysicalDomain109,
+                "clearance_token and now_ns must be provided together",
+            ));
+        }
+        let compiled = self.resolve_compiled_clearance(clearance_token_bytes, now_ns)?;
+        let clearance = &compiled.clearance;
 
         let Some(ref path) = self.lineage_db_path else {
             return Err(Refusal::new(
@@ -627,20 +723,167 @@ impl FminedNode {
         // Run the full fail-closed barrier (syntax -> wall admission -> clearance -> anchor ->
         // persisted marks -> status -> Q3) BEFORE inspecting this node's open-mark cache so
         // cross-wall callers never observe whether a walled cell exists or changed.
-        let response = execute_historical_trace(
+        let outcome = execute_historical_trace(
             &self.admitted_lineage_cells,
-            &clearance,
+            clearance,
             &self.ledger,
             &proj,
             query,
-        )?;
-        if proj.anchor().marks.get(&query.cell_id) != self.lineage_open_marks.get(&query.cell_id) {
+        )
+        .and_then(|response| {
+            if proj.anchor().marks.get(&query.cell_id)
+                != self.lineage_open_marks.get(&query.cell_id)
+            {
+                return Err(Refusal::new(
+                    RefusalCode::DigestMismatch505,
+                    "persisted lineage projection mark diverged from fmined open mark",
+                ));
+            }
+            Ok(response)
+        });
+
+        let (walls, ventures) = self
+            .admitted_lineage_cells
+            .get(&query.cell_id)
+            .map_or_else(
+                || (Vec::new(), Vec::new()),
+                |policy| {
+                    (
+                        policy
+                            .label
+                            .walls()
+                            .map(|w| w.as_str().to_string())
+                            .collect(),
+                        policy
+                            .label
+                            .ventures()
+                            .map(|v| v.as_str().to_string())
+                            .collect(),
+                    )
+                },
+            );
+        let decision = match &outcome {
+            Ok(_) => AccessDecision::Allowed,
+            Err(r) => AccessDecision::Refused(Self::parse_refusal_code(r.code)),
+        };
+        {
+            let mut log = self.access_log.lock().map_err(|_| {
+                Refusal::new(
+                    RefusalCode::NumericalCertificateFailed207,
+                    "fmined access log lock poisoned",
+                )
+            })?;
+            log.record(
+                now_ns.unwrap_or(0),
+                &compiled,
+                AccessAction::ReadObject,
+                format!("historical-trace:{}:{}", query.cell_id, query.node_id),
+                walls,
+                ventures,
+                decision,
+            );
+        }
+        outcome
+    }
+
+    /// Runs the `BD-348` (`bd-rxeb`) wall-crossing non-interference check over a read-only snapshot
+    /// of every admitted lineage cell in this node's attached [`LineageStore`].
+    ///
+    /// Materializes a fresh full view and a freshly purged view restricted to objects visible to
+    /// the caller's clearance at `(now_ns, t_pub)` (where `t_pub` comes from the node's installed
+    /// [`DisclosureCalendar`] for `Public` recipients), runs `eval` on both, and allows the output
+    /// to cross ONLY if both digests match identically. Any minimal hidden influencing nodes are
+    /// recorded exclusively in this node's internal hash-chained [`AccessLog`], never in the
+    /// outbound `Refusal` or `BoundaryCheckRecord`.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[allow(clippy::too_many_arguments)]
+    pub fn evaluate_wall_crossing_lineage<F>(
+        &self,
+        verb: &str,
+        determinism: VerbDeterminism,
+        recipient_id: &str,
+        clearance_token_bytes: Option<&[u8]>,
+        now_ns: i64,
+        public_filing_cells: &BTreeSet<String>,
+        eval: F,
+    ) -> Result<NonInterferenceVerdict, Refusal>
+    where
+        F: Fn(&[&NonInterferenceObject<WallCrossingLineageNode>]) -> BoundaryOutput,
+    {
+        if self.mode == NodeMode::Stopped {
             return Err(Refusal::new(
-                RefusalCode::DigestMismatch505,
-                "persisted lineage projection mark diverged from fmined open mark",
+                RefusalCode::SiblingUnavailable503,
+                "fmined node has shut down",
             ));
         }
-        Ok(response)
+        let compiled = self.resolve_compiled_clearance(clearance_token_bytes, Some(now_ns))?;
+        let t_pub_ns = if compiled.clearance.is_public() {
+            self.disclosure_calendar
+                .as_ref()
+                .and_then(|(cal, issuer)| cal.last_public_filing_ns(issuer, now_ns))
+        } else {
+            None
+        };
+
+        let Some(ref path) = self.lineage_db_path else {
+            return Err(Refusal::new(
+                RefusalCode::SiblingUnavailable503,
+                "historical lineage projection is not enabled on this fmined node",
+            ));
+        };
+        let store = LineageStore::open(path)
+            .map_err(|e| Refusal::new(RefusalCode::InputMissingOrUnreadable506, e.to_string()))?;
+        let proj = Projection::open(store).map_err(|e| e.to_refusal())?;
+
+        // Fail closed if any admitted cell's persisted mark diverged out-of-band.
+        let mut objects: Vec<NonInterferenceObject<WallCrossingLineageNode>> = Vec::new();
+        for (cell_id, policy) in &self.admitted_lineage_cells {
+            if proj.anchor().marks.get(cell_id) != self.lineage_open_marks.get(cell_id) {
+                return Err(Refusal::new(
+                    RefusalCode::DigestMismatch505,
+                    "persisted lineage projection mark diverged from fmined open mark",
+                ));
+            }
+            let is_public_filing =
+                policy.label.is_public() && public_filing_cells.contains(cell_id);
+            for (spec, seq) in proj.store().cell_latest_nodes(cell_id) {
+                let object_id = format!("{cell_id}::{}", spec.node_id);
+                let available_at_ns = spec.available_at_ns;
+                objects.push(NonInterferenceObject {
+                    object_id,
+                    label: policy.label.clone(),
+                    disclosure: None,
+                    available_at_ns,
+                    is_public_filing,
+                    payload: WallCrossingLineageNode {
+                        cell_id: cell_id.clone(),
+                        seq,
+                        spec,
+                    },
+                });
+            }
+        }
+
+        let ni_req = NonInterferenceRequest {
+            verb,
+            determinism,
+            recipient_id,
+            clearance: &compiled,
+            now_ns,
+            t_pub_ns,
+        };
+        let mut log = self.access_log.lock().map_err(|_| {
+            Refusal::new(
+                RefusalCode::NumericalCertificateFailed207,
+                "fmined access log lock poisoned",
+            )
+        })?;
+        Ok(check_wall_non_interference(
+            &objects,
+            &ni_req,
+            &mut log,
+            eval,
+        ))
     }
 
     /// Renders a deterministic status JSON snapshot carrying role, mode, running regions, active

@@ -965,6 +965,32 @@ impl LineageStore {
             .effective_at(node_id, as_of_seq)
             .map(|rev| rev.parents.as_slice())
     }
+
+    /// Returns the canonically sorted (`node_id` order) latest projected [`LineageNodeSpec`]
+    /// revisions in `cell_id` paired with their commit sequence (`BD-348` read-only snapshot).
+    #[must_use]
+    pub fn cell_latest_nodes(&self, cell_id: &str) -> Vec<(LineageNodeSpec, u64)> {
+        let Some(idx) = self.cells.get(cell_id) else {
+            return Vec::new();
+        };
+        idx.revisions
+            .iter()
+            .filter_map(|(node_id, history)| {
+                history.last().map(|rev| {
+                    (
+                        LineageNodeSpec {
+                            node_id: node_id.clone(),
+                            kind: rev.kind,
+                            available_at_ns: rev.available_at_ns,
+                            status: rev.status,
+                            parents: rev.parents.clone(),
+                        },
+                        rev.seq,
+                    )
+                })
+            })
+            .collect()
+    }
 }
 
 impl Projector for LineageStore {
