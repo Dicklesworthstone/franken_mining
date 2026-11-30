@@ -838,7 +838,7 @@ mod gate_robot_01 {
             let raw = to_canonical_json(env);
             let ok = res.get("isError") == Some(&JsonValue::Bool(false))
                 && env.get("status").and_then(JsonValue::as_str) == Some("ok")
-                && raw.contains("10.0001");
+                && raw.contains("\"usd_per_oz\":\"100001/10000\"");
             task_results.push(("T02", ok));
             if ok {
                 passed += 1;
