@@ -13,9 +13,11 @@ use fmine_ledger::l0::L0Ledger;
 use fmine_ledger::segment::SemanticSegmentWriter;
 
 use fmine_core::hash::Digest32;
+use fmine_drill::lab::LabBook;
 use fmine_drill::records;
 use fmine_drill::records::{
-    Collar, DrillRecord, Position, PositionMethod, RecordKind, RecordVersion, encode_version,
+    Collar, Dispatch, DrillRecord, Position, PositionMethod, RecordKind, RecordVersion,
+    encode_version,
 };
 use fmine_drill::store::{
     Change, StoreError, StoredVersion, as_of, batch_for, commit, current, delta_ops, drill_law,
@@ -315,6 +317,85 @@ fn test_corrections_supersede_and_every_version_stays_readable() {
         heads.push(rung.fingerprint().1);
     }
     assert_eq!(heads[0], heads[1], "both rungs hold the same chain");
+}
+
+#[test]
+fn dispatch_correction_keeps_the_obligation_opening_time() {
+    for mut rung in Rung::both("dispatch-time") {
+        let seed: Vec<_> = linked_set()
+            .into_iter()
+            .filter(|record| {
+                !matches!(
+                    record,
+                    DrillRecord::AssayResult(_) | DrillRecord::SampleLoss(_)
+                )
+            })
+            .map(put)
+            .collect();
+        rung.write(&seed).unwrap();
+        let sent = dispatch("D-01", "LAB-A", &["S-0001", "S-0002"]);
+        let changes = [
+            supersede(
+                DrillRecord::Dispatch(Dispatch {
+                    dispatched_at_ns: sent.dispatched_at_ns - 2,
+                    ..sent.clone()
+                }),
+                "dispatch time corrected",
+            ),
+            put(DrillRecord::AssayResult(AssayResult {
+                received_at_ns: sent.dispatched_at_ns - 1,
+                ..result("R-2", "S-0001", "D-01", "LAB-A", None)
+            })),
+        ];
+        let before = rung.fingerprint();
+        let write = rung.write(&changes);
+        if write.is_ok() {
+            let replay = LabBook::from_batches(rung.ledger().batches(CELL).unwrap());
+            panic!(
+                "{} admitted a backdated dispatch with replay result {replay:?}",
+                rung.name()
+            );
+        }
+        assert_refused(
+            &rung,
+            "backdated dispatch",
+            &before,
+            write,
+            RefusalCode::Conservation101,
+        );
+        refuses(
+            &mut rung,
+            "dispatch time moved later",
+            &[supersede(
+                DrillRecord::Dispatch(Dispatch {
+                    dispatched_at_ns: sent.dispatched_at_ns + 1,
+                    ..sent
+                }),
+                "dispatch time corrected",
+            )],
+            RefusalCode::Conservation101,
+        );
+
+        rung.write(&[
+            put(DrillRecord::Sample(sample("S-0003", &["H1-I2"]))),
+            supersede(
+                DrillRecord::Dispatch(dispatch("D-01", "LAB-A", &["S-0001", "S-0002", "S-0003"])),
+                "add the omitted bag from the same dispatch",
+            ),
+            put(DrillRecord::AssayResult(result(
+                "R-2", "S-0001", "D-01", "LAB-A", None,
+            ))),
+        ])
+        .unwrap();
+        let replay = LabBook::from_batches(rung.ledger().batches(CELL).unwrap()).unwrap();
+        assert_eq!(
+            replay.outstanding(),
+            vec![
+                ("D-01".into(), "S-0002".into()),
+                ("D-01".into(), "S-0003".into())
+            ]
+        );
+    }
 }
 
 #[test]

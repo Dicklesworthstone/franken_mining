@@ -15,14 +15,14 @@
 //!   - the record names a record that is neither recorded nor written in the same batch (a survey of a hole with
 //!     no collar; a result whose certificate is not recorded);
 //!   - an assay result names a dispatch that does not list its sample, or that went to another lab;
-//!   - a dispatch correction changes the lab or drops a sample. Either would break a result already admitted
-//!     against it; a sample that never arrived is declared lost (`OB-LAB`, BD-172), not edited out;
+//!   - a dispatch correction changes its lab or departure time, or drops a sample. These fields bind existing
+//!     results and lab obligations; a sample that never arrived is declared lost (`OB-LAB`, BD-172), not edited out;
 //!   - a CRM or blank names a sample that was drilled, or a duplicate or umpire names inserted QC material
 //!     ([`SampleType::QcMaterial`]) on either side; a sample correction cannot change which of the two it is;
 //!   - a result is received, or a loss declared, before its dispatch was sent; a loss names a sample its dispatch
 //!     does not list; a correction moves a result or a loss to another sample or dispatch (`OB-LAB`, BD-172);
-//!   - a twin pair matches an interval of another hole than the side it is on, or a correction changes the holes
-//!     it compares (BD-285);
+//!   - a twin pair matches an interval of another hole than the side it is on, a correction changes the holes
+//!     it compares, or an interval correction moves it to another hole (BD-285, bd-41z0);
 //!   - a dispatch newly lists a sample whose material was discarded after QC at or before the dispatch time
 //!     ([`crate::records::SampleDiscard`], BD-286): re-assay of it is impossible.
 //!
@@ -289,6 +289,14 @@ pub fn drill_law(ledger: &L0Ledger, batch: &DeltaBatch) -> Result<(), String> {
                 (DrillRecord::Dispatch(old), DrillRecord::Dispatch(new)) => {
                     check_dispatch_correction(old, new)?;
                 }
+                (DrillRecord::Interval(old), DrillRecord::Interval(new))
+                    if old.hole_id != new.hole_id =>
+                {
+                    return Err(format!(
+                        "interval '{}': a correction cannot change its hole from '{}' to '{}'",
+                        new.interval_id, old.hole_id, new.hole_id
+                    ));
+                }
                 (DrillRecord::AssayResult(old), DrillRecord::AssayResult(new))
                     if (&old.sample_id, &old.dispatch_id) != (&new.sample_id, &new.dispatch_id) =>
                 {
@@ -551,6 +559,12 @@ fn check_dispatch_correction(old: &Dispatch, new: &Dispatch) -> Result<(), Strin
         return Err(format!(
             "dispatch '{}': a correction cannot move it from lab '{}' to '{}'",
             new.dispatch_id, old.lab, new.lab
+        ));
+    }
+    if old.dispatched_at_ns != new.dispatched_at_ns {
+        return Err(format!(
+            "dispatch '{}': a correction cannot change its departure time from {} ns to {} ns (OB-LAB)",
+            new.dispatch_id, old.dispatched_at_ns, new.dispatched_at_ns
         ));
     }
     if let Some(dropped) = old

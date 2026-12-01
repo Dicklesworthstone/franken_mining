@@ -560,6 +560,43 @@ fn test_the_law_refuses_twins_of_unrecorded_or_wrong_records_and_moved_holes() {
     assert!(DrillRecord::TwinAcceptance(unsorted).validate().is_err());
 }
 
+#[test]
+fn interval_correction_keeps_the_hole_of_an_accepted_twin_match() {
+    let mut cell = twin_cell();
+    cell.write(&[put(DrillRecord::TwinAcceptance(acceptance(
+        "A-1",
+        &["W-1"],
+    )))])
+    .unwrap();
+    let before = cell.ledger.head_hash(CELL).unwrap();
+    let moved = interval("T1-I1", "T2", 10_000, 12_000);
+    let err = cell
+        .write(&[Change::Supersede {
+            record: DrillRecord::Interval(moved),
+            reason: "change the logged hole".into(),
+        }])
+        .unwrap_err();
+    assert_eq!(
+        err.to_refusal().code,
+        RefusalCode::Conservation101.spec().code
+    );
+    assert!(err.to_string().contains("cannot change its hole"), "{err}");
+    assert_eq!(cell.ledger.head_hash(CELL).unwrap(), before);
+
+    cell.write(&[Change::Supersede {
+        record: DrillRecord::Interval(interval("T1-I1", "T1", 10_000, 12_050)),
+        reason: "correct the logged end depth in the same hole".into(),
+    }])
+    .unwrap();
+    let corrected =
+        fmine_drill::store::current(&cell.ledger, CELL, records::RecordKind::Interval, "T1-I1")
+            .unwrap()
+            .unwrap();
+    assert!(
+        matches!(corrected.record, DrillRecord::Interval(row) if row.hole_id == "T1" && row.to_mm == 12_050)
+    );
+}
+
 /// xorshift64*: deterministic noise in [−1, 1).
 struct Noise(u64);
 
