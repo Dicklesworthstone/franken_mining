@@ -2695,14 +2695,14 @@ None: every failure is a usage error or a typed refusal.
   JSON and Markdown label the selected cost metric throughout. Optional technical comparisons
   concern production only. The command refuses missing or incompatible required evidence rather
   than substituting AISC; authentic issuer TCC acceptance and calibration remain open.
-- DESIGN (BD-341.S4): `track-record clusters --issuer <issuer> --as-of YYYY-MM-DD --axis year|site|crossed`
+- DESIGN (BD-341.S4): `track-record clusters --issuer <issuer> --as-of YYYY-MM-DD --axis year|site|crossed|crossed-observed`
   optionally selects one site and delegates to the registered evidence-cut loader plus the separate
-  cluster projection. `--synthetic --axis year|site|crossed` uses explicitly invented evidence. The axis is
+  cluster projection. `--synthetic --axis year|site|crossed|crossed-observed` uses explicitly invented evidence. The axis is
   mandatory; `both`, implicit axis selection, through/cohort/price selectors and duplicate options refuse
   as usage errors. JSON retains the complete unchanged source report, both outcome vintages, citations,
   year/site partitions, nominal 90% conditional bootstrap intervals and explicit unavailable reasons;
-  Markdown exposes the same counts, source comparison and digests. Sparse, incomplete and degenerate
-  populations are successful descriptive reports without a sampling interval. Selected source tampering
+  Markdown exposes the same counts, source comparison and digests. Populations that fail the selected
+  mode's admission rules retain descriptive results without a sampling interval. Selected source tampering
   retains its typed refusal. No authority flag is enabled, and legacy track-record commands are unchanged.
   The explicit crossed selection uses the v2 schema and equal-cell point, with complete-panel support
   metadata and its own digest/no-claim statement. Pigeonhole resampling retains simultaneous shared
@@ -2711,6 +2711,13 @@ None: every failure is a usage error or a typed refusal.
   a complete rectangular panel, resolved outcomes and varying values; bias needs range targets
   throughout. Unbalanced panels and short public histories retain descriptive output without a
   sampling interval. The existing year/site v1 calculations and report formats are unchanged.
+  The separate `crossed-observed` selection uses v3 and the mean of registered site/year cells,
+  permitting structural absence while requiring every declared member to resolve. It divides each
+  product-weighted replicate by its actual declared-cell weight sum, retains source rounding with
+  the same weights, and reports attempted and zero-weight counts independently for hit rate and bias.
+  Any zero-weight draw withholds that statistic's interval; no draw is discarded or retried. The
+  minimum remains 20 sites and 20 years, with varying values and range guidance for bias. Existing
+  year/site/crossed modes and their identities remain unchanged; full empirical qualification is open.
 - DESIGN (BD-063): `reserve replacement --issuer <issuer> --bindings <path> [--as-of YYYY-MM-DD]`
   authenticates explicitly selected PDF operands and delegates complete annual-window arithmetic to
   `fmine-metrics::reserve_replacement`. Exact ratios of sums retain independently printed aggregate points,

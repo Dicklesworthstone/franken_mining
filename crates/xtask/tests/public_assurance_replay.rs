@@ -259,7 +259,10 @@ fn selected_period_replays_without_unselected_future_bytes_and_never_shrinks_sou
         b"altered selected source",
     )
     .unwrap();
-    assert_eq!(check(&root, &original).refusal.unwrap().code, "FMINE-REF-505");
+    assert_eq!(
+        check(&root, &original).refusal.unwrap().code,
+        "FMINE-REF-505"
+    );
 }
 
 #[test]
@@ -314,7 +317,11 @@ fn forged_empty_retrieval_does_not_bypass_registered_source_verification() {
     let refused = check(&root, &forged);
     assert_eq!(refused.exit_code, 8, "{}", refused.to_json());
     assert!(refused.payload_json.contains("$.payload.retrieved_utc"));
-    assert!(refused.payload_json.contains("\"source_mode\":\"registered\""));
+    assert!(
+        refused
+            .payload_json
+            .contains("\"source_mode\":\"registered\"")
+    );
 
     std::fs::write(
         root.join("corpus")

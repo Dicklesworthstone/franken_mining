@@ -493,10 +493,9 @@ fn cluster_projection_retains_tied_guidance_without_arbitrarily_choosing_its_ran
     );
 }
 
-#[test]
-fn crossed_complete_synthetic_source_panel_emits_intervals_for_both_bound_vintages() {
-    use fmine_public::guidance::track_record::clusters::{self, Axis};
-
+fn crossed_source_panel(
+    omit_first_cell: bool,
+) -> (IssuerProfile, TranscriptionReport, Vec<KeyedCell>) {
     // Synthetic, canonically bound source projections through the real dated adapter;
     // no invented workbook is represented as an authenticated issuer document.
     let (mut profile, mut transcripts, templates) = fixture();
@@ -526,6 +525,9 @@ fn crossed_complete_synthetic_source_panel_emits_intervals_for_both_bound_vintag
         verified.sha256 = doc.sha256.clone();
         transcripts.documents.push(verified);
         for site in 0..20 {
+            if omit_first_cell && year == 2010 && site == 0 {
+                continue;
+            }
             let mut row = guidance.clone();
             row.locator.doc = doc.file.clone();
             row.locator.row = format!("Site {site}");
@@ -552,6 +554,9 @@ fn crossed_complete_synthetic_source_panel_emits_intervals_for_both_bound_vintag
                 sha256_hex: digest.to_hex(),
             });
             for site in 0..20 {
+                if omit_first_cell && year == 2010 && site == 0 {
+                    continue;
+                }
                 let value = 110
                     + if year < 2020 { -20 } else { 20 }
                     + if site < 10 { -20 } else { 20 }
@@ -591,6 +596,14 @@ fn crossed_complete_synthetic_source_panel_emits_intervals_for_both_bound_vintag
         }
     }
     transcripts.entries = transcripts.agreement.accepted.len() * 2;
+    (profile, transcripts, cells)
+}
+
+#[test]
+fn crossed_complete_synthetic_source_panel_emits_intervals_for_both_bound_vintages() {
+    use fmine_public::guidance::track_record::clusters::{self, Axis};
+
+    let (profile, mut transcripts, mut cells) = crossed_source_panel(false);
     let source = run(&profile, &transcripts, &cells);
     assert!(source.synthetic);
     assert_eq!(source.rows.len(), 400);
@@ -643,6 +656,95 @@ fn crossed_complete_synthetic_source_panel_emits_intervals_for_both_bound_vintag
             .unwrap()
             .to_json()
     );
+}
+
+#[test]
+fn crossed_observed_panel_keeps_structural_absence_separate_from_unresolved_sources() {
+    use fmine_public::guidance::track_record::clusters::{self, Axis};
+
+    let (mut profile, mut transcripts, mut cells) = crossed_source_panel(true);
+    let source = run(&profile, &transcripts, &cells);
+    assert!(source.synthetic);
+    assert_eq!(source.rows.len(), 399);
+    let bytes = source.to_json();
+    let complete_policy = clusters::assess(source.clone(), Axis::Crossed).unwrap();
+    for group in complete_policy.groups() {
+        assert_eq!(
+            group.assessment.hit.unavailable,
+            Some("incomplete_site_year_panel")
+        );
+        assert!(group.assessment.hit.interval_90.is_none());
+    }
+    let report = clusters::assess(source, Axis::CrossedObserved).unwrap();
+    assert_eq!(report.source().to_json(), bytes);
+    assert_eq!(report.groups().len(), 2);
+    assert_ne!(report.digest(), complete_policy.digest());
+    for group in report.groups() {
+        let a = &group.assessment;
+        assert_eq!((a.n_members, a.n_unresolved), (399, 0));
+        assert_eq!((a.years.len(), a.sites.len()), (20, 20));
+        assert_eq!(a.hit.point, Some(Rat::new(200, 399).unwrap()));
+        // DESIGN: independent arithmetic. Removing the original z=-4 cell leaves
+        // sum z=4; the latest vintage adds exactly 1/2 to each of 399 remaining cells.
+        assert_eq!(
+            a.bias.point,
+            Some(if group.selector == "first_published" {
+                Rat::new(4, 399).unwrap()
+            } else {
+                Rat::new(407, 798).unwrap()
+            })
+        );
+        for p in [&a.hit, &a.bias] {
+            assert_eq!(p.unavailable, None);
+            assert_eq!(p.zero_weight_replicates, Some(0));
+            assert!(p.interval_90.is_some());
+            assert!(p.interval_90_rounding_enclosure.is_some());
+        }
+        assert_eq!(group.sources.len(), 399);
+        assert!(group.sources.iter().all(|s| s.guidance.len() == 1
+            && s.outcomes.len() == 1
+            && s.outcome_claims.len() == 1));
+    }
+    let json = report.to_json();
+    assert!(json.contains("\"schema\":\"fmine.guidance.track-record.clusters.v3\""));
+    assert!(json.contains("\"n_unrepresented_cells\":1"));
+    assert!(json.contains("\"complete_site_year_panel\":false"));
+    assert!(json.contains("\"zero_weight_replicates\":0"));
+    assert!(json.contains("\"bootstrap_replicates_attempted\":1999"));
+    assert!(json.contains("\"lane\":\"synthetic\""));
+    assert!(report.to_markdown().contains("first_published"));
+    assert!(report.to_markdown().contains("latest_registered"));
+    profile.sources.reverse();
+    profile.documents.reverse();
+    transcripts.documents.reverse();
+    transcripts.agreement.accepted.reverse();
+    cells.reverse();
+    assert_eq!(
+        json,
+        clusters::assess(run(&profile, &transcripts, &cells), Axis::CrossedObserved)
+            .unwrap()
+            .to_json()
+    );
+
+    // A declared site/year with no usable outcome is still in the denominator.
+    // It cannot be treated as another structural absence to obtain an interval.
+    cells.retain(|c| !(c.key.subject == "Site0" && c.key.valid_period.year == 2011));
+    let unresolved =
+        clusters::assess(run(&profile, &transcripts, &cells), Axis::CrossedObserved).unwrap();
+    for group in unresolved.groups() {
+        assert_eq!(
+            (group.assessment.n_members, group.assessment.n_unresolved),
+            (399, 1)
+        );
+        assert_eq!(group.sources.len(), 399);
+        for p in [&group.assessment.hit, &group.assessment.bias] {
+            assert_eq!(p.unavailable, Some("unresolved_members"));
+            assert!(p.interval_90.is_none());
+            assert_eq!(p.zero_weight_replicates, None);
+        }
+    }
+    assert!(unresolved.to_json().contains("\"n_unrepresented_cells\":1"));
+    assert_ne!(unresolved.digest(), report.digest());
 }
 
 #[test]

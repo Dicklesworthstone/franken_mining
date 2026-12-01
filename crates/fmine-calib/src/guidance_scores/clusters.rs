@@ -5,7 +5,8 @@
 //! mean. Within-cluster dependence is retained; independence of the selected clusters is an
 //! unverified assumption. Selecting years does not account for persistent site effects across
 //! years, and selecting sites does not account for common year effects across sites. Crossed
-//! resampling uses an equal-cell estimand and requires a complete rectangular site/year panel.
+//! resampling uses an equal-cell estimand. The original mode requires a complete rectangular
+//! site/year panel; explicit observed-cell mode retains only declared intersections.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -35,6 +36,8 @@ pub enum Axis {
     Site,
     /// Independently resample years and sites, retaining their crossed intersections.
     Crossed,
+    /// Resample both axes over declared cells, retaining the random observed-cell denominator.
+    CrossedObserved,
 }
 
 impl Axis {
@@ -44,6 +47,7 @@ impl Axis {
             Self::Year => "year",
             Self::Site => "site",
             Self::Crossed => "crossed",
+            Self::CrossedObserved => "crossed-observed",
         }
     }
 
@@ -51,6 +55,7 @@ impl Axis {
     pub const fn rule(self) -> &'static str {
         match self {
             Self::Crossed => crossed::RULE,
+            Self::CrossedObserved => crossed::OBSERVED_RULE,
             Self::Year | Self::Site => RULE,
         }
     }
@@ -59,6 +64,7 @@ impl Axis {
     pub const fn method(self) -> &'static str {
         match self {
             Self::Crossed => crossed::METHOD,
+            Self::CrossedObserved => crossed::OBSERVED_METHOD,
             Self::Year | Self::Site => METHOD,
         }
     }
@@ -98,6 +104,9 @@ pub struct Projection {
     pub completion_bounds: Option<Interval>,
     pub interval_90: Option<Interval>,
     pub interval_90_rounding_enclosure: Option<Interval>,
+    /// Observed-cell mode only: empty draws among every attempted replicate. Any positive count
+    /// leaves the sampling interval unavailable; no empty draw is dropped or replaced.
+    pub zero_weight_replicates: Option<usize>,
     /// Missingness, insufficient clusters and degeneracy are data, not silently smaller samples.
     pub unavailable: Option<&'static str>,
 }
@@ -298,6 +307,7 @@ fn projection(
         completion_bounds: None,
         interval_90: None,
         interval_90_rounding_enclosure: None,
+        zero_weight_replicates: None,
         unavailable: None,
     };
     if clusters.is_empty() {
@@ -382,7 +392,8 @@ fn assess_with_replicates(
     ordered.sort_by(|a, b| a.id.cmp(&b.id));
     let (mut years, mut sites) = (BTreeMap::new(), BTreeMap::new());
     let mut n_unresolved = 0;
-    let mut scored = if axis == Axis::Crossed {
+    let crossed = matches!(axis, Axis::Crossed | Axis::CrossedObserved);
+    let mut scored = if crossed {
         Vec::with_capacity(members.len())
     } else {
         Vec::new()
@@ -415,7 +426,7 @@ fn assess_with_replicates(
             .map(|(g, o)| exact(super::score(g, o)))
             .transpose()?;
         n_unresolved += usize::from(score.is_none());
-        if axis == Axis::Crossed {
+        if crossed {
             scored.push((member, score));
         }
         years
@@ -438,10 +449,25 @@ fn assess_with_replicates(
         .into_iter()
         .map(|(id, rows)| cluster(id, &rows))
         .collect::<Result<Vec<_>>>()?;
-    let (hit, bias) = if axis == Axis::Crossed {
+    let (hit, bias) = if crossed {
+        let observed = axis == Axis::CrossedObserved;
         (
-            crossed::projection(&scored, years.len(), sites.len(), false, replicates)?,
-            crossed::projection(&scored, years.len(), sites.len(), true, replicates)?,
+            crossed::projection(
+                &scored,
+                years.len(),
+                sites.len(),
+                false,
+                replicates,
+                observed,
+            )?,
+            crossed::projection(
+                &scored,
+                years.len(),
+                sites.len(),
+                true,
+                replicates,
+                observed,
+            )?,
         )
     } else {
         let selected = if axis == Axis::Year { &years } else { &sites };

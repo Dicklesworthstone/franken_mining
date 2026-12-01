@@ -4382,6 +4382,27 @@ These nominal 90% percentile intervals are approximate and may be conservative w
 dominates. The admission threshold does not establish coverage, and the method does not model serial
 year dependence or trends. It does not confer calibration or establish forecasting skill.
 
+For a registered history with uneven site/year coverage, select the observed-cell policy explicitly:
+
+```bash
+cargo run -p fmine-cli -- track-record clusters --issuer barrick --as-of 2026-11-16 --axis crossed-observed
+```
+
+DESIGN (BD-341.S4): the v3 report uses the equally weighted mean of the **declared observed cells**.
+Years and sites are resampled independently, and each replicate is divided by the actual total
+weight on those cells. Absent intersections receive no invented values. A declared member with a
+missing or ambiguous outcome still blocks sampling inference; it is never treated as structural
+absence. Reports retain both outcome vintages and show the declared/absent support and, separately
+for hit rate and normalized bias, the attempted and zero-weight resample counts. If any fixed
+replicate has zero weight, its sampling interval is unavailable; no replicate is dropped or redrawn.
+A null count means an admission rule prevented resampling.
+
+This mode retains the minimum of 20 distinct years **and** 20 distinct sites, complete outcomes
+for every declared cell, variation, and range guidance throughout for normalized bias. Short
+public histories therefore remain descriptive. Its nominal intervals are conditional and approximate;
+they do not establish missing-at-random sampling, effective sample size, calibration or forecasting
+skill. The existing `year`, `site` and complete-panel `crossed` modes keep their report identities.
+
 Inclusive one-sided guidance is also accepted from agreed printed tokens: `<= 120`, `≤120`,
 `at most 120`, `>= 120`, `≥120` and `at least 120`. Hit and miss counts include these targets, with
 exact inclusive-boundary and printed-rounding ambiguity checks. They have no midpoint, normalized deviation,

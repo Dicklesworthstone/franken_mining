@@ -204,7 +204,7 @@ description = "Compare agreed issuer guidance with original annual outcomes, pre
 path = "track-record clusters"
 subsystem = "Plumb"
 mutates_authority = false
-description = "Report source-bound year and site clusters with explicit one-axis block-bootstrap uncertainty and retained missing members"
+description = "Report source-bound year and site clusters with explicit one-axis or crossed-bootstrap uncertainty, observed-cell support and retained missing members"
 
 [[verb]]
 path = "recovery gap"

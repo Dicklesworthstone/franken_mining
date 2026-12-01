@@ -469,3 +469,223 @@ fn synthetic_coverage_reports_correct_and_wrong_cluster_axes_over_200_panels() {
         }
     }
 }
+
+fn observed_rectangle(side: u16) -> Vec<Member> {
+    (0..side)
+        .flat_map(|year| {
+            (0..side).map(move |site| {
+                member(
+                    usize::from(site),
+                    2000 + year,
+                    r(i128::from(year) + i128::from(site) - i128::from(side), 10),
+                )
+            })
+        })
+        .collect()
+}
+
+fn observed_unbalanced_panel() -> Vec<Member> {
+    (0..40_u16)
+        .flat_map(|year| {
+            (0..40_usize).filter_map(move |site| {
+                if (usize::from(year) + 3 * site).is_multiple_of(7) {
+                    return None;
+                }
+                Some(member(
+                    site,
+                    2000 + year,
+                    r(i128::from(year % 5) + (site % 7) as i128 - 5, 2),
+                ))
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn observed_crossed_complete_panels_preserve_existing_mathematics_and_old_policy() {
+    let rows = observed_rectangle(20);
+    let previous = assess(&rows, Axis::Crossed).unwrap();
+    let observed = assess(&rows, Axis::CrossedObserved).unwrap();
+    assert_eq!(observed.selected_axis.as_str(), "crossed-observed");
+    assert_ne!(Axis::Crossed.rule(), Axis::CrossedObserved.rule());
+    assert_eq!(observed.n_members, previous.n_members);
+    assert_eq!(observed.years, previous.years);
+    assert_eq!(observed.sites, previous.sites);
+    for (mut new, old) in [(observed.hit, previous.hit), (observed.bias, previous.bias)] {
+        assert_eq!(new.zero_weight_replicates, Some(0));
+        assert!(new.interval_90.is_some());
+        new.zero_weight_replicates = None;
+        assert_eq!(new, old);
+    }
+    for axis in [Axis::Year, Axis::Site, Axis::Crossed] {
+        let report = assess(&rows, axis).unwrap();
+        assert_eq!(report.hit.zero_weight_replicates, None);
+        assert_eq!(report.bias.zero_weight_replicates, None);
+    }
+}
+
+#[test]
+fn observed_crossed_unbalanced_panels_are_deterministic_and_enclose_rounding_changes() {
+    let rows = observed_unbalanced_panel();
+    let report = assess(&rows, Axis::CrossedObserved).unwrap();
+    assert_eq!(report.years.len(), 40);
+    assert_eq!(report.sites.len(), 40);
+    assert!(report.n_members < 1600);
+    assert!(report.hit.interval_90.is_some());
+    assert!(report.bias.interval_90.is_some());
+    assert_eq!(report.hit.zero_weight_replicates, Some(0));
+    assert_eq!(report.bias.zero_weight_replicates, Some(0));
+
+    let mut reordered = rows.clone();
+    reordered.reverse();
+    assert_eq!(report, assess(&reordered, Axis::CrossedObserved).unwrap());
+    let original = assess(&rows, Axis::Crossed).unwrap();
+    assert_eq!(
+        original.bias.unavailable,
+        Some("incomplete_site_year_panel")
+    );
+    assert_eq!(original.bias.zero_weight_replicates, None);
+    assert_eq!(original.bias.point, report.bias.point);
+
+    let wider: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            let mut changed = row.clone();
+            let printed = changed.outcome.as_mut().unwrap();
+            printed.interval = closed(
+                printed.value.checked_sub(r(1, 5)).unwrap(),
+                printed.value.checked_add(r(1, 5)).unwrap(),
+            );
+            changed
+        })
+        .collect();
+    let widened = assess(&wider, Axis::CrossedObserved).unwrap();
+    assert_eq!(widened.bias.point, report.bias.point);
+    assert_eq!(widened.bias.interval_90, report.bias.interval_90);
+    assert_eq!(widened.hit.point, report.hit.point);
+    assert_eq!(widened.hit.interval_90, report.hit.interval_90);
+    let point = report.bias.interval_90.unwrap();
+    assert_eq!(
+        widened.bias.interval_90_rounding_enclosure,
+        Some(closed(
+            point.lo.checked_sub(r(1, 5)).unwrap(),
+            point.hi.checked_add(r(1, 5)).unwrap(),
+        ))
+    );
+    let original_hit = report.hit.interval_90_rounding_enclosure.unwrap();
+    let wider_hit = widened.hit.interval_90_rounding_enclosure.unwrap();
+    assert!(!wider_hit.lo.checked_cmp(original_hit.lo).unwrap().is_gt());
+    assert!(!wider_hit.hi.checked_cmp(original_hit.hi).unwrap().is_lt());
+}
+
+#[test]
+fn observed_crossed_structural_absence_never_resolves_a_declared_missing_member() {
+    let rows = observed_rectangle(20);
+    let omitted = assess(&rows[1..], Axis::CrossedObserved).unwrap();
+    assert_eq!(omitted.n_members, 399);
+    assert_eq!(omitted.n_unresolved, 0);
+    assert_eq!(omitted.bias.zero_weight_replicates, Some(0));
+    assert!(omitted.bias.interval_90.is_some());
+
+    let mut unresolved = rows.clone();
+    unresolved[0].outcome = None;
+    let missing = assess(&unresolved, Axis::CrossedObserved).unwrap();
+    assert_eq!(missing.n_members, 400);
+    assert_eq!(missing.n_unresolved, 1);
+    assert_eq!(missing.hit.unavailable, Some("unresolved_members"));
+    assert_eq!(missing.bias.unavailable, Some("unresolved_members"));
+    assert_eq!(missing.hit.zero_weight_replicates, None);
+    assert_eq!(missing.bias.zero_weight_replicates, None);
+    assert!(missing.bias.point.is_none());
+    assert!(missing.bias.interval_90.is_none());
+    let completion = missing.hit.completion_bounds.unwrap();
+    assert_eq!(completion.hi.checked_sub(completion.lo).unwrap(), r(1, 400));
+
+    let mut duplicate = rows.clone();
+    let mut copied = rows[0].clone();
+    copied.id = "different-id-same-site-year".into();
+    duplicate.push(copied);
+    assert_eq!(
+        assess(&duplicate, Axis::CrossedObserved).unwrap_err().code,
+        "FMINE-REF-105"
+    );
+}
+
+#[test]
+fn observed_crossed_empty_draws_keep_descriptive_results_and_the_full_declared_population() {
+    // Twenty years and twenty sites, but only the first row and first column exist.
+    // The sample is empty exactly when neither distinguished level is resampled.
+    let mut rows: Vec<_> = (0..20_u16)
+        .map(|year| member(0, 2000 + year, r(2 * i128::from(year % 2), 1)))
+        .collect();
+    rows.extend((1..20).map(|site| member(site, 2000, r(2 * (site % 2) as i128, 1))));
+    let report = assess(&rows, Axis::CrossedObserved).unwrap();
+    assert_eq!(report.n_members, 39);
+    assert_eq!(report.n_unresolved, 0);
+    assert_eq!(report.years.len(), 20);
+    assert_eq!(report.sites.len(), 20);
+    assert_eq!(report.hit.point, Some(r(19, 39)));
+    assert_eq!(report.bias.point, Some(r(40, 39)));
+    assert_eq!(
+        report.hit.completion_bounds,
+        Some(closed(r(19, 39), r(19, 39)))
+    );
+    for projection in [report.hit, report.bias] {
+        assert_eq!(projection.unavailable, Some("zero_weight_replicates"));
+        let empty = projection.zero_weight_replicates.unwrap();
+        assert!(empty > 0 && empty < REPLICATES);
+        assert!(projection.interval_90.is_none());
+        assert!(projection.interval_90_rounding_enclosure.is_none());
+        assert!(projection.rounding_bounds.is_some());
+    }
+}
+
+#[test]
+fn observed_crossed_retains_range_cluster_and_variation_gates_before_resampling() {
+    let rows = observed_rectangle(20);
+    let mut nonrange = rows.clone();
+    nonrange[0].guidance = Some(Guidance::AtMost { upper: r(1, 1) });
+    let report = assess(&nonrange, Axis::CrossedObserved).unwrap();
+    assert_eq!(
+        report.bias.unavailable,
+        Some("member_without_range_guidance")
+    );
+    assert_eq!(report.bias.zero_weight_replicates, None);
+    assert!(report.bias.point.is_none());
+    assert!(report.hit.interval_90.is_some());
+
+    let sparse: Vec<_> = rows
+        .iter()
+        .filter(|row| row.site != "site-19")
+        .cloned()
+        .collect();
+    let insufficient = assess(&sparse, Axis::CrossedObserved).unwrap();
+    assert_eq!(
+        insufficient.bias.unavailable,
+        Some("fewer_than_20_clusters_on_either_axis")
+    );
+    assert_eq!(insufficient.bias.zero_weight_replicates, None);
+    assert!(insufficient.bias.point.is_some());
+
+    let constant: Vec<_> = rows
+        .iter()
+        .map(|row| Member {
+            outcome: Some(PrintedOutcome {
+                value: ZERO,
+                interval: closed(ZERO, ZERO),
+            }),
+            ..row.clone()
+        })
+        .collect();
+    let degenerate = assess(&constant, Axis::CrossedObserved).unwrap();
+    assert_eq!(
+        degenerate.bias.unavailable,
+        Some("no_between_member_variation")
+    );
+    assert_eq!(degenerate.bias.zero_weight_replicates, None);
+
+    let empty = assess(&[], Axis::CrossedObserved).unwrap();
+    assert_eq!(empty.hit.unavailable, Some("empty_population"));
+    assert_eq!(empty.hit.zero_weight_replicates, None);
+    assert_eq!(empty.bias.zero_weight_replicates, None);
+}
