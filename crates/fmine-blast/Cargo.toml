@@ -1,0 +1,20 @@
+[package]
+name = "fmine-blast"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Headframe K2 drill-and-blast kernel: Kuz-Ram (19/30) and Swebrec fragmentation cards, GB-18 blast-movement dig-polygon shift & mixing dilution, Bayesian site-law PPV & flyrock exclusion records, and MWD specific-energy hardness correlation cards (plan §16.3, §16.11)."
+
+[dependencies]
+fmine-core = { path = "../fmine-core" }
+fmine-units = { path = "../fmine-units" }
+fmine-time = { path = "../fmine-time" }
+fmine-evidence = { path = "../fmine-evidence" }
+fmine-claim = { path = "../fmine-claim" }
+fmine-numerics = { path = "../fmine-numerics" }
+fmine-calib = { path = "../fmine-calib" }
+
+[lints]
+workspace = true
