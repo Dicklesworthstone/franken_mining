@@ -351,7 +351,7 @@ fn betacf(x: f64, a: f64, b: f64) -> f64 {
 }
 
 /// Regularized incomplete beta function `I_x(a, b)` for `x ∈ [0, 1]`, `a > 0`, `b > 0`.
-fn reg_incomplete_beta(x: f64, a: f64, b: f64) -> f64 {
+pub(crate) fn reg_incomplete_beta(x: f64, a: f64, b: f64) -> f64 {
     if x <= 0.0 {
         return 0.0;
     }

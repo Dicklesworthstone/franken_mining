@@ -1,6 +1,7 @@
 //! Determinism: BitwisePortable
 //! Synthetic-truth world generator and sealed scoring harness (`BD-127`, plan §33.3, `GATE-GEN-01`).
 
+pub mod b6_brenner;
 pub mod biases;
 pub mod company_walls;
 pub mod cu_au_world;
