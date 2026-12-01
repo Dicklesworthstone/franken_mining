@@ -434,7 +434,8 @@ Enforces pre-registration of forecasts prior to outcome observation (`INV-008`) 
   does not establish it from marginal coverage, correlation sensitivity or effective sample size. Both excess
   hits and excess misses can reject this point null; it is not a test of coverage being at least the target.
   The supported probability-bearing inputs are Gaussian forecasts, intervals whose explicit nominal level
-  exactly equals `1-alpha`, and exact central quantile levels `alpha/2` and `1-alpha/2`. Nearby descriptive
+  exactly equals `1-alpha`, and exact central quantile levels `alpha/2` and `1-alpha/2`. All monitored
+  bounds require positive width, including Gaussian bounds after rounding. Nearby descriptive
   levels, absent nominal levels, Bernoulli events and empirical/discrete forecasts refuse: a discrete
   distribution's inclusive interval need not carry the requested probability. No randomization is invented.
 - DESIGN: `Assessment.coverage_monitor` retains a `CoverageMonitorAssessment` with the frozen declaration,

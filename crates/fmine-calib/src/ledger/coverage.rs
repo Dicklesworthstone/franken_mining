@@ -136,15 +136,18 @@ pub(super) fn monitor_interval(
     payload: &ForecastPayload,
     alpha: f64,
 ) -> Result<(f64, f64), Refusal> {
-    match payload {
-        ForecastPayload::Gaussian { .. } => {}
-        ForecastPayload::Interval { nominal, .. } => {
-            if *nominal != Some(1.0 - alpha) {
-                return Err(domain(
-                    "coverage monitoring requires an explicit interval probability exactly matching 1-alpha",
-                ));
-            }
+    let (lo, hi) = match payload {
+        ForecastPayload::Interval { nominal, .. } if *nominal != Some(1.0 - alpha) => {
+            return Err(domain(
+                "coverage monitoring requires an explicit interval probability exactly matching 1-alpha",
+            ));
         }
+        ForecastPayload::Gaussian { .. } | ForecastPayload::Interval { .. } => payload
+            .interval(alpha)
+            .map_err(super::score_refusal)?
+            .ok_or_else(|| {
+                domain("coverage monitoring requires a probability-bearing central interval")
+            })?,
         ForecastPayload::Quantiles { levels, values } => {
             let at = |level| {
                 levels
@@ -157,12 +160,7 @@ pub(super) fn monitor_interval(
             };
             // DESIGN: the descriptive scorer accepts a tolerance; exact monitoring must not accidentally
             // select a neighboring approximate level before the exact central level.
-            let pair = (at(alpha / 2.0)?, at(1.0 - alpha / 2.0)?);
-            return if pair.0.is_finite() && pair.1.is_finite() && (pair.1 - pair.0).is_finite() {
-                Ok(pair)
-            } else {
-                Err(domain("coverage monitor interval is not finite"))
-            };
+            (at(alpha / 2.0)?, at(1.0 - alpha / 2.0)?)
         }
         ForecastPayload::Bernoulli { .. }
         | ForecastPayload::Empirical { .. }
@@ -171,13 +169,17 @@ pub(super) fn monitor_interval(
                 "coverage monitoring's exact conditional point null does not support discrete or empirical forecasts",
             ));
         }
+    };
+    if !lo.is_finite() || !hi.is_finite() || !(hi - lo).is_finite() {
+        return Err(domain("coverage monitor interval is not finite"));
     }
-    payload
-        .interval(alpha)
-        .map_err(super::score_refusal)?
-        .ok_or_else(|| {
-            domain("coverage monitoring requires a probability-bearing central interval")
-        })
+    // DESIGN: a point has zero probability under the continuous monitoring model.
+    if lo >= hi {
+        return Err(domain(
+            "continuous coverage monitoring requires a positive width",
+        ));
+    }
+    Ok((lo, hi))
 }
 
 pub(super) fn assess(

@@ -745,6 +745,8 @@ impl ColumnarIntervalChunk {
     /// Splits each hole's intervals on regular `target_length_mm` boundaries starting at that hole's
     /// first `from_mm`, conserving mass (`length * density`) and contained metal
     /// (`length * density * value`) across valid rows (rows with cleared validity bits are skipped).
+    /// DESIGN: this point output requires one measurand across all valid rows. Mixed measurands
+    /// and censored observations are refused before modifying the output.
     /// Performs **zero heap allocations** during execution.
     pub fn composite_chunk_into(
         &self,
@@ -758,6 +760,27 @@ impl ColumnarIntervalChunk {
         }
         if self.len == 0 {
             return Ok(0);
+        }
+
+        let mut measurand = None;
+        for (row, &packed) in self.measurand_qual.iter().enumerate() {
+            if !self.is_valid(row) {
+                continue;
+            }
+            let (found, qualifiers) = unpack_measurand_qualifier(packed)?;
+            if qualifiers.contains(QualifierBits::BELOW_DL)
+                || qualifiers.contains(QualifierBits::ABOVE_UL)
+            {
+                return Err(ArrayError::CensoredCompositeInput { row });
+            }
+            let expected = *measurand.get_or_insert(found);
+            if found != expected {
+                return Err(ArrayError::CompositeMeasurandMismatch {
+                    row,
+                    expected,
+                    found,
+                });
+            }
         }
 
         let target = i64::from(target_length_mm);
@@ -1061,5 +1084,73 @@ mod tests {
             (comp_metal - raw_metal).abs() < 1e-11,
             "{comp_metal} vs {raw_metal}"
         );
+    }
+
+    #[test]
+    fn point_compositing_cannot_mix_measurands_or_treat_limits_as_values() {
+        let first = IntervalRow {
+            hole_id: "HOLE",
+            from_mm: 0,
+            to_mm: 1000,
+            measurand_id: 1,
+            qualifiers: QualifierBits::NONE,
+            valid: true,
+            value: 4.0,
+            dry_density_t_m3: 2.0,
+            error_variance: 0.0,
+            xyz: None,
+        };
+        for (measurand_id, qualifiers, error) in [
+            (
+                2,
+                QualifierBits::NONE,
+                ArrayError::CompositeMeasurandMismatch {
+                    row: 1,
+                    expected: 1,
+                    found: 2,
+                },
+            ),
+            (
+                1,
+                QualifierBits::BELOW_DL,
+                ArrayError::CensoredCompositeInput { row: 1 },
+            ),
+            (
+                1,
+                QualifierBits::ABOVE_UL,
+                ArrayError::CensoredCompositeInput { row: 1 },
+            ),
+        ] {
+            let second = IntervalRow {
+                from_mm: 1000,
+                to_mm: 2000,
+                measurand_id,
+                qualifiers,
+                value: 10.0,
+                ..first
+            };
+            let mut chunk = ColumnarIntervalChunk::new();
+            chunk.push(first).unwrap();
+            chunk.push(second).unwrap();
+            let stored = chunk.to_bytes();
+            let decoded = ColumnarIntervalChunk::from_bytes(&stored).unwrap();
+            assert_eq!(decoded.to_bytes(), stored);
+            let original = [HoleComposite::default()];
+            let mut out = original;
+            assert_eq!(decoded.composite_chunk_into(2000, &mut out), Err(error));
+            assert_eq!(out, original);
+
+            let mut masked = ColumnarIntervalChunk::new();
+            masked.push(first).unwrap();
+            masked
+                .push(IntervalRow {
+                    valid: false,
+                    ..second
+                })
+                .unwrap();
+            assert_eq!(masked.composite_chunk_into(2000, &mut out).unwrap(), 1);
+            assert_eq!(out[0].length_m, 1.0);
+            assert_eq!(out[0].mass_weighted_value, 4.0);
+        }
     }
 }

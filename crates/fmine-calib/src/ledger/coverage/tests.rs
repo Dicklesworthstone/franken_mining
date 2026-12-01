@@ -323,6 +323,35 @@ fn missing_probability_discrete_payloads_and_nearby_nominals_are_not_exact_nulls
 }
 
 #[test]
+fn collapsed_intervals_refuse_monitoring_but_allow_descriptive_scoring() {
+    let collapsed_payloads = [
+        ForecastPayload::Interval {
+            lo: 1.0,
+            hi: 1.0,
+            nominal: Some(0.8),
+        },
+        ForecastPayload::Quantiles {
+            levels: vec![0.1, 0.9],
+            values: vec![1.0, 1.0],
+        },
+        ForecastPayload::Gaussian {
+            mean: 1e16,
+            std_dev: 0.1,
+        },
+    ];
+    for payload in collapsed_payloads {
+        let (mut ledger, mut spec, _) = setup(vec![payload]);
+        let refusal = ledger.freeze_cohort(spec.clone()).unwrap_err();
+        assert_eq!(refusal.code, "FMINE-REF-109");
+        assert!(refusal.what.contains("positive width"));
+        assert_eq!(ledger.latest_record_ns, Some(1));
+        assert!(ledger.cohorts.is_empty());
+        spec.policy.coverage_monitor = None;
+        ledger.freeze_cohort(spec).unwrap();
+    }
+}
+
+#[test]
 fn gaussian_and_exact_central_quantiles_are_admitted_without_tolerance_aliasing() {
     let quantiles = ForecastPayload::Quantiles {
         levels: vec![0.1 - 1e-13, 0.1, 0.9],

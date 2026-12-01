@@ -33,6 +33,14 @@ pub enum ArrayError {
     InvalidMeasurandId(u16),
     /// Qualifier mask sets reserved bits outside `0..=0b111`.
     InvalidQualifierBits(u8),
+    /// Composite output requires one common measurand for all valid input rows.
+    CompositeMeasurandMismatch {
+        row: usize,
+        expected: u16,
+        found: u16,
+    },
+    /// A valid input row supplies a limit where the compositor needs a point value.
+    CensoredCompositeInput { row: usize },
     /// Underlying `FMNE` canonical binary codec error.
     Codec(CodecError),
 }
@@ -78,6 +86,20 @@ impl fmt::Display for ArrayError {
             }
             Self::InvalidQualifierBits(bits) => {
                 write!(f, "qualifier bitmask {bits:#04x} sets reserved bits")
+            }
+            Self::CompositeMeasurandMismatch {
+                row,
+                expected,
+                found,
+            } => write!(
+                f,
+                "composite row {row} has measurand {found}, expected {expected}"
+            ),
+            Self::CensoredCompositeInput { row } => {
+                write!(
+                    f,
+                    "composite row {row} supplies a detection or reporting limit"
+                )
             }
             Self::Codec(err) => write!(f, "FMT-COL-1 codec error: {err}"),
         }

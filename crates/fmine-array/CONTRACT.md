@@ -34,6 +34,8 @@ Errors are typed `ArrayError` (no `FMINE-REF-nnn` emitted in S0):
 - `RowOutOfOrder`: overlapping or depth-regressing row within a hole (table/chunk left unchanged).
 - `InvalidTargetLength`: zero, negative, or non-finite composite length.
 - `OutputBufferTooSmall`: caller slice smaller than required composite bins.
+- DESIGN (bd-yfjq): `CompositeMeasurandMismatch` and `CensoredCompositeInput` reject mixed valid measurands
+  or valid limit-only assays before point compositing writes any output. The chunk format retains such rows.
 - `InvalidHoleId`, `InvalidMeasurandId`, `InvalidQualifierBits`, `Codec(CodecError)`: malformed `FMT-COL-1` metadata or binary framing.
 
 ## 6. Determinism class
