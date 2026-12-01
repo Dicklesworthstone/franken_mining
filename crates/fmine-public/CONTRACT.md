@@ -762,6 +762,20 @@ The public lane of M0 (`fmine assure public`).
     numbers hidden in explanatory prose remain explicit findings. The audit reads no referenced files
     and does not establish source authenticity or derived arithmetic. The CLI's `check citations`
     exposes the audit while legacy payload migration remains incomplete.
+  - DESIGN (BD-329.S2): `audit_workbook_citations` adds opt-in replay against registered workbook
+    bytes. The loader checks their lengths and SHA-256 digests; extracted numbers match either the
+    displayed magnitude or an explicitly declared stored value. The existing `m0-ledger/1` workbook
+    rules replay whole displayed inputs: component sums, signed total-minus-lines residuals, numeric
+    cell counts and exact rate bounds rounded outward to three decimal places. Residual inputs list
+    the total first. Rate inputs list ounces, numerator, then counted lines; with just two inputs the
+    numerator is the counted cell, and `name` must select `range_lo` or `range_hi`. Literal placeholders
+    contribute zero to a sum without increasing the count; a numeric zero displayed as a dash remains
+    a numeric line, matching the source ledger. Missing/text/error cells, unsupported displays, duplicate
+    inputs, incompatible bases, invalid arities, unresolved domains and arithmetic range loss produce
+    deterministic field findings. Matching extracted values and replayed calculations have separate
+    counts. This checks the supplied equation and locators, not completeness of that population, the
+    accounting role of each input, issuer truth or all-verb automatic enforcement. Direct controls are
+    in `citation::workbooks::tests`, including forged values and every synthetic ledger derivation.
 - **Structured states** (bd-sjrh.1 part 1):
   - `aisc::{RefusedReason, NotPublishedReason}`: each has a unique snake_case `code()` and a `why()` text with no
     digits.

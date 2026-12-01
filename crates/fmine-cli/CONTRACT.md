@@ -17,9 +17,14 @@ The `fmine` CLI binary and command-execution library (`WP-06`, `BD-111`–`BD-11
   verifies its bytes, and resolves cited numeric operands to visible cells. An extracted `v` is the
   displayed magnitude (percentages in percentage points). Set `"value_basis":"stored"` on the
   citation to compare the exact stored decimal instead. The receipt records the verified files,
-  hashes and number of matching values. Missing cells and forged values or declarations produce
-  path-specific findings. Derivation inputs must resolve to present cells. General derived arithmetic,
-  issuer authorship and publication time remain outside the workbook check.
+  hashes and separate counts of matching extracted values and replayed derivations. The registered
+  component-sum, signed-residual, numeric-cell-count and outward-rounded rate rules replay against
+  whole displayed source values. Residuals list their total first; rates list ounces, numerator and
+  counted lines, selecting the endpoint with `range_lo` or `range_hi`. Invalid domains, unsupported
+  input displays, duplicate cells and forged results produce path-specific findings. These checks
+  verify the supplied equations and locators, not complete membership, accounting roles, issuer
+  authorship or publication time. The command regression
+  `workbook_citation_command_replays_calculations_and_preserves_rejections` covers all four rules.
 
 - DESIGN (BD-295, plan §20.8). `metrics stock-value --input <worksheet.toml>` reads one SHA-256-bound
   one-metal USD worksheet. It joins explicit opening costs and ordered stock movements to selected
