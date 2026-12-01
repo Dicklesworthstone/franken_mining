@@ -1,0 +1,53 @@
+# CONTRACT.md — `fmine-workforce`
+
+## 1. Purpose
+Muster workforce and critical-control kernel crate implementing Critical Control Verification (CCV) evidence state tracking across `>= 3` Material Unwanted Events (MUEs) with site-attested freshness policies and anti-Goodhart `G-MUST-6` suppression monitoring (`ccv`, `BD-249`, `GATE-MUST-02`) plus deterministic hard competency, statutory-appointment, and hours-of-work roster feasibility checking (`roster`, `PO-MUST-1`, `G-MUST-3`, `G-MUST-4`) (plan §19).
+
+- **Crate:** `fmine-workforce`
+- **Layer:** K2
+- **Subsystem:** Muster
+- **LOC budget:** 16,000 planned / 18,000 ceiling
+- **Allowed Module Families:** `["ccv", "roster"]`
+
+## 2. Inputs
+- Site-attested MUE freshness policies, pseudonymous CCV verification records, independent random audit samples, and checklist answer-signature distributions (`MueCcvPortfolioInput`, `MueCcvStream`).
+- Pseudonymous shift seat requirements, role competency validity windows, statutory appointments (including deputies), and agreement hours-of-work/rest hard envelopes (`ShiftRosterFeasibilityInput`). No personal names or PII enter any input (`G-MUST-1`, `G-MUST-5`).
+- Dependencies: `fmine-core`, `fmine-units`, `fmine-time`, `fmine-evidence`, `fmine-claim`, `fmine-numerics`, `fmine-calib` (downward-only `K2 → K0/S0`, zero I/O, zero bare `f64` parameters in `pub fn` signatures per `L-6`).
+
+## 3. Outputs
+- `MueCcvPortfolioReport` resolving each MUE's critical controls to `{VerifiedCurrent, Stale, Unverified, Conflicted(TickAndFlickSuppressionAlarm)}`, verifying `GATE-MUST-02` (`>= 3` MUEs with site-attested freshness policies), reporting detection-fraction upper bounds alongside completion counts, and opening `InvestigationCase`s when `G-MUST-6` fires.
+- `ShiftRosterFeasibilityReport` classifying every shift strictly as `Feasible` or `InfeasibleLabour` (`G-MUST-3`, `PO-MUST-1`) without trading statutory hours/rest/fatigue against production dollars (`G-MUST-4`). All outputs permanently carry `regulatory_compliance_claim = false` and `execution_authorized = false` (`INV-002`).
+
+## 4. Invariants
+- **G-MUST-1 & G-MUST-5 (privacy & no individual leaderboards):** All workforce entities are pseudonymous role/seat tokens; no personal names or individual operator disciplinary rankings exist anywhere in this crate.
+- **G-MUST-3 & G-MUST-4 (`PO-MUST-1`):** Missing competency, expired ticket, unstaffed statutory appointment, or hours/rest/consecutive-night exceedance ALWAYS marks the schedule `InfeasibleLabour` (hard constraint, never a soft dollar penalty).
+- **G-MUST-6 (`TickAndFlickSuppressionAlarm`):** When a routine CCV campaign reports zero defects while a blinded random audit gives `P(X = 0) = (1 - p_lo)^n < alpha`, or checklist answer entropy collapses, or photo/timestamps fail, the control evaluates to `Conflicted(TickAndFlickSuppressionAlarm)` with an open `InvestigationCase` and NEVER renders as `VerifiedCurrent`.
+- **Site-attested freshness (`GATE-MUST-02`):** Freshness windows require an explicit safety-function attestation reference; unattested policies refuse with `FMINE-REF-201`.
+
+## 5. Refusals
+- `FMINE-REF-109` (`OutsidePhysicalDomain109`): invalid counts, non-positive shift/window bounds, or out-of-range significance `alpha`.
+- `FMINE-REF-201` (`NoClaimInDomain201`): missing safety-function freshness attestation reference on an MUE CCV policy.
+
+## 6. Determinism class
+`BitwisePortable` (plan §29.2): pure `fmine_core::det::{exp, ln}` Beta-quantile bisection, fixed-order `BTreeMap` reductions, and canonical BLAKE3 digest framing.
+
+## 7. Evidence class of outputs
+Operational verification evidence state (`EvidenceClass::Assumed` / `ModelledUncalibrated` for synthetic/audit checks); never asserts regulatory compliance (`INV-002`).
+
+## 8. Validity domain
+- Critical Control Verification freshness and capture-recapture audit diagnostics across registered MUEs.
+- Deterministic shift-level feasibility checks against registered statutory/agreement envelopes.
+
+## 9. Oracles
+- `GB-43` exact Jeffreys 90% Beta CI (`3.7%–21.7%`), `P(X=0) ≈ 1.2e-5`, `E ≈ 2.7e4 >> 20`, `qp_upper_95 ≈ 1.0%`, and `m = 50, k = 0` corroborated flip; `>= 3` MUE live evidence portfolio (`GATE-MUST-02`); hard statutory/competency/fatigue feasibility truth table (`PO-MUST-1`).
+
+## 10. Known gaps
+- Hierarchical covariate-adjusted crew productivity and staggered-rollout DiD counterfactual scoring (§19.6) follow in subsequent Muster slices.
+
+## 11. Public API
+- `ccv::{GATE_MUST_02_MIN_MUES, CcvSuppressionAlarm, CcvControlState, MueFreshnessPolicy, MueCcvStream, MueCcvPortfolioInput, MueCcvEvaluation, MueCcvPortfolioReport, evaluate_mue_ccv_portfolio}`
+- `roster::{CompetencyStatus, StatutoryRoleRequirement, ShiftSeatAssignment, FatigueEnvelopePolicy, ShiftRosterFeasibilityInput, RosterFeasibilityState, ShiftRosterFeasibilityReport, evaluate_shift_roster_feasibility}`
+
+## 12. Proof obligations
+- `BD-249` / `GATE-MUST-02` & `G-MUST-6` (CCV evidence state across `>= 3` MUEs with attested freshness policies, stale detection, tick-and-flick suppression alarm vs corroborated flip, unattested freshness refusal): `tests/wp18_muster.rs`.
+- `PO-MUST-1` / `G-MUST-3` / `G-MUST-4` (deterministic competency, statutory appointment, max shift hours, consecutive night limit, and minimum rest hard feasibility): `tests/wp18_muster.rs`.

@@ -1,0 +1,20 @@
+[package]
+name = "fmine-workforce"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Muster K2 workforce & critical controls: CCV evidence state for >= 3 MUEs (GATE-MUST-02), anti-Goodhart G-MUST-6 suppression detector, and deterministic competency/statutory/roster feasibility (BD-249, plan §19)."
+
+[dependencies]
+fmine-core = { path = "../fmine-core" }
+fmine-units = { path = "../fmine-units" }
+fmine-time = { path = "../fmine-time" }
+fmine-evidence = { path = "../fmine-evidence" }
+fmine-claim = { path = "../fmine-claim" }
+fmine-numerics = { path = "../fmine-numerics" }
+fmine-calib = { path = "../fmine-calib" }
+
+[lints]
+workspace = true
