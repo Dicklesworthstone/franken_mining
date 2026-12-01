@@ -18,7 +18,7 @@ use fmine_core::hash::sha256;
 use fmine_registry::toml_subset::{TomlRow, TomlValue, parse_subset};
 use fmine_units::{ExactQty, TROY_OZ_TO_GRAMS_DEN, TROY_OZ_TO_GRAMS_NUM, UnitsError};
 
-use crate::solve_cutoff_grade;
+use crate::{CutoffGrade, NetMetalPrice, UnitCostPerTonne, solve_cutoff_grade};
 
 pub mod source;
 
@@ -287,15 +287,18 @@ fn solver_check(
     };
     let net_per_g = net_per_oz(case, Corner::Printed)?
         .checked_div(ExactQty::new(TROY_OZ_TO_GRAMS_NUM, TROY_OZ_TO_GRAMS_DEN)?)?;
-    let cost = sum(&case.costs_usd_per_t, Corner::Printed)?.to_f64();
+    let cost = sum(&case.costs_usd_per_t, Corner::Printed)?;
     let (i, s, t) = (
         intercept.value.to_f64(),
         slope.value.to_f64(),
         tcm_percent.value.to_f64(),
     );
-    let solved = solve_cutoff_grade(cost, net_per_g.to_f64(), exact_g_per_t.to_f64(), |g| {
-        (i - s * t / g) / 100.0
-    })
+    let solved = solve_cutoff_grade(
+        UnitCostPerTonne::new(cost),
+        NetMetalPrice::new(net_per_g),
+        CutoffGrade::new(exact_g_per_t),
+        |g| (i - s * t / g) / 100.0,
+    )
     .map_err(|e| CutoffFailure::Solver {
         id: case.id.clone(),
         detail: e.to_string(),

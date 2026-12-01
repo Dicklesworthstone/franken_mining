@@ -230,111 +230,302 @@ mod tests {
     /// The decks carry the Circular's printed prices (E606); the quantities are synthetic.
     #[test]
     fn test_versioned_geo_and_reserve_replacement_bridge() {
-        let deck = |y| PriceDeck::barrick_reserve(y).expect("registered deck year");
+        let q = |s: &str| ExactQty::from_decimal_str(s).expect("valid decimal");
+        let deck = |y| {
+            PriceDeck::barrick_reserve(y)
+                .expect("bundled registry valid")
+                .expect("registered deck year")
+        };
         let (d23, d24, d25) = (deck(2023), deck(2024), deck(2025));
         assert_eq!(
             (d23.gold_usd_per_oz, d23.copper_usd_per_lb),
-            (1_300.0, 3.00)
+            (q("1300"), q("3.00"))
         );
         assert_eq!(
             (d24.gold_usd_per_oz, d24.copper_usd_per_lb),
-            (1_400.0, 3.00)
+            (q("1400"), q("3.00"))
         );
         assert_eq!(
             (d25.gold_usd_per_oz, d25.copper_usd_per_lb),
-            (1_500.0, 3.25)
+            (q("1500"), q("3.25"))
         );
         assert_eq!(d25.silver_usd_per_oz, None);
         assert_eq!(d25.deck_id, "BARRICK-RESERVE-2025");
-        assert!(PriceDeck::barrick_reserve(2026).is_none());
+        assert_eq!(
+            PriceDeck::barrick_reserve(2026).expect("bundled registry valid"),
+            None
+        );
 
-        // 100 Mlb Cu at $3.25/lb over $1,500/oz Au = 216.666… koz GEO; at $3.00 over $1,400 = 214.285… koz.
-        let g25 = compute_geo(1_000.0, 100.0, &d25);
-        let g24 = compute_geo(1_000.0, 100.0, &d24);
-        assert!((g25.copper_geo_koz - 650.0 / 3.0).abs() < 1e-9);
-        assert!((g24.copper_geo_koz - 1_500.0 / 7.0).abs() < 1e-9);
-        assert!((g25.total_geo_koz - (1_000.0 + 650.0 / 3.0)).abs() < 1e-9);
+        // Exact rational GEO:
+        // 100 Mlb Cu at $3.25/lb over $1,500/oz Au = 650/3 koz GEO;
+        // 100 Mlb Cu at $3.00/lb over $1,400/oz Au = 1500/7 koz GEO.
+        let g25 = compute_geo(GoldKoz::new(q("1000")), CopperMlb::new(q("100")), &d25)
+            .expect("valid 2025 deck");
+        let g24 = compute_geo(GoldKoz::new(q("1000")), CopperMlb::new(q("100")), &d24)
+            .expect("valid 2024 deck");
+        assert_eq!(g25.copper_geo_koz, ExactQty::new(650, 3).unwrap());
+        assert_eq!(g24.copper_geo_koz, ExactQty::new(1_500, 7).unwrap());
+        assert_eq!(g25.total_geo_koz, ExactQty::new(3_650, 3).unwrap());
         assert_eq!(g25.deck_id, "BARRICK-RESERVE-2025");
 
+        // Refusals: empty deck id, non-positive prices, negative metal mass, non-positive silver price.
+        let bad_id = PriceDeck {
+            deck_id: "   ".into(),
+            ..d25.clone()
+        };
+        assert_eq!(
+            compute_geo(GoldKoz::new(q("1")), CopperMlb::new(q("1")), &bad_id)
+                .unwrap_err()
+                .code,
+            "FMINE-REF-104"
+        );
+        let zero_gold = PriceDeck {
+            gold_usd_per_oz: q("0"),
+            ..d25.clone()
+        };
+        assert_eq!(
+            compute_geo(GoldKoz::new(q("1")), CopperMlb::new(q("1")), &zero_gold)
+                .unwrap_err()
+                .code,
+            "FMINE-REF-109"
+        );
+        let neg_cu_price = PriceDeck {
+            copper_usd_per_lb: q("-3.25"),
+            ..d25.clone()
+        };
+        assert_eq!(
+            compute_geo(GoldKoz::new(q("1")), CopperMlb::new(q("1")), &neg_cu_price)
+                .unwrap_err()
+                .code,
+            "FMINE-REF-109"
+        );
+        let bad_silver = PriceDeck {
+            silver_usd_per_oz: Some(q("0")),
+            ..d25.clone()
+        };
+        assert_eq!(
+            compute_geo(GoldKoz::new(q("1")), CopperMlb::new(q("1")), &bad_silver)
+                .unwrap_err()
+                .code,
+            "FMINE-REF-109"
+        );
+        assert_eq!(
+            compute_geo(GoldKoz::new(q("-1")), CopperMlb::new(q("1")), &d25)
+                .unwrap_err()
+                .code,
+            "FMINE-REF-109"
+        );
+        assert_eq!(
+            compute_geo(GoldKoz::new(q("1")), CopperMlb::new(q("-1")), &d25)
+                .unwrap_err()
+                .code,
+            "FMINE-REF-109"
+        );
+        // Overflow in compute_geo refuses with FMINE-REF-207.
+        assert_eq!(
+            compute_geo(
+                GoldKoz::new(ExactQty::from_integer(i128::MAX)),
+                CopperMlb::new(ExactQty::from_integer(1)),
+                &d25,
+            )
+            .unwrap_err()
+            .code,
+            "FMINE-REF-207"
+        );
+
         // Synthetic: 4 Moz depleted, 8 Moz organic additions, 12 Moz project conversions.
-        let rr = ReserveReplacementBridge::compute(4.0, 8.0, 12.0).expect("positive depletion");
+        let rr = ReserveReplacementBridge::compute(
+            ReserveMoz::new(q("4")),
+            ReserveMoz::new(q("8")),
+            ReserveMoz::new(q("12")),
+        )
+        .expect("positive depletion");
         assert_eq!(
             (rr.organic_replacement_pct, rr.headline_replacement_pct),
-            (200.0, 500.0)
+            (ExactQty::from_integer(200), ExactQty::from_integer(500))
         );
-        assert!(ReserveReplacementBridge::compute(0.0, 8.0, 12.0).is_none());
-        assert!(ReserveReplacementBridge::compute(-1.0, 8.0, 12.0).is_none());
-        assert!(ReserveReplacementBridge::compute(f64::NAN, 8.0, 12.0).is_none());
+        assert_eq!(
+            ReserveReplacementBridge::compute(
+                ReserveMoz::new(q("0")),
+                ReserveMoz::new(q("8")),
+                ReserveMoz::new(q("12")),
+            )
+            .unwrap_err()
+            .code,
+            "FMINE-REF-109"
+        );
+        assert_eq!(
+            ReserveReplacementBridge::compute(
+                ReserveMoz::new(q("-1")),
+                ReserveMoz::new(q("8")),
+                ReserveMoz::new(q("12")),
+            )
+            .unwrap_err()
+            .code,
+            "FMINE-REF-109"
+        );
+        // Overflow refuses with FMINE-REF-207 instead of panicking or truncating.
+        assert_eq!(
+            ReserveReplacementBridge::compute(
+                ReserveMoz::new(ExactQty::new(1, 1_000_000_000).unwrap()),
+                ReserveMoz::new(ExactQty::from_integer(i128::MAX / 2)),
+                ReserveMoz::new(ExactQty::from_integer(0)),
+            )
+            .unwrap_err()
+            .code,
+            "FMINE-REF-207"
+        );
     }
 
     #[test]
     fn test_fixed_point_cutoff_grade_solver() {
-        let sol = solve_cutoff_grade(14.50, 8_500.0, 0.0025, |g| {
-            0.90 * (1.0 - (-800.0 * g).exp())
-        })
+        let q = |s: &str| ExactQty::from_decimal_str(s).expect("valid decimal");
+        let sol = solve_cutoff_grade(
+            UnitCostPerTonne::new(q("14.50")),
+            NetMetalPrice::new(q("8500")),
+            CutoffGrade::new(q("0.0025")),
+            |g| 0.90 * (1.0 - (-800.0 * g).exp()),
+        )
         .expect("converges");
         assert!(sol.iterations < 50);
         assert!(sol.grade > 0.0015 && sol.grade < 0.0030);
-        assert!(sol.residual < 1e-9, "fixed-point residual {}", sol.residual);
+        assert!(
+            sol.residual < CUTOFF_TOL,
+            "fixed-point residual {}",
+            sol.residual
+        );
     }
 
     /// Regression for the 2026-10-29 finding (bd-8wrk): each out-of-domain input used to be floored or clamped
     /// into a plausible number; now each refuses with its own variant.
     #[test]
     fn test_cutoff_refuses_out_of_domain_inputs() {
+        let q = |s: &str| ExactQty::from_decimal_str(s).expect("valid decimal");
         let ok = |_: f64| 0.9;
         assert_eq!(
-            solve_cutoff_grade(14.5, 0.0, 0.0025, ok),
-            Err(CutoffError::NonPositivePrice(0.0))
+            solve_cutoff_grade(
+                UnitCostPerTonne::new(q("14.5")),
+                NetMetalPrice::new(q("0")),
+                CutoffGrade::new(q("0.0025")),
+                ok
+            ),
+            Err(CutoffError::NonPositivePrice(q("0")))
         );
         assert_eq!(
-            solve_cutoff_grade(14.5, -1.0, 0.0025, ok),
-            Err(CutoffError::NonPositivePrice(-1.0))
+            solve_cutoff_grade(
+                UnitCostPerTonne::new(q("14.5")),
+                NetMetalPrice::new(q("-1")),
+                CutoffGrade::new(q("0.0025")),
+                ok
+            ),
+            Err(CutoffError::NonPositivePrice(q("-1")))
         );
         assert_eq!(
-            solve_cutoff_grade(0.0, 8_500.0, 0.0025, ok),
-            Err(CutoffError::NonPositiveCost(0.0))
+            solve_cutoff_grade(
+                UnitCostPerTonne::new(q("0")),
+                NetMetalPrice::new(q("8500")),
+                CutoffGrade::new(q("0.0025")),
+                ok
+            ),
+            Err(CutoffError::NonPositiveCost(q("0")))
         );
         assert_eq!(
-            solve_cutoff_grade(14.5, 8_500.0, 0.0, ok),
-            Err(CutoffError::NonPositiveGuess(0.0))
+            solve_cutoff_grade(
+                UnitCostPerTonne::new(q("14.5")),
+                NetMetalPrice::new(q("8500")),
+                CutoffGrade::new(q("0")),
+                ok
+            ),
+            Err(CutoffError::NonPositiveGuess(q("0")))
         );
-        assert!(matches!(
-            solve_cutoff_grade(14.5, f64::NAN, 0.0025, ok),
-            Err(CutoffError::NonPositivePrice(_))
-        ));
         assert_eq!(
-            solve_cutoff_grade(14.5, 8_500.0, 0.0025, |_| 1.2),
+            solve_cutoff_grade(
+                UnitCostPerTonne::new(q("14.5")),
+                NetMetalPrice::new(q("8500")),
+                CutoffGrade::new(q("0.0025")),
+                |_| 1.2
+            ),
             Err(CutoffError::RecoveryOutOfDomain {
                 at_grade: 0.0025,
                 value: 1.2
             })
         );
         assert_eq!(
-            solve_cutoff_grade(14.5, 8_500.0, 0.0025, |_| 0.0),
+            solve_cutoff_grade(
+                UnitCostPerTonne::new(q("14.5")),
+                NetMetalPrice::new(q("8500")),
+                CutoffGrade::new(q("0.0025")),
+                |_| 0.0
+            ),
             Err(CutoffError::RecoveryOutOfDomain {
                 at_grade: 0.0025,
                 value: 0.0
             })
         );
         assert!(matches!(
-            solve_cutoff_grade(14.5, 8_500.0, 0.0025, |_| f64::NAN),
+            solve_cutoff_grade(
+                UnitCostPerTonne::new(q("14.5")),
+                NetMetalPrice::new(q("8500")),
+                CutoffGrade::new(q("0.0025")),
+                |_| f64::NAN
+            ),
             Err(CutoffError::RecoveryOutOfDomain { .. })
         ));
         // Recovery exactly 1 is in the domain.
-        let one = solve_cutoff_grade(14.5, 8_500.0, 0.0025, |_| 1.0).expect("recovery 1 is valid");
+        let one = solve_cutoff_grade(
+            UnitCostPerTonne::new(q("14.5")),
+            NetMetalPrice::new(q("8500")),
+            CutoffGrade::new(q("0.0025")),
+            |_| 1.0,
+        )
+        .expect("recovery 1 is valid");
         assert!((one.grade - 14.5 / 8_500.0).abs() < 1e-12);
+
+        // A jump discontinuity right at the candidate fixed point has last_step == 0 on one call
+        // but residual >= CUTOFF_TOL on the fixed-point check, so it must never return Ok.
+        let target = 14.5 / (8_500.0 * 0.9);
+        let mut toggle = false;
+        let disc_err = solve_cutoff_grade(
+            UnitCostPerTonne::new(q("14.5")),
+            NetMetalPrice::new(q("8500")),
+            CutoffGrade::new(ExactQty::new(145, 76_500).unwrap()),
+            |g| {
+                if (g - target).abs() < 1e-12 {
+                    toggle = !toggle;
+                    if toggle { 0.9 } else { 0.5 }
+                } else {
+                    0.9
+                }
+            },
+        )
+        .expect_err("discontinuous residual must refuse");
+        match disc_err {
+            CutoffError::NotConverged {
+                iterations,
+                last_step,
+            } => {
+                assert_eq!(iterations, CUTOFF_MAX_ITER);
+                assert!(last_step >= CUTOFF_TOL);
+            }
+            other => panic!("expected NotConverged for discontinuous residual, got {other:?}"),
+        }
     }
 
     /// A recovery that alternates between two values never settles; the solver must refuse after the cap
     /// instead of returning the last iterate as if solved.
     #[test]
     fn test_cutoff_refuses_non_convergence() {
+        let q = |s: &str| ExactQty::from_decimal_str(s).expect("valid decimal");
         let mut calls = 0_u32;
-        let err = solve_cutoff_grade(14.5, 8_500.0, 0.0025, |_| {
-            calls += 1;
-            if calls.is_multiple_of(2) { 0.5 } else { 0.9 }
-        })
+        let err = solve_cutoff_grade(
+            UnitCostPerTonne::new(q("14.5")),
+            NetMetalPrice::new(q("8500")),
+            CutoffGrade::new(q("0.0025")),
+            |_| {
+                calls += 1;
+                if calls.is_multiple_of(2) { 0.5 } else { 0.9 }
+            },
+        )
         .expect_err("alternating recovery cannot converge");
         match err {
             CutoffError::NotConverged {
@@ -361,19 +552,30 @@ mod tests {
             realization: 0,
             brick: 0,
         });
+        let guess = CutoffGrade::new(ExactQty::new(5, 1_000).unwrap());
         for case in 0..500 {
-            let cost = 1.0 + 49.0 * rng.next_f64_open01();
-            let price = 1_000.0 + 9_000.0 * rng.next_f64_open01();
+            let cost_cents = 100 + (4_900.0 * rng.next_f64_open01()) as i128;
+            let price_cents = 100_000 + (900_000.0 * rng.next_f64_open01()) as i128;
+            let cost_qty = ExactQty::new(cost_cents, 100).unwrap();
+            let price_qty = ExactQty::new(price_cents, 100).unwrap();
+            let cost = cost_qty.to_f64();
+            let price = price_qty.to_f64();
             let cap = 0.6 + 0.39 * rng.next_f64_open01();
             let k = 100.0 + 900.0 * rng.next_f64_open01();
             let recovery = |g: f64| cap * (1.0 - (-k * g).exp());
-            match solve_cutoff_grade(cost, price, 0.005, recovery) {
+            match solve_cutoff_grade(
+                UnitCostPerTonne::new(cost_qty),
+                NetMetalPrice::new(price_qty),
+                guess,
+                recovery,
+            ) {
                 Ok(sol) => {
                     let implied = cost / (price * recovery(sol.grade));
                     assert!(
-                        (sol.grade - implied).abs() < 1e-8,
-                        "case {case}: grade {} vs implied {implied}",
-                        sol.grade
+                        (sol.grade - implied).abs() < 1e-8 && sol.residual < CUTOFF_TOL,
+                        "case {case}: grade {} vs implied {implied} (residual {})",
+                        sol.grade,
+                        sol.residual
                     );
                 }
                 Err(CutoffError::NotConverged { .. } | CutoffError::RecoveryOutOfDomain { .. }) => {
@@ -382,7 +584,13 @@ mod tests {
             }
             let bad = 1.0 + rng.next_f64_open01();
             assert!(
-                solve_cutoff_grade(cost, price, 0.005, |_| bad).is_err(),
+                solve_cutoff_grade(
+                    UnitCostPerTonne::new(cost_qty),
+                    NetMetalPrice::new(price_qty),
+                    guess,
+                    |_| bad
+                )
+                .is_err(),
                 "case {case}"
             );
         }

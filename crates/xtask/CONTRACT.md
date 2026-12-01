@@ -108,7 +108,7 @@ Not applicable: no Claims are emitted.
 - The other checks have no external oracle: their tests are seeded violations.
 
 ## 10. Known gaps
-- **L-6 debt (bd-u56b).** `registries/l6_allow.toml` holds five `debt` rows, twelve bare physical or money parameters that existed when the deny-by-default rule landed. They are in `fmine-decide` (`from_linear_sensitivity`, `build`) and `fmine-metrics` (`compute_geo`, `compute`, `solve_cutoff_grade`). The sixth, `fmine-calib`'s `SpatialFrontPitMonitor::new`, now takes its range as a `Qty<Length>`; its two variances are a `generic` row, since the monitor is unit-agnostic. Each should take a typed quantity or a Claim. Bare `f64` return types are not checked at all.
+- **L-6 debt (bd-u56b).** All `debt` rows in `registries/l6_allow.toml` have been retired: `fmine-calib`'s `SpatialFrontPitMonitor::new` takes `Qty<Length>`, `fmine-decide`'s `from_linear_sensitivity` and `build` retired their debt rows, and `fmine-metrics`'s `compute_geo`, `ReserveReplacementBridge::compute` and `solve_cutoff_grade` now take typed `ExactQty` wrappers (`GoldKoz`, `CopperMlb`, `ReserveMoz`, `UnitCostPerTonne`, `NetMetalPrice`, `CutoffGrade`). Only `generic` rows remain in `registries/l6_allow.toml`. Bare `f64` return types are not checked.
 - **Gaps in check-all and CI:**
   - `check-all` does not run `contracts`, which waits for bd-2a73.2 to rewrite every contract, nor `check-beads`. CI runs `check-all`, `check-amend --base`, `loc` and the quarterly drift check, so neither of the two runs there.
   - `check_scope` still holds the older rule of sections 1 to 10, which a twelve-section contract also meets.

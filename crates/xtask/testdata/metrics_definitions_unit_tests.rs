@@ -1,7 +1,7 @@
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{PriceDeck, compute_geo};
+    use crate::{CopperMlb, GoldKoz, PriceDeck, compute_geo};
 
     const AISC: &str = "aisc@wgc-2018";
 
@@ -165,14 +165,27 @@ mod tests {
     /// The Circular's decks come from the registry (E606), and a year it does not print stays unregistered.
     #[test]
     fn test_price_decks_read_from_the_registry() {
-        let deck = PriceDeck::barrick_reserve(2025).expect("registered");
+        let deck = PriceDeck::barrick_reserve(2025)
+            .expect("bundled registry valid")
+            .expect("registered");
         assert_eq!(deck.deck_id, "BARRICK-RESERVE-2025");
         assert_eq!(
             (deck.gold_usd_per_oz, deck.copper_usd_per_lb),
-            (1_500.0, 3.25)
+            (
+                ExactQty::from_integer(1_500),
+                ExactQty::from_decimal_str("3.25").unwrap()
+            )
         );
-        assert!(PriceDeck::barrick_reserve(2022).is_none());
-        let geo = compute_geo(1_000.0, 1.0, &deck);
-        assert!((geo.copper_geo_koz - 2.166_666_666_666_667).abs() < 1e-12);
+        assert_eq!(
+            PriceDeck::barrick_reserve(2022).expect("bundled registry valid"),
+            None
+        );
+        let geo = compute_geo(
+            GoldKoz::new(ExactQty::from_integer(1_000)),
+            CopperMlb::new(ExactQty::from_integer(1)),
+            &deck,
+        )
+        .expect("exact GEO");
+        assert_eq!(geo.copper_geo_koz, ExactQty::new(13, 6).unwrap());
     }
 }

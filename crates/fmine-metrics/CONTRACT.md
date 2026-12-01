@@ -256,7 +256,7 @@ The results are descriptive arithmetic. None identifies an operational cause, fo
   amount retains its signed exact value and display step; numerator components are USD millions and sold
   quantities are thousand ounces. Source scope, public evidence, knowledge state, support, shape and Claim
   identity are checked. No ownership conversion or inference of company membership occurs.
-- **Crate root.** Bare `f64` values: site AISC rows and bridge totals, gold koz and copper Mlb with a `PriceDeck`, reserve movements in Moz, and a cost, net price, starting grade and recovery closure for `solve_cutoff_grade`.
+- **Crate root.** Site AISC rows and bridge totals (`AiscConsolidationBridge`), exact typed `GoldKoz`/`CopperMlb` with an exact `PriceDeck`, exact typed `ReserveMoz` movements, and exact typed `UnitCostPerTonne`/`NetMetalPrice`/`CutoffGrade` plus a recovery closure for `solve_cutoff_grade`.
 - **`definitions`.** A `MetricRegistry`, a definition id, `CostLine { item, usd: ExactQty }` rows, ounces sold, and a gold share for a co-product definition. `is_non_sustaining` takes the registry's `ProjectTest` and a `Project`. `bundled_registry` parses `registries/metrics.toml`, which `include_str!` embeds at compile time.
 - **`definitions::claims`.** The metric registry and `Claim<CostInput>`s: exact USD `Money` lines, gold ounces sold and an optional separately stated co-product allocation, all deterministic period aggregates on one issuer, subject, calendar support, ownership and declared accounting basis. A rule Claim must declare that the lines form the complete cost population.
 - **`definitions::worksheet`.** The text of a `fmine.cost-worksheet.v1` worksheet, a `SourceAnchor` for it, and the metric-registry bytes, whose SHA-256 is checked. Costs are USD fixed-point amounts with at most four fractional digits. Sold quantities and ownership or allocation shares are exact decimals or rationals. Optional `[[driver_cost]]` rows declare `item`, `driver`, `unit`, `quantity`, `usd_per_unit` and optional `fixed_usd` (explicitly zero by default), with source anchors for each operand. At most 4,096 rows of at most 4,096 bytes a field.
@@ -373,9 +373,9 @@ The results are descriptive arithmetic. None identifies an operational cause, fo
   by the comparison's version-two `ACOU` identity. Neither arithmetic closure nor a valid denominator
   resolves unexplained amounts or identifies corporate/JV allocations.
 - **`AiscConsolidationBridge::verify_rollup`** gives `Ok(())` or a `Refusal`.
-- **`compute_geo`** gives `GeoBreakdown`. Copper GEO koz is copper Mlb × 1,000 × the copper price ÷ the gold price.
-- **`ReserveReplacementBridge::compute`** gives organic and headline replacement as percentages of depletion, or `None`.
-- **`solve_cutoff_grade`** gives `CutoffSolution { grade, iterations, residual }` or a `CutoffError`.
+- **`compute_geo`** gives `Result<GeoBreakdown, Refusal>` in exact rationals (`ExactQty`). Copper GEO koz is copper Mlb × 1,000 × the copper price ÷ the gold price.
+- **`ReserveReplacementBridge::compute`** gives `Result<ReserveReplacementBridge, Refusal>` with exact organic and headline replacement percentages of depletion.
+- **`solve_cutoff_grade`** gives `CutoffSolution { grade, iterations, residual }` (with `residual < CUTOFF_TOL`) or a `CutoffError`.
 - **`all_in_cost_per_oz`** gives `AllInCost { definition, superseded_by, usd_per_oz, counted, left_out }`, or a `MetricFailure`.
 - **`definitions::claims::evaluate`** gives an immutable `CostReceipt`: every input, each line's exact signed or allocated contribution, the excluded items, the numerator, USD per sold ounce, the effective rule and its successor, and a derived `Claim<CostSummary>`. `definitions::worksheet::evaluate` parses a worksheet into the same receipt, rendered as JSON and Markdown with a source trace. `fmine-cli`'s `cost.rs` (`fmine metrics cost`) calls both.
 - **`definitions::geo::evaluate`** gives a `GeoReceipt`: exact contributions and totals under each deck, and signed differences from the reference deck on unchanged quantities, as JSON and Markdown. `definitions::geo::worksheet::evaluate` parses a worksheet into it. `fmine-cli`'s `geo.rs` (`fmine metrics geo`) calls the worksheet path.
@@ -559,10 +559,10 @@ A dash is never zero, signed differences stay signed, and no failure selects a n
 `reserves` refuses a row as a `ReserveRefusal` kept in the report: an unsupported source role, a wrong price, unit, period, reader or document metadata (`unsupported_sources_are_refused_and_deck_only_has_no_current_row`, `source_guards_reject_wrong_prices_units_periods_readers_and_metadata`).
 
 The other modules have local errors with no refusal code:
-- **`CutoffError`**: `NonPositiveCost`, `NonPositivePrice`, `NonPositiveGuess`, `RecoveryOutOfDomain` and `NotConverged`.
+- **`CutoffError`**: `NonPositiveCost`, `NonPositivePrice`, `NonPositiveGuess`, `NonRepresentableInput`, `RecoveryOutOfDomain` and `NotConverged`.
 - **`MetricFailure`**: `UnknownDefinition`, `NotACostDefinition`, `UnregisteredItem`, `NonPositiveOunces`, `AllocationRequired`, `AllocationNotApplicable` and `Exact`.
 - **`CutoffFailure`**: `Registry`, `Row`, `Exact`, `NoPositiveNet`, `NoPositiveRecovery` and `Solver`. `fmine-cli` maps it to `FMINE-REF-506`.
-- **`ReserveReplacementBridge::compute`** returns `None` for a depletion that is not positive and finite.
+- **`PriceDeck::barrick_reserve`**, **`compute_geo`** and **`ReserveReplacementBridge::compute`** emit typed `Refusal`s (`FMINE-REF-104`, `FMINE-REF-109`, `FMINE-REF-207`, `FMINE-REF-506`).
 
 ## 6. Determinism class
 **DeterministicPerIsa** for the crate, the weakest of its files' `//! Determinism:` headers:
@@ -572,7 +572,7 @@ The other modules have local errors with no refusal code:
   - `lib.rs` has no cross-host digest test (plan §29.2, bd-hp2j.1);
   - `cutoff.rs`, `cutoff/source.rs` and `cutoff/source/claims.rs` have exact grades and bounds, but their solver cross-check uses floats;
   - `roll_forward.rs` table checks are exact, but its optional cut-off rows inherit that float cross-check;
-  - `definitions.rs` is exact, but `PriceDeck` hands floats to `compute_geo`;
+  - `definitions.rs` is exact; `PriceDeck` and `compute_geo` also use exact `ExactQty` rationals;
   - `lmdi/waterfall.rs` has exact rates and additive bars, with portable-log LMDI enclosures;
   - `recovery.rs` has no cross-host test of its whole output, which includes square-root summaries.
 - **The test files** `lmdi/waterfall/tests.rs` and `recovery/tests.rs` declare DeterministicPerIsa.
@@ -594,13 +594,13 @@ The other modules have local errors with no refusal code:
 - **The other outputs carry no Claim and no evidence class.** These are the root items, `definitions`, `cutoff`, both LMDI paths, `roll_forward` and `roll_forward::quarter`. `WATERFALL_NO_CLAIM`, `WATERFALL_RULES_VERSION`, `recovery::NO_CLAIM`, `roll_forward::NO_CLAIM`, `reserve_replacement::NO_CLAIM`, `quarter::WARNING` and `mirror::NO_CLAIM` state the descriptive reading. A `Conflict` or `Reproduced` cut-off state speaks to the registered inputs only, not to whether they suit the mine.
 
 ## 8. Validity domain
-- **The root items are bare `f64`.** Four L-6 rows in `registries/l6_allow.toml` cover them. Three are debt: `compute_geo`, `ReserveReplacementBridge::compute` and `solve_cutoff_grade`. One is generic: `logarithmic_mean`.
+- **L-6 bare-`f64` status.** Zero `debt` rows remain in `registries/l6_allow.toml` for this crate (`compute_geo`, `ReserveReplacementBridge::compute` and `solve_cutoff_grade` all take exact typed `ExactQty` wrappers). One `generic` row remains for `lmdi::logarithmic_mean`.
 - **`verify_rollup` checks the numerator only, to a fixed 0.5 $M.**
-  - It compares the caller's site sum, plus L_corp if asked, with the caller's consolidated numerator. Either mode refuses on an absolute gap above 0.5 $M. The tolerance is fixed, not taken from a declared rounding construction.
+  - It compares the caller's site sum, plus L_corp if asked, with the caller's consolidated numerator. Either mode refuses on a non-finite gap or an absolute gap above 0.5 $M. The tolerance is fixed, not taken from a declared rounding construction.
   - It does not re-add the site rows, and does not check the L_JV sales, the consolidated sales, either AISC or the rounding bridge.
-- **`compute_geo` checks nothing.** A zero or non-finite price gives an infinity or a NaN.
-- **`ReserveReplacementBridge::compute` checks only depletion.** Non-finite additions pass into the percentages. The basis is whatever the caller supplies.
-- **`solve_cutoff_grade`** stops when the undamped step falls below 1e-10 in grade units, within 100 iterations. It reports the residual and does not bound it. `cutoff` holds it to the exact fixed point within 1e-6 g/t.
+- **`compute_geo`** requires a non-empty `deck_id`, strictly positive prices (`FMINE-REF-109`), non-negative metal quantities (`FMINE-REF-109`), and refuses rational overflow (`FMINE-REF-207`).
+- **`ReserveReplacementBridge::compute`** requires strictly positive `depletion` (`FMINE-REF-109`) and exact rational arithmetic (`FMINE-REF-207` on overflow). The metal basis remains caller-declared.
+- **`solve_cutoff_grade`** takes exact typed inputs (`UnitCostPerTonne`, `NetMetalPrice`, `CutoffGrade`) and stops only when both the step and the final fixed-point residual fall below `1e-10` in grade units, within 100 iterations. `cutoff` holds it to the exact fixed point within `1e-6` g/t.
 - **`definitions` takes the amounts as given.** The registry says what counts, not that an amount is right.
 - **A cost receipt** is arithmetic over declared inputs. It is not an authenticated filing read, an independent completeness review, a cost-classification judgment or completion of the WGC real-data gate.
 - **Production GEO** is conditional on one declared population and the named decks. A price-ratio difference establishes no physical production change, source accuracy, reserve classification or disclosure authority.
@@ -702,7 +702,7 @@ rounding corners, reversal, stable line order, missing/duplicate lines, basis mi
 - **The old contract had the wrong registry lines.** It said Subsystem Enterprise and 16k/18k. The registry says Bullion and 18,000/21,000.
 - **The old dependency list was wrong.** It omitted `fmine-registry`, which `cutoff` and `definitions` use. It listed `fmine-time`, which `Cargo.toml` declares but no source file uses.
 - **The old contract named PO-MET-1 to PO-MET-8**, with PO-MET-6 used twice. The plan has none of them. The plan's rows are in Proof obligations.
-- **The old contract said `verify_rollup(false)` refuses when L_corp ≠ 0. That is false.** It refuses on the gap between the site sum and the consolidated numerator, whatever L_corp holds. An L_corp of 0.5 $M or less never refuses. The doc comment on `verify_rollup` says the same false thing.
+- **The doc comment on `verify_rollup` now states the actual `0.5 $M` gap check** (the older contract's note about `L_corp != 0` was retired alongside the doc fix).
 - **The old contract labelled 203 `ConsolidationBridgeMissing`.** No such key exists. The catalogue's 203 is `outside_aoa`, used here as the nearest code.
 - **The published cut-offs E182–E184 are not yet reproduced from the source.** `cutoff` recomputes the registered tokens and says `source_verified:false`. `cutoff::source` supplies the source binding, but the authentic reproduction remains a separate data gate.
 - **The old refusal lists were incomplete.** `guidance` also refuses 208, and `capacity` and `recovery` also refuse 107.
@@ -711,14 +711,7 @@ rounding corners, reversal, stable line order, missing/duplicate lines, basis mi
   - The rollup's 0.5 $M absolute tolerance.
   - `recovery`'s UU term sets `downside_exposure_usd_m` to 0.0 to mean "unquantified". The field is a bare `f64` in `fmine-claim`, so a consumer that sums downsides reads it as zero. Only the trigger text says otherwise.
   - `logarithmic_mean` returns NaN for a non-positive or non-finite input, rather than an error.
-- **Silent `None`s.** `PriceDeck::barrick_reserve` turns a registry load failure into `None`, the same answer as an unregistered year. `ReserveReplacementBridge::compute` returns `None`, not a typed refusal.
-- **No unit types at the root.** Three L-6 debt rows (Validity domain).
-- **The module docs in `lib.rs` carry shifted BD ids.** In the plan:
-  - L_corp and L_JV aggregation is BD-273, not BD-060–BD-062 or BD-272 (BD-272 is the GATE-BULL-01 scoring rule);
-  - GEO is BD-062, not BD-063 or BD-273;
-  - reserve replacement is BD-063, not BD-064 (BD-064 is the LMDI waterfall);
-  - cut-off reproduction is BD-274, not BD-275 (BD-275 is the discrepancy fixtures).
-- **Two GEO paths and two reserve-replacement paths.** The root `PriceDeck` and `compute_geo` are float and unchecked beside the exact `definitions::geo`. `ReserveReplacementBridge` is float beside `reserve_replacement` and `assess_with_metrics`.
+- **Two GEO paths and two reserve-replacement paths.** The root `PriceDeck`/`compute_geo` and `ReserveReplacementBridge` are now exact `ExactQty` + typed `Refusal` with zero L-6 debt, sitting beside the full Claim-level `definitions::geo` and `reserve_replacement` modules.
 - **Much of plan §21.6 remains open.** The copper C1 table rule and the shared exact cost calculation
   accept supplied plans or actuals, including declared quantity/rate/fixed-cost drivers, but do not fit rates
   or authenticate accounting inputs. Capital-return arithmetic now supports explicitly stated earnings
@@ -814,7 +807,7 @@ the calculation cannot establish that a real accounting cost pool has not been o
   `consolidation::tests::signed_rate_bridge_has_exact_known_answers_and_rounding_bounds`,
   `marginal_rate_bounds_enclose_every_signed_source_box_corner` and
   `unavailable_rate_domains_keep_the_dollar_comparison_and_bind_the_refusal`.
-- **Root:** `SiteAiscRow`, `AiscConsolidationBridge::verify_rollup`, `PriceDeck` with `barrick_reserve(year)`, `GeoBreakdown`, `compute_geo`, `ReserveReplacementBridge::compute`, `CUTOFF_MAX_ITER`, `CUTOFF_TOL`, `CutoffSolution`, `CutoffError` and `solve_cutoff_grade`. The root re-exports `LmdiState`, `LmdiWaterfall`, `decompose_aisc_lmdi` and `logarithmic_mean`.
+- **Root:** `GoldKoz`, `CopperMlb`, `ReserveMoz`, `UnitCostPerTonne`, `NetMetalPrice`, `CutoffGrade`, `SiteAiscRow`, `AiscConsolidationBridge::verify_rollup`, `PriceDeck` with `barrick_reserve(year)`, `GeoBreakdown`, `compute_geo`, `ReserveReplacementBridge::compute`, `CUTOFF_MAX_ITER`, `CUTOFF_TOL`, `CutoffSolution`, `CutoffError` and `solve_cutoff_grade`. The root re-exports `LmdiState`, `LmdiWaterfall`, `decompose_aisc_lmdi` and `logarithmic_mean`.
 - **`definitions`:** `bundled_registry`, `CostLine`, `MetricFailure`, `AllInCost`, `all_in_cost_per_oz`, `Project` and `is_non_sustaining`.
   - `CostUnit`, `UnitCost` and `cost_per_sold_unit` use explicitly typed gold-ounce or copper-pound
     sold denominators; negative credits/deductions and incompatible registered units refuse.

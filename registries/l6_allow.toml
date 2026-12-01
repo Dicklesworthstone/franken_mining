@@ -137,30 +137,6 @@ reason = "a variogram shape's value at the scaled distance h, the lag over the r
 
 [[allow]]
 crate = "fmine-metrics"
-file = "src/lib.rs"
-fn = "compute_geo"
-params = "gold_koz, copper_mlb"
-kind = "debt"
-reason = "gold in koz and copper in Mlb, passed bare"
-
-[[allow]]
-crate = "fmine-metrics"
-file = "src/lib.rs"
-fn = "compute"
-params = "depletion_moz, organic_additions_moz, greenfield_conversions_moz"
-kind = "debt"
-reason = "reserve movements in Moz, passed bare"
-
-[[allow]]
-crate = "fmine-metrics"
-file = "src/lib.rs"
-fn = "solve_cutoff_grade"
-params = "processing_and_ga_usd_per_t, net_metal_price_usd_per_unit, initial_guess"
-kind = "debt"
-reason = "unit cost in USD/t, net price in USD per metal unit and a starting grade, passed bare"
-
-[[allow]]
-crate = "fmine-metrics"
 file = "src/lmdi.rs"
 fn = "logarithmic_mean"
 params = "a, b"
