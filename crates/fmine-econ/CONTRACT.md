@@ -6,12 +6,13 @@ Helm K1 economic valuation and fiscal-regime kernel (`BD-228`, `BD-296`, plan §
 - `fiscal`: exact-`Money` and exact-`ExactQty` Net Smelter Return (NSR), flat ad-valorem and price-stepped royalties (e.g. Mali Loi n°2023-040), corporate income tax with minimum turnover floors, price-contingent super-profits tax (e.g. DRC/Kibali Art. 251 bis), and exact discounted cash-flow NPV;
 - `regime`: `CountryRegime` registry parser and evaluator (`registries/country_regimes.toml`) carrying statutory instrument, as-of date, supersession date, `Restricted{Reagent|Water|StockpileOnly}` and `NotPublished` operational states, price-contingent fiscal transforms, and the Kibali `$85.5/oz` deck-mix detector (`FACT E244`).
 - `entity_graph` (`BD-314`, plan §23.2–§23.4): `CapitalEntityGraph` DAG validation, canonical digest, multi-hop effective equity fractions, Barrick Parent vs. `NA-NewCo` IPO carve-out dual-denominator `ΔNAV/share`/AISC/FCF-yield evaluation, NGM (61.5%/38.5%) & Pueblo Viejo (60%/40%) capital call/dilution, Fourmile vend-in vs. inter-entity tolling option (marked walled under `INV-007`), Kibali (45/45/10) repatriation gates integrated with `CountryRegime`, Twiga (84/16 + 50/50) economic benefits sharing annual true-up, Reko Diq (50/25/15/10) DSCR ring-fence & free-carry recovery, and Loulo-Gounkoto H1 2026 reset & Tongon divestiture fixtures.
+- `resource` (`BD-350.S3` / `bd-gqu3.2`, plan §15, §23.2, `E143`, `E182`, `E606`): target-disclosure resource-statement identity checks (`tonnes × grade = metal` and category sums over exact rounding intervals via `fmine_numerics::exact_feas` with checked certificates and BD-340 S3 blame), non-clamping cut-off fixed-point solver (`cutoff_fixed_point` with exact closed form + refusing `brent_root`), and descriptive reasonable-prospects price comparison against registered E143/E606 decks (`INV-002`).
 
 - **Crate:** `fmine-econ`
 - **Layer:** K1
 - **Subsystem:** Helm
 - **LOC budget:** 20,000 planned / 23,000 ceiling
-- **Allowed Module Families:** `["price_deck", "fiscal", "regime", "npv", "entity_graph"]`
+- **Allowed Module Families:** `["price_deck", "fiscal", "regime", "npv", "entity_graph", "resource"]`
 
 ## 2. Inputs
 - Versioned `PriceDeck` records carrying `fmine_units::Money` prices and explicit `PriceUnit`.
@@ -37,7 +38,7 @@ Helm K1 economic valuation and fiscal-regime kernel (`BD-228`, `BD-296`, plan §
 - `EconError::RegistryParse` → `FMINE-REF-107` (exit 3): malformed `country_regimes.toml` schema or duplicate row id.
 
 ## 6. Determinism class
-All files (`lib.rs`, `price_deck.rs`, `fiscal.rs`, `regime.rs`, `npv.rs`, `entity_graph.rs`) declare `//! Determinism: BitwisePortable`. All arithmetic is exact `i128` rational/fixed-point (`ExactQty` / `Money`) over `BTreeMap` collections.
+All files (`lib.rs`, `price_deck.rs`, `fiscal.rs`, `regime.rs`, `npv.rs`, `entity_graph.rs`, `resource.rs`) declare `//! Determinism: BitwisePortable`. All arithmetic is exact `i128` rational/fixed-point (`ExactQty` / `Money`) over `BTreeMap` collections (plus deterministic Brent root-finding in `npv.rs` and `resource.rs`).
 
 ## 7. Evidence class of outputs
 Not applicable: deterministic K1 economic and fiscal arithmetic kernel; callers wrap outputs in `Claim`s carrying source provenance.
@@ -62,9 +63,11 @@ Not applicable: deterministic K1 economic and fiscal arithmetic kernel; callers 
 - `npv::evaluate_discounting_conventions` also exposes zero or multiple overlaps to a caller
   assessing competing valuation dates. It uses the same exact enclosures and numerical refusals.
 - `entity_graph::{EntityNodeId, EntityKind, EntityNode, WaterfallEdgeKind, WaterfallEdge, CapitalEntityGraph, EntityDenominatorInput, EntityDenominatorResult, DualEntityEvaluation, JvCapitalCallInput, JvCapitalCallOutcome, FourmilePreferredPath, FourmileOptionInput, FourmileOptionComparison, KibaliWaterfallInput, KibaliWaterfallResult, TwigaWaterfallInput, TwigaWaterfallResult, RekoDiqWaterfallInput, RekoDiqWaterfallResult, LouloGounkotoResetInput, LouloGounkotoResetResult, DivestiturePeriodOutcome, evaluate_dual_entity_delta_nav, evaluate_jv_capital_call, compare_fourmile_vend_in_vs_tolling, evaluate_kibali_waterfall, evaluate_twiga_waterfall, evaluate_reko_diq_waterfall, evaluate_loulo_gounkoto_reset, evaluate_divested_asset_period, barrick_2026_portfolio_graph}` (`BD-314`)
+- `resource::{RESOURCE_NO_CLAIM, MassUnit, GradeUnit, MetalUnit, ResourcePrintedCell, ResourceCategoryRow, CategorySumCheck, ResourceStatementInput, ResourceComponentVerdict, ResourceComponentReport, ResourceStatementReport, RecoveryCard, CutoffMethod, CutoffSolveRequest, CutoffFixedPointReport, ProspectMetal, RegisteredPriceDeckRow, ReasonableProspectsRequest, ReasonableProspectsComparison, tonnes_grade_metal_ratio_factor, check_resource_statement, net_gold_price_usd_per_g, cutoff_fixed_point, e143_barrick_reserve_decks, compare_reasonable_prospects_price}` (`BD-350.S3` / `bd-gqu3.2`)
 
 ## 12. Proof obligations
 - `BD-228` (exact versioned price decks, NSR, royalties, tax known answers): `fiscal::tests::test_versioned_price_decks_nsr_royalties_and_tax_known_answers`.
 - `BD-296` (Kibali & Loulo rows, `Restricted` / `NOT_PUBLISHED`, `$85.5/oz` deck mix flag): `regime::tests::test_country_regimes_kibali_loulo_restricted_not_published_and_deck_mix_flag`.
 - `BD-350.S4` (exact rational half-year enclosures, discounting convention discovery, refusing bracketed IRR): `npv::tests::test_npv_end_year_24_50`, `npv::tests::test_npv_mid_year_all_25_10`, `npv::tests::test_npv_year0_undiscounted_27_57`, `npv::tests::test_printed_25_1_identifies_mid_year_all`, `npv::tests::test_irr_two_sign_changes_never_picks_one`, `npv::tests::test_irr_refuses_not_converged`.
+- `BD-350.S3` (target resource identities, E182 cut-off fixed point, non-clamping refusals, E143 decks, `g/t` vs `oz/st` invariance): `resource::tests::test_e182_trug_cutoff_fixed_point_5_665`, `resource::tests::test_e182_closed_form_equals_root_finder`, `resource::tests::test_cutoff_refuses_on_nonconvergence`, `resource::tests::test_cutoff_refuses_recovery_outside_unit_interval`, `resource::tests::test_old_solve_cutoff_grade_clamp_regression`, `resource::tests::test_tonnes_grade_metal_identity_on_intervals`, `resource::tests::test_category_sum_conflict_certificate`, `resource::tests::test_reasonable_prospects_price_vs_registered_deck`, `resource::tests::test_unit_change_g_per_t_vs_oz_per_st_invariant`.
 - `BD-314` (`CapitalEntityGraph` dual-entity `ΔNAV/share`, Fourmile vend-in vs. tolling, NGM/PV capital call dilution, Kibali/Twiga/Reko Diq waterfalls, Loulo-Gounkoto H1 2026 reset & Tongon divestiture): `entity_graph::tests::test_barrick_portfolio_graph_topology_effective_equity_and_digest_invariance`, `entity_graph::tests::test_dual_entity_delta_nav_and_fourmile_vend_in_vs_tolling`, `entity_graph::tests::test_ngm_and_pv_capital_call_dilution_conservation`, `entity_graph::tests::test_kibali_twiga_and_reko_diq_jv_waterfalls_exact_conservation`, `entity_graph::tests::test_loulo_gounkoto_h1_2026_reset_and_tongon_divestiture_fixtures`.

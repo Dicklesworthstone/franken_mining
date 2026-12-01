@@ -5,6 +5,8 @@
 //! - Injected 8% resource bias must drop to `< 2%` after 12 reconciliation periods.
 //! - Failure forces `FallbackUncalibratedDeclaredOkOnly` (`EvidenceClass::ModelledUncalibrated`).
 
+use std::collections::BTreeSet;
+
 use fmine_core::codec::Encoder;
 use fmine_core::hash::blake3_hash;
 use fmine_evidence::{EvidenceClass, Refusal, RefusalCode};
@@ -81,7 +83,14 @@ pub fn evaluate_gate_strata_g3(input: &GateStrataG3Input) -> Result<GateStrataG3
     }
 
     let mut covered = 0usize;
+    let mut seen_panels = BTreeSet::new();
     for p in &input.panels {
+        if p.panel_id.trim().is_empty() || !seen_panels.insert(p.panel_id.as_str()) {
+            return Err(domain_err(format!(
+                "fmine-estimate::calibration: empty or duplicate panel_id '{}' (distinct panels required)",
+                p.panel_id
+            )));
+        }
         if !p.true_metal_oz.is_finite()
             || !p.interval_p10_oz.is_finite()
             || !p.interval_p90_oz.is_finite()
@@ -116,14 +125,14 @@ pub fn evaluate_gate_strata_g3(input: &GateStrataG3Input) -> Result<GateStrataG3
         EvidenceClass::ModelledUncalibrated
     };
 
-    let mut enc = Encoder::new_frame(*b"G3CL", 1);
-    enc.put_str(&input.benchmark_id);
-    enc.put_u64(n as u64);
-    enc.put_u64(covered as u64);
-    enc.put_u64(empirical_80pct_coverage.to_bits());
-    enc.put_u64(f2_bias_recovery_error.to_bits());
-    enc.put_u8(u8::from(passed));
-    let digest_hex = blake3_hash(&enc.finish()).to_hex();
+    let digest_hex = compute_g3_digest(
+        &input.benchmark_id,
+        n,
+        covered,
+        empirical_80pct_coverage,
+        f2_bias_recovery_error,
+        passed,
+    );
 
     Ok(GateStrataG3Report {
         benchmark_id: input.benchmark_id.clone(),
@@ -142,4 +151,63 @@ pub fn evaluate_gate_strata_g3(input: &GateStrataG3Input) -> Result<GateStrataG3
         execution_authorized: false,
         regulatory_compliance_claim: false,
     })
+}
+
+/// Canonical `G3CL` digest for [`GateStrataG3Report`] integrity verification (`INV-006`).
+#[must_use]
+pub(crate) fn compute_g3_digest(
+    benchmark_id: &str,
+    panel_count: usize,
+    covered_panel_count: usize,
+    empirical_80pct_coverage: f64,
+    f2_bias_recovery_error: f64,
+    passed: bool,
+) -> String {
+    let norm = |x: f64| if x == 0.0 { 0.0 } else { x };
+    let mut enc = Encoder::new_frame(*b"G3CL", 1);
+    enc.put_str(benchmark_id);
+    enc.put_u64(panel_count as u64);
+    enc.put_u64(covered_panel_count as u64);
+    enc.put_u64(norm(empirical_80pct_coverage).to_bits());
+    enc.put_u64(norm(f2_bias_recovery_error).to_bits());
+    enc.put_u8(u8::from(passed));
+    blake3_hash(&enc.finish()).to_hex()
+}
+
+/// Independently verify that a [`GateStrataG3Report`] passed every G3 threshold and matches its
+/// canonical `G3CL` digest (prevents forged/spoofed calibration laundering under `INV-006`).
+#[must_use]
+pub(crate) fn is_verified_passing_g3(g3: &GateStrataG3Report) -> bool {
+    if g3.benchmark_id.trim().is_empty()
+        || g3.panel_count < 50
+        || g3.covered_panel_count > g3.panel_count
+        || g3.verdict != GateStrataG3Verdict::Passed
+        || !g3.coverage_within_target_band
+        || !g3.f2_bias_check_passed
+        || !g3.resource_bias_check_passed
+        || !g3.probabilistic_management_claims_allowed
+        || g3.resulting_evidence_class != EvidenceClass::ModelledCalibrated
+        || g3.reserve_disclosure_claim
+        || g3.execution_authorized
+        || g3.regulatory_compliance_claim
+    {
+        return false;
+    }
+    let expected_cov = (g3.covered_panel_count as f64) / (g3.panel_count as f64);
+    if !(0.72..=0.88).contains(&expected_cov)
+        || (g3.empirical_80pct_coverage - expected_cov).abs() > 1e-12
+        || !g3.f2_bias_recovery_error.is_finite()
+        || g3.f2_bias_recovery_error > 0.02 + 1e-12
+    {
+        return false;
+    }
+    let expected_digest = compute_g3_digest(
+        &g3.benchmark_id,
+        g3.panel_count,
+        g3.covered_panel_count,
+        g3.empirical_80pct_coverage,
+        g3.f2_bias_recovery_error,
+        true,
+    );
+    g3.digest_hex == expected_digest
 }

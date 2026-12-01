@@ -12,7 +12,7 @@ use fmine_belief::spec::{
 };
 use fmine_evidence::{EvidenceClass, Refusal, RefusalCode};
 
-use crate::calibration::{GateStrataG3Report, GateStrataG3Verdict};
+use crate::calibration::{GateStrataG3Report, is_verified_passing_g3};
 use crate::certificate::{EstimationCertificate, SnapshotTriple};
 
 /// Complete inputs to an orchestrated Layer-E estimation run.
@@ -52,11 +52,12 @@ pub fn execute_estimation_run(input: &EstimationRunInput) -> Result<EstimationRu
     let admitted_assay_count =
         check_as_of_decision_assays(&input.belief_spec.cut, &input.assay_candidates)?;
 
-    // 3. Determine calibration status strictly from GATE-STRATA-G3 (INV-006: never self-assert!).
+    // 3. Determine calibration status strictly from a verified GATE-STRATA-G3 report
+    // (INV-006: never self-assert or accept forged G3 structs!).
     let calibrated_by_g3 = input
         .calibration_gate
         .as_ref()
-        .is_some_and(|g3| g3.verdict == GateStrataG3Verdict::Passed);
+        .is_some_and(is_verified_passing_g3);
 
     // Override `tonnage_grade_input.calibrated` strictly with `calibrated_by_g3` so callers
     // cannot launder an uncalibrated ensemble as calibrated!

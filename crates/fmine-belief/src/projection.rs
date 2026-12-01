@@ -2,6 +2,8 @@
 //! Multi-realization `TonnageGradeCertificate` (`INV-014`, `G-STRATA-2`, `G-STRATA-3`,
 //! `G-STRATA-6`) and `ClassificationSupportPack` (`G-STRATA-7`, `INV-002`) (plan §13.3, §13.11).
 
+use std::collections::BTreeSet;
+
 use fmine_claim::SpatialSupport;
 use fmine_core::codec::Encoder;
 use fmine_core::det::sqrt;
@@ -213,13 +215,14 @@ pub fn build_tonnage_grade_certificate(
         });
     }
 
+    let norm = |x: f64| if x == 0.0 { 0.0 } else { x };
     let mut enc = Encoder::new_frame(*b"TGCT", 1);
     enc.put_str(&input.region_id);
     enc.put_u64(m as u64);
     for r in &rows {
-        enc.put_u64(r.cutoff_gpt.to_bits());
-        enc.put_u64(r.tonnes_p50.to_bits());
-        enc.put_u64(r.metal_oz_p50.to_bits());
+        enc.put_u64(norm(r.cutoff_gpt).to_bits());
+        enc.put_u64(norm(r.tonnes_p50).to_bits());
+        enc.put_u64(norm(r.metal_oz_p50).to_bits());
     }
     let digest_hex = blake3_hash(&enc.finish()).to_hex();
 
@@ -290,12 +293,19 @@ pub fn build_classification_support_pack(
         ));
     }
     let mut extrapolated_block_ids = Vec::new();
+    let mut seen_block_ids = BTreeSet::new();
     let mut sum_ke = 0.0_f64;
     let mut sum_sr = 0.0_f64;
     let mut sum_sp = 0.0_f64;
     let mut included = 0usize;
 
     for b in &input.blocks {
+        if b.block_id.trim().is_empty() || !seen_block_ids.insert(b.block_id.as_str()) {
+            return Err(domain_err(format!(
+                "fmine-belief::projection: empty or duplicate block_id '{}'",
+                b.block_id
+            )));
+        }
         if !b.kriging_efficiency.is_finite()
             || !b.slope_of_regression.is_finite()
             || !b.drill_spacing_over_range.is_finite()

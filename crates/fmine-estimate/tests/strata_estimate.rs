@@ -183,6 +183,24 @@ fn test_bd268_gate_strata_g3_calibration_pass_and_uncalibrated_fallback() {
         small_err.code,
         RefusalCode::OutsidePhysicalDomain109.as_str()
     );
+    // Duplicate panel_id inflation must refuse (cannot inflate 50 panels via repeated IDs).
+    let dup_panels: Vec<PanelIntervalCheck> = (0..50)
+        .map(|_| PanelIntervalCheck {
+            panel_id: "DUP-PANEL".to_string(),
+            true_metal_oz: 100.0,
+            interval_p10_oz: 80.0,
+            interval_p90_oz: 120.0,
+        })
+        .collect();
+    let dup_err = evaluate_gate_strata_g3(&GateStrataG3Input {
+        benchmark_id: "DUP-IDS".to_string(),
+        panels: dup_panels,
+        injected_f2_bias: 0.05,
+        recovered_f2_bias: 0.05,
+        post_12_period_residual_resource_bias: 0.0,
+    })
+    .expect_err("duplicate panel IDs must refuse");
+    assert_eq!(dup_err.code, RefusalCode::OutsidePhysicalDomain109.as_str());
 }
 
 #[test]
@@ -204,6 +222,32 @@ fn test_bd269_gate_strata_g5_qp_replay_anti_laundering_and_inv_016_lookahead() {
     );
     assert!(!run1.certificate.reserve_disclosure_claim);
 
+    // 1b. A forged GateStrataG3Report (spoofed digest / verdict) must NOT launder ModelledCalibrated!
+    let mut forged_in = base_in.clone();
+    forged_in.calibration_gate = Some(fmine_estimate::calibration::GateStrataG3Report {
+        benchmark_id: "FORGED".to_string(),
+        panel_count: 50,
+        covered_panel_count: 40,
+        empirical_80pct_coverage: 0.80,
+        coverage_within_target_band: true,
+        f2_bias_recovery_error: 0.0,
+        f2_bias_check_passed: true,
+        resource_bias_check_passed: true,
+        verdict: GateStrataG3Verdict::Passed,
+        resulting_evidence_class: EvidenceClass::ModelledCalibrated,
+        probabilistic_management_claims_allowed: true,
+        digest_hex: "00".repeat(32), // forged digest!
+        reserve_disclosure_claim: false,
+        execution_authorized: false,
+        regulatory_compliance_claim: false,
+    });
+    let forged_run = execute_estimation_run(&forged_in).expect("forged run downgrades");
+    assert!(!forged_run.calibrated_by_g3);
+    assert_eq!(
+        forged_run.certificate.evidence_class,
+        EvidenceClass::ModelledUncalibrated
+    );
+
     // 2. GATE-STRATA-G5 independent QP replay matches bit-identically.
     let replay_ok = verify_qp_replay(&ReplayVerificationInput {
         original: run1.certificate.clone(),
@@ -217,11 +261,21 @@ fn test_bd269_gate_strata_g5_qp_replay_anti_laundering_and_inv_016_lookahead() {
     let mut tampered = run1.certificate.clone();
     tampered.certificate_digest_hex = "ff".repeat(32);
     let tamper_err = verify_qp_replay(&ReplayVerificationInput {
-        original: run1.certificate,
+        original: run1.certificate.clone(),
         replayed: tampered,
     })
     .expect_err("tampered replay must refuse FMINE-REF-502");
     assert_eq!(tamper_err.code, RefusalCode::StaleAnchor502.as_str());
+
+    // 3b. Silent field tampering in `replayed` (keeping old digest string) must ALSO refuse FMINE-REF-502!
+    let mut field_tampered = run1.certificate.clone();
+    field_tampered.admitted_assay_count += 1;
+    let field_err = verify_qp_replay(&ReplayVerificationInput {
+        original: run1.certificate,
+        replayed: field_tampered,
+    })
+    .expect_err("mutated replayed payload with unchanged digest string must refuse FMINE-REF-502");
+    assert_eq!(field_err.code, RefusalCode::StaleAnchor502.as_str());
 
     // 4. INV-016 lookahead assay refused with FMINE-REF-108 before projection runs.
     let lookahead_in = sample_run_input(t0, t0 + 20_000, t0 + 50_000);

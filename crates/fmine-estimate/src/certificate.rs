@@ -104,7 +104,7 @@ pub fn verify_qp_replay(
             "GATE-STRATA-G5: replayed SnapshotTriple differs from original certificate snapshot",
         ));
     }
-    let expected = EstimationCertificate::compute_digest(
+    let expected_orig = EstimationCertificate::compute_digest(
         &input.original.run_id,
         &input.original.snapshot,
         input.original.belief_spec_hash,
@@ -112,21 +112,36 @@ pub fn verify_qp_replay(
         &input.original.tonnage_grade.digest_hex,
         input.original.evidence_class == EvidenceClass::ModelledCalibrated,
     );
-    if input.original.certificate_digest_hex != expected
-        || input.replayed.certificate_digest_hex != expected
+    let expected_replayed = EstimationCertificate::compute_digest(
+        &input.replayed.run_id,
+        &input.replayed.snapshot,
+        input.replayed.belief_spec_hash,
+        input.replayed.admitted_assay_count,
+        &input.replayed.tonnage_grade.digest_hex,
+        input.replayed.evidence_class == EvidenceClass::ModelledCalibrated,
+    );
+    if input.original.certificate_digest_hex != expected_orig
+        || input.replayed.certificate_digest_hex != expected_replayed
+        || expected_orig != expected_replayed
     {
         return Err(Refusal::new(
             RefusalCode::StaleAnchor502,
             format!(
-                "GATE-STRATA-G5: QP replay digest mismatch (original={}, replayed={}, recomputed={expected})",
+                "GATE-STRATA-G5: QP replay digest mismatch (original={}, replayed={}, recomputed_orig={expected_orig}, recomputed_replayed={expected_replayed})",
                 input.original.certificate_digest_hex, input.replayed.certificate_digest_hex
             ),
         ));
     }
-    if input.original.reserve_disclosure_claim || input.replayed.reserve_disclosure_claim {
+    if input.original.reserve_disclosure_claim
+        || input.replayed.reserve_disclosure_claim
+        || input.original.execution_authorized
+        || input.replayed.execution_authorized
+        || input.original.regulatory_compliance_claim
+        || input.replayed.regulatory_compliance_claim
+    {
         return Err(Refusal::new(
             RefusalCode::StaleAnchor502,
-            "INV-002: EstimationCertificate cannot assert reserve_disclosure_claim = true",
+            "INV-002: EstimationCertificate cannot assert reserve/execution/compliance claim flags",
         ));
     }
 
@@ -134,7 +149,7 @@ pub fn verify_qp_replay(
         run_id: input.original.run_id.clone(),
         snapshot_matches: true,
         digest_matches: true,
-        certificate_digest_hex: expected,
+        certificate_digest_hex: expected_orig,
         reserve_disclosure_claim: false,
         execution_authorized: false,
         regulatory_compliance_claim: false,

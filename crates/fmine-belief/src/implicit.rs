@@ -197,14 +197,15 @@ pub fn fit_implicit_rbf(input: &ImplicitRbfInput) -> Result<ImplicitRbfModel, Re
         }
     }
 
+    let norm = |x: f64| if x == 0.0 { 0.0 } else { x };
     let mut enc = Encoder::new_frame(*b"IRBF", 1);
     enc.put_str(&input.surface_id);
     enc.put_u64(m as u64);
     for &w in &rbf_weights {
-        enc.put_u64(w.to_bits());
+        enc.put_u64(norm(w).to_bits());
     }
     for &c in &poly_coeffs {
-        enc.put_u64(c.to_bits());
+        enc.put_u64(norm(c).to_bits());
     }
     let digest_hex = blake3_hash(&enc.finish()).to_hex();
 

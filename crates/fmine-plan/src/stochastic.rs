@@ -13,6 +13,8 @@
 //! - `reserve_disclosure_claim`, `execution_authorized`, and `regulatory_compliance_claim` are
 //!   permanently `false` (`INV-002`).
 
+use std::collections::BTreeSet;
+
 use fmine_core::codec::Encoder;
 use fmine_core::det::sqrt;
 use fmine_core::hash::blake3_hash;
@@ -175,12 +177,14 @@ pub fn evaluate_stochastic_lom(input: &StochasticLomInput) -> Result<StochasticL
     // Compute per-plan per-realization NPV matrix `npvs[plan_idx][realization_idx]`.
     let mut npvs: Vec<Vec<f64>> = Vec::with_capacity(input.candidate_plans.len());
     let mut plan_distributions = Vec::with_capacity(input.candidate_plans.len());
+    let mut seen_plan_ids = BTreeSet::new();
 
     for plan in &input.candidate_plans {
-        if plan.plan_id.trim().is_empty() {
-            return Err(domain_err(
-                "fmine-plan::stochastic: plan_id must be non-empty",
-            ));
+        if plan.plan_id.trim().is_empty() || !seen_plan_ids.insert(plan.plan_id.as_str()) {
+            return Err(domain_err(format!(
+                "fmine-plan::stochastic: empty or duplicate plan_id '{}'",
+                plan.plan_id
+            )));
         }
         if plan.realization_period_cashflows_usd.len() != m {
             return Err(domain_err(format!(
@@ -259,15 +263,16 @@ pub fn evaluate_stochastic_lom(input: &StochasticLomInput) -> Result<StochasticL
     let vss = paired_ci95(&vss_diffs);
     let evpi = paired_ci95(&evpi_diffs);
 
+    let norm = |x: f64| if x == 0.0 { 0.0 } else { x };
     let mut enc = Encoder::new_frame(*b"SLOM", 1);
     enc.put_str(&input.study_id);
     enc.put_u64(m as u64);
     enc.put_str(&plan_distributions[det_idx].plan_id);
     enc.put_str(&plan_distributions[best_idx].plan_id);
-    enc.put_u64(eev_usd.to_bits());
-    enc.put_u64(rp_usd.to_bits());
-    enc.put_u64(ws_usd.to_bits());
-    enc.put_u64(vss.mean_usd.to_bits());
+    enc.put_u64(norm(eev_usd).to_bits());
+    enc.put_u64(norm(rp_usd).to_bits());
+    enc.put_u64(norm(ws_usd).to_bits());
+    enc.put_u64(norm(vss.mean_usd).to_bits());
     let digest_hex = blake3_hash(&enc.finish()).to_hex();
 
     Ok(StochasticLomReport {

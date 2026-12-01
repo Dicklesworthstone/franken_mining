@@ -9,12 +9,13 @@ Bedrock's S1 offline-first site-to-enterprise replication and anti-entropy layer
 - `residency_plan` (`BD-107`): pre-transfer residency planner refusing disallowed exports with `FMINE-REF-303` before any bytes move;
 - `gluing` (`BD-108`): cross-cell anchor gluing gate (`INV-012`, `F12`) blocking publication on dangling references;
 - `receipt` (`BD-106`): durable `OB-SEAL` chunk receipts (`FMNE` + `OBSR`) enforcing request -> drain -> finalize and hard-kill resumability without ATP 0.6.0 journaling (`S3(e)`).
+- `catchup` (`BD-267`, `GATE-SYNC-02`): multi-site (`>= 2` sites) 7-day partition catch-up verifier replaying real `Mmr`, `VersionVector`, `WantHaveManifest`, and RFC 6962 `SyncCert` wire round-trips under exact integer `10 Mbit/s` / `50%` availability link-window accounting (`<= 7,200 s` budget).
 
 - **Crate:** `fmine-sync`
 - **Layer:** S1
 - **Subsystem:** Bedrock
 - **LOC budget:** 16,000 planned / 18,000 ceiling
-- **Allowed Module Families:** `["manifest", "transport", "version_vector", "sync_cert", "residency_plan", "gluing", "receipt"]`
+- **Allowed Module Families:** `["manifest", "transport", "version_vector", "sync_cert", "residency_plan", "gluing", "receipt", "catchup"]`
 
 ## 2. Inputs
 - `CasManifest` and `CasStore` from `fmine-object` (`FMT-CAS-1`).
@@ -30,6 +31,7 @@ Bedrock's S1 offline-first site-to-enterprise replication and anti-entropy layer
 - `ResidencySyncPlan` (`residency_plan.rs`).
 - `GluingGateDecision` (`gluing.rs`).
 - `ObSealReceipt`, `ResumableTransfer`, and `QuiescenceProof` (`receipt.rs`).
+- `IntermittentLinkProfile`, `MultiSiteCatchupInput`, `MultiSiteCatchupReport` (`catchup.rs`, `BD-267`, `GATE-SYNC-02`).
 
 ## 4. Invariants
 - **GB-36 plain manifest superiority (`BD-104`):** `WantHaveManifest` encodes a 2,048-chunk (8 GiB block model) manifest in ~64 KiB against a ~0.94 MB Merkle set-diff at 30% change rate, and 12-cell version-vector anti-entropy in ~9.5 KB (`test_chunk_want_have_anti_entropy_and_gb36_wire_sizes`).
@@ -49,7 +51,7 @@ Bedrock's S1 offline-first site-to-enterprise replication and anti-entropy layer
 - `FMINE-REF-506` (`InputMissingOrUnreadable506`, exit 5): CAS missing chunk or storage I/O refusal.
 
 ## 6. Determinism class
-- `src/lib.rs`, `src/manifest.rs`, `src/transport.rs`, `src/version_vector.rs`, `src/sync_cert.rs`, `src/residency_plan.rs`, `src/gluing.rs`: `BitwisePortable`.
+- `src/lib.rs`, `src/manifest.rs`, `src/transport.rs`, `src/version_vector.rs`, `src/sync_cert.rs`, `src/residency_plan.rs`, `src/gluing.rs`, `src/catchup.rs`: `BitwisePortable`.
 - `src/receipt.rs`: `Exact` (interacts with `CasStore` filesystem persistence).
 
 ## 7. Evidence class of outputs
@@ -83,6 +85,7 @@ Replication manifests, sync certificates, residency plans, and transfer receipts
 - `residency_plan::{SyncTransferItem, PlannedTransfer, ResidencySyncPlan, plan_residency_filtered_sync}`
 - `gluing::{GluingGateDecision, check_anchor_publish_gluing}`
 - `receipt::{TAG_OB_SEAL_RECEIPT, TransferPhase, ObSealReceipt, QuiescenceProof, ResumableTransfer}`
+- `catchup::{GATE_SYNC_02_MAX_SECONDS, GATE_SYNC_02_PARTITION_DAYS, GATE_SYNC_02_NOMINAL_BPS, IntermittentLinkProfile, SiteCellPartitionWorkload, SitePartitionWorkload, MultiSiteCatchupInput, CellCatchupReport, SiteCatchupReport, MultiSiteCatchupReport, run_multi_site_catchup}` (`BD-267`)
 
 ## 12. Proof obligations
 - `BD-104` (`GB-36` wire sizes): `test_chunk_want_have_anti_entropy_and_gb36_wire_sizes` (`src/manifest.rs`).
@@ -91,3 +94,4 @@ Replication manifests, sync certificates, residency plans, and transfer receipts
 - `BD-107` (`FMINE-REF-303`): `test_residency_planner_refuses_disallowed_transfer_before_bytes_move_fmine_ref_303` (`src/residency_plan.rs`).
 - `INV-012` (`BD-108`): `test_gluing_gate_blocks_anchor_publish_on_dangling_cross_cell_ref` (`src/gluing.rs`).
 - `PO-BED-3` / `S3(e)` (`BD-106`): `test_ob_seal_chunk_receipts_resume_after_hard_kill_request_drain_finalize` (`src/receipt.rs`).
+- `BD-267` (`GATE-SYNC-02` 2-site 7-day catch-up at 10 Mbit/s & 50% availability, honest overload failure, single-site & F6 epoch-divergence refusals): `catchup::tests::test_gate_sync_02_two_sites_7day_partition_catchup_under_2h_at_10mbit_50pct`, `catchup::tests::test_gate_sync_02_honestly_fails_when_backlog_exceeds_2h_physics_envelope`, `catchup::tests::test_gate_sync_02_refuses_single_site_and_epoch_divergence`.
