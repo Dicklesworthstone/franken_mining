@@ -9,6 +9,7 @@
 //! - [`gluing`]: cross-cell anchor publication gluing gate (`BD-108`, `INV-012`, `F12`);
 //! - [`receipt`]: durable `OB-SEAL` chunk receipts and hard-kill resume (`BD-106`, `PO-BED-3`, `S3(e)`).
 
+pub mod catchup;
 pub mod gluing;
 pub mod manifest;
 pub mod receipt;
