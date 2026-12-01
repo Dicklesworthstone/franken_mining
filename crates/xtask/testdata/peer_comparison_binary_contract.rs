@@ -96,3 +96,55 @@ fn capital_peer_binary_preserves_amounts_and_refuses_changed_timing() {
         );
     }
 }
+
+#[test]
+fn e2e_compare_script_runs_synthetic_claims_ranks_and_refusals_against_binary() {
+    struct RemoveOnDrop(PathBuf);
+    impl Drop for RemoveOnDrop {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+
+    let binary = env!("CARGO_BIN_EXE_fmine");
+    let workspace_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .expect("workspace root");
+    let script = workspace_root.join("scripts/e2e/compare.sh");
+    let log_guard = RemoveOnDrop(std::env::temp_dir().join(format!(
+        "fmine-compare-e2e-log-{}-{}.ndjson",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    )));
+    let output = std::process::Command::new("bash")
+        .arg(&script)
+        .env("FMINE_BIN", binary)
+        .env("FMINE_COMPARE_LOG", &log_guard.0)
+        .output()
+        .expect("execute scripts/e2e/compare.sh");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let log_text = fs::read_to_string(&log_guard.0).unwrap_or_default();
+    assert!(
+        output.status.success(),
+        "scripts/e2e/compare.sh failed: status={:?}\nstdout={stdout}\nstderr={stderr}",
+        output.status.code()
+    );
+    assert!(
+        stdout.contains("\"script\":\"scripts/e2e/compare.sh\"")
+            && stdout.contains("\"status\":\"ok\""),
+        "unexpected summary stdout: {stdout}"
+    );
+    let ndjson_lines: Vec<&str> = log_text.lines().filter(|l| !l.trim().is_empty()).collect();
+    assert_eq!(
+        ndjson_lines.len(),
+        10,
+        "expected 4 peer_rank + 4 claim_check + 2 refusal_check NDJSON lines, got:\n{log_text}"
+    );
+    assert!(log_text.contains("\"verdict\": \"indeterminate\""));
+    assert!(log_text.contains("\"verdict\": \"supported\""));
+    assert!(log_text.contains("\"verdict\": \"unsupported\""));
+    assert!(log_text.contains("\"refusal_code\": \"FMINE-REF-105\""));
+    assert!(log_text.contains("\"refusal_code\": \"FMINE-REF-104\""));
+}

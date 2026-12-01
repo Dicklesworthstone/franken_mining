@@ -676,3 +676,265 @@ fn copper_peer_sources_never_infer_metal_units_denominator_or_c1_identity() {
             .contains("missing definition field royalties")
     );
 }
+
+/// BD-355 acceptance criteria 1 & 3 (seeded Philox property test):
+/// 1. Across randomized multi-peer closed rounding boxes and all 8 metrics, every sampled true
+///    value vector inside the boxes yields competition ranks contained in each peer's rank bounds,
+///    and every Supported/Unsupported verdict holds uniformly over all sampled interior vectors.
+/// 2. Whenever any peer differs on any definition field with no registered bridge, comparison
+///    always refuses (`FMINE-REF-105`), naming the differing field. Attempting to restate the
+///    mismatched peer onto one basis in-place (`FMINE-REF-507`), injecting an unbridged bridge
+///    tag (`FMINE-REF-104`), or dropping the mismatched peer (`FMINE-REF-202`) never turns a
+///    refusal into a verdict.
+#[test]
+fn property_true_rank_containment_and_unbridged_definition_refusal_invariance() {
+    use fmine_core::rand::{PhiloxStream, RngKey};
+
+    let mut rng = PhiloxStream::new(RngKey {
+        seed_root: 0x00BD_3551,
+        partition: 0,
+        domain: 0,
+        var_group: 0,
+        realization: 0,
+        brick: 0,
+    });
+    let metrics = [
+        Metric::Aisc,
+        Metric::GoldProduction,
+        Metric::CopperProduction,
+        Metric::CopperC1,
+        Metric::CopperAisc,
+        Metric::CapexTotal,
+        Metric::CapexSustaining,
+        Metric::CapexProject,
+    ];
+    let alt_value = |field: &str, current: &str| -> &'static str {
+        match field {
+            "ownership" => {
+                if current == "attributable" {
+                    "full"
+                } else {
+                    "attributable"
+                }
+            }
+            "operations" => {
+                if current == "all" {
+                    "continuing"
+                } else {
+                    "all"
+                }
+            }
+            "allocation" => {
+                if current == "by_product" {
+                    "co_product"
+                } else {
+                    "by_product"
+                }
+            }
+            "credits" => {
+                if current == "separate_line" {
+                    "excluded"
+                } else {
+                    "separate_line"
+                }
+            }
+            "reclamation" => {
+                if current == "operating_only" {
+                    "all_sites"
+                } else {
+                    "operating_only"
+                }
+            }
+            "accounting" => {
+                if current == "as_reported" {
+                    "historical_cost"
+                } else {
+                    "as_reported"
+                }
+            }
+            "timing" => {
+                if current == "cash" {
+                    "accrual"
+                } else {
+                    "cash"
+                }
+            }
+            _ => {
+                if current == "included" {
+                    "excluded"
+                } else {
+                    "included"
+                }
+            }
+        }
+    };
+
+    for trial in 0..200_usize {
+        let metric = metrics[trial % metrics.len()];
+        let n = 2 + (rng.next_u64() as usize % 7); // 2..=8 peers
+        let mut inputs = Vec::with_capacity(n);
+        let mut boxes = Vec::with_capacity(n);
+        for idx in 0..n {
+            let issuer = format!("synth_{idx}");
+            let base = if metric.is_production() {
+                (rng.next_u64() % 5_000) as i128
+            } else {
+                (rng.next_u64() % 5_000) as i128 - 1_000
+            };
+            let width = (rng.next_u64() % 120) as i128; // half-width in tenths
+            let lo = Rat::new(base * 10, 10).unwrap();
+            let hi = Rat::new(base * 10 + width, 10).unwrap();
+            let raw = supplied(&issuer, metric, "100");
+            let mut val = raw.value.clone();
+            val.interval = Interval {
+                lo,
+                hi,
+                lo_strict: false,
+                hi_strict: false,
+            };
+            inputs.push(rebind(&raw, val));
+            boxes.push((base * 10, base * 10 + width));
+        }
+
+        let claim_idx = rng.next_u64() as usize % n;
+        let claim_order = if rng.next_u64() % 2 == 0 {
+            RankOrder::Lowest
+        } else {
+            RankOrder::Highest
+        };
+        let claim_at_most = 1 + (rng.next_u64() as usize % n);
+        let mut req = request(&inputs);
+        req.claim = Some(RankClaim {
+            issuer: format!("synth_{claim_idx}"),
+            order: claim_order,
+            at_most: claim_at_most,
+        });
+
+        let report = compare(&req, &inputs).expect("matching definitions compare");
+        report.claim.check_id().expect("valid derived Claim id");
+        let verdict = report.claim.value.verdict.expect("claim verdict present");
+
+        // Sample 16 true value vectors inside [lo_i, hi_i]: all-lo, all-hi, midpoints, and random interior points.
+        for sample in 0..16_usize {
+            let true_vals: Vec<i128> = boxes
+                .iter()
+                .map(|&(lo10, hi10)| match sample {
+                    0 => lo10 * 2,
+                    1 => hi10 * 2,
+                    2 => lo10 + hi10,
+                    _ => {
+                        let span = (hi10 - lo10) * 2;
+                        if span == 0 {
+                            lo10 * 2
+                        } else {
+                            lo10 * 2 + (rng.next_u64() as i128 % (span + 1))
+                        }
+                    }
+                })
+                .collect();
+
+            for j in 0..n {
+                let true_asc = 1 + true_vals.iter().filter(|&&v| v < true_vals[j]).count();
+                let true_desc = 1 + true_vals.iter().filter(|&&v| v > true_vals[j]).count();
+                let peer = &report.claim.value.peers[j];
+                assert!(
+                    (peer.ascending.min..=peer.ascending.max).contains(&true_asc),
+                    "trial {trial} sample {sample} peer {j}: true asc {true_asc} outside {:?}",
+                    peer.ascending
+                );
+                assert!(
+                    (peer.descending.min..=peer.descending.max).contains(&true_desc),
+                    "trial {trial} sample {sample} peer {j}: true desc {true_desc} outside {:?}",
+                    peer.descending
+                );
+                if j == claim_idx {
+                    let true_rank = match claim_order {
+                        RankOrder::Lowest => true_asc,
+                        RankOrder::Highest => true_desc,
+                    };
+                    match verdict {
+                        Verdict::Supported => assert!(
+                            true_rank <= claim_at_most,
+                            "trial {trial}: Supported violated by true rank {true_rank} > {claim_at_most}"
+                        ),
+                        Verdict::Unsupported => assert!(
+                            true_rank > claim_at_most,
+                            "trial {trial}: Unsupported violated by true rank {true_rank} <= {claim_at_most}"
+                        ),
+                        Verdict::Indeterminate => {}
+                    }
+                }
+            }
+        }
+
+        // Property B: pick any variable definition field and introduce a mismatch on a non-zero peer.
+        let mutable_fields: Vec<&str> = inputs[0]
+            .value
+            .definition
+            .fields
+            .keys()
+            .map(String::as_str)
+            .filter(|k| !matches!(*k, "metric" | "scope" | "metal" | "denominator"))
+            .collect();
+        let field = mutable_fields[rng.next_u64() as usize % mutable_fields.len()];
+        let target_idx = 1 + (rng.next_u64() as usize % (n - 1));
+        let mut mismatched = inputs.clone();
+        let current_val = mismatched[target_idx].value.definition.fields[field].clone();
+        let new_val = alt_value(field, &current_val);
+        let mut altered_val = mismatched[target_idx].value.clone();
+        altered_val
+            .definition
+            .fields
+            .insert(field.into(), new_val.into());
+        mismatched[target_idx] = rebind(&mismatched[target_idx], altered_val);
+
+        let err = compare(&req, &mismatched).expect_err("definition mismatch must refuse");
+        assert_eq!(err.code, "FMINE-REF-105", "trial {trial}: {err}");
+        assert!(
+            err.what.contains(&format!("definition mismatch {field}")),
+            "trial {trial}: refusal must name field {field}, got {}",
+            err.what
+        );
+
+        // Unbridged restatement attempt 1: silently overwriting PeerReading.definition without a
+        // cited bridge/canonical source re-binding must refuse (FMINE-REF-507), never emit a verdict.
+        let mut forged_restate = mismatched.clone();
+        forged_restate[target_idx]
+            .value
+            .definition
+            .fields
+            .insert(field.into(), current_val);
+        let forged_err =
+            compare(&req, &forged_restate).expect_err("unbridged in-place restatement must refuse");
+        assert_eq!(
+            forged_err.code, "FMINE-REF-507",
+            "trial {trial}: {forged_err}"
+        );
+
+        // Unbridged restatement attempt 2: injecting a bridge/restatement key into transcription basis
+        // must refuse at source::bind (FMINE-REF-104).
+        let mut bridged_row = row(&format!("synth_{target_idx}"), metric, "100");
+        bridged_row.basis.push_str(";bridge=transferred");
+        let bridge_err = source::bind(
+            &format!("synth_{target_idx}"),
+            metric,
+            2030,
+            &document(&format!("synth_{target_idx}")),
+            &bridged_row,
+            EvidenceClass::Assumed,
+        )
+        .expect_err("unbridged transferred bridge tag must refuse");
+        assert_eq!(
+            bridge_err.code, "FMINE-REF-104",
+            "trial {trial}: {bridge_err}"
+        );
+
+        // Unbridged restatement attempt 3: dropping the incompatible peer to leave a uniform subset
+        // against the declared request must refuse (FMINE-REF-202).
+        let mut dropped = mismatched;
+        dropped.remove(target_idx);
+        let drop_err =
+            compare(&req, &dropped).expect_err("dropping mismatched peer must refuse whole set");
+        assert_eq!(drop_err.code, "FMINE-REF-202", "trial {trial}: {drop_err}");
+    }
+}
