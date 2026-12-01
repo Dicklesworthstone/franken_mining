@@ -144,8 +144,9 @@ fn test_bd307_bd320_loulo_paste_degradation_g_head_7_fmine_ref_504_and_dilution_
 
 #[test]
 fn test_bd307_kibali_hoist_factors_and_drc_wa_ventilation_standard() {
-    // Kibali hoist (E231-E232): 34 skips/h x 14.8 t x 8760 h x 0.90 = 3.968 Mtpa vs stated 3.2 Mtpa
-    // -> implied additional factor ≈ 0.806; 2028 demand 3.5 Mt/yr triggers hoist upgrade dependency!
+    // Kibali hoist (E231-E232): 34 skips/h x 14.8 t x 8760 h x 0.90 = 3.9672288 Mt (3.97 Mt) vs
+    // stated 3.2 Mtpa -> implied additional factor = 0.806608 (≈ 0.81); 2028 demand 3.5 Mt/yr
+    // triggers hoist upgrade dependency!
     let hoist = evaluate_shaft_hoist_capacity(&ShaftHoistCapacityInput {
         site_id: "KIBALI-SYNTH".to_string(),
         shaft_id: "KCD-SHAFT-1".to_string(),
@@ -160,8 +161,8 @@ fn test_bd307_kibali_hoist_factors_and_drc_wa_ventilation_standard() {
         registered_upgrade_project_id: Some("CAPEX-KIB-HOIST-2028".to_string()),
     })
     .expect("Kibali hoist");
-    assert!((hoist.effective_annual_mtpa - 3.968_025_6).abs() < 1e-4);
-    assert!((hoist.implied_additional_factor.unwrap() - 0.8064).abs() < 1e-3);
+    assert!((hoist.effective_annual_mtpa - 3.967_228_8).abs() < 1e-6);
+    assert!((hoist.implied_additional_factor.unwrap() - (3.2 / 3.967_228_8)).abs() < 1e-6);
     assert!(hoist.requires_hoist_upgrade_dependency);
     assert!(hoist.upgrade_dependency_registered);
     assert!(!hoist.execution_authorized);
