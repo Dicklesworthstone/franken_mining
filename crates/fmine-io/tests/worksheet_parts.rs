@@ -271,6 +271,46 @@ fn production_sheet(cells: &str) -> Vec<u8> {
 }
 
 #[test]
+fn an_unclosed_cell_refuses_instead_of_truncating_or_swallowing_the_sheet() {
+    for (suffix, locator) in [
+        (r#"<c r="B1""#, "Production cell 2"),
+        (r#"<c r="B1"><v>2</v>"#, "Production!B1"),
+        (
+            r#"<c r="B1"><v>2</v><c r="C1"><v>3</v></c>"#,
+            "Production!B1",
+        ),
+    ] {
+        let bytes = production_sheet(&format!(r#"<c r="A1"><v>1</v></c>{suffix}"#));
+        let err = Workbook::from_bytes("fixture.xlsx", &bytes).unwrap_err();
+        assert!(err.to_string().contains(locator), "{err}");
+    }
+}
+
+#[test]
+fn ambiguous_cell_attributes_refuse_even_when_a_cell_is_empty() {
+    for attributes in [
+        r#"r="B1" r="C1""#,
+        r#"r="B1" t="n" t="b""#,
+        r#"r="B1" s="0" s="1""#,
+    ] {
+        let bytes = production_sheet(&format!("<c {attributes}/>"));
+        let err = Workbook::from_bytes("fixture.xlsx", &bytes).unwrap_err();
+        assert!(err.to_string().contains("Production!B1"), "{err}");
+        assert!(err.to_string().contains("duplicate attribute"), "{err}");
+    }
+}
+
+#[test]
+fn a_quoted_angle_bracket_and_closing_tag_space_preserve_cells() {
+    let bytes =
+        production_sheet(r#"<c r="A1" vm="0" t="n"><v>42</v></c ><c r="B1" note=">"><v>7</v></c>"#);
+    let book = Workbook::from_bytes("fixture.xlsx", &bytes).unwrap();
+    let sheet = book.sheet("Production").unwrap();
+    assert_eq!(sheet.cell(1, 1).unwrap().number_text.as_deref(), Some("42"));
+    assert_eq!(sheet.cell(1, 2).unwrap().number_text.as_deref(), Some("7"));
+}
+
+#[test]
 fn a_cell_the_scanner_cannot_place_or_type_refuses_with_its_locator() {
     for (cells, locator) in [
         // Two values for one cell: keeping either one is a guess.

@@ -743,11 +743,13 @@ fn parse_worksheet_cells(
     let mut pos = 0;
     while let Some(c_idx) = find_cell_tag(&xml[pos..]) {
         let abs_c = pos + c_idx;
-        let Some(gt) = xml[abs_c..].find('>') else {
-            break;
-        };
-        let open_tag = &xml[abs_c..abs_c + gt + 1];
         ordinal += 1;
+        let gt = cell_opening_end(&xml[abs_c..]).ok_or_else(|| {
+            IoError::Xml(format!(
+                "{sheet_name} cell {ordinal}: unterminated opening tag"
+            ))
+        })?;
+        let open_tag = &xml[abs_c..abs_c + gt + 1];
         let Some((cell_ref, (row, col))) = extract_attr_exact(open_tag, "r")
             .and_then(|r| parse_a1_ref(&r).map(|coord| (r, coord)))
         else {
@@ -755,24 +757,37 @@ fn parse_worksheet_cells(
                 "{sheet_name} cell {ordinal}: no usable cell reference"
             )));
         };
+        let locator = format!("{sheet_name}!{cell_ref}");
+        let attrs = workbook_attributes(open_tag, &locator)?;
         if !placed.insert((row, col)) {
-            return Err(IoError::Xml(format!(
-                "{sheet_name}!{cell_ref}: repeated cell reference"
-            )));
+            return Err(IoError::Xml(format!("{locator}: repeated cell reference")));
         }
         if open_tag.ends_with("/>") {
             pos = abs_c + gt + 1;
             continue;
         }
         let body_start = abs_c + gt + 1;
-        let Some(c_close) = xml[body_start..].find("</c>") else {
-            break;
-        };
-        let c_body = &xml[body_start..body_start + c_close];
-        pos = body_start + c_close + 4;
+        let rest = &xml[body_start..];
+        let (close, remaining) = rest
+            .match_indices("</c")
+            .find_map(|(at, tag)| {
+                rest[at + tag.len()..]
+                    .trim_start_matches(is_xml_space)
+                    .strip_prefix('>')
+                    .map(|after| (at, after))
+            })
+            .ok_or_else(|| IoError::Xml(format!("{locator}: missing closing cell tag")))?;
+        let c_body = &rest[..close];
+        if find_cell_tag(c_body).is_some() {
+            return Err(IoError::Xml(format!(
+                "{locator}: another cell starts before this cell closes"
+            )));
+        }
+        pos = xml.len() - remaining.len();
 
-        let cell_type = extract_attr_exact(open_tag, "t").unwrap_or_default();
-        let style = extract_attr_exact(open_tag, "s")
+        let cell_type = attrs.get("t").map_or("", String::as_str);
+        let style = attrs
+            .get("s")
             .map(|s| {
                 s.parse::<u32>().map_err(|_| {
                     IoError::Xml(format!(
@@ -791,7 +806,7 @@ fn parse_worksheet_cells(
         );
 
         let mut number_text = None;
-        let value = match cell_type.as_str() {
+        let value = match cell_type {
             "s" => {
                 let s = raw_v
                     .trim_matches(is_xml_space)
@@ -856,6 +871,22 @@ fn parse_worksheet_cells(
     Ok(cells)
 }
 
+/// End of a cell's opening tag, allowing `>` in quoted attribute values.
+fn cell_opening_end(tag: &str) -> Option<usize> {
+    let mut quote = None;
+    for (at, byte) in tag.bytes().enumerate().skip(2) {
+        match quote {
+            _ if byte == b'<' => return None,
+            Some(open) if byte == open => quote = None,
+            Some(_) => {}
+            None if matches!(byte, b'\'' | b'"') => quote = Some(byte),
+            None if byte == b'>' => return Some(at),
+            None => {}
+        }
+    }
+    None
+}
+
 /// The offset of the next `<c` start tag: the name followed by whitespace, `>` or `/`, so `<col` and `<cfRule`
 /// do not match and a line-wrapped `<c\n r=…>` does.
 fn find_cell_tag(xml: &str) -> Option<usize> {
@@ -863,6 +894,7 @@ fn find_cell_tag(xml: &str) -> Option<usize> {
     while let Some(at) = xml[from..].find("<c") {
         let start = from + at;
         match xml.as_bytes().get(start + 2) {
+            None => return Some(start),
             Some(ch) if ch.is_ascii_whitespace() || matches!(ch, b'>' | b'/') => {
                 return Some(start);
             }
