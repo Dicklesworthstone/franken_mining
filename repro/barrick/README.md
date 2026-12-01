@@ -127,7 +127,8 @@ the files existed (bd-s9j3; GATE-BULL-01's blind-layout clause). Barrick's Quart
    `corpus_of_input_docs/incoming/<stamp>/`. Each intake needs its own stamp, even if a previous directory is
    empty. The script snapshots and verifies the workbook bytes for the independent readers and seals their
    output before any fmine run. It then prints candidate `[[source]]` rows with conservative `retrieved_utc`.
-   Each sealed extraction census includes the fetched workbook's SHA-256. A dry run carries forward
+   Each sealed extraction census includes the fetched workbook's SHA-256 and the independently enumerated
+   AISC identities by sheet, column and family. A dry run carries forward
    reviewed publication evidence and filed-page references when the candidate matches the registered source identity.
    Keep the registry's historical retrieval default unchanged.
 4. **Commit the rows alone.** Paste them into `registries/sources/barrick.toml`, then confirm each `kind`. Edit
@@ -145,6 +146,11 @@ the files existed (bd-s9j3; GATE-BULL-01's blind-layout clause). Barrick's Quart
    receipt hashes report `receipt_bytes_equal: null`. A child failure or disagreement in the workbook
    hashes or census returns nonzero. The expanded run and sealed census must
    match every registered workbook by name and SHA-256. Every addition needs a sealed per-file census.
+   For each new AISC workbook, the replay lists missing, extra and duplicate identities with their sheet,
+   column and family. Any identity population mismatch returns nonzero, even when the total counts agree.
+   A complete matching population reports `aisc_identity_population_equal: true`. Older seals without
+   identity keys report `null` for this comparison. The identity check measures coverage. State and
+   explanation counts are reported separately.
    The bounded run uses the historical workbook population. Its root and anchor must match
    the latest pin for that source epoch in `expected.toml`. Use Python 3.11 or newer. The two invocation
    receipts stay in the incoming directory. If an earlier seal lacks the complete workbook hashes, repeat

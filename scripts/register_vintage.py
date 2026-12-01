@@ -18,10 +18,16 @@ output, dir/oracle.jsonl, is written and its sha256 and time are recorded in dir
 run; --run checks the sha256 before it runs fmine.
 """
 import datetime, hashlib, json, os, re, sys
+from collections import Counter
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "oracle"))
 FILING_FIELDS = ("filing_pdf_url", "filing_pdf_sha256", "filing_page", "filing_accession")
+# FACT (scripts/oracle/census2.py, fmine-public/aisc): equivalent independent and product family names.
+AISC_FAMILIES = {
+    "TCC": "tcc_footing", "AISC": "aisc_footing", "COS/oz": "cos_per_oz",
+    "TCC/oz": "tcc_per_oz", "AISC/oz": "aisc_per_oz",
+}
 
 
 def line(**kw):
@@ -217,8 +223,11 @@ def cmd_oracle(ws, dir_):
             source_sha256[r["file"]] = r["sha256"]
     _, res = census2.run(root, displayed=True)
     counts = {}
-    for x in res:
-        counts[x[5]] = counts.get(x[5], 0) + 1
+    identities = {name: [] for name in digests}
+    for file, sheet, column, _, family, state, _ in res:
+        counts[state] = counts.get(state, 0) + 1
+        if file in identities and family != "column":
+            identities[file].append((sheet, column, AISC_FAMILIES[family]))
     out = os.path.join(dir_, "oracle.jsonl")
     with open(out, "w", encoding="utf-8") as h:
         for name, digest in digests.items():
@@ -226,6 +235,7 @@ def cmd_oracle(ws, dir_):
             h.write(json.dumps({"file": name, "sha256": digest, "visible": o["visible"], "hidden": o["hidden"],
                                 "numeric": o["numeric"], "placeholder": o["placeholder"], "error": o["error"],
                                 "text": o["text"], "digest": o["digest"],
+                                "aisc_identities": sorted(identities[name]),
                                 "instances": sum(1 for x in res if x[0] == name)}, separators=(",", ":")) + "\n")
         h.write(json.dumps({"ledger": dict(sorted(counts.items())), "instances": len(res),
                             "files": sorted(os.listdir(corpus)), "source_sha256": dict(sorted(source_sha256.items()))},
@@ -386,6 +396,62 @@ def read_run_receipt(dir_, mode, sha):
     return receipt
 
 
+def identity_coverage(payload, sealed_files, registered):
+    """Compare the sealed new AISC identities by sheet, column and family, retaining multiplicity."""
+    aisc_files = {row["file"] for row in registered if row["kind"] == "aisc_reconciliation"}
+    expected = {}
+    complete = True
+    for source in sealed_files:
+        name = source["file"]
+        if name not in aisc_files:
+            continue
+        if "aisc_identities" not in source:
+            line(stage="aisc_identity_coverage", file=name, status="not_sealed", equal=None)
+            complete = False
+            continue
+        keys = source["aisc_identities"]
+        if not isinstance(keys, list) or any(
+            not isinstance(key, list) or len(key) != 3
+            or not all(isinstance(part, str) and part for part in key)
+            or not re.fullmatch(r"[A-Z]+", key[1]) or key[2] not in AISC_FAMILIES.values()
+            for key in keys
+        ):
+            refuse(f"invalid sealed AISC identity keys for {name}", 1)
+        expected[name] = Counter(tuple(key) for key in keys)
+    if not expected:
+        return None
+    instances = payload.get("instances")
+    if not isinstance(instances, list):
+        refuse("the expanded receipt does not list the AISC identities needed for comparison", 1)
+    actual = {name: Counter() for name in expected}
+    for instance in instances:
+        at = instance.get("at") if isinstance(instance, dict) else None
+        if not isinstance(at, str) or ":" not in at:
+            refuse("the expanded AISC ledger has an instance without a workbook locator", 1)
+        file, location = at.split(":", 1)
+        if file not in actual:
+            continue
+        sheet, separator, cell = location.rpartition("!")
+        column = re.fullmatch(r"([A-Z]+)[1-9][0-9]*", cell)
+        family = instance.get("family")
+        if not separator or not sheet or column is None or not isinstance(family, str):
+            refuse(f"invalid AISC identity at {at}", 1)
+        actual[file][(sheet, column[1], family)] += 1
+    equal = True
+    for file, want in expected.items():
+        got = actual[file]
+        for kind, differences in (("missing", want - got), ("unexpected", got - want)):
+            for (sheet, column, family), count in sorted(differences.items()):
+                line(stage="aisc_identity_difference", file=file, sheet=sheet, column=column,
+                     family=family, difference=kind, count=count)
+        line(stage="aisc_identity_coverage", file=file, status="compared",
+             expected=want.total(), observed=got.total(), equal=want == got)
+        equal = equal and want == got
+    if not equal:
+        return False
+    return True if complete else None
+
+
 def cmd_diff(ws, dir_, bound):
     log = jsonl(os.path.join(dir_, "log.jsonl"))
     seal, oracle = sealed(dir_, log)
@@ -444,8 +510,10 @@ def cmd_diff(ws, dir_, bound):
     for k in ("unregistered_headers", "table_refusals"):
         for item in ledger["all"][k]:
             line(stage=k, item=item)
+    coverage_equal = identity_coverage(pay["all"], sealed_files, registered)
     line(stage="diff", bound=bound, root_all=pay["all"]["state_root"], root_through=pay["through"]["state_root"],
          census_equal=census_equal, source_bytes_equal=source_bytes_equal,
+         aisc_identity_population_equal=coverage_equal,
          receipt_bytes_equal=True if receipt_digests else None,
          registry_bytes_equal=True if registry_logged else None,
          expanded_population_equal=expanded_equal, sealed_census_population_equal=True,
@@ -458,6 +526,8 @@ def cmd_diff(ws, dir_, bound):
          new_exceptions=len(new_exceptions))
     if not census_equal or not source_bytes_equal:
         refuse("the fmine run disagrees with the sealed workbook bytes or extraction census", 1)
+    if coverage_equal is False:
+        refuse("the new AISC identity population disagrees with the sealed reader", 1)
     if not expanded_equal:
         refuse("the expanded workbook population does not match the registry", 1)
     if not pin_equal:

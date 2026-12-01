@@ -12,6 +12,7 @@
 # - --run with the recorded binary runs it after the seal and refuses its output when it has no payload (exit 1).
 # - --run retains the prior bound's registered bytes, pinned root and anchor across a new quarter.
 # - --run checks the complete expanded receipt and sealed census populations.
+# - --run compares sealed AISC identity keys with multiplicity, including equal-count column shifts.
 # - sealing refuses changed historical workbook bytes.
 # - later source changes leave the verified reader inputs intact.
 #
@@ -59,6 +60,13 @@ for n, path in enumerate(sys.argv[1:], 1):
         "xl/worksheets/sheet1.xml": '<worksheet xmlns="%s"><sheetData><row r="1"><c r="A1"><v>%d</v></c></row>'
                                     '</sheetData></worksheet>' % (main, n),
     }
+    if n == 2:
+        labels = ["Cost of sales applicable to gold production", "Total cash costs", "All-in sustaining costs",
+                  "Ounces sold", "Cost of sales per ounce", "Total cash costs per ounce", "All-in sustaining costs per ounce"]
+        rows = ['<row r="1"><c r="B1" t="str"><v>Carlin</v></c></row>']
+        for row, (label, value) in enumerate(zip(labels, [2, 2, 2, 10, 200, 200, 200]), 2):
+            rows.append(f'<row r="{row}"><c r="A{row}" t="str"><v>{label}</v></c><c r="B{row}"><v>{value}</v></c></row>')
+        parts["xl/worksheets/sheet1.xml"] = f'<worksheet xmlns="{main}"><sheetData>{"".join(rows)}</sheetData></worksheet>'
     with zipfile.ZipFile(path, "w") as z:
         for name, body in parts.items():
             z.writestr(zipfile.ZipInfo(name, (1980, 1, 1, 0, 0, 0)), body)
@@ -369,9 +377,20 @@ root = "b" * 64 if not through or case in ("wrong_prior_root", "historical_pin_c
 anchor = "anc_ffffffffffffffffffffffffffffffff" if through and case == "wrong_prior_anchor" else "anc_22222222222222222222222222222222"
 if case == "wrong_bound":
     through = None
-ledger = dict(totals={}, instances=0, exceptions=[], table_refusals=[], unregistered_headers=[])
+families = [("tcc_footing", 3), ("aisc_footing", 4), ("cos_per_oz", 6), ("tcc_per_oz", 7), ("aisc_per_oz", 8)]
+instances = [] if through else [dict(at=f"Barrick_Q3_2026_AISC.xlsx:S!B{row}", family=family)
+                                for family, row in families]
+if instances and case == "missing_identity":
+    instances.pop()
+if instances and case == "shifted_identity":
+    instances[-1]["at"] = instances[-1]["at"].replace("!B", "!C")
+if instances and case == "duplicate_identity":
+    instances.append(instances[-1].copy())
+ledger = dict(totals={}, instances=len(instances), exceptions=[], table_refusals=[], unregistered_headers=[])
 payload = dict(issuer="barrick", lane="public", through=through, sources=sources,
-               state_root=root, anchor_id=anchor, identity_ledger=ledger)
+               state_root=root, anchor_id=anchor, identity_ledger=ledger, instances=instances)
+if not through and case == "unlisted_identities":
+    del payload["instances"]
 print(json.dumps(dict(status="ok", exit_code=0, certificate=root, anchor_id=anchor, payload=payload)))
 if not through and case == "registry_changed":
     source = workspace / "registries/sources/barrick.toml"
@@ -422,10 +441,61 @@ rehearse positive
 matching_receipts() {
   [[ $code -eq 0 && "$out" == *'"stage":"diff"'*'"census_equal":true,"source_bytes_equal":true'* &&
     "$out" == *'"historical_pin_equal":true'* && "$out" == *'"receipt_bytes_equal":true'* &&
-    "$out" == *'"registry_bytes_equal":true'* ]]
+    "$out" == *'"registry_bytes_equal":true'* &&
+    "$out" == *'"expected":5,"observed":5,"equal":true'* &&
+    "$out" == *'"aisc_identity_population_equal":true'* ]]
 }
 check matching_receipts_accepted "exit $code: $err" matching_receipts
 dir_ok="$ws1/corpus_of_input_docs/incoming/case-positive"
+
+rehearse missing_identity
+missing_identity() {
+  [[ $code -eq 1 && "$err" == *"AISC identity population disagrees"* &&
+    "$out" == *'"family":"aisc_per_oz","difference":"missing","count":1'* &&
+    "$out" == *'"expected":5,"observed":4,"equal":false'* ]]
+}
+check missing_aisc_identity_refused "exit $code: $err" missing_identity
+
+rehearse shifted_identity
+shifted_identity() {
+  [[ $code -eq 1 && "$err" == *"AISC identity population disagrees"* &&
+    "$out" == *'"column":"B","family":"aisc_per_oz","difference":"missing"'* &&
+    "$out" == *'"column":"C","family":"aisc_per_oz","difference":"unexpected"'* &&
+    "$out" == *'"expected":5,"observed":5,"equal":false'* &&
+    "$out" == *'"aisc_identity_population_equal":false'* ]]
+}
+check same_count_wrong_aisc_column_refused "exit $code: $err" shifted_identity
+
+rehearse duplicate_identity
+duplicate_identity() {
+  [[ $code -eq 1 && "$err" == *"AISC identity population disagrees"* &&
+    "$out" == *'"column":"B","family":"aisc_per_oz","difference":"unexpected","count":1'* &&
+    "$out" == *'"expected":5,"observed":6,"equal":false'* ]]
+}
+check duplicate_aisc_identity_refused "exit $code: $err" duplicate_identity
+
+rehearse unlisted_identities
+unlisted_identities() {
+  [[ $code -eq 1 && "$err" == *"expanded receipt does not list the AISC identities"* ]]
+}
+check unlisted_aisc_population_refused "exit $code: $err" unlisted_identities
+
+legacy_aisc_seal() {
+  python3 -B - "$here" "$dir_ok/oracle.jsonl" <<'PY'
+import contextlib, io, json, sys
+sys.path.insert(0, sys.argv[1])
+import register_vintage
+name = "Barrick_Q3_2026_AISC.xlsx"
+source = next(row for row in register_vintage.jsonl(sys.argv[2]) if row.get("file") == name)
+del source["aisc_identities"]
+output = io.StringIO()
+with contextlib.redirect_stdout(output):
+    equal = register_vintage.identity_coverage({}, [source], [{"file": name, "kind": "aisc_reconciliation"}])
+assert equal is None
+assert json.loads(output.getvalue()) == dict(stage="aisc_identity_coverage", file=name, status="not_sealed", equal=None)
+PY
+}
+check older_aisc_seal_reports_unknown "a seal without keys cannot prove identity coverage" legacy_aisc_seal
 
 rehearse quoted_binary
 quoted_binary_receipt() {
