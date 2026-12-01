@@ -391,6 +391,59 @@ mod tests {
     }
 
     #[test]
+    fn printed_labels_with_separators_name_distinct_accepted_pdf_cells() {
+        let readings = |table: &str, row: &str, col: &str| {
+            ["reader_a", "reader_b"].map(|reader| {
+                entry(reader, "Deck.pdf", 14, row, "42", "opening")
+                    .replace(
+                        "table = \"Reserves roll-forward\"",
+                        &format!("table = \"{table}\""),
+                    )
+                    .replace("col = \"2030\"", &format!("col = \"{col}\""))
+            })
+        };
+        let left = readings("Reserves:Gold", "Opening/Balance", "2030");
+        let right = readings("Reserves", "Gold:Opening", "Balance/2030");
+        let literal_escape = readings("Reserves%3AGold", "Opening/Balance", "2030");
+        let ws = workspace("citation-separators", &left);
+        let path = transcriptions_path(&ws, "synthetic");
+        let profile = load_issuer_profile(&ws, "synthetic").expect("source registry");
+        let load = |rows: &[String]| {
+            std::fs::write(
+                &path,
+                format!(
+                    "schema = \"fmine.transcriptions.v1\"\nissuer = \"synthetic\"\n{}",
+                    rows.concat()
+                ),
+            )
+            .expect("write transcriptions");
+            let report = load_transcription_report(&profile, &ws)
+                .expect("verified documents and reader agreement")
+                .expect("transcription report");
+            let [accepted] = report.agreement.accepted.as_slice() else {
+                panic!("one accepted cell expected");
+            };
+            assert_eq!(accepted.readers, ["reader_a", "reader_b"]);
+            (accepted.locator.to_string(), report.agreement.digest())
+        };
+        let left = load(&left);
+        let right = load(&right);
+        let literal_escape = load(&literal_escape);
+        assert_ne!(
+            left.1, right.1,
+            "different physical cells must have different digests"
+        );
+        assert_ne!(left.1, literal_escape.1);
+        assert_eq!(
+            left.0,
+            "Deck.pdf:p14:Reserves%3AGold:Opening%2FBalance/2030"
+        );
+        assert_eq!(right.0, "Deck.pdf:p14:Reserves:Gold:Opening/Balance/2030");
+        assert!(literal_escape.0.contains("Reserves%253AGold"));
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
     fn test_missing_or_altered_document_and_disagreement_refuse() {
         let ws = workspace("refuse", &rows());
         // A pending locator (one reader) is reported, not refused.

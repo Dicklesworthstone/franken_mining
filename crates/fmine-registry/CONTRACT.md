@@ -176,9 +176,10 @@ Validated `RegistryCatalog`, `SiteCalendars`, `MetricRegistry`, `SourcesRegistry
   the same token, quantity, unit, basis and period; a disagreement lists the readers and the differing fields
   (never their values) and is never resolved, a third reader included; a lone reader's locator is pending; one
   quantity agreed at two locators of one document accepts neither. `Agreement::digest` is the sha256 of the
-  accepted rows without readers, so a third reader who agrees reproduces it. Locators are cited
-  `<doc>:p<page>:<table>:<row>/<col>`: bd-plx1's form with the table added, since one page can print two tables
-  with the same labels.
+  accepted rows without readers, so a third reader who agrees reproduces it. Locators are cited as
+  `<doc>:p<page>:<table>:<row>/<col>`. Each field's terminating separator, percent signs and ASCII controls
+  are written as uppercase percent hex in that citation. Digest metadata escapes percent signs and
+  ASCII controls before joining the fields. The registry still stores the printed labels and tokens verbatim.
   `parse_transcriptions_for_period` and `load_transcriptions_for_period` select an explicitly requested
   period before applying per-reader/document/quantity uniqueness. All rows still undergo syntax,
   registered-document, digest, page and per-reader/locator validation. Selection retains every reader at

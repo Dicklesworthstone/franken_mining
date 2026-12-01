@@ -11,8 +11,9 @@
 //! Real rows are held back from the repository pending the owner's decision on OPEN-R7-1 (committing
 //! transcribed values): the default path is git-ignored, and the tests use synthetic rows.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
+use std::fmt::{self, Write as _};
 use std::path::Path;
 
 use fmine_core::hash::sha256;
@@ -147,8 +148,8 @@ pub fn parse_token(token: &str) -> Result<Token, String> {
     }
 }
 
-/// Where a value is printed. Cited as `<doc>:p<page>:<table>:<row>/<col>`: bd-plx1's `<doc>:p<page>:<row>/<col>`
-/// with the table label added, since one page can print two tables with the same row and column labels.
+/// Where a value is printed. Cited as `<doc>:p<page>:<table>:<row>/<col>`. Each field's terminating separator
+/// is escaped as uppercase percent hex, as are percent signs and ASCII controls.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Locator {
     pub doc: String,
@@ -163,9 +164,29 @@ impl fmt::Display for Locator {
         write!(
             f,
             "{}:p{}:{}:{}/{}",
-            self.doc, self.page, self.table, self.row, self.col
+            escaped_field(&self.doc, Some(':')),
+            self.page,
+            escaped_field(&self.table, Some(':')),
+            escaped_field(&self.row, Some('/')),
+            escaped_field(&self.col, None)
         )
     }
+}
+
+fn escaped_field(value: &str, separator: Option<char>) -> Cow<'_, str> {
+    let escape = |ch: char| ch == '%' || ch.is_ascii_control() || separator == Some(ch);
+    if !value.contains(escape) {
+        return Cow::Borrowed(value);
+    }
+    let mut encoded = String::with_capacity(value.len());
+    for ch in value.chars() {
+        if escape(ch) {
+            let _ = write!(encoded, "%{:02X}", u32::from(ch));
+        } else {
+            encoded.push(ch);
+        }
+    }
+    Cow::Owned(encoded)
 }
 
 /// One reader's entry.
@@ -453,19 +474,24 @@ pub struct Agreement {
 
 impl Agreement {
     /// sha256 over `"{locator}\t{doc_sha256}\t{token}\t{quantity}\t{unit}\t{basis}\t{period}\n"` for every
-    /// accepted value in locator order. Readers are left out, so a third reader who agrees reproduces it.
+    /// accepted value in locator order. Percent signs and ASCII controls in metadata are escaped within
+    /// their fields. Readers are left out, so a third reader who agrees reproduces it.
     #[must_use]
     pub fn digest(&self) -> String {
-        let lines: String = self
-            .accepted
-            .iter()
-            .map(|a| {
-                format!(
-                    "{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
-                    a.locator, a.doc_sha256, a.token, a.quantity, a.unit, a.basis, a.period
-                )
-            })
-            .collect();
+        let mut lines = String::new();
+        for a in &self.accepted {
+            let _ = writeln!(
+                lines,
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                a.locator,
+                escaped_field(&a.doc_sha256, None),
+                escaped_field(&a.token, None),
+                escaped_field(&a.quantity, None),
+                escaped_field(&a.unit, None),
+                escaped_field(&a.basis, None),
+                escaped_field(&a.period, None)
+            );
+        }
         sha256(lines.as_bytes()).to_hex()
     }
 
@@ -857,6 +883,25 @@ mod tests {
         shuffled.reverse();
         let b = agree(&parse_transcriptions(&registry(&shuffled), "demo", &docs()).expect("valid"));
         assert_eq!(b.digest(), a.digest());
+    }
+
+    #[test]
+    fn agreement_digest_keeps_tab_delimited_metadata_in_its_own_field() {
+        let agreement = |unit, basis| {
+            let rows = ["reader_a", "reader_b"].map(|reader| {
+                entry(reader, "Deck.pdf", 14, "Opening", "42", "opening")
+                    .replace("unit = \"Moz\"", &format!("unit = \"{unit}\""))
+                    .replace("basis = \"attributable\"", &format!("basis = \"{basis}\""))
+            });
+            agree(&parse_transcriptions(&registry(&rows), "demo", &docs()).unwrap())
+        };
+        let left = agreement("Moz\tattributable", "reported");
+        let right = agreement("Moz", "attributable\treported");
+        let literal_escape = agreement("Moz%09attributable", "reported");
+        assert_eq!(left.accepted[0].unit, "Moz\tattributable");
+        assert_eq!(right.accepted[0].basis, "attributable\treported");
+        assert_ne!(left.digest(), right.digest());
+        assert_ne!(left.digest(), literal_escape.digest());
     }
 
     #[test]
