@@ -12,7 +12,7 @@ use fmine_metrics::definitions::claims::{self, CostInput, CostReceipt, CostValue
 use fmine_registry::metrics::MetricRegistry;
 use fmine_units::{Currency, Money};
 
-use crate::client::CertifiedActivity;
+use crate::client::{ActivityRow, CertifiedActivity};
 use crate::merkle_fold::PostingSide;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,6 +22,45 @@ pub enum AccountCostTreatment<'a> {
         item: &'a str,
         positive_side: PostingSide,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AccountCostDecision<'a> {
+    pub row: &'a ActivityRow,
+    pub treatment: AccountCostTreatment<'a>,
+}
+
+/// A cost result with the complete, confidential account-level reconciliation evidence.
+#[derive(Debug)]
+pub struct CertifiedCostReceipt<'a> {
+    cost: CostReceipt,
+    activity: &'a CertifiedActivity<'a>,
+    accounts: Vec<AccountCostDecision<'a>>,
+    approved_mapping_bytes: Vec<u8>,
+}
+
+impl<'a> CertifiedCostReceipt<'a> {
+    #[must_use]
+    pub fn cost(&self) -> &CostReceipt {
+        &self.cost
+    }
+
+    #[must_use]
+    pub fn activity(&self) -> &'a CertifiedActivity<'a> {
+        self.activity
+    }
+
+    /// One decision for every activity row, in its original report order. A mapped
+    /// item may still be excluded under the metric definition in `cost()`.
+    #[must_use]
+    pub fn accounts(&self) -> &[AccountCostDecision<'a>] {
+        &self.accounts
+    }
+
+    #[must_use]
+    pub fn approved_mapping_bytes(&self) -> &[u8] {
+        &self.approved_mapping_bytes
+    }
 }
 
 /// The controller supplies a treatment for each account that appears in the period report.
@@ -96,14 +135,14 @@ impl<'a> AccountCostMap<'a> {
 /// Evaluate the same exact metric used by cost worksheets, using only certified activity for
 /// its cost lines. The caller supplies the independently approved map hash, Rule, sold-metal
 /// Claim and any co-product allocation. The caller also supplies the activity's wall label.
-pub fn evaluate_certified_activity(
+pub fn evaluate_certified_activity<'a>(
     registry: &MetricRegistry,
-    activity: &CertifiedActivity<'_>,
-    mapping: &AccountCostMap<'_>,
+    activity: &'a CertifiedActivity<'a>,
+    mapping: &AccountCostMap<'a>,
     approved_mapping_sha256: Digest32,
     inputs: &[Claim<CostInput>],
     activity_confidentiality: &Confidentiality,
-) -> Result<CostReceipt, Refusal> {
+) -> Result<CertifiedCostReceipt<'a>, Refusal> {
     let actual = activity.scope();
     if actual.native_book != mapping.native_book || actual.period != mapping.fiscal_period {
         return Err(refuse(
@@ -138,7 +177,8 @@ pub fn evaluate_certified_activity(
             "missing metric Rule",
         ));
     };
-    if sha256(&mapping.binding_bytes(rule)) != approved_mapping_sha256 {
+    let approved_mapping_bytes = mapping.binding_bytes(rule);
+    if sha256(&approved_mapping_bytes) != approved_mapping_sha256 {
         return Err(refuse(
             RefusalCode::DigestMismatch505,
             "account map differs from the independently approved binding",
@@ -162,6 +202,7 @@ pub fn evaluate_certified_activity(
     let activity_sha256 = sha256(activity.response_bytes());
     let activity_uri = format!("fa:activity:{}", actual.certificate);
     let mapping_uri = format!("fmine:cost-account-map:{approved_mapping_sha256}");
+    let mut accounts = Vec::with_capacity(activity.rows().len());
     let mut amounts: BTreeMap<&str, (i128, Vec<SourceAnchor>)> = BTreeMap::new();
     let overflow = || {
         refuse(
@@ -170,12 +211,13 @@ pub fn evaluate_certified_activity(
         )
     };
     for (index, row) in activity.rows().iter().enumerate() {
-        let treatment = mapping.rules.get(row.account.as_str()).ok_or_else(|| {
+        let &treatment = mapping.rules.get(row.account.as_str()).ok_or_else(|| {
             refuse(
                 RefusalCode::BasisMismatch105,
                 format!("missing treatment for FA account {}", row.account),
             )
         })?;
+        accounts.push(AccountCostDecision { row, treatment });
         let AccountCostTreatment::Map {
             item,
             positive_side,
@@ -233,7 +275,12 @@ pub fn evaluate_certified_activity(
             anchors,
         ));
     }
-    claims::evaluate(registry, &admitted)
+    Ok(CertifiedCostReceipt {
+        cost: claims::evaluate(registry, &admitted)?,
+        activity,
+        accounts,
+        approved_mapping_bytes,
+    })
 }
 
 fn named(value: &str) -> bool {
@@ -252,7 +299,7 @@ pub(crate) mod tests {
     use fmine_units::ExactQty;
 
     // Invoked after the bridge admits the complete simulated FA subprocess reply.
-    pub(crate) fn maps_replayed_activity(activity: &CertifiedActivity<'_>) {
+    pub(crate) fn maps_replayed_activity<'a>(activity: &'a CertifiedActivity<'a>) {
         use AccountCostTreatment::{Exclude, Map};
 
         let metric = "aisc@wgc-2018";
@@ -316,7 +363,7 @@ pub(crate) mod tests {
             approved_hash,
             sha256(&map([rules[2], rules[1], rules[0]]).binding_bytes(&basis[0].value)),
         );
-        let calculate = |mapping: &AccountCostMap<'_>, digest, inputs: &[Claim<CostInput>]| {
+        let calculate = |mapping: &AccountCostMap<'a>, digest, inputs: &[Claim<CostInput>]| {
             evaluate_certified_activity(
                 &registry,
                 activity,
@@ -326,7 +373,31 @@ pub(crate) mod tests {
                 &Confidentiality::public(),
             )
         };
-        let receipt = calculate(&approved, approved_hash, &basis).unwrap();
+        let certified = calculate(&approved, approved_hash, &basis).unwrap();
+        assert_eq!(certified.activity(), activity);
+        assert_eq!(sha256(certified.approved_mapping_bytes()), approved_hash);
+        assert_eq!(
+            certified.accounts(),
+            &[
+                AccountCostDecision {
+                    row: &activity.rows()[0],
+                    treatment: debit,
+                },
+                AccountCostDecision {
+                    row: &activity.rows()[1],
+                    treatment: debit,
+                },
+                AccountCostDecision {
+                    row: &activity.rows()[2],
+                    treatment: Exclude,
+                },
+            ]
+        );
+        let excluded = certified.accounts()[2].row;
+        assert_eq!(excluded.account, "2100");
+        assert_eq!(excluded.debit_usd_cents, 0);
+        assert_eq!(excluded.credit_usd_cents, 150_001);
+        let receipt = certified.cost();
         assert_eq!(
             receipt.summary().numerator_usd,
             ExactQty::new(150_001, 100).unwrap()
@@ -356,6 +427,32 @@ pub(crate) mod tests {
                 .anchors
                 .iter()
                 .any(|a| a.artifact_sha256 == approved_hash.0)
+        );
+
+        let map_to_excluded_line = Map {
+            item: "income_tax",
+            positive_side: PostingSide::Credit,
+        };
+        let tax = map([rules[0], ("2100", map_to_excluded_line), rules[2]]);
+        let tax_hash = sha256(&tax.binding_bytes(&basis[0].value));
+        let tax_receipt = calculate(&tax, tax_hash, &basis).unwrap();
+        assert_eq!(tax_receipt.accounts()[2].treatment, map_to_excluded_line);
+        assert_eq!(
+            tax_receipt.cost().summary().usd_per_unit,
+            receipt.summary().usd_per_unit,
+        );
+        let excluded_line = tax_receipt
+            .cost()
+            .summary()
+            .contributions
+            .iter()
+            .find(|line| line.item == "income_tax")
+            .unwrap();
+        assert_eq!(excluded_line.treatment, claims::Treatment::Excluded);
+        assert_eq!(excluded_line.numerator_usd, ExactQty::from_integer(0));
+        assert_ne!(
+            tax_receipt.cost().claim().claim_id,
+            receipt.claim().claim_id
         );
 
         let changed = map([("6100", Exclude), ("2100", Exclude), ("6101", debit)]);
