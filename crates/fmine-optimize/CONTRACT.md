@@ -260,6 +260,10 @@ The Pushback optimisation crate. Five solver slices, four readers and an LP brid
   all parcels' closing dry tonnes in that period. The exact LP counts cumulative withdrawals
   only through that period and enforces any per-parcel caps independently. The CLI reports shared
   usage and slack, and can raise a declared cap in one period through a `shared_stockpile` quote.
+- DESIGN (bd-252.2): an optional `shared_energy_budget_kwh` constrains the sum of routed dry mass
+  times each pair's declared specific energy within one period. Route-specific energy caps still apply.
+  The CLI reports use and slack against the shared budget, and can price a period-specific increase
+  through a `shared_energy` quote.
 - `cutoff::routing::try_solve_horizon` (DESIGN, BD-252 §15.6, bd-vslr) is the same fixed-horizon solve
   with a distinct no-solution result for infeasible caps. Input errors and uncertified arithmetic remain typed
   refusals. The CLI uses this distinction when comparing exclusive circuit modes with discounted switch costs.

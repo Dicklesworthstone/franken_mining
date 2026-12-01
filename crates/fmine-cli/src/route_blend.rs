@@ -40,12 +40,12 @@ const FEASIBILITY_SCOPE: &str = "Each quote is evaluated separately against the 
 pub(super) const ROBOT_DOCS_JSON: &str = concat!(
     r#"{"schema":"fmine.route-blend.v1","example":"tests/planning/route_blend.json","basis":"One period, metal mass unit, currency and 100_percent_project basis. Ore mass is dry_metric_tonne. Evidence is synthetic or assumed. Quantities are exact decimal strings.","#,
     r#""parcels":"1 to 8 with unique id, available_dry_tonnes and grade_per_dry_tonne. An optional common impurity element requires impurity_mass_fraction for every parcel.","#,
-    r#""routes":"1 to 4 with unique id, dry_tonnes_cap, milling_cost_per_dry_tonne, optional energy_budget_kwh and impurity_ceiling. The pairs list contains only eligible parcels, with parcel id, recovery_fraction and haul_cost_per_dry_tonne. An energy budget requires specific_energy_kwh_per_dry_tonne for every eligible pair on that route.","#,
+    r#""routes":"1 to 4 with unique id, dry_tonnes_cap, milling_cost_per_dry_tonne, optional energy_budget_kwh and impurity_ceiling. The pairs list contains only eligible parcels, with parcel id, recovery_fraction and haul_cost_per_dry_tonne. Declare specific_energy_kwh_per_dry_tonne for every eligible pair covered by a route budget or the optional shared_energy_budget_kwh. The shared budget covers all routes within a period and applies alongside any route budgets.","#,
     r#""market":"One shared market_recovered_metal_cap, optional nonnegative market_recovered_metal_minimum in the same metal unit, price_per_metal_unit and selling_cost_per_metal_unit. Both limits apply to total recovered metal within that period. Objective is recovered metal at net price less milling and haul costs.","#,
     r#""assay_windows":{"example":"tests/planning/route_blend_assay_windows.json","declaration":"Optional analytes array of one to three distinct constituents. Each parcel supplies every named dry-mass fraction in assays. Each route may declare assay_windows keyed by name, with min, max, or both as exact decimal mass fractions. Use this form in either schema. It is exclusive with the single-impurity fields."},"#,
-    r#""horizon":{"schema":"fmine.route-blend-horizon.v1","example":"tests/planning/route_blend_horizon.json","periods":"Replace the root period, market, price, selling and routes fields with an ordered periods array, containing up to four objects with id, discount_factor in [0,1], arrivals (parcel and dry_tonnes rows), routes and the market and economic fields. Each parcel can declare stockpile_cap_dry_tonnes. Each period may also declare shared_stockpile_cap_dry_tonnes for the sum across all parcels. Both caps apply at period close.", "#,
+    r#""horizon":{"schema":"fmine.route-blend-horizon.v1","example":"tests/planning/route_blend_horizon.json","periods":"Replace the root period, market, price, selling and routes fields with an ordered periods array, containing up to four objects with id, discount_factor in [0,1], arrivals (parcel and dry_tonnes rows), routes and the market and economic fields. Put shared_energy_budget_kwh on each applicable period object. Each parcel can declare stockpile_cap_dry_tonnes. Each period may also declare shared_stockpile_cap_dry_tonnes for the sum across all parcels. Both stockpile caps apply at period close.", "#,
     r#""campaign":{"example":"tests/planning/route_blend_campaign.json","declaration":"Optional horizon campaign with exactly two route_modes named in every period, an initial_mode from that pair, and nonnegative switch_cost in nominal worksheet currency. Exactly one mode is available each period. Mode transitions are discounted in the receiving period. Capacity options reoptimize the mode schedule."},"#,
-    r#""capacity_options":{"example":"tests/planning/route_blend_capacity_options.json","declaration":"Optional array of 1 to 8 independent options, each with unique id, kind, positive increase and nonnegative present_value_cost in the worksheet currency. Use period and route for route_throughput (dry metric tonnes) or route_energy (kWh), period for market (recovered metal unit) or shared_stockpile (dry metric tonnes), or parcel for stockpile (dry metric tonnes at every period close). Energy and stockpile increases require a declared finite base cap. An infeasible base horizon returns fmine.route-blend-feasibility.v1. See tests/planning/route_blend_delivery_commitment.json.", "#,
+    r#""capacity_options":{"example":"tests/planning/route_blend_capacity_options.json","declaration":"Optional array of 1 to 8 independent options, each with unique id, kind, positive increase and nonnegative present_value_cost in the worksheet currency. Use period and route for route_throughput (dry metric tonnes) or route_energy (kWh), period for market (recovered metal unit), shared_stockpile (dry metric tonnes) or shared_energy (kWh), or parcel for stockpile (dry metric tonnes at every period close). Energy and stockpile increases require a declared finite base cap. An infeasible base horizon returns fmine.route-blend-feasibility.v1. See tests/planning/route_blend_delivery_commitment.json.", "#,
     r#""package_example":"tests/planning/route_blend_capacity_packages.json","packages":"Use an option with only id, present_value_cost and a changes array of two to four distinct cap targets. Each change supplies kind, increase and its target fields. All changes enter one reoptimization and the quoted package cost is charged once."}}}"#,
 );
 
@@ -137,6 +137,7 @@ struct DeclaredPeriod<'a> {
     arrivals: Vec<ExactQty>,
     discount: ExactQty,
     shared_stockpile_cap: Option<ExactQty>,
+    shared_energy_budget: Option<ExactQty>,
     market: ExactQty,
     market_minimum: Option<ExactQty>,
     price: ExactQty,
@@ -151,6 +152,7 @@ impl DeclaredPeriod<'_> {
             arrivals_dry_tonnes: &self.arrivals,
             discount_factor: self.discount,
             shared_stockpile_cap_dry_tonnes: self.shared_stockpile_cap,
+            shared_energy_budget_kwh: self.shared_energy_budget,
             market_recovered_metal_cap: self.market,
             market_recovered_metal_minimum: self.market_minimum,
             price_per_metal_unit: self.price,
@@ -167,6 +169,42 @@ impl DeclaredPeriod<'_> {
             );
             format!(",\"market_recovered_metal_minimum\":{}", q(minimum))
         })
+    }
+
+    fn describe_shared_energy(
+        &self,
+        result: &Routing,
+        markdown: &mut String,
+    ) -> Result<String, Refusal> {
+        let Some(budget) = self.shared_energy_budget else {
+            return Ok(String::new());
+        };
+        let arithmetic = |_| {
+            Refusal::new(
+                RefusalCode::NumericalCertificateFailed207,
+                "shared processing energy report exceeds exact arithmetic range",
+            )
+        };
+        let used = result
+            .routes
+            .iter()
+            .filter_map(|route| route.energy_used_kwh)
+            .try_fold(ExactQty::from_integer(0), ExactQty::checked_add)
+            .map_err(arithmetic)?;
+        let slack = budget.checked_sub(used).map_err(arithmetic)?;
+        let _ = writeln!(
+            markdown,
+            "Shared processing energy **{} / {} kWh** ({} kWh of slack).\n",
+            exact(used),
+            exact(budget),
+            exact(slack)
+        );
+        Ok(format!(
+            ",\"shared_energy\":{{\"used_kwh\":{},\"budget_kwh\":{},\"slack_kwh\":{}}}",
+            q(used),
+            q(budget),
+            q(slack)
+        ))
     }
 }
 
@@ -567,6 +605,7 @@ fn evaluate(text: &str, source: &SourceAnchor) -> Result<Envelope, Refusal> {
             "evidence",
             "impurity",
             "analytes",
+            "shared_energy_budget_kwh",
             "market_recovered_metal_cap",
             "market_recovered_metal_minimum",
             "price_per_metal_unit",
@@ -593,6 +632,7 @@ fn evaluate(text: &str, source: &SourceAnchor) -> Result<Envelope, Refusal> {
             "routes",
             "price_per_metal_unit",
             "selling_cost_per_metal_unit",
+            "shared_energy_budget_kwh",
             "market_recovered_metal_cap",
             "market_recovered_metal_minimum",
         ]
@@ -696,6 +736,7 @@ fn evaluate(text: &str, source: &SourceAnchor) -> Result<Envelope, Refusal> {
                     "arrivals",
                     "routes",
                     "shared_stockpile_cap_dry_tonnes",
+                    "shared_energy_budget_kwh",
                     "market_recovered_metal_cap",
                     "market_recovered_metal_minimum",
                     "price_per_metal_unit",
@@ -756,12 +797,13 @@ fn evaluate(text: &str, source: &SourceAnchor) -> Result<Envelope, Refusal> {
         routes: &period.routes,
         pairs: &period.pairs,
         physical_grade_limit,
+        shared_energy_budget_kwh: period.shared_energy_budget,
         market_recovered_metal_cap: period.market,
         market_recovered_metal_minimum: period.market_minimum,
         price_per_metal_unit: period.price,
         selling_cost_per_metal_unit: period.selling,
     })?;
-    Ok(render_single(&report, &parcel_ids, &period, &result))
+    render_single(&report, &parcel_ids, &period, &result)
 }
 
 fn read_period<'a>(
@@ -853,6 +895,7 @@ fn read_period<'a>(
         arrivals,
         discount,
         shared_stockpile_cap: optional(value, "shared_stockpile_cap_dry_tonnes")?,
+        shared_energy_budget: optional(value, "shared_energy_budget_kwh")?,
         market: quantity(value, "market_recovered_metal_cap")?,
         market_minimum: optional(value, "market_recovered_metal_minimum")?,
         price: quantity(value, "price_per_metal_unit")?,
@@ -865,7 +908,7 @@ fn render_single(
     parcel_ids: &[&str],
     period: &DeclaredPeriod<'_>,
     result: &Routing,
-) -> Envelope {
+) -> Result<Envelope, Refusal> {
     let Report {
         currency,
         metal,
@@ -886,6 +929,7 @@ fn render_single(
         exact(period.market)
     );
     let commitment = period.describe_commitment(&mut markdown, unit);
+    let shared_energy = period.describe_shared_energy(result, &mut markdown)?;
     let (allocations, routes) = tables(report, parcel_ids, period, result, &mut markdown);
     markdown.push_str("\n| Parcel | Unallocated dry tonnes |\n|---|---:|\n");
     let mut remaining = Vec::new();
@@ -899,14 +943,14 @@ fn render_single(
     }
     let _ = writeln!(markdown, "\n{SCOPE}");
     let payload = format!(
-        "{{\"schema\":\"{SCHEMA}\",\"period\":{},{},\"market_recovered_metal_cap\":{}{commitment},\"total\":{{{}}},\"allocations\":[{allocations}],\"routes\":[{routes}],\"parcels\":[{}]}}",
+        "{{\"schema\":\"{SCHEMA}\",\"period\":{},{},\"market_recovered_metal_cap\":{}{commitment}{shared_energy},\"total\":{{{}}},\"allocations\":[{allocations}],\"routes\":[{routes}],\"parcels\":[{}]}}",
         js(period.id),
         report.basis_json(),
         q(period.market),
         allocation(result.total),
         remaining.join(",")
     );
-    response(payload, markdown, SCOPE)
+    Ok(response(payload, markdown, SCOPE))
 }
 
 fn tables(
@@ -1089,6 +1133,7 @@ fn render_horizon(
             exact(discounted)
         );
         let commitment = period.describe_commitment(&mut markdown, unit);
+        let shared_energy = period.describe_shared_energy(routing, &mut markdown)?;
         let shared_stockpile = if let Some(cap) = period.shared_stockpile_cap {
             let closing = routing
                 .unallocated_dry_tonnes
@@ -1140,7 +1185,7 @@ fn render_horizon(
                 js(id), q(available), q(arrival), q(processed), q(closing), maybe(cap)));
             opening[k] = closing;
         }
-        period_json.push(format!("{{\"period\":{},\"discount_factor\":{},\"market_recovered_metal_cap\":{}{commitment}{shared_stockpile},\"discounted_contribution\":{},\"total\":{{{}}},\"allocations\":[{allocations}],\"routes\":[{routes}],\"parcels\":[{}]}}",
+        period_json.push(format!("{{\"period\":{},\"discount_factor\":{},\"market_recovered_metal_cap\":{}{commitment}{shared_energy}{shared_stockpile},\"discounted_contribution\":{},\"total\":{{{}}},\"allocations\":[{allocations}],\"routes\":[{routes}],\"parcels\":[{}]}}",
             js(period.id), q(period.discount), q(period.market), q(discounted), allocation(routing.total), stock.join(",")));
     }
     let mut capacity = String::new();
@@ -1169,7 +1214,7 @@ fn capacity_limit<'a, 'b>(
 ) -> Result<(&'a mut ExactQty, &'b str), Refusal> {
     let required: &[&str] = match kind {
         "stockpile" => &["parcel"],
-        "market" | "shared_stockpile" => &["period"],
+        "market" | "shared_stockpile" | "shared_energy" => &["period"],
         "route_throughput" | "route_energy" => &["period", "route"],
         _ => return Err(declaration(format!("unknown capacity option kind {kind}"))),
     };
@@ -1199,6 +1244,15 @@ fn capacity_limit<'a, 'b>(
         .ok_or_else(|| declaration(format!("unknown capacity option period {id}")))?;
     if kind == "market" {
         return Ok((&mut period.market, metal_unit));
+    }
+    if kind == "shared_energy" {
+        let cap = period.shared_energy_budget.as_mut().ok_or_else(|| {
+            declaration(format!(
+                "{} has no declared shared energy budget",
+                period.id
+            ))
+        })?;
+        return Ok((cap, "kWh"));
     }
     if kind == "shared_stockpile" {
         let cap = period.shared_stockpile_cap.as_mut().ok_or_else(|| {
@@ -1291,6 +1345,7 @@ fn apply_capacity_changes(
             "route_throughput" => "Throughput",
             "market" => "Offtake",
             "shared_stockpile" => "Shared stockpile",
+            "shared_energy" => "Shared processing energy",
             _ => "Stockpile",
         };
         let target_label = target
@@ -1618,8 +1673,13 @@ fn render_capacity_rescue(
         let storage = period.shared_stockpile_cap.map_or_else(String::new, |cap| {
             format!(",\"shared_stockpile\":{{\"cap_dry_tonnes\":{}}}", q(cap))
         });
+        let energy = period
+            .shared_energy_budget
+            .map_or_else(String::new, |budget| {
+                format!(",\"shared_energy\":{{\"budget_kwh\":{}}}", q(budget))
+            });
         declarations.push(format!(
-            "{{\"period\":{},\"market_recovered_metal_minimum\":{},\"market_recovered_metal_cap\":{}{storage}}}",
+            "{{\"period\":{},\"market_recovered_metal_minimum\":{},\"market_recovered_metal_cap\":{}{storage}{energy}}}",
             js(period.id), maybe(period.market_minimum), q(period.market)
         ));
     }

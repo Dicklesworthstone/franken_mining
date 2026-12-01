@@ -832,6 +832,128 @@ fn plan_blend_routes_shared_inventory_and_replays_route_caps() {
 }
 
 #[test]
+fn plan_blend_shares_energy_across_routes_and_values_a_dated_increase() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let scratch = std::env::temp_dir().join(format!("fmine-shared-energy-{}", std::process::id()));
+    std::fs::create_dir(&scratch).unwrap();
+    let declared = r#""currency":"USD","metal":"Au","metal_unit":"g","ore_mass_basis":"dry_metric_tonne",
+      "ownership_basis":"100_percent_project","evidence":"synthetic",
+      "parcels":[{"id":"feed","available_dry_tonnes":"2","grade_per_dry_tonne":"1"}]"#;
+    let operating = r#""price_per_metal_unit":"100","selling_cost_per_metal_unit":"0",
+      "market_recovered_metal_cap":"2","shared_energy_budget_kwh":"4",
+      "routes":[
+        {"id":"efficient","dry_tonnes_cap":"1","milling_cost_per_dry_tonne":"20","energy_budget_kwh":"2",
+         "pairs":[{"parcel":"feed","recovery_fraction":"1","haul_cost_per_dry_tonne":"0","specific_energy_kwh_per_dry_tonne":"2"}]},
+        {"id":"high-draw","dry_tonnes_cap":"1","milling_cost_per_dry_tonne":"0",
+         "pairs":[{"parcel":"feed","recovery_fraction":"1","haul_cost_per_dry_tonne":"0","specific_energy_kwh_per_dry_tonne":"4"}]}
+      ]"#;
+    let single =
+        format!(r#"{{"schema":"fmine.route-blend.v1","period":"week-1",{declared},{operating}}}"#);
+    let horizon = format!(
+        r#"{{"schema":"fmine.route-blend-horizon.v1",{declared},
+            "periods":[{{"id":"week-1","arrivals":[],"discount_factor":"1",{operating}}}],
+            "capacity_options":[{{"id":"power","kind":"shared_energy","period":"week-1",
+                                  "increase":"2","present_value_cost":"20"}}]}}"#
+    );
+    let submit = |name: &str, text: &str| {
+        let path = scratch.join(name);
+        std::fs::write(&path, text).unwrap();
+        blend_envelope(&blend(&root, &path, "json"))
+    };
+    let success = |report: Json| {
+        assert_eq!(report.get("refusal"), Some(&Json::Null), "{report:?}");
+        report.get("payload").unwrap().clone()
+    };
+    let check_energy = |report: &Json, used, budget, slack| {
+        let energy = report.get("shared_energy").unwrap();
+        expect(energy, "used_kwh", used);
+        expect(energy, "budget_kwh", budget);
+        expect(energy, "slack_kwh", slack);
+    };
+    let single_plan = success(submit("single.json", &single));
+    expect(
+        single_plan.get("total").unwrap(),
+        "incremental_contribution",
+        "130/1",
+    );
+    check_energy(&single_plan, "4/1", "4/1", "0/1");
+    let routes = single_plan.get("routes").unwrap().as_array().unwrap();
+    expect(&routes[0], "dry_tonnes", "1/1");
+    expect(&routes[1], "dry_tonnes", "1/2");
+    expect(&routes[1], "energy_used_kwh", "2/1");
+    assert_eq!(routes[1].get("energy_budget_kwh"), Some(&Json::Null));
+
+    let local_limit = single.replace(r#""energy_budget_kwh":"2""#, r#""energy_budget_kwh":"1""#);
+    let local_plan = success(submit("local-limit.json", &local_limit));
+    expect(
+        local_plan.get("total").unwrap(),
+        "incremental_contribution",
+        "115/1",
+    );
+    let routes = local_plan.get("routes").unwrap().as_array().unwrap();
+    expect(&routes[0], "energy_used_kwh", "1/1");
+    expect(&routes[1], "energy_used_kwh", "3/1");
+
+    let loose_budget = single.replace(
+        r#""shared_energy_budget_kwh":"4""#,
+        r#""shared_energy_budget_kwh":"7""#,
+    );
+    let loose_plan = success(submit("loose-budget.json", &loose_budget));
+    check_energy(&loose_plan, "6/1", "7/1", "1/1");
+
+    let horizon_plan = success(submit("horizon.json", &horizon));
+    let period = &horizon_plan.get("periods").unwrap().as_array().unwrap()[0];
+    check_energy(period, "4/1", "4/1", "0/1");
+    let options = horizon_plan
+        .get("capacity_comparison")
+        .unwrap()
+        .get("options")
+        .unwrap()
+        .as_array()
+        .unwrap();
+    expect(&options[0], "kind", "shared_energy");
+    expect(&options[0], "capacity_unit", "kWh");
+    expect(&options[0], "discounted_contribution", "180/1");
+    expect(&options[0], "break_even_present_value_cost", "50/1");
+    expect(&options[0], "net_present_value_improvement", "30/1");
+
+    let commitment = horizon.replace(
+        r#""market_recovered_metal_cap":"2""#,
+        r#""market_recovered_metal_cap":"2","market_recovered_metal_minimum":"2""#,
+    );
+    let rescue = success(submit("commitment.json", &commitment));
+    expect(&rescue, "schema", "fmine.route-blend-feasibility.v1");
+    let period = &rescue.get("periods").unwrap().as_array().unwrap()[0];
+    expect(period.get("shared_energy").unwrap(), "budget_kwh", "4/1");
+    let options = rescue
+        .get("capacity_comparison")
+        .unwrap()
+        .get("options")
+        .unwrap()
+        .as_array()
+        .unwrap();
+    expect(&options[0], "feasibility", "feasible");
+    expect(&options[0], "contribution_after_quote", "160/1");
+
+    for (name, input) in [
+        (
+            "missing-energy.json",
+            single.replace(r#","specific_energy_kwh_per_dry_tonne":"4""#, ""),
+        ),
+        (
+            "negative-budget.json",
+            single.replace(
+                r#""shared_energy_budget_kwh":"4""#,
+                r#""shared_energy_budget_kwh":"-1""#,
+            ),
+        ),
+    ] {
+        let report = submit(name, &input);
+        expect(report.get("refusal").unwrap(), "code", "FMINE-REF-109");
+    }
+}
+
+#[test]
 fn plan_blend_enforces_shared_stockpile_capacity_and_values_a_dated_increase() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let scratch =

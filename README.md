@@ -1725,6 +1725,11 @@ to each destination. The mill uses **30 kWh** at **2% arsenic by dry mass**. Tog
 route's usage against its caps, and the unallocated mass of every parcel. The model assumes fixed
 per-pair recovery and additive specific energy.
 
+Declare a `shared_energy_budget_kwh` when routes draw from a common energy allocation. Every
+eligible pair then needs `specific_energy_kwh_per_dry_tonne`. The common cap applies alongside
+any route-specific energy caps, and the report gives aggregate use and remaining kWh. In a
+horizon worksheet, declare the shared energy budget on each applicable period.
+
 ### Plan when to draw down a stockpile
 
 `plan blend` accepts a horizon worksheet for up to four ordered periods. It maximizes discounted
@@ -1752,7 +1757,8 @@ the same feasible base case. Each option raises one cap and reruns the whole hor
 in discounted contribution is the break-even present-value cost of that specific increase. The
 report subtracts the submitted cost and shows the best positive options, including ties.
 Use `kind: "shared_stockpile"` and a `period` to quote an increase in that period's declared
-shared storage cap.
+shared storage cap. Use `kind: "shared_energy"` and a `period` to quote additional kWh against
+that period's declared shared energy budget.
 
 ```bash
 cargo run -p fmine-cli -- plan blend \

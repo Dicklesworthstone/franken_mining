@@ -55,6 +55,8 @@ pub struct Scenario<'a> {
     pub routes: &'a [Route],
     pub pairs: &'a [RoutePair],
     pub physical_grade_limit: Rat,
+    /// Maximum aggregate processing energy across all eligible pairs.
+    pub shared_energy_budget_kwh: Option<Rat>,
     pub market_recovered_metal_cap: Rat,
     pub market_recovered_metal_minimum: Option<Rat>,
     pub price_per_metal_unit: Rat,
@@ -70,6 +72,8 @@ pub struct Period<'a> {
     pub discount_factor: Rat,
     /// Maximum total closing dry tonnes across all parcels in this period.
     pub shared_stockpile_cap_dry_tonnes: Option<Rat>,
+    /// Maximum aggregate processing energy across all eligible pairs in this period.
+    pub shared_energy_budget_kwh: Option<Rat>,
     pub market_recovered_metal_cap: Rat,
     /// A lower bound on the same recovered-metal quantity as the market cap.
     pub market_recovered_metal_minimum: Option<Rat>,
@@ -175,6 +179,7 @@ pub fn solve(scenario: Scenario<'_>) -> Result<Routing, Refusal> {
         arrivals_dry_tonnes: &[],
         discount_factor: ONE,
         shared_stockpile_cap_dry_tonnes: None,
+        shared_energy_budget_kwh: scenario.shared_energy_budget_kwh,
         market_recovered_metal_cap: scenario.market_recovered_metal_cap,
         market_recovered_metal_minimum: scenario.market_recovered_metal_minimum,
         price_per_metal_unit: scenario.price_per_metal_unit,
@@ -249,6 +254,7 @@ fn period_model(
     let Period {
         routes,
         pairs,
+        shared_energy_budget_kwh,
         market_recovered_metal_cap,
         market_recovered_metal_minimum,
         price_per_metal_unit,
@@ -271,6 +277,9 @@ fn period_model(
     }
     if market_recovered_metal_minimum.is_some_and(|minimum| minimum.signum() < 0) {
         return Err(domain("the recovered-metal commitment must be nonnegative"));
+    }
+    if shared_energy_budget_kwh.is_some_and(|budget| budget.signum() < 0) {
+        return Err(domain("the shared energy budget must be nonnegative"));
     }
     let mut rhs = Vec::with_capacity(3 * routes.len() + 1);
     let mut route_rows = Vec::with_capacity(routes.len());
@@ -306,6 +315,11 @@ fn period_model(
     }
     let market_row = rhs.len();
     rhs.push(market_recovered_metal_cap);
+    let shared_energy_row = shared_energy_budget_kwh.map(|budget| {
+        let row = rhs.len();
+        rhs.push(budget);
+        row
+    });
     let mut rows = vec![vec![ZERO; pairs.len()]; rhs.len()];
     let mut margins = Vec::with_capacity(pairs.len());
     let mut keys = BTreeSet::new();
@@ -318,9 +332,10 @@ fn period_model(
             return Err(domain("duplicate parcel and route pair"));
         }
         let energy = pair.specific_energy_kwh_per_dry_tonne.unwrap_or(ZERO);
+        let has_energy_budget = route.energy_budget_kwh.is_some() || shared_energy_row.is_some();
         if !mass_fraction(pair.recovery_fraction)?
             || !nonnegative([pair.haul_cost_per_dry_tonne, energy])
-            || pair.specific_energy_kwh_per_dry_tonne.is_some() != route.energy_budget_kwh.is_some()
+            || pair.specific_energy_kwh_per_dry_tonne.is_some() != has_energy_budget
         {
             return Err(domain(
                 "route pair requires physical recovery, nonnegative haul and specific energy exactly when a budget is present",
@@ -329,7 +344,12 @@ fn period_model(
         let recovered = mul(parcel.grade_per_dry_tonne, pair.recovery_fraction)?;
         let route_row = route_rows[pair.route];
         rows[route_row][j] = ONE;
-        rows[route_row + 1][j] = energy;
+        if route.energy_budget_kwh.is_some() {
+            rows[route_row + 1][j] = energy;
+        }
+        if let Some(row) = shared_energy_row {
+            rows[row][j] = energy;
+        }
         let mut assay_row = route_row + 2;
         for (&assay, window) in parcel.assays.iter().zip(&route.assay_windows) {
             if let Some(max) = window.max {
@@ -524,7 +544,10 @@ fn period_result(
             .iter()
             .map(|route| RouteResult {
                 allocation: Allocation::ZERO,
-                energy_used_kwh: route.energy_budget_kwh.map(|_| ZERO),
+                energy_used_kwh: route
+                    .energy_budget_kwh
+                    .or(period.shared_energy_budget_kwh)
+                    .map(|_| ZERO),
                 blended_assays: vec![None; route.assay_windows.len()],
             })
             .collect(),
