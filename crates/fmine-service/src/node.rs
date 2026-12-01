@@ -14,7 +14,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 #[cfg(not(target_arch = "wasm32"))]
-use fmine_authz::macaroon::{FmKeyRing, Macaroon};
+use fmine_authz::macaroon::{FmKeyRing, decode_macaroon};
 #[cfg(not(target_arch = "wasm32"))]
 use fmine_authz::wall::compile_clearance;
 #[cfg(not(target_arch = "wasm32"))]
@@ -568,7 +568,7 @@ impl FminedNode {
                         "node has no configured authorization keyring for clearance tokens",
                     ));
                 };
-                let mac = Macaroon::decode(bytes).map_err(|e| e.to_refusal())?;
+                let mac = decode_macaroon(bytes).map_err(|e| e.to_refusal())?;
                 let compiled =
                     compile_clearance(keyring, &mac, labels, ts).map_err(|e| e.to_refusal())?;
                 compiled.clearance

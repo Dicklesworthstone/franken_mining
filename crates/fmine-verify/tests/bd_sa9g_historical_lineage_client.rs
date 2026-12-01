@@ -11,14 +11,16 @@ mod sa9g_e2e {
     use std::sync::{Arc, Mutex};
     use std::thread;
 
-    use fmine_authz::macaroon::{Caveat, FmKeyRing, KeyId, PrincipalKind, SecretKey};
+    use fmine_authz::macaroon::{
+        Caveat, FmKeyRing, KeyId, PrincipalKind, SecretKey, encode_macaroon,
+    };
     use fmine_claim::{Confidentiality, LabelRegistry};
     use fmine_core::anchor::{FMT_ANCHOR_V1, LedgerAnchor};
     use fmine_core::codec::Encoder;
     use fmine_core::hash::{Digest32, blake3_hash, sha256};
     use fmine_evidence::{Refusal, RefusalCode};
     use fmine_ledger::batch::{DeltaBatch, DeltaKind, DeltaOp, FMT_LEDGER_V2};
-    use fmine_mcp::catalog::{ExposureMode, McpCatalog};
+    use fmine_mcp::catalog::load_workspace_mcp_catalog;
     use fmine_mcp::json::{JsonValue, parse_json};
     use fmine_mcp::server::{
         McpServer, McpServerConfig, SubprocessFmineExecutor, ToolExecutor, ToolInvocationOutput,
@@ -160,7 +162,7 @@ mod sa9g_e2e {
         }
     }
 
-    /// In-process `ToolExecutor` invoking `fmine_cli::parse_args` + `fmine_cli::execute` directly,
+    /// In-process `ToolExecutor` invoking `fmine_cli::parse_args` + `fmine_cli::execute_command` directly,
     /// enforcing the exact `validate_safe_cli_args` and `validate_fmt_env_1_json` MCP guards.
     struct InProcessCliExecutor;
     impl ToolExecutor for InProcessCliExecutor {
@@ -176,7 +178,7 @@ mod sa9g_e2e {
             argv.extend(args.iter().cloned());
             let (cmd, _fmt, root) = fmine_cli::parse_args(&argv, workspace_root)
                 .map_err(|e| Refusal::new(RefusalCode::OutsidePhysicalDomain109, e))?;
-            let env = fmine_cli::execute(&cmd, &root);
+            let env = fmine_cli::execute_command(&cmd, &root);
             let json = parse_json(&env.to_json())?;
             validate_fmt_env_1_json(&json)?;
             Ok(ToolInvocationOutput {
@@ -228,7 +230,12 @@ mod sa9g_e2e {
     fn cli_call(args: &[&str], root: &Path) -> fmine_cli::Envelope {
         let owned: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
         let (cmd, _fmt, ws) = fmine_cli::parse_args(&owned, root).expect("parse cli args");
-        fmine_cli::execute(&cmd, &ws)
+        fmine_cli::execute_command(&cmd, &ws)
+    }
+
+    fn mcp_call<E: ToolExecutor>(server: &McpServer<E>, request: &str) -> JsonValue {
+        let response = server.handle_message(request).expect("MCP response");
+        parse_json(&response).expect("MCP response JSON")
     }
 
     fn assert_inv002_all_false(env: &JsonValue) {
@@ -343,9 +350,9 @@ mod sa9g_e2e {
 
         let mut node = FminedNode::boot(cfg, 1_000).expect("boot");
 
-        let mut labels = LabelRegistry::new();
-        let mnpi_wall = labels.register_wall("W-EXPL-01").expect("wall");
-        let venture = labels.register_venture("NGM").expect("venture");
+        let labels = LabelRegistry::new(["NGM"], ["W-EXPL-01"]).expect("labels");
+        let mnpi_wall = labels.wall("W-EXPL-01").expect("wall");
+        let venture = labels.venture("NGM").expect("venture");
 
         let keyring = FmKeyRing::new(
             KeyId::new("k-active").expect("kid"),
@@ -371,11 +378,15 @@ mod sa9g_e2e {
             )
             .expect("mint mnpi macaroon");
         let mnpi_tok_path = dir.join("mnpi.mac");
-        fs::write(&mnpi_tok_path, mnpi_mac.encode()).expect("write mac");
+        fs::write(
+            &mnpi_tok_path,
+            encode_macaroon(&mnpi_mac).expect("encode mac"),
+        )
+        .expect("write mac");
 
         node.set_authz_keyring(keyring, labels);
         node.admit_lineage_cell(pub_cell, Confidentiality::public());
-        node.admit_lineage_cell(mnpi_cell, Confidentiality::mnpi_wall(mnpi_wall));
+        node.admit_lineage_cell(mnpi_cell, Confidentiality::mnpi(mnpi_wall));
         node.admit_lineage_cell(jv_cell, Confidentiality::venture(venture));
         node.admit_lineage_cell(stale_cell, Confidentiality::public());
 
@@ -638,13 +649,8 @@ mod sa9g_e2e {
         );
 
         // 5. Generated MCP server path (`fmine_claim_trace`) with identical authorization.
-        let catalog = McpCatalog::from_workspace_root(&root).expect("load MCP catalog");
-        let mcp_cfg = McpServerConfig::new(
-            root.clone(),
-            ExposureMode::ReadOnlyPilot,
-            Confidentiality::public(),
-            Confidentiality::public(),
-        );
+        let catalog = load_workspace_mcp_catalog(&root).expect("load MCP catalog");
+        let mcp_cfg = McpServerConfig::public_read_only(root.clone());
         let mcp_args = vec![
             "clm_report_1".to_string(),
             "--socket".to_string(),
@@ -666,8 +672,9 @@ mod sa9g_e2e {
                 .collect::<Vec<_>>()
                 .join(",")
         );
-        let mcp_inproc = McpServer::new(catalog.clone(), mcp_cfg.clone(), InProcessCliExecutor);
-        let mcp_resp = mcp_inproc.handle_line(&mcp_req);
+        let mcp_inproc = McpServer::new(catalog.clone(), mcp_cfg.clone(), InProcessCliExecutor)
+            .expect("in-process MCP server");
+        let mcp_resp = mcp_call(&mcp_inproc, &mcp_req);
         let mcp_env = mcp_resp
             .get("result")
             .and_then(|r| r.get("structuredContent"))
@@ -685,8 +692,9 @@ mod sa9g_e2e {
                 catalog.clone(),
                 mcp_cfg.clone(),
                 SubprocessFmineExecutor::new(fmine_bin),
-            );
-            let sub_resp = mcp_sub.handle_line(&mcp_req);
+            )
+            .expect("subprocess MCP server");
+            let sub_resp = mcp_call(&mcp_sub, &mcp_req);
             assert_eq!(
                 sub_resp, mcp_resp,
                 "live SubprocessFmineExecutor MCP output must match in-process CLI identically"
@@ -910,7 +918,7 @@ mod sa9g_e2e {
             "{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"fmine_claim_trace\",\"arguments\":{{\"args\":[\"mnpi_secret_claim\",\"--socket\",\"{sock_str}\",\"--cell\",\"{mnpi_cell}\",\"--as-of-seq\",\"0\",\"--anchor-applied\",\"1\",\"--anchor-head\",\"{mnpi_head}\",\"--clearance-token\",\"{}\",\"--now-ns\",\"5000\"]}}}}}}",
             mnpi_tok_path.display()
         );
-        let mcp_esc_resp = mcp_inproc.handle_line(&mcp_escalate_req);
+        let mcp_esc_resp = mcp_call(&mcp_inproc, &mcp_escalate_req);
         assert_eq!(
             mcp_esc_resp
                 .get("result")

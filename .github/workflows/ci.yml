@@ -32,6 +32,8 @@ jobs:
           cargo test -p fmine-calib --lib spatial::tests --locked
           cargo test -p fmine-calib --lib ledger::investigation::tests --locked
           cargo test -p xtask --test public_assurance_replay --test plant_sampler --test forecast_investigations --locked
+      - name: Historical lineage client and clearance tokens
+        run: cargo test -p fmine-verify --test bd_sa9g_historical_lineage_client --locked
       - name: Source-bound AISC and TCC cost bridges
         run: |
           cargo test -p fmine-cli --lib waterfall:: --locked
