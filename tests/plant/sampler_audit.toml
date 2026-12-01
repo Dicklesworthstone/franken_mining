@@ -1,0 +1,84 @@
+# SYNTHETIC matched-lot audit. Values and error covariance are authored known answers.
+schema = "fmine.plant-sampler-audit.v1"
+boundary = "synthetic-concentrator/feed"
+sampler = "cross-stream-sampler"
+reference = "matched-reference-protocol"
+element = "Cu"
+measurand = "total-Cu"
+dry_basis = "oven-dry/all-non-water-matter"
+assay_unit = "mass_fraction"
+complete = "true"
+same_physical_lot_pairs = "true"
+distinct_lots = "true"
+constant_additive_difference = "true"
+known_gaussian_error_covariance = "true"
+error_model_basis = "synthetic-full-covariance-known-answer"
+global_chi_square_limit = "10"
+
+[[pair]]
+id = "lot-a"
+start_ns = "0"
+end_ns = "10"
+sampler_value = "0.012"
+reference_value = "0.010"
+sampler_source = "synthetic:lot-a/sampler"
+reference_source = "synthetic:lot-a/reference"
+
+[[pair]]
+id = "lot-b"
+start_ns = "10"
+end_ns = "20"
+sampler_value = "0.023"
+reference_value = "0.020"
+sampler_source = "synthetic:lot-b/sampler"
+reference_source = "synthetic:lot-b/reference"
+
+[[covariance]]
+left = "lot-a/sampler"
+right = "lot-a/sampler"
+fraction2 = "0.000001"
+
+[[covariance]]
+left = "lot-a/sampler"
+right = "lot-a/reference"
+fraction2 = "0.00000025"
+
+[[covariance]]
+left = "lot-a/sampler"
+right = "lot-b/sampler"
+fraction2 = "0.0000005"
+
+[[covariance]]
+left = "lot-a/sampler"
+right = "lot-b/reference"
+fraction2 = "0"
+
+[[covariance]]
+left = "lot-a/reference"
+right = "lot-a/reference"
+fraction2 = "0.000004"
+
+[[covariance]]
+left = "lot-a/reference"
+right = "lot-b/sampler"
+fraction2 = "0"
+
+[[covariance]]
+left = "lot-a/reference"
+right = "lot-b/reference"
+fraction2 = "0.000003"
+
+[[covariance]]
+left = "lot-b/sampler"
+right = "lot-b/sampler"
+fraction2 = "0.000004"
+
+[[covariance]]
+left = "lot-b/sampler"
+right = "lot-b/reference"
+fraction2 = "0.000001"
+
+[[covariance]]
+left = "lot-b/reference"
+right = "lot-b/reference"
+fraction2 = "0.000009"

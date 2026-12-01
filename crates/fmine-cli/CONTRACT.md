@@ -919,6 +919,13 @@ The `fmine` binary and library surface (`WP-06`, `BD-111`–`BD-117`, `BD-071`).
     historical card reports exact bias, missing lab lots, earlier-lot-only coverage and per-lot
     diagnostics in JSON, with the coverage counts and classifications in Markdown. A hash mismatch
     refuses with FMINE-REF-505. Robot docs describe the read-only input and its scope.
+  - DESIGN (BD-178): `plant sampler-audit --input <worksheet.toml>` reads a bounded, SHA-256-bound
+    `fmine.plant-sampler-audit.v1` worksheet. For 2–64 matched physical lots, it estimates the
+    sampler-minus-reference difference while retaining the full declared joint covariance,
+    per-pair sources and residuals, and a conditional 95% interval. JSON and Markdown retain
+    diagnostics when the declared model fails. Inputs remain Assumed, Internal and uncalibrated.
+    The audit does not estimate absolute sampler bias or apply corrections. See
+    `robot-docs.plant_sampler_audit` and the synthetic `tests/plant/sampler_audit.toml`.
   - DESIGN (BD-176/287): `plant recovery --input <worksheet.toml>` reads the bounded, byte-bound
     `fmine.plant-recovery.v1` worksheet and delegates source admission, parsing and evaluation to
     `fmine-plant::cards::worksheet`, which verifies the source hash before invoking `RecoveryModel`.

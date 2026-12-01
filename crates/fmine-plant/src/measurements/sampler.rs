@@ -9,6 +9,9 @@ use fmine_core::hash::blake3_hash;
 use fmine_evidence::{Refusal, RefusalCode};
 use fmine_numerics::eproc::BettingEProcess;
 
+/// Source-bound additive bias audit with a joint sampler/reference covariance.
+pub mod correlated;
+
 type SamplerResult<T> = std::result::Result<T, Refusal>;
 
 /// Maximum paired observations or sequential drift steps admitted per evaluation.
