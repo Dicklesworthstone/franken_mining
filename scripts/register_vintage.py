@@ -452,6 +452,64 @@ def identity_coverage(payload, sealed_files, registered):
     return True if complete else None
 
 
+def release_comparisons(payload, registered, bound):
+    """Report the importer's cited comparison findings for newly admitted releases."""
+    consistency = payload.get("issuer_consistency", {})
+    if not isinstance(consistency, dict):
+        refuse("invalid issuer_consistency comparison report", 1)
+    for scope, kind in (("mine_stats", "mine_stats"), ("aisc", "aisc_reconciliation")):
+        sources = {source["file"]: source for source in registered if source["kind"] == kind}
+        releases = sorted({source["quarter"] for source in sources.values() if source["quarter"] > bound})
+        if not releases:
+            continue
+        key = scope + "_vintages"
+        if key not in consistency:
+            for release in releases:
+                line(stage="release_comparisons", scope=scope, release=release, status="not_reported",
+                     counts=None, listed_findings=None)
+            continue
+        report = consistency[key]
+        if (not isinstance(report, dict) or report.get("scope") != scope
+                or not isinstance(report.get("by_vintage"), dict) or not isinstance(report.get("items"), list)):
+            refuse(f"invalid {key} comparison report", 1)
+        findings = dict.fromkeys(releases, 0)
+        for item in report["items"]:
+            try:
+                current = item["current"]
+                release = current[0]["vintage"]
+                if release <= bound:
+                    continue
+                if release not in findings:
+                    refuse(f"{key} finding has an unregistered release {release}", 1)
+                for role in ("first", "previous", "current"):
+                    claims = item[role]
+                    if not isinstance(claims, list) or (role != "previous" and not claims):
+                        refuse(f"invalid {role} assertions in {key} for {release}", 1)
+                    for claim in claims:
+                        file, colon, cell = claim["at"].partition(":")
+                        source = sources.get(file)
+                        if (not colon or not cell or source is None or source["sha256"] != claim["sha256"]
+                                or source["quarter"] != claim["vintage"]
+                                or (role == "current" and claim["vintage"] != release)):
+                            refuse(f"{key} finding has an unbound {role} citation for {release}", 1)
+                line(stage="release_finding", scope=scope, release=release,
+                     against_first=item["against_first"], against_previous=item["against_previous"],
+                     first=item["first"], previous=item["previous"], current=current)
+            except (KeyError, IndexError, TypeError, AttributeError):
+                refuse(f"malformed finding in {key}", 1)
+            findings[release] += 1
+        for release, listed in findings.items():
+            counts = report["by_vintage"].get(release)
+            if counts is not None and not isinstance(counts, dict):
+                refuse(f"{key} has invalid release counts for {release}", 1)
+            if listed and counts is None:
+                refuse(f"{key} has findings without release counts for {release}", 1)
+            line(stage="release_comparisons", scope=scope, release=release,
+                 status="reported" if counts is not None else "no_projected_claims",
+                 counts=counts, listed_findings=listed, rules_version=report.get("rules_version"),
+                 input_claims_digest=report.get("input_claims_digest"), disclosure_check=report.get("disclosure_check"))
+
+
 def cmd_diff(ws, dir_, bound):
     log = jsonl(os.path.join(dir_, "log.jsonl"))
     seal, oracle = sealed(dir_, log)
@@ -532,6 +590,7 @@ def cmd_diff(ws, dir_, bound):
         refuse("the expanded workbook population does not match the registry", 1)
     if not pin_equal:
         refuse(f"the historical assurance root or anchor changed through {bound}", 1)
+    release_comparisons(pay["all"], registered, bound)
 
 
 if __name__ == "__main__":

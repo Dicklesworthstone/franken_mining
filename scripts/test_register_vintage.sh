@@ -13,6 +13,7 @@
 # - --run retains the prior bound's registered bytes, pinned root and anchor across a new quarter.
 # - --run checks the complete expanded receipt and sealed census populations.
 # - --run compares sealed AISC identity keys with multiplicity, including equal-count column shifts.
+# - --run prints the new release's cited comparisons and refuses claims from another workbook or vintage.
 # - sealing refuses changed historical workbook bytes.
 # - later source changes leave the verified reader inputs intact.
 #
@@ -391,6 +392,30 @@ payload = dict(issuer="barrick", lane="public", through=through, sources=sources
                state_root=root, anchor_id=anchor, identity_ledger=ledger, instances=instances)
 if not through and case == "unlisted_identities":
     del payload["instances"]
+if not through and case in ("comparatives", "unbound_comparative", "mixed_current_vintage"):
+    def assertion(source, cell, displayed):
+        return dict(sha256=source["sha256"], at=source["file"] + ":QTD!" + cell,
+                    vintage=source["quarter"], period="2026Q1", subject="Carlin",
+                    value=dict(kind="number", stored=displayed, displayed=displayed))
+    before = assertion(registered[0], "G9", "105")
+    previous = assertion(registered[0], "H9", "109")
+    current = [assertion(registered[2], "I9", "111"), assertion(registered[2], "J9", "112")]
+    if case == "unbound_comparative":
+        before["sha256"] = registered[2]["sha256"]
+    if case == "mixed_current_vintage":
+        current[1] = previous
+    old = dict(first=[before], previous=[], current=[before],
+               against_first=dict(state="conflict"), against_previous=None)
+    new = dict(first=[before], previous=[previous], current=current,
+               against_first=dict(state="conflict"), against_previous=dict(state="not_comparable"))
+    payload["issuer_consistency"] = {
+        "aisc_vintages": dict(scope="aisc", rules_version="public-vintages/2", items=[old, new],
+            by_vintage={"2026Q3": dict(appearances=4, comparisons=3,
+                by_state={"unchanged":2, "conflict":1, "first_registered":1})}),
+        "mine_stats_vintages": dict(scope="mine_stats", rules_version="public-vintages/2", items=[],
+            by_vintage={"2026Q3": dict(appearances=7, comparisons=5,
+                by_state={"unchanged":5, "first_registered":2})}),
+    }
 print(json.dumps(dict(status="ok", exit_code=0, certificate=root, anchor_id=anchor, payload=payload)))
 if not through and case == "registry_changed":
     source = workspace / "registries/sources/barrick.toml"
@@ -447,6 +472,46 @@ matching_receipts() {
 }
 check matching_receipts_accepted "exit $code: $err" matching_receipts
 dir_ok="$ws1/corpus_of_input_docs/incoming/case-positive"
+
+legacy_comparatives() {
+  python3 -I -c 'import sys, json
+rows = [event for event in map(json.loads, sys.stdin) if event["stage"] == "release_comparisons"]
+assert {event["scope"] for event in rows} == {"mine_stats", "aisc"}
+assert all(event["status"] == "not_reported" and event["counts"] is None
+           and event["listed_findings"] is None for event in rows)' <<<"$out"
+}
+check older_receipt_marks_comparisons_unreported "exit $code: $err" legacy_comparatives
+
+rehearse comparatives
+new_release_findings() {
+  [[ $code -eq 0 ]] || return 1
+  python3 -I -c 'import sys, json
+events = list(map(json.loads, sys.stdin))
+finding, = [event for event in events if event["stage"] == "release_finding"]
+assert finding["scope"] == "aisc" and finding["release"] == "2026Q3"
+assert finding["against_first"]["state"] == "conflict"
+assert finding["against_previous"]["state"] == "not_comparable"
+assert finding["first"][0]["value"]["displayed"] == "105"
+assert finding["previous"][0]["value"]["displayed"] == "109"
+assert [claim["at"].split("!")[1] for claim in finding["current"]] == ["I9", "J9"]
+summaries = {event["scope"]: event for event in events if event["stage"] == "release_comparisons"}
+assert summaries["aisc"]["counts"]["comparisons"] == 3 and summaries["aisc"]["listed_findings"] == 1
+assert summaries["mine_stats"]["counts"]["by_state"]["unchanged"] == 5
+assert summaries["mine_stats"]["listed_findings"] == 0' <<<"$out"
+}
+check new_release_preserves_earliest_previous_and_all_current_assertions "exit $code: $err" new_release_findings
+
+rehearse unbound_comparative
+unbound_comparative() {
+  [[ $code -eq 1 && "$err" == *"unbound first citation"* && "$out" != *'"stage":"release_finding"'* ]]
+}
+check comparative_refuses_digest_from_another_workbook "exit $code: $err" unbound_comparative
+
+rehearse mixed_current_vintage
+mixed_current_vintage() {
+  [[ $code -eq 1 && "$err" == *"unbound current citation"* && "$out" != *'"stage":"release_finding"'* ]]
+}
+check comparative_refuses_another_vintage_as_current "exit $code: $err" mixed_current_vintage
 
 rehearse missing_identity
 missing_identity() {
