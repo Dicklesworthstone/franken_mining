@@ -331,7 +331,7 @@ impl Workbook {
         )?
         .map(|bytes| {
             let text = String::from_utf8_lossy(bytes);
-            parser_view("shared strings part", &text).map(|text| parse_shared_strings(&text))
+            parse_shared_strings(&parser_view("shared strings part", &text)?)
         })
         .transpose()?
         .unwrap_or_default();
@@ -678,53 +678,47 @@ fn parse_workbook_sheets(xml: &str) -> Result<Vec<SheetDeclaration>, IoError> {
     Ok(out)
 }
 
-fn parse_shared_strings(xml: &str) -> Vec<String> {
+fn parse_shared_strings(mut xml: &str) -> Result<Vec<String>, IoError> {
     let mut strings = Vec::new();
-    let mut pos = 0;
-    while let Some(si_start) = xml[pos..].find("<si") {
-        let abs_start = pos + si_start;
-        let Some(tag_end) = xml[abs_start..].find('>') else {
-            break;
+    while let Some(at) = find_xml_start(xml, "<si") {
+        let malformed = || {
+            IoError::Xml(format!(
+                "shared strings part index {}: malformed string",
+                strings.len()
+            ))
         };
-        if xml[abs_start..abs_start + tag_end].ends_with('/') {
-            strings.push(String::new());
-            pos = abs_start + tag_end + 1;
-            continue;
-        }
-        let body_start = abs_start + tag_end + 1;
-        let Some(si_close) = xml[body_start..].find("</si>") else {
-            break;
-        };
-        let si_body = &xml[body_start..body_start + si_close];
-        let mut combined = String::new();
-        let mut t_pos = 0;
-        while let Some(t_open) = si_body[t_pos..].find("<t") {
-            let abs_t = t_pos + t_open;
-            let after_t = si_body.as_bytes().get(abs_t + 2).copied().unwrap_or(b' ');
-            if after_t != b'>' && after_t != b' ' && after_t != b'/' {
-                t_pos = abs_t + 2;
-                continue;
-            }
-            let Some(gt) = si_body[abs_t..].find('>') else {
-                break;
-            };
-            if si_body[abs_t..abs_t + gt].ends_with('/') {
-                t_pos = abs_t + gt + 1;
-                continue;
-            }
-            let text_start = abs_t + gt + 1;
-            let Some(t_close) = si_body[text_start..].find("</t>") else {
-                break;
-            };
-            combined.push_str(&decode_xml_entities(
-                &si_body[text_start..text_start + t_close],
-            ));
-            t_pos = text_start + t_close + 4;
-        }
-        strings.push(combined);
-        pos = body_start + si_close + 5;
+        let (body, rest) = xml_element_contents(&xml[at..], "</si")
+            .filter(|(body, _)| find_xml_start(body, "<si").is_none())
+            .ok_or_else(malformed)?;
+        let text = rich_string_text(body).ok_or_else(malformed)?;
+        strings.push(text);
+        xml = rest;
     }
-    strings
+    Ok(strings)
+}
+
+/// Concatenate the visible text runs in shared and inline strings, keeping whitespace and
+/// applying entity decoding once. A phonetic run is annotation text, separate from the label.
+fn rich_string_text(mut xml: &str) -> Option<String> {
+    let mut text = String::new();
+    while let Some(at) = xml.find('<') {
+        let start = &xml[at..];
+        if xml_start_matches(start, "<rPh") {
+            let (_, rest) = xml_element_contents(start, "</rPh")
+                .filter(|(body, _)| find_xml_start(body, "<rPh").is_none())?;
+            xml = rest;
+        } else if xml_start_matches(start, "<t") {
+            let (body, rest) = xml_element_contents(start, "</t")?;
+            if body.contains('<') {
+                return None;
+            }
+            text.push_str(&decode_xml_entities(body));
+            xml = rest;
+        } else {
+            xml = &start[xml_opening_end(start)? + 1..];
+        }
+    }
+    Some(text)
 }
 
 fn parse_worksheet_cells(
@@ -741,10 +735,10 @@ fn parse_worksheet_cells(
     let mut placed = BTreeSet::new();
     let mut ordinal = 0_usize;
     let mut pos = 0;
-    while let Some(c_idx) = find_cell_tag(&xml[pos..]) {
+    while let Some(c_idx) = find_xml_start(&xml[pos..], "<c") {
         let abs_c = pos + c_idx;
         ordinal += 1;
-        let gt = cell_opening_end(&xml[abs_c..]).ok_or_else(|| {
+        let gt = xml_opening_end(&xml[abs_c..]).ok_or_else(|| {
             IoError::Xml(format!(
                 "{sheet_name} cell {ordinal}: unterminated opening tag"
             ))
@@ -768,17 +762,9 @@ fn parse_worksheet_cells(
         }
         let body_start = abs_c + gt + 1;
         let rest = &xml[body_start..];
-        let (close, remaining) = rest
-            .match_indices("</c")
-            .find_map(|(at, tag)| {
-                rest[at + tag.len()..]
-                    .trim_start_matches(is_xml_space)
-                    .strip_prefix('>')
-                    .map(|after| (at, after))
-            })
+        let (c_body, remaining) = xml_element_close(rest, "</c")
             .ok_or_else(|| IoError::Xml(format!("{locator}: missing closing cell tag")))?;
-        let c_body = &rest[..close];
-        if find_cell_tag(c_body).is_some() {
+        if find_xml_start(c_body, "<c").is_some() {
             return Err(IoError::Xml(format!(
                 "{locator}: another cell starts before this cell closes"
             )));
@@ -799,11 +785,22 @@ fn parse_worksheet_cells(
         let format = styles.map_or(NumberFormat::Builtin(0), |st| st.format_of(style));
         let formula = extract_element_text(c_body, "f").map(|s| decode_xml_entities(&s));
         // Decoded once, as a parser delivers it: `<v>&#52;2</v>` is the number 42.
-        let raw_v = decode_xml_entities(
-            &extract_element_text(c_body, "v")
-                .or_else(|| extract_element_text(c_body, "t"))
-                .unwrap_or_default(),
-        );
+        let raw_v = if cell_type == "inlineStr"
+            && let Some(at) = find_xml_start(c_body, "<is")
+        {
+            xml_element_contents(&c_body[at..], "</is")
+                .filter(|(body, rest)| {
+                    find_xml_start(body, "<is").is_none() && find_xml_start(rest, "<is").is_none()
+                })
+                .and_then(|(body, _)| rich_string_text(body))
+                .ok_or_else(|| IoError::Xml(format!("{locator}: malformed inline string")))?
+        } else {
+            decode_xml_entities(
+                &extract_element_text(c_body, "v")
+                    .or_else(|| extract_element_text(c_body, "t"))
+                    .unwrap_or_default(),
+            )
+        };
 
         let mut number_text = None;
         let value = match cell_type {
@@ -871,10 +868,10 @@ fn parse_worksheet_cells(
     Ok(cells)
 }
 
-/// End of a cell's opening tag, allowing `>` in quoted attribute values.
-fn cell_opening_end(tag: &str) -> Option<usize> {
+/// End of a tag, allowing `>` in quoted attribute values.
+fn xml_opening_end(tag: &str) -> Option<usize> {
     let mut quote = None;
-    for (at, byte) in tag.bytes().enumerate().skip(2) {
+    for (at, byte) in tag.bytes().enumerate().skip(1) {
         match quote {
             _ if byte == b'<' => return None,
             Some(open) if byte == open => quote = None,
@@ -887,21 +884,37 @@ fn cell_opening_end(tag: &str) -> Option<usize> {
     None
 }
 
-/// The offset of the next `<c` start tag: the name followed by whitespace, `>` or `/`, so `<col` and `<cfRule`
-/// do not match and a line-wrapped `<c\n r=…>` does.
-fn find_cell_tag(xml: &str) -> Option<usize> {
-    let mut from = 0;
-    while let Some(at) = xml[from..].find("<c") {
-        let start = from + at;
-        match xml.as_bytes().get(start + 2) {
-            None => return Some(start),
-            Some(ch) if ch.is_ascii_whitespace() || matches!(ch, b'>' | b'/') => {
-                return Some(start);
-            }
-            _ => from = start + 2,
-        }
+fn xml_element_contents<'a>(start: &'a str, close: &str) -> Option<(&'a str, &'a str)> {
+    let end = xml_opening_end(start)?;
+    let rest = &start[end + 1..];
+    if start[..end].ends_with('/') {
+        Some(("", rest))
+    } else {
+        xml_element_close(rest, close)
     }
-    None
+}
+
+fn xml_element_close<'a>(xml: &'a str, close: &str) -> Option<(&'a str, &'a str)> {
+    xml.match_indices(close).find_map(|(at, tag)| {
+        xml[at + tag.len()..]
+            .trim_start_matches(is_xml_space)
+            .strip_prefix('>')
+            .map(|rest| (&xml[..at], rest))
+    })
+}
+
+/// Match a whole opening tag name, retaining a truncated tag for the caller to refuse.
+fn xml_start_matches(xml: &str, prefix: &str) -> bool {
+    xml.strip_prefix(prefix).is_some_and(|rest| {
+        rest.as_bytes()
+            .first()
+            .is_none_or(|ch| ch.is_ascii_whitespace() || matches!(ch, b'>' | b'/'))
+    })
+}
+
+fn find_xml_start(xml: &str, prefix: &str) -> Option<usize> {
+    xml.match_indices(prefix)
+        .find_map(|(start, _)| xml_start_matches(&xml[start..], prefix).then_some(start))
 }
 
 /// XML whitespace (`S`): what a numeric value's surrounding whitespace may be. A no-break space is not.

@@ -197,6 +197,10 @@ const LABELED: &[u8] = br#"<worksheet><sheetData><row r="1">
 const STRINGS: &[u8] = br#"<sst><si><t>Copper produced</t></si></sst>"#;
 const STYLES: &[u8] =
     br#"<styleSheet><cellXfs><xf numFmtId="0"/><xf numFmtId="2"/></cellXfs></styleSheet>"#;
+const RICH_LABEL: &str = r#"<r><rPr><b/></rPr><t>Copper</t></r>
+<r><t
+ xml:space="preserve"> &amp; silver </t></r><r><t>produced</t></r>
+<rPh sb="0" eb="6"><t>annotation</t></rPh><phoneticPr fontId="0"/>"#;
 
 fn labeled_workbook(metadata_links: &str, metadata: &[(&str, &[u8])]) -> Vec<u8> {
     let rels = format!(
@@ -268,6 +272,47 @@ fn production_sheet(cells: &str) -> Vec<u8> {
         ("xl/worksheets/sheet1.xml", HIDDEN),
         ("xl/worksheets/sheet2.xml", sheet.as_bytes()),
     ])
+}
+
+#[test]
+fn rich_inline_and_shared_labels_keep_only_visible_text() {
+    let inline = production_sheet(&format!(
+        r#"<c r="A1" t="inlineStr"><is>{RICH_LABEL}</is></c><c r="B1"><v>42</v></c>"#
+    ));
+    let strings = format!("<sst><si>{RICH_LABEL}</si></sst>");
+    let shared = labeled_workbook("", &[("xl/sharedStrings.xml", strings.as_bytes())]);
+    for bytes in [&inline, &shared] {
+        let book = Workbook::from_bytes("fixture.xlsx", bytes).unwrap();
+        let sheet = book.sheet("Production").unwrap();
+        assert_eq!(
+            sheet.cell(1, 1).unwrap().value,
+            CellValue::Text("Copper & silver produced".into())
+        );
+        assert_eq!(sheet.cell(1, 2).unwrap().number_text.as_deref(), Some("42"));
+        assert_eq!(
+            book.make_anchor("Production", "A1").locator,
+            "Production!A1"
+        );
+    }
+}
+
+#[test]
+fn an_unclosed_rich_text_run_refuses_the_cell_or_shared_string_entry() {
+    let inline = production_sheet(r#"<c r="A1" t="inlineStr"><is><r><t>partial</r></is></c>"#);
+    let shared = labeled_workbook(
+        "",
+        &[(
+            "xl/sharedStrings.xml",
+            b"<sst><si><r><t>partial</r></si></sst>",
+        )],
+    );
+    for (bytes, location) in [
+        (&inline, "Production!A1"),
+        (&shared, "shared strings part index 0"),
+    ] {
+        let err = Workbook::from_bytes("fixture.xlsx", bytes).unwrap_err();
+        assert!(err.to_string().contains(location), "{err}");
+    }
 }
 
 #[test]

@@ -21,6 +21,8 @@ missing sheet names and external sheet targets refuse extraction. A workbook wit
 the legacy positional sheet ordering. A present relationship part must resolve every declared sheet.
 An unclosed worksheet cell or a repeated cell attribute refuses the sheet with its cell locator or ordinal.
 Closing-tag whitespace and a quoted `>` in an opening tag preserve the original cell boundaries.
+Inline and shared rich strings preserve visible runs and their whitespace in order. Phonetic runs
+are excluded from the label. An unclosed text run refuses extraction at the cell or shared-string index.
 
 DESIGN (`T1`): the reader scans XML text, so each part it opens is first put in the form an XML parser delivers
 (`xlsx::parser_view`). Comments and processing instructions are removed and line ends read as LF. A CDATA
