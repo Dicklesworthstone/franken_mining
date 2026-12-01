@@ -1,0 +1,20 @@
+[package]
+name = "fmine-plan"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Pushback K3 ore-mix, blend-window, fixed-point cut-off, refractory campaign, and inter-complex routing kernel (BD-306, BD-319, plan §15.6)."
+
+[dependencies]
+fmine-core = { path = "../fmine-core" }
+fmine-units = { path = "../fmine-units" }
+fmine-time = { path = "../fmine-time" }
+fmine-evidence = { path = "../fmine-evidence" }
+fmine-claim = { path = "../fmine-claim" }
+fmine-numerics = { path = "../fmine-numerics" }
+fmine-calib = { path = "../fmine-calib" }
+
+[lints]
+workspace = true

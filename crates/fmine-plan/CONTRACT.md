@@ -1,0 +1,63 @@
+# CONTRACT.md — `fmine-plan`
+
+## 1. Purpose
+Pushback planning kernel crate implementing registered blend-window forms (linearised per-block penalties vs hard schedule caps) and deleterious-attribute-carrying dilution (`blend`), fixed-point cut-off grades with grade-dependent recovery `R(g)` and Lane's three cut-offs (`cutoff`), Carlin refractory two-sided stoichiometric feed windows, Goldstrike autoclave alkaline/acidic campaign DP, Four Corners affine `(g, As)` recovery, and 2nd-order Jensen curvature corrections (`refractory`), plus Pueblo Viejo `Table 15-4` quartic sulfur variable costs, dynamic `Direct POX` vs `Flotation + POX` sulfur-constrained route splitting, and inter-complex haulage & JV shadow-tolling arcs (`routes`) (`BD-306`, `BD-319`, plan §15.6).
+
+- **Crate:** `fmine-plan`
+- **Layer:** K3
+- **Subsystem:** Pushback
+- **LOC budget:** 30,000 planned / 35,000 ceiling
+- **Allowed Module Families:** `["blend", "cutoff", "refractory", "routes"]`
+
+## 2. Inputs
+- Ore and waste/dilution parcel grades + deleterious attributes (`SS`, `CO3`, `TCM`, `As`, `Hg`, `PRI`), Turquoise Ridge CO3 penalty windows (`E180`), and Carlin roaster/autoclave two-sided stoichiometric windows (`Tables 13-7..13-10`, `E172`).
+- Mining/processing/G&A costs in declared `MassBasis::{MetricTonne, ShortTon}` (`E182–E184`), metal prices, royalties, and grade-dependent recovery curves `R(g)`.
+- Four Corners roaster `(g_opt, As_ppm)` feeds (`Table 13-16`, `E661`), Goldstrike roaster exponential recovery moments `(g_hat, sigma_g)` (`Table 13-12`, `E660`), and multi-period Goldstrike autoclave campaign feeds + switching cost (`Tables 13-9..13-14`, `E659`).
+- Pueblo Viejo sulfur grade in explicit `SulfurBasis` (`G-UNIT-4`), power price (`Table 15-4`, `E664`), mining/TSF unit costs (`Tables 15-2, 15-5`, `E665`), autoclave sulfur capacity, and inter-complex haulage/ownership parameters (`E658`, `E663`).
+- Dependencies: `fmine-core`, `fmine-units`, `fmine-time`, `fmine-evidence`, `fmine-claim`, `fmine-numerics`, `fmine-calib` (downward-only `K3 → K0/S0`, zero I/O, zero bare `f64` parameters in `pub fn` per `L-6`).
+
+## 3. Outputs
+- `DilutedParcelReport`, `TrugCo3PenaltyReport`, `TwoSidedBlendReport` (carrying explicit `BlendWindowForm` for `PlanCertificate`).
+- `FixedPointCutoffReport` and `LaneCutoffReport`.
+- `FourCornersRecoveryReport`, `CurvatureCorrectionReport`, and `AutoclaveCampaignPlanReport`.
+- `PuebloViejoFloatPoxCostReport`, `PoxRouteSplitReport` (with exact sulfur-capacity shadow price), and `InterComplexArcReport` (separating 100%-project and attributable margins).
+- All outputs permanently carry `reserve_disclosure_claim = false`, `execution_authorized = false`, and `regulatory_compliance_claim = false` (`INV-002`).
+
+## 4. Invariants
+- **Unit-basis discipline (`G-UNIT-4`, `FMINE-REF-105`):** Total sulfur in Pueblo Viejo Table 15-4 must be a mass fraction in `[0, 1]` (`0.0904`, never `9.04`); weight-percent inputs are refused with `FMINE-REF-105`. Metric tonnes and short tons convert only via exact `0.90718474` t/st.
+- **Conservation (`INV-005`):** Diluted parcel mass equals ore mass + dilution mass; every deleterious attribute is mass-conserved. Route-split direct + flotation + rejected tonnes equal parcel tonnes identically, and total autoclave sulfur never exceeds `Cap_S`.
+- **Two-sided blend feasibility:** Every refractory window verifies both lower and upper inequalities `L * Σx <= Σ a_s x_s <= U * Σx`.
+- **No false convergence:** Fixed-point cut-off refuses with `FMINE-REF-207` if iteration fails to converge within tolerance.
+
+## 5. Refusals
+- `FMINE-REF-105` (`BasisMismatch105`): sulfur passed as weight percent instead of mass fraction (`G-UNIT-4`), or incompatible mass/grade bases.
+- `FMINE-REF-109` (`OutsidePhysicalDomain109`): negative/non-finite tonnages, grades, costs, ownership fractions outside `(0, 1]`, or invalid bounds (`L > U`).
+- `FMINE-REF-207` (`NumericalCertificateFailed207`): non-convergent fixed-point cut-off or infeasible autoclave campaign schedule (no period mode satisfies feed window).
+
+## 6. Determinism class
+`BitwisePortable` (plan §29.2): uses exclusively `fmine_core::det::{exp, ln, sqrt}`, deterministic tie-breaking by parcel/period ID, and canonical BLAKE3 framing.
+
+## 7. Evidence class of outputs
+Modelled uncalibrated (`EvidenceClass::ModelledUncalibrated`) planning math (`INV-006`); never a reserve disclosure (`INV-002`).
+
+## 8. Validity domain
+- Within fitted metallurgical curve ranges (Carlin Tables 13-7..13-16, Pueblo Viejo Tables 15-2..15-8, Turquoise Ridge E180/E182, Cortez E183).
+
+## 9. Oracles
+- Pueblo Viejo `Table 15-4` / `Table 15-8` (`E664`): at `S = 0.0904` and `P = $0.07912/kWh`, plant `$7.30` + power `$7.45` = `$14.76/t` (`$14.7571/t`).
+- Turquoise Ridge underground fixed-point cut-off (`E182`): `5.665 g/t` at `R = 79.6%`; `CO3` penalty window `3.5–4.3%` (`E180`).
+- Goldstrike roaster curvature inflection (`Table 13-12`, `E660`): `g* = 2 / 12.94 = 0.15456 opt ≈ 5.30 g/t` (convex below, concave above); `a - b/g` gives identically zero curvature.
+- Four Corners roaster affine recovery (`Table 13-16`, `E661`) and Goldstrike autoclave alkaline vs acidic `+8.09` pp recovery uplift (`E659`).
+
+## 10. Known gaps
+- Multi-period block precedence integration with `fmine-optimize::pitflow` / `bz` and full stockpile McCormick relaxation envelopes belong to subsequent Pushback slices.
+
+## 11. Public API
+- `blend::{BlendWindowForm, DeleteriousAttributes, DilutionMixInput, DilutedParcelReport, TrugCo3PenaltyInput, TrugCo3PenaltyReport, ElementWindowSpec, RefractoryFeedParcel, TwoSidedBlendInput, ElementBlendStatus, TwoSidedBlendReport, apply_dilution_preserving_attributes, evaluate_trug_co3_penalty, evaluate_two_sided_blend_window}`
+- `cutoff::{MassBasis, RecoveryCurveModel, FixedPointCutoffInput, FixedPointCutoffReport, LaneCutoffInput, LaneCutoffReport, solve_fixed_point_cutoff, evaluate_lane_cutoffs}`
+- `refractory::{FourCornersInput, FourCornersRecoveryReport, CurvatureCorrectionInput, CurvatureCorrectionReport, AutoclaveMode, AutoclavePeriodFeed, AutoclaveCampaignInput, AutoclavePeriodDecision, AutoclaveCampaignPlanReport, evaluate_four_corners_roaster, evaluate_roaster_curvature_correction, optimize_autoclave_campaign_modes}`
+- `routes::{SulfurBasis, PuebloViejoCostInput, PuebloViejoFloatPoxCostReport, PoxRouteParcel, PoxRouteSplitInput, PoxParcelAllocation, PoxRouteSplitReport, InterComplexArcInput, InterComplexArcReport, evaluate_pueblo_viejo_float_pox_cost, optimize_pueblo_viejo_pox_route_split, evaluate_inter_complex_arc}`
+
+## 12. Proof obligations
+- `BD-306` (Turquoise Ridge `CO3` penalty vs hard cap form, `TRUG` dilution preserving deleterious attributes, fixed-point `5.665 g/t` cut-off `E182`, Cortez `$/t ↔ $/st` `E183`, Lane cut-offs): `tests/wp19_pushback.rs`.
+- `BD-319` (Goldstrike & Gold Quarry roaster two-sided windows `Tables 13-7..13-8`, Goldstrike autoclave alkaline/acidic DP mode-switching `Tables 13-9..13-14`, Four Corners affine `(g, As)` recovery `Table 13-16`, Goldstrike `5.30 g/t` curvature sign flip `Table 13-12`, Pueblo Viejo `Table 15-4`/`15-8` `$14.76/t` + `G-UNIT-4` refusal + Direct-vs-Flotation POX split & sulfur shadow price, and Fourmile/Cortez inter-complex tolling arcs `E658`/`E663`): `tests/wp19_pushback.rs`.

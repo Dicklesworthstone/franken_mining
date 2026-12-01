@@ -37,6 +37,7 @@ members = [
     "crates/fmine-tailings",
     "crates/fmine-workforce",
     "crates/fmine-blast",
+    "crates/fmine-plan",
     "crates/fmine-ops",
     "crates/fmine-decide",
     "crates/fmine-capital",
