@@ -824,10 +824,22 @@ The threshold is a declared admission rule, not a coverage theorem. Exchangeabil
 levels of each axis, absence of serial dependence and a representative population remain assumed.
 The primary paper supplies approximate variance results, not a guarantee for these percentile
 intervals; cell-specific noise can produce conservative intervals. No uniform or two-way-robust
-coverage claim, effective sample size or calibrated evidence label is emitted. Unbalanced-panel
-sampling inference and full empirical qualification remain open. Controls include all sixteen
+coverage claim, effective sample size or calibrated evidence label is emitted. Full empirical
+qualification remains open. Controls include all sixteen
 literal resamples of a two-by-two table, simultaneous row/column shocks, source-rounding and unit
 invariance, population-preserving refusals, and separate shared-effect/cell-only synthetic panels.
+
+DESIGN (BD-341.S4): explicit `Axis::CrossedObserved` extends the same independently sampled axes
+to the declared observed-cell population. Structural absences remain absent; every declared member
+still needs a resolved outcome, and bias still needs range guidance throughout. Each replicate is
+an exact ratio of the product-weighted cell total to the actual total weight on declared cells,
+with the identical nonnegative weights enclosing source rounding. The existing minimum of 20
+distinct sites and 20 distinct years and nonzero variation still apply. No replicate is dropped
+or redrawn: if any of the 1,999 fixed draws has zero total weight, both sampling endpoints are
+unavailable for that statistic and its empty-draw count is retained. A null count means resampling
+was not attempted. Existing complete-panel and single-axis calculations are unchanged. Exact
+three-cell 2x2 resampling controls, complete-panel agreement, sparse empty-draw controls and
+unbalanced source tests distinguish structural absence from a declared unresolved member.
 
 The cohort store is in memory. Its canonical assessment bytes can be retained by an adapter; this slice adds no
 durable ledger or external timestamp authority. Caller-supplied times are ordering inputs, not time proofs

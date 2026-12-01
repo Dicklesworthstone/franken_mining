@@ -1355,6 +1355,15 @@ Every retained numeric issuer assertion is `Assertion { source: Issuer }` (`Know
   and latest outcome selectors, ambiguous guidance and all source links remain retained. Sampling
   admission requires at least 20 sites and 20 years, a complete rectangle and usable values; current
   short public histories consequently remain descriptive. No robust-coverage guarantee is supplied.
+- DESIGN (BD-341.S4): explicit `crossed-observed` selection uses
+  `fmine.guidance.track-record.clusters.v3` and `GTCL` v3. It binds the registered observed-cell
+  mean and replicate-specific declared-cell weight normalization, preserving the complete source
+  comparison and both outcome selectors. Reports expose declared members, possible intersections,
+  structural absences, and each statistic's attempted and zero-weight resample counts. A null
+  count means no sampling attempt; a nonzero empty count suppresses its sampling interval without
+  dropping or redrawing replicates. Unresolved declared members cannot become structural absences.
+  The 20-site/20-year, range and variation admission rules remain conditional; v1/v2 source reports,
+  digests and calculations are unchanged. This does not establish real-issuer coverage or calibration.
 - DESIGN (BD-329.S2, bounded runtime citation integrity): both public and synthetic assurance entry points
   validate canonical source Claims and the AISC ledger's emitted source operands and registered derivations
   before returning a report. The check includes rendered hidden-sheet exceptions. It binds each footing

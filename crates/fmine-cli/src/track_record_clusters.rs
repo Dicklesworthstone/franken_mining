@@ -7,7 +7,7 @@ use fmine_public::sources::{is_issuer_name, registry_path};
 
 use crate::{DOCTOR_WHY, Envelope, NextAction};
 
-pub const ROBOT_DOCS_JSON: &str = r#"{"command":"track-record clusters --issuer <issuer> --as-of YYYY-MM-DD --axis year|site|crossed [--site <site>]","synthetic":"track-record clusters --synthetic --axis year|site|crossed","schema":"fmine.guidance.track-record.clusters.v1 for year/site; v2 for crossed","population":"Earliest registered guidance per site/year/metric/basis; ambiguous or missing members retained; first-published and latest-registered outcomes assessed separately","partitions":"Exact year and site cluster membership, resolved denominators, rounding bounds and missing-outcome bounds","inference":"1999 keyed Philox resamples; inverse-ECDF nominal 90 percent intervals. Year/site retain the equally weighted mean of selected cluster means with minimum 20 complete varying clusters. Crossed resamples both axes independently using multiplicative cell weights, an equal-cell mean, a complete rectangle and at least 20 years AND 20 sites; every bias cell must have range guidance. No deletion to meet an admission rule","assumption":"Independent exchangeable levels are assumed, not verified. Year alone omits persistent site shocks; site alone omits shared year shocks. Crossed pigeonhole sampling is approximate, can be conservative, and supplies no serial-dependence, trend or two-way-robust coverage guarantee","limits":"No calibrated label, effective sample size, ranking, causal attribution or historical-registration proof; sparse, incomplete and degenerate populations retain descriptive results without a sampling interval","identity":"GTCL/v1 for year/site and v2 for crossed bind the complete unchanged dated source report, source links, both outcome selectors, partition, resampling rule and results"}"#;
+pub const ROBOT_DOCS_JSON: &str = r#"{"command":"track-record clusters --issuer <issuer> --as-of YYYY-MM-DD --axis year|site|crossed|crossed-observed [--site <site>]","synthetic":"track-record clusters --synthetic --axis year|site|crossed|crossed-observed","schema":"fmine.guidance.track-record.clusters.v1 for year/site; v2 for crossed; v3 for crossed-observed","population":"Earliest registered guidance per site/year/metric/basis; ambiguous or missing members retained; first-published and latest-registered outcomes assessed separately","partitions":"Exact year and site cluster membership, resolved denominators, rounding bounds and missing-outcome bounds","inference":"1999 keyed Philox resamples; inverse-ECDF nominal 90 percent intervals. Year/site retain the equally weighted mean of selected cluster means with minimum 20 complete varying clusters. Crossed resamples both axes independently using multiplicative cell weights, an equal-cell mean, a complete rectangle and at least 20 years AND 20 sites. Crossed-observed uses declared cells only and divides each replicate by its actual declared-cell weight sum; absent intersections are not imputed. Both crossed modes require every declared outcome resolved; every bias cell must have range guidance. No deletion to meet an admission rule","zero_weight_replicates":"Crossed-observed reports attempted and zero-total-weight resamples per statistic; null means resampling was not attempted. Any empty draw leaves the interval unavailable; no redraw or discarded replicate","assumption":"Independent exchangeable levels are assumed, not verified. Year alone omits persistent site shocks; site alone omits shared year shocks. Crossed pigeonhole sampling is approximate, can be conservative, and supplies no serial-dependence, trend or two-way-robust coverage guarantee","limits":"No calibrated label, effective sample size, ranking, causal attribution or historical-registration proof. Unresolved, insufficient or degenerate populations retain descriptive results without a sampling interval; crossed additionally requires a complete rectangle","identity":"GTCL/v1 for year/site, v2 for crossed and v3 for crossed-observed bind the complete unchanged dated source report, source links, both outcome selectors, partition, resampling rule and results"}"#;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Command {
@@ -26,9 +26,10 @@ pub(crate) fn parse(words: &[String], root: &Path) -> Result<Command, String> {
         Some("year") => clusters::Axis::Year,
         Some("site") => clusters::Axis::Site,
         Some("crossed") => clusters::Axis::Crossed,
+        Some("crossed-observed") => clusters::Axis::CrossedObserved,
         _ => {
             return Err(
-                "--axis requires an explicit year, site or crossed resampling assumption".into(),
+                "--axis requires an explicit year, site, crossed or crossed-observed resampling assumption".into(),
             );
         }
     };
@@ -211,6 +212,46 @@ mod tests {
                 .as_ref()
                 .unwrap()
                 .contains("Equal-cell mean")
+        );
+        assert_eq!(envelope, crate::invoke(&words, &root).0);
+    }
+
+    #[test]
+    fn observed_mode_is_explicit_and_renders_unattempted_resampling_diagnostics() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let words = [
+            "track-record",
+            "clusters",
+            "--synthetic",
+            "--axis",
+            "crossed-observed",
+            "--json",
+        ]
+        .map(String::from);
+        let (envelope, _) = crate::invoke(&words, &root);
+        assert_eq!(envelope.exit_code, 0, "{}", envelope.payload_json);
+        assert!(
+            envelope
+                .payload_json
+                .contains(clusters::CROSSED_OBSERVED_SCHEMA)
+        );
+        for expected in [
+            "\"selected_axis\":\"crossed-observed\"",
+            "guidance.crossed-observed-pigeonhole-bootstrap/1",
+            "\"n_members\":2,\"n_unresolved\":1",
+            "\"bootstrap_replicates_attempted\":null,\"zero_weight_replicates\":null",
+            "\"two_way_cluster_robust\":false",
+            "\"source_report\":",
+        ] {
+            assert!(envelope.payload_json.contains(expected), "{expected}");
+        }
+        assert_eq!(envelope.no_claim, Some(clusters::CROSSED_OBSERVED_NO_CLAIM));
+        assert!(
+            envelope
+                .rendered_markdown
+                .as_ref()
+                .unwrap()
+                .contains("Zero-total-weight resamples: hit rate — not attempted")
         );
         assert_eq!(envelope, crate::invoke(&words, &root).0);
     }

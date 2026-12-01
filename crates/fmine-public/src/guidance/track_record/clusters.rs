@@ -18,6 +18,8 @@ pub const SCHEMA: &str = "fmine.guidance.track-record.clusters.v1";
 pub const NO_CLAIM: &str = "Descriptive site/year partitions with an explicitly selected one-axis percentile block bootstrap. Independent selected clusters are assumed, not established; simultaneous site and year dependence is not covered. The estimand gives each cluster equal weight. Sparse, incomplete or degenerate populations retain their evidence and have no sampling interval. No calibration, site ranking, effective-sample-size estimate, causal attribution or historical-registration claim.";
 pub const CROSSED_SCHEMA: &str = "fmine.guidance.track-record.clusters.v2";
 pub const CROSSED_NO_CLAIM: &str = "Descriptive site/year partitions with an explicitly selected crossed pigeonhole bootstrap and an equal-cell estimand. Exchangeable year and site levels are assumed, not established; serial dependence and trends are not covered. Nominal percentile intervals are approximate and may be conservative; no two-way-robust or calibrated coverage guarantee is made. Incomplete, sparse or degenerate panels retain all declared evidence without a sampling interval. No site ranking, effective-sample-size estimate, causal attribution or historical-registration claim.";
+pub const CROSSED_OBSERVED_SCHEMA: &str = "fmine.guidance.track-record.clusters.v3";
+pub const CROSSED_OBSERVED_NO_CLAIM: &str = "Descriptive site/year partitions with an explicitly selected crossed pigeonhole bootstrap for the mean of registered observed cells. Absent site/year intersections are not imputed; declared members with unresolved outcomes remain in the population and block sampling inference. Each resample is normalized by its total weight on declared cells. At least 20 distinct years and 20 distinct sites and varying resolved values are required. Any zero-total-weight resample leaves the sampling interval unavailable; no draw is discarded or retried. Exchangeable year and site levels are assumed, not established; serial dependence and trends are not covered. Nominal percentile intervals are approximate, with no calibrated or two-way-robust coverage guarantee. No site ranking, effective-sample-size estimate, causal attribution or historical-registration claim.";
 
 #[derive(Debug, Clone)]
 pub struct MemberSources {
@@ -165,7 +167,12 @@ pub fn assess(source: TrackRecordReport, axis: Axis) -> Result<Report, Refusal> 
         groups,
         digest: Digest32::default(),
     };
-    let mut frame = Encoder::new_frame(*b"GTCL", if axis == Axis::Crossed { 2 } else { 1 });
+    let version = match axis {
+        Axis::Year | Axis::Site => 1,
+        Axis::Crossed => 2,
+        Axis::CrossedObserved => 3,
+    };
+    let mut frame = Encoder::new_frame(*b"GTCL", version);
     frame.put_str(&report.body());
     report.digest = blake3_hash(&frame.finish());
     Ok(report)
@@ -213,14 +220,25 @@ fn cluster_json(c: &kernel::Cluster) -> String {
     )
 }
 
-fn projection_json(p: &kernel::Projection, crossed: bool) -> String {
-    let point_name = if crossed {
+fn projection_json(p: &kernel::Projection, axis: Axis) -> String {
+    let point_name = if matches!(axis, Axis::Crossed | Axis::CrossedObserved) {
         "equal_cell_point"
     } else {
         "equal_cluster_point"
     };
+    let diagnostics = if axis == Axis::CrossedObserved {
+        format!(
+            ",\"bootstrap_replicates_attempted\":{},\"zero_weight_replicates\":{}",
+            p.zero_weight_replicates
+                .map_or_else(|| "null".into(), |_| kernel::REPLICATES.to_string()),
+            p.zero_weight_replicates
+                .map_or_else(|| "null".into(), |n| n.to_string()),
+        )
+    } else {
+        String::new()
+    };
     format!(
-        "{{\"{point_name}\":{},\"rounding_bounds\":{},\"completion_bounds\":{},\"nominal_90_percentile_interval\":{},\"percentile_interval_rounding_enclosure\":{},\"inference_unavailable\":{}}}",
+        "{{\"{point_name}\":{},\"rounding_bounds\":{},\"completion_bounds\":{},\"nominal_90_percentile_interval\":{},\"percentile_interval_rounding_enclosure\":{},\"inference_unavailable\":{}{diagnostics}}}",
         optional(p.point),
         interval(p.rounding_bounds),
         interval(p.completion_bounds),
@@ -246,25 +264,33 @@ impl Report {
 
     #[must_use]
     pub fn no_claim(&self) -> &'static str {
-        if self.axis == Axis::Crossed {
-            CROSSED_NO_CLAIM
-        } else {
-            NO_CLAIM
+        match self.axis {
+            Axis::Year | Axis::Site => NO_CLAIM,
+            Axis::Crossed => CROSSED_NO_CLAIM,
+            Axis::CrossedObserved => CROSSED_OBSERVED_NO_CLAIM,
         }
     }
 
     fn body(&self) -> String {
-        let crossed = self.axis == Axis::Crossed;
-        let schema = if crossed { CROSSED_SCHEMA } else { SCHEMA };
+        let crossed = matches!(self.axis, Axis::Crossed | Axis::CrossedObserved);
+        let schema = match self.axis {
+            Axis::Year | Axis::Site => SCHEMA,
+            Axis::Crossed => CROSSED_SCHEMA,
+            Axis::CrossedObserved => CROSSED_OBSERVED_SCHEMA,
+        };
         let floor = if crossed {
             "minimum_clusters_per_axis"
         } else {
             "minimum_clusters"
         };
-        let policy = if crossed {
-            ",\"sampling_axes\":[\"year\",\"site\"],\"estimand\":\"equal_registered_site_year_mean\",\"panel_requirement\":\"complete_rectangle\""
-        } else {
-            ""
+        let policy = match self.axis {
+            Axis::Crossed => {
+                ",\"sampling_axes\":[\"year\",\"site\"],\"estimand\":\"equal_registered_site_year_mean\",\"panel_requirement\":\"complete_rectangle\""
+            }
+            Axis::CrossedObserved => {
+                ",\"sampling_axes\":[\"year\",\"site\"],\"estimand\":\"equal_registered_observed_site_year_mean\",\"panel_requirement\":\"declared_cells_only\",\"replicate_normalization\":\"declared_cell_weight_sum\",\"zero_weight_policy\":\"sampling_interval_unavailable\""
+            }
+            Axis::Year | Axis::Site => "",
         };
         let groups = self.groups.iter().map(|g| {
             let a = &g.assessment;
@@ -280,7 +306,7 @@ impl Report {
                 "{{\"metric\":{},\"unit\":{},\"basis\":{},\"selector\":{},\"n_members\":{},\"n_unresolved\":{},\"n_year_clusters\":{},\"n_site_clusters\":{}{panel},\"members\":[{sources}],\"year_clusters\":[{}],\"site_clusters\":[{}],\"hit_rate\":{},\"mean_z\":{}}}",
                 js(&g.metric), js(&g.unit), js(&g.basis), js(g.selector), a.n_members, a.n_unresolved, a.years.len(), a.sites.len(),
                 a.years.iter().map(cluster_json).collect::<Vec<_>>().join(","), a.sites.iter().map(cluster_json).collect::<Vec<_>>().join(","),
-                projection_json(&a.hit, crossed), projection_json(&a.bias, crossed),
+                projection_json(&a.hit, self.axis), projection_json(&a.bias, self.axis),
             )
         }).collect::<Vec<_>>().join(",");
         format!(
@@ -308,7 +334,7 @@ impl Report {
 
     #[must_use]
     pub fn to_markdown(&self) -> String {
-        let crossed = self.axis == Axis::Crossed;
+        let crossed = matches!(self.axis, Axis::Crossed | Axis::CrossedObserved);
         let no_claim = self.no_claim();
         let mean_label = if crossed {
             "Equal-cell"
@@ -377,6 +403,20 @@ impl Report {
                     out,
                     "Declared panel: {panel_cells} site/year intersections; {} unrepresented. Completion bounds cover declared members only; absent intersections are not imputed.\n",
                     panel_cells - a.n_members
+                );
+            }
+            if self.axis == Axis::CrossedObserved {
+                let empty_draws = |p: &kernel::Projection| {
+                    p.zero_weight_replicates.map_or_else(
+                        || "not attempted".into(),
+                        |n| format!("{n}/{}", kernel::REPLICATES),
+                    )
+                };
+                let _ = writeln!(
+                    out,
+                    "Zero-total-weight resamples: hit rate — {}; mean z — {}. Counts include every attempted draw; any nonzero count leaves the sampling interval unavailable.\n",
+                    empty_draws(&a.hit),
+                    empty_draws(&a.bias),
                 );
             }
             out.push_str("| Partition | Cluster | Declared / resolved members | Range / resolved range members | Observed mean z |\n|---|---|---|---|---|\n");
@@ -516,5 +556,67 @@ mod tests {
             assess(source.clone(), Axis::Year).unwrap().digest()
         );
         assert_eq!(json, assess(source, Axis::Crossed).unwrap().to_json());
+    }
+
+    #[test]
+    fn observed_projection_binds_its_policy_without_dropping_unresolved_sources() {
+        let source = super::super::synthetic().unwrap();
+        let report = assess(source.clone(), Axis::CrossedObserved).unwrap();
+        assert_eq!(report.source().to_json(), source.to_json());
+        assert_eq!(report.groups().len(), 2);
+        for group in report.groups() {
+            assert_eq!(group.assessment.n_members, 2);
+            assert_eq!(group.assessment.n_unresolved, 1);
+            assert_eq!(group.sources.len(), 2);
+            for p in [&group.assessment.hit, &group.assessment.bias] {
+                assert_eq!(p.unavailable, Some("unresolved_members"));
+                assert_eq!(p.zero_weight_replicates, None);
+                assert_eq!(p.interval_90, None);
+            }
+        }
+        assert_eq!(report.groups()[0].selector, "first_published");
+        assert_eq!(report.groups()[1].selector, "latest_registered");
+        assert!(
+            report.groups()[0]
+                .sources
+                .iter()
+                .zip(&report.groups()[1].sources)
+                .any(|(first, latest)| first.outcomes != latest.outcomes)
+        );
+        let json = report.to_json();
+        assert!(json.contains(CROSSED_OBSERVED_SCHEMA));
+        assert!(json.contains("\"selected_axis\":\"crossed-observed\""));
+        assert!(json.contains("\"panel_requirement\":\"declared_cells_only\""));
+        assert!(json.contains("\"replicate_normalization\":\"declared_cell_weight_sum\""));
+        assert!(
+            json.contains(
+                "\"bootstrap_replicates_attempted\":null,\"zero_weight_replicates\":null"
+            )
+        );
+        assert!(json.contains(&source.rows[0].guidance.doc_sha256));
+        assert_eq!(report.no_claim(), CROSSED_OBSERVED_NO_CLAIM);
+        assert!(report.to_markdown().contains("hit rate — not attempted"));
+        assert!(report.to_markdown().contains("Complete source comparison"));
+        let mut frame = Encoder::new_frame(*b"GTCL", 3);
+        frame.put_str(&report.body());
+        assert_eq!(report.digest(), blake3_hash(&frame.finish()));
+        for axis in [Axis::Year, Axis::Site, Axis::Crossed] {
+            let prior = assess(source.clone(), axis).unwrap();
+            assert_ne!(report.digest(), prior.digest());
+            assert!(!prior.to_json().contains("zero_weight_replicates"));
+            assert!(!prior.to_markdown().contains("Zero-total-weight resamples"));
+        }
+        assert_eq!(
+            json,
+            assess(source.clone(), Axis::CrossedObserved)
+                .unwrap()
+                .to_json()
+        );
+        let mut tampered = source;
+        tampered.rows[0].guidance.token = "200 - 300".into();
+        assert_eq!(
+            assess(tampered, Axis::CrossedObserved).unwrap_err().code,
+            "FMINE-REF-507"
+        );
     }
 }
