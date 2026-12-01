@@ -1,0 +1,20 @@
+[package]
+name = "fmine-ops"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Headframe K3 operations twin: non-monotone paste backfill & G-HEAD-7 FMINE-REF-504 refusal, DilutionMatrix, hoist capacity & adopted_standard ventilation, EnergyEnvelope active/reactive microgrid co-optimizer, and Komatsu FrontRunner AHS token/bubble DES (BD-307, BD-320, plan §16)."
+
+[dependencies]
+fmine-core = { path = "../fmine-core" }
+fmine-units = { path = "../fmine-units" }
+fmine-time = { path = "../fmine-time" }
+fmine-evidence = { path = "../fmine-evidence" }
+fmine-claim = { path = "../fmine-claim" }
+fmine-numerics = { path = "../fmine-numerics" }
+fmine-calib = { path = "../fmine-calib" }
+
+[lints]
+workspace = true
