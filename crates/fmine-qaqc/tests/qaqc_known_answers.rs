@@ -324,6 +324,73 @@ fn test_blanks_carlin_and_vs_turquoise_ridge_or_and_g_cens() {
 }
 
 #[test]
+fn insertion_rates_refuse_two_samples_with_the_same_record_id() {
+    let samples = [qc_sample("blank-a"), qc_sample("blank-b")];
+    let mut insertions = samples.each_ref().map(|sample| QcInsertion {
+        insertion_id: "shared".into(),
+        sample_id: sample.sample_id.clone(),
+        kind: QcKind::Blank {
+            stage: BlankStage::Coarse,
+        },
+    });
+    let targets = InsertionTargetSpec::textbook_policy_default();
+    let err = compute_insertion_rates(&samples, &insertions, &targets).unwrap_err();
+    assert!(err.to_string().contains("duplicate insertion_id 'shared'"));
+    insertions[1].insertion_id = "distinct".into();
+    let report = compute_insertion_rates(&samples, &insertions, &targets).unwrap();
+    assert_eq!(report.coarse_blank_count, 2);
+}
+
+#[test]
+fn campaign_rejects_repeated_result_identity_but_allows_distinct_assays() {
+    let samples = [qc_sample("blank")];
+    let insertions = [QcInsertion {
+        insertion_id: "blank-insertion".into(),
+        sample_id: "blank".into(),
+        kind: QcKind::Blank {
+            stage: BlankStage::Coarse,
+        },
+    }];
+    let assay = result(
+        "same-result",
+        "blank",
+        "ALS",
+        "batch",
+        AssayMethod::FireAssayAas,
+        AssayValue::Measured { mass_fraction: 0.0 },
+        100,
+    );
+    let assess = |results: &[AssayResult]| {
+        evaluate_campaign_qaqc(&CampaignQaqcInput {
+            analyte: "Au".into(),
+            method: AssayMethod::FireAssayAas,
+            samples: &samples,
+            insertions: &insertions,
+            results,
+            insertion_targets: InsertionTargetSpec::textbook_policy_default(),
+            crm_rule: SiteCrmRule::kibali_v1(SdBasis::CertifiedWithinLabSigmaC),
+            blank_rule: SiteBlankRule::carlin_and_v1(BlankCarryoverThresholds {
+                abs_threshold: 0.125,
+                carryover_fraction: 0.5,
+            }),
+        })
+    };
+    let mut results = [assay.clone(), assay];
+    let err = assess(&results).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("duplicate result_id 'same-result'")
+    );
+    results[1].result_id = "distinct-result".into();
+    assert_eq!(
+        assess(&results).unwrap().per_lab["ALS"]
+            .blank_evaluation
+            .total_count,
+        2
+    );
+}
+
+#[test]
 fn test_insertion_rates_denominators_control_absent_and_campaign_cascade() {
     // Build 20 routine samples + 1 CRM + 1 blank + 1 unfit quarter-core duplicate of half-core original.
     // Note: field_duplicate = 1/20 = 5% of routine, 1/23 = 4.35% of all submitted (E226 denominator clarity!).

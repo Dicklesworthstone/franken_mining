@@ -821,6 +821,7 @@ pub fn compute_insertion_rates(
     }
 
     let mut qc_sample_ids = BTreeSet::new();
+    let mut insertion_ids = BTreeSet::new();
     let mut crm_count = 0usize;
     let mut coarse_blank_count = 0usize;
     let mut pulp_blank_count = 0usize;
@@ -830,6 +831,12 @@ pub fn compute_insertion_rates(
     let mut umpire_count = 0usize;
 
     for ins in insertions {
+        if !insertion_ids.insert(ins.insertion_id.as_str()) {
+            return Err(QaqcError::invalid(
+                "insertions",
+                format!("duplicate insertion_id '{}'", ins.insertion_id),
+            ));
+        }
         let Some(sample) = sample_map.get(ins.sample_id.as_str()) else {
             return Err(QaqcError::UnusableInput {
                 context: format!("qc.insertion '{}'", ins.insertion_id),
@@ -1060,7 +1067,14 @@ pub fn evaluate_campaign_qaqc(
     unfit_mass_duplicates.sort();
 
     // PO-CORE-3: refuse mixed analyte or method in the same evaluation.
+    let mut result_ids = BTreeSet::new();
     for res in input.results {
+        if !result_ids.insert(res.result_id.as_str()) {
+            return Err(QaqcError::invalid(
+                "results",
+                format!("duplicate result_id '{}'", res.result_id),
+            ));
+        }
         if res.analyte != input.analyte || res.method != input.method {
             return Err(QaqcError::MethodOrAnalyteMismatch {
                 expected: format!("{}/{}", input.analyte, input.method.code()),

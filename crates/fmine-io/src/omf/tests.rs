@@ -2189,6 +2189,77 @@ fn omf_pits_refuse_unsuitable_models_and_attributes() {
 }
 
 #[test]
+fn omf_capacity_takes_the_ceiling_of_the_exact_binary64_product() {
+    use fmine_optimize::pitflow::slope::{SlopeTable, SlopeTangent};
+
+    let mut project = section();
+    let section = project
+        .elements
+        .iter_mut()
+        .find(|e| e.name == "section")
+        .unwrap();
+    let tonnes = section
+        .attributes
+        .iter_mut()
+        .find(|a| a.name == "tonnes")
+        .unwrap();
+    let AttributeData::Number {
+        values: Numbers::Float(values),
+        ..
+    } = &mut tonnes.data
+    else {
+        panic!("synthetic tonnes must be float values");
+    };
+    values[0] = Some(0.1);
+    values[1] = Some(0.1_f64.next_down());
+    values[2] = Some(0.5);
+    values[3] = Some(4_503_599_627_370_497.0);
+    values[4] = Some(4_503_599_627_370_499.0);
+    let mut boundary = tonnes.clone();
+    boundary.name = "boundary tonnes".into();
+    let AttributeData::Number {
+        values: Numbers::Float(values),
+        ..
+    } = &mut boundary.data
+    else {
+        panic!("synthetic tonnes must be float values");
+    };
+    values[0] = Some(3_074_457_345_618_258_432.0);
+    let mut negative = boundary.clone();
+    negative.name = "negative tonnes".into();
+    let AttributeData::Number {
+        values: Numbers::Float(values),
+        ..
+    } = &mut negative.data
+    else {
+        panic!("synthetic tonnes must be float values");
+    };
+    values[0] = Some(-0.01);
+    section.attributes.extend([boundary, negative]);
+    let uniform = SlopeTable::uniform(SlopeTangent::new(1, 1).unwrap());
+    let model = pit::PitModel::new(&project, "section", &uniform, None, 2).unwrap();
+    let uses = model.omf_order(&model.uses("tonnes", 10).unwrap());
+    assert_eq!(
+        &uses[..5],
+        &[2, 1, 5, 45_035_996_273_704_970, 45_035_996_273_704_990]
+    );
+    let values = model.omf_order(&model.weights("tonnes", 10).unwrap());
+    assert_eq!(&values[..3], &[1, 1, 5]);
+    let uses = model.omf_order(&model.uses("boundary tonnes", 3).unwrap());
+    assert_eq!(uses[0], 9_223_372_036_854_775_296);
+    refused_as(
+        model.uses("boundary tonnes", 4),
+        "FMINE-REF-109",
+        "finite nonnegative i64",
+    );
+    refused_as(
+        model.uses("negative tonnes", 10),
+        "FMINE-REF-109",
+        "finite nonnegative i64",
+    );
+}
+
+#[test]
 fn an_omf_block_model_gives_a_feasible_discounted_schedule() {
     use fmine_optimize::pitflow::slope::{SlopeTable, SlopeTangent};
     use fmine_optimize::toposort::check;

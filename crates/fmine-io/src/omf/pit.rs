@@ -18,8 +18,8 @@
 //! certified best for the resulting integer weights; no optimality bound for the raw float attribute is supplied.
 //!
 //! **Schedules** (bd-fr8x). [`PitModel::schedule`] builds `toposort`'s problem from the values, the precedence arcs
-//! and capacities whose per-block uses are attributes, rounded up so that a schedule within the scaled limits is
-//! within the true ones. It places blocks in the caller's rank order by TopoSort (`toposort::greedy`) and improves
+//! and capacities whose per-block uses are rounded up from the exact scaled attribute values. A schedule within
+//! the scaled limits is within the true ones. It places blocks in the caller's rank order by TopoSort (`toposort::greedy`) and improves
 //! that schedule by local search at the discount rate (`toposort::search::improve`). Both run `toposort::check` and
 //! refuse a schedule that fails it. The schedule is feasible and locally improved, not proved best.
 //!
@@ -74,8 +74,26 @@ use super::{
 /// The largest power of two, as an exponent, by which block sizes are scaled to make them integers.
 pub const MAX_SIZE_SCALE: u32 = 32;
 
-/// 2^63: weights must lie below it in magnitude.
+/// 2^63, the first integer above the signed weight range.
 const TWO_63: f64 = 9_223_372_036_854_775_808.0;
+
+fn capacity_ceiling(value: f64, scale: f64) -> Option<i64> {
+    let scaled = value * scale;
+    if !(0.0..=TWO_63).contains(&scaled) {
+        return None;
+    }
+    let rounded = scaled.ceil() as u64;
+    // DESIGN: a non-integral rounded product is already on the right side of
+    // every integer. At an integer, recover the product's rounding error with a
+    // fused operation. Add its ceiling as an integer, since f64 may skip i64s.
+    let used = if scaled.fract() == 0.0 {
+        let residual = value.mul_add(scale, -scaled);
+        rounded.checked_add_signed(residual.ceil() as i64)?
+    } else {
+        rounded
+    };
+    i64::try_from(used).ok()
+}
 
 fn outside(detail: String) -> Refusal {
     Refusal::new(RefusalCode::OutsidePhysicalDomain109, detail)
@@ -365,30 +383,26 @@ impl<'p> PitModel<'p> {
     /// blocks, or holds dates, or has a null. `FMINE-REF-109` for `per_unit` 0, or a value that is not finite or whose
     /// weight is outside `i64`.
     pub fn weights(&self, attribute: &str, per_unit: u32) -> Result<Vec<i64>, Refusal> {
-        self.scaled(attribute, per_unit, f64::round)
+        self.scaled(attribute, per_unit, false)
     }
 
-    /// As [`PitModel::weights`], with floats rounded up rather than to the nearest integer: a block's use of a
-    /// capacity, so that a schedule within the scaled limits is within the true ones.
+    /// As [`PitModel::weights`], taking the ceiling of the exact scaled value of each nonnegative
+    /// capacity use, so a schedule within the scaled limits is within the true ones.
     ///
     /// # Errors
-    /// As [`PitModel::weights`].
+    /// As [`PitModel::weights`]. A negative capacity use also refuses with `FMINE-REF-109`.
     pub fn uses(&self, attribute: &str, per_unit: u32) -> Result<Vec<i64>, Refusal> {
-        self.scaled(attribute, per_unit, f64::ceil)
+        self.scaled(attribute, per_unit, true)
     }
 
-    fn scaled(
-        &self,
-        attribute: &str,
-        per_unit: u32,
-        round: fn(f64) -> f64,
-    ) -> Result<Vec<i64>, Refusal> {
+    fn scaled(&self, attribute: &str, per_unit: u32, capacity: bool) -> Result<Vec<i64>, Refusal> {
         let name = &self.element.name;
         if per_unit == 0 {
             return Err(outside(format!(
                 "OMF: weights for block model \"{name}\" need a per_unit of at least 1"
             )));
         }
+        let scale = f64::from(per_unit);
         let a = on_blocks(self.element, attribute)?;
         let null = |b: usize| {
             missing(format!(
@@ -397,9 +411,10 @@ impl<'p> PitModel<'p> {
             ))
         };
         let range = |b: usize, x: String| {
+            let sign = if capacity { " nonnegative" } else { "" };
             outside(format!(
                 "OMF: block {:?} of block model \"{name}\" has {attribute} {x}, whose weight at {per_unit} per unit \
-                 is not a finite i64",
+                 is not a finite{sign} i64",
                 uvw(b, self.count)
             ))
         };
@@ -413,6 +428,7 @@ impl<'p> PitModel<'p> {
                 .map(|(b, x)| {
                     let x = x.ok_or_else(|| null(b))?;
                     x.checked_mul(i64::from(per_unit))
+                        .filter(|n| !capacity || *n >= 0)
                         .ok_or_else(|| range(b, x.to_string()))
                 })
                 .collect::<Result<Vec<_>, _>>()?,
@@ -424,12 +440,13 @@ impl<'p> PitModel<'p> {
                 .enumerate()
                 .map(|(b, x)| {
                     let x = x.ok_or_else(|| null(b))?;
-                    let w = round(x * f64::from(per_unit));
-                    if w.is_finite() && w.abs() < TWO_63 {
-                        Ok(w as i64)
+                    let rounded = if capacity {
+                        capacity_ceiling(x, scale)
                     } else {
-                        Err(range(b, x.to_string()))
-                    }
+                        let w = (x * scale).round();
+                        (w.is_finite() && w.abs() < TWO_63).then_some(w as i64)
+                    };
+                    rounded.ok_or_else(|| range(b, x.to_string()))
                 })
                 .collect::<Result<Vec<_>, _>>()?,
             _ => {
