@@ -168,13 +168,14 @@ log_path = sys.argv[2]
 
 assert env["exit_code"] == 0, env
 assert env["status"] == "ok", env
+flags = env["flags"]
 for flag in (
     "reserve_disclosure_claim",
     "execution_authorized",
     "geotechnical_signoff",
     "regulatory_compliance_claim",
 ):
-    assert env[flag] is False, f"INV-002 violated on {flag}"
+    assert flags[flag] is False, f"INV-002 violated on {flag}"
 
 payload = env["payload"]
 assert payload["schema"] == "fmine.peer-comparison.v1"
