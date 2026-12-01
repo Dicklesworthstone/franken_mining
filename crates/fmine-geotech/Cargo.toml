@@ -1,0 +1,20 @@
+[package]
+name = "fmine-geotech"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Highwall K2 geotechnics: rock-mass cards (water double-count lint, Q floor, UCS(Is50)), acceptance policy (dac_basis), Bishop/Janbu LEM with implicit pore-pressure Jacobian J_u, and three-valued TARP + coupled VWP/radar precursor automaton (BD-248, BD-305, BD-318, plan §14)."
+
+[dependencies]
+fmine-core = { path = "../fmine-core" }
+fmine-units = { path = "../fmine-units" }
+fmine-time = { path = "../fmine-time" }
+fmine-evidence = { path = "../fmine-evidence" }
+fmine-claim = { path = "../fmine-claim" }
+fmine-numerics = { path = "../fmine-numerics" }
+fmine-calib = { path = "../fmine-calib" }
+
+[lints]
+workspace = true
