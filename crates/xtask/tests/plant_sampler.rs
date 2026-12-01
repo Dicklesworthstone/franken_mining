@@ -1,6 +1,9 @@
 //! SYNTHETIC actual-command regressions for the source-bound sampler/reference audit.
 //! Determinism: DeterministicPerIsa
 
+#![cfg(test)]
+#![allow(clippy::expect_used)]
+
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
