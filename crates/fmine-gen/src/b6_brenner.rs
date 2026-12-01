@@ -692,14 +692,14 @@ pub fn run_t6_2_rtd_vs_shift_pairing() -> Result<RtdPulseComparisonReport, Refus
 
     let feed_grades_gpt = [9.0_f64, 3.0, 3.0, 3.0];
     let mut feed_claims = Vec::with_capacity(4);
-    for (k, &grade) in feed_grades_gpt.iter().enumerate() {
+    for k in 0..4usize {
         let metal_str = if k == 0 { "0.009" } else { "0.003" };
         let val = RtdFeed {
             scope: mk_scope((k as i64) * 12 * HOUR_NS, ((k + 1) as i64) * 12 * HOUR_NS),
             slurry_volume_m3: CubicMetres::new(12.0),
             amounts: mk_amounts("1000", "2000", metal_str)?,
         };
-        let tag = format!("{}-g{grade:.1}", val.canonical_tag());
+        let tag = val.canonical_tag();
         feed_claims.push(mk_b6_claim(
             rtd::FEED_METRIC,
             val,
@@ -795,7 +795,7 @@ pub fn run_t6_2_rtd_vs_shift_pairing() -> Result<RtdPulseComparisonReport, Refus
             slurry_volume_m3: CubicMetres::new(12.0),
             amounts: mk_amounts("1000", "2000", metal_str)?,
         };
-        let tag = format!("m{k}-{}", val.canonical_tag());
+        let tag = val.canonical_tag();
         month_feeds.push(mk_b6_claim(
             rtd::FEED_METRIC,
             val,
@@ -805,7 +805,7 @@ pub fn run_t6_2_rtd_vs_shift_pairing() -> Result<RtdPulseComparisonReport, Refus
     }
     let mut month_model = model_claim.value.clone();
     month_model.scope = mk_scope(0, 60 * 12 * HOUR_NS);
-    let m_tag = format!("month-{}", month_model.canonical_tag());
+    let m_tag = month_model.canonical_tag();
     let month_model_claim = mk_b6_claim(
         rtd::MODEL_METRIC,
         month_model,

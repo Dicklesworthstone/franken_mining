@@ -853,6 +853,7 @@ dependencies = [
  "fmine-plant",
  "fmine-public",
  "fmine-telemetry",
+ "fmine-time",
  "fmine-units",
  "fmine-view",
 ]

@@ -117,7 +117,7 @@ fn test_bd246_t6_1_gb40_ahs_token_des_vs_smooth_staffed_haulage_and_flip() {
     let mut unstable = cfg;
     unstable.fleet_trucks = 70;
     let err = evaluate_ahs_analytic(&unstable).expect_err("rho >= 1 must refuse");
-    assert_eq!(err.code, RefusalCode::OutsidePhysicalDomain109);
+    assert_eq!(err.code, RefusalCode::OutsidePhysicalDomain109.as_str());
 }
 
 #[test]
@@ -204,7 +204,10 @@ fn test_bd246_t6_2_gb41_live_rtd_deconvolution_and_g_cruc_6_tautological_mcf() {
     );
     let refused = enforce_g_cruc_6_tonnage_mcf(&loulo_shared, true)
         .expect_err("G-CRUC-6 must refuse tautological tonnage-bias claim");
-    assert_eq!(refused.code, RefusalCode::NonIdentifiableAttribution104);
+    assert_eq!(
+        refused.code,
+        RefusalCode::NonIdentifiableAttribution104.as_str()
+    );
     assert!(refused.what.contains("TautologicalTonnageMcf"));
 
     // Independent Kibali-style check-in/check-out (+2.6% unaccounted gain, E210) passes cleanly.
@@ -283,13 +286,13 @@ fn test_bd246_gb42_tsf_bbar_raise_and_g_free_11_closure_completeness() {
     stale.piezometer_age_hours = 36.0;
     assert_eq!(
         evaluate_gb42_tsf_bbar_raise(&stale).unwrap_err().code,
-        RefusalCode::StaleTsfInstrumentation404
+        RefusalCode::StaleTsfInstrumentation404.as_str()
     );
     let mut missing = measured;
     missing.measured_b_bar = None;
     assert_eq!(
         evaluate_gb42_tsf_bbar_raise(&missing).unwrap_err().code,
-        RefusalCode::StaleTsfInstrumentation404
+        RefusalCode::StaleTsfInstrumentation404.as_str()
     );
 
     // G-FREE-11: Veladero flasked mercury (E285) omitted from closure plan -> FMINE-REF-201 refusal.
@@ -315,7 +318,7 @@ fn test_bd246_gb42_tsf_bbar_raise_and_g_free_11_closure_completeness() {
     let ref_err =
         enforce_g_free_11_closure_completeness("VELADERO-SYNTH", &inventory, &partial_aro)
             .expect_err("unmapped flasked Hg must fail G-FREE-11");
-    assert_eq!(ref_err.code, RefusalCode::NoClaimInDomain201);
+    assert_eq!(ref_err.code, RefusalCode::NoClaimInDomain201.as_str());
     assert!(ref_err.what.contains("UnmappedClosureInventory"));
     assert!(ref_err.what.contains("VEL-HG-FLASKS-01"));
 
