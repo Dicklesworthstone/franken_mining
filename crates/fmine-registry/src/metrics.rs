@@ -478,19 +478,17 @@ impl MetricRegistry {
                     )));
                 }
             }
-            if matches!(def.family, MetricFamily::AllInCost | MetricFamily::CashCost)
-                && !Self::ancestry(&definitions, &def.id).iter().any(|owner| {
-                    self.lines
-                        .get(*owner)
-                        .is_some_and(|lines| !lines.is_empty())
-                })
-            {
-                return Err(schema_err(format!(
-                    "{}: a cost definition with no lines",
-                    def.id
-                )));
-            }
+        }
+        let mut ancestry = BTreeMap::new();
+        for def in &self.definitions {
+            let items = self.line_origins(&def.id, &definitions, &mut ancestry);
             if matches!(def.family, MetricFamily::AllInCost | MetricFamily::CashCost) {
+                if items.is_empty() {
+                    return Err(schema_err(format!(
+                        "{}: a cost definition with no lines after exclusions",
+                        def.id
+                    )));
+                }
                 if !matches!(def.unit.as_str(), "USD/oz" | "USD/lb") {
                     return Err(schema_err(format!(
                         "{}: cost unit must be USD/oz or USD/lb on the sold basis",
@@ -511,10 +509,7 @@ impl MetricRegistry {
                     }
                 }
             }
-        }
-        let mut ancestry = BTreeMap::new();
-        for def in &self.definitions {
-            for (item, origins) in self.line_origins(&def.id, &definitions, &mut ancestry) {
+            for (item, origins) in items {
                 if let Some(first) = origins.values().next()
                     && origins.values().any(|line| line != first)
                 {
@@ -587,8 +582,9 @@ impl MetricRegistry {
         seen
     }
 
-    /// The most-specific declarations of each inherited item. An ancestor cannot overwrite its
-    /// descendant, including when a second path reaches that ancestor through a diamond.
+    /// The most-specific included declarations, after removing lines excluded by their descendants.
+    /// A second path to an ancestor cannot restore a line. A line from an incomparable definition
+    /// survives an exclusion in the other branch, including the bundled WGC AIC combinations.
     fn line_origins<'a>(
         &'a self,
         id: &str,
@@ -596,7 +592,8 @@ impl MetricRegistry {
         ancestry: &mut BTreeMap<&'a str, BTreeSet<&'a str>>,
     ) -> BTreeMap<&'a str, BTreeMap<&'a str, &'a MetricLine>> {
         let mut items: BTreeMap<&str, BTreeMap<&str, &MetricLine>> = BTreeMap::new();
-        for owner in Self::ancestry(definitions, id) {
+        let owners = Self::ancestry(definitions, id);
+        for &owner in &owners {
             for line in self.lines.get(owner).into_iter().flatten() {
                 items
                     .entry(line.item.as_str())
@@ -604,6 +601,17 @@ impl MetricRegistry {
                     .insert(owner, line);
             }
         }
+        for owner in owners {
+            for item in self.excluded.get(owner).into_iter().flatten() {
+                if let Some(origins) = items.get_mut(item.as_str()) {
+                    let older = ancestry
+                        .entry(owner)
+                        .or_insert_with(|| Self::ancestry(definitions, owner));
+                    origins.retain(|candidate, _| !older.contains(candidate));
+                }
+            }
+        }
+        items.retain(|_, origins| !origins.is_empty());
         for origins in items.values_mut() {
             // A local declaration dominates every inherited declaration. Equal declarations need
             // no graph comparison; each query reads the original declarations anew.
@@ -644,7 +652,7 @@ impl MetricRegistry {
             .collect()
     }
 
-    /// Every item `id` leaves out, its parents' included. A line in the family wins over an exclusion.
+    /// Every declared exclusion with no surviving included line under `id`.
     #[must_use]
     pub fn excluded_of(&self, id: &str) -> BTreeSet<&str> {
         let lines = self.lines_of(id);
@@ -751,6 +759,19 @@ mod tests {
             "\n[[line]]\ndefinition = \"{id}\"\nitem = \"on_site_mining_costs\"\n\
              letter = \"explicit override\"\nkind = \"{kind}\"\n"
         )
+    }
+
+    #[test]
+    fn a_cost_definition_cannot_exclude_its_last_line() {
+        let parent = inherited_cost_definition("single-line@1", "").replace("extends = \"\"\n", "");
+        let child = inherited_cost_definition("no-lines@1", "single-line@1");
+        let line = inherited_cost_line("single-line@1", "cost");
+        let exclusion =
+            "\n[[excluded]]\ndefinition = \"no-lines@1\"\nitem = \"on_site_mining_costs\"\n";
+        violation(
+            with(&format!("{parent}{child}{line}{exclusion}")),
+            "no-lines@1: a cost definition with no lines after exclusions",
+        );
     }
 
     #[test]

@@ -951,6 +951,94 @@ fn selected_versions_and_explicit_allocation_compute_distinct_useful_costs() {
 }
 
 #[test]
+fn descendant_exclusion_removes_inherited_credit_from_the_cost_rate() {
+    let fixture = Fixture::new(&worksheet(&[
+        ("on_site_mining_costs", "800"),
+        ("by_product_credits", "100"),
+    ]));
+    let parent = "aisc@wgc-2018";
+    let original = fixture.ok(parent);
+    assert_eq!(string_field(&original.payload_json, "usd_per_oz"), "7");
+
+    let definition = |id: &str, parents: &str| {
+        format!(
+            r#"
+[[definition]]
+id = "{id}"
+family = "all_in_cost"
+unit = "USD/oz"
+formula = "invented exclusion control"
+source = "invented arithmetic, no issuer claim"
+evidence = "E1"
+extends = "{parents}"
+"#
+        )
+    };
+    let excluded = "excluded@invented";
+    let unchanged = "unchanged@invented";
+    let combined = "combined@invented";
+    let restored = "restored@invented";
+    let declarations = format!(
+        r#"
+{exclusion_branch}
+[[excluded]]
+definition = "{excluded}"
+item = "by_product_credits"
+{unchanged_branch}
+{join}
+{reinclude}
+[[line]]
+definition = "{restored}"
+item = "by_product_credits"
+letter = "credit"
+kind = "credit"
+"#,
+        exclusion_branch = definition(excluded, parent),
+        unchanged_branch = definition(unchanged, parent),
+        join = definition(combined, &format!("{excluded} {unchanged}")),
+        reinclude = definition(restored, combined),
+    );
+    let registry = format!("{REGISTRY}{declarations}");
+    fs::write(fixture.0.join("registries/metrics.toml"), &registry).unwrap();
+
+    for selected in [excluded, combined] {
+        let result = fixture.ok(selected);
+        assert_eq!(string_field(&result.payload_json, "usd_per_oz"), "8");
+        let payload = fmine_io::omf::json::parse(result.payload_json.as_bytes()).unwrap();
+        let rows = payload
+            .get("receipt")
+            .and_then(|r| r.get("summary"))
+            .and_then(|s| s.get("contributions"))
+            .and_then(|c| c.as_array())
+            .unwrap();
+        let credit = rows
+            .iter()
+            .find(|row| row.get("item").and_then(|i| i.as_str()) == Some("by_product_credits"))
+            .unwrap();
+        assert_eq!(
+            credit.get("treatment").and_then(|v| v.as_str()),
+            Some("excluded")
+        );
+        assert_eq!(
+            credit.get("numerator_usd").and_then(|v| v.as_str()),
+            Some("0")
+        );
+        assert_eq!(
+            credit.get("amount_minor").and_then(|v| v.as_str()),
+            Some("1000000")
+        );
+    }
+    assert_eq!(
+        string_field(&fixture.ok(unchanged).payload_json, "usd_per_oz"),
+        "7"
+    );
+    assert_eq!(
+        string_field(&fixture.ok(restored).payload_json, "usd_per_oz"),
+        "7"
+    );
+}
+
+#[test]
 fn inherited_cost_adjustment_changes_the_signed_cli_result_and_bound_receipt() {
     let fixture = Fixture::new(&worksheet(&[
         ("on_site_mining_costs", "1000"),

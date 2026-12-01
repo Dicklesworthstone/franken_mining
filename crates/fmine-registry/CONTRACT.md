@@ -21,10 +21,10 @@ Validated `RegistryCatalog`, `SiteCalendars`, `MetricRegistry`, `SourcesRegistry
   on an explicit sold basis; inherited cost definitions must use the same unit. The bundled copper C1/AISC
   rules name the Q2 2026 issuer reconciliation lines, without embedding issuer amounts.
   Unknown table names and fields refuse at their registry line before a cost rule can be used.
-  Explicit descendant line declarations override ancestors even through shared inheritance paths.
-  Differing declarations from incomparable parents refuse unless a descendant explicitly resolves the item;
-  identical declarations coalesce once. Parent order never selects a cost, credit or deduction treatment.
-  The existing inclusion rule remains: a registered line in the family takes precedence over exclusions.
+  Explicit descendant lines and exclusions override ancestor declarations through shared inheritance paths.
+  Differing included lines from incomparable parents refuse unless a descendant resolves the item, and
+  identical included lines coalesce once. An included line survives an exclusion on an incomparable
+  branch, as in the WGC AIC combinations. A cost definition requires at least one surviving line.
 - `sources::HtmlSourceRow`, `SourcesRegistry::html_sources` (BD-057/BD-059): optional `[[html]]` rows
   register HTML filings separately from workbook and PDF sources. Required fields are a bare `.html` or
   `.htm` `file`, `release` (`YYYYQn`), HTTPS `url`, registered `url_basis`, calendar `published_at`, cited
