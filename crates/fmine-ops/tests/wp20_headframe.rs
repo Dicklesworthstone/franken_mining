@@ -319,6 +319,49 @@ fn test_bd320_lumwana_and_kibali_energy_envelope_fixtures() {
 }
 
 #[test]
+fn ahs_safety_bubble_recovers_representable_distances_without_squaring_speed() {
+    for speed in [1e155, 1e308] {
+        let bubble = evaluate_safety_bubble(&AhsSafetyBubbleInput {
+            cruise_speed_m_per_s: speed,
+            braking_decel_m_per_s2: speed,
+            comms_latency_s: 0.0,
+            intersection_clearance_s: 15.0,
+            static_buffer_m: 0.0,
+        })
+        .unwrap();
+        assert_eq!(bubble.braking_time_s, 0.5);
+        assert_eq!(bubble.stopping_distance_m, speed / 2.0);
+        assert_eq!(bubble.min_safety_bubble_m, speed / 2.0);
+        assert_eq!(bubble.token_service_min, 15.5 / 60.0);
+        assert!(!bubble.execution_authorized);
+        assert!(!bubble.regulatory_compliance_claim);
+    }
+}
+
+#[test]
+fn ahs_safety_bubble_refuses_unrepresentable_spacing() {
+    for (speed, deceleration, latency, buffer) in [
+        (1e155, 1.0, 0.0, 0.0),
+        (1e155, 1e155, 1e155, 0.0),
+        (1e308, 1e308, 0.5, 1e308),
+        (1e-200, 1.0, 0.0, 0.0),
+    ] {
+        let err = evaluate_safety_bubble(&AhsSafetyBubbleInput {
+            cruise_speed_m_per_s: speed,
+            braking_decel_m_per_s2: deceleration,
+            comms_latency_s: latency,
+            intersection_clearance_s: 15.0,
+            static_buffer_m: buffer,
+        })
+        .unwrap_err();
+        assert_eq!(
+            err.code,
+            RefusalCode::NumericalCertificateFailed207.as_str()
+        );
+    }
+}
+
+#[test]
 fn test_bd320_carlin_and_cortez_frontrunner_ahs_bubble_and_token_des() {
     // 1. FrontRunner safety-bubble kinematics -> exact GB-40 token service time (22 s = 11/30 min).
     let bubble = evaluate_safety_bubble(&AhsSafetyBubbleInput {

@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 
 use crate::IoError;
-use crate::xlsx::{extract_attr_exact, iter_xml_start_tags, parser_view};
+use crate::xlsx::{extract_attr_exact, iter_xml_start_tags, parser_view, xml_element_close};
 
 /// The built-in formats ECMA-376 Part 1 §18.8.30 defines, by `numFmtId`. Ids 5–8, 23–36 and 41–44 are
 /// locale-dependent and not defined there; a workbook that uses them must list them in `numFmts`.
@@ -114,17 +114,22 @@ impl Styles {
     }
 }
 
-/// The body of the first `<name ...>...</name>` element, or `None` if it is absent or self-closing. The body starts
-/// where the scan found the tag, not at the first equal text.
-fn section<'a>(xml: &'a str, name: &str) -> Option<&'a str> {
-    let open = iter_xml_start_tags(xml, name).into_iter().next()?;
+/// The body of the single style list with this name. An omitted or self-closing list has no entries.
+fn section<'a>(xml: &'a str, name: &'a str) -> Result<Option<&'a str>, IoError> {
+    let tags = iter_xml_start_tags(xml, name);
+    let open = match tags.as_slice() {
+        [] => return Ok(None),
+        [open] => *open,
+        _ => return Err(IoError::Xml(format!("styles: duplicate {name} list"))),
+    };
     if open.ends_with("/>") {
-        return None;
+        return Ok(None);
     }
     // `open` is a slice of `xml`, so its address difference is its byte offset.
-    let start = (open.as_ptr() as usize).checked_sub(xml.as_ptr() as usize)? + open.len();
-    let end = xml[start..].find(&format!("</{name}>"))? + start;
-    Some(&xml[start..end])
+    let start = open.as_ptr() as usize - xml.as_ptr() as usize + open.len();
+    let (body, _) = xml_element_close(&xml[start..], &format!("</{name}"))
+        .ok_or_else(|| IoError::Xml(format!("styles: missing closing tag for {name}")))?;
+    Ok(Some(body))
 }
 
 fn id_attr(tag: &str, name: &str) -> Result<Option<u32>, IoError> {
@@ -139,21 +144,24 @@ fn id_attr(tag: &str, name: &str) -> Result<Option<u32>, IoError> {
 
 /// Parses a styles part: every `<numFmt>` of `<numFmts>` and the `numFmtId` of every `<xf>` of `<cellXfs>`, in
 /// order. `<cellStyleXfs>` is not read. A `numFmt` without a valid id or a code, or an `xf` whose `numFmtId`
-/// is not an unsigned integer, is an error, as is markup the scanner does not read (`xlsx::parser_view`).
+/// is not an unsigned integer, is an error. Duplicate list names, duplicate custom format ids, unclosed lists,
+/// and markup the scanner does not read (`xlsx::parser_view`) are also errors.
 pub fn parse_styles(xml: &str) -> Result<Styles, IoError> {
     let xml = parser_view("styles part", xml)?;
     let xml = xml.as_ref();
     let mut styles = Styles::default();
-    if let Some(body) = section(xml, "numFmts") {
+    if let Some(body) = section(xml, "numFmts")? {
         for tag in iter_xml_start_tags(body, "numFmt") {
             let id = id_attr(tag, "numFmtId")?
                 .ok_or_else(|| IoError::Xml("styles: numFmt without numFmtId".to_string()))?;
             let code = extract_attr_exact(tag, "formatCode")
                 .ok_or_else(|| IoError::Xml(format!("styles: numFmt {id} without formatCode")))?;
-            styles.num_fmts.insert(id, code);
+            if styles.num_fmts.insert(id, code).is_some() {
+                return Err(IoError::Xml(format!("styles: duplicate numFmtId {id}")));
+            }
         }
     }
-    if let Some(body) = section(xml, "cellXfs") {
+    if let Some(body) = section(xml, "cellXfs")? {
         for tag in iter_xml_start_tags(body, "xf") {
             styles
                 .cell_xf_num_fmt

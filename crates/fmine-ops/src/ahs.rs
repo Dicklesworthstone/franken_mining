@@ -82,10 +82,27 @@ pub fn evaluate_safety_bubble(
 
     let v0 = input.cruise_speed_m_per_s;
     let a = input.braking_decel_m_per_s2;
-    let stopping_distance_m = (v0 * v0) / (2.0 * a);
+    // DESIGN (bd-38jh): divide before multiplying to avoid squaring the speed, and
+    // halve the ratio when doubling the deceleration would overflow.
+    let braking_time_s = if a > f64::MAX / 2.0 {
+        (v0 / a) / 2.0
+    } else {
+        v0 / (2.0 * a)
+    };
+    let stopping_distance_m = v0 * braking_time_s;
     let comms_travel_m = v0 * input.comms_latency_s;
     let min_safety_bubble_m = stopping_distance_m + comms_travel_m + input.static_buffer_m;
-    let braking_time_s = v0 / (2.0 * a);
+    if !min_safety_bubble_m.is_finite()
+        || (v0 > 0.0
+            && (braking_time_s == 0.0
+                || stopping_distance_m == 0.0
+                || (input.comms_latency_s > 0.0 && comms_travel_m == 0.0)))
+    {
+        return Err(Refusal::new(
+            RefusalCode::NumericalCertificateFailed207,
+            "fmine-ops::ahs: safety-bubble spacing is outside the representable range",
+        ));
+    }
     let token_service_s = input.intersection_clearance_s + braking_time_s + input.comms_latency_s;
     let token_service_min = token_service_s / 60.0;
     check_pos_finite(token_service_min, "token_service_min")?;

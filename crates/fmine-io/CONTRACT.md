@@ -316,6 +316,8 @@ for current reuse; an unpinned replay establishes only internal consistency of t
   ECMA-376 §18.8.30 built-in. Without `s` it uses xf 0, and with no styles part every cell is General. An index
   past `cellXfs` is `BadStyleIndex` and an id neither listed nor built in is `Unknown`; neither is clamped. A
   styles part that does not parse, or an `s` that is not an unsigned integer, refuses the workbook.
+  DESIGN (bd-wc79): style list end tags accept XML whitespace. Duplicate lists, duplicate custom format IDs
+  and unclosed lists refuse the workbook.
 - `numfmt::{parse_format, display, FormatSpec, Section, Displayed, DisplayRefusal, Unsupported}` and the refusal
   codes; `ExtractedCell::displayed`, `Workbook::displayed_census`, `DisplayedCensus` (bd-jg43.2). The displayed
   value comes from the stored decimal text by exact digit arithmetic, never `f64`. The section is chosen by the

@@ -30,6 +30,8 @@ Headframe operations-twin kernel crate implementing non-monotone paste backfill 
 ## 5. Refusals
 - `FMINE-REF-107` (`UndeclaredUnitBasisOrTz107`): ventilation diesel dilution rate without declared unit basis (`E238`).
 - `FMINE-REF-109` (`OutsidePhysicalDomain109`): invalid geometries, negative capacities, non-monotone age checkpoints, or non-finite parameters.
+- DESIGN (bd-38jh): `evaluate_safety_bubble` refuses with `FMINE-REF-207` when its derived spacing overflows
+  or loses a positive braking time or distance to underflow.
 - `FMINE-REF-401` (`UnknownReactiveGround401`): `G-HEAD-5` unknown reactivity or over-temperature pyritic ground blocks ANFO/emulsion charge plans.
 - `FMINE-REF-504` (`UncuredBackfill504`): `G-HEAD-7` adjacent paste/cemented backfill uncured, strength-degraded, or lacking validated QA blocks secondary stope blast plans.
 

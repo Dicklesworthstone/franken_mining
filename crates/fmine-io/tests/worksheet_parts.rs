@@ -243,6 +243,50 @@ fn reads_declared_shared_strings_and_styles_at_nonstandard_paths() {
 }
 
 #[test]
+fn spaced_style_end_tags_preserve_the_exact_displayed_value() {
+    let styles = b"<styleSheet><numFmts count='1'><numFmt numFmtId='164' formatCode='0.000'/>\
+                   </numFmts \n><cellXfs count='2'><xf numFmtId='0'/><xf numFmtId='164'/>\
+                   </cellXfs\t></styleSheet>";
+    let bytes = labeled_workbook(
+        "",
+        &[("xl/sharedStrings.xml", STRINGS), ("xl/styles.xml", styles)],
+    );
+    let book = Workbook::from_bytes("style-end-tags.xlsx", &bytes).unwrap();
+    let cell = book.sheet("Production").unwrap().cell(1, 2).unwrap();
+    assert_eq!(cell.number_text.as_deref(), Some("42"));
+    assert_eq!(cell.displayed().unwrap().unwrap().text(), "42.000");
+}
+
+#[test]
+fn ambiguous_or_unclosed_style_lists_refuse_the_workbook() {
+    for (styles, diagnostic) in [
+        (
+            "<styleSheet><numFmts><numFmt numFmtId='164' formatCode='0.000'/>\
+             <numFmt numFmtId='164' formatCode='0%'/></numFmts></styleSheet>",
+            "duplicate numFmtId 164",
+        ),
+        (
+            "<styleSheet><cellXfs/><cellXfs><xf numFmtId='0'/></cellXfs></styleSheet>",
+            "duplicate cellXfs",
+        ),
+        (
+            "<styleSheet><cellXfs><xf numFmtId='0'/></styleSheet>",
+            "missing closing tag for cellXfs",
+        ),
+    ] {
+        let bytes = labeled_workbook(
+            "",
+            &[
+                ("xl/sharedStrings.xml", STRINGS),
+                ("xl/styles.xml", styles.as_bytes()),
+            ],
+        );
+        let err = Workbook::from_bytes("invalid-styles.xlsx", &bytes).unwrap_err();
+        assert!(err.to_string().contains(diagnostic), "{err}");
+    }
+}
+
+#[test]
 fn refuses_a_missing_declared_metadata_part_even_if_the_standard_path_exists() {
     for kind in ["sharedStrings", "styles"] {
         let rels = format!(

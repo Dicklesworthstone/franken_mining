@@ -894,7 +894,7 @@ fn xml_element_contents<'a>(start: &'a str, close: &str) -> Option<(&'a str, &'a
     }
 }
 
-fn xml_element_close<'a>(xml: &'a str, close: &str) -> Option<(&'a str, &'a str)> {
+pub(crate) fn xml_element_close<'a>(xml: &'a str, close: &str) -> Option<(&'a str, &'a str)> {
     xml.match_indices(close).find_map(|(at, tag)| {
         xml[at + tag.len()..]
             .trim_start_matches(is_xml_space)
