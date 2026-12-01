@@ -9,6 +9,7 @@
 //! outside `(0, 100]%` are always refused — never clamped.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 
 use fmine_core::Encoder;
 use fmine_core::hash::blake3_hash;
@@ -1104,6 +1105,627 @@ pub fn compare_reasonable_prospects_price(
     })
 }
 
+// ---------------------------------------------------------------------------
+// Part 4: Pure TOML Worksheet Evaluator (`fmine.resource-check.v1`, BD-350.S3)
+// ---------------------------------------------------------------------------
+
+/// Canonical worksheet schema for target resource-statement and cut-off checks (`BD-350.S3`).
+pub const RESOURCE_WORKSHEET_SCHEMA: &str = "fmine.resource-check.v1";
+
+/// Complete evaluated output of a `fmine.resource-check.v1` TOML worksheet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResourceWorksheetEval {
+    pub document: String,
+    pub report_digest_hex: String,
+    pub feasible_components: usize,
+    pub infeasible_components: usize,
+    pub payload_json: String,
+    pub rendered_markdown: String,
+    pub no_claim: &'static str,
+}
+
+fn parse_exact_qty_field(raw: &str, field: &'static str) -> Result<ExactQty, EconError> {
+    if let Some((num_s, den_s)) = raw.split_once('/') {
+        let num = num_s
+            .trim()
+            .parse::<i128>()
+            .map_err(|_| EconError::InvalidDomain {
+                field,
+                detail: format!("invalid rational numerator in '{raw}'"),
+            })?;
+        let den = den_s
+            .trim()
+            .parse::<i128>()
+            .map_err(|_| EconError::InvalidDomain {
+                field,
+                detail: format!("invalid rational denominator in '{raw}'"),
+            })?;
+        Ok(ExactQty::new(num, den)?)
+    } else {
+        Ok(ExactQty::from_decimal_str(raw.trim())?)
+    }
+}
+
+fn strip_toml_comment(line: &str) -> &str {
+    let mut in_quotes = false;
+    let mut escaped = false;
+    for (i, ch) in line.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' if in_quotes => escaped = true,
+            '"' => in_quotes = !in_quotes,
+            '#' if !in_quotes => return &line[..i],
+            _ => {}
+        }
+    }
+    line
+}
+
+fn parse_quoted_toml_str(raw: &str, line_no: usize) -> Result<String, EconError> {
+    let t = raw.trim();
+    if !(t.starts_with('"') && t.ends_with('"') && t.len() >= 2) {
+        return Err(EconError::RegistryParse {
+            detail: format!("line {line_no}: expected quoted string value"),
+        });
+    }
+    let inner = &t[1..t.len() - 1];
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next() {
+                Some('"') => out.push('"'),
+                Some('\\') => out.push('\\'),
+                Some('n') => out.push('\n'),
+                Some('t') => out.push('\t'),
+                _ => {
+                    return Err(EconError::RegistryParse {
+                        detail: format!("line {line_no}: unsupported escape sequence"),
+                    });
+                }
+            }
+        } else if ch.is_control() {
+            return Err(EconError::RegistryParse {
+                detail: format!("line {line_no}: control character not allowed in string"),
+            });
+        } else {
+            out.push(ch);
+        }
+    }
+    if out.is_empty() || out.trim() != out || out.len() > 4096 {
+        return Err(EconError::RegistryParse {
+            detail: format!("line {line_no}: non-empty unpadded string <= 4096 bytes required"),
+        });
+    }
+    Ok(out)
+}
+
+fn check_allowed_fields(
+    map: &BTreeMap<String, String>,
+    required: &[&str],
+    optional: &[&str],
+    context: &str,
+) -> Result<(), EconError> {
+    for k in map.keys() {
+        if !required.contains(&k.as_str()) && !optional.contains(&k.as_str()) {
+            return Err(EconError::RegistryParse {
+                detail: format!("{context}: unknown field '{k}'"),
+            });
+        }
+    }
+    for &req in required {
+        if !map.contains_key(req) {
+            return Err(EconError::RegistryParse {
+                detail: format!("{context}: missing required field '{req}'"),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn req_str<'a>(map: &'a BTreeMap<String, String>, key: &str) -> Result<&'a str, EconError> {
+    map.get(key)
+        .map(String::as_str)
+        .ok_or_else(|| EconError::RegistryParse {
+            detail: format!("missing required field '{key}'"),
+        })
+}
+
+fn parse_mass_unit_str(s: &str) -> Result<MassUnit, EconError> {
+    match s {
+        "t" => Ok(MassUnit::Tonnes),
+        "kt" => Ok(MassUnit::Kt),
+        "Mt" => Ok(MassUnit::Mt),
+        "st" => Ok(MassUnit::ShortTons),
+        "kst" => Ok(MassUnit::Kst),
+        "Mst" => Ok(MassUnit::Mst),
+        _ => Err(EconError::UnitMismatch {
+            detail: format!("unsupported mass unit '{s}'"),
+        }),
+    }
+}
+
+fn parse_grade_unit_str(s: &str) -> Result<GradeUnit, EconError> {
+    match s {
+        "g/t" => Ok(GradeUnit::GramsPerTonne),
+        "oz/st" => Ok(GradeUnit::TroyOzPerShortTon),
+        _ => Err(EconError::UnitMismatch {
+            detail: format!("unsupported grade unit '{s}'"),
+        }),
+    }
+}
+
+fn parse_metal_unit_str(s: &str) -> Result<MetalUnit, EconError> {
+    match s {
+        "g" => Ok(MetalUnit::Grams),
+        "kg" => Ok(MetalUnit::Kilograms),
+        "oz" => Ok(MetalUnit::TroyOz),
+        "koz" => Ok(MetalUnit::Koz),
+        "Moz" => Ok(MetalUnit::Moz),
+        _ => Err(EconError::UnitMismatch {
+            detail: format!("unsupported metal unit '{s}'"),
+        }),
+    }
+}
+
+/// Evaluate a pure `fmine.resource-check.v1` TOML worksheet end-to-end (`BD-350.S3`).
+///
+/// Performs zero I/O; `source_json` and `sha256_hex` are caller-supplied source provenance.
+pub fn evaluate_resource_worksheet_toml(
+    toml: &str,
+    source_json: &str,
+    sha256_hex: &str,
+) -> Result<ResourceWorksheetEval, EconError> {
+    if sha256_hex.trim().is_empty() {
+        return Err(EconError::InvalidDomain {
+            field: "sha256_hex",
+            detail: "sha256_hex must be non-empty".to_string(),
+        });
+    }
+
+    let mut top: BTreeMap<String, String> = BTreeMap::new();
+    let mut tables: Vec<(String, usize, BTreeMap<String, String>)> = Vec::new();
+
+    for (idx, raw_line) in toml.lines().enumerate() {
+        let line_no = idx + 1;
+        let line = strip_toml_comment(raw_line).trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with("[[") && line.ends_with("]]") {
+            let name = line[2..line.len() - 2].trim();
+            if name.is_empty() {
+                return Err(EconError::RegistryParse {
+                    detail: format!("line {line_no}: empty table header"),
+                });
+            }
+            tables.push((name.to_string(), line_no, BTreeMap::new()));
+            continue;
+        }
+        let Some((k_raw, v_raw)) = line.split_once('=') else {
+            return Err(EconError::RegistryParse {
+                detail: format!("line {line_no}: expected 'key = \"value\"'"),
+            });
+        };
+        let key = k_raw.trim();
+        if key.is_empty() {
+            return Err(EconError::RegistryParse {
+                detail: format!("line {line_no}: empty key"),
+            });
+        }
+        let val = parse_quoted_toml_str(v_raw, line_no)?;
+        let target = if let Some((_, _, cur)) = tables.last_mut() {
+            cur
+        } else {
+            &mut top
+        };
+        if target.insert(key.to_string(), val).is_some() {
+            return Err(EconError::RegistryParse {
+                detail: format!("line {line_no}: duplicate field '{key}'"),
+            });
+        }
+    }
+
+    check_allowed_fields(
+        &top,
+        &["schema", "document", "evidence"],
+        &[
+            "convention",
+            "sum_construction",
+            "prospect_metal",
+            "prospect_price",
+            "prospect_year",
+        ],
+        "top",
+    )?;
+    if req_str(&top, "schema")? != RESOURCE_WORKSHEET_SCHEMA {
+        return Err(EconError::RegistryParse {
+            detail: format!("expected schema '{RESOURCE_WORKSHEET_SCHEMA}'"),
+        });
+    }
+    let document = req_str(&top, "document")?;
+    let evidence = req_str(&top, "evidence")?;
+    if !matches!(evidence, "synthetic" | "declared_public") {
+        return Err(EconError::RegistryParse {
+            detail: format!(
+                "{RESOURCE_WORKSHEET_SCHEMA} requires evidence synthetic or declared_public"
+            ),
+        });
+    }
+    let convention = match top
+        .get("convention")
+        .map(String::as_str)
+        .unwrap_or("closed")
+    {
+        "closed" => Convention::Closed,
+        "half_up" => Convention::HalfUp,
+        "half_down" => Convention::HalfDown,
+        "half_even" => Convention::HalfEven,
+        "truncate" => Convention::Truncate,
+        other => {
+            return Err(EconError::RegistryParse {
+                detail: format!("unsupported convention '{other}'"),
+            });
+        }
+    };
+    let sum_construction = match top
+        .get("sum_construction")
+        .map(String::as_str)
+        .unwrap_or("rounded_once")
+    {
+        "rounded_once" => Construction::RoundedOnce,
+        "component_sum" => Construction::ComponentSum,
+        other => {
+            return Err(EconError::RegistryParse {
+                detail: format!("unsupported sum_construction '{other}'"),
+            });
+        }
+    };
+
+    let mut rows = Vec::new();
+    let mut category_sums = Vec::new();
+    let mut cutoff_req: Option<CutoffSolveRequest> = None;
+
+    for (tname, line_no, fields) in &tables {
+        let ctx = format!("line {line_no} [[{tname}]]");
+        match tname.as_str() {
+            "row" => {
+                check_allowed_fields(
+                    fields,
+                    &[
+                        "category",
+                        "tonnes",
+                        "tonnes_step",
+                        "tonnes_unit",
+                        "tonnes_locator",
+                        "grade",
+                        "grade_step",
+                        "grade_unit",
+                        "grade_locator",
+                        "metal",
+                        "metal_step",
+                        "metal_unit",
+                        "metal_locator",
+                    ],
+                    &[],
+                    &ctx,
+                )?;
+                let mk = |loc_k: &str,
+                          tok_k: &str,
+                          step_k: &str|
+                 -> Result<ResourcePrintedCell, EconError> {
+                    let token = req_str(fields, tok_k)?;
+                    Ok(ResourcePrintedCell {
+                        locator: req_str(fields, loc_k)?.to_string(),
+                        sha256: sha256_hex.to_string(),
+                        token: token.to_string(),
+                        printed: parse_exact_qty_field(token, "printed")?,
+                        step: parse_exact_qty_field(req_str(fields, step_k)?, "step")?,
+                        scope: Scope::Pdf,
+                    })
+                };
+                rows.push(ResourceCategoryRow {
+                    category_id: req_str(fields, "category")?.to_string(),
+                    tonnes: mk("tonnes_locator", "tonnes", "tonnes_step")?,
+                    mass_unit: parse_mass_unit_str(req_str(fields, "tonnes_unit")?)?,
+                    grade: mk("grade_locator", "grade", "grade_step")?,
+                    grade_unit: parse_grade_unit_str(req_str(fields, "grade_unit")?)?,
+                    metal: mk("metal_locator", "metal", "metal_step")?,
+                    metal_unit: parse_metal_unit_str(req_str(fields, "metal_unit")?)?,
+                });
+            }
+            "sum" => {
+                check_allowed_fields(
+                    fields,
+                    &["id", "family", "unit", "total_locator", "components"],
+                    &[],
+                    &ctx,
+                )?;
+                let mut components = Vec::new();
+                for pair in req_str(fields, "components")?.split(',') {
+                    let trimmed = pair.trim();
+                    let Some((loc, unit)) = trimmed.rsplit_once(':') else {
+                        return Err(EconError::RegistryParse {
+                            detail: format!("{ctx}: component '{trimmed}' must be 'locator:unit'"),
+                        });
+                    };
+                    let (loc, unit) = (loc.trim(), unit.trim());
+                    if loc.is_empty() || unit.is_empty() {
+                        return Err(EconError::RegistryParse {
+                            detail: format!("{ctx}: empty locator or unit in '{trimmed}'"),
+                        });
+                    }
+                    components.push((loc.to_string(), unit.to_string()));
+                }
+                category_sums.push(CategorySumCheck {
+                    id: req_str(fields, "id")?.to_string(),
+                    family: req_str(fields, "family")?.to_string(),
+                    unit_tag: req_str(fields, "unit")?.to_string(),
+                    total_locator: req_str(fields, "total_locator")?.to_string(),
+                    components,
+                });
+            }
+            "cutoff" => {
+                if cutoff_req.is_some() {
+                    return Err(EconError::RegistryParse {
+                        detail: format!("{ctx}: at most one [[cutoff]] table is supported"),
+                    });
+                }
+                check_allowed_fields(
+                    fields,
+                    &[
+                        "cost_usd_per_t",
+                        "gold_usd_per_oz",
+                        "royalty_fraction",
+                        "refining_usd_per_oz",
+                        "recovery_kind",
+                        "param_a",
+                        "bracket_lo_gpt",
+                        "bracket_hi_gpt",
+                    ],
+                    &["param_b", "tol_gpt", "max_iter", "force_root_finder"],
+                    &ctx,
+                )?;
+                let net_per_g = net_gold_price_usd_per_g(
+                    parse_exact_qty_field(req_str(fields, "gold_usd_per_oz")?, "gold_usd_per_oz")?,
+                    parse_exact_qty_field(
+                        req_str(fields, "royalty_fraction")?,
+                        "royalty_fraction",
+                    )?,
+                    parse_exact_qty_field(
+                        req_str(fields, "refining_usd_per_oz")?,
+                        "refining_usd_per_oz",
+                    )?,
+                )?;
+                let param_a = parse_exact_qty_field(req_str(fields, "param_a")?, "param_a")?;
+                let recovery = match req_str(fields, "recovery_kind")? {
+                    "constant_pct" => RecoveryCard::ConstantPct { r_pct: param_a },
+                    "affine_reciprocal_pct" => RecoveryCard::AffineReciprocalPct {
+                        a_pct: param_a,
+                        b_pct_gpt: parse_exact_qty_field(req_str(fields, "param_b")?, "param_b")?,
+                    },
+                    "saturating_pct" => RecoveryCard::SaturatingPct {
+                        r_max_pct: param_a,
+                        half_sat_gpt: parse_exact_qty_field(
+                            req_str(fields, "param_b")?,
+                            "param_b",
+                        )?,
+                    },
+                    other => {
+                        return Err(EconError::RegistryParse {
+                            detail: format!("{ctx}: unsupported recovery_kind '{other}'"),
+                        });
+                    }
+                };
+                let tol_gpt = match fields.get("tol_gpt") {
+                    Some(v) => parse_exact_qty_field(v, "tol_gpt")?,
+                    None => ExactQty::new(1, 1_000_000_000)?,
+                };
+                let max_iter = match fields.get("max_iter") {
+                    Some(v) => v.parse::<usize>().map_err(|_| EconError::InvalidDomain {
+                        field: "max_iter",
+                        detail: "max_iter must be a positive integer".to_string(),
+                    })?,
+                    None => 100,
+                };
+                let force_root_finder =
+                    fields.get("force_root_finder").map(String::as_str) == Some("true");
+                cutoff_req = Some(CutoffSolveRequest {
+                    cost_usd_per_t: parse_exact_qty_field(
+                        req_str(fields, "cost_usd_per_t")?,
+                        "cost_usd_per_t",
+                    )?,
+                    net_price_usd_per_g: net_per_g,
+                    recovery,
+                    bracket_lo_gpt: parse_exact_qty_field(
+                        req_str(fields, "bracket_lo_gpt")?,
+                        "bracket_lo_gpt",
+                    )?,
+                    bracket_hi_gpt: parse_exact_qty_field(
+                        req_str(fields, "bracket_hi_gpt")?,
+                        "bracket_hi_gpt",
+                    )?,
+                    tol_gpt,
+                    max_iter,
+                    force_root_finder,
+                });
+            }
+            other => {
+                return Err(EconError::RegistryParse {
+                    detail: format!("{ctx}: unexpected table [[{other}]]"),
+                });
+            }
+        }
+    }
+
+    let stmt = check_resource_statement(&ResourceStatementInput {
+        statement_id: document.to_string(),
+        convention,
+        sum_construction,
+        rows,
+        category_sums,
+    })?;
+    let cutoff = match &cutoff_req {
+        Some(req) => Some(cutoff_fixed_point(req)?),
+        None => None,
+    };
+    let price = match (top.get("prospect_metal"), top.get("prospect_price")) {
+        (Some(m), Some(p)) => {
+            let metal = match m.as_str() {
+                "gold_usd_per_oz" => ProspectMetal::GoldUsdPerOz,
+                "copper_usd_per_lb" => ProspectMetal::CopperUsdPerLb,
+                other => {
+                    return Err(EconError::RegistryParse {
+                        detail: format!("unsupported prospect_metal '{other}'"),
+                    });
+                }
+            };
+            let statement_year = match top.get("prospect_year") {
+                Some(y) => Some(y.parse::<u16>().map_err(|_| EconError::InvalidDomain {
+                    field: "prospect_year",
+                    detail: "prospect_year must be a four-digit year".to_string(),
+                })?),
+                None => None,
+            };
+            Some(compare_reasonable_prospects_price(
+                &ReasonableProspectsRequest {
+                    metal,
+                    statement_price: parse_exact_qty_field(p, "prospect_price")?,
+                    statement_year,
+                },
+                &e143_barrick_reserve_decks(),
+            )?)
+        }
+        (None, None) => None,
+        _ => {
+            return Err(EconError::RegistryParse {
+                detail: "prospect_metal and prospect_price must be supplied together".to_string(),
+            });
+        }
+    };
+
+    let mut events = Vec::new();
+    for c in &stmt.components {
+        events.push(c.log_line.clone());
+    }
+    if let Some(co) = &cutoff {
+        events.push(co.log_line.clone());
+    }
+    events.push(stmt.summary_log_line.clone());
+
+    let cutoff_json = match &cutoff {
+        Some(co) => format!(
+            "{{\"grade_gpt\":{:.6},\"recovery_pct\":{:.4},\"method\":\"{}\",\"iterations\":{},\"residual\":{:.3e}}}",
+            co.grade_gpt,
+            co.recovery_pct,
+            co.method.as_str(),
+            co.iterations,
+            co.residual
+        ),
+        None => "null".to_string(),
+    };
+    let deck_json = match &price {
+        Some(pr) => format!(
+            "{{\"reference_deck_id\":\"{}\",\"reference_evidence_id\":\"{}\",\"reference_price\":\"{}/{}\",\"signed_delta\":\"{}/{}\",\"is_verdict_on_target\":false}}",
+            json_escape(&pr.reference_deck_id),
+            json_escape(&pr.reference_evidence_id),
+            pr.reference_price.num(),
+            pr.reference_price.den(),
+            pr.signed_delta.num(),
+            pr.signed_delta.den()
+        ),
+        None => "null".to_string(),
+    };
+    let comp_json: Vec<String> = stmt
+        .components
+        .iter()
+        .map(|c| match &c.verdict {
+            ResourceComponentVerdict::Feasible { .. } => format!(
+                "{{\"identities\":{},\"outcome\":\"feasible\"}}",
+                json_str_array(&c.identities)
+            ),
+            ResourceComponentVerdict::Infeasible {
+                certificate_digest,
+                blame_conflict_sets,
+                ..
+            } => format!(
+                "{{\"identities\":{},\"outcome\":\"infeasible\",\"certificate_digest\":\"{}\",\"blame_conflict_sets\":[{}]}}",
+                json_str_array(&c.identities),
+                json_escape(certificate_digest),
+                blame_conflict_sets
+                    .iter()
+                    .map(|s| json_str_array(s))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+            ResourceComponentVerdict::Indeterminate { reason } => format!(
+                "{{\"identities\":{},\"outcome\":\"indeterminate\",\"reason\":\"{}\"}}",
+                json_str_array(&c.identities),
+                json_escape(reason)
+            ),
+        })
+        .collect();
+
+    let payload_json = format!(
+        "{{\"schema\":\"{}\",\"document\":\"{}\",\"evidence\":\"{}\",\"source\":{source_json},\"report_digest_hex\":\"{}\",\"feasible_components\":{},\"infeasible_components\":{},\"components\":[{}],\"cutoff\":{},\"price_deck\":{},\"events\":[{}]}}",
+        json_escape(RESOURCE_WORKSHEET_SCHEMA),
+        json_escape(document),
+        json_escape(evidence),
+        json_escape(&stmt.report_digest_hex),
+        stmt.feasible_components,
+        stmt.infeasible_components,
+        comp_json.join(","),
+        cutoff_json,
+        deck_json,
+        events.join(",")
+    );
+
+    let mut md = format!(
+        "# Resource statement check: {}\n\nIdentities: {} (feasible components: {}, infeasible: {}, indeterminate: {}). Report digest `{}`.\n",
+        document,
+        stmt.identity_count,
+        stmt.feasible_components,
+        stmt.infeasible_components,
+        stmt.indeterminate_components,
+        stmt.report_digest_hex
+    );
+    if let Some(co) = &cutoff {
+        let _ = writeln!(
+            md,
+            "\nCut-off fixed point ({}): `{:.3} g/t` at `{:.1}%` recovery.",
+            co.method.as_str(),
+            co.grade_gpt,
+            co.recovery_pct
+        );
+    }
+    if let Some(pr) = &price {
+        let _ = writeln!(
+            md,
+            "\nReasonable-prospects price vs `{}` ({}): signed delta `{}/{}` (descriptive only, not a verdict).",
+            pr.reference_deck_id,
+            pr.reference_evidence_id,
+            pr.signed_delta.num(),
+            pr.signed_delta.den()
+        );
+    }
+    md.push('\n');
+    md.push_str(RESOURCE_NO_CLAIM);
+    md.push('\n');
+
+    Ok(ResourceWorksheetEval {
+        document: document.to_string(),
+        report_digest_hex: stmt.report_digest_hex,
+        feasible_components: stmt.feasible_components,
+        infeasible_components: stmt.infeasible_components,
+        payload_json,
+        rendered_markdown: md,
+        no_claim: RESOURCE_NO_CLAIM,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1571,5 +2193,192 @@ mod tests {
         let err = check_resource_statement(&mixed).expect_err("mixed Mst/Mt sum must refuse");
         assert!(matches!(err, EconError::UnitMismatch { .. }));
         assert_eq!(err.to_refusal().code, "FMINE-REF-105");
+    }
+
+    #[test]
+    fn test_evaluate_resource_worksheet_toml_e182_and_identities() {
+        let toml = r#"
+schema = "fmine.resource-check.v1"
+document = "TRUG-E182-WORKSHEET"
+evidence = "synthetic"
+prospect_metal = "gold_usd_per_oz"
+prospect_price = "1700"
+prospect_year = "2025"
+
+[[row]]
+category = "measured"
+tonnes = "10.0"
+tonnes_step = "0.1"
+tonnes_unit = "Mt"
+tonnes_locator = "doc:p1:meas_t"
+grade = "3.11"
+grade_step = "0.01"
+grade_unit = "g/t"
+grade_locator = "doc:p1:meas_g"
+metal = "1.00"
+metal_step = "0.01"
+metal_unit = "Moz"
+metal_locator = "doc:p1:meas_oz"
+
+[[row]]
+category = "indicated"
+tonnes = "20.0"
+tonnes_step = "0.1"
+tonnes_unit = "Mt"
+tonnes_locator = "doc:p1:ind_t"
+grade = "1.56"
+grade_step = "0.01"
+grade_unit = "g/t"
+grade_locator = "doc:p1:ind_g"
+metal = "1.00"
+metal_step = "0.01"
+metal_unit = "Moz"
+metal_locator = "doc:p1:ind_oz"
+
+[[row]]
+category = "mi"
+tonnes = "30.0"
+tonnes_step = "0.1"
+tonnes_unit = "Mt"
+tonnes_locator = "doc:p1:mi_t"
+grade = "2.07"
+grade_step = "0.01"
+grade_unit = "g/t"
+grade_locator = "doc:p1:mi_g"
+metal = "2.00"
+metal_step = "0.01"
+metal_unit = "Moz"
+metal_locator = "doc:p1:mi_oz"
+
+[[sum]]
+id = "sum_mi_tonnes"
+family = "resource_category_sums"
+unit = "Mt"
+total_locator = "doc:p1:mi_t"
+components = "doc:p1:meas_t:Mt,doc:p1:ind_t:Mt"
+
+[[cutoff]]
+cost_usd_per_t = "243.89"
+gold_usd_per_oz = "1700"
+royalty_fraction = "0.0102"
+refining_usd_per_oz = "0.38"
+recovery_kind = "affine_reciprocal_pct"
+param_a = "100.79"
+param_b = "120.0447"
+bracket_lo_gpt = "2.0"
+bracket_hi_gpt = "30.0"
+"#;
+        let eval = evaluate_resource_worksheet_toml(
+            toml,
+            "{\"path\":\"tests/e182.toml\"}",
+            &"aa".repeat(32),
+        )
+        .expect("worksheet evaluates cleanly");
+        assert_eq!(eval.infeasible_components, 0);
+        assert!(eval.feasible_components >= 1);
+        assert!(eval.payload_json.contains("5.664947"));
+        assert!(eval.payload_json.contains("BARRICK-RESERVE-2025"));
+        assert!(eval.payload_json.contains("\"event\":\"resource_summary\""));
+        assert_eq!(eval.no_claim, RESOURCE_NO_CLAIM);
+    }
+
+    #[test]
+    fn test_evaluate_resource_worksheet_toml_conflict_and_clamped_recovery_refusal() {
+        let bad_rec = r#"
+schema = "fmine.resource-check.v1"
+document = "BAD-REC"
+evidence = "synthetic"
+
+[[row]]
+category = "ind"
+tonnes = "10.0"
+tonnes_step = "0.1"
+tonnes_unit = "Mt"
+tonnes_locator = "doc:t"
+grade = "3.11"
+grade_step = "0.01"
+grade_unit = "g/t"
+grade_locator = "doc:g"
+metal = "1.00"
+metal_step = "0.01"
+metal_unit = "Moz"
+metal_locator = "doc:oz"
+
+[[cutoff]]
+cost_usd_per_t = "200"
+gold_usd_per_oz = "1700"
+royalty_fraction = "0.01"
+refining_usd_per_oz = "0.38"
+recovery_kind = "constant_pct"
+param_a = "115"
+bracket_lo_gpt = "1.0"
+bracket_hi_gpt = "20.0"
+"#;
+        let err = evaluate_resource_worksheet_toml(bad_rec, "null", &"bb".repeat(32))
+            .expect_err("R > 100% must refuse");
+        assert_eq!(err.to_refusal().code, "FMINE-REF-109");
+
+        let conflict = r#"
+schema = "fmine.resource-check.v1"
+document = "CONFLICT-WS"
+evidence = "synthetic"
+
+[[row]]
+category = "measured"
+tonnes = "10.0"
+tonnes_step = "0.1"
+tonnes_unit = "Mt"
+tonnes_locator = "c:m_t"
+grade = "3.11"
+grade_step = "0.01"
+grade_unit = "g/t"
+grade_locator = "c:m_g"
+metal = "1.00"
+metal_step = "0.01"
+metal_unit = "Moz"
+metal_locator = "c:m_oz"
+
+[[row]]
+category = "indicated"
+tonnes = "20.0"
+tonnes_step = "0.1"
+tonnes_unit = "Mt"
+tonnes_locator = "c:i_t"
+grade = "1.56"
+grade_step = "0.01"
+grade_unit = "g/t"
+grade_locator = "c:i_g"
+metal = "1.00"
+metal_step = "0.01"
+metal_unit = "Moz"
+metal_locator = "c:i_oz"
+
+[[row]]
+category = "mi"
+tonnes = "35.0"
+tonnes_step = "0.1"
+tonnes_unit = "Mt"
+tonnes_locator = "c:mi_t"
+grade = "1.78"
+grade_step = "0.01"
+grade_unit = "g/t"
+grade_locator = "c:mi_g"
+metal = "2.00"
+metal_step = "0.01"
+metal_unit = "Moz"
+metal_locator = "c:mi_oz"
+
+[[sum]]
+id = "sum_mi"
+family = "resource_category_sums"
+unit = "Mt"
+total_locator = "c:mi_t"
+components = "c:m_t:Mt,c:i_t:Mt"
+"#;
+        let eval = evaluate_resource_worksheet_toml(conflict, "null", &"cc".repeat(32))
+            .expect("conflict yields checked infeasible report");
+        assert_eq!(eval.infeasible_components, 1);
+        assert!(eval.payload_json.contains("\"outcome\":\"infeasible\""));
+        assert!(eval.payload_json.contains("blame_conflict_sets"));
     }
 }

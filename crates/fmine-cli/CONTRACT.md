@@ -155,7 +155,7 @@ The `fmine` CLI binary and command-execution library (`WP-06`, `BD-111`–`BD-11
   Public transcriptions require a declared source URL
   and PDF digest. The E876 worksheet preserves the source and independently checked Taguas replay.
 
-- DESIGN (BD-350.S3/S5). `screen target --docs <directory>` evaluates drill-release and developer
+- DESIGN (BD-350.S3/S5). `screen target --docs <directory>` evaluates drill-release, resource-check (`fmine.resource-check.v1`), and developer
   NPV worksheets and the PDF table definitions used by `check tables`. Each worksheet is read
   once. Table definitions use their declared issuer and the same workspace source checks and
   transcription agreement as the standalone command. `--table-as-of YYYY-MM-DD` passes the same

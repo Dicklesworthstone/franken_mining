@@ -7,13 +7,14 @@ use std::path::Path;
 use fmine_core::anchor::SourceAnchor;
 use fmine_econ::EconError;
 use fmine_econ::npv::{
-    ConventionDiscoveryRequest, DiscountConvention, ExactInterval, TaxBasis,
-    discover_discounting_convention, evaluate_discounting_conventions, solve_irr_bracketed,
+    ConventionDiscoveryRequest, DiscountConvention, ExactInterval, TaxBasis, evaluate_timing_date,
+    solve_irr_bracketed,
 };
 use fmine_evidence::{Refusal, RefusalCode};
 use fmine_registry::toml_subset::{TomlDoc, parse_subset};
 use fmine_units::ExactQty;
 
+use super::drill_release::exact;
 use super::investment::{Fields, fields, get, invalid, number};
 use crate::{Envelope, json_string as js, worksheet_input};
 
@@ -28,10 +29,6 @@ const END_FIRST_PERIOD: &str = "end_of_first_period";
 const AUTO: &str = "auto";
 
 type Result<T> = std::result::Result<T, Refusal>;
-
-fn exact(qty: ExactQty) -> String {
-    format!("{}/{}", qty.num(), qty.den())
-}
 
 fn interval(bounds: ExactInterval) -> String {
     format!("[\"{}\",\"{}\"]", exact(bounds.lo), exact(bounds.hi))
@@ -62,71 +59,6 @@ fn incomplete_tax_schedule() -> Refusal {
         RefusalCode::UndeclaredUnitBasisOrTz107,
         "explicit tax_outflow in every year is required for after-tax replay",
     )
-}
-
-struct TimingCandidate {
-    date: &'static str,
-    rule: DiscountConvention,
-    bounds: ExactInterval,
-    overlaps: bool,
-}
-
-fn evaluate_date(
-    request: &ConventionDiscoveryRequest<'_>,
-    date: &'static str,
-    search: bool,
-) -> Result<Vec<TimingCandidate>> {
-    let arithmetic = |error| EconError::from(error).to_refusal();
-    let one = ExactQty::from_integer(1);
-    let scale = if date == END_FIRST_PERIOD {
-        one.checked_add(request.discount_rate).map_err(arithmetic)?
-    } else {
-        one
-    };
-    if scale.signum() <= 0 {
-        return Err(invalid("discount_rate must satisfy 1 + rate > 0"));
-    }
-    // Use the same exact origin as the kernel. Map each result back before displaying it.
-    let normalized = ConventionDiscoveryRequest {
-        printed_npv: request.printed_npv.checked_mul(scale).map_err(arithmetic)?,
-        printed_step: request
-            .printed_step
-            .checked_mul(scale)
-            .map_err(arithmetic)?,
-        ..*request
-    };
-    let rows = if search {
-        evaluate_discounting_conventions(&normalized).map(|(_, rows)| rows)
-    } else {
-        discover_discounting_convention(&normalized).map(|found| found.evaluations)
-    }
-    .map_err(|error| {
-        let mut refusal = error.to_refusal();
-        if matches!(error, EconError::NonIdentifiableConvention { .. }) {
-            if search {
-                let _ = write!(refusal.what, ". While evaluating {date}");
-            }
-            if date == END_FIRST_PERIOD {
-                refusal.what.push_str(
-                    ". Bounds in this diagnostic use the year-zero reference, with the printed NPV scaled by 1 + discount_rate.",
-                );
-            }
-        }
-        refusal
-    })?;
-    rows.into_iter()
-        .map(|row| {
-            Ok(TimingCandidate {
-                date,
-                rule: row.convention,
-                bounds: ExactInterval {
-                    lo: row.npv_interval.lo.checked_div(scale).map_err(arithmetic)?,
-                    hi: row.npv_interval.hi.checked_div(scale).map_err(arithmetic)?,
-                },
-                overlaps: row.matches_printed,
-            })
-        })
-        .collect()
 }
 
 fn irr(
@@ -298,7 +230,7 @@ pub(crate) fn evaluate_document(
     let search = timing == AUTO;
     let mut candidates = Vec::with_capacity(dates.len() * DiscountConvention::ALL.len());
     for &date in dates {
-        candidates.extend(evaluate_date(&request, date, search)?);
+        candidates.extend(evaluate_timing_date(&request, date, search)?);
     }
     let matches: Vec<_> = candidates.iter().filter(|row| row.overlaps).collect();
     let (mut envelope, selected_date, convention, finding, irr_json, irr_md) =
@@ -339,33 +271,28 @@ pub(crate) fn evaluate_document(
     let rate_locator = get(&top, "rate_locator")?;
     let cell = worksheet_input::markdown_cell;
     let mut md = format!(
-        "# Developer NPV replay\n\n{} · {} · USD millions\n\nWorksheet SHA-256 `{digest}`\n\n{finding}\n\nPrinted NPV ≈{:.4} from {}. Discount rate ≈{:.4}% from {}.\n\n",
+        "# Developer NPV replay\n\n{} · {} · USD millions\n\nWorksheet SHA-256 `{digest}`\n\n{finding}\n\nPrinted NPV ≈{:.4} from {}. Discount rate ≈{:.4}% from {}.\n\n{}",
         cell(document),
         cell(basis),
         printed_npv.to_f64(),
         cell(npv_locator),
         discount_rate.to_f64() * 100.0,
         cell(rate_locator),
+        if search {
+            "| Year zero | Convention | NPV low (approx.) | NPV high (approx.) | Overlaps printed NPV |\n|---|---|---:|---:|---|\n"
+        } else {
+            "| Convention | NPV low (approx.) | NPV high (approx.) | Overlaps printed NPV |\n|---|---:|---:|---|\n"
+        },
     );
-    if search {
-        md.push_str("| Year zero | Convention | NPV low (approx.) | NPV high (approx.) | Overlaps printed NPV |\n|---|---|---:|---:|---|\n");
-    } else {
-        md.push_str("| Convention | NPV low (approx.) | NPV high (approx.) | Overlaps printed NPV |\n|---|---:|---:|---|\n");
-    }
     let mut comparisons = Vec::with_capacity(candidates.len());
     for row in candidates {
-        let name = row.rule.as_str();
-        let bounds = row.bounds;
+        let (name, bounds) = (row.rule.as_str(), row.bounds);
         let date_json = if search {
             format!("\"year_zero_timing\":\"{}\",", row.date)
         } else {
             String::new()
         };
-        comparisons.push(format!(
-            "{{{date_json}\"convention\":\"{name}\",\"npv_bounds_usd_m\":{},\"overlaps_printed\":{}}}",
-            interval(bounds),
-            row.overlaps,
-        ));
+        comparisons.push(format!("{{{date_json}\"convention\":\"{name}\",\"npv_bounds_usd_m\":{},\"overlaps_printed\":{}}}", interval(bounds), row.overlaps));
         if search {
             let _ = write!(md, "| `{}` ", row.date);
         }
@@ -406,10 +333,13 @@ pub(crate) fn evaluate_document(
 }
 
 pub(crate) fn execute(path: &Path, root: &Path) -> Envelope {
-    let result = worksheet_input::read(&root.join(path), "developer NPV worksheet", MAX_BYTES)
-        .and_then(|(text, source)| {
-            let doc = parse_subset(&text).map_err(|error| invalid(error.to_string()))?;
-            evaluate_document(&doc, &source, text.len())
-        });
-    result.unwrap_or_else(|refusal| Envelope::refused(VERB, refusal, Vec::new()))
+    worksheet_input::read(&root.join(path), "developer NPV worksheet", MAX_BYTES)
+        .and_then(|(t, s)| {
+            evaluate_document(
+                &parse_subset(&t).map_err(|e| invalid(e.to_string()))?,
+                &s,
+                t.len(),
+            )
+        })
+        .unwrap_or_else(|r| Envelope::refused(VERB, r, Vec::new()))
 }

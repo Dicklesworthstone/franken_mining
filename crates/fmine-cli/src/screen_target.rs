@@ -11,7 +11,7 @@ use fmine_registry::sources::is_date;
 use fmine_registry::table_identities::TABLE_IDENTITIES_SCHEMA;
 use fmine_registry::toml_subset::{TomlValue, parse_subset};
 
-use crate::capital::{drill_release, npv_replay};
+use crate::capital::{drill_release, npv_replay, resource_check};
 use crate::{CliCommand, Envelope, json_string as js, tables, worksheet_input};
 
 pub(super) const VERB: &str = "screen target";
@@ -105,6 +105,10 @@ fn inspect(
                     drill_release::VERB,
                     drill_release::evaluate_document(&doc, &source, text.len()),
                 )),
+                Some(TomlValue::Str(schema)) if schema == resource_check::SCHEMA => Ok((
+                    resource_check::VERB,
+                    resource_check::evaluate_text(&text, &provenance, &source),
+                )),
                 Some(TomlValue::Str(schema)) if schema == npv_replay::SCHEMA => Ok((
                     npv_replay::VERB,
                     npv_replay::evaluate_document(&doc, &source, text.len()),
@@ -130,7 +134,7 @@ fn inspect(
                     Ok(("check tables", result))
                 }
                 _ => Err(invalid(
-                    "expected a drill-release, developer NPV or cited table worksheet schema"
+                    "expected a drill-release, resource-check, developer NPV or cited table worksheet schema"
                         .into(),
                 )),
             },

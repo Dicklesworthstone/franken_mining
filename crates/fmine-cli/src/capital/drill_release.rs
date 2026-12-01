@@ -256,7 +256,7 @@ fn check_geometry(node: &Intercept, depth: usize) -> Result<()> {
     Ok(())
 }
 
-fn exact(q: ExactQty) -> String {
+pub(super) fn exact(q: ExactQty) -> String {
     format!("{}/{}", q.num(), q.den())
 }
 
@@ -363,12 +363,12 @@ pub(crate) fn evaluate_document(
         let locations = &sources[index];
         let anchors = locations
             .iter()
-            .map(|loc| {
+            .map(|l| {
                 format!(
                     "{{\"worksheet_line\":{},\"locator\":{},\"mode\":{}}}",
-                    loc.line,
-                    js(loc.locator),
-                    js(loc.mode)
+                    l.line,
+                    js(l.locator),
+                    js(l.mode)
                 )
             })
             .collect::<Vec<_>>()
@@ -395,7 +395,7 @@ pub(crate) fn evaluate_document(
         );
         let locs = locations
             .iter()
-            .map(|loc| cell(loc.locator))
+            .map(|l| cell(l.locator))
             .collect::<Vec<_>>()
             .join(", ");
         let kinds = item
@@ -434,10 +434,13 @@ pub(crate) fn evaluate_document(
 }
 
 pub(crate) fn execute(path: &Path, root: &Path) -> Envelope {
-    let result = worksheet_input::read(&root.join(path), "drill-release worksheet", MAX_BYTES)
-        .and_then(|(text, source)| {
-            let doc = parse_subset(&text).map_err(|error| invalid(error.to_string()))?;
-            evaluate_document(&doc, &source, text.len())
-        });
-    result.unwrap_or_else(|refusal| Envelope::refused(VERB, refusal, Vec::new()))
+    worksheet_input::read(&root.join(path), "drill-release worksheet", MAX_BYTES)
+        .and_then(|(t, s)| {
+            evaluate_document(
+                &parse_subset(&t).map_err(|e| invalid(e.to_string()))?,
+                &s,
+                t.len(),
+            )
+        })
+        .unwrap_or_else(|r| Envelope::refused(VERB, r, Vec::new()))
 }

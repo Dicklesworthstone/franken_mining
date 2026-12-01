@@ -14,6 +14,7 @@ mod executive;
 pub(super) mod hindcast;
 mod investment;
 pub(super) mod npv_replay;
+pub(super) mod resource_check;
 pub(crate) mod staged_journal;
 
 pub(crate) use executive::ExecutiveSnapshot;

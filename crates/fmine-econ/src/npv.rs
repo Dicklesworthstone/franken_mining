@@ -899,6 +899,79 @@ pub fn find_all_bracketed_irrs(req: &IrrScanRequest<'_>) -> Result<Vec<IrrRoot>,
     Ok(roots)
 }
 
+/// One discounting-convention candidate evaluated at a named year-zero timing origin (`BD-350.S4`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TimingCandidate {
+    pub date: &'static str,
+    pub rule: DiscountConvention,
+    pub bounds: ExactInterval,
+    pub overlaps: bool,
+}
+
+/// Evaluate all declared discounting conventions at either `"valuation_date"` or
+/// `"end_of_first_period"`, mapping returned NPV intervals back to the requested origin.
+pub fn evaluate_timing_date(
+    request: &ConventionDiscoveryRequest<'_>,
+    date: &'static str,
+    search: bool,
+) -> Result<Vec<TimingCandidate>, fmine_evidence::Refusal> {
+    let arithmetic = |error| EconError::from(error).to_refusal();
+    let one = ExactQty::from_integer(1);
+    let end_first = date == "end_of_first_period";
+    let scale = if end_first {
+        one.checked_add(request.discount_rate).map_err(arithmetic)?
+    } else {
+        one
+    };
+    if scale.signum() <= 0 {
+        return Err(fmine_evidence::Refusal::new(
+            fmine_evidence::RefusalCode::BasisMismatch105,
+            "discount_rate must satisfy 1 + rate > 0",
+        ));
+    }
+    let normalized = ConventionDiscoveryRequest {
+        printed_npv: request.printed_npv.checked_mul(scale).map_err(arithmetic)?,
+        printed_step: request
+            .printed_step
+            .checked_mul(scale)
+            .map_err(arithmetic)?,
+        ..*request
+    };
+    let rows = if search {
+        evaluate_discounting_conventions(&normalized).map(|(_, rows)| rows)
+    } else {
+        discover_discounting_convention(&normalized).map(|found| found.evaluations)
+    }
+    .map_err(|error| {
+        let mut refusal = error.to_refusal();
+        if matches!(error, EconError::NonIdentifiableConvention { .. }) {
+            if search {
+                refusal.what.push_str(". While evaluating ");
+                refusal.what.push_str(date);
+            }
+            if end_first {
+                refusal.what.push_str(
+                    ". Bounds in this diagnostic use the year-zero reference, with the printed NPV scaled by 1 + discount_rate.",
+                );
+            }
+        }
+        refusal
+    })?;
+    rows.into_iter()
+        .map(|row| {
+            Ok(TimingCandidate {
+                date,
+                rule: row.convention,
+                bounds: ExactInterval {
+                    lo: row.npv_interval.lo.checked_div(scale).map_err(arithmetic)?,
+                    hi: row.npv_interval.hi.checked_div(scale).map_err(arithmetic)?,
+                },
+                overlaps: row.matches_printed,
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
