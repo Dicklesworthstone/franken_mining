@@ -147,7 +147,7 @@ pub fn evaluate_gb18_blast_movement_value(
     enc.put_u64(total_unshifted_leak_usd.to_bits());
     enc.put_u64(shift_recoverable_value_usd.to_bits());
     enc.put_u64(net_bmm_value_usd.to_bits());
-    let digest_hex = blake3_hash(enc.as_bytes()).to_hex();
+    let digest_hex = blake3_hash(&enc.finish()).to_hex();
 
     Ok(BlastMovementValueReport {
         blast_id: input.blast_id.clone(),

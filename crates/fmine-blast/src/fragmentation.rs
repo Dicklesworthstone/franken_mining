@@ -133,7 +133,7 @@ pub fn evaluate_kuz_ram(input: &KuzRamInput) -> Result<KuzRamReport, Refusal> {
     enc.put_str(&input.domain_id);
     enc.put_u64(x50_mm.to_bits());
     enc.put_u64(n.to_bits());
-    let digest_hex = blake3_hash(enc.as_bytes()).to_hex();
+    let digest_hex = blake3_hash(&enc.finish()).to_hex();
 
     Ok(KuzRamReport {
         domain_id: input.domain_id.clone(),
@@ -229,7 +229,7 @@ pub fn evaluate_swebrec(input: &SwebrecInput) -> Result<SwebrecCurveReport, Refu
         enc.put_u64(x.to_bits());
         enc.put_u64(p.to_bits());
     }
-    let digest_hex = blake3_hash(enc.as_bytes()).to_hex();
+    let digest_hex = blake3_hash(&enc.finish()).to_hex();
 
     Ok(SwebrecCurveReport {
         domain_id: input.domain_id.clone(),

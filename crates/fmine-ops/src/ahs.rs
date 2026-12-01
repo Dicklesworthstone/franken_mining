@@ -562,7 +562,7 @@ pub fn run_ahs_token_des(cfg: &AhsTokenHaulConfig) -> Result<AhsDesReport, Refus
     enc.put_u64(ahs_mean_cycle_min.to_bits());
     enc.put_u64(ahs_mean_token_wait_per_cycle_min.to_bits());
     enc.put_u64(ahs_mean_lv_delay_per_cycle_min.to_bits());
-    let digest_hex = blake3_hash(enc.as_bytes()).to_hex();
+    let digest_hex = blake3_hash(&enc.finish()).to_hex();
 
     Ok(AhsDesReport {
         site_id: cfg.site_id.clone(),

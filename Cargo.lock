@@ -659,6 +659,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "fmine-blast"
+version = "0.1.0"
+dependencies = [
+ "fmine-calib",
+ "fmine-claim",
+ "fmine-core",
+ "fmine-evidence",
+ "fmine-numerics",
+ "fmine-time",
+ "fmine-units",
+]
+
+[[package]]
 name = "fmine-calib"
 version = "0.1.0"
 dependencies = [
@@ -1013,6 +1026,19 @@ version = "0.1.0"
 dependencies = [
  "fmine-core",
  "fmine-evidence",
+]
+
+[[package]]
+name = "fmine-ops"
+version = "0.1.0"
+dependencies = [
+ "fmine-calib",
+ "fmine-claim",
+ "fmine-core",
+ "fmine-evidence",
+ "fmine-numerics",
+ "fmine-time",
+ "fmine-units",
 ]
 
 [[package]]
