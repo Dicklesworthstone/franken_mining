@@ -1,5 +1,6 @@
 //! FrankenMining CLI (`fmine`) implementation (`WP-06`, `BD-111`–`BD-117`, `BD-071`).
 
+mod assure_replay;
 mod assure_report;
 mod capital;
 pub mod capital_return;
@@ -170,6 +171,12 @@ pub enum CliCommand {
     },
     /// `fmine assure public --synthetic`: the known-answer run over synthetic workbooks (never gate-eligible).
     AssureSynthetic,
+    /// Replay a saved JSON report against the explicitly selected current assurance inputs.
+    AssureReplay {
+        input: PathBuf,
+        issuer: Option<String>,
+        through: Option<String>,
+    },
     /// Save exact assurance bytes and register their recipient under release authority.
     AssureExport(reliance::Command),
     /// Prepare cited internal-review evidence challenges from an assurance snapshot (BD-349).
@@ -600,11 +607,17 @@ fn verb_hint(args: &[String]) -> &'static str {
             | "--source-issuance" => i += 2,
             flag if flag.starts_with("--") => i += 1,
             "assure" => {
-                return match args.get(i + 1).map(String::as_str) {
-                    Some("challenges") => "assure challenges",
-                    Some("issue") => "assure issue",
-                    _ => "assure public",
-                };
+                let mut next = i + 1;
+                loop {
+                    match args.get(next).map(String::as_str) {
+                        Some("--format" | "--workspace" | "--issuer" | "--through") => next += 2,
+                        Some("--json" | "--synthetic") => next += 1,
+                        Some("challenges") => return "assure challenges",
+                        Some("issue") => return "assure issue",
+                        Some("replay") => return assure_replay::VERB,
+                        _ => return "assure public",
+                    }
+                }
             }
             "recall" => return "recall",
             "reliance" => {
@@ -1743,6 +1756,7 @@ pub fn parse_args(
     // The words each verb takes, the verb included. A surplus word or a flag the verb does not take is a usage
     // error, never ignored, so every next action that parses means what it says.
     let words = match positional[0].as_str() {
+        "assure" if positional.get(1).is_some_and(|word| word == "replay") => 3,
         "assure" | "check" | "guidance" | "recovery" | "forecast" | "lint" => 2,
         "claim" | "decide" => 3,
         "doctor" | "robot-docs" | "track-record" => 1,
@@ -1898,9 +1912,18 @@ pub fn parse_args(
             }
         }
         "assure" => {
-            let challenges = positional.get(1).map(String::as_str) == Some("challenges");
-            if !challenges && positional.get(1).map(String::as_str) != Some("public") {
-                return Err("expected 'fmine assure public --issuer <issuer>' or 'fmine assure public --synthetic'".to_string());
+            let mode = positional.get(1).map(String::as_str);
+            let challenges = mode == Some("challenges");
+            let replay = mode == Some("replay");
+            if !matches!(mode, Some("public" | "challenges" | "replay")) {
+                return Err("expected 'fmine assure public', 'assure challenges' or 'assure replay' with an explicit source selector".into());
+            }
+            if replay {
+                for flag in ["--issuer", "--synthetic", "--through", "--workspace"] {
+                    if args.iter().filter(|arg| arg.as_str() == flag).count() > 1 {
+                        return Err(format!("{flag} may be supplied only once"));
+                    }
+                }
             }
             let registered = || registered_issuers(&workspace).join(", ");
             let selected = match (issuer.as_deref(), synthetic) {
@@ -1932,7 +1955,22 @@ pub fn parse_args(
                     }
                 }
             };
-            if challenges {
+            if replay {
+                let input = positional
+                    .get(2)
+                    .filter(|path| !path.trim().is_empty())
+                    .ok_or("assure replay requires a saved JSON report path")?;
+                let (issuer, through) = match selected {
+                    CliCommand::AssurePublic { issuer, through } => (Some(issuer), through),
+                    CliCommand::AssureSynthetic => (None, None),
+                    _ => return Err("expected an assurance source".to_string()),
+                };
+                CliCommand::AssureReplay {
+                    input: PathBuf::from(input),
+                    issuer,
+                    through,
+                }
+            } else if challenges {
                 match selected {
                     CliCommand::AssurePublic { issuer, through } => CliCommand::AssureChallenges {
                         issuer: Some(issuer),
@@ -2484,10 +2522,13 @@ fn track_record_envelope(
     }
 }
 
+fn to_doctor() -> Vec<NextAction> {
+    vec![NextAction::new("fmine doctor", DOCTOR_WHY)]
+}
+
 /// Executes a parsed `CliCommand` against `workspace_root` and returns an `FMT-ENV-1` `Envelope`.
 #[must_use]
 pub fn execute_command(cmd: &CliCommand, workspace_root: &Path) -> Envelope {
-    let to_doctor = || vec![NextAction::new("fmine doctor", DOCTOR_WHY)];
     match cmd {
         CliCommand::DrillDesurvey(command) => drill::execute(command, workspace_root),
         CliCommand::DrillComposite(command) => drill::execute_composite(command, workspace_root),
@@ -2638,6 +2679,11 @@ pub fn execute_command(cmd: &CliCommand, workspace_root: &Path) -> Envelope {
             Ok(report) => report_envelope(&report, None),
             Err(refusal) => Envelope::refused("assure public", refusal, to_doctor()),
         },
+        CliCommand::AssureReplay {
+            input,
+            issuer,
+            through,
+        } => assure_replay::execute(input, issuer.as_deref(), through.as_deref(), workspace_root),
         CliCommand::AssureChallenges { issuer, through } => {
             if issuer.is_some()
                 && let Err(refusal) = fmine_public::refuse_if_salted(workspace_root)
@@ -2950,6 +2996,7 @@ pub fn execute_command(cmd: &CliCommand, workspace_root: &Path) -> Envelope {
                 capital::USAGE,
                 "assure public --issuer <issuer> [--through YYYYQn]",
                 "assure public --synthetic",
+                assure_replay::USAGE,
                 "assure challenges --issuer <issuer> [--through YYYYQn]",
                 "assure challenges --synthetic",
                 "check tables --issuer <issuer> [--through YYYYQn]",
@@ -3080,6 +3127,8 @@ pub fn execute_command(cmd: &CliCommand, workspace_root: &Path) -> Envelope {
                 "\"recall\":\"Known issuances and generic roles only; retrieval registers no new recipient and sends no messages\"}}"
             ));
             payload.pop();
+            payload.push_str(",\"assurance_replay\":");
+            payload.push_str(assure_replay::ROBOT_DOCS_JSON);
             payload.push_str(",\"reserve_replacement\":");
             payload.push_str(reserve::ROBOT_DOCS_JSON);
             payload.push_str(",\"cost_worksheet\":");

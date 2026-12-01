@@ -69,6 +69,12 @@ mutates_authority = true
 description = "Run M0 Public Guidance & Reserve Assurance; --output records an authorized issuance of the exact report"
 
 [[verb]]
+path = "assure replay"
+subsystem = "Bullion"
+mutates_authority = false
+description = "Replay a saved assurance envelope against the explicitly selected source snapshot and report the first difference"
+
+[[verb]]
 path = "assure challenges"
 subsystem = "Bullion"
 mutates_authority = false

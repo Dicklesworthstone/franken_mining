@@ -1,0 +1,257 @@
+//! SYNTHETIC checks of the saved assurance command against hash-verified workbook fixtures.
+
+#![allow(clippy::expect_used)]
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use fmine_cli::{Envelope, invoke};
+use fmine_core::hash::sha256;
+use fmine_io::omf::json::{self, Json};
+use fmine_public::synthetic::write_issuer_workspace;
+
+static NEXT_WORKSPACE: AtomicUsize = AtomicUsize::new(0);
+
+fn workspace() -> PathBuf {
+    let root = std::env::temp_dir().join(format!(
+        "fmine-assurance-replay-{}-{}",
+        std::process::id(),
+        NEXT_WORKSPACE.fetch_add(1, Ordering::Relaxed)
+    ));
+    write_issuer_workspace(&root).expect("registered synthetic workbooks");
+    root
+}
+
+fn command(root: &Path, args: &[&str]) -> Envelope {
+    invoke(&args.iter().map(|a| (*a).into()).collect::<Vec<_>>(), root).0
+}
+
+fn original(root: &Path, selection: &[&str]) -> Envelope {
+    let mut args = vec!["assure", "public"];
+    args.extend(selection);
+    let envelope = command(root, &args);
+    assert_eq!(envelope.exit_code, 0, "{}", envelope.to_json());
+    envelope
+}
+
+fn replay(root: &Path, saved: &str, selection: &[&str]) -> Envelope {
+    std::fs::write(root.join("saved.json"), saved).expect("save envelope");
+    let mut args = vec!["assure", "replay", "saved.json"];
+    args.extend(selection);
+    command(root, &args)
+}
+
+fn payload(envelope: &Envelope) -> Json {
+    json::parse(envelope.payload_json.as_bytes()).expect("valid payload JSON")
+}
+
+fn expect_mismatch(envelope: Envelope, path: &str, kind: &str) {
+    assert_eq!(envelope.verb, "assure replay");
+    assert_eq!(envelope.exit_code, 8, "{}", envelope.to_json());
+    let receipt = payload(&envelope);
+    assert_eq!(receipt.get("matches").and_then(Json::as_bool), Some(false));
+    let mismatch = receipt.get("first_difference").expect("mismatch");
+    assert_eq!(mismatch.get("path").and_then(Json::as_str), Some(path));
+    assert_eq!(mismatch.get("kind").and_then(Json::as_str), Some(kind));
+    assert_eq!(envelope.refusal.expect("refusal").code, "FMINE-REF-505");
+}
+
+#[test]
+fn registered_report_replays_with_digests_and_exact_mismatch_paths() {
+    let root = workspace();
+    let selection = ["--issuer", "synthetic"];
+    let envelope = original(&root, &selection);
+    let saved = envelope.to_json();
+    let valid = replay(&root, &saved, &selection);
+    assert_eq!(valid.exit_code, 0, "{}", valid.to_json());
+    assert_eq!(valid, replay(&root, &saved, &selection));
+    let receipt = payload(&valid);
+    assert_eq!(receipt.get("matches").and_then(Json::as_bool), Some(true));
+    assert_eq!(
+        receipt.get("source_mode").and_then(Json::as_str),
+        Some("registered")
+    );
+    assert_eq!(
+        receipt.get("replayed_certificate").and_then(Json::as_str),
+        envelope.certificate.as_deref()
+    );
+    assert_eq!(
+        receipt.get("replayed_anchor_id").and_then(Json::as_str),
+        envelope.anchor_id.as_deref()
+    );
+    let digest = sha256(saved.as_bytes()).to_hex();
+    for field in ["submitted_sha256", "replayed_envelope_sha256"] {
+        assert_eq!(
+            receipt.get(field).and_then(Json::as_str),
+            Some(digest.as_str())
+        );
+    }
+    for (from, to, path) in [
+        (
+            r#""execution_authorized":false"#,
+            r#""execution_authorized":true"#,
+            "$.flags.execution_authorized",
+        ),
+        (
+            r#""counted":false"#,
+            r#""counted":true"#,
+            "$.payload.hidden_scope.counted",
+        ),
+        (r#""exit_code":0"#, r#""exit_code":0.0"#, "$.exit_code"),
+    ] {
+        let edited = saved.replacen(from, to, 1);
+        assert_ne!(edited, saved, "mutation input exists");
+        expect_mismatch(
+            replay(&root, &edited, &selection),
+            path,
+            "replayed_value_mismatch",
+        );
+    }
+    let reordered = saved.replacen(
+        r#"{"schema_version":"fmine.env.v1","verb":"assure public","#,
+        " { \"verb\": \"assure public\", \n \"schema_version\": \"fmine.env.v1\", ",
+        1,
+    );
+    assert_ne!(reordered, saved);
+    let reordered = replay(&root, &reordered, &selection);
+    assert_eq!(reordered.exit_code, 0, "{}", reordered.to_json());
+    assert_ne!(
+        payload(&reordered).get("submitted_sha256"),
+        receipt.get("submitted_sha256")
+    );
+    assert_eq!(
+        payload(&reordered).get("replayed_envelope_sha256"),
+        receipt.get("replayed_envelope_sha256")
+    );
+}
+
+#[test]
+fn registered_replay_keeps_the_callers_scope_and_checks_selected_workbooks() {
+    let root = workspace();
+    let selection = ["--issuer", "synthetic", "--through", "2030Q1"];
+    let saved = original(&root, &selection).to_json();
+    let profile = fmine_public::load_issuer_profile(&root, "synthetic").expect("profile");
+    let change = |quarter| {
+        let source = profile
+            .sources
+            .iter()
+            .find(|s| s.quarter == quarter)
+            .expect("source");
+        std::fs::write(
+            root.join(&profile.corpus_dir).join(&source.file_name),
+            b"altered",
+        )
+        .expect("change workbook bytes");
+    };
+    assert_eq!(replay(&root, &saved, &selection).exit_code, 0);
+    let latest = replay(&root, &saved, &["--issuer", "synthetic"]);
+    assert_eq!(latest.exit_code, 8, "{}", latest.to_json());
+    assert_eq!(
+        payload(&latest).get("matches").and_then(Json::as_bool),
+        Some(false)
+    );
+    assert_eq!(payload(&latest).get("through"), Some(&Json::Null));
+    change("2030Q2");
+    assert_eq!(replay(&root, &saved, &selection).exit_code, 0);
+    let full_scope = replay(&root, &saved, &["--issuer", "synthetic"]);
+    assert_eq!(
+        full_scope
+            .refusal
+            .expect("unselected bound must not be inferred")
+            .code,
+        "FMINE-REF-505"
+    );
+
+    change("2030Q1");
+    let forged = saved.replacen(r#""through":"2030Q1""#, r#""through":null"#, 1);
+    assert_ne!(forged, saved);
+    let refused = replay(&root, &forged, &selection);
+    assert_eq!(
+        refused.refusal.expect("changed selected bytes").code,
+        "FMINE-REF-505"
+    );
+    assert_eq!(refused.payload_json, "null");
+}
+
+#[test]
+fn builtin_replay_and_saved_fields_cannot_replace_the_selected_source() {
+    let root = workspace();
+    let saved = original(&root, &["--synthetic"]).to_json();
+    let builtin = replay(&root, &saved, &["--synthetic"]);
+    assert_eq!(builtin.exit_code, 0, "{}", builtin.to_json());
+    assert_eq!(
+        payload(&builtin).get("source_mode").and_then(Json::as_str),
+        Some("builtin_synthetic")
+    );
+    let other = replay(&root, &saved, &["--issuer", "synthetic"]);
+    assert_eq!(other.exit_code, 8, "{}", other.to_json());
+    assert_eq!(
+        payload(&other).get("source_mode").and_then(Json::as_str),
+        Some("registered")
+    );
+    let added = saved.replacen(r#""payload":{"#, r#""payload":{"added.field":42,"#, 1);
+    assert_ne!(added, saved);
+    expect_mismatch(
+        replay(&root, &added, &["--synthetic"]),
+        r#"$.payload["added.field"]"#,
+        "unexpected_assurance_field",
+    );
+}
+
+#[test]
+fn rejects_malformed_inputs_and_ambiguous_source_selectors() {
+    let root = workspace();
+    for words in [
+        vec!["assure", "replay", "saved.json"],
+        vec!["assure", "replay", "--synthetic"],
+        vec![
+            "assure",
+            "replay",
+            "saved.json",
+            "--synthetic",
+            "--issuer",
+            "synthetic",
+        ],
+        vec![
+            "assure",
+            "replay",
+            "saved.json",
+            "--synthetic",
+            "--through",
+            "2030Q1",
+        ],
+        vec![
+            "assure",
+            "replay",
+            "saved.json",
+            "--synthetic",
+            "--synthetic",
+        ],
+        vec![
+            "assure",
+            "replay",
+            "saved.json",
+            "--synthetic",
+            "--output",
+            "new.json",
+        ],
+    ] {
+        let error = command(&root, &words);
+        assert_eq!(error.verb, "assure replay");
+        assert_eq!(error.exit_code, 2, "{}", error.to_json());
+    }
+    let malformed = replay(&root, r#"{"x":1,"x":2}"#, &["--synthetic"]);
+    assert_eq!(
+        malformed.refusal.expect("duplicate JSON member").code,
+        "FMINE-REF-202"
+    );
+    let directory = command(&root, &["assure", "replay", ".", "--synthetic"]);
+    assert_eq!(directory.refusal.expect("directory").code, "FMINE-REF-506");
+    let docs = payload(&command(&root, &["robot-docs"]));
+    assert_eq!(
+        docs.get("assurance_replay")
+            .and_then(|value| value.get("schema"))
+            .and_then(Json::as_str),
+        Some("fmine.assurance-replay.v1")
+    );
+}

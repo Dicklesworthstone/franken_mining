@@ -1278,6 +1278,21 @@ The JSON envelope and state root are the same for either presentation. A synthet
 ineligible for a public-lane gate, and a readable report does not turn the current implementation into
 a complete M0 gate pass.
 
+### Replay saved assurance evidence
+
+Save the complete JSON envelope and use the same source selection to reproduce it later.
+
+```bash
+fmine assure public --issuer barrick --through 2026Q2 --json > assurance.json
+fmine assure replay assurance.json --issuer barrick --through 2026Q2 --json
+```
+
+Use `--synthetic` on both commands for the built-in example. Replay verifies the currently registered
+workbook bytes and compares the whole envelope, including source membership, derived values, hidden
+exceptions, authority flags and the certificate. JSON whitespace and object order are immaterial.
+An edited field produces a refusal with its first differing path. A match reports both envelope
+hashes and establishes reproducibility against the selected local snapshot and current code.
+
 ### Compare registered AISC aggregation layers
 
 DESIGN (BD-273): the same `assure public` run includes `aisc_component_comparisons` in JSON and an **AISC component

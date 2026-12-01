@@ -1,0 +1,217 @@
+//! DESIGN (BD-329): replay a saved envelope using the normal, explicitly selected assurance run.
+//! Determinism: Exact JSON comparison, ignoring whitespace and object member order.
+
+use std::collections::BTreeMap;
+use std::io::Read;
+use std::path::Path;
+
+use fmine_core::hash::sha256;
+use fmine_evidence::{Refusal, RefusalCode};
+use fmine_io::omf::json::{self, Json};
+
+use crate::{CliCommand, Envelope, execute_command, json_string as js, to_doctor};
+
+pub(super) const VERB: &str = "assure replay";
+pub(super) const USAGE: &str =
+    "assure replay <saved.json> (--issuer <issuer> [--through YYYYQn] | --synthetic)";
+pub(super) const ROBOT_DOCS_JSON: &str = r#"{"command":"assure replay <saved.json> (--issuer <issuer> [--through YYYYQn] | --synthetic)","schema":"fmine.assurance-replay.v1","input":"Complete successful assure public JSON envelope, at most 32 MiB","selection":"The caller selects the current registry and through quarter, or the built-in synthetic fixture. Saved metadata cannot select either.","comparison":"Every field must match; JSON whitespace and object order are immaterial, array order and number tokens must match exactly","result":"Both SHA-256 digests, matched anchor and certificate on success. The first differing path accompanies FMINE-REF-505. Missing or altered sources retain their assurance refusal.","scope":"Read-only reproducibility against the current assurance implementation and selected local inputs. No historical registry authentication, independent oracle, or authorization to reuse an issued report."}"#;
+
+const NO_CLAIM: &str = "Reproduces the saved public assurance report against the selected local inputs and current implementation. It establishes neither issuer truth, independent numerical agreement, original publication time, historical registry authenticity, nor permission to reuse an issued report. Reference appendices keep their existing evidence limits.";
+const MAX_REPORT_BYTES: u64 = 32 * 1024 * 1024;
+
+fn read_report(path: &Path) -> Result<Vec<u8>, Refusal> {
+    let refused = |detail| {
+        Refusal::new(
+            RefusalCode::InputMissingOrUnreadable506,
+            format!("saved assurance report {}: {detail}", path.display()),
+        )
+    };
+    let metadata = std::fs::metadata(path).map_err(|e| refused(e.to_string()))?;
+    if !metadata.is_file() || metadata.len() > MAX_REPORT_BYTES {
+        return Err(refused("expected a regular file of at most 32 MiB".into()));
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .map_err(|e| refused(e.to_string()))?
+        .take(MAX_REPORT_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| refused(e.to_string()))?;
+    if bytes.len() as u64 > MAX_REPORT_BYTES {
+        return Err(refused("file exceeded the 32 MiB read limit".into()));
+    }
+    Ok(bytes)
+}
+
+pub(super) fn execute(
+    input: &Path,
+    issuer: Option<&str>,
+    through: Option<&str>,
+    root: &Path,
+) -> Envelope {
+    let command = match issuer {
+        Some(issuer) => CliCommand::AssurePublic {
+            issuer: issuer.into(),
+            through: through.map(str::to_owned),
+        },
+        None if through.is_none() => CliCommand::AssureSynthetic,
+        None => return Envelope::usage_error(VERB, "--through requires --issuer"),
+    };
+    let saved_bytes = match read_report(&root.join(input)) {
+        Ok(bytes) => bytes,
+        Err(refusal) => return Envelope::refused(VERB, refusal, to_doctor()),
+    };
+    let saved = match json::parse(&saved_bytes) {
+        Ok(saved)
+            if saved.get("schema_version").and_then(Json::as_str) == Some("fmine.env.v1")
+                && saved.get("verb").and_then(Json::as_str) == Some("assure public")
+                && saved.get("status").and_then(Json::as_str) == Some("ok") =>
+        {
+            saved
+        }
+        Ok(_) => return invalid("expected a successful fmine.env.v1 assure public envelope"),
+        Err(error) => return invalid(&format!("saved JSON: {error}")),
+    };
+
+    let mut current = execute_command(&command, root);
+    if current.status != "ok" {
+        current.verb = VERB.into();
+        return current;
+    }
+    let current_bytes = current.to_json();
+    let expected = match json::parse(current_bytes.as_bytes()) {
+        Ok(expected) => expected,
+        Err(error) => return invalid(&format!("current assurance JSON: {error}")),
+    };
+    let difference = first_difference(&expected, &saved, "$");
+    let supplied_sha = sha256(&saved_bytes).to_hex();
+    let current_sha = sha256(current_bytes.as_bytes()).to_hex();
+    let optional = |value: Option<&str>| value.map_or_else(|| "null".into(), js);
+    let mismatch = difference.as_ref().map_or_else(
+        || "null".into(),
+        |(path, kind)| format!("{{\"path\":{},\"kind\":{}}}", js(path), js(kind)),
+    );
+    let matched = difference.is_none();
+    let payload = format!(
+        "{{\"schema\":\"fmine.assurance-replay.v1\",\"matches\":{matched},\"source_mode\":{},\"issuer\":{},\"through\":{},\"submitted_sha256\":{},\"replayed_envelope_sha256\":{},\"replayed_anchor_id\":{},\"replayed_certificate\":{},\"first_difference\":{mismatch}}}",
+        js(if issuer.is_some() {
+            "registered"
+        } else {
+            "builtin_synthetic"
+        }),
+        optional(issuer),
+        optional(through),
+        js(&supplied_sha),
+        js(&current_sha),
+        optional(current.anchor_id.as_deref()),
+        optional(current.certificate.as_deref()),
+    );
+    let mut envelope = if let Some((path, kind)) = difference {
+        let mut refusal = Envelope::refused(
+            VERB,
+            Refusal::new(RefusalCode::DigestMismatch505, format!("{kind} at {path}")),
+            to_doctor(),
+        );
+        refusal.payload_json = payload;
+        refusal
+    } else {
+        Envelope::ok(VERB, payload, to_doctor())
+    };
+    envelope.no_claim = Some(NO_CLAIM);
+    envelope
+}
+
+fn invalid(detail: &str) -> Envelope {
+    Envelope::refused(
+        VERB,
+        Refusal::new(RefusalCode::NotObservable202, detail),
+        to_doctor(),
+    )
+}
+
+fn first_difference(expected: &Json, saved: &Json, path: &str) -> Option<(String, &'static str)> {
+    match (expected, saved) {
+        (Json::Object(expected), Json::Object(saved)) => {
+            let expected: BTreeMap<_, _> = expected.iter().map(|(k, v)| (k.as_str(), v)).collect();
+            let saved: BTreeMap<_, _> = saved.iter().map(|(k, v)| (k.as_str(), v)).collect();
+            for (key, value) in &expected {
+                let child = child_path(path, key);
+                let Some(other) = saved.get(key) else {
+                    return Some((child, "missing_assurance_field"));
+                };
+                if let Some(difference) = first_difference(value, other, &child) {
+                    return Some(difference);
+                }
+            }
+            saved
+                .keys()
+                .find(|key| !expected.contains_key(*key))
+                .map(|key| (child_path(path, key), "unexpected_assurance_field"))
+        }
+        (Json::Array(expected), Json::Array(saved)) => {
+            for (index, (value, other)) in expected.iter().zip(saved).enumerate() {
+                if let Some(difference) =
+                    first_difference(value, other, &format!("{path}[{index}]"))
+                {
+                    return Some(difference);
+                }
+            }
+            (expected.len() != saved.len()).then(|| {
+                let index = expected.len().min(saved.len());
+                let kind = if expected.len() > saved.len() {
+                    "missing_assurance_field"
+                } else {
+                    "unexpected_assurance_field"
+                };
+                (format!("{path}[{index}]"), kind)
+            })
+        }
+        _ if expected == saved => None,
+        _ => Some((path.into(), "replayed_value_mismatch")),
+    }
+}
+
+fn child_path(path: &str, key: &str) -> String {
+    if !key.is_empty()
+        && key
+            .bytes()
+            .enumerate()
+            .all(|(i, b)| b == b'_' || b.is_ascii_alphabetic() || (i > 0 && b.is_ascii_digit()))
+    {
+        format!("{path}.{key}")
+    } else {
+        format!("{path}[{}]", js(key))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn comparison_preserves_scalar_tokens_and_ordered_population() {
+        let expected = json::parse(br#"{"sources":["Q1","Q2"],"q2":{"net":25.00}}"#).unwrap();
+        for (text, path, kind) in [
+            (
+                br#"{"q2":{"net":25.00},"sources":["Q2","Q1"]}"#.as_slice(),
+                "$.sources[0]",
+                "replayed_value_mismatch",
+            ),
+            (
+                br#"{"q2":{"net":25.00},"sources":["Q1"]}"#,
+                "$.sources[1]",
+                "missing_assurance_field",
+            ),
+            (
+                br#"{"sources":["Q1","Q2"],"q2":{"net":25}}"#,
+                "$.q2.net",
+                "replayed_value_mismatch",
+            ),
+        ] {
+            let supplied = json::parse(text).unwrap();
+            assert_eq!(
+                first_difference(&expected, &supplied, "$"),
+                Some((path.into(), kind))
+            );
+        }
+    }
+}

@@ -1302,6 +1302,13 @@ The `fmine` binary and library surface (`WP-06`, `BD-111`–`BD-117`, `BD-071`).
     retain their separate evidence boundaries and do not enlarge the identity-ledger certificate.
     Packet-integrity failures refuse the report rather than presenting an unsupported challenge.
     JSON payloads, source state roots and Claim identities remain unchanged by presentation;
+  - `assure replay <saved.json> (--issuer <issuer> [--through YYYYQn] | --synthetic)` opens a complete
+    successful JSON envelope of at most 32 MiB and reruns the explicitly selected assurance path.
+    Every field must match, with exact numeric tokens and array order. Object member order and
+    whitespace may differ. The receipt binds the submitted and replayed SHA-256 digests and the
+    replayed anchor and certificate. A mismatch returns FMINE-REF-505 with its first JSON path.
+    Source refusals pass through. Replay gives reproducibility against current inputs and code;
+    original issuance authority and independent source agreement remain separate;
   - either assurance selector with `--output <new-path>` and the host-clock issuance options below: save and
     register the exact report artifact, returning a separate issuance receipt;
   - `assure issue`: owner-authorized issuance of a freshly verified public or explicitly synthetic assurance
