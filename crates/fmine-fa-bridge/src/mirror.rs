@@ -291,12 +291,39 @@ fn validate_iso_date(date: &str) -> Result<(), Refusal> {
             format!("effective_date '{date}' must be YYYY-MM-DD"),
         ));
     }
+    let year: u16 = date[..4].parse().unwrap_or(0);
     let month: u8 = date[5..7].parse().unwrap_or(0);
     let day: u8 = date[8..10].parse().unwrap_or(0);
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            let leap =
+                (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400);
+            if leap { 29 } else { 28 }
+        }
+        _ => 0,
+    };
+    if year == 0 || max_day == 0 || !(1..=max_day).contains(&day) {
         return Err(Refusal::new(
             RefusalCode::OutsidePhysicalDomain109,
-            format!("effective_date '{date}' has out-of-range month or day"),
+            format!("effective_date '{date}' is not a valid calendar date"),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_cli_value(label: &str, value: &str) -> Result<(), Refusal> {
+    if value.is_empty()
+        || value.trim() != value
+        || value.starts_with('-')
+        || value.chars().any(char::is_control)
+    {
+        return Err(Refusal::new(
+            RefusalCode::OutsidePhysicalDomain109,
+            format!(
+                "CLI value '{label}' must be non-empty, trimmed, non-flag, and free of control characters"
+            ),
         ));
     }
     Ok(())
@@ -557,7 +584,7 @@ pub fn group_and_validate_erp_documents(
 }
 
 /// Computes the canonical deterministic BLAKE3 digest of a period's sanitized ERP extract lines
-/// (order-independent over documents and sorted line payloads; zero personal fields).
+/// (order-independent over documents and sorted length-prefixed line fields; zero personal fields).
 #[must_use]
 pub fn compute_extract_digest(
     book_id: &str,
@@ -565,37 +592,56 @@ pub fn compute_extract_digest(
     period: &str,
     lines: &[SapLine],
 ) -> Digest32 {
-    let mut canonical_rows: Vec<String> = lines
+    type CanonicalRow<'a> = (
+        &'a str,
+        &'a str,
+        &'a str,
+        &'a str,
+        &'a str,
+        &'a str,
+        &'a str,
+        i128,
+        &'a str,
+    );
+    let mut rows: Vec<CanonicalRow<'_>> = lines
         .iter()
         .map(|l| {
-            format!(
-                "{}|{}|{}|{}|{}|{}|{}|{}|{}",
-                l.book_id,
-                l.company_code,
-                l.period,
-                l.doc_ref,
-                l.doc_type,
+            (
+                l.book_id.as_str(),
+                l.company_code.as_str(),
+                l.period.as_str(),
+                l.doc_ref.as_str(),
+                l.doc_type.as_str(),
                 l.token.as_deref().unwrap_or(""),
-                l.account,
+                l.account.as_str(),
                 l.signed_minor,
-                l.reversed_doc_ref.as_deref().unwrap_or("")
+                l.reversed_doc_ref.as_deref().unwrap_or(""),
             )
         })
         .collect();
-    canonical_rows.sort();
+    rows.sort_unstable();
+
+    let push_field = |buf: &mut Vec<u8>, s: &str| {
+        buf.extend_from_slice(&(s.len() as u32).to_le_bytes());
+        buf.extend_from_slice(s.as_bytes());
+    };
 
     let mut preimage = Vec::new();
-    preimage.extend_from_slice(b"fmine:erp-mirror-extract:v1\0");
-    preimage.extend_from_slice(book_id.as_bytes());
-    preimage.push(0);
-    preimage.extend_from_slice(company_code.as_bytes());
-    preimage.push(0);
-    preimage.extend_from_slice(period.as_bytes());
-    preimage.push(0);
-    preimage.extend_from_slice(&(canonical_rows.len() as u64).to_le_bytes());
-    for row in &canonical_rows {
-        preimage.extend_from_slice(&(row.len() as u32).to_le_bytes());
-        preimage.extend_from_slice(row.as_bytes());
+    preimage.extend_from_slice(b"fmine:erp-mirror-extract:v2\0");
+    push_field(&mut preimage, book_id);
+    push_field(&mut preimage, company_code);
+    push_field(&mut preimage, period);
+    preimage.extend_from_slice(&(rows.len() as u64).to_le_bytes());
+    for (b, cc, p, doc, dt, tok, acct, amt, rev) in rows {
+        push_field(&mut preimage, b);
+        push_field(&mut preimage, cc);
+        push_field(&mut preimage, p);
+        push_field(&mut preimage, doc);
+        push_field(&mut preimage, dt);
+        push_field(&mut preimage, tok);
+        push_field(&mut preimage, acct);
+        preimage.extend_from_slice(&amt.to_le_bytes());
+        push_field(&mut preimage, rev);
     }
     blake3_hash(&preimage)
 }
@@ -790,8 +836,9 @@ pub struct MirrorPeriodRequest<'a> {
     /// Optional legal entity code tagged on each FA leg (for multi-entity books).
     pub entity: Option<&'a str>,
     /// Optional mapping from `ReviewedWorkpaper::workpaper_digest` to its retained FA Document OID.
-    /// Any matched Workpaper (`Matched` or `MatchedByAttestation`) from `match_report` is cited as
-    /// evidence on the mirror entry (using the mapped FA OID if present, else `workpaper_digest`).
+    /// Every matched Workpaper (`Matched` or `MatchedByAttestation`) from `match_report` whose
+    /// FA Document OID is registered here attaches as evidence on the mirror entry alongside
+    /// `extract_document_oid` (unretained digests are never fabricated as `"D:<oid>"` citations).
     pub workpaper_fa_oids: &'a BTreeMap<[u8; 32], Digest32>,
     pub split_config: MirrorSplitConfig,
 }
@@ -1006,8 +1053,7 @@ fn collect_mirror_evidence_oids(
                     oids.insert(oid);
                 }
             } else if let Some(key) = &item.workpaper_idempotency_key {
-                // Prefer explicitly mapped FA document OIDs; fall back to deterministic evidence hash
-                // only when caller did not register an FA document OID for this workpaper key.
+                // Cite only retained FA Document OIDs explicitly registered in `workpaper_fa_oids`.
                 let mut matched_oid = None;
                 for (wp_digest, &fa_oid) in workpaper_fa_oids {
                     if let Some(tok) = &item.token {
@@ -1076,6 +1122,9 @@ fn build_admitted_mirror_entry(
     entity: Option<&str>,
     evidence_digest: [u8; 32],
 ) -> Result<MirrorEntryPlan, Refusal> {
+    if let Some(ent) = entity {
+        validate_cli_value("entity", ent)?;
+    }
     doc_refs.sort();
     doc_refs.dedup();
 
@@ -1086,6 +1135,12 @@ fn build_admitted_mirror_entry(
     for (acct, &signed) in net_by_account {
         if signed == 0 {
             continue;
+        }
+        if acct.trim().is_empty() || acct.chars().any(char::is_control) {
+            return Err(Refusal::new(
+                RefusalCode::OutsidePhysicalDomain109,
+                "mirror leg account must be non-empty and free of control characters",
+            ));
         }
         let (side, mag) = if signed > 0 {
             (PostingSide::Debit, signed)
@@ -1128,6 +1183,15 @@ fn build_admitted_mirror_entry(
         return Err(Refusal::new(
             RefusalCode::OutsidePhysicalDomain109,
             "cannot build a zero-leg FA mirror entry",
+        ));
+    }
+    if legs.len() > FA_MAX_ORDINARY_ENTRY_LEGS {
+        return Err(Refusal::new(
+            RefusalCode::OutsidePhysicalDomain109,
+            format!(
+                "mirror entry '{idempotency_key}' has {} legs exceeding FA limit {FA_MAX_ORDINARY_ENTRY_LEGS}",
+                legs.len()
+            ),
         ));
     }
     if debit_total != credit_total {
@@ -1706,11 +1770,32 @@ impl InProcessErpBook {
     }
 
     /// Reverses an existing active mirror entry in an open period (atomic exact reversal).
+    /// Refuses empty/overlong `reversal_key`, self-reversal (`reversal_key == original_key`), or
+    /// any collision with an existing entry carrying different legs.
     pub fn reverse_mirror_entry(
         &mut self,
         original_key: &str,
         reversal_key: &str,
     ) -> Result<(), Refusal> {
+        if reversal_key.is_empty()
+            || reversal_key.len() > FA_MAX_IDEMPOTENCY_KEY_BYTES
+            || !reversal_key.bytes().all(|b| b.is_ascii_graphic())
+        {
+            return Err(Refusal::new(
+                RefusalCode::OutsidePhysicalDomain109,
+                format!(
+                    "mirror reversal key '{reversal_key}' must be 1..={FA_MAX_IDEMPOTENCY_KEY_BYTES} printable ASCII bytes"
+                ),
+            ));
+        }
+        if reversal_key == original_key {
+            return Err(Refusal::new(
+                RefusalCode::DigestMismatch505,
+                format!(
+                    "mirror reversal key '{reversal_key}' must differ from original_key '{original_key}'"
+                ),
+            ));
+        }
         let orig = self.entries.get(original_key).ok_or_else(|| {
             Refusal::new(
                 RefusalCode::InputMissingOrUnreadable506,
@@ -1726,9 +1811,6 @@ impl InProcessErpBook {
                 ),
             ));
         }
-        if orig.reversed {
-            return Ok(());
-        }
         let rev_legs: Vec<MirrorEntryLeg> = orig
             .legs
             .iter()
@@ -1743,6 +1825,20 @@ impl InProcessErpBook {
             })
             .collect();
         let period = orig.period.clone();
+        if let Some(existing) = self.entries.get(reversal_key) {
+            if existing.legs == rev_legs && existing.period == period && existing.reversed {
+                return Ok(());
+            }
+            return Err(Refusal::new(
+                RefusalCode::DigestMismatch505,
+                format!(
+                    "reversal key '{reversal_key}' collides with an existing entry in this book"
+                ),
+            ));
+        }
+        if orig.reversed {
+            return Ok(());
+        }
         let rev_entry = FoldedTrunkEntry {
             idempotency_key: reversal_key.to_string(),
             period,
@@ -2085,12 +2181,8 @@ pub fn build_assert_balance_args(
     req: &AssertBalanceRequest<'_>,
     via_fad: bool,
 ) -> Result<Vec<OsString>, Refusal> {
-    if req.account.trim().is_empty() || req.period.trim().is_empty() {
-        return Err(Refusal::new(
-            RefusalCode::OutsidePhysicalDomain109,
-            "assert-balance account and period must not be empty",
-        ));
-    }
+    validate_cli_value("account", req.account)?;
+    validate_cli_value("period", req.period)?;
     let scale = mirror_currency_scale(req.unit)?;
     let balance = format_signed_minor_amount(req.signed_minor, scale, req.unit)?;
 
@@ -2104,15 +2196,13 @@ pub fn build_assert_balance_args(
         OsString::from("--balance"),
         OsString::from(balance),
     ];
-    if let Some(ent) = req.entity
-        && !ent.trim().is_empty()
-    {
+    if let Some(ent) = req.entity {
+        validate_cli_value("entity", ent)?;
         args.push(OsString::from("--entity"));
         args.push(OsString::from(ent));
     }
-    if let Some(oid) = req.evidence_oid
-        && !oid.trim().is_empty()
-    {
+    if let Some(oid) = req.evidence_oid {
+        validate_cli_value("evidence_oid", oid)?;
         args.push(OsString::from("--evidence"));
         args.push(OsString::from(oid));
     }
@@ -2179,6 +2269,17 @@ pub fn parse_assert_balance_reply(
         .and_then(Json::u64);
 
     if exit_code == 0 && event == Some("attestation_recorded") {
+        let claim_ok = data
+            .get("claim")
+            .and_then(Json::as_str)
+            .is_none_or(|c| c == "RegisterEquals");
+        let holds_ok = data.get("holds").and_then(Json::as_bool).is_none_or(|h| h);
+        if !claim_ok || !holds_ok {
+            return Err(Refusal::new(
+                RefusalCode::FaRefusalRelayed501,
+                "FA attestation_recorded envelope is not a holding RegisterEquals claim",
+            ));
+        }
         let known_at = known_at.ok_or_else(|| {
             Refusal::new(
                 RefusalCode::FaRefusalRelayed501,
@@ -2200,6 +2301,7 @@ pub fn parse_assert_balance_reply(
 
     if exit_code == 3
         && event == Some("error")
+        && data.get("exit").and_then(Json::i64).is_none_or(|e| e == 3)
         && extract_fa_refusal_code(data) == Some("FA-REF-140")
     {
         return Ok(AssertBalanceOutcome::RefusedFaRef140 {
@@ -2246,13 +2348,13 @@ pub fn build_dimension_tb_args(
     via_fad: bool,
 ) -> Result<Vec<OsString>, Refusal> {
     let _scale = mirror_currency_scale(req.unit)?;
-    if req.period.trim().is_empty()
-        || req.dimension_key.trim().is_empty()
-        || req.dimension_value.trim().is_empty()
-    {
+    validate_cli_value("period", req.period)?;
+    validate_cli_value("dimension_key", req.dimension_key)?;
+    validate_cli_value("dimension_value", req.dimension_value)?;
+    if req.dimension_key.contains('=') {
         return Err(Refusal::new(
             RefusalCode::OutsidePhysicalDomain109,
-            "dimension tb period, dimension_key, and dimension_value must not be empty",
+            "dimension tb dimension_key must not contain '='",
         ));
     }
     let mut args = vec![
@@ -2469,6 +2571,12 @@ pub fn run_fa_mirror_post(
         });
     }
     let exit = exit_code.unwrap_or(-1);
+    if exit == 0 && res.input_error.is_some() {
+        return Err(Refusal::new(
+            RefusalCode::FaRefusalRelayed501,
+            "FA mirror post exited 0 without consuming the complete intent stdin payload",
+        ));
+    }
     let response_digest = blake3_hash(&res.output.stdout);
     let envelope = parse_single_fa_v1_envelope(&res.output.stdout)?;
     let event = envelope.get("event").and_then(Json::as_str);
@@ -2500,10 +2608,12 @@ pub fn run_fa_mirror_post(
                     "FA mirror post reply missing coordinate.known_at",
                 )
             })?;
+        // FACT (FA 41363acb, fa-cli/src/cli.rs:10524-10536): idempotent replays emit
+        // event="recorded" without an explicit `already_recorded` boolean field.
         let already_recorded = data
             .get("already_recorded")
             .and_then(Json::as_bool)
-            .unwrap_or(false);
+            .unwrap_or(event == Some("recorded"));
         return Ok(MirrorPostOutcome::Posted {
             entry_vid,
             known_at,
@@ -2560,6 +2670,12 @@ fn parse_single_fa_v1_envelope(stdout: &[u8]) -> Result<Json, Refusal> {
             "FA emitted empty stdout in --json mode",
         )
     })?;
+    if non_empty.next().is_some() {
+        return Err(Refusal::new(
+            RefusalCode::FaRefusalRelayed501,
+            "FA emitted multiple NDJSON lines where exactly one reply envelope is required",
+        ));
+    }
     let envelope = json::parse(first.as_bytes()).map_err(|_| {
         Refusal::new(
             RefusalCode::FaRefusalRelayed501,
@@ -2590,6 +2706,8 @@ fn extract_fa_refusal_code(data: &Json) -> Option<&str> {
 }
 
 fn json_escape(s: &str) -> String {
+    use std::fmt::Write as _;
+
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
         match ch {
@@ -2598,6 +2716,9 @@ fn json_escape(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
             c => out.push(c),
         }
     }
@@ -3968,6 +4089,35 @@ exit 2
                 ..
             }
         ));
+
+        // FA 41363acb idempotent replay emits event="recorded" with NO `already_recorded` field;
+        // verify run_fa_mirror_post sets already_recorded=true cleanly.
+        let fake_fa_replay = dir.join("fake_fa_replay.sh");
+        let replay_script = r#"#!/bin/sh
+cat >/dev/null
+printf '{"v":1,"event":"recorded","coordinate":{"known_at":13},"data":{"vid":"0102030405060708090a0b0c0d0e0f10","recorded_at":13}}\n'
+exit 0
+"#;
+        std::fs::write(&fake_fa_replay, replay_script).unwrap();
+        std::fs::set_permissions(&fake_fa_replay, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let replay_out = run_fa_mirror_post(
+            &cx,
+            &fake_fa_replay,
+            &book_dir,
+            &book,
+            &plan.entries[0],
+            true,
+            Duration::from_secs(5),
+        )
+        .expect("idempotent recorded replay");
+        assert!(matches!(
+            replay_out,
+            MirrorPostOutcome::Posted {
+                already_recorded: true,
+                known_at: 13,
+                ..
+            }
+        ));
     }
 
     // -------------------------------------------------------------------------
@@ -4512,6 +4662,32 @@ exit 2
 
             let report = match_period(&profile, wps, lines);
             assert!(report.i2_accounting_identity_holds);
+            for item in &report.items {
+                ndjson_lines.push(
+                    MirrorStepLog {
+                        step: "erp_match".to_string(),
+                        book: book.book_id.clone(),
+                        period: (*period).to_string(),
+                        token: item.token.clone(),
+                        state: item.state.as_str().to_string(),
+                        fa_exit: 0,
+                        fa_refusal: None,
+                        elapsed_ms: 0,
+                        digest: blake3_hash(
+                            format!(
+                                "{}:{}:{:?}:{}",
+                                item.period,
+                                item.state.as_str(),
+                                item.doc_refs,
+                                item.residual_minor
+                            )
+                            .as_bytes(),
+                        )
+                        .to_hex(),
+                    }
+                    .to_ndjson_line(),
+                );
+            }
             let plan = plan_mirror_period(
                 &MirrorPeriodRequest {
                     book: &book,
@@ -4676,11 +4852,34 @@ exit 2
         assert_eq!(blake3_hash(&tb_after), fold_before);
         assert!(pm1_ok);
 
+        // Measure double counts directly from live FA's own TB fold against expected cumulative ERP TB.
+        let live_tb = parse_dimension_tb_reply(code_after, &tb_after, "USD", false, 0)
+            .expect("parse live FA final trial balance");
+        let mut expected_nonzero = cumulative_tb.clone();
+        expected_nonzero.retain(|_, v| *v != 0);
+        let all_final_accts: BTreeSet<&String> = live_tb
+            .net_by_account
+            .keys()
+            .chain(expected_nonzero.keys())
+            .collect();
+        let mut double_counts = 0usize;
+        for acct in all_final_accts {
+            if live_tb.net_by_account.get(acct).copied().unwrap_or(0)
+                != expected_nonzero.get(acct).copied().unwrap_or(0)
+            {
+                double_counts += 1;
+            }
+        }
+        assert_eq!(
+            double_counts, 0,
+            "live FA final trial balance must match cumulative ERP TB on every account with zero double counts"
+        );
+
         let summary = MirrorSummaryLog {
             periods: 3,
             accounts: distinct_accounts.len(),
             i1_cells_attested,
-            double_counts: 0,
+            double_counts,
             fa_ref_140_on_pm1: pm1_ok,
         }
         .to_ndjson_line();
@@ -4693,5 +4892,151 @@ exit 2
         for line in &ndjson_lines {
             println!("{line}");
         }
+    }
+
+    #[test]
+    fn test_fresh_eyes_regressions_dates_reversals_envelopes_escaping_and_digest() {
+        // 1. Gregorian calendar date validation rejects impossible dates and accepts leap day.
+        assert!(validate_iso_date("2027-02-28").is_ok());
+        assert!(validate_iso_date("2028-02-29").is_ok());
+        assert!(validate_iso_date("2027-02-29").is_err());
+        assert!(validate_iso_date("2027-02-30").is_err());
+        assert!(validate_iso_date("2027-04-31").is_err());
+        assert!(validate_iso_date("0000-01-01").is_err());
+
+        // 2. Reverse key collision guard refuses overwriting existing entries or self-reversal.
+        let book = syn_erp_book();
+        let profile = syn_profile();
+        let empty_oids = BTreeMap::new();
+        let lines = ingest_raw_extract(
+            &profile,
+            syn_raw_doc(
+                SYN_PERIOD,
+                "D1",
+                "SA",
+                None,
+                &[("6100", 10_000), ("1410", -10_000)],
+                None,
+            ),
+        );
+        let report = match_period(&profile, &[], &lines);
+        let plan = plan_mirror_period(
+            &MirrorPeriodRequest {
+                book: &book,
+                company_code: SYN_CO,
+                period: SYN_PERIOD,
+                effective_date: SYN_DATE,
+                unit: "USD",
+                generation: 0,
+                extract_document_oid: Digest32([0x41; 32]),
+                entity: None,
+                workpaper_fa_oids: &empty_oids,
+                split_config: MirrorSplitConfig::default(),
+            },
+            &lines,
+            &report,
+        )
+        .expect("plan");
+        let mut ledger = InProcessErpBook::new(book.clone(), "USD").expect("erp book");
+        ledger.apply_mirror_plan(&plan).expect("apply g0");
+        let orig_key = plan.entries[0].idempotency_key.clone();
+        let self_rev = ledger
+            .reverse_mirror_entry(&orig_key, &orig_key)
+            .expect_err("self reversal key must be refused");
+        assert_eq!(self_rev.code, "FMINE-REF-505");
+        assert_eq!(
+            ledger.trial_balance(SYN_PERIOD).unwrap().get("6100"),
+            Some(&10_000),
+            "refused reversal must leave trunk unchanged"
+        );
+
+        // 3. Single-line envelope enforcement, RegisterEquals claim verification, and data.exit agreement.
+        assert!(
+            parse_single_fa_v1_envelope(
+                b"{\"v\":1,\"event\":\"posted\",\"data\":{}}\n{\"v\":1,\"event\":\"error\",\"data\":{}}\n"
+            )
+            .is_err()
+        );
+        assert!(
+            parse_assert_balance_reply(
+                0,
+                br#"{"v":1,"event":"attestation_recorded","coordinate":{"known_at":5},"data":{"claim":"Reviewed","holds":true}}"#,
+                1
+            )
+            .is_err()
+        );
+        assert!(
+            parse_assert_balance_reply(
+                0,
+                br#"{"v":1,"event":"attestation_recorded","coordinate":{"known_at":5},"data":{"claim":"RegisterEquals","holds":false}}"#,
+                1
+            )
+            .is_err()
+        );
+        assert!(
+            parse_assert_balance_reply(
+                3,
+                br#"{"v":1,"event":"error","coordinate":{"known_at":5},"data":{"exit":7,"refusal":{"code":"FA-REF-140"}}}"#,
+                1
+            )
+            .is_err()
+        );
+
+        // 4. Control-character JSON escaping produces valid parseable JSON.
+        let escaped = json_escape("a\x00b\x08c\x1fd");
+        assert_eq!(escaped, "a\\u0000b\\u0008c\\u001fd");
+
+        // 5. Length-prefixed extract digest separates fields containing '|'.
+        let row_a = SapLine {
+            book_id: SYN_BOOK_ID.into(),
+            company_code: SYN_CO.into(),
+            period: SYN_PERIOD.into(),
+            doc_ref: "A|B".into(),
+            doc_type: "C".into(),
+            token: None,
+            account: "6100".into(),
+            signed_minor: 100,
+            reversed_doc_ref: None,
+        };
+        let row_b = SapLine {
+            doc_ref: "A".into(),
+            doc_type: "B|C".into(),
+            ..row_a.clone()
+        };
+        assert_ne!(
+            compute_extract_digest(SYN_BOOK_ID, SYN_CO, SYN_PERIOD, &[row_a]),
+            compute_extract_digest(SYN_BOOK_ID, SYN_CO, SYN_PERIOD, &[row_b])
+        );
+
+        // 6. CLI flag-injection and empty entity rejection.
+        assert!(
+            build_assert_balance_args(
+                Path::new("/tmp/book"),
+                &AssertBalanceRequest {
+                    account: "--book",
+                    period: "FY2027-P03",
+                    signed_minor: 0,
+                    unit: "USD",
+                    entity: None,
+                    evidence_oid: None,
+                },
+                true,
+            )
+            .is_err()
+        );
+        assert!(
+            build_dimension_tb_args(
+                Path::new("/tmp/book"),
+                &DimensionTbRequest {
+                    period: "FY2027-P03",
+                    dimension_key: "cost=center",
+                    dimension_value: "CC1",
+                    unit: "USD",
+                    certify: true,
+                },
+                true,
+            )
+            .is_err()
+        );
     }
 }

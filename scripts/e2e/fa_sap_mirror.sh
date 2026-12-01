@@ -34,7 +34,7 @@ cleanup() {
 trap cleanup EXIT
 
 if [[ -z "${LOG_PATH}" ]]; then
-  TMP_LOG="$(mktemp "${TMPDIR:-/tmp}/fa_sap_mirror.XXXXXX.ndjson")"
+  TMP_LOG="$(mktemp "${TMPDIR:-/tmp}/fa_sap_mirror.XXXXXX")"
   LOG_PATH="${TMP_LOG}"
 fi
 
