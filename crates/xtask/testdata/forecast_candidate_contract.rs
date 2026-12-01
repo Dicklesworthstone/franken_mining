@@ -1195,6 +1195,89 @@ fn complete_draft_uses_displayed_original_sources_and_independent_quantile_answe
 }
 
 #[test]
+#[ignore = "requires the registered original Barrick Mine Stats workbooks from repro/barrick/fetch.sh"]
+fn q1_2027_source_draft_matches_independent_three_mine_calculation() {
+    let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut args: Vec<String> = [
+        "forecast",
+        "record",
+        "build",
+        "--rules",
+        "forecasts/q1-2027/rules.toml",
+        "--model",
+        MODEL,
+        "--as-of",
+        "2026-11-29T00:00:00Z",
+        "--decimal-places",
+        "6",
+        "--workspace",
+        workspace.to_str().unwrap(),
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    let (exit, value, text) = invoke(&args);
+    assert_eq!(exit, 0, "{text}");
+    let report = at(&value, &["payload"]);
+    assert_eq!(at(report, &["timing_mode"]).as_str(), Some("pre_quarter"));
+    assert_eq!(at(report, &["outcome_quarter"]).as_str(), Some("2027Q1"));
+    assert_eq!(at(report, &["history_lag_quarters"]).i64(), Some(2));
+    assert_eq!(at(report, &["issued"]).as_bool(), Some(false));
+    assert_eq!(at(report, &["synthetic"]).as_bool(), Some(false));
+    assert_eq!(at(report, &["input_manifest"]).as_array().unwrap().len(), 11);
+    let pools = at(report, &["pools"]).as_array().unwrap();
+    assert_eq!(pools.len(), 1);
+    assert_eq!(at(&pools[0], &["ratio_count"]).i64(), Some(24));
+    let expected = std::fs::read_to_string(workspace.join("forecasts/q1-2027/candidate.csv")).unwrap();
+    assert_eq!(at(report, &["forecasts_csv"]).as_str(), Some(expected.as_str()));
+
+    let receipt = at(report, &["receipt_digest"]).as_str().unwrap();
+    args.extend(["--expect-receipt".into(), receipt.into()]);
+    let (exit, _, replayed) = invoke(&args);
+    assert_eq!(exit, 0, "{replayed}");
+    assert_eq!(replayed, text);
+
+    let cut = args.iter().position(|arg| arg == "--as-of").unwrap() + 1;
+    args[cut] = "2026-11-29T00:00:01Z".into();
+    let (exit, refused, _) = invoke(&args);
+    assert_eq!(exit, 8);
+    assert_eq!(at(&refused, &["payload"]), &Json::Null);
+    assert_eq!(
+        at(&refused, &["refusal", "code"]).as_str(),
+        Some("FMINE-REF-505")
+    );
+}
+
+#[test]
+fn unsigned_candidate_replays_against_a_reviewed_receipt() {
+    let fixture = Fixture::new();
+    let mut args = fixture.args();
+    let (exit, original, original_bytes) = invoke(&args);
+    assert_eq!(exit, 0);
+    let receipt = at(&original, &["payload", "receipt_digest"]).as_str().unwrap();
+    args.extend(["--expect-receipt".into(), receipt.into()]);
+    let (exit, _, replayed_bytes) = invoke(&args);
+    assert_eq!(exit, 0);
+    assert_eq!(replayed_bytes, original_bytes);
+
+    let cut = args.iter().position(|v| v == "--as-of").unwrap() + 1;
+    args[cut] = "2030-10-04T00:00:00Z".into();
+    let (exit, changed, _) = invoke(&args);
+    assert_ne!(exit, 0);
+    assert_eq!(at(&changed, &["payload"]), &Json::Null);
+    assert_eq!(at(&changed, &["refusal", "code"]).as_str(), Some("FMINE-REF-505"));
+    assert!(at(&changed, &["refusal", "what"]).as_str().unwrap().contains(receipt));
+
+    *args.last_mut().unwrap() = "not-a-digest".into();
+    let (exit, invalid, _) = invoke(&args);
+    assert_eq!(exit, 2);
+    assert_eq!(
+        at(&invalid, &["payload", "error"]).as_str(),
+        Some("--expect-receipt requires 64 lowercase hexadecimal digits")
+    );
+}
+
+#[test]
 fn altered_source_and_unavailable_evidence_refuse_without_any_candidate_rows() {
     let fixture = Fixture::new();
     let mut early = fixture.args();

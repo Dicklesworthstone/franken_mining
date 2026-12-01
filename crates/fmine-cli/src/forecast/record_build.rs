@@ -10,16 +10,18 @@ use fmine_calib::record::candidate::{
     CHANGE_MODEL_ID, CandidateModel, CandidatePool, ChangeKind, ExcludedPair, MODEL_ID,
     SEASONAL_CHANGE_MODEL_ID, SEASONAL_MODEL_ID,
 };
-use fmine_calib::record::{ForecastRow, Outcome, Rat, Target, format_utc, parse_utc};
+use fmine_calib::record::{ForecastRow, Outcome, Rat, Target, format_utc, parse_hex32, parse_utc};
+use fmine_core::hash::Digest32;
 use fmine_evidence::{Refusal, RefusalCode};
 use fmine_public::forecast::{CandidateObservation, CandidateSource, PublicCandidate};
 use fmine_registry::sources::retrieval_upper;
 
 use crate::{Envelope, NextAction, OutputFormat, json_string as js};
 
-pub const USAGE: &str = "forecast record build --rules <rules.toml> --model pooled-quarterly-ratio-empirical-v1|seasonal-quarterly-ratio-empirical-v1|pooled-quarterly-change-empirical-v1|seasonal-quarterly-change-empirical-v1 --as-of YYYY-MM-DDTHH:MM:SSZ [--decimal-places 6]";
+pub const USAGE: &str = "forecast record build --rules <rules.toml> --model pooled-quarterly-ratio-empirical-v1|seasonal-quarterly-ratio-empirical-v1|pooled-quarterly-change-empirical-v1|seasonal-quarterly-change-empirical-v1 --as-of YYYY-MM-DDTHH:MM:SSZ [--decimal-places 6] [--expect-receipt <digest>]";
 pub const ROBOT_DOCS_JSON: &str = concat!(
     r#"{"schema":"fmine.forecast-record-candidate.v1","additive_schema":"fmine.forecast-record-candidate.v2","model":"pooled-quarterly-ratio-empirical-v1","models":["pooled-quarterly-ratio-empirical-v1","seasonal-quarterly-ratio-empirical-v1","pooled-quarterly-change-empirical-v1","seasonal-quarterly-change-empirical-v1"],"#,
+    r#""expect_receipt":"Optionally supply --expect-receipt with the 64 lowercase hex digits from a previous unsigned build. Replays the model and original sources and refuses FMINE-REF-505 on mismatch. Issuance and timestamping are separate.","#,
     r#""seasonal":"Explicit seasonal models select equal-horizon windows whose destination calendar quarter matches the scored quarter, across all frozen live sites and years. All original sources remain required; other-season transitions retain both endpoints in off_season_pairs. Missing or inadmissible in-season windows remain in excluded_pairs. Empty seasonal pools refuse without fallback. Model identity is receipt-bound; the registered all-season ratio persistence comparator is unchanged. This is an uncalibrated modeling assumption, not evidence of seasonality or forecasting skill.","#,
     r#""additive":"Explicit change models pool exact after-before differences separately for each target. Signed or zero cost/capex histories remain admissible; production histories must be nonnegative. Point and interval are latest + Q(1/2) and latest + [Q(alpha/2),Q(1-alpha/2)] in the target's unit. Negative production bounds refuse before decimal rounding; nothing is clamped. Zero cost/capital points can therefore retain nonzero predictive width. Pooling absolute changes across sites assumes transferable changes, not relative growth or estimated site effects. Additive reports use v2 schemas, changes/change_count/lower_change/median_change/upper_change and an explicit change_unit; ratio v1 output, frozen rules, CSV and comparator semantics remain unchanged.","#,
     r#""status":"draft; uncalibrated; not issued or externally timestamped","targets":{"fy_minus_9m":["au_prod_100_koz","cu_prod_100_kt"],"q4_qtd":["aisc_usd_per_oz","tcc_usd_per_oz","c1_usd_per_lb","aisc_usd_per_lb"],"quarter_qtd":["au_prod_100_koz","cu_prod_100_kt","aisc_usd_per_oz","tcc_usd_per_oz","c1_usd_per_lb","aisc_usd_per_lb","capex_usd_m","capex_sustaining_usd_m","capex_projects_usd_m"],"quarter_qtd_nowcast":["au_prod_100_koz","cu_prod_100_kt","aisc_usd_per_oz","tcc_usd_per_oz","c1_usd_per_lb","aisc_usd_per_lb","capex_usd_m","capex_sustaining_usd_m","capex_projects_usd_m"]},"#,
@@ -72,6 +74,7 @@ pub struct Command {
     pub model: CandidateModel,
     pub as_of: String,
     pub decimal_places: u32,
+    pub expected_receipt: Option<Digest32>,
 }
 
 pub(crate) fn parse(
@@ -86,7 +89,8 @@ pub(crate) fn parse(
         let arg = args[i].as_str();
         match arg {
             "--json" if !json => json = true,
-            "--rules" | "--as-of" | "--model" | "--decimal-places" | "--workspace" | "--format" => {
+            "--rules" | "--as-of" | "--model" | "--decimal-places" | "--expect-receipt"
+            | "--workspace" | "--format" => {
                 i += 1;
                 let value = args.get(i).ok_or_else(|| format!("{arg} needs a value"))?;
                 if value.is_empty()
@@ -123,6 +127,14 @@ pub(crate) fn parse(
         return Err("--as-of requires YYYY-MM-DDTHH:MM:SSZ".into());
     }
     let decimal_places = parse_decimal_places(values.get("--decimal-places").copied())?;
+    let expected_receipt = values
+        .get("--expect-receipt")
+        .map(|value| {
+            parse_hex32(value)
+                .map(Digest32)
+                .ok_or("--expect-receipt requires 64 lowercase hexadecimal digits")
+        })
+        .transpose()?;
     let format = match values.get("--format").copied() {
         None | Some("json") => OutputFormat::Json,
         Some("markdown" | "md") if !json => OutputFormat::Markdown,
@@ -135,6 +147,7 @@ pub(crate) fn parse(
             model,
             as_of: as_of.into(),
             decimal_places,
+            expected_receipt,
         },
         format,
         values
@@ -187,6 +200,21 @@ pub fn execute(command: &Command, root: &Path) -> Envelope {
     });
     match result {
         Ok(report) => {
+            if let Some(expected) = command.expected_receipt
+                && expected != report.digest
+            {
+                return Envelope::refused(
+                    VERB,
+                    Refusal::new(
+                        RefusalCode::DigestMismatch505,
+                        format!(
+                            "forecast candidate receipt: expected {expected}, reproduced {}",
+                            report.digest
+                        ),
+                    ),
+                    actions,
+                );
+            }
             let inputs = manifest_inputs_toml(&report.sources);
             let mut envelope = Envelope::ok(VERB, render_json(&report, inputs.as_deref()), actions);
             envelope.no_claim = Some(no_claim(&report));

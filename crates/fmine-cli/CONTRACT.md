@@ -2022,6 +2022,8 @@ and a FIFO that must refuse before it can hold a journal lock indefinitely.
   exact model rows, actual decimal CSV rows, historical ratio/exclusion audits and canonical source Claims.
   JSON schema `fmine.forecast-record-candidate.v1` and Markdown label the draft uncalibrated and identify
   synthetic inputs. The receipt binds rules and registry bytes, source observations and the information cut.
+  `--expect-receipt <digest>` rebuilds the candidate and checks it against a previously reviewed build digest.
+  A changed digest refuses with `FMINE-REF-505` before returning candidate rows.
   The command writes no files and leaves attestation, timestamp proof, certificate and issuance absent.
   A missing or unusable required original release or point observation refuses instead of shrinking the
   candidate. Positive production observations remain required; supported cost targets also admit signed
