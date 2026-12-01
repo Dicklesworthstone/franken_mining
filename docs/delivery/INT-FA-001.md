@@ -45,6 +45,30 @@ rustc --edition 2024 -O tools/fa-conformance/src/main.rs -o "$OUT_DIR/fmine-fa-c
 | `FA-ACC-13` | `PostBatch` with external-subledger summaries (`OPEN-B4-03`) | **PASS** | **`OPEN-B4-03` resolved to per-entry posting (`FD-FA-15` fallback):** `PostBatch` posts an ordinary `Original` member citing the Workpaper, but `fa subledger verify-feed` refuses it with `FA-REF-192` (exit `3`: *"entry is not an external subledger summary"*). Per-entry `fa subledger feed` succeeds and passes `fa subledger verify-feed` (exit `0`). |
 | `FA-ACC-14` | `fa assert-balance` exact and `±1` minor unit (`ADR-ERP-MIRROR-01`, `bd-l7mc.3`) | **PASS** | Exact debit (`+1500.00 USD` on `1200`) and credit (`-1500.00 USD` on `1000`) recorded `RegisterEquals` attestations (exit `0`). All four `±1` minor-unit perturbations (`1500.01`, `1499.99`, `-1500.01`, `-1499.99`) refused with `FA-REF-140` (exit `3`); `known_at` (`9`) and read-only TB fold bytes (`1,376 B`) stayed byte-identical. |
 
+## Pinned Linux Debug Run (`FACT`, 2026-12-01)
+
+RCH build `30132400197471645` compiled `fa`, `fad`, and `fa-verify` from the clean pin
+`41363acbed08ddb42dacf397cc21c2f130f629a2` (Git tree `45538b7c8b086b7aac89a4373a6ffd767a99e914`)
+with `cargo build --locked -j 1 -p fa-cli -p fad -p fa-verify --bins`. Cargo and the RCH wrapper
+both exited 0. RCH job `30132400197471888` ran the harness source from `83e453fb` on x86-64 Linux
+(`ovh-b`) with `--crash-seeds 5 --json`. It verified each copied executable against the SHA-256
+of the recovered build artifact before opening the isolated synthetic books.
+
+| Executable | SHA-256 |
+|---|---|
+| `fa` | `ba87740e95d6b2e5861bd8d2d9f139795e629c90d06f9e7a8f7df97af93a9d0e` |
+| `fad` | `1885ef44fbf15c3c7cf0d7f5e3e413c82b2b172087905013a41f490d915b79f6` |
+| `fa-verify` | `374742ad8c23db7bac80276b475ac2c41ee18bd245548a4a16f5903bec6b4c25` |
+
+- **FA-ACC-01 PASS.** All 165 invocations across 21 verbs emitted valid v1 envelopes and allowed
+  exits `[0:145, 2:2, 3:10, 6:6, 7:2]`. Exit `1` count was zero.
+- **FA-ACC-12 PARTIAL.** Five of five live two-crash cycles completed. FA refused the stale plan
+  with `FA-REF-034`. After the second crash, lookup found the original entry and replay retained
+  its digest, plan and certificate digests, recorded sequence and trunk head. Zero duplicates.
+- The pinned debug run returned 10 `PASS`, 2 `PARTIAL`, 1 `PENDING_RELEASE_SCALE`, 1
+  `PENDING_UPSTREAM`, and zero `FAIL`. The 1,000-seed LabRuntime campaign and release-scale
+  latency run remain open.
+
 ## Actionable Findings for `fmine-fa-bridge` & Upstream (`FACT`)
 
 1. **`FA-ACC-04` row/byte cap clash (`110` vs `128` rows):** `fa subledger detail` enforces BOTH a 128-row cap (exit `2` at 129 rows) AND an 8,192-byte canonical wire cap (`FA-REF-192`, exit `3`). Because each canonical row encodes `~73` bytes (`source_digest` + account + side + amount + framing), `110` balanced rows encode to `8,098 B` (accepted), while `112` balanced rows and `128` rows both exceed `8,192 B` and refuse with `FA-REF-192`. **Bridge rule (`DESIGN`):** `fmine-fa-bridge` MUST split external subledger detail batches by encoded byte budget `<= 8,192 B` (practically `<= 110` rows for balanced USD rows) rather than assuming 128 rows always fit.
