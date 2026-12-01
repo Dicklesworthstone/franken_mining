@@ -2,6 +2,8 @@
 //! Layer-K2 verification of Freeboard `fmine-tailings` (`BD-247`, `BD-304`, `BD-318`,
 //! `GATE-FREE-01`, `G-FREE-1`, `G-FREE-2`, `G-FREE-11`, `RISK-29`, `E188`, `E271`, `E285`, `E667`).
 
+use std::collections::BTreeMap;
+
 use fmine_evidence::{KnowledgeState, RefusalCode};
 use fmine_tailings::closure::{
     AroActivityLine, ClosureAuditInput, ClosureInventoryItem, ClosureMeasurandAmount,
@@ -12,9 +14,24 @@ use fmine_tailings::codisposal::{
     BbarTarpInput, BbarTarpState, CoDisposalYearPlan, NaranjoCoDisposalInput,
     PiezometerBbarReading, evaluate_bbar_rate_of_rise_tarp, evaluate_naranjo_pag_codisposal,
 };
+use fmine_tailings::commitments::{
+    CommitmentFirmness, CommitmentsRegisterInput, DocLocator, EsCommitment, ImpactSignificanceRow,
+    ProjectPhase, RatingLevel, RequirementSetKind, StakeholderConcern,
+    evaluate_commitments_register,
+};
+use fmine_tailings::facility::{
+    FacilityEvidenceInput, FacilityEvidenceState, FacilityTriggerLimit, GateValveObservation,
+    GateValvePosition, TailingsDisposalMethod, evaluate_facility_evidence,
+};
 use fmine_tailings::gistm::{
     ConsequenceClass, DocApproval, FacilityProfile, GISTM_REQUIREMENT_COUNT, GistmCellEvidence,
     GistmMatrixInput, evaluate_gistm_matrix,
+};
+use fmine_tailings::water::{
+    AbstractionWaterNodeInput, AveragingWindow, CertificateDiscrepancyKind,
+    CertificateReconciliationInput, ChemicalLimitCheckInput, LabCertificateSample,
+    NO3_N_TO_NO3_FACTOR, ReportedTableRow, WaterChemBasis, check_chemical_basis_limit,
+    evaluate_abstraction_water_node, reconcile_lab_certificate_to_table,
 };
 
 #[test]
@@ -364,4 +381,327 @@ fn test_bd318_bbar_tarp_and_naranjo_subaqueous_pag_codisposal() {
         evaluate_naranjo_pag_codisposal(&overfull).unwrap_err().code,
         RefusalCode::Conservation101.as_str()
     );
+}
+
+#[test]
+fn test_bd301_esia_commitments_register_and_g_free_7_to_10() {
+    let loc = DocLocator {
+        doc_no: "ESIA-SYNTH-2026".to_string(),
+        revision: "Rev2".to_string(),
+        page: "p.142".to_string(),
+        table_or_row: "Table 12-4 Row 7".to_string(),
+    };
+    let mut matrix = BTreeMap::new();
+    matrix.insert(
+        (RatingLevel::High, RatingLevel::High),
+        RatingLevel::Critical,
+    );
+    matrix.insert(
+        (RatingLevel::Low, RatingLevel::Low),
+        RatingLevel::Negligible,
+    );
+
+    let rpt = evaluate_commitments_register(&CommitmentsRegisterInput {
+        site_id: "GREENFIELD-SYNTH".to_string(),
+        current_phase: ProjectPhase::Operations,
+        commitments: vec![
+            EsCommitment {
+                commitment_id: "ESMP-001".to_string(),
+                set_kind: RequirementSetKind::Esmp,
+                locator: loc.clone(),
+                approval: DocApproval::Approved,
+                verbatim_text: "Monitor borefield drawdown monthly against permit limits"
+                    .to_string(),
+                firmness: CommitmentFirmness::Will,
+                mitigated_impacts: vec!["IMP-GW-01".to_string()],
+                responds_to_concerns: vec!["CONC-01".to_string()],
+                owner_role: "ROLE-ENV-SUPERINTENDENT".to_string(),
+                start_phase: ProjectPhase::Construction,
+                has_monitored_limit_or_receptor: true,
+                registered_trigger: None, // G-FREE-9 fires!
+                cadence_days: Some(30),
+            },
+            EsCommitment {
+                commitment_id: "ESMP-002".to_string(),
+                set_kind: RequirementSetKind::LocalContentAgreement,
+                locator: loc.clone(),
+                approval: DocApproval::Draft, // RISK-29 fires!
+                verbatim_text: "Details to be defined before operations".to_string(),
+                firmness: CommitmentFirmness::ToBeDefined, // G-FREE-10 fires (phase=Operations >= Operations)!
+                mitigated_impacts: vec![],
+                responds_to_concerns: vec![],
+                owner_role: "ROLE-COMMUNITY".to_string(),
+                start_phase: ProjectPhase::Operations,
+                has_monitored_limit_or_receptor: false,
+                registered_trigger: None,
+                cadence_days: None,
+            },
+        ],
+        stakeholder_concerns: vec![
+            StakeholderConcern {
+                concern_id: "CONC-01".to_string(),
+                topic: "Community well drawdown".to_string(),
+                source_locator: loc.clone(),
+                attested_not_addressed_reason: None,
+            },
+            StakeholderConcern {
+                concern_id: "CONC-02-UNMAPPED".to_string(),
+                topic: "Dust near grazing pasture".to_string(),
+                source_locator: loc,
+                attested_not_addressed_reason: None, // G-FREE-7 fires!
+            },
+        ],
+        impact_rows: vec![ImpactSignificanceRow {
+            impact_id: "IMP-GW-01".to_string(),
+            likelihood: RatingLevel::High,
+            consequence: RatingLevel::High,
+            reported_significance: RatingLevel::Moderate, // G-FREE-8 conflict (matrix says Critical)!
+            is_adverse: true,
+        }],
+        rating_matrix: matrix,
+    })
+    .expect("commitments register");
+
+    assert_eq!(rpt.obligations.len(), 1);
+    assert!(rpt.obligations[0].obligation_id.starts_with("OB-COMMIT-"));
+    assert_eq!(rpt.g_free_7_unmapped_concerns, 1);
+    assert_eq!(rpt.g_free_8_matrix_conflicts, 1);
+    assert_eq!(rpt.g_free_9_missing_triggers, 1);
+    assert_eq!(rpt.g_free_10_overdue_tbd, 1);
+    assert!(rpt.findings.iter().any(|f| f.guard == "RISK-29"));
+    assert!(!rpt.regulatory_compliance_claim);
+    assert!(!rpt.execution_authorized);
+}
+
+#[test]
+fn test_bd302_veladero_vlf_trigger_limits_stale_gate_and_riverine_framing() {
+    // 1. Riverine disposal (Porgera E297): GISTM dam framing does NOT apply, NULL consequence class.
+    let river = evaluate_facility_evidence(&FacilityEvidenceInput {
+        facility_id: "PORGERA-RIVERINE-SYNTH".to_string(),
+        disposal_method: TailingsDisposalMethod::Riverine,
+        consequence_class: None,
+        gates_and_valves: vec![],
+        trigger_limits: vec![],
+    })
+    .expect("riverine");
+    assert!(!river.gistm_dam_framing_applies);
+    assert_eq!(river.consequence_class, None);
+
+    // 2. Veladero VLF (E280-E282): PSSA <= 3927 MASL, LCRS <= 3914.7 MASL, pump <= 270 m3/d,
+    //    AND stale manual diversion-channel gate renders PositionUnknown + FMINE-REF-404!
+    let vel_stale_gate = evaluate_facility_evidence(&FacilityEvidenceInput {
+        facility_id: "VELADERO-VLF-SYNTH".to_string(),
+        disposal_method: TailingsDisposalMethod::SolutionHoldingHeapOrVlf,
+        consequence_class: None,
+        gates_and_valves: vec![GateValveObservation {
+            device_id: "GATE-DIVERSION-01".to_string(),
+            circuit_role: "Diversion channel isolation gate (E282)".to_string(),
+            required_containment_position: GateValvePosition::Closed,
+            observed_position: Some(GateValvePosition::Closed),
+            age_seconds: 86_400, // stale past 12h bound!
+            max_staleness_seconds: 43_200,
+        }],
+        trigger_limits: vec![
+            FacilityTriggerLimit {
+                parameter_id: "PSSA_LEVEL".to_string(),
+                unit: "MASL".to_string(),
+                max_permitted_value: 3_927.0,
+                observed_value: Some(3_924.5),
+                age_seconds: 600,
+                max_staleness_seconds: 3_600,
+                required_response_on_breach: "Restrict water make-up and cyanide addition"
+                    .to_string(),
+            },
+            FacilityTriggerLimit {
+                parameter_id: "LCRS_PUMP".to_string(),
+                unit: "m3/day".to_string(),
+                max_permitted_value: 270.0,
+                observed_value: Some(180.0),
+                age_seconds: 600,
+                max_staleness_seconds: 3_600,
+                required_response_on_breach: "Restrict water make-up and cyanide addition"
+                    .to_string(),
+            },
+        ],
+    })
+    .expect("Veladero stale gate");
+    assert!(!vel_stale_gate.gistm_dam_framing_applies);
+    assert_eq!(
+        vel_stale_gate.gates[0].effective_position,
+        GateValvePosition::PositionUnknown
+    );
+    assert_eq!(
+        vel_stale_gate.state,
+        FacilityEvidenceState::IndeterminateStaleOrUnknown
+    );
+    assert!(vel_stale_gate.escalates_notification);
+    assert_eq!(
+        vel_stale_gate.refusal_code,
+        Some(RefusalCode::StaleTsfInstrumentation404.as_str())
+    );
+
+    // 3. Veladero PSSA exceedance > 3927 MASL + open gate -> LimitOrContainmentBreach.
+    let vel_breach = evaluate_facility_evidence(&FacilityEvidenceInput {
+        facility_id: "VELADERO-VLF-SYNTH".to_string(),
+        disposal_method: TailingsDisposalMethod::SolutionHoldingHeapOrVlf,
+        consequence_class: None,
+        gates_and_valves: vec![GateValveObservation {
+            device_id: "GATE-DIVERSION-01".to_string(),
+            circuit_role: "Diversion channel isolation gate (E282)".to_string(),
+            required_containment_position: GateValvePosition::Closed,
+            observed_position: Some(GateValvePosition::Open),
+            age_seconds: 300,
+            max_staleness_seconds: 43_200,
+        }],
+        trigger_limits: vec![FacilityTriggerLimit {
+            parameter_id: "PSSA_LEVEL".to_string(),
+            unit: "MASL".to_string(),
+            max_permitted_value: 3_927.0,
+            observed_value: Some(3_928.2),
+            age_seconds: 300,
+            max_staleness_seconds: 3_600,
+            required_response_on_breach: "Restrict water make-up and cyanide addition".to_string(),
+        }],
+    })
+    .expect("Veladero breach");
+    assert_eq!(
+        vel_breach.state,
+        FacilityEvidenceState::LimitOrContainmentBreach
+    );
+    assert_eq!(vel_breach.breached_limits.len(), 2);
+}
+
+#[test]
+fn test_bd303_chemical_basis_lab_certificate_reconciliation_and_abstraction_node() {
+    // 1. E322-E324: NO3-N = 12 mg/L vs limit 50 mg/L as NO3:
+    //    Unconverted comparison refuses (FMINE-REF-105); explicit conversion gives 53.12 mg/L > 50!
+    let raw_err = check_chemical_basis_limit(&ChemicalLimitCheckInput {
+        sample_id: "GW-BH04".to_string(),
+        sample_basis: WaterChemBasis::NitrateAsN,
+        sample_value_mg_l: 12.0,
+        sample_window: AveragingWindow::GrabSample,
+        limit_basis: WaterChemBasis::NitrateAsNo3,
+        limit_value_mg_l: 50.0,
+        limit_window: AveragingWindow::GrabSample,
+        allow_explicit_stoichiometric_conversion: false,
+    })
+    .expect_err("unconverted NO3-N vs NO3 must refuse");
+    assert_eq!(raw_err.code, RefusalCode::BasisMismatch105.as_str());
+
+    let conv = check_chemical_basis_limit(&ChemicalLimitCheckInput {
+        sample_id: "GW-BH04".to_string(),
+        sample_basis: WaterChemBasis::NitrateAsN,
+        sample_value_mg_l: 12.0,
+        sample_window: AveragingWindow::GrabSample,
+        limit_basis: WaterChemBasis::NitrateAsNo3,
+        limit_value_mg_l: 50.0,
+        limit_window: AveragingWindow::GrabSample,
+        allow_explicit_stoichiometric_conversion: true,
+    })
+    .expect("explicit stoichiometric conversion");
+    assert!((conv.converted_value_mg_l - 12.0 * NO3_N_TO_NO3_FACTOR).abs() < 1e-9);
+    assert!(conv.exceeds_limit); // 53.12 > 50.0 (would have looked "below" if unconverted!)
+
+    // Averaging-window mismatch (2-week vs annual) refuses with FMINE-REF-105.
+    let win_err = check_chemical_basis_limit(&ChemicalLimitCheckInput {
+        sample_id: "GW-BH04".to_string(),
+        sample_basis: WaterChemBasis::NitrateAsNo3,
+        sample_value_mg_l: 30.0,
+        sample_window: AveragingWindow::TwoWeekComposite,
+        limit_basis: WaterChemBasis::NitrateAsNo3,
+        limit_value_mg_l: 50.0,
+        limit_window: AveragingWindow::AnnualMean,
+        allow_explicit_stoichiometric_conversion: false,
+    })
+    .expect_err("window mismatch must refuse");
+    assert_eq!(win_err.code, RefusalCode::BasisMismatch105.as_str());
+
+    // 2. E325-E328: Certificate has more samples than summary table + one value mismatch + out-of-window.
+    let cert_rpt = reconcile_lab_certificate_to_table(&CertificateReconciliationInput {
+        certificate_id: "LAB-CERT-2026-04".to_string(),
+        campaign_start_day: 100,
+        campaign_end_day: 130,
+        tolerance_mg_l: 0.05,
+        certificate_samples: vec![
+            LabCertificateSample {
+                certificate_sample_id: "CERT-S1".to_string(),
+                sample_day_ordinal: 110,
+                value_mg_l: 14.2,
+                qualifier: None,
+            },
+            LabCertificateSample {
+                certificate_sample_id: "CERT-S2-OMITTED".to_string(),
+                sample_day_ordinal: 112,
+                value_mg_l: 58.4,
+                qualifier: None,
+            },
+            LabCertificateSample {
+                certificate_sample_id: "CERT-S3-MISMATCH".to_string(),
+                sample_day_ordinal: 140, // out of window AND mismatched value!
+                value_mg_l: 45.0,
+                qualifier: Some("<DL".to_string()),
+            },
+        ],
+        reported_rows: vec![
+            ReportedTableRow {
+                table_sample_id: "TBL-S1".to_string(),
+                reported_value_mg_l: 14.2,
+            },
+            ReportedTableRow {
+                table_sample_id: "CERT-S3-MISMATCH".to_string(),
+                reported_value_mg_l: 12.0,
+            },
+        ],
+        sample_aliases: BTreeMap::from([("CERT-S1".to_string(), "TBL-S1".to_string())]),
+    })
+    .expect("cert recon");
+    assert_eq!(cert_rpt.matched_samples, 1);
+    assert!(
+        cert_rpt
+            .discrepancies
+            .iter()
+            .any(|d| d.kind == CertificateDiscrepancyKind::OmittedFromReportTable)
+    );
+    assert!(
+        cert_rpt
+            .discrepancies
+            .iter()
+            .any(|d| d.kind == CertificateDiscrepancyKind::OutsideCampaignWindow)
+    );
+    assert!(
+        cert_rpt
+            .discrepancies
+            .iter()
+            .any(|d| d.kind == CertificateDiscrepancyKind::ValueMismatch)
+    );
+
+    // 3. E312-E318 / E330-E333: Abstraction RO balance conservation + groundwater TARP data gate.
+    let no_baseline = evaluate_abstraction_water_node(&AbstractionWaterNodeInput {
+        borefield_id: "BOREFIELD-NORTH".to_string(),
+        permit_limit_m3_per_day: 25_000.0,
+        installed_capacity_m3_per_day: 30_000.0,
+        raw_abstraction_m3_per_day: 20_000.0,
+        ro_product_m3_per_day: 14_000.0,
+        ro_reject_m3_per_day: 6_000.0,
+        balance_tolerance_m3_per_day: 1.0,
+        active_piezometer_streams: 4,
+        community_well_baselines_recorded: 0, // E333 missing baseline -> Indeterminate!
+    })
+    .expect("RO balances, data gate missing");
+    assert!(!no_baseline.groundwater_tarp_data_gate_ready);
+    assert!(no_baseline.escalates_indeterminate_tarp);
+
+    let bad_balance = evaluate_abstraction_water_node(&AbstractionWaterNodeInput {
+        borefield_id: "BOREFIELD-NORTH".to_string(),
+        permit_limit_m3_per_day: 25_000.0,
+        installed_capacity_m3_per_day: 30_000.0,
+        raw_abstraction_m3_per_day: 20_000.0,
+        ro_product_m3_per_day: 14_000.0,
+        ro_reject_m3_per_day: 4_000.0, // 2,000 m3/d missing -> INV-005 refusal!
+        balance_tolerance_m3_per_day: 1.0,
+        active_piezometer_streams: 4,
+        community_well_baselines_recorded: 3,
+    })
+    .expect_err("non-conserving RO balance must refuse FMINE-REF-101");
+    assert_eq!(bad_balance.code, RefusalCode::Conservation101.as_str());
 }

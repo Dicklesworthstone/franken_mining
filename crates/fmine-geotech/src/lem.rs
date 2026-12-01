@@ -284,9 +284,7 @@ pub fn solve_lem_section(input: &LemSectionInput) -> Result<LemSolveReport, Refu
                 let mut f = 1.5_f64;
                 let mut converged_iter = 0usize;
                 let mut converged = false;
-                let mut min_ma = f64::INFINITY;
                 for iter in 1..=200 {
-                    min_ma = f64::INFINITY;
                     let mut sum_res = 0.0_f64;
                     let mut sum_dres_df = 0.0_f64;
                     for s in &slices {
@@ -298,9 +296,6 @@ pub fn solve_lem_section(input: &LemSectionInput) -> Result<LemSolveReport, Refu
                                     "Bishop m_alpha became non-positive ({m_a:.4}) at iter {iter}"
                                 ),
                             ));
-                        }
-                        if m_a < min_ma {
-                            min_ma = m_a;
                         }
                         sum_res += s.t_i / m_a;
                         sum_dres_df += s.t_i * s.sin_a * s.tan_phi / (f * f * m_a * m_a);
@@ -341,7 +336,7 @@ pub fn solve_lem_section(input: &LemSectionInput) -> Result<LemSolveReport, Refu
                 // Re-evaluate final m_alpha and exact implicit Jacobian (plan §14.5 line 2149):
                 // ∂F/∂u_k = -[Σ w_ik b_i tan φ'_i / m_α,i]
                 //           / [Σ W_i sin α_i - Σ T_i sin α_i tan φ'_i / (F² m_α,i²)].
-                min_ma = f64::INFINITY;
+                let mut min_ma = f64::INFINITY;
                 let mut implicit_correction = 0.0_f64;
                 let mut numerators = vec![0.0_f64; k_nodes];
                 for (i, s) in slices.iter().enumerate() {
@@ -376,9 +371,7 @@ pub fn solve_lem_section(input: &LemSectionInput) -> Result<LemSolveReport, Refu
                 let mut f = 1.5_f64;
                 let mut converged_iter = 0usize;
                 let mut converged = false;
-                let mut min_ma = f64::INFINITY;
                 for iter in 1..=200 {
-                    min_ma = f64::INFINITY;
                     let mut sum_res = 0.0_f64;
                     let mut sum_dres_df = 0.0_f64;
                     for s in &slices {
@@ -391,9 +384,6 @@ pub fn solve_lem_section(input: &LemSectionInput) -> Result<LemSolveReport, Refu
                                     "Janbu n_alpha became non-positive ({n_a:.4}) at iter {iter}"
                                 ),
                             ));
-                        }
-                        if m_a < min_ma {
-                            min_ma = m_a;
                         }
                         sum_res += s.t_i / n_a;
                         sum_dres_df += s.t_i * s.cos_a * s.sin_a * s.tan_phi / (f * f * n_a * n_a);
@@ -430,7 +420,7 @@ pub fn solve_lem_section(input: &LemSectionInput) -> Result<LemSolveReport, Refu
                         "Janbu simplified iteration did not converge within 200 iterations",
                     ));
                 }
-                min_ma = f64::INFINITY;
+                let mut min_ma = f64::INFINITY;
                 let mut implicit_correction = 0.0_f64;
                 let mut numerators = vec![0.0_f64; k_nodes];
                 for (i, s) in slices.iter().enumerate() {

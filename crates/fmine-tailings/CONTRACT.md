@@ -7,7 +7,7 @@ Freeboard tailings, water-interface, and closure kernel crate implementing the G
 - **Layer:** K2
 - **Subsystem:** Freeboard
 - **LOC budget:** 18,000 planned / 21,000 ceiling
-- **Allowed Module Families:** `["gistm", "closure", "codisposal"]`
+- **Allowed Module Families:** `["gistm", "closure", "codisposal", "commitments", "facility", "water"]`
 
 ## 2. Inputs
 - Facility profiles (including explicit `Option<ConsequenceClass>` permitting `None` per `BD-302` and `DocApproval::{Draft, Approved}` capping unapproved sources per `RISK-29`) and GISTM requirement evidence cells (`GistmMatrixInput`).
@@ -55,8 +55,14 @@ Modelled uncalibrated (`EvidenceClass::ModelledUncalibrated`) or document-cited 
 - `gistm::{GISTM_REQUIREMENT_COUNT, ConsequenceClass, DocApproval, FacilityProfile, GistmCellEvidence, GistmMatrixInput, GistmResolvedCell, GistmMatrixReport, evaluate_gistm_matrix}`
 - `closure::{ClosureMeasurandKind, ClosureMeasurandAmount, HazardousInventoryKind, ClosureInventoryItem, AroActivityLine, ClosureAuditInput, ClosureAuditReport, TailingsRunwayInput, TailingsRunwayReport, evaluate_closure_audit, evaluate_tailings_runway}`
 - `codisposal::{PiezometerBbarReading, BbarTarpInput, BbarPiezometerStatus, BbarTarpState, BbarTarpReport, CoDisposalYearPlan, NaranjoCoDisposalInput, CoDisposalYearBalance, NaranjoCoDisposalReport, evaluate_bbar_rate_of_rise_tarp, evaluate_naranjo_pag_codisposal}`
+- `commitments::{RequirementSetKind, DocLocator, CommitmentFirmness, ProjectPhase, EsCommitment, StakeholderConcern, RatingLevel, ImpactSignificanceRow, CommitmentsRegisterInput, CommitmentAuditFinding, ObCommitObligation, CommitmentsRegisterReport, evaluate_commitments_register}`
+- `facility::{EmbankmentRaiseMethod, TailingsDisposalMethod, GateValvePosition, GateValveObservation, FacilityTriggerLimit, FacilityEvidenceInput, FacilityEvidenceState, ResolvedGateStatus, FacilityEvidenceReport, evaluate_facility_evidence}`
+- `water::{NO3_N_TO_NO3_FACTOR, WaterChemBasis, AveragingWindow, ChemicalLimitCheckInput, ChemicalLimitCheckReport, LabCertificateSample, ReportedTableRow, CertificateDiscrepancyKind, CertificateDiscrepancy, CertificateReconciliationInput, CertificateReconciliationReport, AbstractionWaterNodeInput, AbstractionWaterNodeReport, check_chemical_basis_limit, reconcile_lab_certificate_to_table, evaluate_abstraction_water_node}`
 
 ## 12. Proof obligations
+- `BD-301` (`RequirementSet`, `EsCommitment`, `OB-COMMIT`, `G-FREE-7`..`G-FREE-10`): `tests/wp18_freeboard.rs`.
+- `BD-302` (`TailingsDisposalMethod` incl. `Riverine` `E297`, Veladero VLF trigger limits `E280–E281` & stale diversion-channel gate `E282`): `tests/wp18_freeboard.rs`.
+- `BD-303` (lab-certificate reconciliation `E325–E328`, `NO3-N -> NO3` chemical-basis limits `E322–E324`, groundwater TARP data gate `E330–E333`, abstraction RO water-balance node `E312–E318`): `tests/wp18_freeboard.rs`.
 - `BD-247` / `GATE-FREE-01` (GISTM facility × 77-requirement matrix resolution, `Draft` capping per `RISK-29`, nullable consequence class, `INV-002` false flags): `tests/wp18_freeboard.rs`.
 - `BD-304` (Carlin `E188`, Pueblo Viejo `E271`, Veladero `E285` three-measurand closure fixtures, `G-FREE-11` refusal & positive control, tailings capacity runway): `tests/wp18_freeboard.rs`.
 - `BD-318` ($\bar B_k$ rate-of-rise TARP with stale refusal `FMINE-REF-404`, Pueblo Viejo Naranjo `E667` 2028–2045 sub-aqueous PAG waste co-disposal storage balance, `>= 10 m` tailings cover invariant, shadow price $/m³): `tests/wp18_freeboard.rs`.

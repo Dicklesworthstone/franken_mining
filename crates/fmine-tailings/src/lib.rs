@@ -12,4 +12,7 @@
 
 pub mod closure;
 pub mod codisposal;
+pub mod commitments;
+pub mod facility;
 pub mod gistm;
+pub mod water;
