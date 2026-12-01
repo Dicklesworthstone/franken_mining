@@ -10,6 +10,7 @@ pub mod fiscal;
 pub mod npv;
 pub mod price_deck;
 pub mod regime;
+pub mod resource;
 
 use core::fmt;
 
