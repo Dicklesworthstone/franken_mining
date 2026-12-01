@@ -2225,8 +2225,9 @@ fn omf_capacity_takes_the_ceiling_of_the_exact_binary64_product() {
         panic!("synthetic tonnes must be float values");
     };
     values[0] = Some(3_074_457_345_618_258_432.0);
+    values[1] = Some(-3_074_457_345_618_258_432.0);
     let mut negative = boundary.clone();
-    negative.name = "negative tonnes".into();
+    negative.name = "blend credits".into();
     let AttributeData::Number {
         values: Numbers::Float(values),
         ..
@@ -2235,6 +2236,10 @@ fn omf_capacity_takes_the_ceiling_of_the_exact_binary64_product() {
         panic!("synthetic tonnes must be float values");
     };
     values[0] = Some(-0.01);
+    values[1] = Some(-0.1);
+    values[2] = Some(-0.3);
+    values[3] = Some(-4_503_599_627_370_497.0);
+    values[4] = Some(-4_503_599_627_370_499.0);
     section.attributes.extend([boundary, negative]);
     let uniform = SlopeTable::uniform(SlopeTangent::new(1, 1).unwrap());
     let model = pit::PitModel::new(&project, "section", &uniform, None, 2).unwrap();
@@ -2246,16 +2251,19 @@ fn omf_capacity_takes_the_ceiling_of_the_exact_binary64_product() {
     let values = model.omf_order(&model.weights("tonnes", 10).unwrap());
     assert_eq!(&values[..3], &[1, 1, 5]);
     let uses = model.omf_order(&model.uses("boundary tonnes", 3).unwrap());
-    assert_eq!(uses[0], 9_223_372_036_854_775_296);
+    assert_eq!(
+        &uses[..2],
+        &[9_223_372_036_854_775_296, -9_223_372_036_854_775_296]
+    );
     refused_as(
         model.uses("boundary tonnes", 4),
         "FMINE-REF-109",
-        "finite nonnegative i64",
+        "finite i64",
     );
-    refused_as(
-        model.uses("negative tonnes", 10),
-        "FMINE-REF-109",
-        "finite nonnegative i64",
+    let uses = model.omf_order(&model.uses("blend credits", 10).unwrap());
+    assert_eq!(
+        &uses[..5],
+        &[0, -1, -2, -45_035_996_273_704_970, -45_035_996_273_704_990]
     );
 }
 

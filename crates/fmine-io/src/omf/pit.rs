@@ -79,16 +79,16 @@ const TWO_63: f64 = 9_223_372_036_854_775_808.0;
 
 fn capacity_ceiling(value: f64, scale: f64) -> Option<i64> {
     let scaled = value * scale;
-    if !(0.0..=TWO_63).contains(&scaled) {
+    if !(-TWO_63..=TWO_63).contains(&scaled) {
         return None;
     }
-    let rounded = scaled.ceil() as u64;
+    let rounded = scaled.ceil() as i128;
     // DESIGN: a non-integral rounded product is already on the right side of
     // every integer. At an integer, recover the product's rounding error with a
     // fused operation. Add its ceiling as an integer, since f64 may skip i64s.
     let used = if scaled.fract() == 0.0 {
         let residual = value.mul_add(scale, -scaled);
-        rounded.checked_add_signed(residual.ceil() as i64)?
+        rounded + residual.ceil() as i128
     } else {
         rounded
     };
@@ -386,11 +386,11 @@ impl<'p> PitModel<'p> {
         self.scaled(attribute, per_unit, false)
     }
 
-    /// As [`PitModel::weights`], taking the ceiling of the exact scaled value of each nonnegative
-    /// capacity use, so a schedule within the scaled limits is within the true ones.
+    /// As [`PitModel::weights`], taking the ceiling of each exact scaled capacity coefficient.
+    /// Signed coefficients let blending credits offset positive uses while preserving the upper limit.
     ///
     /// # Errors
-    /// As [`PitModel::weights`]. A negative capacity use also refuses with `FMINE-REF-109`.
+    /// As [`PitModel::weights`].
     pub fn uses(&self, attribute: &str, per_unit: u32) -> Result<Vec<i64>, Refusal> {
         self.scaled(attribute, per_unit, true)
     }
@@ -411,10 +411,9 @@ impl<'p> PitModel<'p> {
             ))
         };
         let range = |b: usize, x: String| {
-            let sign = if capacity { " nonnegative" } else { "" };
             outside(format!(
                 "OMF: block {:?} of block model \"{name}\" has {attribute} {x}, whose weight at {per_unit} per unit \
-                 is not a finite{sign} i64",
+                 is not a finite i64",
                 uvw(b, self.count)
             ))
         };
@@ -428,7 +427,6 @@ impl<'p> PitModel<'p> {
                 .map(|(b, x)| {
                     let x = x.ok_or_else(|| null(b))?;
                     x.checked_mul(i64::from(per_unit))
-                        .filter(|n| !capacity || *n >= 0)
                         .ok_or_else(|| range(b, x.to_string()))
                 })
                 .collect::<Result<Vec<_>, _>>()?,

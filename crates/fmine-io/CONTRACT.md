@@ -449,9 +449,9 @@ for current reuse; an unpinned replay establishes only internal consistency of t
   - a category above 65,535.
 - Then `pitflow`'s own refusals (`207`) apply: among them a domain the slope table lacks, a negative revenue for
   shells, and the value-sum guard.
-- Schedules (bd-fr8x) refuse a capacity attribute as values are refused. DESIGN (bd-m4zs): capacity uses must
-  be nonnegative and their exact scaled ceiling must fit in `i64`, or they refuse (`109`). Float scaling uses
-  the represented binary64 value. `toposort`'s refusals (`207`) cover limits
+- Schedules (bd-fr8x) refuse a capacity attribute as values are refused. DESIGN (bd-m4zs, bd-ynwq): capacity
+  coefficients can be signed for blend rows. Their exact scaled ceiling must fit in `i64`, or they refuse
+  (`109`). Float scaling uses the represented binary64 value. `toposort`'s refusals (`207`) cover limits
   that are not one per period or are negative, a rank that is not one per block, a negative discount rate, and a
   schedule that fails `check`.
 - LP schedules (bd-djb7) refuse as schedules do, then pass on the refusals of `relaxation`, `LpProblem::new`,
