@@ -180,6 +180,8 @@ Validated `RegistryCatalog`, `SiteCalendars`, `MetricRegistry`, `SourcesRegistry
   `<doc>:p<page>:<table>:<row>/<col>`. Each field's terminating separator, percent signs and ASCII controls
   are written as uppercase percent hex in that citation. Digest metadata escapes percent signs and
   ASCII controls before joining the fields. The registry still stores the printed labels and tokens verbatim.
+  `load_optional_transcriptions` returns absence only when there is no registry entry. Non-regular files,
+  dangling links and read errors retain the unusable path. A readable link to a regular file is supported.
   `parse_transcriptions_for_period` and `load_transcriptions_for_period` select an explicitly requested
   period before applying per-reader/document/quantity uniqueness. All rows still undergo syntax,
   registered-document, digest, page and per-reader/locator validation. Selection retains every reader at

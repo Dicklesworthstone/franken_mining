@@ -607,9 +607,11 @@ The public lane of M0 (`fmine assure public`).
   load_transcription_prefixes, load_transcription_prefixes_for_period, load_guidance_transcription_report,
   transcription_json, TranscriptionReport, CheckedDocument,
   TieOutcome}`, `sources::{DocumentRow, transcriptions_path}`, `IssuerProfile::documents` and
-  `PublicAssuranceReport::transcriptions` (bd-plx1, bd-4wvl.4 part 2). When
-  `<workspace>/registries/transcriptions/<issuer>.toml` exists and the run has no `--through` bound (documents
+  `PublicAssuranceReport::transcriptions` (bd-plx1, bd-4wvl.4 part 2). With no `--through` bound (documents
   carry no release quarter), `run_public_assurance`:
+  - skips an absent `<workspace>/registries/transcriptions/<issuer>.toml`. A non-regular file, dangling link
+    or unreadable registry at that path refuses with `FMINE-REF-506`. A readable link to a regular registry
+    file is supported;
   - checks the bytes and sha256 of every document the registry cites, and refuses naming each missing
     (`FMINE-REF-506`, exit 5) or altered (`FMINE-REF-505`, exit 8) file; uncited documents are never read, so
     CI, which caches only the workbooks, needs none;

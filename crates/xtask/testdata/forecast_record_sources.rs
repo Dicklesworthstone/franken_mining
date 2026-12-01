@@ -6,6 +6,30 @@ use fmine_public::sources::RegisteredSource;
 use fmine_registry::transcriptions::Locator;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[test]
+fn guidance_loader_distinguishes_unusable_optional_registry_from_absence() {
+    let root = std::env::temp_dir().join(format!(
+        "fmine-guidance-registry-path-{}",
+        std::process::id()
+    ));
+    let profile = fmine_public::synthetic::synthetic_profile();
+    let path = transcriptions_path(&root, &profile.issuer);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    assert!(Guidance::load(&root, &profile).unwrap().registry.is_none());
+
+    std::fs::create_dir(&path).unwrap();
+    let Err(error) = Guidance::load(&root, &profile) else {
+        panic!("an unusable registry cannot remove the guidance comparator");
+    };
+    assert_eq!(error.code, "FMINE-REF-107");
+    assert!(
+        error
+            .what
+            .contains("registries/transcriptions/synthetic.toml")
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 fn target(production: bool) -> Target {
     Target {
         id: if production {

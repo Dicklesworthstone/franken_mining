@@ -444,6 +444,66 @@ mod tests {
     }
 
     #[test]
+    fn only_an_absent_optional_transcription_registry_can_be_omitted() {
+        let ws = workspace("transcription-path", &rows());
+        let path = transcriptions_path(&ws, "synthetic");
+        let saved = path.with_extension("saved");
+        let profile = load_issuer_profile(&ws, "synthetic").expect("sources");
+        std::fs::write(
+            ws.join("registries/metrics.toml"),
+            include_str!("../../../registries/metrics.toml"),
+        )
+        .unwrap();
+        let check = |error: Refusal| {
+            assert_eq!((error.code, error.exit_code), ("FMINE-REF-506", 5));
+            assert!(
+                error
+                    .what
+                    .contains("registries/transcriptions/synthetic.toml"),
+                "{}",
+                error.what
+            );
+        };
+        assert_eq!(run(&ws).unwrap().transcriptions.unwrap().entries, 8);
+        std::fs::rename(&path, &saved).expect("move the fixture registry aside");
+        assert!(run(&ws).unwrap().transcriptions.is_none());
+        xtask::check_sources_registry(&ws).expect("an absent optional registry passes");
+        std::fs::create_dir(&path).expect("directory at the registry location");
+        let Err(error) = run(&ws) else {
+            panic!("assurance accepted a directory as an absent registry");
+        };
+        check(error);
+        let errors = xtask::check_sources_registry(&ws).expect_err("registry check also refuses");
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].contains("registries/transcriptions/synthetic.toml"));
+        check(
+            load_transcription_report_as_of(&profile, &ws, "2030-02-01")
+                .expect_err("scoped reads also refuse"),
+        );
+
+        let through = profile.clone().through("2030Q2").unwrap();
+        assert!(
+            run_public_assurance(&through, &ws)
+                .unwrap()
+                .transcriptions
+                .is_none()
+        );
+
+        #[cfg(unix)]
+        {
+            std::fs::rename(&path, path.with_extension("directory")).expect("move test directory");
+            std::os::unix::fs::symlink(&saved, &path).expect("link to the working registry");
+            assert_eq!(run(&ws).unwrap().transcriptions.unwrap().entries, 8);
+            std::fs::rename(&saved, saved.with_extension("elsewhere")).expect("move link target");
+            let Err(error) = run(&ws) else {
+                panic!("assurance accepted a dangling link as an absent registry");
+            };
+            check(error);
+        }
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
     fn test_missing_or_altered_document_and_disagreement_refuse() {
         let ws = workspace("refuse", &rows());
         // A pending locator (one reader) is reported, not refused.

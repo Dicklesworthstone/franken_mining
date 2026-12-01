@@ -413,11 +413,7 @@ pub fn load_transcriptions(
     issuer: &str,
     documents: &[DocumentRow],
 ) -> Result<TranscriptionRegistry, SourcesError> {
-    let text = std::fs::read_to_string(path).map_err(|e| SourcesError {
-        line: 0,
-        reason: format!("cannot read {}: {e}", path.display()),
-    })?;
-    parse_transcriptions(&text, issuer, documents)
+    load_required_transcriptions(path, issuer, documents, None)
 }
 
 /// Reads a registry using the complete validation and locator-preserving period selection above.
@@ -427,11 +423,51 @@ pub fn load_transcriptions_for_period(
     documents: &[DocumentRow],
     period: &str,
 ) -> Result<TranscriptionRegistry, SourcesError> {
-    let text = std::fs::read_to_string(path).map_err(|e| SourcesError {
+    load_required_transcriptions(path, issuer, documents, Some(period))
+}
+
+fn load_required_transcriptions(
+    path: &Path,
+    issuer: &str,
+    documents: &[DocumentRow],
+    period: Option<&str>,
+) -> Result<TranscriptionRegistry, SourcesError> {
+    load_optional_transcriptions(path, issuer, documents, period)?.ok_or_else(|| SourcesError {
         line: 0,
-        reason: format!("cannot read {}: {e}", path.display()),
-    })?;
-    parse_transcriptions_for_period(&text, issuer, documents, period)
+        reason: format!("cannot read {}: file not found", path.display()),
+    })
+}
+
+/// Loads a regular registry file or a link to one. Only an absent entry is optional.
+/// Errors locating a present entry or following a link retain the unusable path.
+pub fn load_optional_transcriptions(
+    path: &Path,
+    issuer: &str,
+    documents: &[DocumentRow],
+    period: Option<&str>,
+) -> Result<Option<TranscriptionRegistry>, SourcesError> {
+    let cannot_read = |error: std::io::Error| SourcesError {
+        line: 0,
+        reason: format!("cannot read {}: {error}", path.display()),
+    };
+    let metadata = match path.symlink_metadata() {
+        Ok(metadata) if metadata.is_symlink() => path.metadata().map_err(cannot_read)?,
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(cannot_read(error)),
+    };
+    if !metadata.is_file() {
+        return fail(
+            0,
+            format!("cannot read {}: expected a regular file", path.display()),
+        );
+    }
+    let text = std::fs::read_to_string(path).map_err(cannot_read)?;
+    match period {
+        Some(period) => parse_transcriptions_for_period(&text, issuer, documents, period),
+        None => parse_transcriptions(&text, issuer, documents),
+    }
+    .map(Some)
 }
 
 /// A value two or more readers agree on.

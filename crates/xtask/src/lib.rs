@@ -1007,13 +1007,15 @@ pub fn check_sources_registry(root: &Path) -> Result<Vec<String>, Vec<String>> {
             .join("registries")
             .join("transcriptions")
             .join(format!("{}.toml", reg.issuer));
-        if !tp.is_file() {
-            continue;
-        }
-        match fmine_registry::transcriptions::load_transcriptions(&tp, &reg.issuer, &reg.documents)
-        {
+        match fmine_registry::transcriptions::load_optional_transcriptions(
+            &tp,
+            &reg.issuer,
+            &reg.documents,
+            None,
+        ) {
             Err(e) => errors.push(format!("registry-check {}: {e}", tp.display())),
-            Ok(t) => {
+            Ok(None) => {}
+            Ok(Some(t)) => {
                 let a = fmine_registry::transcriptions::agree(&t);
                 if a.is_consistent() {
                     lines.push(format!(

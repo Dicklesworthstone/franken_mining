@@ -23,8 +23,7 @@ use fmine_numerics::exact_feas::discover::{
 use fmine_numerics::exact_feas::{Convention, Rat};
 use fmine_registry::sources::is_date;
 use fmine_registry::transcriptions::{
-    Accepted, Agreement, Decimal, Locator, Token, agree, load_transcriptions,
-    load_transcriptions_for_period,
+    Accepted, Agreement, Decimal, Locator, Token, agree, load_optional_transcriptions,
 };
 
 use crate::js;
@@ -229,8 +228,8 @@ pub fn tie_outcome(accepted: &[Accepted]) -> Option<Result<TieOutcome, String>> 
     }))
 }
 
-/// Reads `<root>/registries/transcriptions/<issuer>.toml` if it exists (`Ok(None)` if not), checks the cited
-/// documents and the two-reader agreement, and runs the tie discovery.
+/// Reads `<root>/registries/transcriptions/<issuer>.toml`, with `Ok(None)` for an absent entry.
+/// An unusable entry refuses before checking the cited documents and reader agreement.
 pub fn load_transcription_report(
     profile: &IssuerProfile,
     root: &Path,
@@ -363,9 +362,6 @@ fn load_report(
         ));
     }
     let path = transcriptions_path(root, &profile.issuer);
-    if !path.is_file() {
-        return Ok(None);
-    }
     let registry = format!("registries/transcriptions/{}.toml", profile.issuer);
     let period = match &quantities {
         Some(QuantitySelection::Keys(_, _, period) | QuantitySelection::Prefixes(_, period)) => {
@@ -373,13 +369,12 @@ fn load_report(
         }
         None => None,
     };
-    let mut reg = match period {
-        Some(period) => {
-            load_transcriptions_for_period(&path, &profile.issuer, &profile.documents, period)
-        }
-        None => load_transcriptions(&path, &profile.issuer, &profile.documents),
-    }
-    .map_err(|e| crate::input_refusal(format!("transcription registry {registry}: {e}")))?;
+    let Some(mut reg) =
+        load_optional_transcriptions(&path, &profile.issuer, &profile.documents, period)
+            .map_err(|e| crate::input_refusal(format!("transcription registry {registry}: {e}")))?
+    else {
+        return Ok(None);
+    };
     if let Some(cut) = as_of {
         reg.entries.retain(|e| {
             profile

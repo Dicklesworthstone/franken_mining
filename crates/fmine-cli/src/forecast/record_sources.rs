@@ -21,7 +21,8 @@ use fmine_public::sources::{
 };
 use fmine_registry::sources::load_sources_registry;
 use fmine_registry::transcriptions::{
-    Decimal, EntryRow, Token, TranscriptionRegistry, agree, load_transcriptions, parse_token,
+    Decimal, EntryRow, Token, TranscriptionRegistry, agree, load_optional_transcriptions,
+    parse_token,
 };
 
 use crate::json_string as js;
@@ -936,14 +937,9 @@ fn guidance_timing(
 impl Guidance {
     fn load(root: &Path, profile: &IssuerProfile) -> Result<Self> {
         let path = transcriptions_path(root, &profile.issuer);
-        let registry = if path.is_file() {
-            Some(
-                load_transcriptions(&path, &profile.issuer, &profile.documents)
-                    .map_err(|e| invalid(e.to_string()))?,
-            )
-        } else {
-            None
-        };
+        let registry =
+            load_optional_transcriptions(&path, &profile.issuer, &profile.documents, None)
+                .map_err(|e| invalid(e.to_string()))?;
         Ok(Self {
             registry,
             checked: BTreeMap::new(),
