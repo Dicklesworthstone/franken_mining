@@ -36,9 +36,8 @@ use fmine_fa_bridge::{
 use fmine_metrics::definitions::bundled_registry;
 use fmine_metrics::definitions::claims::{self, CostInput, CostValue, Scope};
 use fmine_metrics::guidance::{Ownership, Period};
-use fmine_registry::fa_compat::FaBuild;
-use fmine_runtime::cx::Cx;
-use fmine_runtime::region::{FinanceBridgeRegion, NodeRegion};
+use fmine_runtime::budget::FaBuild;
+use fmine_runtime::region::{Cx, FinanceBridgeRegion, NodeRegion};
 use fmine_units::{Currency, ExactQty, Money};
 
 static NEXT_TMP: AtomicU64 = AtomicU64::new(0);
@@ -155,7 +154,7 @@ fn run_fa_site_three_months(
             effective_date: (*eff_date).into(),
             feed: format!("fmine:{}:cost", book.site),
             unit_decimals: BTreeMap::from([("USD".into(), 2)]),
-            granularity: FoldGranularity::PerMovementLine,
+            granularity: FoldGranularity::PerMovementSlice,
         };
         let folded = fold_slot(&req, &movements).expect("fold_slot succeeds");
         assert!(
@@ -336,7 +335,8 @@ fn test_gate_post_01_three_sites_three_months_synthetic_close() {
 
     let profile = SiteExtractProfile::new("XBLNR", "ZFM").unwrap();
     let mut token_reg = TokenRegistry::new();
-    let mut erp_book = InProcessErpBook::new(&site3_erp, "USD").unwrap();
+    let mut erp_book = InProcessErpBook::new(site3_erp.clone(), "USD").unwrap();
+    let empty_wp_oids: BTreeMap<[u8; 32], Digest32> = BTreeMap::new();
     let erp_periods = [
         ("FY2027-P01", "2027-01-31", 12_500_000_i128),
         ("FY2027-P02", "2027-02-28", 13_200_000_i128),
@@ -344,6 +344,8 @@ fn test_gate_post_01_three_sites_three_months_synthetic_close() {
     ];
 
     let mut p02_raw_rows = Vec::new();
+    let mut p02_applied = None;
+    let mut p02_wp = None;
     for (idx, (period, eff_date, mining_cents)) in erp_periods.iter().enumerate() {
         let wp_key = format!("fmine1:SP03:extsub:SAP3:cost:{period}:g0");
         let wp_digest = sha256(wp_key.as_bytes()).0;
@@ -353,7 +355,7 @@ fn test_gate_post_01_three_sites_three_months_synthetic_close() {
             period: (*period).into(),
             idempotency_key: wp_key,
             workpaper_digest: wp_digest,
-            token: tok,
+            token: tok.clone(),
             legs: vec![
                 PostingLeg {
                     account: "6100".into(),
@@ -404,77 +406,80 @@ fn test_gate_post_01_three_sites_three_months_synthetic_close() {
         ];
         if idx == 1 {
             p02_raw_rows = raw_rows.clone();
+            p02_wp = Some(wp.clone());
         }
-        let sap_lines = ingest_raw_extract(&raw_rows).expect("PII dropped on ingest");
-        let mreport = match_period(&site3_erp.book_id, period, &[wp], &sap_lines, &profile)
-            .expect("I2 match succeeds");
+        let sap_lines = ingest_raw_extract(&profile, raw_rows);
+        let mreport = match_period(&profile, &[wp], &sap_lines);
         assert_eq!(mreport.items.len(), 1);
         assert_eq!(mreport.items[0].state, MatchState::Matched);
 
-        let mirror_plan = plan_mirror_period(
-            &site3_erp,
-            &MirrorPeriodRequest {
-                period: (*period).into(),
-                effective_date: (*eff_date).into(),
-                currency: "USD".into(),
-                extract_seq: 1,
-                extract_evidence_oid: format!("{:064x}", idx + 100),
-                workpaper_fa_oids: Vec::new(),
-            },
-            &sap_lines,
-            &MirrorSplitConfig::default(),
-        )
-        .expect("mirror period plan");
+        let ext_oid = Digest32([(idx as u8) + 10; 32]);
+        let mirror_req = MirrorPeriodRequest {
+            book: &site3_erp,
+            company_code: "1000",
+            period,
+            effective_date: eff_date,
+            unit: "USD",
+            generation: 0,
+            extract_document_oid: ext_oid,
+            entity: None,
+            workpaper_fa_oids: &empty_wp_oids,
+            split_config: MirrorSplitConfig::default(),
+        };
+        let mirror_plan =
+            plan_mirror_period(&mirror_req, &sap_lines, &mreport).expect("mirror period plan");
         let applied = erp_book
             .apply_mirror_plan(&mirror_plan)
             .expect("apply mirror plan");
-        assert_eq!(applied.posted_keys.len(), 1);
+        assert_eq!(applied.active_entry_keys.len(), 1);
+        if idx == 1 {
+            p02_applied = Some(applied.clone());
+        }
         // Idempotent replay of exact mirror plan posts zero duplicate entries.
         let replay_applied = erp_book
             .apply_mirror_plan(&mirror_plan)
             .expect("idempotent mirror replay");
-        assert_eq!(replay_applied.posted_keys.len(), 1);
+        assert_eq!(replay_applied.active_entry_keys.len(), 1);
 
         let cert = erp_book
-            .certify_period(period, &mirror_plan.period_tb)
-            .expect("I1 exact 0-cent assert_balance");
-        assert!(cert.i1_exact_match);
+            .certify_period_i1_i2_i3(period, &mirror_plan.expected_tb, &mreport, ext_oid, true)
+            .expect("I1/I2/I3 exact 0-cent certification");
+        assert!(cert.i1_holds);
+        assert!(cert.i2_accounting_identity_holds);
+        assert!(cert.i2_closed);
+        assert!(cert.i3_holds);
         // +-1 minor unit off must refuse with FA-REF-140.
-        let mut off_tb = mirror_plan.period_tb.clone();
-        *off_tb.get_mut("6100").unwrap() += 1;
         let ref140 = erp_book
-            .certify_period(period, &off_tb)
+            .assert_balance(period, "6100", mirror_plan.expected_tb["6100"] + 1, ext_oid)
             .expect_err("I1 must refuse +1 cent drift");
         assert_eq!(ref140.code, "FA-REF-140");
     }
 
-    // Closed-period re-extraction drift on P02 posts adjusting delta into open P03 without modifying P02.
-    erp_book.close_period("FY2027-P02");
+    // Closed-period re-extraction drift on P02 produces an adjusting delta without modifying closed P02.
+    erp_book.set_period_state("FY2027-P02", FaPeriodState::Closed);
     let mut drifted_p02 = p02_raw_rows;
     drifted_p02[0].signed_minor += 50_000;
     drifted_p02[1].signed_minor -= 50_000;
-    let drifted_lines = ingest_raw_extract(&drifted_p02).unwrap();
-    let drifted_plan = plan_mirror_period(
-        &site3_erp,
-        &MirrorPeriodRequest {
-            period: "FY2027-P02".into(),
-            effective_date: "2027-02-28".into(),
-            currency: "USD".into(),
-            extract_seq: 2,
-            extract_evidence_oid: format!("{:064x}", 202),
-            workpaper_fa_oids: Vec::new(),
-        },
-        &drifted_lines,
-        &MirrorSplitConfig::default(),
-    )
-    .unwrap();
+    let drifted_lines = ingest_raw_extract(&profile, drifted_p02);
+    let drifted_mreport = match_period(&profile, &[p02_wp.unwrap()], &drifted_lines);
+    let drifted_req = MirrorPeriodRequest {
+        book: &site3_erp,
+        company_code: "1000",
+        period: "FY2027-P02",
+        effective_date: "2027-02-28",
+        unit: "USD",
+        generation: 1,
+        extract_document_oid: Digest32([0xB2; 32]),
+        entity: None,
+        workpaper_fa_oids: &empty_wp_oids,
+        split_config: MirrorSplitConfig::default(),
+    };
     let action = plan_mirror_reextract(
-        &site3_erp,
-        "FY2027-P02",
+        &drifted_req,
         FaPeriodState::Closed,
-        Some(("FY2027-P03", "2027-03-31")),
-        &erp_book.period_tb("FY2027-P02"),
-        &drifted_plan,
+        &p02_applied.unwrap(),
+        &drifted_lines,
+        &drifted_mreport,
     )
     .unwrap();
     assert!(matches!(action, ReextractAction::PostAdjustingDelta { .. }));
@@ -499,68 +504,69 @@ fn test_gate_bull_02_synthetic_fa_book_reproduces_aisc_variants_to_one_cent() {
         ledger_of_record: LedgerOfRecord::Fa,
     };
 
+    struct SyntheticMonthBook<'a> {
+        month_num: u8,
+        period: &'a str,
+        sold_oz: i128,
+        mining: i128,
+        ga: i128,
+        royalties: i128,
+        tcr: i128,
+        sust_capex: i128,
+        sust_strip: i128,
+        sust_leases: i128,
+        credits: i128,
+        nonsust_capex: i128,
+        nonsust_expl: i128,
+    }
+
     // Three monthly synthetic FA trial-balance snapshots (all exact USD cents, balanced debits == credits).
-    // (month_num, period, sold_oz, mining, ga, royalties, tcr, sust_capex, sust_strip, sust_leases, credits, nonsust_capex, nonsust_expl)
-    let months: [(
-        u8,
-        &str,
-        i128,
-        i128,
-        i128,
-        i128,
-        i128,
-        i128,
-        i128,
-        i128,
-        i128,
-        i128,
-        i128,
-    ); 3] = [
-        (
-            1,
-            "FY2027-P01",
-            10_000,
-            850_000_000,
-            120_000_000,
-            65_000_000,
-            45_000_000,
-            210_000_000,
-            95_000_000,
-            25_000_000,
-            85_000_000,
-            150_000_000,
-            40_000_000,
-        ),
-        (
-            2,
-            "FY2027-P02",
-            12_500,
-            1_025_000_000,
-            135_000_000,
-            80_000_000,
-            55_000_000,
-            260_000_000,
-            115_000_000,
-            30_000_000,
-            95_000_000,
-            180_000_000,
-            45_000_000,
-        ),
-        (
-            3,
-            "FY2027-P03",
-            11_250,
-            945_000_000,
-            128_000_000,
-            72_000_000,
-            51_000_000,
-            240_000_000,
-            104_000_000,
-            27_000_000,
-            90_000_000,
-            165_000_000,
-            37_500_000,
-        ),
+    let months = [
+        SyntheticMonthBook {
+            month_num: 1,
+            period: "FY2027-P01",
+            sold_oz: 10_000,
+            mining: 850_000_000,
+            ga: 120_000_000,
+            royalties: 65_000_000,
+            tcr: 45_000_000,
+            sust_capex: 210_000_000,
+            sust_strip: 95_000_000,
+            sust_leases: 25_000_000,
+            credits: 85_000_000,
+            nonsust_capex: 150_000_000,
+            nonsust_expl: 40_000_000,
+        },
+        SyntheticMonthBook {
+            month_num: 2,
+            period: "FY2027-P02",
+            sold_oz: 12_500,
+            mining: 1_025_000_000,
+            ga: 135_000_000,
+            royalties: 80_000_000,
+            tcr: 55_000_000,
+            sust_capex: 260_000_000,
+            sust_strip: 115_000_000,
+            sust_leases: 30_000_000,
+            credits: 95_000_000,
+            nonsust_capex: 180_000_000,
+            nonsust_expl: 45_000_000,
+        },
+        SyntheticMonthBook {
+            month_num: 3,
+            period: "FY2027-P03",
+            sold_oz: 11_250,
+            mining: 945_000_000,
+            ga: 128_000_000,
+            royalties: 72_000_000,
+            tcr: 51_000_000,
+            sust_capex: 240_000_000,
+            sust_strip: 104_000_000,
+            sust_leases: 27_000_000,
+            credits: 90_000_000,
+            nonsust_capex: 165_000_000,
+            nonsust_expl: 37_500_000,
+        },
     ];
 
     let gold_share = ExactQty::new(72, 100).unwrap();
@@ -573,7 +579,7 @@ fn test_gate_bull_02_synthetic_fa_book_reproduces_aisc_variants_to_one_cent() {
     let mut qtr_gross_cents = 0_i128;
     let mut qtr_aic_cents = 0_i128;
 
-    for (
+    for SyntheticMonthBook {
         month_num,
         period,
         sold_oz,
@@ -587,7 +593,7 @@ fn test_gate_bull_02_synthetic_fa_book_reproduces_aisc_variants_to_one_cent() {
         credits,
         nonsust_capex,
         nonsust_expl,
-    ) in months
+    } in months
     {
         let total_debits = mining
             + ga
@@ -848,10 +854,10 @@ fn test_gate_bull_02_synthetic_fa_book_reproduces_aisc_variants_to_one_cent() {
         let r_aic = eval_variant("aic@wgc-2018", None);
         let r_2013 = eval_variant("aisc@wgc-2013", None);
 
-        let byprod_rate = r_byprod.cost().claim.value.usd_per_unit;
-        let coprod_rate = r_coprod.cost().claim.value.usd_per_unit;
-        let aic_rate = r_aic.cost().claim.value.usd_per_unit;
-        let legacy_rate = r_2013.cost().claim.value.usd_per_unit;
+        let byprod_rate = r_byprod.cost().claim().value.usd_per_unit;
+        let coprod_rate = r_coprod.cost().claim().value.usd_per_unit;
+        let aic_rate = r_aic.cost().claim().value.usd_per_unit;
+        let legacy_rate = r_2013.cost().claim().value.usd_per_unit;
 
         // Exact rational match ($0.00/oz error, strictly within $0.01/oz GATE-BULL-02 tolerance).
         assert_eq!(byprod_rate, expected_byprod, "{period} by-product AISC");
@@ -862,7 +868,7 @@ fn test_gate_bull_02_synthetic_fa_book_reproduces_aisc_variants_to_one_cent() {
             "{period} wgc-2013 AISC (ex-leases)"
         );
         assert_eq!(
-            r_2013.cost().claim.value.superseded_by.as_deref(),
+            r_2013.cost().claim().value.superseded_by.as_deref(),
             Some("aisc@wgc-2018"),
             "INV-013: wgc-2013 retains supersession pointer"
         );
@@ -944,7 +950,7 @@ fn test_gate_bull_02_synthetic_fa_book_reproduces_aisc_variants_to_one_cent() {
     ];
     let q_receipt = claims::evaluate(&registry, &q_inputs).expect("Q1 aggregate AISC");
     assert_eq!(
-        q_receipt.claim.value.usd_per_unit,
+        q_receipt.claim().value.usd_per_unit,
         ExactQty::new(qtr_byprod_cents, 100 * qtr_sold_oz).unwrap()
     );
     assert!(qtr_aic_cents > qtr_byprod_cents);
