@@ -20,6 +20,7 @@ use fmine_registry::toml_subset::parse_subset;
 use fmine_time::ValidTime;
 use fmine_units::ExactQty;
 
+use super::worksheet::markdown_text;
 use crate::inventory::{
     BalanceScope, put_source_envelope,
     worksheet::{bad, declared, exact, fields, get, integer, quantity, quoted},
@@ -38,6 +39,7 @@ pub const ROBOT_DOCS_JSON: &str = concat!(
     "\"correlations\":\"[[correlation]] left,right,value; ALL unordered pairs including diagonals and explicit zeros, keys <stream>/wet_mass|moisture|assay\",",
     "\"units\":\"mass_unit=kg, fraction_unit=mass_fraction, moisture_basis=water_over_wet_mass, assay_basis=total_element/all_non_water_dry_matter\",",
     "\"admission\":\"Every declaration flag is explicitly true; positive wet mass, water fraction in [0,1), dry elemental fraction in [0,1], exact conditional physical endpoint stocks\",",
+    "\"optional_screen\":\"max_standardized_measurement_residual is a positive finite absolute limit in submitted measurement standard uncertainties. Equality passes, and exceeding coordinates are retained with the fit even when admission is refused.\",",
     "\"solver\":\"Full covariance, analytic nonlinear raw likelihood, linear extensive conservation, physical-domain merit line search; 1-128 iterations, information-scaled KKT and step tolerance 1e-9\",",
     "\"output\":\"Original bytes/Claims, nominal exact imbalance, fitted D/W/E, derived observations, complete local kg2 covariance, raw standardized residuals, objective, convergence audits and refusal diagnostics\",",
     "\"example\":\"tests/plant/raw_balance.toml\"}"
@@ -64,6 +66,7 @@ struct Parsed {
     correlation: Vec<f64>,
     tolerance: f64,
     limit: f64,
+    measurement_limit: Option<f64>,
     iterations: usize,
 }
 
@@ -103,9 +106,53 @@ pub struct WorksheetResult {
     source: Claim<String>,
     parsed: Parsed,
     diagnostics: Option<RawBalanceSummary>,
+    measurement_screen: Option<MeasurementScreen>,
     claim: Option<Claim<RawBalanceSummary>>,
     refusal: Option<Refusal>,
     digest: String,
+}
+
+struct MeasurementScreen {
+    limit: f64,
+    checked: usize,
+    exceeded: Vec<(String, f64)>,
+}
+
+impl MeasurementScreen {
+    fn evaluate(limit: f64, result: &RawBalanceSummary) -> Self {
+        let residuals = &result.standardized_measurement_residuals;
+        let exceeded = result
+            .streams
+            .iter()
+            .flat_map(|stream| CHANNELS.map(|channel| (&stream.id, channel)))
+            .zip(residuals.iter().copied())
+            .filter(|(_, residual)| residual.abs() > limit)
+            .map(|((stream, channel), residual)| (format!("{stream}/{channel}"), residual))
+            .collect();
+        Self {
+            limit,
+            checked: residuals.len(),
+            exceeded,
+        }
+    }
+
+    fn to_json(&self) -> String {
+        let exceeded = self
+            .exceeded
+            .iter()
+            .map(|(coordinate, residual)| {
+                format!(
+                    "{{\"coordinate\":{},\"standardized_residual\":{residual}}}",
+                    quoted(coordinate)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        format!(
+            "{{\"absolute_limit\":{},\"checked\":{},\"exceeded\":[{exceeded}]}}",
+            self.limit, self.checked,
+        )
+    }
 }
 
 impl WorksheetResult {
@@ -164,8 +211,16 @@ impl WorksheetResult {
             })
             .collect::<Vec<_>>()
             .join(",");
+        let screen = self.parsed.measurement_limit.map_or_else(String::new, |_| {
+            format!(
+                ",\"measurement_screen\":{}",
+                self.measurement_screen
+                    .as_ref()
+                    .map_or_else(|| "null".into(), MeasurementScreen::to_json)
+            )
+        });
         format!(
-            "{{\"schema\":\"fmine.plant-raw-balance-result.v1\",\"receipt_digest\":{},\"source_claim_id\":{},\"source_bytes\":{},\"sources\":[{}],\"inputs\":[{}],\"observation_order\":\"canonical stream; wet_mass,moisture,assay\",\"correlation\":{},\"diagnostics\":{},\"admitted_claim\":{},\"refusal\":{},\"no_claim\":{}}}",
+            "{{\"schema\":\"fmine.plant-raw-balance-result.v1\",\"receipt_digest\":{},\"source_claim_id\":{},\"source_bytes\":{},\"sources\":[{}],\"inputs\":[{}],\"observation_order\":\"canonical stream; wet_mass,moisture,assay\",\"correlation\":{},\"diagnostics\":{},\"admitted_claim\":{},\"refusal\":{}{screen},\"no_claim\":{}}}",
             quoted(&self.digest),
             quoted(&self.source.claim_id.to_string()),
             quoted(&self.source.value),
@@ -183,14 +238,18 @@ impl WorksheetResult {
     pub fn to_markdown(&self) -> String {
         let mut out = String::from("# Raw-measurement plant reconciliation\n\n");
         if let Some(r) = &self.refusal {
-            out.push_str(&format!("**Refused: {}** — {}\n\n", r.code, r.what));
+            out.push_str(&format!(
+                "**Refused: {}** — {}\n\n",
+                r.code,
+                markdown_text(&r.what)
+            ));
         }
         if let Some(s) = &self.diagnostics {
             out.push_str("| Stream | Direction | Dry kg | H2O kg | Element kg | Derived dry fraction |\n|---|---|---:|---:|---:|---:|\n");
             for row in &s.streams {
                 out.push_str(&format!(
                     "| {} | {} | {} | {} | {} | {} |\n",
-                    row.id,
+                    markdown_text(&row.id),
                     row.direction,
                     row.dry_kg.value(),
                     row.water_kg.value(),
@@ -202,6 +261,24 @@ impl WorksheetResult {
                 "\nStandardized misfit: {}. Iterations: {}. KKT residual: {}.\n\n",
                 s.standardized_misfit, s.iterations, s.relative_stationarity
             ));
+        }
+        if let Some(screen) = &self.measurement_screen {
+            out.push_str(&format!(
+                "\nPer-measurement absolute limit {} in submitted standard uncertainties. Checked {} observations. {} exceeded the limit.\n",
+                screen.limit, screen.checked, screen.exceeded.len()
+            ));
+            if !screen.exceeded.is_empty() {
+                out.push_str("\n| Observation | Signed standardized residual |\n|---|---:|\n");
+                for (coordinate, residual) in &screen.exceeded {
+                    out.push_str(&format!(
+                        "| {} | {} |\n",
+                        markdown_text(coordinate),
+                        residual
+                    ));
+                }
+            }
+        } else if self.parsed.measurement_limit.is_some() {
+            out.push_str("\nPer-measurement screening was unavailable without a fitted result.\n");
         }
         out.push_str(&format!("Receipt: {}.\n\n{}\n", self.digest, NO_CLAIM));
         out
@@ -297,7 +374,12 @@ fn parse(text: &str) -> Result<Parsed> {
         "max_standardized_misfit",
         "max_iterations",
     ];
-    let top = fields(&doc.top, &required, &[], 1)?;
+    let top = fields(
+        &doc.top,
+        &required,
+        &["max_standardized_measurement_residual"],
+        1,
+    )?;
     for (key, expected) in [
         ("schema", SCHEMA),
         ("mass_unit", "kg"),
@@ -369,6 +451,20 @@ fn parse(text: &str) -> Result<Parsed> {
     let closing = stock("closing")?;
     let tolerance = number(get(&top, "balance_tolerance_kg")?)?;
     let limit = number(get(&top, "max_standardized_misfit")?)?;
+    let measurement_limit = top
+        .get("max_standardized_measurement_residual")
+        .copied()
+        .map(|value| {
+            let limit = number(value)?;
+            if limit <= 0.0 {
+                return Err(bad(
+                    value.1,
+                    "max_standardized_measurement_residual must be positive",
+                ));
+            }
+            Ok(limit)
+        })
+        .transpose()?;
     let iterations = get(&top, "max_iterations")?
         .0
         .parse::<usize>()
@@ -499,6 +595,7 @@ fn parse(text: &str) -> Result<Parsed> {
         correlation,
         tolerance,
         limit,
+        measurement_limit,
         iterations,
     })
 }
@@ -685,8 +782,11 @@ pub fn evaluate(text: &str, source: &SourceAnchor) -> Result<WorksheetResult> {
         "complete source-bound raw observations, fixed endpoint stocks, error model and policy"
             .into(),
     );
-    let (diagnostics, refusal) = match solve(&parsed) {
+    let (diagnostics, measurement_screen, refusal) = match solve(&parsed) {
         Ok(result) => {
+            let screen = parsed
+                .measurement_limit
+                .map(|limit| MeasurementScreen::evaluate(limit, &result));
             let refusal = (result.standardized_misfit > parsed.limit).then(|| {
                 Refusal::new(
                     RefusalCode::Conservation101,
@@ -695,10 +795,20 @@ pub fn evaluate(text: &str, source: &SourceAnchor) -> Result<WorksheetResult> {
                         result.standardized_misfit, parsed.limit
                     ),
                 )
+            }).or_else(|| {
+                let screen = screen.as_ref()?;
+                let (coordinate, residual) = screen.exceeded.first()?;
+                Some(Refusal::new(
+                    RefusalCode::Conservation101,
+                    format!(
+                        "raw measurement {coordinate} adjustment {residual} exceeds declared absolute limit {}",
+                        screen.limit,
+                    ),
+                ))
             });
-            (Some(result), refusal)
+            (Some(result), screen, refusal)
         }
-        Err(r) => (None, Some(r)),
+        Err(r) => (None, None, Some(r)),
     };
     let mut encoder = Encoder::new_frame(*b"RBLN", 1);
     put_source_envelope(&mut encoder, &source, 0);
@@ -710,6 +820,9 @@ pub fn evaluate(text: &str, source: &SourceAnchor) -> Result<WorksheetResult> {
     if let Some(r) = &refusal {
         encoder.put_str(r.code);
         encoder.put_str(&r.what);
+    }
+    if let Some(screen) = &measurement_screen {
+        encoder.put_str(&screen.to_json());
     }
     let digest = blake3_hash(&encoder.finish()).to_hex();
     let claim = if refusal.is_none() {
@@ -727,6 +840,7 @@ pub fn evaluate(text: &str, source: &SourceAnchor) -> Result<WorksheetResult> {
         source,
         parsed,
         diagnostics,
+        measurement_screen,
         claim,
         refusal,
         digest,

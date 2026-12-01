@@ -153,6 +153,38 @@ fn rejected_raw_fit_keeps_diagnostics_and_never_admits_a_claim() {
 }
 
 #[test]
+fn raw_command_names_the_assay_adjustment_that_exceeds_the_measurement_limit() {
+    let worksheet = format!("max_standardized_measurement_residual = \"0.5\"\n{WORKSHEET}");
+    let (code, value, _) = run(&scratch(&worksheet));
+    assert_ne!(code, 0);
+    assert_eq!(
+        at(&value, &["refusal", "code"]).as_str(),
+        Some("FMINE-REF-101")
+    );
+    let payload = at(&value, &["payload"]);
+    assert_eq!(at(payload, &["admitted_claim"]), &Json::Null);
+    assert_eq!(
+        at(payload, &["source_bytes"]).as_str(),
+        Some(worksheet.as_str())
+    );
+    assert!(
+        (at(payload, &["diagnostics", "standardized_misfit"])
+            .f64()
+            .unwrap()
+            - 0.818625)
+            .abs()
+            < 1e-9
+    );
+    let screen = at(payload, &["measurement_screen"]);
+    assert_eq!(at(screen, &["absolute_limit"]).f64(), Some(0.5));
+    assert_eq!(at(screen, &["checked"]).i64(), Some(6));
+    let exceeded = at(screen, &["exceeded"]).as_array().unwrap();
+    assert_eq!(exceeded.len(), 1);
+    assert_eq!(at(&exceeded[0], &["coordinate"]).as_str(), Some("feed/assay"));
+    assert!((at(&exceeded[0], &["standardized_residual"]).f64().unwrap() + 0.8).abs() < 1e-7);
+}
+
+#[test]
 fn raw_reconciliation_has_real_command_docs_and_markdown() {
     let output = Command::new(env!("CARGO_BIN_EXE_fmine"))
         .arg("robot-docs")

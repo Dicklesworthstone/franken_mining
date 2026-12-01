@@ -284,7 +284,7 @@ struct DryMassBridge {
     markdown: String,
 }
 
-fn markdown_text(value: &str) -> String {
+pub(super) fn markdown_text(value: &str) -> String {
     let mut out = String::new();
     for ch in value.chars() {
         match ch {

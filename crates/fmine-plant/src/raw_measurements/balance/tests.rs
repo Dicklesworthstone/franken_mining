@@ -181,6 +181,55 @@ fn rejection_retains_originals_and_diagnostics_without_an_admitted_claim() {
     assert_eq!(result.source_claim().value, text);
 }
 
+fn with_measurement_limit(limit: &str) -> String {
+    format!("max_standardized_measurement_residual = \"{limit}\"\n{FIXTURE}")
+}
+
+#[test]
+fn measurement_screen_retains_every_exceeded_coordinate_and_the_unchanged_fit() {
+    let reference = run(FIXTURE);
+    assert!(!reference.to_json().contains("\"measurement_screen\""));
+    let text = with_measurement_limit("0.2");
+    let result = run(&text);
+    assert_eq!(result.refusal().unwrap().code, "FMINE-REF-101");
+    assert!(result.refusal().unwrap().what.contains("feed/assay"));
+    assert!(result.admitted_claim().is_none());
+    assert_eq!(result.diagnostics(), reference.diagnostics());
+    assert_eq!(result.source_claim().value, text);
+    let screen = result.measurement_screen.as_ref().unwrap();
+    assert_eq!(screen.checked, 6);
+    assert_eq!(screen.exceeded.len(), 2);
+    for ((coordinate, actual), (expected_id, expected_value)) in screen
+        .exceeded
+        .iter()
+        .zip([("feed/assay", -0.8), ("product/assay", 0.4)])
+    {
+        assert_eq!(coordinate, expected_id);
+        near(*actual, expected_value, 1e-7);
+        assert!(result.to_markdown().contains(coordinate));
+    }
+
+    let exact_limit = admitted(&reference).standardized_measurement_residuals[2].abs();
+    let result = run(&with_measurement_limit(&exact_limit.to_string()));
+    assert_eq!(admitted(&result), admitted(&reference));
+    assert_ne!(result.digest(), reference.digest());
+    assert!(result.measurement_screen.unwrap().exceeded.is_empty());
+}
+
+#[test]
+fn measurement_screen_requires_a_positive_finite_limit_and_a_fitted_result() {
+    for limit in ["0", "-1", "NaN", "inf", "1e-500"] {
+        let text = with_measurement_limit(limit);
+        assert!(evaluate(&text, &source(&text)).is_err(), "{limit}");
+    }
+    let text =
+        with_measurement_limit("0.2").replace("max_iterations = \"128\"", "max_iterations = \"1\"");
+    let result = run(&text);
+    assert!(result.refusal().is_some());
+    assert!(result.diagnostics().is_none());
+    assert!(result.to_json().contains("\"measurement_screen\":null"));
+}
+
 #[test]
 fn unsupported_bases_incomplete_covariance_and_source_tampering_refuse() {
     for text in [

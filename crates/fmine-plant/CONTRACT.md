@@ -1102,6 +1102,12 @@ covariance and convergence diagnostics. A declared misfit failure retains diagno
 refusal but no admitted result Claim. Solver failure retains the source and refusal without
 inventing a fitted result. Output Claims remain Assumed, Internal and uncalibrated.
 
+The optional `max_standardized_measurement_residual` sets a positive finite absolute limit
+in submitted measurement standard uncertainties. The screen reports each exceeded
+`stream/channel` and signed residual, retains the unchanged fit and source, and withholds
+admission even if the aggregate objective passes. Equality passes. This is an operator
+threshold on adjustment size. It supplies no calibrated per-measurement significance test.
+
 The result is conditional and locally stationary. Gauss–Newton tangent covariance is a first-order
 approximation, not a nonlinear posterior or confidence region; the objective has no supplied exact
 chi-square law. No global optimum, active-inequality solver, missing-sensor inference, bias attribution
