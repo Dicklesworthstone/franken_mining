@@ -2920,6 +2920,29 @@ result. Refused fitted candidates retain diagnostics without an admitted Claim. 
 nonmutating, registered under Crucible and available in robot-docs with all required units,
 basis declarations, raw correlations and solver limits. Existing plant commands are unchanged.
 
+### Matched sampler/reference differential audit
+
+DESIGN (BD-178): `plant sampler-audit --input FILE` reads one bounded, SHA-256-bound
+`fmine.plant-sampler-audit.v1` worksheet and delegates to `fmine_plant::measurements::sampler`.
+It requires 2–64 distinct matched lots with identical measurand and dry basis, exact mass-fraction
+assays, and every unordered entry of the full positive-definite raw covariance in fraction².
+Same-lot pairing, distinct lots, constant additive difference and known Gaussian error covariance
+are explicit declarations. No omitted covariance becomes zero and neither instrument is noiseless.
+
+The existing numerical propagation and reconciliation owners compute the paired covariance and
+common-difference GLS fit. Source-bound Claims retain both measurements, full covariance,
+per-pair residuals, exact descriptive moments, conditional variance/standard error/95% normal
+interval and chi-square with n−1 degrees of freedom. Negative GLS weights are valid; residual
+scatter does not rescale the supplied covariance. A failed supplied diagnostic limit retains
+all evidence and diagnostics without an admitted Claim. No physical offset is clamped.
+
+Outputs remain Assumed/Internal and conditional on the declared model. The difference is
+sampler minus reference; it neither identifies absolute sampler bias nor separates sampler
+precision. It does not fit an error model, qualify a sampling system or apply corrections.
+Robot documentation and the nonmutating Crucible verb expose the complete worksheet contract.
+The synthetic known answers and refusal controls live in the sampler kernel tests and
+`xtask/tests/plant_sampler.rs`.
+
 ### Spatial mining-front assessment
 
 DESIGN (BD-051, BD-311; plan §10.4): `forecast spatial-monitor --input FILE` reads a bounded,

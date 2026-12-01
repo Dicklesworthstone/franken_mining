@@ -161,8 +161,9 @@ reconciliation of fully measured carrier and elemental totals, plus identifiable
 streams with measured endpoint stocks (§17), and identifiable unmeasured endpoint stocks (§22),
 including cross-element, cross-stream and inventory covariance. Bounded single-boundary multi-period
 linear inventory reconciliation is now available (§23). Nonlinear uncertainty propagation,
-general R2 temporal/bias models, sensor bias estimation, plant error-model
-calibration and full P754 reconciliation remain.
+general R2 temporal/bias models, absolute sensor-bias identification, learned plant error-model
+calibration and full P754 reconciliation remain. The bounded matched sampler/reference audit in §26
+estimates a differential offset under a supplied covariance; it does not identify absolute sampler bias.
 BD-287 now has source-bound, versioned nominal recovery-card evaluation (§18), with declared joint
 input populations propagated per realization (§20); report ingestion, source-box qualification,
 fitting and calibration remain. BD-313 now has source-bound forward RTD
@@ -1158,3 +1159,43 @@ The basis is bound into their source identity and travels with the estimate for 
 The pinned Veladero Table 13-3 replay (E275) opens with the observed 2013 year-end balance and
 checks the four subsequent years. It uses the disclosed recoverable placements, so the inferred
 physical ultimate recovery does not enter the book formula.
+
+### 26. Matched sampler/reference bias and precision audit (DESIGN; BD-178)
+
+`measurements::sampler::evaluate` admits a source-bound `fmine.plant-sampler-audit.v1` worksheet
+with 2–64 distinct matched physical lots, one element/measurand and one explicitly named dry basis.
+Assays use exact mass fractions. Both source locators and the matched physical interval are retained
+for every pair. Completeness, matched support and a constant additive sampler-minus-reference
+difference are explicit assumptions. The full raw observation covariance must be positive definite;
+every unordered coordinate pair, including zero cross terms, must be supplied. A reference is never
+silently treated as exact or independent of the sampler or other reference measurements.
+
+For exact differences d, the K0 covariance owner computes C = D V Dᵀ. The existing constrained-WLS
+owner fits one common difference by imposing d₀ = d₁ = … = dₙ₋₁. This is the GLS estimate
+b = (1ᵀ C⁻¹ d)/(1ᵀ C⁻¹ 1), with conditional variance 1/(1ᵀ C⁻¹ 1). Original differences remain
+unchanged; valid correlated GLS weights can put b outside their range. A fitted difference outside
+the physical interval [−1,1] retains the unclamped diagnostics and refuses (`FMINE-REF-109`) without
+admitting a result Claim. No clipping, omitted pairs, variance rescaling or automatic correction of
+production observations occurs.
+
+The receipt reports typed offsets and squared-offset covariance, conditional standard error and a
+95% normal interval, each pair's residual and declared difference SD, plus the exact descriptive
+paired mean and sample variance. Under the declared joint Gaussian error model, residual χ² has
+n−1 degrees of freedom. Exceeding the supplied χ² limit retains all source data and diagnostics but
+withholds the result Claim (`FMINE-REF-201`). Numerical/covariance failure retains the admitted input
+without fabricated diagnostics (`207`). Incompatible units (`107`), physical fractions (`109`),
+reused comparison identities (`104`), malformed declarations (`506`) and source-digest mismatches
+(`505`) refuse. Exact-to-binary64 conversion is checked against a one-millionth-SD budget.
+
+The receipt binds submitted bytes, scope, error assumptions, source locators, full covariance and
+diagnostics. Its optional result is parent-linked, at most `Estimated`, and remains `Assumed`,
+`Internal` and uncalibrated. The conditional interval does not establish empirical coverage.
+Differential paired dispersion cannot separate sampler precision from reference precision or their
+covariance. Absolute sampler calibration, learned error models and site qualification remain open.
+
+The synthetic fixture `tests/plant/sampler_audit.toml` yields C = 10⁻⁶·[[4.5,3.5],[3.5,11]],
+b = 9/4250, variance = 149/34,000,000 and χ² = 2/17 by an independent two-pair GLS calculation.
+`measurements::sampler::tests` covers these answers, shared-reference uncertainty, signed offsets,
+invalid covariance, failed statistical policy, source/support admission and the 64-pair bound.
+`crates/xtask/tests/plant_sampler.rs` exercises the registered `plant sampler-audit` command and its
+source-preserving success and refusal envelopes. The no-authority flags remain false.

@@ -1126,6 +1126,31 @@ Negative fitted stocks or flows and failed diagnostic limits retain investigatio
 admitted result. These conditional calculations do not fit the kernel, identify sensor bias, qualify a
 real plant or establish calibrated recovery.
 
+### Audit matched sampler and reference measurements
+
+`plant sampler-audit` estimates a common additive sampler-minus-reference difference across
+matched physical lots, retaining the uncertainty in both measurements:
+
+```bash
+cargo run -p fmine-cli -- plant sampler-audit --input tests/plant/sampler_audit.toml --json
+```
+
+The synthetic worksheet names the sampler, reference protocol, element, measurand and dry basis.
+It supplies 2–64 distinct matched lots, exact mass-fraction assays and every entry of the full raw
+error covariance, including declared zeros. The calculation carries sampler/reference and cross-lot
+correlations into the paired differences before fitting a common difference by generalized least
+squares. It never silently assumes an exact reference or independent errors.
+
+For the supplied two-lot example, the fitted difference is **9/4250 mass fraction**, with conditional
+variance **149/34,000,000 fraction²** and a chi-square diagnostic of **2/17**. The report includes each
+source pair, covariance, adjustment, exact descriptive statistics, standard error and conditional
+95% normal interval. A failed supplied diagnostic policy retains the evidence without an admitted
+result. Correlation may legitimately give negative GLS weights.
+
+This is an Assumed/Internal differential audit under a declared constant difference and known
+Gaussian covariance. It does not isolate absolute sampler bias or sampler precision, learn an
+error model, qualify a site, or apply a correction automatically.
+
 ### Calculate grinding energy and throughput across joint scenarios
 
 `plant grinding` evaluates a declared Bond model at processing-blend support:

@@ -513,6 +513,12 @@ mutates_authority = false
 description = "Audit lab-versus-plant bias and earlier-lot-only historical coverage over a pinned recovery table"
 
 [[verb]]
+path = "plant sampler-audit"
+subsystem = "Crucible"
+mutates_authority = false
+description = "Assess source-bound matched sampler/reference differences under an explicit joint measurement covariance without applying a correction"
+
+[[verb]]
 path = "plant rtd"
 subsystem = "Crucible"
 mutates_authority = false
