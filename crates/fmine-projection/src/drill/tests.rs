@@ -1,6 +1,6 @@
 //! The drill projection store against a single-threaded reference (INT-FSQL-001 criterion 1): seeded campaigns of
-//! collars, surveys and intervals, committed to an L0 ledger under `drill_law`, with supersessions that move
-//! collars, move surveys and intervals between holes and make holes undesurveyable and desurveyable again.
+//! collars, surveys and intervals, committed to an L0 ledger under `drill_law`. Supersessions move collars and
+//! surveys, relog intervals on their original holes and make holes undesurveyable and desurveyable again.
 //!
 //! The reference recomputes every box from the current records after each batch; the store updates only what a
 //! batch touches. They must agree on every record, interval row, box (bit for bit), unlocated hole, R-tree row,
@@ -232,9 +232,18 @@ impl Campaign {
             let h = *rng.pick(&collared);
             let fresh = match rng.below(10) {
                 0..=2 => DrillRecord::Survey(survey(h, rng.below(STATIONS), rng)),
-                3..=7 => DrillRecord::Interval(interval(rng.below(INTERVALS), h, rng)),
+                3..=7 => {
+                    let mut iv = interval(rng.below(INTERVALS), h, rng);
+                    let key = record_key(RecordKind::Interval, &iv.interval_id);
+                    if let Some(prior) = held.get(&key)
+                        && let DrillRecord::Interval(old) = &prior.version.record
+                    {
+                        iv.hole_id.clone_from(&old.hole_id);
+                    }
+                    DrillRecord::Interval(iv)
+                }
                 8 => DrillRecord::Collar(collar(h, rng)),
-                // Move a recorded survey or interval to hole `h`.
+                // Move a recorded survey to hole `h` or correct an interval's depths on its original hole.
                 _ => match held.values().map(|v| &v.version.record).find(|r| {
                     matches!(r, DrillRecord::Survey(_) | DrillRecord::Interval(_))
                         && rng.below(4) == 0
@@ -247,7 +256,8 @@ impl Campaign {
                         })
                     }
                     Some(DrillRecord::Interval(iv)) => DrillRecord::Interval(Interval {
-                        hole_id: hole_id(h),
+                        from_mm: iv.from_mm + 500,
+                        to_mm: iv.to_mm + 500,
                         ..iv.clone()
                     }),
                     _ => continue,
@@ -1027,10 +1037,9 @@ fn lab_paperwork(dispatch_id: &str, certificate_id: &str, sample_ids: &[&str]) -
     ]
 }
 
-/// A hole's records follow their parents. Moving an interval takes the samples that start on it, and their results,
-/// to its new hole; a sample relinked to an interval of another hole takes its results there. After each batch a
-/// whole store and a store of one or three shards answer as the definition does for every hole, one never recorded
-/// included, and the ids below say what moved.
+/// A relog stays with its original hole and a sample relinked to an interval of another hole takes its results
+/// there. After each batch a whole store and a store of one or three shards answer as the definition does for
+/// every hole, one never recorded included, and the ids below say what moved.
 #[test]
 fn test_a_holes_records_follow_their_intervals_and_samples() {
     assert_lab_campaign(DrillStore::open_in_memory().unwrap(), "whole store");
@@ -1077,14 +1086,20 @@ fn assert_lab_campaign<S: Projector + Answers>(store: S, context: &str) {
     later.push(DrillRecord::Sample(lab_sample("P6", &["I6"])));
     later.push(DrillRecord::AssayResult(lab_result("R6", "P6", "D2", "C2")));
     later.extend(lab_paperwork("D2", "C2", &["P6"]));
-    let moved = iv("I1", 1, 0, 1_000);
+    let relog = iv("I1", 0, 0, 900);
     let batches: Vec<Vec<Change>> = vec![
         first.into_iter().map(Change::Put).collect(),
-        // I1 moves to H1, taking P1 and R1.
-        vec![Change::Supersede {
-            record: DrillRecord::Interval(moved),
-            reason: "relogged onto H1".to_string(),
-        }],
+        // I1 stays on H0 after relogging. The sample sheet correction puts P1 and R1 on H1.
+        vec![
+            Change::Supersede {
+                record: DrillRecord::Interval(relog),
+                reason: "logged depth corrected".to_string(),
+            },
+            Change::Supersede {
+                record: DrillRecord::Sample(lab_sample("P1", &["I5"])),
+                reason: "sample sheet corrected".to_string(),
+            },
+        ],
         // P2 is relinked to I5 on H1, taking R2, and gains a copper result. (A result cannot be corrected onto
         // another sample: `drill_law` refuses it.)
         vec![
