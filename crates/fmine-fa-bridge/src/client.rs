@@ -1959,7 +1959,10 @@ case "$(cat)" in
         {
             use std::os::unix::fs::PermissionsExt as _;
 
+            use ed25519_dalek::SigningKey;
             use fmine_runtime::region::NodeRegion;
+
+            use crate::outbox::{OutboxError, ReplayOutcome, replay_reviewed_plan};
 
             let root = std::env::temp_dir().join(format!(
                 "fmine-fa-reviewed-commit-{}-{}",
@@ -1972,10 +1975,34 @@ case "$(cat)" in
             std::fs::create_dir(&root).unwrap();
             let executable = root.join("fa-fixture");
             let calls = root.join("fa-fixture.calls");
+            let reads = root.join("fa-fixture.reads");
             // Synthetic IPC fixture: tests argv, exact transport bytes, and reply handling.
             let refusal = std::str::from_utf8(stale).unwrap();
+            let absent = format!(
+                r#"{{"v":1,"event":"entry","book":"{native_book}","coordinate":{{"branch":"trunk","known_at":7}},"data":{{"vid":"{vid:032x}","found":false}}}}"#,
+            );
+            let present = format!(
+                r#"{{"v":1,"event":"entry","book":"{native_book}","coordinate":{{"branch":"trunk","known_at":9}},"data":{{"vid":"{vid:032x}","found":true,"class":"Original","effective_date":"2026-03-31","proposal_digest":"{proposal_digest}","entry_digest":"{entry_digest}","recorded_at":8}}}}"#,
+            );
+            let conflict = present.replace(&proposal_digest.to_string(), &"08".repeat(32));
+            let outdated = absent.replace(r#""known_at":7"#, r#""known_at":6"#);
             let script = format!(
                 r#"#!/bin/sh
+if [ "$2" = entry ]; then
+  [ "$#" -eq 10 ] && [ "$1" = --json ] && [ "$3" = show ] && [ "$4" = '{vid:032x}' ] &&
+    [ "$5" = --book ] && [ "$6" = '/synthetic book' ] && [ "$7" = --via ] && [ "$8" = fad ] &&
+    [ "$9" = --token ] && [ "${{10}}" = '/synthetic token file' ] && [ -z "$(cat)" ] || exit 1
+  printf '%s\n' read >> "$0.reads" || exit 1
+  case "$(wc -l < "$0.reads" | tr -d ' ')" in
+    1) printf '%s\n' '{absent}' ;;
+    2) printf '%s\n' '{present}' ;;
+    3) printf '%s\n' '{conflict}' ;;
+    4) printf '%s\n' '{outdated}' ;;
+    *) exit 1 ;;
+  esac
+  exit 0
+fi
+test -f "$0.reads" || exit 1
 printf '%s\n' called >> "$0.calls" || exit 1
 [ "$#" -eq 10 ] && [ "$1" = --json ] && [ "$2" = commit ] && [ "$3" = --book ] &&
   [ "$4" = '/synthetic book' ] && [ "$5" = --via ] && [ "$6" = fad ] &&
@@ -1995,8 +2022,9 @@ esac
             let cx = Cx::ambient_root()
                 .open::<NodeRegion>()
                 .open::<FinanceBridgeRegion>();
+            let signer = SigningKey::from_bytes(&[83; 32]);
             let (recovered_draft, recovered_plan) =
-                check_reviewed_plan_restarts(&cx, &root, &book, &draft, &plan);
+                check_reviewed_plan_restarts(&cx, &root, &book, &draft, &plan, &signer);
             let directory = Path::new("/synthetic book");
             let daemon = FaDaemon::token_bound(
                 &executable,
@@ -2025,6 +2053,48 @@ esac
                 assert!(matches!(result, Err(FaClientError::Admission(_))));
             }
             assert!(!calls.exists());
+            let restart = root.join("restart");
+            let replay = |approved| {
+                replay_reviewed_plan(
+                    &cx,
+                    &restart,
+                    &book,
+                    &batch.idempotency_key,
+                    &signer.verifying_key(),
+                    approved,
+                    &daemon,
+                )
+            };
+            assert!(matches!(
+                replay(Digest32([0; 32])),
+                Err(OutboxError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound
+            ));
+            assert!(!reads.exists());
+            assert_eq!(
+                replay(checkpoint).unwrap(),
+                ReplayOutcome::Submitted(receipt)
+            );
+            assert_eq!(
+                replay(checkpoint).unwrap(),
+                ReplayOutcome::Existing(EntryReadback {
+                    entry_vid: vid,
+                    known_at: 9,
+                    entry: Some(MatchingEntry {
+                        entry_digest,
+                        recorded_at: 8,
+                    }),
+                })
+            );
+            assert!(matches!(
+                replay(checkpoint),
+                Err(OutboxError::Intent(FaClientError::Admission(_)))
+            ));
+            assert!(matches!(
+                replay(checkpoint),
+                Err(OutboxError::Intent(FaClientError::Protocol(_)))
+            ));
+            assert_eq!(std::fs::read_to_string(&reads).unwrap().lines().count(), 4);
+            assert_eq!(std::fs::read_to_string(&calls).unwrap().lines().count(), 1);
             let commit = || {
                 recovered_draft.commit_reviewed_via(
                     &cx,
@@ -2034,7 +2104,6 @@ esac
                     checkpoint,
                 )
             };
-            assert_eq!(commit().unwrap(), receipt);
             assert_eq!(commit().unwrap(), repeated);
             assert!(matches!(
                 commit(),
@@ -2058,11 +2127,11 @@ esac
         book: &BookRow,
         draft: &ExternalPostIntent,
         plan: &DryRunPlan,
+        signer: &ed25519_dalek::SigningKey,
     ) -> (ExternalPostIntent, DryRunPlan) {
         use crate::outbox::{OutboxError, load_reviewed_plan, stage_original, stage_reviewed_plan};
         use ed25519_dalek::SigningKey;
 
-        let signer = SigningKey::from_bytes(&[83; 32]);
         let trusted = signer.verifying_key();
         let key = draft.trunk().idempotency_key.as_str();
         let checkpoint = plan.checkpoint_digest();
@@ -2070,7 +2139,7 @@ esac
             stage_reviewed_plan(cx, directory, book, key, &trusted, plan, checkpoint),
             Err(OutboxError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound
         ));
-        stage_original(cx, directory, book, draft, &signer).unwrap();
+        stage_original(cx, directory, book, draft, signer).unwrap();
         assert!(matches!(
             stage_reviewed_plan(cx, directory, book, key, &trusted, plan, Digest32([0; 32])),
             Err(OutboxError::Intent(FaClientError::Admission(_)))
@@ -2082,7 +2151,7 @@ esac
 
         let restart = directory.join("restart");
         std::fs::create_dir(&restart).unwrap();
-        stage_original(cx, &restart, book, draft, &signer).unwrap();
+        stage_original(cx, &restart, book, draft, signer).unwrap();
         let torn = restart.join(path.file_name().unwrap());
         std::fs::write(&torn, &exact[..exact.len() - 1]).unwrap();
         assert!(matches!(

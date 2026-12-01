@@ -16,7 +16,8 @@ use fmine_registry::books::BookRow;
 use fmine_runtime::region::{Cx, FinanceBridgeRegion, Region, RegionKind};
 
 use crate::client::{
-    DryRunPlan, ExternalPostIntent, FaClientError, MAX_REPLY_BYTES, external_slot_period,
+    CommitReceipt, DryRunPlan, EntryReadback, ExternalPostIntent, FaClientError, FaDaemon,
+    MAX_REPLY_BYTES, external_slot_period,
 };
 
 #[derive(Debug)]
@@ -123,6 +124,41 @@ pub fn load_reviewed_plan(
         .restore_plan(book, &response, approved_checkpoint)
         .map_err(OutboxError::Intent)?;
     Ok((draft, plan))
+}
+
+/// A same-key replay either observes the proposal already on the trunk or verifies a commit receipt.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ReplayOutcome {
+    /// The matching entry is present. This observation does not identify what published it.
+    Existing(EntryReadback),
+    /// FA acknowledged the exact reviewed submission, possibly as a native idempotent replay.
+    Submitted(CommitReceipt),
+}
+
+/// Recover a signed Original, then reconcile it with FA before an explicit replay.
+/// `approved_checkpoint` is an independently trusted approval for the exact retained bytes.
+/// An absent entry leads to at most one exact submission. FA checks current authority and
+/// plan freshness. Readback refusal or uncertainty aborts the attempt without a write.
+pub fn replay_reviewed_plan(
+    cx: &Cx<<FinanceBridgeRegion as Region>::Caps>,
+    directory: &Path,
+    book: &BookRow,
+    key: &str,
+    trusted: &VerifyingKey,
+    approved_checkpoint: Digest32,
+    daemon: &FaDaemon<'_>,
+) -> Result<ReplayOutcome, OutboxError> {
+    let (draft, plan) = load_reviewed_plan(cx, directory, book, key, trusted, approved_checkpoint)?;
+    let observation = draft
+        .read_back_via(cx, daemon, book, &plan)
+        .map_err(OutboxError::Intent)?;
+    if observation.entry.is_some() {
+        return Ok(ReplayOutcome::Existing(observation));
+    }
+    draft
+        .commit_reviewed_via(cx, daemon, book, &plan, approved_checkpoint)
+        .map(ReplayOutcome::Submitted)
+        .map_err(OutboxError::Intent)
 }
 
 fn intent_name(key: &str) -> String {

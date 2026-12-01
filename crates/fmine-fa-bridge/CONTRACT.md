@@ -74,6 +74,11 @@ The Bullion accounting bridge (`§21.3`, `ADR-ERP-MIRROR-01`, `bd-l7mc`): enforc
   Staging completes a matching partial record and refuses conflicting bytes. After restart,
   `outbox::load_reviewed_plan` selects the trusted checkpoint and revalidates both records
   before returning the Original and plan for readback or explicit review-bound submission.
+- DESIGN (BD-216). `outbox::replay_reviewed_plan` reloads the approved checkpoint and looks up
+  the exact Original through the configured daemon. A matching entry returns its readback.
+  An absent entry permits at most one submission of the same approved plan through the
+  token-bound daemon. Readback errors prevent submission. The operation preserves an
+  unconfirmed commit response for another reconciliation and never replans or changes the key.
 - Deterministic 12-character RFC 4648 base32 origin `Token`s (`"FM"` + 10 base32 chars = 50 bits of `BLAKE3`) from `issue_token`.
 - `MatchReport` from `match_period` / `match_period_with_attestations`, carrying all 10 `MatchState`s, advisory `Proposal`s, explicit `ReversalLink`s, per-account exact `AccountI2` bridges, and structured JSON debug log lines. No `Claim`s are emitted directly.
 
@@ -114,13 +119,15 @@ Command-planning gate (`FaCommand` / `Refusal`) and deterministic reconciliation
 - The default command entry points use the plan's 120-second debug allowance. Deployment must
   bind the FA executable, book and issued token. Pinned live FA and daemon conformance and enterprise
   deployment remain open (`BD-215`). Signed intent outbox remains open (`BD-216`).
-- Book-level genesis and mode binding, operator key provisioning, and automated outbox replay
-  remain open (`BD-216`). The individual staged record is scoped to an FA-mode Original.
+- Book-level genesis and mode binding, operator key provisioning, replay scheduling, and
+  pinned native crash conformance remain open (`BD-216`). The staged record and explicit
+  replay operation are scoped to one FA-mode Original and a selected approval.
 - Verification of which SAP extract fields and lengths survive in pilot extracts (`OPEN` until pilot extracts exist).
 - Dedicated 1xx refusal number for rule `I3` (`OPEN`, `BD-328`; currently emits active 1xx `FMINE-REF-101`, exit `3`).
 
 ## 11. Public API
-- `outbox::{stage_original, load_original, stage_reviewed_plan, load_reviewed_plan, OutboxError}`
+- `outbox::{stage_original, load_original, stage_reviewed_plan, load_reviewed_plan, replay_reviewed_plan,
+  OutboxError, ReplayOutcome}`
 - Re-exports from `fmine-registry`: `BookRow`, `BooksRegistry`, `LedgerOfRecord`.
 - `automaton::{AutomatonMode, ModeScope, StateKind, StateSpec, TransitionSpec, AutomatonLoadError, PostingAutomaton, ObligationCounts, ObligationLedger, TransitionLogEntry, SlotRuntime, A1Report, POSTING_AUTOMATON_REL_PATH, AUTOMATON_SCHEMA_VERSION, check_a1}`.
 - `trunk_guard::{TrunkChannel, TrunkPostIntent, FaCommand, FA_MAX_IDEMPOTENCY_KEY_BYTES, plan_trunk_post}`.
