@@ -593,6 +593,76 @@ fn wgc_2018_splits_sustaining_costs_growth_and_leases_and_nets_distinct_credits(
 }
 
 #[test]
+fn project_categories_share_one_classification_and_keep_separate_costs() {
+    let lease = r#"
+[[project_cost]]
+id = "plant-expansion"
+cost_kind = "leases"
+usd = "50"
+classification_rule = "aisc@wgc-2018"
+project_kind = "existing_operation"
+uplift_percent = "10"
+months_to_net_cash = "13"
+"#;
+    let text = format!("{PROJECTS}{lease}");
+    let fixture = Fixture::new(&text);
+    let aisc = fixture.ok("aisc@wgc-2018");
+    let aic = fixture.ok("aic@wgc-2018");
+    // Invented control on 100 sold oz: USD 800 operating + 200 sustaining + 400 growth + 50 lease.
+    assert_eq!(string_field(&aisc.payload_json, "usd_per_oz"), "10");
+    assert_eq!(string_field(&aic.payload_json, "usd_per_oz"), "29/2");
+    let payload = fmine_io::omf::json::parse(aic.payload_json.as_bytes()).unwrap();
+    let classifications = payload
+        .get("receipt")
+        .unwrap()
+        .get("summary")
+        .unwrap()
+        .get("project_classifications")
+        .unwrap()
+        .as_array()
+        .unwrap();
+    let mut source_ids = Vec::new();
+    for item in [
+        "capital_expenditure_non_sustaining",
+        "non_sustaining_leases",
+    ] {
+        let result = classifications
+            .iter()
+            .find(|row| row.get("item").and_then(|v| v.as_str()) == Some(item))
+            .unwrap();
+        assert_eq!(
+            result.get("project").unwrap().get("id").unwrap().as_str(),
+            Some("plant-expansion")
+        );
+        source_ids.push(result.get("input_claim_id").unwrap().as_str().unwrap());
+    }
+    assert_ne!(source_ids[0], source_ids[1]);
+
+    fixture.write(&text.replace("months_to_net_cash = \"13\"", "months_to_net_cash = \"12\""));
+    assert_eq!(
+        string_field(&fixture.ok("aisc@wgc-2018").payload_json, "usd_per_oz"),
+        "29/2"
+    );
+
+    for (invalid, reason) in [
+        (format!("{text}{lease}"), "duplicate"),
+        (
+            format!("{PROJECTS}{}", lease.replace("\"13\"", "\"14\"")),
+            "classification assumptions",
+        ),
+        (
+            format!("{text}\n[[cost]]\nitem = \"non_sustaining_leases\"\nusd = \"50\"\n"),
+            "overlaps",
+        ),
+    ] {
+        fixture.write(&invalid);
+        let refusal = fixture.invoke("aic@wgc-2018").refusal.unwrap();
+        assert_eq!(refusal.code, "FMINE-REF-105");
+        assert!(refusal.what.contains(reason), "{}", refusal.what);
+    }
+}
+
+#[test]
 fn exact_gold_plan_cost_replays_the_wgc_mine_d_comparison() {
     // E875 p.10: the prior plan declines from current 200,000 oz to 100,000 oz;
     // the proposed plan produces 150,000 oz. Costs and cash timing below are invented.

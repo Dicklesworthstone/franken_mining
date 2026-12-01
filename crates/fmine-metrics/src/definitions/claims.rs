@@ -102,14 +102,14 @@ pub(super) fn put_scope(enc: &mut Encoder, scope: &Scope) {
 }
 
 impl CostInput {
-    fn key(&self) -> (u8, &str) {
+    fn key(&self) -> (u8, &str, &str) {
         match &self.value {
-            CostValue::Rule { .. } => (0, ""),
-            CostValue::SoldOunces(_) | CostValue::SoldPounds(_) => (1, ""),
-            CostValue::GoldShare(_) | CostValue::CopperShare(_) => (2, ""),
-            CostValue::Line { item, .. } | CostValue::DriverLine { item, .. } => (3, item),
-            CostValue::ProjectLine(project) => (4, &project.id),
-            CostValue::PricedSale(sale) => (5, sale.metal.name()),
+            CostValue::Rule { .. } => (0, "", ""),
+            CostValue::SoldOunces(_) | CostValue::SoldPounds(_) => (1, "", ""),
+            CostValue::GoldShare(_) | CostValue::CopperShare(_) => (2, "", ""),
+            CostValue::Line { item, .. } | CostValue::DriverLine { item, .. } => (3, item, ""),
+            CostValue::ProjectLine(project) => (4, &project.id, project.cost_kind.as_str()),
+            CostValue::PricedSale(sale) => (5, sale.metal.name(), ""),
         }
     }
 
@@ -487,14 +487,29 @@ pub fn evaluate(registry: &MetricRegistry, inputs: &[Claim<CostInput>]) -> Resul
             ));
         }
     }
-    if inputs
-        .windows(2)
-        .any(|pair| pair[0].value.key() == pair[1].value.key())
-    {
-        return Err(bad(
-            RefusalCode::BasisMismatch105,
-            "duplicate rule, sold quantity, allocation, cost item, project id or priced-sale metal",
-        ));
+    for pair in inputs.windows(2) {
+        let (left, right) = (&pair[0].value, &pair[1].value);
+        if left.key() == right.key() {
+            return Err(bad(
+                RefusalCode::BasisMismatch105,
+                "duplicate rule, sold quantity, allocation, cost item, project cost category or priced-sale metal",
+            ));
+        }
+        if let (CostValue::ProjectLine(a), CostValue::ProjectLine(b)) = (&left.value, &right.value)
+            && a.id == b.id
+            && (a.classification_rule != b.classification_rule
+                || a.rule_tag != b.rule_tag
+                || a.assumptions != b.assumptions
+                || a.gold_plan_comparison != b.gold_plan_comparison)
+        {
+            return Err(bad(
+                RefusalCode::BasisMismatch105,
+                &format!(
+                    "project {} has conflicting classification assumptions or rules",
+                    a.id
+                ),
+            ));
+        }
     }
     let CostValue::Rule {
         definition,

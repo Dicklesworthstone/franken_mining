@@ -1374,7 +1374,7 @@ Including that expansion gives **USD 14/oz AIC**. Changing its net-cash assumpti
 the same USD 400 into AISC. The pit extension lasts 12 months but has an ore phase of exactly five years,
 so it remains sustaining under the registered strict greater-than-five-years test.
 
-A project row names a unique `id`, `cost_kind`, quoted `usd`, and
+A project row names an `id`, `cost_kind`, quoted `usd`, and
 `classification_rule = "aisc@wgc-2018"`. Its explicit assumptions are:
 
 | `project_kind` | Required fields | Registered non-sustaining condition |
@@ -1385,10 +1385,12 @@ A project row names a unique `id`, `cost_kind`, quoted `usd`, and
 
 All values are quoted. Supported cost kinds are `capital_expenditure`, `exploration_and_study`,
 `capital_exploration`, `capitalised_stripping_and_underground_development` and `leases`. Missing assumptions
-refuse; an absent cash date never means `"never"`. The selected cost definition must inherit the stated
+refuse. Use `"never"` explicitly when the project has no incremental net cash date. Use one row per
+`id` and `cost_kind`. Repeat the same classification rule and assumptions across a project's rows.
+The selected cost definition must inherit the stated
 classification rule. Direct, declared-driver or fitted-driver lines cannot overlap a generated project
-item, and multiple distinct projects retain separate contributions. These are calculations conditional
-on the submitted assumptions; the evidence remains Assumed, Internal and uncalibrated.
+item. Each project cost row retains its separate contribution and input Claim. The calculation is conditional
+on the submitted assumptions, with Assumed, Internal and uncalibrated evidence.
 
 For WGC 2018, `lease_payments` is the sustaining cash portion, and `non_sustaining_leases` contributes
 only to AIC. Enter cash principal and the applicable financing component once, outside already included

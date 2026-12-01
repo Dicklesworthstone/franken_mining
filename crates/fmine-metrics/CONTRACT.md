@@ -466,6 +466,9 @@ The results are descriptive arithmetic. None identifies an operational cause, fo
   fields and `leases` as a cost kind. The registry and worksheet sources and exact amounts are
   bound as for the existing categories. The case study controls distinguish published premises
   from test-provided completions. No accounting reconciliation is inferred from worksheet arithmetic.
+- **Multiple cost categories per project (DESIGN, bd-061.2).** A project may supply one row per cost kind.
+  Rows for the same project ID must agree on the bound rule, classification inputs and any prior-plan
+  comparison. Each cost amount retains its own input Claim and contribution under the selected definition.
 - **Prior-plan gold comparison (DESIGN, BD-061, E875 p.10 Mine D).** An existing-operation
   worksheet can supply both `prior_plan_gold_oz` and `proposed_plan_gold_oz` when gold production
   is the declared materiality measure. The inputs must use the same plan horizon and ownership
