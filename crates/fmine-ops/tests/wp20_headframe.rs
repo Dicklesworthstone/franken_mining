@@ -2,10 +2,15 @@
 //! Layer-K3 verification of Headframe `fmine-ops` (`BD-307`, `BD-320`, plan §16.3–16.8;
 //! `G-HEAD-5` `FMINE-REF-401`, `G-HEAD-7` `FMINE-REF-504`, `E231–E238`, `E668–E669`, `INV-002`).
 
-use fmine_evidence::RefusalCode;
+use fmine_evidence::{EvidenceClass, RefusalCode};
 use fmine_ops::ahs::{
     AhsSafetyBubbleInput, AhsTokenHaulConfig, evaluate_ahs_analytic, evaluate_safety_bubble,
     run_ahs_token_des,
+};
+use fmine_ops::asbuilt::{
+    ClosedMeshVolumeInput, Point3D, SurfaceDtmEpoch, SurfaceVolumeInput, SwellBulkingInput,
+    TriFace, evaluate_closed_mesh_volume, evaluate_surface_to_surface_volume,
+    evaluate_swell_bulking_tonnes,
 };
 use fmine_ops::backfill::{
     BackfillQaState, DilutionLookupRequest, DilutionMatrixEntry, ExposedWallType,
@@ -16,10 +21,16 @@ use fmine_ops::backfill::{
 use fmine_ops::energy::{
     EnergyEnvelopeInput, PowerSupplyTier, PowerTierKind, evaluate_energy_envelope,
 };
+use fmine_ops::haul::{
+    GateHead02CalibrationInput, GmgTimeUsageInput, LoadHaulFleetConfig, OeeTimeBasis,
+    evaluate_fleet_queue_bounds, evaluate_gate_head_02_calibration, evaluate_gmg_time_usage,
+    run_load_and_haul_des,
+};
 use fmine_ops::hoist::{
     ShaftHoistCapacityInput, VentilationRequirementInput, evaluate_shaft_hoist_capacity,
     evaluate_ventilation_evidence,
 };
+use fmine_time::{QuadTemporalStamp, RecordTime, TimeEvidence, ValidTime};
 
 #[test]
 fn test_bd307_bd320_loulo_paste_degradation_g_head_7_fmine_ref_504_and_dilution_matrix() {
@@ -355,4 +366,322 @@ fn test_bd320_carlin_and_cortez_frontrunner_ahs_bubble_and_token_des() {
     unstable.fleet_trucks = 70;
     let err = evaluate_ahs_analytic(&unstable).expect_err("rho >= 1 must refuse");
     assert_eq!(err.code, RefusalCode::OutsidePhysicalDomain109.as_str());
+}
+
+#[test]
+fn test_bd254_asbuilt_survey_epochs_closed_mesh_divergence_and_swell_bulking() {
+    let t0 = 1_700_000_000_000_000_000_i64;
+    let t1 = t0 + 86_400_000_000_000_i64 * 30;
+    let stamp0 = QuadTemporalStamp::new(
+        ValidTime::new(t0, t0 + 3_600_000_000_000).expect("valid t0"),
+        t0 + 1_000,
+        t0 + 2_000,
+        RecordTime::new("CELL-SURV", 1, t0 + 3_000, TimeEvidence::HostSynced),
+    )
+    .expect("stamp0");
+    let stamp1 = QuadTemporalStamp::new(
+        ValidTime::new(t1, t1 + 3_600_000_000_000).expect("valid t1"),
+        t1 + 1_000,
+        t1 + 2_000,
+        RecordTime::new("CELL-SURV", 2, t1 + 3_000, TimeEvidence::HostSynced),
+    )
+    .expect("stamp1");
+
+    // 1. Exact known-answer DTM bench cut: 10 x 10 grid of 5m x 5m cells = 2,500 m^2,
+    //    uniform 10 m bench cut -> exact 25,000 m^3 nominal cut, enclosed by [min, max]!
+    let prior = SurfaceDtmEpoch {
+        epoch_id: "EOM-2026-09".to_string(),
+        stamp: stamp0,
+        nx: 10,
+        ny: 10,
+        cell_dx_m: 5.0,
+        cell_dy_m: 5.0,
+        elevations_m: vec![1_200.0; 100],
+        vertical_sigma_m: vec![0.05; 100],
+    };
+    let current = SurfaceDtmEpoch {
+        epoch_id: "EOM-2026-10".to_string(),
+        stamp: stamp1,
+        nx: 10,
+        ny: 10,
+        cell_dx_m: 5.0,
+        cell_dy_m: 5.0,
+        elevations_m: vec![1_190.0; 100],
+        vertical_sigma_m: vec![0.05; 100],
+    };
+    let vol = evaluate_surface_to_surface_volume(&SurfaceVolumeInput {
+        polygon_id: "BENCH-1190-NORTH".to_string(),
+        prior_epoch: prior,
+        current_epoch: current,
+        enclosure_sigma_multiplier: 2.0,
+    })
+    .expect("DTM volume valid");
+    assert!((vol.cut_volume_nominal_m3 - 25_000.0).abs() < 1e-9);
+    assert!(vol.fill_volume_nominal_m3.abs() < 1e-12);
+    assert!(vol.cut_volume_min_m3 < 25_000.0 && vol.cut_volume_max_m3 > 25_000.0);
+    assert!(!vol.execution_authorized);
+    assert!(!vol.reserve_disclosure_claim);
+
+    // 2. Exact closed-mesh divergence-theorem volume on a 40m x 20m x 10m bench prism
+    //    shifted into UTM coordinates (500_000, 4_500_000, 1_200) -> exact 8,000 m^3 & 2,800 m^2!
+    let ox = 500_000.0;
+    let oy = 4_500_000.0;
+    let oz = 1_200.0;
+    let verts = vec![
+        Point3D {
+            x_m: ox,
+            y_m: oy,
+            z_m: oz,
+        },
+        Point3D {
+            x_m: ox + 40.0,
+            y_m: oy,
+            z_m: oz,
+        },
+        Point3D {
+            x_m: ox + 40.0,
+            y_m: oy + 20.0,
+            z_m: oz,
+        },
+        Point3D {
+            x_m: ox,
+            y_m: oy + 20.0,
+            z_m: oz,
+        },
+        Point3D {
+            x_m: ox,
+            y_m: oy,
+            z_m: oz + 10.0,
+        },
+        Point3D {
+            x_m: ox + 40.0,
+            y_m: oy,
+            z_m: oz + 10.0,
+        },
+        Point3D {
+            x_m: ox + 40.0,
+            y_m: oy + 20.0,
+            z_m: oz + 10.0,
+        },
+        Point3D {
+            x_m: ox,
+            y_m: oy + 20.0,
+            z_m: oz + 10.0,
+        },
+    ];
+    let faces = vec![
+        // Bottom (z = oz, normal -z)
+        TriFace {
+            i0: 0,
+            i1: 3,
+            i2: 2,
+        },
+        TriFace {
+            i0: 0,
+            i1: 2,
+            i2: 1,
+        },
+        // Top (z = oz + 10, normal +z)
+        TriFace {
+            i0: 4,
+            i1: 5,
+            i2: 6,
+        },
+        TriFace {
+            i0: 4,
+            i1: 6,
+            i2: 7,
+        },
+        // Front (y = oy, normal -y)
+        TriFace {
+            i0: 0,
+            i1: 1,
+            i2: 5,
+        },
+        TriFace {
+            i0: 0,
+            i1: 5,
+            i2: 4,
+        },
+        // Back (y = oy + 20, normal +y)
+        TriFace {
+            i0: 2,
+            i1: 3,
+            i2: 7,
+        },
+        TriFace {
+            i0: 2,
+            i1: 7,
+            i2: 6,
+        },
+        // Left (x = ox, normal -x)
+        TriFace {
+            i0: 3,
+            i1: 0,
+            i2: 4,
+        },
+        TriFace {
+            i0: 3,
+            i1: 4,
+            i2: 7,
+        },
+        // Right (x = ox + 40, normal +x)
+        TriFace {
+            i0: 1,
+            i1: 2,
+            i2: 6,
+        },
+        TriFace {
+            i0: 1,
+            i1: 6,
+            i2: 5,
+        },
+    ];
+    let mesh = evaluate_closed_mesh_volume(&ClosedMeshVolumeInput {
+        solid_id: "BENCH-PRISM-UTM".to_string(),
+        vertices: verts.clone(),
+        faces: faces.clone(),
+    })
+    .expect("watertight prism valid");
+    assert!(mesh.watertight_manifold);
+    assert!((mesh.volume_m3 - 8_000.0).abs() < 1e-9);
+    assert!((mesh.surface_area_m2 - 2_800.0).abs() < 1e-9);
+
+    // Open mesh (missing 1 face) MUST refuse with OutsidePhysicalDomain109!
+    let open_err = evaluate_closed_mesh_volume(&ClosedMeshVolumeInput {
+        solid_id: "OPEN-PRISM".to_string(),
+        vertices: verts,
+        faces: faces[..11].to_vec(),
+    })
+    .expect_err("open mesh must refuse");
+    assert_eq!(
+        open_err.code,
+        RefusalCode::OutsidePhysicalDomain109.as_str()
+    );
+
+    // 3. Explicit uncertain swell/bulking conversion (§16.2).
+    let swell = evaluate_swell_bulking_tonnes(&SwellBulkingInput {
+        domain_id: "OXIDE-MUCKPILE".to_string(),
+        loose_volume_lcm: 130_000.0,
+        loose_volume_sigma_lcm: 2_600.0,
+        in_situ_dry_density_t_per_bcm: 2.70,
+        density_sigma_t_per_bcm: 0.05,
+        swell_factor_lcm_per_bcm: 1.30,
+        swell_factor_sigma: 0.04,
+    })
+    .expect("swell valid");
+    assert!((swell.bank_volume_bcm - 100_000.0).abs() < 1e-6);
+    assert!((swell.dry_tonnes_nominal - 270_000.0).abs() < 1e-6);
+    assert!((swell.unswelled_overstatement_tonnes - 81_000.0).abs() < 1e-6);
+    assert!(swell.dry_tonnes_sigma > 5_000.0);
+}
+
+#[test]
+fn test_bd255_gb17_match_factor_finite_queue_g_head_2_and_gate_head_02() {
+    // 1. G-HEAD-2 GMG time-usage: CalendarTime passes; LoadingTime refuses FMINE-REF-105;
+    //    Undeclared refuses FMINE-REF-107.
+    let gmg = evaluate_gmg_time_usage(&GmgTimeUsageInput {
+        fleet_id: "TRUCK-930E".to_string(),
+        oee_basis: OeeTimeBasis::CalendarTime,
+        calendar_hours: 720.0,
+        available_hours: 689.04, // 95.7% availability
+        utilized_hours: 202.32,  // 28.1% utilization (plan §16.4 R7 §6.3!)
+        productive_hours: 180.0,
+        performance_rate_factor: 0.92,
+        quality_factor: 0.98,
+    })
+    .expect("CalendarTime OEE valid");
+    assert!((gmg.availability - 0.957).abs() < 1e-4);
+    assert!((gmg.asset_utilization_of_calendar - 0.281).abs() < 1e-4);
+    assert!(gmg.calendar_oee < 0.25);
+
+    let err_load = evaluate_gmg_time_usage(&GmgTimeUsageInput {
+        fleet_id: "TRUCK-930E".to_string(),
+        oee_basis: OeeTimeBasis::LoadingTime,
+        calendar_hours: 720.0,
+        available_hours: 689.0,
+        utilized_hours: 202.0,
+        productive_hours: 180.0,
+        performance_rate_factor: 0.92,
+        quality_factor: 0.98,
+    })
+    .expect_err("LoadingTime OEE must refuse FMINE-REF-105");
+    assert_eq!(err_load.code, RefusalCode::BasisMismatch105.as_str());
+
+    let err_undec = evaluate_gmg_time_usage(&GmgTimeUsageInput {
+        fleet_id: "TRUCK-930E".to_string(),
+        oee_basis: OeeTimeBasis::Undeclared,
+        calendar_hours: 720.0,
+        available_hours: 689.0,
+        utilized_hours: 202.0,
+        productive_hours: 180.0,
+        performance_rate_factor: 0.92,
+        quality_factor: 0.98,
+    })
+    .expect_err("Undeclared OEE must refuse FMINE-REF-107");
+    assert_eq!(
+        err_undec.code,
+        RefusalCode::UndeclaredUnitBasisOrTz107.as_str()
+    );
+
+    // 2. Exact GB-17 oracle (plan §16.11):
+    //    t_load = 2.5 min, t_travel = 22.5 min -> N=10 gives MF=1.00, det=24.0 loads/h,
+    //    finite-source U ≈ 0.832, 20.0 loads/h, queue ≈ 5.1 min; N=12 gives U ≈ 0.917, 22.0 loads/h!
+    let cfg10 = LoadHaulFleetConfig::gb17_single_shovel(10, 0x6B17_0010);
+    let b10 = evaluate_fleet_queue_bounds(&cfg10).expect("GB-17 N=10");
+    assert!((b10.match_factor - 1.0).abs() < 1e-12);
+    assert!((b10.deterministic_loads_per_hour - 24.0).abs() < 1e-9);
+    assert!((b10.finite_source_loader_utilization - 0.832).abs() < 0.005);
+    assert!((b10.finite_source_loads_per_hour - 20.0).abs() < 0.15);
+    assert!((b10.finite_source_mean_queue_min - 5.1).abs() < 0.2);
+
+    let cfg12 = LoadHaulFleetConfig::gb17_single_shovel(12, 0x6B17_0012);
+    let b12 = evaluate_fleet_queue_bounds(&cfg12).expect("GB-17 N=12");
+    assert!((b12.finite_source_loader_utilization - 0.917).abs() < 0.005);
+    assert!((b12.finite_source_loads_per_hour - 22.0).abs() < 0.15);
+    assert!(b12.finite_source_loads_per_truck_hour < b10.finite_source_loads_per_truck_hour);
+
+    // 3. GB-17 sandwich theorem: DES with CV = 0.25 sits strictly BETWEEN the exponential
+    //    finite-source floor (20.0 loads/h) and deterministic MF ceiling (24.0 loads/h)!
+    let des = run_load_and_haul_des(&cfg10).expect("DES N=10");
+    let des_repeat = run_load_and_haul_des(&cfg10).expect("DES repeat");
+    assert_eq!(des.digest_hex, des_repeat.digest_hex);
+    assert_eq!(des.evidence_class, EvidenceClass::ModelledUncalibrated);
+    assert!(des.des_loads_per_hour > b10.finite_source_loads_per_hour);
+    assert!(des.des_loads_per_hour < b10.deterministic_loads_per_hour);
+
+    // 4. GATE-HEAD-02 calibration: well-matched actual shifts pass and upgrade to ModelledCalibrated;
+    //    biased shifts (+15%) fail and stay ModelledUncalibrated!
+    let mut synthetic_actuals = Vec::with_capacity(20);
+    let span = des.shift_tonnes_p90 - des.shift_tonnes_p10;
+    for i in 0..20 {
+        // Spread evenly across [p10 - 0.15*span, p90 + 0.15*span] -> ~80% inside [p10, p90], median == p50.
+        let frac = (i as f64) / 19.0;
+        let v = (des.shift_tonnes_p10 - 0.12 * span) + frac * (1.24 * span);
+        synthetic_actuals.push(v);
+    }
+    let cal_ok = evaluate_gate_head_02_calibration(&GateHead02CalibrationInput {
+        fleet_id: cfg10.fleet_id.clone(),
+        des_report: des.clone(),
+        observed_shift_tonnes: synthetic_actuals.clone(),
+    })
+    .expect("calibration runs");
+    assert!(cal_ok.gate_head_02_passed);
+    assert_eq!(
+        cal_ok.resulting_evidence_class,
+        EvidenceClass::ModelledCalibrated
+    );
+
+    let biased_actuals: Vec<f64> = synthetic_actuals.iter().map(|&v| v * 1.15).collect();
+    let cal_fail = evaluate_gate_head_02_calibration(&GateHead02CalibrationInput {
+        fleet_id: cfg10.fleet_id,
+        des_report: des,
+        observed_shift_tonnes: biased_actuals,
+    })
+    .expect("biased calibration runs");
+    assert!(!cal_fail.gate_head_02_passed);
+    assert_eq!(
+        cal_fail.resulting_evidence_class,
+        EvidenceClass::ModelledUncalibrated
+    );
 }

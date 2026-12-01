@@ -7,7 +7,7 @@ Headframe operations-twin kernel crate implementing non-monotone paste backfill 
 - **Layer:** K3
 - **Subsystem:** Headframe
 - **LOC budget:** 35,000 planned / 40,000 ceiling
-- **Allowed Module Families:** `["ahs", "backfill", "hoist", "energy"]`
+- **Allowed Module Families:** `["ahs", "asbuilt", "backfill", "energy", "haul", "hoist"]`
 
 ## 2. Inputs
 - Non-monotone paste/CRF `FillStrength(t)` cure-and-degradation curves (`E233`, `E234`), cylinder/binder QA state, stope exposure geometry, planned `DilutionMatrix` entries (`E235`), and reactive-ground classification + ground temperature (`SecondaryStopeBlastInput`, `ReactiveGroundInput`).
@@ -51,10 +51,14 @@ Modelled uncalibrated (`EvidenceClass::ModelledUncalibrated`) operational twin e
 
 ## 11. Public API
 - `ahs::{AhsSafetyBubbleInput, AhsSafetyBubbleReport, AhsTokenHaulConfig, AhsAnalyticBound, AhsDesReport, evaluate_safety_bubble, evaluate_ahs_analytic, run_ahs_token_des}`
+- `asbuilt::{SurfaceDtmEpoch, SurfaceVolumeInput, SurfaceVolumeReport, Point3D, TriFace, ClosedMeshVolumeInput, ClosedMeshVolumeReport, SwellBulkingInput, SwellBulkingReport, evaluate_surface_to_surface_volume, evaluate_closed_mesh_volume, evaluate_swell_bulking_tonnes}`
 - `backfill::{FillAgeStrengthPoint, FillStrengthCurve, BackfillQaState, SecondaryStopeBlastInput, SecondaryStopeClearanceReport, StopeType, SequenceStage, ExposedWallType, DilutionMatrixEntry, DilutionLookupRequest, DilutionLookupReport, GroundReactivityClass, ReactiveGroundInput, ReactiveGroundClearanceReport, evaluate_secondary_stope_blast_clearance, lookup_planned_dilution, evaluate_reactive_ground_charge_clearance}`
-- `hoist::{ShaftHoistCapacityInput, ShaftHoistCapacityReport, VentilationRequirementInput, VentilationEvidenceReport, evaluate_shaft_hoist_capacity, evaluate_ventilation_evidence}`
 - `energy::{PowerTierKind, PowerSupplyTier, EnergyEnvelopeInput, DispatchedTierRow, EnergyEnvelopeReport, evaluate_energy_envelope}`
+- `haul::{OeeTimeBasis, GmgTimeUsageInput, GmgTimeUsageReport, LoadHaulFleetConfig, FleetQueueBoundsReport, LoadHaulDesReport, GateHead02CalibrationInput, GateHead02CalibrationReport, evaluate_gmg_time_usage, evaluate_fleet_queue_bounds, run_load_and_haul_des, evaluate_gate_head_02_calibration}`
+- `hoist::{ShaftHoistCapacityInput, ShaftHoistCapacityReport, VentilationRequirementInput, VentilationEvidenceReport, evaluate_shaft_hoist_capacity, evaluate_ventilation_evidence}`
 
 ## 12. Proof obligations
+- `BD-254` (DTM surface-to-surface cut/fill volumes with correlated interval enclosures, watertight closed-mesh divergence-theorem known-answer volumes & open-mesh refusal, and uncertain swell/bulking conversion): `tests/wp20_headframe.rs`.
+- `BD-255` / `GATE-HEAD-02` (`GB-17` Match Factor vs finite-source M/M/c//N queue bounds at `N=10`/`N=12`, DES sandwich between deterministic ceiling & exponential floor, `G-HEAD-2` `LoadingTime`/`Undeclared` OEE refusals, and `GATE-HEAD-02` shift-production calibration): `tests/wp20_headframe.rs`.
 - `BD-307` (Kibali hoist factor decomposition `0.806` & upgrade dependency `E231–E232`, non-monotone Loulo `FillStrength(t)` `E233`, Kibali `DilutionMatrix` `E235`, DRC/WA `adopted_standard` ventilation `E237–E238`): `tests/wp20_headframe.rs`.
 - `BD-320` (Carlin & Cortez Komatsu FrontRunner safety-bubble kinematics + intersection-token & LV geo-fence DES `GB-40`, `G-HEAD-7` `FMINE-REF-504` uncured & late-age degraded fill refusal, `G-HEAD-5` `FMINE-REF-401` reactive-ground refusal, Lumwana `E668` STATCOM/BESS/SAPP reactive curtailment, and Kibali `E669` 3-hydro/solar/BESS/diesel merit-order dispatch): `tests/wp20_headframe.rs`.
