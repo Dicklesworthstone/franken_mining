@@ -1093,7 +1093,9 @@ matter, positive raw uncertainties and complete cross-stream/channel correlation
 Latent coordinates are extensive D/W/E; raw predictions are D+W, W/(D+W), E/D. The K0 nonlinear
 owner minimizes the original full-correlated standardized residual objective under linear
 extensive conservation, with analytic derivatives and a physical-domain merit line search.
-Input conversion has an explicit numerical budget; a separate final kg audit verifies closure.
+Input conversion has an explicit numerical budget. The final kg audit sums the exact rational
+values of the reported fitted masses and fixed endpoint stocks, then compares the signed residual
+with the declared decimal tolerance before rounding it for display. Exact arithmetic range loss refuses.
 Grades are derived after fitting and never reconciled as conservation variables.
 
 Results preserve the complete source text and Claim, scope/interval/dry basis, fixed stocks,

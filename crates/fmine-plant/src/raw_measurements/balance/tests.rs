@@ -28,6 +28,71 @@ fn near(actual: f64, expected: f64, tolerance: f64) {
     );
 }
 
+fn fitted_dry_stream(id: &str, direction: &str, dry_kg: f64) -> ReconciledStream {
+    ReconciledStream {
+        id: id.into(),
+        direction: direction.into(),
+        dry_kg: Kilograms::new(dry_kg),
+        water_kg: Kilograms::new(0.0),
+        elemental_kg: Kilograms::new(0.0),
+        predicted_wet_kg: Kilograms::new(dry_kg),
+        derived_water_fraction: 0.0,
+        derived_dry_element_fraction: 0.0,
+    }
+}
+
+#[test]
+fn final_conservation_audit_catches_a_residual_lost_to_large_flow_cancellation() {
+    let large = 9_007_199_254_740_992.0;
+    let flows = [
+        fitted_dry_stream("a", "in", large),
+        fitted_dry_stream("b", "in", 1.0),
+        fitted_dry_stream("c", "out", large),
+    ];
+    near((large + 1.0) - large, 0.0, 0.0);
+    let limit = ExactQty::new(1, 2).unwrap();
+    let refusal = audit_reported_balance([ZERO; 3], [ZERO; 3], &flows, limit).unwrap_err();
+    assert_eq!(refusal.code, "FMINE-REF-207");
+    assert!(refusal.what.contains("dry matter: residual 1/1 kg"));
+}
+
+#[test]
+fn final_conservation_audit_preserves_closure_and_inclusive_tolerance() {
+    let large = 9_007_199_254_740_992.0;
+    let flows = [
+        fitted_dry_stream("a", "in", large),
+        fitted_dry_stream("b", "in", 1.0),
+        fitted_dry_stream("c", "out", large),
+        fitted_dry_stream("d", "out", 1.0),
+    ];
+    near(((large + 1.0) - large) - 1.0, -1.0, 0.0);
+    let limit = ExactQty::new(1, 2).unwrap();
+    let closed = audit_reported_balance([ZERO; 3], [ZERO; 3], &flows, limit).unwrap();
+    for residual in closed {
+        near(residual.value(), 0.0, 0.0);
+    }
+    let opening = [ExactQty::new(3, 10).unwrap(), ZERO, ZERO];
+    let closing = [ExactQty::new(8, 10).unwrap(), ZERO, ZERO];
+    let at_limit = audit_reported_balance(opening, closing, &flows, limit).unwrap();
+    near(at_limit[0].value(), -0.5, 0.0);
+}
+
+#[test]
+fn final_conservation_audit_uses_the_declared_decimal_tolerance() {
+    let fixture = FIXTURE.replace(
+        "balance_tolerance_kg = \"0.00000001\"",
+        "balance_tolerance_kg = \"1e-1\"",
+    );
+    let parsed = parse(&fixture).unwrap();
+    assert_eq!(parsed.exact_tolerance, ExactQty::new(1, 10).unwrap());
+    let flows = [fitted_dry_stream("a", "in", 0.1)];
+    let rounded = represented_rational(parsed.tolerance).unwrap();
+    assert!(audit_reported_balance([ZERO; 3], [ZERO; 3], &flows, rounded).is_ok());
+    let refusal =
+        audit_reported_balance([ZERO; 3], [ZERO; 3], &flows, parsed.exact_tolerance).unwrap_err();
+    assert_eq!(refusal.code, "FMINE-REF-207");
+}
+
 #[test]
 fn nonlinear_raw_likelihood_recovers_independent_extensive_known_answer() {
     // Constructed independently from physical KKT equations at D/W/E =

@@ -65,6 +65,7 @@ struct Parsed {
     closing: [ExactQty; 3],
     correlation: Vec<f64>,
     tolerance: f64,
+    exact_tolerance: ExactQty,
     limit: f64,
     measurement_limit: Option<f64>,
     iterations: usize,
@@ -449,7 +450,14 @@ fn parse(text: &str) -> Result<Parsed> {
     };
     let opening = stock("opening")?;
     let closing = stock("closing")?;
-    let tolerance = number(get(&top, "balance_tolerance_kg")?)?;
+    let tolerance_field = get(&top, "balance_tolerance_kg")?;
+    let tolerance = number(tolerance_field)?;
+    let exact_tolerance = ExactQty::from_decimal_str(tolerance_field.0).map_err(|_| {
+        bad(
+            tolerance_field.1,
+            "balance_tolerance_kg is outside exact comparison range",
+        )
+    })?;
     let limit = number(get(&top, "max_standardized_misfit")?)?;
     let measurement_limit = top
         .get("max_standardized_measurement_residual")
@@ -594,10 +602,51 @@ fn parse(text: &str) -> Result<Parsed> {
         closing,
         correlation,
         tolerance,
+        exact_tolerance,
         limit,
         measurement_limit,
         iterations,
     })
+}
+
+fn audit_reported_balance(
+    opening: [ExactQty; 3],
+    closing: [ExactQty; 3],
+    streams: &[ReconciledStream],
+    limit: ExactQty,
+) -> Result<[Kilograms; 3]> {
+    let mut residuals = opening;
+    for (residual, stock) in residuals.iter_mut().zip(closing) {
+        *residual = residual.checked_sub(stock).map_err(arithmetic)?;
+    }
+    for stream in streams {
+        let reported = [stream.dry_kg, stream.water_kg, stream.elemental_kg];
+        for (residual, amount) in residuals.iter_mut().zip(reported) {
+            let amount = represented_rational(amount.value())?;
+            *residual = if stream.direction == "in" {
+                residual.checked_add(amount)
+            } else {
+                residual.checked_sub(amount)
+            }
+            .map_err(arithmetic)?;
+        }
+    }
+    for (channel, residual) in ["dry matter", "H2O", "element"].into_iter().zip(residuals) {
+        let absolute = if residual.signum() < 0 {
+            residual.checked_neg().map_err(arithmetic)?
+        } else {
+            residual
+        };
+        // Subtraction cancels common denominator factors before comparison.
+        if absolute.checked_sub(limit).map_err(arithmetic)?.signum() > 0 {
+            return Err(fail(&format!(
+                "independent extensive kg conservation audit failed for {channel}: residual {}/{} kg",
+                residual.num(),
+                residual.den()
+            )));
+        }
+    }
+    Ok(residuals.map(|r| Kilograms::new(r.to_f64())))
 }
 
 fn solve(input: &Parsed) -> Result<RawBalanceSummary> {
@@ -698,19 +747,11 @@ fn solve(input: &Parsed) -> Result<RawBalanceSummary> {
                 })
         },
     )?;
-    let mut streams = Vec::new();
-    let mut residuals = [0.0; 3];
-    for (k, residual) in residuals.iter_mut().enumerate() {
-        *residual = input.opening[k].to_f64() - input.closing[k].to_f64();
-    }
+    let mut streams = Vec::with_capacity(input.streams.len());
     for (i, stream) in input.streams.iter().enumerate() {
         let d = fit.estimates[3 * i] * masses[i];
         let w = fit.estimates[3 * i + 1] * masses[i];
         let e = fit.estimates[3 * i + 2] * masses[i];
-        let sign = if stream.direction == "in" { 1.0 } else { -1.0 };
-        for (k, v) in [d, w, e].iter().enumerate() {
-            residuals[k] += sign * v;
-        }
         streams.push(ReconciledStream {
             id: stream.id.clone(),
             direction: stream.direction.clone(),
@@ -722,12 +763,12 @@ fn solve(input: &Parsed) -> Result<RawBalanceSummary> {
             derived_dry_element_fraction: e / d,
         });
     }
-    if residuals
-        .iter()
-        .any(|r| !r.is_finite() || r.abs() > input.tolerance)
-    {
-        return Err(fail("independent extensive kg conservation audit failed"));
-    }
+    let residuals = audit_reported_balance(
+        input.opening,
+        input.closing,
+        &streams,
+        input.exact_tolerance,
+    )?;
     let covariance = fit
         .local_covariance
         .iter()
@@ -747,7 +788,7 @@ fn solve(input: &Parsed) -> Result<RawBalanceSummary> {
         fixed_closing_kg: input.closing,
         streams,
         raw_residuals_exact_kg: raw_residuals,
-        residuals_kg: residuals.map(Kilograms::new),
+        residuals_kg: residuals,
         local_extensive_covariance: covariance,
         standardized_measurement_residuals: fit.standardized_measurement_residuals,
         standardized_misfit: fit.objective,
