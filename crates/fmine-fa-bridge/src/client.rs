@@ -1,4 +1,4 @@
-//! DESIGN (BD-215): prepare external Workpapers and submit reviewed single-entry plans through FA.
+//! DESIGN (BD-061, BD-215): replay certified activity and submit reviewed single-entry plans through FA.
 //! Determinism: Exact for admission and wire validation; the plan reflects the external book snapshot.
 
 use std::collections::BTreeSet;
@@ -128,6 +128,195 @@ impl<'a> FaDaemon<'a> {
         let exit = child_exit(&result.output.status, result.input_error.is_some())?;
         Ok((exit, result.output.stdout))
     }
+}
+
+/// Independently selected coordinate of a retained native FA certificate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActivityExpectation<'a> {
+    pub native_book: [u8; 16],
+    pub period: &'a str,
+    pub known_at: u64,
+    pub certificate: Digest32,
+}
+
+/// Posted account activity in exact USD cents, as replayed by FA.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ActivityRow {
+    pub account: String,
+    pub account_type: String,
+    pub debit_usd_cents: i128,
+    pub credit_usd_cents: i128,
+}
+
+/// A checked native reply. The native certificate and exact reply remain available
+/// for citation. Account types describe the input and imply no metric mapping.
+#[derive(Debug, PartialEq, Eq)]
+pub struct CertifiedActivity<'a> {
+    scope: ActivityExpectation<'a>,
+    rows: Vec<ActivityRow>,
+    response: Vec<u8>,
+}
+
+impl<'a> CertifiedActivity<'a> {
+    #[must_use]
+    pub fn scope(&self) -> ActivityExpectation<'a> {
+        self.scope
+    }
+
+    #[must_use]
+    pub fn rows(&self) -> &[ActivityRow] {
+        &self.rows
+    }
+
+    #[must_use]
+    pub fn response_bytes(&self) -> &[u8] {
+        &self.response
+    }
+}
+
+/// Replay an FA-mode book's retained activity certificate. The trusted FA
+/// executable checks the certificate and read capability against its ledger.
+/// This command does not create a certificate or submit a posting.
+pub fn replay_certified_activity<'a>(
+    cx: &Cx<<FinanceBridgeRegion as Region>::Caps>,
+    endpoint: &FaDaemon<'_>,
+    book: &BookRow,
+    expected: ActivityExpectation<'a>,
+) -> Result<CertifiedActivity<'a>, FaClientError> {
+    validate_target(cx, endpoint.executable, endpoint.book_directory)?;
+    if endpoint.token_file.is_none()
+        || book.ledger_of_record != LedgerOfRecord::Fa
+        || expected.native_book == [0; 16]
+        || expected.certificate == Digest32([0; 32])
+        || expected.period.trim() != expected.period
+        || expected.period.is_empty()
+        || expected.period.chars().any(char::is_control)
+    {
+        return Err(FaClientError::InvalidInput(
+            "certified activity requires an FA-mode book, token, period, and independent native certificate coordinate",
+        ));
+    }
+    let (exit, response) = endpoint.invoke(
+        vec![
+            "--json".into(),
+            "replay".into(),
+            format!("C:{}", expected.certificate).into(),
+            "--book".into(),
+            endpoint.book_directory.as_os_str().to_owned(),
+        ],
+        &[],
+    )?;
+    let rows = certified_activity_rows(exit, &response, expected)?;
+    Ok(CertifiedActivity {
+        scope: expected,
+        rows,
+        response,
+    })
+}
+
+fn certified_activity_rows(
+    exit: i64,
+    response: &[u8],
+    expected: ActivityExpectation<'_>,
+) -> Result<Vec<ActivityRow>, FaClientError> {
+    let envelope = checked_reply(exit, response, "trial_balance")?;
+    let data = reply_data(&envelope)?;
+    let effective = format!("period:{}", expected.period);
+    let selector_matches = envelope
+        .get("coordinate")
+        .and_then(|coordinate| text(coordinate, "effective"))
+        == Some(effective.as_str());
+    if trunk_head(&envelope, &expected.native_book)? != expected.known_at
+        || required_digest(&envelope, "certificate")? != expected.certificate
+        || !selector_matches
+        || data.get("known_at").and_then(Json::u64) != Some(expected.known_at)
+        || !matches!(
+            data.get("periods").and_then(Json::as_array),
+            Some([period]) if period.as_str() == Some(expected.period)
+        )
+        || data.get("activity").and_then(Json::as_bool) != Some(true)
+        || text(data, "mode") != Some("activity")
+        || data.get("effective_through") != Some(&Json::Null)
+        || data.get("dimension") != Some(&Json::Null)
+        || data.get("balanced").and_then(Json::as_bool) != Some(true)
+    {
+        return Err(FaClientError::Protocol(
+            "FA reply is not the expected certified, whole-book period activity",
+        ));
+    }
+    let rows = data
+        .get("rows")
+        .and_then(Json::as_array)
+        .ok_or(FaClientError::Protocol("FA activity has no account rows"))?;
+    let mut accounts = BTreeSet::new();
+    let mut total_debits = 0_i128;
+    let mut total_credits = 0_i128;
+    let mut activity = Vec::with_capacity(rows.len());
+    for row in rows {
+        let required = |field| {
+            text(row, field)
+                .filter(|value| !value.trim().is_empty() && !value.chars().any(char::is_control))
+                .ok_or(FaClientError::Protocol("invalid FA activity account"))
+        };
+        let account = required("code")?;
+        let account_type = required("type")?;
+        let debit = usd_cents(row, "debits")?;
+        let credit = usd_cents(row, "credits")?;
+        if !accounts.insert(account)
+            || debit < 0
+            || credit < 0
+            || debit.checked_sub(credit) != Some(usd_cents(row, "net")?)
+        {
+            return Err(FaClientError::Protocol(
+                "duplicate FA activity account or inconsistent posted amounts",
+            ));
+        }
+        let overflow = || FaClientError::Protocol("FA activity exceeds exact USD cents");
+        total_debits = total_debits.checked_add(debit).ok_or_else(overflow)?;
+        total_credits = total_credits.checked_add(credit).ok_or_else(overflow)?;
+        activity.push(ActivityRow {
+            account: account.into(),
+            account_type: account_type.into(),
+            debit_usd_cents: debit,
+            credit_usd_cents: credit,
+        });
+    }
+    let totals = match data.get("unit_totals").and_then(Json::as_array) {
+        Some([]) if rows.is_empty() => (0, 0),
+        Some([total]) if text(total, "unit") == Some("USD") => {
+            (usd_cents(total, "debits")?, usd_cents(total, "credits")?)
+        }
+        _ => {
+            return Err(FaClientError::Protocol(
+                "FA activity must use a single USD unit",
+            ));
+        }
+    };
+    if total_debits != total_credits || totals != (total_debits, total_credits) {
+        return Err(FaClientError::Protocol(
+            "FA activity rows and posted USD totals disagree",
+        ));
+    }
+    Ok(activity)
+}
+
+fn usd_cents(row: &Json, field: &str) -> Result<i128, FaClientError> {
+    let parse = || {
+        let value = text(row, field)?.strip_suffix(" USD")?;
+        let (whole, fraction) = value.split_once('.')?;
+        let digits = whole.strip_prefix('-').unwrap_or(whole);
+        if digits.is_empty()
+            || !digits.bytes().all(|byte| byte.is_ascii_digit())
+            || fraction.len() != 2
+            || !fraction.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            return None;
+        }
+        format!("{whole}{fraction}").parse().ok()
+    };
+    parse().ok_or(FaClientError::Protocol(
+        "FA amount is not exact unversioned USD cents",
+    ))
 }
 
 /// Exact FA-native document ready for a controller to retain and arrange independent review.
@@ -1190,6 +1379,121 @@ mod tests {
         DimensionTag, FoldGranularity, FoldSlotRequest, PostingSide, SourceLine, SourceMovement,
         fold_slot,
     };
+
+    const ACTIVITY_SCOPE: ActivityExpectation<'static> = ActivityExpectation {
+        native_book: [1; 16],
+        period: "FY2026-P03",
+        known_at: 7,
+        certificate: Digest32([2; 32]),
+    };
+
+    fn activity_reply() -> String {
+        let book = "01".repeat(16);
+        let certificate = ACTIVITY_SCOPE.certificate;
+        format!(
+            r#"{{"v":1,"event":"trial_balance","book":"{book}","certificate":"{certificate}","coordinate":{{"branch":"trunk","known_at":7,"effective":"period:FY2026-P03"}},"data":{{"periods":["FY2026-P03"],"known_at":7,"effective_through":null,"activity":true,"mode":"activity","balanced":true,"dimension":null,"rows":[{{"code":"6100","type":"Expense","debits":"1500.01 USD","credits":"0.00 USD","net":"1500.01 USD","debits_pending":"2.00 USD","credits_pending":"0.00 USD"}},{{"code":"2100","type":"Liability","debits":"0.00 USD","credits":"1500.01 USD","net":"-1500.01 USD","debits_pending":"0.00 USD","credits_pending":"2.00 USD"}}],"unit_totals":[{{"unit":"USD","debits":"1500.01 USD","credits":"1500.01 USD"}}]}}}}"#
+        )
+    }
+
+    #[test]
+    fn certified_activity_refuses_changed_coordinates_basis_and_posted_amounts() {
+        let reply = activity_reply();
+        let check = |reply: &str| certified_activity_rows(0, reply.as_bytes(), ACTIVITY_SCOPE);
+        let rows = check(&reply).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            (rows[0].debit_usd_cents, rows[0].credit_usd_cents),
+            (150_001, 0)
+        );
+        assert_eq!(
+            (rows[1].debit_usd_cents, rows[1].credit_usd_cents),
+            (0, 150_001)
+        );
+        for changed in [
+            reply.replace(&"01".repeat(16), &"03".repeat(16)),
+            reply.replace(&"02".repeat(32), &"03".repeat(32)),
+            reply.replace("\"branch\":\"trunk\"", "\"branch\":\"proposed\""),
+            reply.replacen("\"known_at\":7", "\"known_at\":8", 1),
+            reply.replace("FY2026-P03", "FY2026-P02"),
+            reply.replace("\"activity\":true", "\"activity\":false"),
+            reply.replace("\"dimension\":null", "\"dimension\":{}"),
+            reply.replace("\"code\":\"2100\"", "\"code\":\"6100\""),
+            reply.replace("\"net\":\"-1500.01 USD\"", "\"net\":\"-1500.02 USD\""),
+            reply.replace("1500.01 USD", "1500.01 CAD"),
+            reply.replace("1500.01 USD", "1500.010 USD"),
+            reply.replacen(
+                "\"unit\":\"USD\",\"debits\":\"1500.01 USD\"",
+                "\"unit\":\"USD\",\"debits\":\"1500.02 USD\"",
+                1,
+            ),
+        ] {
+            assert!(
+                matches!(check(&changed), Err(FaClientError::Protocol(_))),
+                "{changed}"
+            );
+        }
+        assert!(matches!(
+            certified_activity_rows(
+                7,
+                br#"{"v":1,"event":"error","data":{"exit":7}}"#,
+                ACTIVITY_SCOPE
+            ),
+            Err(FaClientError::Accounting { exit: 7, .. })
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replays_retained_activity_via_the_token_bound_native_read_command() {
+        use fmine_runtime::region::NodeRegion;
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let path = std::env::temp_dir().join(format!(
+            "fmine-fa-activity-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let response = activity_reply();
+        let cert = ACTIVITY_SCOPE.certificate;
+        let script = format!(
+            r#"#!/bin/sh
+[ "$#" -eq 7 ] && [ "$1" = --json ] && [ "$2" = replay ] && [ "$3" = 'C:{cert}' ] &&
+[ "$4" = --book ] && [ "$5" = '/synthetic book' ] && [ "$6" = --token ] &&
+[ "$7" = '/synthetic token' ] && [ -z "$(cat)" ] || exit 1
+printf '%s\n' '{response}'
+"#
+        );
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let root = Path::new("/synthetic book");
+        let endpoint =
+            FaDaemon::token_bound(&path, root, Path::new("/synthetic token"), FaBuild::Release)
+                .unwrap();
+        let cx = Cx::ambient_root()
+            .open::<NodeRegion>()
+            .open::<FinanceBridgeRegion>();
+        let book = BookRow {
+            book_id: "SYN".into(),
+            site: "SITE".into(),
+            legal_entity: "SYN".into(),
+            ledger_of_record: LedgerOfRecord::Fa,
+        };
+        let result = replay_certified_activity(&cx, &endpoint, &book, ACTIVITY_SCOPE).unwrap();
+        assert_eq!(result.scope(), ACTIVITY_SCOPE);
+        assert_eq!(result.rows()[0].account, "6100");
+        assert_eq!(result.response_bytes(), format!("{response}\n").as_bytes());
+        let erp = BookRow {
+            ledger_of_record: LedgerOfRecord::Erp("sap".into()),
+            ..book
+        };
+        assert!(matches!(
+            replay_certified_activity(&cx, &endpoint, &erp, ACTIVITY_SCOPE),
+            Err(FaClientError::InvalidInput(_))
+        ));
+    }
 
     fn folded_parts() -> Vec<FoldedBatch> {
         let req = FoldSlotRequest {
