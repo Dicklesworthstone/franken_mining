@@ -104,18 +104,21 @@ pub struct CurvatureCorrectionInput {
     pub k_per_opt: f64,
 }
 
+/// Grade moments `(mean, std)` in troy ounces per short ton (`opt`) for curvature evaluation.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GradeMomentsOpt {
+    pub mean_grade_opt: f64,
+    pub grade_std_opt: f64,
+}
+
 impl CurvatureCorrectionInput {
     /// Canonical Goldstrike roaster curve (`Table 13-12`, `E660`).
     #[must_use]
-    pub fn goldstrike_roaster(
-        domain_id: impl Into<String>,
-        mean_grade_opt: f64,
-        grade_std_opt: f64,
-    ) -> Self {
+    pub fn goldstrike_roaster(domain_id: impl Into<String>, moments: GradeMomentsOpt) -> Self {
         Self {
             domain_id: domain_id.into(),
-            mean_grade_opt,
-            grade_std_opt,
+            mean_grade_opt: moments.mean_grade_opt,
+            grade_std_opt: moments.grade_std_opt,
             a_pct: 92.03,
             b_pct: 37.36,
             k_per_opt: 12.94,

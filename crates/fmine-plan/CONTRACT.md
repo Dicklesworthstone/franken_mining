@@ -55,7 +55,7 @@ Modelled uncalibrated (`EvidenceClass::ModelledUncalibrated`) planning math (`IN
 ## 11. Public API
 - `blend::{BlendWindowForm, DeleteriousAttributes, DilutionMixInput, DilutedParcelReport, TrugCo3PenaltyInput, TrugCo3PenaltyReport, ElementWindowSpec, RefractoryFeedParcel, TwoSidedBlendInput, ElementBlendStatus, TwoSidedBlendReport, apply_dilution_preserving_attributes, evaluate_trug_co3_penalty, evaluate_two_sided_blend_window}`
 - `cutoff::{MassBasis, RecoveryCurveModel, FixedPointCutoffInput, FixedPointCutoffReport, LaneCutoffInput, LaneCutoffReport, solve_fixed_point_cutoff, evaluate_lane_cutoffs}`
-- `refractory::{FourCornersInput, FourCornersRecoveryReport, CurvatureCorrectionInput, CurvatureCorrectionReport, AutoclaveMode, AutoclavePeriodFeed, AutoclaveCampaignInput, AutoclavePeriodDecision, AutoclaveCampaignPlanReport, evaluate_four_corners_roaster, evaluate_roaster_curvature_correction, optimize_autoclave_campaign_modes}`
+- `refractory::{FourCornersInput, FourCornersRecoveryReport, GradeMomentsOpt, CurvatureCorrectionInput, CurvatureCorrectionReport, AutoclaveMode, AutoclavePeriodFeed, AutoclaveCampaignInput, AutoclavePeriodDecision, AutoclaveCampaignPlanReport, evaluate_four_corners_roaster, evaluate_roaster_curvature_correction, optimize_autoclave_campaign_modes}`
 - `routes::{SulfurBasis, PuebloViejoCostInput, PuebloViejoFloatPoxCostReport, PoxRouteParcel, PoxRouteSplitInput, PoxParcelAllocation, PoxRouteSplitReport, InterComplexArcInput, InterComplexArcReport, evaluate_pueblo_viejo_float_pox_cost, optimize_pueblo_viejo_pox_route_split, evaluate_inter_complex_arc}`
 
 ## 12. Proof obligations

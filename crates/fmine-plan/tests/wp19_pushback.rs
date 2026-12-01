@@ -16,8 +16,8 @@ use fmine_plan::cutoff::{
 };
 use fmine_plan::refractory::{
     AutoclaveCampaignInput, AutoclaveMode, AutoclavePeriodFeed, CurvatureCorrectionInput,
-    FourCornersInput, evaluate_four_corners_roaster, evaluate_roaster_curvature_correction,
-    optimize_autoclave_campaign_modes,
+    FourCornersInput, GradeMomentsOpt, evaluate_four_corners_roaster,
+    evaluate_roaster_curvature_correction, optimize_autoclave_campaign_modes,
 };
 use fmine_plan::routes::{
     InterComplexArcInput, PoxRouteParcel, PoxRouteSplitInput, PuebloViejoCostInput, SulfurBasis,
@@ -203,8 +203,10 @@ fn test_bd319_carlin_refractory_windows_four_corners_curvature_and_autoclave_dp(
     let low_g =
         evaluate_roaster_curvature_correction(&CurvatureCorrectionInput::goldstrike_roaster(
             "LOW-GRADE",
-            0.08, // ~2.74 g/t < 5.30 g/t -> convex -> plug-in understates recovery!
-            0.03,
+            GradeMomentsOpt {
+                mean_grade_opt: 0.08, // ~2.74 g/t < 5.30 g/t -> convex -> plug-in understates recovery!
+                grade_std_opt: 0.03,
+            },
         ))
         .expect("low grade curvature");
     assert!((low_g.inflection_grade_gpt - 5.299).abs() < 0.01);
@@ -215,8 +217,10 @@ fn test_bd319_carlin_refractory_windows_four_corners_curvature_and_autoclave_dp(
     let high_g =
         evaluate_roaster_curvature_correction(&CurvatureCorrectionInput::goldstrike_roaster(
             "HIGH-GRADE",
-            0.30, // ~10.29 g/t > 5.30 g/t -> concave -> plug-in overstates recovery!
-            0.05,
+            GradeMomentsOpt {
+                mean_grade_opt: 0.30, // ~10.29 g/t > 5.30 g/t -> concave -> plug-in overstates recovery!
+                grade_std_opt: 0.05,
+            },
         ))
         .expect("high grade curvature");
     assert!(high_g.second_derivative_f2 < 0.0);
