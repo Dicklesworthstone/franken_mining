@@ -878,6 +878,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "fmine-geotech"
+version = "0.1.0"
+dependencies = [
+ "fmine-calib",
+ "fmine-claim",
+ "fmine-core",
+ "fmine-evidence",
+ "fmine-numerics",
+ "fmine-time",
+ "fmine-units",
+]
+
+[[package]]
 name = "fmine-infer"
 version = "0.1.0"
 dependencies = [
@@ -1151,6 +1164,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "fmine-tailings"
+version = "0.1.0"
+dependencies = [
+ "fmine-calib",
+ "fmine-claim",
+ "fmine-core",
+ "fmine-evidence",
+ "fmine-numerics",
+ "fmine-time",
+ "fmine-units",
+]
+
+[[package]]
 name = "fmine-telemetry"
 version = "0.1.0"
 dependencies = [
@@ -1226,6 +1252,19 @@ dependencies = [
  "fmine-crs",
  "fmine-evidence",
  "fmine-geom",
+]
+
+[[package]]
+name = "fmine-workforce"
+version = "0.1.0"
+dependencies = [
+ "fmine-calib",
+ "fmine-claim",
+ "fmine-core",
+ "fmine-evidence",
+ "fmine-numerics",
+ "fmine-time",
+ "fmine-units",
 ]
 
 [[package]]
