@@ -88,7 +88,9 @@ fn decode_f64_frame(bytes: &[u8], tag: [u8; 4]) -> Vec<f64> {
 
 fn decode_points(bytes: &[u8]) -> Vec<ConditioningPoint> {
     decode_f64_frame(bytes, *b"EVCT")
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|c| ConditioningPoint {
             pos_m: [c[0], c[1], c[2]],
             value: c[3],
