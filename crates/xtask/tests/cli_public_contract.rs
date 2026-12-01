@@ -1393,4 +1393,232 @@ mod tests {
             }
         }
     }
+
+    /// BD-071 (`fmine assure public --issuer` end to end): validates live CLI JSON envelopes from
+    /// both the `ok` issuer path (`--issuer synthetic`) and `refused` issuer paths (tampered length
+    /// + missing registered Barrick files) against the live `fmine robot schema all` JSON Schemas.
+    #[test]
+    fn test_assure_public_issuer_output_validates_against_robot_schema() {
+        use fmine_io::omf::json::{Json, parse as parse_json};
+
+        fn json_i64(val: &Json) -> Option<i64> {
+            match val {
+                Json::Number(s) => s.parse::<i64>().ok(),
+                _ => None,
+            }
+        }
+
+        fn matches_type(val: &Json, ty: &str) -> bool {
+            match ty {
+                "null" => matches!(val, Json::Null),
+                "boolean" => matches!(val, Json::Bool(_)),
+                "integer" => json_i64(val).is_some(),
+                "number" => matches!(val, Json::Number(_)),
+                "string" => matches!(val, Json::String(_)),
+                "array" => matches!(val, Json::Array(_)),
+                "object" => matches!(val, Json::Object(_)),
+                _ => false,
+            }
+        }
+
+        fn validate_schema(schema: &Json, instance: &Json, path: &str) -> Result<(), String> {
+            let Json::Object(_) = schema else {
+                return Err(format!("{path}: schema is not an object"));
+            };
+            if let Some(c) = schema.get("const")
+                && instance != c
+            {
+                return Err(format!("{path}: expected const {c:?}, got {instance:?}"));
+            }
+            if let Some(Json::Array(en)) = schema.get("enum")
+                && !en.iter().any(|v| v == instance)
+            {
+                return Err(format!("{path}: value {instance:?} not in enum"));
+            }
+            if let Some(ty) = schema.get("type") {
+                let ok = match ty {
+                    Json::String(t) => matches_type(instance, t),
+                    Json::Array(ts) => ts
+                        .iter()
+                        .filter_map(Json::as_str)
+                        .any(|t| matches_type(instance, t)),
+                    _ => false,
+                };
+                if !ok {
+                    return Err(format!(
+                        "{path}: type mismatch for {ty:?}, got {instance:?}"
+                    ));
+                }
+            }
+            if let Some(min) = schema.get("minimum").and_then(json_i64)
+                && let Some(n) = json_i64(instance)
+                && n < min
+            {
+                return Err(format!("{path}: {n} < minimum {min}"));
+            }
+            if let Some(max) = schema.get("maximum").and_then(json_i64)
+                && let Some(n) = json_i64(instance)
+                && n > max
+            {
+                return Err(format!("{path}: {n} > maximum {max}"));
+            }
+            if let Some(min_len) = schema.get("minLength").and_then(json_i64)
+                && let Some(st) = instance.as_str()
+                && (st.len() as i64) < min_len
+            {
+                return Err(format!("{path}: string shorter than minLength {min_len}"));
+            }
+            if let Some(pattern) = schema.get("pattern").and_then(Json::as_str)
+                && let Some(st) = instance.as_str()
+            {
+                let ok = match pattern {
+                    "^clm_[0-9a-f]{16,}$" => st.strip_prefix("clm_").is_some_and(|hex| {
+                        hex.len() >= 16
+                            && hex
+                                .bytes()
+                                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                    }),
+                    "^[0-9a-f]{64}$" => {
+                        st.len() == 64
+                            && st
+                                .bytes()
+                                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                    }
+                    _ => true,
+                };
+                if !ok {
+                    return Err(format!("{path}: string {st:?} failed pattern {pattern:?}"));
+                }
+            }
+            if let Some(Json::Array(one_of)) = schema.get("oneOf") {
+                let matches = one_of
+                    .iter()
+                    .filter(|sub| validate_schema(sub, instance, path).is_ok())
+                    .count();
+                if matches != 1 {
+                    return Err(format!(
+                        "{path}: expected exactly 1 oneOf match, got {matches}"
+                    ));
+                }
+            }
+            if let Json::Array(arr) = instance {
+                if let Some(min_items) = schema.get("minItems").and_then(json_i64)
+                    && (arr.len() as i64) < min_items
+                {
+                    return Err(format!(
+                        "{path}: array length {} < minItems {min_items}",
+                        arr.len()
+                    ));
+                }
+                if let Some(item_schema) = schema.get("items") {
+                    for (idx, item) in arr.iter().enumerate() {
+                        validate_schema(item_schema, item, &format!("{path}[{idx}]"))?;
+                    }
+                }
+            }
+            if let Json::Object(members) = instance {
+                if let Some(Json::Array(req)) = schema.get("required") {
+                    for key in req.iter().filter_map(Json::as_str) {
+                        if !members.iter().any(|(k, _)| k == key) {
+                            return Err(format!("{path}: missing required key {key:?}"));
+                        }
+                    }
+                }
+                let props = schema.get("properties");
+                let disallow_extra =
+                    matches!(schema.get("additionalProperties"), Some(Json::Bool(false)));
+                for (k, v) in members {
+                    if let Some(prop_schema) = props.and_then(|p| p.get(k)) {
+                        validate_schema(prop_schema, v, &format!("{path}.{k}"))?;
+                    } else if disallow_extra {
+                        return Err(format!("{path}: unexpected additional property {k:?}"));
+                    }
+                }
+            }
+            Ok(())
+        }
+
+        let root = workspace_root();
+        let (schema_env, _) = invoke(&args(&["robot", "schema", "all"]), &root);
+        assert_eq!(schema_env.exit_code, 0);
+        let schema_doc = parse_json(schema_env.to_json().as_bytes()).expect("parse robot schema");
+        let docs = schema_doc
+            .get("payload")
+            .and_then(|p| p.get("documents"))
+            .expect("schema documents");
+        let envelope_schema = docs.get("envelope").expect("envelope schema");
+        let refusal_schema = docs.get("refusal").expect("refusal schema");
+
+        // 1. Positive `assure public --issuer synthetic` run validates against live envelope schema
+        //    and replays byte-identically.
+        let ws = synthetic_workspace("bd071-schema-ok");
+        let issuer_args = args(&["assure", "public", "--issuer", "synthetic"]);
+        let (ok1, _) = invoke(&issuer_args, &ws);
+        let (ok2, _) = invoke(&issuer_args, &ws);
+        assert_eq!((ok1.exit_code, ok1.status), (0, "ok"), "{}", ok1.to_json());
+        assert_eq!(ok1.to_json(), ok2.to_json(), "byte-identical issuer rerun");
+        let ok_json = parse_json(ok1.to_json().as_bytes()).expect("parse ok envelope");
+        validate_schema(envelope_schema, &ok_json, "assure_public_issuer_ok")
+            .expect("ok issuer output validates against robot envelope schema");
+
+        // Negative control: flipping any INV-002 flag to true must fail schema validation.
+        let mut tampered_text = ok1.to_json();
+        assert!(tampered_text.contains("\"reserve_disclosure_claim\":false"));
+        tampered_text = tampered_text.replacen(
+            "\"reserve_disclosure_claim\":false",
+            "\"reserve_disclosure_claim\":true",
+            1,
+        );
+        let tampered_json = parse_json(tampered_text.as_bytes()).expect("parse tampered envelope");
+        assert!(
+            validate_schema(envelope_schema, &tampered_json, "inv002_tampered").is_err(),
+            "schema validator must reject INV-002 violation"
+        );
+
+        // 2. Refused `assure public --issuer synthetic` (tampered workbook bytes) validates against
+        //    both live envelope and refusal schemas.
+        let profile = load_issuer_profile(&ws, "synthetic").expect("synthetic registry");
+        let first = &profile.sources[0];
+        let reg_path = registry_path(&ws, "synthetic");
+        let reg_text = std::fs::read_to_string(&reg_path).expect("read synthetic registry");
+        let old_pin = format!("bytes = {}", first.bytes);
+        let new_pin = format!("bytes = {}", first.bytes + 1);
+        std::fs::write(&reg_path, reg_text.replacen(&old_pin, &new_pin, 1))
+            .expect("tamper byte pin");
+        let (refused_tamper, _) = invoke(&issuer_args, &ws);
+        assert_eq!(refused_tamper.status, "refused");
+        let tamper_json =
+            parse_json(refused_tamper.to_json().as_bytes()).expect("parse tampered refusal");
+        validate_schema(envelope_schema, &tamper_json, "assure_public_issuer_tamper")
+            .expect("refused issuer envelope validates");
+        validate_schema(
+            refusal_schema,
+            tamper_json.get("refusal").expect("refusal object"),
+            "assure_public_issuer_tamper.refusal",
+        )
+        .expect("refusal object validates");
+
+        // 3. Refused `assure public --issuer barrick` (missing registered files) validates against
+        //    both live envelope and refusal schemas.
+        let missing_ws = no_corpus_workspace("bd071-schema-barrick-missing");
+        let (refused_barrick, _) = invoke(
+            &args(&["assure", "public", "--issuer", "barrick"]),
+            &missing_ws,
+        );
+        assert_eq!(refused_barrick.status, "refused");
+        let barrick_json =
+            parse_json(refused_barrick.to_json().as_bytes()).expect("parse barrick refusal");
+        validate_schema(
+            envelope_schema,
+            &barrick_json,
+            "assure_public_barrick_missing",
+        )
+        .expect("missing-file barrick envelope validates");
+        validate_schema(
+            refusal_schema,
+            barrick_json.get("refusal").expect("refusal object"),
+            "assure_public_barrick_missing.refusal",
+        )
+        .expect("missing-file barrick refusal validates");
+    }
 }
