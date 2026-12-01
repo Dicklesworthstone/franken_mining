@@ -310,18 +310,37 @@
         second.locator.row = "a".into();
         second.locator.col = "b/c".into();
         assert_ne!(first.locator, second.locator);
-        assert_eq!(first.locator.to_string(), second.locator.to_string());
-        let report = assess(
-            &registry(vec![definition]),
-            &[first, second, reading("total", "6", "2030FY")],
-            &[document()],
-        );
+        assert_ne!(first.locator.to_string(), second.locator.to_string());
+        let registry = registry(vec![definition]);
+        let mut readings = [first, second, reading("total", "6", "2030FY")];
+        let report = assess(&registry, &readings, &[document()]);
+        assert!(report.refused.is_empty());
+        let [check] = report.components.as_slice() else {
+            panic!("expected one component with both operands");
+        };
+        assert_eq!(check.component.cells.len(), 3);
+        assert!(matches!(
+            check.component.outcome,
+            xf::Outcome::Infeasible { .. }
+        ));
+        assert_eq!(check.certificate_digest.as_ref().unwrap().len(), 64);
+
+        readings[2] = reading("total", "103", "2030FY");
+        let accurate = assess(&registry, &readings, &[document()]);
+        assert!(accurate.refused.is_empty());
+        assert!(matches!(
+            accurate.components[0].component.outcome,
+            xf::Outcome::Feasible { .. }
+        ));
+
+        readings[1].locator = readings[0].locator.clone();
+        let report = assess(&registry, &readings, &[document()]);
         assert!(report.components.is_empty());
         assert_eq!(report.refused.len(), 1);
         assert!(
             report.refused[0]
                 .reason
-                .contains("ambiguous rendered locator")
+                .contains("locator appears more than once")
         );
         assert_eq!(report.refused[0].evidence.len(), 3);
     }

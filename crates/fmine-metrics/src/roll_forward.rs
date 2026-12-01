@@ -182,8 +182,8 @@ pub(crate) fn bind_reading(
     {
         return Err(refuse("locator appears more than once"));
     }
-    // The solver's cell id is the displayed citation. Labels may themselves contain ':' or '/', so two
-    // distinct structured locators can render identically; neither may silently replace the other in a map.
+    // The solver keys cells by citation. Check uniqueness at that boundary as well as in the
+    // structured locators so the solver never merges distinct operands.
     let rendered = a.locator.to_string();
     if readings
         .iter()
