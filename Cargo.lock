@@ -659,6 +659,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "fmine-belief"
+version = "0.1.0"
+dependencies = [
+ "fmine-calib",
+ "fmine-claim",
+ "fmine-core",
+ "fmine-evidence",
+ "fmine-geostat",
+ "fmine-numerics",
+ "fmine-time",
+ "fmine-units",
+]
+
+[[package]]
 name = "fmine-blast"
 version = "0.1.0"
 dependencies = [
@@ -798,6 +812,21 @@ dependencies = [
  "fmine-core",
  "fmine-evidence",
  "fmine-numerics",
+ "fmine-units",
+]
+
+[[package]]
+name = "fmine-estimate"
+version = "0.1.0"
+dependencies = [
+ "fmine-belief",
+ "fmine-calib",
+ "fmine-claim",
+ "fmine-core",
+ "fmine-evidence",
+ "fmine-geostat",
+ "fmine-numerics",
+ "fmine-time",
  "fmine-units",
 ]
 
@@ -1051,6 +1080,25 @@ dependencies = [
  "fmine-core",
  "fmine-evidence",
  "fmine-numerics",
+]
+
+[[package]]
+name = "fmine-oracles"
+version = "0.1.0"
+dependencies = [
+ "fmine-belief",
+ "fmine-blast",
+ "fmine-claim",
+ "fmine-core",
+ "fmine-estimate",
+ "fmine-evidence",
+ "fmine-geotech",
+ "fmine-ops",
+ "fmine-plan",
+ "fmine-tailings",
+ "fmine-time",
+ "fmine-units",
+ "fmine-workforce",
 ]
 
 [[package]]

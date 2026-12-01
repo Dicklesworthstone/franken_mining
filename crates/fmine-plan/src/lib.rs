@@ -8,8 +8,11 @@
 //!   (`Table 13-12`).
 //! - `routes`: Pueblo Viejo `Table 15-4` quartic sulfur cost (`G-UNIT-4`), dynamic Direct POX vs
 //!   Flotation+POX route-split LP, and inter-complex haulage/JV shadow-tolling arcs (`E658`, `E663`).
+//! - `stochastic`: Multi-realization stochastic LOM evaluation computing `EEV`, `RP`, `WS`,
+//!   Value of the Stochastic Solution (`VSS`) with paired 95% CIs, and `EVPI` (`BD-270`).
 
 pub mod blend;
 pub mod cutoff;
 pub mod refractory;
 pub mod routes;
+pub mod stochastic;

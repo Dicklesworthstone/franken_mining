@@ -1,0 +1,26 @@
+[package]
+name = "fmine-oracles"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Testpit Layer-T cross-crate known-answer oracles, metamorphic relations, and INV-002/005/006/010/011/016 conformance suite spanning Highwall, Freeboard, Muster, Headframe, Pushback, and Strata (plan §33)."
+
+[dependencies]
+fmine-core = { path = "../fmine-core" }
+fmine-units = { path = "../fmine-units" }
+fmine-time = { path = "../fmine-time" }
+fmine-evidence = { path = "../fmine-evidence" }
+fmine-claim = { path = "../fmine-claim" }
+fmine-geotech = { path = "../fmine-geotech" }
+fmine-tailings = { path = "../fmine-tailings" }
+fmine-workforce = { path = "../fmine-workforce" }
+fmine-blast = { path = "../fmine-blast" }
+fmine-ops = { path = "../fmine-ops" }
+fmine-plan = { path = "../fmine-plan" }
+fmine-belief = { path = "../fmine-belief" }
+fmine-estimate = { path = "../fmine-estimate" }
+
+[lints]
+workspace = true

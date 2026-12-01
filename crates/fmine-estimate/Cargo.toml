@@ -1,0 +1,22 @@
+[package]
+name = "fmine-estimate"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Strata Layer-E estimation-run orchestration, GATE-STRATA-G3 synthetic-truth calibration (BD-268), and snapshot-triple EstimationCertificate replay (BD-269 / GATE-STRATA-G5, plan §13.11-13.12)."
+
+[dependencies]
+fmine-core = { path = "../fmine-core" }
+fmine-units = { path = "../fmine-units" }
+fmine-time = { path = "../fmine-time" }
+fmine-evidence = { path = "../fmine-evidence" }
+fmine-claim = { path = "../fmine-claim" }
+fmine-numerics = { path = "../fmine-numerics" }
+fmine-calib = { path = "../fmine-calib" }
+fmine-geostat = { path = "../fmine-geostat" }
+fmine-belief = { path = "../fmine-belief" }
+
+[lints]
+workspace = true

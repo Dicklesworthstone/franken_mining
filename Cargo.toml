@@ -37,8 +37,10 @@ members = [
     "crates/fmine-tailings",
     "crates/fmine-workforce",
     "crates/fmine-blast",
+    "crates/fmine-belief",
     "crates/fmine-plan",
     "crates/fmine-ops",
+    "crates/fmine-estimate",
     "crates/fmine-decide",
     "crates/fmine-capital",
     "crates/fmine-metalacct",
@@ -56,6 +58,7 @@ members = [
     "crates/fmine-report",
     "crates/fmine-view",
     "crates/fmine-gen",
+    "crates/fmine-oracles",
     "crates/fmine-verify",
     "crates/fmine-derive",
 ]

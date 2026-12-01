@@ -7,7 +7,7 @@ Pushback planning kernel crate implementing registered blend-window forms (linea
 - **Layer:** K3
 - **Subsystem:** Pushback
 - **LOC budget:** 30,000 planned / 35,000 ceiling
-- **Allowed Module Families:** `["blend", "cutoff", "refractory", "routes"]`
+- **Allowed Module Families:** `["blend", "cutoff", "refractory", "routes", "stochastic"]`
 
 ## 2. Inputs
 - Ore and waste/dilution parcel grades + deleterious attributes (`SS`, `CO3`, `TCM`, `As`, `Hg`, `PRI`), Turquoise Ridge CO3 penalty windows (`E180`), and Carlin roaster/autoclave two-sided stoichiometric windows (`Tables 13-7..13-10`, `E172`).
@@ -57,7 +57,9 @@ Modelled uncalibrated (`EvidenceClass::ModelledUncalibrated`) planning math (`IN
 - `cutoff::{MassBasis, RecoveryCurveModel, FixedPointCutoffInput, FixedPointCutoffReport, LaneCutoffInput, LaneCutoffReport, solve_fixed_point_cutoff, evaluate_lane_cutoffs}`
 - `refractory::{FourCornersInput, FourCornersRecoveryReport, GradeMomentsOpt, CurvatureCorrectionInput, CurvatureCorrectionReport, AutoclaveMode, AutoclavePeriodFeed, AutoclaveCampaignInput, AutoclavePeriodDecision, AutoclaveCampaignPlanReport, evaluate_four_corners_roaster, evaluate_roaster_curvature_correction, optimize_autoclave_campaign_modes}`
 - `routes::{SulfurBasis, PuebloViejoCostInput, PuebloViejoFloatPoxCostReport, PoxRouteParcel, PoxRouteSplitInput, PoxParcelAllocation, PoxRouteSplitReport, InterComplexArcInput, InterComplexArcReport, evaluate_pueblo_viejo_float_pox_cost, optimize_pueblo_viejo_pox_route_split, evaluate_inter_complex_arc}`
+- `stochastic::{CandidateLomPlan, StochasticLomInput, PlanNpvDistribution, PairedCi95, StochasticLomReport, evaluate_stochastic_lom}`
 
 ## 12. Proof obligations
+- `BD-270` (Multi-realization stochastic LOM evaluation over Strata realizations: exact Birge–Louveaux inequalities `EEV <= RP <= WS`, statistically positive paired-CI `VSS > 0`, `EVPI >= 0`, and `INV-006` reconciliation calibration gating): `tests/wp19_pushback.rs`.
 - `BD-306` (Turquoise Ridge `CO3` penalty vs hard cap form, `TRUG` dilution preserving deleterious attributes, fixed-point `5.665 g/t` cut-off `E182`, Cortez `$/t ↔ $/st` `E183`, Lane cut-offs): `tests/wp19_pushback.rs`.
 - `BD-319` (Goldstrike & Gold Quarry roaster two-sided windows `Tables 13-7..13-8`, Goldstrike autoclave alkaline/acidic DP mode-switching `Tables 13-9..13-14`, Four Corners affine `(g, As)` recovery `Table 13-16`, Goldstrike `5.30 g/t` curvature sign flip `Table 13-12`, Pueblo Viejo `Table 15-4`/`15-8` `$14.76/t` + `G-UNIT-4` refusal + Direct-vs-Flotation POX split & sulfur shadow price, and Fourmile/Cortez inter-complex tolling arcs `E658`/`E663`): `tests/wp19_pushback.rs`.

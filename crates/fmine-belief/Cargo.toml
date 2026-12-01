@@ -1,0 +1,21 @@
+[package]
+name = "fmine-belief"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Strata K3 subsurface belief ledger: BeliefSpec & EvidenceCut (INV-016), local cubic-RBF implicit contacts & CSG envelopes, G-STRATA-1..11 guards, physical-space regularization ConservationWitness, and TonnageGradeCertificate projections (plan §13)."
+
+[dependencies]
+fmine-core = { path = "../fmine-core" }
+fmine-units = { path = "../fmine-units" }
+fmine-time = { path = "../fmine-time" }
+fmine-evidence = { path = "../fmine-evidence" }
+fmine-claim = { path = "../fmine-claim" }
+fmine-numerics = { path = "../fmine-numerics" }
+fmine-calib = { path = "../fmine-calib" }
+fmine-geostat = { path = "../fmine-geostat" }
+
+[lints]
+workspace = true

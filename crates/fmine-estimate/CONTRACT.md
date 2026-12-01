@@ -1,0 +1,54 @@
+# CONTRACT.md — `fmine-estimate`
+
+## 1. Purpose
+Strata Layer-E estimation orchestration and certification crate (`fmine-estimate`, plan §13.8–§13.12; `BD-268`, `BD-269`). Orchestrates `fmine-belief` specs, `as_of_decision` cuts, physical regularization, and ensemble `TonnageGradeCertificate`s from an immutable `SnapshotTriple { data_cut_digest_hex, code_rev, seed_root }` (`runner`), enforces the `GATE-STRATA-G3` synthetic-truth calibration gate over `>= 50` panels with honest fallback to `DeclaredOk`-only uncalibrated mode (`calibration`), and emits self-verifying `EstimationCertificate`s with independent QP replay verification (`certificate`, `GATE-STRATA-G5` = `GATE-HALL-02`).
+
+- **Crate:** `fmine-estimate`
+- **Layer:** E
+- **Subsystem:** Strata
+- **LOC budget:** 15,000 planned / 17,000 ceiling
+- **Allowed Module Families:** `["calibration", "certificate", "runner"]`
+
+## 2. Inputs
+- `SnapshotTriple` (`data_cut_digest_hex`, `code_rev`, `seed_root`), `BeliefSpecInput`, candidate `AssayCutCandidate`s (`INV-016`), `TonnageGradeInput`, and optional `ClassificationSupportInput`.
+- Panel-level synthetic-truth vs nominal 80% `[p10, p90]` metal intervals (`>= 50` panels), injected vs recovered F2 bias, and post-12-period residual resource bias (`GateStrataG3Input`).
+- Original and independently replayed `EstimationCertificate`s (`ReplayVerificationInput`).
+- Dependencies: `fmine-core`, `fmine-units`, `fmine-time`, `fmine-evidence`, `fmine-claim`, `fmine-numerics`, `fmine-calib`, `fmine-geostat`, `fmine-belief` (downward-only `E -> K3/K2/K0/S0`, zero I/O, zero bare `f64` parameters in `pub fn` per `L-6`).
+
+## 3. Outputs
+- `EstimationRunReport`, `GateStrataG3Report` (with `GateStrataG3Verdict::{Passed, FallbackUncalibratedDeclaredOkOnly}`), `EstimationCertificate` (carrying canonical `FMNE`+`ECER` BLAKE3 digest), and `QpReplayVerificationReport`.
+- All outputs permanently carry `reserve_disclosure_claim = false`, `execution_authorized = false`, and `regulatory_compliance_claim = false` (`INV-002`).
+
+## 4. Invariants
+- **INV-016 (`FMINE-REF-108`):** Any estimation run containing an assay with `availability_time > EvidenceCut.availability_cutoff_ns` is refused prior to projection.
+- **GATE-STRATA-G3 (`PO-STRATA-6`, `BD-268`):** Requires `>= 50` panels, 80%-interval coverage in `[0.72, 0.88]`, F2 bias recovery error `<= 0.02`, and post-12-period resource bias `< 0.02`; failure explicitly downgrades `EvidenceClass` to `ModelledUncalibrated` and disables probabilistic management claims (`INV-006`).
+- **GATE-STRATA-G5 (`PO-HALL-3`, `BD-269`):** Independent replay from the same `SnapshotTriple` and inputs must yield a bit-identical certificate digest; mismatch refuses with `FMINE-REF-502`.
+
+## 5. Refusals
+- `FMINE-REF-108` (`AssayLookahead108`): lookahead assay entering an estimation run (`INV-016`).
+- `FMINE-REF-109` (`OutsidePhysicalDomain109`): empty snapshot triple, `< 50` panels in `GATE-STRATA-G3`, inverted interval `p10 > p90`, or non-finite inputs.
+- `FMINE-REF-502` (`StaleAnchor502`): `GATE-STRATA-G5` replay digest mismatch or stale belief cut.
+
+## 6. Determinism class
+`BitwisePortable` (plan §29.2): canonical `Encoder` + BLAKE3 framing over bit-exact upstream `fmine-belief` projections.
+
+## 7. Evidence class of outputs
+`ModelledCalibrated` ONLY when backed by a passing `GateStrataG3Report`; otherwise `ModelledUncalibrated` (`INV-006`).
+
+## 8. Validity domain
+- Deterministic estimation runs over validated `fmine-belief` realization ensembles and synthetic-truth panel calibration benches (`>= 50` panels).
+
+## 9. Oracles
+- Known-answer `GATE-STRATA-G3` pass (`40/50 = 0.80` coverage in `[0.72, 0.88]`, bias errors within `±2%`) vs fail (`25/50 = 0.50` coverage -> `FallbackUncalibratedDeclaredOkOnly`).
+- Exact `GATE-STRATA-G5` snapshot-triple replay digest identity and tamper refusal (`FMINE-REF-502`).
+
+## 10. Known gaps
+- Distributed multi-core out-of-core brick scheduling (`GATE-STRATA-G4`) and CLI/daemon wiring belong to later Adit/Strata slices.
+
+## 11. Public API
+- `calibration::{PanelIntervalCheck, GateStrataG3Input, GateStrataG3Verdict, GateStrataG3Report, evaluate_gate_strata_g3}`
+- `certificate::{SnapshotTriple, EstimationCertificate, ReplayVerificationInput, QpReplayVerificationReport, verify_qp_replay}`
+- `runner::{EstimationRunInput, EstimationRunReport, execute_estimation_run}`
+
+## 12. Proof obligations
+- `BD-268` (`GATE-STRATA-G3` 50-panel 80%-interval coverage pass & fallback downgrade to `ModelledUncalibrated`), `BD-269` (`GATE-STRATA-G5` snapshot-triple replay digest identity & tamper refusal), and `INV-016` lookahead refusal in orchestrated `execute_estimation_run`: `tests/strata_estimate.rs`.

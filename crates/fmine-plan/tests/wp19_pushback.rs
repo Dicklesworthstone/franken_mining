@@ -3,7 +3,7 @@
 //! Carlin `Tables 13-7..13-16`, Pueblo Viejo `Tables 15-2..15-8`, Turquoise Ridge `E180`/`E182`,
 //! Cortez `E183`, inter-complex tolling `E658`/`E663`).
 
-use fmine_evidence::RefusalCode;
+use fmine_evidence::{EvidenceClass, RefusalCode};
 use fmine_plan::blend::{
     BlendWindowForm, DeleteriousAttributes, DilutionMixInput, ElementWindowSpec,
     RefractoryFeedParcel, TrugCo3PenaltyInput, TwoSidedBlendInput,
@@ -24,6 +24,7 @@ use fmine_plan::routes::{
     evaluate_inter_complex_arc, evaluate_pueblo_viejo_float_pox_cost,
     optimize_pueblo_viejo_pox_route_split,
 };
+use fmine_plan::stochastic::{CandidateLomPlan, StochasticLomInput, evaluate_stochastic_lom};
 
 #[test]
 fn test_bd306_trug_co3_penalty_dilution_attributes_and_fixed_point_cutoff() {
@@ -379,4 +380,87 @@ fn test_bd319_pueblo_viejo_table_15_4_cost_pox_route_split_and_inter_complex_tol
             < 1e-6
     );
     assert!(!arc.reserve_disclosure_claim);
+}
+
+#[test]
+fn test_bd270_stochastic_lom_vss_and_evpi_with_paired_cis() {
+    // 20 calibrated Strata realizations: deterministic mean-model plan suffers severe downside
+    // mill-starvation recourse penalties on low-grade realizations, whereas the stochastic
+    // pre-strip/stockpile-buffered plan gives statistically positive VSS > 0 with tight 95% CI,
+    // and an aggressive high-grade plan wins on top realizations (so EVPI > 0)!
+    let mut det_cfs = Vec::with_capacity(20);
+    let mut stoch_cfs = Vec::with_capacity(20);
+    let mut aggr_cfs = Vec::with_capacity(20);
+    for w in 0..20 {
+        let low_grade_regime = w < 10;
+        let noise = ((w % 5) as f64 - 2.0) * 1_500_000.0;
+        if low_grade_regime {
+            det_cfs.push(vec![35_000_000.0 + noise, 30_000_000.0, 28_000_000.0]);
+            stoch_cfs.push(vec![56_000_000.0 + noise, 54_000_000.0, 52_000_000.0]);
+            aggr_cfs.push(vec![20_000_000.0 + noise, 22_000_000.0, 20_000_000.0]);
+        } else {
+            det_cfs.push(vec![70_000_000.0 + noise, 68_000_000.0, 65_000_000.0]);
+            stoch_cfs.push(vec![67_000_000.0 + noise, 66_000_000.0, 64_000_000.0]);
+            aggr_cfs.push(vec![88_000_000.0 + noise, 85_000_000.0, 82_000_000.0]);
+        }
+    }
+
+    let rep = evaluate_stochastic_lom(&StochasticLomInput {
+        study_id: "LOM-2027-STOCH-M6".to_string(),
+        discount_rate: 0.08,
+        reconciliation_calibrated: true,
+        candidate_plans: vec![
+            CandidateLomPlan {
+                plan_id: "DET-MEAN-PLAN".to_string(),
+                is_deterministic_mean_plan: true,
+                realization_period_cashflows_usd: det_cfs.clone(),
+            },
+            CandidateLomPlan {
+                plan_id: "STOCH-BUFFERED-PLAN".to_string(),
+                is_deterministic_mean_plan: false,
+                realization_period_cashflows_usd: stoch_cfs.clone(),
+            },
+            CandidateLomPlan {
+                plan_id: "AGGR-HIGHGRADE-PLAN".to_string(),
+                is_deterministic_mean_plan: false,
+                realization_period_cashflows_usd: aggr_cfs.clone(),
+            },
+        ],
+    })
+    .expect("stochastic LOM valid");
+
+    // Birge-Louveaux inequalities: EEV <= RP <= WS!
+    assert_eq!(rep.deterministic_plan_id, "DET-MEAN-PLAN");
+    assert_eq!(rep.best_stochastic_plan_id, "STOCH-BUFFERED-PLAN");
+    assert!(rep.eev_usd < rep.rp_usd);
+    assert!(rep.rp_usd < rep.ws_usd);
+    assert!((rep.vss.mean_usd - (rep.rp_usd - rep.eev_usd)).abs() < 1e-4);
+    assert!((rep.evpi.mean_usd - (rep.ws_usd - rep.rp_usd)).abs() < 1e-4);
+    assert!(rep.vss_statistically_positive_95);
+    assert!(rep.vss.ci95_low_usd > 0.0);
+    assert!(rep.evpi.mean_usd > 0.0);
+    assert_eq!(rep.evidence_class, EvidenceClass::ModelledCalibrated);
+    assert!(!rep.reserve_disclosure_claim);
+    assert!(!rep.execution_authorized);
+
+    // Uncalibrated realizations -> stays ModelledUncalibrated (INV-006).
+    let uncal = evaluate_stochastic_lom(&StochasticLomInput {
+        study_id: "LOM-2027-UNCAL".to_string(),
+        discount_rate: 0.08,
+        reconciliation_calibrated: false,
+        candidate_plans: vec![
+            CandidateLomPlan {
+                plan_id: "DET-MEAN-PLAN".to_string(),
+                is_deterministic_mean_plan: true,
+                realization_period_cashflows_usd: det_cfs,
+            },
+            CandidateLomPlan {
+                plan_id: "STOCH-BUFFERED-PLAN".to_string(),
+                is_deterministic_mean_plan: false,
+                realization_period_cashflows_usd: stoch_cfs,
+            },
+        ],
+    })
+    .expect("uncalibrated evaluates");
+    assert_eq!(uncal.evidence_class, EvidenceClass::ModelledUncalibrated);
 }
