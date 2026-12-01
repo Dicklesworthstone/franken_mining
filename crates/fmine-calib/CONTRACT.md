@@ -471,7 +471,8 @@ Enforces pre-registration of forecasts prior to outcome observation (`INV-008`) 
   the contiguous first-published prefix at the same bitemporal cut, even under latest-as-of scoring.
   An alarm can suppress an otherwise positive `Calibrated` label but cannot itself establish bias,
   overconfidence, a false-alarm probability, average run length or a calibration verdict. The declared
-  tuning basis is not verification of KILL-PLUMB-6. The control-mine and investigation workflow remain open.
+  tuning basis is not verification of KILL-PLUMB-6. Control-mine qualification remains open; explicit
+  monitor investigations use the lifecycle below.
   CUSUM uses `COH1`/v6 and `ASM1`/v5; both bind the previous optional policy layout and all new evidence.
   Omitting CUSUM preserves every prior frame. Invalid freezes and failed numerical assessments leave
   authority times and caches unchanged. Direct controls in `ledger::cusum::tests` cover standardization,
@@ -756,8 +757,11 @@ Calibration scoring never promotes evidence (`NL-1`, `NL-2`): `apply_calibration
 
 ## 8. Validity domain
 A miscalibrated spatial front alarms when either score's wealth reaches `2 / alpha` (40 at `alpha = 0.05`). The
-source-bound `spatial` worksheet adapter exposes that alarm and its diagnostic Claims; it does not downgrade
-other Claims or create an InvestigationCase (plan §10.5). Pure calibration and scoring kernel; does not perform file I/O (`L-3`). Depends on `fmine-core`, `fmine-time`, `fmine-evidence`, `fmine-claim`, `fmine-numerics`, `fmine-registry` (S0), and `fmine-units` (S0).
+source-bound `spatial` worksheet adapter exposes that alarm and its diagnostic Claims. An explicit
+`InvestigationLedger::open_spatial` request binds the selected null's original first crossing to a case;
+neither assessment nor case resolution automatically downgrades other Claims (plan §10.5).
+Pure calibration and scoring kernel; does not perform file I/O (`L-3`). Depends on `fmine-core`, `fmine-time`,
+`fmine-evidence`, `fmine-claim`, `fmine-numerics`, `fmine-registry` (S0), and `fmine-units` (S0).
 
 ## 9. Oracles
 - `scripts/oracle/score_known_answers.py`: numerical integration oracle for `gaussian_crps` and `gaussian_log_score` to `1e-12` relative.
@@ -765,7 +769,8 @@ other Claims or create an InvestigationCase (plan §10.5). Pure calibration and 
 - `GATE-HELM-01` (tracking target; real retrospective cards remain open).
 
 ## 10. Known gaps
-- Spatial front alarm does not yet emit an `InvestigationCase` (plan §10.5) or downgrade downstream Claims.
+- Spatial cases retain explicit human-review declarations; authenticated reviewer identities, prospective
+  spatial registration/rearming and automatic downstream Claim invalidation remain open (plan §10.5).
 - Full clustered bias qualification and its coverage gate (`BD-341.S4`) remain open; `GATE-HELM-01` remains open.
 - Cohort store is in memory; durable storage and external timestamp authority live in `fmine-io`/`fmine-ledger`.
 
@@ -791,7 +796,33 @@ Synthetic controls in `ledger::investigation::tests` independently identify the 
 crossing and third-miss coverage crossing, preserve original evidence through restatements, reject
 duplicate triggers and malformed transitions atomically, exercise all four explicit resolution kinds,
 and enforce prospective rearming without changing frozen forecasts, assessments or alarm histories.
-Spatial-front assessments and automatic downstream Claim invalidation remain outside this slice.
+
+DESIGN (BD-051/BD-311): `open_spatial` accepts an immutable `SpatialReceipt` evaluated at an explicit
+availability cutoff and a separately selected `SpatialMonitorKind` (`spatial_location` or
+`spatial_dispersion`). `SpatialReceipt::alarm_trigger` derives that null's first crossing, preserving the
+diagnostic Claim, source SHA-256/locator, full model policy, declared cutoff and assessment identity.
+It cannot substitute the other null's earlier alarm. The case's semantic prefix digest binds the policy,
+selected null and all declared observations through its crossing; changing a filename or source formatting,
+extending the worksheet, or selecting a later cutoff cannot reopen that same prefix under a new case id.
+Absent crossings, cuts after opening, duplicate cases and malformed declarations refuse atomically.
+Forecast cases retain their prior INVO/INVS v1 bytes. Spatial cases use INVO/INVS v2 and a distinct trigger
+variant; no synthetic forecast member or fabricated cohort represents a spatial observation.
+
+The same explicit human-role resolution preserves spatial opening evidence. Spatial rearming refuses:
+a newly frozen ordinary forecast cohort does not establish prospective registration of a spatial model.
+The CLI authority adapter retains exact worksheet bytes, SHA-256 and the calculated receipt digest in
+operation v19, verifies the cut against the writer's earliest clock bound, and replays from retained bytes
+without reopening source paths. Recomputed digest differences refuse rather than reinterpret history.
+The existing 64 KiB operation bound admits at most a 32 KiB worksheet, subject to declaration overhead;
+the adapter never drops observations to fit. Source authenticity, chronology, common physical support and
+model validity remain declarations; outputs stay Assumed/Internal with no predictive-calibration claim.
+
+DESIGN: `spatial::tests::investigations_bind_each_spatial_null_and_cannot_reopen_an_extended_prefix`
+checks each selected threshold crossing, same-prefix refusal after extension/renaming, explicit resolution,
+unchanged assessment replay and the spatial-rearming boundary. The existing T-layer
+`xtask/tests/forecast_investigations.rs` adds durable opening/resolution, replay after the worksheet moves,
+future-cut/nonalarm refusals, and source/digest/schema mutation controls. Automatic downstream Claim
+invalidation and the broader BD-051/BD-311 gates remain open.
 
 ### Scope boundary and cluster projection notes
 Pure calibration and scoring kernel; does not perform file I/O (`L-3`).
@@ -837,6 +868,8 @@ durable ledger or external timestamp authority. Caller-supplied times are orderi
 - `record::{candidate::build_candidate, scoring::assess, TargetMetric}`
 - `guidance_scores::{clopper_pearson_exact, claims, clusters, price}`
 - `ledger::{binding, comparison::crps, correction}`.
+- `ledger::investigation::{InvestigationLedger, InvestigationTrigger}` and
+  `spatial::{SpatialReceipt, SpatialAlarmTrigger, SpatialMonitorKind}`.
 
 ## 12. Proof obligations
 - `PO-CAL-1`: Expected Gaussian CRPS is uniquely minimized at the true data-generating $(\mu_0, \sigma_0)$.
@@ -930,9 +963,10 @@ JSON and Markdown retain the complete population, input quantities and declared 
 separates observation values, conditional diagnostics and both monitor histories, and exposes each input,
 result and summary Claim's identity, value tag, parents and bound worksheet locators.
 A supplied locator remains a declaration attached to worksheet bytes, not authenticated field evidence.
-Nanosecond timestamps render as exact decimal strings in JSON. The command does not freeze a policy in a
-durable journal, prove prospective timing, infer calibration or causality, retrain, invalidate another Claim,
-or implement the human-resolved investigation lifecycle. The existing monitor kernel and its goldens are unchanged.
+Nanosecond timestamps render as exact decimal strings in JSON. The assessment command does not freeze a policy
+in a durable journal, prove prospective timing, infer calibration or causality, retrain or invalidate another
+Claim. Its explicit investigation consumer uses the source-bound lifecycle above. The existing monitor
+kernel and its goldens are unchanged.
 
 DESIGN: direct tests in `spatial::tests` cover independent two-observation Gaussian conditioning answers,
 source and semantic changes, inherited evidence, chronology and dimensional mismatches, numerical overflow,

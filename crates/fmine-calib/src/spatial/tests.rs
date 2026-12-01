@@ -496,6 +496,120 @@ fn first_alarm_survives_later_observations_and_matches_existing_monitor() {
 }
 
 #[test]
+fn investigations_bind_each_spatial_null_and_cannot_reopen_an_extended_prefix() {
+    use crate::ledger::investigation::{
+        InvestigationLedger, InvestigationTrigger, OpenCase, ResolutionKind, ResolveCase,
+    };
+
+    let mut input = POLICY.to_owned();
+    for index in 0..40 {
+        input.push_str(&sample(index, 10_000.0 * index as f64, 11.0));
+    }
+    let source = anchor(&input);
+    let receipt = evaluate_as_of(&input, source, 69).expect("source-bound assessment");
+    let opening = |id: &str, opened_ns| OpenCase {
+        case_id: id.into(),
+        owner_role: "geology-reviewer".into(),
+        opened_ns,
+        deadline_ns: 200,
+        hypotheses: vec![
+            "HYP-MODEL: mean or covariance drift".into(),
+            "HYP-MEASURE: assay or support mismatch".into(),
+        ],
+        probes: vec!["Check retained samples and model support".into()],
+    };
+    let mut ledger = InvestigationLedger::new();
+    for monitor in [SpatialMonitorKind::Location, SpatialMonitorKind::Dispersion] {
+        let threshold_crossing = receipt
+            .rows()
+            .iter()
+            .find(|claim| {
+                let row = &claim.value;
+                match monitor {
+                    SpatialMonitorKind::Location => row.location_log_wealth >= row.log_threshold,
+                    SpatialMonitorKind::Dispersion => {
+                        row.dispersion_log_wealth >= row.log_threshold
+                    }
+                }
+            })
+            .expect("the selected process crosses its own threshold");
+        let case = ledger
+            .open_spatial(&receipt, monitor, opening(monitor.as_str(), 70))
+            .expect("source-derived spatial case");
+        let InvestigationTrigger::Spatial(trigger) = &case.trigger else {
+            panic!("spatial evidence cannot become a forecast member");
+        };
+        assert_eq!(trigger.crossing(), threshold_crossing);
+        assert_eq!(trigger.monitor(), monitor);
+        assert_eq!(trigger.cutoff_ns(), 69);
+        assert_eq!(case.assessment_digest.to_hex(), receipt.digest());
+        assert_eq!(case.digest, blake3_hash(&case.canonical_bytes()));
+        assert!(trigger.to_json().contains("\"evidence\":\"Assumed\""));
+        let cut = threshold_crossing.value.observation.available_ns;
+        let earlier = evaluate_as_of(&input, anchor(&input), cut - 1).expect("pre-alarm prefix");
+        assert!(earlier.alarm_trigger(monitor).is_err());
+    }
+    assert_eq!(
+        ledger.iter().count(),
+        2,
+        "distinct nulls retain distinct cases"
+    );
+
+    let mut extended =
+        format!("# A different filename and formatting do not create a new alarm.\n{input}");
+    extended.push_str(&sample(40, 400_000.0, 5.0));
+    let mut renamed = anchor(&extended);
+    renamed.artifact_path = "renamed/front.toml".into();
+    let later = evaluate_as_of(&extended, renamed, 80).expect("extended evidence");
+    assert_ne!(receipt.digest(), later.digest());
+    let before = ledger.clone();
+    for monitor in [SpatialMonitorKind::Location, SpatialMonitorKind::Dispersion] {
+        assert_eq!(
+            ledger
+                .open_spatial(&later, monitor, opening("duplicate", 81))
+                .expect_err("same original prefix")
+                .code,
+            "FMINE-REF-507"
+        );
+        assert_eq!(ledger, before);
+    }
+    let original = ledger.get("spatial_location").expect("original").clone();
+    let resolved = ledger
+        .resolve(
+            "spatial_location",
+            ResolveCase {
+                kind: ResolutionKind::DataDefect,
+                human_role: "assay-reviewer".into(),
+                rationale: "Synthetic measurement discrepancy reviewed".into(),
+                evidence: "synthetic:retained-split".into(),
+                recorded_ns: 82,
+            },
+        )
+        .expect("explicit response")
+        .clone();
+    assert_eq!(resolved.state(), "resolved");
+    assert_eq!(resolved.trigger, original.trigger);
+    assert_eq!(resolved.opening_digest, original.opening_digest);
+    let before = ledger.clone();
+    let refusal = ledger
+        .rearm(
+            "spatial_location",
+            &crate::ForecastLedger::new(),
+            Digest32::default(),
+            83,
+        )
+        .expect_err("a forecast cohort is not a new prospective spatial model");
+    assert!(refusal.what.contains("prospective spatial registration"));
+    assert_eq!(ledger, before);
+    assert_eq!(
+        receipt.to_json(),
+        evaluate_as_of(&input, anchor(&input), 69)
+            .expect("unchanged source replay")
+            .to_json()
+    );
+}
+
+#[test]
 fn output_escapes_source_text_and_keeps_exact_timestamp_strings() {
     let input = fixture()
         .replace("synthetic-front-model", "model <tag>|name")

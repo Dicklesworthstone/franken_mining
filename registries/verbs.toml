@@ -306,7 +306,7 @@ description = "Replay and inspect a forecast journal, optionally checking an ind
 path = "forecast journal investigate"
 subsystem = "Plumb"
 mutates_authority = true
-description = "Open an owned investigation from an original monitor alarm in a persisted assessment"
+description = "Open an owned investigation from a persisted forecast alarm or retained source-bound spatial alarm"
 
 [[verb]]
 path = "forecast journal resolve-investigation"

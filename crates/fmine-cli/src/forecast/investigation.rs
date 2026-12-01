@@ -2,13 +2,20 @@
 //! Cases record declared responsibility and human review; they neither authenticate a reviewer nor retrain.
 
 use std::fmt::Write as _;
+use std::path::Path;
 
-use fmine_calib::ledger::investigation::{MonitorKind, OpenCase, ResolutionKind, ResolveCase};
-use fmine_evidence::Refusal;
+use fmine_calib::ledger::investigation::{
+    InvestigationTrigger, MonitorKind, OpenCase, ResolutionKind, ResolveCase,
+};
+use fmine_calib::spatial::{self, SpatialMonitorKind};
+use fmine_claim::forecast_journal::MAX_OPERATION_BYTES;
+use fmine_core::{Digest32, anchor::SourceAnchor};
+use fmine_evidence::{Refusal, RefusalCode};
+use fmine_io::forecast::{decode_hex_field, encode_hex_field};
 
-use super::{Replay, Row, hex, invalid, js, live, utc};
+use super::{Replay, Row, hex, invalid, js, live, parse_subset, utc};
 
-pub(super) const ROBOT_DOCS_JSON: &str = r#"{"schema":"fmine.forecast-investigations.v1","commands":["forecast journal investigate","forecast journal resolve-investigation","forecast journal rearm-investigation"],"writer":"Each takes --journal, --head, --request and --trust-host-clock. The writer assigns all event times; requests cannot backdate them.","open_table":"investigation","open_fields":["id","assessment","monitor","owner_role","deadline","hypotheses","probes"],"source":"assessment is the exact digest of an already persisted, result-bound assessment in this journal. monitor is coverage or cusum. The original first crossing and outcome event are derived from that assessment, including when its descriptive scores use restatements. A repeated original alarm cannot open another case.","declarations":"deadline is a future UTC instant. hypotheses is a pipe-separated list of at least two HYP-labelled competing explanations; probes is a pipe-separated list in the owner's declared priority order. No expected-loss reduction or VOI ranking is computed or independently verified.","resolution_table":"investigation_resolution","resolution_fields":["id","kind","human_review","human_role","rationale","evidence"],"resolution_kinds":["hypothesis_added","recalibrated","data_defect","false_alarm_logged"],"review":"human_review must explicitly be human. This records an unverified role declaration and cited explanation, not authentication, permission or proof that a corrective action occurred. It does not amend any forecast or clear an alarm.","rearm_table":"investigation_rearm","rearm_fields":["id","cohort"],"rearm":"After resolution, link a distinct newly frozen prospective cohort with the same monitor kind and no recorded outcomes. Original monitoring history and calibration flags are never reset.","read":"forecast journal inspect exposes retained cases, original alarm evidence, resolutions, successor cohorts and digests without sampling time. Old journal operation bytes and saved assessment digests remain unchanged; these transitions use operation v18."}"#;
+pub(super) const ROBOT_DOCS_JSON: &str = r#"{"schema":"fmine.forecast-investigations.v1","commands":["forecast journal investigate","forecast journal resolve-investigation","forecast journal rearm-investigation"],"writer":"Each takes --journal, --head, --request and --trust-host-clock. The writer assigns all event times; requests cannot backdate them.","open_table":"investigation","open_fields":["id","assessment","monitor","owner_role","deadline","hypotheses","probes"],"source":"assessment is the exact digest of an already persisted, result-bound assessment in this journal. monitor is coverage or cusum. The original first crossing and outcome event are derived from that assessment, including when its descriptive scores use restatements. A repeated original alarm cannot open another case.","spatial_open_table":"spatial_investigation","spatial_fields":["id","input","as_of_ns","monitor","owner_role","deadline","hypotheses","probes"],"spatial_source":"input names a spatial-monitor worksheet. as_of_ns is a nonnegative integer UTC nanosecond cutoff, at or before the writer's earliest clock bound. monitor is spatial_location or spatial_dispersion. The selected null's first threshold crossing is calculated from the retained exact worksheet; source SHA-256 and assessment digest are checked on replay. Renaming the source, changing formatting or appending later observations cannot reopen the same semantic alarm prefix. Sources and times remain Assumed/Internal declarations, not authenticated or independently preregistered evidence.","spatial_limits":"Worksheet at most 32 KiB; complete hex-encoded evidence and case declarations must fit the 64 KiB operation limit. No truncation. Replay performs no source-file reads and refuses numerical digest drift. Spatial rearming is unavailable until prospective spatial registration exists; a forecast cohort cannot substitute.","declarations":"deadline is a future UTC instant. hypotheses is a pipe-separated list of at least two HYP-labelled competing explanations; probes is a pipe-separated list in the owner's declared priority order. No expected-loss reduction or VOI ranking is computed or independently verified.","resolution_table":"investigation_resolution","resolution_fields":["id","kind","human_review","human_role","rationale","evidence"],"resolution_kinds":["hypothesis_added","recalibrated","data_defect","false_alarm_logged"],"review":"human_review must explicitly be human. This records an unverified role declaration and cited explanation, not authentication, permission or proof that a corrective action occurred. It does not amend any forecast or clear an alarm.","rearm_table":"investigation_rearm","rearm_fields":["id","cohort"],"rearm":"After resolution, link a distinct newly frozen prospective cohort with the same monitor kind and no recorded outcomes. Original monitoring history and calibration flags are never reset.","read":"forecast journal inspect exposes retained cases, original alarm evidence, resolutions, successor cohorts and digests without sampling time. Old journal operation bytes and saved assessment digests remain unchanged; forecast transitions use operation v18 and spatial openings use v19."}"#;
 
 fn declarations(row: &Row<'_>, key: &str) -> Result<Vec<String>, Refusal> {
     let values: Vec<_> = row.string(key)?.split('|').map(str::trim).collect();
@@ -20,6 +27,132 @@ fn declarations(row: &Row<'_>, key: &str) -> Result<Vec<String>, Refusal> {
     Ok(values.into_iter().map(str::to_string).collect())
 }
 
+const OPEN_FIELDS: &[&str] = &[
+    "id",
+    "monitor",
+    "owner_role",
+    "deadline",
+    "hypotheses",
+    "probes",
+];
+
+fn opening(row: &Row<'_>, opened_ns: i64) -> Result<OpenCase, Refusal> {
+    Ok(OpenCase {
+        case_id: row.string("id")?.into(),
+        owner_role: row.string("owner_role")?.into(),
+        deadline_ns: row.time("deadline")?,
+        opened_ns,
+        hypotheses: declarations(row, "hypotheses")?,
+        probes: declarations(row, "probes")?,
+    })
+}
+
+fn cutoff(row: &Row<'_>) -> Result<i64, Refusal> {
+    row.optional_integer("as_of_ns")?
+        .filter(|cut| *cut >= 0)
+        .ok_or_else(|| invalid("as_of_ns must be nonnegative UTC Unix nanoseconds"))
+}
+
+/// Admission retains the exact worksheet; reopening never consults the mutable input path.
+pub(super) fn prepare(root: &Path, request: &Path) -> Result<(String, &'static str), Refusal> {
+    let request = live::read_request(&root.join(request))?;
+    let doc = parse_subset(&request).map_err(|error| invalid(error.to_string()))?;
+    if !doc.top.is_empty() || doc.rows.len() != 1 {
+        return Err(invalid(
+            "investigation request needs one table and no top-level fields",
+        ));
+    }
+    if doc.rows[0].table == "investigation" {
+        return Ok((request, "investigation"));
+    }
+    if doc.rows[0].table != "spatial_investigation" {
+        return Err(invalid(
+            "expected investigation or spatial_investigation request",
+        ));
+    }
+    let row = Row(&doc.rows[0]);
+    row.allowed(OPEN_FIELDS, &["input", "as_of_ns"])?;
+    let cut = cutoff(&row)?;
+    let monitor = SpatialMonitorKind::parse(row.string("monitor")?)?;
+    let (worksheet, source) = crate::worksheet_input::read(
+        &root.join(row.string("input")?),
+        "spatial monitor worksheet",
+        (MAX_OPERATION_BYTES / 2) as u64,
+    )?;
+    let receipt = spatial::evaluate_as_of(&worksheet, source.clone(), cut)?;
+    receipt.alarm_trigger(monitor)?;
+    let mut stored = String::from("[[spatial_investigation]]\n");
+    for field in OPEN_FIELDS {
+        let value = live::toml_string(row.string(field)?)?;
+        let _ = writeln!(stored, "{field} = {value}");
+    }
+    let _ = writeln!(stored, "as_of_ns = {cut}");
+    for (key, value) in [
+        ("source_path", source.artifact_path),
+        ("source_sha256", Digest32(source.artifact_sha256).to_hex()),
+        ("source_locator", source.locator),
+        ("worksheet_hex", encode_hex_field(worksheet.as_bytes())),
+        ("assessment_digest", receipt.digest().into()),
+    ] {
+        let _ = writeln!(stored, "{key} = {}", live::toml_string(&value)?);
+    }
+    if stored.len() > MAX_OPERATION_BYTES {
+        return Err(invalid(
+            "complete spatial evidence exceeds the journal operation limit; observations are never truncated",
+        ));
+    }
+    Ok((stored, "spatial_investigation"))
+}
+
+fn apply_spatial(
+    state: &mut Replay,
+    row: Row<'_>,
+    lower_ns: i64,
+    upper_ns: i64,
+) -> Result<(), Refusal> {
+    row.allowed(
+        OPEN_FIELDS,
+        &[
+            "as_of_ns",
+            "source_path",
+            "source_sha256",
+            "source_locator",
+            "worksheet_hex",
+            "assessment_digest",
+        ],
+    )?;
+    let cut = cutoff(&row)?;
+    if cut > lower_ns {
+        return Err(Refusal::new(
+            RefusalCode::LateRegistration206,
+            "spatial evidence cut exceeds the writer's earliest possible time",
+        ));
+    }
+    let worksheet = decode_hex_field(row.string("worksheet_hex")?)
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .ok_or_else(|| {
+            invalid("retained spatial worksheet must be canonical hex of UTF-8 bytes")
+        })?;
+    let source = SourceAnchor::new(
+        row.string("source_path")?,
+        hex(row.string("source_sha256")?)?.0,
+        row.string("source_locator")?,
+    );
+    let receipt = spatial::evaluate_as_of(&worksheet, source, cut)?;
+    if receipt.digest_bytes() != hex(row.string("assessment_digest")?)? {
+        return Err(Refusal::new(
+            RefusalCode::DigestMismatch505,
+            "retained spatial assessment differs from source replay; history is not reinterpreted",
+        ));
+    }
+    state.investigations.open_spatial(
+        &receipt,
+        SpatialMonitorKind::parse(row.string("monitor")?)?,
+        opening(&row, upper_ns)?,
+    )?;
+    Ok(())
+}
+
 pub(super) fn apply(
     state: &mut Replay,
     row: Row<'_>,
@@ -27,6 +160,7 @@ pub(super) fn apply(
     upper_ns: i64,
 ) -> Result<(), Refusal> {
     match row.0.table.as_str() {
+        "spatial_investigation" => apply_spatial(state, row, lower_ns, upper_ns)?,
         "investigation" => {
             row.allowed(
                 &[
@@ -53,18 +187,9 @@ pub(super) fn apply(
                 ));
             }
             let monitor = MonitorKind::parse(row.string("monitor")?)?;
-            state.investigations.open(
-                &report,
-                monitor,
-                OpenCase {
-                    case_id: row.string("id")?.into(),
-                    owner_role: row.string("owner_role")?.into(),
-                    deadline_ns: row.time("deadline")?,
-                    opened_ns: upper_ns,
-                    hypotheses: declarations(&row, "hypotheses")?,
-                    probes: declarations(&row, "probes")?,
-                },
-            )?;
+            state
+                .investigations
+                .open(&report, monitor, opening(&row, upper_ns)?)?;
         }
         "investigation_resolution" => {
             row.allowed(
@@ -152,12 +277,21 @@ pub(super) fn json_field(state: &Replay, recorded_ns: i64) -> Result<String, Ref
         );
         let strings =
             |values: &[String]| values.iter().map(|v| js(v)).collect::<Vec<_>>().join(",");
+        let trigger = match &case.trigger {
+            InvestigationTrigger::Forecast(trigger) => format!(
+                "{{\"cohort\":{},\"monitor\":{},\"first_crossing\":{},\"member\":{}}}",
+                js(&trigger.cohort.to_hex()),
+                js(trigger.monitor.as_str()),
+                trigger.first_crossing,
+                state.member_json(&trigger.member)?,
+            ),
+            InvestigationTrigger::Spatial(trigger) => trigger.to_json(),
+        };
         cases.push(format!(
-            "{{\"id\":{},\"state\":{},\"owner_role\":{},\"opened_ns\":{},\"deadline_ns\":{},\"overdue_at_recorded_time\":{},\"assessment_digest\":{},\"opening_digest\":{},\"digest\":{},\"trigger\":{{\"cohort\":{},\"monitor\":{},\"first_crossing\":{},\"member\":{}}},\"hypotheses\":[{}],\"probes_in_declared_order\":[{}],\"probe_ranking_verified\":false,\"resolution\":{resolution},\"rearm\":{rearm}}}",
+            "{{\"id\":{},\"state\":{},\"owner_role\":{},\"opened_ns\":{},\"deadline_ns\":{},\"overdue_at_recorded_time\":{},\"assessment_digest\":{},\"opening_digest\":{},\"digest\":{},\"trigger\":{trigger},\"hypotheses\":[{}],\"probes_in_declared_order\":[{}],\"probe_ranking_verified\":false,\"resolution\":{resolution},\"rearm\":{rearm}}}",
             js(&case.case_id), js(case.state()), js(&case.owner_role), case.opened_ns, case.deadline_ns,
             case.is_overdue(recorded_ns), js(&case.assessment_digest.to_hex()), js(&case.opening_digest.to_hex()),
-            js(&case.digest.to_hex()), js(&case.trigger.cohort.to_hex()), js(case.trigger.monitor.as_str()),
-            case.trigger.first_crossing, state.member_json(&case.trigger.member)?,
+            js(&case.digest.to_hex()),
             strings(&case.hypotheses), strings(&case.probes),
         ));
     }
@@ -175,23 +309,44 @@ pub(super) fn markdown(state: &Replay, recorded_ns: i64) -> String {
         if out.is_empty() {
             out.push_str("\n## Monitor investigations\n\nOriginal alarm evidence is retained. Hypotheses, probe order and human-review roles are supplied declarations; neither diagnosis nor reviewer identity is verified. A resolution does not clear an alarm or recalibrate a model.\n");
         }
-        let event = case
-            .trigger
-            .member
-            .selected_event
-            .map_or_else(|| "none".into(), |(_, digest)| digest.to_hex());
+        let trigger = match &case.trigger {
+            InvestigationTrigger::Forecast(trigger) => {
+                let event = trigger
+                    .member
+                    .selected_event
+                    .map_or_else(|| "none".into(), |(_, digest)| digest.to_hex());
+                format!(
+                    "{} alarm at original observation {}; forecast {}; event {event}.",
+                    trigger.monitor.as_str(),
+                    trigger.first_crossing,
+                    text(state.alias(trigger.member.forecast_id)),
+                )
+            }
+            InvestigationTrigger::Spatial(trigger) => {
+                let crossing = trigger.crossing();
+                let observation = &crossing.value.observation;
+                format!(
+                    "{} alarm at observation {} (sequence {}); declared availability {} ns; evidence cut {} ns. Crossing Claim: {}. Source locator: {}. Semantic prefix: {}. Evidence remains Assumed/Internal; observation authenticity, model calibration and prospective registration are not verified.",
+                    trigger.monitor().as_str(),
+                    text(&observation.id),
+                    crossing.value.sequence,
+                    observation.available_ns,
+                    trigger.cutoff_ns(),
+                    crossing.claim_id,
+                    text(&observation.declared_locator),
+                    trigger.prefix_digest(),
+                )
+            }
+        };
         let _ = writeln!(
             out,
-            "\n### {} — {}\n\nOwner: {}. Deadline: {}. Overdue at the journal's last recorded time: {}.\n\nSaved assessment: {}. {} alarm at original observation {}; forecast {}; event {event}.\n\nOpening digest: {}. Current case digest: {}.\n\nCompeting explanations:",
+            "\n### {} — {}\n\nOwner: {}. Deadline: {}. Overdue at the journal's last recorded time: {}.\n\nSaved assessment: {}. {trigger}\n\nOpening digest: {}. Current case digest: {}.\n\nCompeting explanations:",
             text(&case.case_id),
             case.state(),
             text(&case.owner_role),
             utc(case.deadline_ns),
             case.is_overdue(recorded_ns),
             case.assessment_digest,
-            case.trigger.monitor.as_str(),
-            case.trigger.first_crossing,
-            text(state.alias(case.trigger.member.forecast_id)),
             case.opening_digest,
             case.digest
         );

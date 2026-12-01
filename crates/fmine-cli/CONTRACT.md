@@ -2587,8 +2587,9 @@ ingestion and the broader physical LMDI decomposition remain separate work.
   kind before any outcomes. Existing alarms, forecast records, calibration flags and saved assessment bytes
   remain unchanged. Pinned inspection renders the case, resolution and successor digests without reading a
   clock. `xtask/tests/forecast_investigations.rs` exercises the actual durable commands, clock boundaries,
-  refused-write atomicity and operation-version checks. Spatial alarms, authenticated human authorization,
-  automatically computed probe VOI and application of corrective actions remain separate work.
+  refused-write atomicity and operation-version checks. Spatial openings use the separate v19 path
+  described below. Authenticated human authorization, automatically computed probe VOI and application
+  of corrective actions remain separate work.
 - `fmined` daemon HWMs, durable obligations, and Little's-law queue monitors are reported honestly as `"not_deployed"` in `fmine doctor` until the daemon lands (`WP-05`/`WP-06`).
 - Bare `fmine` triage shows no live obligations, stale cells, refusal journal, gate thresholds or runtime
   budgets: they need `fmined`, an obligation registry or a gate registry. Its `not_covered` field says so.
@@ -2966,7 +2967,28 @@ increasing order. The full worksheet hash remains bound to the receipt, and all 
 The synthetic command fixture is `tests/forecasts/spatial_synthetic.toml`. Actual-binary controls in
 `crates/xtask/testdata/spatial_monitor_command.rs`, included by the CLI test target, cover deterministic
 replay and source mutation, time ordering, scope/unit mismatch, nonfinite observations, usage errors and
-robot registration. The broader control-mine acceptance and human investigation lifecycle remain open.
+robot registration. The broader control-mine acceptance and authenticated reviewer identity remain open.
+
+DESIGN (BD-051/311): `forecast journal investigate` also accepts one
+`[[spatial_investigation]]` request with `id`, `input`, nonnegative integer `as_of_ns`,
+`monitor`, `owner_role`, `deadline`, `hypotheses` and `probes`. The monitor is
+`spatial_location` or `spatial_dispersion`. The writer derives that selected null's original
+first crossing, verifies the cut against its earliest clock bound and assigns the opening time.
+Case declarations retain the existing future-deadline, HYP-alternative and ordered-probe rules.
+
+The v19 operation retains exact worksheet bytes, source path/locator, SHA-256 and the computed
+assessment digest. Replay recomputes from retained evidence without reading the mutable source,
+and refuses byte, schema or numerical digest drift. The worksheet is at most 32 KiB; its encoded
+evidence and declarations must also fit the existing 64 KiB operation bound, without truncation.
+Duplicate identity binds the semantic policy and observation prefix through the selected crossing,
+excluding file naming/formatting and later observations. A repeated view cannot open a second case.
+
+Existing declared human resolution applies while preserving the original alarm. Spatial rearming
+refuses until a genuine prospective spatial registration path exists; an ordinary forecast cohort
+cannot substitute. Existing forecast INVO/INVS v1 encodings and v18 operations remain unchanged;
+spatial cases use INVO/INVS v2. No reviewer authentication, calibration promotion, automatic
+correction or retraining is implied. The direct controls are in
+`fmine_calib::spatial::tests` and `xtask/tests/forecast_investigations.rs`.
 
 ### Definition-bound capital return
 

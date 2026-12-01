@@ -133,17 +133,26 @@ fn cases_bind_first_original_crossing_and_deduplicate_across_restatements() {
         .expect("coverage case")
         .clone();
     // k=0.5, h=2 and residuals 2,2 produce 1.5 then 3.0: the second original crosses.
-    assert_eq!(cusum.trigger.first_crossing, 2);
-    assert_eq!(cusum.trigger.member.forecast_id, ids[1]);
+    let InvestigationTrigger::Forecast(cusum_trigger) = &cusum.trigger else {
+        panic!("forecast trigger");
+    };
+    assert_eq!(cusum_trigger.first_crossing, 2);
+    assert_eq!(cusum_trigger.member.forecast_id, ids[1]);
     // Three misses of the 80% interval give E_3 = 1 / (4 * 0.2^3) = 31.25 > 20.
-    assert_eq!(coverage.trigger.first_crossing, 3);
-    assert_eq!(coverage.trigger.member.forecast_id, ids[2]);
+    let InvestigationTrigger::Forecast(coverage_trigger) = &coverage.trigger else {
+        panic!("forecast trigger");
+    };
+    assert_eq!(coverage_trigger.first_crossing, 3);
+    assert_eq!(coverage_trigger.member.forecast_id, ids[2]);
     for case in [&cusum, &coverage] {
         assert_eq!(case.assessment_digest, assessment.digest);
         assert_eq!(case.state(), "open");
         assert_eq!(case.digest, blake3_hash(&case.canonical_bytes()));
+        let InvestigationTrigger::Forecast(trigger) = &case.trigger else {
+            panic!("forecast trigger");
+        };
         assert!(matches!(
-            &case.trigger.member.outcome,
+            &trigger.member.outcome,
             MemberOutcome::Resolved { value, citation, .. }
                 if *value == 2.0 && citation.vintage == "original"
         ));

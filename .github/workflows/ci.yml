@@ -26,10 +26,12 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build CLI for command integration tests
         run: cargo build -p fmine-cli --locked
-      - name: Saved assurance and sampler/reference audit
+      - name: Saved assurance, sampler and durable spatial investigations
         run: |
           cargo test -p fmine-plant --lib measurements::sampler --locked
-          cargo test -p xtask --test public_assurance_replay --test plant_sampler --locked
+          cargo test -p fmine-calib --lib spatial::tests --locked
+          cargo test -p fmine-calib --lib ledger::investigation::tests --locked
+          cargo test -p xtask --test public_assurance_replay --test plant_sampler --test forecast_investigations --locked
       - name: Source-bound AISC and TCC cost bridges
         run: |
           cargo test -p fmine-cli --lib waterfall:: --locked
