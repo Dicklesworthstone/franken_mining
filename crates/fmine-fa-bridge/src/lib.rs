@@ -4,6 +4,7 @@
 
 pub mod automaton;
 pub mod client;
+pub mod cost_activity;
 pub mod erp_match;
 pub mod merkle_fold;
 pub mod outbox;

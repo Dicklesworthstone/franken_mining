@@ -53,6 +53,14 @@ The Bullion accounting bridge (`§21.3`, `ADR-ERP-MIRROR-01`, `bd-l7mc`): enforc
   against the replayed USD totals in exact cents, and retains the exact reply. Pending values
   never enter posted amounts. This obtains account evidence for FA-mode books without
   producing certificates, granting authority, posting, or assigning accounts to cost lines.
+- DESIGN (BD-061, §21.6). `cost_activity::evaluate_certified_activity` feeds certified USD
+  account activity to the same exact cost engine as a declared worksheet. An independently
+  supplied SHA-256 pins the canonical map for that native book, fiscal period and metric Rule.
+  Every reported account needs one explicit treatment, including exclusions. Declared
+  positive sides preserve signed reversals. Multiple accounts may feed one registered line.
+  Cost Claims bind their FA report rows and the approved map, carry at least Internal
+  confidentiality, and remain conditional on the map. Sold quantity and any co-product
+  allocation come from separate Claims. Caller-supplied cost lines cannot enter this path.
 - DESIGN (BD-215). `ExternalPostIntent::check_commit_receipt` checks the trusted finance runner's
   exit status and NDJSON acknowledgement against the exact admitted Original plan. It rehashes
   the binary plan and its framed certificate, then checks the receipt's entry identity, both
@@ -145,6 +153,7 @@ Command-planning gate (`FaCommand` / `Refusal`) and deterministic reconciliation
 - `trunk_guard::{TrunkChannel, TrunkPostIntent, FaCommand, FA_MAX_IDEMPOTENCY_KEY_BYTES, plan_trunk_post}`.
 - `client::{prepare_external_workpaper, PreparedExternalWorkpaper, ExternalPostIntent, EXTERNAL_WORKPAPER_MIME, FaDaemon, FaClientError, dry_run, DryRunPlan, DryRunError, EntryReadback, MatchingEntry, CommitReceipt}`.
 - `client::{replay_certified_activity, ActivityExpectation, CertifiedActivity, ActivityRow}`.
+- `cost_activity::{evaluate_certified_activity, AccountCostMap, AccountCostTreatment}`.
 - `merkle_fold::{fold_slot, verify_folded_batch, encode_fmt_post_1, decode_fmt_post_1, fa_external_detail_wire_bytes, build_idempotency_key, format_minor_amount, FoldSlotRequest, FoldSlotResult, FoldedBatch, DetailRow, SummaryLeg, LeafInclusionProof, SourceMovement, SourceLine, LegKey, DimensionTag, PostingSide, FoldGranularity}` (`BD-217`, `FMT-POST-1`).
 - `token::{Token, TokenBinding, TokenRegistry, SiteExtractProfile, ORIGIN_TOKEN_DOMAIN, ORIGIN_TOKEN_LEN, derive_token, issue_token}`.
 - `erp_match::{PostingLeg, ReviewedWorkpaper, RawSapExtractRow, SapLine, ManualMatchAttestation, MatchState, ReversalLink, Proposal, MatchItem, AccountI2, MatchReport, match_period, match_period_with_attestations}`.

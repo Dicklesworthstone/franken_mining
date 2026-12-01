@@ -824,12 +824,15 @@ name = "fmine-fa-bridge"
 version = "0.1.0"
 dependencies = [
  "ed25519-dalek",
+ "fmine-claim",
  "fmine-core",
  "fmine-evidence",
  "fmine-io",
  "fmine-ledger",
+ "fmine-metrics",
  "fmine-registry",
  "fmine-runtime",
+ "fmine-units",
 ]
 
 [[package]]

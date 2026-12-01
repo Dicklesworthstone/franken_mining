@@ -1456,7 +1456,15 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
-        let response = activity_reply();
+        let response = activity_reply()
+            .replace(
+                r#""code":"6100","type":"Expense","debits":"1500.01 USD","credits":"0.00 USD","net":"1500.01 USD""#,
+                r#""code":"6100","type":"Expense","debits":"1000.00 USD","credits":"0.00 USD","net":"1000.00 USD""#,
+            )
+            .replace(
+                r#"},{"code":"2100""#,
+                r#"},{"code":"6101","type":"Expense","debits":"500.01 USD","credits":"0.00 USD","net":"500.01 USD"},{"code":"2100""#,
+            );
         let cert = ACTIVITY_SCOPE.certificate;
         let script = format!(
             r#"#!/bin/sh
@@ -1485,6 +1493,7 @@ printf '%s\n' '{response}'
         assert_eq!(result.scope(), ACTIVITY_SCOPE);
         assert_eq!(result.rows()[0].account, "6100");
         assert_eq!(result.response_bytes(), format!("{response}\n").as_bytes());
+        crate::cost_activity::tests::maps_replayed_activity(&result);
         let erp = BookRow {
             ledger_of_record: LedgerOfRecord::Erp("sap".into()),
             ..book

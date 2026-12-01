@@ -9,12 +9,15 @@ description = "Posting-slot automaton over fa --json, ERP-mode single-channel tr
 
 [dependencies]
 ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["zeroize"] }
+fmine-claim = { path = "../fmine-claim" }
 fmine-core = { path = "../fmine-core" }
 fmine-evidence = { path = "../fmine-evidence" }
 fmine-io = { path = "../fmine-io" }
 fmine-ledger = { path = "../fmine-ledger" }
+fmine-metrics = { path = "../fmine-metrics" }
 fmine-registry = { path = "../fmine-registry" }
 fmine-runtime = { path = "../fmine-runtime" }
+fmine-units = { path = "../fmine-units" }
 
 [lints]
 workspace = true
