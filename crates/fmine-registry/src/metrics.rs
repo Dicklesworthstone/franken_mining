@@ -217,17 +217,6 @@ fn reserve_replacement_from(
     row: &TomlRow,
     registry: &MetricRegistry,
 ) -> Result<ReserveReplacementRule, RegistryError> {
-    Fields::of_row(row)
-        .only(&[
-            "definition",
-            "metal",
-            "window_years",
-            "amount_unit",
-            "basis",
-            "excludes_acquisitions_divestments",
-            "geo_definition",
-        ])
-        .map_err(|e| schema_err(e.to_string()))?;
     let definition = text(row, "definition")?;
     let declared = registry.definition(definition).ok_or_else(|| {
         schema_err(format!(
@@ -306,14 +295,65 @@ fn reserve_replacement_from(
 }
 
 impl MetricRegistry {
-    /// Parses the registry and checks it: schema, one row per id, parents and superseded ids registered with no
-    /// cycle, every line and exclusion on a registered definition, and no item both counted and excluded on one
-    /// definition. Explicit reserve-replacement rules also check their family, metal, window, units and GEO link.
+    /// Parses the registry with explicit table and field names. Definitions are unique and have registered
+    /// ancestors with no inheritance cycles. Each line or exclusion belongs to a definition and cannot be both
+    /// counted and excluded there. Reserve-replacement rules also check their family, metal, window, units and GEO link.
     pub fn parse(toml: &str) -> Result<Self, RegistryError> {
         let doc = parse_subset(toml).map_err(|e| schema_err(e.to_string()))?;
+        Fields {
+            fields: &doc.top,
+            line: 0,
+            what: "the metric registry header".to_string(),
+        }
+        .only(&["schema"])
+        .map_err(|e| schema_err(e.to_string()))?;
         match doc.top_get("schema").map(|f| &f.value) {
             Some(TomlValue::Str(s)) if s == METRICS_SCHEMA => {}
             _ => return Err(schema_err(format!("schema must be {METRICS_SCHEMA}"))),
+        }
+        for row in &doc.rows {
+            let allowed: &[&str] = match row.table.as_str() {
+                "definition" => &[
+                    "id",
+                    "family",
+                    "unit",
+                    "formula",
+                    "source",
+                    "evidence",
+                    "credit_basis",
+                    "extends",
+                    "supersedes",
+                ],
+                "line" => &["definition", "letter", "item", "kind"],
+                "excluded" => &["definition", "item"],
+                "project_test" => &[
+                    "definition",
+                    "material_uplift_percent",
+                    "net_cash_months",
+                    "extension_months",
+                    "ore_phase_years",
+                    "evidence",
+                ],
+                "geo_deck" => &["definition", "year", "gold_usd_per_oz", "copper_usd_per_lb"],
+                "reserve_replacement" => &[
+                    "definition",
+                    "metal",
+                    "window_years",
+                    "amount_unit",
+                    "basis",
+                    "excludes_acquisitions_divestments",
+                    "geo_definition",
+                ],
+                _ => {
+                    return Err(schema_err(format!(
+                        "line {}: unknown metric table [[{}]]",
+                        row.line, row.table
+                    )));
+                }
+            };
+            Fields::of_row(row)
+                .only(allowed)
+                .map_err(|e| schema_err(e.to_string()))?;
         }
         let mut reg = Self::default();
         let mut ids = BTreeSet::new();

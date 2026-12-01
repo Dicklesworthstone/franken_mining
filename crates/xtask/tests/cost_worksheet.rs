@@ -593,6 +593,42 @@ fn wgc_2018_splits_sustaining_costs_growth_and_leases_and_nets_distinct_credits(
 }
 
 #[test]
+fn malformed_metric_registry_cannot_turn_a_credit_into_an_expense() {
+    let fixture = Fixture::new(&worksheet(&[
+        ("on_site_mining_costs", "800"),
+        ("by_product_credits", "100"),
+    ]));
+    let definition = "aisc@wgc-2018";
+    let original = fixture.ok(definition);
+    assert_eq!(string_field(&original.payload_json, "usd_per_oz"), "7");
+
+    let registry_path = fixture.0.join("registries/metrics.toml");
+    let credit = "item = \"by_product_credits\"\nkind = \"credit\"";
+    assert!(REGISTRY.contains(credit));
+    for (registry, check) in [
+        (
+            REGISTRY.replace(credit, &credit.replace("kind", "kinnd")),
+            "unknown key \"kinnd\"",
+        ),
+        (
+            format!("{REGISTRY}\n[[lines]]\ndefinition = \"aisc@wgc-2018\"\n"),
+            "unknown metric table [[lines]]",
+        ),
+        (
+            format!("credit_basis = \"co_product\"\n{REGISTRY}"),
+            "unknown key \"credit_basis\"",
+        ),
+    ] {
+        fs::write(&registry_path, registry).unwrap();
+        let result = fixture.invoke(definition);
+        let refusal = result.refusal.expect(&result.payload_json);
+        assert_eq!(refusal.code, "FMINE-REF-506");
+        assert!(refusal.what.contains(check), "{}", refusal.what);
+        assert!(!result.payload_json.contains("\"usd_per_oz\""));
+    }
+}
+
+#[test]
 fn project_categories_share_one_classification_and_keep_separate_costs() {
     let lease = r#"
 [[project_cost]]

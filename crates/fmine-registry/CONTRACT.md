@@ -20,6 +20,7 @@ Validated `RegistryCatalog`, `SiteCalendars`, `MetricRegistry`, `SourcesRegistry
   by-product credits from mandatory reconciliation deductions. Cost definitions require USD/oz or USD/lb
   on an explicit sold basis; inherited cost definitions must use the same unit. The bundled copper C1/AISC
   rules name the Q2 2026 issuer reconciliation lines, without embedding issuer amounts.
+  Unknown table names and fields refuse at their registry line before a cost rule can be used.
   Explicit descendant line declarations override ancestors even through shared inheritance paths.
   Differing declarations from incomparable parents refuse unless a descendant explicitly resolves the item;
   identical declarations coalesce once. Parent order never selects a cost, credit or deduction treatment.
