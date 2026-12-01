@@ -1,0 +1,59 @@
+# SYNTHETIC five-SMU coverage fixture. Dated testwork and all quantities are invented.
+schema = "fmine.smu-coverage.v1"
+population_id = "north-basin-demo"
+population_revision = "v1"
+domain = "oxidized-ore"
+coordinate = "gold_grade"
+coordinate_unit = "g_per_dry_t"
+element = "Au"
+route = "synthetic-leach"
+percentile_basis = "equal_count_fixed_support"
+complete = "true"
+completeness_basis = "The five invented SMUs are the full declared population."
+smu_dx_cm = 1000
+smu_dy_cm = 1000
+smu_dz_cm = 500
+population_available_ns = 100
+as_of_ns = 200
+
+[[smu]]
+id = "smu-a"
+primary = "1.0"
+dry_tonnes = "20"
+grade_g_per_t = "1"
+
+[[smu]]
+id = "smu-b"
+primary = "1"
+dry_tonnes = "20"
+grade_g_per_t = "1"
+
+[[smu]]
+id = "smu-c"
+primary = "1"
+dry_tonnes = "20"
+grade_g_per_t = "1"
+
+[[smu]]
+id = "smu-d"
+primary = "1"
+dry_tonnes = "20"
+grade_g_per_t = "1"
+
+[[smu]]
+id = "smu-e"
+primary = "3"
+dry_tonnes = "20"
+grade_g_per_t = "3"
+
+[[test]]
+id = "bench-01"
+origin_id = "core-01"
+primary = "1"
+available_ns = 200
+
+[[test]]
+id = "bench-02"
+origin_id = "core-02"
+primary = "4"
+available_ns = 110

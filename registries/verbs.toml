@@ -507,6 +507,12 @@ mutates_authority = false
 description = "Evaluate explicitly declared versioned recovery cards, preserving source units, operational factors, corrections, caps and route assumptions"
 
 [[verb]]
+path = "plant coverage"
+subsystem = "Crucible"
+mutates_authority = false
+description = "Show dated testwork coverage and exact contained-metal exposure across a declared equal-support mining-unit population"
+
+[[verb]]
 path = "plant recovery-audit"
 subsystem = "Crucible"
 mutates_authority = false

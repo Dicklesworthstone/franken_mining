@@ -1010,6 +1010,20 @@ The synthetic example gives 0.8 from the formula, 0.7752 after its two operation
 correction and 0.79 after the explicitly declared cap. These are conditional nominal calculations with assumed,
 uncalibrated inputs; they do not qualify a model for an actual plant or authorize an operating change.
 
+`plant coverage` shows which percentile bands contain dated testwork coordinates in a declared
+population of equal-support mining units.
+
+```bash
+fmine plant coverage --input tests/plant/geomet_coverage.toml --json
+```
+
+The invented worksheet has five equal-support SMUs. The tested coordinate covers four tied units
+with 80 dry tonnes and 80 grams of contained gold. The uncovered unit has 20 dry tonnes and 60 grams
+of contained gold. The report retains that difference in exposure, the percentile bands, test origins
+outside the population range, the exact worksheet and its digest. Test origins are counted once.
+Population and test rows must be available by the declared cutoff. Coverage describes the declared
+population on one coordinate and leaves recovery transfer and operating decisions to separate analyses.
+
 `plant recovery-audit` compares historical lab and plant recovery on paired lots. It reports
 plant-minus-lab bias and how often raw lab and bias-corrected intervals covered the plant result.
 The default audit warms up on ten paired lots and uses only earlier paired lots to correct each

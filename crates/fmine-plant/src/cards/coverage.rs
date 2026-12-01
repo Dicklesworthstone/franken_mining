@@ -461,7 +461,7 @@ impl CoverageReport {
     ///
     /// When `smu_blocks.len() >= 20`, partitions the sorted SMU support into the canonical twenty
     /// 5th-percentile bands `P00-P05`, `P05-P10`, ..., `P95-P100`. For `5 <= smu_blocks.len() < 20`,
-    /// uses five 20%-percentile bands `P00-P20`, ..., `P80-P100`.
+    /// uses five 20%-percentile bands `P00-P20`, ..., `P80-P100`. Tied cuts are merged.
     #[allow(clippy::too_many_arguments)]
     pub fn from_smu_distribution(
         report_id: impl Into<String>,
@@ -509,45 +509,27 @@ impl CoverageReport {
 
         let n = sorted.len();
         let num_bands: usize = if n >= 20 { 20 } else { 5 };
-        let pct_step: u8 = if num_bands == 20 { 5 } else { 20 };
-
-        let mut band_buckets: Vec<Vec<&SmuBlockDatum>> = vec![Vec::new(); num_bands];
-        for (i, blk) in sorted.into_iter().enumerate() {
-            let b = (i * num_bands / n).min(num_bands - 1);
-            band_buckets[b].push(blk);
-        }
-
         let mut bands = Vec::with_capacity(num_bands);
-        let mut prev_upper: Option<ExactQty> = None;
-        for (idx, bucket) in band_buckets.iter().enumerate() {
-            let Some(first) = bucket.first() else {
-                return Err(err(
-                    RefusalCode::NumericalCertificateFailed207,
-                    "empty empirical percentile bucket",
-                ));
-            };
-            let Some(last) = bucket.last() else {
-                return Err(err(
-                    RefusalCode::NumericalCertificateFailed207,
-                    "empty empirical percentile bucket",
-                ));
-            };
-            let lower_p = (idx as u8) * pct_step;
-            let upper_p = ((idx + 1) as u8) * pct_step;
-            let (val_lo, lower_inc) = match prev_upper {
-                None => (first.variable_value, true),
-                Some(prev) => {
-                    let is_tied = exact(prev.checked_cmp(last.variable_value))?.is_eq();
-                    (prev, is_tied)
-                }
-            };
-            let val_hi = last.variable_value;
-            let value_bounds = ExactInterval::new(val_lo, val_hi)?;
-            prev_upper = Some(val_hi);
+        let (mut start, mut lower_p) = (0, 0);
+        let mut lower_coordinate = sorted[0].variable_value;
+        let mut split = 1;
+        while split <= num_bands {
+            let mut end = (split * n).div_ceil(num_bands);
+            let upper_coordinate = sorted[end - 1].variable_value;
+            // DESIGN: keep every SMU with the cut coordinate on the inclusive side. Coalesce
+            // equivalent percentile cuts without including the next distinct coordinate.
+            while end < n && upper_coordinate == sorted[end].variable_value {
+                end += 1;
+            }
+            while split < num_bands && ((split + 1) * n).div_ceil(num_bands) <= end {
+                split += 1;
+            }
+            let upper_p = (split * 100 / num_bands) as u8;
+            let value_bounds = ExactInterval::new(lower_coordinate, upper_coordinate)?;
 
             let mut total_tonnes = ExactInterval::point(ZERO);
             let mut total_metal = ExactInterval::point(ZERO);
-            for blk in bucket {
+            for blk in &sorted[start..end] {
                 total_tonnes = total_tonnes.checked_add(blk.dry_tonnes)?;
                 let blk_metal = blk.dry_tonnes.checked_mul_nonneg(blk.grade_g_per_t)?;
                 total_metal = total_metal.checked_add(blk_metal)?;
@@ -558,13 +540,17 @@ impl CoverageReport {
                 lower_percentile: lower_p,
                 upper_percentile: upper_p,
                 value_bounds,
-                lower_inclusive: lower_inc,
+                lower_inclusive: start == 0,
                 upper_inclusive: true,
                 dry_tonnes: Some(total_tonnes),
                 grade_g_per_t: None,
                 contained_metal_grams: Some(total_metal),
                 tested_sample_ids: BTreeSet::new(),
             });
+            start = end;
+            lower_p = upper_p;
+            lower_coordinate = upper_coordinate;
+            split += 1;
         }
 
         let mut seen_samples = BTreeSet::new();
@@ -733,6 +719,10 @@ impl CoverageReport {
             push_u8_array(&mut out, &domain.covered_target_percentiles);
             out.push_str(",\"missing_target_percentiles\":");
             push_u8_array(&mut out, &domain.missing_target_percentiles);
+            out.push_str(",\"out_of_smu_range_sample_ids\":");
+            push_strings(&mut out, domain.out_of_smu_range_sample_ids.iter());
+            out.push_str(",\"declared_interactions\":");
+            push_strings(&mut out, domain.declared_interactions.iter());
             out.push_str(",\"bands\":[");
             for (bi, band) in domain.bands.iter().enumerate() {
                 if bi > 0 {
@@ -750,16 +740,19 @@ impl CoverageReport {
                 push_json_str(&mut out, &format_exact(band.value_bounds.upper));
                 let _ = write!(
                     out,
-                    ",\"covered\":{},\"tested_sample_ids\":[",
-                    band.is_covered()
+                    ",\"lower_inclusive\":{},\"upper_inclusive\":{},\"covered\":{},\"dry_tonnes\":",
+                    band.lower_inclusive,
+                    band.upper_inclusive,
+                    band.is_covered(),
                 );
-                for (si, sid) in band.tested_sample_ids.iter().enumerate() {
-                    if si > 0 {
-                        out.push(',');
-                    }
-                    push_json_str(&mut out, sid);
-                }
-                out.push_str("]}");
+                push_interval(&mut out, band.dry_tonnes);
+                out.push_str(",\"grade_g_per_t\":");
+                push_interval(&mut out, band.grade_g_per_t);
+                out.push_str(",\"contained_metal_grams\":");
+                push_interval(&mut out, band.contained_metal_grams);
+                out.push_str(",\"tested_sample_ids\":");
+                push_strings(&mut out, band.tested_sample_ids.iter());
+                out.push('}');
             }
             out.push_str("]}");
         }
@@ -1134,6 +1127,30 @@ fn push_u8_array(out: &mut String, items: &[u8]) {
             out.push(',');
         }
         let _ = write!(out, "{v}");
+    }
+    out.push(']');
+}
+
+fn push_interval(out: &mut String, interval: Option<ExactInterval>) {
+    if let Some(interval) = interval {
+        let _ = write!(
+            out,
+            "{{\"lower\":\"{}\",\"upper\":\"{}\"}}",
+            format_exact(interval.lower),
+            format_exact(interval.upper)
+        );
+    } else {
+        out.push_str("null");
+    }
+}
+
+fn push_strings<'a>(out: &mut String, items: impl Iterator<Item = &'a String>) {
+    out.push('[');
+    for (index, item) in items.enumerate() {
+        if index != 0 {
+            out.push(',');
+        }
+        push_json_str(out, item);
     }
     out.push(']');
 }
