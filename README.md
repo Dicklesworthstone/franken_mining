@@ -6373,6 +6373,27 @@ Claims with cell locators. It keeps the printed-rate gap separate from the decom
 descriptive arithmetic effects, not identified operating causes or confidence intervals. Use the default
 JSON format for the complete source inputs and the selected result's deterministic digest.
 
+## Verify a saved public assurance report
+
+**DESIGN.** Save a complete assurance envelope and replay it against the selected issuer registry:
+
+```bash
+cargo run -p fmine-cli -- assure public --issuer barrick --through 2026Q2 --json > assurance.json
+cargo run -p fmine-cli -- check citations assurance.json --issuer barrick --json
+```
+
+The verifier regenerates the report with its saved period selection and checks the entire envelope:
+verified source files, complete identity populations, hidden evidence, calculations, appendices,
+authority flags, anchor and certificate. Changed values, missing rows and additional fields produce
+deterministic JSON-path findings. JSON object ordering and whitespace may differ; scalar values and
+array ordering must agree. Corruption of a selected workbook retains its source-integrity refusal.
+
+The receipt identifies the replayed envelope digest, matched values and registered workbook hashes.
+This establishes reproducibility under the current implementation and selected local registry.
+It does not establish historical registry authenticity, issuer truth, publication time, independent
+numerical correctness or completion of an assurance gate. Synthetic reports retain their synthetic
+status. Standalone cited payloads continue to use the existing source-and-equation audit.
+
 ## Read HTML filing tables with source provenance
 
 The I/O layer provides a bounded HTML table reader for explicitly closed filing tables, including

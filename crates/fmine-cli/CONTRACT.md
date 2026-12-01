@@ -25,6 +25,15 @@ The `fmine` CLI binary and command-execution library (`WP-06`, `BD-111`–`BD-11
   verify the supplied equations and locators, not complete membership, accounting roles, issuer
   authorship or publication time. The command regression
   `workbook_citation_command_replays_calculations_and_preserves_rejections` covers all four rules.
+  A complete saved `fmine.env.v1` envelope naming `assure public` instead selects full assurance
+  replay. Its issuer and `through` selector are validated, registered sources are verified, and the
+  production command regenerates every envelope field. Exact recursive comparison covers all source
+  and identity members, hidden evidence, calculations, appendices, flags, anchor and certificate.
+  Object ordering and whitespace may differ; scalar text and array ordering must agree. The receipt
+  binds the replayed envelope digest and verified workbook hashes, and retains path-specific findings.
+  Built-in synthetic reports remain synthetic. This checks reproducibility under the selected local
+  registry and current implementation; it does not authenticate historical registry contents or prove
+  independent numerical correctness. Source load refusals retain their original codes.
 
 - DESIGN (BD-295, plan §20.8). `metrics stock-value --input <worksheet.toml>` reads one SHA-256-bound
   one-metal USD worksheet. It joins explicit opening costs and ordered stock movements to selected
