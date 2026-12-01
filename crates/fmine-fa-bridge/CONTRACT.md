@@ -79,6 +79,11 @@ The Bullion accounting bridge (`§21.3`, `ADR-ERP-MIRROR-01`, `bd-l7mc`): enforc
   An absent entry permits at most one submission of the same approved plan through the
   token-bound daemon. Readback errors prevent submission. The operation preserves an
   unconfirmed commit response for another reconciliation and never replans or changes the key.
+- DESIGN (BD-216). `outbox::replay_reviewed_batch` runs an explicit list of reviewed checkpoints
+  for one book in caller order. The whole list must have unique keys in the configured book scope
+  before any daemon request. Each item follows the same reconcile-before-submit path. A failure
+  returns its zero-based index and the confirmed prefix, leaving the suffix unattempted. A stale
+  plan still needs review under its new ledger snapshot.
 - Deterministic 12-character RFC 4648 base32 origin `Token`s (`"FM"` + 10 base32 chars = 50 bits of `BLAKE3`) from `issue_token`.
 - `MatchReport` from `match_period` / `match_period_with_attestations`, carrying all 10 `MatchState`s, advisory `Proposal`s, explicit `ReversalLink`s, per-account exact `AccountI2` bridges, and structured JSON debug log lines. No `Claim`s are emitted directly.
 
@@ -127,7 +132,7 @@ Command-planning gate (`FaCommand` / `Refusal`) and deterministic reconciliation
 
 ## 11. Public API
 - `outbox::{stage_original, load_original, stage_reviewed_plan, load_reviewed_plan, replay_reviewed_plan,
-  OutboxError, ReplayOutcome}`
+  replay_reviewed_batch, ReviewedReplay, ReplayBatchFailure, OutboxError, ReplayOutcome}`
 - Re-exports from `fmine-registry`: `BookRow`, `BooksRegistry`, `LedgerOfRecord`.
 - `automaton::{AutomatonMode, ModeScope, StateKind, StateSpec, TransitionSpec, AutomatonLoadError, PostingAutomaton, ObligationCounts, ObligationLedger, TransitionLogEntry, SlotRuntime, A1Report, POSTING_AUTOMATON_REL_PATH, AUTOMATON_SCHEMA_VERSION, check_a1}`.
 - `trunk_guard::{TrunkChannel, TrunkPostIntent, FaCommand, FA_MAX_IDEMPOTENCY_KEY_BYTES, plan_trunk_post}`.

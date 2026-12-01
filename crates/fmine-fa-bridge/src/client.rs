@@ -1962,7 +1962,10 @@ case "$(cat)" in
             use ed25519_dalek::SigningKey;
             use fmine_runtime::region::NodeRegion;
 
-            use crate::outbox::{OutboxError, ReplayOutcome, replay_reviewed_plan};
+            use crate::outbox::{
+                OutboxError, ReplayOutcome, ReviewedReplay, replay_reviewed_batch,
+                replay_reviewed_plan, stage_original, stage_reviewed_plan,
+            };
 
             let root = std::env::temp_dir().join(format!(
                 "fmine-fa-reviewed-commit-{}-{}",
@@ -1989,10 +1992,10 @@ case "$(cat)" in
             let script = format!(
                 r#"#!/bin/sh
 if [ "$2" = entry ]; then
+  printf '%s\n' read >> "$0.reads" || exit 1
   [ "$#" -eq 10 ] && [ "$1" = --json ] && [ "$3" = show ] && [ "$4" = '{vid:032x}' ] &&
     [ "$5" = --book ] && [ "$6" = '/synthetic book' ] && [ "$7" = --via ] && [ "$8" = fad ] &&
     [ "$9" = --token ] && [ "${{10}}" = '/synthetic token file' ] && [ -z "$(cat)" ] || exit 1
-  printf '%s\n' read >> "$0.reads" || exit 1
   case "$(wc -l < "$0.reads" | tr -d ' ')" in
     1) printf '%s\n' '{absent}' ;;
     2) printf '%s\n' '{present}' ;;
@@ -2054,37 +2057,118 @@ esac
             }
             assert!(!calls.exists());
             let restart = root.join("restart");
+            let trusted = signer.verifying_key();
             let replay = |approved| {
                 replay_reviewed_plan(
                     &cx,
                     &restart,
                     &book,
                     &batch.idempotency_key,
-                    &signer.verifying_key(),
+                    &trusted,
                     approved,
                     &daemon,
                 )
             };
+            let approval = ReviewedReplay {
+                key: &batch.idempotency_key,
+                approved_checkpoint: checkpoint,
+            };
+            let replay_batch = |approvals: &[ReviewedReplay<'_>]| {
+                replay_reviewed_batch(&cx, &restart, &book, &trusted, &daemon, approvals)
+            };
+            assert!(replay_batch(&[]).unwrap().is_empty());
+            let duplicate = replay_batch(&[approval, approval]).unwrap_err();
+            assert_eq!(duplicate.failed_at, 1);
+            assert!(duplicate.completed.is_empty());
+            assert!(matches!(
+                duplicate.error,
+                OutboxError::Intent(FaClientError::InvalidInput(_))
+            ));
+            let foreign = replay_batch(&[
+                approval,
+                ReviewedReplay {
+                    key: "fmine1:SYN:extsub:FOREIGN:ore:FY2026-P03:g0",
+                    ..approval
+                },
+            ])
+            .unwrap_err();
+            assert_eq!(foreign.failed_at, 1);
+            assert!(foreign.completed.is_empty());
+            assert!(matches!(
+                foreign.error,
+                OutboxError::Intent(FaClientError::Admission(r))
+                    if r.code == RefusalCode::BasisMismatch105.as_str()
+            ));
             assert!(matches!(
                 replay(Digest32([0; 32])),
                 Err(OutboxError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound
             ));
             assert!(!reads.exists());
+            assert!(!calls.exists());
             assert_eq!(
-                replay(checkpoint).unwrap(),
-                ReplayOutcome::Submitted(receipt)
+                replay_batch(&[approval]).unwrap(),
+                [ReplayOutcome::Submitted(receipt)]
             );
+
+            let tail = folded_parts().remove(1);
+            let tail_key = &tail.idempotency_key;
+            let tail_draft = workpaper_reply(0, detail_envelope(&tail, 0).as_bytes(), &tail)
+                .unwrap()
+                .post_intent(&book, &[Digest32([2; 32])])
+                .unwrap();
+            let tail_key_hex = tail_key
+                .bytes()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>();
+            let tail_response = plan_json.replace(&key_hex, &tail_key_hex);
+            let tail_checkpoint = plan_checkpoint_digest(
+                blake3_hash(tail_draft.as_bytes()),
+                tail_response.as_bytes(),
+            );
+            let tail_plan = tail_draft
+                .restore_plan(&book, tail_response.as_bytes(), tail_checkpoint)
+                .unwrap();
+            stage_original(&cx, &restart, &book, &tail_draft, &signer).unwrap();
+            stage_reviewed_plan(
+                &cx,
+                &restart,
+                &book,
+                tail_key,
+                &trusted,
+                &tail_plan,
+                tail_checkpoint,
+            )
+            .unwrap();
+            let partial = replay_batch(&[
+                approval,
+                ReviewedReplay {
+                    key: "fmine1:SYN:extsub:SITE:absent:FY2026-P03:g0",
+                    ..approval
+                },
+                ReviewedReplay {
+                    key: tail_key,
+                    approved_checkpoint: tail_checkpoint,
+                },
+            ])
+            .unwrap_err();
+            assert_eq!(partial.failed_at, 1);
+            assert!(matches!(
+                partial.error,
+                OutboxError::Io(error) if error.kind() == std::io::ErrorKind::NotFound
+            ));
             assert_eq!(
-                replay(checkpoint).unwrap(),
-                ReplayOutcome::Existing(EntryReadback {
+                partial.completed,
+                [ReplayOutcome::Existing(EntryReadback {
                     entry_vid: vid,
                     known_at: 9,
                     entry: Some(MatchingEntry {
                         entry_digest,
                         recorded_at: 8,
                     }),
-                })
+                })]
             );
+            assert_eq!(std::fs::read_to_string(&reads).unwrap().lines().count(), 2);
+            assert_eq!(std::fs::read_to_string(&calls).unwrap().lines().count(), 1);
             assert!(matches!(
                 replay(checkpoint),
                 Err(OutboxError::Intent(FaClientError::Admission(_)))

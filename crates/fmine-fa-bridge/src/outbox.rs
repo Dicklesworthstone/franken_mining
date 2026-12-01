@@ -1,6 +1,7 @@
 //! Durable staging for signed FA-mode Originals and their reviewed plans (BD-216).
 //! Determinism: Exact
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Write};
@@ -159,6 +160,93 @@ pub fn replay_reviewed_plan(
         .commit_reviewed_via(cx, daemon, book, &plan, approved_checkpoint)
         .map(ReplayOutcome::Submitted)
         .map_err(OutboxError::Intent)
+}
+
+/// One independently approved checkpoint for an Original's existing idempotency key.
+#[derive(Debug, Clone, Copy)]
+pub struct ReviewedReplay<'a> {
+    pub key: &'a str,
+    pub approved_checkpoint: Digest32,
+}
+
+/// Failed position and all confirmed outcomes before it, in caller order.
+#[derive(Debug)]
+pub struct ReplayBatchFailure {
+    pub failed_at: usize,
+    pub completed: Vec<ReplayOutcome>,
+    pub error: OutboxError,
+}
+
+impl fmt::Display for ReplayBatchFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "outbox replay item {} failed after {} confirmed outcomes: {}",
+            self.failed_at,
+            self.completed.len(),
+            self.error
+        )
+    }
+}
+
+impl std::error::Error for ReplayBatchFailure {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.error)
+    }
+}
+
+/// Replay explicit approvals for one book in the order supplied by the caller.
+/// A duplicate or foreign key refuses before the first attempt. A later failure
+/// stops the pass and returns the confirmed prefix. An unconfirmed submission
+/// can be reconciled on the next pass using the same key and checkpoint.
+pub fn replay_reviewed_batch(
+    cx: &Cx<<FinanceBridgeRegion as Region>::Caps>,
+    directory: &Path,
+    book: &BookRow,
+    trusted: &VerifyingKey,
+    daemon: &FaDaemon<'_>,
+    approvals: &[ReviewedReplay<'_>],
+) -> Result<Vec<ReplayOutcome>, ReplayBatchFailure> {
+    let mut keys = BTreeSet::new();
+    for (failed_at, approval) in approvals.iter().enumerate() {
+        let validation = external_slot_period(book, approval.key).and_then(|_| {
+            keys.insert(approval.key)
+                .then_some(())
+                .ok_or(FaClientError::InvalidInput(
+                    "reviewed replay batch repeats an idempotency key",
+                ))
+        });
+        if let Err(error) = validation {
+            return Err(ReplayBatchFailure {
+                failed_at,
+                completed: Vec::new(),
+                error: OutboxError::Intent(error),
+            });
+        }
+    }
+
+    let mut completed = Vec::with_capacity(approvals.len());
+    for approval in approvals {
+        match replay_reviewed_plan(
+            cx,
+            directory,
+            book,
+            approval.key,
+            trusted,
+            approval.approved_checkpoint,
+            daemon,
+        ) {
+            Ok(outcome) => completed.push(outcome),
+            Err(error) => {
+                return Err(ReplayBatchFailure {
+                    failed_at: completed.len(),
+                    completed,
+                    error,
+                });
+            }
+        }
+    }
+    Ok(completed)
 }
 
 fn intent_name(key: &str) -> String {
