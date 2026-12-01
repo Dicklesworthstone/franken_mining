@@ -86,6 +86,22 @@ fn registered_report_replays_with_digests_and_exact_mismatch_paths() {
             Some(digest.as_str())
         );
     }
+    let newline = replay(&root, &format!("{saved}\n"), &selection);
+    assert_eq!(newline.exit_code, 0, "{}", newline.to_json());
+    assert_eq!(
+        newline,
+        command(
+            &root,
+            &[
+                "assure",
+                "--json",
+                "replay",
+                "saved.json",
+                "--issuer",
+                "synthetic"
+            ]
+        )
+    );
     for (from, to, path) in [
         (
             r#""execution_authorized":false"#,
@@ -247,6 +263,12 @@ fn rejects_malformed_inputs_and_ambiguous_source_selectors() {
     );
     let directory = command(&root, &["assure", "replay", ".", "--synthetic"]);
     assert_eq!(directory.refusal.expect("directory").code, "FMINE-REF-506");
+    std::fs::File::create_new(root.join("oversize.json"))
+        .expect("sparse report")
+        .set_len(256 * 1024 * 1024 + 1)
+        .expect("length beyond the read budget");
+    let oversized = command(&root, &["assure", "replay", "oversize.json", "--synthetic"]);
+    assert_eq!(oversized.refusal.expect("size limit").code, "FMINE-REF-506");
     let docs = payload(&command(&root, &["robot-docs"]));
     assert_eq!(
         docs.get("assurance_replay")

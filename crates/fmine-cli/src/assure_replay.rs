@@ -14,10 +14,13 @@ use crate::{CliCommand, Envelope, execute_command, json_string as js, to_doctor}
 pub(super) const VERB: &str = "assure replay";
 pub(super) const USAGE: &str =
     "assure replay <saved.json> (--issuer <issuer> [--through YYYYQn] | --synthetic)";
-pub(super) const ROBOT_DOCS_JSON: &str = r#"{"command":"assure replay <saved.json> (--issuer <issuer> [--through YYYYQn] | --synthetic)","schema":"fmine.assurance-replay.v1","input":"Complete successful assure public JSON envelope, at most 32 MiB","selection":"The caller selects the current registry and through quarter, or the built-in synthetic fixture. Saved metadata cannot select either.","comparison":"Every field must match; JSON whitespace and object order are immaterial, array order and number tokens must match exactly","result":"Both SHA-256 digests, matched anchor and certificate on success. The first differing path accompanies FMINE-REF-505. Missing or altered sources retain their assurance refusal.","scope":"Read-only reproducibility against the current assurance implementation and selected local inputs. No historical registry authentication, independent oracle, or authorization to reuse an issued report."}"#;
+pub(super) const ROBOT_DOCS_JSON: &str = r#"{"command":"assure replay <saved.json> (--issuer <issuer> [--through YYYYQn] | --synthetic)","schema":"fmine.assurance-replay.v1","input":"Complete successful assure public JSON envelope, at most 256 MiB","selection":"The caller selects the current registry and through quarter, or the built-in synthetic fixture. Saved metadata cannot select either.","comparison":"Every field must match; JSON whitespace and object order are immaterial, array order and number tokens must match exactly","result":"Both SHA-256 digests, matched anchor and certificate on success. The first differing path accompanies FMINE-REF-505. Missing or altered sources retain their assurance refusal.","scope":"Read-only reproducibility against the current assurance implementation and selected local inputs. No historical registry authentication, independent oracle, or authorization to reuse an issued report."}"#;
 
 const NO_CLAIM: &str = "Reproduces the saved public assurance report against the selected local inputs and current implementation. It establishes neither issuer truth, independent numerical agreement, original publication time, historical registry authenticity, nor permission to reuse an issued report. Reference appendices keep their existing evidence limits.";
-const MAX_REPORT_BYTES: u64 = 32 * 1024 * 1024;
+// FACT (2026Q3 registered workbook replay): the current complete JSON envelope is 87,646,882 bytes.
+// DESIGN: allow room for further releases while bounding the memory used by submitted text.
+const MAX_REPORT_MIB: u64 = 256;
+const MAX_REPORT_BYTES: u64 = MAX_REPORT_MIB * 1024 * 1024;
 
 fn read_report(path: &Path) -> Result<Vec<u8>, Refusal> {
     let refused = |detail| {
@@ -28,7 +31,9 @@ fn read_report(path: &Path) -> Result<Vec<u8>, Refusal> {
     };
     let metadata = std::fs::metadata(path).map_err(|e| refused(e.to_string()))?;
     if !metadata.is_file() || metadata.len() > MAX_REPORT_BYTES {
-        return Err(refused("expected a regular file of at most 32 MiB".into()));
+        return Err(refused(format!(
+            "expected a regular file of at most {MAX_REPORT_MIB} MiB"
+        )));
     }
     let mut bytes = Vec::new();
     std::fs::File::open(path)
@@ -37,7 +42,9 @@ fn read_report(path: &Path) -> Result<Vec<u8>, Refusal> {
         .read_to_end(&mut bytes)
         .map_err(|e| refused(e.to_string()))?;
     if bytes.len() as u64 > MAX_REPORT_BYTES {
-        return Err(refused("file exceeded the 32 MiB read limit".into()));
+        return Err(refused(format!(
+            "file exceeded the {MAX_REPORT_MIB} MiB read limit"
+        )));
     }
     Ok(bytes)
 }
@@ -78,11 +85,19 @@ pub(super) fn execute(
         return current;
     }
     let current_bytes = current.to_json();
-    let expected = match json::parse(current_bytes.as_bytes()) {
-        Ok(expected) => expected,
-        Err(error) => return invalid(&format!("current assurance JSON: {error}")),
+    // A standard CLI save has one final LF. Exact equality to the already parsed input needs
+    // no second JSON allocation. Formatting differences use the complete structured comparison.
+    let difference = if saved_bytes == current_bytes.as_bytes()
+        || saved_bytes.strip_suffix(b"\n") == Some(current_bytes.as_bytes())
+    {
+        None
+    } else {
+        let expected = match json::parse(current_bytes.as_bytes()) {
+            Ok(expected) => expected,
+            Err(error) => return invalid(&format!("current assurance JSON: {error}")),
+        };
+        first_difference(&expected, &saved, "$")
     };
-    let difference = first_difference(&expected, &saved, "$");
     let supplied_sha = sha256(&saved_bytes).to_hex();
     let current_sha = sha256(current_bytes.as_bytes()).to_hex();
     let optional = |value: Option<&str>| value.map_or_else(|| "null".into(), js);
