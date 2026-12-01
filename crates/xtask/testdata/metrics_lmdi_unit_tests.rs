@@ -304,6 +304,66 @@ mod tests {
         assert_reconciled(&w);
     }
 
+    /// FACT + INFERENCE (BD-064, E137, GB-26): North Mara (84% attributable) Q2 2025 -> Q2 2026
+    /// exact LMDI decomposition from published Mine Stats cells in `Barrick_Q2_2026_Mine_Stats.xlsx`
+    /// (`sha256:cf0d3f4fea9c96f967c138d0aca549f4ff4f4a233bd2c5946c4035bf96c3df8e`,
+    /// `Minestats3!I12,I18,I19,I20,I21,I31` vs `H12,H18,H19,H20,H21,H31`).
+    /// Independent 80-digit Python `Decimal` oracle establishes the 6 factor values; dropping the
+    /// sold/produced timing factor `S` leaves a $503.78/oz unclosed bridge.
+    #[test]
+    fn test_north_mara_q2_2025_to_q2_2026_e137_known_answer() {
+        let q2_2025 = LmdiState {
+            aisc_per_oz: 1292.0,
+            total_aisc_spend: 1292.0 * 50.0,
+            tonnes_processed: 698.0,
+            head_grade_g_t: 3.16,
+            recovery_fraction: 0.88,
+            oz_produced: 62.0,
+            oz_sold: 50.0,
+        };
+        let q2_2026 = LmdiState {
+            aisc_per_oz: 2577.0,
+            total_aisc_spend: 2577.0 * 37.0,
+            tonnes_processed: 688.0,
+            head_grade_g_t: 1.80,
+            recovery_fraction: 0.85,
+            oz_produced: 35.0,
+            oz_sold: 37.0,
+        };
+        let w = decompose_aisc_lmdi(&q2_2025, &q2_2026).expect("E137 North Mara LMDI closes");
+        assert_eq!(
+            (w.aisc_0, w.aisc_1, w.total_delta),
+            (1292.0, 2577.0, 1285.0)
+        );
+        assert_eq!(
+            (
+                w.printed_rate_gap_0,
+                w.printed_rate_gap_1,
+                w.printed_rate_gap
+            ),
+            (0.0, 0.0, 0.0)
+        );
+        assert!((w.grade_effect - 1_047.426_169_329_125_3).abs() < 1e-10);
+        assert!((w.spend_effect - 724.599_224_135_965_2).abs() < 1e-10);
+        assert!((w.recovery_effect - 64.554_914_790_629_11).abs() < 1e-10);
+        assert!((w.throughput_effect - 26.856_841_016_350_465).abs() < 1e-10);
+        assert!((w.circuit_inventory_effect - (-74.659_646_427_973_49)).abs() < 1e-10);
+        assert!((w.sales_timing_effect - (-503.777_502_844_096_6)).abs() < 1e-10);
+        // Rounded published E137 table figures sum identically to +$1,285/oz.
+        assert_eq!(w.grade_effect.round() as i64, 1047);
+        assert_eq!(w.spend_effect.round() as i64, 725);
+        assert_eq!(w.recovery_effect.round() as i64, 65);
+        assert_eq!(w.throughput_effect.round() as i64, 27);
+        assert_eq!(w.circuit_inventory_effect.round() as i64, -75);
+        assert_eq!(w.sales_timing_effect.round() as i64, -504);
+        assert_eq!(1047 + 725 + 65 + 27 - 75 - 504, 1285);
+        // Exact closure requires S: omitting sales_timing_effect leaves >$500/oz unclosed.
+        let without_s = w.sum_of_factors() - w.sales_timing_effect;
+        assert!((w.total_delta - without_s).abs() > 503.0);
+        assert!(w.closure_residual.abs() < 1e-11);
+        assert_reconciled(&w);
+    }
+
     #[test]
     fn test_grade_change_reallocates_into_balance_without_identifying_a_cause() {
         let p0 = simple_state();

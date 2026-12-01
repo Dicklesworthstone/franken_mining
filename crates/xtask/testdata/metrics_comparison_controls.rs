@@ -797,7 +797,7 @@ fn property_true_rank_containment_and_unbridged_definition_refusal_invariance() 
         }
 
         let claim_idx = rng.next_u64() as usize % n;
-        let claim_order = if rng.next_u64() % 2 == 0 {
+        let claim_order = if rng.next_u64().is_multiple_of(2) {
             RankOrder::Lowest
         } else {
             RankOrder::Highest
