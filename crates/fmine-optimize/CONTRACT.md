@@ -256,6 +256,10 @@ The Pushback optimisation crate. Five solver slices, four readers and an LP brid
   contribution. A zero optimum prefers idle when permitted by the declared caps. Grades and assays remain
   fixed for each parcel. The horizon takes arrivals as inputs and does not plan mining or model interactions
   among stockpiled parcels.
+- DESIGN (bd-252.1): a period's optional `shared_stockpile_cap_dry_tonnes` bounds the sum of
+  all parcels' closing dry tonnes in that period. The exact LP counts cumulative withdrawals
+  only through that period and enforces any per-parcel caps independently. The CLI reports shared
+  usage and slack, and can raise a declared cap in one period through a `shared_stockpile` quote.
 - `cutoff::routing::try_solve_horizon` (DESIGN, BD-252 §15.6, bd-vslr) is the same fixed-horizon solve
   with a distinct no-solution result for infeasible caps. Input errors and uncertified arithmetic remain typed
   refusals. The CLI uses this distinction when comparing exclusive circuit modes with discounted switch costs.

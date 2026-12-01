@@ -43,9 +43,9 @@ pub(super) const ROBOT_DOCS_JSON: &str = concat!(
     r#""routes":"1 to 4 with unique id, dry_tonnes_cap, milling_cost_per_dry_tonne, optional energy_budget_kwh and impurity_ceiling. The pairs list contains only eligible parcels, with parcel id, recovery_fraction and haul_cost_per_dry_tonne. An energy budget requires specific_energy_kwh_per_dry_tonne for every eligible pair on that route.","#,
     r#""market":"One shared market_recovered_metal_cap, optional nonnegative market_recovered_metal_minimum in the same metal unit, price_per_metal_unit and selling_cost_per_metal_unit. Both limits apply to total recovered metal within that period. Objective is recovered metal at net price less milling and haul costs.","#,
     r#""assay_windows":{"example":"tests/planning/route_blend_assay_windows.json","declaration":"Optional analytes array of one to three distinct constituents. Each parcel supplies every named dry-mass fraction in assays. Each route may declare assay_windows keyed by name, with min, max, or both as exact decimal mass fractions. Use this form in either schema. It is exclusive with the single-impurity fields."},"#,
-    r#""horizon":{"schema":"fmine.route-blend-horizon.v1","example":"tests/planning/route_blend_horizon.json","periods":"Replace the root period, market, price, selling and routes fields with an ordered periods array, containing up to four objects with id, discount_factor in [0,1], arrivals (parcel and dry_tonnes rows), routes and the market and economic fields. Each parcel can declare stockpile_cap_dry_tonnes. Closing stock carries on the same parcel and basis; caps apply at each close.", "#,
+    r#""horizon":{"schema":"fmine.route-blend-horizon.v1","example":"tests/planning/route_blend_horizon.json","periods":"Replace the root period, market, price, selling and routes fields with an ordered periods array, containing up to four objects with id, discount_factor in [0,1], arrivals (parcel and dry_tonnes rows), routes and the market and economic fields. Each parcel can declare stockpile_cap_dry_tonnes. Each period may also declare shared_stockpile_cap_dry_tonnes for the sum across all parcels. Both caps apply at period close.", "#,
     r#""campaign":{"example":"tests/planning/route_blend_campaign.json","declaration":"Optional horizon campaign with exactly two route_modes named in every period, an initial_mode from that pair, and nonnegative switch_cost in nominal worksheet currency. Exactly one mode is available each period. Mode transitions are discounted in the receiving period. Capacity options reoptimize the mode schedule."},"#,
-    r#""capacity_options":{"example":"tests/planning/route_blend_capacity_options.json","declaration":"Optional array of 1 to 8 independent options, each with unique id, kind, positive increase and nonnegative present_value_cost in the worksheet currency. Use period and route for route_throughput (dry metric tonnes) or route_energy (kWh), period for market (recovered metal unit), or parcel for stockpile (dry metric tonnes at every period close). Energy and stockpile increases require a declared finite base cap. An infeasible base horizon returns fmine.route-blend-feasibility.v1. See tests/planning/route_blend_delivery_commitment.json.", "#,
+    r#""capacity_options":{"example":"tests/planning/route_blend_capacity_options.json","declaration":"Optional array of 1 to 8 independent options, each with unique id, kind, positive increase and nonnegative present_value_cost in the worksheet currency. Use period and route for route_throughput (dry metric tonnes) or route_energy (kWh), period for market (recovered metal unit) or shared_stockpile (dry metric tonnes), or parcel for stockpile (dry metric tonnes at every period close). Energy and stockpile increases require a declared finite base cap. An infeasible base horizon returns fmine.route-blend-feasibility.v1. See tests/planning/route_blend_delivery_commitment.json.", "#,
     r#""package_example":"tests/planning/route_blend_capacity_packages.json","packages":"Use an option with only id, present_value_cost and a changes array of two to four distinct cap targets. Each change supplies kind, increase and its target fields. All changes enter one reoptimization and the quoted package cost is charged once."}}}"#,
 );
 
@@ -136,6 +136,7 @@ struct DeclaredPeriod<'a> {
     pairs: Vec<RoutePair>,
     arrivals: Vec<ExactQty>,
     discount: ExactQty,
+    shared_stockpile_cap: Option<ExactQty>,
     market: ExactQty,
     market_minimum: Option<ExactQty>,
     price: ExactQty,
@@ -149,6 +150,7 @@ impl DeclaredPeriod<'_> {
             pairs: &self.pairs,
             arrivals_dry_tonnes: &self.arrivals,
             discount_factor: self.discount,
+            shared_stockpile_cap_dry_tonnes: self.shared_stockpile_cap,
             market_recovered_metal_cap: self.market,
             market_recovered_metal_minimum: self.market_minimum,
             price_per_metal_unit: self.price,
@@ -693,6 +695,7 @@ fn evaluate(text: &str, source: &SourceAnchor) -> Result<Envelope, Refusal> {
                     "discount_factor",
                     "arrivals",
                     "routes",
+                    "shared_stockpile_cap_dry_tonnes",
                     "market_recovered_metal_cap",
                     "market_recovered_metal_minimum",
                     "price_per_metal_unit",
@@ -849,6 +852,7 @@ fn read_period<'a>(
         pairs,
         arrivals,
         discount,
+        shared_stockpile_cap: optional(value, "shared_stockpile_cap_dry_tonnes")?,
         market: quantity(value, "market_recovered_metal_cap")?,
         market_minimum: optional(value, "market_recovered_metal_minimum")?,
         price: quantity(value, "price_per_metal_unit")?,
@@ -1085,6 +1089,31 @@ fn render_horizon(
             exact(discounted)
         );
         let commitment = period.describe_commitment(&mut markdown, unit);
+        let shared_stockpile = if let Some(cap) = period.shared_stockpile_cap {
+            let closing = routing
+                .unallocated_dry_tonnes
+                .iter()
+                .try_fold(ExactQty::from_integer(0), |total, &stock| {
+                    total.checked_add(stock)
+                })
+                .map_err(arithmetic)?;
+            let slack = cap.checked_sub(closing).map_err(arithmetic)?;
+            let _ = writeln!(
+                markdown,
+                "Shared closing stockpile **{} / {} dry tonnes** ({} dry tonnes of slack).\n",
+                exact(closing),
+                exact(cap),
+                exact(slack)
+            );
+            format!(
+                ",\"shared_stockpile\":{{\"closing_dry_tonnes\":{},\"cap_dry_tonnes\":{},\"slack_dry_tonnes\":{}}}",
+                q(closing),
+                q(cap),
+                q(slack)
+            )
+        } else {
+            String::new()
+        };
         let (allocations, routes) = tables(report, parcel_ids, period, routing, &mut markdown);
         markdown.push_str("\n| Parcel | Opening dry t | Arriving dry t | Processed dry t | Closing dry t | Closing cap dry t |\n|---|---:|---:|---:|---:|---:|\n");
         let mut stock = Vec::new();
@@ -1111,7 +1140,7 @@ fn render_horizon(
                 js(id), q(available), q(arrival), q(processed), q(closing), maybe(cap)));
             opening[k] = closing;
         }
-        period_json.push(format!("{{\"period\":{},\"discount_factor\":{},\"market_recovered_metal_cap\":{}{commitment},\"discounted_contribution\":{},\"total\":{{{}}},\"allocations\":[{allocations}],\"routes\":[{routes}],\"parcels\":[{}]}}",
+        period_json.push(format!("{{\"period\":{},\"discount_factor\":{},\"market_recovered_metal_cap\":{}{commitment}{shared_stockpile},\"discounted_contribution\":{},\"total\":{{{}}},\"allocations\":[{allocations}],\"routes\":[{routes}],\"parcels\":[{}]}}",
             js(period.id), q(period.discount), q(period.market), q(discounted), allocation(routing.total), stock.join(",")));
     }
     let mut capacity = String::new();
@@ -1140,7 +1169,7 @@ fn capacity_limit<'a, 'b>(
 ) -> Result<(&'a mut ExactQty, &'b str), Refusal> {
     let required: &[&str] = match kind {
         "stockpile" => &["parcel"],
-        "market" => &["period"],
+        "market" | "shared_stockpile" => &["period"],
         "route_throughput" | "route_energy" => &["period", "route"],
         _ => return Err(declaration(format!("unknown capacity option kind {kind}"))),
     };
@@ -1170,6 +1199,15 @@ fn capacity_limit<'a, 'b>(
         .ok_or_else(|| declaration(format!("unknown capacity option period {id}")))?;
     if kind == "market" {
         return Ok((&mut period.market, metal_unit));
+    }
+    if kind == "shared_stockpile" {
+        let cap = period.shared_stockpile_cap.as_mut().ok_or_else(|| {
+            declaration(format!(
+                "{} has no declared shared stockpile cap",
+                period.id
+            ))
+        })?;
+        return Ok((cap, "dry_metric_tonne"));
     }
     let id = label(row, "route")?;
     let route = period
@@ -1252,6 +1290,7 @@ fn apply_capacity_changes(
             "route_energy" => "Grinding energy",
             "route_throughput" => "Throughput",
             "market" => "Offtake",
+            "shared_stockpile" => "Shared stockpile",
             _ => "Stockpile",
         };
         let target_label = target
@@ -1576,8 +1615,11 @@ fn render_capacity_rescue(
             period.market_minimum.map_or_else(|| "—".into(), exact),
             exact(period.market)
         );
+        let storage = period.shared_stockpile_cap.map_or_else(String::new, |cap| {
+            format!(",\"shared_stockpile\":{{\"cap_dry_tonnes\":{}}}", q(cap))
+        });
         declarations.push(format!(
-            "{{\"period\":{},\"market_recovered_metal_minimum\":{},\"market_recovered_metal_cap\":{}}}",
+            "{{\"period\":{},\"market_recovered_metal_minimum\":{},\"market_recovered_metal_cap\":{}{storage}}}",
             js(period.id), maybe(period.market_minimum), q(period.market)
         ));
     }

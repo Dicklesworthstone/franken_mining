@@ -832,6 +832,99 @@ fn plan_blend_routes_shared_inventory_and_replays_route_caps() {
 }
 
 #[test]
+fn plan_blend_enforces_shared_stockpile_capacity_and_values_a_dated_increase() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let scratch =
+        std::env::temp_dir().join(format!("fmine-shared-stockpile-{}", std::process::id()));
+    std::fs::create_dir(&scratch).unwrap();
+    let worksheet = r#"{
+      "schema":"fmine.route-blend-horizon.v1",
+      "currency":"USD","metal":"Au","metal_unit":"g","ore_mass_basis":"dry_metric_tonne",
+      "ownership_basis":"100_percent_project","evidence":"synthetic",
+      "parcels":[
+        {"id":"north","available_dry_tonnes":"1","grade_per_dry_tonne":"1","stockpile_cap_dry_tonnes":"1"},
+        {"id":"south","available_dry_tonnes":"1","grade_per_dry_tonne":"1","stockpile_cap_dry_tonnes":"1"}
+      ],
+      "periods":[
+        {"id":"week-1","discount_factor":"1","price_per_metal_unit":"30","selling_cost_per_metal_unit":"0",
+         "market_recovered_metal_cap":"3","shared_stockpile_cap_dry_tonnes":"1","arrivals":[],
+         "routes":[{"id":"mill","dry_tonnes_cap":"2","milling_cost_per_dry_tonne":"20","pairs":[
+           {"parcel":"north","recovery_fraction":"1","haul_cost_per_dry_tonne":"0"},
+           {"parcel":"south","recovery_fraction":"1","haul_cost_per_dry_tonne":"0"}
+         ]}]},
+        {"id":"week-2","discount_factor":"0.9","price_per_metal_unit":"100","selling_cost_per_metal_unit":"0",
+         "market_recovered_metal_cap":"3","shared_stockpile_cap_dry_tonnes":"0",
+         "arrivals":[{"parcel":"north","dry_tonnes":"1"}],
+         "routes":[{"id":"mill","dry_tonnes_cap":"3","milling_cost_per_dry_tonne":"20","pairs":[
+           {"parcel":"north","recovery_fraction":"1","haul_cost_per_dry_tonne":"0"},
+           {"parcel":"south","recovery_fraction":"1","haul_cost_per_dry_tonne":"0"}
+         ]}]}
+      ],
+      "capacity_options":[
+        {"id":"yard","kind":"shared_stockpile","period":"week-1","increase":"1","present_value_cost":"25"}
+      ]
+    }"#;
+    let submit = |name: &str, text: &str| {
+        let path = scratch.join(name);
+        std::fs::write(&path, text).unwrap();
+        blend_envelope(&blend(&root, &path, "json"))
+    };
+    let report = submit("binding.json", worksheet);
+    assert_eq!(report.get("refusal"), Some(&Json::Null), "{report:?}");
+    let payload = report.get("payload").unwrap();
+    expect(
+        payload.get("total").unwrap(),
+        "discounted_contribution",
+        "154/1",
+    );
+    let periods = payload.get("periods").unwrap().as_array().unwrap();
+    for (period, routed, closing) in [(&periods[0], "1/1", "1/1"), (&periods[1], "2/1", "0/1")] {
+        expect(period.get("total").unwrap(), "dry_tonnes", routed);
+        let stock = period.get("shared_stockpile").unwrap();
+        expect(stock, "closing_dry_tonnes", closing);
+        expect(stock, "cap_dry_tonnes", closing);
+        expect(stock, "slack_dry_tonnes", "0/1");
+    }
+    let options = payload
+        .get("capacity_comparison")
+        .unwrap()
+        .get("options")
+        .unwrap()
+        .as_array()
+        .unwrap();
+    expect(&options[0], "kind", "shared_stockpile");
+    expect(&options[0], "period", "week-1");
+    expect(&options[0], "discounted_contribution", "216/1");
+    expect(&options[0], "break_even_present_value_cost", "62/1");
+    expect(&options[0], "net_present_value_improvement", "37/1");
+
+    let smaller_mill = worksheet.replace(r#""dry_tonnes_cap":"2""#, r#""dry_tonnes_cap":"0.5""#);
+    let rescued = submit("rescue.json", &smaller_mill);
+    let rescue = rescued.get("payload").unwrap();
+    expect(rescue, "schema", "fmine.route-blend-feasibility.v1");
+    let option = &rescue
+        .get("capacity_comparison")
+        .unwrap()
+        .get("options")
+        .unwrap()
+        .as_array()
+        .unwrap()[0];
+    expect(option, "feasibility", "feasible");
+    expect(option, "contribution_after_quote", "191/1");
+    assert_eq!(
+        option.get("break_even_present_value_cost"),
+        Some(&Json::Null)
+    );
+
+    let negative_cap = worksheet.replace(
+        r#""shared_stockpile_cap_dry_tonnes":"1""#,
+        r#""shared_stockpile_cap_dry_tonnes":"-1""#,
+    );
+    let negative = submit("negative.json", &negative_cap);
+    expect(negative.get("refusal").unwrap(), "code", "FMINE-REF-109");
+}
+
+#[test]
 fn plan_blend_horizon_carries_stock_and_enforces_storage_at_close() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let input = std::path::Path::new("tests/planning/route_blend_horizon.json");

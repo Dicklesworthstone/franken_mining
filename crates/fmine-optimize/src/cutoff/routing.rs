@@ -68,6 +68,8 @@ pub struct Period<'a> {
     /// Arrivals before the period's routing, in shared parcel order. An empty slice means zero arrivals.
     pub arrivals_dry_tonnes: &'a [Rat],
     pub discount_factor: Rat,
+    /// Maximum total closing dry tonnes across all parcels in this period.
+    pub shared_stockpile_cap_dry_tonnes: Option<Rat>,
     pub market_recovered_metal_cap: Rat,
     /// A lower bound on the same recovered-metal quantity as the market cap.
     pub market_recovered_metal_minimum: Option<Rat>,
@@ -172,6 +174,7 @@ pub fn solve(scenario: Scenario<'_>) -> Result<Routing, Refusal> {
         pairs: scenario.pairs,
         arrivals_dry_tonnes: &[],
         discount_factor: ONE,
+        shared_stockpile_cap_dry_tonnes: None,
         market_recovered_metal_cap: scenario.market_recovered_metal_cap,
         market_recovered_metal_minimum: scenario.market_recovered_metal_minimum,
         price_per_metal_unit: scenario.price_per_metal_unit,
@@ -402,6 +405,9 @@ pub fn try_solve_horizon(horizon: Horizon<'_>) -> Result<Option<HorizonRouting>,
     }
     let mut models = Vec::with_capacity(periods.len());
     for &period in periods {
+        if !nonnegative(period.shared_stockpile_cap_dry_tonnes) {
+            return Err(domain("the shared stockpile cap must be nonnegative"));
+        }
         if (!period.arrivals_dry_tonnes.is_empty()
             && period.arrivals_dry_tonnes.len() != parcels.len())
             || !nonnegative(period.arrivals_dry_tonnes.iter().copied())
@@ -453,6 +459,16 @@ pub fn try_solve_horizon(horizon: Horizon<'_>) -> Result<Option<HorizonRouting>,
             }
             rows.push(row);
             rhs.push(available);
+        }
+        if let Some(cap) = period.shared_stockpile_cap_dry_tonnes {
+            let available = cumulative.iter().copied().try_fold(ZERO, add)?;
+            if compare(available, cap)?.is_gt() {
+                // Closing stock is cumulative opening mass and arrivals less all withdrawals so far.
+                let mut row = vec![ZERO; n];
+                row[..end].fill(Rat::from_integer(-1));
+                rows.push(row);
+                rhs.push(sub(cap, available)?);
+            }
         }
         for (local, &bound) in model.rows.iter().zip(&model.rhs) {
             let mut row = vec![ZERO; n];

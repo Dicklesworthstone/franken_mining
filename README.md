@@ -1730,7 +1730,10 @@ per-pair recovery and additive specific energy.
 `plan blend` accepts a horizon worksheet for up to four ordered periods. It maximizes discounted
 contribution across all periods while tracking opening, arriving, processed and closing dry tonnes for
 each parcel. New ore is available at the start of its declared period. Optional storage caps apply
-at each period close. Each period has its own routes, operating limits, prices and shared market cap.
+at each period close. A period's optional `shared_stockpile_cap_dry_tonnes` limits the combined
+closing stock across all parcels, alongside their individual caps. The report shows the combined
+stock and slack in dry tonnes. Each period has its own routes, operating limits, prices and shared
+market cap.
 
 ```bash
 cargo run -p fmine-cli -- plan blend \
@@ -1748,6 +1751,8 @@ Add `capacity_options` to a horizon worksheet to compare up to eight quoted opti
 the same feasible base case. Each option raises one cap and reruns the whole horizon. The gain
 in discounted contribution is the break-even present-value cost of that specific increase. The
 report subtracts the submitted cost and shows the best positive options, including ties.
+Use `kind: "shared_stockpile"` and a `period` to quote an increase in that period's declared
+shared storage cap.
 
 ```bash
 cargo run -p fmine-cli -- plan blend \
