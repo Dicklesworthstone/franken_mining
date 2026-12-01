@@ -76,6 +76,35 @@ pub struct DeclaredProject {
     pub classification_rule: String,
     pub rule_tag: String,
     pub assumptions: Project,
+    pub gold_plan_comparison: Option<GoldPlanComparison>,
+}
+
+/// Like-for-like gold production over the same plan horizon and ownership basis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GoldPlanComparison {
+    pub prior_plan_gold_oz: ExactQty,
+    pub proposed_plan_gold_oz: ExactQty,
+}
+
+impl GoldPlanComparison {
+    pub fn uplift_percent(self) -> Result<ExactQty> {
+        if self.prior_plan_gold_oz.signum() <= 0 || self.proposed_plan_gold_oz.signum() < 0 {
+            return Err(bad(
+                RefusalCode::OutsidePhysicalDomain109,
+                "prior-plan gold production must be positive and proposed-plan gold production must be nonnegative",
+            ));
+        }
+        self.proposed_plan_gold_oz
+            .checked_sub(self.prior_plan_gold_oz)
+            .and_then(|change| change.checked_div(self.prior_plan_gold_oz))
+            .and_then(|fraction| fraction.checked_mul(ExactQty::from_integer(100)))
+            .map_err(|_| {
+                bad(
+                    RefusalCode::NumericalCertificateFailed207,
+                    "gold plan uplift overflow",
+                )
+            })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -160,6 +189,18 @@ pub fn classify(
         return Err(bad(
             RefusalCode::OutsidePhysicalDomain109,
             "project expenditure must be nonnegative USD; adjustments require a separate direct line",
+        ));
+    }
+    if let Some(comparison) = project.gold_plan_comparison
+        && !matches!(
+            project.assumptions,
+            Project::AtExistingOperation { uplift_percent, .. }
+                if uplift_percent == comparison.uplift_percent()?
+        )
+    {
+        return Err(bad(
+            RefusalCode::BasisMismatch105,
+            "gold plan comparison must supply the exact uplift for an existing operation",
         ));
     }
     let mut ancestors = BTreeSet::new();
@@ -271,15 +312,21 @@ impl DeclaredProject {
                 js(&qty(ore_phase_years))
             ),
         };
+        let plan_comparison = self.gold_plan_comparison.map_or_else(String::new, |plan| {
+            format!(
+                ",\"prior_plan_gold_oz\":{},\"proposed_plan_gold_oz\":{}",
+                js(&qty(plan.prior_plan_gold_oz)),
+                js(&qty(plan.proposed_plan_gold_oz))
+            )
+        });
         format!(
-            "\"id\":{},\"cost_kind\":{},\"currency\":\"{:?}\",\"amount_minor\":{},\"scale\":10000,\"classification_rule\":{},\"rule_tag\":{},{}",
+            "\"id\":{},\"cost_kind\":{},\"currency\":\"{:?}\",\"amount_minor\":{},\"scale\":10000,\"classification_rule\":{},\"rule_tag\":{},{assumptions}{plan_comparison}",
             js(&self.id),
             js(self.cost_kind.as_str()),
             self.amount.ccy,
             js(&self.amount.minor.to_string()),
             js(&self.classification_rule),
             js(&self.rule_tag),
-            assumptions
         )
     }
 }
@@ -350,6 +397,7 @@ mod tests {
             classification_rule: "aisc@wgc-2018".into(),
             rule_tag: rule_tag(&registry, "aisc@wgc-2018").unwrap(),
             assumptions,
+            gold_plan_comparison: None,
         };
         (
             registry,

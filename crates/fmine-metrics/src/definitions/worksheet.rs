@@ -365,6 +365,8 @@ fn evaluate_inner(
                     ],
                     &[
                         "uplift_percent",
+                        "prior_plan_gold_oz",
+                        "proposed_plan_gold_oz",
                         "months_to_net_cash",
                         "duration_months",
                         "ore_phase_years",
@@ -380,16 +382,35 @@ fn evaluate_inner(
                         .filter(|n| *n >= 0)
                         .ok_or_else(|| bad(line, "months must be a nonnegative whole number"))
                 };
+                let gold_plan_comparison = if f.contains_key("prior_plan_gold_oz")
+                    || f.contains_key("proposed_plan_gold_oz")
+                {
+                    if f.contains_key("uplift_percent") {
+                        return Err(bad(
+                            row.line,
+                            "supply either both gold plan quantities or uplift_percent",
+                        ));
+                    }
+                    let (prior, prior_line) = get(&f, "prior_plan_gold_oz")?;
+                    let (proposed, proposed_line) = get(&f, "proposed_plan_gold_oz")?;
+                    Some(super::project::GoldPlanComparison {
+                        prior_plan_gold_oz: quantity(prior, prior_line)?,
+                        proposed_plan_gold_oz: quantity(proposed, proposed_line)?,
+                    })
+                } else {
+                    None
+                };
                 let assumptions = match get(&f, "project_kind")?.0 {
                     "new_operation"
-                        if ![
-                            "uplift_percent",
-                            "months_to_net_cash",
-                            "duration_months",
-                            "ore_phase_years",
-                        ]
-                        .iter()
-                        .any(|key| f.contains_key(key)) =>
+                        if gold_plan_comparison.is_none()
+                            && ![
+                                "uplift_percent",
+                                "months_to_net_cash",
+                                "duration_months",
+                                "ore_phase_years",
+                            ]
+                            .iter()
+                            .any(|key| f.contains_key(key)) =>
                     {
                         super::Project::NewOperation
                     }
@@ -397,18 +418,24 @@ fn evaluate_inner(
                         if !f.contains_key("duration_months")
                             && !f.contains_key("ore_phase_years") =>
                     {
-                        let (uplift, line) = get(&f, "uplift_percent")?;
+                        let uplift_percent = if let Some(comparison) = gold_plan_comparison {
+                            comparison.uplift_percent()?
+                        } else {
+                            let (uplift, line) = get(&f, "uplift_percent")?;
+                            quantity(uplift, line)?
+                        };
                         let months_to_net_cash = match get(&f, "months_to_net_cash")?.0 {
                             "never" => None,
                             _ => Some(whole_months("months_to_net_cash")?),
                         };
                         super::Project::AtExistingOperation {
-                            uplift_percent: quantity(uplift, line)?,
+                            uplift_percent,
                             months_to_net_cash,
                         }
                     }
                     "extension"
-                        if !f.contains_key("uplift_percent")
+                        if gold_plan_comparison.is_none()
+                            && !f.contains_key("uplift_percent")
                             && !f.contains_key("months_to_net_cash") =>
                     {
                         let (years, line) = get(&f, "ore_phase_years")?;
@@ -420,7 +447,7 @@ fn evaluate_inner(
                     _ => {
                         return Err(bad(
                             row.line,
-                            "project_kind requires new_operation without threshold fields, existing_operation with uplift_percent and months_to_net_cash, or extension with duration_months and ore_phase_years",
+                            "project_kind requires new_operation without threshold fields, existing_operation with months_to_net_cash and either uplift_percent or both gold plan quantities, or extension with duration_months and ore_phase_years",
                         ));
                     }
                 };
@@ -436,6 +463,7 @@ fn evaluate_inner(
                         classification_rule: classification_rule.into(),
                         rule_tag: super::project::rule_tag(&registry, classification_rule)?,
                         assumptions,
+                        gold_plan_comparison,
                     }),
                     row.line,
                 ));
@@ -802,12 +830,20 @@ impl CostReceipt {
                     super::Project::AtExistingOperation {
                         uplift_percent,
                         months_to_net_cash,
-                    } => format!(
-                        "existing operation; largest declared uplift {}%; first incremental net cash {}",
-                        qty(uplift_percent),
-                        months_to_net_cash
-                            .map_or_else(|| "never".into(), |n| format!("at month {n}"))
-                    ),
+                    } => {
+                        let uplift = match p.project.gold_plan_comparison {
+                            Some(plan) => format!(
+                                "uplift {}% from {} prior-plan gold oz to {} proposed-plan gold oz",
+                                qty(uplift_percent),
+                                qty(plan.prior_plan_gold_oz),
+                                qty(plan.proposed_plan_gold_oz)
+                            ),
+                            None => format!("largest declared uplift {}%", qty(uplift_percent)),
+                        };
+                        let cash = months_to_net_cash
+                            .map_or_else(|| "never".into(), |n| format!("at month {n}"));
+                        format!("existing operation; {uplift}; first incremental net cash {cash}")
+                    }
                     super::Project::Extension {
                         duration_months,
                         ore_phase_years,

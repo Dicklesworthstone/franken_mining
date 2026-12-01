@@ -593,6 +593,65 @@ fn wgc_2018_splits_sustaining_costs_growth_and_leases_and_nets_distinct_credits(
 }
 
 #[test]
+fn exact_gold_plan_cost_replays_the_wgc_mine_d_comparison() {
+    // E875 p.10: the prior plan declines from current 200,000 oz to 100,000 oz;
+    // the proposed plan produces 150,000 oz. Costs and cash timing below are invented.
+    let worksheet = worksheet(&[("on_site_mining_costs", "800")]);
+    let text = format!(
+        "{worksheet}\n[[project_cost]]\nid = \"mine-d\"\ncost_kind = \"capital_expenditure\"\nusd = \"200\"\nclassification_rule = \"aisc@wgc-2018\"\nproject_kind = \"existing_operation\"\nprior_plan_gold_oz = \"100000\"\nproposed_plan_gold_oz = \"150000\"\nmonths_to_net_cash = \"13\"\n"
+    );
+    let fixture = Fixture::new(&text);
+    let aisc = fixture.ok("aisc@wgc-2018");
+    assert_eq!(string_field(&aisc.payload_json, "usd_per_oz"), "8");
+    for evidence in [
+        "\"uplift_percent\":\"50\"",
+        "\"prior_plan_gold_oz\":\"100000\"",
+        "\"proposed_plan_gold_oz\":\"150000\"",
+        "project_cost.prior_plan_gold_oz",
+        "project_cost.proposed_plan_gold_oz",
+    ] {
+        assert!(aisc.payload_json.contains(evidence), "{evidence}");
+    }
+    assert!(
+        aisc.rendered_markdown
+            .unwrap()
+            .contains("uplift 50% from 100000 prior-plan gold oz to 150000 proposed-plan gold oz")
+    );
+    assert_eq!(
+        string_field(&fixture.ok("aic@wgc-2018").payload_json, "usd_per_oz"),
+        "10"
+    );
+
+    for (changed, expected) in [
+        (text.replace("100000", "200000"), "10"),
+        (text.replace("150000", "109999.999"), "10"),
+        (text.replace("150000", "110000"), "8"),
+        (
+            text.replace("months_to_net_cash = \"13\"", "months_to_net_cash = \"12\""),
+            "10",
+        ),
+    ] {
+        fixture.write(&changed);
+        assert_eq!(
+            string_field(&fixture.ok("aisc@wgc-2018").payload_json, "usd_per_oz"),
+            expected
+        );
+    }
+    for invalid in [
+        text.replace("100000", "0"),
+        text.replace("150000", "-1"),
+        text.replace("proposed_plan_gold_oz = \"150000\"\n", ""),
+        text.replace("existing_operation", "new_operation"),
+        format!("{text}uplift_percent = \"50\"\n"),
+    ] {
+        fixture.write(&invalid);
+        let result = fixture.invoke("aisc@wgc-2018");
+        assert!(result.refusal.is_some(), "accepted {invalid}");
+        assert!(!result.payload_json.contains("\"usd_per_oz\""));
+    }
+}
+
+#[test]
 fn wgc_case_studies_preserve_the_published_anchors_and_declare_missing_inputs() {
     // E875 pp.10–11. All prices and dates are invented.
     let baseline = worksheet(&[("on_site_mining_costs", "800")]);
