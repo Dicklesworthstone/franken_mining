@@ -1,0 +1,20 @@
+# Entirely synthetic: this declares a decision model, not measured plant recovery.
+schema = "fmine.coverage-bounds.v1"
+model_key = "synthetic-geomet-testwork-choice"
+question = "Does the declared feed meet an 85 percent recovery threshold, and what test bound would settle it?"
+coverage_id = "invented-smu-population"
+coverage_revision = "v1"
+route = "synthetic-roast-and-leach"
+metal = "Au"
+transfer_basis = "Assume the hull of the admitted test intervals bounds recovery of every SMU in the covered primary-coordinate bands."
+additivity_basis = "One common route; contained-metal-weighted additive parcel recoveries, with no blending interactions."
+untested_bound_basis = "Synthetic sensitivity assumption: untested recovery lies between 40 and 90 percent."
+untested_lower = "0.4"
+untested_upper = "0.9"
+threshold = "0.85"
+
+[[uu]]
+id = "untested-ore-response"
+description = "Untested material may recover outside the declared interval or violate the additive model."
+trigger = "New testwork or observed plant response outside the declared recovery bounds."
+downside_usd_m = "1.0"

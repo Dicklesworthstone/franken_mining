@@ -458,6 +458,23 @@ and refusal of invalid inputs. The synthetic examples are `tests/decisions/untes
 wiring and the real metallurgical commitment/testwork choice remain open.
 
 The CLI entry point is `fmine decide recovery-bounds <model-file> [--json|--format markdown]`.
+
+The separate `fmine decide coverage-bounds --coverage <coverage.toml> --input <policy.toml>`
+composition consumes `fmine-plant::cards::coverage` receipts through the CLI, without adding a
+dependency between the two engine crates. Covered bands form the tested stratum; all remaining
+SMUs form the untested stratum. Each weight comes from the sum of exact per-SMU dry tonnes times
+elemental grade, independently of the equal-count SMU percentile basis. Point population values
+produce a degenerate contained-metal weight interval; zero total metal refuses.
+
+The tested recovery interval is the hull of distinct-origin testwork declarations. The policy
+must explicitly declare its transfer to the covered bands, one additive route, untested bounds,
+threshold and UU scenario. Population version, route and element must match. No tests leaves
+the tested stratum at zero weight; its inactive physical [0,1] placeholder is labelled and cannot
+be mistaken for a test observation. Both complete source worksheets and their tokens remain in
+the output, and a fresh source-bound input Claim retains the coverage Claim as a parent.
+The original exact evaluator supplies all bounds, threshold witnesses and decisive conditions.
+Declared interactions still refuse; this composition does not admit an uncovered recovery
+prediction or close the broader Strata/testwork applicability and adoption gates of BD-300/351.
 `crates/xtask/tests/recovery_bounds.rs` independently checks endpoint arithmetic with Python Fraction,
 strict threshold ties, source and UU identity, refusals and real-binary/library output agreement.
 

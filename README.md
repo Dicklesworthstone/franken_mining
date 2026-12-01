@@ -3140,6 +3140,34 @@ The tonne example supplies 80 dry tonnes at 1 g/t and 20 dry tonnes at 3 g/t. Un
 contains **3/7** of the metal, and the aggregate lower bound is **24/35**. A 20% tonne fraction would
 produce the wrong recovery bound.
 
+To derive that partition and its weights from the actual declared SMU/testwork population, use the
+coverage bridge:
+
+```sh
+cargo run -p fmine-cli -- decide coverage-bounds \
+  --coverage tests/plant/geomet_coverage.toml \
+  --input tests/decisions/geomet_coverage_bounds.toml --format markdown
+```
+
+The coverage worksheet determines which SMUs lie in bands represented by testwork. The separate
+`fmine.coverage-bounds.v1` policy names the population version, route, element, recovery target,
+additivity assumption, untested recovery interval and UU exposure. Its `transfer_basis` explicitly
+states the assumption that the hull of the declared test intervals applies throughout the covered
+bands. The command calculates the metal weights from each SMU's tonnes times grade; there is no
+manual tested/untested weight input to override that population.
+
+The synthetic coverage fixture produces the same **[24/35, 9/10]** recovery interval. At an 85%
+target the choice is unstable. A valid test establishing an untested recovery lower bound of at
+least **47/60** makes proceed stable; an upper bound strictly below **47/60** makes stop stable.
+These conditions inherit the declared recovery-transfer and additive-model assumptions.
+
+Both complete source worksheets, their hashes and original field tokens remain in the report.
+Copies of a physical test do not narrow the recovery hull. With no tests, every SMU remains
+untested and the result uses the explicit untested range; the zero-weight tested interval is
+labelled as an inactive physical placeholder. Zero total contained metal and declared blending
+interactions refuse. This decision card does not change an uncovered recovery card's
+`OutsideValidity` result or establish geological validity or representative test selection.
+
 For a shift feed assembled from stockpiles or deliveries, enter one `[[parcel]]` per disjoint lot.
 Give each lot an ID, a tested or untested role, dry metric tonnes and grade in grams per dry tonne,
 each quantity with its lower and upper bound. The card compares the full feed with holding back each
