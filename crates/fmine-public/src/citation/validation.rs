@@ -194,15 +194,28 @@ fn instance_findings(
     let mut seen = BTreeSet::new();
     for (index, operand) in instance.operands.iter().enumerate() {
         let at = locator(operand);
-        let issue = resolve(sources, &at, include_hidden).map(|(source, sheet, row, col)| {
-            aisc::operand_at(&source.file_name, sheet, row, col, operand.role) == *operand
+        let check = resolve(sources, &at, include_hidden).and_then(|(source, sheet, row, col)| {
+            use OperandRole as R;
+            let same_sheet = source.file_name == instance.file && sheet.name == instance.sheet;
+            let same_column = same_sheet && col_index_to_letters(col) == instance.column;
+            let in_scope = match operand.role {
+                R::Component | R::LabelCheck => true,
+                R::MemberRate | R::MemberOunces => same_sheet,
+                R::Rate | R::Total if instance.calc != Calc::None => {
+                    same_column && operand.cell == instance.cell
+                }
+                _ => same_column,
+            };
+            if !in_scope {
+                Err("operand_scope_mismatch")
+            } else if aisc::operand_at(&source.file_name, sheet, row, col, operand.role) != *operand
+            {
+                Err("source_value_mismatch")
+            } else {
+                Ok(())
+            }
         });
-        let kind = match issue {
-            Err(kind) => Some(kind),
-            Ok(false) => Some("source_value_mismatch"),
-            Ok(true) => None,
-        };
-        if let Some(kind) = kind {
+        if let Err(kind) = check {
             add(format!("{path}.operands[{index}]"), kind, &at);
         }
         if !seen.insert((operand.role.as_str(), at.clone())) {

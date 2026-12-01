@@ -749,6 +749,9 @@ The public lane of M0 (`fmine assure public`).
   - **Payload:** every exception record carries `cited`, and an issuer discrepancy's certificate cites printed,
     component sum and residual. The top-level `instances` array holds one `{"at","family","state","cited"}`
     record per counted instance: 55 synthetic (column N, bd-jg43.3) and 2,595 real.
+  - **Operand scope** (DESIGN, bd-sjrh.2.1): local AISC inputs bind to the instance's workbook, sheet and column.
+    A calculated rate or footing total binds to its printed cell. Regional member inputs can cite other columns
+    on that sheet. Registered components and label checks can cite source cells outside the table.
   - **Size:** the real payload is about 7.3 MB.
   - **Not yet:**
     - totals and census counts as count citations;

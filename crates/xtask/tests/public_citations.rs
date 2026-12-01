@@ -60,6 +60,67 @@ fn valid_source_claims_and_existing_refusals_are_preserved() {
 }
 
 #[test]
+fn same_value_from_another_aisc_scope_cannot_cite_the_calculation() {
+    for (instance_cell, role, substitute) in [
+        ("B15", OperandRole::Ounces, "E13"),
+        ("B8", OperandRole::Total, "B13"),
+    ] {
+        let mut report = fixture();
+        let source = report
+            .sources
+            .iter()
+            .find(|s| s.file_name == fmine_public::synthetic::SYNTHETIC_AISC_FILE)
+            .expect("synthetic AISC source");
+        let sheet = source
+            .workbook
+            .sheet("Q1 2030")
+            .expect("visible AISC sheet");
+        let (row, col) = fmine_io::xlsx::parse_a1_ref(substitute).expect("substitute cell");
+        let replacement = fmine_public::aisc::operand_at(&source.file_name, sheet, row, col, role);
+        let (index, instance) = report
+            .instances
+            .iter_mut()
+            .enumerate()
+            .find(|(_, i)| i.cell == instance_cell)
+            .expect("site A identity");
+        let (j, operand) = instance
+            .operands
+            .iter_mut()
+            .enumerate()
+            .find(|(_, o)| o.role == role)
+            .expect("operand");
+        assert_eq!(replacement.value, operand.value);
+        assert_ne!(replacement.cell, operand.cell);
+        *operand = replacement;
+        has(
+            &report,
+            &format!("$.instances[{index}].cited.operands[{j}]"),
+            "operand_scope_mismatch",
+        );
+    }
+
+    let mut report = fixture();
+    let instance = report
+        .hidden_scope
+        .instances
+        .iter_mut()
+        .find(|i| matches!(i.state, IdentityState::IssuerDiscrepancy(_)))
+        .expect("hidden exception");
+    let (j, operand) = instance
+        .operands
+        .iter_mut()
+        .enumerate()
+        .find(|(_, o)| o.role == OperandRole::Line && o.cell == "B5")
+        .expect("same cost value appears on both vintages");
+    operand.sheet = "Q1 2030".into();
+    has(
+        &report,
+        &format!("$.hidden_scope.exceptions[0].cited.operands[{j}]"),
+        "operand_scope_mismatch",
+    );
+}
+
+#[test]
 fn raw_and_displayed_numeric_mutations_name_the_exact_payload_path() {
     for displayed_only in [false, true] {
         let mut report = fixture();
