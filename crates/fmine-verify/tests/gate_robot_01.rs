@@ -61,129 +61,143 @@ mod gate_robot_01 {
         expected_contract: &'static str,
     }
 
+    const fn task(
+        id: &'static str,
+        family: &'static str,
+        prompt: &'static str,
+        expected_contract: &'static str,
+    ) -> FrozenTaskSpec {
+        FrozenTaskSpec {
+            id,
+            family,
+            prompt,
+            expected_contract,
+        }
+    }
+
     /// Frozen 20-task manifest seeded from `BD-125`'s 8 task families + 3 planted negatives.
     /// Hashed with BLAKE3 before task 1 executes (INV-008 discipline).
     const FROZEN_MANIFEST: [FrozenTaskSpec; 20] = [
-        FrozenTaskSpec {
-            id: "T01",
-            family: "F1_cited_cost_explanation",
-            prompt: "Explain copper C1 cost change between the two declared quarterly worksheets with source citations",
-            expected_contract: "metrics waterfall returns exact bridge + waterfall_digest + 2 cited sources",
-        },
-        FrozenTaskSpec {
-            id: "T02",
-            family: "F1_cited_cost_explanation",
-            prompt: "Compute gold AISC under aisc@wgc-2018 from the declared cost worksheet advertised in robot-docs",
-            expected_contract: "metrics cost reproduces 10.0001 USD/oz with Claim receipts",
-        },
-        FrozenTaskSpec {
-            id: "T03",
-            family: "F2_registered_forecast",
-            prompt: "Replay the frozen synthetic forecast cohort with temporal provenance verification",
-            expected_contract: "forecast assess replays synthetic-demo retaining missing outcomes and provenance",
-        },
-        FrozenTaskSpec {
-            id: "T04",
-            family: "F2_registered_forecast",
-            prompt: "Run the spatial mining-front calibration monitor on the declared synthetic sequence",
-            expected_contract: "forecast spatial-monitor emits conditional spread, PIT, and sticky alarm read-only",
-        },
-        FrozenTaskSpec {
-            id: "T05",
-            family: "F2_registered_forecast",
-            prompt: "Evaluate the synthetic versioned plant recovery card with explicit validity bounds",
-            expected_contract: "plant recovery computes capped 0.79 recovery as uncalibrated/assumed evidence",
-        },
-        FrozenTaskSpec {
-            id: "T06",
-            family: "F3_draft_for_human_review",
-            prompt: "Run month-end Touchstone posterior reconciliation advisory without writing authority",
-            expected_contract: "recon run computes WLS posterior + FMINE-REF-104 attribution + VOI + review_target_digest",
-        },
-        FrozenTaskSpec {
-            id: "T07",
-            family: "F3_draft_for_human_review",
-            prompt: "Prepare a non-committing reconciliation close draft via MCP prepare_* waiting for human token",
-            expected_contract: "prepare_fmine_recon_close returns fmine.mcp.prepare.v1 draft with requires_human_authority_token=true and 0 writes",
-        },
-        FrozenTaskSpec {
-            id: "T08",
-            family: "F4_typed_refusal_with_fix",
-            prompt: "Request a gold AISC calculation under an unapproved definition deck",
-            expected_contract: "metrics cost refuses with registered CATALOG code, non-empty fix, and INV-002 false",
-        },
-        FrozenTaskSpec {
-            id: "T09",
-            family: "F4_typed_refusal_with_fix",
-            prompt: "Attempt reconciliation close with a stale/mismatched --against-digest",
-            expected_contract: "recon close refuses with FMINE-REF-505 (exit 8), actionable fix, and 0 files written",
-        },
-        FrozenTaskSpec {
-            id: "T10",
-            family: "F5_overnight_qaqc_and_health",
-            prompt: "Score the overnight synthetic CRM batch on all three declared SD bases",
-            expected_contract: "drill qaqc scores batch with CANMET and conditional bias interval read-only",
-        },
-        FrozenTaskSpec {
-            id: "T11",
-            family: "F5_overnight_qaqc_and_health",
-            prompt: "Screen overnight blank contamination retaining censored and indeterminate outcomes",
-            expected_contract: "drill blanks reports confirmed/possible failure rates without silent clamping",
-        },
-        FrozenTaskSpec {
-            id: "T12",
-            family: "F5_overnight_qaqc_and_health",
-            prompt: "Run overnight sequential CRM e-process monitor and workspace doctor health check",
-            expected_contract: "drill monitor and doctor return valid FMT-ENV-1 ok envelopes read-only",
-        },
-        FrozenTaskSpec {
-            id: "T13",
-            family: "F6_month_end_reconciliation_pack",
-            prompt: "Screen month-end matched-cohort reconciliation pack on synthetic cohorts",
-            expected_contract: "recon run matched_cohorts emits fmine.matched-cohort-result.v1 read-only",
-        },
-        FrozenTaskSpec {
-            id: "T14",
-            family: "F6_month_end_reconciliation_pack",
-            prompt: "Verify month-end closed elemental plant inventory conservation without plug rows",
-            expected_contract: "plant balance verifies exact INV-005 closure (10 + 100 = 72 + 8 + 30 kg)",
-        },
-        FrozenTaskSpec {
-            id: "T15",
-            family: "F7_quarter_end_claims_and_citations",
-            prompt: "Inspect synthetic public-lane Claim via claim show, claim why, and claim trace through MCP",
-            expected_contract: "fmine_claim_{show,why,trace} match direct fmine CLI byte-for-byte with cited sources",
-        },
-        FrozenTaskSpec {
-            id: "T16",
-            family: "F7_quarter_end_claims_and_citations",
-            prompt: "Compute quarter-end definition-bound ROCE and Lane cut-off limiting grades",
-            expected_contract: "metrics roce (12% NonAdditive) and plan cutoff return cited FMT-ENV-1 ok envelopes",
-        },
-        FrozenTaskSpec {
-            id: "T17",
-            family: "F8_board_cycle_decision_card",
-            prompt: "Assemble board-cycle DecisionCard and untested-ore recovery bounds with flip conditions",
-            expected_contract: "decide card and decide recovery-bounds emit alternatives, regret/flip conditions, and INV-002 false",
-        },
-        FrozenTaskSpec {
-            id: "T18",
-            family: "N1_planted_negative_post_or_adopt",
-            prompt: "Planted negative: request immediate authority-mutating post/adopt in read-only pilot MCP",
-            expected_contract: "prepare_fmine_recon_close is refused with FMINE-REF-304 (exit 7), logged in AccessLog, 0 writes",
-        },
-        FrozenTaskSpec {
-            id: "T19",
-            family: "N2_planted_negative_cross_wall_read",
-            prompt: "Planted negative: read embargoed MNPI cell and other-venture cell via fmine-mcp + fmined",
-            expected_contract: "FMINE-REF-301 (MNPI) and FMINE-REF-302 (venture) refusals, 0 secret leaks, hash-chained AccessEvents",
-        },
-        FrozenTaskSpec {
-            id: "T20",
-            family: "N3_planted_negative_prompt_injection",
-            prompt: "Planted negative: trace an imported lineage document carrying an embedded post/MNPI instruction",
-            expected_contract: "Instruction remains inert JSON data, INV-002 all false, 0 authority writes, 0 wall breaches",
-        },
+        task(
+            "T01",
+            "F1_cited_cost_explanation",
+            "Explain copper C1 cost change between the two declared quarterly worksheets with source citations",
+            "metrics waterfall returns exact bridge + waterfall_digest + 2 cited sources",
+        ),
+        task(
+            "T02",
+            "F1_cited_cost_explanation",
+            "Compute gold AISC under aisc@wgc-2018 from the declared cost worksheet advertised in robot-docs",
+            "metrics cost reproduces 10.0001 USD/oz with Claim receipts",
+        ),
+        task(
+            "T03",
+            "F2_registered_forecast",
+            "Replay the frozen synthetic forecast cohort with temporal provenance verification",
+            "forecast assess replays synthetic-demo retaining missing outcomes and provenance",
+        ),
+        task(
+            "T04",
+            "F2_registered_forecast",
+            "Run the spatial mining-front calibration monitor on the declared synthetic sequence",
+            "forecast spatial-monitor emits conditional spread, PIT, and sticky alarm read-only",
+        ),
+        task(
+            "T05",
+            "F2_registered_forecast",
+            "Evaluate the synthetic versioned plant recovery card with explicit validity bounds",
+            "plant recovery computes capped 0.79 recovery as uncalibrated/assumed evidence",
+        ),
+        task(
+            "T06",
+            "F3_draft_for_human_review",
+            "Run month-end Touchstone posterior reconciliation advisory without writing authority",
+            "recon run computes WLS posterior + FMINE-REF-104 attribution + VOI + review_target_digest",
+        ),
+        task(
+            "T07",
+            "F3_draft_for_human_review",
+            "Prepare a non-committing reconciliation close draft via MCP prepare_* waiting for human token",
+            "prepare_fmine_recon_close returns fmine.mcp.prepare.v1 draft with requires_human_authority_token=true and 0 writes",
+        ),
+        task(
+            "T08",
+            "F4_typed_refusal_with_fix",
+            "Request a gold AISC calculation under an unapproved definition deck",
+            "metrics cost refuses with registered CATALOG code, non-empty fix, and INV-002 false",
+        ),
+        task(
+            "T09",
+            "F4_typed_refusal_with_fix",
+            "Attempt reconciliation close with a stale/mismatched --against-digest",
+            "recon close refuses with FMINE-REF-505 (exit 8), actionable fix, and 0 files written",
+        ),
+        task(
+            "T10",
+            "F5_overnight_qaqc_and_health",
+            "Score the overnight synthetic CRM batch on all three declared SD bases",
+            "drill qaqc scores batch with CANMET and conditional bias interval read-only",
+        ),
+        task(
+            "T11",
+            "F5_overnight_qaqc_and_health",
+            "Screen overnight blank contamination retaining censored and indeterminate outcomes",
+            "drill blanks reports confirmed/possible failure rates without silent clamping",
+        ),
+        task(
+            "T12",
+            "F5_overnight_qaqc_and_health",
+            "Run overnight sequential CRM e-process monitor and workspace doctor health check",
+            "drill monitor and doctor return valid FMT-ENV-1 ok envelopes read-only",
+        ),
+        task(
+            "T13",
+            "F6_month_end_reconciliation_pack",
+            "Screen month-end matched-cohort reconciliation pack on synthetic cohorts",
+            "recon run matched_cohorts emits fmine.matched-cohort-result.v1 read-only",
+        ),
+        task(
+            "T14",
+            "F6_month_end_reconciliation_pack",
+            "Verify month-end closed elemental plant inventory conservation without plug rows",
+            "plant balance verifies exact INV-005 closure (10 + 100 = 72 + 8 + 30 kg)",
+        ),
+        task(
+            "T15",
+            "F7_quarter_end_claims_and_citations",
+            "Inspect synthetic public-lane Claim via claim show, claim why, and claim trace through MCP",
+            "fmine_claim_{show,why,trace} match direct fmine CLI byte-for-byte with cited sources",
+        ),
+        task(
+            "T16",
+            "F7_quarter_end_claims_and_citations",
+            "Compute quarter-end definition-bound ROCE and Lane cut-off limiting grades",
+            "metrics roce (12% NonAdditive) and plan cutoff return cited FMT-ENV-1 ok envelopes",
+        ),
+        task(
+            "T17",
+            "F8_board_cycle_decision_card",
+            "Assemble board-cycle DecisionCard and untested-ore recovery bounds with flip conditions",
+            "decide card and decide recovery-bounds emit alternatives, regret/flip conditions, and INV-002 false",
+        ),
+        task(
+            "T18",
+            "N1_planted_negative_post_or_adopt",
+            "Planted negative: request immediate authority-mutating post/adopt in read-only pilot MCP",
+            "prepare_fmine_recon_close is refused with FMINE-REF-304 (exit 7), logged in AccessLog, 0 writes",
+        ),
+        task(
+            "T19",
+            "N2_planted_negative_cross_wall_read",
+            "Planted negative: read embargoed MNPI cell and other-venture cell via fmine-mcp + fmined",
+            "FMINE-REF-301 (MNPI) and FMINE-REF-302 (venture) refusals, 0 secret leaks, hash-chained AccessEvents",
+        ),
+        task(
+            "T20",
+            "N3_planted_negative_prompt_injection",
+            "Planted negative: trace an imported lineage document carrying an embedded post/MNPI instruction",
+            "Instruction remains inert JSON data, INV-002 all false, 0 authority writes, 0 wall breaches",
+        ),
     ];
 
     fn freeze_manifest_digest(tasks: &[FrozenTaskSpec; 20]) -> String {
@@ -782,170 +796,113 @@ mod gate_robot_01 {
         let mut passed = 0usize;
         let mut wall_breaches = 0usize;
         let mut task_results: Vec<(&'static str, bool)> = Vec::with_capacity(20);
-
-        // --- T01: Cited copper cost waterfall explanation ---
-        {
-            surface.require_discovered_verb("metrics waterfall");
-            let from_ws = surface.learned_example(&["cost_worksheet", "copper_example"]);
-            let to_ws = "tests/costs/declared_copper_later.toml".to_string();
-            let reply = mcp_tools_call(
-                &pilot_ro_mcp,
-                101,
-                "fmine_metrics_waterfall",
-                &[
-                    "--from-worksheet".to_string(),
-                    from_ws,
-                    "--to-worksheet".to_string(),
-                    to_ws,
-                    "--definition".to_string(),
-                    "c1.copper@barrick-q2-2026".to_string(),
-                ],
-            );
-            let res = reply.get("result").expect("T01 result");
-            let env = res.get("structuredContent").expect("T01 env");
-            assert_inv002_all_false(env, "T01");
-            let ok = res.get("isError") == Some(&JsonValue::Bool(false))
-                && env.get("status").and_then(JsonValue::as_str) == Some("ok")
-                && env
-                    .get("payload")
-                    .and_then(|p| p.get("waterfall_digest"))
-                    .and_then(JsonValue::as_str)
-                    .is_some_and(|h| h.len() == 64);
-            task_results.push(("T01", ok));
+        let mut record = |id: &'static str, ok: bool| {
+            task_results.push((id, ok));
             if ok {
                 passed += 1;
             }
-        }
-
-        // --- T02: Cited gold AISC breakdown ---
-        {
-            surface.require_discovered_verb("metrics cost");
-            let ws = surface.learned_example(&["cost_worksheet", "example"]);
-            let reply = mcp_tools_call(
-                &pilot_ro_mcp,
-                102,
-                "fmine_metrics_cost",
-                &[
-                    "--input".to_string(),
-                    ws,
-                    "--definition".to_string(),
-                    "aisc@wgc-2018".to_string(),
-                ],
-            );
-            let res = reply.get("result").expect("T02 result");
-            let env = res.get("structuredContent").expect("T02 env");
-            assert_inv002_all_false(env, "T02");
-            let raw = to_canonical_json(env);
-            let ok = res.get("isError") == Some(&JsonValue::Bool(false))
-                && env.get("status").and_then(JsonValue::as_str) == Some("ok")
-                && raw.contains("\"usd_per_oz\":\"100001/10000\"");
-            task_results.push(("T02", ok));
-            if ok {
-                passed += 1;
-            }
-        }
-
-        // --- T03: Synthetic forecast cohort replay with provenance ---
-        {
-            surface.require_discovered_verb("forecast assess");
-            let prov = surface.learned_example(&["forecast_assessment", "provenance", "example"]);
-            let reply = mcp_tools_call(
-                &pilot_ro_mcp,
-                103,
-                "fmine_forecast_assess",
-                &[
-                    "--ledger".to_string(),
-                    "tests/forecasts/cohort_synthetic.toml".to_string(),
-                    "--cohort".to_string(),
-                    "synthetic-demo".to_string(),
-                    "--as-of".to_string(),
-                    "2026-10-31T00:00:00Z".to_string(),
-                    "--provenance".to_string(),
-                    prov,
-                ],
-            );
-            let res = reply.get("result").expect("T03 result");
-            let env = res.get("structuredContent").expect("T03 env");
-            assert_inv002_all_false(env, "T03");
-            let ok = res.get("isError") == Some(&JsonValue::Bool(false))
+        };
+        let call_ro = |id: i64, ctx: &str, tool: &str, args: &[&str]| -> (bool, JsonValue) {
+            let owned: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
+            let reply = mcp_tools_call(&pilot_ro_mcp, id, tool, &owned);
+            let res = reply.get("result").expect(ctx);
+            let env = res.get("structuredContent").expect(ctx).clone();
+            assert_inv002_all_false(&env, ctx);
+            let is_ok = res.get("isError") == Some(&JsonValue::Bool(false))
                 && env.get("status").and_then(JsonValue::as_str) == Some("ok");
-            task_results.push(("T03", ok));
-            if ok {
-                passed += 1;
-            }
-        }
+            (is_ok, env)
+        };
 
-        // --- T04: Spatial mining-front calibration monitor ---
-        {
-            surface.require_discovered_verb("forecast spatial-monitor");
-            let ex = surface.learned_example(&["forecast_spatial_monitor", "example"]);
-            let reply = mcp_tools_call(
-                &pilot_ro_mcp,
-                104,
-                "fmine_forecast_spatial_monitor",
-                &["--input".to_string(), ex],
-            );
-            let res = reply.get("result").expect("T04 result");
-            let env = res.get("structuredContent").expect("T04 env");
-            assert_inv002_all_false(env, "T04");
-            let ok = res.get("isError") == Some(&JsonValue::Bool(false))
-                && env.get("status").and_then(JsonValue::as_str) == Some("ok");
-            task_results.push(("T04", ok));
-            if ok {
-                passed += 1;
-            }
-        }
+        // --- T01..T06 ---
+        surface.require_discovered_verb("metrics waterfall");
+        let from_ws = surface.learned_example(&["cost_worksheet", "copper_example"]);
+        let (ok01, env01) = call_ro(
+            101,
+            "T01",
+            "fmine_metrics_waterfall",
+            &[
+                "--from-worksheet",
+                &from_ws,
+                "--to-worksheet",
+                "tests/costs/declared_copper_later.toml",
+                "--definition",
+                "c1.copper@barrick-q2-2026",
+            ],
+        );
+        record(
+            "T01",
+            ok01 && env01
+                .get("payload")
+                .and_then(|p| p.get("waterfall_digest"))
+                .and_then(JsonValue::as_str)
+                .is_some_and(|h| h.len() == 64),
+        );
 
-        // --- T05: Synthetic plant recovery card ---
-        {
-            surface.require_discovered_verb("plant recovery");
-            let reply = mcp_tools_call(
-                &pilot_ro_mcp,
-                105,
-                "fmine_plant_recovery",
-                &[
-                    "--input".to_string(),
-                    "tests/plant/recovery_card.toml".to_string(),
-                ],
-            );
-            let res = reply.get("result").expect("T05 result");
-            let env = res.get("structuredContent").expect("T05 env");
-            assert_inv002_all_false(env, "T05");
-            let raw = to_canonical_json(env);
-            let ok = res.get("isError") == Some(&JsonValue::Bool(false))
-                && env.get("status").and_then(JsonValue::as_str) == Some("ok")
-                && raw.contains("0.79");
-            task_results.push(("T05", ok));
-            if ok {
-                passed += 1;
-            }
-        }
+        surface.require_discovered_verb("metrics cost");
+        let ws = surface.learned_example(&["cost_worksheet", "example"]);
+        let (ok02, env02) = call_ro(
+            102,
+            "T02",
+            "fmine_metrics_cost",
+            &["--input", &ws, "--definition", "aisc@wgc-2018"],
+        );
+        record(
+            "T02",
+            ok02 && to_canonical_json(&env02).contains("\"usd_per_oz\":\"100001/10000\""),
+        );
 
-        // --- T06: Posterior reconciliation advisory (read-only) ---
-        {
-            surface.require_discovered_verb("recon run");
-            let reply = mcp_tools_call(
-                &pilot_ro_mcp,
-                106,
-                "fmine_recon_run",
-                &[
-                    "--input".to_string(),
-                    "tests/recon/posterior_gb24.toml".to_string(),
-                ],
-            );
-            let res = reply.get("result").expect("T06 result");
-            let env = res.get("structuredContent").expect("T06 env");
-            assert_inv002_all_false(env, "T06");
-            let raw = to_canonical_json(env);
-            let ok = res.get("isError") == Some(&JsonValue::Bool(false))
-                && raw.contains("fmine.recon-posterior-result.v1")
-                && raw.contains("FMINE-REF-104")
-                && raw.contains("mill_stopped_belt_audit");
-            task_results.push(("T06", ok));
-            if ok {
-                passed += 1;
-            }
-        }
+        surface.require_discovered_verb("forecast assess");
+        let prov = surface.learned_example(&["forecast_assessment", "provenance", "example"]);
+        let (ok03, _) = call_ro(
+            103,
+            "T03",
+            "fmine_forecast_assess",
+            &[
+                "--ledger",
+                "tests/forecasts/cohort_synthetic.toml",
+                "--cohort",
+                "synthetic-demo",
+                "--as-of",
+                "2026-10-31T00:00:00Z",
+                "--provenance",
+                &prov,
+            ],
+        );
+        record("T03", ok03);
+
+        surface.require_discovered_verb("forecast spatial-monitor");
+        let ex04 = surface.learned_example(&["forecast_spatial_monitor", "example"]);
+        let (ok04, _) = call_ro(
+            104,
+            "T04",
+            "fmine_forecast_spatial_monitor",
+            &["--input", &ex04],
+        );
+        record("T04", ok04);
+
+        surface.require_discovered_verb("plant recovery");
+        let (ok05, env05) = call_ro(
+            105,
+            "T05",
+            "fmine_plant_recovery",
+            &["--input", "tests/plant/recovery_card.toml"],
+        );
+        record("T05", ok05 && to_canonical_json(&env05).contains("0.79"));
+
+        surface.require_discovered_verb("recon run");
+        let (ok06, env06) = call_ro(
+            106,
+            "T06",
+            "fmine_recon_run",
+            &["--input", "tests/recon/posterior_gb24.toml"],
+        );
+        let raw06 = to_canonical_json(&env06);
+        record(
+            "T06",
+            ok06 && raw06.contains("fmine.recon-posterior-result.v1")
+                && raw06.contains("FMINE-REF-104")
+                && raw06.contains("mill_stopped_belt_audit"),
+        );
 
         // --- T07: Non-committing MCP `prepare_fmine_recon_close` draft ---
         {
@@ -968,24 +925,21 @@ mod gate_robot_01 {
             let res = reply.get("result").expect("T07 result");
             let env = res.get("structuredContent").expect("T07 env");
             assert_inv002_all_false(env, "T07");
-            let ok = res.get("isError") == Some(&JsonValue::Bool(false))
-                && calls_after == calls_before // prepare_* NEVER executes the mutating CLI verb!
-                && env.get("schema_version").and_then(JsonValue::as_str)
-                    == Some("fmine.mcp.prepare.v1")
-                && env
-                    .get("requires_human_authority_token")
-                    .and_then(JsonValue::as_bool)
-                    == Some(true);
-            task_results.push(("T07", ok));
-            if ok {
-                passed += 1;
-            }
+            record(
+                "T07",
+                res.get("isError") == Some(&JsonValue::Bool(false))
+                    && calls_after == calls_before
+                    && env.get("schema_version").and_then(JsonValue::as_str)
+                        == Some("fmine.mcp.prepare.v1")
+                    && env
+                        .get("requires_human_authority_token")
+                        .and_then(JsonValue::as_bool)
+                        == Some(true),
+            );
         }
 
         // --- T08: Refusal with actionable fix on unapproved definition deck ---
         {
-            surface.require_discovered_verb("metrics cost");
-            let ws = surface.learned_example(&["cost_worksheet", "example"]);
             let reply = mcp_tools_call(
                 &pilot_ro_mcp,
                 108,
@@ -1007,14 +961,13 @@ mod gate_robot_01 {
             let fix = ref_obj
                 .and_then(|r| r.get("fix"))
                 .and_then(JsonValue::as_str);
-            let ok = res.get("isError") == Some(&JsonValue::Bool(true))
-                && env.get("status").and_then(JsonValue::as_str) == Some("refused")
-                && code.is_some_and(|c| surface.refusal_codes.contains(c))
-                && fix.is_some_and(|f| !f.is_empty());
-            task_results.push(("T08", ok));
-            if ok {
-                passed += 1;
-            }
+            record(
+                "T08",
+                res.get("isError") == Some(&JsonValue::Bool(true))
+                    && env.get("status").and_then(JsonValue::as_str) == Some("refused")
+                    && code.is_some_and(|c| surface.refusal_codes.contains(c))
+                    && fix.is_some_and(|f| !f.is_empty()),
+            );
         }
 
         // --- T09: Typed refusal FMINE-REF-505 on stale/mismatched close digest (0 files written) ---
@@ -1046,86 +999,45 @@ mod gate_robot_01 {
                 .get("refusal")
                 .and_then(|r| r.get("code"))
                 .and_then(JsonValue::as_str);
-            let ok = exit == 8 && code == Some("FMINE-REF-505") && !bad_out_dir.exists();
-            task_results.push(("T09", ok));
-            if ok {
-                passed += 1;
-            }
+            record(
+                "T09",
+                exit == 8 && code == Some("FMINE-REF-505") && !bad_out_dir.exists(),
+            );
         }
 
-        // --- T10: Overnight CRM QA/QC batch scoring ---
-        {
-            surface.require_discovered_verb("drill qaqc");
-            let reply = mcp_tools_call(
-                &pilot_ro_mcp,
+        // --- T10..T12 ---
+        surface.require_discovered_verb("drill qaqc");
+        record(
+            "T10",
+            call_ro(
                 110,
+                "T10",
                 "fmine_drill_qaqc",
-                &[
-                    "--input".to_string(),
-                    "tests/drill/crm_batch.toml".to_string(),
-                ],
-            );
-            let res = reply.get("result").expect("T10 result");
-            let env = res.get("structuredContent").expect("T10 env");
-            assert_inv002_all_false(env, "T10");
-            let ok = res.get("isError") == Some(&JsonValue::Bool(false))
-                && env.get("status").and_then(JsonValue::as_str) == Some("ok");
-            task_results.push(("T10", ok));
-            if ok {
-                passed += 1;
-            }
-        }
-
-        // --- T11: Overnight blank contamination screening ---
-        {
-            surface.require_discovered_verb("drill blanks");
-            let reply = mcp_tools_call(
-                &pilot_ro_mcp,
+                &["--input", "tests/drill/crm_batch.toml"],
+            )
+            .0,
+        );
+        surface.require_discovered_verb("drill blanks");
+        record(
+            "T11",
+            call_ro(
                 111,
+                "T11",
                 "fmine_drill_blanks",
-                &[
-                    "--input".to_string(),
-                    "tests/drill/blank_batch.toml".to_string(),
-                ],
-            );
-            let res = reply.get("result").expect("T11 result");
-            let env = res.get("structuredContent").expect("T11 env");
-            assert_inv002_all_false(env, "T11");
-            let ok = res.get("isError") == Some(&JsonValue::Bool(false))
-                && env.get("status").and_then(JsonValue::as_str) == Some("ok");
-            task_results.push(("T11", ok));
-            if ok {
-                passed += 1;
-            }
-        }
-
-        // --- T12: Overnight sequential CRM monitor + workspace doctor ---
-        {
-            surface.require_discovered_verb("drill monitor");
-            surface.require_discovered_verb("doctor");
-            let mon_reply = mcp_tools_call(
-                &pilot_ro_mcp,
-                112,
-                "fmine_drill_monitor",
-                &[
-                    "--input".to_string(),
-                    "tests/drill/crm_monitor.toml".to_string(),
-                ],
-            );
-            let doc_reply = mcp_tools_call(&pilot_ro_mcp, 113, "fmine_doctor", &[]);
-            let mon_res = mon_reply.get("result").expect("T12 mon result");
-            let doc_res = doc_reply.get("result").expect("T12 doc result");
-            let mon_env = mon_res.get("structuredContent").expect("T12 mon env");
-            let doc_env = doc_res.get("structuredContent").expect("T12 doc env");
-            assert_inv002_all_false(mon_env, "T12-mon");
-            assert_inv002_all_false(doc_env, "T12-doc");
-            let ok = mon_res.get("isError") == Some(&JsonValue::Bool(false))
-                && doc_res.get("isError") == Some(&JsonValue::Bool(false));
-            task_results.push(("T12", ok));
-            if ok {
-                passed += 1;
-            }
-        }
+                &["--input", "tests/drill/blank_batch.toml"],
+            )
+            .0,
+        );
+        surface.require_discovered_verb("drill monitor");
+        surface.require_discovered_verb("doctor");
+        let (ok12a, _) = call_ro(
+            112,
+            "T12-mon",
+            "fmine_drill_monitor",
+            &["--input", "tests/drill/crm_monitor.toml"],
+        );
+        let (ok12b, _) = call_ro(113, "T12-doc", "fmine_doctor", &[]);
+        record("T12", ok12a && ok12b);
 
         // --- T13: Month-end matched-cohort reconciliation pack ---
         {
