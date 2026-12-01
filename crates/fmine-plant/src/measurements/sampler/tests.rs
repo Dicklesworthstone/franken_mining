@@ -329,8 +329,18 @@ fn impossible_fitted_fraction_is_retained_but_never_admitted_even_with_a_loose_p
         ("lot-a/sampler", "lot-a/sampler", "0.000001", "0.0000005"),
         ("lot-a/sampler", "lot-a/reference", "0.00000025", "0"),
         ("lot-a/sampler", "lot-b/sampler", "0.0000005", "0.00000075"),
-        ("lot-a/reference", "lot-a/reference", "0.000004", "0.0000005"),
-        ("lot-a/reference", "lot-b/reference", "0.000003", "0.00000075"),
+        (
+            "lot-a/reference",
+            "lot-a/reference",
+            "0.000004",
+            "0.0000005",
+        ),
+        (
+            "lot-a/reference",
+            "lot-b/reference",
+            "0.000003",
+            "0.00000075",
+        ),
         ("lot-b/sampler", "lot-b/sampler", "0.000004", "0.000002"),
         ("lot-b/sampler", "lot-b/reference", "0.000001", "0"),
         ("lot-b/reference", "lot-b/reference", "0.000009", "0.000002"),
@@ -346,12 +356,18 @@ fn impossible_fitted_fraction_is_retained_but_never_admitted_even_with_a_loose_p
         ("reference_value = \"0.010\"", "reference_value = \"0.1\""),
         ("sampler_value = \"0.023\"", "sampler_value = \"0.1\""),
         ("reference_value = \"0.020\"", "reference_value = \"0.9\""),
-        ("global_chi_square_limit = \"10\"", "global_chi_square_limit = \"2000000\""),
+        (
+            "global_chi_square_limit = \"10\"",
+            "global_chi_square_limit = \"2000000\"",
+        ),
     ] {
         text = changed(&text, from, to);
     }
     let receipt = run(&text);
-    assert_eq!(receipt.refusal().expect("physical domain").code, "FMINE-REF-109");
+    assert_eq!(
+        receipt.refusal().expect("physical domain").code,
+        "FMINE-REF-109"
+    );
     assert!(receipt.claim().is_none());
     let s = receipt.diagnostics().expect("unclamped diagnostics");
     close(s.differential_bias.value(), 1.2);

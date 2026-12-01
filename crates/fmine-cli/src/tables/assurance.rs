@@ -62,7 +62,7 @@ fn replay(saved: &Json, issuer: &str, root: &Path) -> Result<ReplayAudit, Refusa
     }
 
     // The built-in fixture has no source URLs, unlike registered sources whose HTTPS prefix is required.
-    // Empty retrieval text alone is legal in a registry and cannot select the built-in fixture.
+    // A forged empty retrieval string in a saved report cannot select the built-in fixture.
     // Replaying still compares the complete envelope, so the selector cannot promote a synthetic report.
     let builtin = issuer == fmine_public::synthetic::SYNTHETIC_ISSUER
         && through.is_none()
