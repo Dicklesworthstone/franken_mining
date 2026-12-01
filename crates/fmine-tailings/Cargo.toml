@@ -1,0 +1,20 @@
+[package]
+name = "fmine-tailings"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Freeboard K2 tailings & closure: GISTM facility x requirement matrix (GATE-FREE-01), three-measurand closure & hazardous-inventory completeness (G-FREE-11), tailings capacity runway, B-bar rate-of-rise TARP, and sub-aqueous PAG co-disposal twin (BD-247, BD-304, BD-318, plan §18)."
+
+[dependencies]
+fmine-core = { path = "../fmine-core" }
+fmine-units = { path = "../fmine-units" }
+fmine-time = { path = "../fmine-time" }
+fmine-evidence = { path = "../fmine-evidence" }
+fmine-claim = { path = "../fmine-claim" }
+fmine-numerics = { path = "../fmine-numerics" }
+fmine-calib = { path = "../fmine-calib" }
+
+[lints]
+workspace = true
