@@ -13,6 +13,7 @@ pub mod fa_book;
 pub mod geology;
 pub mod harness;
 pub mod junior;
+pub mod jv_mirror;
 pub mod metamorphic;
 pub mod mill_balance;
 pub mod origin_coverage;
