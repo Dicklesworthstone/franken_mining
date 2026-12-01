@@ -41,16 +41,19 @@ pub struct TempDirGuard {
 impl TempDirGuard {
     pub fn new(prefix: &str) -> Result<Self, String> {
         let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let raw = std::env::temp_dir().join(format!(
+        let root = fs::canonicalize(std::env::temp_dir())
+            .map_err(|e| format!("canonicalize temp root: {e}"))?;
+        Self::create(root.join(format!(
             "fmine_fa_conf_{prefix}_{}_{}",
             std::process::id(),
             seq
-        ));
-        let _ = fs::remove_dir_all(&raw);
-        fs::create_dir_all(&raw).map_err(|e| format!("create temp dir {}: {e}", raw.display()))?;
-        let canonical = fs::canonicalize(&raw)
-            .map_err(|e| format!("canonicalize temp dir {}: {e}", raw.display()))?;
-        Ok(Self { path: canonical })
+        )))
+    }
+
+    fn create(path: PathBuf) -> Result<Self, String> {
+        // Own the directory only if we created it. A reused PID can collide with a prior book.
+        fs::create_dir(&path).map_err(|e| format!("create temp dir {}: {e}", path.display()))?;
+        Ok(Self { path })
     }
 
     pub fn path(&self) -> &Path {
@@ -507,6 +510,21 @@ pub fn git_short_head(repo: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn temp_book_collision_preserves_existing_directory() {
+        let sandbox = TempDirGuard::new("collision_test").expect("new sandbox");
+        let existing = sandbox.path().join("existing-book");
+        fs::create_dir(&existing).expect("existing book directory");
+        let evidence = existing.join("prior-evidence");
+        fs::write(&evidence, b"prior book").expect("existing book evidence");
+
+        assert!(TempDirGuard::create(existing).is_err());
+        assert_eq!(
+            fs::read(evidence).expect("evidence preserved"),
+            b"prior book"
+        );
+    }
 
     #[test]
     fn test_exit_dictionary_bans_exit_1() {
