@@ -1194,6 +1194,7 @@ pub struct WorksheetResult {
     refusal: Option<Refusal>,
     no_claim: &'static str,
     ensemble_receipt: Option<ensemble::RecoveryEnsembleReceipt>,
+    coverage_receipt: Option<cards::coverage::CoverageRecoveryReceipt>,
 }
 
 impl WorksheetResult {
@@ -1211,11 +1212,33 @@ impl WorksheetResult {
     pub fn ensemble_receipt(&self) -> Option<&ensemble::RecoveryEnsembleReceipt> {
         self.ensemble_receipt.as_ref()
     }
+    /// Nominal result with the admitted coverage population and joined source Claim.
+    pub fn coverage_receipt(&self) -> Option<&cards::coverage::CoverageRecoveryReceipt> {
+        self.coverage_receipt.as_ref()
+    }
 }
 
 /// Admit the exact source bytes and evaluate the nominal card and any declared
 /// joint scenarios. File IO and output envelopes remain with the caller.
 pub fn evaluate(text: &str, source: &SourceAnchor) -> Result<WorksheetResult, Refusal> {
+    evaluate_inner(text, source, None)
+}
+
+/// Apply the one-coordinate coverage guard to a nominal worksheet. Joint scenarios remain
+/// unsupported in this mode; they cannot inherit a guard checked only on nominal inputs.
+pub fn evaluate_with_coverage(
+    text: &str,
+    source: &SourceAnchor,
+    coverage: &cards::coverage::CoverageReceipt,
+) -> Result<WorksheetResult, Refusal> {
+    evaluate_inner(text, source, Some(coverage))
+}
+
+fn evaluate_inner(
+    text: &str,
+    source: &SourceAnchor,
+    coverage: Option<&cards::coverage::CoverageReceipt>,
+) -> Result<WorksheetResult, Refusal> {
     if text.len() as u64 > MAX_BYTES {
         return Err(bad(1, "worksheet exceeds 1 MiB"));
     }
@@ -1233,6 +1256,12 @@ pub fn evaluate(text: &str, source: &SourceAnchor) -> Result<WorksheetResult, Re
         &worksheet.route,
     )
     .and_then(|model| {
+        if coverage.is_some() && (worksheet.population.is_some() || worksheet.corrections.is_some()) {
+            return Err(Refusal::new(
+                RefusalCode::OutsideAoa203,
+                "plant recovery coverage currently admits nominal inputs only; every joint scenario would require its own coverage check",
+            ));
+        }
         let fitted = worksheet
             .fit
             .as_ref()
@@ -1242,7 +1271,13 @@ pub fn evaluate(text: &str, source: &SourceAnchor) -> Result<WorksheetResult, Re
             Some((receipt, _)) => model.with_correction(receipt.correction())?,
             None => model,
         };
-        let nominal = model.evaluate(&worksheet.inputs)?;
+        let guarded = coverage
+            .map(|coverage| model.evaluate_with_coverage(&worksheet.inputs, coverage))
+            .transpose()?;
+        let nominal = match &guarded {
+            Some(receipt) => receipt.nominal().clone(),
+            None => model.evaluate(&worksheet.inputs)?,
+        };
         let ensemble = worksheet
             .population
             .as_ref()
@@ -1253,26 +1288,34 @@ pub fn evaluate(text: &str, source: &SourceAnchor) -> Result<WorksheetResult, Re
                 None => model.evaluate_ensemble(population),
             })
             .transpose()?;
-        Ok((nominal, ensemble, fitted))
+        Ok((nominal, ensemble, fitted, guarded))
     });
-    let (refusal, admitted, digest, result, ensemble_receipt, fit_receipt) = match evaluation {
-        Ok((receipt, ensemble, fitted)) => (
-            None,
-            claim_json(receipt.claim()),
-            quoted(receipt.digest()),
-            receipt.result_json(),
-            ensemble,
-            fitted,
-        ),
-        Err(refusal) => (
-            Some(refusal),
-            "null".into(),
-            "null".into(),
-            "null".into(),
-            None,
-            None,
-        ),
-    };
+    let (refusal, admitted, digest, result, ensemble_receipt, fit_receipt, coverage_receipt) =
+        match evaluation {
+            Ok((receipt, ensemble, fitted, guarded)) => (
+                None,
+                guarded.as_ref().map_or_else(
+                    || claim_json(receipt.claim()),
+                    |value| claim_json(value.claim()),
+                ),
+                guarded
+                    .as_ref()
+                    .map_or_else(|| quoted(receipt.digest()), |value| quoted(value.digest())),
+                receipt.result_json(),
+                ensemble,
+                fitted,
+                guarded,
+            ),
+            Err(refusal) => (
+                Some(refusal),
+                "null".into(),
+                "null".into(),
+                "null".into(),
+                None,
+                None,
+                None,
+            ),
+        };
     let ensemble = ensemble_receipt
         .as_ref()
         .map_or_else(|| "null".into(), |receipt| receipt.to_json());
@@ -1301,8 +1344,26 @@ pub fn evaluate(text: &str, source: &SourceAnchor) -> Result<WorksheetResult, Re
                 ",\"model_role\":\"retained_original_declaration\",\"correction_fit\":{declarations},\"correction_fit_result\":{result}"
             )
         });
+    let coverage_json = coverage.map_or_else(String::new, |coverage| {
+        let band = coverage_receipt
+            .as_ref()
+            .map_or_else(|| "null".into(), |value| value.band_index().to_string());
+        format!(
+            ",\"coverage\":{{\"receipt_digest\":{},\"claim\":{},\"band_index\":{band}}}",
+            quoted(coverage.digest()),
+            claim_json(coverage.claim())
+        )
+    });
+    let (schema, mode) = if coverage.is_some() {
+        (
+            "fmine.plant-recovery-covered-result.v1",
+            "coverage_guarded_recovery",
+        )
+    } else {
+        ("fmine.plant-recovery-result.v1", "nominal_recovery_card")
+    };
     let json = format!(
-        "{{\"schema\":\"fmine.plant-recovery-result.v1\",\"mode\":\"nominal_recovery_card\",\"source\":{{\"path\":{},\"sha256\":{},\"bytes\":{}}},\"scope\":{{\"circuit\":{},\"material_domain\":{},\"dry_basis\":{},\"element\":{},\"processing_support\":true}},\"model\":{},\"inputs\":{},\"admitted_claim\":{admitted},\"receipt_digest\":{digest},\"result\":{result}{population}{corrections}{fit}}}",
+        "{{\"schema\":\"{schema}\",\"mode\":\"{mode}\",\"source\":{{\"path\":{},\"sha256\":{},\"bytes\":{}}},\"scope\":{{\"circuit\":{},\"material_domain\":{},\"dry_basis\":{},\"element\":{},\"processing_support\":true}},\"model\":{},\"inputs\":{},\"admitted_claim\":{admitted},\"receipt_digest\":{digest},\"result\":{result}{population}{corrections}{fit}{coverage_json}}}",
         quoted(&source.artifact_path),
         quoted(&Digest32(source.artifact_sha256).to_hex()),
         text.len(),
@@ -1313,7 +1374,9 @@ pub fn evaluate(text: &str, source: &SourceAnchor) -> Result<WorksheetResult, Re
         worksheet.model_json,
         worksheet.inputs_json,
     );
-    let no_claim = if matches!(
+    let no_claim = if coverage.is_some() {
+        cards::coverage::NO_CLAIM
+    } else if matches!(
         worksheet.fit.as_ref(),
         Some((FitInput::Evaluated { .. }, _))
     ) {
@@ -1332,6 +1395,7 @@ pub fn evaluate(text: &str, source: &SourceAnchor) -> Result<WorksheetResult, Re
         refusal,
         no_claim,
         ensemble_receipt,
+        coverage_receipt,
     })
 }
 
@@ -1381,6 +1445,65 @@ mod tests {
         for absent in ["admitted_claim", "receipt_digest", "result"] {
             assert!(json.contains(&format!("\"{absent}\":null")), "{absent}");
         }
+    }
+
+    #[test]
+    fn worksheet_coverage_gate_retains_both_sources_and_refuses_unchecked_scenarios() {
+        const COVERAGE: &str = include_str!("../../../../tests/plant/geomet_coverage.toml");
+        const SINGLE: &str = include_str!("../../../../tests/plant/geomet_recovery.toml");
+        let coverage = cards::coverage::worksheet::evaluate(COVERAGE, &source(COVERAGE)).unwrap();
+        let nominal = evaluate(SINGLE, &source(SINGLE)).unwrap();
+        assert!(nominal.refusal().is_none());
+        assert!(nominal.coverage_receipt().is_none());
+        assert!(!nominal.to_json().contains("\"coverage\":"));
+        let guarded = evaluate_with_coverage(SINGLE, &source(SINGLE), coverage.receipt()).unwrap();
+        assert!(guarded.refusal().is_none());
+        let receipt = guarded.coverage_receipt().unwrap();
+        assert_eq!(receipt.claim().evidence, EvidenceClass::Assumed);
+        assert!(
+            receipt
+                .claim()
+                .parents
+                .contains(&coverage.receipt().claim().claim_id)
+        );
+        let json = guarded.to_json();
+        assert!(json.contains("\"schema\":\"fmine.plant-recovery-covered-result.v1\""));
+        assert!(json.contains(coverage.receipt().digest()));
+        assert!(json.contains("\"recovery_fraction\":0.81"));
+        assert!(json.contains("\"band_index\":0"));
+
+        let gap = SINGLE.replace("value = \"1.000\"", "value = \"3\"");
+        let refused = evaluate_with_coverage(&gap, &source(&gap), coverage.receipt()).unwrap();
+        assert_eq!(refused.refusal().unwrap().code, "FMINE-REF-203");
+        assert!(refused.coverage_receipt().is_none());
+        for retained in [
+            "\"model\":{",
+            "\"inputs\":{",
+            "\"coverage\":{",
+            "\"band_index\":null",
+        ] {
+            assert!(refused.to_json().contains(retained), "{retained}");
+        }
+        for absent in ["admitted_claim", "receipt_digest", "result"] {
+            assert!(
+                refused.to_json().contains(&format!("\"{absent}\":null")),
+                "{absent}"
+            );
+        }
+
+        let joint = evaluate_with_coverage(JOINT, &source(JOINT), coverage.receipt()).unwrap();
+        assert_eq!(joint.refusal().unwrap().code, "FMINE-REF-203");
+        assert!(
+            joint
+                .refusal()
+                .unwrap()
+                .what
+                .contains("every joint scenario")
+        );
+        assert!(joint.to_json().contains("\"population\":"));
+        assert!(joint.to_json().contains("\"ensemble\":null"));
+        assert!(joint.ensemble_receipt().is_none());
+        assert!(joint.coverage_receipt().is_none());
     }
 
     const JOINT: &str = include_str!("../../../../tests/plant/production_recovery.toml");

@@ -17,6 +17,7 @@ use fmine_units::{ExactQty, Qty};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub mod calibration;
+pub mod coverage;
 pub mod cu_speciation;
 pub mod ensemble;
 pub mod fit;

@@ -2959,6 +2959,7 @@ pub fn execute_command(cmd: &CliCommand, workspace_root: &Path) -> Envelope {
                 plant::GRINDING_USAGE,
                 plant::PRODUCTION_USAGE,
                 plant::TRAJECTORY_USAGE,
+                plant::COVERAGE_USAGE,
                 html::USAGE,
                 "decide card <model-file>",
                 decision::production::USAGE,
@@ -3163,6 +3164,8 @@ pub fn execute_command(cmd: &CliCommand, workspace_root: &Path) -> Envelope {
             payload.push_str(forecast::plant::CHANGE_DOCS_JSON);
             payload.push_str(",\"plant_trajectory\":");
             payload.push_str(plant::TRAJECTORY_DOCS_JSON);
+            payload.push_str(",\"plant_coverage\":");
+            payload.push_str(plant::COVERAGE_DOCS_JSON);
             payload.push_str(",\"html_claims\":");
             payload.push_str(html::ROBOT_DOCS_JSON);
             payload.push_str(",\"forecast_distributions\":");

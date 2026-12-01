@@ -3,6 +3,7 @@
 //! Determinism: Exact for balance; DeterministicPerIsa for reconciliation.
 
 mod calibration;
+mod coverage;
 mod grinding;
 mod network;
 pub(crate) mod production;
@@ -41,7 +42,8 @@ pub const NETWORK_USAGE: &str = "plant flowsheet --input <worksheet.toml>";
 pub const NETWORK_DOCS_JSON: &str = network::ROBOT_DOCS_JSON;
 pub const INFER_USAGE: &str = "plant infer --input <worksheet.toml>";
 pub const INFERENCE_DOCS_JSON: &str = network::INFERENCE_ROBOT_DOCS_JSON;
-pub const RECOVERY_USAGE: &str = "plant recovery --input <worksheet.toml>";
+pub const RECOVERY_USAGE: &str =
+    "plant recovery --input <worksheet.toml> [--coverage <coverage.toml>]";
 pub const RECOVERY_DOCS_JSON: &str = recovery::ROBOT_DOCS_JSON;
 pub const CALIBRATION_USAGE: &str = "plant recovery-audit --input <worksheet.toml>";
 pub const CALIBRATION_DOCS_JSON: &str = calibration::ROBOT_DOCS_JSON;
@@ -57,6 +59,8 @@ pub const PRODUCTION_USAGE: &str = "plant production --input <coupling.toml> --g
 pub const PRODUCTION_DOCS_JSON: &str = fmine_plant::production::worksheet::ROBOT_DOCS_JSON;
 pub const TRAJECTORY_USAGE: &str = "plant trajectory --input <worksheet.toml>";
 pub const TRAJECTORY_DOCS_JSON: &str = fmine_plant::trajectory::worksheet::ROBOT_DOCS_JSON;
+pub const COVERAGE_USAGE: &str = "plant coverage --input <worksheet.toml>";
+pub const COVERAGE_DOCS_JSON: &str = fmine_plant::cards::coverage::worksheet::ROBOT_DOCS_JSON;
 const MAX_BYTES: u64 = worksheet::MAX_BYTES;
 pub const ROBOT_DOCS_JSON: &str = worksheet::ROBOT_DOCS_JSON;
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,6 +91,7 @@ pub enum Command {
     },
     Recovery {
         input: PathBuf,
+        coverage: Option<PathBuf>,
     },
     RecoveryAudit {
         input: PathBuf,
@@ -111,9 +116,33 @@ pub enum Command {
     Trajectory {
         input: PathBuf,
     },
+    Coverage {
+        input: PathBuf,
+    },
 }
 
 pub fn parse(args: &[String]) -> Result<Command, String> {
+    if args.first().is_some_and(|word| word == "plant")
+        && args.get(1).is_some_and(|word| word == "recovery")
+        && args.len() == 6
+    {
+        let mut paths = BTreeMap::new();
+        for pair in args[2..].as_chunks::<2>().0 {
+            if !matches!(pair[0].as_str(), "--input" | "--coverage")
+                || pair[1].trim().is_empty()
+                || pair[1].starts_with("--")
+                || paths
+                    .insert(pair[0].as_str(), PathBuf::from(&pair[1]))
+                    .is_some()
+            {
+                return Err(RECOVERY_USAGE.into());
+            }
+        }
+        return Ok(Command::Recovery {
+            input: paths.remove("--input").ok_or(RECOVERY_USAGE)?,
+            coverage: Some(paths.remove("--coverage").ok_or(RECOVERY_USAGE)?),
+        });
+    }
     let three_streams = args.get(1).is_some_and(|w| w == "balance")
         && args
             .iter()
@@ -163,7 +192,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         || args[3].starts_with("--")
     {
         return Err(format!(
-            "{BALANCE_USAGE} | {RECONCILE_USAGE} | {RAW_BALANCE_USAGE} | {PROJECT_USAGE} | {TRANSFER_USAGE} | {NETWORK_USAGE} | {INFER_USAGE} | {RECOVERY_USAGE} | {CALIBRATION_USAGE} | {SAMPLER_USAGE} | {RTD_USAGE} | {RTD_INVERSE_USAGE} | {GRINDING_USAGE} | {TRAJECTORY_USAGE}"
+            "{BALANCE_USAGE} | {RECONCILE_USAGE} | {RAW_BALANCE_USAGE} | {PROJECT_USAGE} | {TRANSFER_USAGE} | {NETWORK_USAGE} | {INFER_USAGE} | {RECOVERY_USAGE} | {CALIBRATION_USAGE} | {SAMPLER_USAGE} | {RTD_USAGE} | {RTD_INVERSE_USAGE} | {GRINDING_USAGE} | {TRAJECTORY_USAGE} | {COVERAGE_USAGE}"
         ));
     }
     let input = PathBuf::from(&args[3]);
@@ -181,15 +210,19 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         "transfer" => Ok(Command::Transfer { input }),
         "flowsheet" => Ok(Command::Network { input }),
         "infer" => Ok(Command::Infer { input }),
-        "recovery" => Ok(Command::Recovery { input }),
+        "recovery" => Ok(Command::Recovery {
+            input,
+            coverage: None,
+        }),
         "recovery-audit" => Ok(Command::RecoveryAudit { input }),
         "sampler-audit" => Ok(Command::SamplerAudit { input }),
         "rtd" => Ok(Command::Rtd { input }),
         "rtd-infer" => Ok(Command::RtdInverse { input }),
         "grinding" => Ok(Command::Grinding { input }),
         "trajectory" => Ok(Command::Trajectory { input }),
+        "coverage" => Ok(Command::Coverage { input }),
         _ => Err(format!(
-            "{BALANCE_USAGE} | {RECONCILE_USAGE} | {RAW_BALANCE_USAGE} | {PROJECT_USAGE} | {TRANSFER_USAGE} | {NETWORK_USAGE} | {INFER_USAGE} | {RECOVERY_USAGE} | {CALIBRATION_USAGE} | {SAMPLER_USAGE} | {RTD_USAGE} | {RTD_INVERSE_USAGE} | {GRINDING_USAGE} | {TRAJECTORY_USAGE}"
+            "{BALANCE_USAGE} | {RECONCILE_USAGE} | {RAW_BALANCE_USAGE} | {PROJECT_USAGE} | {TRANSFER_USAGE} | {NETWORK_USAGE} | {INFER_USAGE} | {RECOVERY_USAGE} | {CALIBRATION_USAGE} | {SAMPLER_USAGE} | {RTD_USAGE} | {RTD_INVERSE_USAGE} | {GRINDING_USAGE} | {TRAJECTORY_USAGE} | {COVERAGE_USAGE}"
         )),
     }
 }
@@ -234,7 +267,9 @@ pub fn execute(command: &Command, root: &Path) -> Envelope {
         Command::Transfer { input } => return transfer::execute(input, root),
         Command::Network { input } => return network::execute(input, root),
         Command::Infer { input } => return network::execute_unmeasured(input, root),
-        Command::Recovery { input } => return recovery::execute(input, root),
+        Command::Recovery { input, coverage } => {
+            return recovery::execute(input, coverage.as_deref(), root);
+        }
         Command::RecoveryAudit { input } => return calibration::execute(input, root),
         Command::SamplerAudit { input } => return sampler::execute(input, root),
         Command::Rtd { input } => return rtd::execute(input, root),
@@ -248,6 +283,7 @@ pub fn execute(command: &Command, root: &Path) -> Envelope {
             return production::execute(input, grinding, recovery, root);
         }
         Command::Trajectory { input } => return trajectory::execute(input, root),
+        Command::Coverage { input } => return coverage::execute(input, root),
     };
     let run = || -> Result<Envelope, Refusal> {
         let (text, source) =

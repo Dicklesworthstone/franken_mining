@@ -1,0 +1,44 @@
+# SYNTHETIC one-coordinate recovery card paired with geomet_coverage.toml.
+# At Au=1 the declared formula gives 0.81. The box also admits Au=3, where
+# the separate coverage gate refuses the untested band before evaluation.
+schema = "fmine.plant-recovery.v1"
+circuit = "synthetic-circuit/v1"
+material_domain = "invented-ore-domain"
+dry_basis = "total-non-water-dry-matter/v1"
+element = "Au"
+processing_support = "true"
+valid_start_ns = "0"
+valid_end_ns = "100"
+start_ns = "10"
+end_ns = "20"
+
+[[test_work]]
+id = "invented-geomet-test-work"
+revision = "v1"
+formula = "0.8 + 0.01 * Au"
+output_scale = "fraction"
+
+[[requirement]]
+name = "Au"
+measurand = "total-Au/dry"
+unit = "g_per_dry_t"
+lower = "1"
+upper = "10"
+lower_inclusive = "true"
+upper_inclusive = "true"
+
+[[correction]]
+id = "invented-geomet-correction"
+revision = "v1"
+additive_fraction = "0"
+
+[[route]]
+id = "invented-geomet-route"
+revision = "v1"
+route = "synthetic-roast-and-leach"
+
+[[input]]
+name = "Au"
+measurand = "total-Au/dry"
+unit = "g_per_dry_t"
+value = "1.000"

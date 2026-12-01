@@ -1032,6 +1032,30 @@ The synthetic example gives 0.8 from the formula, 0.7752 after its two operation
 correction and 0.79 after the explicitly declared cap. These are conditional nominal calculations with assumed,
 uncalibrated inputs; they do not qualify a model for an actual plant or authorize an operating change.
 
+`plant coverage` measures testwork coverage against an explicitly complete finite population of
+equal-support mining units. The worksheet declares one domain, primary recovery coordinate, route and
+test-work version, exact values for each SMU, and the physical origins of the test samples.
+
+```sh
+cargo run -p fmine-cli -- plant coverage --input tests/plant/geomet_coverage.toml --format markdown
+cargo run -p fmine-cli -- plant recovery --input tests/plant/geomet_recovery.toml --coverage tests/plant/geomet_coverage.toml --json
+```
+
+The report uses equal-count SMU percentiles, coalesces tied cutpoints, and shows covered and uncovered
+bands, required percentile targets, dry tonnes and contained metal. Repeated publications of one physical
+sample do not add coverage or sample count. With fewer than ten distinct sample origins, the displayed
+targets are the 5th, 25th, 50th, 75th and 95th percentiles; otherwise every fifth percentile is a target.
+The complete submitted source, numeric tokens and source-bound Claims remain in the JSON report.
+
+To restrict a nominal recovery card to the tested part of that population, add
+`--coverage <coverage.toml>` to `plant recovery --input <card.toml>`. A coordinate in an uncovered band
+returns `OutsideValidity` even if it lies inside the card's manually declared numeric bounds. Population,
+test-work version, route, domain, units and time must agree. This first mode accepts a single-coordinate
+nominal card; it does not infer joint coverage for a multivariable card or a scenario ensemble.
+
+These are declared finite-population calculations. They do not generate a spatial model, demonstrate
+representative test selection, or prove that a sample's recovery transfers throughout its band.
+
 `plant recovery-audit` compares historical lab and plant recovery on paired lots. It reports
 plant-minus-lab bias and how often raw lab and bias-corrected intervals covered the plant result.
 The default audit warms up on ten paired lots and uses only earlier paired lots to correct each

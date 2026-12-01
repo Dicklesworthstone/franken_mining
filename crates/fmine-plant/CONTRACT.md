@@ -1199,3 +1199,29 @@ b = 9/4250, variance = 149/34,000,000 and χ² = 2/17 by an independent two-pair
 invalid covariance, failed statistical policy, source/support admission and the 64-pair bound.
 `crates/xtask/tests/plant_sampler.rs` exercises the registered `plant sampler-audit` command and its
 source-preserving success and refusal envelopes. The no-authority flags remain false.
+
+## Finite-SMU geomet coverage (BD-300, bounded export-input slice)
+
+`cards::coverage` consumes a source-bound complete point-valued SMU population and testwork for one
+domain, route and primary coordinate. Fixed positive `SmuBlock` dimensions define equal-support units.
+Percentiles use equal SMU counts, independently of the exact dry-tonne and contained-metal totals.
+Five-percentile inverse-CDF cutpoints coalesce when equal; equal primary values cannot acquire different
+coverage states through row order or identifiers. Every required percentile target retains its band
+mapping, including the sparse-test 5/25/50/75/95 targets.
+
+Sample support stays explicit and distinct from SMU support. A repeated physical origin adds no coverage
+or sample count; conflicting observations for that origin refuse. Recovery intervals produce a hull,
+without a standard error, confidence interpretation or automatic transfer to covered ore. Availability,
+source digests, physical domains, completeness and the finite work limits are admission requirements.
+The immutable receipt binds the source Claim, report and all source metadata.
+
+`plant coverage --input <worksheet.toml>` exposes the report and original source declarations.
+The opt-in `plant recovery --input <card.toml> --coverage <coverage.toml>` path checks the selected
+coordinate's covered band before admitting a nominal recovery calculation, retaining both source
+Claims. A gap remains `OutsideValidity`; a mismatched version, route, scope, unit or time refuses.
+Multiple coordinates and scenario ensembles require a separate joint-coverage design.
+
+This finite-export slice does not close BD-240's Strata generation/validation dependency or establish
+sample-to-SMU applicability. Worksheets remain Assumed, Internal and uncalibrated; source binding does
+not upgrade them to measured or calibrated evidence. The original recovery path is unchanged when no
+coverage receipt is supplied.
