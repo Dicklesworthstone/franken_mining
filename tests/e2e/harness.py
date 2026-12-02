@@ -14,11 +14,13 @@ import argparse
 import datetime
 import hashlib
 import json
+import math
 import os
 import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -26,6 +28,7 @@ from typing import Any
 LOG_SCHEMA = "fmine.e2e.log.v1"
 CRASHPACK_SCHEMA = "fmine.e2e.crashpack.v1"
 MAX_CAPTURED_FILE_BYTES = 4 * 1024 * 1024
+DEFAULT_STEP_TIMEOUT_SECS = 60.0
 SKIP_DIR_NAMES = {".git", "target", "corpus_of_input_docs", ".rch-tmp"}
 PATH_FLAGS = {
     "--workspace",
@@ -37,6 +40,7 @@ PATH_FLAGS = {
     "--bindings",
     "--rules",
     "--record",
+    "--journal",
 }
 REQUIRED_INV002_FLAGS = {
     "reserve_disclosure_claim": False,
@@ -184,10 +188,24 @@ def parse_and_validate_envelope(
     return env, problems
 
 
-def snapshot_path_arg(src: Path, dst_root: Path, slot_name: str) -> tuple[str, list[dict[str, Any]]]:
+def snapshot_path_arg(
+    src: Path, dst_root: Path, slot_name: str
+) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]]]:
     captured: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+    if src.is_symlink():
+        skipped.append(
+            {
+                "slot": slot_name,
+                "path": src.name,
+                "reason": "symlink",
+                "bytes": None,
+            }
+        )
+        return "", captured, skipped
     if src.is_file():
-        if src.stat().st_size <= MAX_CAPTURED_FILE_BYTES:
+        size = src.stat().st_size
+        if size <= MAX_CAPTURED_FILE_BYTES:
             rel = f"inputs/{slot_name}/{src.name}"
             dst = dst_root / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
@@ -199,22 +217,85 @@ def snapshot_path_arg(src: Path, dst_root: Path, slot_name: str) -> tuple[str, l
                     "sha256": sha256_file(dst),
                 }
             )
-            return rel, captured
-        return "", captured
+            return rel, captured, skipped
+        skipped.append(
+            {
+                "slot": slot_name,
+                "path": src.name,
+                "reason": "exceeds_max_bytes",
+                "bytes": size,
+            }
+        )
+        return "", captured, skipped
 
     if src.is_dir():
         base_rel = f"inputs/{slot_name}"
         base_dst = dst_root / base_rel
         base_dst.mkdir(parents=True, exist_ok=True)
         for cur_root, dirnames, filenames in os.walk(src):
-            dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIR_NAMES)
+            cur_path = Path(cur_root)
+            rel_dir = cur_path.relative_to(src)
+            if rel_dir != Path("."):
+                (base_dst / rel_dir).mkdir(parents=True, exist_ok=True)
+            kept_dirs: list[str] = []
+            for d in sorted(dirnames):
+                dpath = cur_path / d
+                sub_rel = dpath.relative_to(src).as_posix()
+                if d in SKIP_DIR_NAMES:
+                    skipped.append(
+                        {
+                            "slot": slot_name,
+                            "path": sub_rel,
+                            "reason": "skipped_dir",
+                            "bytes": None,
+                        }
+                    )
+                elif dpath.is_symlink():
+                    skipped.append(
+                        {
+                            "slot": slot_name,
+                            "path": sub_rel,
+                            "reason": "symlink",
+                            "bytes": None,
+                        }
+                    )
+                else:
+                    kept_dirs.append(d)
+            dirnames[:] = kept_dirs
             for fname in sorted(filenames):
-                fpath = Path(cur_root) / fname
-                if fpath.is_symlink() or not fpath.is_file():
-                    continue
-                if fpath.stat().st_size > MAX_CAPTURED_FILE_BYTES:
-                    continue
+                fpath = cur_path / fname
                 sub_rel = fpath.relative_to(src).as_posix()
+                if fpath.is_symlink():
+                    skipped.append(
+                        {
+                            "slot": slot_name,
+                            "path": sub_rel,
+                            "reason": "symlink",
+                            "bytes": None,
+                        }
+                    )
+                    continue
+                if not fpath.is_file():
+                    skipped.append(
+                        {
+                            "slot": slot_name,
+                            "path": sub_rel,
+                            "reason": "non_regular",
+                            "bytes": None,
+                        }
+                    )
+                    continue
+                size = fpath.stat().st_size
+                if size > MAX_CAPTURED_FILE_BYTES:
+                    skipped.append(
+                        {
+                            "slot": slot_name,
+                            "path": sub_rel,
+                            "reason": "exceeds_max_bytes",
+                            "bytes": size,
+                        }
+                    )
+                    continue
                 rel = f"{base_rel}/{sub_rel}"
                 dst = dst_root / rel
                 dst.parent.mkdir(parents=True, exist_ok=True)
@@ -226,78 +307,25 @@ def snapshot_path_arg(src: Path, dst_root: Path, slot_name: str) -> tuple[str, l
                         "sha256": sha256_file(dst),
                     }
                 )
-        return base_rel, captured
-    return "", captured
-
-
-def normalize_output(data: bytes, path_rewrites: list[dict[str, str]]) -> bytes:
-    text = data.decode("utf-8", errors="replace")
-    patterns: list[tuple[str, str]] = []
-    for rw in path_rewrites:
-        slot = rw.get("slot", "")
-        for key in ("original", "original_resolved"):
-            val = rw.get(key)
-            if val:
-                patterns.append((val, slot))
-    for pat, slot in sorted(patterns, key=lambda item: len(item[0]), reverse=True):
-        text = text.replace(pat, f"<CRASHPACK:{slot}>")
-    return text.encode("utf-8")
-
-
-def compute_pack_digest(manifest_without_digest: dict[str, Any]) -> str:
-    return sha256_bytes(canonical_json(manifest_without_digest).encode("utf-8"))
-
-
-def write_crashpack(
-    run_dir: Path,
-    log_path: Path,
-    suite: str,
-    step: str,
-    git_sha: str,
-    binary: Path,
-    fmine_args: list[str],
-    expected: dict[str, Any],
-    actual: dict[str, Any],
-    problems: list[str],
-    stdout_bytes: bytes,
-    stderr_bytes: bytes,
-) -> Path:
-    pack_id = sha256_bytes(
-        f"{suite}\0{step}\0{git_sha}\0{actual['exit_code']}".encode("utf-8") + stdout_bytes
-    )[:12]
-    safe_suite = "".join(c if c.isalnum() or c in "-_" else "_" for c in suite)
-    safe_step = "".join(c if c.isalnum() or c in "-_" else "_" for c in step)
-    pack_dir = run_dir / "crashpacks" / f"{safe_suite}-{safe_step}-{pack_id}"
-    if pack_dir.exists():
-        shutil.rmtree(pack_dir)
-    pack_dir.mkdir(parents=True, exist_ok=True)
-
-    (pack_dir / "stdout.txt").write_bytes(stdout_bytes)
-    (pack_dir / "stderr.txt").write_bytes(stderr_bytes)
-    prior_events = log_path.read_bytes() if log_path.is_file() else b""
-    (pack_dir / "events_before_failure.ndjson").write_bytes(prior_events)
-
-    files_inventory: list[dict[str, Any]] = [
+        return base_rel, captured, skipped
+    skipped.append(
         {
-            "rel_path": "stdout.txt",
-            "bytes": len(stdout_bytes),
-            "sha256": sha256_bytes(stdout_bytes),
-        },
-        {
-            "rel_path": "stderr.txt",
-            "bytes": len(stderr_bytes),
-            "sha256": sha256_bytes(stderr_bytes),
-        },
-        {
-            "rel_path": "events_before_failure.ndjson",
-            "bytes": len(prior_events),
-            "sha256": sha256_bytes(prior_events),
-        },
-    ]
+            "slot": slot_name,
+            "path": src.name,
+            "reason": "non_regular",
+            "bytes": None,
+        }
+    )
+    return "", captured, skipped
 
-    # Snapshot any referenced workspace/input path flags (both `--flag val` and `--flag=val`)
-    # so the CrashPack is completely self-contained.
+
+def stage_pre_step_inputs(
+    fmine_args: list[str], stage_root: Path, base_cwd: Path
+) -> tuple[list[str], list[dict[str, str]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Snapshot all existing PATH_FLAGS inputs BEFORE executing a step (bd-074/bd-142 fix #4 & #5)."""
     path_rewrites: list[dict[str, str]] = []
+    captured_files: list[dict[str, Any]] = []
+    skipped_files: list[dict[str, Any]] = []
     replay_args = list(fmine_args)
     slot_idx = 0
     i = 0
@@ -322,13 +350,16 @@ def write_crashpack(
             flag_name = ""
 
         if raw_val is not None and val_arg_idx is not None:
-            candidate = Path(raw_val)
-            if candidate.exists():
+            raw_path = Path(raw_val)
+            candidate = raw_path if raw_path.is_absolute() else (base_cwd / raw_path)
+            if candidate.exists() or candidate.is_symlink():
                 slot_name = f"arg{slot_idx}_{flag_name.lstrip('-').replace('-', '_')}"
                 slot_idx += 1
-                rel_target, captured = snapshot_path_arg(candidate, pack_dir, slot_name)
+                rel_target, captured, skipped = snapshot_path_arg(candidate, stage_root, slot_name)
+                skipped_files.extend(skipped)
                 if rel_target:
-                    files_inventory.extend(captured)
+                    captured_files.extend(captured)
+                    abs_val = str(candidate)
                     resolved_val = str(candidate.resolve())
                     rw_entry = {
                         "flag": flag_name,
@@ -337,7 +368,9 @@ def write_crashpack(
                         "original": raw_val,
                         "captured_rel": rel_target,
                     }
-                    if resolved_val != raw_val:
+                    if abs_val != raw_val:
+                        rw_entry["original_abs"] = abs_val
+                    if resolved_val not in (raw_val, abs_val):
                         rw_entry["original_resolved"] = resolved_val
                     path_rewrites.append(rw_entry)
                     if eq_flag is not None:
@@ -346,6 +379,86 @@ def write_crashpack(
                         replay_args[val_arg_idx] = f"@CRASHPACK/{rel_target}"
         i += step_inc
 
+    skipped_files.sort(key=lambda item: (item["slot"], item["path"], item["reason"]))
+    return replay_args, path_rewrites, captured_files, skipped_files
+
+
+def normalize_output(data: bytes, path_rewrites: list[dict[str, str]]) -> bytes:
+    text = data.decode("utf-8", errors="replace")
+    patterns: list[tuple[str, str]] = []
+    for rw in path_rewrites:
+        slot = rw.get("slot", "")
+        for key in ("original", "original_abs", "original_resolved"):
+            val = rw.get(key)
+            if val and val not in (".", "..", "/"):
+                patterns.append((val, slot))
+    for pat, slot in sorted(patterns, key=lambda item: len(item[0]), reverse=True):
+        text = text.replace(pat, f"<CRASHPACK:{slot}>")
+    return text.encode("utf-8")
+
+
+def compute_pack_digest(manifest_without_digest: dict[str, Any]) -> str:
+    return sha256_bytes(canonical_json(manifest_without_digest).encode("utf-8"))
+
+
+def write_crashpack(
+    run_dir: Path,
+    log_path: Path,
+    suite: str,
+    step: str,
+    git_sha: str,
+    binary: Path,
+    fmine_args: list[str],
+    step_cwd: str,
+    timeout_secs: float | None,
+    pre_stage_dir: Path,
+    replay_args: list[str],
+    path_rewrites: list[dict[str, str]],
+    captured_files: list[dict[str, Any]],
+    skipped_files: list[dict[str, Any]],
+    expected: dict[str, Any],
+    actual: dict[str, Any],
+    problems: list[str],
+    stdout_bytes: bytes,
+    stderr_bytes: bytes,
+) -> Path:
+    pack_id = sha256_bytes(
+        f"{suite}\0{step}\0{git_sha}\0{actual['exit_code']}".encode("utf-8") + stdout_bytes
+    )[:12]
+    safe_suite = "".join(c if c.isalnum() or c in "-_" else "_" for c in suite)
+    safe_step = "".join(c if c.isalnum() or c in "-_" else "_" for c in step)
+    pack_dir = run_dir / "crashpacks" / f"{safe_suite}-{safe_step}-{pack_id}"
+    if pack_dir.exists():
+        shutil.rmtree(pack_dir)
+    pack_dir.mkdir(parents=True, exist_ok=True)
+
+    (pack_dir / "stdout.txt").write_bytes(stdout_bytes)
+    (pack_dir / "stderr.txt").write_bytes(stderr_bytes)
+    prior_events = log_path.read_bytes() if log_path.is_file() else b""
+    (pack_dir / "events_before_failure.ndjson").write_bytes(prior_events)
+
+    staged_inputs = pre_stage_dir / "inputs"
+    if staged_inputs.is_dir():
+        shutil.copytree(staged_inputs, pack_dir / "inputs")
+
+    files_inventory: list[dict[str, Any]] = [
+        {
+            "rel_path": "stdout.txt",
+            "bytes": len(stdout_bytes),
+            "sha256": sha256_bytes(stdout_bytes),
+        },
+        {
+            "rel_path": "stderr.txt",
+            "bytes": len(stderr_bytes),
+            "sha256": sha256_bytes(stderr_bytes),
+        },
+        {
+            "rel_path": "events_before_failure.ndjson",
+            "bytes": len(prior_events),
+            "sha256": sha256_bytes(prior_events),
+        },
+        *captured_files,
+    ]
     files_inventory.sort(key=lambda item: item["rel_path"])
     norm_stdout_sha = sha256_bytes(normalize_output(stdout_bytes, path_rewrites))
 
@@ -355,11 +468,14 @@ def write_crashpack(
         "step": step,
         "created_utc": utc_now(),
         "git_sha": git_sha,
+        "cwd": step_cwd,
+        "timeout_secs": timeout_secs,
         "binary_path": str(binary),
         "binary_sha256": sha256_file(binary) if binary.is_file() else None,
         "command": [str(binary), *fmine_args],
         "replay_args": replay_args,
         "path_rewrites": path_rewrites,
+        "skipped_files": skipped_files,
         "expected": expected,
         "actual": {
             **actual,
@@ -398,6 +514,52 @@ def write_crashpack(
     return pack_dir
 
 
+def _coerce_bytes(data: bytes | str | None) -> bytes:
+    if data is None:
+        return b""
+    if isinstance(data, str):
+        return data.encode("utf-8", errors="replace")
+    return data
+
+
+def _parse_timeout_value(raw: float, source: str) -> float | None:
+    if not math.isfinite(raw):
+        raise ValueError(f"invalid non-finite timeout from {source}: {raw!r}")
+    return None if raw <= 0 else float(raw)
+
+
+def _resolve_timeout(
+    cli_timeout: float | None, default_secs: float | None = DEFAULT_STEP_TIMEOUT_SECS
+) -> float | None:
+    if cli_timeout is not None:
+        return _parse_timeout_value(cli_timeout, "--timeout")
+    env_val = os.environ.get("E2E_STEP_TIMEOUT_SECS")
+    if env_val is not None and env_val.strip() != "":
+        try:
+            val = float(env_val)
+        except ValueError as exc:
+            raise ValueError(
+                f"invalid E2E_STEP_TIMEOUT_SECS={env_val!r}: {exc}"
+            ) from exc
+        return _parse_timeout_value(val, "E2E_STEP_TIMEOUT_SECS")
+    return default_secs
+
+
+def _resolve_replay_timeout(
+    cli_timeout: float | None, manifest: dict[str, Any]
+) -> float | None:
+    if cli_timeout is not None:
+        return _parse_timeout_value(cli_timeout, "--timeout")
+    if "timeout_secs" in manifest:
+        recorded = manifest["timeout_secs"]
+        if recorded is None:
+            return None
+        if isinstance(recorded, (int, float)) and not isinstance(recorded, bool):
+            return _parse_timeout_value(float(recorded), "manifest.timeout_secs")
+        raise ValueError(f"invalid manifest.timeout_secs: {recorded!r}")
+    return _resolve_timeout(None)
+
+
 def cmd_run_step(ns: argparse.Namespace) -> int:
     run_dir = Path(ns.run_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -412,79 +574,114 @@ def cmd_run_step(ns: argparse.Namespace) -> int:
         fmine_args = fmine_args[1:]
 
     want_refusal = None if ns.want_refusal in (None, "", "-") else ns.want_refusal
-    git_sha = ns.git_sha or resolve_git_sha(Path.cwd())
+    step_cwd = Path(ns.cwd).resolve() if ns.cwd else Path.cwd().resolve()
+    if not step_cwd.is_dir():
+        print(f"e2e harness error: cwd not found: {step_cwd}", file=sys.stderr)
+        return 2
+    try:
+        timeout_secs = _resolve_timeout(ns.timeout)
+    except ValueError as exc:
+        print(f"e2e harness error: {exc}", file=sys.stderr)
+        return 2
+    git_sha = ns.git_sha or resolve_git_sha(step_cwd)
     anchor_before = read_last_anchor(run_dir)
 
-    t0 = time.monotonic()
-    proc = subprocess.run(
-        [str(binary), *fmine_args],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        check=False,
-    )
-    timing_ms = round((time.monotonic() - t0) * 1000.0, 3)
-
-    stdout_bytes = proc.stdout
-    stderr_bytes = proc.stderr
-    stdout_text = stdout_bytes.decode("utf-8", errors="replace")
-    stdout_digest = sha256_bytes(stdout_bytes)
-
-    env, problems = parse_and_validate_envelope(
-        stdout_text=stdout_text,
-        actual_rc=proc.returncode,
-        want_exit=ns.want_exit,
-        want_status=ns.want_status,
-        want_refusal=want_refusal,
-        want_cert=ns.want_cert,
-    )
-    if ns.assert_stdout_sha256 and stdout_digest != ns.assert_stdout_sha256:
-        problems.append(
-            f"stdout sha256 {stdout_digest} != expected {ns.assert_stdout_sha256}"
+    with tempfile.TemporaryDirectory(prefix="fmine-prestep-") as pre_stage_raw:
+        pre_stage_dir = Path(pre_stage_raw)
+        replay_args, path_rewrites, captured_files, skipped_files = stage_pre_step_inputs(
+            fmine_args, pre_stage_dir, step_cwd
         )
 
-    anchor_after = env.get("anchor_id") if isinstance(env.get("anchor_id"), str) else None
-    if anchor_after:
-        write_last_anchor(run_dir, anchor_after)
+        timed_out = False
+        t0 = time.monotonic()
+        try:
+            proc = subprocess.run(
+                [str(binary), *fmine_args],
+                cwd=str(step_cwd),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=timeout_secs,
+                check=False,
+            )
+            actual_rc = proc.returncode
+            stdout_bytes = proc.stdout
+            stderr_bytes = proc.stderr
+        except subprocess.TimeoutExpired as exc:
+            timed_out = True
+            actual_rc = 124
+            stdout_bytes = _coerce_bytes(exc.stdout)
+            stderr_bytes = _coerce_bytes(exc.stderr)
+        timing_ms = round((time.monotonic() - t0) * 1000.0, 3)
 
-    refusal_obj = env.get("refusal")
-    refusals = [refusal_obj] if isinstance(refusal_obj, dict) else []
-    refusal_code = refusal_obj.get("code") if isinstance(refusal_obj, dict) else None
-    cert_val = env.get("certificate")
-    cert_digests = [cert_val] if isinstance(cert_val, str) and cert_val else []
+        stdout_text = stdout_bytes.decode("utf-8", errors="replace")
+        stdout_digest = sha256_bytes(stdout_bytes)
 
-    ok = len(problems) == 0
-    crashpack_path: str | None = None
-    if not ok:
-        expected = {
-            "exit_code": ns.want_exit,
-            "status": ns.want_status,
-            "refusal_code": want_refusal,
-            "want_cert": ns.want_cert,
-            "assert_stdout_sha256": ns.assert_stdout_sha256,
-        }
-        actual = {
-            "exit_code": proc.returncode,
-            "status": env.get("status"),
-            "refusal_code": refusal_code,
-            "anchor_before": anchor_before,
-            "anchor_after": anchor_after,
-            "certificate_digests": cert_digests,
-        }
-        pack_dir = write_crashpack(
-            run_dir=run_dir,
-            log_path=log_path,
-            suite=ns.suite,
-            step=ns.step,
-            git_sha=git_sha,
-            binary=binary,
-            fmine_args=fmine_args,
-            expected=expected,
-            actual=actual,
-            problems=problems,
-            stdout_bytes=stdout_bytes,
-            stderr_bytes=stderr_bytes,
+        env, problems = parse_and_validate_envelope(
+            stdout_text=stdout_text,
+            actual_rc=actual_rc,
+            want_exit=ns.want_exit,
+            want_status=ns.want_status,
+            want_refusal=want_refusal,
+            want_cert=ns.want_cert,
         )
-        crashpack_path = str(pack_dir)
+        if timed_out:
+            problems.insert(0, f"step timed out after {timeout_secs}s")
+        if ns.assert_stdout_sha256 and stdout_digest != ns.assert_stdout_sha256:
+            problems.append(
+                f"stdout sha256 {stdout_digest} != expected {ns.assert_stdout_sha256}"
+            )
+
+        anchor_after = env.get("anchor_id") if isinstance(env.get("anchor_id"), str) else None
+        if anchor_after:
+            write_last_anchor(run_dir, anchor_after)
+
+        refusal_obj = env.get("refusal")
+        refusals = [refusal_obj] if isinstance(refusal_obj, dict) else []
+        refusal_code = refusal_obj.get("code") if isinstance(refusal_obj, dict) else None
+        cert_val = env.get("certificate")
+        cert_digests = [cert_val] if isinstance(cert_val, str) and cert_val else []
+
+        ok = len(problems) == 0
+        crashpack_path: str | None = None
+        if not ok:
+            expected = {
+                "exit_code": ns.want_exit,
+                "status": ns.want_status,
+                "refusal_code": want_refusal,
+                "want_cert": ns.want_cert,
+                "assert_stdout_sha256": ns.assert_stdout_sha256,
+            }
+            actual = {
+                "exit_code": actual_rc,
+                "timed_out": timed_out,
+                "status": env.get("status"),
+                "refusal_code": refusal_code,
+                "anchor_before": anchor_before,
+                "anchor_after": anchor_after,
+                "certificate_digests": cert_digests,
+            }
+            pack_dir = write_crashpack(
+                run_dir=run_dir,
+                log_path=log_path,
+                suite=ns.suite,
+                step=ns.step,
+                git_sha=git_sha,
+                binary=binary,
+                fmine_args=fmine_args,
+                step_cwd=str(step_cwd),
+                timeout_secs=timeout_secs,
+                pre_stage_dir=pre_stage_dir,
+                replay_args=replay_args,
+                path_rewrites=path_rewrites,
+                captured_files=captured_files,
+                skipped_files=skipped_files,
+                expected=expected,
+                actual=actual,
+                problems=problems,
+                stdout_bytes=stdout_bytes,
+                stderr_bytes=stderr_bytes,
+            )
+            crashpack_path = str(pack_dir)
 
     record = {
         "event": "e2e_step",
@@ -493,12 +690,14 @@ def cmd_run_step(ns: argparse.Namespace) -> int:
         "step": ns.step,
         "ts_utc": utc_now(),
         "git_sha": git_sha,
+        "cwd": str(step_cwd),
         "command": [str(binary), *fmine_args],
         "anchor_before": anchor_before,
         "anchor_after": anchor_after,
         "anchor": anchor_after,
-        "exit_code": proc.returncode,
+        "exit_code": actual_rc,
         "expected_exit_code": ns.want_exit,
+        "timed_out": timed_out,
         "status": env.get("status"),
         "refusals": refusals,
         "refusal_code": refusal_code,
@@ -748,38 +947,96 @@ def cmd_replay(ns: argparse.Namespace) -> int:
         print(f"CrashPack replay error: binary not found: {binary}", file=sys.stderr)
         return 2
 
-    # Materialize replay args pointing to the CrashPack's self-contained captured inputs.
-    replay_args: list[str] = []
-    replay_rewrites: list[dict[str, str]] = []
-    rw_by_rel = {rw["captured_rel"]: rw for rw in manifest.get("path_rewrites", [])}
-    for tok in manifest.get("replay_args", []):
-        if isinstance(tok, str) and tok.startswith("@CRASHPACK/"):
-            rel = tok[len("@CRASHPACK/") :]
-            target_path = str(pack_dir / rel)
-            replay_args.append(target_path)
-            if rel in rw_by_rel:
-                replay_rewrites.append(
-                    {"slot": rw_by_rel[rel]["slot"], "original": target_path}
-                )
-        elif isinstance(tok, str) and "=@CRASHPACK/" in tok:
-            prefix, rel = tok.split("=@CRASHPACK/", 1)
-            target_path = str(pack_dir / rel)
-            replay_args.append(f"{prefix}={target_path}")
-            if rel in rw_by_rel:
-                replay_rewrites.append(
-                    {"slot": rw_by_rel[rel]["slot"], "original": target_path}
-                )
-        else:
-            replay_args.append(str(tok))
+    recorded_bin_sha = manifest.get("binary_sha256")
+    actual_bin_sha = sha256_file(binary)
+    bin_sha_match = (recorded_bin_sha is None) or (actual_bin_sha == recorded_bin_sha)
 
-    proc = subprocess.run(
-        [str(binary), *replay_args],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        check=False,
+    mismatches: list[str] = []
+    if recorded_bin_sha is not None and not bin_sha_match and not ns.allow_binary_mismatch:
+        mismatches.append(
+            f"binary_sha256 {actual_bin_sha} != recorded {recorded_bin_sha}"
+        )
+
+    recorded_cwd = manifest.get("cwd")
+    has_workspace_flag = any(
+        rw.get("flag") == "--workspace" for rw in manifest.get("path_rewrites", [])
     )
+    if ns.cwd:
+        replay_cwd_path = Path(ns.cwd).resolve()
+        if not replay_cwd_path.is_dir():
+            print(f"CrashPack replay error: cwd not found: {replay_cwd_path}", file=sys.stderr)
+            return 2
+        replay_cwd: str | None = str(replay_cwd_path)
+    elif isinstance(recorded_cwd, str) and Path(recorded_cwd).is_dir():
+        replay_cwd = recorded_cwd
+    elif isinstance(recorded_cwd, str) and not has_workspace_flag:
+        mismatches.append(
+            f"recorded cwd {recorded_cwd!r} no longer exists and no --workspace was captured"
+        )
+        replay_cwd = str(pack_dir)
+    else:
+        replay_cwd = str(pack_dir)
+
+    try:
+        timeout_secs = _resolve_replay_timeout(ns.timeout, manifest)
+    except ValueError as exc:
+        print(f"CrashPack replay error: {exc}", file=sys.stderr)
+        return 2
+
+    # Materialize captured inputs into a fresh scratch directory so mutating commands cannot
+    # corrupt the verified CrashPack during replay.
+    with tempfile.TemporaryDirectory(prefix="fmine-replay-") as replay_tmp_raw:
+        replay_tmp_unres = Path(replay_tmp_raw)
+        replay_tmp = replay_tmp_unres.resolve()
+        if (pack_dir / "inputs").is_dir():
+            shutil.copytree(pack_dir / "inputs", replay_tmp / "inputs")
+
+        replay_args: list[str] = []
+        replay_rewrites: list[dict[str, str]] = []
+        rw_by_rel = {rw["captured_rel"]: rw for rw in manifest.get("path_rewrites", [])}
+        for tok in manifest.get("replay_args", []):
+            if isinstance(tok, str) and tok.startswith("@CRASHPACK/"):
+                rel = tok[len("@CRASHPACK/") :]
+                target_path = str(replay_tmp / rel)
+                replay_args.append(target_path)
+                if rel in rw_by_rel:
+                    entry = {"slot": rw_by_rel[rel]["slot"], "original": target_path}
+                    unres_path = str(replay_tmp_unres / rel)
+                    if unres_path != target_path:
+                        entry["original_abs"] = unres_path
+                    replay_rewrites.append(entry)
+            elif isinstance(tok, str) and "=@CRASHPACK/" in tok:
+                prefix, rel = tok.split("=@CRASHPACK/", 1)
+                target_path = str(replay_tmp / rel)
+                replay_args.append(f"{prefix}={target_path}")
+                if rel in rw_by_rel:
+                    entry = {"slot": rw_by_rel[rel]["slot"], "original": target_path}
+                    unres_path = str(replay_tmp_unres / rel)
+                    if unres_path != target_path:
+                        entry["original_abs"] = unres_path
+                    replay_rewrites.append(entry)
+            else:
+                replay_args.append(str(tok))
+
+        replayed_timed_out = False
+        try:
+            proc = subprocess.run(
+                [str(binary), *replay_args],
+                cwd=replay_cwd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=timeout_secs,
+                check=False,
+            )
+            replayed_rc = proc.returncode
+            replayed_stdout = proc.stdout
+        except subprocess.TimeoutExpired as exc:
+            replayed_timed_out = True
+            replayed_rc = 124
+            replayed_stdout = _coerce_bytes(exc.stdout)
+
     actual_rec = manifest["actual"]
-    replayed_stdout_text = proc.stdout.decode("utf-8", errors="replace")
+    replayed_stdout_text = replayed_stdout.decode("utf-8", errors="replace")
     try:
         replayed_env = load_json_no_dup(replayed_stdout_text)
     except ValueError:
@@ -790,12 +1047,15 @@ def cmd_replay(ns: argparse.Namespace) -> int:
         if isinstance(replayed_env, dict) and isinstance(replayed_env.get("refusal"), dict)
         else None
     )
-    replayed_norm_sha = sha256_bytes(normalize_output(proc.stdout, replay_rewrites))
+    replayed_norm_sha = sha256_bytes(normalize_output(replayed_stdout, replay_rewrites))
 
-    mismatches: list[str] = []
-    if proc.returncode != actual_rec["exit_code"]:
+    if replayed_timed_out != bool(actual_rec.get("timed_out", False)):
         mismatches.append(
-            f"exit_code {proc.returncode} != recorded {actual_rec['exit_code']}"
+            f"timed_out {replayed_timed_out} != recorded {bool(actual_rec.get('timed_out', False))}"
+        )
+    if replayed_rc != actual_rec["exit_code"]:
+        mismatches.append(
+            f"exit_code {replayed_rc} != recorded {actual_rec['exit_code']}"
         )
     if replayed_status != actual_rec.get("status"):
         mismatches.append(
@@ -809,9 +1069,9 @@ def cmd_replay(ns: argparse.Namespace) -> int:
         mismatches.append(
             f"normalized_stdout_sha256 {replayed_norm_sha} != recorded {actual_rec['normalized_stdout_sha256']}"
         )
-    if not manifest.get("path_rewrites") and sha256_bytes(proc.stdout) != actual_rec["stdout_sha256"]:
+    if not manifest.get("path_rewrites") and sha256_bytes(replayed_stdout) != actual_rec["stdout_sha256"]:
         mismatches.append(
-            f"raw stdout_sha256 {sha256_bytes(proc.stdout)} != recorded {actual_rec['stdout_sha256']}"
+            f"raw stdout_sha256 {sha256_bytes(replayed_stdout)} != recorded {actual_rec['stdout_sha256']}"
         )
 
     report = {
@@ -819,8 +1079,13 @@ def cmd_replay(ns: argparse.Namespace) -> int:
         "schema": CRASHPACK_SCHEMA,
         "pack_dir": str(pack_dir),
         "pack_digest": computed_digest,
+        "binary_sha256": actual_bin_sha,
+        "recorded_binary_sha256": recorded_bin_sha,
+        "binary_sha256_match": bin_sha_match,
+        "replay_cwd": replay_cwd,
+        "timed_out": replayed_timed_out,
         "reproduced": len(mismatches) == 0,
-        "exit_code": proc.returncode,
+        "exit_code": replayed_rc,
         "status": replayed_status,
         "refusal_code": replayed_ref,
         "normalized_stdout_sha256": replayed_norm_sha,
@@ -846,6 +1111,8 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--assert-stdout-sha256", default=None)
     r.add_argument("--digest-out", default=None)
     r.add_argument("--git-sha", default=None)
+    r.add_argument("--cwd", default=None)
+    r.add_argument("--timeout", type=float, default=None)
     r.add_argument("--file", default=None)
     r.add_argument("--instance", default=None)
     r.add_argument("--state", default=None)
@@ -867,6 +1134,9 @@ def build_parser() -> argparse.ArgumentParser:
     rp = sub.add_parser("replay")
     rp.add_argument("crashpack_dir")
     rp.add_argument("--bin", default=None)
+    rp.add_argument("--cwd", default=None)
+    rp.add_argument("--timeout", type=float, default=None)
+    rp.add_argument("--allow-binary-mismatch", action="store_true")
 
     return p
 
