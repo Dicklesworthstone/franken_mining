@@ -14,7 +14,7 @@ The T-layer verifier of the workspace (GATE-LAYERS-00, BD-015). `check-all` chec
 - **Layer:** T
 - **Subsystem:** Testpit
 - **LOC budget:** not budgeted (dev-only tool; no row in registries/loc_budget.toml)
-- **Allowed Module Families:** `["loc", "layers", "deps", "caps", "lifts", "scope", "claims", "det", "kernels", "oracle", "forecast", "refclass", "refusals", "verbs", "int_as", "beads", "contracts", "sbom", "overlay"]`
+- **Allowed Module Families:** `["loc", "layers", "deps", "caps", "lifts", "scope", "claims", "det", "kernels", "oracle", "forecast", "refclass", "refusals", "verbs", "int_as", "beads", "contracts", "sbom", "overlay", "pilot", "review"]`
 
 ## 2. Inputs
 - **The tree.** Member `Cargo.toml` files, `crates/**/*.rs` and `crates/*/CONTRACT.md`. Also:
@@ -23,7 +23,7 @@ The T-layer verifier of the workspace (GATE-LAYERS-00, BD-015). `check-all` chec
   - `.beads/issues.jsonl`, `deny.toml` and `franken-stack.lock`;
   - `Cargo.lock` and `rust-toolchain.toml`, for `sbom`;
   - the plan's §8.4 codes and its Appendix F.1 rows.
-- **Registries.** `registries/`: `loc_budget.toml`, `lifts.toml`, `lift_drift.toml`, `refclass.toml`, `refusals.toml`, `l6_allow.toml`, `kernels.toml`, `sources/*.toml`, `calendars.toml` and `zones.toml`.
+- **Registries.** `registries/`: `loc_budget.toml`, `lifts.toml`, `lift_drift.toml`, `refclass.toml`, `refusals.toml`, `l6_allow.toml`, `kernels.toml`, `sources/*.toml`, `calendars.toml`, `zones.toml`, `residency.toml` and `pilot_twins.toml`.
 - **External programs, read-only:**
   - `cargo tree`, for `check-int-as-001a`, `check-oracle` and `sbom`;
   - `git rev-parse`, `diff`, `ls-files`, `ls-tree` and `show`, for `check-amend`, `check-lifts --upstream`, `check-lift-drift` and `forecast-rules-order`;
@@ -35,6 +35,7 @@ The T-layer verifier of the workspace (GATE-LAYERS-00, BD-015). `check-all` chec
   - `fmine-public`, for the label-anchored Mine Stats reader that `forecast-baseline` and `forecast-record-score` use;
   - `fmine-claim`, for `refclass::check_refclass` (`GATE-PLUMB-E4`);
   - `fmine-authz`, for `overlay::check_overlay_patch_files` (`check-overlay-patch`, `bd-ou9p`);
+  - `fmine-evidence` and `fmine-gen`, for `pilot::run_pilot_design` (`pilot-design`, `bd-yo64`) and `review::run_salted_review` (`salted-review`, `bd-kftl`);
   - `fmine-core` and `fmine-time`.
 - **Root.** The workspace is the checkout xtask was built from (`CARGO_MANIFEST_DIR`'s grandparent), not the current directory.
 
@@ -44,7 +45,8 @@ The T-layer verifier of the workspace (GATE-LAYERS-00, BD-015). `check-all` chec
   - `gen-refusals`: `crates/fmine-evidence/src/refusal_catalog.rs`;
   - `capture-fixture`: a fixture and its capture record;
   - `forecast-rules-hash` and `forecast-record-hash`: `rules.sha256` and `record.sha256`;
-  - `contracts --write-budget`: the three registry lines of each contract's section 1.
+  - `contracts --write-budget`: the three registry lines of each contract's section 1;
+  - `salted-review build-packet`: the sanitized reviewer packet directory (`review-packet.toml` + `items/*.txt`) and the isolated sealed `fmine.review-key.v1` TOML file outside that directory.
 - **No Claims.** It emits none.
 
 ## 4. Invariants
@@ -82,7 +84,7 @@ Exit 2, naming each finding. The findings are:
 - a `franken-stack.lock` id set that differs from plan Appendix F.1 (BD-326.S1);
 - the refusal, lift, bead and contract rules under Public API.
 
-Except for `check-overlay-patch` (which surfaces `fmine-authz` and strict TOML loader refusals `FMINE-REF-109`, `FMINE-REF-208`, `FMINE-REF-301`, `FMINE-REF-303`, `FMINE-REF-304`, `FMINE-REF-505`, `FMINE-REF-506` as human text on stderr or single-line JSON on stdout under `--json`), no `FMINE-REF-nnn` code is emitted: `check-refusals` checks those codes, it does not raise them.
+Except for `check-overlay-patch`, `pilot-design`, and `salted-review` (which surface registered `FMINE-REF-107`, `FMINE-REF-109`, `FMINE-REF-201`, `FMINE-REF-202`, `FMINE-REF-208`, `FMINE-REF-301`, `FMINE-REF-303`, `FMINE-REF-304`, `FMINE-REF-505`, `FMINE-REF-506`, and `FMINE-REF-507` refusals as human text on stderr or single-line JSON on stdout under `--json`/`--format json`), no `FMINE-REF-nnn` code is emitted: `check-refusals` checks those codes, it does not raise them.
 
 ## 6. Determinism class
 Undeclared: `xtask check-det` requires a header only in the K and E layers. A check's result depends on the tree and, for `check-amend`, `check-lift-drift`, `check-lifts --upstream` and `forecast-rules-order`, on git history. Source files (`collect_rs_files`) and source registries are visited in sorted path order. `capture-fixture` records today's UTC date and the host's `<arch>-<os>`. `sbom` writes no timestamp or serial number, sorts its components and edges, and writes paths relative to the root, so its bytes depend only on the closure, `Cargo.lock`, `rust-toolchain.toml` and the binary (`rendering_is_cyclonedx_and_independent_of_lock_order`).
@@ -257,6 +259,8 @@ Not applicable: no Claims are emitted.
 - `kernels::{check_kernels, parse_kernels_toml, KernelRow, KernelCheckReport}` (`PO-NUM-3`, `bd-dm2z`; command `check-kernels`, run by `check-all`): validates `registries/kernels.toml`, verifies K/E `//! Determinism:` header agreement and referenced regression test existence, and refuses any unlisted `std::thread::` kernel in S0/K/E library code.
 - `refclass::{check_refclass, RefClassCheckReport}` (`GATE-PLUMB-E4`, `bd-050`; command `check-refclass`, run by `check-all`): validates `registries/refclass.toml` via `fmine_claim::refclass::RefClassRegistry::parse` and verifies the baseline verified `REFCLASS-CAPEX-GREENFIELD` row.
 - `overlay::{parse_overlay_manifest_toml, parse_approval_register_toml, parse_check_overlay_args, check_overlay_patch_files, CheckOverlayArgs, OverlayCheckOutcome, OverlayGateError}` (`bd-ou9p`; command `check-overlay-patch --manifest <overlay.toml> --approvals <approvals.toml> --patch <patch.diff> [--approval-id <id>] [--host-country <CC>] [--data-class <class>] [--instrument <id>]... [--json]`): strictly parses an overlay manifest and approval register (refusing unknown keys with `FMINE-REF-109`), enforces `registries/residency.toml` when `--host-country` is given (defaulting to `DataClass::Personal`, refusing illegal transfers with `FMINE-REF-303`), and runs `fmine_authz::overlay::prepare_public_handoff` to verify approval status (`FMINE-REF-304`), patch diff structure (`FMINE-REF-505`), and zero site-taint/secret leaks (`FMINE-REF-301`). Writes nothing.
+- `pilot::{PilotSite, PilotFormat, PilotDesignArgs, PilotDesignOutput, parse_pilot_design_args, run_pilot_design, refusal_to_json_line}` (`bd-yo64.3`, `bd-yo64.4`; command `pilot-design --site lumwana|north-mara --code-rev <rev> --registered-ns <i64> --first-request-ns <i64> [--seed <u64>] [--replicates <usize>] [--top-n <usize>] [--power-bar <f64>] [--synthetic] [--format json|markdown]`): reads `registries/pilot_twins.toml`, loads registered public Mine Stats workbooks (or declared `--synthetic` benchmark inputs when explicitly requested; never substitutes synthetic data silently), builds and parity-verifies Lumwana recovery-led or North Mara grade-led misspecified twin families, enforces `INV-008` pre-registration (`registered_ns < first_request_ns`, refusing late plans with `FMINE-REF-202`), evaluates multi-twin power envelopes and §37.3 early-kill rules, and emits deterministic NDJSON (all `INV-002` flags `false`) or Markdown. Writes nothing.
+- `review::{PACKET_SPEC_SCHEMA, REVIEW_KEY_SCHEMA, MAX_REVIEW_FILE_BYTES, SaltedReviewCommand, parse_salted_review_args, parse_packet_spec_toml, render_review_key_toml, parse_review_key_toml, run_salted_review}` (`bd-kftl.1`, `bd-kftl.2`; command `salted-review estimate|build-packet|verify-key ...`): computes exact Clopper–Pearson intervals via `fmine_gen::review::clopper_pearson` (`estimate`), builds reviewer-safe shuffled salted packets with OS entropy and isolated sealed `fmine.review-key.v1` TOML files (`build-packet`, refusing `--key-out` inside `--out-dir` and `basis-switch` seeds with `FMINE-REF-301` per `RISK-32`, and refusing overwrite of an existing key with `FMINE-REF-507`), and verifies sealed keys against BLAKE3 commitments (`verify-key`, refusing tamper with `FMINE-REF-505`).
 
 ## 12. Proof obligations
 - GATE-PLUMB-E4 (reference-class registry schema and completeness): `refclass::check_refclass`. Tests: `test_workspace_refclass_registry_passes_gate_plumb_e4`, `test_seeded_broken_refclass_registry_fails`.

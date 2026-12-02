@@ -375,6 +375,60 @@ fn main() -> ExitCode {
                 ExitCode::from(2)
             }
         },
+        "pilot-design" => match xtask::pilot::parse_pilot_design_args(&args[1..]) {
+            Ok(parsed) => match xtask::pilot::run_pilot_design(&root, &parsed) {
+                Ok(out) => {
+                    println!("{}", out.rendered);
+                    ExitCode::SUCCESS
+                }
+                Err(refusal) => {
+                    if parsed.format == xtask::pilot::PilotFormat::Json {
+                        println!("{}", xtask::pilot::refusal_to_json_line(&refusal));
+                    } else {
+                        eprintln!(
+                            "ERROR [pilot-design]: [{}] {} (fix: {})",
+                            refusal.code, refusal.what, refusal.fix
+                        );
+                    }
+                    ExitCode::from(2)
+                }
+            },
+            Err(msg) => {
+                eprintln!("{msg}");
+                ExitCode::from(2)
+            }
+        },
+        "salted-review" => match xtask::review::parse_salted_review_args(&args[1..]) {
+            Ok(parsed) => {
+                let json = matches!(
+                    parsed,
+                    xtask::review::SaltedReviewCommand::Estimate { json: true, .. }
+                        | xtask::review::SaltedReviewCommand::BuildPacket { json: true, .. }
+                        | xtask::review::SaltedReviewCommand::VerifyKey { json: true, .. }
+                );
+                match xtask::review::run_salted_review(&root, &parsed) {
+                    Ok(out) => {
+                        println!("{out}");
+                        ExitCode::SUCCESS
+                    }
+                    Err(refusal) => {
+                        if json {
+                            println!("{}", xtask::pilot::refusal_to_json_line(&refusal));
+                        } else {
+                            eprintln!(
+                                "ERROR [salted-review]: [{}] {} (fix: {})",
+                                refusal.code, refusal.what, refusal.fix
+                            );
+                        }
+                        ExitCode::from(2)
+                    }
+                }
+            }
+            Err(msg) => {
+                eprintln!("{msg}");
+                ExitCode::from(2)
+            }
+        },
         "check-all" => match xtask::check_all(&root) {
             Ok(report) => {
                 println!(

@@ -12,7 +12,9 @@ fmine-authz = { path = "../fmine-authz" }
 fmine-calib = { path = "../fmine-calib" }
 fmine-claim = { path = "../fmine-claim" }
 fmine-core = { path = "../fmine-core" }
+fmine-evidence = { path = "../fmine-evidence" }
 fmine-fa-bridge = { path = "../fmine-fa-bridge" }
+fmine-gen = { path = "../fmine-gen" }
 fmine-io = { path = "../fmine-io" }
 fmine-public = { path = "../fmine-public" }
 fmine-registry = { path = "../fmine-registry" }
@@ -20,8 +22,6 @@ fmine-time = { path = "../fmine-time" }
 
 [dev-dependencies]
 fmine-cli = { path = "../fmine-cli" }
-fmine-evidence = { path = "../fmine-evidence" }
-fmine-gen = { path = "../fmine-gen" }
 fmine-lp = { path = "../fmine-lp" }
 fmine-metrics = { path = "../fmine-metrics" }
 fmine-numerics = { path = "../fmine-numerics" }

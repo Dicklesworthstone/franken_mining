@@ -14,8 +14,10 @@ pub mod lifts;
 pub mod loc;
 pub mod oracle;
 pub mod overlay;
+pub mod pilot;
 pub mod refclass;
 pub mod refusals;
+pub mod review;
 pub mod sbom;
 pub mod verbs;
 
