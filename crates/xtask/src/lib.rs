@@ -1997,7 +1997,44 @@ mod tests {
         // fmine-prospect's lib, fourmile and portfolio modules.
         // FACT (63d70cf1, abcc436f): BD-244 adds six fmine-mcp modules and BD-245 adds seven
         // fmine-tui modules, including each binary entry point.
-        assert_eq!(report.bitwise_files, 211, "{report:?}");
+        // FACT (a02db98a, 4c94fe7e): subsequent BitwisePortable modules brought the workspace floor
+        // to 269. Verify both the monotonic floor and exact agreement with an independent walk of
+        // `//! Determinism: BitwisePortable` headers so check_det cannot silently drop or double-count
+        // modules while parallel additions never falsely fail the test.
+        fn walk_bitwise(dir: &Path) -> usize {
+            fs::read_dir(dir).map_or(0, |entries| {
+                entries
+                    .flatten()
+                    .map(|e| e.path())
+                    .map(|p| {
+                        if p.is_dir() {
+                            walk_bitwise(&p)
+                        } else if p.extension().is_some_and(|x| x == "rs") {
+                            let content = fs::read_to_string(&p).expect("read rs source");
+                            let is_bitwise = content.lines().find_map(|l| {
+                                l.trim_start()
+                                    .strip_prefix("//! Determinism:")
+                                    .and_then(|rest| rest.split_whitespace().next())
+                            }) == Some("BitwisePortable");
+                            usize::from(is_bitwise)
+                        } else {
+                            0
+                        }
+                    })
+                    .sum()
+            })
+        }
+        let expected_bitwise: usize = fs::read_dir(root.join("crates"))
+            .expect("crates/")
+            .flatten()
+            .filter(|e| e.file_name() != "xtask")
+            .map(|e| walk_bitwise(&e.path().join("src")))
+            .sum();
+        assert!(
+            report.bitwise_files >= 269,
+            "BitwisePortable floor regressed below 269: {report:?}"
+        );
+        assert_eq!(report.bitwise_files, expected_bitwise, "{report:?}");
     }
 
     /// A broken registry fails `check-all`, naming the file and line; the workspace's own registry passes.
