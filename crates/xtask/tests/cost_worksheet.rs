@@ -542,6 +542,236 @@ fn string_field<'a>(json: &'a str, field: &str) -> &'a str {
         .unwrap()
 }
 
+fn invented_cost_variant(id: &str, parent: &str, unit: &str, flags: &str) -> String {
+    format!(
+        "\n[[definition]]\nid = \"{id}\"\nfamily = \"all_in_cost\"\nunit = \"{unit}\"\n\
+         formula = \"invented cost-definition control\"\n\
+         source = \"invented arithmetic, no issuer claim\"\nevidence = \"E0\"\n\
+         extends = \"{parent}\"\n{flags}\n"
+    )
+}
+
+#[test]
+fn explicit_credit_location_prevents_double_subtraction_and_retains_excluded_evidence() {
+    let base = invented_cost_variant("cost.base@invented", "aisc@wgc-2018", "USD/oz", "");
+    let embedded = invented_cost_variant(
+        "cost.embedded@invented",
+        "cost.base@invented",
+        "USD/oz",
+        "byproduct_credit_location = \"inside_selling_costs\"",
+    );
+    let excluded = invented_cost_variant(
+        "cost.excluded@invented",
+        "cost.base@invented",
+        "USD/oz",
+        "byproduct_credit_location = \"excluded\"",
+    );
+    let registry = format!(
+        "{REGISTRY}{base}\n[[line]]\ndefinition = \"cost.base@invented\"\n\
+         item = \"selling_costs\"\nletter = \"net selling costs\"\n\
+         [[line]]\ndefinition = \"cost.base@invented\"\n\
+         item = \"accounting_deduction\"\nletter = \"non-credit deduction\"\n\
+         kind = \"deduction\"\n{embedded}{excluded}"
+    );
+    let separate = worksheet(&[
+        ("on_site_mining_costs", "1000"),
+        ("by_product_credits", "200"),
+        ("accounting_deduction", "100"),
+    ]);
+    let fixture = Fixture::new(&separate);
+    fs::write(fixture.0.join("registries/metrics.toml"), &registry).unwrap();
+    // Independent arithmetic: the same net costs are 1000 - 200 - 100 = 700 USD,
+    // whether the credit is supplied separately or already inside net selling costs.
+    let separate_result = fixture.ok("cost.base@invented");
+    assert_eq!(
+        string_field(&separate_result.payload_json, "usd_per_oz"),
+        "7"
+    );
+    let embedded_text = worksheet(&[
+        ("on_site_mining_costs", "1000"),
+        ("selling_costs", "-200"),
+        ("accounting_deduction", "100"),
+    ]);
+    fixture.write(&embedded_text);
+    let embedded_result = fixture.ok("cost.embedded@invented");
+    assert_eq!(
+        string_field(&embedded_result.payload_json, "numerator_usd"),
+        "700"
+    );
+    assert_eq!(
+        string_field(&embedded_result.payload_json, "usd_per_oz"),
+        "7"
+    );
+    assert!(
+        embedded_result
+            .payload_json
+            .contains("\"byproduct_credit_location\":\"inside_selling_costs\"")
+    );
+    assert!(
+        embedded_result
+            .payload_json
+            .contains("\"treatment\":\"deduction\"")
+    );
+    assert!(
+        embedded_result
+            .payload_json
+            .contains(&sha256(embedded_text.as_bytes()).to_hex())
+    );
+    assert!(
+        embedded_result
+            .payload_json
+            .contains(&sha256(registry.as_bytes()).to_hex())
+    );
+    assert_eq!(
+        fixture.ok("cost.embedded@invented").to_json(),
+        embedded_result.to_json()
+    );
+
+    fixture.write(&separate);
+    let double_credit = fixture.invoke("cost.embedded@invented");
+    assert_eq!(
+        double_credit.refusal.as_ref().unwrap().code,
+        "FMINE-REF-105"
+    );
+    assert_eq!(double_credit.payload_json, "null");
+    let excluded_result = fixture.ok("cost.excluded@invented");
+    // Excluding a credit never excludes an unrelated depreciation/reconciliation deduction.
+    assert_eq!(
+        string_field(&excluded_result.payload_json, "numerator_usd"),
+        "900"
+    );
+    assert_eq!(
+        string_field(&excluded_result.payload_json, "usd_per_oz"),
+        "9"
+    );
+    assert!(excluded_result.payload_json.contains(
+        "\"amount_minor\":\"2000000\",\"treatment\":\"excluded\",\"numerator_usd\":\"0\""
+    ));
+    fixture.write(&separate.replace("usd = \"200\"", "usd = \"201\""));
+    let changed_exclusion = fixture.ok("cost.excluded@invented");
+    assert_eq!(
+        string_field(&changed_exclusion.payload_json, "usd_per_oz"),
+        "9"
+    );
+    assert_ne!(
+        string_field(&changed_exclusion.payload_json, "digest"),
+        string_field(&excluded_result.payload_json, "digest")
+    );
+    assert!(
+        excluded_result
+            .rendered_markdown
+            .as_ref()
+            .unwrap()
+            .contains("by_product_credits")
+    );
+}
+
+#[test]
+fn produced_gold_and_copper_costs_keep_explicit_denominators_and_refuse_sales_substitution() {
+    let gold = invented_cost_variant(
+        "production.gold@invented",
+        "aisc@wgc-2018",
+        "USD/oz",
+        "per_oz_denominator = \"produced\"",
+    );
+    let copper = invented_cost_variant(
+        "production.copper@invented",
+        "c1.copper@barrick-q2-2026",
+        "USD/lb",
+        "per_oz_denominator = \"produced\"",
+    );
+    let co_product = invented_cost_variant(
+        "production.co_product@invented",
+        "aisc.co_product@wgc-2018",
+        "USD/oz",
+        "credit_basis = \"co_product\"\nper_oz_denominator = \"produced\"",
+    );
+    let registry = format!("{REGISTRY}{gold}{copper}{co_product}");
+    let gold_input = worksheet(&[
+        ("on_site_mining_costs", "1000"),
+        ("by_product_credits", "200"),
+    ])
+    .replace("ounces_sold = \"100\"", "ounces_produced = \"80\"");
+    let copper_input = worksheet(&[
+        ("cost_of_sales", "1000"),
+        ("depreciation_amortization_removed", "200"),
+        ("costs_allocated_to_by_products", "20"),
+    ])
+    .replace("ounces_sold = \"100\"", "pounds_produced = \"300\"");
+    let fixture = Fixture::new(&gold_input);
+    fs::write(fixture.0.join("registries/metrics.toml"), &registry).unwrap();
+    for (definition, input, quantity_key, quantity, rate_key, rate, label, sold_key) in [
+        (
+            "production.gold@invented",
+            &gold_input,
+            "ounces_produced",
+            "80",
+            "usd_per_oz",
+            "10",
+            "gold ounces produced",
+            "ounces_sold",
+        ),
+        (
+            "production.copper@invented",
+            &copper_input,
+            "pounds_produced",
+            "300",
+            "usd_per_lb",
+            "13/5",
+            "copper pounds produced",
+            "pounds_sold",
+        ),
+    ] {
+        fixture.write(input);
+        let result = fixture.ok(definition);
+        assert_eq!(string_field(&result.payload_json, quantity_key), quantity);
+        assert_eq!(string_field(&result.payload_json, rate_key), rate);
+        assert_eq!(
+            string_field(&result.payload_json, "per_oz_denominator"),
+            "produced"
+        );
+        assert!(
+            result
+                .payload_json
+                .contains(&sha256(input.as_bytes()).to_hex())
+        );
+        assert!(!result.payload_json.contains(&format!("\"{sold_key}\":")));
+        assert!(result.rendered_markdown.as_ref().unwrap().contains(label));
+        assert!(result.to_json().contains("\"execution_authorized\":false"));
+        assert_eq!(fixture.ok(definition).to_json(), result.to_json());
+        fixture.write(&input.replace(quantity_key, sold_key));
+        let refused = fixture.invoke(definition);
+        assert_eq!(refused.refusal.as_ref().unwrap().code, "FMINE-REF-105");
+        assert_eq!(refused.payload_json, "null");
+        fixture.write(&input.replace(
+            quantity_key,
+            &format!("{sold_key} = \"{quantity}\"\n{quantity_key}"),
+        ));
+        assert_eq!(
+            fixture.invoke(definition).refusal.unwrap().code,
+            "FMINE-REF-506"
+        );
+    }
+    fixture.write(&gold_input.replace("complete =", "gold_share = \"1/2\"\ncomplete ="));
+    let allocated = fixture.ok("production.co_product@invented");
+    assert_eq!(
+        string_field(&allocated.payload_json, "numerator_usd"),
+        "500"
+    );
+    assert_eq!(string_field(&allocated.payload_json, "usd_per_oz"), "25/4");
+    fixture.write(&gold_input);
+    assert_eq!(
+        fixture.invoke("aisc@wgc-2018").refusal.unwrap().code,
+        "FMINE-REF-105"
+    );
+    // Sales-linked royalties retain their sold-quantity identity. A production denominator
+    // does not establish how much gold was sold or authorize reuse of the sales adapter.
+    fixture.write(&PRICED_SALES.replace("ounces_sold =", "ounces_produced ="));
+    let refused = fixture.invoke("production.gold@invented");
+    assert_eq!(refused.refusal.as_ref().unwrap().code, "FMINE-REF-105");
+    assert_eq!(refused.payload_json, "null");
+}
+
 #[test]
 fn wgc_2018_splits_sustaining_costs_growth_and_leases_and_nets_distinct_credits() {
     // E875, WGC 2018 p.1 rows (k), (s), (u)–(x), (cc) and FAQ 19.
@@ -1346,6 +1576,37 @@ mod copper_waterfalls {
     }
 
     #[test]
+    fn valid_produced_costs_cannot_be_relabelled_as_a_sales_denominator_waterfall() {
+        let definition = "production.copper@invented";
+        let first = FIRST.replace("pounds_sold =", "pounds_produced =");
+        let later = LATER.replace("pounds_sold =", "pounds_produced =");
+        let fixture = fixture(&first, &later);
+        let registry = format!(
+            "{REGISTRY}{}",
+            invented_cost_variant(
+                definition,
+                C1,
+                "USD/lb",
+                "per_oz_denominator = \"produced\""
+            )
+        );
+        fs::write(fixture.0.join("registries/metrics.toml"), registry).unwrap();
+        fixture.ok(definition);
+        let mut later_cost = Fixture::args(definition);
+        later_cost[3] = LATER_PATH.into();
+        assert_eq!(invoke(&later_cost, &fixture.0).0.exit_code, 0);
+        let result = invoke(&args(definition), &fixture.0).0;
+        assert_eq!(result.refusal.as_ref().unwrap().code, "FMINE-REF-105");
+        assert_eq!(result.payload_json, "null");
+        assert!(result.rendered_markdown.is_none());
+        assert_eq!(fs::read_to_string(fixture.0.join(SOURCE)).unwrap(), first);
+        assert_eq!(
+            fs::read_to_string(fixture.0.join(LATER_PATH)).unwrap(),
+            later
+        );
+    }
+
+    #[test]
     fn mismatched_scopes_periods_units_and_definitions_refuse_without_a_bridge() {
         let fixture = fixture(FIRST, LATER);
         for changed in [
@@ -1403,6 +1664,7 @@ formula = "synthetic copper allocation control"
 source = "invented arithmetic, no issuer claim"
 evidence = "E0"
 credit_basis = "co_product"
+byproduct_credit_location = "excluded"
 extends = "c1.copper@barrick-q2-2026"
 "#;
         let first = FIRST.replace("complete =", "copper_share = \"1/2\"\ncomplete =");

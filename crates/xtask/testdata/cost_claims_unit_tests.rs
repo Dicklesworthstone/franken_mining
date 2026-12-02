@@ -1,5 +1,6 @@
 #[cfg(test)]
 mod tests {
+    use super::super::cost_per_sold_unit;
     use super::*;
     use fmine_claim::{Confidentiality, Representation, SpatialSupport, UuTerm};
     use fmine_core::anchor::SourceAnchor;
@@ -167,6 +168,287 @@ mod tests {
         assert_eq!(
             receipt.summary().contributions[0].treatment,
             Treatment::Excluded
+        );
+    }
+
+    #[test]
+    fn effective_cost_flags_rebind_the_rule_even_when_the_numeric_answer_is_unchanged() {
+        let registry = |location: &str, inventory: &str, denominator: &str| {
+            MetricRegistry::parse(&format!(
+                r#"schema = "fmine.metrics.v1"
+[[definition]]
+id = "cost@invented"
+family = "all_in_cost"
+unit = "USD/oz"
+formula = "invented semantics-only identity control"
+source = "invented arithmetic, no issuer claim"
+evidence = "E0"
+byproduct_credit_location = "{location}"
+includes_inventory_adjustments = "{inventory}"
+per_oz_denominator = "{denominator}"
+[[line]]
+definition = "cost@invented"
+item = "on_site_mining_costs"
+letter = "mining"
+[[excluded]]
+definition = "cost@invented"
+item = "income_tax"
+"#
+            ))
+            .unwrap()
+        };
+        let base = registry("separate_line", "true", "sold");
+        let rule = |registry: &MetricRegistry| {
+            leaf(CostValue::Rule {
+                definition: "cost@invented".into(),
+                definition_tag: definition_tag(registry, "cost@invented").unwrap(),
+                complete: true,
+            })
+        };
+        let original_inputs = vec![
+            rule(&base),
+            leaf(CostValue::SoldOunces(ExactQty::from_integer(100))),
+            line("on_site_mining_costs", 10_000_000),
+            line("income_tax", 1_230_000),
+        ];
+        let original = evaluate(&base, &original_inputs).unwrap();
+        assert_eq!(original.summary().usd_per_unit, ExactQty::from_integer(10));
+        for (location, inventory, denominator) in [
+            ("excluded", "true", "sold"),
+            ("separate_line", "false", "sold"),
+            ("separate_line", "undeclared", "sold"),
+            ("separate_line", "true", "produced"),
+        ] {
+            let changed_registry = registry(location, inventory, denominator);
+            // Unchanged IDs and amounts cannot make a previously bound Rule approve new semantics.
+            assert_eq!(
+                evaluate(&changed_registry, &original_inputs)
+                    .unwrap_err()
+                    .code,
+                "FMINE-REF-507"
+            );
+            let mut changed_inputs = original_inputs.clone();
+            changed_inputs[0] = rule(&changed_registry);
+            if denominator == "produced" {
+                changed_inputs[1] = leaf(CostValue::ProducedOunces(ExactQty::from_integer(100)));
+                assert_ne!(changed_inputs[1].claim_id, original_inputs[1].claim_id);
+            }
+            let changed = evaluate(&changed_registry, &changed_inputs).unwrap();
+            assert_eq!(
+                changed.summary().usd_per_unit,
+                original.summary().usd_per_unit
+            );
+            assert_ne!(
+                changed.summary().definition_tag,
+                original.summary().definition_tag
+            );
+            assert_ne!(changed.digest(), original.digest());
+            assert_ne!(changed.claim().claim_id, original.claim().claim_id);
+            assert_eq!(changed.inputs().len(), original.inputs().len());
+            assert_eq!(
+                changed.claim().parents.len(),
+                original.claim().parents.len()
+            );
+            assert_eq!(changed.claim().evidence, original.claim().evidence);
+            assert_eq!(
+                changed.claim().confidentiality(),
+                original.claim().confidentiality()
+            );
+            assert_eq!(
+                changed.summary().contributions[0].treatment,
+                Treatment::Excluded
+            );
+            changed.claim().check_id().unwrap();
+            let json = changed.to_json();
+            assert!(json.contains(&format!("\"byproduct_credit_location\":\"{location}\"")));
+            assert!(json.contains(&format!("\"per_oz_denominator\":\"{denominator}\"")));
+            assert!(json.contains(&format!(
+                "\"includes_inventory_adjustments\":{}",
+                if inventory == "undeclared" {
+                    "null"
+                } else {
+                    inventory
+                }
+            )));
+        }
+    }
+
+    #[test]
+    fn embedded_and_excluded_credits_use_the_selected_exact_treatment() {
+        use fmine_registry::metrics::ByproductCreditLocation;
+
+        let id = "aisc@wgc-2018";
+        let (mut registry, mut inputs) = worksheet(
+            id,
+            &[
+                ("on_site_mining_costs", 10_000_000),
+                ("by_product_credits", 2_000_000),
+            ],
+            100,
+        );
+        // Invented known answers: separate credits give (1000 - 200) / 100 = 8;
+        // excluded credits give 1000 / 100 = 10, retaining the original credit Claim.
+        assert_eq!(
+            evaluate(&registry, &inputs).unwrap().summary().usd_per_unit,
+            ExactQty::from_integer(8)
+        );
+        for (location, expected) in [
+            (ByproductCreditLocation::Excluded, Some(10)),
+            (ByproductCreditLocation::InsideSellingCosts, None),
+        ] {
+            registry
+                .definitions
+                .iter_mut()
+                .find(|d| d.id == id)
+                .unwrap()
+                .byproduct_credit_location = Some(location);
+            inputs[0] = leaf(CostValue::Rule {
+                definition: id.into(),
+                definition_tag: definition_tag(&registry, id).unwrap(),
+                complete: true,
+            });
+            if let Some(expected) = expected {
+                let receipt = evaluate(&registry, &inputs).unwrap();
+                assert_eq!(
+                    receipt.summary().usd_per_unit,
+                    ExactQty::from_integer(expected)
+                );
+                assert_eq!(receipt.claim().parents.len(), inputs.len());
+                let credit = receipt
+                    .summary()
+                    .contributions
+                    .iter()
+                    .find(|c| c.item == "by_product_credits")
+                    .unwrap();
+                assert_eq!(
+                    (credit.treatment, credit.numerator_usd),
+                    (Treatment::Excluded, ZERO)
+                );
+            } else {
+                assert_eq!(
+                    evaluate(&registry, &inputs).unwrap_err().code,
+                    "FMINE-REF-105"
+                );
+            }
+        }
+        // The supplied net cost already contains the credit; it enters exactly once.
+        let embedded = vec![
+            inputs[0].clone(),
+            inputs[1].clone(),
+            line("on_site_mining_costs", 8_000_000),
+        ];
+        assert_eq!(
+            evaluate(&registry, &embedded)
+                .unwrap()
+                .summary()
+                .usd_per_unit,
+            ExactQty::from_integer(8)
+        );
+    }
+
+    #[test]
+    fn produced_costs_preserve_metal_basis_and_the_legacy_sold_boundary() {
+        use fmine_registry::metrics::PerOzDenominator;
+
+        for (id, unit, quantity, item, expected) in [
+            (
+                "aisc@wgc-2018",
+                CostUnit::GoldOunceProduced,
+                CostValue::ProducedOunces(ExactQty::from_integer(80)),
+                "on_site_mining_costs",
+                ExactQty::from_integer(10),
+            ),
+            (
+                "c1.copper@barrick-q2-2026",
+                CostUnit::CopperPoundProduced,
+                CostValue::ProducedPounds(ExactQty::from_integer(300)),
+                "cost_of_sales",
+                ExactQty::new(8, 3).unwrap(),
+            ),
+        ] {
+            // The altered definition is an invented control, not an issuer restatement.
+            let mut registry = super::super::bundled_registry().unwrap();
+            registry
+                .definitions
+                .iter_mut()
+                .find(|d| d.id == id)
+                .unwrap()
+                .per_oz_denominator = Some(PerOzDenominator::Produced);
+            let inputs = vec![
+                leaf(CostValue::Rule {
+                    definition: id.into(),
+                    definition_tag: definition_tag(&registry, id).unwrap(),
+                    complete: true,
+                }),
+                leaf(quantity),
+                line(item, 8_000_000),
+            ];
+            let receipt = evaluate(&registry, &inputs).unwrap();
+            assert_eq!(receipt.summary().unit, unit);
+            assert_eq!(receipt.summary().usd_per_unit, expected);
+            assert_eq!(
+                receipt.summary().semantics.per_oz_denominator,
+                PerOzDenominator::Produced
+            );
+            let raw = [CostLine {
+                item: item.into(),
+                usd: ExactQty::from_integer(800),
+            }];
+            assert!(matches!(
+                cost_per_sold_unit(&registry, id, &raw, unit, ONE, None),
+                Err(MetricFailure::DenominatorMismatch { .. })
+            ));
+            let mut wrong = inputs;
+            wrong[1] = leaf(if unit == CostUnit::GoldOunceProduced {
+                CostValue::SoldOunces(ExactQty::from_integer(80))
+            } else {
+                CostValue::SoldPounds(ExactQty::from_integer(300))
+            });
+            assert_eq!(
+                evaluate(&registry, &wrong).unwrap_err().code,
+                "FMINE-REF-105"
+            );
+        }
+    }
+
+    #[test]
+    fn inherited_co_product_costs_keep_the_required_allocation() {
+        let id = "co_product_child@invented";
+        let registry = MetricRegistry::parse(&format!(
+            "{}\n[[definition]]\nid = \"{id}\"\nfamily = \"all_in_cost\"\n\
+             unit = \"USD/oz\"\nformula = \"invented inherited co-product control\"\n\
+             source = \"synthetic arithmetic\"\nevidence = \"E0\"\n\
+             extends = \"aisc.co_product@wgc-2018\"\n",
+            include_str!("../../../registries/metrics.toml")
+        ))
+        .unwrap();
+        let mut inputs = vec![
+            leaf(CostValue::Rule {
+                definition: id.into(),
+                definition_tag: definition_tag(&registry, id).unwrap(),
+                complete: true,
+            }),
+            leaf(CostValue::SoldOunces(ExactQty::from_integer(100))),
+            line("on_site_mining_costs", 10_000_000),
+            line("by_product_credits", 2_000_000),
+        ];
+        assert_eq!(
+            evaluate(&registry, &inputs).unwrap_err().code,
+            "FMINE-REF-105"
+        );
+        inputs.push(leaf(CostValue::GoldShare(ExactQty::new(1, 2).unwrap())));
+        let receipt = evaluate(&registry, &inputs).unwrap();
+        // Co-product accounting allocates gross 1000 USD; it does not net the 200 USD credit.
+        assert_eq!(receipt.summary().numerator_usd, ExactQty::from_integer(500));
+        assert_eq!(receipt.summary().usd_per_unit, ExactQty::from_integer(5));
+        assert!(
+            receipt
+                .summary()
+                .contributions
+                .iter()
+                .any(|c| c.item == "by_product_credits"
+                    && c.treatment == Treatment::Excluded
+                    && c.numerator_usd == ZERO)
         );
     }
 
@@ -339,7 +621,7 @@ mod tests {
             let (reg, mut inputs) = copper_worksheet(id);
             let receipt = evaluate(&reg, &inputs).unwrap();
             assert_eq!(receipt.summary().unit, CostUnit::CopperPoundSold);
-            assert_eq!(receipt.summary().quantity_sold, ExactQty::from_integer(400));
+            assert_eq!(receipt.summary().quantity, ExactQty::from_integer(400));
             assert_eq!(
                 receipt.summary().numerator_usd,
                 ExactQty::from_integer(numerator)
@@ -437,6 +719,8 @@ mod tests {
         let mut definition = reg.definition(id).unwrap().clone();
         definition.id = "copper.allocated@invented".into();
         definition.credit_basis = CreditBasis::CoProduct;
+        definition.byproduct_credit_location =
+            Some(fmine_registry::metrics::ByproductCreditLocation::Excluded);
         definition.extends = vec![id.into()];
         reg.definitions.push(definition);
         inputs[0] = leaf(CostValue::Rule {

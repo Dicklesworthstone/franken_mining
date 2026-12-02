@@ -57,7 +57,7 @@ impl PricedSale {
         if unit != CostUnit::GoldOunceSold {
             return Err(bad(
                 RefusalCode::BasisMismatch105,
-                "gross-sale royalty and by-product credit mappings require a gold cost worksheet",
+                "gross-sale royalty and by-product credit mappings require a gold cost worksheet on sold ounces",
             ));
         }
         if self.metal == Metal::Gold

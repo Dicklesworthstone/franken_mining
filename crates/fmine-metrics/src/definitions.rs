@@ -1,4 +1,4 @@
-//! Cost per explicitly typed sold unit and project classification (BD-060/BD-061, plan §21.6).
+//! Cost per explicitly typed sold or produced unit and project classification (BD-060/061/273, §21.6).
 //! Determinism: DeterministicPerIsa (exact rationals throughout; `PriceDeck` hands floats on to `compute_geo`).
 //!
 //! `registries/metrics.toml` decides what counts: a line it does not name is refused, so a new kind of cost cannot
@@ -8,7 +8,10 @@
 use std::fmt;
 
 use fmine_registry::RegistryError;
-use fmine_registry::metrics::{CreditBasis, LineKind, MetricFamily, MetricRegistry, ProjectTest};
+use fmine_registry::metrics::{
+    ByproductCreditLocation, CostSemantics, CreditBasis, LineKind, MetricFamily, MetricRegistry,
+    PerOzDenominator, ProjectTest,
+};
 use fmine_units::{ExactQty, UnitsError};
 
 pub mod capital_return;
@@ -47,7 +50,16 @@ pub enum MetricFailure {
     },
     NonPositiveOunces,
     NonPositiveSoldQuantity,
+    NonPositiveQuantity,
     NegativeDeduction(String),
+    UndeclaredCostSemantics(String),
+    DenominatorMismatch {
+        definition: String,
+        expected: PerOzDenominator,
+        supplied: PerOzDenominator,
+    },
+    /// A separately supplied credit cannot also be embedded in the supplied selling costs.
+    EmbeddedCreditSupplied(String),
     UnitMismatch {
         definition: String,
         expected: String,
@@ -77,9 +89,25 @@ impl fmt::Display for MetricFailure {
             }
             Self::NonPositiveOunces => write!(f, "ounces sold must be positive"),
             Self::NonPositiveSoldQuantity => write!(f, "sold quantity must be positive"),
+            Self::NonPositiveQuantity => write!(f, "denominator quantity must be positive"),
             Self::NegativeDeduction(item) => {
                 write!(f, "{item}: credits and deductions must be nonnegative")
             }
+            Self::UndeclaredCostSemantics(detail) => write!(f, "cost definition: {detail}"),
+            Self::DenominatorMismatch {
+                definition,
+                expected,
+                supplied,
+            } => write!(
+                f,
+                "{definition} requires {} units, supplied {} units; no implicit inventory conversion",
+                expected.as_str(),
+                supplied.as_str()
+            ),
+            Self::EmbeddedCreditSupplied(item) => write!(
+                f,
+                "{item}: by-product credits are already inside selling costs; a separate credit would count them twice"
+            ),
             Self::UnitMismatch {
                 definition,
                 expected,
@@ -120,19 +148,21 @@ pub struct AllInCost {
     pub left_out: Vec<String>,
 }
 
-/// A cost denominator names both the metal and the sold basis. No conversion is implicit.
+/// A cost denominator names both the metal and the inventory basis. No conversion is implicit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CostUnit {
     GoldOunceSold,
     CopperPoundSold,
+    GoldOunceProduced,
+    CopperPoundProduced,
 }
 
 impl CostUnit {
     #[must_use]
     pub const fn rate_unit(self) -> &'static str {
         match self {
-            Self::GoldOunceSold => "USD/oz",
-            Self::CopperPoundSold => "USD/lb",
+            Self::GoldOunceSold | Self::GoldOunceProduced => "USD/oz",
+            Self::CopperPoundSold | Self::CopperPoundProduced => "USD/lb",
         }
     }
 
@@ -141,6 +171,24 @@ impl CostUnit {
         match self {
             Self::GoldOunceSold => "gold ounces sold",
             Self::CopperPoundSold => "copper pounds sold",
+            Self::GoldOunceProduced => "gold ounces produced",
+            Self::CopperPoundProduced => "copper pounds produced",
+        }
+    }
+
+    #[must_use]
+    pub const fn denominator(self) -> PerOzDenominator {
+        match self {
+            Self::GoldOunceSold | Self::CopperPoundSold => PerOzDenominator::Sold,
+            Self::GoldOunceProduced | Self::CopperPoundProduced => PerOzDenominator::Produced,
+        }
+    }
+
+    #[must_use]
+    pub const fn metal(self) -> &'static str {
+        match self {
+            Self::GoldOunceSold | Self::GoldOunceProduced => "gold",
+            Self::CopperPoundSold | Self::CopperPoundProduced => "copper",
         }
     }
 }
@@ -151,6 +199,7 @@ pub struct UnitCost {
     pub definition: String,
     pub superseded_by: Option<String>,
     pub unit: CostUnit,
+    pub semantics: CostSemantics,
     pub usd_per_unit: ExactQty,
     pub counted: Vec<String>,
     pub left_out: Vec<String>,
@@ -188,15 +237,38 @@ pub fn all_in_cost_per_oz(
     })
 }
 
-/// The same registered-line calculation for gold and copper, plans and actuals.
-/// Amounts and completeness are supplied evidence; the kernel neither classifies accounts nor
-/// rescales an attributable amount. The optional allocation is for the named primary metal.
+/// The sold-unit entry point never admits produced quantities or produced-basis definitions.
 pub fn cost_per_sold_unit(
     reg: &MetricRegistry,
     id: &str,
     lines: &[CostLine],
     unit: CostUnit,
     quantity_sold: ExactQty,
+    primary_metal_share: Option<ExactQty>,
+) -> Result<UnitCost, MetricFailure> {
+    if unit.denominator() != PerOzDenominator::Sold {
+        return Err(MetricFailure::DenominatorMismatch {
+            definition: id.into(),
+            expected: PerOzDenominator::Sold,
+            supplied: unit.denominator(),
+        });
+    }
+    cost_per_unit(reg, id, lines, unit, quantity_sold, primary_metal_share).map_err(|e| match e {
+        MetricFailure::NonPositiveQuantity => MetricFailure::NonPositiveSoldQuantity,
+        other => other,
+    })
+}
+
+/// The same registered-line calculation for gold and copper, plans and actuals.
+/// Amounts, inventory treatment and completeness are supplied evidence; the kernel neither
+/// classifies accounts nor converts produced units to sales. Credits already inside selling costs
+/// cannot also enter as separate credit lines. The allocation, when required, names the primary metal.
+pub fn cost_per_unit(
+    reg: &MetricRegistry,
+    id: &str,
+    lines: &[CostLine],
+    unit: CostUnit,
+    quantity: ExactQty,
     primary_metal_share: Option<ExactQty>,
 ) -> Result<UnitCost, MetricFailure> {
     let def = reg
@@ -212,8 +284,18 @@ pub fn cost_per_sold_unit(
             supplied: unit.rate_unit().into(),
         });
     }
-    if quantity_sold.signum() <= 0 {
-        return Err(MetricFailure::NonPositiveSoldQuantity);
+    let semantics = reg
+        .cost_semantics(id)
+        .map_err(|error| MetricFailure::UndeclaredCostSemantics(error.to_string()))?;
+    if semantics.per_oz_denominator != unit.denominator() {
+        return Err(MetricFailure::DenominatorMismatch {
+            definition: id.into(),
+            expected: semantics.per_oz_denominator,
+            supplied: unit.denominator(),
+        });
+    }
+    if quantity.signum() <= 0 {
+        return Err(MetricFailure::NonPositiveQuantity);
     }
     let co_product = def.credit_basis == CreditBasis::CoProduct;
     let share = match (co_product, primary_metal_share) {
@@ -243,7 +325,17 @@ pub fn cost_per_sold_unit(
                 total = total.checked_add(line.usd)?;
                 counted.push(line.item.clone());
             }
-            Some(LineKind::Credit) if co_product => left_out.push(line.item.clone()),
+            Some(LineKind::Credit)
+                if semantics.byproduct_credit_location == ByproductCreditLocation::Excluded =>
+            {
+                left_out.push(line.item.clone());
+            }
+            Some(LineKind::Credit)
+                if semantics.byproduct_credit_location
+                    == ByproductCreditLocation::InsideSellingCosts =>
+            {
+                return Err(MetricFailure::EmbeddedCreditSupplied(line.item.clone()));
+            }
             Some(LineKind::Credit | LineKind::Deduction) => {
                 total = total.checked_sub(line.usd)?;
                 counted.push(line.item.clone());
@@ -261,7 +353,8 @@ pub fn cost_per_sold_unit(
         definition: id.to_string(),
         superseded_by: reg.superseded_by(id).map(str::to_string),
         unit,
-        usd_per_unit: total.checked_mul(share)?.checked_div(quantity_sold)?,
+        semantics,
+        usd_per_unit: total.checked_mul(share)?.checked_div(quantity)?,
         counted,
         left_out,
     })

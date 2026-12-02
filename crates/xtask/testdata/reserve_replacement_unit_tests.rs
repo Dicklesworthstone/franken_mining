@@ -69,6 +69,9 @@ fn fixture(net: [&str; 3], depletion: [&str; 3]) -> Fixture {
         source: "Synthetic definition".into(),
         evidence: "synthetic".into(),
         credit_basis: CreditBasis::ByProduct,
+        byproduct_credit_location: None,
+        includes_inventory_adjustments: None,
+        per_oz_denominator: None,
         extends: Vec::new(),
         supersedes: None,
     };

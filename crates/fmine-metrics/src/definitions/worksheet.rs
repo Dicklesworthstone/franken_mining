@@ -190,6 +190,8 @@ fn evaluate_inner(
             "ownership_share",
             "ounces_sold",
             "pounds_sold",
+            "ounces_produced",
+            "pounds_produced",
             "gold_share",
             "copper_share",
         ],
@@ -230,17 +232,28 @@ fn evaluate_inner(
         basis: get(&top, "basis")?.0.into(),
     };
     let mut values = Vec::new();
-    match (top.get("ounces_sold"), top.get("pounds_sold")) {
-        (Some((sold, line)), None) => {
+    match (
+        top.get("ounces_sold"),
+        top.get("pounds_sold"),
+        top.get("ounces_produced"),
+        top.get("pounds_produced"),
+    ) {
+        (Some((sold, line)), None, None, None) => {
             values.push((CostValue::SoldOunces(quantity(sold, *line)?), *line));
         }
-        (None, Some((sold, line))) => {
+        (None, Some((sold, line)), None, None) => {
             values.push((CostValue::SoldPounds(quantity(sold, *line)?), *line));
+        }
+        (None, None, Some((produced, line)), None) => {
+            values.push((CostValue::ProducedOunces(quantity(produced, *line)?), *line));
+        }
+        (None, None, None, Some((produced, line))) => {
+            values.push((CostValue::ProducedPounds(quantity(produced, *line)?), *line));
         }
         _ => {
             return Err(bad(
                 1,
-                "declare exactly one of ounces_sold (gold) or pounds_sold (copper)",
+                "declare exactly one denominator: ounces_sold, pounds_sold, ounces_produced or pounds_produced",
             ));
         }
     }
@@ -613,6 +626,18 @@ fn input_json(input: &CostInput) -> String {
         CostValue::SoldPounds(q) => {
             format!("{{\"kind\":\"pounds_sold\",\"value\":{}}}", js(&qty(*q)))
         }
+        CostValue::ProducedOunces(q) => {
+            format!(
+                "{{\"kind\":\"ounces_produced\",\"value\":{}}}",
+                js(&qty(*q))
+            )
+        }
+        CostValue::ProducedPounds(q) => {
+            format!(
+                "{{\"kind\":\"pounds_produced\",\"value\":{}}}",
+                js(&qty(*q))
+            )
+        }
         CostValue::CopperShare(q) => {
             format!("{{\"kind\":\"copper_share\",\"value\":{}}}", js(&qty(*q)))
         }
@@ -643,6 +668,8 @@ impl CostReceipt {
         let (quantity_key, share_key, rate_key) = match s.unit {
             CostUnit::GoldOunceSold => ("ounces_sold", "gold_share", "usd_per_oz"),
             CostUnit::CopperPoundSold => ("pounds_sold", "copper_share", "usd_per_lb"),
+            CostUnit::GoldOunceProduced => ("ounces_produced", "gold_share", "usd_per_oz"),
+            CostUnit::CopperPoundProduced => ("pounds_produced", "copper_share", "usd_per_lb"),
         };
         let projects = if s.project_classifications.is_empty() {
             String::new()
@@ -661,7 +688,7 @@ impl CostReceipt {
             )
         };
         let summary = format!(
-            "{{\"scope\":{},\"definition\":{},\"definition_tag\":{},\"superseded_by\":{},\"declared_complete\":{},\"currency\":\"USD\",\"numerator_usd\":{},\"{quantity_key}\":{},\"{share_key}\":{},\"{rate_key}\":{},\"contributions\":[{contributions}]{projects}{sales}}}",
+            "{{\"scope\":{},\"definition\":{},\"definition_tag\":{},\"superseded_by\":{},\"declared_complete\":{},\"byproduct_credit_location\":{},\"includes_inventory_adjustments\":{},\"per_oz_denominator\":{},\"currency\":\"USD\",\"numerator_usd\":{},\"{quantity_key}\":{},\"{share_key}\":{},\"{rate_key}\":{},\"contributions\":[{contributions}]{projects}{sales}}}",
             scope_json(&s.scope),
             js(&s.definition),
             js(&s.definition_tag),
@@ -669,8 +696,13 @@ impl CostReceipt {
                 .as_ref()
                 .map_or_else(|| "null".into(), |id| js(id)),
             s.declared_complete,
+            js(s.semantics.byproduct_credit_location.as_str()),
+            s.semantics
+                .includes_inventory_adjustments
+                .map_or_else(|| "null".into(), |included| included.to_string()),
+            js(s.semantics.per_oz_denominator.as_str()),
             js(&qty(s.numerator_usd)),
-            js(&qty(s.quantity_sold)),
+            js(&qty(s.quantity)),
             s.primary_metal_share
                 .map_or_else(|| "null".into(), |q| js(&qty(q))),
             js(&qty(s.usd_per_unit))
@@ -703,7 +735,7 @@ impl CostReceipt {
             Ownership::Attributable { share } => format!("attributable {}", qty(share)),
         };
         let mut out = format!(
-            "# Declared cost worksheet\n\n{} / {} — {} months {}–{}, {}.\n\nBasis: {}.\n\n**{} {} sold**, under `{}`.\n\nNumerator: {} USD; denominator: {} {}.\n\n",
+            "# Declared cost worksheet\n\n{} / {} — {} months {}–{}, {}.\n\nBasis: {}.\n\n**{} {} {}**, under `{}`.\n\nNumerator: {} USD; denominator: {} {}.\n\nBy-product credit location: {}. Inventory adjustments: {}.\n\n",
             text(&s.scope.issuer),
             text(&s.scope.subject),
             s.scope.period.year,
@@ -713,19 +745,23 @@ impl CostReceipt {
             text(&s.scope.basis),
             qty(s.usd_per_unit),
             s.unit.rate_unit(),
+            s.unit.denominator().as_str(),
             text(&s.definition),
             qty(s.numerator_usd),
-            qty(s.quantity_sold),
-            s.unit.quantity_label()
+            qty(s.quantity),
+            s.unit.quantity_label(),
+            s.semantics.byproduct_credit_location.as_str(),
+            match s.semantics.includes_inventory_adjustments {
+                Some(true) => "included",
+                Some(false) => "excluded",
+                None => "undeclared; no inventory-treatment comparability established",
+            }
         );
         if let Some(share) = s.primary_metal_share {
             let _ = writeln!(
                 out,
                 "Declared co-product {} allocation: {}.\n",
-                match s.unit {
-                    CostUnit::GoldOunceSold => "gold",
-                    CostUnit::CopperPoundSold => "copper",
-                },
+                s.unit.metal(),
                 qty(share)
             );
         }

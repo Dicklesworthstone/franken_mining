@@ -8,6 +8,9 @@
 #   read from the PDF itself. Letters below are that table's. (l) is a subtotal and (s) is AISC, so neither is a line.
 # - wgc-2018 uses the shared 2013 rows and adds the treatments in the November 2018 table and FAQs (E853, E875).
 # `extends` is a space-separated list of parents. A line in a child overrides an exclusion in a parent.
+# Definition flags (BD-273) inherit independently from their most-specific declarations. Sold and
+# produced denominators never interchange. Inventory treatment may be explicitly "undeclared";
+# that is not an exclusion, an inclusion or evidence that two accounting definitions are comparable.
 
 schema = "fmine.metrics.v1"
 
@@ -18,6 +21,9 @@ unit = "USD/oz"
 formula = "sum of the lines below, net of by-product credits, per gold ounce sold"
 source = "WGC Guidance Note on Non-GAAP Metrics, 26 June 2013, table and notes 1-5"
 evidence = "E853"
+byproduct_credit_location = "separate_line"
+includes_inventory_adjustments = "true"
+per_oz_denominator = "sold"
 
 [[definition]]
 id = "aic@wgc-2013"
@@ -56,6 +62,7 @@ formula = "total lines without credits, times the gold share of the issuer's sta
 source = "WGC guidance page, 2018 FAQ 13: separate metrics need the allocation method disclosed and reconciled"
 evidence = "E853"
 credit_basis = "co_product"
+byproduct_credit_location = "excluded"
 extends = "aisc@wgc-2018"
 
 [[definition]]
@@ -351,7 +358,11 @@ item = "discontinued_operations"
 # read 2026-11-07. E107 locates the filed reconciliations; C1 corpus section 3.2 records Endnote A8.
 # DESIGN: these are table-line rules, not WGC gold rules. Inputs already share their stated ownership
 # basis. The two royalty rows are separate assertions: the C1 deduction and the AISC add-back.
-# Unlisted nonroutine charges and inventory adjustments refuse: no addition to cost of sales is inferred.
+# Unlisted separately supplied nonroutine charges and inventory adjustments refuse: no addition to
+# cost of sales is inferred. The cited C1 table does not establish its complete inventory treatment;
+# retain that unknown. The accompanying AISC definition explicitly includes inventory NRV write-downs.
+# Source checked 2026-12-01: the same issuer URL, "C1 cash costs per pound and All-in sustaining costs
+# per pound", definition paragraph and "Pounds sold - attributable basis" table row.
 [[definition]]
 id = "c1.copper@barrick-q2-2026"
 family = "cash_cost"
@@ -359,6 +370,9 @@ unit = "USD/lb"
 formula = "cost of sales less depreciation and royalties, plus treatment/refining and equity-method C1, less by-product allocations, per attributable copper pound sold"
 source = "Barrick Q2 2026 results, Copper Cost of Sales to C1/AISC reconciliation; https://www.barrick.com/English/news/news-details/2026/q2-2026-results/default.aspx"
 evidence = "E107"
+byproduct_credit_location = "separate_line"
+includes_inventory_adjustments = "undeclared"
+per_oz_denominator = "sold"
 
 [[definition]]
 id = "aisc.copper@barrick-q2-2026"
@@ -367,6 +381,7 @@ unit = "USD/lb"
 formula = "C1 plus the table's sustaining capital/leases, G&A, reclamation, exploration and royalties, per attributable copper pound sold"
 source = "Barrick Q2 2026 results, disclosed Copper Cost of Sales to C1/AISC reconciliation lines; https://www.barrick.com/English/news/news-details/2026/q2-2026-results/default.aspx"
 evidence = "E107"
+includes_inventory_adjustments = "true"
 extends = "c1.copper@barrick-q2-2026"
 
 [[line]]

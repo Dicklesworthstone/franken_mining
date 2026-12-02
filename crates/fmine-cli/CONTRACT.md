@@ -7,6 +7,15 @@ The `fmine` CLI binary and command-execution library (`WP-06`, `BD-111`–`BD-11
 - **Layer:** U
 - **Subsystem:** Adit
 
+- DESIGN (BD-273, plan §21.6). `metrics cost` admits exactly one explicit gold-ounce or copper-pound
+  denominator, sold or produced, and requires it to match the selected definition. JSON and Markdown
+  retain the effective inherited credit location, inventory treatment and quantity basis. Embedded
+  by-product credits cannot also enter as separate credit lines; excluded credits remain visible with
+  zero contribution. Undeclared inventory treatment remains `null`, not an inferred exclusion. Source
+  hashes, Claim ancestry and definition digests bind these semantics. Existing copper sales waterfalls
+  and price-linked gold sales remain sold-only. These are conditional cost calculations, not an
+  accounting completeness review or permission to compare unknown inventory treatments.
+
 - DESIGN (BD-329.S2). `check citations <payload.json>` audits a bounded saved JSON payload, or the
   object payload of an `fmine.env.v1` envelope, with `fmine_public::citation::uncited`. Its exact input
   bytes are SHA-256 bound. A clean structural audit exits zero; malformed JSON, naked numbers and

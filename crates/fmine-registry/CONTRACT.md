@@ -18,12 +18,29 @@ Validated `RegistryCatalog`, `SiteCalendars`, `MetricRegistry`, `SourcesRegistry
 ## 4. Invariants
 - DESIGN (BD-060/BD-061): `metrics` admits cash-cost definitions alongside all-in cost and distinguishes
   by-product credits from mandatory reconciliation deductions. Cost definitions require USD/oz or USD/lb
-  on an explicit sold basis; inherited cost definitions must use the same unit. The bundled copper C1/AISC
+  on an explicit sold or produced basis; inherited cost definitions must use the same unit. The bundled copper C1/AISC
   rules name the Q2 2026 issuer reconciliation lines, without embedding issuer amounts.
   Explicit descendant line declarations override ancestors even through shared inheritance paths.
   Differing declarations from incomparable parents refuse unless a descendant explicitly resolves the item;
   identical declarations coalesce once. Parent order never selects a cost, credit or deduction treatment.
   The existing inclusion rule remains: a registered line in the family takes precedence over exclusions.
+- DESIGN (BD-273): cost definitions explicitly declare or inherit `byproduct_credit_location`
+  (`separate_line`, `inside_selling_costs`, `excluded`) and `per_oz_denominator` (`sold`, `produced`).
+  The latter names the quantity basis for both gold ounces and copper pounds. The optional quoted
+  `includes_inventory_adjustments` value is `true`, `false` or `undeclared`; absence throughout ancestry
+  and explicit `undeclared` both resolve to unknown, never false. A declaration overrides ancestors for
+  that field only, including through diamonds; differing incomparable declarations require an explicit
+  descendant choice, and parent order cannot choose a treatment. Unknown definition fields, malformed
+  flags, missing effective denominator/credit treatment, and flags on non-cost definitions refuse.
+  `credit_basis` also inherits by the most-specific declaration; it defaults to by-product only when
+  no ancestor declares a basis. The public field holds the resolved basis, so deriving a co-product
+  recipe cannot silently remove its allocation requirement. Conflicting incomparable bases refuse.
+  Co-product allocation requires explicit excluded credits. `MetricRegistry::cost_semantics` also rejects
+  caller-edited duplicate definitions, missing parents and cycles. WGC rows retain the source's sold
+  denominator, separate credits and sales-basis inventory adjustments (E853/E875). The cited copper
+  AISC definition states inclusion of inventory NRV write-downs; C1's treatment remains undeclared.
+  Flags do not authenticate source accounts or infer additional numerator lines. Downstream arithmetic
+  owns matching physical quantities and prevention of double counting embedded credits.
 - `sources::HtmlSourceRow`, `SourcesRegistry::html_sources` (BD-057/BD-059): optional `[[html]]` rows
   register HTML filings separately from workbook and PDF sources. Required fields are a bare `.html` or
   `.htm` `file`, `release` (`YYYYQn`), HTTPS `url`, registered `url_basis`, calendar `published_at`, cited
@@ -234,7 +251,7 @@ Read-only TOML subset validation for the workspace registries; never mutates reg
 ## 11. Public API
 - `RegistryCatalog::load_from_root`, `RegistryError`
 - `calendars::{load_site_calendars, parse_site_calendars, SiteCalendars}`
-- `metrics::{MetricRegistry, ReserveMetal, ReserveReplacementRule}`
+- `metrics::{MetricRegistry, CostSemantics, ByproductCreditLocation, PerOzDenominator, ReserveMetal, ReserveReplacementRule}`
 - `sources::{SourcesRegistry, HtmlSourceRow}`
 - `reserve_replacement::{parse_replacement_registry, ReplacementRegistry}`
 - `table_identities::{parse_table_identities, load_table_identities, TableIdentityRegistry, TableIdentity, Term, Replacement, CostRate, IdentityKind, TermRole}`

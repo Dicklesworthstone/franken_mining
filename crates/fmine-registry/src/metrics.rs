@@ -33,6 +33,51 @@ pub enum CreditBasis {
     CoProduct,
 }
 
+/// Where the selected cost definition accounts for secondary-metal credits (BD-273).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ByproductCreditLocation {
+    SeparateLine,
+    InsideSellingCosts,
+    Excluded,
+}
+
+impl ByproductCreditLocation {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::SeparateLine => "separate_line",
+            Self::InsideSellingCosts => "inside_selling_costs",
+            Self::Excluded => "excluded",
+        }
+    }
+}
+
+/// Physical quantity used by a unit-cost definition, for either ounces or pounds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PerOzDenominator {
+    Produced,
+    Sold,
+}
+
+impl PerOzDenominator {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Produced => "produced",
+            Self::Sold => "sold",
+        }
+    }
+}
+
+/// Effective declared treatment after resolving cost-definition inheritance.
+/// Unknown inventory treatment is retained; it cannot establish comparable accounting definitions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CostSemantics {
+    pub byproduct_credit_location: ByproductCreditLocation,
+    pub includes_inventory_adjustments: Option<bool>,
+    pub per_oz_denominator: PerOzDenominator,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LineKind {
     Cost,
@@ -58,7 +103,16 @@ pub struct MetricDefinition {
     pub formula: String,
     pub source: String,
     pub evidence: String,
+    /// Effective allocation basis, resolved during parsing from the most-specific declarations.
+    /// Only an ancestry with no declaration defaults to by-product accounting.
     pub credit_basis: CreditBasis,
+    /// Absent declarations inherit; they never default to a particular credit treatment.
+    pub byproduct_credit_location: Option<ByproductCreditLocation>,
+    /// `None` inherits, `Some(None)` explicitly leaves treatment undeclared, and the inner bool
+    /// states inclusion/exclusion. Absence throughout the ancestry remains unknown.
+    pub includes_inventory_adjustments: Option<Option<bool>>,
+    /// Absent declarations inherit; the unit string alone cannot imply sold or produced.
+    pub per_oz_denominator: Option<PerOzDenominator>,
     pub extends: Vec<String>,
     pub supersedes: Option<String>,
 }
@@ -162,6 +216,22 @@ fn decimal(row: &TomlRow, key: &str) -> Result<String, RegistryError> {
 }
 
 fn definition_from(row: &TomlRow) -> Result<MetricDefinition, RegistryError> {
+    Fields::of_row(row)
+        .only(&[
+            "id",
+            "family",
+            "unit",
+            "formula",
+            "source",
+            "evidence",
+            "credit_basis",
+            "byproduct_credit_location",
+            "includes_inventory_adjustments",
+            "per_oz_denominator",
+            "extends",
+            "supersedes",
+        ])
+        .map_err(|e| schema_err(e.to_string()))?;
     let id = text(row, "id")?.to_string();
     if id.split('@').filter(|p| !p.is_empty()).count() != 2 {
         return Err(schema_err(format!(
@@ -191,6 +261,53 @@ fn definition_from(row: &TomlRow) -> Result<MetricDefinition, RegistryError> {
             other => return Err(schema_err(format!("{id}: unknown credit_basis {other}"))),
         },
     };
+    let byproduct_credit_location = match row.get("byproduct_credit_location") {
+        None => None,
+        Some(_) => Some(match text(row, "byproduct_credit_location")? {
+            "separate_line" => ByproductCreditLocation::SeparateLine,
+            "inside_selling_costs" => ByproductCreditLocation::InsideSellingCosts,
+            "excluded" => ByproductCreditLocation::Excluded,
+            other => {
+                return Err(schema_err(format!(
+                    "{id}: unknown byproduct_credit_location {other}"
+                )));
+            }
+        }),
+    };
+    let includes_inventory_adjustments = match row.get("includes_inventory_adjustments") {
+        None => None,
+        Some(_) => Some(match text(row, "includes_inventory_adjustments")? {
+            "true" => Some(true),
+            "false" => Some(false),
+            "undeclared" => None,
+            other => {
+                return Err(schema_err(format!(
+                    "{id}: includes_inventory_adjustments must be true, false or undeclared, got {other}"
+                )));
+            }
+        }),
+    };
+    let per_oz_denominator = match row.get("per_oz_denominator") {
+        None => None,
+        Some(_) => Some(match text(row, "per_oz_denominator")? {
+            "sold" => PerOzDenominator::Sold,
+            "produced" => PerOzDenominator::Produced,
+            other => {
+                return Err(schema_err(format!(
+                    "{id}: unknown per_oz_denominator {other}"
+                )));
+            }
+        }),
+    };
+    if !matches!(family, MetricFamily::AllInCost | MetricFamily::CashCost)
+        && (byproduct_credit_location.is_some()
+            || includes_inventory_adjustments.is_some()
+            || per_oz_denominator.is_some())
+    {
+        return Err(schema_err(format!(
+            "{id}: cost semantics require a cost definition"
+        )));
+    }
     Ok(MetricDefinition {
         family,
         unit: text(row, "unit")?.to_string(),
@@ -198,6 +315,9 @@ fn definition_from(row: &TomlRow) -> Result<MetricDefinition, RegistryError> {
         source: text(row, "source")?.to_string(),
         evidence,
         credit_basis,
+        byproduct_credit_location,
+        includes_inventory_adjustments,
+        per_oz_denominator,
         extends: match row.get("extends") {
             None => Vec::new(),
             Some(_) => text(row, "extends")?
@@ -317,6 +437,7 @@ impl MetricRegistry {
         }
         let mut reg = Self::default();
         let mut ids = BTreeSet::new();
+        let mut declared_credit_bases = BTreeMap::new();
         for row in doc.rows_of("definition") {
             let def = definition_from(row)?;
             if !ids.insert(def.id.clone()) {
@@ -324,6 +445,9 @@ impl MetricRegistry {
                     registry: NAME.to_string(),
                     id: def.id,
                 });
+            }
+            if row.get("credit_basis").is_some() {
+                declared_credit_bases.insert(def.id.clone(), def.credit_basis);
             }
             reg.definitions.push(def);
         }
@@ -396,8 +520,38 @@ impl MetricRegistry {
             }
             reg.reserve_replacements.push(rule);
         }
+        reg.resolve_credit_bases(&declared_credit_bases)?;
         reg.check_links(&ids)?;
         Ok(reg)
+    }
+
+    fn resolve_credit_bases(
+        &mut self,
+        declared: &BTreeMap<String, CreditBasis>,
+    ) -> Result<(), RegistryError> {
+        let definitions = self.definition_index();
+        let effective = self
+            .definitions
+            .iter()
+            .map(|definition| {
+                let ancestry: BTreeMap<_, _> = Self::ancestry(&definitions, &definition.id)
+                    .into_iter()
+                    .map(|owner| (owner, Self::ancestry(&definitions, owner)))
+                    .collect();
+                Self::cost_field(
+                    &definition.id,
+                    "credit_basis",
+                    &definitions,
+                    &ancestry,
+                    |owner| declared.get(&owner.id).copied(),
+                )
+                .map(|basis| basis.unwrap_or(CreditBasis::ByProduct))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        for (definition, basis) in self.definitions.iter_mut().zip(effective) {
+            definition.credit_basis = basis;
+        }
+        Ok(())
     }
 
     fn check_links(&self, ids: &BTreeSet<String>) -> Result<(), RegistryError> {
@@ -453,7 +607,7 @@ impl MetricRegistry {
             if matches!(def.family, MetricFamily::AllInCost | MetricFamily::CashCost) {
                 if !matches!(def.unit.as_str(), "USD/oz" | "USD/lb") {
                     return Err(schema_err(format!(
-                        "{}: cost unit must be USD/oz or USD/lb on the sold basis",
+                        "{}: cost unit must be USD/oz or USD/lb",
                         def.id
                     )));
                 }
@@ -485,6 +639,9 @@ impl MetricRegistry {
                     )));
                 }
             }
+            if matches!(def.family, MetricFamily::AllInCost | MetricFamily::CashCost) {
+                self.cost_semantics(&def.id)?;
+            }
         }
         Ok(())
     }
@@ -503,6 +660,124 @@ impl MetricRegistry {
     #[must_use]
     pub fn definition(&self, id: &str) -> Option<&MetricDefinition> {
         self.definitions.iter().find(|d| d.id == id)
+    }
+
+    /// Resolves each semantic field from its most-specific declarations. An ancestor reached through
+    /// another branch cannot overwrite its descendant. Incomparable, differing declarations refuse;
+    /// an explicit descendant override resolves them independently of parent and registry order.
+    pub fn cost_semantics(&self, id: &str) -> Result<CostSemantics, RegistryError> {
+        let definitions = self.definition_index();
+        let selected = definitions
+            .get(id)
+            .ok_or_else(|| schema_err(format!("unregistered cost definition {id}")))?;
+        if !matches!(
+            selected.family,
+            MetricFamily::AllInCost | MetricFamily::CashCost
+        ) {
+            return Err(schema_err(format!(
+                "{id}: cost semantics require a cost definition"
+            )));
+        }
+        let ancestry: BTreeMap<_, _> = Self::ancestry(&definitions, id)
+            .into_iter()
+            .map(|owner| (owner, Self::ancestry(&definitions, owner)))
+            .collect();
+        // The fields are public for inspection. Re-check edited caller-built registries rather
+        // than letting duplicate ids, missing ancestors or cycles pick a treatment by accident.
+        for owner in ancestry.keys() {
+            if self.definitions.iter().filter(|d| d.id == *owner).count() != 1 {
+                return Err(schema_err(format!(
+                    "{id}: ambiguous cost definition {owner}"
+                )));
+            }
+            let definition = definitions[owner];
+            if !matches!(
+                definition.family,
+                MetricFamily::AllInCost | MetricFamily::CashCost
+            ) || definition.unit != selected.unit
+            {
+                return Err(schema_err(format!(
+                    "{id}: inherited cost definition {owner} has a different unit or family"
+                )));
+            }
+            for parent in &definition.extends {
+                let Some(parent_ancestry) = ancestry.get(parent.as_str()) else {
+                    return Err(schema_err(format!("{owner}: unregistered parent {parent}")));
+                };
+                if parent_ancestry.contains(owner) {
+                    return Err(schema_err(format!(
+                        "{owner}: cyclic cost-definition inheritance"
+                    )));
+                }
+            }
+        }
+        let required =
+            |field: &str| schema_err(format!("{id}: missing declared or inherited {field}"));
+        let byproduct_credit_location = Self::cost_field(
+            id,
+            "byproduct_credit_location",
+            &definitions,
+            &ancestry,
+            |definition| definition.byproduct_credit_location,
+        )?
+        .ok_or_else(|| required("byproduct_credit_location"))?;
+        let includes_inventory_adjustments = Self::cost_field(
+            id,
+            "includes_inventory_adjustments",
+            &definitions,
+            &ancestry,
+            |definition| definition.includes_inventory_adjustments,
+        )?
+        .flatten();
+        let per_oz_denominator = Self::cost_field(
+            id,
+            "per_oz_denominator",
+            &definitions,
+            &ancestry,
+            |definition| definition.per_oz_denominator,
+        )?
+        .ok_or_else(|| required("per_oz_denominator"))?;
+        if selected.credit_basis == CreditBasis::CoProduct
+            && byproduct_credit_location != ByproductCreditLocation::Excluded
+        {
+            return Err(schema_err(format!(
+                "{id}: co-product allocation requires byproduct_credit_location=excluded"
+            )));
+        }
+        Ok(CostSemantics {
+            byproduct_credit_location,
+            includes_inventory_adjustments,
+            per_oz_denominator,
+        })
+    }
+
+    fn cost_field<T: Copy + Eq>(
+        id: &str,
+        field: &str,
+        definitions: &BTreeMap<&str, &MetricDefinition>,
+        ancestry: &BTreeMap<&str, BTreeSet<&str>>,
+        read: impl Fn(&MetricDefinition) -> Option<T>,
+    ) -> Result<Option<T>, RegistryError> {
+        let declared: Vec<_> = ancestry
+            .keys()
+            .filter_map(|owner| read(definitions[owner]).map(|value| (*owner, value)))
+            .collect();
+        let mut effective = None;
+        for (owner, value) in &declared {
+            if declared
+                .iter()
+                .any(|(other, _)| other != owner && ancestry[other].contains(owner))
+            {
+                continue;
+            }
+            if effective.is_some_and(|previous| previous != *value) {
+                return Err(schema_err(format!(
+                    "{id}: ambiguous inherited {field}; declare an explicit override"
+                )));
+            }
+            effective = Some(*value);
+        }
+        Ok(effective)
     }
 
     /// The explicit reserve-replacement rule for this definition, if registered.
@@ -714,6 +989,307 @@ mod tests {
     }
 
     #[test]
+    fn source_cost_semantics_keep_gold_copper_and_unknown_inventory_distinct() {
+        let reg = registry();
+        let wgc = CostSemantics {
+            byproduct_credit_location: ByproductCreditLocation::SeparateLine,
+            includes_inventory_adjustments: Some(true),
+            per_oz_denominator: PerOzDenominator::Sold,
+        };
+        for id in [AISC_2013, AISC_2018, AIC_2013, AIC_2018] {
+            assert_eq!(reg.cost_semantics(id).unwrap(), wgc);
+        }
+        assert_eq!(
+            reg.cost_semantics("aisc.co_product@wgc-2018").unwrap(),
+            CostSemantics {
+                byproduct_credit_location: ByproductCreditLocation::Excluded,
+                ..wgc
+            }
+        );
+        assert_eq!(
+            reg.cost_semantics("c1.copper@barrick-q2-2026").unwrap(),
+            CostSemantics {
+                includes_inventory_adjustments: None,
+                ..wgc
+            }
+        );
+        assert_eq!(
+            reg.cost_semantics("aisc.copper@barrick-q2-2026").unwrap(),
+            wgc
+        );
+        violation(reg.cost_semantics(GEO), "cost definition");
+        violation(reg.cost_semantics("missing@1"), "unregistered");
+        assert_eq!(
+            ByproductCreditLocation::SeparateLine.as_str(),
+            "separate_line"
+        );
+        assert_eq!(
+            ByproductCreditLocation::InsideSellingCosts.as_str(),
+            "inside_selling_costs"
+        );
+        assert_eq!(ByproductCreditLocation::Excluded.as_str(), "excluded");
+        assert_eq!(PerOzDenominator::Produced.as_str(), "produced");
+        assert_eq!(PerOzDenominator::Sold.as_str(), "sold");
+    }
+
+    #[test]
+    fn co_product_allocation_basis_survives_inheritance_and_shared_ancestors() {
+        let left = inherited_cost_definition("left@1", "aisc.co_product@wgc-2018");
+        let right = inherited_cost_definition("right@1", AISC_2013);
+        for parents in ["left@1 right@1", "right@1 left@1"] {
+            for branches in [format!("{left}{right}"), format!("{right}{left}")] {
+                let child = inherited_cost_definition("child@1", parents);
+                let reg = with(&format!("{child}{branches}")).unwrap();
+                for id in ["left@1", "child@1"] {
+                    assert_eq!(
+                        reg.definition(id).unwrap().credit_basis,
+                        CreditBasis::CoProduct
+                    );
+                    assert_eq!(
+                        reg.cost_semantics(id).unwrap().byproduct_credit_location,
+                        ByproductCreditLocation::Excluded
+                    );
+                }
+                assert_eq!(
+                    reg.definition("right@1").unwrap().credit_basis,
+                    CreditBasis::ByProduct
+                );
+            }
+        }
+        let override_basis = format!(
+            "{}credit_basis = \"by_product\"\nbyproduct_credit_location = \"separate_line\"\n",
+            inherited_cost_definition("child@1", "aisc.co_product@wgc-2018")
+        );
+        let reg = with(&override_basis).unwrap();
+        assert_eq!(
+            reg.definition("child@1").unwrap().credit_basis,
+            CreditBasis::ByProduct
+        );
+        assert_eq!(
+            reg.cost_semantics("child@1")
+                .unwrap()
+                .byproduct_credit_location,
+            ByproductCreditLocation::SeparateLine
+        );
+    }
+
+    #[test]
+    fn incomparable_allocation_bases_require_an_explicit_descendant_choice() {
+        let left = format!(
+            "{}credit_basis = \"by_product\"\nbyproduct_credit_location = \"excluded\"\n",
+            inherited_cost_definition("left@1", AISC_2013)
+        );
+        let right = format!(
+            "{}credit_basis = \"co_product\"\nbyproduct_credit_location = \"excluded\"\n",
+            inherited_cost_definition("right@1", AISC_2013)
+        );
+        for parents in ["left@1 right@1", "right@1 left@1"] {
+            for branches in [format!("{left}{right}"), format!("{right}{left}")] {
+                let child = inherited_cost_definition("child@1", parents);
+                violation(
+                    with(&format!("{child}{branches}")),
+                    "ambiguous inherited credit_basis",
+                );
+                for (value, expected) in [
+                    ("co_product", CreditBasis::CoProduct),
+                    ("by_product", CreditBasis::ByProduct),
+                ] {
+                    let reg =
+                        with(&format!("{child}credit_basis = \"{value}\"\n{branches}")).unwrap();
+                    assert_eq!(reg.definition("child@1").unwrap().credit_basis, expected);
+                }
+                let same = right.replace(
+                    "credit_basis = \"co_product\"",
+                    "credit_basis = \"by_product\"",
+                );
+                let reg = with(&format!("{child}{left}{same}")).unwrap();
+                assert_eq!(
+                    reg.definition("child@1").unwrap().credit_basis,
+                    CreditBasis::ByProduct
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn semantic_overrides_survive_diamonds_without_upgrading_unknown_inventory() {
+        let left = format!(
+            "{}per_oz_denominator = \"produced\"\n\
+             byproduct_credit_location = \"inside_selling_costs\"\n\
+             includes_inventory_adjustments = \"undeclared\"\n",
+            inherited_cost_definition("left@1", AISC_2013)
+        );
+        let right = inherited_cost_definition("right@1", AISC_2013);
+        for parents in ["left@1 right@1", "right@1 left@1"] {
+            for branches in [format!("{left}{right}"), format!("{right}{left}")] {
+                let child = inherited_cost_definition("child@1", parents);
+                let reg = with(&format!("{child}{branches}")).unwrap();
+                assert_eq!(
+                    reg.cost_semantics("child@1").unwrap(),
+                    CostSemantics {
+                        per_oz_denominator: PerOzDenominator::Produced,
+                        byproduct_credit_location: ByproductCreditLocation::InsideSellingCosts,
+                        includes_inventory_adjustments: None,
+                    }
+                );
+                assert_eq!(
+                    reg.cost_semantics("right@1").unwrap(),
+                    reg.cost_semantics(AISC_2013).unwrap()
+                );
+            }
+        }
+        let missing_inventory = REGISTRY
+            .lines()
+            .filter(|line| !line.starts_with("includes_inventory_adjustments ="))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let reg = MetricRegistry::parse(&missing_inventory).unwrap();
+        assert_eq!(
+            reg.cost_semantics(AIC_2018)
+                .unwrap()
+                .includes_inventory_adjustments,
+            None
+        );
+    }
+
+    #[test]
+    fn incomparable_semantic_conflicts_require_explicit_per_field_resolution() {
+        for (field, left_value, right_value, override_value) in [
+            ("per_oz_denominator", "produced", "sold", "produced"),
+            (
+                "byproduct_credit_location",
+                "inside_selling_costs",
+                "excluded",
+                "separate_line",
+            ),
+            (
+                "includes_inventory_adjustments",
+                "false",
+                "true",
+                "undeclared",
+            ),
+            (
+                "includes_inventory_adjustments",
+                "undeclared",
+                "true",
+                "false",
+            ),
+        ] {
+            let left = format!(
+                "{}{field} = \"{left_value}\"\n",
+                inherited_cost_definition("left@1", AISC_2013)
+            );
+            let right = format!(
+                "{}{field} = \"{right_value}\"\n",
+                inherited_cost_definition("right@1", AISC_2013)
+            );
+            for parents in ["left@1 right@1", "right@1 left@1"] {
+                let child = inherited_cost_definition("child@1", parents);
+                violation(
+                    with(&format!("{child}{left}{right}")),
+                    &format!("ambiguous inherited {field}"),
+                );
+                let overridden = format!("{child}{field} = \"{override_value}\"\n{left}{right}");
+                let declared = with(&overridden).unwrap();
+                let reversed = with(&format!(
+                    "{child}{field} = \"{override_value}\"\n{right}{left}"
+                ))
+                .unwrap();
+                assert_eq!(
+                    declared.cost_semantics("child@1").unwrap(),
+                    reversed.cost_semantics("child@1").unwrap()
+                );
+                let identical = right.replace(
+                    &format!("{field} = \"{right_value}\""),
+                    &format!("{field} = \"{left_value}\""),
+                );
+                assert!(with(&format!("{child}{left}{identical}")).is_ok());
+            }
+        }
+    }
+
+    #[test]
+    fn cost_semantics_refuse_missing_malformed_and_non_cost_declarations() {
+        for field in ["byproduct_credit_location", "per_oz_denominator"] {
+            let missing = REGISTRY
+                .lines()
+                .filter(|line| !line.starts_with(field))
+                .collect::<Vec<_>>()
+                .join("\n");
+            violation(MetricRegistry::parse(&missing), field);
+        }
+        let child = inherited_cost_definition("child@1", AISC_2013);
+        for (field, value) in [
+            ("byproduct_credit_location", "implicit"),
+            ("per_oz_denominator", "sold_or_produced"),
+            ("includes_inventory_adjustments", "unknown"),
+        ] {
+            violation(with(&format!("{child}{field} = \"{value}\"\n")), field);
+            violation(with(&format!("{child}{field} = 1\n")), field);
+        }
+        violation(
+            with(&format!("{ROW}per_oz_denominator = \"sold\"\n")),
+            "cost definition",
+        );
+        violation(
+            with(&format!("{ROW}byproduct_credit_location = \"excluded\"\n")),
+            "cost definition",
+        );
+        violation(
+            with(&format!("{ROW}includes_inventory_adjustments = \"true\"\n")),
+            "cost definition",
+        );
+        violation(
+            with(&format!(
+                "{child}byproduct_credits_location = \"separate_line\"\n"
+            )),
+            "unknown key",
+        );
+        violation(
+            with(&format!("{child}credit_basis = \"co_product\"\n")),
+            "requires byproduct_credit_location=excluded",
+        );
+        let co_product = with(&format!(
+            "{child}credit_basis = \"co_product\"\nbyproduct_credit_location = \"excluded\"\n"
+        ))
+        .unwrap();
+        assert_eq!(
+            co_product
+                .cost_semantics("child@1")
+                .unwrap()
+                .byproduct_credit_location,
+            ByproductCreditLocation::Excluded
+        );
+    }
+
+    #[test]
+    fn semantic_resolution_rechecks_caller_edited_registry_links() {
+        let mut reg = registry();
+        let original = reg.definition(AISC_2013).unwrap().clone();
+        reg.definitions.push(original);
+        violation(reg.cost_semantics(AISC_2018), "ambiguous cost definition");
+        let mut reg = registry();
+        reg.definitions
+            .iter_mut()
+            .find(|d| d.id == AISC_2018)
+            .unwrap()
+            .extends
+            .push("missing@1".into());
+        violation(reg.cost_semantics(AISC_2018), "unregistered parent");
+        let mut reg = registry();
+        reg.definitions
+            .iter_mut()
+            .find(|d| d.id == AISC_2013)
+            .unwrap()
+            .extends
+            .push(AISC_2018.into());
+        violation(
+            reg.cost_semantics(AISC_2018),
+            "cyclic cost-definition inheritance",
+        );
+    }
+
+    #[test]
     fn descendant_line_overrides_survive_shared_ancestors_and_parent_order() {
         let left = inherited_cost_definition("left@1", AISC_2013);
         let right = inherited_cost_definition("right@1", AISC_2013);
@@ -862,7 +1438,7 @@ mod tests {
         MetricRegistry::parse(&format!("{REGISTRY}\n{extra}"))
     }
 
-    fn violation(result: Result<MetricRegistry, RegistryError>, needle: &str) {
+    fn violation<T: std::fmt::Debug>(result: Result<T, RegistryError>, needle: &str) {
         match result {
             Err(RegistryError::SchemaViolation { detail, .. }) => {
                 assert!(detail.contains(needle), "{detail}");

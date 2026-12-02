@@ -713,8 +713,9 @@ rounding corners, reversal, stable line order, missing/duplicate lines, basis mi
   accept supplied plans or actuals, including declared quantity/rate/fixed-cost drivers, but do not fit rates
   or authenticate accounting inputs. Capital-return arithmetic now supports explicitly stated earnings
   and capital-employed definitions; automatic financial statement reconstruction, cross-definition
-  comparability and authentic issuer ROCE reproduction remain unestablished. Broader cost definition
-  flags (credit location and inventory adjustments) remain absent. The bounded single-driver fit below does not authenticate FA registers,
+  comparability and authentic issuer ROCE reproduction remain unestablished. Registered cost semantics
+  now retain credit location, declared inventory treatment and sold/produced denominators; these declarations
+  do not independently authenticate an issuer's account mapping. The bounded single-driver fit below does not authenticate FA registers,
   infer driver measurement error, learn price-linked lines or establish prospective calibration.
 - **Code with no caller outside this crate's tests:**
   - `AiscConsolidationBridge`, `PriceDeck`, `compute_geo` and `ReserveReplacementBridge`;
@@ -806,9 +807,11 @@ the calculation cannot establish that a real accounting cost pool has not been o
   `unavailable_rate_domains_keep_the_dollar_comparison_and_bind_the_refusal`.
 - **Root:** `SiteAiscRow`, `AiscConsolidationBridge::verify_rollup`, `PriceDeck` with `barrick_reserve(year)`, `GeoBreakdown`, `compute_geo`, `ReserveReplacementBridge::compute`, `CUTOFF_MAX_ITER`, `CUTOFF_TOL`, `CutoffSolution`, `CutoffError` and `solve_cutoff_grade`. The root re-exports `LmdiState`, `LmdiWaterfall`, `decompose_aisc_lmdi` and `logarithmic_mean`.
 - **`definitions`:** `bundled_registry`, `CostLine`, `MetricFailure`, `AllInCost`, `all_in_cost_per_oz`, `Project` and `is_non_sustaining`.
-  - `CostUnit`, `UnitCost` and `cost_per_sold_unit` use explicitly typed gold-ounce or copper-pound
-    sold denominators; negative credits/deductions and incompatible registered units refuse.
-    `claims::CostSummary` retains `unit`, `quantity_sold`, `primary_metal_share` and `usd_per_unit`.
+  - `CostUnit`, `UnitCost` and `cost_per_unit` use explicitly typed gold-ounce or copper-pound
+    sold/produced denominators; the legacy `cost_per_sold_unit` entry point remains sold-only.
+    Negative credits/deductions, incompatible registered units or denominators, and separately supplied
+    credits already included in selling costs refuse. Excluded credits retain zero contributions.
+    `claims::CostSummary` retains `unit`, `quantity`, `semantics`, `primary_metal_share` and `usd_per_unit`.
   - `claims`: `INPUT_METRIC`, `OUTPUT_METRIC`, `NO_CLAIM`, `Scope`, `DeclaredDriver`, `CostValue`, `CostInput`, `Treatment`, `Contribution`, `CostSummary`, `CostReceipt`, `definition_tag` and `evaluate` (BD-061).
   - `worksheet`: `SCHEMA` (`fmine.cost-worksheet.v1`) and `evaluate`, with JSON and Markdown rendering (BD-061).
   - `geo`: `INPUT_METRIC`, `OUTPUT_METRIC`, `NO_CLAIM`, `MAX_DECKS`, `Metal`, `Scope`, `DeckKey`, `PriceDeck`, `GeoValue`, `GeoInput`, `Contribution`, `DeckResult`, `GeoSummary`, `GeoReceipt` and `evaluate`; `geo::worksheet`: `SCHEMA` (`fmine.geo-worksheet.v1`) and `evaluate` (BD-062, GB-27).
