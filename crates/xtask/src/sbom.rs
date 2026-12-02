@@ -744,13 +744,49 @@ mod tests {
             let (name, normal, _dev) = crate::parse_cargo_manifest(&manifest).expect("manifest");
             deps.insert(name, normal);
         }
-        // DESIGN (bd-225.7): the pinned LZ4 features admit no normal or build dependencies.
-        deps.insert("lz4_flex".into(), Vec::new());
+        // DESIGN (bd-225.7, 4d316d25): pinned registry leaves reachable from `fmine-cli` over `--target all`
+        // (`lz4_flex` via `fmine-io`; `rustix =1.1.6` with `fs,process` via `fmine-runtime` Unix target) and their
+        // exact activated normal/build sub-closure and SPDX expressions. Any new external dependency, edge drift, or
+        // license change fails this test.
+        let pinned_registry: BTreeMap<&str, (&[&str], &str)> = BTreeMap::from([
+            ("lz4_flex", (&[][..], "MIT")),
+            (
+                "rustix",
+                (
+                    &["bitflags", "errno", "libc", "linux-raw-sys", "windows-sys"][..],
+                    "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
+                ),
+            ),
+            ("bitflags", (&[][..], "MIT OR Apache-2.0")),
+            ("errno", (&["libc", "windows-sys"][..], "MIT OR Apache-2.0")),
+            ("libc", (&[][..], "MIT OR Apache-2.0")),
+            (
+                "linux-raw-sys",
+                (
+                    &[][..],
+                    "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
+                ),
+            ),
+            ("windows-sys", (&["windows-link"][..], "MIT OR Apache-2.0")),
+            ("windows-link", (&[][..], "MIT OR Apache-2.0")),
+        ]);
+        for (&pkg, &(edges, _license)) in &pinned_registry {
+            deps.insert(
+                pkg.to_string(),
+                edges.iter().map(|s| (*s).to_string()).collect(),
+            );
+        }
         let mut expect = BTreeSet::new();
         let mut todo = vec![ROOT_PACKAGE.to_string()];
         while let Some(name) = todo.pop() {
             if expect.insert(name.clone()) {
-                todo.extend(deps[&name].iter().cloned());
+                let children = deps.get(&name).unwrap_or_else(|| {
+                    panic!(
+                        "unexpected non-workspace dependency `{name}` in {ROOT_PACKAGE} closure; \
+                         update pinned_registry only after reviewing deny.toml and Cargo.lock"
+                    )
+                });
+                todo.extend(children.iter().cloned());
             }
         }
         let mut listed: Vec<&str> = bom.components.iter().map(|c| c.name.as_str()).collect();
@@ -782,7 +818,15 @@ mod tests {
             assert_eq!(got, want, "edges of {name}");
         }
         for c in &bom.components {
-            assert_eq!(c.license, "MIT", "{}", c.name);
+            let expected_license = match &c.origin {
+                Origin::Path(_) => "MIT",
+                Origin::CratesIo { .. } => pinned_registry
+                    .get(c.name.as_str())
+                    .map(|&(_, lic)| lic)
+                    .unwrap_or_else(|| panic!("unpinned crates.io component {}", c.name)),
+                Origin::Git { .. } => panic!("unexpected git component in fmine-cli: {}", c.name),
+            };
+            assert_eq!(c.license, expected_license, "{}", c.name);
             assert!(json.contains(&format!("\"bom-ref\": \"{}\"", c.bom_ref)));
         }
         assert!(
