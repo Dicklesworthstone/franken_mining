@@ -1376,6 +1376,11 @@ production quantity and computes the rate from it. Supply exactly one denominato
 Definitions without a quantity-basis declaration use sold units. Price-linked sales and copper
 waterfall worksheets require sold units.
 
+Use `includes_inventory_adjustments = "true"` or `"false"` on a metric definition and register its
+adjustment lines with `kind = "inventory_adjustment"`. Supply signed amounts in the usual `[[cost]]`
+rows. An exclusion retains the amount in the receipt with zero contribution. `"undeclared"`
+overrides an inherited treatment and refuses any supplied classified adjustment.
+
 The worksheet uses schema `fmine.cost-worksheet.v1`, explicit issuer, subject, period, ownership, basis and
 currency, `complete = "true"`, and one denominator field. Each `[[cost]]` names a registered `item` and quoted `usd`
 amount; `[[uu]]` rows retain named unknown-risk scenarios, their triggers and downside amounts. Monetary

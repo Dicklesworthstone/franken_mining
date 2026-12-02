@@ -1234,6 +1234,144 @@ extends = "production-basis@synthetic"
 }
 
 #[test]
+fn inventory_policy_applies_signed_adjustments_and_keeps_their_source_rows() {
+    let base_costs = worksheet(&[("on_site_mining_costs", "1000")]);
+    let write_down = worksheet(&[
+        ("on_site_mining_costs", "1000"),
+        ("stockpile_and_product_inventory_write_down", "100"),
+    ]);
+    let fixture = Fixture::new(&write_down);
+    let legacy = fixture.ok("aisc@wgc-2018");
+    assert_eq!(string_field(&legacy.payload_json, "usd_per_oz"), "11");
+    assert!(
+        !legacy
+            .payload_json
+            .contains("\"includes_inventory_adjustments\"")
+    );
+
+    let definitions = format!(
+        r#"{REGISTRY}
+[[definition]]
+id = "inventory-parent@synthetic"
+family = "all_in_cost"
+unit = "USD/oz"
+formula = "invented signed inventory adjustment"
+source = "synthetic arithmetic"
+evidence = "E1"
+extends = "aisc@wgc-2018"
+includes_inventory_adjustments = "true"
+
+[[line]]
+definition = "inventory-parent@synthetic"
+item = "inventory_reversal"
+letter = "synthetic reversal"
+kind = "inventory_adjustment"
+
+[[definition]]
+id = "inventory-plan@synthetic"
+family = "all_in_cost"
+unit = "USD/oz"
+formula = "invented cost with inherited inventory treatment"
+source = "synthetic arithmetic"
+evidence = "E1"
+extends = "inventory-parent@synthetic"
+"#
+    );
+    let registry = fixture.0.join("registries/metrics.toml");
+    fs::write(&registry, &definitions).unwrap();
+    let definition = "inventory-plan@synthetic";
+    let adjusted = worksheet(&[
+        ("on_site_mining_costs", "1000"),
+        ("stockpile_and_product_inventory_write_down", "100"),
+        ("inventory_reversal", "-250"),
+    ]);
+    fixture.write(&adjusted);
+    let included = fixture.ok(definition);
+    assert_eq!(string_field(&included.payload_json, "usd_per_oz"), "17/2");
+    assert!(
+        included
+            .payload_json
+            .contains("\"includes_inventory_adjustments\":true")
+    );
+
+    let excluded_defs = format!("{definitions}includes_inventory_adjustments = \"false\"\n");
+    fs::write(&registry, &excluded_defs).unwrap();
+    let excluded = fixture.ok(definition);
+    assert_eq!(string_field(&excluded.payload_json, "usd_per_oz"), "10");
+    assert!(
+        excluded
+            .payload_json
+            .contains("\"includes_inventory_adjustments\":false")
+    );
+    assert!(excluded.payload_json.contains(
+        "\"amount_minor\":\"-2500000\",\"treatment\":\"excluded\",\"numerator_usd\":\"0\""
+    ));
+    assert!(excluded.payload_json.contains(
+        "\"amount_minor\":\"1000000\",\"treatment\":\"excluded\",\"numerator_usd\":\"0\""
+    ));
+    assert!(
+        excluded
+            .rendered_markdown
+            .as_deref()
+            .unwrap()
+            .contains("Inventory adjustments excluded.")
+    );
+    assert_ne!(
+        string_field(&included.payload_json, "definition_tag"),
+        string_field(&excluded.payload_json, "definition_tag")
+    );
+    fs::write(
+        &registry,
+        excluded_defs.replace("\"true\"\n", "\"false\"\n"),
+    )
+    .unwrap();
+    let equivalent_rate = fixture.ok(definition);
+    assert_eq!(
+        string_field(&equivalent_rate.payload_json, "usd_per_oz"),
+        "10"
+    );
+    assert_ne!(
+        string_field(&excluded.payload_json, "definition_tag"),
+        string_field(&equivalent_rate.payload_json, "definition_tag")
+    );
+
+    fs::write(
+        &registry,
+        format!("{definitions}includes_inventory_adjustments = \"undeclared\"\n"),
+    )
+    .unwrap();
+    let unclear = fixture.invoke(definition).refusal.unwrap();
+    assert_eq!(unclear.code, "FMINE-REF-105");
+    assert!(
+        unclear
+            .what
+            .contains("requires a declared inclusion or exclusion")
+    );
+    fs::write(
+        &registry,
+        definitions.replace("includes_inventory_adjustments = \"true\"\n", ""),
+    )
+    .unwrap();
+    assert_eq!(
+        fixture.invoke(definition).refusal.unwrap().code,
+        "FMINE-REF-105"
+    );
+    fs::write(
+        &registry,
+        format!("{definitions}includes_inventory_adjustments = \"undeclared\"\n"),
+    )
+    .unwrap();
+    fixture.write(&base_costs);
+    let unspecified = fixture.ok(definition);
+    assert_eq!(string_field(&unspecified.payload_json, "usd_per_oz"), "10");
+    assert!(
+        unspecified
+            .payload_json
+            .contains("\"includes_inventory_adjustments\":null")
+    );
+}
+
+#[test]
 fn inherited_cost_adjustment_changes_the_signed_cli_result_and_bound_receipt() {
     let fixture = Fixture::new(&worksheet(&[
         ("on_site_mining_costs", "1000"),

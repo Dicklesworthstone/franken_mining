@@ -704,6 +704,11 @@ rounding corners, reversal, stable line order, missing/duplicate lines, basis mi
   Price-linked sales and the sold-unit calculator require sold quantities. The allocation metal
   must match the denominator metal. Source authentication, account classification, completeness
   and reproduction of rounded issuer rates remain separate.
+  DESIGN (BD-273): a declared inventory policy governs signed, explicitly classified adjustment lines and
+  the registered WGC stockpile and product write-down. Excluded amounts retain their input Claims at zero
+  contribution. A supplied classified adjustment requires explicit treatment. Unflagged WGC rules keep
+  their existing write-down treatment. An explicitly undeclared policy appears as JSON null when no
+  classified adjustment is supplied.
   The invented example at `tests/costs/declared_copper.toml` gives C1 49/20 and AISC 3 USD/lb.
 - **The old contract had the wrong registry lines.** It said Subsystem Enterprise and 16k/18k. The registry says Bullion and 18,000/21,000.
 - **The old dependency list was wrong.** It omitted `fmine-registry`, which `cutoff` and `definitions` use. It listed `fmine-time`, which `Cargo.toml` declares but no source file uses.
@@ -722,8 +727,8 @@ rounding corners, reversal, stable line order, missing/duplicate lines, basis mi
   accept supplied plans or actuals, including declared quantity/rate/fixed-cost drivers, but do not fit rates
   or authenticate accounting inputs. Capital-return arithmetic now supports explicitly stated earnings
   and capital-employed definitions; automatic financial statement reconstruction, cross-definition
-  comparability and authentic issuer ROCE reproduction remain unestablished. Broader cost definition
-  flags (credit location and inventory adjustments) remain absent. The bounded single-driver fit below does not authenticate FA registers,
+  comparability and authentic issuer ROCE reproduction remain unestablished. The bounded single-driver
+  fit below does not authenticate FA registers,
   infer driver measurement error, learn price-linked lines or establish prospective calibration.
 - **Code with no caller outside this crate's tests:**
   - `AiscConsolidationBridge`, `PriceDeck`, `compute_geo` and `ReserveReplacementBridge`;

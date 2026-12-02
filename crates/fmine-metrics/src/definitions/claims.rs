@@ -11,7 +11,8 @@ use fmine_claim::{AdditivityClass, Claim};
 use fmine_core::{Encoder, ObjectId, blake3_hash};
 use fmine_evidence::{Color, Refusal, RefusalCode};
 use fmine_registry::metrics::{
-    ByproductCreditLocation, CreditBasis, LineKind, MetricFamily, MetricRegistry, PerOzDenominator,
+    ByproductCreditLocation, CreditBasis, InventoryTreatment, LineKind, MetricFamily,
+    MetricRegistry, PerOzDenominator,
 };
 use fmine_units::{Currency, ExactQty, Money, UnitsError};
 
@@ -241,8 +242,13 @@ pub fn definition_tag(registry: &MetricRegistry, id: &str) -> Result<String> {
     let denominator = registry
         .cost_denominator(id)
         .map_err(|error| bad(RefusalCode::BasisMismatch105, &error.to_string()))?;
-    // DESIGN: CSTD v3 binds the explicit denominator and its ancestor declarations.
-    let version = if denominator.is_some() {
+    let inventory = registry
+        .inventory_treatment(id)
+        .map_err(|error| bad(RefusalCode::BasisMismatch105, &error.to_string()))?;
+    // DESIGN: CSTD v4 binds the inventory policy and preserves the encodings of older policies.
+    let version = if inventory.is_some() {
+        4
+    } else if denominator.is_some() {
         3
     } else if credit_location.is_some() {
         2
@@ -251,13 +257,14 @@ pub fn definition_tag(registry: &MetricRegistry, id: &str) -> Result<String> {
     };
     let mut enc = Encoder::new_frame(*b"CSTD", version);
     enc.put_str(id);
-    if let Some(location) = credit_location {
-        enc.put_str(location.as_str());
-    } else if denominator.is_some() {
-        enc.put_str("");
+    if version >= 2 {
+        enc.put_str(credit_location.map_or("", ByproductCreditLocation::as_str));
     }
-    if let Some(basis) = denominator {
-        enc.put_str(basis.as_str());
+    if version >= 3 {
+        enc.put_str(denominator.map_or("", PerOzDenominator::as_str));
+    }
+    if let Some(treatment) = inventory {
+        enc.put_str(treatment.as_str());
     }
     enc.put_u64(definitions.len() as u64);
     for (key, definition) in definitions {
@@ -284,11 +291,18 @@ pub fn definition_tag(registry: &MetricRegistry, id: &str) -> Result<String> {
                     .map_or("", ByproductCreditLocation::as_str),
             );
         }
-        if denominator.is_some() {
+        if version >= 3 {
             enc.put_str(
                 registry
                     .declared_cost_denominator(key)
                     .map_or("", PerOzDenominator::as_str),
+            );
+        }
+        if inventory.is_some() {
+            enc.put_str(
+                registry
+                    .declared_inventory_treatment(key)
+                    .map_or("", InventoryTreatment::as_str),
             );
         }
         enc.put_u64(definition.extends.len() as u64);
@@ -306,6 +320,7 @@ pub fn definition_tag(registry: &MetricRegistry, id: &str) -> Result<String> {
             LineKind::Cost => 0,
             LineKind::Credit => 1,
             LineKind::Deduction => 2,
+            LineKind::InventoryAdjustment => 3,
         });
     }
     let excluded = registry.excluded_of(id);
@@ -352,6 +367,7 @@ pub struct CostSummary {
     pub definition: String,
     pub definition_tag: String,
     pub byproduct_credit_location: Option<ByproductCreditLocation>,
+    pub inventory_treatment: Option<InventoryTreatment>,
     pub superseded_by: Option<String>,
     pub declared_complete: bool,
     pub numerator_usd: ExactQty,
@@ -752,6 +768,7 @@ pub fn evaluate(registry: &MetricRegistry, inputs: &[Claim<CostInput>]) -> Resul
         definition: definition.clone(),
         definition_tag: rule_tag,
         byproduct_credit_location: calculated.byproduct_credit_location,
+        inventory_treatment: calculated.inventory_treatment,
         superseded_by: calculated.superseded_by,
         declared_complete: true,
         numerator_usd: numerator,

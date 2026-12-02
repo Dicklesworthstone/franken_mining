@@ -27,6 +27,9 @@ Validated `RegistryCatalog`, `SiteCalendars`, `MetricRegistry`, `SourcesRegistry
   `excluded` or the legacy definition without this field.
   DESIGN (BD-273): optional `per_oz_denominator` uses the same inheritance rule.
   `sold` and `produced` apply to the metal and unit declared in the definition. Absent declarations use sold units.
+  DESIGN (BD-273): `includes_inventory_adjustments` inherits `"true"`, `"false"` or `"undeclared"`.
+  `"undeclared"` overrides a known parent treatment. Register signed adjustment lines with
+  `kind = "inventory_adjustment"`.
   Explicit descendant lines and exclusions override ancestor declarations through shared inheritance paths.
   Differing included lines from incomparable parents refuse unless a descendant resolves the item, and
   identical included lines coalesce once. An included line survives an exclusion on an incomparable

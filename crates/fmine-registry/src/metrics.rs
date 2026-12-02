@@ -69,9 +69,30 @@ impl PerOzDenominator {
     }
 }
 
+/// Declared numerator treatment for classified inventory adjustments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InventoryTreatment {
+    Included,
+    Excluded,
+    Undeclared,
+}
+
+impl InventoryTreatment {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Included => "included",
+            Self::Excluded => "excluded",
+            Self::Undeclared => "undeclared",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LineKind {
     Cost,
+    /// A signed inventory amount governed by the selected definition's inventory treatment.
+    InventoryAdjustment,
     Credit,
     /// A nonnegative reconciliation deduction, retained under co-product allocation.
     Deduction,
@@ -83,6 +104,16 @@ pub struct MetricLine {
     pub item: String,
     pub letter: String,
     pub kind: LineKind,
+}
+
+impl MetricLine {
+    /// DESIGN (BD-273): recognize the bundled WGC write-down without reclassifying legacy rules.
+    #[must_use]
+    pub fn is_inventory_adjustment(&self) -> bool {
+        self.kind == LineKind::InventoryAdjustment
+            || (self.kind == LineKind::Cost
+                && self.item == "stockpile_and_product_inventory_write_down")
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -158,6 +189,7 @@ pub struct MetricRegistry {
     excluded: BTreeMap<String, Vec<String>>,
     credit_locations: BTreeMap<String, ByproductCreditLocation>,
     cost_denominators: BTreeMap<String, PerOzDenominator>,
+    inventory_treatments: BTreeMap<String, InventoryTreatment>,
 }
 
 fn schema_err(detail: String) -> RegistryError {
@@ -361,6 +393,7 @@ impl MetricRegistry {
                     "credit_basis",
                     "byproduct_credit_location",
                     "per_oz_denominator",
+                    "includes_inventory_adjustments",
                     "extends",
                     "supersedes",
                 ],
@@ -405,7 +438,11 @@ impl MetricRegistry {
                     id: def.id,
                 });
             }
-            for key in ["byproduct_credit_location", "per_oz_denominator"] {
+            for key in [
+                "byproduct_credit_location",
+                "per_oz_denominator",
+                "includes_inventory_adjustments",
+            ] {
                 if row.get(key).is_none() {
                     continue;
                 }
@@ -438,6 +475,20 @@ impl MetricRegistry {
                         reg.cost_denominators
                             .insert(def.id.clone(), PerOzDenominator::Produced);
                     }
+                    ("includes_inventory_adjustments", value) => {
+                        let treatment = match value {
+                            "true" => InventoryTreatment::Included,
+                            "false" => InventoryTreatment::Excluded,
+                            "undeclared" => InventoryTreatment::Undeclared,
+                            _ => {
+                                return Err(schema_err(format!(
+                                    "{}: unknown {key} {value}",
+                                    def.id
+                                )));
+                            }
+                        };
+                        reg.inventory_treatments.insert(def.id.clone(), treatment);
+                    }
                     (_, value) => {
                         return Err(schema_err(format!("{}: unknown {key} {value}", def.id)));
                     }
@@ -461,6 +512,7 @@ impl MetricRegistry {
                 None => LineKind::Cost,
                 Some(_) => match text(row, "kind")? {
                     "cost" => LineKind::Cost,
+                    "inventory_adjustment" => LineKind::InventoryAdjustment,
                     "credit" => LineKind::Credit,
                     "deduction" => LineKind::Deduction,
                     other => {
@@ -471,14 +523,22 @@ impl MetricRegistry {
                     }
                 },
             };
-            reg.lines
-                .entry(known(row, "definition")?)
-                .or_default()
-                .push(MetricLine {
-                    item: text(row, "item")?.to_string(),
-                    letter: text(row, "letter")?.to_string(),
-                    kind,
-                });
+            let definition = known(row, "definition")?;
+            if kind == LineKind::InventoryAdjustment
+                && !reg.definition(&definition).is_some_and(|def| {
+                    matches!(def.family, MetricFamily::AllInCost | MetricFamily::CashCost)
+                })
+            {
+                return Err(schema_err(format!(
+                    "line {}: inventory_adjustment requires a cost definition",
+                    row.line
+                )));
+            }
+            reg.lines.entry(definition).or_default().push(MetricLine {
+                item: text(row, "item")?.to_string(),
+                letter: text(row, "letter")?.to_string(),
+                kind,
+            });
         }
         for row in doc.rows_of("excluded") {
             reg.excluded
@@ -515,10 +575,14 @@ impl MetricRegistry {
             reg.reserve_replacements.push(rule);
         }
         reg.check_links(&ids)?;
-        if !reg.credit_locations.is_empty() || !reg.cost_denominators.is_empty() {
+        if !reg.credit_locations.is_empty()
+            || !reg.cost_denominators.is_empty()
+            || !reg.inventory_treatments.is_empty()
+        {
             for definition in &reg.definitions {
                 reg.byproduct_credit_location(&definition.id)?;
                 reg.cost_denominator(&definition.id)?;
+                reg.inventory_treatment(&definition.id)?;
             }
         }
         Ok(reg)
@@ -699,6 +763,27 @@ impl MetricRegistry {
     #[must_use]
     pub fn declared_cost_denominator(&self, id: &str) -> Option<PerOzDenominator> {
         self.cost_denominators.get(id).copied()
+    }
+
+    /// Resolve inventory treatment. An explicit undeclared value shadows inherited settings.
+    pub fn inventory_treatment(
+        &self,
+        id: &str,
+    ) -> Result<Option<InventoryTreatment>, RegistryError> {
+        if self.definition(id).is_none() {
+            return Err(schema_err(format!("unregistered definition {id}")));
+        }
+        self.inherited_cost_setting(
+            id,
+            "includes_inventory_adjustments",
+            &self.inventory_treatments,
+        )
+    }
+
+    /// The inventory treatment declared on this definition before inheritance.
+    #[must_use]
+    pub fn declared_inventory_treatment(&self, id: &str) -> Option<InventoryTreatment> {
+        self.inventory_treatments.get(id).copied()
     }
 
     fn inherited_cost_setting<T: Copy + Eq>(
@@ -996,6 +1081,40 @@ mod tests {
         violation(
             with(&produced.replace("\"produced\"\n", "\"tons\"\n")),
             "unknown per_oz_denominator tons",
+        );
+    }
+
+    #[test]
+    fn inventory_treatment_preserves_an_explicit_unknown_and_refuses_conflicts() {
+        let known = format!(
+            "{}includes_inventory_adjustments = \"true\"\n",
+            inherited_cost_definition("with-inventory@1", AISC_2018)
+        );
+        let unknown = format!(
+            "{}includes_inventory_adjustments = \"undeclared\"\n",
+            inherited_cost_definition("unknown-inventory@1", "with-inventory@1")
+        );
+        let without = format!(
+            "{}includes_inventory_adjustments = \"false\"\n",
+            inherited_cost_definition("without-inventory@1", AISC_2018)
+        );
+        let inherited =
+            inherited_cost_definition("child@1", "with-inventory@1 unknown-inventory@1");
+        let reg = with(&format!("{known}{unknown}{without}{inherited}")).unwrap();
+        assert_eq!(reg.inventory_treatment(AISC_2018).unwrap(), None);
+        assert_eq!(
+            reg.inventory_treatment("child@1").unwrap(),
+            Some(InventoryTreatment::Undeclared)
+        );
+        let ambiguous =
+            inherited_cost_definition("child@1", "with-inventory@1 without-inventory@1");
+        violation(
+            with(&format!("{known}{without}{ambiguous}")),
+            "child@1: conflicting inherited includes_inventory_adjustments",
+        );
+        violation(
+            with(&without.replace("\"false\"\n", "\"assumed\"\n")),
+            "unknown includes_inventory_adjustments assumed",
         );
     }
 

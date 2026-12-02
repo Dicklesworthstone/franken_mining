@@ -714,8 +714,17 @@ impl CostReceipt {
             .map_or_else(String::new, |value| {
                 format!(",\"byproduct_credit_location\":{}", js(value.as_str()))
             });
+        let inventory = s.inventory_treatment.map_or_else(String::new, |value| {
+            use fmine_registry::metrics::InventoryTreatment;
+            let included = match value {
+                InventoryTreatment::Included => "true",
+                InventoryTreatment::Excluded => "false",
+                InventoryTreatment::Undeclared => "null",
+            };
+            format!(",\"includes_inventory_adjustments\":{included}")
+        });
         let summary = format!(
-            "{{\"scope\":{},\"definition\":{},\"definition_tag\":{},\"superseded_by\":{},\"declared_complete\":{},\"currency\":\"USD\",\"numerator_usd\":{},\"{quantity_key}\":{},\"{share_key}\":{},\"{rate_key}\":{},\"contributions\":[{contributions}]{projects}{sales}{credit_location}}}",
+            "{{\"scope\":{},\"definition\":{},\"definition_tag\":{},\"superseded_by\":{},\"declared_complete\":{},\"currency\":\"USD\",\"numerator_usd\":{},\"{quantity_key}\":{},\"{share_key}\":{},\"{rate_key}\":{},\"contributions\":[{contributions}]{projects}{sales}{credit_location}{inventory}}}",
             scope_json(&s.scope),
             js(&s.definition),
             js(&s.definition_tag),
@@ -786,6 +795,9 @@ impl CostReceipt {
         }
         if let Some(value) = s.byproduct_credit_location {
             let _ = writeln!(out, "By-product credit location `{}`.\n", value.as_str());
+        }
+        if let Some(value) = s.inventory_treatment {
+            let _ = writeln!(out, "Inventory adjustments {}.\n", value.as_str());
         }
         out.push_str("| Cost item | Supplied USD | Treatment | Contribution to numerator, USD | Input Claim |\n|---|---:|---|---:|---|\n");
         for c in &s.contributions {

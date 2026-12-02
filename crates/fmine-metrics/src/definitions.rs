@@ -9,8 +9,8 @@ use std::fmt;
 
 use fmine_registry::RegistryError;
 use fmine_registry::metrics::{
-    ByproductCreditLocation, CreditBasis, LineKind, MetricFamily, MetricRegistry, PerOzDenominator,
-    ProjectTest,
+    ByproductCreditLocation, CreditBasis, InventoryTreatment, LineKind, MetricFamily,
+    MetricRegistry, PerOzDenominator, ProjectTest,
 };
 use fmine_units::{ExactQty, UnitsError};
 
@@ -54,6 +54,7 @@ pub enum MetricFailure {
     NegativeDeduction(String),
     InvalidCostDefinition(String),
     EmbeddedCreditSupplied(String),
+    UndeclaredInventoryTreatment(String),
     DenominatorMismatch {
         expected: PerOzDenominator,
         supplied: PerOzDenominator,
@@ -95,6 +96,10 @@ impl fmt::Display for MetricFailure {
             Self::EmbeddedCreditSupplied(item) => write!(
                 f,
                 "{item}: selling costs already include by-product credits; a separate deduction would count them twice"
+            ),
+            Self::UndeclaredInventoryTreatment(item) => write!(
+                f,
+                "{item}: a supplied inventory adjustment requires a declared inclusion or exclusion"
             ),
             Self::DenominatorMismatch { expected, supplied } => write!(
                 f,
@@ -193,6 +198,7 @@ pub struct UnitCost {
     pub superseded_by: Option<String>,
     pub unit: CostUnit,
     pub byproduct_credit_location: Option<ByproductCreditLocation>,
+    pub inventory_treatment: Option<InventoryTreatment>,
     pub usd_per_unit: ExactQty,
     pub counted: Vec<String>,
     pub left_out: Vec<String>,
@@ -291,6 +297,9 @@ pub(crate) fn cost_per_unit(
     let credit_location = reg
         .byproduct_credit_location(id)
         .map_err(|error| MetricFailure::InvalidCostDefinition(error.to_string()))?;
+    let inventory_treatment = reg
+        .inventory_treatment(id)
+        .map_err(|error| MetricFailure::InvalidCostDefinition(error.to_string()))?;
     let share = match (co_product, primary_metal_share) {
         (true, Some(s)) if s.signum() > 0 && s.checked_cmp(ExactQty::from_integer(1))?.is_le() => s,
         (true, _) => {
@@ -309,12 +318,29 @@ pub(crate) fn cost_per_unit(
     let mut total = ExactQty::from_integer(0);
     let (mut counted, mut left_out) = (Vec::new(), Vec::new());
     for line in lines {
-        let kind = registered.get(line.item.as_str()).map(|l| l.kind);
+        let declaration = registered.get(line.item.as_str());
+        let kind = declaration.map(|rule| rule.kind);
+        if declaration.is_some_and(|rule| rule.is_inventory_adjustment())
+            && (inventory_treatment.is_some() || kind == Some(LineKind::InventoryAdjustment))
+        {
+            match inventory_treatment {
+                Some(InventoryTreatment::Included) => {}
+                Some(InventoryTreatment::Excluded) => {
+                    left_out.push(line.item.clone());
+                    continue;
+                }
+                Some(InventoryTreatment::Undeclared) | None => {
+                    return Err(MetricFailure::UndeclaredInventoryTreatment(
+                        line.item.clone(),
+                    ));
+                }
+            }
+        }
         if matches!(kind, Some(LineKind::Credit | LineKind::Deduction)) && line.usd.signum() < 0 {
             return Err(MetricFailure::NegativeDeduction(line.item.clone()));
         }
         match kind {
-            Some(LineKind::Cost) => {
+            Some(LineKind::Cost | LineKind::InventoryAdjustment) => {
                 total = total.checked_add(line.usd)?;
                 counted.push(line.item.clone());
             }
@@ -346,6 +372,7 @@ pub(crate) fn cost_per_unit(
         superseded_by: reg.superseded_by(id).map(str::to_string),
         unit,
         byproduct_credit_location: credit_location,
+        inventory_treatment,
         usd_per_unit: total.checked_mul(share)?.checked_div(quantity)?,
         counted,
         left_out,
