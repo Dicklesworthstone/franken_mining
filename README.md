@@ -3125,6 +3125,8 @@ is unstable. Under the declared model, an untested recovery lower bound of at le
 makes proceed stable. An upper bound strictly below **47/60** makes stop stable. The command
 retains both worksheets and their digests. Missing tested recovery, testwork after the coverage
 cut, and declared blending interactions refuse the decision.
+If the feed contains metal and no test covers any band, the card uses the declared untested
+interval for the entire feed and labels the tested stratum inactive.
 
 For a shift feed assembled from stockpiles or deliveries, enter one `[[parcel]]` per disjoint lot.
 Give each lot an ID, a tested or untested role, dry metric tonnes and grade in grams per dry tonne,

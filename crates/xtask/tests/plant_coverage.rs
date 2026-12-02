@@ -125,6 +125,19 @@ fn stale_or_incomplete_worksheets_refuse_before_coverage() {
 }
 
 #[test]
+fn coverage_refuses_impossible_smu_and_test_coordinates() {
+    let negative_smu = FIXTURE.replacen("primary = \"1.0\"", "primary = \"-0.01\"", 1);
+    let impossible_test = FIXTURE.replacen("primary = \"4\"", "primary = \"1000001\"", 1);
+    for (text, location) in [(negative_smu, "smu-a"), (impossible_test, "core-02")] {
+        let envelope = run(&text);
+        assert_eq!(envelope.payload_json, "null");
+        let refusal = envelope.refusal.expect("physical domain refusal");
+        assert_eq!(refusal.code, "FMINE-REF-109");
+        assert!(refusal.what.contains(location), "{}", refusal.what);
+    }
+}
+
+#[test]
 fn tied_cut_keeps_the_whole_plateau_without_covering_the_next_coordinate() {
     let mut text = FIXTURE
         .split_once("[[smu]]")

@@ -160,6 +160,63 @@ fn same_origin_and_uncovered_testwork_do_not_tighten_the_card() {
 }
 
 #[test]
+fn wholly_untested_feed_uses_the_declared_interval_and_target() {
+    let (coverage, _) = COVERAGE.split_once("[[test]]").expect("test rows");
+    let (header, testwork) = POLICY.split_once("[[testwork]]").expect("test policy");
+    let (_, uu) = testwork.split_once("[[uu]]").expect("UU");
+    let policy = format!("{header}[[uu]]{uu}");
+    let envelope = execute(coverage, &policy);
+    let payload = report(&envelope);
+    let result = card_result(&payload);
+    let weight = get(result, &["untested_metal_fraction"]);
+    assert_eq!(get(weight, &["lower"]).as_str(), Some("1/1"));
+    assert_eq!(get(weight, &["upper"]).as_str(), Some("1/1"));
+    assert_eq!(get(result, &["recovery", "lower"]).as_str(), Some("2/5"));
+    assert_eq!(get(result, &["recovery", "upper"]).as_str(), Some("9/10"));
+    assert_eq!(get(result, &["stability"]).as_str(), Some("unstable"));
+    assert_eq!(
+        get(result, &["proceed_condition", "value"]).as_str(),
+        Some("17/20")
+    );
+    assert_eq!(
+        get(result, &["stop_condition", "value"]).as_str(),
+        Some("17/20")
+    );
+    assert_eq!(
+        get(result, &["stop_condition", "comparison"]).as_str(),
+        Some("<")
+    );
+    assert_eq!(get(&payload, &["canonical_test_origins"]).u64(), Some(0));
+    assert_eq!(
+        get(&payload, &["tested_bands"])
+            .as_array()
+            .expect("bands")
+            .len(),
+        0
+    );
+    assert!(
+        envelope
+            .rendered_markdown
+            .expect("decision brief")
+            .contains("inactive")
+    );
+
+    let with_outside_origin = format!(
+        "{coverage}[[test]]\nid = \"bench-outside\"\norigin_id = \"core-outside\"\nprimary = \"4\"\navailable_ns = 100\n"
+    );
+    assert_eq!(
+        card_result(&report(&execute(&with_outside_origin, &policy))),
+        result
+    );
+
+    let empty_metal = coverage
+        .replace("grade_g_per_t = \"1\"", "grade_g_per_t = \"0\"")
+        .replace("grade_g_per_t = \"3\"", "grade_g_per_t = \"0\"");
+    let refusal = execute(&empty_metal, &policy).refusal.expect("zero metal");
+    assert_eq!(refusal.code, "FMINE-REF-109");
+}
+
+#[test]
 fn decisive_threshold_distinguishes_equality_from_a_strict_miss() {
     for (from, to, expected) in [
         (

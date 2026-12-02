@@ -57,6 +57,20 @@ fn validate_label(raw: &str, field: &str) -> CoverageResult<()> {
     Ok(())
 }
 
+fn validate_coordinate(
+    value: ExactQty,
+    unit: InputUnit,
+    location: &str,
+    id: &str,
+) -> CoverageResult<()> {
+    super::physical_coordinate(value, unit).map_err(|mut refusal| {
+        refusal
+            .what
+            .push_str(&format!(" (coverage {location} {id})"));
+        refusal
+    })
+}
+
 /// Validated metallurgical domain identifier (`BD-300`, `BD-351.S2`).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DomainId(String);
@@ -494,6 +508,7 @@ impl CoverageReport {
                     format!("duplicate SMU block_id {}", blk.block_id),
                 ));
             }
+            validate_coordinate(blk.variable_value, unit, "SMU", &blk.block_id)?;
             ExactInterval::nonneg(blk.dry_tonnes.lower, blk.dry_tonnes.upper)?;
             let grade = ExactInterval::nonneg(blk.grade_g_per_t.lower, blk.grade_g_per_t.upper)?;
             if exact(grade.upper.checked_cmp(MAX_GRADE_G_PER_T))?.is_gt() {
@@ -563,6 +578,7 @@ impl CoverageReport {
                     format!("duplicate tested sample_id {}", sample.sample_id),
                 ));
             }
+            validate_coordinate(sample.value, unit, "test origin", &sample.sample_id)?;
             let mut matched = false;
             for band in &mut bands {
                 if band.contains_value(sample.value)? {
@@ -905,6 +921,18 @@ fn validate_domain_spec(spec: DomainCoverageSpec) -> CoverageResult<DomainCovera
         expected_lo = band.upper_percentile;
 
         ExactInterval::new(band.value_bounds.lower, band.value_bounds.upper)?;
+        validate_coordinate(
+            band.value_bounds.lower,
+            spec.unit,
+            "band lower bound",
+            &band.band_id,
+        )?;
+        validate_coordinate(
+            band.value_bounds.upper,
+            spec.unit,
+            "band upper bound",
+            &band.band_id,
+        )?;
         if band.value_bounds.is_point() && (!band.lower_inclusive || !band.upper_inclusive) {
             return Err(err(
                 RefusalCode::OutsidePhysicalDomain109,

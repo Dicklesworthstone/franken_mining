@@ -464,6 +464,8 @@ onto S1's exact contained-metal recovery-bounds kernel. Covered bands form strat
 bands collapse into one stratum `U`; weights use exact contained-metal shares (never tonne shares), with
 point weights marked `point_weight_degenerate` on the card. `PublicationCopy`, `RepeatedReading`,
 `TechnicalReplicate`, and duplicate rows follow `BD-352` origin accounting and never narrow `R_T`.
+For positive-metal feed with no covered bands, `w_U = 1` and the aggregate equals the declared untested
+interval. The card labels the tested interval inactive and reports zero tested origins.
 Default `R_U` is physical `[0, 1]` classed `Assumed` unless a cited narrower `Elicited`/`Transferred`/`Assumed`
 bound is supplied. Missing band metal refuses (`FMINE-REF-202` naming the band), declared blending
 interactions refuse (`FMINE-REF-103`), and coverage reports older than testwork refuse (`FMINE-REF-502`,

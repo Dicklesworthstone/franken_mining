@@ -75,6 +75,7 @@ pub struct TwoStrata {
     pub untested_metal_fraction: Interval,
     /// True when point inputs yield a degenerate point interval `lower == upper`.
     pub point_weight_degenerate: bool,
+    /// The inactive physical interval [0, 1] when there are no covered bands.
     pub tested_recovery: Interval,
     pub tested_evidence: EvidenceClass,
     pub untested_recovery: Interval,
@@ -135,7 +136,7 @@ impl TwoStrata {
         confidentiality: Confidentiality,
         uu_term: UuTerm,
     ) -> CoverageResult<Claim<RecoveryBoundModel>> {
-        let untested_bound_basis = if self.point_weight_degenerate {
+        let mut untested_bound_basis = if self.point_weight_degenerate {
             format!(
                 "{} [point weights rendered as degenerate contained-metal interval {}/{}]",
                 self.untested_bound_basis,
@@ -145,6 +146,11 @@ impl TwoStrata {
         } else {
             self.untested_bound_basis.clone()
         };
+        if self.bands_tested.is_empty() {
+            untested_bound_basis.push_str(
+                ". The tested stratum is inactive. Its physical interval has zero contained-metal weight.",
+            );
+        }
         let model = RecoveryBoundModel {
             model_key: model_key.into(),
             question: question.into(),
@@ -214,6 +220,7 @@ impl TwoStrata {
 /// - `T` is the union of covered bands; `U` is the union of all uncovered bands (one stratum).
 /// - `w_U` is the exact contained-metal share of `U` (never a tonne share). Point inputs yield
 ///   a degenerate interval (`point_weight_degenerate = true`).
+/// - Without covered bands, `w_U = 1` on positive-metal feed and only the untested interval matters.
 /// - Duplicate/reprinted/repeated-reading/replicate samples follow `BD-352` origin accounting
 ///   and NEVER narrow `R_T`.
 /// - `R_U` defaults to physical `[0, 1]` (`EvidenceClass::Assumed`) unless a cited bound is supplied.
@@ -260,16 +267,6 @@ pub fn strata_from_coverage(
 
     let (bands_tested, bands_untested, tested_metal, untested_metal, referenced_sample_ids) =
         partition_bands_and_metal(domain_cov)?;
-
-    if bands_tested.is_empty() {
-        return Err(bad(
-            RefusalCode::NotObservable202,
-            format!(
-                "domain {} has zero covered bands; no tested stratum exists",
-                domain
-            ),
-        ));
-    }
 
     let untested_metal_fraction = positive_metal_share(tested_metal, untested_metal)?;
     let point_weight_degenerate = untested_metal_fraction.lower == untested_metal_fraction.upper;
@@ -576,6 +573,20 @@ fn aggregate_tested_recovery(
             .entry(&sample.origin_id)
             .or_default()
             .push(sample);
+    }
+
+    if referenced_sample_ids.is_empty() {
+        return Ok(OriginAggregation {
+            recovery: Interval {
+                lower: ZERO,
+                upper: ONE,
+            },
+            evidence: EvidenceClass::Assumed,
+            raw_sample_count: 0,
+            canonical_origin_count: 0,
+            deduplicated_copy_count: 0,
+            anchors: Vec::new(),
+        });
     }
 
     // Collect every sample directly referenced by a covered band, plus any origin-linked copy,
