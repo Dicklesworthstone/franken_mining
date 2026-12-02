@@ -7,6 +7,9 @@ The `fmine` CLI binary and command-execution library (`WP-06`, `BD-111`–`BD-11
 - **Layer:** U
 - **Subsystem:** Adit
 
+- DESIGN (BD-336 / bd-chwo, plan §17.5, §32.1, §34.4). `plant met-import --cas <dir> --balance <csv> [--sampler <csv>] [--assay <csv>] [--shipment <csv>] [--feed-tag <csv>] [--strip-personal]`
+  quarantines recovery-led metallurgical balance, sampler, laboratory assay, concentrate shipment, and ore feed-tag CSV exports into `FMT-CAS-1` (`CasStore`, root-last) against `registries/io_dialects.toml`, `units.toml`, and `crs.toml`, then evaluates exact-rational monthly recovery parity (`mass_measured` vs `two_product` on exact half-ULP printed rounding intervals, plus separate check-in/check-out MCF). Unregistered columns refuse (`FMINE-REF-107`); personal columns refuse by default (`FMINE-REF-303`, Zambia DPA s.70 `E514`) and are excluded before record construction only under `--strip-personal`; quarantined rows refuse (`FMINE-REF-208`). Parity states (i/ii/iii/iv) are data with exit 0; parity with a biased site statement is never physical truth (`MET_IMPORT_PARITY_NO_CLAIM`, all `INV-002` authority flags `false`).
+
 - DESIGN (BD-295, plan §20.8). `metrics stock-value --input <worksheet.toml>` reads one SHA-256-bound
   one-metal USD worksheet. It joins explicit opening costs and ordered stock movements to selected
   manual or scheduled recovery terms through the existing custody and valuation engines. The exact

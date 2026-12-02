@@ -5,6 +5,7 @@
 mod calibration;
 pub(crate) mod coverage;
 mod grinding;
+mod met_import;
 mod network;
 pub(crate) mod production;
 mod project;
@@ -60,6 +61,8 @@ pub const PRODUCTION_USAGE: &str = "plant production --input <coupling.toml> --g
 pub const PRODUCTION_DOCS_JSON: &str = fmine_plant::production::worksheet::ROBOT_DOCS_JSON;
 pub const TRAJECTORY_USAGE: &str = "plant trajectory --input <worksheet.toml>";
 pub const TRAJECTORY_DOCS_JSON: &str = fmine_plant::trajectory::worksheet::ROBOT_DOCS_JSON;
+pub const MET_IMPORT_USAGE: &str = met_import::USAGE;
+pub const MET_IMPORT_DOCS_JSON: &str = met_import::ROBOT_DOCS_JSON;
 const MAX_BYTES: u64 = worksheet::MAX_BYTES;
 pub const ROBOT_DOCS_JSON: &str = worksheet::ROBOT_DOCS_JSON;
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -117,9 +120,14 @@ pub enum Command {
     Trajectory {
         input: PathBuf,
     },
+    MetImport(met_import::Args),
 }
 
 pub fn parse(args: &[String]) -> Result<Command, String> {
+    if args.first().is_some_and(|w| w == "plant") && args.get(1).is_some_and(|w| w == "met-import")
+    {
+        return Ok(Command::MetImport(met_import::parse(args)?));
+    }
     let three_streams = args.get(1).is_some_and(|w| w == "balance")
         && args
             .iter()
@@ -256,6 +264,7 @@ pub fn execute(command: &Command, root: &Path) -> Envelope {
             return production::execute(input, grinding, recovery, root);
         }
         Command::Trajectory { input } => return trajectory::execute(input, root),
+        Command::MetImport(args) => return met_import::execute(args, root),
     };
     let run = || -> Result<Envelope, Refusal> {
         let (text, source) =

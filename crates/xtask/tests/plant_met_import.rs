@@ -1,0 +1,455 @@
+//! End-to-end CLI integration tests for `fmine plant met-import` (`BD-336` / `bd-chwo`).
+//!
+//! Exercises the real `fmine_cli::run` pipeline against committed workspace registries
+//! (`registries/io_dialects.toml`, `units.toml`, `crs.toml`) and a real root-last `FMT-CAS-1`
+//! directory store on disk.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use fmine_cli::{run, verb_catalog};
+
+static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(tag: &str) -> Self {
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "fmine-cli-plant-met-import-{tag}-{}-{n}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+        Self(dir)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+
+    fn write(&self, name: &str, body: &str) -> PathBuf {
+        let p = self.0.join(name);
+        fs::write(&p, body).expect("write fixture csv");
+        p
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn workspace_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .expect("workspace root")
+        .to_path_buf()
+}
+
+fn run_cli(args: &[&str]) -> (u8, String) {
+    let owned: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
+    let (stdout, code) = run(&owned, &workspace_root());
+    (code, stdout)
+}
+
+fn extract_json_str<'a>(haystack: &'a str, key: &str) -> &'a str {
+    let needle = format!("\"{key}\":\"");
+    let start = haystack.find(&needle).expect("json key present") + needle.len();
+    let end = haystack[start..]
+        .find('"')
+        .expect("closing quote for json string");
+    &haystack[start..start + end]
+}
+
+const NO_CLAIM_PREFIX: &str =
+    "Parity checks arithmetic reproduction against the site's own printed metallurgical balance";
+
+const BALANCE_CSV: &str = "\
+PERIOD,STREAM,DRY_TONNES,SPECIES,GRADE_PCT,CONTAINED_T,METHOD,STATED_RECOVERY_PCT,STATED_METHOD,PHYSICAL_START_NS,PHYSICAL_END_NS,COLLECTION_NS,AVAILABILITY_NS
+2026-01,Feed,2000000,CuT,0.60,12000,Measured,91.9,Unstated,1000,2000,2000,3000
+2026-01,Concentrate,50000,CuT,22,11000,Measured,91.9,Unstated,1000,2000,2000,3000
+2026-01,Tail,1950000,CuT,0.05,975,Measured,91.9,Unstated,1000,2000,2000,3000
+2026-02,Feed,2000000,CuT,0.60,12000,Measured,91.7,Mass_Measured,4000,5000,5000,6000
+2026-02,Concentrate,50000,CuT,22,11000,Measured,91.7,Mass_Measured,4000,5000,5000,6000
+2026-02,Tail,1950000,CuT,0.05,975,Measured,91.7,Mass_Measured,4000,5000,5000,6000
+2026-03,Feed,2000000,CuT,0.60,12000,Measured,92,Unstated,7000,8000,8000,9000
+2026-03,Concentrate,50000,CuT,22,11000,Measured,92,Unstated,7000,8000,8000,9000
+2026-03,Tail,1950000,CuT,0.05,975,Measured,92,Unstated,7000,8000,8000,9000
+";
+
+const BALANCE_RELABELLED_PERMUTED_CSV: &str = "\
+PERIOD,STREAM,DRY_KT,SPECIES,GRADE_GPT,CONTAINED_T,METHOD,STATED_RECOVERY_PCT,STATED_METHOD,PHYSICAL_START_NS,PHYSICAL_END_NS,COLLECTION_NS,AVAILABILITY_NS
+2026-03,Tail,1950,CuT,500,975,Measured,92,Unstated,7000,8000,8000,9000
+2026-01,Concentrate,50,CuT,220000,11000,Measured,91.9,Unstated,1000,2000,2000,3000
+2026-02,Feed,2000,CuT,6000,12000,Measured,91.7,Mass_Measured,4000,5000,5000,6000
+2026-03,Feed,2000,CuT,6000,12000,Measured,92,Unstated,7000,8000,8000,9000
+2026-01,Tail,1950,CuT,500,975,Measured,91.9,Unstated,1000,2000,2000,3000
+2026-02,Concentrate,50,CuT,220000,11000,Measured,91.7,Mass_Measured,4000,5000,5000,6000
+2026-03,Concentrate,50,CuT,220000,11000,Measured,92,Unstated,7000,8000,8000,9000
+2026-01,Feed,2000,CuT,6000,12000,Measured,91.9,Unstated,1000,2000,2000,3000
+2026-02,Tail,1950,CuT,500,975,Measured,91.7,Mass_Measured,4000,5000,5000,6000
+";
+
+const SAMPLER_CSV: &str = "\
+SAMPLER_ID,STREAM,LOT_ID,INCREMENTS,CUT_INTERVAL_S,PHYSICAL_START_NS,PHYSICAL_END_NS,COLLECTION_NS,AVAILABILITY_NS
+SMP-HEAD-01,Feed,LOT-2026-01,48,1800,1000,2000,2000,3000
+SMP-TAIL-01,Tail,LOT-2026-01,48,1800,1000,2000,2000,3000
+";
+
+const ASSAY_CSV: &str = "\
+SAMPLE_ID,LAB,METHOD,BATCH,CERTIFICATE,CRM_RESULTS,SPECIES,ASSAY_PCT,DETECTION_LIMIT_PCT,PHYSICAL_START_NS,PHYSICAL_END_NS,COLLECTION_NS,AVAILABILITY_NS
+S-001,SiteLab,4Acid-ICP,B-2026-01,CERT-101,OREAS-905:ok,CuT,0.60,0.005,1000,2000,2000,3000
+S-002,SiteLab,4Acid-ICP,B-2026-01,CERT-101,OREAS-905:ok,CuT,22.0,0.005,1000,2000,2000,3000
+";
+
+const SHIPMENT_CSV: &str = "\
+LOT_ID,WET_TONNES,MOISTURE_PCT,DRY_TONNES,SELLER_CU_PCT,BUYER_CU_PCT,UMPIRE_CU_PCT,SETTLEMENT_CU_PCT,PHYSICAL_START_NS,PHYSICAL_END_NS,COLLECTION_NS,AVAILABILITY_NS
+SHIP-01,10000,10,9000,22.00,21.80,21.92,21.92,1000,2000,2000,3000
+";
+
+const FEED_TAG_CSV: &str = "\
+PERIOD_OR_LOT,FRESH_FRACTION,TRANSITIONAL_FRACTION,PHYSICAL_START_NS,PHYSICAL_END_NS,COLLECTION_NS,AVAILABILITY_NS
+2026-01,0.85,0.15,1000,2000,2000,3000
+2026-02,0.70,0.25,4000,5000,5000,6000
+";
+
+#[test]
+fn plant_met_import_five_family_e2e_determinism_permutation_and_unit_relabelling() {
+    let tmp = TempDir::new("five-family-e2e");
+    let cas = tmp.path().join("cas");
+    let bal = tmp.write("balance.csv", BALANCE_CSV);
+    let smp = tmp.write("sampler.csv", SAMPLER_CSV);
+    let asy = tmp.write("assay.csv", ASSAY_CSV);
+    let shp = tmp.write("shipment.csv", SHIPMENT_CSV);
+    let tag = tmp.write("feed_tag.csv", FEED_TAG_CSV);
+
+    let cas_s = cas.to_str().unwrap();
+    let bal_s = bal.to_str().unwrap();
+    let smp_s = smp.to_str().unwrap();
+    let asy_s = asy.to_str().unwrap();
+    let shp_s = shp.to_str().unwrap();
+    let tag_s = tag.to_str().unwrap();
+
+    let (code1, out1) = run_cli(&[
+        "plant",
+        "met-import",
+        "--cas",
+        cas_s,
+        "--balance",
+        bal_s,
+        "--sampler",
+        smp_s,
+        "--assay",
+        asy_s,
+        "--shipment",
+        shp_s,
+        "--feed-tag",
+        tag_s,
+        "--json",
+    ]);
+    assert_eq!(code1, 0, "expected exit 0, got: {out1}");
+    assert!(out1.contains("\"verb\":\"plant met-import\""));
+    assert!(out1.contains("\"status\":\"ok\""));
+    assert!(out1.contains("\"reserve_disclosure_claim\":false"));
+    assert!(out1.contains("\"execution_authorized\":false"));
+    assert!(out1.contains("\"geotechnical_signoff\":false"));
+    assert!(out1.contains("\"regulatory_compliance_claim\":false"));
+    assert!(out1.contains("\"schema\":\"fmine.plant-met-import.v1\""));
+    assert!(
+        out1.contains(
+            "\"record_counts\":{\"months\":3,\"samplers\":2,\"assays\":2,\"shipments\":1,\"feed_tags\":2}"
+        ),
+        "unexpected record counts in: {out1}"
+    );
+    assert!(out1.contains("\"event\":\"met_import_file\",\"family\":\"met_balance_month\""));
+    assert!(out1.contains("\"event\":\"met_import_file\",\"family\":\"sampler_record\""));
+    assert!(out1.contains("\"event\":\"met_import_file\",\"family\":\"assay_record\""));
+    assert!(out1.contains("\"event\":\"met_import_file\",\"family\":\"shipment\""));
+    assert!(out1.contains("\"event\":\"met_import_file\",\"family\":\"feed_tag\""));
+    assert!(out1.contains(
+        "\"period\":\"2026-01\",\"species\":\"CuT\",\"state\":\"state_ii_reconstructed\",\"formula\":\"two_product\""
+    ));
+    assert!(out1.contains(
+        "\"period\":\"2026-02\",\"species\":\"CuT\",\"state\":\"state_i_reproduced\",\"formula\":\"mass_measured\""
+    ));
+    assert!(out1.contains(
+        "\"period\":\"2026-03\",\"species\":\"CuT\",\"state\":\"state_iv_unresolved\",\"formula\":\"ambiguous\""
+    ));
+    assert!(out1.contains(NO_CLAIM_PREFIX));
+
+    // Byte-identical rerun on the same snapshot.
+    let (code2, out2) = run_cli(&[
+        "plant",
+        "met-import",
+        "--cas",
+        cas_s,
+        "--balance",
+        bal_s,
+        "--sampler",
+        smp_s,
+        "--assay",
+        asy_s,
+        "--shipment",
+        shp_s,
+        "--feed-tag",
+        tag_s,
+        "--json",
+    ]);
+    assert_eq!(code2, 0);
+    assert_eq!(out1, out2, "reruns must be byte-identical");
+
+    // Verify root-last FMT-CAS-1 manifest persistence on disk and clean staging dir.
+    let cas_root_hex = extract_json_str(&out1, "cas_root");
+    assert_eq!(cas_root_hex.len(), 64);
+    assert!(
+        cas_root_hex
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    );
+    let manifest_path = cas
+        .join("manifests")
+        .join(&cas_root_hex[..2])
+        .join(format!("{cas_root_hex}.casm"));
+    assert!(
+        manifest_path.is_file(),
+        "expected published CAS manifest at {}",
+        manifest_path.display()
+    );
+    assert_eq!(
+        fs::read_dir(cas.join("staging")).unwrap().count(),
+        0,
+        "staging directory must have zero leftover markers after root-last publish"
+    );
+
+    // Markdown presentation includes table digest and no-claim boundary.
+    let digest1 = extract_json_str(&out1, "table_digest").to_string();
+    let (md_code, md_out) = run_cli(&[
+        "plant",
+        "met-import",
+        "--cas",
+        cas_s,
+        "--balance",
+        bal_s,
+        "--format",
+        "markdown",
+    ]);
+    assert_eq!(md_code, 0);
+    assert!(md_out.contains("# Plant metallurgical balance import and parity"));
+    assert!(md_out.contains(&digest1));
+    assert!(md_out.contains(NO_CLAIM_PREFIX));
+
+    // Row/period permutation + t<->kt + wt_pct<->g_per_t unit relabelling preserves table_digest!
+    let cas_alt = tmp.path().join("cas_alt");
+    let bal_alt = tmp.write("balance_alt.csv", BALANCE_RELABELLED_PERMUTED_CSV);
+    let (alt_code, alt_out) = run_cli(&[
+        "plant",
+        "met-import",
+        "--cas",
+        cas_alt.to_str().unwrap(),
+        "--balance",
+        bal_alt.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(alt_code, 0, "relabelled permuted run failed: {alt_out}");
+    let digest_alt = extract_json_str(&alt_out, "table_digest");
+    assert_eq!(
+        digest1, digest_alt,
+        "table_digest must be invariant to row/period permutation and t<->kt / wt_pct<->g_per_t relabelling"
+    );
+}
+
+#[test]
+fn plant_met_import_negative_controls_discrepancy_pii_unregistered_conservation_and_usage() {
+    let tmp = TempDir::new("neg-controls");
+    let cas = tmp.path().join("cas");
+    let cas_s = cas.to_str().unwrap();
+
+    // 1. Personal column (OPERATOR_NAME) refused by default (FMINE-REF-303), stripped with --strip-personal.
+    let pii_csv = "\
+PERIOD,STREAM,DRY_TONNES,SPECIES,GRADE_PCT,METHOD,STATED_RECOVERY_PCT,STATED_METHOD,PHYSICAL_START_NS,PHYSICAL_END_NS,COLLECTION_NS,AVAILABILITY_NS,OPERATOR_NAME
+2026-01,Feed,2000000,CuT,0.60,Measured,91.9,Unstated,1000,2000,2000,3000,Alice Private
+2026-01,Concentrate,50000,CuT,22,Measured,91.9,Unstated,1000,2000,2000,3000,Bob Private
+2026-01,Tail,1950000,CuT,0.05,Measured,91.9,Unstated,1000,2000,2000,3000,Carol Private
+";
+    let pii_path = tmp.write("pii.csv", pii_csv);
+    let (pii_code, pii_out) = run_cli(&[
+        "plant",
+        "met-import",
+        "--cas",
+        cas_s,
+        "--balance",
+        pii_path.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_ne!(pii_code, 0);
+    assert!(pii_out.contains("FMINE-REF-303"), "got: {pii_out}");
+
+    let (strip_code, strip_out) = run_cli(&[
+        "plant",
+        "met-import",
+        "--cas",
+        cas_s,
+        "--balance",
+        pii_path.to_str().unwrap(),
+        "--strip-personal",
+        "--json",
+    ]);
+    assert_eq!(strip_code, 0, "strip failed: {strip_out}");
+    assert!(strip_out.contains("\"personal_excluded\":1"));
+    assert!(!strip_out.contains("Alice Private"));
+    assert!(!strip_out.contains("Bob Private"));
+    assert!(!strip_out.contains("Carol Private"));
+
+    // 2. Unregistered column -> FMINE-REF-107.
+    let unreg_path = tmp.write(
+        "unreg.csv",
+        "PERIOD,STREAM,DRY_TONNES,UNDECLARED_COL\n2026-01,Feed,2000000,99\n",
+    );
+    let (unreg_code, unreg_out) = run_cli(&[
+        "plant",
+        "met-import",
+        "--cas",
+        cas_s,
+        "--balance",
+        unreg_path.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_ne!(unreg_code, 0);
+    assert!(unreg_out.contains("FMINE-REF-107"), "got: {unreg_out}");
+
+    // 3. Swapped concentrate and tailings grades -> State iii discrepancy finding (exit 0 + CERT-MET-GRADE-ORDER).
+    let swapped_csv = "\
+PERIOD,STREAM,DRY_TONNES,SPECIES,GRADE_PCT,METHOD,STATED_RECOVERY_PCT,STATED_METHOD,PHYSICAL_START_NS,PHYSICAL_END_NS,COLLECTION_NS,AVAILABILITY_NS
+2026-01,Feed,2000000,CuT,0.60,Measured,91.9,Unstated,1000,2000,2000,3000
+2026-01,Concentrate,50000,CuT,0.05,Measured,91.9,Unstated,1000,2000,2000,3000
+2026-01,Tail,1950000,CuT,22,Measured,91.9,Unstated,1000,2000,2000,3000
+";
+    let swapped_path = tmp.write("swapped.csv", swapped_csv);
+    let (swap_code, swap_out) = run_cli(&[
+        "plant",
+        "met-import",
+        "--cas",
+        cas_s,
+        "--balance",
+        swapped_path.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(swap_code, 0, "discrepancy is a finding, got: {swap_out}");
+    assert!(swap_out.contains("\"state\":\"state_iii_discrepancy\""));
+    assert!(swap_out.contains("CERT-MET-GRADE-ORDER"));
+
+    // 4. Broken shipment wet-to-dry conservation -> FMINE-REF-101.
+    let bal_path = tmp.write("bal.csv", BALANCE_CSV);
+    let bad_ship = tmp.write(
+        "bad_ship.csv",
+        "LOT_ID,WET_TONNES,MOISTURE_PCT,DRY_TONNES,SELLER_CU_PCT,BUYER_CU_PCT,SETTLEMENT_CU_PCT,PHYSICAL_START_NS,PHYSICAL_END_NS,COLLECTION_NS,AVAILABILITY_NS\n\
+         SHIP-BAD,10000,10,9100,22,21.8,21.9,1000,2000,2000,3000\n",
+    );
+    let (ship_code, ship_out) = run_cli(&[
+        "plant",
+        "met-import",
+        "--cas",
+        cas_s,
+        "--balance",
+        bal_path.to_str().unwrap(),
+        "--shipment",
+        bad_ship.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_ne!(ship_code, 0);
+    assert!(ship_out.contains("FMINE-REF-101"), "got: {ship_out}");
+
+    // 5. Broken feed-tag conservation (fresh + transitional > 1) -> FMINE-REF-101.
+    let bad_tag = tmp.write(
+        "bad_tag.csv",
+        "PERIOD_OR_LOT,FRESH_FRACTION,TRANSITIONAL_FRACTION,PHYSICAL_START_NS,PHYSICAL_END_NS,COLLECTION_NS,AVAILABILITY_NS\n\
+         2026-01,0.70,0.40,1000,2000,2000,3000\n",
+    );
+    let (tag_code, tag_out) = run_cli(&[
+        "plant",
+        "met-import",
+        "--cas",
+        cas_s,
+        "--balance",
+        bal_path.to_str().unwrap(),
+        "--feed-tag",
+        bad_tag.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_ne!(tag_code, 0);
+    assert!(tag_out.contains("FMINE-REF-101"), "got: {tag_out}");
+
+    // 6. Conflicting STATED_RECOVERY_PCT across stream rows of same month -> FMINE-REF-507.
+    let conflict_csv = "\
+PERIOD,STREAM,DRY_TONNES,SPECIES,GRADE_PCT,METHOD,STATED_RECOVERY_PCT,STATED_METHOD,PHYSICAL_START_NS,PHYSICAL_END_NS,COLLECTION_NS,AVAILABILITY_NS
+2026-01,Feed,2000000,CuT,0.60,Measured,91.9,Unstated,1000,2000,2000,3000
+2026-01,Concentrate,50000,CuT,22,Measured,91.7,Unstated,1000,2000,2000,3000
+2026-01,Tail,1950000,CuT,0.05,Measured,91.9,Unstated,1000,2000,2000,3000
+";
+    let conflict_path = tmp.write("conflict.csv", conflict_csv);
+    let (conf_code, conf_out) = run_cli(&[
+        "plant",
+        "met-import",
+        "--cas",
+        cas_s,
+        "--balance",
+        conflict_path.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_ne!(conf_code, 0);
+    assert!(conf_out.contains("FMINE-REF-507"), "got: {conf_out}");
+
+    // 7. Strict CLI usage errors produce exit 2 usage_error envelopes.
+    for bad_args in [
+        vec!["plant", "met-import", "--cas", cas_s],
+        vec![
+            "plant",
+            "met-import",
+            "--balance",
+            bal_path.to_str().unwrap(),
+        ],
+        vec![
+            "plant",
+            "met-import",
+            "--cas",
+            cas_s,
+            "--balance",
+            bal_path.to_str().unwrap(),
+            "--sampler",
+            "",
+        ],
+        vec![
+            "plant",
+            "met-import",
+            "--cas",
+            cas_s,
+            "--balance",
+            bal_path.to_str().unwrap(),
+            "--unknown-flag",
+            "x",
+        ],
+    ] {
+        let (code, out) = run_cli(&bad_args);
+        assert_eq!(code, 2, "expected exit 2 for {bad_args:?}, got: {out}");
+        assert!(out.contains("\"status\":\"usage_error\""), "got: {out}");
+    }
+}
+
+#[test]
+fn robot_docs_and_verb_catalog_advertise_plant_met_import() {
+    let spec = verb_catalog::lookup_verb("plant met-import").expect("verb registered in catalog");
+    assert_eq!(spec.subsystem, "Crucible");
+    assert!(!spec.mutates_authority);
+
+    let (code, out) = run_cli(&["robot-docs", "--json"]);
+    assert_eq!(code, 0);
+    assert!(out.contains("plant met-import --cas <dir> --balance <csv>"));
+    assert!(out.contains("\"plant_met_import\":{"));
+}

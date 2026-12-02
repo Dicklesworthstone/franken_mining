@@ -74,7 +74,7 @@ FMINE-REF-505
 FMINE-REF-506
 FMINE-REF-507
 FMINE-REF-508
-[verbs] 112
+[verbs] 113
 decide card
 decide production
 decide investment
@@ -187,3 +187,4 @@ drill monitor
 drill censored
 drill verify-index
 metrics roce
+plant met-import
