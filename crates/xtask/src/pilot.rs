@@ -28,7 +28,7 @@ const USAGE: &str = "usage: xtask pilot-design --site lumwana|north-mara --code-
 
 const DEFAULT_LUMWANA_SEED: u64 = 2_026_356;
 const DEFAULT_NORTH_MARA_SEED: u64 = 20_263_564;
-const DEFAULT_REPLICATES: usize = 80;
+const DEFAULT_REPLICATES: usize = 200;
 const MAX_REPLICATES: usize = 10_000;
 
 /// Supported pilot sites registered in `registries/pilot_twins.toml`.
@@ -286,10 +286,12 @@ fn parse_displayed_f64(raw: &str, locator: &str) -> Result<f64, Refusal> {
         })
 }
 
+type LumwanaInputs = (Vec<QuarterAgg>, Vec<CitedSeries>, Vec<Digest32>);
+
 fn load_lumwana_public_inputs(
     workspace_root: &Path,
     boundary_quarters: &BTreeSet<&str>,
-) -> Result<(Vec<QuarterAgg>, Vec<CitedSeries>, Vec<Digest32>), Refusal> {
+) -> Result<LumwanaInputs, Refusal> {
     let report = public_recovery::run_public(workspace_root, "barrick", None)?;
     let mut targets = Vec::new();
     let mut rec_pts = Vec::new();
@@ -341,26 +343,24 @@ fn load_lumwana_public_inputs(
                 )
             };
             match (section, label) {
+                ("average grade" | "average grade (percent)", "processed") if head.is_some() => {
+                    return Err(dup("head grade"));
+                }
                 ("average grade" | "average grade (percent)", "processed") => {
-                    if head.replace((val, pt)).is_some() {
-                        return Err(dup("head grade"));
-                    }
+                    head = Some((val, pt));
                 }
-                ("", "recovery rate (percent)") => {
-                    if rec.replace((val, pt)).is_some() {
-                        return Err(dup("recovery rate"));
-                    }
+                ("", "recovery rate (percent)") if rec.is_some() => {
+                    return Err(dup("recovery rate"));
                 }
-                ("", "tonnes processed (thousands)") => {
-                    if tp.replace((val, pt)).is_some() {
-                        return Err(dup("tonnes processed"));
-                    }
+                ("", "recovery rate (percent)") => rec = Some((val, pt)),
+                ("", "tonnes processed (thousands)") if tp.is_some() => {
+                    return Err(dup("tonnes processed"));
                 }
-                ("", "production (thousands of tonnes)") => {
-                    if cu.replace(val).is_some() {
-                        return Err(dup("copper production"));
-                    }
+                ("", "tonnes processed (thousands)") => tp = Some((val, pt)),
+                ("", "production (thousands of tonnes)") if cu.is_some() => {
+                    return Err(dup("copper production"));
                 }
+                ("", "production (thousands of tonnes)") => cu = Some(val),
                 _ => {}
             }
         }

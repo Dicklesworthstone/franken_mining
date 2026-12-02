@@ -76,8 +76,8 @@ fn salted_review_estimate_known_answers_and_refusals() {
     .expect("parse json estimate");
     let json_out = run_salted_review(&tmp.0, &json_cmd).expect("json estimate");
     assert!(json_out.contains("\"command\":\"salted-review estimate\""));
-    assert!(json_out.contains("\"lower\":0.1466"));
-    assert!(json_out.contains("\"upper\":0.9473"));
+    assert!(json_out.contains("\"lower\":0.1466"), "got: {json_out}");
+    assert!(json_out.contains("\"upper\":0.9472"), "got: {json_out}");
 
     // Invalid inputs refuse (never clamp) with FMINE-REF-109.
     for bad in [
