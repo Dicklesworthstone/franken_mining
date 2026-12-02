@@ -60,6 +60,58 @@ fn royalties_and_credits_use_the_same_declared_sales_price() {
 }
 
 #[test]
+fn derived_cost_definition_allocates_its_inherited_co_product_share() {
+    let fixture = Fixture::new(PRICED_SALES);
+    let parent = "aisc.co_product@wgc-2018";
+    let child = "aisc.child@synthetic";
+    let definitions = format!(
+        r#"{REGISTRY}
+[[definition]]
+id = "{child}"
+family = "all_in_cost"
+unit = "USD/oz"
+formula = "Invented inherited allocation control"
+source = "Synthetic cost worksheet"
+evidence = "E1"
+extends = "{parent}"
+"#
+    );
+    let registry = fixture.0.join("registries/metrics.toml");
+    fs::write(&registry, &definitions).unwrap();
+    let missing_share = fixture.invoke(child);
+    assert_eq!(missing_share.refusal.unwrap().code, "FMINE-REF-105");
+    assert!(!missing_share.payload_json.contains("\"usd_per_oz\""));
+
+    let worksheet = PRICED_SALES.replace("ounces_sold =", "gold_share = \"1/2\"\nounces_sold =");
+    fixture.write(&worksheet);
+    // FACT. These invented inputs have USD 100,000 in mining costs and USD 4,100 in
+    // royalties. Allocate half of that sum to 100 gold ounces. The silver credit is excluded.
+    let allocated = fixture.ok(child);
+    for report in [&allocated, &fixture.ok(parent)] {
+        assert_eq!(string_field(&report.payload_json, "usd_per_oz"), "1041/2");
+        assert!(
+            report
+                .payload_json
+                .contains("\"amount_minor\":\"45000000\",\"treatment\":\"excluded\"")
+        );
+    }
+    let allocated_tag = string_field(&allocated.payload_json, "definition_tag");
+
+    fs::write(
+        registry,
+        format!("{definitions}credit_basis = \"by_product\"\n"),
+    )
+    .unwrap();
+    fixture.write(PRICED_SALES);
+    let byproduct = fixture.ok(child);
+    assert_eq!(string_field(&byproduct.payload_json, "usd_per_oz"), "996");
+    assert_ne!(
+        allocated_tag,
+        string_field(&byproduct.payload_json, "definition_tag")
+    );
+}
+
+#[test]
 fn priced_sales_refuse_ambiguous_units_terms_and_duplicate_costs() {
     let fixture = Fixture::new(PRICED_SALES);
     for invalid in [

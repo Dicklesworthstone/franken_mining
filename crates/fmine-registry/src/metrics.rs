@@ -125,6 +125,7 @@ pub struct MetricDefinition {
     pub formula: String,
     pub source: String,
     pub evidence: String,
+    /// Effective allocation policy after resolving cost ancestry.
     pub credit_basis: CreditBasis,
     pub extends: Vec<String>,
     pub supersedes: Option<String>,
@@ -430,6 +431,7 @@ impl MetricRegistry {
         }
         let mut reg = Self::default();
         let mut ids = BTreeSet::new();
+        let mut declared_credit_bases = BTreeMap::new();
         for row in doc.rows_of("definition") {
             let def = definition_from(row)?;
             if !ids.insert(def.id.clone()) {
@@ -437,6 +439,9 @@ impl MetricRegistry {
                     registry: NAME.to_string(),
                     id: def.id,
                 });
+            }
+            if row.get("credit_basis").is_some() {
+                declared_credit_bases.insert(def.id.clone(), def.credit_basis);
             }
             for key in [
                 "byproduct_credit_location",
@@ -575,6 +580,23 @@ impl MetricRegistry {
             reg.reserve_replacements.push(rule);
         }
         reg.check_links(&ids)?;
+        // DESIGN (BD-273). The default applies only after checking every explicit ancestor.
+        // A silent intermediate definition cannot override a co-product policy.
+        let credit_bases = reg
+            .definitions
+            .iter()
+            .map(|def| {
+                if matches!(def.family, MetricFamily::AllInCost | MetricFamily::CashCost) {
+                    reg.inherited_cost_setting(&def.id, "credit_basis", &declared_credit_bases)
+                        .map(|basis| basis.unwrap_or(CreditBasis::ByProduct))
+                } else {
+                    Ok(def.credit_basis)
+                }
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        for (definition, basis) in reg.definitions.iter_mut().zip(credit_bases) {
+            definition.credit_basis = basis;
+        }
         if !reg.credit_locations.is_empty()
             || !reg.cost_denominators.is_empty()
             || !reg.inventory_treatments.is_empty()
@@ -1003,6 +1025,55 @@ mod tests {
             "\n[[line]]\ndefinition = \"{id}\"\nitem = \"on_site_mining_costs\"\n\
              letter = \"explicit override\"\nkind = \"{kind}\"\n"
         )
+    }
+
+    #[test]
+    fn credit_basis_follows_explicit_ancestry_and_refuses_conflicting_branches() {
+        let parent = "aisc.co_product@wgc-2018";
+        let bridge = inherited_cost_definition("bridge@1", parent);
+        let byproduct = format!(
+            "{}credit_basis = \"by_product\"\n",
+            inherited_cost_definition("byproduct@1", AISC_2018)
+        );
+        for parents in ["bridge@1 aisc@wgc-2018", "aisc@wgc-2018 bridge@1"] {
+            let child = inherited_cost_definition("child@1", parents);
+            let reg = with(&format!("{child}{bridge}")).unwrap();
+            assert_eq!(
+                reg.definition("child@1").unwrap().credit_basis,
+                CreditBasis::CoProduct
+            );
+            assert_eq!(
+                reg.definition(AISC_2018).unwrap().credit_basis,
+                CreditBasis::ByProduct
+            );
+        }
+        for parents in ["bridge@1 byproduct@1", "byproduct@1 bridge@1"] {
+            let child = inherited_cost_definition("child@1", parents);
+            violation(
+                with(&format!("{child}{bridge}{byproduct}")),
+                "child@1: conflicting inherited credit_basis",
+            );
+            let reg = with(&format!(
+                "{child}credit_basis = \"by_product\"\n{bridge}{byproduct}"
+            ))
+            .unwrap();
+            assert_eq!(
+                reg.definition("child@1").unwrap().credit_basis,
+                CreditBasis::ByProduct
+            );
+            assert_eq!(
+                reg.definition(parent).unwrap().credit_basis,
+                CreditBasis::CoProduct
+            );
+        }
+        let incoherent = format!(
+            "{}byproduct_credit_location = \"separate_line\"\n",
+            inherited_cost_definition("incoherent@1", parent)
+        );
+        violation(
+            with(&incoherent),
+            "incoherent@1: co-product allocation requires byproduct_credit_location=excluded",
+        );
     }
 
     #[test]

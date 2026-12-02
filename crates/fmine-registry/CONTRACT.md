@@ -25,6 +25,9 @@ Validated `RegistryCatalog`, `SiteCalendars`, `MetricRegistry`, `SourcesRegistry
   `separate_line` and `excluded`. The most-specific explicit declaration wins, and conflicting
   incomparable declarations require a descendant override. Co-product allocation accepts
   `excluded` or the legacy definition without this field.
+  DESIGN (BD-273). `credit_basis` follows the same most-specific declaration rule. With no
+  applicable declaration a cost definition uses `by_product`. The selected policy controls
+  the allocation and is bound into the exact cost definition tag.
   DESIGN (BD-273): optional `per_oz_denominator` uses the same inheritance rule.
   `sold` and `produced` apply to the metal and unit declared in the definition. Absent declarations use sold units.
   DESIGN (BD-273): `includes_inventory_adjustments` inherits `"true"`, `"false"` or `"undeclared"`.
