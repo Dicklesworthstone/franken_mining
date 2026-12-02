@@ -29,9 +29,9 @@ use fmine_core::anchor::{FMT_ANCHOR_V1, LedgerAnchor};
 use fmine_core::hash::{Digest32, sha256};
 #[cfg(not(target_arch = "wasm32"))]
 use fmine_evidence::{Refusal, RefusalCode};
-use fmine_ledger::batch::{DeltaBatch, DeltaKind, DeltaOp, FMT_LEDGER_V2};
+use fmine_ledger::batch::{DeltaBatch, DeltaKind, DeltaOp, FMT_LEDGER_V2, LedgerError};
 use fmine_ledger::cell::{AdmitOutcome, CellLease};
-use fmine_ledger::l0::L0Ledger;
+use fmine_ledger::l0::{L0Error, L0Ledger};
 use fmine_ledger::segment::SemanticSegmentWriter;
 use fmine_object::store::CasStore;
 #[cfg(not(target_arch = "wasm32"))]
@@ -52,6 +52,7 @@ use crate::{ServiceError, escape_json};
 
 /// Machine-readable status schema identifier emitted by `fmined`.
 pub const STATUS_SCHEMA: &str = "fmine.fmined.status.v1";
+const LEASE_RECORD_KEY: &str = "fmined/lease";
 
 /// Operational mode of a running `fmined` node.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -287,9 +288,8 @@ impl FminedNode {
         self.supervisor.writes().map_err(ServiceError::from)
     }
 
-    /// Registers a new local authority cell, starts its supervised `LedgerWriter{cell}` child,
-    /// acquires the initial epoch-1 [`CellLease`], and optionally initializes its on-disk `FMT-SEG-1`
-    /// segment.
+    /// Registers a local authority cell under a new or recovered writer lease.
+    /// A persistent cell replays its unsealed segment under the exclusive writer lock.
     pub fn register_cell(&mut self, cell_id: &str, now_ns: u64) -> Result<CellLease, ServiceError> {
         self.ensure_writable()?;
         if cell_id.trim().is_empty() || cell_id.trim() != cell_id {
@@ -298,11 +298,10 @@ impl FminedNode {
             });
         }
         if self.known_cells.contains(cell_id) {
-            return Err(ServiceError::Ledger(
-                fmine_ledger::l0::L0Error::DuplicateCell {
-                    cell_id: cell_id.to_string(),
-                },
-            ));
+            return Err(L0Error::DuplicateCell {
+                cell_id: cell_id.to_string(),
+            }
+            .into());
         }
         // Prepare segment writer on disk BEFORE mutating supervisor/ledger state so an I/O failure
         // leaves no half-registered cell behind.
@@ -313,27 +312,90 @@ impl FminedNode {
                 .data_dir
                 .join("segments")
                 .join(format!("{safe_name}.fmseg"));
-            let writer = SemanticSegmentWriter::create(&seg_path, cell_id).map_err(|e| {
-                ServiceError::Segment {
-                    cell_id: cell_id.to_string(),
-                    detail: e.to_string(),
+            let (writer, recovered) = match fs::symlink_metadata(&seg_path) {
+                Ok(meta) if meta.is_file() => {
+                    let writer = SemanticSegmentWriter::open_append(&seg_path)?;
+                    self.check_recovered_writer(&writer, cell_id)?;
+                    (writer, true)
                 }
-            })?;
-            Some((seg_path, writer))
+                Ok(_) => {
+                    return Err(ServiceError::Io {
+                        detail: format!("segment '{}' must be a regular file", seg_path.display()),
+                    });
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    (SemanticSegmentWriter::create(&seg_path, cell_id)?, false)
+                }
+                Err(error) => {
+                    return Err(ServiceError::Io {
+                        detail: format!("cannot inspect segment '{}': {error}", seg_path.display()),
+                    });
+                }
+            };
+            Some((seg_path, writer, recovered))
         } else {
             None
         };
         let child = Child::keyed(RegionKind::LedgerWriter, cell_id);
         self.supervisor.start(child, now_ns)?;
-        let lease = self.ledger.create_cell(cell_id, &self.config.node_id)?;
-        if let Some((seg_path, writer)) = prepared_segment {
+        if let Some((seg_path, writer, recovered)) = prepared_segment {
+            if recovered {
+                self.ledger.restore_cell_from(writer.ledger(), cell_id)?;
+            }
             self.segment_paths.insert(cell_id.to_string(), seg_path);
             self.segment_writers.insert(cell_id.to_string(), writer);
+            if recovered {
+                self.known_cells.insert(cell_id.to_string());
+                let holder = self.config.node_id.clone();
+                // DESIGN. The first grant advances the durable acquisition point. The second
+                // cannot match a legacy grant made at the old head or a partially recovered lease.
+                self.transfer_lease(cell_id, &holder, now_ns)?;
+                return self.transfer_lease(cell_id, &holder, now_ns);
+            }
         }
+        let lease = self.ledger.create_cell(cell_id, &self.config.node_id)?;
         self.known_cells.insert(cell_id.to_string());
         self.active_leases
             .insert(cell_id.to_string(), lease.clone());
         Ok(lease)
+    }
+
+    fn check_recovered_writer(
+        &self,
+        writer: &SemanticSegmentWriter,
+        cell_id: &str,
+    ) -> Result<(), ServiceError> {
+        if writer.cell_id() != cell_id {
+            return Err(L0Error::from(LedgerError::ChainContinuity {
+                detail: format!(
+                    "segment holds cell '{}', expected '{cell_id}'",
+                    writer.cell_id()
+                ),
+            })
+            .into());
+        }
+        let batches = writer.ledger().batches(cell_id)?;
+        if batches
+            .last()
+            .is_some_and(|batch| batch.epoch > u64::MAX - 2)
+        {
+            return Err(L0Error::from(LedgerError::LeaseViolation {
+                detail: "fencing epoch cannot accommodate both restart grants".to_string(),
+            })
+            .into());
+        }
+        if let Some(lease) = batches.iter().rev().find_map(recorded_lease).transpose()?
+            && lease.holder_id != self.config.node_id
+        {
+            return Err(L0Error::from(LedgerError::LeaseViolation {
+                detail: format!(
+                    "cell '{cell_id}' has a durable grant for '{}'",
+                    lease.holder_id
+                ),
+            })
+            .into());
+        }
+        Ok(())
     }
 
     /// Starts a supervised `PeerSession{peer}` child under `SyncRegion`.
@@ -375,7 +437,6 @@ impl FminedNode {
         new_holder: &str,
         now_ns: u64,
     ) -> Result<CellLease, ServiceError> {
-        let _ = now_ns;
         self.ensure_writable()?;
         if new_holder.trim().is_empty() || new_holder.trim() != new_holder {
             return Err(ServiceError::InvalidConfig {
@@ -383,6 +444,12 @@ impl FminedNode {
             });
         }
         let next_lease = self.ledger.transfer_lease(cell_id, new_holder)?;
+        if self.segment_writers.contains_key(cell_id)
+            && let Err(error) = self.persist_lease(&next_lease, now_ns)
+        {
+            self.degrade_writes(cell_id);
+            return Err(error);
+        }
         self.active_leases
             .insert(cell_id.to_string(), next_lease.clone());
         Ok(next_lease)
@@ -402,31 +469,25 @@ impl FminedNode {
         let cell_id = batch.cell_id.clone();
         let seq = batch.seq;
         let epoch = batch.epoch;
-        // Pre-verify active lease fencing BEFORE touching disk so stale leases never write to
-        // on-disk segments, and write on-disk segment BEFORE mutating L0 so I/O failures leave L0
-        // and disk consistent.
-        if let Some(active) = self.active_leases.get(&cell_id)
-            && (active.epoch != lease.epoch
-                || active.holder_id != lease.holder_id
-                || active.cell_id != lease.cell_id)
+        self.ledger.check_commit(lease, &batch)?;
+        if let Some(grant) = recorded_lease(&batch).transpose()?
+            && &grant != lease
         {
-            return Err(ServiceError::Ledger(
-                fmine_ledger::batch::LedgerError::LeaseViolation {
-                    detail: format!(
-                        "stale or mismatched lease for '{cell_id}': provided (epoch={}, holder='{}') != active (epoch={}, holder='{}')",
-                        lease.epoch, lease.holder_id, active.epoch, active.holder_id
-                    ),
-                }
-                .into(),
-            ));
+            return Err(L0Error::from(LedgerError::LeaseViolation {
+                detail: format!("persisted grant differs from the held lease for '{cell_id}'"),
+            })
+            .into());
         }
-        if let Some(writer) = self.segment_writers.get_mut(&cell_id) {
-            let _seg_digest = writer.append(&batch).map_err(|e| ServiceError::Segment {
-                cell_id: cell_id.clone(),
-                detail: e.to_string(),
-            })?;
+        if let Some(writer) = self.segment_writers.get_mut(&cell_id)
+            && let Err(error) = writer.append(&batch)
+        {
+            self.degrade_writes(&cell_id);
+            return Err(error.into());
         }
-        let digest = self.ledger.commit(lease, batch)?;
+        let digest = self
+            .ledger
+            .commit(lease, batch)
+            .inspect_err(|_| self.degrade_writes(&cell_id))?;
         let mmr_root = self.ledger.mmr_root(&cell_id)?;
         Ok(CommitReceipt {
             cell_id,
@@ -447,11 +508,25 @@ impl FminedNode {
         now_ns: u64,
     ) -> Result<CommitReceipt, ServiceError> {
         self.ensure_writable()?;
-        let lease = self.active_leases.get(cell_id).cloned().ok_or_else(|| {
-            ServiceError::Ledger(fmine_ledger::l0::L0Error::UnknownCell {
-                cell_id: cell_id.to_string(),
-            })
-        })?;
+        let lease = self
+            .active_leases
+            .get(cell_id)
+            .filter(|lease| lease.holder_id == self.config.node_id)
+            .cloned()
+            .ok_or_else(|| {
+                if self.known_cells.contains(cell_id) {
+                    L0Error::from(LedgerError::LeaseViolation {
+                        detail: format!(
+                            "node '{}' has no local writer grant for '{cell_id}'",
+                            self.config.node_id
+                        ),
+                    })
+                } else {
+                    L0Error::UnknownCell {
+                        cell_id: cell_id.to_string(),
+                    }
+                }
+            })?;
         let seq = self.ledger.committed_count(cell_id)?;
         let prev_hash = self.ledger.head_hash(cell_id)?;
         let batch = DeltaBatch {
@@ -488,7 +563,85 @@ impl FminedNode {
     ) -> Result<AdmitOutcome, ServiceError> {
         let _ = now_ns;
         self.ensure_writable()?;
-        Ok(self.ledger.admit_replica(batch)?)
+        match self.ledger.check_replica(&batch) {
+            Ok(()) => {}
+            Err(L0Error::Ledger(LedgerError::EpochRegression { .. })) => {
+                return Ok(self.ledger.admit_replica(batch)?);
+            }
+            Err(error) => return Err(error.into()),
+        }
+        let cell_id = batch.cell_id.clone();
+        let epoch = batch.epoch;
+        let _ = recorded_lease(&batch).transpose()?;
+        if let Some(writer) = self.segment_writers.get_mut(&cell_id)
+            && let Err(error) = writer.append(&batch)
+        {
+            self.degrade_writes(&cell_id);
+            return Err(error.into());
+        }
+        let outcome = self
+            .ledger
+            .admit_replica(batch)
+            .inspect_err(|_| self.degrade_writes(&cell_id))?;
+        if self
+            .active_leases
+            .get(&cell_id)
+            .is_some_and(|lease| lease.epoch < epoch)
+        {
+            self.active_leases.remove(&cell_id);
+        }
+        Ok(outcome)
+    }
+
+    fn persist_lease(&mut self, lease: &CellLease, now_ns: u64) -> Result<(), ServiceError> {
+        let payload = lease.to_bytes().map_err(L0Error::from)?;
+        let mut anchor = self
+            .ledger
+            .batches(&lease.cell_id)?
+            .last()
+            .map(|batch| batch.anchor.clone())
+            .unwrap_or_else(|| LedgerAnchor {
+                format_version: FMT_ANCHOR_V1,
+                cell_id: lease.cell_id.clone(),
+                ledger_epoch: lease.epoch,
+                commit_sequence: lease.acquired_seq,
+                adapter_registry_epoch: 1,
+                schema_epoch: 1,
+                policy_epoch: 1,
+                privacy_epoch: 1,
+                residency_epoch: 1,
+                state_root: sha256(&payload),
+            });
+        anchor.ledger_epoch = lease.epoch;
+        anchor.commit_sequence = lease.acquired_seq;
+        anchor.state_root = sha256(&payload);
+        let batch = DeltaBatch {
+            format_version: FMT_LEDGER_V2,
+            cell_id: lease.cell_id.clone(),
+            epoch: lease.epoch,
+            seq: lease.acquired_seq,
+            prev_hash: lease.prior_head,
+            anchor,
+            deltas: vec![DeltaOp::new(
+                LEASE_RECORD_KEY,
+                DeltaKind::TransferLease,
+                payload,
+            )],
+            witnesses: Vec::new(),
+            cross_cell_refs: Vec::new(),
+        };
+        self.commit_batch(lease, batch, now_ns)?;
+        Ok(())
+    }
+
+    // DESIGN. An uncertain append may separate the in-memory index from disk. Fence all writes
+    // and release the segment locks so a subsequent process can verify the durable prefix.
+    fn degrade_writes(&mut self, cell_id: &str) {
+        self.active_leases.clear();
+        self.segment_writers.clear();
+        self.mode = NodeMode::ReadOnlyDegraded {
+            failed_cell: cell_id.to_string(),
+        };
     }
 
     /// Reports a child region failure at virtual timestamp `now_ns` and applies the compiled
@@ -505,11 +658,7 @@ impl FminedNode {
             Outcome::ReadOnly { cell, .. } => {
                 // Revoke all write leases and drop segment writers immediately so no further bytes
                 // can be appended to a potentially torn segment until `fmine doctor` checks chains.
-                self.active_leases.clear();
-                self.segment_writers.clear();
-                self.mode = NodeMode::ReadOnlyDegraded {
-                    failed_cell: cell.clone(),
-                };
+                self.degrade_writes(cell);
             }
             Outcome::Shutdown => {
                 self.active_leases.clear();
@@ -1006,6 +1155,32 @@ impl FminedNode {
             .collect();
         format!("[{}]", rows.join(","))
     }
+}
+
+fn recorded_lease(batch: &DeltaBatch) -> Option<Result<CellLease, L0Error>> {
+    let grant = batch
+        .deltas
+        .iter()
+        .find(|delta| delta.kind == DeltaKind::TransferLease && delta.key == LEASE_RECORD_KEY)?;
+    Some(
+        CellLease::from_bytes(&grant.payload)
+            .and_then(|lease| {
+                if lease.cell_id != batch.cell_id
+                    || lease.epoch != batch.epoch
+                    || lease.acquired_seq != batch.seq
+                    || lease.prior_head != batch.prev_hash
+                {
+                    return Err(LedgerError::ChainContinuity {
+                        detail: format!(
+                            "persisted grant does not match its batch for '{}'",
+                            batch.cell_id
+                        ),
+                    });
+                }
+                Ok(lease)
+            })
+            .map_err(L0Error::from),
+    )
 }
 
 fn sanitize_cell_filename(cell_id: &str) -> String {

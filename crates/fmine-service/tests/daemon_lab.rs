@@ -325,9 +325,23 @@ fn test_leases_fencing_epochs_and_po_bed_1_oracle() {
         quarantined: true,
     });
 
-    // Epoch 2 commit succeeds.
-    let r1 = node
+    // The previous node cannot use its implicit local writer path after transfer.
+    let refused = node
         .commit_put(cell, "assay/002", b"au=4.1".to_vec(), 6_000)
+        .expect_err("implicit write after transfer");
+    assert_eq!(refused.to_refusal().code, "FMINE-REF-502");
+    // The explicit epoch 2 grant can commit.
+    let batch = next_batch(
+        &node,
+        cell,
+        vec![DeltaOp::new(
+            "assay/002",
+            DeltaKind::Put,
+            b"au=4.1".to_vec(),
+        )],
+    );
+    let r1 = node
+        .commit_batch(&lease2, batch, 6_000)
         .expect("epoch 2 commit");
     assert_eq!((r1.epoch, r1.seq), (2, 1));
     events.push(LeaseEvent::ApplyBatch {
@@ -629,4 +643,246 @@ fn test_fmined_binary_once_status_across_roles() {
         .output()
         .expect("run fmined invalid");
     assert_eq!(out_bad.status.code(), Some(2));
+}
+
+fn persistent_config(dir: &std::path::Path, cell: &str) -> NodeConfig {
+    let mut config = NodeConfig::new("site-primary", Role::Site, dir).unwrap();
+    config.cells.push(cell.to_string());
+    config.persist_segments = true;
+    config
+}
+
+fn next_batch(node: &FminedNode, cell: &str, mut deltas: Vec<DeltaOp>) -> DeltaBatch {
+    let epoch = node.active_leases()[cell].epoch;
+    let seq = node.ledger().committed_count(cell).unwrap();
+    deltas.sort();
+    DeltaBatch {
+        format_version: FMT_LEDGER_V2,
+        cell_id: cell.to_string(),
+        epoch,
+        seq,
+        prev_hash: node.ledger().head_hash(cell).unwrap(),
+        anchor: LedgerAnchor {
+            format_version: FMT_ANCHOR_V1,
+            cell_id: cell.to_string(),
+            ledger_epoch: epoch,
+            commit_sequence: seq,
+            adapter_registry_epoch: 1,
+            schema_epoch: 1,
+            policy_epoch: 9,
+            privacy_epoch: 1,
+            residency_epoch: 11,
+            state_root: sha256(b"synthetic evidence"),
+        },
+        deltas,
+        witnesses: Vec::new(),
+        cross_cell_refs: Vec::new(),
+    }
+}
+
+#[test]
+fn test_durable_restart_keeps_prefix_and_resumes_witnessed_commits() {
+    let dir = temp_node_dir("recover-prefix");
+    let cell = "CELL-EVID(recovery)";
+    let config = persistent_config(&dir.0, cell);
+    let mut node = FminedNode::boot(config.clone(), 1).unwrap();
+    let path = node.segment_path(cell).unwrap().to_path_buf();
+    let first = next_batch(
+        &node,
+        cell,
+        vec![
+            DeltaOp::new("assay/a", DeltaKind::Put, vec![1]),
+            DeltaOp::new("lab/a", DeltaKind::ReserveObligation, Vec::new()),
+        ],
+    );
+    assert!(matches!(
+        node.admit_replica(first, 2).unwrap(),
+        AdmitOutcome::Committed { .. }
+    ));
+    let prefix = node.ledger().as_of_seq(cell, 1).unwrap();
+    let witness = node.ledger().key_witness(cell, "assay/a").unwrap();
+    let old_lease = node.active_leases()[cell].clone();
+    assert!(
+        FminedNode::boot(config.clone(), 3).is_err(),
+        "one writer per file"
+    );
+    let bytes = fs::read(&path).unwrap();
+    node.shutdown();
+
+    let mut recovered = FminedNode::boot(config.clone(), 4).unwrap();
+    let lease = recovered.active_leases()[cell].clone();
+    assert_eq!((lease.epoch, lease.acquired_seq), (3, 2));
+    assert_eq!(recovered.ledger().as_of_seq(cell, 1).unwrap(), prefix);
+    assert!(fs::read(&path).unwrap().starts_with(&bytes));
+    let grant = &recovered.ledger().batches(cell).unwrap()[2];
+    assert_eq!(
+        (grant.anchor.policy_epoch, grant.anchor.residency_epoch),
+        (9, 11)
+    );
+    assert_eq!(
+        fmine_ledger::cell::CellLease::from_bytes(&grant.deltas[0].payload).unwrap(),
+        lease
+    );
+
+    let mut correction = next_batch(
+        &recovered,
+        cell,
+        vec![
+            DeltaOp::new("assay/a", DeltaKind::Supersede, vec![2]),
+            DeltaOp::new("lab/a", DeltaKind::ResolveObligation, Vec::new()),
+        ],
+    );
+    correction.witnesses.push(witness);
+    let before = fs::read(&path).unwrap();
+    let mut wrong_head = lease.clone();
+    wrong_head.prior_head = old_lease.prior_head;
+    for stale in [&old_lease, &wrong_head] {
+        let refused = recovered
+            .commit_batch(stale, correction.clone(), 5)
+            .unwrap_err();
+        assert_eq!(refused.to_refusal().code, "FMINE-REF-502");
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+    let mut wrong_epoch = correction.clone();
+    wrong_epoch.epoch += 1;
+    wrong_epoch.anchor.ledger_epoch += 1;
+    assert_eq!(
+        recovered
+            .commit_batch(&lease, wrong_epoch, 6)
+            .unwrap_err()
+            .to_refusal()
+            .code,
+        "FMINE-REF-502"
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
+    let mut stale_replica = correction.clone();
+    stale_replica.epoch = old_lease.epoch;
+    stale_replica.anchor.ledger_epoch = old_lease.epoch;
+    assert!(matches!(
+        recovered.admit_replica(stale_replica, 7).unwrap(),
+        AdmitOutcome::Quarantined(_)
+    ));
+    assert_eq!(fs::read(&path).unwrap(), before);
+    let committed = recovered.commit_batch(&lease, correction, 8).unwrap();
+    assert_eq!((committed.epoch, committed.seq), (3, 3));
+    let repaired_prefix = recovered.ledger().as_of_seq(cell, 4).unwrap();
+    recovered.shutdown();
+    assert_eq!(verify_segment(&path).unwrap().record_count, 4);
+
+    let again = FminedNode::boot(config, 9).unwrap();
+    assert_eq!(again.ledger().as_of_seq(cell, 4).unwrap(), repaired_prefix);
+    assert_eq!(
+        again.ledger().key_history(cell, "assay/a").unwrap().len(),
+        2
+    );
+    assert!(again.ledger().open_obligations(cell).unwrap().is_empty());
+}
+
+#[test]
+fn test_durable_restart_fences_legacy_leases_and_retains_idle_transfer() {
+    use fmine_ledger::l0::L0Ledger;
+
+    let dir = temp_node_dir("recover-lease");
+    let cell = "CELL-EVID(legacy)";
+    let config = persistent_config(&dir.0, cell);
+    let mut node = FminedNode::boot(config.clone(), 1).unwrap();
+    let path = node.segment_path(cell).unwrap().to_path_buf();
+    node.shutdown();
+    let mut legacy = L0Ledger::new();
+    legacy.create_cell(cell, &config.node_id).unwrap();
+    legacy.transfer_lease(cell, &config.node_id).unwrap();
+    let lost = legacy.transfer_lease(cell, &config.node_id).unwrap();
+
+    let mut recovered = FminedNode::boot(config.clone(), 2).unwrap();
+    let lease = &recovered.active_leases()[cell];
+    assert_eq!(lease.epoch, lost.epoch);
+    assert!(lease.acquired_seq > lost.acquired_seq);
+    let batch = next_batch(
+        &recovered,
+        cell,
+        vec![DeltaOp::new("blocked", DeltaKind::Put, vec![1])],
+    );
+    assert_eq!(
+        recovered
+            .commit_batch(&lost, batch, 3)
+            .unwrap_err()
+            .to_refusal()
+            .code,
+        "FMINE-REF-502"
+    );
+    let grant = recovered.transfer_lease(cell, "site-standby", 4).unwrap();
+    let before = fs::read(&path).unwrap();
+    assert_eq!(
+        recovered
+            .commit_put(cell, "blocked", vec![1], 5)
+            .unwrap_err()
+            .to_refusal()
+            .code,
+        "FMINE-REF-502"
+    );
+    recovered.shutdown();
+    assert_eq!(verify_segment(&path).unwrap().record_count, 3);
+    assert_eq!(
+        FminedNode::boot(config.clone(), 6)
+            .err()
+            .expect("old holder must refuse on boot")
+            .to_refusal()
+            .code,
+        "FMINE-REF-502"
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
+
+    let mut standby = config;
+    standby.node_id = grant.holder_id;
+    let mut acquired = FminedNode::boot(standby, 7).unwrap();
+    let append = acquired.commit_put(cell, "continued", vec![2], 8).unwrap();
+    assert_eq!((append.epoch, append.seq), (grant.epoch + 2, 5));
+}
+
+#[test]
+fn test_fmined_binary_reopens_verified_segment_and_refuses_torn_tail() {
+    use std::io::Write as _;
+
+    let dir = temp_node_dir("recover-bin");
+    let cell = "CELL-EVID(binary-restart)";
+    let config = persistent_config(&dir.0, cell);
+    let mut node = FminedNode::boot(config.clone(), 1).unwrap();
+    node.commit_put(cell, "original", vec![1], 2).unwrap();
+    let path = node.segment_path(cell).unwrap().to_path_buf();
+    node.shutdown();
+    let prior = fs::read(&path).unwrap();
+    let run = || {
+        Command::new(env!("CARGO_BIN_EXE_fmined"))
+            .args(["--role", "site", "--node-id", &config.node_id, "--data-dir"])
+            .arg(&dir.0)
+            .args(["--cell", cell, "--once-status"])
+            .output()
+            .unwrap()
+    };
+    let out = run();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let status = String::from_utf8(out.stdout).unwrap();
+    assert!(status.contains(cell), "{status}");
+    assert_eq!(verify_segment(&path).unwrap().record_count, 3);
+    assert!(fs::read(&path).unwrap().starts_with(&prior));
+
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap()
+        .write_all(&[0x00])
+        .unwrap();
+    let before = fs::read(&path).unwrap();
+    let out = run();
+    assert!(!out.status.success(), "torn tail must refuse boot");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("torn"),
+        "{:?}",
+        out.stderr
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
 }

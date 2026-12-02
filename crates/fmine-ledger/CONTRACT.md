@@ -8,6 +8,9 @@ The ledger is Bedrock's L1 authority store (plan §26). It provides:
 - `cell` (BD-084): single-writer `CellLease` (`FMNE` + `LEAS`), monotonic fencing epochs (`PO-BED-1`), split-brain lower-epoch quarantine (`F6`), and cross-cell gluing verification (`F12`).
 - `verify` (BD-088): read-only hash-chain/MMR verification and digest-bound `F7` torn-tail repair plan/apply (`PO-ADIT-3`) that archives complete pre-repair bytes before truncating to the last verified record.
 - **FACT (BD-085/BD-086):** `l0` checks declared key-state witnesses against the pre-batch index; `segment::SemanticSegmentWriter` combines those checks, append-only key/obligation semantics and an optional application-law callback with synced persistence and index reconstruction on reopen.
+- **DESIGN (bd-119.1).** An embedding authority can restore a single replayed cell via `L0Ledger::restore_cell_from`
+  and use `check_commit` before its durable append. It holds exclusive authority access through the commit and
+  must persist its fresh writer grant before serving local writes.
 
 - **Crate:** `fmine-ledger`
 - **Layer:** S1

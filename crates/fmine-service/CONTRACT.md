@@ -24,6 +24,11 @@ Node composition crate producing the `fmined` daemon binary (`BD-119`, plan §26
 - **Role isolation (`BD-079`, §26.6):** `Ingest` runs only on `Role::Site`; `FinanceBridge` runs only on `Role::Enterprise`; `Role::Regional` and `Role::Relay` start neither (`daemon_lab::test_all_four_roles_compile_appspec_isolate_regions_and_enforce_inv_002`).
 - **INV-002 (no authority claim):** all four authority flags are unconditionally `false` in every status payload.
 - **PO-BED-1 (single-writer leases and fencing):** each local cell has at most one active writer lease per epoch; lease transfer monotonically increments the epoch; stale-epoch commits are refused (`FMINE-REF-502`) and lower-epoch replica batches are quarantined (`F6`) without mutating cell state (`daemon_lab::test_leases_fencing_epochs_and_po_bed_1_oracle`).
+- **DESIGN (bd-119.1).** Persistent cells open and semantically replay the existing unsealed segment under its
+  exclusive lock. The two synced restart grants advance both the epoch and acquisition point before serving
+  writes. This fences earlier grants even when an old daemon issued a grant without saving it. A persisted
+  `fmined/lease` names the node permitted to reopen the cell. Lease changes and admitted replica batches are
+  synced before acknowledgment. An uncertain append fences writes on the node until a subsequent verified open.
 - **Read-only degraded mode (`BD-079`, §26.7):** after `RESTARTS` (5) restarts within `WINDOW_NS` (60 s), the next `LedgerWriter` failure escalates to `Outcome::ReadOnly`, stops all ledger writers, revokes all active write leases, closes segment writer handles, and refuses all subsequent writes and writer restarts with exit `4` until a new process starts after `fmine doctor` verifies the hash chain (`daemon_lab::test_supervisor_restart_intensity_escalates_writer_to_read_only_exit_4_and_isolates_stale_peer`).
 - **Peer-stale isolation:** `PeerSession` escalation marks only that peer stale while local authority writes and other peers remain healthy.
 - **Socket exclusivity & cleanup:** `socket::FminedServer` refuses to overwrite a live stream socket
@@ -50,6 +55,8 @@ Operational node status and ledger commit receipts; emits no domain `Claim`s and
   `--socket` to select a shorter address. Invalid addresses are refused before creating their socket parent.
 - Keep the socket directory under the daemon operator's control. Coordinate pathname changes with
   daemon startup and shutdown because the filesystem identity check and unlink are separate operations.
+- Restart with the same `--data-dir`, `--cell` and recorded writer `--node-id`. A locked, torn, sealed or invalid
+  segment refuses writable startup. Use the existing verifier and repair workflow for an interrupted append.
 - Does not implement multi-host QUIC/ATP wire transport (`fmine-sync`), HTTP/MCP serving (`fmine-mcp`), or TUI rendering (`fmine-tui`).
 
 ## 9. Oracles
