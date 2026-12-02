@@ -348,10 +348,17 @@ fn test_mcp_stdio_jsonrpc_protocol_prepare_guard_wall_clearance_and_inv002_enfor
     let root = workspace_root();
     let catalog = load_workspace_mcp_catalog(&root).expect("load workspace catalog");
 
-    // 1. Standard FullPrepare session scoped to 2 clusters (adit_ops + bullion_assurance).
-    let mut allowed = BTreeSet::new();
-    allowed.insert("adit_ops".to_string());
-    allowed.insert("bullion_assurance".to_string());
+    // DESIGN (BD-244): catalog growth can split clusters. Scope the session by the two tested tools.
+    let doctor_cluster = &catalog
+        .tool_by_name("fmine_doctor")
+        .expect("doctor tool")
+        .cluster;
+    let assurance_cluster = &catalog
+        .tool_by_name("prepare_fmine_assure_public")
+        .expect("assurance prepare tool")
+        .cluster;
+    let allowed = BTreeSet::from([doctor_cluster.clone(), assurance_cluster.clone()]);
+    assert_eq!(allowed.len(), 2);
     let cfg = McpServerConfig {
         workspace_root: root.clone(),
         exposure_mode: ExposureMode::FullPrepare,
@@ -363,16 +370,21 @@ fn test_mcp_stdio_jsonrpc_protocol_prepare_guard_wall_clearance_and_inv002_enfor
     let exec = StubExecutor::new(StubMode::ValidOk);
     let server = McpServer::new(catalog.clone(), cfg, exec).expect("server");
 
-    let script = concat!(
-        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n",
-        "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n",
-        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n",
-        "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/list\",\"params\":{\"cluster\":\"adit_ops\"}}\n",
-        "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"fmine_doctor\",\"arguments\":{\"args\":[]}}}\n",
-        "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"fmine_doctor\",\"arguments\":{\"args\":[\"--output\",\"/tmp/evil\"]}}}\n",
-        "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{\"name\":\"prepare_fmine_assure_public\",\"arguments\":{\"args\":[\"--issuer\",\"barrick\"]}}}\n",
-        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"prepare_fmine_assure_public\",\"arguments\":{\"idempotency_key\":\"idem-001\",\"rationale\":\"M0 review\",\"args\":[\"--issuer\",\"barrick\"]}}}\n",
+    let list_request = format!(
+        r#"{{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{{"cluster":{}}}}}"#,
+        to_canonical_json(&JsonValue::Str(doctor_cluster.clone())),
     );
+    let script = [
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#,
+        &list_request,
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"fmine_doctor","arguments":{"args":[]}}}"#,
+        r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"fmine_doctor","arguments":{"args":["--output","/tmp/evil"]}}}"#,
+        r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"prepare_fmine_assure_public","arguments":{"args":["--issuer","barrick"]}}}"#,
+        r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"prepare_fmine_assure_public","arguments":{"idempotency_key":"idem-001","rationale":"M0 review","args":["--issuer","barrick"]}}}"#,
+        "",
+    ].join("\n");
     let mut out_buf = Vec::new();
     server
         .serve_stdio(Cursor::new(script.as_bytes()), &mut out_buf)
@@ -396,13 +408,18 @@ fn test_mcp_stdio_jsonrpc_protocol_prepare_guard_wall_clearance_and_inv002_enfor
     );
     // id 2: ping
     assert_eq!(replies[1].get("id").and_then(JsonValue::as_i64), Some(2));
-    // id 3: tools/list for adit_ops has <= 7 tools
+    // id 3: the doctor cluster has <= 7 tools and contains the named read-only tool.
     let adit_tools = replies[2]
         .get("result")
         .and_then(|r| r.get("tools"))
         .and_then(JsonValue::as_array)
         .expect("tools array");
     assert!((1..=MAX_CLUSTER_TOOLS).contains(&adit_tools.len()));
+    assert!(
+        adit_tools
+            .iter()
+            .any(|tool| tool.get("name").and_then(JsonValue::as_str) == Some("fmine_doctor"))
+    );
     // id 4: read-only fmine_doctor succeeds
     assert_eq!(
         replies[3]
