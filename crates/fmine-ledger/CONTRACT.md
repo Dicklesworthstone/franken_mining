@@ -82,6 +82,14 @@ Not applicable: Bedrock emits authority storage, proofs, and verification receip
 - OPEN (owner): damage to the last acknowledged records with no whole record after it, such as bit rot rather than a crash, reads as a torn tail, and `repair apply` truncates it with the complete bytes kept as evidence. That includes a damaged length prefix on an otherwise whole last batch or footer: its frame still verifies, but its length cannot be read, as when a crash loses the sector holding an unacknowledged write's length. Nothing in a segment tells the two causes apart.
 - Self-verified only; no independent external review or multi-ISA CI run of the new modules yet.
 
+### Durable daemon recovery and append admission (BD-119)
+
+DESIGN: `L0Ledger::restore_cell_from` copies one already verified cell into an absent destination,
+including its history, witnesses and obligations. The caller must journal a fresh lease before writing.
+`check_commit` validates the complete local lease and batch without mutation; `check_replica` validates
+receiver admission without quarantining. `fmined` uses both before durable append while retaining
+exclusive access through the following commit. These checks do not authenticate the replica sender.
+
 ## 11. Public API
 - `mmr::{Mmr, MmrError, leaf_hash, empty_root, root_from_peaks, verify_inclusion, verify_consistency}`
 - `batch::{DeltaBatch, DeltaOp, DeltaKind, Witness, WitnessKind, CrossCellRef, LedgerError, TAG_LEDGER_BATCH, FMT_LEDGER_V1, FMT_LEDGER_V2, FMT_LEDGER_MIN_VERSION, GENESIS_PREV_HASH}`

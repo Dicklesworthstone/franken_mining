@@ -439,6 +439,23 @@ impl L0Ledger {
         Ok(lease)
     }
 
+    /// Copy one already admitted cell, retaining its complete history, witnesses and obligations.
+    ///
+    /// DESIGN (BD-119): the durable writer has already replayed this state under its file lock.
+    /// Copying only its cell avoids replaying its batches again or cloning unrelated authority cells.
+    /// This does not acquire a writer lease; the embedding authority must persist a fresh lease before
+    /// using the restored cell for writes. An existing destination cell is never replaced.
+    pub fn restore_cell_from(&mut self, source: &Self, cell_id: &str) -> Result<(), L0Error> {
+        if self.cells.contains_key(cell_id) {
+            return Err(L0Error::DuplicateCell {
+                cell_id: cell_id.to_string(),
+            });
+        }
+        let cell = source.cell(cell_id)?.clone();
+        self.cells.insert(cell_id.to_string(), cell);
+        Ok(())
+    }
+
     /// Transfer a cell's single-writer lease to `new_holder` at `epoch + 1` (`PO-BED-1`).
     pub fn transfer_lease(
         &mut self,
@@ -464,6 +481,23 @@ impl L0Ledger {
     where
         F: FnOnce(&Self, &DeltaBatch) -> Result<(), String>,
     {
+        self.check_commit(lease, &batch)?;
+        check_conservation(self, &batch).map_err(|detail| L0Error::ConservationViolation {
+            cell_id: batch.cell_id.clone(),
+            detail,
+        })?;
+        let cell = self.cell_mut(&lease.cell_id)?;
+        let digest = cell.authority.commit_with_lease(lease, batch.clone())?;
+        cell.apply_semantics(&batch);
+        Ok(digest)
+    }
+
+    /// Validate the complete writer lease and batch without changing authority or quarantine state.
+    ///
+    /// DESIGN (BD-119): an embedding durable authority calls this before appending, while retaining
+    /// exclusive access through the following commit. Receiver-style semantic admission alone does not
+    /// establish that the supplied lease is the locally granted lease or matches the batch epoch.
+    pub fn check_commit(&self, lease: &CellLease, batch: &DeltaBatch) -> Result<(), L0Error> {
         let cell = self.cell(&lease.cell_id)?;
         if lease.epoch < cell.authority.highest_seen_epoch() {
             return Err(LedgerError::EpochRegression {
@@ -473,25 +507,20 @@ impl L0Ledger {
             }
             .into());
         }
-        if lease != cell.authority.active_lease() || batch.cell_id != lease.cell_id {
+        if lease != cell.authority.active_lease()
+            || batch.cell_id != lease.cell_id
+            || batch.epoch != lease.epoch
+        {
             return Err(LedgerError::LeaseViolation {
                 detail: format!(
-                    "lease/batch mismatch for cell '{}': batch cell '{}', lease holder '{}' (epoch {})",
-                    lease.cell_id, batch.cell_id, lease.holder_id, lease.epoch
+                    "lease/batch mismatch for cell '{}': batch cell '{}' (epoch {}), lease holder '{}' (epoch {})",
+                    lease.cell_id, batch.cell_id, batch.epoch, lease.holder_id, lease.epoch
                 ),
             }
             .into());
         }
-        cell.authority.check_received_batch(&batch)?;
-        cell.check_semantics(&batch)?;
-        check_conservation(self, &batch).map_err(|detail| L0Error::ConservationViolation {
-            cell_id: batch.cell_id.clone(),
-            detail,
-        })?;
-        let cell = self.cell_mut(&lease.cell_id)?;
-        let digest = cell.authority.commit_with_lease(lease, batch.clone())?;
-        cell.apply_semantics(&batch);
-        Ok(digest)
+        cell.authority.check_received_batch(batch)?;
+        cell.check_semantics(batch)
     }
 
     /// Commit a batch under the active writer lease (no extra conservation law).
@@ -508,7 +537,8 @@ impl L0Ledger {
     }
 
     /// Pure admission used before a durable append; stale epochs refuse rather than quarantine.
-    pub(crate) fn check_replica(&self, batch: &DeltaBatch) -> Result<(), L0Error> {
+    /// The caller retains exclusive access until admission and authenticates the replica separately.
+    pub fn check_replica(&self, batch: &DeltaBatch) -> Result<(), L0Error> {
         let cell = self.cell(&batch.cell_id)?;
         cell.authority.check_received_batch(batch)?;
         cell.check_semantics(batch)
