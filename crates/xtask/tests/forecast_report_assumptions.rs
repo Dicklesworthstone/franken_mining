@@ -598,3 +598,498 @@ fn replay_requires_v15_for_both_admissions_even_after_the_byte_chain_is_recomput
         }
     }
 }
+
+/// BD-276 [WP-03]: Loulo-Gounkoto LOM processing-cost (`E249`: `$19.63/t milled`, Table 1-5 p.37,
+/// vs 2022 actual `$24.68/t` and plan `$17.49/t` on p.405) and recovered-gold claims (`Table 1-3`
+/// p.29, 100% basis: `2023FY = 680`, `2024FY = 680`, `2025FY = 666`, `2026FY = 570` koz) from
+/// `Loulo_Gounkoto_Technical_Report_2023.pdf` (dated 2023-03-17, effective 2022-12-31; real corpus
+/// sha256 `82d815f5676e9fb64ab0796b2321074d2a6a35b40b5d8d1520648f5bc5106485`), registered, frozen,
+/// resolved and scored longitudinally against Barrick's published 2024FY (`723` koz,
+/// `Barrick_Q4_2024_Mine_Stats.xlsx:YTD!B17`) and 2025FY (`35` koz post-suspension stub, `E818`,
+/// `Barrick_Q4_2025_Mine_Stats.xlsx:YTD!B16`) outcomes through the real `forecast journal` CLI.
+///
+/// NOTE: Self-contained fixture bytes stand in for the gitignored PDFs (`lane = "synthetic"`),
+/// carrying the exact published tokens verified in `planning/corpus/C3_africa_technical_reports.md`
+/// and `planning/research/W1_barrick_mine_stats.md`. See
+/// `loulo_lom_real_corpus_hashes_and_mine_stats_outcomes_match_registered_bytes` (`#[ignore]`) for
+/// raw-byte verification against `corpus_of_input_docs/`.
+#[test]
+fn loulo_lom_cost_and_recovered_gold_claims_register_freeze_resolve_and_score_longitudinally() {
+    let root = loop {
+        let candidate = std::env::temp_dir().join(format!(
+            "fmine-bd276-loulo-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        match fs::create_dir(&candidate) {
+            Ok(()) => break candidate,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => panic!(
+                "cannot reserve BD-276 Loulo fixture directory {}: {error}",
+                candidate.display()
+            ),
+        }
+    };
+    for dir in ["corpus", "registries/sources", "registries/transcriptions"] {
+        fs::create_dir_all(root.join(dir)).expect("Loulo fixture directory");
+    }
+
+    let docs = [
+        (
+            "Loulo_Gounkoto_Technical_Report_2023.pdf",
+            "technical_report",
+            "2023-03-17",
+            "FACT: Loulo-Gounkoto NI 43-101 report dated 2023-03-17, effective 2022-12-31 (C3 E249, Table 1-3 p.29, Table 1-5 p.37)",
+            429_u32,
+        ),
+        (
+            "Barrick_Q4_2024_MD-A.pdf",
+            "mda",
+            "2025-02-12",
+            "FACT: SEC 6-K 0001193125-25-025337 Q4 2024 results carrying FY2024 Loulo-Gounkoto 723 koz (100% basis)",
+            147_u32,
+        ),
+        (
+            "Barrick_Q4_2025_MD-A.pdf",
+            "mda",
+            "2026-02-05",
+            "FACT: SEC 6-K 0001193125-26-039501 Q4 2025 results carrying FY2025 Loulo-Gounkoto 35 koz stub (100% basis, E818)",
+            140_u32,
+        ),
+    ];
+
+    let mut source_toml = String::from(
+        "schema = \"fmine.sources.v1\"\nissuer = \"barrick\"\ncorpus_dir = \"corpus\"\nretrieved_utc = \"2026-02-06T00:00:00Z\"\nurl_prefix = \"https://example.invalid/\"\n",
+    );
+    let mut doc_hashes = std::collections::BTreeMap::new();
+    for (file, kind, published_at, basis_note, pages) in docs {
+        let bytes = format!(
+            "Synthetic fixture bytes standing in for {file}; real PDF bytes are gitignored."
+        );
+        fs::write(root.join("corpus").join(file), &bytes).expect("write placeholder source");
+        let hex = sha256(bytes.as_bytes()).to_hex();
+        writeln!(
+            source_toml,
+            "\n[[document]]\nfile = \"{file}\"\ndir = \"corpus\"\nkind = \"{kind}\"\nurl = \"https://example.invalid/{file}\"\nurl_basis = \"W1 table\"\npublished_at = \"{published_at}\"\npublished_at_basis = \"{basis_note}\"\npages = {pages}\nbytes = {}\nsha256 = \"{hex}\"",
+            bytes.len()
+        )
+        .expect("format document row");
+        doc_hashes.insert(file, hex);
+    }
+    source_toml.push_str("\n[[subject]]\nname = \"Loulo-Gounkoto\"\n");
+    fs::write(root.join("registries/sources/barrick.toml"), source_toml)
+        .expect("write Loulo source registry");
+
+    let lom_prospective_period = "UTC [2024-01-01T00:00:00Z,2038-01-01T00:00:00Z)";
+    let lom_retro_period = "UTC [2023-01-01T00:00:00Z,2038-01-01T00:00:00Z)";
+
+    struct LouloEntry<'a> {
+        doc: &'a str,
+        page: u32,
+        table: &'a str,
+        row: &'a str,
+        col: &'a str,
+        token: &'a str,
+        quantity: &'a str,
+        unit: &'a str,
+        basis: &'a str,
+        period: &'a str,
+    }
+
+    // Two-reader agreed transcriptions carrying exact printed values from Loulo TR 2023 & Q4 MD&As.
+    let entries = [
+        LouloEntry {
+            doc: "Loulo_Gounkoto_Technical_Report_2023.pdf",
+            page: 29,
+            table: "Table 1-3 LOM Production Schedule",
+            row: "Gold Recovered",
+            col: "2023",
+            token: "680",
+            quantity: "loulo_gold_recovered_2023",
+            unit: "koz",
+            basis: "100%",
+            period: "2023FY",
+        },
+        LouloEntry {
+            doc: "Loulo_Gounkoto_Technical_Report_2023.pdf",
+            page: 29,
+            table: "Table 1-3 LOM Production Schedule",
+            row: "Gold Recovered",
+            col: "2024",
+            token: "680",
+            quantity: "loulo_gold_recovered_2024",
+            unit: "koz",
+            basis: "100%",
+            period: "2024FY",
+        },
+        LouloEntry {
+            doc: "Loulo_Gounkoto_Technical_Report_2023.pdf",
+            page: 29,
+            table: "Table 1-3 LOM Production Schedule",
+            row: "Gold Recovered",
+            col: "2025",
+            token: "666",
+            quantity: "loulo_gold_recovered_2025",
+            unit: "koz",
+            basis: "100%",
+            period: "2025FY",
+        },
+        LouloEntry {
+            doc: "Loulo_Gounkoto_Technical_Report_2023.pdf",
+            page: 29,
+            table: "Table 1-3 LOM Production Schedule",
+            row: "Gold Recovered",
+            col: "2026",
+            token: "570",
+            quantity: "loulo_gold_recovered_2026",
+            unit: "koz",
+            basis: "100%",
+            period: "2026FY",
+        },
+        LouloEntry {
+            doc: "Loulo_Gounkoto_Technical_Report_2023.pdf",
+            page: 37,
+            table: "Table 1-5 LOM Operating Costs",
+            row: "Processing",
+            col: "LOM 2024-2037",
+            token: "19.63",
+            quantity: "loulo_lom_processing_cost",
+            unit: "usd_per_t_milled",
+            basis: "100%",
+            period: lom_prospective_period,
+        },
+        LouloEntry {
+            doc: "Loulo_Gounkoto_Technical_Report_2023.pdf",
+            page: 37,
+            table: "Table 1-5 LOM Operating Costs",
+            row: "Processing",
+            col: "LOM 2023-2037",
+            token: "19.63",
+            quantity: "loulo_lom_processing_cost_retro",
+            unit: "usd_per_t_milled",
+            basis: "100%",
+            period: lom_retro_period,
+        },
+        LouloEntry {
+            doc: "Barrick_Q4_2024_MD-A.pdf",
+            page: 1,
+            table: "Summary of Operations",
+            row: "Loulo-Gounkoto",
+            col: "2024FY 100%",
+            token: "723",
+            quantity: "gold_recovered",
+            unit: "koz",
+            basis: "100%",
+            period: "2024FY",
+        },
+        LouloEntry {
+            doc: "Barrick_Q4_2025_MD-A.pdf",
+            page: 1,
+            table: "Summary of Operations",
+            row: "Loulo-Gounkoto",
+            col: "2025FY 100%",
+            token: "35",
+            quantity: "gold_recovered",
+            unit: "koz",
+            basis: "100%",
+            period: "2025FY",
+        },
+    ];
+    let mut trans_toml =
+        String::from("schema = \"fmine.transcriptions.v1\"\nissuer = \"barrick\"\n");
+    for e in &entries {
+        let hash = &doc_hashes[e.doc];
+        for reader in ["reader-a", "reader-b"] {
+            writeln!(
+                trans_toml,
+                "\n[[entry]]\ndoc = \"{}\"\ndoc_sha256 = \"{hash}\"\npage = {}\ntable = \"{}\"\nrow = \"{}\"\ncol = \"{}\"\ntoken = \"{}\"\nquantity = \"{}\"\nunit = \"{}\"\nbasis = \"{}\"\nperiod = \"{}\"\nreader = \"{reader}\"",
+                e.doc, e.page, e.table, e.row, e.col, e.token, e.quantity, e.unit, e.basis, e.period
+            )
+            .expect("format transcription entry");
+        }
+    }
+    fs::write(
+        root.join("registries/transcriptions/barrick.toml"),
+        trans_toml,
+    )
+    .expect("write Loulo transcription registry");
+
+    let mut f = Fixture {
+        path: root.join("loulo.journal"),
+        root,
+        head: Digest32::default(),
+        request: 0,
+    };
+    f.ok(
+        Command::Init {
+            journal: f.path.clone(),
+            cell_id: "barrick-loulo-lom-assumptions".into(),
+            clock_skew_ns: 0,
+        },
+        ns("2023-03-18T00:00:00Z"),
+    );
+
+    let make_req = |id: &str,
+                    qty: &str,
+                    period: &str,
+                    unit: &str,
+                    start: &str,
+                    end: &str,
+                    out_doc: &str,
+                    out_qty: &str| {
+        format!(
+            "schema = \"fmine.report-assumption.v1\"\n[[assumption]]\nid = \"{id}\"\nissuer = \"barrick\"\ndocument = \"Loulo_Gounkoto_Technical_Report_2023.pdf\"\nquantity = \"{qty}\"\nsubject = \"Loulo-Gounkoto\"\nperiod = \"{period}\"\nunit = \"{unit}\"\nbasis = \"100%\"\nphysical_start = \"{start}\"\nphysical_end = \"{end}\"\noutcome_document = \"{out_doc}\"\noutcome_quantity = \"{out_qty}\"\nauthor_role = \"public-lane-analyst\"\nlane = \"synthetic\"\n"
+        )
+    };
+
+    let register_at = ns("2023-03-19T00:00:00Z");
+    let freeze_at = ns("2023-03-20T00:00:00Z");
+
+    // 1. INV-008 guard: the 2023-03-17 report CANNOT prospectively register 2023FY or 2023-2037
+    //    because 2023-01-01 already started before publication (FMINE-REF-107).
+    for (id, qty, period, unit, start, end, out_doc, out_qty) in [
+        (
+            "loulo_2023_au_retro",
+            "loulo_gold_recovered_2023",
+            "2023FY",
+            "koz",
+            "2023-01-01T00:00:00Z",
+            "2024-01-01T00:00:00Z",
+            "Barrick_Q4_2024_MD-A.pdf",
+            "gold_recovered",
+        ),
+        (
+            "loulo_lom_cost_retro",
+            "loulo_lom_processing_cost_retro",
+            lom_retro_period,
+            "usd_per_t_milled",
+            "2023-01-01T00:00:00Z",
+            "2038-01-01T00:00:00Z",
+            "Barrick_Loulo_LOM_2037_Closeout.pdf",
+            "processing_cost",
+        ),
+    ] {
+        let input = f.write(&make_req(
+            id, qty, period, unit, start, end, out_doc, out_qty,
+        ));
+        f.refuse(
+            &Command::RegisterAssumption {
+                journal: f.path.clone(),
+                head: f.head,
+                input,
+            },
+            register_at,
+            "FMINE-REF-107",
+        );
+    }
+
+    // 2. Register prospective Loulo recovered-gold claims (2024FY=680, 2025FY=666, 2026FY=570 koz)
+    //    and LOM processing-cost claim ($19.63/t milled, remaining prospective window 2024-2037).
+    for (id, qty, period, unit, start, end, out_doc, out_qty, expected_bounds) in [
+        (
+            "loulo_2024_au",
+            "loulo_gold_recovered_2024",
+            "2024FY",
+            "koz",
+            "2024-01-01T00:00:00Z",
+            "2025-01-01T00:00:00Z",
+            "Barrick_Q4_2024_MD-A.pdf",
+            "gold_recovered",
+            "\"lo\":680,\"hi\":680,\"nominal\":null",
+        ),
+        (
+            "loulo_2025_au",
+            "loulo_gold_recovered_2025",
+            "2025FY",
+            "koz",
+            "2025-01-01T00:00:00Z",
+            "2026-01-01T00:00:00Z",
+            "Barrick_Q4_2025_MD-A.pdf",
+            "gold_recovered",
+            "\"lo\":666,\"hi\":666,\"nominal\":null",
+        ),
+        (
+            "loulo_2026_au",
+            "loulo_gold_recovered_2026",
+            "2026FY",
+            "koz",
+            "2026-01-01T00:00:00Z",
+            "2027-01-01T00:00:00Z",
+            "Barrick_Q4_2026_MD-A.pdf",
+            "gold_recovered",
+            "\"lo\":570,\"hi\":570,\"nominal\":null",
+        ),
+        (
+            "loulo_lom_proc_cost",
+            "loulo_lom_processing_cost",
+            lom_prospective_period,
+            "usd_per_t_milled",
+            "2024-01-01T00:00:00Z",
+            "2038-01-01T00:00:00Z",
+            "Barrick_Loulo_LOM_2037_Closeout.pdf",
+            "processing_cost",
+            "\"lo\":19.63,\"hi\":19.63,\"nominal\":null",
+        ),
+    ] {
+        let input = f.write(&make_req(
+            id, qty, period, unit, start, end, out_doc, out_qty,
+        ));
+        let saved = f.ok(
+            Command::RegisterAssumption {
+                journal: f.path.clone(),
+                head: f.head,
+                input,
+            },
+            register_at,
+        );
+        assert!(saved.contains(expected_bounds), "{saved}");
+        assert!(saved.contains("\"probability_level\":null"), "{saved}");
+        assert!(saved.contains(RULE), "{saved}");
+    }
+
+    // Freeze two cohorts before 2024-01-01: recovered gold (koz) and LOM processing cost ($/t).
+    let gold_cohort = format!(
+        "[[cohort]]\nname = \"loulo_recovered_gold\"\nmembers = \"loulo_2024_au, loulo_2025_au, loulo_2026_au\"\nresolution_rule = \"{RULE}\"\neligible_sources = \"barrick\"\nalpha = \"0.2\"\nmin_calibration_n = 35\noutcome_lo = \"0\"\noutcome_hi = \"2000\"\n"
+    );
+    let cost_cohort = format!(
+        "[[cohort]]\nname = \"loulo_lom_cost\"\nmembers = \"loulo_lom_proc_cost\"\nresolution_rule = \"{RULE}\"\neligible_sources = \"barrick\"\nalpha = \"0.2\"\nmin_calibration_n = 35\noutcome_lo = \"0\"\noutcome_hi = \"200\"\n"
+    );
+    let cmd = f.freeze(&gold_cohort);
+    f.ok(cmd, freeze_at);
+    let cmd = f.freeze(&cost_cohort);
+    f.ok(cmd, freeze_at);
+
+    // 3. Longitudinal checkpoint 1 (2025-02-14, right after Q4 2024 MD&A published 2025-02-12):
+    //    2024FY resolves at 723 koz (+43 koz vs 680); 2025FY cannot resolve before 2026-02-05.
+    let resolve_2024_at = ns("2025-02-14T00:00:00Z");
+    f.refuse(
+        &f.resolve("loulo_2025_au"),
+        resolve_2024_at,
+        "FMINE-REF-206",
+    );
+    f.ok(f.resolve("loulo_2024_au"), resolve_2024_at);
+
+    let assess_2025 = f.ok(
+        Command::Assess {
+            journal: f.path.clone(),
+            head: f.head,
+            cohort: "loulo_recovered_gold".into(),
+            as_of: "2025-02-15T00:00:00Z".into(),
+            selector: "first-published".into(),
+            expected_digest: None,
+        },
+        ns("2025-02-15T00:00:00Z"),
+    );
+    assert!(
+        assess_2025.contains("\"n_members\":3,\"n_resolved\":1,\"n_unresolved\":2"),
+        "{assess_2025}"
+    );
+    // Point forecast [680, 680] vs 723 actual at alpha=0.2 => width 0 + (2/0.2)*43 = 430.
+    assert!(
+        assessment(&assess_2025)
+            .contains("\"interval_score\":{\"n_scored\":1,\"observed_mean\":430"),
+        "{assess_2025}"
+    );
+    assert!(
+        assessment(&assess_2025).contains("\"calibration_flag\":\"descriptive\""),
+        "{assess_2025}"
+    );
+
+    // 4. Longitudinal checkpoint 2 (2026-02-07, after Q4 2025 MD&A published 2026-02-05):
+    //    2025FY resolves at 35 koz (E818 Mali suspension stub, -631 koz vs 666).
+    //    2026FY and LOM processing cost remain honestly unresolved.
+    let resolve_2025_at = ns("2026-02-07T00:00:00Z");
+    f.ok(f.resolve("loulo_2025_au"), resolve_2025_at);
+    f.refuse(
+        &f.resolve("loulo_lom_proc_cost"),
+        resolve_2025_at,
+        "FMINE-REF-201",
+    );
+
+    let assess_2026 = f.ok(
+        Command::Assess {
+            journal: f.path.clone(),
+            head: f.head,
+            cohort: "loulo_recovered_gold".into(),
+            as_of: "2026-02-08T00:00:00Z".into(),
+            selector: "first-published".into(),
+            expected_digest: None,
+        },
+        ns("2026-02-08T00:00:00Z"),
+    );
+    assert!(
+        assess_2026.contains("\"n_members\":3,\"n_resolved\":2,\"n_unresolved\":1"),
+        "{assess_2026}"
+    );
+    // Combined mean descriptive interval score: (430 + 6310) / 2 = 3370.
+    assert!(
+        assessment(&assess_2026)
+            .contains("\"interval_score\":{\"n_scored\":2,\"observed_mean\":3370"),
+        "{assess_2026}"
+    );
+
+    let assess_cost = f.ok(
+        Command::Assess {
+            journal: f.path.clone(),
+            head: f.head,
+            cohort: "loulo_lom_cost".into(),
+            as_of: "2026-02-08T00:00:00Z".into(),
+            selector: "first-published".into(),
+            expected_digest: None,
+        },
+        ns("2026-02-08T00:00:00Z"),
+    );
+    assert!(
+        assess_cost.contains("\"n_members\":1,\"n_resolved\":0,\"n_unresolved\":1"),
+        "{assess_cost}"
+    );
+
+    // Deterministic retained replay: inspecting the journal reproduces exact head & scores.
+    let head_hex = f.head.to_hex();
+    assert_eq!(digest(&f.inspect(), "head").to_hex(), head_hex);
+    let _ = fs::remove_dir_all(&f.root);
+}
+
+/// Real-file corpus verification for BD-276 (`#[ignore]` because `corpus_of_input_docs/` is
+/// gitignored and absent on remote RCH workers). Confirms the real `Loulo_Gounkoto_Technical_Report_2023.pdf`
+/// sha256 and the exact Loulo-Gounkoto 2023FY/2024FY/2025FY 100%-basis gold production cells in
+/// Barrick's Q4 2024 and Q4 2025 Mine Stats workbooks.
+#[test]
+#[ignore = "requires local gitignored corpus_of_input_docs/ PDFs and Mine Stats workbooks"]
+fn loulo_lom_real_corpus_hashes_and_mine_stats_outcomes_match_registered_bytes() {
+    use fmine_io::xlsx::{CellValue, Workbook, parse_a1_ref};
+
+    let ws = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .expect("workspace root")
+        .to_path_buf();
+
+    let tr_bytes =
+        fs::read(ws.join("corpus_of_input_docs/Loulo_Gounkoto_Technical_Report_2023.pdf"))
+            .expect("read Loulo 2023 technical report");
+    assert_eq!(
+        sha256(&tr_bytes).to_hex(),
+        "82d815f5676e9fb64ab0796b2321074d2a6a35b40b5d8d1520648f5bc5106485"
+    );
+
+    for (file, cell_ref, expected) in [
+        ("Barrick_Q4_2024_Mine_Stats.xlsx", "I17", 683.0_f64),
+        ("Barrick_Q4_2024_Mine_Stats.xlsx", "B17", 723.0_f64),
+        ("Barrick_Q4_2025_Mine_Stats.xlsx", "I16", 723.0_f64),
+        ("Barrick_Q4_2025_Mine_Stats.xlsx", "B16", 35.0_f64),
+    ] {
+        let path = ws
+            .join("corpus_of_input_docs/downloaded/mine_stats")
+            .join(file);
+        let bytes = fs::read(&path).expect("read Mine Stats workbook");
+        let wb = Workbook::from_bytes(file, &bytes).expect("parse xlsx");
+        let sheet = wb.sheet("YTD").expect("YTD sheet");
+        let (r, c) = parse_a1_ref(cell_ref).expect("valid A1 cell");
+        let cell = sheet.cell(r, c).expect("Loulo cell present");
+        match cell.value {
+            CellValue::Number(v) => assert!((v - expected).abs() < 1e-9, "{file}!{cell_ref}: {v}"),
+            ref other => panic!("expected numeric {expected} at {file}!{cell_ref}, got {other:?}"),
+        }
+    }
+}
