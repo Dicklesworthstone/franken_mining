@@ -491,6 +491,28 @@ only observations and alarms visible by the declared cutoff, including observati
 boundary. The receipt retains the full worksheet hash and records the cutoff. This is a replay of
 declared times.
 
+### Retain a spatial alarm as an investigation
+
+An alarm can become an owned case in the existing forecast journal. Supply a
+`[[spatial_investigation]]` request with `id`, `input`, `as_of_ns`, `monitor`,
+`owner_role`, `deadline`, `hypotheses` and `probes`. Choose `spatial_location` or
+`spatial_dispersion` to retain that process's original threshold crossing.
+Hypotheses are pipe-separated HYP-labelled alternatives, and probes retain the owner's stated order.
+
+```bash
+cargo run -p fmine-cli -- forecast journal investigate --journal forecast.fjr --head HEAD_DIGEST --request spatial-case.toml --trust-host-clock --json
+```
+
+The writer requires a cutoff no later than its earliest clock bound, assigns the opening time and
+retains the exact source worksheet and assessment digest in the journal. Reopening the journal
+replays those retained bytes without reading the original file. Renaming or reformatting the source,
+adding later observations, or advancing the review cut cannot reopen the same semantic alarm.
+
+Use `resolve-investigation` to record the declared human role, rationale and evidence. The case remains
+Assumed/Internal and retains the alarm after resolution. Spatial cases use operation v19. The existing
+forecast openings and resolution commands use v18. Spatial rearming requires prospective spatial
+registration, which is still open.
+
 ## Assess capital return on an explicit accounting basis
 
 **DESIGN.** Calculate an earnings-to-capital return with its definition, dates and source evidence retained:

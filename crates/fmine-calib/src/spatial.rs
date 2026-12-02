@@ -83,6 +83,100 @@ pub struct SpatialSummary {
     pub dispersion_alarm: bool,
 }
 
+/// The two separately tested spatial nulls; their first crossings can occur at different rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SpatialMonitorKind {
+    Location,
+    Dispersion,
+}
+
+impl SpatialMonitorKind {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Location => "spatial_location",
+            Self::Dispersion => "spatial_dispersion",
+        }
+    }
+
+    pub fn parse(value: &str) -> Result<Self> {
+        match value {
+            "spatial_location" => Ok(Self::Location),
+            "spatial_dispersion" => Ok(Self::Dispersion),
+            _ => Err(invalid(
+                1,
+                "monitor must be spatial_location or spatial_dispersion",
+            )),
+        }
+    }
+}
+
+/// Immutable first-crossing evidence produced only from an evaluated, explicitly cut receipt.
+/// The semantic prefix identity excludes file paths, source formatting and later observations.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpatialAlarmTrigger {
+    monitor: SpatialMonitorKind,
+    prefix_digest: Digest32,
+    cutoff_ns: i64,
+    source: SourceAnchor,
+    policy_json: String,
+    row: Claim<SpatialRow>,
+    row_json: String,
+    assessment_claim_id: ClaimId,
+}
+
+impl SpatialAlarmTrigger {
+    #[must_use]
+    pub const fn monitor(&self) -> SpatialMonitorKind {
+        self.monitor
+    }
+
+    #[must_use]
+    pub const fn prefix_digest(&self) -> Digest32 {
+        self.prefix_digest
+    }
+
+    #[must_use]
+    pub const fn cutoff_ns(&self) -> i64 {
+        self.cutoff_ns
+    }
+
+    #[must_use]
+    pub fn crossing(&self) -> &Claim<SpatialRow> {
+        &self.row
+    }
+
+    pub(crate) fn encode(&self, enc: &mut Encoder) {
+        enc.put_str(self.monitor.as_str());
+        enc.put_fixed(&self.prefix_digest.0);
+        enc.put_i64(self.cutoff_ns);
+        enc.put_str(&self.source.artifact_path);
+        enc.put_fixed(&self.source.artifact_sha256);
+        enc.put_str(&self.source.locator);
+        enc.put_str(&self.policy_json);
+        enc.put_str(&self.row.claim_id.to_string());
+        enc.put_str(&self.row_json);
+        enc.put_str(&self.assessment_claim_id.to_string());
+    }
+
+    #[must_use]
+    pub fn to_json(&self) -> String {
+        format!(
+            "{{\"kind\":\"spatial\",\"monitor\":{},\"first_crossing\":{},\"prefix_digest\":{},\"as_of_ns\":{},\"source\":{{\"path\":{},\"sha256\":{},\"locator\":{}}},\"policy\":{},\"crossing\":{},\"assessment_claim_id\":{},\"evidence\":\"Assumed\",\"confidentiality\":\"Internal\",\"prospective_registration_verified\":false}}",
+            js(self.monitor.as_str()),
+            self.row.value.sequence,
+            js(&self.prefix_digest.to_hex()),
+            js(&self.cutoff_ns.to_string()),
+            js(&self.source.artifact_path),
+            js(&Digest32(self.source.artifact_sha256).to_hex()),
+            js(&self.source.locator),
+            self.policy_json,
+            claim_json(&self.row, &self.row_json),
+            js(&self.assessment_claim_id.to_string()),
+        )
+    }
+}
+
 /// Immutable admitted evidence, ordered diagnostic Claims and their bound summary.
 #[derive(Debug, Clone)]
 pub struct SpatialReceipt {
@@ -93,6 +187,7 @@ pub struct SpatialReceipt {
     rows: Vec<Claim<SpatialRow>>,
     claim: Claim<SpatialSummary>,
     digest: String,
+    digest_bytes: Digest32,
 }
 
 fn invalid(line: usize, detail: impl AsRef<str>) -> Refusal {
@@ -509,7 +604,8 @@ fn evaluate_at(text: &str, source: SourceAnchor, cutoff_ns: Option<i64>) -> Resu
         frame.put_str(&row.claim_id.to_string());
     }
     frame.put_str(&summary_json(&summary));
-    let digest = blake3_hash(&frame.finish()).to_hex();
+    let digest_bytes = blake3_hash(&frame.finish());
+    let digest = digest_bytes.to_hex();
     let parents = if rows.is_empty() {
         vec![inputs[0].claim_id]
     } else {
@@ -531,6 +627,7 @@ fn evaluate_at(text: &str, source: SourceAnchor, cutoff_ns: Option<i64>) -> Resu
         rows,
         claim,
         digest,
+        digest_bytes,
     })
 }
 
@@ -720,6 +817,53 @@ impl SpatialReceipt {
     #[must_use]
     pub fn digest(&self) -> &str {
         &self.digest
+    }
+
+    #[must_use]
+    pub const fn digest_bytes(&self) -> Digest32 {
+        self.digest_bytes
+    }
+
+    /// Extract the selected null's original first crossing, never the other null's earlier alarm.
+    /// An explicit cutoff keeps later evidence from entering an earlier investigation opening.
+    pub fn alarm_trigger(&self, monitor: SpatialMonitorKind) -> Result<SpatialAlarmTrigger> {
+        let cutoff_ns = self.cutoff_ns.ok_or_else(|| {
+            invalid(
+                1,
+                "an investigation requires an explicit availability cutoff",
+            )
+        })?;
+        let index = self
+            .rows
+            .iter()
+            .position(|claim| match monitor {
+                SpatialMonitorKind::Location => claim.value.location_alarm,
+                SpatialMonitorKind::Dispersion => claim.value.dispersion_alarm,
+            })
+            .ok_or_else(|| {
+                Refusal::new(
+                    RefusalCode::NotObservable202,
+                    "the selected spatial monitor has no retained threshold crossing",
+                )
+            })?;
+        let policy_json = policy_json(&self.policy);
+        let mut prefix = Encoder::new_frame(*b"SPAT", 1);
+        prefix.put_str(&policy_json);
+        prefix.put_str(monitor.as_str());
+        for claim in &self.rows[..=index] {
+            prefix.put_str(&observation_json(&claim.value.observation, &self.policy));
+        }
+        let row = self.rows[index].clone();
+        Ok(SpatialAlarmTrigger {
+            monitor,
+            prefix_digest: blake3_hash(&prefix.finish()),
+            cutoff_ns,
+            source: self.source.clone(),
+            policy_json,
+            row_json: row_json(&row.value, &self.policy),
+            row,
+            assessment_claim_id: self.claim.claim_id,
+        })
     }
 
     #[must_use]

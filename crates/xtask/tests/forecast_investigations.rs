@@ -120,7 +120,7 @@ impl Journal {
                 head,
                 request,
             },
-            "[[investigation]]" => Command::Investigate {
+            "[[investigation]]" | "[[spatial_investigation]]" => Command::Investigate {
                 journal,
                 head,
                 request,
@@ -455,5 +455,154 @@ fn investigation_verbs_are_registered_and_require_explicit_clock_and_request_fla
         let mut extra = args;
         extra.extend(["--recorded-at".into(), "2025-01-01T00:00:00Z".into()]);
         assert!(fmine_cli::parse_args(&extra, &root).is_err());
+    }
+}
+
+fn spatial_input(count: usize) -> String {
+    let mut input = String::from(
+        "schema = \"fmine.spatial-monitor.v1\"\nmodel_id = \"synthetic-front\"\ntarget_unit = \"g/t\"\ncoordinate_frame = \"local-metre-grid\"\nsupport = \"mining_polygon\"\nnugget_var = \"0.25\"\nsill_var = \"0.75\"\nrange_m = \"30\"\nmax_neighbors = 4\nalpha = \"0.05\"\nregistered_ns = 10\n",
+    );
+    for index in 0..count {
+        input.push_str(&format!(
+            "\n[[observation]]\nid = \"polygon-{index}\"\navailable_ns = {}\nprediction_registered_ns = 20\nx_m = \"{}\"\ny_m = \"0\"\nz_m = \"0\"\nprior_mean = \"5\"\nobserved_value = \"11\"\ntarget_unit = \"g/t\"\ncoordinate_frame = \"local-metre-grid\"\nsupport = \"mining_polygon\"\nlocator = \"synthetic:polygon-{index}\"\n",
+            index + 30, index * 10_000,
+        ));
+    }
+    input
+}
+
+fn spatial_open(id: &str, input: &str, cut: i64) -> String {
+    format!(
+        "[[spatial_investigation]]\nid = \"{id}\"\ninput = \"{input}\"\nas_of_ns = {cut}\nmonitor = \"spatial_location\"\nowner_role = \"geology-reviewer\"\ndeadline = \"2031-01-20T00:00:00Z\"\nhypotheses = \"HYP-MODEL: Location or covariance drift|HYP-MEASURE: Sample preparation changed\"\nprobes = \"Review retained sample split|Check model support\"\n"
+    )
+}
+
+#[test]
+fn spatial_alarm_is_durable_resolvable_and_replays_without_mutable_source_files() {
+    let mut journal = Journal::new();
+    let worksheet = spatial_input(40);
+    let source = journal.root.join("front.toml");
+    fs::write(&source, &worksheet).expect("source worksheet");
+    let opened = journal.append(
+        &spatial_open("spatial-1", "front.toml", 69),
+        "2031-01-11T00:00:00Z",
+    );
+    for expected in [
+        "\"v19\":1",
+        "\"kind\":\"spatial\"",
+        "\"monitor\":\"spatial_location\"",
+        "\"state\":\"open\"",
+        "\"prospective_registration_verified\":false",
+        "\"evidence\":\"Assumed\"",
+        "HYP-MODEL: Location or covariance drift",
+        "synthetic:polygon-",
+    ] {
+        assert!(opened.contains(expected), "missing {expected}: {opened}");
+    }
+    let opening_digest = digest_field(&opened, "opening_digest");
+    let inspect = Command::Inspect {
+        journal: journal.path.clone(),
+        head: Some(journal.head),
+    };
+    let original = execute_with_clock(&inspect, &journal.root, &NoClock);
+    assert_eq!(original.exit_code, 0, "{original:?}");
+    // Retain the source under another name; history must not consult its old path on reopen.
+    fs::rename(&source, journal.root.join("retained-front.toml")).expect("move source");
+    let repeated = execute_with_clock(&inspect, &journal.root, &NoClock);
+    assert_eq!(original.payload_json, repeated.payload_json);
+    assert_eq!(original.rendered_markdown, repeated.rendered_markdown);
+    let resolved = journal.append(&resolve("spatial-1"), "2031-01-12T00:00:00Z");
+    assert!(resolved.contains("\"state\":\"resolved\""));
+    assert_eq!(digest_field(&resolved, "opening_digest"), opening_digest);
+    assert!(resolved.contains("\"v18\":1,\"v19\":1"));
+
+    fs::write(journal.root.join("extended.toml"), spatial_input(45)).expect("extended worksheet");
+    let duplicate = journal.request(&spatial_open("spatial-2", "extended.toml", 74));
+    assert_eq!(
+        journal
+            .refuse(&duplicate, "2031-01-13T00:00:00Z")
+            .refusal
+            .expect("duplicate")
+            .code,
+        "FMINE-REF-507"
+    );
+}
+
+#[test]
+fn spatial_investigation_refuses_absent_alarms_future_cuts_and_unretained_evidence() {
+    let mut journal = Journal::new();
+    let worksheet = spatial_input(40);
+    let source_hash = fmine_core::hash::sha256(worksheet.as_bytes());
+    fs::write(journal.root.join("front.toml"), worksheet).expect("source");
+    for request in [
+        spatial_open("case", "front.toml", 30),
+        spatial_open("case", "front.toml", ns("2032-01-01T00:00:00Z")),
+        spatial_open("case", "missing.toml", 69),
+        spatial_open("case", "front.toml", 69).replace("spatial_location", "cusum"),
+        spatial_open("case", "front.toml", 69).replace("as_of_ns = 69", "as_of_ns = -1"),
+        format!(
+            "{}assessment_digest = \"{}\"\n",
+            spatial_open("case", "front.toml", 69),
+            "ab".repeat(32)
+        ),
+    ] {
+        let command = journal.request(&request);
+        journal.refuse(&command, "2031-01-11T00:00:00Z");
+    }
+    let opened = journal.append(
+        &spatial_open("case", "front.toml", 69),
+        "2031-01-11T00:00:00Z",
+    );
+    assert!(
+        opened.contains("\"state\":\"open\""),
+        "failed requests reserve no identity"
+    );
+    let snapshot =
+        DurableJournal::open_read(&journal.path, Some(journal.head)).expect("saved history");
+    for (name, from, to, code) in [
+        (
+            "version",
+            "fmine.forecast-operation.v19".to_string(),
+            "fmine.forecast-operation.v18".to_string(),
+            "FMINE-REF-107",
+        ),
+        (
+            "receipt",
+            format!(
+                "assessment_digest = \"{}\"",
+                digest_field(&opened, "assessment_digest")
+            ),
+            format!("assessment_digest = \"{}\"", "ab".repeat(32)),
+            "FMINE-REF-505",
+        ),
+        (
+            "source",
+            format!("source_sha256 = \"{source_hash}\""),
+            format!("source_sha256 = \"{}\"", "cd".repeat(32)),
+            "FMINE-REF-505",
+        ),
+    ] {
+        let mut records = snapshot.records().to_vec();
+        let operation = records
+            .iter_mut()
+            .find_map(|record| match &mut record.entry {
+                Entry::Operation(value) => Some(value),
+                _ => None,
+            })
+            .expect("spatial operation");
+        assert!(operation.contains(&from), "mutation target {name}");
+        *operation = operation.replacen(&from, &to, 1);
+        let path = journal.root.join(format!("spatial-{name}.journal"));
+        let head = write_chain(&path, &mut records);
+        let refused = execute_with_clock(
+            &Command::Inspect {
+                journal: path,
+                head: Some(head),
+            },
+            &journal.root,
+            &NoClock,
+        );
+        assert_ne!(refused.exit_code, 0, "altered {name} admitted: {refused:?}");
+        assert_eq!(refused.refusal.expect("typed refusal").code, code, "{name}");
     }
 }

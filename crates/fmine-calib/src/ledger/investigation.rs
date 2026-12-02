@@ -11,6 +11,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use fmine_core::{Digest32, Encoder, ObjectId, blake3_hash};
 use fmine_evidence::{Refusal, RefusalCode};
 
+use crate::spatial::{SpatialAlarmTrigger, SpatialMonitorKind, SpatialReceipt};
+
 use super::{Assessment, ForecastLedger, MemberAssessment, MemberOutcome, absent, frozen, late};
 
 const MAX_CASES: usize = 4096;
@@ -122,6 +124,13 @@ pub struct CaseTrigger {
     pub member: MemberAssessment,
 }
 
+/// Forecast and spatial alarms retain their own support and source semantics.
+#[derive(Debug, Clone, PartialEq)]
+pub enum InvestigationTrigger {
+    Forecast(Box<CaseTrigger>),
+    Spatial(Box<SpatialAlarmTrigger>),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CaseResolution {
     pub kind: ResolutionKind,
@@ -149,7 +158,7 @@ pub struct InvestigationCase {
     pub hypotheses: Vec<String>,
     pub probes: Vec<String>,
     pub assessment_digest: Digest32,
-    pub trigger: CaseTrigger,
+    pub trigger: InvestigationTrigger,
     pub opening_digest: Digest32,
     pub resolution: Option<CaseResolution>,
     pub rearm: Option<CaseRearm>,
@@ -174,7 +183,11 @@ impl InvestigationCase {
     }
 
     fn opening_bytes(&self) -> Vec<u8> {
-        let mut enc = Encoder::new_frame(*b"INVO", 1);
+        let version = match self.trigger {
+            InvestigationTrigger::Forecast(_) => 1,
+            InvestigationTrigger::Spatial(_) => 2,
+        };
+        let mut enc = Encoder::new_frame(*b"INVO", version);
         enc.put_str(&self.case_id);
         enc.put_str(&self.owner_role);
         enc.put_i64(self.deadline_ns);
@@ -186,17 +199,26 @@ impl InvestigationCase {
             }
         }
         enc.put_fixed(&self.assessment_digest.0);
-        enc.put_fixed(&self.trigger.cohort.0);
-        enc.put_u8(self.trigger.monitor.tag());
-        enc.put_u64(self.trigger.first_crossing);
-        self.trigger.member.encode(&mut enc);
+        match &self.trigger {
+            InvestigationTrigger::Forecast(trigger) => {
+                enc.put_fixed(&trigger.cohort.0);
+                enc.put_u8(trigger.monitor.tag());
+                enc.put_u64(trigger.first_crossing);
+                trigger.member.encode(&mut enc);
+            }
+            InvestigationTrigger::Spatial(trigger) => trigger.encode(&mut enc),
+        }
         enc.finish()
     }
 
     /// Full retained declarations are encoded, not merely their separately stored digest fields.
     #[must_use]
     pub fn canonical_bytes(&self) -> Vec<u8> {
-        let mut enc = Encoder::new_frame(*b"INVS", 1);
+        let version = match self.trigger {
+            InvestigationTrigger::Forecast(_) => 1,
+            InvestigationTrigger::Spatial(_) => 2,
+        };
+        let mut enc = Encoder::new_frame(*b"INVS", version);
         enc.put_bytes(&self.opening_bytes());
         enc.put_fixed(&self.opening_digest.0);
         enc.put_u8(u8::from(self.resolution.is_some()));
@@ -222,7 +244,11 @@ impl InvestigationCase {
     }
 }
 
-type TriggerKey = (Digest32, MonitorKind, ObjectId, u64, Digest32);
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum TriggerKey {
+    Forecast(Digest32, MonitorKind, ObjectId, u64, Digest32),
+    Spatial(Digest32),
+}
 
 /// Bounded pure replay state. The authority adapter persists operations and verifies source membership.
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -255,16 +281,7 @@ impl InvestigationLedger {
         monitor: MonitorKind,
         request: OpenCase,
     ) -> Result<&InvestigationCase, Refusal> {
-        self.check_time(request.opened_ns)?;
-        validate_open(&request)?;
-        if self.cases.len() >= MAX_CASES {
-            return Err(invalid(
-                "investigation ledger exceeds its bounded case capacity",
-            ));
-        }
-        if self.cases.contains_key(&request.case_id) {
-            return Err(frozen("investigation case id is already retained"));
-        }
+        self.check_open(&request)?;
         if request.opened_ns < assessment.as_of_ns {
             return Err(late("investigation cannot open before its assessment cut"));
         }
@@ -279,13 +296,66 @@ impl InvestigationLedger {
             .member
             .selected_event
             .ok_or_else(|| invalid("investigation trigger has no original event"))?;
-        let key = (
+        let key = TriggerKey::Forecast(
             trigger.cohort,
             trigger.monitor,
             trigger.member.forecast_id,
             event_seq,
             event_digest,
         );
+        self.insert(
+            assessment.digest,
+            InvestigationTrigger::Forecast(Box::new(trigger)),
+            key,
+            request,
+        )
+    }
+
+    /// Bind a source-replayed spatial alarm without converting its observations into forecast outcomes.
+    /// The adapter retains the exact worksheet and receipt digest before publishing this transition.
+    pub fn open_spatial(
+        &mut self,
+        assessment: &SpatialReceipt,
+        monitor: SpatialMonitorKind,
+        request: OpenCase,
+    ) -> Result<&InvestigationCase, Refusal> {
+        self.check_open(&request)?;
+        let trigger = assessment.alarm_trigger(monitor)?;
+        if request.opened_ns < trigger.cutoff_ns() {
+            return Err(late(
+                "investigation cannot open before its spatial evidence cut",
+            ));
+        }
+        let key = TriggerKey::Spatial(trigger.prefix_digest());
+        self.insert(
+            assessment.digest_bytes(),
+            InvestigationTrigger::Spatial(Box::new(trigger)),
+            key,
+            request,
+        )
+    }
+
+    fn check_open(&self, request: &OpenCase) -> Result<(), Refusal> {
+        self.check_time(request.opened_ns)?;
+        validate_open(request)?;
+        if self.cases.len() >= MAX_CASES {
+            return Err(invalid(
+                "investigation ledger exceeds its bounded case capacity",
+            ));
+        }
+        if self.cases.contains_key(&request.case_id) {
+            return Err(frozen("investigation case id is already retained"));
+        }
+        Ok(())
+    }
+
+    fn insert(
+        &mut self,
+        assessment_digest: Digest32,
+        trigger: InvestigationTrigger,
+        key: TriggerKey,
+        request: OpenCase,
+    ) -> Result<&InvestigationCase, Refusal> {
         if self.triggers.contains(&key) {
             return Err(frozen(
                 "the same original monitor alarm already has an investigation case",
@@ -299,7 +369,7 @@ impl InvestigationLedger {
             opened_ns: request.opened_ns,
             hypotheses: request.hypotheses,
             probes: request.probes,
-            assessment_digest: assessment.digest,
+            assessment_digest,
             trigger,
             opening_digest: Digest32([0; 32]),
             resolution: None,
@@ -382,10 +452,15 @@ impl InvestigationLedger {
             .resolution
             .as_ref()
             .ok_or_else(|| invalid("investigation requires an explicit human-role resolution"))?;
+        let InvestigationTrigger::Forecast(trigger) = &case.trigger else {
+            return Err(invalid(
+                "spatial rearming requires prospective spatial registration; a forecast cohort cannot substitute for a spatial model",
+            ));
+        };
         let next = forecasts
             .cohort(cohort)
             .ok_or_else(|| absent("investigation rearm names an unknown cohort"))?;
-        if cohort == case.trigger.cohort
+        if cohort == trigger.cohort
             || next.spec.frozen_at_ns <= resolution.recorded_ns
             || next.spec.frozen_at_ns > recorded_ns
         {
@@ -393,7 +468,7 @@ impl InvestigationLedger {
                 "rearm needs a different cohort frozen after resolution and before the rearm record",
             ));
         }
-        let monitored = match case.trigger.monitor {
+        let monitored = match trigger.monitor {
             MonitorKind::Coverage => next.spec.policy.coverage_monitor.is_some(),
             MonitorKind::Cusum => next.spec.policy.cusum_monitor.is_some(),
         };
