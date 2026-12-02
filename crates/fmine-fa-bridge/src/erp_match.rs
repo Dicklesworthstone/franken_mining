@@ -8,6 +8,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use fmine_core::hash::{Digest32, blake3_hash};
+
 use crate::token::{SiteExtractProfile, Token};
 
 /// One accounting leg in exact signed minor units (`+` debit, `-` credit).
@@ -106,6 +108,40 @@ impl SapLine {
             signed_minor: raw.signed_minor,
             reversed_doc_ref,
         }
+    }
+}
+
+pub(crate) fn append_extract_field(bytes: &mut Vec<u8>, text: &str) {
+    bytes.extend_from_slice(&(text.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(text.as_bytes());
+}
+
+/// Canonical sanitized rows shared by the matcher and mirror digest.
+pub(crate) fn append_extract_rows(bytes: &mut Vec<u8>, lines: &[SapLine]) {
+    let mut rows: Vec<_> = lines
+        .iter()
+        .map(|line| {
+            (
+                line.book_id.as_str(),
+                line.company_code.as_str(),
+                line.period.as_str(),
+                line.doc_ref.as_str(),
+                line.doc_type.as_str(),
+                line.token.as_deref().unwrap_or(""),
+                line.account.as_str(),
+                line.signed_minor,
+                line.reversed_doc_ref.as_deref().unwrap_or(""),
+            )
+        })
+        .collect();
+    rows.sort_unstable();
+    bytes.extend_from_slice(&(rows.len() as u64).to_le_bytes());
+    for (book, company, period, doc, doc_type, token, account, minor, reversal) in rows {
+        for field in [book, company, period, doc, doc_type, token, account] {
+            append_extract_field(bytes, field);
+        }
+        bytes.extend_from_slice(&minor.to_le_bytes());
+        append_extract_field(bytes, reversal);
     }
 }
 
@@ -258,9 +294,15 @@ pub struct MatchReport {
     /// `true` iff every Workpaper is `Matched` or `MatchedByAttestation`, zero exception items
     /// exist, and every account's I2 identity closes.
     pub i2_closed: bool,
+    /// Digest of every canonical sanitized row consumed by the match.
+    extract_rows_digest: Digest32,
 }
 
 impl MatchReport {
+    pub(crate) fn matches_encoded_extract(&self, rows: &[u8]) -> bool {
+        self.extract_rows_digest == blake3_hash(rows)
+    }
+
     /// Looks up the primary [`MatchItem`] for a given token string.
     #[must_use]
     pub fn item_for_token(&self, token: &str) -> Option<&MatchItem> {
@@ -782,6 +824,8 @@ pub fn match_period_with_attestations(
         )
     });
     let i2_closed = i2_accounting_identity_holds && no_open_exceptions;
+    let mut encoded_rows = Vec::new();
+    append_extract_rows(&mut encoded_rows, sap_lines);
 
     MatchReport {
         workpaper_count: workpapers.len(),
@@ -792,6 +836,7 @@ pub fn match_period_with_attestations(
         i2_by_account,
         i2_accounting_identity_holds,
         i2_closed,
+        extract_rows_digest: blake3_hash(&encoded_rows),
     }
 }
 

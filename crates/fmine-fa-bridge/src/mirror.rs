@@ -27,7 +27,9 @@ use fmine_runtime::WallClock;
 use fmine_runtime::process::run_program_with_timeout;
 use fmine_runtime::region::{Cx, FinanceBridgeRegion, Region, RegionKind};
 
-use crate::erp_match::{MatchReport, MatchState, RawSapExtractRow, SapLine};
+use crate::erp_match::{
+    MatchReport, MatchState, RawSapExtractRow, SapLine, append_extract_field, append_extract_rows,
+};
 use crate::merkle_fold::{PostingSide, format_minor_amount};
 use crate::token::SiteExtractProfile;
 use crate::trunk_guard::{
@@ -592,58 +594,39 @@ pub fn compute_extract_digest(
     period: &str,
     lines: &[SapLine],
 ) -> Digest32 {
-    type CanonicalRow<'a> = (
-        &'a str,
-        &'a str,
-        &'a str,
-        &'a str,
-        &'a str,
-        &'a str,
-        &'a str,
-        i128,
-        &'a str,
-    );
-    let mut rows: Vec<CanonicalRow<'_>> = lines
-        .iter()
-        .map(|l| {
-            (
-                l.book_id.as_str(),
-                l.company_code.as_str(),
-                l.period.as_str(),
-                l.doc_ref.as_str(),
-                l.doc_type.as_str(),
-                l.token.as_deref().unwrap_or(""),
-                l.account.as_str(),
-                l.signed_minor,
-                l.reversed_doc_ref.as_deref().unwrap_or(""),
-            )
-        })
-        .collect();
-    rows.sort_unstable();
-
-    let push_field = |buf: &mut Vec<u8>, s: &str| {
-        buf.extend_from_slice(&(s.len() as u32).to_le_bytes());
-        buf.extend_from_slice(s.as_bytes());
-    };
-
-    let mut preimage = Vec::new();
-    preimage.extend_from_slice(b"fmine:erp-mirror-extract:v2\0");
-    push_field(&mut preimage, book_id);
-    push_field(&mut preimage, company_code);
-    push_field(&mut preimage, period);
-    preimage.extend_from_slice(&(rows.len() as u64).to_le_bytes());
-    for (b, cc, p, doc, dt, tok, acct, amt, rev) in rows {
-        push_field(&mut preimage, b);
-        push_field(&mut preimage, cc);
-        push_field(&mut preimage, p);
-        push_field(&mut preimage, doc);
-        push_field(&mut preimage, dt);
-        push_field(&mut preimage, tok);
-        push_field(&mut preimage, acct);
-        preimage.extend_from_slice(&amt.to_le_bytes());
-        push_field(&mut preimage, rev);
-    }
+    let (preimage, _) = encode_extract(book_id, company_code, period, lines);
     blake3_hash(&preimage)
+}
+
+fn encode_extract(
+    book_id: &str,
+    company_code: &str,
+    period: &str,
+    lines: &[SapLine],
+) -> (Vec<u8>, usize) {
+    let mut preimage = b"fmine:erp-mirror-extract:v2\0".to_vec();
+    for field in [book_id, company_code, period] {
+        append_extract_field(&mut preimage, field);
+    }
+    let rows_offset = preimage.len();
+    append_extract_rows(&mut preimage, lines);
+    (preimage, rows_offset)
+}
+
+fn verified_extract_digest(
+    req: &MirrorPeriodRequest<'_>,
+    lines: &[SapLine],
+    report: &MatchReport,
+) -> Result<Digest32, Refusal> {
+    let (preimage, rows_offset) =
+        encode_extract(&req.book.book_id, req.company_code, req.period, lines);
+    if !report.matches_encoded_extract(&preimage[rows_offset..]) {
+        return Err(Refusal::new(
+            RefusalCode::DigestMismatch505,
+            "ERP Workpaper reconciliation belongs to a different sanitized extract",
+        ));
+    }
+    Ok(blake3_hash(&preimage))
 }
 
 /// Computes the exact ERP trial balance `ERP_TB(a, e, p)` in signed minor units (`+` debit, `-` credit).
@@ -884,9 +867,8 @@ pub fn plan_mirror_period(
     }
 
     let docs = group_and_validate_erp_documents(req.book, req.company_code, req.period, lines)?;
+    let extract_digest = verified_extract_digest(req, lines, match_report)?;
     let expected_tb = compute_erp_trial_balance(&docs)?;
-    let extract_digest =
-        compute_extract_digest(&req.book.book_id, req.company_code, req.period, lines);
     let evidence_oids = collect_mirror_evidence_oids(
         req.extract_document_oid,
         match_report,
@@ -1406,9 +1388,8 @@ pub fn plan_mirror_reextract(
     }
 
     let docs = group_and_validate_erp_documents(req.book, req.company_code, req.period, new_lines)?;
+    let new_digest = verified_extract_digest(req, new_lines, new_match_report)?;
     let new_tb = compute_erp_trial_balance(&docs)?;
-    let new_digest =
-        compute_extract_digest(&req.book.book_id, req.company_code, req.period, new_lines);
 
     if new_digest == previous.extract_digest && new_tb == previous.mirrored_tb {
         return Ok(ReextractAction::NoChange {
@@ -3076,7 +3057,8 @@ mod tests {
             },
             ..req
         };
-        let err = plan_mirror_period(&tiny_req, &big_doc, &report)
+        let big_report = match_period(&profile, &[], &big_doc);
+        let err = plan_mirror_period(&tiny_req, &big_doc, &big_report)
             .expect_err("must refuse rather than splitting one ERP document by account");
         assert_eq!(err.code, "FMINE-REF-109");
         assert_eq!(err.exit_code, 3);
@@ -3556,8 +3538,12 @@ mod tests {
             workpaper_fa_oids: &wp_oids,
             split_config: MirrorSplitConfig::default(),
         };
-        let mutated_plan =
-            plan_mirror_period(&req, &mutated_lines, &report).expect("mutated subset balances");
+        let stale = plan_mirror_period(&req, &mutated_lines, &report)
+            .expect_err("full extract report cannot certify a subset");
+        assert_eq!(stale.code, "FMINE-REF-505");
+        let mutated_report = match_period(&profile, &workpapers, &mutated_lines);
+        let mutated_plan = plan_mirror_period(&req, &mutated_lines, &mutated_report)
+            .expect("mutated subset balances");
         let mut ledger = InProcessErpBook::new(book, "USD").expect("erp book");
         ledger
             .apply_mirror_plan(&mutated_plan)
@@ -3581,13 +3567,96 @@ mod tests {
             .certify_period_i1_i2_i3(
                 SYN_PERIOD,
                 &full_erp_tb,
-                &report,
+                &mutated_report,
                 Digest32([0xE4; 32]),
                 false,
             )
             .expect_err("dropping tokened lines must refuse period certification");
         assert_eq!(cert_err.code, "FMINE-REF-207");
         assert_eq!(cert_err.exit_code, 3);
+    }
+
+    #[test]
+    fn test_planners_bind_workpaper_matches_to_the_exact_extract() {
+        let book = syn_erp_book();
+        let (profile, workpapers, lines, oids) = worked_example_fixture();
+        let req = MirrorPeriodRequest {
+            book: &book,
+            company_code: SYN_CO,
+            period: SYN_PERIOD,
+            effective_date: SYN_DATE,
+            unit: "USD",
+            generation: 0,
+            extract_document_oid: Digest32([0xA0; 32]),
+            entity: Some(SYN_CO),
+            workpaper_fa_oids: &oids,
+            split_config: MirrorSplitConfig::default(),
+        };
+        let report = match_period(&profile, &workpapers, &lines);
+        let original = plan_mirror_period(&req, &lines, &report).unwrap();
+        // FACT (b1e535ef). This exact fixture produced the pinned v2 digest before row binding.
+        assert_eq!(
+            original.extract_digest.to_hex(),
+            "dad9e8fed2cf82222ca14b001379aa0c6284c5b288bbffef1dcedc6f86e2064c"
+        );
+        let applied = AppliedMirrorState::from_plan(&original);
+        let reversed: Vec<_> = lines.iter().rev().cloned().collect();
+        let reversed_report = match_period(&profile, &workpapers, &reversed);
+        assert_eq!(
+            plan_mirror_period(&req, &reversed, &report).unwrap(),
+            original
+        );
+        assert_eq!(
+            plan_mirror_period(&req, &lines, &reversed_report).unwrap(),
+            original
+        );
+
+        let mut changed = lines.clone();
+        changed[0].doc_type.push('X');
+        let renewed = match_period(&profile, &workpapers, &changed);
+        let renewed_plan = plan_mirror_period(&req, &changed, &renewed).unwrap();
+        assert_eq!(renewed_plan.expected_tb, original.expected_tb);
+        assert_ne!(renewed_plan.extract_digest, original.extract_digest);
+        assert!(matches!(
+            plan_mirror_reextract(&req, FaPeriodState::Closed, &applied, &changed, &renewed),
+            Ok(ReextractAction::NoChange { extract_digest, .. })
+                if extract_digest == renewed_plan.extract_digest
+        ));
+
+        let wrongly_admitted: Vec<_> = [
+            (
+                "original",
+                plan_mirror_period(&req, &changed, &report).map(|_| ()),
+            ),
+            (
+                "open",
+                plan_mirror_reextract(&req, FaPeriodState::Open, &applied, &changed, &report)
+                    .map(|_| ()),
+            ),
+            (
+                "closed",
+                plan_mirror_reextract(&req, FaPeriodState::Closed, &applied, &changed, &report)
+                    .map(|_| ()),
+            ),
+            (
+                "unchanged",
+                plan_mirror_reextract(&req, FaPeriodState::Closed, &applied, &lines, &renewed)
+                    .map(|_| ()),
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(case, result)| match result {
+            Ok(()) => Some(case),
+            Err(refusal) => {
+                assert_eq!(refusal.code, "FMINE-REF-505", "{case}");
+                None
+            }
+        })
+        .collect();
+        assert!(
+            wrongly_admitted.is_empty(),
+            "accepted: {wrongly_admitted:?}"
+        );
     }
 
     /// 1,000-seed Philox interleaving property test (`bd-l7mc.3`):
