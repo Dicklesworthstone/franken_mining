@@ -814,6 +814,8 @@ pub struct MirrorPeriodPlan {
     pub period: String,
     pub effective_date: String,
     pub unit: String,
+    /// FA entity tag shared by every entry in this plan, also retained for empty plans.
+    pub entity: Option<String>,
     pub generation: u32,
     pub extract_digest: Digest32,
     /// Exact expected `ERP_TB(a, e, p)` in signed minor units (`+` debit, `-` credit).
@@ -906,6 +908,7 @@ pub fn plan_mirror_period(
             period: req.period.to_string(),
             effective_date: req.effective_date.to_string(),
             unit: req.unit.to_string(),
+            entity: req.entity.map(str::to_owned),
             generation: req.generation,
             extract_digest,
             expected_tb,
@@ -1023,6 +1026,7 @@ pub fn plan_mirror_period(
         period: req.period.to_string(),
         effective_date: req.effective_date.to_string(),
         unit: req.unit.to_string(),
+        entity: req.entity.map(str::to_owned),
         generation: req.generation,
         extract_digest,
         expected_tb,
@@ -1300,6 +1304,10 @@ pub struct AppliedMirrorState {
     pub book_id: String,
     pub company_code: String,
     pub period: String,
+    /// Currency of each signed minor-unit balance in `mirrored_tb`.
+    pub unit: String,
+    /// Exact optional FA entity tag of the applied plan.
+    pub entity: Option<String>,
     pub generation: u32,
     pub extract_digest: Digest32,
     pub mirrored_tb: BTreeMap<String, i128>,
@@ -1315,6 +1323,8 @@ impl AppliedMirrorState {
             book_id: plan.book_id.clone(),
             company_code: plan.company_code.clone(),
             period: plan.period.clone(),
+            unit: plan.unit.clone(),
+            entity: plan.entity.clone(),
             generation: plan.generation,
             extract_digest: plan.extract_digest,
             mirrored_tb: plan.expected_tb.clone(),
@@ -1383,6 +1393,15 @@ pub fn plan_mirror_reextract(
         return Err(Refusal::new(
             RefusalCode::BasisMismatch105,
             "previous AppliedMirrorState scope disagrees with re-extraction request",
+        ));
+    }
+    if previous.unit != req.unit || previous.entity.as_deref() != req.entity {
+        return Err(Refusal::new(
+            RefusalCode::BasisMismatch105,
+            format!(
+                "re-extraction currency {} and entity {:?} differ from applied currency {} and entity {:?}",
+                req.unit, req.entity, previous.unit, previous.entity
+            ),
         ));
     }
 
@@ -1888,6 +1907,8 @@ impl InProcessErpBook {
                     book_id: previous.book_id.clone(),
                     company_code: previous.company_code.clone(),
                     period: previous.period.clone(),
+                    unit: previous.unit.clone(),
+                    entity: previous.entity.clone(),
                     generation: *next_generation,
                     extract_digest: *new_extract_digest,
                     mirrored_tb: new_expected_tb.clone(),
@@ -3086,7 +3107,7 @@ mod tests {
             unit: "USD",
             generation: 0,
             extract_document_oid: Digest32([0x10; 32]),
-            entity: None,
+            entity: Some(SYN_CO),
             workpaper_fa_oids: &empty_oids,
             split_config: MirrorSplitConfig::default(),
         };
@@ -3155,6 +3176,8 @@ mod tests {
             .apply_reextract(&applied_g0, &action)
             .expect("apply open-period reversal + g1 replacement");
         assert_eq!(applied_g1.generation, 1);
+        assert_eq!(applied_g1.unit, req_v1.unit);
+        assert_eq!(applied_g1.entity.as_deref(), req_v1.entity);
         let tb = ledger.trial_balance(SYN_PERIOD).expect("tb");
         assert_eq!(tb.get("6100"), Some(&625_000));
         assert_eq!(tb.get("1410"), Some(&-625_000));
@@ -3195,7 +3218,7 @@ mod tests {
             unit: "USD",
             generation: 0,
             extract_document_oid: Digest32([0x20; 32]),
-            entity: None,
+            entity: Some(SYN_CO),
             workpaper_fa_oids: &empty_oids,
             split_config: MirrorSplitConfig::default(),
         };
@@ -3264,6 +3287,8 @@ mod tests {
         let applied_g1 = ledger
             .apply_reextract(&applied_g0, &action)
             .expect("apply closed-period Adjusting delta");
+        assert_eq!(applied_g1.unit, req_v1.unit);
+        assert_eq!(applied_g1.entity.as_deref(), req_v1.entity);
         let tb = ledger.trial_balance(SYN_PERIOD).expect("tb");
         assert_eq!(tb.get("6100"), Some(&800_000));
         assert_eq!(tb.get("1410"), Some(&-800_000));
@@ -3279,6 +3304,94 @@ mod tests {
             )
             .expect("I1-I3 certify after closed-period Adjusting entry");
         assert!(cert.i1_holds && cert.i2_closed && cert.i3_holds);
+    }
+
+    #[test]
+    fn test_reextract_refuses_a_different_currency_or_entity() {
+        let book = syn_erp_book();
+        let profile = syn_profile();
+        let oids = BTreeMap::new();
+        let request = MirrorPeriodRequest {
+            book: &book,
+            company_code: SYN_CO,
+            period: SYN_PERIOD,
+            effective_date: SYN_DATE,
+            unit: "USD",
+            generation: 0,
+            extract_document_oid: Digest32([0x30; 32]),
+            entity: Some("synthetic_parent"),
+            workpaper_fa_oids: &oids,
+            split_config: MirrorSplitConfig::default(),
+        };
+        let extract = |minor| {
+            ingest_raw_extract(
+                &profile,
+                syn_raw_doc(
+                    SYN_PERIOD,
+                    "100010",
+                    "SA",
+                    None,
+                    &[("6100", minor), ("1410", -minor)],
+                    None,
+                ),
+            )
+        };
+        let original = extract(80_000);
+        let amended = extract(110_000);
+        let mut wrongly_accepted = Vec::new();
+        for previous_lines in [&[][..], original.as_slice()] {
+            let report = match_period(&profile, &[], previous_lines);
+            let plan = plan_mirror_period(&request, previous_lines, &report).expect("plan");
+            let previous = AppliedMirrorState::from_plan(&plan);
+            assert_eq!(previous.unit, request.unit);
+            assert_eq!(previous.entity.as_deref(), request.entity);
+            for period_state in [FaPeriodState::Open, FaPeriodState::Closed] {
+                assert!(matches!(
+                    plan_mirror_reextract(
+                        &request,
+                        period_state,
+                        &previous,
+                        previous_lines,
+                        &report
+                    ),
+                    Ok(ReextractAction::NoChange { .. })
+                ));
+                for new_lines in [previous_lines, amended.as_slice()] {
+                    let report = match_period(&profile, &[], new_lines);
+                    for (unit, entity) in [
+                        ("EUR", request.entity),
+                        ("JPY", request.entity),
+                        ("USD", Some("synthetic_subsidiary")),
+                        ("USD", None),
+                    ] {
+                        let drift = MirrorPeriodRequest {
+                            unit,
+                            entity,
+                            ..request
+                        };
+                        match plan_mirror_reextract(
+                            &drift,
+                            period_state,
+                            &previous,
+                            new_lines,
+                            &report,
+                        ) {
+                            Err(refusal) => {
+                                assert_eq!(refusal.code, RefusalCode::BasisMismatch105.as_str());
+                            }
+                            Ok(_) => wrongly_accepted.push((
+                                previous_lines.len(),
+                                period_state,
+                                new_lines == previous_lines,
+                                unit,
+                                entity,
+                            )),
+                        }
+                    }
+                }
+            }
+        }
+        assert!(wrongly_accepted.is_empty(), "{wrongly_accepted:?}");
     }
 
     /// Worked example (SYNTHETIC: BK-SYN-USD-IFRS, SYN1, 2027-P03) reproduced under BOTH rules:
