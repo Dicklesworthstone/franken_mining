@@ -21,6 +21,10 @@ Validated `RegistryCatalog`, `SiteCalendars`, `MetricRegistry`, `SourcesRegistry
   on an explicit sold basis; inherited cost definitions must use the same unit. The bundled copper C1/AISC
   rules name the Q2 2026 issuer reconciliation lines, without embedding issuer amounts.
   Unknown table names and fields refuse at their registry line before a cost rule can be used.
+  DESIGN (BD-273): optional `byproduct_credit_location` values are `inside_selling_costs`,
+  `separate_line` and `excluded`. The most-specific explicit declaration wins, and conflicting
+  incomparable declarations require a descendant override. Co-product allocation accepts
+  `excluded` or the legacy definition without this field.
   Explicit descendant lines and exclusions override ancestor declarations through shared inheritance paths.
   Differing included lines from incomparable parents refuse unless a descendant resolves the item, and
   identical included lines coalesce once. An included line survives an exclusion on an incomparable

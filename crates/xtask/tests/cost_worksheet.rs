@@ -1039,6 +1039,113 @@ kind = "credit"
 }
 
 #[test]
+fn declared_credit_location_binds_embedded_and_excluded_cost_results() {
+    let fixture = Fixture::new(&worksheet(&[("on_site_mining_costs", "1000")]));
+    let definitions = format!(
+        r#"{REGISTRY}
+[[definition]]
+id = "embedded@synthetic"
+family = "all_in_cost"
+unit = "USD/oz"
+formula = "invented costs include the credit in reported selling costs"
+source = "synthetic arithmetic"
+evidence = "E1"
+extends = "aisc@wgc-2018"
+byproduct_credit_location = "inside_selling_costs"
+
+[[definition]]
+id = "plan@synthetic"
+family = "all_in_cost"
+unit = "USD/oz"
+formula = "invented plan uses the declared cost basis"
+source = "synthetic arithmetic"
+evidence = "E1"
+extends = "embedded@synthetic"
+"#
+    );
+    let path = fixture.0.join("registries/metrics.toml");
+    fs::write(&path, &definitions).unwrap();
+    let selected = "plan@synthetic";
+    let accepted = fixture.ok(selected);
+    assert_eq!(string_field(&accepted.payload_json, "usd_per_oz"), "10");
+    assert_eq!(
+        string_field(&accepted.payload_json, "byproduct_credit_location"),
+        "inside_selling_costs"
+    );
+    for duplicate in [
+        worksheet(&[
+            ("on_site_mining_costs", "1000"),
+            ("by_product_credits", "200"),
+        ]),
+        PRICED_SALES.into(),
+    ] {
+        fixture.write(&duplicate);
+        let refused = fixture.invoke(selected).refusal.unwrap();
+        assert_eq!(refused.code, "FMINE-REF-105");
+        assert!(
+            refused
+                .what
+                .contains("a separate deduction would count them twice")
+        );
+    }
+
+    fixture.write(&worksheet(&[
+        ("on_site_mining_costs", "1000"),
+        ("by_product_credits", "200"),
+    ]));
+    fs::write(
+        &path,
+        definitions.replace("inside_selling_costs", "excluded"),
+    )
+    .unwrap();
+    let excluded = fixture.ok(selected);
+    assert_eq!(string_field(&excluded.payload_json, "usd_per_oz"), "10");
+    assert_eq!(
+        string_field(&excluded.payload_json, "byproduct_credit_location"),
+        "excluded"
+    );
+    assert!(excluded.payload_json.contains(
+        "\"amount_minor\":\"2000000\",\"treatment\":\"excluded\",\"numerator_usd\":\"0\""
+    ));
+    assert_ne!(
+        string_field(&accepted.payload_json, "definition_tag"),
+        string_field(&excluded.payload_json, "definition_tag")
+    );
+    fs::write(
+        &path,
+        definitions.replace("inside_selling_costs", "separate_line"),
+    )
+    .unwrap();
+    let separate = fixture.ok(selected);
+    assert_eq!(string_field(&separate.payload_json, "usd_per_oz"), "8");
+
+    assert!(
+        definitions.ends_with("extends = \"embedded@synthetic\"\n"),
+        "fixture writes the final override inside the child"
+    );
+    let overridden = format!("{definitions}byproduct_credit_location = \"excluded\"\n");
+    fs::write(&path, &overridden).unwrap();
+    let before = fixture.ok(selected);
+    fs::write(
+        &path,
+        overridden.replace("inside_selling_costs", "separate_line"),
+    )
+    .unwrap();
+    let after = fixture.ok(selected);
+    for result in [&before, &after] {
+        assert_eq!(string_field(&result.payload_json, "usd_per_oz"), "10");
+        assert_eq!(
+            string_field(&result.payload_json, "byproduct_credit_location"),
+            "excluded"
+        );
+    }
+    assert_ne!(
+        string_field(&before.payload_json, "definition_tag"),
+        string_field(&after.payload_json, "definition_tag")
+    );
+}
+
+#[test]
 fn inherited_cost_adjustment_changes_the_signed_cli_result_and_bound_receipt() {
     let fixture = Fixture::new(&worksheet(&[
         ("on_site_mining_costs", "1000"),

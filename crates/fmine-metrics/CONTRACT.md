@@ -695,6 +695,10 @@ rounding corners, reversal, stable line order, missing/duplicate lines, basis mi
 - DESIGN (BD-060/BD-061): the exact cost worksheet also admits copper pounds sold under the
   issuer-specific Q2 2026 C1 and copper AISC table definitions. Reconciliation deductions remain
   separate from by-product credits; co-product allocation removes only by-product credits.
+  DESIGN (BD-273): an explicit inherited credit location is bound in the cost definition tag and
+  receipt. Costs with embedded credits refuse any separate credit row, including a price-linked
+  row. Explicit exclusions retain the original credit with zero contribution. Legacy definitions
+  retain their original tags and treatment.
   Explicit sold quantity and allocation metals must match the definition. Gold input tags and
   JSON field names remain unchanged; copper reports pounds and USD/lb. Source authentication,
   account classification, completeness and reproduction of rounded issuer rates remain separate.

@@ -1364,6 +1364,12 @@ produces a **USD 1,000.01 numerator and USD 10.0001 per ounce sold**. Its USD 99
 visible as excluded. Each input receives its inclusion, exclusion or credit treatment from the selected
 definition; the receipt also retains inherited rules and any registered successor.
 
+Cost definitions can declare `byproduct_credit_location = "inside_selling_costs"` when the
+selling-cost input already includes the credit. A separate credit, including one derived from
+priced sales, then produces a refusal. Use `"separate_line"` for separately deducted credits or
+`"excluded"` for credits retained with zero contribution. Descendants inherit the declaration
+unless they override it. The selected policy appears in the cost receipt.
+
 The worksheet uses schema `fmine.cost-worksheet.v1`, explicit issuer, subject, period, ownership, basis and
 currency, `complete = "true"`, and `ounces_sold`. Each `[[cost]]` names a registered `item` and quoted `usd`
 amount; `[[uu]]` rows retain named unknown-risk scenarios, their triggers and downside amounts. Monetary
