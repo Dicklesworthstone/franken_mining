@@ -33,6 +33,25 @@ pub enum CreditBasis {
     CoProduct,
 }
 
+/// Where the selected cost definition accounts for by-product credits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ByproductCreditLocation {
+    SeparateLine,
+    InsideSellingCosts,
+    Excluded,
+}
+
+impl ByproductCreditLocation {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::SeparateLine => "separate_line",
+            Self::InsideSellingCosts => "inside_selling_costs",
+            Self::Excluded => "excluded",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LineKind {
     Cost,
@@ -120,6 +139,7 @@ pub struct MetricRegistry {
     pub reserve_replacements: Vec<ReserveReplacementRule>,
     lines: BTreeMap<String, Vec<MetricLine>>,
     excluded: BTreeMap<String, Vec<String>>,
+    credit_locations: BTreeMap<String, ByproductCreditLocation>,
 }
 
 fn schema_err(detail: String) -> RegistryError {
@@ -321,6 +341,7 @@ impl MetricRegistry {
                     "source",
                     "evidence",
                     "credit_basis",
+                    "byproduct_credit_location",
                     "extends",
                     "supersedes",
                 ],
@@ -364,6 +385,26 @@ impl MetricRegistry {
                     registry: NAME.to_string(),
                     id: def.id,
                 });
+            }
+            if row.get("byproduct_credit_location").is_some() {
+                if !matches!(def.family, MetricFamily::AllInCost | MetricFamily::CashCost) {
+                    return Err(schema_err(format!(
+                        "{}: byproduct_credit_location requires a cost definition",
+                        def.id
+                    )));
+                }
+                let location = match text(row, "byproduct_credit_location")? {
+                    "separate_line" => ByproductCreditLocation::SeparateLine,
+                    "inside_selling_costs" => ByproductCreditLocation::InsideSellingCosts,
+                    "excluded" => ByproductCreditLocation::Excluded,
+                    value => {
+                        return Err(schema_err(format!(
+                            "{}: unknown byproduct_credit_location {value}",
+                            def.id
+                        )));
+                    }
+                };
+                reg.credit_locations.insert(def.id.clone(), location);
             }
             reg.definitions.push(def);
         }
@@ -437,6 +478,11 @@ impl MetricRegistry {
             reg.reserve_replacements.push(rule);
         }
         reg.check_links(&ids)?;
+        if !reg.credit_locations.is_empty() {
+            for definition in &reg.definitions {
+                reg.byproduct_credit_location(&definition.id)?;
+            }
+        }
         Ok(reg)
     }
 
@@ -580,6 +626,60 @@ impl MetricRegistry {
             }
         }
         seen
+    }
+
+    /// Resolve the most-specific explicit credit locations under the selected definition.
+    /// A legacy definition with no applicable declaration returns `None`.
+    pub fn byproduct_credit_location(
+        &self,
+        id: &str,
+    ) -> Result<Option<ByproductCreditLocation>, RegistryError> {
+        let Some(definition) = self.definition(id) else {
+            return Err(schema_err(format!("unregistered definition {id}")));
+        };
+        if self.credit_locations.is_empty() {
+            return Ok(None);
+        }
+        let definitions = self.definition_index();
+        let declarations: Vec<_> = Self::ancestry(&definitions, id)
+            .into_iter()
+            .filter_map(|owner| {
+                self.credit_locations
+                    .get(owner)
+                    .map(|&value| (owner, value))
+            })
+            .collect();
+        let mut shadowed = BTreeSet::new();
+        for &(owner, _) in &declarations {
+            shadowed.extend(
+                Self::ancestry(&definitions, owner)
+                    .into_iter()
+                    .filter(|ancestor| *ancestor != owner),
+            );
+        }
+        let mut locations = declarations
+            .into_iter()
+            .filter_map(|(owner, value)| (!shadowed.contains(owner)).then_some(value));
+        let location = locations.next();
+        if locations.any(|other| Some(other) != location) {
+            return Err(schema_err(format!(
+                "{id}: conflicting inherited byproduct_credit_location declarations; select one explicitly"
+            )));
+        }
+        if definition.credit_basis == CreditBasis::CoProduct
+            && location.is_some_and(|value| value != ByproductCreditLocation::Excluded)
+        {
+            return Err(schema_err(format!(
+                "{id}: co-product allocation requires byproduct_credit_location=excluded"
+            )));
+        }
+        Ok(location)
+    }
+
+    /// The credit location as declared at exactly this definition, before inheritance.
+    #[must_use]
+    pub fn declared_byproduct_credit_location(&self, id: &str) -> Option<ByproductCreditLocation> {
+        self.credit_locations.get(id).copied()
     }
 
     /// The most-specific included declarations, after removing lines excluded by their descendants.
@@ -759,6 +859,46 @@ mod tests {
             "\n[[line]]\ndefinition = \"{id}\"\nitem = \"on_site_mining_costs\"\n\
              letter = \"explicit override\"\nkind = \"{kind}\"\n"
         )
+    }
+
+    #[test]
+    fn credit_location_uses_most_specific_declaration_and_refuses_ambiguity() {
+        let parent = format!(
+            "{}byproduct_credit_location = \"inside_selling_costs\"\n",
+            inherited_cost_definition("embedded@1", AISC_2018)
+        );
+        let override_ = format!(
+            "{}byproduct_credit_location = \"excluded\"\n",
+            inherited_cost_definition("excluded@1", "embedded@1")
+        );
+        let other = format!(
+            "{}byproduct_credit_location = \"separate_line\"\n",
+            inherited_cost_definition("separate@1", AISC_2018)
+        );
+        for parents in ["embedded@1 excluded@1", "excluded@1 embedded@1"] {
+            let child = inherited_cost_definition("child@1", parents);
+            let reg = with(&format!("{parent}{override_}{child}")).unwrap();
+            assert_eq!(reg.byproduct_credit_location(AISC_2018).unwrap(), None);
+            assert_eq!(
+                reg.byproduct_credit_location("child@1").unwrap(),
+                Some(ByproductCreditLocation::Excluded)
+            );
+        }
+        let ambiguous = inherited_cost_definition("ambiguous@1", "embedded@1 separate@1");
+        violation(
+            with(&format!("{parent}{other}{ambiguous}")),
+            "ambiguous@1: conflicting inherited byproduct_credit_location",
+        );
+        let explicit = format!("{ambiguous}byproduct_credit_location = \"excluded\"\n");
+        assert!(with(&format!("{parent}{other}{explicit}")).is_ok());
+        let bad_coproduct = format!(
+            "{}credit_basis = \"co_product\"\n",
+            inherited_cost_definition("allocated@1", "embedded@1")
+        );
+        violation(
+            with(&format!("{parent}{bad_coproduct}")),
+            "allocated@1: co-product allocation requires byproduct_credit_location=excluded",
+        );
     }
 
     #[test]

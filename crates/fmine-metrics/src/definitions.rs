@@ -8,7 +8,9 @@
 use std::fmt;
 
 use fmine_registry::RegistryError;
-use fmine_registry::metrics::{CreditBasis, LineKind, MetricFamily, MetricRegistry, ProjectTest};
+use fmine_registry::metrics::{
+    ByproductCreditLocation, CreditBasis, LineKind, MetricFamily, MetricRegistry, ProjectTest,
+};
 use fmine_units::{ExactQty, UnitsError};
 
 pub mod capital_return;
@@ -48,6 +50,8 @@ pub enum MetricFailure {
     NonPositiveOunces,
     NonPositiveSoldQuantity,
     NegativeDeduction(String),
+    CreditLocation(String),
+    EmbeddedCreditSupplied(String),
     UnitMismatch {
         definition: String,
         expected: String,
@@ -80,6 +84,11 @@ impl fmt::Display for MetricFailure {
             Self::NegativeDeduction(item) => {
                 write!(f, "{item}: credits and deductions must be nonnegative")
             }
+            Self::CreditLocation(detail) => write!(f, "{detail}"),
+            Self::EmbeddedCreditSupplied(item) => write!(
+                f,
+                "{item}: selling costs already include by-product credits; a separate deduction would count them twice"
+            ),
             Self::UnitMismatch {
                 definition,
                 expected,
@@ -151,6 +160,7 @@ pub struct UnitCost {
     pub definition: String,
     pub superseded_by: Option<String>,
     pub unit: CostUnit,
+    pub byproduct_credit_location: Option<ByproductCreditLocation>,
     pub usd_per_unit: ExactQty,
     pub counted: Vec<String>,
     pub left_out: Vec<String>,
@@ -216,6 +226,9 @@ pub fn cost_per_sold_unit(
         return Err(MetricFailure::NonPositiveSoldQuantity);
     }
     let co_product = def.credit_basis == CreditBasis::CoProduct;
+    let credit_location = reg
+        .byproduct_credit_location(id)
+        .map_err(|error| MetricFailure::CreditLocation(error.to_string()))?;
     let share = match (co_product, primary_metal_share) {
         (true, Some(s)) if s.signum() > 0 && s.checked_cmp(ExactQty::from_integer(1))?.is_le() => s,
         (true, _) => {
@@ -243,7 +256,16 @@ pub fn cost_per_sold_unit(
                 total = total.checked_add(line.usd)?;
                 counted.push(line.item.clone());
             }
-            Some(LineKind::Credit) if co_product => left_out.push(line.item.clone()),
+            Some(LineKind::Credit)
+                if credit_location == Some(ByproductCreditLocation::InsideSellingCosts) =>
+            {
+                return Err(MetricFailure::EmbeddedCreditSupplied(line.item.clone()));
+            }
+            Some(LineKind::Credit)
+                if co_product || credit_location == Some(ByproductCreditLocation::Excluded) =>
+            {
+                left_out.push(line.item.clone());
+            }
             Some(LineKind::Credit | LineKind::Deduction) => {
                 total = total.checked_sub(line.usd)?;
                 counted.push(line.item.clone());
@@ -261,6 +283,7 @@ pub fn cost_per_sold_unit(
         definition: id.to_string(),
         superseded_by: reg.superseded_by(id).map(str::to_string),
         unit,
+        byproduct_credit_location: credit_location,
         usd_per_unit: total.checked_mul(share)?.checked_div(quantity_sold)?,
         counted,
         left_out,

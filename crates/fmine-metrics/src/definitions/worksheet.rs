@@ -688,8 +688,13 @@ impl CostReceipt {
                 join_json(&s.priced_sales, |sale| sale.to_json())
             )
         };
+        let credit_location = s
+            .byproduct_credit_location
+            .map_or_else(String::new, |value| {
+                format!(",\"byproduct_credit_location\":{}", js(value.as_str()))
+            });
         let summary = format!(
-            "{{\"scope\":{},\"definition\":{},\"definition_tag\":{},\"superseded_by\":{},\"declared_complete\":{},\"currency\":\"USD\",\"numerator_usd\":{},\"{quantity_key}\":{},\"{share_key}\":{},\"{rate_key}\":{},\"contributions\":[{contributions}]{projects}{sales}}}",
+            "{{\"scope\":{},\"definition\":{},\"definition_tag\":{},\"superseded_by\":{},\"declared_complete\":{},\"currency\":\"USD\",\"numerator_usd\":{},\"{quantity_key}\":{},\"{share_key}\":{},\"{rate_key}\":{},\"contributions\":[{contributions}]{projects}{sales}{credit_location}}}",
             scope_json(&s.scope),
             js(&s.definition),
             js(&s.definition_tag),
@@ -759,6 +764,9 @@ impl CostReceipt {
         }
         if let Some(next) = &s.superseded_by {
             let _ = writeln!(out, "This definition is superseded by `{}`.\n", text(next));
+        }
+        if let Some(value) = s.byproduct_credit_location {
+            let _ = writeln!(out, "By-product credit location `{}`.\n", value.as_str());
         }
         out.push_str("| Cost item | Supplied USD | Treatment | Contribution to numerator, USD | Input Claim |\n|---|---:|---|---:|---|\n");
         for c in &s.contributions {

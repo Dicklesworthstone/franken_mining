@@ -10,7 +10,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use fmine_claim::{AdditivityClass, Claim};
 use fmine_core::{Encoder, ObjectId, blake3_hash};
 use fmine_evidence::{Color, Refusal, RefusalCode};
-use fmine_registry::metrics::{CreditBasis, LineKind, MetricFamily, MetricRegistry};
+use fmine_registry::metrics::{
+    ByproductCreditLocation, CreditBasis, LineKind, MetricFamily, MetricRegistry,
+};
 use fmine_units::{Currency, ExactQty, Money, UnitsError};
 
 use super::{CostLine, CostUnit, MetricFailure, cost_per_sold_unit};
@@ -221,8 +223,15 @@ pub fn definition_tag(registry: &MetricRegistry, id: &str) -> Result<String> {
         pending.extend(definition.extends.iter().map(String::as_str));
         definitions.insert(at, definition);
     }
-    let mut enc = Encoder::new_frame(*b"CSTD", 1);
+    let credit_location = registry
+        .byproduct_credit_location(id)
+        .map_err(|error| bad(RefusalCode::BasisMismatch105, &error.to_string()))?;
+    // DESIGN: retain legacy definition tags while binding explicit credit treatment to new tags.
+    let mut enc = Encoder::new_frame(*b"CSTD", if credit_location.is_some() { 2 } else { 1 });
     enc.put_str(id);
+    if let Some(location) = credit_location {
+        enc.put_str(location.as_str());
+    }
     enc.put_u64(definitions.len() as u64);
     for (key, definition) in definitions {
         for text in [
@@ -241,6 +250,13 @@ pub fn definition_tag(registry: &MetricRegistry, id: &str) -> Result<String> {
             MetricFamily::CashCost => 3,
         });
         enc.put_u8(u8::from(definition.credit_basis == CreditBasis::CoProduct));
+        if credit_location.is_some() {
+            enc.put_str(
+                registry
+                    .declared_byproduct_credit_location(key)
+                    .map_or("", ByproductCreditLocation::as_str),
+            );
+        }
         enc.put_u64(definition.extends.len() as u64);
         for parent in &definition.extends {
             enc.put_str(parent);
@@ -301,6 +317,7 @@ pub struct CostSummary {
     pub scope: Scope,
     pub definition: String,
     pub definition_tag: String,
+    pub byproduct_credit_location: Option<ByproductCreditLocation>,
     pub superseded_by: Option<String>,
     pub declared_complete: bool,
     pub numerator_usd: ExactQty,
@@ -691,6 +708,7 @@ pub fn evaluate(registry: &MetricRegistry, inputs: &[Claim<CostInput>]) -> Resul
         scope: scope.clone(),
         definition: definition.clone(),
         definition_tag: rule_tag,
+        byproduct_credit_location: calculated.byproduct_credit_location,
         superseded_by: calculated.superseded_by,
         declared_complete: true,
         numerator_usd: numerator,
