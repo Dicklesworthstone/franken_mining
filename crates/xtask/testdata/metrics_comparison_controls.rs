@@ -346,7 +346,7 @@ fn peer_transcription_binder_checks_readers_definition_units_and_document() {
         r.basis = r.basis.replace("definition_page=2", "definition_page=3");
         rows.push(r);
         let mut r = original.clone();
-        r.basis = r.basis.replace("denominator=sold", "denominator=produced");
+        r.basis = r.basis.replace("denominator=sold", "denominator=unstated");
         rows.push(r);
         let mut r = original.clone();
         r.token = "1500 - 1600".into();
@@ -597,6 +597,70 @@ fn copper_peer_ranks_preserve_signed_costs_zero_production_and_exact_precision()
 }
 
 #[test]
+fn produced_cost_peers_keep_printed_intervals_and_bind_the_denominator() {
+    for metric in [Metric::Aisc, Metric::CopperC1, Metric::CopperAisc] {
+        let sold = vec![supplied("a", metric, "1.00"), supplied("b", metric, "2.00")];
+        let produced = [("a", "1.00"), ("b", "2.00")]
+            .into_iter()
+            .map(|(issuer, token)| {
+                let mut reading = row(issuer, metric, token);
+                reading.basis = reading
+                    .basis
+                    .replace("denominator=sold", "denominator=produced");
+                source::bind(
+                    issuer,
+                    metric,
+                    2030,
+                    &document(issuer),
+                    &reading,
+                    EvidenceClass::Assumed,
+                )
+                .unwrap()
+            })
+            .collect::<Vec<_>>();
+        let req = request(&produced);
+        let report = compare(&req, &produced).unwrap();
+        assert_eq!(
+            report.claim.value.definition.fields["denominator"],
+            "produced"
+        );
+        assert_eq!(rank(&report, "a").ascending, RankBounds { min: 1, max: 1 });
+        assert_eq!(rank(&report, "b").ascending, RankBounds { min: 2, max: 2 });
+        assert_eq!(produced[0].value.interval.lo, Rat::new(199, 200).unwrap());
+        assert_eq!(produced[0].value.interval.hi, Rat::new(201, 200).unwrap());
+        for (before, after) in sold.iter().zip(&produced) {
+            assert_eq!(before.value.interval, after.value.interval);
+            assert_eq!(before.value.raw_token, after.value.raw_token);
+            assert_eq!(before.value.source, after.value.source);
+            assert_eq!(
+                before.value.definition_source,
+                after.value.definition_source
+            );
+            assert_ne!(before.claim_id, after.claim_id);
+        }
+        assert_ne!(
+            report.claim.claim_id,
+            compare(&req, &sold).unwrap().claim.claim_id
+        );
+        let mixed = vec![sold[0].clone(), produced[1].clone()];
+        let refusal = compare(&req, &mixed).unwrap_err();
+        assert_eq!(refusal.code, "FMINE-REF-105");
+        assert!(
+            refusal
+                .what
+                .contains("definition mismatch denominator: a=sold, b=produced")
+        );
+        let mut forged = produced;
+        forged[0]
+            .value
+            .definition
+            .fields
+            .insert("denominator".into(), "sold".into());
+        assert_eq!(compare(&req, &forged).unwrap_err().code, "FMINE-REF-507");
+    }
+}
+
+#[test]
 fn copper_peer_sources_never_infer_metal_units_denominator_or_c1_identity() {
     for metric in [
         Metric::CopperProduction,
@@ -621,7 +685,7 @@ fn copper_peer_sources_never_infer_metal_units_denominator_or_c1_identity() {
         } else {
             wrong_denominator
                 .basis
-                .replace("denominator=sold", "denominator=produced")
+                .replace("denominator=sold", "denominator=unstated")
         };
         for wrong in [wrong_unit, wrong_metal, wrong_denominator] {
             assert!(

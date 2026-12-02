@@ -4527,14 +4527,14 @@ full requested issuer list visible. The same workflow supports these explicit me
 
 | `--metric` | Unit | Metal and denominator |
 |---|---|---|
-| `aisc` | USD/oz | Gold sold |
+| `aisc` | USD/oz | Gold sold or produced |
 | `gold-production` | koz | Gold produced |
-| `copper-c1` | USD/lb | Copper sold |
-| `copper-aisc` | USD/lb | Copper sold |
+| `copper-c1` | USD/lb | Copper sold or produced |
+| `copper-aisc` | USD/lb | Copper sold or produced |
 | `copper-production` | kt | Copper produced |
 
-Copper costs may be zero or negative; production has a nonnegative domain. Units and denominator bases
-must already agree in the source readings. No industry coverage, probability, proprietary quartile or
+Copper costs may be zero or negative. Production has a nonnegative domain. Each source must declare
+the denominator, and all peers must agree on the unit and basis. No industry coverage, probability, proprietary quartile or
 automatically interpreted prose claim is inferred. The current controls use explicitly invented filings;
 real peer filing reproduction remains a separate source-data gate.
 

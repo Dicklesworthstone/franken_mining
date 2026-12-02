@@ -168,16 +168,9 @@ impl Definition {
                 "ownership" => matches!(value.as_str(), "full" | "attributable"),
                 "operations" => matches!(value.as_str(), "all" | "continuing"),
                 "metal" => value == metric.metal(),
-                "denominator" => {
-                    value
-                        == if metric.is_production() {
-                            "produced"
-                        } else if metric.is_capex() {
-                            "none"
-                        } else {
-                            "sold"
-                        }
-                }
+                "denominator" if metric.is_production() => value == "produced",
+                "denominator" if metric.is_capex() => value == "none",
+                "denominator" => matches!(value.as_str(), "sold" | "produced"),
                 "timing" => matches!(value.as_str(), "cash" | "accrual"),
                 "allocation" => matches!(value.as_str(), "by_product" | "co_product"),
                 "credits" => matches!(

@@ -2,6 +2,54 @@
 include!("peer_comparison_fixture.rs");
 
 #[test]
+fn produced_cost_peer_binary_renders_basis_and_the_complete_mixed_basis_refusal() {
+    let binary = env!("CARGO_BIN_EXE_fmine");
+    let fixture = Fixture::new_metric(Metric::CopperC1);
+    for issuer in ISSUERS {
+        fixture.change_rows(issuer, "denominator=sold", "denominator=produced");
+    }
+    let result = fixture.ok();
+    let markdown = result.rendered_markdown.as_ref().unwrap();
+    assert!(markdown.contains("- denominator: produced"));
+    assert!(markdown.contains("USD/lb"));
+    for (format, expected) in [
+        ("json", result.to_json()),
+        ("markdown", markdown.to_string()),
+    ] {
+        let output = std::process::Command::new(binary)
+            .args(fixture.args())
+            .args(["--format", format, "--workspace"])
+            .arg(&fixture.root)
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            format!("{expected}\n")
+        );
+    }
+    fixture.change_rows("peer_d", "denominator=produced", "denominator=sold");
+    let refused = fixture.invoke();
+    assert_eq!(refused.refusal.as_ref().unwrap().code, "FMINE-REF-105");
+    let output = std::process::Command::new(binary)
+        .args(fixture.args())
+        .arg("--workspace")
+        .arg(&fixture.root)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(i32::from(refused.exit_code)));
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        format!("{}\n", refused.to_json())
+    );
+}
+
+#[test]
 fn copper_peer_binary_matches_library_json_markdown_and_refusals() {
     let binary = env!("CARGO_BIN_EXE_fmine");
     for metric in [
