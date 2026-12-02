@@ -2595,8 +2595,7 @@ mod tests {
             let _ = std::fs::remove_dir_all(&ws);
         }
 
-        /// An unreadable file is named. Today the loader files a read error under "missing" (`lib.rs`), and this
-        /// test records that label.
+        /// A registered file denied by the operating system keeps its name and unreadable label.
         #[cfg(unix)]
         #[test]
         fn test_live_files_unreadable_file_is_named() {
@@ -2621,7 +2620,7 @@ mod tests {
             assert_eq!((r.code, r.exit_code), ("FMINE-REF-506", 5));
             assert!(r.what.contains("1 of 3 registered"), "{}", r.what);
             assert!(
-                r.what.contains("missing: Synthetic_AISC.xlsx ("),
+                r.what.contains("unreadable: Synthetic_AISC.xlsx ("),
                 "{}",
                 r.what
             );

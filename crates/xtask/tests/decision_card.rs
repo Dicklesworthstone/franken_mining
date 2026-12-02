@@ -50,26 +50,37 @@ fn finite_decision_known_answers_pass_the_independent_python_oracle() {
 #[test]
 fn executive_one_pager_matches_the_expansion_golden_and_preserves_policy_constraints() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let brief = |model: &str| {
+    let render = |model: &str, view: &str| {
         let result = Command::new(binary())
             .current_dir(&root)
-            .args(["decide", "card", model, "--workspace", ".", "--brief"])
+            .args(["decide", "card", model, "--workspace", ".", view])
             .output()
-            .expect("run executive view");
+            .expect("run decision view");
         assert!(
             result.status.success(),
             "{}",
             String::from_utf8_lossy(&result.stdout)
         );
-        String::from_utf8(result.stdout).expect("Markdown")
+        String::from_utf8(result.stdout).expect("decision view as UTF-8")
     };
+    let brief = |model: &str| render(model, "--brief");
     // 0.6 × 300m + 0.4 × (−200m) = 100m; 100m − 55m = 45m.
     // The expected Claim id predates the brief and comes from the unchanged analyst card.
+    let expansion = "tests/decisions/expansion.toml";
+    let comparison = render(expansion, "--json");
+    // DESIGN. The footer pins the canonical card bytes embedded as the final payload member.
+    let card = comparison
+        .trim_end()
+        .split_once(",\"card\":")
+        .and_then(|(_, card_and_end)| card_and_end.strip_suffix("},\"refusal\":null}"))
+        .expect("serialized comparison card");
+    let digest = fmine_core::hash::sha256(card.as_bytes());
+    assert!(comparison.contains(&format!("\"card_sha256\":\"{digest}\"")));
     assert_eq!(
-        brief("tests/decisions/expansion.toml"),
-        concat!(
+        brief(expansion),
+        format!(
+            "{}\nJournal card SHA-256 `{digest}`.\n\n",
             include_str!("../../../tests/decisions/expansion_brief.md"),
-            "\n"
         )
     );
     let constrained = brief("tests/decisions/constrained_testwork.toml");

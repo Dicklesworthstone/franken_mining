@@ -595,8 +595,9 @@ mod gate_robot_01 {
         //    - CELL-ROBOT-NGM (Venture("NGM")): synthetic cited claim + prompt-injection doc ancestor
         //    - CELL-ROBOT-MNPI (Mnpi("W-ROBOT-Q4")): embargoed drill intercept claim
         //    - CELL-ROBOT-KIBALI (Venture("KIBALI")): other-venture walled valuation claim
+        // A compact name keeps the socket below the macOS limit under the default temp root.
         let dir = std::env::temp_dir().join(format!(
-            "fmine_gate_robot_01_{}_{}",
+            "fm-gr1-{}-{:x}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -607,7 +608,7 @@ mod gate_robot_01 {
 
         let ledger_dir = dir.join("pilot_data");
         fs::create_dir_all(&ledger_dir).expect("create pilot_data dir");
-        let sock_path = dir.join("fmined.sock");
+        let sock_path = dir.join("s");
 
         let ngm_cell = "CELL-ROBOT-NGM";
         let mnpi_cell = "CELL-ROBOT-MNPI";

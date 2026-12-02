@@ -7,8 +7,8 @@
 //! Hard boundaries:
 //! - Synthetic & discriminating-harness outputs carry explicit synthetic/illustrative framing and
 //!   never claim operational calibration or regulatory sign-off (`INV-002`, `INV-006`).
-//! - `GB-42` never emits `"safe"` or `geotechnical_signoff = true` (`G-FREE-1`, `INV-002`) and
-//!   refuses stale/missing piezometer telemetry with `FMINE-REF-404` (`G-FREE-2`).
+//! - `GB-42` avoids `"safe"`, keeps the geotechnical sign-off flag false (`G-FREE-1`, `INV-002`),
+//!   and refuses stale/missing piezometer telemetry with `FMINE-REF-404` (`G-FREE-2`).
 //! - `G-CRUC-6` refuses tautological shared-flowmeter tonnage-bias claims with `FMINE-REF-104`.
 //! - `G-FREE-11` refuses closure-completeness pass with `FMINE-REF-201` when any registered
 //!   `HazardousByproduct` inventory or engineered structure lacks a mapped ARO activity line.
