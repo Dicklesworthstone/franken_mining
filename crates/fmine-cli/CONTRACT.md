@@ -433,7 +433,7 @@ The `fmine` CLI binary and command-execution library (`WP-06`, `BD-111`–`BD-11
     ratio. The held-out error uses the reported comparable actual. Selection, original scope and price
     normalization remain the submitter's declarations. The ratio has no calibration claim.
 - **LOC budget:** 73,000 planned / 73,000 ceiling
-- **Allowed Module Families:** `["cli", "envelope", "assure_report", "assure_replay", "claim_inspection", "compare", "cost", "doctor", "drill", "drill_qaqc", "drill_quality", "drill_monitor", "drill_censored", "drill_verify_index", "triage", "geo", "investment", "pit", "plan_certificate", "recon", "repair", "robot", "verb_catalog", "schedule", "lane_cutoff", "route_blend", "plant", "worksheet_input", "html", "decision", "capital", "capital_return", "packet", "guidance", "guidance_capacity", "track_record", "track_record_as_of", "track_record_binding", "track_record_clusters", "track_record_data", "track_record_price", "recovery", "lint", "lint_publicness", "lint_guidance", "lint_html", "lint_reserve", "mirror", "forecast", "spatial", "reliance", "reliance_binding", "reliance_explicit", "reserve", "issued", "tables", "screen_target", "stock_value", "waterfall"]`
+- **Allowed Module Families:** `["cli", "envelope", "assure_report", "assure_replay", "citation_check", "claim_inspection", "compare", "cost", "doctor", "drill", "drill_qaqc", "drill_quality", "drill_monitor", "drill_censored", "drill_verify_index", "triage", "geo", "investment", "pit", "plan_certificate", "recon", "repair", "robot", "verb_catalog", "schedule", "lane_cutoff", "route_blend", "plant", "worksheet_input", "html", "decision", "capital", "capital_return", "packet", "guidance", "guidance_capacity", "track_record", "track_record_as_of", "track_record_binding", "track_record_clusters", "track_record_data", "track_record_price", "recovery", "lint", "lint_publicness", "lint_guidance", "lint_html", "lint_reserve", "mirror", "forecast", "spatial", "reliance", "reliance_binding", "reliance_explicit", "reserve", "issued", "tables", "screen_target", "stock_value", "waterfall"]`
 
 - DESIGN (BD-225, plan §§17.8/22.3/23.4): `decide production --manifest <comparison.toml>`
   compares two to sixteen complete source-bound production/valuation alternatives plus one common
@@ -1315,6 +1315,10 @@ The `fmine` binary and library surface (`WP-06`, `BD-111`–`BD-117`, `BD-071`).
     replayed anchor and certificate. A mismatch returns FMINE-REF-505 with its first JSON path.
     Source refusals pass through. Replay gives reproducibility against current inputs and code;
     original issuance authority and independent source agreement remain separate;
+  - `check citations <citations.json> [--issuer <issuer>]` audits a selected citation object of at
+    most 32 MiB. Source mode uses the named registry and verifies workbook bytes, visible cell
+    values and four `m0-ledger/1` equations. Findings retain their exact JSON paths on
+    `FMINE-REF-508`. Whole assurance envelopes use the separate `assure replay` path;
   - either assurance selector with `--output <new-path>` and the host-clock issuance options below: save and
     register the exact report artifact, returning a separate issuance receipt;
   - `assure issue`: owner-authorized issuance of a freshly verified public or explicitly synthetic assurance

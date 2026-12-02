@@ -1307,6 +1307,14 @@ exceptions, authority flags and the certificate. JSON whitespace and object orde
 An edited field produces a refusal with its first differing path. A match reports both envelope
 hashes and establishes reproducibility against the selected local snapshot and current code.
 
+### Check selected numeric citations
+
+Use `fmine check citations citations.json --issuer barrick --json` to check an excerpt or a separately
+prepared set of citations. Include the selected workbook filenames and digests in `sources`, plus
+the figures from the report's `cited.operands` and `cited.derived` entries. The command checks visible
+source cells and replays the supported sums, residuals, counts and rate bounds. It returns the JSON
+path for each mismatch. Omitting `--issuer` checks the citation declarations alone.
+
 ### Compare registered AISC aggregation layers
 
 DESIGN (BD-273): the same `assure public` run includes `aisc_component_comparisons` in JSON and an **AISC component
