@@ -169,14 +169,15 @@ impl Definition {
                 "operations" => matches!(value.as_str(), "all" | "continuing"),
                 "metal" => value == metric.metal(),
                 "denominator" => {
-                    value
-                        == if metric.is_production() {
-                            "produced"
-                        } else if metric.is_capex() {
-                            "none"
-                        } else {
-                            "sold"
-                        }
+                    if metric.is_production() {
+                        value == "produced"
+                    } else if metric.is_capex() {
+                        value == "none"
+                    } else {
+                        // Costs keep the denominator from the source-agreed definition. The
+                        // complete peer set must match it; no sold/produced conversion is inferred.
+                        matches!(value.as_str(), "sold" | "produced")
+                    }
                 }
                 "timing" => matches!(value.as_str(), "cash" | "accrual"),
                 "allocation" => matches!(value.as_str(), "by_product" | "co_product"),

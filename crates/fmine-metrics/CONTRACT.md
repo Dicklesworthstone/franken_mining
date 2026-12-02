@@ -232,8 +232,11 @@ The results are descriptive arithmetic. None identifies an operational cause, fo
   source SHA-256, publication evidence and readers. Costs also require allocation, credit location,
   inventory, G&A, sustaining leases, minesite exploration, reclamation, stripping and accounting
   treatment. Copper C1 and AISC additionally require explicit matching royalty treatment. Copper
-  production is kt on a produced basis; copper costs are USD/lb on a sold basis. Signed cost readings
-  remain admissible, while production has a nonnegative domain. Existing gold bindings are unchanged.
+  production is kt on a produced basis; copper costs are USD/lb and gold AISC is USD/oz. Costs admit
+  explicitly source-declared sold or produced denominators only when the complete peer set agrees.
+  The reported values, rounding intervals and definition citations remain unchanged; no denominator
+  conversion or reclassification of another cost measure as AISC is inferred. Signed cost readings
+  remain admissible, while production has a nonnegative domain.
   Missing, extra or duplicate peers and differing fields refuse; no bridge or conversion
   is inferred. `comparison::source::bind` admits two-reader-agreed printed actuals from a selected
   registered financial or annual filing. The I/O owner authenticates bytes and complete reader agreement.

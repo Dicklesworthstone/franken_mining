@@ -628,8 +628,11 @@ The `fmine` binary and library surface (`WP-06`, `BD-111`–`BD-117`, `BD-071`).
   declared rank-at-most-N assertion is supported, unsupported or indeterminate. JSON and Markdown retain
   source/result Claims, locators, publication dates and all rank directions. Missing peers or differing
   definitions refuse with the complete requested population visible. Copper production requires kt,
-  copper metal and produced denominator; C1/AISC require USD/lb, sold denominator and explicit matching
-  royalty treatment alongside all other cost fields. Signed copper costs are retained without unit
+  copper metal and produced denominator; copper C1/AISC require USD/lb and explicit matching royalty
+  treatment alongside all other cost fields. Gold and copper costs admit source-declared sold or
+  produced denominators, which every selected peer must share. JSON and Markdown retain the agreed
+  denominator, unchanged reported values and source citations. No denominator conversion or
+  reclassification of another cost measure as AISC is inferred. Signed copper costs are retained without unit
   conversion or substitution of gold definitions. Source-backed synthetic integration controls do not
   establish real peer-filing reproduction or arbitrary prose interpretation.
 

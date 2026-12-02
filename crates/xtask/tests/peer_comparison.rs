@@ -84,6 +84,49 @@ fn public_peer_gold_production_is_a_positive_comparable_fallback() {
 }
 
 #[test]
+fn public_produced_cost_peers_retain_the_agreed_basis_and_refuse_a_sold_peer() {
+    for metric in [Metric::Aisc, Metric::CopperC1, Metric::CopperAisc] {
+        let fixture = Fixture::new_metric(metric);
+        let sold = fixture.ok();
+        for issuer in ISSUERS {
+            fixture.change_rows(issuer, "denominator=sold", "denominator=produced");
+        }
+        let produced = fixture.ok();
+        let json = &produced.payload_json;
+        assert!(json.contains("\"denominator\":\"produced\""));
+        assert!(json.contains("\"verdict\":\"supported\""));
+        assert!(json.contains("\"ascending_rank\":{\"min\":4,\"max\":4}"));
+        assert!(json.contains("\"num\":\"3199\",\"den\":\"2\""));
+        assert!(json.contains("\"peer_count\":4"));
+        assert_ne!(produced.payload_json, sold.payload_json);
+        for issuer in ISSUERS {
+            let bytes = fs::read(fixture.root.join(format!("documents/{issuer}.pdf"))).unwrap();
+            assert!(json.contains(&sha256(&bytes).to_hex()));
+            assert!(json.contains(&format!(
+                "{issuer}.pdf:p2:Invented reconciliation:Metric definition/2030"
+            )));
+        }
+        let markdown = produced.rendered_markdown.as_ref().unwrap();
+        assert!(markdown.contains("- denominator: produced"));
+        assert!(markdown.contains(metric.unit()));
+        assert_eq!(fixture.ok().to_json(), produced.to_json());
+        fixture.change_rows("peer_d", "denominator=produced", "denominator=sold");
+        let refused = fixture.invoke();
+        assert_eq!(refused.refusal.as_ref().unwrap().code, "FMINE-REF-105");
+        assert!(
+            refused
+                .refusal
+                .as_ref()
+                .unwrap()
+                .what
+                .contains("definition mismatch denominator")
+        );
+        assert!(refused.payload_json.contains("\"declared_peer_count\":4"));
+        assert!(refused.payload_json.contains("\"comparison\":null"));
+    }
+}
+
+#[test]
 fn capital_peer_comparison_is_a_source_bound_positive_fallback() {
     for metric in [
         Metric::CapexTotal,
