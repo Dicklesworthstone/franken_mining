@@ -699,9 +699,11 @@ rounding corners, reversal, stable line order, missing/duplicate lines, basis mi
   receipt. Costs with embedded credits refuse any separate credit row, including a price-linked
   row. Explicit exclusions retain the original credit with zero contribution. Legacy definitions
   retain their original tags and treatment.
-  Explicit sold quantity and allocation metals must match the definition. Gold input tags and
-  JSON field names remain unchanged; copper reports pounds and USD/lb. Source authentication,
-  account classification, completeness and reproduction of rounded issuer rates remain separate.
+  DESIGN (BD-273): the worksheet uses exactly one sold or produced quantity on the basis inherited
+  by the selected definition. Produced quantities have distinct Claim tags and JSON fields.
+  Price-linked sales and the sold-unit calculator require sold quantities. The allocation metal
+  must match the denominator metal. Source authentication, account classification, completeness
+  and reproduction of rounded issuer rates remain separate.
   The invented example at `tests/costs/declared_copper.toml` gives C1 49/20 and AISC 3 USD/lb.
 - **The old contract had the wrong registry lines.** It said Subsystem Enterprise and 16k/18k. The registry says Bullion and 18,000/21,000.
 - **The old dependency list was wrong.** It omitted `fmine-registry`, which `cutoff` and `definitions` use. It listed `fmine-time`, which `Cargo.toml` declares but no source file uses.

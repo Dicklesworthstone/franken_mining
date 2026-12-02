@@ -1146,6 +1146,94 @@ extends = "embedded@synthetic"
 }
 
 #[test]
+fn produced_gold_cost_binds_the_declared_denominator_and_rejects_sales_inputs() {
+    let sold = worksheet(&[("on_site_mining_costs", "1000")]);
+    let produced = sold.replace("ounces_sold = \"100\"", "ounces_produced = \"125\"");
+    let fixture = Fixture::new(&produced);
+    let definitions = format!(
+        r#"{REGISTRY}
+[[definition]]
+id = "production-basis@synthetic"
+family = "all_in_cost"
+unit = "USD/oz"
+formula = "invented costs per produced ounce"
+source = "synthetic arithmetic"
+evidence = "E1"
+extends = "aisc@wgc-2018"
+per_oz_denominator = "produced"
+
+[[definition]]
+id = "plan-basis@synthetic"
+family = "all_in_cost"
+unit = "USD/oz"
+formula = "invented plan with an inherited denominator"
+source = "synthetic arithmetic"
+evidence = "E1"
+extends = "production-basis@synthetic"
+"#
+    );
+    let registry = fixture.0.join("registries/metrics.toml");
+    fs::write(&registry, &definitions).unwrap();
+    let definition = "plan-basis@synthetic";
+    let first = fixture.ok(definition);
+    assert_eq!(string_field(&first.payload_json, "ounces_produced"), "125");
+    assert_eq!(string_field(&first.payload_json, "usd_per_oz"), "8");
+    assert!(!first.payload_json.contains("\"ounces_sold\""));
+    assert!(
+        first
+            .rendered_markdown
+            .as_ref()
+            .unwrap()
+            .contains("**8 USD/oz produced**")
+    );
+    assert_eq!(fixture.ok(definition).payload_json, first.payload_json);
+    assert_eq!(
+        fixture.invoke("aisc@wgc-2018").refusal.unwrap().code,
+        "FMINE-REF-105"
+    );
+    fixture.write(&sold);
+    assert_eq!(
+        fixture.invoke(definition).refusal.unwrap().code,
+        "FMINE-REF-105"
+    );
+
+    fixture.write(&produced.replace(
+        "ounces_produced = \"125\"",
+        "ounces_produced = \"125\"\nounces_sold = \"100\"",
+    ));
+    let mixed = fixture.invoke(definition).refusal.unwrap();
+    assert!(mixed.what.contains("declare exactly one"));
+    fixture.write(&PRICED_SALES.replace("ounces_sold", "ounces_produced"));
+    let priced = fixture.invoke(definition).refusal.unwrap();
+    assert_eq!(priced.code, "FMINE-REF-105");
+    assert!(
+        priced
+            .what
+            .contains("price-linked sales require a sold denominator")
+    );
+
+    fixture.write(&sold);
+    let overridden = format!("{definitions}per_oz_denominator = \"sold\"\n");
+    fs::write(&registry, &overridden).unwrap();
+    let overridden_receipt = fixture.ok(definition);
+    assert_eq!(
+        string_field(&overridden_receipt.payload_json, "usd_per_oz"),
+        "10"
+    );
+    fs::write(
+        &registry,
+        overridden.replace("\"produced\"\n", "\"sold\"\n"),
+    )
+    .unwrap();
+    let same_rate = fixture.ok(definition);
+    assert_eq!(string_field(&same_rate.payload_json, "usd_per_oz"), "10");
+    assert_ne!(
+        string_field(&overridden_receipt.payload_json, "definition_tag"),
+        string_field(&same_rate.payload_json, "definition_tag")
+    );
+}
+
+#[test]
 fn inherited_cost_adjustment_changes_the_signed_cli_result_and_bound_receipt() {
     let fixture = Fixture::new(&worksheet(&[
         ("on_site_mining_costs", "1000"),
@@ -1450,6 +1538,48 @@ mod copper_waterfalls {
     const LATER_PATH: &str = "later.toml";
     const C1: &str = "c1.copper@barrick-q2-2026";
     const AISC: &str = "aisc.copper@barrick-q2-2026";
+
+    #[test]
+    fn produced_copper_cost_keeps_its_basis_and_cannot_enter_a_sold_waterfall() {
+        let source = FIRST
+            .replace("pounds_sold = \"400\"", "pounds_produced = \"500\"")
+            .replace("sold-pound", "produced-pound");
+        let fixture = Fixture::new(&source);
+        let definition = "c1.copper@produced-synthetic";
+        fs::write(
+            fixture.0.join("registries/metrics.toml"),
+            format!(
+                r#"{REGISTRY}
+[[definition]]
+id = "{definition}"
+family = "cash_cost"
+unit = "USD/lb"
+formula = "invented costs per produced pound"
+source = "synthetic arithmetic"
+evidence = "E1"
+extends = "{C1}"
+per_oz_denominator = "produced"
+"#
+            ),
+        )
+        .unwrap();
+        let assessed = fixture.ok(definition);
+        // INFERENCE: the six C1 contributions in FIRST total USD 980.
+        assert_eq!(string_field(&assessed.payload_json, "usd_per_lb"), "49/25");
+        assert_eq!(
+            string_field(&assessed.payload_json, "pounds_produced"),
+            "500"
+        );
+        assert!(!assessed.payload_json.contains("\"pounds_sold\""));
+
+        fs::write(
+            fixture.0.join(LATER_PATH),
+            source.replace("2030FY", "2031FY"),
+        )
+        .unwrap();
+        let (bridge, _) = invoke(&args(definition), &fixture.0);
+        assert_eq!(bridge.refusal.unwrap().code, "FMINE-REF-105");
+    }
 
     fn args(definition: &str) -> Vec<String> {
         [

@@ -52,6 +52,23 @@ impl ByproductCreditLocation {
     }
 }
 
+/// Whether the cost is divided by sales or production of the named metal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PerOzDenominator {
+    Sold,
+    Produced,
+}
+
+impl PerOzDenominator {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Sold => "sold",
+            Self::Produced => "produced",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LineKind {
     Cost,
@@ -140,6 +157,7 @@ pub struct MetricRegistry {
     lines: BTreeMap<String, Vec<MetricLine>>,
     excluded: BTreeMap<String, Vec<String>>,
     credit_locations: BTreeMap<String, ByproductCreditLocation>,
+    cost_denominators: BTreeMap<String, PerOzDenominator>,
 }
 
 fn schema_err(detail: String) -> RegistryError {
@@ -342,6 +360,7 @@ impl MetricRegistry {
                     "evidence",
                     "credit_basis",
                     "byproduct_credit_location",
+                    "per_oz_denominator",
                     "extends",
                     "supersedes",
                 ],
@@ -386,25 +405,43 @@ impl MetricRegistry {
                     id: def.id,
                 });
             }
-            if row.get("byproduct_credit_location").is_some() {
+            for key in ["byproduct_credit_location", "per_oz_denominator"] {
+                if row.get(key).is_none() {
+                    continue;
+                }
                 if !matches!(def.family, MetricFamily::AllInCost | MetricFamily::CashCost) {
                     return Err(schema_err(format!(
-                        "{}: byproduct_credit_location requires a cost definition",
+                        "{}: {key} requires a cost definition",
                         def.id
                     )));
                 }
-                let location = match text(row, "byproduct_credit_location")? {
-                    "separate_line" => ByproductCreditLocation::SeparateLine,
-                    "inside_selling_costs" => ByproductCreditLocation::InsideSellingCosts,
-                    "excluded" => ByproductCreditLocation::Excluded,
-                    value => {
-                        return Err(schema_err(format!(
-                            "{}: unknown byproduct_credit_location {value}",
-                            def.id
-                        )));
+                match (key, text(row, key)?) {
+                    ("byproduct_credit_location", value) => {
+                        let location = match value {
+                            "separate_line" => ByproductCreditLocation::SeparateLine,
+                            "inside_selling_costs" => ByproductCreditLocation::InsideSellingCosts,
+                            "excluded" => ByproductCreditLocation::Excluded,
+                            _ => {
+                                return Err(schema_err(format!(
+                                    "{}: unknown {key} {value}",
+                                    def.id
+                                )));
+                            }
+                        };
+                        reg.credit_locations.insert(def.id.clone(), location);
                     }
-                };
-                reg.credit_locations.insert(def.id.clone(), location);
+                    ("per_oz_denominator", "sold") => {
+                        reg.cost_denominators
+                            .insert(def.id.clone(), PerOzDenominator::Sold);
+                    }
+                    ("per_oz_denominator", "produced") => {
+                        reg.cost_denominators
+                            .insert(def.id.clone(), PerOzDenominator::Produced);
+                    }
+                    (_, value) => {
+                        return Err(schema_err(format!("{}: unknown {key} {value}", def.id)));
+                    }
+                }
             }
             reg.definitions.push(def);
         }
@@ -478,9 +515,10 @@ impl MetricRegistry {
             reg.reserve_replacements.push(rule);
         }
         reg.check_links(&ids)?;
-        if !reg.credit_locations.is_empty() {
+        if !reg.credit_locations.is_empty() || !reg.cost_denominators.is_empty() {
             for definition in &reg.definitions {
                 reg.byproduct_credit_location(&definition.id)?;
+                reg.cost_denominator(&definition.id)?;
             }
         }
         Ok(reg)
@@ -537,7 +575,7 @@ impl MetricRegistry {
                 }
                 if !matches!(def.unit.as_str(), "USD/oz" | "USD/lb") {
                     return Err(schema_err(format!(
-                        "{}: cost unit must be USD/oz or USD/lb on the sold basis",
+                        "{}: cost unit must be USD/oz or USD/lb",
                         def.id
                     )));
                 }
@@ -637,17 +675,45 @@ impl MetricRegistry {
         let Some(definition) = self.definition(id) else {
             return Err(schema_err(format!("unregistered definition {id}")));
         };
-        if self.credit_locations.is_empty() {
+        let location =
+            self.inherited_cost_setting(id, "byproduct_credit_location", &self.credit_locations)?;
+        if definition.credit_basis == CreditBasis::CoProduct
+            && location.is_some_and(|value| value != ByproductCreditLocation::Excluded)
+        {
+            return Err(schema_err(format!(
+                "{id}: co-product allocation requires byproduct_credit_location=excluded"
+            )));
+        }
+        Ok(location)
+    }
+
+    /// Resolve the declared quantity basis. Absence preserves the legacy sold basis.
+    pub fn cost_denominator(&self, id: &str) -> Result<Option<PerOzDenominator>, RegistryError> {
+        if self.definition(id).is_none() {
+            return Err(schema_err(format!("unregistered definition {id}")));
+        }
+        self.inherited_cost_setting(id, "per_oz_denominator", &self.cost_denominators)
+    }
+
+    /// The basis explicitly declared at exactly this definition, before inheritance.
+    #[must_use]
+    pub fn declared_cost_denominator(&self, id: &str) -> Option<PerOzDenominator> {
+        self.cost_denominators.get(id).copied()
+    }
+
+    fn inherited_cost_setting<T: Copy + Eq>(
+        &self,
+        id: &str,
+        key: &str,
+        settings: &BTreeMap<String, T>,
+    ) -> Result<Option<T>, RegistryError> {
+        if settings.is_empty() {
             return Ok(None);
         }
         let definitions = self.definition_index();
         let declarations: Vec<_> = Self::ancestry(&definitions, id)
             .into_iter()
-            .filter_map(|owner| {
-                self.credit_locations
-                    .get(owner)
-                    .map(|&value| (owner, value))
-            })
+            .filter_map(|owner| settings.get(owner).map(|&value| (owner, value)))
             .collect();
         let mut shadowed = BTreeSet::new();
         for &(owner, _) in &declarations {
@@ -663,14 +729,7 @@ impl MetricRegistry {
         let location = locations.next();
         if locations.any(|other| Some(other) != location) {
             return Err(schema_err(format!(
-                "{id}: conflicting inherited byproduct_credit_location declarations; select one explicitly"
-            )));
-        }
-        if definition.credit_basis == CreditBasis::CoProduct
-            && location.is_some_and(|value| value != ByproductCreditLocation::Excluded)
-        {
-            return Err(schema_err(format!(
-                "{id}: co-product allocation requires byproduct_credit_location=excluded"
+                "{id}: conflicting inherited {key} declarations; select one explicitly"
             )));
         }
         Ok(location)
@@ -898,6 +957,45 @@ mod tests {
         violation(
             with(&format!("{parent}{bad_coproduct}")),
             "allocated@1: co-product allocation requires byproduct_credit_location=excluded",
+        );
+    }
+
+    #[test]
+    fn denominator_uses_inheritance_and_refuses_conflicting_bases() {
+        let produced = format!(
+            "{}per_oz_denominator = \"produced\"\n",
+            inherited_cost_definition("produced@1", AISC_2018)
+        );
+        let sold = format!(
+            "{}per_oz_denominator = \"sold\"\n",
+            inherited_cost_definition("sold@1", AISC_2018)
+        );
+        let child = inherited_cost_definition("child@1", "produced@1");
+        let reg = with(&format!("{produced}{sold}{child}")).unwrap();
+        assert_eq!(reg.cost_denominator(AISC_2018).unwrap(), None);
+        assert_eq!(
+            reg.cost_denominator("child@1").unwrap(),
+            Some(PerOzDenominator::Produced)
+        );
+        assert_eq!(reg.declared_cost_denominator("child@1"), None);
+        for parents in ["produced@1 sold@1", "sold@1 produced@1"] {
+            let child = inherited_cost_definition("child@1", parents);
+            violation(
+                with(&format!("{produced}{sold}{child}")),
+                "child@1: conflicting inherited per_oz_denominator",
+            );
+            let overridden = format!("{child}per_oz_denominator = \"sold\"\n");
+            assert_eq!(
+                with(&format!("{produced}{sold}{overridden}"))
+                    .unwrap()
+                    .cost_denominator("child@1")
+                    .unwrap(),
+                Some(PerOzDenominator::Sold)
+            );
+        }
+        violation(
+            with(&produced.replace("\"produced\"\n", "\"tons\"\n")),
+            "unknown per_oz_denominator tons",
         );
     }
 

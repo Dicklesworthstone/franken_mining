@@ -5,6 +5,8 @@ mod tests {
     use fmine_core::anchor::SourceAnchor;
     use fmine_evidence::{EpistemicStatus, EvidenceClass, KnowledgeState};
 
+    use crate::definitions::cost_per_sold_unit;
+
     fn leaf(value: CostValue) -> Claim<CostInput> {
         let input = CostInput {
             scope: Scope {
@@ -339,7 +341,7 @@ mod tests {
             let (reg, mut inputs) = copper_worksheet(id);
             let receipt = evaluate(&reg, &inputs).unwrap();
             assert_eq!(receipt.summary().unit, CostUnit::CopperPoundSold);
-            assert_eq!(receipt.summary().quantity_sold, ExactQty::from_integer(400));
+            assert_eq!(receipt.summary().quantity, ExactQty::from_integer(400));
             assert_eq!(
                 receipt.summary().numerator_usd,
                 ExactQty::from_integer(numerator)

@@ -11,11 +11,11 @@ use fmine_claim::{AdditivityClass, Claim};
 use fmine_core::{Encoder, ObjectId, blake3_hash};
 use fmine_evidence::{Color, Refusal, RefusalCode};
 use fmine_registry::metrics::{
-    ByproductCreditLocation, CreditBasis, LineKind, MetricFamily, MetricRegistry,
+    ByproductCreditLocation, CreditBasis, LineKind, MetricFamily, MetricRegistry, PerOzDenominator,
 };
 use fmine_units::{Currency, ExactQty, Money, UnitsError};
 
-use super::{CostLine, CostUnit, MetricFailure, cost_per_sold_unit};
+use super::{CostLine, CostUnit, MetricFailure, cost_per_unit};
 use crate::guidance::{Ownership, Period};
 
 pub mod priced_sale;
@@ -57,6 +57,9 @@ pub enum CostValue {
     SoldOunces(ExactQty),
     /// Copper pounds sold, not produced copper, metric tonnes or millions of pounds.
     SoldPounds(ExactQty),
+    /// Gold ounces and copper pounds produced on the cost scope's ownership basis.
+    ProducedOunces(ExactQty),
+    ProducedPounds(ExactQty),
     /// The issuer's separately stated co-product gold allocation; not the ownership share.
     GoldShare(ExactQty),
     CopperShare(ExactQty),
@@ -107,7 +110,10 @@ impl CostInput {
     fn key(&self) -> (u8, &str, &str) {
         match &self.value {
             CostValue::Rule { .. } => (0, "", ""),
-            CostValue::SoldOunces(_) | CostValue::SoldPounds(_) => (1, "", ""),
+            CostValue::SoldOunces(_)
+            | CostValue::SoldPounds(_)
+            | CostValue::ProducedOunces(_)
+            | CostValue::ProducedPounds(_) => (1, "", ""),
             CostValue::GoldShare(_) | CostValue::CopperShare(_) => (2, "", ""),
             CostValue::Line { item, .. } | CostValue::DriverLine { item, .. } => (3, item, ""),
             CostValue::ProjectLine(project) => (4, &project.id, project.cost_kind.as_str()),
@@ -122,6 +128,8 @@ impl CostInput {
             | CostValue::DriverLine { .. }
             | CostValue::ProjectLine(_)
             | CostValue::SoldOunces(_)
+            | CostValue::ProducedOunces(_)
+            | CostValue::ProducedPounds(_)
             | CostValue::SoldPounds(_) => AdditivityClass::ExtensiveAdditive,
             CostValue::GoldShare(_)
             | CostValue::CopperShare(_)
@@ -141,6 +149,8 @@ impl CostInput {
             CostValue::DriverLine { .. } => 6,
             CostValue::ProjectLine(_) => 7,
             CostValue::PricedSale(_) => 8,
+            CostValue::ProducedOunces(_) => 9,
+            CostValue::ProducedPounds(_) => 10,
             _ => self.key().0,
         });
         match &self.value {
@@ -157,6 +167,8 @@ impl CostInput {
             CostValue::PricedSale(sale) => enc.put_str(&sale.json_fields()),
             CostValue::SoldOunces(value)
             | CostValue::SoldPounds(value)
+            | CostValue::ProducedOunces(value)
+            | CostValue::ProducedPounds(value)
             | CostValue::GoldShare(value)
             | CostValue::CopperShare(value) => put_qty(&mut enc, *value),
             CostValue::Rule {
@@ -226,11 +238,26 @@ pub fn definition_tag(registry: &MetricRegistry, id: &str) -> Result<String> {
     let credit_location = registry
         .byproduct_credit_location(id)
         .map_err(|error| bad(RefusalCode::BasisMismatch105, &error.to_string()))?;
-    // DESIGN: retain legacy definition tags while binding explicit credit treatment to new tags.
-    let mut enc = Encoder::new_frame(*b"CSTD", if credit_location.is_some() { 2 } else { 1 });
+    let denominator = registry
+        .cost_denominator(id)
+        .map_err(|error| bad(RefusalCode::BasisMismatch105, &error.to_string()))?;
+    // DESIGN: CSTD v3 binds the explicit denominator and its ancestor declarations.
+    let version = if denominator.is_some() {
+        3
+    } else if credit_location.is_some() {
+        2
+    } else {
+        1
+    };
+    let mut enc = Encoder::new_frame(*b"CSTD", version);
     enc.put_str(id);
     if let Some(location) = credit_location {
         enc.put_str(location.as_str());
+    } else if denominator.is_some() {
+        enc.put_str("");
+    }
+    if let Some(basis) = denominator {
+        enc.put_str(basis.as_str());
     }
     enc.put_u64(definitions.len() as u64);
     for (key, definition) in definitions {
@@ -250,11 +277,18 @@ pub fn definition_tag(registry: &MetricRegistry, id: &str) -> Result<String> {
             MetricFamily::CashCost => 3,
         });
         enc.put_u8(u8::from(definition.credit_basis == CreditBasis::CoProduct));
-        if credit_location.is_some() {
+        if version >= 2 {
             enc.put_str(
                 registry
                     .declared_byproduct_credit_location(key)
                     .map_or("", ByproductCreditLocation::as_str),
+            );
+        }
+        if denominator.is_some() {
+            enc.put_str(
+                registry
+                    .declared_cost_denominator(key)
+                    .map_or("", PerOzDenominator::as_str),
             );
         }
         enc.put_u64(definition.extends.len() as u64);
@@ -322,7 +356,7 @@ pub struct CostSummary {
     pub declared_complete: bool,
     pub numerator_usd: ExactQty,
     pub unit: CostUnit,
-    pub quantity_sold: ExactQty,
+    pub quantity: ExactQty,
     pub primary_metal_share: Option<ExactQty>,
     pub usd_per_unit: ExactQty,
     pub contributions: Vec<Contribution>,
@@ -546,28 +580,30 @@ pub fn evaluate(registry: &MetricRegistry, inputs: &[Claim<CostInput>]) -> Resul
             "registered definition differs from the bound rule Claim",
         ));
     }
-    let (unit, sold) = inputs
+    let (unit, quantity) = inputs
         .iter()
         .find_map(|c| match c.value.value {
             CostValue::SoldOunces(q) => Some((CostUnit::GoldOunceSold, q)),
             CostValue::SoldPounds(q) => Some((CostUnit::CopperPoundSold, q)),
+            CostValue::ProducedOunces(q) => Some((CostUnit::GoldOunceProduced, q)),
+            CostValue::ProducedPounds(q) => Some((CostUnit::CopperPoundProduced, q)),
             _ => None,
         })
         .ok_or_else(|| {
             bad(
                 RefusalCode::NoClaimInDomain201,
-                "an explicit sold quantity is required",
+                "an explicit denominator quantity is required",
             )
         })?;
     let allocation = inputs.iter().find_map(|c| match c.value.value {
-        CostValue::GoldShare(q) => Some((CostUnit::GoldOunceSold, q)),
-        CostValue::CopperShare(q) => Some((CostUnit::CopperPoundSold, q)),
+        CostValue::GoldShare(q) => Some(("gold", q)),
+        CostValue::CopperShare(q) => Some(("copper", q)),
         _ => None,
     });
-    if allocation.is_some_and(|(metal, _)| metal != unit) {
+    if allocation.is_some_and(|(metal, _)| metal != unit.metal()) {
         return Err(bad(
             RefusalCode::BasisMismatch105,
-            "allocation metal differs from the sold denominator",
+            "allocation metal differs from the denominator metal",
         ));
     }
     let share = allocation.map(|(_, q)| q);
@@ -586,7 +622,13 @@ pub fn evaluate(registry: &MetricRegistry, inputs: &[Claim<CostInput>]) -> Resul
         .collect();
     for input in &inputs {
         if let CostValue::PricedSale(sale) = &input.value.value {
-            let assessed = sale.assess(unit, sold, input.claim_id)?;
+            if unit.denominator() == PerOzDenominator::Produced {
+                return Err(bad(
+                    RefusalCode::BasisMismatch105,
+                    "price-linked sales require a sold denominator",
+                ));
+            }
+            let assessed = sale.assess(unit, quantity, input.claim_id)?;
             for (item, amount, kind) in [
                 (ROYALTY_ITEM, assessed.royalty, LineKind::Cost),
                 (CREDIT_ITEM, assessed.by_product_credit, LineKind::Credit),
@@ -651,12 +693,13 @@ pub fn evaluate(registry: &MetricRegistry, inputs: &[Claim<CostInput>]) -> Resul
         ));
     }
     let calculated =
-        cost_per_sold_unit(registry, definition, &lines, unit, sold, share).map_err(|failure| {
+        cost_per_unit(registry, definition, &lines, unit, quantity, share).map_err(|failure| {
             Refusal::new(
                 match failure {
                     MetricFailure::Exact(_) => RefusalCode::NumericalCertificateFailed207,
                     MetricFailure::NonPositiveOunces
                     | MetricFailure::NonPositiveSoldQuantity
+                    | MetricFailure::NonPositiveProducedQuantity
                     | MetricFailure::NegativeDeduction(_) => RefusalCode::OutsidePhysicalDomain109,
                     _ => RefusalCode::BasisMismatch105,
                 },
@@ -698,7 +741,7 @@ pub fn evaluate(registry: &MetricRegistry, inputs: &[Claim<CostInput>]) -> Resul
             numerator_usd: contribution,
         });
     }
-    if exact(numerator.checked_div(sold))? != calculated.usd_per_unit {
+    if exact(numerator.checked_div(quantity))? != calculated.usd_per_unit {
         return Err(bad(
             RefusalCode::NumericalCertificateFailed207,
             "contributions do not reconcile to the registered calculation",
@@ -713,7 +756,7 @@ pub fn evaluate(registry: &MetricRegistry, inputs: &[Claim<CostInput>]) -> Resul
         declared_complete: true,
         numerator_usd: numerator,
         unit,
-        quantity_sold: sold,
+        quantity,
         primary_metal_share: share,
         usd_per_unit: calculated.usd_per_unit,
         contributions,

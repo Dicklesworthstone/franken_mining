@@ -190,6 +190,8 @@ fn evaluate_inner(
             "ownership_share",
             "ounces_sold",
             "pounds_sold",
+            "ounces_produced",
+            "pounds_produced",
             "gold_share",
             "copper_share",
         ],
@@ -230,19 +232,24 @@ fn evaluate_inner(
         basis: get(&top, "basis")?.0.into(),
     };
     let mut values = Vec::new();
-    match (top.get("ounces_sold"), top.get("pounds_sold")) {
-        (Some((sold, line)), None) => {
-            values.push((CostValue::SoldOunces(quantity(sold, *line)?), *line));
+    for (key, wrap) in [
+        (
+            "ounces_sold",
+            CostValue::SoldOunces as fn(ExactQty) -> CostValue,
+        ),
+        ("pounds_sold", CostValue::SoldPounds),
+        ("ounces_produced", CostValue::ProducedOunces),
+        ("pounds_produced", CostValue::ProducedPounds),
+    ] {
+        if let Some((amount, line)) = top.get(key) {
+            values.push((wrap(quantity(amount, *line)?), *line));
         }
-        (None, Some((sold, line))) => {
-            values.push((CostValue::SoldPounds(quantity(sold, *line)?), *line));
-        }
-        _ => {
-            return Err(bad(
-                1,
-                "declare exactly one of ounces_sold (gold) or pounds_sold (copper)",
-            ));
-        }
+    }
+    if values.len() != 1 {
+        return Err(bad(
+            1,
+            "declare exactly one of ounces_sold, pounds_sold, ounces_produced or pounds_produced",
+        ));
     }
     if let Some((share, line)) = top.get("gold_share") {
         values.push((CostValue::GoldShare(quantity(share, *line)?), *line));
@@ -641,6 +648,18 @@ fn input_json(input: &CostInput) -> String {
         CostValue::SoldPounds(q) => {
             format!("{{\"kind\":\"pounds_sold\",\"value\":{}}}", js(&qty(*q)))
         }
+        CostValue::ProducedOunces(q) => {
+            format!(
+                "{{\"kind\":\"ounces_produced\",\"value\":{}}}",
+                js(&qty(*q))
+            )
+        }
+        CostValue::ProducedPounds(q) => {
+            format!(
+                "{{\"kind\":\"pounds_produced\",\"value\":{}}}",
+                js(&qty(*q))
+            )
+        }
         CostValue::CopperShare(q) => {
             format!("{{\"kind\":\"copper_share\",\"value\":{}}}", js(&qty(*q)))
         }
@@ -671,6 +690,8 @@ impl CostReceipt {
         let (quantity_key, share_key, rate_key) = match s.unit {
             CostUnit::GoldOunceSold => ("ounces_sold", "gold_share", "usd_per_oz"),
             CostUnit::CopperPoundSold => ("pounds_sold", "copper_share", "usd_per_lb"),
+            CostUnit::GoldOunceProduced => ("ounces_produced", "gold_share", "usd_per_oz"),
+            CostUnit::CopperPoundProduced => ("pounds_produced", "copper_share", "usd_per_lb"),
         };
         let projects = if s.project_classifications.is_empty() {
             String::new()
@@ -703,7 +724,7 @@ impl CostReceipt {
                 .map_or_else(|| "null".into(), |id| js(id)),
             s.declared_complete,
             js(&qty(s.numerator_usd)),
-            js(&qty(s.quantity_sold)),
+            js(&qty(s.quantity)),
             s.primary_metal_share
                 .map_or_else(|| "null".into(), |q| js(&qty(q))),
             js(&qty(s.usd_per_unit))
@@ -736,7 +757,7 @@ impl CostReceipt {
             Ownership::Attributable { share } => format!("attributable {}", qty(share)),
         };
         let mut out = format!(
-            "# Declared cost worksheet\n\n{} / {} — {} months {}–{}, {}.\n\nBasis: {}.\n\n**{} {} sold**, under `{}`.\n\nNumerator: {} USD; denominator: {} {}.\n\n",
+            "# Declared cost worksheet\n\n{} / {} — {} months {}–{}, {}.\n\nBasis: {}.\n\n**{} {} {}**, under `{}`.\n\nNumerator: {} USD; denominator: {} {}.\n\n",
             text(&s.scope.issuer),
             text(&s.scope.subject),
             s.scope.period.year,
@@ -746,19 +767,17 @@ impl CostReceipt {
             text(&s.scope.basis),
             qty(s.usd_per_unit),
             s.unit.rate_unit(),
+            s.unit.denominator().as_str(),
             text(&s.definition),
             qty(s.numerator_usd),
-            qty(s.quantity_sold),
+            qty(s.quantity),
             s.unit.quantity_label()
         );
         if let Some(share) = s.primary_metal_share {
             let _ = writeln!(
                 out,
                 "Declared co-product {} allocation: {}.\n",
-                match s.unit {
-                    CostUnit::GoldOunceSold => "gold",
-                    CostUnit::CopperPoundSold => "copper",
-                },
+                s.unit.metal(),
                 qty(share)
             );
         }

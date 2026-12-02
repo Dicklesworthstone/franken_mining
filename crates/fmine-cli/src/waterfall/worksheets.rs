@@ -183,10 +183,7 @@ fn period(receipt: &CostReceipt, metric: Metric) -> Result<copper::Period> {
             format!("claim:{}:numerator_usd", receipt.claim().claim_id),
         ),
         lines,
-        sold: q(
-            s.quantity_sold,
-            format!("claim:{}:pounds_sold", sold.claim_id),
-        ),
+        sold: q(s.quantity, format!("claim:{}:pounds_sold", sold.claim_id)),
         sold_unit: SalesUnit::Pounds,
         reported_rate: None,
         basis: match s.scope.ownership {

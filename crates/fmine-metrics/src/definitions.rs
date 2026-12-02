@@ -1,4 +1,4 @@
-//! Cost per explicitly typed sold unit and project classification (BD-060/BD-061, plan §21.6).
+//! Cost per explicitly typed sold or produced unit and project classification (BD-060/061/273, plan §21.6).
 //! Determinism: DeterministicPerIsa (exact rationals throughout; `PriceDeck` hands floats on to `compute_geo`).
 //!
 //! `registries/metrics.toml` decides what counts: a line it does not name is refused, so a new kind of cost cannot
@@ -9,7 +9,8 @@ use std::fmt;
 
 use fmine_registry::RegistryError;
 use fmine_registry::metrics::{
-    ByproductCreditLocation, CreditBasis, LineKind, MetricFamily, MetricRegistry, ProjectTest,
+    ByproductCreditLocation, CreditBasis, LineKind, MetricFamily, MetricRegistry, PerOzDenominator,
+    ProjectTest,
 };
 use fmine_units::{ExactQty, UnitsError};
 
@@ -49,9 +50,14 @@ pub enum MetricFailure {
     },
     NonPositiveOunces,
     NonPositiveSoldQuantity,
+    NonPositiveProducedQuantity,
     NegativeDeduction(String),
-    CreditLocation(String),
+    InvalidCostDefinition(String),
     EmbeddedCreditSupplied(String),
+    DenominatorMismatch {
+        expected: PerOzDenominator,
+        supplied: PerOzDenominator,
+    },
     UnitMismatch {
         definition: String,
         expected: String,
@@ -81,13 +87,20 @@ impl fmt::Display for MetricFailure {
             }
             Self::NonPositiveOunces => write!(f, "ounces sold must be positive"),
             Self::NonPositiveSoldQuantity => write!(f, "sold quantity must be positive"),
+            Self::NonPositiveProducedQuantity => write!(f, "produced quantity must be positive"),
             Self::NegativeDeduction(item) => {
                 write!(f, "{item}: credits and deductions must be nonnegative")
             }
-            Self::CreditLocation(detail) => write!(f, "{detail}"),
+            Self::InvalidCostDefinition(detail) => write!(f, "{detail}"),
             Self::EmbeddedCreditSupplied(item) => write!(
                 f,
                 "{item}: selling costs already include by-product credits; a separate deduction would count them twice"
+            ),
+            Self::DenominatorMismatch { expected, supplied } => write!(
+                f,
+                "cost calculation requires {} quantity, supplied {} quantity",
+                expected.as_str(),
+                supplied.as_str()
             ),
             Self::UnitMismatch {
                 definition,
@@ -129,19 +142,21 @@ pub struct AllInCost {
     pub left_out: Vec<String>,
 }
 
-/// A cost denominator names both the metal and the sold basis. No conversion is implicit.
+/// A cost denominator names both the metal and the quantity basis. No conversion is implicit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CostUnit {
     GoldOunceSold,
     CopperPoundSold,
+    GoldOunceProduced,
+    CopperPoundProduced,
 }
 
 impl CostUnit {
     #[must_use]
     pub const fn rate_unit(self) -> &'static str {
         match self {
-            Self::GoldOunceSold => "USD/oz",
-            Self::CopperPoundSold => "USD/lb",
+            Self::GoldOunceSold | Self::GoldOunceProduced => "USD/oz",
+            Self::CopperPoundSold | Self::CopperPoundProduced => "USD/lb",
         }
     }
 
@@ -150,6 +165,23 @@ impl CostUnit {
         match self {
             Self::GoldOunceSold => "gold ounces sold",
             Self::CopperPoundSold => "copper pounds sold",
+            Self::GoldOunceProduced => "gold ounces produced",
+            Self::CopperPoundProduced => "copper pounds produced",
+        }
+    }
+
+    #[must_use]
+    pub const fn denominator(self) -> PerOzDenominator {
+        match self {
+            Self::GoldOunceSold | Self::CopperPoundSold => PerOzDenominator::Sold,
+            Self::GoldOunceProduced | Self::CopperPoundProduced => PerOzDenominator::Produced,
+        }
+    }
+
+    pub(super) const fn metal(self) -> &'static str {
+        match self {
+            Self::GoldOunceSold | Self::GoldOunceProduced => "gold",
+            Self::CopperPoundSold | Self::CopperPoundProduced => "copper",
         }
     }
 }
@@ -198,15 +230,32 @@ pub fn all_in_cost_per_oz(
     })
 }
 
-/// The same registered-line calculation for gold and copper, plans and actuals.
-/// Amounts and completeness are supplied evidence; the kernel neither classifies accounts nor
-/// rescales an attributable amount. The optional allocation is for the named primary metal.
+/// Sold-only calculation for callers that require sales semantics.
 pub fn cost_per_sold_unit(
     reg: &MetricRegistry,
     id: &str,
     lines: &[CostLine],
     unit: CostUnit,
     quantity_sold: ExactQty,
+    primary_metal_share: Option<ExactQty>,
+) -> Result<UnitCost, MetricFailure> {
+    if unit.denominator() != PerOzDenominator::Sold {
+        return Err(MetricFailure::DenominatorMismatch {
+            expected: PerOzDenominator::Sold,
+            supplied: unit.denominator(),
+        });
+    }
+    cost_per_unit(reg, id, lines, unit, quantity_sold, primary_metal_share)
+}
+
+/// Apply the registered lines to the declared sold or produced denominator. Ownership and the
+/// optional primary-metal allocation are supplied evidence. No stock movement is inferred.
+pub(crate) fn cost_per_unit(
+    reg: &MetricRegistry,
+    id: &str,
+    lines: &[CostLine],
+    unit: CostUnit,
+    quantity: ExactQty,
     primary_metal_share: Option<ExactQty>,
 ) -> Result<UnitCost, MetricFailure> {
     let def = reg
@@ -222,13 +271,26 @@ pub fn cost_per_sold_unit(
             supplied: unit.rate_unit().into(),
         });
     }
-    if quantity_sold.signum() <= 0 {
-        return Err(MetricFailure::NonPositiveSoldQuantity);
+    let expected = reg
+        .cost_denominator(id)
+        .map_err(|error| MetricFailure::InvalidCostDefinition(error.to_string()))?
+        .unwrap_or(PerOzDenominator::Sold);
+    if expected != unit.denominator() {
+        return Err(MetricFailure::DenominatorMismatch {
+            expected,
+            supplied: unit.denominator(),
+        });
+    }
+    if quantity.signum() <= 0 {
+        return Err(match expected {
+            PerOzDenominator::Sold => MetricFailure::NonPositiveSoldQuantity,
+            PerOzDenominator::Produced => MetricFailure::NonPositiveProducedQuantity,
+        });
     }
     let co_product = def.credit_basis == CreditBasis::CoProduct;
     let credit_location = reg
         .byproduct_credit_location(id)
-        .map_err(|error| MetricFailure::CreditLocation(error.to_string()))?;
+        .map_err(|error| MetricFailure::InvalidCostDefinition(error.to_string()))?;
     let share = match (co_product, primary_metal_share) {
         (true, Some(s)) if s.signum() > 0 && s.checked_cmp(ExactQty::from_integer(1))?.is_le() => s,
         (true, _) => {
@@ -284,7 +346,7 @@ pub fn cost_per_sold_unit(
         superseded_by: reg.superseded_by(id).map(str::to_string),
         unit,
         byproduct_credit_location: credit_location,
-        usd_per_unit: total.checked_mul(share)?.checked_div(quantity_sold)?,
+        usd_per_unit: total.checked_mul(share)?.checked_div(quantity)?,
         counted,
         left_out,
     })

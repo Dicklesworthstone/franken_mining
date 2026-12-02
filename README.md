@@ -1370,8 +1370,14 @@ priced sales, then produces a refusal. Use `"separate_line"` for separately dedu
 `"excluded"` for credits retained with zero contribution. Descendants inherit the declaration
 unless they override it. The selected policy appears in the cost receipt.
 
+For a produced-unit cost definition, declare `per_oz_denominator = "produced"` in the metric
+registry and supply `ounces_produced` (gold) or `pounds_produced` (copper). The receipt carries the
+production quantity and computes the rate from it. Supply exactly one denominator per worksheet.
+Definitions without a quantity-basis declaration use sold units. Price-linked sales and copper
+waterfall worksheets require sold units.
+
 The worksheet uses schema `fmine.cost-worksheet.v1`, explicit issuer, subject, period, ownership, basis and
-currency, `complete = "true"`, and `ounces_sold`. Each `[[cost]]` names a registered `item` and quoted `usd`
+currency, `complete = "true"`, and one denominator field. Each `[[cost]]` names a registered `item` and quoted `usd`
 amount; `[[uu]]` rows retain named unknown-risk scenarios, their triggers and downside amounts. Monetary
 inputs use major USD units with at most four decimal places. Quantities and shares are exact decimals or
 fractions. The calculation does not pass through floating point, and JSON retains exact rational results
