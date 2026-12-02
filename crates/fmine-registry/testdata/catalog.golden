@@ -39,7 +39,7 @@ kibali
 lumwana
 loulo-gounkoto
 reko-diq
-[refusals] 33
+[refusals] 34
 FMINE-REF-101
 FMINE-REF-102
 FMINE-REF-103
@@ -73,7 +73,8 @@ FMINE-REF-504
 FMINE-REF-505
 FMINE-REF-506
 FMINE-REF-507
-[verbs] 107
+FMINE-REF-508
+[verbs] 112
 decide card
 decide production
 decide investment
@@ -82,9 +83,11 @@ decide journal record
 decide journal show
 decide journal assess
 decide recovery-bounds
+decide coverage-bounds
 decide program
 decide hindcast
 assure public
+assure replay
 assure challenges
 metrics cost
 metrics stock-value
@@ -99,6 +102,7 @@ plan shells
 plan design
 html claims
 check tables
+check citations
 check drill-release
 check developer-npv
 screen target
@@ -157,7 +161,9 @@ plant flowsheet
 plant transfer
 plant infer
 plant recovery
+plant coverage
 plant recovery-audit
+plant sampler-audit
 plant rtd
 plant rtd-infer
 plant grinding
