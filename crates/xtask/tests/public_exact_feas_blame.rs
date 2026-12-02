@@ -20,10 +20,12 @@ mod blame {
     use fmine_numerics::exact_feas::{
         Blame, BlameOutcome, Cell, Closure, ComponentBlame, Construction, Convention,
         CorrectionLabel, Identity, IdentityKind, Interval, Outcome, Placeholder, Rat, Rules, Scope,
-        SignatureLabel, XfRefusal, blame, check_conflict_set, presence_conflicts, solve,
+        SignatureLabel, XfRefusal, blame, check_conflict_set, check_witness, presence_conflicts,
+        solve,
     };
     use fmine_public::load_registered_sources;
     use fmine_public::sources::load_issuer_profile;
+    use fmine_units::{TROY_OZ_TO_GRAMS_DEN, TROY_OZ_TO_GRAMS_NUM};
 
     const Q1: &str = "Barrick_Q1_2026_Mine_Stats.xlsx";
     const Q2: &str = "Barrick_Q2_2026_Mine_Stats.xlsx";
@@ -654,5 +656,401 @@ mod blame {
                 && e815_found
         );
         assert!(report.pending().is_empty());
+    }
+
+    /// BD-275 [WP-03]: E153 — Carlin NI 43-101 (`Carlin_Complex_TechnicalReport_14032025.pdf`,
+    /// sha256 `43380869269553e22b4f000848f49b5868773b977a0abfd9fa0d452f9ac613dd`, Tables 14-21 &
+    /// 14-22, pp.191–192, C2 D1).
+    ///
+    /// Leeville has zero Measured resources (`-`), so Indicated equals M+I. Table 14-21 (100% NGM)
+    /// prints Indicated = M+I = `28 Mt @ 7.82 g/t = 7.0 Moz`. Table 14-22 (61.5% Barrick
+    /// attributable) prints Indicated `17 Mt @ 7.82 g/t = 4.0 Moz` against M+I `17 Mt @ 7.82 g/t =
+    /// 4.3 Moz`. Exact closure arithmetic proves:
+    /// - `ContainedMetal` (`17 * 7.82 / 31.1034768 = 4.274 Moz`), `Scale` (`7.0 * 61.5% = 4.305 Moz`)
+    ///   and `Equal` (`M+I = 4.3 Moz`) all refute `4.0 Moz` individually and jointly;
+    /// - `blame` isolates Table 14-22 Indicated Contained (`4.0 Moz`) as the unique single-cell
+    ///   minimum correction set with exact implied interval `[17097/4000, 17343/4000]`
+    ///   (`4.27425..=4.33575` Moz);
+    /// - replacing `4.0` with `4.3` restores exact feasibility with a verified witness across all
+    ///   three identities (`Ratio`, `Scale`, `Equal`).
+    #[test]
+    fn test_e153_carlin_leeville_indicated_contained_blamed_and_closed() {
+        const CARLIN_PDF: &str = "Carlin_Complex_TechnicalReport_14032025.pdf";
+        const CARLIN_SHA: &str = "43380869269553e22b4f000848f49b5868773b977a0abfd9fa0d452f9ac613dd";
+
+        let oz_grams = q(TROY_OZ_TO_GRAMS_NUM, TROY_OZ_TO_GRAMS_DEN);
+        let ngm_share = q(123, 200);
+        let pdf_cell = |locator: &str, token: &str, printed: Rat, step: Rat| Cell {
+            locator: format!("{CARLIN_PDF}:{locator}"),
+            sha256: CARLIN_SHA.to_string(),
+            token: token.to_string(),
+            printed,
+            step,
+            scope: Scope::Pdf,
+        };
+        let loc_t100_moz = format!("{CARLIN_PDF}:p191:Table14-21:Leeville/Indicated_Moz");
+        let loc_ind_mt = format!("{CARLIN_PDF}:p192:Table14-22:Leeville/Indicated_Mt");
+        let loc_ind_gpt = format!("{CARLIN_PDF}:p192:Table14-22:Leeville/Indicated_gpt");
+        let loc_ind_moz = format!("{CARLIN_PDF}:p192:Table14-22:Leeville/Indicated_Moz");
+        let loc_mi_moz = format!("{CARLIN_PDF}:p192:Table14-22:Leeville/MI_Moz");
+
+        let make_cells = |ind_moz_tok: &str, ind_moz: Rat| {
+            vec![
+                pdf_cell(
+                    "p191:Table14-21:Leeville/Indicated_Moz",
+                    "7.0",
+                    q(70, 10),
+                    q(1, 10),
+                ),
+                pdf_cell(
+                    "p192:Table14-22:Leeville/Indicated_Mt",
+                    "17",
+                    int(17),
+                    int(1),
+                ),
+                pdf_cell(
+                    "p192:Table14-22:Leeville/Indicated_gpt",
+                    "7.82",
+                    q(782, 100),
+                    q(1, 100),
+                ),
+                pdf_cell(
+                    "p192:Table14-22:Leeville/Indicated_Moz",
+                    ind_moz_tok,
+                    ind_moz,
+                    q(1, 10),
+                ),
+                pdf_cell(
+                    "p192:Table14-22:Leeville/MI_Moz",
+                    "4.3",
+                    q(43, 10),
+                    q(1, 10),
+                ),
+            ]
+        };
+        let id_scale = share(
+            "e153_leeville_share",
+            &loc_ind_moz,
+            &loc_t100_moz,
+            ngm_share,
+        );
+        let id_equal = Identity {
+            id: "e153_leeville_ind_eq_mi".to_string(),
+            family: "classification".to_string(),
+            closure: Closure::Definitional,
+            kind: IdentityKind::Equal {
+                a: loc_ind_moz.clone(),
+                b: loc_mi_moz.clone(),
+            },
+        };
+        let id_contained = Identity {
+            id: "e153_leeville_contained".to_string(),
+            family: "contained_metal".to_string(),
+            closure: Closure::Definitional,
+            kind: IdentityKind::Ratio {
+                rate: loc_ind_gpt.clone(),
+                num: loc_ind_moz.clone(),
+                den: loc_ind_mt.clone(),
+                factor: oz_grams,
+            },
+        };
+        let linear_ids = vec![id_scale, id_equal];
+        let mut all_ids = linear_ids.clone();
+        all_ids.push(id_contained.clone());
+
+        let r = Rules::new(Convention::Closed);
+        let printed_cells = make_cells("4.0", q(40, 10));
+
+        // Joint system and contained-metal ratio alone both refute printed 4.0 Moz.
+        let joint = solve(&printed_cells, &all_ids, &r).expect("joint E153 solve");
+        assert_eq!(joint.len(), 1);
+        assert!(matches!(joint[0].outcome, Outcome::Infeasible { .. }));
+        let ratio_only = solve(&printed_cells, &[id_contained], &r).expect("ratio E153 solve");
+        let ratio_comp = ratio_only
+            .iter()
+            .find(|c| {
+                c.identities
+                    .iter()
+                    .any(|id| id == "e153_leeville_contained")
+            })
+            .expect("ratio component");
+        assert!(matches!(ratio_comp.outcome, Outcome::Infeasible { .. }));
+
+        // Exact linear blame isolates Table 14-22 Indicated Contained (`4.0 Moz`) uniquely.
+        let found = blame(&printed_cells, &linear_ids, &r).expect("E153 blame");
+        let b = the_blame(&found);
+        assert_eq!(b.label, CorrectionLabel::Minimum);
+        assert_eq!(b.conflicts.len(), 2);
+        for set in &b.conflicts {
+            assert!(check_conflict_set(&printed_cells, &linear_ids, &r, set).is_ok());
+        }
+        assert_eq!(b.corrections.len(), 1);
+        assert_eq!(b.corrections[0].cells, vec![loc_ind_moz.clone()]);
+        assert_eq!(
+            b.corrections[0].implied,
+            vec![(
+                loc_ind_moz.clone(),
+                Ok(closed(q(17_097, 4_000), q(17_343, 4_000)))
+            )]
+        );
+        let Ok(range) = &b.corrections[0].implied[0].1 else {
+            panic!("missing implied range for E153");
+        };
+        assert_eq!(range.contains(q(43, 10)), Ok(true));
+        assert_eq!(range.contains(q(40, 10)), Ok(false));
+
+        // Negative control: at 4.3 Moz the full 3-identity system (Scale + Equal + Ratio) is feasible.
+        let repaired = make_cells("4.3", q(43, 10));
+        let solved = solve(&repaired, &all_ids, &r).expect("repaired E153 solve");
+        assert_eq!(solved.len(), 1);
+        let Outcome::Feasible { witness } = &solved[0].outcome else {
+            panic!(
+                "expected feasible witness at 4.3 Moz: {:?}",
+                solved[0].outcome
+            );
+        };
+        assert_eq!(check_witness(&repaired, &all_ids, &r, witness), Ok(()));
+    }
+
+    /// BD-275 [WP-03]: E193 — Turquoise Ridge NI 43-101 (`Turquoise-Ridge-Technical-Report-March2024.pdf`,
+    /// sha256 `df676c31cad67ee6c62c7a7ae2d65f9423ab0d725288e2477748cb4e7d6f42c1`, Tables 14-15 &
+    /// 14-16, pp.193–194, C2 D2):
+    /// 1. Mega Cut 55 attributable Indicated tonnes printed as `1 Mt` instead of `12 Mt` (against
+    ///    100% `20 Mt * 61.5% = 12.3 Mt`, M+I `12 Mt`, and `1.1 Moz @ 2.79 g/t => 12.26 Mt`);
+    /// 2. Vista Underground 100% Measured tonnes printed as `0.0028 Mt` instead of `0.028 Mt`
+    ///    (against M+I `0.030 Mt - Indicated 0.0017 Mt = 0.0283 Mt`, attributable `0.018 Mt / 61.5%
+    ///    = 0.0293 Mt`, and `0.0053 Moz @ 5.79 g/t => 0.0285 Mt`).
+    #[test]
+    fn test_e193_turquoise_ridge_mega_cut_55_and_vista_ug_blamed_and_closed() {
+        const TR_PDF: &str = "Turquoise-Ridge-Technical-Report-March2024.pdf";
+        const TR_SHA: &str = "df676c31cad67ee6c62c7a7ae2d65f9423ab0d725288e2477748cb4e7d6f42c1";
+
+        let oz_grams = q(TROY_OZ_TO_GRAMS_NUM, TROY_OZ_TO_GRAMS_DEN);
+        let ngm_share = q(123, 200);
+        let pdf_cell = |locator: &str, token: &str, printed: Rat, step: Rat| Cell {
+            locator: format!("{TR_PDF}:{locator}"),
+            sha256: TR_SHA.to_string(),
+            token: token.to_string(),
+            printed,
+            step,
+            scope: Scope::Pdf,
+        };
+        let r =
+            Rules::new(Convention::Closed).with("classification_sum", Construction::RoundedOnce);
+
+        // --- Part A: Mega Cut 55 (`1 Mt` vs `12 Mt` at 61.5% attributable) ---
+        let mc_t100 = format!("{TR_PDF}:p193:Table14-15:MegaCut55/Indicated_Mt");
+        let mc_t_ind = format!("{TR_PDF}:p194:Table14-16:MegaCut55/Indicated_Mt");
+        let mc_t_mi = format!("{TR_PDF}:p194:Table14-16:MegaCut55/MI_Mt");
+        let mc_gpt = format!("{TR_PDF}:p194:Table14-16:MegaCut55/Indicated_gpt");
+        let mc_moz = format!("{TR_PDF}:p194:Table14-16:MegaCut55/Indicated_Moz");
+
+        let make_mc = |ind_mt_tok: &str, ind_mt: Rat| {
+            vec![
+                pdf_cell(
+                    "p193:Table14-15:MegaCut55/Indicated_Mt",
+                    "20",
+                    int(20),
+                    int(1),
+                ),
+                pdf_cell(
+                    "p194:Table14-16:MegaCut55/Indicated_Mt",
+                    ind_mt_tok,
+                    ind_mt,
+                    int(1),
+                ),
+                pdf_cell("p194:Table14-16:MegaCut55/MI_Mt", "12", int(12), int(1)),
+                pdf_cell(
+                    "p194:Table14-16:MegaCut55/Indicated_gpt",
+                    "2.79",
+                    q(279, 100),
+                    q(1, 100),
+                ),
+                pdf_cell(
+                    "p194:Table14-16:MegaCut55/Indicated_Moz",
+                    "1.1",
+                    q(11, 10),
+                    q(1, 10),
+                ),
+            ]
+        };
+        let mc_linear = vec![
+            share("e193_mc55_share", &mc_t_ind, &mc_t100, ngm_share),
+            Identity {
+                id: "e193_mc55_ind_eq_mi".to_string(),
+                family: "classification".to_string(),
+                closure: Closure::Definitional,
+                kind: IdentityKind::Equal {
+                    a: mc_t_ind.clone(),
+                    b: mc_t_mi.clone(),
+                },
+            },
+        ];
+        let mc_ratio = Identity {
+            id: "e193_mc55_contained".to_string(),
+            family: "contained_metal".to_string(),
+            closure: Closure::Definitional,
+            kind: IdentityKind::Ratio {
+                rate: mc_gpt.clone(),
+                num: mc_moz.clone(),
+                den: mc_t_ind.clone(),
+                factor: oz_grams,
+            },
+        };
+        let mut mc_all = mc_linear.clone();
+        mc_all.push(mc_ratio.clone());
+
+        let mc_printed = make_mc("1", int(1));
+        assert!(matches!(
+            solve(&mc_printed, &mc_all, &r).expect("joint MC55")[0].outcome,
+            Outcome::Infeasible { .. }
+        ));
+        let mc_ratio_only = solve(&mc_printed, &[mc_ratio], &r).expect("ratio MC55");
+        let mc_ratio_comp = mc_ratio_only
+            .iter()
+            .find(|c| c.identities.iter().any(|id| id == "e193_mc55_contained"))
+            .expect("MC55 ratio component");
+        assert!(matches!(mc_ratio_comp.outcome, Outcome::Infeasible { .. }));
+
+        let mc_blame_out = blame(&mc_printed, &mc_linear, &r).expect("MC55 blame");
+        let mc_b = the_blame(&mc_blame_out);
+        assert_eq!(mc_b.label, CorrectionLabel::Minimum);
+        assert_eq!(mc_b.conflicts.len(), 2);
+        for set in &mc_b.conflicts {
+            assert!(check_conflict_set(&mc_printed, &mc_linear, &r, set).is_ok());
+        }
+        assert_eq!(mc_b.corrections.len(), 1);
+        assert_eq!(mc_b.corrections[0].cells, vec![mc_t_ind.clone()]);
+        assert_eq!(
+            mc_b.corrections[0].implied,
+            vec![(mc_t_ind, Ok(closed(q(4_797, 400), q(25, 2))))]
+        );
+        let mc_fixed = make_mc("12", int(12));
+        let mc_solved = solve(&mc_fixed, &mc_all, &r).expect("repaired MC55");
+        let Outcome::Feasible { witness } = &mc_solved[0].outcome else {
+            panic!(
+                "expected feasible witness at 12 Mt: {:?}",
+                mc_solved[0].outcome
+            );
+        };
+        assert_eq!(check_witness(&mc_fixed, &mc_all, &r, witness), Ok(()));
+
+        // --- Part B: Vista Underground (`0.0028 Mt` vs `0.028 Mt` on 100% table) ---
+        let vu_meas_100 = format!("{TR_PDF}:p193:Table14-15:VistaUG/Measured_Mt");
+        let vu_ind_100 = format!("{TR_PDF}:p193:Table14-15:VistaUG/Indicated_Mt");
+        let vu_mi_100 = format!("{TR_PDF}:p193:Table14-15:VistaUG/MI_Mt");
+        let vu_gpt_100 = format!("{TR_PDF}:p193:Table14-15:VistaUG/Measured_gpt");
+        let vu_moz_100 = format!("{TR_PDF}:p193:Table14-15:VistaUG/Measured_Moz");
+        let vu_meas_attr = format!("{TR_PDF}:p194:Table14-16:VistaUG/Measured_Mt");
+
+        let make_vu = |meas_tok: &str, meas_mt: Rat, meas_step: Rat| {
+            vec![
+                pdf_cell(
+                    "p193:Table14-15:VistaUG/Measured_Mt",
+                    meas_tok,
+                    meas_mt,
+                    meas_step,
+                ),
+                pdf_cell(
+                    "p193:Table14-15:VistaUG/Indicated_Mt",
+                    "0.0017",
+                    q(17, 10_000),
+                    q(1, 10_000),
+                ),
+                pdf_cell(
+                    "p193:Table14-15:VistaUG/MI_Mt",
+                    "0.030",
+                    q(30, 1_000),
+                    q(1, 1_000),
+                ),
+                pdf_cell(
+                    "p193:Table14-15:VistaUG/Measured_gpt",
+                    "5.79",
+                    q(579, 100),
+                    q(1, 100),
+                ),
+                pdf_cell(
+                    "p193:Table14-15:VistaUG/Measured_Moz",
+                    "0.0053",
+                    q(53, 10_000),
+                    q(1, 10_000),
+                ),
+                pdf_cell(
+                    "p194:Table14-16:VistaUG/Measured_Mt",
+                    "0.018",
+                    q(18, 1_000),
+                    q(1, 1_000),
+                ),
+            ]
+        };
+        let vu_linear = vec![
+            Identity {
+                id: "e193_vista_mi_sum".to_string(),
+                family: "classification_sum".to_string(),
+                closure: Closure::Definitional,
+                kind: IdentityKind::Sum {
+                    total: vu_mi_100.clone(),
+                    lines: vec![vu_meas_100.clone(), vu_ind_100.clone()],
+                    signs: vec![1, 1],
+                },
+            },
+            share(
+                "e193_vista_meas_share",
+                &vu_meas_attr,
+                &vu_meas_100,
+                ngm_share,
+            ),
+        ];
+        let vu_ratio = Identity {
+            id: "e193_vista_contained".to_string(),
+            family: "contained_metal".to_string(),
+            closure: Closure::Definitional,
+            kind: IdentityKind::Ratio {
+                rate: vu_gpt_100.clone(),
+                num: vu_moz_100.clone(),
+                den: vu_meas_100.clone(),
+                factor: oz_grams,
+            },
+        };
+        let mut vu_all = vu_linear.clone();
+        vu_all.push(vu_ratio.clone());
+
+        let vu_printed = make_vu("0.0028", q(28, 10_000), q(1, 10_000));
+        assert!(matches!(
+            solve(&vu_printed, &vu_all, &r).expect("joint Vista UG")[0].outcome,
+            Outcome::Infeasible { .. }
+        ));
+        let vu_ratio_only = solve(&vu_printed, &[vu_ratio], &r).expect("ratio Vista UG");
+        let vu_ratio_comp = vu_ratio_only
+            .iter()
+            .find(|c| c.identities.iter().any(|id| id == "e193_vista_contained"))
+            .expect("Vista UG ratio component");
+        assert!(matches!(vu_ratio_comp.outcome, Outcome::Infeasible { .. }));
+
+        let vu_blame_out = blame(&vu_printed, &vu_linear, &r).expect("Vista UG blame");
+        let vu_b = the_blame(&vu_blame_out);
+        assert_eq!(vu_b.label, CorrectionLabel::Minimum);
+        assert_eq!(vu_b.conflicts.len(), 2);
+        for set in &vu_b.conflicts {
+            assert!(check_conflict_set(&vu_printed, &vu_linear, &r, set).is_ok());
+        }
+        assert_eq!(vu_b.corrections.len(), 1);
+        assert_eq!(vu_b.corrections[0].cells, vec![vu_meas_100.clone()]);
+        assert_eq!(
+            vu_b.corrections[0].implied,
+            vec![(vu_meas_100, Ok(closed(q(7, 246), q(577, 20_000))))]
+        );
+
+        // Negative control: restoring the missing factor of 10 (`0.028` Mt at 2 sig figs, matching
+        // `0.030` and `0.018`) makes all three identities (`Sum`, `Scale`, `Ratio`) jointly feasible.
+        let vu_fixed = make_vu("0.028", q(28, 1_000), q(1, 1_000));
+        let vu_solved = solve(&vu_fixed, &vu_all, &r).expect("repaired Vista UG");
+        let Outcome::Feasible { witness } = &vu_solved[0].outcome else {
+            panic!(
+                "expected feasible witness at 0.028 Mt: {:?}",
+                vu_solved[0].outcome
+            );
+        };
+        assert_eq!(check_witness(&vu_fixed, &vu_all, &r, witness), Ok(()));
     }
 }
