@@ -1033,18 +1033,26 @@ fn extract_numeric_tokens(line: &str) -> Vec<String> {
     let mut i = 0usize;
 
     while i < n {
-        if !bytes[i].is_ascii_digit() {
+        let leading_dot = bytes[i] == b'.'
+            && i + 1 < n
+            && bytes[i + 1].is_ascii_digit()
+            && (i == 0
+                || (!bytes[i - 1].is_ascii_alphanumeric()
+                    && bytes[i - 1] != b'_'
+                    && bytes[i - 1] != b'.'));
+        if !bytes[i].is_ascii_digit() && !leading_dot {
             i += 1;
             continue;
         }
         // Skip hex literals like `0xdeadbeef` or numbers attached to identifiers/hex digests.
-        if i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_') {
+        if !leading_dot && i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_') {
             while i < n && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
                 i += 1;
             }
             continue;
         }
-        if bytes[i] == b'0'
+        if !leading_dot
+            && bytes[i] == b'0'
             && i + 1 < n
             && matches!(bytes[i + 1], b'x' | b'X' | b'b' | b'B' | b'o' | b'O')
         {
@@ -1055,19 +1063,15 @@ fn extract_numeric_tokens(line: &str) -> Vec<String> {
             continue;
         }
         // Skip ISO date tokens `YYYY-MM-DD` so calendar dates are not misread as constants.
-        if is_iso_date_at(bytes, i) {
+        if !leading_dot && is_iso_date_at(bytes, i) {
             i += 10;
             continue;
         }
 
         let start = i;
-        while i < n && (bytes[i].is_ascii_digit() || bytes[i] == b'_') {
-            i += 1;
-        }
-        // Fractional part `.digits`, excluding Rust ranges `..` and semver `a.b.c`.
         let mut dot_count = 0usize;
-        if i + 1 < n && bytes[i] == b'.' && bytes[i + 1].is_ascii_digit() {
-            dot_count += 1;
+        if leading_dot {
+            dot_count = 1;
             i += 1;
             while i < n && (bytes[i].is_ascii_digit() || bytes[i] == b'_') {
                 i += 1;
@@ -1077,6 +1081,25 @@ fn extract_numeric_tokens(line: &str) -> Vec<String> {
                 i += 1;
                 while i < n && (bytes[i].is_ascii_digit() || bytes[i] == b'_') {
                     i += 1;
+                }
+            }
+        } else {
+            while i < n && (bytes[i].is_ascii_digit() || bytes[i] == b'_') {
+                i += 1;
+            }
+            // Fractional part `.digits`, excluding Rust ranges `..` and semver `a.b.c`.
+            if i + 1 < n && bytes[i] == b'.' && bytes[i + 1].is_ascii_digit() {
+                dot_count += 1;
+                i += 1;
+                while i < n && (bytes[i].is_ascii_digit() || bytes[i] == b'_') {
+                    i += 1;
+                }
+                while i + 1 < n && bytes[i] == b'.' && bytes[i + 1].is_ascii_digit() {
+                    dot_count += 1;
+                    i += 1;
+                    while i < n && (bytes[i].is_ascii_digit() || bytes[i] == b'_') {
+                        i += 1;
+                    }
                 }
             }
         }
@@ -1130,8 +1153,8 @@ fn extract_numeric_tokens(line: &str) -> Vec<String> {
         }
 
         let token = &line[start..i];
-        // Skip bare long hex digests (e.g. 64-char sha256 starting with digits).
-        if token.len() >= 16 && !token.contains('.') && !token.contains(['e', 'E']) {
+        // Skip bare 40- or 64-digit all-decimal SHA digests without dropping large numeric constants.
+        if (token.len() == 40 || token.len() == 64) && token.bytes().all(|b| b.is_ascii_digit()) {
             continue;
         }
         out.push(token.to_string());
@@ -1178,22 +1201,24 @@ fn extract_rational_pairs(line: &str) -> Vec<(u128, u128, String)> {
         i += 1;
     }
 
-    // Pattern B: `new(<int>, <int>)` (e.g. `ExactQty::new(1823, 2000)`, `Rat::new(9115, 10000)`).
-    let mut cursor = 0usize;
-    while let Some(rel) = line[cursor..].find("new(") {
-        let open = cursor + rel + 4;
-        if let Some(close_rel) = line[open..].find(')') {
-            let inside = &line[open..open + close_rel];
-            if let Some((lhs, rhs)) = inside.split_once(',')
-                && !rhs.contains(',')
-                && let (Some(num), Some(den)) = (parse_plain_u128(lhs), parse_plain_u128(rhs))
-                && den > 1
-            {
-                out.push((num, den, format!("new({}, {})", lhs.trim(), rhs.trim())));
+    // Pattern B: rational constructors (`new(a, b)`, `from_ratio(a, b)`, `ratio(a, b)`).
+    for ctor in ["new(", "from_ratio(", "ratio("] {
+        let mut cursor = 0usize;
+        while let Some(rel) = line[cursor..].find(ctor) {
+            let open = cursor + rel + ctor.len();
+            if let Some(close_rel) = line[open..].find(')') {
+                let inside = &line[open..open + close_rel];
+                if let Some((lhs, rhs)) = inside.split_once(',')
+                    && !rhs.contains(',')
+                    && let (Some(num), Some(den)) = (parse_plain_u128(lhs), parse_plain_u128(rhs))
+                    && den > 1
+                {
+                    out.push((num, den, format!("{ctor}{}, {})", lhs.trim(), rhs.trim())));
+                }
+                cursor = open + close_rel + 1;
+            } else {
+                break;
             }
-            cursor = open + close_rel + 1;
-        } else {
-            break;
         }
     }
     out
@@ -1440,6 +1465,19 @@ fn parse_unified_diff(text: &str, findings: &mut Vec<TaintFinding>) -> (Vec<Pars
                     new_line: current_new_line,
                     diff_line,
                     text: added_text.to_string(),
+                });
+            } else {
+                findings.push(TaintFinding {
+                    file: "<patch>".to_string(),
+                    line: 0,
+                    diff_line,
+                    kind: TaintFindingKind::MalformedPatch {
+                        detail: "added line encountered outside an active target file (e.g., after +++ /dev/null)".to_string(),
+                    },
+                    refusal: Refusal::new(
+                        RefusalCode::DigestMismatch505,
+                        format!("diff line {diff_line}: added line after +++ /dev/null refused fail-closed"),
+                    ),
                 });
             }
             current_new_line = current_new_line.saturating_add(1);
@@ -2003,5 +2041,87 @@ mod tests {
             validate_overlay_residency(&manifest, "US", DataClass::Personal, &none, &registry)
                 .expect_err("ZM -> US personal data must be refused");
         assert_eq!(err.to_refusal().code, RefusalCode::Residency303.as_str());
+    }
+
+    #[test]
+    fn fresh_eyes_scanner_hardening_leading_dot_from_ratio_large_int_and_devnull_smuggling() {
+        let mut manifest = sample_manifest();
+        manifest.fitted_constants.push(OverlayConstant {
+            name: "tiny_reagent_rate".to_string(),
+            raw_value: "0.0009115".to_string(),
+            unit: Some("mass_fraction".to_string()),
+        });
+        manifest.fitted_constants.push(OverlayConstant {
+            name: "scaled_tons_basis".to_string(),
+            raw_value: "91150000000000".to_string(),
+            unit: Some("t".to_string()),
+        });
+
+        // 1. Leading-dot `.0009115`, `from_ratio(1823, 2000)`, and 14/16-digit underscore integer
+        //    `91_150_000_000_000_000` (shift +3 from 91150000000000) must all be caught.
+        for (label, added_line) in [
+            ("leading dot", "const RATE: &str = \".0009115\";"),
+            (
+                "from_ratio constructor",
+                "let q = ExactQty::from_ratio(1823, 2000);",
+            ),
+            (
+                "large underscore int",
+                "const N: u128 = 91_150_000_000_000;",
+            ),
+        ] {
+            let patch = format!(
+                "diff --git a/crates/fmine-plant/src/x.rs b/crates/fmine-plant/src/x.rs\n\
+                 --- a/crates/fmine-plant/src/x.rs\n\
+                 +++ b/crates/fmine-plant/src/x.rs\n\
+                 @@ -1,1 +1,2 @@\n \
+                 pub fn f() {{}}\n\
+                 +{added_line}\n"
+            );
+            let reg = register_approval(&manifest, patch.as_bytes(), "APR-HARDEN-1", false);
+            let rep = audit_overlay_patch(
+                &manifest,
+                &reg,
+                &PatchSubmission {
+                    patch_bytes: patch.as_bytes(),
+                    approval_id: Some("APR-HARDEN-1"),
+                },
+            )
+            .expect("audit");
+            assert!(!rep.approved, "{label} must refuse");
+            assert!(
+                rep.findings.iter().any(|f| f.line == 2
+                    && matches!(f.kind, TaintFindingKind::FittedConstantLeak { .. })),
+                "{label}: expected line-2 FittedConstantLeak in {rep:?}"
+            );
+        }
+
+        // 2. Added line smuggled after `+++ /dev/null` must fail closed as MalformedPatch.
+        let smuggled = concat!(
+            "diff --git a/crates/fmine-plant/src/old.rs b/crates/fmine-plant/src/old.rs\n",
+            "--- a/crates/fmine-plant/src/old.rs\n",
+            "+++ /dev/null\n",
+            "@@ -1,1 +0,0 @@\n",
+            "-pub fn gone() {}\n",
+            "+const LEAK: &str = \"91.15\";\n",
+        );
+        let reg_s = register_approval(&manifest, smuggled.as_bytes(), "APR-HARDEN-2", false);
+        let rep_s = audit_overlay_patch(
+            &manifest,
+            &reg_s,
+            &PatchSubmission {
+                patch_bytes: smuggled.as_bytes(),
+                approval_id: Some("APR-HARDEN-2"),
+            },
+        )
+        .expect("audit");
+        assert!(!rep_s.approved);
+        assert!(
+            rep_s
+                .findings
+                .iter()
+                .any(|f| matches!(f.kind, TaintFindingKind::MalformedPatch { .. })),
+            "expected MalformedPatch on smuggled +++ /dev/null addition: {rep_s:?}"
+        );
     }
 }

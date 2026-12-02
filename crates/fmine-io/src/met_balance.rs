@@ -138,14 +138,7 @@ pub fn printed_decimal_precision(raw_token: &str) -> Result<u32, Refusal> {
         .strip_prefix('+')
         .or_else(|| trimmed.strip_prefix('-'))
         .unwrap_or(trimmed);
-    let cleaned: String = unsigned.chars().filter(|&c| c != ',').collect();
-    if cleaned.is_empty() || !cleaned.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
-        return Err(Refusal::new(
-            RefusalCode::SourceCellUnusable208,
-            format!("non-decimal numeric token '{raw_token}'"),
-        ));
-    }
-    let mut parts = cleaned.split('.');
+    let mut parts = unsigned.split('.');
     let int_part = parts.next().unwrap_or("");
     let frac_part = parts.next();
     if parts.next().is_some() {
@@ -154,13 +147,42 @@ pub fn printed_decimal_precision(raw_token: &str) -> Result<u32, Refusal> {
             format!("multiple decimal points in token '{raw_token}'"),
         ));
     }
-    if int_part.is_empty() && frac_part.is_none_or(str::is_empty) {
+    if int_part.is_empty() && frac_part.is_none() {
         return Err(Refusal::new(
             RefusalCode::SourceCellUnusable208,
             format!("token '{raw_token}' contains no digits"),
         ));
     }
-    Ok(frac_part.map_or(0, |f| f.len() as u32))
+    if int_part.contains(',') {
+        let mut groups = int_part.split(',');
+        let first = groups.next().unwrap_or("");
+        if first.is_empty()
+            || first.len() > 3
+            || !first.bytes().all(|b| b.is_ascii_digit())
+            || !groups.all(|g| g.len() == 3 && g.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return Err(Refusal::new(
+                RefusalCode::SourceCellUnusable208,
+                format!("malformed thousands grouping in token '{raw_token}'"),
+            ));
+        }
+    } else if !int_part.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(Refusal::new(
+            RefusalCode::SourceCellUnusable208,
+            format!("non-decimal numeric token '{raw_token}'"),
+        ));
+    }
+    if let Some(frac) = frac_part {
+        if frac.is_empty() || !frac.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(Refusal::new(
+                RefusalCode::SourceCellUnusable208,
+                format!("malformed fractional part in token '{raw_token}'"),
+            ));
+        }
+        Ok(frac.len() as u32)
+    } else {
+        Ok(0)
+    }
 }
 
 /// Imports one recovery-led CSV file through `FMT-CAS-1` quarantine and `io_dialects.toml`.
@@ -464,11 +486,18 @@ mod tests {
             RefusalCode::UndeclaredUnitBasisOrTz107.as_str()
         );
 
-        // 5. Printed decimal precision helper.
+        // 5. Printed decimal precision helper (including malformed grouping/trailing dot).
         assert_eq!(printed_decimal_precision("91.9").unwrap(), 1);
         assert_eq!(printed_decimal_precision("91.67").unwrap(), 2);
         assert_eq!(printed_decimal_precision("92").unwrap(), 0);
-        assert!(printed_decimal_precision("N/A").is_err());
+        assert_eq!(printed_decimal_precision("2,000,000.05").unwrap(), 2);
+        for bad in ["N/A", "91.", "91.6,7", "1,23", ",91.9", "91,,67", "."] {
+            assert_eq!(
+                printed_decimal_precision(bad).unwrap_err().code,
+                RefusalCode::SourceCellUnusable208.as_str(),
+                "token '{bad}' must refuse"
+            );
+        }
 
         let _ = std::fs::remove_dir_all(&cas);
     }

@@ -22,6 +22,9 @@ use fmine_units::ExactQty;
 /// Mandatory epistemic boundary statement attached to every monthly parity verdict.
 pub const MET_IMPORT_PARITY_NO_CLAIM: &str = "Parity checks arithmetic reproduction against the site's own printed metallurgical balance on its exact printed rounding interval without adding unstated tolerances. Parity with a biased site statement is not physical truth and does not attest sampling accuracy or regulatory compliance.";
 
+/// Machine-readable documentation block for `fmine robot-docs` (`plant met-import`).
+pub const ROBOT_DOCS_JSON: &str = r#"{"verb":"plant met-import","usage":"plant met-import --cas <dir> --balance <csv> [--sampler <csv>] [--assay <csv>] [--shipment <csv>] [--feed-tag <csv>] [--strip-personal]","dialects":["met_balance_month_v1","met_sampler_record_v1","met_assay_record_v1","met_shipment_v1","met_feed_tag_v1"],"determinism":"Exact","personal_data_default":"refuse (FMINE-REF-303; --strip-personal excludes declared personal columns)","no_claim":"Parity reproduces arithmetic on exact printed rounding intervals without unstated site tolerances; parity with a biased statement is not physical truth."}"#;
+
 /// Physical stream role in a monthly metallurgical balance (`BD-336`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum StreamRole {
@@ -626,6 +629,32 @@ pub fn evaluate_month_parity(month: &MetBalanceMonth) -> Result<MonthParityVerdi
                 ),
             ));
         }
+        if let Some(wet) = row.wet_tonnes
+            && wet.num() < 0
+        {
+            return Err(Refusal::new(
+                RefusalCode::OutsidePhysicalDomain109,
+                format!(
+                    "period '{}' {:?} negative wet_tonnes {}",
+                    month.period,
+                    row.stream,
+                    fmt_qty(wet)
+                ),
+            ));
+        }
+        if let Some(moist) = row.moisture_fraction
+            && (moist.num() < 0 || moist.num() >= moist.den())
+        {
+            return Err(Refusal::new(
+                RefusalCode::OutsidePhysicalDomain109,
+                format!(
+                    "period '{}' {:?} moisture {} outside [0, 1)",
+                    month.period,
+                    row.stream,
+                    fmt_qty(moist)
+                ),
+            ));
+        }
         if let (Some(wet), Some(moist)) = (row.wet_tonnes, row.moisture_fraction) {
             let expected_dry = dry_tonnes_from_wet_and_moisture(wet, moist)?;
             if expected_dry != row.dry_tonnes {
@@ -897,7 +926,7 @@ pub fn evaluate_parity_table(months: &[MetBalanceMonth]) -> Result<ParityTable, 
     }
     let mut canonical = String::new();
     for v in &verdicts {
-        canonical.push_str(&v.to_log_json());
+        v.push_canonical_digest_record(&mut canonical);
         canonical.push('\n');
     }
     let table_digest = sha256(canonical.as_bytes());
@@ -905,6 +934,69 @@ pub fn evaluate_parity_table(months: &[MetBalanceMonth]) -> Result<ParityTable, 
         verdicts,
         table_digest,
     })
+}
+
+impl MonthParityVerdict {
+    /// Canonical semantic digest record (permutation/unit-relabel invariant, collision-free).
+    fn push_canonical_digest_record(&self, out: &mut String) {
+        let method_tag = match self.stated_recovery.method_label {
+            RecoveryMethodLabel::MassMeasured => "mass",
+            RecoveryMethodLabel::TwoProduct => "tp",
+            RecoveryMethodLabel::Reconciled => "rec",
+            RecoveryMethodLabel::Unstated => "none",
+        };
+        let tp_tag = match &self.two_product {
+            TwoProductResult::Solved {
+                recovery_pct,
+                mass_pull,
+            } => {
+                format!("ok:{}:{}", fmt_qty(*recovery_pct), fmt_qty(*mass_pull))
+            }
+            TwoProductResult::Infeasible { reason } => format!("inf:{reason}"),
+        };
+        let state_detail = match &self.state {
+            ParityState::StateIReproduced { formula } => format!("i:{}", formula.as_str()),
+            ParityState::StateIiReconstructed { formula } => format!("ii:{}", formula.as_str()),
+            ParityState::StateIiiDiscrepancy {
+                certificate,
+                closing_document,
+            } => {
+                format!("iii:{certificate}|{closing_document}")
+            }
+            ParityState::StateIvUnresolved {
+                matched_formulas,
+                closing_document,
+            } => {
+                let fs: Vec<&str> = matched_formulas.iter().map(|f| f.as_str()).collect();
+                format!("iv:{}|{closing_document}", fs.join(","))
+            }
+        };
+        let mcf_in = self.mcf.mcf_check_in.map_or_else(|| "none".into(), fmt_qty);
+        let mcf_out = self
+            .mcf
+            .mcf_check_out
+            .map_or_else(|| "none".into(), fmt_qty);
+        let _ = write!(
+            out,
+            "{}|{}|{}|[{}..{}]|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+            self.period,
+            self.species.as_str(),
+            method_tag,
+            fmt_qty(self.stated_interval_pct.0),
+            fmt_qty(self.stated_interval_pct.1),
+            fmt_qty(self.mass_measured_recovery_pct),
+            tp_tag,
+            fmt_qty(self.mcf.feed_metal_t),
+            fmt_qty(self.mcf.conc_metal_t),
+            fmt_qty(self.mcf.tail_metal_t),
+            fmt_qty(self.mcf.accounted_out_t),
+            fmt_qty(self.mcf.unaccounted_t),
+            mcf_in,
+            mcf_out,
+            self.reconciled_assertion_only,
+            state_detail
+        );
+    }
 }
 
 fn extract_species_mass_fraction(

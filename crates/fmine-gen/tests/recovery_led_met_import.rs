@@ -615,5 +615,62 @@ fn bd336_property_permutation_invariance_unit_relabelling_and_swapped_grades_cer
     .expect_err("operator-name column must be refused");
     assert_eq!(err_op.code, RefusalCode::Residency303.as_str());
 
+    // Fresh-eyes regression 1: Reconciled statement with 92% (both formulas match [91.5, 92.5])
+    // must emit StateIvUnresolved with reconciled_assertion_only=true (never silently pick Mass).
+    let csv_rec_ambig = concat!(
+        "PERIOD,STREAM,DRY_TONNES,SPECIES,GRADE_PCT,METHOD,STATED_RECOVERY_PCT,STATED_METHOD,PHYSICAL_START_NS,PHYSICAL_END_NS,COLLECTION_NS,AVAILABILITY_NS\n",
+        "2026-01,Feed,2000000,CuT,0.60,Reconciled,92,Reconciled,1000,2000,2000,3000\n",
+        "2026-01,Concentrate,50000,CuT,22,Reconciled,92,Reconciled,1000,2000,2000,3000\n",
+        "2026-01,Tail,1950000,CuT,0.05,Reconciled,92,Reconciled,1000,2000,2000,3000\n",
+    );
+    let m_rec = build_months_from_import(
+        &import_recovery_led_csv_from_workspace(
+            &cas,
+            &root,
+            RecoveryLedFamily::MetBalanceMonth,
+            csv_rec_ambig.as_bytes(),
+            PersonalColumnPolicy::Refuse,
+        )
+        .unwrap(),
+    );
+    let v_rec = evaluate_month_parity(&m_rec[0]).unwrap();
+    assert!(v_rec.reconciled_assertion_only);
+    assert!(matches!(v_rec.state, ParityState::StateIvUnresolved { .. }));
+
+    // Fresh-eyes regression 2: Single-sided negative wet_tonnes or moisture >= 1 refuses FMINE-REF-109.
+    let mut bad_wet = m_rec[0].clone();
+    bad_wet.streams[0].wet_tonnes = Some(ExactQty::from_integer(-10));
+    bad_wet.streams[0].moisture_fraction = None;
+    assert_eq!(
+        evaluate_month_parity(&bad_wet).unwrap_err().code,
+        RefusalCode::OutsidePhysicalDomain109.as_str()
+    );
+    let mut bad_moist = m_rec[0].clone();
+    bad_moist.streams[0].wet_tonnes = None;
+    bad_moist.streams[0].moisture_fraction = Some(ExactQty::from_integer(1));
+    assert_eq!(
+        evaluate_month_parity(&bad_moist).unwrap_err().code,
+        RefusalCode::OutsidePhysicalDomain109.as_str()
+    );
+
+    // Fresh-eyes regression 3: table_digest distinguishes different discrepancy certificates and
+    // different feed/conc/tail metal totals even when unaccounted_t and state code match.
+    let mut m_scaled = build_months_from_import(
+        &import_recovery_led_csv_from_workspace(
+            &cas,
+            &root,
+            RecoveryLedFamily::MetBalanceMonth,
+            csv_swapped.as_bytes(),
+            PersonalColumnPolicy::Refuse,
+        )
+        .unwrap(),
+    );
+    let t_swap_1 = evaluate_parity_table(&m_scaled).unwrap();
+    m_scaled[0].streams[0].dry_tonnes = ExactQty::from_integer(4_000_000);
+    m_scaled[0].streams[1].dry_tonnes = ExactQty::from_integer(100_000);
+    m_scaled[0].streams[2].dry_tonnes = ExactQty::from_integer(3_900_000);
+    let t_swap_2 = evaluate_parity_table(&m_scaled).unwrap();
+    assert_ne!(t_swap_1.table_digest, t_swap_2.table_digest);
+
     let _ = std::fs::remove_dir_all(&cas);
 }
