@@ -388,3 +388,274 @@ fn synthetic_overlay_reviewed_patch_round_trip_and_all_planted_negatives() {
         RefusalCode::MissingHumanToken304.as_str()
     );
 }
+
+#[test]
+fn xtask_check_overlay_patch_cli_loader_residency_and_taint_gate_e2e() {
+    use std::fs;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use xtask::overlay::{
+        OverlayCheckOutcome, check_overlay_patch_files, parse_check_overlay_args,
+    };
+
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    struct TempDir(PathBuf);
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let dir = std::env::temp_dir().join(format!(
+        "fmine-xtask-overlay-cli-{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("mkdir");
+    let _guard = TempDir(dir.clone());
+
+    let core_rev = "4f8a12bc9e7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b";
+    let manifest_toml = format!(
+        r#"schema = "fmine.site-overlay.v1"
+overlay_id = "ovl-zm-synth-01"
+site_id = "site-zm-synth"
+origin_country = "ZM"
+pinned_core_revision = "{core_rev}"
+
+[[registry_file]]
+path = "registries/site_profile.toml"
+
+[[fitted_constant]]
+name = "plant_head_bias_pct"
+raw_value = "91.15"
+unit = "percent"
+
+[[deny_identifier]]
+value = "ChibulumaWest"
+
+[[reviewer]]
+id = "issuer.reviewer.zm"
+"#
+    );
+    let clean_patch = concat!(
+        "diff --git a/crates/fmine-plant/src/guard.rs b/crates/fmine-plant/src/guard.rs\n",
+        "--- a/crates/fmine-plant/src/guard.rs\n",
+        "+++ b/crates/fmine-plant/src/guard.rs\n",
+        "@@ -1,2 +1,4 @@\n",
+        " pub fn check(c: i128, t: i128) -> Option<i128> {\n",
+        "-    Some(c - t)\n",
+        "+    let d = c.checked_sub(t)?;\n",
+        "+    (d != 0).then_some(d)\n",
+        " }\n",
+    );
+    let leak_patch = concat!(
+        "diff --git a/crates/fmine-plant/src/guard.rs b/crates/fmine-plant/src/guard.rs\n",
+        "--- a/crates/fmine-plant/src/guard.rs\n",
+        "+++ b/crates/fmine-plant/src/guard.rs\n",
+        "@@ -1,2 +1,3 @@\n",
+        " pub fn check(c: i128, t: i128) -> Option<i128> {\n",
+        "+    const BIAS: f64 = .9115;\n",
+        "     Some(c - t)\n",
+        " }\n",
+    );
+    let smuggle_patch = concat!(
+        "diff --git a/crates/fmine-plant/src/deleted.rs b/crates/fmine-plant/src/deleted.rs\n",
+        "--- a/crates/fmine-plant/src/deleted.rs\n",
+        "+++ /dev/null\n",
+        "@@ -1,1 +0,0 @@\n",
+        "-pub fn gone() {}\n",
+        "+const SMUGGLED: f64 = 0.9115;\n",
+    );
+
+    let clean_digest = sha256(clean_patch.as_bytes()).to_hex();
+    let leak_digest = sha256(leak_patch.as_bytes()).to_hex();
+    let smuggle_digest = sha256(smuggle_patch.as_bytes()).to_hex();
+
+    let approvals_toml = format!(
+        r#"schema = "fmine.overlay-approvals.v1"
+
+[[approval]]
+approval_id = "APR-CLEAN"
+reviewer_id = "issuer.reviewer.zm"
+overlay_id = "ovl-zm-synth-01"
+core_revision = "{core_rev}"
+patch_digest = "{clean_digest}"
+approved_at_utc = "2026-12-02T10:00:00Z"
+revoked = "false"
+
+[[approval]]
+approval_id = "APR-REVOKED"
+reviewer_id = "issuer.reviewer.zm"
+overlay_id = "ovl-zm-synth-01"
+core_revision = "{core_rev}"
+patch_digest = "{clean_digest}"
+approved_at_utc = "2026-12-02T10:01:00Z"
+revoked = "true"
+
+[[approval]]
+approval_id = "APR-LEAK"
+reviewer_id = "issuer.reviewer.zm"
+overlay_id = "ovl-zm-synth-01"
+core_revision = "{core_rev}"
+patch_digest = "{leak_digest}"
+approved_at_utc = "2026-12-02T10:02:00Z"
+
+[[approval]]
+approval_id = "APR-SMUGGLE"
+reviewer_id = "issuer.reviewer.zm"
+overlay_id = "ovl-zm-synth-01"
+core_revision = "{core_rev}"
+patch_digest = "{smuggle_digest}"
+approved_at_utc = "2026-12-02T10:03:00Z"
+"#
+    );
+
+    let manifest_p = dir.join("overlay.toml");
+    let approvals_p = dir.join("approvals.toml");
+    let clean_p = dir.join("clean.diff");
+    let leak_p = dir.join("leak.diff");
+    let smuggle_p = dir.join("smuggle.diff");
+    fs::write(&manifest_p, &manifest_toml).unwrap();
+    fs::write(&approvals_p, &approvals_toml).unwrap();
+    fs::write(&clean_p, clean_patch).unwrap();
+    fs::write(&leak_p, leak_patch).unwrap();
+    fs::write(&smuggle_p, smuggle_patch).unwrap();
+
+    let root = workspace_root();
+    let run = |extra: &[&str]| {
+        let mut argv = vec![
+            "--manifest".to_string(),
+            manifest_p.to_str().unwrap().to_string(),
+            "--approvals".to_string(),
+            approvals_p.to_str().unwrap().to_string(),
+        ];
+        argv.extend(extra.iter().map(|s| (*s).to_string()));
+        let parsed = parse_check_overlay_args(&argv).expect("valid args");
+        check_overlay_patch_files(&root, &parsed)
+    };
+
+    // 1. Clean patch hosted in-country (ZM) with valid approval passes cleanly.
+    let ok = run(&[
+        "--patch",
+        clean_p.to_str().unwrap(),
+        "--approval-id",
+        "APR-CLEAN",
+        "--host-country",
+        "ZM",
+        "--json",
+    ])
+    .expect("residency and parse pass");
+    match ok {
+        OverlayCheckOutcome::Approved(handoff) => {
+            assert_eq!(handoff.approval_id(), "APR-CLEAN");
+            assert_eq!(handoff.patch_digest(), clean_digest);
+            assert!(handoff.audit_json().contains("\"approved\":true"));
+        }
+        OverlayCheckOutcome::Rejected(r) => panic!("expected approval, got {r:?}"),
+    }
+
+    // 2. Zambia DPA s.70 cross-border personal-data host (US) refuses with FMINE-REF-303.
+    let res_err = run(&[
+        "--patch",
+        clean_p.to_str().unwrap(),
+        "--approval-id",
+        "APR-CLEAN",
+        "--host-country",
+        "US",
+    ])
+    .expect_err("ZM personal data on US host must refuse");
+    assert_eq!(res_err.code, "FMINE-REF-303");
+    assert!(
+        res_err
+            .to_json_line()
+            .contains("\"code\":\"FMINE-REF-303\"")
+    );
+
+    // 3. Revoked approval refuses with FMINE-REF-304.
+    let rev = run(&[
+        "--patch",
+        clean_p.to_str().unwrap(),
+        "--approval-id",
+        "APR-REVOKED",
+    ])
+    .expect("parse ok");
+    match rev {
+        OverlayCheckOutcome::Rejected(rep) => {
+            assert!(!rep.approved);
+            assert_eq!(rep.findings[0].refusal.code, "FMINE-REF-304");
+        }
+        OverlayCheckOutcome::Approved(_) => panic!("revoked approval must reject"),
+    }
+
+    // 4. Leading-dot fitted constant (.9115) refuses with FMINE-REF-301 naming line 2.
+    let leak = run(&[
+        "--patch",
+        leak_p.to_str().unwrap(),
+        "--approval-id",
+        "APR-LEAK",
+    ])
+    .expect("parse ok");
+    match leak {
+        OverlayCheckOutcome::Rejected(rep) => {
+            assert!(rep.findings.iter().any(|f| {
+                f.line == 2
+                    && f.refusal.code == "FMINE-REF-301"
+                    && matches!(f.kind, TaintFindingKind::FittedConstantLeak { .. })
+            }));
+        }
+        OverlayCheckOutcome::Approved(_) => panic!("fitted constant leak must reject"),
+    }
+
+    // 5. +++ /dev/null added-line smuggling refuses with FMINE-REF-505.
+    let smug = run(&[
+        "--patch",
+        smuggle_p.to_str().unwrap(),
+        "--approval-id",
+        "APR-SMUGGLE",
+    ])
+    .expect("parse ok");
+    match smug {
+        OverlayCheckOutcome::Rejected(rep) => {
+            assert!(rep.findings.iter().any(|f| {
+                f.refusal.code == "FMINE-REF-505"
+                    && matches!(f.kind, TaintFindingKind::MalformedPatch { .. })
+            }));
+        }
+        OverlayCheckOutcome::Approved(_) => panic!("dev/null smuggling must reject"),
+    }
+
+    // 6. Unknown TOML field fails closed with FMINE-REF-109.
+    let bad_manifest_p = dir.join("bad_overlay.toml");
+    fs::write(
+        &bad_manifest_p,
+        format!("{manifest_toml}\nunknown_extra_key = \"oops\"\n"),
+    )
+    .unwrap();
+    let parsed_bad = parse_check_overlay_args(&[
+        "--manifest".into(),
+        bad_manifest_p.to_str().unwrap().into(),
+        "--approvals".into(),
+        approvals_p.to_str().unwrap().into(),
+        "--patch".into(),
+        clean_p.to_str().unwrap().into(),
+    ])
+    .unwrap();
+    let bad_err = check_overlay_patch_files(&root, &parsed_bad).expect_err("unknown key refuses");
+    assert_eq!(bad_err.code, "FMINE-REF-109");
+
+    // 7. Residency flags (--data-class / --instrument) without --host-country fail closed.
+    let orphan_res_err = parse_check_overlay_args(&[
+        "--manifest".into(),
+        manifest_p.to_str().unwrap().into(),
+        "--approvals".into(),
+        approvals_p.to_str().unwrap().into(),
+        "--patch".into(),
+        clean_p.to_str().unwrap().into(),
+        "--data-class".into(),
+        "production".into(),
+    ])
+    .expect_err("--data-class without --host-country must fail closed");
+    assert!(
+        orphan_res_err.contains("--host-country"),
+        "{orphan_res_err}"
+    );
+}

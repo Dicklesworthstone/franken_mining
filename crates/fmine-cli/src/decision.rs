@@ -12,6 +12,7 @@ use crate::{Envelope, NextAction, json_string, worksheet_input};
 pub(crate) mod coverage;
 pub mod journal;
 pub mod production;
+pub(crate) mod scheme;
 
 pub(crate) const ROBOT_DOCS_JSON: &str = concat!(
     "{\"schema\":\"fmine.decision-model.v1\",\"mode\":\"declared_model_comparison\",",

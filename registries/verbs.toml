@@ -679,3 +679,9 @@ path = "plant met-import"
 subsystem = "Crucible"
 mutates_authority = false
 description = "Quarantine recovery-led metallurgical balance, sampler, assay, shipment and feed-tag CSVs into FMT-CAS-1 and recompute exact monthly recovery parity on printed rounding intervals"
+
+[[verb]]
+path = "decide scheme"
+subsystem = "Helm"
+mutates_authority = false
+description = "Evaluate exact piecewise compensation-formula exposure over admitted metric definitions and rounding intervals with zero personal data and G-HELM-1 safety-gate refusal"

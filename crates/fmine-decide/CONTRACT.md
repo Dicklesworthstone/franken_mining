@@ -476,14 +476,18 @@ bound card. `CoverageBoundsBatch::to_ndjson_events` emits `geomet_bound` per dom
 DESIGN (`BD-353`, `bd-dvp6`, plan §3 & §23.6, `BS-COD-02`, `E605–E608`): `bounds::scheme::{SchemeSpec,
 SchemeComponent, MetricRef, AdjustmentPolicy, MetricDirection, ThresholdOp, PayoutSchedule, StepTier,
 LinearKnot, AdmittedMetricBranch, SchemeEvalInput, ImagePiece, ImageSet, SchemeDisposition,
-SchemeEvaluation, evaluate_scheme_exposure, public_circular_2026_aisc_ambiguity_spec}` computes the
+SchemeEvaluation, evaluate_scheme_exposure, public_circular_2026_aisc_ambiguity_spec}` and
+`bounds::scheme::worksheet::{SCHEMA, MAX_BYTES, ROBOT_DOCS_JSON, parse_exact_rat, parse_worksheet,
+evaluate_worksheet, evaluate_public_circular_2026, evaluation_to_json, evaluation_to_markdown}` compute the
 exact finite union of points and closed rational intervals achieved by a piecewise-constant (`Step`)
 or piecewise-linear compensation-scheme formula over admitted metric definitions and rounding intervals.
 Distinct definition branches stay separate and combine across components by exact Minkowski sum; ranges
 straddling thresholds are never collapsed to midpoints. Wrong metric vintages refuse (`FMINE-REF-502`),
-safety gates refuse (`G-HELM-1`, `FMINE-REF-109`), and undisclosed adjustment bridges (`AdjustmentPolicy::Unresolved`,
-such as FY2025 AISC `$1,637 -> $1,423`, `E608`) emit `SchemeDisposition::AmbiguityWarning` naming the
-missing clause without printing a factor. Zero personal-data fields exist in any spec or output.
+safety gates refuse (`G-HELM-1`, `FMINE-REF-109`), personal-data keys refuse (`FMINE-REF-303`), and
+undisclosed adjustment bridges (`AdjustmentPolicy::Unresolved`, such as FY2025 AISC `$1,637 -> $1,423`,
+`E608`) emit `SchemeDisposition::AmbiguityWarning` naming the missing clause without printing a factor.
+Zero personal-data fields exist in any spec or output. The CLI entry point is
+`fmine decide scheme (--input <scheme.toml> | --public-circular-2026) [--json|--format markdown]`.
 
 The CLI entry point is `fmine decide recovery-bounds <model-file> [--json|--format markdown]`.
 `crates/xtask/tests/recovery_bounds.rs` independently checks endpoint arithmetic with Python Fraction,

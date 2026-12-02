@@ -13,6 +13,7 @@ pub mod kernels;
 pub mod lifts;
 pub mod loc;
 pub mod oracle;
+pub mod overlay;
 pub mod refclass;
 pub mod refusals;
 pub mod sbom;

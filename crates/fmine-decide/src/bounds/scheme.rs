@@ -17,6 +17,8 @@ use fmine_core::hash::blake3_hash;
 use fmine_evidence::{Refusal, RefusalCode};
 use fmine_numerics::exact_feas::Rat;
 
+pub mod worksheet;
+
 const ZERO: Rat = Rat::from_integer(0);
 const ONE: Rat = Rat::from_integer(1);
 

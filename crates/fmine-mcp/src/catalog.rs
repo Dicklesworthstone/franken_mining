@@ -565,6 +565,7 @@ fn base_cluster_for_verb(row: &VerbRow) -> String {
                     | "plant reconcile-raw"
                     | "plant flowsheet"
                     | "plant transfer"
+                    | "plant met-import"
             ) {
                 "crucible_balance".to_string()
             } else {
@@ -574,6 +575,14 @@ fn base_cluster_for_verb(row: &VerbRow) -> String {
         "Helm" => {
             if p.starts_with("decide journal ") {
                 "helm_journal".to_string()
+            } else if matches!(
+                p,
+                "decide recovery-bounds"
+                    | "decide coverage-bounds"
+                    | "decide scheme"
+                    | "check developer-npv"
+            ) {
+                "helm_bounds".to_string()
             } else {
                 "helm_decisions".to_string()
             }

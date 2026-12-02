@@ -14,7 +14,7 @@ The T-layer verifier of the workspace (GATE-LAYERS-00, BD-015). `check-all` chec
 - **Layer:** T
 - **Subsystem:** Testpit
 - **LOC budget:** not budgeted (dev-only tool; no row in registries/loc_budget.toml)
-- **Allowed Module Families:** `["loc", "layers", "deps", "caps", "lifts", "scope", "claims", "det", "kernels", "oracle", "forecast", "refclass", "refusals", "verbs", "int_as", "beads", "contracts", "sbom"]`
+- **Allowed Module Families:** `["loc", "layers", "deps", "caps", "lifts", "scope", "claims", "det", "kernels", "oracle", "forecast", "refclass", "refusals", "verbs", "int_as", "beads", "contracts", "sbom", "overlay"]`
 
 ## 2. Inputs
 - **The tree.** Member `Cargo.toml` files, `crates/**/*.rs` and `crates/*/CONTRACT.md`. Also:
@@ -34,6 +34,7 @@ The T-layer verifier of the workspace (GATE-LAYERS-00, BD-015). `check-all` chec
   - `fmine-io`, for the shared offline RFC 3161 verifier (`fmine_io::forecast::timestamp`);
   - `fmine-public`, for the label-anchored Mine Stats reader that `forecast-baseline` and `forecast-record-score` use;
   - `fmine-claim`, for `refclass::check_refclass` (`GATE-PLUMB-E4`);
+  - `fmine-authz`, for `overlay::check_overlay_patch_files` (`check-overlay-patch`, `bd-ou9p`);
   - `fmine-core` and `fmine-time`.
 - **Root.** The workspace is the checkout xtask was built from (`CARGO_MANIFEST_DIR`'s grandparent), not the current directory.
 
@@ -81,7 +82,7 @@ Exit 2, naming each finding. The findings are:
 - a `franken-stack.lock` id set that differs from plan Appendix F.1 (BD-326.S1);
 - the refusal, lift, bead and contract rules under Public API.
 
-No `FMINE-REF-nnn` code is emitted: `check-refusals` checks those codes, it does not raise them.
+Except for `check-overlay-patch` (which surfaces `fmine-authz` and strict TOML loader refusals `FMINE-REF-109`, `FMINE-REF-208`, `FMINE-REF-301`, `FMINE-REF-303`, `FMINE-REF-304`, `FMINE-REF-505`, `FMINE-REF-506` as human text on stderr or single-line JSON on stdout under `--json`), no `FMINE-REF-nnn` code is emitted: `check-refusals` checks those codes, it does not raise them.
 
 ## 6. Determinism class
 Undeclared: `xtask check-det` requires a header only in the K and E layers. A check's result depends on the tree and, for `check-amend`, `check-lift-drift`, `check-lifts --upstream` and `forecast-rules-order`, on git history. Source files (`collect_rs_files`) and source registries are visited in sorted path order. `capture-fixture` records today's UTC date and the host's `<arch>-<os>`. `sbom` writes no timestamp or serial number, sorts its components and edges, and writes paths relative to the root, so its bytes depend only on the closure, `Cargo.lock`, `rust-toolchain.toml` and the binary (`rendering_is_cyclonedx_and_independent_of_lock_order`).
@@ -255,6 +256,7 @@ Not applicable: no Claims are emitted.
 - `forecast::rules_order` (BD-334.S2; command `forecast-rules-order`): the commit adding `forecasts/fy2026/rules.toml` is a strict ancestor of every commit touching `forecasts/fy2026/forecasts.csv`. It refuses a shallow clone, whose history cannot show the order.
 - `kernels::{check_kernels, parse_kernels_toml, KernelRow, KernelCheckReport}` (`PO-NUM-3`, `bd-dm2z`; command `check-kernels`, run by `check-all`): validates `registries/kernels.toml`, verifies K/E `//! Determinism:` header agreement and referenced regression test existence, and refuses any unlisted `std::thread::` kernel in S0/K/E library code.
 - `refclass::{check_refclass, RefClassCheckReport}` (`GATE-PLUMB-E4`, `bd-050`; command `check-refclass`, run by `check-all`): validates `registries/refclass.toml` via `fmine_claim::refclass::RefClassRegistry::parse` and verifies the baseline verified `REFCLASS-CAPEX-GREENFIELD` row.
+- `overlay::{parse_overlay_manifest_toml, parse_approval_register_toml, parse_check_overlay_args, check_overlay_patch_files, CheckOverlayArgs, OverlayCheckOutcome, OverlayGateError}` (`bd-ou9p`; command `check-overlay-patch --manifest <overlay.toml> --approvals <approvals.toml> --patch <patch.diff> [--approval-id <id>] [--host-country <CC>] [--data-class <class>] [--instrument <id>]... [--json]`): strictly parses an overlay manifest and approval register (refusing unknown keys with `FMINE-REF-109`), enforces `registries/residency.toml` when `--host-country` is given (defaulting to `DataClass::Personal`, refusing illegal transfers with `FMINE-REF-303`), and runs `fmine_authz::overlay::prepare_public_handoff` to verify approval status (`FMINE-REF-304`), patch diff structure (`FMINE-REF-505`), and zero site-taint/secret leaks (`FMINE-REF-301`). Writes nothing.
 
 ## 12. Proof obligations
 - GATE-PLUMB-E4 (reference-class registry schema and completeness): `refclass::check_refclass`. Tests: `test_workspace_refclass_registry_passes_gate_plumb_e4`, `test_seeded_broken_refclass_registry_fails`.

@@ -323,6 +323,58 @@ fn main() -> ExitCode {
                 ExitCode::from(2)
             }
         },
+        "check-overlay-patch" => match xtask::overlay::parse_check_overlay_args(&args[1..]) {
+            Ok(parsed) => match xtask::overlay::check_overlay_patch_files(&root, &parsed) {
+                Ok(xtask::overlay::OverlayCheckOutcome::Approved(handoff)) => {
+                    if parsed.json {
+                        println!("{}", handoff.audit_json());
+                    } else {
+                        println!(
+                            "check-overlay-patch: PASS approval={} patch_digest={} core_revision={}",
+                            handoff.approval_id(),
+                            handoff.patch_digest(),
+                            handoff.core_revision()
+                        );
+                    }
+                    ExitCode::SUCCESS
+                }
+                Ok(xtask::overlay::OverlayCheckOutcome::Rejected(report)) => {
+                    if parsed.json {
+                        println!("{}", report.to_json_line());
+                    } else {
+                        eprintln!(
+                            "check-overlay-patch: REFUSED {} finding(s) for overlay={} patch_digest={}",
+                            report.findings.len(),
+                            report.overlay_id,
+                            report.patch_digest
+                        );
+                        for f in &report.findings {
+                            eprintln!(
+                                "  {}:{} [{}] {}: {}",
+                                f.file,
+                                f.line,
+                                f.refusal.code,
+                                f.kind.tag(),
+                                f.refusal.what
+                            );
+                        }
+                    }
+                    ExitCode::from(2)
+                }
+                Err(err) => {
+                    if parsed.json {
+                        println!("{}", err.to_json_line());
+                    } else {
+                        eprintln!("ERROR [check-overlay-patch]: {err}");
+                    }
+                    ExitCode::from(2)
+                }
+            },
+            Err(msg) => {
+                eprintln!("{msg}");
+                ExitCode::from(2)
+            }
+        },
         "check-all" => match xtask::check_all(&root) {
             Ok(report) => {
                 println!(

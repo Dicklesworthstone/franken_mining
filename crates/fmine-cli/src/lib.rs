@@ -154,6 +154,8 @@ pub enum CliCommand {
         coverage: PathBuf,
         input: PathBuf,
     },
+    /// Evaluate exact piecewise compensation-formula exposure (`BD-353`, zero personal data).
+    DecideScheme(decision::scheme::Command),
     /// Construct affordable static project bundles on shared declared scenarios (BD-229).
     CapitalProgram {
         model: PathBuf,
@@ -660,6 +662,7 @@ fn verb_hint(args: &[String]) -> &'static str {
                         "hindcast" => return "decide hindcast",
                         "recovery-bounds" => return "decide recovery-bounds",
                         "coverage-bounds" => return decision::coverage::VERB,
+                        "scheme" => return decision::scheme::VERB,
                         _ => return "decide card",
                     }
                 }
@@ -1357,6 +1360,7 @@ pub fn parse_args(
             | "decide investment"
             | "decide hindcast"
             | decision::coverage::VERB
+            | decision::scheme::VERB
             | capital::drill_release::VERB
             | capital::npv_replay::VERB
             | citation_check::VERB
@@ -1414,6 +1418,7 @@ pub fn parse_args(
                 let (coverage, input) = decision::coverage::parse(&words)?;
                 CliCommand::CoverageBounds { coverage, input }
             }
+            decision::scheme::VERB => CliCommand::DecideScheme(decision::scheme::parse(&words)?),
             screen_target::VERB => screen_target::parse(&words)?,
             citation_check::VERB => citation_check::parse(&words)?,
             capital::drill_release::VERB | capital::npv_replay::VERB => match words.as_slice() {
@@ -2596,6 +2601,7 @@ pub fn execute_command(cmd: &CliCommand, workspace_root: &Path) -> Envelope {
         CliCommand::CoverageBounds { coverage, input } => {
             decision::coverage::execute(coverage, input, workspace_root)
         }
+        CliCommand::DecideScheme(command) => decision::scheme::execute(command, workspace_root),
         CliCommand::CapitalProgram { model } => capital::execute(model, workspace_root, false),
         CliCommand::CapitalProgramBrief { model } => capital::execute(model, workspace_root, true),
         CliCommand::CapitalHindcast(command) => capital::hindcast::execute(command, workspace_root),
@@ -3022,6 +3028,7 @@ pub fn execute_command(cmd: &CliCommand, workspace_root: &Path) -> Envelope {
                 decision_journal::ASSESS_USAGE,
                 "decide recovery-bounds <model-file>",
                 decision::coverage::USAGE,
+                decision::scheme::USAGE,
                 capital::USAGE,
                 "assure public --issuer <issuer> [--through YYYYQn]",
                 "assure public --synthetic",
@@ -3207,6 +3214,8 @@ pub fn execute_command(cmd: &CliCommand, workspace_root: &Path) -> Envelope {
             payload.push_str(plant::COVERAGE_DOCS_JSON);
             payload.push_str(",\"coverage_bounds\":");
             payload.push_str(decision::coverage::ROBOT_DOCS_JSON);
+            payload.push_str(",\"scheme_exposure\":");
+            payload.push_str(decision::scheme::ROBOT_DOCS_JSON);
             payload.push_str(",\"plant_recovery_audit\":");
             payload.push_str(plant::CALIBRATION_DOCS_JSON);
             payload.push_str(",\"plant_sampler_audit\":");
