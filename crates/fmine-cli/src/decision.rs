@@ -9,6 +9,7 @@ use fmine_evidence::Refusal;
 
 use crate::{Envelope, NextAction, json_string, worksheet_input};
 
+pub(crate) mod coverage;
 pub mod journal;
 pub mod production;
 

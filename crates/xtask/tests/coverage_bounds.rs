@@ -1,0 +1,265 @@
+//! SYNTHETIC source-to-command checks of the SMU coverage decision adapter.
+
+#![allow(clippy::expect_used)]
+
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use fmine_cli::{Envelope, invoke, run};
+use fmine_core::hash::sha256;
+use fmine_io::omf::json::{self, Json};
+
+const COVERAGE: &str = include_str!("../../../tests/plant/geomet_coverage.toml");
+const POLICY: &str = include_str!("../../../tests/decisions/geomet_coverage_bounds.toml");
+static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+fn checked(root: &Path, args: &[&str]) -> Envelope {
+    invoke(
+        &args
+            .iter()
+            .map(|word| (*word).to_owned())
+            .collect::<Vec<_>>(),
+        root,
+    )
+    .0
+}
+
+fn execute(coverage: &str, policy: &str) -> Envelope {
+    let root = std::env::temp_dir().join(format!(
+        "fmine-coverage-bounds-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&root).expect("fixture workspace");
+    std::fs::write(root.join("coverage.toml"), coverage).expect("coverage worksheet");
+    std::fs::write(root.join("policy.toml"), policy).expect("policy worksheet");
+    let envelope = checked(
+        &root,
+        &[
+            "decide",
+            "coverage-bounds",
+            "--coverage",
+            "coverage.toml",
+            "--input",
+            "policy.toml",
+        ],
+    );
+    let reordered = checked(
+        &root,
+        &[
+            "decide",
+            "coverage-bounds",
+            "--input",
+            "policy.toml",
+            "--coverage",
+            "coverage.toml",
+        ],
+    );
+    assert_eq!(reordered, envelope);
+    envelope
+}
+
+fn get<'a>(value: &'a Json, path: &[&str]) -> &'a Json {
+    path.iter()
+        .fold(value, |value, key| value.get(key).expect(key))
+}
+
+fn report(envelope: &Envelope) -> Json {
+    assert_eq!(envelope.exit_code, 0, "{}", envelope.to_json());
+    json::parse(envelope.payload_json.as_bytes()).expect("valid payload JSON")
+}
+
+fn card_result(value: &Json) -> &Json {
+    get(value, &["card", "result", "value"])
+}
+
+#[test]
+fn coverage_reproduces_the_tonne_trap_and_retains_both_sources() {
+    let envelope = execute(COVERAGE, POLICY);
+    let payload = report(&envelope);
+    let result = card_result(&payload);
+    assert_eq!(
+        get(result, &["untested_metal_fraction", "lower"]).as_str(),
+        Some("3/7")
+    );
+    assert_eq!(
+        get(result, &["untested_metal_fraction", "upper"]).as_str(),
+        Some("3/7")
+    );
+    assert_eq!(get(result, &["recovery", "lower"]).as_str(), Some("24/35"));
+    assert_eq!(get(result, &["recovery", "upper"]).as_str(), Some("9/10"));
+    assert_eq!(get(result, &["stability"]).as_str(), Some("unstable"));
+    assert_eq!(
+        get(result, &["proceed_condition", "value"]).as_str(),
+        Some("47/60")
+    );
+    assert_eq!(
+        get(result, &["stop_condition", "comparison"]).as_str(),
+        Some("<")
+    );
+    assert_eq!(
+        get(result, &["stop_condition", "value"]).as_str(),
+        Some("47/60")
+    );
+    assert_eq!(
+        get(&payload, &["coverage", "submitted_worksheet"]).as_str(),
+        Some(COVERAGE)
+    );
+    assert_eq!(get(&payload, &["submitted_policy"]).as_str(), Some(POLICY));
+    for (path, text) in [
+        (vec!["coverage", "source", "sha256"], COVERAGE),
+        (vec!["policy_source", "sha256"], POLICY),
+    ] {
+        let digest = sha256(text.as_bytes()).to_hex();
+        assert_eq!(get(&payload, &path).as_str(), Some(digest.as_str()));
+        assert!(
+            get(&payload, &["card", "inputs", "anchors"])
+                .as_array()
+                .expect("input anchors")
+                .iter()
+                .any(|anchor| get(anchor, &["sha256"]).as_str() == Some(digest.as_str()))
+        );
+    }
+    assert_eq!(
+        get(&payload, &["card", "disclosure_eligible"]).as_bool(),
+        Some(false)
+    );
+    assert!(
+        envelope
+            .rendered_markdown
+            .as_ref()
+            .expect("decision brief")
+            .contains("47/60")
+    );
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let direct = report(&checked(
+        &root,
+        &[
+            "decide",
+            "recovery-bounds",
+            "tests/decisions/untested_ore_tonnes.toml",
+        ],
+    ));
+    assert_eq!(result, get(&direct, &["card", "result", "value"]));
+}
+
+#[test]
+fn same_origin_and_uncovered_testwork_do_not_tighten_the_card() {
+    let original = report(&execute(COVERAGE, POLICY));
+    let policy = format!(
+        "{POLICY}\n[[testwork]]\norigin_id = \"core-01\"\nlower = \"9/10\"\nupper = \"9/10\"\navailable_ns = 200\n\n[[testwork]]\norigin_id = \"core-02\"\nlower = \"0\"\nupper = \"0.1\"\navailable_ns = 180\n"
+    );
+    let duplicated = report(&execute(COVERAGE, &policy));
+    assert_eq!(get(&duplicated, &["canonical_test_origins"]).u64(), Some(1));
+    assert_eq!(card_result(&original), card_result(&duplicated));
+    assert_ne!(
+        get(&original, &["policy_source"]),
+        get(&duplicated, &["policy_source"])
+    );
+}
+
+#[test]
+fn decisive_threshold_distinguishes_equality_from_a_strict_miss() {
+    for (from, to, expected) in [
+        (
+            "untested_lower = \"0.4\"",
+            "untested_lower = \"47/60\"",
+            "stable_proceed",
+        ),
+        (
+            "untested_upper = \"0.9\"",
+            "untested_upper = \"47/60\"",
+            "unstable",
+        ),
+        (
+            "untested_upper = \"0.9\"",
+            "untested_upper = \"0.78\"",
+            "stable_stop",
+        ),
+    ] {
+        let policy = POLICY.replace(from, to);
+        assert_ne!(policy, POLICY);
+        let payload = report(&execute(COVERAGE, &policy));
+        assert_eq!(
+            get(card_result(&payload), &["stability"]).as_str(),
+            Some(expected)
+        );
+    }
+}
+
+#[test]
+fn mismatched_scope_missing_testwork_and_interactions_refuse() {
+    for (from, to, code) in [
+        (
+            "coverage_revision = \"v1\"",
+            "coverage_revision = \"v2\"",
+            "FMINE-REF-105",
+        ),
+        (
+            "domain = \"oxidized-ore\"",
+            "domain = \"fresh-ore\"",
+            "FMINE-REF-105",
+        ),
+        (
+            "route = \"synthetic-leach\"",
+            "route = \"other\"",
+            "FMINE-REF-105",
+        ),
+        ("metal = \"Au\"", "metal = \"Cu\"", "FMINE-REF-105"),
+        (
+            "origin_id = \"core-01\"",
+            "origin_id = \"unknown\"",
+            "FMINE-REF-105",
+        ),
+        (
+            "origin_id = \"core-01\"",
+            "origin_id = \"core-02\"",
+            "FMINE-REF-202",
+        ),
+        ("available_ns = 200", "available_ns = 201", "FMINE-REF-502"),
+        (
+            "threshold = \"0.85\"",
+            "threshold = \"0.85\"\nweight = \"0.2\"",
+            "FMINE-REF-107",
+        ),
+    ] {
+        let modified = POLICY.replace(from, to);
+        assert_ne!(modified, POLICY);
+        let refusal = execute(COVERAGE, &modified).refusal.expect("typed refusal");
+        assert_eq!(refusal.code, code, "{}", refusal.what);
+    }
+    let interactions = format!("{COVERAGE}\n[[interaction]]\nkind = \"blend-cyanide-demand\"\n");
+    let refusal = execute(&interactions, POLICY)
+        .refusal
+        .expect("additivity refusal");
+    assert_eq!(refusal.code, "FMINE-REF-103");
+    assert!(refusal.what.contains("blend-cyanide-demand"));
+}
+
+#[test]
+fn command_rejects_duplicate_paths_and_registers_a_read_only_verb() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let args = [
+        "decide",
+        "coverage-bounds",
+        "--coverage",
+        "first",
+        "--coverage",
+        "other",
+    ]
+    .map(str::to_owned);
+    let (payload, code) = run(&args, &root);
+    assert_eq!(code, 2, "{payload}");
+    assert!(payload.contains(r#""verb":"decide coverage-bounds""#));
+    let docs = report(&checked(&root, &["robot-docs"]));
+    assert_eq!(
+        get(&docs, &["coverage_bounds", "schema"]).as_str(),
+        Some("fmine.coverage-bounds.v1")
+    );
+    let spec = fmine_cli::verb_catalog::VERB_CATALOG
+        .iter()
+        .find(|spec| spec.path == "decide coverage-bounds")
+        .expect("registered verb");
+    assert!(!spec.mutates_authority);
+}

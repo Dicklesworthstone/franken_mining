@@ -3111,6 +3111,21 @@ The tonne example supplies 80 dry tonnes at 1 g/t and 20 dry tonnes at 3 g/t. Un
 contains **3/7** of the metal, and the aggregate lower bound is **24/35**. A 20% tonne fraction would
 produce the wrong recovery bound.
 
+Use the dated SMU coverage worksheet to derive those weights directly.
+
+```bash
+fmine decide coverage-bounds --coverage tests/plant/geomet_coverage.toml \
+  --input tests/decisions/geomet_coverage_bounds.toml --format markdown
+```
+
+The synthetic policy links a recovery interval to the covered physical test origin and declares
+how that interval is assumed to transfer across tested bands. It binds the population revision,
+domain, route and element. The exact recovery interval is **[24/35, 9/10]**, so the choice at 85%
+is unstable. Under the declared model, an untested recovery lower bound of at least **47/60**
+makes proceed stable. An upper bound strictly below **47/60** makes stop stable. The command
+retains both worksheets and their digests. Missing tested recovery, testwork after the coverage
+cut, and declared blending interactions refuse the decision.
+
 For a shift feed assembled from stockpiles or deliveries, enter one `[[parcel]]` per disjoint lot.
 Give each lot an ID, a tested or untested role, dry metric tonnes and grade in grams per dry tonne,
 each quantity with its lower and upper bound. The card compares the full feed with holding back each

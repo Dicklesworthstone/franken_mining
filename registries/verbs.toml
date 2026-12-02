@@ -51,6 +51,12 @@ mutates_authority = false
 description = "Bound additive recovery of tested and untested ore exactly, retaining metal weights, stable threshold decisions and decisive test conditions"
 
 [[verb]]
+path = "decide coverage-bounds"
+subsystem = "Helm"
+mutates_authority = false
+description = "Use dated SMU coverage and testwork to derive contained-metal weights and exact recovery decision bounds"
+
+[[verb]]
 path = "decide program"
 subsystem = "Helm"
 mutates_authority = false

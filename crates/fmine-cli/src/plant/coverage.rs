@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use fmine_claim::{AdditivityClass, Claim, Confidentiality, Representation, SpatialSupport};
+use fmine_core::anchor::SourceAnchor;
 use fmine_evidence::{EpistemicStatus, EvidenceClass, KnowledgeState, Refusal, RefusalCode};
 use fmine_plant::cards::InputUnit;
 use fmine_plant::cards::coverage::{
@@ -24,11 +25,11 @@ pub(super) const ROBOT_DOCS_JSON: &str = r#"{"command":"plant coverage --input <
 fn invalid(what: impl Into<String>) -> Refusal {
     Refusal::new(
         RefusalCode::UndeclaredUnitBasisOrTz107,
-        format!("SMU coverage worksheet: {}", what.into()),
+        format!("SMU coverage input: {}", what.into()),
     )
 }
 
-fn fields(fields: &[TomlField], expected: &[&str], line: usize) -> Result<(), Refusal> {
+pub(crate) fn fields(fields: &[TomlField], expected: &[&str], line: usize) -> Result<(), Refusal> {
     for field in fields {
         if !expected.contains(&field.key.as_str()) {
             return Err(invalid(format!(
@@ -45,7 +46,7 @@ fn fields(fields: &[TomlField], expected: &[&str], line: usize) -> Result<(), Re
     Ok(())
 }
 
-fn text<'a>(fields: &'a [TomlField], key: &str) -> Result<&'a str, Refusal> {
+pub(crate) fn text<'a>(fields: &'a [TomlField], key: &str) -> Result<&'a str, Refusal> {
     match fields
         .iter()
         .find(|field| field.key == key)
@@ -62,7 +63,7 @@ fn text<'a>(fields: &'a [TomlField], key: &str) -> Result<&'a str, Refusal> {
     }
 }
 
-fn integer(fields: &[TomlField], key: &str) -> Result<i64, Refusal> {
+pub(crate) fn integer(fields: &[TomlField], key: &str) -> Result<i64, Refusal> {
     match fields
         .iter()
         .find(|field| field.key == key)
@@ -73,7 +74,7 @@ fn integer(fields: &[TomlField], key: &str) -> Result<i64, Refusal> {
     }
 }
 
-fn quantity(fields: &[TomlField], key: &str) -> Result<ExactQty, Refusal> {
+pub(crate) fn quantity(fields: &[TomlField], key: &str) -> Result<ExactQty, Refusal> {
     ExactQty::from_decimal_str(text(fields, key)?)
         .map_err(|_| invalid(format!("{key} requires a quoted exact decimal")))
 }
@@ -102,7 +103,39 @@ fn available(availability: i64, as_of: i64, subject: &str) -> Result<(), Refusal
     Ok(())
 }
 
-fn run(input: &Path, root: &Path) -> Result<Envelope, Refusal> {
+pub(crate) struct Worksheet {
+    pub(crate) source: SourceAnchor,
+    pub(crate) population: String,
+    pub(crate) revision: String,
+    pub(crate) route: String,
+    pub(crate) element: String,
+    pub(crate) claim: Claim<CoverageReport>,
+    submitted: String,
+    completeness_basis: String,
+    support_cm: [u32; 3],
+    submitted_test_count: usize,
+}
+
+impl Worksheet {
+    pub(crate) fn to_json(&self) -> String {
+        let [dx, dy, dz] = self.support_cm;
+        format!(
+            "{{\"schema\":\"fmine.smu-coverage-report.v1\",\"source\":{},\"submitted_worksheet\":{},\"population_id\":{},\"population_revision\":{},\"completeness_basis\":{},\"route\":{},\"element\":{},\"smu_support_cm\":[{dx},{dy},{dz}],\"submitted_test_count\":{},\"claim\":{},\"coverage\":{}}}",
+            worksheet_input::source_json(&self.source, self.submitted.len()),
+            js(&self.submitted),
+            js(&self.population),
+            js(&self.revision),
+            js(&self.completeness_basis),
+            js(&self.route),
+            js(&self.element),
+            self.submitted_test_count,
+            super::claim_json(&self.claim),
+            self.claim.value.render_json(),
+        )
+    }
+}
+
+pub(crate) fn load(input: &Path, root: &Path) -> Result<Worksheet, Refusal> {
     let (worksheet, source) =
         worksheet_input::read(&root.join(input), "SMU coverage worksheet", MAX_BYTES)?;
     let doc = parse_subset(&worksheet).map_err(|error| invalid(error.to_string()))?;
@@ -248,22 +281,18 @@ fn run(input: &Path, root: &Path) -> Result<Envelope, Refusal> {
         vec![],
         vec![source.clone()],
     );
-    let payload = format!(
-        "{{\"schema\":\"fmine.smu-coverage-report.v1\",\"source\":{},\"submitted_worksheet\":{},\"population_id\":{},\"population_revision\":{},\"completeness_basis\":{},\"route\":{},\"element\":{},\"smu_support_cm\":[{dx},{dy},{dz}],\"submitted_test_count\":{},\"claim\":{},\"coverage\":{}}}",
-        worksheet_input::source_json(&source, worksheet.len()),
-        js(&worksheet),
-        js(population),
-        js(revision),
-        js(completeness_basis),
-        js(route),
-        js(element),
-        sample_ids.len(),
-        super::claim_json(&claim),
-        claim.value.render_json(),
-    );
-    let mut envelope = Envelope::ok(VERB, payload, actions());
-    envelope.no_claim = Some(NO_CLAIM);
-    Ok(envelope)
+    Ok(Worksheet {
+        source,
+        population: population.into(),
+        revision: revision.into(),
+        route: route.into(),
+        element: element.into(),
+        claim,
+        submitted: worksheet,
+        completeness_basis: completeness_basis.into(),
+        support_cm: [dx, dy, dz],
+        submitted_test_count: sample_ids.len(),
+    })
 }
 
 fn actions() -> Vec<NextAction> {
@@ -274,5 +303,12 @@ fn actions() -> Vec<NextAction> {
 }
 
 pub(super) fn execute(input: &Path, root: &Path) -> Envelope {
-    run(input, root).unwrap_or_else(|refusal| Envelope::refused(VERB, refusal, actions()))
+    match load(input, root) {
+        Ok(worksheet) => {
+            let mut envelope = Envelope::ok(VERB, worksheet.to_json(), actions());
+            envelope.no_claim = Some(NO_CLAIM);
+            envelope
+        }
+        Err(refusal) => Envelope::refused(VERB, refusal, actions()),
+    }
 }

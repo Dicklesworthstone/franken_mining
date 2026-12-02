@@ -148,6 +148,11 @@ pub enum CliCommand {
     RecoveryBounds {
         model: PathBuf,
     },
+    /// Derive an exact recovery decision from dated SMU testwork coverage.
+    CoverageBounds {
+        coverage: PathBuf,
+        input: PathBuf,
+    },
     /// Construct affordable static project bundles on shared declared scenarios (BD-229).
     CapitalProgram {
         model: PathBuf,
@@ -648,6 +653,7 @@ fn verb_hint(args: &[String]) -> &'static str {
                         "investment" => return "decide investment",
                         "hindcast" => return "decide hindcast",
                         "recovery-bounds" => return "decide recovery-bounds",
+                        "coverage-bounds" => return decision::coverage::VERB,
                         _ => return "decide card",
                     }
                 }
@@ -1343,6 +1349,7 @@ pub fn parse_args(
             | "decide production"
             | "decide investment"
             | "decide hindcast"
+            | decision::coverage::VERB
             | capital::drill_release::VERB
             | capital::npv_replay::VERB
             | screen_target::VERB
@@ -1395,6 +1402,10 @@ pub fn parse_args(
                 CliCommand::DecideProduction(decision::production::parse(&words)?)
             }
             "decide hindcast" => CliCommand::CapitalHindcast(capital::hindcast::parse(&words)?),
+            decision::coverage::VERB => {
+                let (coverage, input) = decision::coverage::parse(&words)?;
+                CliCommand::CoverageBounds { coverage, input }
+            }
             screen_target::VERB => screen_target::parse(&words)?,
             capital::drill_release::VERB | capital::npv_replay::VERB => match words.as_slice() {
                 [check, mode, path]
@@ -2573,6 +2584,9 @@ pub fn execute_command(cmd: &CliCommand, workspace_root: &Path) -> Envelope {
         CliCommand::RecoveryBounds { model } => {
             decision::execute(model, workspace_root, decision::View::RecoveryBounds)
         }
+        CliCommand::CoverageBounds { coverage, input } => {
+            decision::coverage::execute(coverage, input, workspace_root)
+        }
         CliCommand::CapitalProgram { model } => capital::execute(model, workspace_root, false),
         CliCommand::CapitalProgramBrief { model } => capital::execute(model, workspace_root, true),
         CliCommand::CapitalHindcast(command) => capital::hindcast::execute(command, workspace_root),
@@ -2994,6 +3008,7 @@ pub fn execute_command(cmd: &CliCommand, workspace_root: &Path) -> Envelope {
                 decision_journal::SHOW_USAGE,
                 decision_journal::ASSESS_USAGE,
                 "decide recovery-bounds <model-file>",
+                decision::coverage::USAGE,
                 capital::USAGE,
                 "assure public --issuer <issuer> [--through YYYYQn]",
                 "assure public --synthetic",
@@ -3174,6 +3189,8 @@ pub fn execute_command(cmd: &CliCommand, workspace_root: &Path) -> Envelope {
             payload.push_str(plant::RECOVERY_DOCS_JSON);
             payload.push_str(",\"plant_coverage\":");
             payload.push_str(plant::COVERAGE_DOCS_JSON);
+            payload.push_str(",\"coverage_bounds\":");
+            payload.push_str(decision::coverage::ROBOT_DOCS_JSON);
             payload.push_str(",\"plant_recovery_audit\":");
             payload.push_str(plant::CALIBRATION_DOCS_JSON);
             payload.push_str(",\"plant_sampler_audit\":");

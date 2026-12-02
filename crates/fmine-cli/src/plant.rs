@@ -3,7 +3,7 @@
 //! Determinism: Exact for balance; DeterministicPerIsa for reconciliation.
 
 mod calibration;
-mod coverage;
+pub(crate) mod coverage;
 mod grinding;
 mod network;
 pub(crate) mod production;

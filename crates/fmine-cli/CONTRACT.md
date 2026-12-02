@@ -777,6 +777,12 @@ The `fmine` binary and library surface (`WP-06`, `BD-111`–`BD-117`, `BD-071`).
   source identity, witnesses, stability, decisive test conditions and Claim/UU metadata. Interactions and
   inadmissible inputs refuse. Examples and independent Fraction/real-binary checks live in
   `tests/decisions/untested_ore*.toml` and `xtask/tests/recovery_bounds.rs`.
+- DESIGN (BD-351.S2): `decide coverage-bounds --coverage <smu-worksheet.toml> --input <policy.toml>`
+  shares the `plant coverage` loader. Policy testwork provides dated recovery bounds for named physical
+  origins. Population revision, domain, route and element must agree. The exact solver derives the
+  tested and untested metal shares, preserves the transfer and additive recovery assumptions, and
+  retains both worksheets and the existing recovery card. Tested recovery for unknown or unavailable
+  origins cannot enter the card. The command is conditional decision support on declared inputs.
 - DESIGN (bd-o1oq): Repeated `partial_holdback` rows identify lots eligible for independent
   proportional splits. JSON and Markdown retain each minimum or infeasibility and the exact
   recovered and forgone quantities. All splits tied for the highest lower recovered-grams bound

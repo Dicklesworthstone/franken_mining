@@ -1,0 +1,279 @@
+//! DESIGN (BD-351.S2): compose dated testwork and the declared SMU population through
+//! the existing exact recovery-bound engine. The policy supplies no weight overrides.
+//! Determinism: Exact
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+use fmine_claim::UuTerm;
+use fmine_claim::origin::{OriginId, OriginRelation, RelationStatus};
+use fmine_core::anchor::SourceAnchor;
+use fmine_decide::bounds::{self, Interval, TestworkSample, TestworkSet, UntestedRecoveryBound};
+use fmine_evidence::{EvidenceClass, Refusal, RefusalCode};
+use fmine_plant::cards::coverage::DomainId;
+use fmine_registry::toml_subset::{TomlField, parse_subset};
+use fmine_units::ExactQty;
+
+use crate::plant::coverage::{self, fields, integer, quantity, text};
+use crate::{Envelope, NextAction, json_string as js, worksheet_input};
+
+pub(crate) const VERB: &str = "decide coverage-bounds";
+pub(crate) const USAGE: &str =
+    "decide coverage-bounds --coverage <smu-worksheet.toml> --input <policy.toml>";
+const SCHEMA: &str = "fmine.coverage-bounds.v1";
+const NO_CLAIM: &str = "Conditional exact recovery bounds for one declared domain, element and route. The policy assumes that the hull of the declared tested intervals applies to the covered bands and that recovery is additive on contained metal. Coverage gives neither recovery measurements of those bands nor evidence of representative sampling, calibrated probabilities, disclosure eligibility or operating authority.";
+pub(crate) const ROBOT_DOCS_JSON: &str = r#"{"command":"decide coverage-bounds --coverage <smu-worksheet.toml> --input <policy.toml>","schema":"fmine.coverage-bounds.v1","coverage":"Same finite SMU worksheet admitted by plant coverage. The policy must name its population ID, revision, domain, route and element.","header":["schema","model_key","question","coverage_id","coverage_revision","domain","route","metal","transfer_basis","additivity_basis","untested_bound_basis","untested_lower","untested_upper","threshold"],"testwork":["origin_id","lower","upper","available_ns"],"uu":["id","description","trigger","downside_usd_m"],"rule":"Recovery fractions and the threshold are quoted exact decimals or n/d. Dates are signed integer UTC Unix nanoseconds. Each used origin must have a declared interval available by the coverage cut. Copies share one origin and cannot tighten its hull. Out-of-range origins supply no tested recovery.","output":"Contains both source worksheets and digests, covered and uncovered bands, and the existing exact recovery card with stable/unstable verdict and decisive test condition. Weights come from contained metal; no manual override.","example":"tests/decisions/geomet_coverage_bounds.toml"}"#;
+
+pub(crate) fn parse(words: &[String]) -> Result<(PathBuf, PathBuf), String> {
+    let [verb, mode, first_flag, first_path, second_flag, second_path] = words else {
+        return Err(USAGE.into());
+    };
+    if verb != "decide"
+        || mode != "coverage-bounds"
+        || [first_path, second_path]
+            .iter()
+            .any(|path| path.trim().is_empty() || path.starts_with("--"))
+    {
+        return Err(USAGE.into());
+    }
+    match (first_flag.as_str(), second_flag.as_str()) {
+        ("--coverage", "--input") => Ok((first_path.into(), second_path.into())),
+        ("--input", "--coverage") => Ok((second_path.into(), first_path.into())),
+        _ => Err(USAGE.into()),
+    }
+}
+
+fn bad(code: RefusalCode, reason: impl Into<String>) -> Refusal {
+    Refusal::new(code, format!("coverage decision policy: {}", reason.into()))
+}
+
+fn actions() -> Vec<NextAction> {
+    vec![NextAction::new(
+        "fmine robot-docs",
+        "inspect coverage policy fields, testwork dates and required scope",
+    )]
+}
+
+fn fraction(fields: &[TomlField], key: &str) -> Result<ExactQty, Refusal> {
+    let Some((n, d)) = text(fields, key)?.split_once('/') else {
+        return quantity(fields, key);
+    };
+    n.parse::<i128>()
+        .ok()
+        .zip(
+            d.parse::<i128>()
+                .ok()
+                .filter(|&denominator| denominator > 0),
+        )
+        .and_then(|(n, d)| ExactQty::new(n, d).ok())
+        .ok_or_else(|| {
+            bad(
+                RefusalCode::UndeclaredUnitBasisOrTz107,
+                format!("{key} requires an exact fraction with positive denominator"),
+            )
+        })
+}
+
+fn load_card(
+    coverage: &coverage::Worksheet,
+    policy: &str,
+    source: &SourceAnchor,
+) -> Result<(bounds::TwoStrata, bounds::BoundCard), Refusal> {
+    let doc = parse_subset(policy)
+        .map_err(|error| bad(RefusalCode::InputMissingOrUnreadable506, error.to_string()))?;
+    let header = &doc.top;
+    fields(
+        header,
+        &[
+            "schema",
+            "model_key",
+            "question",
+            "coverage_id",
+            "coverage_revision",
+            "domain",
+            "route",
+            "metal",
+            "transfer_basis",
+            "additivity_basis",
+            "untested_bound_basis",
+            "untested_lower",
+            "untested_upper",
+            "threshold",
+        ],
+        1,
+    )?;
+    if text(header, "schema")? != SCHEMA {
+        return Err(bad(
+            RefusalCode::UndeclaredUnitBasisOrTz107,
+            "unsupported schema",
+        ));
+    }
+    let domain_id = DomainId::parse(text(header, "domain")?)?;
+    let report = &coverage.claim.value;
+    if text(header, "coverage_id")? != coverage.population
+        || text(header, "coverage_revision")? != coverage.revision
+        || text(header, "route")? != coverage.route
+        || text(header, "metal")? != coverage.element
+    {
+        return Err(bad(
+            RefusalCode::BasisMismatch105,
+            "population revision, route and metal must match the coverage worksheet",
+        ));
+    }
+    let domain = report.domain(&domain_id).ok_or_else(|| {
+        bad(
+            RefusalCode::BasisMismatch105,
+            format!("domain {domain_id} is absent from the coverage worksheet"),
+        )
+    })?;
+    let origins: BTreeSet<_> = domain
+        .bands
+        .iter()
+        .flat_map(|band| band.tested_sample_ids.iter().map(String::as_str))
+        .chain(
+            domain
+                .out_of_smu_range_sample_ids
+                .iter()
+                .map(String::as_str),
+        )
+        .collect();
+    let mut samples = Vec::new();
+    let mut unknown = None;
+    for row in &doc.rows {
+        let f = &row.fields;
+        match row.table.as_str() {
+            "testwork" => {
+                fields(
+                    f,
+                    &["origin_id", "lower", "upper", "available_ns"],
+                    row.line,
+                )?;
+                let origin = text(f, "origin_id")?;
+                if !origins.contains(origin) {
+                    return Err(bad(
+                        RefusalCode::BasisMismatch105,
+                        format!("testwork origin {origin} is absent from the selected coverage"),
+                    ));
+                }
+                samples.push(TestworkSample {
+                    sample_id: origin.into(),
+                    origin_id: OriginId::parse(origin)?,
+                    relation: OriginRelation::UnknownDependence,
+                    relation_status: RelationStatus::ProposedAssertion,
+                    recovery: Interval {
+                        lower: fraction(f, "lower")?,
+                        upper: fraction(f, "upper")?,
+                    },
+                    evidence_class: EvidenceClass::Assumed,
+                    available_at_ns: integer(f, "available_ns")?,
+                    anchor: SourceAnchor::new(
+                        &source.artifact_path,
+                        source.artifact_sha256,
+                        format!("testwork origin {origin}, line {}", row.line),
+                    ),
+                });
+            }
+            "uu" if unknown.is_none() => {
+                fields(
+                    f,
+                    &["id", "description", "trigger", "downside_usd_m"],
+                    row.line,
+                )?;
+                let exposure = quantity(f, "downside_usd_m")?.to_f64();
+                if !exposure.is_finite() || exposure <= 0.0 {
+                    return Err(bad(
+                        RefusalCode::UnbudgetedUnknowns204,
+                        "declare a positive finite downside_usd_m",
+                    ));
+                }
+                unknown = Some(UuTerm {
+                    scenario_id: text(f, "id")?.into(),
+                    description: text(f, "description")?.into(),
+                    trigger_indicator: text(f, "trigger")?.into(),
+                    downside_exposure_usd_m: exposure,
+                });
+            }
+            "uu" => {
+                return Err(bad(
+                    RefusalCode::UnbudgetedUnknowns204,
+                    "exactly one UU term is required",
+                ));
+            }
+            table => {
+                return Err(bad(
+                    RefusalCode::UndeclaredUnitBasisOrTz107,
+                    format!("unsupported table {table} at line {}", row.line),
+                ));
+            }
+        }
+    }
+    let unknown =
+        unknown.ok_or_else(|| bad(RefusalCode::UnbudgetedUnknowns204, "missing UU term"))?;
+    let mut strata = bounds::strata_from_coverage(
+        report,
+        &domain_id,
+        &TestworkSet {
+            samples,
+            untested_bound: Some(UntestedRecoveryBound {
+                recovery: Interval {
+                    lower: fraction(header, "untested_lower")?,
+                    upper: fraction(header, "untested_upper")?,
+                },
+                evidence_class: EvidenceClass::Assumed,
+                basis: text(header, "untested_bound_basis")?.into(),
+                anchor: source.clone(),
+            }),
+        },
+    )?;
+    strata.anchors.push(coverage.source.clone());
+    let additivity = format!(
+        "{}. Tested-band recovery transfer assumption: {}",
+        text(header, "additivity_basis")?,
+        text(header, "transfer_basis")?,
+    );
+    let card = strata.evaluate_card(
+        text(header, "model_key")?,
+        text(header, "question")?,
+        &coverage.route,
+        &coverage.element,
+        additivity,
+        fraction(header, "threshold")?,
+        coverage.claim.confidentiality().clone(),
+        unknown,
+    )?;
+    Ok((strata, card))
+}
+
+fn run(coverage: &Path, input: &Path, root: &Path) -> Result<Envelope, Refusal> {
+    let coverage = coverage::load(coverage, root)?;
+    let (policy, source) = worksheet_input::read_model(
+        &root.join(input),
+        "coverage decision policy",
+        "complete declared coverage decision policy",
+    )?;
+    let (strata, card) = load_card(&coverage, &policy, &source)?;
+    let bands = |ids: &[String]| ids.iter().map(|id| js(id)).collect::<Vec<_>>().join(",");
+    let payload = format!(
+        "{{\"schema\":\"fmine.coverage-bounds-result.v1\",\"coverage\":{},\"policy_source\":{},\"submitted_policy\":{},\"tested_bands\":[{}],\"untested_bands\":[{}],\"canonical_test_origins\":{},\"card\":{}}}",
+        coverage.to_json(),
+        worksheet_input::source_json(&source, policy.len()),
+        js(&policy),
+        bands(&strata.bands_tested),
+        bands(&strata.bands_untested),
+        strata.canonical_origin_count,
+        card.to_json(),
+    );
+    let mut envelope = Envelope::ok(VERB, payload, actions());
+    envelope.no_claim = Some(NO_CLAIM);
+    envelope.rendered_markdown = Some(format!(
+        "{}\n\nCoverage worksheet SHA-256 `{}`. Decision policy SHA-256 `{}`.\n",
+        card.to_markdown(),
+        fmine_core::Digest32(coverage.source.artifact_sha256),
+        fmine_core::Digest32(source.artifact_sha256),
+    ));
+    Ok(envelope)
+}
+
+pub(crate) fn execute(coverage: &Path, input: &Path, root: &Path) -> Envelope {
+    run(coverage, input, root).unwrap_or_else(|error| Envelope::refused(VERB, error, actions()))
+}

@@ -1,0 +1,27 @@
+# SYNTHETIC testwork and a decision policy for the North Basin SMU worksheet.
+schema = "fmine.coverage-bounds.v1"
+model_key = "north-basin-testwork-choice"
+question = "Does the declared feed meet the 85 percent recovery target?"
+coverage_id = "north-basin-demo"
+coverage_revision = "v1"
+domain = "oxidized-ore"
+route = "synthetic-leach"
+metal = "Au"
+transfer_basis = "Assume the hull of the declared laboratory intervals bounds each SMU in the covered primary-coordinate bands."
+additivity_basis = "One common route with recoveries additive on contained gold and no blending interactions."
+untested_bound_basis = "Invented sensitivity range for the untested material."
+untested_lower = "0.4"
+untested_upper = "0.9"
+threshold = "0.85"
+
+[[testwork]]
+origin_id = "core-01"
+lower = "0.90"
+upper = "0.90"
+available_ns = 200
+
+[[uu]]
+id = "untested-ore-response"
+description = "The untested ore may recover outside the declared interval or interact with the covered feed."
+trigger = "New testwork or plant observations outside the modeled bounds."
+downside_usd_m = "1.0"
