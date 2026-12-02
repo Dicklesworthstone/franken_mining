@@ -787,7 +787,9 @@ fn cutoff_cli_converts_explicit_short_ton_costs_and_preserves_the_raw_claims() {
         cost.contains(r#""printed":"45359237/1000000","half_step":"1/2000000""#),
         "{cost}"
     );
-    assert!(cost.contains("Printed US$/st cost"), "{cost}");
+    // FACT: Locator::fmt escapes slashes inside a PDF row label (bd-plx1.1).
+    let locator = "Mine.pdf:p2:Invented cut-off assumptions:Printed US$%2Fst cost/Declared";
+    assert_eq!(string_field(cost, "locator"), locator);
     assert!(derived.contains(string_field(cost, "claim_id")));
     assert_canonical_id(cost);
     assert_canonical_id(derived);
@@ -798,7 +800,7 @@ fn cutoff_cli_converts_explicit_short_ton_costs_and_preserves_the_raw_claims() {
     assert!(row.contains(r#""status":"refused""#), "{row}");
     assert!(row.contains(r#""claims":null"#), "{row}");
     assert!(
-        row.contains("Printed US$/st cost/Declared: unit or basis differs"),
+        row.contains(&format!("{locator}: unit or basis differs")),
         "{row}"
     );
 
