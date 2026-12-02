@@ -7,19 +7,21 @@ Authorization, confidentiality enforcement, fail-closed cross-border data reside
 - **Layer:** S1
 - **Subsystem:** Bedrock
 - **LOC budget:** 14,000 planned / 16,000 ceiling
-- **Allowed Module Families:** `["macaroon", "residency", "human_token", "wall"]`
+- **Allowed Module Families:** `["macaroon", "residency", "human_token", "wall", "overlay"]`
 
 ## 2. Inputs
 - Primary and non-zero retired 32-byte HMAC-SHA256 signing keys (`FmKeyRing`), first-party `Caveat` chains, and `FMT-MAC-1` (`FMNE` + `MAC1` + CRC32C) wire bytes (`macaroon.rs`).
 - Data residency registries (`registries/residency.toml`, schema `fmine.residency/1`), cross-border transfer queries `(origin_country, DataClass, destination_country, is_aggregate, registered_instruments)` (`residency.rs`).
 - Human-minted effect release tokens (`effect_digest`, `site`, `issued_at_ns`, `expires_at_ns`, `single_use_nonce`) and current verification clock (`human_token.rs`).
 - `fmine_claim::LabelRegistry`, `fmine_claim::Confidentiality` labels, optional `DisclosureState`, and caveated principal tokens (`wall.rs`).
+- Private site overlay manifests (`SiteOverlayManifest`), private `ApprovalRegister`, and unified-diff `PatchSubmission` bytes (`overlay.rs`, `bd-ou9p`).
 
 ## 3. Outputs
 - Verified first-party `Macaroon` tokens and canonical `FMT-MAC-1` bytes (`macaroon.rs`).
 - Fail-closed `ResidencyDecision` (`Allowed` or `Refused` carrying `FMINE-REF-303`) and effective `ResidencyRule` (`residency.rs`).
 - `VerifiedHumanGrant` and `DualAttestationGrant` with consumed single-use nonces (`human_token.rs`).
 - `CompiledClearance`, wall-scoped `WallQueryResult<T>` (strictly indistinguishable counts/payloads across inaccessible walls), and hash-chained insider-list-ready `AccessLog` of `AccessEvent` entries (`wall.rs`).
+- `PatchAuditReport` (single-line JSON `{patch_digest, approval_id, refusals, ...}`), line-addressed `TaintFinding` records, and gated `PublicCoreHandoff` carrying only patch bytes, digest, `approval_id`, and pinned `core_revision` (`overlay.rs`).
 
 ## 4. Invariants
 - **S3(b) zero-signature & retired-key guard (`BD-092`):** `FmKeyRing` refuses any all-zero active or retired key and always installs a distinct non-zero retired key; `FmKeyRing::verify` unconditionally rejects an all-zero signature before evaluating HMAC (`test_int_as_sec_001_b_random_retired_key_and_zero_signature_rejected`).
@@ -42,6 +44,7 @@ Authorization, confidentiality enforcement, fail-closed cross-border data reside
 - `src/residency.rs`: `BitwisePortable`
 - `src/human_token.rs`: `BitwisePortable`
 - `src/wall.rs`: `BitwisePortable`
+- `src/overlay.rs`: `BitwisePortable`
 
 ## 7. Evidence class of outputs
 Policy authorization verdicts and audit events (`AccessEvent`, `VerifiedHumanGrant`, `ResidencyDecision`) are deterministic security controls, not physical measurements; they carry no `EvidenceClass` upgrade and never fabricate or alter `Claim` evidence classes (`INV-006`).
@@ -72,6 +75,7 @@ Policy authorization verdicts and audit events (`AccessEvent`, `VerifiedHumanGra
 - `residency::{DataClass, ResidencyRule, ResidencyStatus, ResidencyRow, ResidencyRegistry, ResidencyDecision}`
 - `human_token::{MAX_HUMAN_TOKEN_TTL_NS, HumanAuthorityMintRequest, HumanTokenVerifier, VerifiedHumanGrant, DualAttestationGrant, mint_human_authority_token}`
 - `wall::{DisclosureState, CompiledClearance, AccessAction, AccessDecision, AccessEvent, AccessLog, WallRecord, WallQueryResult, WallScopedCatalog, compile_clearance, DISCLOSURE_CALENDAR_SCHEMA, DISCLOSURE_CALENDAR_REL_PATH, DisclosureEventKind, DisclosureEventRow, DisclosureCalendar, parse_rfc3339_utc_ns, VerbDeterminism, NonInterferenceObject, BoundaryOutput, NonInterferenceRequest, BoundaryCheckRecord, NonInterferenceVerdict, purge_for_recipient, check_wall_non_interference}`
+- `overlay::{OVERLAY_MANIFEST_SCHEMA, PATCH_AUDIT_SCHEMA, OVERLAY_NO_CLAIM, OverlayConstant, SiteOverlayManifest, PatchApprovalRecord, ApprovalRegister, PatchSubmission, TaintFindingKind, TaintFinding, PatchAuditReport, PublicCoreHandoff, validate_overlay_manifest, validate_overlay_residency, audit_overlay_patch, prepare_public_handoff}`
 
 ## 12. Proof obligations
 - `INT-AS-SEC-001 (b)`: `test_int_as_sec_001_b_random_retired_key_and_zero_signature_rejected` (`src/macaroon.rs`).
@@ -82,3 +86,4 @@ Policy authorization verdicts and audit events (`AccessEvent`, `VerifiedHumanGra
 - `PO-SEC-2`: `test_po_sec_2_embargoed_and_mnpi_derived_bytes_refused_on_public_export` (`src/wall.rs`).
 - `BD-093` cross-venture, existence-hiding read, pre-release embargo, monotone re-insert, and tamper-evident `AccessLog`: `test_bd093_cross_venture_read_existence_hiding_prerelease_and_log_tamper` (`src/wall.rs`).
 - `BD-348` (`bd-rxeb`) wall-crossing non-interference check & disclosure calendar: `test_bd348_rfc3339_timezones_and_committed_disclosure_calendar_golden`, `test_bd348_purge_partial_order_ranking_count_absence_and_nondet_refusals` (`src/wall.rs`), and `fmine-verify::tests/bd_348_wall_non_interference` (seeded property suite, stale-cache mutation proof, and `BD-135` multi-site venture world e2e).
+- `bd-ou9p` (`INV-007`) private site overlay & reviewed-patch taint gate: `clean_patch_with_seeded_fixture_and_valid_approval_passes_and_emits_audit_json`, `planted_negative_fitted_constants_exact_rescaled_scientific_and_rational_refuse_naming_line`, `planted_negative_site_and_person_identifiers_refuse_naming_line`, `planted_negative_unprovenanced_csv_and_binary_data_files_refuse_naming_line`, `missing_revoked_or_mismatched_approval_id_always_refuses`, `overlay_residency_enforces_zambia_dpa_s70_in_country_for_personal_data` (`src/overlay.rs`), plus `xtask::tests/private_site_overlay` end-to-end synthetic `fmine-gen` overlay round-trip.

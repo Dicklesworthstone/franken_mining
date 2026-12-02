@@ -13,8 +13,12 @@ use crate::aisc::{
 };
 use crate::js;
 
+mod output;
 mod validation;
+mod workbooks;
+pub use output::{MAX_CITATION_JSON_BYTES, uncited};
 pub use validation::{CitationFinding, report_findings, validate_report};
+pub use workbooks::{WorkbookCitationAudit, audit_workbook_citations};
 
 /// The version of the derivation rules below. A change to any rule's arithmetic bumps it.
 pub const RULES_VERSION: &str = "m0-ledger/1";
@@ -29,7 +33,16 @@ pub const RATE_INTERVAL: &str = "aisc.rate_interval";
 pub const COUNT: &str = "ledger.count";
 
 /// The registered derivation rules.
-pub const RULES: [&str; 4] = [COMPONENT_SUM, RESIDUAL, RATE_INTERVAL, COUNT];
+pub const RULES: [&str; 5] = [
+    COMPONENT_SUM,
+    RESIDUAL,
+    RATE_INTERVAL,
+    COUNT,
+    INSTANCE_COUNT,
+];
+
+/// Number of saved identity records selected by a declared family or state.
+pub const INSTANCE_COUNT: &str = "ledger.instance_count";
 
 /// One cited number.
 #[derive(Debug, Clone, PartialEq, Eq)]

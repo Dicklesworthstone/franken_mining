@@ -5,6 +5,7 @@
 
 pub mod human_token;
 pub mod macaroon;
+pub mod overlay;
 pub mod residency;
 pub mod wall;
 

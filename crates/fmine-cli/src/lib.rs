@@ -4,6 +4,7 @@ mod assure_replay;
 mod assure_report;
 mod capital;
 pub mod capital_return;
+mod citation_check;
 mod claim_inspection;
 mod compare;
 pub mod cost;
@@ -194,6 +195,11 @@ pub enum CliCommand {
     CheckDrillRelease(PathBuf),
     /// Compare three timing conventions over a cited developer cash-flow schedule.
     CheckDeveloperNpv(PathBuf),
+    /// Verify saved numeric citations, optionally against registered workbooks.
+    CheckCitations {
+        input: PathBuf,
+        issuer: Option<String>,
+    },
     /// Screen a pack of local drill-release and developer NPV worksheets.
     ScreenTarget {
         docs: PathBuf,
@@ -734,6 +740,7 @@ fn verb_hint(args: &[String]) -> &'static str {
                         "--json" => next += 1,
                         "drill-release" => return capital::drill_release::VERB,
                         "developer-npv" => return capital::npv_replay::VERB,
+                        "citations" => return citation_check::VERB,
                         _ => break,
                     }
                 }
@@ -1352,6 +1359,7 @@ pub fn parse_args(
             | decision::coverage::VERB
             | capital::drill_release::VERB
             | capital::npv_replay::VERB
+            | citation_check::VERB
             | screen_target::VERB
             | "compare"
             | "plan pit"
@@ -1407,6 +1415,7 @@ pub fn parse_args(
                 CliCommand::CoverageBounds { coverage, input }
             }
             screen_target::VERB => screen_target::parse(&words)?,
+            citation_check::VERB => citation_check::parse(&words)?,
             capital::drill_release::VERB | capital::npv_replay::VERB => match words.as_slice() {
                 [check, mode, path]
                     if check == "check"
@@ -2619,6 +2628,9 @@ pub fn execute_command(cmd: &CliCommand, workspace_root: &Path) -> Envelope {
             capital::drill_release::execute(path, workspace_root)
         }
         CliCommand::CheckDeveloperNpv(path) => capital::npv_replay::execute(path, workspace_root),
+        CliCommand::CheckCitations { input, issuer } => {
+            citation_check::execute(input, issuer.as_deref(), workspace_root)
+        }
         CliCommand::ScreenTarget { docs, table_as_of } => {
             screen_target::execute(docs, workspace_root, table_as_of.as_deref())
         }
@@ -3019,6 +3031,7 @@ pub fn execute_command(cmd: &CliCommand, workspace_root: &Path) -> Envelope {
                 "check tables --issuer <issuer> --definitions <path> [--as-of YYYY-MM-DD]",
                 "check tables --issuer <issuer> --definitions <path> --cost-bridge <before_id,after_id> [--as-of YYYY-MM-DD]",
                 "check tables --synthetic",
+                citation_check::USAGE,
                 capital::drill_release::USAGE,
                 capital::npv_replay::USAGE,
                 screen_target::USAGE,
@@ -3145,6 +3158,8 @@ pub fn execute_command(cmd: &CliCommand, workspace_root: &Path) -> Envelope {
             payload.pop();
             payload.push_str(",\"assurance_replay\":");
             payload.push_str(assure_replay::ROBOT_DOCS_JSON);
+            payload.push_str(",\"citation_check\":");
+            payload.push_str(citation_check::ROBOT_DOCS_JSON);
             payload.push_str(",\"reserve_replacement\":");
             payload.push_str(reserve::ROBOT_DOCS_JSON);
             payload.push_str(",\"cost_worksheet\":");

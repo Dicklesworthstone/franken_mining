@@ -165,6 +165,12 @@ mutates_authority = false
 description = "Inspect cited workbook identities or declared PDF sums, reserve/GEO checks and cut-offs under exact rounding rules, optionally at an explicit evidence date"
 
 [[verb]]
+path = "check citations"
+subsystem = "Bullion"
+mutates_authority = false
+description = "Audit saved numeric citations and optionally verify their values and equations against registered workbooks"
+
+[[verb]]
 path = "check drill-release"
 subsystem = "Lodestar"
 mutates_authority = false

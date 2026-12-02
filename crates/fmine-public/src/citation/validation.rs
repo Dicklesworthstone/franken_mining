@@ -26,9 +26,9 @@ pub struct CitationFinding {
     pub at: String,
 }
 
-type Sources<'a> = BTreeMap<&'a str, &'a LoadedSource>;
+pub(super) type Sources<'a> = BTreeMap<&'a str, &'a LoadedSource>;
 
-fn resolve<'a>(
+pub(super) fn resolve<'a>(
     sources: &Sources<'a>,
     at: &str,
     include_hidden: bool,
