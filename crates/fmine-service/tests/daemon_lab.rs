@@ -755,6 +755,29 @@ fn test_durable_restart_keeps_prefix_and_resumes_witnessed_commits() {
         "FMINE-REF-502"
     );
     assert_eq!(fs::read(&path).unwrap(), before);
+    // DESIGN. One batch cannot durably record two different owners of the same grant.
+    let mut ambiguous = next_batch(&recovered, cell, Vec::new());
+    let mut record = lease.clone();
+    record.acquired_seq = ambiguous.seq;
+    record.prior_head = ambiguous.prev_hash;
+    for holder in [lease.holder_id.as_str(), "site-standby"] {
+        record.holder_id = holder.to_owned();
+        ambiguous.deltas.push(DeltaOp::new(
+            "fmined/lease",
+            DeltaKind::TransferLease,
+            record.to_bytes().unwrap(),
+        ));
+    }
+    ambiguous.deltas.sort();
+    assert_eq!(
+        recovered
+            .admit_replica(ambiguous, 7)
+            .unwrap_err()
+            .to_refusal()
+            .code,
+        "FMINE-REF-505"
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
     let mut stale_replica = correction.clone();
     stale_replica.epoch = old_lease.epoch;
     stale_replica.anchor.ledger_epoch = old_lease.epoch;

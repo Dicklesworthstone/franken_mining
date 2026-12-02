@@ -1158,10 +1158,20 @@ impl FminedNode {
 }
 
 fn recorded_lease(batch: &DeltaBatch) -> Option<Result<CellLease, L0Error>> {
-    let grant = batch
+    let mut grants = batch
         .deltas
         .iter()
-        .find(|delta| delta.kind == DeltaKind::TransferLease && delta.key == LEASE_RECORD_KEY)?;
+        .filter(|delta| delta.kind == DeltaKind::TransferLease && delta.key == LEASE_RECORD_KEY);
+    let grant = grants.next()?;
+    if grants.next().is_some() {
+        return Some(Err(LedgerError::ChainContinuity {
+            detail: format!(
+                "multiple persisted grants in one batch for '{}'",
+                batch.cell_id
+            ),
+        }
+        .into()));
+    }
     Some(
         CellLease::from_bytes(&grant.payload)
             .and_then(|lease| {
