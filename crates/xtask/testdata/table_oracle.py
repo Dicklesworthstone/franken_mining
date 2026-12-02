@@ -652,6 +652,73 @@ class TableScenarios(unittest.TestCase):
         self.assertEqual(workbook["exit_code"], 5, raw)
         self.assertIn("Unused.xlsx", raw)
 
+    def test_rollforward_and_cumulative_sum_bind_repeated_keys_by_period(self):
+        root = workspace("period-operands")
+        definitions_path = root / DEFINITIONS
+        transcript = root / "registries/transcriptions/table_test.toml"
+
+        def shared_keys(text):
+            for alias in ("opening", "closing"):
+                for field in ("quantity", "total", "row"):
+                    text = text.replace(f'{field} = "{alias}"', f'{field} = "reserves"')
+            for year in (2023, 2024, 2025):
+                text = text.replace(f'"year_{year}"', '"annual_change"')
+            return text
+
+        definitions = shared_keys(definitions_path.read_text())
+        definitions_path.write_text(definitions)
+        transcript.write_text(shared_keys(transcript.read_text()))
+        envelope, _ = successful(root)
+        report = envelope["payload"]["checks"]
+        self.assertEqual(report["refused"], [])
+        self.assertEqual(len(report["components"]), 2)
+        for component in report["components"]:
+            self.assertEqual((component["verdict"], component["checked"]), ("feasible", True))
+        self.assertEqual(
+            {(source["quantity"], source["period"]): source["token"]
+             for source in (cell["source"] for cell in report["cells"])
+             if source["quantity"] in {"reserves", "annual_change"}},
+            {("reserves", "2024FY"): "100", ("reserves", "2025FY"): "85",
+             ("annual_change", "2023FY"): "5", ("annual_change", "2024FY"): "7",
+             ("annual_change", "2025FY"): "8"},
+        )
+        head, *terms = definitions.split("\n[[term]]\n")
+        definitions_path.write_text("\n[[term]]\n".join([head, *reversed(terms)]))
+        reordered, _ = successful(root)
+        self.assertEqual(reordered["payload"]["checks"], report)
+
+        definitions_path.write_text(definitions.replace(
+            'quantity = "reserves"\nperiod = "2024FY"',
+            'quantity = "reserves"\nperiod = "2025FY"',
+        ))
+        duplicate, raw = invoke(root)
+        self.assertEqual((duplicate["exit_code"], duplicate["refusal"]["code"]), (3, "FMINE-REF-202"), raw)
+        self.assertIn("unique quantity/period", duplicate["refusal"]["what"])
+
+    def test_quoted_rate_single_use_is_scoped_to_its_period(self):
+        root = cost_rate_workspace()
+        definitions_path = root / DEFINITIONS
+        transcript = root / "registries/transcriptions/table_test.toml"
+        definitions_header, definition = definitions_path.read_text().split("[[identity]]", 1)
+        earlier = definition.replace('"cost_rate"', '"earlier_cost_rate"').replace("2025FY", "2024FY")
+        definitions_path.write_text(definitions_header + "[[identity]]" + definition + "[[identity]]" + earlier)
+        header, readings = transcript.read_text().split("[[entry]]", 1)
+        transcript.write_text(header + "[[entry]]" + readings + "[[entry]]" + readings.replace("2025FY", "2024FY"))
+        envelope, _ = successful(root)
+        report = envelope["payload"]["checks"]
+        self.assertEqual(report["refused"], [])
+        self.assertEqual(
+            [(c["identities"], c["verdict"], c["checked"]) for c in report["components"]],
+            [(["cost_rate"], "feasible", True), (["earlier_cost_rate"], "feasible", True)],
+        )
+        definitions_path.write_text(
+            definitions_header + "[[identity]]" + definition + "[[identity]]"
+            + earlier.replace("2024FY", "2025FY")
+        )
+        duplicate, raw = invoke(root)
+        self.assertEqual((duplicate["exit_code"], duplicate["refusal"]["code"]), (3, "FMINE-REF-202"), raw)
+        self.assertIn("shared-rate bilinear checks are unsupported", duplicate["refusal"]["what"])
+
     def test_target_pack_keeps_checked_table_conflicts_and_source_refusals(self):
         root = workspace("target-resource")
         pack = root / "pack"

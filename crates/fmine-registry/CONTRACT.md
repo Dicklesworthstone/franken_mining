@@ -66,8 +66,9 @@ Validated `RegistryCatalog`, `SiteCalendars`, `MetricRegistry`, `SourcesRegistry
   kind, total quantity and period, unit, basis, construction and tie convention. Linked term rows
   explicitly name each member quantity, period, sign and role. A roll-forward has exactly one positive opening
   and at least one movement; signed printed values are multiplied by the explicit coefficient. Multi-year
-  membership is declared rather than inferred. Duplicate quantities, unknown documents/fields, orphan terms,
-  missing periods and invalid signs/roles refuse. One construction applies per family and one tie convention
+  membership is declared rather than inferred. A quantity can recur across periods. Repeating a quantity
+  within the same period, unknown documents/fields, orphan terms, missing periods and invalid signs/roles
+  refuse. One construction applies per family and one tie convention
   per document, preventing selection of a rounding rule per instance. `validate` rechecks caller-built structs.
   DESIGN (bd-e8e1). The gold and copper contained-metal kinds declare fixed dry kilotonne, grade and
   contained scales. Each requires one `tonnage` and one `grade` term with sign +1, the total's period,
@@ -77,13 +78,14 @@ Validated `RegistryCatalog`, `SiteCalendars`, `MetricRegistry`, `SourcesRegistry
   both operands share a three-year `YYYY-YYYY` window. Basis is explicitly attributable contained gold/GEO,
   excluding acquisitions/divestments, with the same deck key. Gold requires `none`; GEO requires a named deck.
   Replacement metadata cannot decorate any other identity kind. Shared amount quantities remain permitted;
-  reuse of a quoted percentage in another same-document identity refuses as unsupported nonlinear coupling.
+  reuse of the same document, quantity and period percentage in another identity refuses as unsupported
+  nonlinear coupling.
   DESIGN (BD-331/340): `gold_cost_per_sold_oz` declares `1000 * usd_m / koz = usd_per_oz`;
   `copper_cost_per_sold_lb` declares `usd_m / Mlb = usd_per_lb`. `IdentityKind::cost_rate` exposes
   these fixed native scales. Each requires one numerator and denominator, `rounded_once`, identical
   periods and signs of +1 so signed printed costs are unchanged. The selected kind declares sold metal;
   source-basis agreement is checked by the consumer, with no inferred accounting definition, FX,
-  mass or ownership conversion. Reusing either quoted rate in another identity also refuses.
+  mass or ownership conversion. The same document, quantity and period rate may appear in only one identity.
   DESIGN (BD-335): optional `[[reserve_row]]` entries add explicit subject, reserve item/year, period, metal,
   unit, ownership, contained/recoverable support and convention; their source basis is the exact agreed string
   `<metal>;<ownership>;<support>`. An opening belongs to the preceding fiscal year. A quoted deck names the

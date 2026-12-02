@@ -525,7 +525,9 @@ fn assess_inner(
     let mut definitions = registry.identities.clone();
     definitions.sort_by(|a, b| a.id.cmp(&b.id));
     for definition in &mut definitions {
-        definition.terms.sort_by(|a, b| a.quantity.cmp(&b.quantity));
+        definition
+            .terms
+            .sort_by(|a, b| (&a.quantity, &a.period).cmp(&(&b.quantity, &b.period)));
     }
     let mut report = TableReport {
         issuer: registry.issuer.clone(),

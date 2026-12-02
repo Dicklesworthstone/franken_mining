@@ -683,18 +683,18 @@ impl TableIdentityRegistry {
             {
                 return Err(bad("a document cannot choose different tie conventions"));
             }
-            let mut quantities = BTreeSet::from([&identity.total]);
+            let mut operands = BTreeSet::from([(&identity.total, &identity.total_period)]);
             if identity.terms.is_empty() {
                 return Err(bad("membership must be declared with term rows"));
             }
             for term in &identity.terms {
                 if !key(&term.quantity)
-                    || !quantities.insert(&term.quantity)
+                    || !operands.insert((&term.quantity, &term.period))
                     || term.period.trim().is_empty()
                     || !matches!(term.sign, -1 | 1)
                 {
                     return Err(bad(
-                        "terms need unique quantities, explicit periods and signs of -1 or 1",
+                        "terms need unique quantity/period pairs, explicit periods and signs of -1 or 1",
                     ));
                 }
                 if !matches!(
@@ -737,8 +737,11 @@ impl TableIdentityRegistry {
                 self.identities.iter().any(|other| {
                     other.doc == identity.doc
                         && other.id != identity.id
-                        && (other.total == identity.total
-                            || other.terms.iter().any(|t| t.quantity == identity.total))
+                        && ((other.total == identity.total
+                            && other.total_period == identity.total_period)
+                            || other.terms.iter().any(|t| {
+                                t.quantity == identity.total && t.period == identity.total_period
+                            }))
                 })
             };
             match (&identity.replacement, identity.kind) {
@@ -1030,7 +1033,9 @@ pub fn parse_table_identities(
     }
     identities.sort_by(|a, b| a.id.cmp(&b.id));
     for identity in &mut identities {
-        identity.terms.sort_by(|a, b| a.quantity.cmp(&b.quantity));
+        identity
+            .terms
+            .sort_by(|a, b| (&a.quantity, &a.period).cmp(&(&b.quantity, &b.period)));
     }
     for (id, row, line) in geo_candidates {
         let Some(check) = geo_checks.iter_mut().find(|check| check.id == id) else {
