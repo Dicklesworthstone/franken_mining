@@ -7,7 +7,7 @@ Pure-Rust ZIP/DEFLATE, XLSX workbook, HTML table, OMF 2 / Parquet subset, draft 
 - **Layer:** V
 - **Subsystem:** Portal
 - **LOC budget:** 40,000 planned / 46,000 ceiling
-- **Allowed Module Families:** `["acquire", "xlsx", "zip_inflate", "styles", "numfmt", "numtok", "reliance", "forecast", "omf", "minelib_report", "source", "cas_ingest", "dialects", "quarantine", "redact", "strings", "import_rules", "intercept", "dxf", "las", "lab_certificate"]`
+- **Allowed Module Families:** `["acquire", "xlsx", "zip_inflate", "styles", "numfmt", "numtok", "reliance", "forecast", "omf", "minelib_report", "source", "cas_ingest", "dialects", "quarantine", "redact", "strings", "import_rules", "intercept", "dxf", "las", "lab_certificate", "met_balance"]`
 
 ## 2. Inputs
 ### Mathematical & Domain Formulation
@@ -601,6 +601,7 @@ local test authority is an independent time witness. Its input fingerprints perm
 - `forecast::{Journal, prefix, timestamp}`, `reliance::{Journal, ReleaseKey, ReissueRequest, decode_journal, read_artifact}`
 - `omf` (OMF 2 reader, block proportions, pit/shell/schedule/design adapters), `minelib_report`, `source`, `numfmt`, `numtok`, `styles`, `zip_inflate`.
 - `lab_certificate::{CertificateOriginal, IngestedCertificate, CertificateError, ingest_certificate, verify_certificate}`
+- `met_balance::{RecoveryLedFamily, PersonalColumnPolicy, VerifiedImportRow, RecoveryLedImportFile, printed_decimal_precision, import_recovery_led_csv, import_recovery_led_csv_from_workspace}` (`BD-336` / `bd-chwo`)
 
 ## 12. Proof obligations
 ### Proof obligations and controls (`PO-*`)

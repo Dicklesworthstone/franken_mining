@@ -13,7 +13,7 @@ K0 numerical owner, preserving the original observations and a separately declar
 - **Layer:** K2
 - **Subsystem:** Crucible
 - **LOC budget:** 37,000 planned / 43,000 ceiling
-- **Allowed Module Families:** `["inventory", "flowsheet", "grinding", "production", "reconciliation", "measurements", "raw_measurements", "cards", "custody", "rtd", "trajectory"]`
+- **Allowed Module Families:** `["inventory", "flowsheet", "grinding", "import", "production", "reconciliation", "measurements", "raw_measurements", "cards", "custody", "rtd", "trajectory"]`
 
 ## 2. Inputs
 
@@ -187,6 +187,13 @@ views. No physical public signature uses bare f64.
 MaterialAmounts, FlowsheetScope, StocktakeKind, FlowsheetValue, FlowsheetInput, CarrierBalance,
 MaterialBalance, FlowsheetSummary, FlowsheetReceipt, account_flowsheet}`. `FlowsheetInput::canonical_tag`
 binds the entire typed source projection; receipt accessors expose immutable original inputs and results.
+
+`import::{MET_IMPORT_PARITY_NO_CLAIM, StreamRole, Species, GradeUnit, TonneUnit, RowMethod,
+RecoveryMethodLabel, RecoveryFormula, PrintedRecovery, GradeReading, StreamRow, MetBalanceMonth,
+SamplerRecord, AssayRecord, ShipmentAssays, Shipment, FeedTag, McfSplit, TwoProductResult,
+ParityState, MonthParityVerdict, ParityTable, dry_tonnes_from_wet_and_moisture, validate_shipment,
+validate_feed_tag, evaluate_month_parity, evaluate_parity_table}` (`BD-336` / `bd-chwo`, Exact determinism,
+zero bare `f64`).
 
 ## 12. Proof obligations
 

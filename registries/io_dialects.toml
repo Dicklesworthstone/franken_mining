@@ -405,3 +405,611 @@ basis = "none"
 support = "none"
 crs = "none"
 pii_class = "none"
+
+# --- Recovery-led GATE-DATA-03 metallurgical-balance & sampler families (BD-336 / bd-chwo) ---
+
+[[dialect]]
+id = "met_balance_month_v1"
+vendor = "RecoveryLedSite"
+format = "csv"
+description = "Monthly metallurgical balance and reconciliation pack (BD-336)"
+
+[[column]]
+dialect = "met_balance_month_v1"
+column = "PERIOD"
+unit = "none"
+basis = "none"
+support = "period_aggregate"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_balance_month_v1"
+column = "STREAM"
+unit = "none"
+basis = "none"
+support = "period_aggregate"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_balance_month_v1"
+column = "DRY_TONNES"
+unit = "t"
+basis = "dry"
+support = "period_aggregate"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_balance_month_v1"
+column = "DRY_KT"
+unit = "kt"
+basis = "dry"
+support = "period_aggregate"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_balance_month_v1"
+column = "WET_TONNES"
+unit = "t"
+basis = "wet"
+support = "period_aggregate"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_balance_month_v1"
+column = "MOISTURE_PCT"
+unit = "wt_pct"
+basis = "wet"
+support = "period_aggregate"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_balance_month_v1"
+column = "SPECIES"
+unit = "none"
+basis = "none"
+support = "period_aggregate"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_balance_month_v1"
+column = "GRADE_PCT"
+unit = "wt_pct"
+basis = "dry"
+support = "period_aggregate"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_balance_month_v1"
+column = "GRADE_GPT"
+unit = "g_per_t"
+basis = "dry"
+support = "period_aggregate"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_balance_month_v1"
+column = "CONTAINED_T"
+unit = "t"
+basis = "contained"
+support = "period_aggregate"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_balance_month_v1"
+column = "METHOD"
+unit = "none"
+basis = "none"
+support = "period_aggregate"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_balance_month_v1"
+column = "STATED_RECOVERY_PCT"
+unit = "percent"
+basis = "recovered"
+support = "period_aggregate"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_balance_month_v1"
+column = "STATED_METHOD"
+unit = "none"
+basis = "none"
+support = "period_aggregate"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_balance_month_v1"
+column = "PHYSICAL_START_NS"
+unit = "none"
+basis = "none"
+support = "period_aggregate"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_balance_month_v1"
+column = "PHYSICAL_END_NS"
+unit = "none"
+basis = "none"
+support = "period_aggregate"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_balance_month_v1"
+column = "COLLECTION_NS"
+unit = "none"
+basis = "none"
+support = "period_aggregate"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_balance_month_v1"
+column = "AVAILABILITY_NS"
+unit = "none"
+basis = "none"
+support = "period_aggregate"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_balance_month_v1"
+column = "OPERATOR_NAME"
+unit = "none"
+basis = "none"
+support = "none"
+crs = "none"
+pii_class = "personal_redact"
+
+[[dialect]]
+id = "met_sampler_record_v1"
+vendor = "RecoveryLedSite"
+format = "csv"
+description = "Head, tail and concentrate metallurgical sampler records (BD-336)"
+
+[[column]]
+dialect = "met_sampler_record_v1"
+column = "SAMPLER_ID"
+unit = "none"
+basis = "none"
+support = "plant_lot"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_sampler_record_v1"
+column = "STREAM"
+unit = "none"
+basis = "none"
+support = "plant_lot"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_sampler_record_v1"
+column = "LOT_ID"
+unit = "none"
+basis = "none"
+support = "plant_lot"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_sampler_record_v1"
+column = "INCREMENTS"
+unit = "none"
+basis = "none"
+support = "plant_lot"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_sampler_record_v1"
+column = "CUT_INTERVAL_S"
+unit = "none"
+basis = "none"
+support = "plant_lot"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_sampler_record_v1"
+column = "PHYSICAL_START_NS"
+unit = "none"
+basis = "none"
+support = "plant_lot"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_sampler_record_v1"
+column = "PHYSICAL_END_NS"
+unit = "none"
+basis = "none"
+support = "plant_lot"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_sampler_record_v1"
+column = "COLLECTION_NS"
+unit = "none"
+basis = "none"
+support = "plant_lot"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_sampler_record_v1"
+column = "AVAILABILITY_NS"
+unit = "none"
+basis = "none"
+support = "plant_lot"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_sampler_record_v1"
+column = "OPERATOR_NAME"
+unit = "none"
+basis = "none"
+support = "none"
+crs = "none"
+pii_class = "personal_redact"
+
+[[dialect]]
+id = "met_assay_record_v1"
+vendor = "RecoveryLedSite"
+format = "csv"
+description = "Metallurgical laboratory assay and CRM batch records (BD-336)"
+
+[[column]]
+dialect = "met_assay_record_v1"
+column = "SAMPLE_ID"
+unit = "none"
+basis = "none"
+support = "plant_lot"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_assay_record_v1"
+column = "LAB"
+unit = "none"
+basis = "none"
+support = "plant_lot"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_assay_record_v1"
+column = "METHOD"
+unit = "none"
+basis = "none"
+support = "plant_lot"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_assay_record_v1"
+column = "BATCH"
+unit = "none"
+basis = "none"
+support = "plant_lot"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_assay_record_v1"
+column = "CERTIFICATE"
+unit = "none"
+basis = "none"
+support = "plant_lot"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_assay_record_v1"
+column = "CRM_RESULTS"
+unit = "none"
+basis = "none"
+support = "plant_lot"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_assay_record_v1"
+column = "SPECIES"
+unit = "none"
+basis = "none"
+support = "plant_lot"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_assay_record_v1"
+column = "ASSAY_PCT"
+unit = "wt_pct"
+basis = "dry"
+support = "plant_lot"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_assay_record_v1"
+column = "ASSAY_GPT"
+unit = "g_per_t"
+basis = "dry"
+support = "plant_lot"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_assay_record_v1"
+column = "DETECTION_LIMIT_PCT"
+unit = "wt_pct"
+basis = "dry"
+support = "plant_lot"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_assay_record_v1"
+column = "PHYSICAL_START_NS"
+unit = "none"
+basis = "none"
+support = "plant_lot"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_assay_record_v1"
+column = "PHYSICAL_END_NS"
+unit = "none"
+basis = "none"
+support = "plant_lot"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_assay_record_v1"
+column = "COLLECTION_NS"
+unit = "none"
+basis = "none"
+support = "plant_lot"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_assay_record_v1"
+column = "AVAILABILITY_NS"
+unit = "none"
+basis = "none"
+support = "plant_lot"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_assay_record_v1"
+column = "ANALYST_NAME"
+unit = "none"
+basis = "none"
+support = "none"
+crs = "none"
+pii_class = "personal_redact"
+
+[[dialect]]
+id = "met_shipment_v1"
+vendor = "RecoveryLedSite"
+format = "csv"
+description = "Concentrate shipment weight, moisture, and seller/buyer/umpire settlement assays (BD-336)"
+
+[[column]]
+dialect = "met_shipment_v1"
+column = "LOT_ID"
+unit = "none"
+basis = "none"
+support = "plant_lot"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_shipment_v1"
+column = "WET_TONNES"
+unit = "t"
+basis = "wet"
+support = "plant_lot"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_shipment_v1"
+column = "MOISTURE_PCT"
+unit = "wt_pct"
+basis = "wet"
+support = "plant_lot"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_shipment_v1"
+column = "DRY_TONNES"
+unit = "t"
+basis = "dry"
+support = "plant_lot"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_shipment_v1"
+column = "SELLER_CU_PCT"
+unit = "wt_pct"
+basis = "dry"
+support = "plant_lot"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_shipment_v1"
+column = "BUYER_CU_PCT"
+unit = "wt_pct"
+basis = "dry"
+support = "plant_lot"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_shipment_v1"
+column = "UMPIRE_CU_PCT"
+unit = "wt_pct"
+basis = "dry"
+support = "plant_lot"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_shipment_v1"
+column = "SETTLEMENT_CU_PCT"
+unit = "wt_pct"
+basis = "dry"
+support = "plant_lot"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_shipment_v1"
+column = "PHYSICAL_START_NS"
+unit = "none"
+basis = "none"
+support = "plant_lot"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_shipment_v1"
+column = "PHYSICAL_END_NS"
+unit = "none"
+basis = "none"
+support = "plant_lot"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_shipment_v1"
+column = "COLLECTION_NS"
+unit = "none"
+basis = "none"
+support = "plant_lot"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_shipment_v1"
+column = "AVAILABILITY_NS"
+unit = "none"
+basis = "none"
+support = "plant_lot"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_shipment_v1"
+column = "SUPERINTENDENT"
+unit = "none"
+basis = "none"
+support = "none"
+crs = "none"
+pii_class = "personal_redact"
+
+[[dialect]]
+id = "met_feed_tag_v1"
+vendor = "RecoveryLedSite"
+format = "csv"
+description = "Fresh vs transitional ore feed tags per period or lot (BD-336)"
+
+[[column]]
+dialect = "met_feed_tag_v1"
+column = "PERIOD_OR_LOT"
+unit = "none"
+basis = "none"
+support = "period_aggregate"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_feed_tag_v1"
+column = "FRESH_FRACTION"
+unit = "mass_fraction"
+basis = "dry"
+support = "period_aggregate"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_feed_tag_v1"
+column = "TRANSITIONAL_FRACTION"
+unit = "mass_fraction"
+basis = "dry"
+support = "period_aggregate"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_feed_tag_v1"
+column = "PHYSICAL_START_NS"
+unit = "none"
+basis = "none"
+support = "period_aggregate"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_feed_tag_v1"
+column = "PHYSICAL_END_NS"
+unit = "none"
+basis = "none"
+support = "period_aggregate"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_feed_tag_v1"
+column = "COLLECTION_NS"
+unit = "none"
+basis = "none"
+support = "period_aggregate"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_feed_tag_v1"
+column = "AVAILABILITY_NS"
+unit = "none"
+basis = "none"
+support = "period_aggregate"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_feed_tag_v1"
+column = "GEOLOGIST_NAME"
+unit = "none"
+basis = "none"
+support = "none"
+crs = "none"
+pii_class = "personal_redact"

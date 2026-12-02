@@ -7,6 +7,7 @@ pub mod cards;
 pub mod custody;
 pub mod flowsheet;
 pub mod grinding;
+pub mod import;
 pub mod inventory;
 pub mod measurements;
 pub mod production;
