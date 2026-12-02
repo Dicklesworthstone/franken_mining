@@ -4,6 +4,8 @@
 //! (exact + rescaled fitted constant `0.9115` vs `91.15`, site name, unseeded/unlocated CSV
 //! fixture, missing approval ID), and clean patch round-trip onto a pinned core file snapshot.
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 

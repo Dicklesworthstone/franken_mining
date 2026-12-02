@@ -1313,10 +1313,7 @@ fn matches_deny_identifier(text: &str, deny: &CompiledDeny) -> bool {
     }
     // 2. Compact alphanumeric substring match for multi-word names written without separators
     //    (e.g., `JaneDoe` or `janedoe` matching `"Jane Doe"`).
-    if deny.compact.len() >= 6 && compact_alnum_lower(text).contains(&deny.compact) {
-        return true;
-    }
-    false
+    deny.compact.len() >= 6 && compact_alnum_lower(text).contains(&deny.compact)
 }
 
 // ---------------------------------------------------------------------------
@@ -1663,6 +1660,7 @@ fn push_json_escaped(out: &mut String, s: &str) {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
     use std::path::PathBuf;
