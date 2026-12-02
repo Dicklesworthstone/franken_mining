@@ -25,6 +25,10 @@ Node composition crate producing the `fmined` daemon binary (`BD-119`, plan §26
 - **INV-002 (no authority claim):** all four authority flags are unconditionally `false` in every status payload.
 - **PO-BED-1 (single-writer leases and fencing):** each local cell has at most one active writer lease per epoch; lease transfer monotonically increments the epoch; stale-epoch commits are refused (`FMINE-REF-502`) and lower-epoch replica batches are quarantined (`F6`) without mutating cell state (`daemon_lab::test_leases_fencing_epochs_and_po_bed_1_oracle`).
 - **Read-only degraded mode (`BD-079`, §26.7):** after `RESTARTS` (5) restarts within `WINDOW_NS` (60 s), the next `LedgerWriter` failure escalates to `Outcome::ReadOnly`, stops all ledger writers, revokes all active write leases, closes segment writer handles, and refuses all subsequent writes and writer restarts with exit `4` until a new process starts after `fmine doctor` verifies the hash chain (`daemon_lab::test_supervisor_restart_intensity_escalates_writer_to_read_only_exit_4_and_isolates_stale_peer`).
+- **Live token time (`bd-sa9g`):** socket historical reads verify clearance against the daemon's host
+  wall clock. The legacy caller `now_ns` field remains syntactically required with a token but cannot
+  change its validity window. Clock failure refuses token-authorized reads; token-free public reads
+  remain available. The node API still accepts explicit time for deterministic tests.
 - **Peer-stale isolation:** `PeerSession` escalation marks only that peer stale while local authority writes and other peers remain healthy.
 - **Socket exclusivity & cleanup:** `socket::FminedServer` refuses to overwrite a live stream socket
   (`SocketInUse`). Stale recovery requires a refused connection and a matching filesystem socket identity.

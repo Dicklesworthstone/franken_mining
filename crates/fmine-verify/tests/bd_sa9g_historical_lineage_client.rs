@@ -32,6 +32,7 @@ mod sa9g_e2e {
     };
     use fmine_projection::projection::Projection;
     use fmine_runtime::region::Role;
+    use fmine_runtime::{HostWallClock, WallClock};
     use fmine_service::config::NodeConfig;
     use fmine_service::node::FminedNode;
     use fmine_service::socket::{FminedClient, FminedServer};
@@ -361,20 +362,31 @@ mod sa9g_e2e {
             SecretKey::from_bytes([0x42; 32], "retired").expect("key"),
         )
         .expect("keyring");
+        let credential_now = HostWallClock.now_ns().expect("host authorization clock");
+        let clearance_caveats = |issued, expires| {
+            vec![
+                Caveat::Principal {
+                    kind: PrincipalKind::Human,
+                    id: "qp-reviewer-1".to_string(),
+                },
+                Caveat::Scope("internal_read".to_string()),
+                Caveat::MnpiWall("W-EXPL-01".to_string()),
+                Caveat::IssuedAtNs(issued),
+                Caveat::ExpiresAtNs(expires),
+            ]
+        };
         let mnpi_mac = keyring
             .mint(
                 "tok-mnpi-1",
                 "fmined-sa9g",
-                &[
-                    Caveat::Principal {
-                        kind: PrincipalKind::Human,
-                        id: "qp-reviewer-1".to_string(),
-                    },
-                    Caveat::Scope("internal_read".to_string()),
-                    Caveat::MnpiWall("W-EXPL-01".to_string()),
-                    Caveat::IssuedAtNs(1_000),
-                    Caveat::ExpiresAtNs(9_000_000),
-                ],
+                clearance_caveats(
+                    credential_now
+                        .checked_sub(60_000_000_000)
+                        .expect("past minute"),
+                    credential_now
+                        .checked_add(3_600_000_000_000)
+                        .expect("next hour"),
+                ),
             )
             .expect("mint mnpi macaroon");
         let mnpi_tok_path = dir.join("mnpi.mac");
@@ -383,6 +395,19 @@ mod sa9g_e2e {
             encode_macaroon(&mnpi_mac).expect("encode mac"),
         )
         .expect("write mac");
+        let expired_mac = keyring
+            .mint(
+                "tok-mnpi-expired",
+                "fmined-sa9g",
+                clearance_caveats(1_000, 9_000_000),
+            )
+            .expect("mint expired macaroon");
+        let expired_tok_path = dir.join("mnpi-expired.mac");
+        fs::write(
+            &expired_tok_path,
+            encode_macaroon(&expired_mac).expect("encode expired mac"),
+        )
+        .expect("write expired mac");
 
         node.set_authz_keyring(keyring, labels);
         node.admit_lineage_cell(pub_cell, Confidentiality::public());
@@ -912,6 +937,38 @@ mod sa9g_e2e {
         );
         assert_eq!(mnpi_authed.exit_code, 0, "authed={}", mnpi_authed.to_json());
         assert!(mnpi_authed.to_json().contains("mnpi_secret_claim"));
+
+        // FACT (regression): the caller's backdated --now-ns cannot revive expired clearance.
+        let expired_env = cli_call(
+            &[
+                "--json",
+                "claim",
+                "trace",
+                "mnpi_secret_claim",
+                "--socket",
+                sock_str,
+                "--cell",
+                mnpi_cell,
+                "--as-of-seq",
+                "0",
+                "--anchor-applied",
+                "1",
+                "--anchor-head",
+                &mnpi_head,
+                "--clearance-token",
+                expired_tok_path.to_str().expect("expired token path"),
+                "--now-ns",
+                "5000",
+            ],
+            &root,
+        );
+        assert_eq!(expired_env.exit_code, 7, "{}", expired_env.to_json());
+        assert_eq!(
+            expired_env.refusal.as_ref().map(|r| r.code),
+            Some("FMINE-REF-304")
+        );
+        assert!(expired_env.to_json().contains("token expired"));
+        assert!(!expired_env.to_json().contains("mnpi_secret_claim"));
 
         // MCP blocks caller from injecting `--clearance-token`.
         let mcp_escalate_req = format!(
