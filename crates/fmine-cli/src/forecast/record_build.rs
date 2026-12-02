@@ -127,14 +127,7 @@ pub(crate) fn parse(
         return Err("--as-of requires YYYY-MM-DDTHH:MM:SSZ".into());
     }
     let decimal_places = parse_decimal_places(values.get("--decimal-places").copied())?;
-    let expected_receipt = values
-        .get("--expect-receipt")
-        .map(|value| {
-            parse_hex32(value)
-                .map(Digest32)
-                .ok_or("--expect-receipt requires 64 lowercase hexadecimal digits")
-        })
-        .transpose()?;
+    let expected_receipt = parse_expected_receipt(values.get("--expect-receipt").copied())?;
     let format = match values.get("--format").copied() {
         None | Some("json") => OutputFormat::Json,
         Some("markdown" | "md") if !json => OutputFormat::Markdown,
@@ -177,6 +170,31 @@ pub(super) fn parse_decimal_places(value: Option<&str>) -> Result<u32, String> {
         .ok_or_else(|| "--decimal-places requires an integer from 0 through 12".into())
 }
 
+pub(super) fn parse_expected_receipt(value: Option<&str>) -> Result<Option<Digest32>, String> {
+    value
+        .map(|text| {
+            parse_hex32(text)
+                .map(Digest32)
+                .ok_or_else(|| "--expect-receipt requires 64 lowercase hexadecimal digits".into())
+        })
+        .transpose()
+}
+
+pub(super) fn require_candidate_receipt(
+    expected: Option<Digest32>,
+    reproduced: Digest32,
+) -> Result<(), Refusal> {
+    if let Some(expected) = expected
+        && expected != reproduced
+    {
+        return Err(Refusal::new(
+            RefusalCode::DigestMismatch505,
+            format!("forecast candidate receipt: expected {expected}, reproduced {reproduced}"),
+        ));
+    }
+    Ok(())
+}
+
 #[must_use]
 pub fn execute(command: &Command, root: &Path) -> Envelope {
     let actions = vec![
@@ -190,31 +208,18 @@ pub fn execute(command: &Command, root: &Path) -> Envelope {
         ),
     ];
     let result = read_rules(&root.join(&command.rules)).and_then(|bytes| {
-        fmine_public::forecast::build_with_model(
+        let report = fmine_public::forecast::build_with_model(
             root,
             &bytes,
             &command.as_of,
             command.decimal_places,
             command.model,
-        )
+        )?;
+        require_candidate_receipt(command.expected_receipt, report.digest)?;
+        Ok(report)
     });
     match result {
         Ok(report) => {
-            if let Some(expected) = command.expected_receipt
-                && expected != report.digest
-            {
-                return Envelope::refused(
-                    VERB,
-                    Refusal::new(
-                        RefusalCode::DigestMismatch505,
-                        format!(
-                            "forecast candidate receipt: expected {expected}, reproduced {}",
-                            report.digest
-                        ),
-                    ),
-                    actions,
-                );
-            }
             let inputs = manifest_inputs_toml(&report.sources);
             let mut envelope = Envelope::ok(VERB, render_json(&report, inputs.as_deref()), actions);
             envelope.no_claim = Some(no_claim(&report));

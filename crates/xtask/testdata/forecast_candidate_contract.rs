@@ -401,6 +401,51 @@ fn cli_record_check_replays_the_exact_candidate_bundle() {
 }
 
 #[test]
+fn cli_record_preflight_requires_the_reviewed_candidate_receipt_when_pinned() {
+    let fixture = prepared_record_fixture();
+    let (exit, draft, text) = invoke(&fixture.args());
+    assert_eq!(exit, 0, "{text}");
+    let receipt = at(&draft, &["payload", "receipt_digest"]).as_str().unwrap();
+    let replay = record_replay_args(&fixture);
+    let (exit, original, bytes) = invoke(&replay);
+    assert_eq!(exit, 0, "{bytes}");
+    let pinned = [replay.clone(), vec!["--expect-receipt".into(), receipt.into()]].concat();
+    let (exit, _, checked) = invoke(&pinned);
+    assert_eq!(exit, 0, "{checked}");
+    assert_eq!(checked, bytes);
+
+    let registry = fixture.root.join("registries/sources/synthetic.toml");
+    let contents = std::fs::read_to_string(&registry).unwrap();
+    // The snapshot changes while all parsed source rows and the prepared record stay the same.
+    std::fs::write(registry, format!("{contents}\n# New registry snapshot\n")).unwrap();
+    let (exit, changed, text) = invoke(&replay);
+    assert_eq!(exit, 0, "{text}");
+    for key in ["record_sha256", "inputs"] {
+        assert_eq!(at(&changed, &["payload", key]), at(&original, &["payload", key]));
+    }
+    let actual = at(&changed, &["payload", "candidate_replay", "receipt_digest"])
+        .as_str()
+        .unwrap();
+    assert_ne!(actual, receipt);
+    let (exit, refused, text) = invoke(&pinned);
+    assert_eq!(exit, 8, "{text}");
+    assert_eq!(at(&refused, &["payload"]), &Json::Null);
+    assert_eq!(at(&refused, &["refusal", "code"]).as_str(), Some("FMINE-REF-505"));
+    let what = at(&refused, &["refusal", "what"]).as_str().unwrap();
+    assert!(what.contains(receipt) && what.contains(actual));
+
+    for (args, value, error) in [
+        (replay, "bad-digest", "--expect-receipt requires 64 lowercase hexadecimal digits"),
+        (record_check_args(&fixture), receipt, "--expect-receipt requires --replay-model"),
+    ] {
+        let (exit, invalid, text) =
+            invoke(&[args, vec!["--expect-receipt".into(), value.into()]].concat());
+        assert_eq!(exit, 2, "{text}");
+        assert_eq!(at(&invalid, &["payload", "error"]).as_str(), Some(error));
+    }
+}
+
+#[test]
 fn cli_record_replay_refuses_a_different_csv_missing_input_or_retrieval_declaration() {
     for (change, expected) in [
         ("csv", "forecasts.csv"),

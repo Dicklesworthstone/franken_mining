@@ -13,11 +13,13 @@ use fmine_public::forecast::{PublicCandidate, build_with_model};
 use fmine_public::sources::{IssuerProfile, is_issuer_name, registry_path};
 use fmine_registry::sources::{parse_sources_registry, retrieval_upper};
 
-use super::record_build::{parse_decimal_places, parse_model};
+use super::record_build::{
+    parse_decimal_places, parse_expected_receipt, parse_model, require_candidate_receipt,
+};
 use crate::{Envelope, NextAction, OutputFormat, json_string as js};
 
-pub const USAGE: &str = "forecast record check --record <directory> [--replay-model <model> [--decimal-places 6]] [--format json|markdown]";
-pub const ROBOT_DOCS_JSON: &str = r#"{"command":"forecast record check --record <directory> [--replay-model <model> [--decimal-places 6]]","schema":"fmine.forecast-record-check.v1","inputs":"Exact rules.toml, manifest.toml and forecasts.csv; the issuer registry and every declared input file","checks":"Rules/record binding, complete live-site/target forecast population, both canonical baseline declarations, declared timing feasibility, registry metadata and exact declared source bytes; existing rules.sha256/record.sha256 files must match when present","reads":"Ordinary preflight reads the declared inputs. Optional replay also reads the original workbooks selected by the candidate model at the manifest cutoff.","outputs":"Canonical FMRUL1 rules and FMREC1 record digests, source checks and declared population","replay":"Use a model from forecast record build and its export precision. Requires byte-identical forecasts.csv and the complete matching candidate input declarations; matches the registry snapshot and returns the reproduced model, precision, input count and candidate receipt digest. Source rows may be ordered independently.","scope":"Read-only preflight. Author attestation remains supplied. External proofs, baseline values, outcome assessment and issuance are separate."}"#;
+pub const USAGE: &str = "forecast record check --record <directory> [--replay-model <model> [--decimal-places 6] [--expect-receipt <digest>]] [--format json|markdown]";
+pub const ROBOT_DOCS_JSON: &str = r#"{"command":"forecast record check --record <directory> [--replay-model <model> [--decimal-places 6] [--expect-receipt <digest>]]","schema":"fmine.forecast-record-check.v1","inputs":"Exact rules.toml, manifest.toml and forecasts.csv; the issuer registry and every declared input file","checks":"Rules/record binding, complete live-site/target forecast population, both canonical baseline declarations, declared timing feasibility, registry metadata and exact declared source bytes; existing rules.sha256/record.sha256 files must match when present","reads":"Ordinary preflight reads the declared inputs. Optional replay also reads the original workbooks selected by the candidate model at the manifest cutoff.","outputs":"Canonical FMRUL1 rules and FMREC1 record digests, source checks and declared population","replay":"Use a model from forecast record build and its export precision. Requires byte-identical forecasts.csv and the complete matching candidate input declarations; matches the registry snapshot and returns the reproduced model, precision, input count and candidate receipt digest. Source rows may be ordered independently.","expected_receipt":"With --replay-model, --expect-receipt pins the reviewed forecast record build receipt. A different receipt refuses FMINE-REF-505 even when the CSV is identical.","scope":"Read-only preflight. Author attestation remains supplied. External proofs, baseline values, outcome assessment and issuance are separate."}"#;
 
 const VERB: &str = "forecast record check";
 const MAX_TEXT_BYTES: u64 = 16 * 1024 * 1024;
@@ -29,6 +31,7 @@ const REPLAY_SCOPE: &str = "Read-only reproduction under the supplied model and 
 struct Replay {
     model: CandidateModel,
     decimal_places: u32,
+    expected_receipt: Option<Digest32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,7 +52,8 @@ pub(crate) fn parse(
         let arg = args[i].as_str();
         match arg {
             "--json" if !json => json = true,
-            "--record" | "--workspace" | "--format" | "--replay-model" | "--decimal-places" => {
+            "--record" | "--workspace" | "--format" | "--replay-model" | "--decimal-places"
+            | "--expect-receipt" => {
                 i += 1;
                 let value = args.get(i).ok_or_else(|| format!("{arg} needs a value"))?;
                 if value.is_empty()
@@ -75,13 +79,18 @@ pub(crate) fn parse(
         return Err(format!("expected {USAGE}"));
     }
     let decimal_places = values.get("--decimal-places").copied();
+    let expected_receipt = values.get("--expect-receipt").copied();
     let replay = match values.get("--replay-model").copied() {
         Some(value) => Some(Replay {
             model: parse_model("--replay-model", value)?,
             decimal_places: parse_decimal_places(decimal_places)?,
+            expected_receipt: parse_expected_receipt(expected_receipt)?,
         }),
         None if decimal_places.is_some() => {
             return Err("--decimal-places requires --replay-model".into());
+        }
+        None if expected_receipt.is_some() => {
+            return Err("--expect-receipt requires --replay-model".into());
         }
         None => None,
     };
@@ -233,6 +242,7 @@ fn replay_candidate(
             "forecasts.csv differs from the replayed candidate",
         ));
     }
+    require_candidate_receipt(options.expected_receipt, report.digest)?;
     Ok(report)
 }
 
