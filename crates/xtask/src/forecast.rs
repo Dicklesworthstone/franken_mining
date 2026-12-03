@@ -18,7 +18,7 @@ use std::io::ErrorKind;
 use std::path::Path;
 use std::process::Command;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 mod scoring;
 pub use scoring::record_score;
@@ -414,45 +414,75 @@ pub fn rules_hash(rules: &Path) -> Res<String> {
     Ok(hex)
 }
 
-fn git(root: &Path, args: &[&str]) -> Res<(bool, String)> {
-    let out = Command::new("git")
+fn git(root: &Path, args: &[&str]) -> Res<std::process::Output> {
+    Command::new("git")
         .arg("-C")
         .arg(root)
         .args(args)
         .output()
-        .map_err(|e| vec![format!("cannot run git: {e}")])?;
-    Ok((
-        out.status.success(),
-        String::from_utf8_lossy(&out.stdout).trim().to_string(),
-    ))
+        .map_err(|e| vec![format!("cannot run git: {e}")])
+}
+
+fn git_path_history(root: &Path, path: &str, options: &[&str]) -> Res<String> {
+    // DESIGN. Follow every parent even when a merge preserves one parent's bytes on this path.
+    let mut args = vec![
+        "log",
+        "--full-history",
+        "--topo-order",
+        "-m",
+        "--no-renames",
+        "--format=%H",
+    ];
+    args.extend_from_slice(options);
+    args.extend(["--", path]);
+    let out = git(root, &args)?;
+    if !out.status.success() {
+        return fail(format!(
+            "cannot inspect Git history for {path}: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
 /// `forecast-rules-order`: the commit that added the FY2026 rules is a strict ancestor of every commit touching
 /// the forecasts, so the baselines and the scoring rule were committed before any forecast (BD-334.S2). A shallow
 /// clone is refused: its history cannot show the order.
 pub fn rules_order(root: &Path) -> Res<String> {
-    let (ok, shallow) = git(root, &["rev-parse", "--is-shallow-repository"])?;
-    if !ok {
+    let shallow = git(root, &["rev-parse", "--is-shallow-repository"])?;
+    if !shallow.status.success() {
         return fail(format!("{} is not a git repository", root.display()));
     }
-    if shallow == "true" {
+    if String::from_utf8_lossy(&shallow.stdout).trim() != "false" {
         return fail(
             "shallow clone: the history that orders the rules and the forecasts is missing (fetch-depth: 0)"
                 .to_string(),
         );
     }
-    let (_, added) = git(
-        root,
-        &["log", "--format=%H", "--diff-filter=A", "--", FY2026_RULES],
-    )?;
-    let Some(rules_commit) = added.lines().last() else {
+    let added = git_path_history(root, FY2026_RULES, &["--diff-filter=A"])?;
+    let mut additions = added.lines().rev();
+    let Some(rules_commit) = additions.next() else {
         return fail(format!("no commit adds {FY2026_RULES}"));
     };
-    let (_, touched) = git(root, &["log", "--format=%H", "--", FY2026_FORECASTS])?;
+    for addition in additions {
+        if !git(
+            root,
+            &["merge-base", "--is-ancestor", rules_commit, addition],
+        )?
+        .status
+        .success()
+        {
+            return fail(format!(
+                "cannot establish one origin for {FY2026_RULES}: {rules_commit} is not an ancestor of {addition}"
+            ));
+        }
+    }
+    let touched = git_path_history(root, FY2026_FORECASTS, &[])?;
+    let touched: BTreeSet<_> = touched.lines().collect();
     let mut errors = Vec::new();
-    for c in touched.lines() {
-        let (after, _) = git(root, &["merge-base", "--is-ancestor", rules_commit, c])?;
-        if c == rules_commit || !after {
+    for &c in &touched {
+        let after = git(root, &["merge-base", "--is-ancestor", rules_commit, c])?;
+        if c == rules_commit || !after.status.success() {
             errors.push(format!(
                 "commit {c} touches {FY2026_FORECASTS} but does not follow the rules commit {rules_commit}"
             ));
@@ -464,7 +494,7 @@ pub fn rules_order(root: &Path) -> Res<String> {
     Ok(format!(
         "{FY2026_RULES} added in {}; {} later commit(s) touch {FY2026_FORECASTS}",
         rules_commit.get(..7).unwrap_or(rules_commit),
-        touched.lines().count()
+        touched.len()
     ))
 }
 
@@ -1071,33 +1101,36 @@ mod tests {
         Scratch(path)
     }
 
+    fn fixture_git(dir: &Path, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args([
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .expect("git runs");
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+
     /// A repository under the system temp dir with one commit per entry, each writing the named files.
     fn repo(name: &str, commits: &[&[&str]]) -> Scratch {
         let dir = scratch(name);
         fs::create_dir_all(dir.join("forecasts/fy2026")).expect("repo dir");
-        let git = |args: &[&str]| {
-            let out = Command::new("git")
-                .arg("-C")
-                .arg(&*dir)
-                .args([
-                    "-c",
-                    "user.name=test",
-                    "-c",
-                    "user.email=test@example.invalid",
-                ])
-                .args(["-c", "commit.gpgsign=false"])
-                .args(args)
-                .output()
-                .expect("git runs");
-            assert!(out.status.success(), "git {args:?}: {out:?}");
-        };
-        git(&["init", "-q"]);
+        fixture_git(&dir, &["init", "-q"]);
         for (k, files) in commits.iter().enumerate() {
             for f in *files {
                 fs::write(dir.join(f), format!("{k}\n")).expect("write");
             }
-            git(&["add", "."]);
-            git(&["commit", "-q", "-m", &format!("commit {k}")]);
+            fixture_git(&dir, &["add", "."]);
+            fixture_git(&dir, &["commit", "-q", "-m", &format!("commit {k}")]);
         }
         dir
     }
@@ -1184,6 +1217,70 @@ mod tests {
         assert!(out.status.success(), "{out:?}");
         let err = rules_order(&shallow).expect_err("shallow clone");
         assert!(err[0].contains("shallow clone"), "{err:?}");
+    }
+
+    #[test]
+    fn test_rules_order_reads_all_merged_forecast_history() {
+        let alternate = repo("alternate_forecast", &[&[FY2026_FORECASTS]]);
+        for (parent, allowed) in [("HEAD~2", false), ("HEAD^", true)] {
+            let dir = repo(
+                "merged",
+                &[&["marker"], &[FY2026_RULES], &[FY2026_FORECASTS]],
+            );
+            fixture_git(
+                &dir,
+                &["fetch", "--no-tags", alternate.to_str().unwrap(), "HEAD"],
+            );
+            let side = fixture_git(
+                &dir,
+                &[
+                    "commit-tree",
+                    "FETCH_HEAD^{tree}",
+                    "-p",
+                    parent,
+                    "-m",
+                    "side forecast",
+                ],
+            );
+            fixture_git(
+                &dir,
+                &["merge", "--no-ff", "--no-commit", "-s", "ours", &side],
+            );
+            if allowed {
+                // The merge changes the path relative to both parents. Count the merge once.
+                fs::write(dir.join(FY2026_FORECASTS), "merge revision\n").unwrap();
+                fixture_git(&dir, &["add", FY2026_FORECASTS]);
+            }
+            fixture_git(&dir, &["commit", "-qm", "merge forecast history"]);
+            if allowed {
+                assert!(rules_order(&dir).unwrap().contains("3 later commit(s)"));
+            } else {
+                let err = rules_order(&dir).expect_err("early forecast retained by merge");
+                assert!(
+                    err[0].contains(&side) && err[0].contains("does not follow"),
+                    "{err:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_rules_order_refuses_independent_rules_origins() {
+        let dir = repo("independent_rules", &[&["marker"], &[FY2026_RULES]]);
+        let side = fixture_git(
+            &dir,
+            &[
+                "commit-tree",
+                "HEAD^{tree}",
+                "-p",
+                "HEAD^",
+                "-m",
+                "independent rules",
+            ],
+        );
+        fixture_git(&dir, &["merge", "--no-ff", "-m", "merge rules", &side]);
+        let err = rules_order(&dir).expect_err("two independent rules origins");
+        assert!(err[0].contains("cannot establish one origin"), "{err:?}");
     }
 
     /// Synthetic manifest, real registered metadata: PDFs must obey the same digest binding as workbooks.
