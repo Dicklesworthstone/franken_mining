@@ -15,7 +15,7 @@ pub struct VerbSpec {
 }
 
 /// Every registered CLI verb, in registry order.
-pub const VERB_CATALOG: [VerbSpec; 115] = [
+pub const VERB_CATALOG: [VerbSpec; 117] = [
     VerbSpec {
         path: "decide card",
         subsystem: "Helm",

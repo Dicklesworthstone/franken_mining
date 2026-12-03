@@ -888,23 +888,49 @@ pub fn evaluate_render_worksheet(toml_text: &str) -> Result<RenderWorksheetRepor
         None => Item22Treatment::ProducingIssuerExemption,
     };
 
+    let custom_rounding_keys = [
+        "rounding_mode",
+        "tonnes_scale",
+        "tonnes_sig_figs",
+        "tonnes_decimals",
+        "metal_scale",
+        "metal_sig_figs",
+        "metal_decimals",
+        "grade_decimals",
+        "inferred_grade_decimals",
+    ];
     let rounding = match opt_str(&doc.top, "render.top", "rounding_preset")? {
-        Some("pueblo_viejo_2026") => TableRoundingRule::pueblo_viejo_2026(),
-        Some("exact") => TableRoundingRule {
-            tonnes_scale: ExactRatio::one(),
-            tonnes_rounding: NumberRounding::Exact,
-            metal_scale: ExactRatio::one(),
-            metal_rounding: NumberRounding::Exact,
-            grade_rounding: NumberRounding::Exact,
-            inferred_grade_rounding: NumberRounding::Exact,
-        },
-        Some(other) => {
-            return Err(ReservesError::invalid(
-                "render.rounding_preset",
-                format!(
-                    "unsupported rounding_preset '{other}' (expected 'pueblo_viejo_2026' or 'exact')"
-                ),
-            ));
+        Some(preset) => {
+            if let Some(conflict) = custom_rounding_keys
+                .iter()
+                .find(|k| doc.top.iter().any(|f| f.key == **k))
+            {
+                return Err(ReservesError::invalid(
+                    "render.rounding_preset",
+                    format!(
+                        "rounding_preset '{preset}' cannot be combined with custom override '{conflict}'"
+                    ),
+                ));
+            }
+            match preset {
+                "pueblo_viejo_2026" => TableRoundingRule::pueblo_viejo_2026(),
+                "exact" => TableRoundingRule {
+                    tonnes_scale: ExactRatio::one(),
+                    tonnes_rounding: NumberRounding::Exact,
+                    metal_scale: ExactRatio::one(),
+                    metal_rounding: NumberRounding::Exact,
+                    grade_rounding: NumberRounding::Exact,
+                    inferred_grade_rounding: NumberRounding::Exact,
+                },
+                other => {
+                    return Err(ReservesError::invalid(
+                        "render.rounding_preset",
+                        format!(
+                            "unsupported rounding_preset '{other}' (expected 'pueblo_viejo_2026' or 'exact')"
+                        ),
+                    ));
+                }
+            }
         }
         None => {
             let mode = match opt_str(&doc.top, "render.top", "rounding_mode")? {

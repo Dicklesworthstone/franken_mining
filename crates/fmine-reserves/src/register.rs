@@ -1952,6 +1952,12 @@ pub(crate) fn parse_exact_ratio(field: &str, raw: &str) -> Result<ExactRatio, Re
         let den = den_s
             .parse::<i128>()
             .map_err(|_| ReservesError::invalid(field, format!("invalid denominator '{raw}'")))?;
+        if den <= 0 {
+            return Err(ReservesError::invalid(
+                field,
+                format!("rational denominator must be positive in '{raw}'"),
+            ));
+        }
         return ExactRatio::new(num, den);
     }
     let (neg, body) = match s.strip_prefix('-') {
