@@ -1,0 +1,23 @@
+site,target,point,p10,p90,uncalibrated
+Carlin,production,292.266667,244.773333,347.637500,true
+Carlin,unit_cost,2028.889116,1720.456424,2560.577437,true
+Cortez,production,216.533333,181.346666,257.556250,true
+Cortez,unit_cost,1799.968027,1526.336028,2271.665555,true
+Turquoise Ridge,production,139.733333,117.026666,166.206250,true
+Turquoise Ridge,unit_cost,1599.408844,1356.265947,2018.548065,true
+Phoenix,production,42.666667,35.733333,50.750000,true
+Phoenix,unit_cost,824.521088,699.176999,1040.594126,true
+Pueblo Viejo,production,171.733333,143.826666,204.268750,true
+Pueblo Viejo,unit_cost,1505.206803,1276.384546,1899.659547,true
+Veladero,production,57.600000,48.240000,68.512500,true
+Veladero,unit_cost,1811.110204,1535.784366,2285.727637,true
+Porgera,production,65.066667,54.493333,77.393750,true
+Porgera,unit_cost,2197.034694,1863.040431,2772.787050,true
+Loulo-Gounkoto,production,136.533333,114.346666,162.400000,true
+Loulo-Gounkoto,unit_cost,2248.693878,1906.846361,2837.983979,true
+Kibali,production,216.533333,181.346666,257.556250,true
+Kibali,unit_cost,1448.482993,1228.283917,1828.070762,true
+North Mara,production,48.000000,40.200000,57.093750,true
+North Mara,unit_cost,3010.413605,2552.769092,3799.319093,true
+Bulyanhulu,production,59.733333,50.026666,71.050000,true
+Bulyanhulu,unit_cost,1836.433333,1557.257861,2317.686916,true

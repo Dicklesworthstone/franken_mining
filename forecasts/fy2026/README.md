@@ -1,0 +1,59 @@
+# FY2026 per-site Q4 nowcast candidates (`BD-067` / `BD-334.S3` / `BD-068`)
+
+`candidate.csv` holds an **unsigned, uncalibrated** 22-row draft (11 live gold sites × 2 targets:
+`production` in koz on 100% project basis and `unit_cost` AISC in USD/oz; Hemlo and Tongon excluded per
+`rules.toml`) built from the registered original Mine Stats workbooks through 2026Q3 at information cut
+`2026-11-10T23:59:59Z`.
+
+It is **not issued**, carries **no author attestation**, and carries **no external time proof** for the
+forecast record (`rules.sha256` already carries DigiCert `rules.tsr` and FreeTSA `rules.freetsa.tsr`).
+Because the information cut follows the 2026Q3 release, any issued record under `rules.toml` must be
+labelled `nowcast` (plan §21.6).
+
+## Why `candidate.csv` uses `seasonal-quarterly-ratio-empirical-v1`
+
+`pooled-quarterly-ratio-empirical-v1` reproduces the exact 80% interval endpoints of the registered
+`run_rate_persistence` comparator by construction. By contrast, `seasonal-quarterly-ratio-empirical-v1`
+selects only same-calendar-quarter (`Q3 → Q4`) historical ratio transitions across the live cohort,
+producing distinct point estimates and distinct 80% intervals while staying exact, deterministic, and
+receipt-bound. Same-calendar-quarter pooling is an uncalibrated modeling assumption, not evidence of
+seasonality or calibrated coverage.
+
+All four deterministic empirical candidates verified on the 20 registered workbooks at
+`--as-of 2026-11-10T23:59:59Z --decimal-places 6`:
+
+| Model | Receipt digest (`payload.receipt_digest`) | Distinct from persistence bounds? |
+|---|---|---|
+| `seasonal-quarterly-ratio-empirical-v1` (`candidate.csv`) | `7343db2af0d7cde3cd45fcb7da25f89a04f6acef79c43f334999fcac88f03647` | Yes (Q3→Q4 ratio pool) |
+| `pooled-quarterly-change-empirical-v1` | `396c389aeacafae5753436690d2b52aa83de8f974710b052f748f8bb4eb4a05e` | Yes (additive change pool) |
+| `seasonal-quarterly-change-empirical-v1` | `cd75f26b307dd426f34ac1d6f4bca408109855019b61192a2c49df3ca4a6ac23` | Yes (Q3→Q4 additive pool) |
+| `pooled-quarterly-ratio-empirical-v1` | `4aa94797e6b145fe4629484fd083007bec807e7b3d8d02b5a031f35b2f581b98` | No (matches persistence bounds) |
+
+## Exact replay
+
+```bash
+repro/barrick/fetch.sh
+cargo run --locked -p fmine-cli -- forecast record build \
+  --rules forecasts/fy2026/rules.toml \
+  --model seasonal-quarterly-ratio-empirical-v1 \
+  --as-of 2026-11-10T23:59:59Z --decimal-places 6 \
+  --expect-receipt 7343db2af0d7cde3cd45fcb7da25f89a04f6acef79c43f334999fcac88f03647 \
+  --json
+```
+
+A changed source file or model calculation refuses with `FMINE-REF-505`.
+
+## Owner actions required before `2026-12-31T23:59:59Z` (`BD-334.S3` / `BD-068`)
+
+1. Choose the final model (one of the four above, or an explicit owner-authored alternative), review
+   author eligibility and contact status, and write `forecasts/fy2026/forecasts.csv` and
+   `forecasts/fy2026/manifest.toml` (setting `label = "nowcast"` and the exact `[[input]]` rows emitted
+   by `payload.manifest_inputs_toml`).
+2. Preflight the candidate record:
+   `cargo run --locked -p fmine-cli -- forecast record check --dir forecasts/fy2026 --expect-receipt <digest> --json`
+3. Hash the immutable record (`FMREC1`):
+   `cargo run --locked -p xtask -- forecast-record-hash forecasts/fy2026`
+4. Obtain independent RFC 3161 TSA proof(s) (`record.tsr` / `record.freetsa.tsr`) over `record.sha256`
+   before `2026-12-31T23:59:59Z`, verify with `xtask forecast-record-verify forecasts/fy2026`, and commit.
+
+Built strictly from registered public filings; no affiliation with Barrick is implied.
