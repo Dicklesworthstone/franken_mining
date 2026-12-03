@@ -1348,6 +1348,16 @@ The `fmine` binary and library surface (`WP-06`, `BD-111`–`BD-117`, `BD-071`).
     public-lane Markdown report via `fmine-report` (`FD-FMD-00` plain-Markdown fallback) with verified workbook
     anchors, `M0AS` state-root certificate, checked summary `Claim`s, `NO_CLAIM_BANNER`, and all four `INV-002`
     flags `false` (`BD-072`, `BD-123`, `BD-124`);
+  - `reserves rollforward --worksheet <path>`: evaluates a declarative strict-TOML Hallmark reserve/resource
+    roll-forward worksheet (`fmine.reserves-rollforward.v1`) via `fmine-reserves`, enforcing `G-HALL-3` human
+    `CompetentPersonAct` coverage (`FMINE-REF-304`), exact zero-plug `ExactRatio` conservation (`FMINE-REF-101`),
+    optional `1..=4`-factor order-independent Shapley attribution (`PO-HALL-2`), and net/gross reserve-replacement
+    ratios with `reserve_disclosure_claim = false` (`INV-002`, `BD-222`);
+  - `reserves render --worksheet <path>`: renders a declarative strict-TOML Hallmark resource/reserve table draft
+    (`fmine.reserves-render.v1`) via `fmine-reserves` (`PO-HALL-1`), summing unrounded multi-metal rows first before
+    display rounding, enforcing `G-HALL-1`..`G-HALL-5` (`DRAFT_STANDARD_BANNER`, `FMINE-REF-304`, `FMINE-REF-109`
+    S-K 1300 cut-off, `FMINE-REF-301` public-lane MNPI/sensitivity wall) and `reserve_disclosure_claim = false`
+    (`INV-002`, `BD-293`);
   - `guidance completion --issuer <issuer> --site <site> --through YYYYQn --as-of YYYY-MM-DD`
     with optional `--capacity-document <registered file>`, or `--synthetic`:
     cited remaining-production and AISC requirements plus joint historical-window comparisons under an explicit
