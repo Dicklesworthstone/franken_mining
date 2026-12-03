@@ -7,7 +7,8 @@
 # The FMRUL1 digest is recomputed from dir/rules.toml ("FMRUL1" LF, the byte length in decimal, LF, the bytes) and
 # must equal the contiguous digest in dir/rules.sha256, followed only by whitespace. Then each proof is checked:
 # - each dir/rules*.tsr, an RFC 3161 reply over that digest: `openssl ts -verify` must accept it against one of
-#   tsa_dir/*.pem. gen_time_utc is the reply's time stamp to the second, before its stated accuracy;
+#   tsa_dir/*.pem. Optional dir/tsa_chain.pem supplies untrusted intermediate certificates.
+#   gen_time_utc is the reply's time stamp to the second, before its stated accuracy;
 # - dir/rules.ots, an OpenTimestamps proof of the FMRUL1 frame's bytes: `ots verify` must name a Bitcoin block.
 #   Without ots installed it is reported unverified, not checked.
 #
@@ -40,7 +41,7 @@ else
 fi
 frame() {
   printf 'FMRUL1\n%s\n' "$(wc -c <"$dir/rules.toml" | tr -d ' ')"
-  cat "$dir/rules.toml"
+  cat -- "$dir/rules.toml"
 }
 # "Oct 30 14:04:42 2026 GMT", a fraction of a second dropped, to 2026-10-30T14:04:42Z (GNU date, then BSD date).
 utc() {
@@ -61,21 +62,21 @@ if ! LC_ALL=C awk -v expected="$hex" '
   NR == 1 { sub(/[[:space:]]+$/, ""); matches = ("sha:" $0 == "sha:" expected); next }
   /[^[:space:]]/ { matches = 0 }
   END { exit !matches }
-' "$dir/rules.sha256"; then
+' <"$dir/rules.sha256"; then
   echo "{\"error\":\"rules.sha256 differs from rules.toml's FMRUL1 digest $hex\"}"
   finish
 fi
 
-# `openssl ts -verify` of $tsr against the root file $1, with the reply's own certificates as untrusted ones
-# when it carries any (see below).
+# DESIGN. Only the selected root file is trusted. Embedded and supplied certificates can complete its chain.
 ts_verify() {
-  if [ -n "$embedded" ]; then
-    openssl ts -verify -digest "$hex" -in "$tsr" -CAfile "$1" -untrusted <(printf '%s\n' "$embedded") 2>&1
+  if [ -n "$untrusted" ]; then
+    openssl ts -verify -digest "$hex" -in "$tsr" -CAfile "$1" -untrusted <(printf '%s\n' "$untrusted") 2>&1
   else
     openssl ts -verify -digest "$hex" -in "$tsr" -CAfile "$1" 2>&1
   fi
 }
 
+chain_sidecar="$dir/tsa_chain.pem"
 for tsr in "$dir"/rules*.tsr; do
   [ -f "$tsr" ] || continue
   name="$(basename "$tsr")"
@@ -86,8 +87,17 @@ for tsr in "$dir"/rules*.tsr; do
   # does not build the chain from the certificates inside the token, so DigiCert's reply failed there with
   # "unable to get local issuer certificate". Untrusted certificates cannot be a trust anchor: that is still one
   # of tsa_dir/*.pem.
-  embedded="$(openssl ts -reply -in "$tsr" -token_out 2>/dev/null | openssl pkcs7 -inform DER -print_certs 2>/dev/null)" ||
-    embedded=""
+  untrusted="$(openssl ts -reply -in "$tsr" -token_out 2>/dev/null | openssl pkcs7 -inform DER -print_certs 2>/dev/null)" ||
+    untrusted=""
+  stamp="$(openssl ts -reply -in "$tsr" -text 2>&1 | sed -n 's/^Time stamp: //p')"
+  if [ -e "$chain_sidecar" ] || [ -L "$chain_sidecar" ]; then
+    if [ -L "$chain_sidecar" ] || [ ! -f "$chain_sidecar" ] ||
+      ! sidecar_pem="$(cat -- "$chain_sidecar")" || [ -z "$sidecar_pem" ]; then
+      emit "$name" rfc3161 false "$(utc "$stamp")" "cannot read nonempty tsa_chain.pem"
+      continue
+    fi
+    untrusted="$untrusted"$'\n'"$sidecar_pem"
+  fi
   for chain in "$tsa_dir"/*.pem; do
     [ -f "$chain" ] || continue
     if out="$(ts_verify "$chain")"; then
@@ -97,7 +107,6 @@ for tsr in "$dir"/rules*.tsr; do
     fi
     why="$(basename "$chain"): $(printf '%s' "$out" | tail -1)"
   done
-  stamp="$(openssl ts -reply -in "$tsr" -text 2>&1 | sed -n 's/^Time stamp: //p')"
   if [ "$ok" = true ]; then
     emit "$name" rfc3161 true "$(utc "$stamp")" "$by"
   else

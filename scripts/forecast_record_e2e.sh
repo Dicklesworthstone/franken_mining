@@ -7,7 +7,8 @@
 # Steps:
 # - rules: forecast-rules-hash writes rules.sha256, equal to the FMRUL1 frame hashed by the shell;
 # - rules_stamp, rules_verify: the rules' digest stamped by the test TSA, and scripts/verify_rules_timestamp.sh
-#   reports it verified against the TSA's root, and unverified against its leaf alone;
+#   reports it verified against the TSA's root, and unverified against its leaf alone. A second signer
+#   requires a supplied intermediate and still refuses an unrelated root;
 # - hash: forecast-record-hash writes record.sha256, equal to the FMREC1 frame hashed by the shell;
 # - stamp: `openssl ts -query` and `-reply` with the test TSA write record.tsr;
 # - verify: forecast-record-verify refuses the local test TSA: only the pinned public authority roots
@@ -64,7 +65,7 @@ if ! (cd "$root" && cargo build -q -p xtask); then
   finish
 fi
 
-# --- a throwaway test TSA: a root and a timeStamping leaf, each valid for two days -------------------------------
+# --- a throwaway test TSA: direct and intermediate-issued signers, all valid for two days ----------------------
 tsa="$scratch/test_tsa"
 mkdir -p "$tsa"
 cat >"$tsa/tsa.cnf" <<'EOF'
@@ -99,16 +100,22 @@ if ! (cd "$tsa" &&
     -config tsa.cnf -extensions ca_ext &&
   openssl req -newkey rsa:2048 -nodes -keyout tsa.key -out tsa.csr -subj /CN=test_tsa -config tsa.cnf &&
   openssl x509 -req -in tsa.csr -CA ca.pem -CAkey ca.key -CAcreateserial -out tsa.pem -days 2 \
+    -extfile tsa.cnf -extensions tsa_ext &&
+  openssl req -newkey rsa:2048 -nodes -keyout intermediate.key -out intermediate.csr \
+    -subj /CN=test_tsa_intermediate -config tsa.cnf &&
+  openssl x509 -req -in intermediate.csr -CA ca.pem -CAkey ca.key -CAcreateserial -out intermediate.pem -days 2 \
+    -extfile tsa.cnf -extensions ca_ext &&
+  openssl x509 -req -in tsa.csr -CA intermediate.pem -CAkey intermediate.key -CAcreateserial -out chained.pem -days 2 \
     -extfile tsa.cnf -extensions tsa_ext) >"$tsa/setup.log" 2>&1; then
   log test_tsa false "" "$(tail -3 "$tsa/setup.log")"
   finish
 fi
-log test_tsa true "" "throwaway root and timeStamping leaf, labelled test_tsa"
-stamp_digest() { # hex out.tsr: an RFC 3161 reply from the test TSA over the digest hex
+log test_tsa true "" "throwaway root, intermediate and timeStamping signers, labelled test_tsa"
+stamp_digest() { # hex out.tsr [signer.pem]: an RFC 3161 reply over the digest hex
   (cd "$tsa" &&
     openssl ts -query -digest "$1" -sha256 -cert -out "$2.tsq" &&
     openssl ts -reply -config tsa.cnf -section tsa_config -queryfile "$2.tsq" -inkey tsa.key \
-      -signer tsa.pem -out "$2") >"$2.log" 2>&1
+      -signer "${3:-tsa.pem}" -out "$2") >"$2.log" 2>&1
 }
 stamp() { # dir: stamp record.sha256 into record.tsr and install the test chain
   stamp_digest "$(cat "$1/record.sha256")" "$1/record.tsr" && cp "$tsa/ca.pem" "$1/tsa_chain.pem"
@@ -145,11 +152,11 @@ else
 fi
 refused rules_verify_wrong_chain '"verified":false' bash "$here/verify_rules_timestamp.sh" "$rec" "$scratch/tsa_leaf"
 
-d="$scratch/rules_sidecar"
+d="$scratch/rules=sidecar"
 mkdir -p "$d"
 cp "$rec/rules.toml" "$rec/rules.tsr" "$d/"
 printf '%s\r\n' "$rules_hex" >"$d/rules.sha256"
-if out="$(bash "$here/verify_rules_timestamp.sh" "$d" "$scratch/tsa_root")" &&
+if out="$(cd "$scratch" && bash "$here/verify_rules_timestamp.sh" rules=sidecar "$scratch/tsa_root")" &&
   printf '%s\n' "$out" | grep -qF '{"proofs":1,"verified":1}'; then
   log rules_verify_crlf true "$rules_hex" "$out"
 else
@@ -157,6 +164,25 @@ else
 fi
 printf '%s\n%s\n' "${rules_hex:0:32}" "${rules_hex:32}" >"$d/rules.sha256"
 refused rules_verify_split_digest 'rules.sha256 differs' bash "$here/verify_rules_timestamp.sh" "$d" "$scratch/tsa_root"
+
+d="$scratch/chained_rules"
+mkdir -p "$d" "$scratch/tsa_unrelated"
+cp "$rec/rules.toml" "$rec/rules.sha256" "$d/"
+cp "$root/forecasts/tsa/freetsa-root.pem" "$scratch/tsa_unrelated/"
+if stamp_digest "$rules_hex" "$d/rules.tsr" chained.pem; then
+  refused rules_verify_missing_intermediate '"verified":false' bash "$here/verify_rules_timestamp.sh" "$d" "$scratch/tsa_root"
+  cp "$tsa/intermediate.pem" "$d/tsa_chain.pem"
+  if out="$(bash "$here/verify_rules_timestamp.sh" "$d" "$scratch/tsa_root")" &&
+    printf '%s\n' "$out" | grep -qF '{"proofs":1,"verified":1}'; then
+    log rules_verify_intermediate true "$rules_hex" "$out"
+  else
+    log rules_verify_intermediate false "" "$out"
+  fi
+  cat "$tsa/intermediate.pem" "$tsa/ca.pem" >"$d/tsa_chain.pem"
+  refused rules_verify_unrelated_root '"verified":false' bash "$here/verify_rules_timestamp.sh" "$d" "$scratch/tsa_unrelated"
+else
+  log rules_verify_intermediate false "" "$(tail -3 "$d/rules.tsr.log")"
+fi
 
 d="$scratch/open_marker"
 mkdir -p "$d"
