@@ -708,9 +708,9 @@ impl MirrorEntryLeg {
 /// Bounds controlling whole-document splitting for large ERP periods (`bd-l7mc.3`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MirrorSplitConfig {
-    /// Maximum legs per mirror entry (clamped `<= FA_MAX_ORDINARY_ENTRY_LEGS = 4_096`).
+    /// Maximum legs per mirror entry (`2..=FA_MAX_ORDINARY_ENTRY_LEGS`).
     pub max_legs_per_entry: usize,
-    /// Maximum evidence references per mirror entry (`<= FA_MAX_EVIDENCE_REFS = 1_024`).
+    /// Maximum evidence references per mirror entry (`1..=FA_MAX_EVIDENCE_REFS`).
     pub max_evidence_refs: usize,
 }
 
@@ -828,21 +828,7 @@ pub struct MirrorPeriodRequest<'a> {
     pub split_config: MirrorSplitConfig,
 }
 
-/// Plans the monthly balanced ERP mirror entry (or whole-document split entries) for one period.
-///
-/// - Enforces `LedgerOfRecord::Erp(_)` and money-only currency units.
-/// - Splits large periods strictly by **whole ERP documents**, never by account, so every batch
-///   balances with zero plug rows.
-/// - Attaches the ERP extract Document OID plus every matched Workpaper OID from `match_report`.
-/// - Admits every planned entry through `trunk_guard::plan_trunk_post(..., TrunkChannel::ErpMirror, ...)`.
-pub fn plan_mirror_period(
-    req: &MirrorPeriodRequest<'_>,
-    lines: &[SapLine],
-    match_report: &MatchReport,
-) -> Result<MirrorPeriodPlan, Refusal> {
-    let _erp = require_erp_book(req.book)?;
-    let decimals = mirror_currency_scale(req.unit)?;
-    validate_iso_date(req.effective_date)?;
+fn validate_mirror_extract(req: &MirrorPeriodRequest<'_>) -> Result<(), Refusal> {
     if req.extract_document_oid == Digest32::default() {
         return Err(Refusal::new(
             RefusalCode::OutsidePhysicalDomain109,
@@ -865,6 +851,27 @@ pub fn plan_mirror_period(
             format!("max_evidence_refs {max_evidence} must be within 1..={FA_MAX_EVIDENCE_REFS}"),
         ));
     }
+    Ok(())
+}
+
+/// Plans the monthly balanced ERP mirror entry (or whole-document split entries) for one period.
+///
+/// - Enforces `LedgerOfRecord::Erp(_)` and money-only currency units.
+/// - Splits large periods strictly by **whole ERP documents**, never by account, so every batch
+///   balances with zero plug rows.
+/// - Attaches the ERP extract Document OID plus every matched Workpaper OID from `match_report`.
+/// - Admits every planned entry through `trunk_guard::plan_trunk_post(..., TrunkChannel::ErpMirror, ...)`.
+pub fn plan_mirror_period(
+    req: &MirrorPeriodRequest<'_>,
+    lines: &[SapLine],
+    match_report: &MatchReport,
+) -> Result<MirrorPeriodPlan, Refusal> {
+    let _erp = require_erp_book(req.book)?;
+    let decimals = mirror_currency_scale(req.unit)?;
+    validate_iso_date(req.effective_date)?;
+    validate_mirror_extract(req)?;
+    let max_legs = req.split_config.max_legs_per_entry;
+    let max_evidence = req.split_config.max_evidence_refs;
 
     let docs = group_and_validate_erp_documents(req.book, req.company_code, req.period, lines)?;
     let extract_digest = verified_extract_digest(req, lines, match_report)?;
@@ -1387,6 +1394,7 @@ pub fn plan_mirror_reextract(
         ));
     }
 
+    validate_mirror_extract(req)?;
     let docs = group_and_validate_erp_documents(req.book, req.company_code, req.period, new_lines)?;
     let new_digest = verified_extract_digest(req, new_lines, new_match_report)?;
     let new_tb = compute_erp_trial_balance(&docs)?;
@@ -3211,7 +3219,7 @@ mod tests {
 
         // Close the FA period, then re-extract with a late ERP posting.
         ledger.set_period_state(SYN_PERIOD, FaPeriodState::Closed);
-        let mut extract_v1 = extract_v0;
+        let mut extract_v1 = extract_v0.clone();
         extract_v1.extend(ingest_raw_extract(
             &profile,
             syn_raw_doc(
@@ -3228,6 +3236,48 @@ mod tests {
             extract_document_oid: Digest32([0x21; 32]),
             ..req
         };
+        let invalid_requests = [
+            MirrorPeriodRequest {
+                extract_document_oid: Digest32::default(),
+                ..req_v1
+            },
+            MirrorPeriodRequest {
+                split_config: MirrorSplitConfig {
+                    max_legs_per_entry: FA_MAX_ORDINARY_ENTRY_LEGS + 1,
+                    ..req_v1.split_config
+                },
+                ..req_v1
+            },
+            MirrorPeriodRequest {
+                split_config: MirrorSplitConfig {
+                    max_evidence_refs: FA_MAX_EVIDENCE_REFS + 1,
+                    ..req_v1.split_config
+                },
+                ..req_v1
+            },
+        ];
+        let mut accepted = Vec::new();
+        for (index, invalid) in invalid_requests.iter().enumerate() {
+            assert_eq!(
+                plan_mirror_period(invalid, &extract_v1, &report_v1)
+                    .unwrap_err()
+                    .code,
+                "FMINE-REF-109"
+            );
+            for state in [FaPeriodState::Open, FaPeriodState::Closed] {
+                for (lines, report) in [(&extract_v0, &report_v0), (&extract_v1, &report_v1)] {
+                    match plan_mirror_reextract(invalid, state, &applied_g0, lines, report) {
+                        Ok(_) => accepted.push((index, state, lines.len())),
+                        Err(refusal) => assert_eq!(refusal.code, "FMINE-REF-109"),
+                    }
+                }
+            }
+        }
+        assert!(
+            accepted.is_empty(),
+            "accepted invalid requests: {accepted:?}"
+        );
+
         let action = plan_mirror_reextract(
             &req_v1,
             FaPeriodState::Closed,
@@ -3260,6 +3310,7 @@ mod tests {
                         .contains(r#""class":"Adjusting""#)
                 );
                 assert!(adjusting_entry.is_balanced());
+                assert_eq!(adjusting_entry.evidence_oids, [req_v1.extract_document_oid]);
                 assert_eq!(delta_by_account.get("7200"), Some(&95_000));
                 assert_eq!(delta_by_account.get("2610"), Some(&-95_000));
             }

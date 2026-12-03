@@ -401,7 +401,7 @@ pub fn match_period_with_attestations(
             .lines
             .iter()
             .filter_map(|l| l.reversed_doc_ref.as_deref())
-            .filter(|orig| *orig != group.doc_ref)
+            .filter(|orig| !orig.is_empty() && *orig != group.doc_ref)
             .collect();
         if targets.len() == 1
             && let Some(orig_ref) = targets.into_iter().next()
@@ -1390,6 +1390,16 @@ mod tests {
         assert!(item.reversal_links[0].fully_cancelled);
         assert_eq!(item.sap_minor, 0);
         assert!(!report.i2_closed);
+
+        // One leg naming the original suffices. A directly supplied empty
+        // reference encodes identically to an absent reference in v2.
+        sap.last_mut().unwrap().reversed_doc_ref = None;
+        let absent = match_period(&profile, std::slice::from_ref(&wp), &sap);
+        assert_eq!(absent.items, report.items);
+        sap.last_mut().unwrap().reversed_doc_ref = Some(String::new());
+        let blank = match_period(&profile, std::slice::from_ref(&wp), &sap);
+        assert_eq!(blank.extract_rows_digest, absent.extract_rows_digest);
+        assert_eq!(blank, absent);
     }
 
     /// SYNTHETIC fixture: Unposted state (nothing posted by cut-off).
