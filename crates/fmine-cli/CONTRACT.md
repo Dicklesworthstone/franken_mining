@@ -1341,6 +1341,10 @@ The `fmine` binary and library surface (`WP-06`, `BD-111`–`BD-117`, `BD-071`).
     read-only metadata and the union selector when both are supplied.
   - `assure challenges --issuer <issuer> [--through YYYYQn]` or `--synthetic`: content-addressed internal-review
     packets from visible assurance exceptions, with JSON or readable `--format markdown` output (BD-349);
+  - `report public --issuer <issuer> [--through YYYYQn]` or `--synthetic`: renders and digest-verifies an M0
+    public-lane Markdown report via `fmine-report` (`FD-FMD-00` plain-Markdown fallback) with verified workbook
+    anchors, `M0AS` state-root certificate, checked summary `Claim`s, `NO_CLAIM_BANNER`, and all four `INV-002`
+    flags `false` (`BD-072`, `BD-123`, `BD-124`);
   - `guidance completion --issuer <issuer> --site <site> --through YYYYQn --as-of YYYY-MM-DD`
     with optional `--capacity-document <registered file>`, or `--synthetic`:
     cited remaining-production and AISC requirements plus joint historical-window comparisons under an explicit

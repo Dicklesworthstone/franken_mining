@@ -20,6 +20,9 @@ use fmine_core::codec::Encoder;
 use fmine_core::hash::{Digest32, blake3_hash, sha256};
 use fmine_evidence::{Refusal, RefusalCode};
 
+pub mod assure_markdown;
+pub mod public_m0;
+
 /// Canonical report binary-frame and Markdown format version.
 pub const REPORT_FORMAT_VERSION: u16 = 1;
 

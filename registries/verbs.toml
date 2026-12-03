@@ -685,3 +685,9 @@ path = "decide scheme"
 subsystem = "Helm"
 mutates_authority = false
 description = "Evaluate exact piecewise compensation-formula exposure over admitted metric definitions and rounding intervals with zero personal data and G-HELM-1 safety-gate refusal"
+
+[[verb]]
+path = "report public"
+subsystem = "Adit"
+mutates_authority = false
+description = "Render a deterministic, digest-verified M0 public-lane Markdown assurance report with anchors, certificates, and INV-002 no-claim lines"

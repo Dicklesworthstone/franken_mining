@@ -74,7 +74,7 @@ FMINE-REF-505
 FMINE-REF-506
 FMINE-REF-507
 FMINE-REF-508
-[verbs] 114
+[verbs] 115
 decide card
 decide production
 decide investment
@@ -189,3 +189,4 @@ drill verify-index
 metrics roce
 plant met-import
 decide scheme
+report public

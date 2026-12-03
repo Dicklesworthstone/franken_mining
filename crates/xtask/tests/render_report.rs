@@ -383,3 +383,70 @@ fn render_report_public_m0_synthetic_byte_identical_and_salted_workspace_refusal
         .expect_err("salted workspace must refuse public-m0 --issuer");
     assert_eq!(salt_err.code, RefusalCode::MnpiWall301.as_str());
 }
+
+#[test]
+fn cli_report_public_synthetic_is_byte_identical_and_enforces_guards() {
+    let tmp = TempDir::new("cli_report_public");
+    let args: Vec<String> = ["report", "public", "--synthetic", "--json"]
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+    let (cmd, fmt, root) = fmine_cli::parse_args(&args, &tmp.0).expect("parse report public");
+    assert_eq!(fmt, fmine_cli::OutputFormat::Json);
+    let env1 = fmine_cli::execute_command(&cmd, &root);
+    let env2 = fmine_cli::execute_command(&cmd, &root);
+    assert_eq!(env1.exit_code, 0, "env={}", env1.to_json());
+    assert_eq!(
+        env1.to_json(),
+        env2.to_json(),
+        "rerun must be byte-identical"
+    );
+    let json = env1.to_json();
+    assert!(json.contains("\"verb\":\"report public\""), "{json}");
+    assert!(
+        json.contains("\"schema\":\"fmine.report-public-m0.v1\""),
+        "{json}"
+    );
+    assert!(
+        json.contains("\"reserve_disclosure_claim\":false"),
+        "{json}"
+    );
+    assert!(json.contains("\"execution_authorized\":false"), "{json}");
+    assert!(json.contains("\"geotechnical_signoff\":false"), "{json}");
+    assert!(
+        json.contains("\"regulatory_compliance_claim\":false"),
+        "{json}"
+    );
+    let md = env1
+        .rendered_markdown
+        .as_deref()
+        .expect("rendered_markdown");
+    assert!(md.contains("# M0 Public-Lane Assurance Report"));
+    assert!(md.contains(REPORT_NO_CLAIM_BANNER));
+
+    // Planted negative 1: --synthetic + --through refuses at parse.
+    let bad: Vec<String> = ["report", "public", "--synthetic", "--through", "2026Q2"]
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+    assert!(fmine_cli::parse_args(&bad, &tmp.0).is_err());
+
+    // Planted negative 2: salted workspace refuses report public --issuer with FMINE-REF-301.
+    let salted = TempDir::new("cli_report_salted");
+    fs::write(
+        salted.0.join("review-packet.toml"),
+        "packet = \"salted\"\nround_id = \"r-cli\"\n",
+    )
+    .unwrap();
+    let issuer_args: Vec<String> = ["report", "public", "--issuer", "barrick", "--json"]
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+    let (icmd, _, iroot) = fmine_cli::parse_args(&issuer_args, &salted.0).expect("parse salted");
+    let denied = fmine_cli::execute_command(&icmd, &iroot);
+    assert_eq!(denied.exit_code, 7, "{}", denied.to_json());
+    assert_eq!(
+        denied.refusal.as_ref().map(|r| r.code),
+        Some(RefusalCode::MnpiWall301.as_str())
+    );
+}

@@ -318,6 +318,11 @@ pub enum CliCommand {
     ForecastPreflight(forecast_preflight::Command),
     /// Issue, withdraw, supersede, inspect and gate reuse of exact report artifacts (BD-347).
     Reliance(reliance::Command),
+    /// Render a deterministic, digest-verified M0 public-lane Markdown report (`BD-072`, `BD-123`).
+    ReportPublic {
+        issuer: Option<String>,
+        through: Option<String>,
+    },
     /// `fmine doctor` (`BD-115`).
     Doctor,
     /// Bare `fmine`: triage of what in the workspace needs attention (`BD-114`, plan §30.2).
@@ -632,6 +637,7 @@ fn verb_hint(args: &[String]) -> &'static str {
                     }
                 }
             }
+            "report" => return "report public",
             "recall" => return "recall",
             "reliance" => {
                 return match args.get(i + 1).map(String::as_str) {
@@ -1782,7 +1788,7 @@ pub fn parse_args(
     // error, never ignored, so every next action that parses means what it says.
     let words = match positional[0].as_str() {
         "assure" if positional.get(1).is_some_and(|word| word == "replay") => 3,
-        "assure" | "check" | "guidance" | "recovery" | "forecast" | "lint" => 2,
+        "assure" | "report" | "check" | "guidance" | "recovery" | "forecast" | "lint" => 2,
         "claim" | "decide" => 3,
         "doctor" | "robot-docs" | "track-record" => 1,
         other => return Err(format!("unknown verb '{other}'")),
@@ -1795,7 +1801,7 @@ pub fn parse_args(
     }
     if !matches!(
         positional[0].as_str(),
-        "assure" | "check" | "claim" | "guidance" | "recovery" | "lint" | "track-record"
+        "assure" | "report" | "check" | "claim" | "guidance" | "recovery" | "lint" | "track-record"
     ) && (issuer.is_some() || synthetic || through.is_some())
     {
         return Err(
@@ -1936,11 +1942,18 @@ pub fn parse_args(
                 cost_bridge,
             }
         }
-        "assure" => {
+        "assure" | "report" => {
+            let is_report = positional[0] == "report";
             let mode = positional.get(1).map(String::as_str);
-            let challenges = mode == Some("challenges");
-            let replay = mode == Some("replay");
-            if !matches!(mode, Some("public" | "challenges" | "replay")) {
+            let challenges = !is_report && mode == Some("challenges");
+            let replay = !is_report && mode == Some("replay");
+            if is_report {
+                if mode != Some("public") {
+                    return Err(
+                        "expected 'fmine report public' with --issuer or --synthetic".into(),
+                    );
+                }
+            } else if !matches!(mode, Some("public" | "challenges" | "replay")) {
                 return Err("expected 'fmine assure public', 'assure challenges' or 'assure replay' with an explicit source selector".into());
             }
             if replay {
@@ -1980,7 +1993,19 @@ pub fn parse_args(
                     }
                 }
             };
-            if replay {
+            if is_report {
+                match selected {
+                    CliCommand::AssurePublic { issuer, through } => CliCommand::ReportPublic {
+                        issuer: Some(issuer),
+                        through,
+                    },
+                    CliCommand::AssureSynthetic => CliCommand::ReportPublic {
+                        issuer: None,
+                        through: None,
+                    },
+                    _ => return Err("expected a report source".to_string()),
+                }
+            } else if replay {
                 let input = positional
                     .get(2)
                     .filter(|path| !path.trim().is_empty())
@@ -2733,11 +2758,18 @@ pub fn execute_command(cmd: &CliCommand, workspace_root: &Path) -> Envelope {
             issuer,
             through,
         } => assure_replay::execute(input, issuer.as_deref(), through.as_deref(), workspace_root),
-        CliCommand::AssureChallenges { issuer, through } => {
+        CliCommand::ReportPublic { issuer, through }
+        | CliCommand::AssureChallenges { issuer, through } => {
+            let is_report = matches!(cmd, CliCommand::ReportPublic { .. });
+            let verb = if is_report {
+                "report public"
+            } else {
+                "assure challenges"
+            };
             if issuer.is_some()
                 && let Err(refusal) = fmine_public::refuse_if_salted(workspace_root)
             {
-                return Envelope::refused("assure challenges", refusal, to_doctor());
+                return Envelope::refused(verb, refusal, to_doctor());
             }
             let report = match issuer {
                 Some(name) => load_issuer_profile(workspace_root, name)
@@ -2747,16 +2779,27 @@ pub fn execute_command(cmd: &CliCommand, workspace_root: &Path) -> Envelope {
                     })
                     .and_then(|p| run_public_assurance(&p, workspace_root)),
                 None if through.is_none() => run_synthetic_assurance(&[]),
-                None => {
-                    return Envelope::usage_error(
-                        "assure challenges",
-                        "--through requires --issuer",
-                    );
-                }
+                None => return Envelope::usage_error(verb, "--through requires --issuer"),
             };
-            match report.and_then(|r| challenge_envelope(&r)) {
+            let result = if is_report {
+                report.and_then(|r| {
+                    let rendered = fmine_report::public_m0::render_public_m0_report(&r)?;
+                    let mut env = Envelope::report(
+                        verb,
+                        r.ledger_anchor.anchor_id().to_string(),
+                        r.ledger_anchor.state_root.to_hex(),
+                        fmine_report::public_m0::render_public_m0_payload_json(&rendered),
+                        to_doctor(),
+                    );
+                    env.rendered_markdown = Some(rendered.markdown);
+                    Ok(env)
+                })
+            } else {
+                report.and_then(|r| challenge_envelope(&r))
+            };
+            match result {
                 Ok(env) => env,
-                Err(refusal) => Envelope::refused("assure challenges", refusal, to_doctor()),
+                Err(refusal) => Envelope::refused(verb, refusal, to_doctor()),
             }
         }
         CliCommand::GuidanceCompletion {
@@ -3052,6 +3095,8 @@ pub fn execute_command(cmd: &CliCommand, workspace_root: &Path) -> Envelope {
                 assure_replay::USAGE,
                 "assure challenges --issuer <issuer> [--through YYYYQn]",
                 "assure challenges --synthetic",
+                "report public --issuer <issuer> [--through YYYYQn]",
+                "report public --synthetic",
                 "check tables --issuer <issuer> [--through YYYYQn]",
                 "check tables --issuer <issuer> --definitions <path> [--as-of YYYY-MM-DD]",
                 "check tables --issuer <issuer> --definitions <path> --cost-bridge <before_id,after_id> [--as-of YYYY-MM-DD]",

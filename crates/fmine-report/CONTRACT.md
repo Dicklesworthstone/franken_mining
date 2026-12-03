@@ -12,11 +12,11 @@ It performs zero filesystem I/O, zero network I/O, zero clocks, and zero threads
 - **Layer:** U
 - **Subsystem:** Adit
 - **LOC budget:** 12,000 planned / 14,000 ceiling
-- **Allowed Module Families:** `["report"]`
+- **Allowed Module Families:** `["report", "public_m0", "assure_markdown"]`
 
 ## 2. Inputs
 - `ReportSpec`: title, optional subtitle, lane label, optional issuer non-affiliation disclaimer, reader `Confidentiality` clearance, non-empty `ReportAnchorRef` list, non-empty `ReportCertificateRef` list, and ordered `ReportSection`s containing `ReportClaimEntry` rows built via `ReportClaimEntry::from_claim`.
-- Dependencies: `fmine-core`, `fmine-evidence`, `fmine-claim` (`U → S0`, zero external crates).
+- Dependencies: `fmine-core`, `fmine-evidence`, `fmine-claim`, `fmine-public` (`U → V / S0`, zero external crates).
 
 ## 3. Outputs
 - `RenderedReport`: canonical LF-terminated UTF-8 Markdown (`FD-FMD-00` plain-Markdown fallback without diagrams), `markdown_sha256`, `markdown_blake3`, `canonical_inputs_digest`, `ReportAuthorityFlags` (all four `INV-002` flags unconditionally `false`), and summary counts.
@@ -51,7 +51,7 @@ Not applicable: presentation layer over caller-supplied `Claim<T>` values; never
 
 ## 10. Known gaps
 - `franken_markdown` and `frankenmermaid` remain `pin = "OPEN"` in `franken-stack.lock` (`FD-FMD-00`), so diagram rendering and `INT-FMD-001` / `INT-FMERM-001` rich Markdown extensions are deferred until upstream crates are pinned; the plain-Markdown fallback authorized by plan §39 (`BD-123`) is active (`docs/delivery/FD-FMD-00-FALLBACK.md`).
-- Wiring `fmine-report` into `fmine-cli` for the M0 Barrick report belongs to `BD-072` and `BD-265`.
+- `fmine-report` is now wired into `fmine-cli` via `fmine report public` (`public_m0`) and the readable M0 Markdown assurance renderer (`assure_markdown`); full `BD-072` / `BD-265` closure still depends on independent human review and Q3 2026 release verification.
 
 ## 11. Public API
 - `REPORT_FORMAT_VERSION`, `FD_FMD_00_FALLBACK_TAG`, `REPORT_NO_CLAIM_BANNER`
@@ -59,7 +59,8 @@ Not applicable: presentation layer over caller-supplied `Claim<T>` values; never
 - `ReportAnchorRef`, `ReportCertificateRef`, `ReportClaimEntry` (`from_claim`, `from_row`), `ReportSection`, `ReportSpec`
 - `RenderedReport`
 - `render_report`, `verify_rendered_report`, `render_report_metadata_json`
+- `public_m0::{build_m0_report_spec, render_public_m0_report}`
 
 ## 12. Proof obligations
 - `BD-123` (`fmine-report` under `FD-FMD-00` plain-Markdown fallback with anchors, certificates, G-EXEC suppression, and `INV-002` no-claim lines): `tests::test_report_renders_anchors_certificates_g_exec_and_no_claim_banner`, `tests::test_report_refuses_mnpi_clearance_violation_tampered_claim_and_missing_anchors`.
-- `BD-124` (report determinism by digest; byte-identical rerender and tamper refusal): `tests::test_report_determinism_by_digest_byte_identical_rerender_and_order_invariance`.
+- `BD-124` (report determinism by digest; byte-identical rerender and tamper refusal): `tests::test_report_determinism_by_digest_byte_identical_rerender_and_order_invariance`, `public_m0::tests::synthetic_public_m0_report_renders_byte_identically_and_rejects_tamper`.

@@ -145,6 +145,7 @@ dependencies = [
  "fmine-qaqc",
  "fmine-recon",
  "fmine-registry",
+ "fmine-report",
  "fmine-runtime",
  "fmine-time",
  "fmine-units",
@@ -407,6 +408,16 @@ dependencies = [
  "fmine-core",
  "fmine-evidence",
  "fmine-time",
+]
+
+[[package]]
+name = "fmine-report"
+version = "0.1.0"
+dependencies = [
+ "fmine-claim",
+ "fmine-core",
+ "fmine-evidence",
+ "fmine-public",
 ]
 
 [[package]]
