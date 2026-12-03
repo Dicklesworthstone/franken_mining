@@ -13,7 +13,7 @@ use fmine_io::xlsx::{CellValue, Sheet, col_index_to_letters};
 use fmine_metrics::consolidation::{
     self as kernel, Column, Comparison, Difference, Printed, Table,
 };
-use fmine_public::aisc::{self, AiscTable, OperandRole, OperandValue};
+use fmine_public::aisc::{self, AiscTable};
 use fmine_public::key::{
     KeyedCell, LineKey, PublicValue, Scope, canonical_value_tag, parse_sheet_period,
 };
@@ -469,30 +469,42 @@ fn reading(
     let actual = sheet
         .cell(row, col)
         .ok_or_else(|| refused(format!("missing source cell: {at}")))?;
+    let mismatch = || {
+        refused(format!(
+            "source observation no longer matches its Claim: {at}"
+        ))
+    };
+    let shown = actual
+        .displayed()
+        .and_then(std::result::Result::ok)
+        .filter(|shown| shown.text() == *displayed)
+        .ok_or_else(mismatch)?;
     if actual.number_text.as_ref() != Some(stored)
-        || actual
-            .displayed()
-            .and_then(std::result::Result::ok)
-            .is_none_or(|d| d.text() != *displayed)
         || !source
             .claim
             .anchors
             .contains(&src.workbook.make_anchor(&sheet.name, &cell))
     {
+        return Err(mismatch());
+    }
+    // DESIGN. A numeric zero displayed with a dash retains its workbook convention (E497).
+    if shown.percent
+        || shown
+            .token
+            .as_deref()
+            .is_some_and(|token| !matches!(token.trim(), "-" | "–" | "—"))
+    {
         return Err(refused(format!(
-            "source observation no longer matches its Claim: {at}"
+            "displayed source amount is a percentage or a nonnumeric token: {at}"
         )));
     }
-    let OperandValue::Int(value) =
-        aisc::operand_at(&src.file_name, sheet, row, col, OperandRole::Line).value
-    else {
-        return Err(refused(format!(
-            "whole displayed source amount required: {at}"
-        )));
-    };
+    let overflow = |_| refused(format!("displayed source amount exceeds exact range: {at}"));
+    let scale = 10_i128
+        .checked_pow(u32::from(shown.d))
+        .ok_or_else(|| refused(format!("display step exceeds exact range: {at}")))?;
     Ok(Printed {
-        point: Rat::from_integer(i128::from(value)),
-        step: Rat::from_integer(1),
+        point: Rat::new(shown.scaled, scale).map_err(overflow)?,
+        step: Rat::new(1, scale).map_err(overflow)?,
     })
 }
 

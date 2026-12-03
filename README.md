@@ -1343,8 +1343,9 @@ DESIGN (BD-273): the same `assure public` run includes `aisc_component_compariso
 comparisons** section in Markdown. For explicitly registered region and subtotal memberships, it compares
 the aggregate's printed USD-million component rows with every selected member in the same workbook table.
 The report lists each named difference, the reported numerator and sold-quantity gaps, each column's
-arithmetic footing, and any unexplained numerator remainder. Exact display-rounding bounds, original source
-Claims, file hashes, cell locators and membership policies remain available alongside a separate report digest.
+arithmetic footing, and any unexplained numerator remainder. Each amount uses its own printed precision,
+including decimal costs and sales. Exact rounding bounds, original source Claims, file hashes, cell locators
+and membership policies remain available alongside a separate report digest.
 
 The report also compares the gold reconciliation's printed company `Total` with its declared regional
 population at the same release and reporting period. Company amounts and rates use canonical `Total Gold`

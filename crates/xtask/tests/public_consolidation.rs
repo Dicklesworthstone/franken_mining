@@ -6,7 +6,10 @@ use fmine_claim::{AdditivityClass, Claim, Confidentiality, Representation, Spati
 use fmine_cli::packet;
 use fmine_core::{anchor::SourceAnchor, sha256};
 use fmine_evidence::{EpistemicStatus, EvidenceClass, KnowledgeState};
-use fmine_io::xlsx::{MinimalCell, MinimalSheet, Workbook, build_minimal_xlsx};
+use fmine_io::xlsx::{
+    MinimalCell, MinimalSheet, MinimalStyles, Workbook, build_minimal_xlsx,
+    build_minimal_xlsx_styled,
+};
 use fmine_metrics::consolidation::{self, Column, Printed, Table};
 use fmine_public::sources::{RegionMemberRow, SourceKind, SubtotalMemberRow};
 use fmine_public::{Lane, LoadedSource, PublicAssuranceReport, assess, synthetic};
@@ -264,11 +267,23 @@ fn source_omitting_labels(
         cells.iter_mut().find(|(c, _)| c == at).unwrap().1 = value.clone();
     }
     cells.retain(|(at, _)| !omit.contains(&at.as_str()));
-    let bytes = build_minimal_xlsx(&[MinimalSheet {
+    let sheets = [MinimalSheet {
         name: "Q1 2030".into(),
         hidden: false,
         cells,
-    }]);
+    }];
+    let styles = changes
+        .iter()
+        .any(|(_, cell)| matches!(cell, MinimalCell::Styled { .. }))
+        .then(|| MinimalStyles {
+            num_fmts: vec![
+                (164, "0.0".into()),
+                (165, "0;-0;\"-\"".into()),
+                (166, "0;-0;\"n/a\"".into()),
+            ],
+            xfs: vec![0, 2, 164, 165, 166, 9],
+        });
+    let bytes = build_minimal_xlsx_styled(&sheets, styles.as_ref());
     let workbook = Workbook::from_bytes("invented_aisc.xlsx", &bytes).unwrap();
     LoadedSource {
         file_name: "invented_aisc.xlsx".into(),
@@ -645,6 +660,79 @@ fn source_bound_per_ounce_gap_keeps_named_components_and_recomputed_rates() {
         json, changed_json,
         "source hash still commits to printed rate changes"
     );
+}
+
+#[test]
+fn styled_decimal_components_and_sales_keep_exact_display_bounds() {
+    let styled = |raw: &str, xf| MinimalCell::Styled {
+        raw: raw.into(),
+        xf,
+    };
+    let report = report(
+        &[
+            ("B6", styled("-200.125", 1)),
+            ("D6", styled("-120.126", 1)),
+            ("B9", styled("30.246", 1)),
+            ("B11", styled("850.12", 1)),
+            ("D11", styled("489.87", 1)),
+            ("B13", styled("100.47", 2)),
+            ("D13", styled("60.46", 2)),
+        ],
+        UNITS,
+        false,
+    );
+    let json = assure_report::consolidation_json(&report);
+    // INFERENCE. The displayed G&A gap is 30.25 ± (0.005 + 0.5 + 0.5) USDm.
+    // The displayed sales difference is 100.5 - 40 - 60.5 = 0 ± 0.6 koz.
+    // The USD/oz gap is 1000 * (850.12 - 330 - 489.87) / 100.5 = 60500/201.
+    for fragment in [
+        "\"printed_arithmetic_closed\":true",
+        "\"accounting_reconciliation_verified\":false",
+        "\"source_line\":\"A9: General & administrative costs\",\"difference_usd_m\":{\"point\":\"121/4\",\"interval\":[\"5849/200\",\"6251/200\"]",
+        "\"numerator_difference_usd_m\":{\"point\":\"121/4\",\"interval\":[\"1487/50\",\"769/25\"]",
+        "\"sold_difference_koz\":{\"point\":\"0\",\"interval\":[\"-3/5\",\"3/5\"]",
+        "\"gap_usd_per_oz\":{\"point\":\"60500/201\"",
+        "\"point_closure_verified\":true",
+        "invented_aisc.xlsx:Q1 2030!B6",
+    ] {
+        assert!(json.contains(fragment), "missing {fragment}: {json}");
+    }
+    assert!(
+        assure_report::markdown(&report)
+            .unwrap()
+            .contains("| Aggregate minus combined member rate | 60500/201 |")
+    );
+}
+
+#[test]
+fn only_numeric_amounts_and_zero_dashes_enter_a_component_comparison() {
+    for (raw, xf, admitted) in [("0", 3, true), ("0", 4, false), ("0.01", 5, false)] {
+        let report = report(
+            &[(
+                "C9",
+                MinimalCell::Styled {
+                    raw: raw.into(),
+                    xf,
+                },
+            )],
+            UNITS,
+            false,
+        );
+        let json = assure_report::consolidation_json(&report);
+        if admitted {
+            assert!(
+                json.contains("\"printed_arithmetic_closed\":true"),
+                "{json}"
+            );
+            assert!(
+                json.contains("\"gap_usd_per_oz\":{\"point\":\"300\""),
+                "{json}"
+            );
+        } else {
+            assert!(json.contains("\"status\":\"unavailable\""), "{json}");
+            assert!(json.contains("invented_aisc.xlsx:Q1 2030!C9"), "{json}");
+        }
+    }
 }
 
 #[test]
