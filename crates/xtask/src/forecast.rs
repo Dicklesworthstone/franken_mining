@@ -1174,7 +1174,7 @@ mod tests {
         let err = rules_order(&no_rules).expect_err("no rules commit");
         assert!(err[0].contains("no commit adds"), "{err:?}");
         // A depth-1 clone of the ordered history: its one commit would seem to add both files at once.
-        let shallow = Repo(ordered.with_extension("shallow"));
+        let shallow = scratch("shallow");
         let out = Command::new("git")
             .args(["clone", "-q", "--depth", "1"])
             .arg(format!("file://{}", ordered.display()))
