@@ -5173,7 +5173,8 @@ cargo run -p xtask -- forecast-record-score path/to/frozen-record
 ```
 
 DESIGN (BD-334/BD-068): these commands require a complete frozen record: `manifest.toml`, `forecasts.csv`,
-`rules.toml`, their digest files, an authenticated `record.tsr` and an earlier authenticated rules proof.
+`rules.toml`, their digest files, an authenticated record receipt and an earlier authenticated rules proof.
+`record.tsr` has precedence, and a sole `record.freetsa.tsr` is also supported.
 The verifier accepts the pinned checked-in DigiCert or FreeTSA roots; a supplied `tsa_chain.pem` contributes
 only untrusted intermediate certificates. A locally generated TSA cannot establish the record's time.
 Rules must precede the record even after accounting for both proofs' stated accuracy.
@@ -5237,12 +5238,14 @@ cargo run -p fmine-cli -- forecast record score --record path/to/frozen-record \
   --format markdown
 ```
 
-The directory must contain `manifest.toml`, `forecasts.csv`, `rules.toml`, `record.sha256`, `rules.sha256`,
-`record.tsr` and `rules.tsr`. Both signatures and message imprints are verified using OpenSSL 3 at their signed
-generation times. The complete rules proof must precede the complete record proof; the record must satisfy
-its frozen deadline, precede the scored year's end, and exist by `--as-of`. The selected PEM's fingerprint
-is reported. Selecting a local root expresses caller trust; it does not confer public timestamp authority or
-replace the pinned-authority acceptance policy of `xtask forecast-record-verify`.
+The directory must contain `manifest.toml`, `forecasts.csv`, `rules.toml`, `record.sha256`, `rules.sha256`
+and both receipts. Use `record.tsr`, or `record.freetsa.tsr` when the canonical file is absent. The scorer
+can use `rules.freetsa.tsr` if `rules.tsr` cannot establish the earlier proof under the supplied roots.
+Both signatures and message imprints are verified using OpenSSL at their signed generation times. The
+complete rules proof must precede the complete record proof. The record must satisfy its frozen deadline,
+precede the scored year's end for advance forecasts, and exist by `--as-of`. The selected PEM's
+fingerprint is reported. Selecting a local root expresses caller trust; it does not confer public timestamp
+authority or replace the pinned-authority acceptance policy of `xtask forecast-record-verify`.
 
 The command reads original releases with verified source bytes and displayed exact values. Production
 retains the signed FY-minus-nine-month result; Q4 unit costs use the printed quarterly rate. Guidance is

@@ -29,7 +29,9 @@ use fmine_calib::record::{
 };
 use fmine_core::hash::Digest32;
 pub use fmine_io::forecast::timestamp::proof_times_from_text;
-use fmine_io::forecast::timestamp::verify_rfc3161_with_intermediates;
+use fmine_io::forecast::timestamp::{
+    receipt_entry_exists, record_receipt_name, verify_rfc3161_with_intermediates,
+};
 use fmine_io::xlsx::{Workbook, parse_a1_ref};
 use fmine_public::mine_stats::{
     LabelVocabulary, MineStatsCell, MineStatsValue, View, read_mine_stats,
@@ -54,17 +56,6 @@ fn read(path: &Path) -> Res<Vec<u8>> {
 
 const STAMP_EXTENSIONS: [&str; 3] = ["tsr", "freetsa.tsr", "ots"];
 
-fn proof_exists(path: &Path) -> Res<bool> {
-    match fs::symlink_metadata(path) {
-        Ok(_) => Ok(true),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
-        Err(e) => fail(format!(
-            "cannot check timestamp proof {}: {e}",
-            path.display()
-        )),
-    }
-}
-
 /// DESIGN. A retained proof freezes its digest slot. An exact replay leaves the original bytes in place.
 fn write_digest(path: &Path, hex: &str) -> Res<()> {
     let old = match fs::read_to_string(path) {
@@ -75,7 +66,7 @@ fn write_digest(path: &Path, hex: &str) -> Res<()> {
     };
     for extension in STAMP_EXTENSIONS {
         let stamp = path.with_extension(extension);
-        if proof_exists(&stamp)? {
+        if receipt_entry_exists(&stamp).map_err(|e| vec![e.to_string()])? {
             return fail(match &old {
                 Some(old) => format!(
                     "{} already holds {}, not {hex}, and {} stamps it: a stamped file changed; restore it or \
@@ -557,17 +548,6 @@ fn proof_before_outcome_end(rules: &RecordRules, proof: ProofTimes) -> Res<()> {
     Ok(())
 }
 
-/// DESIGN. The canonical receipt keeps precedence. A sole FreeTSA-named receipt uses the same trust pins.
-fn record_proof_file(dir: &Path) -> Res<&'static str> {
-    let primary = "record.tsr";
-    let alternate = "record.freetsa.tsr";
-    if !proof_exists(&dir.join(primary))? && proof_exists(&dir.join(alternate))? {
-        Ok(alternate)
-    } else {
-        Ok(primary)
-    }
-}
-
 /// Verifies the exact already-loaded manifest, forecasts and rules. Both verify and score use this path;
 /// scoring never rereads mutable record payloads after establishing their frozen digest.
 fn verify_loaded(root: &Path, dir: &Path, loaded: &Loaded) -> Res<(Vec<String>, ProofTimes)> {
@@ -588,7 +568,7 @@ fn verify_loaded(root: &Path, dir: &Path, loaded: &Loaded) -> Res<(Vec<String>, 
     if stored_rules.trim_end() != loaded.rules_digest {
         return fail("rules.sha256 differs from the rules bound by the frozen manifest".into());
     }
-    let record_file = record_proof_file(dir)?;
+    let record_file = record_receipt_name(dir).map_err(|e| vec![e.to_string()])?;
     let (proof, authority) = trusted_timestamp(root, dir, record_file, &loaded.digest)?;
     proof_before_outcome_end(&loaded.rules, proof)?;
     let found = record::validate(&loaded.manifest, &[], Some(proof), loaded.dates);
@@ -1165,7 +1145,7 @@ mod tests {
         let dir = scratch("dangling-receipt");
         std::os::unix::fs::symlink(dir.join("missing"), dir.join("record.tsr")).unwrap();
         fs::write(dir.join("record.freetsa.tsr"), "alternate").unwrap();
-        assert_eq!(record_proof_file(&dir).unwrap(), "record.tsr");
+        assert_eq!(record_receipt_name(&dir).unwrap(), "record.tsr");
         let digest = dir.join("record.sha256");
         let err = write_digest(&digest, &"a".repeat(64)).unwrap_err();
         assert!(err[0].contains("restore the original digest"), "{err:?}");
@@ -1271,7 +1251,7 @@ mod tests {
         let source = root.join("forecasts/fy2026");
         let digest = record::rules_digest(&fs::read(source.join("rules.toml")).unwrap()).to_hex();
         let dir = scratch("record-receipt-selection");
-        assert_eq!(record_proof_file(&dir).unwrap(), "record.tsr");
+        assert_eq!(record_receipt_name(&dir).unwrap(), "record.tsr");
 
         // FACT. This is a genuine proof of the committed rules digest, copied under the record
         // filename to isolate receipt selection and signature verification from issuance.
@@ -1280,7 +1260,7 @@ mod tests {
             dir.join("record.freetsa.tsr"),
         )
         .unwrap();
-        let file = record_proof_file(&dir).unwrap();
+        let file = record_receipt_name(&dir).unwrap();
         assert_eq!(file, "record.freetsa.tsr");
         let (time, authority) = trusted_timestamp(&root, &dir, file, &digest).unwrap();
         assert_eq!(authority, "forecasts/tsa/freetsa-root.pem");
@@ -1288,7 +1268,7 @@ mod tests {
         assert!(trusted_timestamp(&root, &dir, file, &"00".repeat(32)).is_err());
 
         fs::copy(source.join("rules.tsr"), dir.join("record.tsr")).unwrap();
-        let file = record_proof_file(&dir).unwrap();
+        let file = record_receipt_name(&dir).unwrap();
         assert_eq!(file, "record.tsr");
         let (_, authority) = trusted_timestamp(&root, &dir, file, &digest).unwrap();
         assert_eq!(authority, "forecasts/tsa/digicert-trusted-root-g4.pem");

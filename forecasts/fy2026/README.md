@@ -67,8 +67,9 @@ A changed source file or model calculation refuses with `FMINE-REF-505`.
 4. Request an independent RFC 3161 timestamp using the hex digest inside `record.sha256` as the
    message imprint. Save the response as `record.tsr` for either trusted authority.
    `xtask forecast-record-verify forecasts/fy2026` also accepts `record.freetsa.tsr` when it is
-   the sole record receipt. Verify the complete proof interval meets the frozen deadline. Commit and
-   publish the record to the public repository by that deadline, before any M0 content reaches an
-   issuer insider and before any January production release (plan §21.6).
+   the sole record receipt, as does `fmine forecast record score` at release. Use a `--tsa-roots` PEM
+   that trusts the selected record and earlier rules receipts. Verify the complete proof interval
+   meets the frozen deadline. Commit and publish the record to the public repository by that deadline,
+   before any M0 content reaches an issuer insider and before any January production release (plan §21.6).
 
 Built strictly from registered public filings; no affiliation with Barrick is implied.

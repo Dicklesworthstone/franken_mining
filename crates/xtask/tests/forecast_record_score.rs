@@ -928,12 +928,30 @@ fn frozen_record_cli_scores_real_local_timestamps_and_keeps_every_named_site() {
     let receipt = fs::read(&receipt_path).unwrap();
     let mut corrupt = receipt.clone();
     corrupt[0] ^= 1;
-    fs::write(&receipt_path, corrupt).unwrap();
+    fs::write(&receipt_path, &corrupt).unwrap();
     let (tampered, exit) = run(&root, AS_OF, "tsa/ca.pem", "json");
     assert_eq!(exit, 8, "{tampered}");
     assert!(tampered.contains("FMINE-REF-505"));
     fs::write(&receipt_path, receipt).unwrap();
     assert_eq!(run(&root, AS_OF, "tsa/ca.pem", "json"), (json.clone(), 0));
+
+    // DESIGN. Keep the exact authenticated receipt bytes while exercising alternate file names.
+    let rules_receipt = root.join("record/rules.tsr");
+    fs::rename(&receipt_path, root.join("record/record.freetsa.tsr")).unwrap();
+    fs::rename(&rules_receipt, root.join("record/rules.freetsa.tsr")).unwrap();
+    assert_eq!(run(&root, AS_OF, "tsa/ca.pem", "json"), (json.clone(), 0));
+    // FACT. The genuine DigiCert receipt is unrelated to these synthetic rules and roots.
+    fs::write(
+        &rules_receipt,
+        include_bytes!("../../../forecasts/fy2026/rules.tsr"),
+    )
+    .unwrap();
+    assert_eq!(run(&root, AS_OF, "tsa/ca.pem", "json"), (json.clone(), 0));
+    fs::write(&receipt_path, corrupt).unwrap();
+    let (tampered, exit) = run(&root, AS_OF, "tsa/ca.pem", "json");
+    assert_eq!(exit, 8, "{tampered}");
+    assert!(tampered.contains("FMINE-REF-505"));
+
     fs::write(root.join("assessment.json"), json).unwrap();
     fs::write(root.join("assessment.md"), markdown).unwrap();
     eprintln!("forecast_record_score_fixture={}", root.display());

@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 use fmine_calib::record::{self, ForecastRow, RecordManifest, RecordRules, parse_hex32, parse_utc};
 use fmine_core::hash::{Digest32, sha256};
 use fmine_evidence::{Refusal, RefusalCode};
-use fmine_io::forecast::timestamp::{VerifiedTimestamp, verify_rfc3161};
+use fmine_io::forecast::timestamp::{
+    VerifiedTimestamp, receipt_entry_exists, record_receipt_name, verify_rfc3161,
+};
 
 use crate::{Envelope, NextAction, OutputFormat};
 
@@ -240,14 +242,49 @@ fn proof_json(proof: &VerifiedTimestamp) -> String {
     )
 }
 
+/// DESIGN. Keep the canonical rules proof when it establishes precedence under the selected roots.
+/// A verifiable alternate may establish that same frozen rules digest when the canonical one cannot.
+fn verify_rules_timestamp(
+    dir: &Path,
+    roots: &Path,
+    digest: Digest32,
+    record_lower_utc: i64,
+) -> Result<VerifiedTimestamp, Refusal> {
+    let canonical = dir.join("rules.tsr");
+    let alternate = dir.join("rules.freetsa.tsr");
+    let primary = verify_rfc3161(&canonical, roots, digest);
+    if primary
+        .as_ref()
+        .is_ok_and(|proof| proof.times.upper_utc < record_lower_utc)
+        || !receipt_entry_exists(&alternate)?
+    {
+        return primary;
+    }
+
+    match verify_rfc3161(&alternate, roots, digest) {
+        Ok(proof) if primary.is_err() || proof.times.upper_utc < record_lower_utc => Ok(proof),
+        Err(error) if !receipt_entry_exists(&canonical)? => Err(error),
+        _ => primary,
+    }
+}
+
 fn perform(command: &Command, root: &Path) -> Result<(String, String), Refusal> {
     let as_of =
         parse_utc(&command.as_of).ok_or_else(|| invalid("invalid assessment information cut"))?;
     let dir = root.join(&command.record);
     let loaded = load(&dir)?;
     let roots = root.join(&command.tsa_roots);
-    let rules_proof = verify_rfc3161(&dir.join("rules.tsr"), &roots, loaded.rules_digest)?;
-    let record_proof = verify_rfc3161(&dir.join("record.tsr"), &roots, loaded.record_digest)?;
+    let record_proof = verify_rfc3161(
+        &dir.join(record_receipt_name(&dir)?),
+        &roots,
+        loaded.record_digest,
+    )?;
+    let rules_proof = verify_rules_timestamp(
+        &dir,
+        &roots,
+        loaded.rules_digest,
+        record_proof.times.lower_utc,
+    )?;
     if rules_proof.trust_roots_sha256 != record_proof.trust_roots_sha256 {
         return Err(Refusal::new(
             RefusalCode::DigestMismatch505,

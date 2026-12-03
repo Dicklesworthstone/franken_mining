@@ -376,7 +376,8 @@ for current reuse; an unpinned replay establishes only internal consistency of t
   invokes the validation closure before writing; its caller replays `ForecastLedger` semantics on staged state.
   A successful append clears the old pin status; the newly returned head must be retained independently.
 - `forecast::timestamp::{verify_rfc3161, verify_rfc3161_with_intermediates, VerifiedTimestamp,
-  proof_times_from_text}`. Verification takes
+  proof_times_from_text, receipt_entry_exists, record_receipt_name}`. The receipt lookup preserves
+  canonical precedence even for a broken filesystem entry. Verification takes
   receipt and trust-root paths plus the expected digest, returning `fmine_calib::record::ProofTimes` and
   SHA-256 fingerprints of both input files. The text parser is exposed for known-answer tests and performs
   no authentication by itself. Each stated accuracy component rounds upward to whole seconds; a nonzero

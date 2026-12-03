@@ -36,6 +36,30 @@ fn unavailable(detail: impl Into<String>) -> Refusal {
     Refusal::new(RefusalCode::InputMissingOrUnreadable506, detail)
 }
 
+/// DESIGN. Receipt presence follows the directory entry, including a dangling symlink. Callers can
+/// preserve canonical precedence or freeze a digest while the verifier checks the entry itself.
+pub fn receipt_entry_exists(path: &Path) -> Result<bool, Refusal> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(unavailable(format!(
+            "cannot inspect {}: {e}",
+            path.display()
+        ))),
+    }
+}
+
+/// DESIGN. Prefer the canonical record receipt. A sole FreeTSA-named entry can supply the proof.
+pub fn record_receipt_name(dir: &Path) -> Result<&'static str, Refusal> {
+    if !receipt_entry_exists(&dir.join("record.tsr"))?
+        && receipt_entry_exists(&dir.join("record.freetsa.tsr"))?
+    {
+        Ok("record.freetsa.tsr")
+    } else {
+        Ok("record.tsr")
+    }
+}
+
 fn read_bounded(path: &Path) -> Result<Vec<u8>, Refusal> {
     let metadata = fs::symlink_metadata(path)
         .map_err(|e| unavailable(format!("cannot inspect {}: {e}", path.display())))?;
