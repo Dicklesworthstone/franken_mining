@@ -49,8 +49,16 @@ A changed source file or model calculation refuses with `FMINE-REF-505`.
    author eligibility and contact status, and write `forecasts/fy2026/forecasts.csv` and
    `forecasts/fy2026/manifest.toml` (setting `label = "nowcast"` and the exact `[[input]]` rows emitted
    by `payload.manifest_inputs_toml`).
-2. Preflight the candidate record:
-   `cargo run --locked -p fmine-cli -- forecast record check --dir forecasts/fy2026 --expect-receipt <digest> --json`
+2. Preflight and replay the reviewed candidate. Set `REVIEWED_MODEL` to the chosen model and
+   `REVIEWED_RECEIPT` to its reviewed build receipt. Use the export precision reviewed with that receipt.
+
+   ```bash
+   cargo run --locked -p fmine-cli -- forecast record check --record forecasts/fy2026 \
+     --replay-model "$REVIEWED_MODEL" --decimal-places 6 --expect-receipt "$REVIEWED_RECEIPT" --json
+   ```
+
+   For an owner-authored alternative without a supported replay model, run preflight with `--record`
+   and omit the replay options. Retain separate evidence for the calculation behind the supplied forecasts.
 3. Hash the immutable record (`FMREC1`):
    `cargo run --locked -p xtask -- forecast-record-hash forecasts/fy2026`
 4. Obtain independent RFC 3161 TSA proof(s) (`record.tsr` / `record.freetsa.tsr`) over `record.sha256`
