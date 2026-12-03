@@ -77,6 +77,36 @@ pub struct WaterfallPeriod {
     pub basis: BasisTag,
 }
 
+/// Comparable gold cost inputs. The numerator is in USD millions and sales are in thousands of troy ounces.
+#[derive(Debug, Clone, Copy)]
+pub struct GoldCostPeriod<'a> {
+    pub cost_musd: &'a PrintedQty,
+    pub lines_musd: &'a [(String, PrintedQty)],
+    pub sold_koz: &'a PrintedQty,
+    pub basis: &'a BasisTag,
+}
+
+impl<'a> From<&'a WaterfallPeriod> for GoldCostPeriod<'a> {
+    fn from(period: &'a WaterfallPeriod) -> Self {
+        Self {
+            cost_musd: &period.cost,
+            lines_musd: &period.lines,
+            sold_koz: &period.oz_sold,
+            basis: &period.basis,
+        }
+    }
+}
+
+/// Rates and signed additive effects in USD per troy ounce sold.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GoldCostBridge {
+    pub bars: Vec<Bar>,
+    pub rate_0: Rat,
+    pub rate_1: Rat,
+    pub total_delta: Rat,
+    pub inputs: Vec<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum BarPoint {
     Approx(f64),
@@ -221,9 +251,13 @@ fn check_basis(b: &BasisTag) -> Calc<()> {
     }
 }
 
+fn gold_rate(cost_musd: &PrintedQty, sold_koz: &PrintedQty) -> Calc<Rat> {
+    exact(exact(cost_musd.value.checked_div(sold_koz.value))?.checked_mul(SCALE))
+}
+
 fn reconciliation(p0: &WaterfallPeriod, p1: &WaterfallPeriod) -> Calc<RateReconciliation> {
-    let aisc_0 = exact(exact(p0.cost.value.checked_div(p0.oz_sold.value))?.checked_mul(SCALE))?;
-    let aisc_1 = exact(exact(p1.cost.value.checked_div(p1.oz_sold.value))?.checked_mul(SCALE))?;
+    let aisc_0 = gold_rate(&p0.cost, &p0.oz_sold)?;
+    let aisc_1 = gold_rate(&p1.cost, &p1.oz_sold)?;
     let total_delta = exact(aisc_1.checked_sub(aisc_0))?;
     let printed_rate_gap_0 = exact(p0.printed_rate.value.checked_sub(aisc_0))?;
     let printed_rate_gap_1 = exact(p1.printed_rate.value.checked_sub(aisc_1))?;
@@ -600,10 +634,10 @@ fn lmdi(p0: &WaterfallPeriod, p1: &WaterfallPeriod, gap: RateReconciliation) -> 
     })
 }
 
-fn lines(p: &WaterfallPeriod, period: usize) -> Calc<BTreeMap<&str, &PrintedQty>> {
+fn lines<'a>(p: &GoldCostPeriod<'a>, period: usize) -> Calc<BTreeMap<&'a str, &'a PrintedQty>> {
     let mut out = BTreeMap::new();
     let mut sum = ZERO;
-    for (id, q) in &p.lines {
+    for (id, q) in p.lines_musd {
         bounds(q)?;
         if id.trim().is_empty() || out.insert(id.as_str(), q).is_some() {
             return Err(Refusal::new(
@@ -617,14 +651,14 @@ fn lines(p: &WaterfallPeriod, period: usize) -> Calc<BTreeMap<&str, &PrintedQty>
     for q in out.values() {
         sum = exact(sum.checked_add(q.value))?;
     }
-    if out.is_empty() || sum != p.cost.value {
+    if out.is_empty() || sum != p.cost_musd.value {
         return Err(Refusal::new(
             RefusalCode::NonIdentifiableAttribution104,
             format!(
                 "period {period} signed additive lines sum to {}, supplied cost is {}; no plug ({})",
                 rat_text(sum),
-                rat_text(p.cost.value),
-                p.cost.at
+                rat_text(p.cost_musd.value),
+                p.cost_musd.at
             ),
         ));
     }
@@ -637,21 +671,76 @@ fn additive(
     gap: RateReconciliation,
     reason: String,
 ) -> Calc<Bridge> {
-    let lines0 = lines(p0, 0)?;
-    let lines1 = lines(p1, 1)?;
+    let bars = gold_cost_bars(p0.into(), p1.into(), gap.total_delta)?;
+    Ok(Bridge::AdditiveFallback { reason, bars, gap })
+}
+
+/// Compare two gold cost populations under a common definition and ownership basis.
+/// The caller binds the definition and periods. The bridge uses only cost lines and sold quantity.
+pub fn decompose_gold_costs(
+    p0: GoldCostPeriod<'_>,
+    p1: GoldCostPeriod<'_>,
+) -> Calc<GoldCostBridge> {
+    check_basis(p0.basis)?;
+    check_basis(p1.basis)?;
+    if p0.basis != p1.basis {
+        return Err(Refusal::new(
+            RefusalCode::BasisMismatch105,
+            "waterfall periods have different ownership bases",
+        ));
+    }
+    for period in [p0, p1] {
+        bounds(period.cost_musd)?;
+        if bounds(period.sold_koz)?[0].signum() <= 0 {
+            return Err(Refusal::new(
+                RefusalCode::NonIdentifiableAttribution104,
+                "gold sold quantity must have a strictly positive rounding interval",
+            ));
+        }
+    }
+    let rate_0 = gold_rate(p0.cost_musd, p0.sold_koz)?;
+    let rate_1 = gold_rate(p1.cost_musd, p1.sold_koz)?;
+    let total_delta = exact(rate_1.checked_sub(rate_0))?;
+    let bars = gold_cost_bars(p0, p1, total_delta)?;
+    Ok(GoldCostBridge {
+        bars,
+        rate_0,
+        rate_1,
+        total_delta,
+        inputs: gold_cost_inputs(p0, p1),
+    })
+}
+
+fn gold_cost_inputs(p0: GoldCostPeriod<'_>, p1: GoldCostPeriod<'_>) -> Vec<String> {
+    locators([
+        p0.cost_musd.at.as_str(),
+        &p1.cost_musd.at,
+        &p0.sold_koz.at,
+        &p1.sold_koz.at,
+    ])
+}
+
+fn gold_cost_bars(
+    p0: GoldCostPeriod<'_>,
+    p1: GoldCostPeriod<'_>,
+    total_delta: Rat,
+) -> Calc<Vec<Bar>> {
+    let lines0 = lines(&p0, 0)?;
+    let lines1 = lines(&p1, 1)?;
     if !lines0.keys().eq(lines1.keys()) {
         return Err(Refusal::new(
             RefusalCode::NonIdentifiableAttribution104,
             "additive numerator line identities differ; an absent line is not an observed zero",
         ));
     }
-    let w0 = exact(ONE.checked_div(p0.oz_sold.value))?;
-    let w1 = exact(ONE.checked_div(p1.oz_sold.value))?;
+    let w0 = exact(ONE.checked_div(p0.sold_koz.value))?;
+    let w1 = exact(ONE.checked_div(p1.sold_koz.value))?;
     let w_mean = exact(exact(w0.checked_add(w1))?.checked_div(TWO))?;
     let w_delta = exact(w1.checked_sub(w0))?;
-    let c_mean = exact(exact(p0.cost.value.checked_add(p1.cost.value))?.checked_div(TWO))?;
-    let w0_box = Iv::point(1.0)?.div(Iv::qty(&p0.oz_sold)?)?;
-    let w1_box = Iv::point(1.0)?.div(Iv::qty(&p1.oz_sold)?)?;
+    let c_mean =
+        exact(exact(p0.cost_musd.value.checked_add(p1.cost_musd.value))?.checked_div(TWO))?;
+    let w0_box = Iv::point(1.0)?.div(Iv::qty(p0.sold_koz)?)?;
+    let w1_box = Iv::point(1.0)?.div(Iv::qty(p1.sold_koz)?)?;
     let w_mean_box = w0_box.add(w1_box)?.mul(Iv::point(0.5)?)?;
     let w_delta_box = w1_box.sub(w0_box)?;
     let scale = Iv::point(1000.0)?;
@@ -670,13 +759,13 @@ fn additive(
             "waterfall.additive.line",
             BarPoint::Exact(point),
             enclosure,
-            locators([q0.at.as_str(), &q1.at, &p0.oz_sold.at, &p1.oz_sold.at]),
+            locators([q0.at.as_str(), &q1.at, &p0.sold_koz.at, &p1.sold_koz.at]),
         )?);
     }
     let point = exact(exact(c_mean.checked_mul(w_delta))?.checked_mul(SCALE))?;
     total = exact(total.checked_add(point))?;
-    let enclosure = Iv::qty(&p0.cost)?
-        .add(Iv::qty(&p1.cost)?)?
+    let enclosure = Iv::qty(p0.cost_musd)?
+        .add(Iv::qty(p1.cost_musd)?)?
         .mul(Iv::point(0.5)?)?
         .mul(w_delta_box)?
         .mul(scale)?;
@@ -685,12 +774,12 @@ fn additive(
         "waterfall.additive.volume",
         BarPoint::Exact(point),
         enclosure,
-        locators(weight_inputs(p0, p1)),
+        gold_cost_inputs(p0, p1),
     )?);
-    if total != gap.total_delta {
+    if total != total_delta {
         return Err(numerical("waterfall exact additive bars do not close"));
     }
-    Ok(Bridge::AdditiveFallback { reason, bars, gap })
+    Ok(bars)
 }
 
 #[cfg(test)]

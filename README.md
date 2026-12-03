@@ -1564,10 +1564,16 @@ The engine refuses an ounce/pound mismatch, a produced-unit substitution, ambigu
 and an allocation for another metal. Values and labels remain declared assumptions; the example
 does not reproduce a rounded issuer rate or establish an audited accounting population.
 
-### Explain a copper C1 or AISC change
+### Explain a gold or copper unit cost change
 
-`metrics waterfall` also compares two complete declared copper cost worksheets under one
-explicit registered definition:
+`metrics waterfall` compares two complete declared cost worksheets under one registered definition.
+For gold, both worksheets supply `ounces_sold` and the bridge reports effects in USD/oz:
+
+```bash
+cargo run -p fmine-cli -- metrics waterfall --from-worksheet first-quarter.toml --to-worksheet second-quarter.toml --definition aisc@wgc-2018 --format markdown
+```
+
+Copper worksheets supply `pounds_sold` and report effects in USD/lb:
 
 ```bash
 cargo run -p fmine-cli -- metrics waterfall --from-worksheet tests/costs/declared_copper.toml --to-worksheet tests/costs/declared_copper_later.toml --definition c1.copper@barrick-q2-2026 --format markdown
@@ -1580,9 +1586,9 @@ cost-of-sales effect and a -0.54 USD/lb sold-volume effect close exactly to -0.0
 Under the AISC definition the rate falls from USD 3/lb to USD 2.80/lb, with effects of
 +0.45 and -0.65 USD/lb. All other included line effects are zero in this example.
 
-The symmetric additive bridge works with signed costs, including zero or negative net C1.
-It reports exact rational rates and contributions in USD/lb, retains both complete cost receipts
-and all excluded inputs, and binds the two worksheet hashes and the metric registry to the result.
+The symmetric additive bridge works with signed costs, including zero or negative net costs.
+It reports exact rational rates and contributions, retains both complete cost receipts and all
+excluded inputs, and binds the two worksheet hashes and the metric registry to the result.
 Multiple project contributions for the same registered item and treatment are summed exactly;
 their individual source Claims remain in the original receipts.
 

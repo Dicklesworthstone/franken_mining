@@ -1753,6 +1753,111 @@ fn serialized_receipts_expose_the_colour_and_exact_uu_metadata_their_digest_bind
     );
 }
 
+#[test]
+fn gold_worksheet_waterfall_explains_exact_cost_and_sales_changes() {
+    let first = worksheet(&[
+        ("on_site_mining_costs", "800"),
+        ("by_product_credits", "200"),
+    ])
+    .replace("2030FY", "2030Q1");
+    let later = worksheet(&[
+        ("on_site_mining_costs", "1000"),
+        ("by_product_credits", "250"),
+    ])
+    .replace("2030FY", "2030Q2")
+    .replace("ounces_sold = \"100\"", "ounces_sold = \"150\"");
+    let fixture = Fixture::new(&first);
+    let later_path = fixture.0.join("later.toml");
+    fs::write(&later_path, &later).unwrap();
+    let mut args: Vec<_> = [
+        "metrics",
+        "waterfall",
+        "--from-worksheet",
+        SOURCE,
+        "--to-worksheet",
+        "later.toml",
+        "--definition",
+        "aisc@wgc-2018",
+    ]
+    .map(str::to_owned)
+    .into();
+    let (result, _) = invoke(&args, &fixture.0);
+    assert_eq!(result.exit_code, 0, "{}", result.to_json());
+    let json = &result.payload_json;
+    assert_eq!(
+        string_field(json, "schema"),
+        "fmine.gold-waterfall.worksheets.v1"
+    );
+    assert_eq!(string_field(json, "unit"), "usd_per_oz");
+    assert_eq!(
+        ["rate_0", "rate_1", "total_delta"].map(|field| string_field(json, field)),
+        ["6", "5", "-1"],
+    );
+    // INFERENCE: the signed line changes 200 and -50 use mean reciprocal sales 1/120.
+    // Mean numerator 675 times the reciprocal change -1/300 gives the volume effect -9/4.
+    for (id, value) in [
+        ("line:on_site_mining_costs:cost", "5/3"),
+        ("line:by_product_credits:credit", "-5/12"),
+        ("volume", "-9/4"),
+    ] {
+        assert!(json.contains(&format!(
+            "\"id\":\"{id}\",\"value\":\"{value}\",\"unit\":\"usd_per_oz\""
+        )));
+    }
+    let bridge = json.split_once(",\"bridge\":").unwrap().1;
+    assert!(bridge.contains(":ounces_sold"));
+    assert!(bridge.contains("sum_contributions["));
+    assert!(bridge.contains("\"reported_rate_gap\":null"));
+    assert!(json.contains("\"from_receipt\":{\"digest\":"));
+    assert!(json.contains("\"to_receipt\":{\"digest\":"));
+    for source in [first.as_str(), later.as_str(), REGISTRY] {
+        assert!(json.contains(&sha256(source.as_bytes()).to_hex()));
+    }
+    assert_eq!(invoke(&args, &fixture.0).0.to_json(), result.to_json());
+    let markdown = result.rendered_markdown.as_deref().unwrap();
+    let (summary, _) = markdown
+        .split_once("\n## Original period receipt\n")
+        .unwrap();
+    assert!(summary.contains("2030-01 through 2030-03 → 2030-04 through 2030-06"));
+    assert!(summary.contains("Recomputed rate 6 to 5 USD/oz. Change -1 USD/oz."));
+    assert!(summary.contains("Reported-rate comparisons require an independent reported rate."));
+
+    let missing = worksheet(&[("on_site_mining_costs", "1000")]).replace("2030FY", "2030Q2");
+    fs::write(&later_path, missing).unwrap();
+    let refused = invoke(&args, &fixture.0).0.refusal.unwrap();
+    assert_eq!(refused.code, "FMINE-REF-104");
+    assert!(refused.what.contains("line identities differ"));
+
+    let produced_definition = "aisc@produced-gold-synthetic";
+    fs::write(
+        fixture.0.join("registries/metrics.toml"),
+        format!(
+            r#"{REGISTRY}
+[[definition]]
+id = "{produced_definition}"
+family = "all_in_cost"
+unit = "USD/oz"
+formula = "invented gold costs per ounce produced"
+source = "synthetic arithmetic"
+evidence = "E1"
+extends = "aisc@wgc-2018"
+per_oz_denominator = "produced"
+"#
+        ),
+    )
+    .unwrap();
+    fixture.write(&first.replace("ounces_sold", "ounces_produced"));
+    fs::write(&later_path, later.replace("ounces_sold", "ounces_produced")).unwrap();
+    assert_eq!(
+        string_field(&fixture.ok(produced_definition).payload_json, "usd_per_oz"),
+        "6"
+    );
+    *args.last_mut().unwrap() = produced_definition.into();
+    let refused = invoke(&args, &fixture.0).0.refusal.unwrap();
+    assert_eq!(refused.code, "FMINE-REF-105");
+    assert!(refused.what.contains("sold units"));
+}
+
 mod copper_waterfalls {
     use super::*;
 

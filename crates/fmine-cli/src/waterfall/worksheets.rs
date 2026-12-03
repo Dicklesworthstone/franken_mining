@@ -1,4 +1,4 @@
-//! DESIGN (BD-064/BD-333): exact copper cost bridges over two admitted declared worksheets.
+//! DESIGN (BD-064/BD-333): exact cost bridges over two admitted gold or copper worksheets.
 //! The complete original receipts retain Assumed/Internal evidence and every excluded input.
 
 use std::collections::BTreeMap;
@@ -9,9 +9,10 @@ use fmine_core::{Encoder, blake3_hash};
 use fmine_evidence::{Refusal, RefusalCode};
 use fmine_metrics::definitions::claims::{CostReceipt, CostValue, Treatment};
 use fmine_metrics::definitions::{CostUnit, worksheet};
-use fmine_metrics::guidance::Ownership;
+use fmine_metrics::guidance::{Ownership, Period};
 use fmine_metrics::lmdi::waterfall::copper::{self, Metric, SalesUnit};
-use fmine_metrics::lmdi::{BarPoint, BasisTag, PrintedQty};
+use fmine_metrics::lmdi::waterfall::{GoldCostPeriod, decompose_gold_costs};
+use fmine_metrics::lmdi::{Bar, BarPoint, BasisTag, PrintedQty};
 use fmine_numerics::exact_feas::Rat;
 use fmine_registry::metrics::{MetricFamily, MetricRegistry};
 use fmine_units::UnitsError;
@@ -19,13 +20,63 @@ use fmine_units::UnitsError;
 use crate::worksheet_input::{markdown_cell as text, read, source_json};
 use crate::{Envelope, NextAction, json_string as js};
 
-pub const USAGE: &str = "metrics waterfall --from-worksheet <file.toml> --to-worksheet <file.toml> --definition <registered-copper-cost-id>";
-pub const NO_CLAIM: &str = "Exact descriptive copper accounting bridge conditional on two declared complete cost populations and one registered definition. Inputs remain Assumed, Internal and uncalibrated. No issuer-source authentication, causal attribution, calibrated uncertainty, disclosure eligibility or operating authorization is supplied.";
-pub const ROBOT_DOCS_JSON: &str = r#"{"command":"metrics waterfall --from-worksheet <file.toml> --to-worksheet <file.toml> --definition <registered-copper-cost-id>","schema":"fmine.copper-waterfall.worksheets.v1","inputs":"Two existing fmine.cost-worksheet.v1 files with pounds_sold, and the exact workspace metric registry; regular UTF-8 files at most 4 MiB each","definition":"Explicit registered copper CashCost or AllInCost definition in USD/lb; both receipts bind the same definition tag","scope":"Identical issuer, subject, ownership, accounting basis and primary-metal allocation; chronologically increasing, nonoverlapping periods of the same number of months","arithmetic":"Signed included USD contributions and reciprocal copper pounds sold; symmetric additive split closes exactly; negative costs and deductions stay signed","population":"Every included item and treatment must match across periods; an absent component is not an inferred zero; excluded inputs remain visible in the complete original receipts","units":"All output effects and recomputed rates are USD/lb; no gold-ounce conversion and no use of produced copper","evidence":"Both full source-bound cost receipts, worksheet and registry hashes, result digest, every bar dependency, false authority flags; Assumed/Internal/uncalibrated","limits":"Worksheet decimals are exact declarations. Numeric enclosures are not source uncertainty or confidence intervals. No independent reported rate is available, so reported-rate gaps remain null. Registered workbook ingestion and physical LMDI attribution are outside this mode"}"#;
+pub const USAGE: &str = "metrics waterfall --from-worksheet <file.toml> --to-worksheet <file.toml> --definition <registered-cost-id>";
+pub const ROBOT_DOCS_JSON: &str = r#"{"command":"metrics waterfall --from-worksheet <file.toml> --to-worksheet <file.toml> --definition <registered-cost-id>","schema":"fmine.copper-waterfall.worksheets.v1","gold_schema":"fmine.gold-waterfall.worksheets.v1","inputs":"Two fmine.cost-worksheet.v1 files using ounces_sold for gold or pounds_sold for copper and the workspace metric registry. Each file is regular UTF-8 and at most 4 MiB.","definition":"Registered CashCost or AllInCost in USD/oz for gold or USD/lb for copper. Both receipts bind the same definition tag.","scope":"Identical issuer, subject, ownership, accounting basis and primary-metal allocation. Periods increase chronologically and have equal length with no overlap.","arithmetic":"Signed included USD contributions and reciprocal sold quantities. The symmetric additive split closes exactly and retains signed costs and deductions.","population":"Every included item and treatment must match across periods. Supply an explicit zero for a counted component with zero cost. Excluded inputs remain visible in both receipts.","units":"Gold rates and effects use USD/oz and copper rates and effects use USD/lb. Denominators use sold units.","evidence":"Both full source-bound cost receipts, worksheet and registry hashes, result digest, every bar dependency and false authority flags. Evidence stays Assumed, Internal and uncalibrated.","limits":"Worksheet decimals are exact declarations. Enclosures describe numerical rounding. The bridge is descriptive accounting arithmetic. Reported-rate fields remain null and physical factors are unavailable in this mode."}"#;
 
 const MAX_BYTES: u64 = 4 * 1024 * 1024;
 const COMPONENT_GROUPING: &str = "Each component is the exact sum of signed numerator_usd contributions with the same registered item and treatment in its original receipt. All underlying project, sales and cost Claims remain in that receipt. Excluded inputs stay visible there; no absent included component is filled with zero.";
 type Result<T> = std::result::Result<T, Refusal>;
+
+struct BridgeFormat {
+    metal: &'static str,
+    denominator: CostUnit,
+    schema: &'static str,
+    mode: &'static str,
+    rate_unit: &'static str,
+    rate_rule: &'static str,
+    rules_version: &'static str,
+    magic: [u8; 4],
+    no_claim: &'static str,
+}
+
+const GOLD: BridgeFormat = BridgeFormat {
+    metal: "gold",
+    denominator: CostUnit::GoldOunceSold,
+    schema: "fmine.gold-waterfall.worksheets.v1",
+    mode: "declared_gold_cost_worksheets",
+    rate_unit: "usd_per_oz",
+    rate_rule: "gold.waterfall.rate_reconciliation",
+    rules_version: "gold-additive-waterfall/1",
+    magic: *b"GWFL",
+    no_claim: "Exact descriptive gold accounting bridge conditional on two declared complete cost populations and one registered definition. Inputs remain Assumed, Internal and uncalibrated. The effects describe arithmetic changes in supplied costs and sold volume.",
+};
+
+const COPPER: BridgeFormat = BridgeFormat {
+    metal: "copper",
+    denominator: CostUnit::CopperPoundSold,
+    schema: "fmine.copper-waterfall.worksheets.v1",
+    mode: "declared_copper_cost_worksheets",
+    rate_unit: "usd_per_lb",
+    rate_rule: "copper.waterfall.rate_reconciliation",
+    rules_version: copper::RULES_VERSION,
+    magic: *b"CWFL",
+    no_claim: "Exact descriptive copper accounting bridge conditional on two declared complete cost populations and one registered definition. Inputs remain Assumed, Internal and uncalibrated. No issuer-source authentication, causal attribution, calibrated uncertainty, disclosure eligibility or operating authorization is supplied.",
+};
+
+#[derive(Clone, Copy)]
+enum WorksheetMetric {
+    Gold,
+    Copper(Metric),
+}
+
+impl WorksheetMetric {
+    fn format(self) -> &'static BridgeFormat {
+        match self {
+            Self::Gold => &GOLD,
+            Self::Copper(_) => &COPPER,
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Command {
@@ -52,7 +103,7 @@ pub fn parse(args: &[String]) -> std::result::Result<Command, String> {
         let flag = args[index].as_str();
         if !matches!(flag, "--from-worksheet" | "--to-worksheet" | "--definition") {
             return Err(format!(
-                "copper waterfall: unknown or mixed-mode option {flag}; {USAGE}"
+                "worksheet waterfall: unknown or mixed-mode option {flag}; {USAGE}"
             ));
         }
         let value = args
@@ -63,9 +114,9 @@ pub fn parse(args: &[String]) -> std::result::Result<Command, String> {
                     && !value.starts_with("--")
                     && !value.chars().any(char::is_control)
             })
-            .ok_or_else(|| format!("copper waterfall: missing or invalid value for {flag}"))?;
+            .ok_or_else(|| format!("worksheet waterfall: missing or invalid value for {flag}"))?;
         if fields.insert(flag, value).is_some() {
-            return Err(format!("copper waterfall: duplicate {flag}"));
+            return Err(format!("worksheet waterfall: duplicate {flag}"));
         }
         index += 2;
     }
@@ -73,12 +124,12 @@ pub fn parse(args: &[String]) -> std::result::Result<Command, String> {
         fields
             .get(name)
             .map(|value| value.as_str())
-            .ok_or_else(|| format!("copper waterfall requires {name}"))
+            .ok_or_else(|| format!("worksheet waterfall requires {name}"))
     };
     let from = PathBuf::from(get("--from-worksheet")?);
     let to = PathBuf::from(get("--to-worksheet")?);
     if from == to {
-        return Err("copper waterfall requires two distinct period worksheets".into());
+        return Err("worksheet waterfall requires two distinct period worksheets".into());
     }
     Ok(Command {
         from,
@@ -95,7 +146,7 @@ fn exact<T>(value: std::result::Result<T, UnitsError>) -> Result<T> {
     value.map_err(|_| {
         Refusal::new(
             RefusalCode::NumericalCertificateFailed207,
-            "copper worksheet waterfall exact arithmetic capacity exceeded",
+            "worksheet waterfall exact arithmetic capacity exceeded",
         )
     })
 }
@@ -108,10 +159,10 @@ fn rat(value: Rat) -> String {
     }
 }
 
-fn compatible(first: &CostReceipt, second: &CostReceipt) -> Result<()> {
+fn compatible(first: &CostReceipt, second: &CostReceipt, denominator: CostUnit) -> Result<()> {
     let (a, b) = (first.summary(), second.summary());
-    if a.unit != CostUnit::CopperPoundSold
-        || b.unit != CostUnit::CopperPoundSold
+    if a.unit != denominator
+        || b.unit != denominator
         || a.scope.issuer != b.scope.issuer
         || a.scope.subject != b.scope.subject
         || a.scope.ownership != b.scope.ownership
@@ -120,7 +171,7 @@ fn compatible(first: &CostReceipt, second: &CostReceipt) -> Result<()> {
         || a.primary_metal_share != b.primary_metal_share
     {
         return Err(basis(
-            "copper waterfall requires the same copper unit, issuer, subject, ownership, accounting definition and allocation",
+            "worksheet waterfall requires the same sold units, issuer, subject, ownership, accounting definition and allocation",
         ));
     }
     let (a, b) = (a.scope.period, b.scope.period);
@@ -128,13 +179,44 @@ fn compatible(first: &CostReceipt, second: &CostReceipt) -> Result<()> {
         || a.last_month - a.first_month != b.last_month - b.first_month
     {
         return Err(basis(
-            "copper waterfall requires increasing nonoverlapping periods of equal duration",
+            "worksheet waterfall requires increasing nonoverlapping periods of equal duration",
         ));
     }
     Ok(())
 }
 
-fn period(receipt: &CostReceipt, metric: Metric) -> Result<copper::Period> {
+struct WorksheetPeriod {
+    cost: PrintedQty,
+    lines: Vec<(String, PrintedQty)>,
+    sold: PrintedQty,
+    basis: BasisTag,
+}
+
+impl WorksheetPeriod {
+    fn gold(&self) -> GoldCostPeriod<'_> {
+        GoldCostPeriod {
+            cost_musd: &self.cost,
+            lines_musd: &self.lines,
+            sold_koz: &self.sold,
+            basis: &self.basis,
+        }
+    }
+
+    fn copper(self, metric: Metric, definition: &str) -> copper::Period {
+        copper::Period {
+            metric,
+            definition: definition.into(),
+            cost: self.cost,
+            lines: self.lines,
+            sold: self.sold,
+            sold_unit: SalesUnit::Pounds,
+            reported_rate: None,
+            basis: self.basis,
+        }
+    }
+}
+
+fn period(receipt: &CostReceipt) -> Result<WorksheetPeriod> {
     let s = receipt.summary();
     let million = Rat::from_integer(1_000_000);
     let q = |value, at| PrintedQty {
@@ -142,11 +224,19 @@ fn period(receipt: &CostReceipt, metric: Metric) -> Result<copper::Period> {
         half_step: Rat::from_integer(0),
         at,
     };
-    let sold = receipt
+    let (sold, sold_field, divisor) = receipt
         .inputs()
         .iter()
-        .find(|input| matches!(input.value.value, CostValue::SoldPounds(_)))
-        .ok_or_else(|| basis("admitted copper worksheet has no sold-pound Claim"))?;
+        .find_map(|input| match (s.unit, &input.value.value) {
+            (CostUnit::GoldOunceSold, CostValue::SoldOunces(_)) => {
+                Some((input, "ounces_sold", Rat::from_integer(1_000)))
+            }
+            (CostUnit::CopperPoundSold, CostValue::SoldPounds(_)) => {
+                Some((input, "pounds_sold", Rat::from_integer(1)))
+            }
+            _ => None,
+        })
+        .ok_or_else(|| basis("admitted cost worksheet has no matching sold-quantity Claim"))?;
     let mut grouped = BTreeMap::new();
     for line in s
         .contributions
@@ -175,17 +265,16 @@ fn period(receipt: &CostReceipt, metric: Metric) -> Result<copper::Period> {
             ))
         })
         .collect::<Result<Vec<_>>>()?;
-    Ok(copper::Period {
-        metric,
-        definition: s.definition_tag.clone(),
+    Ok(WorksheetPeriod {
         cost: q(
             exact(s.numerator_usd.checked_div(million))?,
             format!("claim:{}:numerator_usd", receipt.claim().claim_id),
         ),
         lines,
-        sold: q(s.quantity, format!("claim:{}:pounds_sold", sold.claim_id)),
-        sold_unit: SalesUnit::Pounds,
-        reported_rate: None,
+        sold: q(
+            exact(s.quantity.checked_div(divisor))?,
+            format!("claim:{}:{sold_field}", sold.claim_id),
+        ),
         basis: match s.scope.ownership {
             Ownership::Full => BasisTag::Consolidated100,
             Ownership::Attributable { share } => BasisTag::Attributable { share },
@@ -193,26 +282,69 @@ fn period(receipt: &CostReceipt, metric: Metric) -> Result<copper::Period> {
     })
 }
 
-fn metric(registry: &MetricRegistry, definition: &str) -> Result<Metric> {
+fn metric(registry: &MetricRegistry, definition: &str) -> Result<WorksheetMetric> {
     let definition = registry
         .definition(definition)
-        .ok_or_else(|| basis("copper waterfall definition is unregistered"))?;
+        .ok_or_else(|| basis("worksheet waterfall definition is unregistered"))?;
     match (definition.family, definition.unit.as_str()) {
-        (MetricFamily::CashCost, "USD/lb") => Ok(Metric::C1),
-        (MetricFamily::AllInCost, "USD/lb") => Ok(Metric::Aisc),
+        (MetricFamily::CashCost | MetricFamily::AllInCost, "USD/oz") => Ok(WorksheetMetric::Gold),
+        (MetricFamily::CashCost, "USD/lb") => Ok(WorksheetMetric::Copper(Metric::C1)),
+        (MetricFamily::AllInCost, "USD/lb") => Ok(WorksheetMetric::Copper(Metric::Aisc)),
         _ => Err(basis(
-            "copper waterfall requires a registered copper CashCost or AllInCost definition in USD/lb",
+            "worksheet waterfall requires a registered gold or copper cost definition in USD/oz or USD/lb",
         )),
     }
 }
 
-fn bridge_json(bridge: &copper::Bridge) -> Result<String> {
+struct WorksheetBridge {
+    bars: Vec<Bar>,
+    rate_0: Rat,
+    rate_1: Rat,
+    total_delta: Rat,
+    inputs: Vec<String>,
+}
+
+fn bridge(
+    first: &CostReceipt,
+    second: &CostReceipt,
+    metric: WorksheetMetric,
+) -> Result<WorksheetBridge> {
+    let definition = &first.summary().definition_tag;
+    let (first, second) = (period(first)?, period(second)?);
+    Ok(match metric {
+        WorksheetMetric::Gold => {
+            let gold = decompose_gold_costs(first.gold(), second.gold())?;
+            WorksheetBridge {
+                bars: gold.bars,
+                rate_0: gold.rate_0,
+                rate_1: gold.rate_1,
+                total_delta: gold.total_delta,
+                inputs: gold.inputs,
+            }
+        }
+        WorksheetMetric::Copper(metric) => {
+            let copper = copper::decompose(
+                &first.copper(metric, definition),
+                &second.copper(metric, definition),
+            )?;
+            WorksheetBridge {
+                bars: copper.bars,
+                rate_0: copper.rates.rate_0,
+                rate_1: copper.rates.rate_1,
+                total_delta: copper.rates.total_delta,
+                inputs: copper.rates.inputs,
+            }
+        }
+    })
+}
+
+fn bridge_json(bridge: &WorksheetBridge, format: &BridgeFormat) -> Result<String> {
     let bars = bridge
         .bars
         .iter()
         .map(|bar| {
             let BarPoint::Exact(point) = bar.point else {
-                return Err(basis("copper additive bar lost its exact rational point"));
+                return Err(basis("worksheet additive bar lost its exact rational point"));
             };
             let inputs = bar
                 .inputs
@@ -221,9 +353,10 @@ fn bridge_json(bridge: &copper::Bridge) -> Result<String> {
                 .collect::<Vec<_>>()
                 .join(",");
             Ok(format!(
-                "{{\"id\":{},\"value\":{},\"unit\":\"usd_per_lb\",\"rule\":{},\"numeric_enclosure\":[{},{}],\"sign_not_determined\":{},\"inputs\":[{inputs}]}}",
+                "{{\"id\":{},\"value\":{},\"unit\":{},\"rule\":{},\"numeric_enclosure\":[{},{}],\"sign_not_determined\":{},\"inputs\":[{inputs}]}}",
                 js(&bar.id),
                 js(&rat(point)),
+                js(format.rate_unit),
                 js(bar.rule),
                 bar.enclosure[0],
                 bar.enclosure[1],
@@ -233,40 +366,54 @@ fn bridge_json(bridge: &copper::Bridge) -> Result<String> {
         .collect::<Result<Vec<_>>>()?
         .join(",");
     let inputs = bridge
-        .rates
         .inputs
         .iter()
         .map(|value| js(value))
         .collect::<Vec<_>>()
         .join(",");
     Ok(format!(
-        "{{\"rate_0\":{},\"rate_1\":{},\"total_delta\":{},\"unit\":\"usd_per_lb\",\"rule\":\"copper.waterfall.rate_reconciliation\",\"inputs\":[{inputs}],\"reported_rate_0\":null,\"reported_rate_1\":null,\"reported_rate_gap_0\":null,\"reported_rate_gap_1\":null,\"reported_rate_gap\":null,\"bars\":[{bars}]}}",
-        js(&rat(bridge.rates.rate_0)),
-        js(&rat(bridge.rates.rate_1)),
-        js(&rat(bridge.rates.total_delta)),
+        "{{\"rate_0\":{},\"rate_1\":{},\"total_delta\":{},\"unit\":{},\"rule\":{},\"inputs\":[{inputs}],\"reported_rate_0\":null,\"reported_rate_1\":null,\"reported_rate_gap_0\":null,\"reported_rate_gap_1\":null,\"reported_rate_gap\":null,\"bars\":[{bars}]}}",
+        js(&rat(bridge.rate_0)),
+        js(&rat(bridge.rate_1)),
+        js(&rat(bridge.total_delta)),
+        js(format.rate_unit),
+        js(format.rate_rule),
     ))
 }
 
 fn markdown(
     first: &CostReceipt,
     second: &CostReceipt,
-    bridge: &copper::Bridge,
+    bridge: &WorksheetBridge,
     digest: &str,
+    format: &BridgeFormat,
 ) -> Result<String> {
     let s = first.summary();
+    let metal = format.metal;
+    let rate_unit = format.denominator.rate_unit();
+    let period_label = |period: Period| {
+        format!(
+            "{:04}-{:02} through {:04}-{:02}",
+            period.year, period.first_month, period.year, period.last_month
+        )
+    };
     let mut out = format!(
-        "# Declared copper cost waterfall\n\n{} / {} under {}.\n\nRecomputed rate: {} to {} USD/lb; change {} USD/lb.\n\nDigest: {}.\n\nBoth source worksheets remain Assumed, Internal and uncalibrated. Decimal inputs are exact declarations; numerical enclosures are not observation uncertainty or confidence intervals. No independently reported rate was supplied, so no reported-rate gap is inferred.\n\n{COMPONENT_GROUPING}\n\n| Component | Change USD/lb | Numeric enclosure USD/lb | Sign |\n|---|---:|---|---|\n",
+        "# Declared {metal} cost waterfall\n\n{} / {} under {}.\n\n{} → {}.\n\nRecomputed rate {} to {} {rate_unit}. Change {} {rate_unit}.\n\nDigest {}.\n\nBoth source worksheets remain Assumed, Internal and uncalibrated. Decimal inputs are exact declarations. Numerical enclosures are not observation uncertainty or confidence intervals. Reported-rate comparisons require an independent reported rate.\n\n{COMPONENT_GROUPING}\n\n| Component | Change {rate_unit} | Numeric enclosure {rate_unit} | Sign |\n|---|---:|---|---|\n",
         text(&s.scope.issuer),
         text(&s.scope.subject),
         text(&s.definition),
-        rat(bridge.rates.rate_0),
-        rat(bridge.rates.rate_1),
-        rat(bridge.rates.total_delta),
+        period_label(s.scope.period),
+        period_label(second.summary().scope.period),
+        rat(bridge.rate_0),
+        rat(bridge.rate_1),
+        rat(bridge.total_delta),
         text(digest),
     );
     for bar in &bridge.bars {
         let BarPoint::Exact(point) = bar.point else {
-            return Err(basis("copper additive bar lost its exact rational point"));
+            return Err(basis(
+                "worksheet additive bar lost its exact rational point",
+            ));
         };
         let _ = writeln!(
             out,
@@ -286,7 +433,7 @@ fn markdown(
     out.push_str(&first.to_markdown());
     out.push_str("\n## Later period receipt\n\n");
     out.push_str(&second.to_markdown());
-    let _ = writeln!(out, "\n{NO_CLAIM}");
+    let _ = writeln!(out, "\n{}", format.no_claim);
     Ok(out)
 }
 
@@ -294,19 +441,17 @@ pub fn execute(command: &Command, root: &Path) -> Envelope {
     let run = || -> Result<Envelope> {
         let (metrics_text, metrics_source) = read(
             &root.join("registries/metrics.toml"),
-            "copper waterfall metric registry",
+            "worksheet waterfall metric registry",
             MAX_BYTES,
         )?;
         let registry = MetricRegistry::parse(&metrics_text)
-            .map_err(|error| basis(&format!("copper waterfall registry: {error}")))?;
+            .map_err(|error| basis(&format!("worksheet waterfall registry: {error}")))?;
         let selected_metric = metric(&registry, &command.definition)?;
-        let (first_text, first_source) = read(
-            &root.join(&command.from),
-            "first copper worksheet",
-            MAX_BYTES,
-        )?;
+        let format = selected_metric.format();
+        let (first_text, first_source) =
+            read(&root.join(&command.from), "first cost worksheet", MAX_BYTES)?;
         let (second_text, second_source) =
-            read(&root.join(&command.to), "later copper worksheet", MAX_BYTES)?;
+            read(&root.join(&command.to), "later cost worksheet", MAX_BYTES)?;
         let first = worksheet::evaluate(
             &first_text,
             first_source.clone(),
@@ -321,23 +466,23 @@ pub fn execute(command: &Command, root: &Path) -> Envelope {
             metrics_source.clone(),
             &command.definition,
         )?;
-        compatible(&first, &second)?;
-        let bridge = copper::decompose(
-            &period(&first, selected_metric)?,
-            &period(&second, selected_metric)?,
-        )?;
-        let rendered_bridge = bridge_json(&bridge)?;
-        let mut frame = Encoder::new_frame(*b"CWFL", 1);
-        frame.put_str(copper::RULES_VERSION);
+        compatible(&first, &second, format.denominator)?;
+        let bridge = bridge(&first, &second, selected_metric)?;
+        let rendered_bridge = bridge_json(&bridge, format)?;
+        let mut frame = Encoder::new_frame(format.magic, 1);
+        frame.put_str(format.rules_version);
         frame.put_str(COMPONENT_GROUPING);
         frame.put_str(first.digest());
         frame.put_str(second.digest());
         frame.put_str(&rendered_bridge);
         let digest = blake3_hash(&frame.finish()).to_hex();
         let payload = format!(
-            "{{\"schema\":\"fmine.copper-waterfall.worksheets.v1\",\"mode\":\"declared_copper_cost_worksheets\",\"rules_version\":{},\"component_grouping\":{},\"unit\":\"usd_per_lb\",\"waterfall_digest\":{},\"sources\":[{},{}],\"registry\":{},\"from_receipt\":{},\"to_receipt\":{},\"bridge\":{rendered_bridge}}}",
-            js(copper::RULES_VERSION),
+            "{{\"schema\":{},\"mode\":{},\"rules_version\":{},\"component_grouping\":{},\"unit\":{},\"waterfall_digest\":{},\"sources\":[{},{}],\"registry\":{},\"from_receipt\":{},\"to_receipt\":{},\"bridge\":{rendered_bridge}}}",
+            js(format.schema),
+            js(format.mode),
+            js(format.rules_version),
             js(COMPONENT_GROUPING),
+            js(format.rate_unit),
             js(&digest),
             source_json(&first_source, first_text.len()),
             source_json(&second_source, second_text.len()),
@@ -350,15 +495,15 @@ pub fn execute(command: &Command, root: &Path) -> Envelope {
             payload,
             vec![NextAction::new(
                 "fmine robot-docs",
-                "inspect the copper worksheet waterfall contract",
+                format!("inspect the {} worksheet waterfall contract", format.metal),
             )],
         );
-        envelope.no_claim = Some(NO_CLAIM);
+        envelope.no_claim = Some(format.no_claim);
         envelope.warnings.push(
             "Source costs, completeness, classification and timing are declared, not independently authenticated."
                 .into(),
         );
-        envelope.rendered_markdown = Some(markdown(&first, &second, &bridge, &digest)?);
+        envelope.rendered_markdown = Some(markdown(&first, &second, &bridge, &digest, format)?);
         Ok(envelope)
     };
     run().unwrap_or_else(|refusal| {
@@ -367,7 +512,7 @@ pub fn execute(command: &Command, root: &Path) -> Envelope {
             refusal,
             vec![NextAction::new(
                 "fmine robot-docs",
-                "inspect the copper worksheet waterfall contract",
+                "inspect the cost worksheet waterfall contract",
             )],
         )
     })
