@@ -146,7 +146,6 @@ fn text(bytes: &[u8]) -> Result<&str, Refusal> {
 
 fn checked_digest(path: &Path, expected: Digest32) -> Result<(), Refusal> {
     let bytes = read(path)?;
-    // DESIGN. Match xtask's checksum sidecar text policy while comparing the exact digest.
     let stored = text(&bytes)?.trim_end();
     if parse_hex32(stored) != Some(expected.0) {
         return Err(Refusal::new(

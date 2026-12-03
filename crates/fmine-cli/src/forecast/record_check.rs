@@ -159,7 +159,6 @@ fn checked_stored_digest(path: &Path, digest: Digest32) -> Result<bool, Refusal>
     })?;
     if present {
         let (stored, _) = source::read(path, VERB, 1024)?;
-        // DESIGN. Match xtask's checksum sidecar text policy while comparing the exact digest.
         if record::parse_hex32(stored.trim_end()) != Some(digest.0) {
             return Err(mismatch(format!(
                 "{} differs from the exact supplied record bytes",
