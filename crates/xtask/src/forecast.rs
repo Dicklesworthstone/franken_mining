@@ -423,7 +423,19 @@ fn git(root: &Path, args: &[&str]) -> Res<std::process::Output> {
         .map_err(|e| vec![format!("cannot run git: {e}")])
 }
 
-fn git_path_history(root: &Path, path: &str, options: &[&str]) -> Res<String> {
+fn git_text(root: &Path, args: &[&str]) -> Res<String> {
+    let out = git(root, args)?;
+    if !out.status.success() {
+        return fail(format!(
+            "git {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+fn git_path_history(root: &Path, head: &str, path: &str, options: &[&str]) -> Res<String> {
     // DESIGN. Follow every parent even when a merge preserves one parent's bytes on this path.
     let mut args = vec![
         "log",
@@ -434,20 +446,34 @@ fn git_path_history(root: &Path, path: &str, options: &[&str]) -> Res<String> {
         "--format=%H",
     ];
     args.extend_from_slice(options);
-    args.extend(["--", path]);
-    let out = git(root, &args)?;
-    if !out.status.success() {
-        return fail(format!(
-            "cannot inspect Git history for {path}: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    args.extend([head, "--", path]);
+    git_text(root, &args)
 }
 
-/// `forecast-rules-order`: the commit that added the FY2026 rules is a strict ancestor of every commit touching
-/// the forecasts, so the baselines and the scoring rule were committed before any forecast (BD-334.S2). A shallow
-/// clone is refused: its history cannot show the order.
+fn rules_blob(root: &Path, commit: &str) -> Res<Option<String>> {
+    let out = git(
+        root,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{commit}:{FY2026_RULES}"),
+        ],
+    )?;
+    match out.status.code() {
+        Some(0) => Ok(Some(
+            String::from_utf8_lossy(&out.stdout).trim().to_string(),
+        )),
+        Some(1) => Ok(None),
+        _ => fail(format!(
+            "cannot read {FY2026_RULES} at {commit}: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )),
+    }
+}
+
+/// `forecast-rules-order`: the FY2026 rules in the committed tree were already present when each
+/// forecast change was committed (BD-334.S2). Shallow history cannot prove that order.
 pub fn rules_order(root: &Path) -> Res<String> {
     let shallow = git(root, &["rev-parse", "--is-shallow-repository"])?;
     if !shallow.status.success() {
@@ -459,7 +485,8 @@ pub fn rules_order(root: &Path) -> Res<String> {
                 .to_string(),
         );
     }
-    let added = git_path_history(root, FY2026_RULES, &["--diff-filter=A"])?;
+    let head = git_text(root, &["rev-parse", "--verify", "HEAD"])?;
+    let added = git_path_history(root, &head, FY2026_RULES, &["--diff-filter=A"])?;
     let mut additions = added.lines().rev();
     let Some(rules_commit) = additions.next() else {
         return fail(format!("no commit adds {FY2026_RULES}"));
@@ -477,7 +504,9 @@ pub fn rules_order(root: &Path) -> Res<String> {
             ));
         }
     }
-    let touched = git_path_history(root, FY2026_FORECASTS, &[])?;
+    let frozen = rules_blob(root, &head)?
+        .ok_or_else(|| vec![format!("{FY2026_RULES} is missing from {head}")])?;
+    let touched = git_path_history(root, &head, FY2026_FORECASTS, &[])?;
     let touched: BTreeSet<_> = touched.lines().collect();
     let mut errors = Vec::new();
     for &c in &touched {
@@ -485,6 +514,26 @@ pub fn rules_order(root: &Path) -> Res<String> {
         if c == rules_commit || !after.status.success() {
             errors.push(format!(
                 "commit {c} touches {FY2026_FORECASTS} but does not follow the rules commit {rules_commit}"
+            ));
+            continue;
+        }
+        if rules_blob(root, c)?.as_ref() != Some(&frozen) {
+            errors.push(format!(
+                "commit {c} touches {FY2026_FORECASTS} without the frozen {FY2026_RULES} from {head}"
+            ));
+            continue;
+        }
+        let parents = git_text(root, &["rev-list", "--parents", "-n", "1", c])?;
+        let mut predates_forecast = false;
+        for parent in parents.split_whitespace().skip(1) {
+            if rules_blob(root, parent)?.as_ref() == Some(&frozen) {
+                predates_forecast = true;
+                break;
+            }
+        }
+        if !predates_forecast {
+            errors.push(format!(
+                "commit {c} touches {FY2026_FORECASTS} before a parent contains the frozen {FY2026_RULES}"
             ));
         }
     }
@@ -1221,8 +1270,15 @@ mod tests {
 
     #[test]
     fn test_rules_order_reads_all_merged_forecast_history() {
-        let alternate = repo("alternate_forecast", &[&[FY2026_FORECASTS]]);
         for (parent, allowed) in [("HEAD~2", false), ("HEAD^", true)] {
+            let alternate = if allowed {
+                repo(
+                    "alternate_ordered",
+                    &[&["marker"], &[FY2026_RULES, FY2026_FORECASTS]],
+                )
+            } else {
+                repo("alternate_early", &[&[FY2026_FORECASTS]])
+            };
             let dir = repo(
                 "merged",
                 &[&["marker"], &[FY2026_RULES], &[FY2026_FORECASTS]],
@@ -1281,6 +1337,27 @@ mod tests {
         fixture_git(&dir, &["merge", "--no-ff", "-m", "merge rules", &side]);
         let err = rules_order(&dir).expect_err("two independent rules origins");
         assert!(err[0].contains("cannot establish one origin"), "{err:?}");
+    }
+
+    #[test]
+    fn test_rules_order_requires_exact_frozen_rules_before_forecast() {
+        let ordered = repo(
+            "revised_rules_first",
+            &[&[FY2026_RULES], &[FY2026_RULES], &[FY2026_FORECASTS]],
+        );
+        assert!(rules_order(&ordered).is_ok());
+        let late = repo(
+            "revised_rules_after",
+            &[&[FY2026_RULES], &[FY2026_FORECASTS], &[FY2026_RULES]],
+        );
+        let err = rules_order(&late).expect_err("forecast used a different rules version");
+        assert!(err[0].contains("without the frozen"), "{err:?}");
+        let simultaneous = repo(
+            "revised_rules_together",
+            &[&[FY2026_RULES], &[FY2026_RULES, FY2026_FORECASTS]],
+        );
+        let err = rules_order(&simultaneous).expect_err("final rules committed alongside forecast");
+        assert!(err[0].contains("before a parent contains"), "{err:?}");
     }
 
     /// Synthetic manifest, real registered metadata: PDFs must obey the same digest binding as workbooks.
