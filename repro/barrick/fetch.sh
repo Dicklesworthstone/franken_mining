@@ -5,6 +5,7 @@
 #
 #   repro/barrick/fetch.sh          fetch what is missing, verify what is present
 #   repro/barrick/fetch.sh --list   print "file<TAB>url<TAB>bytes<TAB>sha256" per registered row, fetch nothing
+#   Add --through YYYYQn to either form to select the same inclusive quarter range as assure public.
 #
 # A file already present is verified and never overwritten. A download is saved under its registered name only
 # when its size and digest match; otherwise the download is discarded. Either mismatch exits 1 with "register a
@@ -29,16 +30,36 @@ die() {
   exit 2
 }
 
+usage='usage: fetch.sh [--list] [--through YYYYQn]'
+list_only=false
+through=""
+quarter_pattern='^[0123456789]{4}Q[1234]$'
+while (($#)); do
+  case "$1" in
+    --list)
+      [[ "$list_only" == false ]] || die "$usage"
+      list_only=true
+      ;;
+    --through)
+      [[ -z "$through" && "${2:-}" =~ $quarter_pattern ]] || die "$usage"
+      through="$2"
+      shift
+      ;;
+    *) die "$usage" ;;
+  esac
+  shift
+done
+
 [[ -f "$registry" ]] || die "no registry at $registry"
 
 # The registry is the TOML subset fmine-registry reads: one `key = value` per line, strings in double quotes,
 # integers with optional `_`, `[[table]]` rows. Prints "top<TAB>key<TAB>value" for the keys before the first
-# row, then "source<TAB>file<TAB>path<TAB>bytes<TAB>sha256" per [[source]] row.
+# row, then "source<TAB>file<TAB>path<TAB>bytes<TAB>sha256<TAB>quarter" per [[source]] row.
 rows() {
   awk -v reg="$registry" '
     function fail(msg) { printf "fetch.sh: %s line %d: %s\n", reg, NR, msg > "/dev/stderr"; bad = 1; exit 1 }
     function flush() {
-      if (table == "source") print "source\t" f["file"] "\t" f["path"] "\t" f["bytes"] "\t" f["sha256"]
+      if (table == "source") print "source\t" f["file"] "\t" f["path"] "\t" f["bytes"] "\t" f["sha256"] "\t" f["quarter"]
       split("", f)
     }
     /^[ \t]*(#.*)?$/ { next }
@@ -82,20 +103,26 @@ prefix="$(top url_prefix)"
 sources="$(awk -F'\t' '$1 == "source"' <<<"$table")"
 [[ -n "$sources" ]] || die "registry has no [[source]] rows"
 # A file name is a bare name, so nothing can be written outside the corpus directory.
-while IFS=$'\t' read -r _ file path bytes sha; do
+while IFS=$'\t' read -r _ file path bytes sha quarter; do
   [[ "$file" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "file name $file is not a bare name"
   [[ -n "$path" ]] || die "$file has no path"
   [[ "$bytes" =~ ^[0-9]+$ ]] || die "$file: bytes $bytes is not an integer"
   [[ "$sha" =~ ^[0-9a-f]{64}$ ]] || die "$file: sha256 is not 64 lowercase hex digits"
+  [[ "$quarter" =~ $quarter_pattern ]] || die "$file: quarter must be YYYYQn (Q1–Q4)"
 done <<<"$sources"
 
-if [[ "${1:-}" == "--list" ]]; then
-  while IFS=$'\t' read -r _ file path bytes sha; do
+if [[ -n "$through" ]]; then
+  # Validated YYYYQn codes sort chronologically as bytes, like IssuerProfile::through.
+  sources="$(LC_ALL=C awk -F'\t' -v through="$through" '$6 <= through' <<<"$sources")"
+  [[ -n "$sources" ]] || die "no registered workbooks at or before $through"
+fi
+
+if [[ "$list_only" == true ]]; then
+  while IFS=$'\t' read -r _ file path bytes sha _; do
     printf '%s\t%s\t%s\t%s\n' "$file" "$prefix$path" "$bytes" "$sha"
   done <<<"$sources"
   exit 0
 fi
-[[ $# -eq 0 ]] || die "usage: fetch.sh [--list]"
 
 if command -v sha256sum >/dev/null 2>&1; then
   digest() { sha256sum "$1" | cut -d' ' -f1; }
@@ -152,7 +179,7 @@ except OSError as error:
 ' "$1" "$2"
 }
 
-while IFS=$'\t' read -r _ file path bytes sha; do
+while IFS=$'\t' read -r _ file path bytes sha _; do
   files=$((files + 1))
   url="$base$path"
   target="$corpus/$file"

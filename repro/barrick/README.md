@@ -86,6 +86,17 @@ apart, and installs verified downloads atomically on a filesystem that supports 
 installs a file during the download, the script verifies that copy in place. A size or SHA-256 mismatch
 causes a refusal and leaves the existing file in place. The script prints one JSON line per file and a summary.
 
+Both commands accept the same inclusive cutoff to reproduce the historical Q2 run with its 18
+registered workbooks.
+
+```sh
+repro/barrick/fetch.sh --through 2026Q2
+cargo run --locked -q -p fmine-cli -- assure public --issuer barrick --through 2026Q2 --json
+```
+
+The fetcher checks size and SHA-256 for every selected file. Add `--list` to the fetch command to see
+the selected files, URLs, sizes and digests without downloading them.
+
 To see the root and anchor yourself:
 
 ```sh

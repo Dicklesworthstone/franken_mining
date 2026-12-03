@@ -5,7 +5,7 @@
 #
 # Cases: the happy path; a second run that only verifies; a served file with one byte changed (exit 1, "issuer
 # file changed", nothing saved); a present file with one byte changed (exit 1, "present file does not match the
-# registry", the file left as it was); --list; a registered file name that is not a bare name (exit 2).
+# registry", the file left as it was); historical fetch and list cutoffs; a file name that is not a bare name.
 #
 # Output: one JSON line per case, then {"cases": N, "failures": M}. Exits 1 if any case fails. The scratch
 # directory is left in place and named in the first line.
@@ -36,11 +36,13 @@ registry() {
   {
     printf 'schema = "fmine.sources.v1"\nissuer = "barrick"\ncorpus_dir = "corpus"\n'
     printf 'url_prefix = "https://example.org/files/" # replaced by FMINE_FETCH_BASE\n'
-    local row file rel
+    local row file rel quarter
     for row in "$first q1/AISC_Q1.xlsx" "Invented_Q1_Stats.xlsx q1/Stats_Q1.xlsx" \
       "Invented_Q2_AISC.xlsx q2/AISC_Q2.xlsx"; do
       IFS=' ' read -r file rel <<<"$row"
-      printf '\n[[source]]\nfile = "%s"\nkind = "aisc"\nquarter = "2024Q1"\npath = "%s"\n' "$file" "$rel"
+      quarter=2024Q1
+      [[ "$rel" != q2/* ]] || quarter=2024Q2
+      printf '\n[[source]]\nfile = "%s"\nkind = "aisc"\nquarter = "%s"\npath = "%s"\n' "$file" "$quarter" "$rel"
       printf 'bytes = %s\nsha256 = "%s"\n' "$(size "$srv/$rel")" "$(digest "$srv/$rel")"
     done
   } >"$ws/registries/sources/barrick.toml"
@@ -93,12 +95,28 @@ check second_run_verifies "$second_run" "three present files verified, none down
 
 ws2="$scratch/ws_changed"
 registry "$ws2"
+ws_slice="$scratch/ws_slice"
+registry "$ws_slice"
 flip "$srv/q2/AISC_Q2.xlsx"
 run "$ws2"
 [[ $status == 1 && "$err" == *"Invented_Q2_AISC.xlsx: issuer file changed: register a new vintage (do not edit the digest)"* &&
   "$out" == *'"failed":["Invented_Q2_AISC.xlsx"]'* && ! -e "$ws2/corpus/Invented_Q2_AISC.xlsx" &&
   -f "$ws2/corpus/Invented_Q1_AISC.xlsx" ]] && no_temp_left "$ws2"
 check issuer_file_changed $? "one byte changed at the source: exit 1, nothing saved for that file"
+
+run "$ws_slice" --through 2024Q1
+[[ $status == 0 && "$out" == *'{"stage":"fetch_summary","files":2,"ok":2,"failed":[]}'* &&
+  "$(digest "$ws_slice/corpus/Invented_Q1_AISC.xlsx")" == "$(digest "$srv/q1/AISC_Q1.xlsx")" &&
+  "$(digest "$ws_slice/corpus/Invented_Q1_Stats.xlsx")" == "$(digest "$srv/q1/Stats_Q1.xlsx")" &&
+  ! -e "$ws_slice/corpus/Invented_Q2_AISC.xlsx" ]] && no_temp_left "$ws_slice"
+check historical_fetch $? "inclusive cutoff fetches valid Q1 while the Q2 source serves changed bytes"
+
+run "$ws_slice" --list --through 2024Q1
+list_status=1
+[[ $status == 0 && "$(wc -l <<<"$out" | tr -d ' ')" == 2 &&
+  "$out" == "Invented_Q1_AISC.xlsx	https://example.org/files/q1/AISC_Q1.xlsx	$(size "$srv/q1/AISC_Q1.xlsx")	$(digest "$srv/q1/AISC_Q1.xlsx")"* &&
+  "$out" == *"Invented_Q1_Stats.xlsx	https://example.org/files/q1/Stats_Q1.xlsx	$(size "$srv/q1/Stats_Q1.xlsx")	$(digest "$srv/q1/Stats_Q1.xlsx")" ]] && list_status=0
+check historical_list "$list_status" "the selected inputs retain their registered order, URLs, sizes and digests"
 printf 'invented workbook three\n' >"$srv/q2/AISC_Q2.xlsx"
 
 flip "$ws/corpus/Invented_Q1_Stats.xlsx"
@@ -107,6 +125,22 @@ run "$ws"
 [[ $status == 1 && "$err" == *"Invented_Q1_Stats.xlsx: present file does not match the registry: register a new vintage (do not edit the digest)"* &&
   "$(digest "$ws/corpus/Invented_Q1_Stats.xlsx")" == "$before" ]]
 check present_file_mismatch $? "one byte changed in a present file: exit 1, the file left as it was"
+
+run "$ws" --through 2024Q1
+[[ $status == 1 && "$out" == *'{"stage":"fetch_summary","files":2,"ok":1,"failed":["Invented_Q1_Stats.xlsx"]}'* &&
+  "$err" == *"register a new vintage"* && "$(digest "$ws/corpus/Invented_Q1_Stats.xlsx")" == "$before" ]]
+check historical_selected_mismatch $? "a cutoff still verifies every selected file without replacing it"
+
+ws_empty="$scratch/ws_empty"
+registry "$ws_empty"
+run "$ws_empty" --through 2023Q4
+[[ $status == 2 && -z "$out" && "$err" == *"no registered workbooks at or before 2023Q4"* &&
+  ! -e "$ws_empty/corpus" ]]
+check historical_empty $? "no qualifying files refuses before fetching"
+
+run "$ws_empty" --through 2024Q5
+[[ $status == 2 && -z "$out" && "$err" == *"YYYYQn"* && ! -e "$ws_empty/corpus" ]]
+check historical_invalid_quarter $? "only the same quarter syntax as assure public is accepted"
 
 run "$ws" --list
 [[ $status == 0 && "$(wc -l <<<"$out" | tr -d ' ')" == 3 &&
