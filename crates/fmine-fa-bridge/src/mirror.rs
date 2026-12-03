@@ -1360,6 +1360,8 @@ pub enum ReextractAction {
 /// Plans re-extraction handling when a later ERP extract arrives for a previously mirrored period.
 ///
 /// - Identical extract -> [`ReextractAction::NoChange`].
+/// - Different extract with identical balances in a closed period -> retain the new digest
+///   without another posting or generation.
 /// - Differing extract in [`FaPeriodState::Open`] -> enters `Drift`, reverses original mirror
 ///   entries from `g`, and replaces them at `g + 1`.
 /// - Differing extract in [`FaPeriodState::Closed`] -> enters `Drift` and posts a balanced
@@ -1410,12 +1412,14 @@ pub fn plan_mirror_reextract(
         });
     }
 
-    let next_gen = previous.generation.checked_add(1).ok_or_else(|| {
-        Refusal::new(
-            RefusalCode::OutsidePhysicalDomain109,
-            "mirror generation counter overflow",
-        )
-    })?;
+    let next_generation = || {
+        previous.generation.checked_add(1).ok_or_else(|| {
+            Refusal::new(
+                RefusalCode::OutsidePhysicalDomain109,
+                "mirror generation counter overflow",
+            )
+        })
+    };
     let status = MirrorPeriodStatus::Drift {
         previous_generation: previous.generation,
         previous_digest: previous.extract_digest,
@@ -1424,6 +1428,7 @@ pub fn plan_mirror_reextract(
 
     match period_state {
         FaPeriodState::Open => {
+            let next_gen = next_generation()?;
             let mut reversals = Vec::with_capacity(previous.active_entry_keys.len());
             let multi_prev = previous.active_entry_keys.len() > 1;
             for (idx, orig_key) in previous.active_entry_keys.iter().enumerate() {
@@ -1490,6 +1495,7 @@ pub fn plan_mirror_reextract(
                     extract_digest: new_digest,
                 });
             }
+            let next_gen = next_generation()?;
             if delta_sum != 0 {
                 return Err(Refusal::new(
                     RefusalCode::Conservation101,
@@ -1871,16 +1877,23 @@ impl InProcessErpBook {
         action: &ReextractAction,
     ) -> Result<AppliedMirrorState, Refusal> {
         match action {
-            ReextractAction::NoChange { .. } => Ok(previous.clone()),
+            ReextractAction::NoChange { extract_digest, .. } => Ok(AppliedMirrorState {
+                extract_digest: *extract_digest,
+                ..previous.clone()
+            }),
             ReextractAction::ReverseAndReplace {
                 reversals,
                 replacement,
                 ..
             } => {
+                // Stage both halves so a refused replacement leaves the model's fold intact.
+                let mut staged = self.clone();
                 for (orig_key, rev_key) in reversals {
-                    self.reverse_mirror_entry(orig_key, rev_key)?;
+                    staged.reverse_mirror_entry(orig_key, rev_key)?;
                 }
-                self.apply_mirror_plan(replacement)
+                let applied = staged.apply_mirror_plan(replacement)?;
+                *self = staged;
+                Ok(applied)
             }
             ReextractAction::PostAdjustingDelta {
                 next_generation,
@@ -3107,7 +3120,7 @@ mod tests {
         let applied_g0 = ledger.apply_mirror_plan(&plan_g0).expect("apply g0");
 
         // Later extract adds Doc 100002 -> Open period enters Drift, reverses g0, replaces at g1.
-        let mut extract_v1 = extract_v0;
+        let mut extract_v1 = extract_v0.clone();
         extract_v1.extend(ingest_raw_extract(
             &profile,
             syn_raw_doc(
@@ -3162,6 +3175,28 @@ mod tests {
             other => panic!("expected ReverseAndReplace in open period, got {other:?}"),
         }
 
+        let competing_req = MirrorPeriodRequest {
+            generation: 1,
+            ..req_v0
+        };
+        let competing = plan_mirror_period(&competing_req, &extract_v0, &report_v0)
+            .expect("different entry at the replacement key");
+        let mut conflicted = ledger.clone();
+        conflicted.apply_mirror_plan(&competing).unwrap();
+        let entries_before = conflicted.entries.clone();
+        let fold_before = conflicted.fold_digest();
+        let known_at_before = conflicted.known_at();
+        assert_eq!(
+            conflicted
+                .apply_reextract(&applied_g0, &action)
+                .unwrap_err()
+                .code,
+            "FMINE-REF-505"
+        );
+        assert_eq!(conflicted.known_at(), known_at_before);
+        assert_eq!(conflicted.fold_digest(), fold_before);
+        assert_eq!(conflicted.entries, entries_before);
+
         let applied_g1 = ledger
             .apply_reextract(&applied_g0, &action)
             .expect("apply open-period reversal + g1 replacement");
@@ -3171,6 +3206,14 @@ mod tests {
         let tb = ledger.trial_balance(SYN_PERIOD).expect("tb");
         assert_eq!(tb.get("6100"), Some(&625_000));
         assert_eq!(tb.get("1410"), Some(&-625_000));
+        let fold_before_retry = ledger.fold_digest();
+        let known_at_before_retry = ledger.known_at();
+        assert_eq!(
+            ledger.apply_reextract(&applied_g0, &action).unwrap(),
+            applied_g1
+        );
+        assert_eq!(ledger.fold_digest(), fold_before_retry);
+        assert_eq!(ledger.known_at(), known_at_before_retry);
         let cert = ledger
             .certify_period_i1_i2_i3(
                 SYN_PERIOD,
@@ -3668,11 +3711,60 @@ mod tests {
         let renewed_plan = plan_mirror_period(&req, &changed, &renewed).unwrap();
         assert_eq!(renewed_plan.expected_tb, original.expected_tb);
         assert_ne!(renewed_plan.extract_digest, original.extract_digest);
-        assert!(matches!(
-            plan_mirror_reextract(&req, FaPeriodState::Closed, &applied, &changed, &renewed),
-            Ok(ReextractAction::NoChange { extract_digest, .. })
-                if extract_digest == renewed_plan.extract_digest
-        ));
+        for generation in [0, u32::MAX] {
+            let refresh_req = MirrorPeriodRequest { generation, ..req };
+            let initial = plan_mirror_period(&refresh_req, &lines, &report).unwrap();
+            let mut ledger = InProcessErpBook::new(book.clone(), "USD").unwrap();
+            let previous = ledger.apply_mirror_plan(&initial).unwrap();
+            ledger.set_period_state(SYN_PERIOD, FaPeriodState::Closed);
+            let fold_before = ledger.fold_digest();
+            let known_at_before = ledger.known_at();
+
+            let action = plan_mirror_reextract(
+                &refresh_req,
+                FaPeriodState::Closed,
+                &previous,
+                &changed,
+                &renewed,
+            )
+            .unwrap();
+            assert_eq!(
+                action,
+                ReextractAction::NoChange {
+                    status: MirrorPeriodStatus::Drift {
+                        previous_generation: generation,
+                        previous_digest: previous.extract_digest,
+                        new_digest: renewed_plan.extract_digest,
+                    },
+                    generation,
+                    extract_digest: renewed_plan.extract_digest,
+                }
+            );
+            let observed = ledger.apply_reextract(&previous, &action).unwrap();
+            assert_eq!(observed.extract_digest, renewed_plan.extract_digest);
+            assert_eq!(observed.generation, generation);
+            assert_eq!(observed.active_entry_keys, previous.active_entry_keys);
+            assert_eq!(observed.mirrored_tb, previous.mirrored_tb);
+
+            let retry = plan_mirror_reextract(
+                &refresh_req,
+                FaPeriodState::Closed,
+                &observed,
+                &changed,
+                &renewed,
+            )
+            .unwrap();
+            assert!(matches!(
+                retry,
+                ReextractAction::NoChange {
+                    status: MirrorPeriodStatus::Applied { .. },
+                    ..
+                }
+            ));
+            assert_eq!(ledger.apply_reextract(&observed, &retry).unwrap(), observed);
+            assert_eq!(ledger.fold_digest(), fold_before);
+            assert_eq!(ledger.known_at(), known_at_before);
+        }
 
         let wrongly_admitted: Vec<_> = [
             (
