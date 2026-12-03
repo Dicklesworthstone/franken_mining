@@ -145,6 +145,19 @@ else
 fi
 refused rules_verify_wrong_chain '"verified":false' bash "$here/verify_rules_timestamp.sh" "$rec" "$scratch/tsa_leaf"
 
+d="$scratch/rules_sidecar"
+mkdir -p "$d"
+cp "$rec/rules.toml" "$rec/rules.tsr" "$d/"
+printf '%s\r\n' "$rules_hex" >"$d/rules.sha256"
+if out="$(bash "$here/verify_rules_timestamp.sh" "$d" "$scratch/tsa_root")" &&
+  printf '%s\n' "$out" | grep -qF '{"proofs":1,"verified":1}'; then
+  log rules_verify_crlf true "$rules_hex" "$out"
+else
+  log rules_verify_crlf false "" "$out"
+fi
+printf '%s\n%s\n' "${rules_hex:0:32}" "${rules_hex:32}" >"$d/rules.sha256"
+refused rules_verify_split_digest 'rules.sha256 differs' bash "$here/verify_rules_timestamp.sh" "$d" "$scratch/tsa_root"
+
 d="$scratch/open_marker"
 mkdir -p "$d"
 { echo '# OPEN: the quantile estimator'; cat "$rec/rules.toml"; } >"$d/rules.toml"

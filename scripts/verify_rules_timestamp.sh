@@ -5,7 +5,7 @@
 # Usage: scripts/verify_rules_timestamp.sh [dir] [tsa_dir]   (defaults: forecasts/fy2026 and forecasts/tsa)
 #
 # The FMRUL1 digest is recomputed from dir/rules.toml ("FMRUL1" LF, the byte length in decimal, LF, the bytes) and
-# must equal dir/rules.sha256. Then each proof present is checked:
+# must equal the contiguous digest in dir/rules.sha256, followed only by whitespace. Then each proof is checked:
 # - each dir/rules*.tsr, an RFC 3161 reply over that digest: `openssl ts -verify` must accept it against one of
 #   tsa_dir/*.pem. gen_time_utc is the reply's time stamp to the second, before its stated accuracy;
 # - dir/rules.ots, an OpenTimestamps proof of the FMRUL1 frame's bytes: `ots verify` must name a Bitcoin block.
@@ -57,9 +57,12 @@ if [ ! -f "$dir/rules.toml" ]; then
   finish
 fi
 hex="$(frame | sha)"
-stored="$(tr -d '\n' <"$dir/rules.sha256" 2>/dev/null)"
-if [ "$hex" != "$stored" ]; then
-  echo "{\"error\":\"rules.sha256 holds '$(clean "$stored")', but rules.toml's FMRUL1 digest is $hex\"}"
+if ! LC_ALL=C awk -v expected="$hex" '
+  NR == 1 { sub(/[[:space:]]+$/, ""); matches = ("sha:" $0 == "sha:" expected); next }
+  /[^[:space:]]/ { matches = 0 }
+  END { exit !matches }
+' "$dir/rules.sha256"; then
+  echo "{\"error\":\"rules.sha256 differs from rules.toml's FMRUL1 digest $hex\"}"
   finish
 fi
 
