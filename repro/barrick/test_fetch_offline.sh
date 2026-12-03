@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Offline test of repro/barrick/fetch.sh (BD-339.S2). A scratch workspace registers three small invented files,
 # served through file:// under URL names that differ from the registered names. The race control
-# uses loopback HTTP with the same invented files. No external network or issuer corpus.
+# uses loopback HTTP with the same invented files. A list-only check also uses the full registered table.
+# No external network or issuer corpus.
 #
 # Cases: the happy path; a second run that only verifies; a served file with one byte changed (exit 1, "issuer
 # file changed", nothing saved); a present file with one byte changed (exit 1, "present file does not match the
@@ -88,7 +89,7 @@ check happy_path $? "three files saved under their registered names"
 
 run "$ws"
 second_run=1
-if [[ $status == 0 && "$(grep -c '"ok":true,"cached":true' <<<"$out")" == 3 ]]; then
+if [[ $status == 0 && "$(printf '%s\n' "$out" | grep -c '"ok":true,"cached":true')" == 3 ]]; then
   second_run=0
 fi
 check second_run_verifies "$second_run" "three present files verified, none downloaded"
@@ -113,7 +114,7 @@ check historical_fetch $? "inclusive cutoff fetches valid Q1 while the Q2 source
 
 run "$ws_slice" --list --through 2024Q1
 list_status=1
-[[ $status == 0 && "$(wc -l <<<"$out" | tr -d ' ')" == 2 &&
+[[ $status == 0 && "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" == 2 &&
   "$out" == "Invented_Q1_AISC.xlsx	https://example.org/files/q1/AISC_Q1.xlsx	$(size "$srv/q1/AISC_Q1.xlsx")	$(digest "$srv/q1/AISC_Q1.xlsx")"* &&
   "$out" == *"Invented_Q1_Stats.xlsx	https://example.org/files/q1/Stats_Q1.xlsx	$(size "$srv/q1/Stats_Q1.xlsx")	$(digest "$srv/q1/Stats_Q1.xlsx")" ]] && list_status=0
 check historical_list "$list_status" "the selected inputs retain their registered order, URLs, sizes and digests"
@@ -143,9 +144,36 @@ run "$ws_empty" --through 2024Q5
 check historical_invalid_quarter $? "only the same quarter syntax as assure public is accepted"
 
 run "$ws" --list
-[[ $status == 0 && "$(wc -l <<<"$out" | tr -d ' ')" == 3 &&
+[[ $status == 0 && "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" == 3 &&
   "$out" == "Invented_Q1_AISC.xlsx	https://example.org/files/q1/AISC_Q1.xlsx	$(size "$srv/q1/AISC_Q1.xlsx")	$(digest "$srv/q1/AISC_Q1.xlsx")"* ]]
 check list $? "three rows: file, registry URL, bytes, sha256"
+
+# The small fixture does not exercise the full registry size on macOS Bash 5.
+python3 -I - "$BASH" "$fetch" <<'PY'
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+
+bash, fetch = sys.argv[1:]
+root = Path(fetch).parents[2]
+args = [bash, fetch, "--list", "--through", "2026Q2"]
+with subprocess.Popen(args, env=dict(os.environ, FMINE_WORKSPACE=str(root)),
+                      start_new_session=True, stdout=subprocess.PIPE,
+                      stderr=subprocess.PIPE, text=True) as listing:
+    try:
+        out, err = listing.communicate(timeout=20)
+    except subprocess.TimeoutExpired:
+        os.killpg(listing.pid, signal.SIGKILL)
+        listing.communicate()
+        sys.exit("the historical list command stalled on the full registry")
+if listing.returncode != 0 or len(out.splitlines()) != 18:
+    sys.stderr.write(out + err)
+    sys.exit("expected 18 registered workbooks through 2026Q2")
+PY
+status=$?
+check historical_full_registry "$status" "the full registry lists the 18 selected files within 20 seconds"
 
 ws3="$scratch/ws_escape"
 registry "$ws3" "../escape.xlsx"

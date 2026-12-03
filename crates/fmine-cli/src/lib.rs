@@ -362,7 +362,7 @@ const FLAGS_JSON: &str = "{\"reserve_disclosure_claim\":false,\"execution_author
                           \"geotechnical_signoff\":false,\"regulatory_compliance_claim\":false}";
 
 /// A command worth running next, and why (`next_actions`). An `fmine` command parses with [`parse_args`].
-/// A bundled script is named by its path relative to the repository root.
+/// A bundled script command starts with its path relative to the repository root.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NextAction {
     pub command: String,
@@ -2660,6 +2660,14 @@ pub fn execute_command(cmd: &CliCommand, workspace_root: &Path) -> Envelope {
             if let Err(refusal) = fmine_public::refuse_if_salted(workspace_root) {
                 return Envelope::refused("assure public", refusal, to_doctor());
             }
+            if let Some(bound) = through.as_deref()
+                && !is_through_bound(bound)
+            {
+                return Envelope::usage_error(
+                    "assure public",
+                    &format!("--through '{bound}' is not a quarter YYYYQ1..YYYYQ4"),
+                );
+            }
             if !is_issuer_name(issuer) || !registry_path(workspace_root, issuer).is_file() {
                 return Envelope::usage_error(
                     "assure public",
@@ -2697,10 +2705,19 @@ pub fn execute_command(cmd: &CliCommand, workspace_root: &Path) -> Envelope {
                                 .is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
                         });
                         if missing {
-                            next_actions.push(NextAction::new(
-                                "repro/barrick/fetch.sh",
-                                "from the repository checkout, fetch missing Barrick workbooks and verify the full registered corpus after resolving doctor findings for existing entries. Set FMINE_WORKSPACE if assurance uses another workspace",
-                            ));
+                            let action = match profile.through.as_deref() {
+                                Some(bound) => NextAction::new(
+                                    format!("repro/barrick/fetch.sh --through {bound}"),
+                                    format!(
+                                        "from the repository checkout, fetch missing Barrick workbooks and verify those registered through {bound}. Resolve doctor findings for existing files within that range first. Set FMINE_WORKSPACE if assurance uses another workspace"
+                                    ),
+                                ),
+                                None => NextAction::new(
+                                    "repro/barrick/fetch.sh",
+                                    "from the repository checkout, fetch missing Barrick workbooks and verify the full registered corpus after resolving doctor findings for existing entries. Set FMINE_WORKSPACE if assurance uses another workspace",
+                                ),
+                            };
+                            next_actions.push(action);
                         }
                     }
                     Envelope::refused("assure public", refusal, next_actions)

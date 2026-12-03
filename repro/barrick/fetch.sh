@@ -95,12 +95,13 @@ rows() {
 }
 
 table="$(rows)" || exit 2
-top() { awk -F'\t' -v k="$1" '$1 == "top" && $2 == k { print $3 }' <<<"$table"; }
+# DESIGN (bd-s4oy.2.2). Stream the registry so a reader can consume it while Bash writes it.
+top() { printf '%s\n' "$table" | awk -F'\t' -v k="$1" '$1 == "top" && $2 == k { print $3 }'; }
 corpus_dir="$(top corpus_dir)"
 prefix="$(top url_prefix)"
 [[ -n "$corpus_dir" && "$corpus_dir" != /* && "/$corpus_dir/" != */../* ]] || die "corpus_dir must be relative"
 [[ -n "$prefix" ]] || die "registry has no url_prefix"
-sources="$(awk -F'\t' '$1 == "source"' <<<"$table")"
+sources="$(printf '%s\n' "$table" | awk -F'\t' '$1 == "source"')"
 [[ -n "$sources" ]] || die "registry has no [[source]] rows"
 # A file name is a bare name, so nothing can be written outside the corpus directory.
 while IFS=$'\t' read -r _ file path bytes sha quarter; do
@@ -109,18 +110,18 @@ while IFS=$'\t' read -r _ file path bytes sha quarter; do
   [[ "$bytes" =~ ^[0-9]+$ ]] || die "$file: bytes $bytes is not an integer"
   [[ "$sha" =~ ^[0-9a-f]{64}$ ]] || die "$file: sha256 is not 64 lowercase hex digits"
   [[ "$quarter" =~ $quarter_pattern ]] || die "$file: quarter must be YYYYQn (Q1–Q4)"
-done <<<"$sources"
+done < <(printf '%s\n' "$sources")
 
 if [[ -n "$through" ]]; then
   # Validated YYYYQn codes sort chronologically as bytes, like IssuerProfile::through.
-  sources="$(LC_ALL=C awk -F'\t' -v through="$through" '$6 <= through' <<<"$sources")"
+  sources="$(printf '%s\n' "$sources" | LC_ALL=C awk -F'\t' -v through="$through" '$6 <= through')"
   [[ -n "$sources" ]] || die "no registered workbooks at or before $through"
 fi
 
 if [[ "$list_only" == true ]]; then
   while IFS=$'\t' read -r _ file path bytes sha _; do
     printf '%s\t%s\t%s\t%s\n' "$file" "$prefix$path" "$bytes" "$sha"
-  done <<<"$sources"
+  done < <(printf '%s\n' "$sources")
   exit 0
 fi
 
@@ -223,7 +224,7 @@ while IFS=$'\t' read -r _ file path bytes sha _; do
     log "$file" "$url" "$eff" "$got_bytes" "$got_sha" false false "issuer file changed: $changed"
     echo "fetch.sh: $file: issuer file changed: $changed" >&2
   fi
-done <<<"$sources"
+done < <(printf '%s\n' "$sources")
 
 list=""
 for f in "${failed[@]+"${failed[@]}"}"; do

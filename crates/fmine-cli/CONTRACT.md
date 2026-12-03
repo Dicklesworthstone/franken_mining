@@ -1394,7 +1394,8 @@ The `fmine` binary and library surface (`WP-06`, `BD-111`–`BD-117`, `BD-071`).
     Missing, unreadable and unverified workbooks produce named findings and mark the workspace unhealthy.
     Source findings keep exit 0 and status ok for this read-only command;
   - a Barrick workbook refusal that finds an empty registered path in the requested vintage scope lists
-    `repro/barrick/fetch.sh` after `fmine doctor`. The script fetches and verifies the full registered corpus;
+    `repro/barrick/fetch.sh` after `fmine doctor`. A historical request carries the same inclusive
+    `--through YYYYQn` cutoff into the fetch command and its verification scope;
   - bare `fmine` (no verb; only `--json`, `--format` or `--workspace`): triage, envelope verb `triage`,
     payload schema `fmine.triage.v1` (BD-114, plan §30.2). From doctor's checks, `attention` holds one row per
     issuer whose `assure public --issuer` run would refuse (a registered source missing or failing its length or

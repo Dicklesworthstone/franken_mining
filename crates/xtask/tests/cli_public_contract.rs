@@ -940,6 +940,99 @@ mod tests {
     }
 
     #[test]
+    fn historical_refusal_action_selects_the_requested_workbooks() {
+        let ws = no_corpus_workspace("refused-historical-fetch");
+        let bound = "2024Q1";
+        let (env, _) = invoke(
+            &args(&[
+                "assure",
+                "public",
+                "--issuer",
+                "barrick",
+                "--through",
+                bound,
+            ]),
+            &ws,
+        );
+        assert_eq!(
+            env.refusal.as_ref().map(|r| (r.code, r.exit_code)),
+            Some(("FMINE-REF-506", 5)),
+            "{}",
+            env.to_json()
+        );
+        let [doctor, fetch] = env.next_actions.as_slice() else {
+            panic!(
+                "expected doctor and the historical fetch command: {}",
+                env.to_json()
+            );
+        };
+        assert_eq!(doctor.command, "fmine doctor");
+        assert_eq!(fetch.command, "repro/barrick/fetch.sh --through 2024Q1");
+        assert!(fetch.why.contains("through 2024Q1"));
+
+        let mut command = fetch.command.split_ascii_whitespace();
+        let script = root().join(command.next().expect("fetch script path"));
+        let listing = std::process::Command::new("bash")
+            .arg(script)
+            .args(command)
+            .arg("--list")
+            .env("FMINE_WORKSPACE", &ws)
+            .output()
+            .expect("run the recovery command in list mode");
+        assert!(
+            listing.status.success(),
+            "{}",
+            String::from_utf8_lossy(&listing.stderr)
+        );
+        let profile = load_issuer_profile(&ws, "barrick").expect("Barrick registry");
+        let total = profile.sources.len();
+        let historical = profile.through(bound).expect("historical profile");
+        assert!(!historical.sources.is_empty() && historical.sources.len() < total);
+        let expected: String = historical
+            .sources
+            .iter()
+            .map(|row| {
+                format!(
+                    "{}\t{}\t{}\t{}\n",
+                    row.file_name, row.url, row.bytes, row.sha256_hex
+                )
+            })
+            .collect();
+        assert_eq!(
+            String::from_utf8(listing.stdout).expect("UTF-8 listing"),
+            expected
+        );
+
+        let (empty, _) = invoke(
+            &args(&[
+                "assure",
+                "public",
+                "--issuer",
+                "barrick",
+                "--through",
+                "2023Q4",
+            ]),
+            &ws,
+        );
+        assert_eq!(
+            empty.refusal.as_ref().map(|r| r.code),
+            Some("FMINE-REF-201")
+        );
+        assert_eq!(empty.next_actions.len(), 1);
+        assert_eq!(empty.next_actions[0].command, "fmine doctor");
+
+        let invalid = execute_command(
+            &CliCommand::AssurePublic {
+                issuer: "barrick".into(),
+                through: Some("2024Q5".into()),
+            },
+            &ws,
+        );
+        assert_eq!((invalid.status, invalid.exit_code), ("usage_error", 2));
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
     fn fetch_hint_requires_an_absent_workbook_in_the_selected_vintage() {
         let ws = no_corpus_workspace("refused-kit-scope");
         let profile = load_issuer_profile(&ws, "barrick").expect("Barrick registry");
