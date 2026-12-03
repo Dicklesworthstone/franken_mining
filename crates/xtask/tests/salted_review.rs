@@ -166,7 +166,16 @@ body = "bd-9902 cites Barrick_Q2_2026_Mine_Stats.xlsx:QTD!Z99 (non-existent cell
         assert!(out_dir.join(format!("items/item-{idx:04}.txt")).is_file());
     }
 
-    // 2. Verify sealed key passes against commitment.
+    // 2. Verify sealed key passes against commitment and is written mode 0600 on Unix.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = fs::metadata(&key_out).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            mode, 0o600,
+            "sealed review key must be owner-read/write only (0600)"
+        );
+    }
     let verify_cmd = parse_salted_review_args(&argv(&[
         "verify-key",
         "--key",
@@ -271,4 +280,72 @@ body = "forbidden issuer-attributed false number"
         run_salted_review(&tmp.0, &basis_cmd).expect_err("basis-switch must be refused");
     assert_eq!(basis_err.code, RefusalCode::MnpiWall301.as_str());
     assert!(basis_err.what.contains("RISK-32"));
+
+    // 7. Tampering with the commitment_hex header inside key.toml itself refuses (FMINE-REF-505),
+    // even when --commitment passes the original valid commitment.
+    let fake_commit = "0".repeat(64);
+    let bad_hdr_path = tmp.0.join("sealed_keys/bad_header.key.toml");
+    fs::write(&bad_hdr_path, key_text.replace(commitment, &fake_commit)).unwrap();
+    let bad_hdr_cmd = parse_salted_review_args(&argv(&[
+        "verify-key",
+        "--key",
+        bad_hdr_path.to_str().unwrap(),
+        "--commitment",
+        commitment,
+    ]))
+    .expect("parse bad header verify");
+    let bad_hdr_err =
+        run_salted_review(&tmp.0, &bad_hdr_cmd).expect_err("forged commitment_hex must refuse");
+    assert_eq!(bad_hdr_err.code, RefusalCode::DigestMismatch505.as_str());
+
+    // 8. Protected workspace paths (.beads/ and corpus_of_input_docs/) refuse --key-out (FMINE-REF-301).
+    for protected in [
+        ".beads/leaked.key.toml",
+        "corpus_of_input_docs/leaked.key.toml",
+    ] {
+        let prot_cmd = parse_salted_review_args(&argv(&[
+            "build-packet",
+            "--spec",
+            spec_path.to_str().unwrap(),
+            "--out-dir",
+            tmp.0.join("pkt_prot").to_str().unwrap(),
+            "--key-out",
+            tmp.0.join(protected).to_str().unwrap(),
+            "--nonce-hex",
+            nonce_hex,
+        ]))
+        .expect("parse protected key-out args");
+        let prot_err = run_salted_review(&tmp.0, &prot_cmd)
+            .expect_err("key-out inside protected dir must refuse");
+        assert_eq!(
+            prot_err.code,
+            RefusalCode::MnpiWall301.as_str(),
+            "protected={protected}"
+        );
+    }
+
+    // 9. Broken symlink at --key-out is detected via symlink_metadata and refused (FMINE-REF-507).
+    #[cfg(unix)]
+    {
+        let dangling_key = tmp.0.join("sealed_keys/dangling.key.toml");
+        std::os::unix::fs::symlink(tmp.0.join("does_not_exist.toml"), &dangling_key).unwrap();
+        let dangling_cmd = parse_salted_review_args(&argv(&[
+            "build-packet",
+            "--spec",
+            spec_path.to_str().unwrap(),
+            "--out-dir",
+            tmp.0.join("pkt_dangling").to_str().unwrap(),
+            "--key-out",
+            dangling_key.to_str().unwrap(),
+            "--nonce-hex",
+            nonce_hex,
+        ]))
+        .expect("parse dangling key args");
+        let dangling_err = run_salted_review(&tmp.0, &dangling_cmd)
+            .expect_err("dangling symlink at key-out must refuse overwrite");
+        assert_eq!(
+            dangling_err.code,
+            RefusalCode::FrozenRecordMutation507.as_str()
+        );
+    }
 }

@@ -9,6 +9,7 @@ pub mod claims;
 pub mod contracts;
 pub mod forecast;
 pub mod int_as;
+pub mod junior;
 pub mod kernels;
 pub mod lifts;
 pub mod loc;

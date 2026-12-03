@@ -90,6 +90,27 @@ fn pilot_design_lumwana_and_north_mara_synthetic_e2e_determinism_and_sensitivity
             .contains("synthetic twins; from public filings; no affiliation implied")
     );
 
+    // Default --replicates (omitted) resolves to BD-356.S2 minimum 200 and matches explicit 200 byte-for-byte.
+    let lum_default_args = parse_pilot_design_args(&argv(&[
+        "--site",
+        "lumwana",
+        "--code-rev",
+        "rev-pilot-e2e-1",
+        "--registered-ns",
+        "1000",
+        "--first-request-ns",
+        "2000",
+        "--seed",
+        "2026356",
+        "--synthetic",
+        "--format",
+        "json",
+    ]))
+    .expect("default replicates parses");
+    assert_eq!(lum_default_args.replicates, 200);
+    let lum_default = run_pilot_design(&root, &lum_default_args).expect("default replicates runs");
+    assert_eq!(lum_default, lum1);
+
     // Changing seed or code_rev changes card_digest (INV-010 pure function check).
     let mut lum_seed2 = lum_args.clone();
     lum_seed2.seed_root = 2_026_357;
@@ -224,6 +245,25 @@ fn pilot_design_negative_controls_late_registration_missing_corpus_and_usage() {
     .expect("parse float");
     assert_eq!(
         run_pilot_design(&root, &bad_bar).unwrap_err().code,
+        RefusalCode::OutsidePhysicalDomain109.as_str()
+    );
+
+    let too_few_reps = parse_pilot_design_args(&argv(&[
+        "--site",
+        "lumwana",
+        "--code-rev",
+        "rev-1",
+        "--registered-ns",
+        "10",
+        "--first-request-ns",
+        "20",
+        "--replicates",
+        "40",
+        "--synthetic",
+    ]))
+    .expect("parse replicates");
+    assert_eq!(
+        run_pilot_design(&root, &too_few_reps).unwrap_err().code,
         RefusalCode::OutsidePhysicalDomain109.as_str()
     );
 

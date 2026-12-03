@@ -264,12 +264,15 @@ fn decimal_step_from_text(raw: &str) -> f64 {
     let Some((_, frac)) = cleaned.split_once('.') else {
         return 1.0;
     };
-    let digits = frac.bytes().filter(u8::is_ascii_digit).count();
-    let mut step = 1.0;
-    for _ in 0..digits.min(6) {
-        step *= 0.1;
+    match frac.bytes().filter(u8::is_ascii_digit).count() {
+        0 => 1.0,
+        1 => 0.1,
+        2 => 0.01,
+        3 => 0.001,
+        4 => 0.0001,
+        5 => 0.00001,
+        _ => 0.000001,
     }
-    step
 }
 
 fn parse_displayed_f64(raw: &str, locator: &str) -> Result<f64, Refusal> {

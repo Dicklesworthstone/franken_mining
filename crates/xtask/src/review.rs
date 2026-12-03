@@ -6,6 +6,8 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::{Read as _, Write as _};
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Component, Path, PathBuf};
 
 use fmine_core::hash::Digest32;
@@ -447,6 +449,52 @@ fn resolve_with_existing_ancestor(path: &Path) -> PathBuf {
     base
 }
 
+fn has_protected_workspace_component(path: &Path) -> Option<&'static str> {
+    for comp in path.components() {
+        if let Component::Normal(name) = comp {
+            if name == ".beads" {
+                return Some(".beads");
+            }
+            if name == "corpus_of_input_docs" {
+                return Some("corpus_of_input_docs");
+            }
+            if name == ".git" {
+                return Some(".git");
+            }
+        }
+    }
+    None
+}
+
+/// Refuses output paths targeting protected workspace directories (`.beads`, `corpus_of_input_docs`,
+/// `.git`) both lexically and after symlink/ancestor resolution (`FMINE-REF-301`).
+pub(crate) fn ensure_not_in_protected_workspace_dir(
+    path: &Path,
+    label: &str,
+) -> Result<(), Refusal> {
+    let norm = normalize_lexical(path);
+    if let Some(dir) = has_protected_workspace_component(&norm) {
+        return Err(Refusal::new(
+            RefusalCode::MnpiWall301,
+            format!(
+                "{label} '{}' must not write into protected directory '{dir}'",
+                path.display()
+            ),
+        ));
+    }
+    let resolved = resolve_with_existing_ancestor(path);
+    if let Some(dir) = has_protected_workspace_component(&resolved) {
+        return Err(Refusal::new(
+            RefusalCode::MnpiWall301,
+            format!(
+                "{label} '{}' resolves inside protected directory '{dir}'",
+                path.display()
+            ),
+        ));
+    }
+    Ok(())
+}
+
 fn ensure_key_isolated_from_packet_dir(out_dir: &Path, key_out: &Path) -> Result<(), Refusal> {
     let norm_out = normalize_lexical(out_dir);
     let norm_key = normalize_lexical(key_out);
@@ -575,15 +623,17 @@ pub fn parse_review_key_toml(text: &str) -> Result<ReviewKey, Refusal> {
     }
     let round_id = req_top_str(&doc, "round_id", "review key")?.to_string();
     let nonce = parse_hex32(req_top_str(&doc, "nonce_hex", "review key")?, "nonce_hex")?;
-    if let Some(field) = doc.top_get("commitment_hex") {
+    let declared_commitment = if let Some(field) = doc.top_get("commitment_hex") {
         let TomlValue::Str(s) = &field.value else {
             return Err(domain_err(format!(
                 "review key: line {}: 'commitment_hex' must be a quoted string",
                 field.line
             )));
         };
-        let _ = parse_hex32(s, "commitment_hex")?;
-    }
+        Some(parse_hex32(s, "commitment_hex")?)
+    } else {
+        None
+    };
 
     let mut items = Vec::new();
     for row in &doc.rows {
@@ -605,6 +655,9 @@ pub fn parse_review_key_toml(text: &str) -> Result<ReviewKey, Refusal> {
         items,
     };
     key.validate()?;
+    if let Some(expected) = declared_commitment {
+        verify(&key, &Digest32(expected))?;
+    }
     Ok(key)
 }
 
@@ -641,8 +694,15 @@ pub fn run_salted_review(
             let spec_path = workspace_root.join(spec);
             let out_path = workspace_root.join(out_dir);
             let key_path = workspace_root.join(key_out);
+            ensure_not_in_protected_workspace_dir(&out_path, "reviewer packet directory")?;
+            ensure_not_in_protected_workspace_dir(&key_path, "sealed review key path")?;
             ensure_key_isolated_from_packet_dir(&out_path, &key_path)?;
-            if out_path.join("review-packet.toml").exists() || out_path.join("items").exists() {
+            if out_path
+                .join("review-packet.toml")
+                .symlink_metadata()
+                .is_ok()
+                || out_path.join("items").symlink_metadata().is_ok()
+            {
                 return Err(Refusal::new(
                     RefusalCode::FrozenRecordMutation507,
                     format!(
@@ -651,7 +711,7 @@ pub fn run_salted_review(
                     ),
                 ));
             }
-            if key_path.exists() {
+            if key_path.symlink_metadata().is_ok() {
                 return Err(Refusal::new(
                     RefusalCode::FrozenRecordMutation507,
                     format!(
@@ -683,16 +743,18 @@ pub fn run_salted_review(
                 })?;
             }
             let manifest_path = write_packet_dir(&out_path, &packet)?;
-            let mut kf = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&key_path)
-                .map_err(|e| {
-                    Refusal::new(
-                        RefusalCode::FrozenRecordMutation507,
-                        format!("cannot create sealed key at {}: {e}", key_path.display()),
-                    )
-                })?;
+            let mut key_opts = OpenOptions::new();
+            key_opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                key_opts.mode(0o600);
+            }
+            let mut kf = key_opts.open(&key_path).map_err(|e| {
+                Refusal::new(
+                    RefusalCode::FrozenRecordMutation507,
+                    format!("cannot create sealed key at {}: {e}", key_path.display()),
+                )
+            })?;
             kf.write_all(key_toml.as_bytes()).map_err(|e| {
                 Refusal::new(
                     RefusalCode::InputMissingOrUnreadable506,

@@ -429,6 +429,29 @@ fn main() -> ExitCode {
                 ExitCode::from(2)
             }
         },
+        "junior-campaign" => match xtask::junior::parse_junior_campaign_args(&args[1..]) {
+            Ok(parsed) => match xtask::junior::run_junior_campaign(&root, &parsed) {
+                Ok(out) => {
+                    println!("{}", out.rendered);
+                    ExitCode::SUCCESS
+                }
+                Err(refusal) => {
+                    if parsed.json {
+                        println!("{}", xtask::pilot::refusal_to_json_line(&refusal));
+                    } else {
+                        eprintln!(
+                            "ERROR [junior-campaign]: [{}] {} (fix: {})",
+                            refusal.code, refusal.what, refusal.fix
+                        );
+                    }
+                    ExitCode::from(2)
+                }
+            },
+            Err(msg) => {
+                eprintln!("{msg}");
+                ExitCode::from(2)
+            }
+        },
         "check-all" => match xtask::check_all(&root) {
             Ok(report) => {
                 println!(
