@@ -15,6 +15,8 @@ fn basis(metric: Metric) -> String {
     );
     let cost = if metric.is_capex() {
         ";timing=cash;leases=included;exploration=included;stripping=included;capitalized_interest=included;acquisitions=excluded;disposal_proceeds=excluded"
+    } else if metric == Metric::GoldTcc {
+        ";allocation=by_product;credits=separate_line;inventory=included;ga=excluded;sustaining_leases=excluded;minesite_exploration=excluded;reclamation=excluded;stripping=included;accounting=as_reported"
     } else if !metric.is_production() {
         ";allocation=by_product;credits=separate_line;inventory=included;ga=included;sustaining_leases=included;minesite_exploration=included;reclamation=operating_only;stripping=included;accounting=as_reported"
     } else {
@@ -22,7 +24,7 @@ fn basis(metric: Metric) -> String {
     };
     let royalties = match metric {
         Metric::CopperC1 => ";royalties=excluded",
-        Metric::CopperAisc => ";royalties=included",
+        Metric::GoldTcc | Metric::CopperAisc => ";royalties=included",
         _ => "",
     };
     format!(
@@ -598,7 +600,12 @@ fn copper_peer_ranks_preserve_signed_costs_zero_production_and_exact_precision()
 
 #[test]
 fn produced_cost_comparisons_preserve_source_values_and_reject_mixed_denominators() {
-    for metric in [Metric::Aisc, Metric::CopperC1, Metric::CopperAisc] {
+    for metric in [
+        Metric::Aisc,
+        Metric::GoldTcc,
+        Metric::CopperC1,
+        Metric::CopperAisc,
+    ] {
         let sold = vec![supplied("a", metric, "1.00"), supplied("b", metric, "2.00")];
         let produced = ["a", "b"]
             .into_iter()
@@ -655,6 +662,90 @@ fn produced_cost_comparisons_preserve_source_values_and_reject_mixed_denominator
             .fields
             .insert("denominator".into(), "sold".into());
         assert_eq!(compare(&req, &forged).unwrap_err().code, "FMINE-REF-507");
+    }
+}
+
+#[test]
+fn gold_tcc_ranks_signed_source_costs_without_borrowing_aisc_or_royalty_treatment() {
+    let inputs = ["a", "b", "c", "d"]
+        .into_iter()
+        .zip(["-1.25", "0.00", "2.50", "3.75"])
+        .map(|(issuer, token)| supplied(issuer, Metric::GoldTcc, token))
+        .collect::<Vec<_>>();
+    let mut req = request(&inputs);
+    req.claim = Some(RankClaim {
+        issuer: "a".into(),
+        order: RankOrder::Lowest,
+        at_most: 1,
+    });
+    let report = compare(&req, &inputs).unwrap();
+    assert_eq!(report.claim.value.request.metric, Metric::GoldTcc);
+    assert_eq!(report.claim.value.verdict, Some(Verdict::Supported));
+    assert_eq!(
+        report.claim.value.definition.fields["royalties"],
+        "included"
+    );
+    assert_eq!(report.claim.value.definition.fields["ga"], "excluded");
+    assert_eq!(inputs[0].value.interval.lo, Rat::new(-251, 200).unwrap());
+    assert_eq!(inputs[0].value.interval.hi, Rat::new(-249, 200).unwrap());
+    assert_eq!(inputs[1].value.interval.lo, Rat::new(-1, 200).unwrap());
+    assert_eq!(inputs[1].value.interval.hi, Rat::new(1, 200).unwrap());
+    for (i, issuer) in ["a", "b", "c", "d"].into_iter().enumerate() {
+        assert_eq!(
+            rank(&report, issuer).ascending,
+            RankBounds {
+                min: i + 1,
+                max: i + 1
+            }
+        );
+    }
+    let mut reversed = inputs.clone();
+    reversed.reverse();
+    assert_eq!(
+        compare(&req, &reversed).unwrap().claim.claim_id,
+        report.claim.claim_id
+    );
+    let mut mixed = inputs.clone();
+    mixed[3] = supplied("d", Metric::Aisc, "3.75");
+    assert!(
+        compare(&req, &mixed).is_err(),
+        "AISC cannot become TCC because its unit matches"
+    );
+
+    for (replacement, reason) in [
+        ("royalties=excluded", "definition mismatch royalties"),
+        ("", "missing definition field royalties"),
+    ] {
+        let mut reading = row("d", Metric::GoldTcc, "3.75");
+        reading.basis = reading.basis.replace("royalties=included", replacement);
+        if replacement.is_empty() {
+            reading.basis = reading.basis.replace(";;", ";");
+            assert!(
+                source::bind(
+                    "d",
+                    Metric::GoldTcc,
+                    2030,
+                    &document("d"),
+                    &reading,
+                    EvidenceClass::Assumed
+                )
+                .unwrap_err()
+                .what
+                .contains(reason)
+            );
+        } else {
+            let mut peers = inputs.clone();
+            peers[3] = source::bind(
+                "d",
+                Metric::GoldTcc,
+                2030,
+                &document("d"),
+                &reading,
+                EvidenceClass::Assumed,
+            )
+            .unwrap();
+            assert!(compare(&req, &peers).unwrap_err().what.contains(reason));
+        }
     }
 }
 

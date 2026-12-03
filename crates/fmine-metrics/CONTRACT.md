@@ -227,12 +227,12 @@ The results are descriptive arithmetic. None identifies an operational cause, fo
   publication-cut admission.
 
 - DESIGN (BD-355): `comparison::compare` takes a complete declared set of 2–64 issuer Claims on
-  identical annual gold AISC/production or copper C1/AISC/production definitions. Each input retains its agreed metric,
+  identical annual gold TCC/AISC/production or copper C1/AISC/production definitions. Each input retains its agreed metric,
   company scope, ownership, operations, metal, denominator, own-document definition citation,
   source SHA-256, publication evidence and readers. Costs also require allocation, credit location,
   inventory, G&A, sustaining leases, minesite exploration, reclamation, stripping and accounting
-  treatment. Copper C1 and AISC additionally require explicit matching royalty treatment. Copper
-  production is kt on a produced basis; copper costs are USD/lb and gold AISC is USD/oz. Costs admit
+  treatment. Gold TCC and copper C1/AISC additionally require explicit matching royalty treatment. Copper
+  production is kt on a produced basis; copper costs are USD/lb and gold costs are USD/oz. Costs admit
   explicitly source-declared sold or produced denominators only when the complete peer set agrees.
   The reported values, rounding intervals and definition citations remain unchanged; no denominator
   conversion or reclassification of another cost measure as AISC is inferred. Signed cost readings
@@ -240,6 +240,10 @@ The results are descriptive arithmetic. None identifies an operational cause, fo
   Missing, extra or duplicate peers and differing fields refuse; no bridge or conversion
   is inferred. `comparison::source::bind` admits two-reader-agreed printed actuals from a selected
   registered financial or annual filing. The I/O owner authenticates bytes and complete reader agreement.
+  Gold TCC has its own `gold-tcc` metric identity; an AISC reading cannot substitute for it even when
+  units and values agree. The selected TCC definition declares every component treatment, including
+  exclusions, without inheriting AISC's components. Synthetic source controls retain signed/zero amounts,
+  exact display bounds, complete peer populations and refusals for absent or inconsistent royalties.
 - DESIGN (BD-355): `CapexTotal`, `CapexSustaining` and `CapexProject` extend the same exact ranking
   path to signed annual capital amounts in `USD_m`. They are extensive, company-wide, all-metal
   readings with `denominator=none`; their distinct metric keys fix the capital scope. Source-agreed

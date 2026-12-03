@@ -618,7 +618,7 @@ The `fmine` binary and library surface (`WP-06`, `BD-111`–`BD-117`, `BD-071`).
   Authenticated source snapshots, Claims and weakest evidence are retained under an uncalibrated
   modelling cap. The scope is immediate one-period USD cash margin; no NPV is inferred.
 
-- DESIGN (BD-355): `compare --metric aisc|gold-production|copper-production|copper-c1|copper-aisc
+- DESIGN (BD-355): `compare --metric aisc|gold-tcc|gold-production|copper-production|copper-c1|copper-aisc
   --issuers a,b,... --period YYYYFY
   --as-of YYYY-MM-DD --bindings <path>` admits each issuer's own registered financial filing and agreed
   actual point, authenticating bytes, two readers and FACT publication evidence. The selector file has
@@ -635,6 +635,9 @@ The `fmine` binary and library surface (`WP-06`, `BD-111`–`BD-117`, `BD-071`).
   reclassification of another cost measure as AISC is inferred. Signed copper costs are retained without unit
   conversion or substitution of gold definitions. Source-backed synthetic integration controls do not
   establish real peer-filing reproduction or arbitrary prose interpretation.
+  `gold-tcc` separately admits signed gold total cash costs in USD/oz, with explicit royalty treatment
+  and all other source-agreed cost fields required. Missing or conflicting royalties, credit location
+  or inventory treatment refuse the complete peer comparison. No AISC-to-TCC substitution is inferred.
 
 - DESIGN (BD-176/181/182): `plant production --input <coupling> --grinding <worksheet> --recovery <worksheet>`
   reads three bounded source snapshots, delegates admission to their existing plant owners, and exposes

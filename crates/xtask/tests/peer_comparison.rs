@@ -84,8 +84,82 @@ fn public_peer_gold_production_is_a_positive_comparable_fallback() {
 }
 
 #[test]
+fn public_gold_tcc_comparison_binds_signed_costs_and_requires_the_complete_definition() {
+    let fixture = Fixture::new_metric(Metric::GoldTcc);
+    for (issuer, token) in ISSUERS.into_iter().zip(["-1.25", "0.00", "2.50", "3.75"]) {
+        fixture.write_rows(issuer, token, &["reader_a", "reader_b"]);
+    }
+    let result = fixture.ok();
+    let json = &result.payload_json;
+    assert!(json.contains("\"metric\":\"gold-tcc\""));
+    assert!(json.contains("\"unit\":\"USD/oz\""));
+    assert!(json.contains("\"royalties\":\"included\""));
+    assert!(json.contains("\"ga\":\"excluded\""));
+    assert!(json.contains("\"raw_token\":\"-1.25\""));
+    assert!(json.contains("\"num\":\"-251\",\"den\":\"200\""));
+    assert!(json.contains("\"verdict\":\"supported\""));
+    assert!(json.contains("\"peer_count\":4"));
+    for issuer in ISSUERS {
+        let bytes = fs::read(fixture.root.join(format!("documents/{issuer}.pdf"))).unwrap();
+        assert!(json.contains(&sha256(&bytes).to_hex()));
+        assert!(json.contains(&format!(
+            "{issuer}.pdf:p2:Invented reconciliation:Metric definition/2030"
+        )));
+    }
+    let markdown = result.rendered_markdown.as_ref().unwrap();
+    assert!(markdown.contains("gold-tcc"));
+    assert!(markdown.contains("royalties: included"));
+    assert!(markdown.contains("USD/oz"));
+    assert_eq!(fixture.ok().to_json(), result.to_json());
+
+    for (old, new, reason) in [
+        (
+            "royalties=included",
+            "royalties=excluded",
+            "definition mismatch royalties",
+        ),
+        (
+            ";royalties=included",
+            "",
+            "missing definition field royalties",
+        ),
+        (
+            "metric=gold-tcc",
+            "metric=aisc",
+            "unsupported definition metric=aisc",
+        ),
+        (
+            "credits=separate_line",
+            "credits=inside_selling_costs",
+            "definition mismatch credits",
+        ),
+        (
+            "inventory=included",
+            "inventory=excluded",
+            "definition mismatch inventory",
+        ),
+    ] {
+        let fixture = Fixture::new_metric(Metric::GoldTcc);
+        fixture.change_rows("peer_d", old, new);
+        let refused = fixture.invoke();
+        assert!(
+            refused.refusal.as_ref().unwrap().what.contains(reason),
+            "{}",
+            refused.to_json()
+        );
+        assert!(refused.payload_json.contains("\"declared_peer_count\":4"));
+        assert!(refused.payload_json.contains("\"comparison\":null"));
+    }
+}
+
+#[test]
 fn public_produced_cost_peers_retain_the_agreed_basis_and_refuse_a_sold_peer() {
-    for metric in [Metric::Aisc, Metric::CopperC1, Metric::CopperAisc] {
+    for metric in [
+        Metric::Aisc,
+        Metric::GoldTcc,
+        Metric::CopperC1,
+        Metric::CopperAisc,
+    ] {
         let fixture = Fixture::new_metric(metric);
         let sold = fixture.ok();
         for issuer in ISSUERS {

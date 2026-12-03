@@ -68,6 +68,11 @@ impl Fixture {
                 "none",
                 ";timing=cash;leases=included;exploration=included;stripping=included;capitalized_interest=included;acquisitions=excluded;disposal_proceeds=excluded",
             )
+        } else if self.metric == Metric::GoldTcc {
+            (
+                "sold",
+                ";allocation=by_product;credits=separate_line;inventory=included;ga=excluded;sustaining_leases=excluded;minesite_exploration=excluded;reclamation=excluded;stripping=included;accounting=as_reported",
+            )
         } else {
             (
                 "sold",
@@ -76,7 +81,7 @@ impl Fixture {
         };
         let royalties = match self.metric {
             Metric::CopperC1 => ";royalties=excluded",
-            Metric::CopperAisc => ";royalties=included",
+            Metric::GoldTcc | Metric::CopperAisc => ";royalties=included",
             _ => "",
         };
         let metric = self.metric.as_str();

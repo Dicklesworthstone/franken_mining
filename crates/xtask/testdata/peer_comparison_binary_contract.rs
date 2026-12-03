@@ -4,7 +4,12 @@ include!("peer_comparison_fixture.rs");
 #[test]
 fn produced_cost_peer_binary_preserves_basis_and_refuses_mixed_sales() {
     let binary = env!("CARGO_BIN_EXE_fmine");
-    for metric in [Metric::Aisc, Metric::CopperC1, Metric::CopperAisc] {
+    for metric in [
+        Metric::Aisc,
+        Metric::GoldTcc,
+        Metric::CopperC1,
+        Metric::CopperAisc,
+    ] {
         let fixture = Fixture::new_metric(metric);
         for issuer in ISSUERS {
             fixture.change_rows(issuer, "denominator=sold", "denominator=produced");
