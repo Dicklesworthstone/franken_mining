@@ -67,8 +67,8 @@ jobs:
           cargo test -p xtask --test quarterly_record_rules --test forecast_record_score --locked
           # fmine's own RFC 3161 check of the committed FY2026 rules receipt, offline (OpenSSL 1.1 or newer).
           cargo test -p fmine-io --lib --locked -- --ignored --exact forecast::timestamp::tests::timestamp_public_receipt_binds_digest_and_explicit_roots
-      # All five ignored forecast_record_score tests stamp with a local synthetic TSA through openssl and need the
-      # host clock inside the fixtures' issuance window. Only the capex one ran here before 2026-11-29.
+      # Four ignored forecast_record_score tests still stamp with a local synthetic TSA and require a host
+      # clock inside the fixtures' issuance window. The fixed-receipt tests run in the regular suite above.
       - name: Authenticated forecast records within the frozen fixtures' issuance window
         run: |
           fixture_now=$(date -u +%s)
@@ -77,7 +77,7 @@ jobs:
           if (( fixture_now >= fixture_start && fixture_now < fixture_end )); then
             cargo test -p xtask --test forecast_record_score --locked -- --ignored
           else
-            echo "::notice::The authenticated forecast fixtures are outside their declared 2026 issuance window; source and arithmetic regressions still run above."
+            echo "::notice::The live TSA fixtures are outside their declared 2026 issuance window; fixed-receipt, source and arithmetic regressions still run above."
           fi
 
   # AGENTS.md "Compiler Checks" (bd-l736): formatting and clippy, warnings denied. One OS is enough; lints do

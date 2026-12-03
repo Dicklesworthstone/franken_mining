@@ -156,8 +156,9 @@ excluded_rows = "Site C is explicitly excluded before this record is stamped"
     rules
 }
 
-fn workspace() -> PathBuf {
-    workspace_with_copper_candidate(false)
+#[cfg(unix)]
+fn unsigned_gold_workspace() -> PathBuf {
+    unsigned_workspace_with_family(SourceFamily::Gold, false, false).0
 }
 
 fn workspace_with_copper_candidate(copper: bool) -> PathBuf {
@@ -181,6 +182,17 @@ fn workspace_with_quarterly_candidate(copper: bool, signed_cost: bool, quarterly
 }
 
 fn workspace_with_family(family: SourceFamily, signed_cost: bool, quarterly: bool) -> PathBuf {
+    let (root, rules_hash, record_hash) =
+        unsigned_workspace_with_family(family, signed_cost, quarterly);
+    timestamp_record(&root, &rules_hash, &record_hash);
+    root
+}
+
+fn unsigned_workspace_with_family(
+    family: SourceFamily,
+    signed_cost: bool,
+    quarterly: bool,
+) -> (PathBuf, String, String) {
     static NEXT_WORKSPACE: AtomicU64 = AtomicU64::new(0);
 
     let copper = family == SourceFamily::Copper;
@@ -414,8 +426,7 @@ fn workspace_with_family(family: SourceFamily, signed_cost: bool, quarterly: boo
         format!("{record_hash}\n"),
     )
     .unwrap();
-    timestamp_record(&root, &rules_hash, &record_hash);
-    root
+    (root, rules_hash, record_hash)
 }
 
 fn add_input(inputs: &mut String, file: &str, published: &str, len: usize, hash: &str) {
@@ -521,6 +532,24 @@ fn run(root: &Path, as_of: &str, roots: &str, format: &str) -> (String, u8) {
         .map(str::to_string),
         root,
     )
+}
+
+#[cfg(unix)]
+fn write_known_receipts(root: &Path, rules: &[u8], record: &[u8]) {
+    // FACT. The local synthetic authority signed the fixed gold record on 2026-12-03.
+    // The fixture contains only public certificates and signed receipts. Verification uses genTime.
+    fs::write(root.join("record/rules.tsr"), rules).unwrap();
+    fs::write(root.join("record/record.tsr"), record).unwrap();
+    fs::write(
+        root.join("tsa/ca.pem"),
+        include_bytes!("../testdata/forecast/chained_receipts/synthetic-root.pem"),
+    )
+    .unwrap();
+    fs::write(
+        root.join("tsa/wrong.pem"),
+        include_bytes!("../../../forecasts/tsa/freetsa-root.pem"),
+    )
+    .unwrap();
 }
 
 fn member<'a>(json: &'a str, site: &str, target: &str) -> &'a str {
@@ -793,22 +822,15 @@ fn quarterly_candidate_freezes_and_scores_original_qtd_with_matching_guidance_on
     eprintln!("quarterly_forecast_record_score_fixture={}", root.display());
 }
 
+#[cfg(unix)]
 #[test]
-#[ignore = "requires OpenSSL 3.x and host clock from 2026-10-03 through 2026-12-31; real TSA time is never backdated"]
 fn frozen_record_cli_scores_real_local_timestamps_and_keeps_every_named_site() {
-    let now = i64::try_from(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs(),
-    )
-    .unwrap();
-    assert!(
-        (parse_utc("2026-10-03T00:00:00Z").unwrap()..parse_utc("2026-12-31T23:59:45Z").unwrap())
-            .contains(&now),
-        "calendar-dependent cryptographic fixture is outside its declared registration window"
+    let root = unsigned_gold_workspace();
+    write_known_receipts(
+        &root,
+        include_bytes!("../testdata/forecast/chained_receipts/direct-rules.tsr"),
+        include_bytes!("../testdata/forecast/chained_receipts/direct-record.tsr"),
     );
-    let root = workspace();
     // The signed record is unchanged. A conflicting issuer registry must be refused by each entry point.
     let registry_path = root.join("registries/sources/synthetic.toml");
     let original_registry = fs::read_to_string(&registry_path).unwrap();
@@ -844,7 +866,7 @@ fn frozen_record_cli_scores_real_local_timestamps_and_keeps_every_named_site() {
         );
     }
     fs::write(registry_path, original_registry).unwrap();
-    // The information cut precedes Q3. Registration itself uses the real later TSA time and is a nowcast.
+    // The information cut precedes Q3. The signed December receipt makes this fixture a nowcast.
     // Benchmark observations are fixed by the rules, not claimed as inputs available to this forecast.
     let manifest = fs::read_to_string(root.join("record/manifest.toml")).unwrap();
     assert_eq!(manifest.matches("[[input]]").count(), 1);
@@ -955,44 +977,29 @@ fn frozen_record_cli_scores_real_local_timestamps_and_keeps_every_named_site() {
     fs::write(root.join("assessment.json"), json).unwrap();
     fs::write(root.join("assessment.md"), markdown).unwrap();
     eprintln!("forecast_record_score_fixture={}", root.display());
-    // Scratch source files and throwaway private keys remain local; nothing is committed or deleted.
+    // Scratch source files remain local.
 }
 
+#[cfg(unix)]
 #[test]
-#[ignore = "requires OpenSSL 3.x and host clock from 2026-10-03 through 2026-12-31; real TSA time is never backdated"]
 fn frozen_record_cli_uses_a_supplied_chain_without_extending_trust() {
-    let root = workspace();
-    let tsa = root.join("tsa");
-    openssl(
-        &tsa,
-        "req -newkey rsa:2048 -nodes -keyout intermediate.key -out intermediate.csr -subj /CN=synthetic_timestamp_intermediate -config tsa.cnf",
+    let root = unsigned_gold_workspace();
+    // FACT. The timestamp tokens carry the signer certificate. The chain is supplied separately.
+    write_known_receipts(
+        &root,
+        include_bytes!("../testdata/forecast/chained_receipts/chained-rules.tsr"),
+        include_bytes!("../testdata/forecast/chained_receipts/chained-record.tsr"),
     );
-    openssl(
-        &tsa,
-        "x509 -req -in intermediate.csr -CA ca.pem -CAkey ca.key -CAcreateserial -out intermediate.pem -days 2 -extfile tsa.cnf -extensions ca_ext",
-    );
-    openssl(
-        &tsa,
-        "x509 -req -in tsa.csr -CA intermediate.pem -CAkey intermediate.key -CAcreateserial -out chained.pem -days 2 -extfile tsa.cnf -extensions tsa_ext",
-    );
-    // DESIGN. The authority signs the existing queries with the leaf certificate only.
-    for name in ["rules", "record"] {
-        if name == "record" {
-            std::thread::sleep(Duration::from_secs(2));
-        }
-        openssl(
-            &tsa,
-            &format!(
-                "ts -reply -config tsa.cnf -section tsa_config -queryfile ../record/{name}.tsq -inkey tsa.key -signer chained.pem -out ../record/{name}.tsr"
-            ),
-        );
-    }
     let (missing_chain, exit) = run(&root, AS_OF, "tsa/ca.pem", "json");
     assert_eq!(exit, 8, "{missing_chain}");
     assert!(missing_chain.contains("FMINE-REF-505"));
 
     let dir = root.join("record");
-    fs::copy(tsa.join("intermediate.pem"), dir.join("tsa_chain.pem")).unwrap();
+    fs::write(
+        dir.join("tsa_chain.pem"),
+        include_bytes!("../testdata/forecast/chained_receipts/synthetic-intermediate.pem"),
+    )
+    .unwrap();
     let (assessment, exit) = run(&root, AS_OF, "tsa/ca.pem", "json");
     assert_eq!(exit, 0, "{assessment}");
     for stem in ["rules", "record"] {
