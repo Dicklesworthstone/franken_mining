@@ -722,6 +722,14 @@ pub fn evaluate(registry: &MetricRegistry, inputs: &[Claim<CostInput>]) -> Resul
                 failure.to_string(),
             )
         })?;
+    if calculated.counted.is_empty() {
+        return Err(bad(
+            RefusalCode::NoClaimInDomain201,
+            &format!(
+                "{definition} counts none of the supplied lines. Supply an amount for an included item."
+            ),
+        ));
+    }
     let mut contributions = Vec::new();
     let mut numerator = ZERO;
     for (input, item, amount) in amounts {

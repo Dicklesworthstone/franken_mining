@@ -1592,6 +1592,39 @@ fn stated_calendar_and_attributable_basis_do_not_rescale_supplied_amounts() {
 }
 
 #[test]
+fn declared_cost_requires_a_contributing_numerator_line() {
+    let aisc = "aisc@wgc-2018";
+    let growth = ("capital_expenditure_non_sustaining", "400");
+    let fixture = Fixture::new(&worksheet(&[growth]));
+
+    let aic = fixture.ok("aic@wgc-2018");
+    assert_eq!(string_field(&aic.payload_json, "numerator_usd"), "400");
+    assert_eq!(string_field(&aic.payload_json, "usd_per_oz"), "4");
+
+    let refused = fixture.invoke(aisc);
+    assert_eq!(refused.exit_code, 3, "{}", refused.to_json());
+    let refusal = refused.refusal.unwrap();
+    assert_eq!(refusal.code, "FMINE-REF-201");
+    assert!(refusal.what.contains("counts none of the supplied lines"));
+    assert!(!refused.payload_json.contains("\"usd_per_oz\""));
+
+    fixture.write(&worksheet(&[("on_site_mining_costs", "0"), growth]));
+    let explicit_zero = fixture.ok(aisc);
+    assert_eq!(string_field(&explicit_zero.payload_json, "usd_per_oz"), "0");
+    assert!(explicit_zero.payload_json.contains(
+        "\"amount_minor\":\"4000000\",\"treatment\":\"excluded\",\"numerator_usd\":\"0\""
+    ));
+
+    fixture.write(&worksheet(&[
+        ("on_site_mining_costs", "800"),
+        ("by_product_credits", "800"),
+    ]));
+    let offset = fixture.ok(aisc);
+    assert_eq!(string_field(&offset.payload_json, "numerator_usd"), "0");
+    assert_eq!(string_field(&offset.payload_json, "usd_per_oz"), "0");
+}
+
+#[test]
 fn missing_or_ambiguous_cost_inputs_refuse_without_a_result() {
     let original = worksheet(&[("on_site_mining_costs", "800")]);
     let fixture = Fixture::new(&original);
