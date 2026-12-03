@@ -3070,6 +3070,8 @@ dependencies = [
  "fmine-optimize",
  "fmine-public",
  "fmine-registry",
+ "fmine-report",
+ "fmine-reserves",
  "fmine-runtime",
  "fmine-time",
  "fmine-units",

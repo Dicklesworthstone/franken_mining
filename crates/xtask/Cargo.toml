@@ -18,6 +18,8 @@ fmine-gen = { path = "../fmine-gen" }
 fmine-io = { path = "../fmine-io" }
 fmine-public = { path = "../fmine-public" }
 fmine-registry = { path = "../fmine-registry" }
+fmine-report = { path = "../fmine-report" }
+fmine-reserves = { path = "../fmine-reserves" }
 fmine-time = { path = "../fmine-time" }
 
 [dev-dependencies]
