@@ -2173,6 +2173,7 @@ impl MirrorSummaryLog {
 pub struct AssertBalanceRequest<'a> {
     pub account: &'a str,
     pub period: &'a str,
+    /// Posted debit minus credit within `period` (FA 41363acb, fa-registers/src/entity.rs).
     pub signed_minor: i128,
     pub unit: &'a str,
     pub entity: Option<&'a str>,
@@ -2229,8 +2230,11 @@ pub fn build_assert_balance_args(
         args.push(OsString::from("--evidence"));
         args.push(OsString::from(oid));
     }
-    args.push(OsString::from("--grant"));
-    args.push(OsString::from("reconcile"));
+    if !via_fad {
+        // FACT (FA 41363acb, fa-cli/src/cli.rs). fad rejects per-request grants.
+        args.push(OsString::from("--grant"));
+        args.push(OsString::from("reconcile"));
+    }
     args.push(OsString::from("--book"));
     args.push(book_dir.as_os_str().to_owned());
     if via_fad {
@@ -4820,7 +4824,6 @@ exit 0
         let empty_oids = BTreeMap::new();
         let mut ndjson_lines: Vec<String> = Vec::new();
         let mut cumulative_tb: BTreeMap<String, i128> = BTreeMap::new();
-        let mut distinct_accounts: BTreeSet<String> = BTreeSet::new();
         let mut i1_cells_attested: usize = 0;
 
         // Build three synthetic periods (P01 normal, P02 multi-doc, P03 worked example).
@@ -4957,6 +4960,12 @@ exit 0
             ("FY2027-P02", "2027-02-28", vec![wp_p2], p2_lines),
             ("FY2027-P03", "2027-03-31", vec![w1, w2, w3], p3_lines),
         ];
+        let distinct_accounts: BTreeSet<&str> = periods
+            .iter()
+            .flat_map(|(_, _, _, lines)| lines.iter().map(|line| line.account.as_str()))
+            .collect();
+        let final_period = periods.last().unwrap().0;
+        let mut final_inventory_activity = None;
 
         for (period, eff_date, wps, lines) in &periods {
             // I3: verify BridgePost refuses locally before any FA call.
@@ -5066,13 +5075,14 @@ exit 0
                 );
             }
 
-            // FA assert-balance asserts cumulative stock balance at period end.
+            // FACT (FA 41363acb, fa-registers/src/entity.rs). RegisterEquals folds only
+            // this period; the final stock trial balance is checked separately.
             for (acct, &delta) in &plan.expected_tb {
                 *cumulative_tb.entry(acct.clone()).or_insert(0) += delta;
-                distinct_accounts.insert(acct.clone());
             }
 
-            for (acct, &expected_stock) in &cumulative_tb {
+            for &acct in &distinct_accounts {
+                let expected_activity = plan.expected_tb.get(acct).copied().unwrap_or(0);
                 let outcome = run_fa_assert_balance(
                     &cx,
                     &fa_bin,
@@ -5080,7 +5090,7 @@ exit 0
                     &AssertBalanceRequest {
                         account: acct,
                         period,
-                        signed_minor: expected_stock,
+                        signed_minor: expected_activity,
                         unit: "USD",
                         entity: None,
                         evidence_oid: Some(&extract_oid_hex),
@@ -5113,7 +5123,35 @@ exit 0
                     .to_ndjson_line(),
                 );
             }
+            if *period == "FY2027-P02" {
+                assert_eq!(plan.expected_tb["1000"], -30_000_000);
+                assert_eq!(cumulative_tb["1000"], 170_000_000);
+                let wrong_basis = run_fa_assert_balance(
+                    &cx,
+                    &fa_bin,
+                    &book_dir,
+                    &AssertBalanceRequest {
+                        account: "1000",
+                        period,
+                        signed_minor: cumulative_tb["1000"],
+                        unit: "USD",
+                        entity: None,
+                        evidence_oid: Some(&extract_oid_hex),
+                    },
+                    true,
+                    Duration::from_secs(30),
+                )
+                .expect("cumulative stock is the wrong basis for a period-cell assertion");
+                assert!(matches!(
+                    wrong_basis,
+                    AssertBalanceOutcome::RefusedFaRef140 { exit_code: 3, .. }
+                ));
+            }
+            if *period == final_period {
+                final_inventory_activity = plan.expected_tb.get("1410").copied();
+            }
         }
+        assert_eq!(i1_cells_attested, periods.len() * distinct_accounts.len());
 
         // Verify FA-REF-140 on ±1 minor unit at final period with unchanged fold digest.
         let (code_before, tb_before, _) = live_fa_cmd(
@@ -5124,9 +5162,12 @@ exit 0
         assert_eq!(code_before, 0);
         let fold_before = blake3_hash(&tb_before);
 
-        let stock_1410 = *cumulative_tb.get("1410").expect("1410 stock balance");
+        let activity_1410 = final_inventory_activity.expect("1410 activity in the final period");
         let mut pm1_ok = true;
-        for (label, perturbed) in [("pm1_plus", stock_1410 + 1), ("pm1_minus", stock_1410 - 1)] {
+        for (label, perturbed) in [
+            ("pm1_plus", activity_1410 + 1),
+            ("pm1_minus", activity_1410 - 1),
+        ] {
             let outcome = run_fa_assert_balance(
                 &cx,
                 &fa_bin,
@@ -5333,22 +5374,31 @@ exit 0
             compute_extract_digest(SYN_BOOK_ID, SYN_CO, SYN_PERIOD, &[row_b])
         );
 
-        // 6. CLI flag-injection and empty entity rejection.
+        // 6. CLI flag-injection rejection and route-specific authority arguments.
+        let request = AssertBalanceRequest {
+            account: "6100",
+            period: "FY2027-P03",
+            signed_minor: 0,
+            unit: "USD",
+            entity: None,
+            evidence_oid: None,
+        };
+        let book_dir = Path::new("/tmp/book");
+        let invalid = AssertBalanceRequest {
+            account: "--book",
+            ..request
+        };
+        assert!(build_assert_balance_args(book_dir, &invalid, true).is_err());
+        let daemon_args = build_assert_balance_args(book_dir, &request, true).unwrap();
+        assert!(daemon_args.ends_with(&["--via", "fad"].map(OsString::from)));
+        assert!(!daemon_args.iter().any(|arg| arg == "--grant"));
+        let direct_args = build_assert_balance_args(book_dir, &request, false).unwrap();
         assert!(
-            build_assert_balance_args(
-                Path::new("/tmp/book"),
-                &AssertBalanceRequest {
-                    account: "--book",
-                    period: "FY2027-P03",
-                    signed_minor: 0,
-                    unit: "USD",
-                    entity: None,
-                    evidence_oid: None,
-                },
-                true,
-            )
-            .is_err()
+            direct_args
+                .windows(2)
+                .any(|pair| pair == ["--grant", "reconcile"].map(OsString::from))
         );
+        assert!(!direct_args.iter().any(|arg| arg == "--via"));
         assert!(
             build_dimension_tb_args(
                 Path::new("/tmp/book"),
