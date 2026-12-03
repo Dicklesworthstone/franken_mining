@@ -753,7 +753,6 @@ dependencies = [
  "fmine-qaqc",
  "fmine-recon",
  "fmine-registry",
- "fmine-report",
  "fmine-runtime",
  "fmine-service",
  "fmine-time",
@@ -1207,7 +1206,6 @@ dependencies = [
  "fmine-claim",
  "fmine-core",
  "fmine-evidence",
- "fmine-public",
 ]
 
 [[package]]
@@ -1242,8 +1240,6 @@ dependencies = [
  "fmine-object",
  "fmine-projection",
  "fmine-runtime",
- "fmine-sync",
- "fmine-telemetry",
 ]
 
 [[package]]
