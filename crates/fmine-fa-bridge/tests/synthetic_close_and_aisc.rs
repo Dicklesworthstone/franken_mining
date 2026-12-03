@@ -411,7 +411,7 @@ fn test_gate_post_01_three_sites_three_months_synthetic_close() {
         let sap_lines = ingest_raw_extract(&profile, raw_rows);
         let workpaper_oid = Digest32([(idx as u8) + 20; 32]);
         workpaper_oids.insert(wp.workpaper_digest, workpaper_oid);
-        let mreport = match_period(&profile, &[wp], &sap_lines);
+        let mreport = match_period(&profile, &[wp], &sap_lines).unwrap();
         assert_eq!(mreport.items.len(), 1);
         assert_eq!(mreport.items[0].state, MatchState::Matched);
 
@@ -467,7 +467,7 @@ fn test_gate_post_01_three_sites_three_months_synthetic_close() {
     drifted_p02[0].signed_minor += 50_000;
     drifted_p02[1].signed_minor -= 50_000;
     let drifted_lines = ingest_raw_extract(&profile, drifted_p02);
-    let drifted_mreport = match_period(&profile, &[p02_wp.unwrap()], &drifted_lines);
+    let drifted_mreport = match_period(&profile, &[p02_wp.unwrap()], &drifted_lines).unwrap();
     let drifted_req = MirrorPeriodRequest {
         book: &site3_erp,
         company_code: "1000",

@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use fmine_core::hash::{Digest32, blake3_hash};
+use fmine_evidence::{Refusal, RefusalCode};
 
 use crate::token::{SiteExtractProfile, Token};
 
@@ -284,6 +285,7 @@ impl AccountI2 {
 /// Complete reconciliation report handed from `bd-l7mc.2` to `bd-l7mc.3`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MatchReport {
+    /// Count of distinct reviewed Workpapers after exact replay coalescing.
     pub workpaper_count: usize,
     pub sap_line_count: usize,
     pub items: Vec<MatchItem>,
@@ -358,24 +360,24 @@ type FoldedDoc = (BTreeMap<String, i128>, Vec<ReversalLink>);
 
 /// Reconciles reviewed Workpapers against SAP extract lines for a period with no manual
 /// attestations (`bd-l7mc.2`). Proposals are emitted advisory-only and never auto-confirmed.
-#[must_use]
 pub fn match_period(
     profile: &SiteExtractProfile,
     workpapers: &[ReviewedWorkpaper],
     sap_lines: &[SapLine],
-) -> MatchReport {
+) -> Result<MatchReport, Refusal> {
     match_period_with_attestations(profile, workpapers, sap_lines, &[])
 }
 
 /// Reconciles reviewed Workpapers against SAP extract lines, applying explicit human
 /// [`ManualMatchAttestation`] confirmations only where they match a valid `Proposal`.
-#[must_use]
+/// Identical Workpaper replays coalesce. A conflicting book/key or book/period/token
+/// binding refuses the whole reconciliation.
 pub fn match_period_with_attestations(
     profile: &SiteExtractProfile,
     workpapers: &[ReviewedWorkpaper],
     sap_lines: &[SapLine],
     attestations: &[ManualMatchAttestation],
-) -> MatchReport {
+) -> Result<MatchReport, Refusal> {
     // 1. Group SAP lines into documents keyed deterministically by (book_id, period, doc_ref).
     let mut docs: BTreeMap<(String, String, String), DocGroup<'_>> = BTreeMap::new();
     for line in sap_lines {
@@ -423,25 +425,37 @@ pub fn match_period_with_attestations(
         }
     }
 
-    // 3. Build Workpaper lookup by (book_id, period, token_str) and keep every Workpaper in deterministic order.
-    let mut wp_by_key: BTreeMap<(String, String, String), Vec<&ReviewedWorkpaper>> =
-        BTreeMap::new();
+    // 3. Every immutable Workpaper and every token has one attribution in its scope.
+    let mut wp_by_id = BTreeMap::new();
+    let mut wp_by_key = BTreeMap::new();
     for wp in workpapers {
-        wp_by_key
-            .entry((
-                wp.book_id.clone(),
-                wp.period.clone(),
-                wp.token.as_str().to_string(),
-            ))
-            .or_default()
-            .push(wp);
-    }
-    for list in wp_by_key.values_mut() {
-        list.sort_by(|a, b| {
-            a.idempotency_key
-                .cmp(&b.idempotency_key)
-                .then_with(|| a.workpaper_digest.cmp(&b.workpaper_digest))
-        });
+        let id = (wp.book_id.as_str(), wp.idempotency_key.as_str());
+        if let Some(previous) = wp_by_id.insert(id, wp) {
+            if previous != wp {
+                return Err(Refusal::new(
+                    RefusalCode::DigestMismatch505,
+                    format!(
+                        "conflicting reviewed Workpapers for book '{}' and key '{}'",
+                        id.0, id.1
+                    ),
+                ));
+            }
+            continue;
+        }
+        let scoped_token = (
+            wp.book_id.clone(),
+            wp.period.clone(),
+            wp.token.as_str().to_string(),
+        );
+        if wp_by_key.insert(scoped_token, wp).is_some() {
+            return Err(Refusal::new(
+                RefusalCode::NonIdentifiableAttribution104,
+                format!(
+                    "multiple reviewed Workpapers claim origin token '{}' in book '{}' period '{}'",
+                    wp.token, wp.book_id, wp.period
+                ),
+            ));
+        }
     }
 
     // 4. Bucket non-reversal documents into Workpaper tokens, ForeignToken, DocTypeWithoutToken, or ERP-native.
@@ -503,36 +517,34 @@ pub fn match_period_with_attestations(
     let mut attested_wp_ids: BTreeMap<(String, String, String, String), ManualMatchAttestation> =
         BTreeMap::new();
 
-    for (wp_key, wp_list) in &wp_by_key {
+    for (wp_key, wp) in &wp_by_key {
         if docs_for_wp.get(wp_key).is_some_and(|v| !v.is_empty()) {
             continue;
         }
-        for wp in wp_list {
-            let wp_legs = fold_posting_legs(&wp.legs);
-            let matching_att = attestations.iter().find(|att| {
-                let dk = (wp.book_id.clone(), wp.period.clone(), att.doc_ref.clone());
-                att.book_id == wp.book_id
-                    && att.period == wp.period
-                    && att.token == wp.token
-                    && att.workpaper_digest == wp.workpaper_digest
-                    && !attested_untokened_docs.contains(&dk)
-                    && untokened_fm_docs
-                        .get(&dk)
-                        .is_some_and(|(legs, _)| *legs == wp_legs)
-            });
-            if let Some(att) = matching_att {
-                let dk = (wp.book_id.clone(), wp.period.clone(), att.doc_ref.clone());
-                attested_untokened_docs.insert(dk);
-                attested_wp_ids.insert(
-                    (
-                        wp.book_id.clone(),
-                        wp.period.clone(),
-                        wp.token.as_str().to_string(),
-                        wp.idempotency_key.clone(),
-                    ),
-                    att.clone(),
-                );
-            }
+        let wp_legs = fold_posting_legs(&wp.legs);
+        let matching_att = attestations.iter().find(|att| {
+            let dk = (wp.book_id.clone(), wp.period.clone(), att.doc_ref.clone());
+            att.book_id == wp.book_id
+                && att.period == wp.period
+                && att.token == wp.token
+                && att.workpaper_digest == wp.workpaper_digest
+                && !attested_untokened_docs.contains(&dk)
+                && untokened_fm_docs
+                    .get(&dk)
+                    .is_some_and(|(legs, _)| *legs == wp_legs)
+        });
+        if let Some(att) = matching_att {
+            let dk = (wp.book_id.clone(), wp.period.clone(), att.doc_ref.clone());
+            attested_untokened_docs.insert(dk);
+            attested_wp_ids.insert(
+                (
+                    wp.book_id.clone(),
+                    wp.period.clone(),
+                    wp.token.as_str().to_string(),
+                    wp.idempotency_key.clone(),
+                ),
+                att.clone(),
+            );
         }
     }
 
@@ -540,144 +552,142 @@ pub fn match_period_with_attestations(
     let mut proposal_links_by_wp: BTreeMap<WorkpaperKey, Vec<DocKey>> = BTreeMap::new();
     let mut proposal_count_by_doc: BTreeMap<DocKey, usize> = BTreeMap::new();
 
-    for (wp_key, wp_list) in &wp_by_key {
-        for wp in wp_list {
-            let wp_legs = fold_posting_legs(&wp.legs);
-            let wp_gross = gross_debit_volume(&wp_legs);
-            let attached_docs = docs_for_wp.get(wp_key).cloned().unwrap_or_default();
+    for (wp_key, wp) in &wp_by_key {
+        let wp_legs = fold_posting_legs(&wp.legs);
+        let wp_gross = gross_debit_volume(&wp_legs);
+        let attached_docs = docs_for_wp.get(wp_key).cloned().unwrap_or_default();
 
-            if attached_docs.is_empty() {
-                let wp_id = (
-                    wp.book_id.clone(),
-                    wp.period.clone(),
-                    wp.token.as_str().to_string(),
-                    wp.idempotency_key.clone(),
-                );
-                if let Some(att) = attested_wp_ids.get(&wp_id) {
-                    let doc_key = (wp.book_id.clone(), wp.period.clone(), att.doc_ref.clone());
-                    let (sap_legs, rev_links) =
-                        untokened_fm_docs.get(&doc_key).cloned().unwrap_or_default();
-                    let sap_gross = gross_debit_volume(&sap_legs);
-                    items.push(build_item(
-                        &wp.book_id,
-                        &wp.period,
-                        Some(wp.token.as_str().to_string()),
-                        Some(wp),
-                        MatchState::MatchedByAttestation,
-                        vec![att.doc_ref.clone()],
-                        rev_links,
-                        wp_legs,
-                        sap_legs,
-                        wp_gross,
-                        sap_gross,
-                        Some(att.clone()),
-                    ));
-                } else {
-                    // Candidate untokened FM-doc-type documents not already claimed by any attestation.
-                    let candidate_docs: Vec<(String, String, String)> = untokened_fm_docs
-                        .iter()
-                        .filter(|(k, (legs, _))| {
-                            k.0 == wp.book_id
-                                && k.1 == wp.period
-                                && !attested_untokened_docs.contains(*k)
-                                && *legs == wp_legs
-                        })
-                        .map(|(k, _)| k.clone())
-                        .collect();
-
-                    // Emit advisory Proposals (NEVER auto-confirm!).
-                    for dk in &candidate_docs {
-                        *proposal_count_by_doc.entry(dk.clone()).or_insert(0) += 1;
-                        proposal_links_by_wp
-                            .entry(wp_id.clone())
-                            .or_default()
-                            .push(dk.clone());
-                        proposals.push(Proposal {
-                            book_id: wp.book_id.clone(),
-                            period: wp.period.clone(),
-                            doc_ref: dk.2.clone(),
-                            candidate_token: wp.token.clone(),
-                            workpaper_idempotency_key: wp.idempotency_key.clone(),
-                            workpaper_digest: wp.workpaper_digest,
-                            legs_by_account: wp_legs.clone(),
-                        });
-                    }
-                    items.push(build_item(
-                        &wp.book_id,
-                        &wp.period,
-                        Some(wp.token.as_str().to_string()),
-                        Some(wp),
-                        MatchState::Unposted,
-                        Vec::new(),
-                        Vec::new(),
-                        wp_legs,
-                        BTreeMap::new(),
-                        wp_gross,
-                        0,
-                        None,
-                    ));
-                }
-                continue;
-            }
-
-            // Fold only the lines belonging to W's token inside each attached doc, preserving reversals.
-            let mut active_doc_refs: Vec<String> = Vec::new();
-            let mut all_doc_refs: BTreeSet<String> = BTreeSet::new();
-            let mut reversal_links: Vec<ReversalLink> = Vec::new();
-            let mut sap_legs: BTreeMap<String, i128> = BTreeMap::new();
-            let mut any_non_fm_doc_type = false;
-
-            for doc_key in &attached_docs {
-                all_doc_refs.insert(doc_key.2.clone());
-                if let Some(group) = docs.get(doc_key)
-                    && group.lines.iter().any(|l| {
-                        l.token.as_deref().map(str::trim) == Some(wp.token.as_str())
-                            && l.doc_type != profile.fm_doc_type
-                    })
-                {
-                    any_non_fm_doc_type = true;
-                }
-                let (doc_net, doc_revs, is_active) = fold_doc_with_reversals(
-                    doc_key,
-                    Some(wp.token.as_str()),
-                    &docs,
-                    &reversals_by_orig,
-                );
-                for rev in &doc_revs {
-                    all_doc_refs.insert(rev.reversal_doc_ref.clone());
-                }
-                reversal_links.extend(doc_revs);
-                if is_active {
-                    active_doc_refs.push(doc_key.2.clone());
-                    merge_signed_maps(&mut sap_legs, &doc_net);
-                }
-            }
-            sap_legs.retain(|_, v| *v != 0);
-
-            let sap_gross = gross_debit_volume(&sap_legs);
-            let state = classify_tokened_workpaper(
-                any_non_fm_doc_type,
-                &active_doc_refs,
-                &reversal_links,
-                &wp_legs,
-                &sap_legs,
+        if attached_docs.is_empty() {
+            let wp_id = (
+                wp.book_id.clone(),
+                wp.period.clone(),
+                wp.token.as_str().to_string(),
+                wp.idempotency_key.clone(),
             );
+            if let Some(att) = attested_wp_ids.get(&wp_id) {
+                let doc_key = (wp.book_id.clone(), wp.period.clone(), att.doc_ref.clone());
+                let (sap_legs, rev_links) =
+                    untokened_fm_docs.get(&doc_key).cloned().unwrap_or_default();
+                let sap_gross = gross_debit_volume(&sap_legs);
+                items.push(build_item(
+                    &wp.book_id,
+                    &wp.period,
+                    Some(wp.token.as_str().to_string()),
+                    Some(wp),
+                    MatchState::MatchedByAttestation,
+                    vec![att.doc_ref.clone()],
+                    rev_links,
+                    wp_legs,
+                    sap_legs,
+                    wp_gross,
+                    sap_gross,
+                    Some(att.clone()),
+                ));
+            } else {
+                // Candidate untokened FM-doc-type documents not already claimed by any attestation.
+                let candidate_docs: Vec<(String, String, String)> = untokened_fm_docs
+                    .iter()
+                    .filter(|(k, (legs, _))| {
+                        k.0 == wp.book_id
+                            && k.1 == wp.period
+                            && !attested_untokened_docs.contains(*k)
+                            && *legs == wp_legs
+                    })
+                    .map(|(k, _)| k.clone())
+                    .collect();
 
-            items.push(build_item(
-                &wp.book_id,
-                &wp.period,
-                Some(wp.token.as_str().to_string()),
-                Some(wp),
-                state,
-                all_doc_refs.into_iter().collect(),
-                reversal_links,
-                wp_legs,
-                sap_legs,
-                wp_gross,
-                sap_gross,
-                None,
-            ));
+                // Emit advisory Proposals (NEVER auto-confirm!).
+                for dk in &candidate_docs {
+                    *proposal_count_by_doc.entry(dk.clone()).or_insert(0) += 1;
+                    proposal_links_by_wp
+                        .entry(wp_id.clone())
+                        .or_default()
+                        .push(dk.clone());
+                    proposals.push(Proposal {
+                        book_id: wp.book_id.clone(),
+                        period: wp.period.clone(),
+                        doc_ref: dk.2.clone(),
+                        candidate_token: wp.token.clone(),
+                        workpaper_idempotency_key: wp.idempotency_key.clone(),
+                        workpaper_digest: wp.workpaper_digest,
+                        legs_by_account: wp_legs.clone(),
+                    });
+                }
+                items.push(build_item(
+                    &wp.book_id,
+                    &wp.period,
+                    Some(wp.token.as_str().to_string()),
+                    Some(wp),
+                    MatchState::Unposted,
+                    Vec::new(),
+                    Vec::new(),
+                    wp_legs,
+                    BTreeMap::new(),
+                    wp_gross,
+                    0,
+                    None,
+                ));
+            }
+            continue;
         }
+
+        // Fold only the lines belonging to W's token inside each attached doc, preserving reversals.
+        let mut active_doc_refs: Vec<String> = Vec::new();
+        let mut all_doc_refs: BTreeSet<String> = BTreeSet::new();
+        let mut reversal_links: Vec<ReversalLink> = Vec::new();
+        let mut sap_legs: BTreeMap<String, i128> = BTreeMap::new();
+        let mut any_non_fm_doc_type = false;
+
+        for doc_key in &attached_docs {
+            all_doc_refs.insert(doc_key.2.clone());
+            if let Some(group) = docs.get(doc_key)
+                && group.lines.iter().any(|l| {
+                    l.token.as_deref().map(str::trim) == Some(wp.token.as_str())
+                        && l.doc_type != profile.fm_doc_type
+                })
+            {
+                any_non_fm_doc_type = true;
+            }
+            let (doc_net, doc_revs, is_active) = fold_doc_with_reversals(
+                doc_key,
+                Some(wp.token.as_str()),
+                &docs,
+                &reversals_by_orig,
+            );
+            for rev in &doc_revs {
+                all_doc_refs.insert(rev.reversal_doc_ref.clone());
+            }
+            reversal_links.extend(doc_revs);
+            if is_active {
+                active_doc_refs.push(doc_key.2.clone());
+                merge_signed_maps(&mut sap_legs, &doc_net);
+            }
+        }
+        sap_legs.retain(|_, v| *v != 0);
+
+        let sap_gross = gross_debit_volume(&sap_legs);
+        let state = classify_tokened_workpaper(
+            any_non_fm_doc_type,
+            &active_doc_refs,
+            &reversal_links,
+            &wp_legs,
+            &sap_legs,
+        );
+
+        items.push(build_item(
+            &wp.book_id,
+            &wp.period,
+            Some(wp.token.as_str().to_string()),
+            Some(wp),
+            state,
+            all_doc_refs.into_iter().collect(),
+            reversal_links,
+            wp_legs,
+            sap_legs,
+            wp_gross,
+            sap_gross,
+            None,
+        ));
     }
 
     // Only 1-to-1 unambiguous (workpaper <-> untokened doc) proposals enter `proposed_minor`,
@@ -829,8 +839,8 @@ pub fn match_period_with_attestations(
     let mut encoded_rows = Vec::new();
     append_extract_rows(&mut encoded_rows, sap_lines);
 
-    MatchReport {
-        workpaper_count: workpapers.len(),
+    Ok(MatchReport {
+        workpaper_count: wp_by_key.len(),
         sap_line_count: sap_lines.len(),
         items,
         proposals,
@@ -839,7 +849,7 @@ pub fn match_period_with_attestations(
         i2_accounting_identity_holds,
         i2_closed,
         extract_rows_digest: blake3_hash(&encoded_rows),
-    }
+    })
 }
 
 struct DocGroup<'a> {
@@ -1169,7 +1179,8 @@ mod tests {
             None,
         ));
 
-        let report = match_period(&profile, &[w1.clone(), w2.clone(), w3.clone()], &sap_lines);
+        let report =
+            match_period(&profile, &[w1.clone(), w2.clone(), w3.clone()], &sap_lines).unwrap();
 
         let r1 = report.item_for_token(w1.token.as_str()).expect("W1 item");
         assert_eq!(r1.state, MatchState::Matched);
@@ -1251,12 +1262,62 @@ mod tests {
             &[("6100", 500_000), ("1410", -500_000)],
             None,
         );
-        let report = match_period(&profile, std::slice::from_ref(&wp), &sap);
+        let report = match_period(&profile, std::slice::from_ref(&wp), &sap).unwrap();
         assert_eq!(
             report.item_for_token(wp.token.as_str()).unwrap().state,
             MatchState::Matched
         );
         assert!(report.i2_closed);
+        let replayed = match_period(&profile, &[wp.clone(), wp], &sap).unwrap();
+        assert_eq!(
+            replayed.items.len(),
+            1,
+            "one SAP posting matches one Workpaper"
+        );
+        assert_eq!(replayed.i2_by_account["6100"].matched_minor, 500_000);
+        assert_eq!(replayed, report);
+    }
+
+    #[test]
+    fn test_conflicting_workpaper_identities_refuse_before_reconciliation() {
+        let profile = syn_profile();
+        let wp = syn_workpaper(
+            &mut TokenRegistry::new(),
+            "nrv",
+            0x01,
+            vec![
+                PostingLeg::debit("6100", 100),
+                PostingLeg::credit("1410", 100),
+            ],
+        );
+        let mut changed_bytes = wp.clone();
+        changed_bytes.workpaper_digest = [0x02; 32];
+        changed_bytes.token = derive_token(
+            &changed_bytes.idempotency_key,
+            &changed_bytes.workpaper_digest,
+        );
+        let mut changed_legs = wp.clone();
+        changed_legs.legs[0].signed_minor += 1;
+        let mut same_token = wp.clone();
+        same_token.idempotency_key.push_str(":other");
+
+        for (conflict, code) in [
+            (changed_bytes, "FMINE-REF-505"),
+            (changed_legs, "FMINE-REF-505"),
+            (same_token, "FMINE-REF-104"),
+        ] {
+            for workpapers in [[wp.clone(), conflict.clone()], [conflict, wp.clone()]] {
+                let refusal = match_period(&profile, &workpapers, &[]).unwrap_err();
+                assert_eq!(refusal.code, code);
+            }
+        }
+        let other_book = ReviewedWorkpaper {
+            book_id: "BK-SYN-SECOND".into(),
+            ..wp.clone()
+        };
+        let report = match_period(&profile, &[wp, other_book], &[]).unwrap();
+        assert_eq!(report.workpaper_count, 2);
+        assert_eq!(report.by_state.get(&MatchState::Unposted), Some(&2));
     }
 
     /// SYNTHETIC fixture: AmountDiffers state.
@@ -1280,7 +1341,7 @@ mod tests {
             &[("7200", 8_400_000), ("2610", -8_400_000)],
             None,
         );
-        let report = match_period(&profile, std::slice::from_ref(&wp), &sap);
+        let report = match_period(&profile, std::slice::from_ref(&wp), &sap).unwrap();
         let item = report.item_for_token(wp.token.as_str()).unwrap();
         assert_eq!(item.state, MatchState::AmountDiffers);
         assert_eq!(item.workpaper_minor, 8_430_000);
@@ -1311,7 +1372,7 @@ mod tests {
             &[("6100", 300_000), ("1410", -300_000)],
             None,
         );
-        let report = match_period(&profile, std::slice::from_ref(&wp), &sap);
+        let report = match_period(&profile, std::slice::from_ref(&wp), &sap).unwrap();
         let item = report.item_for_token(wp.token.as_str()).unwrap();
         assert_eq!(item.state, MatchState::Partial);
         assert_eq!(item.residual_by_account.get("6200"), Some(&200_000));
@@ -1346,7 +1407,7 @@ mod tests {
             &[("6100", 1_000_000), ("1410", -1_000_000)],
             None,
         ));
-        let report = match_period(&profile, std::slice::from_ref(&wp), &sap);
+        let report = match_period(&profile, std::slice::from_ref(&wp), &sap).unwrap();
         let item = report.item_for_token(wp.token.as_str()).unwrap();
         assert_eq!(item.state, MatchState::Duplicate);
         assert_eq!(item.sap_minor, 2_000_000);
@@ -1384,7 +1445,7 @@ mod tests {
             &[("6100", -750_000), ("1410", 750_000)],
             Some("200005"),
         ));
-        let report = match_period(&profile, std::slice::from_ref(&wp), &sap);
+        let report = match_period(&profile, std::slice::from_ref(&wp), &sap).unwrap();
         let item = report.item_for_token(wp.token.as_str()).unwrap();
         assert_eq!(item.state, MatchState::Reversed);
         assert_eq!(item.reversal_links.len(), 1);
@@ -1397,10 +1458,10 @@ mod tests {
         // One leg naming the original suffices. A directly supplied empty
         // reference encodes identically to an absent reference in v2.
         sap.last_mut().unwrap().reversed_doc_ref = None;
-        let absent = match_period(&profile, std::slice::from_ref(&wp), &sap);
+        let absent = match_period(&profile, std::slice::from_ref(&wp), &sap).unwrap();
         assert_eq!(absent.items, report.items);
         sap.last_mut().unwrap().reversed_doc_ref = Some(String::new());
-        let blank = match_period(&profile, std::slice::from_ref(&wp), &sap);
+        let blank = match_period(&profile, std::slice::from_ref(&wp), &sap).unwrap();
         assert_eq!(blank.extract_rows_digest, absent.extract_rows_digest);
         assert_eq!(blank, absent);
     }
@@ -1419,7 +1480,7 @@ mod tests {
                 PostingLeg::credit("2200", 900_000),
             ],
         );
-        let report = match_period(&profile, std::slice::from_ref(&wp), &[]);
+        let report = match_period(&profile, std::slice::from_ref(&wp), &[]).unwrap();
         let item = report.item_for_token(wp.token.as_str()).unwrap();
         assert_eq!(item.state, MatchState::Unposted);
         assert!(report.proposals.is_empty());
@@ -1439,7 +1500,7 @@ mod tests {
             &[("6100", 100_000), ("1410", -100_000)],
             None,
         );
-        let report = match_period(&profile, &[], &sap);
+        let report = match_period(&profile, &[], &sap).unwrap();
         let item = report
             .item_for_token(foreign_tok.as_str())
             .expect("foreign token item");
@@ -1459,7 +1520,7 @@ mod tests {
             &[("1410", 250_000), ("5100", -250_000)],
             None,
         );
-        let report = match_period(&profile, &[], &sap);
+        let report = match_period(&profile, &[], &sap).unwrap();
         assert_eq!(report.items.len(), 1);
         assert_eq!(report.items[0].state, MatchState::DocTypeWithoutToken);
         assert_eq!(report.items[0].token, None);
@@ -1488,7 +1549,7 @@ mod tests {
             &[("7300", 600_000), ("2500", -600_000)],
             None,
         );
-        let report = match_period(&profile, std::slice::from_ref(&wp), &sap);
+        let report = match_period(&profile, std::slice::from_ref(&wp), &sap).unwrap();
         let item = report.item_for_token(wp.token.as_str()).unwrap();
         assert_eq!(item.state, MatchState::TokenWithoutDocType);
         assert_eq!(item.sap_minor, 600_000);
@@ -1519,13 +1580,18 @@ mod tests {
         );
 
         // Without explicit confirmation: stays Unposted + DocTypeWithoutToken + Proposal.
-        let unconfirmed = match_period(&profile, std::slice::from_ref(&wp), &sap);
+        let unconfirmed = match_period(&profile, std::slice::from_ref(&wp), &sap).unwrap();
         assert_eq!(
             unconfirmed.item_for_token(wp.token.as_str()).unwrap().state,
             MatchState::Unposted
         );
         assert_eq!(unconfirmed.proposals.len(), 1);
         assert!(!unconfirmed.i2_closed);
+        let workpaper_replay = [wp.clone(), wp.clone()];
+        assert_eq!(
+            match_period(&profile, &workpaper_replay, &sap).unwrap(),
+            unconfirmed
+        );
 
         // Wrong digest attestation is ignored (fail closed).
         let wrong_digest_att = ManualMatchAttestation {
@@ -1542,7 +1608,8 @@ mod tests {
             std::slice::from_ref(&wp),
             &sap,
             &[wrong_digest_att],
-        );
+        )
+        .unwrap();
         assert_eq!(
             rejected.item_for_token(wp.token.as_str()).unwrap().state,
             MatchState::Unposted
@@ -1558,8 +1625,18 @@ mod tests {
             attestor_role: "role:controller-syn1".to_string(),
             attested_at_epoch_ns: 1_800_000_000_000_000_000,
         };
-        let confirmed =
-            match_period_with_attestations(&profile, std::slice::from_ref(&wp), &sap, &[valid_att]);
+        let confirmed = match_period_with_attestations(
+            &profile,
+            std::slice::from_ref(&wp),
+            &sap,
+            std::slice::from_ref(&valid_att),
+        )
+        .unwrap();
+        assert_eq!(
+            match_period_with_attestations(&profile, &workpaper_replay, &sap, &[valid_att])
+                .unwrap(),
+            confirmed
+        );
         let item = confirmed.item_for_token(wp.token.as_str()).unwrap();
         assert_eq!(item.state, MatchState::MatchedByAttestation);
         assert_eq!(item.doc_refs, vec!["100063"]);
@@ -1589,7 +1666,7 @@ mod tests {
             &[("1410", 41_200_000), ("5100", -41_200_000)],
             None,
         );
-        let report = match_period(&profile, &[wp], &sap);
+        let report = match_period(&profile, &[wp], &sap).unwrap();
         let i2 = report.i2_by_account.get("1410").unwrap();
         assert_eq!(i2.reviewed_minor, 41_200_000);
         assert_eq!(i2.matched_minor, 0);
@@ -1628,7 +1705,7 @@ mod tests {
             &[("6100", 250_000), ("1410", -250_000)],
             None,
         ));
-        let report = match_period(&profile, std::slice::from_ref(&wp), &sap);
+        let report = match_period(&profile, std::slice::from_ref(&wp), &sap).unwrap();
         let item = report.item_for_token(wp.token.as_str()).unwrap();
         assert_eq!(item.state, MatchState::Duplicate);
         assert_eq!(item.doc_refs, vec!["300001", "300002"]);
@@ -1658,7 +1735,7 @@ mod tests {
             &[("7200", 8_400_000), ("2610", -8_400_000)],
             None,
         );
-        let rep_lower = match_period(&profile, std::slice::from_ref(&wp), &sap_lower);
+        let rep_lower = match_period(&profile, std::slice::from_ref(&wp), &sap_lower).unwrap();
         let item_lower = rep_lower.item_for_token(wp.token.as_str()).unwrap();
         assert_eq!(item_lower.state, MatchState::AmountDiffers);
         assert_eq!(item_lower.residual_by_account.get("2610"), Some(&-30_000));
@@ -1670,7 +1747,7 @@ mod tests {
             &[("7200", 8_500_000), ("2610", -8_500_000)],
             None,
         );
-        let rep_higher = match_period(&profile, std::slice::from_ref(&wp), &sap_higher);
+        let rep_higher = match_period(&profile, std::slice::from_ref(&wp), &sap_higher).unwrap();
         let item_higher = rep_higher.item_for_token(wp.token.as_str()).unwrap();
         assert_eq!(item_higher.state, MatchState::AmountDiffers);
         assert_eq!(item_higher.residual_by_account.get("2610"), Some(&70_000));
@@ -1710,7 +1787,7 @@ mod tests {
             &[("6100", 100_000), ("1410", -100_000)],
             None,
         );
-        let ambig = match_period(&profile, &[wa.clone(), wb.clone()], &single_doc);
+        let ambig = match_period(&profile, &[wa.clone(), wb.clone()], &single_doc).unwrap();
         assert_eq!(ambig.proposals.len(), 2);
         let i2_6100 = ambig.i2_by_account.get("6100").unwrap();
         assert_eq!(
@@ -1736,7 +1813,8 @@ mod tests {
             &[wa.clone(), wb.clone()],
             &single_doc,
             &[att_wb],
-        );
+        )
+        .unwrap();
         assert!(
             resolved.proposals.is_empty(),
             "attested doc 500001 must not remain proposed to another Workpaper"
@@ -1788,7 +1866,8 @@ mod tests {
             &[("7200", 50_000), ("2610", -50_000)],
             None,
         ));
-        let compound_rep = match_period(&profile, &[w_c1.clone(), w_c2.clone()], &compound_lines);
+        let compound_rep =
+            match_period(&profile, &[w_c1.clone(), w_c2.clone()], &compound_lines).unwrap();
         assert_eq!(
             compound_rep
                 .item_for_token(w_c1.token.as_str())
@@ -1829,7 +1908,7 @@ mod tests {
             &[("6100", -400_000), ("1410", 400_000)],
             Some("500003"),
         ));
-        let rev_rep = match_period(&profile, std::slice::from_ref(&w_rev), &rev_lines);
+        let rev_rep = match_period(&profile, std::slice::from_ref(&w_rev), &rev_lines).unwrap();
         assert_eq!(
             rev_rep.item_for_token(w_rev.token.as_str()).unwrap().state,
             MatchState::Reversed

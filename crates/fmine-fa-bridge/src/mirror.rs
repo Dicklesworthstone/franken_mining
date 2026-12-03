@@ -3010,7 +3010,7 @@ mod tests {
             None,
         ));
         let sap_lines = ingest_raw_extract(&profile, raw);
-        let report = match_period(&profile, &[], &sap_lines);
+        let report = match_period(&profile, &[], &sap_lines).unwrap();
         let empty_oids = BTreeMap::new();
 
         // Cap legs per entry at 4 so 4 two-account documents must split into 2 whole-document batches.
@@ -3080,7 +3080,7 @@ mod tests {
             },
             ..req
         };
-        let big_report = match_period(&profile, &[], &big_doc);
+        let big_report = match_period(&profile, &[], &big_doc).unwrap();
         let err = plan_mirror_period(&tiny_req, &big_doc, &big_report)
             .expect_err("must refuse rather than splitting one ERP document by account");
         assert_eq!(err.code, "FMINE-REF-109");
@@ -3103,7 +3103,7 @@ mod tests {
                 None,
             ),
         );
-        let report_v0 = match_period(&profile, &[], &extract_v0);
+        let report_v0 = match_period(&profile, &[], &extract_v0).unwrap();
         let req_v0 = MirrorPeriodRequest {
             book: &book,
             company_code: SYN_CO,
@@ -3134,7 +3134,7 @@ mod tests {
                 None,
             ),
         ));
-        let report_v1 = match_period(&profile, &[], &extract_v1);
+        let report_v1 = match_period(&profile, &[], &extract_v1).unwrap();
         let req_v1 = MirrorPeriodRequest {
             extract_document_oid: Digest32([0x11; 32]),
             ..req_v0
@@ -3244,7 +3244,7 @@ mod tests {
                 None,
             ),
         );
-        let report_v0 = match_period(&profile, &[], &extract_v0);
+        let report_v0 = match_period(&profile, &[], &extract_v0).unwrap();
         let req = MirrorPeriodRequest {
             book: &book,
             company_code: SYN_CO,
@@ -3276,7 +3276,7 @@ mod tests {
                 None,
             ),
         ));
-        let report_v1 = match_period(&profile, &[], &extract_v1);
+        let report_v1 = match_period(&profile, &[], &extract_v1).unwrap();
         let req_v1 = MirrorPeriodRequest {
             extract_document_oid: Digest32([0x21; 32]),
             ..req
@@ -3418,7 +3418,7 @@ mod tests {
         let amended = extract(110_000);
         let mut wrongly_accepted = Vec::new();
         for previous_lines in [&[][..], original.as_slice()] {
-            let report = match_period(&profile, &[], previous_lines);
+            let report = match_period(&profile, &[], previous_lines).unwrap();
             let plan = plan_mirror_period(&request, previous_lines, &report).expect("plan");
             let previous = AppliedMirrorState::from_plan(&plan);
             assert_eq!(previous.unit, request.unit);
@@ -3435,7 +3435,7 @@ mod tests {
                     Ok(ReextractAction::NoChange { .. })
                 ));
                 for new_lines in [previous_lines, amended.as_slice()] {
-                    let report = match_period(&profile, &[], new_lines);
+                    let report = match_period(&profile, &[], new_lines).unwrap();
                     for (unit, entity) in [
                         ("EUR", request.entity),
                         ("JPY", request.entity),
@@ -3479,7 +3479,7 @@ mod tests {
     fn test_worked_example_rejected_rule_double_counts_412000() {
         let book = syn_erp_book();
         let (profile, workpapers, sap_lines, wp_oids) = worked_example_fixture();
-        let report = match_period(&profile, &workpapers, &sap_lines);
+        let report = match_period(&profile, &workpapers, &sap_lines).unwrap();
 
         // 1. Chosen rule (single channel = ERP mirror only).
         let req = MirrorPeriodRequest {
@@ -3605,7 +3605,7 @@ mod tests {
     fn test_mirror_drop_tokened_lines_mutation_is_caught() {
         let book = syn_erp_book();
         let (profile, workpapers, sap_lines, wp_oids) = worked_example_fixture();
-        let report = match_period(&profile, &workpapers, &sap_lines);
+        let report = match_period(&profile, &workpapers, &sap_lines).unwrap();
         let full_docs =
             group_and_validate_erp_documents(&book, SYN_CO, SYN_PERIOD, &sap_lines).expect("docs");
         let full_erp_tb = compute_erp_trial_balance(&full_docs).expect("full ERP TB");
@@ -3631,7 +3631,7 @@ mod tests {
         let stale = plan_mirror_period(&req, &mutated_lines, &report)
             .expect_err("full extract report cannot certify a subset");
         assert_eq!(stale.code, "FMINE-REF-505");
-        let mutated_report = match_period(&profile, &workpapers, &mutated_lines);
+        let mutated_report = match_period(&profile, &workpapers, &mutated_lines).unwrap();
         let mutated_plan = plan_mirror_period(&req, &mutated_lines, &mutated_report)
             .expect("mutated subset balances");
         let mut ledger = InProcessErpBook::new(book, "USD").expect("erp book");
@@ -3682,7 +3682,7 @@ mod tests {
             workpaper_fa_oids: &oids,
             split_config: MirrorSplitConfig::default(),
         };
-        let report = match_period(&profile, &workpapers, &lines);
+        let report = match_period(&profile, &workpapers, &lines).unwrap();
         let original = plan_mirror_period(&req, &lines, &report).unwrap();
         // FACT (b1e535ef). This exact fixture produced the pinned v2 digest before row binding.
         assert_eq!(
@@ -3691,7 +3691,7 @@ mod tests {
         );
         let applied = AppliedMirrorState::from_plan(&original);
         let reversed: Vec<_> = lines.iter().rev().cloned().collect();
-        let reversed_report = match_period(&profile, &workpapers, &reversed);
+        let reversed_report = match_period(&profile, &workpapers, &reversed).unwrap();
         assert_eq!(
             plan_mirror_period(&req, &reversed, &report).unwrap(),
             original
@@ -3703,7 +3703,7 @@ mod tests {
 
         let mut changed = lines.clone();
         changed[0].doc_type.push('X');
-        let renewed = match_period(&profile, &workpapers, &changed);
+        let renewed = match_period(&profile, &workpapers, &changed).unwrap();
         let renewed_plan = plan_mirror_period(&req, &changed, &renewed).unwrap();
         assert_eq!(renewed_plan.expected_tb, original.expected_tb);
         assert_ne!(renewed_plan.extract_digest, original.extract_digest);
@@ -3826,7 +3826,8 @@ mod tests {
             workpaper_fa_oids: &oids,
             split_config: MirrorSplitConfig::default(),
         };
-        let empty = plan_mirror_period(&req, &[], &match_period(&profile, &[], &[])).unwrap();
+        let empty_report = match_period(&profile, &[], &[]).unwrap();
+        let empty = plan_mirror_period(&req, &[], &empty_report).unwrap();
         let previous = AppliedMirrorState::from_plan(&empty);
         let expected_oids = [req.extract_document_oid, workpaper_oid];
 
@@ -3860,7 +3861,8 @@ mod tests {
                 std::slice::from_ref(&wp),
                 &rows,
                 &confirmations,
-            );
+            )
+            .unwrap();
             assert_eq!(report.items[0].state, matched_state);
             assert_eq!(report.items[0].workpaper_digest, Some(wp.workpaper_digest));
             let initial = plan_mirror_period(&req, &rows, &report).unwrap();
@@ -4207,7 +4209,7 @@ mod tests {
                     _ => {
                         // Extract + Match + Mirror apply (or Re-extract).
                         let sanitized = ingest_raw_extract(&profile, raw_extract.clone());
-                        let match_report = match_period(&profile, &workpapers, &sanitized);
+                        let match_report = match_period(&profile, &workpapers, &sanitized).unwrap();
                         let mut ext_oid = [0u8; 32];
                         ext_oid[0..8].copy_from_slice(&seed.to_le_bytes());
                         ext_oid[8..16].copy_from_slice(&(mirror_applies as u64 + 1).to_le_bytes());
@@ -4488,7 +4490,7 @@ exit 2
                 None,
             ),
         );
-        let report = match_period(&profile, &[], &lines);
+        let report = match_period(&profile, &[], &lines).unwrap();
         let empty_oids = BTreeMap::new();
         let plan = plan_mirror_period(
             &MirrorPeriodRequest {
@@ -4847,7 +4849,7 @@ exit 0
                 None,
             ),
         );
-        let report = match_period(&profile, &[], &sap_lines);
+        let report = match_period(&profile, &[], &sap_lines).unwrap();
         let empty_oids = BTreeMap::new();
         let plan = plan_mirror_period(
             &MirrorPeriodRequest {
@@ -5157,7 +5159,10 @@ exit 0
                 .to_ndjson_line(),
             );
 
-            let report = match_period(&profile, wps, lines);
+            let mut replayed_workpapers = wps.clone();
+            replayed_workpapers.extend(wps.iter().cloned());
+            let report = match_period(&profile, &replayed_workpapers, lines).unwrap();
+            assert_eq!(report.workpaper_count, wps.len());
             assert!(report.i2_accounting_identity_holds);
             for item in &report.items {
                 ndjson_lines.push(
@@ -5472,7 +5477,7 @@ exit 0
                 None,
             ),
         );
-        let report = match_period(&profile, &[], &lines);
+        let report = match_period(&profile, &[], &lines).unwrap();
         let plan = plan_mirror_period(
             &MirrorPeriodRequest {
                 book: &book,
