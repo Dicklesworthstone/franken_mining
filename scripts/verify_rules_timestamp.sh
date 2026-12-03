@@ -20,7 +20,7 @@ dir="${1:-$here/../forecasts/fy2026}"
 tsa_dir="${2:-$here/../forecasts/tsa}"
 proofs=0
 verified=0
-clean() { printf '%s' "$1" | tr '\n"\\' '   ' | cut -c1-300; }
+clean() { printf '%s' "$1" | LC_ALL=C tr '\000-\037\177"\\' ' ' | cut -c1-300; }
 emit() { # file proof_kind verified gen_time tsa_or_block
   proofs=$((proofs + 1))
   [ "$3" = true ] && verified=$((verified + 1))
@@ -79,7 +79,7 @@ ts_verify() {
 chain_sidecar="$dir/tsa_chain.pem"
 for tsr in "$dir"/rules*.tsr; do
   [ -f "$tsr" ] || continue
-  name="$(basename "$tsr")"
+  name="${tsr##*/}"
   ok=false
   by=""
   why="no *.pem in $tsa_dir"
@@ -102,10 +102,10 @@ for tsr in "$dir"/rules*.tsr; do
     [ -f "$chain" ] || continue
     if out="$(ts_verify "$chain")"; then
       ok=true
-      by="$(basename "$chain")"
+      by="${chain##*/}"
       break
     fi
-    why="$(basename "$chain"): $(printf '%s' "$out" | tail -1)"
+    why="${chain##*/}: $(printf '%s' "$out" | tail -1)"
   done
   if [ "$ok" = true ]; then
     emit "$name" rfc3161 true "$(utc "$stamp")" "$by"

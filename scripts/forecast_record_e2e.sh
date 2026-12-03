@@ -165,6 +165,20 @@ fi
 printf '%s\n%s\n' "${rules_hex:0:32}" "${rules_hex:32}" >"$d/rules.sha256"
 refused rules_verify_split_digest 'rules.sha256 differs' bash "$here/verify_rules_timestamp.sh" "$d" "$scratch/tsa_root"
 
+d="$scratch/-rules-name"
+mkdir -p "$d" "$scratch/-tsa-root"
+cp "$rec/rules.toml" "$rec/rules.sha256" "$d/"
+cp "$rec/rules.tsr" "$d/"$'rules-\t\rproof.tsr'
+cp "$tsa/ca.pem" "$scratch/-tsa-root/test_tsa.pem"
+if out="$(cd "$scratch" && bash "$here/verify_rules_timestamp.sh" -rules-name -tsa-root)" &&
+  printf '%s\n' "$out" | grep -qF '"file":"rules-  proof.tsr"' &&
+  printf '%s\n' "$out" | grep -qF '"tsa_or_block":"test_tsa.pem"' &&
+  printf '%s\n' "$out" | grep -qF '{"proofs":1,"verified":1}'; then
+  log rules_verify_path_diagnostics true "$rules_hex" "$out"
+else
+  log rules_verify_path_diagnostics false "" "$out"
+fi
+
 d="$scratch/chained_rules"
 mkdir -p "$d" "$scratch/tsa_unrelated"
 cp "$rec/rules.toml" "$rec/rules.sha256" "$d/"
