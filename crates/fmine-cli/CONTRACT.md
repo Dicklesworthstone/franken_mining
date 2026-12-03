@@ -1973,7 +1973,9 @@ and a FIFO that must refuse before it can hold a journal lock indefinitely.
   with the same registered region/subtotal comparisons in Markdown. The adapter binds complete selected
   columns from one AISC table, full-period membership, original numeric Claims, labels and workbook hashes;
   the pure metrics kernel computes signed component differences, numerator and sold gaps, column footings
-  and an unexplained remainder with exact display-rounding bounds. Source knowledge, support, additivity,
+  and an unexplained remainder with exact bounds from each cell's printed step, including decimals.
+  A numeric zero formatted as a dash retains its zero and display step. An absence token or percentage
+  in a selected amount refuses with its cell locator. Source knowledge, support, additivity,
   representation, units and semantic keys must admit the arithmetic. Missing members and unlabelled numeric
   rows refuse even if omitted amounts cancel; known observations and locators remain visible. UU scenarios
   survive in the derived result. Printed arithmetic closes only with zero nominal unexplained remainder,
@@ -2556,31 +2558,29 @@ Every failure is a usage error (exit 2) or a typed `Refusal` (exits 3–9). Unkn
 - `crates/fmine-cli/tests/*` and `crates/xtask/tests/cli_*` (including Python `Fraction` independent binary oracles for capital, decision, valuation, reserve replacement, mirror, and cutoff verbs).
 - `fuzz/fuzz_targets/{cli,cli_run}.rs` (`PO-ADIT-4`).
 
-### Declared copper cost waterfalls (BD-064 / BD-333)
+### Declared gold and copper cost waterfalls (BD-064 / BD-333)
 
-DESIGN: `metrics waterfall --from-worksheet <file.toml> --to-worksheet <file.toml> --definition <registered-copper-cost-id>`
-evaluates two complete `fmine.cost-worksheet.v1` files through the existing immutable cost-receipt
-boundary, then applies the exact copper additive kernel. Only registered copper CashCost or
-AllInCost definitions in USD/lb are admitted. The mode requires identical issuer, subject,
-ownership, accounting basis, primary-metal allocation and definition tags, with chronologically
-increasing, nonoverlapping periods of equal duration. Included registered item/treatment sets must
-match; no absent component becomes an inferred zero.
+DESIGN (bd-064.1). `metrics waterfall --from-worksheet <file.toml> --to-worksheet <file.toml> --definition <registered-cost-id>`
+evaluates two complete `fmine.cost-worksheet.v1` files and applies the signed additive bridge to the cost
+receipts. Registered CashCost and AllInCost definitions use USD/oz with gold ounces sold, or USD/lb with
+copper pounds sold. Both worksheets require identical issuer, subject, ownership, accounting basis,
+primary-metal allocation, definition tag and included item/treatment sets. Enter an explicit zero for
+a counted component with zero cost. Periods must be chronologically increasing, nonoverlapping and of equal duration.
 
 Each component sums exact signed numerator contributions for one item and treatment. Its locator
 explicitly identifies this aggregate; both original receipts retain all project, sale, cost and
-excluded-input Claims. Net costs may be zero or negative. The `fmine.copper-waterfall.worksheets.v1`
-payload contains exact rational rates and bars in USD/lb, outward numeric enclosures, both worksheet
-byte hashes, the registry hash, both full receipts, every component dependency and a deterministic
-result digest. Markdown renders the bridge followed by both receipts. No independently reported rate
-is available in this input format, so all reported-rate fields and gaps remain null.
+excluded-input Claims. Net costs may be zero or negative. The `fmine.gold-waterfall.worksheets.v1` and
+`fmine.copper-waterfall.worksheets.v1` payloads carry exact rational rates and bars in the applicable unit,
+outward numeric enclosures, both worksheet hashes, the registry hash, both receipts, every component
+dependency and a deterministic digest. Markdown shows the periods and bridge, followed by both receipts.
+Reported-rate fields and gaps are null for worksheets, which supply declared costs and quantities.
 
 The adapter preserves Assumed/Internal/uncalibrated evidence and all four false authority flags.
 Worksheet decimals are exact declarations; numeric enclosures do not establish measurement
 uncertainty, calibrated intervals, issuer-source authenticity or causal attribution.
 `fmine-cli/src/waterfall/worksheets.rs` tests parsing and mixed-mode refusal;
 `xtask/tests/cost_worksheet.rs` exercises known-answer bridges, signed costs, incompatible
-populations, immutable evidence and repeated project contributions. Registered copper workbook
-ingestion and the broader physical LMDI decomposition remain separate work.
+populations, immutable evidence and repeated project contributions.
 
 ## 10. Known gaps
 - DESIGN (BD-051, plan §10.5): `forecast journal investigate`, `resolve-investigation` and
