@@ -874,6 +874,31 @@ fn frozen_record_cli_scores_real_local_timestamps_and_keeps_every_named_site() {
     let (json, exit) = run(&root, AS_OF, "tsa/ca.pem", "json");
     assert_eq!(exit, 0, "{json}");
     assert_eq!(run(&root, AS_OF, "tsa/ca.pem", "json"), (json.clone(), 0));
+    let preflight = || {
+        fmine_cli::run(
+            &["forecast", "record", "check", "--record", "record"].map(str::to_string),
+            &root,
+        )
+    };
+    for name in ["rules.sha256", "record.sha256"] {
+        let sidecar = root.join("record").join(name);
+        let original = fs::read_to_string(&sidecar).unwrap();
+        let crlf = format!("{}\r\n", original.trim_end());
+        fs::write(&sidecar, &crlf).unwrap();
+        let (checked, exit) = preflight();
+        assert_eq!(exit, 0, "{name}: {checked}");
+        assert_eq!(run(&root, AS_OF, "tsa/ca.pem", "json"), (json.clone(), 0));
+        assert_eq!(fs::read_to_string(&sidecar).unwrap(), crlf);
+
+        for bad in [format!(" {original}"), format!("{}\r\n", "0".repeat(64))] {
+            fs::write(&sidecar, bad).unwrap();
+            for (refusal, exit) in [preflight(), run(&root, AS_OF, "tsa/ca.pem", "json")] {
+                assert_eq!(exit, 8, "{name}: {refusal}");
+                assert!(refusal.contains("FMINE-REF-505") && refusal.contains(name));
+            }
+        }
+        fs::write(&sidecar, original).unwrap();
+    }
     for expected in [
         "\"lane\":\"synthetic\"",
         "\"gate_eligible\":false",

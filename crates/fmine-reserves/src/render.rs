@@ -1206,7 +1206,7 @@ pub fn evaluate_render_worksheet(toml_text: &str) -> Result<RenderWorksheetRepor
         sep.push_str("|---:|---:");
     }
     header.push_str(" |");
-    sep.push_str("|");
+    sep.push('|');
     let _ = writeln!(md, "\n{header}\n{sep}");
     for r in &table.rows {
         let mut line = format!(
