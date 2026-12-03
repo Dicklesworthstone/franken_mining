@@ -30,7 +30,8 @@ use fmine_calib::record::{
 use fmine_core::hash::Digest32;
 pub use fmine_io::forecast::timestamp::proof_times_from_text;
 use fmine_io::forecast::timestamp::{
-    receipt_entry_exists, record_receipt_name, verify_rfc3161_with_intermediates,
+    receipt_entry_exists, record_intermediates_path, record_receipt_name,
+    verify_rfc3161_with_intermediates,
 };
 use fmine_io::xlsx::{Workbook, parse_a1_ref};
 use fmine_public::mine_stats::{
@@ -495,8 +496,7 @@ fn trusted_timestamp(
 ) -> Res<(ProofTimes, String)> {
     let digest = parse_hex32(digest)
         .ok_or_else(|| vec!["computed record digest is not SHA-256".to_string()])?;
-    let intermediates = dir.join("tsa_chain.pem");
-    let intermediates = intermediates.exists().then_some(intermediates.as_path());
+    let intermediates = record_intermediates_path(dir).map_err(|e| vec![e.to_string()])?;
     let mut failures = Vec::new();
     for (relative, expected) in TSA_ROOTS {
         let ca = root.join(relative);
@@ -517,7 +517,7 @@ fn trusted_timestamp(
             &dir.join(file),
             &ca,
             Digest32(digest),
-            intermediates,
+            intermediates.as_deref(),
         ) {
             Ok(verified) if verified.trust_roots_sha256.to_hex() == expected => {
                 return Ok((verified.times, relative.into()));

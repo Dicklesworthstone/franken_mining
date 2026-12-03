@@ -60,6 +60,12 @@ pub fn record_receipt_name(dir: &Path) -> Result<&'static str, Refusal> {
     }
 }
 
+/// DESIGN. Discover the optional untrusted certificate sidecar shared by both record verifiers.
+pub fn record_intermediates_path(dir: &Path) -> Result<Option<PathBuf>, Refusal> {
+    let path = dir.join("tsa_chain.pem");
+    Ok(receipt_entry_exists(&path)?.then_some(path))
+}
+
 fn read_bounded(path: &Path) -> Result<Vec<u8>, Refusal> {
     let metadata = fs::symlink_metadata(path)
         .map_err(|e| unavailable(format!("cannot inspect {}: {e}", path.display())))?;

@@ -5241,6 +5241,7 @@ cargo run -p fmine-cli -- forecast record score --record path/to/frozen-record \
 The directory must contain `manifest.toml`, `forecasts.csv`, `rules.toml`, `record.sha256`, `rules.sha256`
 and both receipts. Use `record.tsr`, or `record.freetsa.tsr` when the canonical file is absent. The scorer
 can use `rules.freetsa.tsr` if `rules.tsr` cannot establish the earlier proof under the supplied roots.
+The optional `tsa_chain.pem` supplies untrusted intermediates for both receipts.
 Both signatures and message imprints are verified using OpenSSL at their signed generation times. The
 complete rules proof must precede the complete record proof. The record must satisfy its frozen deadline,
 precede the scored year's end for advance forecasts, and exist by `--as-of`. The selected PEM's

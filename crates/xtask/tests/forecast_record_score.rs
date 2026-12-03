@@ -960,6 +960,55 @@ fn frozen_record_cli_scores_real_local_timestamps_and_keeps_every_named_site() {
 
 #[test]
 #[ignore = "requires OpenSSL 3.x and host clock from 2026-10-03 through 2026-12-31; real TSA time is never backdated"]
+fn frozen_record_cli_uses_a_supplied_chain_without_extending_trust() {
+    let root = workspace();
+    let tsa = root.join("tsa");
+    openssl(
+        &tsa,
+        "req -newkey rsa:2048 -nodes -keyout intermediate.key -out intermediate.csr -subj /CN=synthetic_timestamp_intermediate -config tsa.cnf",
+    );
+    openssl(
+        &tsa,
+        "x509 -req -in intermediate.csr -CA ca.pem -CAkey ca.key -CAcreateserial -out intermediate.pem -days 2 -extfile tsa.cnf -extensions ca_ext",
+    );
+    openssl(
+        &tsa,
+        "x509 -req -in tsa.csr -CA intermediate.pem -CAkey intermediate.key -CAcreateserial -out chained.pem -days 2 -extfile tsa.cnf -extensions tsa_ext",
+    );
+    // DESIGN. The authority signs the existing queries with the leaf certificate only.
+    for name in ["rules", "record"] {
+        if name == "record" {
+            std::thread::sleep(Duration::from_secs(2));
+        }
+        openssl(
+            &tsa,
+            &format!(
+                "ts -reply -config tsa.cnf -section tsa_config -queryfile ../record/{name}.tsq -inkey tsa.key -signer chained.pem -out ../record/{name}.tsr"
+            ),
+        );
+    }
+    let (missing_chain, exit) = run(&root, AS_OF, "tsa/ca.pem", "json");
+    assert_eq!(exit, 8, "{missing_chain}");
+    assert!(missing_chain.contains("FMINE-REF-505"));
+
+    let dir = root.join("record");
+    fs::copy(tsa.join("intermediate.pem"), dir.join("tsa_chain.pem")).unwrap();
+    let (assessment, exit) = run(&root, AS_OF, "tsa/ca.pem", "json");
+    assert_eq!(exit, 0, "{assessment}");
+    for stem in ["rules", "record"] {
+        let path = dir.join(format!("{stem}.tsr"));
+        let receipt = sha256(&fs::read(&path).unwrap()).to_hex();
+        assert!(assessment.contains(&format!("\"receipt_sha256\":\"{receipt}\"")));
+        fs::rename(path, dir.join(format!("{stem}.freetsa.tsr"))).unwrap();
+    }
+    assert_eq!(run(&root, AS_OF, "tsa/ca.pem", "json"), (assessment, 0));
+    let (wrong_roots, exit) = run(&root, AS_OF, "tsa/wrong.pem", "json");
+    assert_eq!(exit, 8, "{wrong_roots}");
+    assert!(wrong_roots.contains("FMINE-REF-505"));
+}
+
+#[test]
+#[ignore = "requires OpenSSL 3.x and host clock from 2026-10-03 through 2026-12-31; real TSA time is never backdated"]
 fn signed_cost_records_preserve_negative_forecasts_outcomes_and_paired_scores() {
     let now = i64::try_from(
         SystemTime::now()

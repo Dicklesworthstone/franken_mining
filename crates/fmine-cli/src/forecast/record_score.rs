@@ -11,7 +11,8 @@ use fmine_calib::record::{self, ForecastRow, RecordManifest, RecordRules, parse_
 use fmine_core::hash::{Digest32, sha256};
 use fmine_evidence::{Refusal, RefusalCode};
 use fmine_io::forecast::timestamp::{
-    VerifiedTimestamp, receipt_entry_exists, record_receipt_name, verify_rfc3161,
+    VerifiedTimestamp, receipt_entry_exists, record_intermediates_path, record_receipt_name,
+    verify_rfc3161_with_intermediates,
 };
 
 use crate::{Envelope, NextAction, OutputFormat};
@@ -248,11 +249,12 @@ fn verify_rules_timestamp(
     dir: &Path,
     roots: &Path,
     digest: Digest32,
+    intermediates: Option<&Path>,
     record_lower_utc: i64,
 ) -> Result<VerifiedTimestamp, Refusal> {
     let canonical = dir.join("rules.tsr");
     let alternate = dir.join("rules.freetsa.tsr");
-    let primary = verify_rfc3161(&canonical, roots, digest);
+    let primary = verify_rfc3161_with_intermediates(&canonical, roots, digest, intermediates);
     if primary
         .as_ref()
         .is_ok_and(|proof| proof.times.upper_utc < record_lower_utc)
@@ -261,7 +263,7 @@ fn verify_rules_timestamp(
         return primary;
     }
 
-    match verify_rfc3161(&alternate, roots, digest) {
+    match verify_rfc3161_with_intermediates(&alternate, roots, digest, intermediates) {
         Ok(proof) if primary.is_err() || proof.times.upper_utc < record_lower_utc => Ok(proof),
         Err(error) if !receipt_entry_exists(&canonical)? => Err(error),
         _ => primary,
@@ -274,15 +276,18 @@ fn perform(command: &Command, root: &Path) -> Result<(String, String), Refusal> 
     let dir = root.join(&command.record);
     let loaded = load(&dir)?;
     let roots = root.join(&command.tsa_roots);
-    let record_proof = verify_rfc3161(
+    let intermediates = record_intermediates_path(&dir)?;
+    let record_proof = verify_rfc3161_with_intermediates(
         &dir.join(record_receipt_name(&dir)?),
         &roots,
         loaded.record_digest,
+        intermediates.as_deref(),
     )?;
     let rules_proof = verify_rules_timestamp(
         &dir,
         &roots,
         loaded.rules_digest,
+        intermediates.as_deref(),
         record_proof.times.lower_utc,
     )?;
     if rules_proof.trust_roots_sha256 != record_proof.trust_roots_sha256 {

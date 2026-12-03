@@ -2481,7 +2481,7 @@ and a FIFO that must refuse before it can hold a journal lock indefinitely.
   check does not grant public authority to a local root. This path does not weaken xtask's compiled root pins.
   `record.freetsa.tsr` is accepted when `record.tsr` is absent. The scorer admits `rules.freetsa.tsr`
   when it verifies under the selected roots and supplies an earlier rules proof where the canonical
-  one cannot.
+  one cannot. Optional `tsa_chain.pem` supplies untrusted intermediates to both verifications.
   Original FY-minus-nine-month production retains signed residuals; unit costs use Q4 QTD values directly.
   Source hashes, exact displayed values, raw tokens and canonical Claims remain bound to the report.
   Guidance uses the latest pre-cut publication and two-reader agreement; fixed Q3/history benchmark inputs
