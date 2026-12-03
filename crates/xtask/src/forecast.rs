@@ -3,16 +3,15 @@
 //! - `forecast-rules-hash <rules.toml>` writes `rules.sha256` beside the rules (their `FMRUL1` digest);
 //! - `forecast-record-hash <dir>` validates `manifest.toml` against the source registries and the `rules.toml`
 //!   beside it, then writes `record.sha256` (the `FMREC1` digest of `manifest.toml` and `forecasts.csv`);
-//! - `forecast-record-verify <dir>` recomputes both digests, checks the RFC 3161 reply `record.tsr` against the
-//!   pinned checked-in public authority roots through the shared `fmine_io::forecast::timestamp` verifier,
+//! - `forecast-record-verify <dir>` recomputes both digests, checks `record.tsr` (or a sole `record.freetsa.tsr`)
+//!   against the pinned checked-in public authority roots through the shared `fmine_io::forecast::timestamp` verifier,
 //!   requires an earlier authenticated rules proof, and validates the manifest against that interval;
 //!   `tsa_chain.pem`, when supplied, contributes only untrusted intermediate certificates;
 //! - `forecast-rules-order` checks in git history that the FY2026 rules were committed before any forecast
 //!   (BD-334.S2).
 //!
-//! A time comes only from a verified proof, never from a clock. A digest file is replaced only while no proof
-//! stands beside it: once stamped, a changed file is refused rather than re-hashed. The rules must parse and carry
-//! no `OPEN` marker before they are hashed, and the record is judged against the dates its rules state.
+//! Time comes from a verified proof. A digest is written only while no proof stands beside it. The rules must
+//! parse and carry no `OPEN` marker before they are hashed, and the record is judged against the rules' dates.
 
 use std::fs;
 use std::io::ErrorKind;
@@ -53,28 +52,45 @@ fn read(path: &Path) -> Res<Vec<u8>> {
     fs::read(path).map_err(|e| vec![format!("cannot read {}: {e}", path.display())])
 }
 
-/// Writes `hex` to `path` (`<stem>.sha256`). A file holding a different digest is replaced only while no proof
-/// (`<stem>.tsr` or `<stem>.ots`) stands beside it: once stamped, a changed file is refused, never re-hashed.
+const STAMP_EXTENSIONS: [&str; 3] = ["tsr", "freetsa.tsr", "ots"];
+
+fn proof_exists(path: &Path) -> Res<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        Err(e) => fail(format!(
+            "cannot check timestamp proof {}: {e}",
+            path.display()
+        )),
+    }
+}
+
+/// DESIGN. A retained proof freezes its digest slot. An exact replay leaves the original bytes in place.
 fn write_digest(path: &Path, hex: &str) -> Res<()> {
-    match fs::read_to_string(path) {
+    let old = match fs::read_to_string(path) {
         Ok(old) if old.trim_end() == hex => return Ok(()),
-        Ok(old) => {
-            let stamp = ["tsr", "ots"]
-                .iter()
-                .map(|x| path.with_extension(x))
-                .find(|p| p.exists());
-            if let Some(stamp) = stamp {
-                return fail(format!(
+        Ok(old) => Some(old),
+        Err(e) if e.kind() == ErrorKind::NotFound => None,
+        Err(e) => return fail(format!("cannot read {}: {e}", path.display())),
+    };
+    for extension in STAMP_EXTENSIONS {
+        let stamp = path.with_extension(extension);
+        if proof_exists(&stamp)? {
+            return fail(match &old {
+                Some(old) => format!(
                     "{} already holds {}, not {hex}, and {} stamps it: a stamped file changed; restore it or \
                      start a new version",
                     path.display(),
                     old.trim_end(),
                     stamp.display()
-                ));
-            }
+                ),
+                None => format!(
+                    "{} is missing and {} stamps it: restore the original digest",
+                    path.display(),
+                    stamp.display()
+                ),
+            });
         }
-        Err(e) if e.kind() == ErrorKind::NotFound => {}
-        Err(e) => return fail(format!("cannot read {}: {e}", path.display())),
     }
     fs::write(path, format!("{hex}\n"))
         .map_err(|e| vec![format!("cannot write {}: {e}", path.display())])
@@ -541,6 +557,17 @@ fn proof_before_outcome_end(rules: &RecordRules, proof: ProofTimes) -> Res<()> {
     Ok(())
 }
 
+/// DESIGN. The canonical receipt keeps precedence. A sole FreeTSA-named receipt uses the same trust pins.
+fn record_proof_file(dir: &Path) -> Res<&'static str> {
+    let primary = "record.tsr";
+    let alternate = "record.freetsa.tsr";
+    if !proof_exists(&dir.join(primary))? && proof_exists(&dir.join(alternate))? {
+        Ok(alternate)
+    } else {
+        Ok(primary)
+    }
+}
+
 /// Verifies the exact already-loaded manifest, forecasts and rules. Both verify and score use this path;
 /// scoring never rereads mutable record payloads after establishing their frozen digest.
 fn verify_loaded(root: &Path, dir: &Path, loaded: &Loaded) -> Res<(Vec<String>, ProofTimes)> {
@@ -561,7 +588,8 @@ fn verify_loaded(root: &Path, dir: &Path, loaded: &Loaded) -> Res<(Vec<String>, 
     if stored_rules.trim_end() != loaded.rules_digest {
         return fail("rules.sha256 differs from the rules bound by the frozen manifest".into());
     }
-    let (proof, authority) = trusted_timestamp(root, dir, "record.tsr", &loaded.digest)?;
+    let record_file = record_proof_file(dir)?;
+    let (proof, authority) = trusted_timestamp(root, dir, record_file, &loaded.digest)?;
     proof_before_outcome_end(&loaded.rules, proof)?;
     let found = record::validate(&loaded.manifest, &[], Some(proof), loaded.dates);
     if !found.is_empty() {
@@ -593,8 +621,8 @@ fn verify_loaded(root: &Path, dir: &Path, loaded: &Loaded) -> Res<(Vec<String>, 
     let mut lines = vec![
         format!("record digest {}", loaded.digest),
         format!("rules digest {}", loaded.rules_digest),
-        format!("record.tsr verifies against pinned {authority}"),
-        format!("{rules_file} verifies against pinned {rules_authority} before record.tsr"),
+        format!("{record_file} verifies against pinned {authority}"),
+        format!("{rules_file} verifies against pinned {rules_authority} before {record_file}"),
         format!(
             "proof interval [{}, {}], label {}",
             format_utc(proof.lower_utc),
@@ -1033,18 +1061,17 @@ mod tests {
         assert!(res.is_ok(), "{res:?}");
     }
 
-    /// A throwaway repository, removed on drop so that a failing test leaves nothing behind. On an rch worker the
-    /// temp dir sits inside the project, and a host that declares live checkouts refuses every later sync of this
-    /// project once one `.git` is left there (`RCH_SYNC_LIVE_CHECKOUT_REFUSED`).
-    struct Repo(std::path::PathBuf);
+    /// DESIGN. Clean up temporary test directories on drop. Reserve Git initialization for history
+    /// tests, since a stranded `.git` in worker scratch space can block later RCH syncs.
+    struct Scratch(std::path::PathBuf);
 
-    impl Drop for Repo {
+    impl Drop for Scratch {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
     }
 
-    impl std::ops::Deref for Repo {
+    impl std::ops::Deref for Scratch {
         type Target = Path;
 
         fn deref(&self) -> &Path {
@@ -1052,15 +1079,21 @@ mod tests {
         }
     }
 
-    /// A repository under the system temp dir with one commit per entry, each writing the named files.
-    fn repo(name: &str, commits: &[&[&str]]) -> Repo {
+    fn scratch(name: &str) -> Scratch {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
-        let dir = Repo(std::env::temp_dir().join(format!(
-            "fmine-rules-order-{}-{nanos}-{name}",
+        let path = std::env::temp_dir().join(format!(
+            "fmine-forecast-{}-{nanos}-{name}",
             std::process::id()
-        )));
+        ));
+        fs::create_dir(&path).expect("scratch dir");
+        Scratch(path)
+    }
+
+    /// A repository under the system temp dir with one commit per entry, each writing the named files.
+    fn repo(name: &str, commits: &[&[&str]]) -> Scratch {
+        let dir = scratch(name);
         fs::create_dir_all(dir.join("forecasts/fy2026")).expect("repo dir");
         let git = |args: &[&str]| {
             let out = Command::new("git")
@@ -1091,23 +1124,53 @@ mod tests {
 
     #[test]
     fn test_digest_frozen_only_once_stamped() {
-        let dir = repo("digest", &[]);
+        let dir = scratch("digest");
         let path = dir.join("rules.sha256");
         let (a, b) = ("a".repeat(64), "b".repeat(64));
         assert!(write_digest(&path, &a).is_ok());
         // Not yet stamped: a revised file is re-hashed.
         assert!(write_digest(&path, &b).is_ok());
         assert_eq!(fs::read_to_string(&path).expect("digest"), format!("{b}\n"));
-        for proof in ["rules.tsr", "rules.ots"] {
-            let stamped = repo(proof, &[]);
-            let p = stamped.join("rules.sha256");
-            assert!(write_digest(&p, &a).is_ok());
-            fs::write(stamped.join(proof), "proof").expect("proof");
-            assert!(write_digest(&p, &a).is_ok(), "the same digest stands");
-            let err = write_digest(&p, &b).expect_err("stamped");
-            assert!(err[0].contains("stamps it"), "{err:?}");
-            assert_eq!(fs::read_to_string(&p).expect("digest"), format!("{a}\n"));
+        for stem in ["rules", "record"] {
+            for extension in ["tsr", "freetsa.tsr", "ots"] {
+                let scope = dir.join(format!("{stem}-{extension}"));
+                fs::create_dir(&scope).unwrap();
+                let digest = scope.join(format!("{stem}.sha256"));
+                let proof = scope.join(format!("{stem}.{extension}"));
+                write_digest(&digest, &a).unwrap();
+                let original = format!("{a}\n\n");
+                fs::write(&digest, &original).unwrap();
+                fs::write(&proof, "proof marker").unwrap();
+                write_digest(&digest, &a).unwrap();
+                let err = write_digest(&digest, &b).expect_err("stamped");
+                assert!(err[0].contains("stamps it"), "{err:?}");
+                assert!(err[0].contains(proof.to_str().unwrap()), "{err:?}");
+                assert_eq!(fs::read_to_string(&digest).unwrap(), original);
+                assert_eq!(fs::read_to_string(&proof).unwrap(), "proof marker");
+
+                let lost = scope.join("lost");
+                fs::create_dir(&lost).unwrap();
+                let absent = lost.join(digest.file_name().unwrap());
+                fs::copy(&proof, lost.join(proof.file_name().unwrap())).unwrap();
+                let err = write_digest(&absent, &b).expect_err("must restore stamped digest");
+                assert!(err[0].contains("restore the original digest"), "{err:?}");
+                assert!(!absent.try_exists().unwrap());
+            }
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dangling_proof_freezes_digest_and_keeps_primary_priority() {
+        let dir = scratch("dangling-receipt");
+        std::os::unix::fs::symlink(dir.join("missing"), dir.join("record.tsr")).unwrap();
+        fs::write(dir.join("record.freetsa.tsr"), "alternate").unwrap();
+        assert_eq!(record_proof_file(&dir).unwrap(), "record.tsr");
+        let digest = dir.join("record.sha256");
+        let err = write_digest(&digest, &"a".repeat(64)).unwrap_err();
+        assert!(err[0].contains("restore the original digest"), "{err:?}");
+        assert!(err[0].contains("record.tsr"), "{err:?}");
+        assert!(!digest.try_exists().unwrap());
     }
 
     #[test]
@@ -1200,5 +1263,34 @@ mod tests {
         assert!(authority.ends_with("digicert-trusted-root-g4.pem"));
         assert!(proof.upper_utc < record::FY2026_DATES.nowcast_from);
         assert!(trusted_timestamp(&root, &dir, "rules.tsr", &"00".repeat(32)).is_err());
+    }
+
+    #[test]
+    fn record_receipt_uses_pinned_freetsa_fallback_and_preserves_primary_priority() {
+        let root = workspace_root();
+        let source = root.join("forecasts/fy2026");
+        let digest = record::rules_digest(&fs::read(source.join("rules.toml")).unwrap()).to_hex();
+        let dir = scratch("record-receipt-selection");
+        assert_eq!(record_proof_file(&dir).unwrap(), "record.tsr");
+
+        // FACT. This is a genuine proof of the committed rules digest, copied under the record
+        // filename to isolate receipt selection and signature verification from issuance.
+        fs::copy(
+            source.join("rules.freetsa.tsr"),
+            dir.join("record.freetsa.tsr"),
+        )
+        .unwrap();
+        let file = record_proof_file(&dir).unwrap();
+        assert_eq!(file, "record.freetsa.tsr");
+        let (time, authority) = trusted_timestamp(&root, &dir, file, &digest).unwrap();
+        assert_eq!(authority, "forecasts/tsa/freetsa-root.pem");
+        assert!(time.upper_utc < record::FY2026_DATES.nowcast_from);
+        assert!(trusted_timestamp(&root, &dir, file, &"00".repeat(32)).is_err());
+
+        fs::copy(source.join("rules.tsr"), dir.join("record.tsr")).unwrap();
+        let file = record_proof_file(&dir).unwrap();
+        assert_eq!(file, "record.tsr");
+        let (_, authority) = trusted_timestamp(&root, &dir, file, &digest).unwrap();
+        assert_eq!(authority, "forecasts/tsa/digicert-trusted-root-g4.pem");
     }
 }

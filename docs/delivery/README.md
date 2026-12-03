@@ -72,8 +72,10 @@ the M0 verdict and the forecast disposition are recorded.
   reader and vintage comparator checked 25,348 Mine Stats source locations, 7,670 cross-vintage comparisons
   with zero missing, extra or mismatched comparisons, and 29,142 AISC operand references. The comparison
   kept 71 display refusals visible. AISC classified all 2,915 Q3 instances, with ordinal states i–v of
-  2,737 / 3 / 4 / 101 / 0 and 70 unpublished. M0 still requires the signed numeric site-quarter
-  denominator defined in §21.6. [Reproduction commands](../../repro/barrick/README.md)
+  2,737 / 3 / 4 / 101 / 0 and 70 unpublished. M0 still requires independent fidelity on the numeric
+  site-quarter denominator, an independent census of every identity state, and a second reader's
+  confirmation of every state-(iii) and state-(iv) item under §21.6.
+  [Reproduction commands](../../repro/barrick/README.md)
 - **FACT.** Six native synthetic entry points ran on supplied fixtures: the hold-slot procurement brief,
   CRM batch checks, matched-cohort reconciliation, joint plant production, fractional scheduling and
   weighted forecast assessment. The reconciliation example reproduced 83.33% of plan grade with 100%

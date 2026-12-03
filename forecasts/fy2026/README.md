@@ -19,7 +19,8 @@ producing distinct point estimates and distinct 80% intervals while staying exac
 receipt-bound. Same-calendar-quarter pooling is an uncalibrated modeling assumption, not evidence of
 seasonality or calibrated coverage.
 
-All four deterministic empirical candidates verified on the 20 registered workbooks at
+All four deterministic empirical candidates replayed against the 11 original Mine Stats workbooks
+in the 20-workbook registry at
 `--as-of 2026-11-10T23:59:59Z --decimal-places 6`:
 
 | Model | Receipt digest (`payload.receipt_digest`) | Distinct from persistence bounds? |
@@ -49,19 +50,25 @@ A changed source file or model calculation refuses with `FMINE-REF-505`.
    author eligibility and contact status, and write `forecasts/fy2026/forecasts.csv` and
    `forecasts/fy2026/manifest.toml` (setting `label = "nowcast"` and the exact `[[input]]` rows emitted
    by `payload.manifest_inputs_toml`).
-2. Preflight and replay the reviewed candidate. Set `REVIEWED_MODEL` to the chosen model and
-   `REVIEWED_RECEIPT` to its reviewed build receipt. Use the export precision reviewed with that receipt.
+2. Preflight and replay the reviewed candidate. Set `REVIEWED_MODEL` to the chosen model,
+   `REVIEWED_RECEIPT` to its build receipt, and `REVIEWED_DECIMAL_PLACES` to its export precision.
+   The checked-in draft uses 6 decimal places.
 
    ```bash
    cargo run --locked -p fmine-cli -- forecast record check --record forecasts/fy2026 \
-     --replay-model "$REVIEWED_MODEL" --decimal-places 6 --expect-receipt "$REVIEWED_RECEIPT" --json
+     --replay-model "$REVIEWED_MODEL" --decimal-places "$REVIEWED_DECIMAL_PLACES" \
+     --expect-receipt "$REVIEWED_RECEIPT" --json
    ```
 
    For an owner-authored alternative without a supported replay model, run preflight with `--record`
    and omit the replay options. Retain separate evidence for the calculation behind the supplied forecasts.
 3. Hash the immutable record (`FMREC1`):
    `cargo run --locked -p xtask -- forecast-record-hash forecasts/fy2026`
-4. Obtain independent RFC 3161 TSA proof(s) (`record.tsr` / `record.freetsa.tsr`) over `record.sha256`
-   before `2026-12-31T23:59:59Z`, verify with `xtask forecast-record-verify forecasts/fy2026`, and commit.
+4. Request an independent RFC 3161 timestamp using the hex digest inside `record.sha256` as the
+   message imprint. Save the response as `record.tsr` for either trusted authority.
+   `xtask forecast-record-verify forecasts/fy2026` also accepts `record.freetsa.tsr` when it is
+   the sole record receipt. Verify the complete proof interval meets the frozen deadline. Commit and
+   publish the record to the public repository by that deadline, before any M0 content reaches an
+   issuer insider and before any January production release (plan §21.6).
 
 Built strictly from registered public filings; no affiliation with Barrick is implied.
