@@ -543,8 +543,8 @@ fn test_doctor_daemon_ipc_rejects_malformed_multiline_and_error_envelopes() {
         p
     };
 
-    // 1. Malformed JSON ({not json}) must NOT corrupt outer doctor JSON envelope.
-    let bad_json = write_stub("bad_json.sh", "#!/bin/sh\nprintf '{not valid json}\\n'\n");
+    // 1. An unterminated JSON object must NOT corrupt the outer doctor JSON envelope.
+    let bad_json = write_stub("bad_json.sh", "#!/bin/sh\ncat >/dev/null\necho '{'\n");
     let (out1, code1) = run_doctor(
         ws,
         &[
@@ -567,7 +567,7 @@ fn test_doctor_daemon_ipc_rejects_malformed_multiline_and_error_envelopes() {
     // 2. Multi-line JSON must be rejected before splicing into NDJSON envelope.
     let multi = write_stub(
         "multi_json.sh",
-        "#!/bin/sh\nprintf '{\"ok\":true}\\n{\"extra\":1}\\n'\n",
+        "#!/bin/sh\ncat >/dev/null\nprintf '{\"ok\":true}\\n{\"extra\":1}\\n'\n",
     );
     let (out2, code2) = run_doctor(
         ws,
