@@ -12,8 +12,8 @@ Node composition crate producing the `fmined` daemon binary (`BD-119`, plan §26
 ## 2. Inputs
 - CLI arguments / `config::NodeConfig`: `node_id`, `role` (`site | regional | enterprise | relay`), `data_dir`, optional `socket_path` (default `<data_dir>/fmined.sock`), initial local `cells`, initial `peers`, and `persist_segments` toggle.
 - Explicit monotonic virtual timestamps (`now_ns: u64`) on `node::FminedNode` state transitions (so lab tests drive restart windows and escalations deterministically without ambient wall clocks).
-- Bounded line-delimited JSON requests over `<node>/fmined.sock` (`ping`, `status`, `leases`, `commit`, `claim_trace_historical`, `shutdown`; max 64 KiB per line).
-- Dependencies: `fmine-authz`, `fmine-claim`, `fmine-core`, `fmine-evidence`, `fmine-ledger`, `fmine-object`, `fmine-projection`, `fmine-runtime` (`V -> S1 / S0` plus permitted V-layer DAG edge `fmine-service -> fmine-projection`). Dev-dependency: `fmine-lab` for `PO-BED-1` oracle verification in lab tests.
+- Bounded line-delimited JSON requests over `<node>/fmined.sock` (`ping`, `status`, `leases`, `version_vector`, `telemetry_status`, `commit`, `claim_trace_historical`, `shutdown`; max 64 KiB per line).
+- Dependencies: `fmine-authz`, `fmine-claim`, `fmine-core`, `fmine-evidence`, `fmine-ledger`, `fmine-object`, `fmine-projection`, `fmine-runtime`, `fmine-sync`, `fmine-telemetry` (`V -> S1 / S0` plus permitted V-layer DAG edge `fmine-service -> fmine-projection`). Dev-dependency: `fmine-lab` for `PO-BED-1` oracle verification in lab tests.
 
 ## 3. Outputs
 - Binary `fmined` serving `<node>/fmined.sock` or emitting deterministic `--once-status` JSON (`fmine.fmined.status.v1`).
@@ -30,7 +30,9 @@ Node composition crate producing the `fmined` daemon binary (`BD-119`, plan §26
   `fmined/lease` names the node permitted to reopen the cell. Lease changes and admitted replica batches are
   synced before acknowledgment. An uncertain append fences writes on the node until a subsequent verified open.
 - **Read-only degraded mode (`BD-079`, §26.7):** after `RESTARTS` (5) restarts within `WINDOW_NS` (60 s), the next `LedgerWriter` failure escalates to `Outcome::ReadOnly`, stops all ledger writers, revokes all active write leases, closes segment writer handles, and refuses all subsequent writes and writer restarts with exit `4` until a new process starts after `fmine doctor` verifies the hash chain (`daemon_lab::test_supervisor_restart_intensity_escalates_writer_to_read_only_exit_4_and_isolates_stale_peer`).
+- **Live token time (`bd-sa9g`):** socket historical reads verify clearance against the daemon's host wall clock (`HostWallClock`). The caller's `now_ns` field remains syntactically paired with a token for wire compatibility but cannot change its validity window; clock errors refuse token-authorized reads (`FMINE-REF-506`) while token-free public reads remain available. The in-process `FminedNode` API retains explicit time for deterministic tests.
 - **Peer-stale isolation:** `PeerSession` escalation marks only that peer stale while local authority writes and other peers remain healthy.
+- **Sync version vectors & site telemetry backpressure (`BD-102`, `BD-242`, `PO-BED-7`):** `FminedNode::version_vector` and `sync_lag_report` expose live per-cell `fmine-sync` watermarks and lag/staleness classification; `enable_telemetry_ingest` / `ingest_telemetry_batch` wire `fmine-telemetry::backpressure::BoundedIngestEdge` strictly onto `Role::Site` with exact `admitted + dropped == offered` conservation and hashed `ContinuityReceipt`s (`daemon_lab::test_version_vector_sync_lag_and_site_telemetry_backpressure_over_ipc`).
 - **Socket exclusivity & cleanup:** `socket::FminedServer` refuses to overwrite a live stream socket
   (`SocketInUse`). Stale recovery requires a refused connection and a matching filesystem socket identity.
   Shutdown removes the pathname only when it still names the observed bound socket
@@ -87,3 +89,5 @@ Operational node status and ledger commit receipts; emits no domain `Claim`s and
   - `fmine-verify::tests/bd_sa9g_historical_lineage_client::test_bd_sa9g_historical_lineage_cli_mcp_supersession_walls_and_zero_writes`
 - `bd-rxeb` (`BD-348` wall-crossing non-interference and `DisclosureCalendar` wired into `FminedNode::{set_disclosure_calendar, access_log_snapshot, verify_access_log_chain, evaluate_wall_crossing_lineage}`):
   - `fmine-verify::tests/bd_348_wall_non_interference::test_bd348_e2e_fmined_node_and_mcp_server_wall_crossing_boundaries`
+- `fmine-sync` + `fmine-telemetry` live daemon integration (`FminedNode::{version_vector, sync_lag_report, enable_telemetry_ingest, ingest_telemetry_batch}` and `version_vector` / `telemetry_status` IPC):
+  - `daemon_lab::test_version_vector_sync_lag_and_site_telemetry_backpressure_over_ipc`

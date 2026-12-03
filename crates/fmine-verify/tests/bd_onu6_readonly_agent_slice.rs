@@ -326,7 +326,8 @@ mod onu6_e2e {
             b"pilot-node-retired-seed-onu6",
         )
         .expect("keyring");
-        let now_ns = 1_760_000_000_000_000_000i64;
+        let now_ns =
+            fmine_runtime::WallClock::now_ns(&fmine_runtime::HostWallClock).expect("clock");
 
         // Mint caveated read-only pilot Agent macaroon scoped ONLY to Venture("NGM").
         let agent_mac = keyring

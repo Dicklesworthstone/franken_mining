@@ -625,7 +625,8 @@ mod gate_robot_01 {
             b"robot-gate-retired-seed-bd125",
         )
         .expect("keyring");
-        let now_ns = 1_760_000_000_000_000_000i64;
+        let now_ns =
+            fmine_runtime::WallClock::now_ns(&fmine_runtime::HostWallClock).expect("clock");
 
         let agent_mac = keyring
             .mint(

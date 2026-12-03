@@ -114,8 +114,8 @@ After publishing `main`, fast-forward both local and remote `master` to the same
 
 ## RULE 2: NO GIT BRANCHES. NO GIT WORKTREES. EVER.
 
-**Forbidden:**
-- feature branches, `git checkout -b`, `git switch -c` and `git worktree add`;
+**Absolutely forbidden, for any reason:**
+- feature branches, `git checkout -b`, `git switch -c`, and `git worktree add` (never create or use git worktrees);
 - pushing refs other than `main` and its `master` mirror;
 - creating pull requests;
 - scratch clones of this repository used to isolate work;
@@ -549,15 +549,13 @@ Before committing code: `ubs $(git diff --name-only --cached)`. Fix true positiv
 The repository holds:
 - the comprehensive plan (§0–§39, Appendices A–J);
 - the planning record in `planning/`: research R1–R8 and W1–W5, Brenner passes B1–B6, corpus evidence notes
-  C1–C6 (C5 held back), the MOR case and audits AUDIT_1–AUDIT_5.
+  C1–C6 (C5 held back), the MOR case and audits AUDIT_1–AUDIT_5;
+- a 60-crate Rust workspace across layers S0–T in `crates/` (including binaries `fmine`, `fmined`, `fmine-mcp`,
+  `fmine-tui`, `fmine-verify`, and `xtask`), `registries/`, `docs/delivery/`, `repro/barrick/`, `forecasts/`,
+  `fuzz/`, `web/`, CI, and `.beads/` (prefix `bd`).
 
-A Rust workspace scaffold is being built in `crates/` alongside it:
-- the S0 substrate and the first M0 crates;
-- `xtask` with the layering checks;
-- `registries/`, `docs/`, CI and `.beads/` (prefix `bd`).
-
-Nothing is *implemented* in the plan §0.2 sense yet. Every capability is DESIGN or TARGET until its gate records
-a PASS.
+Check `docs/delivery/` and `br list` for current gate verdicts and remaining open items. A capability is
+*implemented* in the plan §0.2 sense only once its gate record carries `Verdict: PASS`.
 
 ---
 

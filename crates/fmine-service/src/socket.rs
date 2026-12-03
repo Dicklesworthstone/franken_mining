@@ -256,6 +256,32 @@ impl FminedServer {
                 ),
                 false,
             ),
+            "version_vector" => {
+                let contact_ns = HostWallClock.now_ns().unwrap_or(0);
+                let vv_json = node.version_vector_json(contact_ns);
+                let out = format!("{{\"ok\":true,\"exit_code\":0,\"version_vector\":{vv_json}}}");
+                if out.len() > MAX_IPC_LINE_BYTES {
+                    (
+                        error_json(
+                            3,
+                            "FMINE-REF-207",
+                            &format!(
+                                "version_vector response exceeds {MAX_IPC_LINE_BYTES} byte IPC cap"
+                            ),
+                        ),
+                        false,
+                    )
+                } else {
+                    (out, false)
+                }
+            }
+            "telemetry_status" => (
+                format!(
+                    "{{\"ok\":true,\"exit_code\":0,\"telemetry\":{}}}",
+                    node.telemetry_status_json()
+                ),
+                false,
+            ),
             "claim_trace_historical" => (handle_claim_trace_historical(&node, line), false),
             "commit" => {
                 let Some(cell_id) = extract_json_string(line, "cell_id") else {
@@ -377,6 +403,14 @@ fn error_json(exit_code: u8, code: &str, detail: &str) -> String {
 }
 
 fn handle_claim_trace_historical(node: &FminedNode, line: &str) -> String {
+    handle_claim_trace_historical_with_clock(node, line, &HostWallClock)
+}
+
+fn handle_claim_trace_historical_with_clock(
+    node: &FminedNode,
+    line: &str,
+    clock: &impl WallClock,
+) -> String {
     let Some(cell_id) = extract_json_string(line, "cell_id") else {
         return error_json(
             3,
@@ -425,9 +459,33 @@ fn handle_claim_trace_historical(node: &FminedNode, line: &str) -> String {
         },
         Err(detail) => return error_json(3, "FMINE-REF-109", &detail),
     };
-    let now_ns = match extract_optional_json_i64(line, "now_ns") {
+    let caller_now_ns = match extract_optional_json_i64(line, "now_ns") {
         Ok(v) => v,
         Err(detail) => return error_json(3, "FMINE-REF-109", &detail),
+    };
+    // DESIGN (bd-sa9g): retain the token/now_ns wire pair for client compatibility, but the
+    // caller's timestamp is never the authorization clock. Live socket clearance validates
+    // against the daemon's wall clock so replaying an earlier now_ns cannot revive an expired
+    // or not-yet-valid token.
+    let now_ns = match (token_bytes.as_ref(), caller_now_ns) {
+        (None, None) => None,
+        (Some(_), Some(_)) => match clock.now_ns() {
+            Ok(now) => Some(now),
+            Err(error) => {
+                return error_json(
+                    5,
+                    "FMINE-REF-506",
+                    &format!("cannot check clearance token against server wall clock: {error}"),
+                );
+            }
+        },
+        _ => {
+            return error_json(
+                3,
+                "FMINE-REF-109",
+                "clearance_token and now_ns must be provided together",
+            );
+        }
     };
 
     let query = HistoricalTraceQuery {
@@ -688,4 +746,172 @@ fn parse_json_string_at(s: &str, start: usize) -> Option<(String, usize)> {
         }
     }
     None
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use fmine_authz::macaroon::{
+        Caveat, FmKeyRing, KeyId, PrincipalKind, SecretKey, encode_macaroon,
+    };
+    use fmine_claim::{Confidentiality, LabelRegistry};
+    use fmine_projection::lineage::{
+        LineageNodeKind, LineageNodeSpec, LineageStatus, encode_node, node_key,
+    };
+    use fmine_runtime::{ClockError, region::Role};
+
+    use crate::config::NodeConfig;
+
+    struct TempDirGuard(PathBuf);
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    struct FixedClock(Result<i64, ClockError>);
+
+    impl WallClock for FixedClock {
+        fn now_ns(&self) -> Result<i64, ClockError> {
+            self.0
+        }
+    }
+
+    fn lineage(walled: bool) -> (TempDirGuard, FminedNode, HistoricalTraceQuery, Vec<u8>) {
+        static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "fmine_socket_time_auth_{}_{}",
+            std::process::id(),
+            NEXT_ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let guard = TempDirGuard(dir.clone());
+        let cell = "CELL-TIME-AUTH";
+        let mut config = NodeConfig::new("time-auth-test", Role::Site, &dir).unwrap();
+        config.cells.push(cell.into());
+        let mut node = FminedNode::boot(config, 0).unwrap();
+        let labels = LabelRegistry::new(["time-test-venture"], ["W-TIME"]).unwrap();
+        let wall = labels.wall("W-TIME").unwrap();
+        let ring = FmKeyRing::new(
+            KeyId::new("active").unwrap(),
+            SecretKey::from_bytes([1; 32], "active").unwrap(),
+            KeyId::new("retired").unwrap(),
+            SecretKey::from_bytes([2; 32], "retired").unwrap(),
+        )
+        .unwrap();
+        let token = ring
+            .mint(
+                "time-auth-token",
+                "fmined-test",
+                vec![
+                    Caveat::Principal {
+                        kind: PrincipalKind::Service,
+                        id: "time-test-reader".into(),
+                    },
+                    Caveat::Scope("internal_read".into()),
+                    Caveat::MnpiWall("W-TIME".into()),
+                    Caveat::IssuedAtNs(100),
+                    Caveat::ExpiresAtNs(200),
+                ],
+            )
+            .unwrap();
+        node.set_authz_keyring(ring, labels);
+        node.admit_lineage_cell(
+            cell,
+            if walled {
+                Confidentiality::mnpi(wall)
+            } else {
+                Confidentiality::public()
+            },
+        );
+        let spec = LineageNodeSpec {
+            node_id: "claim-time-test".into(),
+            kind: LineageNodeKind::Claim,
+            available_at_ns: 0,
+            status: LineageStatus::Active,
+            parents: Vec::new(),
+        };
+        let receipt = node
+            .commit_put(cell, &node_key(&spec.node_id), encode_node(&spec), 0)
+            .unwrap();
+        node.attach_lineage_projection_at(dir.join("lineage.db"))
+            .unwrap();
+        node.catch_up_lineage_cell(cell).unwrap();
+        let query = HistoricalTraceQuery {
+            cell_id: cell.into(),
+            root_id: spec.node_id,
+            as_of_seq: 0,
+            anchor_applied: 1,
+            anchor_head: receipt.batch_digest,
+        };
+        (guard, node, query, encode_macaroon(&token).unwrap())
+    }
+
+    fn request(query: &HistoricalTraceQuery, token: Option<&[u8]>, caller_now: i64) -> String {
+        let credential = token.map_or_else(String::new, |bytes| {
+            let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+            format!(",\"clearance_token_hex\":\"{hex}\",\"now_ns\":{caller_now}")
+        });
+        format!(
+            "{{\"op\":\"claim_trace_historical\",\"cell_id\":\"{}\",\"root_id\":\"{}\",\"as_of_seq\":0,\"anchor_applied\":1,\"anchor_head\":\"{}\"{credential}}}",
+            query.cell_id, query.root_id, query.anchor_head
+        )
+    }
+
+    #[test]
+    fn historical_socket_uses_server_time_for_clearance_windows() {
+        let (_guard, node, query, token) = lineage(true);
+        let before = node.ledger().as_of_seq(&query.cell_id, 1).unwrap();
+        let expected = node
+            .query_historical_lineage(&query, Some(&token), Some(150))
+            .unwrap()
+            .to_json();
+        let wire = request(&query, Some(&token), 150);
+
+        for (server_now, reason) in [(99, "not yet valid"), (201, "expired")] {
+            let denied =
+                handle_claim_trace_historical_with_clock(&node, &wire, &FixedClock(Ok(server_now)));
+            assert!(denied.contains("FMINE-REF-304"), "{denied}");
+            assert!(denied.contains(reason), "{denied}");
+            assert!(!denied.contains(&query.root_id), "{denied}");
+            assert!(!denied.contains("\"payload\""), "{denied}");
+        }
+
+        for server_now in [100, 150, 200] {
+            for caller_now in [0, 150, i64::MAX] {
+                let actual = handle_claim_trace_historical_with_clock(
+                    &node,
+                    &request(&query, Some(&token), caller_now),
+                    &FixedClock(Ok(server_now)),
+                );
+                assert_eq!(
+                    actual,
+                    format!("{{\"ok\":true,\"exit_code\":0,\"payload\":{expected}}}")
+                );
+            }
+        }
+        assert_eq!(node.ledger().as_of_seq(&query.cell_id, 1).unwrap(), before);
+    }
+
+    #[test]
+    fn historical_socket_clock_failure_refuses_tokens_but_public_reads_need_no_clock() {
+        let (_guard, node, query, token) = lineage(false);
+        for error in [ClockError::BeforeUnixEpoch, ClockError::NanosecondOverflow] {
+            let clock = FixedClock(Err(error));
+            let denied = handle_claim_trace_historical_with_clock(
+                &node,
+                &request(&query, Some(&token), 150),
+                &clock,
+            );
+            assert!(denied.contains("FMINE-REF-506"), "{denied}");
+            assert!(denied.contains("server wall clock"), "{denied}");
+            assert!(!denied.contains("\"payload\""), "{denied}");
+
+            let public =
+                handle_claim_trace_historical_with_clock(&node, &request(&query, None, 0), &clock);
+            assert!(public.contains("\"ok\":true"), "{public}");
+            assert!(public.contains(&query.root_id), "{public}");
+        }
+    }
 }

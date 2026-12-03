@@ -467,7 +467,9 @@ fn count_rs_lines(dir: &Path) -> u64 {
         } else if path.extension().is_some_and(|ext| ext == "rs")
             && let Ok(text) = std::fs::read_to_string(&path)
         {
-            total = total.saturating_add(text.lines().count() as u64);
+            // Match `xtask check-budget` (`count_rust_loc`): count non-blank Rust source lines.
+            let loc = text.lines().filter(|l| !l.trim().is_empty()).count() as u64;
+            total = total.saturating_add(loc);
         }
     }
     total

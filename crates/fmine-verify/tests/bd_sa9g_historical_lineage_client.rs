@@ -369,6 +369,8 @@ mod sa9g_e2e {
             SecretKey::from_bytes([0x42; 32], "retired").expect("key"),
         )
         .expect("keyring");
+        let mnpi_now =
+            fmine_runtime::WallClock::now_ns(&fmine_runtime::HostWallClock).expect("clock");
         let mnpi_mac = keyring
             .mint(
                 "tok-mnpi-1",
@@ -380,8 +382,8 @@ mod sa9g_e2e {
                     },
                     Caveat::Scope("internal_read".to_string()),
                     Caveat::MnpiWall("W-EXPL-01".to_string()),
-                    Caveat::IssuedAtNs(1_000),
-                    Caveat::ExpiresAtNs(9_000_000),
+                    Caveat::IssuedAtNs(mnpi_now - 60_000_000_000),
+                    Caveat::ExpiresAtNs(mnpi_now + 3_600_000_000_000),
                 ],
             )
             .expect("mint mnpi macaroon");
