@@ -70,11 +70,12 @@ impl IngestPolicy {
                 detail: "max_batch_admit_samples must be > 0".to_string(),
             });
         }
-        if self.downsample_stride < 2 {
+        if self.downsample_stride < 2 || u32::try_from(self.downsample_stride).is_err() {
             return Err(TelemetryError::InvalidConfig {
                 field: "downsample_stride",
                 detail: format!(
-                    "downsample_stride must be >= 2 for downsampling, got {}",
+                    "downsample_stride must be in 2..={} for downsampling, got {}",
+                    u32::MAX,
                     self.downsample_stride
                 ),
             });

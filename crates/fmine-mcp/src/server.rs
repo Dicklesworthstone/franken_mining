@@ -127,6 +127,50 @@ impl SubprocessFmineExecutor {
         self
     }
 
+    /// Builds the `fmine` subprocess `argv` for a read-only tool call after rejecting forbidden
+    /// caller-supplied override flags (`validate_safe_cli_args`).
+    pub fn build_argv(
+        &self,
+        verb_path: &str,
+        args: &[String],
+        workspace_root: &Path,
+        clearance_token_path: Option<&Path>,
+        token_now_ns: Option<i64>,
+    ) -> Result<Vec<OsString>, Refusal> {
+        validate_safe_cli_args(args)?;
+        let mut argv: Vec<OsString> = vec![
+            OsString::from("--json"),
+            OsString::from("--workspace"),
+            workspace_root.as_os_str().to_os_string(),
+        ];
+        for seg in verb_path.split(' ') {
+            argv.push(OsString::from(seg));
+        }
+        for arg in args {
+            argv.push(OsString::from(arg));
+        }
+        let has_socket = args
+            .iter()
+            .any(|a| a == "--socket" || a.starts_with("--socket="));
+        let is_socket_trace = verb_path == "claim trace" && has_socket;
+        let is_socket_doctor = verb_path == "doctor" && has_socket;
+        if is_socket_trace
+            && let (Some(tok_path), Some(now_ns)) = (clearance_token_path, token_now_ns)
+        {
+            argv.push(OsString::from("--clearance-token"));
+            argv.push(tok_path.as_os_str().to_os_string());
+            argv.push(OsString::from("--now-ns"));
+            argv.push(OsString::from(now_ns.to_string()));
+        }
+        if (is_socket_trace || is_socket_doctor)
+            && let Some(ref fmined) = self.fmined_bin
+        {
+            argv.push(OsString::from("--fmined-bin"));
+            argv.push(fmined.as_os_str().to_os_string());
+        }
+        Ok(argv)
+    }
+
     fn execute_argv(&self, argv: &[OsString]) -> Result<ToolInvocationOutput, Refusal> {
         let piped = run_program(&self.fmine_bin, argv, b"", MAX_JSON_BYTES).map_err(|e| {
             Refusal::new(
@@ -190,34 +234,13 @@ impl ToolExecutor for SubprocessFmineExecutor {
         clearance_token_path: Option<&Path>,
         token_now_ns: Option<i64>,
     ) -> Result<ToolInvocationOutput, Refusal> {
-        validate_safe_cli_args(args)?;
-        let mut argv: Vec<OsString> = vec![
-            OsString::from("--json"),
-            OsString::from("--workspace"),
-            workspace_root.as_os_str().to_os_string(),
-        ];
-        for seg in verb_path.split(' ') {
-            argv.push(OsString::from(seg));
-        }
-        for arg in args {
-            argv.push(OsString::from(arg));
-        }
-        let is_socket_trace = verb_path == "claim trace"
-            && args
-                .iter()
-                .any(|a| a == "--socket" || a.starts_with("--socket="));
-        if is_socket_trace {
-            if let (Some(tok_path), Some(now_ns)) = (clearance_token_path, token_now_ns) {
-                argv.push(OsString::from("--clearance-token"));
-                argv.push(tok_path.as_os_str().to_os_string());
-                argv.push(OsString::from("--now-ns"));
-                argv.push(OsString::from(now_ns.to_string()));
-            }
-            if let Some(ref fmined) = self.fmined_bin {
-                argv.push(OsString::from("--fmined-bin"));
-                argv.push(fmined.as_os_str().to_os_string());
-            }
-        }
+        let argv = self.build_argv(
+            verb_path,
+            args,
+            workspace_root,
+            clearance_token_path,
+            token_now_ns,
+        )?;
         self.execute_argv(&argv)
     }
 }
@@ -1998,4 +2021,59 @@ fn refusal_code_from_envelope(envelope: &JsonValue) -> Option<RefusalCode> {
         .and_then(|r| r.get("code"))
         .and_then(JsonValue::as_str)?;
     parse_refusal_code(code)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn subprocess_executor_forwards_server_fmined_bin_for_doctor_socket_without_clearance_token() {
+        let exec = SubprocessFmineExecutor::new(PathBuf::from("/opt/bin/fmine"))
+            .with_fmined_bin(PathBuf::from("/opt/bin/fmined"));
+        let ws = Path::new("/ws");
+        let tok = Path::new("/run/token.mac");
+
+        let doctor_argv = exec
+            .build_argv(
+                "doctor",
+                &["--socket".into(), "/run/fmined.sock".into()],
+                ws,
+                Some(tok),
+                Some(42),
+            )
+            .expect("doctor socket argv");
+        assert!(doctor_argv.contains(&OsString::from("--fmined-bin")));
+        assert!(doctor_argv.contains(&OsString::from("/opt/bin/fmined")));
+        assert!(
+            !doctor_argv.contains(&OsString::from("--clearance-token")),
+            "doctor must not receive claim-trace clearance flags"
+        );
+
+        let plain_doctor = exec
+            .build_argv("doctor", &[], ws, Some(tok), Some(42))
+            .expect("plain doctor argv");
+        assert!(
+            !plain_doctor.contains(&OsString::from("--fmined-bin")),
+            "plain doctor without --socket must not receive --fmined-bin"
+        );
+
+        // Caller-supplied --fmined-bin stays refused.
+        let err = exec
+            .build_argv(
+                "doctor",
+                &[
+                    "--socket".into(),
+                    "/run/fmined.sock".into(),
+                    "--fmined-bin".into(),
+                    "/bin/sh".into(),
+                ],
+                ws,
+                None,
+                None,
+            )
+            .expect_err("caller --fmined-bin must refuse");
+        assert_eq!(err.code, RefusalCode::OutsidePhysicalDomain109.as_str());
+    }
 }

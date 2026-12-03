@@ -211,7 +211,7 @@ fn escape_md_cell(s: &str) -> String {
     sanitize_inline(s).replace('|', "\\|")
 }
 
-fn escape_json_str(s: &str) -> String {
+pub(crate) fn escape_json_str(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
         match ch {

@@ -407,6 +407,7 @@ fn cli_report_public_synthetic_is_byte_identical_and_enforces_guards() {
         json.contains("\"schema\":\"fmine.report-public-m0.v1\""),
         "{json}"
     );
+    assert!(json.contains("\"suppressed_claim_count\":0"), "{json}");
     assert!(
         json.contains("\"reserve_disclosure_claim\":false"),
         "{json}"
@@ -423,6 +424,10 @@ fn cli_report_public_synthetic_is_byte_identical_and_enforces_guards() {
         .expect("rendered_markdown");
     assert!(md.contains("# M0 Public-Lane Assurance Report"));
     assert!(md.contains(REPORT_NO_CLAIM_BANNER));
+    assert!(
+        !md.contains("numeric value is suppressed"),
+        "exact ledger counts must stay visible: {md}"
+    );
 
     // Planted negative 1: --synthetic + --through refuses at parse.
     let bad: Vec<String> = ["report", "public", "--synthetic", "--through", "2026Q2"]

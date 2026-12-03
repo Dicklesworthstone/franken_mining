@@ -425,6 +425,7 @@ fn test_doctor_live_socket_probes_running_degraded_and_unreachable_daemon() {
 
     let mut cfg = NodeConfig::new("site-doctor-01", Role::Site, ws.join("node-data")).expect("cfg");
     cfg.cells = vec!["CELL-SITE-DOC".to_string()];
+    cfg.peers = vec!["peer-west".to_string()];
     cfg.socket_path = sock_path.clone();
 
     let mut node = FminedNode::boot(cfg, 1_000).expect("boot");
@@ -441,12 +442,38 @@ fn test_doctor_live_socket_probes_running_degraded_and_unreachable_daemon() {
         &["--socket".into(), sock_path.to_string_lossy().into_owned()],
     );
     assert_eq!(live_code, 0, "live doctor failed: {live_out}");
+    assert!(
+        !live_out.trim().contains('\n'),
+        "single-line NDJSON: {live_out}"
+    );
+    fmine_io::omf::json::parse(live_out.as_bytes()).expect("live doctor output must be valid JSON");
     assert!(live_out.contains("\"healthy\":true"), "{live_out}");
     assert!(live_out.contains("\"findings_count\":0"), "{live_out}");
     assert!(live_out.contains("\"reachable\":true"), "{live_out}");
     assert!(live_out.contains("\"vver_sha256\":\""), "{live_out}");
     assert!(live_out.contains("\"CELL-SITE-DOC\""), "{live_out}");
     assert!(live_out.contains("\"telemetry_status\":"), "{live_out}");
+
+    // 1b. Escalate peer-west session past restart intensity -> stale peer reported even while running!
+    {
+        let mut locked = shared.lock().expect("lock node");
+        let peer_child = Child::keyed(RegionKind::PeerSession, "peer-west");
+        for i in 0..=RESTARTS {
+            let _ = locked.report_failure(&peer_child, 50_000 + (i as u64 + 1) * 1_000);
+        }
+    }
+    let (stale_out, stale_code) = run_doctor(
+        ws,
+        &["--socket".into(), sock_path.to_string_lossy().into_owned()],
+    );
+    assert_eq!(stale_code, 0);
+    fmine_io::omf::json::parse(stale_out.as_bytes()).expect("stale output must be valid JSON");
+    assert!(stale_out.contains("\"healthy\":false"), "{stale_out}");
+    assert!(stale_out.contains("\"mode\":\"running\""), "{stale_out}");
+    assert!(
+        stale_out.contains("stale peer(s): peer-west"),
+        "{stale_out}"
+    );
 
     // 2. Escalate writer past restart intensity -> ReadOnly (exit 4) while socket stays live.
     {
@@ -461,6 +488,7 @@ fn test_doctor_live_socket_probes_running_degraded_and_unreachable_daemon() {
         &["--socket".into(), sock_path.to_string_lossy().into_owned()],
     );
     assert_eq!(deg_code, 0);
+    fmine_io::omf::json::parse(deg_out.as_bytes()).expect("degraded output must be valid JSON");
     assert!(deg_out.contains("\"healthy\":false"), "{deg_out}");
     assert!(deg_out.contains("\"reachable\":true"), "{deg_out}");
     assert!(
@@ -485,6 +513,7 @@ fn test_doctor_live_socket_probes_running_degraded_and_unreachable_daemon() {
         ],
     );
     assert_eq!(down_code, 0);
+    fmine_io::omf::json::parse(down_out.as_bytes()).expect("down output must be valid JSON");
     assert!(down_out.contains("\"healthy\":false"), "{down_out}");
     assert!(down_out.contains("\"reachable\":false"), "{down_out}");
     assert!(down_out.contains("unreachable"), "{down_out}");
@@ -496,4 +525,99 @@ fn test_doctor_live_socket_probes_running_degraded_and_unreachable_daemon() {
         usage_out.contains("--fmined-bin requires --socket"),
         "{usage_out}"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn test_doctor_daemon_ipc_rejects_malformed_multiline_and_error_envelopes() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let guard = build_clean_temp_workspace("ipc_malformed");
+    let ws = &guard.0;
+    let fake_sock = ws.join("dummy.sock");
+
+    let write_stub = |name: &str, body: &str| -> PathBuf {
+        let p = ws.join(name);
+        fs::write(&p, body).expect("write stub");
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).expect("chmod");
+        p
+    };
+
+    // 1. Malformed JSON ({not json}) must NOT corrupt outer doctor JSON envelope.
+    let bad_json = write_stub("bad_json.sh", "#!/bin/sh\nprintf '{not valid json}\\n'\n");
+    let (out1, code1) = run_doctor(
+        ws,
+        &[
+            "--socket".into(),
+            fake_sock.to_string_lossy().into_owned(),
+            "--fmined-bin".into(),
+            bad_json.to_string_lossy().into_owned(),
+        ],
+    );
+    assert_eq!(code1, 0, "{out1}");
+    assert!(
+        !out1.trim().contains('\n'),
+        "must remain single-line NDJSON: {out1}"
+    );
+    fmine_io::omf::json::parse(out1.as_bytes()).expect("outer envelope must be valid JSON");
+    assert!(out1.contains("\"healthy\":false"), "{out1}");
+    assert!(out1.contains("\"reachable\":false"), "{out1}");
+    assert!(out1.contains("invalid JSON"), "{out1}");
+
+    // 2. Multi-line JSON must be rejected before splicing into NDJSON envelope.
+    let multi = write_stub(
+        "multi_json.sh",
+        "#!/bin/sh\nprintf '{\"ok\":true}\\n{\"extra\":1}\\n'\n",
+    );
+    let (out2, code2) = run_doctor(
+        ws,
+        &[
+            "--socket".into(),
+            fake_sock.to_string_lossy().into_owned(),
+            "--fmined-bin".into(),
+            multi.to_string_lossy().into_owned(),
+        ],
+    );
+    assert_eq!(code2, 0, "{out2}");
+    assert!(
+        !out2.trim().contains('\n'),
+        "must remain single-line NDJSON: {out2}"
+    );
+    fmine_io::omf::json::parse(out2.as_bytes()).expect("outer envelope must be valid JSON");
+    assert!(out2.contains("\"healthy\":false"), "{out2}");
+    assert!(out2.contains("multi-line"), "{out2}");
+
+    // 3. Running status + {"ok":false} on version_vector/telemetry_status must flag unhealthy!
+    let err_sub = write_stub(
+        "err_sub.sh",
+        concat!(
+            "#!/bin/sh\n",
+            "req=$(cat)\n",
+            "case \"$req\" in\n",
+            "  *telemetry_status*) printf '{\"ok\":false,\"exit_code\":3,\"code\":\"FMINE-REF-208\",\"error\":\"telemetry fault\"}\\n' ;;\n",
+            "  *version_vector*) printf '{\"ok\":false,\"exit_code\":3,\"code\":\"FMINE-REF-207\",\"error\":\"cap exceeded\"}\\n' ;;\n",
+            "  *status*) printf '{\"ok\":true,\"exit_code\":0,\"status\":{\"mode\":\"running\",\"stale_peers\":[],\"open_obligations_count\":2}}\\n' ;;\n",
+            "esac\n",
+        ),
+    );
+    let (out3, code3) = run_doctor(
+        ws,
+        &[
+            "--socket".into(),
+            fake_sock.to_string_lossy().into_owned(),
+            "--fmined-bin".into(),
+            err_sub.to_string_lossy().into_owned(),
+        ],
+    );
+    assert_eq!(code3, 0, "{out3}");
+    assert!(
+        !out3.trim().contains('\n'),
+        "must remain single-line NDJSON: {out3}"
+    );
+    fmine_io::omf::json::parse(out3.as_bytes()).expect("outer envelope must be valid JSON");
+    assert!(out3.contains("\"healthy\":false"), "{out3}");
+    assert!(out3.contains("\"reachable\":true"), "{out3}");
+    assert!(out3.contains("2 open durable obligation(s)"), "{out3}");
+    assert!(out3.contains("version_vector returned error"), "{out3}");
+    assert!(out3.contains("telemetry_status returned error"), "{out3}");
 }

@@ -24,9 +24,9 @@ use crate::{
 pub fn build_m0_report_spec(report: &PublicAssuranceReport) -> Result<ReportSpec, Refusal> {
     let public = Confidentiality::public();
     let mut anchors: Vec<ReportAnchorRef> = Vec::with_capacity(report.sources.len().max(1));
-    let mut primary_source_anchor: Option<SourceAnchor> = None;
+    let mut source_anchors: Vec<SourceAnchor> = Vec::with_capacity(report.sources.len().max(1));
 
-    for (idx, src) in report.sources.iter().enumerate() {
+    for src in &report.sources {
         let sha = Digest32(src.workbook.sha256);
         let sha_hex = sha.to_hex();
         let locator = format!(
@@ -36,23 +36,30 @@ pub fn build_m0_report_spec(report: &PublicAssuranceReport) -> Result<ReportSpec
             src.census.numeric_cells,
             src.census.visible_sheets
         );
-        if primary_source_anchor.is_none() {
-            primary_source_anchor = Some(SourceAnchor::new(&src.file_name, sha.0, &locator));
-        }
+        // Content-derived anchor_id keeps rendered Markdown and claim_ids invariant to input order.
+        let anchor_id = format!(
+            "anc_{}_{}_{}",
+            src.quarter,
+            src.kind.as_str(),
+            &sha_hex[..12]
+        );
+        source_anchors.push(SourceAnchor::new(&src.file_name, sha.0, &locator));
         anchors.push(ReportAnchorRef {
             label: src.file_name.clone(),
-            anchor_id: format!("anc_{}_{:02}", src.quarter, idx + 1),
+            anchor_id,
             sha256_hex: sha_hex,
             locator,
         });
     }
-    let fallback_anchor = primary_source_anchor.unwrap_or_else(|| {
-        SourceAnchor::new(
+    source_anchors.sort();
+    source_anchors.dedup();
+    if source_anchors.is_empty() {
+        source_anchors.push(SourceAnchor::new(
             format!("m0:{}:state_root", report.issuer),
             report.ledger_anchor.state_root.0,
             report.ledger_anchor.anchor_id().to_string(),
-        )
-    });
+        ));
+    }
     if anchors.is_empty() {
         anchors.push(ReportAnchorRef {
             label: format!("m0-{}", report.issuer),
@@ -69,11 +76,9 @@ pub fn build_m0_report_spec(report: &PublicAssuranceReport) -> Result<ReportSpec
         determinism_class: "Exact".to_string(),
     }];
 
-    let mk_entry = |key: &str,
-                    count: usize,
-                    unit: &str,
-                    state: KnowledgeState|
-     -> Result<ReportClaimEntry, Refusal> {
+    // All seven summary ledger counts are exact derived integers (KnowledgeState::Known), so
+    // G-EXEC never suppresses discrepancy or undecidable counts from executive or evidence tables.
+    let mk_entry = |key: &str, count: usize, unit: &str| -> Result<ReportClaimEntry, Refusal> {
         let val = count.to_string();
         let claim = Claim::new(
             key,
@@ -84,11 +89,11 @@ pub fn build_m0_report_spec(report: &PublicAssuranceReport) -> Result<ReportSpec
             AdditivityClass::ExtensiveAdditive,
             EvidenceClass::Derived,
             EpistemicStatus::KnownKnown,
-            state,
+            KnowledgeState::Known,
             public.clone(),
             Vec::new(),
             Vec::new(),
-            vec![fallback_anchor.clone()],
+            source_anchors.clone(),
         );
         ReportClaimEntry::from_claim(
             &ClaimRenderInput {
@@ -115,51 +120,36 @@ pub fn build_m0_report_spec(report: &PublicAssuranceReport) -> Result<ReportSpec
             &format!("{}.m0.aisc_instances_total", report.issuer),
             n_total,
             "identity instances",
-            KnowledgeState::Known,
         )?,
         mk_entry(
             &format!("{}.m0.aisc_state_i_consistent", report.issuer),
             n_i,
             "state (i) consistent",
-            KnowledgeState::Known,
         )?,
         mk_entry(
             &format!("{}.m0.aisc_state_ii_explained", report.issuer),
             n_ii,
             "state (ii) explained",
-            KnowledgeState::Known,
         )?,
         mk_entry(
             &format!("{}.m0.aisc_state_iii_discrepancy", report.issuer),
             n_iii,
             "state (iii) issuer discrepancies",
-            if n_iii > 0 {
-                KnowledgeState::Conflicted
-            } else {
-                KnowledgeState::Known
-            },
         )?,
         mk_entry(
             &format!("{}.m0.aisc_state_iv_undecidable", report.issuer),
             n_iv,
             "state (iv) undecidable",
-            if n_iv > 0 {
-                KnowledgeState::Indeterminate
-            } else {
-                KnowledgeState::Known
-            },
         )?,
         mk_entry(
             &format!("{}.m0.aisc_state_v_refused", report.issuer),
             n_v,
             "state (v) refused",
-            KnowledgeState::Known,
         )?,
         mk_entry(
             &format!("{}.m0.aisc_not_published", report.issuer),
             n_np,
             "not-published (np)",
-            KnowledgeState::Known,
         )?,
     ];
 
@@ -192,8 +182,11 @@ pub fn build_m0_report_spec(report: &PublicAssuranceReport) -> Result<ReportSpec
         ),
     };
 
-    let notes = vec![
+    let mut notes = vec![
         format!("Verified sources: {} workbooks", report.sources.len()),
+        format!(
+            "Five-state ledger tally: (i) consistent={n_i}, (ii) explained={n_ii}, (iii) issuer discrepancies={n_iii}, (iv) undecidable={n_iv}, (v) refused={n_v}, not-published={n_np}"
+        ),
         format!(
             "Visible AISC tables: {}; relaxation-only checks: {}",
             report.aisc_tables,
@@ -205,6 +198,11 @@ pub fn build_m0_report_spec(report: &PublicAssuranceReport) -> Result<ReportSpec
             report.mine_ledger.infeasible.len()
         ),
     ];
+    if n_iii > 0 || n_iv > 0 || n_v > 0 {
+        notes.push(format!(
+            "Attention: {n_iii} state (iii) issuer discrepancy instance(s), {n_iv} state (iv) undecidable instance(s), and {n_v} state (v) refused instance(s) remain visible above and are never suppressed or excluded."
+        ));
+    }
 
     Ok(ReportSpec {
         title: format!("M0 Public-Lane Assurance Report ({})", report.issuer),
@@ -236,21 +234,7 @@ pub fn render_public_m0_report(report: &PublicAssuranceReport) -> Result<Rendere
 #[must_use]
 pub fn render_public_m0_payload_json(rendered: &RenderedReport) -> String {
     let meta = crate::render_report_metadata_json(rendered);
-    let mut md = String::with_capacity(rendered.markdown.len() + 16);
-    for ch in rendered.markdown.chars() {
-        match ch {
-            '"' => md.push_str("\\\""),
-            '\\' => md.push_str("\\\\"),
-            '\n' => md.push_str("\\n"),
-            '\r' => md.push_str("\\r"),
-            '\t' => md.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                use std::fmt::Write as _;
-                let _ = write!(md, "\\u{:04x}", c as u32);
-            }
-            c => md.push(c),
-        }
-    }
+    let md = crate::escape_json_str(&rendered.markdown);
     format!(
         "{{\"schema\":\"fmine.report-public-m0.v1\",\"metadata\":{meta},\"markdown\":\"{md}\"}}"
     )
@@ -267,12 +251,41 @@ mod tests {
     #[test]
     fn synthetic_public_m0_report_renders_byte_identically_and_rejects_tamper() {
         let assurance = run_synthetic_assurance(&[]).expect("synthetic assurance");
+        let n_iii = assurance.count_state("iii");
+        let n_iv = assurance.count_state("iv");
+        assert!(
+            n_iii > 0 && n_iv > 0,
+            "synthetic fixture must exercise state (iii) and (iv) counts"
+        );
+
         let r1 = render_public_m0_report(&assurance).expect("first render");
         let r2 = render_public_m0_report(&assurance).expect("second render");
         assert_eq!(r1.markdown, r2.markdown);
         assert_eq!(r1.markdown_sha256, r2.markdown_sha256);
         assert_eq!(r1.markdown_blake3, r2.markdown_blake3);
         assert_eq!(r1.canonical_inputs_digest, r2.canonical_inputs_digest);
+        assert_eq!(
+            r1.suppressed_claim_count, 0,
+            "exact ledger count Claims must never be G-EXEC suppressed: {}",
+            r1.markdown
+        );
+        assert!(
+            !r1.markdown.contains("numeric value is suppressed"),
+            "discrepancy and undecidable counts must remain visible: {}",
+            r1.markdown
+        );
+        assert!(
+            r1.markdown
+                .contains(&format!("{n_iii} state (iii) issuer discrepancies")),
+            "{}",
+            r1.markdown
+        );
+        assert!(
+            r1.markdown
+                .contains(&format!("{n_iv} state (iv) undecidable")),
+            "{}",
+            r1.markdown
+        );
         assert!(r1.markdown.contains(REPORT_NO_CLAIM_BANNER));
         assert!(
             r1.markdown
@@ -283,8 +296,34 @@ mod tests {
         assert!(!r1.authority_flags.geotechnical_signoff());
         assert!(!r1.authority_flags.regulatory_compliance_claim());
 
+        // Every verified workbook must appear in anchors AND on the aggregate Claims.
+        assert_eq!(r1.anchor_count, assurance.sources.len());
+        let spec = build_m0_report_spec(&assurance).expect("spec");
+        assert_eq!(spec.anchors.len(), assurance.sources.len());
+        for src in &assurance.sources {
+            assert!(
+                r1.markdown.contains(&src.file_name),
+                "missing workbook {} in rendered markdown",
+                src.file_name
+            );
+        }
+
+        // Permuting `assurance.sources` must produce byte-identical Markdown and digests (BD-124).
+        let mut permuted = assurance.clone();
+        assert!(
+            permuted.sources.len() >= 2,
+            "synthetic assurance should carry >=2 sources for permutation check"
+        );
+        permuted.sources.reverse();
+        let r_perm = render_public_m0_report(&permuted).expect("permuted render");
+        assert_eq!(r1.markdown, r_perm.markdown);
+        assert_eq!(r1.markdown_sha256, r_perm.markdown_sha256);
+        assert_eq!(r1.markdown_blake3, r_perm.markdown_blake3);
+        assert_eq!(r1.canonical_inputs_digest, r_perm.canonical_inputs_digest);
+
         let meta = render_report_metadata_json(&r1);
         assert!(meta.contains("\"reserve_disclosure_claim\":false"));
+        assert!(meta.contains("\"suppressed_claim_count\":0"));
 
         // Planted negative: single-byte tamper must refuse with FMINE-REF-505.
         let mut tampered = r1;

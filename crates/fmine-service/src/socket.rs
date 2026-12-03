@@ -243,16 +243,22 @@ impl FminedServer {
                 false,
             ),
             "status" => (
-                format!(
-                    "{{\"ok\":true,\"exit_code\":0,\"status\":{}}}",
-                    node.status_json()
+                cap_ipc_line(
+                    "status",
+                    format!(
+                        "{{\"ok\":true,\"exit_code\":0,\"status\":{}}}",
+                        node.status_json()
+                    ),
                 ),
                 false,
             ),
             "leases" => (
-                format!(
-                    "{{\"ok\":true,\"exit_code\":0,\"leases\":{}}}",
-                    node.leases_json()
+                cap_ipc_line(
+                    "leases",
+                    format!(
+                        "{{\"ok\":true,\"exit_code\":0,\"leases\":{}}}",
+                        node.leases_json()
+                    ),
                 ),
                 false,
             ),
@@ -260,25 +266,15 @@ impl FminedServer {
                 let contact_ns = HostWallClock.now_ns().unwrap_or(0);
                 let vv_json = node.version_vector_json(contact_ns);
                 let out = format!("{{\"ok\":true,\"exit_code\":0,\"version_vector\":{vv_json}}}");
-                if out.len() > MAX_IPC_LINE_BYTES {
-                    (
-                        error_json(
-                            3,
-                            "FMINE-REF-207",
-                            &format!(
-                                "version_vector response exceeds {MAX_IPC_LINE_BYTES} byte IPC cap"
-                            ),
-                        ),
-                        false,
-                    )
-                } else {
-                    (out, false)
-                }
+                (cap_ipc_line("version_vector", out), false)
             }
             "telemetry_status" => (
-                format!(
-                    "{{\"ok\":true,\"exit_code\":0,\"telemetry\":{}}}",
-                    node.telemetry_status_json()
+                cap_ipc_line(
+                    "telemetry_status",
+                    format!(
+                        "{{\"ok\":true,\"exit_code\":0,\"telemetry\":{}}}",
+                        node.telemetry_status_json()
+                    ),
                 ),
                 false,
             ),
@@ -391,6 +387,20 @@ impl FminedClient {
             detail: "IPC response is not valid UTF-8".to_string(),
         })?;
         Ok(text.trim_end_matches(&['\r', '\n'][..]).to_string())
+    }
+}
+
+fn cap_ipc_line(op: &str, out: String) -> String {
+    // Account for the trailing '\n' written by FminedServer so FminedClient::send_request
+    // never rejects a server-capped line as exceeding MAX_IPC_LINE_BYTES.
+    if out.len().saturating_add(1) > MAX_IPC_LINE_BYTES {
+        error_json(
+            3,
+            "FMINE-REF-207",
+            &format!("{op} response exceeds {MAX_IPC_LINE_BYTES} byte IPC cap"),
+        )
+    } else {
+        out
     }
 }
 

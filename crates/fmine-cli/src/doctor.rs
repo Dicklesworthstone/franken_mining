@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 
 use fmine_core::hash::sha256;
 use fmine_evidence::{Refusal, RefusalCode};
+use fmine_io::omf::json::{Json, parse as parse_json};
 use fmine_ledger::verify::verify_segment;
 use fmine_public::sources::{load_issuer_profile, read_workbook_source, registered_issuers};
 use fmine_registry::RegistryCatalog;
@@ -145,7 +146,7 @@ pub fn parse(words: &[String]) -> Result<Command, String> {
                 i += 1;
                 let value = words
                     .get(i)
-                    .filter(|v| !v.is_empty() && !v.starts_with("--"))
+                    .filter(|v| !v.trim().is_empty() && !v.starts_with("--"))
                     .ok_or("missing value for --socket")?;
                 if cmd.socket.replace(PathBuf::from(value)).is_some() {
                     return Err("--socket may be supplied only once".to_string());
@@ -155,7 +156,7 @@ pub fn parse(words: &[String]) -> Result<Command, String> {
                 i += 1;
                 let value = words
                     .get(i)
-                    .filter(|v| !v.is_empty() && !v.starts_with("--"))
+                    .filter(|v| !v.trim().is_empty() && !v.starts_with("--"))
                     .ok_or("missing value for --fmined-bin")?;
                 if cmd.fmined_bin.replace(PathBuf::from(value)).is_some() {
                     return Err("--fmined-bin may be supplied only once".to_string());
@@ -926,7 +927,11 @@ fn diagnose_runtime(
     )
 }
 
-fn send_daemon_ipc(helper_bin: &Path, socket: &Path, request: &str) -> Result<String, String> {
+fn send_daemon_ipc(
+    helper_bin: &Path,
+    socket: &Path,
+    request: &str,
+) -> Result<(String, Json), String> {
     let argv = [
         std::ffi::OsString::from("--ipc-send"),
         socket.as_os_str().to_os_string(),
@@ -954,10 +959,31 @@ fn send_daemon_ipc(helper_bin: &Path, socket: &Path, request: &str) -> Result<St
     let text = std::str::from_utf8(&piped.output.stdout)
         .map_err(|_| "fmined returned non-UTF-8 response".to_string())?;
     let trimmed = text.trim();
-    if !(trimmed.starts_with('{') && trimmed.ends_with('}')) {
-        return Err("fmined returned malformed non-object JSON".to_string());
+    if trimmed.contains('\n') || trimmed.contains('\r') {
+        return Err("fmined returned multi-line non-NDJSON response".to_string());
     }
-    Ok(trimmed.to_string())
+    let parsed =
+        parse_json(trimmed.as_bytes()).map_err(|e| format!("fmined returned invalid JSON: {e}"))?;
+    if !matches!(parsed, Json::Object(_)) {
+        return Err("fmined returned non-object JSON".to_string());
+    }
+    Ok((trimmed.to_string(), parsed))
+}
+
+fn ipc_reply_error(parsed: &Json) -> Option<String> {
+    let ok = parsed.get("ok").and_then(Json::as_bool);
+    let exit_code = parsed.get("exit_code").and_then(Json::u64);
+    if ok == Some(true) && exit_code == Some(0) {
+        return None;
+    }
+    let detail = parsed
+        .get("error")
+        .and_then(Json::as_str)
+        .unwrap_or("unspecified IPC error");
+    Some(match exit_code {
+        Some(code) => format!("exit {code}: {detail}"),
+        None => detail.to_string(),
+    })
 }
 
 fn diagnose_daemon(cmd: &Command, workspace_root: &Path, findings: &mut Vec<String>) -> String {
@@ -967,31 +993,76 @@ fn diagnose_daemon(cmd: &Command, workspace_root: &Path, findings: &mut Vec<Stri
     let resolved = resolve_input_path(raw, workspace_root);
     let helper_bin = resolve_fmined_bin(cmd.fmined_bin.as_deref());
     let sock_escaped = escape_json(&raw.to_string_lossy());
-    let status_json = match send_daemon_ipc(&helper_bin, &resolved, "{\"op\":\"status\"}\n") {
-        Ok(reply) => reply,
-        Err(err) => {
-            findings.push(format!("daemon:{}: unreachable ({err})", raw.display()));
-            return format!(
-                "{{\"reachable\":false,\"socket\":\"{sock_escaped}\",\"error\":\"{}\"}}",
-                escape_json(&err)
-            );
-        }
-    };
-    if status_json.contains("\"mode\":\"read_only_degraded\"")
-        || status_json.contains("\"exit_code\":4")
-    {
+    let (status_json, status_val) =
+        match send_daemon_ipc(&helper_bin, &resolved, "{\"op\":\"status\"}\n") {
+            Ok(reply) => reply,
+            Err(err) => {
+                findings.push(format!("daemon:{}: unreachable ({err})", raw.display()));
+                return format!(
+                    "{{\"reachable\":false,\"socket\":\"{sock_escaped}\",\"error\":\"{}\"}}",
+                    escape_json(&err)
+                );
+            }
+        };
+    let status_ok = status_val.get("ok").and_then(Json::as_bool) == Some(true);
+    let status_exit = status_val.get("exit_code").and_then(Json::u64);
+    let status_obj = status_val.get("status");
+    let mode = status_obj
+        .and_then(|obj| obj.get("mode"))
+        .and_then(Json::as_str);
+    if mode == Some("read_only_degraded") || status_exit == Some(4) {
         findings.push(format!(
             "daemon:{}: degraded read-only mode (exit 4); verify segment chains before restart",
             raw.display()
         ));
-    } else if status_json.contains("\"mode\":\"stopped\"")
-        || status_json.contains("\"ok\":false")
-        || !status_json.contains("\"mode\":\"running\"")
+    } else if !status_ok || status_exit != Some(0) || mode != Some("running") {
+        let reason = status_val
+            .get("error")
+            .and_then(Json::as_str)
+            .or(mode)
+            .unwrap_or("unknown");
+        findings.push(format!(
+            "daemon:{}: daemon not running ({reason})",
+            raw.display()
+        ));
+    }
+    if let Some(stale) = status_obj
+        .and_then(|obj| obj.get("stale_peers"))
+        .and_then(Json::as_array)
+        && !stale.is_empty()
     {
-        findings.push(format!("daemon:{}: daemon not running", raw.display()));
+        let names: Vec<&str> = stale.iter().filter_map(Json::as_str).collect();
+        let summary = if names.is_empty() {
+            format!("{} peer(s)", stale.len())
+        } else {
+            names.join(", ")
+        };
+        findings.push(format!(
+            "daemon:{}: {} stale peer(s): {summary}",
+            raw.display(),
+            stale.len()
+        ));
+    }
+    if let Some(open_obs) = status_obj
+        .and_then(|obj| obj.get("open_obligations_count"))
+        .and_then(Json::u64)
+        && open_obs > 0
+    {
+        findings.push(format!(
+            "daemon:{}: {open_obs} open durable obligation(s) (PO-BED-5)",
+            raw.display()
+        ));
     }
     let vv_json = match send_daemon_ipc(&helper_bin, &resolved, "{\"op\":\"version_vector\"}\n") {
-        Ok(reply) => reply,
+        Ok((reply, parsed)) => {
+            if let Some(err) = ipc_reply_error(&parsed) {
+                findings.push(format!(
+                    "daemon:{}: version_vector returned error ({err})",
+                    raw.display()
+                ));
+            }
+            reply
+        }
         Err(err) => {
             findings.push(format!(
                 "daemon:{}: version_vector probe failed ({err})",
@@ -1002,7 +1073,15 @@ fn diagnose_daemon(cmd: &Command, workspace_root: &Path, findings: &mut Vec<Stri
     };
     let tel_json = match send_daemon_ipc(&helper_bin, &resolved, "{\"op\":\"telemetry_status\"}\n")
     {
-        Ok(reply) => reply,
+        Ok((reply, parsed)) => {
+            if let Some(err) = ipc_reply_error(&parsed) {
+                findings.push(format!(
+                    "daemon:{}: telemetry_status returned error ({err})",
+                    raw.display()
+                ));
+            }
+            reply
+        }
         Err(err) => {
             findings.push(format!(
                 "daemon:{}: telemetry_status probe failed ({err})",

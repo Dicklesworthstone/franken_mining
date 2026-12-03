@@ -59,7 +59,7 @@ pub struct TelemetrySample {
 impl TelemetrySample {
     /// Validate fixed-point scale bounds.
     pub fn validate(&self) -> Result<(), TelemetryError> {
-        if self.scale_exp10.abs() > MAX_ABS_SCALE_EXP10 {
+        if !(-MAX_ABS_SCALE_EXP10..=MAX_ABS_SCALE_EXP10).contains(&self.scale_exp10) {
             return Err(TelemetryError::InvalidConfig {
                 field: "scale_exp10",
                 detail: format!(
@@ -208,7 +208,7 @@ impl TelemetrySegment {
                     ),
                 });
             }
-            if col.scale_exp10.abs() > MAX_ABS_SCALE_EXP10 {
+            if !(-MAX_ABS_SCALE_EXP10..=MAX_ABS_SCALE_EXP10).contains(&col.scale_exp10) {
                 return Err(TelemetryError::InvalidConfig {
                     field: "scale_exp10",
                     detail: format!(
