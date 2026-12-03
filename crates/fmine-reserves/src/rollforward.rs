@@ -491,3 +491,451 @@ const fn factorial(n: usize) -> i128 {
         _ => 1,
     }
 }
+
+/// Declarative TOML schema identifier for `fmine reserves rollforward --worksheet <path>`.
+pub const ROLLFORWARD_WORKSHEET_SCHEMA: &str = "fmine.reserves-rollforward.v1";
+
+/// Verified output of evaluating a declarative reserve roll-forward TOML worksheet (`PO-HALL-2`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RollForwardWorksheetReport {
+    pub reconciliation: StatementReconciliation,
+    pub shapley_drivers: Vec<RollForwardDriver>,
+    pub replacement_net: Option<ExactRatio>,
+    pub replacement_gross: Option<ExactRatio>,
+    pub json: String,
+    pub markdown: String,
+}
+
+impl RollForwardWorksheetReport {
+    /// Hard-wired `false` (`INV-002`, `G-HALL-1`): never emits a reserve disclosure claim.
+    #[must_use]
+    pub const fn reserve_disclosure_claim(&self) -> bool {
+        crate::RESERVE_DISCLOSURE_CLAIM
+    }
+}
+
+fn parse_driver_kind(field: &str, raw: &str) -> Result<RollForwardDriverKind, ReservesError> {
+    match raw {
+        "depletion" => Ok(RollForwardDriverKind::Depletion),
+        "model_update" => Ok(RollForwardDriverKind::ModelUpdate),
+        "price_deck_and_cost" => Ok(RollForwardDriverKind::PriceDeckAndCost),
+        "cutoff_change" => Ok(RollForwardDriverKind::CutoffChange),
+        "class_conversion" => Ok(RollForwardDriverKind::ClassConversion),
+        "acquisition_divestment" => Ok(RollForwardDriverKind::AcquisitionDivestment),
+        "ownership_change" => Ok(RollForwardDriverKind::OwnershipChange),
+        other => Err(ReservesError::invalid(
+            field,
+            format!("unsupported roll-forward driver kind '{other}'"),
+        )),
+    }
+}
+
+/// Evaluates a strict-TOML reserve roll-forward worksheet (`PO-HALL-2`, `G-HALL-3`, `INV-002`,
+/// `INV-005`), running exact `CompetentPersonAct` coverage checks, optional multi-factor Shapley
+/// attribution (`1 <= k <= 4`), zero-plug exact statement reconciliation, and reserve-replacement
+/// ratios.
+pub fn evaluate_rollforward_worksheet(
+    toml_text: &str,
+) -> Result<RollForwardWorksheetReport, ReservesError> {
+    use std::fmt::Write as _;
+
+    use fmine_claim::Confidentiality;
+    use fmine_registry::toml_subset::parse_subset;
+
+    use crate::register::{
+        Item22Treatment, ProcessInventoryInclusion, QpRelationship, ResourceInclusion,
+        SnapshotTriple, WORKSHEET_NO_CLAIM, check_allowed_fields, check_allowed_tables,
+        escape_json, opt_str, parse_cp_acts_from_doc, parse_date_ymd, parse_digest32_hex,
+        parse_exact_ratio, parse_metal_unit, parse_process_inventory, parse_statement_kind,
+        parse_statement_row, req_int, req_str, verify_statement_cp_coverage,
+    };
+
+    let doc = parse_subset(toml_text)
+        .map_err(|e| ReservesError::invalid("worksheet.toml", e.to_string()))?;
+    check_allowed_fields(
+        "rollforward.top",
+        &doc.top,
+        &[
+            "schema",
+            "deposit_id",
+            "kind",
+            "metal",
+            "unit",
+            "process_inventory",
+            "opening_id",
+            "opening_date",
+            "opening_price_deck",
+            "opening_ownership_share",
+            "opening_evidence_cut",
+            "opening_spec_hash",
+            "opening_projection_receipt",
+            "opening_cp_acts",
+            "closing_id",
+            "closing_date",
+            "closing_price_deck",
+            "closing_ownership_share",
+            "closing_evidence_cut",
+            "closing_spec_hash",
+            "closing_projection_receipt",
+            "closing_cp_acts",
+        ],
+    )?;
+    check_allowed_tables(
+        &doc,
+        &[
+            "cp_act",
+            "cp_decision",
+            "opening_row",
+            "closing_row",
+            "driver",
+            "factor",
+            "lattice",
+        ],
+    )?;
+
+    let schema = req_str(&doc.top, "rollforward.top", "schema")?;
+    if schema != ROLLFORWARD_WORKSHEET_SCHEMA {
+        return Err(ReservesError::invalid(
+            "rollforward.schema",
+            format!("expected schema '{ROLLFORWARD_WORKSHEET_SCHEMA}', got '{schema}'"),
+        ));
+    }
+
+    let deposit_id = req_str(&doc.top, "rollforward.top", "deposit_id")?;
+    let kind = parse_statement_kind(
+        "rollforward.kind",
+        req_str(&doc.top, "rollforward.top", "kind")?,
+    )?;
+    let metal = req_str(&doc.top, "rollforward.top", "metal")?;
+    let unit = parse_metal_unit(
+        "rollforward.unit",
+        req_str(&doc.top, "rollforward.top", "unit")?,
+    )?;
+    let process_inventory = match opt_str(&doc.top, "rollforward.top", "process_inventory")? {
+        Some(raw) => parse_process_inventory("rollforward.process_inventory", raw)?,
+        None => ProcessInventoryInclusion::Excluded,
+    };
+
+    let cp_acts = parse_cp_acts_from_doc(&doc, deposit_id)?;
+    let default_cp_ids: Vec<String> = cp_acts.keys().cloned().collect();
+    let parse_cp_id_list = |key: &str| -> Result<Vec<String>, ReservesError> {
+        match opt_str(&doc.top, "rollforward.top", key)? {
+            Some(raw) => Ok(raw
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect()),
+            None => Ok(default_cp_ids.clone()),
+        }
+    };
+
+    let mut opening_rows = Vec::new();
+    for row in doc.rows_of("opening_row") {
+        opening_rows.push(parse_statement_row(
+            row,
+            "opening_row",
+            Some(metal),
+            Some(unit),
+            Vec::new(),
+        )?);
+    }
+    let mut closing_rows = Vec::new();
+    for row in doc.rows_of("closing_row") {
+        closing_rows.push(parse_statement_row(
+            row,
+            "closing_row",
+            Some(metal),
+            Some(unit),
+            Vec::new(),
+        )?);
+    }
+
+    let opening_share = match opt_str(&doc.top, "rollforward.top", "opening_ownership_share")? {
+        Some(s) => parse_exact_ratio("opening_ownership_share", s)?,
+        None => ExactRatio::one(),
+    };
+    let closing_share = match opt_str(&doc.top, "rollforward.top", "closing_ownership_share")? {
+        Some(s) => parse_exact_ratio("closing_ownership_share", s)?,
+        None => ExactRatio::one(),
+    };
+
+    let opening = EstimateStatement {
+        statement_id: req_str(&doc.top, "rollforward.top", "opening_id")?.to_string(),
+        deposit_id: deposit_id.to_string(),
+        effective_date: parse_date_ymd(
+            "opening_date",
+            req_str(&doc.top, "rollforward.top", "opening_date")?,
+        )?,
+        kind,
+        snapshot: SnapshotTriple {
+            evidence_cut: parse_digest32_hex(
+                "opening_evidence_cut",
+                req_str(&doc.top, "rollforward.top", "opening_evidence_cut")?,
+            )?,
+            spec_hash: parse_digest32_hex(
+                "opening_spec_hash",
+                req_str(&doc.top, "rollforward.top", "opening_spec_hash")?,
+            )?,
+            projection_receipt_hashes: vec![parse_digest32_hex(
+                "opening_projection_receipt",
+                req_str(&doc.top, "rollforward.top", "opening_projection_receipt")?,
+            )?],
+        },
+        process_inventory,
+        price_deck_ref: req_str(&doc.top, "rollforward.top", "opening_price_deck")?.to_string(),
+        cutoffs: Vec::new(),
+        ownership_share: opening_share,
+        resource_inclusion: ResourceInclusion::Exclusive,
+        qp_relationship: QpRelationship::Employee,
+        item22: Item22Treatment::ProducingIssuerExemption,
+        rows: opening_rows,
+        cp_acts: parse_cp_id_list("opening_cp_acts")?,
+        mnpi: Confidentiality::public(),
+        supersedes: None,
+    };
+
+    let closing = EstimateStatement {
+        statement_id: req_str(&doc.top, "rollforward.top", "closing_id")?.to_string(),
+        deposit_id: deposit_id.to_string(),
+        effective_date: parse_date_ymd(
+            "closing_date",
+            req_str(&doc.top, "rollforward.top", "closing_date")?,
+        )?,
+        kind,
+        snapshot: SnapshotTriple {
+            evidence_cut: parse_digest32_hex(
+                "closing_evidence_cut",
+                req_str(&doc.top, "rollforward.top", "closing_evidence_cut")?,
+            )?,
+            spec_hash: parse_digest32_hex(
+                "closing_spec_hash",
+                req_str(&doc.top, "rollforward.top", "closing_spec_hash")?,
+            )?,
+            projection_receipt_hashes: vec![parse_digest32_hex(
+                "closing_projection_receipt",
+                req_str(&doc.top, "rollforward.top", "closing_projection_receipt")?,
+            )?],
+        },
+        process_inventory,
+        price_deck_ref: req_str(&doc.top, "rollforward.top", "closing_price_deck")?.to_string(),
+        cutoffs: Vec::new(),
+        ownership_share: closing_share,
+        resource_inclusion: ResourceInclusion::Exclusive,
+        qp_relationship: QpRelationship::Employee,
+        item22: Item22Treatment::ProducingIssuerExemption,
+        rows: closing_rows,
+        cp_acts: parse_cp_id_list("closing_cp_acts")?,
+        mnpi: Confidentiality::public(),
+        supersedes: Some(opening.statement_id.clone()),
+    };
+
+    // Enforce G-HALL-3 human CompetentPersonAct coverage on both statements before reconciling.
+    verify_statement_cp_coverage(&opening, &cp_acts)?;
+    verify_statement_cp_coverage(&closing, &cp_acts)?;
+
+    let mut drivers = Vec::new();
+    for row in doc.rows_of("driver") {
+        check_allowed_fields(
+            "driver",
+            &row.fields,
+            &[
+                "driver_id",
+                "kind",
+                "metal_delta",
+                "tonnage_delta",
+                "note",
+                "evidence_digest",
+            ],
+        )?;
+        let driver_id = req_str(&row.fields, "driver", "driver_id")?.to_string();
+        let dkind = parse_driver_kind("driver.kind", req_str(&row.fields, "driver", "kind")?)?;
+        let delta = parse_exact_ratio(
+            "driver.metal_delta",
+            req_str(&row.fields, "driver", "metal_delta")?,
+        )?;
+        let tonnage_delta = match opt_str(&row.fields, "driver", "tonnage_delta")? {
+            Some(raw) => Some(parse_exact_ratio("driver.tonnage_delta", raw)?),
+            None => None,
+        };
+        let note = req_str(&row.fields, "driver", "note")?.to_string();
+        let evidence_digest = parse_digest32_hex(
+            "driver.evidence_digest",
+            req_str(&row.fields, "driver", "evidence_digest")?,
+        )?;
+        drivers.push(RollForwardDriver {
+            driver_id,
+            kind: dkind,
+            metal_delta: ExactQuantity::new(delta, unit),
+            tonnage_delta,
+            note,
+            evidence_digest,
+        });
+    }
+
+    let mut factors = Vec::new();
+    for row in doc.rows_of("factor") {
+        check_allowed_fields("factor", &row.fields, &["driver_id", "kind", "note"])?;
+        factors.push(FactorSpec {
+            driver_id: req_str(&row.fields, "factor", "driver_id")?.to_string(),
+            kind: parse_driver_kind("factor.kind", req_str(&row.fields, "factor", "kind")?)?,
+            note: req_str(&row.fields, "factor", "note")?.to_string(),
+        });
+    }
+    let mut lattice: BTreeMap<u8, ExactQuantity> = BTreeMap::new();
+    for row in doc.rows_of("lattice") {
+        check_allowed_fields("lattice", &row.fields, &["mask", "metal_qty"])?;
+        let mask_i64 = req_int(&row.fields, "lattice", "mask")?;
+        let mask = u8::try_from(mask_i64).map_err(|_| {
+            ReservesError::invalid("lattice.mask", format!("mask {mask_i64} out of u8 range"))
+        })?;
+        let qty = parse_exact_ratio(
+            "lattice.metal_qty",
+            req_str(&row.fields, "lattice", "metal_qty")?,
+        )?;
+        if lattice
+            .insert(mask, ExactQuantity::new(qty, unit))
+            .is_some()
+        {
+            return Err(ReservesError::BasisMismatch {
+                detail: format!("duplicate Shapley lattice mask {mask}"),
+            });
+        }
+    }
+
+    let shapley_drivers = if !factors.is_empty() || !lattice.is_empty() {
+        let computed = shapley_decompose_factors(&factors, &lattice, unit)?;
+        drivers.extend(computed.iter().cloned());
+        computed
+    } else {
+        Vec::new()
+    };
+
+    let rec = reconcile_statements(&opening, &closing, metal, unit, &drivers)?;
+    let (replacement_net, replacement_gross) = if rec
+        .delta_for_kind(RollForwardDriverKind::Depletion)
+        .is_negative()
+    {
+        (
+            Some(compute_reserve_replacement(
+                &rec,
+                ReserveReplacementDef::NetAdditionsOverDepletion,
+            )?),
+            Some(compute_reserve_replacement(
+                &rec,
+                ReserveReplacementDef::GrossAdditionsOverDepletion,
+            )?),
+        )
+    } else {
+        (None, None)
+    };
+
+    let by_kind_json: Vec<String> = rec
+        .by_kind
+        .iter()
+        .map(|(k, v)| format!("\"{}\":\"{}\"", k.code(), v))
+        .collect();
+    let drivers_json: Vec<String> = rec
+        .drivers
+        .iter()
+        .map(|d| {
+            let ton_json = match d.tonnage_delta {
+                Some(t) => format!("\"{t}\""),
+                None => "null".to_string(),
+            };
+            format!(
+                "{{\"driver_id\":\"{}\",\"kind\":\"{}\",\"metal_delta\":\"{}\",\"unit\":\"{}\",\"tonnage_delta\":{ton_json},\"note\":\"{}\",\"evidence_digest\":\"{}\"}}",
+                escape_json(&d.driver_id),
+                d.kind.code(),
+                d.metal_delta.amount,
+                d.metal_delta.unit.code(),
+                escape_json(&d.note),
+                d.evidence_digest,
+            )
+        })
+        .collect();
+    let shapley_ids_json: Vec<String> = shapley_drivers
+        .iter()
+        .map(|d| format!("\"{}\"", escape_json(&d.driver_id)))
+        .collect();
+    let rep_net_json = match replacement_net {
+        Some(r) => format!("\"{r}\""),
+        None => "null".to_string(),
+    };
+    let rep_gross_json = match replacement_gross {
+        Some(r) => format!("\"{r}\""),
+        None => "null".to_string(),
+    };
+
+    let json = format!(
+        "{{\"schema\":\"{ROLLFORWARD_WORKSHEET_SCHEMA}\",\"deposit_id\":\"{}\",\"opening_statement_id\":\"{}\",\"closing_statement_id\":\"{}\",\"metal\":\"{}\",\"unit\":\"{}\",\"opening_metal\":\"{}\",\"closing_metal\":\"{}\",\"net_change\":\"{}\",\"closure_gap\":\"{}\",\"by_kind\":{{{}}},\"drivers\":[{}],\"shapley_driver_ids\":[{}],\"replacement_net\":{rep_net_json},\"replacement_gross\":{rep_gross_json},\"rsrf_digest\":\"{}\",\"reserve_disclosure_claim\":false,\"no_claim\":\"{}\"}}",
+        escape_json(&rec.deposit_id),
+        escape_json(&rec.opening_statement_id),
+        escape_json(&rec.closing_statement_id),
+        escape_json(&rec.metal),
+        rec.unit.code(),
+        rec.opening_metal.amount,
+        rec.closing_metal.amount,
+        rec.net_change.amount,
+        rec.closure_gap,
+        by_kind_json.join(","),
+        drivers_json.join(","),
+        shapley_ids_json.join(","),
+        rec.digest,
+        escape_json(WORKSHEET_NO_CLAIM),
+    );
+
+    let mut md = String::new();
+    let _ = writeln!(md, "# Hallmark Reserve Roll-Forward ({})", rec.deposit_id);
+    let _ = writeln!(
+        md,
+        "\n- Opening: `{}` (`{}` {}) | Closing: `{}` (`{}` {})",
+        rec.opening_statement_id,
+        rec.opening_metal.amount,
+        rec.unit.code(),
+        rec.closing_statement_id,
+        rec.closing_metal.amount,
+        rec.unit.code(),
+    );
+    let _ = writeln!(
+        md,
+        "- Net change: `{}` {} | Closure gap: `{}` | RSRF digest: `{}`",
+        rec.net_change.amount,
+        rec.unit.code(),
+        rec.closure_gap,
+        rec.digest,
+    );
+    if let (Some(net), Some(gross)) = (replacement_net, replacement_gross) {
+        let _ = writeln!(
+            md,
+            "- Reserve replacement: net-over-depletion = `{net}`, gross-over-depletion = `{gross}`"
+        );
+    }
+    let _ = writeln!(
+        md,
+        "\n| Driver ID | Category | Metal Delta ({}) | Evidence Digest | Note |",
+        rec.unit.code()
+    );
+    let _ = writeln!(md, "|---|---|---:|---|---|");
+    for d in &rec.drivers {
+        let _ = writeln!(
+            md,
+            "| `{}` | `{}` | `{}` | `{}` | {} |",
+            d.driver_id,
+            d.kind.code(),
+            d.metal_delta.amount,
+            d.evidence_digest,
+            d.note.replace('|', "\\|"),
+        );
+    }
+    let _ = writeln!(md, "\n> {WORKSHEET_NO_CLAIM}");
+
+    Ok(RollForwardWorksheetReport {
+        reconciliation: rec,
+        shapley_drivers,
+        replacement_net,
+        replacement_gross,
+        json,
+        markdown: md,
+    })
+}

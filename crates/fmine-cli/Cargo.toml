@@ -44,6 +44,7 @@ fmine-metrics = { path = "../fmine-metrics" }
 fmine-optimize = { path = "../fmine-optimize" }
 fmine-lp = { path = "../fmine-lp" }
 fmine-plant = { path = "../fmine-plant" }
+fmine-reserves = { path = "../fmine-reserves" }
 fmine-acctpack = { path = "../fmine-acctpack" }
 fmine-metalacct = { path = "../fmine-metalacct" }
 

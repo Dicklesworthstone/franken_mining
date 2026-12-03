@@ -1810,3 +1810,618 @@ fn decode_confidentiality(dec: &mut Decoder<'_>) -> Result<Confidentiality, Rese
         ))),
     }
 }
+
+// =========================================================================
+// Shared declarative TOML worksheet parsing helpers (used by `rollforward` and `render`).
+// =========================================================================
+
+pub(crate) const WORKSHEET_NO_CLAIM: &str = "Hallmark reserve register & roll-forward computation from declared inputs. Not a resource/reserve disclosure claim, not an investment recommendation, and never classifies resources or reserves; humans sign (INV-002, G-HALL-1).";
+
+pub(crate) fn escape_json(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                use std::fmt::Write as _;
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+pub(crate) fn check_allowed_fields(
+    context: &str,
+    fields: &[fmine_registry::toml_subset::TomlField],
+    allowed: &[&str],
+) -> Result<(), ReservesError> {
+    for f in fields {
+        if !allowed.contains(&f.key.as_str()) {
+            return Err(ReservesError::invalid(
+                context,
+                format!("unknown field '{}' at line {}", f.key, f.line),
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn check_allowed_tables(
+    doc: &fmine_registry::toml_subset::TomlDoc,
+    allowed: &[&str],
+) -> Result<(), ReservesError> {
+    for row in &doc.rows {
+        if !allowed.contains(&row.table.as_str()) {
+            return Err(ReservesError::invalid(
+                "worksheet.table",
+                format!("unknown table [[{}]] at line {}", row.table, row.line),
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn req_str<'a>(
+    fields: &'a [fmine_registry::toml_subset::TomlField],
+    context: &str,
+    key: &str,
+) -> Result<&'a str, ReservesError> {
+    let f = fields.iter().find(|f| f.key == key).ok_or_else(|| {
+        ReservesError::invalid(context, format!("missing required field '{key}'"))
+    })?;
+    match &f.value {
+        fmine_registry::toml_subset::TomlValue::Str(s) => Ok(s.as_str()),
+        fmine_registry::toml_subset::TomlValue::Int(_) => Err(ReservesError::invalid(
+            context,
+            format!("field '{key}' at line {} must be a string", f.line),
+        )),
+    }
+}
+
+pub(crate) fn opt_str<'a>(
+    fields: &'a [fmine_registry::toml_subset::TomlField],
+    context: &str,
+    key: &str,
+) -> Result<Option<&'a str>, ReservesError> {
+    let Some(f) = fields.iter().find(|f| f.key == key) else {
+        return Ok(None);
+    };
+    match &f.value {
+        fmine_registry::toml_subset::TomlValue::Str(s) => Ok(Some(s.as_str())),
+        fmine_registry::toml_subset::TomlValue::Int(_) => Err(ReservesError::invalid(
+            context,
+            format!("field '{key}' at line {} must be a string", f.line),
+        )),
+    }
+}
+
+pub(crate) fn req_int(
+    fields: &[fmine_registry::toml_subset::TomlField],
+    context: &str,
+    key: &str,
+) -> Result<i64, ReservesError> {
+    let f = fields.iter().find(|f| f.key == key).ok_or_else(|| {
+        ReservesError::invalid(context, format!("missing required field '{key}'"))
+    })?;
+    match &f.value {
+        fmine_registry::toml_subset::TomlValue::Int(n) => Ok(*n),
+        fmine_registry::toml_subset::TomlValue::Str(_) => Err(ReservesError::invalid(
+            context,
+            format!("field '{key}' at line {} must be an integer", f.line),
+        )),
+    }
+}
+
+pub(crate) fn opt_int(
+    fields: &[fmine_registry::toml_subset::TomlField],
+    context: &str,
+    key: &str,
+) -> Result<Option<i64>, ReservesError> {
+    let Some(f) = fields.iter().find(|f| f.key == key) else {
+        return Ok(None);
+    };
+    match &f.value {
+        fmine_registry::toml_subset::TomlValue::Int(n) => Ok(Some(*n)),
+        fmine_registry::toml_subset::TomlValue::Str(_) => Err(ReservesError::invalid(
+            context,
+            format!("field '{key}' at line {} must be an integer", f.line),
+        )),
+    }
+}
+
+/// Parses an exact rational (`"num/den"`) or exact decimal (`"-?digits(.digits)?"`) into `ExactRatio`
+/// with zero floating-point conversion.
+pub(crate) fn parse_exact_ratio(field: &str, raw: &str) -> Result<ExactRatio, ReservesError> {
+    let s = raw.trim();
+    if s.is_empty() || s != raw {
+        return Err(ReservesError::invalid(
+            field,
+            format!("invalid exact number '{raw}' (no leading/trailing whitespace)"),
+        ));
+    }
+    if let Some((num_s, den_s)) = s.split_once('/') {
+        let num = num_s
+            .parse::<i128>()
+            .map_err(|_| ReservesError::invalid(field, format!("invalid numerator '{raw}'")))?;
+        let den = den_s
+            .parse::<i128>()
+            .map_err(|_| ReservesError::invalid(field, format!("invalid denominator '{raw}'")))?;
+        return ExactRatio::new(num, den);
+    }
+    let (neg, body) = match s.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, s),
+    };
+    if body.is_empty() {
+        return Err(ReservesError::invalid(
+            field,
+            format!("invalid exact number '{raw}'"),
+        ));
+    }
+    let (int_part, frac_part) = match body.split_once('.') {
+        Some((i, f)) => {
+            if i.is_empty() || f.is_empty() || f.contains('.') {
+                return Err(ReservesError::invalid(
+                    field,
+                    format!("invalid decimal '{raw}'"),
+                ));
+            }
+            (i, f)
+        }
+        None => (body, ""),
+    };
+    if !int_part.bytes().all(|b| b.is_ascii_digit())
+        || !frac_part.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err(ReservesError::invalid(
+            field,
+            format!("non-digit character in exact number '{raw}'"),
+        ));
+    }
+    let mut digits = String::with_capacity(int_part.len() + frac_part.len());
+    digits.push_str(int_part);
+    digits.push_str(frac_part);
+    let unsigned = digits
+        .parse::<i128>()
+        .map_err(|_| ReservesError::invalid(field, format!("exact number overflow '{raw}'")))?;
+    let signed = if neg {
+        unsigned.checked_neg().ok_or_else(|| {
+            ReservesError::invalid(field, format!("exact number overflow '{raw}'"))
+        })?
+    } else {
+        unsigned
+    };
+    let frac_len = u32::try_from(frac_part.len())
+        .map_err(|_| ReservesError::invalid(field, format!("fraction too long in '{raw}'")))?;
+    let den = 10_i128
+        .checked_pow(frac_len)
+        .ok_or_else(|| ReservesError::invalid(field, format!("scale overflow in '{raw}'")))?;
+    ExactRatio::new(signed, den)
+}
+
+pub(crate) fn parse_date_ymd(field: &str, raw: &str) -> Result<DateYmd, ReservesError> {
+    let b = raw.as_bytes();
+    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+        return Err(ReservesError::invalid(
+            field,
+            format!("expected YYYY-MM-DD date, got '{raw}'"),
+        ));
+    }
+    let y = raw[0..4]
+        .parse::<u16>()
+        .map_err(|_| ReservesError::invalid(field, format!("invalid year in '{raw}'")))?;
+    let m = raw[5..7]
+        .parse::<u8>()
+        .map_err(|_| ReservesError::invalid(field, format!("invalid month in '{raw}'")))?;
+    let d = raw[8..10]
+        .parse::<u8>()
+        .map_err(|_| ReservesError::invalid(field, format!("invalid day in '{raw}'")))?;
+    DateYmd::new(y, m, d)
+}
+
+pub(crate) fn parse_digest32_hex(field: &str, raw: &str) -> Result<Digest32, ReservesError> {
+    let bytes = raw.as_bytes();
+    if bytes.len() != 64 {
+        return Err(ReservesError::invalid(
+            field,
+            format!(
+                "expected 64-character lowercase hex digest, got {} bytes",
+                bytes.len()
+            ),
+        ));
+    }
+    let mut out = [0u8; 32];
+    for i in 0..32 {
+        let hi = hex_nibble(bytes[i * 2]).ok_or_else(|| {
+            ReservesError::invalid(field, format!("non-lowercase-hex digest '{raw}'"))
+        })?;
+        let lo = hex_nibble(bytes[i * 2 + 1]).ok_or_else(|| {
+            ReservesError::invalid(field, format!("non-lowercase-hex digest '{raw}'"))
+        })?;
+        out[i] = (hi << 4) | lo;
+    }
+    Ok(Digest32(out))
+}
+
+const fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        _ => None,
+    }
+}
+
+pub(crate) fn parse_bool_str(field: &str, raw: &str) -> Result<bool, ReservesError> {
+    match raw {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        other => Err(ReservesError::invalid(
+            field,
+            format!("expected 'true' or 'false', got '{other}'"),
+        )),
+    }
+}
+
+pub(crate) fn parse_metal_unit(field: &str, raw: &str) -> Result<MetalUnit, ReservesError> {
+    match raw {
+        "toz" | "oz" => Ok(MetalUnit::TroyOz),
+        "kg" => Ok(MetalUnit::Kilogram),
+        "t" => Ok(MetalUnit::Tonne),
+        "lb" => Ok(MetalUnit::Pound),
+        other => Err(ReservesError::invalid(
+            field,
+            format!("unsupported metal unit '{other}' (expected toz, kg, t, or lb)"),
+        )),
+    }
+}
+
+pub(crate) fn parse_statement_kind(field: &str, raw: &str) -> Result<StatementKind, ReservesError> {
+    match raw {
+        "reserve" => Ok(StatementKind::Reserve),
+        "resource" => Ok(StatementKind::Resource),
+        other => Err(ReservesError::invalid(
+            field,
+            format!("unsupported statement kind '{other}' (expected 'reserve' or 'resource')"),
+        )),
+    }
+}
+
+pub(crate) fn parse_class_label(
+    field: &str,
+    raw: &str,
+) -> Result<ClassificationLabel, ReservesError> {
+    match raw {
+        "measured" => Ok(ClassificationLabel::Resource(ResourceClass::Measured)),
+        "indicated" => Ok(ClassificationLabel::Resource(ResourceClass::Indicated)),
+        "inferred" => Ok(ClassificationLabel::Resource(ResourceClass::Inferred)),
+        "proved" | "proven" => Ok(ClassificationLabel::Reserve(ReserveClass::Proved)),
+        "probable" => Ok(ClassificationLabel::Reserve(ReserveClass::Probable)),
+        other => Err(ReservesError::invalid(
+            field,
+            format!("unsupported classification '{other}'"),
+        )),
+    }
+}
+
+pub(crate) fn class_label_code(label: ClassificationLabel) -> &'static str {
+    match label {
+        ClassificationLabel::Resource(ResourceClass::Measured) => "measured",
+        ClassificationLabel::Resource(ResourceClass::Indicated) => "indicated",
+        ClassificationLabel::Resource(ResourceClass::Inferred) => "inferred",
+        ClassificationLabel::Reserve(ReserveClass::Proved) => "proved",
+        ClassificationLabel::Reserve(ReserveClass::Probable) => "probable",
+    }
+}
+
+pub(crate) fn parse_source_kind(field: &str, raw: &str) -> Result<SourceKind, ReservesError> {
+    match raw {
+        "in_situ_open_pit" => Ok(SourceKind::InSituOpenPit),
+        "in_situ_underground" => Ok(SourceKind::InSituUnderground),
+        "stockpile" => Ok(SourceKind::Stockpile),
+        "process_inventory" => Ok(SourceKind::ProcessInventory),
+        other => Err(ReservesError::invalid(
+            field,
+            format!("unsupported source kind '{other}'"),
+        )),
+    }
+}
+
+pub(crate) fn parse_process_route(raw: &str) -> ProcessRoute {
+    match raw {
+        "heap_leach" => ProcessRoute::HeapLeach,
+        "dump_leach" => ProcessRoute::DumpLeach,
+        "mill" => ProcessRoute::Mill,
+        "flotation_pox" => ProcessRoute::FlotationPox,
+        "autoclave" => ProcessRoute::Autoclave,
+        "roaster" => ProcessRoute::Roaster,
+        other => ProcessRoute::Other(other.to_string()),
+    }
+}
+
+pub(crate) fn parse_point_of_reference(
+    field: &str,
+    raw: &str,
+) -> Result<PointOfReference, ReservesError> {
+    match raw {
+        "in_situ" => Ok(PointOfReference::InSitu),
+        "rom_at_crusher" => Ok(PointOfReference::RomAtCrusher),
+        "plant_feed" => Ok(PointOfReference::PlantFeed),
+        "product" => Ok(PointOfReference::Product),
+        other => Err(ReservesError::invalid(
+            field,
+            format!("unsupported point_of_reference '{other}'"),
+        )),
+    }
+}
+
+pub(crate) fn parse_metal_stage(field: &str, raw: &str) -> Result<MetalStage, ReservesError> {
+    if raw == "contained" {
+        return Ok(MetalStage::Contained);
+    }
+    if let Some(card_ref) = raw.strip_prefix("recoverable:")
+        && !card_ref.trim().is_empty()
+    {
+        return Ok(MetalStage::Recoverable {
+            card_ref: card_ref.to_string(),
+        });
+    }
+    Err(ReservesError::invalid(
+        field,
+        format!(
+            "unsupported metal_stage '{raw}' (expected 'contained' or 'recoverable:<card_ref>')"
+        ),
+    ))
+}
+
+pub(crate) fn parse_process_inventory(
+    field: &str,
+    raw: &str,
+) -> Result<ProcessInventoryInclusion, ReservesError> {
+    match raw {
+        "included" => Ok(ProcessInventoryInclusion::Included),
+        "excluded" => Ok(ProcessInventoryInclusion::Excluded),
+        other => Err(ReservesError::invalid(
+            field,
+            format!("unsupported process_inventory '{other}'"),
+        )),
+    }
+}
+
+pub(crate) fn parse_resource_inclusion(
+    field: &str,
+    raw: &str,
+) -> Result<ResourceInclusion, ReservesError> {
+    match raw {
+        "inclusive" => Ok(ResourceInclusion::Inclusive),
+        "exclusive" => Ok(ResourceInclusion::Exclusive),
+        other => Err(ReservesError::invalid(
+            field,
+            format!("unsupported resource_inclusion '{other}'"),
+        )),
+    }
+}
+
+pub(crate) fn parse_qp_relationship(
+    field: &str,
+    raw: &str,
+) -> Result<QpRelationship, ReservesError> {
+    match raw {
+        "independent" => Ok(QpRelationship::Independent),
+        "employee" => Ok(QpRelationship::Employee),
+        other => Err(ReservesError::invalid(
+            field,
+            format!("unsupported qp_relationship '{other}'"),
+        )),
+    }
+}
+
+pub(crate) fn parse_item22(field: &str, raw: &str) -> Result<Item22Treatment, ReservesError> {
+    match raw {
+        "included" => Ok(Item22Treatment::Included),
+        "producing_issuer_exemption" => Ok(Item22Treatment::ProducingIssuerExemption),
+        other => Err(ReservesError::invalid(
+            field,
+            format!("unsupported item22 '{other}'"),
+        )),
+    }
+}
+
+pub(crate) fn parse_confidentiality_str(
+    field: &str,
+    raw: &str,
+) -> Result<Confidentiality, ReservesError> {
+    if raw == "public" {
+        return Ok(Confidentiality::public());
+    }
+    if raw == "internal" {
+        return Ok(Confidentiality::internal());
+    }
+    if let Some(wall) = raw.strip_prefix("mnpi:")
+        && !wall.trim().is_empty()
+    {
+        let reg =
+            fmine_claim::LabelRegistry::new(std::iter::empty::<&str>(), [wall]).map_err(|e| {
+                ReservesError::invalid(field, format!("invalid MNPI wall '{wall}': {e:?}"))
+            })?;
+        let wid = reg
+            .wall(wall)
+            .map_err(|e| ReservesError::invalid(field, format!("{e:?}")))?;
+        return Ok(Confidentiality::mnpi(wid));
+    }
+    if let Some(venture) = raw.strip_prefix("venture:")
+        && !venture.trim().is_empty()
+    {
+        let reg = fmine_claim::LabelRegistry::new([venture], std::iter::empty::<&str>()).map_err(
+            |e| ReservesError::invalid(field, format!("invalid venture label '{venture}': {e:?}")),
+        )?;
+        let vid = reg
+            .venture(venture)
+            .map_err(|e| ReservesError::invalid(field, format!("{e:?}")))?;
+        return Ok(Confidentiality::venture(vid));
+    }
+    Err(ReservesError::invalid(
+        field,
+        format!(
+            "unsupported confidentiality '{raw}' (expected 'public', 'internal', 'mnpi:<wall>', or 'venture:<name>')"
+        ),
+    ))
+}
+
+pub(crate) fn parse_cp_acts_from_doc(
+    doc: &fmine_registry::toml_subset::TomlDoc,
+    default_deposit: &str,
+) -> Result<std::collections::BTreeMap<String, CompetentPersonAct>, ReservesError> {
+    let mut decisions_by_act: std::collections::BTreeMap<String, Vec<ClassificationDecision>> =
+        std::collections::BTreeMap::new();
+    for row in doc.rows_of("cp_decision") {
+        check_allowed_fields(
+            "cp_decision",
+            &row.fields,
+            &["act_id", "domain", "class", "rationale", "support_pack_ref"],
+        )?;
+        let act_id = req_str(&row.fields, "cp_decision", "act_id")?.to_string();
+        let domain = req_str(&row.fields, "cp_decision", "domain")?.to_string();
+        let assigned_class = parse_class_label(
+            "cp_decision.class",
+            req_str(&row.fields, "cp_decision", "class")?,
+        )?;
+        let rationale = req_str(&row.fields, "cp_decision", "rationale")?.to_string();
+        let support_pack_ref = req_str(&row.fields, "cp_decision", "support_pack_ref")?.to_string();
+        decisions_by_act
+            .entry(act_id)
+            .or_default()
+            .push(ClassificationDecision {
+                domain,
+                assigned_class,
+                rationale,
+                support_pack_ref,
+            });
+    }
+
+    let mut acts = std::collections::BTreeMap::new();
+    for row in doc.rows_of("cp_act") {
+        check_allowed_fields(
+            "cp_act",
+            &row.fields,
+            &[
+                "act_id",
+                "person_ref",
+                "rpo_membership",
+                "relevant_experience_doc",
+                "scope_deposit_id",
+                "support_pack_ref",
+                "signature_digest",
+                "date",
+            ],
+        )?;
+        let act_id = req_str(&row.fields, "cp_act", "act_id")?.to_string();
+        let decisions = decisions_by_act.remove(&act_id).unwrap_or_default();
+        let act = CompetentPersonAct {
+            act_id: act_id.clone(),
+            person_ref: req_str(&row.fields, "cp_act", "person_ref")?.to_string(),
+            rpo_membership: req_str(&row.fields, "cp_act", "rpo_membership")?.to_string(),
+            relevant_experience_doc: req_str(&row.fields, "cp_act", "relevant_experience_doc")?
+                .to_string(),
+            scope_deposit_id: opt_str(&row.fields, "cp_act", "scope_deposit_id")?
+                .unwrap_or(default_deposit)
+                .to_string(),
+            decisions,
+            support_pack_ref: req_str(&row.fields, "cp_act", "support_pack_ref")?.to_string(),
+            signature_digest: parse_digest32_hex(
+                "cp_act.signature_digest",
+                req_str(&row.fields, "cp_act", "signature_digest")?,
+            )?,
+            date: parse_date_ymd("cp_act.date", req_str(&row.fields, "cp_act", "date")?)?,
+        };
+        if acts.insert(act_id.clone(), act).is_some() {
+            return Err(ReservesError::invalid(
+                "cp_act.act_id",
+                format!("duplicate cp_act '{act_id}'"),
+            ));
+        }
+    }
+    if let Some((orphan, _)) = decisions_by_act.into_iter().next() {
+        return Err(ReservesError::invalid(
+            "cp_decision.act_id",
+            format!("cp_decision cites undeclared cp_act '{orphan}'"),
+        ));
+    }
+    Ok(acts)
+}
+
+pub(crate) fn parse_statement_row(
+    row: &fmine_registry::toml_subset::TomlRow,
+    table_name: &str,
+    default_metal: Option<&str>,
+    default_unit: Option<MetalUnit>,
+    co_metals: Vec<CoMetalEntry>,
+) -> Result<StatementRow, ReservesError> {
+    check_allowed_fields(
+        table_name,
+        &row.fields,
+        &[
+            "row_id",
+            "domain",
+            "class",
+            "source",
+            "route",
+            "point_of_reference",
+            "metal_stage",
+            "tonnes",
+            "metal",
+            "unit",
+            "metal_qty",
+        ],
+    )?;
+    let row_id = req_str(&row.fields, table_name, "row_id")?.to_string();
+    let domain = req_str(&row.fields, table_name, "domain")?.to_string();
+    let class = parse_class_label(table_name, req_str(&row.fields, table_name, "class")?)?;
+    let source = parse_source_kind(table_name, req_str(&row.fields, table_name, "source")?)?;
+    let route = opt_str(&row.fields, table_name, "route")?.map(parse_process_route);
+    let point_of_reference = parse_point_of_reference(
+        table_name,
+        req_str(&row.fields, table_name, "point_of_reference")?,
+    )?;
+    let metal_stage = match opt_str(&row.fields, table_name, "metal_stage")? {
+        Some(raw) => parse_metal_stage(table_name, raw)?,
+        None => MetalStage::Contained,
+    };
+    let tonnes = match opt_str(&row.fields, table_name, "tonnes")? {
+        Some(raw) => Some(DryTonnes::new(parse_exact_ratio("row.tonnes", raw)?)?),
+        None => None,
+    };
+    let metal = match opt_str(&row.fields, table_name, "metal")? {
+        Some(m) => m.to_string(),
+        None => default_metal
+            .ok_or_else(|| ReservesError::invalid(table_name, "missing required field 'metal'"))?
+            .to_string(),
+    };
+    let unit = match opt_str(&row.fields, table_name, "unit")? {
+        Some(u) => parse_metal_unit("row.unit", u)?,
+        None => default_unit
+            .ok_or_else(|| ReservesError::invalid(table_name, "missing required field 'unit'"))?,
+    };
+    let amount = parse_exact_ratio(
+        "row.metal_qty",
+        req_str(&row.fields, table_name, "metal_qty")?,
+    )?;
+    Ok(StatementRow {
+        row_id,
+        domain,
+        source,
+        route,
+        point_of_reference,
+        metal_stage,
+        tonnes,
+        class,
+        metal,
+        metal_qty: ExactQuantity::new(amount, unit),
+        co_metals,
+    })
+}

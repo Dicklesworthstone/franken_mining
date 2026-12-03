@@ -754,6 +754,7 @@ dependencies = [
  "fmine-recon",
  "fmine-registry",
  "fmine-report",
+ "fmine-reserves",
  "fmine-runtime",
  "fmine-service",
  "fmine-time",
@@ -1218,6 +1219,7 @@ dependencies = [
  "fmine-core",
  "fmine-evidence",
  "fmine-ledger",
+ "fmine-registry",
 ]
 
 [[package]]

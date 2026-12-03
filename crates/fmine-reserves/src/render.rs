@@ -670,6 +670,569 @@ pub fn render_statement_table(
     })
 }
 
+/// Declarative TOML schema identifier for `fmine reserves render --worksheet <path>`.
+pub const RENDER_WORKSHEET_SCHEMA: &str = "fmine.reserves-render.v1";
+
+/// Verified output of evaluating a declarative Hallmark statement-render TOML worksheet (`PO-HALL-1`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RenderWorksheetReport {
+    pub table: RenderedTable,
+    pub json: String,
+    pub markdown: String,
+}
+
+impl RenderWorksheetReport {
+    /// Hard-wired `false` (`INV-002`, `G-HALL-1`): a rendered draft is never a disclosure claim.
+    #[must_use]
+    pub const fn reserve_disclosure_claim(&self) -> bool {
+        RESERVE_DISCLOSURE_CLAIM
+    }
+}
+
+fn parse_disclosure_code(field: &str, raw: &str) -> Result<DisclosureCode, ReservesError> {
+    match raw {
+        "jorc_2012" => Ok(DisclosureCode::Jorc2012),
+        "jorc_2026_draft" => Ok(DisclosureCode::Jorc2026Draft),
+        "crirsco_2024" => Ok(DisclosureCode::Crirsco2024),
+        "ni_43_101" => Ok(DisclosureCode::Ni43101Current),
+        "ni_43_101_proposed" => Ok(DisclosureCode::Ni43101Proposed),
+        "sk_1300" => Ok(DisclosureCode::Sk1300),
+        other => Err(ReservesError::invalid(
+            field,
+            format!("unsupported disclosure code '{other}'"),
+        )),
+    }
+}
+
+fn parse_render_lane(field: &str, raw: &str) -> Result<RenderLane, ReservesError> {
+    match raw {
+        "public" => Ok(RenderLane::Public),
+        "internal" => Ok(RenderLane::Internal),
+        other => Err(ReservesError::invalid(
+            field,
+            format!("unsupported render lane '{other}' (expected 'public' or 'internal')"),
+        )),
+    }
+}
+
+fn parse_ownership_basis(field: &str, raw: &str) -> Result<OwnershipBasis, ReservesError> {
+    match raw {
+        "project_100" => Ok(OwnershipBasis::Project100),
+        "attributable" => Ok(OwnershipBasis::Attributable),
+        other => Err(ReservesError::invalid(
+            field,
+            format!(
+                "unsupported ownership_basis '{other}' (expected 'project_100' or 'attributable')"
+            ),
+        )),
+    }
+}
+
+fn parse_rounding_mode(field: &str, raw: &str) -> Result<RoundingMode, ReservesError> {
+    match raw {
+        "half_away_from_zero" => Ok(RoundingMode::HalfAwayFromZero),
+        "half_to_even" => Ok(RoundingMode::HalfToEven),
+        other => Err(ReservesError::invalid(
+            field,
+            format!("unsupported rounding_mode '{other}'"),
+        )),
+    }
+}
+
+fn metal_cells_json(cells: &[RenderedMetalCell]) -> String {
+    use crate::register::escape_json;
+    let items: Vec<String> = cells
+        .iter()
+        .map(|c| {
+            let exact_amt = match c.exact_scaled_amount {
+                Some(r) => format!("\"{r}\""),
+                None => "null".to_string(),
+            };
+            let exact_grade = match c.exact_grade_gpt {
+                Some(r) => format!("\"{r}\""),
+                None => "null".to_string(),
+            };
+            format!(
+                "{{\"metal\":\"{}\",\"unit\":\"{}\",\"exact_scaled_amount\":{exact_amt},\"rounded_amount\":\"{}\",\"exact_grade_gpt\":{exact_grade},\"rounded_grade_gpt\":\"{}\"}}",
+                escape_json(&c.metal),
+                c.unit.code(),
+                escape_json(&c.rounded_amount),
+                escape_json(&c.rounded_grade_gpt),
+            )
+        })
+        .collect();
+    format!("[{}]", items.join(","))
+}
+
+fn subtotal_json(sub: &RenderedSubtotal) -> String {
+    use crate::register::escape_json;
+    format!(
+        "{{\"label\":\"{}\",\"exact_scaled_tonnes\":\"{}\",\"rounded_tonnes\":\"{}\",\"metals\":{}}}",
+        escape_json(&sub.label),
+        sub.exact_scaled_tonnes,
+        escape_json(&sub.rounded_tonnes),
+        metal_cells_json(&sub.metals),
+    )
+}
+
+/// Evaluates a strict-TOML Hallmark statement rendering worksheet (`PO-HALL-1`, `G-HALL-1`..`G-HALL-5`,
+/// `INV-002`), summing unrounded internal rows FIRST before applying display rounding and returning
+/// deterministic JSON + Markdown tables bound to the canonical `RDTB` BLAKE3 digest.
+pub fn evaluate_render_worksheet(toml_text: &str) -> Result<RenderWorksheetReport, ReservesError> {
+    use std::fmt::Write as _;
+
+    use fmine_registry::toml_subset::parse_subset;
+
+    use crate::register::{
+        CoMetalEntry, CutoffSpec, SnapshotTriple, WORKSHEET_NO_CLAIM, check_allowed_fields,
+        check_allowed_tables, class_label_code, escape_json, opt_int, opt_str, parse_bool_str,
+        parse_confidentiality_str, parse_cp_acts_from_doc, parse_date_ymd, parse_digest32_hex,
+        parse_exact_ratio, parse_item22, parse_metal_unit, parse_process_inventory,
+        parse_qp_relationship, parse_resource_inclusion, parse_statement_kind, parse_statement_row,
+        req_str,
+    };
+
+    let doc = parse_subset(toml_text)
+        .map_err(|e| ReservesError::invalid("worksheet.toml", e.to_string()))?;
+    check_allowed_fields(
+        "render.top",
+        &doc.top,
+        &[
+            "schema",
+            "statement_id",
+            "deposit_id",
+            "effective_date",
+            "kind",
+            "price_deck_ref",
+            "evidence_cut",
+            "spec_hash",
+            "projection_receipt",
+            "code",
+            "lane",
+            "ownership_basis",
+            "ownership_share",
+            "confidentiality",
+            "contains_internal_sensitivity",
+            "process_inventory",
+            "resource_inclusion",
+            "qp_relationship",
+            "item22",
+            "cp_acts",
+            "rounding_preset",
+            "rounding_mode",
+            "tonnes_scale",
+            "tonnes_sig_figs",
+            "tonnes_decimals",
+            "metal_scale",
+            "metal_sig_figs",
+            "metal_decimals",
+            "grade_decimals",
+            "inferred_grade_decimals",
+        ],
+    )?;
+    check_allowed_tables(
+        &doc,
+        &[
+            "cp_act",
+            "cp_decision",
+            "metal_column",
+            "cutoff",
+            "row",
+            "co_metal",
+        ],
+    )?;
+
+    let schema = req_str(&doc.top, "render.top", "schema")?;
+    if schema != RENDER_WORKSHEET_SCHEMA {
+        return Err(ReservesError::invalid(
+            "render.schema",
+            format!("expected schema '{RENDER_WORKSHEET_SCHEMA}', got '{schema}'"),
+        ));
+    }
+
+    let deposit_id = req_str(&doc.top, "render.top", "deposit_id")?;
+    let kind = parse_statement_kind("render.kind", req_str(&doc.top, "render.top", "kind")?)?;
+    let code = parse_disclosure_code("render.code", req_str(&doc.top, "render.top", "code")?)?;
+    let lane = parse_render_lane("render.lane", req_str(&doc.top, "render.top", "lane")?)?;
+    let ownership_basis = parse_ownership_basis(
+        "render.ownership_basis",
+        req_str(&doc.top, "render.top", "ownership_basis")?,
+    )?;
+    let ownership_share = match opt_str(&doc.top, "render.top", "ownership_share")? {
+        Some(s) => parse_exact_ratio("render.ownership_share", s)?,
+        None => ExactRatio::one(),
+    };
+    let confidentiality = parse_confidentiality_str(
+        "render.confidentiality",
+        opt_str(&doc.top, "render.top", "confidentiality")?.unwrap_or("public"),
+    )?;
+    let contains_internal_sensitivity =
+        match opt_str(&doc.top, "render.top", "contains_internal_sensitivity")? {
+            Some(s) => parse_bool_str("render.contains_internal_sensitivity", s)?,
+            None => false,
+        };
+    let process_inventory = match opt_str(&doc.top, "render.top", "process_inventory")? {
+        Some(s) => parse_process_inventory("render.process_inventory", s)?,
+        None => ProcessInventoryInclusion::Excluded,
+    };
+    let resource_inclusion = match opt_str(&doc.top, "render.top", "resource_inclusion")? {
+        Some(s) => parse_resource_inclusion("render.resource_inclusion", s)?,
+        None => ResourceInclusion::Exclusive,
+    };
+    let qp_relationship = match opt_str(&doc.top, "render.top", "qp_relationship")? {
+        Some(s) => parse_qp_relationship("render.qp_relationship", s)?,
+        None => QpRelationship::Employee,
+    };
+    let item22 = match opt_str(&doc.top, "render.top", "item22")? {
+        Some(s) => parse_item22("render.item22", s)?,
+        None => Item22Treatment::ProducingIssuerExemption,
+    };
+
+    let rounding = match opt_str(&doc.top, "render.top", "rounding_preset")? {
+        Some("pueblo_viejo_2026") => TableRoundingRule::pueblo_viejo_2026(),
+        Some("exact") => TableRoundingRule {
+            tonnes_scale: ExactRatio::one(),
+            tonnes_rounding: NumberRounding::Exact,
+            metal_scale: ExactRatio::one(),
+            metal_rounding: NumberRounding::Exact,
+            grade_rounding: NumberRounding::Exact,
+            inferred_grade_rounding: NumberRounding::Exact,
+        },
+        Some(other) => {
+            return Err(ReservesError::invalid(
+                "render.rounding_preset",
+                format!(
+                    "unsupported rounding_preset '{other}' (expected 'pueblo_viejo_2026' or 'exact')"
+                ),
+            ));
+        }
+        None => {
+            let mode = match opt_str(&doc.top, "render.top", "rounding_mode")? {
+                Some(s) => parse_rounding_mode("render.rounding_mode", s)?,
+                None => RoundingMode::HalfAwayFromZero,
+            };
+            let tonnes_scale = match opt_str(&doc.top, "render.top", "tonnes_scale")? {
+                Some(s) => parse_exact_ratio("render.tonnes_scale", s)?,
+                None => ExactRatio::one(),
+            };
+            let metal_scale = match opt_str(&doc.top, "render.top", "metal_scale")? {
+                Some(s) => parse_exact_ratio("render.metal_scale", s)?,
+                None => ExactRatio::one(),
+            };
+            let parse_num_rounding =
+                |sf_key: &str, dec_key: &str| -> Result<NumberRounding, ReservesError> {
+                    let sf = opt_int(&doc.top, "render.top", sf_key)?;
+                    let dec = opt_int(&doc.top, "render.top", dec_key)?;
+                    match (sf, dec) {
+                        (Some(_), Some(_)) => Err(ReservesError::invalid(
+                            sf_key,
+                            format!("{sf_key} and {dec_key} are mutually exclusive"),
+                        )),
+                        (Some(v), None) => Ok(NumberRounding::SignificantDigits {
+                            sig_figs: u8::try_from(v).map_err(|_| {
+                                ReservesError::invalid(sf_key, format!("{sf_key} out of range"))
+                            })?,
+                            mode,
+                        }),
+                        (None, Some(v)) => Ok(NumberRounding::DecimalPlaces {
+                            places: u8::try_from(v).map_err(|_| {
+                                ReservesError::invalid(dec_key, format!("{dec_key} out of range"))
+                            })?,
+                            mode,
+                        }),
+                        (None, None) => Ok(NumberRounding::Exact),
+                    }
+                };
+            let grade_rounding = match opt_int(&doc.top, "render.top", "grade_decimals")? {
+                Some(v) => NumberRounding::DecimalPlaces {
+                    places: u8::try_from(v).map_err(|_| {
+                        ReservesError::invalid("grade_decimals", "grade_decimals out of range")
+                    })?,
+                    mode,
+                },
+                None => NumberRounding::DecimalPlaces { places: 2, mode },
+            };
+            let inferred_grade_rounding =
+                match opt_int(&doc.top, "render.top", "inferred_grade_decimals")? {
+                    Some(v) => NumberRounding::DecimalPlaces {
+                        places: u8::try_from(v).map_err(|_| {
+                            ReservesError::invalid(
+                                "inferred_grade_decimals",
+                                "inferred_grade_decimals out of range",
+                            )
+                        })?,
+                        mode,
+                    },
+                    None => NumberRounding::DecimalPlaces { places: 1, mode },
+                };
+            TableRoundingRule {
+                tonnes_scale,
+                tonnes_rounding: parse_num_rounding("tonnes_sig_figs", "tonnes_decimals")?,
+                metal_scale,
+                metal_rounding: parse_num_rounding("metal_sig_figs", "metal_decimals")?,
+                grade_rounding,
+                inferred_grade_rounding,
+            }
+        }
+    };
+
+    let cp_acts = parse_cp_acts_from_doc(&doc, deposit_id)?;
+    let cp_act_ids: Vec<String> = match opt_str(&doc.top, "render.top", "cp_acts")? {
+        Some(raw) => raw
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect(),
+        None => cp_acts.keys().cloned().collect(),
+    };
+
+    let mut metals = Vec::new();
+    for row in doc.rows_of("metal_column") {
+        check_allowed_fields("metal_column", &row.fields, &["metal", "unit"])?;
+        metals.push((
+            req_str(&row.fields, "metal_column", "metal")?.to_string(),
+            parse_metal_unit(
+                "metal_column.unit",
+                req_str(&row.fields, "metal_column", "unit")?,
+            )?,
+        ));
+    }
+
+    let mut cutoffs = Vec::new();
+    for row in doc.rows_of("cutoff") {
+        check_allowed_fields(
+            "cutoff",
+            &row.fields,
+            &["domain", "metal", "value", "unit", "basis_note"],
+        )?;
+        cutoffs.push(CutoffSpec {
+            domain: req_str(&row.fields, "cutoff", "domain")?.to_string(),
+            metal: req_str(&row.fields, "cutoff", "metal")?.to_string(),
+            value: parse_exact_ratio("cutoff.value", req_str(&row.fields, "cutoff", "value")?)?,
+            unit: req_str(&row.fields, "cutoff", "unit")?.to_string(),
+            basis_note: req_str(&row.fields, "cutoff", "basis_note")?.to_string(),
+        });
+    }
+
+    let mut co_metals_by_row: BTreeMap<String, Vec<CoMetalEntry>> = BTreeMap::new();
+    for row in doc.rows_of("co_metal") {
+        check_allowed_fields(
+            "co_metal",
+            &row.fields,
+            &["row_id", "metal", "unit", "metal_qty"],
+        )?;
+        let row_id = req_str(&row.fields, "co_metal", "row_id")?.to_string();
+        let entry = CoMetalEntry {
+            metal: req_str(&row.fields, "co_metal", "metal")?.to_string(),
+            metal_qty: ExactQuantity::new(
+                parse_exact_ratio(
+                    "co_metal.metal_qty",
+                    req_str(&row.fields, "co_metal", "metal_qty")?,
+                )?,
+                parse_metal_unit("co_metal.unit", req_str(&row.fields, "co_metal", "unit")?)?,
+            ),
+        };
+        co_metals_by_row.entry(row_id).or_default().push(entry);
+    }
+
+    let mut rows = Vec::new();
+    for row in doc.rows_of("row") {
+        let row_id = req_str(&row.fields, "row", "row_id")?;
+        let co_metals = co_metals_by_row.remove(row_id).unwrap_or_default();
+        rows.push(parse_statement_row(row, "row", None, None, co_metals)?);
+    }
+    if let Some((orphan, _)) = co_metals_by_row.into_iter().next() {
+        return Err(ReservesError::invalid(
+            "co_metal.row_id",
+            format!("co_metal cites undeclared row_id '{orphan}'"),
+        ));
+    }
+
+    let statement = EstimateStatement {
+        statement_id: req_str(&doc.top, "render.top", "statement_id")?.to_string(),
+        deposit_id: deposit_id.to_string(),
+        effective_date: parse_date_ymd(
+            "render.effective_date",
+            req_str(&doc.top, "render.top", "effective_date")?,
+        )?,
+        kind,
+        snapshot: SnapshotTriple {
+            evidence_cut: parse_digest32_hex(
+                "render.evidence_cut",
+                req_str(&doc.top, "render.top", "evidence_cut")?,
+            )?,
+            spec_hash: parse_digest32_hex(
+                "render.spec_hash",
+                req_str(&doc.top, "render.top", "spec_hash")?,
+            )?,
+            projection_receipt_hashes: vec![parse_digest32_hex(
+                "render.projection_receipt",
+                req_str(&doc.top, "render.top", "projection_receipt")?,
+            )?],
+        },
+        process_inventory,
+        price_deck_ref: req_str(&doc.top, "render.top", "price_deck_ref")?.to_string(),
+        cutoffs,
+        ownership_share,
+        resource_inclusion,
+        qp_relationship,
+        item22,
+        rows,
+        cp_acts: cp_act_ids,
+        mnpi: confidentiality,
+        supersedes: None,
+    };
+
+    let spec = TableRenderSpec {
+        code,
+        lane,
+        ownership_basis,
+        contains_internal_sensitivity,
+        metals,
+        rounding,
+    };
+
+    let table = render_statement_table(&statement, &cp_acts, &spec)?;
+
+    let draft_json = match &table.draft_banner {
+        Some(b) => format!("\"{}\"", escape_json(b)),
+        None => "null".to_string(),
+    };
+    let rows_json: Vec<String> = table
+        .rows
+        .iter()
+        .map(|r| {
+            let exact_t = match r.exact_scaled_tonnes {
+                Some(t) => format!("\"{t}\""),
+                None => "null".to_string(),
+            };
+            format!(
+                "{{\"row_id\":\"{}\",\"domain\":\"{}\",\"class\":\"{}\",\"exact_scaled_tonnes\":{exact_t},\"rounded_tonnes\":\"{}\",\"metals\":{}}}",
+                escape_json(&r.row_id),
+                escape_json(&r.domain),
+                class_label_code(r.class),
+                escape_json(&r.rounded_tonnes),
+                metal_cells_json(&r.metals),
+            )
+        })
+        .collect();
+    let subtotals_json: Vec<String> = table.class_subtotals.iter().map(subtotal_json).collect();
+    let lane_str = match table.lane {
+        RenderLane::Public => "public",
+        RenderLane::Internal => "internal",
+    };
+    let basis_str = match table.ownership_basis {
+        OwnershipBasis::Project100 => "project_100",
+        OwnershipBasis::Attributable => "attributable",
+    };
+    let kind_str = match table.kind {
+        StatementKind::Reserve => "reserve",
+        StatementKind::Resource => "resource",
+    };
+
+    let json = format!(
+        "{{\"schema\":\"{RENDER_WORKSHEET_SCHEMA}\",\"statement_id\":\"{}\",\"deposit_id\":\"{}\",\"effective_date\":\"{}\",\"kind\":\"{kind_str}\",\"code\":\"{}\",\"lane\":\"{lane_str}\",\"ownership_basis\":\"{basis_str}\",\"ownership_share\":\"{}\",\"draft_banner\":{draft_json},\"price_deck_ref\":\"{}\",\"rows\":[{}],\"class_subtotals\":[{}],\"primary_total\":{},\"rdtb_digest\":\"{}\",\"reserve_disclosure_claim\":false,\"no_claim\":\"{}\"}}",
+        escape_json(&table.statement_id),
+        escape_json(&table.deposit_id),
+        table.effective_date,
+        table.code.code(),
+        table.ownership_share,
+        escape_json(&table.price_deck_ref),
+        rows_json.join(","),
+        subtotals_json.join(","),
+        subtotal_json(&table.primary_total),
+        table.digest,
+        escape_json(WORKSHEET_NO_CLAIM),
+    );
+
+    let mut md = String::new();
+    let _ = writeln!(
+        md,
+        "# Hallmark {} Table Draft — {} ({})",
+        kind_str,
+        table.deposit_id,
+        table.code.code()
+    );
+    if let Some(banner) = &table.draft_banner {
+        let _ = writeln!(md, "\n> **{banner}**");
+    }
+    let _ = writeln!(
+        md,
+        "\n- Statement: `{}` | Effective: `{}` | Lane: `{lane_str}` | Basis: `{basis_str}` (`{}`)",
+        table.statement_id, table.effective_date, table.ownership_share
+    );
+    let _ = writeln!(
+        md,
+        "- Price deck: `{}` | RDTB digest: `{}`",
+        table.price_deck_ref, table.digest
+    );
+    let mut header = "| Label / Domain | Class | Tonnes".to_string();
+    let mut sep = "|---|---|---:".to_string();
+    for m in &table.primary_total.metals {
+        let _ = write!(
+            header,
+            " | {} Grade (g/t) | {} ({})",
+            m.metal,
+            m.metal,
+            m.unit.code()
+        );
+        sep.push_str("|---:|---:");
+    }
+    header.push_str(" |");
+    sep.push_str("|");
+    let _ = writeln!(md, "\n{header}\n{sep}");
+    for r in &table.rows {
+        let mut line = format!(
+            "| {} (`{}`) | `{}` | {}",
+            r.domain.replace('|', "\\|"),
+            r.row_id,
+            class_label_code(r.class),
+            r.rounded_tonnes
+        );
+        for m in &r.metals {
+            let _ = write!(line, " | {} | {}", m.rounded_grade_gpt, m.rounded_amount);
+        }
+        line.push_str(" |");
+        let _ = writeln!(md, "{line}");
+    }
+    for sub in &table.class_subtotals {
+        let mut line = format!(
+            "| **{}** | subtotal | **{}**",
+            sub.label, sub.rounded_tonnes
+        );
+        for m in &sub.metals {
+            let _ = write!(
+                line,
+                " | **{}** | **{}**",
+                m.rounded_grade_gpt, m.rounded_amount
+            );
+        }
+        line.push_str(" |");
+        let _ = writeln!(md, "{line}");
+    }
+    let mut tot = format!(
+        "| **{}** | total | **{}**",
+        table.primary_total.label, table.primary_total.rounded_tonnes
+    );
+    for m in &table.primary_total.metals {
+        let _ = write!(
+            tot,
+            " | **{}** | **{}**",
+            m.rounded_grade_gpt, m.rounded_amount
+        );
+    }
+    tot.push_str(" |");
+    let _ = writeln!(md, "{tot}");
+    let _ = writeln!(md, "\n> {WORKSHEET_NO_CLAIM}");
+
+    Ok(RenderWorksheetReport {
+        table,
+        json,
+        markdown: md,
+    })
+}
+
 fn build_subtotal(
     label: &str,
     rows: &[&crate::register::StatementRow],

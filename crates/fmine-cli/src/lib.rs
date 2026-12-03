@@ -323,6 +323,14 @@ pub enum CliCommand {
         issuer: Option<String>,
         through: Option<String>,
     },
+    /// Hallmark exact statement-to-statement reserve roll-forward & Shapley attribution (`PO-HALL-2`).
+    ReservesRollforward {
+        worksheet: PathBuf,
+    },
+    /// Hallmark deterministic statement table draft renderer with `G-HALL-1..5` guards (`PO-HALL-1`).
+    ReservesRender {
+        worksheet: PathBuf,
+    },
     /// `fmine doctor` (`BD-115`).
     Doctor,
     /// Bare `fmine`: triage of what in the workspace needs attention (`BD-114`, plan §30.2).
@@ -638,6 +646,18 @@ fn verb_hint(args: &[String]) -> &'static str {
                 }
             }
             "report" => return "report public",
+            "reserves" => {
+                let mut next = i + 1;
+                while let Some(word) = args.get(next) {
+                    match word.as_str() {
+                        "--format" | "--workspace" => next += 2,
+                        "--json" => next += 1,
+                        "render" => return "reserves render",
+                        _ => return "reserves rollforward",
+                    }
+                }
+                return "reserves rollforward";
+            }
             "recall" => return "recall",
             "reliance" => {
                 return match args.get(i + 1).map(String::as_str) {
@@ -1384,6 +1404,8 @@ pub fn parse_args(
             | recon::CLOSE_VERB
             | recon::hindcast::VERB
             | "doctor"
+            | "reserves rollforward"
+            | "reserves render"
             | "robot schema"
             | "robot"
             | "repair plan"
@@ -1463,6 +1485,28 @@ pub fn parse_args(
                 }
                 CliCommand::DecideInvestment {
                     manifest: PathBuf::from(path),
+                }
+            }
+            "reserves rollforward" | "reserves render" => {
+                let [reserves, sub, flag, path] = words.as_slice() else {
+                    return Err(format!("expected 'fmine {verb} --worksheet <path>'"));
+                };
+                if reserves != "reserves"
+                    || !matches!(sub.as_str(), "rollforward" | "render")
+                    || flag != "--worksheet"
+                    || path.trim().is_empty()
+                    || path.starts_with("--")
+                {
+                    return Err(format!("expected 'fmine {verb} --worksheet <path>'"));
+                }
+                if sub == "rollforward" {
+                    CliCommand::ReservesRollforward {
+                        worksheet: PathBuf::from(path),
+                    }
+                } else {
+                    CliCommand::ReservesRender {
+                        worksheet: PathBuf::from(path),
+                    }
                 }
             }
             "compare" => CliCommand::Compare(compare::parse(&words)?),
@@ -2802,6 +2846,41 @@ pub fn execute_command(cmd: &CliCommand, workspace_root: &Path) -> Envelope {
                 Err(refusal) => Envelope::refused(verb, refusal, to_doctor()),
             }
         }
+        CliCommand::ReservesRollforward { worksheet }
+        | CliCommand::ReservesRender { worksheet } => {
+            let is_rollforward = matches!(cmd, CliCommand::ReservesRollforward { .. });
+            let verb = if is_rollforward {
+                "reserves rollforward"
+            } else {
+                "reserves render"
+            };
+            let path = if worksheet.is_absolute() {
+                worksheet.clone()
+            } else {
+                workspace_root.join(worksheet)
+            };
+            let (text, _source) = match worksheet_input::read(&path, verb, 1024 * 1024) {
+                Ok(ok) => ok,
+                Err(refusal) => return Envelope::refused(verb, refusal, to_doctor()),
+            };
+            let res = if is_rollforward {
+                fmine_reserves::rollforward::evaluate_rollforward_worksheet(&text)
+                    .map(|r| (r.json, r.markdown))
+                    .map_err(|e| e.to_refusal())
+            } else {
+                fmine_reserves::render::evaluate_render_worksheet(&text)
+                    .map(|r| (r.json, r.markdown))
+                    .map_err(|e| e.to_refusal())
+            };
+            match res {
+                Ok((payload, markdown)) => {
+                    let mut env = Envelope::ok(verb, payload, to_doctor());
+                    env.rendered_markdown = Some(markdown);
+                    env
+                }
+                Err(refusal) => Envelope::refused(verb, refusal, to_doctor()),
+            }
+        }
         CliCommand::GuidanceCompletion {
             issuer,
             site,
@@ -3097,6 +3176,8 @@ pub fn execute_command(cmd: &CliCommand, workspace_root: &Path) -> Envelope {
                 "assure challenges --synthetic",
                 "report public --issuer <issuer> [--through YYYYQn]",
                 "report public --synthetic",
+                "reserves rollforward --worksheet <path>",
+                "reserves render --worksheet <path>",
                 "check tables --issuer <issuer> [--through YYYYQn]",
                 "check tables --issuer <issuer> --definitions <path> [--as-of YYYY-MM-DD]",
                 "check tables --issuer <issuer> --definitions <path> --cost-bridge <before_id,after_id> [--as-of YYYY-MM-DD]",

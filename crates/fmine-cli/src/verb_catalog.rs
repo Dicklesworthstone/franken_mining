@@ -706,6 +706,18 @@ pub const VERB_CATALOG: [VerbSpec; 115] = [
         mutates_authority: false,
         description: "Render a deterministic, digest-verified M0 public-lane Markdown assurance report with anchors, certificates, and INV-002 no-claim lines",
     },
+    VerbSpec {
+        path: "reserves rollforward",
+        subsystem: "Hallmark",
+        mutates_authority: false,
+        description: "Reconcile opening-to-closing reserve/resource statements in exact rational arithmetic with G-HALL-3 CP coverage, zero-plug conservation, optional order-independent Shapley attribution, and reserve-replacement ratios",
+    },
+    VerbSpec {
+        path: "reserves render",
+        subsystem: "Hallmark",
+        mutates_authority: false,
+        description: "Render a deterministic Hallmark resource/reserve table draft from unrounded rows with G-HALL-1..5 guards, draft-standard banners, and INV-002 reserve_disclosure_claim=false",
+    },
 ];
 
 /// Look up a registered CLI verb specification by its canonical space-separated path.

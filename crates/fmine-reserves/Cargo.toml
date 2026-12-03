@@ -12,6 +12,7 @@ fmine-claim = { path = "../fmine-claim" }
 fmine-core = { path = "../fmine-core" }
 fmine-evidence = { path = "../fmine-evidence" }
 fmine-ledger = { path = "../fmine-ledger" }
+fmine-registry = { path = "../fmine-registry" }
 
 [lints]
 workspace = true

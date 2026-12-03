@@ -691,3 +691,15 @@ path = "report public"
 subsystem = "Adit"
 mutates_authority = false
 description = "Render a deterministic, digest-verified M0 public-lane Markdown assurance report with anchors, certificates, and INV-002 no-claim lines"
+
+[[verb]]
+path = "reserves rollforward"
+subsystem = "Hallmark"
+mutates_authority = false
+description = "Reconcile opening-to-closing reserve/resource statements in exact rational arithmetic with G-HALL-3 CP coverage, zero-plug conservation, optional order-independent Shapley attribution, and reserve-replacement ratios"
+
+[[verb]]
+path = "reserves render"
+subsystem = "Hallmark"
+mutates_authority = false
+description = "Render a deterministic Hallmark resource/reserve table draft from unrounded rows with G-HALL-1..5 guards, draft-standard banners, and INV-002 reserve_disclosure_claim=false"
