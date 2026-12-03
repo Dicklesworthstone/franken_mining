@@ -46,6 +46,11 @@ use fmine_projection::mark::{HighWaterMark, Status};
 use fmine_projection::projection::Projection;
 use fmine_runtime::region::{RegionKind, Role};
 use fmine_runtime::supervise::{AppSpec, Child, CompiledSupervisor, Outcome};
+use fmine_sync::version_vector::{CellWatermark, LagReport, VersionVector, detect_lag};
+use fmine_telemetry::backpressure::{
+    BoundedIngestEdge, ContinuityReceipt, IngestBatchOutcome, IngestPolicy,
+};
+use fmine_telemetry::segment::TelemetrySample;
 
 use crate::config::{NodeConfig, role_name};
 use crate::{ServiceError, escape_json};
@@ -109,6 +114,9 @@ pub struct FminedNode {
     segment_writers: BTreeMap<String, SemanticSegmentWriter>,
     cas_store: Option<CasStore>,
     restarts_total: u64,
+    telemetry_edge: Option<BoundedIngestEdge>,
+    telemetry_sealed_segments: u64,
+    telemetry_receipts: Vec<ContinuityReceipt>,
     #[cfg(not(target_arch = "wasm32"))]
     admitted_lineage_cells: BTreeMap<String, AdmittedCellPolicy>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -198,6 +206,9 @@ impl FminedNode {
             segment_writers: BTreeMap::new(),
             cas_store,
             restarts_total: 0,
+            telemetry_edge: None,
+            telemetry_sealed_segments: 0,
+            telemetry_receipts: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
             admitted_lineage_cells: BTreeMap::new(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -647,6 +658,9 @@ impl FminedNode {
     /// Reports a child region failure at virtual timestamp `now_ns` and applies the compiled
     /// supervisor's restart or escalation decision (`BD-079`, plan §26.7).
     pub fn report_failure(&mut self, child: &Child, now_ns: u64) -> Result<Outcome, ServiceError> {
+        if self.mode == NodeMode::Stopped {
+            return Err(ServiceError::Stopped);
+        }
         let outcome = self.supervisor.fail(child, now_ns)?;
         match &outcome {
             Outcome::Restart { .. } => {
@@ -1070,8 +1084,137 @@ impl FminedNode {
         ))
     }
 
+    /// Builds this node's canonical [`VersionVector`] (`fmine-sync`, `BD-102`) across all known
+    /// authority cells at explicit contact timestamp `contact_ns`.
+    #[must_use]
+    pub fn version_vector(&self, contact_ns: i64) -> VersionVector {
+        let mut vv = VersionVector::new();
+        for cell_id in &self.known_cells {
+            let epoch = self
+                .active_leases
+                .get(cell_id)
+                .map_or(0, |lease| lease.epoch);
+            let commit_seq = self.ledger.committed_count(cell_id).unwrap_or(0);
+            let mmr_root = self.ledger.mmr_root(cell_id).unwrap_or(Digest32([0u8; 32]));
+            vv.upsert(CellWatermark {
+                cell_id: cell_id.clone(),
+                epoch,
+                commit_seq,
+                mmr_root,
+                last_contact_ns: contact_ns,
+            });
+        }
+        vv
+    }
+
+    /// Compares this node's live [`VersionVector`] against a remote peer's vector at explicit
+    /// `now_ns` with staleness bound `stale_threshold_ns` (`BD-102`, `F1`/`F6`).
+    #[must_use]
+    pub fn sync_lag_report(
+        &self,
+        remote: &VersionVector,
+        now_ns: i64,
+        stale_threshold_ns: i64,
+    ) -> LagReport {
+        let local = self.version_vector(now_ns);
+        detect_lag(&local, remote, now_ns, stale_threshold_ns)
+    }
+
+    /// Enables bounded site telemetry ingest (`fmine-telemetry`, `PO-BED-7`) inside `Role::Site`'s
+    /// `Ingest` region. Refuses non-`Site` roles and read-only degraded nodes.
+    pub fn enable_telemetry_ingest(&mut self, policy: IngestPolicy) -> Result<(), ServiceError> {
+        self.ensure_writable()?;
+        if self.config.role != Role::Site {
+            return Err(ServiceError::InvalidConfig {
+                detail: format!(
+                    "telemetry ingest requires role 'site' (got '{}', §26.6 role isolation)",
+                    role_name(self.config.role)
+                ),
+            });
+        }
+        let edge = BoundedIngestEdge::new(policy)?;
+        self.telemetry_edge = Some(edge);
+        self.telemetry_sealed_segments = 0;
+        self.telemetry_receipts.clear();
+        Ok(())
+    }
+
+    /// Submits a telemetry sample batch to the node's `BoundedIngestEdge`, enforcing exact
+    /// conservation (`admitted + dropped == offered`) and recording any sealed segments and
+    /// `ContinuityReceipt`s. Refuses when read-only degraded, stopped, or ingest is not enabled.
+    pub fn ingest_telemetry_batch(
+        &mut self,
+        batch: &[TelemetrySample],
+    ) -> Result<IngestBatchOutcome, ServiceError> {
+        self.ensure_writable()?;
+        let Some(edge) = self.telemetry_edge.as_mut() else {
+            return Err(ServiceError::InvalidConfig {
+                detail: "telemetry ingest edge is not enabled on this node".to_string(),
+            });
+        };
+        let outcome = edge.ingest_batch(batch)?;
+        self.telemetry_sealed_segments = self
+            .telemetry_sealed_segments
+            .saturating_add(outcome.sealed_segments.len() as u64);
+        if let Some(receipt) = &outcome.continuity_receipt {
+            self.telemetry_receipts.push(receipt.clone());
+        }
+        Ok(outcome)
+    }
+
+    /// Read-only access to all continuity receipts emitted during telemetry backpressure.
+    #[must_use]
+    pub fn telemetry_receipts(&self) -> &[ContinuityReceipt] {
+        &self.telemetry_receipts
+    }
+
+    /// Renders this node's live [`VersionVector`] plus canonical `VVER` wire frame hex & digest.
+    #[must_use]
+    pub fn version_vector_json(&self, contact_ns: i64) -> String {
+        let vv = self.version_vector(contact_ns);
+        let wire = vv.to_bytes();
+        let digest = sha256(&wire).to_hex();
+        let wire_hex: String = wire.iter().map(|b| format!("{b:02x}")).collect();
+        let rows: Vec<String> = vv
+            .cells
+            .values()
+            .map(|wm| {
+                format!(
+                    "{{\"cell_id\":\"{}\",\"epoch\":{},\"commit_seq\":{},\"mmr_root\":\"{}\",\"last_contact_ns\":{}}}",
+                    escape_json(&wm.cell_id),
+                    wm.epoch,
+                    wm.commit_seq,
+                    wm.mmr_root,
+                    wm.last_contact_ns,
+                )
+            })
+            .collect();
+        format!(
+            "{{\"vver_sha256\":\"{digest}\",\"vver_hex\":\"{wire_hex}\",\"cells\":[{}]}}",
+            rows.join(",")
+        )
+    }
+
+    /// Renders deterministic JSON status for the site telemetry ingest edge (`PO-BED-7`).
+    #[must_use]
+    pub fn telemetry_status_json(&self) -> String {
+        match &self.telemetry_edge {
+            None => "{\"enabled\":false}".to_string(),
+            Some(edge) => format!(
+                "{{\"enabled\":true,\"total_offered\":{},\"total_admitted\":{},\"total_dropped\":{},\"sealed_segments\":{},\"continuity_receipts\":{},\"raw_ring_len\":{}}}",
+                edge.total_offered(),
+                edge.total_admitted(),
+                edge.total_dropped(),
+                self.telemetry_sealed_segments,
+                self.telemetry_receipts.len(),
+                edge.raw_ring().len(),
+            ),
+        }
+    }
+
     /// Renders a deterministic status JSON snapshot carrying role, mode, running regions, active
-    /// leases, stale peers, open obligation count, and mandatory `INV-002` all-false authority flags.
+    /// leases, stale peers, open obligation count, version-vector digest, telemetry summary, and
+    /// mandatory `INV-002` all-false authority flags.
     #[must_use]
     pub fn status_json(&self) -> String {
         let read_only_cell = match &self.mode {
@@ -1096,6 +1239,8 @@ impl FminedNode {
             })
             .collect();
         let leases_json = self.leases_json();
+        let vv_digest = sha256(&self.version_vector(0).to_bytes()).to_hex();
+        let telemetry_json = self.telemetry_status_json();
         let mut stale_peers: BTreeSet<&str> = BTreeSet::new();
         for peer in &self.known_peers {
             if self.supervisor.is_stale(peer) {
@@ -1113,7 +1258,7 @@ impl FminedNode {
             }
         }
         format!(
-            "{{\"schema\":\"{STATUS_SCHEMA}\",\"node_id\":\"{}\",\"role\":\"{}\",\"mode\":\"{}\",\"read_only_cell\":{read_only_cell},\"restarts_total\":{},\"running_regions_count\":{},\"running_regions\":[{}],\"stale_peers\":[{}],\"leases\":{leases_json},\"open_obligations_count\":{open_obligations_count},\"flags\":{{\"reserve_disclosure_claim\":false,\"execution_authorized\":false,\"geotechnical_signoff\":false,\"regulatory_compliance_claim\":false}}}}",
+            "{{\"schema\":\"{STATUS_SCHEMA}\",\"node_id\":\"{}\",\"role\":\"{}\",\"mode\":\"{}\",\"read_only_cell\":{read_only_cell},\"restarts_total\":{},\"running_regions_count\":{},\"running_regions\":[{}],\"stale_peers\":[{}],\"leases\":{leases_json},\"open_obligations_count\":{open_obligations_count},\"version_vector_sha256\":\"{vv_digest}\",\"telemetry\":{telemetry_json},\"flags\":{{\"reserve_disclosure_claim\":false,\"execution_authorized\":false,\"geotechnical_signoff\":false,\"regulatory_compliance_claim\":false}}}}",
             escape_json(&self.config.node_id),
             role_name(self.config.role),
             self.mode.as_str(),

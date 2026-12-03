@@ -909,3 +909,145 @@ fn test_fmined_binary_reopens_verified_segment_and_refuses_torn_tail() {
     );
     assert_eq!(fs::read(&path).unwrap(), before);
 }
+
+#[test]
+fn test_version_vector_sync_lag_and_site_telemetry_backpressure_over_ipc() {
+    use fmine_sync::version_vector::{CellLagStatus, VersionVector};
+    use fmine_telemetry::backpressure::IngestPolicy;
+    use fmine_telemetry::segment::TelemetrySample;
+
+    let dir = temp_node_dir("sync_telemetry_ipc");
+    #[cfg(unix)]
+    let sock_dir = temp_socket_dir("sync_tel");
+    let mut cfg = NodeConfig::new("site-sync-tel-01", Role::Site, &dir.0).unwrap();
+    cfg.cells = vec!["CELL-SITE-A".to_string()];
+    #[cfg(unix)]
+    {
+        cfg.socket_path = sock_dir.0.join("fmined.sock");
+    }
+
+    let mut site = FminedNode::boot(cfg, 1_000).unwrap();
+    site.commit_put("CELL-SITE-A", "k1", b"v1".to_vec(), 2_000)
+        .unwrap();
+
+    // 1. Canonical VersionVector wire round-trip and lag/staleness detection.
+    let vv1 = site.version_vector(10_000);
+    let wire = vv1.to_bytes();
+    assert_eq!(VersionVector::from_bytes(&wire).unwrap(), vv1);
+
+    let mut peer_cfg = NodeConfig::new("ent-sync-01", Role::Enterprise, dir.0.join("ent")).unwrap();
+    peer_cfg.cells = vec!["CELL-SITE-A".to_string()];
+    let mut ent = FminedNode::boot(peer_cfg, 1_000).unwrap();
+
+    // Enterprise cannot enable Site telemetry ingest (§26.6 role isolation).
+    let policy = IngestPolicy {
+        site_id: "SITE-A".to_string(),
+        seal_interval_ns: 60_000_000_000,
+        max_segment_samples: 100,
+        max_segment_bytes: 16_384,
+        max_batch_admit_samples: 4,
+        downsample_stride: 2,
+        ring_capacity_samples: 16,
+    };
+    assert!(ent.enable_telemetry_ingest(policy.clone()).is_err());
+
+    // Lag report sees enterprise behind site (committed_count 0 vs 1).
+    let lag = ent.sync_lag_report(&vv1, 10_500, 5_000);
+    assert!(matches!(
+        lag.per_cell.get("CELL-SITE-A"),
+        Some(CellLagStatus::Behind {
+            local_seq: 0,
+            remote_seq: 1,
+            missing_batches: 1
+        })
+    ));
+
+    // 2. Site telemetry ingest: normal batch + overload backpressure with ContinuityReceipt.
+    site.enable_telemetry_ingest(policy).unwrap();
+    let normal: Vec<TelemetrySample> = (0..3)
+        .map(|i| TelemetrySample {
+            signal_id: 1,
+            timestamp_ns: 1_000 + i * 100,
+            value_scaled: 100 + i as i64,
+            scale_exp10: -2,
+            quality_flags: 0,
+        })
+        .collect();
+    let out1 = site.ingest_telemetry_batch(&normal).unwrap();
+    assert_eq!(out1.admitted_count, 3);
+    assert_eq!(out1.dropped_count, 0);
+    assert!(out1.continuity_receipt.is_none());
+
+    let overload: Vec<TelemetrySample> = (0..8)
+        .map(|i| TelemetrySample {
+            signal_id: 1,
+            timestamp_ns: 2_000 + i * 100,
+            value_scaled: 200 + i as i64,
+            scale_exp10: -2,
+            quality_flags: 0,
+        })
+        .collect();
+    let out2 = site.ingest_telemetry_batch(&overload).unwrap();
+    assert_eq!(out2.admitted_count + out2.dropped_count, 8);
+    assert!(out2.dropped_count > 0);
+    assert!(out2.continuity_receipt.is_some());
+    assert_eq!(site.telemetry_receipts().len(), 1);
+
+    let status_before = site.status_json();
+    assert!(
+        status_before.contains("\"version_vector_sha256\":\""),
+        "{status_before}"
+    );
+    assert!(
+        status_before.contains("\"total_offered\":11"),
+        "{status_before}"
+    );
+    assert!(
+        status_before.contains("\"continuity_receipts\":1"),
+        "{status_before}"
+    );
+
+    // 3. Live Unix domain socket exposes version_vector and telemetry_status.
+    #[cfg(unix)]
+    {
+        use fmine_service::socket::{FminedClient, FminedServer};
+        let sock_path = site.config().socket_path.clone();
+        let shared = Arc::new(Mutex::new(site));
+        let server = FminedServer::bind(Arc::clone(&shared)).unwrap();
+        let handle = thread::spawn(move || server.serve_until_shutdown());
+
+        let vv_reply =
+            FminedClient::send_request(&sock_path, "{\"op\":\"version_vector\"}").unwrap();
+        assert!(vv_reply.contains("\"ok\":true"), "{vv_reply}");
+        assert!(vv_reply.contains("\"vver_sha256\":\""), "{vv_reply}");
+        assert!(vv_reply.contains("\"CELL-SITE-A\""), "{vv_reply}");
+
+        let tel_reply =
+            FminedClient::send_request(&sock_path, "{\"op\":\"telemetry_status\"}").unwrap();
+        assert!(tel_reply.contains("\"ok\":true"), "{tel_reply}");
+        assert!(tel_reply.contains("\"enabled\":true"), "{tel_reply}");
+        assert!(tel_reply.contains("\"total_offered\":11"), "{tel_reply}");
+
+        // DESIGN. Exercise read-only escalation while the node is still serving.
+        let writer = Child::keyed(RegionKind::LedgerWriter, "CELL-SITE-A");
+        let denied = {
+            let mut node = shared.lock().unwrap();
+            for i in 0..=RESTARTS {
+                node.report_failure(&writer, 100_000 + (i as u64 + 1) * 1_000)
+                    .unwrap();
+            }
+            node.ingest_telemetry_batch(&normal).unwrap_err()
+        };
+        let _ = FminedClient::send_request(&sock_path, "{\"op\":\"shutdown\"}").unwrap();
+        handle.join().unwrap().unwrap();
+        assert!(matches!(denied, ServiceError::ReadOnlyDegraded { .. }));
+        assert_eq!(denied.exit_code(), 4);
+
+        let mut node = shared.lock().unwrap();
+        assert!(matches!(
+            node.report_failure(&writer, 200_000),
+            Err(ServiceError::Stopped)
+        ));
+        assert_eq!(node.mode(), &NodeMode::Stopped);
+    }
+}

@@ -16,6 +16,7 @@ use fmine_evidence::{Refusal, RefusalCode};
 use fmine_ledger::l0::L0Error;
 use fmine_object::cas::CasError;
 use fmine_runtime::supervise::{Refused as SupervisorRefused, SpecError};
+use fmine_telemetry::TelemetryError;
 
 /// Typed errors across `fmine-service` configuration, supervision, leasing, and socket IPC.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,6 +41,8 @@ pub enum ServiceError {
     },
     /// Underlying `FMT-CAS-1` object store error.
     Cas(CasError),
+    /// Site telemetry ingest or backpressure error (`fmine-telemetry`, `PO-BED-7`).
+    Telemetry(TelemetryError),
     /// Socket path is already served by a live `fmined` process.
     SocketInUse {
         path: String,
@@ -87,6 +90,7 @@ impl ServiceError {
                 Refusal::new(RefusalCode::InputMissingOrUnreadable506, self.to_string())
             }
             Self::Cas(e) => e.to_refusal(),
+            Self::Telemetry(e) => e.to_refusal(),
             Self::Protocol { .. } => {
                 Refusal::new(RefusalCode::SourceCellUnusable208, self.to_string())
             }
@@ -122,6 +126,12 @@ impl From<CasError> for ServiceError {
     }
 }
 
+impl From<TelemetryError> for ServiceError {
+    fn from(value: TelemetryError) -> Self {
+        Self::Telemetry(value)
+    }
+}
+
 impl fmt::Display for ServiceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -138,6 +148,7 @@ impl fmt::Display for ServiceError {
                 write!(f, "segment persistence error for '{cell_id}': {detail}")
             }
             Self::Cas(e) => write!(f, "CAS store error: {e}"),
+            Self::Telemetry(e) => write!(f, "telemetry ingest error: {e}"),
             Self::SocketInUse { path } => {
                 write!(f, "socket '{path}' is already served by a live fmined")
             }
