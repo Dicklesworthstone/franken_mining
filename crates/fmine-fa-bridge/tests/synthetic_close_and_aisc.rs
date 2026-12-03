@@ -336,7 +336,7 @@ fn test_gate_post_01_three_sites_three_months_synthetic_close() {
     let profile = SiteExtractProfile::new("XBLNR", "ZFM").unwrap();
     let mut token_reg = TokenRegistry::new();
     let mut erp_book = InProcessErpBook::new(site3_erp.clone(), "USD").unwrap();
-    let empty_wp_oids: BTreeMap<[u8; 32], Digest32> = BTreeMap::new();
+    let mut workpaper_oids = BTreeMap::new();
     let erp_periods = [
         ("FY2027-P01", "2027-01-31", 12_500_000_i128),
         ("FY2027-P02", "2027-02-28", 13_200_000_i128),
@@ -409,6 +409,8 @@ fn test_gate_post_01_three_sites_three_months_synthetic_close() {
             p02_wp = Some(wp.clone());
         }
         let sap_lines = ingest_raw_extract(&profile, raw_rows);
+        let workpaper_oid = Digest32([(idx as u8) + 20; 32]);
+        workpaper_oids.insert(wp.workpaper_digest, workpaper_oid);
         let mreport = match_period(&profile, &[wp], &sap_lines);
         assert_eq!(mreport.items.len(), 1);
         assert_eq!(mreport.items[0].state, MatchState::Matched);
@@ -423,11 +425,15 @@ fn test_gate_post_01_three_sites_three_months_synthetic_close() {
             generation: 0,
             extract_document_oid: ext_oid,
             entity: None,
-            workpaper_fa_oids: &empty_wp_oids,
+            workpaper_fa_oids: &workpaper_oids,
             split_config: MirrorSplitConfig::default(),
         };
         let mirror_plan =
             plan_mirror_period(&mirror_req, &sap_lines, &mreport).expect("mirror period plan");
+        assert_eq!(
+            mirror_plan.entries[0].evidence_oids,
+            [ext_oid, workpaper_oid]
+        );
         let applied = erp_book
             .apply_mirror_plan(&mirror_plan)
             .expect("apply mirror plan");
@@ -471,7 +477,7 @@ fn test_gate_post_01_three_sites_three_months_synthetic_close() {
         generation: 1,
         extract_document_oid: Digest32([0xB2; 32]),
         entity: None,
-        workpaper_fa_oids: &empty_wp_oids,
+        workpaper_fa_oids: &workpaper_oids,
         split_config: MirrorSplitConfig::default(),
     };
     let action = plan_mirror_reextract(
@@ -482,7 +488,16 @@ fn test_gate_post_01_three_sites_three_months_synthetic_close() {
         &drifted_mreport,
     )
     .unwrap();
-    assert!(matches!(action, ReextractAction::PostAdjustingDelta { .. }));
+    let ReextractAction::PostAdjustingDelta {
+        adjusting_entry, ..
+    } = action
+    else {
+        panic!("closed ERP period must plan an adjustment");
+    };
+    assert_eq!(
+        adjusting_entry.evidence_oids,
+        [drifted_req.extract_document_oid]
+    );
 }
 
 /// GATE-BULL-02 / PO-BULL-4 (`BD-221`): synthetic FA book certified activity replays through the

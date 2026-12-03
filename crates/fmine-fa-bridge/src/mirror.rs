@@ -820,10 +820,8 @@ pub struct MirrorPeriodRequest<'a> {
     pub extract_document_oid: Digest32,
     /// Optional legal entity code tagged on each FA leg (for multi-entity books).
     pub entity: Option<&'a str>,
-    /// Optional mapping from `ReviewedWorkpaper::workpaper_digest` to its retained FA Document OID.
-    /// Every matched Workpaper (`Matched` or `MatchedByAttestation`) from `match_report` whose
-    /// FA Document OID is registered here attaches as evidence on the mirror entry alongside
-    /// `extract_document_oid` (unretained digests are never fabricated as `"D:<oid>"` citations).
+    /// Maps each matched reviewed Workpaper digest to its retained FA Document OID.
+    /// A posting requires a nonzero OID for every `Matched` or `MatchedByAttestation` item.
     pub workpaper_fa_oids: &'a BTreeMap<[u8; 32], Digest32>,
     pub split_config: MirrorSplitConfig,
 }
@@ -1039,30 +1037,26 @@ fn collect_mirror_evidence_oids(
             item.state,
             MatchState::Matched | MatchState::MatchedByAttestation
         ) {
-            if let Some(att) = &item.attestation {
-                if let Some(&oid) = workpaper_fa_oids.get(&att.workpaper_digest)
-                    && oid != Digest32::default()
-                {
-                    oids.insert(oid);
-                }
-            } else if let Some(key) = &item.workpaper_idempotency_key {
-                // Cite only retained FA Document OIDs explicitly registered in `workpaper_fa_oids`.
-                let mut matched_oid = None;
-                for (wp_digest, &fa_oid) in workpaper_fa_oids {
-                    if let Some(tok) = &item.token {
-                        let derived = crate::token::derive_token(key, wp_digest);
-                        if derived.as_str() == tok.as_str() {
-                            matched_oid = Some(fa_oid);
-                            break;
-                        }
-                    }
-                }
-                if let Some(oid) = matched_oid
-                    && oid != Digest32::default()
-                {
-                    oids.insert(oid);
-                }
-            }
+            let digest = item.workpaper_digest.ok_or_else(|| {
+                Refusal::new(
+                    RefusalCode::DigestMismatch505,
+                    "matched ERP item has no reviewed Workpaper digest",
+                )
+            })?;
+            let oid = workpaper_fa_oids
+                .get(&digest)
+                .copied()
+                .filter(|oid| *oid != Digest32::default())
+                .ok_or_else(|| {
+                    Refusal::new(
+                        RefusalCode::InputMissingOrUnreadable506,
+                        format!(
+                            "matched Workpaper {} has no retained FA Document OID",
+                            Digest32(digest).to_hex()
+                        ),
+                    )
+                })?;
+            oids.insert(oid);
         }
     }
 
@@ -2759,10 +2753,14 @@ fn toml_escape(s: &str) -> String {
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
+    use std::fmt::Write as _;
     use std::time::Instant;
 
     use super::*;
-    use crate::erp_match::{PostingLeg, ReviewedWorkpaper, match_period};
+    use crate::erp_match::{
+        ManualMatchAttestation, PostingLeg, ReviewedWorkpaper, match_period,
+        match_period_with_attestations,
+    };
     use crate::token::{TokenRegistry, issue_token};
     use fmine_core::rand::{PhiloxStream, RngKey};
     use fmine_runtime::region::NodeRegion;
@@ -3498,16 +3496,10 @@ mod tests {
         };
         let plan = plan_mirror_period(&req, &sap_lines, &report).expect("chosen-rule mirror plan");
         assert_eq!(plan.entries.len(), 1);
-        // Matched W1 Workpaper OID attaches as evidence alongside the ERP extract Document OID.
-        assert!(
-            plan.entries[0]
-                .evidence_oids
-                .contains(&Digest32([0xE0; 32]))
-        );
-        assert!(
-            plan.entries[0]
-                .evidence_oids
-                .contains(&Digest32([0xA1; 32]))
+        // Only the matched W1 and the extract contribute citations.
+        assert_eq!(
+            plan.entries[0].evidence_oids,
+            [Digest32([0xA1; 32]), req.extract_document_oid]
         );
         assert!(
             !plan.entries[0]
@@ -3804,6 +3796,120 @@ mod tests {
             wrongly_admitted.is_empty(),
             "accepted: {wrongly_admitted:?}"
         );
+    }
+
+    #[test]
+    fn test_mirror_requires_exact_retained_evidence_for_both_match_kinds() {
+        let book = syn_erp_book();
+        let profile = syn_profile();
+        let wp = syn_workpaper(
+            &mut TokenRegistry::new(),
+            SYN_PERIOD,
+            "review",
+            0xA1,
+            vec![
+                PostingLeg::debit("6100", 100),
+                PostingLeg::credit("1410", 100),
+            ],
+        );
+        let workpaper_oid = Digest32([0xB1; 32]);
+        let oids = BTreeMap::from([(wp.workpaper_digest, workpaper_oid)]);
+        let req = MirrorPeriodRequest {
+            book: &book,
+            company_code: SYN_CO,
+            period: SYN_PERIOD,
+            effective_date: SYN_DATE,
+            unit: "USD",
+            generation: 0,
+            extract_document_oid: Digest32([0xB0; 32]),
+            entity: None,
+            workpaper_fa_oids: &oids,
+            split_config: MirrorSplitConfig::default(),
+        };
+        let empty = plan_mirror_period(&req, &[], &match_period(&profile, &[], &[])).unwrap();
+        let previous = AppliedMirrorState::from_plan(&empty);
+        let expected_oids = [req.extract_document_oid, workpaper_oid];
+
+        for matched_state in [MatchState::Matched, MatchState::MatchedByAttestation] {
+            let tokened = matched_state == MatchState::Matched;
+            let rows = ingest_raw_extract(
+                &profile,
+                syn_raw_doc(
+                    SYN_PERIOD,
+                    "100045",
+                    FM_DOC_TYPE,
+                    tokened.then_some(wp.token.as_str()),
+                    &[("6100", 100), ("1410", -100)],
+                    None,
+                ),
+            );
+            let confirmations: Vec<_> = (!tokened)
+                .then(|| ManualMatchAttestation {
+                    book_id: wp.book_id.clone(),
+                    period: wp.period.clone(),
+                    doc_ref: "100045".into(),
+                    token: wp.token.clone(),
+                    workpaper_digest: wp.workpaper_digest,
+                    attestor_role: "role:synthetic-controller".into(),
+                    attested_at_epoch_ns: 1_800_000_000_000_000_000,
+                })
+                .into_iter()
+                .collect();
+            let report = match_period_with_attestations(
+                &profile,
+                std::slice::from_ref(&wp),
+                &rows,
+                &confirmations,
+            );
+            assert_eq!(report.items[0].state, matched_state);
+            assert_eq!(report.items[0].workpaper_digest, Some(wp.workpaper_digest));
+            let initial = plan_mirror_period(&req, &rows, &report).unwrap();
+            assert_eq!(initial.entries[0].evidence_oids, expected_oids);
+            assert_eq!(
+                initial.expected_tb,
+                BTreeMap::from([("1410".into(), -100), ("6100".into(), 100)])
+            );
+            let reextract = |request: &MirrorPeriodRequest<'_>, state| {
+                plan_mirror_reextract(request, state, &previous, &rows, &report)
+            };
+
+            let ReextractAction::ReverseAndReplace { replacement, .. } =
+                reextract(&req, FaPeriodState::Open).unwrap()
+            else {
+                panic!("expected an open-period replacement");
+            };
+            assert_eq!(replacement.entries[0].evidence_oids, expected_oids);
+            let ReextractAction::PostAdjustingDelta {
+                adjusting_entry, ..
+            } = reextract(&req, FaPeriodState::Closed).unwrap()
+            else {
+                panic!("expected a closed-period adjustment");
+            };
+            assert_eq!(adjusting_entry.evidence_oids, expected_oids);
+
+            for missing in [
+                BTreeMap::new(),
+                BTreeMap::from([(wp.workpaper_digest, Digest32::default())]),
+                BTreeMap::from([([0xEE; 32], workpaper_oid)]),
+            ] {
+                let invalid = MirrorPeriodRequest {
+                    workpaper_fa_oids: &missing,
+                    ..req
+                };
+                assert_eq!(
+                    plan_mirror_period(&invalid, &rows, &report)
+                        .unwrap_err()
+                        .code,
+                    "FMINE-REF-506"
+                );
+                for state in [FaPeriodState::Open, FaPeriodState::Closed] {
+                    assert_eq!(
+                        reextract(&invalid, state).unwrap_err().code,
+                        "FMINE-REF-506"
+                    );
+                }
+            }
+        }
     }
 
     /// 1,000-seed Philox interleaving property test (`bd-l7mc.3`):
@@ -4628,6 +4734,15 @@ exit 0
             "SYNTHETIC ERP TB EXTRACT FOR BK-SYN-USD-IFRS SYN1 (NO REAL COMPANY DATA)\n",
         )
         .expect("write synthetic extract");
+        retain_live_document(fa_bin, book_dir, &doc_path, "Invoice")
+    }
+
+    fn retain_live_document(
+        fa_bin: &Path,
+        book_dir: &Path,
+        doc_path: &Path,
+        kind: &str,
+    ) -> (Digest32, String) {
         let (code, out, _) = live_fa_cmd(
             fa_bin,
             book_dir,
@@ -4636,7 +4751,7 @@ exit 0
                 "add",
                 doc_path.to_str().unwrap(),
                 "--kind",
-                "Invoice",
+                kind,
                 "--mime",
                 "text/plain",
                 "--as",
@@ -4670,6 +4785,38 @@ exit 0
             .collect();
         let oid = Digest32(oid_bytes.try_into().unwrap());
         (oid, oid_hex)
+    }
+
+    fn retain_live_workpaper(
+        fa_bin: &Path,
+        book_dir: &Path,
+        root: &Path,
+        registry: &mut TokenRegistry,
+        period: &str,
+        step: &str,
+        legs: Vec<PostingLeg>,
+    ) -> (ReviewedWorkpaper, Digest32) {
+        let key = format!("fmine1:{SYN_BOOK_ID}:{step}:{SYN_SITE}:{period}:g0");
+        let mut text = format!("SYNTHETIC WORKPAPER {key}\n");
+        for leg in &legs {
+            writeln!(text, "{} {}", leg.account, leg.signed_minor).unwrap();
+        }
+        let workpaper_digest = blake3_hash(text.as_bytes()).0;
+        let token = issue_token(SYN_BOOK_ID, &key, workpaper_digest, registry).unwrap();
+        let path = root.join(format!("workpaper-{period}-{step}.txt"));
+        std::fs::write(&path, text).unwrap();
+        let (oid, _) = retain_live_document(fa_bin, book_dir, &path, "Workpaper");
+        (
+            ReviewedWorkpaper {
+                book_id: SYN_BOOK_ID.into(),
+                period: period.into(),
+                idempotency_key: key,
+                workpaper_digest,
+                token,
+                legs,
+            },
+            oid,
+        )
     }
 
     /// Proposed `FA-ACC-14` (`bd-l7mc.3`): `fa assert-balance` records `RegisterEquals` on exact
@@ -4813,7 +4960,6 @@ exit 0
         let tmp = LiveTempDir::new("e2e_three_periods");
         let book_dir = tmp.0.join("book");
         let (extract_oid, extract_oid_hex) = setup_live_erp_book(&fa_bin, &tmp.0, &book_dir);
-        let _fad = LiveFadGuard::start(&fad_bin, &book_dir, &tmp.0);
 
         let cx = Cx::ambient_root()
             .open::<NodeRegion>()
@@ -4821,17 +4967,18 @@ exit 0
         let book = syn_erp_book();
         let profile = syn_profile();
         let mut reg = TokenRegistry::new();
-        let empty_oids = BTreeMap::new();
         let mut ndjson_lines: Vec<String> = Vec::new();
         let mut cumulative_tb: BTreeMap<String, i128> = BTreeMap::new();
         let mut i1_cells_attested: usize = 0;
 
         // Build three synthetic periods (P01 normal, P02 multi-doc, P03 worked example).
-        let wp_p1 = syn_workpaper(
+        let (wp_p1, oid_p1) = retain_live_workpaper(
+            &fa_bin,
+            &book_dir,
+            &tmp.0,
             &mut reg,
             "FY2027-P01",
             "nrv",
-            0x01,
             vec![
                 PostingLeg::debit("6100", 50_000_000),
                 PostingLeg::credit("1410", 50_000_000),
@@ -4860,11 +5007,13 @@ exit 0
             .concat(),
         );
 
-        let wp_p2 = syn_workpaper(
+        let (wp_p2, oid_p2) = retain_live_workpaper(
+            &fa_bin,
+            &book_dir,
+            &tmp.0,
             &mut reg,
             "FY2027-P02",
             "aro",
-            0x02,
             vec![
                 PostingLeg::debit("7200", 8_000_000),
                 PostingLeg::credit("2610", 8_000_000),
@@ -4894,31 +5043,37 @@ exit 0
         );
 
         // Period 3: exact worked example (W1 Matched, W2 AmountDiffers -300.00, W3 DocTypeWithoutToken).
-        let w1 = syn_workpaper(
+        let (w1, oid_w1) = retain_live_workpaper(
+            &fa_bin,
+            &book_dir,
+            &tmp.0,
             &mut reg,
             "FY2027-P03",
             "nrv",
-            0x11,
             vec![
                 PostingLeg::debit("6100", 125_000_000),
                 PostingLeg::credit("1410", 125_000_000),
             ],
         );
-        let w2 = syn_workpaper(
+        let (w2, oid_w2) = retain_live_workpaper(
+            &fa_bin,
+            &book_dir,
+            &tmp.0,
             &mut reg,
             "FY2027-P03",
             "aro",
-            0x22,
             vec![
                 PostingLeg::debit("7200", 8_430_000),
                 PostingLeg::credit("2610", 8_430_000),
             ],
         );
-        let w3 = syn_workpaper(
+        let (w3, oid_w3) = retain_live_workpaper(
+            &fa_bin,
+            &book_dir,
+            &tmp.0,
             &mut reg,
             "FY2027-P03",
             "survey",
-            0x33,
             vec![
                 PostingLeg::debit("1410", 41_200_000),
                 PostingLeg::credit("5100", 41_200_000),
@@ -4955,6 +5110,14 @@ exit 0
             .concat(),
         );
 
+        let workpaper_oids = BTreeMap::from([
+            (wp_p1.workpaper_digest, oid_p1),
+            (wp_p2.workpaper_digest, oid_p2),
+            (w1.workpaper_digest, oid_w1),
+            (w2.workpaper_digest, oid_w2),
+            (w3.workpaper_digest, oid_w3),
+        ]);
+        let _fad = LiveFadGuard::start(&fad_bin, &book_dir, &tmp.0);
         let periods = [
             ("FY2027-P01", "2027-01-31", vec![wp_p1], p1_lines),
             ("FY2027-P02", "2027-02-28", vec![wp_p2], p2_lines),
@@ -5032,7 +5195,7 @@ exit 0
                     generation: 0,
                     extract_document_oid: extract_oid,
                     entity: None,
-                    workpaper_fa_oids: &empty_oids,
+                    workpaper_fa_oids: &workpaper_oids,
                     split_config: MirrorSplitConfig::default(),
                 },
                 lines,
@@ -5052,6 +5215,7 @@ exit 0
                 )
                 .expect("post mirror entry via fad");
                 let MirrorPostOutcome::Posted {
+                    entry_vid,
                     elapsed_ms,
                     response_digest,
                     ..
@@ -5059,6 +5223,29 @@ exit 0
                 else {
                     panic!("expected MirrorPostOutcome::Posted");
                 };
+                let (code, readback, _) = live_fa_cmd(
+                    &fa_bin,
+                    &book_dir,
+                    &["explain", "entry", &entry_vid, "--via", "fad"],
+                );
+                assert_eq!(code, 0, "committed mirror entry readback");
+                let explained = parse_single_fa_v1_envelope(&readback).unwrap();
+                assert_eq!(
+                    explained.get("event").and_then(Json::as_str),
+                    Some("entry_explained")
+                );
+                let mut cited: Vec<_> = explained
+                    .get("data")
+                    .and_then(|data| data.get("evidence"))
+                    .and_then(Json::as_array)
+                    .unwrap()
+                    .iter()
+                    .map(|evidence| evidence.get("document_oid").and_then(Json::as_str).unwrap())
+                    .collect();
+                cited.sort_unstable();
+                let mut expected = [extract_oid, workpaper_oids[&wps[0].workpaper_digest]];
+                expected.sort_unstable();
+                assert_eq!(cited, expected.map(|oid| oid.to_hex()));
                 ndjson_lines.push(
                     MirrorStepLog {
                         step: "mirror_post".to_string(),
