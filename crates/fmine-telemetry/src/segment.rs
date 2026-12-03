@@ -612,6 +612,60 @@ mod tests {
     use fmine_evidence::RefusalCode;
 
     #[test]
+    fn sample_scale_validation_covers_all_signed_bytes() {
+        for scale_exp10 in i8::MIN..=i8::MAX {
+            let sample = TelemetrySample {
+                signal_id: 1,
+                timestamp_ns: 100,
+                value_scaled: 1,
+                scale_exp10,
+                quality_flags: 0,
+            };
+            if (-12..=12).contains(&scale_exp10) {
+                sample.validate().unwrap();
+            } else {
+                assert_eq!(
+                    sample.validate().unwrap_err().to_refusal().code,
+                    RefusalCode::OutsidePhysicalDomain109.spec().code,
+                    "scale {scale_exp10}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn sealed_segment_refuses_minimum_signed_scale_with_valid_digest() {
+        let mut builder = SegmentLogBuilder::new(SegmentPolicy {
+            site_id: "scale-bounds".into(),
+            seal_interval_ns: DEFAULT_SEAL_INTERVAL_NS,
+            max_segment_samples: 10,
+            max_segment_bytes: DEFAULT_MAX_SEGMENT_BYTES,
+        })
+        .unwrap();
+        builder
+            .push(TelemetrySample {
+                signal_id: 1,
+                timestamp_ns: 100,
+                value_scaled: 1,
+                scale_exp10: -12,
+                quality_flags: 0,
+            })
+            .unwrap();
+        let mut segment = builder
+            .seal_open(SealReason::ExplicitFlush)
+            .unwrap()
+            .unwrap();
+        segment.verify_root().unwrap();
+
+        segment.columns.get_mut(&1).unwrap().scale_exp10 = i8::MIN;
+        segment.segment_root = segment.compute_root().unwrap();
+        assert_eq!(
+            segment.verify_root().unwrap_err().to_refusal().code,
+            RefusalCode::OutsidePhysicalDomain109.spec().code
+        );
+    }
+
+    #[test]
     fn test_segment_sealing_root_verification_and_trace_refs() {
         let mut builder = SegmentLogBuilder::new(SegmentPolicy {
             site_id: "barrick_kibali".to_string(),

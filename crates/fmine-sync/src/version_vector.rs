@@ -138,6 +138,7 @@ pub struct LagReport {
 }
 
 /// Compares `local` against `remote` at explicit wall time `now_ns` with staleness bound `stale_threshold_ns`.
+/// DESIGN (F1). For matching watermarks, freshness uses the peer's last contact time.
 #[must_use]
 pub fn detect_lag(
     local: &VersionVector,
@@ -183,7 +184,7 @@ pub fn detect_lag(
                 }
             }
             (Some(l), Some(r)) => {
-                let age = now_ns.saturating_sub(l.last_contact_ns.max(r.last_contact_ns));
+                let age = now_ns.saturating_sub(r.last_contact_ns);
                 if r.epoch < l.epoch {
                     CellLagStatus::Diverged {
                         local_epoch: l.epoch,

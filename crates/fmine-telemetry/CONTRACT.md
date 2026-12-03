@@ -28,8 +28,8 @@ Headframe S1 site telemetry segment log, bounded ingest backpressure with mandat
 - **Monotonic per-signal timestamps:** backward timestamps within a signal column are refused (`FMINE-REF-107`).
 
 ## 5. Refusals
-- `TelemetryError::InvalidConfig` / `TelemetryError::InvalidSample` → `FMINE-REF-109` (exit 3): zero capacities/intervals, invalid `downsample_stride < 2`, or arithmetic overflow.
-- `TelemetryError::OutOfOrderTimestamp` → `FMINE-REF-107` (exit 3): non-monotonic timestamp within a signal stream or empty `site_id`.
+- `TelemetryError::InvalidConfig` / `TelemetryError::Overflow` → `FMINE-REF-109` (exit 3) for invalid capacities or intervals, empty site IDs, scales outside `-12..=12`, ingest strides outside `2..=u32::MAX`, or arithmetic overflow.
+- `TelemetryError::OutOfOrderTimestamp` → `FMINE-REF-107` (exit 3) for a non-monotonic timestamp within a signal stream.
 - `TelemetryError::ScaleMismatch` → `FMINE-REF-105` (exit 3): conflicting `scale_exp10` within the same `signal_id`.
 - `TelemetryError::InvalidTraceRef` → `FMINE-REF-201` (exit 3): trace reference points to a mismatched segment root, missing signal, or out-of-range offset.
 - `TelemetryError::DigestMismatch` → `FMINE-REF-505` (exit 8): tampered segment or continuity receipt digest.

@@ -326,6 +326,12 @@ impl BoundedIngestEdge {
         })
     }
 
+    /// The policy bound to this ingest session.
+    #[must_use]
+    pub const fn policy(&self) -> &IngestPolicy {
+        &self.policy
+    }
+
     /// Read-only access to the local raw ring buffer.
     #[must_use]
     pub const fn raw_ring(&self) -> &RawRingBuffer {
@@ -632,6 +638,42 @@ mod tests {
             scale_exp10: -1,
             quality_flags: 0,
         }
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn ingest_policy_refuses_strides_wider_than_the_receipt_field() {
+        let mut policy = IngestPolicy {
+            site_id: "stride-bounds".into(),
+            seal_interval_ns: DEFAULT_SEAL_INTERVAL_NS,
+            max_segment_samples: 10,
+            max_segment_bytes: DEFAULT_MAX_SEGMENT_BYTES,
+            max_batch_admit_samples: 1,
+            downsample_stride: u32::MAX as usize,
+            ring_capacity_samples: 2,
+        };
+        let mut edge = BoundedIngestEdge::new(policy.clone()).unwrap();
+        let outcome = edge
+            .ingest_batch(&[mk_sample(1, 0, 1), mk_sample(1, 1, 2)])
+            .unwrap();
+        let receipt = outcome.continuity_receipt.unwrap();
+        assert_eq!(receipt.downsample_stride, u32::MAX);
+        assert_eq!((receipt.admitted_count, receipt.dropped_count), (1, 1));
+        receipt.verify().unwrap();
+
+        policy.downsample_stride += 1;
+        let error = BoundedIngestEdge::new(policy).unwrap_err();
+        assert!(matches!(
+            error,
+            TelemetryError::InvalidConfig {
+                field: "downsample_stride",
+                ..
+            }
+        ));
+        assert_eq!(
+            error.to_refusal().code,
+            RefusalCode::OutsidePhysicalDomain109.spec().code
+        );
     }
 
     #[test]

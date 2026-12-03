@@ -423,6 +423,13 @@ impl L0Ledger {
         self.cells.keys().map(String::as_str)
     }
 
+    /// Read-only access to each cell authority in canonical cell order, including cells at genesis.
+    pub fn cell_authorities(&self) -> impl Iterator<Item = (&str, &CellAuthority)> {
+        self.cells
+            .iter()
+            .map(|(id, cell)| (id.as_str(), &cell.authority))
+    }
+
     /// Create a new authority cell with genesis writer lease at `epoch = 1`.
     pub fn create_cell(
         &mut self,

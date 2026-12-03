@@ -1051,3 +1051,137 @@ fn test_version_vector_sync_lag_and_site_telemetry_backpressure_over_ipc() {
         assert_eq!(node.mode(), &NodeMode::Stopped);
     }
 }
+
+#[test]
+fn version_vectors_keep_ledger_epochs_when_local_writers_lose_authority() {
+    use fmine_sync::version_vector::CellLagStatus;
+
+    let dir = temp_node_dir("sync_fence");
+    let replicated = "CELL-REPLICA";
+    let idle = "CELL-IDLE";
+    let boot = |name: &str| {
+        let mut config = NodeConfig::new(name, Role::Site, dir.0.join(name)).unwrap();
+        config.cells = vec![replicated.into(), idle.into()];
+        config.persist_segments = false;
+        FminedNode::boot(config, 1_000).unwrap()
+    };
+    let mut local = boot("local");
+    let mut peer = boot("peer");
+    local
+        .commit_put(replicated, "first", b"shared".to_vec(), 2_000)
+        .unwrap();
+    let committed = |node: &FminedNode| {
+        node.ledger()
+            .batches(replicated)
+            .unwrap()
+            .last()
+            .unwrap()
+            .clone()
+    };
+    peer.admit_replica(committed(&local), 2_000).unwrap();
+
+    let new_lease = peer.transfer_lease(replicated, "peer", 3_000).unwrap();
+    let before_append = peer.version_vector(3_000);
+    assert_eq!(before_append.cells[replicated].epoch, new_lease.epoch);
+    assert_eq!(before_append.cells[replicated].commit_seq, 1);
+
+    peer.commit_put(replicated, "second", b"new era".to_vec(), 4_000)
+        .unwrap();
+    local.admit_replica(committed(&peer), 4_000).unwrap();
+    assert!(!local.active_leases().contains_key(replicated));
+    let replicated_vector = local.version_vector(5_000);
+    assert_eq!(replicated_vector, peer.version_vector(5_000));
+    let lag = peer.sync_lag_report(&replicated_vector, 6_000, 1_000);
+    assert_eq!(lag.per_cell[replicated], CellLagStatus::InSync);
+    let lag = peer.sync_lag_report(&replicated_vector, 6_001, 1_000);
+    assert_eq!(
+        lag.per_cell[replicated],
+        CellLagStatus::Stale { age_ns: 1_001 }
+    );
+
+    let idle_lease = local.transfer_lease(idle, "local", 6_000).unwrap();
+    let before_degrade = local.version_vector(7_000);
+    assert_eq!(before_degrade.cells[idle].epoch, idle_lease.epoch);
+    assert_eq!(before_degrade.cells[idle].commit_seq, 0);
+    let writer = Child::keyed(RegionKind::LedgerWriter, idle);
+    for i in 0..=RESTARTS {
+        local.report_failure(&writer, 7_000 + i as u64).unwrap();
+    }
+    assert!(matches!(local.mode(), NodeMode::ReadOnlyDegraded { .. }));
+    assert!(local.active_leases().is_empty());
+    assert_eq!(local.version_vector(7_000), before_degrade);
+
+    local.shutdown();
+    assert_eq!(local.mode(), &NodeMode::Stopped);
+    assert_eq!(local.version_vector(7_000), before_degrade);
+}
+
+#[test]
+fn telemetry_enable_retry_keeps_pending_samples_and_receipts() {
+    use fmine_telemetry::backpressure::IngestPolicy;
+    use fmine_telemetry::segment::TelemetrySample;
+
+    let dir = temp_node_dir("telemetry_retry");
+    let config = NodeConfig::new("telemetry-retry", Role::Site, &dir.0).unwrap();
+    let mut node = FminedNode::boot(config, 1_000).unwrap();
+    let policy = IngestPolicy {
+        site_id: "SITE-RETRY".into(),
+        seal_interval_ns: 60_000_000_000,
+        max_segment_samples: 100,
+        max_segment_bytes: 16_384,
+        max_batch_admit_samples: 4,
+        downsample_stride: 2,
+        ring_capacity_samples: 16,
+    };
+    let batch = |start_ns: u64| {
+        (0..8)
+            .map(|offset| TelemetrySample {
+                signal_id: 1,
+                timestamp_ns: start_ns + offset,
+                value_scaled: 100,
+                scale_exp10: -2,
+                quality_flags: 0,
+            })
+            .collect::<Vec<_>>()
+    };
+    node.enable_telemetry_ingest(policy.clone()).unwrap();
+    let first = node.ingest_telemetry_batch(&batch(1_000)).unwrap();
+    let first_receipt = first.continuity_receipt.unwrap();
+    assert_eq!((first.admitted_count, first.dropped_count), (4, 4));
+    assert!(first.sealed_segments.is_empty());
+    let before_retry = node.telemetry_status_json();
+
+    node.enable_telemetry_ingest(policy.clone()).unwrap();
+    assert_eq!(node.telemetry_status_json(), before_retry);
+    let mut changed = policy;
+    changed.downsample_stride = 3;
+    assert!(matches!(
+        node.enable_telemetry_ingest(changed),
+        Err(ServiceError::InvalidConfig { .. })
+    ));
+    assert_eq!(node.telemetry_status_json(), before_retry);
+    assert_eq!(
+        node.telemetry_receipts(),
+        std::slice::from_ref(&first_receipt)
+    );
+
+    let second = node.ingest_telemetry_batch(&batch(2_000)).unwrap();
+    assert_eq!(second.sealed_segments.len(), 1);
+    let sealed = second.sealed_segments.first().unwrap();
+    assert_eq!(
+        (sealed.first_ts_ns, sealed.last_ts_ns, sealed.sample_count),
+        (1_000, 1_006, 4)
+    );
+    sealed.verify_root().unwrap();
+    let second_receipt = second.continuity_receipt.unwrap();
+    assert_eq!(second_receipt.receipt_seq, first_receipt.receipt_seq + 1);
+    assert_eq!(
+        second_receipt.early_sealed_segment_root,
+        sealed.segment_root
+    );
+    assert_eq!(node.telemetry_receipts(), &[first_receipt, second_receipt]);
+    assert!(
+        node.telemetry_status_json()
+            .contains("\"total_offered\":16")
+    );
+}

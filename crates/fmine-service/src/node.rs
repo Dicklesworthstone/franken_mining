@@ -1089,18 +1089,13 @@ impl FminedNode {
     #[must_use]
     pub fn version_vector(&self, contact_ns: i64) -> VersionVector {
         let mut vv = VersionVector::new();
-        for cell_id in &self.known_cells {
-            let epoch = self
-                .active_leases
-                .get(cell_id)
-                .map_or(0, |lease| lease.epoch);
-            let commit_seq = self.ledger.committed_count(cell_id).unwrap_or(0);
-            let mmr_root = self.ledger.mmr_root(cell_id).unwrap_or(Digest32([0u8; 32]));
+        // DESIGN. The ledger retains its fencing epoch after local write authority is lost.
+        for (cell_id, authority) in self.ledger.cell_authorities() {
             vv.upsert(CellWatermark {
-                cell_id: cell_id.clone(),
-                epoch,
-                commit_seq,
-                mmr_root,
+                cell_id: cell_id.to_owned(),
+                epoch: authority.highest_seen_epoch(),
+                commit_seq: authority.next_seq(),
+                mmr_root: authority.mmr_root(),
                 last_contact_ns: contact_ns,
             });
         }
@@ -1121,7 +1116,7 @@ impl FminedNode {
     }
 
     /// Enables bounded site telemetry ingest (`fmine-telemetry`, `PO-BED-7`) inside `Role::Site`'s
-    /// `Ingest` region. Refuses non-`Site` roles and read-only degraded nodes.
+    /// `Ingest` region. DESIGN. An identical policy retries setup without replacing the active edge.
     pub fn enable_telemetry_ingest(&mut self, policy: IngestPolicy) -> Result<(), ServiceError> {
         self.ensure_writable()?;
         if self.config.role != Role::Site {
@@ -1132,10 +1127,15 @@ impl FminedNode {
                 ),
             });
         }
-        let edge = BoundedIngestEdge::new(policy)?;
-        self.telemetry_edge = Some(edge);
-        self.telemetry_sealed_segments = 0;
-        self.telemetry_receipts.clear();
+        if let Some(edge) = &self.telemetry_edge {
+            if edge.policy() == &policy {
+                return Ok(());
+            }
+            return Err(ServiceError::InvalidConfig {
+                detail: "telemetry policy is already bound to the active ingest session".into(),
+            });
+        }
+        self.telemetry_edge = Some(BoundedIngestEdge::new(policy)?);
         Ok(())
     }
 
