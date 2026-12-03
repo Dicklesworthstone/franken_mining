@@ -452,6 +452,52 @@ fn main() -> ExitCode {
                 ExitCode::from(2)
             }
         },
+        "reserves-check" => match xtask::reserves::parse_reserves_check_args(&args[1..]) {
+            Ok(parsed) => match xtask::reserves::run_reserves_check(&root, &parsed) {
+                Ok(out) => {
+                    println!("{out}");
+                    ExitCode::SUCCESS
+                }
+                Err(refusal) => {
+                    if parsed.json() {
+                        println!("{}", xtask::pilot::refusal_to_json_line(&refusal));
+                    } else {
+                        eprintln!(
+                            "ERROR [reserves-check]: [{}] {} (fix: {})",
+                            refusal.code, refusal.what, refusal.fix
+                        );
+                    }
+                    ExitCode::from(2)
+                }
+            },
+            Err(msg) => {
+                eprintln!("{msg}");
+                ExitCode::from(2)
+            }
+        },
+        "render-report" => match xtask::report::parse_render_report_args(&args[1..]) {
+            Ok(parsed) => match xtask::report::run_render_report(&root, &parsed) {
+                Ok(out) => {
+                    println!("{out}");
+                    ExitCode::SUCCESS
+                }
+                Err(refusal) => {
+                    if parsed.json() {
+                        println!("{}", xtask::pilot::refusal_to_json_line(&refusal));
+                    } else {
+                        eprintln!(
+                            "ERROR [render-report]: [{}] {} (fix: {})",
+                            refusal.code, refusal.what, refusal.fix
+                        );
+                    }
+                    ExitCode::from(2)
+                }
+            },
+            Err(msg) => {
+                eprintln!("{msg}");
+                ExitCode::from(2)
+            }
+        },
         "check-all" => match xtask::check_all(&root) {
             Ok(report) => {
                 println!(

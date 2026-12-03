@@ -18,6 +18,8 @@ pub mod overlay;
 pub mod pilot;
 pub mod refclass;
 pub mod refusals;
+pub mod report;
+pub mod reserves;
 pub mod review;
 pub mod sbom;
 pub mod verbs;
