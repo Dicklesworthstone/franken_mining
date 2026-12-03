@@ -392,3 +392,108 @@ fn test_doctor_finds_seeded_faults() {
     assert!(pin_out.contains("\"asupersync_pin\":null"), "{pin_out}");
     assert!(pin_out.contains("missing asupersync pin"), "{pin_out}");
 }
+
+#[cfg(unix)]
+#[test]
+fn test_doctor_live_socket_probes_running_degraded_and_unreachable_daemon() {
+    use std::os::unix::fs::DirBuilderExt as _;
+    use std::sync::{Arc, Mutex};
+    use std::thread;
+
+    use fmine_runtime::region::Role;
+    use fmine_runtime::supervise::{Child, RESTARTS};
+    use fmine_service::config::NodeConfig;
+    use fmine_service::node::FminedNode;
+    use fmine_service::socket::{FminedClient, FminedServer};
+
+    let guard = build_clean_temp_workspace("live_socket");
+    let ws = &guard.0;
+
+    // Short /tmp Unix socket directory so SUN_LEN is never exceeded on remote build hosts.
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("unix epoch")
+        .as_nanos();
+    let sock_dir =
+        PathBuf::from("/tmp").join(format!("fm-doc-sock-{}-{stamp}", std::process::id()));
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&sock_dir)
+        .expect("create private socket dir");
+    let _sock_guard = TempDirGuard(sock_dir.clone());
+    let sock_path = sock_dir.join("fmined.sock");
+
+    let mut cfg = NodeConfig::new("site-doctor-01", Role::Site, ws.join("node-data")).expect("cfg");
+    cfg.cells = vec!["CELL-SITE-DOC".to_string()];
+    cfg.socket_path = sock_path.clone();
+
+    let mut node = FminedNode::boot(cfg, 1_000).expect("boot");
+    node.commit_put("CELL-SITE-DOC", "k1", b"v1".to_vec(), 2_000)
+        .expect("commit");
+
+    let shared = Arc::new(Mutex::new(node));
+    let server = FminedServer::bind(Arc::clone(&shared)).expect("bind socket");
+    let handle = thread::spawn(move || server.serve_until_shutdown().expect("serve"));
+
+    // 1. Live running daemon -> healthy:true, reachable:true, live version_vector & telemetry_status.
+    let (live_out, live_code) = run_doctor(
+        ws,
+        &["--socket".into(), sock_path.to_string_lossy().into_owned()],
+    );
+    assert_eq!(live_code, 0, "live doctor failed: {live_out}");
+    assert!(live_out.contains("\"healthy\":true"), "{live_out}");
+    assert!(live_out.contains("\"findings_count\":0"), "{live_out}");
+    assert!(live_out.contains("\"reachable\":true"), "{live_out}");
+    assert!(live_out.contains("\"vver_sha256\":\""), "{live_out}");
+    assert!(live_out.contains("\"CELL-SITE-DOC\""), "{live_out}");
+    assert!(live_out.contains("\"telemetry_status\":"), "{live_out}");
+
+    // 2. Escalate writer past restart intensity -> ReadOnly (exit 4) while socket stays live.
+    {
+        let mut locked = shared.lock().expect("lock node");
+        let writer = Child::keyed(RegionKind::LedgerWriter, "CELL-SITE-DOC");
+        for i in 0..=RESTARTS {
+            let _ = locked.report_failure(&writer, 100_000 + (i as u64 + 1) * 1_000);
+        }
+    }
+    let (deg_out, deg_code) = run_doctor(
+        ws,
+        &["--socket".into(), sock_path.to_string_lossy().into_owned()],
+    );
+    assert_eq!(deg_code, 0);
+    assert!(deg_out.contains("\"healthy\":false"), "{deg_out}");
+    assert!(deg_out.contains("\"reachable\":true"), "{deg_out}");
+    assert!(
+        deg_out.contains("\"mode\":\"read_only_degraded\""),
+        "{deg_out}"
+    );
+    assert!(
+        deg_out.contains("degraded read-only mode (exit 4)"),
+        "{deg_out}"
+    );
+
+    // 3. Shut down cleanly and verify unreachable socket reports healthy:false + reachable:false.
+    let _ = FminedClient::send_request(&sock_path, "{\"op\":\"shutdown\"}");
+    handle.join().expect("join server");
+
+    let missing_sock = sock_dir.join("missing.sock");
+    let (down_out, down_code) = run_doctor(
+        ws,
+        &[
+            "--socket".into(),
+            missing_sock.to_string_lossy().into_owned(),
+        ],
+    );
+    assert_eq!(down_code, 0);
+    assert!(down_out.contains("\"healthy\":false"), "{down_out}");
+    assert!(down_out.contains("\"reachable\":false"), "{down_out}");
+    assert!(down_out.contains("unreachable"), "{down_out}");
+
+    // 4. --fmined-bin without --socket is a usage error (exit 2).
+    let (usage_out, usage_code) = run_doctor(ws, &["--fmined-bin".into(), "/bin/true".into()]);
+    assert_eq!(usage_code, 2, "{usage_out}");
+    assert!(
+        usage_out.contains("--fmined-bin requires --socket"),
+        "{usage_out}"
+    );
+}

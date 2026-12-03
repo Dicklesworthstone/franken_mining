@@ -26,18 +26,21 @@ use fmine_registry::RegistryCatalog;
 use fmine_runtime::obligations::DurableObligationRegistry;
 use fmine_units::ExactQty;
 
+use crate::claim_inspection::resolve_fmined_bin;
 use crate::repair::inspect_journal_path;
 use crate::{Envelope, NextAction, ROBOT_DOCS_WHY, escape_json};
 
+const MAX_DAEMON_IPC_BYTES: usize = 64 * 1024;
+
 /// CLI usage summary for `fmine doctor`.
-pub const USAGE: &str = "doctor [--segment <path>]... [--journal <path>]... [--obligations <path>]... [--hwm <cell_id>=<seq>]... [--little-queue <name>:<lambda>:<mu>:<occupancy>]...";
+pub const USAGE: &str = "doctor [--segment <path>]... [--journal <path>]... [--obligations <path>]... [--hwm <cell_id>=<seq>]... [--little-queue <name>:<lambda>:<mu>:<occupancy>]... [--socket <fmined.sock> [--fmined-bin <path>]]";
 
 /// Machine-readable documentation block for `fmine robot-docs`.
 pub const ROBOT_DOCS_JSON: &str = concat!(
     "{\"schema\":\"fmine.doctor.v2\",",
     "\"checks\":[\"registries\",\"issuers\",\"pins\",\"budgets\",\"lifts\",\"forecasts\",\"chains\",\"runtime\",\"findings\"],",
-    "\"flags\":[\"--segment <path>\",\"--journal <path>\",\"--obligations <path>\",\"--hwm <cell_id>=<seq>\",\"--little-queue <name>:<lambda>:<mu>:<occupancy>\"],",
-    "\"scope\":\"Read-only diagnostics across chains, HWMs, foundation pins, LOC budgets, durable OB-* obligations (PO-BED-5), and Little's-law queues (PO-BED-7); tampers, torn tails, open obligations, lagging/ahead HWMs, and overloaded queues are reported as findings rather than silently fixed\"}"
+    "\"flags\":[\"--segment <path>\",\"--journal <path>\",\"--obligations <path>\",\"--hwm <cell_id>=<seq>\",\"--little-queue <name>:<lambda>:<mu>:<occupancy>\",\"--socket <fmined.sock>\",\"--fmined-bin <path>\"],",
+    "\"scope\":\"Read-only diagnostics across chains, HWMs, foundation pins, LOC budgets, durable OB-* obligations (PO-BED-5), Little's-law queues (PO-BED-7), and live fmined Unix socket status/version_vector/telemetry probes; tampers, torn tails, open obligations, lagging/ahead HWMs, overloaded queues, and degraded/unreachable daemons are reported as findings rather than silently fixed\"}"
 );
 
 /// Projection high-water mark assertion (`--hwm <cell_id>=<projected_seq>`).
@@ -69,6 +72,10 @@ pub struct Command {
     pub hwms: Vec<HwmTarget>,
     /// Optional ingest queue observations to audit under Little's law (`PO-BED-7`, `ρ ≤ 0.7`).
     pub little_queues: Vec<LittleQueueSample>,
+    /// Optional live `fmined` Unix domain socket path to probe (`status`, `version_vector`, `telemetry_status`).
+    pub socket: Option<PathBuf>,
+    /// Optional explicit `fmined` executable path used for `--ipc-send` socket probes.
+    pub fmined_bin: Option<PathBuf>,
 }
 
 impl Command {
@@ -80,6 +87,8 @@ impl Command {
             && self.obligations.is_empty()
             && self.hwms.is_empty()
             && self.little_queues.is_empty()
+            && self.socket.is_none()
+            && self.fmined_bin.is_none()
     }
 }
 
@@ -132,10 +141,33 @@ pub fn parse(words: &[String]) -> Result<Command, String> {
                     .ok_or("missing value for --little-queue")?;
                 cmd.little_queues.push(parse_little_queue(value)?);
             }
+            "--socket" => {
+                i += 1;
+                let value = words
+                    .get(i)
+                    .filter(|v| !v.is_empty() && !v.starts_with("--"))
+                    .ok_or("missing value for --socket")?;
+                if cmd.socket.replace(PathBuf::from(value)).is_some() {
+                    return Err("--socket may be supplied only once".to_string());
+                }
+            }
+            "--fmined-bin" => {
+                i += 1;
+                let value = words
+                    .get(i)
+                    .filter(|v| !v.is_empty() && !v.starts_with("--"))
+                    .ok_or("missing value for --fmined-bin")?;
+                if cmd.fmined_bin.replace(PathBuf::from(value)).is_some() {
+                    return Err("--fmined-bin may be supplied only once".to_string());
+                }
+            }
             flag if flag.starts_with("--") => return Err(format!("unknown flag '{flag}'")),
             extra => return Err(format!("unexpected argument '{extra}' after 'doctor'")),
         }
         i += 1;
+    }
+    if cmd.fmined_bin.is_some() && cmd.socket.is_none() {
+        return Err("--fmined-bin requires --socket <fmined.sock>".to_string());
     }
     Ok(cmd)
 }
@@ -887,7 +919,99 @@ fn diagnose_runtime(
         format!("[{}]", rows.join(","))
     };
 
+    let daemon_json = diagnose_daemon(cmd, workspace_root, findings);
+
     format!(
-        "{{\"daemon_status\":\"not_deployed\",\"high_water_marks\":{hwm_json},\"durable_obligations\":{obligations_json},\"little_queue_audit\":{little_json}}}"
+        "{{\"daemon_status\":{daemon_json},\"high_water_marks\":{hwm_json},\"durable_obligations\":{obligations_json},\"little_queue_audit\":{little_json}}}"
+    )
+}
+
+fn send_daemon_ipc(helper_bin: &Path, socket: &Path, request: &str) -> Result<String, String> {
+    let argv = [
+        std::ffi::OsString::from("--ipc-send"),
+        socket.as_os_str().to_os_string(),
+    ];
+    let piped = fmine_runtime::process::run_program(
+        helper_bin,
+        &argv,
+        request.as_bytes(),
+        MAX_DAEMON_IPC_BYTES,
+    )
+    .map_err(|e| format!("failed to execute '{}': {e}", helper_bin.display()))?;
+    if !piped.output.status.success() {
+        let stderr = String::from_utf8_lossy(&piped.output.stderr)
+            .trim()
+            .to_string();
+        return Err(if stderr.is_empty() {
+            format!("fmined IPC exited with {}", piped.output.status)
+        } else {
+            stderr
+        });
+    }
+    if let Some(err) = piped.input_error {
+        return Err(format!("failed to write IPC request: {err}"));
+    }
+    let text = std::str::from_utf8(&piped.output.stdout)
+        .map_err(|_| "fmined returned non-UTF-8 response".to_string())?;
+    let trimmed = text.trim();
+    if !(trimmed.starts_with('{') && trimmed.ends_with('}')) {
+        return Err("fmined returned malformed non-object JSON".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+fn diagnose_daemon(cmd: &Command, workspace_root: &Path, findings: &mut Vec<String>) -> String {
+    let Some(raw) = cmd.socket.as_deref() else {
+        return "\"not_deployed\"".to_string();
+    };
+    let resolved = resolve_input_path(raw, workspace_root);
+    let helper_bin = resolve_fmined_bin(cmd.fmined_bin.as_deref());
+    let sock_escaped = escape_json(&raw.to_string_lossy());
+    let status_json = match send_daemon_ipc(&helper_bin, &resolved, "{\"op\":\"status\"}\n") {
+        Ok(reply) => reply,
+        Err(err) => {
+            findings.push(format!("daemon:{}: unreachable ({err})", raw.display()));
+            return format!(
+                "{{\"reachable\":false,\"socket\":\"{sock_escaped}\",\"error\":\"{}\"}}",
+                escape_json(&err)
+            );
+        }
+    };
+    if status_json.contains("\"mode\":\"read_only_degraded\"")
+        || status_json.contains("\"exit_code\":4")
+    {
+        findings.push(format!(
+            "daemon:{}: degraded read-only mode (exit 4); verify segment chains before restart",
+            raw.display()
+        ));
+    } else if status_json.contains("\"mode\":\"stopped\"")
+        || status_json.contains("\"ok\":false")
+        || !status_json.contains("\"mode\":\"running\"")
+    {
+        findings.push(format!("daemon:{}: daemon not running", raw.display()));
+    }
+    let vv_json = match send_daemon_ipc(&helper_bin, &resolved, "{\"op\":\"version_vector\"}\n") {
+        Ok(reply) => reply,
+        Err(err) => {
+            findings.push(format!(
+                "daemon:{}: version_vector probe failed ({err})",
+                raw.display()
+            ));
+            format!("{{\"ok\":false,\"error\":\"{}\"}}", escape_json(&err))
+        }
+    };
+    let tel_json = match send_daemon_ipc(&helper_bin, &resolved, "{\"op\":\"telemetry_status\"}\n")
+    {
+        Ok(reply) => reply,
+        Err(err) => {
+            findings.push(format!(
+                "daemon:{}: telemetry_status probe failed ({err})",
+                raw.display()
+            ));
+            format!("{{\"ok\":false,\"error\":\"{}\"}}", escape_json(&err))
+        }
+    };
+    format!(
+        "{{\"reachable\":true,\"socket\":\"{sock_escaped}\",\"status\":{status_json},\"version_vector\":{vv_json},\"telemetry_status\":{tel_json}}}"
     )
 }

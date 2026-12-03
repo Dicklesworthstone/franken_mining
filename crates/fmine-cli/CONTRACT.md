@@ -2610,7 +2610,7 @@ populations, immutable evidence and repeated project contributions.
 
 ## 11. Public API
 - `OutputFormat`, `CliCommand`, `Envelope`, `NextAction`, `run`, `invoke`, `parse_args`, `execute_command`
-- bare `fmine` triage, `doctor` (`fmine doctor [--segment <path>]... [--journal <path>]...`), `robot` (`fmine robot schema [target]`), `repair` (`fmine repair plan|apply ...`), `robot-docs`
+- bare `fmine` triage, `doctor` (`fmine doctor [--segment <path>]... [--journal <path>]... [--obligations <path>]... [--hwm <cell>=<seq>]... [--little-queue ...]... [--socket <fmined.sock> [--fmined-bin <path>]]`), `robot` (`fmine robot schema [target]`), `repair` (`fmine repair plan|apply ...`), `robot-docs`
 - All delegated surface modules (`assure_report`, `capital`, `compare`, `cost`, `decision`, `forecast`, `geo`, `guidance`, `html`, `investment`, `issued`, `lint`, `mirror`, `packet`, `pit`, `plant`, `recovery`, `reliance`, `reserve`, `schedule`, `tables`, `track_record`).
 
 ## 12. Proof obligations

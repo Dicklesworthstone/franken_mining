@@ -560,7 +560,7 @@ pub(crate) fn run_historical(args: &HistoricalTraceArgs) -> Envelope {
     Envelope::refused(verb, Refusal::new(code, clean_detail), actions())
 }
 
-fn resolve_fmined_bin(explicit: Option<&Path>) -> PathBuf {
+pub(crate) fn resolve_fmined_bin(explicit: Option<&Path>) -> PathBuf {
     if let Some(path) = explicit {
         return path.to_path_buf();
     }

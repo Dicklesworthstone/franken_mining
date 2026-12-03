@@ -24,8 +24,8 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: 0
     steps:
       - uses: actions/checkout@v4
-      - name: Build CLI for command integration tests
-        run: cargo build -p fmine-cli --locked
+      - name: Build CLI and daemon for command integration tests
+        run: cargo build -p fmine-cli -p fmine-service --locked
       - name: Saved assurance, sampler and durable spatial investigations
         run: |
           cargo test -p fmine-plant --lib measurements::sampler --locked
@@ -121,6 +121,10 @@ jobs:
   check-and-test:
     name: ${{ matrix.os }} (${{ matrix.profile }})
     runs-on: ${{ matrix.os }}
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
     strategy:
       fail-fast: false
       matrix:
