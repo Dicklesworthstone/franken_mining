@@ -34,6 +34,7 @@ fn checked<T>(value: std::result::Result<T, fmine_units::UnitsError>) -> Result<
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Metric {
     Aisc,
+    GoldTcc,
     GoldProduction,
     CopperProduction,
     CopperC1,
@@ -48,6 +49,7 @@ impl Metric {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Aisc => "aisc",
+            Self::GoldTcc => "gold-tcc",
             Self::GoldProduction => "gold-production",
             Self::CopperProduction => "copper-production",
             Self::CopperC1 => "copper-c1",
@@ -61,7 +63,7 @@ impl Metric {
     #[must_use]
     pub const fn unit(self) -> &'static str {
         match self {
-            Self::Aisc => "USD/oz",
+            Self::Aisc | Self::GoldTcc => "USD/oz",
             Self::GoldProduction => "koz",
             Self::CopperProduction => "kt",
             Self::CopperC1 | Self::CopperAisc => "USD/lb",
@@ -85,7 +87,7 @@ impl Metric {
     #[must_use]
     pub const fn metal(self) -> &'static str {
         match self {
-            Self::Aisc | Self::GoldProduction => "gold",
+            Self::Aisc | Self::GoldTcc | Self::GoldProduction => "gold",
             Self::CopperProduction | Self::CopperC1 | Self::CopperAisc => "copper",
             Self::CapexTotal | Self::CapexSustaining | Self::CapexProject => "all",
         }
@@ -149,11 +151,12 @@ impl Definition {
                     .filter(|_| !metric.is_production() && !metric.is_capex()),
             )
             .chain(CAPEX_FIELDS.iter().copied().filter(|_| metric.is_capex()))
-            .chain(
-                ["royalties"]
-                    .into_iter()
-                    .filter(|_| matches!(metric, Metric::CopperC1 | Metric::CopperAisc)),
-            )
+            .chain(["royalties"].into_iter().filter(|_| {
+                matches!(
+                    metric,
+                    Metric::GoldTcc | Metric::CopperC1 | Metric::CopperAisc
+                )
+            }))
             .collect();
         for field in &required {
             let Some(value) = self.fields.get(*field) else {
