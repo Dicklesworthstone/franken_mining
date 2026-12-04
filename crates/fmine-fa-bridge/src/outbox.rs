@@ -257,6 +257,28 @@ fn plan_name(key: &str, checkpoint: Digest32) -> String {
     format!("{}.{checkpoint}.fmplan", blake3_hash(key.as_bytes()))
 }
 
+// DESIGN (BD-216): a child forked before exec can keep the open file description alive.
+// Release its advisory lock explicitly when this read or append ends.
+struct LockedRecord(File);
+
+impl LockedRecord {
+    fn acquire(file: File, exclusive: bool) -> Result<Self, OutboxError> {
+        if exclusive {
+            file.try_lock()
+        } else {
+            file.try_lock_shared()
+        }
+        .map_err(lock_error)?;
+        Ok(Self(file))
+    }
+}
+
+impl Drop for LockedRecord {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 fn append_record(
     directory: &Path,
     path: &Path,
@@ -270,14 +292,16 @@ fn append_record(
         use std::os::unix::fs::OpenOptionsExt as _;
         options.mode(0o600);
     }
-    let mut file = options.open(path).map_err(OutboxError::Io)?;
-    file.try_lock().map_err(lock_error)?;
-    let current = bounded_read(&file, limit)?;
+    let file = options.open(path).map_err(OutboxError::Io)?;
+    let mut record = LockedRecord::acquire(file, true)?;
+    let current = bounded_read(&record.0, limit)?;
     let suffix = bytes
         .strip_prefix(current.as_slice())
         .ok_or(OutboxError::Conflict)?;
-    file.write_all(suffix)
-        .and_then(|()| file.sync_all())
+    record
+        .0
+        .write_all(suffix)
+        .and_then(|()| record.0.sync_all())
         .map_err(OutboxError::Io)?;
     File::open(directory)
         .and_then(|dir| dir.sync_all())
@@ -287,8 +311,8 @@ fn append_record(
 
 fn read_record(path: &Path, limit: usize) -> Result<Vec<u8>, OutboxError> {
     let file = File::open(path).map_err(OutboxError::Io)?;
-    file.try_lock_shared().map_err(lock_error)?;
-    bounded_read(&file, limit)
+    let record = LockedRecord::acquire(file, false)?;
+    bounded_read(&record.0, limit)
 }
 
 fn slot(
@@ -344,4 +368,46 @@ fn bounded_read(file: &File, limit: usize) -> Result<Vec<u8>, OutboxError> {
         return Err(OutboxError::Conflict);
     }
     Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(unix)]
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn record_locks_end_with_the_guard_even_when_a_descriptor_is_inherited() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path =
+            std::env::temp_dir().join(format!("fmine-record-lock-{}-{nonce}", std::process::id()));
+        File::create_new(&path).unwrap();
+
+        for exclusive in [false, true] {
+            let file = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&path)
+                .unwrap();
+            let record = LockedRecord::acquire(file, exclusive).unwrap();
+            // DESIGN (BD-216): a clone and a forked child both share the original file description.
+            let inherited = record.0.try_clone().unwrap();
+            let competitor = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&path)
+                .unwrap();
+            assert!(matches!(
+                competitor.try_lock(),
+                Err(TryLockError::WouldBlock)
+            ));
+            drop(record);
+            competitor.try_lock().unwrap();
+            competitor.unlock().unwrap();
+            drop(inherited);
+        }
+    }
 }
