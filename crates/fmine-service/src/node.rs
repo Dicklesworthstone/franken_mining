@@ -518,6 +518,53 @@ impl FminedNode {
         payload: Vec<u8>,
         now_ns: u64,
     ) -> Result<CommitReceipt, ServiceError> {
+        self.commit_single_delta(cell_id, key, DeltaKind::Put, payload, now_ns)
+    }
+
+    /// Reserves a durable obligation (`OB-*`, plan §26.7) in `cell_id` using this node's active
+    /// [`CellLease`]. Refuses with exit `4` in read-only degraded mode.
+    pub fn commit_reserve_obligation(
+        &mut self,
+        cell_id: &str,
+        obligation_id: &str,
+        payload: Vec<u8>,
+        now_ns: u64,
+    ) -> Result<CommitReceipt, ServiceError> {
+        self.commit_single_delta(
+            cell_id,
+            obligation_id,
+            DeltaKind::ReserveObligation,
+            payload,
+            now_ns,
+        )
+    }
+
+    /// Resolves a previously reserved durable obligation in `cell_id` using this node's active
+    /// [`CellLease`]. Refuses with exit `4` in read-only degraded mode.
+    pub fn commit_resolve_obligation(
+        &mut self,
+        cell_id: &str,
+        obligation_id: &str,
+        payload: Vec<u8>,
+        now_ns: u64,
+    ) -> Result<CommitReceipt, ServiceError> {
+        self.commit_single_delta(
+            cell_id,
+            obligation_id,
+            DeltaKind::ResolveObligation,
+            payload,
+            now_ns,
+        )
+    }
+
+    fn commit_single_delta(
+        &mut self,
+        cell_id: &str,
+        key: &str,
+        kind: DeltaKind,
+        payload: Vec<u8>,
+        now_ns: u64,
+    ) -> Result<CommitReceipt, ServiceError> {
         self.ensure_writable()?;
         let lease = self
             .active_leases
@@ -558,7 +605,7 @@ impl FminedNode {
                 residency_epoch: 1,
                 state_root: sha256(&payload),
             },
-            deltas: vec![DeltaOp::new(key, DeltaKind::Put, payload)],
+            deltas: vec![DeltaOp::new(key, kind, payload)],
             witnesses: Vec::new(),
             cross_cell_refs: Vec::new(),
         };
@@ -1208,9 +1255,11 @@ impl FminedNode {
                     Some(DropReason::QueueHardLimitRejected) => "\"hard_limit_rejected\"",
                 };
                 format!(
-                    "{{\"enabled\":true,\"site_id\":\"{}\",\"capacity_samples\":{},\"total_offered\":{},\"total_admitted\":{},\"total_dropped\":{},\"sealed_segments\":{},\"continuity_receipts\":{},\"raw_ring_len\":{},\"raw_ring_capacity\":{},\"last_drop_reason\":{last_drop_reason}}}",
+                    "{{\"enabled\":true,\"site_id\":\"{}\",\"capacity_samples\":{},\"last_batch_offered\":{},\"total_batches\":{},\"total_offered\":{},\"total_admitted\":{},\"total_dropped\":{},\"sealed_segments\":{},\"continuity_receipts\":{},\"raw_ring_len\":{},\"raw_ring_capacity\":{},\"last_drop_reason\":{last_drop_reason}}}",
                     escape_json(&policy.site_id),
                     policy.max_batch_admit_samples,
+                    edge.last_batch_offered(),
+                    edge.total_batches(),
                     edge.total_offered(),
                     edge.total_admitted(),
                     edge.total_dropped(),
@@ -1262,14 +1311,21 @@ impl FminedNode {
             .iter()
             .map(|p| format!("\"{}\"", escape_json(p)))
             .collect();
-        let mut open_obligations_count = 0usize;
-        for cell_id in &self.known_cells {
+        let mut open_obligations_rows: Vec<String> = Vec::new();
+        for (cell_id, _) in self.ledger.cell_authorities() {
             if let Ok(obs) = self.ledger.open_obligations(cell_id) {
-                open_obligations_count = open_obligations_count.saturating_add(obs.len());
+                for ob_id in obs {
+                    open_obligations_rows.push(format!(
+                        "{{\"cell_id\":\"{}\",\"obligation_id\":\"{}\"}}",
+                        escape_json(cell_id),
+                        escape_json(ob_id),
+                    ));
+                }
             }
         }
+        let open_obligations_count = open_obligations_rows.len();
         format!(
-            "{{\"schema\":\"{STATUS_SCHEMA}\",\"node_id\":\"{}\",\"role\":\"{}\",\"mode\":\"{}\",\"read_only_cell\":{read_only_cell},\"restarts_total\":{},\"running_regions_count\":{},\"running_regions\":[{}],\"stale_peers\":[{}],\"leases\":{leases_json},\"open_obligations_count\":{open_obligations_count},\"version_vector_sha256\":\"{vv_digest}\",\"telemetry\":{telemetry_json},\"flags\":{{\"reserve_disclosure_claim\":false,\"execution_authorized\":false,\"geotechnical_signoff\":false,\"regulatory_compliance_claim\":false}}}}",
+            "{{\"schema\":\"{STATUS_SCHEMA}\",\"node_id\":\"{}\",\"role\":\"{}\",\"mode\":\"{}\",\"read_only_cell\":{read_only_cell},\"restarts_total\":{},\"running_regions_count\":{},\"running_regions\":[{}],\"stale_peers\":[{}],\"leases\":{leases_json},\"open_obligations_count\":{open_obligations_count},\"open_obligations\":[{}],\"version_vector_sha256\":\"{vv_digest}\",\"telemetry\":{telemetry_json},\"flags\":{{\"reserve_disclosure_claim\":false,\"execution_authorized\":false,\"geotechnical_signoff\":false,\"regulatory_compliance_claim\":false}}}}",
             escape_json(&self.config.node_id),
             role_name(self.config.role),
             self.mode.as_str(),
@@ -1277,6 +1333,7 @@ impl FminedNode {
             running_rows.len(),
             running_rows.join(","),
             stale_rows.join(","),
+            open_obligations_rows.join(","),
         )
     }
 
