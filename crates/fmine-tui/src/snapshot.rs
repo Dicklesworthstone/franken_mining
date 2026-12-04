@@ -262,8 +262,13 @@ impl IngestSiteRow {
 
     /// Construct and verify a site ingest row from live `fmined` telemetry status counters
     /// (`{"op":"status"}` / `{"op":"telemetry_status"}`), enforcing exact `PO-BED-7` conservation
-    /// (`total_admitted + total_dropped == total_offered`) and refusing silent drops
-    /// (`total_dropped > 0 && receipt_count == 0`, `FMINE-REF-101`).
+    /// (`total_admitted + total_dropped == total_offered`, `offered_in_window <= total_offered`)
+    /// and refusing silent drops (`total_dropped > 0 && receipt_count == 0` or
+    /// `offered_in_window > capacity_samples && receipt_count == 0`, `FMINE-REF-101`).
+    ///
+    /// `rho_bps` is computed from the per-batch/window load (`offered_in_window / capacity_samples`)
+    /// so cumulative healthy batches never trigger false overload alarms, while any historical drop
+    /// (`total_dropped > 0`) still holds `Severity::Critical`.
     #[allow(
         clippy::too_many_arguments,
         reason = "explicit live telemetry status counters"
@@ -271,6 +276,7 @@ impl IngestSiteRow {
     pub fn from_live_counters(
         site_id: impl Into<String>,
         capacity_samples: u64,
+        offered_in_window: u64,
         total_offered: u64,
         total_admitted: u64,
         total_dropped: u64,
@@ -300,6 +306,14 @@ impl IngestSiteRow {
                 ),
             ));
         }
+        if offered_in_window > total_offered {
+            return Err(Refusal::new(
+                RefusalCode::Conservation101,
+                format!(
+                    "PO-BED-7 telemetry conservation failure for site {site_id:?}: last_batch_offered ({offered_in_window}) exceeds total_offered ({total_offered})"
+                ),
+            ));
+        }
         if total_admitted.checked_add(total_dropped) != Some(total_offered) {
             return Err(Refusal::new(
                 RefusalCode::Conservation101,
@@ -316,7 +330,15 @@ impl IngestSiteRow {
                 ),
             ));
         }
-        let rho_bps = compute_rho_bps(total_offered, capacity_samples);
+        if offered_in_window > capacity_samples && receipt_count == 0 {
+            return Err(Refusal::new(
+                RefusalCode::Conservation101,
+                format!(
+                    "PO-BED-7 silent-drop violation for site {site_id:?}: batch offered ({offered_in_window}) > capacity ({capacity_samples}) with zero ContinuityReceipts"
+                ),
+            ));
+        }
+        let rho_bps = compute_rho_bps(offered_in_window, capacity_samples);
         let severity = if rho_bps >= RHO_BPS_SCALE || total_dropped > 0 {
             Severity::Critical
         } else if rho_bps >= 8_000 {
@@ -463,6 +485,77 @@ impl ObligationQueueSummary {
             open_items,
         }
     }
+
+    /// Build a deterministic queue summary from live `(cell_id, obligation_id)` entries persisted
+    /// in an `fmined` L0 ledger (`status.open_obligations`).
+    pub fn from_live_ledger_obligations(entries: &[(String, String)]) -> Result<Self, Refusal> {
+        let mut open_by_kind = BTreeMap::new();
+        for kind in ObligationKind::ALL {
+            open_by_kind.insert(kind.code().to_string(), 0);
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        let mut open_items = Vec::with_capacity(entries.len());
+        for (cell_id, ob_id) in entries {
+            if cell_id.trim().is_empty() || ob_id.trim().is_empty() {
+                return Err(Refusal::new(
+                    RefusalCode::OutsidePhysicalDomain109,
+                    "live ledger obligation requires non-empty cell_id and obligation_id",
+                ));
+            }
+            if !seen.insert((cell_id.as_str(), ob_id.as_str())) {
+                return Err(Refusal::new(
+                    RefusalCode::OutsidePhysicalDomain109,
+                    format!(
+                        "duplicate live ledger obligation ({cell_id:?}, {ob_id:?}) in status payload"
+                    ),
+                ));
+            }
+            let kind_code = classify_live_obligation_kind(ob_id);
+            *open_by_kind.entry(kind_code.to_string()).or_insert(0) += 1;
+            let severity = if kind_code == ObligationKind::ObTarp.code() {
+                Severity::Critical
+            } else {
+                Severity::Warning
+            };
+            open_items.push(ObligationItem {
+                obligation_id: ob_id.clone(),
+                kind_code: kind_code.to_string(),
+                owner_region: cell_id.clone(),
+                state: "open".to_string(),
+                age_ms: 0,
+                overdue: false,
+                severity,
+            });
+        }
+        open_items.sort_by(|a, b| {
+            a.obligation_id
+                .cmp(&b.obligation_id)
+                .then_with(|| a.owner_region.cmp(&b.owner_region))
+        });
+        Ok(Self {
+            open_by_kind,
+            total_open: open_items.len(),
+            total_resolved: 0,
+            total_aborted: 0,
+            overdue_count: 0,
+            oldest_open_age_ms: 0,
+            open_items,
+        })
+    }
+}
+
+fn classify_live_obligation_kind(ob_id: &str) -> &'static str {
+    for kind in ObligationKind::ALL {
+        let code = kind.code();
+        if ob_id == code
+            || ob_id.strip_prefix(code).is_some_and(|rest| {
+                rest.starts_with('-') || rest.starts_with(':') || rest.starts_with('/')
+            })
+        {
+            return code;
+        }
+    }
+    "OB-LEDGER"
 }
 
 fn obligation_state_str(state: ObligationState) -> &'static str {

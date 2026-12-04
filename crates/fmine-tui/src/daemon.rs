@@ -197,7 +197,17 @@ pub fn snapshot_from_fmined_node(
 
     let ob_summary = match obligations {
         Some(reg) => ObligationQueueSummary::from_registry(reg, now_ns, overdue_threshold_ns),
-        None => ObligationQueueSummary::empty(),
+        None => {
+            let mut live_obs = Vec::new();
+            for cell_id in node_vv.cells.keys() {
+                if let Ok(obs) = node.ledger().open_obligations(cell_id) {
+                    for ob_id in obs {
+                        live_obs.push((cell_id.clone(), ob_id.clone()));
+                    }
+                }
+            }
+            ObligationQueueSummary::from_live_ledger_obligations(&live_obs)?
+        }
     };
 
     OpsSnapshot::build(
@@ -248,10 +258,10 @@ pub fn parse_fmined_live_ipc_json(
     now_ns: i64,
 ) -> Result<OpsSnapshot, Refusal> {
     let doc = parse_json(raw)?;
-    let status_obj = if let Some(inner) = doc.get("status").and_then(Json::as_object) {
+    let is_ipc_wrapper = doc.get("ok").is_some() || doc.get("exit_code").is_some();
+    let status_obj = if is_ipc_wrapper {
         let ok = doc.get("ok").and_then(Json::as_bool) == Some(true);
-        let exit_ok = doc.get("exit_code").is_none()
-            || doc.get("exit_code").and_then(Json::as_u64) == Some(0);
+        let exit_ok = doc.get("exit_code").is_none_or(|v| v.as_u64() == Some(0));
         if !ok || !exit_ok {
             let msg = doc
                 .get("error")
@@ -262,16 +272,12 @@ pub fn parse_fmined_live_ipc_json(
                 format!("fmined status failed: {msg}"),
             ));
         }
-        inner
-    } else if doc.get("ok").and_then(Json::as_bool) == Some(false) {
-        let msg = doc
-            .get("error")
-            .and_then(Json::as_str)
-            .unwrap_or("fmined returned ok=false");
-        return Err(Refusal::new(
-            RefusalCode::NumericalCertificateFailed207,
-            format!("fmined status failed: {msg}"),
-        ));
+        doc.get("status").and_then(Json::as_object).ok_or_else(|| {
+            Refusal::new(
+                RefusalCode::NumericalCertificateFailed207,
+                "fmined status reply missing \"status\" object",
+            )
+        })?
     } else if let Some(obj) = doc.as_object() {
         obj
     } else {
@@ -378,8 +384,9 @@ pub fn parse_fmined_live_ipc_json(
                     )
                 })?
                 .to_string();
-            let epoch = parse_nonneg_u64(l.get("epoch"), "leases[].epoch")?;
-            let committed = parse_nonneg_u64(l.get("committed_count"), "leases[].committed_count")?;
+            let epoch = parse_req_nonneg_u64(l.get("epoch"), "leases[].epoch")?;
+            let committed =
+                parse_req_nonneg_u64(l.get("committed_count"), "leases[].committed_count")?;
             let holder_id = l
                 .get("holder_id")
                 .and_then(Json::as_str)
@@ -436,12 +443,65 @@ pub fn parse_fmined_live_ipc_json(
         }
     };
 
-    let mut obligations = ObligationQueueSummary::empty();
-    let open_cnt = parse_nonneg_u64(
-        status_obj.get("open_obligations_count"),
-        "open_obligations_count",
-    )?;
-    obligations.total_open = usize::try_from(open_cnt).unwrap_or(usize::MAX);
+    let open_cnt_field = status_obj.get("open_obligations_count");
+    let open_cnt = parse_nonneg_u64(open_cnt_field, "open_obligations_count")?;
+    let obligations = match status_obj.get("open_obligations") {
+        None | Some(Json::Null) => {
+            let mut summary = ObligationQueueSummary::empty();
+            summary.total_open = usize::try_from(open_cnt).unwrap_or(usize::MAX);
+            summary
+        }
+        Some(val) => {
+            let arr = val.as_array().ok_or_else(|| {
+                Refusal::new(
+                    RefusalCode::OutsidePhysicalDomain109,
+                    "fmined status field \"open_obligations\" must be an array",
+                )
+            })?;
+            let mut entries = Vec::with_capacity(arr.len());
+            for item in arr {
+                let obj = item.as_object().ok_or_else(|| {
+                    Refusal::new(
+                        RefusalCode::OutsidePhysicalDomain109,
+                        "every element of fmined status \"open_obligations\" must be an object",
+                    )
+                })?;
+                let cell_id = obj
+                    .get("cell_id")
+                    .and_then(Json::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or_else(|| {
+                        Refusal::new(
+                            RefusalCode::OutsidePhysicalDomain109,
+                            "fmined open_obligations entry missing non-empty string cell_id",
+                        )
+                    })?
+                    .to_string();
+                let obligation_id = obj
+                    .get("obligation_id")
+                    .and_then(Json::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or_else(|| {
+                        Refusal::new(
+                            RefusalCode::OutsidePhysicalDomain109,
+                            "fmined open_obligations entry missing non-empty string obligation_id",
+                        )
+                    })?
+                    .to_string();
+                entries.push((cell_id, obligation_id));
+            }
+            if open_cnt_field.is_some() && usize::try_from(open_cnt) != Ok(entries.len()) {
+                return Err(Refusal::new(
+                    RefusalCode::Conservation101,
+                    format!(
+                        "fmined status open_obligations_count ({open_cnt}) != open_obligations.len() ({})",
+                        entries.len()
+                    ),
+                ));
+            }
+            ObligationQueueSummary::from_live_ledger_obligations(&entries)?
+        }
+    };
 
     OpsSnapshot::build(
         node_id,
@@ -472,8 +532,7 @@ fn merge_version_vector_json(
     let is_ipc_wrapper = doc.get("ok").is_some() || doc.get("exit_code").is_some();
     let vv_obj = if is_ipc_wrapper {
         let ok = doc.get("ok").and_then(Json::as_bool) == Some(true);
-        let exit_zero = doc.get("exit_code").is_none()
-            || doc.get("exit_code").and_then(Json::as_u64) == Some(0);
+        let exit_zero = doc.get("exit_code").is_none_or(|v| v.as_u64() == Some(0));
         if !ok || !exit_zero {
             let msg = doc
                 .get("error")
@@ -531,21 +590,25 @@ fn merge_version_vector_json(
                 )
             })?
             .to_string();
-        let epoch = parse_nonneg_u64(c.get("epoch"), "version_vector.cells[].epoch")?;
+        let epoch = parse_req_nonneg_u64(c.get("epoch"), "version_vector.cells[].epoch")?;
         let commit_seq =
-            parse_nonneg_u64(c.get("commit_seq"), "version_vector.cells[].commit_seq")?;
-        let mmr = c
+            parse_req_nonneg_u64(c.get("commit_seq"), "version_vector.cells[].commit_seq")?;
+        let mmr_opt = c
             .get("mmr_root")
             .and_then(Json::as_str)
-            .map(short_hex)
-            .unwrap_or_else(|| "-".to_string());
+            .filter(|s| !s.trim().is_empty())
+            .map(short_hex);
         let is_degraded_cell = read_only_degraded_cell == Some(cell_id.as_str());
         let node_degraded = mode == "read_only_degraded";
         if let Some(existing) = sync_cells.iter_mut().find(|r| r.cell_id == cell_id) {
             existing.epoch = epoch.max(existing.epoch);
-            existing.local_seq = commit_seq;
-            existing.remote_seq = commit_seq;
-            existing.mmr_root_short = mmr;
+            if commit_seq >= existing.local_seq {
+                existing.local_seq = commit_seq;
+                existing.remote_seq = commit_seq;
+                if let Some(mmr) = mmr_opt {
+                    existing.mmr_root_short = mmr;
+                }
+            }
             if is_degraded_cell {
                 existing.status_label = "read_only_degraded".to_string();
             }
@@ -565,7 +628,7 @@ fn merge_version_vector_json(
                     "replica_tracked".to_string()
                 },
                 stale_age_ms: None,
-                mmr_root_short: mmr,
+                mmr_root_short: mmr_opt.unwrap_or_else(|| "-".to_string()),
                 holder_id: String::new(),
                 severity: if is_degraded_cell || node_degraded {
                     Severity::Critical
@@ -586,7 +649,12 @@ fn parse_telemetry_object(
         return Ok(Vec::new());
     };
     let enabled = match obj.get("enabled") {
-        None => return Ok(Vec::new()),
+        None => {
+            return Err(Refusal::new(
+                RefusalCode::OutsidePhysicalDomain109,
+                "fmined telemetry object missing boolean field \"enabled\"",
+            ));
+        }
         Some(v) => v.as_bool().ok_or_else(|| {
             Refusal::new(
                 RefusalCode::OutsidePhysicalDomain109,
@@ -610,22 +678,27 @@ fn parse_telemetry_object(
             })?
             .to_string(),
     };
-    let total_offered = parse_nonneg_u64(obj.get("total_offered"), "telemetry.total_offered")?;
-    let total_admitted = parse_nonneg_u64(obj.get("total_admitted"), "telemetry.total_admitted")?;
-    let total_dropped = parse_nonneg_u64(obj.get("total_dropped"), "telemetry.total_dropped")?;
-    let receipts_u64 = parse_nonneg_u64(
+    let total_offered = parse_req_nonneg_u64(obj.get("total_offered"), "telemetry.total_offered")?;
+    let total_admitted =
+        parse_req_nonneg_u64(obj.get("total_admitted"), "telemetry.total_admitted")?;
+    let total_dropped = parse_req_nonneg_u64(obj.get("total_dropped"), "telemetry.total_dropped")?;
+    let receipts_u64 = parse_req_nonneg_u64(
         obj.get("continuity_receipts"),
         "telemetry.continuity_receipts",
     )?;
     let receipt_count = usize::try_from(receipts_u64).unwrap_or(usize::MAX);
-    let raw_ring_len = parse_nonneg_u64(obj.get("raw_ring_len"), "telemetry.raw_ring_len")?;
+    let raw_ring_len = parse_req_nonneg_u64(obj.get("raw_ring_len"), "telemetry.raw_ring_len")?;
+    let offered_in_window = match obj.get("last_batch_offered") {
+        None | Some(Json::Null) => total_offered,
+        Some(v) => parse_req_nonneg_u64(Some(v), "telemetry.last_batch_offered")?,
+    };
     let capacity_samples = match obj.get("capacity_samples") {
-        None | Some(Json::Null) => total_offered.max(1),
-        Some(v) => parse_nonneg_u64(Some(v), "telemetry.capacity_samples")?,
+        None | Some(Json::Null) => offered_in_window.max(1),
+        Some(v) => parse_req_nonneg_u64(Some(v), "telemetry.capacity_samples")?,
     };
     let raw_ring_capacity = match obj.get("raw_ring_capacity") {
         None | Some(Json::Null) => raw_ring_len,
-        Some(v) => parse_nonneg_u64(Some(v), "telemetry.raw_ring_capacity")?,
+        Some(v) => parse_req_nonneg_u64(Some(v), "telemetry.raw_ring_capacity")?,
     };
     let last_drop_reason = match obj.get("last_drop_reason") {
         None | Some(Json::Null) => None,
@@ -640,6 +713,7 @@ fn parse_telemetry_object(
     let row = IngestSiteRow::from_live_counters(
         site_id,
         capacity_samples,
+        offered_in_window,
         total_offered,
         total_admitted,
         total_dropped,
@@ -864,6 +938,21 @@ impl Json {
     fn get(&self, key: &str) -> Option<&Json> {
         self.as_object().and_then(|m| m.get(key))
     }
+}
+
+fn parse_req_nonneg_u64(val: Option<&Json>, field: &str) -> Result<u64, Refusal> {
+    let Some(v) = val else {
+        return Err(Refusal::new(
+            RefusalCode::OutsidePhysicalDomain109,
+            format!("fmined status missing required non-negative integer field {field:?}"),
+        ));
+    };
+    v.as_u64().ok_or_else(|| {
+        Refusal::new(
+            RefusalCode::OutsidePhysicalDomain109,
+            format!("fmined status field {field:?} must be a non-negative integer"),
+        )
+    })
 }
 
 fn parse_nonneg_u64(val: Option<&Json>, field: &str) -> Result<u64, Refusal> {
