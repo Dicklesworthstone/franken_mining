@@ -56,30 +56,24 @@ fn build_clean_temp_workspace(tag: &str) -> TempDirGuard {
         }
     }
 
-    // Minimal valid pins, budgets, and lifts for controlled fault injection.
-    fs::write(
-        dir.join("franken-stack.lock"),
-        "[[foundation]]\nname = \"asupersync\"\npin = \"=0.5.0\"\n",
-    )
-    .expect("write lock");
-
     fs::create_dir_all(dir.join("crates/demo-crate/src")).expect("mkdir demo crate");
-    fs::write(
-        dir.join("crates/demo-crate/src/lib.rs"),
-        "pub fn ok() -> u64 { 1 }\n",
-    )
-    .expect("write demo crate");
-    fs::write(
-        dir.join("registries/loc_budget.toml"),
-        "[[crate]]\nname = \"demo-crate\"\nplanned_loc = 10\nceiling_loc = 15\n",
-    )
-    .expect("write loc_budget");
-
-    fs::write(
-        dir.join("registries/lifts.toml"),
-        "[[lift]]\ntarget = \"crates/demo-crate/src/lib.rs\"\n",
-    )
-    .expect("write lifts");
+    for (rel, body) in [
+        (
+            "franken-stack.lock",
+            "[[foundation]]\nname = \"asupersync\"\npin = \"=0.5.0\"\n",
+        ),
+        ("crates/demo-crate/src/lib.rs", "pub fn ok() -> u64 { 1 }\n"),
+        (
+            "registries/loc_budget.toml",
+            "[[crate]]\nname = \"demo-crate\"\nplanned_loc = 10\nceiling_loc = 15\n",
+        ),
+        (
+            "registries/lifts.toml",
+            "[[lift]]\ntarget = \"crates/demo-crate/src/lib.rs\"\n",
+        ),
+    ] {
+        fs::write(dir.join(rel), body).expect("write fixture");
+    }
 
     TempDirGuard(dir)
 }
@@ -124,10 +118,17 @@ fn run_doctor(root: &Path, extra_args: &[&str]) -> (String, u8) {
     fmine_cli::run(&args, root)
 }
 
-fn assert_has(out: &str, needles: &[&str]) {
-    for needle in needles {
+fn assert_has(out: &str, needles: &str) {
+    for needle in needles.split('|') {
         assert!(out.contains(needle), "missing {needle:?} in {out}");
     }
+}
+
+fn check_doctor(root: &Path, args: &[&str], needles: &str) -> String {
+    let (out, code) = run_doctor(root, args);
+    assert_eq!(code, 0, "doctor failed: {out}");
+    assert_has(&out, needles);
+    out
 }
 
 #[test]
@@ -140,25 +141,15 @@ fn missing_registered_workbook_changes_doctor_health_until_restored() {
     let path = root.join(&profile.corpus_dir).join(&first.file_name);
     let saved = path.with_extension("saved");
 
-    let (clean, code) = run_doctor(root, &[]);
-    assert_eq!(code, 0);
-    assert!(clean.contains("\"healthy\":true"), "{clean}");
+    let clean = check_doctor(root, &[], "\"healthy\":true");
     fs::rename(&path, &saved).expect("set aside the scratch workbook");
-    let (incomplete, code) = run_doctor(root, &[]);
-    assert_eq!(code, 0);
-    assert!(incomplete.contains("\"healthy\":false"), "{incomplete}");
-    assert!(incomplete.contains("\"findings_count\":1"), "{incomplete}");
-    assert!(
-        incomplete.contains(&format!(
-            "issuer:synthetic:{}: registered workbook was not found or could not be accessed",
-            first.file_name
-        )),
-        "{incomplete}"
+    let expected = format!(
+        "\"healthy\":false|\"findings_count\":1|issuer:synthetic:{}: registered workbook was not found or could not be accessed",
+        first.file_name
     );
+    check_doctor(root, &[], &expected);
     fs::rename(&saved, &path).expect("restore the scratch workbook");
-    let (restored, code) = run_doctor(root, &[]);
-    assert_eq!(code, 0);
-    assert_eq!(restored, clean);
+    assert_eq!(check_doctor(root, &[], "\"healthy\":true"), clean);
 }
 
 #[test]
@@ -166,11 +157,8 @@ fn test_doctor_finds_seeded_faults() {
     let guard = build_clean_temp_workspace("seeded");
     let ws = &guard.0;
     let cell_id = "CELL-SITE(lumwana)";
-
-    // Create a healthy 3-record FMT-SEG-1 segment and a quiescent durable OB-* obligation segment.
     let seg_path = ws.join("lumwana.fmseg");
     write_valid_segment(&seg_path, cell_id, 3);
-
     let ob_path = ws.join("obligations.fmseg");
     {
         let mut reg = DurableObligationRegistry::create(&ob_path, "CELL-OB(site)").expect("ob");
@@ -184,18 +172,17 @@ fn test_doctor_finds_seeded_faults() {
         reg.resolve("ob-sync-1", 2_000, "acked by enterprise")
             .expect("resolve ob");
     }
-
-    // 0. Clean baseline across ALL six dimensions (including exact boundary rho == 0.70)
-    //    reports healthy:true and findings_count:0.
-    let seg_s = seg_path.to_string_lossy().into_owned();
-    let ob_s = ob_path.to_string_lossy().into_owned();
+    let (seg_s, ob_s) = (
+        seg_path.to_string_lossy().into_owned(),
+        ob_path.to_string_lossy().into_owned(),
+    );
     let (hwm3, hwm1, hwm9, hwm5) = (
         format!("{cell_id}=3"),
         format!("{cell_id}=1"),
         format!("{cell_id}=9"),
         format!("{cell_id}=5"),
     );
-    let (clean_out, clean_code) = run_doctor(
+    check_doctor(
         ws,
         &[
             "--segment",
@@ -207,17 +194,7 @@ fn test_doctor_finds_seeded_faults() {
             "--little-queue",
             "ingest_telemetry:70:100:14",
         ],
-    );
-    assert_eq!(clean_code, 0, "clean doctor failed: {clean_out}");
-    assert_has(
-        &clean_out,
-        &[
-            "\"healthy\":true",
-            "\"findings_count\":0",
-            "\"status\":\"caught_up\"",
-            "\"status\":\"quiescent\"",
-            "\"status\":\"healthy\"",
-        ],
+        "\"healthy\":true|\"findings_count\":0|\"status\":\"caught_up\"|\"status\":\"quiescent\"|\"status\":\"healthy\"",
     );
 
     // 1. Seeded CHAIN faults: torn-tail segment + corrupt journal.
@@ -231,22 +208,18 @@ fn test_doctor_finds_seeded_faults() {
         .expect("torn");
     let bad_journal = ws.join("corrupt.fjr");
     fs::write(&bad_journal, b"not-a-valid-journal-line\n").expect("write bad journal");
-    let torn_s = torn_seg.to_string_lossy().into_owned();
-    let bad_j_s = bad_journal.to_string_lossy().into_owned();
-    let (chain_out, chain_code) = run_doctor(ws, &["--segment", &torn_s, "--journal", &bad_j_s]);
-    assert_eq!(chain_code, 0);
-    assert_has(
-        &chain_out,
-        &[
-            "\"healthy\":false",
-            "\"status\":\"torn_tail\"",
-            "chain:segment:",
-            "chain:journal:",
-        ],
+    let (torn_s, bad_j_s) = (
+        torn_seg.to_string_lossy().into_owned(),
+        bad_journal.to_string_lossy().into_owned(),
+    );
+    check_doctor(
+        ws,
+        &["--segment", &torn_s, "--journal", &bad_j_s],
+        "\"healthy\":false|\"status\":\"torn_tail\"|chain:segment:|chain:journal:",
     );
 
-    // 2. Seeded HWM faults: lagging, ahead_of_authority, and unknown_authority.
-    let (hwm_out, _) = run_doctor(
+    // 2. Seeded HWM faults + duplicate --segment anti-masking/conflict checks.
+    check_doctor(
         ws,
         &[
             "--segment",
@@ -258,42 +231,20 @@ fn test_doctor_finds_seeded_faults() {
             "--hwm",
             "CELL-SITE(missing)=2",
         ],
+        "\"healthy\":false|\"status\":\"lagging\"|\"lag\":2|\"status\":\"ahead_of_authority\"|\"status\":\"unknown_authority\"",
     );
-    assert_has(
-        &hwm_out,
-        &[
-            "\"healthy\":false",
-            "\"status\":\"lagging\"",
-            "\"lag\":2",
-            "\"status\":\"ahead_of_authority\"",
-            "\"status\":\"unknown_authority\"",
-        ],
-    );
-
-    // 2b. Duplicate --segment for the same cell_id must NOT let a healthy copy mask a torn one
-    //     or silently overwrite a conflicting record count.
     let seg_longer = ws.join("lumwana_5.fmseg");
     write_valid_segment(&seg_longer, cell_id, 5);
     let longer_s = seg_longer.to_string_lossy().into_owned();
-    let (masked_out, _) = run_doctor(
+    check_doctor(
         ws,
         &["--segment", &torn_s, "--segment", &seg_s, "--hwm", &hwm3],
+        "\"healthy\":false|\"status\":\"authority_unhealthy\"",
     );
-    assert_has(
-        &masked_out,
-        &["\"healthy\":false", "\"status\":\"authority_unhealthy\""],
-    );
-    let (conflict_out, _) = run_doctor(
+    check_doctor(
         ws,
         &["--segment", &seg_s, "--segment", &longer_s, "--hwm", &hwm5],
-    );
-    assert_has(
-        &conflict_out,
-        &[
-            "\"healthy\":false",
-            "conflicting segment record counts",
-            "\"status\":\"authority_unhealthy\"",
-        ],
+        "\"healthy\":false|conflicting segment record counts|\"status\":\"authority_unhealthy\"",
     );
 
     // 3. Seeded OBLIGATION faults (PO-BED-5): open obligation leak + corrupt obligation segment.
@@ -315,24 +266,14 @@ fn test_doctor_finds_seeded_faults() {
         leaky_ob.to_string_lossy().into_owned(),
         corrupt_ob.to_string_lossy().into_owned(),
     );
-    let (ob_out, _) = run_doctor(
+    check_doctor(
         ws,
         &["--obligations", &leaky_s, "--obligations", &corrupt_s],
-    );
-    assert_has(
-        &ob_out,
-        &[
-            "\"healthy\":false",
-            "\"status\":\"open_obligations\"",
-            "\"quiescent\":false",
-            "ob-tarp-99",
-            "OB-TARP",
-            "\"status\":\"corrupt\"",
-        ],
+        "\"healthy\":false|\"status\":\"open_obligations\"|\"quiescent\":false|ob-tarp-99|OB-TARP|\"status\":\"corrupt\"",
     );
 
-    // 4. Seeded LITTLE'S-LAW queue faults (PO-BED-7): ρ = 0.7001 > 0.7, ρ = 1.10 >= 1.0, stalled backlog.
-    let (little_out, _) = run_doctor(
+    // 4. Seeded LITTLE'S-LAW queue faults (PO-BED-7): ρ > 0.7, ρ >= 1.0, stalled backlog.
+    check_doctor(
         ws,
         &[
             "--little-queue",
@@ -342,47 +283,28 @@ fn test_doctor_finds_seeded_faults() {
             "--little-queue",
             "stalled_q:0:100:12",
         ],
-    );
-    assert_has(
-        &little_out,
-        &[
-            "\"healthy\":false",
-            "\"status\":\"over_target\"",
-            "\"status\":\"unstable\"",
-            "\"status\":\"stalled_backlog\"",
-            "\"implied_wait_s\":null",
-        ],
+        "\"healthy\":false|\"status\":\"over_target\"|\"status\":\"unstable\"|\"status\":\"stalled_backlog\"|\"implied_wait_s\":null",
     );
 
-    // 5. Seeded BUDGET fault: demo-crate grows past ceiling_loc = 15.
+    // 5-6. Seeded BUDGET fault (demo-crate > 15 LOC) + PINS fault (missing asupersync pin).
     let bloated: String = (0..25)
         .map(|i| format!("pub const C{i}: u64 = {i};\n"))
         .collect();
     fs::write(ws.join("crates/demo-crate/src/lib.rs"), bloated).expect("bloat crate");
-    let (budget_out, _) = run_doctor(ws, &[]);
-    assert_has(
-        &budget_out,
-        &[
-            "\"healthy\":false",
-            "\"over_ceiling\":[\"demo-crate\"]",
-            "budget:demo-crate:",
-        ],
+    check_doctor(
+        ws,
+        &[],
+        "\"healthy\":false|\"over_ceiling\":[\"demo-crate\"]|budget:demo-crate:",
     );
-
-    // 6. Seeded PINS fault: remove asupersync pin from franken-stack.lock.
     fs::write(
         ws.join("franken-stack.lock"),
         "[[foundation]]\nname = \"other\"\npin = \"0.1.0\"\n",
     )
     .expect("overwrite lock");
-    let (pin_out, _) = run_doctor(ws, &[]);
-    assert_has(
-        &pin_out,
-        &[
-            "\"healthy\":false",
-            "\"asupersync_pin\":null",
-            "missing asupersync pin",
-        ],
+    check_doctor(
+        ws,
+        &[],
+        "\"healthy\":false|\"asupersync_pin\":null|missing asupersync pin",
     );
 }
 
@@ -441,14 +363,29 @@ fn test_doctor_live_socket_probes_running_degraded_and_unreachable_daemon() {
     // 1. Live running daemon -> healthy:true, reachable:true, live version_vector & telemetry_status.
     assert_has(
         &probe_sock(&sock_path),
-        &[
-            "\"healthy\":true",
-            "\"findings_count\":0",
-            "\"reachable\":true",
-            "\"vver_sha256\":\"",
-            "\"CELL-SITE-DOC\"",
-            "\"telemetry_status\":",
-        ],
+        "\"healthy\":true|\"findings_count\":0|\"reachable\":true|\"vver_sha256\":\"|\"CELL-SITE-DOC\"|\"telemetry_status\":",
+    );
+
+    // 1a. Live reserve_obligation & resolve_obligation over fmined.sock toggle PO-BED-5 health!
+    let rsv = FminedClient::send_request(
+        &sock_path,
+        r#"{"op":"reserve_obligation","cell_id":"CELL-SITE-DOC","obligation_id":"OB-TARP-DOC-1"}"#,
+    )
+    .expect("reserve ob");
+    assert_has(&rsv, "\"ok\":true");
+    assert_has(
+        &probe_sock(&sock_path),
+        "\"healthy\":false|1 open durable obligation(s)",
+    );
+    let rslv = FminedClient::send_request(
+        &sock_path,
+        r#"{"op":"resolve_obligation","cell_id":"CELL-SITE-DOC","obligation_id":"OB-TARP-DOC-1"}"#,
+    )
+    .expect("resolve ob");
+    assert_has(&rslv, "\"ok\":true");
+    assert_has(
+        &probe_sock(&sock_path),
+        "\"healthy\":true|\"findings_count\":0",
     );
 
     // 1b. Escalate peer-west session past restart intensity -> stale peer reported even while running!
@@ -461,11 +398,7 @@ fn test_doctor_live_socket_probes_running_degraded_and_unreachable_daemon() {
     }
     assert_has(
         &probe_sock(&sock_path),
-        &[
-            "\"healthy\":false",
-            "\"mode\":\"running\"",
-            "stale peer(s): peer-west",
-        ],
+        "\"healthy\":false|\"mode\":\"running\"|stale peer(s): peer-west",
     );
 
     // 2. Escalate writer past restart intensity -> ReadOnly (exit 4) while socket stays live.
@@ -478,12 +411,7 @@ fn test_doctor_live_socket_probes_running_degraded_and_unreachable_daemon() {
     }
     assert_has(
         &probe_sock(&sock_path),
-        &[
-            "\"healthy\":false",
-            "\"reachable\":true",
-            "\"mode\":\"read_only_degraded\"",
-            "degraded read-only mode (exit 4)",
-        ],
+        "\"healthy\":false|\"reachable\":true|\"mode\":\"read_only_degraded\"|degraded read-only mode (exit 4)",
     );
 
     // 3. Shut down cleanly and verify unreachable socket reports healthy:false + reachable:false.
@@ -491,13 +419,13 @@ fn test_doctor_live_socket_probes_running_degraded_and_unreachable_daemon() {
     handle.join().expect("join server");
     assert_has(
         &probe_sock(&sock_dir.join("missing.sock")),
-        &["\"healthy\":false", "\"reachable\":false", "unreachable"],
+        "\"healthy\":false|\"reachable\":false|unreachable",
     );
 
     // 4. --fmined-bin without --socket is a usage error (exit 2).
     let (usage_out, usage_code) = run_doctor(ws, &["--fmined-bin", "/bin/true"]);
     assert_eq!(usage_code, 2, "{usage_out}");
-    assert_has(&usage_out, &["--fmined-bin requires --socket"]);
+    assert_has(&usage_out, "--fmined-bin requires --socket");
 }
 
 #[cfg(unix)]
@@ -529,14 +457,14 @@ fn test_doctor_daemon_ipc_rejects_malformed_multiline_and_error_envelopes() {
     // 1-2. Unterminated JSON & multi-line JSON must NOT corrupt the outer doctor JSON envelope.
     assert_has(
         &run_stub("bad_json.sh", "#!/bin/sh\ncat >/dev/null\necho '{'\n"),
-        &["\"healthy\":false", "\"reachable\":false", "invalid JSON"],
+        "\"healthy\":false|\"reachable\":false|invalid JSON",
     );
     assert_has(
         &run_stub(
             "multi_json.sh",
             "#!/bin/sh\ncat >/dev/null\nprintf '{\"ok\":true}\\n{\"extra\":1}\\n'\n",
         ),
-        &["\"healthy\":false", "multi-line"],
+        "\"healthy\":false|multi-line",
     );
 
     // 3. Running status + {"ok":false} on version_vector/telemetry_status + open_obligations mismatch.
@@ -547,19 +475,13 @@ fn test_doctor_daemon_ipc_rejects_malformed_multiline_and_error_envelopes() {
             r#"{"ok":false,"exit_code":3,"code":"FMINE-REF-207","error":"cap exceeded"}"#,
             r#"{"ok":false,"exit_code":3,"code":"FMINE-REF-208","error":"telemetry fault"}"#,
         ),
-        &[
-            "\"healthy\":false",
-            "\"reachable\":true",
-            "2 open durable obligation(s)",
-            "open_obligations_count (2) != open_obligations.len() (1)",
-            "version_vector returned error",
-            "telemetry_status returned error",
-        ],
+        "\"healthy\":false|\"reachable\":true|2 open durable obligation(s)|open_obligations_count (2) != open_obligations.len() (1)|version_vector returned error|telemetry_status returned error",
     );
 
-    // 4. PO-BED-7 silent drop & conservation failure inside ok=true telemetry_status must flag unhealthy!
+    // 4-6. PO-BED-7 conservation/silent-drop, legacy telemetry without last_batch_offered, and malformed/omitted obligations.
     let ok_status = r#"{"ok":true,"exit_code":0,"status":{"mode":"running","stale_peers":[],"open_obligations_count":0,"open_obligations":[]}}"#;
     let ok_vv = r#"{"ok":true,"exit_code":0,"version_vector":{"cells":[]}}"#;
+    let ok_tel = r#"{"ok":true,"exit_code":0,"telemetry":{"enabled":false}}"#;
     assert_has(
         &run_case(
             "bad_tel.sh",
@@ -567,14 +489,8 @@ fn test_doctor_daemon_ipc_rejects_malformed_multiline_and_error_envelopes() {
             ok_vv,
             r#"{"ok":true,"exit_code":0,"telemetry":{"enabled":true,"site_id":"s1","capacity_samples":4,"last_batch_offered":8,"total_offered":10,"total_admitted":4,"total_dropped":4,"continuity_receipts":0,"raw_ring_len":8,"raw_ring_capacity":16}}"#,
         ),
-        &[
-            "\"healthy\":false",
-            "PO-BED-7 telemetry conservation failure",
-            "PO-BED-7 silent telemetry drop",
-        ],
+        "\"healthy\":false|PO-BED-7 telemetry conservation failure|PO-BED-7 silent telemetry drop",
     );
-
-    // 5. Cumulative total_offered > capacity_samples without last_batch_offered is NOT a drop!
     assert_has(
         &run_case(
             "healthy_legacy_tel.sh",
@@ -582,6 +498,24 @@ fn test_doctor_daemon_ipc_rejects_malformed_multiline_and_error_envelopes() {
             ok_vv,
             r#"{"ok":true,"exit_code":0,"telemetry":{"enabled":true,"site_id":"s1","capacity_samples":8,"total_offered":12,"total_admitted":12,"total_dropped":0,"continuity_receipts":0,"raw_ring_len":12,"raw_ring_capacity":16}}"#,
         ),
-        &["\"healthy\":true", "\"findings_count\":0"],
+        "\"healthy\":true|\"findings_count\":0",
+    );
+    assert_has(
+        &run_case(
+            "malformed_obs.sh",
+            r#"{"ok":true,"exit_code":0,"status":{"mode":"running","stale_peers":[],"open_obligations_count":"bad","open_obligations":"bad"}}"#,
+            ok_vv,
+            ok_tel,
+        ),
+        "\"healthy\":false|malformed open_obligations_count|malformed open_obligations",
+    );
+    assert_has(
+        &run_case(
+            "omitted_cnt_obs.sh",
+            r#"{"ok":true,"exit_code":0,"status":{"mode":"running","stale_peers":[],"open_obligations":[{"cell_id":"C1","obligation_id":"OB-1"}]}}"#,
+            ok_vv,
+            ok_tel,
+        ),
+        "\"healthy\":false|1 open durable obligation(s)",
     );
 }

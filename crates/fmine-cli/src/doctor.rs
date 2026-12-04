@@ -1030,60 +1030,62 @@ fn diagnose_daemon(cmd: &Command, workspace_root: &Path, findings: &mut Vec<Stri
                 );
             }
         };
-    let status_ok = status_val.get("ok").and_then(Json::as_bool) == Some(true);
-    let status_exit = status_val.get("exit_code").and_then(Json::u64);
-    let status_obj = status_val.get("status");
-    let mode = status_obj
-        .and_then(|o| o.get("mode"))
-        .and_then(Json::as_str);
-    if mode == Some("read_only_degraded") || status_exit == Some(4) {
-        findings.push(format!(
-            "daemon:{sock}: degraded read-only mode (exit 4); verify segment chains before restart"
-        ));
-    } else if !status_ok || status_exit != Some(0) || mode != Some("running") {
-        let reason = status_val
-            .get("error")
-            .and_then(Json::as_str)
-            .or(mode)
-            .unwrap_or("unknown");
-        findings.push(format!("daemon:{sock}: daemon not running ({reason})"));
-    }
-    if let Some(stale) = status_obj
-        .and_then(|o| o.get("stale_peers"))
-        .and_then(Json::as_array)
-        && !stale.is_empty()
     {
-        let names: Vec<&str> = stale.iter().filter_map(Json::as_str).collect();
-        let summary = if names.is_empty() {
-            format!("{} peer(s)", stale.len())
-        } else {
-            names.join(", ")
+        let mut flag = |msg: String| findings.push(format!("daemon:{sock}: {msg}"));
+        let status_ok = status_val.get("ok").and_then(Json::as_bool) == Some(true);
+        let status_exit = status_val.get("exit_code").and_then(Json::u64);
+        let status_obj = status_val.get("status");
+        let mode = status_obj
+            .and_then(|o| o.get("mode"))
+            .and_then(Json::as_str);
+        if mode == Some("read_only_degraded") || status_exit == Some(4) {
+            flag("degraded read-only mode (exit 4); verify segment chains before restart".into());
+        } else if !status_ok || status_exit != Some(0) || mode != Some("running") {
+            let reason = status_val
+                .get("error")
+                .and_then(Json::as_str)
+                .or(mode)
+                .unwrap_or("unknown");
+            flag(format!("daemon not running ({reason})"));
+        }
+        if let Some(stale) = status_obj
+            .and_then(|o| o.get("stale_peers"))
+            .and_then(Json::as_array)
+            && !stale.is_empty()
+        {
+            let names: Vec<&str> = stale.iter().filter_map(Json::as_str).collect();
+            let summary = if names.is_empty() {
+                format!("{} peer(s)", stale.len())
+            } else {
+                names.join(", ")
+            };
+            flag(format!("{} stale peer(s): {summary}", stale.len()));
+        }
+        let open_cnt = match status_obj.and_then(|o| o.get("open_obligations_count")) {
+            None | Some(Json::Null) => None,
+            Some(v) => v.u64().or_else(|| {
+                flag("malformed open_obligations_count (PO-BED-5)".into());
+                None
+            }),
         };
-        findings.push(format!(
-            "daemon:{sock}: {} stale peer(s): {summary}",
-            stale.len()
-        ));
-    }
-    let open_cnt = status_obj
-        .and_then(|o| o.get("open_obligations_count"))
-        .and_then(Json::u64);
-    if let Some(n) = open_cnt
-        && n > 0
-    {
-        findings.push(format!(
-            "daemon:{sock}: {n} open durable obligation(s) (PO-BED-5)"
-        ));
-    }
-    if let Some(arr) = status_obj
-        .and_then(|o| o.get("open_obligations"))
-        .and_then(Json::as_array)
-        && open_cnt.is_some_and(|c| usize::try_from(c) != Ok(arr.len()))
-    {
-        findings.push(format!(
-            "daemon:{sock}: open_obligations_count ({}) != open_obligations.len() ({}) (PO-BED-5)",
-            open_cnt.unwrap_or(0),
-            arr.len()
-        ));
+        let open_len = match status_obj.and_then(|o| o.get("open_obligations")) {
+            None | Some(Json::Null) => None,
+            Some(v) => v.as_array().map(<[_]>::len).or_else(|| {
+                flag("malformed open_obligations (PO-BED-5)".into());
+                None
+            }),
+        };
+        let open_n = open_cnt.or_else(|| open_len.map(|n| n as u64)).unwrap_or(0);
+        if open_n > 0 {
+            flag(format!("{open_n} open durable obligation(s) (PO-BED-5)"));
+        }
+        if let (Some(c), Some(l)) = (open_cnt, open_len)
+            && usize::try_from(c) != Ok(l)
+        {
+            flag(format!(
+                "open_obligations_count ({c}) != open_obligations.len() ({l}) (PO-BED-5)"
+            ));
+        }
     }
     let (vv_json, _) = probe_daemon_op(&helper_bin, &resolved, &sock, "version_vector", findings);
     let (tel_json, tel_val) =
