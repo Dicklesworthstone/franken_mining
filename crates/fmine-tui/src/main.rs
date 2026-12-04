@@ -9,11 +9,12 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use fmine_claim::Confidentiality;
+use fmine_evidence::{Refusal, RefusalCode};
 use fmine_runtime::{HostWallClock, WallClock};
 #[cfg(unix)]
 use fmine_tui::poll_fmined_socket;
 use fmine_tui::{
-    OpsApp, RenderMode, TuiAction, TuiPanel, UpdateOutcome, demo_synthetic_snapshot,
+    OpsApp, RefusalRow, RenderMode, TuiAction, TuiPanel, UpdateOutcome, demo_synthetic_snapshot,
     parse_fmined_status_json, parse_key_bytes, render_frame, render_inline_update,
     verify_workspace_int_ftui_001,
 };
@@ -210,6 +211,13 @@ fn run() -> Result<u8, (u8, String)> {
 
     // Deterministic bounded inline command loop over stdin (keys 1-6, j, k, h, l, d, c, x, r, q).
     const MAX_CMD_BYTES: usize = 1024;
+    let mut refresh_refusal_seq = app
+        .snapshot()
+        .refusals
+        .iter()
+        .map(|r| r.seq)
+        .max()
+        .unwrap_or(0);
     let stdin = io::stdin();
     let mut buf = Vec::new();
     let mut reader = stdin.lock();
@@ -267,22 +275,52 @@ fn run() -> Result<u8, (u8, String)> {
         let action = if let Some(q) = cmd.strip_prefix('/') {
             Some(TuiAction::SetFilter(q.to_string()))
         } else if cmd == "r" {
+            let now = current_now_ns();
+            let mut record_refusal = |refusal: Refusal| {
+                let floor = app
+                    .snapshot()
+                    .refusals
+                    .iter()
+                    .map(|r| r.seq)
+                    .max()
+                    .unwrap_or(0);
+                refresh_refusal_seq = refresh_refusal_seq.max(floor).saturating_add(1);
+                Some(TuiAction::RecordRefreshRefusal(RefusalRow::from_refusal(
+                    refresh_refusal_seq,
+                    now,
+                    "Adit",
+                    &refusal,
+                )))
+            };
             if let Some(ref sock) = socket_path {
                 #[cfg(unix)]
                 {
-                    let refreshed = poll_fmined_socket(sock, current_now_ns())
-                        .map_err(|r| (r.exit_code, r.what))?;
-                    Some(TuiAction::RefreshSnapshot(Box::new(refreshed)))
+                    match poll_fmined_socket(sock, now) {
+                        Ok(refreshed) => Some(TuiAction::RefreshSnapshot(Box::new(refreshed))),
+                        Err(refusal) => record_refusal(refusal),
+                    }
                 }
                 #[cfg(not(unix))]
                 {
+                    let _ = &mut record_refusal;
                     None
                 }
             } else if let Some(ref file) = status_file {
-                let text = read_bounded_status_file(file)?;
-                let refreshed = parse_fmined_status_json(&text, current_now_ns())
-                    .map_err(|r| (r.exit_code, r.what))?;
-                Some(TuiAction::RefreshSnapshot(Box::new(refreshed)))
+                let res = match read_bounded_status_file(file) {
+                    Ok(text) => parse_fmined_status_json(&text, now),
+                    Err((exit_code, msg)) => {
+                        let code = if exit_code == 5 {
+                            RefusalCode::FoundationUnavailable506
+                        } else {
+                            RefusalCode::OutsidePhysicalDomain109
+                        };
+                        Err(Refusal::new(code, msg))
+                    }
+                };
+                match res {
+                    Ok(refreshed) => Some(TuiAction::RefreshSnapshot(Box::new(refreshed))),
+                    Err(refusal) => record_refusal(refusal),
+                }
             } else {
                 None
             }

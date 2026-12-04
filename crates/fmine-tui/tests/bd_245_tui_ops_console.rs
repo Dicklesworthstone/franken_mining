@@ -823,6 +823,58 @@ fn test_fmine_tui_binary_check_gate_demo_once_and_interactive_stdin() {
     assert!(text.contains("SLOT-CARLIN-001"));
     assert!(text.contains("FMINE-REF-501"));
     assert!(!text.contains('\x1b'));
+
+    // 4. Interactive `r` refresh refusal stays alive and surfaces FMINE-REF-207 in Panel 5 (Refusals).
+    let status_dir =
+        std::env::temp_dir().join(format!("fmine_tui_refresh_refusal_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&status_dir);
+    let status_file = status_dir.join("status.json");
+    let valid_status = r#"{"ok":true,"exit_code":0,"status":{"schema":"fmine.fmined.status.v1","node_id":"n-ref","role":"site","mode":"running","read_only_cell":null,"restarts_total":0,"running_regions":[],"stale_peers":[],"leases":[],"telemetry":{"enabled":false},"open_obligations_count":0,"open_obligations":[],"flags":{"reserve_disclosure_claim":false,"execution_authorized":false,"geotechnical_signoff":false,"regulatory_compliance_claim":false}}}"#;
+    std::fs::write(&status_file, valid_status).expect("write initial status file");
+    let mut child2 = Command::new(bin)
+        .arg("--status-file")
+        .arg(&status_file)
+        .args(["--plain", "--width", "180", "--height", "22"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn status-file fmine-tui");
+    {
+        use std::io::BufRead as _;
+        let mut reader = std::io::BufReader::new(child2.stdout.take().expect("stdout"));
+        let mut first_frame = String::new();
+        // Wait for the initial frame footer before mutating status.json (100% deterministic).
+        loop {
+            let mut line = String::new();
+            let n = reader
+                .read_line(&mut line)
+                .expect("read initial frame line");
+            assert!(n > 0, "unexpected EOF waiting for initial frame");
+            first_frame.push_str(&line);
+            if line.contains("INV-002") || line.contains(TUI_NO_CLAIM) {
+                break;
+            }
+        }
+        assert!(first_frame.contains("node=n-ref"), "{first_frame}");
+        std::fs::write(
+            &status_file,
+            r#"{"ok":false,"exit_code":3,"error":"simulated refresh fault"}"#,
+        )
+        .expect("overwrite status with refusal");
+        {
+            let mut stdin = child2.stdin.take().expect("stdin2");
+            stdin.write_all(b"r\nq\n").expect("send r then q");
+        }
+        let mut rest = String::new();
+        std::io::Read::read_to_string(&mut reader, &mut rest).expect("read remaining stdout");
+        let st = child2.wait().expect("wait child2");
+        assert!(st.success(), "fmine-tui must stay alive on refresh refusal");
+        assert!(rest.contains("[6:Refusals]"), "{rest}");
+        assert!(rest.contains("FMINE-REF-207"), "{rest}");
+        assert!(rest.contains("simulated refresh fault"), "{rest}");
+    }
+    let _ = std::fs::remove_dir_all(&status_dir);
 }
 
 #[test]

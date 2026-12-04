@@ -8,7 +8,7 @@ use fmine_claim::Confidentiality;
 use fmine_evidence::{Refusal, RefusalCode};
 
 use crate::render::{MAX_COLS, MAX_ROWS, MIN_COLS, MIN_ROWS};
-use crate::snapshot::OpsSnapshot;
+use crate::snapshot::{OpsSnapshot, RefusalRow};
 
 /// Active ops-console panel (plan §30.3: sync lag per cell, ingest ρ, obligation queues,
 /// posting slots, refusals, plus compact Overview).
@@ -122,8 +122,13 @@ pub enum TuiAction {
     TogglePalette,
     SetFilter(String),
     ClearFilter,
-    Resize { cols: u16, rows: u16 },
+    Resize {
+        cols: u16,
+        rows: u16,
+    },
     RefreshSnapshot(Box<OpsSnapshot>),
+    /// Record a read-only refresh refusal into Panel 5 (`Refusals`) without crashing the console.
+    RecordRefreshRefusal(RefusalRow),
     Quit,
 }
 
@@ -357,6 +362,34 @@ impl OpsApp {
                 } else if self.selected_row >= count {
                     self.selected_row = count - 1;
                 }
+            }
+            TuiAction::RecordRefreshRefusal(row) => {
+                row.validate()?;
+                let mut refusals = self.snapshot.refusals.clone();
+                refusals.push(row);
+                refusals.sort_by(|a, b| b.seq.cmp(&a.seq).then_with(|| a.code.cmp(&b.code)));
+                refusals.truncate(64);
+                let rebuilt = OpsSnapshot::build(
+                    self.snapshot.node_id.clone(),
+                    self.snapshot.role.clone(),
+                    self.snapshot.mode.clone(),
+                    self.snapshot.read_only_degraded_cell.clone(),
+                    self.snapshot.restarts_total,
+                    self.snapshot.running_regions.clone(),
+                    self.snapshot.stale_peers.clone(),
+                    self.snapshot.captured_at_ns,
+                    self.snapshot.synthetic,
+                    self.snapshot.confidentiality.clone(),
+                    self.snapshot.sync_cells.clone(),
+                    self.snapshot.ingest_sites.clone(),
+                    self.snapshot.obligations.clone(),
+                    self.snapshot.posting_slots.clone(),
+                    refusals,
+                )?;
+                self.snapshot = rebuilt;
+                self.filter.clear();
+                self.active_panel = TuiPanel::Refusals;
+                self.selected_row = 0;
             }
             TuiAction::Quit => {
                 self.quit_requested = true;
