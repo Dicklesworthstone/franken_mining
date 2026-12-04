@@ -575,7 +575,9 @@ The public lane of M0 (`fmine assure public`).
   - `run_public(root, issuer, through)` reads hash-verified Mine Stats Claims and current verified model
     documents. Its optional `through` selects workbook releases only: this is a retrospective computation,
     not an historical as-of record or hindcast. The dedicated command requires model inputs; absence refuses
-    with `FMINE-REF-201`. `run_synthetic` uses invented observations through the same adapter and kernel.
+    with `FMINE-REF-201`. It checks the bytes and agreement for `recovery_lumwana_` readings and retains
+    every reader at each selected locator. `run_synthetic` uses invented observations through the same
+    adapter and kernel.
   - Unbounded ordinary assurance includes the optional section when the local transcription registry
     supplies the model inputs. Ordinary assurance's existing `--through` behavior still skips PDF
     transcriptions and therefore this section.

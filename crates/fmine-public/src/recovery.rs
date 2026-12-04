@@ -711,7 +711,8 @@ pub fn run_public(root: &Path, issuer: &str, through: Option<&str>) -> Result<Re
             "use the explicit synthetic recovery command for invented inputs",
         ));
     }
-    let transcription = crate::transcribe::load_transcription_report(&profile, root)?;
+    let transcription =
+        crate::transcribe::load_transcription_prefixes(&profile, root, &[PREFIX], None)?;
     let cells = key::mine_stats::load_claims(&profile, root)?;
     assess(&profile, transcription.as_ref(), &cells.claims)?.ok_or_else(|| {
         refuse(

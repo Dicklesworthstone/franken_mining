@@ -612,6 +612,67 @@ fn inspection_workspace() -> PathBuf {
     root
 }
 
+#[test]
+fn recovery_command_checks_only_selected_pdf_evidence() {
+    let root = inspection_workspace();
+    let args = ["recovery", "gap", "--issuer", INSPECTION_ISSUER].map(str::to_owned);
+    let baseline = fmine_cli::invoke(&args, &root).0;
+    assert_eq!(baseline.exit_code, 0, "{}", baseline.to_json());
+    assert!(baseline.payload_json.contains("\"computed\":{\"v\":1,"));
+
+    let sources = root.join(format!("registries/sources/{INSPECTION_ISSUER}.toml"));
+    let registry = root.join(format!(
+        "registries/transcriptions/{INSPECTION_ISSUER}.toml"
+    ));
+    let filename = "Unavailable_Reserve_Disclosure.pdf";
+    let contents = b"invented unrelated disclosure";
+    let sha = fmine_core::hash::sha256(contents).to_hex();
+    let metadata = std::fs::read_to_string(&sources).expect("source metadata");
+    std::fs::write(
+        &sources,
+        format!("{metadata}\n[[document]]\nfile = \"{filename}\"\nkind = \"aif\"\nurl = \"https://example.invalid/{filename}\"\nurl_basis = \"W1 table\"\npublished_at = \"2025-01-01\"\npublished_at_basis = \"FACT: invented fixture date\"\npages = 1\nbytes = {}\nsha256 = \"{sha}\"\n", contents.len()),
+    )
+    .expect("register unrelated source");
+    let entries = std::fs::read_to_string(&registry).expect("recovery readings");
+    let with_unrelated = format!(
+        "{entries}\n[[entry]]\ndoc = \"{filename}\"\ndoc_sha256 = \"{sha}\"\npage = 1\ntable = \"Invented reserves\"\nrow = \"Total\"\ncol = \"2025\"\ntoken = \"1\"\nquantity = \"reserve_total\"\nunit = \"Moz\"\nbasis = \"100%\"\nperiod = \"2025FY\"\nreader = \"synthetic-reader-a\"\n"
+    );
+    std::fs::write(&registry, &with_unrelated).expect("unrelated reading");
+    assert_eq!(
+        fmine_cli::invoke(&args, &root).0.to_json(),
+        baseline.to_json()
+    );
+
+    let profile = fmine_public::load_issuer_profile(&root, INSPECTION_ISSUER).expect("profile");
+    assert_eq!(
+        fmine_public::transcribe::load_transcription_report(&profile, &root)
+            .expect_err("the full public transcription loader checks all cited PDFs")
+            .code,
+        "FMINE-REF-506"
+    );
+
+    let selected = entries
+        .split("\n[[entry]]\n")
+        .find(|entry| {
+            entry.contains("quantity = \"recovery_lumwana_2013_head_grade_pct\"")
+                && entry.contains("reader = \"synthetic-reader-a\"")
+        })
+        .expect("selected reading");
+    let conflicting = selected
+        .replace("recovery_lumwana_2013_head_grade_pct", "unrelated_quantity")
+        .replace("synthetic-reader-a", "synthetic-reader-c");
+    std::fs::write(
+        &registry,
+        format!("{with_unrelated}\n[[entry]]\n{conflicting}"),
+    )
+    .expect("conflicting reading at a selected locator");
+    let refused = fmine_cli::invoke(&args, &root).0;
+    let refusal = refused.refusal.expect("selected reader conflict");
+    assert_eq!(refusal.code, "FMINE-REF-202");
+    assert!(refusal.what.contains("synthetic-reader-c"));
+    assert!(refusal.what.contains("quantity"));
+}
+
 fn inspected(root: &Path, view: &str, id: &str, synthetic: bool) -> fmine_cli::Envelope {
     let mut args = vec!["claim".into(), view.into(), id.into()];
     if synthetic {
