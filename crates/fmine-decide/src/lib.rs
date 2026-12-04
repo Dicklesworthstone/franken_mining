@@ -585,7 +585,7 @@ mod tests {
     use fmine_core::anchor::SourceAnchor;
     use fmine_evidence::color::{ColorRank, ValidityDomain};
     use fmine_evidence::{AssertionSource, EpistemicStatus, EvidenceClass, KnowledgeState, KuKind};
-    use fmine_time::{Anchor, RecordTime, TimeEvidence};
+    use fmine_time::{Anchor, QuadTemporalStamp, RecordTime, TimeEvidence, ValidTime};
 
     fn make_npv_claim(with_uu: bool, evidence: EvidenceClass) -> Claim<f64> {
         make_npv_claim_with_parents(with_uu, evidence, vec![])
@@ -866,6 +866,72 @@ mod tests {
         assert!(shown.contains("`synthetic`: commit `2`"));
         assert!(shown.contains(&checked.cone().digest().to_string()));
         assert!(shown.ends_with(&card.render_one_pager_markdown()));
+    }
+
+    #[test]
+    fn retrospective_card_binds_claim_clocks_even_with_a_matching_replay() {
+        let parent = ObjectId::from_canonical_bytes(PrefixKind::Evidence, b"synthetic observation");
+        let original = temporal_card(vec![parent]);
+        let recorded = RecordTime::new("synthetic", 2, 50, TimeEvidence::HostSynced);
+        let stamp =
+            QuadTemporalStamp::new(ValidTime::new(0, 40).unwrap(), 30, 50, recorded.clone())
+                .unwrap();
+        let card = DecisionCard::build(
+            original.title,
+            original.recommended_action,
+            original.runner_up_action,
+            original
+                .expected_npv_usd_m
+                .with_temporal_stamp(stamp)
+                .unwrap(),
+            original.cvar95_loss,
+            original.flip_margins,
+            original.top_voi_items,
+        )
+        .unwrap();
+        let (graph, cut, store) = temporal_fixture(&card);
+        let mut nodes: Vec<_> = graph.nodes().cloned().collect();
+        let root = nodes
+            .iter()
+            .position(|node| node.id == card.expected_npv_usd_m.claim_id)
+            .unwrap();
+        nodes[root].availability = Availability::Derived {
+            performed_at: Some(50),
+            declared_available_at: Some(50),
+        };
+        let graph = TemporalGraph::new(nodes.clone()).unwrap();
+        let replay = temporal_replay(&card, &graph, &cut, &store);
+        card.clone().build_as_of(&graph, &cut, replay).unwrap();
+
+        // Each altered graph still passes the cut and reproduces the exact stored Claim bytes.
+        // The historical card must also bind those bytes to the graph's clock metadata.
+        for (available, record) in [
+            (49, recorded),
+            (
+                50,
+                RecordTime::new("synthetic", 1, 50, TimeEvidence::HostSynced),
+            ),
+            (
+                50,
+                RecordTime::new("synthetic", 2, 49, TimeEvidence::HostSynced),
+            ),
+            (
+                50,
+                RecordTime::new("synthetic", 2, 50, TimeEvidence::OfflineUncertain),
+            ),
+        ] {
+            let mut altered = nodes.clone();
+            altered[root].availability = Availability::Derived {
+                performed_at: Some(available),
+                declared_available_at: Some(available),
+            };
+            altered[root].recorded_at = Some(record);
+            let graph = TemporalGraph::new(altered).unwrap();
+            let replay = temporal_replay(&card, &graph, &cut, &store);
+            let error = card.clone().build_as_of(&graph, &cut, replay).unwrap_err();
+            assert_eq!(error.code, "FMINE-REF-110");
+            assert!(error.what.contains("temporal"), "{}", error.what);
+        }
     }
 
     #[test]

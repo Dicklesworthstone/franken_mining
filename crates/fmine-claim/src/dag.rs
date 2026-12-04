@@ -334,6 +334,9 @@ impl TemporalGraph {
     }
 
     /// Bind a graph's Claim node to the actual immutable Claim's identity and immediate parent set.
+    /// An explicitly stamped Claim also binds the supplied availability and complete ledger record.
+    /// Derived nodes must declare the stamped availability. `check` then validates it against their
+    /// performed time and every parent's availability. Legacy unstamped Claims retain metadata-only checks.
     pub fn verify_claim<T>(&self, claim: &Claim<T>) -> Result<(), ConeError> {
         let id = claim.claim_id;
         claim.check_id().map_err(|_| ConeError::ClaimBinding {
@@ -353,6 +356,23 @@ impl TemporalGraph {
                 node: id,
                 detail: "node kind or parents differ from the actual Claim",
             });
+        }
+        if let Some(stamp) = claim.temporal_stamp() {
+            let declared = match node.availability {
+                Availability::Source { available_at } => available_at,
+                Availability::Derived {
+                    declared_available_at,
+                    ..
+                } => declared_available_at,
+            };
+            if declared != Some(stamp.availability_time())
+                || node.recorded_at.as_ref() != Some(stamp.record_time())
+            {
+                return Err(ConeError::ClaimBinding {
+                    node: id,
+                    detail: "availability or ledger record differs from the stamped Claim",
+                });
+            }
         }
         Ok(())
     }

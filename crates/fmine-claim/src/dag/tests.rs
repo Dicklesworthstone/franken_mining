@@ -462,3 +462,108 @@ fn claim_binding_refuses_a_mutated_body_or_omitted_canonical_parent() {
         Err(ConeError::ClaimBinding { .. })
     ));
 }
+
+#[test]
+fn stamped_claim_binding_requires_exact_availability_and_complete_record_time() {
+    use crate::{AdditivityClass, Confidentiality, Representation, SpatialSupport};
+    use fmine_evidence::{EpistemicStatus, EvidenceClass, KnowledgeState};
+    use fmine_time::{QuadTemporalStamp, ValidTime};
+
+    let stamp =
+        QuadTemporalStamp::new(ValidTime::new(0, 4).unwrap(), 1, 10, record("source", 7, 2))
+            .unwrap();
+    for parents in [vec![], vec![id(1)]] {
+        let claim = Claim::new(
+            "synthetic.stamped.claim",
+            1_u32,
+            "1",
+            Representation::Deterministic,
+            SpatialSupport::PeriodAggregate,
+            AdditivityClass::NonAdditive,
+            EvidenceClass::Measured,
+            EpistemicStatus::KnownKnown,
+            KnowledgeState::Known,
+            Confidentiality::public(),
+            vec![],
+            parents.clone(),
+            vec![],
+        )
+        .with_temporal_stamp(stamp.clone())
+        .unwrap();
+        let declared = |at| {
+            if parents.is_empty() {
+                Availability::Source { available_at: at }
+            } else {
+                Availability::Derived {
+                    performed_at: Some(5),
+                    declared_available_at: at,
+                }
+            }
+        };
+        let node = TemporalNode {
+            id: claim.claim_id,
+            kind: NodeKind::Claim,
+            parents: parents.clone(),
+            availability: declared(Some(10)),
+            recorded_at: Some(stamp.record_time().clone()),
+        };
+        let parent = source(1, NodeKind::Observation, 5);
+        let graph = TemporalGraph::new([node.clone(), parent.clone()]).unwrap();
+        assert_eq!(graph.verify_claim(&claim), Ok(()));
+        assert!(graph.check(claim.claim_id, &cut(10)).is_ok());
+        assert!(matches!(
+            graph.check(claim.claim_id, &cut(9)),
+            Err(ConeError::Violation(_))
+        ));
+
+        for available in [None, Some(9), Some(11)] {
+            let mut changed = node.clone();
+            changed.availability = declared(available);
+            assert!(matches!(
+                TemporalGraph::new([changed, parent.clone()])
+                    .unwrap()
+                    .verify_claim(&claim),
+                Err(ConeError::ClaimBinding { .. })
+            ));
+        }
+        for recorded in [
+            None,
+            Some(record("acts", 7, 2)),
+            Some(record("source", 6, 2)),
+            Some(record("source", 7, 3)),
+            Some(RecordTime::new(
+                "source",
+                7,
+                2,
+                TimeEvidence::OfflineUncertain,
+            )),
+            Some(RecordTime::new(
+                "source",
+                7,
+                2,
+                TimeEvidence::NtpBounded { max_skew_ms: 1 },
+            )),
+        ] {
+            let mut changed = node.clone();
+            changed.recorded_at = recorded;
+            assert!(matches!(
+                TemporalGraph::new([changed, parent.clone()])
+                    .unwrap()
+                    .verify_claim(&claim),
+                Err(ConeError::ClaimBinding { .. })
+            ));
+        }
+        if !parents.is_empty() {
+            let late = TemporalGraph::new([node, source(1, NodeKind::Observation, 11)]).unwrap();
+            assert_eq!(late.verify_claim(&claim), Ok(()));
+            assert!(matches!(
+                late.check(claim.claim_id, &cut(20)),
+                Err(ConeError::BackdatedAvailability {
+                    declared: 10,
+                    computed: 11,
+                    ..
+                })
+            ));
+        }
+    }
+}

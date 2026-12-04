@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 
 use fmine_core::Digest32;
 use fmine_evidence::{Color, Refusal};
+use fmine_time::TimeEvidence;
 
 use crate::{Claim, Confidentiality};
 
@@ -127,8 +128,29 @@ pub fn public_json<T>(
         .collect::<Vec<_>>()
         .join(",");
     let uu = claim.uu_terms.iter().map(|u| format!("{{\"scenario_id\":{},\"description\":{},\"downside_exposure_usd_m\":{},\"exposure_is_finite\":{},\"trigger_indicator\":{}}}", js(&u.scenario_id), js(&u.description), finite(u.downside_exposure_usd_m), u.downside_exposure_usd_m.is_finite(), js(&u.trigger_indicator))).collect::<Vec<_>>().join(",");
+    let chronology = claim.temporal_stamp().map_or_else(String::new, |stamp| {
+        let physical = stamp.physical_valid_time();
+        let record = stamp.record_time();
+        let evidence = match record.evidence() {
+            TimeEvidence::HostSynced => "{\"kind\":\"host_synced\"}".into(),
+            TimeEvidence::NtpBounded { max_skew_ms } => format!(
+                "{{\"kind\":\"ntp_bounded\",\"max_skew_ms\":{max_skew_ms}}}"
+            ),
+            TimeEvidence::OfflineUncertain => "{\"kind\":\"offline_uncertain\"}".into(),
+        };
+        format!(
+            ",\"temporal_stamp\":{{\"physical_valid_time\":{{\"start_ns\":{},\"end_ns\":{}}},\"collection_time\":{},\"availability_time\":{},\"record_time\":{{\"cell\":{},\"seq\":{},\"wall_ns\":{},\"evidence\":{evidence}}}}}",
+            physical.start_ns,
+            physical.end_ns,
+            stamp.collection_time(),
+            stamp.availability_time(),
+            js(record.cell()),
+            record.seq(),
+            record.wall_ns()
+        )
+    });
     Ok(format!(
-        "{{\"claim_id\":{},\"category\":{},\"metric_key\":{},\"value_tag\":{},\"canonical_body_hex\":{},\"value\":{value},\"evidence\":{},\"epistemic\":{},\"knowledge\":{},\"representation\":{},\"support\":{},\"additivity\":{},\"confidentiality\":{},\"parents\":[{}],\"anchors\":[{anchors}],\"uu_terms\":[{uu}],\"supersedes\":{},\"stale\":{},\"calibration_failed\":{}}}",
+        "{{\"claim_id\":{},\"category\":{},\"metric_key\":{},\"value_tag\":{},\"canonical_body_hex\":{},\"value\":{value},\"evidence\":{},\"epistemic\":{},\"knowledge\":{},\"representation\":{},\"support\":{},\"additivity\":{},\"confidentiality\":{},\"parents\":[{}],\"anchors\":[{anchors}],\"uu_terms\":[{uu}],\"supersedes\":{},\"stale\":{},\"calibration_failed\":{}{chronology}}}",
         js(&claim.claim_id.to_string()),
         js(category),
         js(&claim.metric_key),
@@ -253,6 +275,42 @@ mod tests {
                 .expect_err("private source")
                 .code,
             "FMINE-REF-301"
+        );
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn inspection_exposes_all_identity_bound_stamp_fields_when_present() {
+        use fmine_time::{QuadTemporalStamp, RecordTime, ValidTime};
+
+        let legacy = source();
+        assert!(
+            !public_json(&legacy, "source", "7")
+                .unwrap()
+                .contains("temporal_stamp")
+        );
+        let stamp = QuadTemporalStamp::new(
+            ValidTime::new(-10, 5).unwrap(),
+            0,
+            8,
+            RecordTime::new(
+                "assay\"cell",
+                7,
+                2,
+                TimeEvidence::NtpBounded { max_skew_ms: 125 },
+            ),
+        )
+        .unwrap();
+        let stamped = legacy.with_temporal_stamp(stamp).unwrap();
+        let view = public_json(&stamped, "source", "7").unwrap();
+        assert!(view.ends_with(
+            ",\"temporal_stamp\":{\"physical_valid_time\":{\"start_ns\":-10,\"end_ns\":5},\"collection_time\":0,\"availability_time\":8,\"record_time\":{\"cell\":\"assay\\\"cell\",\"seq\":7,\"wall_ns\":2,\"evidence\":{\"kind\":\"ntp_bounded\",\"max_skew_ms\":125}}}}"
+        ));
+        let mut tampered = stamped;
+        tampered.temporal_stamp = None;
+        assert_eq!(
+            public_json(&tampered, "source", "7").unwrap_err().code,
+            "FMINE-REF-507"
         );
     }
 

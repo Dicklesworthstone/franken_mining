@@ -32,7 +32,8 @@ It does no I/O. Storage, locking and key custody belong to the callers in `fmine
 
 ## 2. Inputs
 - **`Claim::new`** takes 13 arguments: metric key, value, canonical value tag, representation, support, additivity, evidence class, epistemic status, knowledge state, label, UU terms, parents and anchors. It takes the evidence class and parents as given. Nothing checks that they agree. `stale`, `calibration_failed` and `supersedes` start false or `None`. They are `pub` fields that callers set afterwards.
-- **What the id hashes.** `claim_id` is `clm_` and the first 16 bytes of BLAKE3(`clm_` ‖ body). The body is a `CLM1` frame, schema 2: metric key, value tag, evidence class, epistemic status, knowledge state, label, parents and anchors, in that order. Representation, support, additivity, UU terms, `supersedes`, `stale`, `calibration_failed` and the value itself are not hashed. Widening the body would move every claim id, and with them the public lane's state root.
+- **What the id hashes.** `claim_id` is `clm_` and the first 16 bytes of BLAKE3(`clm_` ‖ body). The body is a `CLM1` frame over metric key, value tag, evidence class, epistemic status, knowledge state, label, parents and anchors, in that order. Unstamped Claims use schema 2. Explicitly stamped Claims use schema 3 and append physical start/end, collection and availability as signed i64 nanoseconds, followed by the record cell string, u64 sequence, i64 wall clock and time-evidence tag. The tags are host-synced 0, NTP-bounded 1 followed by u32 maximum skew in milliseconds, and offline-uncertain 2. Representation, support, additivity, UU terms, `supersedes`, `stale`, `calibration_failed` and the value itself remain outside this encoding.
+- **`Claim::with_temporal_stamp`** consumes a Claim and a validated `QuadTemporalStamp`. It checks the original identity and requires a named authority cell. A new or changed attachment produces a schema-3 identity with `supersedes` pointing to the prior Claim. An identical attachment is idempotent. `temporal_stamp()` exposes a shared reference. The source supplies and authenticates its chronology.
 - **Labels.** `LabelRegistry::{venture, wall}` hand out ids and refuse malformed, duplicate or unregistered ones (`LabelError`). Any caller can build a registry, so it is not a trust root. The deployment builds its own.
 - **`compose_binary`.** Two claims, the derived value and its tag, a representation, a support, an additivity class and the `IntervalOp` the colour composes under.
 - **`dag::TemporalGraph::new`.** `TemporalNode { id, kind, parents, availability, recorded_at }` values. `check` takes a root and a `ConeCut { decision_ns, anchor }`.
@@ -47,6 +48,8 @@ It does no I/O. Storage, locking and key custody belong to the callers in `fmine
 - **`inspection::{public_json, public_inspection}`** return deterministic public JSON after checking export
   clearance and canonical identity. `PublicInspection` retains the canonical body, ancestry, source anchors,
   UU terms and recorded guard results; it establishes neither complete ancestry nor decision authority.
+  Stamped Claims also expose every timestamp component and the complete record clock evidence in
+  `temporal_stamp`. Unstamped Claims retain their prior JSON encoding.
 - **`compose_binary -> Claim<R>`.**
   - Class: the meet of the parents' classes, with `ModelledCalibrated` demoted to `ModelledUncalibrated`
     and `Transferred { Inside }` to `Transferred { NotAssessed }` (NL-4). The derived family has no own
@@ -59,6 +62,8 @@ It does no I/O. Storage, locking and key custody belong to the callers in `fmine
   - UU terms: the left list, plus the right's terms with a new `scenario_id`.
   - Anchors: the union of both parents' anchors.
   - Parents: `[left, right]`.
+  - The new computation requires its own explicitly supplied chronology. Parent IDs retain their bound
+    timestamps. Evidence downgrade and confidentiality taint preserve the existing Claim's stamp.
 - **`ClaimDag`.** `is_stale` answers. `invalidate_and_propagate` returns the sorted affected ids, including an absent root.
 - **`CheckedCone`**, or `ConeError`. The cone holds the root, cut, nodes, availability times, anchor marks and a digest. Only `TemporalGraph::check` can build one.
 - **`ReplayCertificate`**, or `ReplayError`. Its fields are private. It binds the root, cut, cone digest, output digest, and the full and guarded read and run receipts.
@@ -73,6 +78,14 @@ It does no I/O. Storage, locking and key custody belong to the callers in `fmine
 **Claim identity and colour.**
 - The body bytes and ids of two claims equal known answers. The answers come from `scripts/oracle/claim_body_known_answers.py`, whose BLAKE3 port passes the official vectors first: `test_canonical_body_and_claim_id_golden`.
 - A write to any hashed field is refused by `check_id`, and by `ClaimDag::insert`, which then stores nothing. A write to an unhashed field is not detected: `test_edited_claim_is_refused_and_unhashed_fields_are_not`.
+- DESIGN (bd-g507). `test_stamped_claim_has_independently_pinned_schema3_bytes_and_identity` checks a
+  hand-specified little-endian stamp against the independent Python CRC32C/BLAKE3 oracle. The existing
+  schema-2 known answers are retained. `test_every_stamp_field_changes_identity_and_rejects_mutation`
+  covers each timestamp component, record reference and clock-evidence field, stripped timestamps,
+  malformed record cells and attempted resealing of an already-mutated Claim.
+- DESIGN (bd-g507). `test_claim_supersession_keeps_its_stamp_and_composition_requires_its_own` covers
+  taint, evidence downgrade and derived output chronology. `inspection_exposes_all_identity_bound_stamp_fields_when_present`
+  exercises complete timestamp rendering and mutation refusal.
 - `downgraded` never raises a class. A changed claim gets a new id, and its `supersedes` names the old one: `test_downgraded_supersedes_and_never_raises`.
 - DESIGN (bd-042). `with_regime` attaches a regime and dataset to a claim with no parents. `project_color`
   applies the evidence-class cap. Claims with parents retain their inherited basis, including the
@@ -119,6 +132,12 @@ It does no I/O. Storage, locking and key custody belong to the callers in `fmine
 - A missing time refuses. No instant is substituted.
 - Admission uses the cut's decision time and the anchor's per-cell sequence marks. Wall clocks never order cells.
 - The cone digest binds the rules version (`temporal-cone/1`), root, cut, relevant marks and the checked metadata. Unrelated nodes do not change it.
+- DESIGN (bd-g507). `verify_claim` binds a stamped Claim's availability and complete `RecordTime` to
+  its graph node. A derived node explicitly declares the stamped availability, which `check` then
+  compares with its performed time and every ancestor. The existing `DecisionCard::build_as_of`
+  path calls both checks. `stamped_claim_binding_requires_exact_availability_and_complete_record_time`
+  covers leaf and derived nodes, missing and substituted metadata, the inclusive release boundary
+  and a parent released after the declared derived availability.
 - Each frontier violation has a shortest root-to-node path, with ties broken by id.
 - Tests:
   - `clean_cone_computes_availability_and_retains_exact_cut`;
@@ -270,6 +289,10 @@ It does no I/O. Storage, locking and key custody belong to the callers in `fmine
   borrowing their parents' scored outcomes. `Claim::new` still trusts explicitly supplied source classes.
 - **`Claim::new` trusts the caller's class and parents.** A claim can state `Derived` over an issuer figure. G-DISC catches that only when the issuer figure is a listed parent. A `Derived` claim with no parents passes its walk.
 - **The id leaves fields unhashed.** Representation, support, additivity, UU terms, `supersedes`, `authority`, `calibration_score`, `fallback`, `epsilon_contamination`, and the value itself are outside `CLM1` schema 2 so pinned M0 Barrick claim IDs remain invariant. Widening the body moves every claim id and is an owner decision.
+- **Universal timestamp admission remains partial (bd-g507).** Explicitly stamped Claims bind their
+  chronology in schema 3. Existing source adapters still produce unstamped schema-2 Claims. Their
+  migration needs actual source chronology and authority-cell references. Temporal cone checks over
+  unstamped Claims still rely on separately supplied metadata.
 - **§31.1 writes the labels as a chain.** The product lattice refines it, so two ventures or two walls never collapse into one tier. The owner accepted the refinement on 2026-11-27 (`docs/delivery/DECISION-bd-lf4q-confidentiality-product-lattice.md`).
 - **`Claim::new` trusts the caller's label**, as it trusts the class and parents. A claim rebuilt with `Claim::new` can carry a lower label than its parents. Only `compose_binary` and `compose_binary_with_fallback` derive the label from the parents.
 - **G-DISC human sign-off boundary.** `GATE-PLUMB-E4` (`RefClass` and unverified-ancestor blocking) is enforced by `ClaimDag::guard_disclosure_export`, while mandatory human attestation sign-off remains a downstream disclosure-gate responsibility. FrankenMining's own public report is not a disclosure and does not call the guard.
@@ -282,7 +305,7 @@ It does no I/O. Storage, locking and key custody belong to the callers in `fmine
 
 ## 11. Public API
 - **Claim.** `ClaimId`, `Representation`, `SpatialSupport`, `AdditivityClass`, `UuTerm`, `ClaimAuthority`, `DeclaredFallback`, `CalibrationScore` (`compute`, `score`, `cov80`, `ks_pit`, `is_calibrated`), `RefClassId`, `RefClassStatus`, `RefClassRecord`, `RefClassRegistry`, and `EpsilonContamination`. `Claim<T>`, with:
-  - `new`, `value_tag`, `canonical_body` and `check_id`;
+  - `new`, `value_tag`, `canonical_body`, `check_id`, `temporal_stamp` and `with_temporal_stamp`;
   - `confidentiality` and `taint`;
   - `downgraded`, `with_regime`, `authority`, `with_authority`, `attest`, `with_calibration_score`, `calibration_score`, `fallback`, `fallback_active`, `epsilon_contamination`, `with_epsilon_contamination`, `with_checked_epsilon` and `with_ref_class`;
   - `color`, `verify_export_clearance` and `verify_uu_slot_for_decision`.

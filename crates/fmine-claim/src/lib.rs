@@ -13,6 +13,7 @@ use fmine_evidence::{
     AoaStatus, Color, EpistemicStatus, EvidenceClass, KnowledgeState, Refusal, RefusalCode,
     project_color,
 };
+use fmine_time::{QuadTemporalStamp, TimeEvidence};
 
 /// Type alias for a `clm_...` content-addressed [`ObjectId`].
 pub type ClaimId = ObjectId;
@@ -265,6 +266,8 @@ pub struct Claim<T> {
     color_basis: Option<Color>,
     /// The value's canonical text, hashed into the id in place of `value`.
     value_tag: String,
+    /// Explicit observation chronology, committed in `CLM1` schema 3 when supplied (`BD-g507`).
+    temporal_stamp: Option<QuadTemporalStamp>,
 }
 
 impl<T> Claim<T> {
@@ -295,6 +298,7 @@ impl<T> Claim<T> {
             &confidentiality,
             &parents,
             &anchors,
+            None,
         ));
         Self {
             claim_id,
@@ -319,7 +323,37 @@ impl<T> Claim<T> {
             epsilon_contamination: EpsilonContamination::none(),
             color_basis: None,
             value_tag: canonical_value_tag.to_string(),
+            temporal_stamp: None,
         }
+    }
+
+    /// The explicitly supplied observation chronology. Legacy Claims have no inferred clock or commit.
+    #[must_use]
+    pub const fn temporal_stamp(&self) -> Option<&QuadTemporalStamp> {
+        self.temporal_stamp.as_ref()
+    }
+
+    /// Binds observation chronology to a new Claim identity (`BD-g507`, §6.3).
+    ///
+    /// The source Claim must pass its identity check. An identical attachment is idempotent. Any
+    /// change, including the first attachment, creates a schema-3 identity that supersedes the old
+    /// one. The validated stamp is retained privately. Its clocks and ledger reference are supplied
+    /// evidence whose authentication remains the source owner's responsibility.
+    pub fn with_temporal_stamp(mut self, stamp: QuadTemporalStamp) -> Result<Self, Refusal> {
+        self.check_id()?;
+        if stamp.record_time().cell().trim().is_empty() {
+            return Err(Refusal::new(
+                RefusalCode::TemporalConeViolation110,
+                "Claim chronology requires a named authority cell",
+            ));
+        }
+        if self.temporal_stamp.as_ref() == Some(&stamp) {
+            return Ok(self);
+        }
+        self.supersedes = Some(self.claim_id);
+        self.temporal_stamp = Some(stamp);
+        self.claim_id = id_of_body(&self.canonical_body());
+        Ok(self)
     }
 
     /// The claim's confidentiality label (§31.1).
@@ -474,9 +508,11 @@ impl<T> Claim<T> {
         &self.value_tag
     }
 
-    /// The body `claim_id` is the BLAKE3 id of (`§8.1`): the `CLM1` frame, schema 2, over the metric key, value tag,
+    /// The body `claim_id` is the BLAKE3 id of (`§8.1`): the `CLM1` frame over the metric key, value tag,
     /// evidence class, epistemic status, knowledge state, label, parents and anchors, in that order. Its bytes are
-    /// pinned by known answers from `scripts/oracle/claim_body_known_answers.py`.
+    /// schema 2 for legacy unstamped Claims. Schema 3 appends all four timestamp components, including
+    /// record cell, sequence, wall clock and clock evidence. Legacy known answers remain pinned by
+    /// `scripts/oracle/claim_body_known_answers.py`.
     ///
     /// Not in the body yet: representation, support, additivity, UU terms and `supersedes`. Two claims that differ
     /// only there share an id. `value` enters only through its tag, so writing `value` alone goes undetected.
@@ -492,6 +528,7 @@ impl<T> Claim<T> {
             &self.confidentiality,
             &self.parents,
             &self.anchors,
+            self.temporal_stamp.as_ref(),
         )
     }
 
@@ -646,6 +683,8 @@ pub fn verify_unweighted_additive(
 /// - `fallback` propagates if either parent already ran under an active declared fallback (`NL-6`/`NL-8`)
 /// - `uu_terms` = deduplicated union of `left.uu_terms` and `right.uu_terms` (`NL-5`)
 /// - `parents` = `[left.claim_id, right.claim_id]`
+/// - chronology belongs to this new computation. The caller supplies its own stamp with
+///   [`Claim::with_temporal_stamp`]. The parent identities retain their bound chronology.
 // Nine arguments, each a distinct part of the composed Claim; a parameter struct would only rename them.
 #[allow(clippy::too_many_arguments)]
 pub fn compose_binary<A, B, R>(
@@ -810,7 +849,7 @@ pub fn compose_binary_with_fallback<A, B, R>(
     Ok(degraded)
 }
 
-// Eight arguments, each a hashed field of the claim; a parameter struct would only rename them.
+// Nine arguments, each a hashed field of the claim; a parameter struct would only rename them.
 #[allow(clippy::too_many_arguments)]
 fn encode_body(
     metric_key: &str,
@@ -821,8 +860,10 @@ fn encode_body(
     confidentiality: &Confidentiality,
     parents: &[ClaimId],
     anchors: &[SourceAnchor],
+    temporal_stamp: Option<&QuadTemporalStamp>,
 ) -> Vec<u8> {
-    let mut enc = Encoder::new_frame(*b"CLM1", 2);
+    let version = if temporal_stamp.is_some() { 3 } else { 2 };
+    let mut enc = Encoder::new_frame(*b"CLM1", version);
     enc.put_str(metric_key);
     enc.put_str(canonical_value_tag);
     enc.put_fixed(&evidence.tag());
@@ -838,6 +879,25 @@ fn encode_body(
         enc.put_str(&a.artifact_path);
         enc.put_str(&a.locator);
         enc.put_fixed(&a.artifact_sha256);
+    }
+    if let Some(stamp) = temporal_stamp {
+        let physical = stamp.physical_valid_time();
+        enc.put_i64(physical.start_ns);
+        enc.put_i64(physical.end_ns);
+        enc.put_i64(stamp.collection_time());
+        enc.put_i64(stamp.availability_time());
+        let record = stamp.record_time();
+        enc.put_str(record.cell());
+        enc.put_u64(record.seq());
+        enc.put_i64(record.wall_ns());
+        match record.evidence() {
+            TimeEvidence::HostSynced => enc.put_u8(0),
+            TimeEvidence::NtpBounded { max_skew_ms } => {
+                enc.put_u8(1);
+                enc.put_u32(max_skew_ms);
+            }
+            TimeEvidence::OfflineUncertain => enc.put_u8(2),
+        }
     }
     enc.finish()
 }
@@ -2245,6 +2305,218 @@ mod tests {
         );
         assert_eq!((a.check_id(), b.check_id()), (Ok(()), Ok(())));
         assert_eq!(a.value_tag(), "1234.5");
+    }
+
+    /// BD-g507. The v3 fixture was built from the specified LE fields with Python `struct`,
+    /// the existing independent CRC32C/BLAKE3 oracle, and its checked official BLAKE3 vectors.
+    /// Its stamp is (-10, 5, 0, 8), with record ("assay", 7, 2, NTP bounded to 125 ms).
+    #[test]
+    fn test_stamped_claim_has_independently_pinned_schema3_bytes_and_identity() {
+        use fmine_time::{RecordTime, ValidTime};
+
+        let (legacy, _) = golden_claims();
+        let stamp = QuadTemporalStamp::new(
+            ValidTime::new(-10, 5).unwrap(),
+            0,
+            8,
+            RecordTime::new("assay", 7, 2, TimeEvidence::NtpBounded { max_skew_ms: 125 }),
+        )
+        .unwrap();
+        let stamped = legacy.clone().with_temporal_stamp(stamp.clone()).unwrap();
+        assert_eq!(legacy.temporal_stamp(), None);
+        assert_eq!(
+            legacy.claim_id.to_string(),
+            "clm_581c1e44b9d7b72401cca56714637608"
+        );
+        assert_eq!(stamped.supersedes, Some(legacy.claim_id));
+        assert_eq!(stamped.temporal_stamp(), Some(&stamp));
+        assert_eq!(stamped.check_id(), Ok(()));
+        assert_eq!(
+            hex(&stamped.canonical_body()),
+            "464d4e45434c4d3103000f000000616973635f7573645f7065725f6f7a06000000313233342e350702000000000000000000\
+             0000000000000000000000000000000000000001000000000000001300000073796e7468657469632f616973632e786c7378\
+             1200000053796e7468657469632041495343214c3134111111111111111111111111111111111111111111111111111111111\
+             1111111f6ffffffffffffff050000000000000000000000000000000800000000000000050000006173736179070000000000\
+             00000200000000000000017d00000075ed18ac"
+        );
+        assert_eq!(
+            stamped.claim_id.to_string(),
+            "clm_f3ba748db9b0939087f525a80e13196a"
+        );
+        assert_eq!(stamped.clone().with_temporal_stamp(stamp).unwrap(), stamped);
+        let descendant = stating("downstream", EvidenceClass::Derived, vec![legacy.claim_id]);
+        let mut dag = ClaimDag::new();
+        dag.insert(&legacy).unwrap();
+        dag.insert(&descendant).unwrap();
+        dag.insert(&stamped).unwrap();
+        assert!(dag.is_stale(legacy.claim_id));
+        assert!(dag.is_stale(descendant.claim_id));
+        assert!(!dag.is_stale(stamped.claim_id));
+    }
+
+    #[test]
+    fn test_every_stamp_field_changes_identity_and_rejects_mutation() {
+        use fmine_time::{RecordTime, ValidTime};
+
+        let stamp = |start, end, collected, available, record| {
+            QuadTemporalStamp::new(
+                ValidTime::new(start, end).unwrap(),
+                collected,
+                available,
+                record,
+            )
+            .unwrap()
+        };
+        let record = RecordTime::new("assay", 7, 2, TimeEvidence::NtpBounded { max_skew_ms: 125 });
+        let original = golden_claims()
+            .0
+            .with_temporal_stamp(stamp(-10, 5, 0, 8, record.clone()))
+            .unwrap();
+        let alternatives = [
+            ("physical start", stamp(-11, 5, 0, 8, record.clone())),
+            ("physical end", stamp(-10, 6, 0, 8, record.clone())),
+            ("collection", stamp(-10, 5, 1, 8, record.clone())),
+            ("availability", stamp(-10, 5, 0, 9, record.clone())),
+            (
+                "cell",
+                stamp(
+                    -10,
+                    5,
+                    0,
+                    8,
+                    RecordTime::new("other", 7, 2, record.evidence()),
+                ),
+            ),
+            (
+                "sequence",
+                stamp(
+                    -10,
+                    5,
+                    0,
+                    8,
+                    RecordTime::new("assay", 8, 2, record.evidence()),
+                ),
+            ),
+            (
+                "wall clock",
+                stamp(
+                    -10,
+                    5,
+                    0,
+                    8,
+                    RecordTime::new("assay", 7, 3, record.evidence()),
+                ),
+            ),
+            (
+                "clock evidence",
+                stamp(
+                    -10,
+                    5,
+                    0,
+                    8,
+                    RecordTime::new("assay", 7, 2, TimeEvidence::HostSynced),
+                ),
+            ),
+            (
+                "uncertain clock",
+                stamp(
+                    -10,
+                    5,
+                    0,
+                    8,
+                    RecordTime::new("assay", 7, 2, TimeEvidence::OfflineUncertain),
+                ),
+            ),
+            (
+                "skew",
+                stamp(
+                    -10,
+                    5,
+                    0,
+                    8,
+                    RecordTime::new("assay", 7, 2, TimeEvidence::NtpBounded { max_skew_ms: 126 }),
+                ),
+            ),
+        ];
+        for (field, alternative) in alternatives {
+            let changed = original
+                .clone()
+                .with_temporal_stamp(alternative.clone())
+                .unwrap();
+            assert_ne!(changed.claim_id, original.claim_id, "{field}");
+            assert_eq!(changed.supersedes, Some(original.claim_id), "{field}");
+            assert_eq!(changed.check_id(), Ok(()), "{field}");
+            let mut tampered = original.clone();
+            tampered.temporal_stamp = Some(alternative.clone());
+            assert_eq!(
+                tampered.check_id().unwrap_err().code,
+                "FMINE-REF-507",
+                "{field}"
+            );
+            assert_eq!(
+                ClaimDag::new().insert(&tampered).unwrap_err().code,
+                "FMINE-REF-507",
+                "{field}"
+            );
+            assert_eq!(
+                tampered.with_temporal_stamp(alternative).unwrap_err().code,
+                "FMINE-REF-507",
+                "{field}"
+            );
+        }
+        let mut stripped = original.clone();
+        stripped.temporal_stamp = None;
+        assert_eq!(stripped.check_id().unwrap_err().code, "FMINE-REF-507");
+        let unnamed = stamp(
+            -10,
+            5,
+            0,
+            8,
+            RecordTime::new(" ", 7, 2, TimeEvidence::HostSynced),
+        );
+        assert_eq!(
+            original.with_temporal_stamp(unnamed).unwrap_err().code,
+            "FMINE-REF-110"
+        );
+    }
+
+    #[test]
+    fn test_claim_supersession_keeps_its_stamp_and_composition_requires_its_own() {
+        use fmine_time::{RecordTime, ValidTime};
+
+        let stamp = QuadTemporalStamp::new(
+            ValidTime::instant(0),
+            0,
+            8,
+            RecordTime::new("assay", 7, 2, TimeEvidence::HostSynced),
+        )
+        .unwrap();
+        let original = leaf("grade", EvidenceClass::Measured)
+            .with_temporal_stamp(stamp.clone())
+            .unwrap();
+        let mut tainted = original.clone();
+        tainted.taint(&Confidentiality::internal());
+        assert_eq!(tainted.temporal_stamp(), Some(&stamp));
+        assert_eq!(tainted.check_id(), Ok(()));
+        let downgraded = original.downgraded(EvidenceClass::Assumed);
+        assert_eq!(downgraded.temporal_stamp(), Some(&stamp));
+        assert_eq!(downgraded.check_id(), Ok(()));
+        let composed = compose_binary(
+            "composed",
+            &original,
+            &downgraded,
+            1.0,
+            "1",
+            Representation::Deterministic,
+            SpatialSupport::PeriodAggregate,
+            AdditivityClass::NonAdditive,
+            IntervalOp::Add,
+        );
+        assert_eq!(composed.temporal_stamp(), None);
+        assert_eq!(composed.parents, [original.claim_id, downgraded.claim_id]);
+        let stamped = composed.clone().with_temporal_stamp(stamp).unwrap();
+        assert_eq!(stamped.supersedes, Some(composed.claim_id));
+        assert_eq!(stamped.check_id(), Ok(()));
     }
 
     /// A write to each hashed field after construction is refused by `check_id` and by `ClaimDag::insert`, and the
