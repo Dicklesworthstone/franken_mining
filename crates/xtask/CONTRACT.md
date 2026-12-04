@@ -283,7 +283,7 @@ Not applicable: no Claims are emitted.
   - `test_seeded_method_call_ln_in_bitwise_portable_fails`;
   - `test_seeded_ufcs_f64_exp_in_bitwise_portable_fails`;
   - `test_workspace_check_det_passes_and_logs`.
-- PO-UNIT-2 (no K or E public function takes a bare `f64` for a physical quantity) is enforced for parameters by `check_claims` in `check-all`, and is not discharged while the five debt rows remain and returns go unchecked (Known gaps). Tests:
+- PO-UNIT-2 (no K or E public function takes a bare `f64` for a physical quantity) is enforced for parameters by `check_claims` in `check-all`; all `debt` rows in `registries/l6_allow.toml` are retired, while return types remain unchecked (Known gaps). Tests:
   - `test_l6_any_bare_f64_parameter_fails_on_one_line_or_several`;
   - `test_l6_typed_private_and_commented_parameters_pass`;
   - `test_l6_allow_rows_excuse_their_sites_and_refuse_stale_or_empty_ones`;
