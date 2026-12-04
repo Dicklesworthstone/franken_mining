@@ -159,6 +159,14 @@ pub struct Locator {
     pub col: String,
 }
 
+impl Locator {
+    /// Join a source filename with an already formatted in-document locator.
+    #[must_use]
+    pub fn format_citation(doc: &str, in_document: &str) -> String {
+        format!("{}:{in_document}", escaped_field(doc, Some(':')))
+    }
+}
+
 impl fmt::Display for Locator {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
