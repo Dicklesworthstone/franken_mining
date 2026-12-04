@@ -451,25 +451,16 @@ fn git_path_history(root: &Path, head: &str, path: &str, options: &[&str]) -> Re
 }
 
 fn rules_blob(root: &Path, commit: &str) -> Res<Option<String>> {
-    let out = git(
-        root,
-        &[
-            "rev-parse",
-            "--verify",
-            "--quiet",
-            &format!("{commit}:{FY2026_RULES}"),
-        ],
-    )?;
-    match out.status.code() {
-        Some(0) => Ok(Some(
-            String::from_utf8_lossy(&out.stdout).trim().to_string(),
-        )),
-        Some(1) => Ok(None),
-        _ => fail(format!(
-            "cannot read {FY2026_RULES} at {commit}: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        )),
-    }
+    let entry = git_text(root, &["ls-tree", commit, "--", FY2026_RULES])?;
+    // DESIGN. Git stores symlink targets as blobs too. Check the file mode before comparing IDs.
+    let Some((metadata, FY2026_RULES)) = entry.split_once('\t') else {
+        return Ok(None);
+    };
+    let mut fields = metadata.split_whitespace();
+    Ok(match (fields.next(), fields.next(), fields.next()) {
+        (Some("100644" | "100755"), Some("blob"), Some(id)) => Some(id.to_string()),
+        _ => None,
+    })
 }
 
 /// `forecast-rules-order`: the FY2026 rules in the committed tree were already present when each
@@ -505,7 +496,8 @@ pub fn rules_order(root: &Path) -> Res<String> {
         }
     }
     let frozen = rules_blob(root, &head)?
-        .ok_or_else(|| vec![format!("{FY2026_RULES} is missing from {head}")])?;
+        .ok_or_else(|| vec![format!("{FY2026_RULES} must be a regular file at {head}")])?;
+    git_text(root, &["cat-file", "-e", &frozen])?;
     let touched = git_path_history(root, &head, FY2026_FORECASTS, &[])?;
     let touched: BTreeSet<_> = touched.lines().collect();
     let mut errors = Vec::new();
@@ -1358,6 +1350,32 @@ mod tests {
         );
         let err = rules_order(&simultaneous).expect_err("final rules committed alongside forecast");
         assert!(err[0].contains("before a parent contains"), "{err:?}");
+    }
+
+    #[test]
+    fn test_rules_order_refuses_directory_in_rules_slot() {
+        let dir = repo("rules_directory", &[&["marker"]]);
+        let rules = dir.join(FY2026_RULES);
+        fs::create_dir(&rules).unwrap();
+        fs::write(rules.join("item"), "not a rules file\n").unwrap();
+        fixture_git(&dir, &["add", FY2026_RULES]);
+        fixture_git(&dir, &["commit", "-qm", "directory in rules slot"]);
+        fs::write(dir.join(FY2026_FORECASTS), "site,target\n").unwrap();
+        fixture_git(&dir, &["add", FY2026_FORECASTS]);
+        fixture_git(&dir, &["commit", "-qm", "forecast after directory"]);
+        let err = rules_order(&dir).expect_err("a Git tree cannot supply rules bytes");
+        assert!(err[0].contains("must be a regular file"), "{err:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_rules_order_refuses_symlink_in_rules_slot() {
+        let dir = repo("rules_symlink", &[&["forecasts/fy2026/template.toml"]]);
+        std::os::unix::fs::symlink("template.toml", dir.join(FY2026_RULES)).unwrap();
+        fixture_git(&dir, &["add", FY2026_RULES]);
+        fixture_git(&dir, &["commit", "-qm", "symlink in rules slot"]);
+        let err = rules_order(&dir).expect_err("a symlink blob is not a rules file");
+        assert!(err[0].contains("must be a regular file"), "{err:?}");
     }
 
     /// Synthetic manifest, real registered metadata: PDFs must obey the same digest binding as workbooks.
