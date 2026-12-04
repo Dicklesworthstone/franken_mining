@@ -80,6 +80,15 @@ impl RollForwardDriver {
     pub fn validate(&self) -> Result<(), ReservesError> {
         check_id("driver.driver_id", &self.driver_id)?;
         check_text("driver.note", &self.note)?;
+        if self.kind == RollForwardDriverKind::Depletion && self.metal_delta.amount.is_positive() {
+            return Err(ReservesError::invalid(
+                "driver.metal_delta",
+                format!(
+                    "depletion driver '{}' must be <= 0, got {}",
+                    self.driver_id, self.metal_delta.amount
+                ),
+            ));
+        }
         if self.evidence_digest.0 == [0u8; 32] {
             return Err(ReservesError::invalid(
                 "driver.evidence_digest",
@@ -539,15 +548,15 @@ pub fn evaluate_rollforward_worksheet(
 ) -> Result<RollForwardWorksheetReport, ReservesError> {
     use std::fmt::Write as _;
 
-    use fmine_claim::Confidentiality;
     use fmine_registry::toml_subset::parse_subset;
 
     use crate::register::{
         Item22Treatment, ProcessInventoryInclusion, QpRelationship, ResourceInclusion,
         SnapshotTriple, WORKSHEET_NO_CLAIM, check_allowed_fields, check_allowed_tables,
-        escape_json, opt_str, parse_cp_acts_from_doc, parse_date_ymd, parse_digest32_hex,
-        parse_exact_ratio, parse_metal_unit, parse_process_inventory, parse_statement_kind,
-        parse_statement_row, req_int, req_str, verify_statement_cp_coverage,
+        escape_json, escape_md_cell, guard_public_render, opt_str, parse_bool_str,
+        parse_confidentiality_str, parse_cp_act_id_list, parse_cp_acts_from_doc, parse_date_ymd,
+        parse_digest32_hex, parse_exact_ratio, parse_metal_unit, parse_process_inventory,
+        parse_statement_kind, parse_statement_row, req_int, req_str, verify_statement_cp_coverage,
     };
 
     let doc = parse_subset(toml_text)
@@ -561,6 +570,9 @@ pub fn evaluate_rollforward_worksheet(
             "kind",
             "metal",
             "unit",
+            "lane",
+            "confidentiality",
+            "contains_internal_sensitivity",
             "process_inventory",
             "opening_id",
             "opening_date",
@@ -615,17 +627,33 @@ pub fn evaluate_rollforward_worksheet(
         Some(raw) => parse_process_inventory("rollforward.process_inventory", raw)?,
         None => ProcessInventoryInclusion::Excluded,
     };
+    let lane_is_public = match opt_str(&doc.top, "rollforward.top", "lane")?.unwrap_or("public") {
+        "public" => true,
+        "internal" => false,
+        other => {
+            return Err(ReservesError::invalid(
+                "rollforward.lane",
+                format!(
+                    "unsupported roll-forward lane '{other}' (expected 'public' or 'internal')"
+                ),
+            ));
+        }
+    };
+    let confidentiality = parse_confidentiality_str(
+        "rollforward.confidentiality",
+        opt_str(&doc.top, "rollforward.top", "confidentiality")?.unwrap_or("public"),
+    )?;
+    let contains_internal_sensitivity =
+        match opt_str(&doc.top, "rollforward.top", "contains_internal_sensitivity")? {
+            Some(s) => parse_bool_str("rollforward.contains_internal_sensitivity", s)?,
+            None => false,
+        };
 
     let cp_acts = parse_cp_acts_from_doc(&doc, deposit_id)?;
     let default_cp_ids: Vec<String> = cp_acts.keys().cloned().collect();
     let parse_cp_id_list = |key: &str| -> Result<Vec<String>, ReservesError> {
         match opt_str(&doc.top, "rollforward.top", key)? {
-            Some(raw) => Ok(raw
-                .split(',')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .collect()),
+            Some(raw) => parse_cp_act_id_list(key, raw),
             None => Ok(default_cp_ids.clone()),
         }
     };
@@ -691,7 +719,7 @@ pub fn evaluate_rollforward_worksheet(
         item22: Item22Treatment::ProducingIssuerExemption,
         rows: opening_rows,
         cp_acts: parse_cp_id_list("opening_cp_acts")?,
-        mnpi: Confidentiality::public(),
+        mnpi: confidentiality.clone(),
         supersedes: None,
     };
 
@@ -726,13 +754,17 @@ pub fn evaluate_rollforward_worksheet(
         item22: Item22Treatment::ProducingIssuerExemption,
         rows: closing_rows,
         cp_acts: parse_cp_id_list("closing_cp_acts")?,
-        mnpi: Confidentiality::public(),
+        mnpi: confidentiality,
         supersedes: Some(opening.statement_id.clone()),
     };
 
-    // Enforce G-HALL-3 human CompetentPersonAct coverage on both statements before reconciling.
+    // Enforce G-HALL-3 human CompetentPersonAct coverage and G-HALL-5 MNPI wall before reconciling.
     verify_statement_cp_coverage(&opening, &cp_acts)?;
     verify_statement_cp_coverage(&closing, &cp_acts)?;
+    if lane_is_public {
+        guard_public_render(&opening, contains_internal_sensitivity)?;
+        guard_public_render(&closing, contains_internal_sensitivity)?;
+    }
 
     let mut drivers = Vec::new();
     for row in doc.rows_of("driver") {
@@ -921,11 +953,11 @@ pub fn evaluate_rollforward_worksheet(
         let _ = writeln!(
             md,
             "| `{}` | `{}` | `{}` | `{}` | {} |",
-            d.driver_id,
+            escape_md_cell(&d.driver_id),
             d.kind.code(),
             d.metal_delta.amount,
             d.evidence_digest,
-            d.note.replace('|', "\\|"),
+            escape_md_cell(&d.note),
         );
     }
     let _ = writeln!(md, "\n> {WORKSHEET_NO_CLAIM}");
@@ -938,4 +970,99 @@ pub fn evaluate_rollforward_worksheet(
         json,
         markdown: md,
     })
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod tests {
+    use super::*;
+    use crate::register::parse_exact_ratio;
+
+    fn hex64(ch: char) -> String {
+        std::iter::repeat_n(ch, 64).collect()
+    }
+
+    fn base_rollforward_toml(extra_top: &str, depl_delta: &str, closing_oz: &str) -> String {
+        let [h1, h2, h3, h4, h5, h6, h7, h8] = ['1', '2', '3', '4', '5', '6', '7', '8'].map(hex64);
+        format!(
+            "schema = \"fmine.reserves-rollforward.v1\"\ndeposit_id = \"demo_pit\"\nkind = \"reserve\"\n\
+             metal = \"Au\"\nunit = \"toz\"\n{extra_top}\n\
+             opening_id = \"STMT-2024\"\nopening_date = \"2024-12-31\"\nopening_price_deck = \"D24\"\n\
+             opening_evidence_cut = \"{h1}\"\nopening_spec_hash = \"{h2}\"\nopening_projection_receipt = \"{h3}\"\n\
+             closing_id = \"STMT-2025\"\nclosing_date = \"2025-12-31\"\nclosing_price_deck = \"D25\"\n\
+             closing_evidence_cut = \"{h4}\"\nclosing_spec_hash = \"{h5}\"\nclosing_projection_receipt = \"{h6}\"\n\
+             [[cp_act]]\nact_id = \"CPA-B\"\nperson_ref = \"QP-1\"\nrpo_membership = \"SME\"\n\
+             relevant_experience_doc = \"EXP-1\"\nsupport_pack_ref = \"SPK-1\"\nsignature_digest = \"{h7}\"\ndate = \"2026-02-27\"\n\
+             [[cp_act]]\nact_id = \"CPA-A\"\nperson_ref = \"QP-2\"\nrpo_membership = \"SME\"\n\
+             relevant_experience_doc = \"EXP-2\"\nsupport_pack_ref = \"SPK-2\"\nsignature_digest = \"{h7}\"\ndate = \"2026-02-27\"\n\
+             [[cp_decision]]\nact_id = \"CPA-A\"\ndomain = \"OX\"\nclass = \"proved\"\nrationale = \"r\"\nsupport_pack_ref = \"SPK-1\"\n\
+             [[cp_decision]]\nact_id = \"CPA-B\"\ndomain = \"OX\"\nclass = \"probable\"\nrationale = \"r\"\nsupport_pack_ref = \"SPK-2\"\n\
+             [[opening_row]]\nrow_id = \"OP-1\"\ndomain = \"OX\"\nclass = \"proved\"\nsource = \"in_situ_open_pit\"\n\
+             point_of_reference = \"rom_at_crusher\"\ntonnes = \"1000\"\nmetal_qty = \"100\"\n\
+             [[closing_row]]\nrow_id = \"CL-1\"\ndomain = \"OX\"\nclass = \"proved\"\nsource = \"in_situ_open_pit\"\n\
+             point_of_reference = \"rom_at_crusher\"\ntonnes = \"900\"\nmetal_qty = \"{closing_oz}\"\n\
+             [[driver]]\ndriver_id = \"DRV|1`x\"\nkind = \"depletion\"\nmetal_delta = \"{depl_delta}\"\n\
+             note = \"mined | `2025`\"\nevidence_digest = \"{h8}\"\n"
+        )
+    }
+
+    #[test]
+    fn worksheet_refuses_positive_depletion_enforces_g_hall_5_sorts_cp_acts_and_escapes_md() {
+        // 1. Positive depletion must refuse FMINE-REF-109 (never emit null replacement silently).
+        let pos_err = evaluate_rollforward_worksheet(&base_rollforward_toml("", "10", "110"))
+            .expect_err("positive depletion must refuse");
+        assert_eq!(pos_err.to_refusal().code, "FMINE-REF-109");
+
+        // 2. Unsorted cp_acts CSV canonicalizes cleanly; duplicate or empty tokens refuse.
+        let ok = evaluate_rollforward_worksheet(&base_rollforward_toml(
+            "opening_cp_acts = \"CPA-B, CPA-A\"\nclosing_cp_acts = \"CPA-B, CPA-A\"",
+            "-10",
+            "90",
+        ))
+        .expect("unsorted cp_acts should canonicalize");
+        assert!(ok.markdown.contains("DRV\\|1\\`x"));
+        assert!(ok.markdown.contains("mined \\| \\`2025\\`"));
+
+        let dup = evaluate_rollforward_worksheet(&base_rollforward_toml(
+            "opening_cp_acts = \"CPA-A, CPA-A\"",
+            "-10",
+            "90",
+        ))
+        .expect_err("duplicate cp_acts must refuse");
+        assert_eq!(dup.to_refusal().code, "FMINE-REF-109");
+
+        let empty_tok = evaluate_rollforward_worksheet(&base_rollforward_toml(
+            "opening_cp_acts = \"CPA-A, , CPA-B\"",
+            "-10",
+            "90",
+        ))
+        .expect_err("empty cp_acts token must refuse");
+        assert_eq!(empty_tok.to_refusal().code, "FMINE-REF-109");
+
+        // 3. G-HALL-5: MNPI or internal sensitivity refused on public lane (FMINE-REF-301), admitted on internal.
+        let mnpi_pub = evaluate_rollforward_worksheet(&base_rollforward_toml(
+            "lane = \"public\"\nconfidentiality = \"mnpi:W-RF\"",
+            "-10",
+            "90",
+        ))
+        .expect_err("MNPI on public rollforward lane must refuse");
+        assert_eq!(mnpi_pub.to_refusal().code, "FMINE-REF-301");
+
+        let mnpi_int = evaluate_rollforward_worksheet(&base_rollforward_toml(
+            "lane = \"internal\"\nconfidentiality = \"mnpi:W-RF\"",
+            "-10",
+            "90",
+        ))
+        .expect("MNPI on internal rollforward lane is admissible");
+        assert!(!mnpi_int.reserve_disclosure_claim());
+
+        // 4. Strict rational grammar rejects leading '+' in numerator or denominator.
+        assert!(parse_exact_ratio("x", "+5/2").is_err());
+        assert!(parse_exact_ratio("x", "5/+2").is_err());
+        assert!(parse_exact_ratio("x", "+5").is_err());
+        assert_eq!(
+            parse_exact_ratio("x", "-5/2").expect("neg rational"),
+            ExactRatio::new(-5, 2).expect("r")
+        );
+    }
 }

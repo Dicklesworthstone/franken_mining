@@ -620,6 +620,7 @@ fn verb_hint(args: &[String]) -> &'static str {
             | "--html-definitions"
             | "--definition"
             | "--input"
+            | "--worksheet"
             | "--bindings"
             | "--capacity-document"
             | "--output"
@@ -650,7 +651,7 @@ fn verb_hint(args: &[String]) -> &'static str {
                 let mut next = i + 1;
                 while let Some(word) = args.get(next) {
                     match word.as_str() {
-                        "--format" | "--workspace" => next += 2,
+                        "--format" | "--workspace" | "--worksheet" => next += 2,
                         "--json" => next += 1,
                         "render" => return "reserves render",
                         _ => return "reserves rollforward",
@@ -1488,25 +1489,23 @@ pub fn parse_args(
                 }
             }
             "reserves rollforward" | "reserves render" => {
+                let expected = verb.strip_prefix("reserves ").unwrap_or("");
                 let [reserves, sub, flag, path] = words.as_slice() else {
                     return Err(format!("expected 'fmine {verb} --worksheet <path>'"));
                 };
                 if reserves != "reserves"
-                    || !matches!(sub.as_str(), "rollforward" | "render")
+                    || sub != expected
                     || flag != "--worksheet"
                     || path.trim().is_empty()
                     || path.starts_with("--")
                 {
                     return Err(format!("expected 'fmine {verb} --worksheet <path>'"));
                 }
+                let worksheet = PathBuf::from(path);
                 if sub == "rollforward" {
-                    CliCommand::ReservesRollforward {
-                        worksheet: PathBuf::from(path),
-                    }
+                    CliCommand::ReservesRollforward { worksheet }
                 } else {
-                    CliCommand::ReservesRender {
-                        worksheet: PathBuf::from(path),
-                    }
+                    CliCommand::ReservesRender { worksheet }
                 }
             }
             "compare" => CliCommand::Compare(compare::parse(&words)?),
@@ -2859,7 +2858,7 @@ pub fn execute_command(cmd: &CliCommand, workspace_root: &Path) -> Envelope {
             } else {
                 workspace_root.join(worksheet)
             };
-            let (text, _source) = match worksheet_input::read(&path, verb, 1024 * 1024) {
+            let (text, source) = match worksheet_input::read(&path, verb, 1024 * 1024) {
                 Ok(ok) => ok,
                 Err(refusal) => return Envelope::refused(verb, refusal, to_doctor()),
             };
@@ -2874,7 +2873,12 @@ pub fn execute_command(cmd: &CliCommand, workspace_root: &Path) -> Envelope {
             };
             match res {
                 Ok((payload, markdown)) => {
-                    let mut env = Envelope::ok(verb, payload, to_doctor());
+                    let src = worksheet_input::source_json(&source, text.len());
+                    let body = payload
+                        .strip_prefix('{')
+                        .map_or(payload.clone(), |rest| format!("{{\"source\":{src},{rest}"));
+                    let mut env = Envelope::ok(verb, body, to_doctor());
+                    env.no_claim = Some(fmine_reserves::register::WORKSHEET_NO_CLAIM);
                     env.rendered_markdown = Some(markdown);
                     env
                 }

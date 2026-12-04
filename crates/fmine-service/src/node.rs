@@ -48,7 +48,7 @@ use fmine_runtime::region::{RegionKind, Role};
 use fmine_runtime::supervise::{AppSpec, Child, CompiledSupervisor, Outcome};
 use fmine_sync::version_vector::{CellWatermark, LagReport, VersionVector, detect_lag};
 use fmine_telemetry::backpressure::{
-    BoundedIngestEdge, ContinuityReceipt, IngestBatchOutcome, IngestPolicy,
+    BoundedIngestEdge, ContinuityReceipt, DropReason, IngestBatchOutcome, IngestPolicy,
 };
 use fmine_telemetry::segment::TelemetrySample;
 
@@ -1200,15 +1200,26 @@ impl FminedNode {
     pub fn telemetry_status_json(&self) -> String {
         match &self.telemetry_edge {
             None => "{\"enabled\":false}".to_string(),
-            Some(edge) => format!(
-                "{{\"enabled\":true,\"total_offered\":{},\"total_admitted\":{},\"total_dropped\":{},\"sealed_segments\":{},\"continuity_receipts\":{},\"raw_ring_len\":{}}}",
-                edge.total_offered(),
-                edge.total_admitted(),
-                edge.total_dropped(),
-                self.telemetry_sealed_segments,
-                self.telemetry_receipts.len(),
-                edge.raw_ring().len(),
-            ),
+            Some(edge) => {
+                let policy = edge.policy();
+                let last_drop_reason = match self.telemetry_receipts.last().map(|r| r.drop_reason) {
+                    None => "null",
+                    Some(DropReason::QueueOverloadDownsampled) => "\"overload_downsampled\"",
+                    Some(DropReason::QueueHardLimitRejected) => "\"hard_limit_rejected\"",
+                };
+                format!(
+                    "{{\"enabled\":true,\"site_id\":\"{}\",\"capacity_samples\":{},\"total_offered\":{},\"total_admitted\":{},\"total_dropped\":{},\"sealed_segments\":{},\"continuity_receipts\":{},\"raw_ring_len\":{},\"raw_ring_capacity\":{},\"last_drop_reason\":{last_drop_reason}}}",
+                    escape_json(&policy.site_id),
+                    policy.max_batch_admit_samples,
+                    edge.total_offered(),
+                    edge.total_admitted(),
+                    edge.total_dropped(),
+                    self.telemetry_sealed_segments,
+                    self.telemetry_receipts.len(),
+                    edge.raw_ring().len(),
+                    policy.ring_capacity_samples,
+                )
+            }
         }
     }
 

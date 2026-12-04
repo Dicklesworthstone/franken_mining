@@ -53,6 +53,15 @@ pub fn build_m0_report_spec(report: &PublicAssuranceReport) -> Result<ReportSpec
     }
     source_anchors.sort();
     source_anchors.dedup();
+    anchors.sort_by(|a, b| {
+        (&a.anchor_id, &a.sha256_hex, &a.label, &a.locator).cmp(&(
+            &b.anchor_id,
+            &b.sha256_hex,
+            &b.label,
+            &b.locator,
+        ))
+    });
+    anchors.dedup();
     if source_anchors.is_empty() {
         source_anchors.push(SourceAnchor::new(
             format!("m0:{}:state_root", report.issuer),
@@ -315,6 +324,8 @@ mod tests {
             "synthetic assurance should carry >=2 sources for permutation check"
         );
         permuted.sources.reverse();
+        let spec_perm = build_m0_report_spec(&permuted).expect("permuted spec");
+        assert_eq!(spec.anchors, spec_perm.anchors);
         let r_perm = render_public_m0_report(&permuted).expect("permuted render");
         assert_eq!(r1.markdown, r_perm.markdown);
         assert_eq!(r1.markdown_sha256, r_perm.markdown_sha256);

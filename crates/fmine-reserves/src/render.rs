@@ -785,11 +785,11 @@ pub fn evaluate_render_worksheet(toml_text: &str) -> Result<RenderWorksheetRepor
 
     use crate::register::{
         CoMetalEntry, CutoffSpec, SnapshotTriple, WORKSHEET_NO_CLAIM, check_allowed_fields,
-        check_allowed_tables, class_label_code, escape_json, opt_int, opt_str, parse_bool_str,
-        parse_confidentiality_str, parse_cp_acts_from_doc, parse_date_ymd, parse_digest32_hex,
-        parse_exact_ratio, parse_item22, parse_metal_unit, parse_process_inventory,
-        parse_qp_relationship, parse_resource_inclusion, parse_statement_kind, parse_statement_row,
-        req_str,
+        check_allowed_tables, class_label_code, escape_json, escape_md_cell, opt_int, opt_str,
+        parse_bool_str, parse_confidentiality_str, parse_cp_act_id_list, parse_cp_acts_from_doc,
+        parse_date_ymd, parse_digest32_hex, parse_exact_ratio, parse_item22, parse_metal_unit,
+        parse_process_inventory, parse_qp_relationship, parse_resource_inclusion,
+        parse_statement_kind, parse_statement_row, req_str,
     };
 
     let doc = parse_subset(toml_text)
@@ -1004,12 +1004,7 @@ pub fn evaluate_render_worksheet(toml_text: &str) -> Result<RenderWorksheetRepor
 
     let cp_acts = parse_cp_acts_from_doc(&doc, deposit_id)?;
     let cp_act_ids: Vec<String> = match opt_str(&doc.top, "render.top", "cp_acts")? {
-        Some(raw) => raw
-            .split(',')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .collect(),
+        Some(raw) => parse_cp_act_id_list("render.cp_acts", raw)?,
         None => cp_acts.keys().cloned().collect(),
     };
 
@@ -1199,8 +1194,8 @@ pub fn evaluate_render_worksheet(toml_text: &str) -> Result<RenderWorksheetRepor
         let _ = write!(
             header,
             " | {} Grade (g/t) | {} ({})",
-            m.metal,
-            m.metal,
+            escape_md_cell(&m.metal),
+            escape_md_cell(&m.metal),
             m.unit.code()
         );
         sep.push_str("|---:|---:");
@@ -1211,8 +1206,8 @@ pub fn evaluate_render_worksheet(toml_text: &str) -> Result<RenderWorksheetRepor
     for r in &table.rows {
         let mut line = format!(
             "| {} (`{}`) | `{}` | {}",
-            r.domain.replace('|', "\\|"),
-            r.row_id,
+            escape_md_cell(&r.domain),
+            escape_md_cell(&r.row_id),
             class_label_code(r.class),
             r.rounded_tonnes
         );
@@ -1225,7 +1220,8 @@ pub fn evaluate_render_worksheet(toml_text: &str) -> Result<RenderWorksheetRepor
     for sub in &table.class_subtotals {
         let mut line = format!(
             "| **{}** | subtotal | **{}**",
-            sub.label, sub.rounded_tonnes
+            escape_md_cell(&sub.label),
+            sub.rounded_tonnes
         );
         for m in &sub.metals {
             let _ = write!(
@@ -1239,7 +1235,8 @@ pub fn evaluate_render_worksheet(toml_text: &str) -> Result<RenderWorksheetRepor
     }
     let mut tot = format!(
         "| **{}** | total | **{}**",
-        table.primary_total.label, table.primary_total.rounded_tonnes
+        escape_md_cell(&table.primary_total.label),
+        table.primary_total.rounded_tonnes
     );
     for m in &table.primary_total.metals {
         let _ = write!(
@@ -1555,5 +1552,39 @@ mod tests {
             .expect("carry"),
             "10.00"
         );
+    }
+
+    #[test]
+    fn render_worksheet_handles_inferred_only_resource_unsorted_cp_acts_and_md_escaping() {
+        let h1: String = std::iter::repeat_n('a', 64).collect();
+        let h2: String = std::iter::repeat_n('b', 64).collect();
+        let h3: String = std::iter::repeat_n('c', 64).collect();
+        let h4: String = std::iter::repeat_n('d', 64).collect();
+        let toml = format!(
+            "schema = \"fmine.reserves-render.v1\"\nstatement_id = \"INF-2025\"\ndeposit_id = \"early_target\"\n\
+             effective_date = \"2025-12-31\"\nkind = \"resource\"\nprice_deck_ref = \"AU2000\"\n\
+             evidence_cut = \"{h1}\"\nspec_hash = \"{h2}\"\nprojection_receipt = \"{h3}\"\n\
+             code = \"ni_43_101\"\nlane = \"public\"\nownership_basis = \"project_100\"\n\
+             cp_acts = \"CPA-2, CPA-1\"\nrounding_preset = \"exact\"\n\
+             [[cp_act]]\nact_id = \"CPA-1\"\nperson_ref = \"QP-1\"\nrpo_membership = \"P.Geo.\"\n\
+             relevant_experience_doc = \"D1\"\nsupport_pack_ref = \"S1\"\nsignature_digest = \"{h4}\"\ndate = \"2026-02-27\"\n\
+             [[cp_act]]\nact_id = \"CPA-2\"\nperson_ref = \"QP-2\"\nrpo_membership = \"P.Geo.\"\n\
+             relevant_experience_doc = \"D2\"\nsupport_pack_ref = \"S2\"\nsignature_digest = \"{h4}\"\ndate = \"2026-02-27\"\n\
+             [[cp_decision]]\nact_id = \"CPA-1\"\ndomain = \"DOM|1\"\nclass = \"inferred\"\nrationale = \"r\"\nsupport_pack_ref = \"S1\"\n\
+             [[cp_decision]]\nact_id = \"CPA-2\"\ndomain = \"DOM|1\"\nclass = \"measured\"\nrationale = \"r\"\nsupport_pack_ref = \"S2\"\n\
+             [[metal_column]]\nmetal = \"Au\"\nunit = \"toz\"\n\
+             [[row]]\nrow_id = \"ROW`1\"\ndomain = \"DOM|1\"\nclass = \"inferred\"\nsource = \"in_situ_open_pit\"\n\
+             point_of_reference = \"in_situ\"\ntonnes = \"1000000\"\nmetal = \"Au\"\nunit = \"toz\"\nmetal_qty = \"50000\"\n"
+        );
+        let rep = evaluate_render_worksheet(&toml).expect("inferred-only resource should render");
+        assert_eq!(rep.table.primary_total.label, "Total M&I");
+        assert_eq!(rep.table.primary_total.rounded_tonnes, "0");
+        assert_eq!(rep.table.primary_total.metals[0].rounded_amount, "—");
+        assert_eq!(rep.table.class_subtotals.len(), 1);
+        assert_eq!(rep.table.class_subtotals[0].label, "Inferred");
+        assert_eq!(rep.table.class_subtotals[0].rounded_tonnes, "1000000");
+        assert!(rep.markdown.contains("DOM\\|1"));
+        assert!(rep.markdown.contains("ROW\\`1"));
+        assert!(!rep.reserve_disclosure_claim());
     }
 }

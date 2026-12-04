@@ -702,4 +702,4 @@ description = "Reconcile opening-to-closing reserve/resource statements in exact
 path = "reserves render"
 subsystem = "Hallmark"
 mutates_authority = false
-description = "Render a deterministic Hallmark resource/reserve table draft from unrounded rows with G-HALL-1..5 guards, draft-standard banners, and INV-002 reserve_disclosure_claim=false"
+description = "Render a deterministic Hallmark resource/reserve table draft from unrounded rows with G-HALL-1..5 guards, draft-standard banners, and INV-002 no-claim guarantees"

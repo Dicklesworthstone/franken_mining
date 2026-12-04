@@ -1815,7 +1815,43 @@ fn decode_confidentiality(dec: &mut Decoder<'_>) -> Result<Confidentiality, Rese
 // Shared declarative TOML worksheet parsing helpers (used by `rollforward` and `render`).
 // =========================================================================
 
-pub(crate) const WORKSHEET_NO_CLAIM: &str = "Hallmark reserve register & roll-forward computation from declared inputs. Not a resource/reserve disclosure claim, not an investment recommendation, and never classifies resources or reserves; humans sign (INV-002, G-HALL-1).";
+pub const WORKSHEET_NO_CLAIM: &str = "Hallmark reserve register & roll-forward computation from declared inputs. Not a resource/reserve disclosure claim, not an investment recommendation, and never classifies resources or reserves; humans sign (INV-002, G-HALL-1).";
+
+pub(crate) fn escape_md_cell(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' | '|' | '`' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            c if c.is_control() => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+pub(crate) fn parse_cp_act_id_list(field: &str, raw: &str) -> Result<Vec<String>, ReservesError> {
+    let mut set = BTreeSet::new();
+    for part in raw.split(',') {
+        let id = part.trim();
+        if id.is_empty() {
+            return Err(ReservesError::invalid(
+                field,
+                format!("empty CP act id in list '{raw}'"),
+            ));
+        }
+        check_id(field, id)?;
+        if !set.insert(id.to_string()) {
+            return Err(ReservesError::invalid(
+                field,
+                format!("duplicate CP act id '{id}' in list"),
+            ));
+        }
+    }
+    Ok(set.into_iter().collect())
+}
 
 pub(crate) fn escape_json(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -1946,6 +1982,17 @@ pub(crate) fn parse_exact_ratio(field: &str, raw: &str) -> Result<ExactRatio, Re
         ));
     }
     if let Some((num_s, den_s)) = s.split_once('/') {
+        let num_digits = num_s.strip_prefix('-').unwrap_or(num_s);
+        if num_digits.is_empty()
+            || !num_digits.bytes().all(|b| b.is_ascii_digit())
+            || den_s.is_empty()
+            || !den_s.bytes().all(|b| b.is_ascii_digit())
+        {
+            return Err(ReservesError::invalid(
+                field,
+                format!("invalid rational '{raw}' (expected '-?digits/digits')"),
+            ));
+        }
         let num = num_s
             .parse::<i128>()
             .map_err(|_| ReservesError::invalid(field, format!("invalid numerator '{raw}'")))?;
