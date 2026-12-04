@@ -1272,3 +1272,183 @@ fn test_fmined_binary_telemetry_site_cli_wiring_and_role_isolation() {
         String::from_utf8_lossy(&orphan.stderr)
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn test_unix_socket_ipc_ingest_telemetry_obligations_and_duplicate_key_refusal() {
+    use fmine_service::socket::{FminedClient, FminedServer};
+    use fmine_telemetry::backpressure::IngestPolicy;
+
+    let data_dir = temp_node_dir("ipc_tel_ob");
+    let sock_dir = temp_socket_dir("ipc_tel_ob");
+    let sock_path = sock_dir.0.join("fmined.sock");
+
+    let mut cfg = NodeConfig::new("site-ipc-01", Role::Site, &data_dir.0).expect("cfg");
+    cfg.cells = vec!["CELL-SITE-IPC".to_string()];
+    cfg.persist_segments = true;
+    cfg.socket_path = sock_path.clone();
+    cfg.telemetry_policy = Some(IngestPolicy {
+        site_id: "carlin-mill".to_string(),
+        seal_interval_ns: 60_000_000_000,
+        max_segment_samples: 100,
+        max_segment_bytes: 16_384,
+        max_batch_admit_samples: 4,
+        downsample_stride: 2,
+        ring_capacity_samples: 16,
+    });
+
+    let node = FminedNode::boot(cfg, 1_000).expect("boot");
+    let shared = Arc::new(Mutex::new(node));
+    let server = FminedServer::bind(Arc::clone(&shared)).expect("bind");
+    let handle = thread::spawn(move || server.serve_until_shutdown().expect("serve"));
+
+    // 1. Duplicate top-level JSON key (e.g. op shadowing) fails closed and never shuts down node.
+    let dup = FminedClient::send_request(&sock_path, r#"{"op":"ping","op":"shutdown"}"#)
+        .expect("dup key reply");
+    assert!(dup.contains("\"ok\":false"), "{dup}");
+    assert!(dup.contains("duplicate JSON field 'op'"), "{dup}");
+    let ping = FminedClient::send_request(&sock_path, r#"{"op":"ping"}"#).expect("still alive");
+    assert!(ping.contains("\"ok\":true"), "{ping}");
+
+    // 2. Healthy ingest_telemetry batch over IPC updates counters with zero drops.
+    let healthy_req = concat!(
+        r#"{"op":"ingest_telemetry","samples":["#,
+        r#"{"signal_id":7,"timestamp_ns":1000,"value_scaled":101,"scale_exp10":-2},"#,
+        r#"{"signal_id":7,"timestamp_ns":1010,"value_scaled":102,"scale_exp10":-2,"quality_flags":0}"#,
+        r#"]}"#
+    );
+    let healthy_rep = FminedClient::send_request(&sock_path, healthy_req).expect("healthy tel");
+    assert!(healthy_rep.contains("\"ok\":true"), "{healthy_rep}");
+    assert!(
+        healthy_rep.contains("\"admitted_count\":2"),
+        "{healthy_rep}"
+    );
+    assert!(healthy_rep.contains("\"dropped_count\":0"), "{healthy_rep}");
+    assert!(
+        healthy_rep.contains("\"continuity_receipt\":null"),
+        "{healthy_rep}"
+    );
+    let tel1 = FminedClient::send_request(&sock_path, r#"{"op":"telemetry_status"}"#)
+        .expect("telemetry_status 1");
+    assert!(tel1.contains("\"last_batch_offered\":2"), "{tel1}");
+    assert!(tel1.contains("\"total_batches\":1"), "{tel1}");
+    assert!(tel1.contains("\"total_offered\":2"), "{tel1}");
+
+    // 3. Overload ingest_telemetry batch (8 samples, cap=4) emits hashed ContinuityReceipt.
+    let items: Vec<String> = (0..8u64)
+        .map(|i| {
+            format!(
+                r#"{{"signal_id":7,"timestamp_ns":{},"value_scaled":{},"scale_exp10":-2}}"#,
+                2_000 + i * 10,
+                200 + i
+            )
+        })
+        .collect();
+    let overload_req = format!(
+        r#"{{"op":"ingest_telemetry","samples":[{}]}}"#,
+        items.join(",")
+    );
+    let overload_rep = FminedClient::send_request(&sock_path, &overload_req).expect("overload tel");
+    assert!(overload_rep.contains("\"ok\":true"), "{overload_rep}");
+    assert!(
+        overload_rep.contains("\"admitted_count\":4")
+            && overload_rep.contains("\"dropped_count\":4"),
+        "{overload_rep}"
+    );
+    assert!(
+        overload_rep.contains("\"drop_reason\":\"overload_downsampled\"")
+            && overload_rep.contains("\"receipt_digest\":\""),
+        "{overload_rep}"
+    );
+
+    // 4. Malformed ingest_telemetry payloads fail closed (non-array, unknown field, duplicate key).
+    for bad in [
+        r#"{"op":"ingest_telemetry","samples":"not-array"}"#,
+        r#"{"op":"ingest_telemetry","samples":[{"signal_id":1,"timestamp_ns":10,"value_scaled":1,"scale_exp10":0,"bogus":1}]}"#,
+        r#"{"op":"ingest_telemetry","samples":[{"signal_id":1,"signal_id":2,"timestamp_ns":10,"value_scaled":1,"scale_exp10":0}]}"#,
+        r#"{"op":"ingest_telemetry","samples":[{"signal_id":1,"timestamp_ns":10,"value_scaled":1,"scale_exp10":0},]}"#,
+    ] {
+        let rep = FminedClient::send_request(&sock_path, bad).expect("bad tel reply");
+        assert!(
+            rep.contains("\"ok\":false"),
+            "expected refusal for {bad}: {rep}"
+        );
+    }
+
+    // 5. Live reserve_obligation & resolve_obligation over IPC update status.open_obligations.
+    let blank_ob = FminedClient::send_request(
+        &sock_path,
+        r#"{"op":"reserve_obligation","cell_id":"CELL-SITE-IPC","obligation_id":"   "}"#,
+    )
+    .expect("blank ob reply");
+    assert!(blank_ob.contains("\"ok\":false"), "{blank_ob}");
+
+    let resv = FminedClient::send_request(
+        &sock_path,
+        r#"{"op":"reserve_obligation","cell_id":"CELL-SITE-IPC","obligation_id":"OB-TARP-IPC-1","payload":"wall crack"}"#,
+    )
+    .expect("reserve ob");
+    assert!(resv.contains("\"ok\":true"), "{resv}");
+    assert!(
+        resv.contains("\"obligation_id\":\"OB-TARP-IPC-1\""),
+        "{resv}"
+    );
+
+    let st_open = FminedClient::send_request(&sock_path, r#"{"op":"status"}"#).expect("status");
+    assert!(
+        st_open.contains("\"open_obligations_count\":1"),
+        "{st_open}"
+    );
+    assert!(st_open.contains("OB-TARP-IPC-1"), "{st_open}");
+
+    let dup_resv = FminedClient::send_request(
+        &sock_path,
+        r#"{"op":"reserve_obligation","cell_id":"CELL-SITE-IPC","obligation_id":"OB-TARP-IPC-1"}"#,
+    )
+    .expect("dup reserve");
+    assert!(dup_resv.contains("\"ok\":false"), "{dup_resv}");
+
+    let rslv = FminedClient::send_request(
+        &sock_path,
+        r#"{"op":"resolve_obligation","cell_id":"CELL-SITE-IPC","obligation_id":"OB-TARP-IPC-1","payload":"inspected"}"#,
+    )
+    .expect("resolve ob");
+    assert!(rslv.contains("\"ok\":true"), "{rslv}");
+
+    let st_clear = FminedClient::send_request(&sock_path, r#"{"op":"status"}"#).expect("status 2");
+    assert!(
+        st_clear.contains("\"open_obligations_count\":0")
+            && st_clear.contains("\"open_obligations\":[]"),
+        "{st_clear}"
+    );
+
+    let dup_rslv = FminedClient::send_request(
+        &sock_path,
+        r#"{"op":"resolve_obligation","cell_id":"CELL-SITE-IPC","obligation_id":"OB-TARP-IPC-1"}"#,
+    )
+    .expect("dup resolve");
+    assert!(dup_rslv.contains("\"ok\":false"), "{dup_rslv}");
+
+    // 6. ReadOnlyDegraded refuses ingest_telemetry, reserve_obligation, and resolve_obligation with exit 4.
+    {
+        let mut guard = shared.lock().expect("lock");
+        let writer = Child::keyed(RegionKind::LedgerWriter, "CELL-SITE-IPC");
+        for i in 0..=RESTARTS {
+            let _ = guard.report_failure(&writer, 50_000 + (i as u64) * 1_000);
+        }
+    }
+    for deg_req in [
+        r#"{"op":"ingest_telemetry","samples":[{"signal_id":7,"timestamp_ns":9000,"value_scaled":1,"scale_exp10":0}]}"#,
+        r#"{"op":"reserve_obligation","cell_id":"CELL-SITE-IPC","obligation_id":"OB-TARP-IPC-2"}"#,
+        r#"{"op":"resolve_obligation","cell_id":"CELL-SITE-IPC","obligation_id":"OB-TARP-IPC-1"}"#,
+    ] {
+        let rep = FminedClient::send_request(&sock_path, deg_req).expect("degraded reply");
+        assert!(
+            rep.contains("\"ok\":false") && rep.contains("\"exit_code\":4"),
+            "degraded mode must return exit_code 4 for {deg_req}: {rep}"
+        );
+    }
+
+    let _ = FminedClient::send_request(&sock_path, r#"{"op":"shutdown"}"#);
+    handle.join().expect("join server");
+}

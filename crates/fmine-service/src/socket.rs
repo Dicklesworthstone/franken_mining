@@ -1,6 +1,7 @@
 //! Bounded local Unix domain socket NDJSON IPC server and client for `fmined`
 //! (`BD-119`, plan §30.3: serves `<node>/fmined.sock`).
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
@@ -12,6 +13,8 @@ use std::time::Duration;
 
 use fmine_projection::historical_read::{HistoricalTraceQuery, parse_digest32_hex};
 use fmine_runtime::{HostWallClock, WallClock};
+use fmine_telemetry::backpressure::DropReason;
+use fmine_telemetry::segment::TelemetrySample;
 
 use crate::node::FminedNode;
 use crate::{ServiceError, escape_json};
@@ -214,15 +217,19 @@ impl FminedServer {
     }
 
     fn dispatch_line(&self, line: &str) -> (String, bool) {
-        let Some(op) = extract_json_string(line, "op") else {
-            return (
-                error_json(
-                    3,
-                    "FMINE-REF-208",
-                    "IPC request must be a JSON object with a string 'op' field",
-                ),
-                false,
-            );
+        let op = match find_top_level_field(line, "op") {
+            Ok(Some(JsonFieldVal::Str(op))) => op,
+            Ok(_) => {
+                return (
+                    error_json(
+                        3,
+                        "FMINE-REF-208",
+                        "IPC request must be a JSON object with a string 'op' field",
+                    ),
+                    false,
+                );
+            }
+            Err(detail) => return (error_json(3, "FMINE-REF-208", &detail), false),
         };
 
         let Ok(mut node) = self.node.lock() else {
@@ -278,7 +285,10 @@ impl FminedServer {
                 ),
                 false,
             ),
+            "ingest_telemetry" => (handle_ingest_telemetry(&mut node, line), false),
             "claim_trace_historical" => (handle_claim_trace_historical(&node, line), false),
+            "reserve_obligation" => (handle_obligation_op(&mut node, line, true), false),
+            "resolve_obligation" => (handle_obligation_op(&mut node, line, false), false),
             "commit" => {
                 let Some(cell_id) = extract_json_string(line, "cell_id") else {
                     return (
@@ -300,13 +310,16 @@ impl FminedServer {
                 };
                 match node.commit_put(&cell_id, &key, value.into_bytes(), current_unix_ns()) {
                     Ok(receipt) => (
-                        format!(
-                            "{{\"ok\":true,\"exit_code\":0,\"cell_id\":\"{}\",\"epoch\":{},\"seq\":{},\"batch_digest\":\"{}\",\"mmr_root\":\"{}\"}}",
-                            escape_json(&receipt.cell_id),
-                            receipt.epoch,
-                            receipt.seq,
-                            receipt.batch_digest,
-                            receipt.mmr_root,
+                        cap_ipc_line(
+                            "commit",
+                            format!(
+                                "{{\"ok\":true,\"exit_code\":0,\"cell_id\":\"{}\",\"epoch\":{},\"seq\":{},\"batch_digest\":\"{}\",\"mmr_root\":\"{}\"}}",
+                                escape_json(&receipt.cell_id),
+                                receipt.epoch,
+                                receipt.seq,
+                                receipt.batch_digest,
+                                receipt.mmr_root,
+                            ),
                         ),
                         false,
                     ),
@@ -512,19 +525,305 @@ fn handle_claim_trace_historical_with_clock(
                 "{{\"ok\":true,\"exit_code\":0,\"payload\":{}}}",
                 resp.to_json()
             );
-            if out.len() > MAX_IPC_LINE_BYTES {
-                return error_json(
-                    3,
-                    "FMINE-REF-207",
-                    &format!(
-                        "historical lineage response exceeds {MAX_IPC_LINE_BYTES} byte IPC cap"
-                    ),
-                );
-            }
-            out
+            cap_ipc_line("historical lineage", out)
         }
         Err(refusal) => error_json(refusal.exit_code, refusal.code, &refusal.what),
     }
+}
+
+fn handle_obligation_op(node: &mut FminedNode, line: &str, reserve: bool) -> String {
+    let op = if reserve {
+        "reserve_obligation"
+    } else {
+        "resolve_obligation"
+    };
+    let Some(cell_id) = extract_json_string(line, "cell_id") else {
+        return error_json(3, "FMINE-REF-208", &format!("{op} missing 'cell_id'"));
+    };
+    let Some(obligation_id) = extract_json_string(line, "obligation_id") else {
+        return error_json(3, "FMINE-REF-208", &format!("{op} missing 'obligation_id'"));
+    };
+    let payload = match extract_optional_json_string(line, "payload") {
+        Ok(v) => v.unwrap_or_default(),
+        Err(detail) => return error_json(3, "FMINE-REF-208", &detail),
+    };
+    let res = if reserve {
+        node.commit_reserve_obligation(
+            &cell_id,
+            &obligation_id,
+            payload.into_bytes(),
+            current_unix_ns(),
+        )
+    } else {
+        node.commit_resolve_obligation(
+            &cell_id,
+            &obligation_id,
+            payload.into_bytes(),
+            current_unix_ns(),
+        )
+    };
+    match res {
+        Ok(receipt) => cap_ipc_line(
+            op,
+            format!(
+                "{{\"ok\":true,\"exit_code\":0,\"cell_id\":\"{}\",\"obligation_id\":\"{}\",\"epoch\":{},\"seq\":{},\"batch_digest\":\"{}\",\"mmr_root\":\"{}\"}}",
+                escape_json(&receipt.cell_id),
+                escape_json(&obligation_id),
+                receipt.epoch,
+                receipt.seq,
+                receipt.batch_digest,
+                receipt.mmr_root,
+            ),
+        ),
+        Err(err) => {
+            let refusal = err.to_refusal();
+            error_json(err.exit_code(), refusal.code, &err.to_string())
+        }
+    }
+}
+
+fn handle_ingest_telemetry(node: &mut FminedNode, line: &str) -> String {
+    let raw_samples = match find_top_level_field(line, "samples") {
+        Ok(Some(JsonFieldVal::Raw(raw))) => raw,
+        Ok(Some(JsonFieldVal::Str(_))) | Ok(None) => {
+            return error_json(
+                3,
+                "FMINE-REF-208",
+                "ingest_telemetry request missing JSON array 'samples'",
+            );
+        }
+        Err(detail) => return error_json(3, "FMINE-REF-208", &detail),
+    };
+    let samples = match parse_telemetry_samples_json(&raw_samples) {
+        Ok(s) => s,
+        Err(detail) => return error_json(3, "FMINE-REF-109", &detail),
+    };
+    match node.ingest_telemetry_batch(&samples) {
+        Ok(outcome) => {
+            let receipt_json = match outcome.continuity_receipt {
+                None => "null".to_string(),
+                Some(r) => {
+                    let reason = match r.drop_reason {
+                        DropReason::QueueOverloadDownsampled => "overload_downsampled",
+                        DropReason::QueueHardLimitRejected => "hard_limit_rejected",
+                    };
+                    format!(
+                        "{{\"receipt_seq\":{},\"drop_reason\":\"{reason}\",\"window_start_ns\":{},\"window_end_ns\":{},\"total_offered\":{},\"admitted_count\":{},\"dropped_count\":{},\"ring_retained_count\":{},\"receipt_digest\":\"{}\"}}",
+                        r.receipt_seq,
+                        r.window_start_ns,
+                        r.window_end_ns,
+                        r.total_offered,
+                        r.admitted_count,
+                        r.dropped_count,
+                        r.ring_retained_count,
+                        r.receipt_digest,
+                    )
+                }
+            };
+            cap_ipc_line(
+                "ingest_telemetry",
+                format!(
+                    "{{\"ok\":true,\"exit_code\":0,\"admitted_count\":{},\"dropped_count\":{},\"sealed_segments_count\":{},\"continuity_receipt\":{receipt_json}}}",
+                    outcome.admitted_count,
+                    outcome.dropped_count,
+                    outcome.sealed_segments.len(),
+                ),
+            )
+        }
+        Err(err) => {
+            let refusal = err.to_refusal();
+            error_json(err.exit_code(), refusal.code, &err.to_string())
+        }
+    }
+}
+
+fn parse_telemetry_samples_json(raw: &str) -> Result<Vec<TelemetrySample>, String> {
+    let trimmed = raw.trim();
+    if !trimmed.starts_with('[') || !trimmed.ends_with(']') {
+        return Err("field 'samples' must be a JSON array".to_string());
+    }
+    let inner = trimmed[1..trimmed.len() - 1].trim();
+    if inner.is_empty() {
+        return Ok(Vec::new());
+    }
+    let bytes = inner.as_bytes();
+    let mut i = 0usize;
+    let mut samples = Vec::new();
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] != b'{' {
+            return Err("every element of 'samples' must be a JSON object".to_string());
+        }
+        let start = i;
+        let mut depth = 0usize;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'"' => {
+                    let (_, after) = parse_json_string_at(inner, i)
+                        .ok_or_else(|| "malformed string in telemetry sample".to_string())?;
+                    i = after;
+                    continue;
+                }
+                b'{' | b'[' => depth += 1,
+                b'}' | b']' => {
+                    if depth == 0 {
+                        return Err("unexpected closing delimiter in 'samples'".to_string());
+                    }
+                    depth -= 1;
+                    i += 1;
+                    if depth == 0 {
+                        break;
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        if depth != 0 {
+            return Err("unterminated object in 'samples'".to_string());
+        }
+        samples.push(parse_telemetry_sample_obj(&inner[start..i])?);
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i < bytes.len() {
+            if bytes[i] != b',' {
+                return Err("expected ',' between elements of 'samples'".to_string());
+            }
+            i += 1;
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i >= bytes.len() {
+                return Err("trailing comma in 'samples' array".to_string());
+            }
+        }
+    }
+    Ok(samples)
+}
+
+fn parse_telemetry_sample_obj(obj: &str) -> Result<TelemetrySample, String> {
+    let bytes = obj.as_bytes();
+    if !obj.starts_with('{') || !obj.ends_with('}') {
+        return Err("telemetry sample must be a JSON object".to_string());
+    }
+    let mut i = 1usize;
+    let end = bytes.len() - 1;
+    let mut seen = BTreeSet::new();
+    let mut signal_id: Option<u32> = None;
+    let mut timestamp_ns: Option<u64> = None;
+    let mut value_scaled: Option<i64> = None;
+    let mut scale_exp10: Option<i8> = None;
+    let mut quality_flags: Option<u16> = None;
+
+    while i < end {
+        while i < end && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= end {
+            break;
+        }
+        let (name, next_i) = parse_json_string_at(obj, i)
+            .ok_or_else(|| "malformed field name in telemetry sample".to_string())?;
+        if !seen.insert(name.clone()) {
+            return Err(format!("duplicate field '{name}' in telemetry sample"));
+        }
+        i = next_i;
+        while i < end && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= end || bytes[i] != b':' {
+            return Err("missing ':' in telemetry sample".to_string());
+        }
+        i += 1;
+        while i < end && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let val_start = i;
+        while i < end && bytes[i] != b',' {
+            if bytes[i] == b'"' || bytes[i] == b'{' || bytes[i] == b'[' {
+                return Err(format!(
+                    "telemetry sample field '{name}' must be an integer"
+                ));
+            }
+            i += 1;
+        }
+        let raw_val = obj[val_start..i].trim();
+        if raw_val.is_empty() {
+            return Err(format!("telemetry sample field '{name}' missing value"));
+        }
+        if raw_val.starts_with('+') {
+            return Err(format!(
+                "telemetry sample field '{name}' must not have leading '+'"
+            ));
+        }
+        match name.as_str() {
+            "signal_id" => {
+                signal_id = Some(
+                    raw_val
+                        .parse::<u32>()
+                        .map_err(|_| "telemetry sample 'signal_id' must be u32".to_string())?,
+                );
+            }
+            "timestamp_ns" => {
+                timestamp_ns = Some(
+                    raw_val
+                        .parse::<u64>()
+                        .map_err(|_| "telemetry sample 'timestamp_ns' must be u64".to_string())?,
+                );
+            }
+            "value_scaled" => {
+                value_scaled = Some(
+                    raw_val
+                        .parse::<i64>()
+                        .map_err(|_| "telemetry sample 'value_scaled' must be i64".to_string())?,
+                );
+            }
+            "scale_exp10" => {
+                scale_exp10 = Some(
+                    raw_val
+                        .parse::<i8>()
+                        .map_err(|_| "telemetry sample 'scale_exp10' must be i8".to_string())?,
+                );
+            }
+            "quality_flags" => {
+                if raw_val == "null" {
+                    quality_flags = Some(0);
+                } else {
+                    quality_flags =
+                        Some(raw_val.parse::<u16>().map_err(|_| {
+                            "telemetry sample 'quality_flags' must be u16".to_string()
+                        })?);
+                }
+            }
+            other => {
+                return Err(format!("unknown telemetry sample field '{other}'"));
+            }
+        }
+        if i < end {
+            i += 1; // consume ','
+            while i < end && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i >= end {
+                return Err("trailing comma in telemetry sample".to_string());
+            }
+        }
+    }
+
+    Ok(TelemetrySample {
+        signal_id: signal_id.ok_or_else(|| "telemetry sample missing 'signal_id'".to_string())?,
+        timestamp_ns: timestamp_ns
+            .ok_or_else(|| "telemetry sample missing 'timestamp_ns'".to_string())?,
+        value_scaled: value_scaled
+            .ok_or_else(|| "telemetry sample missing 'value_scaled'".to_string())?,
+        scale_exp10: scale_exp10
+            .ok_or_else(|| "telemetry sample missing 'scale_exp10'".to_string())?,
+        quality_flags: quality_flags.unwrap_or(0),
+    })
 }
 
 fn decode_hex_bytes(hex: &str) -> Result<Vec<u8>, String> {
@@ -564,9 +863,10 @@ fn find_top_level_field(json: &str, key: &str) -> Result<Option<JsonFieldVal>, S
     let bytes = trimmed.as_bytes();
     let mut i = 1usize;
     let end = bytes.len() - 1;
+    let mut seen = BTreeSet::new();
     let mut found: Option<JsonFieldVal> = None;
     while i < end {
-        while i < end && (bytes[i].is_ascii_whitespace() || bytes[i] == b',') {
+        while i < end && bytes[i].is_ascii_whitespace() {
             i += 1;
         }
         if i >= end {
@@ -574,6 +874,9 @@ fn find_top_level_field(json: &str, key: &str) -> Result<Option<JsonFieldVal>, S
         }
         let (field_name, next_i) = parse_json_string_at(trimmed, i)
             .ok_or_else(|| "malformed JSON field name".to_string())?;
+        if !seen.insert(field_name.clone()) {
+            return Err(format!("duplicate JSON field '{field_name}'"));
+        }
         i = next_i;
         while i < end && bytes[i].is_ascii_whitespace() {
             i += 1;
@@ -616,13 +919,32 @@ fn find_top_level_field(json: &str, key: &str) -> Result<Option<JsonFieldVal>, S
                 }
                 i += 1;
             }
-            JsonFieldVal::Raw(trimmed[start..i].trim().to_string())
+            if depth != 0 {
+                return Err("unterminated nested JSON value".to_string());
+            }
+            let raw = trimmed[start..i].trim().to_string();
+            if raw.is_empty() {
+                return Err("malformed JSON object missing field value".to_string());
+            }
+            JsonFieldVal::Raw(raw)
         };
         if field_name == key {
-            if found.is_some() {
-                return Err(format!("duplicate JSON field '{key}'"));
-            }
             found = Some(value);
+        }
+        while i < end && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i < end {
+            if bytes[i] != b',' {
+                return Err("malformed JSON object missing ',' between fields".to_string());
+            }
+            i += 1;
+            while i < end && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i >= end {
+                return Err("malformed JSON object trailing ','".to_string());
+            }
         }
     }
     Ok(found)
@@ -664,69 +986,13 @@ fn current_unix_ns() -> u64 {
         .unwrap_or(0)
 }
 
-/// Extracts a top-level JSON string value for `"key"` from a flat JSON object, honoring standard
-/// JSON string escapes (`\"`, `\\`, `\n`, `\r`, `\t`).
+/// Extracts a top-level JSON string value for `"key"` from a JSON object, rejecting duplicate
+/// fields and malformed object structure via [`find_top_level_field`].
 fn extract_json_string(json: &str, key: &str) -> Option<String> {
-    let trimmed = json.trim();
-    if !trimmed.starts_with('{') || !trimmed.ends_with('}') {
-        return None;
+    match find_top_level_field(json, key).ok()?? {
+        JsonFieldVal::Str(val) => Some(val),
+        JsonFieldVal::Raw(_) => None,
     }
-    let bytes = trimmed.as_bytes();
-    let mut i = 1usize;
-    let end = bytes.len() - 1;
-    while i < end {
-        while i < end && (bytes[i].is_ascii_whitespace() || bytes[i] == b',') {
-            i += 1;
-        }
-        if i >= end {
-            break;
-        }
-        let (field_name, next_i) = parse_json_string_at(trimmed, i)?;
-        i = next_i;
-        while i < end && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if i >= end || bytes[i] != b':' {
-            return None;
-        }
-        i += 1;
-        while i < end && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if i >= end {
-            return None;
-        }
-        if bytes[i] == b'"' {
-            let (val, after_val) = parse_json_string_at(trimmed, i)?;
-            if field_name == key {
-                return Some(val);
-            }
-            i = after_val;
-        } else {
-            // Skip primitive / nested value cleanly to next comma at depth 0.
-            let mut depth = 0usize;
-            while i < end {
-                match bytes[i] {
-                    b'"' => {
-                        let (_, after) = parse_json_string_at(trimmed, i)?;
-                        i = after;
-                        continue;
-                    }
-                    b'{' | b'[' => depth += 1,
-                    b'}' | b']' => {
-                        if depth == 0 {
-                            break;
-                        }
-                        depth -= 1;
-                    }
-                    b',' if depth == 0 => break,
-                    _ => {}
-                }
-                i += 1;
-            }
-        }
-    }
-    None
 }
 
 fn parse_json_string_at(s: &str, start: usize) -> Option<(String, usize)> {

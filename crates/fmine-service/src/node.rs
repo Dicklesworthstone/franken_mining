@@ -533,6 +533,11 @@ impl FminedNode {
         payload: Vec<u8>,
         now_ns: u64,
     ) -> Result<CommitReceipt, ServiceError> {
+        if obligation_id.trim().is_empty() || obligation_id.trim() != obligation_id {
+            return Err(ServiceError::InvalidConfig {
+                detail: format!("invalid obligation_id '{obligation_id}'"),
+            });
+        }
         self.commit_single_delta(
             cell_id,
             obligation_id,
@@ -551,6 +556,11 @@ impl FminedNode {
         payload: Vec<u8>,
         now_ns: u64,
     ) -> Result<CommitReceipt, ServiceError> {
+        if obligation_id.trim().is_empty() || obligation_id.trim() != obligation_id {
+            return Err(ServiceError::InvalidConfig {
+                detail: format!("invalid obligation_id '{obligation_id}'"),
+            });
+        }
         self.commit_single_delta(
             cell_id,
             obligation_id,
