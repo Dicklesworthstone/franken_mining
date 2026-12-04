@@ -363,8 +363,7 @@ sha256 = "89c22cd73d2fcc9447ee859dfd9a52b33f2f37591ccb4bc0f7407a1d5d19697a"
 
 # Historical recovery model and separate ownership context (bd-srqc). Only metadata is committed;
 # the two-reader annual inputs remain in the ignored transcription registry (OPEN-R7-1).
-# Availability is the first exact-byte retrieval verified in this implementation, not the document's
-# cover date. The recovery report is retrospective and does not claim these bytes were available earlier.
+# Availability is bounded by the verified archive responses. The recovery report is retrospective.
 
 [[document]]
 file = "Lumwana_Site_Visit_25092025.pdf"
@@ -372,8 +371,8 @@ dir = "corpus_of_input_docs/downloaded"
 kind = "investor_deck"
 url = "https://s25.q4cdn.com/322814910/files/doc_presentations/2025/09/Lumwana_Site_Visit_25092025.pdf"
 url_basis = "fetched and verified 2026-11-01"
-published_at = "2026-11-01"
-published_at_basis = "FACT: exact bytes fetched and SHA-256 verified on 2026-11-01 UTC, matching the C1 hash prefix; title and metadata date the presentation to September 25, 2025, but an earlier exact-byte publication time is not established here"
+published_at = "2025-12-06"
+published_at_basis = "FACT: the Internet Archive captured these exact registered PDF bytes on 2025-12-06T19:24:19Z at https://web.archive.org/web/20251206192419id_/https://s25.q4cdn.com/322814910/files/doc_presentations/2025/09/Lumwana_Site_Visit_25092025.pdf"
 pages = 43
 bytes = 5_833_413
 sha256 = "eca7a1026ae3e6ce506b73fe8a666f75f748567b4a47323c4baaaf9f8345dfd7"
@@ -384,8 +383,8 @@ dir = "corpus_of_input_docs/downloaded"
 kind = "aif"
 url = "https://s25.q4cdn.com/322814910/files/doc_downloads/agm/2026/Barrick_AIF_2025.pdf"
 url_basis = "fetched and verified 2026-11-01"
-published_at = "2026-11-01"
-published_at_basis = "FACT: exact bytes fetched and SHA-256 verified on 2026-11-01 UTC, matching the W4 hash prefix; cover dated February 27, 2026, with an earlier exact-byte publication time not established here"
+published_at = "2026-02-27"
+published_at_basis = "FACT: the Internet Archive captured these exact registered PDF bytes on 2026-02-27T12:41:14Z at https://web.archive.org/web/20260227124114id_/https://s25.q4cdn.com/322814910/files/doc_downloads/agm/2026/Barrick_AIF_2025.pdf"
 pages = 163
 bytes = 14_180_626
 sha256 = "d8bc75c700aa88920a39436c171e5b40eae31f6bf35052bcf65db4140d8c004d"
