@@ -10,7 +10,7 @@ Strata subsurface belief ledger kernel (`fmine-belief`, Layer K3, plan §13.3–
 - **Allowed Module Families:** `["implicit", "projection", "realization", "spec"]`
 
 ## 2. Inputs
-- `EvidenceCut` with `availability_cutoff_ns` and assay `QuadTemporalStamp`s (`INV-016`), `AttributeSpec` additivity declarations (`G-STRATA-1`), importance-sampling particle weights (`G-STRATA-8`), geological intercept contradictions (`G-STRATA-9`), and below-detection handling modes (`G-STRATA-10`).
+- `EvidenceCut` with a per-cell `Anchor`, physical validity interval, `availability_cutoff_ns`, and assay `QuadTemporalStamp`s (`INV-012`, `INV-016`), `AttributeSpec` additivity declarations (`G-STRATA-1`), importance-sampling particle weights (`G-STRATA-8`), geological intercept contradictions (`G-STRATA-9`), and below-detection handling modes (`G-STRATA-10`).
 - Signed-distance control points `(x, y, z, d)` for local polyharmonic-cubic RBF implicit surface fitting (`implicit`) and soft-contact blending bandwidths.
 - Fine-support sub-cell volumes, dry densities, and grades (`realization`) plus brick regeneration digest receipts (`G-STRATA-5`) and transform-space declarations (`G-STRATA-11`).
 - Multi-realization SMU/panel mass & metal ensembles, declared cut-off grades, support & grid-frame descriptors (`G-STRATA-2`, `G-STRATA-3`), staleness state (`G-STRATA-6`), and extrapolation distance/range inputs (`G-STRATA-7`).
@@ -22,6 +22,8 @@ Strata subsurface belief ledger kernel (`fmine-belief`, Layer K3, plan §13.3–
 
 ## 4. Invariants
 - **INV-016 (`FMINE-REF-108`):** `as_of_decision` refuses any assay whose `availability_time > availability_cutoff_ns`.
+- **INV-012:** Every candidate assay must be committed under its own authority cell's high-water mark and overlap the half-open physical cut. The complete candidate batch passes before estimation. `SpecHash` uses `BSFC` version 2, binding cell names and sequences in canonical order. Callers of the earlier scalar-cut API supply an explicit per-cell anchor when rebuilding a specification.
+- Specification identity also binds each attribute's additivity, optional blend rule, and censoring treatment. `belief_spec_identity_binds_attribute_aggregation_and_censoring_rules` covers semantic mutations.
 - **G-STRATA-1 / G-STRATA-11 (`FMINE-REF-103`):** Refuses aggregating `NonAdditive`/`Ordinal`/`Categorical` attributes without a blend rule and refuses averaging transformed (`NormalScore`, `Ilr`, `Maf`, `Ppmt`) values across supports prior to back-transformation.
 - **G-STRATA-2 / G-STRATA-3 (`FMINE-REF-102`, `FMINE-REF-106`):** Refuses mixing supports without an explicit operator or mixing grid frames.
 - **G-STRATA-4 (`PO-STRATA-3`, `INV-005`):** Density-weighted regularization conserves total dry mass and metal to `<= 1e-9` relative residual.
@@ -31,13 +33,13 @@ Strata subsurface belief ledger kernel (`fmine-belief`, Layer K3, plan §13.3–
 
 ## 5. Refusals
 - `FMINE-REF-101` (`Conservation101`): physical sub-cell regularization mass/metal conservation failure (`G-STRATA-4`, `INV-005`).
-- `FMINE-REF-102` (`SupportMismatch102`): mixing incompatible supports (`G-STRATA-2`).
+- `FMINE-REF-102` (`SupportMismatch102`): mixing incompatible supports (`G-STRATA-2`) or an assay outside its evidence cut's physical period.
 - `FMINE-REF-103` (`NonAdditiveAverage103`): unblended non-additive aggregation (`G-STRATA-1`) or transform-space averaging (`G-STRATA-11`).
 - `FMINE-REF-106` (`CrsUnregisteredOrIncompatible106`): incompatible grid frames (`G-STRATA-3`).
 - `FMINE-REF-108` (`AssayLookahead108`): assay `availability_time` after `EvidenceCut` cutoff (`INV-016`).
 - `FMINE-REF-109` (`OutsidePhysicalDomain109`): singular RBF geometry, negative volumes/densities/weights, or non-finite parameters.
-- `FMINE-REF-202` (`NotObservable202`): below-detection values substituted by arbitrary constants (`G-STRATA-10`).
-- `FMINE-REF-502` (`StaleAnchor502`): `G-STRATA-5` brick digest corruption or `G-STRATA-6` stale belief cut blocked from disclosure packs.
+- `FMINE-REF-202` (`NotObservable202`): an assay's authority cell is missing from the cut anchor, or below-detection values substituted by arbitrary constants (`G-STRATA-10`).
+- `FMINE-REF-502` (`StaleAnchor502`): assay commit beyond its cell's high-water mark, `G-STRATA-5` brick digest corruption, or `G-STRATA-6` stale belief cut blocked from disclosure packs.
 
 ## 6. Determinism class
 `BitwisePortable` (plan §29.2): uses exclusively `fmine_core::det::{exp, ln, sqrt}`, deterministic pivoting in RBF linear solves, and canonical BLAKE3 framing.

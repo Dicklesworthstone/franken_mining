@@ -24,13 +24,66 @@ use fmine_belief::spec::{
 use fmine_claim::SpatialSupport;
 use fmine_core::hash::blake3_hash;
 use fmine_evidence::RefusalCode;
-use fmine_time::{QuadTemporalStamp, RecordTime, TimeEvidence, ValidTime};
+use fmine_time::{Anchor, QuadTemporalStamp, RecordTime, TimeEvidence, ValidTime};
+
+#[test]
+fn belief_spec_identity_binds_attribute_aggregation_and_censoring_rules() {
+    let mut input = BeliefSpecInput {
+        domain_id: "DOM-TEST".to_string(),
+        cut: EvidenceCut {
+            anchor: Anchor::new([("CELL-ASSAY", 42)]).expect("anchor"),
+            valid_time: ValidTime::new(0, 100).expect("period"),
+            availability_cutoff_ns: 100,
+            qaqc_policy_hex: "aa".repeat(32),
+            exclusion_ids: vec![],
+        },
+        seed_root: 1,
+        structural_model_ref: "MODEL-1".to_string(),
+        attributes: vec![AttributeSpec {
+            attr_id: "Au".to_string(),
+            unit_id: "g/t".to_string(),
+            measurand_id: "gold_grade".to_string(),
+            additivity: BeliefAdditivity::MassWeighted,
+            censored_handling: CensoredHandling::CensoredLikelihoodModel,
+        }],
+    };
+    let mut digests = std::collections::BTreeSet::new();
+    for additivity in [
+        BeliefAdditivity::Extensive,
+        BeliefAdditivity::MassWeighted,
+        BeliefAdditivity::VolumeWeighted,
+        BeliefAdditivity::NonAdditive {
+            blend_rule_id: None,
+        },
+        BeliefAdditivity::NonAdditive {
+            blend_rule_id: Some("blend-A".to_string()),
+        },
+        BeliefAdditivity::NonAdditive {
+            blend_rule_id: Some("blend-B".to_string()),
+        },
+        BeliefAdditivity::Ordinal,
+        BeliefAdditivity::Categorical,
+    ] {
+        input.attributes[0].additivity = additivity;
+        assert!(
+            digests.insert(hash_belief_spec(&input).expect("specification").digest_hex),
+            "different aggregation semantics must have distinct specification identities"
+        );
+    }
+    input.attributes[0].censored_handling = CensoredHandling::ConstantSubstitution;
+    assert_eq!(
+        hash_belief_spec(&input)
+            .expect_err("unsupported censoring treatment must refuse before hashing")
+            .code,
+        RefusalCode::NotObservable202.as_str()
+    );
+}
 
 #[test]
 fn test_g_strata_1_8_9_10_and_inv_016_as_of_decision_guards() {
     let t0 = 1_700_000_000_000_000_000_i64;
     let cut = EvidenceCut {
-        record_seq: 42,
+        anchor: Anchor::new([("CELL-ASSAY", 42)]).expect("anchor"),
         valid_time: ValidTime::new(t0, t0 + 86_400_000_000_000).expect("valid"),
         availability_cutoff_ns: t0 + 10_000,
         qaqc_policy_hex: "aa".repeat(32),

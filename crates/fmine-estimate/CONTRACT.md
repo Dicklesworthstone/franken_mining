@@ -21,13 +21,16 @@ Strata Layer-E estimation orchestration and certification crate (`fmine-estimate
 
 ## 4. Invariants
 - **INV-016 (`FMINE-REF-108`):** Any estimation run containing an assay with `availability_time > EvidenceCut.availability_cutoff_ns` is refused prior to projection.
+- **INV-012:** Estimation also requires each candidate's commit to be visible under its own cell's anchor and its physical support to overlap the cut. Tests `estimation_refuses_assays_committed_after_its_evidence_cut`, `estimation_refuses_assays_outside_its_physical_cut`, and `estimation_checks_each_cells_anchor_and_inclusive_availability_boundary` exercise the production runner. `estimation_certificate_binds_canonical_per_cell_anchor` covers the specification and certificate identities.
 - **GATE-STRATA-G3 (`PO-STRATA-6`, `BD-268`):** Requires `>= 50` panels, 80%-interval coverage in `[0.72, 0.88]`, F2 bias recovery error `<= 0.02`, and post-12-period resource bias `< 0.02`; failure explicitly downgrades `EvidenceClass` to `ModelledUncalibrated` and disables probabilistic management claims (`INV-006`).
 - **GATE-STRATA-G5 (`PO-HALL-3`, `BD-269`):** Independent replay from the same `SnapshotTriple` and inputs must yield a bit-identical certificate digest; mismatch refuses with `FMINE-REF-502`.
 
 ## 5. Refusals
+- `FMINE-REF-102` (`SupportMismatch102`): assay physical support outside the requested evidence cut.
 - `FMINE-REF-108` (`AssayLookahead108`): lookahead assay entering an estimation run (`INV-016`).
 - `FMINE-REF-109` (`OutsidePhysicalDomain109`): empty snapshot triple, `< 50` panels in `GATE-STRATA-G3`, inverted interval `p10 > p90`, or non-finite inputs.
-- `FMINE-REF-502` (`StaleAnchor502`): `GATE-STRATA-G5` replay digest mismatch or stale belief cut.
+- `FMINE-REF-202` (`NotObservable202`): assay authority cell absent from the evidence-cut anchor.
+- `FMINE-REF-502` (`StaleAnchor502`): assay commit beyond its cell's evidence-cut anchor, `GATE-STRATA-G5` replay digest mismatch, or stale belief cut.
 
 ## 6. Determinism class
 `BitwisePortable` (plan §29.2): canonical `Encoder` + BLAKE3 framing over bit-exact upstream `fmine-belief` projections.

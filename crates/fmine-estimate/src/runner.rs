@@ -48,7 +48,7 @@ pub fn execute_estimation_run(input: &EstimationRunInput) -> Result<EstimationRu
     // 1. Hash BeliefSpec (also enforces G-STRATA-10 censored handling).
     let spec_digest = hash_belief_spec(&input.belief_spec)?;
 
-    // 2. Enforce INV-016 as_of_decision assay availability cut-off (FMINE-REF-108).
+    // 2. Enforce the physical, per-cell commit and availability cut before projection (INV-012/016).
     let admitted_assay_count =
         check_as_of_decision_assays(&input.belief_spec.cut, &input.assay_candidates)?;
 

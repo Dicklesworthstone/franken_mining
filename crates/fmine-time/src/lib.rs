@@ -257,6 +257,11 @@ impl Anchor {
         self.marks.get(cell).copied()
     }
 
+    /// Every cell and its high-water mark, in canonical cell-name order.
+    pub fn marks(&self) -> impl ExactSizeIterator<Item = (&str, u64)> {
+        self.marks.iter().map(|(cell, &seq)| (cell.as_str(), seq))
+    }
+
     /// Whether the anchor holds `record`: `true` when its cell's mark is at or past its `seq`, `false` when not yet.
     /// A cell the anchor does not name is refused ([`TimeError::CellNotInAnchor`], `INV-012`).
     pub fn has_committed(&self, record: &RecordTime) -> Result<bool, TimeError> {

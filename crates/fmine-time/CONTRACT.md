@@ -74,7 +74,7 @@ Not applicable: no Claims are emitted. `TimeEvidence` records how a commit's wal
 - No FMINE-REF code exists for the stamp-order, anchor and zone refusals (BD-328 owns the registry).
 
 ## 11. Public API
-- `TimeError` (`refusal_code`), `TimeEvidence`, `RecordTime` (`commit_order`), `Anchor` (`from_ledger_anchors`, `mark`, `has_committed`), `ValidTime` (`overlaps`, `contained_in`)
+- `TimeError` (`refusal_code`), `TimeEvidence`, `RecordTime` (`commit_order`), `Anchor` (`from_ledger_anchors`, `mark`, `marks` in canonical cell-name order, `has_committed`), `ValidTime` (`overlaps`, `contained_in`)
 - `CivilDate` (`to_epoch_days`, `from_epoch_days`, `iso_weekday`, `iso_week`), `is_leap_year`, `days_in_month`, and the `NS_PER_*` and `SECS_PER_DAY` constants
 - `ZoneRules` (`offset_minutes_at`, `local_to_utc_s`), `SiteCalendar` (`site_day_cut_utc_ns`), `FiscalCalendar` (`verify_fiscal_alignment`)
 - `QuadTemporalStamp` (`new`, `as_of`), `QueryPurpose`, `AsOfQuery` (`check_admissible`)

@@ -17,7 +17,7 @@ use fmine_estimate::calibration::{
 use fmine_estimate::certificate::{ReplayVerificationInput, SnapshotTriple, verify_qp_replay};
 use fmine_estimate::runner::{EstimationRunInput, execute_estimation_run};
 use fmine_evidence::{EvidenceClass, RefusalCode};
-use fmine_time::{QuadTemporalStamp, RecordTime, TimeEvidence, ValidTime};
+use fmine_time::{Anchor, QuadTemporalStamp, RecordTime, TimeEvidence, ValidTime};
 
 fn sample_run_input(t0: i64, cutoff_ns: i64, assay_avail_ns: i64) -> EstimationRunInput {
     let smu = SpatialSupport::SmuBlock {
@@ -36,7 +36,7 @@ fn sample_run_input(t0: i64, cutoff_ns: i64, assay_avail_ns: i64) -> EstimationR
         belief_spec: BeliefSpecInput {
             domain_id: "DOM-MAIN-AU".to_string(),
             cut: EvidenceCut {
-                record_seq: 100,
+                anchor: Anchor::new([("CELL-ASSAY", 100)]).expect("anchor"),
                 valid_time: ValidTime::new(t0, t0 + 86_400_000_000_000).expect("valid"),
                 availability_cutoff_ns: cutoff_ns,
                 qaqc_policy_hex: "bb".repeat(32),
@@ -104,6 +104,99 @@ fn sample_run_input(t0: i64, cutoff_ns: i64, assay_avail_ns: i64) -> EstimationR
             }],
         }),
         calibration_gate: None,
+    }
+}
+
+#[test]
+fn estimation_refuses_assays_committed_after_its_evidence_cut() {
+    let t0 = 1_700_000_000_000_000_000_i64;
+    let mut input = sample_run_input(t0, t0 + 20_000, t0 + 10_000);
+    input.assay_candidates[0].stamp = QuadTemporalStamp::new(
+        ValidTime::new(t0, t0 + 1_000).expect("physical support"),
+        t0 + 2_000,
+        t0 + 10_000,
+        RecordTime::new("CELL-ASSAY", 101, t0 + 10_500, TimeEvidence::HostSynced),
+    )
+    .expect("available assay in a later commit");
+    let refusal = execute_estimation_run(&input)
+        .expect_err("an available assay beyond the record cut must not enter a certificate");
+    assert_eq!(refusal.code, RefusalCode::StaleAnchor502.as_str());
+}
+
+#[test]
+fn estimation_refuses_assays_outside_its_physical_cut() {
+    let t0 = 1_700_000_000_000_000_000_i64;
+    let mut input = sample_run_input(t0, t0 + 20_000, t0 + 10_000);
+    input.belief_spec.cut.valid_time = ValidTime::new(t0 + 1_000, t0 + 5_000).expect("cut");
+    let refusal = execute_estimation_run(&input)
+        .expect_err("adjacent half-open physical supports must not enter a certificate");
+    assert_eq!(refusal.code, RefusalCode::SupportMismatch102.as_str());
+}
+
+#[test]
+fn estimation_checks_each_cells_anchor_and_inclusive_availability_boundary() {
+    let t0 = 1_700_000_000_000_000_000_i64;
+    let mut input = sample_run_input(t0, t0 + 20_000, t0 + 20_000);
+    input.belief_spec.cut.anchor =
+        Anchor::new([("CELL-ASSAY", 100), ("CELL-LAB-B", 7)]).expect("two cells");
+    let second_stamp = |seq| {
+        QuadTemporalStamp::new(
+            ValidTime::instant(t0),
+            t0 + 2_000,
+            t0 + 20_000,
+            RecordTime::new("CELL-LAB-B", seq, t0 + 21_000, TimeEvidence::HostSynced),
+        )
+        .expect("stamp")
+    };
+    input.assay_candidates.push(AssayCutCandidate {
+        sample_id: "DDH-202-B".to_string(),
+        stamp: second_stamp(7),
+    });
+    let admitted = execute_estimation_run(&input).expect("equality at both cut boundaries");
+    assert_eq!(admitted.certificate.admitted_assay_count, 2);
+
+    input.assay_candidates[1].stamp = second_stamp(8);
+    let refusal = execute_estimation_run(&input)
+        .expect_err("CELL-ASSAY mark 100 must not admit CELL-LAB-B commit 8 at mark 7");
+    assert_eq!(refusal.code, RefusalCode::StaleAnchor502.as_str());
+    assert!(refusal.what.contains("CELL-LAB-B:8"));
+
+    input.assay_candidates[1].stamp = second_stamp(7);
+    input.belief_spec.cut.anchor = Anchor::new([("CELL-ASSAY", 100)]).expect("one cell");
+    let refusal = execute_estimation_run(&input)
+        .expect_err("a missing cell must be reported as not observable");
+    assert_eq!(refusal.code, RefusalCode::NotObservable202.as_str());
+}
+
+#[test]
+fn estimation_certificate_binds_canonical_per_cell_anchor() {
+    let t0 = 1_700_000_000_000_000_000_i64;
+    let mut input = sample_run_input(t0, t0 + 20_000, t0 + 10_000);
+    input.belief_spec.cut.anchor =
+        Anchor::new([("CELL-ASSAY", 100), ("CELL-LAB-B", 7)]).expect("anchor");
+    let original = execute_estimation_run(&input).expect("original");
+    input.belief_spec.cut.anchor =
+        Anchor::new([("CELL-LAB-B", 7), ("CELL-ASSAY", 100)]).expect("permuted anchor");
+    assert_eq!(
+        original,
+        execute_estimation_run(&input).expect("permutation")
+    );
+
+    for anchor in [
+        Anchor::new([("CELL-ASSAY", 99), ("CELL-LAB-B", 7)]).expect("earlier mark"),
+        Anchor::new([("CELL-ASSAY", 100), ("CELL-LAB-C", 7)]).expect("different cell"),
+        Anchor::new([("CELL-ASSAY", 100)]).expect("fewer cells"),
+    ] {
+        input.belief_spec.cut.anchor = anchor;
+        let changed = execute_estimation_run(&input).expect("still admits the assay");
+        assert_ne!(
+            original.belief_spec_digest_hex,
+            changed.belief_spec_digest_hex
+        );
+        assert_ne!(
+            original.certificate.certificate_digest_hex,
+            changed.certificate.certificate_digest_hex
+        );
     }
 }
 

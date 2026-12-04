@@ -6,7 +6,7 @@
 use fmine_core::codec::Encoder;
 use fmine_core::hash::blake3_hash;
 use fmine_evidence::{Refusal, RefusalCode};
-use fmine_time::{QuadTemporalStamp, ValidTime};
+use fmine_time::{Anchor, AsOfQuery, QuadTemporalStamp, QueryPurpose, TimeError, ValidTime};
 
 fn domain_err(msg: impl Into<String>) -> Refusal {
     Refusal::new(RefusalCode::OutsidePhysicalDomain109, msg.into())
@@ -42,12 +42,26 @@ pub enum CensoredHandling {
 /// Immutable information cut for `as_of_decision` queries (plan §13.3, `INV-016`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EvidenceCut {
-    pub record_seq: u64,
+    /// Highest visible commit in each authority cell at the decision cut (§6.3, INV-012).
+    pub anchor: Anchor,
     pub valid_time: ValidTime,
     /// Maximum permissible `availability_time` (ns since epoch) for any assay entering this belief.
     pub availability_cutoff_ns: i64,
     pub qaqc_policy_hex: String,
     pub exclusion_ids: Vec<String>,
+}
+
+impl EvidenceCut {
+    fn validate(&self) -> Result<(), Refusal> {
+        ValidTime::new(self.valid_time.start_ns, self.valid_time.end_ns)
+            .map_err(|error| domain_err(error.to_string()))?;
+        if self.anchor.marks().any(|(cell, _)| cell.trim().is_empty()) {
+            return Err(domain_err(
+                "EvidenceCut anchor cell names must be non-empty",
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Candidate assay observation audited against an [`EvidenceCut`] (`INV-016`, `FMINE-REF-108`).
@@ -89,6 +103,7 @@ pub struct BeliefSpecDigest {
 
 /// Compute canonical `SpecHash` over a validated [`BeliefSpecInput`].
 pub fn hash_belief_spec(input: &BeliefSpecInput) -> Result<BeliefSpecDigest, Refusal> {
+    input.cut.validate()?;
     if input.domain_id.trim().is_empty()
         || input.structural_model_ref.trim().is_empty()
         || input.cut.qaqc_policy_hex.trim().is_empty()
@@ -106,9 +121,14 @@ pub fn hash_belief_spec(input: &BeliefSpecInput) -> Result<BeliefSpecDigest, Ref
         check_censored_handling(attr)?;
     }
 
-    let mut enc = Encoder::new_frame(*b"BSFC", 1);
+    // Version 2 binds each authority cell and its own high-water mark (§6.3).
+    let mut enc = Encoder::new_frame(*b"BSFC", 2);
     enc.put_str(&input.domain_id);
-    enc.put_u64(input.cut.record_seq);
+    enc.put_u64(input.cut.anchor.marks().len() as u64);
+    for (cell, seq) in input.cut.anchor.marks() {
+        enc.put_str(cell);
+        enc.put_u64(seq);
+    }
     enc.put_i64(input.cut.valid_time.start_ns);
     enc.put_i64(input.cut.valid_time.end_ns);
     enc.put_i64(input.cut.availability_cutoff_ns);
@@ -124,6 +144,24 @@ pub fn hash_belief_spec(input: &BeliefSpecInput) -> Result<BeliefSpecDigest, Ref
         enc.put_str(&attr.attr_id);
         enc.put_str(&attr.unit_id);
         enc.put_str(&attr.measurand_id);
+        enc.put_u8(match attr.additivity {
+            BeliefAdditivity::Extensive => 0,
+            BeliefAdditivity::MassWeighted => 1,
+            BeliefAdditivity::VolumeWeighted => 2,
+            BeliefAdditivity::NonAdditive { .. } => 3,
+            BeliefAdditivity::Ordinal => 4,
+            BeliefAdditivity::Categorical => 5,
+        });
+        if let BeliefAdditivity::NonAdditive { blend_rule_id } = &attr.additivity {
+            enc.put_u8(u8::from(blend_rule_id.is_some()));
+            if let Some(rule) = blend_rule_id {
+                enc.put_str(rule);
+            }
+        }
+        enc.put_u8(match attr.censored_handling {
+            CensoredHandling::CensoredLikelihoodModel => 0,
+            CensoredHandling::ConstantSubstitution => 1,
+        });
     }
     let h = blake3_hash(&enc.finish());
     let mut bytes = [0u8; 32];
@@ -139,23 +177,54 @@ pub fn hash_belief_spec(input: &BeliefSpecInput) -> Result<BeliefSpecDigest, Ref
     })
 }
 
-/// `INV-016` (`G-TIME-2`, `FMINE-REF-108`): refuse any assay whose `availability_time` exceeds
-/// the `EvidenceCut` cutoff.
+/// Require every supplied assay to overlap the physical cut, be committed under its cell's anchor,
+/// and be available at the decision time (§6.3, `INV-012`, `INV-016`). A projection's declared
+/// candidate batch must pass as a whole before the projection receives its certificate.
 pub fn check_as_of_decision_assays(
     cut: &EvidenceCut,
     candidates: &[AssayCutCandidate],
 ) -> Result<usize, Refusal> {
+    cut.validate()?;
+    let query = AsOfQuery {
+        as_of_decision_ns: cut.availability_cutoff_ns,
+        anchor: cut.anchor.clone(),
+        for_physical_period: cut.valid_time,
+        purpose: QueryPurpose::OperationalDecision,
+    };
     for c in candidates {
-        if c.stamp.availability_time() > cut.availability_cutoff_ns {
-            return Err(Refusal::new(
-                RefusalCode::AssayLookahead108,
-                format!(
-                    "INV-016: assay '{}' availability_time ({}) exceeds EvidenceCut cutoff ({})",
-                    c.sample_id,
-                    c.stamp.availability_time(),
-                    cut.availability_cutoff_ns
-                ),
-            ));
+        match query.check_admissible(&c.stamp) {
+            Ok(true) => {}
+            Ok(false) => {
+                let (code, detail) = if c.stamp.physical_valid_time().overlaps(cut.valid_time) {
+                    (
+                        RefusalCode::StaleAnchor502,
+                        format!(
+                            "commit {}:{} exceeds its EvidenceCut anchor",
+                            c.stamp.record_time().cell(),
+                            c.stamp.record_time().seq()
+                        ),
+                    )
+                } else {
+                    (
+                        RefusalCode::SupportMismatch102,
+                        "physical support is outside the EvidenceCut period".to_string(),
+                    )
+                };
+                return Err(Refusal::new(
+                    code,
+                    format!("assay '{}': {detail}", c.sample_id),
+                ));
+            }
+            Err(error) => {
+                let code = match error {
+                    TimeError::AssayLagLookahead { .. } => RefusalCode::AssayLookahead108,
+                    _ => RefusalCode::NotObservable202,
+                };
+                return Err(Refusal::new(
+                    code,
+                    format!("assay '{}': {error}", c.sample_id),
+                ));
+            }
         }
     }
     Ok(candidates.len())
