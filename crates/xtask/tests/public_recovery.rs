@@ -448,8 +448,12 @@ fn ownership_context_matches_exact_subject_table_and_column() {
 fn barrick_recovery_requires_the_pinned_training_document_and_page() {
     let (mut profile, mut transcript, _) = fixture();
     profile.issuer = "barrick".into();
+    let aif_file = "Barrick_AIF_2025.pdf";
+    let alternative_aif = profile.documents[0].file.clone();
+    profile.documents[0].file = aif_file.into();
     profile.documents[0].kind = "aif".into();
     profile.documents[0].pages = 39;
+    transcript.documents[0].file = aif_file.into();
     transcript.documents[0].kind = "aif".into();
     let ownership = transcript
         .agreement
@@ -457,6 +461,7 @@ fn barrick_recovery_requires_the_pinned_training_document_and_page() {
         .iter_mut()
         .find(|row| row.quantity == recovery::OWNERSHIP_QUANTITY)
         .expect("ownership reading");
+    ownership.locator.doc = aif_file.into();
     ownership.locator.page = 38;
     ownership.locator.table = "Copper Mineral Reserves".into();
     ownership.locator.row = "Lumwana surface (100%)".into();
@@ -472,11 +477,7 @@ fn barrick_recovery_requires_the_pinned_training_document_and_page() {
     checked_deck.kind = "investor_deck".into();
     transcript.documents.push(checked_deck);
 
-    for (file, page) in [
-        ("Synthetic_Recovery.pdf", 39),
-        (deck_file, 38),
-        (deck_file, 39),
-    ] {
+    for (file, page) in [(aif_file, 39), (deck_file, 38), (deck_file, 39)] {
         for reading in &mut transcript.agreement.accepted {
             if reading.quantity != recovery::OWNERSHIP_QUANTITY {
                 reading.locator.doc = file.into();
@@ -493,6 +494,27 @@ fn barrick_recovery_requires_the_pinned_training_document_and_page() {
             assert!(refusal.what.contains("Lumwana_Site_Visit_25092025.pdf:p39"));
         }
     }
+
+    let mut other = profile.documents[0].clone();
+    other.file.clone_from(&alternative_aif);
+    other.sha256 = fmine_core::hash::sha256(b"invented alternate AIF").to_hex();
+    let mut checked_other = transcript.documents[0].clone();
+    checked_other.file.clone_from(&other.file);
+    checked_other.sha256.clone_from(&other.sha256);
+    let ownership = transcript
+        .agreement
+        .accepted
+        .iter_mut()
+        .find(|row| row.quantity == recovery::OWNERSHIP_QUANTITY)
+        .expect("ownership reading");
+    ownership.locator.doc.clone_from(&other.file);
+    ownership.doc_sha256.clone_from(&other.sha256);
+    profile.documents.push(other);
+    transcript.documents.push(checked_other);
+    let refusal = recovery::assess(&profile, Some(&transcript), &[])
+        .expect_err("Barrick ownership requires its named filing");
+    assert_eq!(refusal.code, "FMINE-REF-208");
+    assert!(refusal.what.contains(aif_file));
 }
 
 #[test]
@@ -570,10 +592,11 @@ fn inherited_quantified_uu_survives_model_and_json() {
 }
 
 const INSPECTION_ISSUER: &str = "invented_recovery";
+const INSPECTION_PDF: &str = "Synthetic_Recovery.pdf";
 
 /// Registered public-source adapter over invented evidence. The reserved `synthetic` issuer deliberately
 /// marks workbook values Unknown, so it cannot exercise positive operating-model projection admission.
-fn inspection_workspace() -> PathBuf {
+fn inspection_workspace(doc: &str) -> PathBuf {
     use fmine_io::xlsx::{MinimalCell, MinimalSheet, MinimalStyles, build_minimal_xlsx_styled};
     // The clock alone is not unique: macOS reports it in microseconds, so two tests starting together shared a
     // root, and one test's tampered document reached the other.
@@ -620,7 +643,6 @@ fn inspection_workspace() -> PathBuf {
     );
     let file = "Synthetic_Recovery_Stats.xlsx";
     std::fs::write(root.join("corpus").join(file), &workbook).expect("workbook");
-    let doc = "Synthetic_Recovery.pdf";
     let doc_bytes =
         b"Invented annual recovery history and full-site ownership context, not a public document.";
     let sha = fmine_core::hash::sha256(doc_bytes).to_hex();
@@ -664,8 +686,41 @@ fn inspection_workspace() -> PathBuf {
 }
 
 #[test]
+fn recovery_preserves_page_citations_when_pdf_filename_is_escaped() {
+    let doc = "Synthetic_Recovery_100%.pdf";
+    let root = inspection_workspace(doc);
+    let report =
+        recovery::run_public(&root, INSPECTION_ISSUER, None).expect("source-bound recovery");
+    assert!(report.quarters[0].outcome.is_ok());
+    let [ownership] = report.ownership.anchors.as_slice() else {
+        panic!("the ownership Claim should cite exactly one PDF location");
+    };
+    assert_eq!(ownership.artifact_path, doc);
+    assert_eq!(
+        ownership.locator,
+        "p38:Copper Mineral Reserves:Lumwana surface (100%25)/Based on attributable tonnes"
+    );
+    assert!(report.training[0].head.anchors.iter().any(|source| {
+        source.artifact_path == doc
+            && source.locator.starts_with("p1:")
+            && source.locator.ends_with(":2013/Head Grade (%25 Cu)")
+    }));
+
+    let payload = fmine_io::omf::json::parse(report.to_json().as_bytes()).expect("payload JSON");
+    let source = payload.get("ownership_source").expect("ownership reading");
+    let cited = source.get("at").expect("printed ownership location");
+    let ownership_inputs = payload
+        .get("ownership_claim")
+        .and_then(|claim| claim.get("value"))
+        .and_then(|value| value.get("in"))
+        .and_then(fmine_io::omf::json::Json::as_array)
+        .expect("ownership derivation sources");
+    assert_eq!(ownership_inputs, std::slice::from_ref(cited));
+}
+
+#[test]
 fn recovery_refuses_pending_competing_or_ownership_readings() {
-    let root = inspection_workspace();
+    let root = inspection_workspace(INSPECTION_PDF);
     let args = ["recovery", "gap", "--issuer", INSPECTION_ISSUER].map(str::to_owned);
     let baseline = fmine_cli::invoke(&args, &root).0;
     assert_eq!(baseline.exit_code, 0, "{}", baseline.to_json());
@@ -726,7 +781,7 @@ fn recovery_refuses_pending_competing_or_ownership_readings() {
 
 #[test]
 fn recovery_command_checks_only_selected_pdf_evidence() {
-    let root = inspection_workspace();
+    let root = inspection_workspace(INSPECTION_PDF);
     let args = ["recovery", "gap", "--issuer", INSPECTION_ISSUER].map(str::to_owned);
     let baseline = fmine_cli::invoke(&args, &root).0;
     assert_eq!(baseline.exit_code, 0, "{}", baseline.to_json());
@@ -860,7 +915,7 @@ fn inspection_body(json: &str) -> Vec<u8> {
 #[test]
 fn recovery_claim_inspection_resolves_every_category_and_transitive_sources() {
     use fmine_core::id::{ObjectId, PrefixKind};
-    let root = inspection_workspace();
+    let root = inspection_workspace(INSPECTION_PDF);
     let profile = fmine_public::load_issuer_profile(&root, INSPECTION_ISSUER).expect("profile");
     let source_report =
         fmine_public::run_public_assurance(&profile, &root).expect("verified report");
@@ -1019,7 +1074,7 @@ fn recovery_claim_inspection_resolves_every_category_and_transitive_sources() {
 
 #[test]
 fn recovery_claim_inspection_refuses_changed_or_missing_registered_evidence() {
-    let root = inspection_workspace();
+    let root = inspection_workspace(INSPECTION_PDF);
     let profile = fmine_public::load_issuer_profile(&root, INSPECTION_ISSUER).expect("profile");
     let report = fmine_public::run_public_assurance(&profile, &root).expect("source report");
     let id = report.recovery.expect("recovery").fit.claim_id.to_string();

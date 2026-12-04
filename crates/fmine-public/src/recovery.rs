@@ -14,7 +14,7 @@ use fmine_metrics::recovery::{
     Quantity, QuantityKind, SquareRoot, TrainingRow,
 };
 use fmine_numerics::exact_feas::{Convention, Rat};
-use fmine_registry::transcriptions::{Accepted, Decimal, Token, parse_token};
+use fmine_registry::transcriptions::{Accepted, Decimal, Locator, Token, parse_token};
 
 use crate::key::{self, KeyedCell, OwnershipBasis, PeriodKind, PublicValue, Scope};
 use crate::sources::{IssuerProfile, SourceKind};
@@ -29,6 +29,7 @@ const SUBJECT: &str = "Lumwana";
 // FACT (E566): the pinned Barrick presentation prints the training table at PDF page 39.
 const BARRICK_TRAINING_DOC: &str = "Lumwana_Site_Visit_25092025.pdf";
 const BARRICK_TRAINING_PAGE: u64 = 39;
+const BARRICK_OWNERSHIP_DOC: &str = "Barrick_AIF_2025.pdf";
 type Result<T> = std::result::Result<T, Refusal>;
 
 #[derive(Debug, Clone)]
@@ -190,13 +191,15 @@ fn accepted<'a>(
 }
 
 fn anchor(a: &Accepted) -> Result<SourceAnchor> {
+    let locator = a.locator.to_string();
+    // The locator escapes colons in the filename, so the first literal colon separates the source and page.
+    let (_, in_document) = locator
+        .split_once(':')
+        .ok_or_else(|| source_error("transcription citation has no document separator"))?;
     Ok(SourceAnchor::new(
         &a.locator.doc,
         sha_bytes(&a.doc_sha256)?,
-        a.locator
-            .to_string()
-            .strip_prefix(&format!("{}:", a.locator.doc))
-            .unwrap_or_default(),
+        in_document,
     ))
 }
 
@@ -617,6 +620,11 @@ pub fn assess(
     }
     let synthetic = profile.issuer == crate::synthetic::SYNTHETIC_ISSUER;
     let ownership_source = accepted(profile, report, OWNERSHIP_QUANTITY)?.clone();
+    if profile.issuer == "barrick" && ownership_source.locator.doc != BARRICK_OWNERSHIP_DOC {
+        return Err(source_error(format!(
+            "ownership context must cite {BARRICK_OWNERSHIP_DOC}"
+        )));
+    }
     if !synthetic
         && !profile
             .documents
@@ -760,11 +768,17 @@ fn validate_through(through: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-fn locations<T>(claim: &Claim<T>) -> Vec<String> {
+fn locations<T>(claim: &Claim<T>, documents: &[CheckedDocument]) -> Vec<String> {
     claim
         .anchors
         .iter()
-        .map(|a| format!("{}:{}", a.artifact_path, a.locator))
+        .map(|a| {
+            if documents.iter().any(|d| d.file == a.artifact_path) {
+                Locator::format_citation(&a.artifact_path, &a.locator)
+            } else {
+                format!("{}:{}", a.artifact_path, a.locator)
+            }
+        })
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect()
@@ -805,7 +819,7 @@ fn sqrt_json(s: SquareRoot, rule: &str, inputs: &[String]) -> String {
     )
 }
 
-fn claim_fields<T>(c: &Claim<T>, calibration: &str) -> String {
+fn claim_fields<T>(c: &Claim<T>, calibration: &str, inputs: &[String]) -> String {
     let confidentiality = if c.confidentiality().is_public() {
         "public".into()
     } else {
@@ -829,10 +843,9 @@ fn claim_fields<T>(c: &Claim<T>, calibration: &str) -> String {
         .iter()
         .map(ToString::to_string)
         .collect::<Vec<_>>();
-    let inputs = locations(c);
     let uu = c.uu_terms.iter().map(|u| {
         let downside = if u.downside_exposure_usd_m.is_finite() && u.downside_exposure_usd_m != 0.0 {
-            format!("\"monetary_downside\":\"source_estimate\",\"downside_exposure_usd_m\":{{\"v\":{},\"rule\":\"recovery.inherited_uu\",\"rules_version\":{},\"in\":[{}]}}", u.downside_exposure_usd_m, js(RULES_VERSION), strings(&inputs))
+            format!("\"monetary_downside\":\"source_estimate\",\"downside_exposure_usd_m\":{{\"v\":{},\"rule\":\"recovery.inherited_uu\",\"rules_version\":{},\"in\":[{}]}}", u.downside_exposure_usd_m, js(RULES_VERSION), strings(inputs))
         } else {
             "\"monetary_downside\":\"unquantified\"".into()
         };
@@ -862,7 +875,7 @@ fn ownership_json(ownership: Ownership, inputs: &[String]) -> String {
     }
 }
 
-fn quantity_json(c: &Claim<Quantity>) -> String {
+fn quantity_json(c: &Claim<Quantity>, documents: &[CheckedDocument]) -> String {
     let q = &c.value;
     let (kind, unit) = match q.kind {
         QuantityKind::HeadGradePercent => ("head_grade_percent", "wt_pct"),
@@ -870,11 +883,11 @@ fn quantity_json(c: &Claim<Quantity>) -> String {
         QuantityKind::ProcessedKt => ("processed_kt", "kt"),
         QuantityKind::CopperProducedKt => ("copper_produced_kt", "kt"),
     };
-    let inputs = locations(c);
+    let inputs = locations(c, documents);
     let ownership = ownership_json(q.ownership, &inputs);
     format!(
         "{{{},\"subject\":{},\"period\":{{\"year\":{},\"first_month\":{},\"last_month\":{}}},\"quantity_kind\":{},\"unit\":{},\"ownership_basis\":{ownership},\"value\":{}}}",
-        claim_fields(c, "source_interpretation"),
+        claim_fields(c, "source_interpretation", &inputs),
         js(&q.subject),
         js(&q.period.year.to_string()),
         js(&q.period.first_month.to_string()),
@@ -906,12 +919,12 @@ fn transcription_json(a: &Accepted) -> String {
     )
 }
 
-fn projection_json(c: &Claim<ModelProjection>) -> String {
+fn projection_json(c: &Claim<ModelProjection>, documents: &[CheckedDocument]) -> String {
     let p = &c.value;
-    let inputs = locations(c);
+    let inputs = locations(c, documents);
     format!(
         "{{{},\"ownership_basis\":{},\"expected_recovery_percent\":{},\"gap_pp\":{},\"copper_difference_kt\":{},\"fraction_of_reported_output\":{}}}",
-        claim_fields(c, "uncalibrated_descriptive_model"),
+        claim_fields(c, "uncalibrated_descriptive_model", &inputs),
         ownership_json(p.ownership, &inputs),
         estimate_json(
             p.expected_recovery_percent,
@@ -989,12 +1002,12 @@ impl RecoveryReport {
     #[must_use]
     pub fn to_json(&self) -> String {
         let f = &self.fit.value;
-        let inputs = locations(&self.fit);
+        let inputs = locations(&self.fit, &self.documents);
         let fit = format!(
             "{{{},\"ownership_basis\":{},\"training_years\":[{}],\"mean_head_percent\":{},\"constant_tails_percent\":{},\"intercept_percent\":{},\"slope\":{},\
             \"residual_sample_variance_at_printed\":{},\"residual_sample_sd_at_printed\":{},\"residual_sample_divisor\":{},\
             \"regression_error_variance_at_printed\":{},\"regression_error_sd_at_printed\":{},\"regression_error_divisor\":{}}}",
-            claim_fields(&self.fit, "uncalibrated_descriptive_model"),
+            claim_fields(&self.fit, "uncalibrated_descriptive_model", &inputs),
             ownership_json(f.ownership, &inputs),
             strings(
                 &f.training_years
@@ -1039,10 +1052,10 @@ impl RecoveryReport {
         );
         let quarters = self.quarters.iter().map(|q| {
             let source_claims = q.inputs.iter().map(KeyedCell::to_json).collect::<Vec<_>>().join(",");
-            let operating_claims = q.operating.as_ref().map(|row| [&row.head, &row.recovery, &row.processed, &row.produced].into_iter().map(quantity_json).collect::<Vec<_>>().join(",")).unwrap_or_default();
+            let operating_claims = q.operating.as_ref().map(|row| [&row.head, &row.recovery, &row.processed, &row.produced].into_iter().map(|claim| quantity_json(claim, &self.documents)).collect::<Vec<_>>().join(",")).unwrap_or_default();
             let outcome = match &q.outcome {
                 Ok(p) => format!("\"status\":\"ok\",\"constant_tails\":{},\"grade_dependent_tails\":{}",
-                    projection_json(&p.constant_tails), projection_json(&p.grade_dependent_tails)),
+                    projection_json(&p.constant_tails, &self.documents), projection_json(&p.grade_dependent_tails, &self.documents)),
                 Err(r) => format!("\"status\":\"refused\",\"refusal\":{{\"code\":{},\"what\":{},\"fix\":{}}}", js(r.code), js(&r.what), js(r.fix)),
             };
             format!("{{\"quarter\":{},\"first_registered_release\":{},\"comparative_at_first_registration\":{},\"ownership_interpretation\":\"100% full site, independently cited; source keys preserved\",\"source_claims\":[{source_claims}],\"operating_claims\":[{operating_claims}],{outcome}}}",
@@ -1058,16 +1071,17 @@ impl RecoveryReport {
             .training
             .iter()
             .flat_map(|row| [&row.head, &row.recovery])
-            .map(quantity_json)
+            .map(|claim| quantity_json(claim, &self.documents))
             .collect::<Vec<_>>()
             .join(",");
+        let ownership_inputs = locations(&self.ownership, &self.documents);
         let ownership_claim = format!(
             "{{{},\"unit\":\"percent\",\"interpretation\":\"exact full-site ownership context, not a rounded operating measurement\",\"value\":{}}}",
-            claim_fields(&self.ownership, "source_assertion"),
+            claim_fields(&self.ownership, "source_assertion", &ownership_inputs),
             rational(
                 self.ownership.value,
                 "recovery.ownership_interpretation",
-                &locations(&self.ownership)
+                &ownership_inputs
             )
         );
         let documents = self

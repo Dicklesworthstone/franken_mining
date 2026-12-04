@@ -567,8 +567,9 @@ The public lane of M0 (`fmine assure public`).
   `fmine.recovery.gap.v1`, binding the accepted source rows, fit, selected quarterly source Claims, results
   and refusal codes with its own digest. The existing identity/waterfall state root is unchanged.
   The payload defines the ownership, annual and converted operating parent Claims with exact quantities,
-  rounding bounds, parents and source anchors, alongside the unchanged raw workbook Claims. Inherited
-  quantified UU exposures retain their cited values; the model's own unquantified term remains explicit.
+  rounding bounds, parents and source anchors, alongside the unchanged raw workbook Claims. PDF links in
+  derived values use the same escaped citation as the transcribed row. Inherited quantified UU exposures
+  retain their cited values; the model's own unquantified term remains explicit.
   - `assess` returns no section when no recovery inputs are registered. Once registration is started,
     incomplete or conflicting historical/ownership evidence refuses explicitly. A recovery reading at
     a pending locator cannot be ignored when another locator already has agreement. Valid training with
@@ -589,7 +590,7 @@ The public lane of M0 (`fmine assure public`).
     `Head Grade (% Cu)` and `Recovery (%)`, respectively. The Barrick adapter requires these fields to cite
     PDF page 39 of `Lumwana_Site_Visit_25092025.pdf`, with each printed token and its precision preserved.
   - `recovery_lumwana_ownership_pct` uses unit `percent`, basis `100%` and period `2025FY`, citing the
-    `Copper Mineral Reserves` table on the checked AIF's PDF page 38 (printed page 37), row
+    `Copper Mineral Reserves` table on PDF page 38 (printed page 37) of the checked `Barrick_AIF_2025.pdf`, row
     `Lumwana surface (100%)`, column `Based on attributable tonnes`. Every accepted field needs two distinct
     agreeing reader roles, a complete page/table/row/column locator and the registered PDF SHA-256.
     PDF bytes and real historical row values remain local and ignored under OPEN-R7-1; source URLs,
