@@ -169,9 +169,13 @@ The Pushback optimisation crate. Five solver slices, four readers and an LP brid
 - DESIGN (BD-252/253, plan §15.6): `toposort::pcpsp::fractional::joint::insert` admits complete unmined
   blocks using the same exact two-destination fraction interval, including from an empty incumbent.
   When a round finds no one- or two-destination insertion, it also tries triples. Each resource row
-  bounds the third share using its lower use of the other two routes. At up to 101 native grid points
-  across the intersected interval, the exact pair interval determines the remaining shares. Wide
-  intervals are sampled and feasible three-way allocations may be missed.
+  bounds the third share using its lower use of the other two routes. Before sampling, up to 256 pairs
+  of resource and positive-share boundaries supply exact intersections. Each intersection's adjacent
+  integer third shares pass the full exact pair reducer; no continuous answer is rounded into feasibility.
+  Row gcd normalization limits intermediate growth; an unrepresentable optional intersection is skipped.
+  At up to 101 native grid points across the interval, the existing pair reducer also checks sampled
+  shares. These bounded candidates can find narrow feasible blends missed by sampling alone, but do not
+  guarantee discovery of every feasible integer allocation or a global optimum.
   All non-self predecessors must already be mined no later than the proposed period; both signed
   row bounds and the declared decimal lattice are enforced. Existing assignments remain unchanged.
   Only strict positive discounted gains enter, with deterministic block/period/pair order. Each pass

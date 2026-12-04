@@ -9,6 +9,8 @@
 //! it does not certify the full joint scheduling optimum. A separate insertion
 //! pass admits previously unmined blocks while preserving every existing assignment.
 
+use std::collections::BTreeSet;
+
 use fmine_evidence::Refusal;
 
 use super::super::{PcpspModel, candidate};
@@ -19,6 +21,9 @@ pub const WORK: usize = 262_144;
 
 /// At most this many intervals between sampled third-route shares.
 const THIRD_SHARE_INTERVALS: i128 = 100;
+
+/// Optional geometry remains bounded independently of the legacy share samples.
+const THIRD_VERTEX_PAIRS: usize = 256;
 
 /// Exact objective numerators and actual work for the joint neighborhood.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -430,10 +435,15 @@ fn improve_bounded(
 /// by the proposed period (a self arc is harmless). Every period and destination
 /// pair is considered in ID order, and only a strict positive exact gain is
 /// retained. Equal gains keep the first proposal. If pair insertion stalls,
-/// the same round tries three destinations. For each triple, the last
-/// destination's necessary share interval is sampled at up to 101 grid points
-/// (including endpoints). The other two shares are optimized exactly for each
-/// sample. Later rounds may revisit blocks unlocked by an earlier insertion.
+/// the same round tries three destinations. It first proposes adjacent grid
+/// shares at up to 256 intersections of distinct resource/positivity boundaries,
+/// then samples the last destination's necessary share interval at up to 101
+/// grid points (including endpoints). The other two shares are optimized exactly
+/// for every proposal; no rounded intersection is accepted without checking all
+/// rows. Optional intersections whose arithmetic cannot fit i128 are skipped.
+/// The legacy sample work is reserved before geometric proposals, and these
+/// bounded proposals do not solve the entire two-dimensional integer problem.
+/// Later rounds may revisit blocks unlocked by an earlier insertion.
 /// Nontrivial precedence cycles, loss-making prerequisites and coordinated
 /// block insertion are outside this neighborhood.
 ///
@@ -452,6 +462,43 @@ pub fn insert(
     rounds: usize,
 ) -> Result<Inserted, Refusal> {
     insert_bounded(model, original, factors, rounds, WORK)
+}
+
+fn reduced_boundary(row: [i128; 3]) -> [i128; 3] {
+    let mut divisor = 0_u128;
+    for coordinate in row {
+        let mut other = coordinate.unsigned_abs();
+        while other != 0 {
+            let remainder = divisor % other;
+            divisor = other;
+            other = remainder;
+        }
+    }
+    match i128::try_from(divisor) {
+        Ok(divisor) if divisor > 1 => row.map(|coordinate| coordinate / divisor),
+        _ => row,
+    }
+}
+
+/// For a*y+b*z=c and d*y+e*z=f, propose floor/ceil of z on the integer share
+/// grid. These are hints only: parallel lines and unrepresentable intermediate
+/// products yield no proposal, leaving the checked sampled fallback available.
+fn intersection_shares(first: [i128; 3], second: [i128; 3]) -> Option<[i128; 2]> {
+    let [a, b, c] = reduced_boundary(first);
+    let [d, e, f] = reduced_boundary(second);
+    let mut denominator = a.checked_mul(e)?.checked_sub(d.checked_mul(b)?)?;
+    let mut numerator = a.checked_mul(f)?.checked_sub(d.checked_mul(c)?)?;
+    if denominator < 0 {
+        denominator = denominator.checked_neg()?;
+        numerator = numerator.checked_neg()?;
+    }
+    let lower = numerator.checked_div_euclid(denominator)?;
+    let upper = if numerator.checked_rem_euclid(denominator)? == 0 {
+        lower
+    } else {
+        lower.checked_add(1)?
+    };
+    Some([lower, upper])
 }
 
 fn three_destination_trials(
@@ -483,12 +530,64 @@ fn three_destination_trials(
                     }
                 }
                 let steps = (hi - lo).min(THIRD_SHARE_INTERVALS);
-                for step in 0..=steps {
-                    if !search.charge(budget, 3 * room.len() + 1) {
+                let trial_work = 3 * room.len() + 1;
+                // Optional geometry cannot spend the work needed by the original
+                // sampler. A private limit never marks global work exhaustion.
+                let sample_work = (steps as usize + 1).saturating_mul(trial_work);
+                let geometry_budget = budget.saturating_sub(sample_work);
+                let mut proposals = BTreeSet::new();
+                let setup_work = room.len().saturating_add(3);
+                if setup_work <= geometry_budget.saturating_sub(search.work) {
+                    if !search.charge(budget, setup_work) {
                         return Ok(());
                     }
+                    let mut boundaries = Vec::with_capacity(room.len() + 3);
+                    let mut distinct = BTreeSet::new();
+                    for (row, &room) in model.uses.iter().zip(room) {
+                        let base = i128::from(row[start + left]);
+                        if let Some(rhs) = base.checked_mul(scale).and_then(|v| room.checked_sub(v))
+                        {
+                            let boundary = reduced_boundary([
+                                i128::from(row[start + right]) - base,
+                                i128::from(row[start + third]) - base,
+                                rhs,
+                            ]);
+                            if distinct.insert(boundary) {
+                                boundaries.push(boundary);
+                            }
+                        }
+                    }
+                    for boundary in [[-1, 0, -1], [0, -1, -1], [1, 1, scale - 1]] {
+                        if distinct.insert(boundary) {
+                            boundaries.push(boundary);
+                        }
+                    }
+                    let mut pairs = 0;
+                    'vertices: for (i, &first) in boundaries.iter().enumerate() {
+                        for &second in &boundaries[i + 1..] {
+                            if pairs == THIRD_VERTEX_PAIRS || search.work >= geometry_budget {
+                                break 'vertices;
+                            }
+                            if !search.charge(budget, 1) {
+                                return Ok(());
+                            }
+                            pairs += 1;
+                            if let Some(shares) = intersection_shares(first, second) {
+                                proposals
+                                    .extend(shares.into_iter().filter(|&z| lo <= z && z <= hi));
+                            }
+                        }
+                    }
+                }
+                let mut tried = BTreeSet::new();
+                let mut try_share = |z, search: &mut InsertionSearch| -> Result<bool, Refusal> {
+                    if !tried.insert(z) {
+                        return Ok(true);
+                    }
+                    if !search.charge(budget, trial_work) {
+                        return Ok(false);
+                    }
                     search.trials += 1;
-                    let z = lo + (hi - lo) * step / steps.max(1);
                     for ((out, &room), row) in pair_room.iter_mut().zip(room).zip(&model.uses) {
                         *out = room
                             .checked_sub(i128::from(row[start + third]) * z)
@@ -497,6 +596,21 @@ fn three_destination_trials(
                     if let Some(x) = fraction(model, block, left, right, &pair_room, scale - z, 1)?
                     {
                         consider(&[(left, scale - z - x), (right, x), (third, z)])?;
+                    }
+                    Ok(true)
+                };
+                for z in proposals {
+                    if trial_work > geometry_budget.saturating_sub(search.work) {
+                        break;
+                    }
+                    if !try_share(z, search)? {
+                        return Ok(());
+                    }
+                }
+                for step in 0..=steps {
+                    let z = lo + (hi - lo) * step / steps.max(1);
+                    if !try_share(z, search)? {
+                        return Ok(());
                     }
                 }
             }

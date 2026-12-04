@@ -2057,9 +2057,13 @@ declared decimal grid is not rounded into feasibility. The search uses `--rounds
 work-unit limit. `--rounds 0` disables it. `fractional_insertion_search` reports the seed, inserted count,
 three-destination insertions, exact values and consumed work. Run the same command with
 `--pcpsp tests/planning/three_route_split.pcpsp` for a synthetic **20/30/50** insertion worth **23**
-that needs all three routes. For each triple, the search samples at most 101 representable shares of
-the last destination and finds the exact best pair for each sample. On finer grids, it may miss
-feasible allocations. Nontrivial cycles, loss-making prerequisite bundles, simultaneous insertions and
+that needs all three routes. For each triple, the search first checks exact intersections from at most
+256 pairs of resource and positive-share boundaries. The adjacent representable shares are checked
+against every signed constraint. This finds narrow mixtures that a regular sample can miss; the
+independent synthetic oracle includes the unique **12.3456% / 23.4567% / 64.1977%** blend. The existing
+101-share sampling pass remains as a fallback. Optional intersections outside checked integer arithmetic
+are skipped. Bounded candidate discovery can still miss feasible allocations; it does not establish
+global optimality. Nontrivial cycles, loss-making prerequisite bundles, simultaneous insertions and
 allocations across four or more destinations remain outside this bounded search. Final feasibility and
 the full-model upper bound are independently recomputed.
 

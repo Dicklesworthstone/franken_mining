@@ -902,6 +902,11 @@ The `fmine` binary and library surface (`WP-06`, `BD-111`–`BD-117`, `BD-071`).
     exact before/after value and work counters, with that origin selected only on a strict gain. The
     original external candidate assessment remains unchanged. A bounded insertion pass then admits
     complete predecessor-ready blocks using one or two destinations, even from an empty schedule.
+    When those insertions stall, three-route trials include exact resource/positive-share boundary
+    intersections before the existing bounded sampling pass. Adjacent grid shares still pass every
+    signed row; optional arithmetic overflow skips a candidate and supplies no infeasibility claim.
+    The independent CLI oracle checks a uniquely feasible six-decimal blend and rejects its rounded
+    five-decimal counterpart. Boundary-pair and global work limits keep this a bounded search.
     It preserves existing assignments, checks exact signed resource rows on the declared share grid,
     and accepts only strict positive gains. `fractional_insertion_search` retains seed, exact values,
     inserted count and work counters; a strict gain selects `fractional_insertion`. This pass has its
