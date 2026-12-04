@@ -575,18 +575,27 @@ pub fn assess(
     let Some(report) = transcription else {
         return Ok(None);
     };
-    let active = report
-        .agreement
+    let agreement = &report.agreement;
+    let pending = agreement.single_reader.iter().find(|(locator, _)| {
+        agreement
+            .rejected_quantities
+            .get(locator)
+            .filter(|quantities| !quantities.is_empty())
+            .map_or_else(
+                || locator.table == TRAINING_TABLE,
+                |quantities| {
+                    quantities
+                        .iter()
+                        .any(|quantity| quantity.starts_with(PREFIX))
+                },
+            )
+    });
+    let active = agreement
         .accepted
         .iter()
         .any(|a| a.quantity.starts_with(PREFIX))
-        || report
-            .agreement
-            .single_reader
-            .iter()
-            .any(|(l, _)| l.table == TRAINING_TABLE)
-        || report
-            .agreement
+        || pending.is_some()
+        || agreement
             .disagreements
             .iter()
             .any(|d| d.locator.table == TRAINING_TABLE);
@@ -594,10 +603,16 @@ pub fn assess(
         return Ok(None);
     }
     validate_through(profile.through.as_deref())?;
-    if !report.agreement.is_consistent() {
+    if !agreement.is_consistent() {
         return Err(refuse(
             RefusalCode::NotObservable202,
             "transcription readers disagree",
+        ));
+    }
+    if let Some((locator, reader)) = pending {
+        return Err(refuse(
+            RefusalCode::NotObservable202,
+            format!("recovery reading at {locator} by {reader} needs a second agreeing reader"),
         ));
     }
     let synthetic = profile.issuer == crate::synthetic::SYNTHETIC_ISSUER;

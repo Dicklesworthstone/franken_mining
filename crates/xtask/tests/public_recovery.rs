@@ -664,6 +664,67 @@ fn inspection_workspace() -> PathBuf {
 }
 
 #[test]
+fn recovery_refuses_pending_competing_or_ownership_readings() {
+    let root = inspection_workspace();
+    let args = ["recovery", "gap", "--issuer", INSPECTION_ISSUER].map(str::to_owned);
+    let baseline = fmine_cli::invoke(&args, &root).0;
+    assert_eq!(baseline.exit_code, 0, "{}", baseline.to_json());
+    assert!(baseline.payload_json.contains("\"computed\":{\"v\":1,"));
+
+    let registry = root.join(format!(
+        "registries/transcriptions/{INSPECTION_ISSUER}.toml"
+    ));
+    let entries = std::fs::read_to_string(&registry).expect("two-reader registry");
+    let entry = |quantity: &str| {
+        entries
+            .split("\n[[entry]]\n")
+            .find(|entry| {
+                entry.contains(&format!("quantity = \"{quantity}\""))
+                    && entry.contains("reader = \"synthetic-reader-a\"")
+            })
+            .expect("fixture quantity")
+    };
+    let quantity = "recovery_lumwana_2013_head_grade_pct";
+    let competing = entry(quantity)
+        .replace("row = \"2013\"", "row = \"2013 alternate\"")
+        .replace("synthetic-reader-a", "synthetic-reader-c");
+    let unrelated = competing.replace(quantity, "unrelated_grade");
+    std::fs::write(&registry, format!("{entries}\n[[entry]]\n{unrelated}"))
+        .expect("unrelated pending reading");
+    assert_eq!(
+        fmine_cli::invoke(&args, &root).0.to_json(),
+        baseline.to_json()
+    );
+
+    let header = entries
+        .split("\n[[entry]]\n")
+        .next()
+        .expect("registry header");
+    for (body, location, reader) in [
+        (
+            format!("{entries}\n[[entry]]\n{competing}"),
+            "2013 alternate",
+            "synthetic-reader-c",
+        ),
+        (
+            format!(
+                "{header}\n[[entry]]\n{}",
+                entry(recovery::OWNERSHIP_QUANTITY)
+            ),
+            "Lumwana surface (100%25)",
+            "synthetic-reader-a",
+        ),
+    ] {
+        std::fs::write(&registry, body).expect("pending recovery reading");
+        let report = fmine_cli::invoke(&args, &root).0;
+        let refusal = report.refusal.expect("recovery reading needs agreement");
+        assert_eq!(refusal.code, "FMINE-REF-202");
+        assert!(refusal.what.contains(location), "{}", refusal.what);
+        assert!(refusal.what.contains(reader), "{}", refusal.what);
+    }
+}
+
+#[test]
 fn recovery_command_checks_only_selected_pdf_evidence() {
     let root = inspection_workspace();
     let args = ["recovery", "gap", "--issuer", INSPECTION_ISSUER].map(str::to_owned);

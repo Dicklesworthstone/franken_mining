@@ -570,8 +570,9 @@ The public lane of M0 (`fmine assure public`).
   rounding bounds, parents and source anchors, alongside the unchanged raw workbook Claims. Inherited
   quantified UU exposures retain their cited values; the model's own unquantified term remains explicit.
   - `assess` returns no section when no recovery inputs are registered. Once registration is started,
-    incomplete or conflicting historical/ownership evidence refuses explicitly. Valid training with an
-    unusable operating quarter retains that quarter as a named refusal, with computed/refused counts.
+    incomplete or conflicting historical/ownership evidence refuses explicitly. A recovery reading at
+    a pending locator cannot be ignored when another locator already has agreement. Valid training with
+    an unusable operating quarter retains that quarter as a named refusal, with computed/refused counts.
   - `run_public(root, issuer, through)` reads hash-verified Mine Stats Claims and current verified model
     documents. Its optional `through` selects workbook releases only: this is a retrospective computation,
     not an historical as-of record or hindcast. The dedicated command requires model inputs; absence refuses
