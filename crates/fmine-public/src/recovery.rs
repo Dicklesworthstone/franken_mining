@@ -368,16 +368,19 @@ fn field(cell: &KeyedCell) -> Option<QuantityKind> {
     }
 }
 
-fn operating_claim(
-    profile: &IssuerProfile,
-    c: &KeyedCell,
-    kind: QuantityKind,
-    ownership: &Claim<Rat>,
-) -> Result<Claim<Quantity>> {
-    let (file, at) = c
-        .locator
-        .split_once(':')
-        .ok_or_else(|| source_error("invalid workbook locator"))?;
+fn workbook_file(c: &KeyedCell) -> Option<&str> {
+    let anchor = c.claim.anchors.first()?;
+    let file = Path::new(&anchor.artifact_path).file_name()?.to_str()?;
+    let at = c.locator.strip_prefix(file)?.strip_prefix(':')?;
+    (at == anchor.locator).then_some(file)
+}
+
+fn check_workbook_claim(profile: &IssuerProfile, c: &KeyedCell) -> Result<()> {
+    if !c.claim.confidentiality().is_public() {
+        return Err(source_error("nonpublic workbook Claim in recovery inputs"));
+    }
+    let file = workbook_file(c)
+        .ok_or_else(|| source_error(format!("{} has an invalid workbook locator", c.locator)))?;
     let v = &c.key.reporting_vintage;
     let sources: Vec<_> = profile
         .sources
@@ -393,25 +396,41 @@ fn operating_claim(
     if registered.kind != SourceKind::MineStats
         || registered.quarter != v.release
         || registered.sha256_hex != v.file_sha256
-        || c.claim.anchors.len() != 1
-        || !c.claim.anchors.iter().all(|a| {
-            a.artifact_path.rsplit('/').next() == Some(file)
-                && a.locator == at
-                && Digest32(a.artifact_sha256).to_hex() == registered.sha256_hex
-        })
+        || !matches!(c.claim.anchors.as_slice(), [anchor]
+            if Digest32(anchor.artifact_sha256).to_hex() == registered.sha256_hex)
     {
         return Err(refuse(
             RefusalCode::DigestMismatch505,
             format!("{} source identity differs", c.locator),
         ));
     }
-    if !c.claim.confidentiality().is_public()
-        || c.claim.support != SpatialSupport::PeriodAggregate
+    c.claim.check_id()?;
+    if c.claim.metric_key != c.key.line.label
+        || c.claim.value_tag() != key::canonical_value_tag(&c.key, &c.claim.value)
+    {
+        return Err(refuse(
+            RefusalCode::FrozenRecordMutation507,
+            format!(
+                "{} source key or value differs from its frozen Claim",
+                c.locator
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn operating_claim(
+    profile: &IssuerProfile,
+    c: &KeyedCell,
+    kind: QuantityKind,
+    ownership: &Claim<Rat>,
+) -> Result<Claim<Quantity>> {
+    if c.claim.support != SpatialSupport::PeriodAggregate
         || c.claim.stale
         || c.claim.calibration_failed
     {
         return Err(source_error(format!(
-            "{} is not a usable public period Claim",
+            "{} is not a usable period Claim",
             c.locator
         )));
     }
@@ -518,6 +537,14 @@ fn quarter(
         .map(|c| (*c).clone())
         .collect();
     inputs.sort_by(|a, b| (&a.key, &a.locator).cmp(&(&b.key, &b.locator)));
+    let mut source_refusal = None;
+    inputs.retain(|cell| match check_workbook_claim(profile, cell) {
+        Ok(()) => true,
+        Err(refusal) => {
+            source_refusal.get_or_insert(refusal);
+            false
+        }
+    });
     let mut operating = None;
     let outcome = (|| {
         if release < period.code() {
@@ -526,15 +553,15 @@ fn quarter(
                 "release predates the observed quarter",
             ));
         }
-        let files: BTreeSet<_> = selected
-            .iter()
-            .map(|c| c.locator.split_once(':').map(|(f, _)| f))
-            .collect();
+        let files: BTreeSet<_> = selected.iter().map(|c| workbook_file(c)).collect();
         if files.len() != 1 || files.contains(&None) {
             return Err(refuse(
                 RefusalCode::NotObservable202,
                 "ambiguous first-registered workbook",
             ));
+        }
+        if let Some(refusal) = source_refusal {
+            return Err(refusal);
         }
         let read = |kind| {
             let found: Vec<_> = inputs.iter().filter(|c| field(c) == Some(kind)).collect();
@@ -1293,7 +1320,7 @@ fn synthetic_inputs() -> Result<(IssuerProfile, TranscriptionReport, Vec<KeyedCe
         cell.claim = Claim::new(
             line,
             cell.claim.value.clone(),
-            &format!("invented-recovery|{at}|{text}"),
+            cell.claim.value_tag(),
             Representation::Deterministic,
             SpatialSupport::PeriodAggregate,
             cell.claim.additivity,

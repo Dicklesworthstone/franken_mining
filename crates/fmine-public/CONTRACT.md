@@ -570,6 +570,9 @@ The public lane of M0 (`fmine assure public`).
   rounding bounds, parents and source anchors, alongside the unchanged raw workbook Claims. PDF links in
   derived values use the same escaped citation as the transcribed row. Inherited quantified UU exposures
   retain their cited values; the model's own unquantified term remains explicit.
+  The adapter resolves workbook filenames from typed anchors and checks each selected Claim's identity against
+  its key, stored token and displayed value. Nonpublic or improperly bound cells refuse the quarter and their
+  Claims are excluded from its public output.
   - `assess` returns no section when no recovery inputs are registered. Once registration is started,
     incomplete or conflicting historical/ownership evidence refuses explicitly. A recovery reading at
     a pending locator cannot be ignored when another locator already has agreement. Valid training with

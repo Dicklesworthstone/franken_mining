@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use fmine_claim::{Claim, UuTerm};
+use fmine_claim::{Claim, Confidentiality, UuTerm};
 use fmine_evidence::{EvidenceClass, KnowledgeState};
 use fmine_numerics::exact_feas::Rat;
 use fmine_public::key::{KeyedCell, OwnershipBasis, PublicValue};
@@ -85,6 +85,26 @@ fn assessed(p: &IssuerProfile, t: &TranscriptionReport, cells: &[KeyedCell]) -> 
     recovery::assess(p, Some(t), cells)
         .expect("source adapter")
         .expect("active model")
+}
+
+fn reissue_fixture_cell(cell: &mut KeyedCell, value: PublicValue) {
+    let original = &cell.claim;
+    let tag = fmine_public::key::canonical_value_tag(&cell.key, &value);
+    cell.claim = Claim::new(
+        &original.metric_key,
+        value,
+        &tag,
+        original.representation.clone(),
+        original.support,
+        original.additivity,
+        original.evidence,
+        original.epistemic,
+        original.state,
+        original.confidentiality().clone(),
+        original.uu_terms.clone(),
+        original.parents.clone(),
+        original.anchors.clone(),
+    );
 }
 
 fn remember<T>(definitions: &mut BTreeMap<String, Vec<String>>, claim: &Claim<T>) {
@@ -344,6 +364,8 @@ fn quarterly_refusals_preserve_population_and_first_release() {
     assert!(refusal.what.contains("HeadGradePercent"));
     let mut wrong_unit = cells.clone();
     wrong_unit[head].key.unit = "g/t".into();
+    let grade = wrong_unit[head].claim.value.clone();
+    reissue_fixture_cell(&mut wrong_unit[head], grade);
     assert_eq!(
         assessed(&p, &t, &wrong_unit).quarters[0]
             .outcome
@@ -363,11 +385,14 @@ fn quarterly_refusals_preserve_population_and_first_release() {
         "FMINE-REF-505"
     );
     let mut zero = cells.clone();
-    zero[head].claim.value = PublicValue::Number {
-        stored: "0".into(),
-        displayed: Ok("0.00".into()),
-        under_status: None,
-    };
+    reissue_fixture_cell(
+        &mut zero[head],
+        PublicValue::Number {
+            stored: "0".into(),
+            displayed: Ok("0.00".into()),
+            under_status: None,
+        },
+    );
     assert_eq!(
         assessed(&p, &t, &zero).quarters[0]
             .outcome
@@ -377,6 +402,79 @@ fn quarterly_refusals_preserve_population_and_first_release() {
         "FMINE-REF-109"
     );
     assert_ne!(out.digest(), assessed(&p, &t, &cells).digest());
+}
+
+#[test]
+fn recovery_rejects_edits_to_the_workbook_claim_and_key() {
+    let (p, t, cells) = fixture();
+    assert!(assessed(&p, &t, &cells).quarters[0].outcome.is_ok());
+    let head = cells
+        .iter()
+        .position(|c| c.key.line.label.ends_with(":processed"))
+        .expect("head grade");
+    for (field, changed) in [
+        ("stored", "0.61"),
+        ("displayed", "0.63"),
+        ("occurrence", "1"),
+        ("metric", "different grade"),
+    ] {
+        let mut edited = cells.clone();
+        let cell = &mut edited[head];
+        let PublicValue::Number {
+            stored, displayed, ..
+        } = &mut cell.claim.value
+        else {
+            panic!("head grade fixture must be numeric");
+        };
+        match field {
+            "stored" => *stored = changed.into(),
+            "displayed" => *displayed = Ok(changed.into()),
+            "occurrence" => cell.key.line.occurrence = 1,
+            "metric" => cell.claim.metric_key = changed.into(),
+            _ => unreachable!(),
+        }
+        let report = assessed(&p, &t, &edited);
+        assert_eq!(report.quarters.len(), 1);
+        let quarter = &report.quarters[0];
+        assert_eq!(quarter.inputs.len(), 3);
+        assert!(
+            quarter.operating.is_none(),
+            "{field}: edited source yielded operating Claims"
+        );
+        let refusal = quarter.outcome.as_ref().expect_err("edited workbook Claim");
+        assert_eq!(refusal.code, "FMINE-REF-507", "{field}: {}", refusal.what);
+    }
+}
+
+#[test]
+fn recovery_keeps_nonpublic_workbook_claims_out_of_its_report() {
+    let (p, t, mut cells) = fixture();
+    let cell = cells
+        .iter_mut()
+        .find(|c| c.key.line.label.ends_with(":processed"))
+        .expect("head grade");
+    let internal = "0.734871234";
+    reissue_fixture_cell(
+        cell,
+        PublicValue::Number {
+            stored: internal.into(),
+            displayed: Ok(internal.into()),
+            under_status: None,
+        },
+    );
+    cell.claim.taint(&Confidentiality::internal());
+    let locator = cell.locator.clone();
+    let report = assessed(&p, &t, &cells);
+    let quarter = &report.quarters[0];
+    assert_eq!(quarter.inputs.len(), 3);
+    assert!(quarter.operating.is_none());
+    assert_eq!(
+        quarter.outcome.as_ref().expect_err("internal input").code,
+        "FMINE-REF-208"
+    );
+    let public = report.to_json();
+    assert!(!public.contains(internal));
+    assert!(!public.contains(&locator));
 }
 
 #[test]
@@ -593,10 +691,11 @@ fn inherited_quantified_uu_survives_model_and_json() {
 
 const INSPECTION_ISSUER: &str = "invented_recovery";
 const INSPECTION_PDF: &str = "Synthetic_Recovery.pdf";
+const INSPECTION_WORKBOOK: &str = "Synthetic_Recovery_Stats.xlsx";
 
 /// Registered public-source adapter over invented evidence. The reserved `synthetic` issuer deliberately
 /// marks workbook values Unknown, so it cannot exercise positive operating-model projection admission.
-fn inspection_workspace(doc: &str) -> PathBuf {
+fn inspection_workspace(doc: &str, file: &str) -> PathBuf {
     use fmine_io::xlsx::{MinimalCell, MinimalSheet, MinimalStyles, build_minimal_xlsx_styled};
     // The clock alone is not unique: macOS reports it in microseconds, so two tests starting together shared a
     // root, and one test's tampered document reached the other.
@@ -641,7 +740,6 @@ fn inspection_workspace(doc: &str) -> PathBuf {
             xfs: vec![2, 1],
         }),
     );
-    let file = "Synthetic_Recovery_Stats.xlsx";
     std::fs::write(root.join("corpus").join(file), &workbook).expect("workbook");
     let doc_bytes =
         b"Invented annual recovery history and full-site ownership context, not a public document.";
@@ -688,7 +786,7 @@ fn inspection_workspace(doc: &str) -> PathBuf {
 #[test]
 fn recovery_preserves_page_citations_when_pdf_filename_is_escaped() {
     let doc = "Synthetic_Recovery_100%.pdf";
-    let root = inspection_workspace(doc);
+    let root = inspection_workspace(doc, INSPECTION_WORKBOOK);
     let report =
         recovery::run_public(&root, INSPECTION_ISSUER, None).expect("source-bound recovery");
     assert!(report.quarters[0].outcome.is_ok());
@@ -718,9 +816,22 @@ fn recovery_preserves_page_citations_when_pdf_filename_is_escaped() {
     assert_eq!(ownership_inputs, std::slice::from_ref(cited));
 }
 
+#[cfg(unix)]
+#[test]
+fn recovery_reads_a_registered_workbook_with_a_colon_in_its_filename() {
+    let file = "Synthetic_Recovery:Stats.xlsx";
+    let root = inspection_workspace(INSPECTION_PDF, file);
+    let report = recovery::run_public(&root, INSPECTION_ISSUER, None).expect("recovery report");
+    assert_eq!(report.quarters.len(), 1);
+    let quarter = &report.quarters[0];
+    assert!(quarter.outcome.is_ok(), "{:?}", quarter.outcome);
+    assert_eq!(quarter.inputs.len(), 4);
+    assert!(quarter.inputs.iter().all(|c| c.locator.starts_with(file)));
+}
+
 #[test]
 fn recovery_refuses_pending_competing_or_ownership_readings() {
-    let root = inspection_workspace(INSPECTION_PDF);
+    let root = inspection_workspace(INSPECTION_PDF, INSPECTION_WORKBOOK);
     let args = ["recovery", "gap", "--issuer", INSPECTION_ISSUER].map(str::to_owned);
     let baseline = fmine_cli::invoke(&args, &root).0;
     assert_eq!(baseline.exit_code, 0, "{}", baseline.to_json());
@@ -781,7 +892,7 @@ fn recovery_refuses_pending_competing_or_ownership_readings() {
 
 #[test]
 fn recovery_command_checks_only_selected_pdf_evidence() {
-    let root = inspection_workspace(INSPECTION_PDF);
+    let root = inspection_workspace(INSPECTION_PDF, INSPECTION_WORKBOOK);
     let args = ["recovery", "gap", "--issuer", INSPECTION_ISSUER].map(str::to_owned);
     let baseline = fmine_cli::invoke(&args, &root).0;
     assert_eq!(baseline.exit_code, 0, "{}", baseline.to_json());
@@ -915,7 +1026,7 @@ fn inspection_body(json: &str) -> Vec<u8> {
 #[test]
 fn recovery_claim_inspection_resolves_every_category_and_transitive_sources() {
     use fmine_core::id::{ObjectId, PrefixKind};
-    let root = inspection_workspace(INSPECTION_PDF);
+    let root = inspection_workspace(INSPECTION_PDF, INSPECTION_WORKBOOK);
     let profile = fmine_public::load_issuer_profile(&root, INSPECTION_ISSUER).expect("profile");
     let source_report =
         fmine_public::run_public_assurance(&profile, &root).expect("verified report");
@@ -1074,7 +1185,7 @@ fn recovery_claim_inspection_resolves_every_category_and_transitive_sources() {
 
 #[test]
 fn recovery_claim_inspection_refuses_changed_or_missing_registered_evidence() {
-    let root = inspection_workspace(INSPECTION_PDF);
+    let root = inspection_workspace(INSPECTION_PDF, INSPECTION_WORKBOOK);
     let profile = fmine_public::load_issuer_profile(&root, INSPECTION_ISSUER).expect("profile");
     let report = fmine_public::run_public_assurance(&profile, &root).expect("source report");
     let id = report.recovery.expect("recovery").fit.claim_id.to_string();
