@@ -127,25 +127,6 @@ fn selected_readings(identity: &TableIdentity, readings: &[Accepted]) -> Vec<Acc
     selected
 }
 
-fn source_cell(
-    definition: &TableIdentity,
-    quantity: &str,
-    period: &str,
-    unit: &str,
-    readings: &[Accepted],
-    document: &DocumentRow,
-) -> Result<SourceCell, String> {
-    bind_reading(
-        &definition.doc,
-        quantity,
-        period,
-        unit,
-        &definition.basis,
-        readings,
-        document,
-    )
-}
-
 /// Shared source boundary for arithmetic and typed issuer reserve assertions. Bytes are checked by callers.
 pub(crate) fn bind_reading(
     doc: &str,
@@ -349,16 +330,18 @@ fn bind(
         .iter()
         .find(|d| d.file == definition.doc)
         .ok_or_else(|| "document is not registered".to_string())?;
-    let total = source_cell(
-        definition,
+    let total = bind_reading(
+        &definition.doc,
         &definition.total,
         &definition.total_period,
         &definition.unit,
+        &definition.basis,
         readings,
         document,
     )?;
     let mut sources = vec![total];
     let mut terms = Vec::new();
+    let ex_ad_basis = format!("{}_ex_ad", definition.basis);
     for term in &definition.terms {
         let unit = match (
             &definition.replacement,
@@ -374,11 +357,17 @@ fn bind(
             (_, _, Some(_), TermRole::Tonnage) => ContainedMetal::TONNAGE_UNIT,
             _ => &definition.unit,
         };
-        let source = source_cell(
-            definition,
+        let basis = if term.role == TermRole::MoveExAd {
+            &ex_ad_basis
+        } else {
+            &definition.basis
+        };
+        let source = bind_reading(
+            &definition.doc,
             &term.quantity,
             &term.period,
             unit,
+            basis,
             readings,
             document,
         )?;
@@ -404,7 +393,7 @@ fn bind(
                 .ok_or_else(|| "roll-forward has no opening".to_string())?;
             let moves: Vec<_> = terms
                 .iter()
-                .filter(|(t, _)| t.role == TermRole::Move)
+                .filter(|(t, _)| t.role.is_movement())
                 .map(|(t, loc)| (loc.as_str(), t.sign))
                 .collect();
             xf::Identity::roll_forward(

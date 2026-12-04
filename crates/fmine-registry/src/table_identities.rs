@@ -105,6 +105,8 @@ pub enum TermRole {
     Member,
     Opening,
     Move,
+    MoveExAd,
+    AcquisitionsAndDivestments,
     Numerator,
     Denominator,
     Tonnage,
@@ -118,11 +120,21 @@ impl TermRole {
             Self::Member => "member",
             Self::Opening => "opening",
             Self::Move => "move",
+            Self::MoveExAd => "move_ex_ad",
+            Self::AcquisitionsAndDivestments => "acquisitions_and_divestments",
             Self::Numerator => "numerator",
             Self::Denominator => "denominator",
             Self::Tonnage => "tonnage",
             Self::Grade => "grade",
         }
+    }
+
+    #[must_use]
+    pub const fn is_movement(self) -> bool {
+        matches!(
+            self,
+            Self::Move | Self::MoveExAd | Self::AcquisitionsAndDivestments
+        )
     }
 }
 
@@ -702,7 +714,10 @@ impl TableIdentityRegistry {
                     (IdentityKind::Sum, TermRole::Member)
                         | (
                             IdentityKind::RollForward,
-                            TermRole::Opening | TermRole::Move
+                            TermRole::Opening
+                                | TermRole::Move
+                                | TermRole::MoveExAd
+                                | TermRole::AcquisitionsAndDivestments
                         )
                         | (
                             IdentityKind::ReserveReplacement
@@ -720,18 +735,40 @@ impl TableIdentityRegistry {
                     return Err(bad("term role does not match the declared identity kind"));
                 }
             }
-            if identity.kind == IdentityKind::RollForward
-                && (identity
-                    .terms
-                    .iter()
-                    .filter(|t| t.role == TermRole::Opening)
-                    .count()
-                    != 1
-                    || !identity.terms.iter().any(|t| t.role == TermRole::Move))
-            {
-                return Err(bad(
-                    "a roll-forward needs one positive opening and at least one movement",
-                ));
+            if identity.kind == IdentityKind::RollForward {
+                let mut opening_count = 0;
+                let mut acquisitions_and_divestments_count = 0;
+                let mut has_movement = false;
+                let mut has_ex_ad = false;
+                for term in &identity.terms {
+                    opening_count += usize::from(term.role == TermRole::Opening);
+                    has_movement |= term.role.is_movement();
+                    has_ex_ad |= term.role == TermRole::MoveExAd;
+                    acquisitions_and_divestments_count +=
+                        usize::from(term.role == TermRole::AcquisitionsAndDivestments);
+                    if matches!(
+                        term.role,
+                        TermRole::MoveExAd | TermRole::AcquisitionsAndDivestments
+                    ) && term.period != identity.total_period
+                    {
+                        return Err(bad("ex-A&D and A&D movements must use the closing period"));
+                    }
+                }
+                if opening_count != 1 || !has_movement {
+                    return Err(bad(
+                        "a roll-forward needs one positive opening and at least one movement",
+                    ));
+                }
+                if has_ex_ad && acquisitions_and_divestments_count == 0 {
+                    return Err(bad(
+                        "ex-A&D movements require a declared acquisitions and divestments movement",
+                    ));
+                }
+                if acquisitions_and_divestments_count > 1 {
+                    return Err(bad(
+                        "declare one signed acquisitions and divestments movement",
+                    ));
+                }
             }
             let quoted_rate_reused = || {
                 self.identities.iter().any(|other| {
@@ -1000,6 +1037,8 @@ pub fn parse_table_identities(
                     "member" => TermRole::Member,
                     "opening" => TermRole::Opening,
                     "move" => TermRole::Move,
+                    "move_ex_ad" => TermRole::MoveExAd,
+                    "acquisitions_and_divestments" => TermRole::AcquisitionsAndDivestments,
                     "numerator" => TermRole::Numerator,
                     "denominator" => TermRole::Denominator,
                     "tonnage" => TermRole::Tonnage,
@@ -1007,7 +1046,7 @@ pub fn parse_table_identities(
                     _ => {
                         return fail(
                             line,
-                            "role must be member, opening, move, numerator, denominator, tonnage or grade",
+                            "role must be member, opening, move, move_ex_ad, acquisitions_and_divestments, numerator, denominator, tonnage or grade",
                         );
                     }
                 };

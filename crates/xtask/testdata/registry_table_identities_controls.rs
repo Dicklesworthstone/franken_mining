@@ -44,6 +44,30 @@
     }
 
     #[test]
+    fn ex_ad_movements_need_a_single_signed_ad_movement_in_the_closing_period() {
+        let missing = text().replace("role = \"move\"", "role = \"move_ex_ad\"");
+        let acquisitions = "\n[[term]]\nidentity = \"reserves\"\nquantity = \"deals\"\n\
+            period = \"2030FY\"\nsign = 1\nrole = \"acquisitions_and_divestments\"\n";
+        let valid = format!("{missing}{acquisitions}");
+        let registry = parse_table_identities(&valid, "synthetic", &[doc()]).unwrap();
+        assert_eq!(
+            registry.identities[0].terms[0].role,
+            TermRole::AcquisitionsAndDivestments
+        );
+        assert_eq!(registry.identities[0].terms[1].role, TermRole::MoveExAd);
+        let wrong_period = format!("{missing}{}", acquisitions.replace("2030FY", "2029FY"));
+        for (invalid, reason) in [
+            (missing, "require a declared acquisitions and divestments movement"),
+            (format!("{valid}{}", acquisitions.replace("deals", "another_deal")), "declare one signed"),
+            (wrong_period, "must use the closing period"),
+            (valid.replace("kind = \"roll_forward\"", "kind = \"sum\"")
+                .replace("role = \"opening\"", "role = \"member\""), "role does not match"),
+        ] {
+            assert!(parse_table_identities(&invalid, "synthetic", &[doc()]).unwrap_err().reason.contains(reason));
+        }
+    }
+
+    #[test]
     fn families_and_documents_cannot_pick_rules_per_identity() {
         let mut registry = parse_table_identities(&text(), "synthetic", &[doc()]).unwrap();
         let mut second = registry.identities[0].clone();

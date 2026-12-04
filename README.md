@@ -3791,7 +3791,12 @@ role = "move"
 ```
 
 The coefficient applies to the signed printed token: a depletion already printed in parentheses normally
-uses `sign = 1`. A `kind = "sum"` identity uses `role = "member"` terms and explicitly declares each member's
+uses `sign = 1`. When the issuer prints movement rows excluding acquisitions and divestments, declare
+those rows as `role = "move_ex_ad"` and the separately printed signed adjustment as
+`role = "acquisitions_and_divestments"`. Both must name the closing period. The checker matches the
+excluded movements to the balance's basis with the suffix `_ex_ad` and keeps the balance and adjustment
+on the balance's original basis. It requires an agreed reading for the adjustment.
+A `kind = "sum"` identity uses `role = "member"` terms and explicitly declares each member's
 period, including multi-year totals. One rounding construction applies to a family, and one tie convention
 applies to a document. The parser rejects competing declarations. Shared cells are solved jointly; every
 connected component reports a checked witness, a checked conflict certificate, or an explicit indeterminate

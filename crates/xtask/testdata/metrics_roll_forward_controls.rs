@@ -124,6 +124,43 @@
     }
 
     #[test]
+    fn reserve_roll_forward_reconciles_ex_ad_movements_with_separately_printed_ad() {
+        let (mut registry, mut readings) = roll_forward();
+        let identity = &mut registry.identities[0];
+        identity.terms[1].role = TermRole::MoveExAd;
+        identity.terms[2].role = TermRole::AcquisitionsAndDivestments;
+        identity.terms[2].sign = 1;
+        identity.terms.push(Term {
+            quantity: "net_change".into(),
+            period: "2030FY".into(),
+            sign: 1,
+            role: TermRole::MoveExAd,
+        });
+        readings.push(reading("net_change", "10", "2030FY"));
+        readings[1].basis.push_str("_ex_ad");
+        readings[4].basis.push_str("_ex_ad");
+        let report = assess(&registry, &readings, &[document()]);
+        assert!(report.refused.is_empty(), "{:?}", report.refused);
+        assert_eq!(report.components.len(), 1);
+        assert!(matches!(
+            report.components[0].component.outcome,
+            xf::Outcome::Feasible { .. }
+        ));
+        assert!(report.to_json().contains("\"role\":\"move_ex_ad\""));
+        assert!(report.to_json().contains("\"role\":\"acquisitions_and_divestments\""));
+
+        let missing_deals: Vec<_> = readings.iter().filter(|r| r.quantity != "transfer").cloned().collect();
+        let report = assess(&registry, &missing_deals, &[document()]);
+        assert!(report.components.is_empty());
+        assert!(report.refused[0].reason.contains("no agreed reading for quantity transfer"));
+
+        readings[1].basis = "full;contained_ex_ad".into();
+        let report = assess(&registry, &readings, &[document()]);
+        assert!(report.components.is_empty());
+        assert!(report.refused[0].reason.contains("unit or basis differs"));
+    }
+
+    #[test]
     fn sign_flip_produces_a_checked_conflict_and_all_minimum_correction_sets() {
         let (mut registry, readings) = roll_forward();
         registry.identities[0]
