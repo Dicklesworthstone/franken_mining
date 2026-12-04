@@ -262,6 +262,7 @@ pub fn validate_safe_cli_args(args: &[String]) -> Result<(), Refusal> {
                 | "--json"
                 | "--format"
                 | "--output"
+                | "--out-dir"
                 | "-o"
                 | "--clearance-token"
                 | "--now-ns"
@@ -270,6 +271,7 @@ pub fn validate_safe_cli_args(args: &[String]) -> Result<(), Refusal> {
             || arg.starts_with("--json=")
             || arg.starts_with("--format=")
             || arg.starts_with("--output=")
+            || arg.starts_with("--out-dir=")
             || arg.starts_with("-o")
             || arg.starts_with("--clearance-token=")
             || arg.starts_with("--now-ns=")

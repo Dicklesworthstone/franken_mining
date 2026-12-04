@@ -470,6 +470,14 @@ fn test_mcp_stdio_jsonrpc_protocol_prepare_guard_wall_clearance_and_inv002_enfor
     // Crucial security proof: ONLY read-only fmine_doctor invoked the executor (1 call total);
     // --output injection and prepare_fmine_assure_public invoked the executor ZERO times!
     assert_eq!(server.executor().call_count(), 1);
+    for blocked in [
+        vec!["--out-dir".to_string(), "/tmp/evil".to_string()],
+        vec!["--out-dir=/tmp/evil".to_string()],
+    ] {
+        let err = fmine_mcp::server::validate_safe_cli_args(&blocked)
+            .expect_err("--out-dir override must be refused");
+        assert_eq!(err.code, RefusalCode::OutsidePhysicalDomain109.as_str());
+    }
 
     // Unknown argument key (additionalProperties: false) refused with FMINE-REF-109.
     let bad_arg_reply = parse_json(
