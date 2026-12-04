@@ -589,6 +589,54 @@ def three_route_split_only_insertion():
         assert command(flags) == report
 
 
+def narrow_three_route_intersections():
+    # Opposing signed rows fix y/x and z/x. Together with x+y+z=1,
+    # they have this unique solution; no sampled grid supplies the answer.
+    parts = [Q(123456, 10**6), Q(234567, 10**6), Q(641977, 10**6)]
+    values = [[5, 10, 30]]
+    uses = [[[-234567, 234567, -641977, 641977],
+             [123456, -123456, 0, 0], [0, 0, 123456, -123456]]]
+    caps = [[0], [0], [0], [0]]
+    expected = sum(value * part for value, part in zip(values[0], parts))
+    assert sum(parts) == 1 and expected == Q(1111113, 50000)
+    assert all(sum(uses[0][d][r] * parts[d] for d in range(3)) == 0 for r in range(4))
+    text = ("NAME: narrow-three-route-intersection\nTYPE: PCPSP\nNBLOCKS: 1\n"
+            "NPERIODS: 1\nNDESTINATIONS: 3\nNRESOURCE_SIDE_CONSTRAINTS: 4\n"
+            "NGENERAL_SIDE_CONSTRAINTS: 0\nDISCOUNT_RATE: 0\nRESOURCE_CONSTRAINT_LIMITS:\n")
+    text += "".join(f"{r} 0 L 0\n" for r in range(4))
+    text += "OBJECTIVE_FUNCTION:\n0 5 10 30\nRESOURCE_CONSTRAINT_COEFFICIENTS:\n"
+    text += "".join(f"0 {d} {r} {u}\n" for d in range(3)
+                    for r, u in enumerate(uses[0][d])) + "EOF\n"
+    (ROOT / "model.pcpsp").write_text(text)
+    (ROOT / "model.prec").write_text("0 0\n")
+    for digits in (6, 9):
+        flags = ["--share-decimals", str(digits), "--rounds", "1"]
+        report = command(flags)
+        p = verify(report, values, uses, [[]], caps, expected)
+        assert fraction(p["selected"]["discounted_value"]) == expected
+        assert rows(p["selected"]["solution"]) == [(0, d, 0, part) for d, part in enumerate(parts)]
+        search = p["fractional_insertion_search"]
+        assert p["selected"]["origin"] == "fractional_insertion"
+        assert search["three_destination_insertions"] == search["insertions"] == 1
+        assert search["existing_assignments_preserved"] and not search["work_exhausted"]
+        assert 0 < search["work"] <= search["work_limit"] == 262144
+        assert command(flags) == report
+    # The same unique solution is unrepresentable on a coarser decimal grid.
+    # A one-unit rounding error violates one of the opposing rows.
+    coarse = verify(command(["--share-decimals", "5"]), values, uses, [[]], caps)
+    assert rows(coarse["selected"]["solution"]) == []
+    assert coarse["fractional_insertion_search"]["insertions"] == 0
+    source = "0 0 0 0.123455\n0 1 0 0.234568\n0 2 0 0.641977\n"
+    (ROOT / "candidate.sol").write_text(source)
+    rejected = verify(command(["--candidate", "candidate.sol", "--share-decimals", "6"]),
+                      values, uses, [[]], caps, expected)
+    assert not rejected["candidate"]["check"]["feasible"]
+    assert rejected["candidate"]["check"]["incomplete_blocks"] == 0
+    assert rejected["candidate"]["check"]["over_limit"]
+    assert fraction(rejected["selected"]["discounted_value"]) == expected
+    assert (ROOT / "candidate.sol").read_text() == source
+
+
 known_split()
 automatic_fractional()
 master_mixtures()
@@ -597,6 +645,7 @@ fractional_periods()
 joint_fractional_periods()
 split_only_insertions()
 three_route_split_only_insertion()
+narrow_three_route_intersections()
 generated_models()
 lp_guidance()
-print("PASS: exact split and simultaneous-mixture oracles, joint route/period5-to6 improvement, imported fixed-fraction period22.5-to25 improvement, split-only block insertion with independent decimal enumeration, 16 enumerated models, LP-guided10-to18 improvement, advisory iteration-limit shares, signed scope, external dominance and preallocation refusal; global bounds independently replayed")
+print("PASS: exact split and simultaneous-mixture oracles, joint route/period5-to6 improvement, imported fixed-fraction period22.5-to25 improvement, split-only block insertion with independent decimal enumeration, narrow three-route intersections, 16 enumerated models, LP-guided10-to18 improvement, advisory iteration-limit shares, signed scope, external dominance and preallocation refusal; global bounds independently replayed")

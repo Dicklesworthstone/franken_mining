@@ -343,6 +343,166 @@ fn three_route_insertions_match_independent_signed_grid_enumeration() {
 }
 
 #[test]
+fn three_route_intersections_find_a_narrow_decimal_split_missed_by_uniform_samples() {
+    // The two pairs of opposite rows require y/x = 234567/123456 and
+    // z/x = 641977/123456. With x+y+z=1 the sole feasible split is the
+    // stated decimal triple. The old third-share samples straddle 641977
+    // at 637419 and 645806; neither a whole route nor a pair can fit.
+    let shares = [123_456, 234_567, 641_977];
+    let values = [5, 10, 30];
+    let rows = [
+        [-234_567, 123_456, 0],
+        [234_567, -123_456, 0],
+        [-641_977, 0, 123_456],
+        [641_977, 0, -123_456],
+    ];
+    for order in [
+        [0, 1, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+        [1, 0, 2],
+        [0, 2, 1],
+    ] {
+        let m = PcpspModel {
+            destinations: 3,
+            values: order.map(|i| values[i]).to_vec(),
+            uses: rows
+                .iter()
+                .map(|row| order.map(|i| row[i]).to_vec())
+                .collect(),
+            limits: vec![vec![0]; 4],
+            ..model(&[[0, 0]], &[vec![[0, 0]]], &[vec![0]])
+        };
+        let empty = candidate::SplitSchedule::new(&m, vec![], 6).unwrap();
+        let expected = candidate::SplitSchedule::new(
+            &m,
+            order
+                .iter()
+                .enumerate()
+                .map(|(destination, &i)| candidate::DestinationShare {
+                    block: 0,
+                    destination: destination as u32,
+                    period: 0,
+                    fraction: shares[i],
+                })
+                .collect(),
+            6,
+        )
+        .unwrap();
+        assert!(candidate::check(&m, &expected).unwrap().feasible());
+        let p = insert(&m, &empty, &[1], 1).unwrap();
+        assert_eq!(p.schedule, expected, "destination order {order:?}");
+        assert_eq!(p.search.after, 22_222_260);
+        assert_eq!(p.search.three_destination_insertions, 1);
+        assert_eq!(p.checked.used, vec![vec![0]; 4]);
+        assert_eq!(insert(&m, &empty, &[1], 1).unwrap(), p);
+
+        // A coarser declaration must not round the unique split into feasibility.
+        let coarse = candidate::SplitSchedule::new(&m, vec![], 5).unwrap();
+        assert_eq!(insert(&m, &coarse, &[1], 1).unwrap().schedule, coarse);
+    }
+}
+
+#[test]
+fn intersection_hints_round_both_signs_exactly_and_skip_unrepresentable_products() {
+    for (line, expected) in [([0, 2, 3], [1, 2]), ([0, 2, -3], [-2, -1])] {
+        assert_eq!(intersection_shares([1, 0, 0], line), Some(expected));
+        assert_eq!(intersection_shares(line, [1, 0, 0]), Some(expected));
+    }
+    assert_eq!(intersection_shares([1, 2, 3], [2, 4, 6]), None);
+    assert_eq!(intersection_shares([0, 0, 0], [1, 2, 3]), None);
+    let large = i128::from(i64::MAX);
+    // Reduction is essential: the unreduced determinant is -3*large^2,
+    // while the lines reduce to 2*y+z=5 and y-z=0, hence z=5/3.
+    assert_eq!(
+        intersection_shares([2 * large, large, 5 * large], [large, -large, 0]),
+        Some([1, 2])
+    );
+    assert_eq!(reduced_boundary([0, 0, i128::MIN]), [0, 0, i128::MIN]);
+    assert_eq!(
+        intersection_shares(
+            [large, large - 1, large * 1_000_000_000],
+            [large - 2, large - 3, (large - 1) * 1_000_000_000]
+        ),
+        None
+    );
+}
+
+#[test]
+fn repeated_boundaries_do_not_hide_narrow_splits_or_admit_non_decimal_thirds() {
+    let mut m = PcpspModel {
+        destinations: 3,
+        values: vec![5, 10, 30],
+        // Sixty repeated rows would consume the pair budget without reduction/deduplication.
+        uses: vec![vec![-234_567, 123_456, 0]; 60],
+        limits: vec![vec![0]; 63],
+        ..model(&[[0, 0]], &[vec![[0, 0]]], &[vec![0]])
+    };
+    m.uses.extend([
+        vec![234_567, -123_456, 0],
+        vec![-641_977, 0, 123_456],
+        vec![641_977, 0, -123_456],
+    ]);
+    let empty = candidate::SplitSchedule::new(&m, vec![], 6).unwrap();
+    let p = insert(&m, &empty, &[1], 1).unwrap();
+    assert_eq!(p.search.after, 22_222_260);
+    assert!(p.checked.feasible());
+    assert!(p.search.work <= WORK && !p.search.work_exhausted);
+
+    m.uses = vec![
+        vec![1, -1, 0],
+        vec![-1, 1, 0],
+        vec![1, 0, -1],
+        vec![-1, 0, 1],
+    ];
+    m.limits = vec![vec![0]; 4];
+    for decimals in 0..=9 {
+        let empty = candidate::SplitSchedule::new(&m, vec![], decimals).unwrap();
+        let p = insert(&m, &empty, &[1], 1).unwrap();
+        assert_eq!(p.schedule, empty, "thirds at decimal scale {decimals}");
+        assert_eq!(p.search.insertions, 0);
+        assert!(p.checked.feasible());
+    }
+}
+
+#[test]
+fn overflowing_optional_intersections_preserve_the_sampled_feasible_insertion() {
+    let large = i64::MAX;
+    let m = PcpspModel {
+        destinations: 3,
+        values: vec![10, 20, 30],
+        uses: vec![
+            vec![1_000, 0, 0],
+            vec![0, 1_000, 0],
+            vec![0, 0, 1_000],
+            vec![0, large, large - 1],
+            vec![0, large - 2, large - 3],
+        ],
+        limits: vec![
+            vec![203],
+            vec![317],
+            vec![480],
+            vec![large],
+            vec![large - 1],
+        ],
+        ..model(&[[0, 0]], &[vec![[0, 0]]], &[vec![0]])
+    };
+    let empty = candidate::SplitSchedule::new(&m, vec![], 9).unwrap();
+    let p = insert(&m, &empty, &[1], 1).unwrap();
+    assert_eq!(p.search.after, 22_770_000_000);
+    assert_eq!(
+        candidate::write_solution(&p.schedule),
+        "0 0 0 0.203\n0 1 0 0.317\n0 2 0 0.48\n"
+    );
+    assert!(p.checked.feasible());
+    // This budget fits the original samples but not all optional geometry.
+    let reserved = insert_bounded(&m, &empty, &[1], 1, 1_700).unwrap();
+    assert_eq!(reserved.schedule, p.schedule);
+    assert!(reserved.search.work <= 1_700);
+}
+
+#[test]
 fn fine_grid_three_route_insertion_obeys_exact_caps_and_work_budget() {
     let mut m = PcpspModel {
         destinations: 3,
@@ -362,7 +522,15 @@ fn fine_grid_three_route_insertion_obeys_exact_caps_and_work_budget() {
         let limited = insert_bounded(&m, &empty, &[1], 1, budget).unwrap();
         assert!(limited.search.work <= budget);
         assert!(limited.checked.feasible());
-        assert_eq!(limited.search.work_exhausted, budget < p.search.work);
+        // A smaller budget may omit optional geometry while completing the
+        // reserved samples. A completed search must still return the exact answer.
+        if !limited.search.work_exhausted {
+            assert_eq!(limited.schedule, p.schedule);
+            assert_eq!(limited.search.after, p.search.after);
+        }
+        if budget == 0 {
+            assert!(limited.search.work_exhausted);
+        }
         assert_eq!(
             limited.checked.discounted_value(&[1]).unwrap(),
             limited.search.after
