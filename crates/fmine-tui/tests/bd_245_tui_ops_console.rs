@@ -493,7 +493,17 @@ fn test_live_fmined_node_and_unix_socket_polling_including_degraded_mode() {
     let mut node = FminedNode::boot(cfg, 1_000).expect("boot FminedNode");
     node.commit_put("CELL-SITE(carlin)", "k1", b"v1".to_vec(), 2_000)
         .expect("commit put");
-    // Enable site telemetry ingest and trigger deterministic overload backpressure (8 offered -> 4 admitted, 4 dropped, 1 receipt).
+    // Reserve a durable OB-TARP obligation in CELL-SITE(carlin) so Panel 3 carries live ledger state.
+    node.commit_reserve_obligation(
+        "CELL-SITE(carlin)",
+        "OB-TARP-001",
+        b"tsf_piezo_alert".to_vec(),
+        2_500,
+    )
+    .expect("reserve obligation");
+
+    // Enable site telemetry ingest. First run 3 healthy batches of 2 samples each (total_offered=6 >
+    // per-batch capacity=4, 0 drops): rho MUST reflect per-batch load (0.50, Nominal), NOT cumulative!
     let policy = IngestPolicy {
         site_id: "carlin-mill".to_string(),
         seal_interval_ns: 60_000_000_000,
@@ -505,6 +515,47 @@ fn test_live_fmined_node_and_unix_socket_polling_including_degraded_mode() {
     };
     node.enable_telemetry_ingest(policy)
         .expect("enable telemetry ingest");
+    for b in 0..3u64 {
+        let healthy = vec![
+            TelemetrySample {
+                signal_id: 7,
+                timestamp_ns: 100 + b * 100,
+                value_scaled: 100 + b as i64,
+                scale_exp10: -2,
+                quality_flags: 0,
+            },
+            TelemetrySample {
+                signal_id: 7,
+                timestamp_ns: 110 + b * 100,
+                value_scaled: 101 + b as i64,
+                scale_exp10: -2,
+                quality_flags: 0,
+            },
+        ];
+        let _ = node
+            .ingest_telemetry_batch(&healthy)
+            .expect("ingest healthy batch");
+    }
+    let healthy_snap = snapshot_from_fmined_node(
+        &node,
+        None,
+        vec![],
+        None,
+        vec![],
+        vec![],
+        2_800,
+        60_000_000_000,
+        Confidentiality::public(),
+    )
+    .expect("healthy multi-batch snapshot");
+    assert_eq!(healthy_snap.ingest_sites.len(), 1);
+    assert_eq!(healthy_snap.ingest_sites[0].total_offered, 6);
+    assert_eq!(healthy_snap.ingest_sites[0].total_admitted, 6);
+    assert_eq!(healthy_snap.ingest_sites[0].total_dropped, 0);
+    assert_eq!(healthy_snap.ingest_sites[0].rho_bps, 5_000);
+    assert_eq!(healthy_snap.ingest_sites[0].severity, Severity::Nominal);
+
+    // Now trigger deterministic overload backpressure (8 offered -> 4 admitted, 4 dropped, 1 receipt).
     let batch: Vec<TelemetrySample> = (0..8u64)
         .map(|i| TelemetrySample {
             signal_id: 7,
@@ -518,7 +569,7 @@ fn test_live_fmined_node_and_unix_socket_polling_including_degraded_mode() {
         .ingest_telemetry_batch(&batch)
         .expect("ingest overloaded batch");
 
-    // Direct in-process projection from live FminedNode includes both cells AND live telemetry.
+    // Direct in-process projection from live FminedNode includes both cells, live telemetry, & obligations.
     let snap = snapshot_from_fmined_node(
         &node,
         None,
@@ -534,24 +585,33 @@ fn test_live_fmined_node_and_unix_socket_polling_including_degraded_mode() {
     assert_eq!(snap.node_id, "node-site-carlin");
     assert_eq!(snap.mode, "running");
     assert_eq!(snap.sync_cells.len(), 2);
-    assert_eq!(snap.sync_cells[0].local_seq, 1);
+    assert_eq!(snap.sync_cells[0].local_seq, 2);
     assert_eq!(snap.ingest_sites.len(), 1);
     assert_eq!(snap.ingest_sites[0].site_id, "carlin-mill");
-    assert_eq!(snap.ingest_sites[0].total_offered, 8);
-    assert_eq!(snap.ingest_sites[0].total_admitted, 4);
+    assert_eq!(snap.ingest_sites[0].total_offered, 14);
+    assert_eq!(snap.ingest_sites[0].total_admitted, 10);
     assert_eq!(snap.ingest_sites[0].total_dropped, 4);
     assert_eq!(snap.ingest_sites[0].receipt_count, 1);
     assert_eq!(snap.ingest_sites[0].capacity_samples, 4);
     assert_eq!(snap.ingest_sites[0].rho_bps, 20_000);
-    assert_eq!(snap.ingest_sites[0].ring_retained, 8);
+    assert_eq!(snap.ingest_sites[0].ring_retained, 14);
     assert_eq!(snap.ingest_sites[0].ring_capacity, 16);
     assert_eq!(
         snap.ingest_sites[0].last_drop_reason.as_deref(),
         Some("overload_downsampled")
     );
     assert_eq!(snap.ingest_sites[0].severity, Severity::Critical);
+    assert_eq!(snap.obligations.total_open, 1);
+    assert_eq!(snap.obligations.open_items.len(), 1);
+    assert_eq!(snap.obligations.open_items[0].obligation_id, "OB-TARP-001");
+    assert_eq!(snap.obligations.open_items[0].kind_code, "OB-TARP");
+    assert_eq!(
+        snap.obligations.open_items[0].owner_region,
+        "CELL-SITE(carlin)"
+    );
+    assert_eq!(snap.obligations.open_items[0].severity, Severity::Critical);
 
-    // Live Unix-socket polling against real FminedServer.
+    // Live Unix-socket polling against real FminedServer + live fmine-tui binary E2E.
     #[cfg(unix)]
     {
         use fmine_service::socket::{FminedClient, FminedServer};
@@ -567,11 +627,76 @@ fn test_live_fmined_node_and_unix_socket_polling_including_degraded_mode() {
         assert_eq!(live_snap.role, "site");
         assert_eq!(live_snap.mode, "running");
         assert_eq!(live_snap.sync_cells.len(), 2);
-        assert_eq!(live_snap.sync_cells[0].local_seq, 1);
+        assert_eq!(live_snap.sync_cells[0].local_seq, 2);
         assert_eq!(live_snap.ingest_sites.len(), 1);
         assert_eq!(live_snap.ingest_sites[0].site_id, "carlin-mill");
+        assert_eq!(live_snap.ingest_sites[0].total_offered, 14);
         assert_eq!(live_snap.ingest_sites[0].total_dropped, 4);
+        assert_eq!(live_snap.ingest_sites[0].rho_bps, 20_000);
         assert_eq!(live_snap.ingest_sites[0].receipt_count, 1);
+        assert_eq!(live_snap.obligations, snap.obligations);
+
+        // Run the compiled fmine-tui binary directly against the live Unix socket (Panel 2 & 3 + `r` refresh).
+        let bin = env!("CARGO_BIN_EXE_fmine-tui");
+        let mut child = Command::new(bin)
+            .arg("--socket")
+            .arg(&sock_path)
+            .args([
+                "--plain", "--panel", "ingest", "--width", "180", "--height", "22",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn fmine-tui --socket");
+        {
+            let mut stdin = child.stdin.take().expect("stdin");
+            stdin
+                .write_all(b"4\nr\nq\n")
+                .expect("drive live socket TUI");
+        }
+        let bin_out = child.wait_with_output().expect("wait fmine-tui --socket");
+        assert!(
+            bin_out.status.success(),
+            "fmine-tui --socket failed: {}",
+            String::from_utf8_lossy(&bin_out.stderr)
+        );
+        let bin_text = String::from_utf8(bin_out.stdout).expect("utf8");
+        assert!(bin_text.contains("carlin-mill"), "{bin_text}");
+        assert!(bin_text.contains("2.00"), "{bin_text}");
+        assert!(bin_text.contains("OB-TARP-001"), "{bin_text}");
+        assert!(bin_text.contains(TUI_NO_CLAIM), "{bin_text}");
+        assert!(!bin_text.contains('\x1b'));
+
+        // Follow-up healthy batch of 2 brings current batch rho down to 0.50 while preserving
+        // Critical severity due to historical drops (total_dropped = 4 > 0).
+        {
+            let mut guard = shared.lock().expect("lock node");
+            let recovery = vec![
+                TelemetrySample {
+                    signal_id: 7,
+                    timestamp_ns: 2_000,
+                    value_scaled: 120,
+                    scale_exp10: -2,
+                    quality_flags: 0,
+                },
+                TelemetrySample {
+                    signal_id: 7,
+                    timestamp_ns: 2_010,
+                    value_scaled: 121,
+                    scale_exp10: -2,
+                    quality_flags: 0,
+                },
+            ];
+            let _ = guard
+                .ingest_telemetry_batch(&recovery)
+                .expect("ingest recovery batch");
+        }
+        let rec_snap = poll_fmined_socket(&sock_path, 5_000).expect("poll post-recovery socket");
+        assert_eq!(rec_snap.ingest_sites[0].total_offered, 16);
+        assert_eq!(rec_snap.ingest_sites[0].total_dropped, 4);
+        assert_eq!(rec_snap.ingest_sites[0].rho_bps, 5_000);
+        assert_eq!(rec_snap.ingest_sites[0].severity, Severity::Critical);
 
         // Escalate writer failure to force ReadOnlyDegraded mode (exit 4) and re-poll live socket!
         // Even though active leases are cleared in degraded mode, polling {"op":"version_vector"}
@@ -601,7 +726,7 @@ fn test_live_fmined_node_and_unix_socket_polling_including_degraded_mode() {
             .find(|c| c.cell_id == "CELL-SITE(carlin)")
             .expect("carlin cell present");
         assert_eq!(carlin.epoch, 1);
-        assert_eq!(carlin.local_seq, 1);
+        assert_eq!(carlin.local_seq, 2);
         assert_eq!(carlin.status_label, "read_only_degraded");
         assert_eq!(carlin.severity, Severity::Critical);
         let cortez = deg_snap
@@ -611,7 +736,7 @@ fn test_live_fmined_node_and_unix_socket_polling_including_degraded_mode() {
             .expect("cortez cell present");
         assert_eq!(cortez.status_label, "replica_tracked");
         assert_eq!(cortez.severity, Severity::Critical);
-        // Verify direct in-process snapshot matches live socket status_label & severity on both cells.
+        // Verify direct in-process snapshot matches live socket sync_cells AND obligations on degraded node.
         let inproc_deg = {
             let guard = shared.lock().expect("lock node");
             snapshot_from_fmined_node(
@@ -628,6 +753,7 @@ fn test_live_fmined_node_and_unix_socket_polling_including_degraded_mode() {
             .expect("in-process degraded snapshot")
         };
         assert_eq!(inproc_deg.sync_cells, deg_snap.sync_cells);
+        assert_eq!(inproc_deg.obligations, deg_snap.obligations);
         assert_eq!(deg_snap.ingest_sites.len(), 1);
 
         FminedClient::send_request(&sock_path, "{\"op\":\"shutdown\"}")
@@ -790,4 +916,64 @@ fn test_fresh_eyes_hardening_po_bed_7_strict_json_dcs_sanitization_and_strict_ve
             .code,
         RefusalCode::NumericalCertificateFailed207.as_str()
     );
+
+    // 7. Fresh-eyes fail-closed IPC regressions: missing required fields, batch>total, count mismatch,
+    // null status wrapper, and monotonic version-vector merge (never regresses seq or clobbers mmr).
+    assert_eq!(
+        parse_fmined_status_json(r#"{"ok":true,"exit_code":0,"status":null}"#, now_ns)
+            .expect_err("null status in wrapper refused")
+            .code,
+        RefusalCode::NumericalCertificateFailed207.as_str()
+    );
+    let empty_tel = r#"{"ok":true,"exit_code":0,"status":{"schema":"fmine.fmined.status.v1","node_id":"n1","role":"site","mode":"running","read_only_cell":null,"restarts_total":0,"running_regions":[],"stale_peers":[],"leases":[],"telemetry":{},"open_obligations_count":0,"flags":{"reserve_disclosure_claim":false,"execution_authorized":false,"geotechnical_signoff":false,"regulatory_compliance_claim":false}}}"#;
+    assert_eq!(
+        parse_fmined_status_json(empty_tel, now_ns)
+            .expect_err("telemetry missing enabled refused")
+            .code,
+        RefusalCode::OutsidePhysicalDomain109.as_str()
+    );
+    let trunc_tel = r#"{"ok":true,"exit_code":0,"status":{"schema":"fmine.fmined.status.v1","node_id":"n1","role":"site","mode":"running","read_only_cell":null,"restarts_total":0,"running_regions":[],"stale_peers":[],"leases":[],"telemetry":{"enabled":true,"site_id":"s1","capacity_samples":4,"total_offered":4,"total_admitted":4},"open_obligations_count":0,"flags":{"reserve_disclosure_claim":false,"execution_authorized":false,"geotechnical_signoff":false,"regulatory_compliance_claim":false}}}"#;
+    assert_eq!(
+        parse_fmined_status_json(trunc_tel, now_ns)
+            .expect_err("truncated telemetry counters refused")
+            .code,
+        RefusalCode::OutsidePhysicalDomain109.as_str()
+    );
+    let batch_gt_total = r#"{"ok":true,"exit_code":0,"status":{"schema":"fmine.fmined.status.v1","node_id":"n1","role":"site","mode":"running","read_only_cell":null,"restarts_total":0,"running_regions":[],"stale_peers":[],"leases":[],"telemetry":{"enabled":true,"site_id":"s1","capacity_samples":4,"last_batch_offered":6,"total_offered":4,"total_admitted":4,"total_dropped":0,"continuity_receipts":0,"raw_ring_len":4,"raw_ring_capacity":16},"open_obligations_count":0,"flags":{"reserve_disclosure_claim":false,"execution_authorized":false,"geotechnical_signoff":false,"regulatory_compliance_claim":false}}}"#;
+    assert_eq!(
+        parse_fmined_status_json(batch_gt_total, now_ns)
+            .expect_err("last_batch_offered > total_offered refused")
+            .code,
+        RefusalCode::Conservation101.as_str()
+    );
+    let missing_lease_epoch = r#"{"ok":true,"exit_code":0,"status":{"schema":"fmine.fmined.status.v1","node_id":"n1","role":"site","mode":"running","read_only_cell":null,"restarts_total":0,"running_regions":[],"stale_peers":[],"leases":[{"cell_id":"C1","committed_count":1}],"open_obligations_count":0,"flags":{"reserve_disclosure_claim":false,"execution_authorized":false,"geotechnical_signoff":false,"regulatory_compliance_claim":false}}}"#;
+    assert_eq!(
+        parse_fmined_status_json(missing_lease_epoch, now_ns)
+            .expect_err("missing lease epoch refused")
+            .code,
+        RefusalCode::OutsidePhysicalDomain109.as_str()
+    );
+    let missing_vv_seq =
+        r#"{"ok":true,"exit_code":0,"version_vector":{"cells":[{"cell_id":"C1","epoch":1}]}}"#;
+    assert_eq!(
+        parse_fmined_live_ipc_json(ok_status, Some(missing_vv_seq), now_ns)
+            .expect_err("missing version_vector commit_seq refused")
+            .code,
+        RefusalCode::OutsidePhysicalDomain109.as_str()
+    );
+    let ob_count_mismatch = r#"{"ok":true,"exit_code":0,"status":{"schema":"fmine.fmined.status.v1","node_id":"n1","role":"site","mode":"running","read_only_cell":null,"restarts_total":0,"running_regions":[],"stale_peers":[],"leases":[],"open_obligations_count":2,"open_obligations":[{"cell_id":"C1","obligation_id":"OB-TARP-1"}],"flags":{"reserve_disclosure_claim":false,"execution_authorized":false,"geotechnical_signoff":false,"regulatory_compliance_claim":false}}}"#;
+    assert_eq!(
+        parse_fmined_status_json(ob_count_mismatch, now_ns)
+            .expect_err("open_obligations_count mismatch refused")
+            .code,
+        RefusalCode::Conservation101.as_str()
+    );
+    // Stale version_vector never regresses local_seq or clobbers valid lease mmr_root with "-".
+    let leased_status = r#"{"ok":true,"exit_code":0,"status":{"schema":"fmine.fmined.status.v1","node_id":"n1","role":"site","mode":"running","read_only_cell":null,"restarts_total":0,"running_regions":[],"stale_peers":[],"leases":[{"cell_id":"C1","epoch":2,"holder_id":"n1","committed_count":5,"mmr_root":"abcdef1234567890"}],"open_obligations_count":0,"flags":{"reserve_disclosure_claim":false,"execution_authorized":false,"geotechnical_signoff":false,"regulatory_compliance_claim":false}}}"#;
+    let stale_vv = r#"{"ok":true,"exit_code":0,"version_vector":{"cells":[{"cell_id":"C1","epoch":1,"commit_seq":3,"mmr_root":""}]}}"#;
+    let merged = parse_fmined_live_ipc_json(leased_status, Some(stale_vv), now_ns)
+        .expect("monotonic merge succeeds");
+    assert_eq!(merged.sync_cells[0].epoch, 2);
+    assert_eq!(merged.sync_cells[0].local_seq, 5);
+    assert_eq!(merged.sync_cells[0].mmr_root_short, "abcdef123456");
 }
