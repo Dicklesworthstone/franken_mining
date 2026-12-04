@@ -652,6 +652,88 @@ class TableScenarios(unittest.TestCase):
         self.assertEqual(workbook["exit_code"], 5, raw)
         self.assertIn("Unused.xlsx", raw)
 
+    def test_e698_declarations_keep_a_single_reader_adjustment_local_to_its_filing(self):
+        root = workspace("e698-operands")
+        definitions = Path(__file__).resolve().parents[3] / "repro/barrick/e698_roll_forwards.toml"
+        declaration = definitions.read_bytes()
+        (root / DEFINITIONS).write_bytes(declaration)
+        source_registry = root / "registries/sources"
+        source = (source_registry / "table_test.toml").read_text().replace(
+            'issuer = "table_test"', 'issuer = "barrick"', 1
+        )
+        transcripts = ['schema = "fmine.transcriptions.v1"\nissuer = "barrick"\n']
+        second_adjustment = None
+        for filename, kind, page, adjustment in (
+            ("Fourmile_Feb2026.pdf", "investor_deck", 14, "(10)"),
+            ("Barrick_Q4_2025_MD-A.pdf", "mda", 71, "10"),
+        ):
+            contents = f"%PDF-1.7 invented test bytes for {filename}".encode()
+            (root / "documents" / filename).write_bytes(contents)
+            sha = digest(contents)
+            source += (
+                f'\n[[document]]\nfile = "{filename}"\ndir = "documents"\nkind = "{kind}"\n'
+                f'url = "https://example.invalid/{filename}"\nurl_basis = "W1 table"\n'
+                'published_at = "2026-02-01"\npublished_at_basis = "FACT: synthetic fixture date"\n'
+                f'pages = {page}\nbytes = {len(contents)}\nsha256 = "{sha}"\n'
+            )
+            rows = (
+                ("pp_2024", "100", "2024", "attributable_gold", page),
+                ("pp_2025", "80", "2025", "attributable_gold", page),
+                ("depletion_2025", "(18)", "2025", "attributable_gold_ex_ad", page),
+                ("net_2025", "8", "2025", "attributable_gold_ex_ad", page),
+                ("ad_2025", adjustment, "2025", "attributable_gold", 19 if kind == "mda" else page),
+            )
+            for key, token, period, basis, locator_page in rows:
+                for reader in ("reader_a", "reader_b"):
+                    entry = (
+                        f'\n[[entry]]\ndoc = "{filename}"\ndoc_sha256 = "{sha}"\npage = {locator_page}\n'
+                        f'table = "Invented reserve bridge"\nrow = "{key}"\ncol = "{period}"\n'
+                        f'token = "{token}"\nquantity = "rr_gold_{key}"\nunit = "Moz"\n'
+                        f'basis = "{basis}"\nperiod = "{period}"\nreader = "{reader}"\n'
+                    )
+                    if kind == "mda" and key == "ad_2025" and reader == "reader_b":
+                        second_adjustment = entry
+                    else:
+                        transcripts.append(entry)
+        (source_registry / "barrick.toml").write_text(source, encoding="utf-8")
+        transcription = root / "registries/transcriptions/barrick.toml"
+        transcription.write_text("".join(transcripts), encoding="utf-8")
+        arguments = ["check", "tables", "--issuer", "barrick", "--definitions", DEFINITIONS]
+
+        pending, raw = invoke(root, arguments=arguments)
+        self.assertEqual((pending["exit_code"], pending["refusal"]), (0, None), raw)
+        payload = pending["payload"]
+        self.assertEqual(payload["definitions_sha256"], digest(declaration))
+        self.assertTrue(payload["source_bytes_verified"])
+        checks = payload["checks"]
+        fourmile, = checks["components"]
+        self.assertEqual(fourmile["identities"], ["e698_fourmile_gold_balance"])
+        self.assertEqual((fourmile["verdict"], fourmile["checked"]), ("feasible", True))
+        refusal, = checks["refused"]
+        self.assertEqual(refusal["identity"], "e698_fy2025_mda_gold_balance")
+        self.assertIn("no agreed reading for quantity rr_gold_ad_2025", refusal["reason"])
+        reading, = payload["pending_readings"]
+        self.assertIn("Barrick_Q4_2025_MD-A.pdf:p19:", reading["locator"])
+        self.assertEqual(reading["reader"], "reader_a")
+
+        self.assertIsNotNone(second_adjustment)
+        with transcription.open("a", encoding="utf-8") as stream:
+            stream.write(second_adjustment)
+        agreed, raw = invoke(root, arguments=arguments)
+        self.assertEqual((agreed["exit_code"], agreed["refusal"]), (0, None), raw)
+        payload = agreed["payload"]
+        checks = payload["checks"]
+        self.assertEqual(payload["pending_readings"], [])
+        self.assertEqual(checks["refused"], [])
+        self.assertIn(fourmile, checks["components"])
+        self.assertEqual(
+            [(c["identities"], c["verdict"], c["checked"]) for c in checks["components"]],
+            [
+                (["e698_fourmile_gold_balance"], "feasible", True),
+                (["e698_fy2025_mda_gold_balance"], "feasible", True),
+            ],
+        )
+
     def test_rollforward_and_cumulative_sum_bind_repeated_keys_by_period(self):
         root = workspace("period-operands")
         definitions_path = root / DEFINITIONS
