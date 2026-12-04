@@ -630,12 +630,40 @@ fn recovery_command_checks_only_selected_pdf_evidence() {
     let metadata = std::fs::read_to_string(&sources).expect("source metadata");
     std::fs::write(
         &sources,
-        format!("{metadata}\n[[document]]\nfile = \"{filename}\"\nkind = \"aif\"\nurl = \"https://example.invalid/{filename}\"\nurl_basis = \"W1 table\"\npublished_at = \"2025-01-01\"\npublished_at_basis = \"FACT: invented fixture date\"\npages = 1\nbytes = {}\nsha256 = \"{sha}\"\n", contents.len()),
+        format!(
+            r#"{metadata}
+[[document]]
+file = "{filename}"
+kind = "aif"
+url = "https://example.invalid/{filename}"
+url_basis = "W1 table"
+published_at = "2025-01-01"
+published_at_basis = "FACT: invented fixture date"
+pages = 1
+bytes = {bytes}
+sha256 = "{sha}"
+"#,
+            bytes = contents.len(),
+        ),
     )
     .expect("register unrelated source");
     let entries = std::fs::read_to_string(&registry).expect("recovery readings");
     let with_unrelated = format!(
-        "{entries}\n[[entry]]\ndoc = \"{filename}\"\ndoc_sha256 = \"{sha}\"\npage = 1\ntable = \"Invented reserves\"\nrow = \"Total\"\ncol = \"2025\"\ntoken = \"1\"\nquantity = \"reserve_total\"\nunit = \"Moz\"\nbasis = \"100%\"\nperiod = \"2025FY\"\nreader = \"synthetic-reader-a\"\n"
+        r#"{entries}
+[[entry]]
+doc = "{filename}"
+doc_sha256 = "{sha}"
+page = 1
+table = "Invented reserves"
+row = "Total"
+col = "2025"
+token = "1"
+quantity = "reserve_total"
+unit = "Moz"
+basis = "100%"
+period = "2025FY"
+reader = "synthetic-reader-a"
+"#
     );
     std::fs::write(&registry, &with_unrelated).expect("unrelated reading");
     assert_eq!(
@@ -671,6 +699,16 @@ fn recovery_command_checks_only_selected_pdf_evidence() {
     assert_eq!(refusal.code, "FMINE-REF-202");
     assert!(refusal.what.contains("synthetic-reader-c"));
     assert!(refusal.what.contains("quantity"));
+
+    std::fs::write(&registry, &with_unrelated).expect("restore agreeing selected readings");
+    let selected_pdf = root.join("corpus/Synthetic_Recovery.pdf");
+    let mut tampered = std::fs::read(&selected_pdf).expect("selected PDF");
+    tampered[0] ^= 1;
+    std::fs::write(selected_pdf, tampered).expect("modify one selected PDF byte");
+    let refused = fmine_cli::invoke(&args, &root).0;
+    let refusal = refused.refusal.expect("selected evidence digest mismatch");
+    assert_eq!(refusal.code, "FMINE-REF-505");
+    assert!(refusal.what.contains("Synthetic_Recovery.pdf"));
 }
 
 fn inspected(root: &Path, view: &str, id: &str, synthetic: bool) -> fmine_cli::Envelope {
