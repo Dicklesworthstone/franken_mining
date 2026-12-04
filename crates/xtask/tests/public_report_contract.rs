@@ -2744,6 +2744,34 @@ mod tests {
             assert!(c.pass(), "{}", c.to_json());
         }
 
+        #[test]
+        fn leaf_summary_counts_perturbations_under_the_full_workbook_filename() {
+            let checks = [
+                "2030Q1:costs.xlsx:Results!B5",
+                "2030Q1:costs.xlsx:Results!B6",
+                "2030Q1:production.xlsx:Summary!B5",
+            ]
+            .map(|at| LeafCheck {
+                instance: format!("{at} aisc_footing"),
+                leaf: at.into(),
+                role: OperandRole::Line,
+                perturbation: Some(Perturbation::PlusOne),
+                state_before: "i",
+                state_after: Some("ii"),
+                moved: vec!["state"],
+                root_moved: true,
+                skipped: None,
+                failure: None,
+            });
+            let summary = leaf_summary(&checks, 0);
+            assert!(
+                summary.contains(
+                    r#""perturbed_by_file":{"2030Q1:costs.xlsx":2,"2030Q1:production.xlsx":1}"#
+                ),
+                "{summary}"
+            );
+        }
+
         fn barrick() -> (IssuerProfile, Vec<LoadedSource>) {
             let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("..")

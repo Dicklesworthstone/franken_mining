@@ -660,14 +660,14 @@ fn receipt_ownership(ownership: PublicOwnership, source: &str) -> Result<Ownersh
 }
 
 fn receipt_locator<'a>(citation: &'a OutcomeCitation, anchor_path: &str) -> Result<&'a str> {
-    let (file, locator) = citation.locator.split_once(':').ok_or_else(|| {
+    let at = &citation.locator;
+    let (file, _, cell) = fmine_public::citation::split_workbook_locator(at).ok_or_else(|| {
         refusal(
             RefusalCode::SourceCellUnusable208,
             "receipt has no workbook cell locator",
         )
     })?;
-    if file.is_empty()
-        || locator.is_empty()
+    if cell.is_empty()
         || Path::new(anchor_path).file_name().and_then(|s| s.to_str()) != Some(file)
         || citation.sha256 == [0; 32]
     {
@@ -676,7 +676,7 @@ fn receipt_locator<'a>(citation: &'a OutcomeCitation, anchor_path: &str) -> Resu
             "receipt anchor differs from its source citation",
         ));
     }
-    Ok(locator)
+    Ok(&at[file.len() + 1..])
 }
 
 fn receipt_number(

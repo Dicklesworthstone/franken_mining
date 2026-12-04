@@ -2661,6 +2661,11 @@ const RECONCILED_COS_DRAFT: &str =
 #[test]
 fn gold_aisc_cost_of_sales_derives_from_dated_share_footnote_and_operating_nci() {
     let root = derivation_workspace();
+    let ownership_file = if cfg!(unix) {
+        "Ownership:published.xlsx"
+    } else {
+        "Ownership.xlsx"
+    };
     let cost_hash = cost_source(
         &root,
         "Costs.xlsx",
@@ -2670,7 +2675,7 @@ fn gold_aisc_cost_of_sales_derives_from_dated_share_footnote_and_operating_nci()
     );
     let share_hash = source(
         &root,
-        "Ownership.xlsx",
+        ownership_file,
         "2030Q1",
         Some("2030-05-02"),
         "0",
@@ -2736,7 +2741,7 @@ fn gold_aisc_cost_of_sales_derives_from_dated_share_footnote_and_operating_nci()
     );
     assert_eq!(exit, 0);
     assert!(markdown.contains("Numerator factor 3/5"));
-    assert!(markdown.contains("Ownership.xlsx:QTD!A4"));
+    assert!(markdown.contains(&format!("{ownership_file}:QTD!A4")));
     assert!(markdown.contains("Costs.xlsx:Q1 2030!A20"));
 }
 

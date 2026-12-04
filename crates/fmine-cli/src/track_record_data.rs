@@ -280,10 +280,13 @@ fn assess_with_price_subject(
             source.kind == SourceKind::MineStats
                 && source.quarter == cell.key.reporting_vintage.release
                 && source.sha256_hex == cell.key.reporting_vintage.file_sha256
-                && cell.locator.split_once(':').is_some_and(|(file, _)| {
-                    file == source.file_name
-                        || Path::new(file) == Path::new(&profile.corpus_dir).join(&source.file_name)
-                })
+                && fmine_public::citation::split_workbook_locator(&cell.locator).is_some_and(
+                    |(file, _, _)| {
+                        file == source.file_name
+                            || Path::new(file)
+                                == Path::new(&profile.corpus_dir).join(&source.file_name)
+                    },
+                )
                 && cell
                     .claim
                     .anchors

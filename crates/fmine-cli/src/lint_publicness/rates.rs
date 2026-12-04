@@ -598,7 +598,8 @@ fn basis_witness(
             ),
         )
     };
-    let (file, locator) = at.split_once(':').ok_or_else(bad)?;
+    let (file, sheet_name, cell) =
+        fmine_public::citation::split_workbook_locator(at).ok_or_else(bad)?;
     let source = sources
         .iter()
         .find(|s| s.file_name == file)
@@ -614,7 +615,6 @@ fn basis_witness(
         .copied()
         .filter(|p| p.published_at.as_str() <= as_of)
         .ok_or_else(bad)?;
-    let (sheet_name, cell) = locator.rsplit_once('!').ok_or_else(bad)?;
     let (row, col) = fmine_io::xlsx::parse_a1_ref(cell).ok_or_else(bad)?;
     let sheet = source
         .workbook
@@ -629,7 +629,7 @@ fn basis_witness(
         anchor: SourceAnchor::new(
             &source.workbook.artifact_path,
             source.workbook.sha256,
-            locator,
+            format!("{sheet_name}!{cell}"),
         ),
         publication: publication.clone(),
         url: registered.url.clone(),

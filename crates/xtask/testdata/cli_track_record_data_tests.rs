@@ -158,6 +158,12 @@ mod tests {
     fn registered_copper_claim_declares_site_outside_aisc_headers() {
         let (mut profile, mut transcripts, mut cells) = synthetic_evidence().expect("fixture");
         profile.subjects.clear();
+        let file = "production:reported.txt";
+        profile.sources[0].file_name = file.into();
+        let cell = &mut cells[0];
+        let anchor = &mut cell.claim.anchors[0];
+        anchor.artifact_path = format!("{}/{file}", profile.corpus_dir);
+        cell.locator = format!("{file}:{}", anchor.locator);
         transcripts
             .agreement
             .accepted
@@ -174,6 +180,10 @@ mod tests {
             .expect("site declared by a registered canonical copper source");
         assert_eq!(report.rows.len(), 1);
         assert_eq!(production(&report).site, "Example Copper");
+        let OutcomeBinding::Resolved { cell, .. } = &production(&report).outcome else {
+            panic!("registered copper outcome did not resolve");
+        };
+        assert_eq!(cell.locator, "production:reported.txt:Annual!C1");
         assert_eq!(
             production(&report).score.expect("copper score").z,
             Some(Rat::new(3, 2).expect("z"))

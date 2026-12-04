@@ -441,7 +441,7 @@ pub fn leaf_summary(checks: &[LeafCheck], elapsed_ms: u128) -> String {
         *by_family.entry(family).or_insert(0) += 1;
         if let Some(p) = c.perturbation {
             *by_perturbation.entry(p.as_str()).or_insert(0) += 1;
-            if let Some((file, _)) = c.leaf.split_once(':') {
+            if let Some((file, _, _)) = crate::citation::split_workbook_locator(&c.leaf) {
                 *perturbed_by_file.entry(file).or_insert(0) += 1;
             }
         }

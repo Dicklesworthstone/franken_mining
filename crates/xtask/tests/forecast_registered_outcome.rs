@@ -675,6 +675,54 @@ fn original_registered_cells_resolve_exact_printed_values_and_reopen_their_asses
 }
 
 #[test]
+#[cfg(unix)]
+fn registered_workbook_filename_with_colon_replays_its_source_receipt_offline() {
+    let mut fixture = Fixture::annual("100%");
+    let file = "2030Q4:published.xlsx";
+    let workbook = fixture.root.join("corpus").join(file);
+    fs::rename(fixture.root.join("corpus/2030Q4.xlsx"), &workbook).unwrap();
+    let registry = registry_path(&fixture.root, ISSUER);
+    let source_registry = fs::read_to_string(&registry).unwrap();
+    fs::write(&registry, source_registry.replace("2030Q4.xlsx", file)).unwrap();
+
+    let locator = format!("{file}:YTD!B5");
+    let source = fixture.source_claim(&locator);
+    fixture.ok(fixture.resolve(), ns(AVAILABLE));
+    let assessed = fixture.ok(
+        Command::Assess {
+            journal: JOURNAL.into(),
+            head: fixture.head,
+            cohort: COHORT.into(),
+            as_of: CUT.into(),
+            selector: "first-published".into(),
+            expected_digest: None,
+        },
+        ns(CUT),
+    );
+    let expected = assessment(&assessed.payload_json);
+    assert!(expected.contains("\"status\":\"resolved\",\"value\":400,"));
+    assert!(expected.contains(&locator));
+    assert!(expected.contains(&source.claim.claim_id.to_string()));
+
+    let before = fixture.bytes();
+    fs::rename(&workbook, workbook.with_extension("xlsx.saved")).unwrap();
+    let reopened = execute_with_clock(
+        &Command::Report {
+            journal: JOURNAL.into(),
+            head: Some(fixture.head),
+            assessment: digest_field(expected, "digest"),
+            provenance: None,
+            timestamp: None,
+        },
+        &fixture.root,
+        &NeverClock,
+    );
+    assert_eq!(reopened.exit_code, 0, "{reopened:?}");
+    assert_eq!(assessment(&reopened.payload_json), expected);
+    assert_eq!(fixture.bytes(), before);
+}
+
+#[test]
 fn empirical_distributions_keep_their_samples_through_authenticated_resolution_and_replay() {
     for (metric, samples, printed, crps) in [
         ("production_koz", "350,350,450,650", 400, 37.5),
