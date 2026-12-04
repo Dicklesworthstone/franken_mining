@@ -542,6 +542,24 @@ impl ObligationQueueSummary {
             open_items,
         })
     }
+
+    /// Aggregate severity across overdue obligations, critical open items (e.g. `OB-TARP`), and
+    /// any remaining open durable obligations.
+    #[must_use]
+    pub fn severity(&self) -> Severity {
+        if self.overdue_count > 0
+            || self
+                .open_items
+                .iter()
+                .any(|item| item.severity == Severity::Critical)
+        {
+            Severity::Critical
+        } else if self.total_open > 0 {
+            Severity::Warning
+        } else {
+            Severity::Nominal
+        }
+    }
 }
 
 fn classify_live_obligation_kind(ob_id: &str) -> &'static str {
@@ -907,11 +925,7 @@ impl OpsSnapshot {
         for s in &self.ingest_sites {
             worst = worst.max(s.severity);
         }
-        if self.obligations.overdue_count > 0 {
-            worst = worst.max(Severity::Critical);
-        } else if self.obligations.total_open > 0 {
-            worst = worst.max(Severity::Warning);
-        }
+        worst = worst.max(self.obligations.severity());
         for p in &self.posting_slots {
             worst = worst.max(p.state.severity());
         }

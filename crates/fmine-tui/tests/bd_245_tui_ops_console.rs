@@ -554,6 +554,26 @@ fn test_live_fmined_node_and_unix_socket_polling_including_degraded_mode() {
     assert_eq!(healthy_snap.ingest_sites[0].total_dropped, 0);
     assert_eq!(healthy_snap.ingest_sites[0].rho_bps, 5_000);
     assert_eq!(healthy_snap.ingest_sites[0].severity, Severity::Nominal);
+    // An open OB-TARP obligation must elevate both ObligationQueueSummary and overall_severity to Critical.
+    assert_eq!(healthy_snap.obligations.severity(), Severity::Critical);
+    assert_eq!(healthy_snap.overall_severity(), Severity::Critical);
+    let healthy_app = OpsApp::new(
+        healthy_snap.clone(),
+        Confidentiality::public(),
+        120,
+        24,
+        RenderMode::PlainText,
+    )
+    .expect("healthy app");
+    let healthy_frame = render_frame(&healthy_app).expect("render healthy overview");
+    assert!(
+        healthy_frame
+            .plain_lines
+            .iter()
+            .any(|l| l.contains("[CRIT] 3. Obligations")),
+        "Overview Panel 0 must show [CRIT] for open OB-TARP: {:?}",
+        healthy_frame.plain_lines
+    );
 
     // Now trigger deterministic overload backpressure (8 offered -> 4 admitted, 4 dropped, 1 receipt).
     let batch: Vec<TelemetrySample> = (0..8u64)
@@ -668,35 +688,26 @@ fn test_live_fmined_node_and_unix_socket_polling_including_degraded_mode() {
         assert!(bin_text.contains(TUI_NO_CLAIM), "{bin_text}");
         assert!(!bin_text.contains('\x1b'));
 
-        // Follow-up healthy batch of 2 brings current batch rho down to 0.50 while preserving
-        // Critical severity due to historical drops (total_dropped = 4 > 0).
-        {
-            let mut guard = shared.lock().expect("lock node");
-            let recovery = vec![
-                TelemetrySample {
-                    signal_id: 7,
-                    timestamp_ns: 2_000,
-                    value_scaled: 120,
-                    scale_exp10: -2,
-                    quality_flags: 0,
-                },
-                TelemetrySample {
-                    signal_id: 7,
-                    timestamp_ns: 2_010,
-                    value_scaled: 121,
-                    scale_exp10: -2,
-                    quality_flags: 0,
-                },
-            ];
-            let _ = guard
-                .ingest_telemetry_batch(&recovery)
-                .expect("ingest recovery batch");
-        }
+        // Follow-up healthy batch of 2 AND obligation resolution sent LIVE over fmined.sock IPC!
+        let rec_ipc = FminedClient::send_request(
+            &sock_path,
+            r#"{"op":"ingest_telemetry","samples":[{"signal_id":7,"timestamp_ns":2000,"value_scaled":120,"scale_exp10":-2,"quality_flags":0},{"signal_id":7,"timestamp_ns":2010,"value_scaled":121,"scale_exp10":-2,"quality_flags":0}]}"#,
+        )
+        .expect("ingest recovery batch over IPC");
+        assert!(rec_ipc.contains("\"ok\":true"), "{rec_ipc}");
+        let rslv_ipc = FminedClient::send_request(
+            &sock_path,
+            r#"{"op":"resolve_obligation","cell_id":"CELL-SITE(carlin)","obligation_id":"OB-TARP-001","payload":"cleared"}"#,
+        )
+        .expect("resolve obligation over IPC");
+        assert!(rslv_ipc.contains("\"ok\":true"), "{rslv_ipc}");
         let rec_snap = poll_fmined_socket(&sock_path, 5_000).expect("poll post-recovery socket");
         assert_eq!(rec_snap.ingest_sites[0].total_offered, 16);
         assert_eq!(rec_snap.ingest_sites[0].total_dropped, 4);
         assert_eq!(rec_snap.ingest_sites[0].rho_bps, 5_000);
         assert_eq!(rec_snap.ingest_sites[0].severity, Severity::Critical);
+        assert_eq!(rec_snap.obligations.total_open, 0);
+        assert_eq!(rec_snap.obligations.severity(), Severity::Nominal);
 
         // Escalate writer failure to force ReadOnlyDegraded mode (exit 4) and re-poll live socket!
         // Even though active leases are cleared in degraded mode, polling {"op":"version_vector"}
@@ -726,7 +737,7 @@ fn test_live_fmined_node_and_unix_socket_polling_including_degraded_mode() {
             .find(|c| c.cell_id == "CELL-SITE(carlin)")
             .expect("carlin cell present");
         assert_eq!(carlin.epoch, 1);
-        assert_eq!(carlin.local_seq, 2);
+        assert_eq!(carlin.local_seq, 3);
         assert_eq!(carlin.status_label, "read_only_degraded");
         assert_eq!(carlin.severity, Severity::Critical);
         let cortez = deg_snap
@@ -1028,4 +1039,33 @@ fn test_fresh_eyes_hardening_po_bed_7_strict_json_dcs_sanitization_and_strict_ve
     assert_eq!(merged.sync_cells[0].epoch, 2);
     assert_eq!(merged.sync_cells[0].local_seq, 5);
     assert_eq!(merged.sync_cells[0].mmr_root_short, "abcdef123456");
+
+    // 8. Fresh-eyes regressions:
+    // (a) Legacy telemetry omitting last_batch_offered with cumulative total_offered > capacity
+    //     and zero drops refuses honestly with 109 (cannot compute per-batch rho), not false 101.
+    let legacy_multi_batch = r#"{"ok":true,"exit_code":0,"status":{"schema":"fmine.fmined.status.v1","node_id":"n1","role":"site","mode":"running","read_only_cell":null,"restarts_total":0,"running_regions":[],"stale_peers":[],"leases":[],"telemetry":{"enabled":true,"site_id":"s1","capacity_samples":8,"total_offered":12,"total_admitted":12,"total_dropped":0,"continuity_receipts":0,"raw_ring_len":12,"raw_ring_capacity":16},"open_obligations_count":0,"flags":{"reserve_disclosure_claim":false,"execution_authorized":false,"geotechnical_signoff":false,"regulatory_compliance_claim":false}}}"#;
+    assert_eq!(
+        parse_fmined_status_json(legacy_multi_batch, now_ns)
+            .expect_err("legacy multi-batch without last_batch_offered must refuse with 109")
+            .code,
+        RefusalCode::OutsidePhysicalDomain109.as_str()
+    );
+    // (b) Omitted open_obligations_count with non-empty open_obligations parses cleanly and surfaces
+    //     OB-TARP Critical, while explicit null open_obligations_count is refused with 109.
+    let omitted_ob_cnt = r#"{"ok":true,"exit_code":0,"status":{"schema":"fmine.fmined.status.v1","node_id":"n1","role":"site","mode":"running","read_only_cell":null,"restarts_total":0,"running_regions":[],"stale_peers":[],"leases":[],"open_obligations":[{"cell_id":"C1","obligation_id":"OB-TARP-1"}],"flags":{"reserve_disclosure_claim":false,"execution_authorized":false,"geotechnical_signoff":false,"regulatory_compliance_claim":false}}}"#;
+    let parsed_omitted_cnt = parse_fmined_status_json(omitted_ob_cnt, now_ns)
+        .expect("omitted count + open_obligations ok");
+    assert_eq!(parsed_omitted_cnt.obligations.total_open, 1);
+    assert_eq!(
+        parsed_omitted_cnt.obligations.severity(),
+        Severity::Critical
+    );
+    assert_eq!(parsed_omitted_cnt.overall_severity(), Severity::Critical);
+    let null_ob_cnt = r#"{"ok":true,"exit_code":0,"status":{"schema":"fmine.fmined.status.v1","node_id":"n1","role":"site","mode":"running","read_only_cell":null,"restarts_total":0,"running_regions":[],"stale_peers":[],"leases":[],"open_obligations_count":null,"open_obligations":[{"cell_id":"C1","obligation_id":"OB-TARP-1"}],"flags":{"reserve_disclosure_claim":false,"execution_authorized":false,"geotechnical_signoff":false,"regulatory_compliance_claim":false}}}"#;
+    assert_eq!(
+        parse_fmined_status_json(null_ob_cnt, now_ns)
+            .expect_err("null open_obligations_count refused with 109")
+            .code,
+        RefusalCode::OutsidePhysicalDomain109.as_str()
+    );
 }

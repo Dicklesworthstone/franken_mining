@@ -399,13 +399,7 @@ fn render_panel_body(
                 .map(|s| s.severity)
                 .max()
                 .unwrap_or(Severity::Nominal);
-            let ob_sev = if snap.obligations.overdue_count > 0 {
-                Severity::Critical
-            } else if snap.obligations.total_open > 0 {
-                Severity::Warning
-            } else {
-                Severity::Nominal
-            };
+            let ob_sev = snap.obligations.severity();
             let post_refused = snap
                 .posting_slots
                 .iter()

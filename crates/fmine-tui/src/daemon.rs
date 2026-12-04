@@ -490,7 +490,9 @@ pub fn parse_fmined_live_ipc_json(
                     .to_string();
                 entries.push((cell_id, obligation_id));
             }
-            if open_cnt_field.is_some() && usize::try_from(open_cnt) != Ok(entries.len()) {
+            if open_cnt_field.is_some_and(|v| !matches!(v, Json::Null))
+                && usize::try_from(open_cnt) != Ok(entries.len())
+            {
                 return Err(Refusal::new(
                     RefusalCode::Conservation101,
                     format!(
@@ -688,13 +690,33 @@ fn parse_telemetry_object(
     )?;
     let receipt_count = usize::try_from(receipts_u64).unwrap_or(usize::MAX);
     let raw_ring_len = parse_req_nonneg_u64(obj.get("raw_ring_len"), "telemetry.raw_ring_len")?;
-    let offered_in_window = match obj.get("last_batch_offered") {
-        None | Some(Json::Null) => total_offered,
-        Some(v) => parse_req_nonneg_u64(Some(v), "telemetry.last_batch_offered")?,
+    let explicit_last_batch = match obj.get("last_batch_offered") {
+        None | Some(Json::Null) => None,
+        Some(v) => Some(parse_req_nonneg_u64(
+            Some(v),
+            "telemetry.last_batch_offered",
+        )?),
     };
     let capacity_samples = match obj.get("capacity_samples") {
-        None | Some(Json::Null) => offered_in_window.max(1),
+        None | Some(Json::Null) => explicit_last_batch.unwrap_or(total_offered).max(1),
         Some(v) => parse_req_nonneg_u64(Some(v), "telemetry.capacity_samples")?,
+    };
+    let offered_in_window = match explicit_last_batch {
+        Some(n) => n,
+        None => {
+            // Without `last_batch_offered`, cumulative `total_offered > capacity_samples` with
+            // zero drops cannot be distinguished from N healthy batches; refuse with 109 rather
+            // than fabricating `rho` or falsely raising a PO-BED-7 silent-drop violation (101).
+            if total_dropped == 0 && total_offered > capacity_samples {
+                return Err(Refusal::new(
+                    RefusalCode::OutsidePhysicalDomain109,
+                    format!(
+                        "fmined telemetry payload for site {site_id:?} has cumulative total_offered ({total_offered}) > capacity_samples ({capacity_samples}) with zero drops and omits last_batch_offered; cannot compute per-batch rho without fabrication"
+                    ),
+                ));
+            }
+            total_offered
+        }
     };
     let raw_ring_capacity = match obj.get("raw_ring_capacity") {
         None | Some(Json::Null) => raw_ring_len,
