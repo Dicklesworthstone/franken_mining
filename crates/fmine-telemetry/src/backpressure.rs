@@ -297,6 +297,8 @@ pub struct BoundedIngestEdge {
     /// Tracks fixed-point scale per signal across all offered samples (including dropped samples).
     offered_scale_by_signal: BTreeMap<u32, i8>,
     next_receipt_seq: u64,
+    total_batches: u64,
+    last_batch_offered: u64,
     total_offered: u64,
     total_admitted: u64,
     total_dropped: u64,
@@ -321,6 +323,8 @@ impl BoundedIngestEdge {
             last_offered_ts_by_signal: BTreeMap::new(),
             offered_scale_by_signal: BTreeMap::new(),
             next_receipt_seq: 0,
+            total_batches: 0,
+            last_batch_offered: 0,
             total_offered: 0,
             total_admitted: 0,
             total_dropped: 0,
@@ -337,6 +341,18 @@ impl BoundedIngestEdge {
     #[must_use]
     pub const fn raw_ring(&self) -> &RawRingBuffer {
         &self.ring
+    }
+
+    /// Cumulative non-empty batches processed by this ingest edge.
+    #[must_use]
+    pub const fn total_batches(&self) -> u64 {
+        self.total_batches
+    }
+
+    /// Number of samples offered in the most recent non-empty batch (`0` before any batch).
+    #[must_use]
+    pub const fn last_batch_offered(&self) -> u64 {
+        self.last_batch_offered
     }
 
     /// Cumulative samples offered to this ingest edge.
@@ -396,14 +412,22 @@ impl BoundedIngestEdge {
                 self.offered_scale_by_signal
                     .insert(sample.signal_id, sample.scale_exp10);
             }
-            self.total_offered = self
+            let next_batches = self
+                .total_batches
+                .checked_add(1)
+                .ok_or(TelemetryError::Overflow)?;
+            let next_offered = self
                 .total_offered
                 .checked_add(offered_u64)
                 .ok_or(TelemetryError::Overflow)?;
-            self.total_admitted = self
+            let next_admitted = self
                 .total_admitted
                 .checked_add(offered_u64)
                 .ok_or(TelemetryError::Overflow)?;
+            self.total_batches = next_batches;
+            self.last_batch_offered = offered_u64;
+            self.total_offered = next_offered;
+            self.total_admitted = next_admitted;
             return Ok(IngestBatchOutcome {
                 sealed_segments,
                 continuity_receipt: None,
@@ -504,18 +528,27 @@ impl BoundedIngestEdge {
         };
         receipt.receipt_digest = receipt.compute_digest()?;
 
-        self.total_offered = self
+        let next_batches = self
+            .total_batches
+            .checked_add(1)
+            .ok_or(TelemetryError::Overflow)?;
+        let next_offered = self
             .total_offered
             .checked_add(offered_u64)
             .ok_or(TelemetryError::Overflow)?;
-        self.total_admitted = self
+        let next_admitted = self
             .total_admitted
             .checked_add(admitted_count)
             .ok_or(TelemetryError::Overflow)?;
-        self.total_dropped = self
+        let next_dropped = self
             .total_dropped
             .checked_add(dropped_count)
             .ok_or(TelemetryError::Overflow)?;
+        self.total_batches = next_batches;
+        self.last_batch_offered = offered_u64;
+        self.total_offered = next_offered;
+        self.total_admitted = next_admitted;
+        self.total_dropped = next_dropped;
 
         Ok(IngestBatchOutcome {
             sealed_segments,
@@ -836,5 +869,65 @@ mod tests {
             bad_stride.verify().unwrap_err().to_refusal().code,
             RefusalCode::OutsidePhysicalDomain109.spec().code
         );
+    }
+
+    #[test]
+    fn test_multi_batch_last_batch_offered_and_total_batches_tracking() {
+        let mut edge = BoundedIngestEdge::new(IngestPolicy {
+            site_id: "carlin-mill".to_string(),
+            seal_interval_ns: DEFAULT_SEAL_INTERVAL_NS,
+            max_segment_samples: 100,
+            max_segment_bytes: DEFAULT_MAX_SEGMENT_BYTES,
+            max_batch_admit_samples: 4,
+            downsample_stride: 2,
+            ring_capacity_samples: 16,
+        })
+        .unwrap();
+        assert_eq!((edge.total_batches(), edge.last_batch_offered()), (0, 0));
+
+        // Empty batch does not advance batch counters.
+        let empty = edge.ingest_batch(&[]).unwrap();
+        assert_eq!((empty.admitted_count, empty.dropped_count), (0, 0));
+        assert_eq!((edge.total_batches(), edge.last_batch_offered()), (0, 0));
+
+        // Three healthy batches of 2 samples each: cumulative offered = 6 > max_batch_admit = 4,
+        // yet last_batch_offered stays 2 (50% load) with zero drops.
+        for b in 0..3u64 {
+            let batch = vec![
+                mk_sample(1, b * 100 + 10, 10),
+                mk_sample(1, b * 100 + 20, 11),
+            ];
+            let out = edge.ingest_batch(&batch).unwrap();
+            assert!(out.continuity_receipt.is_none());
+            assert_eq!(out.admitted_count, 2);
+            assert_eq!(out.dropped_count, 0);
+        }
+        assert_eq!(edge.total_batches(), 3);
+        assert_eq!(edge.last_batch_offered(), 2);
+        assert_eq!(edge.total_offered(), 6);
+        assert_eq!(edge.total_admitted(), 6);
+        assert_eq!(edge.total_dropped(), 0);
+
+        // Overloaded batch of 8 samples updates last_batch_offered to 8 and emits a receipt.
+        let overload: Vec<TelemetrySample> = (0..8u64)
+            .map(|i| mk_sample(1, 500 + i * 5, i as i64))
+            .collect();
+        let over_out = edge.ingest_batch(&overload).unwrap();
+        assert!(over_out.continuity_receipt.is_some());
+        assert_eq!(edge.total_batches(), 4);
+        assert_eq!(edge.last_batch_offered(), 8);
+        assert_eq!(edge.total_offered(), 14);
+        assert_eq!(edge.total_admitted(), 10);
+        assert_eq!(edge.total_dropped(), 4);
+
+        // Subsequent healthy batch of 2 drops last_batch_offered back to 2 while retaining drop history.
+        let recovery = vec![mk_sample(1, 900, 1), mk_sample(1, 910, 2)];
+        let rec_out = edge.ingest_batch(&recovery).unwrap();
+        assert!(rec_out.continuity_receipt.is_none());
+        assert_eq!(edge.total_batches(), 5);
+        assert_eq!(edge.last_batch_offered(), 2);
+        assert_eq!(edge.total_offered(), 16);
+        assert_eq!(edge.total_admitted(), 12);
+        assert_eq!(edge.total_dropped(), 4);
     }
 }
