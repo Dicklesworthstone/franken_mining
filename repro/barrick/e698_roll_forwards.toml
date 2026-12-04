@@ -1,0 +1,85 @@
+# DESIGN (E698): check the two gold reserve balances separately on their own source pages.
+# Closed intervals make no claim about the issuer's tie handling.
+schema = "fmine.table-identities.v1"
+issuer = "barrick"
+
+[[identity]]
+id = "e698_fourmile_gold_balance"
+doc = "Fourmile_Feb2026.pdf"
+family = "gold_reserve_balance"
+kind = "roll_forward"
+total = "rr_gold_pp_2025"
+total_period = "2025"
+unit = "Moz"
+basis = "attributable_gold"
+construction = "rounded_once"
+convention = "closed"
+
+[[term]]
+identity = "e698_fourmile_gold_balance"
+quantity = "rr_gold_pp_2024"
+period = "2024"
+sign = 1
+role = "opening"
+
+[[term]]
+identity = "e698_fourmile_gold_balance"
+quantity = "rr_gold_depletion_2025"
+period = "2025"
+sign = 1
+role = "move_ex_ad"
+
+[[term]]
+identity = "e698_fourmile_gold_balance"
+quantity = "rr_gold_net_2025"
+period = "2025"
+sign = 1
+role = "move_ex_ad"
+
+[[term]]
+identity = "e698_fourmile_gold_balance"
+quantity = "rr_gold_ad_2025"
+period = "2025"
+sign = 1
+role = "acquisitions_and_divestments"
+
+[[identity]]
+id = "e698_fy2025_mda_gold_balance"
+doc = "Barrick_Q4_2025_MD-A.pdf"
+family = "gold_reserve_balance"
+kind = "roll_forward"
+total = "rr_gold_pp_2025"
+total_period = "2025"
+unit = "Moz"
+basis = "attributable_gold"
+construction = "rounded_once"
+convention = "closed"
+
+[[term]]
+identity = "e698_fy2025_mda_gold_balance"
+quantity = "rr_gold_pp_2024"
+period = "2024"
+sign = 1
+role = "opening"
+
+[[term]]
+identity = "e698_fy2025_mda_gold_balance"
+quantity = "rr_gold_depletion_2025"
+period = "2025"
+sign = 1
+role = "move_ex_ad"
+
+[[term]]
+identity = "e698_fy2025_mda_gold_balance"
+quantity = "rr_gold_net_2025"
+period = "2025"
+sign = 1
+role = "move_ex_ad"
+
+# FACT (FY2025 MD&A p. 19, Gold Reserves and Resources): the text describes the printed magnitude as a reduction.
+[[term]]
+identity = "e698_fy2025_mda_gold_balance"
+quantity = "rr_gold_ad_2025"
+period = "2025"
+sign = -1
+role = "acquisitions_and_divestments"

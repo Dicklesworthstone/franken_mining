@@ -3736,6 +3736,7 @@ certificate, or supply explicit definitions for tables transcribed from register
 ```bash
 cargo run -p fmine-cli -- check tables --synthetic --format markdown
 cargo run -p fmine-cli -- check tables --issuer barrick --through 2026Q2 --json
+cargo run -p fmine-cli -- check tables --issuer barrick --definitions repro/barrick/e698_roll_forwards.toml --json
 cargo run -p fmine-cli -- check tables --issuer demo --definitions local/reserve_tables.toml --format markdown
 cargo run -p fmine-cli -- check tables --issuer demo --definitions local/reserve_tables.toml --as-of 2025-03-01 --json
 ```
