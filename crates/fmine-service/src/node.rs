@@ -229,6 +229,9 @@ impl FminedNode {
         for peer in &config.peers {
             node.start_peer_session(peer, start_ns)?;
         }
+        if let Some(policy) = config.telemetry_policy {
+            node.enable_telemetry_ingest(policy)?;
+        }
 
         Ok(node)
     }

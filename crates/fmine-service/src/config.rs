@@ -6,11 +6,22 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use fmine_runtime::region::Role;
+use fmine_telemetry::backpressure::IngestPolicy;
+use fmine_telemetry::segment::{DEFAULT_MAX_SEGMENT_BYTES, DEFAULT_SEAL_INTERVAL_NS};
 
 use crate::ServiceError;
 
 /// CLI usage summary for `fmined`.
-pub const USAGE: &str = "fmined --role <site|regional|enterprise|relay> --node-id <id> --data-dir <dir> [--socket <path>] [--cell <cell_id>]... [--peer <peer_id>]... [--once-status] | fmined --ipc-send <socket>";
+pub const USAGE: &str = "fmined --role <site|regional|enterprise|relay> --node-id <id> --data-dir <dir> [--socket <path>] [--cell <cell_id>]... [--peer <peer_id>]... [--telemetry-site <site_id> [--telemetry-max-batch <n>] [--telemetry-ring-capacity <n>] [--telemetry-stride <n>]] [--in-memory] [--once-status] | fmined --ipc-send <socket>";
+
+/// Default per-batch telemetry admission bound when `--telemetry-site` is enabled without overrides.
+pub const DEFAULT_TELEMETRY_MAX_BATCH: usize = 1_000;
+/// Default raw ring-buffer retention capacity when `--telemetry-site` is enabled without overrides.
+pub const DEFAULT_TELEMETRY_RING_CAPACITY: usize = 4_096;
+/// Default deterministic overload downsampling stride (`>= 2`).
+pub const DEFAULT_TELEMETRY_STRIDE: usize = 2;
+/// Default segment sample cap for CLI-configured site telemetry ingest.
+pub const DEFAULT_TELEMETRY_MAX_SEGMENT_SAMPLES: usize = 10_000;
 
 /// Validated node daemon configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,6 +36,8 @@ pub struct NodeConfig {
     pub peers: Vec<String>,
     /// When `true`, persist committed batches to `FMT-SEG-1` segments and stage CAS under `data_dir`.
     pub persist_segments: bool,
+    /// Optional site telemetry ingest policy (`Role::Site` only, §26.6–§26.8, `PO-BED-7`).
+    pub telemetry_policy: Option<IngestPolicy>,
 }
 
 impl NodeConfig {
@@ -44,6 +57,7 @@ impl NodeConfig {
             cells: Vec::new(),
             peers: Vec::new(),
             persist_segments: false,
+            telemetry_policy: None,
         };
         cfg.validate()?;
         Ok(cfg)
@@ -92,6 +106,17 @@ impl NodeConfig {
                     detail: format!("duplicate peer_id '{peer}'"),
                 });
             }
+        }
+        if let Some(ref policy) = self.telemetry_policy {
+            if self.role != Role::Site {
+                return Err(ServiceError::InvalidConfig {
+                    detail: format!(
+                        "telemetry ingest requires role 'site' (got '{}', §26.6 role isolation)",
+                        role_name(self.role)
+                    ),
+                });
+            }
+            policy.validate()?;
         }
         Ok(())
     }
@@ -144,6 +169,7 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliArgs, String> {
             cells: Vec::new(),
             peers: Vec::new(),
             persist_segments: false,
+            telemetry_policy: None,
         };
         return Ok(CliArgs {
             config: placeholder,
@@ -165,6 +191,7 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliArgs, String> {
             cells: Vec::new(),
             peers: Vec::new(),
             persist_segments: false,
+            telemetry_policy: None,
         };
         return Ok(CliArgs {
             config: placeholder,
@@ -182,6 +209,10 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliArgs, String> {
     let mut peers: Vec<String> = Vec::new();
     let mut once_status = false;
     let mut persist_segments = true;
+    let mut telemetry_site: Option<String> = None;
+    let mut telemetry_max_batch: Option<usize> = None;
+    let mut telemetry_ring_capacity: Option<usize> = None;
+    let mut telemetry_stride: Option<usize> = None;
 
     let mut i = 0;
     while let Some(arg) = args.get(i) {
@@ -240,6 +271,55 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliArgs, String> {
             "--in-memory" => {
                 persist_segments = false;
             }
+            "--telemetry-site" => {
+                i += 1;
+                let v = args
+                    .get(i)
+                    .filter(|s| !s.trim().is_empty() && !s.starts_with("--"))
+                    .ok_or_else(|| "missing value for --telemetry-site".to_string())?;
+                if telemetry_site.replace(v.clone()).is_some() {
+                    return Err("duplicate --telemetry-site".to_string());
+                }
+            }
+            "--telemetry-max-batch" => {
+                i += 1;
+                let v = args
+                    .get(i)
+                    .filter(|s| !s.is_empty() && !s.starts_with("--"))
+                    .ok_or_else(|| "missing value for --telemetry-max-batch".to_string())?;
+                let parsed = v
+                    .parse::<usize>()
+                    .map_err(|_| format!("invalid --telemetry-max-batch '{v}'"))?;
+                if telemetry_max_batch.replace(parsed).is_some() {
+                    return Err("duplicate --telemetry-max-batch".to_string());
+                }
+            }
+            "--telemetry-ring-capacity" => {
+                i += 1;
+                let v = args
+                    .get(i)
+                    .filter(|s| !s.is_empty() && !s.starts_with("--"))
+                    .ok_or_else(|| "missing value for --telemetry-ring-capacity".to_string())?;
+                let parsed = v
+                    .parse::<usize>()
+                    .map_err(|_| format!("invalid --telemetry-ring-capacity '{v}'"))?;
+                if telemetry_ring_capacity.replace(parsed).is_some() {
+                    return Err("duplicate --telemetry-ring-capacity".to_string());
+                }
+            }
+            "--telemetry-stride" => {
+                i += 1;
+                let v = args
+                    .get(i)
+                    .filter(|s| !s.is_empty() && !s.starts_with("--"))
+                    .ok_or_else(|| "missing value for --telemetry-stride".to_string())?;
+                let parsed = v
+                    .parse::<usize>()
+                    .map_err(|_| format!("invalid --telemetry-stride '{v}'"))?;
+                if telemetry_stride.replace(parsed).is_some() {
+                    return Err("duplicate --telemetry-stride".to_string());
+                }
+            }
             other => {
                 return Err(format!("unknown argument '{other}'; usage: {USAGE}"));
             }
@@ -253,6 +333,30 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliArgs, String> {
         data_dir.ok_or_else(|| format!("missing required --data-dir; usage: {USAGE}"))?;
     let socket_path = socket_path.unwrap_or_else(|| data_dir.join("fmined.sock"));
 
+    let telemetry_policy = match telemetry_site {
+        Some(site_id) => Some(IngestPolicy {
+            site_id,
+            seal_interval_ns: DEFAULT_SEAL_INTERVAL_NS,
+            max_segment_samples: DEFAULT_TELEMETRY_MAX_SEGMENT_SAMPLES,
+            max_segment_bytes: DEFAULT_MAX_SEGMENT_BYTES,
+            max_batch_admit_samples: telemetry_max_batch.unwrap_or(DEFAULT_TELEMETRY_MAX_BATCH),
+            downsample_stride: telemetry_stride.unwrap_or(DEFAULT_TELEMETRY_STRIDE),
+            ring_capacity_samples: telemetry_ring_capacity
+                .unwrap_or(DEFAULT_TELEMETRY_RING_CAPACITY),
+        }),
+        None => {
+            if telemetry_max_batch.is_some()
+                || telemetry_ring_capacity.is_some()
+                || telemetry_stride.is_some()
+            {
+                return Err(format!(
+                    "--telemetry-max-batch/--telemetry-ring-capacity/--telemetry-stride require --telemetry-site; usage: {USAGE}"
+                ));
+            }
+            None
+        }
+    };
+
     let config = NodeConfig {
         node_id,
         role,
@@ -261,6 +365,7 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliArgs, String> {
         cells,
         peers,
         persist_segments,
+        telemetry_policy,
     };
     config.validate().map_err(|e| e.to_string())?;
 

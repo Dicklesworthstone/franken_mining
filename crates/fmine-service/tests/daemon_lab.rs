@@ -1185,3 +1185,90 @@ fn telemetry_enable_retry_keeps_pending_samples_and_receipts() {
             .contains("\"total_offered\":16")
     );
 }
+
+#[test]
+fn test_fmined_binary_telemetry_site_cli_wiring_and_role_isolation() {
+    let dir = temp_node_dir("bin_telemetry_cli");
+    let bin = env!("CARGO_BIN_EXE_fmined");
+
+    // 1. Site role with --telemetry-site boots with live BoundedIngestEdge enabled.
+    let ok = Command::new(bin)
+        .args([
+            "--role",
+            "site",
+            "--node-id",
+            "site-carlin-tel",
+            "--data-dir",
+            &dir.0.to_string_lossy(),
+            "--in-memory",
+            "--telemetry-site",
+            "carlin-mill",
+            "--telemetry-max-batch",
+            "8",
+            "--telemetry-ring-capacity",
+            "32",
+            "--telemetry-stride",
+            "2",
+            "--once-status",
+        ])
+        .output()
+        .expect("run fmined --telemetry-site");
+    assert!(
+        ok.status.success(),
+        "fmined site telemetry failed: {}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    let stdout = String::from_utf8(ok.stdout).expect("utf8");
+    assert!(stdout.contains("\"enabled\":true"), "{stdout}");
+    assert!(stdout.contains("\"site_id\":\"carlin-mill\""), "{stdout}");
+    assert!(stdout.contains("\"capacity_samples\":8"), "{stdout}");
+    assert!(stdout.contains("\"last_batch_offered\":0"), "{stdout}");
+    assert!(stdout.contains("\"total_batches\":0"), "{stdout}");
+    assert!(stdout.contains("\"raw_ring_capacity\":32"), "{stdout}");
+
+    // 2. Non-site role refuses --telemetry-site (§26.6 role isolation, exit 2).
+    let bad_role = Command::new(bin)
+        .args([
+            "--role",
+            "enterprise",
+            "--node-id",
+            "ent-1",
+            "--data-dir",
+            &dir.0.to_string_lossy(),
+            "--in-memory",
+            "--telemetry-site",
+            "carlin-mill",
+            "--once-status",
+        ])
+        .output()
+        .expect("run fmined enterprise telemetry");
+    assert_eq!(bad_role.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&bad_role.stderr).contains("requires role 'site'"),
+        "{}",
+        String::from_utf8_lossy(&bad_role.stderr)
+    );
+
+    // 3. Orphan telemetry tuning flag without --telemetry-site refuses (exit 2).
+    let orphan = Command::new(bin)
+        .args([
+            "--role",
+            "site",
+            "--node-id",
+            "site-orphan",
+            "--data-dir",
+            &dir.0.to_string_lossy(),
+            "--in-memory",
+            "--telemetry-max-batch",
+            "8",
+            "--once-status",
+        ])
+        .output()
+        .expect("run fmined orphan telemetry flag");
+    assert_eq!(orphan.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&orphan.stderr).contains("require --telemetry-site"),
+        "{}",
+        String::from_utf8_lossy(&orphan.stderr)
+    );
+}
