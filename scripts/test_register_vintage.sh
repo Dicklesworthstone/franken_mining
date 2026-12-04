@@ -426,7 +426,7 @@ if through and case == "original_binary_replaced":
 if through and case == "historical_pin_changed":
     pins = workspace / "repro/barrick/expected.toml"
     pins.write_text(pins.read_text().replace('state_root = "' + "a" * 64, 'state_root = "' + root))
-if through and case == "retained_binary_changed":
+if (through and case == "retained_binary_changed") or (not through and case == "expanded_binary_changed"):
     with pathlib.Path(sys.argv[0]).open("a") as executable:
         executable.write("\n# changed test executable\n")
 sys.exit(7 if case == "child_failed" else 0)
@@ -467,6 +467,7 @@ matching_receipts() {
   [[ $code -eq 0 && "$out" == *'"stage":"diff"'*'"census_equal":true,"source_bytes_equal":true'* &&
     "$out" == *'"historical_pin_equal":true'* && "$out" == *'"receipt_bytes_equal":true'* &&
     "$out" == *'"registry_bytes_equal":true'* &&
+    "$out" == *'"stage":"diff"'*"\"binary_sha256\":\"$(digest "$receipt")\""* &&
     "$out" == *'"expected":5,"observed":5,"equal":true'* &&
     "$out" == *'"aisc_identity_population_equal":true'* ]]
 }
@@ -575,8 +576,10 @@ check quoted_binary_keeps_valid_json "exit $code: $err" quoted_binary_receipt
 
 invocation_log_refused() {
   local variant="$1" copy="$scratch/log-$1" diagnostic="invocation log"
-  mkdir "$copy" || return 1
+  local expected=()
+  mkdir -p "$copy/run-binary" || return 1
   cp "$dir_ok/oracle.jsonl" "$dir_ok/run_through.json" "$dir_ok/run_all.json" "$copy/" || return 1
+  cp "$dir_ok/run-binary/fmine" "$copy/run-binary/" || return 1
   local log="$dir_ok/log.jsonl"
   case "$variant" in
     absent) grep '"stage": "oracle_sealed"' "$log" ;;
@@ -586,6 +589,16 @@ invocation_log_refused() {
     boolean_exit) sed 's/"stage":"fmine_exit","mode":"all","exit":0/"stage":"fmine_exit","mode":"all","exit":false/' "$log" ;;
     mismatched_preflight) sed '/"stage":"fmine","mode":"all"/s/"intact":true/"intact":false/' "$log" ;;
     missing_receipt_digest) sed '/"stage":"fmine_exit","mode":"all"/s/,"receipt_sha256":"[^"]*"//' "$log" ;;
+    mismatched_binary_digest)
+      sed '/"stage":"fmine_exit","mode":"all"/s/"binary_sha256":"[^"]*"/"binary_sha256":"'"$zeros"'"/' "$log" ;;
+    removed_binary_digests)
+      expected=("$(digest "$receipt")")
+      diagnostic="logged binary digest differs from the recorded blind binary"
+      sed 's/,"binary_sha256":"[^"]*"//' "$log" ;;
+    edited_binary)
+      printf ' ' >>"$copy/run-binary/fmine" || return 1
+      diagnostic="the retained executable differs from its logged SHA-256"
+      cat "$log" ;;
     replaced_receipt)
       sed 's/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc/g' \
         "$dir_ok/run_all.json" >"$copy/run_all.json" || return 1
@@ -597,7 +610,8 @@ invocation_log_refused() {
       cat "$log" ;;
   esac >"$copy/log.jsonl"
   local comparison_code=0
-  python3 -I "$here/register_vintage.py" diff "$ws1" "$copy" 2026Q2 >"$copy/out" 2>"$copy/err" || comparison_code=$?
+  python3 -I "$here/register_vintage.py" diff "$ws1" "$copy" 2026Q2 ${expected[@]+"${expected[@]}"} \
+    >"$copy/out" 2>"$copy/err" || comparison_code=$?
   [[ $comparison_code -eq 1 ]] && has "$copy/err" "$diagnostic" && ! has "$copy/out" '"stage":"diff"'
 }
 check missing_invocations_cannot_qualify 'a seal and two JSON receipts alone must fail' invocation_log_refused absent
@@ -609,6 +623,17 @@ check differing_preflights_cannot_qualify 'both starts must refer to the same pr
 check replaced_expanded_receipt_cannot_qualify 'a different root with matching sources and census must fail' invocation_log_refused replaced_receipt
 check edited_bounded_receipt_cannot_qualify 'the digest binds even a whitespace-only receipt edit' invocation_log_refused edited_receipt
 check only_one_receipt_digest_cannot_qualify 'both exits must name a digest if either does' invocation_log_refused missing_receipt_digest
+check differing_binary_digests_cannot_qualify 'the same artifact must start and exit both runs' invocation_log_refused mismatched_binary_digest
+check new_log_needs_binary_digests 'a new run requires all four binary digests' invocation_log_refused removed_binary_digests
+check replaced_retained_binary_cannot_qualify 'later comparisons verify the retained executable' invocation_log_refused edited_binary
+
+legacy_binary_log_replays() {
+  local comparison
+  # The previous case's log has the same layout as a log written before binary digests were recorded.
+  comparison="$(python3 -I "$here/register_vintage.py" diff "$ws1" "$scratch/log-removed_binary_digests" 2026Q2)" &&
+    [[ "$comparison" == *'"stage":"diff"'*'"binary_sha256":null'* ]]
+}
+check older_log_leaves_binary_digest_unreported 'an older log can replay with an unknown binary digest' legacy_binary_log_replays
 
 before="$(digest "$dir_ok/run_through.json")"
 run "$ws1" "$dir_ok" "$scratch/record-receipt.json" "$receipt" wrong_census
@@ -692,6 +717,14 @@ retained_binary_change_refused() {
     ! -e "$rehearsal_dir/run_all.json" ]] && ! has "$rehearsal_dir/log.jsonl" '"stage":"fmine","mode":"all"'
 }
 check retained_binary_is_verified_before_second_launch "exit $code: $err" retained_binary_change_refused
+
+rehearse expanded_binary_changed
+expanded_binary_change_refused() {
+  [[ $code -eq 1 && "$err" == *"executable copy differs from the recorded blind binary after the all run"* &&
+    "$out" != *'"stage":"diff"'* &&
+    -s "$rehearsal_dir/run_through.json" && -s "$rehearsal_dir/run_all.json" ]]
+}
+check retained_binary_is_verified_after_expanded_exit "exit $code: $err" expanded_binary_change_refused
 
 rehearse stale_prior_seal
 check sealed_census_must_bind_the_historical_bytes "exit $code: $err" partial_seal_refused

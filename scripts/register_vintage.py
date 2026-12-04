@@ -7,7 +7,7 @@ Subcommands, each printing one JSON line per step:
   oracle <workspace> <dir>                               the independent reader on the fetched files, blind
   sealed <workspace> <dir> <bound>                       verify the seal against the registry before launch
   binary <path> <blind-record> <sha256>                  check and report the binary identity before launch
-  diff <workspace> <dir> <bound>                         dir/run_all.json and dir/run_through.json vs the oracle
+  diff <workspace> <dir> <bound> [<blind-binary-sha256>]  compare both run receipts with the oracle
 
 The oracle step runs scripts/oracle/fidelity.py and census2.py unchanged. The diff prints the independent
 displayed-value baseline and the product's ledger counts. Registered share and other evidence rules can
@@ -363,6 +363,13 @@ def check_invocation_log(log, seal):
     if any(type(code) is not int or code != 0 for code in exit_codes):
         refuse("the fmine invocation log must show both successful exits", 1)
 
+    binary_sha = None
+    if any("binary_sha256" in event for event in events):
+        binary_sha = events[0].get("binary_sha256")
+        if (not isinstance(binary_sha, str) or not re.fullmatch(r"[0-9a-f]{64}", binary_sha)
+                or any(event.get("binary_sha256") != binary_sha for event in events[1:])):
+            refuse("the fmine invocation log must show the same valid binary digest at both starts and exits", 1)
+
     receipt_digests = {}
     if any("receipt_sha256" in event for event in exits):
         for event in exits:
@@ -372,11 +379,11 @@ def check_invocation_log(log, seal):
             receipt_digests[event["mode"]] = sha
     through, expanded = events[0], events[2]
     if "preflight" not in through and "preflight" not in expanded:
-        return None, receipt_digests  # Earlier receipts lack the preflight pin.
+        return None, receipt_digests, binary_sha  # Earlier receipts lack the preflight pin.
     preflight = through.get("preflight")
     if not isinstance(preflight, dict) or preflight != expanded.get("preflight"):
         refuse("the fmine invocation log must show the same preflight at both starts", 1)
-    return preflight, receipt_digests
+    return preflight, receipt_digests, binary_sha
 
 
 def read_run_receipt(dir_, mode, sha):
@@ -510,10 +517,19 @@ def release_comparisons(payload, registered, bound):
                  input_claims_digest=report.get("input_claims_digest"), disclosure_check=report.get("disclosure_check"))
 
 
-def cmd_diff(ws, dir_, bound):
+def cmd_diff(ws, dir_, bound, expected_binary_sha=None):
     log = jsonl(os.path.join(dir_, "log.jsonl"))
     seal, oracle = sealed(dir_, log)
-    preflight, receipt_digests = check_invocation_log(log, seal)
+    preflight, receipt_digests, binary_sha = check_invocation_log(log, seal)
+    if expected_binary_sha is not None and binary_sha != expected_binary_sha:
+        refuse("the logged binary digest differs from the recorded blind binary", 1)
+    if binary_sha is not None:
+        try:
+            retained_binary_sha = sha256_file(os.path.join(dir_, "run-binary", "fmine"))
+        except OSError as e:
+            refuse(f"cannot read the retained executable: {e}", 1)
+        if retained_binary_sha != binary_sha:
+            refuse("the retained executable differs from its logged SHA-256", 1)
     _, registered, registry_sha = registry(ws)
     sealed_files, oracle_ledger, expanded_population = sealed_population(oracle, registered, bound)
     pin, historical = historical_pin(ws, bound, registered)
@@ -574,6 +590,7 @@ def cmd_diff(ws, dir_, bound):
          aisc_identity_population_equal=coverage_equal,
          receipt_bytes_equal=True if receipt_digests else None,
          registry_bytes_equal=True if registry_logged else None,
+         binary_sha256=binary_sha,
          expanded_population_equal=expanded_equal, sealed_census_population_equal=True,
          sealed_new_population_equal=True,
          historical_epoch=pin["registry_epoch"], historical_pin_root=pin["state_root"],
@@ -615,7 +632,7 @@ if __name__ == "__main__":
         cmd_sealed(a[1], a[2], a[3])
     elif a[:1] == ["binary"] and len(a) == 4:
         cmd_binary(a[1], a[2], a[3])
-    elif a[:1] == ["diff"] and len(a) == 4:
-        cmd_diff(a[1], a[2], a[3])
+    elif a[:1] == ["diff"] and len(a) in (4, 5):
+        cmd_diff(*a[1:])
     else:
         sys.exit(__doc__)

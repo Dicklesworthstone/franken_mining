@@ -11,7 +11,7 @@
 #   scripts/register_vintage.sh --run <YYYYQn> <incoming dir>
 #     After the human's data-only commit of the rows, and repro/barrick/fetch.sh, which places the new files in
 #     the corpus and checks their digests. It checks the oracle seal and that the fmine binary is the one the
-#     blind record names. It retains a digest-checked executable copy for both runs and prints the diffs:
+#     blind record names. It records the retained executable's digest at each start and exit and prints the diffs:
 #     the two roots, the census per new file against the oracle, the ledger counts, new exceptions, table
 #     refusals and unregistered headers. A failed run or disagreement exits nonzero and keeps its receipts.
 #
@@ -85,19 +85,26 @@ if [[ "${1:-}" == "--run" ]]; then
       exit 1
     fi
     t="$(now)"
-    printf '{"stage":"fmine","mode":"%s","utc":"%s","preflight":%s}\n' "$mode" "$t" "$preflight" >>"$dir/log.jsonl"
+    printf '{"stage":"fmine","mode":"%s","utc":"%s","preflight":%s,"binary_sha256":"%s"}\n' \
+      "$mode" "$t" "$preflight" "$binary_sha256" >>"$dir/log.jsonl"
     code=0
     receipt="$dir/run_$mode.json"
     "$run_bin" "${args[@]}" >"$receipt" || code=$?
+    observed_binary_sha256="$(digest "$run_bin")" || observed_binary_sha256=""
     receipt_sha256="$(digest "$receipt")"
-    printf '{"stage":"fmine_exit","mode":"%s","exit":%d,"receipt_sha256":"%s"}\n' \
-      "$mode" "$code" "$receipt_sha256" | tee -a "$dir/log.jsonl"
+    printf '{"stage":"fmine_exit","mode":"%s","exit":%d,"receipt_sha256":"%s","binary_sha256":"%s"}\n' \
+      "$mode" "$code" "$receipt_sha256" "$observed_binary_sha256" | tee -a "$dir/log.jsonl"
     if ((failed == 0 && code != 0)); then
       failed="$code"
     fi
+    if [[ "$observed_binary_sha256" != "$binary_sha256" ]]; then
+      echo "register_vintage.sh: the executable copy differs from the recorded blind binary after the $mode run" >&2
+      ((failed == 0)) || exit "$failed"
+      exit 1
+    fi
   done
   ((failed == 0)) || exit "$failed"
-  exec "${helper[@]}" diff "$ws" "$dir" "$bound"
+  exec "${helper[@]}" diff "$ws" "$dir" "$bound" "$binary_sha256"
 fi
 
 dry_run=()
