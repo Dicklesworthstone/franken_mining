@@ -260,6 +260,85 @@ impl IngestSiteRow {
         })
     }
 
+    /// Construct and verify a site ingest row from live `fmined` telemetry status counters
+    /// (`{"op":"status"}` / `{"op":"telemetry_status"}`), enforcing exact `PO-BED-7` conservation
+    /// (`total_admitted + total_dropped == total_offered`) and refusing silent drops
+    /// (`total_dropped > 0 && receipt_count == 0`, `FMINE-REF-101`).
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "explicit live telemetry status counters"
+    )]
+    pub fn from_live_counters(
+        site_id: impl Into<String>,
+        capacity_samples: u64,
+        total_offered: u64,
+        total_admitted: u64,
+        total_dropped: u64,
+        receipt_count: usize,
+        ring_retained: u64,
+        ring_capacity: u64,
+        last_drop_reason: Option<String>,
+    ) -> Result<Self, Refusal> {
+        let site_id = site_id.into();
+        if site_id.trim().is_empty() {
+            return Err(Refusal::new(
+                RefusalCode::OutsidePhysicalDomain109,
+                "ingest site_id must be non-empty",
+            ));
+        }
+        if capacity_samples == 0 {
+            return Err(Refusal::new(
+                RefusalCode::OutsidePhysicalDomain109,
+                format!("ingest site {site_id:?} capacity_samples must be > 0"),
+            ));
+        }
+        if ring_retained > ring_capacity {
+            return Err(Refusal::new(
+                RefusalCode::OutsidePhysicalDomain109,
+                format!(
+                    "ingest site {site_id:?} ring_retained ({ring_retained}) exceeds ring_capacity ({ring_capacity})"
+                ),
+            ));
+        }
+        if total_admitted.checked_add(total_dropped) != Some(total_offered) {
+            return Err(Refusal::new(
+                RefusalCode::Conservation101,
+                format!(
+                    "PO-BED-7 telemetry conservation failure for site {site_id:?}: admitted ({total_admitted}) + dropped ({total_dropped}) != offered ({total_offered})"
+                ),
+            ));
+        }
+        if total_dropped > 0 && receipt_count == 0 {
+            return Err(Refusal::new(
+                RefusalCode::Conservation101,
+                format!(
+                    "PO-BED-7 silent-drop violation for site {site_id:?}: dropped ({total_dropped}) samples with zero ContinuityReceipts"
+                ),
+            ));
+        }
+        let rho_bps = compute_rho_bps(total_offered, capacity_samples);
+        let severity = if rho_bps >= RHO_BPS_SCALE || total_dropped > 0 {
+            Severity::Critical
+        } else if rho_bps >= 8_000 {
+            Severity::Warning
+        } else {
+            Severity::Nominal
+        };
+        Ok(Self {
+            site_id,
+            rho_bps,
+            capacity_samples,
+            total_offered,
+            total_admitted,
+            total_dropped,
+            receipt_count,
+            ring_retained,
+            ring_capacity,
+            last_drop_reason,
+            severity,
+        })
+    }
+
     /// Format `ρ` deterministically as `X.XX` (e.g., `0.85`, `1.42`).
     #[must_use]
     pub fn rho_display(&self) -> String {
@@ -595,7 +674,10 @@ pub struct OpsSnapshot {
 impl OpsSnapshot {
     /// Validate every field (`INV-002`, `CATALOG` refusal parity, posting slot invariants), sort
     /// collections deterministically, and compute the canonical `TUI0` v1 BLAKE3 digest.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "complete validated snapshot fields across all five ops panels"
+    )]
     pub fn build(
         node_id: impl Into<String>,
         role: impl Into<String>,

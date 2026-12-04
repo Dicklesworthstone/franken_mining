@@ -59,7 +59,7 @@ Adit inline-mode operations console and `INT-FTUI-001` gate (`BD-245`, plan §30
 - `snapshot`: `TUI_NO_CLAIM`, `Severity`, `SyncCellRow`, `IngestSiteRow`, `ObligationItem`, `ObligationQueueSummary`, `PostingSlotState`, `PostingSlotRow`, `RefusalRow`, `OpsSnapshot`
 - `app`: `TuiPanel`, `RenderMode`, `PaletteMode`, `TuiAction`, `UpdateOutcome`, `OpsApp`, `parse_key_bytes`
 - `render`: `MIN_COLS`, `MAX_COLS`, `MIN_ROWS`, `MAX_ROWS`, `FrameBuffer`, `sanitize_terminal_text`, `render_frame`, `render_inline_update`
-- `daemon`: `snapshot_from_fmined_node`, `parse_fmined_status_json`, `poll_fmined_socket` (`#[cfg(unix)]`), `demo_synthetic_snapshot`
+- `daemon`: `snapshot_from_fmined_node`, `parse_fmined_status_json`, `parse_fmined_live_ipc_json`, `poll_fmined_socket` (`#[cfg(unix)]`), `demo_synthetic_snapshot`
 - `gate`: `GateViolation`, `TuiGateReport`, `verify_int_ftui_001`, `verify_workspace_int_ftui_001`
 
 ## 12. Proof obligations

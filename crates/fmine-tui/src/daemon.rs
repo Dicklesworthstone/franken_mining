@@ -126,7 +126,9 @@ pub fn snapshot_from_fmined_node(
         rows
     };
 
-    // Ensure every active node lease is visible even when absent from an external LagReport.
+    // Ensure every active lease AND every ledger cell from version_vector (including unleased
+    // stepped-down replica cells or degraded cells) stays visible in Panel 1.
+    let node_degraded = matches!(node.mode(), NodeMode::ReadOnlyDegraded { .. });
     for lease in node.active_leases().values() {
         if !sync_cells.iter().any(|c| c.cell_id == lease.cell_id) {
             let committed = node.ledger().committed_count(&lease.cell_id).unwrap_or(0);
@@ -137,7 +139,6 @@ pub fn snapshot_from_fmined_node(
                 .unwrap_or_else(|_| "-".to_string());
             let is_degraded_cell =
                 read_only_degraded_cell.as_deref() == Some(lease.cell_id.as_str());
-            let node_degraded = matches!(node.mode(), NodeMode::ReadOnlyDegraded { .. });
             sync_cells.push(SyncCellRow {
                 cell_id: lease.cell_id.clone(),
                 epoch: lease.epoch,
@@ -160,6 +161,39 @@ pub fn snapshot_from_fmined_node(
             });
         }
     }
+    let node_vv = node.version_vector(now_ns);
+    for wm in node_vv.cells.values() {
+        if !sync_cells.iter().any(|c| c.cell_id == wm.cell_id) {
+            let is_degraded_cell = read_only_degraded_cell.as_deref() == Some(wm.cell_id.as_str());
+            sync_cells.push(SyncCellRow {
+                cell_id: wm.cell_id.clone(),
+                epoch: wm.epoch,
+                local_seq: wm.commit_seq,
+                remote_seq: wm.commit_seq,
+                missing_batches: 0,
+                status_label: if is_degraded_cell {
+                    "read_only_degraded".to_string()
+                } else {
+                    "replica_tracked".to_string()
+                },
+                stale_age_ms: None,
+                mmr_root_short: short_hex(&wm.mmr_root.to_hex()),
+                holder_id: String::new(),
+                severity: if is_degraded_cell || node_degraded {
+                    Severity::Critical
+                } else {
+                    Severity::Nominal
+                },
+            });
+        }
+    }
+
+    let ingest_sites = if ingest_sites.is_empty() {
+        let tel_doc = parse_json(&node.telemetry_status_json())?;
+        parse_telemetry_object(tel_doc.as_object(), node.node_id())?
+    } else {
+        ingest_sites
+    };
 
     let ob_summary = match obligations {
         Some(reg) => ObligationQueueSummary::from_registry(reg, now_ns, overdue_threshold_ns),
@@ -185,21 +219,40 @@ pub fn snapshot_from_fmined_node(
     )
 }
 
-/// Poll a live `<node>/fmined.sock` daemon via `FminedClient::send_request` (`{"op":"status"}`)
-/// and parse the returned `fmine.fmined.status.v1` JSON into an [`OpsSnapshot`].
+/// Poll a live `<node>/fmined.sock` daemon via `FminedClient::send_request` (`{"op":"status"}`
+/// and `{"op":"version_vector"}`) and project leases, unleased ledger fencing epochs, and active
+/// telemetry ingest counters into an [`OpsSnapshot`].
 #[cfg(unix)]
 pub fn poll_fmined_socket(socket_path: &Path, now_ns: i64) -> Result<OpsSnapshot, Refusal> {
-    let raw = FminedClient::send_request(socket_path, "{\"op\":\"status\"}")
+    let status_raw = FminedClient::send_request(socket_path, "{\"op\":\"status\"}")
         .map_err(|e| e.to_refusal())?;
-    parse_fmined_status_json(&raw, now_ns)
+    let vv_raw = FminedClient::send_request(socket_path, "{\"op\":\"version_vector\"}")
+        .map_err(|e| e.to_refusal())?;
+    parse_fmined_live_ipc_json(&status_raw, Some(&vv_raw), now_ns)
 }
 
 /// Parse a `fmined` `{"op":"status"}` IPC reply OR a bare `fmine.fmined.status.v1` JSON object
-/// into a validated [`OpsSnapshot`], verifying `INV-002` all-false authority flags (`FMINE-REF-207`).
+/// into a validated [`OpsSnapshot`], verifying `INV-002` all-false authority flags (`FMINE-REF-207`)
+/// and live telemetry conservation (`PO-BED-7`, `FMINE-REF-101`).
 pub fn parse_fmined_status_json(raw: &str, now_ns: i64) -> Result<OpsSnapshot, Refusal> {
+    parse_fmined_live_ipc_json(raw, None, now_ns)
+}
+
+/// Parse a `fmined` `{"op":"status"}` reply paired with an optional `{"op":"version_vector"}`
+/// reply into a validated [`OpsSnapshot`], merging active leases with authoritative ledger fencing
+/// epochs (so stepped-down or degraded cells never vanish from Panel 1) and live telemetry status
+/// (Panel 2).
+pub fn parse_fmined_live_ipc_json(
+    raw: &str,
+    version_vector_raw: Option<&str>,
+    now_ns: i64,
+) -> Result<OpsSnapshot, Refusal> {
     let doc = parse_json(raw)?;
     let status_obj = if let Some(inner) = doc.get("status").and_then(Json::as_object) {
-        if doc.get("ok").and_then(Json::as_bool) != Some(true) {
+        let ok = doc.get("ok").and_then(Json::as_bool) == Some(true);
+        let exit_ok = doc.get("exit_code").is_none()
+            || doc.get("exit_code").and_then(Json::as_u64) == Some(0);
+        if !ok || !exit_ok {
             let msg = doc
                 .get("error")
                 .and_then(Json::as_str)
@@ -210,6 +263,15 @@ pub fn parse_fmined_status_json(raw: &str, now_ns: i64) -> Result<OpsSnapshot, R
             ));
         }
         inner
+    } else if doc.get("ok").and_then(Json::as_bool) == Some(false) {
+        let msg = doc
+            .get("error")
+            .and_then(Json::as_str)
+            .unwrap_or("fmined returned ok=false");
+        return Err(Refusal::new(
+            RefusalCode::NumericalCertificateFailed207,
+            format!("fmined status failed: {msg}"),
+        ));
     } else if let Some(obj) = doc.as_object() {
         obj
     } else {
@@ -352,6 +414,28 @@ pub fn parse_fmined_status_json(raw: &str, now_ns: i64) -> Result<OpsSnapshot, R
         }
     }
 
+    if let Some(vv_text) = version_vector_raw {
+        merge_version_vector_json(
+            vv_text,
+            mode,
+            read_only_degraded_cell.as_deref(),
+            &mut sync_cells,
+        )?;
+    }
+
+    let ingest_sites = match status_obj.get("telemetry") {
+        None | Some(Json::Null) => Vec::new(),
+        Some(val) => {
+            let tel_obj = val.as_object().ok_or_else(|| {
+                Refusal::new(
+                    RefusalCode::OutsidePhysicalDomain109,
+                    "fmined status field \"telemetry\" must be an object",
+                )
+            })?;
+            parse_telemetry_object(Some(tel_obj), node_id)?
+        }
+    };
+
     let mut obligations = ObligationQueueSummary::empty();
     let open_cnt = parse_nonneg_u64(
         status_obj.get("open_obligations_count"),
@@ -371,11 +455,200 @@ pub fn parse_fmined_status_json(raw: &str, now_ns: i64) -> Result<OpsSnapshot, R
         false,
         Confidentiality::public(),
         sync_cells,
-        Vec::new(),
+        ingest_sites,
         obligations,
         Vec::new(),
         Vec::new(),
     )
+}
+
+fn merge_version_vector_json(
+    vv_text: &str,
+    mode: &str,
+    read_only_degraded_cell: Option<&str>,
+    sync_cells: &mut Vec<SyncCellRow>,
+) -> Result<(), Refusal> {
+    let doc = parse_json(vv_text)?;
+    let is_ipc_wrapper = doc.get("ok").is_some() || doc.get("exit_code").is_some();
+    let vv_obj = if is_ipc_wrapper {
+        let ok = doc.get("ok").and_then(Json::as_bool) == Some(true);
+        let exit_zero = doc.get("exit_code").is_none()
+            || doc.get("exit_code").and_then(Json::as_u64) == Some(0);
+        if !ok || !exit_zero {
+            let msg = doc
+                .get("error")
+                .and_then(Json::as_str)
+                .unwrap_or("fmined version_vector returned error");
+            return Err(Refusal::new(
+                RefusalCode::NumericalCertificateFailed207,
+                format!("fmined version_vector failed: {msg}"),
+            ));
+        }
+        doc.get("version_vector")
+            .and_then(Json::as_object)
+            .ok_or_else(|| {
+                Refusal::new(
+                    RefusalCode::NumericalCertificateFailed207,
+                    "fmined version_vector reply missing \"version_vector\" object",
+                )
+            })?
+    } else if let Some(obj) = doc.as_object() {
+        obj
+    } else {
+        return Err(Refusal::new(
+            RefusalCode::OutsidePhysicalDomain109,
+            "fmined version_vector JSON must be an object",
+        ));
+    };
+
+    let Some(raw_cells) = vv_obj.get("cells") else {
+        return Err(Refusal::new(
+            RefusalCode::OutsidePhysicalDomain109,
+            "fmined version_vector object missing \"cells\" array",
+        ));
+    };
+    let cells = raw_cells.as_array().ok_or_else(|| {
+        Refusal::new(
+            RefusalCode::OutsidePhysicalDomain109,
+            "fmined version_vector field \"cells\" must be an array",
+        )
+    })?;
+    for item in cells {
+        let c = item.as_object().ok_or_else(|| {
+            Refusal::new(
+                RefusalCode::OutsidePhysicalDomain109,
+                "every element of fmined version_vector \"cells\" must be an object",
+            )
+        })?;
+        let cell_id = c
+            .get("cell_id")
+            .and_then(Json::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| {
+                Refusal::new(
+                    RefusalCode::OutsidePhysicalDomain109,
+                    "fmined version_vector cell missing non-empty string cell_id",
+                )
+            })?
+            .to_string();
+        let epoch = parse_nonneg_u64(c.get("epoch"), "version_vector.cells[].epoch")?;
+        let commit_seq =
+            parse_nonneg_u64(c.get("commit_seq"), "version_vector.cells[].commit_seq")?;
+        let mmr = c
+            .get("mmr_root")
+            .and_then(Json::as_str)
+            .map(short_hex)
+            .unwrap_or_else(|| "-".to_string());
+        let is_degraded_cell = read_only_degraded_cell == Some(cell_id.as_str());
+        let node_degraded = mode == "read_only_degraded";
+        if let Some(existing) = sync_cells.iter_mut().find(|r| r.cell_id == cell_id) {
+            existing.epoch = epoch.max(existing.epoch);
+            existing.local_seq = commit_seq;
+            existing.remote_seq = commit_seq;
+            existing.mmr_root_short = mmr;
+            if is_degraded_cell {
+                existing.status_label = "read_only_degraded".to_string();
+            }
+            if is_degraded_cell || node_degraded {
+                existing.severity = Severity::Critical;
+            }
+        } else {
+            sync_cells.push(SyncCellRow {
+                cell_id,
+                epoch,
+                local_seq: commit_seq,
+                remote_seq: commit_seq,
+                missing_batches: 0,
+                status_label: if is_degraded_cell {
+                    "read_only_degraded".to_string()
+                } else {
+                    "replica_tracked".to_string()
+                },
+                stale_age_ms: None,
+                mmr_root_short: mmr,
+                holder_id: String::new(),
+                severity: if is_degraded_cell || node_degraded {
+                    Severity::Critical
+                } else {
+                    Severity::Nominal
+                },
+            });
+        }
+    }
+    Ok(())
+}
+
+fn parse_telemetry_object(
+    tel_obj: Option<&BTreeMap<String, Json>>,
+    default_site_id: &str,
+) -> Result<Vec<IngestSiteRow>, Refusal> {
+    let Some(obj) = tel_obj else {
+        return Ok(Vec::new());
+    };
+    let enabled = match obj.get("enabled") {
+        None => return Ok(Vec::new()),
+        Some(v) => v.as_bool().ok_or_else(|| {
+            Refusal::new(
+                RefusalCode::OutsidePhysicalDomain109,
+                "fmined telemetry field \"enabled\" must be a boolean",
+            )
+        })?,
+    };
+    if !enabled {
+        return Ok(Vec::new());
+    }
+    let site_id = match obj.get("site_id") {
+        None | Some(Json::Null) => default_site_id.to_string(),
+        Some(v) => v
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| {
+                Refusal::new(
+                    RefusalCode::OutsidePhysicalDomain109,
+                    "fmined telemetry field \"site_id\" must be a non-empty string",
+                )
+            })?
+            .to_string(),
+    };
+    let total_offered = parse_nonneg_u64(obj.get("total_offered"), "telemetry.total_offered")?;
+    let total_admitted = parse_nonneg_u64(obj.get("total_admitted"), "telemetry.total_admitted")?;
+    let total_dropped = parse_nonneg_u64(obj.get("total_dropped"), "telemetry.total_dropped")?;
+    let receipts_u64 = parse_nonneg_u64(
+        obj.get("continuity_receipts"),
+        "telemetry.continuity_receipts",
+    )?;
+    let receipt_count = usize::try_from(receipts_u64).unwrap_or(usize::MAX);
+    let raw_ring_len = parse_nonneg_u64(obj.get("raw_ring_len"), "telemetry.raw_ring_len")?;
+    let capacity_samples = match obj.get("capacity_samples") {
+        None | Some(Json::Null) => total_offered.max(1),
+        Some(v) => parse_nonneg_u64(Some(v), "telemetry.capacity_samples")?,
+    };
+    let raw_ring_capacity = match obj.get("raw_ring_capacity") {
+        None | Some(Json::Null) => raw_ring_len,
+        Some(v) => parse_nonneg_u64(Some(v), "telemetry.raw_ring_capacity")?,
+    };
+    let last_drop_reason = match obj.get("last_drop_reason") {
+        None | Some(Json::Null) => None,
+        Some(Json::Str(s)) => Some(s.clone()),
+        Some(_) => {
+            return Err(Refusal::new(
+                RefusalCode::OutsidePhysicalDomain109,
+                "fmined telemetry field \"last_drop_reason\" must be string or null",
+            ));
+        }
+    };
+    let row = IngestSiteRow::from_live_counters(
+        site_id,
+        capacity_samples,
+        total_offered,
+        total_admitted,
+        total_dropped,
+        receipt_count,
+        raw_ring_len,
+        raw_ring_capacity,
+        last_drop_reason,
+    )?;
+    Ok(vec![row])
 }
 
 /// Deterministic, explicitly labelled `SYNTHETIC DEMO` operational snapshot exercising all 5
