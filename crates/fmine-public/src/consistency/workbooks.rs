@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use fmine_core::hash::{Digest32, blake3_hash};
 use fmine_numerics::exact_feas::Rat;
 
+use crate::citation::split_workbook_locator;
 use crate::js;
 use crate::key::{KeyedCell, OwnershipBasis, PublicValue};
 use crate::sources::IssuerProfile;
@@ -144,8 +145,7 @@ fn confirm_basis(profile: &IssuerProfile, sources: &[LoadedSource], row: &mut Wo
         return;
     }
     let confirmed = (|| {
-        let (file, rest) = a.locator.split_once(':')?;
-        let (sheet, _) = rest.rsplit_once('!')?;
+        let (file, sheet, _) = split_workbook_locator(&a.locator)?;
         let source = sources.iter().find(|s| {
             s.file_name == file
                 && Digest32(s.workbook.sha256).to_hex() == a.key.reporting_vintage.file_sha256
@@ -174,8 +174,7 @@ fn confirm_basis(profile: &IssuerProfile, sources: &[LoadedSource], row: &mut Wo
             .evidence
             .iter()
             .map(|at| {
-                let (file, rest) = at.split_once(':')?;
-                let (sheet, cell) = rest.rsplit_once('!')?;
+                let (file, sheet, cell) = split_workbook_locator(at)?;
                 let source = sources.iter().find(|s| s.file_name == file)?;
                 let sheet = source.workbook.sheets.iter().find(|s| s.name == sheet)?;
                 let (r, c) = fmine_io::xlsx::parse_a1_ref(cell)?;

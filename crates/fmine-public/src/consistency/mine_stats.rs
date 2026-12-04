@@ -48,8 +48,11 @@ impl Deref for MineStatsConsistency {
 }
 
 fn raw_locator(cell: &KeyedCell) -> Option<String> {
-    let (_, position) = cell.locator.split_once(':')?;
-    Some(format!("{}:{position}", cell.key.reporting_vintage.release))
+    let (_, sheet, address) = crate::citation::split_workbook_locator(&cell.locator)?;
+    Some(format!(
+        "{}:{sheet}!{address}",
+        cell.key.reporting_vintage.release
+    ))
 }
 
 fn valid(cell: &KeyedCell) -> bool {

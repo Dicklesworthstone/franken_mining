@@ -11,7 +11,7 @@ use fmine_core::hash::Digest32;
 use fmine_evidence::{Refusal, RefusalCode};
 use fmine_io::xlsx::{CellValue, Sheet, col_index_to_letters, parse_a1_ref};
 
-use super::{Cited, RULES, derived, locator};
+use super::{Cited, RULES, derived, locator, split_workbook_locator};
 use crate::aisc::{self, Calc, IdentityInstance, IdentityState, OperandRole, OperandValue};
 use crate::key::{self, KeyedCell, NilReason, PublicValue, StatusKind};
 use crate::sources::SourceKind;
@@ -33,8 +33,7 @@ pub(super) fn resolve<'a>(
     at: &str,
     include_hidden: bool,
 ) -> Result<(&'a LoadedSource, &'a Sheet, u32, u32), &'static str> {
-    let (file, rest) = at.split_once(':').ok_or("invalid_locator")?;
-    let (sheet_name, cell_ref) = rest.rsplit_once('!').ok_or("invalid_locator")?;
+    let (file, sheet_name, cell_ref) = split_workbook_locator(at).ok_or("invalid_locator")?;
     let source = *sources.get(file).ok_or("unregistered_source")?;
     let workbook = &source.workbook;
     let sheet = workbook
@@ -383,10 +382,8 @@ fn workbook_findings(
                         .iter()
                         .chain(&row.mine_stats)
                         .any(|claim| {
-                            claim
-                                .locator
-                                .split_once(':')
-                                .is_some_and(|(file, _)| file == source.file_name)
+                            split_workbook_locator(&claim.locator)
+                                .is_some_and(|(file, _, _)| file == source.file_name)
                         })
             });
             if !valid || !seen.insert(&note.at) {

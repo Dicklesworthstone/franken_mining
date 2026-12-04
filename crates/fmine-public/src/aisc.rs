@@ -1016,8 +1016,7 @@ fn confirmed_shares<'a>(
                     else {
                         return None;
                     };
-                    let (file, at) = label_cell.split_once(':')?;
-                    let (sheet, cell) = at.rsplit_once('!')?;
+                    let (file, sheet, cell) = crate::citation::split_workbook_locator(&label_cell)?;
                     if file != source.file_name {
                         return None;
                     }

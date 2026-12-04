@@ -2041,9 +2041,7 @@ fn assess_inner(
                         }) {
                             let label = match shares.get(&i.subject) {
                                 Some(ShareBasis::Confirmed { label_cell, .. }) => {
-                                    label_cell.split_once(':').and_then(|(f, rest)| {
-                                        rest.rsplit_once('!').map(|(s, c)| (f, s, c))
-                                    })
+                                    citation::split_workbook_locator(label_cell)
                                 }
                                 _ => None,
                             };

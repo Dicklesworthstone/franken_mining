@@ -584,12 +584,8 @@ fn read_operand(
     role: &str,
     expected: Option<&OperandValue>,
 ) -> Result<PacketOperand, Refusal> {
-    let (file, rest) = at
-        .split_once(':')
+    let (file, sheet_name, cell_ref) = citation::split_workbook_locator(at)
         .ok_or_else(|| unusable(format!("invalid packet source locator {at}")))?;
-    let (sheet_name, cell_ref) = rest
-        .rsplit_once('!')
-        .ok_or_else(|| unusable(format!("invalid packet cell locator {at}")))?;
     let sources: Vec<_> = report
         .sources
         .iter()
@@ -767,9 +763,8 @@ fn validate_vintage_report(
         .map(|s| s.file_name.as_str())
         .collect();
     if let Some(claim) = report.public_claims.cells.values().find(|c| {
-        c.locator
-            .split_once(':')
-            .is_none_or(|(file, _)| !all_files.contains(file))
+        citation::split_workbook_locator(&c.locator)
+            .is_none_or(|(file, _, _)| !all_files.contains(file))
     }) {
         return Err(input_refusal(format!(
             "canonical vintage Claim needs its source at {}",
@@ -787,9 +782,8 @@ fn validate_vintage_report(
         .cells
         .values()
         .filter(|c| {
-            c.locator
-                .split_once(':')
-                .is_some_and(|(file, _)| files.contains(file))
+            citation::split_workbook_locator(&c.locator)
+                .is_some_and(|(file, _, _)| files.contains(file))
         })
         .cloned()
         .collect();

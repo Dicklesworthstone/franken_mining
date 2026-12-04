@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use fmine_io::omf::json::{self, Json};
 use fmine_io::xlsx::parse_a1_ref;
 
-use super::{CitationFinding, INSTANCE_COUNT, RULES, RULES_VERSION};
+use super::{CitationFinding, INSTANCE_COUNT, RULES, RULES_VERSION, split_workbook_locator};
 use crate::aisc::IdentityFamily;
 use crate::js;
 
@@ -180,18 +180,15 @@ impl<'a> Audit<'a> {
     }
 
     fn source(&mut self, at: &str, path: &str) -> Option<&'a str> {
-        let Some((file, address)) = at.split_once(':') else {
+        let Some((file, _, cell)) = split_workbook_locator(at) else {
             self.flag(path, "invalid_source_locator", at);
             return None;
         };
-        let valid = address.rsplit_once('!').is_some_and(|(sheet, cell)| {
-            !sheet.is_empty()
-                && cell
-                    .bytes()
-                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
-                && parse_a1_ref(cell).is_some()
-        });
-        if file.is_empty() || !valid {
+        if !cell
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+            || parse_a1_ref(cell).is_none()
+        {
             self.flag(path, "invalid_source_locator", at);
             return None;
         }

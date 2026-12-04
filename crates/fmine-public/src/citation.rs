@@ -92,6 +92,14 @@ pub fn locator(o: &Operand) -> String {
     format!("{}:{}!{}", o.file, o.sheet, o.cell)
 }
 
+/// DESIGN (bd-504e): Excel sheet names exclude `:`. A registered filename may contain it.
+#[must_use]
+pub fn split_workbook_locator(at: &str) -> Option<(&str, &str, &str)> {
+    let (sheet_path, cell) = at.rsplit_once('!')?;
+    let (file, sheet) = sheet_path.rsplit_once(':')?;
+    (!file.is_empty() && !sheet.is_empty()).then_some((file, sheet, cell))
+}
+
 /// An operand as an extracted citation. `sha_of` gives a loaded file's sha256.
 #[must_use]
 pub fn extracted(o: &Operand, sha_of: &dyn Fn(&str) -> String) -> Cited {

@@ -359,6 +359,50 @@ fn withholding_zero_and_dash_remain_missing_observations() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn workbook_comparisons_and_citation_checks_accept_colons_in_registered_names() {
+    let (mut profile, mut sources) = fixture("2000", "75", false);
+    for (source, file) in sources
+        .iter_mut()
+        .zip(["aisc:rates.xlsx", "stats:quarter.xlsx"])
+    {
+        source.file_name = file.into();
+        source.workbook.artifact_path = file.into();
+    }
+    let registered = assess(&profile, Lane::Synthetic, sources.clone());
+    assert!(
+        registered
+            .instances
+            .iter()
+            .flat_map(|i| &i.operands)
+            .any(|o| {
+                o.role == fmine_public::aisc::OperandRole::LabelCheck
+                    && o.file == "stats:quarter.xlsx"
+                    && o.sheet == "QTD"
+                    && o.cell == "A5"
+            })
+    );
+    fmine_public::citation::validate_report(&registered).expect("verified registered share label");
+    fmine_cli::packet::packets_from_report(&registered)
+        .expect("verified challenge packet citations");
+
+    profile.shares.clear();
+    let report = assess(&profile, Lane::Synthetic, sources);
+    let row = cost(&report);
+    assert_eq!(row.state, WorkbookState::Equal, "{:?}", row.reason);
+    assert_eq!(row.confirmed_share, Some(Rat::new(3, 4).unwrap()));
+    assert_eq!(row.basis_citations[2].at, "stats:quarter.xlsx:QTD!A5");
+    assert_eq!(row.basis_citations[3].at, "aisc:rates.xlsx:Q1 2030!A30");
+    fmine_public::citation::validate_report(&report).expect("verified workbook citations");
+
+    let digest = &row.reconciliation[0].key.reporting_vintage.file_sha256;
+    let audit = format!(
+        r#"{{"sources":[{{"file":"aisc:rates.xlsx","sha256":"{digest}"}}],"cost":{{"v":2000,"at":"aisc:rates.xlsx:Q1 2030!K14","sha256":"{digest}"}}}}"#
+    );
+    assert!(fmine_public::citation::uncited(&audit).is_empty());
+}
+
 #[test]
 fn source_order_preserves_projection_and_comparatives_do_not_fill_missing_originals() {
     let (profile, mut sources) = fixture("2000", "75", false);
