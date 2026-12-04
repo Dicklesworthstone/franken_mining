@@ -986,18 +986,44 @@ fn ipc_reply_error(parsed: &Json) -> Option<String> {
     })
 }
 
+fn probe_daemon_op(
+    helper: &Path,
+    resolved: &Path,
+    sock: &str,
+    op: &str,
+    findings: &mut Vec<String>,
+) -> (String, Option<Json>) {
+    match send_daemon_ipc(helper, resolved, &format!("{{\"op\":\"{op}\"}}\n")) {
+        Ok((reply, parsed)) => match ipc_reply_error(&parsed) {
+            Some(err) => {
+                findings.push(format!("daemon:{sock}: {op} returned error ({err})"));
+                (reply, None)
+            }
+            None => (reply, Some(parsed)),
+        },
+        Err(err) => {
+            findings.push(format!("daemon:{sock}: {op} probe failed ({err})"));
+            (
+                format!("{{\"ok\":false,\"error\":\"{}\"}}", escape_json(&err)),
+                None,
+            )
+        }
+    }
+}
+
 fn diagnose_daemon(cmd: &Command, workspace_root: &Path, findings: &mut Vec<String>) -> String {
     let Some(raw) = cmd.socket.as_deref() else {
         return "\"not_deployed\"".to_string();
     };
     let resolved = resolve_input_path(raw, workspace_root);
     let helper_bin = resolve_fmined_bin(cmd.fmined_bin.as_deref());
+    let sock = raw.display().to_string();
     let sock_escaped = escape_json(&raw.to_string_lossy());
     let (status_json, status_val) =
         match send_daemon_ipc(&helper_bin, &resolved, "{\"op\":\"status\"}\n") {
             Ok(reply) => reply,
             Err(err) => {
-                findings.push(format!("daemon:{}: unreachable ({err})", raw.display()));
+                findings.push(format!("daemon:{sock}: unreachable ({err})"));
                 return format!(
                     "{{\"reachable\":false,\"socket\":\"{sock_escaped}\",\"error\":\"{}\"}}",
                     escape_json(&err)
@@ -1008,12 +1034,11 @@ fn diagnose_daemon(cmd: &Command, workspace_root: &Path, findings: &mut Vec<Stri
     let status_exit = status_val.get("exit_code").and_then(Json::u64);
     let status_obj = status_val.get("status");
     let mode = status_obj
-        .and_then(|obj| obj.get("mode"))
+        .and_then(|o| o.get("mode"))
         .and_then(Json::as_str);
     if mode == Some("read_only_degraded") || status_exit == Some(4) {
         findings.push(format!(
-            "daemon:{}: degraded read-only mode (exit 4); verify segment chains before restart",
-            raw.display()
+            "daemon:{sock}: degraded read-only mode (exit 4); verify segment chains before restart"
         ));
     } else if !status_ok || status_exit != Some(0) || mode != Some("running") {
         let reason = status_val
@@ -1021,13 +1046,10 @@ fn diagnose_daemon(cmd: &Command, workspace_root: &Path, findings: &mut Vec<Stri
             .and_then(Json::as_str)
             .or(mode)
             .unwrap_or("unknown");
-        findings.push(format!(
-            "daemon:{}: daemon not running ({reason})",
-            raw.display()
-        ));
+        findings.push(format!("daemon:{sock}: daemon not running ({reason})"));
     }
     if let Some(stale) = status_obj
-        .and_then(|obj| obj.get("stale_peers"))
+        .and_then(|o| o.get("stale_peers"))
         .and_then(Json::as_array)
         && !stale.is_empty()
     {
@@ -1038,59 +1060,97 @@ fn diagnose_daemon(cmd: &Command, workspace_root: &Path, findings: &mut Vec<Stri
             names.join(", ")
         };
         findings.push(format!(
-            "daemon:{}: {} stale peer(s): {summary}",
-            raw.display(),
+            "daemon:{sock}: {} stale peer(s): {summary}",
             stale.len()
         ));
     }
-    if let Some(open_obs) = status_obj
-        .and_then(|obj| obj.get("open_obligations_count"))
-        .and_then(Json::u64)
-        && open_obs > 0
+    let open_cnt = status_obj
+        .and_then(|o| o.get("open_obligations_count"))
+        .and_then(Json::u64);
+    if let Some(n) = open_cnt
+        && n > 0
     {
         findings.push(format!(
-            "daemon:{}: {open_obs} open durable obligation(s) (PO-BED-5)",
-            raw.display()
+            "daemon:{sock}: {n} open durable obligation(s) (PO-BED-5)"
         ));
     }
-    let vv_json = match send_daemon_ipc(&helper_bin, &resolved, "{\"op\":\"version_vector\"}\n") {
-        Ok((reply, parsed)) => {
-            if let Some(err) = ipc_reply_error(&parsed) {
-                findings.push(format!(
-                    "daemon:{}: version_vector returned error ({err})",
-                    raw.display()
-                ));
-            }
-            reply
-        }
-        Err(err) => {
-            findings.push(format!(
-                "daemon:{}: version_vector probe failed ({err})",
-                raw.display()
-            ));
-            format!("{{\"ok\":false,\"error\":\"{}\"}}", escape_json(&err))
-        }
-    };
-    let tel_json = match send_daemon_ipc(&helper_bin, &resolved, "{\"op\":\"telemetry_status\"}\n")
+    if let Some(arr) = status_obj
+        .and_then(|o| o.get("open_obligations"))
+        .and_then(Json::as_array)
+        && open_cnt.is_some_and(|c| usize::try_from(c) != Ok(arr.len()))
     {
-        Ok((reply, parsed)) => {
-            if let Some(err) = ipc_reply_error(&parsed) {
-                findings.push(format!(
-                    "daemon:{}: telemetry_status returned error ({err})",
-                    raw.display()
-                ));
-            }
-            reply
-        }
-        Err(err) => {
-            findings.push(format!(
-                "daemon:{}: telemetry_status probe failed ({err})",
-                raw.display()
-            ));
-            format!("{{\"ok\":false,\"error\":\"{}\"}}", escape_json(&err))
-        }
-    };
+        findings.push(format!(
+            "daemon:{sock}: open_obligations_count ({}) != open_obligations.len() ({}) (PO-BED-5)",
+            open_cnt.unwrap_or(0),
+            arr.len()
+        ));
+    }
+    let (vv_json, _) = probe_daemon_op(&helper_bin, &resolved, &sock, "version_vector", findings);
+    let (tel_json, tel_val) =
+        probe_daemon_op(&helper_bin, &resolved, &sock, "telemetry_status", findings);
+    if let Some(parsed) = tel_val {
+        audit_daemon_telemetry(&sock, &parsed, findings);
+    }
     format!(
         "{{\"reachable\":true,\"socket\":\"{sock_escaped}\",\"status\":{status_json},\"version_vector\":{vv_json},\"telemetry_status\":{tel_json}}}"
     )
+}
+
+fn audit_daemon_telemetry(sock: &str, parsed: &Json, findings: &mut Vec<String>) {
+    let mut flag = |msg: String| findings.push(format!("daemon:{sock}: {msg}"));
+    let Some(tel) = parsed.get("telemetry") else {
+        return flag("telemetry_status missing telemetry object (PO-BED-7)".into());
+    };
+    match tel.get("enabled").and_then(Json::as_bool) {
+        Some(false) => return,
+        Some(true) => {}
+        None => return flag("telemetry_status missing boolean enabled (PO-BED-7)".into()),
+    }
+    let get_u = |k| tel.get(k).and_then(Json::u64);
+    let (Some(off), Some(adm), Some(drp), Some(rcp), Some(rlen)) = (
+        get_u("total_offered"),
+        get_u("total_admitted"),
+        get_u("total_dropped"),
+        get_u("continuity_receipts"),
+        get_u("raw_ring_len"),
+    ) else {
+        return flag("telemetry_status missing required PO-BED-7 counter(s)".into());
+    };
+    let last_batch = match tel.get("last_batch_offered") {
+        None | Some(Json::Null) => None,
+        Some(v) => match v.u64() {
+            Some(n) => Some(n),
+            None => return flag("malformed telemetry last_batch_offered (PO-BED-7)".into()),
+        },
+    };
+    let cap = match tel.get("capacity_samples") {
+        None | Some(Json::Null) => None,
+        Some(v) => match v.u64().filter(|&n| n > 0) {
+            Some(n) => Some(n),
+            None => return flag("malformed or zero telemetry capacity_samples (PO-BED-7)".into()),
+        },
+    };
+    if adm.checked_add(drp) != Some(off) || last_batch.is_some_and(|lb| lb > off) {
+        flag(format!(
+            "PO-BED-7 telemetry conservation failure (admitted={adm}, dropped={drp}, offered={off}, last_batch={last_batch:?})"
+        ));
+    }
+    if let Some(v) = tel.get("raw_ring_capacity")
+        && !matches!(v, Json::Null)
+        && v.u64().is_none_or(|rcap| rlen > rcap)
+    {
+        flag(format!(
+            "PO-BED-7 raw_ring_len ({rlen}) exceeds or fails raw_ring_capacity"
+        ));
+    }
+    let overloaded = drp > 0 || matches!((last_batch, cap), (Some(lb), Some(c)) if lb > c);
+    if overloaded && rcp == 0 {
+        flag(format!(
+            "PO-BED-7 silent telemetry drop (dropped={drp}, last_batch={last_batch:?}, 0 continuity receipts)"
+        ));
+    } else if overloaded {
+        flag(format!(
+            "telemetry backpressure active (dropped={drp}, receipts={rcp}, last_batch={last_batch:?})"
+        ));
+    }
 }

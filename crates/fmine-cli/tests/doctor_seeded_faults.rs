@@ -118,10 +118,16 @@ fn write_valid_segment(path: &Path, cell_id: &str, count: u64) {
     }
 }
 
-fn run_doctor(root: &Path, extra_args: &[String]) -> (String, u8) {
+fn run_doctor(root: &Path, extra_args: &[&str]) -> (String, u8) {
     let mut args = vec!["--json".to_string(), "doctor".to_string()];
-    args.extend_from_slice(extra_args);
+    args.extend(extra_args.iter().map(|s| (*s).to_string()));
     fmine_cli::run(&args, root)
+}
+
+fn assert_has(out: &str, needles: &[&str]) {
+    for needle in needles {
+        assert!(out.contains(needle), "missing {needle:?} in {out}");
+    }
 }
 
 #[test]
@@ -181,127 +187,113 @@ fn test_doctor_finds_seeded_faults() {
 
     // 0. Clean baseline across ALL six dimensions (including exact boundary rho == 0.70)
     //    reports healthy:true and findings_count:0.
+    let seg_s = seg_path.to_string_lossy().into_owned();
+    let ob_s = ob_path.to_string_lossy().into_owned();
+    let (hwm3, hwm1, hwm9, hwm5) = (
+        format!("{cell_id}=3"),
+        format!("{cell_id}=1"),
+        format!("{cell_id}=9"),
+        format!("{cell_id}=5"),
+    );
     let (clean_out, clean_code) = run_doctor(
         ws,
         &[
-            "--segment".into(),
-            seg_path.to_string_lossy().into_owned(),
-            "--obligations".into(),
-            ob_path.to_string_lossy().into_owned(),
-            "--hwm".into(),
-            format!("{cell_id}=3"),
-            "--little-queue".into(),
-            "ingest_telemetry:70:100:14".into(),
+            "--segment",
+            &seg_s,
+            "--obligations",
+            &ob_s,
+            "--hwm",
+            &hwm3,
+            "--little-queue",
+            "ingest_telemetry:70:100:14",
         ],
     );
     assert_eq!(clean_code, 0, "clean doctor failed: {clean_out}");
-    assert!(clean_out.contains("\"healthy\":true"), "{clean_out}");
-    assert!(clean_out.contains("\"findings_count\":0"), "{clean_out}");
-    assert!(
-        clean_out.contains("\"status\":\"caught_up\""),
-        "{clean_out}"
+    assert_has(
+        &clean_out,
+        &[
+            "\"healthy\":true",
+            "\"findings_count\":0",
+            "\"status\":\"caught_up\"",
+            "\"status\":\"quiescent\"",
+            "\"status\":\"healthy\"",
+        ],
     );
-    assert!(
-        clean_out.contains("\"status\":\"quiescent\""),
-        "{clean_out}"
-    );
-    assert!(clean_out.contains("\"status\":\"healthy\""), "{clean_out}");
 
     // 1. Seeded CHAIN faults: torn-tail segment + corrupt journal.
     let torn_seg = ws.join("torn.fmseg");
     fs::copy(&seg_path, &torn_seg).expect("copy seg");
-    {
-        let mut f = fs::OpenOptions::new()
-            .append(true)
-            .open(&torn_seg)
-            .expect("open torn");
-        f.write_all(&[0xDE, 0xAD, 0xBE, 0xEF, 0x01]).expect("torn");
-    }
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&torn_seg)
+        .expect("open torn")
+        .write_all(&[0xDE, 0xAD, 0xBE, 0xEF, 0x01])
+        .expect("torn");
     let bad_journal = ws.join("corrupt.fjr");
     fs::write(&bad_journal, b"not-a-valid-journal-line\n").expect("write bad journal");
-    let (chain_out, chain_code) = run_doctor(
-        ws,
+    let torn_s = torn_seg.to_string_lossy().into_owned();
+    let bad_j_s = bad_journal.to_string_lossy().into_owned();
+    let (chain_out, chain_code) = run_doctor(ws, &["--segment", &torn_s, "--journal", &bad_j_s]);
+    assert_eq!(chain_code, 0);
+    assert_has(
+        &chain_out,
         &[
-            "--segment".into(),
-            torn_seg.to_string_lossy().into_owned(),
-            "--journal".into(),
-            bad_journal.to_string_lossy().into_owned(),
+            "\"healthy\":false",
+            "\"status\":\"torn_tail\"",
+            "chain:segment:",
+            "chain:journal:",
         ],
     );
-    assert_eq!(chain_code, 0);
-    assert!(chain_out.contains("\"healthy\":false"), "{chain_out}");
-    assert!(
-        chain_out.contains("\"status\":\"torn_tail\""),
-        "{chain_out}"
-    );
-    assert!(chain_out.contains("chain:segment:"), "{chain_out}");
-    assert!(chain_out.contains("chain:journal:"), "{chain_out}");
 
     // 2. Seeded HWM faults: lagging, ahead_of_authority, and unknown_authority.
     let (hwm_out, _) = run_doctor(
         ws,
         &[
-            "--segment".into(),
-            seg_path.to_string_lossy().into_owned(),
-            "--hwm".into(),
-            format!("{cell_id}=1"),
-            "--hwm".into(),
-            format!("{cell_id}=9"),
-            "--hwm".into(),
-            "CELL-SITE(missing)=2".into(),
+            "--segment",
+            &seg_s,
+            "--hwm",
+            &hwm1,
+            "--hwm",
+            &hwm9,
+            "--hwm",
+            "CELL-SITE(missing)=2",
         ],
     );
-    assert!(hwm_out.contains("\"healthy\":false"), "{hwm_out}");
-    assert!(hwm_out.contains("\"status\":\"lagging\""), "{hwm_out}");
-    assert!(hwm_out.contains("\"lag\":2"), "{hwm_out}");
-    assert!(
-        hwm_out.contains("\"status\":\"ahead_of_authority\""),
-        "{hwm_out}"
-    );
-    assert!(
-        hwm_out.contains("\"status\":\"unknown_authority\""),
-        "{hwm_out}"
+    assert_has(
+        &hwm_out,
+        &[
+            "\"healthy\":false",
+            "\"status\":\"lagging\"",
+            "\"lag\":2",
+            "\"status\":\"ahead_of_authority\"",
+            "\"status\":\"unknown_authority\"",
+        ],
     );
 
     // 2b. Duplicate --segment for the same cell_id must NOT let a healthy copy mask a torn one
     //     or silently overwrite a conflicting record count.
     let seg_longer = ws.join("lumwana_5.fmseg");
     write_valid_segment(&seg_longer, cell_id, 5);
+    let longer_s = seg_longer.to_string_lossy().into_owned();
     let (masked_out, _) = run_doctor(
         ws,
-        &[
-            "--segment".into(),
-            torn_seg.to_string_lossy().into_owned(),
-            "--segment".into(),
-            seg_path.to_string_lossy().into_owned(),
-            "--hwm".into(),
-            format!("{cell_id}=3"),
-        ],
+        &["--segment", &torn_s, "--segment", &seg_s, "--hwm", &hwm3],
     );
-    assert!(masked_out.contains("\"healthy\":false"), "{masked_out}");
-    assert!(
-        masked_out.contains("\"status\":\"authority_unhealthy\""),
-        "{masked_out}"
+    assert_has(
+        &masked_out,
+        &["\"healthy\":false", "\"status\":\"authority_unhealthy\""],
     );
     let (conflict_out, _) = run_doctor(
         ws,
+        &["--segment", &seg_s, "--segment", &longer_s, "--hwm", &hwm5],
+    );
+    assert_has(
+        &conflict_out,
         &[
-            "--segment".into(),
-            seg_path.to_string_lossy().into_owned(),
-            "--segment".into(),
-            seg_longer.to_string_lossy().into_owned(),
-            "--hwm".into(),
-            format!("{cell_id}=5"),
+            "\"healthy\":false",
+            "conflicting segment record counts",
+            "\"status\":\"authority_unhealthy\"",
         ],
-    );
-    assert!(conflict_out.contains("\"healthy\":false"), "{conflict_out}");
-    assert!(
-        conflict_out.contains("conflicting segment record counts"),
-        "{conflict_out}"
-    );
-    assert!(
-        conflict_out.contains("\"status\":\"authority_unhealthy\""),
-        "{conflict_out}"
     );
 
     // 3. Seeded OBLIGATION faults (PO-BED-5): open obligation leak + corrupt obligation segment.
@@ -319,53 +311,47 @@ fn test_doctor_finds_seeded_faults() {
     }
     let corrupt_ob = ws.join("corrupt_ob.fmseg");
     fs::write(&corrupt_ob, b"corrupt-obligation-segment").expect("write corrupt ob");
+    let (leaky_s, corrupt_s) = (
+        leaky_ob.to_string_lossy().into_owned(),
+        corrupt_ob.to_string_lossy().into_owned(),
+    );
     let (ob_out, _) = run_doctor(
         ws,
+        &["--obligations", &leaky_s, "--obligations", &corrupt_s],
+    );
+    assert_has(
+        &ob_out,
         &[
-            "--obligations".into(),
-            leaky_ob.to_string_lossy().into_owned(),
-            "--obligations".into(),
-            corrupt_ob.to_string_lossy().into_owned(),
+            "\"healthy\":false",
+            "\"status\":\"open_obligations\"",
+            "\"quiescent\":false",
+            "ob-tarp-99",
+            "OB-TARP",
+            "\"status\":\"corrupt\"",
         ],
     );
-    assert!(ob_out.contains("\"healthy\":false"), "{ob_out}");
-    assert!(
-        ob_out.contains("\"status\":\"open_obligations\""),
-        "{ob_out}"
-    );
-    assert!(ob_out.contains("\"quiescent\":false"), "{ob_out}");
-    assert!(ob_out.contains("ob-tarp-99"), "{ob_out}");
-    assert!(ob_out.contains("OB-TARP"), "{ob_out}");
-    assert!(ob_out.contains("\"status\":\"corrupt\""), "{ob_out}");
 
     // 4. Seeded LITTLE'S-LAW queue faults (PO-BED-7): ρ = 0.7001 > 0.7, ρ = 1.10 >= 1.0, stalled backlog.
     let (little_out, _) = run_doctor(
         ws,
         &[
-            "--little-queue".into(),
-            "haul_bus:70.01:100:40".into(),
-            "--little-queue".into(),
-            "mill_plc:110:100:250".into(),
-            "--little-queue".into(),
-            "stalled_q:0:100:12".into(),
+            "--little-queue",
+            "haul_bus:70.01:100:40",
+            "--little-queue",
+            "mill_plc:110:100:250",
+            "--little-queue",
+            "stalled_q:0:100:12",
         ],
     );
-    assert!(little_out.contains("\"healthy\":false"), "{little_out}");
-    assert!(
-        little_out.contains("\"status\":\"over_target\""),
-        "{little_out}"
-    );
-    assert!(
-        little_out.contains("\"status\":\"unstable\""),
-        "{little_out}"
-    );
-    assert!(
-        little_out.contains("\"status\":\"stalled_backlog\""),
-        "{little_out}"
-    );
-    assert!(
-        little_out.contains("\"implied_wait_s\":null"),
-        "stalled backlog must report null implied_wait_s, not 0.0: {little_out}"
+    assert_has(
+        &little_out,
+        &[
+            "\"healthy\":false",
+            "\"status\":\"over_target\"",
+            "\"status\":\"unstable\"",
+            "\"status\":\"stalled_backlog\"",
+            "\"implied_wait_s\":null",
+        ],
     );
 
     // 5. Seeded BUDGET fault: demo-crate grows past ceiling_loc = 15.
@@ -374,12 +360,14 @@ fn test_doctor_finds_seeded_faults() {
         .collect();
     fs::write(ws.join("crates/demo-crate/src/lib.rs"), bloated).expect("bloat crate");
     let (budget_out, _) = run_doctor(ws, &[]);
-    assert!(budget_out.contains("\"healthy\":false"), "{budget_out}");
-    assert!(
-        budget_out.contains("\"over_ceiling\":[\"demo-crate\"]"),
-        "{budget_out}"
+    assert_has(
+        &budget_out,
+        &[
+            "\"healthy\":false",
+            "\"over_ceiling\":[\"demo-crate\"]",
+            "budget:demo-crate:",
+        ],
     );
-    assert!(budget_out.contains("budget:demo-crate:"), "{budget_out}");
 
     // 6. Seeded PINS fault: remove asupersync pin from franken-stack.lock.
     fs::write(
@@ -388,9 +376,14 @@ fn test_doctor_finds_seeded_faults() {
     )
     .expect("overwrite lock");
     let (pin_out, _) = run_doctor(ws, &[]);
-    assert!(pin_out.contains("\"healthy\":false"), "{pin_out}");
-    assert!(pin_out.contains("\"asupersync_pin\":null"), "{pin_out}");
-    assert!(pin_out.contains("missing asupersync pin"), "{pin_out}");
+    assert_has(
+        &pin_out,
+        &[
+            "\"healthy\":false",
+            "\"asupersync_pin\":null",
+            "missing asupersync pin",
+        ],
+    );
 }
 
 #[cfg(unix)]
@@ -436,23 +429,27 @@ fn test_doctor_live_socket_probes_running_degraded_and_unreachable_daemon() {
     let server = FminedServer::bind(Arc::clone(&shared)).expect("bind socket");
     let handle = thread::spawn(move || server.serve_until_shutdown().expect("serve"));
 
+    let probe_sock = |p: &Path| -> String {
+        let s = p.to_string_lossy();
+        let (out, code) = run_doctor(ws, &["--socket", &s]);
+        assert_eq!(code, 0, "doctor failed: {out}");
+        assert!(!out.trim().contains('\n'), "single-line NDJSON: {out}");
+        fmine_io::omf::json::parse(out.as_bytes()).expect("doctor output must be valid JSON");
+        out
+    };
+
     // 1. Live running daemon -> healthy:true, reachable:true, live version_vector & telemetry_status.
-    let (live_out, live_code) = run_doctor(
-        ws,
-        &["--socket".into(), sock_path.to_string_lossy().into_owned()],
+    assert_has(
+        &probe_sock(&sock_path),
+        &[
+            "\"healthy\":true",
+            "\"findings_count\":0",
+            "\"reachable\":true",
+            "\"vver_sha256\":\"",
+            "\"CELL-SITE-DOC\"",
+            "\"telemetry_status\":",
+        ],
     );
-    assert_eq!(live_code, 0, "live doctor failed: {live_out}");
-    assert!(
-        !live_out.trim().contains('\n'),
-        "single-line NDJSON: {live_out}"
-    );
-    fmine_io::omf::json::parse(live_out.as_bytes()).expect("live doctor output must be valid JSON");
-    assert!(live_out.contains("\"healthy\":true"), "{live_out}");
-    assert!(live_out.contains("\"findings_count\":0"), "{live_out}");
-    assert!(live_out.contains("\"reachable\":true"), "{live_out}");
-    assert!(live_out.contains("\"vver_sha256\":\""), "{live_out}");
-    assert!(live_out.contains("\"CELL-SITE-DOC\""), "{live_out}");
-    assert!(live_out.contains("\"telemetry_status\":"), "{live_out}");
 
     // 1b. Escalate peer-west session past restart intensity -> stale peer reported even while running!
     {
@@ -462,17 +459,13 @@ fn test_doctor_live_socket_probes_running_degraded_and_unreachable_daemon() {
             let _ = locked.report_failure(&peer_child, 50_000 + (i as u64 + 1) * 1_000);
         }
     }
-    let (stale_out, stale_code) = run_doctor(
-        ws,
-        &["--socket".into(), sock_path.to_string_lossy().into_owned()],
-    );
-    assert_eq!(stale_code, 0);
-    fmine_io::omf::json::parse(stale_out.as_bytes()).expect("stale output must be valid JSON");
-    assert!(stale_out.contains("\"healthy\":false"), "{stale_out}");
-    assert!(stale_out.contains("\"mode\":\"running\""), "{stale_out}");
-    assert!(
-        stale_out.contains("stale peer(s): peer-west"),
-        "{stale_out}"
+    assert_has(
+        &probe_sock(&sock_path),
+        &[
+            "\"healthy\":false",
+            "\"mode\":\"running\"",
+            "stale peer(s): peer-west",
+        ],
     );
 
     // 2. Escalate writer past restart intensity -> ReadOnly (exit 4) while socket stays live.
@@ -483,48 +476,28 @@ fn test_doctor_live_socket_probes_running_degraded_and_unreachable_daemon() {
             let _ = locked.report_failure(&writer, 100_000 + (i as u64 + 1) * 1_000);
         }
     }
-    let (deg_out, deg_code) = run_doctor(
-        ws,
-        &["--socket".into(), sock_path.to_string_lossy().into_owned()],
-    );
-    assert_eq!(deg_code, 0);
-    fmine_io::omf::json::parse(deg_out.as_bytes()).expect("degraded output must be valid JSON");
-    assert!(deg_out.contains("\"healthy\":false"), "{deg_out}");
-    assert!(deg_out.contains("\"reachable\":true"), "{deg_out}");
-    assert!(
-        deg_out.contains("\"mode\":\"read_only_degraded\""),
-        "{deg_out}"
-    );
-    assert!(
-        deg_out.contains("degraded read-only mode (exit 4)"),
-        "{deg_out}"
+    assert_has(
+        &probe_sock(&sock_path),
+        &[
+            "\"healthy\":false",
+            "\"reachable\":true",
+            "\"mode\":\"read_only_degraded\"",
+            "degraded read-only mode (exit 4)",
+        ],
     );
 
     // 3. Shut down cleanly and verify unreachable socket reports healthy:false + reachable:false.
     let _ = FminedClient::send_request(&sock_path, "{\"op\":\"shutdown\"}");
     handle.join().expect("join server");
-
-    let missing_sock = sock_dir.join("missing.sock");
-    let (down_out, down_code) = run_doctor(
-        ws,
-        &[
-            "--socket".into(),
-            missing_sock.to_string_lossy().into_owned(),
-        ],
+    assert_has(
+        &probe_sock(&sock_dir.join("missing.sock")),
+        &["\"healthy\":false", "\"reachable\":false", "unreachable"],
     );
-    assert_eq!(down_code, 0);
-    fmine_io::omf::json::parse(down_out.as_bytes()).expect("down output must be valid JSON");
-    assert!(down_out.contains("\"healthy\":false"), "{down_out}");
-    assert!(down_out.contains("\"reachable\":false"), "{down_out}");
-    assert!(down_out.contains("unreachable"), "{down_out}");
 
     // 4. --fmined-bin without --socket is a usage error (exit 2).
-    let (usage_out, usage_code) = run_doctor(ws, &["--fmined-bin".into(), "/bin/true".into()]);
+    let (usage_out, usage_code) = run_doctor(ws, &["--fmined-bin", "/bin/true"]);
     assert_eq!(usage_code, 2, "{usage_out}");
-    assert!(
-        usage_out.contains("--fmined-bin requires --socket"),
-        "{usage_out}"
-    );
+    assert_has(&usage_out, &["--fmined-bin requires --socket"]);
 }
 
 #[cfg(unix)]
@@ -534,90 +507,81 @@ fn test_doctor_daemon_ipc_rejects_malformed_multiline_and_error_envelopes() {
 
     let guard = build_clean_temp_workspace("ipc_malformed");
     let ws = &guard.0;
-    let fake_sock = ws.join("dummy.sock");
-
-    let write_stub = |name: &str, body: &str| -> PathBuf {
+    let fake_sock_s = ws.join("dummy.sock").to_string_lossy().into_owned();
+    let run_stub = |name: &str, body: &str| -> String {
         let p = ws.join(name);
         fs::write(&p, body).expect("write stub");
         fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).expect("chmod");
-        p
+        let p_s = p.to_string_lossy();
+        let (out, code) = run_doctor(ws, &["--socket", &fake_sock_s, "--fmined-bin", &p_s]);
+        assert_eq!(code, 0, "{out}");
+        assert!(!out.trim().contains('\n'), "single-line NDJSON: {out}");
+        fmine_io::omf::json::parse(out.as_bytes()).expect("outer envelope valid JSON");
+        out
+    };
+    let run_case = |name: &str, status: &str, vv: &str, tel: &str| -> String {
+        let script = format!(
+            "#!/bin/sh\nreq=$(cat)\ncase \"$req\" in\n  *telemetry_status*) printf '{tel}\\n' ;;\n  *version_vector*) printf '{vv}\\n' ;;\n  *status*) printf '{status}\\n' ;;\nesac\n"
+        );
+        run_stub(name, &script)
     };
 
-    // 1. An unterminated JSON object must NOT corrupt the outer doctor JSON envelope.
-    let bad_json = write_stub("bad_json.sh", "#!/bin/sh\ncat >/dev/null\necho '{'\n");
-    let (out1, code1) = run_doctor(
-        ws,
-        &[
-            "--socket".into(),
-            fake_sock.to_string_lossy().into_owned(),
-            "--fmined-bin".into(),
-            bad_json.to_string_lossy().into_owned(),
-        ],
+    // 1-2. Unterminated JSON & multi-line JSON must NOT corrupt the outer doctor JSON envelope.
+    assert_has(
+        &run_stub("bad_json.sh", "#!/bin/sh\ncat >/dev/null\necho '{'\n"),
+        &["\"healthy\":false", "\"reachable\":false", "invalid JSON"],
     );
-    assert_eq!(code1, 0, "{out1}");
-    assert!(
-        !out1.trim().contains('\n'),
-        "must remain single-line NDJSON: {out1}"
-    );
-    fmine_io::omf::json::parse(out1.as_bytes()).expect("outer envelope must be valid JSON");
-    assert!(out1.contains("\"healthy\":false"), "{out1}");
-    assert!(out1.contains("\"reachable\":false"), "{out1}");
-    assert!(out1.contains("invalid JSON"), "{out1}");
-
-    // 2. Multi-line JSON must be rejected before splicing into NDJSON envelope.
-    let multi = write_stub(
-        "multi_json.sh",
-        "#!/bin/sh\ncat >/dev/null\nprintf '{\"ok\":true}\\n{\"extra\":1}\\n'\n",
-    );
-    let (out2, code2) = run_doctor(
-        ws,
-        &[
-            "--socket".into(),
-            fake_sock.to_string_lossy().into_owned(),
-            "--fmined-bin".into(),
-            multi.to_string_lossy().into_owned(),
-        ],
-    );
-    assert_eq!(code2, 0, "{out2}");
-    assert!(
-        !out2.trim().contains('\n'),
-        "must remain single-line NDJSON: {out2}"
-    );
-    fmine_io::omf::json::parse(out2.as_bytes()).expect("outer envelope must be valid JSON");
-    assert!(out2.contains("\"healthy\":false"), "{out2}");
-    assert!(out2.contains("multi-line"), "{out2}");
-
-    // 3. Running status + {"ok":false} on version_vector/telemetry_status must flag unhealthy!
-    let err_sub = write_stub(
-        "err_sub.sh",
-        concat!(
-            "#!/bin/sh\n",
-            "req=$(cat)\n",
-            "case \"$req\" in\n",
-            "  *telemetry_status*) printf '{\"ok\":false,\"exit_code\":3,\"code\":\"FMINE-REF-208\",\"error\":\"telemetry fault\"}\\n' ;;\n",
-            "  *version_vector*) printf '{\"ok\":false,\"exit_code\":3,\"code\":\"FMINE-REF-207\",\"error\":\"cap exceeded\"}\\n' ;;\n",
-            "  *status*) printf '{\"ok\":true,\"exit_code\":0,\"status\":{\"mode\":\"running\",\"stale_peers\":[],\"open_obligations_count\":2}}\\n' ;;\n",
-            "esac\n",
+    assert_has(
+        &run_stub(
+            "multi_json.sh",
+            "#!/bin/sh\ncat >/dev/null\nprintf '{\"ok\":true}\\n{\"extra\":1}\\n'\n",
         ),
+        &["\"healthy\":false", "multi-line"],
     );
-    let (out3, code3) = run_doctor(
-        ws,
+
+    // 3. Running status + {"ok":false} on version_vector/telemetry_status + open_obligations mismatch.
+    assert_has(
+        &run_case(
+            "err_sub.sh",
+            r#"{"ok":true,"exit_code":0,"status":{"mode":"running","stale_peers":[],"open_obligations_count":2,"open_obligations":[{"cell_id":"C1","obligation_id":"OB-1"}]}}"#,
+            r#"{"ok":false,"exit_code":3,"code":"FMINE-REF-207","error":"cap exceeded"}"#,
+            r#"{"ok":false,"exit_code":3,"code":"FMINE-REF-208","error":"telemetry fault"}"#,
+        ),
         &[
-            "--socket".into(),
-            fake_sock.to_string_lossy().into_owned(),
-            "--fmined-bin".into(),
-            err_sub.to_string_lossy().into_owned(),
+            "\"healthy\":false",
+            "\"reachable\":true",
+            "2 open durable obligation(s)",
+            "open_obligations_count (2) != open_obligations.len() (1)",
+            "version_vector returned error",
+            "telemetry_status returned error",
         ],
     );
-    assert_eq!(code3, 0, "{out3}");
-    assert!(
-        !out3.trim().contains('\n'),
-        "must remain single-line NDJSON: {out3}"
+
+    // 4. PO-BED-7 silent drop & conservation failure inside ok=true telemetry_status must flag unhealthy!
+    let ok_status = r#"{"ok":true,"exit_code":0,"status":{"mode":"running","stale_peers":[],"open_obligations_count":0,"open_obligations":[]}}"#;
+    let ok_vv = r#"{"ok":true,"exit_code":0,"version_vector":{"cells":[]}}"#;
+    assert_has(
+        &run_case(
+            "bad_tel.sh",
+            ok_status,
+            ok_vv,
+            r#"{"ok":true,"exit_code":0,"telemetry":{"enabled":true,"site_id":"s1","capacity_samples":4,"last_batch_offered":8,"total_offered":10,"total_admitted":4,"total_dropped":4,"continuity_receipts":0,"raw_ring_len":8,"raw_ring_capacity":16}}"#,
+        ),
+        &[
+            "\"healthy\":false",
+            "PO-BED-7 telemetry conservation failure",
+            "PO-BED-7 silent telemetry drop",
+        ],
     );
-    fmine_io::omf::json::parse(out3.as_bytes()).expect("outer envelope must be valid JSON");
-    assert!(out3.contains("\"healthy\":false"), "{out3}");
-    assert!(out3.contains("\"reachable\":true"), "{out3}");
-    assert!(out3.contains("2 open durable obligation(s)"), "{out3}");
-    assert!(out3.contains("version_vector returned error"), "{out3}");
-    assert!(out3.contains("telemetry_status returned error"), "{out3}");
+
+    // 5. Cumulative total_offered > capacity_samples without last_batch_offered is NOT a drop!
+    assert_has(
+        &run_case(
+            "healthy_legacy_tel.sh",
+            ok_status,
+            ok_vv,
+            r#"{"ok":true,"exit_code":0,"telemetry":{"enabled":true,"site_id":"s1","capacity_samples":8,"total_offered":12,"total_admitted":12,"total_dropped":0,"continuity_receipts":0,"raw_ring_len":12,"raw_ring_capacity":16}}"#,
+        ),
+        &["\"healthy\":true", "\"findings_count\":0"],
+    );
 }
