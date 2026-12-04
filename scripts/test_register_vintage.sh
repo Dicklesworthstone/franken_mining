@@ -416,7 +416,8 @@ if not through and case in ("comparatives", "unbound_comparative", "mixed_curren
             by_vintage={"2026Q3": dict(appearances=7, comparisons=5,
                 by_state={"unchanged":5, "first_registered":2})}),
     }
-print(json.dumps(dict(status="ok", exit_code=0, certificate=root, anchor_id=anchor, payload=payload)))
+exit_code = False if not through and case == "boolean_receipt_exit" else 0
+print(json.dumps(dict(status="ok", exit_code=exit_code, certificate=root, anchor_id=anchor, payload=payload)))
 if not through and case == "registry_changed":
     source = workspace / "registries/sources/barrick.toml"
     source.write_text(source.read_text().replace("2026/q2/AISC_Q2_2026.xlsx", "2026/archive/AISC_Q2_2026.xlsx"))
@@ -589,6 +590,9 @@ invocation_log_refused() {
     boolean_exit) sed 's/"stage":"fmine_exit","mode":"all","exit":0/"stage":"fmine_exit","mode":"all","exit":false/' "$log" ;;
     mismatched_preflight) sed '/"stage":"fmine","mode":"all"/s/"intact":true/"intact":false/' "$log" ;;
     missing_receipt_digest) sed '/"stage":"fmine_exit","mode":"all"/s/,"receipt_sha256":"[^"]*"//' "$log" ;;
+    missing_receipt_digests) sed 's/,"receipt_sha256":"[^"]*"//' "$log" ;;
+    missing_preflight) sed 's/,"preflight":{[^}]*}//' "$log" ;;
+    missing_registry_digest) sed 's/,"registry_sha256":"[^"]*"//' "$log" ;;
     mismatched_binary_digest)
       sed '/"stage":"fmine_exit","mode":"all"/s/"binary_sha256":"[^"]*"/"binary_sha256":"'"$zeros"'"/' "$log" ;;
     removed_binary_digests)
@@ -623,6 +627,9 @@ check differing_preflights_cannot_qualify 'both starts must refer to the same pr
 check replaced_expanded_receipt_cannot_qualify 'a different root with matching sources and census must fail' invocation_log_refused replaced_receipt
 check edited_bounded_receipt_cannot_qualify 'the digest binds even a whitespace-only receipt edit' invocation_log_refused edited_receipt
 check only_one_receipt_digest_cannot_qualify 'both exits must name a digest if either does' invocation_log_refused missing_receipt_digest
+check current_log_needs_receipt_digests 'binary hashes require both receipt digests' invocation_log_refused missing_receipt_digests
+check current_log_needs_preflight 'binary hashes require preflight at both starts' invocation_log_refused missing_preflight
+check current_log_needs_registry_digest 'binary hashes require the registry digest in preflight' invocation_log_refused missing_registry_digest
 check differing_binary_digests_cannot_qualify 'the same artifact must start and exit both runs' invocation_log_refused mismatched_binary_digest
 check new_log_needs_binary_digests 'a new run requires all four binary digests' invocation_log_refused removed_binary_digests
 check replaced_retained_binary_cannot_qualify 'later comparisons verify the retained executable' invocation_log_refused edited_binary
@@ -634,6 +641,24 @@ legacy_binary_log_replays() {
     [[ "$comparison" == *'"stage":"diff"'*'"binary_sha256":null'* ]]
 }
 check older_log_leaves_binary_digest_unreported 'an older log can replay with an unknown binary digest' legacy_binary_log_replays
+
+legacy_invocation_log_replays() {
+  local copy="$scratch/legacy-invocations" comparison
+  mkdir "$copy" &&
+    cp "$dir_ok/oracle.jsonl" "$dir_ok/run_through.json" "$dir_ok/run_all.json" "$copy/" &&
+    sed 's/,"preflight":{[^}]*}//;s/,"receipt_sha256":"[^"]*"//;s/,"binary_sha256":"[^"]*"//' \
+      "$dir_ok/log.jsonl" >"$copy/log.jsonl" &&
+    comparison="$(python3 -I "$here/register_vintage.py" diff "$ws1" "$copy" 2026Q2)" &&
+    [[ "$comparison" == *'"stage":"diff"'*'"receipt_bytes_equal":null,"registry_bytes_equal":null,"binary_sha256":null'* ]]
+}
+check oldest_log_marks_bindings_unreported 'an older log without byte bindings remains readable' legacy_invocation_log_replays
+
+rehearse boolean_receipt_exit
+boolean_receipt_exit_refused() {
+  [[ $code -eq 1 && "$err" == *"fmine run on all reported ok (exit False)"* &&
+    "$out" == *'"stage":"fmine_exit","mode":"all","exit":0'* && "$out" != *'"stage":"diff"'* ]]
+}
+check boolean_receipt_exit_cannot_qualify 'a false Boolean is not a successful receipt exit code' boolean_receipt_exit_refused
 
 before="$(digest "$dir_ok/run_through.json")"
 run "$ws1" "$dir_ok" "$scratch/record-receipt.json" "$receipt" wrong_census

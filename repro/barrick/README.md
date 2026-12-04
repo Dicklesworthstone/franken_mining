@@ -151,13 +151,11 @@ the files existed (bd-s9j3; GATE-BULL-01's blind-layout clause). Barrick's Quart
    to the sealed directory from step 3. The script checks the sealed workbook population, historical pin,
    and `blind_record.json` binary digest before opening run receipts. It verifies the SHA-256 of the retained
    `run-binary/fmine` copy before and after each invocation. The comparison checks the retained executable and
-   reports its SHA-256 in `binary_sha256`. A replay of an older log without binary hashes reports `null`.
-   The comparison requires both ordered invocation starts after the seal, the original preflight pin and seal,
-   the exact source registry from preflight, and both successful exits. Older logs that lack the registry digest
-   report `registry_bytes_equal: null`. Each exit records the SHA-256
-   of its output. The comparer checks each receipt hash before decoding that receipt. Older logs with no
-   receipt hashes report `receipt_bytes_equal: null`. A child failure or disagreement in the workbook
-   hashes or census returns nonzero. The expanded run and sealed census must
+   reports its SHA-256 in `binary_sha256`. Logs with binary hashes also require the original preflight at
+   both starts, including the source registry hash, and a receipt hash at each exit. The comparison verifies
+   both ordered starts after the seal, the exact registry and receipt bytes, and integer exit codes of zero.
+   Historical logs without these bindings report the missing checks as `null`. A child failure or disagreement
+   in the workbook hashes or census returns nonzero. The expanded run and sealed census must
    match every registered workbook by name and SHA-256. Every addition needs a sealed per-file census.
    For each new AISC workbook, the replay lists missing, extra and duplicate identities with their sheet,
    column and family. Any identity population mismatch returns nonzero, even when the total counts agree.

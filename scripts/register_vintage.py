@@ -371,18 +371,20 @@ def check_invocation_log(log, seal):
             refuse("the fmine invocation log must show the same valid binary digest at both starts and exits", 1)
 
     receipt_digests = {}
-    if any("receipt_sha256" in event for event in exits):
+    if binary_sha is not None or any("receipt_sha256" in event for event in exits):
         for event in exits:
             sha = event.get("receipt_sha256")
             if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{64}", sha):
                 refuse("the fmine invocation log must show a valid receipt digest for both exits", 1)
             receipt_digests[event["mode"]] = sha
     through, expanded = events[0], events[2]
-    if "preflight" not in through and "preflight" not in expanded:
+    if binary_sha is None and "preflight" not in through and "preflight" not in expanded:
         return None, receipt_digests, binary_sha  # Earlier receipts lack the preflight pin.
     preflight = through.get("preflight")
     if not isinstance(preflight, dict) or preflight != expanded.get("preflight"):
         refuse("the fmine invocation log must show the same preflight at both starts", 1)
+    if binary_sha is not None and "registry_sha256" not in preflight:
+        refuse("the fmine invocation log must show the source registry digest in preflight", 1)
     return preflight, receipt_digests, binary_sha
 
 
@@ -544,8 +546,9 @@ def cmd_diff(ws, dir_, bound, expected_binary_sha=None):
             refuse("the fmine run on %s has no payload (status %s, exit %s)" % (k, v.get("status"),
                                                                                  v.get("exit_code")), 1)
         p = v["payload"]
-        if v.get("status") != "ok" or v.get("exit_code") != 0:
-            refuse("the fmine run on %s reported %s (exit %s)" % (k, v.get("status"), v.get("exit_code")), 1)
+        code = v.get("exit_code")
+        if v.get("status") != "ok" or type(code) is not int or code != 0:
+            refuse("the fmine run on %s reported %s (exit %s)" % (k, v.get("status"), code), 1)
         if p.get("issuer") != "barrick" or p.get("lane") != "public":
             refuse("the fmine run on %s is outside the Barrick public lane" % k, 1)
         through = bound if k == "through" else None
