@@ -26,6 +26,9 @@ pub const TRAINING_TABLE: &str = "Appendix A: Past Production Records for Lumwan
 pub const OWNERSHIP_QUANTITY: &str = "recovery_lumwana_ownership_pct";
 const PREFIX: &str = "recovery_lumwana_";
 const SUBJECT: &str = "Lumwana";
+// FACT (E566): the pinned Barrick presentation prints the training table at PDF page 39.
+const BARRICK_TRAINING_DOC: &str = "Lumwana_Site_Visit_25092025.pdf";
+const BARRICK_TRAINING_PAGE: u64 = 39;
 type Result<T> = std::result::Result<T, Refusal>;
 
 #[derive(Debug, Clone)]
@@ -615,6 +618,16 @@ pub fn assess(
     for year in 2013..=2022 {
         let head = accepted(profile, report, &format!("{PREFIX}{year}_head_grade_pct"))?;
         let recovery = accepted(profile, report, &format!("{PREFIX}{year}_recovery_pct"))?;
+        if profile.issuer == "barrick"
+            && [head, recovery].iter().any(|reading| {
+                reading.locator.doc != BARRICK_TRAINING_DOC
+                    || reading.locator.page != BARRICK_TRAINING_PAGE
+            })
+        {
+            return Err(source_error(format!(
+                "{year} training readings must cite {BARRICK_TRAINING_DOC}:p{BARRICK_TRAINING_PAGE}"
+            )));
+        }
         training.push(TrainingRow {
             head: annual_claim(
                 head,

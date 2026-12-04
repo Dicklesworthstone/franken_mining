@@ -445,6 +445,57 @@ fn ownership_context_matches_exact_subject_table_and_column() {
 }
 
 #[test]
+fn barrick_recovery_requires_the_pinned_training_document_and_page() {
+    let (mut profile, mut transcript, _) = fixture();
+    profile.issuer = "barrick".into();
+    profile.documents[0].kind = "aif".into();
+    profile.documents[0].pages = 39;
+    transcript.documents[0].kind = "aif".into();
+    let ownership = transcript
+        .agreement
+        .accepted
+        .iter_mut()
+        .find(|row| row.quantity == recovery::OWNERSHIP_QUANTITY)
+        .expect("ownership reading");
+    ownership.locator.page = 38;
+    ownership.locator.table = "Copper Mineral Reserves".into();
+    ownership.locator.row = "Lumwana surface (100%)".into();
+    ownership.locator.col = "Based on attributable tonnes".into();
+
+    let deck_file = "Lumwana_Site_Visit_25092025.pdf";
+    let mut deck = profile.documents[0].clone();
+    deck.file = deck_file.into();
+    deck.kind = "investor_deck".into();
+    profile.documents.push(deck);
+    let mut checked_deck = transcript.documents[0].clone();
+    checked_deck.file = deck_file.into();
+    checked_deck.kind = "investor_deck".into();
+    transcript.documents.push(checked_deck);
+
+    for (file, page) in [
+        ("Synthetic_Recovery.pdf", 39),
+        (deck_file, 38),
+        (deck_file, 39),
+    ] {
+        for reading in &mut transcript.agreement.accepted {
+            if reading.quantity != recovery::OWNERSHIP_QUANTITY {
+                reading.locator.doc = file.into();
+                reading.locator.page = page;
+            }
+        }
+        let refusal = recovery::assess(&profile, Some(&transcript), &[])
+            .expect_err("the fixture deliberately has no quarterly observations");
+        if (file, page) == (deck_file, 39) {
+            assert_eq!(refusal.code, "FMINE-REF-201");
+            assert!(refusal.what.contains("no visible Lumwana quarter Claims"));
+        } else {
+            assert_eq!(refusal.code, "FMINE-REF-208");
+            assert!(refusal.what.contains("Lumwana_Site_Visit_25092025.pdf:p39"));
+        }
+    }
+}
+
+#[test]
 fn direct_api_rejects_malformed_through_before_corpus_io() {
     let unavailable =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("unavailable_recovery_workspace");

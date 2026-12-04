@@ -585,8 +585,8 @@ The public lane of M0 (`fmine assure public`).
     2013–2022, `recovery_lumwana_<year>_head_grade_pct` has unit `wt_pct`, and
     `recovery_lumwana_<year>_recovery_pct` has unit `percent`; both use period `<year>FY`, basis `100%`,
     table `Appendix A: Past Production Records for Lumwana`, the year as row, and columns
-    `Head Grade (% Cu)` and `Recovery (%)`, respectively. These fields cite the presentation's printed
-    page 39, with each original printed token and its precision preserved.
+    `Head Grade (% Cu)` and `Recovery (%)`, respectively. The Barrick adapter requires these fields to cite
+    PDF page 39 of `Lumwana_Site_Visit_25092025.pdf`, with each printed token and its precision preserved.
   - `recovery_lumwana_ownership_pct` uses unit `percent`, basis `100%` and period `2025FY`, citing the
     `Copper Mineral Reserves` table on the checked AIF's PDF page 38 (printed page 37), row
     `Lumwana surface (100%)`, column `Based on attributable tonnes`. Every accepted field needs two distinct
