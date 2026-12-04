@@ -310,7 +310,7 @@ fn run() -> Result<u8, (u8, String)> {
                     Ok(text) => parse_fmined_status_json(&text, now),
                     Err((exit_code, msg)) => {
                         let code = if exit_code == 5 {
-                            RefusalCode::FoundationUnavailable506
+                            RefusalCode::InputMissingOrUnreadable506
                         } else {
                             RefusalCode::OutsidePhysicalDomain109
                         };
