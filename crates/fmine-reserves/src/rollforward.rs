@@ -552,11 +552,12 @@ pub fn evaluate_rollforward_worksheet(
 
     use crate::register::{
         Item22Treatment, ProcessInventoryInclusion, QpRelationship, ResourceInclusion,
-        SnapshotTriple, WORKSHEET_NO_CLAIM, check_allowed_fields, check_allowed_tables,
-        escape_json, escape_md_cell, guard_public_render, opt_str, parse_bool_str,
-        parse_confidentiality_str, parse_cp_act_id_list, parse_cp_acts_from_doc, parse_date_ymd,
-        parse_digest32_hex, parse_exact_ratio, parse_metal_unit, parse_process_inventory,
-        parse_statement_kind, parse_statement_row, req_int, req_str, verify_statement_cp_coverage,
+        SnapshotTriple, StatementKind, WORKSHEET_NO_CLAIM, check_allowed_fields,
+        check_allowed_tables, escape_json, escape_md_cell, guard_public_render, opt_str,
+        parse_bool_str, parse_confidentiality_str, parse_cp_act_id_list, parse_cp_acts_from_doc,
+        parse_date_ymd, parse_digest32_hex, parse_exact_ratio, parse_metal_unit,
+        parse_process_inventory, parse_statement_kind, parse_statement_row, req_int, req_str,
+        verify_statement_cp_coverage,
     };
 
     let doc = parse_subset(toml_text)
@@ -917,15 +918,23 @@ pub fn evaluate_rollforward_worksheet(
         escape_json(WORKSHEET_NO_CLAIM),
     );
 
+    let kind_title = match kind {
+        StatementKind::Reserve => "Reserve",
+        StatementKind::Resource => "Resource",
+    };
     let mut md = String::new();
-    let _ = writeln!(md, "# Hallmark Reserve Roll-Forward ({})", rec.deposit_id);
+    let _ = writeln!(
+        md,
+        "# Hallmark {kind_title} Roll-Forward ({})",
+        escape_md_cell(&rec.deposit_id)
+    );
     let _ = writeln!(
         md,
         "\n- Opening: `{}` (`{}` {}) | Closing: `{}` (`{}` {})",
-        rec.opening_statement_id,
+        escape_md_cell(&rec.opening_statement_id),
         rec.opening_metal.amount,
         rec.unit.code(),
-        rec.closing_statement_id,
+        escape_md_cell(&rec.closing_statement_id),
         rec.closing_metal.amount,
         rec.unit.code(),
     );
@@ -940,7 +949,7 @@ pub fn evaluate_rollforward_worksheet(
     if let (Some(net), Some(gross)) = (replacement_net, replacement_gross) {
         let _ = writeln!(
             md,
-            "- Reserve replacement: net-over-depletion = `{net}`, gross-over-depletion = `{gross}`"
+            "- {kind_title} replacement: net-over-depletion = `{net}`, gross-over-depletion = `{gross}`"
         );
     }
     let _ = writeln!(
@@ -1064,5 +1073,21 @@ mod tests {
             parse_exact_ratio("x", "-5/2").expect("neg rational"),
             ExactRatio::new(-5, 2).expect("r")
         );
+
+        // 5. Resource roll-forward uses "Resource" headings and escapes header/summary IDs.
+        let res_toml = base_rollforward_toml("", "-10", "90")
+            .replace("kind = \"reserve\"", "kind = \"resource\"")
+            .replace("deposit_id = \"demo_pit\"", "deposit_id = \"demo`pit\"")
+            .replace("opening_id = \"STMT-2024\"", "opening_id = \"STMT`2024\"")
+            .replace("class = \"proved\"", "class = \"measured\"")
+            .replace("class = \"probable\"", "class = \"indicated\"");
+        let res_rep = evaluate_rollforward_worksheet(&res_toml).expect("resource rollforward");
+        assert!(
+            res_rep
+                .markdown
+                .starts_with("# Hallmark Resource Roll-Forward (demo\\`pit)")
+        );
+        assert!(res_rep.markdown.contains("STMT\\`2024"));
+        assert!(res_rep.markdown.contains("- Resource replacement:"));
     }
 }

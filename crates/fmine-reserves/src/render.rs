@@ -1172,7 +1172,7 @@ pub fn evaluate_render_worksheet(toml_text: &str) -> Result<RenderWorksheetRepor
         md,
         "# Hallmark {} Table Draft — {} ({})",
         kind_str,
-        table.deposit_id,
+        escape_md_cell(&table.deposit_id),
         table.code.code()
     );
     if let Some(banner) = &table.draft_banner {
@@ -1181,12 +1181,15 @@ pub fn evaluate_render_worksheet(toml_text: &str) -> Result<RenderWorksheetRepor
     let _ = writeln!(
         md,
         "\n- Statement: `{}` | Effective: `{}` | Lane: `{lane_str}` | Basis: `{basis_str}` (`{}`)",
-        table.statement_id, table.effective_date, table.ownership_share
+        escape_md_cell(&table.statement_id),
+        table.effective_date,
+        table.ownership_share
     );
     let _ = writeln!(
         md,
         "- Price deck: `{}` | RDTB digest: `{}`",
-        table.price_deck_ref, table.digest
+        escape_md_cell(&table.price_deck_ref),
+        table.digest
     );
     let mut header = "| Label / Domain | Class | Tonnes".to_string();
     let mut sep = "|---|---|---:".to_string();
@@ -1561,8 +1564,8 @@ mod tests {
         let h3: String = std::iter::repeat_n('c', 64).collect();
         let h4: String = std::iter::repeat_n('d', 64).collect();
         let toml = format!(
-            "schema = \"fmine.reserves-render.v1\"\nstatement_id = \"INF-2025\"\ndeposit_id = \"early_target\"\n\
-             effective_date = \"2025-12-31\"\nkind = \"resource\"\nprice_deck_ref = \"AU2000\"\n\
+            "schema = \"fmine.reserves-render.v1\"\nstatement_id = \"INF`2025\"\ndeposit_id = \"early`target\"\n\
+             effective_date = \"2025-12-31\"\nkind = \"resource\"\nprice_deck_ref = \"AU`2000\"\n\
              evidence_cut = \"{h1}\"\nspec_hash = \"{h2}\"\nprojection_receipt = \"{h3}\"\n\
              code = \"ni_43_101\"\nlane = \"public\"\nownership_basis = \"project_100\"\n\
              cp_acts = \"CPA-2, CPA-1\"\nrounding_preset = \"exact\"\n\
@@ -1585,6 +1588,9 @@ mod tests {
         assert_eq!(rep.table.class_subtotals[0].rounded_tonnes, "1000000");
         assert!(rep.markdown.contains("DOM\\|1"));
         assert!(rep.markdown.contains("ROW\\`1"));
+        assert!(rep.markdown.contains("early\\`target"));
+        assert!(rep.markdown.contains("INF\\`2025"));
+        assert!(rep.markdown.contains("AU\\`2000"));
         assert!(!rep.reserve_disclosure_claim());
     }
 }
