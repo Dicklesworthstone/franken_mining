@@ -380,3 +380,22 @@ totals_np = 70
 census_digest_of_digests = "4695f88014f536d87c7d4971efad385abe2fe5252ae4eac512a7f40d019e8dc3"
 reason = "COS ownership conversion follows operating NCI before TCC; sustaining-only NCI no longer changes the earlier numerator's basis. Two Q3 Kibali rates become consistent; source censuses and Mine Stats identities do not change."
 evidence = "E860, commit:f9f6a33, test:xtask::public_report_contract::tests::test_cos_ownership_ignores_sustaining_only_nci, test:xtask::public_corpus::corpus::barrick_q3_2026_matches_sealed_readers"
+
+# FACT (bd-272.2): observed with the revised registry at base 330029cf and retained macOS binary
+# SHA-256 8bc98b027606c8f29393e0828c3fce0ccf2d59a897c133a37177efc6f0db108c. Two known-file runs
+# were byte-identical. The independently read regional identities support the correction. The root
+# is a product regression pin on the same source-file epoch. The older pinned rows remain evidence.
+[[expected]]
+commit = "330029cf91dac4d2a3f512cb979af56a7a27cf4b"
+registry_epoch = "68dc630e352dff2ed5d9f2dd73d49952344b334630fd92ec86253293a401af15"
+state_root = "f4f9396907a21365cb86e6928b57bbcf74367c38ebd0049739951fd54e96872a"
+anchor_id = "anc_75d40d37ea7501aba776d481f781e25b"
+totals_i = 2737
+totals_ii = 3
+totals_iii = 4
+totals_iv = 101
+totals_v = 0
+totals_np = 70
+census_digest_of_digests = "4695f88014f536d87c7d4971efad385abe2fe5252ae4eac512a7f40d019e8dc3"
+reason = "Register the Q3 Rest of World reporting region. All 24 raw values and citations stay in the public Claim index under a regional scope. The Mine Stats ledger checks its footings and sold-weighted rates and uses the new map for Total Gold. The AISC outcomes and source census agree with E860."
+evidence = "bd-272.2, Barrick_Q3_2026_MD-A.pdf p. 7, record:scripts/oracle/mine_stats_census.py, test:xtask::public_corpus::corpus::barrick_q3_2026_matches_sealed_readers"

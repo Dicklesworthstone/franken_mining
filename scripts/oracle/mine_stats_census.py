@@ -48,9 +48,8 @@ Values. Each operand cell is read as displayed:
 - anything else (other text, formats.py "refused"): SystemExit naming the cell.
 
 Family ownership - attributable production = s x 100%-basis production.
-- One instance per (sheet, data row, column group) where the row is not an aggregate. Aggregates are the region
-  rows ("North America", "Latin America & Asia Pacific", "South America & Asia Pacific", "Africa & Middle East")
-  and "Total Gold", "Total Copper"; they get no ownership instance.
+- One instance per (sheet, data row, column group) where the row is not an aggregate. Aggregates are the regional
+  rows and "Total Gold", "Total Copper"; they get no ownership instance.
 - Operands, in order: the 100% cell (B side) then the attributable cell (C side) of that row and group.
 - Share s = printed share / 100. Exception (W1-DR-01): subject "Porgera" printed as 47.5 uses s = 24.5/100, and the
   record keeps the printed 47.5 beside the share used. A row with no printed share -> v, reason share_unprinted.
@@ -74,9 +73,10 @@ Exclusions, by name, applied before anything else, to both families (state v wit
 - cross_map_region (quarter_sum only): a region subject whose member set differs between the release quarters of its
   operands. Region map keyed by the file's release quarter (never a cell's period): releases through 2025Q3: North
   America = {Nevada Gold Mines, Hemlo}; Latin America & Asia Pacific = {Pueblo Viejo, Veladero, Porgera}; Africa &
-  Middle East = {Loulo-Gounkoto, Kibali, North Mara, Tongon, Bulyanhulu}. Releases from 2025Q4: North America =
+  Middle East = {Loulo-Gounkoto, Kibali, North Mara, Tongon, Bulyanhulu}. For 2025Q4–2026Q2: North America =
   {Nevada Gold Mines, Pueblo Viejo, Hemlo}; South America & Asia Pacific = {Veladero, Porgera}; Africa & Middle
-  East as above. A region not in the map for a quarter has the empty member set there.
+  East as above. In 2026Q3 the two regions outside North America become Rest of World (Q3 2026 MD&A p. 7;
+  Mine Stats QTD/YTD!A20). A region absent from a quarter's map has an empty member set.
 
 States, in this order of precedence (after exclusions):
 1. quarter_sum: an operand release whose sheet has no row with the anchor's subject (same block) -> v,
@@ -564,7 +564,7 @@ FILE_RE = re.compile(r"Barrick_Q([1-4])_([0-9]{4})_Mine_Stats\.xlsx")
 TEXT_TYPES = ("s", "inlineStr", "str")
 PLACE = {"—", "–", "-", "n/a", "N/A"}
 AGGREGATES = {"North America", "Latin America & Asia Pacific", "South America & Asia Pacific",
-              "Africa & Middle East", "Total Gold", "Total Copper"}
+              "Africa & Middle East", "Rest of World", "Total Gold", "Total Copper"}
 # the region map in the rule's order (regions, and members within each region); the sum families keep this order
 AFRICA = ("Loulo-Gounkoto", "Kibali", "North Mara", "Tongon", "Bulyanhulu")
 ORDER_TO_2025Q3 = {
@@ -577,11 +577,17 @@ ORDER_FROM_2025Q4 = {
     "South America & Asia Pacific": ("Veladero", "Porgera"),
     "Africa & Middle East": AFRICA,
 }
+# FACT: Q3 2026 MD&A p. 7 describes the combination and the two verified workbook summaries print it.
+ORDER_FROM_2026Q3 = {
+    "North America": ("Nevada Gold Mines", "Pueblo Viejo", "Hemlo"),
+    "Rest of World": ("Veladero", "Porgera", *AFRICA),
+}
 MAP_TO_2025Q3 = {k: frozenset(v) for k, v in ORDER_TO_2025Q3.items()}
 MAP_FROM_2025Q4 = {k: frozenset(v) for k, v in ORDER_FROM_2025Q4.items()}
+MAP_FROM_2026Q3 = {k: frozenset(v) for k, v in ORDER_FROM_2026Q3.items()}
 MEMBER_ALIAS = {"Nevada Gold Mines": "Nevada Gold Mines LLC"}  # sum families only (J30; issuer registry)
 NGM_CORE = ("Carlin", "Cortez", "Turquoise Ridge", "Phoenix")  # OBSERVED: Q1_2024:QTD!A33; Q2_2026:QTD!A31
-REGIONS = set(MAP_TO_2025Q3) | set(MAP_FROM_2025Q4)
+REGIONS = set(MAP_TO_2025Q3) | set(MAP_FROM_2025Q4) | set(MAP_FROM_2026Q3)
 E818_SUBJECT = "Loulo-Gounkoto"
 E818_PERIODS = {"2025Q1", "2025Q2", "2025Q3", "2025 H1", "2025 9M"}
 FIELD_ID = {("au", "prod_100"): "au_prod_100_koz", ("au", "prod_attr"): "au_prod_attr_koz",
@@ -629,11 +635,15 @@ def letters(col):
 
 
 def region_map(year, q):
+    if (year, q) >= (2026, 3):
+        return MAP_FROM_2026Q3
     return MAP_TO_2025Q3 if (year, q) <= (2025, 3) else MAP_FROM_2025Q4
 
 
 def region_order(year, q):
     """The release's region map with its order (J23): region -> member subjects, both in the rule's order."""
+    if (year, q) >= (2026, 3):
+        return ORDER_FROM_2026Q3
     return ORDER_TO_2025Q3 if (year, q) <= (2025, 3) else ORDER_FROM_2025Q4
 
 

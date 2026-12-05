@@ -59,6 +59,11 @@ candidate therefore has two more consistent outcomes and two fewer refusals than
 The original reader outputs and expected-root row are retained; tests check the two named corrections and
 all remaining census and family-count expectations.
 
+From Q3 2026, the Mine Stats summaries report Rest of World as the combination of Africa & Middle East
+and South America & Asia Pacific, consistent with the filed Q3 MD&A, p. 7. The release-dated map applies
+to both displayed years. The independent Mine Stats reader checks the new footings and sold-weighted
+rates, including the refusals for Loulo-Gounkoto's withheld 2025 comparisons.
+
 To verify every Mine Stats cross-vintage source pair and classification (E867), Mine Stats Claim key and
 value, and AISC operand linkage (E868) through 2026Q3, use Python 3.11 or newer and openpyxl 3.1.5.
 Run from the repository root after fetching the registered files.

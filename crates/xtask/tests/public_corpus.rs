@@ -645,8 +645,8 @@ mod corpus {
     }
 
     /// E859: issuer Q3 files, with the unchanged Python readers sealed before the current binary saw them.
-    /// Numeric digests and Mine Stats counts are sealed-reader results. E860 corrects exactly two AISC
-    /// outcomes from that frozen baseline; every other outcome count remains unchanged.
+    /// E860 corrects exactly two AISC outcomes from that frozen baseline. The Q3 Mine Stats counts below
+    /// include the independently read Rest of World membership correction (bd-272.2).
     /// This known-file check does not claim the pre-release Apple binary or a human census was run.
     #[test]
     #[ignore = "needs the 20 registered Barrick workbooks through 2026Q3"]
@@ -736,6 +736,18 @@ mod corpus {
                 }
             ));
         }
+        let rest_of_world: Vec<_> = report
+            .public_claims
+            .cells
+            .values()
+            .filter(|claim| claim.key.subject == "Rest of World")
+            .collect();
+        assert_eq!(rest_of_world.len(), 24);
+        assert!(rest_of_world.iter().all(|claim| matches!(
+            &claim.key.scope,
+            fmine_public::key::Scope::Region { map_version }
+                if !map_version.starts_with("unregistered:")
+        )));
         let mut mine = BTreeMap::new();
         for i in report
             .mine_ledger
@@ -751,23 +763,24 @@ mod corpus {
             (("ownership", "i"), 53),
             (("ownership", "iii"), 3),
             (("ownership", "np"), 4),
-            (("ownership", "v"), 12),
+            (("ownership", "v"), 8),
             (("quarter_sum", "i"), 109),
             (("quarter_sum", "iii"), 2),
             (("quarter_sum", "np"), 6),
             (("quarter_sum", "v"), 9),
-            (("region_to_total", "i"), 12),
-            (("region_to_total", "v"), 12),
+            (("region_to_total", "i"), 24),
             (("site_quarter_sum", "i"), 409),
             (("site_quarter_sum", "np"), 87),
             (("site_quarter_sum", "v"), 12),
             (("site_sheet", "i"), 330),
             (("site_sheet", "np"), 20),
             (("site_sheet", "v"), 10),
-            (("sites_to_region", "i"), 12),
+            (("sites_to_region", "i"), 18),
+            (("sites_to_region", "v"), 6),
             (("sites_to_subtotal", "i"), 12),
-            (("sold_weighted_rate", "i"), 9),
+            (("sold_weighted_rate", "i"), 15),
             (("sold_weighted_rate", "iv"), 3),
+            (("sold_weighted_rate", "v"), 6),
         ]);
         assert_eq!(mine, expected_mine, "every Q3 Mine Stats identity family");
         let expected =
