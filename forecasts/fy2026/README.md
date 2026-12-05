@@ -30,19 +30,34 @@ in the 20-workbook registry at
 | `seasonal-quarterly-change-empirical-v1` | `cd75f26b307dd426f34ac1d6f4bca408109855019b61192a2c49df3ca4a6ac23` | Yes (Q3→Q4 additive pool) |
 | `pooled-quarterly-ratio-empirical-v1` | `4aa94797e6b145fe4629484fd083007bec807e7b3d8d02b5a031f35b2f581b98` | No (matches persistence bounds) |
 
-## Exact replay
+## Replay the reviewed draft
+
+**FACT (bd-ul4c).** The build receipt includes the complete Barrick registry SHA-256. Later changes to
+archived PDF metadata changed the receipt while leaving the forecast CSV and its 11 workbook inputs
+byte-identical. The receipt above uses the registry from `799572638d747dd6fd2b60de77ee4e5fe52e5950`,
+with SHA-256 `33667a34d5b6b139cec99307e9e9d39f0efacf5db1915b51326a127f1a32b565`.
+From the repository root, prepare a temporary workspace with those exact registry bytes and the
+registered source files already in your checkout. The Q1 2027 draft uses the same snapshot.
 
 ```bash
 repro/barrick/fetch.sh
+replay_workspace="$(mktemp -d "${RCH_TARGET_BASE:-${TMPDIR:-/tmp}}/fmine-forecast-replay.XXXXXX")"
+mkdir -p "$replay_workspace/registries/sources"
+git show 799572638d747dd6fd2b60de77ee4e5fe52e5950:registries/sources/barrick.toml \
+  > "$replay_workspace/registries/sources/barrick.toml"
+ln -s "$PWD/corpus_of_input_docs" "$replay_workspace/corpus_of_input_docs"
+
 cargo run --locked -p fmine-cli -- forecast record build \
-  --rules forecasts/fy2026/rules.toml \
+  --workspace "$replay_workspace" --rules "$PWD/forecasts/fy2026/rules.toml" \
   --model seasonal-quarterly-ratio-empirical-v1 \
   --as-of 2026-11-10T23:59:59Z --decimal-places 6 \
   --expect-receipt 7343db2af0d7cde3cd45fcb7da25f89a04f6acef79c43f334999fcac88f03647 \
   --json
 ```
 
-A changed source file or model calculation refuses with `FMINE-REF-505`.
+The command checks the registered workbook bytes and the complete expected receipt. A mismatch
+returns `FMINE-REF-505`. For a fresh issuance review, build from the intended issuance workspace
+and review its receipt and input manifest together. Use that exact workspace and receipt for preflight.
 
 ## Owner actions required before `2026-12-31T23:59:59Z` (`BD-334.S3` / `BD-068`)
 

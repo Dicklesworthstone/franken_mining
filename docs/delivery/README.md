@@ -37,6 +37,137 @@ FACT. Five approvals dated November 20 are recorded for the
 [metrics](./BUDGET-AMEND-003-fmine-metrics.md), [calibration](./BUDGET-AMEND-004-fmine-calib.md) and
 [capital](./BUDGET-AMEND-005-fmine-capital.md) crates.
 
+## Project reality check, December 5, 2026
+
+**INFERENCE.** FrankenMining already runs useful public-file assurance and bounded planning and decision
+workflows. The strongest evidence is reproduction of registered issuer workbooks and exact answers on
+invented inputs. M0's acceptance decision still needs an independent, source-matched evidence package.
+The operating-site, accounting and adoption milestones remain partial. The sponsor can use this review
+to order the next M0 work and judge when to commit pilot effort. Supersede it when the M0 verdict and
+December forecast dispositions are recorded.
+
+### Evidence from this review
+
+- **FACT.** Source baseline `a6af331a7fbdce751fdf61892ce121996733b735` had 60 crate manifests and 60
+  contracts. It was 39 commits ahead of public `main` and `master`, both verified at `8c038390`.
+  Hosted CI at `8c038390` passed workspace tests and `xtask check-all` on both operating systems in dev
+  and release. Strict Clippy, locked fuzz-target compilation and CLI fuzz smoke passed. The latest
+  real-file push run at `1a156106` passed Ubuntu with LibreOffice. Mac and cross-OS comparison were skipped.
+  The latest scheduled run failed the real-file step on both systems. GitHub listed zero Releases and the
+  public site returned HTTP 200. [CI](https://github.com/Dicklesworthstone/franken_mining/actions/runs/47434092073) ·
+  [Real-file push](https://github.com/Dicklesworthstone/franken_mining/actions/runs/47417119730) ·
+  [Scheduled run](https://github.com/Dicklesworthstone/franken_mining/actions/runs/46494831690)
+- **FACT.** Native checks used the retained arm64 Mac CLI with executable SHA-256
+  `8bc98b027606c8f29393e0828c3fce0ccf2d59a897c133a37177efc6f0db108c`. The Q2 and Q3 bounded
+  `assure public --issuer barrick` runs each produced two byte-identical outputs, passed `assure replay`,
+  and matched certificates `0effa0b4…d0e2f264` and `a969738f…8ddf025a`. Each report and all sampled
+  command envelopes left the four authority flags false. The default unbounded command also returned
+  the Q3 certificate and no Lumwana recovery projection. [Pinned roots](../../repro/barrick/expected.toml)
+- **FACT.** An independent Python OOXML reader matched every registered file's SHA-256, byte count,
+  all six census fields and its numeric digest against those native receipts. Q2 covered 18 workbooks and
+  30,388 visible numeric cells. Q3 covered 20 and 33,722. Q3 emitted 25,348 Mine Stats Claims and 36,336
+  canonical source-cell Claims across both families. It classified 2,915 AISC instances, with
+  states i–v of 2,737 / 3 / 4 / 101 / 0 and 70 not published. It emitted the workbook and identity
+  consistency histories. The visible-cell census includes comparative contexts outside the
+  plan's numeric site-quarter population. The exact gate denominator, complete independent
+  classification, signed (iii)/(iv) review and filed-page checks remain open. The seven cutoff reference
+  calculations still report `source_verified=false` and `gate_eligible=false`. [Reproduction kit](../../repro/barrick/README.md) ·
+  [Acceptance definition](../../COMPREHENSIVE_PLAN_FOR_THE_DESIGN_OF_FRANKENMINING.md#216-the-metric-engine-fmine-metrics-aisc-aic-c1-geo-reserve-replacement-roce)
+- **FACT.** `bash scripts/test_register_vintage.sh` passed all 112 offline cases. The existing Q4
+  rehearsal records 3,334 verified new visible numeric cells and 320 AISC identities on the **known Q3**
+  corpus. The older pre-release Q3 binary refused the admitted registry before reading the workbooks.
+  That invocation has no measured blind fidelity. The unmodified prospective Q4 artifact and dated
+  reference population still need their release-time test under `bd-s9j3.4`. [Q3 disposition evidence](../../repro/barrick/README.md#registering-a-new-quarter) ·
+  [Q4 rehearsal artifact](https://github.com/Dicklesworthstone/franken_mining/actions/runs/46235868175)
+- **FACT.** Fifteen synthetic CLI workflows and `doctor` returned exit 0 on the retained executable.
+  Samples covered procurement and capital, drill QA/QC and release arithmetic, plant production and
+  balance, matched-cohort reconciliation, routing and schedule, forecast scoring, cost, tables, JV
+  capital, guidance and recovery. The reconciliation example reported 83.33% of planned grade with
+  100% of planned metal. The checked fractional schedule returned value 30. The weighted forecast
+  produced CRPS 0.625. In real-source invocations, reserve replacement retained an
+  `FMINE-REF-202` population refusal, and North Mara guidance completion and Lumwana recovery returned
+  `FMINE-REF-201` for missing agreeing readings. [Runnable examples](../../README.md#honest-status)
+- **FACT.** Both draft forecasts rebuilt from 11 original Mine Stats workbooks. Their 22 and three CSV
+  rows matched the checked-in drafts. The previously reviewed receipts `7343db2a…f03647` and
+  `4d7d3f22…8fbaf` reproduced against the original registry, SHA-256 `33667a34…a32b565`. On the newer
+  registry, the complete envelopes differed only in registry and receipt digests. Checking either
+  old receipt on that registry refused with `FMINE-REF-505`. Both live preflights returned
+  `FMINE-REF-506` for an absent `manifest.toml`. The two FY2026 rules timestamp files verified.
+  The Q1 draft still needs a separate rules proof and both cohorts need attested issuance and an
+  independent record proof. [FY2026 handoff](../../forecasts/fy2026/README.md) ·
+  [Q1 2027 handoff](../../forecasts/q1-2027/README.md)
+- **FACT.** `cargo fmt --check` passed on the audited checkout. Rust keyword and AST scans found no
+  literal `todo!()` or `unimplemented!()` in crate source. The RCH full command
+  `cargo test --workspace --locked -j 4` returned 103 on worker selection. A focused
+  `cargo test --locked -j 2 -p fmine-io -p fmine-public -p fmine-cli --lib` request exceeded the assigned
+  worker's slot count. The `-j 1` retry reached source sync and returned 103 on a worker namespace
+  conflict before Cargo. The laptop and external target volume returned critical pressure from
+  `sbh check --need 20G`. Workspace tests, strict Clippy, locked fuzz compilation and
+  `xtask check-all` have no fresh result on this local revision. The hosted and retained native results
+  above establish their own scopes.
+
+### Vision and remaining acceptance
+
+| Plan goals | FACT about the current slice | Remaining proof and owner |
+|---|---|---|
+| 001, 003 · Claims, basis, time and unpriced uncertainty | Typed Claim receipts and public citations preserve provenance. Checked resistance to fabricated authority and numeric claims is scoped to exercised paths. | Apply the existing uncited-number and no-look-ahead controls to the full M0 output. Prove coverage across published verbs and used quantities. `bd-sjrh`, `bd-g507`, `bd-r7lp`. |
+| 002 · Forecasts and calibration | Both source-bound drafts replay. Cohort, correction and scoring paths compute known answers on declared populations. | Issue eligible records by the frozen deadline. Score first-published outcomes against the frozen baselines, preserve unresolved members, and report by family and segment. `bd-067`, `bd-0545.3`, `bd-068`, `bd-lkat`, `bd-076`, `bd-263`. |
+| 004–005 · Prospectivity and drill VOI | Effort/absence checks, three-part and portfolio slices exist under Lodestar. | Independently reproduce the public tract oracle, run the dated Nevada district comparison with positive counts and uncertainty, and demonstrate useful drill allocation. `bd-233`, `bd-235`, `bd-237`. |
+| 006–008 · Drill, Strata and geometry | Desurvey, composites, sequential QA/QC and lifted geometry are executable or have scoped known answers. The restartable ten-million-interval store and 20-million-interval Corebox records have named workloads. | Admit genuine instrument and assay evidence, preserve authority across re-assay, and qualify support-aware, regenerable estimates on an operator dataset. `bd-163`, `bd-178`, `bd-188`, `bd-240`, `bd-315`. |
+| 009, 014–015 · Highwall, Freeboard and Muster | Bounded TARP, slope, water, GISTM, closure, critical-control and roster modules exist. | Run actual facility streams and privacy-approved workforce evidence in shadow mode. Keep stale readings, missing requirements and human disposition visible. `bd-247`, `bd-248`, `bd-249`, `bd-2jfn`. |
+| 010–012 · Planning and the operating twin | The recorded ultimate-pit gate matches 11/11 MineLib optima. Checked scheduling and blend examples run. The operations crate has telemetry, fleet and geometry slices. | Prove a field-linked stochastic plan with all three gaps and measured stochastic value. Show scored shift predictions and a real external client citing the certificate. `bd-253`, `bd-255`, `bd-270`, `bd-sw2g`, `bd-kj90`. |
+| 013, 016, 025 · Plant, reconciliation and synthetic truth | Known-answer plant and Touchstone records, source-bound worksheets and exact synthetic flow and material comparisons establish usable kernels. | Reproduce an authorized site's original pack including unidentifiable effects, record a material finding or a null, and score the original forward outcomes. `bd-177`, `bd-200`, `bd-204`, `bd-206`, `bd-210`, `bd-263`. |
+| 017 · Accounting through FA | The debug-subprocess baseline records 10 pass, 2 partial, 1 pending upstream and 1 pending scale out of 14 checks. The actual Workpaper wire limit admitted 110 rows in that test, versus the plan's 128-row target. | Run exact-release posting and recovery with a cited month, resolve the row/byte contract and exercise the documented FA fallback if necessary. `bd-213`, `bd-216`, `bd-221`. [Conformance record](./INT-FA-001.md) |
+| 018, 021 · Public metrics and reserves | The workbook path, reported-definition arithmetic and reserve/disclosure adapters exist. Authentic PDF and reviewer coverage remain incomplete. Waterfalls calculate source-bound arithmetic contributions. | Complete M0's independent site-quarter and identity proof. Source-bind the cutoffs, qualify the public company figures and run the three-year reserve and QP replay. `bd-272`, `bd-prmn.9`, `bd-i7d6.3`, `bd-274`, `bd-jm5a`, `bd-224`. |
+| 019–020 · DecisionCards and capital | Procurement, constrained bundles, downside and staged-choice paths run on declared assumptions, with synthetic known answers. | Retain the incumbent decision and preparation effort on a real case, reproduce the deciding amount independently, and record actual use or refusal. Run historical cases at their original cuts and qualify the reference class. `bd-50m6`, `bd-230`, `bd-212`, `bd-lsdx`. |
+| 022–024 · Federation, agent surfaces and offline replay | The workspace has `fmine`, `fmined`, MCP, TUI, the verifier and scoped lab, wall and cross-ISA records. The lock links one asupersync 0.6.2 pin. | Qualify the distributed artifact, real read-client access and on-prem rebuild without egress. Complete live federation and independent offline acceptance. `bd-073`, `bd-125`, `bd-202`, `bd-203`, `bd-267`, `bd-309`. |
+
+**FACT.** The introductory crate counts in `AGENTS.md` and the README describe earlier scopes.
+The current plan contains 357 numbered tasks and the workspace has 60 crate contracts.
+The plan's older asupersync 0.5.0 gate labels refer to historical admission criteria. The current lock
+and dated runtime admission records document 0.6.2. The service contract describes a working local
+daemon and its remaining reach. [Runtime lock](../../Cargo.lock) · [Service contract](../../crates/fmine-service/CONTRACT.md)
+
+### Bridge to acceptance
+
+1. **DESIGN. Protect December issuance first.** The FY2026 draft is a Q4 nowcast with 11 live sites and
+   two targets. Q1 2027 is an advance forecast for three named mines. Separately review their source
+   workspace, known-at cut, model and author eligibility. Require the actual attestation, original
+   input manifest and verified record time within each frozen deadline. Only then publish the approved
+   record. Keep first-published outcomes, unscored members and both baselines for the later result.
+   Measure forecast value on those outcomes. Matching persistence bounds give the same interval loss
+   on the same outcomes.
+2. **DESIGN. Close the known-file assurance proof.** On one nominated artifact, independently seal the
+   site-quarter population and exclusions. Require the candidate to report every missing, extra or unequal
+   cell. Keep the existing swapped-value control, which preserves locators and must fail extraction.
+   Independently reproduce the five-state ledger and bind the signed exception and filed-page checks to
+   that run. Require the live-dependency controls and fully cited outputs alongside the valid forecast
+   evidence. Use `bd-jm5a` for the overall verdict.
+3. **DESIGN. Rehearse the exact Q4 artifact and its input contract.** Keep the pre-reading Q3 refusal and
+   the successful known-file replay. Address admission before extraction. Seal the independent reader
+   before a prospective run, verify executable and registry hashes, and use a per-cell diff when a digest
+   disagrees. Preserve the plan's blind threshold and qualified disposition. The real-file scheduled
+   cross-platform check stays under `bd-s4oy.3`.
+4. **DESIGN. Measure use before widening scope.** Use the existing `bd-50m6` operator experiment: obtain
+   a real bounded input set, retain the incumbent decision and preparation time, independently recompute
+   its deciding value, and record the sponsor's use, objection or rejection. Follow `bd-lsdx` if the
+   site agreement or snapshot deadline triggers the public fallback. Keep M3 spending behind §34.5's
+   recognized-use decision. The M4–M6 work still needs its own market, site and longitudinal observations.
+
+**INFERENCE.** All 357 numbered plan rows map to the tracker. That coverage includes the core
+architecture and later milestone paths. The audit found two narrower omissions: the original registry
+snapshot in the forecast replay handoffs and one owner for the complete M0 verdict across independent
+receipts. `bd-ul4c` records the verified handoff repair, `bd-jm5a` owns the integrated gate, and
+`bd-272` now spells out the exact denominator and per-cell failure evidence. A completed engineering
+queue still leaves genuine author attestations, elapsed outcomes, independent human reads, signed
+operator access and observed use as external requirements. Whether reconciliation or a new decision
+card changes an actual decision remains open.
+
+**FACT.** The updated graph contains 711 records (521 closed, 125 open, 61 in progress and 4 explicitly
+blocked) and 807 blocking edges. `br sync --flush-only` exported all records and cleared the three edited
+rows. `bv --robot-triage`, `bv --robot-insights` and `br dep cycles --blocking-only --include-closed`
+found no dependency cycle. The only new close is the verified draft replay repair.
+
 ## Project reality check, December 3, 2026
 
 **INFERENCE.** FrankenMining can reproduce a substantial public workbook population and run useful

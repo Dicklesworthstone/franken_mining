@@ -22,6 +22,19 @@ cargo run --locked -p fmine-cli -- forecast record build \
   --as-of 2026-11-29T00:00:00Z --decimal-places 6 --json
 ```
 
-To replay a reviewed draft, add `--expect-receipt` with the saved `payload.receipt_digest` to the same build command. A successful replay returns the same candidate. A changed receipt causes `FMINE-REF-505`.
+**FACT (bd-ul4c).** The original receipt uses the same frozen Barrick registry as the FY2026 draft.
+From the repository root, prepare `replay_workspace` with the
+[registry and workbook setup](../fy2026/README.md#replay-the-reviewed-draft), then run:
+
+```bash
+cargo run --locked -p fmine-cli -- forecast record build \
+  --workspace "$replay_workspace" --rules "$PWD/forecasts/q1-2027/rules.toml" \
+  --model pooled-quarterly-ratio-empirical-v1 \
+  --as-of 2026-11-29T00:00:00Z --decimal-places 6 \
+  --expect-receipt 4d7d3f2256a8dae8f1d92de67b09162d7fcd3d78779d5a23da21cead7518fbaf --json
+```
+
+A changed receipt causes `FMINE-REF-505`, even when the CSV matches. For a fresh issuance review,
+retain the receipt and input manifest from the intended issuance workspace and use that workspace for preflight.
 
 Review the model, source scope and author eligibility before preparing an issued record. External time proofs for rules and record, author attestation and contact status are outstanding. The rules require proof by 2026-12-31 23:59:59 UTC. The outcome resolves against the first-published Q1 2027 Mine Stats QTD release.

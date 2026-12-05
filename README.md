@@ -1199,9 +1199,9 @@ bash repro/barrick/fetch.sh
 cargo run -p fmine-cli -- assure public --issuer barrick > run.json
 ```
 
-**FACT, the registered-corpus integration tests:** the Mine Stats Claim inventory contains 22,732
-observations, with no mapping refusals. Each Claim retains its publication vintage, period, ownership basis,
-unit, raw token, displayed value and source cell/hash. Numeric zeros at registered disposed sites remain
+**FACT.** The registered Mine Stats inventory contains 22,732 Claims through 2026Q2 and 25,348 through
+2026Q3, with no mapping refusals in either population. Each Claim retains its publication vintage, period,
+ownership basis, unit, raw token, displayed value and source cell/hash. Numeric zeros at registered disposed sites remain
 `nil` with reason `disposed`; missing cells, dashes and `n/a` remain distinct.
 
 The JSON payload includes `public_claims.cells` (the canonical AISC and Mine Stats Claims), `mine_stats_claims`
