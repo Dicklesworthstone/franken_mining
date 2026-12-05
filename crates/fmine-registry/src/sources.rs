@@ -493,6 +493,10 @@ fn is_single_cell_locator(locator: &str) -> bool {
     {
         return false;
     }
+    is_a1_cell(cell)
+}
+
+fn is_a1_cell(cell: &str) -> bool {
     let letters = cell.bytes().take_while(u8::is_ascii_uppercase).count();
     if letters == 0 || letters > 3 {
         return false;
@@ -1212,7 +1216,13 @@ pub fn parse_sources_registry(text: &str) -> Result<SourcesRegistry, SourcesErro
         let f = Fields::of_row(row);
         f.only(&["set", "cell", "prefix"])?;
         let (set, _) = f.string("set")?;
-        let (cell, _) = f.string("cell")?;
+        let (cell, cell_line) = f.string("cell")?;
+        if !is_a1_cell(&cell) {
+            return fail(
+                cell_line,
+                "label_check cell must be one in-bounds A1 coordinate",
+            );
+        }
         let (prefix, _) = f.string("prefix")?;
         match label_sets.iter_mut().find(|(s, _)| *s == set) {
             Some((_, checks)) => checks.push((cell, prefix)),
@@ -1256,10 +1266,14 @@ pub fn parse_sources_registry(text: &str) -> Result<SourcesRegistry, SourcesErro
                         format!("quote_doc {doc:?} is not a registered [[source]] file"),
                     );
                 }
-                if !locator.contains('!') || quote_prefix.is_empty() {
+                if !locator
+                    .rsplit_once('!')
+                    .is_some_and(|(sheet, cell)| !sheet.is_empty() && is_a1_cell(cell))
+                {
+                    let (_, locator_line) = f.string("quote_locator")?;
                     return fail(
-                        basis_line,
-                        "quote_locator must read sheet!cell and quote_prefix must not be empty",
+                        locator_line,
+                        "quote_locator must read sheet!cell with one in-bounds A1 coordinate",
                     );
                 }
                 BasisRow::Stated {
@@ -1290,6 +1304,13 @@ pub fn parse_sources_registry(text: &str) -> Result<SourcesRegistry, SourcesErro
         let (table_file, table_line) = f.string("table_file")?;
         let (sheet, _) = f.string("sheet")?;
         let (component_file, component_line) = f.string("component_file")?;
+        let (component_cell, cell_line) = f.string("component_cell")?;
+        if !is_a1_cell(&component_cell) {
+            return fail(
+                cell_line,
+                "component_cell must be one in-bounds A1 coordinate",
+            );
+        }
         let (subject, subject_line) = f.string("subject")?;
         let (family, family_line) = f.string("family")?;
         let (set, set_line) = f.string("label_checks")?;
@@ -1344,7 +1365,7 @@ pub fn parse_sources_registry(text: &str) -> Result<SourcesRegistry, SourcesErro
             family,
             component_file,
             component_sheet: f.string("component_sheet")?.0,
-            component_cell: f.string("component_cell")?.0,
+            component_cell,
             label_checks: checks.clone(),
             rule: f.string("rule")?.0,
             basis,
@@ -2227,9 +2248,34 @@ mod tests {
                 "quote_doc",
             ),
             (stated.replace("Q1!A40", "A40"), "sheet!cell"),
+            (stated.replace("Q1!A40", "!A40"), "sheet!cell"),
         ] {
             let e = refusal(&minimal(&b, &bad));
             assert!(e.reason.contains(why) && e.line > 0, "{why}: {e}");
+        }
+
+        for (field, current, prefix, diagnostic) in [
+            ("component_cell", "B2", "", "component_cell"),
+            ("cell", "A1", "", "label_check cell"),
+            ("quote_locator", "Q1!A40", "Cost!Notes!", "quote_locator"),
+        ] {
+            let before = format!("{field} = \"{current}\"");
+            let pointed_at =
+                |cell: &str| stated.replace(&before, &format!("{field} = \"{prefix}{cell}\""));
+            for cell in [
+                "A0", "A01", "$A$1", "A$1", "a1", "A1:B2", "XFE1", "A1048577",
+            ] {
+                let text = minimal(&b, &pointed_at(cell));
+                let expected_line = text
+                    .lines()
+                    .position(|line| line == format!("{field} = \"{prefix}{cell}\""))
+                    .expect("planted coordinate field")
+                    + 1;
+                let e = refusal(&text);
+                assert_eq!(e.line, expected_line, "{field} {cell}: {e}");
+                assert!(e.reason.contains(diagnostic), "{field} {cell}: {e}");
+            }
+            parse(&pointed_at("XFD1048576")).expect("last cell of an Excel worksheet");
         }
     }
 
