@@ -39,13 +39,13 @@ group() {
 zeros=0000000000000000000000000000000000000000000000000000000000000000
 
 # Synthetic one-sheet workbooks, byte-stable (fixed zip times), holding different numbers.
-mkdir -p "$srv/2026/q3" "$srv/2027/q1" "$srv/2027/q2"
+mkdir -p "$srv/2026/q3" "$srv/2027/q1" "$srv/2027/q2" "$srv/incomplete/2026/q3"
 stats="$srv/2026/q3/Barrick_Q3_2026_Mine_Stats.xlsx"
 aisc="$srv/2026/q3/AISC_Q3_2026.xlsx"
 prior_aisc="$scratch/Barrick_Q2_2026_AISC.xlsx"
 alternate_aisc="$scratch/alternate-historical.xlsx"
 python3 -I - "$stats" "$aisc" "$prior_aisc" "$alternate_aisc" \
-    "$srv/2027/q1/AISC_Q1_2027.xlsx" "$srv/2027/q2/AISC_Q2_2027.xlsx" <<'PY'
+    "$srv/2027/q1/AISC_Q1_2027.xlsx" "$srv/2027/q2/AISC_Q2_2027.xlsx" "$srv/incomplete/2026/q3/AISC_Q3_2026.xlsx" <<'PY'
 import sys, zipfile
 main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -79,7 +79,7 @@ for n, path in enumerate(sys.argv[1:], 1):
             '<row r="7"><c r="A7" t="e"><v>#VALUE!</v></c></row>'
             '<row r="8"><c r="A8" t="inlineStr"><is><t>42</t></is></c></row>'
             '</sheetData></worksheet>')
-    if n in (2, 5, 6):
+    if n in (2, 5, 6, 7):
         header = 201 if n == 5 else 1
         col = "ZZ" if n == 6 else "B"
         labels = ["Cost of sales applicable to gold production", "Total cash costs", "All-in sustaining costs",
@@ -92,6 +92,13 @@ for n, path in enumerate(sys.argv[1:], 1):
             rows.append(f'<row r="{row}"><c r="A{row}" t="inlineStr"><is><t>{label}</t></is></c>'
                         f'<c r="{col}{row}"><v>{raw}</v></c></row>')
         parts["xl/worksheets/sheet1.xml"] = f'<worksheet xmlns="{main}"><sheetData>{"".join(rows)}</sheetData></worksheet>'
+        if n == 7:
+            parts["xl/workbook.xml"] = parts["xl/workbook.xml"].replace('name="S"', 'name="Q3 2026"').replace(
+                "</sheets>", '<sheet name="Incomplete" sheetId="2" r:id="rId2"/></sheets>')
+            parts["xl/_rels/workbook.xml.rels"] = parts["xl/_rels/workbook.xml.rels"].replace(
+                "</Relationships>", f'<Relationship Id="rId2" Type="{rel}/worksheet" Target="worksheets/sheet2.xml"/>'
+                '</Relationships>')
+            parts["xl/worksheets/sheet2.xml"] = f'<worksheet xmlns="{main}"><sheetData>{rows[0]}{rows[1]}</sheetData></worksheet>'
     with zipfile.ZipFile(path, "w") as z:
         for name, body in parts.items():
             z.writestr(zipfile.ZipInfo(name, (1980, 1, 1, 0, 0, 0)), body)
@@ -226,6 +233,29 @@ assert ledger["ledger"] == {"i": 10}, ledger
 PY
 }
 check relocated_aisc_tables_preserve_identities "exit $code: $err" shifted_layout
+
+damaged_url=https://example.org/files/incomplete/2026/q3/AISC_Q3_2026.xlsx
+ws_refusal="$scratch/ws-table-refusal"
+registry "$ws_refusal" "$prior_sha"
+mkdir -p "$ws_refusal/corpus"
+cp "$prior_aisc" "$ws_refusal/corpus/"
+vintage "$ws_refusal" incomplete-layout "${urls[0]}" "$damaged_url"
+incomplete_layout() {
+  [[ $code -eq 0 && "$out" == *'"stage":"oracle_table_refusal"'*'"sheet":"Incomplete"'* ]] || return 1
+  python3 -I - "$ws_refusal/corpus_of_input_docs/incoming/incomplete-layout/oracle.jsonl" <<'PY'
+import json, pathlib, sys
+
+records = [json.loads(line) for line in pathlib.Path(sys.argv[1]).read_text().splitlines()]
+file = "Barrick_Q3_2026_AISC.xlsx"
+aisc, = (item for item in records if item.get("file") == file)
+assert aisc["numeric"] == 8 and aisc["visible"] == 2 and aisc["instances"] == 5
+assert len(aisc["aisc_identity_cells"]) == 5
+assert all(key[0] == "Q3 2026" for key in aisc["aisc_identity_cells"])
+ledger, = (item for item in records if "ledger" in item)
+assert ledger["aisc_table_refusals"] == [{"file": file, "sheet": "Incomplete", "reason": "no 'Total cash costs' row"}]
+PY
+}
+check incomplete_table_preserves_extraction_evidence "exit $code: $err" incomplete_layout
 
 quoted_ws="$scratch/operator\"copy\\q"
 registry "$quoted_ws" "$prior_sha"
@@ -381,6 +411,11 @@ state_root = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 anchor_id = "anc_33333333333333333333333333333333"
 EOF
 cat "$rows" >>"$ws1/registries/sources/barrick.toml"
+mkdir -p "$ws_refusal/repro/barrick"
+cp "$ws1/repro/barrick/expected.toml" "$ws_refusal/repro/barrick/"
+if [[ -f "$ws_refusal/corpus_of_input_docs/incoming/incomplete-layout/rows.toml" ]]; then
+  cat "$ws_refusal/corpus_of_input_docs/incoming/incomplete-layout/rows.toml" >>"$ws_refusal/registries/sources/barrick.toml"
+fi
 for pin_case in missing_pin invalid_pin; do
   mkdir -p "$scratch/$pin_case/registries/sources"
   cp "$ws1/registries/sources/barrick.toml" "$scratch/$pin_case/registries/sources/"
@@ -475,7 +510,8 @@ if case == "wrong_bound":
 families = [("tcc_footing", 3), ("aisc_footing", 4), ("cos_per_oz", 6), ("tcc_per_oz", 7), ("aisc_per_oz", 8)]
 instances = [dict(at=f'{prior["file"]}:S!B3', family="tcc_footing", state="i")]
 if not through:
-    instances += [dict(at=f"Barrick_Q3_2026_AISC.xlsx:S!B{row}", family=family, state="i")
+    aisc_sheet = "Q3 2026" if case.startswith("table_") else "S"
+    instances += [dict(at=f"Barrick_Q3_2026_AISC.xlsx:{aisc_sheet}!B{row}", family=family, state="i")
                   for family, row in families]
     if case == "shifted_historical_identity":
         instances[0]["at"] = instances[0]["at"].replace("B3", "B4")
@@ -519,6 +555,9 @@ refusals = [f'{row["at"]}:{row["family"]}' for row in instances if row["state"] 
 refused = [dict(count=len(refusals), instances=refusals, reason="test refusal", reason_code="test_reason")] if refusals else []
 ledger = dict(totals=totals, instances=len(instances), by_family=by_family, exceptions=exceptions,
               refused=refused, table_refusals=[], unregistered_headers=[])
+if not through and case in ("table_match", "table_wrong_reason"):
+    reason = "no 'Total cash costs' row" if case == "table_match" else "no 'Ounces sold' row"
+    ledger["table_refusals"] = [dict(file="Barrick_Q3_2026_AISC.xlsx", sheet="Incomplete", reason=reason)]
 if not through and case == "omitted_exception":
     ledger["exceptions"] = []
 if not through and case == "wrong_exception_state":
@@ -618,12 +657,31 @@ rehearse() {
   elif [[ $scenario == unsealed_new ]]; then
     cp "$aisc" "$ws1/corpus/Barrick_Q3_2026_AISC.xlsx"
     inputs=("${urls[0]}")
+  elif [[ $scenario == table_* ]]; then
+    seal_ws="$ws_refusal"
+    run_ws="$ws_refusal"
+    inputs=("${urls[0]}" "$damaged_url")
   fi
   rehearsal_dir="$seal_ws/corpus_of_input_docs/incoming/case-$scenario"
   vintage "$seal_ws" "case-$scenario" "${inputs[@]}"
   [[ $code -eq 0 ]] || return 1
   run "$run_ws" "$rehearsal_dir" "$scratch/record-receipt.json" "$selected_bin" "$scenario"
 }
+rehearse table_match
+matched_table_refusal() {
+  [[ $code -eq 0 && "$out" == *'"stage":"aisc_table_refusal_coverage"'*'"equal":true'* &&
+    "$out" == *'"stage":"diff"'*'"aisc_identity_population_equal":true'* ]]
+}
+check incomplete_table_refusal_matches "exit $code: $err" matched_table_refusal
+
+wrong_table_refusal() {
+  [[ $code -eq 1 && "$err" == *"table refusals disagree"* && "$out" == *'"aisc_table_refusal_coverage_equal":false'* ]]
+}
+for scenario in table_missing table_wrong_reason; do
+  rehearse "$scenario"
+  check "$scenario" "exit $code: $err" wrong_table_refusal
+done
+
 rehearse positive
 matching_receipts() {
   [[ $code -eq 0 && "$out" == *'"stage":"diff"'*'"census_equal":true,"source_bytes_equal":true'* &&

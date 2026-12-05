@@ -222,7 +222,8 @@ def cmd_oracle(ws, dir_):
                               "registered workbook changed before the oracle read: " + r["file"])
             source_sha256[r["file"]] = r["sha256"]
     identity_cells = []
-    _, res = census2.run(root, displayed=True, identity_cells=identity_cells)
+    table_refusals = []
+    _, res = census2.run(root, displayed=True, identity_cells=identity_cells, table_refusals=table_refusals)
     counts = {}
     for _, _, _, _, _, state, _ in res:
         counts[state] = counts.get(state, 0) + 1
@@ -241,9 +242,11 @@ def cmd_oracle(ws, dir_):
                                                           for sheet, cell, family in identities[name]),
                                 "aisc_identity_cells": sorted(identities[name]),
                                 "instances": sum(1 for x in res if x[0] == name)}, separators=(",", ":")) + "\n")
-        h.write(json.dumps({"ledger": dict(sorted(counts.items())), "instances": len(res),
-                            "files": sorted(os.listdir(corpus)), "source_sha256": dict(sorted(source_sha256.items()))},
-                           separators=(",", ":")) + "\n")
+        ledger = {"ledger": dict(sorted(counts.items())), "instances": len(res),
+                  "files": sorted(os.listdir(corpus)), "source_sha256": dict(sorted(source_sha256.items()))}
+        if table_refusals:
+            ledger["aisc_table_refusals"] = table_refusals
+        h.write(json.dumps(ledger, separators=(",", ":")) + "\n")
     digest = sha256_file(out)
     utc = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
     with open(os.path.join(dir_, "log.jsonl"), "a", encoding="utf-8") as h:
@@ -252,6 +255,8 @@ def cmd_oracle(ws, dir_):
         if "file" in o:
             line(stage="oracle", file=o["file"], numeric=o["numeric"], digest=o["digest"],
                  instances=o["instances"], oracle_sha256=digest, utc=utc)
+    for item in table_refusals:
+        line(stage="oracle_table_refusal", **item, oracle_sha256=digest)
     line(stage="oracle_ledger", counts=dict(sorted(counts.items())), instances=len(res), oracle_sha256=digest)
 
 
@@ -496,6 +501,34 @@ def identity_coverage(identities, sealed_files, registered):
     return True if complete else None
 
 
+def table_refusal_coverage(sealed_refusals, reported_refusals, aisc_files):
+    """Check refusal reasons on the workbooks for which the reference sealed layout failures."""
+    if sealed_refusals is None:
+        return None
+
+    def by_file(records):
+        if not isinstance(records, list):
+            refuse("invalid AISC table refusal list", 1)
+        groups = {}
+        for item in records:
+            if (not isinstance(item, dict)
+                    or not all(isinstance(item.get(k), str) and item[k] for k in ("file", "sheet", "reason"))
+                    or item["file"] not in aisc_files):
+                refuse("invalid AISC table refusal record", 1)
+            groups.setdefault(item["file"], []).append((item["sheet"], item["reason"]))
+        return groups
+
+    expected = by_file(sealed_refusals)
+    observed = by_file(reported_refusals)
+    equal = True
+    for file, rows in sorted(expected.items()):
+        want = sorted(rows)
+        got = sorted(observed.get(file, []))
+        line(stage="aisc_table_refusal_coverage", file=file, expected=want, observed=got, equal=want == got)
+        equal = equal and want == got
+    return equal
+
+
 def release_comparisons(payload, registered, bound):
     """Report the importer's cited comparison findings for newly admitted releases."""
     consistency = payload.get("issuer_consistency", {})
@@ -731,6 +764,8 @@ def cmd_diff(ws, dir_, bound, expected_binary_sha=None):
     exceptions, refusals = visible_identity_details(pay["all"], aisc_digests, "all")
     visible_identity_details(prior, aisc_digests, "through")
     ledger = pay["all"]["identity_ledger"]
+    table_refusals_equal = table_refusal_coverage(oracle_ledger.get("aisc_table_refusals"),
+                                                ledger["table_refusals"], aisc_digests)
     new_files = {o["file"] for o in sealed_files}
     new_exceptions = [e for e in exceptions if e["file"] in new_files]
     new_refusals = [r for r in refusals if r["file"] in new_files]
@@ -745,6 +780,7 @@ def cmd_diff(ws, dir_, bound, expected_binary_sha=None):
     line(stage="diff", bound=bound, root_all=pay["all"]["state_root"], root_through=pay["through"]["state_root"],
          census_equal=census_equal, source_bytes_equal=source_bytes_equal,
          aisc_identity_population_equal=coverage_equal,
+         aisc_table_refusal_coverage_equal=table_refusals_equal,
          receipt_bytes_equal=True if receipt_digests else None,
          registry_bytes_equal=True if registry_logged else None,
          binary_sha256=binary_sha,
@@ -761,6 +797,8 @@ def cmd_diff(ws, dir_, bound, expected_binary_sha=None):
         refuse("the fmine run disagrees with the sealed workbook bytes or extraction census", 1)
     if coverage_equal is False:
         refuse("the new AISC identity population disagrees with the sealed reader", 1)
+    if table_refusals_equal is False:
+        refuse("AISC table refusals disagree with the sealed reader", 1)
     if not historical_identity_equal:
         refuse("the expanded historical AISC identity population disagrees with the bounded run", 1)
     if not expanded_equal:

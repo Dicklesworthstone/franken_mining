@@ -92,7 +92,20 @@ RECON = {
 }
 
 
-def run(root, displayed=False, *, identity_cells=None):
+class TableLayoutError(ValueError):
+    """A recognizable AISC sheet lacks a scorable table layout."""
+
+
+def required_row(labels, role, *aliases, prefix=False):
+    names = (role.lower(), *aliases)
+    for row, label in labels.items():
+        matches = label.startswith(names) if prefix else label in names
+        if matches:
+            return row
+    raise TableLayoutError(f"no '{role}' row")
+
+
+def run(root, displayed=False, *, identity_cells=None, table_refusals=None):
     d = os.path.join(root, "corpus_of_input_docs/downloaded/mine_stats")
     res = []  # (file, sheet, col, subject, family, state, detail)
     sheets = 0
@@ -113,29 +126,37 @@ def run(root, displayed=False, *, identity_cells=None):
                     rows.setdefault(row, {})[col] = text
             ordered_rows = sorted(rows.items())
             lab = {r: text.lower() for r, cells in ordered_rows if (text := norm(cells.get(1, "")))}
-            one = lambda *n: [r for r, l in lab.items() if l in n]
-            rc, rt, ra = one("cost of sales applicable to gold production"), one("total cash costs"), \
-                one("all-in sustaining costs")
-            if not rc:
+            rc = next((r for r, label in lab.items() if label == "cost of sales applicable to gold production"), None)
+            if rc is None:
+                continue
+            try:
+                rt = required_row(lab, "Total cash costs")
+                ra = required_row(lab, "All-in sustaining costs")
+                ro = required_row(lab, "Ounces sold", prefix=True)
+                rates = {"COS": required_row(lab, "Cost of sales per ounce", "cos/oz"),
+                         "TCC": required_row(lab, "Total cash costs per ounce", "tcc/oz"),
+                         "AISC": required_row(lab, "All-in sustaining costs per ounce", "aisc/oz")}
+                if not rc < rt < ra:
+                    raise TableLayoutError("cost of sales, total cash costs and AISC rows are out of order")
+                best, hr = 0, None
+                for r, cells in ordered_rows:
+                    if r >= rc:
+                        break
+                    n = sum(1 for col, text in cells.items() if col >= 2 and subject(text))
+                    if n > best:
+                        best, hr = n, r
+                if hr is None:
+                    raise TableLayoutError("no 'header with a registered subject' row")
+            except TableLayoutError as error:
+                if table_refusals is None:
+                    raise TableLayoutError(f"{fn}:{sh}: {error}") from None
+                table_refusals.append(dict(file=fn, sheet=sh, reason=str(error)))
                 continue
             sheets += 1
-            rc, rt, ra = rc[0], rt[0], ra[0]
-            ro = [r for r, l in lab.items() if l.startswith("ounces sold")][0]
-            rates = {"COS": one("cost of sales per ounce", "cos/oz")[0],
-                     "TCC": one("total cash costs per ounce", "tcc/oz")[0],
-                     "AISC": one("all-in sustaining costs per ounce", "aisc/oz")[0]}
             b1 = [r for r in sorted(lab) if rc <= r < rt]
             b2 = [r for r in sorted(lab) if rt < r < ra]
             nci = [r for r in b1 + b2 if lab[r] == "non-controlling interests"]
-            # Keep the first row's diagnostics when no header has a registered subject.
-            best, hr = 0, 1 if rc > 1 else None
-            for r, cells in ordered_rows:
-                if r >= rc:
-                    break
-                n = sum(1 for col, text in cells.items() if col >= 2 and subject(text))
-                if n > best:
-                    best, hr = n, r
-            for i, h in sorted(rows.get(hr, {}).items()):
+            for i, h in sorted(rows[hr].items()):
                 if i < 2 or norm(h).lower() == "footnote":
                     continue
                 col = colname(i)
