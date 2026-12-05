@@ -1331,6 +1331,10 @@ hashes and establishes reproducibility against the selected local snapshot and c
 
 ### Check selected numeric citations
 
+The visible identity ledger's `instances`, `totals` and family-by-state counts carry a `v` value and an
+`of` selector over the report's top-level `instances` records. `fmine assure replay` also checks saved
+reports that used plain integer counts, including the count values themselves.
+
 Use `fmine check citations citations.json --issuer barrick --json` to check an excerpt or a separately
 prepared set of citations. Include the selected workbook filenames and digests in `sources`, plus
 the figures from the report's `cited.operands` and `cited.derived` entries. The command checks visible

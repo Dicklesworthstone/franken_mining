@@ -5,6 +5,7 @@
 //!   cell that is not a whole number gives `token`, `blank` or `unrounded` in place of `v`.
 //! - **Derived:** `{"v","rule","rules_version","in"}`. `rule` is one of [`RULES`] at [`RULES_VERSION`], and `in`
 //!   lists the locators of the cells it was computed from.
+//! - **Instance count:** `{"v","rule","rules_version","of"}` selects records from the emitted `instances` array.
 //!
 //! The payload is not in the state root; nothing here moves it.
 
@@ -59,6 +60,8 @@ pub enum Cited {
         rule: &'static str,
         inputs: Vec<String>,
     },
+    /// A count of visible identity instances under a registered selector.
+    InstanceCount { v: usize, of: String },
 }
 
 impl Cited {
@@ -82,6 +85,12 @@ impl Cited {
                     inputs.join(",")
                 )
             }
+            Self::InstanceCount { v, of } => format!(
+                "{{\"v\":{v},\"rule\":{},\"rules_version\":{},\"of\":{}}}",
+                js(INSTANCE_COUNT),
+                js(RULES_VERSION),
+                js(of)
+            ),
         }
     }
 }

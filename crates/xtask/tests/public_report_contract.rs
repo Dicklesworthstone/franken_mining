@@ -1832,11 +1832,30 @@ mod tests {
             "{\"issuer\":\"synthetic\",\"lane\":\"synthetic\",\"gate_eligible\":false"
         ));
         assert!(json.contains("\"sign_flip_witness\":\"C6\""));
-        assert!(
-            // Site J (BD-331.S2) adds four (i) and one stated (ii); the hidden table is not counted. Columns G and
-            // N on displayed values (bd-jg43.3): five (v) become (i), and N adds one (i) and four (v).
-            json.contains("\"totals\":{\"i\":40,\"ii\":2,\"iii\":1,\"iv\":2,\"v\":5,\"np\":5}")
-        );
+        // Site J (BD-331.S2) adds four (i) and one stated (ii); the hidden table is not counted. Columns G and
+        // N on displayed values (bd-jg43.3): five (v) become (i), and N adds one (i) and four (v).
+        use fmine_io::omf::json::{self as payload_json, Json};
+        let payload = payload_json::parse(json.as_bytes()).expect("assurance payload");
+        let totals = payload
+            .get("identity_ledger")
+            .and_then(|value| value.get("totals"))
+            .expect("totals");
+        for (state, count) in [
+            ("i", 40),
+            ("ii", 2),
+            ("iii", 1),
+            ("iv", 2),
+            ("v", 5),
+            ("np", 5),
+        ] {
+            assert_eq!(
+                totals
+                    .get(state)
+                    .and_then(|value| value.get("v"))
+                    .and_then(Json::u64),
+                Some(count)
+            );
+        }
         assert!(json.contains(
             "\"hidden_scope\":{\"scope\":\"sheet not displayed to readers\",\"counted\":false,\
              \"aisc_tables\":1,\"instances\":5,\"by_state\":{\"i\":4,\"ii\":0,\"iii\":1,\"iv\":0,\"v\":0,\"np\":0}"

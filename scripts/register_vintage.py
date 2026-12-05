@@ -519,6 +519,42 @@ def release_comparisons(payload, registered, bound):
                  input_claims_digest=report.get("input_claims_digest"), disclosure_check=report.get("disclosure_check"))
 
 
+def visible_ledger_counts(payload, mode):
+    """Replay the visible totals used by the diff from the receipt's own records."""
+    ledger = payload.get("identity_ledger")
+    rows = payload.get("instances")
+    if not isinstance(ledger, dict) or not isinstance(rows, list):
+        refuse(f"the {mode} receipt is missing its visible identity ledger or records", 1)
+    totals = dict.fromkeys(("i", "ii", "iii", "iv", "v", "np"), 0)
+    for row in rows:
+        state = row.get("state") if isinstance(row, dict) else None
+        if not isinstance(state, str) or state not in totals:
+            refuse(f"the {mode} receipt has an identity record without a valid state", 1)
+        totals[state] += 1
+
+    submitted_total = ledger.get("instances")
+    cited = isinstance(submitted_total, dict)
+
+    def verify(value, expected, selector, field):
+        if cited:
+            valid = (isinstance(value, dict) and value.get("rule") == "ledger.instance_count"
+                     and value.get("rules_version") == "m0-ledger/1" and value.get("of") == selector
+                     and value.keys() == {"v", "rule", "rules_version", "of"})
+            actual = value.get("v") if valid else None
+        else:
+            actual = value
+        if type(actual) is not int or actual != expected:
+            refuse(f"the {mode} receipt has an invalid identity count at identity_ledger.{field}", 1)
+
+    verify(submitted_total, len(rows), "instances", "instances")
+    submitted = ledger.get("totals")
+    if not isinstance(submitted, dict) or submitted.keys() != totals.keys():
+        refuse(f"the {mode} receipt has an invalid identity count at identity_ledger.totals", 1)
+    for state, count in totals.items():
+        verify(submitted[state], count, f"instances[state={state}]", f"totals.{state}")
+    return len(rows), totals
+
+
 def cmd_diff(ws, dir_, bound, expected_binary_sha=None):
     log = jsonl(os.path.join(dir_, "log.jsonl"))
     seal, oracle = sealed(dir_, log)
@@ -588,6 +624,8 @@ def cmd_diff(ws, dir_, bound, expected_binary_sha=None):
         for item in ledger["all"][k]:
             line(stage=k, item=item)
     coverage_equal = identity_coverage(pay["all"], sealed_files, registered)
+    all_count, all_totals = visible_ledger_counts(pay["all"], "all")
+    prior_count, prior_totals = visible_ledger_counts(prior, "through")
     line(stage="diff", bound=bound, root_all=pay["all"]["state_root"], root_through=pay["through"]["state_root"],
          census_equal=census_equal, source_bytes_equal=source_bytes_equal,
          aisc_identity_population_equal=coverage_equal,
@@ -598,9 +636,9 @@ def cmd_diff(ws, dir_, bound, expected_binary_sha=None):
          sealed_new_population_equal=True,
          historical_epoch=pin["registry_epoch"], historical_pin_root=pin["state_root"],
          historical_pin_anchor=pin["anchor_id"], historical_pin_equal=pin_equal,
-         counts={"through": ledger["through"]["totals"], "all": ledger["all"]["totals"],
+         counts={"through": prior_totals, "all": all_totals,
                  "oracle_census2": oracle_ledger["ledger"]},
-         new_instances=ledger["all"]["instances"] - ledger["through"]["instances"],
+         new_instances=all_count - prior_count,
          new_exceptions=len(new_exceptions))
     if not census_equal or not source_bytes_equal:
         refuse("the fmine run disagrees with the sealed workbook bytes or extraction census", 1)

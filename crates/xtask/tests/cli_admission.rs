@@ -742,9 +742,28 @@ mod tests {
             "\"payload\":{\"issuer\":\"synthetic\",\"lane\":\"synthetic\",\"gate_eligible\":false"
         ));
         // bd-jg43.3: column G scored on displayed values, column N "Site G" refused by format.
-        assert!(
-            json.contains("\"totals\":{\"i\":40,\"ii\":2,\"iii\":1,\"iv\":2,\"v\":5,\"np\":5}")
-        );
+        use fmine_io::omf::json::{self as payload_json, Json};
+        let payload = payload_json::parse(env.payload_json.as_bytes()).expect("assurance payload");
+        let totals = payload
+            .get("identity_ledger")
+            .and_then(|value| value.get("totals"))
+            .expect("totals");
+        for (state, count) in [
+            ("i", 40),
+            ("ii", 2),
+            ("iii", 1),
+            ("iv", 2),
+            ("v", 5),
+            ("np", 5),
+        ] {
+            assert_eq!(
+                totals
+                    .get(state)
+                    .and_then(|value| value.get("v"))
+                    .and_then(Json::u64),
+                Some(count)
+            );
+        }
         // The next actions sit in the envelope, not the payload.
         assert_eq!(
             env.next_actions.first().map(|a| a.command.as_str()),

@@ -379,7 +379,7 @@ anchor = "anc_ffffffffffffffffffffffffffffffff" if through and case == "wrong_pr
 if case == "wrong_bound":
     through = None
 families = [("tcc_footing", 3), ("aisc_footing", 4), ("cos_per_oz", 6), ("tcc_per_oz", 7), ("aisc_per_oz", 8)]
-instances = [] if through else [dict(at=f"Barrick_Q3_2026_AISC.xlsx:S!B{row}", family=family)
+instances = [] if through else [dict(at=f"Barrick_Q3_2026_AISC.xlsx:S!B{row}", family=family, state="i")
                                 for family, row in families]
 if instances and case == "missing_identity":
     instances.pop()
@@ -387,7 +387,20 @@ if instances and case == "shifted_identity":
     instances[-1]["at"] = instances[-1]["at"].replace("!B", "!C")
 if instances and case == "duplicate_identity":
     instances.append(instances[-1].copy())
-ledger = dict(totals={}, instances=len(instances), exceptions=[], table_refusals=[], unregistered_headers=[])
+states = ("i", "ii", "iii", "iv", "v", "np")
+totals = {state: sum(row["state"] == state for row in instances) for state in states}
+ledger = dict(totals=totals, instances=len(instances), exceptions=[], table_refusals=[], unregistered_headers=[])
+if case in ("cited_counts", "wrong_count_selector", "boolean_ledger_count"):
+    def cited(count, selector):
+        return dict(v=count, rule="ledger.instance_count", rules_version="m0-ledger/1", of=selector)
+    ledger["instances"] = cited(len(instances), "instances")
+    ledger["totals"] = {state: cited(value, f"instances[state={state}]") for state, value in totals.items()}
+if not through and case == "wrong_count_selector":
+    ledger["totals"]["ii"]["of"] = "instances[state=iii]"
+if not through and case == "boolean_ledger_count":
+    ledger["totals"]["ii"]["v"] = False
+if not through and case == "wrong_ledger_count":
+    ledger["instances"] += 1
 payload = dict(issuer="barrick", lane="public", through=through, sources=sources,
                state_root=root, anchor_id=anchor, identity_ledger=ledger, instances=instances)
 if not through and case == "unlisted_identities":
@@ -659,6 +672,20 @@ boolean_receipt_exit_refused() {
     "$out" == *'"stage":"fmine_exit","mode":"all","exit":0'* && "$out" != *'"stage":"diff"'* ]]
 }
 check boolean_receipt_exit_cannot_qualify 'a false Boolean is not a successful receipt exit code' boolean_receipt_exit_refused
+
+rehearse cited_counts
+cited_counts_match() {
+  [[ $code -eq 0 && "$out" == *'"new_instances":5'* && "$out" == *'"all":{"i":5,"ii":0,'* ]]
+}
+check cited_ledger_counts_reach_the_release_diff "exit $code: $err" cited_counts_match
+
+bad_ledger_count_refused() {
+  [[ $code -eq 1 && "$err" == *"the all receipt has an invalid identity count at"* && "$out" != *'"stage":"diff"'* ]]
+}
+for count_case in wrong_count_selector boolean_ledger_count wrong_ledger_count; do
+  rehearse "$count_case"
+  check "$count_case" "exit $code: $err" bad_ledger_count_refused
+done
 
 before="$(digest "$dir_ok/run_through.json")"
 run "$ws1" "$dir_ok" "$scratch/record-receipt.json" "$receipt" wrong_census

@@ -57,6 +57,114 @@ fn expect_mismatch(envelope: Envelope, path: &str, kind: &str) {
 }
 
 #[test]
+fn visible_counts_cite_their_records_and_legacy_reports_still_replay() {
+    use fmine_public::aisc::IdentityFamily;
+
+    let root = workspace();
+    let selection = ["--synthetic"];
+    let envelope = original(&root, &selection);
+    let current = envelope.to_json();
+    let mut legacy = current.clone();
+    let data = payload(&envelope);
+    let ledger = data.get("identity_ledger").expect("identity ledger");
+    let rows = data
+        .get("instances")
+        .and_then(Json::as_array)
+        .expect("identity records");
+    let mut check = |value: &Json, selector: &str, count: usize| {
+        assert_eq!(
+            value.get("v").and_then(Json::u64),
+            Some(count as u64),
+            "{selector}"
+        );
+        assert_eq!(value.get("of").and_then(Json::as_str), Some(selector));
+        let cited = format!(
+            r#"{{"v":{count},"rule":"ledger.instance_count","rules_version":"m0-ledger/1","of":"{selector}"}}"#
+        );
+        assert_eq!(legacy.matches(&cited).count(), 1, "{selector}");
+        legacy = legacy.replacen(&cited, &count.to_string(), 1);
+    };
+    assert_eq!(rows.len(), 55);
+    check(
+        ledger.get("instances").expect("count"),
+        "instances",
+        rows.len(),
+    );
+    let totals = ledger.get("totals").expect("totals");
+    let families = ledger.get("by_family").expect("families");
+    for (state, count) in [
+        ("i", 40),
+        ("ii", 2),
+        ("iii", 1),
+        ("iv", 2),
+        ("v", 5),
+        ("np", 5),
+    ] {
+        let is_state = |row: &Json| row.get("state").and_then(Json::as_str) == Some(state);
+        assert_eq!(rows.iter().filter(|row| is_state(row)).count(), count);
+        check(
+            totals.get(state).expect("state count"),
+            &format!("instances[state={state}]"),
+            count,
+        );
+        for family in IdentityFamily::ALL.map(|family| family.as_str()) {
+            let count = rows
+                .iter()
+                .filter(|row| {
+                    is_state(row) && row.get("family").and_then(Json::as_str) == Some(family)
+                })
+                .count();
+            check(
+                families
+                    .get(family)
+                    .and_then(|value| value.get(state))
+                    .expect("family state"),
+                &format!("instances[family={family},state={state}]"),
+                count,
+            );
+        }
+    }
+    for saved in [&legacy, &current] {
+        let result = replay(&root, saved, &selection);
+        assert_eq!(result.exit_code, 0, "{}", result.to_json());
+        assert_eq!(
+            payload(&result)
+                .get("replayed_envelope_sha256")
+                .and_then(Json::as_str),
+            Some(sha256(saved.as_bytes()).to_hex().as_str())
+        );
+    }
+    for (saved, from, to, path) in [
+        (
+            &legacy,
+            r#""aisc_tables":1,"instances":55"#,
+            r#""aisc_tables":1,"instances":54"#,
+            "$.payload.identity_ledger.instances",
+        ),
+        (
+            &legacy,
+            r#""totals":{"i":40"#,
+            r#""totals":{"i":{"v":40}"#,
+            "$.payload.identity_ledger.totals.i",
+        ),
+        (
+            &current,
+            r#""of":"instances""#,
+            r#""of":"instances[state=i]""#,
+            "$.payload.identity_ledger.instances.of",
+        ),
+    ] {
+        let edited = saved.replacen(from, to, 1);
+        assert_ne!(edited, *saved, "mutation input exists");
+        expect_mismatch(
+            replay(&root, &edited, &selection),
+            path,
+            "replayed_value_mismatch",
+        );
+    }
+}
+
+#[test]
 fn registered_report_replays_with_digests_and_exact_mismatch_paths() {
     let root = workspace();
     let selection = ["--issuer", "synthetic"];

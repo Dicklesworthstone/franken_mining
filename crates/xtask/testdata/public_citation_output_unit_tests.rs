@@ -143,6 +143,21 @@ mod tests {
     }
 
     #[test]
+    fn ledger_refusal_counts_are_validated_as_nested_citations() {
+        let body = r#"{"instances":[{"family":"tcc_footing","state":"v"}],"identity_ledger":{"totals":{"v":{"v":1,"rule":"ledger.instance_count","rules_version":"m0-ledger/1","of":"instances[state=v]"}},"by_family":{"tcc_footing":{"basis":"declared","v":{"v":1,"rule":"ledger.instance_count","rules_version":"m0-ledger/1","of":"instances[family=tcc_footing,state=v]"}}}}}"#;
+        assert_eq!(uncited(body), []);
+        assert_eq!(uncited(&format!(r#"{{"schema_version":"fmine.env.v1","payload":{body}}}"#)), []);
+        assert_eq!(
+            paths(&body.replacen(r#""v":{"v":1"#, r#""v":{"v":0"#, 1)),
+            vec![("$.identity_ledger.totals.v.v".into(), "count_mismatch")]
+        );
+        assert_eq!(
+            paths(r#"{"identity_ledger":{"totals":{"v":1}}}"#),
+            vec![("$.identity_ledger.totals.v".into(), "uncited_number")]
+        );
+    }
+
+    #[test]
     fn malformed_json_duplicate_sources_and_prose_digits_are_findings() {
         for text in [r#"{"a":01}"#, r#"{"a":1,"a":2}"#, r#"{"a":"\uD800"}"#] {
             assert_eq!(paths(text), vec![("$".into(), "malformed_json")]);

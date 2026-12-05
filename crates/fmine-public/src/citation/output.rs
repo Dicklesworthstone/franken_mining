@@ -95,6 +95,20 @@ struct Audit<'a> {
     findings: Vec<CitationFinding>,
 }
 
+fn is_ledger_state_counts(path: &str) -> bool {
+    let ledger = path
+        .strip_prefix("$.payload.identity_ledger.")
+        .or_else(|| path.strip_prefix("$.identity_ledger."));
+    ledger == Some("totals")
+        || ledger
+            .and_then(|path| path.strip_prefix("by_family."))
+            .is_some_and(|name| {
+                IdentityFamily::ALL
+                    .iter()
+                    .any(|family| family.as_str() == name)
+            })
+}
+
 impl<'a> Audit<'a> {
     fn flag(&mut self, path: &str, kind: &'static str, at: &str) {
         self.findings.push(finding(path, kind, at));
@@ -129,7 +143,8 @@ impl<'a> Audit<'a> {
                 }
             }
             Json::Object(fields) => {
-                let has_value = value.get("v").is_some();
+                // DESIGN (BD-329.S1): in these state maps, v identifies a refusal count.
+                let has_value = value.get("v").is_some() && !is_ledger_state_counts(path);
                 if has_value {
                     self.citation(value, path);
                 }

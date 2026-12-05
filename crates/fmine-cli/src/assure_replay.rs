@@ -9,7 +9,9 @@ use fmine_core::hash::sha256;
 use fmine_evidence::{Refusal, RefusalCode};
 use fmine_io::omf::json::{self, Json};
 
-use crate::{CliCommand, Envelope, execute_command, json_string as js, to_doctor};
+use crate::{
+    CliCommand, Envelope, execute_command_with_identity_counts, json_string as js, to_doctor,
+};
 
 pub(super) const VERB: &str = "assure replay";
 pub(super) const USAGE: &str =
@@ -79,7 +81,16 @@ pub(super) fn execute(
         Err(error) => return invalid(&format!("saved JSON: {error}")),
     };
 
-    let mut current = execute_command(&command, root);
+    // DESIGN (BD-329.S1): recompute the complete legacy projection when the saved visible total is numeric.
+    // The submitted counts and selectors are still compared field by field.
+    let legacy_identity_counts = matches!(
+        saved
+            .get("payload")
+            .and_then(|payload| payload.get("identity_ledger"))
+            .and_then(|ledger| ledger.get("instances")),
+        Some(Json::Number(_))
+    );
+    let mut current = execute_command_with_identity_counts(&command, root, legacy_identity_counts);
     if current.status != "ok" {
         current.verb = VERB.into();
         return current;

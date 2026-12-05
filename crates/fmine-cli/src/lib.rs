@@ -2457,6 +2457,14 @@ fn report_envelope(
     report: &fmine_public::PublicAssuranceReport,
     cutoffs: Option<&str>,
 ) -> Envelope {
+    report_envelope_with_identity_counts(report, cutoffs, false)
+}
+
+fn report_envelope_with_identity_counts(
+    report: &fmine_public::PublicAssuranceReport,
+    cutoffs: Option<&str>,
+    legacy_identity_counts: bool,
+) -> Envelope {
     let next_actions = report
         .next_actions()
         .into_iter()
@@ -2466,7 +2474,11 @@ fn report_envelope(
         Ok(markdown) => markdown,
         Err(refusal) => return Envelope::refused("assure public", refusal, next_actions),
     };
-    let mut payload = report.to_json();
+    let mut payload = if legacy_identity_counts {
+        report.to_json_with_legacy_identity_counts()
+    } else {
+        report.to_json()
+    };
     if payload.ends_with('}') {
         payload.pop();
         payload.push_str(",\"aisc_component_comparisons\":");
@@ -2622,6 +2634,14 @@ fn to_doctor() -> Vec<NextAction> {
 /// Executes a parsed `CliCommand` against `workspace_root` and returns an `FMT-ENV-1` `Envelope`.
 #[must_use]
 pub fn execute_command(cmd: &CliCommand, workspace_root: &Path) -> Envelope {
+    execute_command_with_identity_counts(cmd, workspace_root, false)
+}
+
+fn execute_command_with_identity_counts(
+    cmd: &CliCommand,
+    workspace_root: &Path,
+    legacy_identity_counts: bool,
+) -> Envelope {
     match cmd {
         CliCommand::DrillDesurvey(command) => drill::execute(command, workspace_root),
         CliCommand::DrillComposite(command) => drill::execute_composite(command, workspace_root),
@@ -2759,7 +2779,11 @@ pub fn execute_command(cmd: &CliCommand, workspace_root: &Path) -> Envelope {
                 Err(refusal) => return Envelope::refused("assure public", refusal, to_doctor()),
             };
             match run_public_assurance(&profile, workspace_root) {
-                Ok(report) => report_envelope(&report, cutoffs.as_deref()),
+                Ok(report) => report_envelope_with_identity_counts(
+                    &report,
+                    cutoffs.as_deref(),
+                    legacy_identity_counts,
+                ),
                 Err(refusal) => {
                     let mut next_actions = to_doctor();
                     if issuer == "barrick"
@@ -2793,7 +2817,9 @@ pub fn execute_command(cmd: &CliCommand, workspace_root: &Path) -> Envelope {
             }
         }
         CliCommand::AssureSynthetic => match run_synthetic_assurance(&[]) {
-            Ok(report) => report_envelope(&report, None),
+            Ok(report) => {
+                report_envelope_with_identity_counts(&report, None, legacy_identity_counts)
+            }
             Err(refusal) => Envelope::refused("assure public", refusal, to_doctor()),
         },
         CliCommand::AssureReplay {

@@ -768,12 +768,14 @@ The public lane of M0 (`fmine assure public`).
   - **Payload:** every exception record carries `cited`, and an issuer discrepancy's certificate cites printed,
     component sum and residual. The top-level `instances` array holds one `{"at","family","state","cited"}`
     record per counted instance: 55 synthetic (column N, bd-jg43.3) and 2,595 real.
+    The visible instance total, state totals and family-by-state counts use `ledger.instance_count` selectors
+    over that array. Saved-report replay can recompute the older integer projection and compare every field.
   - **Operand scope** (DESIGN, bd-sjrh.2.1): local AISC inputs bind to the instance's workbook, sheet and column.
     A calculated rate or footing total binds to its printed cell. Regional member inputs can cite other columns
     on that sheet. Registered components and label checks can cite source cells outside the table.
   - **Size:** the real payload is about 7.3 MB.
   - **Not yet:**
-    - totals and census counts as count citations;
+    - workbook census, hidden-scope and other counts outside the visible instance population;
     - the uncited-number validator (S2).
 - **Structured states** (bd-sjrh.1 part 1):
   - `aisc::{RefusedReason, NotPublishedReason}`: each has a unique snake_case `code()` and a `why()` text with no

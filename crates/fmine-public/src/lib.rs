@@ -1084,6 +1084,16 @@ impl PublicAssuranceReport {
     /// Canonical JSON payload for the CLI envelope.
     #[must_use]
     pub fn to_json(&self) -> String {
+        self.render_json(false)
+    }
+
+    /// Reproduce the pre-citation shape for an older saved assurance envelope.
+    #[must_use]
+    pub fn to_json_with_legacy_identity_counts(&self) -> String {
+        self.render_json(true)
+    }
+
+    fn render_json(&self, legacy_identity_counts: bool) -> String {
         let mut o = String::new();
         // The no-claim line, the four flags and the next actions are envelope fields (fmine-cli), not payload.
         let _ = write!(
@@ -1250,12 +1260,19 @@ impl PublicAssuranceReport {
 
         let counts = self.state_counts();
         let alt = self.alternate_counts();
+        let count_json = |v: usize, of: String| {
+            if legacy_identity_counts {
+                v.to_string()
+            } else {
+                citation::Cited::InstanceCount { v, of }.to_json()
+            }
+        };
         let _ = write!(
             o,
             "\"identity_ledger\":{{\"construction\":\"component_sum\",\"aisc_tables\":{},\"instances\":{},\
              \"by_family\":{{",
             self.aisc_tables,
-            self.instances.len()
+            count_json(self.instances.len(), "instances".into())
         );
         for (n, family) in IdentityFamily::ALL.iter().enumerate() {
             let _ = write!(
@@ -1270,7 +1287,10 @@ impl PublicAssuranceReport {
                     o,
                     ",{}:{}",
                     js(code),
-                    counts.get(&(*family, code)).copied().unwrap_or(0)
+                    count_json(
+                        counts.get(&(*family, code)).copied().unwrap_or(0),
+                        format!("instances[family={},state={code}]", family.as_str()),
+                    )
                 );
             }
             o.push('}');
@@ -1282,7 +1302,7 @@ impl PublicAssuranceReport {
                 "{}{}:{}",
                 if n == 0 { "" } else { "," },
                 js(code),
-                self.count_state(code)
+                count_json(self.count_state(code), format!("instances[state={code}]"))
             );
         }
         let _ = write!(
