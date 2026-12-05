@@ -254,7 +254,7 @@ def cmd_oracle(ws, dir_):
                                 "aisc_identity_cells": sorted(identities[name]),
                                 "instances": sum(1 for x in res if x[0] == name)}, separators=(",", ":")) + "\n")
         ledger = {"ledger": dict(sorted(counts.items())), "instances": len(res),
-                  "files": sorted(os.listdir(corpus)), "source_sha256": dict(sorted(source_sha256.items()))}
+                  "files": sorted(source_sha256), "source_sha256": dict(sorted(source_sha256.items()))}
         ledger["historical_census"] = {
             name: fidelity.read(os.path.join(corpus, name)) for name in sorted(source_sha256.keys() - digests.keys())
         }
@@ -941,7 +941,11 @@ if __name__ == "__main__":
     elif a[:1] == ["rows"] and len(a) in (3, 4):
         cmd_rows(a[1], a[2], a[3:] == ["--dry-run"])
     elif a[:1] == ["oracle"] and len(a) == 3:
-        cmd_oracle(a[1], a[2])
+        from xl import WorkbookPartsError
+        try:
+            cmd_oracle(a[1], a[2])
+        except WorkbookPartsError as error:
+            refuse(f"cannot read independent workbook inputs: {error}")
     elif a[:1] == ["sealed"] and len(a) == 4:
         cmd_sealed(a[1], a[2], a[3])
     elif a[:1] == ["binary"] and len(a) == 4:

@@ -238,6 +238,75 @@ PY
 }
 check relocated_aisc_tables_preserve_identities "exit $code: $err" shifted_layout
 
+# One known-answer table, repackaged without changing the numbers that appear on it.
+mkdir -p "$srv/alias/2026/q3" "$srv/linked/2026/q3" "$srv/missing-part/2026/q3"
+python3 -I - "$aisc" "$srv" <<'PY'
+import pathlib, sys, zipfile
+main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+with zipfile.ZipFile(sys.argv[1]) as workbook:
+    original = {part: workbook.read(part).decode() for part in workbook.namelist()}
+sheet_part = "xl/worksheets/sheet1.xml"
+links = "xl/_rels/workbook.xml.rels"
+for variant in ("alias", "linked", "missing-part"):
+    parts = dict(original)
+    parts["xl/workbook.xml"] = parts["xl/workbook.xml"].replace('name="S"', 'name="Q3 2026"')
+    if variant == "alias":
+        parts["xl/workbook.xml"] = parts["xl/workbook.xml"].replace('xmlns:r=', 'xmlns:link=').replace(
+            'r:id="rId1"', "link:id='rId1'")
+        parts[links] = parts[links].replace("worksheets/sheet1.xml", "worksheets/../../tables/costs.xml")
+        parts["tables/costs.xml"] = parts.pop(sheet_part)
+    if variant == "linked":
+        header = ('<c r="B1" t="inlineStr"><is><r><t>Car</t></r><r><t>lin</t></r>'
+                  '<rPh sb="0" eb="1"><t>annotation</t></rPh></is></c>')
+        assert header in parts[sheet_part]
+        parts[sheet_part] = parts[sheet_part].replace(header, '<c r="B1" t="s"><v>0</v></c>').replace(
+            '<c r="B2"><v>&#50;</v></c>', '<c r="B2" s="1"><v>2.1</v></c>')
+        parts[links] = parts[links].replace("</Relationships>",
+            f'<Relationship Id="rIdStrings" Type="{rel}/sharedStrings" Target="parts/site&amp;names.xml"/>'
+            '</Relationships>')
+        parts["xl/parts/site&names.xml"] = f'<sst xmlns="{main}"><si><t>Carlin</t></si></sst>'
+        parts["metadata/rounded.xml"] = (
+            f'<styleSheet xmlns="{main}"><cellXfs count="2">'
+            '<xf numFmtId="0"/><xf numFmtId="3"/></cellXfs></styleSheet>')
+    if variant != "alias":
+        parts[links] = parts[links].replace("</Relationships>",
+            f'<Relationship Id="rIdStyles" Type="{rel}/styles" Target="/metadata/rounded.xml"/>'
+            '</Relationships>')
+    path = pathlib.Path(sys.argv[2]) / variant / "2026/q3/AISC_Q3_2026.xlsx"
+    with zipfile.ZipFile(path, "w") as workbook:
+        for part, body in parts.items():
+            workbook.writestr(zipfile.ZipInfo(part, (1980, 1, 1, 0, 0, 0)), body)
+PY
+
+packaged_table() {
+  [[ $code -eq 0 ]] || return 1
+  python3 -I - "$ws1/corpus_of_input_docs/incoming/package-$1/oracle.jsonl" "$1" <<'PY'
+import hashlib, json, pathlib, sys
+records = [json.loads(line) for line in pathlib.Path(sys.argv[1]).read_text().splitlines()]
+table, = (item for item in records if item.get("file") == "Barrick_Q3_2026_AISC.xlsx")
+ledger, = (item for item in records if "ledger" in item)
+values = ["2.1" if sys.argv[2] == "linked" else "2", "2", "2", "10", "200", "200", "200"]
+listing = "".join(f"Q3 2026\tB{row}\t{value}\n" for row, value in enumerate(values, 2))
+assert table["numeric"] == 7 and table["visible"] == 1 and table["text"] == 8, table
+assert table["digest"] == hashlib.sha256(listing.encode()).hexdigest(), table
+assert [(sheet, cell) for sheet, cell, _ in table["aisc_identity_cells"]] == [
+    ("Q3 2026", f"B{row}") for row in (3, 4, 6, 7, 8)]
+assert ledger["ledger"] == {"i": 5}, ledger
+PY
+}
+for package_case in alias linked; do
+  vintage "$ws1" "package-$package_case" "https://example.org/files/$package_case/2026/q3/AISC_Q3_2026.xlsx"
+  check "workbook_package_$package_case" "exit $code: $err" packaged_table "$package_case"
+done
+
+vintage "$ws1" package-missing "https://example.org/files/missing-part/2026/q3/AISC_Q3_2026.xlsx"
+missing_linked_styles_refused() {
+  [[ $code -eq 2 && "$err" == *"missing workbook part"* && "$err" == *"metadata/rounded.xml"* &&
+    ! -e "$ws1/corpus_of_input_docs/incoming/package-missing/log.jsonl" ]]
+}
+check missing_linked_styles_refused "exit $code: $err" missing_linked_styles_refused
+
 damaged_url=https://example.org/files/incomplete/2026/q3/AISC_Q3_2026.xlsx
 ws_refusal="$scratch/ws-table-refusal"
 registry "$ws_refusal" "$prior_sha"

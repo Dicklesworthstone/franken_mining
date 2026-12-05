@@ -39,9 +39,13 @@ Output: per file {"file","sha256","shown","token","refused","displayed_digest"},
 precedes each file line.
 usage: python3 -I formats.py [--displayed [--cells]] <file.xlsx>...
 """
-import hashlib, json, math, posixpath, re, sys, zipfile
+import hashlib, json, math, os, posixpath, re, sys, zipfile
 from decimal import ROUND_HALF_UP, Context, Decimal, InvalidOperation, localcontext
 from xml.etree import ElementTree as ET
+
+if __name__ == "__main__":
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from xl import metadata_part, workbook_relationships, worksheet_parts
 
 M = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
@@ -64,12 +68,7 @@ def part(base, target):
 
 
 def styles_of(z, names, rels):
-    key = None
-    for r in rels:
-        if r.get("Type", "").endswith("/styles"):
-            key = part("xl", r.get("Target"))
-    if key is None or key not in names:
-        key = "xl/styles.xml" if "xl/styles.xml" in names else None
+    key = metadata_part(z, names, rels, "styles", "xl/styles.xml")
     if key is None:
         return None
     st = ET.fromstring(z.read(key))
@@ -263,18 +262,13 @@ def read_displayed(path, cells_out, into=None):
         data = fh.read()
     z = zipfile.ZipFile(path)
     names = set(z.namelist())
-    wb = ET.fromstring(z.read("xl/workbook.xml"))
-    rels = ET.fromstring(z.read("xl/_rels/workbook.xml.rels")).findall(P + "Relationship")
-    target = {r.get("Id"): r.get("Target") for r in rels}
-    styles = styles_of(z, names, rels)
+    rels = workbook_relationships(z)
+    styles = styles_of(z, names, rels.values())
     name = posixpath.basename(path)
     kinds = {"shown": 0, "token": 0, "refused": 0}
     listing = []
-    for sh in wb.find(M + "sheets").findall(M + "sheet"):
+    for sh, key in worksheet_parts(z, names, rels):
         if sh.get("state", "visible") in ("hidden", "veryHidden"):
-            continue
-        key = part("xl", target[sh.get(R + "id")])
-        if key not in names:
             continue
         by_coord = {}
         for c in ET.fromstring(z.read(key)).iter(M + "c"):
@@ -315,16 +309,11 @@ def read(path):
         data = fh.read()
     z = zipfile.ZipFile(path)
     names = set(z.namelist())
-    wb = ET.fromstring(z.read("xl/workbook.xml"))
-    rels = ET.fromstring(z.read("xl/_rels/workbook.xml.rels")).findall(P + "Relationship")
-    target = {r.get("Id"): r.get("Target") for r in rels}
-    styles = styles_of(z, names, rels)
+    rels = workbook_relationships(z)
+    styles = styles_of(z, names, rels.values())
     counts = {}
-    for sh in wb.find(M + "sheets").findall(M + "sheet"):
+    for sh, key in worksheet_parts(z, names, rels):
         if sh.get("state", "visible") in ("hidden", "veryHidden"):
-            continue
-        key = part("xl", target[sh.get(R + "id")])
-        if key not in names:
             continue
         for c in ET.fromstring(z.read(key)).iter(M + "c"):
             t = c.get("t", "")

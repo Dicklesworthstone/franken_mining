@@ -10,9 +10,13 @@ Spec (shared with fmine-public's `numeric_cells_digest`, DESIGN):
   value printed as the shortest round-trip decimal in positional notation (integers without ".0")
 usage: python3 -I fidelity.py <file.xlsx>...
 """
-import hashlib, html, math, re, sys, zipfile
+import hashlib, math, os, re, sys, zipfile
 import xml.etree.ElementTree as ET
 from decimal import Decimal
+
+if __name__ == "__main__":
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from xl import metadata_part, rich_text, shared_strings, workbook_relationships, worksheet_parts
 
 PLACE = {"-", "–", "—", "N/A", "n/a", "NA", "na"}
 ERRS = {"#REF!", "#DIV/0!", "#VALUE!", "#NAME?", "#N/A", "#NUM!"}
@@ -34,45 +38,22 @@ def ref_key(ref):
     return int(m.group(2)), col
 
 
-def rich_text(element):
-    if element is None:
-        return ""
-    fragments = []
-    for child in element:
-        tag = child.tag.rpartition("}")[2]
-        if tag == "t":
-            fragments.append(child.text or "")
-        elif tag == "r":
-            fragments.append(child.findtext("{*}t", ""))
-    return "".join(fragments)
-
-
 def read(path):
-    z = zipfile.ZipFile(path)
+    with zipfile.ZipFile(path) as z:
+        return read_book(z)
+
+
+def read_book(z):
     names = set(z.namelist())
-    shared = []
-    if "xl/sharedStrings.xml" in names:
-        strings = ET.fromstring(z.read("xl/sharedStrings.xml"))
-        shared = [rich_text(si) for si in strings.iterfind("{*}si")]
-    wb = z.read("xl/workbook.xml").decode("utf-8")
-    rels = z.read("xl/_rels/workbook.xml.rels").decode("utf-8")
-    target = {}
-    for tag in re.findall(r"<Relationship\b[^>]*>", rels):
-        i = re.search(r'\bId="([^"]+)"', tag)
-        t = re.search(r'\bTarget="([^"]+)"', tag)
-        target[i.group(1)] = t.group(1)
+    relationships = workbook_relationships(z)
+    shared = shared_strings(z, names, relationships)
+    metadata_part(z, names, relationships.values(), "styles", "xl/styles.xml")
     out = {"visible": 0, "hidden": 0, "numeric": 0, "placeholder": 0, "error": 0, "text": 0}
     h = hashlib.sha256()
-    for tag in re.findall(r"<sheet\b[^>]*>", wb):
-        name = html.unescape(re.search(r'\bname="([^"]*)"', tag).group(1))
-        state = re.search(r'\bstate="([^"]*)"', tag)
-        if state and state.group(1) in ("hidden", "veryHidden"):
+    for sheet, key in worksheet_parts(z, names, relationships):
+        name = sheet.attrib["name"]
+        if sheet.get("state") in ("hidden", "veryHidden"):
             out["hidden"] += 1
-            continue
-        rid = re.search(r'\br:id="([^"]+)"', tag).group(1)
-        key = target[rid].lstrip("/")
-        key = key if key.startswith("xl/") else "xl/" + key
-        if key not in names:
             continue
         out["visible"] += 1
         cells = []
