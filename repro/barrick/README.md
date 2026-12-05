@@ -76,6 +76,12 @@ python3 -B scripts/oracle/mine_stats_vintage_census.py registries/sources/barric
 
 For the historical Q2 comparison, use `--through 2026Q2` and limit the 2026 extractor inputs to `Q[12]`.
 
+The checker compares each numeric Mine Stats Claim's exact displayed text or display refusal with the
+independent workbook read. `mine_stats_display` gives the checked count and the numbers displayed,
+formatted as tokens, or refused. A difference names the cell, workbook hash, and both values, then the
+command exits nonzero after reporting all display differences. These counts cover all admitted Mine Stats
+numeric Claims in the selected releases. The narrower numeric site-quarter denominator has its own gate.
+
 For the historical through-2026Q2 counts in E861, pass a separate workspace root as the script's argument.
 Place `registries/sources/barrick.toml` from revision `08b06594558d635e09efe5183b38a3d6b6ab7431` in that root,
 link the repository's `scripts/` directory, and link only the 18 sources from that registry under

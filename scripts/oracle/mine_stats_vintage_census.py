@@ -1,7 +1,7 @@
 # FACT: The input is the independent openpyxl read from mine_stats_extract3.py (W1).
 # Usage: python3 -B scripts/oracle/mine_stats_vintage_census.py PROFILE WORKBOOK_DIR EXTRACT ASSURANCE
 # EXTRACT must come from the same registered Mine Stats workbooks as ASSURANCE.
-"""Check the first-to-later Mine Stats ledger by exact source pair and disposition."""
+"""Check Mine Stats Claim values and the first-to-later ledger against the workbooks."""
 
 import argparse
 import json
@@ -174,7 +174,7 @@ def receipt_pairs(ledger, sources):
     return pairs
 
 
-def check_claims(rows, payload, profile, sources):
+def check_claims(rows, payload, profile, sources, displayed):
     aliases = {row["label"]: row["subject"] for row in profile["share"] if "label" in row}
     claims = payload["public_claims"]["cells"]
     by_locator = {claim["at"]: claim for claim in claims}
@@ -184,6 +184,8 @@ def check_claims(rows, payload, profile, sources):
     if mine_claims != {locator(row) for row in rows}:
         raise ValueError("Mine Stats Claim locators differ from the independent extraction")
     kinds = Counter()
+    display_counts = Counter()
+    display_mismatches = 0
     for row in rows:
         at = locator(row)
         claim = by_locator[at]
@@ -208,7 +210,36 @@ def check_claims(rows, payload, profile, sources):
             matches = value["kind"] == "number" and float(value["stored"]) == raw and value["under_status"] == flag
         if not matches:
             raise ValueError(f"incorrect Claim value for {at}: workbook {raw!r}, receipt {value}")
+        if value["kind"] == "number":
+            if at not in displayed:
+                raise ValueError(f"independent display read missing for numeric Claim {at}")
+            kind, text = displayed[at]
+            expected = {"displayed": text, "display_refusal": None}
+            if kind == "refused":
+                expected = {"displayed": None, "display_refusal": text.removeprefix("REFUSED:")}
+            actual = {key: value[key] for key in expected if key in value}
+            display_counts[kind] += 1
+            if actual != expected:
+                display_mismatches += 1
+                difference = {
+                    "stage": "mine_stats_display_difference",
+                    "at": at,
+                    "sha256": sha256,
+                    "expected": expected,
+                    "actual": actual,
+                }
+                print(json.dumps(difference, ensure_ascii=False))
         kinds[value["kind"]] += 1
+    display_summary = {
+        "checked": sum(display_counts.values()),
+        "shown": display_counts["shown"],
+        "token": display_counts["token"],
+        "refused": display_counts["refused"],
+        "mismatched": display_mismatches,
+    }
+    print("mine_stats_display=" + json.dumps(display_summary, sort_keys=True))
+    if display_mismatches:
+        raise SystemExit(1)
     operands = 0
     for instance in payload["instances"]:
         for operand in instance["cited"]["operands"]:
@@ -280,7 +311,7 @@ def main():
         print(f"{name}={count}")
     print(f"token_changes={sum(reason == 'token' for _, _, reason, _ in expected.values())}")
     print(f"glyph_changes={sum(glyph for _, _, _, glyph in expected.values())}")
-    check_claims(rows, payload, profile, sources)
+    check_claims(rows, payload, profile, sources, displayed)
 
 
 if __name__ == "__main__":
