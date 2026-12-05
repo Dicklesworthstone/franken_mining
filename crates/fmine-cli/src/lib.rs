@@ -1,5 +1,7 @@
 //! FrankenMining CLI (`fmine`) implementation (`WP-06`, `BD-111`–`BD-117`, `BD-071`).
 
+#[path = "assure_report/figures.rs"]
+mod assure_figures;
 mod assure_replay;
 mod assure_report;
 mod capital;
@@ -2454,14 +2456,14 @@ fn published_cutoffs(workspace_root: &Path, issuer: &str) -> Result<Option<Strin
 /// The report's envelope. The cut-off section, when there is one, is the payload's last field; it is not in the
 /// state root, so the certificate is the same with or without it.
 fn report_envelope(
-    report: &fmine_public::PublicAssuranceReport,
+    report: &mut fmine_public::PublicAssuranceReport,
     cutoffs: Option<&str>,
 ) -> Envelope {
     report_envelope_with_identity_counts(report, cutoffs, false)
 }
 
 fn report_envelope_with_identity_counts(
-    report: &fmine_public::PublicAssuranceReport,
+    report: &mut fmine_public::PublicAssuranceReport,
     cutoffs: Option<&str>,
     legacy_identity_counts: bool,
 ) -> Envelope {
@@ -2470,6 +2472,10 @@ fn report_envelope_with_identity_counts(
         .into_iter()
         .map(|(command, why)| NextAction::new(command, why))
         .collect();
+    let figures = match assure_figures::bind(report) {
+        Ok(figures) => figures,
+        Err(refusal) => return Envelope::refused("assure public", refusal, next_actions),
+    };
     let mut markdown = match assure_report::markdown(report) {
         Ok(markdown) => markdown,
         Err(refusal) => return Envelope::refused("assure public", refusal, next_actions),
@@ -2483,6 +2489,10 @@ fn report_envelope_with_identity_counts(
         payload.pop();
         payload.push_str(",\"aisc_component_comparisons\":");
         payload.push_str(&assure_report::consolidation_json(report));
+        if let Some(figures) = &figures {
+            payload.push_str(",\"company_figures\":");
+            payload.push_str(figures);
+        }
         payload.push('}');
     }
     if let Some(section) = cutoffs
@@ -2779,8 +2789,8 @@ fn execute_command_with_identity_counts(
                 Err(refusal) => return Envelope::refused("assure public", refusal, to_doctor()),
             };
             match run_public_assurance(&profile, workspace_root) {
-                Ok(report) => report_envelope_with_identity_counts(
-                    &report,
+                Ok(mut report) => report_envelope_with_identity_counts(
+                    &mut report,
                     cutoffs.as_deref(),
                     legacy_identity_counts,
                 ),
@@ -2817,8 +2827,8 @@ fn execute_command_with_identity_counts(
             }
         }
         CliCommand::AssureSynthetic => match run_synthetic_assurance(&[]) {
-            Ok(report) => {
-                report_envelope_with_identity_counts(&report, None, legacy_identity_counts)
+            Ok(mut report) => {
+                report_envelope_with_identity_counts(&mut report, None, legacy_identity_counts)
             }
             Err(refusal) => Envelope::refused("assure public", refusal, to_doctor()),
         },
@@ -2850,6 +2860,7 @@ fn execute_command_with_identity_counts(
                 None if through.is_none() => run_synthetic_assurance(&[]),
                 None => return Envelope::usage_error(verb, "--through requires --issuer"),
             };
+            let report = report.and_then(|mut r| assure_figures::bind(&mut r).map(|_| r));
             let result = if is_report {
                 report.and_then(|r| {
                     let rendered = fmine_report::public_m0::render_public_m0_report(&r)?;

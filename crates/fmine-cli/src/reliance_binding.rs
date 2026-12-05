@@ -201,12 +201,12 @@ fn claims(report: &PublicAssuranceReport) -> Result<(Vec<ClaimId>, Confidentiali
 }
 
 fn finish(
-    report: PublicAssuranceReport,
+    mut report: PublicAssuranceReport,
     inputs: Inputs,
     cutoffs: Option<&str>,
 ) -> Result<Prepared, Refusal> {
     let (claim_ids, taint) = claims(&report)?;
-    let envelope = crate::report_envelope(&report, cutoffs);
+    let envelope = crate::report_envelope(&mut report, cutoffs);
     if let Some(refusal) = &envelope.refusal {
         return Err(refusal.clone());
     }

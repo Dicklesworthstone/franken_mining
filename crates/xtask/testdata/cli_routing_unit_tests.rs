@@ -130,13 +130,13 @@ mod tests {
     /// The synthetic lane never carries it.
     #[test]
     fn test_published_cutoffs_join_the_payload_outside_the_state_root() {
-        let report = run_synthetic_assurance(&[]).expect("synthetic");
+        let mut report = run_synthetic_assurance(&[]).expect("synthetic");
         let section = published_cutoffs(&workspace_root(), "barrick")
             .expect("reads")
             .expect("barrick rows");
         let (bare, with) = (
-            report_envelope(&report, None),
-            report_envelope(&report, Some(&section)),
+            report_envelope(&mut report, None),
+            report_envelope(&mut report, Some(&section)),
         );
         assert_eq!(
             (&bare.anchor_id, &bare.certificate),

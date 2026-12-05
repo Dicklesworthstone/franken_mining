@@ -110,6 +110,228 @@ mod tests {
         run_public_assurance(&load_issuer_profile(ws, "synthetic").expect("registry"), ws)
     }
 
+    // DESIGN: invented amounts and a synthetic filing body exercise the same byte, reader and
+    // FY-label checks as the registered Barrick pair.
+    const QUOTE_WORKBOOK: &str = "Barrick_Q4_2025_Mine_Stats.xlsx";
+    const QUOTE_PDF: &str = "Barrick_Q4_2025_MD-A.pdf";
+    const QUOTE_TABLE: &str = "Reconciliation of Gold Cost of Sales to Total cash costs and All-in sustaining costs, including on a per ounce basis";
+
+    fn quotation_workspace(
+        tag: &str,
+        sold_header: &str,
+        filed_aisc: &str,
+        filed_sold_label: &str,
+        sold_readers: &[&str],
+    ) -> std::path::PathBuf {
+        use fmine_io::xlsx::{MinimalCell, MinimalSheet, build_minimal_xlsx};
+
+        let ws = std::env::temp_dir().join(format!(
+            "fmine-company-figures-{tag}-{}",
+            std::process::id()
+        ));
+        let source = registry_path(&ws, "barrick");
+        let transcriptions = transcriptions_path(&ws, "barrick");
+        for dir in [
+            source.parent().unwrap(),
+            transcriptions.parent().unwrap(),
+            &ws.join("docs"),
+        ] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let text = |at: &str, value: &str| (at.into(), MinimalCell::Text(value.into()));
+        let number = |at: &str, value| (at.into(), MinimalCell::Number(value));
+        let workbook = build_minimal_xlsx(&[MinimalSheet {
+            name: "YTD".into(),
+            hidden: false,
+            cells: vec![
+                text("A20", "For the twelve months ended December 31,"),
+                number("B20", 2025.0),
+                text("B21", "Gold produced (000s ozs 100% basis)"),
+                text("C21", "Gold produced (000s ozs attributable share)"),
+                text("D21", sold_header),
+                text("E21", "Cost of sales ($/oz)"),
+                text("F21", "Total cash costs ($/oz)1"),
+                text("G21", "All-In sustaining costs ($/oz)1"),
+                text("A22", "Total Gold7"),
+                number("B22", 800.0),
+                number("C22", 400.0),
+                number("D22", 410.0),
+                number("E22", 920.0),
+                number("F22", 960.0),
+                number("G22", 1234.0),
+            ],
+        }]);
+        let filing_sha = sha256(MDA).to_hex();
+        std::fs::write(ws.join("docs").join(QUOTE_WORKBOOK), &workbook).unwrap();
+        std::fs::write(ws.join("docs").join(QUOTE_PDF), MDA).unwrap();
+        std::fs::write(
+            source,
+            format!(
+                "schema = \"fmine.sources.v1\"\nissuer = \"barrick\"\ncorpus_dir = \"docs\"\n\
+                 retrieved_utc = \"2026-02-06T00:00:00Z\"\nurl_prefix = \"https://example.invalid/\"\n\
+                 [[subject]]\nname = \"Example mine\"\n\
+                 [[source]]\nfile = \"{QUOTE_WORKBOOK}\"\nkind = \"mine_stats\"\nquarter = \"2025Q4\"\n\
+                 path = \"{QUOTE_WORKBOOK}\"\nurl_basis = \"W1 table\"\nbytes = {}\nsha256 = \"{}\"\n\
+                 filing_pdf_url = \"https://example.invalid/{QUOTE_PDF}\"\n\
+                 filing_pdf_sha256 = \"{filing_sha}\"\nfiling_page = 60\n\
+                 [[document]]\nfile = \"{QUOTE_PDF}\"\ndir = \"docs\"\nkind = \"mda\"\n\
+                 url = \"https://example.invalid/{QUOTE_PDF}\"\nurl_basis = \"W1 table\"\n\
+                 published_at = \"2026-02-05\"\npublished_at_basis = \"FACT: invented fixture\"\n\
+                 pages = 80\nbytes = {}\nsha256 = \"{filing_sha}\"\n",
+                workbook.len(), sha256(&workbook).to_hex(), MDA.len()
+            ),
+        ).unwrap();
+        let mut entries =
+            String::from("schema = \"fmine.transcriptions.v1\"\nissuer = \"barrick\"\n");
+        for (metric, unit, row, token, readers) in [
+            (
+                "aisc",
+                "usd_per_oz",
+                "AISC/oz",
+                filed_aisc,
+                &["reader_a", "reader_b"][..],
+            ),
+            ("sold", "koz", filed_sold_label, "410", sold_readers),
+        ] {
+            for reader in readers {
+                writeln!(
+                    entries,
+                    "[[entry]]\ndoc = \"{QUOTE_PDF}\"\ndoc_sha256 = \"{filing_sha}\"\npage = 60\n\
+                     table = \"{QUOTE_TABLE}\"\nrow = \"{row}\"\ncol = \"For the years ended 12/31/25\"\n\
+                     quantity = \"fy2025_company_gold_{metric}\"\ntoken = \"{token}\"\nunit = \"{unit}\"\n\
+                     basis = \"attributable\"\nperiod = \"2025FY\"\nreader = \"{reader}\""
+                ).unwrap();
+            }
+        }
+        std::fs::write(transcriptions, entries).unwrap();
+        ws
+    }
+
+    const SOLD_HEADER: &str = "Gold sold (000s ozs attributable share)";
+    const SOLD_LABEL: &str = "Ounces sold - attributable basis (koz)";
+    const READERS: &[&str] = &["reader_a", "reader_b"];
+
+    fn quote_assurance(ws: &Path, bounded: bool) -> (String, u8) {
+        let mut args = vec!["assure", "public", "--issuer", "barrick", "--json"];
+        if bounded {
+            args.extend(["--through", "2025Q4"]);
+        }
+        fmine_cli::run(&args.into_iter().map(str::to_owned).collect::<Vec<_>>(), ws)
+    }
+
+    #[test]
+    fn fy2025_company_figures_require_both_sources_and_bind_the_assurance_anchor() {
+        use fmine_io::omf::json::{self, Json};
+
+        let ws = quotation_workspace("positive", SOLD_HEADER, "1,234", SOLD_LABEL, READERS);
+        let (report, code) = quote_assurance(&ws, false);
+        assert_eq!(code, 0, "{report}");
+        let rendered = json::parse(report.as_bytes()).expect("JSON");
+        let payload = rendered.get("payload").unwrap();
+        let quotes = payload
+            .get("company_figures")
+            .and_then(Json::as_array)
+            .expect("filed quotations");
+        assert_eq!(quotes.len(), 2);
+        for (quote, (amount, reference)) in quotes.iter().zip([(1234, "G22"), (410, "D22")]) {
+            let value = quote.get("value").unwrap();
+            assert_eq!(value.get("v").and_then(Json::u64), Some(amount));
+            let expected = format!("{QUOTE_WORKBOOK}:YTD!{reference}");
+            assert_eq!(
+                value.get("at").and_then(Json::as_str),
+                Some(expected.as_str())
+            );
+            let filed = quote.get("filed_page").unwrap();
+            assert_eq!(
+                filed.get("page_or_section").and_then(Json::as_str),
+                Some("p. 60")
+            );
+            assert_eq!(filed.get("doc_id").and_then(Json::as_str), Some(QUOTE_PDF));
+            assert_eq!(quote.get("evidence").and_then(Json::as_str), Some("quoted"));
+        }
+        let (bounded, code) = quote_assurance(&ws, true);
+        assert_eq!(code, 0, "{bounded}");
+        let historical = json::parse(bounded.as_bytes()).unwrap();
+        assert!(!bounded.contains("company_figures"));
+        assert_ne!(rendered.get("certificate"), historical.get("certificate"));
+        assert_eq!(rendered.get("certificate"), payload.get("state_root"));
+        assert_eq!(rendered.get("anchor_id"), payload.get("anchor_id"));
+        for (verb, kind) in [("assure", "challenges"), ("report", "public")] {
+            let args = [verb, kind, "--issuer", "barrick", "--json"].map(str::to_owned);
+            let (related, code) = fmine_cli::run(&args, &ws);
+            assert_eq!(code, 0, "{related}");
+            let related = json::parse(related.as_bytes()).unwrap();
+            assert_eq!(rendered.get("certificate"), related.get("certificate"));
+            assert_eq!(rendered.get("anchor_id"), related.get("anchor_id"));
+        }
+        assert_eq!((report, 0), quote_assurance(&ws, false));
+
+        std::fs::write(
+            ws.join("docs").join(QUOTE_PDF),
+            b"same filename, other bytes",
+        )
+        .unwrap();
+        let (altered, code) = quote_assurance(&ws, false);
+        assert_eq!(code, 8, "{altered}");
+        assert!(altered.contains("FMINE-REF-505") && altered.contains(QUOTE_PDF));
+        std::fs::rename(
+            ws.join("docs").join(QUOTE_PDF),
+            ws.join("retained-altered.pdf"),
+        )
+        .unwrap();
+        let (missing, code) = quote_assurance(&ws, false);
+        assert_eq!(code, 5, "{missing}");
+        assert!(missing.contains("FMINE-REF-506") && missing.contains(QUOTE_PDF));
+        assert_eq!((bounded, 0), quote_assurance(&ws, true));
+    }
+
+    #[test]
+    fn fy2025_company_figures_refuse_mismatched_values_and_labels_or_pending_reads() {
+        for (tag, header, aisc, label, readers, reason) in [
+            (
+                "wrong_value",
+                SOLD_HEADER,
+                "1,235",
+                SOLD_LABEL,
+                READERS,
+                "figures differ",
+            ),
+            (
+                "produced_header",
+                "Gold produced (000s ozs attributable share)",
+                "1,234",
+                SOLD_LABEL,
+                READERS,
+                "workbook label",
+            ),
+            (
+                "filed_produced",
+                SOLD_HEADER,
+                "1,234",
+                "Ounces produced - attributable basis (koz)",
+                READERS,
+                "mismatched filed",
+            ),
+            (
+                "pending",
+                SOLD_HEADER,
+                "1,234",
+                SOLD_LABEL,
+                &["reader_a"][..],
+                "pending or conflicting",
+            ),
+        ] {
+            let ws = quotation_workspace(tag, header, aisc, label, readers);
+            let (refused, code) = quote_assurance(&ws, false);
+            assert_eq!(code, 3, "{tag}: {refused}");
+            assert!(
+                refused.contains("FMINE-REF-202") && refused.contains(reason),
+                "{tag}: {refused}"
+            );
+            assert!(!refused.contains("company_figures"));
+        }
+    }
+
     #[test]
     fn document_only_profile_verifies_transcriptions_and_refuses_workbook_assurance() {
         let issuer = "partner_document_fixture";

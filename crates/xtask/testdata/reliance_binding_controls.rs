@@ -18,14 +18,14 @@ fn synthetic_and_registered_bindings_keep_the_existing_envelope_and_sorted_claim
     let root = workspace();
     for issuer in [None, Some("synthetic")] {
         let p = prepare(&root, issuer, None).expect("prepared");
-        let report = match issuer {
+        let mut report = match issuer {
             None => fmine_public::run_synthetic_assurance(&[]).expect("synthetic"),
             Some(i) => {
                 let profile = fmine_public::load_issuer_profile(&root, i).expect("profile");
                 fmine_public::run_public_assurance(&profile, &root).expect("registered")
             }
         };
-        assert_eq!(p.envelope, crate::report_envelope(&report, None));
+        assert_eq!(p.envelope, crate::report_envelope(&mut report, None));
         assert_eq!(p.anchor, report.ledger_anchor);
         assert_eq!(p.lane, Lane::Synthetic);
         assert!(p.taint.is_public());
@@ -171,7 +171,7 @@ fn pdf_transcriptions_use_captured_registry_bytes_and_the_same_tie_engine() {
     std::fs::write(&path, &entries).expect("transcriptions");
     let first = prepare(&root, Some("synthetic"), None).expect("transcribed");
     let profile = fmine_public::load_issuer_profile(&root, "synthetic").expect("profile");
-    let report = fmine_public::run_public_assurance(&profile, &root).expect("same pipeline");
+    let mut report = fmine_public::run_public_assurance(&profile, &root).expect("same pipeline");
     assert!(
         report
             .transcriptions
@@ -180,7 +180,7 @@ fn pdf_transcriptions_use_captured_registry_bytes_and_the_same_tie_engine() {
             .tie
             .is_some()
     );
-    assert_eq!(first.envelope, crate::report_envelope(&report, None));
+    assert_eq!(first.envelope, crate::report_envelope(&mut report, None));
     let bounded = prepare(&root, Some("synthetic"), Some("2030Q1")).expect("bounded");
     std::fs::write(&path, entries.replace("token = \"10\"", "token = \"11\""))
         .expect("changed transcriptions");

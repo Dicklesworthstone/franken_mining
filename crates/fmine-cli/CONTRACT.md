@@ -439,7 +439,7 @@ The `fmine` CLI binary and command-execution library (`WP-06`, `BD-111`–`BD-11
     ratio. The held-out error uses the reported comparable actual. Selection, original scope and price
     normalization remain the submitter's declarations. The ratio has no calibration claim.
 - **LOC budget:** 73,000 planned / 73,000 ceiling
-- **Allowed Module Families:** `["cli", "envelope", "assure_report", "assure_replay", "citation_check", "claim_inspection", "compare", "cost", "doctor", "drill", "drill_qaqc", "drill_quality", "drill_monitor", "drill_censored", "drill_verify_index", "triage", "geo", "investment", "pit", "plan_certificate", "recon", "repair", "robot", "verb_catalog", "schedule", "lane_cutoff", "route_blend", "plant", "worksheet_input", "html", "decision", "capital", "capital_return", "packet", "guidance", "guidance_capacity", "track_record", "track_record_as_of", "track_record_binding", "track_record_clusters", "track_record_data", "track_record_price", "recovery", "lint", "lint_publicness", "lint_guidance", "lint_html", "lint_reserve", "mirror", "forecast", "spatial", "reliance", "reliance_binding", "reliance_explicit", "reserve", "issued", "tables", "screen_target", "stock_value", "waterfall"]`
+- **Allowed Module Families:** `["cli", "envelope", "assure_report", "assure_figures", "assure_replay", "citation_check", "claim_inspection", "compare", "cost", "doctor", "drill", "drill_qaqc", "drill_quality", "drill_monitor", "drill_censored", "drill_verify_index", "triage", "geo", "investment", "pit", "plan_certificate", "recon", "repair", "robot", "verb_catalog", "schedule", "lane_cutoff", "route_blend", "plant", "worksheet_input", "html", "decision", "capital", "capital_return", "packet", "guidance", "guidance_capacity", "track_record", "track_record_as_of", "track_record_binding", "track_record_clusters", "track_record_data", "track_record_price", "recovery", "lint", "lint_publicness", "lint_guidance", "lint_html", "lint_reserve", "mirror", "forecast", "spatial", "reliance", "reliance_binding", "reliance_explicit", "reserve", "issued", "tables", "screen_target", "stock_value", "waterfall"]`
 
 - DESIGN (BD-225, plan §§17.8/22.3/23.4): `decide production --manifest <comparison.toml>`
   compares two to sixteen complete source-bound production/valuation alternatives plus one common
@@ -1948,6 +1948,15 @@ withdrawal and replacement, refused current reuse, stale heads, wrong keys, tamp
 and a FIFO that must refuse before it can hold a journal lock indefinitely.
 
 ## 3. Outputs
+
+- DESIGN (BD-330.S1): unbounded Barrick assurance emits the FY2025 company gold AISC and attributable
+  ounces sold when the local registry supplies two agreeing readings for both
+  `fy2025_company_gold_aisc` and `fy2025_company_gold_sold`. Both entries select the checked FY2025 MD&A PDF
+  p. 60 and its annual column. The filed amounts must match the keyed `Total Gold` workbook displayed amounts
+  at `YTD!G22` and `YTD!D22`, with their original labels. Incomplete or conflicting readings refuse the pair.
+  The `M0FQ` v1 root binds the original workbook root and the emitted `company_figures` JSON.
+  Assurance, replay, issuance, public reports and challenge exports share this binding. Bounded reports omit document readings.
+
 ### `FMT-ENV-1` envelope, authority, epistemics & representation
 - Every JSON invocation prints exactly one `FMT-ENV-1` envelope on stdout, a usage error included (`BD-329.S3`).
   Markdown wraps that envelope in a JSON fence, except successful challenge exports, which render the cited
