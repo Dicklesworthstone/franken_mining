@@ -1109,30 +1109,24 @@ fn escape_xml(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
-/// Parses an Excel cell reference such as `"N14"` or `"AA102"` into 1-based `(row, col)`.
+/// Parses a literal worksheet cell address such as `"N14"` into 1-based `(row, col)`.
+/// Formula syntax and aliases are outside the worksheet address space.
 #[must_use]
 pub fn parse_a1_ref(cell_ref: &str) -> Option<(u32, u32)> {
-    let mut col: u32 = 0;
-    let mut row: u32 = 0;
-    let mut in_digits = false;
-    for b in cell_ref.bytes() {
-        if b == b'$' {
-            continue;
-        }
-        if b.is_ascii_uppercase() && !in_digits {
-            col = col.checked_mul(26)?.checked_add(u32::from(b - b'A' + 1))?;
-        } else if b.is_ascii_digit() {
-            in_digits = true;
-            row = row.checked_mul(10)?.checked_add(u32::from(b - b'0'))?;
-        } else {
-            return None;
-        }
+    let letters = cell_ref.bytes().take_while(u8::is_ascii_uppercase).count();
+    let (col, row) = cell_ref.split_at(letters);
+    if !(1..=3).contains(&letters)
+        || row.len() > 7
+        || row.starts_with('0')
+        || !row.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
     }
-    if col == 0 || row == 0 {
-        None
-    } else {
-        Some((row, col))
-    }
+    let row: u32 = row.parse().ok()?;
+    let col = col
+        .bytes()
+        .fold(0, |index, byte| index * 26 + u32::from(byte - b'A' + 1));
+    (row <= 1_048_576 && col <= 16_384).then_some((row, col))
 }
 
 pub(crate) fn iter_xml_start_tags<'a>(xml: &'a str, tag_name: &'a str) -> Vec<&'a str> {

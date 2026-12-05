@@ -20,6 +20,8 @@ per resolved ZIP part, across both visible and hidden sheets. Duplicate relation
 missing sheet names and external sheet targets refuse extraction. A workbook with no relationship part may use
 the legacy positional sheet ordering. A present relationship part must resolve every declared sheet.
 An unclosed worksheet cell or a repeated cell attribute refuses the sheet with its cell locator or ordinal.
+DESIGN (bd-2zbf): Worksheet and citation readers accept only literal uppercase A1 addresses from `A1`
+through `XFD1048576`, so an address with padded digits or formula markers cannot resolve at another coordinate.
 Closing-tag whitespace and a quoted `>` in an opening tag preserve the original cell boundaries.
 Inline and shared rich strings preserve visible runs and their whitespace in order. Phonetic runs
 are excluded from the label. An unclosed text run refuses extraction at the cell or shared-string index.

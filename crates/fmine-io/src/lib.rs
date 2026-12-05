@@ -949,6 +949,32 @@ mod tests {
 
     const STYLES: &str = r##"<styleSheet><numFmts count="1"><numFmt numFmtId="164" formatCode="#,##0.0&quot;x&quot;"/></numFmts><cellXfs count="3"><xf numFmtId="0"/><xf numFmtId="164"/><xf numFmtId="4"/></cellXfs></styleSheet>"##;
 
+    #[test]
+    fn test_workbook_requires_literal_in_bounds_cell_addresses() {
+        for address in ["A01", "$A$1", "A$$1", "A1$", "XFE1", "A1048577"] {
+            let rows = format!(r#"<row><c r="{address}"><v>42</v></c></row>"#);
+            let err = Workbook::from_bytes("bad-address.xlsx", &styled_workbook(None, &rows))
+                .expect_err("invalid address must refuse workbook ingestion");
+            assert!(
+                matches!(&err, IoError::Xml(message) if message == "S cell 1: no usable cell reference"),
+                "{address}: {err}"
+            );
+            assert_eq!(xlsx::parse_a1_ref(address), None, "citation {address}");
+        }
+
+        let rows = r#"<row r="1"><c r="A1"><v>0</v></c></row><row r="1048576"><c r="XFD1048576"><v>42</v></c></row>"#;
+        let workbook = Workbook::from_bytes("grid-edges.xlsx", &styled_workbook(None, rows))
+            .expect("both grid corners are valid");
+        let sheet = workbook.sheet("S").expect("fixture worksheet");
+        for (address, row, col, value) in [("A1", 1, 1, "0"), ("XFD1048576", 1048576, 16384, "42")]
+        {
+            assert_eq!(xlsx::parse_a1_ref(address), Some((row, col)));
+            let cell = sheet.cell(row, col).expect("physical address is present");
+            assert_eq!(cell.cell_ref, address);
+            assert_eq!(cell.number_text.as_deref(), Some(value));
+        }
+    }
+
     /// bd-jg43.1 end to end: each cell's `s` resolves through cellXfs; a cell without `s` uses xf 0; an index
     /// past cellXfs stays a bad index; the census counts non-integers on the stored text.
     #[test]
