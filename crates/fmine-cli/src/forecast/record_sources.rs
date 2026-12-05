@@ -421,7 +421,7 @@ impl Inventory {
                         .unwrap_or(&error.locator);
                     let locator = format!("{}:{relative}", source.file_name);
                     let raw = relative
-                        .split_once('!')
+                        .rsplit_once('!')
                         .and_then(|(sheet, cell)| {
                             source
                                 .workbook

@@ -1602,7 +1602,7 @@ fn reconstruction_operands(
         out.push(operand_in(sources, file, sheet, cell, role));
     };
     if let ExplanationBasis::Stated { doc, locator, .. } = &rec.basis
-        && let Some((sheet, cell)) = locator.split_once('!')
+        && let Some((sheet, cell)) = locator.rsplit_once('!')
     {
         add(doc, sheet, cell, OperandRole::LabelCheck);
     }
@@ -1650,7 +1650,7 @@ fn try_reconstruction(
     } = &rec.basis
     {
         // A stated rule counts only while the issuer's text still says it (BD-331.S2).
-        let quote = locator.split_once('!').and_then(|(sheet, cell)| {
+        let quote = locator.rsplit_once('!').and_then(|(sheet, cell)| {
             let ws = sources
                 .iter()
                 .find(|s| s.file_name == *doc)?

@@ -641,6 +641,12 @@ fn capex_candidate_freezes_scores_exact_scopes_and_keeps_changed_ownership_unres
         sheet.cells.iter_mut().find(|(id, _)| id == "B2").unwrap().1 =
             MinimalCell::Text("Site A (50%)".into());
     }
+    let raw_header = "For the three months ended December 31,";
+    future.push(MinimalSheet {
+        name: "Minestats!Notes".into(),
+        hidden: false,
+        cells: vec![("A1".into(), MinimalCell::Text(raw_header.into()))],
+    });
     let changed_bytes = build_minimal_xlsx(&future);
     fs::write(root.join("corpus/Q4.xlsx"), &changed_bytes).unwrap();
     let registry_path = root.join("registries/sources/synthetic.toml");
@@ -663,6 +669,18 @@ fn capex_candidate_freezes_scores_exact_scopes_and_keeps_changed_ownership_unres
     .unwrap();
     let (changed, exit) = run(&root, AS_OF, "tsa/ca.pem", "json");
     assert_eq!(exit, 0, "{changed}");
+    let diagnostic = changed
+        .split_once("\"role\":\"reader_refusal\",\"locator\":\"Q4.xlsx:Minestats!Notes!A1\"")
+        .expect("exact refused cell locator")
+        .1
+        .split('}')
+        .next()
+        .unwrap();
+    assert!(
+        diagnostic.contains(&format!("\"raw\":\"{raw_header}\"")),
+        "{diagnostic}"
+    );
+    assert!(diagnostic.contains("\"claim_id\":null"));
     for target in ["production", "unit_cost"] {
         let item = member(&changed, "Site A", target);
         assert!(item.contains("\"forecast_score\":null"), "{item}");

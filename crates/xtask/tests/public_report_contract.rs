@@ -1101,6 +1101,76 @@ mod tests {
         }
     }
 
+    #[test]
+    fn stated_reconstruction_reads_and_retains_the_exact_quote_tab() {
+        let mut profile = synthetic::synthetic_profile();
+        let file = "Synthetic:quotes.xlsx";
+        let sheet = "Cost!Notes";
+        let at = format!("{file}:{sheet}!A1");
+        let basis = &mut profile
+            .reconstructions
+            .iter_mut()
+            .find(|rec| rec.evidence_id == "SYNTHETIC-STATED")
+            .expect("stated reconstruction")
+            .basis;
+        let ExplanationBasis::Stated { doc, locator, .. } = basis else {
+            panic!("expected a stated reconstruction");
+        };
+        *doc = file.into();
+        *locator = format!("{sheet}!A1");
+
+        for (quote, expected) in [
+            (
+                "i. Site J's all-in sustaining costs per ounce include Site G's capital.",
+                "ii",
+            ),
+            (
+                "i. Site J's all-in sustaining costs per ounce exclude Site G's capital.",
+                "iv",
+            ),
+        ] {
+            let mut files = synthetic::synthetic_workbooks(&[]);
+            files.push((
+                file,
+                SourceKind::MineStats,
+                "2029Q4",
+                fmine_io::xlsx::build_minimal_xlsx(&[fmine_io::xlsx::MinimalSheet {
+                    name: sheet.into(),
+                    hidden: false,
+                    cells: vec![("A1".into(), MinimalCell::Text(quote.into()))],
+                }]),
+            ));
+            let report = assess(
+                &profile,
+                Lane::Synthetic,
+                load_synthetic(files).expect("workbooks"),
+            );
+            let instance = report
+                .instances
+                .iter()
+                .find(|i| i.cell == "M16" && i.family == IdentityFamily::AiscPerOunce)
+                .expect("stated identity");
+            assert_eq!(instance.state.code(), expected, "{:?}", instance.state);
+            assert!(instance.operands.iter().any(|operand| {
+                fmine_public::citation::locator(operand) == at
+                    && operand.role == OperandRole::LabelCheck
+                    && operand.value == OperandValue::Token(quote.into())
+            }));
+            if expected == "iv" {
+                assert!(matches!(
+                    &instance.state,
+                    IdentityState::Undecidable {
+                        why: Undecided::ReconstructionNotApplied {
+                            check: ReconstructionCheck::QuoteMismatch { at: actual, found, .. },
+                            ..
+                        },
+                        ..
+                    } if actual == &at && found == quote
+                ));
+            }
+        }
+    }
+
     /// BD-331.S2: an unregistered (subject, family) names its family's default; a registered row replaces it;
     /// a stated-share miss names the share rule's fact.
     #[test]

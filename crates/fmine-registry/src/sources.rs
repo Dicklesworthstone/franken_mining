@@ -1221,6 +1221,7 @@ pub fn parse_sources_registry(text: &str) -> Result<SourcesRegistry, SourcesErro
     }
 
     let mut reconstructions = Vec::new();
+    let mut reconstruction_keys = BTreeSet::new();
     let mut used_sets = BTreeSet::new();
     for row in doc.rows_of("reconstruction") {
         let f = Fields::of_row(row);
@@ -1287,6 +1288,7 @@ pub fn parse_sources_registry(text: &str) -> Result<SourcesRegistry, SourcesErro
             }
         };
         let (table_file, table_line) = f.string("table_file")?;
+        let (sheet, _) = f.string("sheet")?;
         let (component_file, component_line) = f.string("component_file")?;
         let (subject, subject_line) = f.string("subject")?;
         let (family, family_line) = f.string("family")?;
@@ -1314,6 +1316,19 @@ pub fn parse_sources_registry(text: &str) -> Result<SourcesRegistry, SourcesErro
                 ),
             );
         }
+        if !reconstruction_keys.insert((
+            table_file.clone(),
+            sheet.clone(),
+            subject.clone(),
+            family.clone(),
+        )) {
+            return fail(
+                row.line,
+                format!(
+                    "duplicate [[reconstruction]] for {table_file:?} sheet {sheet:?}, subject {subject:?}, family {family:?}"
+                ),
+            );
+        }
         let Some((_, checks)) = label_sets.iter().find(|(s, _)| *s == set) else {
             return fail(
                 set_line,
@@ -1324,7 +1339,7 @@ pub fn parse_sources_registry(text: &str) -> Result<SourcesRegistry, SourcesErro
         reconstructions.push(ReconstructionRow {
             evidence_id: f.string("evidence_id")?.0,
             table_file,
-            sheet: f.string("sheet")?.0,
+            sheet,
             subject,
             family,
             component_file,
@@ -2165,7 +2180,29 @@ mod tests {
                 quote_prefix: "Includes".into()
             }
         );
+        let duplicate = recon
+            .split_once("\n[[label_check]]")
+            .expect("reconstruction followed by label check")
+            .0
+            .replace("evidence_id = \"E1\"", "evidence_id = \"E2\"")
+            .replace("component_cell = \"B2\"", "component_cell = \"B3\"");
+        let distinct = duplicate.replace("sheet = \"Q1\"", "sheet = \"Q2\"");
+        assert_eq!(
+            parse(&format!("{recon}{distinct}"))
+                .expect("distinct reconstruction selectors")
+                .reconstructions
+                .len(),
+            2
+        );
         for (bad, why) in [
+            (
+                format!("{stated}{duplicate}"),
+                "duplicate [[reconstruction]]",
+            ),
+            (
+                format!("{duplicate}{stated}"),
+                "duplicate [[reconstruction]]",
+            ),
             (
                 recon.replace("basis = \"reconstructed\"\n", ""),
                 "has no basis",
