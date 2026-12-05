@@ -3043,8 +3043,22 @@ fn footing_state(
     if !operands.iter().all(|&r| int_or_place(v(r))) {
         return (undisplayable_state(&operands, v, format_at), Calc::None);
     }
-    let sum: i64 = lines.iter().map(|&r| line_value(v(r))).sum();
     let printed = line_value(v(total));
+    let refused = IdentityState::Refused {
+        reason: RefusedReason::KernelIndeterminate,
+    };
+    // DESIGN (BD-329.S1): the worksheet's row bound makes an i128 sum exact for i64 lines.
+    // The cited footing representation requires both the final sum and the signed residual to fit i64.
+    let sum = lines
+        .iter()
+        .map(|&r| i128::from(line_value(v(r))))
+        .sum::<i128>();
+    let Ok(sum) = i64::try_from(sum) else {
+        return (refused, Calc::None);
+    };
+    let Some(expected_residual) = printed.checked_sub(sum) else {
+        return (refused, Calc::None);
+    };
     let alt_lines = if family == IdentityFamily::TccFooting {
         block1
     } else {
@@ -3072,9 +3086,6 @@ fn footing_state(
         tcc.2 = block1.iter().filter(|&&r| printed_number(v(r))).count() as i64;
     }
     let total_cell = cell_ref(total);
-    let refused = IdentityState::Refused {
-        reason: RefusedReason::KernelIndeterminate,
-    };
     let decided = (
         footing_decision(
             (&total_cell, printed),
@@ -3102,7 +3113,7 @@ fn footing_state(
     let xf::Certificate::Residual { residual, .. } = certificate else {
         return (refused, calc);
     };
-    let Some(residual) = whole(residual) else {
+    let Some(residual) = whole(residual).filter(|&r| r == expected_residual) else {
         return (refused, calc);
     };
     // Flipping the sign of a line x moves the sum by −2x, so a single flip closes the footing when −2x = residual.
@@ -3115,7 +3126,7 @@ fn footing_state(
         .map(|&r| cell_ref(r));
     let state = IdentityState::IssuerDiscrepancy(FootingCertificate {
         printed,
-        component_sum: printed - residual,
+        component_sum: sum,
         residual,
         total_cell,
         line_cells: lines.iter().map(|&r| cell_ref(r)).collect(),

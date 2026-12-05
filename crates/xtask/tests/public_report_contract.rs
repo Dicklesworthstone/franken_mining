@@ -2347,6 +2347,88 @@ mod tests {
         assert_eq!(records.matches("{\"at\":").count(), 55);
     }
 
+    #[test]
+    fn wide_workbook_footing_refuses_unrepresentable_sum_and_residual() {
+        let mut cells = vec![
+            ("B2".into(), MinimalCell::Text("Site A".into())),
+            ("C2".into(), MinimalCell::Text("Site B".into())),
+        ];
+        // INFERENCE. The B sum is 1025 × 9e15, above i64::MAX. The C sum is
+        // −1024 × 9e15, within i64, but its residual against the printed 9e15 is 1025 × 9e15.
+        let whole = |raw: &str| MinimalCell::Styled {
+            raw: raw.into(),
+            xf: 1,
+        };
+        for row in 5..1030 {
+            let label = if row == 5 {
+                "Cost of sales applicable to gold production".into()
+            } else {
+                format!("Cost line {row}")
+            };
+            cells.push((format!("A{row}"), MinimalCell::Text(label)));
+            cells.push((format!("B{row}"), whole("9000000000000000")));
+            cells.push((
+                format!("C{row}"),
+                whole(if row == 1029 {
+                    "0"
+                } else {
+                    "-9000000000000000"
+                }),
+            ));
+        }
+        for (address, label) in [
+            ("A1030", "Total cash costs"),
+            ("A1031", "All-in sustaining costs"),
+            ("A1032", "Ounces sold"),
+            ("A1033", "Cost of sales per ounce"),
+            ("A1034", "Total cash costs per ounce"),
+            ("A1035", "All-in sustaining costs per ounce"),
+        ] {
+            cells.push((address.into(), MinimalCell::Text(label.into())));
+        }
+        cells.push(("B1030".into(), whole("1")));
+        cells.push(("C1030".into(), whole("9000000000000000")));
+        let bytes = fmine_io::xlsx::build_minimal_xlsx_styled(
+            &[fmine_io::xlsx::MinimalSheet {
+                name: synthetic::SYNTHETIC_TABLE_SHEET.into(),
+                hidden: false,
+                cells,
+            }],
+            Some(&synthetic::synthetic_aisc_styles()),
+        );
+        let sources = load_synthetic(vec![(
+            synthetic::SYNTHETIC_AISC_FILE,
+            SourceKind::AiscReconciliation,
+            "2030Q1",
+            bytes,
+        )])
+        .expect("wide worksheet parses");
+        let report = assess(&synthetic::synthetic_profile(), Lane::Synthetic, sources);
+        fmine_public::citation::validate_report(&report).expect("all operands remain bound");
+        for address in ["B1030", "C1030"] {
+            let row = report
+                .instances
+                .iter()
+                .find(|row| row.cell == address)
+                .expect("footing row");
+            assert_eq!(
+                row.state,
+                IdentityState::Refused {
+                    reason: RefusedReason::KernelIndeterminate
+                }
+            );
+            assert_eq!(row.calc, Calc::None);
+            assert_eq!(
+                row.operands
+                    .iter()
+                    .filter(|op| op.role == OperandRole::Line)
+                    .count(),
+                1025
+            );
+            assert!(fmine_public::citation::derived(row).is_empty());
+        }
+    }
+
     /// BD-331.S2: hidden sheets are parsed into `hidden_sheets` and leave the census and its digest unchanged.
     #[test]
     fn test_hidden_sheet_parsed_not_censused() {

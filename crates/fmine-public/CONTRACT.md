@@ -755,6 +755,8 @@ The public lane of M0 (`fmine assure public`).
   rate's r, n, k and q, as the ledger read them. `citation` renders them in the payload, and the root binds the
   operands they come from. `OperandRole::Counted` marks lines read only for their count: rate lines, and block 1
   under the AISC footing.
+  DESIGN (BD-329.S1): if the exact component sum or signed residual lies outside the cited integer range, the
+  footing is refused as `exact_kernel_indeterminate` and retains its source operands.
 - `citation::{Cited, RULES, RULES_VERSION, extracted, derived, cited_json, locator}` (bd-sjrh.1 part 3): the
   cited numbers of an instance.
   - **Extracted:** each operand is `{"role","v"|"token"|"blank"|"unrounded","at","sha256"}`.
