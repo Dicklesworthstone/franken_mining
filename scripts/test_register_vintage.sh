@@ -571,6 +571,12 @@ if not through and case in ("table_match", "table_wrong_reason", "table_extra_fi
 if not through and case in ("unexpected_refusal_clean", "table_extra_file"):
     file = prior["file"] if case == "table_extra_file" else "Barrick_Q3_2026_AISC.xlsx"
     ledger["table_refusals"].append(dict(file=file, sheet="S", reason="no 'Ounces sold' row"))
+if through and case == "historical_table_omitted":
+    table_refusals.clear()
+if through and case == "historical_table_wrong_reason":
+    table_refusals[0]["reason"] = "no 'Ounces sold' row"
+if through and case == "historical_table_future_source":
+    table_refusals.append(dict(file="Barrick_Q3_2026_AISC.xlsx", sheet="Q3 2026", reason="no 'Ounces sold' row"))
 if not through and case == "omitted_exception":
     ledger["exceptions"] = []
 if not through and case == "wrong_exception_state":
@@ -691,7 +697,7 @@ table_refusal_scopes() {
   python3 -IB - "$here" <<'PY'
 import contextlib, io, sys
 sys.path.insert(0, sys.argv[1])
-from register_vintage import table_refusal_coverage
+from register_vintage import sealed_population, table_refusal_coverage
 
 first = {"file": "one.xlsx", "sheet": "Q1", "reason": "missing label"}
 extra = {"file": "two.xlsx", "sheet": "Q2", "reason": "missing header"}
@@ -709,6 +715,21 @@ with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.St
         assert failure.code == 1
     else:
         raise AssertionError("a partial workbook list cannot claim complete coverage")
+
+    registry = [dict(file=name, sha256=digest * 64, quarter=quarter, kind="aisc_reconciliation")
+                for name, digest, quarter in [(scope[0], "a", "2026Q1"), (scope[1], "b", "2026Q2")]]
+    baseline = {"files": scope, "ledger": {}, "source_sha256": {r["file"]: r["sha256"] for r in registry}}
+    new_source = {"file": scope[1], "sha256": "b" * 64}
+    for invalid in (dict(aisc_table_refusal_files=None, aisc_table_refusals=[]),
+                    dict(aisc_table_refusal_files=scope[:1], aisc_table_refusals=[]),
+                    dict(aisc_table_refusal_files=scope)):
+        try:
+            sealed_population([new_source, dict(baseline, **invalid)], registry, "2026Q1")
+        except SystemExit as failure:
+            assert failure.code == 1
+        else:
+            raise AssertionError("invalid modern refusal metadata must fail preflight")
+    sealed_population([new_source, baseline], registry, "2026Q1")
 PY
 }
 check table_refusal_scope_is_explicit 'complete, partial and unknown coverage are distinct' table_refusal_scopes
@@ -721,6 +742,22 @@ for scenario in table_missing table_wrong_reason unexpected_refusal_clean table_
   check "$scenario" "exit $code: $err" wrong_table_refusal
 done
 
+historical_table_refusal_disagrees() {
+  [[ $code -eq 1 && "$err" == *"historical AISC table refusals disagree"* &&
+    "$out" == *'"aisc_table_refusal_coverage_equal":true'* &&
+    "$out" == *'"historical_aisc_table_refusal_coverage_equal":false'* ]]
+}
+for scenario in historical_table_omitted historical_table_wrong_reason; do
+  rehearse "$scenario"
+  check "$scenario" "exit $code: $err" historical_table_refusal_disagrees
+done
+
+rehearse historical_table_future_source
+historical_table_source_is_bounded() {
+  [[ $code -eq 1 && "$err" == *"invalid through AISC table refusal record"* && "$out" != *'"stage":"diff"'* ]]
+}
+check historical_table_future_source_refused "exit $code: $err" historical_table_source_is_bounded
+
 rehearse positive
 matching_receipts() {
   [[ $code -eq 0 && "$out" == *'"stage":"diff"'*'"census_equal":true,"source_bytes_equal":true'* &&
@@ -729,6 +766,7 @@ matching_receipts() {
     "$out" == *'"stage":"diff"'*"\"binary_sha256\":\"$(digest "$receipt")\""* &&
     "$out" == *'"expected":5,"observed":5,"equal":true'* &&
     "$out" == *'"aisc_table_refusal_coverage_equal":true,"aisc_table_refusal_scope":"all_workbooks"'* &&
+    "$out" == *'"historical_aisc_table_refusal_coverage_equal":true,"historical_aisc_table_refusal_scope":"all_workbooks"'* &&
     "$out" == *'"aisc_identity_population_equal":true'* ]]
 }
 check matching_receipts_accepted "exit $code: $err" matching_receipts
