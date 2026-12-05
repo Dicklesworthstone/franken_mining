@@ -156,7 +156,9 @@ the files existed (bd-s9j3; GATE-BULL-01's blind-layout clause). Barrick's Quart
    both ordered starts after the seal, the exact registry and receipt bytes, and integer exit codes of zero.
    Historical logs without these bindings report the missing checks as `null`. A child failure or disagreement
    in the workbook hashes or census returns nonzero. The expanded run and sealed census must
-   match every registered workbook by name and SHA-256. Every addition needs a sealed per-file census.
+   match every registered workbook by name and SHA-256. Both runs must match the sealed extraction census
+   for each historical workbook. The expanded run also checks the sealed per-file census for every addition.
+   Archived seals without historical extraction counts and digests report `historical_census_equal` as `null`.
    For each new AISC workbook, the replay lists missing, extra and duplicate identities by sheet, cell and
    family. Any identity population mismatch returns nonzero, even when the total counts agree. A complete
    matching population reports `aisc_identity_population_equal: true`. Each coverage record names its `scope`.

@@ -23,6 +23,10 @@ from collections import Counter
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "oracle"))
 FILING_FIELDS = ("filing_pdf_url", "filing_pdf_sha256", "filing_page", "filing_accession")
+CENSUS_COUNTS = {
+    "visible": "visible_sheets", "hidden": "hidden_sheets", "numeric": "numeric_cells",
+    "placeholder": "placeholder_cells", "error": "formula_error_cells", "text": "text_cells",
+}
 # FACT (scripts/oracle/census2.py, fmine-public/aisc): equivalent independent and product family names.
 AISC_FAMILIES = {
     "TCC": "tcc_footing", "AISC": "aisc_footing", "COS/oz": "cos_per_oz",
@@ -244,15 +248,16 @@ def cmd_oracle(ws, dir_):
     with open(out, "w", encoding="utf-8") as h:
         for name, digest in digests.items():
             o = fidelity.read(os.path.join(corpus, name))
-            h.write(json.dumps({"file": name, "sha256": digest, "visible": o["visible"], "hidden": o["hidden"],
-                                "numeric": o["numeric"], "placeholder": o["placeholder"], "error": o["error"],
-                                "text": o["text"], "digest": o["digest"],
+            h.write(json.dumps({"file": name, "sha256": digest, **o,
                                 "aisc_identities": sorted((sheet, workbook_column(cell), family)
                                                           for sheet, cell, family in identities[name]),
                                 "aisc_identity_cells": sorted(identities[name]),
                                 "instances": sum(1 for x in res if x[0] == name)}, separators=(",", ":")) + "\n")
         ledger = {"ledger": dict(sorted(counts.items())), "instances": len(res),
                   "files": sorted(os.listdir(corpus)), "source_sha256": dict(sorted(source_sha256.items()))}
+        ledger["historical_census"] = {
+            name: fidelity.read(os.path.join(corpus, name)) for name in sorted(source_sha256.keys() - digests.keys())
+        }
         ledger["aisc_table_refusal_files"] = sorted(aisc_sheets)
         ledger["aisc_table_refusals"] = table_refusals
         h.write(json.dumps(ledger, separators=(",", ":")) + "\n")
@@ -299,6 +304,16 @@ def sealed_population(oracle, registered, bound):
     added = sorted((r["file"], r["sha256"]) for r in registered if r["quarter"] > bound)
     if added != sorted((o["file"], o["sha256"]) for o in sealed_files):
         refuse("the sealed new workbook population does not match the registry after " + bound, 1)
+    if "historical_census" in ledger:
+        historical = {r["file"] for r in registered if r["quarter"] <= bound}
+        census = ledger["historical_census"]
+        if not isinstance(census, dict) or census.keys() != historical:
+            refuse("sealed historical extraction census population does not match the registry", 1)
+        for name, row in census.items():
+            if (not isinstance(row, dict)
+                    or any(type(row.get(key)) is not int or row[key] < 0 for key in CENSUS_COUNTS)
+                    or not isinstance(row.get("digest"), str) or not re.fullmatch(r"[0-9a-f]{64}", row["digest"])):
+                refuse(f"invalid sealed historical extraction census for {name}", 1)
     if "aisc_table_refusal_files" in ledger:
         aisc_files = sorted(r["file"] for r in registered if r["kind"] == "aisc_reconciliation")
         if ledger["aisc_table_refusal_files"] != aisc_files:
@@ -711,6 +726,12 @@ def visible_identity_details(payload, aisc_digests, mode):
     return exceptions, refusals
 
 
+def census_matches(expected, source):
+    return (source is not None and source.get("numeric_digest") == expected["digest"]
+            and all(type(source.get(field)) is int and source[field] == expected[key]
+                    for key, field in CENSUS_COUNTS.items()))
+
+
 def cmd_diff(ws, dir_, bound, expected_binary_sha=None):
     log = jsonl(os.path.join(dir_, "log.jsonl"))
     seal, oracle = sealed(dir_, log)
@@ -761,15 +782,21 @@ def cmd_diff(ws, dir_, bound, expected_binary_sha=None):
     for o in sorted(sealed_files, key=lambda o: o["file"]):
         name = o["file"]
         s = sources.get(name)
-        got = None if s is None else [s["visible_sheets"], s["hidden_sheets"], s["numeric_cells"],
-                                      s["placeholder_cells"], s["formula_error_cells"], s["text_cells"],
-                                      s["numeric_digest"]]
-        want = [o["visible"], o["hidden"], o["numeric"], o["placeholder"], o["error"], o["text"], o["digest"]]
-        equal = got == want
+        equal = census_matches(o, s)
         same_bytes = s is not None and bool(o.get("sha256")) and s.get("sha256") == o["sha256"]
         census_equal = census_equal and equal
         source_bytes_equal = source_bytes_equal and same_bytes
         line(stage="census", file=name, registered=s is not None, equal=equal, source_bytes_equal=same_bytes)
+    historical_census = oracle_ledger.get("historical_census")
+    historical_census_equal = None
+    if historical_census is not None:
+        prior_sources = {s["file"]: s for s in prior["sources"]}
+        historical_census_equal = True
+        for name, expected in sorted(historical_census.items()):
+            through_equal = census_matches(expected, prior_sources.get(name))
+            all_equal = census_matches(expected, sources.get(name))
+            line(stage="historical_census", file=name, through_equal=through_equal, all_equal=all_equal)
+            historical_census_equal = historical_census_equal and through_equal and all_equal
     historic_files = {row["file"] for row in registered if row["kind"] == "aisc_reconciliation" and row["quarter"] <= bound}
     aisc_digests = {row["file"]: row["sha256"] for row in registered if row["kind"] == "aisc_reconciliation"}
     historical_keys = identity_keys(prior, historic_files, "historical")
@@ -810,6 +837,7 @@ def cmd_diff(ws, dir_, bound, expected_binary_sha=None):
             line(stage=k, item=item)
     line(stage="diff", bound=bound, root_all=pay["all"]["state_root"], root_through=pay["through"]["state_root"],
          census_equal=census_equal, source_bytes_equal=source_bytes_equal,
+         historical_census_equal=historical_census_equal,
          aisc_identity_population_equal=coverage_equal,
          aisc_table_refusal_coverage_equal=table_refusals_equal,
          aisc_table_refusal_scope=table_refusal_scope,
@@ -841,6 +869,8 @@ def cmd_diff(ws, dir_, bound, expected_binary_sha=None):
         refuse("the expanded workbook population does not match the registry", 1)
     if not pin_equal:
         refuse(f"the historical assurance root or anchor changed through {bound}", 1)
+    if historical_census_equal is False:
+        refuse("the fmine runs disagree with the sealed historical workbook extraction census", 1)
     release_comparisons(pay["all"], registered, bound)
 
 

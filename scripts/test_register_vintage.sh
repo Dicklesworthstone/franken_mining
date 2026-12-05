@@ -12,6 +12,7 @@
 # - --run with the recorded binary runs it after the seal and refuses its output when it has no payload (exit 1).
 # - --run retains the prior bound's registered bytes, pinned root and anchor across a new quarter.
 # - --run checks the complete expanded receipt and sealed census populations.
+# - --run checks both historical extraction receipts against the sealed copy of each prior workbook.
 # - --run compares sealed AISC identity cells with multiplicity, including equal-count row and column shifts.
 # - --run prints the new release's cited comparisons and refuses claims from another workbook or vintage.
 # - sealing refuses changed historical workbook bytes.
@@ -473,6 +474,7 @@ cp "$alternate_aisc" "$ws_stale/corpus/Barrick_Q2_2026_AISC.xlsx"
 receipt="$scratch/receipt-fmine"
 cat >"$receipt" <<'PY'
 #!/usr/bin/env python3
+import hashlib
 import json
 import os
 import pathlib
@@ -501,6 +503,19 @@ if case == "wrong_hash":
 if case == "wrong_census":
     sources[0]["numeric_cells"] += 1
 prior = {k: registered[0][k] for k in ("file", "sha256")}
+# The historical fixture contains only Q2 2026!A1 = 3.
+prior.update(visible_sheets=1, hidden_sheets=0, numeric_cells=1, placeholder_cells=0,
+             formula_error_cells=0, text_cells=0,
+             numeric_digest=hashlib.sha256(b"Q2 2026\tA1\t3\n").hexdigest())
+if through and case == "historical_bounded_count":
+    prior["numeric_cells"] = 2
+if not through and case == "historical_expanded_digest":
+    prior["numeric_digest"] = "d" * 64
+if case == "historical_shared_error":
+    prior["text_cells"] = 2
+    prior["numeric_digest"] = "d" * 64
+if through and case == "historical_boolean_count":
+    prior["numeric_cells"] = True
 if case == "unsealed_new":
     sources.append({k: registered[-1][k] for k in ("file", "sha256")})
 sources = [prior] if through else [prior, *sources]
@@ -758,9 +773,24 @@ historical_table_source_is_bounded() {
 }
 check historical_table_future_source_refused "exit $code: $err" historical_table_source_is_bounded
 
+historical_census_disagrees() {
+  [[ $code -eq 1 && "$err" == *"historical workbook extraction census"* &&
+    "$out" == *'"stage":"historical_census","file":"Barrick_Q2_2026_AISC.xlsx","through_equal":'"$1"',"all_equal":'"$2"* &&
+    "$out" == *'"historical_census_equal":false'* ]]
+}
+rehearse historical_bounded_count
+check wrong_historical_bounded_count_refused "exit $code: $err" historical_census_disagrees false true
+rehearse historical_expanded_digest
+check wrong_historical_expanded_digest_refused "exit $code: $err" historical_census_disagrees true false
+rehearse historical_shared_error
+check shared_historical_census_error_refused "exit $code: $err" historical_census_disagrees false false
+rehearse historical_boolean_count
+check boolean_historical_count_refused "exit $code: $err" historical_census_disagrees false true
+
 rehearse positive
 matching_receipts() {
   [[ $code -eq 0 && "$out" == *'"stage":"diff"'*'"census_equal":true,"source_bytes_equal":true'* &&
+    "$out" == *'"historical_census_equal":true'* &&
     "$out" == *'"historical_pin_equal":true'* && "$out" == *'"receipt_bytes_equal":true'* &&
     "$out" == *'"registry_bytes_equal":true'* &&
     "$out" == *'"stage":"diff"'*"\"binary_sha256\":\"$(digest "$receipt")\""* &&
@@ -771,6 +801,31 @@ matching_receipts() {
 }
 check matching_receipts_accepted "exit $code: $err" matching_receipts
 dir_ok="$ws1/corpus_of_input_docs/incoming/case-positive"
+
+historical_census_preflight() {
+  python3 -IB - "$here" "$ws1" "$dir_ok" <<'PY'
+import pathlib, sys
+sys.path.insert(0, sys.argv[1])
+from register_vintage import jsonl, registry, sealed_population
+
+_, rows, _ = registry(sys.argv[2])
+oracle = jsonl(pathlib.Path(sys.argv[3]) / "oracle.jsonl")
+ledger = oracle[-1]
+name = "Barrick_Q2_2026_AISC.xlsx"
+prior = ledger["historical_census"][name]
+assert set(ledger["historical_census"]) == {name}, ledger
+assert prior["numeric"] == 1, prior
+for bad in (None, {}, {name: prior, "Barrick_Q3_2026_AISC.xlsx": prior},
+            {name: dict(prior, numeric=True)}, {name: dict(prior, digest="unbound")}):
+    try:
+        sealed_population([*oracle[:-1], dict(ledger, historical_census=bad)], rows, "2026Q2")
+    except SystemExit as failure:
+        assert failure.code == 1, failure
+    else:
+        raise AssertionError(f"accepted an incomplete or invalid historical census: {bad!r}")
+PY
+}
+check incomplete_historical_seal_refused 'a declared census must cover exactly the historical population with valid counts and digests' historical_census_preflight
 
 legacy_comparatives() {
   python3 -I -c 'import sys, json
@@ -978,11 +1033,18 @@ check older_log_leaves_binary_digest_unreported 'an older log can replay with an
 legacy_invocation_log_replays() {
   local copy="$scratch/legacy-invocations" comparison
   mkdir "$copy" &&
-    cp "$dir_ok/oracle.jsonl" "$dir_ok/run_through.json" "$dir_ok/run_all.json" "$copy/" &&
-    sed 's/,"preflight":{[^}]*}//;s/,"receipt_sha256":"[^"]*"//;s/,"binary_sha256":"[^"]*"//' \
+    cp "$dir_ok/run_through.json" "$dir_ok/run_all.json" "$copy/" &&
+    python3 -I -c 'import json, sys
+for line in sys.stdin:
+    record = json.loads(line)
+    record.pop("historical_census", None)
+    print(json.dumps(record))' <"$dir_ok/oracle.jsonl" >"$copy/oracle.jsonl" &&
+    sed -e 's/,"preflight":{[^}]*}//;s/,"receipt_sha256":"[^"]*"//;s/,"binary_sha256":"[^"]*"//' \
+      -e "s/$(digest "$dir_ok/oracle.jsonl")/$(digest "$copy/oracle.jsonl")/g" \
       "$dir_ok/log.jsonl" >"$copy/log.jsonl" &&
     comparison="$(python3 -I "$here/register_vintage.py" diff "$ws1" "$copy" 2026Q2)" &&
-    [[ "$comparison" == *'"stage":"diff"'*'"receipt_bytes_equal":null,"registry_bytes_equal":null,"binary_sha256":null'* ]]
+    [[ "$comparison" == *'"stage":"diff"'*'"historical_census_equal":null'* &&
+      "$comparison" == *'"receipt_bytes_equal":null,"registry_bytes_equal":null,"binary_sha256":null'* ]]
 }
 check oldest_log_marks_bindings_unreported 'an older log without byte bindings remains readable' legacy_invocation_log_replays
 
