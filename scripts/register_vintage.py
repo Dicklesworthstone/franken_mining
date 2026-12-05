@@ -290,6 +290,16 @@ def sealed(dir_, log):
     return seals[0], records
 
 
+def count_value(value):
+    return type(value) is int and value >= 0
+
+
+def check_sealed_census(name, row):
+    if (not isinstance(row, dict) or not all(count_value(row.get(key)) for key in CENSUS_COUNTS)
+            or not isinstance(row.get("digest"), str) or not re.fullmatch(r"[0-9a-f]{64}", row["digest"])):
+        refuse(f"invalid sealed extraction census for {name}", 1)
+
+
 def sealed_population(oracle, registered, bound):
     sealed_files = [o for o in oracle if "file" in o]
     if not sealed_files:
@@ -304,16 +314,15 @@ def sealed_population(oracle, registered, bound):
     added = sorted((r["file"], r["sha256"]) for r in registered if r["quarter"] > bound)
     if added != sorted((o["file"], o["sha256"]) for o in sealed_files):
         refuse("the sealed new workbook population does not match the registry after " + bound, 1)
+    for row in sealed_files:
+        check_sealed_census(row["file"], row)
     if "historical_census" in ledger:
         historical = {r["file"] for r in registered if r["quarter"] <= bound}
         census = ledger["historical_census"]
         if not isinstance(census, dict) or census.keys() != historical:
             refuse("sealed historical extraction census population does not match the registry", 1)
         for name, row in census.items():
-            if (not isinstance(row, dict)
-                    or any(type(row.get(key)) is not int or row[key] < 0 for key in CENSUS_COUNTS)
-                    or not isinstance(row.get("digest"), str) or not re.fullmatch(r"[0-9a-f]{64}", row["digest"])):
-                refuse(f"invalid sealed historical extraction census for {name}", 1)
+            check_sealed_census(name, row)
     if "aisc_table_refusal_files" in ledger:
         aisc_files = sorted(r["file"] for r in registered if r["kind"] == "aisc_reconciliation")
         if ledger["aisc_table_refusal_files"] != aisc_files:
@@ -727,9 +736,35 @@ def visible_identity_details(payload, aisc_digests, mode):
 
 
 def census_matches(expected, source):
-    return (source is not None and source.get("numeric_digest") == expected["digest"]
-            and all(type(source.get(field)) is int and source[field] == expected[key]
-                    for key, field in CENSUS_COUNTS.items()))
+    if source is None:
+        return False, False
+    counts_match = {key: count_value(source.get(field)) and source[field] == expected[key]
+                    for key, field in CENSUS_COUNTS.items()}
+    numeric_equal = counts_match["numeric"] and source.get("numeric_digest") == expected["digest"]
+    return numeric_equal and all(counts_match.values()), numeric_equal
+
+
+def extraction_totals_match(payload, mode):
+    """Check the declared totals against the source rows in this receipt."""
+    if "extraction" not in payload:
+        return None
+    totals = payload["extraction"]
+    if not isinstance(totals, dict):
+        line(stage="extraction_total_difference", mode=mode, field="extraction", expected="object", reported=totals)
+        return False
+    sources = payload["sources"]
+    expected = {"workbooks": len(sources)}
+    for key, field in CENSUS_COUNTS.items():
+        if key != "hidden":
+            counts = [source.get(field) for source in sources]
+            expected[field] = sum(counts) if all(count_value(count) for count in counts) else None
+    equal = True
+    for field, want in expected.items():
+        got = totals.get(field)
+        if want is None or not count_value(got) or got != want:
+            line(stage="extraction_total_difference", mode=mode, field=field, expected=want, reported=got)
+            equal = False
+    return equal
 
 
 def cmd_diff(ws, dir_, bound, expected_binary_sha=None):
@@ -775,26 +810,35 @@ def cmd_diff(ws, dir_, bound, expected_binary_sha=None):
     if sorted((s["file"], s["sha256"]) for s in prior["sources"]) != historical:
         refuse("the historical workbook population does not match the registry through " + bound, 1)
     pin_equal = prior["state_root"] == pin["state_root"] and prior["anchor_id"] == pin["anchor_id"]
-    expanded_equal = expanded_population == sorted((s["file"], s["sha256"]) for s in pay["all"]["sources"])
-    sources = {s["file"]: s for s in pay["all"]["sources"]}
+    expanded_sources = pay["all"]["sources"]
+    expanded_equal = expanded_population == sorted((s["file"], s["sha256"]) for s in expanded_sources)
+    sources = {s["file"]: s for s in expanded_sources}
+    source_counts = Counter(s["file"] for s in expanded_sources)
     census_equal = True
     source_bytes_equal = True
+    numeric_expected = 0
+    numeric_verified = 0
     for o in sorted(sealed_files, key=lambda o: o["file"]):
         name = o["file"]
         s = sources.get(name)
-        equal = census_matches(o, s)
-        same_bytes = s is not None and bool(o.get("sha256")) and s.get("sha256") == o["sha256"]
+        equal, numeric_equal = census_matches(o, s)
+        same_bytes = (source_counts[name] == 1 and s is not None
+                      and bool(o.get("sha256")) and s.get("sha256") == o["sha256"])
         census_equal = census_equal and equal
         source_bytes_equal = source_bytes_equal and same_bytes
-        line(stage="census", file=name, registered=s is not None, equal=equal, source_bytes_equal=same_bytes)
+        verified = o["numeric"] if same_bytes and numeric_equal else 0
+        numeric_expected += o["numeric"]
+        numeric_verified += verified
+        line(stage="census", file=name, registered=s is not None, equal=equal, source_bytes_equal=same_bytes,
+             numeric_expected=o["numeric"], numeric_verified=verified)
     historical_census = oracle_ledger.get("historical_census")
     historical_census_equal = None
     if historical_census is not None:
         prior_sources = {s["file"]: s for s in prior["sources"]}
         historical_census_equal = True
         for name, expected in sorted(historical_census.items()):
-            through_equal = census_matches(expected, prior_sources.get(name))
-            all_equal = census_matches(expected, sources.get(name))
+            through_equal, _ = census_matches(expected, prior_sources.get(name))
+            all_equal, _ = census_matches(expected, sources.get(name))
             line(stage="historical_census", file=name, through_equal=through_equal, all_equal=all_equal)
             historical_census_equal = historical_census_equal and through_equal and all_equal
     historic_files = {row["file"] for row in registered if row["kind"] == "aisc_reconciliation" and row["quarter"] <= bound}
@@ -824,6 +868,7 @@ def cmd_diff(ws, dir_, bound, expected_binary_sha=None):
         historic_table_refusals, prior["identity_ledger"].get("table_refusals"), historic_files,
         historic_refusal_scope, mode="through",
     )
+    extraction_totals_equal = {mode: extraction_totals_match(pay[mode], mode) for mode in ("through", "all")}
     new_files = {o["file"] for o in sealed_files}
     new_exceptions = [e for e in exceptions if e["file"] in new_files]
     new_refusals = [r for r in refusals if r["file"] in new_files]
@@ -838,6 +883,9 @@ def cmd_diff(ws, dir_, bound, expected_binary_sha=None):
     line(stage="diff", bound=bound, root_all=pay["all"]["state_root"], root_through=pay["through"]["state_root"],
          census_equal=census_equal, source_bytes_equal=source_bytes_equal,
          historical_census_equal=historical_census_equal,
+         extraction_totals_equal=extraction_totals_equal,
+         new_numeric_cells={"expected": numeric_expected, "verified": numeric_verified,
+                            "unverified": numeric_expected - numeric_verified},
          aisc_identity_population_equal=coverage_equal,
          aisc_table_refusal_coverage_equal=table_refusals_equal,
          aisc_table_refusal_scope=table_refusal_scope,
@@ -871,6 +919,8 @@ def cmd_diff(ws, dir_, bound, expected_binary_sha=None):
         refuse(f"the historical assurance root or anchor changed through {bound}", 1)
     if historical_census_equal is False:
         refuse("the fmine runs disagree with the sealed historical workbook extraction census", 1)
+    if False in extraction_totals_equal.values():
+        refuse("the fmine run's extraction totals disagree with its workbook rows", 1)
     release_comparisons(pay["all"], registered, bound)
 
 

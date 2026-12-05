@@ -13,6 +13,7 @@
 # - --run retains the prior bound's registered bytes, pinned root and anchor across a new quarter.
 # - --run checks the complete expanded receipt and sealed census populations.
 # - --run checks both historical extraction receipts against the sealed copy of each prior workbook.
+# - --run checks the receipt totals and reports the new numerical denominator even when a digest differs.
 # - --run compares sealed AISC identity cells with multiplicity, including equal-count row and column shifts.
 # - --run prints the new release's cited comparisons and refuses claims from another workbook or vintage.
 # - sealing refuses changed historical workbook bytes.
@@ -502,6 +503,10 @@ if case == "wrong_hash":
     sources[0]["sha256"] = "0" * 64
 if case == "wrong_census":
     sources[0]["numeric_cells"] += 1
+if case == "wrong_new_digest":
+    sources[0]["numeric_digest"] = "d" * 64
+if case == "wrong_new_placeholder_count":
+    sources[0]["placeholder_cells"] += 1
 prior = {k: registered[0][k] for k in ("file", "sha256")}
 # The historical fixture contains only Q2 2026!A1 = 3.
 prior.update(visible_sheets=1, hidden_sheets=0, numeric_cells=1, placeholder_cells=0,
@@ -624,6 +629,17 @@ if case == "legacy_without_family_counts":
     del ledger["by_family"]
 payload = dict(issuer="barrick", lane="public", through=through, sources=sources,
                state_root=root, anchor_id=anchor, identity_ledger=ledger, instances=instances)
+if case != "legacy_without_extraction_summary":
+    counts = ("visible_sheets", "numeric_cells", "placeholder_cells", "formula_error_cells", "text_cells")
+    payload["extraction"] = dict(workbooks=len(sources), **{
+        field: sum(source.get(field, 0) for source in sources) for field in counts
+    })
+    if through and case == "wrong_bounded_extraction_summary":
+        payload["extraction"]["numeric_cells"] = 0
+    if not through and case == "wrong_expanded_extraction_summary":
+        payload["extraction"]["workbooks"] = 2
+    if through and case == "boolean_extraction_count":
+        payload["extraction"]["numeric_cells"] = True
 if not through and case == "unlisted_identities":
     del payload["instances"]
 if not through and case in ("comparatives", "unbound_comparative", "mixed_current_vintage"):
@@ -734,7 +750,8 @@ with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.St
     registry = [dict(file=name, sha256=digest * 64, quarter=quarter, kind="aisc_reconciliation")
                 for name, digest, quarter in [(scope[0], "a", "2026Q1"), (scope[1], "b", "2026Q2")]]
     baseline = {"files": scope, "ledger": {}, "source_sha256": {r["file"]: r["sha256"] for r in registry}}
-    new_source = {"file": scope[1], "sha256": "b" * 64}
+    new_source = dict(file=scope[1], sha256="b" * 64, digest="c" * 64, visible=1, hidden=0, numeric=1,
+                      placeholder=0, error=0, text=0)
     for invalid in (dict(aisc_table_refusal_files=None, aisc_table_refusals=[]),
                     dict(aisc_table_refusal_files=scope[:1], aisc_table_refusals=[]),
                     dict(aisc_table_refusal_files=scope)):
@@ -787,10 +804,30 @@ check shared_historical_census_error_refused "exit $code: $err" historical_censu
 rehearse historical_boolean_count
 check boolean_historical_count_refused "exit $code: $err" historical_census_disagrees false true
 
+extraction_summary_disagrees() {
+  [[ $code -eq 1 && "$err" == *"extraction totals disagree"* &&
+    "$out" == *'"stage":"extraction_total_difference","mode":"'"$1"'","field":"'"$2"'"'* &&
+    "$out" == *'"new_numeric_cells":{"expected":10,"verified":10,"unverified":0}'* ]]
+}
+rehearse wrong_bounded_extraction_summary
+check bounded_extraction_summary_disagrees "exit $code: $err" extraction_summary_disagrees through numeric_cells
+rehearse wrong_expanded_extraction_summary
+check expanded_extraction_summary_disagrees "exit $code: $err" extraction_summary_disagrees all workbooks
+rehearse boolean_extraction_count
+check boolean_extraction_count_refused "exit $code: $err" extraction_summary_disagrees through numeric_cells
+rehearse legacy_without_extraction_summary
+legacy_extraction_summary_unreported() {
+  [[ $code -eq 0 && "$out" == *'"extraction_totals_equal":{"through":null,"all":null}'* &&
+    "$out" == *'"new_numeric_cells":{"expected":10,"verified":10,"unverified":0}'* ]]
+}
+check legacy_extraction_summary_unreported "exit $code: $err" legacy_extraction_summary_unreported
+
 rehearse positive
 matching_receipts() {
   [[ $code -eq 0 && "$out" == *'"stage":"diff"'*'"census_equal":true,"source_bytes_equal":true'* &&
     "$out" == *'"historical_census_equal":true'* &&
+    "$out" == *'"extraction_totals_equal":{"through":true,"all":true}'* &&
+    "$out" == *'"new_numeric_cells":{"expected":10,"verified":10,"unverified":0}'* &&
     "$out" == *'"historical_pin_equal":true'* && "$out" == *'"receipt_bytes_equal":true'* &&
     "$out" == *'"registry_bytes_equal":true'* &&
     "$out" == *'"stage":"diff"'*"\"binary_sha256\":\"$(digest "$receipt")\""* &&
@@ -826,6 +863,25 @@ for bad in (None, {}, {name: prior, "Barrick_Q3_2026_AISC.xlsx": prior},
 PY
 }
 check incomplete_historical_seal_refused 'a declared census must cover exactly the historical population with valid counts and digests' historical_census_preflight
+
+new_census_preflight() {
+  python3 -IB - "$here" "$ws1" "$dir_ok" <<'PY'
+import pathlib, sys
+sys.path.insert(0, sys.argv[1])
+from register_vintage import jsonl, registry, sealed_population
+
+_, rows, _ = registry(sys.argv[2])
+first, *rest = jsonl(pathlib.Path(sys.argv[3]) / "oracle.jsonl")
+for bad in (dict(first, numeric=-1), dict(first, numeric=True), dict(first, digest=None)):
+    try:
+        sealed_population([bad, *rest], rows, "2026Q2")
+    except SystemExit as failure:
+        assert failure.code == 1, failure
+    else:
+        raise AssertionError(f"accepted an invalid extraction census: {bad!r}")
+PY
+}
+check invalid_new_census_refused 'the sealed denominator requires valid counts and digests' new_census_preflight
 
 legacy_comparatives() {
   python3 -I -c 'import sys, json
@@ -1156,12 +1212,22 @@ receipts_preserved() {
 }
 check existing_run_receipts_preserved "exit $code: $err" receipts_preserved
 
+census_disagrees() {
+  [[ $code -eq 1 && "$out" == *'"stage":"diff"'*'"census_equal":false'* &&
+    "$out" == *'"new_numeric_cells":{"expected":10,"verified":'"$1"',"unverified":'"$2"'}'* ]]
+}
 rehearse wrong_census
-census_disagrees() { [[ $code -eq 1 && "$out" == *'"stage":"diff"'*'"census_equal":false'* ]]; }
-check mismatched_census_refused "exit $code: $err" census_disagrees
+check mismatched_census_refused "exit $code: $err" census_disagrees 7 3
+rehearse wrong_new_digest
+check mismatched_digest_leaves_workbook_cells_unverified "exit $code: $err" census_disagrees 7 3
+rehearse wrong_new_placeholder_count
+check placeholder_mismatch_does_not_erase_matching_numeric_evidence "exit $code: $err" census_disagrees 10 0
 
 rehearse wrong_hash
-hash_disagrees() { [[ $code -eq 1 && "$out" == *'"source_bytes_equal":false'* ]]; }
+hash_disagrees() {
+  [[ $code -eq 1 && "$out" == *'"source_bytes_equal":false'* &&
+    "$out" == *'"new_numeric_cells":{"expected":10,"verified":7,"unverified":3}'* ]]
+}
 check same_census_wrong_source_refused "exit $code: $err" hash_disagrees
 
 rehearse wrong_bound

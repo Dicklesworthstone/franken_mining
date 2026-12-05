@@ -159,6 +159,11 @@ the files existed (bd-s9j3; GATE-BULL-01's blind-layout clause). Barrick's Quart
    match every registered workbook by name and SHA-256. Both runs must match the sealed extraction census
    for each historical workbook. The expanded run also checks the sealed per-file census for every addition.
    Archived seals without historical extraction counts and digests report `historical_census_equal` as `null`.
+   The comparison reconciles each receipt's reported extraction totals against its workbook rows. An absent
+   summary in an archived receipt is recorded as `null` in `extraction_totals_equal`. The `new_numeric_cells`
+   counts cover the sealed visible numeric cells in new workbooks. Matching workbook bytes, numeric counts
+   and numeric digests verify a workbook's numeric cells. A missing or mismatched digest leaves those cells
+   unverified and gives no count of individual errors.
    For each new AISC workbook, the replay lists missing, extra and duplicate identities by sheet, cell and
    family. Any identity population mismatch returns nonzero, even when the total counts agree. A complete
    matching population reports `aisc_identity_population_equal: true`. Each coverage record names its `scope`.
