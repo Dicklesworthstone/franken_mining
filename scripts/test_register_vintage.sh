@@ -379,28 +379,55 @@ anchor = "anc_ffffffffffffffffffffffffffffffff" if through and case == "wrong_pr
 if case == "wrong_bound":
     through = None
 families = [("tcc_footing", 3), ("aisc_footing", 4), ("cos_per_oz", 6), ("tcc_per_oz", 7), ("aisc_per_oz", 8)]
-instances = [] if through else [dict(at=f"Barrick_Q3_2026_AISC.xlsx:S!B{row}", family=family, state="i")
-                                for family, row in families]
-if instances and case == "missing_identity":
+instances = [dict(at=f'{prior["file"]}:S!B3', family="tcc_footing", state="i")]
+if not through:
+    instances += [dict(at=f"Barrick_Q3_2026_AISC.xlsx:S!B{row}", family=family, state="i")
+                  for family, row in families]
+    if case == "shifted_historical_identity":
+        instances[0]["at"] = instances[0]["at"].replace("B3", "B4")
+    if case == "missing_historical_identity":
+        instances.pop(0)
+    if case == "extra_historical_identity":
+        instances.append(dict(instances[0], at=f'{prior["file"]}:S!C3'))
+    if case == "unknown_identity_source":
+        instances[0]["at"] = "Unregistered.xlsx:S!B3"
+    if case == "invalid_identity_cell":
+        instances[0]["at"] = f'{prior["file"]}:S!XFE1'
+    if case == "historical_state_change":
+        instances[0]["state"] = "iv"
+if not through and case == "missing_identity":
     instances.pop()
-if instances and case == "shifted_identity":
+if not through and case == "shifted_identity":
     instances[-1]["at"] = instances[-1]["at"].replace("!B", "!C")
-if instances and case == "duplicate_identity":
+if not through and case == "duplicate_identity":
     instances.append(instances[-1].copy())
 states = ("i", "ii", "iii", "iv", "v", "np")
 totals = {state: sum(row["state"] == state for row in instances) for state in states}
-ledger = dict(totals=totals, instances=len(instances), exceptions=[], table_refusals=[], unregistered_headers=[])
-if case in ("cited_counts", "wrong_count_selector", "boolean_ledger_count"):
+by_family = {family: dict(basis="synthetic", **{
+    state: sum(row["family"] == family and row["state"] == state for row in instances)
+    for state in states}) for family, _ in families}
+ledger = dict(totals=totals, instances=len(instances), by_family=by_family,
+              exceptions=[], table_refusals=[], unregistered_headers=[])
+if case in ("cited_counts", "wrong_count_selector", "boolean_ledger_count", "wrong_family_count", "wrong_family_selector"):
     def cited(count, selector):
         return dict(v=count, rule="ledger.instance_count", rules_version="m0-ledger/1", of=selector)
     ledger["instances"] = cited(len(instances), "instances")
     ledger["totals"] = {state: cited(value, f"instances[state={state}]") for state, value in totals.items()}
+    ledger["by_family"] = {family: dict(basis=counts["basis"], **{
+        state: cited(counts[state], f"instances[family={family},state={state}]") for state in states})
+        for family, counts in by_family.items()}
 if not through and case == "wrong_count_selector":
     ledger["totals"]["ii"]["of"] = "instances[state=iii]"
 if not through and case == "boolean_ledger_count":
     ledger["totals"]["ii"]["v"] = False
 if not through and case == "wrong_ledger_count":
     ledger["instances"] += 1
+if not through and case == "wrong_family_count":
+    ledger["by_family"]["tcc_footing"]["i"]["v"] += 1
+if not through and case == "wrong_family_selector":
+    ledger["by_family"]["tcc_footing"]["ii"]["of"] = "instances[family=aisc_footing,state=ii]"
+if case == "legacy_without_family_counts":
+    del ledger["by_family"]
 payload = dict(issuer="barrick", lane="public", through=through, sources=sources,
                state_root=root, anchor_id=anchor, identity_ledger=ledger, instances=instances)
 if not through and case == "unlisted_identities":
@@ -675,17 +702,77 @@ check boolean_receipt_exit_cannot_qualify 'a false Boolean is not a successful r
 
 rehearse cited_counts
 cited_counts_match() {
-  [[ $code -eq 0 && "$out" == *'"new_instances":5'* && "$out" == *'"all":{"i":5,"ii":0,'* ]]
+  [[ $code -eq 0 && "$out" == *'"new_instances":5'* && "$out" == *'"all":{"i":6,"ii":0,'* ]]
 }
 check cited_ledger_counts_reach_the_release_diff "exit $code: $err" cited_counts_match
+rehearse legacy_without_family_counts
+check legacy_without_family_counts_reaches_the_release_diff "exit $code: $err" cited_counts_match
 
 bad_ledger_count_refused() {
   [[ $code -eq 1 && "$err" == *"the all receipt has an invalid identity count at"* && "$out" != *'"stage":"diff"'* ]]
 }
-for count_case in wrong_count_selector boolean_ledger_count wrong_ledger_count; do
+for count_case in wrong_count_selector boolean_ledger_count wrong_ledger_count wrong_family_count wrong_family_selector; do
   rehearse "$count_case"
   check "$count_case" "exit $code: $err" bad_ledger_count_refused
 done
+
+historical_identity_refused() {
+  [[ $code -eq 1 && "$err" == *"expanded historical AISC identity population"* &&
+    "$out" == *'"historical_identity_population_equal":false'* ]]
+}
+for history_case in shifted_historical_identity missing_historical_identity extra_historical_identity; do
+  rehearse "$history_case"
+  check "$history_case" "exit $code: $err" historical_identity_refused
+done
+
+invalid_identity_refused() {
+  [[ $code -eq 1 && "$err" == *"invalid AISC identity"* && "$out" != *'"stage":"diff"'* ]]
+}
+for location_case in unknown_identity_source invalid_identity_cell; do
+  rehearse "$location_case"
+  check "$location_case" "exit $code: $err" invalid_identity_refused
+done
+
+rehearse historical_state_change
+historical_keys_retained() {
+  [[ $code -eq 0 && "$out" == *'"historical_identity_population_equal":true'* &&
+    "$out" == *'"new_instances":5'* && "$out" == *'"iv":1'* ]]
+}
+check historical_state_change_preserves_membership "exit $code: $err" historical_keys_retained
+
+punctuated_workbook_locators() {
+  python3 -B - "$here" <<'PY'
+import contextlib, io, json, sys
+sys.path.insert(0, sys.argv[1])
+import register_vintage as vintage
+
+prior, current, sheet = "Q2: Costs.xlsx", "Q3!Costs: exact.xlsx", "Ledger! Adjustments"
+old_at, new_at = f"{prior}:{sheet}!B3", f"{current}:{sheet}!XFD1048576"
+assert vintage.workbook_locator(new_at) == (current, sheet, "XFD1048576")
+for bad in ("A0", "A01", "A1048577", "XFE1", "$A$1", "a1", "A1:B2", ""):
+    assert vintage.workbook_locator(f"{current}:{sheet}!{bad}") is None
+
+families = [{"at": new_at, "family": "tcc_footing", "state": "i"}]
+keys = vintage.identity_keys({"instances": families}, {current}, "expanded")
+sources = [{"file": name, "kind": "aisc_reconciliation", "quarter": quarter, "sha256": digest * 64}
+           for name, quarter, digest in [(prior, "2026Q2", "a"), (current, "2026Q3", "b")]]
+sealed = [{"file": current, "aisc_identities": [[sheet, "XFD", "tcc_footing"]]}]
+item = {"first": [dict(at=old_at, sha256="a" * 64, vintage="2026Q2")], "previous": [],
+        "current": [dict(at=new_at, sha256="b" * 64, vintage="2026Q3")],
+        "against_first": {"state": "conflict"}, "against_previous": None}
+payload = {"issuer_consistency": {"aisc_vintages": {"scope": "aisc", "items": [item],
+                                                    "by_vintage": {"2026Q3": {}}}}}
+output = io.StringIO()
+with contextlib.redirect_stdout(output):
+    assert vintage.identity_coverage(keys, sealed, sources) is True
+    vintage.release_comparisons(payload, sources, "2026Q2")
+coverage, finding, summary = map(json.loads, output.getvalue().splitlines())
+assert coverage["equal"] and coverage["observed"] == 1
+assert finding["current"][0]["at"] == new_at and finding["first"][0]["at"] == old_at
+assert summary["listed_findings"] == 1
+PY
+}
+check punctuated_workbook_locators_preserve_release_citations 'both comparison paths preserve exact workbook locators' punctuated_workbook_locators
 
 before="$(digest "$dir_ok/run_through.json")"
 run "$ws1" "$dir_ok" "$scratch/record-receipt.json" "$receipt" wrong_census

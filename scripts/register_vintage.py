@@ -405,7 +405,37 @@ def read_run_receipt(dir_, mode, sha):
     return receipt
 
 
-def identity_coverage(payload, sealed_files, registered):
+def workbook_locator(at):
+    """Split an exact workbook address. A filename may contain colons and a sheet may contain exclamation marks."""
+    if not isinstance(at, str):
+        return None
+    path, bang, cell = at.rpartition("!")
+    file, colon, sheet = path.rpartition(":")
+    address = re.fullmatch(r"([A-Z]{1,3})([1-9][0-9]{0,6})", cell)
+    if not (bang and colon and file and sheet and address):
+        return None
+    column, row = address.groups()
+    if (len(column) == 3 and column > "XFD") or int(row) > 1_048_576:
+        return None
+    return file, sheet, cell
+
+
+def identity_keys(payload, aisc_files, mode):
+    instances = payload.get("instances")
+    if not isinstance(instances, list):
+        refuse(f"the {mode} receipt does not list the AISC identities needed for comparison", 1)
+    keys = Counter()
+    for instance in instances:
+        at = instance.get("at") if isinstance(instance, dict) else None
+        location = workbook_locator(at)
+        family = instance.get("family") if isinstance(instance, dict) else None
+        if location is None or location[0] not in aisc_files or family not in AISC_FAMILIES.values():
+            refuse(f"invalid AISC identity in the {mode} receipt at {at!r}", 1)
+        keys[(*location, family)] += 1
+    return keys
+
+
+def identity_coverage(identities, sealed_files, registered):
     """Compare the sealed new AISC identities by sheet, column and family, retaining multiplicity."""
     aisc_files = {row["file"] for row in registered if row["kind"] == "aisc_reconciliation"}
     expected = {}
@@ -429,23 +459,10 @@ def identity_coverage(payload, sealed_files, registered):
         expected[name] = Counter(tuple(key) for key in keys)
     if not expected:
         return None
-    instances = payload.get("instances")
-    if not isinstance(instances, list):
-        refuse("the expanded receipt does not list the AISC identities needed for comparison", 1)
     actual = {name: Counter() for name in expected}
-    for instance in instances:
-        at = instance.get("at") if isinstance(instance, dict) else None
-        if not isinstance(at, str) or ":" not in at:
-            refuse("the expanded AISC ledger has an instance without a workbook locator", 1)
-        file, location = at.split(":", 1)
-        if file not in actual:
-            continue
-        sheet, separator, cell = location.rpartition("!")
-        column = re.fullmatch(r"([A-Z]+)[1-9][0-9]*", cell)
-        family = instance.get("family")
-        if not separator or not sheet or column is None or not isinstance(family, str):
-            refuse(f"invalid AISC identity at {at}", 1)
-        actual[file][(sheet, column[1], family)] += 1
+    for (file, sheet, cell, family), count in identities.items():
+        if file in actual:
+            actual[file][(sheet, cell.rstrip("0123456789"), family)] += count
     equal = True
     for file, want in expected.items():
         got = actual[file]
@@ -495,9 +512,9 @@ def release_comparisons(payload, registered, bound):
                     if not isinstance(claims, list) or (role != "previous" and not claims):
                         refuse(f"invalid {role} assertions in {key} for {release}", 1)
                     for claim in claims:
-                        file, colon, cell = claim["at"].partition(":")
-                        source = sources.get(file)
-                        if (not colon or not cell or source is None or source["sha256"] != claim["sha256"]
+                        location = workbook_locator(claim["at"])
+                        source = sources.get(location[0]) if location else None
+                        if (source is None or source["sha256"] != claim["sha256"]
                                 or source["quarter"] != claim["vintage"]
                                 or (role == "current" and claim["vintage"] != release)):
                             refuse(f"{key} finding has an unbound {role} citation for {release}", 1)
@@ -526,11 +543,17 @@ def visible_ledger_counts(payload, mode):
     if not isinstance(ledger, dict) or not isinstance(rows, list):
         refuse(f"the {mode} receipt is missing its visible identity ledger or records", 1)
     totals = dict.fromkeys(("i", "ii", "iii", "iv", "v", "np"), 0)
+    families = set(AISC_FAMILIES.values())
+    family_counts = Counter()
     for row in rows:
         state = row.get("state") if isinstance(row, dict) else None
         if not isinstance(state, str) or state not in totals:
             refuse(f"the {mode} receipt has an identity record without a valid state", 1)
+        family = row.get("family")
+        if not isinstance(family, str) or family not in families:
+            refuse(f"the {mode} receipt has an identity record without a valid family", 1)
         totals[state] += 1
+        family_counts[family, state] += 1
 
     submitted_total = ledger.get("instances")
     cited = isinstance(submitted_total, dict)
@@ -552,6 +575,17 @@ def visible_ledger_counts(payload, mode):
         refuse(f"the {mode} receipt has an invalid identity count at identity_ledger.totals", 1)
     for state, count in totals.items():
         verify(submitted[state], count, f"instances[state={state}]", f"totals.{state}")
+    if cited or "by_family" in ledger:
+        groups = ledger.get("by_family")
+        if not isinstance(groups, dict) or groups.keys() != families:
+            refuse(f"the {mode} receipt has an invalid identity count at identity_ledger.by_family", 1)
+        for family in sorted(families):
+            group = groups[family]
+            if not isinstance(group, dict) or group.keys() - {"basis"} != totals.keys():
+                refuse(f"the {mode} receipt has an invalid identity count at identity_ledger.by_family.{family}", 1)
+            for state in totals:
+                verify(group[state], family_counts[family, state], f"instances[family={family},state={state}]",
+                       f"by_family.{family}.{state}")
     return len(rows), totals
 
 
@@ -614,18 +648,28 @@ def cmd_diff(ws, dir_, bound, expected_binary_sha=None):
         census_equal = census_equal and equal
         source_bytes_equal = source_bytes_equal and same_bytes
         line(stage="census", file=name, registered=s is not None, equal=equal, source_bytes_equal=same_bytes)
-    ledger = {k: pay[k]["identity_ledger"] for k in pay}
+    historic_files = {row["file"] for row in registered if row["kind"] == "aisc_reconciliation" and row["quarter"] <= bound}
+    expanded_files = {row["file"] for row in registered if row["kind"] == "aisc_reconciliation"}
+    historical_keys = identity_keys(prior, historic_files, "historical")
+    expanded_keys = identity_keys(pay["all"], expanded_files, "expanded")
+    retained_keys = Counter({key: count for key, count in expanded_keys.items() if key[0] in historic_files})
+    historical_identity_equal = historical_keys == retained_keys
+    for kind, differences in (("missing", historical_keys - retained_keys), ("unexpected", retained_keys - historical_keys)):
+        for (file, sheet, cell, family), count in sorted(differences.items()):
+            line(stage="historical_identity_difference", file=file, sheet=sheet, cell=cell, family=family,
+                 difference=kind, count=count)
+    coverage_equal = identity_coverage(expanded_keys, sealed_files, registered)
+    all_count, all_totals = visible_ledger_counts(pay["all"], "all")
+    _, prior_totals = visible_ledger_counts(prior, "through")
+    ledger = pay["all"]["identity_ledger"]
     new_files = {o["file"] for o in sealed_files}
-    new_exceptions = [e for e in ledger["all"]["exceptions"] if e["file"] in new_files]
+    new_exceptions = [e for e in ledger["exceptions"] if e["file"] in new_files]
     for e in new_exceptions:
         line(stage="new_instance", file=e["file"], sheet=e["sheet"], cell=e["cell"], subject=e["subject"],
              family=e["family"], state=e["state"])
     for k in ("unregistered_headers", "table_refusals"):
-        for item in ledger["all"][k]:
+        for item in ledger[k]:
             line(stage=k, item=item)
-    coverage_equal = identity_coverage(pay["all"], sealed_files, registered)
-    all_count, all_totals = visible_ledger_counts(pay["all"], "all")
-    prior_count, prior_totals = visible_ledger_counts(prior, "through")
     line(stage="diff", bound=bound, root_all=pay["all"]["state_root"], root_through=pay["through"]["state_root"],
          census_equal=census_equal, source_bytes_equal=source_bytes_equal,
          aisc_identity_population_equal=coverage_equal,
@@ -636,14 +680,17 @@ def cmd_diff(ws, dir_, bound, expected_binary_sha=None):
          sealed_new_population_equal=True,
          historical_epoch=pin["registry_epoch"], historical_pin_root=pin["state_root"],
          historical_pin_anchor=pin["anchor_id"], historical_pin_equal=pin_equal,
+         historical_identity_population_equal=historical_identity_equal,
          counts={"through": prior_totals, "all": all_totals,
                  "oracle_census2": oracle_ledger["ledger"]},
-         new_instances=all_count - prior_count,
+         new_instances=all_count - retained_keys.total(),
          new_exceptions=len(new_exceptions))
     if not census_equal or not source_bytes_equal:
         refuse("the fmine run disagrees with the sealed workbook bytes or extraction census", 1)
     if coverage_equal is False:
         refuse("the new AISC identity population disagrees with the sealed reader", 1)
+    if not historical_identity_equal:
+        refuse("the expanded historical AISC identity population disagrees with the bounded run", 1)
     if not expanded_equal:
         refuse("the expanded workbook population does not match the registry", 1)
     if not pin_equal:
