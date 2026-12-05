@@ -4,7 +4,7 @@
 #
 #   scripts/register_vintage.sh [--dry-run] <url>...
 #     Fetches each URL, sequentially, into a new, empty corpus_of_input_docs/incoming/<UTC stamp>/ (gitignored,
-#     untrusted input). It runs the independent reader (scripts/oracle/fidelity.py and census2.py, unchanged) on
+#     untrusted input). It runs the independent readers (scripts/oracle/fidelity.py and census2.py) on
 #     verified local copies and seals its output, oracle.jsonl, with its sha256 and time before any fmine run. It then
 #     prints candidate [[source]] rows for a human to paste into registries/sources/barrick.toml, also written
 #     to <dir>/rows.toml. A file whose sha256 is already registered prints no row, except with --dry-run.

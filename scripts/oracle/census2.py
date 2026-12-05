@@ -99,7 +99,7 @@ RECON = {
 }
 
 
-def run(root, displayed=False):
+def run(root, displayed=False, *, identity_cells=None):
     d = os.path.join(root, "corpus_of_input_docs/downloaded/mine_stats")
     res = []  # (file, sheet, col, subject, family, state, detail)
     sheets = 0
@@ -142,6 +142,9 @@ def run(root, displayed=False):
                 if subj is None:
                     res.append(w + ("column", "v", "unregistered header"))
                     continue
+                if identity_cells is not None:
+                    identity_cells.extend(((fn, sh, f"{col}{rt}", "TCC"), (fn, sh, f"{col}{ra}", "AISC")))
+                    identity_cells.extend((fn, sh, f"{col}{row}", family + "/oz") for family, row in rates.items())
                 used = b1 + [rt] + b2 + [ra, ro] + list(rates.values())
                 vs = {r: val(c, f"{col}{r}", shown) for r in used}
                 if all(v[0] == "place" or (v[0] == "num" and v[1] == 0) for v in vs.values()):

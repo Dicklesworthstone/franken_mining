@@ -12,7 +12,7 @@
 # - --run with the recorded binary runs it after the seal and refuses its output when it has no payload (exit 1).
 # - --run retains the prior bound's registered bytes, pinned root and anchor across a new quarter.
 # - --run checks the complete expanded receipt and sealed census populations.
-# - --run compares sealed AISC identity keys with multiplicity, including equal-count column shifts.
+# - --run compares sealed AISC identity cells with multiplicity, including equal-count row and column shifts.
 # - --run prints the new release's cited comparisons and refuses claims from another workbook or vintage.
 # - sealing refuses changed historical workbook bytes.
 # - later source changes leave the verified reader inputs intact.
@@ -399,6 +399,8 @@ if not through and case == "missing_identity":
     instances.pop()
 if not through and case == "shifted_identity":
     instances[-1]["at"] = instances[-1]["at"].replace("!B", "!C")
+if not through and case == "shifted_identity_row":
+    instances[-1]["at"] = instances[-1]["at"].replace("!B8", "!B9")
 if not through and case == "duplicate_identity":
     instances.append(instances[-1].copy())
 states = ("i", "ii", "iii", "iv", "v", "np")
@@ -566,17 +568,27 @@ check missing_aisc_identity_refused "exit $code: $err" missing_identity
 rehearse shifted_identity
 shifted_identity() {
   [[ $code -eq 1 && "$err" == *"AISC identity population disagrees"* &&
-    "$out" == *'"column":"B","family":"aisc_per_oz","difference":"missing"'* &&
-    "$out" == *'"column":"C","family":"aisc_per_oz","difference":"unexpected"'* &&
+    "$out" == *'"cell":"B8","family":"aisc_per_oz","difference":"missing"'* &&
+    "$out" == *'"cell":"C8","family":"aisc_per_oz","difference":"unexpected"'* &&
     "$out" == *'"expected":5,"observed":5,"equal":false'* &&
     "$out" == *'"aisc_identity_population_equal":false'* ]]
 }
 check same_count_wrong_aisc_column_refused "exit $code: $err" shifted_identity
 
+rehearse shifted_identity_row
+shifted_identity_row() {
+  [[ $code -eq 1 && "$err" == *"AISC identity population disagrees"* &&
+    "$out" == *'"cell":"B8","family":"aisc_per_oz","difference":"missing"'* &&
+    "$out" == *'"cell":"B9","family":"aisc_per_oz","difference":"unexpected"'* &&
+    "$out" == *'"scope":"cell","expected":5,"observed":5,"equal":false'* &&
+    "$out" == *'"aisc_identity_population_equal":false'* ]]
+}
+check same_count_wrong_aisc_row_refused "exit $code: $err" shifted_identity_row
+
 rehearse duplicate_identity
 duplicate_identity() {
   [[ $code -eq 1 && "$err" == *"AISC identity population disagrees"* &&
-    "$out" == *'"column":"B","family":"aisc_per_oz","difference":"unexpected","count":1'* &&
+    "$out" == *'"cell":"B8","family":"aisc_per_oz","difference":"unexpected","count":1'* &&
     "$out" == *'"expected":5,"observed":6,"equal":false'* ]]
 }
 check duplicate_aisc_identity_refused "exit $code: $err" duplicate_identity
@@ -587,22 +599,48 @@ unlisted_identities() {
 }
 check unlisted_aisc_population_refused "exit $code: $err" unlisted_identities
 
-legacy_aisc_seal() {
+aisc_seal_formats() {
   python3 -B - "$here" "$dir_ok/oracle.jsonl" <<'PY'
 import contextlib, io, json, sys
 sys.path.insert(0, sys.argv[1])
 import register_vintage
 name = "Barrick_Q3_2026_AISC.xlsx"
 source = next(row for row in register_vintage.jsonl(sys.argv[2]) if row.get("file") == name)
+assert source["aisc_identity_cells"] == [
+    ["S", "B3", "tcc_footing"], ["S", "B4", "aisc_footing"], ["S", "B6", "cos_per_oz"],
+    ["S", "B7", "tcc_per_oz"], ["S", "B8", "aisc_per_oz"],
+]
+registered = [{"file": name, "kind": "aisc_reconciliation"}]
+shifted_rows = {(name, sheet, "B9" if cell == "B8" else cell, family): 1
+                for sheet, cell, family in source["aisc_identity_cells"]}
+bad_cells = dict(source, aisc_identity_cells=[["S", "XFE1", "tcc_footing"]])
+error = io.StringIO()
+with contextlib.redirect_stderr(error):
+    try:
+        register_vintage.identity_coverage(shifted_rows, [bad_cells], registered)
+    except SystemExit as failure:
+        assert failure.code == 1
+    else:
+        raise AssertionError("malformed exact key must refuse even with valid legacy keys")
+assert "invalid sealed AISC identity keys" in error.getvalue()
+
+del source["aisc_identity_cells"]
+output = io.StringIO()
+with contextlib.redirect_stdout(output):
+    equal = register_vintage.identity_coverage(shifted_rows, [source], registered)
+assert equal is True
+assert json.loads(output.getvalue()) == dict(stage="aisc_identity_coverage", file=name, status="compared",
+                                             scope="column", expected=5, observed=5, equal=True)
+
 del source["aisc_identities"]
 output = io.StringIO()
 with contextlib.redirect_stdout(output):
-    equal = register_vintage.identity_coverage({}, [source], [{"file": name, "kind": "aisc_reconciliation"}])
+    equal = register_vintage.identity_coverage({}, [source], registered)
 assert equal is None
 assert json.loads(output.getvalue()) == dict(stage="aisc_identity_coverage", file=name, status="not_sealed", equal=None)
 PY
 }
-check older_aisc_seal_reports_unknown "a seal without keys cannot prove identity coverage" legacy_aisc_seal
+check aisc_seal_formats_preserve_evidence_scope 'new seals bind exact cells and older seals report only their original scope' aisc_seal_formats
 
 rehearse quoted_binary
 quoted_binary_receipt() {

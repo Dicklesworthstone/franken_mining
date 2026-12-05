@@ -9,7 +9,7 @@ Subcommands, each printing one JSON line per step:
   binary <path> <blind-record> <sha256>                  check and report the binary identity before launch
   diff <workspace> <dir> <bound> [<blind-binary-sha256>]  compare both run receipts with the oracle
 
-The oracle step runs scripts/oracle/fidelity.py and census2.py unchanged. The diff prints the independent
+The oracle step runs scripts/oracle/fidelity.py and census2.py. The diff prints the independent
 displayed-value baseline and the product's ledger counts. Registered share and other evidence rules can
 change those counts. census2.py reads
 <root>/corpus_of_input_docs/downloaded/mine_stats, so the step builds that layout in <dir>/oracle_root with
@@ -221,13 +221,15 @@ def cmd_oracle(ws, dir_):
             snapshot_workbook(src, os.path.join(corpus, r["file"]), r["bytes"], r["sha256"],
                               "registered workbook changed before the oracle read: " + r["file"])
             source_sha256[r["file"]] = r["sha256"]
-    _, res = census2.run(root, displayed=True)
+    identity_cells = []
+    _, res = census2.run(root, displayed=True, identity_cells=identity_cells)
     counts = {}
-    identities = {name: [] for name in digests}
-    for file, sheet, column, _, family, state, _ in res:
+    for _, _, _, _, _, state, _ in res:
         counts[state] = counts.get(state, 0) + 1
-        if file in identities and family != "column":
-            identities[file].append((sheet, column, AISC_FAMILIES[family]))
+    identities = {name: [] for name in digests}
+    for file, sheet, cell, family in identity_cells:
+        if file in identities:
+            identities[file].append((sheet, cell, AISC_FAMILIES[family]))
     out = os.path.join(dir_, "oracle.jsonl")
     with open(out, "w", encoding="utf-8") as h:
         for name, digest in digests.items():
@@ -235,7 +237,9 @@ def cmd_oracle(ws, dir_):
             h.write(json.dumps({"file": name, "sha256": digest, "visible": o["visible"], "hidden": o["hidden"],
                                 "numeric": o["numeric"], "placeholder": o["placeholder"], "error": o["error"],
                                 "text": o["text"], "digest": o["digest"],
-                                "aisc_identities": sorted(identities[name]),
+                                "aisc_identities": sorted((sheet, workbook_column(cell), family)
+                                                          for sheet, cell, family in identities[name]),
+                                "aisc_identity_cells": sorted(identities[name]),
                                 "instances": sum(1 for x in res if x[0] == name)}, separators=(",", ":")) + "\n")
         h.write(json.dumps({"ledger": dict(sorted(counts.items())), "instances": len(res),
                             "files": sorted(os.listdir(corpus)), "source_sha256": dict(sorted(source_sha256.items()))},
@@ -405,17 +409,25 @@ def read_run_receipt(dir_, mode, sha):
     return receipt
 
 
+def valid_workbook_cell(cell):
+    address = re.fullmatch(r"([A-Z]{1,3})([1-9][0-9]{0,6})", cell)
+    if address is None:
+        return False
+    column, row = address.groups()
+    return (len(column) < 3 or column <= "XFD") and int(row) <= 1_048_576
+
+
+def workbook_column(cell):
+    return cell.rstrip("0123456789")
+
+
 def workbook_locator(at):
     """Split an exact workbook address. A filename may contain colons and a sheet may contain exclamation marks."""
     if not isinstance(at, str):
         return None
     path, bang, cell = at.rpartition("!")
     file, colon, sheet = path.rpartition(":")
-    address = re.fullmatch(r"([A-Z]{1,3})([1-9][0-9]{0,6})", cell)
-    if not (bang and colon and file and sheet and address):
-        return None
-    column, row = address.groups()
-    if (len(column) == 3 and column > "XFD") or int(row) > 1_048_576:
+    if not (bang and colon and file and sheet and valid_workbook_cell(cell)):
         return None
     return file, sheet, cell
 
@@ -436,7 +448,7 @@ def identity_keys(payload, aisc_files, mode):
 
 
 def identity_coverage(identities, sealed_files, registered):
-    """Compare the sealed new AISC identities by sheet, column and family, retaining multiplicity."""
+    """Compare exact new AISC cells and families. Older seals compare columns with the same multiplicity."""
     aisc_files = {row["file"] for row in registered if row["kind"] == "aisc_reconciliation"}
     expected = {}
     complete = True
@@ -444,33 +456,39 @@ def identity_coverage(identities, sealed_files, registered):
         name = source["file"]
         if name not in aisc_files:
             continue
-        if "aisc_identities" not in source:
+        exact = "aisc_identity_cells" in source
+        field = "aisc_identity_cells" if exact else "aisc_identities"
+        if field not in source:
             line(stage="aisc_identity_coverage", file=name, status="not_sealed", equal=None)
             complete = False
             continue
-        keys = source["aisc_identities"]
+        keys = source[field]
         if not isinstance(keys, list) or any(
             not isinstance(key, list) or len(key) != 3
             or not all(isinstance(part, str) and part for part in key)
-            or not re.fullmatch(r"[A-Z]+", key[1]) or key[2] not in AISC_FAMILIES.values()
+            or (not exact and workbook_column(key[1]) != key[1])
+            or not valid_workbook_cell(key[1] if exact else key[1] + "1")
+            or key[2] not in AISC_FAMILIES.values()
             for key in keys
         ):
             refuse(f"invalid sealed AISC identity keys for {name}", 1)
-        expected[name] = Counter(tuple(key) for key in keys)
+        expected[name] = (exact, Counter(tuple(key) for key in keys))
     if not expected:
         return None
     actual = {name: Counter() for name in expected}
     for (file, sheet, cell, family), count in identities.items():
         if file in actual:
-            actual[file][(sheet, cell.rstrip("0123456789"), family)] += count
+            location = cell if expected[file][0] else workbook_column(cell)
+            actual[file][(sheet, location, family)] += count
     equal = True
-    for file, want in expected.items():
+    for file, (exact, want) in expected.items():
         got = actual[file]
+        scope = "cell" if exact else "column"
         for kind, differences in (("missing", want - got), ("unexpected", got - want)):
-            for (sheet, column, family), count in sorted(differences.items()):
-                line(stage="aisc_identity_difference", file=file, sheet=sheet, column=column,
+            for (sheet, location, family), count in sorted(differences.items()):
+                line(stage="aisc_identity_difference", file=file, sheet=sheet, **{scope: location},
                      family=family, difference=kind, count=count)
-        line(stage="aisc_identity_coverage", file=file, status="compared",
+        line(stage="aisc_identity_coverage", file=file, status="compared", scope=scope,
              expected=want.total(), observed=got.total(), equal=want == got)
         equal = equal and want == got
     if not equal:
