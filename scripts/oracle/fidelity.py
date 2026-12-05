@@ -2,7 +2,8 @@
 
 Spec (shared with fmine-public's `numeric_cells_digest`, DESIGN):
 - visible sheets only (state hidden/veryHidden are skipped), in workbook.xml order
-- a cell counts when it has a value: <v> text, or inline <is><t> text
+- a cell counts when it has a value: decoded <v> text, or inline <is> text
+- rich strings concatenate their text runs and exclude phonetic annotations
 - t="e" -> formula error; t="s"/"str"/"inlineStr" -> string; else numeric if it parses as a finite float
 - strings: trimmed text in {-, –, —, N/A, n/a, NA, na} -> placeholder; Excel error tokens -> formula error; else text
 - digest = sha256 over "sheet\tREF\tvalue\n" for numeric cells, sheets in order, cells by (row, col);
@@ -10,6 +11,7 @@ Spec (shared with fmine-public's `numeric_cells_digest`, DESIGN):
 usage: python3 -I fidelity.py <file.xlsx>...
 """
 import hashlib, html, math, re, sys, zipfile
+import xml.etree.ElementTree as ET
 from decimal import Decimal
 
 PLACE = {"-", "–", "—", "N/A", "n/a", "NA", "na"}
@@ -32,14 +34,26 @@ def ref_key(ref):
     return int(m.group(2)), col
 
 
+def rich_text(element):
+    if element is None:
+        return ""
+    fragments = []
+    for child in element:
+        tag = child.tag.rpartition("}")[2]
+        if tag == "t":
+            fragments.append(child.text or "")
+        elif tag == "r":
+            fragments.append(child.findtext("{*}t", ""))
+    return "".join(fragments)
+
+
 def read(path):
     z = zipfile.ZipFile(path)
     names = set(z.namelist())
     shared = []
     if "xl/sharedStrings.xml" in names:
-        x = z.read("xl/sharedStrings.xml").decode("utf-8")
-        for si in re.findall(r"<si(?:\s[^>]*)?>(.*?)</si>", x, re.S):
-            shared.append("".join(html.unescape(t) for t in re.findall(r"<t(?:\s[^>]*)?>(.*?)</t>", si, re.S)))
+        strings = ET.fromstring(z.read("xl/sharedStrings.xml"))
+        shared = [rich_text(si) for si in strings.iterfind("{*}si")]
     wb = z.read("xl/workbook.xml").decode("utf-8")
     rels = z.read("xl/_rels/workbook.xml.rels").decode("utf-8")
     target = {}
@@ -61,29 +75,21 @@ def read(path):
         if key not in names:
             continue
         out["visible"] += 1
-        x = z.read(key).decode("utf-8")
         cells = []
-        for m in re.finditer(r"<c\b([^>]*?)(/?)>", x):
-            attrs, selfclose = m.group(1), m.group(2)
-            if selfclose:
+        worksheet = ET.fromstring(z.read(key))
+        for cell in worksheet.iterfind("{*}sheetData/{*}row/{*}c"):
+            ref = cell.get("r")
+            if not ref or len(cell) == 0:
                 continue
-            end = x.index("</c>", m.end())
-            body = x[m.end():end]
-            r = re.search(r'\br="([^"]+)"', attrs)
-            if not r:
-                continue
-            t = re.search(r'\bt="([^"]+)"', attrs)
-            t = t.group(1) if t else ""
-            v = re.search(r"<v(?:\s[^>]*)?>(.*?)</v>", body, re.S)
-            if v is None:
-                v = re.search(r"<t(?:\s[^>]*)?>(.*?)</t>", body, re.S)
-            raw = v.group(1) if v else ""
+            t = cell.get("t", "")
+            inline = cell.find("{*}is") if t == "inlineStr" else None
+            raw = rich_text(inline) if inline is not None else cell.findtext("{*}v", cell.findtext("{*}t", ""))
             if t == "e":
                 kind, val = "error", None
             elif t == "s":
                 kind, val = "string", shared[int(raw.strip())]
             elif t in ("str", "inlineStr"):
-                kind, val = "string", html.unescape(raw)
+                kind, val = "string", raw
             else:
                 s = raw.strip()
                 if not s:
@@ -94,11 +100,11 @@ def read(path):
                         continue
                     kind, val = "number", f
                 except ValueError:
-                    kind, val = "string", html.unescape(s)
+                    kind, val = "string", s
             if kind == "string":
                 st = val.strip()
                 kind = "placeholder" if st in PLACE else ("error" if st in ERRS else "text")
-            cells.append((ref_key(r.group(1)), r.group(1), kind, val))
+            cells.append((ref_key(ref), ref, kind, val))
         cells.sort(key=lambda c: c[0])
         for _, ref, kind, val in cells:
             out["numeric" if kind == "number" else kind] += 1

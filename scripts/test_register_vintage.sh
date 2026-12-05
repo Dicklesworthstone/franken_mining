@@ -61,6 +61,21 @@ for n, path in enumerate(sys.argv[1:], 1):
         "xl/worksheets/sheet1.xml": '<worksheet xmlns="%s"><sheetData><row r="1"><c r="A1"><v>%d</v></c></row>'
                                     '</sheetData></worksheet>' % (main, n),
     }
+    if n == 1:
+        parts["xl/sharedStrings.xml"] = (
+            f'<sst xmlns="{main}" count="1" uniqueCount="1">'
+            '<si><r><t>N/</t></r><r><t>A</t></r><rPh sb="0" eb="1"><t>annotation</t></rPh></si></sst>')
+        parts["xl/worksheets/sheet1.xml"] = (
+            f'<worksheet xmlns="{main}"><sheetData>'
+            '<row r="1"><c r="A1"><v>1</v></c></row>'
+            '<row r="2"><c r="A2"><v>&#52;2</v></c></row>'
+            '<row r="3"><c r="A3" t="inlineStr"><is><r><t>N</t></r><r><t>/A</t></r>'
+            '<rPh sb="0" eb="1"><t>annotation</t></rPh></is></c></row>'
+            '<row r="4"><c r="A4" t="s"><v>0</v></c></row>'
+            '<row r="5"><c r="A5"><v>&amp;#52;2</v></c></row>'
+            '<row r="6"><c r="A6"><f>1+2</f><v>&#x33;</v></c></row>'
+            '<row r="7"><c r="A7" t="e"><v>#VALUE!</v></c></row>'
+            '</sheetData></worksheet>')
     if n == 2:
         labels = ["Cost of sales applicable to gold production", "Total cash costs", "All-in sustaining costs",
                   "Ounces sold", "Cost of sales per ounce", "Total cash costs per ounce", "All-in sustaining costs per ounce"]
@@ -132,6 +147,18 @@ happy() {
     has "$dir1/log.jsonl" '"stage": "oracle_sealed"' && [[ "$out" == *'"stage":"rows"'*'"count":2'* ]]
 }
 check happy_path "rows, oracle seal and log lines" happy
+
+decoded_census() {
+  python3 -I - "$dir1/oracle.jsonl" <<'PY'
+import hashlib, json, pathlib, sys
+rows = [json.loads(line) for line in pathlib.Path(sys.argv[1]).read_text().splitlines()]
+census, = (row for row in rows if row.get("file") == "Barrick_Q3_2026_Mine_Stats.xlsx")
+expected = dict(numeric=3, text=1, placeholder=2, error=1, visible=1, hidden=0,
+                digest=hashlib.sha256(b"S\tA1\t1\nS\tA2\t42\nS\tA6\t3\n").hexdigest())
+assert {field: census[field] for field in expected} == expected, census
+PY
+}
+check oracle_reads_xml_values_once 'encoded numbers and rich-text placeholders match the sealed known answer' decoded_census
 
 quoted_ws="$scratch/operator\"copy\\q"
 registry "$quoted_ws" "$prior_sha"
