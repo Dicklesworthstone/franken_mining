@@ -39,12 +39,13 @@ group() {
 zeros=0000000000000000000000000000000000000000000000000000000000000000
 
 # Synthetic one-sheet workbooks, byte-stable (fixed zip times), holding different numbers.
-mkdir -p "$srv/2026/q3"
+mkdir -p "$srv/2026/q3" "$srv/2027/q1" "$srv/2027/q2"
 stats="$srv/2026/q3/Barrick_Q3_2026_Mine_Stats.xlsx"
 aisc="$srv/2026/q3/AISC_Q3_2026.xlsx"
 prior_aisc="$scratch/Barrick_Q2_2026_AISC.xlsx"
 alternate_aisc="$scratch/alternate-historical.xlsx"
-python3 -I - "$stats" "$aisc" "$prior_aisc" "$alternate_aisc" <<'PY'
+python3 -I - "$stats" "$aisc" "$prior_aisc" "$alternate_aisc" \
+    "$srv/2027/q1/AISC_Q1_2027.xlsx" "$srv/2027/q2/AISC_Q2_2027.xlsx" <<'PY'
 import sys, zipfile
 main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -78,16 +79,18 @@ for n, path in enumerate(sys.argv[1:], 1):
             '<row r="7"><c r="A7" t="e"><v>#VALUE!</v></c></row>'
             '<row r="8"><c r="A8" t="inlineStr"><is><t>42</t></is></c></row>'
             '</sheetData></worksheet>')
-    if n == 2:
+    if n in (2, 5, 6):
+        header = 201 if n == 5 else 1
+        col = "ZZ" if n == 6 else "B"
         labels = ["Cost of sales applicable to gold production", "Total cash costs", "All-in sustaining costs",
                   "Ounces sold", "Cost of sales per ounce", "Total cash costs per ounce", "All-in sustaining costs per ounce"]
         labels[0] = "Cost of &#115;ales applicable to gold production"
-        rows = ['<row r="1"><c r="B1" t="inlineStr"><is><r><t>Car</t></r><r><t>lin</t></r>'
+        rows = [f'<row r="{header}"><c r="{col}{header}" t="inlineStr"><is><r><t>Car</t></r><r><t>lin</t></r>'
                 '<rPh sb="0" eb="1"><t>annotation</t></rPh></is></c></row>']
-        for row, (label, value) in enumerate(zip(labels, [2, 2, 2, 10, 200, 200, 200]), 2):
-            raw = "&#50;" if row == 2 else str(value)
+        for row, (label, value) in enumerate(zip(labels, [2, 2, 2, 10, 200, 200, 200]), header + 1):
+            raw = "&#50;" if row == header + 1 else str(value)
             rows.append(f'<row r="{row}"><c r="A{row}" t="inlineStr"><is><t>{label}</t></is></c>'
-                        f'<c r="B{row}"><v>{raw}</v></c></row>')
+                        f'<c r="{col}{row}"><v>{raw}</v></c></row>')
         parts["xl/worksheets/sheet1.xml"] = f'<worksheet xmlns="{main}"><sheetData>{"".join(rows)}</sheetData></worksheet>'
     with zipfile.ZipFile(path, "w") as z:
         for name, body in parts.items():
@@ -199,6 +202,30 @@ assert census2.val(stats, "A8", shown) == ("text", "42")
 PY
 }
 check inline_aisc_labels_preserve_exact_identities 'all five inline-table identity cells and verdicts reach the seal' inline_identity_census
+
+vintage "$ws1" shifted-layout https://example.org/files/2027/q1/AISC_Q1_2027.xlsx https://example.org/files/2027/q2/AISC_Q2_2027.xlsx
+shifted_layout() {
+  [[ $code -eq 0 ]] || return 1
+  python3 -I - "$ws1/corpus_of_input_docs/incoming/shifted-layout/oracle.jsonl" <<'PY'
+import json, pathlib, sys
+
+rows = [json.loads(line) for line in pathlib.Path(sys.argv[1]).read_text().splitlines()]
+families = ["tcc_footing", "aisc_footing", "cos_per_oz", "tcc_per_oz", "aisc_per_oz"]
+expected = {
+    "Barrick_Q1_2027_AISC.xlsx": ["B203", "B204", "B206", "B207", "B208"],
+    "Barrick_Q2_2027_AISC.xlsx": ["ZZ3", "ZZ4", "ZZ6", "ZZ7", "ZZ8"],
+}
+files = {row["file"]: row for row in rows if "file" in row}
+assert files.keys() == expected.keys()
+for file, cells in expected.items():
+    expected_keys = [["S", cell, family] for cell, family in zip(cells, families)]
+    assert files[file]["aisc_identity_cells"] == expected_keys, files[file]
+    assert files[file]["numeric"] == 7 and files[file]["instances"] == 5
+ledger, = (row for row in rows if "ledger" in row)
+assert ledger["ledger"] == {"i": 10}, ledger
+PY
+}
+check relocated_aisc_tables_preserve_identities "exit $code: $err" shifted_layout
 
 quoted_ws="$scratch/operator\"copy\\q"
 registry "$quoted_ws" "$prior_sha"

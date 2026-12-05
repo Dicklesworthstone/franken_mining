@@ -2,6 +2,7 @@
 
 Rules (DESIGN, stated before the Rust run):
 - visible sheets only; a sheet is an AISC table when column A holds the cost-of-sales label
+- scan populated worksheet coordinates in row order and read the selected header in column order
 - header row: the row above the cost-of-sales row with the most registered subjects; 'Footnote' ignored;
   a header is a registered subject, optionally followed by one lowercase footnote letter
 - used cells of a column: block-1 lines (COS row up to TCC row), TCC, block-2 lines, AISC, ounces, three rates
@@ -104,7 +105,14 @@ def run(root, displayed=False, *, identity_cells=None):
         for sh in visible(f):
             c = allc[sh]
             shown = {ref: t for (s, ref), t in texts.items() if s == sh} if displayed else None
-            lab = {r: text.lower() for r in range(1, 200) if (text := norm(c.get(f"A{r}", "")))}
+            rows = {}
+            for ref, text in c.items():
+                coord = formats.row_col(ref)
+                if coord is not None:
+                    row, col = coord
+                    rows.setdefault(row, {})[col] = text
+            ordered_rows = sorted(rows.items())
+            lab = {r: text.lower() for r, cells in ordered_rows if (text := norm(cells.get(1, "")))}
             one = lambda *n: [r for r, l in lab.items() if l in n]
             rc, rt, ra = one("cost of sales applicable to gold production"), one("total cash costs"), \
                 one("all-in sustaining costs")
@@ -119,16 +127,18 @@ def run(root, displayed=False, *, identity_cells=None):
             b1 = [r for r in sorted(lab) if rc <= r < rt]
             b2 = [r for r in sorted(lab) if rt < r < ra]
             nci = [r for r in b1 + b2 if lab[r] == "non-controlling interests"]
-            best, hr = -1, None
-            for r in range(1, rc):
-                n = sum(1 for i in range(2, 60) if subject(c.get(colname(i) + str(r), "")))
+            # Keep the first row's diagnostics when no header has a registered subject.
+            best, hr = 0, 1 if rc > 1 else None
+            for r, cells in ordered_rows:
+                if r >= rc:
+                    break
+                n = sum(1 for col, text in cells.items() if col >= 2 and subject(text))
                 if n > best:
                     best, hr = n, r
-            for i in range(2, 60):
-                col = colname(i)
-                h = c.get(f"{col}{hr}")
-                if h is None or norm(h).lower() == "footnote":
+            for i, h in sorted(rows.get(hr, {}).items()):
+                if i < 2 or norm(h).lower() == "footnote":
                     continue
+                col = colname(i)
                 subj = subject(h)
                 w = (fn, sh, col, subj or norm(h))
                 if subj is None:
