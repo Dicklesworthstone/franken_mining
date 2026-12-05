@@ -1016,11 +1016,10 @@ fn confirmed_shares<'a>(
                     else {
                         return None;
                     };
-                    let (file, at) = label_cell.split_once(':')?;
+                    let at = label_cell
+                        .strip_prefix(&source.file_name)?
+                        .strip_prefix(':')?;
                     let (sheet, cell) = at.rsplit_once('!')?;
-                    if file != source.file_name {
-                        return None;
-                    }
                     Some((
                         subject,
                         ConfirmedShare {

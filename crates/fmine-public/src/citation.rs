@@ -18,6 +18,7 @@ mod validation;
 mod workbooks;
 pub use output::{MAX_CITATION_JSON_BYTES, uncited};
 pub use validation::{CitationFinding, report_findings, validate_report};
+pub(crate) use validation::{Sources, resolve};
 pub use workbooks::{WorkbookCitationAudit, audit_workbook_citations};
 
 /// The version of the derivation rules below. A change to any rule's arithmetic bumps it.

@@ -1933,6 +1933,10 @@ fn assess_inner(
     memo: Option<&MineStatsMemo>,
 ) -> PublicAssuranceReport {
     let issuer = profile.issuer.as_str();
+    let source_index: citation::Sources<'_> = sources
+        .iter()
+        .map(|source| (source.file_name.as_str(), source))
+        .collect();
     let subjects = profile.subjects.as_slice();
     let reconstructions = profile.reconstructions.as_slice();
     let mut visible = HiddenScope::default();
@@ -2041,14 +2045,21 @@ fn assess_inner(
                         }) {
                             let label = match shares.get(&i.subject) {
                                 Some(ShareBasis::Confirmed { label_cell, .. }) => {
-                                    label_cell.split_once(':').and_then(|(f, rest)| {
-                                        rest.rsplit_once('!').map(|(s, c)| (f, s, c))
-                                    })
+                                    citation::resolve(&source_index, label_cell, false)
+                                        .ok()
+                                        .map(|(source, sheet, row, col)| {
+                                            aisc::operand_at(
+                                                &source.file_name,
+                                                sheet,
+                                                row,
+                                                col,
+                                                OperandRole::LabelCheck,
+                                            )
+                                        })
                                 }
                                 _ => None,
                             };
-                            if let Some((f, s, c)) = label {
-                                let op = operand_in(&sources, f, s, c, OperandRole::LabelCheck);
+                            if let Some(op) = label {
                                 i.operands.push(op);
                             }
                         }

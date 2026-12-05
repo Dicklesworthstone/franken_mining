@@ -187,6 +187,94 @@ fn original_workbook_values_match_at_displayed_precision_with_both_sources() {
 }
 
 #[test]
+fn workbook_filenames_with_colons_keep_source_bindings_and_exact_comparisons() {
+    let baseline = run("2000");
+    for names in [
+        ["aisc:2030.xlsx", "stats.xlsx"],
+        ["aisc.xlsx", "stats:2030%Q1.xlsx"],
+        ["aisc:2030.xlsx", "stats:2030%Q1.xlsx"],
+    ] {
+        let (profile, mut sources) = fixture("2000", "75", false);
+        for (source, name) in sources.iter_mut().zip(names) {
+            source.file_name = name.into();
+            source.workbook.artifact_path = name.into();
+        }
+        let report = assess(&profile, Lane::Synthetic, sources);
+        fmine_public::citation::validate_report(&report)
+            .expect("the registered filename is part of the source identity");
+        assert_eq!(report.workbook_comparisons.rows.len(), 4);
+        for (actual, expected) in report
+            .workbook_comparisons
+            .rows
+            .iter()
+            .zip(&baseline.workbook_comparisons.rows)
+        {
+            assert_eq!(actual.metric, expected.metric);
+            assert_eq!(actual.state, WorkbookState::Equal);
+            assert_eq!(actual.difference, expected.difference);
+            assert_eq!(actual.confirmed_share, expected.confirmed_share);
+            assert_eq!(actual.basis_citations.len(), expected.basis_citations.len());
+            for citation in &actual.basis_citations {
+                assert!(
+                    names
+                        .iter()
+                        .any(|name| citation.at.starts_with(&format!("{name}:")))
+                );
+            }
+        }
+        assert_eq!(
+            cost(&report).reconciliation[0].locator,
+            format!("{}:Q1 2030!K14", names[0])
+        );
+        assert_eq!(
+            cost(&report).mine_stats[0].locator,
+            format!("{}:QTD!E5", names[1])
+        );
+        let mut tampered = report;
+        let row = tampered
+            .workbook_comparisons
+            .rows
+            .iter_mut()
+            .find(|row| row.metric == "tcc_usd_per_oz")
+            .unwrap();
+        row.basis_citations[0].at = "absent:2030.xlsx:Q1 2030!A1".into();
+        let refusal = fmine_public::citation::validate_report(&tampered)
+            .expect_err("a similar-looking filename cannot supply the basis");
+        assert_eq!(refusal.code, "FMINE-REF-208");
+        assert!(refusal.what.contains("basis_citations[0]"));
+    }
+}
+
+#[test]
+fn ambiguous_workbook_locator_never_selects_one_of_two_sources() {
+    let (profile, mut sources) = fixture("2000", "75", false);
+    sources[0].file_name = "aisc:2030.xlsx".into();
+    sources[0].workbook.artifact_path = sources[0].file_name.clone();
+    // An adversarial source names a sheet that collides with the other source's literal citation.
+    let alias = build_minimal_xlsx_styled(
+        &[MinimalSheet {
+            name: "2030.xlsx:Q1 2030".into(),
+            hidden: false,
+            cells: synthetic::synthetic_aisc_cells(),
+        }],
+        Some(&synthetic::synthetic_aisc_styles()),
+    );
+    sources.push(source("aisc", SourceKind::AiscReconciliation, &alias));
+    let report = assess(&profile, Lane::Synthetic, sources);
+    assert!(
+        fmine_public::citation::report_findings(&report)
+            .iter()
+            .any(|finding| finding.kind == "ambiguous_source_locator")
+    );
+    assert_eq!(
+        fmine_public::citation::validate_report(&report)
+            .expect_err("both complete source paths resolve the same citation")
+            .code,
+        "FMINE-REF-208"
+    );
+}
+
+#[test]
 fn changed_workbook_values_distinguish_rounding_overlap_and_disjoint_bounds() {
     let same = run("2000");
     let touch = run("2001");
