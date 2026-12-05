@@ -79,6 +79,8 @@ for n, path in enumerate(sys.argv[1:], 1):
             '<row r="7"><c r="A7" t="e"><v>#VALUE!</v></c></row>'
             '<row r="8"><c r="A8" t="inlineStr"><is><t>42</t></is></c></row>'
             '</sheetData></worksheet>')
+    if n in (3, 4):
+        parts["xl/workbook.xml"] = parts["xl/workbook.xml"].replace('name="S"', 'name="Q2 2026"')
     if n in (2, 5, 6, 7):
         header = 201 if n == 5 else 1
         col = "ZZ" if n == 6 else "B"
@@ -252,7 +254,12 @@ assert aisc["numeric"] == 8 and aisc["visible"] == 2 and aisc["instances"] == 5
 assert len(aisc["aisc_identity_cells"]) == 5
 assert all(key[0] == "Q3 2026" for key in aisc["aisc_identity_cells"])
 ledger, = (item for item in records if "ledger" in item)
-assert ledger["aisc_table_refusals"] == [{"file": file, "sheet": "Incomplete", "reason": "no 'Total cash costs' row"}]
+prior = "Barrick_Q2_2026_AISC.xlsx"
+assert ledger["aisc_table_refusal_files"] == [prior, file]
+assert ledger["aisc_table_refusals"] == [
+    {"file": prior, "sheet": "Q2 2026", "reason": "no cost-of-sales row on the release's own quarter sheet"},
+    {"file": file, "sheet": "Incomplete", "reason": "no 'Total cash costs' row"},
+]
 PY
 }
 check incomplete_table_preserves_extraction_evidence "exit $code: $err" incomplete_layout
@@ -553,11 +560,17 @@ for instance in instances:
                                family=instance["family"], state=instance["state"]))
 refusals = [f'{row["at"]}:{row["family"]}' for row in instances if row["state"] == "v"]
 refused = [dict(count=len(refusals), instances=refusals, reason="test refusal", reason_code="test_reason")] if refusals else []
+table_refusals = [dict(file=prior["file"], sheet="Q2 2026", reason="no cost-of-sales row on the release's own quarter sheet")]
+if not through and not case.startswith("table_"):
+    table_refusals.append(dict(file="Barrick_Q3_2026_AISC.xlsx", sheet="Q3 2026", reason="the release's own quarter sheet is missing"))
 ledger = dict(totals=totals, instances=len(instances), by_family=by_family, exceptions=exceptions,
-              refused=refused, table_refusals=[], unregistered_headers=[])
-if not through and case in ("table_match", "table_wrong_reason"):
-    reason = "no 'Total cash costs' row" if case == "table_match" else "no 'Ounces sold' row"
-    ledger["table_refusals"] = [dict(file="Barrick_Q3_2026_AISC.xlsx", sheet="Incomplete", reason=reason)]
+              refused=refused, table_refusals=table_refusals, unregistered_headers=[])
+if not through and case in ("table_match", "table_wrong_reason", "table_extra_file"):
+    reason = "no 'Ounces sold' row" if case == "table_wrong_reason" else "no 'Total cash costs' row"
+    table_refusals.append(dict(file="Barrick_Q3_2026_AISC.xlsx", sheet="Incomplete", reason=reason))
+if not through and case in ("unexpected_refusal_clean", "table_extra_file"):
+    file = prior["file"] if case == "table_extra_file" else "Barrick_Q3_2026_AISC.xlsx"
+    ledger["table_refusals"].append(dict(file=file, sheet="S", reason="no 'Ounces sold' row"))
 if not through and case == "omitted_exception":
     ledger["exceptions"] = []
 if not through and case == "wrong_exception_state":
@@ -674,10 +687,36 @@ matched_table_refusal() {
 }
 check incomplete_table_refusal_matches "exit $code: $err" matched_table_refusal
 
+table_refusal_scopes() {
+  python3 -IB - "$here" <<'PY'
+import contextlib, io, sys
+sys.path.insert(0, sys.argv[1])
+from register_vintage import table_refusal_coverage
+
+first = {"file": "one.xlsx", "sheet": "Q1", "reason": "missing label"}
+extra = {"file": "two.xlsx", "sheet": "Q2", "reason": "missing header"}
+scope = ["one.xlsx", "two.xlsx"]
+files = set(scope)
+with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+    assert table_refusal_coverage(None, [extra], files) == (None, None)
+    assert table_refusal_coverage([first], [first, extra], files) == (True, "refusals_only")
+    assert table_refusal_coverage([], [], files, scope) == (True, "all_workbooks")
+    assert table_refusal_coverage([], [extra], files, scope) == (False, "all_workbooks")
+    assert table_refusal_coverage([first], [first, extra], files, scope) == (False, "all_workbooks")
+    try:
+        table_refusal_coverage([first], [first], files, scope[:1])
+    except SystemExit as failure:
+        assert failure.code == 1
+    else:
+        raise AssertionError("a partial workbook list cannot claim complete coverage")
+PY
+}
+check table_refusal_scope_is_explicit 'complete, partial and unknown coverage are distinct' table_refusal_scopes
+
 wrong_table_refusal() {
   [[ $code -eq 1 && "$err" == *"table refusals disagree"* && "$out" == *'"aisc_table_refusal_coverage_equal":false'* ]]
 }
-for scenario in table_missing table_wrong_reason; do
+for scenario in table_missing table_wrong_reason unexpected_refusal_clean table_extra_file; do
   rehearse "$scenario"
   check "$scenario" "exit $code: $err" wrong_table_refusal
 done
@@ -689,6 +728,7 @@ matching_receipts() {
     "$out" == *'"registry_bytes_equal":true'* &&
     "$out" == *'"stage":"diff"'*"\"binary_sha256\":\"$(digest "$receipt")\""* &&
     "$out" == *'"expected":5,"observed":5,"equal":true'* &&
+    "$out" == *'"aisc_table_refusal_coverage_equal":true,"aisc_table_refusal_scope":"all_workbooks"'* &&
     "$out" == *'"aisc_identity_population_equal":true'* ]]
 }
 check matching_receipts_accepted "exit $code: $err" matching_receipts

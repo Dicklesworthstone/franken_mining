@@ -2,6 +2,7 @@
 
 Rules (DESIGN, stated before the Rust run):
 - visible sheets only; a sheet is an AISC table when column A holds the cost-of-sales label
+- quarterly intake checks that each workbook's visible release sheet exists and has the cost-of-sales anchor
 - scan populated worksheet coordinates in row order and read the selected header in column order
 - header row: the row above the cost-of-sales row with the most registered subjects; 'Footnote' ignored;
   a header is a registered subject, optionally followed by one lowercase footnote letter
@@ -105,17 +106,31 @@ def required_row(labels, role, *aliases, prefix=False):
     raise TableLayoutError(f"no '{role}' row")
 
 
-def run(root, displayed=False, *, identity_cells=None, table_refusals=None):
+def record_table_refusal(refusals, file, sheet, reason):
+    if refusals is None:
+        raise TableLayoutError(f"{file}:{sheet}: {reason}") from None
+    refusals.append(dict(file=file, sheet=sheet, reason=reason))
+
+
+def run(root, displayed=False, *, identity_cells=None, table_refusals=None, release_sheets=None):
     d = os.path.join(root, "corpus_of_input_docs/downloaded/mine_stats")
     res = []  # (file, sheet, col, subject, family, state, detail)
     sheets = 0
-    for f in sorted(glob.glob(os.path.join(d, "*AISC.xlsx"))):
+    if release_sheets is None:
+        files = sorted(glob.glob(os.path.join(d, "*AISC.xlsx")))
+    else:
+        files = [os.path.join(d, name) for name in sorted(release_sheets)]
+    for f in files:
         fn = os.path.basename(f)
         allc = load(f)
         texts = {}
         if displayed:
             formats.read_displayed(f, False, texts)
-        for sh in visible(f):
+        own_sheet = release_sheets[fn] if release_sheets is not None else None
+        visible_sheets = visible(f)
+        if own_sheet is not None and own_sheet not in visible_sheets:
+            record_table_refusal(table_refusals, fn, own_sheet, "the release's own quarter sheet is missing")
+        for sh in visible_sheets:
             c = allc[sh]
             shown = {ref: t for (s, ref), t in texts.items() if s == sh} if displayed else None
             rows = {}
@@ -128,6 +143,8 @@ def run(root, displayed=False, *, identity_cells=None, table_refusals=None):
             lab = {r: text.lower() for r, cells in ordered_rows if (text := norm(cells.get(1, "")))}
             rc = next((r for r, label in lab.items() if label == "cost of sales applicable to gold production"), None)
             if rc is None:
+                if sh == own_sheet:
+                    record_table_refusal(table_refusals, fn, sh, "no cost-of-sales row on the release's own quarter sheet")
                 continue
             try:
                 rt = required_row(lab, "Total cash costs")
@@ -148,9 +165,7 @@ def run(root, displayed=False, *, identity_cells=None, table_refusals=None):
                 if hr is None:
                     raise TableLayoutError("no 'header with a registered subject' row")
             except TableLayoutError as error:
-                if table_refusals is None:
-                    raise TableLayoutError(f"{fn}:{sh}: {error}") from None
-                table_refusals.append(dict(file=fn, sheet=sh, reason=str(error)))
+                record_table_refusal(table_refusals, fn, sh, str(error))
                 continue
             sheets += 1
             b1 = [r for r in sorted(lab) if rc <= r < rt]
