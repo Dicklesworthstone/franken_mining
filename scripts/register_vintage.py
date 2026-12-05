@@ -607,6 +607,55 @@ def visible_ledger_counts(payload, mode):
     return len(rows), totals
 
 
+def visible_identity_details(payload, aisc_digests, mode):
+    """Reconcile the report's exception and refusal projections with its visible identity rows."""
+    ledger = payload["identity_ledger"]
+    rows = payload["instances"]
+    exception_states = ("ii", "iii", "iv")
+    expected_exceptions = Counter((row["at"], row["family"], row["state"])
+                                  for row in rows if row["state"] in exception_states)
+    exceptions = ledger.get("exceptions")
+    if not isinstance(exceptions, list):
+        refuse(f"the {mode} receipt has an invalid identity_ledger.exceptions list", 1)
+    observed_exceptions = Counter()
+    for item in exceptions:
+        fields = ("file", "sheet", "cell", "subject", "family", "state", "sha256")
+        if not isinstance(item, dict) or not all(isinstance(item.get(key), str) and item[key] for key in fields):
+            refuse(f"the {mode} receipt has a malformed identity_ledger.exceptions row", 1)
+        file, sheet, cell = item["file"], item["sheet"], item["cell"]
+        at = f"{file}:{sheet}!{cell}"
+        if aisc_digests.get(file) != item["sha256"] or workbook_locator(at) != (file, sheet, cell):
+            refuse(f"the {mode} receipt has an unbound identity_ledger.exceptions citation at {at}", 1)
+        observed_exceptions[at, item["family"], item["state"]] += 1
+    if observed_exceptions != expected_exceptions:
+        refuse(f"the {mode} receipt's identity_ledger.exceptions do not match its visible identity rows", 1)
+
+    expected_refusals = Counter((row["at"], row["family"]) for row in rows if row["state"] == "v")
+    groups = ledger.get("refused", [])
+    if not isinstance(groups, list):
+        refuse(f"the {mode} receipt has an invalid identity_ledger.refused list", 1)
+    refusals = []
+    observed_refusals = Counter()
+    for group in groups:
+        members = group.get("instances") if isinstance(group, dict) else None
+        if (not isinstance(members, list) or not members or type(group.get("count")) is not int
+                or group["count"] != len(members)
+                or not all(isinstance(group.get(key), str) and group[key] for key in ("reason", "reason_code"))):
+            refuse(f"the {mode} receipt has an invalid identity_ledger.refused group", 1)
+        for entry in members:
+            at, colon, family = entry.rpartition(":") if isinstance(entry, str) else ("", "", "")
+            location = workbook_locator(at)
+            if not colon or not location or location[0] not in aisc_digests or family not in AISC_FAMILIES.values():
+                refuse(f"the {mode} receipt has an invalid identity_ledger.refused citation {entry!r}", 1)
+            file, sheet, cell = location
+            observed_refusals[at, family] += 1
+            refusals.append(dict(file=file, sheet=sheet, cell=cell, sha256=aisc_digests[file], family=family,
+                                 state="v", reason=group["reason"], reason_code=group["reason_code"]))
+    if observed_refusals != expected_refusals:
+        refuse(f"the {mode} receipt's identity_ledger.refused groups do not match its visible identity rows", 1)
+    return exceptions, refusals
+
+
 def cmd_diff(ws, dir_, bound, expected_binary_sha=None):
     log = jsonl(os.path.join(dir_, "log.jsonl"))
     seal, oracle = sealed(dir_, log)
@@ -667,9 +716,9 @@ def cmd_diff(ws, dir_, bound, expected_binary_sha=None):
         source_bytes_equal = source_bytes_equal and same_bytes
         line(stage="census", file=name, registered=s is not None, equal=equal, source_bytes_equal=same_bytes)
     historic_files = {row["file"] for row in registered if row["kind"] == "aisc_reconciliation" and row["quarter"] <= bound}
-    expanded_files = {row["file"] for row in registered if row["kind"] == "aisc_reconciliation"}
+    aisc_digests = {row["file"]: row["sha256"] for row in registered if row["kind"] == "aisc_reconciliation"}
     historical_keys = identity_keys(prior, historic_files, "historical")
-    expanded_keys = identity_keys(pay["all"], expanded_files, "expanded")
+    expanded_keys = identity_keys(pay["all"], aisc_digests, "expanded")
     retained_keys = Counter({key: count for key, count in expanded_keys.items() if key[0] in historic_files})
     historical_identity_equal = historical_keys == retained_keys
     for kind, differences in (("missing", historical_keys - retained_keys), ("unexpected", retained_keys - historical_keys)):
@@ -679,12 +728,17 @@ def cmd_diff(ws, dir_, bound, expected_binary_sha=None):
     coverage_equal = identity_coverage(expanded_keys, sealed_files, registered)
     all_count, all_totals = visible_ledger_counts(pay["all"], "all")
     _, prior_totals = visible_ledger_counts(prior, "through")
+    exceptions, refusals = visible_identity_details(pay["all"], aisc_digests, "all")
+    visible_identity_details(prior, aisc_digests, "through")
     ledger = pay["all"]["identity_ledger"]
     new_files = {o["file"] for o in sealed_files}
-    new_exceptions = [e for e in ledger["exceptions"] if e["file"] in new_files]
+    new_exceptions = [e for e in exceptions if e["file"] in new_files]
+    new_refusals = [r for r in refusals if r["file"] in new_files]
     for e in new_exceptions:
-        line(stage="new_instance", file=e["file"], sheet=e["sheet"], cell=e["cell"], subject=e["subject"],
+        line(stage="new_instance", file=e["file"], sha256=e["sha256"], sheet=e["sheet"], cell=e["cell"], subject=e["subject"],
              family=e["family"], state=e["state"])
+    for r in new_refusals:
+        line(stage="new_refusal", **r)
     for k in ("unregistered_headers", "table_refusals"):
         for item in ledger[k]:
             line(stage=k, item=item)
@@ -702,7 +756,7 @@ def cmd_diff(ws, dir_, bound, expected_binary_sha=None):
          counts={"through": prior_totals, "all": all_totals,
                  "oracle_census2": oracle_ledger["ledger"]},
          new_instances=all_count - retained_keys.total(),
-         new_exceptions=len(new_exceptions))
+         new_exceptions=len(new_exceptions), new_refusals=len(new_refusals))
     if not census_equal or not source_bytes_equal:
         refuse("the fmine run disagrees with the sealed workbook bytes or extraction census", 1)
     if coverage_equal is False:

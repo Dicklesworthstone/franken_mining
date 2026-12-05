@@ -403,13 +403,38 @@ if not through and case == "shifted_identity_row":
     instances[-1]["at"] = instances[-1]["at"].replace("!B8", "!B9")
 if not through and case == "duplicate_identity":
     instances.append(instances[-1].copy())
+reporting_cases = ("identity_reporting", "omitted_exception", "wrong_exception_state", "wrong_exception_hash",
+                   "omitted_refusal", "wrong_refusal_cell")
+if not through and case in reporting_cases:
+    instances[-1]["state"] = "iv"
+    instances[-2]["state"] = "v"
 states = ("i", "ii", "iii", "iv", "v", "np")
 totals = {state: sum(row["state"] == state for row in instances) for state in states}
 by_family = {family: dict(basis="synthetic", **{
     state: sum(row["family"] == family and row["state"] == state for row in instances)
     for state in states}) for family, _ in families}
-ledger = dict(totals=totals, instances=len(instances), by_family=by_family,
-              exceptions=[], table_refusals=[], unregistered_headers=[])
+exceptions = []
+for instance in instances:
+    if instance["state"] in ("ii", "iii", "iv"):
+        file, locator = instance["at"].rsplit(":", 1)
+        sheet, cell = locator.rsplit("!", 1)
+        sha = next(row["sha256"] for row in registered if row["file"] == file)
+        exceptions.append(dict(file=file, sheet=sheet, cell=cell, sha256=sha, subject="Carlin",
+                               family=instance["family"], state=instance["state"]))
+refusals = [f'{row["at"]}:{row["family"]}' for row in instances if row["state"] == "v"]
+refused = [dict(count=len(refusals), instances=refusals, reason="test refusal", reason_code="test_reason")] if refusals else []
+ledger = dict(totals=totals, instances=len(instances), by_family=by_family, exceptions=exceptions,
+              refused=refused, table_refusals=[], unregistered_headers=[])
+if not through and case == "omitted_exception":
+    ledger["exceptions"] = []
+if not through and case == "wrong_exception_state":
+    exceptions[0]["state"] = "iii"
+if not through and case == "wrong_exception_hash":
+    exceptions[0]["sha256"] = prior["sha256"]
+if not through and case == "omitted_refusal":
+    ledger["refused"] = []
+if not through and case == "wrong_refusal_cell":
+    refusals[0] = refusals[0].replace("!B7:", "!B8:")
 if case in ("cited_counts", "wrong_count_selector", "boolean_ledger_count", "wrong_family_count", "wrong_family_selector"):
     def cited(count, selector):
         return dict(v=count, rule="ledger.instance_count", rules_version="m0-ledger/1", of=selector)
@@ -777,6 +802,26 @@ historical_keys_retained() {
     "$out" == *'"new_instances":5'* && "$out" == *'"iv":1'* ]]
 }
 check historical_state_change_preserves_membership "exit $code: $err" historical_keys_retained
+
+rehearse identity_reporting
+identity_reporting() {
+  [[ $code -eq 0 && "$out" == *'"stage":"new_instance"'*'"cell":"B8"'*'"family":"aisc_per_oz","state":"iv"'* &&
+    "$out" == *'"stage":"new_refusal"'*'"cell":"B7"'*'"family":"tcc_per_oz","state":"v"'* &&
+    "$out" == *'"reason_code":"test_reason"'* && "$out" == *'"new_exceptions":1,"new_refusals":1'* ]]
+}
+check new_exceptions_and_refusals_keep_their_cells "exit $code: $err" identity_reporting
+
+unreconciled_identity_report() {
+  [[ $code -eq 1 && "$err" == *"identity_ledger.$1"* && "$out" != *'"stage":"diff"'* ]]
+}
+for report_case in omitted_exception wrong_exception_state wrong_exception_hash; do
+  rehearse "$report_case"
+  check "$report_case" "exit $code: $err" unreconciled_identity_report exceptions
+done
+for report_case in omitted_refusal wrong_refusal_cell; do
+  rehearse "$report_case"
+  check "$report_case" "exit $code: $err" unreconciled_identity_report refused
+done
 
 punctuated_workbook_locators() {
   python3 -B - "$here" <<'PY'
