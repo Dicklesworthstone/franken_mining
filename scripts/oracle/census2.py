@@ -27,10 +27,10 @@ numeric cell enters as formats.py --displayed's text for it (formats.py was writ
   or "unsupported number format" (every other REFUSED code).
 Operands are taken in the order lines then total (footing) and rate, ounces, numerator, lines (per ounce).
 """
-import glob, html, os, re, sys, zipfile
+import glob, os, sys
 from fractions import Fraction as F
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from xl import load
+from xl import load, visible
 from census import SUBJECTS, colname
 import formats
 
@@ -38,7 +38,7 @@ PLACE = {"-", "–", "—", "N/A", "n/a", "NA", "na"}
 
 
 def norm(s):
-    return " ".join(html.unescape(str(s)).split())
+    return " ".join(str(s).split())
 
 
 def subject(h):
@@ -47,16 +47,6 @@ def subject(h):
         if h == n or (h.startswith(n) and len(h) == len(n) + 1 and h[-1].islower()):
             return n
     return None
-
-
-def visible(path):
-    wb = zipfile.ZipFile(path).read("xl/workbook.xml").decode()
-    out = []
-    for t in re.findall(r"<sheet\b[^>]*>", wb):
-        st = re.search(r'\bstate="([^"]*)"', t)
-        if not (st and st.group(1) in ("hidden", "veryHidden")):
-            out.append(html.unescape(re.search(r'\bname="([^"]*)"', t).group(1)))
-    return out
 
 
 def val(c, ref, shown=None):
@@ -71,8 +61,10 @@ def val(c, ref, shown=None):
         x = float(s)
     except ValueError:
         return ("text", s)
-    if shown is None or ref not in shown:
+    if shown is None:
         return ("num", x)
+    if ref not in shown:
+        return ("text", s)
     kind, text = shown[ref]
     if kind == "token":
         return ("num", 0.0)
@@ -112,7 +104,7 @@ def run(root, displayed=False, *, identity_cells=None):
         for sh in visible(f):
             c = allc[sh]
             shown = {ref: t for (s, ref), t in texts.items() if s == sh} if displayed else None
-            lab = {r: norm(c["A%d" % r]).lower() for r in range(1, 200) if c.get("A%d" % r) is not None}
+            lab = {r: text.lower() for r in range(1, 200) if (text := norm(c.get(f"A{r}", "")))}
             one = lambda *n: [r for r, l in lab.items() if l in n]
             rc, rt, ra = one("cost of sales applicable to gold production"), one("total cash costs"), \
                 one("all-in sustaining costs")

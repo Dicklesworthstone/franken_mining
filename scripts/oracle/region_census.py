@@ -72,7 +72,6 @@ Output: one JSON line per in-scope instance
 No cell value, lo, hi or margin is printed (RISK-31) unless --values is given, which adds a "values" object.
 usage: python3 -I scripts/oracle/region_census.py <workspace_root> [--hidden] [--values]
 """
-import html
 import itertools
 import json
 import math
@@ -138,7 +137,7 @@ def sheet_displayed(path, sheet):
     target = {r.get("Id"): r.get("Target") for r in rels}
     styles = formats.styles_of(z, names, rels)
     hits = [s for s in wb.find(formats.M + "sheets").findall(formats.M + "sheet")
-            if s.get("name") == html.unescape(sheet)]
+            if s.get("name") == sheet]
     if len(hits) != 1:
         raise SystemExit("%s: sheet %r found %d times" % (os.path.basename(path), sheet, len(hits)))
     out = {}

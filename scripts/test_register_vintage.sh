@@ -62,6 +62,7 @@ for n, path in enumerate(sys.argv[1:], 1):
                                     '</sheetData></worksheet>' % (main, n),
     }
     if n == 1:
+        parts["xl/workbook.xml"] = parts["xl/workbook.xml"].replace('name="S"', 'name="Ops &amp;amp; QA"')
         parts["xl/sharedStrings.xml"] = (
             f'<sst xmlns="{main}" count="1" uniqueCount="1">'
             '<si><r><t>N/</t></r><r><t>A</t></r><rPh sb="0" eb="1"><t>annotation</t></rPh></si></sst>')
@@ -75,13 +76,18 @@ for n, path in enumerate(sys.argv[1:], 1):
             '<row r="5"><c r="A5"><v>&amp;#52;2</v></c></row>'
             '<row r="6"><c r="A6"><f>1+2</f><v>&#x33;</v></c></row>'
             '<row r="7"><c r="A7" t="e"><v>#VALUE!</v></c></row>'
+            '<row r="8"><c r="A8" t="inlineStr"><is><t>42</t></is></c></row>'
             '</sheetData></worksheet>')
     if n == 2:
         labels = ["Cost of sales applicable to gold production", "Total cash costs", "All-in sustaining costs",
                   "Ounces sold", "Cost of sales per ounce", "Total cash costs per ounce", "All-in sustaining costs per ounce"]
-        rows = ['<row r="1"><c r="B1" t="str"><v>Carlin</v></c></row>']
+        labels[0] = "Cost of &#115;ales applicable to gold production"
+        rows = ['<row r="1"><c r="B1" t="inlineStr"><is><r><t>Car</t></r><r><t>lin</t></r>'
+                '<rPh sb="0" eb="1"><t>annotation</t></rPh></is></c></row>']
         for row, (label, value) in enumerate(zip(labels, [2, 2, 2, 10, 200, 200, 200]), 2):
-            rows.append(f'<row r="{row}"><c r="A{row}" t="str"><v>{label}</v></c><c r="B{row}"><v>{value}</v></c></row>')
+            raw = "&#50;" if row == 2 else str(value)
+            rows.append(f'<row r="{row}"><c r="A{row}" t="inlineStr"><is><t>{label}</t></is></c>'
+                        f'<c r="B{row}"><v>{raw}</v></c></row>')
         parts["xl/worksheets/sheet1.xml"] = f'<worksheet xmlns="{main}"><sheetData>{"".join(rows)}</sheetData></worksheet>'
     with zipfile.ZipFile(path, "w") as z:
         for name, body in parts.items():
@@ -153,12 +159,46 @@ decoded_census() {
 import hashlib, json, pathlib, sys
 rows = [json.loads(line) for line in pathlib.Path(sys.argv[1]).read_text().splitlines()]
 census, = (row for row in rows if row.get("file") == "Barrick_Q3_2026_Mine_Stats.xlsx")
-expected = dict(numeric=3, text=1, placeholder=2, error=1, visible=1, hidden=0,
-                digest=hashlib.sha256(b"S\tA1\t1\nS\tA2\t42\nS\tA6\t3\n").hexdigest())
+expected = dict(numeric=3, text=2, placeholder=2, error=1, visible=1, hidden=0,
+                digest=hashlib.sha256(b"Ops &amp; QA\tA1\t1\nOps &amp; QA\tA2\t42\nOps &amp; QA\tA6\t3\n").hexdigest())
 assert {field: census[field] for field in expected} == expected, census
 PY
 }
 check oracle_reads_xml_values_once 'encoded numbers and rich-text placeholders match the sealed known answer' decoded_census
+
+inline_identity_census() {
+  python3 -IB - "$here/oracle" "$dir1" <<'PY'
+import json, pathlib, sys
+sys.path.insert(0, sys.argv[1])
+import census2
+import formats
+import xl
+
+directory = pathlib.Path(sys.argv[2])
+rows = [json.loads(line) for line in (directory / "oracle.jsonl").read_text().splitlines()]
+aisc, = (row for row in rows if row.get("file") == "Barrick_Q3_2026_AISC.xlsx")
+assert aisc["aisc_identity_cells"] == [
+    ["S", "B3", "tcc_footing"], ["S", "B4", "aisc_footing"], ["S", "B6", "cos_per_oz"],
+    ["S", "B7", "tcc_per_oz"], ["S", "B8", "aisc_per_oz"],
+], aisc
+assert aisc["numeric"] == 7 and aisc["instances"] == 5
+ledger, = (row for row in rows if "ledger" in row)
+assert ledger["ledger"] == {"i": 5}, ledger
+
+stats_path = directory / "fetched" / "Barrick_Q3_2026_Mine_Stats.xlsx"
+assert xl.visible(stats_path) == ["Ops &amp; QA"]
+stats = xl.load(stats_path)["Ops &amp; QA"]
+assert stats["A3"] == stats["A4"] == "N/A"
+assert stats["A5"] == "&#52;2"
+assert census2.val(stats, "A5") == ("text", "&#52;2")
+display = {}
+formats.read_displayed(stats_path, False, display)
+shown = {cell: value for (_, cell), value in display.items()}
+assert census2.val(stats, "A2", shown) == ("num", 42)
+assert census2.val(stats, "A8", shown) == ("text", "42")
+PY
+}
+check inline_aisc_labels_preserve_exact_identities 'all five inline-table identity cells and verdicts reach the seal' inline_identity_census
 
 quoted_ws="$scratch/operator\"copy\\q"
 registry "$quoted_ws" "$prior_sha"

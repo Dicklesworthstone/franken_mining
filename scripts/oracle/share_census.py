@@ -38,7 +38,6 @@ Mine Statistics workbook, "not found" when the label is absent, null when no lab
 summary line {"sites","fit","miss","unconfirmed","regions_v","no_footnote","no_registered_share"}.
 usage: python3 -I scripts/oracle/share_census.py <workspace_root>
 """
-import html
 import json
 import os
 import re
@@ -73,7 +72,7 @@ FOOTNOTE = re.compile(
 
 
 def norm(s):
-    return " ".join(html.unescape(str(s)).split())
+    return " ".join(str(s).split())
 
 
 def rc_key(ref):

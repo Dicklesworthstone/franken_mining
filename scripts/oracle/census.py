@@ -21,7 +21,7 @@ PLACE = {"-", "–", "—", "N/A", "n/a", "NA", "na"}
 
 
 def norm(s):
-    return " ".join(str(s).replace("&amp;", "&").split()).strip()
+    return " ".join(str(s).split())
 
 
 def subject(h):
