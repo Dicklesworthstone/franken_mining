@@ -1,0 +1,86 @@
+# FACT (E692): note 15 on PDF page 77 names the cumulative net change from 2020 through 2024.
+# The 2019 row supplies no net change. The later filing's PDF page 71 gives its own 2023–2025 total.
+# DESIGN: check each filing's declared members under closed display-rounding boxes. Keep the two
+# vintages separate. Reuse each filing's keys in the Barrick transcription registry.
+schema = "fmine.table-identities.v1"
+issuer = "barrick"
+
+[[identity]]
+id = "e692_fy2024_geo_net_change_total"
+doc = "Barrick_Q4_2024_MD-A.pdf"
+family = "geo_net_change_total"
+kind = "sum"
+total = "rr_geo_net_total_2019_2024"
+total_period = "2019-2024"
+unit = "Moz"
+basis = "attributable_geo_ex_ad"
+construction = "rounded_once"
+convention = "closed"
+
+[[term]]
+identity = "e692_fy2024_geo_net_change_total"
+quantity = "rr_geo_net_2020"
+period = "2020"
+sign = 1
+role = "member"
+
+[[term]]
+identity = "e692_fy2024_geo_net_change_total"
+quantity = "rr_geo_net_2021"
+period = "2021"
+sign = 1
+role = "member"
+
+[[term]]
+identity = "e692_fy2024_geo_net_change_total"
+quantity = "rr_geo_net_2022"
+period = "2022"
+sign = 1
+role = "member"
+
+[[term]]
+identity = "e692_fy2024_geo_net_change_total"
+quantity = "rr_geo_net_2023"
+period = "2023"
+sign = 1
+role = "member"
+
+[[term]]
+identity = "e692_fy2024_geo_net_change_total"
+quantity = "rr_geo_net_2024"
+period = "2024"
+sign = 1
+role = "member"
+
+[[identity]]
+id = "e692_fy2025_geo_net_change_total"
+doc = "Barrick_Q4_2025_MD-A.pdf"
+family = "geo_net_change_total"
+kind = "sum"
+total = "rr_geo_net_total"
+total_period = "2023-2025"
+unit = "Moz"
+basis = "attributable_geo_ex_ad"
+construction = "rounded_once"
+convention = "closed"
+
+[[term]]
+identity = "e692_fy2025_geo_net_change_total"
+quantity = "rr_geo_net_2023"
+period = "2023"
+sign = 1
+role = "member"
+
+[[term]]
+identity = "e692_fy2025_geo_net_change_total"
+quantity = "rr_geo_net_2024"
+period = "2024"
+sign = 1
+role = "member"
+
+[[term]]
+identity = "e692_fy2025_geo_net_change_total"
+quantity = "rr_geo_net_2025"
+period = "2025"
+sign = 1
+role = "member"

@@ -221,6 +221,28 @@ numeric origin in nine per-unit cost rows across the two gold panels and one cop
 test checks their printed tokens, decimal precision, table/cell anchors and original byte ranges.
 The [reviewed fixture](../../crates/fmine-io/testdata/sec_exhibit_2026q3.tsv) contains these facts.
 
+## Check the filed reserve tables
+
+Use the registered Q4 2024 MD&A (PDF page 77), Q4 2025 MD&A (page 71) and Fourmile deck (page 14).
+Place the MD&As in `corpus_of_input_docs/downloaded/mine_stats/` and the deck in `corpus_of_input_docs/`.
+Use agreeing readings in the local `registries/transcriptions/barrick.toml`. The GEO recipe uses the
+existing `rr_geo_net_*` keys. For Copper, use the recipe's quantity keys, periods, units and basis when
+adding readings. Each entry carries the printed token, source hash and page, table, row and column labels.
+Run the commands from the repository root.
+[Source registry](../../registries/sources/barrick.toml) · [Transcription schema](../../crates/fmine-registry/src/transcriptions.rs)
+
+```sh
+cargo run --locked -p fmine-cli --bin fmine -- check tables --issuer barrick \
+  --definitions repro/barrick/e692_geo_totals.toml --as-of 2026-02-05 --format markdown
+cargo run --locked -p fmine-cli --bin fmine -- check tables --issuer barrick \
+  --definitions repro/barrick/e144_copper_roll_forward.toml --as-of 2026-04-16 --format markdown
+```
+
+The GEO recipe checks the cumulative total in each filing using its own printed annual members (E692).
+The Copper recipe checks the 2025 balance and the cumulative net-change total together, using the same
+printed 2025 net-change cell in both equations (E144). The report gives the checked result and the implied
+intervals conditional on the recipe's membership and printed rounding steps.
+
 ## Do not redistribute the files
 
 RISK-31: do not redistribute the files; fetch them from the issuer. Do not mirror them, commit them or attach

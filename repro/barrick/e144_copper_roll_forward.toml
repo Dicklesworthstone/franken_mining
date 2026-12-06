@@ -1,0 +1,93 @@
+# FACT (E144, Fourmile_Feb2026.pdf p.14): the 2025 copper net change appears in the annual balance
+# and in the cumulative net-change total. The 2025 acquisition and divestment cell is a dash.
+# DESIGN: check the annual balance with its displayed numeric movements and the sum of the six
+# annual net changes. Declare the shared 2025 observation once and retain its printed sign.
+schema = "fmine.table-identities.v1"
+issuer = "barrick"
+
+[[identity]]
+id = "e144_fy2025_copper_balance"
+doc = "Fourmile_Feb2026.pdf"
+family = "copper_reserve_balance"
+kind = "roll_forward"
+total = "e144_copper_reserves_2025"
+total_period = "2025"
+unit = "Mlb"
+basis = "attributable_copper"
+construction = "rounded_once"
+convention = "closed"
+
+[[term]]
+identity = "e144_fy2025_copper_balance"
+quantity = "e144_copper_reserves_2024"
+period = "2024"
+sign = 1
+role = "opening"
+
+[[term]]
+identity = "e144_fy2025_copper_balance"
+quantity = "e144_copper_depletion_2025"
+period = "2025"
+sign = 1
+role = "move"
+
+[[term]]
+identity = "e144_fy2025_copper_balance"
+quantity = "e144_copper_net_change_2025"
+period = "2025"
+sign = 1
+role = "move"
+
+[[identity]]
+id = "e144_copper_net_change_total"
+doc = "Fourmile_Feb2026.pdf"
+family = "copper_net_change_total"
+kind = "sum"
+total = "e144_copper_cumulative_net_change"
+total_period = "2019-2025"
+unit = "Mlb"
+basis = "attributable_copper"
+construction = "rounded_once"
+convention = "closed"
+
+[[term]]
+identity = "e144_copper_net_change_total"
+quantity = "e144_copper_net_change_2020"
+period = "2020"
+sign = 1
+role = "member"
+
+[[term]]
+identity = "e144_copper_net_change_total"
+quantity = "e144_copper_net_change_2021"
+period = "2021"
+sign = 1
+role = "member"
+
+[[term]]
+identity = "e144_copper_net_change_total"
+quantity = "e144_copper_net_change_2022"
+period = "2022"
+sign = 1
+role = "member"
+
+[[term]]
+identity = "e144_copper_net_change_total"
+quantity = "e144_copper_net_change_2023"
+period = "2023"
+sign = 1
+role = "member"
+
+[[term]]
+identity = "e144_copper_net_change_total"
+quantity = "e144_copper_net_change_2024"
+period = "2024"
+sign = 1
+role = "member"
+
+[[term]]
+identity = "e144_copper_net_change_total"
+quantity = "e144_copper_net_change_2025"
+period = "2025"
+sign = 1
+role = "member"
