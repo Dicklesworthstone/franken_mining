@@ -1,5 +1,6 @@
 //! Filed company quotations with exact workbook cross-checks (BD-330.S1).
 
+use fmine_claim::{Claim, Confidentiality, render::ClaimRenderInput};
 use fmine_core::{Encoder, blake3_hash};
 use fmine_evidence::{Refusal, RefusalCode};
 use fmine_metrics::reserve_replacement::{InputRole, SeriesAssessment};
@@ -9,6 +10,7 @@ use fmine_public::citation::Cited;
 use fmine_public::key::{PublicValue, Scope};
 use fmine_registry::reserve_replacement::HeadlineKind;
 use fmine_registry::transcriptions::{Token, parse_token};
+use fmine_report::{ReportAnchorRef, ReportClaimEntry};
 
 use crate::json_string as js;
 use crate::reserve;
@@ -28,6 +30,7 @@ struct Figure {
     workbook_label: &'static str,
     filed_label: &'static str,
     unit: &'static str,
+    report_unit: &'static str,
     basis: &'static str,
     denominator: Option<&'static str>,
     currency: Option<&'static str>,
@@ -41,6 +44,7 @@ const FIGURES: [Figure; 2] = [
         workbook_label: "All-In sustaining costs ($/oz)1",
         filed_label: "AISC/oz",
         unit: "usd_per_oz",
+        report_unit: "USD per attributable gold ounce sold (FY2025 non-GAAP AISC)",
         basis: "reported non-GAAP AISC",
         denominator: Some("attributable gold ounce sold"),
         currency: Some("USD"),
@@ -52,15 +56,45 @@ const FIGURES: [Figure; 2] = [
         workbook_label: "Gold sold (000s ozs attributable share)",
         filed_label: "Ounces sold - attributable basis (koz)",
         unit: "koz",
+        report_unit: "koz of attributable gold sold (FY2025)",
         basis: "reported gold ounces sold",
         denominator: None,
         currency: None,
     },
 ];
 
+struct Quote {
+    json: String,
+    entry: ReportClaimEntry,
+    anchors: Vec<ReportAnchorRef>,
+}
+
+pub(crate) struct BoundFigures {
+    pub(crate) json: String,
+    pub(crate) entries: Vec<ReportClaimEntry>,
+    pub(crate) anchors: Vec<ReportAnchorRef>,
+}
+
+fn claim_entry<T>(
+    claim: &Claim<T>,
+    display: &str,
+    unit: &str,
+) -> Result<ReportClaimEntry, Refusal> {
+    ReportClaimEntry::from_claim(
+        &ClaimRenderInput {
+            claim,
+            value_range_text: display,
+            unit,
+            calibration_summary: None,
+            flip_margin: None,
+        },
+        &Confidentiality::public(),
+    )
+}
+
 /// A historical bounded run supplies no document report. An unbounded run opts in to this pair by
 /// registering its readings. Once entered, both quotations must be source- and label-compatible.
-fn workbook_quotes(report: &PublicAssuranceReport) -> Result<Vec<String>, Refusal> {
+fn workbook_quotes(report: &PublicAssuranceReport) -> Result<Vec<Quote>, Refusal> {
     let Some(transcriptions) = report
         .transcriptions
         .as_ref()
@@ -174,7 +208,7 @@ fn workbook_quotes(report: &PublicAssuranceReport) -> Result<Vec<String>, Refusa
             sha256: workbook_sha256.clone(),
         };
         let optional = |text: Option<&str>| text.map_or_else(|| "null".to_string(), js);
-        results.push(format!(
+        let json = format!(
             "{{\"id\":{},\"evidence\":\"quoted\",\"value\":{},\
               \"label\":{{\"period\":{},\"window\":\"twelve months ended December 31, 2025\",\
               \"basis\":{},\"metal_coverage\":\"gold\",\"denominator\":{},\
@@ -197,12 +231,32 @@ fn workbook_quotes(report: &PublicAssuranceReport) -> Result<Vec<String>, Refusa
             js(&at),
             js(workbook_sha256),
             js(&cell.claim.claim_id.to_string()),
-        ));
+        );
+        let entry = claim_entry(&cell.claim, &reading.token, figure.report_unit)?;
+        let anchors = vec![
+            ReportAnchorRef {
+                label: doc.file.clone(),
+                anchor_id: format!("{}-filed", entry.row.claim_id),
+                sha256_hex: doc.sha256.clone(),
+                locator: reading.locator.to_string(),
+            },
+            ReportAnchorRef {
+                label: WORKBOOK.to_owned(),
+                anchor_id: format!("{}-workbook", entry.row.claim_id),
+                sha256_hex: workbook_sha256.clone(),
+                locator: at,
+            },
+        ];
+        results.push(Quote {
+            json,
+            entry,
+            anchors,
+        });
     }
     Ok(results)
 }
 
-fn reserve_quotes(loaded: &reserve::Loaded) -> Result<Vec<String>, Refusal> {
+fn reserve_quotes(loaded: &reserve::Loaded) -> Result<Vec<Quote>, Refusal> {
     let mut figures = Vec::new();
     for series in &loaded.report.series {
         let SeriesAssessment::Computed(series) = series else {
@@ -294,17 +348,53 @@ fn reserve_quotes(loaded: &reserve::Loaded) -> Result<Vec<String>, Refusal> {
         } else {
             format!("{}%", reading.token)
         };
-        figures.push(format!(
+        let page_label = format!("p. {} (PDF p. {page})", page - 6);
+        let json = format!(
             "{{\"id\":{},\"evidence\":\"quoted\",\"value\":{},\"qualification\":{},\"as_printed\":{},\
              \"label\":{{\"period\":\"2023-2025\",\"window\":\"three years ended December 31, 2025\",\
              \"basis\":\"reserve replacement excluding acquisitions and divestments\",\"metal_coverage\":{},\
              \"denominator\":\"depletion\",\"ownership_basis\":\"attributable\",\"currency\":null,\"unit\":\"percent\"}},\
              \"filed_page\":{{\"doc_id\":{},\"url\":{},\"page_or_section\":{},\"sha256\":{},\"at\":{},\"published_at\":{}}},\
              \"cross_cites\":[{cross_cites}],\"recomputation_claim_id\":{}}}",
-            js(quantity), value.to_json(), js(kind.as_str()), js(&as_printed), js(metal), js(&source.file), js(&source.url),
-            js(&format!("p. {} (PDF p. {page})", page - 6)), js(&source.sha256), js(&at.to_string()), js(&source.published_at),
+            js(quantity),
+            value.to_json(),
+            js(kind.as_str()),
+            js(&as_printed),
+            js(metal),
+            js(&source.file),
+            js(&source.url),
+            js(&page_label),
+            js(&source.sha256),
+            js(&at.to_string()),
+            js(&source.published_at),
             js(&claims.derived().claim_id.to_string())
-        ));
+        );
+        let claim = claims
+            .inputs()
+            .iter()
+            .find(|c| c.value.role == InputRole::Headline)
+            .ok_or_else(refusal)?;
+        let metal_label = if metal == "gold" {
+            "gold"
+        } else {
+            "gold equivalent at reserve prices"
+        };
+        let unit = format!(
+            "of depletion (2023–2025 attributable {metal_label} reserve replacement excluding acquisitions and divestments, {})",
+            kind.as_str()
+        );
+        let entry = claim_entry(claim, &as_printed, &unit)?;
+        let anchors = vec![ReportAnchorRef {
+            label: source.file.clone(),
+            anchor_id: format!("{}-filed", entry.row.claim_id),
+            sha256_hex: source.sha256.clone(),
+            locator: format!("{page_label}, {at}"),
+        }];
+        figures.push(Quote {
+            json,
+            entry,
+            anchors,
+        });
     }
     Ok(figures)
 }
@@ -312,14 +402,15 @@ fn reserve_quotes(loaded: &reserve::Loaded) -> Result<Vec<String>, Refusal> {
 pub(crate) fn bind(
     report: &mut PublicAssuranceReport,
     replacement: Option<&reserve::Loaded>,
-) -> Result<Option<String>, Refusal> {
+) -> Result<Option<BoundFigures>, Refusal> {
     let mut results = workbook_quotes(report)?;
     if let Some(r) = replacement {
         results.extend(reserve_quotes(r)?);
     } else if results.is_empty() {
         return Ok(None);
     }
-    let figures = format!("[{}]", results.join(","));
+    let rows: Vec<_> = results.iter().map(|quote| quote.json.as_str()).collect();
+    let figures = format!("[{}]", rows.join(","));
     let mut evidence = Encoder::new_frame(*b"M0FQ", 1);
     evidence.put_fixed(report.ledger_anchor.state_root.as_bytes());
     evidence.put_str(&figures);
@@ -327,5 +418,18 @@ pub(crate) fn bind(
         evidence.put_str(&r.digest);
     }
     report.ledger_anchor.state_root = blake3_hash(&evidence.finish());
-    Ok((!results.is_empty()).then_some(figures))
+    if results.is_empty() {
+        return Ok(None);
+    }
+    let mut entries = Vec::with_capacity(results.len());
+    let mut anchors = Vec::new();
+    for quote in results {
+        entries.push(quote.entry);
+        anchors.extend(quote.anchors);
+    }
+    Ok(Some(BoundFigures {
+        json: figures,
+        entries,
+        anchors,
+    }))
 }

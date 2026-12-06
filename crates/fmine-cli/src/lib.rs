@@ -2494,7 +2494,7 @@ fn report_envelope_with_identity_counts(
         payload.push_str(&assure_report::consolidation_json(report));
         if let Some(figures) = &figures {
             payload.push_str(",\"company_figures\":");
-            payload.push_str(figures);
+            payload.push_str(&figures.json);
         }
         if let Some(replacement) = replacement {
             payload.push_str(",\"reserve_replacement\":");
@@ -2891,27 +2891,43 @@ fn execute_command_with_identity_counts(
                     .and_then(|p| {
                         let mut r = run_public_assurance(&p, workspace_root)?;
                         let replacement = reserve::in_assurance(workspace_root, &p, &r)?;
-                        assure_figures::bind(&mut r, replacement.as_ref())?;
-                        Ok(r)
+                        let figures = assure_figures::bind(&mut r, replacement.as_ref())?;
+                        Ok((r, figures))
                     }),
-                None if through.is_none() => run_synthetic_assurance(&[]),
+                None if through.is_none() => run_synthetic_assurance(&[]).map(|r| (r, None)),
                 None => return Envelope::usage_error(verb, "--through requires --issuer"),
             };
             let result = if is_report {
-                report.and_then(|r| {
-                    let rendered = fmine_report::public_m0::render_public_m0_report(&r)?;
+                report.and_then(|(r, figures)| {
+                    use fmine_report::public_m0 as m0_report;
+                    let (rendered, payload) = if let Some(figures) = figures {
+                        let rendered = m0_report::render_public_m0_report_with_figures(
+                            &r,
+                            figures.entries,
+                            figures.anchors,
+                        )?;
+                        let payload = m0_report::render_public_m0_payload_json_with_figures(
+                            &rendered,
+                            Some(&figures.json),
+                        );
+                        (rendered, payload)
+                    } else {
+                        let rendered = m0_report::render_public_m0_report(&r)?;
+                        let payload = m0_report::render_public_m0_payload_json(&rendered);
+                        (rendered, payload)
+                    };
                     let mut env = Envelope::report(
                         verb,
                         r.ledger_anchor.anchor_id().to_string(),
                         r.ledger_anchor.state_root.to_hex(),
-                        fmine_report::public_m0::render_public_m0_payload_json(&rendered),
+                        payload,
                         to_doctor(),
                     );
                     env.rendered_markdown = Some(rendered.markdown);
                     Ok(env)
                 })
             } else {
-                report.and_then(|r| challenge_envelope(&r))
+                report.and_then(|(r, _)| challenge_envelope(&r))
             };
             match result {
                 Ok(env) => env,

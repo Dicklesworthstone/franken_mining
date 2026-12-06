@@ -232,21 +232,53 @@ pub fn build_m0_report_spec(report: &PublicAssuranceReport) -> Result<ReportSpec
 
 /// Builds, renders, and self-verifies an M0 public-lane Markdown report (`BD-072`, `BD-124`).
 pub fn render_public_m0_report(report: &PublicAssuranceReport) -> Result<RenderedReport, Refusal> {
-    let spec = build_m0_report_spec(report)?;
+    render_public_m0_report_with_figures(report, Vec::new(), Vec::new())
+}
+
+/// Renders the assurance report with the checked quotations and citations of the same run.
+pub fn render_public_m0_report_with_figures(
+    report: &PublicAssuranceReport,
+    entries: Vec<ReportClaimEntry>,
+    anchors: Vec<ReportAnchorRef>,
+) -> Result<RenderedReport, Refusal> {
+    let mut spec = build_m0_report_spec(report)?;
+    if !entries.is_empty() {
+        spec.anchors.extend(anchors);
+        spec.sections.push(ReportSection {
+            heading: "Filed company figures".into(),
+            summary: "Issuer quotations with their filed periods and reporting bases.".into(),
+            entries,
+            notes: Vec::new(),
+        });
+    }
     let rendered = render_report(&spec)?;
     verify_rendered_report(&rendered)?;
     Ok(rendered)
 }
 
-/// Renders deterministic JSON payload combining `render_report_metadata_json` and escaped Markdown
-/// for `fmine report public --json` (`BD-072`, `BD-123`).
+/// Renders the metadata and Markdown for `fmine report public --json` (`BD-072`, `BD-123`).
 #[must_use]
 pub fn render_public_m0_payload_json(rendered: &RenderedReport) -> String {
+    render_public_m0_payload_json_with_figures(rendered, None)
+}
+
+/// Includes the same canonical company-figures JSON array already bound to the assurance root.
+#[must_use]
+pub fn render_public_m0_payload_json_with_figures(
+    rendered: &RenderedReport,
+    company_figures_json: Option<&str>,
+) -> String {
     let meta = crate::render_report_metadata_json(rendered);
     let md = crate::escape_json_str(&rendered.markdown);
-    format!(
-        "{{\"schema\":\"fmine.report-public-m0.v1\",\"metadata\":{meta},\"markdown\":\"{md}\"}}"
-    )
+    let mut payload = format!(
+        "{{\"schema\":\"fmine.report-public-m0.v1\",\"metadata\":{meta},\"markdown\":\"{md}\""
+    );
+    if let Some(figures) = company_figures_json {
+        payload.push_str(",\"company_figures\":");
+        payload.push_str(figures);
+    }
+    payload.push('}');
+    payload
 }
 
 #[cfg(test)]
@@ -270,6 +302,8 @@ mod tests {
         let r1 = render_public_m0_report(&assurance).expect("first render");
         let r2 = render_public_m0_report(&assurance).expect("second render");
         assert_eq!(r1.markdown, r2.markdown);
+        assert!(!r1.markdown.contains("Filed company figures"));
+        assert!(!render_public_m0_payload_json(&r1).contains("company_figures"));
         assert_eq!(r1.markdown_sha256, r2.markdown_sha256);
         assert_eq!(r1.markdown_blake3, r2.markdown_blake3);
         assert_eq!(r1.canonical_inputs_digest, r2.canonical_inputs_digest);

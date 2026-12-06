@@ -422,13 +422,31 @@ fn reserve_quotes_and_exact_recalculations_share_the_assurance_and_issuance_iden
     assert!(run(&["assure", "replay", "saved.json"]).contains("\"matches\":true"));
     for (verb, action) in [("assure", "challenges"), ("report", "public")] {
         let related = run(&[verb, action]);
+        let related = parse(related.as_bytes()).unwrap();
         assert_eq!(
-            parse(related.as_bytes())
-                .unwrap()
-                .get("certificate")
-                .and_then(Json::as_str),
+            related.get("certificate").and_then(Json::as_str),
             prepared.envelope.certificate.as_deref()
         );
+        if verb == "report" {
+            let reviewed = related.get("payload").unwrap();
+            assert_eq!(
+                reviewed.get("company_figures"),
+                payload.get("company_figures")
+            );
+            let markdown = reviewed.get("markdown").and_then(Json::as_str).unwrap();
+            assert!(markdown.contains(
+                "close to 192% of depletion (2023–2025 attributable gold reserve replacement"
+            ));
+            assert!(markdown.contains(
+                "450% of depletion (2023–2025 attributable gold equivalent at reserve prices"
+            ));
+            for quote in figures {
+                let filed = quote.get("filed_page").unwrap();
+                for field in ["at", "page_or_section", "sha256"] {
+                    assert!(markdown.contains(filed.get(field).and_then(Json::as_str).unwrap()));
+                }
+            }
+        }
     }
     assert!(
         prepared

@@ -263,7 +263,59 @@ mod tests {
             let related = json::parse(related.as_bytes()).unwrap();
             assert_eq!(rendered.get("certificate"), related.get("certificate"));
             assert_eq!(rendered.get("anchor_id"), related.get("anchor_id"));
+            if verb == "report" {
+                let reviewed = related.get("payload").unwrap();
+                assert_eq!(
+                    reviewed.get("company_figures"),
+                    payload.get("company_figures")
+                );
+                assert_eq!(related.get("flags"), rendered.get("flags"));
+                let markdown = reviewed.get("markdown").and_then(Json::as_str).unwrap();
+                let digest = sha256(markdown.as_bytes()).to_hex();
+                assert_eq!(
+                    reviewed
+                        .get("metadata")
+                        .unwrap()
+                        .get("markdown_sha256")
+                        .and_then(Json::as_str),
+                    Some(digest.as_str())
+                );
+                assert!(
+                    markdown.contains(
+                        "1,234 USD per attributable gold ounce sold (FY2025 non-GAAP AISC)"
+                    )
+                );
+                assert!(markdown.contains("410 koz of attributable gold sold (FY2025)"));
+                for quote in quotes {
+                    let filed = quote.get("filed_page").unwrap();
+                    let workbook = quote.get("value").unwrap();
+                    for citation in [filed, workbook] {
+                        for field in ["at", "sha256"] {
+                            assert!(
+                                markdown
+                                    .contains(citation.get(field).and_then(Json::as_str).unwrap())
+                            );
+                        }
+                    }
+                }
+            }
         }
+        let bounded_args = [
+            "report",
+            "public",
+            "--issuer",
+            "barrick",
+            "--through",
+            "2025Q4",
+            "--json",
+        ]
+        .map(str::to_owned);
+        let (bounded_report, code) = fmine_cli::run(&bounded_args, &ws);
+        assert_eq!(code, 0, "{bounded_report}");
+        assert!(
+            !bounded_report.contains("company_figures")
+                && !bounded_report.contains("Filed company figures")
+        );
         assert_eq!((report, 0), quote_assurance(&ws, false));
 
         std::fs::write(
@@ -283,6 +335,7 @@ mod tests {
         assert_eq!(code, 5, "{missing}");
         assert!(missing.contains("FMINE-REF-506") && missing.contains(QUOTE_PDF));
         assert_eq!((bounded, 0), quote_assurance(&ws, true));
+        assert_eq!((bounded_report, 0), fmine_cli::run(&bounded_args, &ws));
     }
 
     #[test]
@@ -329,6 +382,11 @@ mod tests {
                 "{tag}: {refused}"
             );
             assert!(!refused.contains("company_figures"));
+            let args = ["report", "public", "--issuer", "barrick", "--json"].map(str::to_owned);
+            let (refused_report, code) = fmine_cli::run(&args, &ws);
+            assert_eq!(code, 3, "{tag}: {refused_report}");
+            assert!(refused_report.contains("FMINE-REF-202") && refused_report.contains(reason));
+            assert!(!refused_report.contains("company_figures"));
         }
     }
 
