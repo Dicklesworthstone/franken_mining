@@ -759,6 +759,22 @@ pub fn confirm_share_label(
     num: i64,
     den: i64,
 ) -> Result<String, String> {
+    confirm_share_text(sheet, label, num, den, |text| {
+        text.trim_end_matches(|c: char| c.is_ascii_digit())
+            .strip_prefix(label)?
+            .trim_start()
+            .strip_prefix('(')?
+            .strip_suffix("%)")
+    })
+}
+
+fn confirm_share_text(
+    sheet: &Sheet,
+    label: &str,
+    num: i64,
+    den: i64,
+    percentage: impl Fn(&str) -> Option<&str>,
+) -> Result<String, String> {
     let mut found: Vec<(String, String)> = Vec::new();
     for &(row, col) in sheet.cells_by_coord.keys() {
         if col != 1 {
@@ -767,13 +783,7 @@ pub fn confirm_share_label(
         let Some(text) = cell_text(sheet, row, col) else {
             continue;
         };
-        let pct = text
-            .trim_end_matches(|c: char| c.is_ascii_digit())
-            .strip_prefix(label)
-            .map(str::trim_start)
-            .and_then(|rest| rest.strip_prefix('('))
-            .and_then(|rest| rest.strip_suffix("%)"));
-        if let Some(pct) = pct {
+        if let Some(pct) = percentage(&text) {
             found.push((format!("A{row}"), pct.to_string()));
         }
     }
@@ -1439,7 +1449,7 @@ pub struct BridgeBasisEvidence {
     pub evidence: Vec<String>,
 }
 
-/// Confirms the bridge's basis from the current reconciliation and same-release Mine Stats summary.
+/// Confirms the bridge's basis from the current reconciliation and same-release Mine Stats.
 /// The caller supplies the physical input's already source-bound ownership basis and separately verifies
 /// the signed component footing. An absent share, mismatching label or duplicate source refuses.
 pub fn bridge_basis(
@@ -1469,9 +1479,11 @@ pub fn bridge_basis(
             "the AISC title or attributable thousand-ounce denominator is not stated".to_string(),
         );
     }
-    let (num, den) = match physical_basis {
-        OwnershipBasis::Attributable { num, den, .. } if num > 0 && num <= den => (num, den),
-        OwnershipBasis::Consolidated100 => (1, 1),
+    let (num, den, share_source) = match physical_basis {
+        OwnershipBasis::Attributable { num, den, source } if num > 0 && num <= den => {
+            (num, den, source)
+        }
+        OwnershipBasis::Consolidated100 => (1, 1, ShareSource::Printed),
         _ => return Err("the physical input has no explicit ownership share".to_string()),
     };
     let share = profile.shares.iter().find(|s| s.subject == subject);
@@ -1482,24 +1494,39 @@ pub fn bridge_basis(
             "the registered share differs from the physical input's printed share".to_string(),
         );
     }
-    let candidates: Vec<_> = sources
+    let mut stats = sources
         .iter()
-        .filter(|s| s.kind == SourceKind::MineStats && s.quarter == source.quarter)
-        .collect();
-    let [stats] = candidates.as_slice() else {
+        .filter(|s| s.kind == SourceKind::MineStats && s.quarter == source.quarter);
+    let Some(stats) = stats.next().filter(|_| stats.next().is_none()) else {
         return Err(
             "exactly one same-release Mine Stats source is required for the basis".to_string(),
         );
     };
     let summary = find_qtd_sheet(&stats.workbook.sheets, &source.quarter)?;
     let label = share.map_or(subject, |s| s.label.as_str());
-    let at = confirm_share_label(summary, label, num, den)?;
+    let share_evidence = match confirm_share_label(summary, label, num, den) {
+        Ok(at) => format!("{}:{}!{at}", stats.file_name, summary.name),
+        Err(_) if share_source == ShareSource::Registry => {
+            // FACT (W1-DR-01): the stale Porgera label conflicts with the issuer's ownership statement.
+            let suffix = format!("% ownership interest in the {subject} joint venture.");
+            let at = confirm_share_text(sheet, subject, num, den, |text| {
+                let (before, after) = text.split_once(" now holds a ")?;
+                let owner = before.split_whitespace().next_back()?;
+                after
+                    .split_once(&suffix)
+                    .filter(|_| owner.eq_ignore_ascii_case(&profile.issuer))
+                    .map(|(pct, _)| pct)
+            })?;
+            format!("{}:{}!{at}", source.file_name, sheet.name)
+        }
+        Err(why) => return Err(why),
+    };
     Ok(BridgeBasisEvidence {
         basis: physical_basis,
         evidence: vec![
             format!("{}:{}!A1", source.file_name, sheet.name),
             format!("{}:{}!A{}", source.file_name, sheet.name, table.ounces_row),
-            format!("{}:{}!{at}", stats.file_name, summary.name),
+            share_evidence,
         ],
     })
 }

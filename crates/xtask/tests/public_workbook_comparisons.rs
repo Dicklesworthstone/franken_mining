@@ -8,8 +8,8 @@ use fmine_io::xlsx::{
 };
 use fmine_numerics::exact_feas::Rat;
 use fmine_public::consistency::workbooks::{WorkbookComparison, WorkbookState};
-use fmine_public::key::{StatusKind, SubjectStatus};
-use fmine_public::sources::{IssuerProfile, SourceKind};
+use fmine_public::key::{OwnershipBasis, ShareSource, StatusKind, SubjectStatus};
+use fmine_public::sources::{IssuerProfile, PrintedShareCorrection, SourceKind};
 use fmine_public::{Lane, LoadedSource, PublicAssuranceReport, assess, synthetic};
 
 fn source(file: &str, kind: SourceKind, bytes: &[u8]) -> LoadedSource {
@@ -32,6 +32,7 @@ fn fixture(cost: &str, share: &str, withheld: bool) -> (IssuerProfile, Vec<Loade
         share,
         withheld,
         "Gold sold (000s ozs attributable share)",
+        &[],
     )
 }
 
@@ -40,6 +41,7 @@ fn fixture_with_sold_header(
     share: &str,
     withheld: bool,
     sold_header: &str,
+    ownership_notes: &[&str],
 ) -> (IssuerProfile, Vec<LoadedSource>) {
     let mut profile = synthetic::synthetic_profile();
     profile.subjects = vec!["Site H".into()];
@@ -61,6 +63,12 @@ fn fixture_with_sold_header(
             *value = MinimalCell::Text("Reconciliation of gold cost of sales to total cash costs and all-in sustaining costs".into());
         }
     }
+    cells.extend(
+        ownership_notes
+            .iter()
+            .enumerate()
+            .map(|(index, &note)| (format!("A{}", 42 + index), MinimalCell::Text(note.into()))),
+    );
     if withheld {
         for (at, value) in &mut cells {
             if at == "K14" {
@@ -284,13 +292,86 @@ fn rate_basis_requires_the_gold_title_attributable_denominator_and_matching_labe
 }
 
 #[test]
+fn registered_stale_share_requires_exact_current_issuer_ownership_note() {
+    let ownership = "Synthetic now holds a 75% ownership interest in the Site H joint venture.";
+    let wrong_share = "Synthetic now holds a 74% ownership interest in the Site H joint venture.";
+    for (notes, confirmed) in [
+        (&[ownership][..], true),
+        (&[][..], false),
+        (&[wrong_share][..], false),
+        (&[ownership, wrong_share][..], false),
+        (&[ownership, ownership][..], false),
+        (
+            &["Synthetic now holds a 75% economic interest in the Site H joint venture."][..],
+            false,
+        ),
+        (
+            &["Synthetic now holds a 75% ownership interest in the Site I joint venture."][..],
+            false,
+        ),
+        (
+            &["Another issuer now holds a 75% ownership interest in the Site H joint venture."][..],
+            false,
+        ),
+    ] {
+        let (mut profile, sources) = fixture_with_sold_header(
+            "2000",
+            "47.5",
+            false,
+            "Gold sold (000s ozs attributable share)",
+            notes,
+        );
+        profile.shares.clear();
+        profile
+            .printed_share_corrections
+            .push(PrintedShareCorrection {
+                subject: "Site H".into(),
+                printed: "47.5".into(),
+                num: 3,
+                den: 4,
+                evidence: "synthetic ownership evidence".into(),
+            });
+        let report = assess(&profile, Lane::Synthetic, sources);
+        fmine_public::citation::validate_report(&report).expect("source-bound comparisons");
+        assert_eq!(report.workbook_comparisons.rows.len(), 4);
+        for row in &report.workbook_comparisons.rows {
+            assert_eq!(
+                row.mine_stats[0].printed_basis,
+                OwnershipBasis::Attributable {
+                    num: 19,
+                    den: 40,
+                    source: ShareSource::Printed,
+                }
+            );
+            if confirmed {
+                assert_eq!(row.state, WorkbookState::Equal);
+                assert_eq!(row.confirmed_share, Some(Rat::new(3, 4).unwrap()));
+                let note = &row.basis_citations[2];
+                assert_eq!(note.at, "aisc.xlsx:Q1 2030!A42");
+                assert_eq!(note.text, ownership);
+                assert_eq!(
+                    note.sha256,
+                    row.reconciliation[0].key.reporting_vintage.file_sha256
+                );
+            } else {
+                assert_eq!(row.reason, Some("ownership_unprinted"), "{notes:?}");
+                assert!(row.confirmed_share.is_none());
+                assert!(row.basis_citations.is_empty());
+                assert!(row.difference.is_none());
+            }
+        }
+    }
+}
+
+#[test]
 fn unregistered_shares_use_only_explicit_sold_and_cost_basis_evidence() {
     for (sold_header, cos_footnote) in [
         ("Gold sold (000s ozs attributable share)", true),
         ("Gold sold (000s ozs attributable share)", false),
         ("Gold sold (000s ozs 100% basis)", true),
     ] {
-        let (mut profile, mut sources) = fixture_with_sold_header("2000", "75", false, sold_header);
+        let (mut profile, mut sources) =
+            fixture_with_sold_header("2000", "75", false, sold_header, &[]);
         profile.shares.clear();
         if !cos_footnote {
             let mut cells = synthetic::synthetic_aisc_cells();

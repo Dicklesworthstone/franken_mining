@@ -1075,7 +1075,10 @@ Every retained numeric issuer assertion is `Assertion { source: Issuer }` (`Know
   raw values and ownership evidence. Exact equality, closed rounding overlap, differences and unavailable
   counterparts are distinct; missing or duplicate assertions never choose a fallback. An unprinted
   reconciliation basis may use the existing gold-table bridge with its title, attributable denominator and
-  same-release share label retained as hash-bound citations. Sold-ounce comparisons also require the
+  same-release share label retained as hash-bound citations. For a registered stale share label (W1-DR-01), the
+  bridge requires an exact, unique statement of the corrected ownership interest in the reconciliation workbook.
+  The comparison cites that statement and retains the original Mine Stats Claim, including its printed basis.
+  Sold-ounce comparisons also require the
   Mine Stats header to state attributable share. Cost-of-sales rates require the explicit attributable
   numerator footnote, cited with its workbook hash. Unproven bases stay unavailable. Before emitting either
   report format, the assurance gate matches comparison inputs to canonical Claims and original-quarter keys,
