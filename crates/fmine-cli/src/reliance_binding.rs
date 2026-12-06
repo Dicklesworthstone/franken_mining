@@ -162,6 +162,7 @@ fn add<T>(
 fn claims(
     report: &PublicAssuranceReport,
     source_cutoffs: Option<&SourceReport>,
+    replacement: Option<&crate::reserve::Loaded>,
 ) -> Result<(Vec<ClaimId>, Confidentiality), Refusal> {
     let (mut ids, mut taint) = (BTreeSet::new(), Confidentiality::public());
     let cells = report
@@ -209,6 +210,12 @@ fn claims(
             add(&claims.derived, &mut ids, &mut taint)?;
         }
     }
+    for series in replacement.into_iter().flat_map(|r| &r.claims) {
+        for claim in series.inputs() {
+            add(claim, &mut ids, &mut taint)?;
+        }
+        add(series.derived(), &mut ids, &mut taint)?;
+    }
     Ok((ids.into_iter().collect(), taint))
 }
 
@@ -217,9 +224,10 @@ fn finish(
     inputs: Inputs,
     cutoffs: Option<&str>,
     source_cutoffs: Option<&SourceReport>,
+    replacement: Option<&crate::reserve::Loaded>,
 ) -> Result<Prepared, Refusal> {
-    let (claim_ids, taint) = claims(&report, source_cutoffs)?;
-    let envelope = crate::report_envelope(&mut report, cutoffs, source_cutoffs);
+    let (claim_ids, taint) = claims(&report, source_cutoffs, replacement)?;
+    let envelope = crate::report_envelope(&mut report, cutoffs, source_cutoffs, replacement);
     if let Some(refusal) = &envelope.refusal {
         return Err(refusal.clone());
     }
@@ -268,7 +276,7 @@ pub(super) fn prepare(
                 Some(Digest32(s.workbook.sha256)),
             )?;
         }
-        return finish(report, inputs, None, None);
+        return finish(report, inputs, None, None, None);
     };
     if !is_issuer_name(issuer) {
         return Err(input("invalid issuer registry name"));
@@ -316,11 +324,25 @@ pub(super) fn prepare(
     if let Some(a) = &appendix {
         bind(&mut inputs, a.registry.clone(), Some(a.sha256))?;
     }
+    let replacement = crate::reserve::in_assurance(root, &profile, &report)?;
+    if let Some(r) = &replacement {
+        bind(
+            &mut inputs,
+            crate::reserve::BARRICK_BINDINGS.into(),
+            Some(r.bindings_sha256),
+        )?;
+        bind(
+            &mut inputs,
+            crate::reserve::METRICS_PATH.into(),
+            Some(r.rules_sha256),
+        )?;
+    }
     finish(
         report,
         inputs,
         cutoffs.as_ref().map(|s| s.json.as_str()),
         appendix.as_ref().map(|a| &a.report),
+        replacement.as_ref(),
     )
 }
 

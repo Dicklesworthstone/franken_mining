@@ -1956,6 +1956,13 @@ and a FIFO that must refuse before it can hold a journal lock indefinitely.
   at `YTD!G22` and `YTD!D22`, with their original labels. Incomplete or conflicting readings refuse the pair.
   The `M0FQ` v1 root binds the original workbook root and the emitted `company_figures` JSON.
   Assurance, replay, issuance, public reports and challenge exports share this binding. Bounded reports omit document readings.
+- DESIGN (BD-063, BD-330.S1). The Barrick reserve-replacement headline readings opt into the same projection.
+  Assurance uses the selected, byte-checked PDF readings of that run and the existing replacement rules
+  and selectors. The `company_figures` entries preserve the two Circular pages, metal and reserve-price
+  bases, window, ownership, and each printed qualifier. The `reserve_replacement` section retains exact
+  separate annual and aggregate points, joint rounding bounds, comparison findings, and source Claims.
+  Its digest enters the same assurance root. Issuance binds both rule files and every emitted replacement
+  Claim. A missing or rejected series supplies a refusal and no quotation for that series.
 
 ### `FMT-ENV-1` envelope, authority, epistemics & representation
 - Every JSON invocation prints exactly one `FMT-ENV-1` envelope on stdout, a usage error included (`BD-329.S3`).

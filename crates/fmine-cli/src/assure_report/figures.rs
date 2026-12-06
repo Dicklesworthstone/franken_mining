@@ -2,13 +2,16 @@
 
 use fmine_core::{Encoder, blake3_hash};
 use fmine_evidence::{Refusal, RefusalCode};
+use fmine_metrics::reserve_replacement::{InputRole, SeriesAssessment};
 use fmine_public::PublicAssuranceReport;
 use fmine_public::aisc::OperandValue;
 use fmine_public::citation::Cited;
 use fmine_public::key::{PublicValue, Scope};
+use fmine_registry::reserve_replacement::HeadlineKind;
 use fmine_registry::transcriptions::{Token, parse_token};
 
 use crate::json_string as js;
+use crate::reserve;
 
 // FACT: the registered FY2025 MD&A p. 60 and the Mine Stats YTD summary print the same pair.
 const WORKBOOK: &str = "Barrick_Q4_2025_Mine_Stats.xlsx";
@@ -57,13 +60,13 @@ const FIGURES: [Figure; 2] = [
 
 /// A historical bounded run supplies no document report. An unbounded run opts in to this pair by
 /// registering its readings. Once entered, both quotations must be source- and label-compatible.
-pub(crate) fn bind(report: &mut PublicAssuranceReport) -> Result<Option<String>, Refusal> {
+fn workbook_quotes(report: &PublicAssuranceReport) -> Result<Vec<String>, Refusal> {
     let Some(transcriptions) = report
         .transcriptions
         .as_ref()
         .filter(|_| report.issuer == "barrick")
     else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
     let agreement = &transcriptions.agreement;
     let configured = agreement
@@ -76,7 +79,7 @@ pub(crate) fn bind(report: &mut PublicAssuranceReport) -> Result<Option<String>,
             .flatten()
             .any(|q| q.starts_with(PREFIX));
     if !configured {
-        return Ok(None);
+        return Ok(Vec::new());
     }
     let refused = |detail: String| Refusal::new(RefusalCode::NotObservable202, detail);
     if !agreement.is_complete_for_prefix(PREFIX) {
@@ -196,10 +199,133 @@ pub(crate) fn bind(report: &mut PublicAssuranceReport) -> Result<Option<String>,
             js(&cell.claim.claim_id.to_string()),
         ));
     }
+    Ok(results)
+}
+
+fn reserve_quotes(loaded: &reserve::Loaded) -> Result<Vec<String>, Refusal> {
+    let mut figures = Vec::new();
+    for series in &loaded.report.series {
+        let SeriesAssessment::Computed(series) = series else {
+            continue;
+        };
+        let (quantity, basis, metal, definition, page, label, kind) =
+            match series.selection.id.as_str() {
+                "gold_2023_2025" => (
+                    "rr_gold_headline",
+                    "attributable_gold_ex_ad",
+                    "gold",
+                    "reserve_replacement.gold_oz@barrick-fy2025",
+                    47,
+                    "three-year rolling average, close to (%)",
+                    HeadlineKind::Approximate,
+                ),
+                "geo_2023_2025" => (
+                    "rr_geo_headline",
+                    "attributable_geo_ex_ad",
+                    "gold_equivalent_at_reserve_prices",
+                    "reserve_replacement.geo@barrick-2026-circular",
+                    48,
+                    "past three years, attributable GEO (%)",
+                    HeadlineKind::Rounded,
+                ),
+                _ => continue,
+            };
+        let refusal = || {
+            Refusal::new(
+                RefusalCode::NotObservable202,
+                format!(
+                    "{quantity}: missing or mismatched Circular p. {page} PDF headline or attribution"
+                ),
+            )
+        };
+        let headline = series.headline.as_ref().ok_or_else(refusal)?;
+        let reading = &headline.reading.source;
+        let at = &reading.locator;
+        if series.selection.start_year != 2023
+            || series.selection.end_year != 2025
+            || series.definition.id != definition
+            || headline.kind != kind
+            || reading.quantity != quantity
+            || reading.basis != basis
+            || at.doc != "Barrick_InformationCircular_2026.pdf"
+            || headline.reading.document.kind != "information_circular"
+            || at.page != page
+            || at.table != "Non-Financial Performance Measures"
+            || at.row != "Reserve Replacement (net of depletion)"
+            || at.col != label
+        {
+            return Err(refusal());
+        }
+        let Token::Point(point) = reading.value else {
+            return Err(refusal());
+        };
+        let amount = i64::try_from(point.mantissa)
+            .ok()
+            .filter(|_| point.scale == 0)
+            .ok_or_else(refusal)?;
+        let claims = loaded
+            .claims
+            .iter()
+            .find(|c| c.derived().value.series_id == series.selection.id)
+            .ok_or_else(refusal)?;
+        let cross_cites = claims
+            .inputs()
+            .iter()
+            .filter(|c| c.value.role != InputRole::Headline)
+            .map(|c| {
+                let input = &c.value.reading.source;
+                format!(
+                    "{{\"at\":{},\"sha256\":{},\"claim_id\":{}}}",
+                    js(&input.locator.to_string()),
+                    js(&input.doc_sha256),
+                    js(&c.claim_id.to_string())
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        let source = &headline.reading.document;
+        let value = Cited::Extracted {
+            v: OperandValue::Int(amount),
+            at: at.to_string(),
+            sha256: reading.doc_sha256.clone(),
+        };
+        let as_printed = if kind == HeadlineKind::Approximate {
+            format!("close to {}%", reading.token)
+        } else {
+            format!("{}%", reading.token)
+        };
+        figures.push(format!(
+            "{{\"id\":{},\"evidence\":\"quoted\",\"value\":{},\"qualification\":{},\"as_printed\":{},\
+             \"label\":{{\"period\":\"2023-2025\",\"window\":\"three years ended December 31, 2025\",\
+             \"basis\":\"reserve replacement excluding acquisitions and divestments\",\"metal_coverage\":{},\
+             \"denominator\":\"depletion\",\"ownership_basis\":\"attributable\",\"currency\":null,\"unit\":\"percent\"}},\
+             \"filed_page\":{{\"doc_id\":{},\"url\":{},\"page_or_section\":{},\"sha256\":{},\"at\":{},\"published_at\":{}}},\
+             \"cross_cites\":[{cross_cites}],\"recomputation_claim_id\":{}}}",
+            js(quantity), value.to_json(), js(kind.as_str()), js(&as_printed), js(metal), js(&source.file), js(&source.url),
+            js(&format!("p. {} (PDF p. {page})", page - 6)), js(&source.sha256), js(&at.to_string()), js(&source.published_at),
+            js(&claims.derived().claim_id.to_string())
+        ));
+    }
+    Ok(figures)
+}
+
+pub(crate) fn bind(
+    report: &mut PublicAssuranceReport,
+    replacement: Option<&reserve::Loaded>,
+) -> Result<Option<String>, Refusal> {
+    let mut results = workbook_quotes(report)?;
+    if let Some(r) = replacement {
+        results.extend(reserve_quotes(r)?);
+    } else if results.is_empty() {
+        return Ok(None);
+    }
     let figures = format!("[{}]", results.join(","));
     let mut evidence = Encoder::new_frame(*b"M0FQ", 1);
     evidence.put_fixed(report.ledger_anchor.state_root.as_bytes());
     evidence.put_str(&figures);
+    if let Some(r) = replacement {
+        evidence.put_str(&r.digest);
+    }
     report.ledger_anchor.state_root = blake3_hash(&evidence.finish());
-    Ok(Some(figures))
+    Ok((!results.is_empty()).then_some(figures))
 }

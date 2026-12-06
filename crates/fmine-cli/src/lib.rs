@@ -2458,14 +2458,16 @@ fn report_envelope(
     report: &mut fmine_public::PublicAssuranceReport,
     cutoffs: Option<&str>,
     source_cutoffs: Option<&fmine_metrics::cutoff::source::SourceReport>,
+    replacement: Option<&reserve::Loaded>,
 ) -> Envelope {
-    report_envelope_with_identity_counts(report, cutoffs, source_cutoffs, false)
+    report_envelope_with_identity_counts(report, cutoffs, source_cutoffs, replacement, false)
 }
 
 fn report_envelope_with_identity_counts(
     report: &mut fmine_public::PublicAssuranceReport,
     cutoffs: Option<&str>,
     source_cutoffs: Option<&fmine_metrics::cutoff::source::SourceReport>,
+    replacement: Option<&reserve::Loaded>,
     legacy_identity_counts: bool,
 ) -> Envelope {
     let next_actions = report
@@ -2473,7 +2475,7 @@ fn report_envelope_with_identity_counts(
         .into_iter()
         .map(|(command, why)| NextAction::new(command, why))
         .collect();
-    let figures = match assure_figures::bind(report) {
+    let figures = match assure_figures::bind(report, replacement) {
         Ok(figures) => figures,
         Err(refusal) => return Envelope::refused("assure public", refusal, next_actions),
     };
@@ -2493,6 +2495,12 @@ fn report_envelope_with_identity_counts(
         if let Some(figures) = &figures {
             payload.push_str(",\"company_figures\":");
             payload.push_str(figures);
+        }
+        if let Some(replacement) = replacement {
+            payload.push_str(",\"reserve_replacement\":");
+            payload.push_str(&replacement.to_json());
+            markdown.push('\n');
+            markdown.push_str(&replacement.to_markdown(None));
         }
         if let Some(cutoffs) = source_cutoffs {
             payload.push_str(",\"source_cutoffs\":");
@@ -2797,11 +2805,18 @@ fn execute_command_with_identity_counts(
             };
             match run_public_assurance(&profile, workspace_root) {
                 Ok(mut report) => {
-                    match tables::assurance_cutoffs(workspace_root, &profile, &report) {
-                        Ok(appendix) => report_envelope_with_identity_counts(
+                    let sections = (|| {
+                        Ok((
+                            tables::assurance_cutoffs(workspace_root, &profile, &report)?,
+                            reserve::in_assurance(workspace_root, &profile, &report)?,
+                        ))
+                    })();
+                    match sections {
+                        Ok((appendix, replacement)) => report_envelope_with_identity_counts(
                             &mut report,
                             cutoffs.as_deref(),
                             appendix.as_ref().map(|a| &a.report),
+                            replacement.as_ref(),
                             legacy_identity_counts,
                         ),
                         Err(refusal) => Envelope::refused("assure public", refusal, to_doctor()),
@@ -2844,6 +2859,7 @@ fn execute_command_with_identity_counts(
                 &mut report,
                 None,
                 None,
+                None,
                 legacy_identity_counts,
             ),
             Err(refusal) => Envelope::refused("assure public", refusal, to_doctor()),
@@ -2872,11 +2888,15 @@ fn execute_command_with_identity_counts(
                         Some(bound) => p.through(bound),
                         None => Ok(p),
                     })
-                    .and_then(|p| run_public_assurance(&p, workspace_root)),
+                    .and_then(|p| {
+                        let mut r = run_public_assurance(&p, workspace_root)?;
+                        let replacement = reserve::in_assurance(workspace_root, &p, &r)?;
+                        assure_figures::bind(&mut r, replacement.as_ref())?;
+                        Ok(r)
+                    }),
                 None if through.is_none() => run_synthetic_assurance(&[]),
                 None => return Envelope::usage_error(verb, "--through requires --issuer"),
             };
-            let report = report.and_then(|mut r| assure_figures::bind(&mut r).map(|_| r));
             let result = if is_report {
                 report.and_then(|r| {
                     let rendered = fmine_report::public_m0::render_public_m0_report(&r)?;

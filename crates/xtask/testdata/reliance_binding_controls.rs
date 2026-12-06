@@ -25,7 +25,10 @@ fn synthetic_and_registered_bindings_keep_the_existing_envelope_and_sorted_claim
                 fmine_public::run_public_assurance(&profile, &root).expect("registered")
             }
         };
-        assert_eq!(p.envelope, crate::report_envelope(&mut report, None, None));
+        assert_eq!(
+            p.envelope,
+            crate::report_envelope(&mut report, None, None, None)
+        );
         assert_eq!(p.anchor, report.ledger_anchor);
         assert_eq!(p.lane, Lane::Synthetic);
         assert!(p.taint.is_public());
@@ -190,6 +193,311 @@ fn issuance_captures_cutoff_definition_bytes_and_the_emitted_claims() {
     assert_eq!(edited.claim_ids, prepared.claim_ids);
 }
 
+fn reserve_assurance_workspace() -> (std::path::PathBuf, String) {
+    use std::fmt::Write as _;
+
+    let root = workspace();
+    let path = root.join("registries/sources/barrick.toml");
+    let mut profile = std::fs::read_to_string(root.join("registries/sources/synthetic.toml"))
+        .unwrap()
+        .replacen("issuer = \"synthetic\"", "issuer = \"barrick\"", 1);
+    let mda = "Barrick_Q4_2025_MD-A.pdf";
+    let circular = "Barrick_InformationCircular_2026.pdf";
+    let document =
+        |file: &str| format!("Invented file for the reserve assurance regression: {file}");
+    for (file, kind) in [(mda, "mda"), (circular, "information_circular")] {
+        let bytes = document(file);
+        std::fs::write(root.join("corpus").join(file), &bytes).unwrap();
+        write!(
+            profile,
+            "\n[[document]]\nfile = \"{file}\"\nkind = \"{kind}\"\n\
+             url = \"https://example.invalid/{file}\"\nurl_basis = \"W1 table\"\n\
+             published_at = \"2026-04-09\"\npublished_at_basis = \"FACT: invented fixture date\"\n\
+             pages = 116\nbytes = {}\nsha256 = \"{}\"\n",
+            bytes.len(),
+            sha256(bytes.as_bytes()).to_hex()
+        )
+        .unwrap();
+    }
+    std::fs::write(path, profile).unwrap();
+    std::fs::create_dir(root.join("registries/reserve_replacement")).unwrap();
+    std::fs::write(
+        root.join(crate::reserve::BARRICK_BINDINGS),
+        include_str!("../../../registries/reserve_replacement/barrick.toml"),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join(crate::reserve::METRICS_PATH),
+        include_str!("../../../registries/metrics.toml"),
+    )
+    .unwrap();
+    let mut readings = String::from("schema = \"fmine.transcriptions.v1\"\nissuer = \"barrick\"\n");
+    for (metal, basis, file, page, headline_page, label, token, net, total) in [
+        (
+            "gold",
+            "attributable_gold_ex_ad",
+            mda,
+            71,
+            47,
+            "three-year rolling average, close to (%)",
+            "192",
+            "4.0",
+            "12.0",
+        ),
+        (
+            "geo",
+            "attributable_geo_ex_ad",
+            circular,
+            92,
+            48,
+            "past three years, attributable GEO (%)",
+            "450",
+            "9.0",
+            "27.0",
+        ),
+    ] {
+        let mut append = |file: &str,
+                          page: u32,
+                          table: &str,
+                          row: &str,
+                          col: &str,
+                          suffix: &str,
+                          period: &str,
+                          token: &str,
+                          unit: &str| {
+            let digest = sha256(document(file).as_bytes()).to_hex();
+            for reader in ["fixture_a", "fixture_b"] {
+                write!(
+                    readings,
+                    "\n[[entry]]\ndoc = \"{file}\"\ndoc_sha256 = \"{digest}\"\npage = {page}\n\
+                     table = \"{table}\"\nrow = \"{row}\"\ncol = \"{col}\"\n\
+                     quantity = \"rr_{metal}_{suffix}\"\nperiod = \"{period}\"\ntoken = \"{token}\"\n\
+                     unit = \"{unit}\"\nbasis = \"{basis}\"\nreader = \"{reader}\"\n"
+                ).unwrap();
+            }
+        };
+        for (period, key, net, depletion) in [
+            ("2023", "2023", net, "(2.0)"),
+            ("2024", "2024", net, "(2.0)"),
+            ("2025", "2025", net, "(2.0)"),
+            ("2023-2025", "total", total, "(6.0)"),
+        ] {
+            for (role, amount) in [("net", net), ("depletion", depletion)] {
+                append(
+                    file,
+                    page,
+                    "Invented Annual Table",
+                    period,
+                    role,
+                    &format!("{role}_{key}"),
+                    period,
+                    amount,
+                    "Moz",
+                );
+            }
+        }
+        append(
+            circular,
+            headline_page,
+            "Non-Financial Performance Measures",
+            "Reserve Replacement (net of depletion)",
+            label,
+            "headline",
+            "2023-2025",
+            token,
+            "percent",
+        );
+    }
+    std::fs::create_dir(root.join("registries/transcriptions")).unwrap();
+    (root, readings)
+}
+
+#[test]
+fn reserve_quotes_and_exact_recalculations_share_the_assurance_and_issuance_identity() {
+    use fmine_io::omf::json::{Json, parse};
+
+    let (root, readings) = reserve_assurance_workspace();
+    let path = root.join("registries/transcriptions/barrick.toml");
+    let baseline = prepare(&root, Some("barrick"), None).unwrap();
+    let bounded = prepare(&root, Some("barrick"), Some("2030Q2")).unwrap();
+    assert!(
+        !baseline
+            .envelope
+            .payload_json
+            .contains("reserve_replacement")
+    );
+    std::fs::write(&path, readings).unwrap();
+    let prepared = prepare(&root, Some("barrick"), None).unwrap();
+    assert_ne!(prepared.anchor, baseline.anchor);
+    assert_eq!(prepared.claim_ids.len(), baseline.claim_ids.len() + 20);
+    let payload = parse(prepared.envelope.payload_json.as_bytes()).unwrap();
+    let reserve = payload.get("reserve_replacement").unwrap();
+    let figures = payload
+        .get("company_figures")
+        .and_then(Json::as_array)
+        .unwrap();
+    assert_eq!(figures.len(), 2);
+    for (id, label, amount, kind, state) in [
+        (
+            "rr_gold_headline",
+            "gold",
+            192,
+            "approximate",
+            "approximate_unassessed",
+        ),
+        (
+            "rr_geo_headline",
+            "gold_equivalent_at_reserve_prices",
+            450,
+            "rounded",
+            "rounded_interval_compatible",
+        ),
+    ] {
+        let quote = figures
+            .iter()
+            .find(|q| q.get("id").and_then(Json::as_str) == Some(id))
+            .unwrap();
+        assert_eq!(
+            quote.get("qualification").and_then(Json::as_str),
+            Some(kind)
+        );
+        assert_eq!(
+            quote.get("value").unwrap().get("v").and_then(Json::u64),
+            Some(amount)
+        );
+        assert_eq!(
+            quote
+                .get("label")
+                .unwrap()
+                .get("metal_coverage")
+                .and_then(Json::as_str),
+            Some(label)
+        );
+        let groups = reserve.get("claims").and_then(Json::as_array).unwrap();
+        let claim_id = quote.get("recomputation_claim_id");
+        let group = groups
+            .iter()
+            .find(|c| c.get("derived").unwrap().get("claim_id") == claim_id)
+            .unwrap();
+        let inputs = group.get("inputs").and_then(Json::as_array).unwrap();
+        let derived = group.get("derived").unwrap();
+        let headline = derived.get("value").unwrap().get("headline").unwrap();
+        assert_eq!(headline.get("state").and_then(Json::as_str), Some(state));
+        assert_eq!(inputs.len(), 9);
+        for claim in inputs.iter().chain(std::iter::once(derived)) {
+            let cid = claim
+                .get("claim_id")
+                .and_then(Json::as_str)
+                .unwrap()
+                .parse()
+                .unwrap();
+            assert!(prepared.claim_ids.binary_search(&cid).is_ok());
+        }
+    }
+
+    let run = |args: &[&str]| {
+        let args = args
+            .iter()
+            .copied()
+            .chain(["--issuer", "barrick", "--json"])
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        let (output, status) = crate::run(&args, &root);
+        assert_eq!(status, 0, "{output}");
+        output
+    };
+    let preview = run(&["assure", "public"]);
+    assert_eq!(preview, prepared.envelope.render(crate::OutputFormat::Json));
+    let standalone = run(&[
+        "reserve",
+        "replacement",
+        "--bindings",
+        crate::reserve::BARRICK_BINDINGS,
+    ]);
+    assert_eq!(
+        parse(standalone.as_bytes()).unwrap().get("payload"),
+        Some(reserve)
+    );
+    std::fs::write(root.join("saved.json"), preview).unwrap();
+    assert!(run(&["assure", "replay", "saved.json"]).contains("\"matches\":true"));
+    for (verb, action) in [("assure", "challenges"), ("report", "public")] {
+        let related = run(&[verb, action]);
+        assert_eq!(
+            parse(related.as_bytes())
+                .unwrap()
+                .get("certificate")
+                .and_then(Json::as_str),
+            prepared.envelope.certificate.as_deref()
+        );
+    }
+    assert!(
+        prepared
+            .envelope
+            .render(crate::OutputFormat::Markdown)
+            .contains("approximate_unassessed")
+    );
+    for path in [
+        crate::reserve::BARRICK_BINDINGS,
+        crate::reserve::METRICS_PATH,
+    ] {
+        let path = root.join(path);
+        let original = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, format!("{original}\n# Same parsed rules.\n")).unwrap();
+        let revised = prepare(&root, Some("barrick"), None).unwrap();
+        assert_ne!(revised.input_manifest_root, prepared.input_manifest_root);
+        assert_ne!(revised.anchor, prepared.anchor);
+        assert_eq!(revised.claim_ids, prepared.claim_ids);
+        std::fs::write(path, original).unwrap();
+    }
+    let historical = prepare(&root, Some("barrick"), Some("2030Q2")).unwrap();
+    assert_eq!(historical.input_manifest_root, bounded.input_manifest_root);
+    assert_eq!(historical.envelope, bounded.envelope);
+}
+
+#[test]
+fn reserve_assurance_refuses_mislabeled_headlines_competing_readers_and_changed_bytes() {
+    let (root, readings) = reserve_assurance_workspace();
+    let path = root.join("registries/transcriptions/barrick.toml");
+    let args = ["assure", "public", "--issuer", "barrick", "--json"].map(str::to_owned);
+    let run = || crate::run(&args, &root);
+    std::fs::write(
+        &path,
+        readings.replace(
+            "past three years, attributable GEO (%)",
+            "past year, gold (%)",
+        ),
+    )
+    .unwrap();
+    let (refused, status) = run();
+    assert_eq!(status, 3, "{refused}");
+    assert!(refused.contains("mismatched Circular") && !refused.contains("company_figures"));
+
+    let latest = readings.rsplit_once("[[entry]]").unwrap().1;
+    let competing = latest
+        .replace(
+            "Reserve Replacement (net of depletion)",
+            "Competing headline row",
+        )
+        .replace("reader = \"fixture_b\"", "reader = \"fixture_c\"");
+    std::fs::write(&path, format!("{readings}\n[[entry]]{competing}")).unwrap();
+    let (pending, status) = run();
+    assert_eq!(status, 3, "{pending}");
+    assert!(pending.contains("competing pending readings") && !pending.contains("company_figures"));
+
+    std::fs::write(&path, readings).unwrap();
+    std::fs::write(
+        root.join("corpus/Barrick_InformationCircular_2026.pdf"),
+        b"changed fixture",
+    )
+    .unwrap();
+    let (changed, status) = run();
+    assert_eq!(status, 8, "{changed}");
+    assert!(
+        changed.contains("FMINE-REF-505")
+            && changed.contains("Barrick_InformationCircular_2026.pdf")
+    );
+}
+
 #[test]
 fn refused_report_rendering_cannot_be_prepared_for_issuance() {
     let mut report = fmine_public::run_synthetic_assurance(&[]).expect("synthetic report");
@@ -202,7 +510,7 @@ fn refused_report_rendering_cannot_be_prepared_for_issuance() {
         .expect("discrepant source identity");
     instance.operands[0].value = fmine_public::aisc::OperandValue::Int(999);
     assert_eq!(
-        finish(report, Inputs::new(), None, None)
+        finish(report, Inputs::new(), None, None, None)
             .expect_err("source packet integrity refusal must block issuance")
             .code,
         "FMINE-REF-208"
@@ -212,9 +520,9 @@ fn refused_report_rendering_cannot_be_prepared_for_issuance() {
 #[test]
 fn optional_recovery_claims_and_references_are_complete_without_label_downgrades() {
     let mut report = fmine_public::run_synthetic_assurance(&[]).expect("base");
-    let base = claims(&report, None).expect("base claims").0;
+    let base = claims(&report, None, None).expect("base claims").0;
     report.recovery = Some(fmine_public::recovery::run_synthetic().expect("recovery"));
-    let bound = claims(&report, None).expect("all claims").0;
+    let bound = claims(&report, None, None).expect("all claims").0;
     let json = report.to_json();
     let printed: BTreeSet<ClaimId> = json
         .match_indices("clm_")
@@ -226,21 +534,25 @@ fn optional_recovery_claims_and_references_are_complete_without_label_downgrades
     let public_fit = r.fit.clone();
     r.fit.taint(&Confidentiality::internal());
     assert_eq!(
-        claims(&report, None).expect_err("private output").code,
+        claims(&report, None, None)
+            .expect_err("private output")
+            .code,
         "FMINE-REF-301"
     );
     let r = report.recovery.as_mut().expect("recovery");
     r.fit = public_fit;
     r.fit.stale = true;
     assert_eq!(
-        claims(&report, None).expect_err("stale output").code,
+        claims(&report, None, None).expect_err("stale output").code,
         "FMINE-REF-202"
     );
     let r = report.recovery.as_mut().expect("recovery");
     r.fit.stale = false;
     r.fit.metric_key.push_str(".mutated");
     assert_eq!(
-        claims(&report, None).expect_err("mutated output").code,
+        claims(&report, None, None)
+            .expect_err("mutated output")
+            .code,
         "FMINE-REF-507"
     );
 }
@@ -277,7 +589,7 @@ fn pdf_transcriptions_use_captured_registry_bytes_and_the_same_tie_engine() {
     );
     assert_eq!(
         first.envelope,
-        crate::report_envelope(&mut report, None, None)
+        crate::report_envelope(&mut report, None, None, None)
     );
     let bounded = prepare(&root, Some("synthetic"), Some("2030Q1")).expect("bounded");
     std::fs::write(&path, entries.replace("token = \"10\"", "token = \"11\""))
