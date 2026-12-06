@@ -5,8 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
-use fmine_core::hash::sha256;
+use fmine_core::hash::{Digest32, sha256};
 use fmine_evidence::{Refusal, RefusalCode};
+use fmine_metrics::cutoff::source::{self, SourceReport};
 use fmine_metrics::roll_forward::{self, TableReport};
 use fmine_numerics::exact_feas::{BlameOutcome, CorrectionLabel, Interval, Outcome};
 use fmine_public::sources::{IssuerProfile, load_issuer_profile, transcriptions_path};
@@ -29,6 +30,85 @@ fn actions() -> Vec<NextAction> {
         "fmine doctor",
         "inspect registered source availability",
     )]
+}
+
+pub(super) struct CutoffAppendix {
+    pub registry: String,
+    pub sha256: Digest32,
+    pub report: SourceReport,
+}
+
+/// The retrospective appendix uses the same verified bytes and reader agreement as its parent report.
+pub(super) fn assurance_cutoffs(
+    root: &Path,
+    profile: &IssuerProfile,
+    report: &PublicAssuranceReport,
+) -> Result<Option<CutoffAppendix>, Refusal> {
+    if profile.through.is_some() {
+        return Ok(None);
+    }
+    let registry = format!("registries/cutoff_definitions/{}.toml", profile.issuer);
+    let path = root.join(&registry);
+    if std::fs::symlink_metadata(&path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+        return Ok(None);
+    }
+    let (text, anchor) =
+        crate::worksheet_input::read(&path, "cutoff definitions", 4 * 1024 * 1024)?;
+    let refuse = |reason| {
+        Refusal::new(
+            RefusalCode::NotObservable202,
+            format!("{registry}: {reason}"),
+        )
+    };
+    let definitions = parse_table_identities(&text, &profile.issuer, &profile.documents)
+        .map_err(|e| refuse(e.to_string()))?;
+    if definitions.cutoffs.is_empty()
+        || !definitions.identities.is_empty()
+        || !definitions.reserve_rows.is_empty()
+        || !definitions.geo_checks.is_empty()
+    {
+        return Err(refuse(
+            "expected only cutoff and cutoff_input declarations".into(),
+        ));
+    }
+
+    let mut documents = Vec::new();
+    let mut readings = Vec::new();
+    if let Some(t) = &report.transcriptions {
+        documents.extend(
+            profile
+                .documents
+                .iter()
+                .filter(|d| {
+                    t.documents
+                        .iter()
+                        .any(|verified| verified.file == d.file && verified.sha256 == d.sha256)
+                })
+                .cloned(),
+        );
+        let agreement = &t.agreement;
+        // DESIGN. A pending competing locator cannot be ignored when choosing the source operand.
+        readings.extend(
+            agreement
+                .accepted
+                .iter()
+                .filter(|r| {
+                    !agreement.single_reader.iter().any(|(loc, _)| {
+                        loc.doc == r.locator.doc
+                            && agreement
+                                .rejected_quantities
+                                .get(loc)
+                                .is_none_or(|keys| keys.is_empty() || keys.contains(&r.quantity))
+                    })
+                })
+                .cloned(),
+        );
+    }
+    Ok(Some(CutoffAppendix {
+        registry,
+        sha256: Digest32(anchor.artifact_sha256),
+        report: source::assess(&definitions.cutoffs, &readings, &documents),
+    }))
 }
 
 pub(super) fn execute(

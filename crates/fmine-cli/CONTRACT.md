@@ -2061,6 +2061,11 @@ and a FIFO that must refuse before it can hold a journal lock indefinitely.
   root, so the certificate is the same with or without it. No registry means no field; a registry that does not
   read, or a row that cannot be computed, refuses the run with `FMINE-REF-506` before any workbook is read. The
   synthetic lane never carries it.
+- DESIGN (BD-274). An unbounded registered run can also read `registries/cutoff_definitions/<issuer>.toml`
+  using the existing table-identities schema with only cutoff declarations. Its `source_cutoffs` appendix
+  uses the report's byte-checked documents and agreeing readings. Each declared row retains the exact checked
+  result and its Claims or its refusal. The appendix carries its own digest outside the workbook certificate.
+  Issuance binds the definition bytes and all reported cutoff Claims. A `--through` report reads workbook vintages.
 - A refusal carries `{code, exit_code, what, fix}` and a null payload.
 - Field names are this crate's. Renaming them to FMT-ENV-1's (`v`, `event`, `node`, `anchor`, `data`) and
   bumping `schema_version` are open for the FMT-ENV-1 owner.
@@ -2850,7 +2855,7 @@ None: every failure is a usage error or a typed refusal.
   arithmetic reports. These are current registered metadata, not external time proofs or a reconstruction
   of historical transcription entry dates. Pending second readings remain visible and leave their cases
   refused; source-byte failures and reader disagreements retain the existing command-level refusals.
-  The seven reference-only `assure public` cases are not promoted to source-verified evidence.
+  Assurance can also emit a source-bound appendix from explicit issuer cutoff definitions.
 - DESIGN (BD-341): `track-record --issuer <issuer> [--site <subject>] [--through YYYYQn] [--price-subject <subject>]` is a read-only
   adapter over agreed PDF transcriptions, canonical annual Mine Stats Claims and `fmine-calib::guidance_scores`.
   `--synthetic` uses invented inputs through the same adapter. JSON is the default (`--json` is an explicit

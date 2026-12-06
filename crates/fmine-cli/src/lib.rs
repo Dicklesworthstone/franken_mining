@@ -2453,18 +2453,19 @@ fn published_cutoffs(workspace_root: &Path, issuer: &str) -> Result<Option<Strin
     }
 }
 
-/// The report's envelope. The cut-off section, when there is one, is the payload's last field; it is not in the
-/// state root, so the certificate is the same with or without it.
+/// The assurance envelope carries cut-off appendices outside the workbook certificate.
 fn report_envelope(
     report: &mut fmine_public::PublicAssuranceReport,
     cutoffs: Option<&str>,
+    source_cutoffs: Option<&fmine_metrics::cutoff::source::SourceReport>,
 ) -> Envelope {
-    report_envelope_with_identity_counts(report, cutoffs, false)
+    report_envelope_with_identity_counts(report, cutoffs, source_cutoffs, false)
 }
 
 fn report_envelope_with_identity_counts(
     report: &mut fmine_public::PublicAssuranceReport,
     cutoffs: Option<&str>,
+    source_cutoffs: Option<&fmine_metrics::cutoff::source::SourceReport>,
     legacy_identity_counts: bool,
 ) -> Envelope {
     let next_actions = report
@@ -2492,6 +2493,12 @@ fn report_envelope_with_identity_counts(
         if let Some(figures) = &figures {
             payload.push_str(",\"company_figures\":");
             payload.push_str(figures);
+        }
+        if let Some(cutoffs) = source_cutoffs {
+            payload.push_str(",\"source_cutoffs\":");
+            payload.push_str(&cutoffs.to_json());
+            markdown.push('\n');
+            markdown.push_str(&cutoffs.to_markdown());
         }
         payload.push('}');
     }
@@ -2789,11 +2796,17 @@ fn execute_command_with_identity_counts(
                 Err(refusal) => return Envelope::refused("assure public", refusal, to_doctor()),
             };
             match run_public_assurance(&profile, workspace_root) {
-                Ok(mut report) => report_envelope_with_identity_counts(
-                    &mut report,
-                    cutoffs.as_deref(),
-                    legacy_identity_counts,
-                ),
+                Ok(mut report) => {
+                    match tables::assurance_cutoffs(workspace_root, &profile, &report) {
+                        Ok(appendix) => report_envelope_with_identity_counts(
+                            &mut report,
+                            cutoffs.as_deref(),
+                            appendix.as_ref().map(|a| &a.report),
+                            legacy_identity_counts,
+                        ),
+                        Err(refusal) => Envelope::refused("assure public", refusal, to_doctor()),
+                    }
+                }
                 Err(refusal) => {
                     let mut next_actions = to_doctor();
                     if issuer == "barrick"
@@ -2827,9 +2840,12 @@ fn execute_command_with_identity_counts(
             }
         }
         CliCommand::AssureSynthetic => match run_synthetic_assurance(&[]) {
-            Ok(mut report) => {
-                report_envelope_with_identity_counts(&mut report, None, legacy_identity_counts)
-            }
+            Ok(mut report) => report_envelope_with_identity_counts(
+                &mut report,
+                None,
+                None,
+                legacy_identity_counts,
+            ),
             Err(refusal) => Envelope::refused("assure public", refusal, to_doctor()),
         },
         CliCommand::AssureReplay {

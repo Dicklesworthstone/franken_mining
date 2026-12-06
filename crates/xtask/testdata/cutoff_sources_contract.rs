@@ -395,6 +395,100 @@ fn cutoff_cli_library_binary_json_and_markdown_agree() {
 }
 
 #[test]
+fn public_assurance_carries_checked_cutoff_rows_and_keeps_bounded_replay() {
+    use fmine_io::omf::json::{Json, parse};
+
+    let mut f = Fixture::new("public-assurance", &[Model::Constant]);
+    let registry = registry_path(&f.root, "synthetic");
+    let documents = std::fs::read_to_string(&registry).unwrap();
+    let documents = documents[documents.find("[[document]]").unwrap()..].replace(
+        "[[document]]\n",
+        "[[document]]\ndir = \"documents\"\n",
+    );
+    fmine_public::synthetic::write_issuer_workspace(&f.root).unwrap();
+    let mut profile = std::fs::read_to_string(&registry).unwrap();
+    profile.push_str(&documents);
+    std::fs::write(&registry, profile).unwrap();
+    let run = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_fmine"))
+            .args(args)
+            .args(["--issuer", "synthetic", "--workspace"])
+            .arg(&f.root)
+            .output()
+            .unwrap();
+        (output.status.code().unwrap(), String::from_utf8(output.stdout).unwrap())
+    };
+    let public = ["assure", "public", "--json"];
+    let historical = ["assure", "public", "--through", "2030Q2", "--json"];
+    let (code, original) = run(&public);
+    assert_eq!(code, 0, "{original}");
+    assert!(!original.contains("\"source_cutoffs\""));
+    let bounded = run(&historical);
+    assert_eq!(bounded.0, 0, "{}", bounded.1);
+
+    let path = f.root.join("registries/cutoff_definitions/synthetic.toml");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, &f.definitions).unwrap();
+    let (code, output) = run(&public);
+    assert_eq!(code, 0, "{output}");
+    let report = parse(output.as_bytes()).unwrap();
+    let original = parse(original.as_bytes()).unwrap();
+    assert_eq!(report.get("certificate"), original.get("certificate"));
+    let appendix = report.get("payload").unwrap().get("source_cutoffs").unwrap();
+    let inspection = parse(f.successful(&["--json"]).as_bytes()).unwrap();
+    let inspected = inspection.get("payload").unwrap().get("checks").unwrap().get("cutoffs").unwrap();
+    assert_eq!(appendix, inspected);
+    let row = &appendix.get("rows").and_then(Json::as_array).unwrap()[0];
+    assert_eq!(row.get("status").and_then(Json::as_str), Some("reproduced"));
+    assert_eq!(
+        row.get("result").unwrap().get("computed").and_then(Json::as_str),
+        Some("2.000000")
+    );
+    assert_eq!(run(&public), (0, output.clone()));
+    assert_eq!(run(&historical), bounded);
+    let (code, markdown) = run(&["assure", "public", "--format", "markdown"]);
+    assert_eq!(code, 0, "{markdown}");
+    assert!(markdown.contains("## Source-bound published cut-offs"));
+    assert!(markdown.contains("Mine.pdf"));
+    std::fs::write(f.root.join("saved.json"), output).unwrap();
+    let (code, replay) = run(&["assure", "replay", "saved.json", "--json"]);
+    assert_eq!(code, 0, "{replay}");
+    assert!(replay.contains("\"matches\":true"));
+
+    std::fs::write(&path, "unknown").unwrap();
+    let (code, malformed) = run(&public);
+    assert_eq!(code, 3, "{malformed}");
+    assert!(malformed.contains("cutoff_definitions/synthetic.toml"));
+    assert_eq!(run(&historical), bounded);
+    std::fs::write(&path, &f.definitions).unwrap();
+
+    let mut competing = f.entries[0].clone();
+    competing.reader = "synthetic_reader_pending";
+    competing.row = "A different location for the same quantity".into();
+    f.entries.push(competing);
+    f.write();
+    let (code, pending) = run(&public);
+    assert_eq!(code, 0, "{pending}");
+    let pending = parse(pending.as_bytes()).unwrap();
+    let rows = pending.get("payload").unwrap().get("source_cutoffs").unwrap()
+        .get("rows").and_then(Json::as_array).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].get("status").and_then(Json::as_str), Some("refused"));
+    assert_eq!(rows[0].get("claims"), Some(&Json::Null));
+
+    let pdf = f.root.join("documents/Mine.pdf");
+    std::fs::write(&pdf, b"altered document bytes").unwrap();
+    let (code, changed) = run(&public);
+    assert_eq!(code, 8, "{changed}");
+    assert!(changed.contains("FMINE-REF-505") && changed.contains("Mine.pdf"));
+    std::fs::rename(&pdf, f.root.join("documents/retained-altered.pdf")).unwrap();
+    let (code, missing) = run(&public);
+    assert_eq!(code, 5, "{missing}");
+    assert!(missing.contains("FMINE-REF-506") && missing.contains("Mine.pdf"));
+    assert_eq!(run(&historical), bounded);
+}
+
+#[test]
 fn cutoff_cli_requires_selected_document_bytes_but_scopes_unrelated_documents() {
     let fixture = Fixture::new("bytes", &[Model::Constant]);
     assert!(!fixture.root.join("documents/Unrelated.pdf").exists());

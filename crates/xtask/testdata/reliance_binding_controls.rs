@@ -25,7 +25,7 @@ fn synthetic_and_registered_bindings_keep_the_existing_envelope_and_sorted_claim
                 fmine_public::run_public_assurance(&profile, &root).expect("registered")
             }
         };
-        assert_eq!(p.envelope, crate::report_envelope(&mut report, None));
+        assert_eq!(p.envelope, crate::report_envelope(&mut report, None, None));
         assert_eq!(p.anchor, report.ledger_anchor);
         assert_eq!(p.lane, Lane::Synthetic);
         assert!(p.taint.is_public());
@@ -96,6 +96,101 @@ fn manifest_binds_registry_bytes_cutoff_presence_and_actual_source_content() {
 }
 
 #[test]
+fn issuance_captures_cutoff_definition_bytes_and_the_emitted_claims() {
+    use std::fmt::Write as _;
+
+    use fmine_io::omf::json::{Json, parse};
+
+    let root = workspace();
+    let document = b"invented technical report";
+    let digest = sha256(document).to_hex();
+    std::fs::write(root.join("corpus/Mine.pdf"), document).unwrap();
+    let registry = root.join("registries/sources/synthetic.toml");
+    let mut profile = std::fs::read_to_string(&registry).unwrap();
+    write!(
+        profile,
+        "\n[[document]]\nfile = \"Mine.pdf\"\nkind = \"technical_report\"\n\
+         url = \"https://example.invalid/Mine.pdf\"\nurl_basis = \"W1 table\"\n\
+         published_at = \"2030-01-01\"\npublished_at_basis = \"FACT: invented fixture date\"\n\
+         pages = 1\nbytes = {}\nsha256 = \"{digest}\"\n",
+        document.len()
+    )
+    .unwrap();
+    std::fs::write(registry, profile).unwrap();
+    let mut definitions = String::from(
+        "schema = \"fmine.table-identities.v1\"\nissuer = \"synthetic\"\n\
+         [[cutoff]]\nid = \"mine\"\ndoc = \"Mine.pdf\"\nsubject = \"Mine\"\n\
+         period = \"2030FY\"\nbasis = \"dry\"\nprice_basis = \"price\"\n\
+         unit = \"g_per_t\"\nrecovery = \"constant_percent\"\n",
+    );
+    let mut readings =
+        String::from("schema = \"fmine.transcriptions.v1\"\nissuer = \"synthetic\"\n");
+    for (role, token, unit, basis) in [
+        ("published", "2.00", "g_per_t", "dry"),
+        ("gold_price", "3110.34768", "usd_per_oz", "price"),
+        ("cost", "100.0", "usd_per_t", "dry"),
+        ("recovery", "50.0", "percent", "dry"),
+    ] {
+        write!(
+            definitions,
+            "\n[[cutoff_input]]\ncutoff = \"mine\"\nrole = \"{role}\"\nquantity = \"{role}\"\n"
+        )
+        .unwrap();
+        for reader in ["reader-a", "reader-b"] {
+            write!(
+                readings,
+                "\n[[entry]]\ndoc = \"Mine.pdf\"\ndoc_sha256 = \"{digest}\"\npage = 1\n\
+                 table = \"Inputs\"\nrow = \"{role}\"\ncol = \"Gold\"\ntoken = \"{token}\"\n\
+                 quantity = \"{role}\"\nunit = \"{unit}\"\nbasis = \"{basis}\"\n\
+                 period = \"2030FY\"\nreader = \"{reader}\"\n"
+            )
+            .unwrap();
+        }
+    }
+    let transcriptions = root.join("registries/transcriptions");
+    std::fs::create_dir_all(&transcriptions).unwrap();
+    std::fs::write(transcriptions.join("synthetic.toml"), readings).unwrap();
+    let before = prepare(&root, Some("synthetic"), None).unwrap();
+    let bounded_before = prepare(&root, Some("synthetic"), Some("2030Q2")).unwrap();
+    let path = root.join("registries/cutoff_definitions/synthetic.toml");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, &definitions).unwrap();
+    let prepared = prepare(&root, Some("synthetic"), None).unwrap();
+    let payload = parse(prepared.envelope.payload_json.as_bytes()).unwrap();
+    let appendix = payload.get("source_cutoffs").unwrap();
+    let row = &appendix.get("rows").and_then(Json::as_array).unwrap()[0];
+    let claims = row.get("claims").unwrap();
+    let inputs = claims.get("inputs").and_then(Json::as_array).unwrap();
+    let derived = claims.get("derived").unwrap();
+    for claim in inputs.iter().chain(std::iter::once(derived)) {
+        let id: ClaimId = claim
+            .get("claim_id")
+            .and_then(Json::as_str)
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(prepared.claim_ids.binary_search(&id).is_ok());
+    }
+    assert_eq!(inputs.len(), 4);
+    assert_eq!(prepared.claim_ids.len(), before.claim_ids.len() + 5);
+    assert_eq!(prepared.anchor, before.anchor);
+    assert_ne!(prepared.input_manifest_root, before.input_manifest_root);
+    let bounded = prepare(&root, Some("synthetic"), Some("2030Q2")).unwrap();
+    assert_eq!(
+        bounded.input_manifest_root,
+        bounded_before.input_manifest_root
+    );
+    assert_eq!(bounded.envelope, bounded_before.envelope);
+
+    definitions.push_str("\n# Same interpretation, different recipe bytes.\n");
+    std::fs::write(path, definitions).unwrap();
+    let edited = prepare(&root, Some("synthetic"), None).unwrap();
+    assert_ne!(edited.input_manifest_root, prepared.input_manifest_root);
+    assert_eq!(edited.envelope, prepared.envelope);
+    assert_eq!(edited.claim_ids, prepared.claim_ids);
+}
+
+#[test]
 fn refused_report_rendering_cannot_be_prepared_for_issuance() {
     let mut report = fmine_public::run_synthetic_assurance(&[]).expect("synthetic report");
     let instance = report
@@ -107,7 +202,7 @@ fn refused_report_rendering_cannot_be_prepared_for_issuance() {
         .expect("discrepant source identity");
     instance.operands[0].value = fmine_public::aisc::OperandValue::Int(999);
     assert_eq!(
-        finish(report, Inputs::new(), None)
+        finish(report, Inputs::new(), None, None)
             .expect_err("source packet integrity refusal must block issuance")
             .code,
         "FMINE-REF-208"
@@ -117,9 +212,9 @@ fn refused_report_rendering_cannot_be_prepared_for_issuance() {
 #[test]
 fn optional_recovery_claims_and_references_are_complete_without_label_downgrades() {
     let mut report = fmine_public::run_synthetic_assurance(&[]).expect("base");
-    let base = claims(&report).expect("base claims").0;
+    let base = claims(&report, None).expect("base claims").0;
     report.recovery = Some(fmine_public::recovery::run_synthetic().expect("recovery"));
-    let bound = claims(&report).expect("all claims").0;
+    let bound = claims(&report, None).expect("all claims").0;
     let json = report.to_json();
     let printed: BTreeSet<ClaimId> = json
         .match_indices("clm_")
@@ -131,21 +226,21 @@ fn optional_recovery_claims_and_references_are_complete_without_label_downgrades
     let public_fit = r.fit.clone();
     r.fit.taint(&Confidentiality::internal());
     assert_eq!(
-        claims(&report).expect_err("private output").code,
+        claims(&report, None).expect_err("private output").code,
         "FMINE-REF-301"
     );
     let r = report.recovery.as_mut().expect("recovery");
     r.fit = public_fit;
     r.fit.stale = true;
     assert_eq!(
-        claims(&report).expect_err("stale output").code,
+        claims(&report, None).expect_err("stale output").code,
         "FMINE-REF-202"
     );
     let r = report.recovery.as_mut().expect("recovery");
     r.fit.stale = false;
     r.fit.metric_key.push_str(".mutated");
     assert_eq!(
-        claims(&report).expect_err("mutated output").code,
+        claims(&report, None).expect_err("mutated output").code,
         "FMINE-REF-507"
     );
 }
@@ -180,7 +275,10 @@ fn pdf_transcriptions_use_captured_registry_bytes_and_the_same_tie_engine() {
             .tie
             .is_some()
     );
-    assert_eq!(first.envelope, crate::report_envelope(&mut report, None));
+    assert_eq!(
+        first.envelope,
+        crate::report_envelope(&mut report, None, None)
+    );
     let bounded = prepare(&root, Some("synthetic"), Some("2030Q1")).expect("bounded");
     std::fs::write(&path, entries.replace("token = \"10\"", "token = \"11\""))
         .expect("changed transcriptions");

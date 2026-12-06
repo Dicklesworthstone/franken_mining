@@ -135,8 +135,8 @@ mod tests {
             .expect("reads")
             .expect("barrick rows");
         let (bare, with) = (
-            report_envelope(&mut report, None),
-            report_envelope(&mut report, Some(&section)),
+            report_envelope(&mut report, None, None),
+            report_envelope(&mut report, Some(&section), None),
         );
         assert_eq!(
             (&bare.anchor_id, &bare.certificate),

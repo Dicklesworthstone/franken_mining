@@ -11,6 +11,7 @@ use fmine_core::anchor::LedgerAnchor;
 use fmine_core::{Digest32, Encoder, blake3_hash, sha256};
 use fmine_evidence::{Refusal, RefusalCode};
 use fmine_metrics::cutoff;
+use fmine_metrics::cutoff::source::SourceReport;
 use fmine_public::sources::{IssuerProfile, is_issuer_name, is_through_bound};
 use fmine_public::transcribe::{CheckedDocument, TranscriptionReport, tie_outcome};
 use fmine_public::{Lane, PublicAssuranceReport};
@@ -158,7 +159,10 @@ fn add<T>(
 
 /// All emitted Claim populations, including source references and optional model outputs. No epistemic
 /// upgrade is performed: uncalibrated recovery models remain descriptive in the unchanged report.
-fn claims(report: &PublicAssuranceReport) -> Result<(Vec<ClaimId>, Confidentiality), Refusal> {
+fn claims(
+    report: &PublicAssuranceReport,
+    source_cutoffs: Option<&SourceReport>,
+) -> Result<(Vec<ClaimId>, Confidentiality), Refusal> {
     let (mut ids, mut taint) = (BTreeSet::new(), Confidentiality::public());
     let cells = report
         .public_claims
@@ -197,6 +201,14 @@ fn claims(report: &PublicAssuranceReport) -> Result<(Vec<ClaimId>, Confidentiali
             }
         }
     }
+    for row in source_cutoffs.into_iter().flat_map(|r| &r.rows) {
+        if let Ok(claims) = row.claims() {
+            for claim in &claims.inputs {
+                add(claim, &mut ids, &mut taint)?;
+            }
+            add(&claims.derived, &mut ids, &mut taint)?;
+        }
+    }
     Ok((ids.into_iter().collect(), taint))
 }
 
@@ -204,9 +216,10 @@ fn finish(
     mut report: PublicAssuranceReport,
     inputs: Inputs,
     cutoffs: Option<&str>,
+    source_cutoffs: Option<&SourceReport>,
 ) -> Result<Prepared, Refusal> {
-    let (claim_ids, taint) = claims(&report)?;
-    let envelope = crate::report_envelope(&mut report, cutoffs);
+    let (claim_ids, taint) = claims(&report, source_cutoffs)?;
+    let envelope = crate::report_envelope(&mut report, cutoffs, source_cutoffs);
     if let Some(refusal) = &envelope.refusal {
         return Err(refusal.clone());
     }
@@ -255,7 +268,7 @@ pub(super) fn prepare(
                 Some(Digest32(s.workbook.sha256)),
             )?;
         }
-        return finish(report, inputs, None);
+        return finish(report, inputs, None, None);
     };
     if !is_issuer_name(issuer) {
         return Err(input("invalid issuer registry name"));
@@ -299,7 +312,16 @@ pub(super) fn prepare(
         &report.mine_stats_claims.claims,
     )?;
     report.transcriptions = transcriptions;
-    finish(report, inputs, cutoffs.as_ref().map(|s| s.json.as_str()))
+    let appendix = crate::tables::assurance_cutoffs(root, &profile, &report)?;
+    if let Some(a) = &appendix {
+        bind(&mut inputs, a.registry.clone(), Some(a.sha256))?;
+    }
+    finish(
+        report,
+        inputs,
+        cutoffs.as_ref().map(|s| s.json.as_str()),
+        appendix.as_ref().map(|a| &a.report),
+    )
 }
 
 #[cfg(test)]

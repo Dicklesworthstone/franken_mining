@@ -1,0 +1,282 @@
+// End-to-end CLI tests for Hallmark `fmine reserves rollforward` and `fmine reserves render`
+// (`BD-222`, `BD-293`, `PO-HALL-1`, `PO-HALL-2`, `G-HALL-1`..`G-HALL-5`, `INV-002`).
+
+use std::fmt::Write as _;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use fmine_evidence::RefusalCode;
+use fmine_io::omf::json::{Json, parse as parse_json};
+use fmine_reserves::render::DRAFT_STANDARD_BANNER;
+
+static SEQ: AtomicU64 = AtomicU64::new(0);
+
+struct TempDir(PathBuf);
+impl TempDir {
+    fn new(tag: &str) -> Self {
+        let n = SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("fmine-reserves-{tag}-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("mkdir");
+        Self(dir)
+    }
+    fn write(&self, name: &str, body: &str) -> PathBuf {
+        let p = self.0.join(name);
+        fs::write(&p, body).unwrap();
+        p
+    }
+}
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn hex64(ch: char) -> String {
+    std::iter::repeat_n(ch, 64).collect()
+}
+
+fn run_reserves(sub: &str, markdown: bool, path: &Path, cwd: &Path) -> (String, u8) {
+    let mut args = if markdown {
+        vec!["--format".into(), "markdown".into()]
+    } else {
+        vec!["--json".into()]
+    };
+    args.extend([
+        "reserves".into(),
+        sub.into(),
+        "--worksheet".into(),
+        path.to_string_lossy().into_owned(),
+    ]);
+    fmine_cli::run(&args, cwd)
+}
+
+fn jstr<'a>(v: &'a Json, key: &str) -> Option<&'a str> {
+    v.get(key).and_then(Json::as_str)
+}
+
+fn expect_refusal(sub: &str, path: &Path, cwd: &Path, exit: u8, code: RefusalCode) {
+    let (out, got) = run_reserves(sub, false, path, cwd);
+    assert_eq!(got, exit, "{out}");
+    let p = parse_json(out.as_bytes()).expect("valid JSON");
+    assert_eq!(
+        p.get("refusal").and_then(|r| jstr(r, "code")),
+        Some(code.as_str())
+    );
+}
+
+fn rollforward_worksheet(reverse_order: bool, closing_oz: &str, include_cp: bool) -> String {
+    let [h1, h2, h3, h4, h5, h6, h7, h8] = ['1', '2', '3', '4', '5', '6', '7', '8'].map(hex64);
+    let mut out = format!(
+        "schema = \"fmine.reserves-rollforward.v1\"\ndeposit_id = \"demo_pit\"\nkind = \"reserve\"\n\
+         metal = \"Au\"\nunit = \"toz\"\nopening_id = \"STMT-2024\"\nopening_date = \"2024-12-31\"\n\
+         opening_price_deck = \"DECK-2024\"\nopening_evidence_cut = \"{h1}\"\nopening_spec_hash = \"{h2}\"\n\
+         opening_projection_receipt = \"{h3}\"\nclosing_id = \"STMT-2025\"\nclosing_date = \"2025-12-31\"\n\
+         closing_price_deck = \"DECK-2025\"\nclosing_evidence_cut = \"{h4}\"\nclosing_spec_hash = \"{h5}\"\n\
+         closing_projection_receipt = \"{h6}\"\n"
+    );
+    if include_cp {
+        let _ = write!(
+            out,
+            "\n[[cp_act]]\nact_id = \"CPA-2025\"\nperson_ref = \"QP-SME-4012\"\n\
+             rpo_membership = \"SME Registered Member #4012\"\nrelevant_experience_doc = \"DOC-EXP-2026\"\n\
+             support_pack_ref = \"SPK-2026-MAIN\"\nsignature_digest = \"{h7}\"\ndate = \"2026-02-27\"\n\
+             \n[[cp_decision]]\nact_id = \"CPA-2025\"\ndomain = \"OXIDE-PIT\"\nclass = \"proved\"\n\
+             rationale = \"Dense 25m infill drilling\"\nsupport_pack_ref = \"SPK-2026-OX\"\n"
+        );
+    }
+    let _ = write!(
+        out,
+        "\n[[opening_row]]\nrow_id = \"ROW-OP\"\ndomain = \"OXIDE-PIT\"\nclass = \"proved\"\n\
+         source = \"in_situ_open_pit\"\nroute = \"heap_leach\"\npoint_of_reference = \"rom_at_crusher\"\n\
+         tonnes = \"100000\"\nmetal_qty = \"1000\"\n\
+         \n[[closing_row]]\nrow_id = \"ROW-CL\"\ndomain = \"OXIDE-PIT\"\nclass = \"proved\"\n\
+         source = \"in_situ_open_pit\"\nroute = \"heap_leach\"\npoint_of_reference = \"rom_at_crusher\"\n\
+         tonnes = \"110000\"\nmetal_qty = \"{closing_oz}\"\n\
+         \n[[driver]]\ndriver_id = \"DRV-DEPL\"\nkind = \"depletion\"\nmetal_delta = \"-100\"\n\
+         note = \"2025 mined depletion\"\nevidence_digest = \"{h8}\"\n"
+    );
+    // Exact 2-factor Shapley lattice: phi(price)=120, phi(model)=80, plus depletion -100 => net +100.
+    let fp = (
+        "SHAP-PRICE",
+        "price_deck_and_cost",
+        "Higher gold price deck",
+    );
+    let fm = ("SHAP-MODEL", "model_update", "Updated block model");
+    let (factors, lattice) = if reverse_order {
+        (
+            [fm, fp],
+            [(0, "1000"), (1, "1060"), (2, "1100"), (3, "1200")],
+        )
+    } else {
+        (
+            [fp, fm],
+            [(0, "1000"), (1, "1100"), (2, "1060"), (3, "1200")],
+        )
+    };
+    for (id, kind, note) in factors {
+        let _ = write!(
+            out,
+            "\n[[factor]]\ndriver_id = \"{id}\"\nkind = \"{kind}\"\nnote = \"{note}\"\n"
+        );
+    }
+    for (mask, qty) in lattice {
+        let _ = write!(out, "\n[[lattice]]\nmask = {mask}\nmetal_qty = \"{qty}\"\n");
+    }
+    out
+}
+
+fn render_worksheet(code: &str, lane: &str, conf: &str, sens: &str, cutoff_on: bool) -> String {
+    let [h1, h2, h3, h4] = ['a', 'b', 'c', 'd'].map(hex64);
+    let cutoff = if cutoff_on {
+        "\n[[cutoff]]\ndomain = \"PV-OPEN-PIT\"\nmetal = \"AuEq\"\nvalue = \"1.17\"\nunit = \"g/t\"\nbasis_note = \"NSR cut-off at $1,500/oz Au, $21/oz Ag\"\n"
+    } else {
+        ""
+    };
+    format!(
+        "schema = \"fmine.reserves-render.v1\"\nstatement_id = \"PV-RES-2025\"\ndeposit_id = \"pueblo_viejo\"\neffective_date = \"2025-12-31\"\nkind = \"reserve\"\nprice_deck_ref = \"PV-AU1500-AG21\"\nevidence_cut = \"{h1}\"\nspec_hash = \"{h2}\"\nprojection_receipt = \"{h3}\"\ncode = \"{code}\"\nlane = \"{lane}\"\nownership_basis = \"project_100\"\nownership_share = \"60/100\"\nconfidentiality = \"{conf}\"\ncontains_internal_sensitivity = \"{sens}\"\nrounding_preset = \"pueblo_viejo_2026\"\n\n[[cp_act]]\nact_id = \"CPA-PV-2025\"\nperson_ref = \"QP-PV-RES\"\nrpo_membership = \"P.Eng.\"\nrelevant_experience_doc = \"DOC-PV-2026\"\nsupport_pack_ref = \"SPK-PV-2025\"\nsignature_digest = \"{h4}\"\ndate = \"2026-02-27\"\n\n[[cp_decision]]\nact_id = \"CPA-PV-2025\"\ndomain = \"PV-OPEN-PIT\"\nclass = \"proved\"\nrationale = \"QP assigned Proved\"\nsupport_pack_ref = \"SPK-PV-PIT\"\n\n[[cp_decision]]\nact_id = \"CPA-PV-2025\"\ndomain = \"PV-OPEN-PIT\"\nclass = \"probable\"\nrationale = \"QP assigned Probable\"\nsupport_pack_ref = \"SPK-PV-PIT\"\n\n[[metal_column]]\nmetal = \"Au\"\nunit = \"toz\"\n\n[[metal_column]]\nmetal = \"Ag\"\nunit = \"toz\"\n{cutoff}\n[[row]]\nrow_id = \"PV-PROVED\"\ndomain = \"PV-OPEN-PIT\"\nclass = \"proved\"\nsource = \"in_situ_open_pit\"\nroute = \"flotation_pox\"\npoint_of_reference = \"rom_at_crusher\"\ntonnes = \"51400000\"\nmetal = \"Au\"\nunit = \"toz\"\nmetal_qty = \"3740000\"\n\n[[co_metal]]\nrow_id = \"PV-PROVED\"\nmetal = \"Ag\"\nunit = \"toz\"\nmetal_qty = \"22400000\"\n\n[[row]]\nrow_id = \"PV-PROBABLE\"\ndomain = \"PV-OPEN-PIT\"\nclass = \"probable\"\nsource = \"in_situ_open_pit\"\nroute = \"flotation_pox\"\npoint_of_reference = \"rom_at_crusher\"\ntonnes = \"154600000\"\nmetal = \"Au\"\nunit = \"toz\"\nmetal_qty = \"10260000\"\n\n[[co_metal]]\nrow_id = \"PV-PROBABLE\"\nmetal = \"Ag\"\nunit = \"toz\"\nmetal_qty = \"61600000\"\n"
+    )
+}
+
+fn check_envelope_common<'a>(parsed: &'a Json, verb: &str) -> &'a Json {
+    assert_eq!(jstr(parsed, "verb"), Some(verb));
+    assert!(jstr(parsed, "no_claim").is_some_and(|s| s.contains("INV-002")));
+    assert_eq!(
+        parsed
+            .get("flags")
+            .and_then(|f| f.get("reserve_disclosure_claim"))
+            .and_then(Json::as_bool),
+        Some(false)
+    );
+    let data = parsed.get("payload").expect("payload");
+    assert_eq!(
+        data.get("source")
+            .and_then(|s| jstr(s, "sha256"))
+            .map(str::len),
+        Some(64)
+    );
+    data
+}
+
+#[test]
+fn test_reserves_rollforward_shapley_and_replacement_exact_and_order_independent() {
+    let tmp = TempDir::new("rollforward_ok");
+    let ws_a = tmp.write("rf_a.toml", &rollforward_worksheet(false, "1100", true));
+    let ws_b = tmp.write("rf_b.toml", &rollforward_worksheet(true, "1100", true));
+
+    let (out_a, code_a) = run_reserves("rollforward", false, &ws_a, &tmp.0);
+    assert_eq!(code_a, 0, "{out_a}");
+    assert!(!out_a.trim().contains('\n'), "must be single-line NDJSON");
+    let parsed_a = parse_json(out_a.as_bytes()).expect("valid JSON");
+    let data = check_envelope_common(&parsed_a, "reserves rollforward");
+    assert_eq!(jstr(data, "closure_gap"), Some("0"));
+    assert_eq!(jstr(data, "net_change"), Some("100"));
+    assert_eq!(jstr(data, "replacement_net"), Some("2"));
+    assert_eq!(jstr(data, "replacement_gross"), Some("2"));
+    let by_kind = data.get("by_kind").expect("by_kind");
+    assert_eq!(jstr(by_kind, "price_deck_and_cost"), Some("120"));
+    assert_eq!(jstr(by_kind, "model_update"), Some("80"));
+    assert_eq!(jstr(by_kind, "depletion"), Some("-100"));
+
+    // Same-file rerun is byte-identical; permuted factor order keeps identical RSRF digest & drivers (PO-HALL-2).
+    assert_eq!(run_reserves("rollforward", false, &ws_a, &tmp.0).0, out_a);
+    let (out_b, code_b) = run_reserves("rollforward", false, &ws_b, &tmp.0);
+    assert_eq!(code_b, 0, "{out_b}");
+    let data_b = parse_json(out_b.as_bytes()).expect("valid JSON");
+    let pay_b = data_b.get("payload").expect("payload");
+    assert_eq!(jstr(data, "rsrf_digest"), jstr(pay_b, "rsrf_digest"));
+    assert_eq!(data.get("drivers"), pay_b.get("drivers"));
+    assert_eq!(data.get("by_kind"), pay_b.get("by_kind"));
+
+    let (md, code_md) = run_reserves("rollforward", true, &ws_a, &tmp.0);
+    assert_eq!(code_md, 0, "{md}");
+    assert!(md.contains("# Hallmark Reserve Roll-Forward (demo_pit)"));
+    assert!(md.contains("SHAP-PRICE") && md.contains("INV-002"));
+}
+
+#[test]
+fn test_reserves_rollforward_refuses_closure_gap_and_missing_cp_act() {
+    let tmp = TempDir::new("rollforward_neg");
+    let gap = tmp.write("gap.toml", &rollforward_worksheet(false, "1101", true));
+    expect_refusal("rollforward", &gap, &tmp.0, 3, RefusalCode::Conservation101);
+    let nocp = tmp.write("nocp.toml", &rollforward_worksheet(false, "1100", false));
+    expect_refusal(
+        "rollforward",
+        &nocp,
+        &tmp.0,
+        7,
+        RefusalCode::MissingHumanToken304,
+    );
+}
+
+#[test]
+fn test_reserves_render_two_sig_fig_draft_banner_and_g_hall_guards() {
+    let tmp = TempDir::new("render_all");
+    let base_ok = render_worksheet("ni_43_101", "public", "public", "false", true);
+    let draft = tmp.write(
+        "draft.toml",
+        &render_worksheet("jorc_2026_draft", "public", "public", "false", true),
+    );
+    let (out, code) = run_reserves("render", false, &draft, &tmp.0);
+    assert_eq!(code, 0, "{out}");
+    let parsed = parse_json(out.as_bytes()).expect("valid JSON");
+    let data = check_envelope_common(&parsed, "reserves render");
+    assert_eq!(
+        data.get("reserve_disclosure_claim").and_then(Json::as_bool),
+        Some(false)
+    );
+    assert_eq!(jstr(data, "draft_banner"), Some(DRAFT_STANDARD_BANNER));
+    // Unrounded sums: 51.4 + 154.6 = 206.0 Mt -> "210"; Au 14.00 -> "14"; Ag 84.0 -> "84" (PO-HALL-1).
+    let total = data.get("primary_total").expect("primary_total");
+    assert_eq!(jstr(total, "rounded_tonnes"), Some("210"));
+    let metals = total
+        .get("metals")
+        .and_then(Json::as_array)
+        .expect("metals");
+    assert_eq!(jstr(&metals[0], "rounded_amount"), Some("14"));
+    assert_eq!(jstr(&metals[1], "rounded_amount"), Some("84"));
+
+    let (md, md_code) = run_reserves("render", true, &draft, &tmp.0);
+    assert_eq!(md_code, 0, "{md}");
+    assert!(md.contains(DRAFT_STANDARD_BANNER) && md.contains("Total P&P"));
+
+    // G-HALL-5 (MNPI & internal sensitivity), G-HALL-4 (S-K 1300 cutoff), and rounding_preset conflict.
+    let mnpi = tmp.write(
+        "mnpi.toml",
+        &render_worksheet("ni_43_101", "public", "mnpi:W-RES", "false", true),
+    );
+    let sens = tmp.write(
+        "sens.toml",
+        &render_worksheet("ni_43_101", "public", "public", "true", true),
+    );
+    let sk = tmp.write(
+        "sk1300.toml",
+        &render_worksheet("sk_1300", "public", "public", "false", false),
+    );
+    let conflict = tmp.write(
+        "conflict.toml",
+        &base_ok.replacen(
+            "rounding_preset = \"pueblo_viejo_2026\"",
+            "rounding_preset = \"pueblo_viejo_2026\"\ntonnes_sig_figs = 4",
+            1,
+        ),
+    );
+    expect_refusal("render", &mnpi, &tmp.0, 7, RefusalCode::MnpiWall301);
+    expect_refusal("render", &sens, &tmp.0, 7, RefusalCode::MnpiWall301);
+    expect_refusal(
+        "render",
+        &sk,
+        &tmp.0,
+        3,
+        RefusalCode::OutsidePhysicalDomain109,
+    );
+    expect_refusal(
+        "render",
+        &conflict,
+        &tmp.0,
+        3,
+        RefusalCode::OutsidePhysicalDomain109,
+    );
+}
