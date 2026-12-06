@@ -925,6 +925,10 @@ mod tests {
 
     /// A one-sheet workbook with the given styles part (`None`: no styles part) and sheet XML rows.
     fn styled_workbook(styles: Option<&str>, rows: &str) -> Vec<u8> {
+        styled_workbook_with_layout(styles, "", rows)
+    }
+
+    fn styled_workbook_with_layout(styles: Option<&str>, layout: &str, rows: &str) -> Vec<u8> {
         let wb = r#"<workbook xmlns:r="r"><sheets><sheet name="S" sheetId="1" r:id="rId1"/></sheets></workbook>"#;
         let mut rels = String::from(
             r#"<Relationships><Relationship Id="rId1" Type="http://x/worksheet" Target="worksheets/sheet1.xml"/>"#,
@@ -935,7 +939,7 @@ mod tests {
             );
         }
         rels.push_str("</Relationships>");
-        let sheet = format!("<worksheet><sheetData>{rows}</sheetData></worksheet>");
+        let sheet = format!("<worksheet>{layout}<sheetData>{rows}</sheetData></worksheet>");
         let mut entries: Vec<(&str, &[u8])> = vec![
             ("xl/workbook.xml", wb.as_bytes()),
             ("xl/_rels/workbook.xml.rels", rels.as_bytes()),
@@ -948,6 +952,59 @@ mod tests {
     }
 
     const STYLES: &str = r##"<styleSheet><numFmts count="1"><numFmt numFmtId="164" formatCode="#,##0.0&quot;x&quot;"/></numFmts><cellXfs count="3"><xf numFmtId="0"/><xf numFmtId="164"/><xf numFmtId="4"/></cellXfs></styleSheet>"##;
+
+    #[test]
+    fn test_general_short_decimal_requires_supported_visible_layout() {
+        let styles = r#"<styleSheet>
+            <fonts><font><sz val="11"/><name val="Calibri"/></font><font><sz val="8"/><name val="Arial"/></font></fonts>
+            <cellStyleXfs><xf fontId="0" numFmtId="0"/></cellStyleXfs>
+            <cellXfs><xf fontId="0" numFmtId="0"/><xf numFmtId="0" fontId="1" applyFont="1" applyAlignment="1">
+              <alignment horizontal="center" vertical="center" wrapText="1"/>
+            </xf></cellXfs><cellStyles><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
+            </styleSheet>"#;
+        let layout = r#"<cols><col min="1" max="1" width="6.5"/><col min="2" max="2" width="1.5"/>
+            <col min="3" max="3" width="7" hidden="1"/><col min="4" max="7" width="7"/></cols>"#;
+        let rows = r#"<row r="1">
+            <c r="A1" s="1"><v>10.220000000000001</v></c><c r="B1" s="1"><v>10.22</v></c>
+            <c r="C1" s="1"><v>10.22</v></c><c r="D1" s="1"><v>0.0100</v></c>
+            <c r="E1" s="1"><v>1.234</v></c><c r="F1" s="1"><f>10.22</f><v>10.22</v></c>
+            <c r="G1" s="1"><v>999.99</v></c><c r="H1" s="1"><v>10.22</v></c></row>"#;
+        for (styles, shown) in [
+            (styles.to_string(), true),
+            (styles.replace("val=\"8\"", "val=\"18\""), false),
+            (styles.replace("val=\"Calibri\"", "val=\"Arial\""), false),
+        ] {
+            let workbook = Workbook::from_bytes(
+                "general.xlsx",
+                &styled_workbook_with_layout(Some(&styles), layout, rows),
+            )
+            .expect("fixture workbook");
+            let sheet = workbook.sheet("S").expect("worksheet");
+            let at = |col| sheet.cell(1, col).expect("cell");
+            assert_eq!(at(1).number_text.as_deref(), Some("10.220000000000001"));
+            for (col, expected) in [
+                (1, Some("10.22")),
+                (2, None),
+                (3, None),
+                (4, Some("0.01")),
+                (5, None),
+                (6, None),
+                (7, Some("999.99")),
+                (8, None),
+            ] {
+                let display = at(col).displayed().expect("numeric cell");
+                if let Some(expected) = expected.filter(|_| shown) {
+                    assert_eq!(display.expect("supported display").text(), expected);
+                    assert_eq!(at(col).format.code(), "General");
+                } else {
+                    assert_eq!(
+                        display.expect_err("unsupported layout or decimal").code,
+                        numfmt::GENERAL_NON_INTEGER
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn test_workbook_requires_literal_in_bounds_cell_addresses() {

@@ -468,11 +468,7 @@ fn display_spec(
 }
 
 fn display_general(v: &Decimal) -> Result<Displayed, DisplayRefusal> {
-    let trailing = v.digits.iter().rev().take_while(|&&d| d == 0).count();
-    let digits = &v.digits[..v.digits.len() - trailing];
-    let exp = v
-        .exp
-        .saturating_add(i64::try_from(trailing).unwrap_or(i64::MAX));
+    let (digits, exp) = trim_decimal(&v.digits, v.exp);
     if !digits.is_empty() && exp < 0 {
         return Err(refusal(
             GENERAL_NON_INTEGER,
@@ -500,6 +496,37 @@ fn display_general(v: &Decimal) -> Result<Displayed, DisplayRefusal> {
     })
 }
 
+fn trim_decimal(digits: &[u8], exp: i64) -> (&[u8], i64) {
+    let trailing = digits.iter().rev().take_while(|&&d| d == 0).count();
+    (
+        &digits[..digits.len() - trailing],
+        exp.saturating_add(i64::try_from(trailing).unwrap_or(i64::MAX)),
+    )
+}
+
+/// The bounded General form verified by the real column render (bd-272.3).
+/// Use up to six glyphs, including the point, with at most two fractional places.
+fn display_short_general(v: &Decimal) -> Option<Displayed> {
+    let (digits, exp) = round_significant(&v.digits, v.exp, 15, half_away_from_zero);
+    let (digits, exp) = trim_decimal(&digits, exp);
+    let d = match exp {
+        -1 => 1,
+        -2 => 2,
+        _ => return None,
+    };
+    if v.negative || digits.len() > 3 + usize::from(d) {
+        return None;
+    }
+    let scaled = i128::try_from(scaled_at(digits, exp, d, half_away_from_zero)?).ok()?;
+    Some(Displayed {
+        scaled,
+        d,
+        negative: false,
+        percent: false,
+        token: None,
+    })
+}
+
 /// The displayed value of a numeric cell whose stored text is `raw` and whose format is `fmt`.
 pub fn display(raw: &str, fmt: &NumberFormat) -> Result<Displayed, DisplayRefusal> {
     let code = match fmt {
@@ -515,12 +542,23 @@ pub fn display(raw: &str, fmt: &NumberFormat) -> Result<Displayed, DisplayRefusa
                 format!("numFmtId {id} is neither listed nor built in"),
             ));
         }
-        NumberFormat::Builtin(_) | NumberFormat::Custom { .. } => fmt.code(),
+        NumberFormat::Builtin(_) | NumberFormat::Custom { .. } | NumberFormat::GeneralWithRoom => {
+            fmt.code()
+        }
     };
     let v = Decimal::parse(raw)
         .ok_or_else(|| refusal(BAD_STORED_TEXT, format!("{raw:?} is not a decimal")))?;
     if code.eq_ignore_ascii_case("general") {
-        return display_general(&v);
+        let shown = display_general(&v);
+        if matches!(fmt, NumberFormat::GeneralWithRoom)
+            && shown
+                .as_ref()
+                .is_err_and(|refusal| refusal.code == GENERAL_NON_INTEGER)
+            && let Some(decimal) = display_short_general(&v)
+        {
+            return Ok(decimal);
+        }
+        return shown;
     }
     with_spec(&code, |spec| match spec {
         Ok(spec) => display_spec(&v, spec, pick_section, half_away_from_zero),

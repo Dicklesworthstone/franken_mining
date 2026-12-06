@@ -8,8 +8,8 @@ LibreOffice prints when it saves CSV with "save cell contents as shown" (filter 
 Cells compared:
 - a fixture workbook this script writes, holding the hypothesis cases (ties, the 15-digit case, a negative
   that rounds to zero, zero tokens). Its values are synthetic and always logged;
-- 50 cells per registered file, stratified by format code with a fixed seed. Cells that formats.py refuses
-  (General non-integers) are not sampled.
+- 50 cells per registered file, stratified by format code with a fixed seed, plus every supported General
+  decimal (bd-272.3). Cells that formats.py refuses are not sampled.
 
 LibreOffice's text becomes canonical text: whitespace removed (padding and fill), grouping commas removed, and
 "(x)" read as "-x". A disagreement is investigated. It is never settled by copying either reader's output.
@@ -118,8 +118,13 @@ def undecided(cell):
 
 def sample(cells, name):
     by_format = {}
+    general_decimals = []
     for c in cells:
-        if not c["text"].startswith("REFUSED:"):
+        if c["text"].startswith("REFUSED:"):
+            continue
+        if c["format"].lower() == "general" and "." in c["text"]:
+            general_decimals.append(c)
+        else:
             by_format.setdefault(c["format"], []).append(c)
     rng = random.Random("%s:%s" % (SEED, name))
     queues = []
@@ -132,7 +137,7 @@ def sample(cells, name):
         for q in queues:
             if q and len(picked) < PER_FILE:
                 picked.append(q.pop())
-    return picked
+    return picked + general_decimals
 
 
 def canonical(shown):

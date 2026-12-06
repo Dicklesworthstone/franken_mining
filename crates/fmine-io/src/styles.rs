@@ -6,10 +6,12 @@
 //! [`NumberFormat::Unknown`]; neither is clamped or defaulted to General. A workbook with no styles part formats
 //! every cell as built-in 0 (General).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::IoError;
-use crate::xlsx::{extract_attr_exact, iter_xml_start_tags, parser_view, xml_element_close};
+use crate::xlsx::{
+    extract_attr_exact, iter_xml_start_tags, parser_view, workbook_attributes, xml_element_close,
+};
 
 /// The built-in formats ECMA-376 Part 1 §18.8.30 defines, by `numFmtId`. Ids 5–8, 23–36 and 41–44 are
 /// locale-dependent and not defined there; a workbook that uses them must list them in `numFmts`.
@@ -58,6 +60,8 @@ pub fn builtin_code(id: u32) -> Option<&'static str> {
 pub enum NumberFormat {
     /// A built-in id from [`BUILTIN_FORMATS`] that the workbook does not redefine.
     Builtin(u32),
+    /// Built-in General in the inspected layout that fits short decimals (bd-272.3).
+    GeneralWithRoom,
     /// A format listed in the workbook's `numFmts`, with its code decoded from XML.
     Custom { id: u32, code: String },
     /// A `numFmtId` neither listed nor built in.
@@ -74,6 +78,7 @@ impl NumberFormat {
         match self {
             Self::Builtin(id) => builtin_code(*id)
                 .map_or_else(|| format!("unknown numFmtId {id}"), ToString::to_string),
+            Self::GeneralWithRoom => "General".to_string(),
             Self::Custom { code, .. } => code.clone(),
             Self::Unknown(id) => format!("unknown numFmtId {id}"),
             Self::BadStyleIndex(s) => format!("bad style index {s}"),
@@ -88,9 +93,18 @@ pub struct Styles {
     pub num_fmts: BTreeMap<u32, String>,
     /// `cellXfs`, in order: each xf's `numFmtId` (absent means 0).
     pub cell_xf_num_fmt: Vec<u32>,
+    short_general_styles: BTreeSet<u32>,
 }
 
 impl Styles {
+    pub(crate) fn supports_short_general(&self, style: Option<u32>) -> bool {
+        style.is_some_and(|id| self.short_general_styles.contains(&id))
+    }
+
+    pub(crate) fn has_short_general_styles(&self) -> bool {
+        !self.short_general_styles.is_empty()
+    }
+
     /// The number format of a cell whose `s` attribute is `style` (absent: xf 0).
     #[must_use]
     pub fn format_of(&self, style: Option<u32>) -> NumberFormat {
@@ -143,10 +157,15 @@ fn id_attr(tag: &str, name: &str) -> Result<Option<u32>, IoError> {
 }
 
 /// Parses a styles part: every `<numFmt>` of `<numFmts>` and the `numFmtId` of every `<xf>` of `<cellXfs>`, in
-/// order. `<cellStyleXfs>` is not read. A `numFmt` without a valid id or a code, or an `xf` whose `numFmtId`
+/// order. `<cellStyleXfs>` is consulted only for the Normal font used in column width units. A `numFmt`
+/// without a valid id or a code, or an `xf` whose `numFmtId`
 /// is not an unsigned integer, is an error. Duplicate list names, duplicate custom format ids, unclosed lists,
 /// and markup the scanner does not read (`xlsx::parser_view`) are also errors.
 pub fn parse_styles(xml: &str) -> Result<Styles, IoError> {
+    parse_styles_with_theme(xml, None)
+}
+
+pub(crate) fn parse_styles_with_theme(xml: &str, theme: Option<&str>) -> Result<Styles, IoError> {
     let xml = parser_view("styles part", xml)?;
     let xml = xml.as_ref();
     let mut styles = Styles::default();
@@ -162,13 +181,120 @@ pub fn parse_styles(xml: &str) -> Result<Styles, IoError> {
         }
     }
     if let Some(body) = section(xml, "cellXfs")? {
-        for tag in iter_xml_start_tags(body, "xf") {
+        let tags = iter_xml_start_tags(body, "xf");
+        for tag in &tags {
             styles
                 .cell_xf_num_fmt
                 .push(id_attr(tag, "numFmtId")?.unwrap_or(0));
         }
+        if !styles.num_fmts.contains_key(&0) {
+            styles.short_general_styles =
+                short_general_styles(xml, theme, body, &tags).unwrap_or_default();
+        }
     }
     Ok(styles)
+}
+
+/// DESIGN (bd-272.3): the bounded layout uses Calibri 11 for column width units and plain
+/// Arial 8 for the displayed digits. A theme override must agree with the declared Normal font.
+fn short_general_styles(
+    xml: &str,
+    theme: Option<&str>,
+    cell_xfs_body: &str,
+    cell_xfs: &[&str],
+) -> Option<BTreeSet<u32>> {
+    let fonts = section(xml, "fonts").ok()??;
+    let font_tags = iter_xml_start_tags(fonts, "font");
+    let normal_styles = section(xml, "cellStyles").ok()??;
+    let mut normal = iter_xml_start_tags(normal_styles, "cellStyle")
+        .into_iter()
+        .filter(|tag| extract_attr_exact(tag, "builtinId").as_deref() == Some("0"));
+    let normal_id: usize = extract_attr_exact(normal.next()?, "xfId")?.parse().ok()?;
+    if normal.next().is_some() {
+        return None;
+    }
+    let style_xfs = section(xml, "cellStyleXfs").ok()??;
+    let normal_xf = *iter_xml_start_tags(style_xfs, "xf").get(normal_id)?;
+    let normal_font_id: usize = extract_attr_exact(normal_xf, "fontId")?.parse().ok()?;
+    let normal_font = element_body(fonts, font_tags.get(normal_font_id)?, "font")?;
+    if !plain_font(normal_font, "Calibri", "11") {
+        return None;
+    }
+    match iter_xml_start_tags(normal_font, "scheme").as_slice() {
+        [] => {}
+        [tag] if extract_attr_exact(tag, "val").as_deref() == Some("minor") => {
+            let theme = parser_view("theme part", theme?).ok()?;
+            let minor = section(&theme, "a:minorFont").ok()??;
+            if !tag_value(minor, "a:latin", "typeface", "Calibri") {
+                return None;
+            }
+        }
+        _ => return None,
+    }
+
+    let arial8: BTreeSet<_> = font_tags
+        .iter()
+        .enumerate()
+        .filter(|&(_, tag)| {
+            element_body(fonts, tag, "font").is_some_and(|font| {
+                plain_font(font, "Arial", "8") && iter_xml_start_tags(font, "scheme").is_empty()
+            })
+        })
+        .map(|(index, _)| index)
+        .collect();
+    Some(
+        cell_xfs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, tag)| {
+                let attrs = workbook_attributes(tag, "cell format").ok()?;
+                let font: usize = attrs.get("fontId")?.parse().ok()?;
+                if attrs.get("numFmtId")? != "0"
+                    || attrs.get("applyFont")? != "1"
+                    || attrs.get("applyAlignment")? != "1"
+                    || !arial8.contains(&font)
+                {
+                    return None;
+                }
+                let xf = element_body(cell_xfs_body, tag, "xf")?;
+                let alignments = iter_xml_start_tags(xf, "alignment");
+                let [alignment] = alignments.as_slice() else {
+                    return None;
+                };
+                let attrs = workbook_attributes(alignment, "cell alignment").ok()?;
+                if attrs.len() != 3
+                    || attrs.get("horizontal")? != "center"
+                    || attrs.get("vertical")? != "center"
+                    || attrs.get("wrapText")? != "1"
+                {
+                    return None;
+                }
+                u32::try_from(i).ok()
+            })
+            .collect(),
+    )
+}
+
+fn element_body<'a>(xml: &'a str, tag: &str, name: &str) -> Option<&'a str> {
+    if tag.ends_with("/>") {
+        return None;
+    }
+    let start = tag.as_ptr() as usize - xml.as_ptr() as usize + tag.len();
+    xml_element_close(&xml[start..], &format!("</{name}")).map(|(body, _)| body)
+}
+
+fn plain_font(xml: &str, name: &str, size: &str) -> bool {
+    tag_value(xml, "name", "val", name)
+        && tag_value(xml, "sz", "val", size)
+        && ["b", "i", "condense", "extend", "vertAlign"]
+            .iter()
+            .all(|tag| iter_xml_start_tags(xml, tag).is_empty())
+}
+
+fn tag_value(xml: &str, tag: &str, attribute: &str, expected: &str) -> bool {
+    let tags = iter_xml_start_tags(xml, tag);
+    matches!(tags.as_slice(), [start]
+        if workbook_attributes(start, tag).is_ok_and(|attrs| attrs.get(attribute).is_some_and(|value| value == expected)))
 }
 
 /// The resolved styles part named by a single internal workbook relationship.
@@ -266,6 +392,7 @@ mod tests {
         let redefined = Styles {
             num_fmts: BTreeMap::from([(3, "0.0".to_string())]),
             cell_xf_num_fmt: vec![3],
+            ..Styles::default()
         };
         assert_eq!(redefined.format_of(None).code(), "0.0");
     }
@@ -275,6 +402,7 @@ mod tests {
         let s = Styles {
             num_fmts: BTreeMap::new(),
             cell_xf_num_fmt: vec![2, 3],
+            ..Styles::default()
         };
         assert_eq!(s.format_of(None), NumberFormat::Builtin(2));
         assert_eq!(s.format_of(None).code(), "0.00");
@@ -301,6 +429,7 @@ mod tests {
         let five = Styles {
             num_fmts: BTreeMap::new(),
             cell_xf_num_fmt: vec![5],
+            ..Styles::default()
         };
         assert_eq!(five.format_of(None), NumberFormat::Unknown(5));
     }

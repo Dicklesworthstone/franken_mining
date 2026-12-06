@@ -325,7 +325,16 @@ for current reuse; an unpinned replay establishes only internal consistency of t
   value comes from the stored decimal text by exact digit arithmetic, never `f64`. The section is chosen by the
   stored sign. The value, x100 for `%`, is rounded half away from zero to 15 significant digits and then to the
   section's decimals. Section choice and both roundings are hypotheses that the LibreOffice cross-check decides.
-  Every format construct outside the supported subset refuses the code by name, as do General non-integers.
+  Every format construct outside the supported subset refuses the code by name.
+  DESIGN (bd-272.3): General can display positive decimals below 1,000 with one or two fractional places
+  after the 15-significant-digit step, in the verified plain Arial 8 centered layout with visible explicit
+  column width ≥ 6.5 in Calibri 11 Normal-style width units. A themed Normal font must resolve to Calibri.
+  This uses the shortest decimal text and retains the exact original stored text. Formulas, merges,
+  layout overrides and cells outside this domain retain the existing General non-integer refusal.
+  FACT (bd-272.3): LibreOffice 26.2.7.3 matched all 167 previously refused strip-ratio tokens at original
+  widths in eleven hash-verified Mine Stats workbooks. Narrowing the Q3 2026 `Minestats1!C8` column group
+  produced overflow marks without changing the cached value. The real-files as-shown check exercises every
+  admitted General decimal.
 - `numtok::{tokenize, Token, NumberToken, Dec, BasisTok, PeriodTok, UnitTok, Currency, ScaleWord, Hedge, Span}`
   (BD-345.S1): pure lexical inputs for cited disclosure lint. Numbers use exact `i128` mantissa and decimal
   scale, with their own printed step and UTF-8 byte spans into the original text. Comma grouping, accounting

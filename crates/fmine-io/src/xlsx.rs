@@ -10,7 +10,7 @@ use fmine_core::hash::sha256;
 
 use crate::IoError;
 use crate::numfmt::{self, DisplayRefusal, Displayed};
-use crate::styles::{NumberFormat, Styles, decimal_is_non_integer, parse_styles};
+use crate::styles::{NumberFormat, Styles, decimal_is_non_integer, parse_styles_with_theme};
 use crate::zip_inflate::{read_zip_entries, write_stored_zip};
 
 /// Typed cell value preserving the distinction between `0.0`, `Placeholder` (`"-"`/`"N/A"`),
@@ -335,8 +335,12 @@ impl Workbook {
         })
         .transpose()?
         .unwrap_or_default();
+        let theme = workbook_metadata(&entries, &relationships, "theme", "xl/theme/theme1.xml")
+            .ok()
+            .flatten()
+            .map(String::from_utf8_lossy);
         let styles = workbook_metadata(&entries, &relationships, "styles", "xl/styles.xml")?
-            .map(|b| parse_styles(&String::from_utf8_lossy(b)))
+            .map(|b| parse_styles_with_theme(&String::from_utf8_lossy(b), theme.as_deref()))
             .transpose()?;
 
         let mut sheets = Vec::new();
@@ -376,7 +380,7 @@ impl Workbook {
             let mut hidden_items = Vec::new();
             let raw = String::from_utf8_lossy(bytes);
             let text = parser_view(&part, &raw)?;
-            let cells_by_coord = parse_worksheet_cells(
+            let mut cells_by_coord = parse_worksheet_cells(
                 &sheet_name,
                 &text,
                 &shared_strings,
@@ -387,6 +391,11 @@ impl Workbook {
                     &mut quarantined
                 },
             )?;
+            if !hidden
+                && let Some(styles) = styles.as_ref().filter(|s| s.has_short_general_styles())
+            {
+                qualify_short_general(&text, styles, &mut cells_by_coord);
+            }
             let sheet = Sheet {
                 name: sheet_name,
                 cells_by_coord,
@@ -433,6 +442,89 @@ impl Workbook {
     #[must_use]
     pub fn total_cells(&self) -> usize {
         self.sheets.iter().map(|s| s.cells_by_coord.len()).sum()
+    }
+}
+
+/// DESIGN (bd-272.3): the six-glyph display is supported only in the proved visible layout.
+/// Missing, overlapping and ambiguous column evidence gives no new display capability.
+fn short_general_columns(xml: &str) -> Option<Vec<std::ops::RangeInclusive<u32>>> {
+    let tags = iter_xml_start_tags(xml, "cols");
+    let [start] = tags.as_slice() else {
+        return None;
+    };
+    let (body, _) = xml_element_contents(
+        &xml[start.as_ptr() as usize - xml.as_ptr() as usize..],
+        "</cols",
+    )?;
+    let mut supported = Vec::new();
+    let mut previous = 0;
+    for col in iter_xml_start_tags(body, "col") {
+        let attrs = workbook_attributes(col, "column layout").ok()?;
+        let first: u32 = attrs.get("min")?.parse().ok()?;
+        let last: u32 = attrs.get("max")?.parse().ok()?;
+        if first <= previous || last < first || last > 16384 {
+            return None;
+        }
+        previous = last;
+        let visible = attrs
+            .get("hidden")
+            .is_none_or(|v| matches!(v.as_str(), "0" | "false"));
+        let width = attrs.get("width").and_then(|v| v.parse::<f64>().ok());
+        if visible && width.is_some_and(|width| (6.5..=255.0).contains(&width)) {
+            supported.push(first..=last);
+        }
+    }
+    Some(supported)
+}
+
+fn qualify_short_general(
+    xml: &str,
+    styles: &Styles,
+    cells: &mut BTreeMap<(u32, u32), ExtractedCell>,
+) {
+    if [
+        "conditionalFormatting",
+        "extLst",
+        "tableParts",
+        "autoFilter",
+    ]
+    .iter()
+    .any(|tag| !iter_xml_start_tags(xml, tag).is_empty())
+        || iter_xml_start_tags(xml, "sheetFormatPr").iter().any(|tag| {
+            extract_attr_exact(tag, "zeroHeight").is_some_and(|v| v != "0" && v != "false")
+        })
+        || iter_xml_start_tags(xml, "row")
+            .iter()
+            .any(|tag| extract_attr_exact(tag, "hidden").is_some_and(|v| v != "0" && v != "false"))
+    {
+        return;
+    }
+    let Some(columns) = short_general_columns(xml) else {
+        return;
+    };
+    let Some(merged) = iter_xml_start_tags(xml, "mergeCell")
+        .iter()
+        .map(|tag| {
+            let range = extract_attr_exact(tag, "ref")?;
+            let (begin, end) = range.split_once(':').unwrap_or((&range, &range));
+            Some((parse_a1_ref(begin)?, parse_a1_ref(end)?))
+        })
+        .collect::<Option<Vec<_>>>()
+    else {
+        return;
+    };
+    for cell in cells.values_mut() {
+        if cell.format == NumberFormat::Builtin(0)
+            && cell.number_text.is_some()
+            && cell.formula.is_none()
+            && styles.supports_short_general(cell.style)
+            && columns.iter().any(|range| range.contains(&cell.col))
+            && !merged.iter().any(|&((r1, c1), (r2, c2))| {
+                (r1..=r2).contains(&cell.row) && (c1..=c2).contains(&cell.col)
+            })
+        {
+            cell.format = NumberFormat::GeneralWithRoom;
+        }
     }
 }
 
@@ -1187,7 +1279,10 @@ pub(crate) fn extract_attr_exact(tag: &str, name: &str) -> Option<String> {
     None
 }
 
-fn workbook_attributes<'a>(tag: &'a str, context: &str) -> Result<WorkbookAttributes<'a>, IoError> {
+pub(crate) fn workbook_attributes<'a>(
+    tag: &'a str,
+    context: &str,
+) -> Result<WorkbookAttributes<'a>, IoError> {
     let mut attrs = xml_attribute_text(tag);
     let mut values = BTreeMap::new();
     while !attrs.is_empty() {

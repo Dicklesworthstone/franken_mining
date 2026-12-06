@@ -399,3 +399,38 @@ totals_np = 70
 census_digest_of_digests = "4695f88014f536d87c7d4971efad385abe2fe5252ae4eac512a7f40d019e8dc3"
 reason = "Register the Q3 Rest of World reporting region. All 24 raw values and citations stay in the public Claim index under a regional scope. The Mine Stats ledger checks its footings and sold-weighted rates and uses the new map for Total Gold. The AISC outcomes and source census agree with E860."
 evidence = "bd-272.2, Barrick_Q3_2026_MD-A.pdf p. 7, record:scripts/oracle/mine_stats_census.py, test:xtask::public_corpus::corpus::barrick_q3_2026_matches_sealed_readers"
+
+# FACT (bd-272.3): observed on the working tree based on 1c9f8dbb. Native Linux binary SHA-256
+# 5e5f547e248d53d2830304fb8b734e45426ea471d2bc140c7bf270eceeef7701 reproduced both epochs twice
+# byte for byte. The independently rendered strip-ratio text receipt had SHA-256
+# f485f0d72d36f5fd31b34afea86a885bbf8f9ed4f672b35fba0505ac2f784c6a. Neither cohort changes its
+# source numeric census or AISC states. These roots are regression pins for the known-file build.
+[[expected]]
+commit = "1c9f8dbbb443f4922f44fa85fe3b3d836b542002"
+registry_epoch = "1b81a8aa03632cfd1e46ed3fa7172082df8a3648625d4ac53052b12c4e79e90d"
+state_root = "d222631a1e920e90156c2174c51a8e6c56e7996691d6bb838f02222245d36169"
+anchor_id = "anc_72809dbc250f2ef7b8686b51ef81821b"
+totals_i = 2436
+totals_ii = 3
+totals_iii = 4
+totals_iv = 92
+totals_v = 0
+totals_np = 60
+census_digest_of_digests = "003ba3180615a74edea10a3fcc115eea0db9126be0dbd40e65b6b5c40a2d2c5c"
+reason = "Display the 148 rendered General strip ratios in the known Q2 workbook cohort. All 9,932 scored site-quarter values match the sealed independent population with corrected display evidence."
+evidence = "bd-272.3, record:scripts/oracle/as_shown_check.py, test:fmine-io::tests::test_general_short_decimal_requires_supported_visible_layout"
+
+[[expected]]
+commit = "1c9f8dbbb443f4922f44fa85fe3b3d836b542002"
+registry_epoch = "68dc630e352dff2ed5d9f2dd73d49952344b334630fd92ec86253293a401af15"
+state_root = "fa0d47067f89a851c28947f2d5b123f14eabce1bc7acbf9371520368d2114c43"
+anchor_id = "anc_d22409f6582f4c2124d8936a135cd8ac"
+totals_i = 2737
+totals_ii = 3
+totals_iii = 4
+totals_iv = 101
+totals_v = 0
+totals_np = 70
+census_digest_of_digests = "4695f88014f536d87c7d4971efad385abe2fe5252ae4eac512a7f40d019e8dc3"
+reason = "Display the 167 rendered General strip ratios in the known Q3 workbook cohort. All 10,908 scored site-quarter values match the sealed independent population with corrected display evidence."
+evidence = "bd-272.3, record:scripts/oracle/as_shown_check.py, test:fmine-io::tests::test_general_short_decimal_requires_supported_visible_layout"
