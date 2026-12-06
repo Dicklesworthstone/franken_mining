@@ -3,45 +3,28 @@
 use fmine_claim::{Claim, ClaimId};
 use fmine_evidence::{Refusal, RefusalCode};
 use fmine_metrics::recovery::render::{fit, projection, quantity, rational};
+use fmine_metrics::reserve_replacement::{NO_CLAIM, claims::value_json, reading_json};
 use fmine_public::{PublicAssuranceReport, recovery::RecoveryReport, sources::IssuerProfile};
-use std::collections::{BTreeMap, BTreeSet};
+use fmine_report::claim_trace::{Node, trace};
+use std::collections::BTreeMap;
 
 use crate::{
     ClaimView, CliCommand, Envelope, NextAction, OutputFormat, claim_actions, escape_json,
     json_string as js,
 };
 use std::path::{Path, PathBuf};
-fn ids(values: impl IntoIterator<Item = ClaimId>) -> String {
-    values
-        .into_iter()
-        .map(|id| js(&id.to_string()))
-        .collect::<Vec<_>>()
-        .join(",")
-}
-struct Node {
-    parents: Vec<ClaimId>,
-    anchored: bool,
-    json: String,
-    why: String,
-}
 
 /// Export the complete checked canonical Claim beside its caller-supplied typed value.
 pub(crate) use fmine_claim::inspection::public_json as canonical_claim_json;
 
 /// Keep the typed value beside the exact canonical body; reading never upgrades its evidence.
 fn node<T>(claim: &Claim<T>, category: &str, value: String) -> Result<Node, Refusal> {
-    let view = fmine_claim::inspection::public_inspection(
+    Node::from_claim(
         claim,
         category,
         &value,
         fmine_metrics::recovery::MODEL_CAVEAT,
-    )?;
-    Ok(Node {
-        parents: claim.parents.clone(),
-        anchored: !claim.anchors.is_empty(),
-        json: view.json,
-        why: view.why,
-    })
+    )
 }
 
 fn inventory(report: &RecoveryReport) -> Result<BTreeMap<ClaimId, Node>, Refusal> {
@@ -101,39 +84,7 @@ fn inventory(report: &RecoveryReport) -> Result<BTreeMap<ClaimId, Node>, Refusal
     Ok(nodes)
 }
 
-fn trace(id: ClaimId, nodes: &BTreeMap<ClaimId, Node>) -> String {
-    let (mut visited, mut unresolved, mut unanchored) =
-        (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
-    let mut pending = vec![id];
-    while let Some(id) = pending.pop() {
-        if !visited.insert(id) {
-            continue;
-        }
-        match nodes.get(&id) {
-            Some(node) => {
-                pending.extend(node.parents.iter().copied());
-                if node.parents.is_empty() && !node.anchored {
-                    unanchored.insert(id);
-                }
-            }
-            None => {
-                unresolved.insert(id);
-            }
-        }
-    }
-    let graph = visited
-        .iter()
-        .filter_map(|id| nodes.get(id).map(|node| node.json.as_str()))
-        .collect::<Vec<_>>()
-        .join(",");
-    format!(
-        "{{\"schema\":\"fmine.claim.trace.v1\",\"scope\":\"selected_recovery_claim_dag\",\"root\":{},\"complete_for_claim\":{},\"nodes\":[{graph}],\"unresolved_parents\":[{}],\"unanchored_leaves\":[{}],\"boundary\":\"Verified workbook cells and agreed PDF transcriptions are source assertions; no upstream measurement history or dependency-invalidation replay is asserted.\"}}",
-        js(&id.to_string()),
-        unresolved.is_empty() && unanchored.is_empty(),
-        ids(unresolved),
-        ids(unanchored)
-    )
-}
+const TRACE_BOUNDARY: &str = "Verified workbook cells and agreed PDF transcriptions are source assertions; no upstream measurement history or dependency-invalidation replay is asserted.";
 
 fn recovery(
     report: &PublicAssuranceReport,
@@ -154,7 +105,15 @@ fn recovery(
     let inspection = match view {
         ClaimView::Show => String::new(),
         ClaimView::Why => format!(",\"why\":{}", node.why),
-        ClaimView::Trace => format!(",\"trace\":{}", trace(id_value, &nodes)),
+        ClaimView::Trace => format!(
+            ",\"trace\":{}",
+            trace(
+                id_value,
+                &nodes,
+                "selected_recovery_claim_dag",
+                TRACE_BOUNDARY
+            )
+        ),
     };
     let payload = format!(
         "{{\"schema\":\"fmine.claim_read.v1\",\"issuer\":{},\"lane\":{},\"read_mode\":\"verified_recovery_projection\",\"recovery_digest\":{},\"source_identity_anchor_id\":{},\"source_identity_state_root\":{},\"recovery_in_identity_certificate\":false,\"descriptive_only\":true,\"rules_version\":{},\"claim\":{}{inspection}}}",
@@ -171,10 +130,85 @@ fn recovery(
     Ok(Some(envelope))
 }
 
+pub(super) fn reserve_claim(
+    report: &mut PublicAssuranceReport,
+    profile: &IssuerProfile,
+    root: &Path,
+    id: &str,
+    view: ClaimView,
+    selector: &str,
+) -> Result<Option<Envelope>, Refusal> {
+    let Ok(claim_id) = id.parse::<ClaimId>() else {
+        return Ok(None);
+    };
+    let Some(reserve) = crate::reserve::in_assurance(root, profile, report)? else {
+        return Ok(None);
+    };
+    let Some(series) = reserve.claims.iter().find(|series| {
+        series.derived().claim_id == claim_id
+            || series
+                .inputs()
+                .iter()
+                .any(|claim| claim.claim_id == claim_id)
+    }) else {
+        return Ok(None);
+    };
+    let mut nodes = BTreeMap::new();
+    for claim in series.inputs() {
+        let node = Node::from_claim(
+            claim,
+            claim.value.role.as_str(),
+            &reading_json(&claim.value.reading),
+            NO_CLAIM,
+        )?;
+        nodes.insert(claim.claim_id, node);
+    }
+    let derived = series.derived();
+    let node = Node::from_claim(
+        derived,
+        "reserve_replacement",
+        &value_json(&derived.value),
+        NO_CLAIM,
+    )?;
+    nodes.insert(derived.claim_id, node);
+    let Some(node) = nodes.get(&claim_id) else {
+        return Ok(None);
+    };
+    let inspection = match view {
+        ClaimView::Show => String::new(),
+        ClaimView::Why => format!(",\"why\":{}", node.why),
+        ClaimView::Trace => format!(
+            ",\"trace\":{}",
+            trace(
+                claim_id,
+                &nodes,
+                "selected_reserve_replacement_claim_dag",
+                TRACE_BOUNDARY
+            )
+        ),
+    };
+    crate::assure_figures::bind(report, Some(&reserve))?;
+    let payload = format!(
+        "{{\"schema\":\"fmine.claim_read.v1\",\"issuer\":{},\"lane\":{},\"read_mode\":\"verified_reserve_replacement_projection\",\"reserve_replacement_digest\":{},\"claim\":{}{inspection}}}",
+        js(&report.issuer),
+        js(report.lane.as_str()),
+        js(&reserve.digest),
+        node.json,
+    );
+    Ok(Some(Envelope::report(
+        view.verb(),
+        report.ledger_anchor.anchor_id().to_string(),
+        report.ledger_anchor.state_root.to_hex(),
+        payload,
+        claim_actions(id, view, selector),
+    )))
+}
+
 /// The workbook branch retains its established payload and certificate; recovery has a separate digest.
 pub(super) fn selected(
-    report: &PublicAssuranceReport,
+    report: &mut PublicAssuranceReport,
     profile: &IssuerProfile,
+    root: &Path,
     id: &str,
     view: ClaimView,
     selector: &str,
@@ -185,7 +219,11 @@ pub(super) fn selected(
         .values()
         .find(|cell| cell.claim.claim_id.to_string() == id)
     else {
-        return match recovery(report, id, view, selector) {
+        let resolved = recovery(report, id, view, selector).and_then(|claim| match claim {
+            Some(_) => Ok(claim),
+            None => reserve_claim(report, profile, root, id, view, selector),
+        });
+        return match resolved {
             Ok(Some(envelope)) => envelope,
             result => Envelope::refused(
                 view.verb(),

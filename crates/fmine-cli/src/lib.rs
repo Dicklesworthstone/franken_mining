@@ -3189,9 +3189,14 @@ fn execute_command_with_identity_counts(
             };
             if let Some((selector, snapshot)) = selected {
                 return match snapshot {
-                    Ok((report, profile)) => {
-                        claim_inspection::selected(&report, &profile, id, view, &selector)
-                    }
+                    Ok((mut report, profile)) => claim_inspection::selected(
+                        &mut report,
+                        &profile,
+                        workspace_root,
+                        id,
+                        view,
+                        &selector,
+                    ),
                     Err(refusal) => Envelope::refused(view.verb(), refusal, to_doctor()),
                 };
             }
@@ -3681,7 +3686,7 @@ fn inspect_public_claim(id: &str, root: &Path, view: ClaimView) -> Envelope {
                         .map(|r| format!("{}: {}", r.locator, r.reason)),
                 );
                 match run_public_assurance(&profile, root) {
-                    Ok(report) => {
+                    Ok(mut report) => {
                         if let Some(c) = report
                             .public_claims
                             .cells
@@ -3689,6 +3694,21 @@ fn inspect_public_claim(id: &str, root: &Path, view: ClaimView) -> Envelope {
                             .find(|c| c.claim.claim_id.to_string() == id)
                         {
                             return found(c, &profile, false);
+                        }
+                        let selector = format!("--issuer {issuer}");
+                        match claim_inspection::reserve_claim(
+                            &mut report,
+                            &profile,
+                            root,
+                            id,
+                            view,
+                            &selector,
+                        ) {
+                            Ok(Some(envelope)) => return envelope,
+                            Err(refusal) if source_failure.is_none() => {
+                                source_failure = Some(refusal)
+                            }
+                            _ => {}
                         }
                     }
                     Err(refusal) if source_failure.is_none() => source_failure = Some(refusal),

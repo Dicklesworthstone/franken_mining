@@ -12,7 +12,7 @@ It performs zero filesystem I/O, zero network I/O, zero clocks, and zero threads
 - **Layer:** U
 - **Subsystem:** Adit
 - **LOC budget:** 12,000 planned / 14,000 ceiling
-- **Allowed Module Families:** `["report", "public_m0", "assure_markdown"]`
+- **Allowed Module Families:** `["report", "public_m0", "assure_markdown", "claim_trace"]`
 
 ## 2. Inputs
 - `ReportSpec`: title, optional subtitle, lane label, optional issuer non-affiliation disclaimer, reader `Confidentiality` clearance, non-empty `ReportAnchorRef` list, non-empty `ReportCertificateRef` list, and ordered `ReportSection`s containing `ReportClaimEntry` rows built via `ReportClaimEntry::from_claim`.
@@ -60,6 +60,7 @@ Not applicable: presentation layer over caller-supplied `Claim<T>` values; never
 - `RenderedReport`
 - `render_report`, `verify_rendered_report`, `render_report_metadata_json`
 - `public_m0::{build_m0_report_spec, render_public_m0_report}`
+- `claim_trace::{Node, trace}` render clearance-checked public Claim views and the retained parent graph.
 
 ## 12. Proof obligations
 - `BD-123` (`fmine-report` under `FD-FMD-00` plain-Markdown fallback with anchors, certificates, G-EXEC suppression, and `INV-002` no-claim lines): `tests::test_report_renders_anchors_certificates_g_exec_and_no_claim_banner`, `tests::test_report_refuses_mnpi_clearance_violation_tampered_claim_and_missing_anchors`.

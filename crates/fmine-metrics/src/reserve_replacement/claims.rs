@@ -349,7 +349,7 @@ fn envelope<T>(claim: &Claim<T>) -> String {
     )
 }
 
-fn value_json(value: &ReplacementValue) -> String {
+pub fn value_json(value: &ReplacementValue) -> String {
     format!(
         "{{\"issuer\":{},\"series_id\":{},\"definition\":{},\"start_year\":{},\"end_year\":{},\"amount_unit\":{},\"basis\":{},\"unit\":\"percent\",\"annual\":{},\"aggregate\":{},\"joint\":{{\"net_change\":{},\"depletion\":{},\"percent\":{}}},\"headline\":{}}}",
         js(&value.issuer),

@@ -193,6 +193,8 @@ fn issuance_captures_cutoff_definition_bytes_and_the_emitted_claims() {
     assert_eq!(edited.claim_ids, prepared.claim_ids);
 }
 
+const RESERVE_CIRCULAR: &str = "Barrick_InformationCircular_2026.pdf";
+
 fn reserve_assurance_workspace() -> (std::path::PathBuf, String) {
     use std::fmt::Write as _;
 
@@ -202,7 +204,7 @@ fn reserve_assurance_workspace() -> (std::path::PathBuf, String) {
         .unwrap()
         .replacen("issuer = \"synthetic\"", "issuer = \"barrick\"", 1);
     let mda = "Barrick_Q4_2025_MD-A.pdf";
-    let circular = "Barrick_InformationCircular_2026.pdf";
+    let circular = RESERVE_CIRCULAR;
     let document =
         |file: &str| format!("Invented file for the reserve assurance regression: {file}");
     for (file, kind) in [(mda, "mda"), (circular, "information_circular")] {
@@ -470,6 +472,164 @@ fn reserve_quotes_and_exact_recalculations_share_the_assurance_and_issuance_iden
     let historical = prepare(&root, Some("barrick"), Some("2030Q2")).unwrap();
     assert_eq!(historical.input_manifest_root, bounded.input_manifest_root);
     assert_eq!(historical.envelope, bounded.envelope);
+}
+
+#[test]
+fn reserve_claim_reader_resolves_headlines_and_exact_ancestry_under_the_assurance_certificate() {
+    use fmine_io::omf::json::{Json, parse};
+
+    let (root, readings) = reserve_assurance_workspace();
+    let path = root.join("registries/transcriptions/barrick.toml");
+    std::fs::write(&path, &readings).unwrap();
+    let prepared = prepare(&root, Some("barrick"), None).unwrap();
+    let payload = parse(prepared.envelope.payload_json.as_bytes()).unwrap();
+    let replacement = payload.get("reserve_replacement").unwrap();
+    let groups = replacement.get("claims").and_then(Json::as_array).unwrap();
+    let command = |view: &str, id: &str, selector: &[&str]| {
+        let args = ["claim", view, id, "--json"]
+            .into_iter()
+            .chain(selector.iter().copied())
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        let (output, code) = crate::run(&args, &root);
+        (parse(output.as_bytes()).unwrap(), code)
+    };
+    let inspect = |view, id, selector: &[&str]| {
+        let (env, code) = command(view, id, selector);
+        assert_eq!(code, 0, "{env:?}");
+        assert_eq!(
+            env.get("certificate").and_then(Json::as_str),
+            prepared.envelope.certificate.as_deref()
+        );
+        let read = env.get("payload").unwrap();
+        assert_eq!(
+            read.get("reserve_replacement_digest"),
+            replacement.get("digest")
+        );
+        assert_eq!(
+            read.get("claim")
+                .unwrap()
+                .get("claim_id")
+                .and_then(Json::as_str),
+            Some(id)
+        );
+        read.clone()
+    };
+    let issuer = ["--issuer", "barrick"];
+    let mut last_headline = None;
+    for group in groups {
+        let derived = group.get("derived").unwrap();
+        let inputs = group.get("inputs").and_then(Json::as_array).unwrap();
+        for input in inputs {
+            let id = input.get("claim_id").and_then(Json::as_str).unwrap();
+            let read = inspect("show", id, &issuer);
+            let claim = read.get("claim").unwrap();
+            assert_eq!(claim.get("value"), input.get("reading"));
+            assert_eq!(claim.get("canonical_body_hex"), input.get("canonical_body"));
+            if input.get("role").and_then(Json::as_str) == Some("headline") {
+                let trace_read = inspect("trace", id, &[]);
+                let trace = trace_read.get("trace").unwrap();
+                assert_eq!(trace.get("complete_for_claim"), Some(&Json::Bool(true)));
+                assert_eq!(
+                    trace.get("nodes").and_then(Json::as_array).unwrap(),
+                    std::slice::from_ref(claim)
+                );
+                let anchors = claim.get("anchors").and_then(Json::as_array).unwrap();
+                let source_anchors = input.get("anchors").and_then(Json::as_array).unwrap();
+                assert_eq!(anchors.len(), 1);
+                assert_eq!(anchors[0].get("locator"), source_anchors[0].get("locator"));
+                assert_eq!(
+                    anchors[0].get("sha256"),
+                    source_anchors[0].get("artifact_sha256")
+                );
+                last_headline = Some(id);
+            }
+        }
+        let id = derived.get("claim_id").and_then(Json::as_str).unwrap();
+        let trace_read = inspect("trace", id, &issuer);
+        let claim = trace_read.get("claim").unwrap();
+        assert_eq!(claim.get("value"), derived.get("value"));
+        assert_eq!(claim.get("parents"), derived.get("parents"));
+        let trace = trace_read.get("trace").unwrap();
+        assert_eq!(trace.get("complete_for_claim"), Some(&Json::Bool(true)));
+        let nodes = trace.get("nodes").and_then(Json::as_array).unwrap();
+        assert_eq!(nodes.len(), inputs.len() + 1);
+        for input in inputs {
+            assert!(
+                nodes
+                    .iter()
+                    .any(|node| node.get("claim_id") == input.get("claim_id"))
+            );
+        }
+        let why = inspect("why", id, &issuer);
+        assert_eq!(
+            why.get("why")
+                .unwrap()
+                .get("canonical_id_guard")
+                .unwrap()
+                .get("status")
+                .and_then(Json::as_str),
+            Some("passed")
+        );
+    }
+    let id = last_headline.unwrap();
+    for selector in [
+        &["--issuer", "barrick", "--through", "2030Q2"][..],
+        &["--synthetic"][..],
+    ] {
+        let (env, code) = command("trace", id, selector);
+        assert_eq!(code, 3);
+        assert_eq!(
+            env.get("refusal")
+                .unwrap()
+                .get("code")
+                .and_then(Json::as_str),
+            Some("FMINE-REF-201")
+        );
+    }
+    let competing = readings
+        .rsplit_once("[[entry]]")
+        .unwrap()
+        .1
+        .replace(
+            "Reserve Replacement (net of depletion)",
+            "Competing headline row",
+        )
+        .replace("reader = \"fixture_b\"", "reader = \"fixture_c\"");
+    std::fs::write(&path, format!("{readings}\n[[entry]]{competing}")).unwrap();
+    let (env, code) = command("trace", id, &issuer);
+    assert_eq!(code, 3);
+    assert_eq!(
+        env.get("refusal")
+            .unwrap()
+            .get("code")
+            .and_then(Json::as_str),
+        Some("FMINE-REF-202")
+    );
+    std::fs::write(&path, &readings).unwrap();
+    let file = root.join("corpus").join(RESERVE_CIRCULAR);
+    let retained = root.join("retained-circular.pdf");
+    std::fs::rename(&file, &retained).unwrap();
+    let (env, code) = command("trace", id, &issuer);
+    assert_eq!(code, 5);
+    assert_eq!(
+        env.get("refusal")
+            .unwrap()
+            .get("code")
+            .and_then(Json::as_str),
+        Some("FMINE-REF-506")
+    );
+    std::fs::rename(retained, &file).unwrap();
+    std::fs::write(file, b"%PDF-1.7 changed fixture bytes").unwrap();
+    let (env, code) = command("trace", id, &issuer);
+    assert_eq!(code, 8);
+    assert_eq!(
+        env.get("refusal")
+            .unwrap()
+            .get("code")
+            .and_then(Json::as_str),
+        Some("FMINE-REF-505")
+    );
 }
 
 #[test]

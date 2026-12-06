@@ -20,7 +20,7 @@ use fmine_registry::reserve_replacement::{
 use fmine_registry::sources::{DocumentRow, is_date};
 use fmine_registry::transcriptions::{Accepted, Token, parse_token};
 
-mod claims;
+pub mod claims;
 pub use claims::{ClaimBasis, InputClaim, InputRole, ReplacementClaims, ReplacementValue};
 
 pub const SCHEMA: &str = "fmine.reserve-replacement-report.v1";
@@ -804,7 +804,7 @@ fn document_json(d: &DocumentRow) -> String {
         js(&d.sha256)
     )
 }
-fn reading_json(r: &Reading) -> String {
+pub fn reading_json(r: &Reading) -> String {
     format!(
         "{{\"source\":{},\"document\":{},\"value\":{}}}",
         accepted_json(&r.source),

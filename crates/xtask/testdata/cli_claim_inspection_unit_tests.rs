@@ -16,7 +16,7 @@ mod tests {
         let mut nodes = inventory(&report).expect("validated model inventory");
         let absent = report.training[0].head.claim_id;
         nodes.remove(&absent);
-        let json = trace(root, &nodes);
+        let json = trace(root, &nodes, "selected_recovery_claim_dag", TRACE_BOUNDARY);
         assert!(json.contains("\"complete_for_claim\":false"));
         assert!(json.contains(&format!("\"unresolved_parents\":[\"{absent}\"]")));
         assert!(!json.contains(&format!("\"claim_id\":\"{absent}\"")));

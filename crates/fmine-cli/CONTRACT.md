@@ -1441,6 +1441,11 @@ The recovery digest is separate from `source_identity_anchor_id` and `source_ide
 This is a current verified projection, not a historical Claim store, calibration or freshness assessment.
 Workbook Claim reads retain their established payload and identity-ledger certificate.
 
+DESIGN (bd-063.1). The unbounded Barrick snapshot also resolves public reserve-replacement inputs and
+cumulative Claims through all three Claim verbs. The read binds the reserve report digest under the same
+assurance certificate. Headline traces cite the verified filing and exact locator. Cumulative traces
+retain every source parent and the exact annual and aggregate results.
+
 ### Durable forecast registration (BD-047)
 
 DESIGN (BD-049, plan §10.1): optional forecast fields `family`, `author_role`, `domain`, `horizon`, `site`,
