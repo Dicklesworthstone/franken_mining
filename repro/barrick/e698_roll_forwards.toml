@@ -76,10 +76,11 @@ period = "2025"
 sign = 1
 role = "move_ex_ad"
 
-# FACT (FY2025 MD&A p. 19, Gold Reserves and Resources): the text describes the printed magnitude as a reduction.
+# FACT (E698, FY2025 MD&A p. 19): the text prints the magnitude of the divestiture reduction.
+# DESIGN: give the magnitude its own quantity key so signed values are compared with signed values.
 [[term]]
 identity = "e698_fy2025_mda_gold_balance"
-quantity = "rr_gold_ad_2025"
+quantity = "rr_gold_ad_reduction_2025"
 period = "2025"
 sign = -1
 role = "acquisitions_and_divestments"

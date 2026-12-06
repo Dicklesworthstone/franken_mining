@@ -236,12 +236,17 @@ cargo run --locked -p fmine-cli --bin fmine -- check tables --issuer barrick \
   --definitions repro/barrick/e692_geo_totals.toml --as-of 2026-02-05 --format markdown
 cargo run --locked -p fmine-cli --bin fmine -- check tables --issuer barrick \
   --definitions repro/barrick/e144_copper_roll_forward.toml --as-of 2026-04-16 --format markdown
+cargo run --locked -p fmine-cli --bin fmine -- check tables --issuer barrick \
+  --definitions repro/barrick/e698_roll_forwards.toml --as-of 2026-04-16 --format markdown
 ```
 
 The GEO recipe checks the cumulative total in each filing using its own printed annual members (E692).
 The Copper recipe checks the 2025 balance and the cumulative net-change total together, using the same
 printed 2025 net-change cell in both equations (E144). The report gives the checked result and the implied
 intervals conditional on the recipe's membership and printed rounding steps.
+The gold balance recipe uses the signed Fourmile movement and the reduction magnitude from the Q4 2025
+MD&A (PDF page 19). Record the magnitude under `rr_gold_ad_reduction_2025` with two agreeing readers.
+The recipe applies the reduction when it calculates the MD&A balance (E698).
 
 ## Do not redistribute the files
 
