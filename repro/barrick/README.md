@@ -270,6 +270,7 @@ A column header names a subject when it equals a registered subject, or is the s
 - Latin America & Asia Pacific (region)
 - Africa & Middle East (region)
 - South America & Asia Pacific (region)
+- Rest of World (region)
 
 ### Region members
 
@@ -282,14 +283,21 @@ A region's cost-of-sales rate, where its sheet states an attributable basis, is 
 | Latin America & Asia Pacific | Pueblo Viejo | 2024Q1 | 2025Q3 |
 | North America | Pueblo Viejo | 2025Q4 |  |
 | Latin America & Asia Pacific | Veladero | 2024Q1 | 2025Q3 |
-| South America & Asia Pacific | Veladero | 2025Q4 |  |
+| South America & Asia Pacific | Veladero | 2025Q4 | 2026Q2 |
 | Latin America & Asia Pacific | Porgera | 2024Q1 | 2025Q3 |
-| South America & Asia Pacific | Porgera | 2025Q4 |  |
-| Africa & Middle East | Loulo-Gounkoto | 2024Q1 |  |
-| Africa & Middle East | Kibali | 2024Q1 |  |
-| Africa & Middle East | North Mara | 2024Q1 |  |
-| Africa & Middle East | Tongon | 2024Q1 |  |
-| Africa & Middle East | Bulyanhulu | 2024Q1 |  |
+| South America & Asia Pacific | Porgera | 2025Q4 | 2026Q2 |
+| Africa & Middle East | Loulo-Gounkoto | 2024Q1 | 2026Q2 |
+| Africa & Middle East | Kibali | 2024Q1 | 2026Q2 |
+| Africa & Middle East | North Mara | 2024Q1 | 2026Q2 |
+| Africa & Middle East | Tongon | 2024Q1 | 2026Q2 |
+| Africa & Middle East | Bulyanhulu | 2024Q1 | 2026Q2 |
+| Rest of World | Veladero | 2026Q3 |  |
+| Rest of World | Porgera | 2026Q3 |  |
+| Rest of World | Loulo-Gounkoto | 2026Q3 |  |
+| Rest of World | Kibali | 2026Q3 |  |
+| Rest of World | North Mara | 2026Q3 |  |
+| Rest of World | Tongon | 2026Q3 |  |
+| Rest of World | Bulyanhulu | 2026Q3 |  |
 
 ### Reconstructions
 
