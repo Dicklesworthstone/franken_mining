@@ -330,8 +330,8 @@ impl WorkbookComparison {
         })
     }
 
-    /// DESIGN (bd-504e): adjudicate a whole share only from an operating ownership entry in the
-    /// byte-checked MD&A linked to this reconciliation. The two original Claims retain their printed basis.
+    /// DESIGN (bd-504e): adjudicate a whole share from byte-checked operating evidence linked to
+    /// this reconciliation. The two original Claims retain their printed basis.
     pub(crate) fn filed_citation(
         &self,
         filings: &BTreeMap<String, FiledReconciliation>,
@@ -351,22 +351,29 @@ impl WorkbookComparison {
             entry.quantity.starts_with("workbook_ownership_")
                 && entry.locator.row == self.subject
                 && entry.period == self.release
-                && entry.doc_sha256 == filed.pdf_sha256
+                && (entry.doc_sha256 == filed.pdf_sha256
+                    || filed.operating_ownership_pdf_sha256.as_ref() == Some(&entry.doc_sha256))
         });
         let entry = readings.next().filter(|_| readings.next().is_none())?;
-        if entry.unit != "percent"
-            || entry.basis != "operating_site_ownership"
-            || entry.locator.col != "Ownership"
-            || !matches!(
+        let kind = if entry.doc_sha256 == filed.pdf_sha256 {
+            matches!(
                 entry.locator.table.as_str(),
                 "Operating Performance" | "Operating Division Guidance – Divested Sites"
             )
+            .then_some("mda")?
+        } else {
+            (entry.locator.table == "Production and Cost Summary - Gold (continued)")
+                .then_some("results_release")?
+        };
+        if entry.unit != "percent"
+            || entry.basis != "operating_site_ownership"
+            || entry.locator.col != "Ownership"
             || !matches!(entry.value, Token::Point(_))
             || Rat::from_decimal_str(entry.token.trim().strip_suffix('%')?.trim_end()).ok()?
                 != Rat::from_integer(100)
             || !report.documents.iter().any(|document| {
                 document.file == entry.locator.doc
-                    && document.kind == "mda"
+                    && document.kind == kind
                     && document.sha256 == entry.doc_sha256
             })
         {

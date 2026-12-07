@@ -1078,9 +1078,9 @@ Every retained numeric issuer assertion is `Assertion { source: Issuer }` (`Know
   same-release share label retained as hash-bound citations. For a registered stale share label (W1-DR-01), the
   bridge requires an exact, unique statement of the corrected ownership interest in the reconciliation workbook.
   The comparison cites that statement and retains the original Mine Stats Claim, including its printed basis.
-  Two unprinted site labels may use a two-reader 100% operating ownership statement from the MD&A whose
-  SHA-256 is registered on that release's reconciliation workbook. Its site, quarter and operating context
-  must match. The comparison verifies the PDF bytes and cites the admitted page and token.
+  Two unprinted site labels may use a two-reader 100% operating ownership statement from the MD&A or its
+  same-release results PDF. The reconciliation registry pins each eligible PDF by SHA-256. Its site, quarter
+  and operating context must match. The comparison verifies the PDF bytes and cites the admitted page and token.
   Sold-ounce comparisons also require the
   Mine Stats header to state attributable share. Cost-of-sales rates require the explicit attributable
   numerator footnote, cited with its workbook hash. Unproven bases stay unavailable. Before emitting either
@@ -1089,8 +1089,8 @@ Every retained numeric issuer assertion is `Assertion { source: Issuer }` (`Know
   recomputes the displayed differences.
   In `file:sheet!cell` citations, a colon in a registered filename remains part of the filename. The typed
   checks and JSON citation audit use the same workbook locator grammar.
-  Inconsistent fields name their paths in `FMINE-REF-208`. The projection has its own digest. The authentic
-  T18 census and complete gate passage remain open.
+  Inconsistent fields name their paths in `FMINE-REF-208`. The projection has its own digest. The 480 paired
+  T18 rows have an independent workbook census and authenticated CLI replay (bd-504e).
 - Complete `GATE-BULL-01` issuer-consistency delivery record and prospective Q4 blind-layout run remain open.
 - Full all-verb JSON uncited-number validator (`BD-329`), unbalanced crossed-cluster inference and full
   empirical qualification (`BD-341.S4`) remain open.

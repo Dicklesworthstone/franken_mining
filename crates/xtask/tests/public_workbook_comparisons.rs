@@ -219,6 +219,7 @@ fn filed_operating_share_qualifies_unprinted_same_release_workbooks() {
             pdf_sha256: digest.clone(),
             page: 4,
             accession: None,
+            operating_ownership_pdf_sha256: None,
         },
     );
     profile.documents = vec![DocumentRow {
@@ -347,6 +348,40 @@ fn filed_operating_share_qualifies_unprinted_same_release_workbooks() {
             .count(),
         0
     );
+
+    let release_rows = rows.replace(
+        "Operating Performance",
+        "Production and Cost Summary - Gold (continued)",
+    );
+    write_rows(&release_rows);
+    let mut results = profile.clone();
+    results.documents[0].kind = "results_release".into();
+    let filing = results.workbook_filings.get_mut("aisc.xlsx").unwrap();
+    filing.pdf_sha256 = "f".repeat(64);
+    let unlinked = run_public_assurance(&results, &ws).unwrap();
+    assert_eq!(cost(&unlinked).reason, Some("ownership_unprinted"));
+
+    results
+        .workbook_filings
+        .get_mut("aisc.xlsx")
+        .unwrap()
+        .operating_ownership_pdf_sha256 = Some(digest.clone());
+    let linked = run_public_assurance(&results, &ws).unwrap();
+    let row = cost(&linked);
+    assert_eq!(row.state, WorkbookState::Equal, "{:?}", row.reason);
+    assert_eq!(row.confirmed_share, Some(Rat::from_integer(1)));
+    assert_eq!(
+        row.basis_citations[2].at,
+        "Mda.pdf:p2:Production and Cost Summary - Gold (continued):Site H/Ownership"
+    );
+    assert_eq!(row.basis_citations[2].sha256, digest);
+
+    write_rows(&release_rows.replace(
+        "Production and Cost Summary - Gold (continued)",
+        "Gold Mineral Reserves",
+    ));
+    let wrong_panel = run_public_assurance(&results, &ws).unwrap();
+    assert_eq!(cost(&wrong_panel).reason, Some("ownership_unprinted"));
 
     write_rows(&rows);
     std::fs::write(corpus.join("Mda.pdf"), b"%PDF-1.7 altered fixture").unwrap();

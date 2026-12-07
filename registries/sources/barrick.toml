@@ -199,6 +199,7 @@ filing_pdf_url = "https://s25.q4cdn.com/322814910/files/doc_financial/quarterly_
 filing_pdf_sha256 = "43dcfca7aadc48b47ade474b60405db0c027434f68095823e5e9adbac6cf4924"
 filing_page = 61
 filing_accession = "0001193125-25-025337"
+operating_ownership_pdf_sha256 = "728c0ef5457d24676c8fbf62a0d5dfbf08a43e94f85395fb1187067f9a9269b0"
 path = "2024/q4/Barrick_Q4_2024_AISC.xlsx"
 url_basis = "fetched and verified 2026-10-30"
 bytes = 42_141
@@ -349,6 +350,17 @@ published_at_basis = "FACT: SEC 6-K 0001193125-25-025337 (accepted 2025-02-12 21
 pages = 147
 bytes = 2_338_137
 sha256 = "43dcfca7aadc48b47ade474b60405db0c027434f68095823e5e9adbac6cf4924"
+
+[[document]]
+file = "Barrick_Q4_2024_Results.pdf"
+kind = "results_release"
+url = "https://s25.q4cdn.com/322814910/files/doc_news/2025/02/Barrick_Q4_2024_Results.pdf"
+url_basis = "fetched and verified 2026-12-07"
+published_at = "2025-02-12"
+published_at_basis = "FACT: Barrick's Fourth Quarter 2024 results release is dated February 12, 2025 and appears as document 7510 of issuer report 2708. Its page 12 gold operating table matches Exhibit 99.1 of SEC 6-K 0001193125-25-025337, the filing that also contains the MD&A."
+pages = 41
+bytes = 2_818_954
+sha256 = "728c0ef5457d24676c8fbf62a0d5dfbf08a43e94f85395fb1187067f9a9269b0"
 
 [[document]]
 file = "Barrick_Q1_2025_MD-A.pdf"

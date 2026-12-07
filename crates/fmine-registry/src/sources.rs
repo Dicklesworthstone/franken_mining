@@ -42,13 +42,14 @@ pub const IDENTITY_FAMILIES: [&str; 5] = [
 
 /// Registered document kinds (bd-plx1, BD-342): PDF filings whose values
 /// enter only as transcription rows, since the repository has no PDF reader.
-pub const DOCUMENT_KINDS: [&str; 6] = [
+pub const DOCUMENT_KINDS: [&str; 7] = [
     "mda",
     "aif",
     "investor_deck",
     "partner_filing",
     "technical_report",
     "information_circular",
+    "results_release",
 ];
 /// The prefixes a document's `published_at_basis` starts with: what the date rests on, then the citation.
 pub const PUBLISHED_AT_BASES: [&str; 2] = ["FACT: ", "INFERENCE: "];
@@ -117,6 +118,8 @@ pub struct FiledReconciliation {
     pub pdf_sha256: String,
     pub page: u64,
     pub accession: Option<String>,
+    /// Optional same-release results PDF explicitly linked as operating ownership evidence.
+    pub operating_ownership_pdf_sha256: Option<String>,
 }
 
 /// One registered reconstruction (plan §21.6 state (ii)).
@@ -753,6 +756,7 @@ fn filed_reconciliation(
         "filing_pdf_sha256",
         "filing_page",
         "filing_accession",
+        "operating_ownership_pdf_sha256",
     ];
     if !required
         && !f
@@ -766,6 +770,7 @@ fn filed_reconciliation(
     let (pdf_sha256, hash_line) = f.string("filing_pdf_sha256")?;
     let (page, _) = f.positive_int("filing_page")?;
     let accession = f.optional_string("filing_accession")?;
+    let operating_ownership_pdf_sha256 = f.optional_string("operating_ownership_pdf_sha256")?;
     let valid_url = pdf_url
         .strip_prefix("https://")
         .and_then(|url| url.split_once('/'))
@@ -792,6 +797,15 @@ fn filed_reconciliation(
             "filing_pdf_sha256 must be 64 lowercase hex characters",
         );
     }
+    if operating_ownership_pdf_sha256
+        .as_ref()
+        .is_some_and(|digest| !is_lower_hex64(digest) || digest == &pdf_sha256)
+    {
+        return fail(
+            f.line,
+            "operating_ownership_pdf_sha256 must be a distinct 64-character lowercase hex digest",
+        );
+    }
     if let Some(accession) = &accession {
         let bytes = accession.as_bytes();
         if bytes.len() != 20
@@ -814,6 +828,7 @@ fn filed_reconciliation(
         pdf_sha256,
         page,
         accession,
+        operating_ownership_pdf_sha256,
     }))
 }
 
@@ -915,6 +930,7 @@ pub fn parse_sources_registry(text: &str) -> Result<SourcesRegistry, SourcesErro
             "filing_pdf_sha256",
             "filing_page",
             "filing_accession",
+            "operating_ownership_pdf_sha256",
         ])?;
         let (file, file_line) = f.string("file")?;
         let (kind, kind_line) = f.string("kind")?;
@@ -1090,6 +1106,24 @@ pub fn parse_sources_registry(text: &str) -> Result<SourcesRegistry, SourcesErro
             bytes,
             sha256,
         });
+    }
+    for source in &sources {
+        if let Some(digest) = source
+            .filed_reconciliation
+            .as_ref()
+            .and_then(|filing| filing.operating_ownership_pdf_sha256.as_deref())
+            && !documents
+                .iter()
+                .any(|document| document.sha256 == digest && document.kind == "results_release")
+        {
+            return fail(
+                0,
+                format!(
+                    "operating_ownership_pdf_sha256 for {} must name a registered results_release PDF",
+                    source.file
+                ),
+            );
+        }
     }
     let mut html_sources = Vec::new();
     for row in doc.rows_of("html") {
@@ -2445,6 +2479,23 @@ mod tests {
             assert_ne!(broken, text, "mutation must touch the registry");
             assert!(refusal(&broken).reason.contains(expected));
         }
+        let release = parsed
+            .sources
+            .iter()
+            .find(|row| row.kind == "aisc_reconciliation" && row.quarter == "2024Q4")
+            .and_then(|row| row.filed_reconciliation.as_ref())
+            .and_then(|filing| filing.operating_ownership_pdf_sha256.as_deref())
+            .expect("registered FY2024 results release");
+        let missing = text.replacen(
+            &format!("operating_ownership_pdf_sha256 = \"{release}\""),
+            &format!("operating_ownership_pdf_sha256 = \"{}\"", "a".repeat(64)),
+            1,
+        );
+        assert!(
+            refusal(&missing)
+                .reason
+                .contains("registered results_release")
+        );
     }
 
     /// The real registry: every row's basis is registered (default CI, no corpus).
