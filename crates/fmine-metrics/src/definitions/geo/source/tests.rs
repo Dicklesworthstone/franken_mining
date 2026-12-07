@@ -1,4 +1,5 @@
 //! Synthetic source records exercise the filing binder; no authentic issuer coverage is claimed.
+//! Determinism: Exact
 
 use super::*;
 

@@ -438,7 +438,7 @@ The `fmine` CLI binary and command-execution library (`WP-06`, `BD-111`–`BD-11
     completed cost outcomes known strictly before that approval enter the lower-median actual/approval
     ratio. The held-out error uses the reported comparable actual. Selection, original scope and price
     normalization remain the submitter's declarations. The ratio has no calibration claim.
-- **LOC budget:** 73,000 planned / 73,000 ceiling
+- **LOC budget:** 73,500 planned / 73,500 ceiling
 - **Allowed Module Families:** `["cli", "envelope", "assure_report", "assure_replay", "citation_check", "claim_inspection", "compare", "cost", "doctor", "drill", "drill_qaqc", "drill_quality", "drill_monitor", "drill_censored", "drill_verify_index", "triage", "geo", "investment", "pit", "plan_certificate", "recon", "repair", "robot", "verb_catalog", "schedule", "lane_cutoff", "route_blend", "plant", "worksheet_input", "html", "decision", "capital", "capital_return", "packet", "guidance", "guidance_capacity", "track_record", "track_record_as_of", "track_record_binding", "track_record_clusters", "track_record_data", "track_record_price", "recovery", "lint", "lint_publicness", "lint_guidance", "lint_html", "lint_reserve", "mirror", "forecast", "spatial", "reliance", "reliance_binding", "reliance_explicit", "reserve", "issued", "tables", "screen_target", "stock_value", "waterfall"]`
 
 - DESIGN (BD-225, plan §§17.8/22.3/23.4): `decide production --manifest <comparison.toml>`
@@ -1088,6 +1088,19 @@ The `fmine` binary and library surface (`WP-06`, `BD-111`–`BD-117`, `BD-071`).
     population. Differences describe price-ratio effects on unchanged physical production and supply no
     source audit, reserve classification or disclosure authority. The invented example at
     `crates/xtask/testdata/production_geo.toml` yields 3,860,000 and 3,640,000 GEO oz, a −220,000 oz difference.
+    DESIGN (BD-062): the alternate mode `metrics geo --issuer <key> --document <registered.pdf>
+    --series <key> --period YYYYFY|YYYYHn|YYYYQn --as-of YYYY-MM-DD` authenticates the explicitly
+    selected financial filing's bytes and requires complete reader agreement before calling the
+    same exact engine through `definitions::geo::source`. The evidence cut excludes later filings;
+    period selection retains every reader at each selected locator, including a disagreeing reader.
+    One declared metal population is compared under two named/versioned price decks. Exact oz/koz/Moz
+    and lb/klb/Mlb scales retain the original tokens, precision and units; no tonne, currency or
+    ownership conversion is inferred. The `fmine.production-geo.filing.v1` payload includes explicit
+    selection metadata and the source report, whose digest binds every reading, reader and definition
+    citation. JSON and Markdown retain the exact contributions and price-basis difference. Invented
+    filing examples remain labelled synthetic, Assumed and Internal; actual filing values remain
+    issuer assertions. This mode preserves worksheet output and does not complete authentic issuer
+    coverage, independent population completeness or the wider M0 gate.
   - `plan pit --upit <file.upit> --prec <file.prec> [--decimals N] [--round] [--list-blocks] [--candidate <file>]`
     (bd-ip99, bd-nq06, BD-250):
     reads both files as regular UTF-8 files bounded to 1 GiB each and binds their SHA-256 hashes.
