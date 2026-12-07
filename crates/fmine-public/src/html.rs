@@ -153,18 +153,10 @@ fn mappings(text: &str, issuer: &str, profile: &IssuerProfile) -> Result<Vec<Map
             return Err(invalid(format!("line {}: expected [[claim]]", row.line)));
         }
         only(&row.fields, |key| {
-            [
-                "id",
-                "file",
-                "table",
-                "cell",
-                "accounting_close_cell",
-                "period_year_cell",
-                "period_year_label",
-            ]
-            .contains(&key)
+            ["id", "file", "table", "cell", "accounting_close_cell"].contains(&key)
                 || key.rsplit_once('_').is_some_and(|(role, suffix)| {
-                    ROLES.contains(&role) && matches!(suffix, "cell" | "label")
+                    (role == "period_year" || ROLES.contains(&role))
+                        && matches!(suffix, "cell" | "label")
                 })
         })?;
         let id = string(&row.fields, "id")?;
@@ -193,30 +185,30 @@ fn mappings(text: &str, issuer: &str, profile: &IssuerProfile) -> Result<Vec<Map
             Some(TomlValue::Int(index @ 1..=1024)) => *index as usize,
             _ => return Err(invalid("table must be a 1-based integer in 1..1024")),
         };
-        let cell = string(&row.fields, "cell")?;
-        coordinates(&cell)?;
+        let cell_field = |key: &str| {
+            let at = string(&row.fields, key)?;
+            coordinates(&at)?;
+            Ok::<_, Refusal>(at)
+        };
+        let label_pair = |role: &str| {
+            Ok::<_, Refusal>((
+                cell_field(&format!("{role}_cell"))?,
+                string(&row.fields, &format!("{role}_label"))?,
+            ))
+        };
+        let cell = cell_field("cell")?;
         let accounting_close_cell = row
             .get("accounting_close_cell")
-            .map(|_| {
-                let close = string(&row.fields, "accounting_close_cell")?;
-                coordinates(&close)?;
-                Ok::<_, Refusal>(close)
-            })
+            .map(|_| cell_field("accounting_close_cell"))
             .transpose()?;
-        let period_year =
-            if row.get("period_year_cell").is_some() || row.get("period_year_label").is_some() {
-                let at = string(&row.fields, "period_year_cell")?;
-                coordinates(&at)?;
-                Some((at, string(&row.fields, "period_year_label")?))
-            } else {
-                None
-            };
-        let mut labels = Vec::new();
-        for role in ROLES {
-            let at = string(&row.fields, &format!("{role}_cell"))?;
-            coordinates(&at)?;
-            labels.push((at, string(&row.fields, &format!("{role}_label"))?));
-        }
+        let period_year = (row.get("period_year_cell").is_some()
+            || row.get("period_year_label").is_some())
+        .then(|| label_pair("period_year"))
+        .transpose()?;
+        let labels = ROLES
+            .into_iter()
+            .map(label_pair)
+            .collect::<Result<_, _>>()?;
         out.push(Mapping {
             id,
             file,
@@ -497,10 +489,7 @@ fn project(
     };
     let (metric, unit) = metric_unit(&labels[2].text, &labels[3].text)?;
     let basis = ownership(&labels[4].text)?;
-    let status = profile
-        .subject_statuses
-        .iter()
-        .find(|status| status.subject == *subject && status.applies(&period));
+    let status = crate::key::subject_status_for(&profile.subject_statuses, subject, &period);
     let (exact_number, accounting_close) = if let Some(at) = &mapping.accounting_close_cell {
         let value_at = coordinates(&mapping.cell)?;
         let close_at = coordinates(at)?;
@@ -582,19 +571,17 @@ fn project(
         value: "site (registered subject)".into(),
         source: labels[0].clone(),
     });
-    if let Some(source) = year_source {
-        interpretations.push(HtmlInterpretation {
-            role: "period_year",
-            value: source.text.clone(),
-            source,
-        });
-    }
-    if let Some(source) = accounting_close {
-        interpretations.push(HtmlInterpretation {
-            role: "accounting_close",
-            value: source.text.clone(),
-            source,
-        });
+    for (role, source) in [
+        ("period_year", year_source),
+        ("accounting_close", accounting_close),
+    ] {
+        if let Some(source) = source {
+            interpretations.push(HtmlInterpretation {
+                role,
+                value: source.text.clone(),
+                source,
+            });
+        }
     }
     Ok(HtmlClaim {
         definition_id: mapping.id.clone(),
@@ -623,11 +610,7 @@ fn bounded_read(path: &Path, limit: usize) -> Result<Vec<u8>, Refusal> {
 }
 
 fn within(root: &Path, path: &Path) -> Result<(PathBuf, String), Refusal> {
-    let joined = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        root.join(path)
-    };
+    let joined = root.join(path);
     let resolved = joined
         .canonicalize()
         .map_err(|error| crate::input_refusal(format!("{}: {error}", joined.display())))?;
@@ -688,18 +671,12 @@ pub fn run(
         registry_hash.0,
         format!("issuer:{issuer}:html"),
     );
-    let mut sources = Vec::new();
-    let mut excluded_sources = Vec::new();
-    for source in &profile.html_sources {
-        if !mappings.iter().any(|mapping| mapping.file == source.file) {
-            continue;
-        }
-        if as_of.is_some_and(|cut| source.published_at.as_str() > cut) {
-            excluded_sources.push(source.clone());
-        } else {
-            sources.push(source.clone());
-        }
-    }
+    let (sources, excluded_sources): (Vec<_>, Vec<_>) = profile
+        .html_sources
+        .iter()
+        .filter(|source| mappings.iter().any(|mapping| mapping.file == source.file))
+        .cloned()
+        .partition(|source| as_of.is_none_or(|cut| source.published_at.as_str() <= cut));
     let mut claims = Vec::new();
     let (mut origins, mut keys) = (BTreeSet::new(), BTreeSet::new());
     for source in &sources {

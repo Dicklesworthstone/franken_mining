@@ -411,6 +411,71 @@ pub fn clopper_pearson_90(k: usize, n: usize) -> Result<(f64, f64)> {
     binomial_interval(k, n, 200)
 }
 
+/// Equal-tailed 95% Clopper–Pearson interval for `successes` of `trials` (descriptive, no pass threshold).
+/// Returns no interval for an empty/invalid sample or beyond the explicit 100,000-trial computation budget.
+/// DESIGN: invert binomial tails by fixed bisection, using the existing portable transcendental functions.
+#[must_use]
+pub fn clopper_pearson_95(successes: usize, trials: usize) -> Option<(f64, f64)> {
+    if trials == 0 || successes > trials || trials > 100_000 {
+        return None;
+    }
+    let invert = |k, tail| {
+        let (mut lo, mut hi) = (0.0, 1.0);
+        for _ in 0..60 {
+            let mid = (lo + hi) / 2.0;
+            if binomial_cdf(k, trials, mid) > tail {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        (lo + hi) / 2.0
+    };
+    Some((
+        if successes == 0 {
+            0.0
+        } else {
+            invert(successes - 1, 0.975)
+        },
+        if successes == trials {
+            1.0
+        } else {
+            invert(successes, 0.025)
+        },
+    ))
+}
+
+fn binomial_cdf(k: usize, n: usize, p: f64) -> f64 {
+    use fmine_core::det::{exp, ln};
+    if p == 0.0 || k == n {
+        return 1.0;
+    }
+    if p == 1.0 {
+        return 0.0;
+    }
+    // Sum the tail whose boundary lies outside the mode, so the recurrence only decreases and cannot overflow.
+    let lower = (k as f64) < (n as f64 + 1.0) * p;
+    let j = if lower { k } else { k + 1 };
+    let log_choose: f64 = (1..=j.min(n - j))
+        .map(|i| ln((n - i + 1) as f64) - ln(i as f64))
+        .sum();
+    let mut term = exp(log_choose + j as f64 * ln(p) + (n - j) as f64 * ln(1.0 - p));
+    let mut sum = term;
+    if lower {
+        for i in (1..=j).rev() {
+            term *= i as f64 / (n - i + 1) as f64 * (1.0 - p) / p;
+            sum += term;
+        }
+        sum
+    } else {
+        for i in j..n {
+            term *= (n - i) as f64 / (i + 1) as f64 * p / (1.0 - p);
+            sum += term;
+        }
+        1.0 - sum
+    }
+}
+
 fn count_ratio(numerator: usize, denominator: usize) -> Result<Rat> {
     let numerator =
         i128::try_from(numerator).map_err(|_| GuidanceScoreError::ArithmeticOverflow)?;
