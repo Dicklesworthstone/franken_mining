@@ -59,6 +59,91 @@ const ISSUER: &[&str] = &["check", "citations", "saved.json", "--issuer", "synth
 const STRUCTURE: &[&str] = &["check", "citations", "saved.json"];
 
 #[test]
+fn cited_rounding_counts_reconcile_their_own_instance_populations() {
+    let (root, digest) = fixture();
+    let document = format!(
+        r#"{{
+        "sources":[{{"file":"{BOOK}","sha256":"{digest}"}}],
+        "instances":[
+            {{"at":"{BOOK}:Q1 2030!A1","family":"tcc_footing","state":"i","alternate_consistent":true,"relaxation_only":false}},
+            {{"at":"{BOOK}:Q1 2030!B2","family":"aisc_footing","state":"iii","alternate_consistent":true,"relaxation_only":false}},
+            {{"at":"{BOOK}:Q1 2030!C3","family":"cos_per_oz","state":"i","alternate_consistent":true,"relaxation_only":true}},
+            {{"at":"{BOOK}:Q1 2030!D4","family":"tcc_per_oz","state":"i","alternate_consistent":true,"relaxation_only":false}},
+            {{"at":"{BOOK}:Q1 2030!E5","family":"aisc_per_oz","state":"ii","alternate_consistent":null,"relaxation_only":false}},
+            {{"at":"{BOOK}:Q1 2030!F6","family":"aisc_per_oz","state":"iv","alternate_consistent":null,"relaxation_only":false}}
+        ],
+        "identity_ledger":{{
+            "alternate_construction":{{"scored":false,"construction":"rounded_once",
+                "footing_consistent":{{"v":2,"rule":"ledger.instance_count","rules_version":"m0-ledger/1",
+                    "of":"instances[alternate_consistent=true,kind=footing]"}},
+                "rate_consistent_of_declared_consistent":{{"v":2,"rule":"ledger.instance_count","rules_version":"m0-ledger/1",
+                    "of":"instances[alternate_consistent=true,kind=rate,state=i]"}}
+            }},
+            "relaxation_only":{{"v":1,"rule":"ledger.instance_count","rules_version":"m0-ledger/1","of":"instances[relaxation_only=true]"}}
+        }}
+    }}"#
+    );
+    for mode in [STRUCTURE, ISSUER] {
+        let valid = run(&root, &document, mode);
+        assert_eq!(valid.exit_code, 0, "{}", valid.to_json());
+        for (from, to, path, kind) in [
+            (
+                r#""v":2"#,
+                r#""v":3"#,
+                "$.identity_ledger.alternate_construction.footing_consistent.v",
+                "count_mismatch",
+            ),
+            (
+                "instances[alternate_consistent=true,kind=footing]",
+                "instances[alternate_consistent=true,kind=rate,state=i]",
+                "$.identity_ledger.alternate_construction.footing_consistent",
+                "invalid_count_scope",
+            ),
+            (
+                r#""state":"iv","alternate_consistent":null"#,
+                r#""state":"iv","alternate_consistent":true"#,
+                "$.identity_ledger.alternate_construction.rate_consistent_of_declared_consistent.of",
+                "invalid_count_selector",
+            ),
+            (
+                r#""state":"iii","alternate_consistent":true,"relaxation_only":false"#,
+                r#""state":"iii","alternate_consistent":true,"relaxation_only":true"#,
+                "$.identity_ledger.relaxation_only.of",
+                "invalid_count_selector",
+            ),
+            (
+                r#""scored":false"#,
+                r#""scored":true"#,
+                "$.identity_ledger.alternate_construction",
+                "invalid_rounding_construction",
+            ),
+        ] {
+            let edited = document.replacen(from, to, 1);
+            assert_ne!(edited, document);
+            let refused = run(&root, &edited, mode);
+            assert_eq!(refused.exit_code, 8, "{}", refused.to_json());
+            assert_eq!(
+                refused.refusal.as_ref().expect("refusal").code,
+                "FMINE-REF-508"
+            );
+            let explanation = payload(&refused);
+            assert!(
+                get(&explanation, "findings")
+                    .as_array()
+                    .expect("findings")
+                    .iter()
+                    .any(|item| {
+                        get(item, "path").as_str() == Some(path)
+                            && get(item, "kind").as_str() == Some(kind)
+                    }),
+                "{}",
+                refused.to_json()
+            );
+        }
+    }
+}
+
+#[test]
 fn saved_group_counts_bind_their_own_visible_identity_members() {
     let (root, digest) = fixture();
     let document = format!(

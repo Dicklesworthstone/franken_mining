@@ -91,6 +91,12 @@ pub(super) fn execute(
         )
     };
     let ledger = saved.get("payload").and_then(|p| p.get("identity_ledger"));
+    let cited_diagnostics = ledger.is_some_and(|ledger| {
+        matches!(ledger.get("relaxation_only"), Some(Json::Object(_)))
+            || ledger
+                .get("alternate_construction")
+                .is_some_and(|alternate| alternate.get("construction").is_some())
+    });
     let cited_groups = ["refused", "not_published"].iter().any(|section| {
         ledger
             .and_then(|ledger| ledger.get(section))
@@ -104,12 +110,14 @@ pub(super) fn execute(
     let count_format = match (
         has_raw_count("extraction", "workbooks"),
         has_raw_count("identity_ledger", "instances"),
+        cited_diagnostics,
         cited_groups,
     ) {
-        (true, true, _) => AssuranceCountFormat::LegacyAll,
-        (true, false, _) => AssuranceCountFormat::LegacyCensus,
-        (false, _, false) => AssuranceCountFormat::LegacyGroups,
-        (false, _, true) => AssuranceCountFormat::Cited,
+        (true, true, _, _) => AssuranceCountFormat::LegacyAll,
+        (true, false, _, _) => AssuranceCountFormat::LegacyCensus,
+        (false, _, true, _) => AssuranceCountFormat::Cited,
+        (false, _, false, true) => AssuranceCountFormat::LegacyDiagnostics,
+        (false, _, false, false) => AssuranceCountFormat::LegacyGroups,
     };
     let mut current = execute_command_with_counts(&command, root, count_format);
     if current.status != "ok" {

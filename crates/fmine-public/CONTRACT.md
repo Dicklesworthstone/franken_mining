@@ -6,7 +6,7 @@ The public-filings assurance, five-state identity ledger, keyed public Claim ind
 - **Crate:** `fmine-public`
 - **Layer:** V
 - **Subsystem:** Portal
-- **LOC budget:** 28,475 planned / 28,475 ceiling
+- **LOC budget:** 28,575 planned / 28,575 ceiling
 - **Allowed Module Families:** `["sources", "aisc", "mine_stats", "mine_ledger", "synthetic", "live", "citation", "key", "lane", "consistency", "transcribe", "forecast", "guidance", "waterfall", "recovery", "lint", "html", "mirror", "markdown_lines"]`
 
 ## 2. Inputs
@@ -774,6 +774,12 @@ The public lane of M0 (`fmine assure public`).
     its own listed members. The saved-citation checker reconciles their locator and family pairs with the
     corresponding state in the submitted visible records. Full replay recomputes the states from the inputs
     and also accepts the historical integer group projection.
+  - Each visible record carries its retained `alternate_consistent` verdict and `relaxation_only` qualifier.
+    A null verdict means the state carries no rounded-once decision. The cited diagnostic totals select
+    rounded-once fits among footings, rounded-once fits among declared-consistent rates, and relaxation-only
+    rates. Each selector is checked against the corresponding record population. The scored construction is
+    `component_sum`. The alternate `rounded_once` outcome is diagnostic. Historical replay reproduces the
+    previous diagnostic totals and instance projection.
   - **Workbook census** (DESIGN, bd-sjrh.1): `registry.bytes` and `io.census.<field>` count a workbook selected
     by `file:<name>@<sha256>`. `registry.workbook_count` and the extraction totals select the declared `sources`.
     The issuer citation check authenticates those inputs before recomputing the counts. Cell counts use visible
@@ -784,7 +790,7 @@ The public lane of M0 (`fmine assure public`).
     on that sheet. Registered components and label checks can cite source cells outside the table.
   - **Size:** the real payload is about 7.3 MB.
   - **Not yet:**
-    - hidden identity, alternate construction and one-cell diagnostic counts;
+    - hidden identity and one-cell diagnostic counts;
     - the uncited-number validator (S2).
 - **Structured states** (bd-sjrh.1 part 1):
   - `aisc::{RefusedReason, NotPublishedReason}`: each has a unique snake_case `code()` and a `why()` text with no

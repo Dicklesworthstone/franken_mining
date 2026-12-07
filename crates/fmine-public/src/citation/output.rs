@@ -7,8 +7,9 @@ use fmine_io::omf::json::{self, Json};
 use fmine_io::xlsx::parse_a1_ref;
 
 use super::{
-    CitationFinding, IDENTITY_GROUPS, INSTANCE_COUNT, RULES, RULES_VERSION, WORKBOOK_COUNT,
-    WORKBOOK_COUNTS, WorkbookCount, file_selector, identity_group_selector, split_file_selector,
+    ALTERNATE_FOOTING_RECORDS, ALTERNATE_RATE_RECORDS, CitationFinding, IDENTITY_GROUPS,
+    INSTANCE_COUNT, RELAXED_RECORDS, RULES, RULES_VERSION, WORKBOOK_COUNT, WORKBOOK_COUNTS,
+    WorkbookCount, file_selector, identity_group_selector, split_file_selector,
     split_workbook_locator,
 };
 use crate::aisc::IdentityFamily;
@@ -23,7 +24,8 @@ pub const MAX_CITATION_JSON_BYTES: usize = 32 * 1024 * 1024;
 /// this contract. Otherwise the input is the payload itself. Paths refer to the supplied document.
 /// Extracted citations use workbook locators (file:sheet!A1) and a matching sources digest. Derived
 /// citations name a registered rule, its version and nonempty source locators. ledger.instance_count
-/// instead counts declared identity records by family and state or from a checked member list.
+/// instead counts declared identity records by family, state or construction outcome, or from a
+/// checked member list.
 /// Workbook counts bind to a declared file digest or aggregate the declared source rows.
 /// No bytes outside this JSON are read or authenticated.
 #[must_use]
@@ -67,6 +69,7 @@ pub(super) fn findings(payload: &Json, path: &str) -> Vec<CitationFinding> {
     };
     audit.read_sources(path);
     audit.check_identity_groups(path);
+    audit.check_construction_counts(path);
     if let Some(extraction) = payload.get("extraction") {
         let path = format!("{path}.extraction");
         audit.check_count_scope(extraction, &path, "workbooks", WORKBOOK_COUNT, "sources");
@@ -235,6 +238,42 @@ impl<'a> Audit<'a> {
             }) {
                 self.flag(&path, "identity_group_membership_mismatch", state);
             }
+        }
+    }
+
+    fn check_construction_counts(&mut self, path: &str) {
+        let Some(ledger) = self.root.get("identity_ledger") else {
+            return;
+        };
+        let path = format!("{path}.identity_ledger");
+        self.check_count_scope(
+            ledger,
+            &path,
+            "relaxation_only",
+            INSTANCE_COUNT,
+            RELAXED_RECORDS,
+        );
+        if let Some(alternate) = ledger.get("alternate_construction") {
+            let path = format!("{path}.alternate_construction");
+            if alternate.get("construction").and_then(Json::as_str) != Some("rounded_once")
+                || alternate.get("scored").and_then(Json::as_bool) != Some(false)
+            {
+                self.flag(&path, "invalid_rounding_construction", "");
+            }
+            self.check_count_scope(
+                alternate,
+                &path,
+                "footing_consistent",
+                INSTANCE_COUNT,
+                ALTERNATE_FOOTING_RECORDS,
+            );
+            self.check_count_scope(
+                alternate,
+                &path,
+                "rate_consistent_of_declared_consistent",
+                INSTANCE_COUNT,
+                ALTERNATE_RATE_RECORDS,
+            );
         }
     }
 
@@ -432,6 +471,12 @@ impl<'a> Audit<'a> {
             );
         }
         let rows = self.root.get("instances")?.as_array()?;
+        if matches!(
+            selector,
+            ALTERNATE_FOOTING_RECORDS | ALTERNATE_RATE_RECORDS | RELAXED_RECORDS
+        ) {
+            return self.selected_construction_count(rows, selector);
+        }
         let mut family = None;
         let mut state = None;
         if selector != "instances" {
@@ -468,6 +513,37 @@ impl<'a> Audit<'a> {
             count += usize::from(matches_family && matches_state);
         }
         Some(count)
+    }
+
+    fn selected_construction_count(&self, rows: &[Json], selector: &str) -> Option<usize> {
+        rows.iter().try_fold(0, |count, row| {
+            let (file, _, cell) = split_workbook_locator(row.get("at")?.as_str()?)?;
+            if !self.sources.contains_key(file) || parse_a1_ref(cell).is_none() {
+                return None;
+            }
+            let family = row.get("family")?.as_str()?;
+            let family = IdentityFamily::ALL
+                .into_iter()
+                .find(|f| f.as_str() == family)?;
+            let state = row.get("state")?.as_str()?;
+            let alternate = match (row.get("alternate_consistent")?, state) {
+                (Json::Bool(value), "i") => *value,
+                (Json::Bool(value), "iii") if family.is_footing() => *value,
+                (Json::Null, "ii" | "iv" | "v" | "np") => false,
+                _ => return None,
+            };
+            let relaxed = row.get("relaxation_only")?.as_bool()?;
+            if relaxed && (state != "i" || family != IdentityFamily::CosPerOunce) {
+                return None;
+            }
+            let selected = match selector {
+                ALTERNATE_FOOTING_RECORDS => family.is_footing() && alternate,
+                ALTERNATE_RATE_RECORDS => !family.is_footing() && state == "i" && alternate,
+                RELAXED_RECORDS => relaxed,
+                _ => return None,
+            };
+            Some(count + usize::from(selected))
+        })
     }
 }
 

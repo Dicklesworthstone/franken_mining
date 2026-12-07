@@ -151,6 +151,7 @@ pub struct LoadedSource {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AssuranceCountFormat {
     Cited,
+    LegacyDiagnostics,
     LegacyGroups,
     LegacyCensus,
     LegacyAll,
@@ -554,15 +555,7 @@ impl PublicAssuranceReport {
     pub fn relaxation_only(&self) -> usize {
         self.instances
             .iter()
-            .filter(|i| {
-                matches!(
-                    i.state,
-                    IdentityState::Consistent {
-                        basis: Some(ConsistentBasis::Members(_)),
-                        ..
-                    }
-                )
-            })
+            .filter(|i| i.state.relaxation_only())
             .count()
     }
 
@@ -572,24 +565,15 @@ impl PublicAssuranceReport {
             footing_consistent: 0,
             rate_consistent: 0,
         };
-        for i in &self.instances {
-            let footing = matches!(
-                i.family,
-                IdentityFamily::TccFooting | IdentityFamily::AiscFooting
-            );
-            match &i.state {
-                IdentityState::Consistent {
-                    alternate_consistent: true,
-                    ..
-                } if footing => a.footing_consistent += 1,
-                IdentityState::IssuerDiscrepancy(c) if c.alternate_consistent => {
-                    a.footing_consistent += 1
-                }
-                IdentityState::Consistent {
-                    alternate_consistent: true,
-                    ..
-                } => a.rate_consistent += 1,
-                _ => {}
+        for i in self
+            .instances
+            .iter()
+            .filter(|i| i.state.alternate_consistent() == Some(true))
+        {
+            if i.family.is_footing() {
+                a.footing_consistent += 1;
+            } else if i.state.code() == "i" {
+                a.rate_consistent += 1;
             }
         }
         a
@@ -1000,9 +984,22 @@ impl PublicAssuranceReport {
     }
 
     /// One compact record per counted instance (bd-sjrh.1): its cell, family, state and cited numbers.
-    fn instance_json(&self, i: &IdentityInstance) -> String {
+    fn instance_json(&self, i: &IdentityInstance, diagnostics: bool) -> String {
+        let diagnostics = if diagnostics {
+            let alternate = match i.state.alternate_consistent() {
+                Some(true) => "true",
+                Some(false) => "false",
+                None => "null",
+            };
+            format!(
+                ",\"alternate_consistent\":{alternate},\"relaxation_only\":{}",
+                i.state.relaxation_only()
+            )
+        } else {
+            String::new()
+        };
         format!(
-            "{{\"at\":{},\"family\":{},\"state\":{},\"evidence\":\"Assertion\",\"source\":\"issuer\",\"cited\":{}}}",
+            "{{\"at\":{},\"family\":{},\"state\":{}{diagnostics},\"evidence\":\"Assertion\",\"source\":\"issuer\",\"cited\":{}}}",
             js(&format!("{}:{}!{}", i.file, i.sheet, i.cell)),
             js(i.family.as_str()),
             js(i.state.code()),
@@ -1105,11 +1102,13 @@ impl PublicAssuranceReport {
     /// Render a historical count representation when replay requests one.
     #[must_use]
     pub fn to_json_with_counts(&self, count_format: AssuranceCountFormat) -> String {
+        let cited_diagnostics = count_format == AssuranceCountFormat::Cited;
+        let cited_groups = matches!(
+            count_format,
+            AssuranceCountFormat::Cited | AssuranceCountFormat::LegacyDiagnostics
+        );
         let census_json = |v: u64, rule: &str, of: &str| {
-            if matches!(
-                count_format,
-                AssuranceCountFormat::Cited | AssuranceCountFormat::LegacyGroups
-            ) {
+            if cited_groups || count_format == AssuranceCountFormat::LegacyGroups {
                 citation::count_json(v, rule, of)
             } else {
                 v.to_string()
@@ -1338,13 +1337,25 @@ impl PublicAssuranceReport {
                 count_json(self.count_state(code), format!("instances[state={code}]"))
             );
         }
+        let diagnostic_count = |value: usize, selector: &str| {
+            if cited_diagnostics {
+                count_json(value, selector.to_owned())
+            } else {
+                value.to_string()
+            }
+        };
+        let construction = if cited_diagnostics {
+            r#","construction":"rounded_once""#
+        } else {
+            ""
+        };
         let _ = write!(
             o,
-            "}},\"alternate_construction\":{{\"scored\":false,\"footing_consistent\":{},\
+            "}},\"alternate_construction\":{{\"scored\":false{construction},\"footing_consistent\":{},\
              \"rate_consistent_of_declared_consistent\":{}}},\"relaxation_only\":{},\"exceptions\":[",
-            alt.footing_consistent,
-            alt.rate_consistent,
-            self.relaxation_only()
+            diagnostic_count(alt.footing_consistent, citation::ALTERNATE_FOOTING_RECORDS),
+            diagnostic_count(alt.rate_consistent, citation::ALTERNATE_RATE_RECORDS),
+            diagnostic_count(self.relaxation_only(), citation::RELAXED_RECORDS)
         );
         let exceptions: Vec<String> = self
             .instances
@@ -1370,7 +1381,7 @@ impl PublicAssuranceReport {
             }
             let _ = write!(o, "{}:[", js(key));
             for (n, (reason, (reason_code, cells))) in by_reason.iter().enumerate() {
-                let count = if count_format == AssuranceCountFormat::Cited {
+                let count = if cited_groups {
                     count_json(cells.len(), citation::identity_group_selector(key, n))
                 } else {
                     cells.len().to_string()
@@ -1434,7 +1445,7 @@ impl PublicAssuranceReport {
         let records: Vec<String> = self
             .instances
             .iter()
-            .map(|i| self.instance_json(i))
+            .map(|i| self.instance_json(i, cited_diagnostics))
             .collect();
         o.push_str(&records.join(","));
         o.push_str("],");

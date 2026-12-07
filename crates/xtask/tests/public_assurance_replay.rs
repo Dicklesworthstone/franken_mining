@@ -80,6 +80,98 @@ fn raw_census_counts(current: &str, data: &Json) -> String {
     old
 }
 
+fn raw_rounding_counts(current: &str, data: &Json) -> String {
+    let ledger = data.get("identity_ledger").expect("identity ledger");
+    let alternate = ledger
+        .get("alternate_construction")
+        .expect("alternate construction");
+    assert_eq!(alternate.get("scored").and_then(Json::as_bool), Some(false));
+    assert_eq!(
+        alternate.get("construction").and_then(Json::as_str),
+        Some("rounded_once")
+    );
+    let population = data
+        .get("instances")
+        .and_then(Json::as_array)
+        .expect("instances");
+    let mut footings = 0;
+    let mut rates = 0;
+    let mut relaxed = 0;
+    for row in population {
+        let state = row.get("state").and_then(Json::as_str).expect("state");
+        let footing = matches!(
+            row.get("family").and_then(Json::as_str),
+            Some("tcc_footing" | "aisc_footing")
+        );
+        let alternate = row.get("alternate_consistent").expect("alternate verdict");
+        if matches!(state, "i" | "iii") {
+            assert!(alternate.as_bool().is_some());
+        } else {
+            assert!(matches!(alternate, Json::Null));
+        }
+        if alternate.as_bool() == Some(true) {
+            if footing {
+                footings += 1;
+            } else {
+                assert_eq!(state, "i");
+                rates += 1;
+            }
+        }
+        relaxed += usize::from(
+            row.get("relaxation_only")
+                .and_then(Json::as_bool)
+                .expect("relaxation qualifier"),
+        );
+    }
+    assert!(footings > 0 && rates > 0);
+    let mut legacy = current.replace(
+        r#","construction":"rounded_once","footing_consistent":"#,
+        r#","footing_consistent":"#,
+    );
+    for (parent, field, selector, count) in [
+        (
+            alternate,
+            "footing_consistent",
+            "instances[alternate_consistent=true,kind=footing]",
+            footings,
+        ),
+        (
+            alternate,
+            "rate_consistent_of_declared_consistent",
+            "instances[alternate_consistent=true,kind=rate,state=i]",
+            rates,
+        ),
+        (
+            ledger,
+            "relaxation_only",
+            "instances[relaxation_only=true]",
+            relaxed,
+        ),
+    ] {
+        let object = parent.get(field).expect(field);
+        assert_eq!(
+            object.get("v").and_then(Json::u64),
+            Some(count as u64),
+            "{field}"
+        );
+        assert_eq!(object.get("of").and_then(Json::as_str), Some(selector));
+        let cited = format!(
+            r#"{{"v":{count},"rule":"ledger.instance_count","rules_version":"m0-ledger/1","of":"{selector}"}}"#
+        );
+        assert_eq!(legacy.matches(&cited).count(), 1, "{selector}");
+        legacy = legacy.replacen(&cited, &count.to_string(), 1);
+    }
+    for verdict in ["true", "false", "null"] {
+        for relaxed in [true, false] {
+            let added = format!(
+                r#","alternate_consistent":{verdict},"relaxation_only":{relaxed},"evidence":"#
+            );
+            legacy = legacy.replace(&added, r#","evidence":"#);
+        }
+    }
+    legacy
+}
+
 #[test]
 fn visible_counts_cite_their_records_and_legacy_reports_still_replay() {
     use fmine_public::aisc::IdentityFamily;
@@ -94,7 +186,8 @@ fn visible_counts_cite_their_records_and_legacy_reports_still_replay() {
         .get("instances")
         .and_then(Json::as_array)
         .expect("identity records");
-    let mut legacy_groups = current.clone();
+    let legacy_diagnostics = raw_rounding_counts(&current, &data);
+    let mut legacy_groups = legacy_diagnostics.clone();
     for (key, state) in [("refused", "v"), ("not_published", "np")] {
         let groups = ledger.get(key).and_then(Json::as_array).expect(key);
         assert!(!groups.is_empty(), "{key}");
@@ -193,7 +286,13 @@ fn visible_counts_cite_their_records_and_legacy_reports_still_replay() {
             );
         }
     }
-    for saved in [&legacy, &legacy_census, &legacy_groups, &current] {
+    for saved in [
+        &legacy,
+        &legacy_census,
+        &legacy_groups,
+        &legacy_diagnostics,
+        &current,
+    ] {
         let result = replay(&root, saved, &selection);
         assert_eq!(result.exit_code, 0, "{}", result.to_json());
         assert_eq!(
@@ -239,6 +338,12 @@ fn visible_counts_cite_their_records_and_legacy_reports_still_replay() {
             r#""of":"identity_ledger.not_published[0].instances""#,
             r#""of":"identity_ledger.refused[0].instances""#,
             "$.payload.identity_ledger.not_published[0].count.of",
+        ),
+        (
+            &current,
+            r#""of":"instances[alternate_consistent=true,kind=footing]""#,
+            r#""of":"instances[alternate_consistent=true,kind=rate,state=i]""#,
+            "$.payload.identity_ledger.alternate_construction.footing_consistent.of",
         ),
     ] {
         let edited = saved.replacen(from, to, 1);

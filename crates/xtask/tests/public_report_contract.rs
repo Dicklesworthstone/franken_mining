@@ -230,7 +230,9 @@ mod tests {
              K14/K13, Site I L14/L13"
         );
         assert_eq!(r.relaxation_only(), 0);
-        assert!(r.to_json().contains("\"relaxation_only\":0,"));
+        assert!(r.to_json().contains(
+            r#""relaxation_only":{"v":0,"rule":"ledger.instance_count","rules_version":"m0-ledger/1","of":"instances[relaxation_only=true]"},"exceptions""#
+        ));
         let region = r
             .instances
             .iter()

@@ -46,6 +46,12 @@ pub const RULES: [&str; 5] = [
 /// Number of saved identity records selected by family, state or a canonical group member list.
 pub const INSTANCE_COUNT: &str = "ledger.instance_count";
 
+pub(crate) const ALTERNATE_FOOTING_RECORDS: &str =
+    "instances[alternate_consistent=true,kind=footing]";
+pub(crate) const ALTERNATE_RATE_RECORDS: &str =
+    "instances[alternate_consistent=true,kind=rate,state=i]";
+pub(crate) const RELAXED_RECORDS: &str = "instances[relaxation_only=true]";
+
 pub(crate) const IDENTITY_GROUPS: [(&str, &str); 2] = [("refused", "v"), ("not_published", "np")];
 
 pub(crate) fn identity_group_selector(section: &str, index: usize) -> String {

@@ -59,6 +59,10 @@ impl IdentityFamily {
         Self::AiscPerOunce,
     ];
 
+    pub(crate) const fn is_footing(self) -> bool {
+        matches!(self, Self::TccFooting | Self::AiscFooting)
+    }
+
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -550,6 +554,28 @@ impl Undecided {
 }
 
 impl IdentityState {
+    /// The rounded-once verdict retained alongside a scored state.
+    pub(crate) const fn alternate_consistent(&self) -> Option<bool> {
+        match self {
+            Self::Consistent {
+                alternate_consistent,
+                ..
+            } => Some(*alternate_consistent),
+            Self::IssuerDiscrepancy(certificate) => Some(certificate.alternate_consistent),
+            _ => None,
+        }
+    }
+
+    pub(crate) const fn relaxation_only(&self) -> bool {
+        matches!(
+            self,
+            Self::Consistent {
+                basis: Some(ConsistentBasis::Members(_)),
+                ..
+            }
+        )
+    }
+
     /// Short state code: `i`, `ii`, `iii`, `iv`, `v` or `np`.
     #[must_use]
     pub const fn code(&self) -> &'static str {
