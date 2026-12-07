@@ -4,7 +4,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::STATE_CODES;
 use crate::aisc::{AiscClaimIndex, IdentityFamily, IdentityInstance, OperandRole, OperandValue};
+use crate::citation::{
+    CONSISTENCY_CP95_HI, CONSISTENCY_CP95_LO, CONSISTENCY_RATE, Cited, REPORT_COUNT, count_json,
+};
 use crate::key::{KeyedCell, SeriesKey};
 
 pub mod mine_stats;
@@ -17,12 +21,18 @@ pub type FamilyCounts<F = IdentityFamily> = BTreeMap<(F, &'static str), usize>;
 pub trait ConsistencyFamily: Copy + Ord + 'static {
     const ALL: &'static [Self];
     const SCHEMA: &'static str;
+    const CITED_SCHEMA: &'static str;
+    const SECTION: &'static str;
+    const ALL_ROWS: &'static str;
     fn as_str(self) -> &'static str;
 }
 
 impl ConsistencyFamily for IdentityFamily {
     const ALL: &'static [Self] = &IdentityFamily::ALL;
     const SCHEMA: &'static str = "fmine.issuer_consistency.aisc.v1";
+    const CITED_SCHEMA: &'static str = "fmine.issuer_consistency.aisc.v2";
+    const SECTION: &'static str = "issuer_consistency";
+    const ALL_ROWS: &'static str = "instances";
     fn as_str(self) -> &'static str {
         self.as_str()
     }
@@ -113,6 +123,10 @@ impl<F: ConsistencyFamily> Consistency<F> {
     /// The binomial intervals describe those counts; they are neither a forecast-calibration claim nor a gate.
     #[must_use]
     pub fn to_json(&self) -> String {
+        self.render_json(false)
+    }
+
+    pub(crate) fn render_json(&self, cited: bool) -> String {
         use crate::js;
         let histories = self.histories.iter().map(|h| {
             let sequence = h.sequence.iter().map(appearance_json).collect::<Vec<_>>().join(",");
@@ -120,11 +134,14 @@ impl<F: ConsistencyFamily> Consistency<F> {
             let total = first.map_or_else(|| "null".to_string(), |a| format!(
                 "{{\"at\":{},\"sha256\":{}}}", js(&a.at), js(&a.sha256)));
             let first_registered = first.map_or_else(|| "null".to_string(), appearance_json);
-            let steps = h.transitions.iter().map(|t| format!(
-                "{{\"from\":{},\"to\":{},\"kind\":{},\"operands_changed\":{}}}",
-                t.from, t.to, js(t.kind.as_str()),
-                t.operands_changed.map_or_else(|| "null".to_string(), |b| b.to_string())
-            )).collect::<Vec<_>>().join(",");
+            let steps = h.transitions.iter().map(|t| {
+                let reference = |index| if cited { js(&sequence_pointer(index)) } else { index.to_string() };
+                format!(
+                    "{{\"from\":{},\"to\":{},\"kind\":{},\"operands_changed\":{}}}",
+                    reference(t.from), reference(t.to), js(t.kind.as_str()),
+                    t.operands_changed.map_or_else(|| "null".to_string(), |b| b.to_string())
+                )
+            }).collect::<Vec<_>>().join(",");
             let ambiguous = h.ambiguous_vintages.iter().map(|v| js(v)).collect::<Vec<_>>().join(",");
             format!(
                 "{{\"family\":{},\"subject\":{},\"period\":{},\"total\":{},\
@@ -147,14 +164,10 @@ impl<F: ConsistencyFamily> Consistency<F> {
             .collect::<Vec<_>>()
             .join(",");
         format!(
-            "{{\"schema\":{},\"caveat\":{},\
-             \"within_vintage\":{{\"denominator\":\"family total including not-published (np); first_registered excludes unkeyed totals and ambiguous earliest releases\",\
-             \"interval_method\":\"equal-tailed 95% Clopper-Pearson, descriptive binomial interval; null for an empty family or more than 100000 trials\",\
-             \"first_registered\":{},\"all_files\":{}}},\"transitions\":[{}],\"unkeyed\":[{}]}}",
-            js(F::SCHEMA),
+            "{{\"schema\":{},\"caveat\":{},\"within_vintage\":{},\"transitions\":[{}],\"unkeyed\":[{}]}}",
+            js(if cited { F::CITED_SCHEMA } else { F::SCHEMA }),
             js(FIRST_REGISTERED_CAVEAT),
-            family_counts_json(&self.first_registered),
-            family_counts_json(&self.all_files),
+            within_vintage_json(&self.first_registered, &self.all_files, cited),
             histories,
             unkeyed,
         )
@@ -172,7 +185,35 @@ fn appearance_json(a: &Appearance) -> String {
     )
 }
 
-fn family_counts_json<F: ConsistencyFamily>(counts: &FamilyCounts<F>) -> String {
+pub(crate) fn sequence_pointer(index: usize) -> String {
+    format!("/sequence/{index}")
+}
+
+pub(crate) fn within_vintage_json<F: ConsistencyFamily>(
+    first_registered: &FamilyCounts<F>,
+    all_files: &FamilyCounts<F>,
+    cited: bool,
+) -> String {
+    format!(
+        "{{\"denominator\":\"family total including not-published (np); first_registered excludes unkeyed totals and ambiguous earliest releases\",\
+         \"interval_method\":\"equal-tailed 95% Clopper-Pearson, descriptive binomial interval; null for an empty family or more than 100000 trials\",\
+         \"first_registered\":{},\"all_files\":{}}}",
+        family_counts_json(
+            first_registered,
+            cited,
+            "first_registered",
+            &format!("{}.transitions.first_registered", F::SECTION)
+        ),
+        family_counts_json(all_files, cited, "all_files", F::ALL_ROWS)
+    )
+}
+
+fn family_counts_json<F: ConsistencyFamily>(
+    counts: &FamilyCounts<F>,
+    cited: bool,
+    cohort: &str,
+    population: &str,
+) -> String {
     let families = F::ALL
         .iter()
         .copied()
@@ -182,24 +223,67 @@ fn family_counts_json<F: ConsistencyFamily>(counts: &FamilyCounts<F>) -> String 
                 .filter(|((f, _), _)| *f == family)
                 .map(|(_, n)| n)
                 .sum::<usize>();
-            let states = ["i", "ii", "iii", "iv", "v", "np"]
+            let name = family.as_str();
+            let pointer = format!(
+                "/{}/within_vintage/{cohort}/{name}",
+                F::SECTION.replace('.', "/")
+            );
+            let cite_count = |n: usize, state: Option<&str>| {
+                if !cited {
+                    return n.to_string();
+                }
+                let filter = state.map_or_else(String::new, |state| format!(",state={state}"));
+                count_json(
+                    n as u64,
+                    REPORT_COUNT,
+                    &format!("{population}[family={name}{filter}]"),
+                )
+            };
+            let states = STATE_CODES
                 .into_iter()
                 .map(|state| {
                     let n = counts.get(&(family, state)).copied().unwrap_or(0);
+                    let statistic = |value: f64, rule| {
+                        if cited {
+                            Cited::Derived {
+                                v: value.to_string(),
+                                rule,
+                                inputs: vec![
+                                    format!("{pointer}/states/{state}/n"),
+                                    format!("{pointer}/n"),
+                                ],
+                            }
+                            .to_json()
+                        } else {
+                            value.to_string()
+                        }
+                    };
                     let rate = if total == 0 {
                         "null".to_string()
                     } else {
-                        (n as f64 / total as f64).to_string()
+                        statistic(n as f64 / total as f64, CONSISTENCY_RATE)
                     };
-                    let interval = clopper_pearson_95(n, total)
-                        .map_or_else(|| "null".to_string(), |(lo, hi)| format!("[{lo},{hi}]"));
-                    format!("\"{state}\":{{\"n\":{n},\"rate\":{rate},\"cp95\":{interval}}}")
+                    let interval = clopper_pearson_95(n, total).map_or_else(
+                        || "null".to_string(),
+                        |(lo, hi)| {
+                            format!(
+                                "[{},{}]",
+                                statistic(lo, CONSISTENCY_CP95_LO),
+                                statistic(hi, CONSISTENCY_CP95_HI)
+                            )
+                        },
+                    );
+                    format!(
+                        "\"{state}\":{{\"n\":{},\"rate\":{rate},\"cp95\":{interval}}}",
+                        cite_count(n, Some(state))
+                    )
                 })
                 .collect::<Vec<_>>()
                 .join(",");
             format!(
                 "\"{}\":{{\"n\":{total},\"states\":{{{states}}}}}",
-                family.as_str()
+                name,
+                total = cite_count(total, None)
             )
         })
         .collect::<Vec<_>>()

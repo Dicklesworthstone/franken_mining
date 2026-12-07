@@ -237,7 +237,22 @@ fn visible_counts_cite_their_records_and_legacy_reports_still_replay() {
         .get("instances")
         .and_then(Json::as_array)
         .expect("identity records");
-    let legacy_populations = raw_diagnostic_populations(&current, &data);
+    let mut old_envelope = original(&root, &selection);
+    let old_report = fmine_public::run_synthetic_assurance(&[]).expect("synthetic sources");
+    let current_projection = old_report.to_json();
+    let cli_appendices = envelope
+        .payload_json
+        .strip_prefix(current_projection.strip_suffix('}').expect("report object"))
+        .expect("CLI appends evidence to the current report");
+    let legacy_projection =
+        old_report.to_json_with_counts(fmine_public::AssuranceCountFormat::LegacyConsistency);
+    old_envelope.payload_json = format!(
+        "{}{cli_appendices}",
+        legacy_projection.strip_suffix('}').expect("report object")
+    );
+    let old_payload = payload(&old_envelope);
+    let legacy_consistency = old_envelope.to_json();
+    let legacy_populations = raw_diagnostic_populations(&legacy_consistency, &old_payload);
     let legacy_diagnostics = raw_rounding_counts(&legacy_populations, &data);
     let mut legacy_groups = legacy_diagnostics.clone();
     for (key, state) in [("refused", "v"), ("not_published", "np")] {
@@ -344,6 +359,7 @@ fn visible_counts_cite_their_records_and_legacy_reports_still_replay() {
         &legacy_groups,
         &legacy_diagnostics,
         &legacy_populations,
+        &legacy_consistency,
         &current,
     ] {
         let result = replay(&root, saved, &selection);
@@ -356,6 +372,12 @@ fn visible_counts_cite_their_records_and_legacy_reports_still_replay() {
         );
     }
     for (saved, from, to, path) in [
+        (
+            &current,
+            r#""from":"/sequence/0""#,
+            r#""from":0"#,
+            "$.payload.issuer_consistency.transitions[0].steps[0].from",
+        ),
         (
             &current,
             r#""columns":{"v":11,"rule":"report.record_count","rules_version":"m0-ledger/1","of":"one_cell_cos.records"}"#,

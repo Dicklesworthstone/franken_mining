@@ -151,6 +151,7 @@ pub struct LoadedSource {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AssuranceCountFormat {
     Cited,
+    LegacyConsistency,
     LegacyPopulations,
     LegacyDiagnostics,
     LegacyGroups,
@@ -644,11 +645,36 @@ impl PublicAssuranceReport {
 
     /// The `mine_stats_ledger` section (BD-331.S4): counts per family and state (refusals by reason), every (iii)
     /// instance, and every jointly infeasible component with its minimum correction sets and implied ranges.
-    fn mine_ledger_json(&self, o: &mut String) {
+    fn mine_ledger_json(&self, o: &mut String, cited: bool) {
         use mine_ledger::{Family, State};
         let l = &self.mine_ledger;
         let list = |cells: &[String]| cells.iter().map(|c| js(c)).collect::<Vec<_>>().join(",");
         o.push_str("\"mine_stats_ledger\":{\"construction\":\"rounded_once\",");
+        if cited {
+            let files: BTreeMap<_, _> = self
+                .sources
+                .iter()
+                .filter(|source| source.kind == SourceKind::MineStats)
+                .map(|source| (source.quarter.as_str(), source.file_name.as_str()))
+                .collect();
+            let records = l.instances.iter().map(|i| {
+                let at = citation::split_workbook_locator(&i.anchor)
+                    .and_then(|(release, sheet, cell)| {
+                        Some(js(&format!("{}:{sheet}!{cell}", files.get(release)?)))
+                    })
+                    .unwrap_or_else(|| "null".into());
+                format!(
+                    "{{\"at\":{at},\"family\":{},\"state\":{}}}",
+                    js(i.family.as_str()),
+                    js(i.state.code())
+                )
+            });
+            let _ = write!(
+                o,
+                "\"records\":[{}],",
+                records.collect::<Vec<_>>().join(",")
+            );
+        }
         if !self.subtotal_members.is_empty() {
             let rows = self.subtotal_members.iter().map(|r| format!(
                 "{{\"subtotal\":{},\"member\":{},\"period_from\":{},\"period_to\":{},\"evidence\":{}}}",
@@ -1187,7 +1213,9 @@ impl PublicAssuranceReport {
     /// Render a historical count representation when replay requests one.
     #[must_use]
     pub fn to_json_with_counts(&self, count_format: AssuranceCountFormat) -> String {
-        let cited_populations = count_format == AssuranceCountFormat::Cited;
+        let cited_consistency = count_format == AssuranceCountFormat::Cited;
+        let cited_populations =
+            cited_consistency || count_format == AssuranceCountFormat::LegacyConsistency;
         let cited_diagnostics =
             cited_populations || count_format == AssuranceCountFormat::LegacyPopulations;
         let cited_groups =
@@ -1349,7 +1377,7 @@ impl PublicAssuranceReport {
             "\"workbook_comparisons\":{},",
             self.workbook_comparisons.to_json()
         );
-        let mut consistency = self.issuer_consistency.to_json();
+        let mut consistency = self.issuer_consistency.render_json(cited_consistency);
         consistency.pop();
         let _ = write!(
             o,
@@ -1358,11 +1386,11 @@ impl PublicAssuranceReport {
             self.mine_stats_vintages.to_json(),
             self.aisc_vintages.to_json(),
             self.disclosures.to_json(),
-            self.mine_stats_consistency.to_json(),
+            self.mine_stats_consistency.render_json(cited_consistency),
             self.mine_stats_claims.summary_json()
         );
         let _ = write!(o, "\"waterfall\":{},", self.waterfall.to_json());
-        self.mine_ledger_json(&mut o);
+        self.mine_ledger_json(&mut o, cited_consistency);
         let _ = write!(
             o,
             "\"company_cost_layers\":{},",

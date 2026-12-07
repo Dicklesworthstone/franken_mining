@@ -59,6 +59,123 @@ const ISSUER: &[&str] = &["check", "citations", "saved.json", "--issuer", "synth
 const STRUCTURE: &[&str] = &["check", "citations", "saved.json"];
 
 #[test]
+fn issuer_statistics_replay_their_cited_populations_and_sequence_positions() {
+    let (root, _) = fixture();
+    let report = invoke(
+        &["assure", "public", "--issuer", "synthetic"].map(str::to_owned),
+        &root,
+    )
+    .0;
+    assert_eq!(report.exit_code, 0, "{}", report.to_json());
+    let data = payload(&report);
+    let fragment = |start: &str, end: &str| {
+        report
+            .payload_json
+            .split_once(start)
+            .expect(start)
+            .1
+            .split_once(end)
+            .expect(end)
+            .0
+    };
+    let sources = fragment(r#","sources":"#, r#","extraction":"#);
+    let aisc = fragment(r#","issuer_consistency":"#, r#","mine_stats_vintages":"#);
+    let mine = fragment(r#","mine_stats_identities":"#, r#","mine_stats_claims":"#);
+    let records = fragment(
+        r#""mine_stats_ledger":{"construction":"rounded_once","records":"#,
+        "],",
+    );
+    let instances = fragment(r#"]},"instances":"#, r#","one_cell_cos":"#);
+    let excerpt = format!(
+        r#"{{"sources":{sources},"issuer_consistency":{aisc},"mine_stats_identities":{mine},"instances":{instances},"mine_stats_ledger":{{"records":{records}]}}}}"#
+    );
+    let aisc_all = get(
+        get(get(&data, "issuer_consistency"), "within_vintage"),
+        "all_files",
+    );
+    let footing = |family| get(get(get(aisc_all, family), "n"), "v").u64();
+    assert_eq!(footing("tcc_footing"), footing("aisc_footing"));
+    assert!(footing("tcc_footing").is_some_and(|n| n > 0));
+    let state = get(get(get(aisc_all, "tcc_footing"), "states"), "i");
+    let lower = &get(state, "cp95").as_array().expect("interval")[0];
+    let Json::Number(decimal) = get(lower, "v") else {
+        panic!("expected numeric lower endpoint");
+    };
+    let fraction = decimal.strip_prefix("0.").expect("interior lower endpoint");
+    let digits = fraction.trim_start_matches('0');
+    assert!(!digits.is_empty());
+    let interval = |v: &str| {
+        let family = "/issuer_consistency/within_vintage/all_files/tcc_footing";
+        format!(
+            r#"{{"v":{v},"rule":"consistency.cp95_lower","rules_version":"m0-ledger/1","in":["{family}/states/i/n","{family}/n"]}}"#
+        )
+    };
+    let original_endpoint = interval(decimal);
+    let exponent = interval(&format!("{digits}e-{}", fraction.len()));
+    let altered = interval(&format!("{digits}1e-{}", fraction.len() + 1));
+    let respelled = excerpt.replacen(&original_endpoint, &exponent, 1);
+    assert_ne!(respelled, excerpt);
+
+    for mode in [STRUCTURE, ISSUER] {
+        let good = run(&root, &excerpt, mode);
+        assert_eq!(good.exit_code, 0, "{}", good.to_json());
+        let equivalent = run(&root, &respelled, mode);
+        assert_eq!(equivalent.exit_code, 0, "{}", equivalent.to_json());
+        for (from, to, path, kind) in [
+            (
+                original_endpoint.as_str(),
+                altered.as_str(),
+                "$.issuer_consistency.within_vintage.all_files.tcc_footing.states.i.cp95[0].v",
+                "consistency_projection_mismatch",
+            ),
+            (
+                r#""of":"instances[family=tcc_footing]""#,
+                r#""of":"instances[family=aisc_footing]""#,
+                "$.issuer_consistency.within_vintage.all_files.tcc_footing.n.of",
+                "consistency_projection_mismatch",
+            ),
+            (
+                r#""in":["/issuer_consistency/within_vintage/all_files/tcc_footing/states/i/n""#,
+                r#""in":["/issuer_consistency/within_vintage/all_files/tcc_footing/states/ii/n""#,
+                "$.issuer_consistency.within_vintage.all_files.tcc_footing.states.i.rate.in[0]",
+                "consistency_projection_mismatch",
+            ),
+            (
+                r#""from":"/sequence/0""#,
+                r#""from":"/sequence/1""#,
+                "$.issuer_consistency.transitions[0].steps[0].from",
+                "invalid_consistency_reference",
+            ),
+            (
+                r#""of":"mine_stats_ledger.records[family=ownership]""#,
+                r#""of":"mine_stats_ledger.records[family=ownership,state=i]""#,
+                "$.issuer_consistency.mine_stats_identities.within_vintage.all_files.ownership.n.of",
+                "consistency_projection_mismatch",
+            ),
+        ] {
+            let edited = excerpt.replacen(from, to, 1);
+            assert_ne!(edited, excerpt, "{from}");
+            let refusal = run(&root, &edited, mode);
+            assert_eq!(refusal.exit_code, 8, "{}", refusal.to_json());
+            assert_eq!(
+                refusal.refusal.as_ref().expect("refusal").code,
+                "FMINE-REF-508"
+            );
+            assert!(
+                get(&payload(&refusal), "findings")
+                    .as_array()
+                    .expect("findings")
+                    .iter()
+                    .any(|item| get(item, "path").as_str() == Some(path)
+                        && get(item, "kind").as_str() == Some(kind)),
+                "{}",
+                refusal.to_json()
+            );
+        }
+    }
+}
+
+#[test]
 fn emitted_scoped_counts_reconcile_source_records_and_failures() {
     let (root, _) = fixture();
     let envelope = invoke(

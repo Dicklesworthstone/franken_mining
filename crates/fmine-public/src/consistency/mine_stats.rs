@@ -18,6 +18,9 @@ use crate::mine_ledger::{Family, Instance, MineLedger, State};
 impl ConsistencyFamily for Family {
     const ALL: &'static [Self] = &Family::ALL;
     const SCHEMA: &'static str = "fmine.issuer_consistency.mine-stats.v1";
+    const CITED_SCHEMA: &'static str = "fmine.issuer_consistency.mine-stats.v2";
+    const SECTION: &'static str = "issuer_consistency.mine_stats_identities";
+    const ALL_ROWS: &'static str = "mine_stats_ledger.records";
     fn as_str(self) -> &'static str {
         self.as_str()
     }
@@ -309,8 +312,8 @@ fn binding_json(binding: &Binding) -> String {
 }
 
 impl MineStatsConsistency {
-    fn body(&self) -> String {
-        let mut identities = self.identities.to_json();
+    fn body(&self, cited: bool) -> String {
+        let mut identities = self.identities.render_json(cited);
         identities.pop();
         let bindings = self
             .bindings
@@ -337,13 +340,18 @@ impl MineStatsConsistency {
     }
     #[must_use]
     pub fn digest(&self) -> String {
-        sha256(self.body().as_bytes()).to_hex()
+        sha256(self.body(false).as_bytes()).to_hex()
     }
     #[must_use]
     pub fn to_json(&self) -> String {
-        let mut body = self.body();
+        self.render_json(false)
+    }
+
+    pub(crate) fn render_json(&self, cited: bool) -> String {
+        let mut body = self.body(cited);
+        let digest = sha256(body.as_bytes()).to_hex();
         body.pop();
-        format!("{body},\"digest\":{}}}", js(&self.digest()))
+        format!("{body},\"digest\":{}}}", js(&digest))
     }
 }
 

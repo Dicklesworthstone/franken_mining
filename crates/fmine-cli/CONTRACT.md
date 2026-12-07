@@ -1328,14 +1328,16 @@ The `fmine` binary and library surface (`WP-06`, `BD-111`–`BD-117`, `BD-071`).
     Every field must match, with exact numeric tokens and array order. Object member order and
     whitespace may differ. The receipt binds the submitted and replayed SHA-256 digests and the
     replayed anchor and certificate. A mismatch returns FMINE-REF-505 with its first JSON path.
-    Replay recomputes historical hidden-scope, one-cell, rounding, group, workbook census and visible-ledger
-    count projections in the combinations emitted by prior versions.
+    Replay recomputes historical issuer-consistency, hidden-scope, one-cell, rounding, group, workbook
+    census and visible-ledger count projections in the combinations emitted by prior versions.
     Source refusals pass through. Replay gives reproducibility against current inputs and code;
     original issuance authority and independent source agreement remain separate;
   - `check citations <citations.json> [--issuer <issuer>]` audits a selected citation object of at
     most 32 MiB. Source mode uses the named registry and verifies workbook bytes, visible cell
     values and four `m0-ledger/1` equations. Findings retain their exact JSON paths on
-    `FMINE-REF-508`. Whole assurance envelopes use the separate `assure replay` path;
+    `FMINE-REF-508`. Issuer-consistency excerpts retain their `sources`, `instances` and
+    `mine_stats_ledger.records` populations. Whole assurance envelopes use the separate
+    `assure replay` path;
   - either assurance selector with `--output <new-path>` and the host-clock issuance options below: save and
     register the exact report artifact, returning a separate issuance receipt;
   - `assure issue`: owner-authorized issuance of a freshly verified public or explicitly synthetic assurance

@@ -95,6 +95,8 @@ pub(super) fn execute(
                 p.get("records").is_some() || matches!(p.get(field), Some(Json::Object(_)))
             })
         });
+    let cited_consistency =
+        section("mine_stats_ledger").is_some_and(|ledger| ledger.get("records").is_some());
     let ledger = section("identity_ledger");
     let cited_diagnostics = ledger.is_some_and(|ledger| {
         matches!(ledger.get("relaxation_only"), Some(Json::Object(_)))
@@ -120,7 +122,10 @@ pub(super) fn execute(
     ) {
         (true, true, _, _) => AssuranceCountFormat::LegacyAll,
         (true, false, _, _) => AssuranceCountFormat::LegacyCensus,
-        (false, _, true, _) if cited_populations => AssuranceCountFormat::Cited,
+        (false, _, true, _) if cited_populations && cited_consistency => {
+            AssuranceCountFormat::Cited
+        }
+        (false, _, true, _) if cited_populations => AssuranceCountFormat::LegacyConsistency,
         (false, _, true, _) => AssuranceCountFormat::LegacyPopulations,
         (false, _, false, true) => AssuranceCountFormat::LegacyDiagnostics,
         (false, _, false, false) => AssuranceCountFormat::LegacyGroups,

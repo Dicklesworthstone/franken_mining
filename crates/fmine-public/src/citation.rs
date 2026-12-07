@@ -4,7 +4,7 @@
 //! - **Extracted:** `{"v","at","sha256"}`, where `at` is `file:sheet!cell` and `sha256` is that file's digest. A
 //!   cell that is not a whole number gives `token`, `blank` or `unrounded` in place of `v`.
 //! - **Derived:** `{"v","rule","rules_version","in"}`. `rule` is one of [`RULES`] at [`RULES_VERSION`], and `in`
-//!   lists the locators of the cells it was computed from.
+//!   lists the workbook cells or the cited report counts it was computed from.
 //! - **Record count:** `{"v","rule","rules_version","of"}` selects reported identities, group members or diagnostics.
 //! - **Workbook census:** the same count shape selects `file:<name>@<sha256>` or the declared `sources`.
 //!
@@ -34,14 +34,17 @@ pub const RATE_INTERVAL: &str = "aisc.rate_interval";
 /// How many of the listed cells hold a number.
 pub const COUNT: &str = "ledger.count";
 
-/// The registered identity derivation rules.
-pub const RULES: [&str; 6] = [
+/// The registered identity and descriptive consistency rules.
+pub const RULES: [&str; 9] = [
     COMPONENT_SUM,
     RESIDUAL,
     RATE_INTERVAL,
     COUNT,
     INSTANCE_COUNT,
     REPORT_COUNT,
+    CONSISTENCY_RATE,
+    CONSISTENCY_CP95_LO,
+    CONSISTENCY_CP95_HI,
 ];
 
 /// Number of saved identity records selected by family, state or a canonical group member list.
@@ -49,6 +52,12 @@ pub const INSTANCE_COUNT: &str = "ledger.instance_count";
 
 /// Number of reported rows in a named diagnostic population.
 pub const REPORT_COUNT: &str = "report.record_count";
+
+// DESIGN (BD-329.S1). These rules are replayed only inside the cited consistency projection,
+// where both input counts are recalculated from the corresponding record populations.
+pub(super) const CONSISTENCY_RATE: &str = "consistency.state_rate";
+pub(super) const CONSISTENCY_CP95_LO: &str = "consistency.cp95_lower";
+pub(super) const CONSISTENCY_CP95_HI: &str = "consistency.cp95_upper";
 
 pub(super) const ONE_CELL_STATES: [&str; 3] = ["pass", "fail", "refused"];
 pub(super) const HIDDEN_COUNTS: [(&str, &str); 4] = [

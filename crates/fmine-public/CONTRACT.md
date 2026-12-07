@@ -6,7 +6,7 @@ The public-filings assurance, five-state identity ledger, keyed public Claim ind
 - **Crate:** `fmine-public`
 - **Layer:** V
 - **Subsystem:** Portal
-- **LOC budget:** 28,900 planned / 28,900 ceiling
+- **LOC budget:** 29,300 planned / 29,300 ceiling
 - **Allowed Module Families:** `["sources", "aisc", "mine_stats", "mine_ledger", "synthetic", "live", "citation", "key", "lane", "consistency", "transcribe", "forecast", "guidance", "waterfall", "recovery", "lint", "html", "mirror", "markdown_lines"]`
 
 ## 2. Inputs
@@ -918,10 +918,15 @@ The public lane of M0 (`fmine assure public`).
 - `consistency::{AiscConsistency, FamilyCounts, Appearance, IdentityHistory, Transition, TransitionKind,
   UnkeyedIdentity, aisc_consistency, clopper_pearson_95, FIRST_REGISTERED_CAVEAT}` and
   `PublicAssuranceReport::issuer_consistency`: the public JSON's `issuer_consistency` section has schema
-  `fmine.issuer_consistency.aisc.v1`.
+  `fmine.issuer_consistency.aisc.v2`.
   - `within_vintage.first_registered` and `all_files` give counts by family and state `(i, ii, iii, iv, v, np)`.
     The denominator includes `np`; rates and equal-tailed 95% Clopper–Pearson intervals are descriptive.
     An empty family gives a null rate/interval; intervals also return null beyond the 100,000-trial budget.
+    DESIGN (BD-329.S1). Counts cite either `instances` or the histories' resolved first appearances
+    by family and state. Rates and interval endpoints use `m0-ledger/1` and payload-relative JSON
+    pointers to the cited state and family counts. The saved checker recounts both populations and reruns
+    the descriptive statistics. The numeric comparison accepts equal decimal and exponent spellings.
+    Both ends of a step use JSON pointers relative to its containing history.
   - Identities group by semantic total/rate key and family, so moved rows/columns and equivalent period names
     do not create new identities. Hidden sheets are excluded. An unkeyed total remains in `all_files` and is
     listed under `unkeyed`; multiple distinct assertions at the earliest registered release are retained in
@@ -939,7 +944,7 @@ The public lane of M0 (`fmine assure public`).
     and `aisc_vintages`; a composite issuer-consistency gate result remains open.
 - `consistency::mine_stats::{assess, MineStatsConsistency}` and
   `PublicAssuranceReport::mine_stats_consistency`: JSON under `issuer_consistency.mine_stats_identities`,
-  schema `fmine.issuer_consistency.mine-stats.v1`, with first-registered and all-file family counts,
+  schema `fmine.issuer_consistency.mine-stats.v2`, with first-registered and all-file family counts,
   cited adjacent histories, unkeyed instances and a digest of the complete projection. The existing
   assurance root binds the underlying ledger and source bytes; this derived report adds no new authority.
   Displayed arithmetic values and precision, operand roles, ownership shares and nil-token rules determine
@@ -947,6 +952,9 @@ The public lane of M0 (`fmine assure public`).
   all-file denominator. The synthetic source-to-report contracts in
   `crates/xtask/tests/public_mine_consistency.rs` exercise the actual XLSX reader and identity engine;
   they do not establish an independent census of the registered issuer corpus.
+  DESIGN (BD-329.S1). The all-file population names every ledger record in `mine_stats_ledger.records`.
+  Its coordinates resolve through the registered Mine Stats source for the release. Replay retains the
+  original v1 statistics, numeric step indices and digest for archived reports.
 
 - `waterfall::{pair_sites, WaterfallReport}` (BD-333): the existing assurance payload includes same-quarter
   year-on-year AISC bridges, with first-published sources only. A missing first-release reconciliation is

@@ -925,17 +925,27 @@ import json, sys
 report = json.load(sys.stdin)
 issuer = report['issuer_consistency']
 mine = issuer['mine_stats_identities']
-assert mine['schema'] == 'fmine.issuer_consistency.mine-stats.v1'
+assert mine['schema'] == 'fmine.issuer_consistency.mine-stats.v2'
 assert 'first publication' in mine['caveat'] and 'Hidden sheets are excluded' in mine['caveat']
 assert len(mine['digest']) == len(mine['input_claims_digest']) == 64
 within = mine['within_vintage']
 first = within['first_registered']['ownership']
 all_files = within['all_files']['ownership']
-assert first['n'] == 1 and first['states']['iii']['n'] == 1
-assert all_files['n'] == 2 and all_files['states']['i']['n'] == all_files['states']['iii']['n'] == 1
+assert first['n']['v'] == 1 and first['states']['iii']['n']['v'] == 1
+assert all_files['n']['v'] == 2 and all_files['states']['i']['n']['v'] == all_files['states']['iii']['n']['v'] == 1
+assert all_files['n']['of'] == 'mine_stats_ledger.records[family=ownership]'
+assert [(r['family'], r['state']) for r in report['mine_stats_ledger']['records']] == [
+    ('ownership', 'iii'), ('ownership', 'i')]
+rate = all_files['states']['i']['rate']
+assert rate['v'] == 0.5 and rate['rule'] == 'consistency.state_rate'
+group = '/issuer_consistency/mine_stats_identities/within_vintage/all_files/ownership'
+assert rate['in'] == [group + '/states/i/n', group + '/n']
+lo, hi = (v['v'] for v in all_files['states']['i']['cp95'])
+assert abs(lo - 0.01257911709342505) < 1e-12 and abs(hi - 0.9874208829065749) < 1e-12
 for family in issuer['within_vintage']['all_files'].values():
-    assert family['n'] == 0
-assert mine['transitions'][0]['steps'] == [{'from': 0, 'to': 1, 'kind': 'corrected', 'operands_changed': True}]
+    assert family['n']['v'] == 0
+assert mine['transitions'][0]['steps'] == [
+    {'from': '/sequence/0', 'to': '/sequence/1', 'kind': 'corrected', 'operands_changed': True}]
 assert len(mine['bindings']) == 2 and len(mine['source_claims']) == 4
 assert {b['group'] for b in mine['bindings']} == {'current', 'prior'}
 assert all(b['source']['claim_id'].startswith('clm_') for b in mine['bindings'])

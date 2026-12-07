@@ -6,8 +6,8 @@ SwiftBasin drafted this record on 2026-10-31 at 22,000 / 25,000. The 24,000 / 28
 - **Crate:** `fmine-public`
 - **Planned / ceiling before:** 18000 / 21000 (`registries/loc_budget.toml`)
 - **Actual at revision:** 22615 (`cargo run -p xtask -- loc` at `05ac300`)
-- **New planned:** 28900
-- **New ceiling:** 28900
+- **New planned:** 29300
+- **New ceiling:** 29300
 - **New scope:** full public-lane assurance spine shipped through `05ac300`: source-bound citation validation
   (`bd-sjrh.2`), cross-vintage and Mine Stats identity consistency, public LMDI waterfalls (`BD-333`), guidance
   completion and cluster track-record binders (`BD-341`, `BD-342`), copper/gold recovery and reserve-replacement
@@ -26,6 +26,8 @@ SwiftBasin drafted this record on 2026-10-31 at 22,000 / 25,000. The 24,000 / 28
   The 100-line increase applies the standing waiver to the diagnostic projection and its verifier.
 - Includes the hidden identity and one-cell population projections (BD-329.S1). The 325-line increase applies
   the same waiver to the source-located records and saved-report count validation.
+- Includes the cited AISC and Mine Stats issuer-consistency statistics (BD-329.S1). The 400-line increase
+  covers the report projection, complete Mine Stats population and verification of counts and transitions.
 - **Gate served:** `GATE-BULL-01` (M0 public mirror) and `GATE-LAYERS-00` (`xtask check-amend`).
 - **Alternatives:** moving public-lane parsers into `fmine-cli` violates layer separation (`V` → `U`); stripping
   unit tests into `xtask/testdata/` solely to hide LOC is prohibited ceremony.

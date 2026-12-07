@@ -7,13 +7,16 @@ use fmine_io::omf::json::{self, Json};
 use fmine_io::xlsx::{col_index_to_letters, parse_a1_ref};
 
 use super::{
-    ALTERNATE_FOOTING_RECORDS, ALTERNATE_RATE_RECORDS, CitationFinding, HIDDEN_COUNTS,
-    IDENTITY_GROUPS, INSTANCE_COUNT, ONE_CELL_STATES, RELAXED_RECORDS, REPORT_COUNT, RULES,
-    RULES_VERSION, WORKBOOK_COUNT, WORKBOOK_COUNTS, WorkbookCount, file_selector,
-    identity_group_selector, split_file_selector, split_workbook_locator,
+    ALTERNATE_FOOTING_RECORDS, ALTERNATE_RATE_RECORDS, CONSISTENCY_CP95_HI, CONSISTENCY_CP95_LO,
+    CONSISTENCY_RATE, CitationFinding, HIDDEN_COUNTS, IDENTITY_GROUPS, INSTANCE_COUNT,
+    ONE_CELL_STATES, RELAXED_RECORDS, REPORT_COUNT, RULES, RULES_VERSION, WORKBOOK_COUNT,
+    WORKBOOK_COUNTS, WorkbookCount, file_selector, identity_group_selector, split_file_selector,
+    split_workbook_locator,
 };
 use crate::aisc::IdentityFamily;
 use crate::{HIDDEN_SCOPE, STATE_CODES, js};
+
+mod consistency;
 
 /// Bound input allocation before the depth-bounded JSON parser runs.
 pub const MAX_CITATION_JSON_BYTES: usize = 32 * 1024 * 1024;
@@ -72,6 +75,7 @@ pub(super) fn findings(payload: &Json, path: &str) -> Vec<CitationFinding> {
     audit.check_identity_groups(path);
     audit.check_construction_counts(path);
     audit.check_diagnostic_counts(path);
+    audit.check_consistency(path);
     if let Some(extraction) = payload.get("extraction") {
         let path = format!("{path}.extraction");
         audit.check_count_scope(extraction, &path, "workbooks", WORKBOOK_COUNT, "sources");
@@ -449,6 +453,9 @@ impl<'a> Audit<'a> {
     }
 
     fn walk(&mut self, value: &Json, path: &str) {
+        if path.ends_with(".within_vintage") && self.is_checked_consistency_statistics(path) {
+            return;
+        }
         match value {
             Json::Number(_) => self.flag(path, "uncited_number", ""),
             Json::Array(values) => {
@@ -547,6 +554,13 @@ impl<'a> Audit<'a> {
                 "unknown_rules_version",
                 "",
             );
+        }
+        if matches!(
+            rule,
+            Some(CONSISTENCY_RATE | CONSISTENCY_CP95_LO | CONSISTENCY_CP95_HI)
+        ) {
+            self.flag(path, "unscoped_consistency_statistic", "");
+            return;
         }
         if matches!(rule, Some(INSTANCE_COUNT | REPORT_COUNT)) {
             if object.get("in").is_some() {
