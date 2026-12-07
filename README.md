@@ -3995,13 +3995,15 @@ gold_price_quantity = "reserve_gold_price_2025"
 ```
 
 The reserve reading must independently agree on basis `gold;full;contained`, as well as its quantity, period,
-unit, token and locator. An attributable basis explicitly names a fraction, for example
-`gold;attributable:123/200;contained`. Opening rows use the preceding year's period. Supported items are
+unit, token and locator. An attributable site basis explicitly names a fraction, for example
+`gold;attributable:123/200;contained`. Use `gold;issuer_attributable;contained` for an issuer-reported
+aggregate over asset-specific interests. Opening rows use the preceding year's period. Supported items are
 opening, acquisitions/divestments, depletion, net change and closing; signed printed adjustments remain signed.
 The document's declared rounding convention also controls reserve-row comparisons.
 
 A quoted price deck comes from independently agreed price readings in the **same document**, with the declared
-deck period and basis. Gold prices use `usd_per_oz`; copper prices use `usd_per_lb`. GEO requires both price
+deck period and basis. Gold prices use `usd_per_oz` and copper prices use `usd_per_lb`. Keep a printed
+dollar prefix in the reading. GEO requires both price
 quantities. No prices are entered into the definition file. Use `deck = "unstated"` and omit every price field
 when the source does not state its deck; two unstated decks never establish equivalent assumptions.
 

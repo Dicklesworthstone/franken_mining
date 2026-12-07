@@ -152,6 +152,39 @@ fn cited_conversion_and_alternative_deck_findings_do_not_replace_the_stated_deck
 }
 
 #[test]
+fn filed_geo_dollar_price_revalidates_its_exact_admitted_value() {
+    let (registry, mut readings, documents) = fixture();
+    let index = readings
+        .iter()
+        .position(|a| a.locator.doc == "Report.pdf" && a.quantity == "gold_price")
+        .unwrap();
+    readings[index].token = "$1,500".into();
+    let report = super::super::assess(&registry, &readings, &documents);
+    let checked = &report.geo_checks[0];
+    assert!(checked.refusal.is_none());
+    let reading = checked.decks[0]
+        .deck
+        .as_ref()
+        .unwrap()
+        .gold_price
+        .as_ref()
+        .unwrap();
+    assert_eq!(reading.source.token, "$1,500");
+
+    readings[index].token = "$1,501".into();
+    let report = super::super::assess(&registry, &readings, &documents);
+    let check = &report.geo_checks[0];
+    assert!(check.discovery.is_none());
+    assert!(
+        check
+            .refusal
+            .as_ref()
+            .unwrap()
+            .contains("printed token and exact admitted value disagree")
+    );
+}
+
+#[test]
 fn equal_ratios_remain_ambiguous_and_identical_parameters_keep_every_source_provider() {
     let (mut registry, mut readings, documents) = fixture();
     token(&mut readings, "Alternative.pdf", "gold_price", "3000");

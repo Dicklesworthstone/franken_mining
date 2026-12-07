@@ -133,6 +133,31 @@ mod tests {
     }
 
     #[test]
+    fn filed_geo_prices_keep_the_printed_dollar_and_require_a_usd_price_unit() {
+        for (unit, quoted, numeric, decimal) in [
+            ("usd_per_oz", "$1,250", "1,250", d(1250, 0)),
+            ("usd_per_lb", "$2.70", "2.70", d(270, 2)),
+        ] {
+            let rows = |second| {
+                registry(&[
+                    entry("reader_a", "Deck.pdf", 14, "Price", quoted, "price"),
+                    entry("reader_b", "Deck.pdf", 14, "Price", second, "price"),
+                ])
+                .replace("unit = \"Moz\"", &format!("unit = \"{unit}\""))
+            };
+            let accepted = agree(&parse_transcriptions(&rows(quoted), "demo", &docs()).unwrap());
+            assert_eq!(accepted.accepted.len(), 1);
+            assert_eq!(accepted.accepted[0].token, quoted);
+            assert_eq!(accepted.accepted[0].value, Token::Point(decimal));
+
+            let disagree = agree(&parse_transcriptions(&rows(numeric), "demo", &docs()).unwrap());
+            assert!(disagree.accepted.is_empty());
+            assert_eq!(disagree.disagreements.len(), 1);
+            assert!(refusal(&rows(quoted).replace(unit, "moz")).reason.contains("token:"));
+        }
+    }
+
+    #[test]
     fn inclusive_bounds_remain_directional_assertions() {
         for (token, expected) in [
             ("<= 120", Token::AtMost(d(120, 0))),

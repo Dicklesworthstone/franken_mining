@@ -1,6 +1,6 @@
     use super::*;
     use fmine_registry::table_identities::Term;
-    use fmine_registry::transcriptions::Locator;
+    use fmine_registry::transcriptions::{Locator, parse_token};
 
     fn document() -> DocumentRow {
         DocumentRow {

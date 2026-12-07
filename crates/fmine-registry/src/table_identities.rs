@@ -455,10 +455,10 @@ impl ReserveDeclaration {
         format!("{};{};{}", self.metal, self.ownership, self.support)
     }
 
-    /// Reduced ownership key; full-site and attributable-at-one remain distinct bases.
+    /// Canonical ownership, including issuer-reported totals with asset-specific interests.
     pub fn ownership_key(&self) -> Option<String> {
-        if self.ownership == "full" {
-            return Some("full".into());
+        if matches!(self.ownership.as_str(), "full" | "issuer_attributable") {
+            return Some(self.ownership.clone());
         }
         let (n, d) = self
             .ownership
@@ -522,7 +522,7 @@ impl ReserveDeclaration {
             || self.ownership_key().is_none()
         {
             return Err(bad(
-                "metal, unit, support and full or attributable ownership must be explicit",
+                "explicit metal, unit, support and full, fractional or issuer-attributable ownership required",
             ));
         }
         if !matches!(

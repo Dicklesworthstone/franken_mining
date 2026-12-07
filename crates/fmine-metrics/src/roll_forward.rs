@@ -15,7 +15,7 @@ use fmine_registry::sources::{DocumentRow, is_date};
 use fmine_registry::table_identities::{
     ContainedMetal, IdentityKind, TableIdentity, TableIdentityRegistry, TermRole,
 };
-use fmine_registry::transcriptions::{Accepted, Token, parse_token};
+use fmine_registry::transcriptions::{Accepted, Token, parse_token_for_unit};
 use fmine_units::{TROY_OZ_TO_GRAMS_DEN, TROY_OZ_TO_GRAMS_NUM};
 
 pub mod cost_bridge;
@@ -214,7 +214,7 @@ pub(crate) fn bind_reading(
             "at least two distinct reader role identities are required",
         ));
     }
-    if parse_token(&a.token).as_ref() != Ok(&a.value) {
+    if parse_token_for_unit(&a.token, unit).as_ref() != Ok(&a.value) {
         return Err(refuse("printed token and exact admitted value disagree"));
     }
     let Token::Point(decimal) = a.value else {

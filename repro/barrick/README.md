@@ -248,6 +248,19 @@ The gold balance recipe uses the signed Fourmile movement and the reduction magn
 MD&A (PDF page 19). Record the magnitude under `rr_gold_ad_reduction_2025` with two agreeing readers.
 The recipe applies the reduction when it calculates the MD&A balance (E698).
 
+The E147 recipe checks Fourmile's 2024 reserve balances and net changes under each of the four distinct
+price decks on page 14. Use a separate workspace with the source registry, the registered Fourmile PDF
+and agreeing readings under the recipe's quantity keys. The reserve readings use the
+`<metal>;issuer_attributable;contained` basis and the fiscal periods in the recipe. Include the printed
+dollar signs in the price readings, with the `usd_per_oz` or `usd_per_lb` unit and `reserve_prices` basis.
+The report shows the declared truncation hypothesis and the alternative-deck results.
+
+```sh
+cargo run --locked -p fmine-cli --bin fmine -- check tables --issuer barrick \
+  --workspace /path/to/fourmile-workspace --definitions "$PWD/repro/barrick/e147_geo_price_decks.toml" \
+  --as-of 2026-04-16 --format markdown
+```
+
 ## Do not redistribute the files
 
 RISK-31: do not redistribute the files; fetch them from the issuer. Do not mirror them, commit them or attach

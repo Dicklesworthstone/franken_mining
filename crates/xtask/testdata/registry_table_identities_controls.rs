@@ -234,6 +234,23 @@
     }
 
     #[test]
+    fn filed_geo_members_accept_issuer_attributable_totals_as_a_distinct_basis() {
+        let text = geo_text().replace("ownership = \"full\"", "ownership = \"issuer_attributable\"");
+        let registry = parse_table_identities(&text, "synthetic", &[doc()]).unwrap();
+        assert_eq!(registry.reserve_rows[0].basis(), "gold;issuer_attributable;contained");
+        assert_eq!(
+            registry.reserve_rows[0].ownership_key().as_deref(),
+            Some("issuer_attributable")
+        );
+
+        for other_basis in ["full", "attributable:1/1", "attributable:1/2"] {
+            let mut mixed = registry.clone();
+            mixed.reserve_rows[0].ownership = other_basis.into();
+            assert!(mixed.validate(&[doc()]).is_err());
+        }
+    }
+
+    #[test]
     fn geo_members_cannot_mix_source_vintages_or_economic_interpretations() {
         let registry = parse_table_identities(&geo_text(), "synthetic", &[doc()]).unwrap();
         let mut other_doc = doc();

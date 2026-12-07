@@ -148,6 +148,14 @@ pub fn parse_token(token: &str) -> Result<Token, String> {
     }
 }
 
+/// Interpret a printed token with its declared unit. Quoted USD prices may start with a dollar sign.
+pub fn parse_token_for_unit(token: &str, unit: &str) -> Result<Token, String> {
+    match (unit, token.trim().strip_prefix('$')) {
+        ("usd_per_oz" | "usd_per_lb", Some(price)) => parse_number(price).map(Token::Point),
+        _ => parse_token(token),
+    }
+}
+
 /// Where a value is printed. Cited as `<doc>:p<page>:<table>:<row>/<col>`. Each field's terminating separator
 /// is escaped as uppercase percent hex, as are percent signs and ASCII controls.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -334,7 +342,8 @@ fn parse_transcriptions_in_period(
                 ),
             );
         }
-        let value = parse_token(&token).map_err(|why| SourcesError {
+        let (unit, _) = f.string("unit")?;
+        let value = parse_token_for_unit(&token, &unit).map_err(|why| SourcesError {
             line: token_line,
             reason: format!("token: {why}"),
         })?;
@@ -382,7 +391,7 @@ fn parse_transcriptions_in_period(
             token,
             value,
             quantity,
-            unit: f.string("unit")?.0,
+            unit,
             basis: f.string("basis")?.0,
             period: f.string("period")?.0,
             reader,

@@ -676,12 +676,13 @@ class TableScenarios(unittest.TestCase):
                 'published_at = "2026-02-01"\npublished_at_basis = "FACT: synthetic fixture date"\n'
                 f'pages = {page}\nbytes = {len(contents)}\nsha256 = "{sha}"\n'
             )
+            adjustment_key = "ad_reduction_2025" if kind == "mda" else "ad_2025"
             rows = (
                 ("pp_2024", "100", "2024", "attributable_gold", page),
                 ("pp_2025", "80", "2025", "attributable_gold", page),
                 ("depletion_2025", "(18)", "2025", "attributable_gold_ex_ad", page),
                 ("net_2025", "8", "2025", "attributable_gold_ex_ad", page),
-                ("ad_2025", adjustment, "2025", "attributable_gold", 19 if kind == "mda" else page),
+                (adjustment_key, adjustment, "2025", "attributable_gold", 19 if kind == "mda" else page),
             )
             for key, token, period, basis, locator_page in rows:
                 for reader in ("reader_a", "reader_b"):
@@ -691,7 +692,7 @@ class TableScenarios(unittest.TestCase):
                         f'token = "{token}"\nquantity = "rr_gold_{key}"\nunit = "Moz"\n'
                         f'basis = "{basis}"\nperiod = "{period}"\nreader = "{reader}"\n'
                     )
-                    if kind == "mda" and key == "ad_2025" and reader == "reader_b":
+                    if kind == "mda" and key == adjustment_key and reader == "reader_b":
                         second_adjustment = entry
                     else:
                         transcripts.append(entry)
@@ -711,7 +712,7 @@ class TableScenarios(unittest.TestCase):
         self.assertEqual((fourmile["verdict"], fourmile["checked"]), ("feasible", True))
         refusal, = checks["refused"]
         self.assertEqual(refusal["identity"], "e698_fy2025_mda_gold_balance")
-        self.assertIn("no agreed reading for quantity rr_gold_ad_2025", refusal["reason"])
+        self.assertIn("no agreed reading for quantity rr_gold_ad_reduction_2025", refusal["reason"])
         reading, = payload["pending_readings"]
         self.assertIn("Barrick_Q4_2025_MD-A.pdf:p19:", reading["locator"])
         self.assertEqual(reading["reader"], "reader_a")
@@ -725,6 +726,19 @@ class TableScenarios(unittest.TestCase):
         checks = payload["checks"]
         self.assertEqual(payload["pending_readings"], [])
         self.assertEqual(checks["refused"], [])
+        readings = [cell["source"] for cell in checks["cells"]]
+        adjustments = {
+            (reading["doc"], reading["quantity"], reading["token"])
+            for reading in readings
+            if reading["quantity"].startswith("rr_gold_ad_")
+        }
+        self.assertEqual(
+            adjustments,
+            {
+                ("Barrick_Q4_2025_MD-A.pdf", "rr_gold_ad_reduction_2025", "10"),
+                ("Fourmile_Feb2026.pdf", "rr_gold_ad_2025", "(10)"),
+            },
+        )
         self.assertIn(fourmile, checks["components"])
         self.assertEqual(
             [(c["identities"], c["verdict"], c["checked"]) for c in checks["components"]],

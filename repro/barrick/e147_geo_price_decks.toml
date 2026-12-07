@@ -1,0 +1,197 @@
+# FACT (E143, E147): Fourmile PDF page 14 prints 2024 attributable gold, copper and GEO balances
+# and movements and four distinct reported reserve-price pairs. Select one year per quoted pair.
+# DESIGN (E850, E856): apply the truncation hypothesis to the declared deck. The separate
+# discovery checks the same source amounts against each quoted pair under all strict conventions.
+schema = "fmine.table-identities.v1"
+issuer = "barrick"
+
+[[reserve_row]]
+id = "e147_gold_reserves_2024"
+doc = "Fourmile_Feb2026.pdf"
+quantity = "e147_gold_reserves_2024"
+subject = "Barrick attributable portfolio"
+item = "closing"
+reserve_year = 2024
+period = "2024FY"
+metal = "gold"
+unit = "moz"
+ownership = "issuer_attributable"
+support = "contained"
+convention = "truncate"
+deck = "unstated"
+
+[[reserve_row]]
+id = "e147_copper_reserves_2024"
+doc = "Fourmile_Feb2026.pdf"
+quantity = "e147_copper_reserves_2024"
+subject = "Barrick attributable portfolio"
+item = "closing"
+reserve_year = 2024
+period = "2024FY"
+metal = "copper"
+unit = "mlb"
+ownership = "issuer_attributable"
+support = "contained"
+convention = "truncate"
+deck = "unstated"
+
+[[reserve_row]]
+id = "e147_geo_reserves_2024"
+doc = "Fourmile_Feb2026.pdf"
+quantity = "e147_geo_reserves_2024"
+subject = "Barrick attributable portfolio"
+item = "closing"
+reserve_year = 2024
+period = "2024FY"
+metal = "geo"
+unit = "moz"
+ownership = "issuer_attributable"
+support = "contained"
+convention = "truncate"
+deck = "quoted"
+deck_period = "2024FY"
+deck_basis = "reserve_prices"
+gold_price_quantity = "e147_gold_price_2024"
+copper_price_quantity = "e147_copper_price_2024"
+
+[[reserve_row]]
+id = "e147_gold_net_change_2024"
+doc = "Fourmile_Feb2026.pdf"
+quantity = "e147_gold_net_change_2024"
+subject = "Barrick attributable portfolio"
+item = "net_change"
+reserve_year = 2024
+period = "2024FY"
+metal = "gold"
+unit = "moz"
+ownership = "issuer_attributable"
+support = "contained"
+convention = "truncate"
+deck = "unstated"
+
+[[reserve_row]]
+id = "e147_copper_net_change_2024"
+doc = "Fourmile_Feb2026.pdf"
+quantity = "e147_copper_net_change_2024"
+subject = "Barrick attributable portfolio"
+item = "net_change"
+reserve_year = 2024
+period = "2024FY"
+metal = "copper"
+unit = "mlb"
+ownership = "issuer_attributable"
+support = "contained"
+convention = "truncate"
+deck = "unstated"
+
+[[reserve_row]]
+id = "e147_geo_net_change_2024"
+doc = "Fourmile_Feb2026.pdf"
+quantity = "e147_geo_net_change_2024"
+subject = "Barrick attributable portfolio"
+item = "net_change"
+reserve_year = 2024
+period = "2024FY"
+metal = "geo"
+unit = "moz"
+ownership = "issuer_attributable"
+support = "contained"
+convention = "truncate"
+deck = "quoted"
+deck_period = "2024FY"
+deck_basis = "reserve_prices"
+gold_price_quantity = "e147_gold_price_2024"
+copper_price_quantity = "e147_copper_price_2024"
+
+[[reserve_row]]
+id = "e147_geo_net_change_2021"
+doc = "Fourmile_Feb2026.pdf"
+quantity = "e147_geo_net_change_2021"
+subject = "Barrick attributable portfolio"
+item = "net_change"
+reserve_year = 2021
+period = "2021FY"
+metal = "geo"
+unit = "moz"
+ownership = "issuer_attributable"
+support = "contained"
+convention = "truncate"
+deck = "quoted"
+deck_period = "2021FY"
+deck_basis = "reserve_prices"
+gold_price_quantity = "e147_gold_price_2021"
+copper_price_quantity = "e147_copper_price_2021"
+
+[[reserve_row]]
+id = "e147_geo_net_change_2023"
+doc = "Fourmile_Feb2026.pdf"
+quantity = "e147_geo_net_change_2023"
+subject = "Barrick attributable portfolio"
+item = "net_change"
+reserve_year = 2023
+period = "2023FY"
+metal = "geo"
+unit = "moz"
+ownership = "issuer_attributable"
+support = "contained"
+convention = "truncate"
+deck = "quoted"
+deck_period = "2023FY"
+deck_basis = "reserve_prices"
+gold_price_quantity = "e147_gold_price_2023"
+copper_price_quantity = "e147_copper_price_2023"
+
+[[reserve_row]]
+id = "e147_geo_net_change_2025"
+doc = "Fourmile_Feb2026.pdf"
+quantity = "e147_geo_net_change_2025"
+subject = "Barrick attributable portfolio"
+item = "net_change"
+reserve_year = 2025
+period = "2025FY"
+metal = "geo"
+unit = "moz"
+ownership = "issuer_attributable"
+support = "contained"
+convention = "truncate"
+deck = "quoted"
+deck_period = "2025FY"
+deck_basis = "reserve_prices"
+gold_price_quantity = "e147_gold_price_2025"
+copper_price_quantity = "e147_copper_price_2025"
+
+[[geo_check]]
+id = "e147_reserves_2024"
+gold_row = "e147_gold_reserves_2024"
+copper_row = "e147_copper_reserves_2024"
+geo_row = "e147_geo_reserves_2024"
+
+[[geo_candidate]]
+check = "e147_reserves_2024"
+row = "e147_geo_net_change_2021"
+
+[[geo_candidate]]
+check = "e147_reserves_2024"
+row = "e147_geo_net_change_2023"
+
+[[geo_candidate]]
+check = "e147_reserves_2024"
+row = "e147_geo_net_change_2025"
+
+[[geo_check]]
+id = "e147_net_change_2024"
+gold_row = "e147_gold_net_change_2024"
+copper_row = "e147_copper_net_change_2024"
+geo_row = "e147_geo_net_change_2024"
+
+[[geo_candidate]]
+check = "e147_net_change_2024"
+row = "e147_geo_net_change_2021"
+
+[[geo_candidate]]
+check = "e147_net_change_2024"
+row = "e147_geo_net_change_2023"
+
+[[geo_candidate]]
+check = "e147_net_change_2024"
+row = "e147_geo_net_change_2025"

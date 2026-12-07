@@ -88,7 +88,8 @@ Validated `RegistryCatalog`, `SiteCalendars`, `MetricRegistry`, `SourcesRegistry
   mass or ownership conversion. The same document, quantity and period rate may appear in only one identity.
   DESIGN (BD-335): optional `[[reserve_row]]` entries add explicit subject, reserve item/year, period, metal,
   unit, ownership, contained/recoverable support and convention; their source basis is the exact agreed string
-  `<metal>;<ownership>;<support>`. An opening belongs to the preceding fiscal year. A quoted deck names the
+  `<metal>;<ownership>;<support>`. Use `issuer_attributable` for an issuer-reported aggregate over asset-specific
+  interests. An opening belongs to the preceding fiscal year. A quoted deck names the
   same-document gold and/or copper price quantities and their period/basis; GEO requires both. An unstated
   deck cannot carry price fields. Duplicate row ids, document/quantity aliases, incompatible units/periods,
   invalid ownership fractions and inconsistent document conventions refuse. `quantities_by_document` selects
@@ -177,14 +178,16 @@ Validated `RegistryCatalog`, `SiteCalendars`, `MetricRegistry`, `SourcesRegistry
   `[[document]]`; document-only partner profiles use the same schema and still require `[[subject]]` rows.
   Document validation and cross-kind file/digest uniqueness are unchanged. No value is ever read from a document.
 - `transcriptions::{parse_transcriptions, load_transcriptions, TranscriptionRegistry, EntryRow, Locator, Token,
-  Decimal, parse_token, agree, Agreement, Accepted, Disagreement, TRANSCRIPTIONS_SCHEMA, MAX_SCALE}` (bd-plx1):
+  Decimal, parse_token, parse_token_for_unit, agree, Agreement, Accepted, Disagreement, TRANSCRIPTIONS_SCHEMA,
+  MAX_SCALE}` (bd-plx1):
   `registries/transcriptions/<issuer>.toml` (`fmine.transcriptions.v1`; git-ignored pending OPEN-R7-1). Each
   `[[entry]]` is one reader's read of one cell: `doc` (a registered document) and `doc_sha256` (its registered
   digest, so a re-posted document is a new vintage), `page` (at most the document's `pages`), `table`, `row`,
   `col` (labels as printed), `token` (exactly as printed), `quantity` (a key two documents share when they print
   the same quantity), `unit`, `basis`, `period`, `reader` (a role id, never a name); one entry per reader and
   locator, and per reader, document and quantity. `parse_token` reads "(708)" as −708, "6.7" as 67 at scale 1
-  (step 0.1), "1,423" as 1423, and "200 - 230" or "200–230" as a range. Inclusive one-sided tokens
+  (step 0.1), "1,423" as 1423, and "200 - 230" or "200–230" as a range. Price entries with `usd_per_oz` or
+  `usd_per_lb` also admit dollar-prefixed points and retain the exact printed token. Inclusive one-sided tokens
   `<=`, `≤`, `at most`, `>=`, `≥` and `at least` retain the exact decimal and their direction as
   `AtMost` or `AtLeast`; they never become a point or a finite interval. Strict inequalities and qualified
   estimates remain unsupported. A dash, "n/a" or bad grouping refuses
