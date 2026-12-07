@@ -226,12 +226,10 @@ mod tests {
         ));
         for availability in [100, 101] {
             let retro = [row("A", 2, availability, 50, 20)];
-            assert!(
-                matches!(compare(&before,&retro), Err(e) if e.code == RefusalCode::TemporalConeViolation110)
-            );
+            assert!(matches!(compare(&before,&retro), Err(e) if e.code == "FMINE-REF-110"));
         }
         assert!(
-            matches!(compare(&[before[0].clone(),before[0].clone()],&[]), Err(e) if e.code == RefusalCode::FrozenRecordMutation507)
+            matches!(compare(&[before[0].clone(),before[0].clone()],&[]), Err(e) if e.code == "FMINE-REF-507")
         );
     }
 }
