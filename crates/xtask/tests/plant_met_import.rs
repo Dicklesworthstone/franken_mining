@@ -121,6 +121,96 @@ PERIOD_OR_LOT,FRESH_FRACTION,TRANSITIONAL_FRACTION,PHYSICAL_START_NS,PHYSICAL_EN
 ";
 
 #[test]
+fn shipment_settlements_reconcile_each_source_row_on_exact_dry_copper() {
+    use fmine_core::hash::sha256;
+    use fmine_io::omf::json::{Json, parse};
+
+    let tmp = TempDir::new("shipment-settlements");
+    let balance = tmp.write("balance.csv", BALANCE_CSV);
+    let mut source = SHIPMENT_CSV.replace("SHIP-01", "Lot|01");
+    source.push_str("Lot|01,10000,10,9000,22,21.8,,22,1000,2000,2000,3500\n");
+    let shipment = tmp.write("settlements.csv", &source);
+    let cas = tmp.path().join("cas");
+    let mut args = vec![
+        "plant",
+        "met-import",
+        "--cas",
+        cas.to_str().unwrap(),
+        "--balance",
+        balance.to_str().unwrap(),
+        "--shipment",
+        shipment.to_str().unwrap(),
+        "--json",
+    ];
+    let (code, output) = run_cli(&args);
+    assert_eq!(code, 0, "{output}");
+    let envelope = parse(output.as_bytes()).unwrap();
+    let payload = envelope.get("payload").unwrap();
+    let rows = payload
+        .get("shipment_settlements")
+        .unwrap()
+        .as_array()
+        .unwrap();
+    let files = payload.get("files").unwrap().as_array().unwrap();
+    let receipt = files
+        .iter()
+        .find(|f| f.get("family").and_then(Json::as_str) == Some("shipment"))
+        .unwrap();
+    assert_eq!(rows.len(), 2);
+    for (i, row) in rows.iter().enumerate() {
+        assert_eq!(row.get("lot_id").and_then(Json::as_str), Some("Lot|01"));
+        assert_eq!(
+            row.get("source_row_index").and_then(Json::u64),
+            Some(i as u64 + 2)
+        );
+        assert_eq!(row.get("source_cas_root"), receipt.get("cas_root"));
+        assert_eq!(
+            row.get("source_sha256").unwrap().as_str().unwrap(),
+            sha256(source.as_bytes()).to_hex()
+        );
+    }
+    let first = &rows[0];
+    assert_eq!(first.get("dry_t").and_then(Json::as_str), Some("9000"));
+    assert_eq!(
+        first.get("settled_cu_t").and_then(Json::as_str),
+        Some("9864/5")
+    );
+    let assays = first.get("assays").unwrap().as_array().unwrap();
+    assert_eq!(assays.len(), 3);
+    for (assay, (basis, grade, mass, delta)) in assays.iter().zip([
+        ("seller", "11/50", "1980", "-36/5"),
+        ("buyer", "109/500", "1962", "54/5"),
+        ("umpire", "137/625", "9864/5", "0"),
+    ]) {
+        assert_eq!(assay.get("basis").and_then(Json::as_str), Some(basis));
+        assert_eq!(assay.get("cu_fraction").and_then(Json::as_str), Some(grade));
+        assert_eq!(
+            assay.get("contained_cu_t").and_then(Json::as_str),
+            Some(mass)
+        );
+        assert_eq!(
+            assay
+                .get("settlement_minus_assay_cu_t")
+                .and_then(Json::as_str),
+            Some(delta)
+        );
+    }
+    let later = &rows[1];
+    assert_eq!(later.get("availability_ns").and_then(Json::i64), Some(3500));
+    assert_eq!(later.get("assays").unwrap().as_array().unwrap().len(), 2);
+    assert_eq!(
+        later.get("settled_cu_t").and_then(Json::as_str),
+        Some("1980")
+    );
+    args.pop();
+    args.extend(["--format", "markdown"]);
+    let (code, markdown) = run_cli(&args);
+    assert_eq!(code, 0);
+    assert!(markdown.contains(r"Lot Lot\|01 (source row index 3"));
+    assert!(markdown.contains("| seller | 11/50 | 1980 | -36/5 |"));
+}
+
+#[test]
 fn plant_met_import_five_family_e2e_determinism_permutation_and_unit_relabelling() {
     let tmp = TempDir::new("five-family-e2e");
     let cas = tmp.path().join("cas");

@@ -429,42 +429,95 @@ fn parse_assays(imp: &RecoveryLedImportFile) -> Result<Vec<AssayRecord>, Refusal
         .collect()
 }
 
-fn parse_shipments(imp: &RecoveryLedImportFile) -> Result<Vec<Shipment>, Refusal> {
-    imp.admitted_rows
-        .iter()
-        .enumerate()
-        .map(|(i, r)| {
-            let s = Shipment {
-                lot: cell(r, "LOT_ID")?.to_string(),
-                wet_tonnes: TonneUnit::parse(unit_of(imp, "WET_TONNES")?)?.to_tonnes(dec(
-                    cell(r, "WET_TONNES")?,
-                    "WET_TONNES",
-                    false,
-                )?)?,
-                moisture_fraction: pct_frac(imp, cell(r, "MOISTURE_PCT")?, "MOISTURE_PCT")?,
-                dry_tonnes: TonneUnit::parse(unit_of(imp, "DRY_TONNES")?)?.to_tonnes(dec(
-                    cell(r, "DRY_TONNES")?,
-                    "DRY_TONNES",
-                    false,
-                )?)?,
-                assays: ShipmentAssays {
-                    seller_fraction: pct_frac(imp, cell(r, "SELLER_CU_PCT")?, "SELLER_CU_PCT")?,
-                    buyer_fraction: pct_frac(imp, cell(r, "BUYER_CU_PCT")?, "BUYER_CU_PCT")?,
-                    umpire_fraction: opt_cell(r, "UMPIRE_CU_PCT")
-                        .map(|v| pct_frac(imp, v, "UMPIRE_CU_PCT"))
-                        .transpose()?,
-                },
-                settlement_fraction: pct_frac(
-                    imp,
-                    cell(r, "SETTLEMENT_CU_PCT")?,
-                    "SETTLEMENT_CU_PCT",
-                )?,
-                stamp: stamp(r, i as u64 + 1)?,
-            };
-            validate_shipment(&s)?;
-            Ok(s)
-        })
-        .collect()
+fn parse_shipment(
+    imp: &RecoveryLedImportFile,
+    r: &VerifiedImportRow,
+    seq: u64,
+) -> Result<Shipment, Refusal> {
+    let s = Shipment {
+        lot: cell(r, "LOT_ID")?.to_string(),
+        wet_tonnes: TonneUnit::parse(unit_of(imp, "WET_TONNES")?)?.to_tonnes(dec(
+            cell(r, "WET_TONNES")?,
+            "WET_TONNES",
+            false,
+        )?)?,
+        moisture_fraction: pct_frac(imp, cell(r, "MOISTURE_PCT")?, "MOISTURE_PCT")?,
+        dry_tonnes: TonneUnit::parse(unit_of(imp, "DRY_TONNES")?)?.to_tonnes(dec(
+            cell(r, "DRY_TONNES")?,
+            "DRY_TONNES",
+            false,
+        )?)?,
+        assays: ShipmentAssays {
+            seller_fraction: pct_frac(imp, cell(r, "SELLER_CU_PCT")?, "SELLER_CU_PCT")?,
+            buyer_fraction: pct_frac(imp, cell(r, "BUYER_CU_PCT")?, "BUYER_CU_PCT")?,
+            umpire_fraction: opt_cell(r, "UMPIRE_CU_PCT")
+                .map(|v| pct_frac(imp, v, "UMPIRE_CU_PCT"))
+                .transpose()?,
+        },
+        settlement_fraction: pct_frac(imp, cell(r, "SETTLEMENT_CU_PCT")?, "SETTLEMENT_CU_PCT")?,
+        stamp: stamp(r, seq)?,
+    };
+    validate_shipment(&s)?;
+    Ok(s)
+}
+
+#[derive(Default)]
+struct ShipmentReport {
+    rows_json: Vec<String>,
+    markdown: String,
+}
+
+fn reconcile_shipments(imp: &RecoveryLedImportFile) -> Result<ShipmentReport, Refusal> {
+    let mut report = ShipmentReport::default();
+    report.markdown.push_str("\n## Shipment assay settlement\n");
+    let cas = imp.source_cas_root.to_hex();
+    for (i, row) in imp.admitted_rows.iter().enumerate() {
+        let s = parse_shipment(imp, row, i as u64 + 1)?;
+        let arithmetic = |e: fmine_units::UnitsError| {
+            Refusal::new(
+                RefusalCode::NumericalCertificateFailed207,
+                format!("shipment '{}' row {}: {e}", s.lot, row.row_index),
+            )
+        };
+        let contained = |fraction| s.dry_tonnes.checked_mul(fraction).map_err(arithmetic);
+        let settled_t = contained(s.settlement_fraction)?;
+        let _ = writeln!(
+            report.markdown,
+            "\nLot {} (source row index {}, CAS `{cas}`)\n\nDry tonnes {}. Settlement Cu fraction {}. Settled contained Cu {} t.\n\n| Assay | Cu mass fraction | Contained Cu (t) | Settlement minus assay (t Cu) |\n|---|---:|---:|---:|",
+            worksheet_input::markdown_cell(&s.lot),
+            row.row_index,
+            fmt_exact(s.dry_tonnes),
+            fmt_exact(s.settlement_fraction),
+            fmt_exact(settled_t)
+        );
+        let mut comparisons = Vec::new();
+        for (basis, fraction) in [
+            ("seller", Some(s.assays.seller_fraction)),
+            ("buyer", Some(s.assays.buyer_fraction)),
+            ("umpire", s.assays.umpire_fraction),
+        ] {
+            let Some(fraction) = fraction else { continue };
+            let assay_t = contained(fraction)?;
+            let difference_t = settled_t.checked_sub(assay_t).map_err(arithmetic)?;
+            let fraction = fmt_exact(fraction);
+            let assay_t = fmt_exact(assay_t);
+            let difference_t = fmt_exact(difference_t);
+            comparisons.push(format!(r#"{{"basis":"{basis}","cu_fraction":"{fraction}","contained_cu_t":"{assay_t}","settlement_minus_assay_cu_t":"{difference_t}"}}"#));
+            let _ = writeln!(
+                report.markdown,
+                "| {basis} | {fraction} | {assay_t} | {difference_t} |"
+            );
+        }
+        let physical = s.stamp.physical_valid_time();
+        report.rows_json.push(format!(
+            r#"{{"lot_id":{},"source_row_index":{},"source_sha256":"{}","source_cas_root":"{cas}","physical_start_ns":{},"physical_end_ns":{},"collection_ns":{},"availability_ns":{},"wet_t":"{}","moisture_fraction":"{}","dry_t":"{}","settlement_cu_fraction":"{}","settled_cu_t":"{}","assays":[{}]}}"#,
+            quoted(&s.lot), row.row_index, imp.source_sha256, physical.start_ns, physical.end_ns,
+            s.stamp.collection_time(), s.stamp.availability_time(), fmt_exact(s.wet_tonnes),
+            fmt_exact(s.moisture_fraction), fmt_exact(s.dry_tonnes), fmt_exact(s.settlement_fraction),
+            fmt_exact(settled_t), comparisons.join(","),
+        ));
+    }
+    Ok(report)
 }
 
 fn parse_feed_tags(imp: &RecoveryLedImportFile) -> Result<Vec<FeedTag>, Refusal> {
@@ -559,6 +612,7 @@ fn render_markdown(
     files: &[RecoveryLedImportFile],
     verdicts: &[MonthParityVerdict],
     counts: [usize; 5],
+    shipments: &ShipmentReport,
 ) -> String {
     let mut md = format!(
         "# Plant metallurgical balance import and parity\n\nTable digest: `{digest}`\n\nRecords validated: {} month(s), {} sampler(s), {} assay(s), {} shipment(s), {} feed tag(s).\n\n",
@@ -602,6 +656,7 @@ fn render_markdown(
             worksheet_input::markdown_cell(&detail)
         );
     }
+    md.push_str(&shipments.markdown);
     let _ = writeln!(md, "\n{MET_IMPORT_PARITY_NO_CLAIM}");
     md
 }
@@ -636,9 +691,11 @@ pub(super) fn execute(args: &Args, root: &Path) -> Envelope {
             counts[2] = parse_assays(&f)?.len();
             files.push(f);
         }
+        let mut shipments = ShipmentReport::default();
         if let Some(p) = &args.shipment {
             let f = import_one(&cas, root, p, RecoveryLedFamily::Shipment, policy)?;
-            counts[3] = parse_shipments(&f)?.len();
+            shipments = reconcile_shipments(&f)?;
+            counts[3] = shipments.rows_json.len();
             files.push(f);
         }
         if let Some(p) = &args.feed_tag {
@@ -665,13 +722,14 @@ pub(super) fn execute(args: &Args, root: &Path) -> Envelope {
             .collect::<Vec<_>>()
             .join(",");
         let payload = format!(
-            "{{\"schema\":\"fmine.plant-met-import.v1\",\"table_digest\":{},\"files\":[{files_json}],\"record_counts\":{{\"months\":{},\"samplers\":{},\"assays\":{},\"shipments\":{},\"feed_tags\":{}}},\"months\":[{months_json}],\"verdict_details\":[{details_json}],\"no_claim\":{}}}",
+            "{{\"schema\":\"fmine.plant-met-import.v1\",\"table_digest\":{},\"files\":[{files_json}],\"record_counts\":{{\"months\":{},\"samplers\":{},\"assays\":{},\"shipments\":{},\"feed_tags\":{}}},\"months\":[{months_json}],\"verdict_details\":[{details_json}],\"shipment_settlements\":[{}],\"no_claim\":{}}}",
             quoted(&digest_hex),
             counts[0],
             counts[1],
             counts[2],
             counts[3],
             counts[4],
+            shipments.rows_json.join(","),
             quoted(MET_IMPORT_PARITY_NO_CLAIM)
         );
         let mut envelope = Envelope::ok(VERB, payload, vec![]);
@@ -680,6 +738,7 @@ pub(super) fn execute(args: &Args, root: &Path) -> Envelope {
             &files,
             &table.verdicts,
             counts,
+            &shipments,
         ));
         Ok(envelope)
     };
