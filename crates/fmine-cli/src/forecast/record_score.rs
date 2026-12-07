@@ -495,6 +495,36 @@ fn scores_markdown(
             value(target.forecast_minus_issuer_guidance),
             value(target.forecast_minus_run_rate_persistence),
         );
+        out.push_str("\nEach baseline below uses all live sites with both scores for that baseline. Site counts compare the forecast interval score with the baseline score.\n\n| Baseline | Matched / live | Mean forecast minus baseline | Lower | Equal | Higher |\n|---|---:|---:|---:|---:|---:|\n");
+        for comparison in &target.observed_comparisons {
+            let _ = write!(
+                out,
+                "| {} | {} / {} | ",
+                markdown_text(comparison.baseline),
+                comparison.members.len(),
+                target.n_live
+            );
+            match &comparison.scores {
+                Ok(scores) => {
+                    let _ = writeln!(
+                        out,
+                        "{} | {} | {} | {} |",
+                        value(scores.mean_forecast_minus_baseline),
+                        scores.forecast_lower,
+                        scores.equal,
+                        scores.forecast_higher
+                    );
+                }
+                Err(error) => {
+                    let _ = writeln!(
+                        out,
+                        "Refused ({}) | — | — | — |",
+                        markdown_text(&error.to_string())
+                    );
+                }
+            }
+        }
+        out.push('\n');
         for method in &target.methods {
             let _ = writeln!(
                 out,

@@ -282,6 +282,73 @@ pub struct ComparisonCompletion {
     pub arithmetic_refusal: Option<String>,
 }
 
+/// Forecast and comparator losses on the sites with both scores for this baseline alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObservedComparison {
+    pub baseline: &'static str,
+    pub members: Vec<String>,
+    pub scores: Result<ObservedLosses>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObservedLosses {
+    pub mean_forecast_minus_baseline: Option<Rat>,
+    pub forecast_lower: usize,
+    pub equal: usize,
+    pub forecast_higher: usize,
+}
+
+fn observed_difference(
+    member: &MemberScore,
+    actual: Rat,
+    baseline: (Rat, Rat),
+    alpha: Rat,
+) -> Result<Rat> {
+    let forecast = member
+        .interval_score
+        .ok_or_else(|| AssessmentError("resolved forecast has no interval score".into()))?;
+    let benchmark = exact(interval_score(baseline.0, baseline.1, alpha, actual))?;
+    exact(forecast.checked_sub(benchmark))
+}
+
+fn observed_comparison<'a>(
+    baseline: &'static str,
+    alpha: Rat,
+    rows: impl IntoIterator<Item = (&'a MemberScore, Option<(Rat, Rat)>)>,
+) -> ObservedComparison {
+    let matched: Vec<_> = rows
+        .into_iter()
+        .filter_map(|(member, interval)| Some((member, member.outcome?, interval?)))
+        .collect();
+    let scores = (|| {
+        let mut sum = Rat::from_integer(0);
+        let (mut forecast_lower, mut equal, mut forecast_higher) = (0, 0, 0);
+        for &(member, actual, interval) in &matched {
+            let difference = observed_difference(member, actual, interval, alpha)?;
+            match difference.num().cmp(&0) {
+                std::cmp::Ordering::Less => forecast_lower += 1,
+                std::cmp::Ordering::Equal => equal += 1,
+                std::cmp::Ordering::Greater => forecast_higher += 1,
+            }
+            sum = exact(sum.checked_add(difference))?;
+        }
+        Ok(ObservedLosses {
+            mean_forecast_minus_baseline: mean(sum, matched.len())?,
+            forecast_lower,
+            equal,
+            forecast_higher,
+        })
+    })();
+    ObservedComparison {
+        baseline,
+        members: matched
+            .iter()
+            .map(|(member, _, _)| member.site.clone())
+            .collect(),
+        scores,
+    }
+}
+
 /// Exact global extrema of IS(forecast, y) - IS(benchmark, y), including signed and point intervals.
 /// The difference is continuous and piecewise linear, with knots at the four endpoints. When alpha is
 /// shared, the coefficients of y cancel in both tails, so extrema occur at those knots. Different alpha
@@ -348,11 +415,7 @@ fn completion<'a>(
                 baseline.ok_or_else(|| AssessmentError("missing comparator".into()))?;
             let (lo, hi) = match member.outcome {
                 Some(actual) => {
-                    let forecast_loss = member.interval_score.ok_or_else(|| {
-                        AssessmentError("resolved forecast has no interval score".into())
-                    })?;
-                    let baseline_loss = exact(interval_score(b_lo, b_hi, alpha, actual))?;
-                    let difference = exact(forecast_loss.checked_sub(baseline_loss))?;
+                    let difference = observed_difference(member, actual, (b_lo, b_hi), alpha)?;
                     (difference, difference)
                 }
                 None => interval_score_difference_bounds(
@@ -385,6 +448,7 @@ pub struct TargetComparison {
     pub target: String,
     pub n_frozen: usize,
     pub common_members: Vec<String>,
+    pub observed_comparisons: Vec<ObservedComparison>,
     pub exclusions: Vec<ComparisonExclusion>,
     pub mean_forecast_score: Option<Rat>,
     pub mean_issuer_guidance_score: Option<Rat>,
@@ -519,6 +583,22 @@ fn compare_assessment(
             target: target.target.clone(),
             n_frozen: target.n_frozen,
             common_members,
+            observed_comparisons: vec![
+                observed_comparison(
+                    "issuer_guidance",
+                    rules.alpha,
+                    completion_rows
+                        .iter()
+                        .map(|(member, _, benchmark)| (*member, benchmark.issuer_guidance)),
+                ),
+                observed_comparison(
+                    "run_rate_persistence",
+                    rules.alpha,
+                    completion_rows
+                        .iter()
+                        .map(|(member, _, benchmark)| (*member, benchmark.run_rate_persistence)),
+                ),
+            ],
             exclusions,
             mean_forecast_score: mean(forecast_sum, common_count)?,
             mean_issuer_guidance_score: mean(guidance_sum, common_count)?,
@@ -573,6 +653,38 @@ mod tests {
             })
             .collect();
         (r, f, y)
+    }
+
+    #[test]
+    fn a_refused_single_baseline_keeps_members_and_other_baseline_scores() {
+        let (rules, forecasts, outcomes) = data();
+        // Disjoint cohorts: one unrepresentable issuer loss cannot erase the persistence pair.
+        let huge = Rat::from_integer(i128::MAX);
+        let benchmarks = forecasts
+            .iter()
+            .enumerate()
+            .map(|(index, row)| BenchmarkRow {
+                site: row.site.clone(),
+                target: row.target.clone(),
+                issuer_guidance: (index == 0).then_some((huge, huge)),
+                run_rate_persistence: (index == 1).then_some((row.lo, row.hi)),
+            })
+            .collect::<Vec<_>>();
+        let comparisons = compare(&rules, &forecasts, &outcomes, &benchmarks).unwrap();
+        let target = &comparisons[0];
+        assert!(target.common_members.is_empty());
+        let [guidance, persistence] = target.observed_comparisons.as_slice() else {
+            panic!("two baselines")
+        };
+        assert_eq!(guidance.members, [forecasts[0].site.as_str()]);
+        assert!(guidance.scores.is_err());
+        assert!(
+            guidance
+                .to_json()
+                .contains("\"scores\":null,\"arithmetic_refusal\":\"")
+        );
+        assert_eq!(persistence.members, [forecasts[1].site.as_str()]);
+        assert_eq!(persistence.scores.as_ref().unwrap().equal, 1);
     }
 
     #[test]

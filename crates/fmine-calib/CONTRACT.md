@@ -713,7 +713,10 @@ Enforces pre-registration of forecasts prior to outcome observation (`INV-008`) 
   paired means and forecast-minus-baseline differences reuse `record::scoring::compare`'s common calculation;
   both full-live-cohort loss-difference completion objects are retained in the typed target summary and JSON,
   including pending/missing names and local arithmetic refusal, independently of the common-set means.
-  negative differences favor the forecast loss without a skill claim. Calibration remains `Descriptive` or,
+  For each registered baseline, `observed_comparisons` names the live sites with both scores, gives their exact
+  mean forecast-minus-baseline loss and counts lower, equal and higher forecast losses. An empty match has no
+  mean. Arithmetic refusal keeps the matched names and suppresses that baseline's observed statistics.
+  Negative differences favor the forecast loss without a skill claim. Calibration remains `Descriptive` or,
   without resolved live outcomes, `Unscored`,
   even if the record's sample threshold is exceeded.
   `RecordAssessment::to_json()` emits `fmine.forecast-record.scores.v1`, preserving rational numerator and

@@ -481,8 +481,14 @@ fn comparison_json(target: &TargetComparison, status: &str, errors: &[String]) -
         "{{\"site\":{},\"missing_actual\":{},\"missing_issuer_guidance\":{},\"missing_run_rate_persistence\":{}}}",
         js(&row.site), row.missing_actual, row.missing_issuer_guidance, row.missing_run_rate_persistence,
     )).collect::<Vec<_>>().join(",");
+    let observed = target
+        .observed_comparisons
+        .iter()
+        .map(|row| row.to_json())
+        .collect::<Vec<_>>()
+        .join(",");
     format!(
-        "{{\"target\":{},\"status\":{},\"errors\":{},\"n_frozen\":{},\"n_common\":{},\"common_members\":{},\"exclusions\":[{}],\"mean_forecast_score\":{},\"mean_issuer_guidance_score\":{},\"mean_run_rate_persistence_score\":{},\"forecast_minus_issuer_guidance\":{},\"forecast_minus_run_rate_persistence\":{},\"issuer_guidance_completion\":{},\"run_rate_persistence_completion\":{}}}",
+        "{{\"target\":{},\"status\":{},\"errors\":{},\"n_frozen\":{},\"n_common\":{},\"common_members\":{},\"exclusions\":[{}],\"observed_comparisons\":[{observed}],\"mean_forecast_score\":{},\"mean_issuer_guidance_score\":{},\"mean_run_rate_persistence_score\":{},\"forecast_minus_issuer_guidance\":{},\"forecast_minus_run_rate_persistence\":{},\"issuer_guidance_completion\":{},\"run_rate_persistence_completion\":{}}}",
         js(&target.target),
         js(status),
         names(errors),
@@ -542,6 +548,7 @@ fn comparisons(loaded: &Loaded, outcomes: &[OutcomeRow], rows: &[BenchmarkRow]) 
                         target: target.id.clone(),
                         n_frozen: 0,
                         common_members: Vec::new(),
+                        observed_comparisons: Vec::new(),
                         exclusions: Vec::new(),
                         mean_forecast_score: None,
                         mean_issuer_guidance_score: None,
@@ -1440,6 +1447,16 @@ mod tests {
                 "\"kind\":\"arithmetic_completion_bounds\",",
                 "\"status\":\"bounded\""
             )),
+            "{report}"
+        );
+        assert!(
+            report.contains(
+                "\"baseline\":\"issuer_guidance\",\"n_matched\":1,\"members\":[\"Example Mine\"]"
+            ),
+            "{report}"
+        );
+        assert!(
+            report.contains("\"baseline\":\"run_rate_persistence\",\"n_matched\":0,\"members\":[]"),
             "{report}"
         );
         assert_eq!(

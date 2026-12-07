@@ -947,6 +947,18 @@ fn frozen_record_cli_scores_real_local_timestamps_and_keeps_every_named_site() {
     }
     let (markdown, exit) = run(&root, AS_OF, "tsa/ca.pem", "markdown");
     assert_eq!(exit, 0, "{markdown}");
+    assert!(
+        markdown.contains("| run rate persistence | 1 / 2 | -50 | 1 | 0 | 0 |"),
+        "{markdown}"
+    );
+    assert!(
+        json.contains(concat!(
+            "\"baseline\":\"run_rate_persistence\",\"n_matched\":1,\"members\":[\"Site A\"],",
+            "\"scores\":{\"mean_forecast_minus_baseline\":{\"num\":\"-50\",\"den\":\"1\"},",
+            "\"forecast_lower\":1,\"equal\":0,\"forecast_higher\":0}"
+        )),
+        "{json}"
+    );
     assert!(markdown.contains("Frozen forecast record assessment"));
     assert!(markdown.contains("Site B") && markdown.contains("Site C"));
     for meaning in [

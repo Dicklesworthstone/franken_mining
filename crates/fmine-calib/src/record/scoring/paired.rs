@@ -11,7 +11,7 @@ use std::fmt::{Display, Write as _};
 use fmine_evidence::{Refusal, RefusalCode};
 use fmine_numerics::exact_feas::Interval;
 
-use super::ComparisonCompletion;
+use super::{ComparisonCompletion, ObservedComparison};
 use crate::CalibrationFlag;
 use crate::guidance_scores::{clopper_pearson_exact, optional_rat, rat_json};
 use crate::record::{BaselineKind, ForecastRow, Rat, RecordRules, RulesSite, SiteStatus, Target};
@@ -111,6 +111,7 @@ pub struct TargetSummary {
     pub n_resolved: usize,
     pub n_unresolved: usize,
     pub n_paired: usize,
+    pub observed_comparisons: Vec<ObservedComparison>,
     /// Differences on the common comparison set; negative values favor the forecast loss.
     pub forecast_minus_issuer_guidance: Option<Rat>,
     pub forecast_minus_run_rate_persistence: Option<Rat>,
@@ -573,6 +574,7 @@ pub fn assess(
             n_resolved: model.n_scored,
             n_unresolved: model.n_unresolved,
             n_paired,
+            observed_comparisons: comparison.observed_comparisons.clone(),
             forecast_minus_issuer_guidance: comparison.forecast_minus_issuer_guidance,
             forecast_minus_run_rate_persistence: comparison.forecast_minus_run_rate_persistence,
             issuer_guidance_completion: comparison.issuer_guidance_completion.clone(),
@@ -766,6 +768,37 @@ fn completion_json(value: &ComparisonCompletion, n_live: usize) -> String {
     )
 }
 
+impl ObservedComparison {
+    /// Shared additive JSON object for both public forecast scoring entry points.
+    #[must_use]
+    pub fn to_json(&self) -> String {
+        let members = self
+            .members
+            .iter()
+            .map(|site| quote(site))
+            .collect::<Vec<_>>()
+            .join(",");
+        let (scores, refusal) = match &self.scores {
+            Ok(scores) => (
+                format!(
+                    "{{\"mean_forecast_minus_baseline\":{},\"forecast_lower\":{},\"equal\":{},\"forecast_higher\":{}}}",
+                    optional_rat(scores.mean_forecast_minus_baseline),
+                    scores.forecast_lower,
+                    scores.equal,
+                    scores.forecast_higher
+                ),
+                "null".into(),
+            ),
+            Err(error) => ("null".into(), quote(&error.to_string())),
+        };
+        format!(
+            "{{\"baseline\":{},\"n_matched\":{},\"members\":[{members}],\"scores\":{scores},\"arithmetic_refusal\":{refusal}}}",
+            quote(self.baseline),
+            self.members.len()
+        )
+    }
+}
+
 impl RecordAssessment {
     /// Deterministic exact JSON. The enclosing adapter binds it to the frozen record and source citations.
     #[must_use]
@@ -785,7 +818,8 @@ impl RecordAssessment {
                 quote(&m.method), m.n_available, m.n_scored, m.n_unscored, m.n_inside, optional_rat(m.mean_interval_score),
                 optional_rat(m.observed_coverage), optional_interval(m.whole_cohort_coverage), optional_interval(m.iid_reference_interval),
                 interval_json(m.effective_n), optional_rat(m.paired_mean_interval_score))).collect::<Vec<_>>().join(",");
-            format!("{{\"target\":{},\"n_members\":{},\"n_live\":{},\"n_not_published\":{},\"n_resolved\":{},\"n_unresolved\":{},\"n_paired\":{},\"forecast_minus_issuer_guidance\":{},\"forecast_minus_run_rate_persistence\":{},\"issuer_guidance_completion\":{},\"run_rate_persistence_completion\":{},\"methods\":[{methods}]}}",
+            let observed = t.observed_comparisons.iter().map(ObservedComparison::to_json).collect::<Vec<_>>().join(",");
+            format!("{{\"target\":{},\"n_members\":{},\"n_live\":{},\"n_not_published\":{},\"n_resolved\":{},\"n_unresolved\":{},\"n_paired\":{},\"forecast_minus_issuer_guidance\":{},\"forecast_minus_run_rate_persistence\":{},\"issuer_guidance_completion\":{},\"run_rate_persistence_completion\":{},\"observed_comparisons\":[{observed}],\"methods\":[{methods}]}}",
                 quote(&t.target), t.n_members, t.n_live, t.n_not_published, t.n_resolved, t.n_unresolved, t.n_paired,
                 optional_rat(t.forecast_minus_issuer_guidance), optional_rat(t.forecast_minus_run_rate_persistence),
                 completion_json(&t.issuer_guidance_completion, t.n_live), completion_json(&t.run_rate_persistence_completion, t.n_live))
@@ -1099,6 +1133,64 @@ mod tests {
         assert!(json.contains("\"forecast_minus_issuer_guidance\":{\"num\":\"20\",\"den\":\"1\"}"));
         assert!(json.contains("\"coverage_denominator\":\"frozen_live_members\""));
         assert!(json.contains("guidance not available"));
+    }
+
+    #[test]
+    fn baseline_specific_pairs_keep_partial_evidence_and_use_their_own_denominator() {
+        let (rules, forecasts, mut outcomes, mut baselines) = fixture();
+        let report = assess(&rules, &forecasts, &outcomes, &baselines).unwrap();
+        let target = &report.targets[0];
+        let [guidance, persistence] = target.observed_comparisons.as_slice() else {
+            panic!("two frozen baselines")
+        };
+        assert_eq!(guidance.members, ["A"]);
+        assert_eq!(
+            guidance
+                .scores
+                .as_ref()
+                .unwrap()
+                .mean_forecast_minus_baseline,
+            Some(i(20))
+        );
+        assert_eq!(persistence.members, ["A", "B"]);
+        let scores = persistence.scores.as_ref().unwrap();
+        assert_eq!(scores.mean_forecast_minus_baseline, Some(i(12))); // (26 - 2) / 2
+        assert_eq!(
+            (scores.forecast_lower, scores.equal, scores.forecast_higher),
+            (1, 0, 1)
+        );
+        assert_eq!(target.n_paired, 1);
+        assert!(persistence.to_json().contains("\"members\":[\"A\",\"B\"]"));
+
+        // No all-method observations: B still has a persistence pair, now with identical scores.
+        outcomes[0].value = unavailable("under review");
+        baselines
+            .iter_mut()
+            .find(|row| row.site == "B" && row.baseline == "run_rate_persistence")
+            .unwrap()
+            .value = interval(20, 24);
+        let report = assess(&rules, &forecasts, &outcomes, &baselines).unwrap();
+        let target = &report.targets[0];
+        assert_eq!(target.n_paired, 0);
+        assert!(target.forecast_minus_run_rate_persistence.is_none());
+        let guidance = &target.observed_comparisons[0];
+        assert!(guidance.members.is_empty());
+        assert_eq!(
+            guidance
+                .scores
+                .as_ref()
+                .unwrap()
+                .mean_forecast_minus_baseline,
+            None
+        );
+        let persistence = &target.observed_comparisons[1];
+        assert_eq!(persistence.members, ["B"]);
+        let scores = persistence.scores.as_ref().unwrap();
+        assert_eq!(scores.mean_forecast_minus_baseline, Some(ZERO));
+        assert_eq!(
+            (scores.forecast_lower, scores.equal, scores.forecast_higher),
+            (0, 1, 0)
+        );
     }
 
     #[test]
