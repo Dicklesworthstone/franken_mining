@@ -133,9 +133,7 @@ impl GradeUnit {
             Self::GramsPerTonne => ExactQty::new(1, 1_000_000),
         }
         .map_err(|e| Refusal::new(RefusalCode::NumericalCertificateFailed207, e.to_string()))?;
-        let frac = value
-            .checked_mul(scale)
-            .map_err(|e| Refusal::new(RefusalCode::NumericalCertificateFailed207, e.to_string()))?;
+        let frac = exact_mul(value, scale)?;
         if frac.num() > frac.den() {
             return Err(Refusal::new(
                 RefusalCode::OutsidePhysicalDomain109,
@@ -175,11 +173,7 @@ impl TonneUnit {
         }
         match self {
             Self::Tonnes => Ok(value),
-            Self::Kilotonnes => value
-                .checked_mul(ExactQty::from_integer(1_000))
-                .map_err(|e| {
-                    Refusal::new(RefusalCode::NumericalCertificateFailed207, e.to_string())
-                }),
+            Self::Kilotonnes => exact_mul(value, ExactQty::from_integer(1_000)),
         }
     }
 }
@@ -293,14 +287,8 @@ impl PrintedRecovery {
             })?;
         let half_ulp = ExactQty::new(1, scale)
             .map_err(|e| Refusal::new(RefusalCode::NumericalCertificateFailed207, e.to_string()))?;
-        let lo = self
-            .value_pct
-            .checked_sub(half_ulp)
-            .map_err(|e| Refusal::new(RefusalCode::NumericalCertificateFailed207, e.to_string()))?;
-        let hi = self
-            .value_pct
-            .checked_add(half_ulp)
-            .map_err(|e| Refusal::new(RefusalCode::NumericalCertificateFailed207, e.to_string()))?;
+        let lo = exact_sub(self.value_pct, half_ulp)?;
+        let hi = exact_add(self.value_pct, half_ulp)?;
         Ok((lo, hi))
     }
 }
@@ -417,12 +405,8 @@ pub fn dry_tonnes_from_wet_and_moisture(
             ),
         ));
     }
-    let dry_factor = ExactQty::from_integer(1)
-        .checked_sub(moisture_fraction)
-        .map_err(|e| Refusal::new(RefusalCode::NumericalCertificateFailed207, e.to_string()))?;
-    wet_tonnes
-        .checked_mul(dry_factor)
-        .map_err(|e| Refusal::new(RefusalCode::NumericalCertificateFailed207, e.to_string()))
+    let dry_factor = exact_sub(ExactQty::from_integer(1), moisture_fraction)?;
+    exact_mul(wet_tonnes, dry_factor)
 }
 
 /// Validates a [`Shipment`] record's exact wet-to-dry mass conservation (`FMINE-REF-101` on mismatch)
@@ -471,10 +455,7 @@ pub fn validate_feed_tag(tag: &FeedTag) -> Result<(), Refusal> {
             format!("feed tag '{}' has negative fraction", tag.period_or_lot),
         ));
     }
-    let sum = tag
-        .fresh_fraction
-        .checked_add(tag.transitional_fraction)
-        .map_err(|e| Refusal::new(RefusalCode::NumericalCertificateFailed207, e.to_string()))?;
+    let sum = exact_add(tag.fresh_fraction, tag.transitional_fraction)?;
     if sum.num() > sum.den() {
         return Err(Refusal::new(
             RefusalCode::Conservation101,
