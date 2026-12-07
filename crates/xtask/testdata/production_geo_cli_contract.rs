@@ -561,3 +561,128 @@ fn filing_geo_parser_refuses_ambiguous_modes_duplicates_and_invalid_selectors() 
         assert_eq!(invoke(&command, &fixture.root).0.exit_code, 2);
     }
 }
+
+#[test]
+fn filing_geo_rounding_is_explicit_and_preserves_the_point_report_through_the_binary() {
+    let fixture = FilingFixture::new("synthetic", true);
+    let point = fixture.run();
+    assert_eq!(point.exit_code, 0, "{}", point.to_json());
+    assert!(!point.payload_json.contains("rounding_policy"));
+    let point_report = point
+        .payload_json
+        .split_once(",\"report\":")
+        .unwrap()
+        .1
+        .strip_suffix('}')
+        .unwrap();
+    let mut command = fixture.command();
+    command.extend(args(&["--rounding", "closed-half-step"]));
+    let output = invoke(&command, &fixture.root).0;
+    assert_eq!(output.exit_code, 0, "{}", output.to_json());
+    assert!(
+        output
+            .payload_json
+            .contains("\"schema\":\"fmine.production-geo.filing.v2\"")
+    );
+    assert!(
+        output
+            .payload_json
+            .contains("\"rounding_policy\":\"closed_half_step\"")
+    );
+    assert!(
+        output
+            .payload_json
+            .contains(&format!("\"filing_report\":{point_report}"))
+    );
+    assert!(output.payload_json.contains(
+        "\"difference_from_reference_oz\":{\"lo\":\"0\",\"hi\":\"0\",\"endpoints\":\"closed\"}"
+    ));
+    assert_ne!(
+        string_field(&point.payload_json, "digest"),
+        string_field(&output.payload_json, "digest")
+    );
+    let json = output.to_json();
+    assert_eq!(json, invoke(&command, &fixture.root).0.to_json());
+    for (format, expected) in [
+        ("json", json),
+        ("markdown", output.rendered_markdown.unwrap()),
+    ] {
+        let result = Command::new(binary())
+            .args(&command)
+            .args(["--format", format, "--workspace"])
+            .arg(&fixture.root)
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(0), "{:?}", result.stderr);
+        assert_eq!(
+            String::from_utf8(result.stdout).unwrap(),
+            format!("{expected}\n")
+        );
+    }
+    fs::write(fixture.root.join("docs").join(FILING), b"altered").unwrap();
+    assert_filing_refusal(invoke(&command, &fixture.root).0, "FMINE-REF-505");
+}
+
+#[test]
+fn filing_geo_rounding_reaches_the_exact_shared_quantity_known_answer() {
+    let fixture = FilingFixture::new("synthetic", true);
+    let mut rows = filing_rows();
+    rows.retain(|row| row.quantity != "geo_example_gold_produced");
+    for row in &mut rows {
+        row.basis = row.basis.replace("metals=gold,copper", "metals=copper");
+        let (token, unit) = match row.quantity.as_str() {
+            "geo_example_copper_produced" => ("10", "lb"),
+            "geo_example_reference_gold_price" => ("2", "USD/oz"),
+            "geo_example_reference_copper_price" => ("1", "USD/lb"),
+            "geo_example_comparison_gold_price" => ("4", "USD/oz"),
+            "geo_example_comparison_copper_price" => ("3", "USD/lb"),
+            _ => unreachable!(),
+        };
+        row.token = token.into();
+        row.unit = unit.into();
+    }
+    fixture.write_readings(&rows);
+    let mut command = fixture.command();
+    command.extend(args(&["--rounding", "closed-half-step"]));
+    let output = invoke(&command, &fixture.root).0;
+    assert_eq!(output.exit_code, 0, "{}", output.to_json());
+    for expected in [
+        "\"total_geo_oz\":{\"lo\":\"19/10\",\"hi\":\"21/2\",\"endpoints\":\"closed\"}",
+        "\"total_geo_oz\":{\"lo\":\"95/18\",\"hi\":\"21/2\",\"endpoints\":\"closed\"}",
+        "\"difference_from_reference_oz\":{\"lo\":\"-14/3\",\"hi\":\"42/5\",\"endpoints\":\"closed\"}",
+    ] {
+        assert!(
+            output.payload_json.contains(expected),
+            "{expected}: {}",
+            output.to_json()
+        );
+    }
+}
+
+#[test]
+fn filing_geo_rounding_rejects_unknown_duplicate_and_worksheet_policies() {
+    let fixture = FilingFixture::new("synthetic", true);
+    for extra in [
+        vec!["--rounding", "nearest"],
+        vec!["--rounding"],
+        vec![
+            "--rounding",
+            "closed-half-step",
+            "--rounding",
+            "closed-half-step",
+        ],
+    ] {
+        let mut command = fixture.command();
+        command.extend(args(&extra));
+        assert_eq!(invoke(&command, &fixture.root).0.exit_code, 2);
+    }
+    let command = args(&[
+        "metrics",
+        "geo",
+        "--input",
+        "worksheet.toml",
+        "--rounding",
+        "closed-half-step",
+    ]);
+    assert_eq!(invoke(&command, &fixture.root).0.exit_code, 2);
+}

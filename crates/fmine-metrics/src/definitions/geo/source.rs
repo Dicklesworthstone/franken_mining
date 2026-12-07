@@ -19,6 +19,8 @@ use super::{DeckKey, GeoInput, GeoReceipt, GeoValue, Metal, PriceDeck, Scope, ba
 use crate::definitions::declared::{self, js, qty};
 use crate::guidance::{Ownership, Period};
 
+pub mod rounding;
+
 pub const SCHEMA: &str = "fmine.production-geo.filing.v1";
 pub const INTERPRETATION: &str = "Exact arithmetic on displayed point values in one registered filing, with explicit decimal unit scaling. Scope, ownership, included metals and both price policies are reader-agreed cited interpretations. Printed precision is retained, not propagated into an unrounded reconstruction. No independent population completeness, calibration or disclosure authority is established.";
 

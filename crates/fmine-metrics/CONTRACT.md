@@ -398,6 +398,17 @@ The results are descriptive arithmetic. None identifies an operational cause, fo
   filings remain issuer assertions; the synthetic issuer remains Assumed/Internal. Calculations use
   displayed points, without claiming a rounding enclosure or authentic-issuer reproduction. Direct
   known-answer, scale, mutation, chronology and domain controls are in `definitions/geo/source/tests.rs`.
+  DESIGN (BD-062): `Report::with_closed_half_step_rounding` explicitly selects a conditional
+  nearest-rounding model and returns `rounding::RoundedReport` (`fmine.production-geo.filing.v2`).
+  The original v1 report and digest remain unchanged. Printed half-step boxes, their explicit
+  nonnegative-production intersections, exact GEO bounds and signed deck-difference bounds are
+  separately digest-bound and rendered in JSON and Markdown. Gold prices cancel from gold's own
+  contribution; shared gold production cancels from deck differences. Non-gold differences retain
+  shared quantities and each deck's common gold denominator. Positive price intervals and checked
+  exact arithmetic are required. This caller-selected construction is not an issuer rounding
+  assertion, confidence interval, calibration or population-completeness finding. Inline
+  `source::rounding::tests` covers independent exact endpoints, all 512 three-metal box corners,
+  shared-gold cancellation, zero's physical intersection and overflow refusal.
 - **`cutoff::reproduce`** gives a `CutoffReport`: the exact grade at the registered inputs, its low and high over their rounding, a `CutoffState`, the solver's iterations for a grade-dependent recovery, and a metric-rounding flag. `CutoffReport::to_json` prints six places, rounded half up from the exact value.
 - **`cutoff::section`** gives `CutoffSection { issuer, json }`. The JSON holds the registry path, its SHA-256, the count in each state and every row in registry order, and says `"mode":"reference_input_arithmetic","source_verified":false,"gate_eligible":false`. `fmine-cli` carries it in an `assure public` issuer run, and in `reliance_binding`.
 - **`cutoff::source::assess`** gives a `SourceReport` of `SourceRow`s: every declaration, the source each one used and any refusal, with JSON, Markdown and a digest. `SourceRow::claims()` rebuilds the input Claims and one derived result Claim. `roll_forward::assess` carries the report as `TableReport.cutoffs`.

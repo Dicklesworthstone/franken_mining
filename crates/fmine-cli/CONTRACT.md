@@ -1101,6 +1101,13 @@ The `fmine` binary and library surface (`WP-06`, `BD-111`–`BD-117`, `BD-071`).
     filing examples remain labelled synthetic, Assumed and Internal; actual filing values remain
     issuer assertions. This mode preserves worksheet output and does not complete authentic issuer
     coverage, independent population completeness or the wider M0 gate.
+    Optional filing-only `--rounding closed-half-step` explicitly selects closed nearest-half-step
+    operand boxes. The v2 payload retains the complete v1 point report and adds exact total and signed
+    difference enclosures, original/admitted operand boxes and a separate digest. Production quantities
+    and each deck's gold denominator remain shared throughout the calculation; the reference difference
+    is exactly zero. Nonnegative production is an explicit domain intersection; unusable prices or
+    arithmetic overflow refuse. These conditional enclosures are not confidence intervals or an inferred
+    issuer rounding convention. Omitting the option preserves the v1 output.
   - `plan pit --upit <file.upit> --prec <file.prec> [--decimals N] [--round] [--list-blocks] [--candidate <file>]`
     (bd-ip99, bd-nq06, BD-250):
     reads both files as regular UTF-8 files bounded to 1 GiB each and binds their SHA-256 hashes.
