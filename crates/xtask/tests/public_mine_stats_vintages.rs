@@ -158,6 +158,48 @@ mod tests {
     }
 
     #[test]
+    fn changed_nil_reasons_are_class_changes_even_when_the_token_is_identical() {
+        let claims = [NilReason::Disposed, NilReason::Withheld, NilReason::Unknown]
+            .into_iter()
+            .enumerate()
+            .map(|(i, reason)| {
+                observation(
+                    &format!("203{i}Q1"),
+                    "A1",
+                    PublicValue::Nil { token: "0".into(), reason },
+                )
+            })
+            .collect::<Vec<_>>();
+        let report = compare_vintages(&claims);
+        assert_eq!(report.items.len(), 2);
+        for item in &report.items {
+            for diff in [&item.against_first, item.against_previous.as_ref().unwrap()] {
+                assert_eq!(diff.state, VintageState::ChangedWithoutRegisteredExplanation);
+                assert_eq!(diff.reason, Some("token"));
+                assert!(!diff.token_glyph_changed);
+            }
+        }
+        assert_eq!(report.cross_vintage.instances(), 0);
+    }
+
+    #[test]
+    fn status_change_excludes_numeric_comparison_and_retains_both_sources() {
+        let first = observation("2030Q1", "A1", number("4"));
+        let later = observation("2031Q1", "B2", PublicValue::Number {
+            stored: "4".into(),
+            displayed: Ok("4".into()),
+            under_status: Some(fmine_public::key::StatusKind::Withheld),
+        });
+        let report = compare_vintages(&[first.clone(), later.clone()]);
+        let item = &report.items[0];
+        assert_eq!(item.against_first.state, VintageState::NotComparable);
+        assert_eq!(item.against_first.reason, Some("subject_status"));
+        assert_eq!(item.first[0].locator, first.locator);
+        assert_eq!(item.current[0].locator, later.locator);
+        assert_eq!(report.cross_vintage.entries[0].exclusion, Some("subject_status"));
+    }
+
+    #[test]
     fn duplicate_release_is_conflict_and_keeps_every_assertion() {
         let mut a = observation("2030Q1", "A1", number("100"));
         let mut b = observation("2030Q1", "B1", number("101"));

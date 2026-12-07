@@ -324,20 +324,27 @@ fn compare(from: &[&KeyedCell], to: &[&KeyedCell]) -> Comparison {
             PublicValue::Number {
                 displayed: Ok(x),
                 stored: xs,
-                ..
+                under_status: x_status,
             },
             PublicValue::Number {
                 displayed: Ok(y),
                 stored: ys,
-                ..
+                under_status: y_status,
             },
-        ) => (
-            displayed_number(x, xs, &a.key.unit) == displayed_number(y, ys, &b.key.unit),
-            true,
-            false,
-        ),
-        (PublicValue::Nil { token: x, .. }, PublicValue::Nil { token: y, .. })
-        | (PublicValue::NotApplicable { token: x }, PublicValue::NotApplicable { token: y }) => {
+        ) => {
+            if x_status != y_status {
+                return Comparison::new(VintageState::NotComparable, Some("subject_status"));
+            }
+            (
+                displayed_number(x, xs, &a.key.unit) == displayed_number(y, ys, &b.key.unit),
+                true,
+                false,
+            )
+        }
+        (PublicValue::Nil { token: x, reason: a }, PublicValue::Nil { token: y, reason: b }) => {
+            (a == b, false, x != y)
+        }
+        (PublicValue::NotApplicable { token: x }, PublicValue::NotApplicable { token: y }) => {
             (true, false, x != y)
         }
         (PublicValue::Missing, PublicValue::Missing) => (true, false, false),
