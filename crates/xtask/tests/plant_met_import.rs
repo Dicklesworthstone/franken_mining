@@ -453,3 +453,104 @@ fn robot_docs_and_verb_catalog_advertise_plant_met_import() {
     assert!(out.contains("plant met-import --cas <dir> --balance <csv>"));
     assert!(out.contains("\"plant_met_import\":{"));
 }
+
+#[test]
+fn reconciled_statement_lists_candidate_results_without_identifying_the_adjustment() {
+    let tmp = TempDir::new("reconciled-evidence");
+    let cas = tmp.path().join("cas");
+    // All four statements use the same submitted masses and grades. Varying the
+    // printed precision/rate changes which candidate formula hits the interval.
+    let single_month = BALANCE_CSV.lines().take(4).collect::<Vec<_>>().join("\n");
+    for (rate, matches) in [
+        ("91.7", r#"["mass_measured"]"#),
+        ("91.9", r#"["two_product"]"#),
+        ("92", r#"["mass_measured","two_product"]"#),
+        ("85", "[]"),
+    ] {
+        let csv = single_month.replace("91.9,Unstated", &format!("{rate},Reconciled"));
+        let balance = tmp.write("balance.csv", &csv);
+        let (code, out) = run_cli(&[
+            "plant",
+            "met-import",
+            "--cas",
+            cas.to_str().unwrap(),
+            "--balance",
+            balance.to_str().unwrap(),
+            "--json",
+        ]);
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains(r#""state":"state_iv_unresolved""#), "{out}");
+        assert!(
+            out.contains(&format!(r#""matched_formulas":{matches}"#)),
+            "{out}"
+        );
+        assert!(out.contains("raw-to-reconciled adjustment log"), "{out}");
+        assert!(out.contains(r#""mass_recovery_pct":"275/3""#), "{out}");
+        assert!(
+            out.contains(
+                r#""two_product":{"status":"solved","recovery_pct":"121000/1317","mass_pull":"11/439"}"#
+            ),
+            "{out}"
+        );
+    }
+}
+
+#[test]
+fn monthly_parity_requires_common_physical_support_but_allows_later_assays() {
+    let tmp = TempDir::new("physical-support");
+    let cas = tmp.path().join("cas");
+    for (timestamp, same_support) in [
+        ("1000,2000,2100,4000", true),
+        ("1001,2000,2100,4000", false),
+        ("1000,1999,2100,4000", false),
+    ] {
+        let csv = BALANCE_CSV.replacen("1000,2000,2000,3000", timestamp, 1);
+        let balance = tmp.write("balance.csv", &csv);
+        let (code, out) = run_cli(&[
+            "plant",
+            "met-import",
+            "--cas",
+            cas.to_str().unwrap(),
+            "--balance",
+            balance.to_str().unwrap(),
+            "--json",
+        ]);
+        if same_support {
+            assert_eq!(code, 0, "{out}");
+            assert!(out.contains(r#""state":"state_ii_reconstructed""#));
+        } else {
+            assert_ne!(code, 0);
+            assert!(out.contains("FMINE-REF-102"), "{out}");
+            assert!(out.contains("Concentrate physical interval"), "{out}");
+        }
+    }
+}
+
+#[test]
+fn parity_keeps_zero_placeholders_and_refuses_unassigned_material() {
+    let tmp = TempDir::new("extra-stream");
+    let cas = tmp.path().join("cas");
+    for (dry, contained, admitted) in [("0", "0", true), ("10", "0", false), ("0", "1", false)] {
+        let csv = format!(
+            "{BALANCE_CSV}2026-01,Other,{dry},CuT,0,{contained},Measured,91.9,Unstated,1000,2000,2000,3000\n"
+        );
+        let balance = tmp.write("balance.csv", &csv);
+        let (code, out) = run_cli(&[
+            "plant",
+            "met-import",
+            "--cas",
+            cas.to_str().unwrap(),
+            "--balance",
+            balance.to_str().unwrap(),
+            "--json",
+        ]);
+        if admitted {
+            assert_eq!(code, 0, "{out}");
+            assert!(out.contains(r#""state":"state_ii_reconstructed""#));
+        } else {
+            assert_ne!(code, 0);
+            assert!(out.contains("FMINE-REF-202"), "{out}");
+            assert!(out.contains("nonzero Other stream"), "{out}");
+        }
+    }
+}

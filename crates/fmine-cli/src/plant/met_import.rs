@@ -15,7 +15,8 @@ use fmine_plant::import::{
     AssayRecord, FeedTag, GradeReading, GradeUnit, MET_IMPORT_PARITY_NO_CLAIM, MetBalanceMonth,
     MonthParityVerdict, ParityState, PrintedRecovery, RecoveryMethodLabel, RowMethod,
     SamplerRecord, Shipment, ShipmentAssays, Species, StreamRole, StreamRow, TonneUnit,
-    dry_tonnes_from_wet_and_moisture, evaluate_parity_table, validate_feed_tag, validate_shipment,
+    TwoProductResult, dry_tonnes_from_wet_and_moisture, evaluate_parity_table, validate_feed_tag,
+    validate_shipment,
 };
 use fmine_time::{QuadTemporalStamp, RecordTime, TimeEvidence, ValidTime};
 use fmine_units::ExactQty;
@@ -521,13 +522,26 @@ fn verdict_detail_json(v: &MonthParityVerdict) -> String {
             matched_formulas.iter().map(|f| f.as_str()).collect(),
         ),
     };
+    let two_product = match &v.two_product {
+        TwoProductResult::Solved {
+            recovery_pct,
+            mass_pull,
+        } => format!(
+            r#"{{"status":"solved","recovery_pct":{},"mass_pull":{}}}"#,
+            quoted(&fmt_exact(*recovery_pct)),
+            quoted(&fmt_exact(*mass_pull)),
+        ),
+        TwoProductResult::Infeasible { reason } => {
+            format!(r#"{{"status":"infeasible","reason":{}}}"#, quoted(reason))
+        }
+    };
     let matched_json = matched
         .into_iter()
         .map(quoted)
         .collect::<Vec<_>>()
         .join(",");
     format!(
-        "{{\"period\":{},\"species\":{},\"stated_raw\":{},\"state\":{},\"formula\":{},\"certificate\":{},\"closing_document\":{},\"matched_formulas\":[{matched_json}],\"source_sha256\":{},\"source_cas_root\":{}}}",
+        "{{\"period\":{},\"species\":{},\"stated_raw\":{},\"state\":{},\"formula\":{},\"certificate\":{},\"closing_document\":{},\"matched_formulas\":[{matched_json}],\"two_product\":{two_product},\"source_sha256\":{},\"source_cas_root\":{}}}",
         quoted(&v.period),
         quoted(v.species.as_str()),
         quoted(&v.stated_recovery.raw_token),
@@ -561,7 +575,7 @@ fn render_markdown(
             f.source_cas_root.to_hex()
         );
     }
-    md.push_str("\n| Period | Species | Stated | State | Mass % | Unaccounted (t) | Detail |\n|---|---|---|---|---:|---:|---|\n");
+    md.push_str("\n| Period | Species | Stated | State | Mass % | Two-product % | Unaccounted (t) | Detail |\n|---|---|---|---|---:|---:|---:|---|\n");
     for v in verdicts {
         let detail = match &v.state {
             ParityState::StateIReproduced { formula }
@@ -571,14 +585,19 @@ fn render_markdown(
                 closing_document, ..
             } => closing_document.clone(),
         };
+        let two_product = match &v.two_product {
+            TwoProductResult::Solved { recovery_pct, .. } => fmt_exact(*recovery_pct),
+            TwoProductResult::Infeasible { reason } => worksheet_input::markdown_cell(reason),
+        };
         let _ = writeln!(
             md,
-            "| {} | {} | {} | {} | {} | {} | {} |",
+            "| {} | {} | {} | {} | {} | {} | {} | {} |",
             worksheet_input::markdown_cell(&v.period),
             worksheet_input::markdown_cell(v.species.as_str()),
             worksheet_input::markdown_cell(&v.stated_recovery.raw_token),
             v.state.code(),
             fmt_exact(v.mass_measured_recovery_pct),
+            two_product,
             fmt_exact(v.mcf.unaccounted_t),
             worksheet_input::markdown_cell(&detail)
         );

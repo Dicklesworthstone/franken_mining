@@ -671,6 +671,16 @@ pub fn evaluate_month_parity(month: &MetBalanceMonth) -> Result<MonthParityVerdi
             }
         }
         if row.stream == StreamRole::Other {
+            // The two-product boundary has no direction or recovery role for this flow.
+            if row.dry_tonnes.num() != 0 || row.stated_contained_t.is_some_and(|q| q.num() != 0) {
+                return Err(Refusal::new(
+                    RefusalCode::NotObservable202,
+                    format!(
+                        "period '{}' has a nonzero Other stream outside the feed/concentrate/tail balance; declare its role and balance boundary",
+                        month.period
+                    ),
+                ));
+            }
             continue;
         }
         if by_role.insert(row.stream, row).is_some() {
@@ -702,6 +712,21 @@ pub fn evaluate_month_parity(month: &MetBalanceMonth) -> Result<MonthParityVerdi
             format!("period '{}' missing Tail stream row", month.period),
         )
     })?;
+
+    for outlet in [conc, tail] {
+        if outlet.stamp.physical_valid_time() != feed.stamp.physical_valid_time() {
+            return Err(Refusal::new(
+                RefusalCode::SupportMismatch102,
+                format!(
+                    "period '{}' {:?} physical interval {:?} differs from Feed interval {:?}",
+                    month.period,
+                    outlet.stream,
+                    outlet.stamp.physical_valid_time(),
+                    feed.stamp.physical_valid_time()
+                ),
+            ));
+        }
+    }
 
     let f_grade = extract_species_mass_fraction(feed, &month.species, &month.period)?;
     let c_grade = extract_species_mass_fraction(conc, &month.species, &month.period)?;
@@ -834,31 +859,21 @@ pub fn evaluate_month_parity(month: &MetBalanceMonth) -> Result<MonthParityVerdi
                     }
                 }
             }
-            (_, RecoveryMethodLabel::Reconciled) => match (mass_hits, tp_hits) {
-                (true, false) => ParityState::StateIReproduced {
-                    formula: RecoveryFormula::MassMeasured,
-                },
-                (false, true) => ParityState::StateIReproduced {
-                    formula: RecoveryFormula::TwoProduct,
-                },
-                (true, true) => ParityState::StateIvUnresolved {
-                    matched_formulas: vec![
-                        RecoveryFormula::MassMeasured,
-                        RecoveryFormula::TwoProduct,
-                    ],
-                    closing_document: "Site reconciled metallurgical balance workbook and raw-to-reconciled adjustment log (both formulas match on printed rounding interval)".to_string(),
-                },
-                (false, false) => ParityState::StateIiiDiscrepancy {
-                    certificate: format!(
-                        "CERT-MET-RECONCILED-MISMATCH: period='{}' neither mass ({}%) nor two-product matches reconciled statement [{}, {}]%",
-                        month.period,
-                        fmt_qty(mass_rec_pct),
-                        fmt_qty(interval.0),
-                        fmt_qty(interval.1)
-                    ),
+            (_, RecoveryMethodLabel::Reconciled) => {
+                // The adjustment ledger and its algorithm are absent from this dialect.
+                // A matching candidate is evidence about the printed rate only.
+                let mut matched_formulas = Vec::new();
+                if mass_hits {
+                    matched_formulas.push(RecoveryFormula::MassMeasured);
+                }
+                if tp_hits {
+                    matched_formulas.push(RecoveryFormula::TwoProduct);
+                }
+                ParityState::StateIvUnresolved {
+                    matched_formulas,
                     closing_document: "Site reconciled metallurgical balance workbook and raw-to-reconciled adjustment log".to_string(),
-                },
-            },
+                }
+            }
             (_, RecoveryMethodLabel::Unstated) => match (mass_hits, tp_hits) {
                 (true, false) => ParityState::StateIiReconstructed {
                     formula: RecoveryFormula::MassMeasured,
