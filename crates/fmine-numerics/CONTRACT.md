@@ -174,7 +174,8 @@ Not applicable: no Claims are emitted. A caller that wraps a result in a Claim d
 - **`sparse`.** A solve's accuracy is what the residual known answers and the dense comparisons show, within the tolerances in their tests. There is no cross-host bitwise guarantee.
 - **`exact_feas` caps.**
   - 256 cells per component (`MAX_VARIABLES`) and 10⁴ pivots per run (`MAX_PIVOTS`).
-  - Blame searches exhaustively only up to 20 cells (`MAX_EXHAUSTIVE_CELLS`), within `MAX_BLAME_RUNS`.
+  - Blame searches single-cell corrections at any supported component size within `MAX_BLAME_RUNS`.
+    Larger subsets are searched exhaustively for components up to `MAX_EXHAUSTIVE_CELLS` (20).
   - Discovery scores footings only up to `MAX_K` = 20 terms, and 2 to `MAX_DOCUMENTS` = 4 documents.
   Past a cap the answer is `Indeterminate`, or the footing is not scored.
 - **The certificate checker shares the linearisation.** A fault in the linearisation would pass the checker. The AISC oracle tests in `crates/xtask/tests/public_exact_feas_oracle.rs`, which run in CI, are what catch it.

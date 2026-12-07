@@ -2627,7 +2627,7 @@ fn checked_run(
     }
 }
 
-/// Above this many cells, a component's correction search is greedy and labelled `InclusionMinimalOnly` (S3).
+/// Maximum component size for exhaustive correction sets of size greater than one (S3).
 pub const MAX_EXHAUSTIVE_CELLS: usize = 20;
 /// Checked runs one component's blame may spend before the exhaustive search gives way to the greedy one.
 pub const MAX_BLAME_RUNS: usize = 10_000;
@@ -2688,10 +2688,10 @@ pub struct ComponentBlame {
 ///
 /// Identities are hard; printed values are soft, and "disregarding" a cell drops its box and any printed footing
 /// over it. Conflict sets come from a deletion filter (disregard each cell in turn while the rest stays infeasible),
-/// run once per identity with that identity's cells last. Correction sets: with at most [`MAX_EXHAUSTIVE_CELLS`]
-/// cells, every subset by size, skipping those that miss a known conflict set, until a size restores feasibility;
-/// all sets of that size are reported, labelled `Minimum`. Otherwise, or past [`MAX_BLAME_RUNS`], one greedy
-/// hitting set made inclusion-minimal, labelled `InclusionMinimalOnly`. Every feasibility decision is a checked run.
+/// run once per identity with that identity's cells last. Search every singleton and, for components up to
+/// [`MAX_EXHAUSTIVE_CELLS`], larger subsets in size order. Skip sets that miss any known conflict set.
+/// Report `Minimum` after completing the first size with a feasible correction. After either search limit,
+/// return one greedy inclusion-minimal hitting set. Every feasibility decision is a checked run.
 pub fn blame(
     cells: &[Cell],
     identities: &[Identity],
@@ -2848,12 +2848,12 @@ impl<'a> Search<'a> {
             let set = self.filter(BTreeSet::new(), &order)?;
             self.record(set, &mut conflicts)?;
         }
-        let exhaustive = if all.len() <= exhaustive_cells {
-            self.exhaustive(&all, &conflicts)?
+        let max_size = if all.len() <= exhaustive_cells {
+            all.len()
         } else {
-            None
+            1
         };
-        let (sets, label) = match exhaustive {
+        let (sets, label) = match self.exhaustive(&all, &conflicts, max_size)? {
             Some(sets) => (sets, CorrectionLabel::Minimum),
             None => (
                 vec![self.greedy(&all, &mut conflicts)?],
@@ -2887,14 +2887,15 @@ impl<'a> Search<'a> {
         })
     }
 
-    /// Every smallest set that restores feasibility, or `None` past the run cap.
+    /// Every smallest set that restores feasibility, or `None` at the size or run limit.
     fn exhaustive(
         &mut self,
         all: &[&'a str],
         conflicts: &[ConflictSet],
+        max_size: usize,
     ) -> Result<Option<Vec<Vec<&'a str>>>, String> {
         let n = all.len();
-        for size in 1..=n {
+        for size in 1..=max_size {
             let mut found = Vec::new();
             let mut idx: Vec<usize> = (0..size).collect();
             loop {
@@ -2919,7 +2920,11 @@ impl<'a> Search<'a> {
                 return Ok(Some(found));
             }
         }
-        Err("disregarding every printed value leaves the component infeasible".to_string())
+        if max_size == n {
+            Err("disregarding every printed value leaves the component infeasible".to_string())
+        } else {
+            Ok(None)
+        }
     }
 
     /// One inclusion-minimal set that restores feasibility: hit the known conflict sets greedily, find another
@@ -4713,7 +4718,8 @@ mod tests {
             assert_eq!(found.len(), 1);
             blamed(&found[0].outcome).clone()
         };
-        let greedy = only_blame(blame(&cells, &ids, &r).expect("blames"));
+        let greedy =
+            only_blame(blame_with_caps(&cells, &ids, &r, MAX_EXHAUSTIVE_CELLS, 1).expect("blames"));
         assert_eq!(greedy.label, CorrectionLabel::InclusionMinimalOnly);
         assert_eq!(greedy.corrections.len(), 1);
         assert_eq!(greedy.corrections[0].cells, vec!["c20".to_string()]);
@@ -4738,17 +4744,26 @@ mod tests {
                 .iter()
                 .all(|c| c.cells.len() == 2 && c.cells[1] == "c20")
         );
-        // The same 21 cells searched exhaustively: the same set, now labelled minimum.
+        // Above the size cutoff, finishing the singleton search proves the same minimum.
+        let singleton = only_blame(blame(&cells, &ids, &r).expect("blames"));
+        assert_eq!(singleton.label, CorrectionLabel::Minimum);
+        assert_eq!(singleton.corrections, greedy.corrections);
         let exhaustive =
             only_blame(blame_with_caps(&cells, &ids, &r, 21, MAX_BLAME_RUNS).expect("blames"));
-        assert_eq!(exhaustive.label, CorrectionLabel::Minimum);
-        assert_eq!(exhaustive.corrections, greedy.corrections);
+        assert_eq!(exhaustive, singleton);
         // Twenty cells, but the run cap reached before the search completes: not minimum.
         let (cells, ids) = chain(20);
         let capped = only_blame(blame_with_caps(&cells, &ids, &r, 20, 1).expect("blames"));
         assert_eq!(capped.label, CorrectionLabel::InclusionMinimalOnly);
         let full = only_blame(blame(&cells, &ids, &r).expect("blames"));
         assert_eq!(full.label, CorrectionLabel::Minimum);
+        // Two outliers require a larger set and the size cap still applies.
+        let (mut cells, ids) = chain(5);
+        cells[3] = cell("c03", int(5), int(1));
+        let large =
+            only_blame(blame_with_caps(&cells, &ids, &r, 4, MAX_BLAME_RUNS).expect("blames"));
+        assert_eq!(large.label, CorrectionLabel::InclusionMinimalOnly);
+        assert!(large.corrections[0].cells.len() > 1);
     }
 
     /// Disregarding a cell of a component-sum footing drops the whole printed footing (the cell's printed value is
@@ -4798,6 +4813,14 @@ mod tests {
             )]
         );
         assert_eq!(b.corrections[0].implied[0].1, Err(ImpliedError::Unbounded));
+        let found = blame_with_caps(&cells, &ids, &r, 2, MAX_BLAME_RUNS).expect("blames");
+        assert_eq!(blamed(&found[0].outcome), b);
+        // One successful candidate at the run cap leaves other singletons unchecked.
+        let partial = blame_with_caps(&cells, &ids, &r, 2, cells.len() + 2).expect("blames");
+        assert_eq!(
+            blamed(&partial[0].outcome).label,
+            CorrectionLabel::InclusionMinimalOnly
+        );
         // A feasible problem has no blame.
         let fine = vec![
             cell("l1", int(1), int(1)),
@@ -5367,8 +5390,7 @@ mod tests {
         .concat();
         let r = rules(Convention::Closed);
         let corrections = |ids: &[Identity]| {
-            let blamed: Vec<ComponentBlame> =
-                blame_with_caps(&cells, ids, &r, 32, MAX_BLAME_RUNS).expect("blames");
+            let blamed = blame(&cells, ids, &r).expect("blames");
             let [one] = blamed.as_slice() else {
                 panic!("one infeasible component: {blamed:?}")
             };

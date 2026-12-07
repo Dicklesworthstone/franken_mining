@@ -1,9 +1,174 @@
-# FACT (E144, Fourmile_Feb2026.pdf p.14): the 2025 copper net change appears in the annual balance
-# and in the cumulative net-change total. The 2025 acquisition and divestment cell is a dash.
-# DESIGN: check the annual balance with its displayed numeric movements and the sum of the six
-# annual net changes. Declare the shared 2025 observation once and retain its printed sign.
+# FACT (E144, Fourmile_Feb2026.pdf p.14): the 2019 reserves precede six rows of copper movements.
+# The acquisition and divestment entries are dashes. The bottom row prints depletion and net-change totals.
+# DESIGN (E857): check six annual balances using their displayed numeric movements and check both totals
+# against the same movements. Keep each reserve and movement on its printed basis and sign.
 schema = "fmine.table-identities.v1"
 issuer = "barrick"
+
+[[identity]]
+id = "e144_fy2020_copper_balance"
+doc = "Fourmile_Feb2026.pdf"
+family = "copper_reserve_balance"
+kind = "roll_forward"
+total = "e144_copper_reserves_2020"
+total_period = "2020"
+unit = "Mlb"
+basis = "attributable_copper"
+construction = "rounded_once"
+convention = "closed"
+
+[[term]]
+identity = "e144_fy2020_copper_balance"
+quantity = "e144_copper_reserves_2019"
+period = "2019"
+sign = 1
+role = "opening"
+
+[[term]]
+identity = "e144_fy2020_copper_balance"
+quantity = "e144_copper_depletion_2020"
+period = "2020"
+sign = 1
+role = "move"
+
+[[term]]
+identity = "e144_fy2020_copper_balance"
+quantity = "e144_copper_net_change_2020"
+period = "2020"
+sign = 1
+role = "move"
+
+[[identity]]
+id = "e144_fy2021_copper_balance"
+doc = "Fourmile_Feb2026.pdf"
+family = "copper_reserve_balance"
+kind = "roll_forward"
+total = "e144_copper_reserves_2021"
+total_period = "2021"
+unit = "Mlb"
+basis = "attributable_copper"
+construction = "rounded_once"
+convention = "closed"
+
+[[term]]
+identity = "e144_fy2021_copper_balance"
+quantity = "e144_copper_reserves_2020"
+period = "2020"
+sign = 1
+role = "opening"
+
+[[term]]
+identity = "e144_fy2021_copper_balance"
+quantity = "e144_copper_depletion_2021"
+period = "2021"
+sign = 1
+role = "move"
+
+[[term]]
+identity = "e144_fy2021_copper_balance"
+quantity = "e144_copper_net_change_2021"
+period = "2021"
+sign = 1
+role = "move"
+
+[[identity]]
+id = "e144_fy2022_copper_balance"
+doc = "Fourmile_Feb2026.pdf"
+family = "copper_reserve_balance"
+kind = "roll_forward"
+total = "e144_copper_reserves_2022"
+total_period = "2022"
+unit = "Mlb"
+basis = "attributable_copper"
+construction = "rounded_once"
+convention = "closed"
+
+[[term]]
+identity = "e144_fy2022_copper_balance"
+quantity = "e144_copper_reserves_2021"
+period = "2021"
+sign = 1
+role = "opening"
+
+[[term]]
+identity = "e144_fy2022_copper_balance"
+quantity = "e144_copper_depletion_2022"
+period = "2022"
+sign = 1
+role = "move"
+
+[[term]]
+identity = "e144_fy2022_copper_balance"
+quantity = "e144_copper_net_change_2022"
+period = "2022"
+sign = 1
+role = "move"
+
+[[identity]]
+id = "e144_fy2023_copper_balance"
+doc = "Fourmile_Feb2026.pdf"
+family = "copper_reserve_balance"
+kind = "roll_forward"
+total = "e144_copper_reserves_2023"
+total_period = "2023"
+unit = "Mlb"
+basis = "attributable_copper"
+construction = "rounded_once"
+convention = "closed"
+
+[[term]]
+identity = "e144_fy2023_copper_balance"
+quantity = "e144_copper_reserves_2022"
+period = "2022"
+sign = 1
+role = "opening"
+
+[[term]]
+identity = "e144_fy2023_copper_balance"
+quantity = "e144_copper_depletion_2023"
+period = "2023"
+sign = 1
+role = "move"
+
+[[term]]
+identity = "e144_fy2023_copper_balance"
+quantity = "e144_copper_net_change_2023"
+period = "2023"
+sign = 1
+role = "move"
+
+[[identity]]
+id = "e144_fy2024_copper_balance"
+doc = "Fourmile_Feb2026.pdf"
+family = "copper_reserve_balance"
+kind = "roll_forward"
+total = "e144_copper_reserves_2024"
+total_period = "2024"
+unit = "Mlb"
+basis = "attributable_copper"
+construction = "rounded_once"
+convention = "closed"
+
+[[term]]
+identity = "e144_fy2024_copper_balance"
+quantity = "e144_copper_reserves_2023"
+period = "2023"
+sign = 1
+role = "opening"
+
+[[term]]
+identity = "e144_fy2024_copper_balance"
+quantity = "e144_copper_depletion_2024"
+period = "2024"
+sign = 1
+role = "move"
+
+[[term]]
+identity = "e144_fy2024_copper_balance"
+quantity = "e144_copper_net_change_2024"
+period = "2024"
+sign = 1
+role = "move"
 
 [[identity]]
 id = "e144_fy2025_copper_balance"
@@ -88,6 +253,60 @@ role = "member"
 [[term]]
 identity = "e144_copper_net_change_total"
 quantity = "e144_copper_net_change_2025"
+period = "2025"
+sign = 1
+role = "member"
+
+[[identity]]
+id = "e144_copper_depletion_total"
+doc = "Fourmile_Feb2026.pdf"
+family = "copper_depletion_total"
+kind = "sum"
+total = "e144_copper_cumulative_depletion"
+total_period = "2019-2025"
+unit = "Mlb"
+basis = "attributable_copper"
+construction = "rounded_once"
+convention = "closed"
+
+[[term]]
+identity = "e144_copper_depletion_total"
+quantity = "e144_copper_depletion_2020"
+period = "2020"
+sign = 1
+role = "member"
+
+[[term]]
+identity = "e144_copper_depletion_total"
+quantity = "e144_copper_depletion_2021"
+period = "2021"
+sign = 1
+role = "member"
+
+[[term]]
+identity = "e144_copper_depletion_total"
+quantity = "e144_copper_depletion_2022"
+period = "2022"
+sign = 1
+role = "member"
+
+[[term]]
+identity = "e144_copper_depletion_total"
+quantity = "e144_copper_depletion_2023"
+period = "2023"
+sign = 1
+role = "member"
+
+[[term]]
+identity = "e144_copper_depletion_total"
+quantity = "e144_copper_depletion_2024"
+period = "2024"
+sign = 1
+role = "member"
+
+[[term]]
+identity = "e144_copper_depletion_total"
+quantity = "e144_copper_depletion_2025"
 period = "2025"
 sign = 1
 role = "member"

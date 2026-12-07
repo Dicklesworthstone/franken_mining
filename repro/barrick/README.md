@@ -241,9 +241,11 @@ cargo run --locked -p fmine-cli --bin fmine -- check tables --issuer barrick \
 ```
 
 The GEO recipe checks the cumulative total in each filing using its own printed annual members (E692).
-The Copper recipe checks the 2025 balance and the cumulative net-change total together, using the same
-printed 2025 net-change cell in both equations (E144). The report gives the checked result and the implied
-intervals conditional on the recipe's membership and printed rounding steps.
+The Copper recipe uses the 2019 closing stock as the 2020 opening. It checks all six annual balances and
+the cumulative depletion and net-change totals (E144, E857). Use the 21 printed reserve and movement cells
+as observations. Each movement enters its annual balance and its column total with the original sign.
+The report gives the checked conflict and the implied interval conditional on the indicated cell correction
+and the other printed rounding intervals.
 The gold balance recipe uses the signed Fourmile movement and the reduction magnitude from the Q4 2025
 MD&A (PDF page 19). Record the magnitude under `rr_gold_ad_reduction_2025` with two agreeing readers.
 The recipe applies the reduction when it calculates the MD&A balance (E698).
