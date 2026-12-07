@@ -736,6 +736,163 @@ fn optional_recovery_claims_and_references_are_complete_without_label_downgrades
 }
 
 #[test]
+fn issuance_and_preview_share_filed_operating_ownership() {
+    use std::fmt::Write as _;
+
+    use fmine_io::omf::json::{Json, parse};
+    use fmine_io::xlsx::{MinimalCell, MinimalSheet, build_minimal_xlsx};
+    use fmine_public::synthetic::{synthetic_share_label_cells, synthetic_workbooks};
+
+    let root = workspace();
+    let (_, _, _, aisc) = synthetic_workbooks(&[(
+        "A1".into(),
+        MinimalCell::Text(
+            "Reconciliation of gold cost of sales to total cash costs and all-in sustaining costs"
+                .into(),
+        ),
+    )])
+    .into_iter()
+    .find(|(_, kind, _, _)| *kind == fmine_public::sources::SourceKind::AiscReconciliation)
+    .expect("synthetic AISC workbook");
+    let mut cells = synthetic_share_label_cells("Site H");
+    cells.extend([
+        (
+            "B4".into(),
+            MinimalCell::Text("Gold sold (000s ozs attributable share)".into()),
+        ),
+        ("B5".into(), MinimalCell::Number(150.0)),
+    ]);
+    let stats = build_minimal_xlsx(&[MinimalSheet {
+        name: "QTD".into(),
+        hidden: false,
+        cells,
+    }]);
+    let document = b"%PDF-1.7 invented ownership document";
+    let digest = sha256(document).to_hex();
+    std::fs::write(root.join("corpus/Ownership.pdf"), document).unwrap();
+    let mut sources = String::from(
+        "schema = \"fmine.sources.v1\"\nissuer = \"synthetic\"\ncorpus_dir = \"corpus\"\n\
+         retrieved_utc = \"synthetic\"\nurl_prefix = \"https://example.invalid/\"\n\
+         \n[[subject]]\nname = \"Site H\"\n",
+    );
+    for (kind, name, bytes) in [
+        ("aisc_reconciliation", "comparison_aisc.xlsx", aisc),
+        ("mine_stats", "comparison_stats.xlsx", stats),
+    ] {
+        std::fs::write(root.join("corpus").join(name), &bytes).unwrap();
+        write!(
+            sources,
+            "\n[[source]]\nfile = \"{name}\"\nkind = \"{kind}\"\nquarter = \"2030Q1\"\n\
+             path = \"{name}\"\nurl_basis = \"W1 table\"\nbytes = {}\nsha256 = \"{}\"\n",
+            bytes.len(),
+            sha256(&bytes).to_hex(),
+        )
+        .unwrap();
+        if kind == "aisc_reconciliation" {
+            write!(
+                sources,
+                "filing_pdf_url = \"https://example.invalid/Ownership.pdf\"\n\
+                 filing_pdf_sha256 = \"{digest}\"\nfiling_page = 1\n",
+            )
+            .unwrap();
+        }
+    }
+    write!(
+        sources,
+        "\n[[document]]\nfile = \"Ownership.pdf\"\nkind = \"mda\"\n\
+         url = \"https://example.invalid/Ownership.pdf\"\nurl_basis = \"W1 table\"\n\
+         published_at = \"2030-05-01\"\npublished_at_basis = \"FACT: invented fixture date\"\n\
+         pages = 1\nbytes = {}\nsha256 = \"{digest}\"\n",
+        document.len(),
+    )
+    .unwrap();
+    std::fs::write(root.join("registries/sources/synthetic.toml"), sources).unwrap();
+
+    let registry = root.join("registries/transcriptions/synthetic.toml");
+    std::fs::create_dir_all(registry.parent().unwrap()).unwrap();
+    let mut readings =
+        String::from("schema = \"fmine.transcriptions.v1\"\nissuer = \"synthetic\"\n");
+    let mut operands = None;
+    for (reader, state) in [("reader-a", "unavailable"), ("reader-b", "equal")] {
+        write!(
+            readings,
+            "\n[[entry]]\ndoc = \"Ownership.pdf\"\ndoc_sha256 = \"{digest}\"\npage = 1\n\
+             table = \"Operating Performance\"\nrow = \"Site H\"\ncol = \"Ownership\"\n\
+             token = \"100%\"\nquantity = \"workbook_ownership_site_h_2030q1\"\nunit = \"percent\"\n\
+             basis = \"operating_site_ownership\"\nperiod = \"2030Q1\"\nreader = \"{reader}\"\n",
+        )
+        .unwrap();
+        std::fs::write(&registry, &readings).unwrap();
+        let prepared = prepare(&root, Some("synthetic"), None).unwrap();
+        let payload = parse(prepared.envelope.payload_json.as_bytes()).unwrap();
+        let row = payload
+            .get("workbook_comparisons")
+            .and_then(|comparison| comparison.get("rows"))
+            .and_then(Json::as_array)
+            .unwrap()
+            .iter()
+            .find(|row| row.get("metric").and_then(Json::as_str) == Some("au_sold_attr_koz"))
+            .expect("Site H's sold-ounce comparison");
+        assert_eq!(row.get("state").and_then(Json::as_str), Some(state));
+        let operands_now =
+            ["reconciliation", "mine_stats"].map(|key| row.get(key).unwrap().clone());
+        for side in &operands_now {
+            let [claim] = side.as_array().unwrap() else {
+                panic!("exactly one source Claim per workbook");
+            };
+            assert_eq!(
+                claim
+                    .get("ownership_basis")
+                    .and_then(|basis| basis.get("kind"))
+                    .and_then(Json::as_str),
+                Some("unprinted")
+            );
+        }
+        if let Some(before) = operands.replace(operands_now.clone()) {
+            assert_eq!(before, operands_now);
+            assert_eq!(
+                row.get("confirmed_share").and_then(Json::as_str),
+                Some("1/1")
+            );
+            let citations = row.get("basis_citations").and_then(Json::as_array).unwrap();
+            assert_eq!(
+                citations[2].get("sha256").and_then(Json::as_str),
+                Some(digest.as_str())
+            );
+        }
+        for (format, name) in [
+            (crate::OutputFormat::Json, "json"),
+            (crate::OutputFormat::Markdown, "markdown"),
+        ] {
+            let args = [
+                "assure",
+                "public",
+                "--issuer",
+                "synthetic",
+                "--format",
+                name,
+            ]
+            .map(str::to_string);
+            let (preview, exit) = crate::run(&args, &root);
+            assert_eq!(exit, 0);
+            assert!(
+                prepared.envelope.render(format) == preview,
+                "preview differs for {reader} in {name}"
+            );
+        }
+    }
+
+    std::fs::write(
+        root.join("corpus/Ownership.pdf"),
+        b"changed no longer checked",
+    )
+    .unwrap();
+    let error = prepare(&root, Some("synthetic"), None).expect_err("changed document");
+    assert_eq!(error.code, "FMINE-REF-505");
+    assert!(error.what.contains("Ownership.pdf"));
+}
+
+#[test]
 fn pdf_transcriptions_use_captured_registry_bytes_and_the_same_tie_engine() {
     let root = workspace();
     let path = root.join("registries/sources/synthetic.toml");

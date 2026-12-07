@@ -26,7 +26,8 @@ pub const MAX_JOURNAL_BYTES: u64 = 64 * 1024 * 1024;
 /// Bound on replay work, independent of the byte limit.
 pub const MAX_JOURNAL_RECORDS: usize = 100_000;
 /// Exact issued-artifact bytes retained in memory for one verified write or current-use copy.
-pub const MAX_ARTIFACT_BYTES: u64 = 64 * 1024 * 1024;
+/// DESIGN (BD-347): the full M0 assurance JSON must fit under the same bound for issuance and reuse.
+pub const MAX_ARTIFACT_BYTES: u64 = 128 * 1024 * 1024;
 
 /// Register a new generic recipient while retaining one exact source issuance's producer provenance.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1293,6 +1294,9 @@ mod tests {
 
     #[test]
     fn artifact_reads_refuse_special_files_and_oversized_files_before_allocating() {
+        // Exercise the size boundary without allocating an assurance-sized buffer in the unit suite.
+        assert!(artifact_bound(96 * 1024 * 1024).is_ok());
+        assert!(artifact_bound(MAX_ARTIFACT_BYTES).is_ok());
         let dir = workspace();
         assert!(read_artifact(&dir).is_err());
         let oversized = dir.join("oversized");

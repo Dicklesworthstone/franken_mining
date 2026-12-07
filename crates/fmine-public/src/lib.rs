@@ -2592,6 +2592,15 @@ pub fn run_public_assurance(
     } else {
         transcribe::load_transcription_report(profile, root)?
     };
+    assess_registered_sources(profile, sources, transcriptions)
+}
+
+/// Assemble and validate assurance from the verified source snapshot captured by the caller.
+pub fn assess_registered_sources(
+    profile: &IssuerProfile,
+    sources: Vec<LoadedSource>,
+    transcriptions: Option<transcribe::TranscriptionReport>,
+) -> Result<PublicAssuranceReport, Refusal> {
     let lane = if profile.issuer == synthetic::SYNTHETIC_ISSUER {
         Lane::Synthetic
     } else {

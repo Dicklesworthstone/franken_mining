@@ -828,7 +828,10 @@ fn execute_mutation(
             let prepared = reliance_binding::prepare(root, issuer.as_deref(), through.as_deref())?;
             let bytes = artifact_bytes(&prepared.envelope, *artifact_format);
             if bytes.len() as u64 > MAX_ARTIFACT_BYTES {
-                return Err(io_error("rendered report exceeds 64 MiB artifact bound"));
+                return Err(io_error(format!(
+                    "rendered report exceeds {} MiB artifact bound",
+                    MAX_ARTIFACT_BYTES / (1024 * 1024)
+                )));
             }
             let binary_digest = hash_file(image)?;
             let issue = IssuanceRecord {

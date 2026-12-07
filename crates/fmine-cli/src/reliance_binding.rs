@@ -308,18 +308,7 @@ pub(super) fn prepare(
         )?;
     }
     let transcriptions = transcription(root, &profile, &mut inputs)?;
-    let lane = if issuer == fmine_public::synthetic::SYNTHETIC_ISSUER {
-        Lane::Synthetic
-    } else {
-        Lane::Public
-    };
-    let mut report = fmine_public::assess(&profile, lane, sources);
-    report.recovery = fmine_public::recovery::assess(
-        &profile,
-        transcriptions.as_ref(),
-        &report.mine_stats_claims.claims,
-    )?;
-    report.transcriptions = transcriptions;
+    let report = fmine_public::assess_registered_sources(&profile, sources, transcriptions)?;
     let appendix = crate::tables::assurance_cutoffs(root, &profile, &report)?;
     if let Some(a) = &appendix {
         bind(&mut inputs, a.registry.clone(), Some(a.sha256))?;
