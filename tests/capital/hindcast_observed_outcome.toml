@@ -1,0 +1,16 @@
+# Synthetic closeout for the staged decision. The other actions were never taken.
+schema = "fmine.capital-observed-outcome.v1"
+case_id = "north-basin-expansion"
+action = "stage_with_recourse"
+observed_nav_usd_m = "-100"
+valid_start = "2023-02-24T15:00:00Z"
+valid_end = "2025-11-20T12:00:00Z"
+collected_at = "2025-11-20T12:00:00Z"
+available_at = "2025-11-21T12:00:00Z"
+recorded_at = "2025-11-21T12:30:00Z"
+record_clock = "offline_uncertain"
+cell = "north-basin-closeout"
+sequence = "2"
+
+[[evidence]]
+id = "SYNTHETIC-staged-closeout-note"

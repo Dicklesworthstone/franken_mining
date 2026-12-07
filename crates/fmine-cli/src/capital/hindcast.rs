@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 
 use fmine_calib::record::{format_utc, parse_hex32, parse_utc};
 use fmine_capital::hindcast::{
-    ActionApprovalMetrics, ApprovalEvidence, ApprovalSnapshot, FrozenApproval, HINDCAST_NO_CLAIM,
-    HindcastCaseResult, HindcastScenario, RealizedApprovalOutcome, freeze_approval,
+    ActionApprovalMetrics, ApprovalAction, ApprovalEvidence, ApprovalSnapshot, FrozenApproval,
+    HINDCAST_NO_CLAIM, HindcastCaseResult, HindcastScenario, ObservedActionOutcome,
+    RealizedApprovalOutcome, freeze_approval,
 };
 use fmine_claim::{AdditivityClass, Claim, Confidentiality, Representation, SpatialSupport};
 use fmine_core::{Digest32, anchor::SourceAnchor, hash::sha256};
@@ -33,6 +34,7 @@ const SCORE_RECORDED: &str =
     "decide hindcast score-recorded <journal> --head <digest> --decision <id> --outcome <outcome>";
 pub(super) const APPROVAL_SCHEMA: &str = "fmine.capital-approval.v1";
 const OUTCOME_SCHEMA: &str = "fmine.capital-outcome.v1";
+const OBSERVED_SCHEMA: &str = "fmine.capital-observed-outcome.v1";
 const RECEIPT_PREFIX: &str = r#"{"schema":"fmine.capital-hindcast.v1","mode":"freeze","#;
 const SOURCE_LOCATOR: &str = "declared capital approval source";
 const RECORDED_NO_CLAIM: &str = "Conditional comparison using the retained worksheet and the pinned local decision journal. Pre-resolution timing uses the declared host-clock bound and the supplied outcome's physical validity. Payoffs for unchosen actions are counterfactual. Historical authentication, external time proof and authorization require separate evidence.";
@@ -49,7 +51,7 @@ const STAMP_FIELDS: &[&str] = &[
 const MAX_WORKSHEET_BYTES: u64 = 4 * 1024 * 1024;
 type Result<T> = std::result::Result<T, Refusal>;
 
-pub(crate) const ROBOT_DOCS_JSON: &str = r#"{"freeze":"decide hindcast freeze <approval>","score":"decide hindcast score <approval> --outcome <outcome> --approval-digest <digest>","score_recorded":"decide hindcast score-recorded <journal> --head <digest> --decision <id> --outcome <outcome>","approval_schema":"fmine.capital-approval.v1","outcome_schema":"fmine.capital-outcome.v1","examples":["tests/capital/hindcast_approval.toml","tests/capital/hindcast_outcome.toml"],"time":"Whole-second UTC timestamps, declared record-clock class and approval anchor","pin":"Both score modes verify the approval pin before opening the outcome. The outcome names the same case.","journal":"Record an explicit action from freeze journal_actions through decide journal record. Score from a pinned journal and decision ID. Physical outcome resolution must follow the latest possible journal write.","authority":"All hindcast modes are read-only. Source timestamps, evidence and clock bounds are declarations. Scoring can include supplied counterfactuals."}"#;
+pub(crate) const ROBOT_DOCS_JSON: &str = r#"{"freeze":"decide hindcast freeze <approval>","score":"decide hindcast score <approval> --outcome <outcome> --approval-digest <digest>","score_recorded":"decide hindcast score-recorded <journal> --head <digest> --decision <id> --outcome <outcome>","approval_schema":"fmine.capital-approval.v1","outcome_schema":"fmine.capital-outcome.v1","observed_outcome_schema":"fmine.capital-observed-outcome.v1","observed_scoring":"score-recorded accepts the journaled action and its observed_nav_usd_m, with optional capex_usd_m and schedule_slip_months. It reports observed minus frozen expected NAV/share. Cross-action regret requires alternative payoffs.","examples":["tests/capital/hindcast_approval.toml","tests/capital/hindcast_outcome.toml","tests/capital/hindcast_observed_outcome.toml"],"time":"Whole-second UTC timestamps, declared record-clock class and approval anchor","pin":"Both score modes verify the approval pin before opening the outcome. The outcome names the same case.","journal":"Record an explicit action from freeze journal_actions through decide journal record. Score from a pinned journal and decision ID. Physical outcome resolution must follow the latest possible journal write.","authority":"All hindcast modes are read-only. Source timestamps, evidence and clock bounds are declarations. Scoring can include supplied counterfactuals."}"#;
 
 /// The score mode carries both a separate outcome and a required approval pin.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -118,12 +120,17 @@ pub(crate) fn parse(words: &[String]) -> std::result::Result<Command, String> {
     }
 }
 
-fn parse_document(text: &str, schema: &str, tables: &[&str]) -> Result<TomlDoc> {
+fn schema(doc: &TomlDoc) -> Option<&str> {
+    match &doc.top_get("schema")?.value {
+        fmine_registry::toml_subset::TomlValue::Str(value) => Some(value.as_str()),
+        _ => None,
+    }
+}
+
+fn parse_document(text: &str, schemas: &[&str], tables: &[&str]) -> Result<TomlDoc> {
     let doc = parse_subset(text).map_err(|e| invalid(e.to_string()))?;
-    if !matches!(doc.top_get("schema").map(|f| &f.value),
-        Some(fmine_registry::toml_subset::TomlValue::Str(actual)) if actual == schema)
-    {
-        return Err(invalid(format!("requires schema {schema}")));
+    if !schema(&doc).is_some_and(|value| schemas.contains(&value)) {
+        return Err(invalid(format!("requires schema {}", schemas.join(" or "))));
     }
     for row in &doc.rows {
         if !tables.contains(&row.table.as_str()) {
@@ -193,7 +200,11 @@ fn stamp(f: &Fields<'_>) -> Result<QuadTemporalStamp> {
 }
 
 fn approval(text: &str) -> Result<ApprovalSnapshot> {
-    let doc = parse_document(text, APPROVAL_SCHEMA, &["anchor", "evidence", "scenario"])?;
+    let doc = parse_document(
+        text,
+        &[APPROVAL_SCHEMA],
+        &["anchor", "evidence", "scenario"],
+    )?;
     let f = fields(
         &doc.top,
         &[
@@ -300,42 +311,118 @@ fn approval(text: &str) -> Result<ApprovalSnapshot> {
     })
 }
 
-fn outcome(text: &str, case_id: &str) -> Result<RealizedApprovalOutcome> {
-    let doc = parse_document(text, OUTCOME_SCHEMA, &["evidence"])?;
-    let keys = [
+fn score(
+    path: &Path,
+    frozen: &FrozenApproval,
+    case_id: &str,
+    registration: Option<(ApprovalAction, i64)>,
+) -> Result<Score> {
+    let (text, source) = worksheet_input::read(path, "capital outcome", MAX_WORKSHEET_BYTES)?;
+    let doc = parse_document(&text, &[OUTCOME_SCHEMA, OBSERVED_SCHEMA], &["evidence"])?;
+    let observed = schema(&doc) == Some(OBSERVED_SCHEMA);
+    let measures: &[&str] = if observed {
+        &["action", "observed_nav_usd_m"]
+    } else {
         &[
-            "schema",
-            "case_id",
             "capex_usd_m",
             "schedule_slip_months",
             "full_nav_usd_m",
             "staged_nav_usd_m",
             "defer_nav_usd_m",
-        ][..],
-        STAMP_FIELDS,
-    ]
-    .concat();
-    let f = fields(&doc.top, &keys, &["ntp_max_skew_ms"])?;
+        ]
+    };
+    let required = [&["schema", "case_id"][..], STAMP_FIELDS, measures].concat();
+    let f = fields(
+        &doc.top,
+        &required,
+        &["ntp_max_skew_ms", "capex_usd_m", "schedule_slip_months"],
+    )?;
     if get(&f, "case_id")? != case_id {
         return Err(invalid("outcome case_id differs from the frozen approval"));
     }
-    let outcome_evidence_ids = doc
+    let evidence_ids = doc
         .rows_of("evidence")
         .map(|row| {
             let f = fields(&row.fields, &["id"], &[])?;
             Ok(get(&f, "id")?.to_owned())
         })
         .collect::<Result<Vec<_>>>()?;
-    let realized_stamp = stamp(&f)?;
-    Ok(RealizedApprovalOutcome {
-        realized_date: date(realized_stamp.physical_valid_time().end_ns),
-        realized_stamp,
+    let stamp = stamp(&f)?;
+    let source_json = worksheet_input::source_json(&source, text.len());
+    let source_digest = Digest32(source.artifact_sha256);
+    let resolution = stamp.physical_valid_time().end_ns;
+    if observed {
+        let (action, latest) = registration.ok_or_else(|| {
+            invalid(
+                "an observed action outcome requires score-recorded and a pinned journal decision",
+            )
+        })?;
+        if get(&f, "action")? != action.as_str() {
+            return Err(invalid("observed action differs from the journaled action"));
+        }
+        let outcome = ObservedActionOutcome {
+            case_id: get(&f, "case_id")?.to_owned(),
+            action,
+            stamp,
+            delta_nav_usd_m: exact(&f, "observed_nav_usd_m")?,
+            capex_usd_m: f
+                .get("capex_usd_m")
+                .map(|_| exact(&f, "capex_usd_m"))
+                .transpose()?,
+            schedule_slip_months: f
+                .get("schedule_slip_months")
+                .map(|_| integer(&f, "schedule_slip_months"))
+                .transpose()?,
+            evidence_ids,
+        };
+        let result = frozen.score_observed_action(action, latest, &outcome)?;
+        let action = action.as_str();
+        let expected = qty(result.expected_per_share_usd);
+        let actual = qty(result.observed_per_share_usd);
+        let error = qty(result.error_per_share_usd);
+        let digest = result.outcome_digest;
+        let capex = result.capex_multiple.map(qty);
+        let slip = outcome.schedule_slip_months.map(|m| m.to_string());
+        let payload = format!(
+            r#"{{"basis":"observed_recorded_action","outcome_digest":"{digest}","source":{source_json},"evidence_ids":[{}],"action":"{action}","observed_delta_nav_usd_per_share":"{actual}","expected_delta_nav_usd_per_share":"{expected}","observed_minus_expected_usd_per_share":"{error}","capex_multiple":{},"schedule_slip_months":{},"h7a_regret_usd_per_share":null,"h7d_regret_usd_per_share":null}}"#,
+            ids(&result.evidence_ids),
+            capex.as_deref().map_or_else(|| "null".into(), js),
+            slip.as_deref().unwrap_or("null")
+        );
+        let markdown = format!(
+            "\nObserved payoff for `{action}` was {actual} USD/share against a frozen expectation of {expected} USD/share. Observed minus expected was {error} USD/share. Cross-action regret is unavailable.\n\nCapex multiple {}. Schedule slip (months) {}.\n\nOutcome digest `{digest}`\n\nOutcome worksheet SHA-256 `{source_digest}`.",
+            capex.as_deref().unwrap_or("unreported"),
+            slip.as_deref().unwrap_or("unreported")
+        );
+        return Ok(Score { payload, markdown });
+    }
+    if registration.is_some_and(|(_, latest)| resolution <= latest) {
+        return Err(Refusal::new(
+            RefusalCode::AssayLookahead108,
+            "physical outcome resolution must follow the latest possible journal write",
+        ));
+    }
+    let result = frozen.score(&RealizedApprovalOutcome {
+        realized_date: date(resolution),
+        realized_stamp: stamp,
         realized_capex_usd_m: exact(&f, "capex_usd_m")?,
         schedule_slip_months: integer(&f, "schedule_slip_months")?,
         realized_full_commit_delta_nav_usd_m: exact(&f, "full_nav_usd_m")?,
         realized_staged_recourse_delta_nav_usd_m: exact(&f, "staged_nav_usd_m")?,
         realized_defer_delta_nav_usd_m: exact(&f, "defer_nav_usd_m")?,
-        outcome_evidence_ids,
+        outcome_evidence_ids: evidence_ids,
+    })?;
+    let markdown = format!(
+        "\nOutcome digest `{}`\n\nOutcome worksheet SHA-256 `{source_digest}`\n\nSupplied H7a payoff {} USD/share. Supplied H7d payoff {} USD/share.\n\nCapex multiple {}. Schedule slip {} months.",
+        result.outcome_digest,
+        qty(result.h7a_realized_delta_nav_per_share_usd),
+        qty(result.h7d_realized_delta_nav_per_share_usd),
+        qty(result.realized_capex_multiple),
+        result.schedule_slip_months
+    );
+    Ok(Score {
+        payload: score_json(&result, &source_json),
+        markdown,
     })
 }
 
@@ -396,9 +483,8 @@ fn score_json(score: &HindcastCaseResult, source: &str) -> String {
 }
 
 struct Score {
-    result: HindcastCaseResult,
-    source: SourceAnchor,
-    bytes: usize,
+    payload: String,
+    markdown: String,
 }
 
 fn markdown(
@@ -446,22 +532,9 @@ fn markdown(
             registered.latest_ns,
         );
     }
-    if let Some(Score {
-        result: score,
-        source,
-        ..
-    }) = score
-    {
-        let _ = writeln!(
-            md,
-            "\nOutcome digest `{}`\n\nOutcome worksheet SHA-256 `{}`\n\nSupplied H7a payoff {} USD/share. Supplied H7d payoff {} USD/share.\n\nCapex multiple {}. Schedule slip {} months.",
-            score.outcome_digest,
-            Digest32(source.artifact_sha256),
-            qty(score.h7a_realized_delta_nav_per_share_usd),
-            qty(score.h7d_realized_delta_nav_per_share_usd),
-            qty(score.realized_capex_multiple),
-            score.schedule_slip_months
-        );
+    if let Some(score) = score {
+        md.push_str(&score.markdown);
+        md.push('\n');
     }
     let _ = write!(md, "\n{}", no_claim(registered));
     md
@@ -484,15 +557,7 @@ fn report(
     registered: Option<&decision_journal::RecordedHindcast>,
 ) -> Envelope {
     let digest = frozen.digest().to_hex();
-    let score_payload = score.map_or_else(
-        || "null".to_owned(),
-        |score| {
-            score_json(
-                &score.result,
-                &worksheet_input::source_json(&score.source, score.bytes),
-            )
-        },
-    );
+    let score_payload = score.map_or("null", |s| s.payload.as_str());
     let (h7a, h7d) = frozen.decisions();
     let approval_cut = format_utc(frozen.approval_as_of_ns().div_euclid(NS_PER_SEC));
     let actions = frozen
@@ -602,7 +667,7 @@ fn check_pin(frozen: &FrozenApproval, expected: &str) -> Result<()> {
     Ok(())
 }
 
-fn check_reviewed_action(frozen: &FrozenApproval, action: &str) -> Result<()> {
+fn check_reviewed_action(frozen: &FrozenApproval, action: &str) -> Result<ApprovalAction> {
     let unavailable = || {
         Refusal::new(
             RefusalCode::BasisMismatch105,
@@ -610,14 +675,13 @@ fn check_reviewed_action(frozen: &FrozenApproval, action: &str) -> Result<()> {
         )
     };
     let (choice, pin) = action.split_once('@').ok_or_else(unavailable)?;
-    if !frozen
+    let selected = frozen
         .action_metrics()
         .iter()
-        .any(|m| m.action.as_str() == choice)
-    {
-        return Err(unavailable());
-    }
-    check_pin(frozen, pin)
+        .find(|m| m.action.as_str() == choice)
+        .ok_or_else(unavailable)?;
+    check_pin(frozen, pin)?;
+    Ok(selected.action)
 }
 
 pub(super) fn journal_snapshot(
@@ -696,35 +760,13 @@ pub(crate) fn validate_receipt(
     check_approval_cut(earliest_ns, cut)
 }
 
-fn score(
-    path: &Path,
-    snapshot: &ApprovalSnapshot,
-    frozen: &FrozenApproval,
-    latest_record_ns: Option<i64>,
-) -> Result<Score> {
-    let (text, source) = worksheet_input::read(path, "capital outcome", MAX_WORKSHEET_BYTES)?;
-    let realized = outcome(&text, &snapshot.case_id)?;
-    let resolution = realized.realized_stamp.physical_valid_time().end_ns;
-    if latest_record_ns.is_some_and(|latest| resolution <= latest) {
-        return Err(Refusal::new(
-            RefusalCode::AssayLookahead108,
-            "physical outcome resolution must follow the latest possible journal write",
-        ));
-    }
-    Ok(Score {
-        result: frozen.score(&realized)?,
-        source,
-        bytes: text.len(),
-    })
-}
-
 fn evaluate_worksheet(path: &Path, scoring: Option<(&Path, &str)>) -> Result<Envelope> {
     let (text, source) = worksheet_input::read(path, "capital approval", MAX_WORKSHEET_BYTES)?;
     let snapshot = approval(&text)?;
     let frozen = freeze_approval(&snapshot)?;
     let score = if let Some((outcome, pin)) = scoring {
         check_pin(&frozen, pin)?;
-        Some(score(outcome, &snapshot, &frozen, None)?)
+        Some(score(outcome, &frozen, &snapshot.case_id, None)?)
     } else {
         None
     };
@@ -759,14 +801,14 @@ fn evaluate(command: &Command, root: &Path) -> Result<Envelope> {
                 decision_journal::recorded_hindcast(&root.join(journal), *head, decision)?;
             let snapshot = approval(&recorded.model)?;
             let frozen = freeze_approval(&snapshot)?;
-            check_reviewed_action(&frozen, &recorded.action)?;
+            let action = check_reviewed_action(&frozen, &recorded.action)?;
             check_approval_cut(recorded.earliest_ns, frozen.approval_as_of_ns())?;
             let source = approval_source(&recorded.model_path, &recorded.model);
             let score = score(
                 &root.join(outcome),
-                &snapshot,
                 &frozen,
-                Some(recorded.latest_ns),
+                &snapshot.case_id,
+                Some((action, recorded.latest_ns)),
             )?;
             Ok(report(
                 &snapshot,

@@ -107,6 +107,31 @@ pub struct RealizedApprovalOutcome {
     pub outcome_evidence_ids: Vec<String>,
 }
 
+/// Closeout evidence for the action actually taken. Alternative payoffs are unobserved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObservedActionOutcome {
+    pub case_id: String,
+    pub action: ApprovalAction,
+    pub stamp: QuadTemporalStamp,
+    pub delta_nav_usd_m: ExactQty,
+    pub capex_usd_m: Option<ExactQty>,
+    pub schedule_slip_months: Option<i32>,
+    pub evidence_ids: Vec<String>,
+}
+
+/// Comparison of a registered action with its own approval-time forecast.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObservedActionScore {
+    pub action: ApprovalAction,
+    pub expected_per_share_usd: ExactQty,
+    pub observed_per_share_usd: ExactQty,
+    /// Observed minus expected, in USD/share.
+    pub error_per_share_usd: ExactQty,
+    pub capex_multiple: Option<ExactQty>,
+    pub evidence_ids: Vec<String>,
+    pub outcome_digest: Digest32,
+}
+
 /// Complete bitemporal approval hindcast case (`as_of_decision` snapshot + ex-post realized outcome).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApprovalCase<T = RealizedApprovalOutcome> {
@@ -686,36 +711,49 @@ impl FrozenApproval {
     /// Score these fixed selections using supplied payoffs. The caller must associate the
     /// outcome with this approval. Payoffs for unchosen actions are counterfactual.
     pub fn score(&self, outcome: &RealizedApprovalOutcome) -> Result<HindcastCaseResult, Refusal> {
+        let outcome_evidence_ids = self.check_outcome(
+            &outcome.realized_stamp,
+            outcome.realized_date,
+            self.approval_as_of_ns,
+            &outcome.outcome_evidence_ids,
+        )?;
+        if outcome.realized_capex_usd_m.signum() <= 0 {
+            return Err(Refusal::new(
+                RefusalCode::OutsidePhysicalDomain109,
+                format!("case {}: realized_capex_usd_m must be > 0", self.case_id),
+            ));
+        }
+        self.score_payoffs(outcome, outcome_evidence_ids)
+    }
+
+    fn check_outcome(
+        &self,
+        stamp: &QuadTemporalStamp,
+        date: CivilDate,
+        cut_ns: i64,
+        ids: &[String],
+    ) -> Result<Vec<String>, Refusal> {
         let case = &self.case_id;
-        let stamp = &outcome.realized_stamp;
         let resolved_at = stamp.physical_valid_time().end_ns;
-        // INV-008 concerns physical resolution. Delayed publication cannot make a prior
-        // realization prospective. The outcome must also be available by its stated clock.
-        if resolved_at <= self.approval_as_of_ns
+        if resolved_at <= self.approval_as_of_ns.max(cut_ns)
             || stamp.availability_time() < resolved_at
-            || outcome.realized_date != utc_date(resolved_at)
+            || date != utc_date(resolved_at)
         {
             return Err(Refusal::new(
                 RefusalCode::AssayLookahead108,
                 format!(
-                    "case {case}: under INV-008 the outcome must resolve strictly after the approval cut, match realized_date in UTC, and become available at or after resolution"
+                    "case {case}: under INV-008 physical outcome resolution must follow the approval and latest possible journal write, match realized_date in UTC, and precede or equal availability"
                 ),
             ));
         }
-        if outcome.realized_capex_usd_m.signum() <= 0 {
-            return Err(Refusal::new(
-                RefusalCode::OutsidePhysicalDomain109,
-                format!("case {case}: realized_capex_usd_m must be > 0"),
-            ));
-        }
-        if outcome.outcome_evidence_ids.is_empty() {
+        if ids.is_empty() {
             return Err(Refusal::new(
                 RefusalCode::NoClaimInDomain201,
                 format!("case {case}: outcome_evidence_ids must be non-empty"),
             ));
         }
         let mut seen_outcome_ids = BTreeSet::new();
-        for eid in &outcome.outcome_evidence_ids {
+        for eid in ids {
             validate_token("outcome_evidence_id", eid)?;
             if !seen_outcome_ids.insert(eid.as_str()) {
                 return Err(Refusal::new(
@@ -724,9 +762,81 @@ impl FrozenApproval {
                 ));
             }
         }
-        let outcome_evidence_ids: Vec<_> =
-            seen_outcome_ids.into_iter().map(str::to_owned).collect();
-        self.score_payoffs(outcome, outcome_evidence_ids)
+        Ok(seen_outcome_ids.into_iter().map(str::to_owned).collect())
+    }
+
+    /// Score an observed payoff against the forecast for the journaled action. The caller
+    /// verifies the journal, including its approval digest and clock bound, before scoring.
+    pub fn score_observed_action(
+        &self,
+        recorded: ApprovalAction,
+        latest_write_ns: i64,
+        outcome: &ObservedActionOutcome,
+    ) -> Result<ObservedActionScore, Refusal> {
+        if self.case_id != outcome.case_id {
+            return Err(Refusal::new(
+                RefusalCode::BasisMismatch105,
+                "observed case differs from the frozen approval",
+            ));
+        }
+        if recorded != outcome.action {
+            return Err(Refusal::new(
+                RefusalCode::BasisMismatch105,
+                "observed action differs from the journaled action",
+            ));
+        }
+        let evidence_ids = self.check_outcome(
+            &outcome.stamp,
+            utc_date(outcome.stamp.physical_valid_time().end_ns),
+            latest_write_ns,
+            &outcome.evidence_ids,
+        )?;
+        let capex_multiple = outcome
+            .capex_usd_m
+            .map(|q| {
+                if q.signum() < 0 {
+                    return Err(Refusal::new(
+                        RefusalCode::OutsidePhysicalDomain109,
+                        "observed capex must be nonnegative",
+                    ));
+                }
+                checked_div(q, self.baseline_capex_usd_m)
+            })
+            .transpose()?;
+        let [full, staged, defer] = &self.action_metrics;
+        let expected = match recorded {
+            ApprovalAction::ApproveFull => full,
+            ApprovalAction::StageWithRecourse => staged,
+            ApprovalAction::DeferOrPass => defer,
+        }
+        .expected_delta_nav_per_share_usd;
+        let observed = checked_div(outcome.delta_nav_usd_m, self.shares_millions)?;
+        let mut enc = Encoder::new_frame(*b"BTOA", 1);
+        enc.put_bytes(&self.digest.0);
+        enc.put_u8(recorded.tag());
+        put_stamp(&mut enc, &outcome.stamp);
+        put_qty(&mut enc, outcome.delta_nav_usd_m);
+        enc.put_u8(u8::from(outcome.capex_usd_m.is_some()));
+        if let Some(q) = outcome.capex_usd_m {
+            put_qty(&mut enc, q);
+        }
+        enc.put_u8(u8::from(outcome.schedule_slip_months.is_some()));
+        if let Some(months) = outcome.schedule_slip_months {
+            enc.put_i64(i64::from(months));
+        }
+        enc.put_u64(evidence_ids.len() as u64);
+        for id in &evidence_ids {
+            enc.put_str(id);
+        }
+        Ok(ObservedActionScore {
+            action: recorded,
+            expected_per_share_usd: expected,
+            observed_per_share_usd: observed,
+            error_per_share_usd: checked_sub(observed, expected)?,
+            capex_multiple,
+            evidence_ids,
+            outcome_digest: sha256(&enc.finish()),
+        })
     }
 
     fn score_payoffs(
@@ -1463,6 +1573,58 @@ mod tests {
         };
 
         vec![c1, c2, c3, c4, c5]
+    }
+
+    #[test]
+    fn observed_closeout_uses_only_the_frozen_action_and_binds_evidence() {
+        let case = &benchmark_five_cases()[0];
+        let frozen = freeze_approval(case).unwrap();
+        let action = ApprovalAction::StageWithRecourse;
+        let mut outcome = ObservedActionOutcome {
+            case_id: case.case_id.clone(),
+            action,
+            stamp: case.realized_outcome.realized_stamp.clone(),
+            delta_nav_usd_m: q(-100, 1),
+            capex_usd_m: None,
+            schedule_slip_months: None,
+            evidence_ids: vec!["closeout-b".into(), "closeout-a".into()],
+        };
+        let score = |o: &ObservedActionOutcome| {
+            frozen.score_observed_action(action, case.approval_as_of_ns, o)
+        };
+        let base = score(&outcome).unwrap();
+        assert_eq!(base.expected_per_share_usd, q(162, 1000));
+        assert_eq!(base.observed_per_share_usd, q(-1, 10));
+        assert_eq!(base.error_per_share_usd, q(-131, 500));
+        assert_eq!(base.capex_multiple, None);
+        outcome.evidence_ids.reverse();
+        assert_eq!(score(&outcome).unwrap(), base);
+        let resolution = outcome.stamp.physical_valid_time().end_ns;
+        assert!(
+            frozen
+                .score_observed_action(action, resolution, &outcome)
+                .is_err()
+        );
+        assert!(
+            frozen
+                .score_observed_action(
+                    ApprovalAction::DeferOrPass,
+                    case.approval_as_of_ns,
+                    &outcome
+                )
+                .is_err()
+        );
+        outcome.capex_usd_m = Some(ZERO);
+        let zero = score(&outcome).unwrap();
+        assert_eq!(zero.capex_multiple, Some(ZERO));
+        assert_ne!(zero.outcome_digest, base.outcome_digest);
+        outcome.schedule_slip_months = Some(0);
+        assert_ne!(score(&outcome).unwrap().outcome_digest, zero.outcome_digest);
+        outcome.capex_usd_m = Some(q(-1, 1));
+        assert!(score(&outcome).is_err());
+        outcome.capex_usd_m = None;
+        outcome.evidence_ids.clear();
+        assert!(score(&outcome).is_err());
     }
 
     #[test]
