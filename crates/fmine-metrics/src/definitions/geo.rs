@@ -12,6 +12,7 @@ use fmine_units::{Currency, ExactQty, UnitsError};
 use super::declared::{claim_json, join_json, js, qty};
 use crate::guidance::{Ownership, Period};
 
+pub mod source;
 pub mod worksheet;
 
 pub const INPUT_METRIC: &str = "production.geo.input/1";

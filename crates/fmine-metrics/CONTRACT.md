@@ -3,7 +3,7 @@
 ## 1. Purpose
 The public-lane metric kernels. Each one takes supplied numbers and computes a mining metric or a check on one:
 - AISC and AIC per ounce under a definition read from `registries/metrics.toml` (`definitions`), and as an exact cost receipt over declared Claims or a strict cost worksheet (`definitions::claims`, `definitions::worksheet`, BD-061);
-- exact production GEO under two to sixty-four named price decks, from declared Claims or a strict worksheet (`definitions::geo`, BD-062, GB-27);
+- exact production GEO under two to sixty-four named price decks, from declared Claims or a strict worksheet, and a two-deck comparison from agreed registered filing readings (`definitions::geo`, BD-062, GB-27);
 - exact definition-bound capital return from dated financial Claims, declared worksheets or agreed
   registered filing transcriptions (`definitions::capital_return`, BD-061, plan §21.6); explicit earnings
   treatment, capital-employed basis, ownership and annualization are retained in every result;
@@ -68,7 +68,7 @@ The results are descriptive arithmetic. None identifies an operational cause, fo
 - **Crate:** `fmine-metrics`
 - **Layer:** E
 - **Subsystem:** Bullion
-- **LOC budget:** 29,000 planned / 33,000 ceiling
+- **LOC budget:** 35,000 planned / 35,000 ceiling
 - **Allowed Module Families:** `["lmdi", "cutoff", "definitions", "guidance", "capacity", "recovery", "reserve_replacement", "reserves", "roll_forward", "mirror", "public_derivation", "consolidation", "comparison", "valuation"]`
 
 ## 2. Inputs
@@ -383,7 +383,21 @@ The results are descriptive arithmetic. None identifies an operational cause, fo
 - **`solve_cutoff_grade`** gives `CutoffSolution { grade, iterations, residual }` (with `residual < CUTOFF_TOL`) or a `CutoffError`.
 - **`all_in_cost_per_oz`** gives `AllInCost { definition, superseded_by, usd_per_oz, counted, left_out }`, or a `MetricFailure`.
 - **`definitions::claims::evaluate`** gives an immutable `CostReceipt`: every input, each line's exact signed or allocated contribution, the excluded items, the numerator, USD per sold ounce, the effective rule and its successor, and a derived `Claim<CostSummary>`. `definitions::worksheet::evaluate` parses a worksheet into the same receipt, rendered as JSON and Markdown with a source trace. `fmine-cli`'s `cost.rs` (`fmine metrics cost`) calls both.
-- **`definitions::geo::evaluate`** gives a `GeoReceipt`: exact contributions and totals under each deck, and signed differences from the reference deck on unchanged quantities, as JSON and Markdown. `definitions::geo::worksheet::evaluate` parses a worksheet into it. `fmine-cli`'s `geo.rs` (`fmine metrics geo`) calls the worksheet path.
+- **`definitions::geo::evaluate`** gives a `GeoReceipt`: exact contributions and totals under each deck, and signed differences from the reference deck on unchanged quantities, as JSON and Markdown. `definitions::geo::worksheet::evaluate` parses a worksheet into it.
+  DESIGN (BD-062/BD-059): `definitions::geo::source::evaluate` binds one registered filing's agreed
+  production and price readings to this same kernel. Each row carries the full physical population,
+  ownership, period, currency, named/versioned reference and comparison decks and a separate definition
+  citation. Every included metal requires production and both prices, even at zero production; both
+  gold denominator prices are always required. Gold/silver oz/koz/Moz and copper lb/klb/Mlb scale
+  exactly from their explicit units. Original tokens, units, precision, normalized values and reader
+  identities remain in the report. No ownership, currency or different mass-unit conversion is inferred.
+  The pure adapter checks source metadata, complete distinct roles, reader identities and semantic
+  agreement; its caller authenticates document bytes and the evidence cut through the public loader.
+  Its immutable `Report` includes the existing arithmetic receipt and a separate `GEOS` source-binding
+  digest that also commits to printed precision, reader identities and publication evidence. Ordinary
+  filings remain issuer assertions; the synthetic issuer remains Assumed/Internal. Calculations use
+  displayed points, without claiming a rounding enclosure or authentic-issuer reproduction. Direct
+  known-answer, scale, mutation, chronology and domain controls are in `definitions/geo/source/tests.rs`.
 - **`cutoff::reproduce`** gives a `CutoffReport`: the exact grade at the registered inputs, its low and high over their rounding, a `CutoffState`, the solver's iterations for a grade-dependent recovery, and a metric-rounding flag. `CutoffReport::to_json` prints six places, rounded half up from the exact value.
 - **`cutoff::section`** gives `CutoffSection { issuer, json }`. The JSON holds the registry path, its SHA-256, the count in each state and every row in registry order, and says `"mode":"reference_input_arithmetic","source_verified":false,"gate_eligible":false`. `fmine-cli` carries it in an `assure public` issuer run, and in `reliance_binding`.
 - **`cutoff::source::assess`** gives a `SourceReport` of `SourceRow`s: every declaration, the source each one used and any refusal, with JSON, Markdown and a digest. `SourceRow::claims()` rebuilds the input Claims and one derived result Claim. `roll_forward::assess` carries the report as `TableReport.cutoffs`.
@@ -830,7 +844,7 @@ the calculation cannot establish that a real accounting cost pool has not been o
     `claims::CostSummary` retains `unit`, `quantity_sold`, `primary_metal_share` and `usd_per_unit`.
   - `claims`: `INPUT_METRIC`, `OUTPUT_METRIC`, `NO_CLAIM`, `Scope`, `DeclaredDriver`, `CostValue`, `CostInput`, `Treatment`, `Contribution`, `CostSummary`, `CostReceipt`, `definition_tag` and `evaluate` (BD-061).
   - `worksheet`: `SCHEMA` (`fmine.cost-worksheet.v1`) and `evaluate`, with JSON and Markdown rendering (BD-061).
-  - `geo`: `INPUT_METRIC`, `OUTPUT_METRIC`, `NO_CLAIM`, `MAX_DECKS`, `Metal`, `Scope`, `DeckKey`, `PriceDeck`, `GeoValue`, `GeoInput`, `Contribution`, `DeckResult`, `GeoSummary`, `GeoReceipt` and `evaluate`; `geo::worksheet`: `SCHEMA` (`fmine.geo-worksheet.v1`) and `evaluate` (BD-062, GB-27).
+  - `geo`: `INPUT_METRIC`, `OUTPUT_METRIC`, `NO_CLAIM`, `MAX_DECKS`, `Metal`, `Scope`, `DeckKey`, `PriceDeck`, `GeoValue`, `GeoInput`, `Contribution`, `DeckResult`, `GeoSummary`, `GeoReceipt` and `evaluate`; `geo::worksheet`: `SCHEMA` (`fmine.geo-worksheet.v1`) and `evaluate` (BD-062, GB-27). `geo::source`: `SCHEMA` (`fmine.production-geo.filing.v1`), `INTERPRETATION`, `valid_series`, `quantities`, `period`, `evaluate`, and `Report` with `receipt`, `digest`, `to_json` and `to_markdown`.
 - **`cutoff`:** `CUTOFFS_SCHEMA`, `CUTOFFS_REGISTRY`, `CutoffFailure`, `Printed`, `GradeUnit`, `Recovery`, `CutoffCase`, `CutoffState`, `CutoffReport` with `to_json`, `reproduce`, `parse_cases`, `CutoffSection` and `section`. `cutoff::source`: `NO_CLAIM`, `ROUNDING_RULE`, `SourceRow` with `claims` and `check_claims`, `SourceReport` with `digest`, `to_json` and `to_markdown`, and `assess` (BD-274).
 - **`lmdi`:**
   - `LmdiState`, `LmdiWaterfall` with `sum_of_factors`, `logarithmic_mean` and `decompose_aisc_lmdi`;
