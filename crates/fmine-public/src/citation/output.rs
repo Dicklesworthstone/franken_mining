@@ -7,8 +7,9 @@ use fmine_io::omf::json::{self, Json};
 use fmine_io::xlsx::parse_a1_ref;
 
 use super::{
-    CitationFinding, INSTANCE_COUNT, RULES, RULES_VERSION, WORKBOOK_COUNT, WORKBOOK_COUNTS,
-    WorkbookCount, file_selector, split_file_selector, split_workbook_locator,
+    CitationFinding, IDENTITY_GROUPS, INSTANCE_COUNT, RULES, RULES_VERSION, WORKBOOK_COUNT,
+    WORKBOOK_COUNTS, WorkbookCount, file_selector, identity_group_selector, split_file_selector,
+    split_workbook_locator,
 };
 use crate::aisc::IdentityFamily;
 use crate::js;
@@ -22,7 +23,7 @@ pub const MAX_CITATION_JSON_BYTES: usize = 32 * 1024 * 1024;
 /// this contract. Otherwise the input is the payload itself. Paths refer to the supplied document.
 /// Extracted citations use workbook locators (file:sheet!A1) and a matching sources digest. Derived
 /// citations name a registered rule, its version and nonempty source locators. ledger.instance_count
-/// instead checks an exact count of instances, optionally filtered by canonical family and state.
+/// instead counts declared identity records by family and state or from a checked member list.
 /// Workbook counts bind to a declared file digest or aggregate the declared source rows.
 /// No bytes outside this JSON are read or authenticated.
 #[must_use]
@@ -65,6 +66,7 @@ pub(super) fn findings(payload: &Json, path: &str) -> Vec<CitationFinding> {
         findings: Vec::new(),
     };
     audit.read_sources(path);
+    audit.check_identity_groups(path);
     if let Some(extraction) = payload.get("extraction") {
         let path = format!("{path}.extraction");
         audit.check_count_scope(extraction, &path, "workbooks", WORKBOOK_COUNT, "sources");
@@ -167,6 +169,72 @@ impl<'a> Audit<'a> {
             && scoped_count(count, rule, selector).is_none()
         {
             self.flag(&child_path(path, field), "invalid_count_scope", selector);
+        }
+    }
+
+    fn check_identity_groups(&mut self, path: &str) {
+        let Some(ledger) = self.root.get("identity_ledger") else {
+            return;
+        };
+        for (section, state) in IDENTITY_GROUPS {
+            let Some(groups) = ledger.get(section) else {
+                continue;
+            };
+            let path = format!("{path}.identity_ledger.{section}");
+            let Some(groups) = groups.as_array() else {
+                self.flag(&path, "invalid_identity_groups", "");
+                continue;
+            };
+            let mut observed = Vec::new();
+            for (index, group) in groups.iter().enumerate() {
+                let selector = identity_group_selector(section, index);
+                let path = format!("{path}[{index}]");
+                if group
+                    .get("count")
+                    .and_then(|count| scoped_count(count, INSTANCE_COUNT, &selector))
+                    .is_none()
+                {
+                    self.flag(&format!("{path}.count"), "invalid_count_scope", &selector);
+                }
+                let members_path = format!("{path}.instances");
+                let Some(members) = group
+                    .get("instances")
+                    .and_then(Json::as_array)
+                    .filter(|members| !members.is_empty())
+                else {
+                    self.flag(&members_path, "invalid_identity_group_members", "");
+                    continue;
+                };
+                for (i, member) in members.iter().enumerate() {
+                    let at = member.as_str().unwrap_or_default();
+                    let member_path = format!("{members_path}[{i}]");
+                    if let Some((at, family)) = at.rsplit_once(':').filter(|(_, family)| {
+                        IdentityFamily::ALL.iter().any(|f| f.as_str() == *family)
+                    }) {
+                        let _ = self.source(at, &member_path);
+                        observed.push((at, family));
+                    } else {
+                        self.flag(&member_path, "invalid_identity_group_member", at);
+                    }
+                }
+            }
+            let expected = self
+                .root
+                .get("instances")
+                .and_then(Json::as_array)
+                .and_then(|rows| {
+                    rows.iter()
+                        .filter(|row| row.get("state").and_then(Json::as_str) == Some(state))
+                        .map(|row| Some((row.get("at")?.as_str()?, row.get("family")?.as_str()?)))
+                        .collect::<Option<Vec<_>>>()
+                });
+            observed.sort_unstable();
+            if expected.is_none_or(|mut expected| {
+                expected.sort_unstable();
+                expected != observed
+            }) {
+                self.flag(&path, "identity_group_membership_mismatch", state);
+            }
         }
     }
 
@@ -344,6 +412,25 @@ impl<'a> Audit<'a> {
     }
 
     fn selected_count(&self, selector: &str) -> Option<usize> {
+        if let Some(group) = selector.strip_prefix("identity_ledger.") {
+            let (section, index) = group.strip_suffix("].instances")?.split_once('[')?;
+            let index = index.parse::<usize>().ok()?;
+            if !IDENTITY_GROUPS.iter().any(|(key, _)| *key == section)
+                || selector != identity_group_selector(section, index)
+            {
+                return None;
+            }
+            return Some(
+                self.root
+                    .get("identity_ledger")?
+                    .get(section)?
+                    .as_array()?
+                    .get(index)?
+                    .get("instances")?
+                    .as_array()?
+                    .len(),
+            );
+        }
         let rows = self.root.get("instances")?.as_array()?;
         let mut family = None;
         let mut state = None;

@@ -5,7 +5,7 @@
 //!   cell that is not a whole number gives `token`, `blank` or `unrounded` in place of `v`.
 //! - **Derived:** `{"v","rule","rules_version","in"}`. `rule` is one of [`RULES`] at [`RULES_VERSION`], and `in`
 //!   lists the locators of the cells it was computed from.
-//! - **Instance count:** `{"v","rule","rules_version","of"}` selects records from the emitted `instances` array.
+//! - **Instance count:** `{"v","rule","rules_version","of"}` selects identity records or one named group's members.
 //! - **Workbook census:** the same count shape selects `file:<name>@<sha256>` or the declared `sources`.
 //!
 //! The payload is not in the state root; nothing here moves it.
@@ -43,8 +43,14 @@ pub const RULES: [&str; 5] = [
     INSTANCE_COUNT,
 ];
 
-/// Number of saved identity records selected by a declared family or state.
+/// Number of saved identity records selected by family, state or a canonical group member list.
 pub const INSTANCE_COUNT: &str = "ledger.instance_count";
+
+pub(crate) const IDENTITY_GROUPS: [(&str, &str); 2] = [("refused", "v"), ("not_published", "np")];
+
+pub(crate) fn identity_group_selector(section: &str, index: usize) -> String {
+    format!("identity_ledger.{section}[{index}].instances")
+}
 
 pub(super) const WORKBOOK_COUNT: &str = "registry.workbook_count";
 

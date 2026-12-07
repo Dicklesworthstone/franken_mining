@@ -689,7 +689,7 @@ def visible_ledger_counts(payload, mode):
 
 
 def visible_identity_details(payload, aisc_digests, mode):
-    """Reconcile the report's exception and refusal projections with its visible identity rows."""
+    """Reconcile exceptions, refusals and not-published groups with visible identity rows."""
     ledger = payload["identity_ledger"]
     rows = payload["instances"]
     exception_states = ("ii", "iii", "iv")
@@ -711,30 +711,38 @@ def visible_identity_details(payload, aisc_digests, mode):
     if observed_exceptions != expected_exceptions:
         refuse(f"the {mode} receipt's identity_ledger.exceptions do not match its visible identity rows", 1)
 
-    expected_refusals = Counter((row["at"], row["family"]) for row in rows if row["state"] == "v")
-    groups = ledger.get("refused", [])
-    if not isinstance(groups, list):
-        refuse(f"the {mode} receipt has an invalid identity_ledger.refused list", 1)
-    refusals = []
-    observed_refusals = Counter()
-    for group in groups:
-        members = group.get("instances") if isinstance(group, dict) else None
-        if (not isinstance(members, list) or not members or type(group.get("count")) is not int
-                or group["count"] != len(members)
-                or not all(isinstance(group.get(key), str) and group[key] for key in ("reason", "reason_code"))):
-            refuse(f"the {mode} receipt has an invalid identity_ledger.refused group", 1)
-        for entry in members:
-            at, colon, family = entry.rpartition(":") if isinstance(entry, str) else ("", "", "")
-            location = workbook_locator(at)
-            if not colon or not location or location[0] not in aisc_digests or family not in AISC_FAMILIES.values():
-                refuse(f"the {mode} receipt has an invalid identity_ledger.refused citation {entry!r}", 1)
-            file, sheet, cell = location
-            observed_refusals[at, family] += 1
-            refusals.append(dict(file=file, sheet=sheet, cell=cell, sha256=aisc_digests[file], family=family,
-                                 state="v", reason=group["reason"], reason_code=group["reason_code"]))
-    if observed_refusals != expected_refusals:
-        refuse(f"the {mode} receipt's identity_ledger.refused groups do not match its visible identity rows", 1)
-    return exceptions, refusals
+    sections = {"refused": "v", "not_published": "np"}
+    groups = {section: ledger.get(section, []) for section in sections}
+    for section, entries in groups.items():
+        if not isinstance(entries, list):
+            refuse(f"the {mode} receipt has an invalid identity_ledger.{section} list", 1)
+    cited = any(isinstance(group, dict) and isinstance(group.get("count"), dict)
+                for entries in groups.values() for group in entries)
+    details = {}
+    for section, state in sections.items():
+        expected = Counter((row["at"], row["family"]) for row in rows if row["state"] == state)
+        observed = Counter()
+        details[section] = []
+        for index, group in enumerate(groups[section]):
+            members = group.get("instances") if isinstance(group, dict) else None
+            path = f"identity_ledger.{section}[{index}]"
+            value = group.get("count") if isinstance(group, dict) else None
+            count = cited_count(value, "ledger.instance_count", f"{path}.instances") if cited else value
+            if (not isinstance(members, list) or not members or type(count) is not int or count != len(members)
+                    or not all(isinstance(group.get(key), str) and group[key] for key in ("reason", "reason_code"))):
+                refuse(f"the {mode} receipt has an invalid {path} group", 1)
+            for entry in members:
+                at, colon, family = entry.rpartition(":") if isinstance(entry, str) else ("", "", "")
+                location = workbook_locator(at)
+                if not colon or not location or location[0] not in aisc_digests or family not in AISC_FAMILIES.values():
+                    refuse(f"the {mode} receipt has an invalid {path} citation {entry!r}", 1)
+                file, sheet, cell = location
+                observed[at, family] += 1
+                details[section].append(dict(file=file, sheet=sheet, cell=cell, sha256=aisc_digests[file], family=family,
+                                             state=state, reason=group["reason"], reason_code=group["reason_code"]))
+        if observed != expected:
+            refuse(f"the {mode} receipt's identity_ledger.{section} groups do not match its visible identity rows", 1)
+    return exceptions, details["refused"], details["not_published"]
 
 
 def cited_census(payload):
@@ -876,7 +884,7 @@ def cmd_diff(ws, dir_, bound, expected_binary_sha=None):
     coverage_equal = identity_coverage(expanded_keys, sealed_files, registered)
     all_count, all_totals = visible_ledger_counts(pay["all"], "all")
     _, prior_totals = visible_ledger_counts(prior, "through")
-    exceptions, refusals = visible_identity_details(pay["all"], aisc_digests, "all")
+    exceptions, refusals, not_published = visible_identity_details(pay["all"], aisc_digests, "all")
     visible_identity_details(prior, aisc_digests, "through")
     ledger = pay["all"]["identity_ledger"]
     sealed_table_refusals = oracle_ledger.get("aisc_table_refusals")
@@ -894,11 +902,14 @@ def cmd_diff(ws, dir_, bound, expected_binary_sha=None):
     new_files = {o["file"] for o in sealed_files}
     new_exceptions = [e for e in exceptions if e["file"] in new_files]
     new_refusals = [r for r in refusals if r["file"] in new_files]
+    new_not_published = [r for r in not_published if r["file"] in new_files]
     for e in new_exceptions:
         line(stage="new_instance", file=e["file"], sha256=e["sha256"], sheet=e["sheet"], cell=e["cell"], subject=e["subject"],
              family=e["family"], state=e["state"])
     for r in new_refusals:
         line(stage="new_refusal", **r)
+    for r in new_not_published:
+        line(stage="new_not_published", **r)
     for k in ("unregistered_headers", "table_refusals"):
         for item in ledger[k]:
             line(stage=k, item=item)
@@ -924,7 +935,7 @@ def cmd_diff(ws, dir_, bound, expected_binary_sha=None):
          counts={"through": prior_totals, "all": all_totals,
                  "oracle_census2": oracle_ledger["ledger"]},
          new_instances=all_count - retained_keys.total(),
-         new_exceptions=len(new_exceptions), new_refusals=len(new_refusals))
+         new_exceptions=len(new_exceptions), new_refusals=len(new_refusals), new_not_published=len(new_not_published))
     if not census_equal or not source_bytes_equal:
         refuse("the fmine run disagrees with the sealed workbook bytes or extraction census", 1)
     if coverage_equal is False:

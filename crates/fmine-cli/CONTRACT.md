@@ -438,7 +438,7 @@ The `fmine` CLI binary and command-execution library (`WP-06`, `BD-111`–`BD-11
     completed cost outcomes known strictly before that approval enter the lower-median actual/approval
     ratio. The held-out error uses the reported comparable actual. Selection, original scope and price
     normalization remain the submitter's declarations. The ratio has no calibration claim.
-- **LOC budget:** 73,000 planned / 73,000 ceiling
+- **LOC budget:** 73,025 planned / 73,025 ceiling
 - **Allowed Module Families:** `["cli", "envelope", "assure_report", "assure_figures", "assure_replay", "citation_check", "claim_inspection", "compare", "cost", "doctor", "drill", "drill_qaqc", "drill_quality", "drill_monitor", "drill_censored", "drill_verify_index", "triage", "geo", "investment", "pit", "plan_certificate", "recon", "repair", "robot", "verb_catalog", "schedule", "lane_cutoff", "route_blend", "plant", "worksheet_input", "html", "decision", "capital", "capital_return", "packet", "guidance", "guidance_capacity", "track_record", "track_record_as_of", "track_record_binding", "track_record_clusters", "track_record_data", "track_record_price", "recovery", "lint", "lint_publicness", "lint_guidance", "lint_html", "lint_reserve", "mirror", "forecast", "spatial", "reliance", "reliance_binding", "reliance_explicit", "reserve", "issued", "tables", "screen_target", "stock_value", "waterfall"]`
 
 - DESIGN (BD-225, plan §§17.8/22.3/23.4): `decide production --manifest <comparison.toml>`
@@ -1328,6 +1328,8 @@ The `fmine` binary and library surface (`WP-06`, `BD-111`–`BD-117`, `BD-071`).
     Every field must match, with exact numeric tokens and array order. Object member order and
     whitespace may differ. The receipt binds the submitted and replayed SHA-256 digests and the
     replayed anchor and certificate. A mismatch returns FMINE-REF-505 with its first JSON path.
+    Historical integer group, workbook census and visible ledger count projections are recomputed
+    in the combinations emitted by prior versions.
     Source refusals pass through. Replay gives reproducibility against current inputs and code;
     original issuance authority and independent source agreement remain separate;
   - `check citations <citations.json> [--issuer <issuer>]` audits a selected citation object of at

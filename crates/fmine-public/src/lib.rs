@@ -151,6 +151,7 @@ pub struct LoadedSource {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AssuranceCountFormat {
     Cited,
+    LegacyGroups,
     LegacyCensus,
     LegacyAll,
 }
@@ -1105,7 +1106,10 @@ impl PublicAssuranceReport {
     #[must_use]
     pub fn to_json_with_counts(&self, count_format: AssuranceCountFormat) -> String {
         let census_json = |v: u64, rule: &str, of: &str| {
-            if count_format == AssuranceCountFormat::Cited {
+            if matches!(
+                count_format,
+                AssuranceCountFormat::Cited | AssuranceCountFormat::LegacyGroups
+            ) {
                 citation::count_json(v, rule, of)
             } else {
                 v.to_string()
@@ -1350,7 +1354,7 @@ impl PublicAssuranceReport {
             .collect();
         o.push_str(&exceptions.join(","));
         o.push_str("],");
-        for (key, code) in [("refused", "v"), ("not_published", "np")] {
+        for (key, code) in citation::IDENTITY_GROUPS {
             let mut by_reason: BTreeMap<String, (&str, Vec<String>)> = BTreeMap::new();
             for i in self.instances.iter().filter(|i| i.state.code() == code) {
                 let entry = by_reason
@@ -1366,14 +1370,18 @@ impl PublicAssuranceReport {
             }
             let _ = write!(o, "{}:[", js(key));
             for (n, (reason, (reason_code, cells))) in by_reason.iter().enumerate() {
+                let count = if count_format == AssuranceCountFormat::Cited {
+                    count_json(cells.len(), citation::identity_group_selector(key, n))
+                } else {
+                    cells.len().to_string()
+                };
                 let cells: Vec<String> = cells.iter().map(|c| js(c)).collect();
                 let _ = write!(
                     o,
-                    "{}{{\"reason\":{},\"reason_code\":{},\"count\":{},\"instances\":[{}]",
+                    "{}{{\"reason\":{},\"reason_code\":{},\"count\":{count},\"instances\":[{}]",
                     if n == 0 { "" } else { "," },
                     js(reason),
                     js(reason_code),
-                    cells.len(),
                     cells.join(",")
                 );
                 if *reason_code == aisc::NotPublishedReason::AllZeroColumn.code()

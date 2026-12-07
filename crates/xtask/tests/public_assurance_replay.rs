@@ -89,13 +89,57 @@ fn visible_counts_cite_their_records_and_legacy_reports_still_replay() {
     let envelope = original(&root, &selection);
     let current = envelope.to_json();
     let data = payload(&envelope);
-    let legacy_census = raw_census_counts(&current, &data);
-    let mut legacy = legacy_census.clone();
     let ledger = data.get("identity_ledger").expect("identity ledger");
     let rows = data
         .get("instances")
         .and_then(Json::as_array)
         .expect("identity records");
+    let mut legacy_groups = current.clone();
+    for (key, state) in [("refused", "v"), ("not_published", "np")] {
+        let groups = ledger.get(key).and_then(Json::as_array).expect(key);
+        assert!(!groups.is_empty(), "{key}");
+        let mut listed = Vec::new();
+        for (index, group) in groups.iter().enumerate() {
+            let members = group
+                .get("instances")
+                .and_then(Json::as_array)
+                .expect("members");
+            let count = group.get("count").expect("count");
+            let n = members.len();
+            let selector = format!("identity_ledger.{key}[{index}].instances");
+            assert_eq!(count.get("v").and_then(Json::u64), Some(n as u64));
+            assert_eq!(
+                count.get("of").and_then(Json::as_str),
+                Some(selector.as_str())
+            );
+            listed.extend(
+                members
+                    .iter()
+                    .map(|member| member.as_str().expect("locator").to_owned()),
+            );
+            let cited = format!(
+                r#"{{"v":{n},"rule":"ledger.instance_count","rules_version":"m0-ledger/1","of":"{selector}"}}"#
+            );
+            assert_eq!(legacy_groups.matches(&cited).count(), 1, "{selector}");
+            legacy_groups = legacy_groups.replacen(&cited, &n.to_string(), 1);
+        }
+        let mut expected = rows
+            .iter()
+            .filter(|row| row.get("state").and_then(Json::as_str) == Some(state))
+            .map(|row| {
+                format!(
+                    "{}:{}",
+                    row.get("at").and_then(Json::as_str).expect("locator"),
+                    row.get("family").and_then(Json::as_str).expect("family")
+                )
+            })
+            .collect::<Vec<_>>();
+        listed.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(listed, expected);
+    }
+    let legacy_census = raw_census_counts(&legacy_groups, &data);
+    let mut legacy = legacy_census.clone();
     let mut check = |value: &Json, selector: &str, count: usize| {
         assert_eq!(
             value.get("v").and_then(Json::u64),
@@ -149,7 +193,7 @@ fn visible_counts_cite_their_records_and_legacy_reports_still_replay() {
             );
         }
     }
-    for saved in [&legacy, &legacy_census, &current] {
+    for saved in [&legacy, &legacy_census, &legacy_groups, &current] {
         let result = replay(&root, saved, &selection);
         assert_eq!(result.exit_code, 0, "{}", result.to_json());
         assert_eq!(
@@ -189,6 +233,12 @@ fn visible_counts_cite_their_records_and_legacy_reports_still_replay() {
             r#""extraction":{"workbooks":{"v":2"#,
             r#""extraction":{"workbooks":{"v":3"#,
             "$.payload.extraction.workbooks.v",
+        ),
+        (
+            &current,
+            r#""of":"identity_ledger.not_published[0].instances""#,
+            r#""of":"identity_ledger.refused[0].instances""#,
+            "$.payload.identity_ledger.not_published[0].count.of",
         ),
     ] {
         let edited = saved.replacen(from, to, 1);

@@ -59,6 +59,72 @@ const ISSUER: &[&str] = &["check", "citations", "saved.json", "--issuer", "synth
 const STRUCTURE: &[&str] = &["check", "citations", "saved.json"];
 
 #[test]
+fn saved_group_counts_bind_their_own_visible_identity_members() {
+    let (root, digest) = fixture();
+    let document = format!(
+        r#"{{
+        "sources":[{{"file":"{BOOK}","sha256":"{digest}"}}],
+        "instances":[
+            {{"at":"{BOOK}:Q1 2030!C8","family":"tcc_footing","state":"v"}},
+            {{"at":"{BOOK}:Q1 2030!D16","family":"aisc_per_oz","state":"np"}}
+        ],
+        "identity_ledger":{{
+            "refused":[{{"count":{{"v":1,"rule":"ledger.instance_count","rules_version":"m0-ledger/1",
+                "of":"identity_ledger.refused[0].instances"}},"instances":["{BOOK}:Q1 2030!C8:tcc_footing"]}}],
+            "not_published":[{{"count":{{"v":1,"rule":"ledger.instance_count","rules_version":"m0-ledger/1",
+                "of":"identity_ledger.not_published[0].instances"}},"instances":["{BOOK}:Q1 2030!D16:aisc_per_oz"]}}]
+        }}
+    }}"#
+    );
+    for mode in [STRUCTURE, ISSUER] {
+        let valid = run(&root, &document, mode);
+        assert_eq!(valid.exit_code, 0, "{}", valid.to_json());
+        for (from, to, path, kind) in [
+            (
+                r#""v":1"#,
+                r#""v":2"#,
+                "$.identity_ledger.refused[0].count.v",
+                "count_mismatch",
+            ),
+            (
+                "identity_ledger.not_published[0].instances",
+                "identity_ledger.refused[0].instances",
+                "$.identity_ledger.not_published[0].count",
+                "invalid_count_scope",
+            ),
+            (
+                "!D16:aisc_per_oz",
+                "!C8:tcc_footing",
+                "$.identity_ledger.not_published",
+                "identity_group_membership_mismatch",
+            ),
+        ] {
+            let edited = document.replacen(from, to, 1);
+            assert_ne!(edited, document);
+            let refused = run(&root, &edited, mode);
+            assert_eq!(refused.exit_code, 8, "{}", refused.to_json());
+            assert_eq!(
+                refused.refusal.as_ref().expect("refusal").code,
+                "FMINE-REF-508"
+            );
+            let explanation = payload(&refused);
+            assert!(
+                get(&explanation, "findings")
+                    .as_array()
+                    .expect("findings")
+                    .iter()
+                    .any(|item| {
+                        get(item, "path").as_str() == Some(path)
+                            && get(item, "kind").as_str() == Some(kind)
+                    }),
+                "{}",
+                refused.to_json()
+            );
+        }
+    }
+}
+
+#[test]
 fn emitted_census_counts_replay_against_registered_workbooks() {
     let (root, digest) = fixture();
     let envelope = invoke(

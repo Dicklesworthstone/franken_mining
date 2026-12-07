@@ -631,9 +631,14 @@ if not through and case == "duplicate_identity":
     instances.append(instances[-1].copy())
 reporting_cases = ("identity_reporting", "omitted_exception", "wrong_exception_state", "wrong_exception_hash",
                    "omitted_refusal", "wrong_refusal_cell")
-if not through and case in reporting_cases:
+group_cases = ("cited_groups", "legacy_groups", "legacy_missing_unpublished", "missing_unpublished_group", "wrong_unpublished_cell",
+               "wrong_unpublished_count", "wrong_unpublished_selector", "duplicate_unpublished_cell",
+               "mixed_group_counts")
+if not through and case in reporting_cases + group_cases:
     instances[-1]["state"] = "iv"
     instances[-2]["state"] = "v"
+if not through and case in group_cases:
+    instances[-3]["state"] = "np"
 states = ("i", "ii", "iii", "iv", "v", "np")
 totals = {state: sum(row["state"] == state for row in instances) for state in states}
 by_family = {family: dict(basis="synthetic", **{
@@ -654,6 +659,27 @@ if not through and not case.startswith("table_"):
     table_refusals.append(dict(file="Barrick_Q3_2026_AISC.xlsx", sheet="Q3 2026", reason="the release's own quarter sheet is missing"))
 ledger = dict(totals=totals, instances=len(instances), by_family=by_family, exceptions=exceptions,
               refused=refused, table_refusals=table_refusals, unregistered_headers=[])
+if not through and case in group_cases:
+    unpublished = [f'{row["at"]}:{row["family"]}' for row in instances if row["state"] == "np"]
+    ledger["not_published"] = [dict(count=len(unpublished), instances=unpublished,
+                                    reason="total not published", reason_code="total_not_published")]
+    if case not in ("legacy_groups", "legacy_missing_unpublished"):
+        for key in ("refused", "not_published"):
+            ledger[key][0]["count"] = dict(v=1, rule="ledger.instance_count", rules_version="m0-ledger/1",
+                                          of=f"identity_ledger.{key}[0].instances")
+    if case in ("missing_unpublished_group", "legacy_missing_unpublished"):
+        del ledger["not_published"]
+    if case == "wrong_unpublished_cell":
+        unpublished[0] = refusals[0]
+    if case == "wrong_unpublished_count":
+        ledger["not_published"][0]["count"]["v"] += 1
+    if case == "wrong_unpublished_selector":
+        ledger["not_published"][0]["count"]["of"] = "identity_ledger.refused[0].instances"
+    if case == "duplicate_unpublished_cell":
+        unpublished.append(unpublished[0])
+        ledger["not_published"][0]["count"]["v"] += 1
+    if case == "mixed_group_counts":
+        ledger["not_published"][0]["count"] = 1
 if not through and case in ("table_match", "table_wrong_reason", "table_extra_file"):
     reason = "no 'Ounces sold' row" if case == "table_wrong_reason" else "no 'Total cash costs' row"
     table_refusals.append(dict(file="Barrick_Q3_2026_AISC.xlsx", sheet="Incomplete", reason=reason))
@@ -1280,6 +1306,19 @@ done
 for report_case in omitted_refusal wrong_refusal_cell; do
   rehearse "$report_case"
   check "$report_case" "exit $code: $err" unreconciled_identity_report refused
+done
+
+unpublished_identity_reporting() {
+  [[ $code -eq 0 && "$out" == *'"stage":"new_not_published"'*'"cell":"B6"'*'"family":"cos_per_oz","state":"np"'* &&
+    "$out" == *'"new_not_published":1'* ]]
+}
+for report_case in legacy_groups cited_groups; do
+  rehearse "$report_case"
+  check "$report_case" "exit $code: $err" unpublished_identity_reporting
+done
+for report_case in legacy_missing_unpublished missing_unpublished_group wrong_unpublished_cell wrong_unpublished_count wrong_unpublished_selector duplicate_unpublished_cell mixed_group_counts; do
+  rehearse "$report_case"
+  check "$report_case" "exit $code: $err" unreconciled_identity_report not_published
 done
 
 punctuated_workbook_locators() {

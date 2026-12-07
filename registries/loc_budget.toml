@@ -3,8 +3,8 @@
 # Planned sum = 1,221,350 LOC; Ceiling sum = 1,389,350 LOC.
 
 schema_version = 1
-program_planned_loc = 1221350
-program_ceiling_loc = 1389350
+program_planned_loc = 1221500
+program_ceiling_loc = 1389500
 
 [[crate]]
 name = "fmine-core"
@@ -425,8 +425,8 @@ name = "fmine-public"
 layer = "V"
 subsystem = "Portal"
 phase = "A"
-planned_loc = 28350
-ceiling_loc = 28350
+planned_loc = 28475
+ceiling_loc = 28475
 charter = "Public-filings lane: issuer filings parsed into Public-basis Claims (§31.1)"
 
 [[crate]]
@@ -461,8 +461,8 @@ name = "fmine-cli"
 layer = "U"
 subsystem = "Adit"
 phase = "A"
-planned_loc = 73000
-ceiling_loc = 73000
+planned_loc = 73025
+ceiling_loc = 73025
 charter = "Binary fmine; robot NDJSON; verb registry; doctor and repair"
 
 [[crate]]

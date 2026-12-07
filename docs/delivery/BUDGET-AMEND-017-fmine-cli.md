@@ -3,8 +3,8 @@
 - **Crate:** `fmine-cli`
 - **Planned / ceiling now:** 54000 / 62000
 - **Actual:** 54251 nonblank Rust lines at commit `ab09dfd`.
-- **New planned:** 72200
-- **New ceiling:** 72200
+- **New planned:** 73025
+- **New ceiling:** 73025
 - **New scope:** Capital approval freeze and pinned outcome scoring, drill-release arithmetic, developer NPV replay, and target screening across a directory of the same worksheets. These checks use bounded inputs with source hashes and JSON and Markdown output. Target screening accepts an explicit publication date for registered table documents. Public assurance also refuses salted internal review packets. Bare `fmine` prints a read-only triage from doctor's issuer-source and forecast checks (BD-114).
 - Includes the dated cash headroom screen for rehabilitation packages (bd-3a2a.1).
 - Includes the shared project-basis capacity screen for group recovery (bd-jg7w.1).
@@ -31,6 +31,7 @@
 - Includes source-bound blank, duplicate, sequential CRM and censored-assay commands with native controls (BD-167, BD-168, BD-169, BD-283, BD-284), under the same standing owner waiver.
 - Includes the source-bound stock valuation and reclaim timing comparison (bd-stock-value-jps1), under the same standing owner waiver.
 - Includes pinned reconciliation hindcast input and replay (BD-161) and the exact registry path coverage check under the same waiver.
+- Includes exact replay of the three historical assurance count formats after the grouped counts gained citations (BD-329.S1).
 - **Gate served:** The measured `check-amend` in `GATE-LAYERS-00` reads this approval as the scoped allowance.
 - **Approval:** approved by project owner via standing waiver, 2026-11-25
 - **Authorization:** The owner wrote, "yeah that's fine, I don't care at all about LoC budgets, they are dumb".

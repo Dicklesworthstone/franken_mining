@@ -90,13 +90,26 @@ pub(super) fn execute(
             Some(Json::Number(_))
         )
     };
+    let ledger = saved.get("payload").and_then(|p| p.get("identity_ledger"));
+    let cited_groups = ["refused", "not_published"].iter().any(|section| {
+        ledger
+            .and_then(|ledger| ledger.get(section))
+            .and_then(Json::as_array)
+            .is_some_and(|groups| {
+                groups
+                    .iter()
+                    .any(|group| matches!(group.get("count"), Some(Json::Object(_))))
+            })
+    });
     let count_format = match (
         has_raw_count("extraction", "workbooks"),
         has_raw_count("identity_ledger", "instances"),
+        cited_groups,
     ) {
-        (true, true) => AssuranceCountFormat::LegacyAll,
-        (true, false) => AssuranceCountFormat::LegacyCensus,
-        (false, _) => AssuranceCountFormat::Cited,
+        (true, true, _) => AssuranceCountFormat::LegacyAll,
+        (true, false, _) => AssuranceCountFormat::LegacyCensus,
+        (false, _, false) => AssuranceCountFormat::LegacyGroups,
+        (false, _, true) => AssuranceCountFormat::Cited,
     };
     let mut current = execute_command_with_counts(&command, root, count_format);
     if current.status != "ok" {
