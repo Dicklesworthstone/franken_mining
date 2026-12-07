@@ -858,6 +858,10 @@ The public lane of M0 (`fmine assure public`).
   previous release, match semantic keys rather than cell coordinates, and compare displayed decimals exactly.
   Percentage glyphs are normalized to the key's stored-number unit using exact rationals. Unknown conversions
   and refused displays remain `not_comparable`; no stored precision is substituted for displayed precision.
+  - Under `public-vintages/3`, a numeric comparison across subject statuses, or an identical nil token
+    with different registered reasons, is excluded with `subject_status`. The report retains both
+    assertions. A printed withheld or disposed zero that becomes an unexplained dash changes token class.
+    A change between dash glyphs within the same class only sets `token_glyph_changed`.
   - Changed values or token classes are `restated_disclosed` only when an applicable verified registry note
     covers them, otherwise `restated_silent` after a complete check. An omitted or incomplete check leaves
     `changed_without_registered_explanation`. These findings never select a true vintage or establish that

@@ -211,7 +211,7 @@ impl VintageReport {
             .collect::<Vec<_>>()
             .join(",");
         format!(
-            "{{\"rules_version\":\"public-vintages/2\",\"scope\":{},\
+            "{{\"rules_version\":\"public-vintages/3\",\"scope\":{},\
              \"first_registered_caveat\":\"The earliest registered release need not be the issuer's first publication.\",\
              \"disclosure_check\":{},\"input_claims_digest\":{},\
              \"disclosure_registry_digest\":{disclosure_digest},\
@@ -341,7 +341,20 @@ fn compare(from: &[&KeyedCell], to: &[&KeyedCell]) -> Comparison {
                 false,
             )
         }
-        (PublicValue::Nil { token: x, reason: a }, PublicValue::Nil { token: y, reason: b }) => {
+        (
+            PublicValue::Nil {
+                token: x,
+                reason: a,
+            },
+            PublicValue::Nil {
+                token: y,
+                reason: b,
+            },
+        ) => {
+            if x == y && a != b {
+                // The same printed token acquired a different registered interpretation.
+                return Comparison::new(VintageState::NotComparable, Some("subject_status"));
+            }
             (a == b, false, x != y)
         }
         (PublicValue::NotApplicable { token: x }, PublicValue::NotApplicable { token: y }) => {
