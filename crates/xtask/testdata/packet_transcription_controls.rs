@@ -4,6 +4,7 @@ use fmine_core::hash::sha256;
 use fmine_public::sources::{DocumentRow, IssuerProfile, transcriptions_path};
 use fmine_public::transcribe::load_transcription_report;
 use fmine_public::{run_synthetic_assurance, synthetic};
+use fmine_registry::transcriptions::parse_token;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 

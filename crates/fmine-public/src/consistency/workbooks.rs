@@ -7,11 +7,14 @@ use std::collections::BTreeMap;
 
 use fmine_core::hash::{Digest32, blake3_hash};
 use fmine_numerics::exact_feas::Rat;
+use fmine_registry::sources::FiledReconciliation;
+use fmine_registry::transcriptions::Token;
 
 use crate::citation::split_workbook_locator;
 use crate::js;
-use crate::key::{KeyedCell, OwnershipBasis, PublicValue};
+use crate::key::{KeyedCell, OwnershipBasis, PublicValue, Scope};
 use crate::sources::IssuerProfile;
+use crate::transcribe::TranscriptionReport;
 use crate::{LoadedSource, aisc};
 
 pub const LIMITATION: &str = "Original-quarter gold cost-of-sales, total-cash-cost and AISC rates per ounce sold, and attributable ounces sold, compared between the AISC reconciliation and Mine Stats summary. No comparative substitution, ownership conversion, true-source selection or causal claim. Closed half-displayed-step overlap is only a possible rounding explanation; touching endpoints do not establish a rounding convention. Missing and ambiguous counterparts stay in the population. This separately digested projection does not change identity-ledger counts or its certificate.";
@@ -46,7 +49,7 @@ pub struct Difference {
     pub upper: Rat,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BasisCitation {
     pub at: String,
     pub sha256: String,
@@ -64,9 +67,11 @@ pub struct WorkbookComparison {
     pub state: WorkbookState,
     pub reason: Option<&'static str>,
     pub difference: Option<Difference>,
-    /// Only the existing gold-table bridge may supply an otherwise unprinted basis.
+    /// Ownership supplied by the gold-table bridge or the corresponding filed operating disclosure.
     pub confirmed_share: Option<Rat>,
     pub basis_citations: Vec<BasisCitation>,
+    /// A filed whole-ownership statement supplies the basis of both unprinted labels.
+    pub(crate) filed_basis: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -127,7 +132,12 @@ fn number(cell: &KeyedCell) -> Result<(Rat, Rat), &'static str> {
     Ok((point, half_step))
 }
 
-fn confirm_basis(profile: &IssuerProfile, sources: &[LoadedSource], row: &mut WorkbookComparison) {
+fn confirm_basis(
+    profile: &IssuerProfile,
+    sources: &[LoadedSource],
+    row: &mut WorkbookComparison,
+    filed: Option<BasisCitation>,
+) {
     let ([a], [b]) = (row.reconciliation.as_slice(), row.mine_stats.as_slice()) else {
         return;
     };
@@ -144,6 +154,7 @@ fn confirm_basis(profile: &IssuerProfile, sources: &[LoadedSource], row: &mut Wo
     {
         return;
     }
+    let is_filed = filed.is_some();
     let confirmed = (|| {
         let (file, sheet, _) = split_workbook_locator(&a.locator)?;
         let source = sources.iter().find(|s| {
@@ -152,26 +163,32 @@ fn confirm_basis(profile: &IssuerProfile, sources: &[LoadedSource], row: &mut Wo
         })?;
         let sheet = source.workbook.sheets.iter().find(|s| s.name == sheet)?;
         let table = aisc::locate_table(sheet, &profile.subjects).ok()??;
-        let mut basis = aisc::bridge_basis(
-            profile,
-            sources,
-            source,
-            sheet,
-            &table,
-            &row.subject,
-            b.key.ownership_basis,
-        )
-        .ok()?;
+        let (fraction, mut anchors) = if is_filed {
+            (
+                Rat::from_integer(1),
+                aisc::attributable_bridge_anchors(profile, source, sheet, &table, &row.subject)
+                    .ok()?,
+            )
+        } else {
+            let basis = aisc::bridge_basis(
+                profile,
+                sources,
+                source,
+                sheet,
+                &table,
+                &row.subject,
+                b.key.ownership_basis,
+            )
+            .ok()?;
+            (share(basis.basis)?, basis.evidence)
+        };
         // The sold-ounce row proves the denominator. CoS also needs an explicit statement that
         // the numerator is attributable. The TCC/AISC bridges already cover the net numerators.
         if row.metric == "cos_usd_per_oz" {
             let footnote = aisc::find_share_footnote(sheet)?;
-            basis
-                .evidence
-                .push(format!("{file}:{}!{footnote}", sheet.name));
+            anchors.push(format!("{file}:{}!{footnote}", sheet.name));
         }
-        let citations = basis
-            .evidence
+        let mut citations = anchors
             .iter()
             .map(|at| {
                 let (file, sheet, cell) = split_workbook_locator(at)?;
@@ -185,11 +202,15 @@ fn confirm_basis(profile: &IssuerProfile, sources: &[LoadedSource], row: &mut Wo
                 })
             })
             .collect::<Option<Vec<_>>>()?;
-        Some((share(basis.basis)?, citations))
+        if let Some(note) = filed {
+            citations.insert(2, note);
+        }
+        Some((fraction, citations))
     })();
     if let Some((share, citations)) = confirmed {
         row.confirmed_share = Some(share);
         row.basis_citations = citations;
+        row.filed_basis = is_filed;
     }
 }
 
@@ -241,7 +262,11 @@ fn classify(row: &WorkbookComparison) -> Result<(WorkbookState, Option<Differenc
     }
     let (Some(a_share), Some(b_share)) = (
         share(a.key.ownership_basis).or(row.confirmed_share),
-        share(b.key.ownership_basis),
+        share(b.key.ownership_basis).or(if row.filed_basis {
+            row.confirmed_share
+        } else {
+            None
+        }),
     ) else {
         return Err("ownership_unprinted");
     };
@@ -295,8 +320,62 @@ impl WorkbookComparison {
             matches!(
                 (&self.reconciliation[..], &self.mine_stats[..]),
                 ([a], [b]) if a.key.ownership_basis == OwnershipBasis::Unprinted
-                    && share(b.key.ownership_basis) == Some(confirmed)
+                    && if self.filed_basis {
+                        b.key.ownership_basis == OwnershipBasis::Unprinted
+                            && confirmed == Rat::from_integer(1)
+                    } else {
+                        share(b.key.ownership_basis) == Some(confirmed)
+                    }
             )
+        })
+    }
+
+    /// DESIGN (bd-504e): adjudicate a whole share only from an operating ownership entry in the
+    /// byte-checked MD&A linked to this reconciliation. The two original Claims retain their printed basis.
+    pub(crate) fn filed_citation(
+        &self,
+        filings: &BTreeMap<String, FiledReconciliation>,
+        report: &TranscriptionReport,
+    ) -> Option<BasisCitation> {
+        let ([a], [b]) = (self.reconciliation.as_slice(), self.mine_stats.as_slice()) else {
+            return None;
+        };
+        if [a, b].iter().any(|cell| {
+            cell.key.scope != Scope::Site || cell.key.ownership_basis != OwnershipBasis::Unprinted
+        }) {
+            return None;
+        }
+        let (file, _, _) = split_workbook_locator(&a.locator)?;
+        let filed = filings.get(file)?;
+        let mut readings = report.agreement.accepted.iter().filter(|entry| {
+            entry.quantity.starts_with("workbook_ownership_")
+                && entry.locator.row == self.subject
+                && entry.period == self.release
+                && entry.doc_sha256 == filed.pdf_sha256
+        });
+        let entry = readings.next().filter(|_| readings.next().is_none())?;
+        if entry.unit != "percent"
+            || entry.basis != "operating_site_ownership"
+            || entry.locator.col != "Ownership"
+            || !matches!(
+                entry.locator.table.as_str(),
+                "Operating Performance" | "Operating Division Guidance – Divested Sites"
+            )
+            || !matches!(entry.value, Token::Point(_))
+            || Rat::from_decimal_str(entry.token.trim().strip_suffix('%')?.trim_end()).ok()?
+                != Rat::from_integer(100)
+            || !report.documents.iter().any(|document| {
+                document.file == entry.locator.doc
+                    && document.kind == "mda"
+                    && document.sha256 == entry.doc_sha256
+            })
+        {
+            return None;
+        }
+        Some(BasisCitation {
+            at: entry.locator.to_string(),
+            sha256: entry.doc_sha256.clone(),
+            text: entry.token.clone(),
         })
     }
 }
@@ -337,6 +416,7 @@ pub fn compare(
                 difference: None,
                 confirmed_share: None,
                 basis_citations: Vec::new(),
+                filed_basis: false,
             });
             if is_reconciliation {
                 row.reconciliation.push(cell.clone())
@@ -354,13 +434,31 @@ pub fn compare(
                     .then_with(|| a.to_json().cmp(&b.to_json()))
             });
         }
-        confirm_basis(profile, sources, row);
+        confirm_basis(profile, sources, row, None);
         (row.state, row.reason, row.difference) = row.expected_finding();
     }
     WorkbookComparisons { rows }
 }
 
 impl WorkbookComparisons {
+    pub(crate) fn apply_filed_ownership(
+        &mut self,
+        profile: &IssuerProfile,
+        sources: &[LoadedSource],
+        transcriptions: &TranscriptionReport,
+    ) {
+        for row in self
+            .rows
+            .iter_mut()
+            .filter(|row| row.reason == Some("ownership_unprinted"))
+        {
+            if let Some(note) = row.filed_citation(&profile.workbook_filings, transcriptions) {
+                confirm_basis(profile, sources, row, Some(note));
+                (row.state, row.reason, row.difference) = row.expected_finding();
+            }
+        }
+    }
+
     fn body_json(&self) -> String {
         let rows = self.rows.iter().map(|row| {
             let claims = |cells: &[KeyedCell]| cells.iter().map(KeyedCell::to_json).collect::<Vec<_>>().join(",");

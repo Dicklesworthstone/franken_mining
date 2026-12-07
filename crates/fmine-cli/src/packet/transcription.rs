@@ -17,7 +17,7 @@ use fmine_public::PublicAssuranceReport;
 use fmine_public::transcribe::{
     CheckedDocument, TieOutcome, TranscriptionReport, matching_context, tie_outcome,
 };
-use fmine_registry::transcriptions::{Accepted, Agreement, Decimal, Token, parse_token};
+use fmine_registry::transcriptions::{Accepted, Agreement, Decimal, Token, parse_token_for_unit};
 
 const BINDING: &str = "The transcription loader checks document bytes. These retained document hashes and accepted rows are bound by the packet, separately from the workbook ledger root. Matching reader roles are not an independent human review of this packet.";
 
@@ -163,7 +163,7 @@ fn validate_assertions(
                 ),
             ));
         }
-        if parse_token(&a.token).ok() != Some(a.value) {
+        if parse_token_for_unit(&a.token, &a.unit).ok() != Some(a.value) {
             return Err(unusable(format!(
                 "PDF token and exact value differ at {}",
                 a.locator

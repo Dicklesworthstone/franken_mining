@@ -327,6 +327,18 @@ sha256 = "bf3a2a6cb54938cd101191b8bc4edb514200969259b1498201672226cedec604"
 # each URL served the registered bytes, checked by sha256 (E850). published_at is the earliest date its basis
 # shows the text was public.
 
+# Same-release MD&As for filed operating ownership. The workbook rows above also pin these PDFs.
+[[document]]
+file = "Barrick_Q3_2024_MD-A.pdf"
+kind = "mda"
+url = "https://s25.q4cdn.com/322814910/files/doc_financial/quarterly_results/2024/q3/Barrick_Q3_2024_MD-A.pdf"
+url_basis = "fetched and verified 2026-12-07"
+published_at = "2024-11-07"
+published_at_basis = "FACT: SEC 6-K 0001193125-24-253060 accepted on 2024-11-07 carries the Q3 2024 MD&A."
+pages = 86
+bytes = 2_598_324
+sha256 = "3ca53761402bf20e0e1419e3c1ab546dc0e134e1015c5435f9def4dda9ed4bf4"
+
 [[document]]
 file = "Barrick_Q4_2024_MD-A.pdf"
 kind = "mda"
@@ -337,6 +349,39 @@ published_at_basis = "FACT: SEC 6-K 0001193125-25-025337 (accepted 2025-02-12 21
 pages = 147
 bytes = 2_338_137
 sha256 = "43dcfca7aadc48b47ade474b60405db0c027434f68095823e5e9adbac6cf4924"
+
+[[document]]
+file = "Barrick_Q1_2025_MD-A.pdf"
+kind = "mda"
+url = "https://s25.q4cdn.com/322814910/files/doc_financial/quarterly_results/2025/01/Barrick_Q1_2025_MD-A.pdf"
+url_basis = "fetched and verified 2026-12-07"
+published_at = "2025-05-07"
+published_at_basis = "FACT: SEC 6-K 0001193125-25-114445 accepted on 2025-05-07 carries the Q1 2025 MD&A."
+pages = 67
+bytes = 1_890_648
+sha256 = "a8734b98dddf941624a17223c0e3a9000bdb77de962f2c2fff0d79b9ff728259"
+
+[[document]]
+file = "Barrick_Q2_2025_MD-A.pdf"
+kind = "mda"
+url = "https://s25.q4cdn.com/322814910/files/doc_financial/quarterly_results/2025/q2/Barrick_Q2_2025_MD-A.pdf"
+url_basis = "fetched and verified 2026-12-07"
+published_at = "2025-08-11"
+published_at_basis = "FACT: SEC 6-K 0001193125-25-178085 accepted on 2025-08-11 carries the Q2 2025 MD&A."
+pages = 80
+bytes = 2_424_176
+sha256 = "849b54b343e2109e82aa75caa3aaf11492e150325b9c65f1487dfa49f10435ce"
+
+[[document]]
+file = "Barrick_Q3_2025_MD-A.pdf"
+kind = "mda"
+url = "https://s25.q4cdn.com/322814910/files/doc_financial/quarterly_results/2025/q3/Barrick_Q3_2025_MD-A.pdf"
+url_basis = "fetched and verified 2026-12-07"
+published_at = "2025-11-10"
+published_at_basis = "FACT: SEC 6-K 0001193125-25-274144 accepted on 2025-11-10 carries the Q3 2025 MD&A."
+pages = 79
+bytes = 2_190_616
+sha256 = "076819436e309d82698314c47ab848062b6e6061a6d76dbbd6bdc828d7eb0311"
 
 [[document]]
 file = "Barrick_Q4_2025_MD-A.pdf"

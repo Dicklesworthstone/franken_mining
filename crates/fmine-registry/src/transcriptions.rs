@@ -148,8 +148,11 @@ pub fn parse_token(token: &str) -> Result<Token, String> {
     }
 }
 
-/// Interpret a printed token with its declared unit. Quoted USD prices may start with a dollar sign.
+/// Interpret a printed token with its declared unit, including currency and percentage signs.
 pub fn parse_token_for_unit(token: &str, unit: &str) -> Result<Token, String> {
+    if let ("percent", Some(value)) = (unit, token.trim().strip_suffix('%')) {
+        return parse_number(value.trim_end()).map(Token::Point);
+    }
     match (unit, token.trim().strip_prefix('$')) {
         ("usd_per_oz" | "usd_per_lb", Some(price)) => parse_number(price).map(Token::Point),
         _ => parse_token(token),

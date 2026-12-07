@@ -372,20 +372,29 @@ fn workbook_findings(
                 "",
             );
         }
+        let filed = report
+            .transcriptions
+            .as_ref()
+            .filter(|_| row.filed_basis)
+            .and_then(|readings| row.filed_citation(&report.workbook_filings, readings));
         for (i, note) in row.basis_citations.iter().enumerate() {
-            let valid = resolve(sources, &note.at, false).is_ok_and(|(source, sheet, r, c)| {
-                source.quarter == row.release
-                    && note.sha256 == Digest32(source.workbook.sha256).to_hex()
-                    && aisc::cell_text(sheet, r, c).as_deref() == Some(note.text.as_str())
-                    && row
-                        .reconciliation
-                        .iter()
-                        .chain(&row.mine_stats)
-                        .any(|claim| {
-                            split_workbook_locator(&claim.locator)
-                                .is_some_and(|(file, _, _)| file == source.file_name)
-                        })
-            });
+            let valid = if row.filed_basis && i == 2 {
+                filed.as_ref() == Some(note)
+            } else {
+                resolve(sources, &note.at, false).is_ok_and(|(source, sheet, r, c)| {
+                    source.quarter == row.release
+                        && note.sha256 == Digest32(source.workbook.sha256).to_hex()
+                        && aisc::cell_text(sheet, r, c).as_deref() == Some(note.text.as_str())
+                        && row
+                            .reconciliation
+                            .iter()
+                            .chain(&row.mine_stats)
+                            .any(|claim| {
+                                split_workbook_locator(&claim.locator)
+                                    .is_some_and(|(file, _, _)| file == source.file_name)
+                            })
+                })
+            };
             if !valid || !seen.insert(&note.at) {
                 add(
                     format!("{path}.basis_citations[{i}]"),

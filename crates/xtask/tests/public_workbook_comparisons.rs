@@ -3,14 +3,21 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
+use fmine_core::hash::sha256;
 use fmine_io::xlsx::{
     MinimalCell, MinimalSheet, MinimalStyles, Workbook, build_minimal_xlsx_styled,
 };
 use fmine_numerics::exact_feas::Rat;
 use fmine_public::consistency::workbooks::{WorkbookComparison, WorkbookState};
 use fmine_public::key::{OwnershipBasis, ShareSource, StatusKind, SubjectStatus};
-use fmine_public::sources::{IssuerProfile, PrintedShareCorrection, SourceKind};
-use fmine_public::{Lane, LoadedSource, PublicAssuranceReport, assess, synthetic};
+use fmine_public::sources::{
+    DocumentRow, IssuerProfile, PrintedShareCorrection, RegisteredSource, SourceKind,
+    transcriptions_path,
+};
+use fmine_public::{
+    Lane, LoadedSource, PublicAssuranceReport, assess, run_public_assurance, synthetic,
+};
+use fmine_registry::sources::FiledReconciliation;
 
 fn source(file: &str, kind: SourceKind, bytes: &[u8]) -> LoadedSource {
     let workbook = Workbook::from_bytes(file, bytes).expect("invented workbook");
@@ -43,6 +50,23 @@ fn fixture_with_sold_header(
     sold_header: &str,
     ownership_notes: &[&str],
 ) -> (IssuerProfile, Vec<LoadedSource>) {
+    let (profile, aisc, stats) = fixture_bytes(cost, share, withheld, sold_header, ownership_notes);
+    (
+        profile,
+        vec![
+            source("aisc.xlsx", SourceKind::AiscReconciliation, &aisc),
+            source("stats.xlsx", SourceKind::MineStats, &stats),
+        ],
+    )
+}
+
+fn fixture_bytes(
+    cost: &str,
+    share: &str,
+    withheld: bool,
+    sold_header: &str,
+    ownership_notes: &[&str],
+) -> (IssuerProfile, Vec<u8>, Vec<u8>) {
     let mut profile = synthetic::synthetic_profile();
     profile.subjects = vec!["Site H".into()];
     profile.regions.clear();
@@ -106,7 +130,14 @@ fn fixture_with_sold_header(
                 ("E4".into(), text("Cost of sales ($/oz)")),
                 ("F4".into(), text("Total cash costs ($/oz)")),
                 ("G4".into(), text("All-in sustaining costs ($/oz)")),
-                ("A5".into(), text(&format!("Site H ({share}%)"))),
+                (
+                    "A5".into(),
+                    if share.is_empty() {
+                        text("Site H")
+                    } else {
+                        text(&format!("Site H ({share}%)"))
+                    },
+                ),
                 ("B5".into(), number("100")),
                 ("C5".into(), number("75")),
                 ("D5".into(), number("150")),
@@ -123,13 +154,7 @@ fn fixture_with_sold_header(
             xfs: vec![0, 1],
         }),
     );
-    (
-        profile,
-        vec![
-            source("aisc.xlsx", SourceKind::AiscReconciliation, &aisc),
-            source("stats.xlsx", SourceKind::MineStats, &stats),
-        ],
-    )
+    (profile, aisc, stats)
 }
 
 fn run(cost: &str) -> PublicAssuranceReport {
@@ -147,6 +172,187 @@ fn cost(report: &PublicAssuranceReport) -> &WorkbookComparison {
         .iter()
         .find(|r| r.subject == "Site H" && r.metric == "cos_usd_per_oz")
         .expect("cost comparison retained")
+}
+
+#[test]
+fn filed_operating_share_qualifies_unprinted_same_release_workbooks() {
+    let (mut profile, aisc, stats) = fixture_bytes(
+        "2000",
+        "",
+        false,
+        "Gold sold (000s ozs attributable share)",
+        &[],
+    );
+    profile.shares.clear();
+    let ws = std::env::temp_dir().join(format!("fmine-filed-ownership-{}", std::process::id()));
+    let corpus = ws.join(&profile.corpus_dir);
+    std::fs::create_dir_all(&corpus).unwrap();
+    profile.sources = [
+        ("aisc.xlsx", SourceKind::AiscReconciliation, aisc),
+        ("stats.xlsx", SourceKind::MineStats, stats),
+    ]
+    .into_iter()
+    .map(|(file, kind, bytes)| {
+        std::fs::write(corpus.join(file), &bytes).unwrap();
+        RegisteredSource {
+            file_name: file.into(),
+            kind,
+            quarter: "2030Q1".into(),
+            url: format!("https://example.invalid/{file}"),
+            url_basis: "W1 table".into(),
+            bytes: bytes.len() as u64,
+            sha256_hex: sha256(&bytes).to_hex(),
+            retrieved_utc: None,
+            published_at: None,
+            published_at_basis: None,
+        }
+    })
+    .collect();
+    let bytes = b"%PDF-1.7 synthetic ownership citation fixture";
+    std::fs::write(corpus.join("Mda.pdf"), bytes).unwrap();
+    let digest = sha256(bytes).to_hex();
+    let url = "https://example.invalid/Mda.pdf";
+    profile.workbook_filings.insert(
+        "aisc.xlsx".into(),
+        FiledReconciliation {
+            pdf_url: url.into(),
+            pdf_sha256: digest.clone(),
+            page: 4,
+            accession: None,
+        },
+    );
+    profile.documents = vec![DocumentRow {
+        file: "Mda.pdf".into(),
+        dir: profile.corpus_dir.clone(),
+        kind: "mda".into(),
+        url: url.into(),
+        url_basis: "W1 table".into(),
+        published_at: "2030-05-01".into(),
+        published_at_basis: "FACT: synthetic fixture".into(),
+        pages: 8,
+        bytes: bytes.len() as u64,
+        sha256: digest.clone(),
+    }];
+    let path = transcriptions_path(&ws, &profile.issuer);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let entry = |reader: &str| {
+        format!(
+            "\n[[entry]]\ndoc = \"Mda.pdf\"\ndoc_sha256 = \"{digest}\"\npage = 2\n\
+             table = \"Operating Performance\"\nrow = \"Site H\"\ncol = \"Ownership\"\n\
+             token = \"100%\"\nquantity = \"workbook_ownership_site_h_2030q1\"\nunit = \"percent\"\n\
+             basis = \"operating_site_ownership\"\nperiod = \"2030Q1\"\nreader = \"{reader}\"\n"
+        )
+    };
+    let rows = format!("{}{}", entry("alpha"), entry("beta"));
+    let write_rows = |rows: &str| {
+        std::fs::write(
+            &path,
+            format!(
+                "schema = \"fmine.transcriptions.v1\"\nissuer = \"{}\"\n{rows}",
+                profile.issuer
+            ),
+        )
+        .unwrap();
+    };
+    write_rows(&rows);
+    let report = run_public_assurance(&profile, &ws).unwrap();
+    assert_eq!(
+        report
+            .transcriptions
+            .as_ref()
+            .unwrap()
+            .agreement
+            .accepted
+            .len(),
+        1
+    );
+    let row = cost(&report);
+    assert_eq!(row.state, WorkbookState::Equal, "{:?}", row.reason);
+    assert_eq!(row.confirmed_share, Some(Rat::from_integer(1)));
+    assert_eq!(
+        row.basis_citations[2].at,
+        "Mda.pdf:p2:Operating Performance:Site H/Ownership"
+    );
+    assert_eq!(row.basis_citations[2].sha256, digest);
+    assert_eq!(row.basis_citations[2].text, "100%");
+    fmine_cli::packet::packets_from_report(&report).expect("CLI report accepts the filed percent");
+    assert_eq!(
+        row.reconciliation[0].key.ownership_basis,
+        OwnershipBasis::Unprinted
+    );
+    assert_eq!(
+        row.mine_stats[0].key.ownership_basis,
+        OwnershipBasis::Unprinted
+    );
+
+    let mut tampered = report;
+    let row = tampered
+        .workbook_comparisons
+        .rows
+        .iter_mut()
+        .find(|row| row.subject == "Site H" && row.metric == "cos_usd_per_oz")
+        .unwrap();
+    row.basis_citations[2].text = "95%".into();
+    assert!(
+        fmine_public::citation::report_findings(&tampered)
+            .iter()
+            .any(|finding| finding.kind == "workbook_basis_source_mismatch")
+    );
+
+    let mut foreign = profile.clone();
+    foreign
+        .workbook_filings
+        .get_mut("aisc.xlsx")
+        .unwrap()
+        .pdf_sha256 = "f".repeat(64);
+    let foreign = run_public_assurance(&foreign, &ws).unwrap();
+    assert_eq!(cost(&foreign).reason, Some("ownership_unprinted"));
+
+    let historical = profile.clone().through("2030Q1").unwrap();
+    let historical = run_public_assurance(&historical, &ws).unwrap();
+    assert_eq!(cost(&historical).reason, Some("ownership_unprinted"));
+
+    for (from, to) in [
+        ("period = \"2030Q1\"", "period = \"2029Q4\""),
+        ("row = \"Site H\"", "row = \"Other Site\""),
+        (
+            "basis = \"operating_site_ownership\"",
+            "basis = \"reserve_ownership\"",
+        ),
+        (
+            "table = \"Operating Performance\"",
+            "table = \"Gold Mineral Reserves\"",
+        ),
+        ("token = \"100%\"", "token = \"95%\""),
+    ] {
+        write_rows(&rows.replace(from, to));
+        let other = run_public_assurance(&profile, &ws).unwrap();
+        let row = cost(&other);
+        assert_eq!(row.reason, Some("ownership_unprinted"), "{to}");
+        assert!(row.basis_citations.is_empty(), "{to}");
+    }
+
+    write_rows(&entry("alpha"));
+    let single = run_public_assurance(&profile, &ws).unwrap();
+    assert_eq!(
+        single.transcriptions.unwrap().agreement.single_reader.len(),
+        1
+    );
+    assert_eq!(
+        single
+            .workbook_comparisons
+            .rows
+            .iter()
+            .filter(|r| r.confirmed_share.is_some())
+            .count(),
+        0
+    );
+
+    write_rows(&rows);
+    std::fs::write(corpus.join("Mda.pdf"), b"%PDF-1.7 altered fixture").unwrap();
+    let refused = run_public_assurance(&profile, &ws).unwrap_err();
+    assert_eq!((refused.code, refused.exit_code), ("FMINE-REF-505", 8));
+    assert!(refused.what.contains("Mda.pdf"));
 }
 
 #[test]

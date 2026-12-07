@@ -6,7 +6,7 @@ The public-filings assurance, five-state identity ledger, keyed public Claim ind
 - **Crate:** `fmine-public`
 - **Layer:** V
 - **Subsystem:** Portal
-- **LOC budget:** 24,000 planned / 28,000 ceiling
+- **LOC budget:** 28,200 planned / 28,200 ceiling
 - **Allowed Module Families:** `["sources", "aisc", "mine_stats", "mine_ledger", "synthetic", "live", "citation", "key", "lane", "consistency", "transcribe", "forecast", "guidance", "waterfall", "recovery", "lint", "html", "mirror", "markdown_lines"]`
 
 ## 2. Inputs
@@ -1078,11 +1078,15 @@ Every retained numeric issuer assertion is `Assertion { source: Issuer }` (`Know
   same-release share label retained as hash-bound citations. For a registered stale share label (W1-DR-01), the
   bridge requires an exact, unique statement of the corrected ownership interest in the reconciliation workbook.
   The comparison cites that statement and retains the original Mine Stats Claim, including its printed basis.
+  Two unprinted site labels may use a two-reader 100% operating ownership statement from the MD&A whose
+  SHA-256 is registered on that release's reconciliation workbook. Its site, quarter and operating context
+  must match. The comparison verifies the PDF bytes and cites the admitted page and token.
   Sold-ounce comparisons also require the
   Mine Stats header to state attributable share. Cost-of-sales rates require the explicit attributable
   numerator footnote, cited with its workbook hash. Unproven bases stay unavailable. Before emitting either
   report format, the assurance gate matches comparison inputs to canonical Claims and original-quarter keys,
-  verifies the cited ownership text against the loaded workbooks, and recomputes the displayed differences.
+  verifies the ownership evidence against the loaded workbook cells or the accepted filed statement, and
+  recomputes the displayed differences.
   In `file:sheet!cell` citations, a colon in a registered filename remains part of the filename. The typed
   checks and JSON citation audit use the same workbook locator grammar.
   Inconsistent fields name their paths in `FMINE-REF-208`. The projection has its own digest. The authentic

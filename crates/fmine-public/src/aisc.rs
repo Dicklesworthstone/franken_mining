@@ -1449,18 +1449,14 @@ pub struct BridgeBasisEvidence {
     pub evidence: Vec<String>,
 }
 
-/// Confirms the bridge's basis from the current reconciliation and same-release Mine Stats.
-/// The caller supplies the physical input's already source-bound ownership basis and separately verifies
-/// the signed component footing. An absent share, mismatching label or duplicate source refuses.
-pub fn bridge_basis(
+/// DESIGN (bd-504e): the current gold reconciliation must state its attributable denominator.
+pub(crate) fn attributable_bridge_anchors(
     profile: &IssuerProfile,
-    sources: &[LoadedSource],
     source: &LoadedSource,
     sheet: &Sheet,
     table: &AiscTable,
     subject: &str,
-    physical_basis: OwnershipBasis,
-) -> Result<BridgeBasisEvidence, String> {
+) -> Result<Vec<String>, String> {
     if source.kind != SourceKind::AiscReconciliation || profile.regions.iter().any(|s| s == subject)
     {
         return Err("the bridge requires a gold-site AISC reconciliation".to_string());
@@ -1479,6 +1475,25 @@ pub fn bridge_basis(
             "the AISC title or attributable thousand-ounce denominator is not stated".to_string(),
         );
     }
+    Ok(vec![
+        format!("{}:{}!A1", source.file_name, sheet.name),
+        format!("{}:{}!A{}", source.file_name, sheet.name, table.ounces_row),
+    ])
+}
+
+/// Confirms the bridge's basis from the current reconciliation and same-release Mine Stats.
+/// The caller supplies the physical input's already source-bound ownership basis and separately verifies
+/// the signed component footing. An absent share, mismatching label or duplicate source refuses.
+pub fn bridge_basis(
+    profile: &IssuerProfile,
+    sources: &[LoadedSource],
+    source: &LoadedSource,
+    sheet: &Sheet,
+    table: &AiscTable,
+    subject: &str,
+    physical_basis: OwnershipBasis,
+) -> Result<BridgeBasisEvidence, String> {
+    let mut evidence = attributable_bridge_anchors(profile, source, sheet, table, subject)?;
     let (num, den, share_source) = match physical_basis {
         OwnershipBasis::Attributable { num, den, source } if num > 0 && num <= den => {
             (num, den, source)
@@ -1521,13 +1536,10 @@ pub fn bridge_basis(
         }
         Err(why) => return Err(why),
     };
+    evidence.push(share_evidence);
     Ok(BridgeBasisEvidence {
         basis: physical_basis,
-        evidence: vec![
-            format!("{}:{}!A1", source.file_name, sheet.name),
-            format!("{}:{}!A{}", source.file_name, sheet.name, table.ounces_row),
-            share_evidence,
-        ],
+        evidence,
     })
 }
 

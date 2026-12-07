@@ -2603,6 +2603,11 @@ pub fn run_public_assurance(
         transcriptions.as_ref(),
         &report.mine_stats_claims.claims,
     )?;
+    if let Some(readings) = &transcriptions {
+        report
+            .workbook_comparisons
+            .apply_filed_ownership(profile, &report.sources, readings);
+    }
     report.transcriptions = transcriptions;
     citation::validate_report(&report)?;
     Ok(report)
