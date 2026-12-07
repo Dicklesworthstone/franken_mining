@@ -1,19 +1,19 @@
 //! DESIGN (BD-329.S2): audit citations in emitted JSON independently of typed report construction.
 //! This checks structure, internal references and counts over submitted records.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use fmine_io::omf::json::{self, Json};
-use fmine_io::xlsx::parse_a1_ref;
+use fmine_io::xlsx::{col_index_to_letters, parse_a1_ref};
 
 use super::{
-    ALTERNATE_FOOTING_RECORDS, ALTERNATE_RATE_RECORDS, CitationFinding, IDENTITY_GROUPS,
-    INSTANCE_COUNT, RELAXED_RECORDS, RULES, RULES_VERSION, WORKBOOK_COUNT, WORKBOOK_COUNTS,
-    WorkbookCount, file_selector, identity_group_selector, split_file_selector,
-    split_workbook_locator,
+    ALTERNATE_FOOTING_RECORDS, ALTERNATE_RATE_RECORDS, CitationFinding, HIDDEN_COUNTS,
+    IDENTITY_GROUPS, INSTANCE_COUNT, ONE_CELL_STATES, RELAXED_RECORDS, REPORT_COUNT, RULES,
+    RULES_VERSION, WORKBOOK_COUNT, WORKBOOK_COUNTS, WorkbookCount, file_selector,
+    identity_group_selector, split_file_selector, split_workbook_locator,
 };
 use crate::aisc::IdentityFamily;
-use crate::js;
+use crate::{HIDDEN_SCOPE, STATE_CODES, js};
 
 /// Bound input allocation before the depth-bounded JSON parser runs.
 pub const MAX_CITATION_JSON_BYTES: usize = 32 * 1024 * 1024;
@@ -26,6 +26,7 @@ pub const MAX_CITATION_JSON_BYTES: usize = 32 * 1024 * 1024;
 /// citations name a registered rule, its version and nonempty source locators. ledger.instance_count
 /// instead counts declared identity records by family, state or construction outcome, or from a
 /// checked member list.
+/// report.record_count counts the declared diagnostic records in a named population.
 /// Workbook counts bind to a declared file digest or aggregate the declared source rows.
 /// No bytes outside this JSON are read or authenticated.
 #[must_use]
@@ -70,6 +71,7 @@ pub(super) fn findings(payload: &Json, path: &str) -> Vec<CitationFinding> {
     audit.read_sources(path);
     audit.check_identity_groups(path);
     audit.check_construction_counts(path);
+    audit.check_diagnostic_counts(path);
     if let Some(extraction) = payload.get("extraction") {
         let path = format!("{path}.extraction");
         audit.check_count_scope(extraction, &path, "workbooks", WORKBOOK_COUNT, "sources");
@@ -112,6 +114,12 @@ struct Audit<'a> {
 }
 
 fn is_ledger_state_counts(path: &str) -> bool {
+    if matches!(
+        path,
+        "$.hidden_scope.by_state" | "$.payload.hidden_scope.by_state"
+    ) {
+        return true;
+    }
     let ledger = path
         .strip_prefix("$.payload.identity_ledger.")
         .or_else(|| path.strip_prefix("$.identity_ledger."));
@@ -277,6 +285,169 @@ impl<'a> Audit<'a> {
         }
     }
 
+    fn check_diagnostic_counts(&mut self, path: &str) {
+        if let Some(report) = self.root.get("one_cell_cos") {
+            let path = format!("{path}.one_cell_cos");
+            self.require_report_count(report, &path, "columns", "one_cell_cos.records");
+            for state in ONE_CELL_STATES {
+                self.require_report_count(
+                    report,
+                    &path,
+                    state,
+                    &format!("one_cell_cos.records[state={state}]"),
+                );
+            }
+            let failures = |rows: &'a Json, only_failed: bool| -> Option<BTreeSet<_>> {
+                rows.as_array()?
+                    .iter()
+                    .filter(|row| {
+                        !only_failed || row.get("state").and_then(Json::as_str) == Some("fail")
+                    })
+                    .map(|row| {
+                        Some((
+                            self.report_sheet(row)?,
+                            row.get("column")?.as_str()?,
+                            row.get("subject")?.as_str()?,
+                        ))
+                    })
+                    .collect()
+            };
+            let observed = report.get("failing").and_then(|rows| {
+                failures(rows, false)
+                    .filter(|keys| rows.as_array().is_some_and(|rows| rows.len() == keys.len()))
+            });
+            let expected = report.get("records").and_then(|rows| failures(rows, true));
+            if observed.is_none() || observed != expected {
+                self.flag(
+                    &format!("{path}.failing"),
+                    "invalid_one_cell_failures",
+                    "one_cell_cos.records[state=fail]",
+                );
+            }
+        }
+        if let Some(report) = self.root.get("hidden_scope") {
+            let path = format!("{path}.hidden_scope");
+            for (field, population) in HIDDEN_COUNTS {
+                self.require_report_count(
+                    report,
+                    &path,
+                    field,
+                    &format!("hidden_scope.{population}"),
+                );
+            }
+            if report.get("counted").and_then(Json::as_bool) != Some(false)
+                || report.get("scope").and_then(Json::as_str) != Some(HIDDEN_SCOPE)
+            {
+                self.flag(&path, "invalid_hidden_scope", "");
+            }
+            if let Some(totals) = report.get("by_state") {
+                for state in STATE_CODES {
+                    self.require_report_count(
+                        totals,
+                        &format!("{path}.by_state"),
+                        state,
+                        &format!("hidden_scope.records[state={state}]"),
+                    );
+                }
+            } else {
+                self.flag(
+                    &format!("{path}.by_state"),
+                    "invalid_count_scope",
+                    "hidden_scope.records",
+                );
+            }
+        }
+    }
+
+    fn require_report_count(&mut self, report: &Json, path: &str, field: &str, selector: &str) {
+        if report
+            .get(field)
+            .and_then(|count| scoped_count(count, REPORT_COUNT, selector))
+            .is_none()
+        {
+            self.flag(&child_path(path, field), "invalid_count_scope", selector);
+        }
+    }
+
+    fn report_sheet(&self, row: &'a Json) -> Option<(&'a str, &'a str)> {
+        let file = row.get("file")?.as_str()?;
+        let sheet = row.get("sheet")?.as_str()?;
+        (self.sources.contains_key(file) && !sheet.is_empty()).then_some((file, sheet))
+    }
+
+    fn selected_report_count(&self, selector: &str) -> Option<usize> {
+        let (path, selected) = match selector.split_once("[state=") {
+            Some((path, state)) => (path, Some(state.strip_suffix(']')?)),
+            None => (selector, None),
+        };
+        let (section, population) = path.split_once('.')?;
+        let report = self.root.get(section)?;
+        let states = match path {
+            "one_cell_cos.records" => ONE_CELL_STATES.as_slice(),
+            "hidden_scope.records" => STATE_CODES.as_slice(),
+            "hidden_scope.tables"
+            | "hidden_scope.unregistered_header_records"
+            | "hidden_scope.table_refusal_records" => &[],
+            _ => return None,
+        };
+        if selected.is_some_and(|state| !states.contains(&state)) {
+            return None;
+        }
+        let mut keys = BTreeSet::new();
+        let mut count = 0;
+        for row in report.get(population)?.as_array()? {
+            let sheet = self.report_sheet(row)?;
+            let (cell, family) = match path {
+                "one_cell_cos.records" => {
+                    let column = row.get("column")?.as_str()?;
+                    if row.get("subject")?.as_str()?.is_empty()
+                        || !column.bytes().all(|b| b.is_ascii_uppercase())
+                        || parse_a1_ref(&format!("{column}1")).is_none()
+                    {
+                        return None;
+                    }
+                    (column, "")
+                }
+                "hidden_scope.records" | "hidden_scope.unregistered_header_records" => {
+                    let cell = row.get("cell")?.as_str()?;
+                    let (row_number, column) = parse_a1_ref(cell)?;
+                    if format!("{}{row_number}", col_index_to_letters(column)) != cell
+                        || !report
+                            .get("tables")?
+                            .as_array()?
+                            .iter()
+                            .any(|table| self.report_sheet(table) == Some(sheet))
+                    {
+                        return None;
+                    }
+                    let family = if population == "records" {
+                        let family = row.get("family")?.as_str()?;
+                        if !IdentityFamily::ALL.iter().any(|f| f.as_str() == family) {
+                            return None;
+                        }
+                        family
+                    } else {
+                        ""
+                    };
+                    (cell, family)
+                }
+                _ => ("", ""),
+            };
+            let state = if states.is_empty() {
+                ""
+            } else {
+                row.get("state")?
+                    .as_str()
+                    .filter(|state| states.contains(state))?
+            };
+            if !keys.insert((sheet, cell, family)) {
+                return None;
+            }
+            count += usize::from(selected.is_none_or(|selected| selected == state));
+        }
+        Some(count)
+    }
+
     fn walk(&mut self, value: &Json, path: &str) {
         match value {
             Json::Number(_) => self.flag(path, "uncited_number", ""),
@@ -377,15 +548,20 @@ impl<'a> Audit<'a> {
                 "",
             );
         }
-        if rule == Some(INSTANCE_COUNT) {
+        if matches!(rule, Some(INSTANCE_COUNT | REPORT_COUNT)) {
             if object.get("in").is_some() {
                 self.flag(path, "mixed_citation_modes", "");
             }
             match object
                 .get("of")
                 .and_then(Json::as_str)
-                .and_then(|selector| self.selected_count(selector))
-            {
+                .and_then(|selector| {
+                    if rule == Some(REPORT_COUNT) {
+                        self.selected_report_count(selector)
+                    } else {
+                        self.selected_count(selector)
+                    }
+                }) {
                 Some(count) if object.get("v").and_then(Json::u64) == u64::try_from(count).ok() => {
                 }
                 Some(_) => self.flag(&format!("{path}.v"), "count_mismatch", ""),

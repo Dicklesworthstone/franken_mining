@@ -13,8 +13,8 @@ use fmine_units::ExactQty;
 use super::output::{child_path, finding, findings, parse_document, payload};
 use super::validation::{Sources, resolve};
 use super::{
-    COMPONENT_SUM, COUNT, CitationFinding, INSTANCE_COUNT, RATE_INTERVAL, RESIDUAL, RULES_VERSION,
-    WORKBOOK_COUNT, WORKBOOK_COUNTS, WorkbookCount, split_file_selector,
+    COMPONENT_SUM, COUNT, CitationFinding, HIDDEN_COUNTS, INSTANCE_COUNT, RATE_INTERVAL, RESIDUAL,
+    RULES_VERSION, WORKBOOK_COUNT, WORKBOOK_COUNTS, WorkbookCount, split_file_selector,
 };
 use crate::aisc::{self, OperandRole, OperandValue};
 use crate::load_registered_sources;
@@ -100,6 +100,7 @@ pub fn audit_workbook_citations(
             }
         }
     }
+    audit.check_diagnostic_sheets(value, path, &index);
     audit.walk(value, path, &index, index.len() == rows.len());
     audit.findings.sort();
     audit.findings.dedup();
@@ -107,6 +108,49 @@ pub fn audit_workbook_citations(
 }
 
 impl WorkbookCitationAudit {
+    /// DESIGN (BD-329.S1). The authenticated workbook determines the visibility of each cited sheet.
+    fn check_diagnostic_sheets(&mut self, payload: &Json, path: &str, books: &Sources<'_>) {
+        let hidden_records = HIDDEN_COUNTS.map(|(_, population)| population);
+        for (section, populations, hidden) in [
+            ("one_cell_cos", ["records"].as_slice(), false),
+            ("hidden_scope", hidden_records.as_slice(), true),
+        ] {
+            for population in populations {
+                let Some(rows) = payload
+                    .get(section)
+                    .and_then(|scope| scope.get(population))
+                    .and_then(Json::as_array)
+                else {
+                    continue;
+                };
+                for (i, row) in rows.iter().enumerate() {
+                    let Some(book) = row
+                        .get("file")
+                        .and_then(Json::as_str)
+                        .and_then(|file| books.get(file))
+                    else {
+                        continue;
+                    };
+                    let Some(sheet) = row.get("sheet").and_then(Json::as_str) else {
+                        continue;
+                    };
+                    let allowed = if hidden {
+                        &book.workbook.hidden_sheets
+                    } else {
+                        &book.workbook.sheets
+                    };
+                    if !allowed.iter().any(|candidate| candidate.name == sheet) {
+                        self.findings.push(finding(
+                            &format!("{path}.{section}.{population}[{i}].sheet"),
+                            "diagnostic_sheet_scope_mismatch",
+                            sheet,
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
     fn walk(&mut self, value: &Json, path: &str, books: &Sources<'_>, all_sources_verified: bool) {
         match value {
             Json::Object(fields) => {

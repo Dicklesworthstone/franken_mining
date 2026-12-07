@@ -172,6 +172,57 @@ fn raw_rounding_counts(current: &str, data: &Json) -> String {
     legacy
 }
 
+fn raw_diagnostic_populations(current: &str, data: &Json) -> String {
+    let (prefix, one_cell) = current
+        .split_once(r#","one_cell_cos":"#)
+        .expect("one-cell diagnostic");
+    let (one_cell, hidden) = one_cell
+        .split_once(r#","hidden_scope":"#)
+        .expect("hidden scope");
+    let (hidden, suffix) = hidden
+        .split_once(r#","construction_discovery":"#)
+        .expect("end of diagnostic scopes");
+    let bare = |section: &str, contents: &str, added: &str| {
+        let mut old = contents
+            .split_once(added)
+            .expect("added diagnostic records")
+            .0
+            .to_owned();
+        let section = data.get(section).expect("diagnostic section");
+        for (_, value) in section
+            .as_object()
+            .expect("diagnostic fields")
+            .iter()
+            .chain(
+                section
+                    .get("by_state")
+                    .and_then(Json::as_object)
+                    .unwrap_or(&[]),
+            )
+        {
+            let Some(selector) = value.get("of").and_then(Json::as_str) else {
+                continue;
+            };
+            let v = value
+                .get("v")
+                .and_then(Json::u64)
+                .expect("diagnostic count");
+            let cited = format!(
+                r#"{{"v":{v},"rule":"report.record_count","rules_version":"m0-ledger/1","of":"{selector}"}}"#
+            );
+            assert_eq!(old.matches(&cited).count(), 1, "{selector}");
+            old = old.replacen(&cited, &v.to_string(), 1);
+        }
+        old.push('}');
+        old
+    };
+    let one_cell = bare("one_cell_cos", one_cell, r#","records":"#);
+    let hidden = bare("hidden_scope", hidden, r#","tables":"#);
+    format!(
+        r#"{prefix},"one_cell_cos":{one_cell},"hidden_scope":{hidden},"construction_discovery":{suffix}"#
+    )
+}
+
 #[test]
 fn visible_counts_cite_their_records_and_legacy_reports_still_replay() {
     use fmine_public::aisc::IdentityFamily;
@@ -186,7 +237,8 @@ fn visible_counts_cite_their_records_and_legacy_reports_still_replay() {
         .get("instances")
         .and_then(Json::as_array)
         .expect("identity records");
-    let legacy_diagnostics = raw_rounding_counts(&current, &data);
+    let legacy_populations = raw_diagnostic_populations(&current, &data);
+    let legacy_diagnostics = raw_rounding_counts(&legacy_populations, &data);
     let mut legacy_groups = legacy_diagnostics.clone();
     for (key, state) in [("refused", "v"), ("not_published", "np")] {
         let groups = ledger.get(key).and_then(Json::as_array).expect(key);
@@ -291,6 +343,7 @@ fn visible_counts_cite_their_records_and_legacy_reports_still_replay() {
         &legacy_census,
         &legacy_groups,
         &legacy_diagnostics,
+        &legacy_populations,
         &current,
     ] {
         let result = replay(&root, saved, &selection);
@@ -303,6 +356,12 @@ fn visible_counts_cite_their_records_and_legacy_reports_still_replay() {
         );
     }
     for (saved, from, to, path) in [
+        (
+            &current,
+            r#""columns":{"v":11,"rule":"report.record_count","rules_version":"m0-ledger/1","of":"one_cell_cos.records"}"#,
+            r#""columns":11"#,
+            "$.payload.one_cell_cos.columns",
+        ),
         (
             &legacy,
             r#""aisc_tables":1,"instances":55"#,

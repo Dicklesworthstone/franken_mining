@@ -611,10 +611,31 @@ mod tests {
         );
         // BD-331.S2 (census E828): the hidden scope is reported, labelled and never counted. BD-331.S4 (region
         // census, E840): its three regional rates move v → i twice and v → iv once.
-        assert!(json.contains(
-            "\"hidden_scope\":{\"scope\":\"sheet not displayed to readers\",\"counted\":false,\
-             \"aisc_tables\":6,\"instances\":435,\"by_state\":{\"i\":406,\"ii\":0,\"iii\":1,\"iv\":18,\"v\":0,\"np\":10}"
-        ));
+        let hidden = payload.get("hidden_scope").expect("hidden scope");
+        assert_eq!(
+            hidden.get("scope").and_then(Json::as_str),
+            Some("sheet not displayed to readers")
+        );
+        assert_eq!(hidden.get("counted").and_then(Json::as_bool), Some(false));
+        let states = hidden.get("by_state").expect("hidden states");
+        for (scope, field, count) in [
+            (hidden, "aisc_tables", 6),
+            (hidden, "instances", 435),
+            (states, "i", 406),
+            (states, "ii", 0),
+            (states, "iii", 1),
+            (states, "iv", 18),
+            (states, "v", 0),
+            (states, "np", 10),
+        ] {
+            assert_eq!(
+                scope
+                    .get(field)
+                    .and_then(|v| v.get("v"))
+                    .and_then(Json::u64),
+                Some(count)
+            );
+        }
         // BD-331.S3 (census E826): 263 stated-share fits move v → i and 65 misses v → iv. bd-jg43.3 (census
         // E838): E823's 12 Loulo-Gounkoto instances move v → i on displayed values. BD-331.S4 (region census,
         // E840): of the 51 regional rates, 41 move v → i and 10 v → iv.

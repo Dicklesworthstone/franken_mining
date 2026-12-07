@@ -1579,7 +1579,7 @@ mod corpus {
             hidden.instances.len(),
             footing.get("iii").copied().unwrap_or(0)
         );
-        assert_eq!((hidden.aisc_tables, sheets.len()), (6, 6));
+        assert_eq!((hidden.aisc_tables(), sheets.len()), (6, 6));
         assert_eq!(hidden.instances.len(), 435);
         assert_eq!(footing, census_footing);
         assert_eq!(per_oz, census_per_oz);

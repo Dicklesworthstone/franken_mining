@@ -1328,8 +1328,8 @@ The `fmine` binary and library surface (`WP-06`, `BD-111`–`BD-117`, `BD-071`).
     Every field must match, with exact numeric tokens and array order. Object member order and
     whitespace may differ. The receipt binds the submitted and replayed SHA-256 digests and the
     replayed anchor and certificate. A mismatch returns FMINE-REF-505 with its first JSON path.
-    Historical rounding-diagnostic, group, workbook census and visible ledger count projections are
-    recomputed in the combinations emitted by prior versions.
+    Replay recomputes historical hidden-scope, one-cell, rounding, group, workbook census and visible-ledger
+    count projections in the combinations emitted by prior versions.
     Source refusals pass through. Replay gives reproducibility against current inputs and code;
     original issuance authority and independent source agreement remain separate;
   - `check citations <citations.json> [--issuer <issuer>]` audits a selected citation object of at

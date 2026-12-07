@@ -1858,10 +1858,31 @@ mod tests {
                 Some(count)
             );
         }
-        assert!(json.contains(
-            "\"hidden_scope\":{\"scope\":\"sheet not displayed to readers\",\"counted\":false,\
-             \"aisc_tables\":1,\"instances\":5,\"by_state\":{\"i\":4,\"ii\":0,\"iii\":1,\"iv\":0,\"v\":0,\"np\":0}"
-        ));
+        let hidden = payload.get("hidden_scope").expect("hidden scope");
+        assert_eq!(
+            hidden.get("scope").and_then(Json::as_str),
+            Some("sheet not displayed to readers")
+        );
+        assert_eq!(hidden.get("counted").and_then(Json::as_bool), Some(false));
+        let states = hidden.get("by_state").expect("hidden states");
+        for (scope, field, count) in [
+            (hidden, "aisc_tables", 1),
+            (hidden, "instances", 5),
+            (states, "i", 4),
+            (states, "ii", 0),
+            (states, "iii", 1),
+            (states, "iv", 0),
+            (states, "v", 0),
+            (states, "np", 0),
+        ] {
+            assert_eq!(
+                scope
+                    .get(field)
+                    .and_then(|v| v.get("v"))
+                    .and_then(Json::u64),
+                Some(count)
+            );
+        }
         // The flags, the no-claim line and the next actions belong to the CLI envelope, not the payload.
         for field in ["\"flags\"", "\"no_claim\"", "\"next_actions\""] {
             assert!(!json.contains(field), "{field} in the payload");
@@ -2016,11 +2037,26 @@ mod tests {
             ]
         );
         let json = r.to_json();
-        let (_, section) = json
-            .split_once("\"construction_discovery\":")
+        let (before, section) = json
+            .split_once(",\"construction_discovery\":")
             .expect("section");
         assert!(section.starts_with("{\"report_only\":"), "{section}");
-        assert!(json.contains("\"table_refusals\":0},\"construction_discovery\":{"));
+        let (_, hidden) = before
+            .rsplit_once(",\"hidden_scope\":")
+            .expect("hidden scope precedes construction discovery");
+        use fmine_io::omf::json::{self as payload_json, Json};
+        let hidden = payload_json::parse(hidden.as_bytes()).expect("preceding hidden scope");
+        assert_eq!(
+            hidden
+                .get("table_refusals")
+                .and_then(|count| count.get("v"))
+                .and_then(Json::u64),
+            Some(0)
+        );
+        assert_eq!(
+            hidden.get("table_refusal_records").and_then(Json::as_array),
+            Some(&[][..])
+        );
         // The unit discovery follows; the synthetic Mine Stats print no row labelled in pounds, so nothing is
         // paired and nothing is found. The in-memory synthetic run has no transcription registry (bd-plx1).
         let u = r.copper_unit_discovery().expect("unit discovery");
@@ -2266,11 +2302,23 @@ mod tests {
             .collect();
         assert_eq!(fails, undecidable);
         let json = r.to_json();
+        use fmine_io::omf::json::{self as payload_json, Json};
+        let payload = payload_json::parse(json.as_bytes()).expect("assurance payload");
+        let diagnostic = payload.get("one_cell_cos").expect("one-cell diagnostics");
+        for (field, count) in [("columns", 11), ("pass", 7), ("fail", 1), ("refused", 3)] {
+            assert_eq!(
+                diagnostic
+                    .get(field)
+                    .and_then(|v| v.get("v"))
+                    .and_then(Json::u64),
+                Some(count)
+            );
+        }
         assert!(
             json.contains(
-                "\"columns\":11,\"pass\":7,\"fail\":1,\"refused\":3,\"failing\":[{\"file\":\"Synthetic_AISC.xlsx\",\
+                "\"failing\":[{\"file\":\"Synthetic_AISC.xlsx\",\
                  \"sheet\":\"Q1 2030\",\"column\":\"L\",\"subject\":\"Site I\",\"basis\":\"3/4\",\"at_full\":false,\
-                 \"at_share\":false,\"implied_oz\":[\"136.162\",\"136.566\"]}]},\"hidden_scope\":"
+                 \"at_share\":false,\"implied_oz\":[\"136.162\",\"136.566\"]}],\"records\":"
             ),
             "{json}"
         );
@@ -2498,7 +2546,7 @@ mod tests {
     fn test_hidden_scope_never_counted() {
         let r = run_synthetic_assurance(&[]).expect("synthetic");
         let hidden = &r.hidden_scope;
-        assert_eq!(hidden.aisc_tables, 1);
+        assert_eq!(hidden.aisc_tables(), 1);
         assert_eq!(r.aisc_tables, 1);
         let states: Vec<(&str, &str)> = hidden
             .instances

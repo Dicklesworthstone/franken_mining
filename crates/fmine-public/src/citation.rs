@@ -5,7 +5,7 @@
 //!   cell that is not a whole number gives `token`, `blank` or `unrounded` in place of `v`.
 //! - **Derived:** `{"v","rule","rules_version","in"}`. `rule` is one of [`RULES`] at [`RULES_VERSION`], and `in`
 //!   lists the locators of the cells it was computed from.
-//! - **Instance count:** `{"v","rule","rules_version","of"}` selects identity records or one named group's members.
+//! - **Record count:** `{"v","rule","rules_version","of"}` selects reported identities, group members or diagnostics.
 //! - **Workbook census:** the same count shape selects `file:<name>@<sha256>` or the declared `sources`.
 //!
 //! The payload is not in the state root; nothing here moves it.
@@ -35,16 +35,28 @@ pub const RATE_INTERVAL: &str = "aisc.rate_interval";
 pub const COUNT: &str = "ledger.count";
 
 /// The registered identity derivation rules.
-pub const RULES: [&str; 5] = [
+pub const RULES: [&str; 6] = [
     COMPONENT_SUM,
     RESIDUAL,
     RATE_INTERVAL,
     COUNT,
     INSTANCE_COUNT,
+    REPORT_COUNT,
 ];
 
 /// Number of saved identity records selected by family, state or a canonical group member list.
 pub const INSTANCE_COUNT: &str = "ledger.instance_count";
+
+/// Number of reported rows in a named diagnostic population.
+pub const REPORT_COUNT: &str = "report.record_count";
+
+pub(super) const ONE_CELL_STATES: [&str; 3] = ["pass", "fail", "refused"];
+pub(super) const HIDDEN_COUNTS: [(&str, &str); 4] = [
+    ("aisc_tables", "tables"),
+    ("instances", "records"),
+    ("unregistered_headers", "unregistered_header_records"),
+    ("table_refusals", "table_refusal_records"),
+];
 
 pub(crate) const ALTERNATE_FOOTING_RECORDS: &str =
     "instances[alternate_consistent=true,kind=footing]";

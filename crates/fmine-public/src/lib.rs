@@ -151,6 +151,7 @@ pub struct LoadedSource {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AssuranceCountFormat {
     Cited,
+    LegacyPopulations,
     LegacyDiagnostics,
     LegacyGroups,
     LegacyCensus,
@@ -508,10 +509,72 @@ pub const HIDDEN_SCOPE: &str = "sheet not displayed to readers";
 /// The identity ledger over the AISC tables on hidden worksheets: reported, bound into the root, never counted.
 #[derive(Debug, Clone, Default)]
 pub struct HiddenScope {
-    pub aisc_tables: usize,
+    tables: Vec<(String, String)>,
     pub instances: Vec<IdentityInstance>,
     pub unregistered_headers: Vec<UnregisteredHeader>,
     pub table_refusals: Vec<TableRefusal>,
+}
+
+impl HiddenScope {
+    /// A table is counted once when its layout is located, even if no subject column is recognized.
+    #[must_use]
+    pub fn aisc_tables(&self) -> usize {
+        self.tables.len()
+    }
+
+    fn write_populations(&self, out: &mut String) {
+        let table =
+            |file: &str, sheet: &str| format!("\"file\":{},\"sheet\":{}", js(file), js(sheet));
+        let tables: Vec<_> = self
+            .tables
+            .iter()
+            .map(|(file, sheet)| format!("{{{}}}", table(file, sheet)))
+            .collect();
+        let identities: Vec<_> = self
+            .instances
+            .iter()
+            .map(|record| {
+                format!(
+                    "{{{},\"cell\":{},\"family\":{},\"state\":{}}}",
+                    table(&record.file, &record.sheet),
+                    js(&record.cell),
+                    js(record.family.as_str()),
+                    js(record.state.code())
+                )
+            })
+            .collect();
+        let headers: Vec<_> = self
+            .unregistered_headers
+            .iter()
+            .map(|header| {
+                format!(
+                    "{{{},\"cell\":{},\"header\":{}}}",
+                    table(&header.file, &header.sheet),
+                    js(&header.cell),
+                    js(&header.header)
+                )
+            })
+            .collect();
+        let refusals: Vec<_> = self
+            .table_refusals
+            .iter()
+            .map(|refusal| {
+                format!(
+                    "{{{},\"reason\":{}}}",
+                    table(&refusal.file, &refusal.sheet),
+                    js(&refusal.reason)
+                )
+            })
+            .collect();
+        let _ = write!(
+            out,
+            ",\"tables\":[{}],\"records\":[{}],\"unregistered_header_records\":[{}],\"table_refusal_records\":[{}]",
+            tables.join(","),
+            identities.join(","),
+            headers.join(","),
+            refusals.join(",")
+        );
+    }
 }
 
 /// Counts of the alternative construction (subtotal rounded once), reported and never scored.
@@ -724,17 +787,21 @@ impl PublicAssuranceReport {
         o.push_str("]},");
     }
 
-    /// The `one_cell_cos` section (bd-prmn.8): counts over every checked column, then each failing column.
-    fn one_cell_json(&self, o: &mut String) {
+    /// DESIGN (BD-329.S1). Cite every checked column's outcome and retain its existing failure details.
+    fn one_cell_json(&self, o: &mut String, cited: bool) {
         let count = |state: &str| self.one_cell.iter().filter(|c| c.state() == state).count();
         let _ = write!(
             o,
             "\"one_cell_cos\":{{\"diagnostic\":\"Appendix K.4 one-cell cost-of-sales check; not a ledger state, \
              not in the state root\",\"columns\":{},\"pass\":{},\"fail\":{},\"refused\":{},\"failing\":[",
-            self.one_cell.len(),
-            count("pass"),
-            count("fail"),
-            count("refused")
+            diagnostic_count_json(self.one_cell.len(), cited, "one_cell_cos.records"),
+            diagnostic_count_json(count("pass"), cited, "one_cell_cos.records[state=pass]"),
+            diagnostic_count_json(count("fail"), cited, "one_cell_cos.records[state=fail]"),
+            diagnostic_count_json(
+                count("refused"),
+                cited,
+                "one_cell_cos.records[state=refused]"
+            )
         );
         let failing = self.one_cell.iter().filter_map(|c| match &c.outcome {
             OneCellOutcome::Checked {
@@ -757,7 +824,25 @@ impl PublicAssuranceReport {
             _ => None,
         });
         o.push_str(&failing.collect::<Vec<_>>().join(","));
-        o.push_str("]},");
+        o.push(']');
+        if cited {
+            let records: Vec<_> = self
+                .one_cell
+                .iter()
+                .map(|c| {
+                    format!(
+                        "{{\"file\":{},\"sheet\":{},\"column\":{},\"subject\":{},\"state\":{}}}",
+                        js(&c.file),
+                        js(&c.sheet),
+                        js(&c.column),
+                        js(&c.subject),
+                        js(c.state())
+                    )
+                })
+                .collect();
+            let _ = write!(o, ",\"records\":[{}]", records.join(","));
+        }
+        o.push_str("},");
     }
 
     /// Which rounding construction the TCC and AISC footings fit (bd-4wvl.4, BD-340.S4 part 1): the visible
@@ -1102,11 +1187,11 @@ impl PublicAssuranceReport {
     /// Render a historical count representation when replay requests one.
     #[must_use]
     pub fn to_json_with_counts(&self, count_format: AssuranceCountFormat) -> String {
-        let cited_diagnostics = count_format == AssuranceCountFormat::Cited;
-        let cited_groups = matches!(
-            count_format,
-            AssuranceCountFormat::Cited | AssuranceCountFormat::LegacyDiagnostics
-        );
+        let cited_populations = count_format == AssuranceCountFormat::Cited;
+        let cited_diagnostics =
+            cited_populations || count_format == AssuranceCountFormat::LegacyPopulations;
+        let cited_groups =
+            cited_diagnostics || count_format == AssuranceCountFormat::LegacyDiagnostics;
         let census_json = |v: u64, rule: &str, of: &str| {
             if cited_groups || count_format == AssuranceCountFormat::LegacyGroups {
                 citation::count_json(v, rule, of)
@@ -1449,22 +1534,24 @@ impl PublicAssuranceReport {
             .collect();
         o.push_str(&records.join(","));
         o.push_str("],");
-        self.one_cell_json(&mut o);
+        self.one_cell_json(&mut o, cited_populations);
         let hidden = &self.hidden_scope;
+        let count = |v, selector: &str| diagnostic_count_json(v, cited_populations, selector);
         let _ = write!(
             o,
             "\"hidden_scope\":{{\"scope\":{},\"counted\":false,\"aisc_tables\":{},\"instances\":{},\"by_state\":{{",
             js(HIDDEN_SCOPE),
-            hidden.aisc_tables,
-            hidden.instances.len()
+            count(hidden.aisc_tables(), "hidden_scope.tables"),
+            count(hidden.instances.len(), "hidden_scope.records")
         );
         for (n, code) in STATE_CODES.iter().enumerate() {
-            let count = hidden
+            let total = hidden
                 .instances
                 .iter()
                 .filter(|i| i.state.code() == *code)
                 .count();
-            let _ = write!(o, "{}{}:{count}", if n == 0 { "" } else { "," }, js(code));
+            let value = count(total, &format!("hidden_scope.records[state={code}]"));
+            let _ = write!(o, "{}{}:{value}", if n == 0 { "" } else { "," }, js(code));
         }
         let hidden_exceptions: Vec<String> = hidden
             .instances
@@ -1474,11 +1561,21 @@ impl PublicAssuranceReport {
             .collect();
         let _ = write!(
             o,
-            "}},\"exceptions\":[{}],\"unregistered_headers\":{},\"table_refusals\":{}}},",
+            "}},\"exceptions\":[{}],\"unregistered_headers\":{},\"table_refusals\":{}",
             hidden_exceptions.join(","),
-            hidden.unregistered_headers.len(),
-            hidden.table_refusals.len()
+            count(
+                hidden.unregistered_headers.len(),
+                "hidden_scope.unregistered_header_records"
+            ),
+            count(
+                hidden.table_refusals.len(),
+                "hidden_scope.table_refusal_records"
+            )
         );
+        if cited_populations {
+            hidden.write_populations(&mut o);
+        }
+        o.push_str("},");
         self.construction_discovery_json(&mut o);
         self.unit_discovery_json(&mut o);
         o.push_str(&transcribe::transcription_json(
@@ -1552,6 +1649,14 @@ impl PublicAssuranceReport {
 }
 
 const STATE_CODES: [&str; 6] = ["i", "ii", "iii", "iv", "v", "np"];
+
+fn diagnostic_count_json(value: usize, cited: bool, selector: &str) -> String {
+    if cited {
+        citation::count_json(value as u64, citation::REPORT_COUNT, selector)
+    } else {
+        value.to_string()
+    }
+}
 
 /// What an `assure public` report does not claim; the CLI prints it in the envelope's `no_claim` field.
 pub const NO_CLAIM: &str = "Reproduces and checks the issuer's published AISC reconciliation tables as printed. \
@@ -2054,7 +2159,9 @@ fn assess_inner(
                         reason,
                     }),
                     Ok(Some(table)) => {
-                        scope.aisc_tables += 1;
+                        scope
+                            .tables
+                            .push((src.file_name.clone(), sheet.name.clone()));
                         let before = scope.instances.len();
                         // The reconstructions a miss consulted, whose cells become operands (bd-sjrh.1).
                         let mut consulted: Vec<(String, IdentityFamily, Vec<Operand>)> = Vec::new();
@@ -2138,7 +2245,7 @@ fn assess_inner(
         name_missing_fact(i, &profile.missing_facts);
     }
     let HiddenScope {
-        aisc_tables,
+        tables,
         instances,
         unregistered_headers: unregistered,
         table_refusals,
@@ -2324,7 +2431,7 @@ fn assess_inner(
             .collect(),
         through: profile.through.clone(),
         sources,
-        aisc_tables,
+        aisc_tables: tables.len(),
         table_refusals,
         instances,
         unregistered_headers: unregistered,

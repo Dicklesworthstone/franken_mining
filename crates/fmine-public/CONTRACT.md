@@ -6,7 +6,7 @@ The public-filings assurance, five-state identity ledger, keyed public Claim ind
 - **Crate:** `fmine-public`
 - **Layer:** V
 - **Subsystem:** Portal
-- **LOC budget:** 28,575 planned / 28,575 ceiling
+- **LOC budget:** 28,900 planned / 28,900 ceiling
 - **Allowed Module Families:** `["sources", "aisc", "mine_stats", "mine_ledger", "synthetic", "live", "citation", "key", "lane", "consistency", "transcribe", "forecast", "guidance", "waterfall", "recovery", "lint", "html", "mirror", "markdown_lines"]`
 
 ## 2. Inputs
@@ -780,6 +780,14 @@ The public lane of M0 (`fmine assure public`).
     rates. Each selector is checked against the corresponding record population. The scored construction is
     `component_sum`. The alternate `rounded_once` outcome is diagnostic. Historical replay reproduces the
     previous diagnostic totals and instance projection.
+  - **Diagnostic populations** (DESIGN, BD-329.S1). The `one_cell_cos.records` array identifies every checked
+    column by workbook, sheet, column, subject and outcome. The passing, failing and refused counts select
+    their own outcomes. The failure details reconcile to the failed records. `hidden_scope` lists the
+    located tables, identities, unregistered headers and table refusals in separate source-located arrays.
+    The hidden counts select those arrays and their states. The citation checker validates the selectors,
+    unique record keys and source references. Issuer mode checks each referenced worksheet's visibility
+    against its authenticated workbook. Full assurance replay recalculates the records and supports the
+    historical integer counts.
   - **Workbook census** (DESIGN, bd-sjrh.1): `registry.bytes` and `io.census.<field>` count a workbook selected
     by `file:<name>@<sha256>`. `registry.workbook_count` and the extraction totals select the declared `sources`.
     The issuer citation check authenticates those inputs before recomputing the counts. Cell counts use visible
@@ -789,9 +797,7 @@ The public lane of M0 (`fmine assure public`).
     A calculated rate or footing total binds to its printed cell. Regional member inputs can cite other columns
     on that sheet. Registered components and label checks can cite source cells outside the table.
   - **Size:** the real payload is about 7.3 MB.
-  - **Not yet:**
-    - hidden identity and one-cell diagnostic counts;
-    - the uncited-number validator (S2).
+  - **Remaining scope.** Extend the uncited-number validator to all requested payloads (BD-329.S2).
 - **Structured states** (bd-sjrh.1 part 1):
   - `aisc::{RefusedReason, NotPublishedReason}`: each has a unique snake_case `code()` and a `why()` text with no
     digits.

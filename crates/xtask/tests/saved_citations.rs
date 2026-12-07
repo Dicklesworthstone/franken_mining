@@ -59,6 +59,169 @@ const ISSUER: &[&str] = &["check", "citations", "saved.json", "--issuer", "synth
 const STRUCTURE: &[&str] = &["check", "citations", "saved.json"];
 
 #[test]
+fn emitted_scoped_counts_reconcile_source_records_and_failures() {
+    let (root, _) = fixture();
+    let envelope = invoke(
+        &[
+            "assure".into(),
+            "public".into(),
+            "--issuer".into(),
+            "synthetic".into(),
+        ],
+        &root,
+    )
+    .0;
+    assert_eq!(envelope.exit_code, 0, "{}", envelope.to_json());
+    let data = payload(&envelope);
+    let one_cell = get(&data, "one_cell_cos");
+    let hidden = get(&data, "hidden_scope");
+    let records = get(one_cell, "records")
+        .as_array()
+        .expect("checked columns");
+    assert_eq!(records.len(), 11);
+    assert_eq!(
+        get(hidden, "records")
+            .as_array()
+            .expect("hidden identities")
+            .len(),
+        5
+    );
+    for (scope, field, expected) in [
+        (one_cell, "columns", 11),
+        (one_cell, "pass", 7),
+        (one_cell, "fail", 1),
+        (one_cell, "refused", 3),
+        (hidden, "aisc_tables", 1),
+        (hidden, "instances", 5),
+        (hidden, "unregistered_headers", 0),
+        (hidden, "table_refusals", 0),
+        (get(hidden, "by_state"), "iii", 1),
+        (get(hidden, "by_state"), "v", 0),
+    ] {
+        let cited = get(scope, field);
+        assert_eq!(get(cited, "v").u64(), Some(expected), "{field}");
+        assert_eq!(get(cited, "rule").as_str(), Some("report.record_count"));
+    }
+    let (_, sources) = envelope
+        .payload_json
+        .split_once(r#","sources":"#)
+        .expect("sources");
+    let (sources, _) = sources
+        .split_once(r#","extraction":"#)
+        .expect("end of sources");
+    let (_, scopes) = envelope
+        .payload_json
+        .split_once(r#","one_cell_cos":"#)
+        .expect("diagnostics");
+    let (scopes, _) = scopes
+        .split_once(r#","construction_discovery":"#)
+        .expect("end of diagnostics");
+    let (before_exceptions, exceptions) = scopes
+        .split_once(r#","exceptions":"#)
+        .expect("hidden exceptions");
+    let (_, remaining_counts) = exceptions
+        .split_once(r#","unregistered_headers":"#)
+        .expect("remaining hidden counts");
+    let excerpt = format!(
+        r#"{{"sources":{sources},"one_cell_cos":{before_exceptions},"unregistered_headers":{remaining_counts}}}"#
+    );
+    let first_column = get(&records[0], "column").as_str().expect("first column");
+    let second_column = get(&records[1], "column").as_str().expect("second column");
+    let subject = get(&records[1], "subject").as_str().expect("subject");
+    let state = get(&records[1], "state").as_str().expect("state");
+    let duplicate_from =
+        format!(r#""column":"{second_column}","subject":"{subject}","state":"{state}""#);
+    let duplicate_to =
+        format!(r#""column":"{first_column}","subject":"{subject}","state":"{state}""#);
+    let moved_to_hidden = excerpt.replacen(
+        &format!(r#""sheet":"Q1 2030","column":"{first_column}""#),
+        &format!(r#""sheet":"Q4 2029","column":"{first_column}""#),
+        1,
+    );
+    assert_ne!(moved_to_hidden, excerpt);
+    assert_eq!(run(&root, &moved_to_hidden, STRUCTURE).exit_code, 0);
+    let refused = run(&root, &moved_to_hidden, ISSUER);
+    assert_eq!(refused.exit_code, 8, "{}", refused.to_json());
+    assert_eq!(
+        refused.refusal.as_ref().expect("refusal").code,
+        "FMINE-REF-508"
+    );
+    assert!(
+        get(&payload(&refused), "findings")
+            .as_array()
+            .expect("findings")
+            .iter()
+            .any(|item| {
+                get(item, "path").as_str() == Some("$.one_cell_cos.records[0].sheet")
+                    && get(item, "kind").as_str() == Some("diagnostic_sheet_scope_mismatch")
+            })
+    );
+    for mode in [STRUCTURE, ISSUER] {
+        let good = run(&root, &excerpt, mode);
+        assert_eq!(good.exit_code, 0, "{}", good.to_json());
+        for (from, to, path, kind) in [
+            (
+                r#""fail":{"v":1"#,
+                r#""fail":{"v":2"#,
+                "$.one_cell_cos.fail.v",
+                "count_mismatch",
+            ),
+            (
+                r#""of":"hidden_scope.table_refusal_records""#,
+                r#""of":"hidden_scope.unregistered_header_records""#,
+                "$.hidden_scope.table_refusals",
+                "invalid_count_scope",
+            ),
+            (
+                r#""column":"L","subject":"Site I","basis":"3/4""#,
+                r#""column":"C","subject":"Site I","basis":"3/4""#,
+                "$.one_cell_cos.failing",
+                "invalid_one_cell_failures",
+            ),
+            (
+                &duplicate_from,
+                &duplicate_to,
+                "$.one_cell_cos.columns.of",
+                "invalid_count_selector",
+            ),
+            (
+                r#""sheet":"Q4 2029","cell":"B8","family":"tcc_footing","state":"iii""#,
+                r#""sheet":"Q1 2030","cell":"B8","family":"tcc_footing","state":"iii""#,
+                "$.hidden_scope.instances.of",
+                "invalid_count_selector",
+            ),
+            (
+                r#""scope":"sheet not displayed to readers","counted":false"#,
+                r#""scope":"sheet not displayed to readers","counted":true"#,
+                "$.hidden_scope",
+                "invalid_hidden_scope",
+            ),
+        ] {
+            let edited = excerpt.replacen(from, to, 1);
+            assert_ne!(edited, excerpt, "{from}");
+            let refused = run(&root, &edited, mode);
+            assert_eq!(refused.exit_code, 8, "{}", refused.to_json());
+            assert_eq!(
+                refused.refusal.as_ref().expect("refusal").code,
+                "FMINE-REF-508"
+            );
+            assert!(
+                get(&payload(&refused), "findings")
+                    .as_array()
+                    .expect("findings")
+                    .iter()
+                    .any(|item| {
+                        get(item, "path").as_str() == Some(path)
+                            && get(item, "kind").as_str() == Some(kind)
+                    }),
+                "{}",
+                refused.to_json()
+            );
+        }
+    }
+}
+
+#[test]
 fn cited_rounding_counts_reconcile_their_own_instance_populations() {
     let (root, digest) = fixture();
     let document = format!(

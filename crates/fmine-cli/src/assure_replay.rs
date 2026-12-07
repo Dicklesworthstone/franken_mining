@@ -81,16 +81,21 @@ pub(super) fn execute(
     };
 
     // DESIGN (BD-329.S1): select one historical representation and recompute every field.
-    let has_raw_count = |section, field| {
+    let section = |name| saved.get("payload").and_then(|p| p.get(name));
+    let has_raw_count = |name, field| {
         matches!(
-            saved
-                .get("payload")
-                .and_then(|p| p.get(section))
-                .and_then(|p| p.get(field)),
+            section(name).and_then(|p| p.get(field)),
             Some(Json::Number(_))
         )
     };
-    let ledger = saved.get("payload").and_then(|p| p.get("identity_ledger"));
+    let cited_populations = [("one_cell_cos", "columns"), ("hidden_scope", "instances")]
+        .iter()
+        .any(|(name, field)| {
+            section(name).is_some_and(|p| {
+                p.get("records").is_some() || matches!(p.get(field), Some(Json::Object(_)))
+            })
+        });
+    let ledger = section("identity_ledger");
     let cited_diagnostics = ledger.is_some_and(|ledger| {
         matches!(ledger.get("relaxation_only"), Some(Json::Object(_)))
             || ledger
@@ -115,7 +120,8 @@ pub(super) fn execute(
     ) {
         (true, true, _, _) => AssuranceCountFormat::LegacyAll,
         (true, false, _, _) => AssuranceCountFormat::LegacyCensus,
-        (false, _, true, _) => AssuranceCountFormat::Cited,
+        (false, _, true, _) if cited_populations => AssuranceCountFormat::Cited,
+        (false, _, true, _) => AssuranceCountFormat::LegacyPopulations,
         (false, _, false, true) => AssuranceCountFormat::LegacyDiagnostics,
         (false, _, false, false) => AssuranceCountFormat::LegacyGroups,
     };
