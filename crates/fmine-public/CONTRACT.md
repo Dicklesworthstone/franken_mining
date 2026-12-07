@@ -138,6 +138,11 @@ The public lane of M0 (`fmine assure public`).
     Grade uses g/t or percentage points; recovery uses percentage points. All supported aliases are
     checked by the adapter. Generic production/sales, copper sales and produced-denominator costs refuse.
     Synthetic source fixtures cover the executable path; real issuer corpus coverage is not asserted.
+    When the year is printed separately, `period_year_cell` and `period_year_label` select
+    the exact four-digit year. The period heading accepts Q1–Q4 or an explicit calendar duration
+    and quarter-end date (for example, “Three months ended June 30”). Six months ended June 30,
+    nine months ended September 30 and a full year ended December 31 retain their cumulative periods.
+    Both headers must cover the amount's columns above its row. Both source anchors enter the Claim.
     The optional `accounting_close_cell` explicitly cites the adjacent closing parenthesis when
     `cell` holds the opening parenthesis and digits. The joined token retains its printed precision
     and negative sign. Both origins enter the canonical Claim, and the receipt retains a separate

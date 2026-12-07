@@ -16,8 +16,8 @@ use fmine_registry::sources::{HtmlSourceRow, is_date, parse_sources_registry};
 use fmine_registry::toml_subset::{TomlField, TomlValue, parse_subset};
 
 use crate::key::{
-    KeyedCell, LineKey, NilReason, OwnershipBasis, PublicKey, PublicValue, Scope, ShareSource,
-    StatusKind, Vintage, claims_digest, parse_period_code, parse_sheet_period,
+    KeyedCell, LineKey, NilReason, OwnershipBasis, Period, PublicKey, PublicValue, Scope,
+    ShareSource, StatusKind, Vintage, claims_digest, parse_period_code, parse_sheet_period,
     public_claim_anchored, scope_for,
 };
 use crate::sources::IssuerProfile;
@@ -77,6 +77,7 @@ struct Mapping {
     table: usize,
     cell: String,
     accounting_close_cell: Option<String>,
+    period_year: Option<(String, String)>,
     labels: Vec<(String, String)>,
     line: usize,
 }
@@ -152,7 +153,16 @@ fn mappings(text: &str, issuer: &str, profile: &IssuerProfile) -> Result<Vec<Map
             return Err(invalid(format!("line {}: expected [[claim]]", row.line)));
         }
         only(&row.fields, |key| {
-            ["id", "file", "table", "cell", "accounting_close_cell"].contains(&key)
+            [
+                "id",
+                "file",
+                "table",
+                "cell",
+                "accounting_close_cell",
+                "period_year_cell",
+                "period_year_label",
+            ]
+            .contains(&key)
                 || key.rsplit_once('_').is_some_and(|(role, suffix)| {
                     ROLES.contains(&role) && matches!(suffix, "cell" | "label")
                 })
@@ -193,6 +203,14 @@ fn mappings(text: &str, issuer: &str, profile: &IssuerProfile) -> Result<Vec<Map
                 Ok::<_, Refusal>(close)
             })
             .transpose()?;
+        let period_year =
+            if row.get("period_year_cell").is_some() || row.get("period_year_label").is_some() {
+                let at = string(&row.fields, "period_year_cell")?;
+                coordinates(&at)?;
+                Some((at, string(&row.fields, "period_year_label")?))
+            } else {
+                None
+            };
         let mut labels = Vec::new();
         for role in ROLES {
             let at = string(&row.fields, &format!("{role}_cell"))?;
@@ -205,6 +223,7 @@ fn mappings(text: &str, issuer: &str, profile: &IssuerProfile) -> Result<Vec<Map
             table,
             cell,
             accounting_close_cell,
+            period_year,
             labels,
             line: row.line,
         });
@@ -394,6 +413,30 @@ fn typed_value(
     })
 }
 
+/// Calendar periods with an explicit duration. A month/day alone can also be an instant or YTD.
+fn split_period(heading: &str, year: &str) -> Option<Period> {
+    let lower = heading.to_ascii_lowercase();
+    let heading = lower.strip_prefix("for the ").unwrap_or(&lower);
+    let heading = heading.strip_suffix(',').unwrap_or(heading);
+    let suffix = match heading {
+        "q1" | "three months ended march 31" => "Q1",
+        "q2" | "three months ended june 30" => "Q2",
+        "q3" | "three months ended september 30" => "Q3",
+        "q4" | "three months ended december 31" => "Q4",
+        "six months ended june 30" => "H1",
+        "nine months ended september 30" => "9M",
+        "year ended december 31" | "twelve months ended december 31" => "FY",
+        _ => return None,
+    };
+    parse_period_code(&format!("{year}{suffix}"))
+}
+
+fn header_above(header: &HtmlSourceCell, amount: &HtmlSourceCell) -> bool {
+    header.row() + header.row_span() <= amount.row()
+        && header.column() <= amount.column()
+        && amount.column() + amount.column_span() <= header.column() + header.column_span()
+}
+
 fn project(
     profile: &IssuerProfile,
     source: &HtmlSourceRow,
@@ -421,21 +464,43 @@ fn project(
             "{subject:?} must exactly name a registered site, not a region or company total"
         )));
     }
-    let period = parse_period_code(&labels[1].text)
-        .or_else(|| parse_sheet_period(&labels[1].text).ok())
-        .ok_or_else(|| {
+    let (value_source, source_cell) = citation(document, mapping.table, &mapping.cell)?;
+    let period_label = &labels[1].text;
+    let (period, year_source) = if let Some((at, expected)) = &mapping.period_year {
+        let (year, year_cell) = citation(document, mapping.table, at)?;
+        let (_, period_cell) = citation(document, mapping.table, &mapping.labels[1].0)?;
+        if year.text != *expected
+            || !header_above(year_cell, source_cell)
+            || !header_above(period_cell, source_cell)
+        {
+            return Err(invalid(format!(
+                "{} requires the printed year {expected:?} and period heading above the selected amount at {}",
+                mapping.id, value_source.requested_locator
+            )));
+        }
+        let period = split_period(period_label, &year.text).ok_or_else(|| {
             invalid(format!(
-                "unsupported explicit period label {:?}",
-                labels[1].text
+                "unsupported split reporting period {period_label:?} / {:?}",
+                year.text
             ))
         })?;
+        (period, Some(year))
+    } else {
+        let period = parse_period_code(period_label)
+            .or_else(|| parse_sheet_period(period_label).ok())
+            .ok_or_else(|| {
+                invalid(format!(
+                    "unsupported explicit period label {period_label:?}"
+                ))
+            })?;
+        (period, None)
+    };
     let (metric, unit) = metric_unit(&labels[2].text, &labels[3].text)?;
     let basis = ownership(&labels[4].text)?;
     let status = profile
         .subject_statuses
         .iter()
         .find(|status| status.subject == *subject && status.applies(&period));
-    let (value_source, source_cell) = citation(document, mapping.table, &mapping.cell)?;
     let (exact_number, accounting_close) = if let Some(at) = &mapping.accounting_close_cell {
         let value_at = coordinates(&mapping.cell)?;
         let close_at = coordinates(at)?;
@@ -460,6 +525,7 @@ fn project(
     let mut mapping_source = definitions_anchor.clone();
     mapping_source.locator = format!("claim:{}:line:{}", mapping.id, mapping.line);
     let mut context: Vec<_> = labels.iter().map(|label| label.anchor.clone()).collect();
+    context.extend(year_source.as_ref().map(|year| year.anchor.clone()));
     context.extend(accounting_close.as_ref().map(|close| close.anchor.clone()));
     context.push(mapping_source.clone());
     context.push(registry_anchor.clone());
@@ -516,6 +582,13 @@ fn project(
         value: "site (registered subject)".into(),
         source: labels[0].clone(),
     });
+    if let Some(source) = year_source {
+        interpretations.push(HtmlInterpretation {
+            role: "period_year",
+            value: source.text.clone(),
+            source,
+        });
+    }
     if let Some(source) = accounting_close {
         interpretations.push(HtmlInterpretation {
             role: "accounting_close",
