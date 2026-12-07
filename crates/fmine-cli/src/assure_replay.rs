@@ -8,10 +8,9 @@ use std::path::Path;
 use fmine_core::hash::sha256;
 use fmine_evidence::{Refusal, RefusalCode};
 use fmine_io::omf::json::{self, Json};
+use fmine_public::AssuranceCountFormat;
 
-use crate::{
-    CliCommand, Envelope, execute_command_with_identity_counts, json_string as js, to_doctor,
-};
+use crate::{CliCommand, Envelope, execute_command_with_counts, json_string as js, to_doctor};
 
 pub(super) const VERB: &str = "assure replay";
 pub(super) const USAGE: &str =
@@ -81,16 +80,25 @@ pub(super) fn execute(
         Err(error) => return invalid(&format!("saved JSON: {error}")),
     };
 
-    // DESIGN (BD-329.S1): recompute the complete legacy projection when the saved visible total is numeric.
-    // The submitted counts and selectors are still compared field by field.
-    let legacy_identity_counts = matches!(
-        saved
-            .get("payload")
-            .and_then(|payload| payload.get("identity_ledger"))
-            .and_then(|ledger| ledger.get("instances")),
-        Some(Json::Number(_))
-    );
-    let mut current = execute_command_with_identity_counts(&command, root, legacy_identity_counts);
+    // DESIGN (BD-329.S1): select one historical representation and recompute every field.
+    let has_raw_count = |section, field| {
+        matches!(
+            saved
+                .get("payload")
+                .and_then(|p| p.get(section))
+                .and_then(|p| p.get(field)),
+            Some(Json::Number(_))
+        )
+    };
+    let count_format = match (
+        has_raw_count("extraction", "workbooks"),
+        has_raw_count("identity_ledger", "instances"),
+    ) {
+        (true, true) => AssuranceCountFormat::LegacyAll,
+        (true, false) => AssuranceCountFormat::LegacyCensus,
+        (false, _) => AssuranceCountFormat::Cited,
+    };
+    let mut current = execute_command_with_counts(&command, root, count_format);
     if current.status != "ok" {
         current.verb = VERB.into();
         return current;

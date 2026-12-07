@@ -147,6 +147,14 @@ pub struct LoadedSource {
     pub census: CellCensus,
 }
 
+/// Count representations used by the current and historical assurance payloads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AssuranceCountFormat {
+    Cited,
+    LegacyCensus,
+    LegacyAll,
+}
+
 fn hex(bytes: &[u8; 32]) -> String {
     Digest32(*bytes).to_hex()
 }
@@ -1084,16 +1092,25 @@ impl PublicAssuranceReport {
     /// Canonical JSON payload for the CLI envelope.
     #[must_use]
     pub fn to_json(&self) -> String {
-        self.render_json(false)
+        self.to_json_with_counts(AssuranceCountFormat::Cited)
     }
 
     /// Reproduce the pre-citation shape for an older saved assurance envelope.
     #[must_use]
     pub fn to_json_with_legacy_identity_counts(&self) -> String {
-        self.render_json(true)
+        self.to_json_with_counts(AssuranceCountFormat::LegacyAll)
     }
 
-    fn render_json(&self, legacy_identity_counts: bool) -> String {
+    /// Render a historical count representation when replay requests one.
+    #[must_use]
+    pub fn to_json_with_counts(&self, count_format: AssuranceCountFormat) -> String {
+        let census_json = |v: u64, rule: &str, of: &str| {
+            if count_format == AssuranceCountFormat::Cited {
+                citation::count_json(v, rule, of)
+            } else {
+                v.to_string()
+            }
+        };
         let mut o = String::new();
         // The no-claim line, the four flags and the next actions are envelope fields (fmine-cli), not payload.
         let _ = write!(
@@ -1112,7 +1129,8 @@ impl PublicAssuranceReport {
                 .map_or_else(|| "null".to_string(), js)
         );
         for (n, s) in self.sources.iter().enumerate() {
-            let c = &s.census;
+            let digest = hex(&s.workbook.sha256);
+            let selector = citation::file_selector(&s.file_name, &digest);
             let filing = self.workbook_filings.get(&s.file_name).map_or_else(String::new, |f| {
                 format!(
                     ",\"filed_reconciliation\":{{\"pdf_url\":{},\"pdf_sha256\":{},\"page\":{},\"accession\":{}}}",
@@ -1124,9 +1142,7 @@ impl PublicAssuranceReport {
             });
             let _ = write!(
                 o,
-                "{}{{\"file\":{},\"kind\":{},\"quarter\":{},\"url\":{},\"url_basis\":{},\"retrieved_utc\":{},\"bytes\":{},\
-                 \"sha256\":{},\"visible_sheets\":{},\"hidden_sheets\":{},\"numeric_cells\":{},\
-                 \"placeholder_cells\":{},\"formula_error_cells\":{},\"text_cells\":{},\"numeric_digest\":{}{filing}}}",
+                "{}{{\"file\":{},\"kind\":{},\"quarter\":{},\"url\":{},\"url_basis\":{},\"retrieved_utc\":{},\"bytes\":{},\"sha256\":{}",
                 if n == 0 { "" } else { "," },
                 js(&s.file_name),
                 js(s.kind.as_str()),
@@ -1137,30 +1153,43 @@ impl PublicAssuranceReport {
                     .source_retrievals
                     .get(&s.file_name)
                     .unwrap_or(&self.retrieved_utc)),
-                s.bytes,
-                js(&hex(&s.workbook.sha256)),
-                c.visible_sheets,
-                c.hidden_sheets,
-                c.numeric_cells,
-                c.placeholder_cells,
-                c.formula_error_cells,
-                c.text_cells,
-                js(&hex(&c.numeric_digest))
+                census_json(s.bytes, citation::BYTES.rule, &selector),
+                js(&digest),
+            );
+            for count in citation::WORKBOOK_COUNTS
+                .iter()
+                .filter(|c| c.field != "bytes")
+            {
+                let value = census_json((count.value)(s), count.rule, &selector);
+                let _ = write!(o, ",\"{}\":{value}", count.field);
+            }
+            let _ = write!(
+                o,
+                ",\"numeric_digest\":{}{filing}}}",
+                js(&hex(&s.census.numeric_digest))
             );
         }
-        let total =
-            |f: fn(&CellCensus) -> usize| self.sources.iter().map(|s| f(&s.census)).sum::<usize>();
         let _ = write!(
             o,
-            "],\"extraction\":{{\"workbooks\":{},\"visible_sheets\":{},\"numeric_cells\":{},\
-             \"placeholder_cells\":{},\"formula_error_cells\":{},\"text_cells\":{}}},",
-            self.sources.len(),
-            total(|c| c.visible_sheets),
-            total(|c| c.numeric_cells),
-            total(|c| c.placeholder_cells),
-            total(|c| c.formula_error_cells),
-            total(|c| c.text_cells)
+            "],\"extraction\":{{\"workbooks\":{}",
+            census_json(
+                self.sources.len() as u64,
+                citation::WORKBOOK_COUNT,
+                "sources"
+            ),
         );
+        for count in citation::WORKBOOK_COUNTS
+            .iter()
+            .filter(|count| count.summed)
+        {
+            let value = census_json(
+                self.sources.iter().map(count.value).sum(),
+                count.rule,
+                "sources",
+            );
+            let _ = write!(o, ",\"{}\":{value}", count.field);
+        }
+        o.push_str("},");
         o.push_str("\"mine_stats\":[");
         for (n, (file, read)) in self.mine_stats.iter().enumerate() {
             let _ = write!(
@@ -1261,7 +1290,7 @@ impl PublicAssuranceReport {
         let counts = self.state_counts();
         let alt = self.alternate_counts();
         let count_json = |v: usize, of: String| {
-            if legacy_identity_counts {
+            if count_format == AssuranceCountFormat::LegacyAll {
                 v.to_string()
             } else {
                 citation::Cited::InstanceCount { v, of }.to_json()

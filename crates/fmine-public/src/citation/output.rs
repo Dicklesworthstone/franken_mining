@@ -1,12 +1,15 @@
 //! DESIGN (BD-329.S2): audit citations in emitted JSON independently of typed report construction.
-//! This checks payload structure and internal references, not source authenticity or derived arithmetic.
+//! This checks structure, internal references and counts over submitted records.
 
 use std::collections::BTreeMap;
 
 use fmine_io::omf::json::{self, Json};
 use fmine_io::xlsx::parse_a1_ref;
 
-use super::{CitationFinding, INSTANCE_COUNT, RULES, RULES_VERSION, split_workbook_locator};
+use super::{
+    CitationFinding, INSTANCE_COUNT, RULES, RULES_VERSION, WORKBOOK_COUNT, WORKBOOK_COUNTS,
+    WorkbookCount, file_selector, split_file_selector, split_workbook_locator,
+};
 use crate::aisc::IdentityFamily;
 use crate::js;
 
@@ -20,7 +23,8 @@ pub const MAX_CITATION_JSON_BYTES: usize = 32 * 1024 * 1024;
 /// Extracted citations use workbook locators (file:sheet!A1) and a matching sources digest. Derived
 /// citations name a registered rule, its version and nonempty source locators. ledger.instance_count
 /// instead checks an exact count of instances, optionally filtered by canonical family and state.
-/// A valid selector may produce zero records. No bytes outside this JSON are read or authenticated.
+/// Workbook counts bind to a declared file digest or aggregate the declared source rows.
+/// No bytes outside this JSON are read or authenticated.
 #[must_use]
 pub fn uncited(text: &str) -> Vec<CitationFinding> {
     match parse_document(text) {
@@ -61,6 +65,13 @@ pub(super) fn findings(payload: &Json, path: &str) -> Vec<CitationFinding> {
         findings: Vec::new(),
     };
     audit.read_sources(path);
+    if let Some(extraction) = payload.get("extraction") {
+        let path = format!("{path}.extraction");
+        audit.check_count_scope(extraction, &path, "workbooks", WORKBOOK_COUNT, "sources");
+        for count in WORKBOOK_COUNTS.iter().filter(|count| count.summed) {
+            audit.check_count_scope(extraction, &path, count.field, count.rule, "sources");
+        }
+    }
     audit.walk(payload, path);
     audit.findings.sort();
     audit.findings.dedup();
@@ -131,6 +142,31 @@ impl<'a> Audit<'a> {
             } else if self.sources.insert(at, digest).is_some() {
                 self.flag(&format!("{path}[{i}]"), "duplicate_source", at);
             }
+            let selector = file_selector(at, digest);
+            for count in &WORKBOOK_COUNTS {
+                self.check_count_scope(
+                    row,
+                    &format!("{path}[{i}]"),
+                    count.field,
+                    count.rule,
+                    &selector,
+                );
+            }
+        }
+    }
+
+    fn check_count_scope(
+        &mut self,
+        row: &Json,
+        path: &str,
+        field: &str,
+        rule: &str,
+        selector: &str,
+    ) {
+        if let Some(count) = row.get(field)
+            && scoped_count(count, rule, selector).is_none()
+        {
+            self.flag(&child_path(path, field), "invalid_count_scope", selector);
         }
     }
 
@@ -218,7 +254,13 @@ impl<'a> Audit<'a> {
 
     fn derivation(&mut self, object: &Json, path: &str) {
         let rule = object.get("rule").and_then(Json::as_str);
-        if !rule.is_some_and(|rule| RULES.contains(&rule)) {
+        let workbook_count = WORKBOOK_COUNTS
+            .iter()
+            .find(|count| Some(count.rule) == rule);
+        if workbook_count.is_none()
+            && rule != Some(WORKBOOK_COUNT)
+            && !rule.is_some_and(|rule| RULES.contains(&rule))
+        {
             self.flag(&format!("{path}.rule"), "unknown_rule", "");
         }
         if object.get("rules_version").and_then(Json::as_str) != Some(RULES_VERSION) {
@@ -244,6 +286,10 @@ impl<'a> Audit<'a> {
             }
             return;
         }
+        if workbook_count.is_some() || rule == Some(WORKBOOK_COUNT) {
+            self.workbook_count(object, path, workbook_count);
+            return;
+        }
         if object.get("of").is_some() {
             self.flag(&format!("{path}.of"), "unexpected_count_selector", "");
         }
@@ -258,6 +304,43 @@ impl<'a> Audit<'a> {
             }
             _ => self.flag(&format!("{path}.in"), "missing_derivation_inputs", ""),
         }
+    }
+
+    fn workbook_count(&mut self, object: &Json, path: &str, count: Option<&WorkbookCount>) {
+        if object.get("in").is_some() {
+            self.flag(path, "mixed_citation_modes", "");
+        }
+        let selector = object.get("of").and_then(Json::as_str).unwrap_or_default();
+        let value = object.get("v").and_then(Json::u64);
+        if selector == "sources" {
+            match self.workbook_total(count) {
+                Some(expected) if Some(expected) == value => {}
+                Some(_) => self.flag(&format!("{path}.v"), "count_mismatch", selector),
+                None => self.flag(&format!("{path}.of"), "invalid_count_selector", selector),
+            }
+        } else if count.is_none()
+            || !split_file_selector(selector)
+                .is_some_and(|(file, sha)| self.sources.get(file).copied() == Some(sha))
+        {
+            self.flag(&format!("{path}.of"), "invalid_count_selector", selector);
+        } else if value.is_none() {
+            self.flag(&format!("{path}.v"), "invalid_count_value", selector);
+        }
+    }
+
+    fn workbook_total(&self, count: Option<&WorkbookCount>) -> Option<u64> {
+        let rows = self.root.get("sources")?.as_array()?;
+        let Some(count) = count else {
+            return Some(rows.len() as u64);
+        };
+        if !count.summed {
+            return None;
+        }
+        rows.iter().try_fold(0_u64, |sum, row| {
+            let selector = file_selector(row.get("file")?.as_str()?, row.get("sha256")?.as_str()?);
+            let value = scoped_count(row.get(count.field)?, count.rule, &selector)?;
+            sum.checked_add(value)
+        })
     }
 
     fn selected_count(&self, selector: &str) -> Option<usize> {
@@ -299,6 +382,16 @@ impl<'a> Audit<'a> {
         }
         Some(count)
     }
+}
+
+fn scoped_count(count: &Json, rule: &str, selector: &str) -> Option<u64> {
+    if count.get("rule")?.as_str()? != rule
+        || count.get("of")?.as_str()? != selector
+        || count.get("rules_version")?.as_str()? != RULES_VERSION
+    {
+        return None;
+    }
+    count.get("v")?.u64()
 }
 
 fn valid_digest(text: &str) -> bool {

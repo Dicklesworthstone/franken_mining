@@ -8,7 +8,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use fmine_cli::{Envelope, invoke};
 use fmine_core::hash::sha256;
 use fmine_io::omf::json::{self, Json};
-use fmine_public::synthetic::{SYNTHETIC_AISC_FILE as BOOK, write_issuer_workspace};
+use fmine_public::synthetic::{
+    SYNTHETIC_AISC_FILE as BOOK, SYNTHETIC_LATER_STATS_FILE as LATER, write_issuer_workspace,
+};
 
 static WORKSPACE: AtomicUsize = AtomicUsize::new(0);
 
@@ -55,6 +57,122 @@ fn payload(envelope: &Envelope) -> Json {
 
 const ISSUER: &[&str] = &["check", "citations", "saved.json", "--issuer", "synthetic"];
 const STRUCTURE: &[&str] = &["check", "citations", "saved.json"];
+
+#[test]
+fn emitted_census_counts_replay_against_registered_workbooks() {
+    let (root, digest) = fixture();
+    let envelope = invoke(
+        &[
+            "assure".into(),
+            "public".into(),
+            "--issuer".into(),
+            "synthetic".into(),
+        ],
+        &root,
+    )
+    .0;
+    assert_eq!(envelope.exit_code, 0, "{}", envelope.to_json());
+    let (_, census) = envelope
+        .payload_json
+        .split_once(r#","sources":"#)
+        .expect("source section");
+    let (census, _) = census
+        .split_once(r#","mine_stats":"#)
+        .expect("end of extraction");
+    let excerpt = format!(r#"{{"sources":{census}}}"#);
+    let data = json::parse(excerpt.as_bytes()).expect("census JSON");
+    let sources = get(&data, "sources").as_array().expect("source rows");
+    assert_eq!(sources.len(), 3);
+    let book_index = sources
+        .iter()
+        .position(|row| get(row, "file").as_str() == Some(BOOK))
+        .expect("AISC source");
+    let book = &sources[book_index];
+    assert_eq!(get(book, "sha256").as_str(), Some(digest.as_str()));
+    let counts = get(&data, "extraction");
+    let bytes = std::fs::metadata(root.join("corpus").join(BOOK))
+        .expect("workbook bytes")
+        .len();
+    for (count, expected) in [
+        (get(book, "bytes"), bytes),
+        (get(book, "hidden_sheets"), 2),
+        (get(book, "visible_sheets"), 1),
+        (get(counts, "workbooks"), 3),
+        (get(counts, "visible_sheets"), 4),
+    ] {
+        assert_eq!(get(count, "v").u64(), Some(expected));
+    }
+    let verified = run(&root, &excerpt, ISSUER);
+    assert_eq!(verified.exit_code, 0, "{}", verified.to_json());
+    let receipt = payload(&verified);
+    assert_eq!(
+        get(
+            get(&receipt, "workbook_verification"),
+            "matching_derivations"
+        )
+        .u64(),
+        Some(27)
+    );
+
+    let file_selector = format!("file:{BOOK}@{digest}");
+    let visible = |v, of: &str| {
+        format!(
+            r#"{{"v":{v},"rule":"io.census.visible_sheets","rules_version":"m0-ledger/1","of":"{of}"}}"#
+        )
+    };
+    let forged = excerpt
+        .replacen(&visible(1, &file_selector), &visible(2, &file_selector), 1)
+        .replacen(&visible(4, "sources"), &visible(5, "sources"), 1);
+    assert_ne!(forged, excerpt);
+    assert_eq!(run(&root, &forged, STRUCTURE).exit_code, 0);
+    let refused = run(&root, &forged, ISSUER);
+    assert_eq!(refused.exit_code, 8, "{}", refused.to_json());
+    assert_eq!(
+        refused.refusal.as_ref().expect("refusal").code,
+        "FMINE-REF-508"
+    );
+    let rejected_path = format!("$.sources[{book_index}].visible_sheets.v");
+    let findings = payload(&refused);
+    assert!(
+        get(&findings, "findings")
+            .as_array()
+            .expect("findings")
+            .iter()
+            .any(|finding| {
+                get(finding, "path").as_str() == Some(rejected_path.as_str())
+                    && get(finding, "kind").as_str() == Some("count_mismatch")
+            })
+    );
+
+    let later = sources
+        .iter()
+        .find(|row| get(row, "file").as_str() == Some(LATER))
+        .expect("later source");
+    let same_count_from_another_book = get(get(later, "visible_sheets"), "of")
+        .as_str()
+        .expect("later selector");
+    assert_eq!(get(get(later, "visible_sheets"), "v").u64(), Some(1));
+    let swapped = excerpt.replacen(
+        &visible(1, &file_selector),
+        &visible(1, same_count_from_another_book),
+        1,
+    );
+    assert_ne!(swapped, excerpt);
+    let refused = run(&root, &swapped, STRUCTURE);
+    assert_eq!(refused.exit_code, 8, "{}", refused.to_json());
+    let findings = payload(&refused);
+    let rejected_path = format!("$.sources[{book_index}].visible_sheets");
+    assert!(
+        get(&findings, "findings")
+            .as_array()
+            .expect("findings")
+            .iter()
+            .any(|finding| {
+                get(finding, "path").as_str() == Some(rejected_path.as_str())
+                    && get(finding, "kind").as_str() == Some("invalid_count_scope")
+            })
+    );
+}
 
 #[test]
 fn exact_workbook_citations_and_equations_replay() {

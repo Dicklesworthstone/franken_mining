@@ -709,6 +709,27 @@ if case != "legacy_without_extraction_summary":
         payload["extraction"]["workbooks"] = 2
     if through and case == "boolean_extraction_count":
         payload["extraction"]["numeric_cells"] = True
+    if case.startswith("cited_census"):
+        def cited_count(value, rule, selector):
+            return dict(v=value, rule=rule, rules_version="m0-ledger/1", of=selector)
+
+        registry_sizes = {row["file"]: row["bytes"] for row in registered}
+        for source in sources:
+            selector = f"file:{source['file']}@{source['sha256']}"
+            source["bytes"] = cited_count(registry_sizes[source["file"]], "registry.bytes", selector)
+            for field in (*counts, "hidden_sheets"):
+                source[field] = cited_count(source[field], "io.census." + field, selector)
+        for field, value in payload["extraction"].items():
+            rule = "registry.workbook_count" if field == "workbooks" else "io.census." + field
+            payload["extraction"][field] = cited_count(value, rule, "sources")
+        if not through and case == "cited_census_wrong_bytes":
+            sources[1]["bytes"]["v"] += 1
+        if not through and case == "cited_census_wrong_file":
+            sources[1]["hidden_sheets"]["of"] = sources[0]["hidden_sheets"]["of"]
+        if through and case == "cited_census_wrong_total_scope":
+            payload["extraction"]["numeric_cells"]["of"] = prior["numeric_cells"]["of"]
+        if through and case == "cited_census_mixed_formats":
+            payload["extraction"]["numeric_cells"] = payload["extraction"]["numeric_cells"]["v"]
 if not through and case == "unlisted_identities":
     del payload["instances"]
 if not through and case in ("comparatives", "unbound_comparative", "mixed_current_vintage"):
@@ -890,6 +911,27 @@ legacy_extraction_summary_unreported() {
     "$out" == *'"new_numeric_cells":{"expected":10,"verified":10,"unverified":0}'* ]]
 }
 check legacy_extraction_summary_unreported "exit $code: $err" legacy_extraction_summary_unreported
+
+rehearse cited_census
+cited_census_matches() {
+  [[ $code -eq 0 && "$out" == *'"historical_census_equal":true'* &&
+    "$out" == *'"extraction_totals_equal":{"through":true,"all":true}'* &&
+    "$out" == *'"new_numeric_cells":{"expected":10,"verified":10,"unverified":0}'* ]]
+}
+check cited_census_reaches_release_diff "exit $code: $err" cited_census_matches
+
+cited_census_disagrees() {
+  [[ $code -eq 1 && "$out" == *'"census_equal":false,"source_bytes_equal":true'* &&
+    "$out" == *'"new_numeric_cells":{"expected":10,"verified":10,"unverified":0}'* ]]
+}
+for census_case in cited_census_wrong_bytes cited_census_wrong_file; do
+  rehearse "$census_case"
+  check "$census_case" "exit $code: $err" cited_census_disagrees
+done
+for census_case in cited_census_wrong_total_scope cited_census_mixed_formats; do
+  rehearse "$census_case"
+  check "$census_case" "exit $code: $err" extraction_summary_disagrees through numeric_cells
+done
 
 rehearse positive
 matching_receipts() {

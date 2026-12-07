@@ -14,6 +14,7 @@ use super::output::{child_path, finding, findings, parse_document, payload};
 use super::validation::{Sources, resolve};
 use super::{
     COMPONENT_SUM, COUNT, CitationFinding, INSTANCE_COUNT, RATE_INTERVAL, RESIDUAL, RULES_VERSION,
+    WORKBOOK_COUNT, WORKBOOK_COUNTS, WorkbookCount, split_file_selector,
 };
 use crate::aisc::{self, OperandRole, OperandValue};
 use crate::load_registered_sources;
@@ -31,9 +32,9 @@ pub struct WorkbookCitationAudit {
 
 /// Only a registered filename selects a local path. The loader checks length and SHA-256 before parsing.
 /// An extracted value is the displayed numeric magnitude (percentages in percentage points), unless
-/// its citation explicitly names the stored decimal. The four workbook rules replay their supplied
-/// equation from visible whole displayed inputs under `m0-ledger/1`; this does not prove that the
-/// supplied input population is complete or that the cells have the asserted accounting roles.
+/// its citation explicitly names the stored decimal. Equation rules use visible whole displayed
+/// inputs under `m0-ledger/1`. Census rules use the authenticated workbooks and their byte lengths.
+/// Equations do not establish operand membership or accounting roles.
 pub fn audit_workbook_citations(
     text: &str,
     mut profile: IssuerProfile,
@@ -99,14 +100,14 @@ pub fn audit_workbook_citations(
             }
         }
     }
-    audit.walk(value, path, &index);
+    audit.walk(value, path, &index, index.len() == rows.len());
     audit.findings.sort();
     audit.findings.dedup();
     Ok(audit)
 }
 
 impl WorkbookCitationAudit {
-    fn walk(&mut self, value: &Json, path: &str, books: &Sources<'_>) {
+    fn walk(&mut self, value: &Json, path: &str, books: &Sources<'_>, all_sources_verified: bool) {
         match value {
             Json::Object(fields) => {
                 if let Some(Json::Number(submitted)) = value.get("v") {
@@ -119,7 +120,8 @@ impl WorkbookCitationAudit {
                             }
                         }
                     } else if value.get("rule").and_then(Json::as_str) != Some(INSTANCE_COUNT) {
-                        match verify_derivation(books, value, path, submitted) {
+                        match verify_derivation(books, all_sources_verified, value, path, submitted)
+                        {
                             Ok(true) => self.matching_derivations += 1,
                             Ok(false) => {}
                             Err(error) => self.findings.push(error),
@@ -127,16 +129,53 @@ impl WorkbookCitationAudit {
                     }
                 }
                 for (key, child) in fields {
-                    self.walk(child, &child_path(path, key), books);
+                    self.walk(child, &child_path(path, key), books, all_sources_verified);
                 }
             }
             Json::Array(values) => {
                 for (i, child) in values.iter().enumerate() {
-                    self.walk(child, &format!("{path}[{i}]"), books);
+                    self.walk(child, &format!("{path}[{i}]"), books, all_sources_verified);
                 }
             }
             _ => {}
         }
+    }
+}
+
+fn verify_workbook_count(
+    books: &Sources<'_>,
+    all_sources_verified: bool,
+    object: &Json,
+    path: &str,
+    count: Option<&WorkbookCount>,
+) -> Result<bool, CitationFinding> {
+    let Some(selector) = object.get("of").and_then(Json::as_str) else {
+        return Ok(false);
+    };
+    if object.get("in").is_some() {
+        return Ok(false);
+    }
+    let actual = if selector == "sources" && all_sources_verified {
+        match count {
+            None => Some(books.len() as u64),
+            Some(count) if count.summed => books
+                .values()
+                .try_fold(0_u64, |sum, source| sum.checked_add((count.value)(source))),
+            _ => None,
+        }
+    } else {
+        split_file_selector(selector).and_then(|(file, digest)| {
+            let source = books.get(file)?;
+            let actual_digest = Digest32(source.workbook.sha256).to_hex();
+            digest
+                .eq_ignore_ascii_case(&actual_digest)
+                .then_some((count?.value)(source))
+        })
+    };
+    match actual {
+        Some(value) if object.get("v").and_then(Json::u64) == Some(value) => Ok(true),
+        Some(_) => Err(finding(&format!("{path}.v"), "count_mismatch", selector)),
+        None => Ok(false),
     }
 }
 
@@ -162,17 +201,22 @@ fn whole_input(sheet: &Sheet, row: u32, col: u32) -> Result<Option<i64>, &'stati
 /// lines. A two-input rate counts the numerator itself. `name` selects its outward-rounded endpoint.
 fn verify_derivation(
     books: &Sources<'_>,
+    all_sources_verified: bool,
     object: &Json,
     path: &str,
     submitted: &str,
 ) -> Result<bool, CitationFinding> {
-    let Some(rule @ (COMPONENT_SUM | RESIDUAL | RATE_INTERVAL | COUNT)) =
-        object.get("rule").and_then(Json::as_str)
-    else {
-        // The structural audit reports unregistered rules and versions; never count them as replayed.
+    let Some(rule) = object.get("rule").and_then(Json::as_str) else {
         return Ok(false);
     };
     if object.get("rules_version").and_then(Json::as_str) != Some(RULES_VERSION) {
+        return Ok(false);
+    }
+    let count = WORKBOOK_COUNTS.iter().find(|count| count.rule == rule);
+    if rule == WORKBOOK_COUNT || count.is_some() {
+        return verify_workbook_count(books, all_sources_verified, object, path, count);
+    }
+    if !matches!(rule, COMPONENT_SUM | RESIDUAL | RATE_INTERVAL | COUNT) {
         return Ok(false);
     }
     if !matches!(

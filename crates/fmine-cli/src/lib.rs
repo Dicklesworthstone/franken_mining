@@ -75,7 +75,7 @@ use fmine_metrics::cutoff;
 use fmine_public::sources::{
     is_issuer_name, is_through_bound, load_issuer_profile, registered_issuers, registry_path,
 };
-use fmine_public::{run_public_assurance, run_synthetic_assurance};
+use fmine_public::{AssuranceCountFormat, run_public_assurance, run_synthetic_assurance};
 
 /// Output serialization format (`BD-111`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2460,15 +2460,21 @@ fn report_envelope(
     source_cutoffs: Option<&fmine_metrics::cutoff::source::SourceReport>,
     replacement: Option<&reserve::Loaded>,
 ) -> Envelope {
-    report_envelope_with_identity_counts(report, cutoffs, source_cutoffs, replacement, false)
+    report_envelope_with_counts(
+        report,
+        cutoffs,
+        source_cutoffs,
+        replacement,
+        AssuranceCountFormat::Cited,
+    )
 }
 
-fn report_envelope_with_identity_counts(
+fn report_envelope_with_counts(
     report: &mut fmine_public::PublicAssuranceReport,
     cutoffs: Option<&str>,
     source_cutoffs: Option<&fmine_metrics::cutoff::source::SourceReport>,
     replacement: Option<&reserve::Loaded>,
-    legacy_identity_counts: bool,
+    count_format: AssuranceCountFormat,
 ) -> Envelope {
     let next_actions = report
         .next_actions()
@@ -2483,11 +2489,7 @@ fn report_envelope_with_identity_counts(
         Ok(markdown) => markdown,
         Err(refusal) => return Envelope::refused("assure public", refusal, next_actions),
     };
-    let mut payload = if legacy_identity_counts {
-        report.to_json_with_legacy_identity_counts()
-    } else {
-        report.to_json()
-    };
+    let mut payload = report.to_json_with_counts(count_format);
     if payload.ends_with('}') {
         payload.pop();
         payload.push_str(",\"aisc_component_comparisons\":");
@@ -2659,13 +2661,13 @@ fn to_doctor() -> Vec<NextAction> {
 /// Executes a parsed `CliCommand` against `workspace_root` and returns an `FMT-ENV-1` `Envelope`.
 #[must_use]
 pub fn execute_command(cmd: &CliCommand, workspace_root: &Path) -> Envelope {
-    execute_command_with_identity_counts(cmd, workspace_root, false)
+    execute_command_with_counts(cmd, workspace_root, AssuranceCountFormat::Cited)
 }
 
-fn execute_command_with_identity_counts(
+fn execute_command_with_counts(
     cmd: &CliCommand,
     workspace_root: &Path,
-    legacy_identity_counts: bool,
+    count_format: AssuranceCountFormat,
 ) -> Envelope {
     match cmd {
         CliCommand::DrillDesurvey(command) => drill::execute(command, workspace_root),
@@ -2812,12 +2814,12 @@ fn execute_command_with_identity_counts(
                         ))
                     })();
                     match sections {
-                        Ok((appendix, replacement)) => report_envelope_with_identity_counts(
+                        Ok((appendix, replacement)) => report_envelope_with_counts(
                             &mut report,
                             cutoffs.as_deref(),
                             appendix.as_ref().map(|a| &a.report),
                             replacement.as_ref(),
-                            legacy_identity_counts,
+                            count_format,
                         ),
                         Err(refusal) => Envelope::refused("assure public", refusal, to_doctor()),
                     }
@@ -2855,13 +2857,9 @@ fn execute_command_with_identity_counts(
             }
         }
         CliCommand::AssureSynthetic => match run_synthetic_assurance(&[]) {
-            Ok(mut report) => report_envelope_with_identity_counts(
-                &mut report,
-                None,
-                None,
-                None,
-                legacy_identity_counts,
-            ),
+            Ok(mut report) => {
+                report_envelope_with_counts(&mut report, None, None, None, count_format)
+            }
             Err(refusal) => Envelope::refused("assure public", refusal, to_doctor()),
         },
         CliCommand::AssureReplay {

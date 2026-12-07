@@ -6,13 +6,14 @@
 //! - **Derived:** `{"v","rule","rules_version","in"}`. `rule` is one of [`RULES`] at [`RULES_VERSION`], and `in`
 //!   lists the locators of the cells it was computed from.
 //! - **Instance count:** `{"v","rule","rules_version","of"}` selects records from the emitted `instances` array.
+//! - **Workbook census:** the same count shape selects `file:<name>@<sha256>` or the declared `sources`.
 //!
 //! The payload is not in the state root; nothing here moves it.
 
 use crate::aisc::{
     AiscClaimIndex, Calc, IdentityInstance, Operand, OperandRole, OperandValue, implied_rate_text,
 };
-use crate::js;
+use crate::{LoadedSource, js};
 
 mod output;
 mod validation;
@@ -33,7 +34,7 @@ pub const RATE_INTERVAL: &str = "aisc.rate_interval";
 /// How many of the listed cells hold a number.
 pub const COUNT: &str = "ledger.count";
 
-/// The registered derivation rules.
+/// The registered identity derivation rules.
 pub const RULES: [&str; 5] = [
     COMPONENT_SUM,
     RESIDUAL,
@@ -44,6 +45,60 @@ pub const RULES: [&str; 5] = [
 
 /// Number of saved identity records selected by a declared family or state.
 pub const INSTANCE_COUNT: &str = "ledger.instance_count";
+
+pub(super) const WORKBOOK_COUNT: &str = "registry.workbook_count";
+
+pub(super) struct WorkbookCount {
+    pub field: &'static str,
+    pub rule: &'static str,
+    pub value: fn(&LoadedSource) -> u64,
+    pub summed: bool,
+}
+
+macro_rules! census_count {
+    ($field:ident, $summed:literal) => {
+        WorkbookCount {
+            field: stringify!($field),
+            rule: concat!("io.census.", stringify!($field)),
+            value: |s| s.census.$field as u64,
+            summed: $summed,
+        }
+    };
+}
+
+pub(super) const BYTES: WorkbookCount = WorkbookCount {
+    field: "bytes",
+    rule: "registry.bytes",
+    value: |s| s.bytes,
+    summed: false,
+};
+
+pub(super) const WORKBOOK_COUNTS: [WorkbookCount; 7] = [
+    BYTES,
+    census_count!(visible_sheets, true),
+    census_count!(hidden_sheets, false),
+    census_count!(numeric_cells, true),
+    census_count!(placeholder_cells, true),
+    census_count!(formula_error_cells, true),
+    census_count!(text_cells, true),
+];
+
+pub(super) fn file_selector(file: &str, sha256: &str) -> String {
+    format!("file:{file}@{sha256}")
+}
+
+fn split_file_selector(selector: &str) -> Option<(&str, &str)> {
+    selector.strip_prefix("file:")?.rsplit_once('@')
+}
+
+pub(super) fn count_json(v: u64, rule: &str, of: &str) -> String {
+    format!(
+        "{{\"v\":{v},\"rule\":{},\"rules_version\":{},\"of\":{}}}",
+        js(rule),
+        js(RULES_VERSION),
+        js(of)
+    )
+}
 
 /// One cited number.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,12 +140,7 @@ impl Cited {
                     inputs.join(",")
                 )
             }
-            Self::InstanceCount { v, of } => format!(
-                "{{\"v\":{v},\"rule\":{},\"rules_version\":{},\"of\":{}}}",
-                js(INSTANCE_COUNT),
-                js(RULES_VERSION),
-                js(of)
-            ),
+            Self::InstanceCount { v, of } => count_json(*v as u64, INSTANCE_COUNT, of),
         }
     }
 }

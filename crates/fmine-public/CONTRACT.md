@@ -6,7 +6,7 @@ The public-filings assurance, five-state identity ledger, keyed public Claim ind
 - **Crate:** `fmine-public`
 - **Layer:** V
 - **Subsystem:** Portal
-- **LOC budget:** 28,200 planned / 28,200 ceiling
+- **LOC budget:** 28,350 planned / 28,350 ceiling
 - **Allowed Module Families:** `["sources", "aisc", "mine_stats", "mine_ledger", "synthetic", "live", "citation", "key", "lane", "consistency", "transcribe", "forecast", "guidance", "waterfall", "recovery", "lint", "html", "mirror", "markdown_lines"]`
 
 ## 2. Inputs
@@ -770,12 +770,17 @@ The public lane of M0 (`fmine assure public`).
     record per counted instance: 55 synthetic (column N, bd-jg43.3) and 2,595 real.
     The visible instance total, state totals and family-by-state counts use `ledger.instance_count` selectors
     over that array. Saved-report replay can recompute the older integer projection and compare every field.
+  - **Workbook census** (DESIGN, bd-sjrh.1): `registry.bytes` and `io.census.<field>` count a workbook selected
+    by `file:<name>@<sha256>`. `registry.workbook_count` and the extraction totals select the declared `sources`.
+    The issuer citation check authenticates those inputs before recomputing the counts. Cell counts use visible
+    sheets. The per-file `hidden_sheets` field counts quarantined sheets. Saved-report replay supports raw census
+    counts in historical envelopes.
   - **Operand scope** (DESIGN, bd-sjrh.2.1): local AISC inputs bind to the instance's workbook, sheet and column.
     A calculated rate or footing total binds to its printed cell. Regional member inputs can cite other columns
     on that sheet. Registered components and label checks can cite source cells outside the table.
   - **Size:** the real payload is about 7.3 MB.
   - **Not yet:**
-    - workbook census, hidden-scope and other counts outside the visible instance population;
+    - hidden identity and other ledger counts outside the visible instance population;
     - the uncited-number validator (S2).
 - **Structured states** (bd-sjrh.1 part 1):
   - `aisc::{RefusedReason, NotPublishedReason}`: each has a unique snake_case `code()` and a `why()` text with no

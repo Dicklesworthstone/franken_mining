@@ -294,6 +294,14 @@ def count_value(value):
     return type(value) is int and value >= 0
 
 
+def cited_count(value, rule, selector):
+    if (isinstance(value, dict) and value.keys() == {"v", "rule", "rules_version", "of"}
+            and value["rule"] == rule and value["rules_version"] == "m0-ledger/1" and value["of"] == selector
+            and count_value(value["v"])):
+        return value["v"]
+    return None
+
+
 def check_sealed_census(name, row):
     if (not isinstance(row, dict) or not all(count_value(row.get(key)) for key in CENSUS_COUNTS)
             or not isinstance(row.get("digest"), str) or not re.fullmatch(r"[0-9a-f]{64}", row["digest"])):
@@ -656,13 +664,7 @@ def visible_ledger_counts(payload, mode):
     cited = isinstance(submitted_total, dict)
 
     def verify(value, expected, selector, field):
-        if cited:
-            valid = (isinstance(value, dict) and value.get("rule") == "ledger.instance_count"
-                     and value.get("rules_version") == "m0-ledger/1" and value.get("of") == selector
-                     and value.keys() == {"v", "rule", "rules_version", "of"})
-            actual = value.get("v") if valid else None
-        else:
-            actual = value
+        actual = cited_count(value, "ledger.instance_count", selector) if cited else value
         if type(actual) is not int or actual != expected:
             refuse(f"the {mode} receipt has an invalid identity count at identity_ledger.{field}", 1)
 
@@ -735,13 +737,27 @@ def visible_identity_details(payload, aisc_digests, mode):
     return exceptions, refusals
 
 
-def census_matches(expected, source):
+def cited_census(payload):
+    extraction = payload.get("extraction")
+    return isinstance(extraction, dict) and isinstance(extraction.get("workbooks"), dict)
+
+
+def source_count(source, field, cited):
+    value = source.get(field)
+    if cited:
+        rule = "registry.bytes" if field == "bytes" else "io.census." + field
+        return cited_count(value, rule, f"file:{source['file']}@{source['sha256']}")
+    return value if count_value(value) else None
+
+
+def census_matches(expected, source, cited, expected_bytes):
     if source is None:
         return False, False
-    counts_match = {key: count_value(source.get(field)) and source[field] == expected[key]
+    counts_match = {key: source_count(source, field, cited) == expected[key]
                     for key, field in CENSUS_COUNTS.items()}
     numeric_equal = counts_match["numeric"] and source.get("numeric_digest") == expected["digest"]
-    return numeric_equal and all(counts_match.values()), numeric_equal
+    bytes_equal = not cited or source_count(source, "bytes", cited) == expected_bytes
+    return numeric_equal and all(counts_match.values()) and bytes_equal, numeric_equal
 
 
 def extraction_totals_match(payload, mode):
@@ -753,16 +769,19 @@ def extraction_totals_match(payload, mode):
         line(stage="extraction_total_difference", mode=mode, field="extraction", expected="object", reported=totals)
         return False
     sources = payload["sources"]
+    cited = cited_census(payload)
     expected = {"workbooks": len(sources)}
     for key, field in CENSUS_COUNTS.items():
         if key != "hidden":
-            counts = [source.get(field) for source in sources]
-            expected[field] = sum(counts) if all(count_value(count) for count in counts) else None
+            counts = [source_count(source, field, cited) for source in sources]
+            expected[field] = sum(counts) if all(count is not None for count in counts) else None
     equal = True
     for field, want in expected.items():
-        got = totals.get(field)
+        submitted = totals.get(field)
+        rule = "registry.workbook_count" if field == "workbooks" else "io.census." + field
+        got = cited_count(submitted, rule, "sources") if cited else submitted
         if want is None or not count_value(got) or got != want:
-            line(stage="extraction_total_difference", mode=mode, field=field, expected=want, reported=got)
+            line(stage="extraction_total_difference", mode=mode, field=field, expected=want, reported=submitted)
             equal = False
     return equal
 
@@ -814,6 +833,9 @@ def cmd_diff(ws, dir_, bound, expected_binary_sha=None):
     expanded_equal = expanded_population == sorted((s["file"], s["sha256"]) for s in expanded_sources)
     sources = {s["file"]: s for s in expanded_sources}
     source_counts = Counter(s["file"] for s in expanded_sources)
+    registered_bytes = {source["file"]: source["bytes"] for source in registered}
+    all_cited = cited_census(pay["all"])
+    through_cited = cited_census(prior)
     census_equal = True
     source_bytes_equal = True
     numeric_expected = 0
@@ -821,7 +843,7 @@ def cmd_diff(ws, dir_, bound, expected_binary_sha=None):
     for o in sorted(sealed_files, key=lambda o: o["file"]):
         name = o["file"]
         s = sources.get(name)
-        equal, numeric_equal = census_matches(o, s)
+        equal, numeric_equal = census_matches(o, s, all_cited, registered_bytes[name])
         same_bytes = (source_counts[name] == 1 and s is not None
                       and bool(o.get("sha256")) and s.get("sha256") == o["sha256"])
         census_equal = census_equal and equal
@@ -837,8 +859,8 @@ def cmd_diff(ws, dir_, bound, expected_binary_sha=None):
         prior_sources = {s["file"]: s for s in prior["sources"]}
         historical_census_equal = True
         for name, expected in sorted(historical_census.items()):
-            through_equal, _ = census_matches(expected, prior_sources.get(name))
-            all_equal, _ = census_matches(expected, sources.get(name))
+            through_equal, _ = census_matches(expected, prior_sources.get(name), through_cited, registered_bytes[name])
+            all_equal, _ = census_matches(expected, sources.get(name), all_cited, registered_bytes[name])
             line(stage="historical_census", file=name, through_equal=through_equal, all_equal=all_equal)
             historical_census_equal = historical_census_equal and through_equal and all_equal
     historic_files = {row["file"] for row in registered if row["kind"] == "aisc_reconciliation" and row["quarter"] <= bound}

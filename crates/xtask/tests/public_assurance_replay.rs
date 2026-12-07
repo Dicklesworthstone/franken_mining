@@ -56,6 +56,30 @@ fn expect_mismatch(envelope: Envelope, path: &str, kind: &str) {
     assert_eq!(envelope.refusal.expect("refusal").code, "FMINE-REF-505");
 }
 
+fn raw_census_counts(current: &str, data: &Json) -> String {
+    let mut old = current.to_owned();
+    let sources = data
+        .get("sources")
+        .and_then(Json::as_array)
+        .expect("sources");
+    let extraction = data.get("extraction").expect("extraction");
+    for row in sources.iter().chain([extraction]) {
+        for (_, count) in row.as_object().expect("count container") {
+            let Some(rule) = count.get("rule").and_then(Json::as_str) else {
+                continue;
+            };
+            let selector = count.get("of").and_then(Json::as_str).expect("selector");
+            let value = count.get("v").and_then(Json::u64).expect("count value");
+            let cited = format!(
+                r#"{{"v":{value},"rule":"{rule}","rules_version":"m0-ledger/1","of":"{selector}"}}"#
+            );
+            assert_eq!(old.matches(&cited).count(), 1, "{rule} {selector}");
+            old = old.replacen(&cited, &value.to_string(), 1);
+        }
+    }
+    old
+}
+
 #[test]
 fn visible_counts_cite_their_records_and_legacy_reports_still_replay() {
     use fmine_public::aisc::IdentityFamily;
@@ -64,8 +88,9 @@ fn visible_counts_cite_their_records_and_legacy_reports_still_replay() {
     let selection = ["--synthetic"];
     let envelope = original(&root, &selection);
     let current = envelope.to_json();
-    let mut legacy = current.clone();
     let data = payload(&envelope);
+    let legacy_census = raw_census_counts(&current, &data);
+    let mut legacy = legacy_census.clone();
     let ledger = data.get("identity_ledger").expect("identity ledger");
     let rows = data
         .get("instances")
@@ -124,7 +149,7 @@ fn visible_counts_cite_their_records_and_legacy_reports_still_replay() {
             );
         }
     }
-    for saved in [&legacy, &current] {
+    for saved in [&legacy, &legacy_census, &current] {
         let result = replay(&root, saved, &selection);
         assert_eq!(result.exit_code, 0, "{}", result.to_json());
         assert_eq!(
@@ -153,6 +178,18 @@ fn visible_counts_cite_their_records_and_legacy_reports_still_replay() {
             r#""of":"instances[state=i]""#,
             "$.payload.identity_ledger.instances.of",
         ),
+        (
+            &legacy_census,
+            r#""extraction":{"workbooks":2"#,
+            r#""extraction":{"workbooks":3"#,
+            "$.payload.extraction.workbooks",
+        ),
+        (
+            &current,
+            r#""extraction":{"workbooks":{"v":2"#,
+            r#""extraction":{"workbooks":{"v":3"#,
+            "$.payload.extraction.workbooks.v",
+        ),
     ] {
         let edited = saved.replacen(from, to, 1);
         assert_ne!(edited, *saved, "mutation input exists");
@@ -162,6 +199,17 @@ fn visible_counts_cite_their_records_and_legacy_reports_still_replay() {
             "replayed_value_mismatch",
         );
     }
+    let mixed = current.replacen(
+        r#""workbooks":{"v":2,"rule":"registry.workbook_count","rules_version":"m0-ledger/1","of":"sources"}"#,
+        r#""workbooks":2"#,
+        1,
+    );
+    assert_ne!(mixed, current);
+    expect_mismatch(
+        replay(&root, &mixed, &selection),
+        "$.payload.extraction.formula_error_cells",
+        "replayed_value_mismatch",
+    );
 }
 
 #[test]
