@@ -71,7 +71,7 @@ mod tests {
 
     fn audit_equation(books: &Sources<'_>, object: &Json) -> WorkbookCitationAudit {
         let mut audit = WorkbookCitationAudit::default();
-        audit.walk(object, "$.calculation", books);
+        audit.walk(object, "$.calculation", books, false);
         audit
     }
 
