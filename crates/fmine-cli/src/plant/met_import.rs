@@ -1,6 +1,8 @@
 //! DESIGN (BD-336 / bd-chwo): recovery-led GATE-DATA-03 CSV quarantine + exact monthly parity CLI.
 //! Determinism: Exact (pure rational arithmetic, canonical BTreeMap ordering, root-last FMT-CAS-1).
 
+mod restatement;
+
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -25,7 +27,7 @@ use super::{actions, quoted};
 use crate::{Envelope, journal_arguments, worksheet_input};
 
 pub const VERB: &str = "plant met-import";
-pub const USAGE: &str = "plant met-import --cas <dir> --balance <csv> [--sampler <csv>] [--assay <csv>] [--shipment <csv>] [--feed-tag <csv>] [--strip-personal]";
+pub const USAGE: &str = "plant met-import --cas <dir> --balance <csv> [--sampler <csv>] [--assay <csv>] [--shipment <csv> [--provisional-shipment <csv>]] [--feed-tag <csv>] [--strip-personal]";
 pub const ROBOT_DOCS_JSON: &str = fmine_plant::import::ROBOT_DOCS_JSON;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,6 +37,7 @@ pub struct Args {
     pub sampler: Option<PathBuf>,
     pub assay: Option<PathBuf>,
     pub shipment: Option<PathBuf>,
+    pub provisional_shipment: Option<PathBuf>,
     pub feed_tag: Option<PathBuf>,
     pub strip_personal: bool,
 }
@@ -57,6 +60,10 @@ pub(super) fn parse(args: &[String]) -> Result<Args, String> {
     let sampler = take_opt(&mut opts, "--sampler")?;
     let assay = take_opt(&mut opts, "--assay")?;
     let shipment = take_opt(&mut opts, "--shipment")?;
+    let provisional_shipment = take_opt(&mut opts, "--provisional-shipment")?;
+    if provisional_shipment.is_some() && shipment.is_none() {
+        return Err(USAGE.into());
+    }
     let feed_tag = take_opt(&mut opts, "--feed-tag")?;
     let strip_personal = opts.remove("--strip-personal").is_some();
     if !opts.is_empty() {
@@ -68,6 +75,7 @@ pub(super) fn parse(args: &[String]) -> Result<Args, String> {
         sampler,
         assay,
         shipment,
+        provisional_shipment,
         feed_tag,
         strip_personal,
     })
@@ -692,10 +700,18 @@ pub(super) fn execute(args: &Args, root: &Path) -> Envelope {
             files.push(f);
         }
         let mut shipments = ShipmentReport::default();
+        let mut restatement_json = String::from("null");
         if let Some(p) = &args.shipment {
             let f = import_one(&cas, root, p, RecoveryLedFamily::Shipment, policy)?;
             shipments = reconcile_shipments(&f)?;
             counts[3] = shipments.rows_json.len();
+            if let Some(prior_path) = &args.provisional_shipment {
+                let prior =
+                    import_one(&cas, root, prior_path, RecoveryLedFamily::Shipment, policy)?;
+                let (json, md) = restatement::report(&prior, &f)?;
+                restatement_json = json;
+                shipments.markdown.push_str(&md);
+            }
             files.push(f);
         }
         if let Some(p) = &args.feed_tag {
@@ -722,7 +738,7 @@ pub(super) fn execute(args: &Args, root: &Path) -> Envelope {
             .collect::<Vec<_>>()
             .join(",");
         let payload = format!(
-            "{{\"schema\":\"fmine.plant-met-import.v1\",\"table_digest\":{},\"files\":[{files_json}],\"record_counts\":{{\"months\":{},\"samplers\":{},\"assays\":{},\"shipments\":{},\"feed_tags\":{}}},\"months\":[{months_json}],\"verdict_details\":[{details_json}],\"shipment_settlements\":[{}],\"no_claim\":{}}}",
+            "{{\"schema\":\"fmine.plant-met-import.v1\",\"table_digest\":{},\"files\":[{files_json}],\"record_counts\":{{\"months\":{},\"samplers\":{},\"assays\":{},\"shipments\":{},\"feed_tags\":{}}},\"months\":[{months_json}],\"verdict_details\":[{details_json}],\"shipment_settlements\":[{}],\"shipment_restatement\":{restatement_json},\"no_claim\":{}}}",
             quoted(&digest_hex),
             counts[0],
             counts[1],
