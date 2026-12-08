@@ -898,4 +898,54 @@ mod tests {
         assert_eq!(parsed.get("exit").and_then(|v| v.u64()), Some(2));
         assert!(parsed.get("code").is_some_and(|v| v.as_str().is_none()));
     }
+
+    /// NB-17 (`bd-f9tk`): every verb registered in `registries/verbs.toml` has at least one matching
+    /// usage synopsis in `fmine robot-docs`'s flat `payload.verbs` array (no drift vs `verb_catalog`).
+    #[test]
+    fn test_robot_docs_flat_verbs_covers_every_registered_verb() {
+        let root = workspace_root();
+        let verbs_toml =
+            std::fs::read_to_string(root.join("registries/verbs.toml")).expect("read verbs.toml");
+        let registered: Vec<String> = verbs_toml
+            .lines()
+            .filter_map(|line| {
+                let trimmed = line.trim();
+                let rest = trimmed.strip_prefix("path = \"")?;
+                Some(rest.strip_suffix('"')?.to_owned())
+            })
+            .collect();
+        assert!(
+            registered.len() >= 117,
+            "expected >= 117 verbs in registries/verbs.toml, found {}",
+            registered.len()
+        );
+
+        let (env, _) = invoke(&args(&["robot-docs"]), &root);
+        assert_eq!(env.exit_code, 0);
+        let payload =
+            fmine_io::omf::json::parse(env.payload_json.as_bytes()).expect("robot-docs JSON");
+        let synopses: Vec<&str> = payload
+            .get("verbs")
+            .and_then(|v| v.as_array())
+            .expect("payload.verbs array")
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+
+        let missing: Vec<&str> = registered
+            .iter()
+            .map(String::as_str)
+            .filter(|path| {
+                !synopses.iter().any(|s| {
+                    *s == *path
+                        || s.strip_prefix(path)
+                            .is_some_and(|rest| rest.starts_with(' '))
+                })
+            })
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "registered verbs missing from robot-docs payload.verbs: {missing:?}"
+        );
+    }
 }
