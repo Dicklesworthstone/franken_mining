@@ -21,6 +21,13 @@ use crate::aisc::{self, OperandRole, OperandValue};
 use crate::load_registered_sources;
 use crate::sources::{IssuerProfile, SourceKind};
 
+/// Registered workbook and PDF metadata from an [`IssuerProfile`] used to prevent forged PDF rows.
+#[derive(Debug, Default)]
+pub(super) struct RegisteredCatalog<'a> {
+    pub workbooks: BTreeSet<&'a str>,
+    pub documents: BTreeMap<&'a str, (&'a str, u64, u64)>,
+}
+
 /// Files verified by the loader, extracted numbers that match the cell, and structural or workbook findings.
 #[derive(Debug, Default)]
 pub struct WorkbookCitationAudit {
@@ -57,12 +64,11 @@ pub fn audit_workbook_citations(
         .iter()
         .filter_map(|row| row.get("file")?.as_str())
         .collect();
-    let known_workbooks: BTreeSet<String> = profile
+    let known_workbooks: Vec<String> = profile
         .sources
         .iter()
         .map(|row| row.file_name.clone())
         .collect();
-    let known_refs: BTreeSet<&str> = known_workbooks.iter().map(String::as_str).collect();
     profile
         .sources
         .retain(|row| files.contains(row.file_name.as_str()));
@@ -70,6 +76,19 @@ pub fn audit_workbook_citations(
         Vec::new()
     } else {
         load_registered_sources(&profile, root)?
+    };
+    let catalog = RegisteredCatalog {
+        workbooks: known_workbooks.iter().map(String::as_str).collect(),
+        documents: profile
+            .documents
+            .iter()
+            .map(|doc| {
+                (
+                    doc.file.as_str(),
+                    (doc.sha256.as_str(), doc.pages, doc.bytes),
+                )
+            })
+            .collect(),
     };
     let mut registered = Sources::new();
     for source in &books {
@@ -79,7 +98,7 @@ pub fn audit_workbook_citations(
             Digest32(source.workbook.sha256).to_hex(),
         );
     }
-    audit_value_with_loaded(value, path, rows, &registered, &known_refs, &mut audit);
+    audit_value_with_loaded(value, path, rows, &registered, &catalog, &mut audit);
     Ok(audit)
 }
 
@@ -88,7 +107,7 @@ pub(super) fn audit_value_with_loaded(
     path: &str,
     rows: &[Json],
     registered: &Sources<'_>,
-    known_workbooks: &BTreeSet<&str>,
+    catalog: &RegisteredCatalog<'_>,
     audit: &mut WorkbookCitationAudit,
 ) {
     let mut index = Sources::new();
@@ -120,13 +139,7 @@ pub(super) fn audit_value_with_loaded(
         }
     }
     audit.check_diagnostic_sheets(value, path, &index);
-    audit.walk(
-        value,
-        path,
-        &index,
-        known_workbooks,
-        index.len() == rows.len(),
-    );
+    audit.walk(value, path, &index, catalog, index.len() == rows.len());
     audit.findings.sort();
     audit.findings.dedup();
 }
@@ -180,14 +193,14 @@ impl WorkbookCitationAudit {
         value: &Json,
         path: &str,
         books: &Sources<'_>,
-        known_workbooks: &BTreeSet<&str>,
+        catalog: &RegisteredCatalog<'_>,
         all_sources_verified: bool,
     ) {
         self.walk_scoped(
             value,
             path,
             books,
-            known_workbooks,
+            catalog,
             all_sources_verified,
             &BTreeSet::new(),
         );
@@ -198,7 +211,7 @@ impl WorkbookCitationAudit {
         value: &Json,
         path: &str,
         books: &Sources<'_>,
-        known_workbooks: &BTreeSet<&str>,
+        catalog: &RegisteredCatalog<'_>,
         all_sources_verified: bool,
         pdf_docs: &BTreeSet<String>,
     ) {
@@ -233,21 +246,14 @@ impl WorkbookCitationAudit {
                         && child.get("schema").and_then(Json::as_str)
                             == Some(crate::figures::SCHEMA)
                     {
-                        let docs = self.company_pdf_docs(child, &next, books, known_workbooks);
-                        self.walk_scoped(
-                            child,
-                            &next,
-                            books,
-                            known_workbooks,
-                            all_sources_verified,
-                            &docs,
-                        );
+                        let docs = self.company_pdf_docs(child, &next, books, catalog);
+                        self.walk_scoped(child, &next, books, catalog, all_sources_verified, &docs);
                     } else {
                         self.walk_scoped(
                             child,
                             &next,
                             books,
-                            known_workbooks,
+                            catalog,
                             all_sources_verified,
                             pdf_docs,
                         );
@@ -260,7 +266,7 @@ impl WorkbookCitationAudit {
                         child,
                         &format!("{path}[{i}]"),
                         books,
-                        known_workbooks,
+                        catalog,
                         all_sources_verified,
                         pdf_docs,
                     );
@@ -275,7 +281,7 @@ impl WorkbookCitationAudit {
         object: &Json,
         path: &str,
         books: &Sources<'_>,
-        known_workbooks: &BTreeSet<&str>,
+        catalog: &RegisteredCatalog<'_>,
     ) -> BTreeSet<String> {
         let mut docs = BTreeSet::new();
         let rows = object
@@ -283,9 +289,9 @@ impl WorkbookCitationAudit {
             .and_then(Json::as_array)
             .unwrap_or(&[]);
         for (i, row) in rows.iter().enumerate() {
-            if row.get("pages").is_none() {
+            let Some(pages) = row.get("pages") else {
                 continue;
-            }
+            };
             let Some(file) = row
                 .get("file")
                 .and_then(Json::as_str)
@@ -293,7 +299,7 @@ impl WorkbookCitationAudit {
             else {
                 continue;
             };
-            if books.contains_key(file) || known_workbooks.contains(file) {
+            if books.contains_key(file) || catalog.workbooks.contains(file) {
                 self.findings.push(finding(
                     &format!("{path}.sources[{i}].pages"),
                     "invalid_document_pages",
@@ -301,11 +307,46 @@ impl WorkbookCitationAudit {
                 ));
                 continue;
             }
-            if row
-                .get("pages")
-                .and_then(super::output::canonical_pos_u64)
-                .is_some()
+            let Some(&(doc_sha, doc_pages, doc_bytes)) = catalog.documents.get(file) else {
+                self.findings.push(finding(
+                    &format!("{path}.sources[{i}].file"),
+                    "unregistered_source",
+                    file,
+                ));
+                continue;
+            };
+            let mut ok = true;
+            if !row
+                .get("sha256")
+                .and_then(Json::as_str)
+                .is_some_and(|d| d.eq_ignore_ascii_case(doc_sha))
             {
+                self.findings.push(finding(
+                    &format!("{path}.sources[{i}].sha256"),
+                    "registered_digest_mismatch",
+                    file,
+                ));
+                ok = false;
+            }
+            if super::output::canonical_pos_u64(pages) != Some(doc_pages) {
+                self.findings.push(finding(
+                    &format!("{path}.sources[{i}].pages"),
+                    "invalid_document_pages",
+                    file,
+                ));
+                ok = false;
+            }
+            if let Some(bytes) = row.get("bytes")
+                && super::output::canonical_pos_u64(bytes) != Some(doc_bytes)
+            {
+                self.findings.push(finding(
+                    &format!("{path}.sources[{i}].bytes"),
+                    "invalid_source_bytes",
+                    file,
+                ));
+                ok = false;
+            }
+            if ok {
                 docs.insert(Locator::format_citation(file, ""));
             }
         }

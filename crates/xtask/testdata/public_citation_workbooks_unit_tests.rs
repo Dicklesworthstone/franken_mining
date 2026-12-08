@@ -71,8 +71,11 @@ mod tests {
 
     fn audit_equation(books: &Sources<'_>, object: &Json) -> WorkbookCitationAudit {
         let mut audit = WorkbookCitationAudit::default();
-        let known: BTreeSet<&str> = books.keys().copied().collect();
-        audit.walk(object, "$.calculation", books, &known, false);
+        let catalog = RegisteredCatalog {
+            workbooks: books.keys().copied().collect(),
+            documents: BTreeMap::new(),
+        };
+        audit.walk(object, "$.calculation", books, &catalog, false);
         audit
     }
 
@@ -421,8 +424,11 @@ mod tests {
             )
             .unwrap();
             let mut audit = WorkbookCitationAudit::default();
-            let known: BTreeSet<&str> = books.keys().copied().collect();
-            audit.walk(&citation, path, &books, &known, false);
+            let catalog = RegisteredCatalog {
+                workbooks: books.keys().copied().collect(),
+                documents: BTreeMap::new(),
+            };
+            audit.walk(&citation, path, &books, &catalog, false);
             assert_eq!(audit.matching_cell_values, usize::from(expected.is_none()));
             let findings: Vec<_> = expected
                 .map(|(field, kind)| finding(&child_path(path, field), kind, &at))

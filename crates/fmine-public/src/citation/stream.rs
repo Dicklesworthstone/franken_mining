@@ -14,7 +14,7 @@ use fmine_io::omf::json::{self, Json};
 use super::CitationFinding;
 use super::output::{finding, findings, payload};
 use super::validation::Sources;
-use super::workbooks::{WorkbookCitationAudit, audit_value_with_loaded};
+use super::workbooks::{RegisteredCatalog, WorkbookCitationAudit, audit_value_with_loaded};
 use crate::sources::IssuerProfile;
 use crate::{LoadedSource, load_registered_sources};
 
@@ -128,8 +128,20 @@ pub fn audit_citations_ndjson_reader<R: BufRead>(
     let mut out = StreamCitationAudit::default();
     let mut hasher = Blake3::new();
     let mut buf = Vec::new();
-    let known_workbooks: BTreeSet<&str> = verify
-        .map(|(prof, _)| prof.sources.iter().map(|s| s.file_name.as_str()).collect())
+    let catalog = verify
+        .map(|(prof, _)| RegisteredCatalog {
+            workbooks: prof.sources.iter().map(|s| s.file_name.as_str()).collect(),
+            documents: prof
+                .documents
+                .iter()
+                .map(|doc| {
+                    (
+                        doc.file.as_str(),
+                        (doc.sha256.as_str(), doc.pages, doc.bytes),
+                    )
+                })
+                .collect(),
+        })
         .unwrap_or_default();
     let mut cache: BTreeMap<String, LoadedSource> = BTreeMap::new();
     let mut line_no = 0usize;
@@ -195,7 +207,7 @@ pub fn audit_citations_ndjson_reader<R: BufRead>(
                 findings: line_findings,
                 ..WorkbookCitationAudit::default()
             };
-            audit_value_with_loaded(value, path, rows, &registered, &known_workbooks, &mut wb);
+            audit_value_with_loaded(value, path, rows, &registered, &catalog, &mut wb);
             out.matching_cell_values = out
                 .matching_cell_values
                 .saturating_add(wb.matching_cell_values);

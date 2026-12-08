@@ -1109,6 +1109,12 @@ fn streaming_ndjson_handles_over_128mib_stream_and_rejects_oversized_line() {
 fn nested_company_figures_pdf_and_canonical_bytes_rules() {
     let (root, digest) = fixture();
     let pdf_sha = "c".repeat(64);
+    let reg_path = root.join("registries/sources/synthetic.toml");
+    let mut reg_text = std::fs::read_to_string(&reg_path).expect("read synthetic registry");
+    reg_text.push_str(&format!(
+        "\n[[document]]\nfile = \"Stmt:v2.pdf\"\nkind = \"mda\"\nurl = \"https://example.invalid/Stmt%3Av2.pdf\"\nurl_basis = \"W1 table\"\npublished_at = \"2030-05-01\"\npublished_at_basis = \"FACT: invented test date\"\npages = 4\nbytes = 53\nsha256 = \"{pdf_sha}\"\n"
+    ));
+    std::fs::write(&reg_path, reg_text).expect("register Stmt:v2.pdf");
     let make_doc = |bytes_field: &str, extra_fig: &str| {
         format!(
             r#"{{"sources":[{{"file":"{BOOK}","sha256":"{digest}"}}],"printed":{{"v":350,"at":"{BOOK}:Q1 2030!C8","sha256":"{digest}"}},"company_figures":{{"schema":"fmine.company-figures.v1","sources":[{{"file":"Stmt:v2.pdf","sha256":"{pdf_sha}","pages":"4","bytes":"{bytes_field}"}},{{"file":"{BOOK}","sha256":"{digest}","bytes":"128"}}],"figures":[{{"value":{{"v":1637,"at":"Stmt%3Av2.pdf:p4:Summary:AISC/FY","sha256":"{pdf_sha}"}}}}{extra_fig}]}}}}"#,
@@ -1228,6 +1234,60 @@ fn nested_company_figures_pdf_and_canonical_bytes_rules() {
             "{}",
             stream_masq.payload_json
         );
+    }
+
+    // Non-company-figures payloads reject sources[].pages even in structural mode.
+    let top_level_pages = format!(
+        r#"{{"sources":[{{"file":"{BOOK}","sha256":"{digest}","pages":"4"}}],"forged":{{"v":999999,"at":"{BOOK}:p1:Summary:AISC/FY","sha256":"{digest}"}}}}"#,
+    );
+    let top_struct = run(&root, &top_level_pages, STRUCTURE);
+    assert_eq!(top_struct.exit_code, 8, "{}", top_struct.to_json());
+    assert!(
+        top_struct.payload_json.contains("invalid_document_pages")
+            && top_struct.payload_json.contains("invalid_source_locator"),
+        "{}",
+        top_struct.payload_json
+    );
+
+    // Issuer mode rejects unregistered PDFs and tampered sha256/pages/bytes on registered PDFs.
+    let wrong_sha = "d".repeat(64);
+    for (label, tampered, expected_kind) in [
+        (
+            "unregistered pdf",
+            valid
+                .replace("Stmt:v2.pdf", "Ghost.pdf")
+                .replace("Stmt%3Av2.pdf", "Ghost.pdf"),
+            "unregistered_source",
+        ),
+        (
+            "tampered pdf sha256",
+            valid.replace(&pdf_sha, &wrong_sha),
+            "registered_digest_mismatch",
+        ),
+        (
+            "inflated pdf pages",
+            valid.replace(r#""pages":"4""#, r#""pages":"9""#),
+            "invalid_document_pages",
+        ),
+        (
+            "tampered pdf bytes",
+            make_doc("54", ""),
+            "invalid_source_bytes",
+        ),
+    ] {
+        for (mode, args, input) in [
+            ("monolithic", ISSUER, tampered.clone()),
+            ("ndjson", ndjson_args, format!("{tampered}\n")),
+        ] {
+            let env = run(&root, &input, args);
+            assert_eq!(env.exit_code, 8, "{label} ({mode}): {}", env.to_json());
+            assert!(
+                env.payload_json.contains(expected_kind)
+                    && env.payload_json.contains("invalid_locator"),
+                "{label} ({mode}): {}",
+                env.payload_json
+            );
+        }
     }
 
     // A forged workbook cell inside company_figures is still verified and refused.

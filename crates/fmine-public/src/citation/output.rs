@@ -170,7 +170,9 @@ impl<'a> Audit<'a> {
             } else if self.sources.insert(at, digest).is_some() {
                 self.flag(&format!("{path}[{i}]"), "duplicate_source", at);
             }
-            if self.root.get("schema").and_then(Json::as_str) == Some(crate::figures::SCHEMA) {
+            let is_company_figures =
+                self.root.get("schema").and_then(Json::as_str) == Some(crate::figures::SCHEMA);
+            if is_company_figures {
                 if let Some(bytes) = row.get("bytes")
                     && canonical_pos_u64(bytes).is_none()
                 {
@@ -189,13 +191,19 @@ impl<'a> Audit<'a> {
                 }
             }
             if let Some(pages) = row.get("pages") {
-                match canonical_pos_u64(pages) {
-                    Some(pages) if !at.is_empty() => {
-                        let escaped = Locator::format_citation(at, "");
-                        self.documents.insert(escaped, (digest, pages));
+                if !is_company_figures {
+                    self.flag(&format!("{path}[{i}].pages"), "invalid_document_pages", at);
+                } else {
+                    match canonical_pos_u64(pages) {
+                        Some(pages) if !at.is_empty() => {
+                            let escaped = Locator::format_citation(at, "");
+                            self.documents.entry(escaped).or_insert((digest, pages));
+                        }
+                        Some(_) => {}
+                        None => {
+                            self.flag(&format!("{path}[{i}].pages"), "invalid_document_pages", at);
+                        }
                     }
-                    Some(_) => {}
-                    None => self.flag(&format!("{path}[{i}].pages"), "invalid_document_pages", at),
                 }
             }
         }
