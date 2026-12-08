@@ -547,7 +547,7 @@ Before committing code: `ubs $(git diff --name-only --cached)`. Fix true positiv
 ## Current Repository State
 
 The repository holds:
-- the comprehensive plan (§0–§39, Appendices A–J);
+- the comprehensive plan (§0–§39, Appendices A–K);
 - the planning record in `planning/`: research R1–R8 and W1–W5, Brenner passes B1–B6, corpus evidence notes
   C1–C6 (C5 held back), the MOR case and audits AUDIT_1–AUDIT_5;
 - a 60-crate Rust workspace across layers S0–T in `crates/` (including binaries `fmine`, `fmined`, `fmine-mcp`,

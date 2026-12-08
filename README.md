@@ -550,8 +550,8 @@ The [delivery record](docs/delivery/README.md) lists the evidence and outstandin
 
 | Question | Answer |
 |---|---|
-| Is there a design? | **Yes.** §0–§39 plus Appendices A–J. Every load-bearing statement is labelled FACT, DESIGN, HYPOTHESIS, TARGET or OPEN, and every FACT cites an evidence row |
-| Is it evidenced? | **Yes, with a register.** [`planning/mor/MOR_CASE.md`](planning/mor/MOR_CASE.md) holds E001–E852. The corpus rows (E101–E399) were re-read by a second reader against the PDFs and workbooks: 273 exact, 18 confirmed with nuance, 3 page-locator fixes, 0 substantive errors. The research rows (E401–E655) still await a second reader |
+| Is there a design? | **Yes.** §0–§39 plus Appendices A–K. Every load-bearing statement is labelled FACT, DESIGN, HYPOTHESIS, TARGET or OPEN, and every FACT cites an evidence row |
+| Is it evidenced? | **Yes, with a register.** [`planning/mor/MOR_CASE.md`](planning/mor/MOR_CASE.md) holds E001–E876. The corpus rows (E101–E399) were re-read by a second reader against the PDFs and workbooks: 273 exact, 18 confirmed with nuance, 3 page-locator fixes, 0 substantive errors. The research rows (E401–E655) still await a second reader |
 | Has it been reviewed? | **Five audits and six hypothesis passes.** AUDIT_1–AUDIT_5 covered domain accuracy, suite fit, internal consistency, a corpus second read and a second-wave review of equations, guards and the bead graph. Brenner passes B1–B6 covered subsurface, prospectivity, planning and capital, substrate, wedge and pre-mortem, and operations, plant, tailings and workforce. Their corrections are folded in (plan Appendix H) |
 | Is there a work plan? | **Yes.** The work packages and their dependencies are in Beads. Run `br ready` in this checkout for the current work queue. |
 | Is there code? | **Yes, and the public lane runs.** `fmine assure public --issuer barrick` runs end to end on the 20 registered workbooks through 2026Q3 (not in git), evaluating 2,915 AISC identities and reproducing the source-epoch pin in `repro/barrick/expected.toml`. `--through 2026Q2` retains the earlier 18-source root. Q3 admission and its two source-grounded COS ownership corrections are recorded in E859–E860. The full M0 gate remains open |
@@ -6774,7 +6774,7 @@ planning/corpus/                                        evidence notes on the so
 planning/research/                                      research R1–R8 and primary-source passes W1–W5
 planning/brenner/                                       hypothesis passes B1–B6
 planning/mor/audits/                                    AUDIT_1–AUDIT_5
-crates/                                                 60 registered fmine-* workspace crates plus xtask
+crates/                                                 59 registered fmine-* workspace crates plus xtask (60 members total)
 fuzz/                                                   coverage-guided fuzz targets: decoders, CLI (scripts/fuzz.sh)
 registries/                                             verbs, units, CRS, calendars, refusals, lifts, budgets, topology
 docs/                                                   ADRs, delivery notes, CONTRACT template
