@@ -16,9 +16,13 @@ use crate::aisc::{
 use crate::{LoadedSource, js};
 
 mod output;
+mod stream;
 mod validation;
 mod workbooks;
 pub use output::{MAX_CITATION_JSON_BYTES, uncited};
+pub use stream::{
+    MAX_CITATION_NDJSON_LINE_BYTES, StreamCitationAudit, audit_citations_ndjson_reader,
+};
 pub use validation::{CitationFinding, report_findings, validate_report};
 pub(crate) use validation::{Sources, resolve};
 pub use workbooks::{WorkbookCitationAudit, audit_workbook_citations};

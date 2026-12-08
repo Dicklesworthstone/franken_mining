@@ -808,3 +808,186 @@ fn selection_and_invalid_payloads_have_clear_refusals() {
     assert!(!spec.mutates_authority);
     assert!(docs.payload_json.contains(r#""check citations""#));
 }
+
+#[test]
+fn streaming_ndjson_verifies_records_and_catches_planted_faults() {
+    let (root, digest) = fixture();
+    let one_line = document(&digest).replace('\n', " ");
+    let valid_stream = format!("{one_line}\n\n{one_line}\r\n");
+    let valid_path = root.join("stream_ok.ndjson");
+    std::fs::write(&valid_path, &valid_stream).expect("write valid ndjson");
+
+    let ok_env = invoke(
+        &[
+            "check".into(),
+            "citations".into(),
+            "stream_ok.ndjson".into(),
+            "--issuer".into(),
+            "synthetic".into(),
+            "--ndjson".into(),
+        ],
+        &root,
+    )
+    .0;
+    assert_eq!(ok_env.exit_code, 0, "{}", ok_env.to_json());
+    let body = payload(&ok_env);
+    assert_eq!(
+        get(&body, "schema").as_str(),
+        Some("fmine.citation-check.ndjson.v1")
+    );
+    assert_eq!(get(get(&body, "stream"), "records").u64(), Some(2));
+    assert_eq!(
+        get(get(&body, "stream"), "bytes").u64(),
+        Some(valid_stream.len() as u64)
+    );
+    assert_eq!(get(&body, "valid").as_bool(), Some(true));
+    assert!(
+        get(get(&body, "workbook_verification"), "matching_cell_values")
+            .u64()
+            .unwrap_or(0)
+            >= 2
+    );
+
+    // Planted uncited numeric leaf on line 2 and malformed JSON on line 3.
+    let bad_stream = format!("{one_line}\n{{\"sources\":[],\"rogue\":42}}\n{{broken\n");
+    std::fs::write(root.join("stream_bad.ndjson"), &bad_stream).expect("write bad ndjson");
+    let bad_env = invoke(
+        &[
+            "check".into(),
+            "citations".into(),
+            "stream_bad.ndjson".into(),
+            "--ndjson".into(),
+        ],
+        &root,
+    )
+    .0;
+    assert_eq!(bad_env.exit_code, 8);
+    assert_eq!(
+        bad_env.refusal.as_ref().expect("refusal").code,
+        "FMINE-REF-508"
+    );
+    assert!(
+        bad_env
+            .payload_json
+            .contains(r#""path":"line[2]:$.rogue","kind":"uncited_number""#),
+        "{}",
+        bad_env.payload_json
+    );
+    assert!(
+        bad_env
+            .payload_json
+            .contains(r#""path":"line[3]:$","kind":"malformed_json""#),
+        "{}",
+        bad_env.payload_json
+    );
+
+    // Empty stream refuses FMINE-REF-508; duplicate --ndjson is usage error exit 2.
+    std::fs::write(root.join("empty.ndjson"), "  \n\n").expect("write empty");
+    let empty_env = invoke(
+        &[
+            "check".into(),
+            "citations".into(),
+            "empty.ndjson".into(),
+            "--ndjson".into(),
+        ],
+        &root,
+    )
+    .0;
+    assert_eq!(empty_env.exit_code, 8);
+    assert!(empty_env.payload_json.contains("empty_stream"));
+    let dup_env = invoke(
+        &[
+            "check".into(),
+            "citations".into(),
+            "stream_ok.ndjson".into(),
+            "--ndjson".into(),
+            "--ndjson".into(),
+        ],
+        &root,
+    )
+    .0;
+    assert_eq!(dup_env.exit_code, 2);
+}
+
+#[test]
+fn streaming_ndjson_handles_over_128mib_stream_and_rejects_oversized_line() {
+    use std::io::{self, BufReader, Read};
+
+    struct RepeatLines {
+        line: Vec<u8>,
+        pos: usize,
+        remaining: usize,
+    }
+    impl Read for RepeatLines {
+        fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+            if self.remaining == 0 {
+                return Ok(0);
+            }
+            let avail = &self.line[self.pos..];
+            let n = avail.len().min(out.len());
+            out[..n].copy_from_slice(&avail[..n]);
+            self.pos += n;
+            if self.pos == self.line.len() {
+                self.pos = 0;
+                self.remaining -= 1;
+            }
+            Ok(n)
+        }
+    }
+
+    // Stream > 130 MiB (past MAX_CITATION_JSON_BYTES = 128 MiB) using a tiny 1 KiB repeated JSON line.
+    let pad = "a".repeat(1000);
+    let line = format!("{{\"sources\":[],\"note\":\"{pad}\"}}\n").into_bytes();
+    let count = (fmine_public::citation::MAX_CITATION_JSON_BYTES / line.len()) + 3_000;
+    let total_expected = (line.len() * count) as u64;
+    assert!(total_expected > fmine_public::citation::MAX_CITATION_JSON_BYTES as u64);
+
+    let audit = fmine_public::citation::audit_citations_ndjson_reader(
+        BufReader::new(RepeatLines {
+            line,
+            pos: 0,
+            remaining: count,
+        }),
+        None,
+        None,
+    )
+    .expect("over-128 MiB stream must succeed in bounded memory");
+    assert_eq!(audit.records, count);
+    assert_eq!(audit.bytes, total_expected);
+    assert!(audit.findings.is_empty(), "{:?}", audit.findings);
+
+    // Oversized single line (> MAX_CITATION_NDJSON_LINE_BYTES) is rejected without allocating the line.
+    let over = fmine_public::citation::MAX_CITATION_NDJSON_LINE_BYTES + 128;
+    struct OversizedLine {
+        left: usize,
+        done_nl: bool,
+    }
+    impl Read for OversizedLine {
+        fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+            if self.left > 0 {
+                let n = self.left.min(out.len());
+                out[..n].fill(b' ');
+                self.left -= n;
+                return Ok(n);
+            }
+            if !self.done_nl && !out.is_empty() {
+                out[0] = b'\n';
+                self.done_nl = true;
+                return Ok(1);
+            }
+            Ok(0)
+        }
+    }
+    let bad = fmine_public::citation::audit_citations_ndjson_reader(
+        BufReader::new(OversizedLine {
+            left: over,
+            done_nl: false,
+        }),
+        None,
+        None,
+    )
+    .expect("oversized line returns finding");
+    assert_eq!(bad.findings.len(), 1);
+    assert_eq!(bad.findings[0].path, "line[1]:$");
+    assert_eq!(bad.findings[0].kind, "line_too_large");
+}

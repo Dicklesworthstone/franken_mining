@@ -72,6 +72,17 @@ pub fn audit_workbook_citations(
             Digest32(source.workbook.sha256).to_hex(),
         );
     }
+    audit_value_with_loaded(value, path, rows, &registered, &mut audit);
+    Ok(audit)
+}
+
+pub(super) fn audit_value_with_loaded(
+    value: &Json,
+    path: &str,
+    rows: &[Json],
+    registered: &Sources<'_>,
+    audit: &mut WorkbookCitationAudit,
+) {
     let mut index = Sources::new();
     for (i, row) in rows.iter().enumerate() {
         let Some(file) = row.get("file").and_then(Json::as_str) else {
@@ -104,7 +115,6 @@ pub fn audit_workbook_citations(
     audit.walk(value, path, &index, index.len() == rows.len());
     audit.findings.sort();
     audit.findings.dedup();
-    Ok(audit)
 }
 
 impl WorkbookCitationAudit {

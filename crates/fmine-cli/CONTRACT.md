@@ -1360,7 +1360,9 @@ The `fmine` binary and library surface (`WP-06`, `BD-111`–`BD-117`, `BD-071`).
     census and visible-ledger count projections in the combinations emitted by prior versions.
     Source refusals pass through. Replay gives reproducibility against current inputs and code;
     original issuance authority and independent source agreement remain separate;
-  - `check citations <citations.json> [--issuer <issuer>]` audits a complete assurance envelope or a
+  - `check citations <citations.json> [--issuer <issuer>] [--ndjson]` audits a complete assurance envelope,
+    a streaming newline-delimited JSON record sequence (`--ndjson`, schema `fmine.citation-check.ndjson.v1`,
+    16 MiB per line, unbounded stream length; `NB-4`, `bd-8vsj`), or a
     selected citation object of at most 128 MiB. Source mode uses the named registry and verifies
     workbook bytes, visible cell values and four `m0-ledger/1` equations. Findings retain their
     exact JSON paths on `FMINE-REF-508`. Issuer-consistency excerpts retain their `sources`,
