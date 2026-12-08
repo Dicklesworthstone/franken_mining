@@ -1542,3 +1542,262 @@ fn hidden_exceptions_waterfall_rules_and_keyed_ordinals_authenticate_and_reject_
         visible_bad.payload_json
     );
 }
+
+#[test]
+fn summary_and_reason_tamper_controls() {
+    const STRUCTURE: &[&str] = &["check", "citations", "saved.json"];
+    let (root, digest) = fixture();
+
+    // Full synthetic assurance envelope must pass `check citations` with zero findings.
+    let assured = invoke(
+        &[
+            "assure".into(),
+            "public".into(),
+            "--issuer".into(),
+            "synthetic".into(),
+        ],
+        &root,
+    )
+    .0;
+    assert_eq!(assured.exit_code, 0, "{}", assured.to_json());
+    let full = assured.to_json();
+    let clean = run(&root, &full, STRUCTURE);
+    assert_eq!(
+        clean.exit_code,
+        0,
+        "expected 0 findings: {}",
+        clean.to_json()
+    );
+    assert_eq!(get(&payload(&clean), "valid").as_bool(), Some(true));
+
+    // Single-integer tamper controls against the real synthetic envelope.
+    let must_replace = |hay: &str, from: &str, to: &str| -> String {
+        let out = hay.replacen(from, to, 1);
+        assert_ne!(out, hay, "pattern not found: {from}");
+        out
+    };
+    for (label, mutated, expected_kind) in [
+        (
+            "identity_ledger.aisc_tables +1",
+            must_replace(&full, r#""aisc_tables":1,"#, r#""aisc_tables":2,"#),
+            "count_mismatch",
+        ),
+        (
+            "mine_stats_ledger.infeasible_components +1",
+            must_replace(
+                &full,
+                r#""infeasible_components":0,"#,
+                r#""infeasible_components":1,"#,
+            ),
+            "count_mismatch",
+        ),
+        (
+            "mine_stats_ledger.families[0].n +1",
+            must_replace(
+                &full,
+                r#""family":"ownership","n":0,"#,
+                r#""family":"ownership","n":1,"#,
+            ),
+            "count_mismatch",
+        ),
+        (
+            "mine_stats_claims.claims +1",
+            must_replace(
+                &full,
+                r#""rules_version":"mine-stats-claims/1","claims":0,"#,
+                r#""rules_version":"mine-stats-claims/1","claims":1,"#,
+            ),
+            "count_mismatch",
+        ),
+        (
+            "mine_stats[0].cells +1",
+            must_replace(
+                &full,
+                r#""blocks":2,"cells":0,"#,
+                r#""blocks":2,"cells":1,"#,
+            ),
+            "count_mismatch",
+        ),
+        (
+            "rogue key in mine_stats[0]",
+            must_replace(
+                &full,
+                r#""blocks":2,"cells":0,"#,
+                r#""blocks":2,"rogue":42,"cells":0,"#,
+            ),
+            "uncited_number",
+        ),
+        (
+            "disclosures.verified_notes +1",
+            must_replace(&full, r#""verified_notes":0,"#, r#""verified_notes":1,"#),
+            "count_mismatch",
+        ),
+        (
+            "aisc_vintages.series +1",
+            must_replace(&full, r#""series":121,"#, r#""series":122,"#),
+            "count_mismatch",
+        ),
+        (
+            "aisc_vintages.totals.appearances +1",
+            must_replace(
+                &full,
+                r#""totals":{"appearances":121,"#,
+                r#""totals":{"appearances":122,"#,
+            ),
+            "count_mismatch",
+        ),
+        (
+            "construction_discovery.alpha tamper",
+            must_replace(&full, r#""alpha":1e-6,"#, r#""alpha":1e-5,"#),
+            "count_mismatch",
+        ),
+        (
+            "unit_discovery.fits.kt exceeds pairs",
+            must_replace(
+                &full,
+                r#""pairs":0,"fits":{"kt":0,"Mlb":0}"#,
+                r#""pairs":0,"fits":{"kt":1,"Mlb":0}"#,
+            ),
+            "count_mismatch",
+        ),
+        (
+            "unit_discovery.finding contradicts fits",
+            must_replace(
+                &full,
+                r#""pairs":0,"fits":{"kt":0,"Mlb":0},"finding":"no_fit""#,
+                r#""pairs":1,"fits":{"kt":1,"Mlb":0},"finding":"no_fit""#,
+            ),
+            "count_mismatch",
+        ),
+    ] {
+        let env = run(&root, &mutated, STRUCTURE);
+        assert_eq!(env.exit_code, 8, "{label}: {}", env.to_json());
+        assert!(
+            env.payload_json.contains(expected_kind),
+            "{label}: expected {expected_kind}, got {}",
+            env.payload_json
+        );
+    }
+
+    // Minimal valid transcriptions + reserve_replacement + waterfall reason fixture, plus tampers.
+    let doc_sha = "a".repeat(64);
+    let tr_rr_ok = format!(
+        r#"{{
+          "sources":[{{"file":"{BOOK}","kind":"mine_stats","quarter":"2030Q1","sha256":"{digest}"}}],
+          "transcriptions":{{
+            "report_only":"two-reader PDF transcriptions",
+            "registry":"registries/transcriptions/demo.toml",
+            "documents":[{{"file":"Demo_2025.pdf","sha256":"{doc_sha}"}}],
+            "entries":5,
+            "accepted":2,
+            "accepted_digest":"{doc_sha}",
+            "single_reader":["x"],
+            "tie":{{"discovery":{{"documents":["Demo_2025.pdf"],"assignments":4,"fits":{{"proper":1,"points":1,"empty":2}}}}}}
+          }},
+          "reserve_replacement":{{
+            "checks":{{
+              "geo_decks":[{{"definition":"d","year":2025,"gold_usd_per_oz":"1500","copper_usd_per_lb":"3.25"}}],
+              "rules":[{{"definition":"r","window_years":2}}],
+              "series":[{{
+                "documents":[{{"file":"Demo_2025.pdf","sha256":"{doc_sha}","pages":20,"bytes":1024}}],
+                "selection":{{"definition":"r","start_year":2024,"end_year":2025,"years":[{{"year":2024,"net_change":"q_2024","depletion":"d_2024"}},{{"year":2025,"net_change":"q_2025","depletion":"d_2025"}}]}},
+                "evidence":[{{"locator":"Demo_2025.pdf:p12:T1:r/c","doc":"Demo_2025.pdf","page":12,"sha256":"{doc_sha}","token":"(12.9)","admitted_value":{{"kind":"point","value":{{"mantissa":"-129","scale":1}}}}}}],
+                "reason":"no agreed reading for Demo_2025.pdf/q_2024"
+              }}]
+            }}
+          }},
+          "waterfall":{{
+            "pairs":[
+              {{"from":"2030Q1","to":"2030Q1","kind":"refused","reason":"Basis mismatch: wet vs dry mass, metal stage, chemical species or currency: QTD!A15 prints 47.5%, registered 49/200","refusal":{{"code":"FMINE-REF-105"}}}},
+              {{"from":"2030Q1","to":"2030Q1","kind":"additive_fallback","reason":"period 0 recovery not published: `n/a` ({BOOK}:Minestats2!D23)"}}
+            ]
+          }}
+        }}"#
+    );
+    let ok = run(&root, &tr_rr_ok, STRUCTURE);
+    assert_eq!(ok.exit_code, 0, "fixture should pass: {}", ok.to_json());
+
+    for (label, mutated, expected_kind) in [
+        (
+            "transcriptions.entries too small",
+            must_replace(&tr_rr_ok, r#""entries":5,"#, r#""entries":4,"#),
+            "count_mismatch",
+        ),
+        (
+            "transcriptions.tie.discovery.fits sum mismatch",
+            must_replace(&tr_rr_ok, r#""proper":1,"#, r#""proper":2,"#),
+            "count_mismatch",
+        ),
+        (
+            "transcriptions.tie.discovery.assignments wrong power of 4",
+            must_replace(&tr_rr_ok, r#""assignments":4,"#, r#""assignments":5,"#),
+            "count_mismatch",
+        ),
+        (
+            "reserve_replacement evidence scale mismatch",
+            must_replace(&tr_rr_ok, r#""scale":1"#, r#""scale":2"#),
+            "invalid_cited_value",
+        ),
+        (
+            "reserve_replacement evidence page beyond document pages",
+            must_replace(&tr_rr_ok, r#""page":12,"#, r#""page":21,"#),
+            "invalid_source_locator",
+        ),
+        (
+            "reserve_replacement selection end_year mismatch",
+            must_replace(&tr_rr_ok, r#""end_year":2025,"#, r#""end_year":2026,"#),
+            "count_mismatch",
+        ),
+        (
+            "reserve_replacement rule window_years mismatch",
+            must_replace(&tr_rr_ok, r#""window_years":2"#, r#""window_years":3"#),
+            "count_mismatch",
+        ),
+        (
+            "reserve_replacement rogue digit in reason",
+            must_replace(
+                &tr_rr_ok,
+                "no agreed reading for Demo_2025.pdf/q_2024",
+                "missing 99 values in Demo_2025.pdf",
+            ),
+            "number_in_prose",
+        ),
+        (
+            "waterfall share mismatch equal fraction rejected",
+            must_replace(
+                &tr_rr_ok,
+                "prints 47.5%, registered 49/200",
+                "prints 50%, registered 1/2",
+            ),
+            "number_in_prose",
+        ),
+        (
+            "waterfall unregistered workbook in reason rejected",
+            must_replace(
+                &tr_rr_ok,
+                &format!("{BOOK}:Minestats2!D23"),
+                "Forged.xlsx:Q1!A1",
+            ),
+            "number_in_prose",
+        ),
+        (
+            "waterfall arbitrary digit in reason rejected",
+            must_replace(
+                &tr_rr_ok,
+                "recovery not published:",
+                "recovery 99 not published:",
+            ),
+            "number_in_prose",
+        ),
+    ] {
+        let env = run(&root, &mutated, STRUCTURE);
+        assert_eq!(env.exit_code, 8, "{label}: {}", env.to_json());
+        assert!(
+            env.payload_json.contains(expected_kind),
+            "{label}: expected {expected_kind}, got {}",
+            env.payload_json
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&root);
+}

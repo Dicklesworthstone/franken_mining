@@ -19,6 +19,9 @@ use crate::aisc::IdentityFamily;
 use crate::{HIDDEN_SCOPE, STATE_CODES, js};
 
 mod consistency;
+mod summaries;
+
+pub(super) use summaries::parse_share_mismatch_reason;
 
 /// Bound input allocation before parsing, with room for the complete 2026Q3 Barrick envelope.
 pub const MAX_CITATION_JSON_BYTES: usize = 128 * 1024 * 1024;
@@ -79,6 +82,8 @@ pub(super) fn findings(payload: &Json, path: &str) -> Vec<CitationFinding> {
         root: payload,
         sources: BTreeMap::new(),
         documents: BTreeMap::new(),
+        ms_stats: None,
+        vintage_cache: BTreeMap::new(),
         findings: Vec::new(),
     };
     audit.read_sources(path);
@@ -126,6 +131,8 @@ struct Audit<'a> {
     sources: BTreeMap<&'a str, &'a str>,
     /// Escaped document names map to their digest and declared page count.
     documents: BTreeMap<String, (&'a str, u64)>,
+    ms_stats: Option<Option<BTreeMap<&'a str, summaries::FileClaimStats>>>,
+    vintage_cache: BTreeMap<&'static str, Option<summaries::RecomputedVintages>>,
     findings: Vec<CitationFinding>,
 }
 
@@ -503,7 +510,9 @@ impl<'a> Audit<'a> {
             }
             Json::Object(fields) => {
                 // DESIGN (BD-329.S1): in these state maps, v identifies a refusal count.
-                let has_value = value.get("v").is_some() && !is_ledger_state_counts(path);
+                let has_value = value.get("v").is_some()
+                    && !is_ledger_state_counts(path)
+                    && !summaries::is_mine_stats_ledger_family(path);
                 if has_value {
                     self.citation(value, path);
                 }
@@ -559,11 +568,17 @@ impl<'a> Audit<'a> {
                     if key == "page" && is_sources_row_reconciliation(path, value, fields) {
                         continue;
                     }
+                    if self.check_summary_field(value, path, key, field, &next) {
+                        continue;
+                    }
                     if matches!(
                         key.as_str(),
                         "reason" | "why" | "no_claim" | "rule_text" | "missing_fact"
-                    ) && field.as_str().is_some_and(contains_unexplained_digit)
-                    {
+                    ) && field.as_str().is_some_and(|text| {
+                        contains_unexplained_digit(text)
+                            && !(key == "reason"
+                                && self.is_verified_prose_reason(value, path, text))
+                    }) {
                         self.flag(&next, "number_in_prose", "");
                     }
                     self.walk(field, &next);
@@ -1076,14 +1091,14 @@ pub(super) fn is_canonical_index(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) && (s == "0" || !s.starts_with('0'))
 }
 
-fn canonical_u64_num(value: &Json) -> Option<u64> {
+pub(super) fn canonical_u64_num(value: &Json) -> Option<u64> {
     let Json::Number(s) = value else {
         return None;
     };
     is_canonical_index(s).then(|| s.parse::<u64>().ok())?
 }
 
-fn non_empty_str(object: &Json, key: &str) -> bool {
+pub(super) fn non_empty_str(object: &Json, key: &str) -> bool {
     object
         .get(key)
         .and_then(Json::as_str)
@@ -1165,11 +1180,11 @@ fn scoped_count(count: &Json, rule: &str, selector: &str) -> Option<u64> {
     count.get("v")?.u64()
 }
 
-fn valid_digest(text: &str) -> bool {
+pub(super) fn valid_digest(text: &str) -> bool {
     text.len() == 64 && text.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-fn contains_unexplained_digit(text: &str) -> bool {
+pub(super) fn contains_unexplained_digit(text: &str) -> bool {
     text.split(|c: char| !c.is_alphanumeric() && c != '-')
         .any(|token| {
             let evidence = token.strip_prefix('E');

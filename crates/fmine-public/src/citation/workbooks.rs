@@ -11,7 +11,10 @@ use fmine_io::xlsx::{CellValue, ExtractedCell, Sheet};
 use fmine_registry::transcriptions::Locator;
 use fmine_units::ExactQty;
 
-use super::output::{child_path, finding, findings, is_canonical_index, parse_document, payload};
+use super::output::{
+    child_path, finding, findings, is_canonical_index, parse_document, parse_share_mismatch_reason,
+    payload,
+};
 use super::validation::{Sources, resolve};
 use super::{
     COMPONENT_SUM, COUNT, CitationFinding, HIDDEN_COUNTS, INSTANCE_COUNT, RATE_INTERVAL, RESIDUAL,
@@ -140,6 +143,7 @@ pub(super) fn audit_value_with_loaded(
         }
     }
     audit.check_diagnostic_sheets(value, path, &index);
+    audit.check_registered_documents_and_share_reasons(value, path, &index, catalog);
     audit.walk(value, path, &index, catalog, index.len() == rows.len());
     audit.findings.sort();
     audit.findings.dedup();
@@ -184,6 +188,154 @@ impl WorkbookCitationAudit {
                             sheet,
                         ));
                     }
+                }
+            }
+        }
+    }
+
+    /// Authenticate registered PDF document rows in `reserve_replacement` and `transcriptions`, and
+    /// cross-check printed share percentages embedded in `waterfall.pairs[*].reason` (`bd-sjrh.2`).
+    fn check_registered_documents_and_share_reasons(
+        &mut self,
+        payload: &Json,
+        path: &str,
+        books: &Sources<'_>,
+        catalog: &RegisteredCatalog<'_>,
+    ) {
+        if let Some(series) = payload
+            .get("reserve_replacement")
+            .and_then(|r| r.get("checks"))
+            .and_then(|c| c.get("series"))
+            .and_then(Json::as_array)
+        {
+            for (si, s) in series.iter().enumerate() {
+                for (di, doc) in s
+                    .get("documents")
+                    .and_then(Json::as_array)
+                    .unwrap_or(&[])
+                    .iter()
+                    .enumerate()
+                {
+                    let Some(file) = doc.get("file").and_then(Json::as_str) else {
+                        continue;
+                    };
+                    let dpath =
+                        format!("{path}.reserve_replacement.checks.series[{si}].documents[{di}]");
+                    match catalog.documents.get(file).copied() {
+                        None => self.findings.push(finding(
+                            &format!("{dpath}.file"),
+                            "unregistered_document",
+                            file,
+                        )),
+                        Some((sha, pages, bytes)) => {
+                            if !doc
+                                .get("sha256")
+                                .and_then(Json::as_str)
+                                .is_some_and(|s| s.eq_ignore_ascii_case(sha))
+                            {
+                                self.findings.push(finding(
+                                    &format!("{dpath}.sha256"),
+                                    "registered_digest_mismatch",
+                                    file,
+                                ));
+                            }
+                            if doc.get("pages").and_then(Json::u64) != Some(pages) {
+                                self.findings.push(finding(
+                                    &format!("{dpath}.pages"),
+                                    "count_mismatch",
+                                    file,
+                                ));
+                            }
+                            if doc.get("bytes").and_then(Json::u64) != Some(bytes) {
+                                self.findings.push(finding(
+                                    &format!("{dpath}.bytes"),
+                                    "count_mismatch",
+                                    file,
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(docs) = payload
+            .get("transcriptions")
+            .and_then(|t| t.get("documents"))
+            .and_then(Json::as_array)
+        {
+            for (di, doc) in docs.iter().enumerate() {
+                let Some(file) = doc.get("file").and_then(Json::as_str) else {
+                    continue;
+                };
+                let dpath = format!("{path}.transcriptions.documents[{di}]");
+                match catalog.documents.get(file).copied() {
+                    None => self.findings.push(finding(
+                        &format!("{dpath}.file"),
+                        "unregistered_document",
+                        file,
+                    )),
+                    Some((sha, _, _)) => {
+                        if !doc
+                            .get("sha256")
+                            .and_then(Json::as_str)
+                            .is_some_and(|s| s.eq_ignore_ascii_case(sha))
+                        {
+                            self.findings.push(finding(
+                                &format!("{dpath}.sha256"),
+                                "registered_digest_mismatch",
+                                file,
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(pairs) = payload
+            .get("waterfall")
+            .and_then(|w| w.get("pairs"))
+            .and_then(Json::as_array)
+        {
+            for (pi, pair) in pairs.iter().enumerate() {
+                let Some(reason) = pair.get("reason").and_then(Json::as_str) else {
+                    continue;
+                };
+                let Some((sheet_name, cell_ref, pct, _, _)) = parse_share_mismatch_reason(reason)
+                else {
+                    continue;
+                };
+                let from_q = pair.get("from").and_then(Json::as_str);
+                let to_q = pair.get("to").and_then(Json::as_str);
+                let needle = format!("{pct}%");
+                let mut saw_candidate_book = false;
+                let mut matched_cell = false;
+                let Some((row_idx, col_idx)) = fmine_io::xlsx::parse_a1_ref(cell_ref) else {
+                    continue;
+                };
+                for source in books.values() {
+                    if source.kind != SourceKind::MineStats {
+                        continue;
+                    }
+                    let q = source.quarter.as_str();
+                    if Some(q) != from_q && Some(q) != to_q {
+                        continue;
+                    }
+                    saw_candidate_book = true;
+                    if let Some(sheet) =
+                        source.workbook.sheets.iter().find(|s| s.name == sheet_name)
+                        && let Some(cell) = sheet.cell(row_idx, col_idx)
+                        && let CellValue::Text(t) = &cell.value
+                        && t.contains(&needle)
+                    {
+                        matched_cell = true;
+                        break;
+                    }
+                }
+                if saw_candidate_book && !matched_cell {
+                    self.findings.push(finding(
+                        &format!("{path}.waterfall.pairs[{pi}].reason"),
+                        "source_value_mismatch",
+                        &format!("{sheet_name}!{cell_ref}"),
+                    ));
                 }
             }
         }
