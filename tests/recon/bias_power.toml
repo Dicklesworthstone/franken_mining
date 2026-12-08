@@ -1,0 +1,45 @@
+# Synthetic dry-copper accounting example. Both independent scales observe the same transfer in tonnes.
+schema = "fmine.recon-posterior.v1"
+site = "synthetic_transfer"
+period = "month"
+evidence_cut_id = "synthetic-month"
+error_model_version = "independent-scale-uncertainties-v1"
+ownership_basis = "100%_project"
+confidence_level = "0.90"
+global_alpha = "0.05"
+measurement_alpha = "0.05"
+
+[[variable]]
+id = "dispatch"
+channel = "dry_mass"
+observed = "1000"
+std_dev = "20"
+
+[[variable]]
+id = "receipt"
+channel = "dry_mass"
+observed = "1000"
+std_dev = "30"
+
+[[constraint]]
+label = "dry-tonne transfer"
+terms = "dispatch:1,receipt:-1"
+target = "0"
+
+[[bias_scenario]]
+id = "receipt-month"
+basis = "percent_of_observed"
+independent_periods = "1"
+shifts = "receipt:5"
+
+[[bias_scenario]]
+id = "receipt-quarter"
+basis = "percent_of_observed"
+independent_periods = "3"
+shifts = "receipt:5"
+
+[[bias_scenario]]
+id = "shared-bias"
+basis = "channel_units"
+independent_periods = "3"
+shifts = "dispatch:50,receipt:50"

@@ -4,6 +4,8 @@
 //! Determinism: DeterministicPerIsa (uses `fmine_numerics::cholesky_solve` for `(A V A^T)^-1`
 //! and `fmine_core::det` special functions).
 
+pub mod scenario;
+
 use std::collections::BTreeMap;
 
 use fmine_core::det;
@@ -462,24 +464,41 @@ pub fn analyze_bias_power(
                 .sum()
         })
         .collect();
+    if !a_delta.iter().all(|v| v.is_finite()) {
+        return Err(ReconError::NumericalFailure {
+            detail: "bias-power conservation residual overflow".into(),
+        });
+    }
     let u = solve_equilibrated_spd(&c_mat, &a_delta, m)?;
-    let lambda_single: f64 = a_delta
-        .iter()
-        .zip(&u)
-        .map(|(&a, &ui)| a * ui)
-        .sum::<f64>()
-        .max(0.0);
-    let global_non_centrality = (spec.periods as f64) * lambda_single;
+    let quadratic: f64 = a_delta.iter().zip(&u).map(|(&a, &ui)| a * ui).sum();
+    let global_non_centrality = (spec.periods as f64) * quadratic;
+    if !global_non_centrality.is_finite() {
+        return Err(ReconError::NumericalFailure {
+            detail: "bias-power noncentrality overflow".into(),
+        });
+    }
+    let global_non_centrality = global_non_centrality.max(0.0);
 
     let global_critical_value = chi_square_critical_upper(policy.global_alpha, m);
     let global_power =
         noncentral_chi_square_upper_tail(global_critical_value, m, global_non_centrality);
+
+    if !global_critical_value.is_finite() || !(0.0..=1.0).contains(&global_power) {
+        return Err(ReconError::NumericalFailure {
+            detail: "bias-power global threshold or probability is not representable".into(),
+        });
+    }
 
     let redundant_indices: Vec<usize> = (0..n)
         .filter(|&i| recon.normalized_adjustments[i].is_some())
         .collect();
     let per_measurement_alpha = policy.per_measurement_alpha(redundant_indices.len());
     let measurement_z_critical = det::norm_ppf(1.0 - 0.5 * per_measurement_alpha);
+    if !measurement_z_critical.is_finite() {
+        return Err(ReconError::NumericalFailure {
+            detail: "bias-power measurement threshold is not representable".into(),
+        });
+    }
     let sqrt_p = det::sqrt(spec.periods as f64);
 
     let mut per_variable_power = Vec::with_capacity(redundant_indices.len());
@@ -493,7 +512,17 @@ pub fn analyze_bias_power(
         } else {
             0.0
         };
+        if !mu.is_finite() {
+            return Err(ReconError::NumericalFailure {
+                detail: "bias-power standardized shift overflow".into(),
+            });
+        }
         let power = normal_two_sided_power(mu, measurement_z_critical);
+        if !(0.0..=1.0).contains(&power) {
+            return Err(ReconError::NumericalFailure {
+                detail: "bias-power measurement probability is not representable".into(),
+            });
+        }
         per_variable_power.push(VariableBiasPower {
             variable: recon.variables[i].clone(),
             non_centrality_mean: mu,

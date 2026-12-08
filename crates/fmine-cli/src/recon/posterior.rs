@@ -27,6 +27,7 @@ use fmine_recon::certificate::{
     ReconciliationCertificate, ReconciliationCertificateRequest, RefusedPairVoiRecord,
     RegisteredForecastScore,
 };
+use fmine_recon::gross_error::scenario::{BiasScenario, ScenarioPower, ShiftBasis};
 use fmine_recon::gross_error::{
     CommitDisposition, GrossErrorPolicy, GrossErrorReport, MultiplicityCorrection,
     enforce_commit_gate, evaluate_gross_errors,
@@ -53,6 +54,7 @@ pub(crate) const ROBOT_DOCS_JSON: &str = concat!(
     r#"{"schemas":["fmine.matched-cohorts.v1","fmine.recon-posterior.v1"],"#,
     r#""run_command":"recon run --input <worksheet.toml>","#,
     r#""close_command":"recon close --input <recon-posterior.toml> --out-dir <dir> (--reviewer-role <role> --against-digest <hex> | --allow-draft) [--code-revision <rev>]","#,
+    r#""bias_scenarios":"Optional [[bias_scenario]] rows require id, independent_periods (positive integer as a string), basis (channel_units or percent_of_observed), and shifts (variable:signed_amount terms). Shifts persist simultaneously over independent periods with the declared covariance. Reports prospective test rejection probabilities.","#,
     r#""posterior_guards":["G-TOUCH-1 extensive-only (FMINE-REF-103)","G-TOUCH-2 identifiability attribution refusal (FMINE-REF-104)","G-TOUCH-4 F-factor definition_version & interval (FMINE-REF-107)","INV-005 gross-error commit gate (FMINE-REF-101)","INV-002 all four authority flags false"],"#,
     r#""attestation":"recon run emits review_target_digest (BLAKE3) without writing files; recon close verifies --against-digest matches review_target_digest unless --allow-draft is passed, then writes recon_certificate.rcrt, recon_certificate.cert (FMT-CERT-1), and inputs/<locator> verifiable by fmine-verify cert --inputs-dir","#,
     r#""example":"tests/recon/posterior_gb24.toml"}"#,
@@ -419,24 +421,16 @@ fn sanitize_token(s: &str) -> String {
     out
 }
 
-fn format_channel(channel: &ExtensiveChannel) -> String {
-    match channel {
-        ExtensiveChannel::DryMass => "dry_mass".to_string(),
-        ExtensiveChannel::WaterMass => "water_mass".to_string(),
-        ExtensiveChannel::Element(el) => format!("element:{el}"),
-    }
-}
-
 fn var_label(key: &VariableKey) -> String {
     match key {
         VariableKey::Stream { stream_id, channel } => {
-            format!("stream:{stream_id}:{}", format_channel(channel))
+            format!("stream:{stream_id}:{}", channel.label())
         }
         VariableKey::InventoryDelta { node_id, channel } => {
-            format!("inv:{node_id}:{}", format_channel(channel))
+            format!("inv:{node_id}:{}", channel.label())
         }
         VariableKey::Named { name, channel } => {
-            format!("named:{name}:{}", format_channel(channel))
+            format!("named:{name}:{}", channel.label())
         }
     }
 }
@@ -490,6 +484,7 @@ struct EvaluatedPosterior {
     input_sha256: Digest32,
     linear: LinearReconResult,
     gross_error: GrossErrorReport,
+    bias_scenarios: BTreeMap<String, ScenarioPower>,
     f_factors: Vec<CertifiedFactorInterval>,
     parity_notes: Vec<ParityExplanation>,
     forecast_scores: Vec<RegisteredForecastScore>,
@@ -599,6 +594,7 @@ fn evaluate_posterior(
     let mut measurements: Vec<MeasuredVariable> = Vec::new();
     let mut covariances: Vec<CovarianceOffDiagonal> = Vec::new();
     let mut constraints: Vec<NamedLinearConstraint> = Vec::new();
+    let mut scenario_specs = BTreeMap::new();
     let mut factor_specs: Vec<FactorSpec> = Vec::new();
     let mut seen_factor_keys: BTreeSet<String> = BTreeSet::new();
     let mut parity_notes: Vec<ParityExplanation> = Vec::new();
@@ -612,6 +608,20 @@ fn evaluate_posterior(
     for row in &doc.rows {
         let f = &row.fields;
         match row.table.as_str() {
+            "bias_scenario" => {
+                check_keys(f, &["id", "basis", "independent_periods", "shifts"], &[])?;
+                let id = req_str(f, "id")?;
+                let scenario = BiasScenario {
+                    basis: ShiftBasis::parse(req_str(f, "basis")?).map_err(|e| e.to_refusal())?,
+                    independent_periods: req_str(f, "independent_periods")?
+                        .parse()
+                        .map_err(|_| input_err("independent_periods must be a positive u32"))?,
+                    shifts: parse_terms(req_str(f, "shifts")?, "shifts")?,
+                };
+                if scenario_specs.insert(id.to_owned(), scenario).is_some() {
+                    return Err(input_err(format!("duplicate bias_scenario id '{id}'")));
+                }
+            }
             "variable" => {
                 check_keys(f, &["id", "channel", "observed", "std_dev"], &["kind"])?;
                 let id = req_str(f, "id")?.to_string();
@@ -921,6 +931,14 @@ fn evaluate_posterior(
     };
     let gross_error = evaluate_gross_errors(&linear, &policy).map_err(|e| e.to_refusal())?;
 
+    let bias_scenarios = scenario_specs
+        .into_iter()
+        .map(|(id, spec)| {
+            spec.evaluate(&id_to_key, &linear, &policy)
+                .map(|power| (id, power))
+                .map_err(|e| e.to_refusal())
+        })
+        .collect::<Result<_, _>>()?;
     let z_crit = det::norm_ppf(0.5 + 0.5 * confidence_level);
     let n_vars = linear.variables.len();
 
@@ -1184,6 +1202,7 @@ fn evaluate_posterior(
         input_sha256: raw_sha256,
         linear,
         gross_error,
+        bias_scenarios,
         f_factors,
         parity_notes,
         forecast_scores,
@@ -1255,6 +1274,38 @@ fn render_markdown(
         );
     }
 
+    if !eval.bias_scenarios.is_empty() {
+        md.push_str("\n## Prospective bias detection power\n\nPersistent shifts over independent periods under the worksheet covariance.\n");
+        for (id, scenario) in &eval.bias_scenarios {
+            let _ = writeln!(
+                md,
+                "\n### {}\n\nGlobal rejection probability {:.2}% over {} independent period(s).\n",
+                markdown_cell(id),
+                100.0 * scenario.analysis.global_power,
+                scenario.independent_periods
+            );
+            md.push_str("| Shifted measurement | Declared shift | Basis | Channel-unit change |\n|---|---:|---|---:|\n");
+            for shift in &scenario.shifts {
+                let _ = writeln!(
+                    md,
+                    "| {} | {} | {} | {} |",
+                    markdown_cell(&var_label(&shift.variable)),
+                    shift.declared,
+                    scenario.basis.label(),
+                    shift.channel_delta
+                );
+            }
+            md.push_str("\n| Measurement test | Rejection probability |\n|---|---:|\n");
+            for test in &scenario.analysis.per_variable_power {
+                let _ = writeln!(
+                    md,
+                    "| {} | {:.2}% |",
+                    markdown_cell(&var_label(&test.variable)),
+                    100.0 * test.detection_power
+                );
+            }
+        }
+    }
     if !eval.f_factors.is_empty() {
         md.push_str("\n## F-Factors (`G-TOUCH-4`)\n\n| Registry Key | Version | Mean | CI Lower | CI Upper |\n|---|---|---:|---:|---:|\n");
         for ff in &eval.f_factors {
@@ -1401,6 +1452,36 @@ fn posterior_core_json(eval: &EvaluatedPosterior, source_json: &str) -> String {
             )
         })
         .collect();
+    let mut scenarios = Vec::new();
+    for (id, scenario) in &eval.bias_scenarios {
+        let shifts: Vec<_> = scenario
+            .shifts
+            .iter()
+            .map(|shift| {
+                format!(
+                    r#"{{"variable":{},"declared":{},"observed":{},"channel_delta":{}}}"#,
+                    quote(&var_label(&shift.variable)),
+                    shift.declared,
+                    shift.observed,
+                    shift.channel_delta
+                )
+            })
+            .collect();
+        let mut tests = Vec::new();
+        for test in &scenario.analysis.per_variable_power {
+            tests.push(format!(
+                r#"{{"variable":{},"expected_z":{},"power":{}}}"#,
+                quote(&var_label(&test.variable)),
+                test.non_centrality_mean,
+                test.detection_power
+            ));
+        }
+        let analysis = &scenario.analysis;
+        scenarios.push(format!(r#"{{"id":{},"basis":{},"independent_periods":{},"shifts":[{}],"global_noncentrality":{},"global_critical_value":{},"global_power":{},"measurement_z_critical":{},"measurement_tests":[{}]}}"#,
+            quote(id),quote(scenario.basis.label()),scenario.independent_periods,shifts.join(","),
+            analysis.global_non_centrality,analysis.global_critical_value,analysis.global_power,
+            analysis.measurement_z_critical,tests.join(",")));
+    }
     let voi_json: Vec<String> = eval
         .voi_scores
         .iter()
@@ -1424,7 +1505,7 @@ fn posterior_core_json(eval: &EvaluatedPosterior, source_json: &str) -> String {
         .map_or_else(|| "null".to_string(), |b| quote(&b.update_event.digest_hex));
 
     format!(
-        "\"source\":{source_json},\"site\":{},\"period\":{},\"evidence_cut_id\":{},\"error_model_version\":{},\"ownership_basis\":{},\"confidence_level\":{},\"linear_digest_blake3\":{},\"bias_digest_blake3\":{bias_digest},\"review_target_digest\":{},\"balance\":{{\"chi_square\":{},\"degrees_of_freedom\":{},\"global_p_value\":{},\"global_critical_value\":{},\"max_relative_closure_error\":{},\"disposition\":{},\"flagged_suspects\":[{}]}},\"variables\":[{}],\"detectable_biases\":[{}],\"f_factors\":[{}],\"identifiability\":{{\"observation_rank\":{},\"parameter_count\":{},\"refused_pairs\":[{}],\"measurement_voi\":[{}]}},\"authority_flags\":{{\"reserve_disclosure_claim\":false,\"execution_authorized\":false,\"geotechnical_signoff\":false,\"regulatory_compliance_claim\":false}}",
+        "\"source\":{source_json},\"site\":{},\"period\":{},\"evidence_cut_id\":{},\"error_model_version\":{},\"ownership_basis\":{},\"confidence_level\":{},\"linear_digest_blake3\":{},\"bias_digest_blake3\":{bias_digest},\"review_target_digest\":{},\"balance\":{{\"chi_square\":{},\"degrees_of_freedom\":{},\"global_p_value\":{},\"global_critical_value\":{},\"max_relative_closure_error\":{},\"disposition\":{},\"flagged_suspects\":[{}]}},\"variables\":[{}],\"detectable_biases\":[{}],\"bias_scenarios\":[{}],\"f_factors\":[{}],\"identifiability\":{{\"observation_rank\":{},\"parameter_count\":{},\"refused_pairs\":[{}],\"measurement_voi\":[{}]}},\"authority_flags\":{{\"reserve_disclosure_claim\":false,\"execution_authorized\":false,\"geotechnical_signoff\":false,\"regulatory_compliance_claim\":false}}",
         quote(&eval.site),
         quote(&eval.period),
         quote(&eval.evidence_cut_id),
@@ -1447,6 +1528,7 @@ fn posterior_core_json(eval: &EvaluatedPosterior, source_json: &str) -> String {
             .join(","),
         vars_json.join(","),
         mdb_json.join(","),
+        scenarios.join(","),
         ff_json.join(","),
         eval.cert_identifiability.observation_rank,
         eval.cert_identifiability.parameter_count,
