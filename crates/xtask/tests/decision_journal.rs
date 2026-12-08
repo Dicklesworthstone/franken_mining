@@ -421,6 +421,39 @@ fn observed_capital_closeout_scores_only_the_retained_action() {
 }
 
 #[test]
+fn journal_replays_the_approval_time_cone_from_retained_bytes() {
+    const TRACED: &str = include_str!("../../../tests/capital/hindcast_approval_ancestry.toml");
+    let f = Fixture::new();
+    fs::write(&f.model, TRACED).unwrap();
+    let freeze = hindcast_freeze(&f);
+    let pin = field(&freeze.payload_json, "approval_digest");
+    let record = f.record(f.initial, "traced", &format!("approve_full@{pin}"));
+    let cut = hindcast_time("2023-02-24T15:00:00Z");
+    fs::write(&f.model, TRACED.replace("seq = 8", "seq = 7")).unwrap();
+    f.refuses_without_append(&record, cut + 10, "FMINE-REF-507");
+    fs::write(&f.model, TRACED).unwrap();
+    let head = head(&successful(execute_with_clock(
+        &record,
+        &f.root,
+        &Clock(cut + 10),
+    )));
+    fs::write(&f.model, "replaced after approval").unwrap();
+    fs::write(f.root.join("outcome.toml"), HINDCAST_OUTCOME).unwrap();
+    let result = successful(hindcast_recorded_score(&f, head, "traced", "outcome.toml"));
+    assert_eq!(field(&result.payload_json, "approval_digest"), pin);
+    let freeze = parse_json(freeze.payload_json.as_bytes()).unwrap();
+    let scored = parse_json(result.payload_json.as_bytes()).unwrap();
+    assert_eq!(freeze.get("ancestry"), scored.get("ancestry"));
+    assert!(
+        scored
+            .get("ancestry")
+            .unwrap()
+            .get("evidence_roots")
+            .is_some()
+    );
+}
+
+#[test]
 fn hindcast_requires_a_reviewed_pin_and_a_strict_pre_resolution_write() {
     let f = Fixture::new();
     fs::write(&f.model, HINDCAST_APPROVAL).unwrap();

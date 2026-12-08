@@ -30,7 +30,7 @@ mod diagnostics;
 mod investigation;
 pub mod live;
 pub mod plant;
-mod provenance;
+pub(crate) mod provenance;
 pub mod record_build;
 pub mod record_check;
 pub mod record_score;

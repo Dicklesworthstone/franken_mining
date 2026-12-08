@@ -229,3 +229,88 @@ fn usage_and_robot_docs_name_the_required_pin() {
     let docs = envelope(f.invoke(&["robot-docs"]), 0);
     assert!(text(&docs, &["payload", "capital_hindcast", "score"]).contains("--approval-digest"));
 }
+
+#[test]
+fn approval_ancestry_is_verified_at_freeze_and_bound_into_the_scoring_pin() {
+    const TRACED: &str = include_str!("../../../tests/capital/hindcast_approval_ancestry.toml");
+    let f = Fixture::new();
+    let legacy = f.freeze();
+    f.approval(TRACED);
+    let verified = f.freeze();
+    let p = get(&verified, &["payload"]);
+    assert_eq!(get(p, &["ancestry", "nodes"]).u64(), Some(3));
+    assert_eq!(
+        text(
+            p,
+            &["ancestry", "evidence_roots", "SYNTHETIC-approval-note"]
+        ),
+        "evd_00000000000000000000000000000001"
+    );
+    let pin = text(p, &["approval_digest"]);
+    assert_ne!(pin, text(&legacy, &["payload", "approval_digest"]));
+    assert_eq!(
+        text(p, &["ancestry", "scenario_roots", "major-overrun"]),
+        text(p, &["ancestry", "policy_root"])
+    );
+    let changed_scenario = TRACED.replacen(
+        "[[scenario]]\nprovenance_root = \"evd_00000000000000000000000000000002\"",
+        "[[scenario]]\nprovenance_root = \"evd_00000000000000000000000000000003\"",
+        1,
+    );
+    f.approval(&changed_scenario);
+    assert_ne!(text(&f.freeze(), &["payload", "approval_digest"]), pin);
+    // A standalone policy deck does not sit below the memo. It still has to pass the cut.
+    let late_deck = r#"
+[[node]]
+id = "evd_00000000000000000000000000000004"
+kind = "price_deck"
+origin = "source"
+available_at = "2023-02-25T00:00:00Z"
+recorded_at = "2023-02-25T00:00:00Z"
+record_cell = "north-basin-capital"
+seq = 11
+"#;
+    let updated_policy = TRACED.replace(
+        "policy_root = \"evd_00000000000000000000000000000002\"",
+        "policy_root = \"evd_00000000000000000000000000000004\"",
+    );
+    f.approval(&format!("{updated_policy}{late_deck}"));
+    let refused = parse(
+        &f.invoke(&["decide", "hindcast", "freeze", "approval.toml"])
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(text(&refused, &["refusal", "code"]), "FMINE-REF-110");
+    assert!(text(&refused, &["refusal", "what"]).contains("evd_00000000000000000000000000000004"));
+    let source = TRACED.rfind("[[node]]").unwrap();
+    let first = TRACED.find("[[node]]").unwrap();
+    f.approval(&format!(
+        "{}{}{}",
+        &TRACED[..first],
+        &TRACED[source..],
+        &TRACED[first..source]
+    ));
+    assert_eq!(pin, text(&f.freeze(), &["payload", "approval_digest"]));
+    f.approval(&TRACED.replace("seq = 8", "seq = 7"));
+    assert_eq!(
+        text(&f.score(pin, 6), &["refusal", "code"]),
+        "FMINE-REF-507"
+    );
+    for changed in [
+        TRACED.replace("seq = 8", "seq = 11"),
+        TRACED.replace("2023-02-21T09:00:00Z", "2023-02-26T09:00:00Z"),
+        TRACED[..source].to_string(),
+        TRACED.replace("seq = 10", "seq = 9"),
+        TRACED.replacen(
+            "parents = \"evd_00000000000000000000000000000003\"",
+            "parents = \"evd_00000000000000000000000000000001\"",
+            1,
+        ),
+    ] {
+        f.approval(&changed);
+        let output = f.invoke(&["decide", "hindcast", "freeze", "approval.toml"]);
+        let error = parse(&output.stdout).unwrap();
+        assert!(!output.status.success(), "{changed}");
+        assert_eq!(text(&error, &["refusal", "code"]), "FMINE-REF-110");
+    }
+}

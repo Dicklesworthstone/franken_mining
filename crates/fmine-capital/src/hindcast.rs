@@ -10,6 +10,8 @@
 //! No floating-point (`f64`) crosses any public boundary (`L-6`). Recourse option value is always
 //! reported separately from static expected NPV (`G-CAP-D`).
 
+pub mod ancestry;
+
 use core::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -188,6 +190,7 @@ pub struct ActionApprovalMetrics {
 /// The two selections and their immutable approval input identity, reusable when scoring later.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FrozenApproval {
+    ancestry: Option<ancestry::ApprovalAncestry>,
     case_id: String,
     project_name: String,
     approval_date: CivilDate,
@@ -205,6 +208,12 @@ pub struct FrozenApproval {
 }
 
 impl FrozenApproval {
+    /// Optional checked ancestry for a versioned approval worksheet.
+    #[must_use]
+    pub fn ancestry(&self) -> Option<&ancestry::ApprovalAncestry> {
+        self.ancestry.as_ref()
+    }
+
     /// Approval input identity, independent of any subsequent outcome.
     #[must_use]
     pub const fn digest(&self) -> Digest32 {
@@ -690,6 +699,7 @@ pub fn freeze_approval<T>(case: &ApprovalCase<T>) -> Result<FrozenApproval, Refu
         }
     }
     Ok(FrozenApproval {
+        ancestry: None,
         case_id: case.case_id.clone(),
         project_name: case.project_name.clone(),
         approval_date: case.approval_date,

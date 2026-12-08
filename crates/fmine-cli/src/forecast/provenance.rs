@@ -53,7 +53,7 @@ impl Bundle {
         for entry in &doc.rows {
             let row = Row(entry);
             let result = match entry.table.as_str() {
-                "node" => node(&row).map(|(node, stamp)| {
+                "node" => node(entry).map(|(node, stamp)| {
                     if let Some(stamp) = stamp {
                         observation_stamps.insert(node.id, stamp);
                     }
@@ -264,7 +264,10 @@ fn stamp_json(stamp: &QuadTemporalStamp) -> String {
     )
 }
 
-fn node(row: &Row<'_>) -> Result<(TemporalNode, Option<QuadTemporalStamp>), Refusal> {
+pub(crate) fn node(
+    entry: &fmine_registry::toml_subset::TomlRow,
+) -> Result<(TemporalNode, Option<QuadTemporalStamp>), Refusal> {
+    let row = &Row(entry);
     row.allowed(
         &[
             "id",

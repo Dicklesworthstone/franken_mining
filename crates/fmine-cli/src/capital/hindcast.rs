@@ -33,6 +33,7 @@ const SCORE: &str =
 const SCORE_RECORDED: &str =
     "decide hindcast score-recorded <journal> --head <digest> --decision <id> --outcome <outcome>";
 pub(super) const APPROVAL_SCHEMA: &str = "fmine.capital-approval.v1";
+pub(super) const ANCESTRY_SCHEMA: &str = "fmine.capital-approval.v2";
 const OUTCOME_SCHEMA: &str = "fmine.capital-outcome.v1";
 const OBSERVED_SCHEMA: &str = "fmine.capital-observed-outcome.v1";
 const RECEIPT_PREFIX: &str = r#"{"schema":"fmine.capital-hindcast.v1","mode":"freeze","#;
@@ -51,7 +52,7 @@ const STAMP_FIELDS: &[&str] = &[
 const MAX_WORKSHEET_BYTES: u64 = 4 * 1024 * 1024;
 type Result<T> = std::result::Result<T, Refusal>;
 
-pub(crate) const ROBOT_DOCS_JSON: &str = r#"{"freeze":"decide hindcast freeze <approval>","score":"decide hindcast score <approval> --outcome <outcome> --approval-digest <digest>","score_recorded":"decide hindcast score-recorded <journal> --head <digest> --decision <id> --outcome <outcome>","approval_schema":"fmine.capital-approval.v1","outcome_schema":"fmine.capital-outcome.v1","observed_outcome_schema":"fmine.capital-observed-outcome.v1","observed_scoring":"score-recorded accepts the journaled action and its observed_nav_usd_m, with optional capex_usd_m and schedule_slip_months. It reports observed minus frozen expected NAV/share. Cross-action regret requires alternative payoffs.","examples":["tests/capital/hindcast_approval.toml","tests/capital/hindcast_outcome.toml","tests/capital/hindcast_observed_outcome.toml"],"time":"Whole-second UTC timestamps, declared record-clock class and approval anchor","pin":"Both score modes verify the approval pin before opening the outcome. The outcome names the same case.","journal":"Record an explicit action from freeze journal_actions through decide journal record. Score from a pinned journal and decision ID. Physical outcome resolution must follow the latest possible journal write.","authority":"All hindcast modes are read-only. Source timestamps, evidence and clock bounds are declarations. Scoring can include supplied counterfactuals."}"#;
+pub(crate) const ROBOT_DOCS_JSON: &str = r#"{"freeze":"decide hindcast freeze <approval>","score":"decide hindcast score <approval> --outcome <outcome> --approval-digest <digest>","score_recorded":"decide hindcast score-recorded <journal> --head <digest> --decision <id> --outcome <outcome>","approval_schema":"fmine.capital-approval.v1","ancestry_approval_schema":"fmine.capital-approval.v2","ancestry":"In v2 the policy_root and each scenario and evidence provenance_root bind inputs in the inline [[node]] graph. All reachable input times and ledger marks are checked at the approval cut; their digest is part of the reviewed action pin.","outcome_schema":"fmine.capital-outcome.v1","observed_outcome_schema":"fmine.capital-observed-outcome.v1","observed_scoring":"score-recorded accepts the journaled action and its observed_nav_usd_m, with optional capex_usd_m and schedule_slip_months. It reports observed minus frozen expected NAV/share. Cross-action regret requires alternative payoffs.","examples":["tests/capital/hindcast_approval.toml","tests/capital/hindcast_approval_ancestry.toml","tests/capital/hindcast_outcome.toml","tests/capital/hindcast_observed_outcome.toml"],"time":"Whole-second UTC timestamps, declared record-clock class and approval anchor","pin":"Both score modes verify the approval pin before opening the outcome. The outcome names the same case.","journal":"Record an explicit action from freeze journal_actions through decide journal record. Score from a pinned journal and decision ID. Physical outcome resolution must follow the latest possible journal write.","authority":"All hindcast modes are read-only. Source timestamps, evidence and clock bounds are declarations. Scoring can include supplied counterfactuals."}"#;
 
 /// The score mode carries both a separate outcome and a required approval pin.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -199,12 +200,24 @@ fn stamp(f: &Fields<'_>) -> Result<QuadTemporalStamp> {
     .map_err(|e| invalid(e.to_string()))
 }
 
-fn approval(text: &str) -> Result<ApprovalSnapshot> {
+fn approval(text: &str) -> Result<(ApprovalSnapshot, FrozenApproval)> {
     let doc = parse_document(
         text,
-        &[APPROVAL_SCHEMA],
-        &["anchor", "evidence", "scenario"],
+        &[APPROVAL_SCHEMA, ANCESTRY_SCHEMA],
+        &["anchor", "evidence", "scenario", "node"],
     )?;
+    let traced = schema(&doc) == Some(ANCESTRY_SCHEMA);
+    let mut roots = std::collections::BTreeMap::new();
+    let mut scenario_roots = std::collections::BTreeMap::new();
+    let root_field = |f: &Fields<'_>, name| {
+        get(f, name)?
+            .parse::<fmine_core::id::ObjectId>()
+            .map_err(|_| invalid(format!("invalid {name} object ID")))
+    };
+    let optional_root: &[&str] = if traced { &["provenance_root"] } else { &[] };
+    if !traced && doc.rows_of("node").next().is_some() {
+        return Err(invalid("approval ancestry requires v2"));
+    }
     let f = fields(
         &doc.top,
         &[
@@ -223,7 +236,7 @@ fn approval(text: &str) -> Result<ApprovalSnapshot> {
             "cvar_tail_mass",
             "max_cvar_loss_usd_per_share",
         ],
-        &[],
+        if traced { &["policy_root"] } else { &[] },
     )?;
     let cut = utc(&f, "approval_cut")?;
     let marks = doc
@@ -234,11 +247,18 @@ fn approval(text: &str) -> Result<ApprovalSnapshot> {
         })
         .collect::<Result<Vec<_>>>()?;
     let approval_anchor = Anchor::new(marks).map_err(|e| invalid(e.to_string()))?;
-    let evidence_keys = [&["id", "label", "class"][..], STAMP_FIELDS].concat();
+    let mut evidence_keys = [&["id", "label", "class"][..], STAMP_FIELDS].concat();
+    if traced {
+        evidence_keys.push("provenance_root");
+    }
     let approval_evidence = doc
         .rows_of("evidence")
         .map(|row| {
             let f = fields(&row.fields, &evidence_keys, &["ntp_max_skew_ms"])?;
+            if traced {
+                let id = root_field(&f, "provenance_root")?;
+                roots.insert(get(&f, "id")?.to_owned(), id);
+            }
             let evidence_class = match get(&f, "class")? {
                 "assumed" => EvidenceClass::Assumed,
                 "modelled_uncalibrated" => EvidenceClass::ModelledUncalibrated,
@@ -271,8 +291,14 @@ fn approval(text: &str) -> Result<ApprovalSnapshot> {
                     "staged_liquidity_slack_usd_m",
                     "defer_liquidity_slack_usd_m",
                 ],
-                &[],
+                optional_root,
             )?;
+            if traced {
+                scenario_roots.insert(
+                    get(&f, "id")?.to_owned(),
+                    root_field(&f, "provenance_root")?,
+                );
+            }
             Ok(HindcastScenario {
                 scenario_id: get(&f, "id")?.to_owned(),
                 weight: exact(&f, "weight")?,
@@ -290,7 +316,7 @@ fn approval(text: &str) -> Result<ApprovalSnapshot> {
         "declared" => false,
         _ => return Err(invalid("scenario_basis requires synthetic or declared")),
     };
-    Ok(ApprovalSnapshot {
+    let snapshot = ApprovalSnapshot {
         case_id: get(&f, "case_id")?.to_owned(),
         project_name: get(&f, "project_name")?.to_owned(),
         approval_date: date(cut),
@@ -308,7 +334,23 @@ fn approval(text: &str) -> Result<ApprovalSnapshot> {
         cvar_tail_mass: exact(&f, "cvar_tail_mass")?,
         max_cvar_loss_per_share_usd: exact(&f, "max_cvar_loss_usd_per_share")?,
         realized_outcome: (),
-    })
+    };
+    let frozen = if traced {
+        let nodes = doc
+            .rows_of("node")
+            .map(crate::forecast::provenance::node)
+            .collect::<Result<_>>()?;
+        fmine_capital::hindcast::ancestry::freeze_with_ancestry(
+            &snapshot,
+            roots,
+            scenario_roots,
+            root_field(&f, "policy_root")?,
+            nodes,
+        )?
+    } else {
+        freeze_approval(&snapshot)?
+    };
+    Ok((snapshot, frozen))
 }
 
 fn score(
@@ -521,6 +563,15 @@ fn markdown(
             m.feasible
         );
     }
+    if let Some(a) = frozen.ancestry() {
+        let _ = writeln!(
+            md,
+            "\nApproval-time ancestry verified for policy, scenarios and {} evidence rows across {} declared nodes. Digest `{}`.",
+            a.evidence.len(),
+            a.node_count,
+            a.digest
+        );
+    }
     if let Some(registered) = registered {
         let _ = writeln!(
             md,
@@ -590,6 +641,24 @@ fn report(
             ("freeze", format!(",\"journal_actions\":[{choices}]"))
         }
     };
+    let mut extra = extra;
+    if let Some(checked) = frozen.ancestry() {
+        let bindings = |m: &std::collections::BTreeMap<String, fmine_core::id::ObjectId>| {
+            m.iter()
+                .map(|(k, v)| format!("{}:\"{v}\"", js(k)))
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        let _ = write!(
+            extra,
+            r#","ancestry":{{"digest":"{}","nodes":{},"evidence_roots":{{{}}},"scenario_roots":{{{}}},"policy_root":"{}"}}"#,
+            checked.digest,
+            checked.node_count,
+            bindings(&checked.evidence),
+            bindings(&checked.scenarios),
+            checked.policy
+        );
+    }
     let payload = format!(
         concat!(
             "{{\"schema\":\"fmine.capital-hindcast.v1\",\"mode\":\"{mode}\",\"case_id\":{},",
@@ -689,8 +758,7 @@ pub(super) fn journal_snapshot(
     source: &SourceAnchor,
     action: &str,
 ) -> Result<(String, String)> {
-    let snapshot = approval(model)?;
-    let frozen = freeze_approval(&snapshot)?;
+    let (snapshot, frozen) = approval(model)?;
     check_reviewed_action(&frozen, action)?;
     let source = approval_source(&source.artifact_path, model);
     let card = report(&snapshot, &frozen, &source, model.len(), None, None).payload_json;
@@ -762,8 +830,7 @@ pub(crate) fn validate_receipt(
 
 fn evaluate_worksheet(path: &Path, scoring: Option<(&Path, &str)>) -> Result<Envelope> {
     let (text, source) = worksheet_input::read(path, "capital approval", MAX_WORKSHEET_BYTES)?;
-    let snapshot = approval(&text)?;
-    let frozen = freeze_approval(&snapshot)?;
+    let (snapshot, frozen) = approval(&text)?;
     let score = if let Some((outcome, pin)) = scoring {
         check_pin(&frozen, pin)?;
         Some(score(outcome, &frozen, &snapshot.case_id, None)?)
@@ -799,8 +866,7 @@ fn evaluate(command: &Command, root: &Path) -> Result<Envelope> {
         } => {
             let recorded =
                 decision_journal::recorded_hindcast(&root.join(journal), *head, decision)?;
-            let snapshot = approval(&recorded.model)?;
-            let frozen = freeze_approval(&snapshot)?;
+            let (snapshot, frozen) = approval(&recorded.model)?;
             let action = check_reviewed_action(&frozen, &recorded.action)?;
             check_approval_cut(recorded.earliest_ns, frozen.approval_as_of_ns())?;
             let source = approval_source(&recorded.model_path, &recorded.model);
