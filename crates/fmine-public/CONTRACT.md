@@ -485,6 +485,19 @@ The public lane of M0 (`fmine assure public`).
   incomplete reader agreement and conflicting quotations refuse. Source order never selects a value.
   Equal quotations retain every cross-citation in canonical order. The public run remains optional when
   no company rows exist and skips this projection under `--through`, alongside PDF transcriptions.
+  DESIGN (BD-330.S1): `figures::assess_with_workbooks` additionally connects annual gold AISC and sold
+  quotations to the original fourth-quarter Mine Stats company's full-year Claims. It rechecks extraction,
+  canonical Claim identity and source registration, then binds the exact company, metric, calendar-window
+  and controlling-year headers. The same-block attributable sold header establishes AISC's denominator;
+  company ownership remains `Unprinted`, never an inferred scalar share. Comparisons use exact displayed
+  decimals and closed half-step rounding bounds, yielding `equal`, `rounding_overlap` or `different` while
+  preserving both assertions. Endpoint contact supplies only a possible rounding explanation. Other
+  release vintages remain cited exclusions. Ambiguous originals, wrong semantics and altered bindings
+  refuse; an absent original company population leaves the quotation available without a workbook check.
+  Multiple periods in one PDF are separately keyed. Workbook sources, labels, canonical Claims and results
+  join the quotation receipt's separate digest. Citation validation refuses receipts attached to different
+  workbook inventories, even for the same issuer. Synthetic regressions live in `public_company_workbook`
+  and `public_company_figures`; authentic company-source admission and the independent review remain open.
 - `lib`:
   - `load_registered_sources` verifies every registered file;
   - `assess` builds the ledger and the state root;

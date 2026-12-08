@@ -13,6 +13,12 @@ use crate::js;
 use crate::sources::{DocumentRow, IssuerProfile};
 use crate::transcribe::TranscriptionReport;
 
+mod workbook;
+pub use workbook::{
+    CompanyWorkbookCheck, CompanyWorkbookExclusion, CompanyWorkbookLabel, CompanyWorkbookState,
+    LIMITATION as WORKBOOK_LIMITATION,
+};
+
 pub const SCHEMA: &str = "fmine.company-figures.v1";
 pub const LIMITATION: &str = "Quoted issuer assertions from agreeing reader entries and hash-checked documents. Reader agreement does not establish the issuer's correctness, the completeness of the figure population, or independent human sign-off. No recomputed figure is presented as an issuer quotation. This separately digested projection is outside the identity-ledger certificate.";
 const PREFIX: &str = "company_";
@@ -35,7 +41,7 @@ pub struct CompanyCitation {
     pub document: DocumentRow,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CompanyFigure {
     pub id: String,
     pub token: String,
@@ -45,6 +51,8 @@ pub struct CompanyFigure {
     pub label: CompanyLabel,
     pub primary: CompanyCitation,
     pub cross_cites: Vec<CompanyCitation>,
+    pub workbook_check: Option<CompanyWorkbookCheck>,
+    pub workbook_exclusions: Vec<CompanyWorkbookExclusion>,
 }
 
 /// Immutable, source-bound quotation set. Source and input order cannot select a preferred value.
@@ -53,6 +61,7 @@ pub struct CompanyFigures {
     issuer: String,
     figures: Vec<CompanyFigure>,
     documents: Vec<DocumentRow>,
+    workbooks: Vec<workbook::CompanyWorkbookSource>,
 }
 
 fn invalid(detail: impl Into<String>) -> Refusal {
@@ -279,7 +288,11 @@ pub fn assess(
     {
         if locators.len() >= 128
             || !locators.insert(a.locator.clone())
-            || !document_quantities.insert((a.locator.doc.clone(), a.quantity.clone()))
+            || !document_quantities.insert((
+                a.locator.doc.clone(),
+                a.quantity.clone(),
+                a.period.clone(),
+            ))
         {
             return Err(invalid(
                 "duplicate company locator or more than one hundred twenty-eight readings",
@@ -326,6 +339,8 @@ pub fn assess(
                     label,
                     primary: cited,
                     cross_cites: Vec::new(),
+                    workbook_check: None,
+                    workbook_exclusions: Vec::new(),
                 },
             );
         }
@@ -351,7 +366,33 @@ pub fn assess(
         issuer: profile.issuer.clone(),
         figures,
         documents: documents.into_values().collect(),
+        workbooks: Vec::new(),
     }))
+}
+
+/// Adds source-bound comparisons with original full-year company Mine Stats observations.
+/// Later comparative values remain exclusions; an absent original company population stays optional.
+pub fn assess_with_workbooks(
+    profile: &IssuerProfile,
+    report: Option<&TranscriptionReport>,
+    sources: &[crate::LoadedSource],
+    reads: &[(String, crate::mine_stats::MineStatsRead)],
+    claims: &[crate::key::KeyedCell],
+) -> Result<Option<CompanyFigures>, Refusal> {
+    let Some(mut receipt) = assess(profile, report)? else {
+        return Ok(None);
+    };
+    receipt.workbooks = workbook::attach(profile, sources, reads, claims, &mut receipt.figures)?;
+    if receipt
+        .workbooks
+        .iter()
+        .any(|w| receipt.documents.iter().any(|d| d.file == w.file))
+    {
+        return Err(invalid(
+            "a company document and workbook share one source name",
+        ));
+    }
+    Ok(Some(receipt))
 }
 
 fn decimal(value: Decimal) -> String {
@@ -405,13 +446,21 @@ impl CompanyFigures {
     }
 
     fn body_json(&self) -> String {
-        let sources = self.documents.iter().map(|d| format!("{{\"file\":{},\"sha256\":{},\"kind\":{},\"url\":{},\"url_basis\":{},\"published_at\":{},\"published_at_basis\":{},\"pages\":{},\"bytes\":{}}}",
+        let mut sources = self.documents.iter().map(|d| format!("{{\"file\":{},\"sha256\":{},\"kind\":{},\"url\":{},\"url_basis\":{},\"published_at\":{},\"published_at_basis\":{},\"pages\":{},\"bytes\":{}}}",
             js(&d.file), js(&d.sha256), js(&d.kind), js(&d.url), js(&d.url_basis), js(&d.published_at), js(&d.published_at_basis),
             js(&d.pages.to_string()), js(&d.bytes.to_string()))).collect::<Vec<_>>().join(",");
+        for workbook in &self.workbooks {
+            if !sources.is_empty() {
+                sources.push(',');
+            }
+            sources.push_str(&workbook.to_json());
+        }
         let figures = self.figures.iter().map(|f| {
             let label = &f.label;
             let cross = f.cross_cites.iter().map(citation_json).collect::<Vec<_>>().join(",");
-            format!("{{\"id\":{},\"evidence\":\"quoted\",\"value\":{{\"v\":{},\"at\":{},\"sha256\":{}}},\"token\":{},\"unit\":{},\"qualifier\":{},\"label\":{{\"period\":{},\"window\":{},\"basis\":{},\"metal_coverage\":{},\"denominator\":{},\"ownership_basis\":{},\"currency\":{}}},\"price_deck\":{},\"filed_page\":{},\"cross_cites\":[{cross}]}}",
+            let workbook = f.workbook_check.as_ref().map_or_else(|| "null".into(), CompanyWorkbookCheck::to_json);
+            let exclusions = f.workbook_exclusions.iter().map(CompanyWorkbookExclusion::to_json).collect::<Vec<_>>().join(",");
+            format!("{{\"id\":{},\"evidence\":\"quoted\",\"value\":{{\"v\":{},\"at\":{},\"sha256\":{}}},\"token\":{},\"unit\":{},\"qualifier\":{},\"label\":{{\"period\":{},\"window\":{},\"basis\":{},\"metal_coverage\":{},\"denominator\":{},\"ownership_basis\":{},\"currency\":{}}},\"price_deck\":{},\"filed_page\":{},\"cross_cites\":[{cross}],\"workbook_check\":{workbook},\"workbook_exclusions\":[{exclusions}]}}",
                 js(&f.id), decimal(f.value), js(&f.primary.reading.locator.to_string()), js(&f.primary.reading.doc_sha256),
                 js(&f.token), js(&f.unit), f.qualifier.as_ref().map_or_else(|| "null".into(), |s| js(s)),
                 js(&label.period), js(&label.window), js(&label.basis), js(&label.metal_coverage), js(&label.denominator),

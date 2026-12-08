@@ -1357,6 +1357,20 @@ years: one year uses a period such as `2030FY`; a multi-year window uses `2028-2
 GEO replacement also requires `;price_deck=<the named filed price basis>`; it cannot borrow another
 figure's price deck. Row labels explicitly naming produced ounces cannot support sold-ounce figures.
 
+Annual gold AISC and sold quotations also receive a `workbook_check` when the registered original
+fourth-quarter Mine Stats workbook contains the corresponding full-year **Total Gold** row. The check
+retains its canonical Claim, displayed and stored numbers, unit, release, workbook hash and printed
+company, metric, period and year headers. For AISC, the attributable sold header must come from the same
+row and reporting block. Company ownership stays as printed; no single company ownership fraction is
+invented.
+
+The result is `equal`, `rounding_overlap` or `different`. It compares displayed decimals exactly;
+overlapping closed half-step intervals indicate only a possible rounding explanation. Both assertions
+remain visible when they differ. Later comparative releases appear in `workbook_exclusions` and never
+replace the original annual value. Missing original-year company coverage leaves a standalone quotation;
+ambiguous original counterparts, contradictory labels or altered source bindings refuse. Multiple annual
+periods in one filing are supported without treating their same-named quantities as interchangeable.
+
 ```bash
 fmine assure public --issuer <registered-issuer> --json > assurance.json
 fmine assure public --issuer <registered-issuer> --format markdown > assurance.md

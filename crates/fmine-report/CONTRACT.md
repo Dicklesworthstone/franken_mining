@@ -25,6 +25,9 @@ It performs zero filesystem I/O, zero network I/O, zero clocks, and zero threads
 - DESIGN (BD-330.S1): `assure_markdown` renders the optional checked company quotations with their
   printed tokens and qualifiers, full labels, filed-page hashes, cross-citations and separate digest.
   It retains the reader-agreement and identity-certificate limitations without changing the receipt.
+  Original annual workbook comparisons render their state, displayed value, unit, release, Claim and
+  source hashes, all printed semantic labels and same-block sold-denominator evidence. Excluded comparative
+  releases remain visible; a rounding overlap is not presented as an established rounding convention.
 
 ## 4. Invariants
 - **INV-002 non-authority by type:** `ReportAuthorityFlags` exposes only `const fn` getters returning `false` for `reserve_disclosure_claim`, `execution_authorized`, `geotechnical_signoff`, and `regulatory_compliance_claim`; every rendered Markdown document embeds `NO_CLAIM_BANNER` and the four `false` flags (`test_report_renders_anchors_certificates_g_exec_and_no_claim_banner`).

@@ -2608,7 +2608,13 @@ pub fn run_public_assurance(
         transcriptions.as_ref(),
         &report.mine_stats_claims.claims,
     )?;
-    report.company_figures = figures::assess(profile, transcriptions.as_ref())?;
+    report.company_figures = figures::assess_with_workbooks(
+        profile,
+        transcriptions.as_ref(),
+        &report.sources,
+        &report.mine_stats,
+        &report.mine_stats_claims.claims,
+    )?;
     report.transcriptions = transcriptions;
     citation::validate_report(&report)?;
     Ok(report)

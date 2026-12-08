@@ -12,10 +12,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use fmine_cli::packet;
 use fmine_core::hash::sha256;
 use fmine_io::omf::json::{self, Json};
+use fmine_io::xlsx::{CellValue, MinimalCell, MinimalSheet, Workbook, build_minimal_xlsx};
 use fmine_public::figures::{self, CompanyFigures};
-use fmine_public::sources::{DocumentRow, IssuerProfile, load_issuer_profile, transcriptions_path};
+use fmine_public::sources::{
+    DocumentRow, IssuerProfile, RegisteredSource, SourceKind, load_issuer_profile,
+    transcriptions_path,
+};
 use fmine_public::transcribe::{CheckedDocument, TranscriptionReport};
-use fmine_public::{run_public_assurance, synthetic};
+use fmine_public::{Lane, LoadedSource, PublicAssuranceReport, run_public_assurance, synthetic};
 use fmine_registry::transcriptions::{Accepted, Agreement, Locator, parse_token};
 
 // Exercise the private CLI facade through the same seam as public_report.rs.
@@ -616,6 +620,111 @@ fn company_document_sources_remain_resolvable_inside_report_objects() {
         let findings = fmine_public::citation::uncited(&rendered);
         assert!(findings.is_empty(), "{findings:?}");
     }
+}
+
+#[test]
+fn company_workbook_receipts_cannot_cross_same_issuer_sources_or_changed_labels() {
+    fn report(cost: f64) -> PublicAssuranceReport {
+        let (mut profile, transcriptions) = fixture();
+        let bytes = build_minimal_xlsx(&[MinimalSheet {
+            name: "YTD".into(),
+            hidden: false,
+            cells: vec![
+                (
+                    "A1".into(),
+                    MinimalCell::Text("Summary of Operations".into()),
+                ),
+                (
+                    "A3".into(),
+                    MinimalCell::Text("For the twelve months ended December 31,".into()),
+                ),
+                ("B3".into(), MinimalCell::Number(2030.0)),
+                (
+                    "B4".into(),
+                    MinimalCell::Text("Gold sold (000s ozs attributable share)".into()),
+                ),
+                (
+                    "C4".into(),
+                    MinimalCell::Text("All-in sustaining costs ($/oz)".into()),
+                ),
+                ("A5".into(), MinimalCell::Text("Total Gold".into())),
+                ("B5".into(), MinimalCell::Number(4200.0)),
+                ("C5".into(), MinimalCell::Number(cost)),
+            ],
+        }]);
+        let workbook =
+            Workbook::from_bytes("Company.xlsx", &bytes).expect("invented company workbook");
+        let source = LoadedSource {
+            file_name: "Company.xlsx".into(),
+            kind: SourceKind::MineStats,
+            quarter: "2030Q4".into(),
+            url: "https://example.invalid/Company.xlsx".into(),
+            url_basis: "W1 table".into(),
+            bytes: bytes.len() as u64,
+            census: workbook.cell_census(),
+            workbook,
+        };
+        profile.sources.push(RegisteredSource {
+            file_name: source.file_name.clone(),
+            kind: source.kind,
+            quarter: source.quarter.clone(),
+            url: source.url.clone(),
+            url_basis: source.url_basis.clone(),
+            bytes: source.bytes,
+            sha256_hex: sha256(&bytes).to_hex(),
+            retrieved_utc: None,
+            published_at: None,
+            published_at_basis: None,
+        });
+        let mut report = fmine_public::assess(&profile, Lane::Synthetic, vec![source]);
+        report.company_figures = figures::assess_with_workbooks(
+            &profile,
+            Some(&transcriptions),
+            &report.sources,
+            &report.mine_stats,
+            &report.mine_stats_claims.claims,
+        )
+        .expect("source-bound company receipt");
+        report.transcriptions = Some(transcriptions);
+        let company = report.company_figures.as_ref().expect("company figures");
+        assert_eq!(
+            company
+                .figures()
+                .iter()
+                .filter(|f| f.workbook_check.is_some())
+                .count(),
+            2,
+            "both company rates and sold quantities exercise source membership"
+        );
+        fmine_public::citation::validate_report(&report).expect("valid attached company receipt");
+        report
+    }
+
+    let original = report(2117.0);
+    let different = report(2118.0);
+    assert_eq!(original.issuer, different.issuer);
+    let mut crossed = original.clone();
+    crossed.company_figures = different.company_figures;
+    assert!(
+        fmine_public::citation::report_findings(&crossed)
+            .iter()
+            .any(|finding| finding.kind == "noncanonical_company_workbook_claim")
+    );
+    assert!(fmine_public::citation::validate_report(&crossed).is_err());
+    assert!(assure_report::markdown(&crossed).is_err());
+
+    let mut relabelled = original;
+    relabelled.sources[0].workbook.sheets[0]
+        .cells_by_coord
+        .get_mut(&(4, 2))
+        .expect("sold header")
+        .value = CellValue::Text("Gold produced (000s ozs attributable share)".into());
+    assert!(
+        fmine_public::citation::report_findings(&relabelled)
+            .iter()
+            .any(|finding| finding.kind == "company_workbook_label_mismatch")
+    );
+    assert!(assure_report::markdown(&relabelled).is_err());
 }
 
 #[test]
