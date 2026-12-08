@@ -893,3 +893,62 @@ fn decimal_enclosure_and_nearest_point_hold_over_a_rational_grid() {
         }
     }
 }
+
+#[test]
+fn shrunk_quarterly_ratio_separates_site_volatility_and_falls_back_when_empty() {
+    let rules = rules();
+    let mut inputs = series();
+    // Site 0 steady: ratios [1, 1]; Site 1 volatile: ratios [1/2, 2].
+    inputs[0].history = [100, 100, 100].map(|n| Some(i(n))).to_vec();
+    inputs[0].point = Some(i(100));
+    inputs[1].history = [100, 50, 100].map(|n| Some(i(n))).to_vec();
+    inputs[1].point = Some(i(100));
+
+    let pooled =
+        build_candidate_with_model(&rules, &inputs, 4, CandidateModel::PooledQuarterlyRatio)
+            .unwrap();
+    let shrunk =
+        build_candidate_with_model(&rules, &inputs, 4, CandidateModel::ShrunkQuarterlyRatio)
+            .unwrap();
+    assert_eq!(shrunk.model_id, SHRUNK_MODEL_ID);
+
+    // n_site = 2, k = 4 => w = 2/6 = 1/3, w_pool = 2/3.
+    // Pool ratios sorted: [1/2, 1, 1, 2]; alpha = 0.2 -> lo = 1/2, med = 1, hi = 2.
+    // Site 0 own ratios: [1, 1] -> lo=1, med=1, hi=1 -> shrunk lo = 1/3*1 + 2/3*(1/2) = 2/3, hi = 1/3*1 + 2/3*2 = 5/3.
+    let s0 = &shrunk.exact_rows[0];
+    assert_eq!(s0.lo, r(200, 3));
+    assert_eq!(s0.point, i(100));
+    assert_eq!(s0.hi, r(500, 3));
+    assert_ne!(
+        (s0.lo, s0.hi),
+        (pooled.exact_rows[0].lo, pooled.exact_rows[0].hi),
+        "steady site must get strictly tighter bounds than persistence"
+    );
+
+    // Site 1 own ratios: [1/2, 2] -> matches pool extremes so shrunk stays [50, 5/6*100, 200].
+    let s1 = &shrunk.exact_rows[1];
+    assert_eq!(s1.lo, i(50));
+    assert_eq!(s1.point, r(250, 3));
+    assert_eq!(s1.hi, i(200));
+
+    // Order invariance.
+    inputs.reverse();
+    assert_eq!(
+        build_candidate_with_model(&rules, &inputs, 4, CandidateModel::ShrunkQuarterlyRatio)
+            .unwrap()
+            .csv,
+        shrunk.csv
+    );
+
+    // Sparse site (0 own transitions) receives weight 0 -> exact pooled quantiles.
+    inputs.reverse();
+    inputs[0].history = vec![Some(i(100)), None, Some(i(100))];
+    let sparse_pooled =
+        build_candidate_with_model(&rules, &inputs, 4, CandidateModel::PooledQuarterlyRatio)
+            .unwrap();
+    let sparse_shrunk =
+        build_candidate_with_model(&rules, &inputs, 4, CandidateModel::ShrunkQuarterlyRatio)
+            .unwrap();
+    assert_eq!(sparse_shrunk.exact_rows[0], sparse_pooled.exact_rows[0]);
+    assert!(sparse_shrunk.csv.contains(",true\n"));
+}

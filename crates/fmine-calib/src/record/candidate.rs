@@ -17,6 +17,9 @@ pub const MODEL_ID: &str = "pooled-quarterly-ratio-empirical-v1";
 pub const SEASONAL_MODEL_ID: &str = "seasonal-quarterly-ratio-empirical-v1";
 pub const CHANGE_MODEL_ID: &str = "pooled-quarterly-change-empirical-v1";
 pub const SEASONAL_CHANGE_MODEL_ID: &str = "seasonal-quarterly-change-empirical-v1";
+pub const SHRUNK_MODEL_ID: &str = "shrunk-quarterly-ratio-empirical-v1";
+/// Fixed prior pseudo-count `k = 4` for exact rational shrinkage `w = n_site / (n_site + k)`.
+pub const SHRUNK_PRIOR_PSEUDOCOUNT: i128 = 4;
 pub const MAX_DECIMAL_PLACES: u32 = 12;
 const MAX_SERIES: usize = 4_096;
 const MAX_HISTORY_VALUES: usize = 65_536;
@@ -28,6 +31,8 @@ pub enum CandidateModel {
     SeasonalQuarterlyRatio,
     PooledQuarterlyChange,
     SeasonalQuarterlyChange,
+    /// Exact rational empirical-Bayes shrinkage blending per-site and pooled ratio quantiles (`bd-ichd`).
+    ShrunkQuarterlyRatio,
 }
 
 impl CandidateModel {
@@ -38,6 +43,7 @@ impl CandidateModel {
             Self::SeasonalQuarterlyRatio => SEASONAL_MODEL_ID,
             Self::PooledQuarterlyChange => CHANGE_MODEL_ID,
             Self::SeasonalQuarterlyChange => SEASONAL_CHANGE_MODEL_ID,
+            Self::ShrunkQuarterlyRatio => SHRUNK_MODEL_ID,
         }
     }
 
@@ -54,6 +60,11 @@ impl CandidateModel {
             self,
             Self::SeasonalQuarterlyRatio | Self::SeasonalQuarterlyChange
         )
+    }
+
+    #[must_use]
+    pub const fn is_shrunk(self) -> bool {
+        matches!(self, Self::ShrunkQuarterlyRatio)
     }
 }
 
@@ -294,6 +305,7 @@ pub fn build_candidate_with_model(
         ));
     }
     let mut pools = Vec::with_capacity(rules.targets.len());
+    let mut site_ratios: BTreeMap<(String, String), Vec<Rat>> = BTreeMap::new();
     for target in &rules.targets {
         if model.is_additive() && TargetMetric::from_target(target).is_none() {
             return Err(invalid(format!(
@@ -347,7 +359,14 @@ pub fn build_candidate_with_model(
                                 .iter()
                                 .all(|value| value.is_some_and(|v| v.signum() > 0)) =>
                     {
-                        changes.push(exact(b.checked_div(a))?);
+                        let r = exact(b.checked_div(a))?;
+                        changes.push(r);
+                        if model.is_shrunk() {
+                            site_ratios
+                                .entry(((*site).to_string(), target.id.clone()))
+                                .or_default()
+                                .push(r);
+                        }
                     }
                     (before, after) => excluded_pairs.push(ExcludedPair {
                         site: (*site).to_string(),
@@ -417,10 +436,24 @@ pub fn build_candidate_with_model(
                 .get(&(*site, pool.target.as_str()))
                 .and_then(|s| s.point)
                 .ok_or_else(|| invalid("missing point observation after validation"))?;
-            let (lower, upper) = if pool.kind == ChangeKind::Ratio && point.signum() < 0 {
-                (pool.upper_change, pool.lower_change)
+            let (raw_lo, raw_med, raw_hi) = if model.is_shrunk() {
+                let own = site_ratios
+                    .get(&((*site).to_string(), pool.target.clone()))
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                shrink_ratio_quantiles(
+                    own,
+                    (pool.lower_change, pool.median_change, pool.upper_change),
+                    rules.alpha,
+                    rules.estimator,
+                )?
             } else {
-                (pool.lower_change, pool.upper_change)
+                (pool.lower_change, pool.median_change, pool.upper_change)
+            };
+            let (lower, upper) = if pool.kind == ChangeKind::Ratio && point.signum() < 0 {
+                (raw_hi, raw_lo)
+            } else {
+                (raw_lo, raw_hi)
             };
             let predict = |change| {
                 exact(match pool.kind {
@@ -431,7 +464,7 @@ pub fn build_candidate_with_model(
             let row = ForecastRow {
                 site: (*site).to_string(),
                 target: pool.target.clone(),
-                point: predict(pool.median_change)?,
+                point: predict(raw_med)?,
                 lo: predict(lower)?,
                 hi: predict(upper)?,
             };
@@ -474,6 +507,35 @@ pub fn build_candidate_with_model(
             .map(|s| s.name.clone())
             .collect(),
     })
+}
+
+fn shrink_ratio_quantiles(
+    own: &[Rat],
+    pooled: (Rat, Rat, Rat),
+    alpha: Rat,
+    estimator: Estimator,
+) -> Result<(Rat, Rat, Rat), RecordError> {
+    if own.is_empty() {
+        return Ok(pooled);
+    }
+    let (s_lo, s_hi) = ratio_quantiles(own, alpha, estimator)?;
+    let s_med = quantile(own, exact(Rat::new(1, 2))?, estimator)?;
+    let n = i128::try_from(own.len()).map_err(|_| RecordError::Overflow)?;
+    let denom = n
+        .checked_add(SHRUNK_PRIOR_PSEUDOCOUNT)
+        .ok_or(RecordError::Overflow)?;
+    let w = exact(Rat::new(n, denom))?;
+    let w_pool = exact(Rat::new(SHRUNK_PRIOR_PSEUDOCOUNT, denom))?;
+    let blend = |site_q: Rat, pool_q: Rat| {
+        let a = exact(w.checked_mul(site_q))?;
+        let b = exact(w_pool.checked_mul(pool_q))?;
+        exact(a.checked_add(b))
+    };
+    Ok((
+        blend(s_lo, pooled.0)?,
+        blend(s_med, pooled.1)?,
+        blend(s_hi, pooled.2)?,
+    ))
 }
 
 #[derive(Clone, Copy)]

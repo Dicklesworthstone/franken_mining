@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use fmine_calib::record::candidate::{
     CHANGE_MODEL_ID, CandidateModel, CandidatePool, ChangeKind, ExcludedPair, MODEL_ID,
-    SEASONAL_CHANGE_MODEL_ID, SEASONAL_MODEL_ID,
+    SEASONAL_CHANGE_MODEL_ID, SEASONAL_MODEL_ID, SHRUNK_MODEL_ID,
 };
 use fmine_calib::record::{ForecastRow, Outcome, Rat, Target, format_utc, parse_hex32, parse_utc};
 use fmine_core::hash::Digest32;
@@ -18,9 +18,10 @@ use fmine_registry::sources::retrieval_upper;
 
 use crate::{Envelope, NextAction, OutputFormat, json_string as js};
 
-pub const USAGE: &str = "forecast record build --rules <rules.toml> --model pooled-quarterly-ratio-empirical-v1|seasonal-quarterly-ratio-empirical-v1|pooled-quarterly-change-empirical-v1|seasonal-quarterly-change-empirical-v1 --as-of YYYY-MM-DDTHH:MM:SSZ [--decimal-places 6] [--expect-receipt <digest>]";
+pub const USAGE: &str = "forecast record build --rules <rules.toml> --model pooled-quarterly-ratio-empirical-v1|seasonal-quarterly-ratio-empirical-v1|pooled-quarterly-change-empirical-v1|seasonal-quarterly-change-empirical-v1|shrunk-quarterly-ratio-empirical-v1 --as-of YYYY-MM-DDTHH:MM:SSZ [--decimal-places 6] [--expect-receipt <digest>]";
 pub const ROBOT_DOCS_JSON: &str = concat!(
-    r#"{"schema":"fmine.forecast-record-candidate.v1","additive_schema":"fmine.forecast-record-candidate.v2","model":"pooled-quarterly-ratio-empirical-v1","models":["pooled-quarterly-ratio-empirical-v1","seasonal-quarterly-ratio-empirical-v1","pooled-quarterly-change-empirical-v1","seasonal-quarterly-change-empirical-v1"],"#,
+    r#"{"schema":"fmine.forecast-record-candidate.v1","additive_schema":"fmine.forecast-record-candidate.v2","model":"pooled-quarterly-ratio-empirical-v1","models":["pooled-quarterly-ratio-empirical-v1","seasonal-quarterly-ratio-empirical-v1","pooled-quarterly-change-empirical-v1","seasonal-quarterly-change-empirical-v1","shrunk-quarterly-ratio-empirical-v1"],"#,
+    r#""shrunk":"Exact rational site-to-pool quantile shrinkage (w = n_site / (n_site + 4)) blending each site's own empirical ratio quantiles with the cross-site pooled quantiles; sites with zero own transitions receive w = 0 (pooled). Uncalibrated; distinct from persistence whenever site ratios differ from the cross-site pool.","#,
     r#""expect_receipt":"Optionally supply --expect-receipt with the 64 lowercase hex digits from a previous unsigned build. Replays the model and original sources and refuses FMINE-REF-505 on mismatch. Issuance and timestamping are separate.","#,
     r#""seasonal":"Explicit seasonal models select equal-horizon windows whose destination calendar quarter matches the scored quarter, across all frozen live sites and years. All original sources remain required; other-season transitions retain both endpoints in off_season_pairs. Missing or inadmissible in-season windows remain in excluded_pairs. Empty seasonal pools refuse without fallback. Model identity is receipt-bound; the registered all-season ratio persistence comparator is unchanged. This is an uncalibrated modeling assumption, not evidence of seasonality or forecasting skill.","#,
     r#""additive":"Explicit change models pool exact after-before differences separately for each target. Signed or zero cost/capex histories remain admissible; production histories must be nonnegative. Point and interval are latest + Q(1/2) and latest + [Q(alpha/2),Q(1-alpha/2)] in the target's unit. Negative production bounds refuse before decimal rounding; nothing is clamped. Zero cost/capital points can therefore retain nonzero predictive width. Pooling absolute changes across sites assumes transferable changes, not relative growth or estimated site effects. Additive reports use v2 schemas, changes/change_count/lower_change/median_change/upper_change and an explicit change_unit; ratio v1 output, frozen rules, CSV and comparator semantics remain unchanged.","#,
@@ -42,6 +43,9 @@ const SYNTHETIC_SEASONAL_NO_CLAIM: &str = "Synthetic, uncalibrated seasonal draf
 const CHANGE_NO_CLAIM: &str = "Uncalibrated additive-change draft under an explicitly selected empirical model. Pooling absolute adjacent-quarter changes across sites assumes transferable changes in the target's unit; it does not establish exchangeability, seasonality, stable future outcomes, calibrated coverage or forecasting skill. The registered all-season ratio persistence comparator is unchanged; decimal export may widen candidate bounds. This does not issue or time-prove a forecast or supply an author attestation. From registered public evidence; no affiliation implied.";
 const SYNTHETIC_CHANGE_NO_CLAIM: &str = "Synthetic, uncalibrated additive-change draft from invented source workbooks. It demonstrates absolute adjacent-quarter changes in the target's unit, not an actual issuer forecast. Pooling across sites and any seasonal selection are declared assumptions, with no calibrated coverage or forecasting-skill claim. The registered all-season ratio persistence comparator is unchanged; decimal export may widen candidate bounds. This does not issue or time-prove a forecast or supply an author attestation.";
 
+const SHRUNK_NO_CLAIM: &str = "Uncalibrated site-shrunk empirical ratio draft (exact rational weight w = n_site / (n_site + 4) toward the cross-site pool). Does not establish calibrated coverage, stationarity, or superior forecasting skill over persistence. The registered all-season persistence comparator is unchanged. From registered public evidence; no affiliation implied.";
+const SYNTHETIC_SHRUNK_NO_CLAIM: &str = "Synthetic, uncalibrated site-shrunk empirical ratio draft from invented source workbooks (w = n_site / (n_site + 4)). Demonstrates exact rational quantile shrinkage and does not describe an actual issuer or establish forecasting skill.";
+
 fn no_claim(report: &PublicCandidate) -> &'static str {
     if report.rules.target_quarter.is_some() {
         return "Uncalibrated pre-quarter draft. Equal-horizon historical changes are model inputs. Output retains the declared evidence lane and requires separate author review and a timestamped record.";
@@ -54,6 +58,12 @@ fn no_claim(report: &PublicCandidate) -> &'static str {
             SYNTHETIC_CHANGE_NO_CLAIM
         } else {
             CHANGE_NO_CLAIM
+        }
+    } else if report.candidate.model_id == SHRUNK_MODEL_ID {
+        if report.synthetic {
+            SYNTHETIC_SHRUNK_NO_CLAIM
+        } else {
+            SHRUNK_NO_CLAIM
         }
     } else if report.candidate.model_id == SEASONAL_MODEL_ID {
         if report.synthetic {
@@ -155,8 +165,9 @@ pub(super) fn parse_model(flag: &str, value: &str) -> Result<CandidateModel, Str
         SEASONAL_MODEL_ID => Ok(CandidateModel::SeasonalQuarterlyRatio),
         CHANGE_MODEL_ID => Ok(CandidateModel::PooledQuarterlyChange),
         SEASONAL_CHANGE_MODEL_ID => Ok(CandidateModel::SeasonalQuarterlyChange),
+        SHRUNK_MODEL_ID => Ok(CandidateModel::ShrunkQuarterlyRatio),
         _ => Err(format!(
-            "{flag} requires {MODEL_ID}|{SEASONAL_MODEL_ID}|{CHANGE_MODEL_ID}|{SEASONAL_CHANGE_MODEL_ID}"
+            "{flag} requires {MODEL_ID}|{SEASONAL_MODEL_ID}|{CHANGE_MODEL_ID}|{SEASONAL_CHANGE_MODEL_ID}|{SHRUNK_MODEL_ID}"
         )),
     }
 }

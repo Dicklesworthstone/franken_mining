@@ -15,6 +15,7 @@ const MODEL: &str = "pooled-quarterly-ratio-empirical-v1";
 const SEASONAL_MODEL: &str = "seasonal-quarterly-ratio-empirical-v1";
 const CHANGE_MODEL: &str = "pooled-quarterly-change-empirical-v1";
 const SEASONAL_CHANGE_MODEL: &str = "seasonal-quarterly-change-empirical-v1";
+const SHRUNK_MODEL: &str = "shrunk-quarterly-ratio-empirical-v1";
 const CUT: &str = "2030-10-03T00:00:00Z";
 static SERIAL: AtomicUsize = AtomicUsize::new(0);
 
@@ -247,7 +248,10 @@ fn cli_exports_manifest_inputs_with_actual_retrieval_bounds() {
     let args = fixture.args();
     let (exit, undated, _) = invoke(&args);
     assert_eq!(exit, 0);
-    assert_eq!(undated.get("payload").unwrap().get("manifest_inputs_toml"), Some(&Json::Null));
+    assert_eq!(
+        undated.get("payload").unwrap().get("manifest_inputs_toml"),
+        Some(&Json::Null)
+    );
 
     let path = fixture.root.join("registries/sources/synthetic.toml");
     let mut registry = std::fs::read_to_string(&path).unwrap();
@@ -265,7 +269,10 @@ fn cli_exports_manifest_inputs_with_actual_retrieval_bounds() {
             std::fs::write(&path, &registry).unwrap();
             let (exit, partial, _) = invoke(&args);
             assert_eq!(exit, 0);
-            assert_eq!(at(&partial, &["payload", "manifest_inputs_toml"]), &Json::Null);
+            assert_eq!(
+                at(&partial, &["payload", "manifest_inputs_toml"]),
+                &Json::Null
+            );
         }
     }
     std::fs::write(path, registry).unwrap();
@@ -286,7 +293,10 @@ fn cli_exports_manifest_inputs_with_actual_retrieval_bounds() {
     for ((input, source), date) in manifest.inputs.iter().zip(sources).zip(dates) {
         assert_eq!(Some(input.doc_id.as_str()), at(source, &["file"]).as_str());
         assert_eq!(Some(input.url.as_str()), at(source, &["url"]).as_str());
-        assert_eq!(i64::try_from(input.bytes).ok(), at(source, &["bytes"]).i64());
+        assert_eq!(
+            i64::try_from(input.bytes).ok(),
+            at(source, &["bytes"]).i64()
+        );
         let workbook = std::fs::read(fixture.root.join("invented").join(&input.doc_id)).unwrap();
         assert_eq!(sha256(&workbook).0, input.sha256);
         assert_eq!(Some(input.publication_day), parse_date(date));
@@ -310,11 +320,17 @@ fn prepared_record_fixture() -> Fixture {
     for target in ["production", "unit_cost"] {
         writeln!(rules, "\n[[baseline]]\nid = \"issuer_guidance\"\ntarget = \"{target}\"\nrule = \"declared matching issuer range\"\nsource = \"synthetic guidance\"").unwrap();
     }
-    let fixture = Fixture::with_metrics(&rules,
-        "Gold produced (000s oz, 100%)", "All-in sustaining costs ($/oz)");
+    let fixture = Fixture::with_metrics(
+        &rules,
+        "Gold produced (000s oz, 100%)",
+        "All-in sustaining costs ($/oz)",
+    );
     let registry_path = fixture.root.join("registries/sources/synthetic.toml");
     let mut registry = std::fs::read_to_string(&registry_path).unwrap();
-    for (index, day) in ["2030-05-01", "2030-08-01", "2030-10-02"].iter().enumerate() {
+    for (index, day) in ["2030-05-01", "2030-08-01", "2030-10-02"]
+        .iter()
+        .enumerate()
+    {
         let path = format!("path = \"Invented_Q{}.xlsx\"\n", index + 1);
         registry = registry.replacen(&path, &format!(
             "{path}published_at = \"{day}\"\npublished_at_basis = \"FACT: synthetic release day\"\n"
@@ -329,18 +345,36 @@ fn prepared_record_fixture() -> Fixture {
     let dir = fixture.root.join("record");
     std::fs::create_dir(&dir).unwrap();
     std::fs::write(dir.join("rules.toml"), rules).unwrap();
-    std::fs::write(dir.join("forecasts.csv"), at(candidate, &["forecasts_csv"]).as_str().unwrap()).unwrap();
-    std::fs::write(dir.join("manifest.toml"), format!(
-        "record_id = \"invented-cli-record\"\nauthor_role = \"synthetic-test-author\"\n\
+    std::fs::write(
+        dir.join("forecasts.csv"),
+        at(candidate, &["forecasts_csv"]).as_str().unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("manifest.toml"),
+        format!(
+            "record_id = \"invented-cli-record\"\nauthor_role = \"synthetic-test-author\"\n\
          information_cutoff_utc = \"{CUT}\"\nlabel = \"nowcast\"\ncontact = \"pre-contact\"\n\
          attestation = \"{ATTESTATION}\"\nrules_sha256 = \"{digest}\"\n{rows}"
-    )).unwrap();
+        ),
+    )
+    .unwrap();
     fixture
 }
 
 fn record_check_args(fixture: &Fixture) -> Vec<String> {
-    ["forecast", "record", "check", "--record", "record", "--workspace"]
-        .into_iter().map(str::to_string).chain([fixture.root.to_str().unwrap().to_string()]).collect()
+    [
+        "forecast",
+        "record",
+        "check",
+        "--record",
+        "record",
+        "--workspace",
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .chain([fixture.root.to_str().unwrap().to_string()])
+    .collect()
 }
 
 fn record_replay_args(fixture: &Fixture) -> Vec<String> {
@@ -371,7 +405,12 @@ fn cli_record_check_replays_the_exact_candidate_bundle() {
         at(replay, &["receipt_digest"]),
         at(&built, &["payload", "receipt_digest"]),
     );
-    for flag in ["baseline_values_checked", "outcomes_read", "issued", "gate_eligible"] {
+    for flag in [
+        "baseline_values_checked",
+        "outcomes_read",
+        "issued",
+        "gate_eligible",
+    ] {
         assert_eq!(at(payload, &[flag]).as_bool(), Some(false));
     }
     assert_eq!(
@@ -385,7 +424,10 @@ fn cli_record_check_replays_the_exact_candidate_bundle() {
     let rendered = String::from_utf8(rendered.stdout).unwrap();
     assert!(rendered.contains("Candidate replay") && rendered.contains(MODEL));
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3);
-    assert_eq!(paths.map(|path| std::fs::read(dir.join(path)).unwrap()), before);
+    assert_eq!(
+        paths.map(|path| std::fs::read(dir.join(path)).unwrap()),
+        before
+    );
 
     let original = std::str::from_utf8(&before[1]).unwrap();
     let mut pieces = original.split("[[input]]");
@@ -409,7 +451,11 @@ fn cli_record_preflight_requires_the_reviewed_candidate_receipt_when_pinned() {
     let replay = record_replay_args(&fixture);
     let (exit, original, bytes) = invoke(&replay);
     assert_eq!(exit, 0, "{bytes}");
-    let pinned = [replay.clone(), vec!["--expect-receipt".into(), receipt.into()]].concat();
+    let pinned = [
+        replay.clone(),
+        vec!["--expect-receipt".into(), receipt.into()],
+    ]
+    .concat();
     let (exit, _, checked) = invoke(&pinned);
     assert_eq!(exit, 0, "{checked}");
     assert_eq!(checked, bytes);
@@ -421,7 +467,10 @@ fn cli_record_preflight_requires_the_reviewed_candidate_receipt_when_pinned() {
     let (exit, changed, text) = invoke(&replay);
     assert_eq!(exit, 0, "{text}");
     for key in ["record_sha256", "inputs"] {
-        assert_eq!(at(&changed, &["payload", key]), at(&original, &["payload", key]));
+        assert_eq!(
+            at(&changed, &["payload", key]),
+            at(&original, &["payload", key])
+        );
     }
     let actual = at(&changed, &["payload", "candidate_replay", "receipt_digest"])
         .as_str()
@@ -430,13 +479,24 @@ fn cli_record_preflight_requires_the_reviewed_candidate_receipt_when_pinned() {
     let (exit, refused, text) = invoke(&pinned);
     assert_eq!(exit, 8, "{text}");
     assert_eq!(at(&refused, &["payload"]), &Json::Null);
-    assert_eq!(at(&refused, &["refusal", "code"]).as_str(), Some("FMINE-REF-505"));
+    assert_eq!(
+        at(&refused, &["refusal", "code"]).as_str(),
+        Some("FMINE-REF-505")
+    );
     let what = at(&refused, &["refusal", "what"]).as_str().unwrap();
     assert!(what.contains(receipt) && what.contains(actual));
 
     for (args, value, error) in [
-        (replay, "bad-digest", "--expect-receipt requires 64 lowercase hexadecimal digits"),
-        (record_check_args(&fixture), receipt, "--expect-receipt requires --replay-model"),
+        (
+            replay,
+            "bad-digest",
+            "--expect-receipt requires 64 lowercase hexadecimal digits",
+        ),
+        (
+            record_check_args(&fixture),
+            receipt,
+            "--expect-receipt requires --replay-model",
+        ),
     ] {
         let (exit, invalid, text) =
             invoke(&[args, vec!["--expect-receipt".into(), value.into()]].concat());
@@ -451,7 +511,10 @@ fn cli_record_replay_refuses_a_different_csv_missing_input_or_retrieval_declarat
         ("csv", "forecasts.csv"),
         ("missing", "Invented_Q1.xlsx"),
         ("retrieval", "Invented_Q1.xlsx"),
-        ("cutoff", "was not available by the explicit information cut"),
+        (
+            "cutoff",
+            "was not available by the explicit information cut",
+        ),
     ] {
         let fixture = prepared_record_fixture();
         let dir = fixture.root.join("record");
@@ -479,21 +542,35 @@ fn cli_record_replay_refuses_a_different_csv_missing_input_or_retrieval_declarat
             "retrieval" => std::fs::write(
                 path,
                 manifest.replacen("2030-10-02T10:01:00Z", "2030-10-02T10:02:00Z", 1),
-            ).unwrap(),
-            "cutoff" => std::fs::write(path, manifest.replace(CUT, "2030-10-02T12:00:00Z")).unwrap(),
+            )
+            .unwrap(),
+            "cutoff" => {
+                std::fs::write(path, manifest.replace(CUT, "2030-10-02T12:00:00Z")).unwrap()
+            }
             _ => unreachable!(),
         }
         let (legacy_exit, _, legacy_text) = invoke(&record_check_args(&fixture));
         assert_eq!(legacy_exit, 0, "{change}: {legacy_text}");
         let (exit, refusal, text) = invoke(&record_replay_args(&fixture));
-        assert_eq!(exit, if change == "cutoff" { 3 } else { 8 }, "{change}: {text}");
+        assert_eq!(
+            exit,
+            if change == "cutoff" { 3 } else { 8 },
+            "{change}: {text}"
+        );
         assert_eq!(at(&refusal, &["payload"]), &Json::Null);
         assert_eq!(
             at(&refusal, &["refusal", "code"]).as_str(),
-            Some(if change == "cutoff" { "FMINE-REF-108" } else { "FMINE-REF-505" }),
+            Some(if change == "cutoff" {
+                "FMINE-REF-108"
+            } else {
+                "FMINE-REF-505"
+            }),
         );
         assert!(
-            at(&refusal, &["refusal", "what"]).as_str().unwrap().contains(expected),
+            at(&refusal, &["refusal", "what"])
+                .as_str()
+                .unwrap()
+                .contains(expected),
             "{change}: {text}",
         );
     }
@@ -505,7 +582,9 @@ fn replace_record_rules(fixture: &Fixture, rules: &str) {
     let old = fmine_calib::record::rules_digest(&std::fs::read(&path).unwrap()).to_hex();
     let new = fmine_calib::record::rules_digest(rules.as_bytes()).to_hex();
     let manifest_path = dir.join("manifest.toml");
-    let manifest = std::fs::read_to_string(&manifest_path).unwrap().replace(&old, &new);
+    let manifest = std::fs::read_to_string(&manifest_path)
+        .unwrap()
+        .replace(&old, &new);
     std::fs::write(path, rules).unwrap();
     std::fs::write(manifest_path, manifest).unwrap();
 }
@@ -521,51 +600,98 @@ fn cli_checks_exported_record_inputs_without_proofs_outcomes_or_writes() {
     assert_eq!(exit, 0, "{text}");
     assert_eq!(invoke(&args).2, text, "preflight is deterministic");
     let report = at(&checked, &["payload"]);
-    for (key, expected) in [("schema", "fmine.forecast-record-check.v1"), ("status", "inputs_valid"),
-        ("lane", "synthetic"), ("outcome_quarter", "2030Q4"), ("timestamp_verification", "not_performed"),
-        ("author_attestation", ATTESTATION)] {
+    for (key, expected) in [
+        ("schema", "fmine.forecast-record-check.v1"),
+        ("status", "inputs_valid"),
+        ("lane", "synthetic"),
+        ("outcome_quarter", "2030Q4"),
+        ("timestamp_verification", "not_performed"),
+        ("author_attestation", ATTESTATION),
+    ] {
         assert_eq!(at(report, &[key]).as_str(), Some(expected));
     }
     assert_eq!(at(report, &["n_forecasts"]).i64(), Some(4));
     assert_eq!(at(report, &["n_live_sites"]).i64(), Some(2));
     assert_eq!(at(report, &["n_targets"]).i64(), Some(2));
-    assert_eq!(at(report, &["not_published_sites"]).as_array().unwrap()[0].as_str(), Some("Retired Site"));
+    assert_eq!(
+        at(report, &["not_published_sites"]).as_array().unwrap()[0].as_str(),
+        Some("Retired Site")
+    );
     assert_eq!(at(report, &["inputs"]).as_array().unwrap().len(), 3);
     for source in at(report, &["inputs"]).as_array().unwrap() {
         assert_eq!(at(source, &["bytes_verified"]).as_bool(), Some(true));
     }
-    for field in ["model_reproduced", "baseline_values_checked", "outcomes_read", "issued",
-        "stored_rules_digest_checked", "stored_record_digest_checked", "gate_eligible"] {
+    for field in [
+        "model_reproduced",
+        "baseline_values_checked",
+        "outcomes_read",
+        "issued",
+        "stored_rules_digest_checked",
+        "stored_record_digest_checked",
+        "gate_eligible",
+    ] {
         assert_eq!(at(report, &[field]).as_bool(), Some(false));
     }
     let rules_digest = fmine_calib::record::rules_digest(&before[0]).to_hex();
     let record_digest = fmine_calib::record::record_digest(&before[1], &before[2]).to_hex();
-    assert_eq!(at(report, &["rules_sha256"]).as_str(), Some(rules_digest.as_str()));
-    assert_eq!(at(report, &["record_sha256"]).as_str(), Some(record_digest.as_str()));
+    assert_eq!(
+        at(report, &["rules_sha256"]).as_str(),
+        Some(rules_digest.as_str())
+    );
+    assert_eq!(
+        at(report, &["record_sha256"]).as_str(),
+        Some(record_digest.as_str())
+    );
     let markdown = output(&[args.clone(), vec!["--format".into(), "markdown".into()]].concat());
     assert!(markdown.status.success());
     let markdown = String::from_utf8(markdown.stdout).unwrap();
     assert!(markdown.contains(&record_digest) && markdown.contains("No future outcome files"));
-    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3, "check creates no hashes or receipts");
-    assert_eq!(paths.map(|path| std::fs::read(dir.join(path)).unwrap()), before);
+    assert_eq!(
+        std::fs::read_dir(&dir).unwrap().count(),
+        3,
+        "check creates no hashes or receipts"
+    );
+    assert_eq!(
+        paths.map(|path| std::fs::read(dir.join(path)).unwrap()),
+        before
+    );
     std::fs::write(dir.join("rules.sha256"), format!("{rules_digest}\n")).unwrap();
     std::fs::write(dir.join("record.sha256"), format!("{record_digest}\n")).unwrap();
     let (exit, checked, text) = invoke(&args);
     assert_eq!(exit, 0, "{text}");
-    assert_eq!(at(&checked, &["payload", "stored_record_digest_checked"]).as_bool(), Some(true));
+    assert_eq!(
+        at(&checked, &["payload", "stored_record_digest_checked"]).as_bool(),
+        Some(true)
+    );
     std::fs::write(dir.join("record.sha256"), format!("{}\n", "0".repeat(64))).unwrap();
     let (exit, refused, _) = invoke(&args);
     assert_eq!(exit, 8);
-    assert_eq!(at(&refused, &["refusal", "code"]).as_str(), Some("FMINE-REF-505"));
-    assert_eq!(std::fs::read_to_string(dir.join("record.sha256")).unwrap(), format!("{}\n", "0".repeat(64)));
+    assert_eq!(
+        at(&refused, &["refusal", "code"]).as_str(),
+        Some("FMINE-REF-505")
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("record.sha256")).unwrap(),
+        format!("{}\n", "0".repeat(64))
+    );
     let (exit, docs, _) = invoke(&["robot-docs".into()]);
     assert_eq!(exit, 0);
-    assert_eq!(at(&docs, &["payload", "forecast_record_check", "schema"]).as_str(), Some("fmine.forecast-record-check.v1"));
+    assert_eq!(
+        at(&docs, &["payload", "forecast_record_check", "schema"]).as_str(),
+        Some("fmine.forecast-record-check.v1")
+    );
 }
 
 #[test]
 fn cli_record_check_refuses_changed_unknown_or_unreadable_declared_sources() {
-    for change in ["bytes", "missing", "unknown", "url", "publication", "retrieval"] {
+    for change in [
+        "bytes",
+        "missing",
+        "unknown",
+        "url",
+        "publication",
+        "retrieval",
+    ] {
         let fixture = prepared_record_fixture();
         let source = fixture.root.join("invented/Invented_Q1.xlsx");
         let manifest_path = fixture.root.join("record/manifest.toml");
@@ -577,18 +703,41 @@ fn cli_record_check_refuses_changed_unknown_or_unreadable_declared_sources() {
                 std::fs::write(&source, bytes).unwrap();
             }
             "missing" => std::fs::rename(&source, source.with_extension("unavailable")).unwrap(),
-            "unknown" => std::fs::write(&manifest_path, manifest.replace("Invented_Q1.xlsx", "Unregistered.xlsx")).unwrap(),
-            "url" => std::fs::write(&manifest_path, manifest.replace("https://example.invalid/", "https://changed.invalid/")).unwrap(),
-            "publication" => std::fs::write(&manifest_path, manifest.replace("2030-05-01", "2030-05-02")).unwrap(),
-            "retrieval" => std::fs::write(&manifest_path, manifest.replacen("2030-10-02T10:01:00Z", "2030-04-30T23:59:59Z", 1)).unwrap(),
+            "unknown" => std::fs::write(
+                &manifest_path,
+                manifest.replace("Invented_Q1.xlsx", "Unregistered.xlsx"),
+            )
+            .unwrap(),
+            "url" => std::fs::write(
+                &manifest_path,
+                manifest.replace("https://example.invalid/", "https://changed.invalid/"),
+            )
+            .unwrap(),
+            "publication" => {
+                std::fs::write(&manifest_path, manifest.replace("2030-05-01", "2030-05-02"))
+                    .unwrap()
+            }
+            "retrieval" => std::fs::write(
+                &manifest_path,
+                manifest.replacen("2030-10-02T10:01:00Z", "2030-04-30T23:59:59Z", 1),
+            )
+            .unwrap(),
             _ => unreachable!(),
         }
         let (exit, refused, text) = invoke(&record_check_args(&fixture));
         assert_ne!(exit, 0, "{change}: {text}");
         assert_eq!(at(&refused, &["payload"]), &Json::Null);
-        assert!(at(&refused, &["refusal", "what"]).as_str().unwrap().contains(
-            if change == "unknown" { "Unregistered.xlsx" } else { "Invented_Q1.xlsx" }
-        ), "{change}: {text}");
+        assert!(
+            at(&refused, &["refusal", "what"])
+                .as_str()
+                .unwrap()
+                .contains(if change == "unknown" {
+                    "Unregistered.xlsx"
+                } else {
+                    "Invented_Q1.xlsx"
+                }),
+            "{change}: {text}"
+        );
     }
 }
 
@@ -603,10 +752,22 @@ fn cli_record_check_preserves_declared_same_day_retrieval_without_inventing_time
     let (exit, checked, text) = invoke(&record_check_args(&fixture));
     assert_eq!(exit, 0, "{text}");
     let input = &at(&checked, &["payload", "inputs"]).as_array().unwrap()[2];
-    assert_eq!(at(input, &["registered_publication_date"]).as_str(), Some("2030-10-02"));
-    assert_eq!(at(input, &["declared_retrieved_utc"]).as_str(), Some("2030-10-02T10:01:00Z"));
-    assert_eq!(at(input, &["availability_basis"]).as_str(), Some("frozen_manifest_retrieval_declaration"));
-    assert_eq!(at(&checked, &["payload", "timestamp_verification"]).as_str(), Some("not_performed"));
+    assert_eq!(
+        at(input, &["registered_publication_date"]).as_str(),
+        Some("2030-10-02")
+    );
+    assert_eq!(
+        at(input, &["declared_retrieved_utc"]).as_str(),
+        Some("2030-10-02T10:01:00Z")
+    );
+    assert_eq!(
+        at(input, &["availability_basis"]).as_str(),
+        Some("frozen_manifest_retrieval_declaration")
+    );
+    assert_eq!(
+        at(&checked, &["payload", "timestamp_verification"]).as_str(),
+        Some("not_performed")
+    );
     std::fs::write(&path, manifest.replace(CUT, "2030-10-02T09:00:00Z")).unwrap();
     let (exit, refused, text) = invoke(&record_check_args(&fixture));
     assert_ne!(exit, 0, "{text}");
@@ -621,19 +782,27 @@ fn cli_record_check_keeps_population_attestation_and_both_baselines_mandatory() 
         match change {
             "population" => {
                 let path = dir.join("forecasts.csv");
-                let csv = std::fs::read_to_string(&path).unwrap().lines()
+                let csv = std::fs::read_to_string(&path)
+                    .unwrap()
+                    .lines()
                     .filter(|line| !line.starts_with("Site A,production,"))
-                    .map(|line| format!("{line}\n")).collect::<String>();
+                    .map(|line| format!("{line}\n"))
+                    .collect::<String>();
                 std::fs::write(path, csv).unwrap();
             }
             "attestation" => {
                 let path = dir.join("manifest.toml");
-                let manifest = std::fs::read_to_string(&path).unwrap().replace(ATTESTATION, "not supplied");
+                let manifest = std::fs::read_to_string(&path)
+                    .unwrap()
+                    .replace(ATTESTATION, "not supplied");
                 std::fs::write(path, manifest).unwrap();
             }
             "baseline" => {
                 let text = std::fs::read_to_string(dir.join("rules.toml")).unwrap();
-                let text = text.split("\n[[baseline]]\nid = \"issuer_guidance\"").next().unwrap();
+                let text = text
+                    .split("\n[[baseline]]\nid = \"issuer_guidance\"")
+                    .next()
+                    .unwrap();
                 replace_record_rules(&fixture, text);
             }
             _ => unreachable!(),
@@ -655,16 +824,35 @@ fn cli_record_check_refuses_impossible_labels_and_integer_second_proof_windows()
         std::fs::write(&path, manifest.replace(CUT, cutoff)).unwrap();
         let (exit, refused, text) = invoke(&record_check_args(&fixture));
         assert_ne!(exit, 0, "{text}");
-        assert_eq!(at(&refused, &["refusal", "code"]).as_str(), Some("FMINE-REF-206"));
+        assert_eq!(
+            at(&refused, &["refusal", "code"]).as_str(),
+            Some("FMINE-REF-206")
+        );
     }
-    std::fs::write(&path, manifest.replace("label = \"nowcast\"", "label = \"forecast\"")).unwrap();
-    replace_record_rules(&fixture, &rules.replace("2030-10-01T00:00:00Z", "2030-10-03T00:00:01Z"));
+    std::fs::write(
+        &path,
+        manifest.replace("label = \"nowcast\"", "label = \"forecast\""),
+    )
+    .unwrap();
+    replace_record_rules(
+        &fixture,
+        &rules.replace("2030-10-01T00:00:00Z", "2030-10-03T00:00:01Z"),
+    );
     let (exit, refused, text) = invoke(&record_check_args(&fixture));
     assert_ne!(exit, 0, "{text}");
-    assert_eq!(at(&refused, &["refusal", "code"]).as_str(), Some("FMINE-REF-206"));
-    replace_record_rules(&fixture, &rules.replace("2030-10-01T00:00:00Z", "2030-10-03T00:00:02Z"));
+    assert_eq!(
+        at(&refused, &["refusal", "code"]).as_str(),
+        Some("FMINE-REF-206")
+    );
+    replace_record_rules(
+        &fixture,
+        &rules.replace("2030-10-01T00:00:00Z", "2030-10-03T00:00:02Z"),
+    );
     let (exit, _, text) = invoke(&record_check_args(&fixture));
-    assert_eq!(exit, 0, "one possible second before the nowcast boundary: {text}");
+    assert_eq!(
+        exit, 0,
+        "one possible second before the nowcast boundary: {text}"
+    );
 }
 
 #[test]
@@ -680,31 +868,58 @@ fn cli_record_check_handles_post_quarter_drafts_without_opening_future_outcomes(
             "earliest_outcome_release_utc = \"2031-01-15T00:00:00Z\"\noutcome_release_basis = \"Synthetic preliminary release\"\n\n[[target]]", 1);
     replace_record_rules(&fixture, &rules);
     let manifest_path = dir.join("manifest.toml");
-    let manifest = std::fs::read_to_string(&manifest_path).unwrap().replace(CUT, "2031-01-02T00:00:00Z");
+    let manifest = std::fs::read_to_string(&manifest_path)
+        .unwrap()
+        .replace(CUT, "2031-01-02T00:00:00Z");
     std::fs::write(&manifest_path, &manifest).unwrap();
     let registry_path = fixture.root.join("registries/sources/synthetic.toml");
     let mut registry = std::fs::read_to_string(&registry_path).unwrap();
     // Metadata for an outcome deliberately absent on disk; it supplies a publication boundary only.
-    writeln!(registry,
+    writeln!(
+        registry,
         "\n[[source]]\nfile = \"Future_Q4.xlsx\"\nkind = \"mine_stats\"\nquarter = \"2030Q4\"\n\
          path = \"Future_Q4.xlsx\"\nurl_basis = \"fetched and verified 2031-01-15\"\n\
          bytes = 1\nsha256 = \"{}\"\npublished_at = \"2031-01-15\"\n\
          published_at_basis = \"FACT: invented outcome publication day\"\n",
         sha256(b"x").to_hex()
-    ).unwrap();
+    )
+    .unwrap();
     std::fs::write(&registry_path, registry).unwrap();
     let (exit, report, text) = invoke(&record_check_args(&fixture));
     assert_eq!(exit, 0, "{text}");
-    assert_eq!(at(&report, &["payload", "outcomes_read"]).as_bool(), Some(false));
-    assert_eq!(at(&report, &["payload", "inputs"]).as_array().unwrap().len(), 3);
-    std::fs::write(&manifest_path, manifest.replace("label = \"nowcast\"", "label = \"forecast\"")).unwrap();
+    assert_eq!(
+        at(&report, &["payload", "outcomes_read"]).as_bool(),
+        Some(false)
+    );
+    assert_eq!(
+        at(&report, &["payload", "inputs"])
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    std::fs::write(
+        &manifest_path,
+        manifest.replace("label = \"nowcast\"", "label = \"forecast\""),
+    )
+    .unwrap();
     let (exit, refused, text) = invoke(&record_check_args(&fixture));
     assert_ne!(exit, 0, "{text}");
-    assert_eq!(at(&refused, &["refusal", "code"]).as_str(), Some("FMINE-REF-206"));
-    std::fs::write(&manifest_path, manifest.replace("2031-01-02T00:00:00Z", "2031-01-15T00:00:00Z")).unwrap();
+    assert_eq!(
+        at(&refused, &["refusal", "code"]).as_str(),
+        Some("FMINE-REF-206")
+    );
+    std::fs::write(
+        &manifest_path,
+        manifest.replace("2031-01-02T00:00:00Z", "2031-01-15T00:00:00Z"),
+    )
+    .unwrap();
     let (exit, refused, text) = invoke(&record_check_args(&fixture));
     assert_ne!(exit, 0, "{text}");
-    assert_eq!(at(&refused, &["refusal", "code"]).as_str(), Some("FMINE-REF-206"));
+    assert_eq!(
+        at(&refused, &["refusal", "code"]).as_str(),
+        Some("FMINE-REF-206")
+    );
 }
 
 #[test]
@@ -900,10 +1115,7 @@ fn additive_cli_forecasts_restart_from_displayed_zero_production_with_source_evi
         {
             assert_eq!(at(row, &["value"]).as_str(), Some("0"));
             assert_eq!(at(row, &["reason"]), &Json::Null);
-            assert_eq!(
-                at(row, &["claim", "value", "stored"]).as_str(),
-                Some("0.4")
-            );
+            assert_eq!(at(row, &["claim", "value", "stored"]).as_str(), Some("0.4"));
             assert_eq!(
                 at(row, &["claim", "value", "displayed"]).as_str(),
                 Some("0")
@@ -1269,12 +1481,19 @@ fn q1_2027_source_draft_matches_independent_three_mine_calculation() {
     assert_eq!(at(report, &["history_lag_quarters"]).i64(), Some(2));
     assert_eq!(at(report, &["issued"]).as_bool(), Some(false));
     assert_eq!(at(report, &["synthetic"]).as_bool(), Some(false));
-    assert_eq!(at(report, &["input_manifest"]).as_array().unwrap().len(), 11);
+    assert_eq!(
+        at(report, &["input_manifest"]).as_array().unwrap().len(),
+        11
+    );
     let pools = at(report, &["pools"]).as_array().unwrap();
     assert_eq!(pools.len(), 1);
     assert_eq!(at(&pools[0], &["ratio_count"]).i64(), Some(24));
-    let expected = std::fs::read_to_string(workspace.join("forecasts/q1-2027/candidate.csv")).unwrap();
-    assert_eq!(at(report, &["forecasts_csv"]).as_str(), Some(expected.as_str()));
+    let expected =
+        std::fs::read_to_string(workspace.join("forecasts/q1-2027/candidate.csv")).unwrap();
+    assert_eq!(
+        at(report, &["forecasts_csv"]).as_str(),
+        Some(expected.as_str())
+    );
 
     let receipt = at(report, &["receipt_digest"]).as_str().unwrap();
     args.extend(["--expect-receipt".into(), receipt.into()]);
@@ -1299,7 +1518,9 @@ fn unsigned_candidate_replays_against_a_reviewed_receipt() {
     let mut args = fixture.args();
     let (exit, original, original_bytes) = invoke(&args);
     assert_eq!(exit, 0);
-    let receipt = at(&original, &["payload", "receipt_digest"]).as_str().unwrap();
+    let receipt = at(&original, &["payload", "receipt_digest"])
+        .as_str()
+        .unwrap();
     args.extend(["--expect-receipt".into(), receipt.into()]);
     let (exit, _, replayed_bytes) = invoke(&args);
     assert_eq!(exit, 0);
@@ -1310,8 +1531,16 @@ fn unsigned_candidate_replays_against_a_reviewed_receipt() {
     let (exit, changed, _) = invoke(&args);
     assert_ne!(exit, 0);
     assert_eq!(at(&changed, &["payload"]), &Json::Null);
-    assert_eq!(at(&changed, &["refusal", "code"]).as_str(), Some("FMINE-REF-505"));
-    assert!(at(&changed, &["refusal", "what"]).as_str().unwrap().contains(receipt));
+    assert_eq!(
+        at(&changed, &["refusal", "code"]).as_str(),
+        Some("FMINE-REF-505")
+    );
+    assert!(
+        at(&changed, &["refusal", "what"])
+            .as_str()
+            .unwrap()
+            .contains(receipt)
+    );
 
     *args.last_mut().unwrap() = "not-a-digest".into();
     let (exit, invalid, _) = invoke(&args);
@@ -1366,7 +1595,9 @@ fn usage_requires_an_explicit_model_cut_and_unique_options() {
         (
             "--model",
             "unknown",
-            format!("--model requires {MODEL}|{SEASONAL_MODEL}|{CHANGE_MODEL}|{SEASONAL_CHANGE_MODEL}"),
+            format!(
+                "--model requires {MODEL}|{SEASONAL_MODEL}|{CHANGE_MODEL}|{SEASONAL_CHANGE_MODEL}|{SHRUNK_MODEL}"
+            ),
         ),
         (
             "--decimal-places",
@@ -1438,8 +1669,48 @@ fn markdown_and_robot_docs_expose_candidate_status_and_export() {
             Some(MODEL),
             Some(SEASONAL_MODEL),
             Some(CHANGE_MODEL),
-            Some(SEASONAL_CHANGE_MODEL)
+            Some(SEASONAL_CHANGE_MODEL),
+            Some(SHRUNK_MODEL),
         ]
+    );
+}
+
+#[test]
+fn shrunk_ratio_cli_builds_distinct_receipt_and_refuses_wrong_expected_receipt() {
+    let fixture = Fixture::new();
+    let pooled_args = fixture.args();
+    let (p_exit, pooled, _) = invoke(&pooled_args);
+    assert_eq!(p_exit, 0);
+    let mut shrunk_args = pooled_args.clone();
+    let mpos = shrunk_args.iter().position(|s| s == "--model").unwrap();
+    shrunk_args[mpos + 1] = SHRUNK_MODEL.into();
+    let (s_exit, shrunk, _) = invoke(&shrunk_args);
+    assert_eq!(s_exit, 0, "{shrunk:?}");
+    assert_eq!(
+        at(&shrunk, &["payload", "model"]).as_str(),
+        Some(SHRUNK_MODEL)
+    );
+    let receipt = at(&shrunk, &["payload", "receipt_digest"])
+        .as_str()
+        .expect("receipt")
+        .to_string();
+    assert_ne!(
+        receipt.as_str(),
+        at(&pooled, &["payload", "receipt_digest"])
+            .as_str()
+            .unwrap(),
+        "model identity must bind into candidate receipt"
+    );
+    let mut replay_ok = shrunk_args.clone();
+    replay_ok.extend(["--expect-receipt".into(), receipt]);
+    assert_eq!(invoke(&replay_ok).0, 0);
+    let mut replay_bad = shrunk_args;
+    replay_bad.extend(["--expect-receipt".into(), "0".repeat(64)]);
+    let (bad_exit, bad, _) = invoke(&replay_bad);
+    assert_eq!(bad_exit, 8);
+    assert_eq!(
+        at(&bad, &["refusal", "code"]).as_str(),
+        Some("FMINE-REF-505")
     );
 }
 

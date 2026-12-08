@@ -113,6 +113,11 @@ Enforces pre-registration of forecasts prior to outcome observation (`INV-008`) 
   the original-release cell, source digest, unit, ownership basis and information cut before publication.
   `build_candidate_with_model` additionally accepts the explicit
   `CandidateModel::SeasonalQuarterlyRatio`, named `seasonal-quarterly-ratio-empirical-v1`.
+  `CandidateModel::ShrunkQuarterlyRatio` (`SHRUNK_MODEL_ID = "shrunk-quarterly-ratio-empirical-v1"`, `bd-ichd`)
+  blends each site's own empirical ratio quantiles `(lo_s, med_s, hi_s)` with the cross-site pooled quantiles
+  using exact rational shrinkage weight `w = n_site / (n_site + 4)` (`SHRUNK_PRIOR_PSEUDOCOUNT = 4`, falling back
+  to `w = 0` when a live site has zero own admissible transitions); preserves `lo <= point <= hi`, exactness,
+  and `uncalibrated = true`.
   It derives the destination calendar quarter from the common validated outcome horizon and admits only
   positive adjacent-quarter ratios ending in that quarter, pooled across the frozen live sites and years.
   Q4-to-next-year-Q1 transitions retain their original adjacent dates. The frozen pool and complete history
