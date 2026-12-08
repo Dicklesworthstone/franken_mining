@@ -18,6 +18,13 @@ pub(super) fn consolidation_json(report: &PublicAssuranceReport) -> String {
     consolidation::assess(report).to_json()
 }
 
+/// Typed comparison outputs, including their input Claim parents, for issued-output recall.
+pub(super) fn consolidation_claims(
+    report: &PublicAssuranceReport,
+) -> Vec<fmine_claim::Claim<fmine_metrics::consolidation::Comparison>> {
+    consolidation::assess(report).into_claims()
+}
+
 /// Render existing assessed values and packet evidence, without altering the report or its certificate.
 pub(super) fn markdown(report: &PublicAssuranceReport) -> Result<String, Refusal> {
     fmine_public::citation::validate_report(report)?;

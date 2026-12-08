@@ -15,6 +15,7 @@ use fmine_public::{
 
 // Exercise the private renderer without adding a public product API for tests.
 #[path = "../../fmine-cli/src/assure_report.rs"]
+#[allow(dead_code)]
 mod assure_report;
 
 fn source(file: &str, release: &str, tcc: i64, raw_rate: Option<&str>, url: &str) -> LoadedSource {

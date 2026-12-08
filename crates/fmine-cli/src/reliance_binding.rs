@@ -15,7 +15,7 @@ use fmine_public::sources::{IssuerProfile, is_issuer_name, is_through_bound};
 use fmine_public::transcribe::{CheckedDocument, TranscriptionReport, tie_outcome};
 use fmine_public::{Lane, PublicAssuranceReport};
 use fmine_registry::sources::parse_sources_registry;
-use fmine_registry::transcriptions::{agree, parse_transcriptions};
+use fmine_registry::transcriptions::{agree_all_periods, parse_transcriptions_all_periods};
 
 /// A generated report and its issuance bindings. The caller serializes `envelope` once and hashes exactly
 /// the bytes it writes; this type does not accept a caller-supplied report or claim inventory.
@@ -30,6 +30,14 @@ pub(super) struct Prepared {
 }
 
 type Inputs = BTreeMap<String, Option<Digest32>>;
+
+/// One captured source population shared by the issued report and any explicitly selected appendices.
+struct Snapshot {
+    profile: Option<IssuerProfile>,
+    report: PublicAssuranceReport,
+    inputs: Inputs,
+    cutoffs: Option<String>,
+}
 
 fn input(what: impl Into<String>) -> Refusal {
     Refusal::new(RefusalCode::InputMissingOrUnreadable506, what)
@@ -81,8 +89,9 @@ fn transcription(
     let Some(bytes) = read(root, &name, true, inputs)? else {
         return Ok(None);
     };
-    let registry = parse_transcriptions(text(&bytes, &name)?, &profile.issuer, &profile.documents)
-        .map_err(|e| input(format!("{name}: {e}")))?;
+    let registry =
+        parse_transcriptions_all_periods(text(&bytes, &name)?, &profile.issuer, &profile.documents)
+            .map_err(|e| input(format!("{name}: {e}")))?;
     let mut documents = Vec::new();
     for d in &profile.documents {
         if !registry.entries.iter().any(|e| e.locator.doc == d.file) {
@@ -106,7 +115,7 @@ fn transcription(
             sha256: actual.to_hex(),
         });
     }
-    let agreement = agree(&registry);
+    let agreement = agree_all_periods(&registry);
     if !agreement.is_consistent() {
         let locators = agreement
             .disagreements
@@ -175,6 +184,9 @@ fn claims(report: &PublicAssuranceReport) -> Result<(Vec<ClaimId>, Confidentiali
     for cell in cells {
         add(&cell.claim, &mut ids, &mut taint)?;
     }
+    for claim in crate::assure_report::consolidation_claims(report) {
+        add(&claim, &mut ids, &mut taint)?;
+    }
     if let Some(r) = &report.recovery {
         add(&r.ownership, &mut ids, &mut taint)?;
         add(&r.fit, &mut ids, &mut taint)?;
@@ -239,6 +251,16 @@ pub(super) fn prepare(
     issuer: Option<&str>,
     through: Option<&str>,
 ) -> Result<Prepared, Refusal> {
+    let Snapshot {
+        profile: _profile,
+        report,
+        inputs,
+        cutoffs,
+    } = snapshot(root, issuer, through)?;
+    finish(report, inputs, cutoffs.as_deref())
+}
+
+fn snapshot(root: &Path, issuer: Option<&str>, through: Option<&str>) -> Result<Snapshot, Refusal> {
     if through.is_some_and(|q| !is_through_bound(q)) || issuer.is_none() && through.is_some() {
         return Err(Refusal::new(
             RefusalCode::UndeclaredUnitBasisOrTz107,
@@ -255,7 +277,12 @@ pub(super) fn prepare(
                 Some(Digest32(s.workbook.sha256)),
             )?;
         }
-        return finish(report, inputs, None);
+        return Ok(Snapshot {
+            profile: None,
+            report,
+            inputs,
+            cutoffs: None,
+        });
     };
     if !is_issuer_name(issuer) {
         return Err(input("invalid issuer registry name"));
@@ -298,8 +325,21 @@ pub(super) fn prepare(
         transcriptions.as_ref(),
         &report.mine_stats_claims.claims,
     )?;
+    report.company_figures = fmine_public::figures::assess_with_workbooks(
+        &profile,
+        transcriptions.as_ref(),
+        &report.sources,
+        &report.mine_stats,
+        &report.mine_stats_claims.claims,
+    )?;
     report.transcriptions = transcriptions;
-    finish(report, inputs, cutoffs.as_ref().map(|s| s.json.as_str()))
+    fmine_public::citation::validate_report(&report)?;
+    Ok(Snapshot {
+        profile: Some(profile),
+        report,
+        inputs,
+        cutoffs: cutoffs.map(|section| section.json),
+    })
 }
 
 #[cfg(test)]

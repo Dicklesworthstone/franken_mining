@@ -993,6 +993,13 @@ impl Assessment {
 }
 
 impl Report {
+    pub(super) fn into_claims(self) -> Vec<Claim<Comparison>> {
+        self.rows
+            .into_iter()
+            .filter_map(|row| row.result.ok())
+            .collect()
+    }
+
     pub(super) fn to_json(&self) -> String {
         let rows = self
             .rows

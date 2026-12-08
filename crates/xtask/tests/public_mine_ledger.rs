@@ -14,6 +14,7 @@ use fmine_registry::sources::{MineStatsLabelAlias, SubtotalMemberRow};
 // Exercise the existing private CLI renderer without adding a product API solely for tests.
 use fmine_cli::packet;
 #[path = "../../fmine-cli/src/assure_report.rs"]
+#[allow(dead_code)]
 mod assure_report;
 
 #[cfg(test)]

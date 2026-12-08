@@ -1938,6 +1938,11 @@ report bytes. `--artifact-format` belongs only to `reliance issue`, which retain
 Both host-clock issuance routes render the existing assurance envelope and bind its exact bytes, sorted output Claim IDs, actual
 ledger anchor, source/transcription/cutoff registry bytes and optional-file absence, consumed workbook/PDF
 hashes, lane and public label. The runtime executable is hashed; `--code-revision` is explicitly caller-declared.
+DESIGN: Issuance parses the captured transcription registry with the same independent-period rules as the
+ordinary assurance run, retains source-validated company figures and their original-workbook comparisons,
+and includes typed consolidation comparison Claims and their input parents in recall. Comparative annual
+readings cannot disappear or collide merely because the report is being saved. The existing RINP v1 input
+manifest encoding and the selected workbook identity certificate remain unchanged.
 Public clearance, explicit staleness and canonical Claim IDs are checked without declassification. `init` binds
 a private raw 32-byte release key to the journal's role and freshness policy; capability possession proves no
 human review or regulatory authority. Host-clock mutations require that key, an exact independently trusted `--head`
