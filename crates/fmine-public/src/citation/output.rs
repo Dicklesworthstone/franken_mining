@@ -18,8 +18,8 @@ use crate::{HIDDEN_SCOPE, STATE_CODES, js};
 
 mod consistency;
 
-/// Bound input allocation before the depth-bounded JSON parser runs.
-pub const MAX_CITATION_JSON_BYTES: usize = 32 * 1024 * 1024;
+/// Bound input allocation before parsing, with room for the complete 2026Q3 Barrick envelope.
+pub const MAX_CITATION_JSON_BYTES: usize = 128 * 1024 * 1024;
 
 /// Find uncited numeric leaves, invalid cited-number objects and digits hidden in explanatory prose.
 ///

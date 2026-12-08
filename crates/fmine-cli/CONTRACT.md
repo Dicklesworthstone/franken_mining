@@ -1332,12 +1332,11 @@ The `fmine` binary and library surface (`WP-06`, `BD-111`–`BD-117`, `BD-071`).
     census and visible-ledger count projections in the combinations emitted by prior versions.
     Source refusals pass through. Replay gives reproducibility against current inputs and code;
     original issuance authority and independent source agreement remain separate;
-  - `check citations <citations.json> [--issuer <issuer>]` audits a selected citation object of at
-    most 32 MiB. Source mode uses the named registry and verifies workbook bytes, visible cell
-    values and four `m0-ledger/1` equations. Findings retain their exact JSON paths on
-    `FMINE-REF-508`. Issuer-consistency excerpts retain their `sources`, `instances` and
-    `mine_stats_ledger.records` populations. Whole assurance envelopes use the separate
-    `assure replay` path;
+  - `check citations <citations.json> [--issuer <issuer>]` audits a complete assurance envelope or a
+    selected citation object of at most 128 MiB. Source mode uses the named registry and verifies
+    workbook bytes, visible cell values and four `m0-ledger/1` equations. Findings retain their
+    exact JSON paths on `FMINE-REF-508`. Issuer-consistency excerpts retain their `sources`,
+    `instances` and `mine_stats_ledger.records` populations. `assure replay` checks reproducibility;
   - either assurance selector with `--output <new-path>` and the host-clock issuance options below: save and
     register the exact report artifact, returning a separate issuance receipt;
   - `assure issue`: owner-authorized issuance of a freshly verified public or explicitly synthetic assurance

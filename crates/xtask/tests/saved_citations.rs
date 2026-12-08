@@ -643,6 +643,55 @@ fn exact_workbook_citations_and_equations_replay() {
 }
 
 #[test]
+fn report_sized_envelopes_are_audited_and_oversized_files_refused() {
+    let (root, digest) = fixture();
+    let mut envelope = " ".repeat(32 * 1024 * 1024);
+    envelope.push_str(r#"{"schema_version":"fmine.env.v1","payload":"#);
+    envelope.push_str(&document(&digest));
+    envelope.push('}');
+    let checked = run(&root, &envelope, ISSUER);
+    assert_eq!(checked.exit_code, 0, "{}", checked.to_json());
+    let receipt = payload(&checked);
+    let verification = get(&receipt, "workbook_verification");
+    assert_eq!(get(verification, "matching_cell_values").u64(), Some(1));
+    assert_eq!(get(verification, "matching_derivations").u64(), Some(2));
+
+    let original = r#""v":100"#;
+    let start = envelope.rfind(original).expect("residual value");
+    envelope.replace_range(start..start + original.len(), r#""v":101"#);
+    let checked = run(&root, &envelope, ISSUER);
+    assert_eq!(checked.exit_code, 8, "{}", checked.to_json());
+    let receipt = payload(&checked);
+    let findings = get(&receipt, "findings").as_array().expect("findings");
+    assert_eq!(findings.len(), 1);
+    assert_eq!(
+        get(&findings[0], "path").as_str(),
+        Some("$.payload.residual.v")
+    );
+    assert_eq!(
+        get(&findings[0], "kind").as_str(),
+        Some("derived_value_mismatch")
+    );
+
+    std::fs::File::create(root.join("saved.json"))
+        .expect("create oversized input")
+        .set_len(128 * 1024 * 1024 + 1)
+        .expect("set oversized file length");
+    let checked = invoke(
+        &ISSUER
+            .iter()
+            .map(|&word| word.to_owned())
+            .collect::<Vec<_>>(),
+        &root,
+    )
+    .0;
+    assert_eq!(checked.exit_code, 5, "{}", checked.to_json());
+    let refusal = checked.refusal.expect("oversized input refusal");
+    assert_eq!(refusal.code, "FMINE-REF-506");
+    assert!(refusal.what.contains("128 MiB"));
+}
+
+#[test]
 fn altered_numbers_and_arithmetic_retain_exact_paths() {
     let (root, digest) = fixture();
     let original = document(&digest);
