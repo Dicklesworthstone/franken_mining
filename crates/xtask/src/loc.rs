@@ -482,6 +482,154 @@ pub fn check_amend(root: &Path, base: &str, require_git: bool) -> Result<AmendRe
     evaluate(&report, &amendments, change.as_ref())
 }
 
+/// Non-blank Rust lines pulled into a crate from outside its own directory via `include!()` or `#[path = "..."]` (`NB-3`, `bd-7o8o`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExternalIncludeRow {
+    pub crate_name: String,
+    pub files: usize,
+    pub external_loc: usize,
+}
+
+/// Workspace-wide external include audit alongside unbudgeted `crates/xtask` LOC (`NB-3`, `bd-7o8o`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExternalIncludeReport {
+    pub rows: Vec<ExternalIncludeRow>,
+    pub total_files: usize,
+    pub total_external_loc: usize,
+    pub xtask_loc: usize,
+}
+
+impl ExternalIncludeReport {
+    /// Structured JSON line emitted by `xtask check-all` and `xtask loc`.
+    #[must_use]
+    pub fn log_line(&self) -> String {
+        let items: Vec<String> = self
+            .rows
+            .iter()
+            .map(|r| {
+                format!(
+                    "{{\"crate\":\"{}\",\"files\":{},\"external_loc\":{}}}",
+                    r.crate_name, r.files, r.external_loc
+                )
+            })
+            .collect();
+        format!(
+            "{{\"check\":\"loc-external-includes\",\"crates_with_external\":{},\"external_files\":{},\"external_loc\":{},\"xtask_loc\":{},\"crates\":[{}]}}",
+            self.rows.len(),
+            self.total_files,
+            self.total_external_loc,
+            self.xtask_loc,
+            items.join(",")
+        )
+    }
+}
+
+fn extract_quoted(rest: &str) -> Option<&str> {
+    let inner = rest.trim_start().strip_prefix('"')?;
+    let end = inner.find('"')?;
+    let path = &inner[..end];
+    (!path.is_empty() && !path.contains('\\')).then_some(path)
+}
+
+fn collect_line_refs(line: &str) -> Vec<&str> {
+    let code = line.split("//").next().unwrap_or("");
+    let mut out = Vec::new();
+    let mut scan = code;
+    while let Some(idx) = scan.find("include!") {
+        let after = scan[idx + "include!".len()..].trim_start();
+        if let Some(paren) = after.strip_prefix('(')
+            && let Some(p) = extract_quoted(paren)
+        {
+            out.push(p);
+        }
+        scan = &scan[idx + "include!".len()..];
+    }
+    let mut pscan = code;
+    while let Some(idx) = pscan.find("#[") {
+        let after = pscan[idx + 2..].trim_start();
+        if let Some(rest) = after.strip_prefix("path")
+            && let Some(eq) = rest.trim_start().strip_prefix('=')
+            && let Some(p) = extract_quoted(eq)
+        {
+            out.push(p);
+        }
+        pscan = &pscan[idx + 2..];
+    }
+    out
+}
+
+/// Recursively counts external `.rs` files referenced via `include!()` or `#[path = "..."]` outside `crate_dir`.
+#[must_use]
+pub fn count_external_includes(crate_dir: &Path) -> (usize, usize) {
+    let Ok(canon_crate) = fs::canonicalize(crate_dir) else {
+        return (0, 0);
+    };
+    let mut stack = crate::collect_rs_files(crate_dir);
+    let mut visited = BTreeSet::new();
+    let mut ext_files = 0usize;
+    let mut ext_loc = 0usize;
+    while let Some(path) = stack.pop() {
+        let Ok(canon) = fs::canonicalize(&path) else {
+            continue;
+        };
+        if !visited.insert(canon.clone()) {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(&canon) else {
+            continue;
+        };
+        if !canon.starts_with(&canon_crate) {
+            ext_files += 1;
+            ext_loc += text.lines().filter(|l| !l.trim().is_empty()).count();
+        }
+        let Some(parent) = canon.parent() else {
+            continue;
+        };
+        for line in text.lines() {
+            for rel in collect_line_refs(line) {
+                let target = parent.join(rel);
+                if target.extension().and_then(|e| e.to_str()) == Some("rs") && target.is_file() {
+                    stack.push(target);
+                }
+            }
+        }
+    }
+    (ext_files, ext_loc)
+}
+
+/// Audits every crate registered in `registries/loc_budget.toml` for external `include!()` / `#[path]` Rust files.
+#[must_use]
+pub fn audit_external_includes(root: &Path) -> ExternalIncludeReport {
+    let budget_text =
+        fs::read_to_string(root.join("registries/loc_budget.toml")).unwrap_or_default();
+    let mut rows = Vec::new();
+    let mut total_files = 0usize;
+    let mut total_external_loc = 0usize;
+    for crate_name in budget_rows(&budget_text).into_keys() {
+        let dir = root.join("crates").join(&crate_name);
+        if !dir.is_dir() {
+            continue;
+        }
+        let (files, external_loc) = count_external_includes(&dir);
+        if files > 0 {
+            total_files += files;
+            total_external_loc += external_loc;
+            rows.push(ExternalIncludeRow {
+                crate_name,
+                files,
+                external_loc,
+            });
+        }
+    }
+    let xtask_loc = crate::count_rust_loc(&root.join("crates/xtask"));
+    ExternalIncludeReport {
+        rows,
+        total_files,
+        total_external_loc,
+        xtask_loc,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1024,5 +1172,49 @@ mod tests {
         // A root inside a repository, not at its top level, is not measured.
         let inner = root.join("crates");
         assert_eq!(measure(&inner, "HEAD").expect("nested"), None);
+    }
+
+    /// NB-3 (`bd-7o8o`): planted external `include!()`, `#[path = "..."]`, recursive nesting, and cycles are counted once;
+    /// commented directives are ignored.
+    #[test]
+    fn test_external_include_audit_catches_include_path_nesting_and_cycles() {
+        let (root, _c) = scratch("ext-inc");
+        let crate_dir = root.join("crates/fmine-demo");
+        let ext_dir = root.join("crates/xtask/testdata");
+        fs::create_dir_all(crate_dir.join("tests")).expect("mkdir tests");
+        fs::create_dir_all(&ext_dir).expect("mkdir ext");
+        fs::write(
+            crate_dir.join("tests/suite.rs"),
+            "// include!(\"../../xtask/testdata/commented.rs\");\n\
+             include!(\"../../xtask/testdata/a.rs\");\n\
+             #[path = \"../../xtask/testdata/b.rs\"]\n\
+             mod b;\n",
+        )
+        .expect("write suite");
+        fs::write(
+            ext_dir.join("commented.rs"),
+            "fn should_not_count() {}\nfn nope() {}\n",
+        )
+        .expect("write commented");
+        fs::write(
+            ext_dir.join("a.rs"),
+            "fn from_a() {}\n\ninclude!(\"nested.rs\");\n",
+        )
+        .expect("write a");
+        fs::write(ext_dir.join("b.rs"), "fn from_b() {}\n").expect("write b");
+        // Cyclic include back to a.rs must terminate and never double-count.
+        fs::write(
+            ext_dir.join("nested.rs"),
+            "fn from_nested() {}\ninclude!(\"a.rs\");\n",
+        )
+        .expect("write nested");
+
+        let (files, loc) = count_external_includes(&crate_dir);
+        assert_eq!(files, 3, "a.rs, b.rs, and nested.rs (not commented.rs)");
+        assert_eq!(
+            loc,
+            2 + 1 + 2,
+            "non-blank lines across the 3 external files"
+        );
     }
 }

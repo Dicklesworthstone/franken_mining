@@ -498,6 +498,10 @@ fn main() -> ExitCode {
                 ExitCode::from(2)
             }
         },
+        "check-loc-includes" => {
+            println!("{}", xtask::loc::audit_external_includes(&root).log_line());
+            ExitCode::SUCCESS
+        }
         "check-all" => match xtask::check_all(&root) {
             Ok(report) => {
                 println!(
@@ -564,6 +568,8 @@ fn main() -> ExitCode {
                         println!("WARN [check-amend]: {w}");
                     }
                 }
+                let ext_inc = xtask::loc::audit_external_includes(&root);
+                println!("{}", ext_inc.log_line());
                 ExitCode::SUCCESS
             }
             Err(errs) => {
