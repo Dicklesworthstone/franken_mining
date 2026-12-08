@@ -181,6 +181,100 @@ fn with_headline(mut f: Fixture, token: &str, kind: HeadlineKind) -> Fixture {
     f
 }
 
+fn comparative_fixture() -> Fixture {
+    let mut f = with_aggregate(
+        fixture(["2.00", "6.00", "-1.00"], ["-1.00", "-2.00", "-1.00"]),
+        "7.00",
+        "-4.00",
+    );
+    for year in &mut f.0.series[0].years {
+        year.net_change = "net".into();
+        year.depletion = "depletion".into();
+    }
+    let aggregate = f.0.series[0].aggregate.as_mut().unwrap();
+    aggregate.net_change = "net".into();
+    aggregate.depletion = "depletion".into();
+    for source in &mut f.2 {
+        source.quantity = if source.quantity.contains("net") {
+            "net"
+        } else {
+            "depletion"
+        }
+        .into();
+        source.locator.row = source.quantity.clone();
+    }
+    f
+}
+
+#[test]
+fn comparative_quantity_labels_keep_signed_years_aggregate_bounds_and_distinct_claims() {
+    let f = comparative_fixture();
+    let original = report(&f);
+    let result = computed(&original);
+    // Independently: (2 + 6 - 1) / (1 + 2 + 1) * 100 = 175, not the mean annual ratio.
+    assert_eq!(result.annual.percent.printed, q(175, 1));
+    assert_eq!(result.annual.net_change.printed, q(7, 1));
+    assert_eq!(result.annual.depletion.printed, q(4, 1));
+    assert_eq!(result.years[2].net_change.value.printed, q(-1, 1));
+    assert_eq!(
+        result.aggregate.as_ref().unwrap().totals.percent.printed,
+        q(175, 1)
+    );
+    assert_eq!(
+        result.joint.percent,
+        Bounds {
+            lo: q(139900, 801),
+            hi: q(140100, 799)
+        }
+    );
+    let claims = result.claims("synthetic", ClaimBasis::Synthetic).unwrap();
+    assert_eq!(claims.inputs.len(), 8);
+    assert_eq!(
+        claims
+            .inputs
+            .iter()
+            .map(|c| c.claim_id)
+            .collect::<BTreeSet<_>>()
+            .len(),
+        8
+    );
+    assert_eq!(claims.derived.anchors.len(), 8);
+    for (year, expected) in result.years.iter().zip(["2030", "2031", "2032"]) {
+        assert_eq!(year.net_change.source.period, expected);
+        assert_eq!(year.depletion.source.period, expected);
+    }
+    let mut changed = result.clone();
+    changed.years[0].net_change.source.period = "2031".into();
+    assert!(changed.claims("synthetic", ClaimBasis::Synthetic).is_err());
+    let mut reversed = f;
+    reversed.2.reverse();
+    assert_eq!(original.to_json(), report(&reversed).to_json());
+}
+
+#[test]
+fn comparative_period_binding_never_borrows_a_year_or_accepts_same_period_ambiguity() {
+    let base = comparative_fixture();
+    for case in 0..3 {
+        let mut f = base.clone();
+        match case {
+            0 => {
+                f.2.retain(|source| !(source.quantity == "net" && source.period == "2031"))
+            }
+            1 => {
+                let mut competing = f.2[0].clone();
+                competing.locator.row = "Another net location".into();
+                f.2.push(competing);
+            }
+            _ => f.2[2].locator = f.2[0].locator.clone(),
+        }
+        let assessed = report(&f);
+        let refused = refusal(&assessed);
+        assert!(!refused.reason.is_empty());
+        assert_eq!(refused.selection.years.len(), 3);
+        assert!(assessed.claims(ClaimBasis::Synthetic).unwrap().is_empty());
+    }
+}
+
 #[test]
 fn separate_rounded_totals_narrow_bounds_without_overwriting_annual_points() {
     let f = with_headline(

@@ -251,6 +251,25 @@ impl Fixture {
     }
 }
 
+fn repeat_quantity_labels(fixture: &Fixture, mut rows: Vec<Row>) -> Vec<Row> {
+    let mut declared = bindings();
+    for metal in ["gold", "geo"] {
+        for role in ["net", "depletion"] {
+            let label = format!("{metal}_{role}");
+            for suffix in ["2030", "2031", "2032", "total"] {
+                let original = format!("{label}_{suffix}");
+                declared = declared.replace(&format!("\"{original}\""), &format!("\"{label}\""));
+                for row in rows.iter_mut().filter(|row| row.quantity == original) {
+                    row.quantity = label.clone();
+                }
+            }
+        }
+    }
+    fs::write(fixture.root.join(BINDINGS), declared).expect("comparative-period selections");
+    fixture.write_readings(&rows);
+    rows
+}
+
 // These helpers select stable named fields in the command's controlled fixture output, not arbitrary JSON.
 fn field<'a>(json: &'a str, name: &str) -> &'a str {
     json.split_once(&format!("\"{name}\":\""))
@@ -419,6 +438,119 @@ fn json_and_markdown_are_deterministic_and_cite_the_verified_source() {
 }
 
 #[test]
+fn comparative_filing_reuses_annual_and_total_labels_for_complete_gold_and_geo_windows() {
+    let fixture = Fixture::new("comparative", true);
+    let mut rows = repeat_quantity_labels(&fixture, readings());
+    let envelope = fixture.invoke(&[]);
+    ok(&envelope);
+    for (id, expected) in [
+        ("gold", ratio((200, 1), (5300, 27), (16100, 79))),
+        ("geo", ratio((450, 1), (35900, 81), (36100, 79))),
+    ] {
+        let selected = series(&envelope.payload_json, id);
+        assert!(selected.contains(&expected), "{selected}");
+        for year in [2030, 2031, 2032] {
+            assert!(selected.contains(&format!("\"year\":{year}")));
+            assert!(selected.contains(&format!("\"period\":\"{year}\"")));
+        }
+        assert!(selected.contains("\"period\":\"2030-2032\""));
+    }
+    assert!(envelope.payload_json.contains("\"token\":\"53.9\""));
+    assert!(envelope.payload_json.contains("\"token\":\"(6.0)\""));
+    assert!(envelope.payload_json.contains("\"canonical_body\":"));
+    for citation in [
+        sha256(PDF).to_hex(),
+        "Reserve.pdf:p2:Invented reserve replacement:2031/Gold net change".into(),
+    ] {
+        assert!(envelope.payload_json.contains(&citation));
+        assert!(
+            envelope
+                .rendered_markdown
+                .as_ref()
+                .expect("Markdown")
+                .contains(&citation)
+        );
+    }
+    rows.reverse();
+    fixture.write_readings(&rows);
+    assert_eq!(fixture.invoke(&[]), envelope);
+    assert_eq!(
+        run(&Fixture::args(&[]), &fixture.root),
+        (envelope.to_json(), 0)
+    );
+}
+
+#[test]
+fn an_unselected_period_does_not_change_the_selected_report_or_supply_a_missing_year() {
+    let fixture = Fixture::new("outside-period", true);
+    let mut rows = repeat_quantity_labels(&fixture, readings());
+    let baseline = fixture.invoke(&[]);
+    ok(&baseline);
+    let mut other = rows[0].clone();
+    other.row = "2029".into();
+    other.period = "2029".into();
+    other.token = "999.0";
+    other.reader = "synthetic_reader_c";
+    rows.push(other.clone());
+    fixture.write_readings(&rows);
+    assert_eq!(
+        fixture.invoke(&[]),
+        baseline,
+        "unselected pending period is outside the population"
+    );
+    other.reader = "synthetic_reader_d";
+    rows.push(other);
+    fixture.write_readings(&rows);
+    assert_eq!(
+        fixture.invoke(&[]),
+        baseline,
+        "unselected agreed period is outside the population"
+    );
+    for pending in [false, true] {
+        let selected: Vec<_> = rows
+            .iter()
+            .filter(|row| {
+                !(row.quantity == "gold_net" && row.period == "2031")
+                    || (pending && row.reader == "synthetic_reader_a")
+            })
+            .cloned()
+            .collect();
+        fixture.write_readings(&selected);
+        let envelope = fixture.invoke(&[]);
+        refused(&envelope, "FMINE-REF-202", 3);
+        assert!(!series(&envelope.payload_json, "gold").contains("\"annual\":"));
+        assert!(
+            envelope
+                .payload_json
+                .contains("\"state\":\"refused\",\"selection\":{\"id\":\"gold\"")
+        );
+        assert!(
+            envelope
+                .payload_json
+                .contains("\"state\":\"computed\",\"selection\":{\"id\":\"geo\"")
+        );
+        let claims = envelope
+            .payload_json
+            .split_once(",\"claims\":[")
+            .expect("claims")
+            .1;
+        assert!(!claims.contains("\"series_id\":\"gold\""));
+        assert!(claims.contains("\"series_id\":\"geo\""));
+        assert_eq!(
+            envelope.payload_json.contains("\"pending_readings\":[{"),
+            pending
+        );
+        if pending {
+            assert!(
+                envelope
+                    .payload_json
+                    .contains("Reserve.pdf:p2:Invented reserve replacement:2031/Gold net change")
+            );
+        }
+    }
+}
+
+#[test]
 fn exact_binding_and_metric_rule_bytes_are_part_of_the_report_identity() {
     let fixture = Fixture::new("manifest", true);
     let initial = fixture.invoke(&[]);
@@ -578,17 +710,17 @@ fn a_source_registry_cannot_route_another_issuers_readings_under_the_requested_n
 
 #[test]
 fn disagreement_cannot_be_filtered_out_by_changing_a_readers_quantity_key() {
-    for alter_key in [false, true] {
+    for changed_field in ["token", "quantity", "period"] {
         let fixture = Fixture::new("disagreement", true);
         let mut rows = readings();
         let row = rows
             .iter_mut()
             .find(|row| row.quantity == "gold_net_2030" && row.reader == "synthetic_reader_b")
             .expect("second reader");
-        if alter_key {
-            row.quantity = "unselected_quantity".into();
-        } else {
-            row.token = "7.0";
+        match changed_field {
+            "quantity" => row.quantity = "unselected_quantity".into(),
+            "period" => row.period = "2029".into(),
+            _ => row.token = "7.0",
         }
         fixture.write_readings(&rows);
         let envelope = fixture.invoke(&[]);
@@ -741,10 +873,12 @@ fn agreed_but_wrong_unit_basis_or_period_remains_a_series_refusal() {
         let envelope = fixture.invoke(&[]);
         refused(&envelope, "FMINE-REF-202", 3);
         let gold = series(&envelope.payload_json, "gold");
-        assert!(
-            gold.contains("unit, metal/ownership basis or period differs"),
-            "{gold}"
-        );
+        let reason = if mismatch == "period" {
+            "no agreed reading for Reserve.pdf/gold_net_2031"
+        } else {
+            "unit, metal/ownership basis or period differs"
+        };
+        assert!(gold.contains(reason), "{gold}");
         assert!(!gold.contains("\"annual\":"));
         let claims = envelope.payload_json.split_once(",\"claims\":[").unwrap().1;
         assert!(!claims.contains("\"series_id\":\"gold\""));
@@ -759,6 +893,11 @@ fn agreed_but_wrong_unit_basis_or_period_remains_a_series_refusal() {
 
 fn precise_lint_fixture(tag: &str) -> Fixture {
     let fixture = Fixture::new(tag, true);
+    fixture.write_readings(&precise_readings());
+    fixture
+}
+
+fn precise_readings() -> Vec<Row> {
     let mut rows = readings();
     for row in &mut rows {
         row.token = match row.token {
@@ -776,8 +915,7 @@ fn precise_lint_fixture(tag: &str) -> Fixture {
             other => other,
         };
     }
-    fixture.write_readings(&rows);
-    fixture
+    rows
 }
 
 fn reserve_draft(metal: &str, definition: &str, deck: Option<&str>, amount: &str) -> String {
@@ -821,6 +959,26 @@ fn reserve_findings(json: &str) -> &str {
         .split_once(",\"source_report\":")
         .expect("bound source report")
         .0
+}
+
+#[test]
+fn reserve_lint_verifies_canonical_claims_from_comparative_period_columns() {
+    let fixture = Fixture::new("comparative-lint", true);
+    repeat_quantity_labels(&fixture, precise_readings());
+    let draft = reserve_draft("gold", "replacement.gold@fixture", None, "200%");
+    let discovered = invoke_reserve_lint(&fixture, &draft, true);
+    ok(&discovered);
+    let findings = reserve_findings(&discovered.payload_json);
+    assert!(findings.contains("\"verdict\":\"verified\""), "{findings}");
+    let claim = field(findings, "claim");
+    let cited = invoke_reserve_lint(
+        &fixture,
+        &draft.replace("200%", &format!("[200%](fmine:{claim})")),
+        false,
+    );
+    ok(&cited);
+    assert!(reserve_findings(&cited.payload_json).contains("\"verdict\":\"verified\""));
+    assert!(reserve_findings(&cited.payload_json).contains("\"mode\":\"cited\""));
 }
 
 #[test]

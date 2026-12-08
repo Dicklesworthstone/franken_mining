@@ -2782,8 +2782,16 @@ None: every failure is a usage error or a typed refusal.
   joint closed rounding bounds, separately qualified headlines and each GEO year's registered deck.
   Approximate language supplies no tolerance. The command verifies the full declared document population
   before loading readings, rejects post-cut documents before file IO, and refuses accepted quantities with
-  competing pending locators. Missing operands leave the declared series visible with a nonzero202 result;
-  other complete series remain present. Incompatible rounded headlines are findings, not loader failures.
+  competing pending locators within the selected period. Annual and aggregate windows load separately,
+  allowing one filing to repeat its quantity labels across years. Unselected-period readings neither fill
+  missing operands nor block the selected window; every reader at a selected locator remains for agreement,
+  including readers who disagree about its period or quantity. Missing operands leave the declared series
+  visible with a nonzero202 result; other complete series remain present. Incompatible rounded headlines
+  are findings, not loader failures. Direct command and canonical lint controls in
+  `xtask/tests/reserve_replacement_report.rs` include
+  `comparative_filing_reuses_annual_and_total_labels_for_complete_gold_and_geo_windows`,
+  `an_unselected_period_does_not_change_the_selected_report_or_supply_a_missing_year` and
+  `reserve_lint_verifies_canonical_claims_from_comparative_period_columns`.
   JSON and Markdown retain signed tokens, definition metadata, source hashes/locators, publication evidence
   and reader roles. The wrapper digest also binds exact binding/rule-file bytes, the cut and pending readings.
   Computed series expose canonical source and result Claims after source-bound recomputation; JSON retains

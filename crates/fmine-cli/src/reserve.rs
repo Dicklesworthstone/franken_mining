@@ -13,7 +13,7 @@ use fmine_metrics::reserve_replacement::{
 use fmine_public::sources::{
     IssuerProfile, is_issuer_name, load_issuer_profile, registry_path, transcriptions_path,
 };
-use fmine_public::transcribe::{check_docs, load_transcription_quantities_as_of};
+use fmine_public::transcribe::{check_docs, load_transcription_quantities_for_period_as_of};
 use fmine_registry::metrics::MetricRegistry;
 use fmine_registry::reserve_replacement::parse_replacement_registry;
 use fmine_registry::sources::{DocumentRow, is_date};
@@ -215,28 +215,31 @@ pub(super) fn load(
         )
     })?;
 
-    let mut quantities: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+    let mut quantities: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
     for series in &bindings.series {
         for year in &series.years {
-            let keys = quantities.entry(&year.doc).or_default();
+            let keys = quantities
+                .entry((year.doc.clone(), year.year.to_string()))
+                .or_default();
             keys.extend([year.net_change.clone(), year.depletion.clone()]);
         }
         if let Some(aggregate) = &series.aggregate {
             quantities
-                .entry(&aggregate.doc)
+                .entry((aggregate.doc.clone(), aggregate.period.clone()))
                 .or_default()
                 .extend([aggregate.net_change.clone(), aggregate.depletion.clone()]);
         }
         if let Some(headline) = &series.headline {
             quantities
-                .entry(&headline.doc)
+                .entry((headline.doc.clone(), headline.period.clone()))
                 .or_default()
                 .insert(headline.quantity.clone());
         }
     }
     // Check the entire declared source population before opening any PDF. A missing reading cannot
     // hide a post-cut document or shrink the denominator to the remaining usable years.
-    for doc in quantities.keys() {
+    let selected_docs: BTreeSet<_> = quantities.keys().map(|(doc, _)| doc.as_str()).collect();
+    for doc in &selected_docs {
         let selected: Vec<_> = profile
             .documents
             .iter()
@@ -261,14 +264,15 @@ pub(super) fn load(
     let mut accepted = Vec::new();
     let mut pending = Vec::new();
     let mut checked = BTreeSet::new();
-    for (doc, keys) in &quantities {
+    for ((doc, period), keys) in &quantities {
         let keys: Vec<_> = keys.iter().cloned().collect();
-        let Some(report) = load_transcription_quantities_as_of(
+        let Some(report) = load_transcription_quantities_for_period_as_of(
             profile,
             root,
             as_of.unwrap_or("9999-12-31"),
             &keys,
             Some(doc),
+            period,
         )?
         else {
             return Err(Refusal::new(
@@ -296,7 +300,7 @@ pub(super) fn load(
     let unchecked: Vec<_> = profile
         .documents
         .iter()
-        .filter(|d| quantities.contains_key(d.file.as_str()) && !checked.contains(&d.file))
+        .filter(|d| selected_docs.contains(d.file.as_str()) && !checked.contains(&d.file))
         .collect();
     check_docs(&unchecked, root)?;
     accepted.sort_by(|a, b| a.locator.cmp(&b.locator));
