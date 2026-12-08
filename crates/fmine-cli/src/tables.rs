@@ -396,6 +396,14 @@ fn document_markdown(
             "\n### Conflict detail: {}\n",
             text(&check.component.identities.join(", "))
         );
+        for flip in &check.movement_sign_flips {
+            let _ = writeln!(
+                out,
+                "Reversing the movement at {} to {} admits a checked witness for every listed identity. The filing retains its printed value.\n",
+                text(&flip.locator),
+                number(flip.hypothetical_printed)
+            );
+        }
         match blame {
             BlameOutcome::Blamed(blame) => {
                 let label = match blame.label {
