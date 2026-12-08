@@ -1,0 +1,16 @@
+{
+  "schema": "fmine.blind_vintage.v1",
+  "issuer": "barrick",
+  "historical_through": "2026Q3",
+  "target_quarter": "2026Q4",
+  "run_id": 46235868175,
+  "artifact_id": 15325856520,
+  "target": "aarch64-apple-darwin",
+  "archive_sha256": "2b657096472f808efb94a8d22dd81b3118dfce9e7f7aa0d3726878d85a1fd80c",
+  "binary_sha256": "f726146c292d493a9c88cef4c240184eaa5ae92172184224828108687ce52744",
+  "base_registry_bytes": 41027,
+  "base_registry_sha256": "9249005a8ccc0903e86eb54de36c8dc8e00dd14e47cc67dc798684af24411111",
+  "historical_root": "a969738fca74d44e0907045d6603a82035784ada6fe50909ba579a698ddf025a",
+  "historical_anchor": "anc_8f8541a968d889f9e055041cdcb75d5c",
+  "protocol_sha256": "506aef28d473d0165885f598742474f7edb718f1496df36bcfdbb587ba01771c"
+}

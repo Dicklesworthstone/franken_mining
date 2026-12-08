@@ -5,9 +5,9 @@ Subcommands, each printing one JSON line per step:
   log-fetch <dir> <url> <effective-url> <path> <bytes> <sha256> <utc>  record a completed fetch
   rows <workspace> <dir> [--dry-run]                     candidate rows for dir/fetch.jsonl into dir/rows.toml
   oracle <workspace> <dir>                               the independent reader on the fetched files, blind
-  sealed <workspace> <dir> <bound>                       verify the seal against the registry before launch
+  sealed <workspace> <dir> <bound> [<blind-record> <binary-sha256>]   verify the census and trial before launch
   binary <path> <blind-record> <sha256>                  check and report the binary identity before launch
-  diff <workspace> <dir> <bound> [<blind-binary-sha256>]  compare both run receipts with the oracle
+  diff <workspace> <dir> <bound> [<blind-binary-sha256> [<blind-record>]]   replay both receipts and the trial
 
 The oracle step runs scripts/oracle/fidelity.py and census2.py unchanged. The diff prints the independent
 displayed-value baseline and the product's ledger counts. Registered share and other evidence rules can
@@ -243,7 +243,8 @@ def cmd_oracle(ws, dir_):
     digest = sha256_file(out)
     utc = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
     with open(os.path.join(dir_, "log.jsonl"), "a", encoding="utf-8") as h:
-        h.write(json.dumps({"stage": "oracle_sealed", "oracle_sha256": digest, "utc": utc}) + "\n")
+        h.write(json.dumps({"stage": "oracle_sealed", "oracle_sha256": digest, "utc": utc,
+                            "protocol_sha256": protocol_digest()}) + "\n")
     for o in jsonl(out):
         if "file" in o:
             line(stage="oracle", file=o["file"], numeric=o["numeric"], digest=o["digest"],
@@ -284,12 +285,67 @@ def sealed_population(oracle, registered, bound):
     return sealed_files, ledger, expanded
 
 
-def cmd_sealed(ws, dir_, bound):
+def protocol_digest():
+    # Bind the two readers, their local imports, the sealing/comparison code and its launcher.
+    paths = ("oracle/census.py", "oracle/census2.py", "oracle/fidelity.py", "oracle/formats.py",
+             "oracle/xl.py", "register_vintage.py", "register_vintage.sh")
+    return hashlib.sha256("".join(f"{p}\t{sha256_file(os.path.join(HERE, p))}\n" for p in paths).encode()).hexdigest()
+
+
+def trial_binding(record, ws, bound, registry_sha, seal, pin, binary_sha):
+    """A prospective trial may add only the target's two source rows to the rehearsed registry bytes."""
+    if record is None:
+        return {}
+    import tomllib
+    try:
+        with open(record, "rb") as handle:
+            raw = handle.read()
+        trial = json.loads(raw)
+        if not isinstance(trial, dict):
+            refuse("invalid blind record", 1)
+        if "schema" not in trial:  # Earlier records pin the executable alone.
+            return {}
+        if trial["schema"] != "fmine.blind_vintage.v1":
+            refuse("unrecognized blind trial schema", 1)
+        year, quarter = int(bound[:4]), int(bound[-1])
+        target = f"{year + int(quarter == 4)}Q{quarter % 4 + 1}"
+        if trial["historical_through"] != bound or trial["target_quarter"] != target:
+            refuse("the blind trial is for a different release", 1)
+        if trial["binary_sha256"] != binary_sha:
+            refuse("the blind trial's executable differs from the recorded binary", 1)
+        if trial["protocol_sha256"] != protocol_digest() or seal.get("protocol_sha256") != trial["protocol_sha256"]:
+            refuse("the blind trial requires its frozen readers and comparison protocol at seal and replay", 1)
+        if trial["historical_root"] != pin["state_root"] or trial["historical_anchor"] != pin["anchor_id"]:
+            refuse("the historical pin differs from the rehearsed blind trial", 1)
+        with open(os.path.join(ws, "registries", "sources", "barrick.toml"), "rb") as handle:
+            registry_bytes = handle.read()
+        size = trial["base_registry_bytes"]
+        if (type(size) is not int or size <= 0 or size >= len(registry_bytes)
+                or hashlib.sha256(registry_bytes[:size]).hexdigest() != trial["base_registry_sha256"]
+                or hashlib.sha256(registry_bytes).hexdigest() != registry_sha):
+            refuse("the registry must extend the exact rehearsed registry bytes", 1)
+        additions = tomllib.loads(registry_bytes[size:].decode())
+        if set(additions) != {"source"} or not isinstance(additions["source"], list):
+            refuse("the blind trial admits only appended source rows", 1)
+        rows = additions["source"]
+        allowed = {"file", "kind", "quarter", "path", "retrieved_utc", "url_basis", "bytes", "sha256",
+                   "published_at", "published_at_basis", *FILING_FIELDS}
+        if (len(rows) != 2 or any(not isinstance(row, dict) or row.keys() - allowed
+                                   or row.get("quarter") != target for row in rows)
+                or {row.get("kind") for row in rows} != {"mine_stats", "aisc_reconciliation"}):
+            refuse("the blind trial requires one Mine Stats and one AISC source for its target with frozen fields", 1)
+    except (OSError, KeyError, ValueError, TypeError) as error:
+        refuse(f"invalid blind trial record or registry extension: {error}", 1)
+    return {"trial_sha256": hashlib.sha256(raw).hexdigest(), "trial_target": target}
+
+
+def cmd_sealed(ws, dir_, bound, record=None, binary_sha=None):
     seal, oracle = sealed(dir_, jsonl(os.path.join(dir_, "log.jsonl")))
     _, registered, registry_sha = registry(ws)
     sealed_population(oracle, registered, bound)
     pin, _ = historical_pin(ws, bound, registered)
-    line(**preflight_event(seal, pin, registry_sha))
+    binding = trial_binding(record, ws, bound, registry_sha, seal, pin, binary_sha)
+    line(**preflight_event(seal, pin, registry_sha), **binding)
 
 
 def preflight_event(seal, pin, registry_sha=None):
@@ -519,7 +575,7 @@ def release_comparisons(payload, registered, bound):
                  input_claims_digest=report.get("input_claims_digest"), disclosure_check=report.get("disclosure_check"))
 
 
-def cmd_diff(ws, dir_, bound, expected_binary_sha=None):
+def cmd_diff(ws, dir_, bound, expected_binary_sha=None, record=None):
     log = jsonl(os.path.join(dir_, "log.jsonl"))
     seal, oracle = sealed(dir_, log)
     preflight, receipt_digests, binary_sha = check_invocation_log(log, seal)
@@ -538,7 +594,9 @@ def cmd_diff(ws, dir_, bound, expected_binary_sha=None):
     registry_logged = preflight is not None and "registry_sha256" in preflight
     if registry_logged and preflight["registry_sha256"] != registry_sha:
         refuse("the source registry changed after preflight", 1)
-    if preflight is not None and preflight != preflight_event(seal, pin, registry_sha if registry_logged else None):
+    binding = trial_binding(record, ws, bound, registry_sha, seal, pin, binary_sha)
+    expected = {**preflight_event(seal, pin, registry_sha if registry_logged else None), **binding}
+    if (binding or preflight is not None) and preflight != expected:
         refuse("the historical pin or oracle seal changed after preflight", 1)
     runs = {mode: read_run_receipt(dir_, mode, receipt_digests.get(mode)) for mode in ("all", "through")}
     for k, v in runs.items():
@@ -611,6 +669,8 @@ def cmd_diff(ws, dir_, bound, expected_binary_sha=None):
     if not pin_equal:
         refuse(f"the historical assurance root or anchor changed through {bound}", 1)
     release_comparisons(pay["all"], registered, bound)
+    if binding:
+        line(stage="trial_comparison", **binding, binary_sha256=binary_sha, protocol_sha256=seal["protocol_sha256"])
 
 
 if __name__ == "__main__":
@@ -631,11 +691,11 @@ if __name__ == "__main__":
         cmd_rows(a[1], a[2], a[3:] == ["--dry-run"])
     elif a[:1] == ["oracle"] and len(a) == 3:
         cmd_oracle(a[1], a[2])
-    elif a[:1] == ["sealed"] and len(a) == 4:
-        cmd_sealed(a[1], a[2], a[3])
+    elif a[:1] == ["sealed"] and len(a) in (4, 6):
+        cmd_sealed(*a[1:])
     elif a[:1] == ["binary"] and len(a) == 4:
         cmd_binary(a[1], a[2], a[3])
-    elif a[:1] == ["diff"] and len(a) in (4, 5):
+    elif a[:1] == ["diff"] and len(a) in (4, 5, 6):
         cmd_diff(*a[1:])
     else:
         sys.exit(__doc__)

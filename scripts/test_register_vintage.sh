@@ -286,6 +286,7 @@ registry_epoch = "$zeros"
 state_root = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 anchor_id = "anc_33333333333333333333333333333333"
 EOF
+cp "$ws1/registries/sources/barrick.toml" "$scratch/historical.toml"
 cat "$rows" >>"$ws1/registries/sources/barrick.toml"
 for pin_case in missing_pin invalid_pin; do
   mkdir -p "$scratch/$pin_case/registries/sources"
@@ -463,6 +464,50 @@ rehearse() {
   [[ $code -eq 0 ]] || return 1
   run "$run_ws" "$rehearsal_dir" "$scratch/record-receipt.json" "$selected_bin" "$scenario"
 }
+# Exercise the predeclared-release path on the same known-answer files. A changed selector,
+# new schema, wrong quarter or substituted reader must be refused before invoking the importer.
+trial_dir="$ws1/corpus_of_input_docs/incoming/frozen-trial"
+vintage "$ws1" frozen-trial "${urls[@]}"
+python3 -I - "$scratch" "$here" "$receipt" <<'PY_TRIAL'
+import hashlib, json, pathlib, sys
+scratch, scripts, binary = map(pathlib.Path, sys.argv[1:])
+sys.path.insert(0, str(scripts))
+from register_vintage import protocol_digest
+base = (scratch / "historical.toml").read_bytes()
+record = dict(schema="fmine.blind_vintage.v1", historical_through="2026Q2", target_quarter="2026Q3",
+              binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(), protocol_sha256=protocol_digest(),
+              historical_root="a"*64, historical_anchor="anc_"+"2"*32, base_registry_bytes=len(base),
+              base_registry_sha256=hashlib.sha256(base).hexdigest())
+for variant, changes in (("valid", {}), ("reader", {"protocol_sha256":"0"*64}),
+                         ("target", {"target_quarter":"2026Q4"})):
+    (scratch / ("trial-"+variant+".json")).write_text(json.dumps({**record, **changes}))
+PY_TRIAL
+trial_refused() { [[ $code -eq 1 && ! -e "$trial_dir/run_through.json" ]]; }
+for variant in reader target; do
+  run "$ws1" "$trial_dir" "$scratch/trial-$variant.json" "$receipt"
+  check "trial_refuses_changed_$variant" "exit $code: $err" trial_refused
+done
+trial_ws="$scratch/trial-ws"
+mkdir -p "$trial_ws/registries/sources" "$trial_ws/repro/barrick"
+cp "$ws1/repro/barrick/expected.toml" "$trial_ws/repro/barrick/"
+trial_registry="$trial_ws/registries/sources/barrick.toml"
+for variant in historical_metadata selector unknown_source_key; do
+  cp "$ws1/registries/sources/barrick.toml" "$trial_registry"
+  case "$variant" in
+    historical_metadata) sed 's/W1 naming rule/changed basis/' "$ws1/registries/sources/barrick.toml" >"$trial_registry" ;;
+    selector) printf '\n[[subject]]\nalias = "invented"\n' >>"$trial_registry" ;;
+    unknown_source_key) printf '\nfuture_field = 12\n' >>"$trial_registry" ;;
+  esac
+  run "$trial_ws" "$trial_dir" "$scratch/trial-valid.json" "$receipt"
+  check "trial_refuses_changed_$variant" "exit $code: $err" trial_refused
+done
+run "$ws1" "$trial_dir" "$scratch/trial-valid.json" "$receipt"
+matches_trial() {
+  [[ $code -eq 0 && "$out" == *'"stage":"trial_comparison"'* &&
+    "$out" == *\"trial_sha256\":\"$(digest "$scratch/trial-valid.json")\"* && "$out" == *'"trial_target":"2026Q3"'* ]]
+}
+check prospective_trial_replays_the_predeclared_release "exit $code: $err" matches_trial
+
 rehearse positive
 matching_receipts() {
   [[ $code -eq 0 && "$out" == *'"stage":"diff"'*'"census_equal":true,"source_bytes_equal":true'* &&
