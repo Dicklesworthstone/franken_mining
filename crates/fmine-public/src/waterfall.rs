@@ -1,7 +1,7 @@
-//! DESIGN (BD-064, BD-333.S2): cited, descriptive gold-site AISC or TCC bridges between selected quarters,
+//! DESIGN (BD-064, BD-333.S2): cited, descriptive gold-site AISC or TCC bridges between selected periods,
 //! or between the same quarter in adjacent years for the automatic assurance population.
-//! A release is eligible only for its own quarter. Later comparatives and aggregate scope never supply
-//! a missing site input. Explicit-quarter selections also support declared aggregate accounting bridges.
+//! A release supplies only periods ending in its own quarter. Later comparatives and aggregate scope never
+//! supply a missing site input. Explicit selections also support declared aggregate accounting bridges.
 //! Arithmetic closure does not identify a cause.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -442,6 +442,7 @@ fn pair_json(p: &PairOutcome, metric: WaterfallMetric) -> String {
 struct TableColumn<'a> {
     source: &'a LoadedSource,
     sheet: &'a Sheet,
+    period: Period,
     table: AiscTable,
     col: u32,
 }
@@ -492,6 +493,10 @@ fn normalized(s: &str) -> String {
         .to_lowercase()
 }
 
+fn original_release(period: Period) -> String {
+    format!("{}Q{}", period.year, period.months().1.1 / 3)
+}
+
 /// All candidate site pairs remain visible, including missing first-release reconciliations. Copper and
 /// aggregate candidates have separate scope counts; they never inflate the gold-site bridge denominator.
 #[must_use]
@@ -534,7 +539,7 @@ pub fn pair_sites(
     }
 }
 
-/// Compare two explicit, chronologically increasing calendar quarters. Every subject appearing at either
+/// Compare two explicit, nonoverlapping calendar periods of equal length. Every subject appearing at either
 /// endpoint stays in the population, including a subject with no original release at the other endpoint.
 /// The caller supplies the same verified sources, keyed Claims and identity ledgers as an assurance run,
 /// including earlier original releases required by the selected endpoints' cumulative identity checks.
@@ -560,7 +565,7 @@ pub fn pair_sites_between(
     )
 }
 
-/// DESIGN: explicitly select gold AISC or TCC on the same authenticated quarterly sources.
+/// DESIGN: explicitly select gold AISC or TCC on authenticated original-period sources.
 /// TCC uses its own signed numerator components, total and printed per-sold-ounce rate.
 /// It retains physical and ownership checks without borrowing unrelated AISC adjustments.
 #[allow(
@@ -578,13 +583,19 @@ pub fn pair_sites_between_for_metric(
     metric: WaterfallMetric,
 ) -> Result<WaterfallReport, Refusal> {
     let (from, to) = periods;
-    if [from, to].iter().any(|p| {
-        !matches!(p.kind, PeriodKind::Quarter(1..=4))
-            || key::parse_period_code(&p.code()) != Some(*p)
-    }) || from >= to
+    if [from, to]
+        .iter()
+        .any(|p| p.year == 0 || key::parse_period_code(&p.code()) != Some(*p))
     {
         return Err(basis_refusal(
-            "explicit waterfall periods must be distinct increasing calendar quarters (YYYYQ1..YYYYQ4)",
+            "explicit waterfall periods must be YYYYQ1..YYYYQ4, YYYYH1, YYYY9M or YYYYFY",
+        ));
+    }
+    let (start0, end0) = from.months();
+    let (start1, end1) = to.months();
+    if end0 >= start1 || end0.1 - start0.1 != end1.1 - start1.1 {
+        return Err(basis_refusal(
+            "explicit waterfall periods must be increasing, nonoverlapping and equal in length",
         ));
     }
     let cx = Context {
@@ -605,7 +616,7 @@ pub fn pair_sites_between_for_metric(
         .collect();
     if subjects.is_empty() {
         return Err(refuse(format!(
-            "no first-published site inputs for the requested quarters {} and {}",
+            "no first-published site inputs for the requested periods {} and {}",
             from.code(),
             to.code()
         )));
@@ -653,7 +664,9 @@ fn endpoints<'a>(
             let Ok(period) = key::parse_sheet_period(&sheet.name) else {
                 continue;
             };
-            if !matches!(period.kind, PeriodKind::Quarter(_)) || period.code() != source.quarter {
+            if original_release(period) != source.quarter
+                || (!aggregate_bridges && !matches!(period.kind, PeriodKind::Quarter(_)))
+            {
                 continue;
             }
             // Preserve the established site header before trying newly supported aggregate names.
@@ -687,6 +700,7 @@ fn endpoints<'a>(
                     .push(TableColumn {
                         source,
                         sheet,
+                        period,
                         table: table.clone(),
                         col: cell.col,
                     });
@@ -701,11 +715,14 @@ fn endpoints<'a>(
             continue;
         };
         for v in read.values.iter().filter(|v| {
-            v.months == 3
-                && v.period == source.quarter
-                && (v.view == View::Minestats
-                    || profile.regions.contains(&v.site)
-                    || matches!(v.site.as_str(), "Total Gold" | "Total Copper"))
+            key::parse_period_code(&v.period).is_some_and(|period| {
+                let (first, last) = period.months();
+                original_release(period) == source.quarter
+                    && v.months == last.1 - first.1 + 1
+                    && (aggregate_bridges || v.months == 3)
+            }) && (v.view == View::Minestats
+                || profile.regions.contains(&v.site)
+                || matches!(v.site.as_str(), "Total Gold" | "Total Copper"))
         }) {
             if source.workbook.sheet(&v.sheet).is_none() {
                 continue;
@@ -749,8 +766,8 @@ fn pair(
         }
     }
     let scopes = [
-        key::scope_for(cx.profile, subject, &from.code()),
-        key::scope_for(cx.profile, subject, &to.code()),
+        key::scope_for(cx.profile, subject, &original_release(from)),
+        key::scope_for(cx.profile, subject, &original_release(to)),
     ];
     let copper = [a, b].into_iter().flat_map(|e| &e.physical).any(|(s, v)| {
         s.workbook
@@ -834,6 +851,91 @@ fn decompose_periods(
 
 /// Only declared gold aggregate populations qualify. The map and each member's source-printed share
 /// are retained, not inferred from amounts or replaced by a blended percentage.
+fn summary_for_period<'a>(
+    cx: &Context<'_>,
+    source: &'a LoadedSource,
+    period: Period,
+) -> Result<&'a Sheet, Refusal> {
+    if matches!(period.kind, PeriodKind::Quarter(_)) {
+        return aisc::find_qtd_sheet(&source.workbook.sheets, &source.quarter)
+            .map_err(basis_refusal);
+    }
+    let sheets: BTreeSet<_> = cx
+        .reads
+        .iter()
+        .filter(|(file, _)| *file == source.file_name)
+        .flat_map(|(_, read)| &read.values)
+        .filter(|value| value.view == View::Summary && value.period == period.code())
+        .map(|value| value.sheet.as_str())
+        .collect();
+    if sheets.len() != 1 {
+        return Err(basis_refusal(
+            "aggregate requires exactly one original-period summary sheet",
+        ));
+    }
+    sheets
+        .first()
+        .and_then(|name| source.workbook.sheet(name))
+        .ok_or_else(|| basis_refusal("aggregate original-period summary sheet missing"))
+}
+
+/// Cumulative quantities cannot inherit only the final quarter's ownership or operating status.
+/// Every earlier original share label is retained as part of the selected period's evidence.
+fn confirm_period_share(
+    cx: &Context<'_>,
+    subject: &str,
+    period: Period,
+    basis: OwnershipBasis,
+    inputs: &mut Inputs,
+) -> Result<(), Refusal> {
+    if matches!(period.kind, PeriodKind::Quarter(_)) {
+        return Ok(());
+    }
+    let (first, last) = period.months();
+    if cx.profile.subject_statuses.iter().any(|status| {
+        status.subject == subject
+            && status.first <= last
+            && status.last.is_none_or(|end| first <= end)
+    }) {
+        return Err(basis_refusal(format!(
+            "selected cumulative period has a status-qualified member: {subject}"
+        )));
+    }
+    let (num, den) = match basis {
+        OwnershipBasis::Attributable { num, den, .. } => (num, den),
+        OwnershipBasis::Consolidated100 => (1, 1),
+        OwnershipBasis::Unprinted => {
+            return Err(basis_refusal("selected cumulative share is unprinted"));
+        }
+    };
+    let label = cx
+        .profile
+        .shares
+        .iter()
+        .find(|share| share.subject == subject)
+        .map_or(subject, |share| share.label.as_str());
+    for quarter in first.1.div_ceil(3)..=last.1.div_ceil(3) {
+        let release = format!("{}Q{quarter}", period.year);
+        let sources: Vec<_> = cx
+            .sources
+            .iter()
+            .filter(|source| source.kind == SourceKind::MineStats && source.quarter == release)
+            .collect();
+        let [source] = sources.as_slice() else {
+            return Err(basis_refusal(format!(
+                "cumulative ownership requires one original Mine Stats source for {release}: {subject}"
+            )));
+        };
+        let summary =
+            aisc::find_qtd_sheet(&source.workbook.sheets, &release).map_err(basis_refusal)?;
+        let cell = aisc::confirm_share_label(summary, label, num, den).map_err(basis_refusal)?;
+        inputs
+            .context
+            .insert(cited_at(source, &summary.name, &cell), sha(source));
+    }
+    Ok(())
+}
+
 fn aggregate_period(
     cx: &Context<'_>,
     subject: &str,
@@ -845,7 +947,7 @@ fn aggregate_period(
             "aggregate_original_missing_or_ambiguous: {subject}"
         )));
     };
-    let period = key::parse_sheet_period(&t.sheet.name).map_err(|e| refuse(e.to_string()))?;
+    let period = t.period;
     let scope = key::scope_for(cx.profile, subject, &t.source.quarter);
     let title = normalized(&aisc::cell_text(t.sheet, 1, 1).unwrap_or_default());
     let units = normalized(&aisc::cell_text(t.sheet, 3, 1).unwrap_or_default());
@@ -872,8 +974,10 @@ fn aggregate_period(
             "aggregate requires exactly one same-release Mine Stats source",
         ));
     };
-    let summary =
-        aisc::find_qtd_sheet(&stats.workbook.sheets, &t.source.quarter).map_err(basis_refusal)?;
+    let summary = summary_for_period(cx, stats, period)?;
+    let ((year, first), (_, last)) = period.months();
+    let first_quarter = format!("{year}Q{}", first.div_ceil(3));
+    let last_quarter = format!("{year}Q{}", last.div_ceil(3));
     let rows: Vec<_> = cx
         .profile
         .region_members
@@ -902,14 +1006,18 @@ fn aggregate_period(
         members.push(AggregateMember {
             region: row.region.clone(),
             subject: row.member.clone(),
-            share: aggregate_member_share(cx, stats, summary, &row.member, inputs)?,
+            share: aggregate_member_share(cx, stats, summary, period, &row.member, inputs)?,
         });
         // A region member may be a declared flat subtotal (for example NGM). Its constituent
         // membership is part of the perimeter too, so a changed mine cannot hide behind its name.
         for child in cx.profile.subtotal_members.iter().filter(|child| {
-            child.subtotal == row.member
-                && child.covers_period(&t.source.quarter, &t.source.quarter)
+            child.subtotal == row.member && child.overlaps_period(&first_quarter, &last_quarter)
         }) {
+            if !child.covers_period(&first_quarter, &last_quarter) {
+                return Err(basis_refusal(
+                    "aggregate subtotal membership changes within the selected physical period",
+                ));
+            }
             if !seen.insert(child.member.as_str()) {
                 return Err(basis_refusal(
                     "aggregate subtotal populations overlap or repeat a member",
@@ -918,7 +1026,7 @@ fn aggregate_period(
             members.push(AggregateMember {
                 region: format!("{}/{}", row.region, row.member),
                 subject: child.member.clone(),
-                share: aggregate_member_share(cx, stats, summary, &child.member, inputs)?,
+                share: aggregate_member_share(cx, stats, summary, period, &child.member, inputs)?,
             });
         }
     }
@@ -930,12 +1038,19 @@ fn aggregate_period(
             .find(|(file, _)| *file == stats.file_name)
             .ok_or_else(|| basis_refusal("company population has no original summary read"))?;
         let summary_prefix = format!("{}:{}!", t.source.quarter, summary.name);
-        if read
-            .1
-            .refusals
-            .iter()
-            .any(|r| r.locator.starts_with(&summary_prefix))
-        {
+        if read.1.refusals.iter().any(|r| {
+            let Some(cell) = r.locator.strip_prefix(&summary_prefix) else {
+                return false;
+            };
+            matches!(period.kind, PeriodKind::Quarter(_))
+                || crate::figures::workbook::summary_cell_labels(
+                    stats,
+                    &summary.name,
+                    cell,
+                    "au_sold_attr_koz",
+                )
+                .is_ok_and(|(_, found, _)| found == period)
+        }) {
             return Err(basis_refusal(
                 "company population has unreadable original summary cells",
             ));
@@ -947,7 +1062,7 @@ fn aggregate_period(
             .filter(|v| {
                 v.view == View::Summary
                     && v.sheet == summary.name
-                    && v.period == t.source.quarter
+                    && v.period == period.code()
                     && v.label == "au_sold_attr_koz"
             })
             .map(|v| {
@@ -1070,7 +1185,7 @@ fn aggregate_period(
             ));
         }
     }
-    guard_states(cx, subject, &t.source.quarter, inputs)?;
+    guard_states(cx, subject, t.period, &t.source.quarter, inputs)?;
     Ok((value, AggregatePerimeter { period, members }))
 }
 
@@ -1078,6 +1193,7 @@ fn aggregate_member_share(
     cx: &Context<'_>,
     source: &LoadedSource,
     summary: &Sheet,
+    period: Period,
     member: &str,
     inputs: &mut Inputs,
 ) -> Result<Rat, Refusal> {
@@ -1086,8 +1202,6 @@ fn aggregate_member_share(
         .shares
         .iter()
         .find(|share| share.subject == member);
-    let period = key::parse_period_code(&source.quarter)
-        .ok_or_else(|| basis_refusal("invalid original release period"))?;
     if cx.profile.subject_statuses.iter().any(|status| {
         let (first, last) = period.months();
         status.subject == member
@@ -1099,16 +1213,47 @@ fn aggregate_member_share(
         )));
     }
     let name = registered.map_or(member, |share| share.label.as_str());
-    let candidates: Vec<_> = summary
-        .cells_by_coord
-        .keys()
-        .filter(|(_, col)| *col == 1)
-        .filter_map(|&(row, col)| aisc::cell_text(summary, row, col).map(|text| (row, text)))
-        .filter(|(_, text)| {
-            text.strip_prefix(name)
-                .is_some_and(|rest| rest.trim_start().starts_with('('))
-        })
-        .collect();
+    let candidates: Vec<_> = if matches!(period.kind, PeriodKind::Quarter(_)) {
+        summary
+            .cells_by_coord
+            .keys()
+            .filter(|(_, col)| *col == 1)
+            .filter_map(|&(row, col)| aisc::cell_text(summary, row, col).map(|text| (row, text)))
+            .filter(|(_, text)| {
+                text.strip_prefix(name)
+                    .is_some_and(|rest| rest.trim_start().starts_with('('))
+            })
+            .collect()
+    } else {
+        let mut candidates = Vec::new();
+        for (_, read) in cx
+            .reads
+            .iter()
+            .filter(|(file, _)| *file == source.file_name)
+        {
+            for value in read.values.iter().filter(|value| {
+                value.view == View::Summary
+                    && value.sheet == summary.name
+                    && value.period == period.code()
+                    && value.site == name
+                    && value.label == "au_sold_attr_koz"
+            }) {
+                let (_, found, labels) = crate::figures::workbook::summary_cell_labels(
+                    source,
+                    &summary.name,
+                    &value.cell,
+                    "au_sold_attr_koz",
+                )?;
+                if found != period || labels[0].text.trim() != value.site_raw {
+                    return Err(basis_refusal("aggregate member's summary period differs"));
+                }
+                let (row, _) = parse_a1_ref(&value.cell)
+                    .ok_or_else(|| basis_refusal("invalid aggregate summary coordinate"))?;
+                candidates.push((row, labels[0].text.clone()));
+            }
+        }
+        candidates
+    };
     let [(row, text)] = candidates.as_slice() else {
         return Err(basis_refusal(format!(
             "aggregate member ownership missing or ambiguous: {member}"
@@ -1135,6 +1280,13 @@ fn aggregate_member_share(
         cited_at(source, &summary.name, &format!("A{row}")),
         sha(source),
     );
+    confirm_period_share(
+        cx,
+        member,
+        period,
+        key::parse_ownership(text).map_err(|e| basis_refusal(e.to_string()))?,
+        inputs,
+    )?;
     Ok(share)
 }
 
@@ -1212,6 +1364,7 @@ fn prepare(
         },
         OwnershipBasis::Unprinted => BasisTag::Unprinted,
     };
+    confirm_period_share(cx, subject, t.period, confirmed.basis, inputs)?;
     let mut period = monetary_period(cx, t, inputs, basis)?;
     let mut physical = |name, label, section, unit| {
         physical_factor(cx, endpoint, name, label, section, unit, inputs)
@@ -1225,7 +1378,7 @@ fn prepare(
     )?;
     period.recovery = physical("recovery", "recovery rate (percent)", None, "recovery")?;
     period.produced = physical("produced", "production (thousands of ounces)", None, "koz")?;
-    guard_states(cx, subject, &t.source.quarter, inputs)?;
+    guard_states(cx, subject, t.period, &t.source.quarter, inputs)?;
     Ok(period)
 }
 
@@ -1238,7 +1391,15 @@ fn monetary_period(
 ) -> Result<WaterfallPeriod, Refusal> {
     let quantity = |row, zero, inputs: &mut Inputs| {
         let cell = format!("{}{row}", col_index_to_letters(t.col));
-        read_quantity(cx, t.source, t.sheet, &cell, "usd_m", zero, inputs)
+        read_quantity(
+            cx,
+            (t.source, t.period),
+            t.sheet,
+            &cell,
+            "usd_m",
+            zero,
+            inputs,
+        )
     };
     let mut lines = Vec::new();
     let mut component_half_step = Rat::from_integer(0);
@@ -1281,7 +1442,7 @@ fn monetary_period(
     let mut at_row = |row, unit| {
         read_quantity(
             cx,
-            t.source,
+            (t.source, t.period),
             t.sheet,
             &format!("{}{row}", col_index_to_letters(t.col)),
             unit,
@@ -1357,7 +1518,9 @@ fn physical_factor(
     }) {
         return Err(refuse(format!("repeated_physical_label: {at}")));
     }
-    let c = claim_at(cx, source, &at, inputs)?;
+    let period = key::parse_period_code(&v.period)
+        .ok_or_else(|| refuse(format!("invalid_physical_period: {at}")))?;
+    let c = claim_at(cx, (source, period), &at, inputs)?;
     if let Some(Ok(d)) = sheet.cell(row, col).and_then(|c| c.displayed())
         && let Some(token) = d.token
     {
@@ -1367,7 +1530,8 @@ fn physical_factor(
         displayed: Ok(_), ..
     } = &c.claim.value
     {
-        return read_quantity(cx, source, sheet, &v.cell, unit, false, inputs).map(Factor::Value);
+        return read_quantity(cx, (source, period), sheet, &v.cell, unit, false, inputs)
+            .map(Factor::Value);
     }
     let token = match &c.claim.value {
         PublicValue::Number {
@@ -1384,17 +1548,19 @@ fn physical_factor(
 
 fn claim_at<'a>(
     cx: &'a Context<'_>,
-    source: &LoadedSource,
+    binding: (&LoadedSource, Period),
     at: &str,
     inputs: &mut Inputs,
 ) -> Result<&'a KeyedCell, Refusal> {
+    let (source, period) = binding;
     let c = cx
         .claims
         .cells
         .get(at)
         .ok_or_else(|| refuse(format!("unkeyed_input: {at}")))?;
     if c.locator != at
-        || c.key.valid_period.code() != source.quarter
+        || c.key.valid_period != period
+        || original_release(period) != source.quarter
         || c.key.reporting_vintage.release != source.quarter
         || c.key.reporting_vintage.file_sha256 != sha(source)
     {
@@ -1406,15 +1572,16 @@ fn claim_at<'a>(
 
 fn read_quantity(
     cx: &Context<'_>,
-    source: &LoadedSource,
+    binding: (&LoadedSource, Period),
     sheet: &Sheet,
     cell: &str,
     unit: &str,
     zero_token: bool,
     inputs: &mut Inputs,
 ) -> Result<PrintedQty, Refusal> {
+    let (source, _) = binding;
     let at = cited_at(source, &sheet.name, cell);
-    let c = claim_at(cx, source, &at, inputs)?;
+    let c = claim_at(cx, binding, &at, inputs)?;
     let actual = c.key.unit.as_str();
     if (unit == "recovery" && !matches!(actual, "mass_fraction" | "percent"))
         || (unit != "recovery" && actual != unit)
@@ -1489,6 +1656,7 @@ fn read_quantity(
 fn guard_states(
     cx: &Context<'_>,
     subject: &str,
+    period: Period,
     release: &str,
     inputs: &Inputs,
 ) -> Result<(), Refusal> {
@@ -1505,7 +1673,7 @@ fn guard_states(
             .sources
             .iter()
             .any(|s| s.file_name == i.file && s.quarter == release)
-            || key::parse_sheet_period(&i.sheet).is_ok_and(|p| p.code() != release)
+            || key::parse_sheet_period(&i.sheet).is_ok_and(|p| p != period)
         {
             continue;
         }

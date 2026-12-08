@@ -24,6 +24,9 @@ use fmine_public::{
 
 const SITES: [&str; 4] = ["Lmdi Site", "Heap Site", "Zero Site", "Basis Site"];
 
+#[path = "../testdata/public_waterfall_period_tests.rs"]
+mod periods;
+
 fn text(s: &str) -> MinimalCell {
     MinimalCell::Text(s.to_string())
 }

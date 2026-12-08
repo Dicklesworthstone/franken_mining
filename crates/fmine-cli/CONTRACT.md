@@ -2009,9 +2009,11 @@ and a FIFO that must refuse before it can hold a journal lock indefinitely.
 - The `waterfall` payload (BD-333) reports first-published year-on-year public AISC bridges, signed additive
   fallbacks and named refusals. Bars carry rounding intervals and source citations; exact printed-rate gaps
   remain separate. It is descriptive and non-identifying, and its digest is bound into the M0AS v8 certificate.
-- DESIGN (BD-333): `metrics waterfall --issuer <issuer> --from YYYYQn --to YYYYQn [--site <subject>]`
-  exposes the same checked bridge for any two explicitly selected, increasing calendar quarters, including
-  Q4 to Q1 and nonadjacent years. It loads their original registered workbooks and preceding same-year
+- DESIGN (BD-333): `metrics waterfall --issuer <issuer> --from <period> --to <period> [--site <subject>]`
+  exposes the same checked bridge for increasing, nonoverlapping, equal-length quarters, H1, nine-month
+  or full-year periods (`YYYYQn`, `YYYYH1`, `YYYY9M`, `YYYYFY`), including Q4 to Q1 and nonadjacent years.
+  H1 uses its original Q2 release, nine months Q3 and FY Q4; the physical period remains distinct from
+  that release. It loads their original registered workbooks and preceding same-year
   Mine Stats originals needed by cumulative identity checks. Later comparatives never replace a missing
   original. All subjects observed at either endpoint remain in the result unless an exact named site is
   requested; missing counterparts, incompatible ownership and unsupported copper bases retain
@@ -2020,10 +2022,13 @@ and a FIFO that must refuse before it can hold a journal lock indefinitely.
   has its own digest and does not change the normal assurance population or claim M0 acceptance.
   DESIGN: explicit region and `Total Gold` selections use an exact additive accounting bridge over the
   same nonempty declared member population and each member's original printed share. Company membership
-  must cover every original QTD gold site/subtotal row, including zero and nil rows. Missing or changed
+  must cover every matching original QTD/YTD gold site/subtotal row, including zero and nil rows. Missing or changed
   members, status-qualified periods and ambiguous sources refuse. JSON and Markdown retain both
   perimeters; the digest binds them and the source labels. No single aggregate ownership percentage,
   grade or recovery is inferred, and the result does not establish complete accounting consolidation.
+  Cumulative selections require consistent printed ownership in every original quarter and full-period
+  subtotal membership. Direct registered-XLSX controls cover H1/9M/FY, LMDI balance/sales-timing effects,
+  signed fallback, aggregate membership, missing originals, altered source bytes and period-key mutation.
 - DESIGN (BD-064/BD-333): the selected bridge also accepts `--metric aisc|tcc`, defaulting to AISC.
   TCC uses its own reported total, per-sold-ounce rate and signed first-block reconciliation components.
   Sustaining adjustments do not enter its arithmetic; unrelated AISC and cost-of-sales identity failures

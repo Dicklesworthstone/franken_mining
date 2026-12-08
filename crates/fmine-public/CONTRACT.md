@@ -6,7 +6,7 @@ The public-filings assurance, five-state identity ledger, keyed public Claim ind
 - **Crate:** `fmine-public`
 - **Layer:** V
 - **Subsystem:** Portal
-- **LOC budget:** 30,000 planned / 30,000 ceiling
+- **LOC budget:** 31,000 planned / 31,000 ceiling
 - **Allowed Module Families:** `["sources", "aisc", "mine_stats", "mine_ledger", "synthetic", "live", "citation", "key", "lane", "consistency", "transcribe", "figures", "forecast", "guidance", "waterfall", "recovery", "lint", "html", "mirror", "markdown_lines"]`
 
 ## 2. Inputs
@@ -1024,15 +1024,20 @@ The public lane of M0 (`fmine assure public`).
     `waterfall.closure` and cites the union of bar and rate inputs, both at `m0-waterfall/1`. The `WFLW` v1
     digest binds structured values, rule identifiers, Claim digests and source contexts. Refusal prose is
     excluded; changing a refusal code or interpretation changes the digest.
-  - `pair_sites_between` selects any two distinct increasing calendar quarters on the same three-month
-    support kind, including Q4 to Q1 and nonadjacent years. It reuses the original-release source selection,
+  - `pair_sites_between` selects increasing, nonoverlapping calendar periods of equal length:
+    quarters, H1, nine months or full years, including Q4 to Q1 and nonadjacent years.
+    H1 uses the original Q2 release, nine months Q3, and FY Q4, while numeric Claims retain their actual
+    physical periods. It reuses the original-release source selection,
     basis checks, identity-state guards and arithmetic kernel, including earlier originals needed to check
     cumulative identities. The full subject union is retained: a missing
     original endpoint produces a named refusal rather than a dropped subject or a borrowed comparative.
-    Equal, reversed, invalid or nonquarter periods refuse; a selection with neither endpoint represented
+    Equal, reversed, overlapping, invalid or unequal-length periods refuse; a selection with neither endpoint represented
     refuses explicitly. This optional projection has its own period-bound digest and does not change the
     automatic year-on-year assurance population or certificate. It remains descriptive, with no seasonal
-    normalization or causal attribution.
+    normalization or causal attribution. Cumulative inputs require the same printed ownership through
+    every original quarter in the physical period; missing earlier originals, changed shares or
+    status-qualified intervals refuse. Both LMDI B/S terms and the signed additive fallback retain their
+    source-bound rounding enclosures and separate printed-rate gaps.
   - DESIGN (BD-064/BD-333): `pair_sites_between_for_metric` accepts `WaterfallMetric::TotalCashCost`.
     It selects signed block-1 components, the TCC total and the printed TCC rate. Component uncertainty
     includes only those block-1 rounding radii; gross cost and negative ownership adjustments keep their
@@ -1048,18 +1053,21 @@ The public lane of M0 (`fmine assure public`).
   - Cross-crate checks live in `xtask/tests/public_waterfall.rs`; the independent reader and high-precision
     known answers are in `repro/barrick/waterfall_census.py`. The existing synthetic CLI profile has no
     year-on-year source pair; the four-outcome synthetic bridge fixture is an integration test.
-  - DESIGN (BD-064/BD-333): explicit-quarter selections also admit gold region and `Total Gold`
+  - DESIGN (BD-064/BD-333): explicit-period selections also admit gold region and `Total Gold`
     accounting bridges. The same original-release AISC/TCC columns supply signed costs, selected
     component lines, attributable thousand ounces sold and independently printed rates. Both endpoints
     must retain the same nonempty declared region/subtotal population and every member's source-printed
-    ownership share. Company membership must exactly cover the original QTD gold site/subtotal population,
+    ownership share. Company membership must exactly cover the original-period gold site/subtotal population,
     including nil and zero rows; unreadable summary cells or omitted members refuse. Overlaps, missing
     or disputed shares, status-qualified members, changed maps,
     unlabelled numeric lines, incompatible units, changed frontiers and affected identity refusals remain
     named failures. An `AttributableAggregate` basis identifies this perimeter without inventing a single
     ownership percentage. The existing exact additive kernel supplies cost-line and sales effects;
     physical factors are never averaged across sites. Printed-rate gaps stay separate. Source Claims,
-    source labels and the explicit `aggregate_perimeters` enter WFLW v3. The automatic assurance population
+    source labels and the explicit `aggregate_perimeters` enter WFLW v3. Cumulative aggregate membership
+    uses the matching YTD summary, release-keyed region maps and full-period subtotal coverage; a subtotal
+    joining or leaving within the selected period cannot supply a complete-period bridge.
+    The automatic assurance population
     and existing site-only v1/v2 bytes retain their previous behavior. Direct source-XLSX controls in
     `xtask/tests/public_waterfall.rs` establish the arithmetic and refusal boundaries, not complete company
     consolidation, authentic issuer acceptance or causal attribution.

@@ -67,7 +67,48 @@ mod tests {
     }
 
     #[test]
-    fn incomplete_reversed_nonquarter_and_duplicate_selections_are_usage_errors() {
+    fn cumulative_periods_route_without_changing_their_physical_support() {
+        for suffix in ["H1", "9M", "FY"] {
+            let from = format!("2030{suffix}");
+            let to = format!("2031{suffix}");
+            let input = args(&["--issuer", "barrick", "--from", &from, "--to", &to]);
+            let (command, _, _) = crate::parse_args(&input, Path::new(".")).unwrap();
+            let crate::CliCommand::MetricsWaterfall(selected) = command else {
+                panic!("wrong CLI route");
+            };
+            assert_eq!(selected.from.code(), from);
+            assert_eq!(selected.to.code(), to);
+        }
+        for (from, to) in [
+            ("2030FY", "2031H1"),
+            ("2030H1", "2030H1"),
+            ("2030H1", "20319M"),
+            ("2031FY", "2030FY"),
+        ] {
+            assert!(parse(&args(&["--issuer", "barrick", "--from", from, "--to", to])).is_err());
+        }
+    }
+
+    #[test]
+    fn constructed_invalid_periods_refuse_before_source_loading() {
+        for quarter in [0, 5, u8::MAX] {
+            let command = Command {
+                issuer: "barrick".into(),
+                from: Period {
+                    year: 2030,
+                    kind: PeriodKind::Quarter(quarter),
+                },
+                to: parse_period_code("2031FY").unwrap(),
+                site: None,
+                metric: WaterfallMetric::Aisc,
+            };
+            let refusal = execute(&command, Path::new(".")).refusal.unwrap();
+            assert_eq!(refusal.code, "FMINE-REF-105");
+        }
+    }
+
+    #[test]
+    fn incomplete_reversed_unequal_and_duplicate_selections_are_usage_errors() {
         for tail in [
             vec!["--issuer", "barrick", "--from", "2030Q1"],
             vec!["--issuer", "barrick", "--from", "2031Q1", "--to", "2030Q4"],

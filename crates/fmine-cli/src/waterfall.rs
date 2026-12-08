@@ -1,4 +1,4 @@
-//! DESIGN (BD-064, BD-333): selected, source-bound quarterly public AISC and TCC bridges.
+//! DESIGN (BD-064, BD-333): selected, source-bound public AISC and TCC bridges over equal-length periods.
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -18,7 +18,7 @@ use crate::{Envelope, NextAction, json_string as js};
 /// Source-bound copper cost changes over two complete declared worksheets.
 pub mod worksheets;
 
-pub const USAGE: &str = "metrics waterfall --issuer <issuer> --from YYYYQn --to YYYYQn [--site <subject>] [--metric aisc|tcc]";
+pub const USAGE: &str = "metrics waterfall --issuer <issuer> --from <period> --to <period> [--site <subject>] [--metric aisc|tcc]; periods: YYYYQn, YYYYH1, YYYY9M, YYYYFY";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Command {
@@ -29,12 +29,12 @@ pub struct Command {
     pub metric: WaterfallMetric,
 }
 
-fn quarter(value: &str) -> Result<Period, String> {
+fn period(value: &str) -> Result<Period, String> {
     parse_period_code(value)
-        .filter(|p| p.year > 0 && matches!(p.kind, PeriodKind::Quarter(1..=4)))
+        .filter(|p| p.year > 0)
         .filter(|p| p.code() == value)
         .ok_or_else(|| {
-            format!("metrics waterfall requires calendar quarters YYYYQ1 through YYYYQ4: {value}")
+            format!("metrics waterfall requires YYYYQ1..YYYYQ4, YYYYH1, YYYY9M or YYYYFY: {value}")
         })
 }
 
@@ -73,10 +73,14 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     if !is_issuer_name(&issuer) {
         return Err("metrics waterfall requires a registered issuer name".into());
     }
-    let from = quarter(&from.ok_or("metrics waterfall requires --from")?)?;
-    let to = quarter(&to.ok_or("metrics waterfall requires --to")?)?;
-    if from >= to {
-        return Err("metrics waterfall requires --from earlier than --to".into());
+    let from = period(&from.ok_or("metrics waterfall requires --from")?)?;
+    let to = period(&to.ok_or("metrics waterfall requires --to")?)?;
+    let (start0, end0) = from.months();
+    let (start1, end1) = to.months();
+    if end0 >= start1 || end0.1 - start0.1 != end1.1 - start1.1 {
+        return Err(
+            "metrics waterfall requires increasing, nonoverlapping periods of equal length".into(),
+        );
     }
     let metric = match metric.as_deref() {
         None | Some("aisc") => WaterfallMetric::Aisc,
@@ -93,8 +97,15 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
 }
 
 fn markdown(command: &Command, report: &WaterfallReport) -> String {
+    let quarterly = matches!(command.from.kind, PeriodKind::Quarter(_));
+    let heading = if quarterly { "Quarterly" } else { "Period" };
+    let scope = if quarterly {
+        "Only each selected quarter's original registered release supplies its bridge inputs. Earlier original Mine Stats releases from each selected year support the existing cumulative identity checks. Later comparative columns never fill a missing original."
+    } else {
+        "Only each selected period's original registered release supplies its bridge inputs: H1 in Q2, 9M in Q3, and FY in Q4. Earlier original Mine Stats releases support cumulative identities and confirm ownership throughout the physical period. Later comparative columns never fill a missing original."
+    };
     let mut out = format!(
-        "# Quarterly {} cost bridge\n\n{}: {} to {}.\n\nOnly each selected quarter's original registered release supplies its bridge inputs. Earlier original Mine Stats releases from each selected year support the existing cumulative identity checks. Later comparative columns never fill a missing original. Amounts below are USD per sold gold ounce. Rounding enclosures are not confidence intervals.\n\nDigest: {}.\n\n",
+        "# {heading} {} cost bridge\n\n{}: {} to {}.\n\n{scope} Amounts below are USD per sold gold ounce. Rounding enclosures are not confidence intervals.\n\nDigest: {}.\n\n",
         command.metric.display_name(),
         text(&command.issuer),
         command.from.code(),
@@ -189,17 +200,31 @@ fn markdown(command: &Command, report: &WaterfallReport) -> String {
 
 pub fn execute(command: &Command, root: &Path) -> Envelope {
     let run = || -> Result<Envelope, Refusal> {
+        if [command.from, command.to]
+            .iter()
+            .any(|selected| period(&selected.code()).ok() != Some(*selected))
+        {
+            return Err(Refusal::new(
+                RefusalCode::BasisMismatch105,
+                "waterfall command contains an invalid calendar period",
+            ));
+        }
         let mut profile = load_issuer_profile(root, &command.issuer)?;
         let from = command.from.code();
         let to = command.to.code();
+        let release = |period: Period| Period {
+            year: period.year,
+            kind: PeriodKind::Quarter(period.months().1.1 / 3),
+        };
+        let releases = [release(command.from), release(command.to)];
         // Retain preceding originals needed to check each selected release's cumulative identities.
         // Later comparative columns cannot supply those originals or either bridge endpoint.
         profile.sources.retain(|source| {
-            source.quarter == from
-                || source.quarter == to
+            source.quarter == releases[0].code()
+                || source.quarter == releases[1].code()
                 || (source.kind == SourceKind::MineStats
                     && parse_period_code(&source.quarter).is_some_and(|period| {
-                        [command.from, command.to]
+                        releases
                             .into_iter()
                             .any(|endpoint| period.year == endpoint.year && period <= endpoint)
                     }))
