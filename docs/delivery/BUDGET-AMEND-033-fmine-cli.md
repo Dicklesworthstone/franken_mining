@@ -1,11 +1,11 @@
-# BUDGET-AMEND-030 for `fmine-cli`
+# BUDGET-AMEND-033 for `fmine-cli` (renumbered from unpushed `030-fmine-cli.md` on merge of `9d14e6b8`)
 
 - **Crate:** `fmine-cli`
-- **Planned / ceiling before:** 73500 / 73500 (`registries/loc_budget.toml`)
-- **Actual:** 73755 nonblank Rust lines after merging `origin/main` (`32d1fa9a`, 23 commits) into `main` (`5aa20b04`, 84 commits).
-- **New planned:** 74200
-- **New ceiling:** 74200
-- **New scope:** Combines local `assure_figures` / `bd-sjrh.1` saved-envelope auditing with `origin/main` cumulative cost, gold total cash cost basis, reconciliation posterior bounds, shipment settlement, capital ancestry hindcast, and BD-062 production GEO CLI paths, plus minimal headroom for immediate gap fixes without moving tests into `crates/xtask/testdata/`.
+- **Planned / ceiling before:** 74000 / 74000 (`BUDGET-AMEND-032-fmine-cli.md` on `origin/main`; prior local merge record `030` had 74200 / 74200).
+- **Actual:** 74157 nonblank Rust lines after merging `origin/main` (`9d14e6b8`: `assure_tables.rs`, `BD-070/BD-071` replay composition, `BD-345.S4` copper sales, `BD-330.S1` report hooks) with local `main` (`ca932dfa`: `assure_figures`, `bd-sjrh.1` count formats, `bd-8vsj` streaming `--ndjson`, `bd-ichd` shrunk model).
+- **New planned:** 74400
+- **New ceiling:** 74400
+- **New scope:** Combines local `assure_figures` / `bd-sjrh.1` / `bd-8vsj` / `bd-ichd` CLI surface with upstream `assure_tables.rs` and `32d1fa9a..9d14e6b8` CLI paths without shuffling tests into `crates/xtask/testdata/`.
 - **Gate served:** `GATE-BULL-01` and `GATE-LAYERS-00` (`xtask check-amend`).
-- **Note:** Broader policy choice on the `include!()` / `#[path]` test files in `crates/xtask/testdata/` remains tracked under `NB-3`.
-- **Approval:** approved by project owner directive during 2026-12-07 reality-check remediation (standing waiver in BUDGET-AMEND-017 also cited by base), 2026-12-07
+- **Approval:** approved by project owner via standing waiver recorded in BUDGET-AMEND-017, 2026-11-25
+- **Authorization:** Applies the previously recorded owner standing waiver in `docs/delivery/BUDGET-AMEND-017-fmine-cli.md` (same basis as `BUDGET-AMEND-027..032`); records no new independent owner signature beyond the standing rule.

@@ -2,7 +2,7 @@
 
 - **Crate:** `fmine-public`
 - **Planned / ceiling before:** 30000 / 30000 (`BUDGET-AMEND-031-fmine-public.md` on `origin/main`; local pre-merge `BUDGET-AMEND-029` had 29600 / 29600).
-- **Actual:** 30881 nonblank Rust lines after merging `origin/main` (`9d14e6b8`: `BD-330.S1` company quotations & annual workbook Claims checks, `BD-345.S4` copper sales, `BD-070/BD-071` comparative periods) with local `main` (`ca932dfa`: `bd-sjrh.1` full-envelope citation population audits and `bd-8vsj` streaming NDJSON citation audit).
+- **Actual:** 30870 nonblank Rust lines after merging `origin/main` (`9d14e6b8`: `BD-330.S1` company quotations & annual workbook Claims checks, `BD-345.S4` copper sales, `BD-070/BD-071` comparative periods) with local `main` (`ca932dfa`: `bd-sjrh.1` full-envelope citation population audits and `bd-8vsj` streaming NDJSON citation audit).
 - **New planned:** 31200
 - **New ceiling:** 31200
 - **New scope:** Combined `fmine-public` public-assurance surface (`figures.rs`, `figures/workbook.rs`, comparative transcriptions, `bd-sjrh.1` citation audits, and bounded O(1)-memory `citation/stream.rs`) without shuffling production or test files into `crates/xtask/testdata/`.
