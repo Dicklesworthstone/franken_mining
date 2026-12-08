@@ -776,4 +776,121 @@ mod tests {
         );
         assert!(!env.payload_json.contains("next_actions"));
     }
+
+    /// BD-328.S3 (`bd-h0q1.3`): empty workspace with barrick registry exits 5 (`FMINE-REF-506`) naming every registered workbook.
+    #[test]
+    fn test_e2e_assure_empty_workspace_506_exit_5() {
+        let root = workspace_root();
+        let ws = std::env::temp_dir().join(format!("fmine-h0q1-empty-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&ws);
+        let reg_dir = ws.join("registries/sources");
+        std::fs::create_dir_all(&reg_dir).expect("mkdir");
+        std::fs::copy(
+            root.join("registries/sources/barrick.toml"),
+            reg_dir.join("barrick.toml"),
+        )
+        .expect("copy barrick.toml");
+        let profile =
+            fmine_public::sources::load_issuer_profile(&ws, "barrick").expect("load profile");
+        let argv = args(&[
+            "assure",
+            "public",
+            "--issuer",
+            "barrick",
+            "--workspace",
+            &ws.display().to_string(),
+        ]);
+        let (cmd, _, target_ws) = parse_args(&argv, &root).expect("parse");
+        let env = execute_command(&cmd, &target_ws);
+        let refusal = env.refusal.as_ref().expect("missing sources refusal");
+        assert_eq!((env.exit_code, refusal.code), (5, "FMINE-REF-506"));
+        let files_named = profile
+            .sources
+            .iter()
+            .filter(|s| refusal.what.contains(&s.file_name))
+            .count();
+        assert_eq!(files_named, profile.sources.len());
+        assert!(files_named >= 18);
+        let log = format!(
+            r#"{{"argv":["assure","public","--issuer","barrick"],"exit":{},"code":"{}","files_named":{},"digests":[]}}"#,
+            env.exit_code, refusal.code, files_named
+        );
+        let parsed = fmine_io::omf::json::parse(log.as_bytes()).expect("valid NDJSON log");
+        assert_eq!(parsed.get("exit").and_then(|v| v.u64()), Some(5));
+        assert_eq!(
+            parsed.get("code").and_then(|v| v.as_str()),
+            Some("FMINE-REF-506")
+        );
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    /// BD-328.S3 (`bd-h0q1.3`): single altered registered workbook exits 8 (`FMINE-REF-505`) quoting both digests.
+    #[test]
+    fn test_e2e_altered_file_505_exit_8() {
+        let ws = std::env::temp_dir().join(format!("fmine-h0q1-alt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&ws);
+        std::fs::create_dir_all(ws.join("registries/sources")).expect("mkdir reg");
+        std::fs::create_dir_all(ws.join("corpus")).expect("mkdir corpus");
+        let orig = fmine_io::xlsx::build_minimal_xlsx(&[]);
+        let mut altered = orig.clone();
+        altered[0] ^= 0xff;
+        let orig_sha = fmine_core::hash::sha256(&orig).to_hex();
+        let alt_sha = fmine_core::hash::sha256(&altered).to_hex();
+        std::fs::write(ws.join("corpus/one.xlsx"), &altered).expect("write altered");
+        let toml = format!(
+            "schema = \"fmine.sources.v1\"\nissuer = \"demo\"\ncorpus_dir = \"corpus\"\n\
+             retrieved_utc = \"2026-10-31T00:00:00Z\"\nurl_prefix = \"https://example.test/\"\n\n\
+             [[source]]\nfile = \"one.xlsx\"\nkind = \"mine_stats\"\nquarter = \"2026Q2\"\n\
+             path = \"one.xlsx\"\nurl_basis = \"W1 table\"\nbytes = {}\nsha256 = \"{orig_sha}\"\n\n\
+             [[subject]]\nname = \"SiteA\"\n",
+            orig.len()
+        );
+        std::fs::write(ws.join("registries/sources/demo.toml"), toml).expect("write reg");
+        let argv = args(&[
+            "assure",
+            "public",
+            "--issuer",
+            "demo",
+            "--workspace",
+            &ws.display().to_string(),
+        ]);
+        let (cmd, _, target_ws) = parse_args(&argv, &ws).expect("parse");
+        let env = execute_command(&cmd, &target_ws);
+        let refusal = env.refusal.as_ref().expect("digest mismatch refusal");
+        assert_eq!((env.exit_code, refusal.code), (8, "FMINE-REF-505"));
+        assert!(refusal.what.contains(&orig_sha), "{}", refusal.what);
+        assert!(refusal.what.contains(&alt_sha), "{}", refusal.what);
+        let log = format!(
+            r#"{{"argv":["assure","public","--issuer","demo"],"exit":{},"code":"{}","files_named":1,"digests":["{orig_sha}","{alt_sha}"]}}"#,
+            env.exit_code, refusal.code
+        );
+        let parsed = fmine_io::omf::json::parse(log.as_bytes()).expect("valid NDJSON log");
+        assert_eq!(parsed.get("exit").and_then(|v| v.u64()), Some(8));
+        assert_eq!(
+            parsed
+                .get("digests")
+                .and_then(|v| v.as_array())
+                .map(|a| a.len()),
+            Some(2)
+        );
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    /// BD-328.S3 (`bd-h0q1.3`): unknown issuer exits 2 with no refusal object (never exit 6 / 401).
+    #[test]
+    fn test_e2e_unknown_issuer_exit_2_no_refusal() {
+        let root = workspace_root();
+        let err = parse_args(&args(&["assure", "public", "--issuer", "newmont"]), &root)
+            .expect_err("unregistered issuer is a usage error");
+        let env = fmine_cli::Envelope::usage_error("assure public", &err);
+        assert_eq!(env.exit_code, 2);
+        assert!(env.refusal.is_none(), "{}", env.to_json());
+        let log = format!(
+            r#"{{"argv":["assure","public","--issuer","newmont"],"exit":{},"code":null,"files_named":0,"digests":[]}}"#,
+            env.exit_code
+        );
+        let parsed = fmine_io::omf::json::parse(log.as_bytes()).expect("valid NDJSON log");
+        assert_eq!(parsed.get("exit").and_then(|v| v.u64()), Some(2));
+        assert!(parsed.get("code").is_some_and(|v| v.as_str().is_none()));
+    }
 }
