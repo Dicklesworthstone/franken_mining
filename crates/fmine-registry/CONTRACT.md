@@ -59,6 +59,10 @@ Validated `RegistryCatalog`, `SiteCalendars`, `MetricRegistry`, `SourcesRegistry
   (BD-063): strict value-free `[[series]]` declarations link `[[year]]` rows and optional `[[aggregate]]` and
   `[[headline]]` rows. Each annual window is complete and contiguous, depletion sign is explicit, and rows
   are canonically sorted. Quantity, document, period, and basis fields are selectors, not numeric inputs.
+  An operand is unique by document, quantity and exact period: annual rows use their declared year;
+  aggregate/headline rows use their explicit window. Comparative periods can reuse quantity labels;
+  two operands in one period cannot alias the same selector. Direct control:
+  `comparative_years_and_aggregate_windows_can_reuse_their_printed_quantity_labels`.
   An approximate headline never supplies an invented tolerance.
 - `table_identities::{parse_table_identities, load_table_identities, TableIdentityRegistry, TableIdentity,
   Term, Replacement, CostRate, IdentityKind, TermRole}` (BD-340.S5, BD-063): strict `fmine.table-identities.v1` declarations for source-bound

@@ -133,6 +133,14 @@ fn source(
     })
 }
 
+/// Verify the existing registered workbook identity without changing its source representation.
+pub(crate) fn validate_source(
+    profile: &IssuerProfile,
+    source: &LoadedSource,
+) -> Result<(), Refusal> {
+    self::source(profile, source).map(|_| ())
+}
+
 fn raw_text(sheet: &Sheet, row: u32, column: u32) -> Option<String> {
     let cell = sheet.cell(row, column)?;
     match &cell.value {
@@ -202,25 +210,43 @@ fn aisc_header(text: &str) -> bool {
 }
 
 /// Locate the actual ancestor block and the year governing this contiguous group of metric columns.
-fn labels(
+pub(crate) fn summary_labels(
     source: &LoadedSource,
     raw: &MineStatsValue,
     metric: &str,
 ) -> Result<(u32, Vec<CompanyWorkbookLabel>), Refusal> {
-    let (row, column) =
-        parse_a1_ref(&raw.cell).ok_or_else(|| invalid("invalid company value cell"))?;
-    let sheet = source
-        .workbook
-        .sheet(&raw.sheet)
-        .ok_or_else(|| invalid("company summary sheet absent"))?;
-    if raw.sheet != "YTD"
-        || raw.view != View::Summary
-        || raw.months != 12
-        || raw.site != "Total Gold"
+    let (block, period, labels) = summary_cell_labels(source, &raw.sheet, &raw.cell, metric)?;
+    if raw.view != View::Summary
+        || period.code() != raw.period
+        || labels[0].text.trim() != raw.site_raw
+        || mine_stats::site_name(&labels[0].text) != raw.site
+        || labels[1].text != raw.label_as_printed
+        || collapse(&labels[2].text) != raw.period_label
     {
         return Err(invalid(format!(
-            "{} is not a full-year Total Gold summary",
+            "{} differs from its extracted summary labels or period",
             raw.locator
+        )));
+    }
+    Ok((block, labels))
+}
+
+/// Resolve printed context even when a data cell's value was refused by the raw reader.
+/// This never supplies a substitute numeric observation or a Claim.
+pub(crate) fn summary_cell_labels(
+    source: &LoadedSource,
+    sheet_name: &str,
+    cell: &str,
+    metric: &str,
+) -> Result<(u32, key::Period, Vec<CompanyWorkbookLabel>), Refusal> {
+    let (row, column) = parse_a1_ref(cell).ok_or_else(|| invalid("invalid company value cell"))?;
+    let sheet = source
+        .workbook
+        .sheet(sheet_name)
+        .ok_or_else(|| invalid("company summary sheet absent"))?;
+    if !matches!(sheet_name, "QTD" | "YTD") {
+        return Err(invalid(format!(
+            "{sheet_name}!{cell} is not a visible Mine Stats summary"
         )));
     }
     let block = sheet
@@ -233,36 +259,22 @@ fn labels(
                 .filter(|t| t.trim().starts_with("For the"))
                 .map(|_| *r)
         })
-        .ok_or_else(|| invalid(format!("{} lacks an annual ancestor block", raw.locator)))?;
+        .ok_or_else(|| {
+            invalid(format!(
+                "{sheet_name}!{cell} lacks an explicit ancestor block"
+            ))
+        })?;
+    if row <= block + 1 || column < 2 {
+        return Err(invalid("summary context requires a data cell"));
+    }
     let period = label(source, sheet, block, 1, "period")?;
-    if collapse(&period.text).trim_end_matches(',').to_lowercase()
-        != "for the twelve months ended december 31"
-        || collapse(&period.text) != raw.period_label
-    {
-        return Err(invalid(format!(
-            "{} does not establish the quoted calendar-year window",
-            period.at
-        )));
-    }
     let subject = label(source, sheet, row, 1, "subject")?;
-    if subject.text.trim() != raw.site_raw
-        || mine_stats::site_name(&subject.text) != "Total Gold"
-        || key::parse_ownership(&subject.text).map_err(|e| invalid(e.to_string()))?
-            != OwnershipBasis::Unprinted
-    {
-        return Err(invalid(format!(
-            "{} is not an unscaled company Total Gold label",
-            subject.at
-        )));
-    }
     let metric_label = label(source, sheet, block + 1, column, "metric")?;
-    if metric_label.text != raw.label_as_printed
-        || !(if metric == SOLD {
-            sold_header(&metric_label.text)
-        } else {
-            aisc_header(&metric_label.text)
-        })
-    {
+    if !(if metric == SOLD {
+        sold_header(&metric_label.text)
+    } else {
+        aisc_header(&metric_label.text)
+    }) {
         return Err(invalid(format!(
             "{} does not establish the quoted metric and attributable sold denominator",
             metric_label.at
@@ -296,13 +308,30 @@ fn labels(
         year_column.ok_or_else(|| invalid("company column has no controlling year"))?,
         "year",
     )?;
-    if raw.period != format!("{}FY", year.text) {
+    let parsed = key::parse_period_header(&collapse(&period.text), &year.text)
+        .ok_or_else(|| invalid(format!("{} does not establish the summary period", year.at)))?;
+    Ok((block, parsed, vec![subject, metric_label, period, year]))
+}
+
+fn labels(
+    source: &LoadedSource,
+    raw: &MineStatsValue,
+    metric: &str,
+) -> Result<(u32, Vec<CompanyWorkbookLabel>), Refusal> {
+    if raw.sheet != "YTD"
+        || raw.months != 12
+        || raw.site != "Total Gold"
+        || key::parse_ownership(&raw.site_raw).map_err(|e| invalid(e.to_string()))?
+            != OwnershipBasis::Unprinted
+        || raw.period_label.trim_end_matches(',').to_lowercase()
+            != "for the twelve months ended december 31"
+    {
         return Err(invalid(format!(
-            "{} does not match the company period",
-            year.at
+            "{} is not an unscaled full-year Total Gold summary",
+            raw.locator
         )));
     }
-    Ok((block, vec![subject, metric_label, period, year]))
+    summary_labels(source, raw, metric)
 }
 
 fn point(text: &str) -> Result<Decimal, Refusal> {
@@ -325,7 +354,7 @@ fn printed(point: Decimal) -> Result<(Rat, Rat), Refusal> {
     ))
 }
 
-fn compare(quote: Decimal, workbook: Decimal) -> Result<CompanyWorkbookState, Refusal> {
+pub(crate) fn compare(quote: Decimal, workbook: Decimal) -> Result<CompanyWorkbookState, Refusal> {
     let (quote, qhalf) = printed(quote)?;
     let (workbook, whalf) = printed(workbook)?;
     let delta = quote

@@ -13,8 +13,8 @@ use fmine_public::AssuranceCountFormat;
 use crate::{CliCommand, Envelope, execute_command_with_counts, json_string as js, to_doctor};
 
 pub(super) const VERB: &str = "assure replay";
-pub(super) const USAGE: &str = "assure replay <saved.json> (--issuer <issuer> [--through YYYYQn | --definitions <path> [--table-as-of YYYY-MM-DD]] | --synthetic)";
-pub(super) const ROBOT_DOCS_JSON: &str = r#"{"command":"assure replay <saved.json> (--issuer <issuer> [--through YYYYQn | --definitions <path> [--table-as-of YYYY-MM-DD]] | --synthetic)","schema":"fmine.assurance-replay.v1","input":"Complete successful assure public JSON envelope, at most 256 MiB","selection":"The caller selects the current registry, through quarter or declared-table definitions and table evidence cut, or the built-in synthetic fixture. Saved metadata cannot select the inputs.","comparison":"Every field must match; JSON whitespace and object order are immaterial, array order and number tokens must match exactly","result":"Both SHA-256 digests, matched anchor and certificate on success. The first differing path accompanies FMINE-REF-505. Missing or altered sources retain their assurance refusal.","scope":"Read-only reproducibility against the current assurance implementation and selected local inputs. No historical registry authentication, independent oracle, or authorization to reuse an issued report."}"#;
+pub(super) const USAGE: &str = "assure replay <saved.json> (--issuer <issuer> [--through YYYYQn | --definitions <path> [--table-as-of YYYY-MM-DD] | --html-definitions <path> [--html-as-of YYYY-MM-DD] [--definitions <path> [--table-as-of YYYY-MM-DD]]] | --synthetic)";
+pub(super) const ROBOT_DOCS_JSON: &str = r#"{"command":"assure replay <saved.json> with explicit --issuer or --synthetic and the same optional --through, --definitions/--table-as-of, --html-definitions/--html-as-of selections","schema":"fmine.assurance-replay.v1","input":"Complete successful assure public JSON envelope, at most 256 MiB","selection":"The caller selects the current registry, through quarter or explicit table/HTML definitions and their separate evidence cuts, or the built-in synthetic fixture. Saved metadata cannot select the inputs.","comparison":"Every field must match; JSON whitespace and object order are immaterial, array order and number tokens must match exactly","result":"Both SHA-256 digests, matched anchor and certificate on success. The first differing path accompanies FMINE-REF-505. Missing or altered sources retain their assurance refusal.","scope":"Read-only reproducibility against the current assurance implementation and selected local inputs. No historical registry authentication, independent oracle, or authorization to reuse an issued report."}"#;
 
 const NO_CLAIM: &str = "Reproduces the saved public assurance report against the selected local inputs and current implementation. It establishes neither issuer truth, independent numerical agreement, original publication time, historical registry authenticity, nor permission to reuse an issued report. Reference appendices keep their existing evidence limits.";
 // FACT (2026Q3 registered workbook replay): the current complete JSON envelope is 87,646,882 bytes.
@@ -84,12 +84,24 @@ pub(super) fn execute_tables(
     )
 }
 
+pub(super) fn execute_html(
+    input: &Path,
+    selection: &crate::assure_html::Command,
+    root: &Path,
+) -> Envelope {
+    execute_selected(
+        input,
+        &CliCommand::AssurePublicHtml(selection.clone()),
+        root,
+    )
+}
+
 fn execute_selected(input: &Path, command: &CliCommand, root: &Path) -> Envelope {
-    let (issuer, through, tables) = match command {
+    let (issuer, through, tables, html) = match command {
         CliCommand::AssurePublic { issuer, through } => {
-            (Some(issuer.as_str()), through.as_deref(), None)
+            (Some(issuer.as_str()), through.as_deref(), None, None)
         }
-        CliCommand::AssureSynthetic => (None, None, None),
+        CliCommand::AssureSynthetic => (None, None, None, None),
         CliCommand::AssurePublicTables {
             issuer,
             definitions,
@@ -98,6 +110,19 @@ fn execute_selected(input: &Path, command: &CliCommand, root: &Path) -> Envelope
             Some(issuer.as_str()),
             None,
             Some((definitions.as_path(), table_as_of.as_deref())),
+            None,
+        ),
+        CliCommand::AssurePublicHtml(selection) => (
+            Some(selection.issuer.as_str()),
+            None,
+            selection
+                .table_definitions
+                .as_deref()
+                .map(|definitions| (definitions, selection.table_as_of.as_deref())),
+            Some((
+                selection.html_definitions.as_path(),
+                selection.html_as_of.as_deref(),
+            )),
         ),
         _ => return Envelope::usage_error(VERB, "unsupported assurance replay selection"),
     };
@@ -214,6 +239,14 @@ fn execute_selected(input: &Path, command: &CliCommand, root: &Path) -> Envelope
             ",\"definitions\":{},\"table_as_of\":{}}}",
             js(&definitions.to_string_lossy()),
             optional(table_as_of),
+        ));
+    }
+    if let Some((definitions, html_as_of)) = html {
+        payload.pop();
+        payload.push_str(&format!(
+            ",\"html_definitions\":{},\"html_as_of\":{}}}",
+            js(&definitions.to_string_lossy()),
+            optional(html_as_of),
         ));
     }
     let mut envelope = if let Some((path, kind)) = difference {

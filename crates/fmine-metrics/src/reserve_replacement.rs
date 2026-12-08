@@ -267,7 +267,7 @@ impl Binder<'_> {
         } = *self;
         let matches: Vec<_> = readings
             .iter()
-            .filter(|a| a.locator.doc == doc && a.quantity == quantity)
+            .filter(|a| a.locator.doc == doc && a.quantity == quantity && a.period == period)
             .collect();
         let a = match matches.as_slice() {
             [a] => *a,
@@ -579,6 +579,7 @@ fn definition_geo<'a>(rules: &'a MetricRegistry, id: &str) -> Result<&'a MetricD
 }
 
 fn selectors(series: &Series) -> BTreeSet<(&str, &str)> {
+    // Refusal evidence retains other-period candidates for diagnosis; numerical binding uses period.
     let mut out = BTreeSet::new();
     for year in &series.years {
         out.insert((year.doc.as_str(), year.net_change.as_str()));

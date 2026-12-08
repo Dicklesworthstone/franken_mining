@@ -150,11 +150,19 @@ impl ReplacementRegistry {
                 if selected.doc.trim().is_empty()
                     || !key(&selected.net_change)
                     || !key(&selected.depletion)
-                    || !quantities.insert((&selected.doc, &selected.net_change))
-                    || !quantities.insert((&selected.doc, &selected.depletion))
+                    || !quantities.insert((
+                        &selected.doc,
+                        &selected.net_change,
+                        selected.year.to_string(),
+                    ))
+                    || !quantities.insert((
+                        &selected.doc,
+                        &selected.depletion,
+                        selected.year.to_string(),
+                    ))
                 {
                     return Err(bad(
-                        "each annual operand needs a unique document/quantity selector",
+                        "each annual operand needs a unique document/quantity/period selector",
                     ));
                 }
             }
@@ -169,8 +177,16 @@ impl ReplacementRegistry {
                     || !key(&aggregate.net_change)
                     || !key(&aggregate.depletion)
                     || aggregate.period != period
-                    || !quantities.insert((&aggregate.doc, &aggregate.net_change))
-                    || !quantities.insert((&aggregate.doc, &aggregate.depletion)))
+                    || !quantities.insert((
+                        &aggregate.doc,
+                        &aggregate.net_change,
+                        aggregate.period.clone(),
+                    ))
+                    || !quantities.insert((
+                        &aggregate.doc,
+                        &aggregate.depletion,
+                        aggregate.period.clone(),
+                    )))
             {
                 return Err(bad(
                     "aggregate totals need distinct selectors and the exact start_year-end_year period",
@@ -180,7 +196,11 @@ impl ReplacementRegistry {
                 && (headline.doc.trim().is_empty()
                     || !key(&headline.quantity)
                     || headline.period != period
-                    || !quantities.insert((&headline.doc, &headline.quantity)))
+                    || !quantities.insert((
+                        &headline.doc,
+                        &headline.quantity,
+                        headline.period.clone(),
+                    )))
             {
                 return Err(bad(
                     "the headline needs its own selector and the exact start_year-end_year period",
@@ -408,8 +428,34 @@ mod tests {
             .aggregate
             .as_mut()
             .unwrap()
-            .net_change = "net_2030".into();
+            .net_change = "total_depletion".into();
         assert!(reused_total.validate().is_err());
+    }
+
+    #[test]
+    fn comparative_years_and_aggregate_windows_can_reuse_their_printed_quantity_labels() {
+        let mut text = fixture();
+        for year in [2030, 2031, 2032] {
+            text = text.replace(&format!("net_{year}"), "net");
+            text = text.replace(&format!("depletion_{year}"), "depletion");
+        }
+        text = text
+            .replace("total_net", "net")
+            .replace("total_depletion", "depletion");
+        let parsed = parse_replacement_registry(&text, "synthetic").unwrap();
+        assert!(
+            parsed.series[0]
+                .years
+                .iter()
+                .all(|year| year.net_change == "net" && year.depletion == "depletion")
+        );
+        assert_eq!(
+            parsed.series[0].aggregate.as_ref().unwrap().net_change,
+            "net"
+        );
+        let mut same_period = parsed;
+        same_period.series[0].headline.as_mut().unwrap().quantity = "net".into();
+        assert!(same_period.validate().is_err());
     }
 
     #[test]

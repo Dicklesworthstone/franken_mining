@@ -1,11 +1,17 @@
-# BUDGET-AMEND-033 for `fmine-cli` (renumbered from unpushed `030-fmine-cli.md` on merge of `9d14e6b8`)
+# BUDGET-AMEND-033: HTML evidence in public assurance
 
 - **Crate:** `fmine-cli`
-- **Planned / ceiling before:** 74000 / 74000 (`BUDGET-AMEND-032-fmine-cli.md` on `origin/main`; prior local merge record `030` had 74200 / 74200).
-- **Actual:** 74157 nonblank Rust lines after merging `origin/main` (`9d14e6b8`: `assure_tables.rs`, `BD-070/BD-071` replay composition, `BD-345.S4` copper sales, `BD-330.S1` report hooks) with local `main` (`ca932dfa`: `assure_figures`, `bd-sjrh.1` count formats, `bd-8vsj` streaming `--ndjson`, `bd-ichd` shrunk model).
-- **New planned:** 74400
-- **New ceiling:** 74400
-- **New scope:** Combines local `assure_figures` / `bd-sjrh.1` / `bd-8vsj` / `bd-ichd` CLI surface with upstream `assure_tables.rs` and `32d1fa9a..9d14e6b8` CLI paths without shuffling tests into `crates/xtask/testdata/`.
-- **Gate served:** `GATE-BULL-01` and `GATE-LAYERS-00` (`xtask check-amend`).
+- **Planned / ceiling now:** 74000 / 74000
+- **Actual:** 74041 nonblank Rust lines after pinned formatting and a complete local recount.
+- **New planned:** 75000
+- **New ceiling:** 75000
+- **New scope:** BD-330.S1 explicit registered HTML assessments and same-release workbook
+  comparisons in public assurance, optional document-table composition and complete replay.
+- **Alternatives:** Reusing one typed workbook snapshot and existing HTML/table assessments
+  avoids a second assurance run and duplicate evaluators. No new crate or dependency.
+- **Gate served:** Plan §28.4.3 and `xtask check-amend`; crate ceilings, exact program totals
+  and module-family checks remain enforced.
 - **Approval:** approved by project owner via standing waiver recorded in BUDGET-AMEND-017, 2026-11-25
-- **Authorization:** Applies the previously recorded owner standing waiver in `docs/delivery/BUDGET-AMEND-017-fmine-cli.md` (same basis as `BUDGET-AMEND-027..032`); records no new independent owner signature beyond the standing rule.
+- **Authorization:** Applies the existing owner instruction, "yeah that's fine, I don't care at all
+  about LoC budgets, they are dumb". BUDGET-AMEND-016 records its continued application until the owner
+  changes the rule. This records no new owner approval. Retire this scope record if that rule changes.
