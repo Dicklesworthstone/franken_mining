@@ -155,13 +155,18 @@ fn confirm_basis(
         return;
     }
     let is_filed = filed.is_some();
+    let mut source_index = crate::citation::Sources::new();
+    for source in sources {
+        if source_index.insert(&source.file_name, source).is_some() {
+            return;
+        }
+    }
     let confirmed = (|| {
-        let (file, sheet, _) = split_workbook_locator(&a.locator)?;
-        let source = sources.iter().find(|s| {
-            s.file_name == file
-                && Digest32(s.workbook.sha256).to_hex() == a.key.reporting_vintage.file_sha256
-        })?;
-        let sheet = source.workbook.sheets.iter().find(|s| s.name == sheet)?;
+        let (source, sheet, _, _) =
+            crate::citation::resolve(&source_index, &a.locator, false).ok()?;
+        if Digest32(source.workbook.sha256).to_hex() != a.key.reporting_vintage.file_sha256 {
+            return None;
+        }
         let table = aisc::locate_table(sheet, &profile.subjects).ok()??;
         let (fraction, mut anchors) = if is_filed {
             (
@@ -186,15 +191,13 @@ fn confirm_basis(
         // the numerator is attributable. The TCC/AISC bridges already cover the net numerators.
         if row.metric == "cos_usd_per_oz" {
             let footnote = aisc::find_share_footnote(sheet)?;
-            anchors.push(format!("{file}:{}!{footnote}", sheet.name));
+            anchors.push(format!("{}:{}!{footnote}", source.file_name, sheet.name));
         }
         let mut citations = anchors
             .iter()
             .map(|at| {
-                let (file, sheet, cell) = split_workbook_locator(at)?;
-                let source = sources.iter().find(|s| s.file_name == file)?;
-                let sheet = source.workbook.sheets.iter().find(|s| s.name == sheet)?;
-                let (r, c) = fmine_io::xlsx::parse_a1_ref(cell)?;
+                let (source, sheet, r, c) =
+                    crate::citation::resolve(&source_index, at, false).ok()?;
                 Some(BasisCitation {
                     at: at.clone(),
                     sha256: Digest32(source.workbook.sha256).to_hex(),

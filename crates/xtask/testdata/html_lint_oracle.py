@@ -352,6 +352,8 @@ class HtmlLint(unittest.TestCase):
             (*BASE, "--as-of", "2025-05-01", "--as-of", "2025-08-01"),
             (*BASE, "--discover", "--discover"),
             (*BASE, "--issuer", ISSUER), ("doctor", "--html-definitions", MAPPING),
+            (*BASE, "--quarterly-releases", "--quarterly-releases"),
+            ("lint", "draft.md", "--synthetic", "--quarterly-releases"),
             ("lint", "draft.md", "--issuer", ISSUER, "--html-definitions"),
         ):
             with self.subTest(arguments=arguments):
@@ -589,17 +591,20 @@ class HtmlArithmetic(unittest.TestCase):
 
 
 class RateFixture(Fixture):
-    """One invented filing carries all cumulative operands, with optional later-vintage competition."""
+    """Write explicitly dated invented filings, each with its own mapped source operands."""
 
-    def __init__(self, binary, observations, copies=1):
+    def __init__(self, binary, observations, copies=1, filings=None):
         super().__init__(binary)
         self.observations = observations
         self.documents = {}
         self.mapping = FIXTURES.fields({"schema": "fmine.html-claims.v1", "issuer": ISSUER})
-        for copy in range(copies):
+        self.filings = filings or [("2030Q4" if i == 0 else "2031Q1",
+                                   "2031-02-01" if i == 0 else "2031-03-01", observations)
+                                  for i in range(copies)]
+        for copy, (_, _, rows) in enumerate(self.filings):
             file = f"Rates{copy}.html"
             tables = []
-            for index, row in enumerate(observations):
+            for index, row in enumerate(rows):
                 metric, unit = row["metric"], row["unit"]
                 basis = row.get("basis", "100%")
                 tables.append(
@@ -622,11 +627,11 @@ class RateFixture(Fixture):
             "schema": "fmine.sources.v1", "issuer": ISSUER, "corpus_dir": "corpus",
             "retrieved_utc": "2031-03-01T00:00:00Z", "url_prefix": "https://example.invalid/",
         }) + '\n[[subject]]\nname = "Site A"\n'
-        for index, (file, data) in enumerate(self.documents.items()):
+        for (release, published, _), (file, data) in zip(self.filings, self.documents.items()):
             registry += "\n[[html]]\n" + FIXTURES.fields({
-                "file": file, "release": "2030Q4" if index == 0 else "2031Q1",
+                "file": file, "release": release,
                 "url": f"https://example.invalid/{file}", "url_basis": "fetched and verified 2031-03-01",
-                "published_at": "2031-02-01" if index == 0 else "2031-03-01",
+                "published_at": published,
                 "published_at_basis": "FACT: invented fixture publication date",
                 "bytes": len(data), "sha256": FIXTURES.sha(data),
             })
@@ -658,6 +663,30 @@ def rate_bounds(values):
     return min(answers), max(answers)
 
 
+def cumulative_rate_rows(n, copper=False):
+    amounts = [("-40.000", "100.000"), ("40.000", "300.000"),
+               ("40.000", "200.000"), ("40.000", "200.000")]
+    rate_unit, sales_unit = ("US$/lb sold", "Mlb") if copper else ("US$/oz sold", "koz")
+    rows = []
+    for quarter, (rate, sales) in enumerate(amounts[:n], start=1):
+        period = f"2030Q{quarter}"
+        rows.append(observation(period, rate, metric="Copper C1 cash costs" if copper else "AISC", unit=rate_unit))
+        rows.append(observation(period, sales, metric="Copper sales" if copper else "Gold sales", unit=sales_unit))
+    return rows
+
+
+def cumulative_rate_bounds(rows):
+    # Enumerate both endpoints of every printed rate and every weight independently.
+    boxes = []
+    for row in rows:
+        token = row["value"]
+        radius = Fraction(1, 2 * 10 ** len(token.partition(".")[2]))
+        boxes.append((Fraction(token) - radius, Fraction(token) + radius))
+    values = [sum(rate * sales for rate, sales in zip(vertex[::2], vertex[1::2])) / sum(vertex[1::2])
+              for vertex in product(*boxes)]
+    return min(values), max(values)
+
+
 class HtmlQuarterRate(unittest.TestCase):
     binary = None
 
@@ -672,6 +701,152 @@ class HtmlQuarterRate(unittest.TestCase):
         draft = f"Site A {target} 100% basis {metric} per {denominator} sold is US${value}/{unit}.\n"
         payload = success(fixture.lint(draft, (("--discover",) if discover else ()) + flags))
         return payload, payload["source_arithmetic"]["findings"]
+
+    def test_cumulative_rates_use_every_quarter_and_its_own_sold_quantity(self):
+        for copper in (False, True):
+            metric = "C1" if copper else "AISC"
+            for n, target, amount in ((2, "H1 2030", "20.0"), (3, "9M 2030", "26.7"), (4, "FY2030", "30.0")):
+                observations = cumulative_rate_rows(n, copper)
+                fixture = self.fixture(observations)
+                payload, rows = self.assess(fixture, amount, target, metric, copper=copper)
+                self.assertEqual(len(rows), 1, payload)
+                row = rows[0]
+                self.assertEqual(row["status"], "derived", row)
+                self.assertEqual(row["rule"], "public-disclosure.sales-weighted-period-rate/1")
+                self.assertEqual(bounds(row["derived_claim"]), cumulative_rate_bounds(observations))
+                self.assertEqual(len(row["derived_claim"]["parents"]), 2*n)
+                self.assertEqual(set(row["derived_claim"]["parents"]), {e["claim"]["claim_id"] for e in row["source_evidence"]})
+                self.assertEqual([e["role"] for e in row["source_evidence"]], ["quarter_rate", "quarter_sales"]*n)
+                self.assertTrue(all(e["publication"]["file"] == "Rates0.html" for e in row["source_evidence"]))
+                _, wrong = self.assess(fixture, "80.0", target, metric, copper=copper)
+                self.assertEqual(wrong[0]["status"], "contradicted")
+
+    def test_cumulative_cost_missing_quarter_sales_ambiguity_and_direct_precedence(self):
+        observations = cumulative_rate_rows(2)
+        _, rows = self.assess(self.fixture(observations[:-1]), "20.0", "H1 2030")
+        self.assertEqual(rows[0]["status"], "not_available")
+        self.assertIsNone(rows[0]["derived_claim"])
+        _, rows = self.assess(self.fixture(observations, copies=2), "20.0", "H1 2030")
+        self.assertEqual(rows[0]["status"], "ambiguous")
+        self.assertEqual(len(rows[0]["source_evidence"]), 8)
+        changed = [dict(row) for row in observations]
+        changed[-1]["value"] = "0.000"
+        _, rows = self.assess(self.fixture(changed), "20.0", "H1 2030")
+        self.assertEqual(rows[0]["refusal"]["code"], "FMINE-REF-104")
+        observations.append(observation("2030H1", "45.00", metric="AISC", unit="US$/oz sold"))
+        payload, rows = self.assess(self.fixture(observations), "20.0", "H1 2030")
+        self.assertEqual(findings(payload)[0]["verdict"], "value_mismatch")
+        self.assertEqual(rows, [])
+
+    def test_quarter_matched_releases_compare_cumulative_cost_and_keep_excluded_comparatives(self):
+        amounts = cumulative_rate_rows(2)
+        q1 = ("2030Q1", "2030-05-01", amounts[:2])
+        q2 = ("2030Q2", "2030-08-01", amounts[2:])
+        later = ("2030Q3", "2030-11-01", [dict(a, value="800.000") for a in amounts[:2]])
+        def filed(releases):
+            fixture = RateFixture(self.binary, [], filings=releases)
+            fixture.write()
+            return fixture
+        flag = ("--quarterly-releases",)
+        fixture = filed([q1, q2])
+        _, old = self.assess(fixture, "20.0", "H1 2030")
+        self.assertEqual(old[0]["refusal"]["code"], "FMINE-REF-105")
+        payload, rows = self.assess(fixture, "20.0", "H1 2030", flags=flag)
+        self.assertEqual(payload["source_arithmetic"]["cumulative_rate_sources"], "quarter_matched_registered_releases")
+        row = rows[0]
+        self.assertEqual(row["status"], "derived", row)
+        self.assertEqual(row["rule"], "public-disclosure.quarter-release-weighted-period-rate/1")
+        self.assertEqual(bounds(row["derived_claim"]), cumulative_rate_bounds(amounts))
+        self.assertEqual({item["publication"]["release"] for item in row["source_evidence"]}, {"2030Q1", "2030Q2"})
+        _, early = self.assess(fixture, "20.0", "H1 2030", flags=(*flag, "--as-of", "2030-07-31"))
+        self.assertEqual(early[0]["status"], "not_available")
+        self.assertEqual({item["publication"]["release"] for item in early[0]["source_evidence"]}, {"2030Q1"})
+
+        fixture = filed([q1, q2, later])
+        _, rows = self.assess(fixture, "20.0", "H1 2030", flags=flag)
+        self.assertEqual(bounds(row["derived_claim"]), bounds(rows[0]["derived_claim"]))
+        eligible = [e for e in rows[0]["source_evidence"] if e["quarter_release_status"] == "eligible"]
+        self.assertEqual(set(rows[0]["derived_claim"]["parents"]), {e["claim"]["claim_id"] for e in eligible})
+        self.assertEqual(sum(e["quarter_release_status"] == "different_release" for e in rows[0]["source_evidence"]), 2)
+        for releases, expected, detail in [
+            ([q2, later], "not_available", "different_release"),
+            ([("2030Q1", "2030-03-30", amounts[:2]), q2], "not_available", "published_before_quarter_end"),
+            ([q1, q1, q2], "ambiguous", "eligible"),
+            ([q1, ("2030Q2", "2030-07-31", [amounts[2]]),
+              ("2030Q2", "2030-08-01", [amounts[3]])], "refused", "eligible"),
+        ]:
+            _, rows = self.assess(filed(releases), "20.0", "H1 2030", flags=flag)
+            self.assertEqual(rows[0]["status"], expected, rows[0])
+            self.assertIsNone(rows[0]["derived_claim"])
+            self.assertIn(detail, {e["quarter_release_status"] for e in rows[0]["source_evidence"]})
+
+    def test_gold_tcc_preserves_filed_credit_basis_for_equal_values_and_derived_rates(self):
+        def label(credit):
+            return f"Gold total cash costs per ounce (on a {credit} basis)"
+        direct = [observation("2030Q2", "20.00", metric=label(c), unit="US$/oz sold")
+                  for c in ("by-product", "co-product")]
+        fixture = self.fixture(direct)
+        claims = by_id(fixture.projection())
+        for i, credit in enumerate(("by-product", "co-product")):
+            row = claims[f"rate_0_{i}"]
+            wrong = claims[f"rate_0_{1-i}"]
+            for cited in (True, False):
+                draft = sentence(row, "US$20.00/oz", "TCC per ounce sold", "Q2 2030", credit+" ", cited=cited)
+                receipt = success(fixture.lint(draft, () if cited else ("--discover",)))
+                result = findings(receipt)[0]
+                self.assertEqual(result["verdict"], "verified", result)
+                self.assertEqual(result["source_claim"]["claim_id"], claim_id(row))
+            draft = sentence(wrong, "US$20.00/oz", "TCC per ounce sold", "Q2 2030", credit+" ")
+            result = findings(success(fixture.lint(draft)))[0]
+            self.assertEqual(result["verdict"], "basis_mismatch", result)
+            unqualified = sentence(row, "US$20.00/oz", "TCC per ounce sold", "Q2 2030")
+            self.assertEqual(findings(success(fixture.lint(unqualified)))[0]["verdict"], "ambiguous")
+        plain = "Site A Q2 2030 100% basis TCC per ounce sold is US$20.00/oz."
+        self.assertEqual(findings(success(fixture.lint(plain, ("--discover",))))[0]["verdict"], "ambiguous")
+
+        for credit, basis in (("by-product", "by_product"), ("co-product", "co_product")):
+            rate = label(credit)
+            observations = rate_rows(metric=rate)
+            difference = self.fixture(observations)
+            _, rows = self.assess(difference, "140.0", "Q4 2030", f"{credit} TCC")
+            self.assertEqual(rows[0]["status"], "derived", rows)
+            self.assertEqual(bounds(rows[0]["derived_claim"]), rate_bounds([r["value"] for r in observations]))
+            self.assertEqual(rows[0]["derived_claim"]["value"]["credit_basis"], basis)
+            amounts = cumulative_rate_rows(2)
+            for r in amounts[::2]:
+                r["metric"] = rate
+            _, rows = self.assess(self.fixture(amounts), "20.0", "H1 2030", f"{credit} TCC")
+            self.assertEqual(rows[0]["status"], "derived", rows)
+            self.assertEqual(bounds(rows[0]["derived_claim"]), cumulative_rate_bounds(amounts))
+            self.assertEqual(rows[0]["derived_claim"]["value"]["credit_basis"], basis)
+            self.assertEqual(len(rows[0]["derived_claim"]["parents"]), 4)
+            releases = [("2030Q1", "2030-05-01", amounts[:2]), ("2030Q2", "2030-08-01", amounts[2:]),
+                        ("2030Q3", "2030-11-01", [dict(amounts[0], value="999.000")])]
+            filed = RateFixture(self.binary, [], filings=releases)
+            filed.write()
+            _, matched = self.assess(filed, "20.0", "H1 2030", f"{credit} TCC", ("--quarterly-releases",))
+            self.assertEqual(matched[0]["status"], "derived")
+            self.assertEqual(matched[0]["derived_claim"]["value"]["credit_basis"], basis)
+            self.assertEqual(bounds(matched[0]["derived_claim"]), cumulative_rate_bounds(amounts))
+            eligible = [e for e in matched[0]["source_evidence"] if e["quarter_release_status"] == "eligible"]
+            self.assertEqual({e["publication"]["release"] for e in eligible}, {"2030Q1", "2030Q2"})
+            self.assertEqual(set(matched[0]["derived_claim"]["parents"]), {e["claim"]["claim_id"] for e in eligible})
+            self.assertEqual(len(matched[0]["source_evidence"]), 5)
+            _, rows = self.assess(self.fixture(amounts), "20.0", "H1 2030", "TCC")
+            self.assertEqual(rows, [])
+            amounts[2]["metric"] = label("co-product" if credit == "by-product" else "by-product")
+            _, rows = self.assess(self.fixture(amounts), "20.0", "H1 2030", f"{credit} TCC")
+            self.assertEqual(rows[0]["status"], "not_available")
+            self.assertIsNone(rows[0]["derived_claim"])
+
+        for metric, unit in ((label("by-product"), "USD million"), (label("co-product"), "US$/lb sold"),
+                             ("Copper total cash costs per ounce (on a by-product basis)", "US$/oz sold"),
+                             ("Company total cash costs per ounce (on a co-product basis)", "US$/oz sold"),
+                             ("Gold C1 cash costs", "US$/lb sold"), ("Copper C1 cash costs", "US$/oz sold")):
+            fixture = self.fixture([observation("2030Q1", "20.00", metric=metric, unit=unit)])
+            result = fixture.invoke()
+            FIXTURES.refused(result)
+            self.assertIn("unsupported metric/unit labels", result["refusal"]["what"])
 
     def test_all_quarters_and_cost_families_match_independent_exact_enclosures(self):
         for metric in ("AISC", "Gold cost of sales"):

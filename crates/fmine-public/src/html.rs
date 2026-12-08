@@ -16,8 +16,8 @@ use fmine_registry::sources::{HtmlSourceRow, is_date, parse_sources_registry};
 use fmine_registry::toml_subset::{TomlField, TomlValue, parse_subset};
 
 use crate::key::{
-    KeyedCell, LineKey, NilReason, OwnershipBasis, PublicKey, PublicValue, Scope, ShareSource,
-    StatusKind, Vintage, claims_digest, parse_period_code, parse_sheet_period,
+    KeyedCell, LineKey, NilReason, OwnershipBasis, Period, PublicKey, PublicValue, Scope,
+    ShareSource, StatusKind, Vintage, claims_digest, parse_period_code, parse_sheet_period,
     public_claim_anchored, scope_for,
 };
 use crate::sources::IssuerProfile;
@@ -77,6 +77,7 @@ struct Mapping {
     table: usize,
     cell: String,
     accounting_close_cell: Option<String>,
+    period_year: Option<(String, String)>,
     labels: Vec<(String, String)>,
     line: usize,
 }
@@ -154,7 +155,8 @@ fn mappings(text: &str, issuer: &str, profile: &IssuerProfile) -> Result<Vec<Map
         only(&row.fields, |key| {
             ["id", "file", "table", "cell", "accounting_close_cell"].contains(&key)
                 || key.rsplit_once('_').is_some_and(|(role, suffix)| {
-                    ROLES.contains(&role) && matches!(suffix, "cell" | "label")
+                    (role == "period_year" || ROLES.contains(&role))
+                        && matches!(suffix, "cell" | "label")
                 })
         })?;
         let id = string(&row.fields, "id")?;
@@ -183,28 +185,37 @@ fn mappings(text: &str, issuer: &str, profile: &IssuerProfile) -> Result<Vec<Map
             Some(TomlValue::Int(index @ 1..=1024)) => *index as usize,
             _ => return Err(invalid("table must be a 1-based integer in 1..1024")),
         };
-        let cell = string(&row.fields, "cell")?;
-        coordinates(&cell)?;
+        let cell_field = |key: &str| {
+            let at = string(&row.fields, key)?;
+            coordinates(&at)?;
+            Ok::<_, Refusal>(at)
+        };
+        let label_pair = |role: &str| {
+            Ok::<_, Refusal>((
+                cell_field(&format!("{role}_cell"))?,
+                string(&row.fields, &format!("{role}_label"))?,
+            ))
+        };
+        let cell = cell_field("cell")?;
         let accounting_close_cell = row
             .get("accounting_close_cell")
-            .map(|_| {
-                let close = string(&row.fields, "accounting_close_cell")?;
-                coordinates(&close)?;
-                Ok::<_, Refusal>(close)
-            })
+            .map(|_| cell_field("accounting_close_cell"))
             .transpose()?;
-        let mut labels = Vec::new();
-        for role in ROLES {
-            let at = string(&row.fields, &format!("{role}_cell"))?;
-            coordinates(&at)?;
-            labels.push((at, string(&row.fields, &format!("{role}_label"))?));
-        }
+        let period_year = (row.get("period_year_cell").is_some()
+            || row.get("period_year_label").is_some())
+        .then(|| label_pair("period_year"))
+        .transpose()?;
+        let labels = ROLES
+            .into_iter()
+            .map(label_pair)
+            .collect::<Result<_, _>>()?;
         out.push(Mapping {
             id,
             file,
             table,
             cell,
             accounting_close_cell,
+            period_year,
             labels,
             line: row.line,
         });
@@ -288,52 +299,53 @@ fn ownership(label: &str) -> Result<OwnershipBasis, Refusal> {
 fn metric_unit(metric: &str, unit: &str) -> Result<(&'static str, &'static str), Refusal> {
     let metric = metric.to_ascii_lowercase();
     let unit = unit.to_ascii_lowercase();
-    let gold_cost = matches!(unit.as_str(), "us$/oz sold" | "usd/oz sold");
-    let copper_cost = matches!(unit.as_str(), "us$/lb sold" | "usd/lb sold");
+    let unsupported = || {
+        invalid(format!(
+            "unsupported metric/unit labels {metric:?} / {unit:?}"
+        ))
+    };
+    if matches!(unit.as_str(), "us$/oz sold" | "usd/oz sold") {
+        let rate = match metric.strip_prefix("gold ").unwrap_or(&metric) {
+            "aisc" | "all-in sustaining costs" => "html:aisc_usd_per_oz_sold",
+            "tcc" | "total cash costs" => "html:tcc_usd_per_oz_sold",
+            "total cash costs per ounce (on a by-product basis)" => {
+                "html:tcc_by_product_usd_per_oz_sold"
+            }
+            "total cash costs per ounce (on a co-product basis)" => {
+                "html:tcc_co_product_usd_per_oz_sold"
+            }
+            "cost of sales" => "html:cos_usd_per_oz_sold",
+            _ => return Err(unsupported()),
+        };
+        return Ok((rate, "usd_per_oz"));
+    }
+    if matches!(unit.as_str(), "us$/lb sold" | "usd/lb sold") {
+        let rate = match metric.strip_prefix("copper ").unwrap_or(&metric) {
+            "aisc" | "all-in sustaining costs" => "html:aisc_usd_per_lb_sold",
+            "c1" | "c1 cash costs" => "html:c1_usd_per_lb_sold",
+            "cost of sales" => "html:cos_usd_per_lb_sold",
+            _ => return Err(unsupported()),
+        };
+        return Ok((rate, "usd_per_lb"));
+    }
     let gold_quantity = matches!(
         unit.as_str(),
         "koz" | "thousand gold ounces" | "thousand ounces"
     );
+    let copper_pounds = matches!(
+        unit.as_str(),
+        "mlb" | "million pounds" | "million copper pounds"
+    );
+    let copper_tonnes = matches!(
+        unit.as_str(),
+        "kt" | "thousand tonnes" | "thousands of tonnes" | "thousand copper tonnes"
+    );
     let percent = matches!(unit.as_str(), "%" | "percent");
     Ok(match metric.as_str() {
-        "aisc" | "all-in sustaining costs" | "gold aisc" | "gold all-in sustaining costs"
-            if gold_cost =>
-        {
-            ("html:aisc_usd_per_oz_sold", "usd_per_oz")
-        }
-        "aisc" | "all-in sustaining costs" | "copper aisc" | "copper all-in sustaining costs"
-            if copper_cost =>
-        {
-            ("html:aisc_usd_per_lb_sold", "usd_per_lb")
-        }
-        "tcc" | "total cash costs" | "gold tcc" | "gold total cash costs" if gold_cost => {
-            ("html:tcc_usd_per_oz_sold", "usd_per_oz")
-        }
-        "c1" | "c1 cash costs" | "copper c1" | "copper c1 cash costs" if copper_cost => {
-            ("html:c1_usd_per_lb_sold", "usd_per_lb")
-        }
-        "cost of sales" | "gold cost of sales" if gold_cost => {
-            ("html:cos_usd_per_oz_sold", "usd_per_oz")
-        }
-        "cost of sales" | "copper cost of sales" if copper_cost => {
-            ("html:cos_usd_per_lb_sold", "usd_per_lb")
-        }
         "gold production" | "gold produced" if gold_quantity => ("html:gold_production_koz", "koz"),
         "gold sales" | "gold sold" if gold_quantity => ("html:gold_sales_koz", "koz"),
-        "copper sales" | "copper sold"
-            if matches!(
-                unit.as_str(),
-                "mlb" | "million pounds" | "million copper pounds"
-            ) =>
-        {
-            ("html:copper_sales_mlb", "Mlb")
-        }
-        "copper production" | "copper produced"
-            if matches!(
-                unit.as_str(),
-                "kt" | "thousand tonnes" | "thousands of tonnes" | "thousand copper tonnes"
-            ) =>
-        {
+        "copper sales" | "copper sold" if copper_pounds => ("html:copper_sales_mlb", "Mlb"),
+        "copper production" | "copper produced" if copper_tonnes => {
             ("html:copper_production_kt", "kt")
         }
         "gold-equivalent production" | "gold equivalent production"
@@ -346,11 +358,7 @@ fn metric_unit(metric: &str, unit: &str) -> Result<(&'static str, &'static str),
         }
         "processed grade" | "head grade" if percent => ("html:processed_grade_percent", "percent"),
         "recovery" | "gold recovery" if percent => ("html:recovery_percent", "percent"),
-        _ => {
-            return Err(invalid(format!(
-                "unsupported metric/unit labels {metric:?} / {unit:?}"
-            )));
-        }
+        _ => return Err(unsupported()),
     })
 }
 
@@ -394,6 +402,30 @@ fn typed_value(
     })
 }
 
+/// Calendar periods with an explicit duration. A month/day alone can also be an instant or YTD.
+fn split_period(heading: &str, year: &str) -> Option<Period> {
+    let lower = heading.to_ascii_lowercase();
+    let heading = lower.strip_prefix("for the ").unwrap_or(&lower);
+    let heading = heading.strip_suffix(',').unwrap_or(heading);
+    let suffix = match heading {
+        "q1" | "three months ended march 31" => "Q1",
+        "q2" | "three months ended june 30" => "Q2",
+        "q3" | "three months ended september 30" => "Q3",
+        "q4" | "three months ended december 31" => "Q4",
+        "six months ended june 30" => "H1",
+        "nine months ended september 30" => "9M",
+        "year ended december 31" | "twelve months ended december 31" => "FY",
+        _ => return None,
+    };
+    parse_period_code(&format!("{year}{suffix}"))
+}
+
+fn header_above(header: &HtmlSourceCell, amount: &HtmlSourceCell) -> bool {
+    header.row() + header.row_span() <= amount.row()
+        && header.column() <= amount.column()
+        && amount.column() + amount.column_span() <= header.column() + header.column_span()
+}
+
 fn project(
     profile: &IssuerProfile,
     source: &HtmlSourceRow,
@@ -421,21 +453,40 @@ fn project(
             "{subject:?} must exactly name a registered site, not a region or company total"
         )));
     }
-    let period = parse_period_code(&labels[1].text)
-        .or_else(|| parse_sheet_period(&labels[1].text).ok())
-        .ok_or_else(|| {
+    let (value_source, source_cell) = citation(document, mapping.table, &mapping.cell)?;
+    let period_label = &labels[1].text;
+    let (period, year_source) = if let Some((at, expected)) = &mapping.period_year {
+        let (year, year_cell) = citation(document, mapping.table, at)?;
+        let (_, period_cell) = citation(document, mapping.table, &mapping.labels[1].0)?;
+        if year.text != *expected
+            || !header_above(year_cell, source_cell)
+            || !header_above(period_cell, source_cell)
+        {
+            return Err(invalid(format!(
+                "{} requires the printed year {expected:?} and period heading above the selected amount at {}",
+                mapping.id, value_source.requested_locator
+            )));
+        }
+        let period = split_period(period_label, &year.text).ok_or_else(|| {
             invalid(format!(
-                "unsupported explicit period label {:?}",
-                labels[1].text
+                "unsupported split reporting period {period_label:?} / {:?}",
+                year.text
             ))
         })?;
+        (period, Some(year))
+    } else {
+        let period = parse_period_code(period_label)
+            .or_else(|| parse_sheet_period(period_label).ok())
+            .ok_or_else(|| {
+                invalid(format!(
+                    "unsupported explicit period label {period_label:?}"
+                ))
+            })?;
+        (period, None)
+    };
     let (metric, unit) = metric_unit(&labels[2].text, &labels[3].text)?;
     let basis = ownership(&labels[4].text)?;
-    let status = profile
-        .subject_statuses
-        .iter()
-        .find(|status| status.subject == *subject && status.applies(&period));
-    let (value_source, source_cell) = citation(document, mapping.table, &mapping.cell)?;
+    let status = crate::key::subject_status_for(&profile.subject_statuses, subject, &period);
     let (exact_number, accounting_close) = if let Some(at) = &mapping.accounting_close_cell {
         let value_at = coordinates(&mapping.cell)?;
         let close_at = coordinates(at)?;
@@ -460,6 +511,7 @@ fn project(
     let mut mapping_source = definitions_anchor.clone();
     mapping_source.locator = format!("claim:{}:line:{}", mapping.id, mapping.line);
     let mut context: Vec<_> = labels.iter().map(|label| label.anchor.clone()).collect();
+    context.extend(year_source.as_ref().map(|year| year.anchor.clone()));
     context.extend(accounting_close.as_ref().map(|close| close.anchor.clone()));
     context.push(mapping_source.clone());
     context.push(registry_anchor.clone());
@@ -516,12 +568,17 @@ fn project(
         value: "site (registered subject)".into(),
         source: labels[0].clone(),
     });
-    if let Some(source) = accounting_close {
-        interpretations.push(HtmlInterpretation {
-            role: "accounting_close",
-            value: source.text.clone(),
-            source,
-        });
+    for (role, source) in [
+        ("period_year", year_source),
+        ("accounting_close", accounting_close),
+    ] {
+        if let Some(source) = source {
+            interpretations.push(HtmlInterpretation {
+                role,
+                value: source.text.clone(),
+                source,
+            });
+        }
     }
     Ok(HtmlClaim {
         definition_id: mapping.id.clone(),
@@ -550,11 +607,7 @@ fn bounded_read(path: &Path, limit: usize) -> Result<Vec<u8>, Refusal> {
 }
 
 fn within(root: &Path, path: &Path) -> Result<(PathBuf, String), Refusal> {
-    let joined = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        root.join(path)
-    };
+    let joined = root.join(path);
     let resolved = joined
         .canonicalize()
         .map_err(|error| crate::input_refusal(format!("{}: {error}", joined.display())))?;
@@ -615,18 +668,12 @@ pub fn run(
         registry_hash.0,
         format!("issuer:{issuer}:html"),
     );
-    let mut sources = Vec::new();
-    let mut excluded_sources = Vec::new();
-    for source in &profile.html_sources {
-        if !mappings.iter().any(|mapping| mapping.file == source.file) {
-            continue;
-        }
-        if as_of.is_some_and(|cut| source.published_at.as_str() > cut) {
-            excluded_sources.push(source.clone());
-        } else {
-            sources.push(source.clone());
-        }
-    }
+    let (sources, excluded_sources): (Vec<_>, Vec<_>) = profile
+        .html_sources
+        .iter()
+        .filter(|source| mappings.iter().any(|mapping| mapping.file == source.file))
+        .cloned()
+        .partition(|source| as_of.is_none_or(|cut| source.published_at.as_str() <= cut));
     let mut claims = Vec::new();
     let (mut origins, mut keys) = (BTreeSet::new(), BTreeSet::new());
     for source in &sources {

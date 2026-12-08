@@ -6,7 +6,7 @@ The public-filings assurance, five-state identity ledger, keyed public Claim ind
 - **Crate:** `fmine-public`
 - **Layer:** V
 - **Subsystem:** Portal
-- **LOC budget:** 29,300 planned / 29,300 ceiling
+- **LOC budget:** 29,600 planned / 29,600 ceiling
 - **Allowed Module Families:** `["sources", "aisc", "mine_stats", "mine_ledger", "synthetic", "live", "citation", "key", "lane", "consistency", "transcribe", "forecast", "guidance", "waterfall", "recovery", "lint", "html", "mirror", "markdown_lines"]`
 
 ## 2. Inputs
@@ -138,6 +138,11 @@ The public lane of M0 (`fmine assure public`).
     Grade uses g/t or percentage points; recovery uses percentage points. All supported aliases are
     checked by the adapter. Generic production/sales, copper sales and produced-denominator costs refuse.
     Synthetic source fixtures cover the executable path; real issuer corpus coverage is not asserted.
+    When the year is printed separately, `period_year_cell` and `period_year_label` select
+    the exact four-digit year. The period heading accepts Q1–Q4 or an explicit calendar duration
+    and quarter-end date (for example, “Three months ended June 30”). Six months ended June 30,
+    nine months ended September 30 and a full year ended December 31 retain their cumulative periods.
+    Both headers must cover the amount's columns above its row. Both source anchors enter the Claim.
     The optional `accounting_close_cell` explicitly cites the adjacent closing parenthesis when
     `cell` holds the opening parenthesis and digits. The joined token retains its printed precision
     and negative sign. Both origins enter the canonical Claim, and the receipt retains a separate
@@ -164,8 +169,10 @@ The public lane of M0 (`fmine assure public`).
   ownership checks are the same as for gold, with no ounce/pound conversion. The HTML source keys join
   these same checks for gold/copper costs and production, and gold sales. Explicitly printed copper-sales
   Mlb rows supply typed extensive operands for conditional quarterly copper rates; copper tonnes and
-  production rows are not converted into sold pounds. Printed HTML AISC/TCC/C1 labels
-  never establish by-/co-product treatment: an explicit credit-basis assertion remains unchecked.
+  production rows are not converted into sold pounds. Unqualified HTML AISC/TCC/C1 labels leave
+  credit treatment unchecked. A filed gold total-cash-cost row explicitly labelled “on a by-product
+  basis” or “on a co-product basis” and denominated in USD per ounce sold has a separate canonical
+  metric key for that basis. Its equality and period calculations require the matching draft qualifier.
   Explicitly printed gold co-product TCC and AISC stay distinct from by-product rates. Their cited and
   discovery checks require the co-product qualifier and retain original publication cuts, source hashes
   and ownership evidence. A direct printed co-product rate is used without inventing a credit add-back.
@@ -880,6 +887,10 @@ The public lane of M0 (`fmine assure public`).
   previous release, match semantic keys rather than cell coordinates, and compare displayed decimals exactly.
   Percentage glyphs are normalized to the key's stored-number unit using exact rationals. Unknown conversions
   and refused displays remain `not_comparable`; no stored precision is substituted for displayed precision.
+  - Under `public-vintages/3`, a numeric comparison across subject statuses, or an identical nil token
+    with different registered reasons, is excluded with `subject_status`. The report retains both
+    assertions. A printed withheld or disposed zero that becomes an unexplained dash changes token class.
+    A change between dash glyphs within the same class only sets `token_glyph_changed`.
   - Changed values or token classes are `restated_disclosed` only when an applicable verified registry note
     covers them, otherwise `restated_silent` after a complete check. An omitted or incomplete check leaves
     `changed_without_registered_explanation`. These findings never select a true vintage or establish that

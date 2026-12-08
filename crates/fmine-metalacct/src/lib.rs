@@ -1,6 +1,8 @@
 //! DESIGN (BD-219, plan §21). Exact roll-forward of a declared physical inventory book.
 //! Determinism: Exact
 
+pub mod shipment_restatement;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use fmine_claim::{AdditivityClass, Claim, Representation, SpatialSupport};

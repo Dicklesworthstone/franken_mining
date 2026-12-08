@@ -242,6 +242,53 @@ class HtmlClaims(unittest.TestCase):
         fixture.write()
         refused(fixture.invoke(), "FMINE-REF-208")
 
+    def test_split_duration_and_year_bind_comparative_columns(self):
+        fixture = Fixture(self.binary)
+        fixture.documents["Later.html"] = b"""<table>
+<tr><th>Site A</th><th colspan="2">100%</th><th>Unit</th></tr>
+<tr><th></th><th colspan="2">For the three months ended June 30,</th><th></th></tr>
+<tr><th></th><th>2025</th><th>2024</th><th></th></tr>
+<tr><th>AISC</th><td>10.00</td><td>12.50</td><td>US$/oz sold</td></tr></table>"""
+        fixture.mapping = fields({"schema": "fmine.html-claims.v1", "issuer": ISSUER})
+        for col, year in (("B", "2025"), ("C", "2024")):
+            fixture.add("aisc_" + year, "Later.html", col + "4", "A1", col + "2",
+                        "For the three months ended June 30,", "A4", "AISC", "D4", "US$/oz sold", "B1")
+            fixture.mapping += fields({"period_year_cell": col + "3", "period_year_label": year})
+        fixture.write()
+        rows = {r["definition_id"]: r for r in success(fixture.invoke())["claims"]}
+        for year, col, amount in (("2025", "B", "10.00"), ("2024", "C", "12.50")):
+            row = rows["aisc_" + year]
+            meanings = {m["role"]: m for m in row["interpretations"]}
+            self.assertEqual(meanings["period"]["value"], year + "Q2")
+            self.assertEqual(row["exact_number"]["raw"], amount)
+            for role, origin in (("period", "B2"), ("period_year", col + "3")):
+                source = meanings[role]["source"]
+                self.assertEqual(source["anchor"]["locator"], "Table1!" + origin)
+                self.assertIn(source["anchor"], row["claim"]["anchors"])
+                span = source["byte_range"]
+                self.assertEqual(fixture.documents["Later.html"][span["start"]:span["end_exclusive"]],
+                                 source["text"].encode())
+
+        original_mapping = fixture.mapping
+        original_document = fixture.documents["Later.html"]
+        # The adjacent comparison year's text is genuine but belongs to the wrong column.
+        fixture.mapping = original_mapping.replace('period_year_cell = "B3"\nperiod_year_label = "2025"',
+                                                   'period_year_cell = "C3"\nperiod_year_label = "2024"')
+        fixture.write()
+        refused(fixture.invoke(), "FMINE-REF-208")
+        for label, kind in (("Six months ended June 30", "H1"), ("June 30", None)):
+            fixture.documents["Later.html"] = original_document.replace(b"For the three months ended June 30,",
+                                                                           label.encode())
+            fixture.mapping = original_mapping.replace("For the three months ended June 30,", label)
+            fixture.write()
+            result = fixture.invoke()
+            if kind:
+                for row in success(result)["claims"]:
+                    period = next(m["value"] for m in row["interpretations"] if m["role"] == "period")
+                    self.assertEqual(period, row["definition_id"][-4:] + kind)
+            else:
+                refused(result, "FMINE-REF-208")
+
     def test_split_accounting_number_binds_both_printed_cells(self):
         fixture = Fixture(self.binary)
         document = ORIGINAL.replace(b"<td>10.00</td>", b"<td><b>(1,250.50</b></td><td>&#41;</td>")

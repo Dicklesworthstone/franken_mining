@@ -121,6 +121,96 @@ PERIOD_OR_LOT,FRESH_FRACTION,TRANSITIONAL_FRACTION,PHYSICAL_START_NS,PHYSICAL_EN
 ";
 
 #[test]
+fn shipment_settlements_reconcile_each_source_row_on_exact_dry_copper() {
+    use fmine_core::hash::sha256;
+    use fmine_io::omf::json::{Json, parse};
+
+    let tmp = TempDir::new("shipment-settlements");
+    let balance = tmp.write("balance.csv", BALANCE_CSV);
+    let mut source = SHIPMENT_CSV.replace("SHIP-01", "Lot|01");
+    source.push_str("Lot|01,10000,10,9000,22,21.8,,22,1000,2000,2000,3500\n");
+    let shipment = tmp.write("settlements.csv", &source);
+    let cas = tmp.path().join("cas");
+    let mut args = vec![
+        "plant",
+        "met-import",
+        "--cas",
+        cas.to_str().unwrap(),
+        "--balance",
+        balance.to_str().unwrap(),
+        "--shipment",
+        shipment.to_str().unwrap(),
+        "--json",
+    ];
+    let (code, output) = run_cli(&args);
+    assert_eq!(code, 0, "{output}");
+    let envelope = parse(output.as_bytes()).unwrap();
+    let payload = envelope.get("payload").unwrap();
+    let rows = payload
+        .get("shipment_settlements")
+        .unwrap()
+        .as_array()
+        .unwrap();
+    let files = payload.get("files").unwrap().as_array().unwrap();
+    let receipt = files
+        .iter()
+        .find(|f| f.get("family").and_then(Json::as_str) == Some("shipment"))
+        .unwrap();
+    assert_eq!(rows.len(), 2);
+    for (i, row) in rows.iter().enumerate() {
+        assert_eq!(row.get("lot_id").and_then(Json::as_str), Some("Lot|01"));
+        assert_eq!(
+            row.get("source_row_index").and_then(Json::u64),
+            Some(i as u64 + 2)
+        );
+        assert_eq!(row.get("source_cas_root"), receipt.get("cas_root"));
+        assert_eq!(
+            row.get("source_sha256").unwrap().as_str().unwrap(),
+            sha256(source.as_bytes()).to_hex()
+        );
+    }
+    let first = &rows[0];
+    assert_eq!(first.get("dry_t").and_then(Json::as_str), Some("9000"));
+    assert_eq!(
+        first.get("settled_cu_t").and_then(Json::as_str),
+        Some("9864/5")
+    );
+    let assays = first.get("assays").unwrap().as_array().unwrap();
+    assert_eq!(assays.len(), 3);
+    for (assay, (basis, grade, mass, delta)) in assays.iter().zip([
+        ("seller", "11/50", "1980", "-36/5"),
+        ("buyer", "109/500", "1962", "54/5"),
+        ("umpire", "137/625", "9864/5", "0"),
+    ]) {
+        assert_eq!(assay.get("basis").and_then(Json::as_str), Some(basis));
+        assert_eq!(assay.get("cu_fraction").and_then(Json::as_str), Some(grade));
+        assert_eq!(
+            assay.get("contained_cu_t").and_then(Json::as_str),
+            Some(mass)
+        );
+        assert_eq!(
+            assay
+                .get("settlement_minus_assay_cu_t")
+                .and_then(Json::as_str),
+            Some(delta)
+        );
+    }
+    let later = &rows[1];
+    assert_eq!(later.get("availability_ns").and_then(Json::i64), Some(3500));
+    assert_eq!(later.get("assays").unwrap().as_array().unwrap().len(), 2);
+    assert_eq!(
+        later.get("settled_cu_t").and_then(Json::as_str),
+        Some("1980")
+    );
+    args.pop();
+    args.extend(["--format", "markdown"]);
+    let (code, markdown) = run_cli(&args);
+    assert_eq!(code, 0);
+    assert!(markdown.contains(r"Lot Lot\|01 (source row index 3"));
+    assert!(markdown.contains("| seller | 11/50 | 1980 | -36/5 |"));
+}
+
+#[test]
 fn plant_met_import_five_family_e2e_determinism_permutation_and_unit_relabelling() {
     let tmp = TempDir::new("five-family-e2e");
     let cas = tmp.path().join("cas");
@@ -452,4 +542,210 @@ fn robot_docs_and_verb_catalog_advertise_plant_met_import() {
     assert_eq!(code, 0);
     assert!(out.contains("plant met-import --cas <dir> --balance <csv>"));
     assert!(out.contains("\"plant_met_import\":{"));
+}
+
+#[test]
+fn reconciled_statement_lists_candidate_results_without_identifying_the_adjustment() {
+    let tmp = TempDir::new("reconciled-evidence");
+    let cas = tmp.path().join("cas");
+    // All four statements use the same submitted masses and grades. Varying the
+    // printed precision/rate changes which candidate formula hits the interval.
+    let single_month = BALANCE_CSV.lines().take(4).collect::<Vec<_>>().join("\n");
+    for (rate, matches) in [
+        ("91.7", r#"["mass_measured"]"#),
+        ("91.9", r#"["two_product"]"#),
+        ("92", r#"["mass_measured","two_product"]"#),
+        ("85", "[]"),
+    ] {
+        let csv = single_month.replace("91.9,Unstated", &format!("{rate},Reconciled"));
+        let balance = tmp.write("balance.csv", &csv);
+        let (code, out) = run_cli(&[
+            "plant",
+            "met-import",
+            "--cas",
+            cas.to_str().unwrap(),
+            "--balance",
+            balance.to_str().unwrap(),
+            "--json",
+        ]);
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains(r#""state":"state_iv_unresolved""#), "{out}");
+        assert!(
+            out.contains(&format!(r#""matched_formulas":{matches}"#)),
+            "{out}"
+        );
+        assert!(out.contains("raw-to-reconciled adjustment log"), "{out}");
+        assert!(out.contains(r#""mass_recovery_pct":"275/3""#), "{out}");
+        assert!(
+            out.contains(
+                r#""two_product":{"status":"solved","recovery_pct":"121000/1317","mass_pull":"11/439"}"#
+            ),
+            "{out}"
+        );
+    }
+}
+
+#[test]
+fn monthly_parity_requires_common_physical_support_but_allows_later_assays() {
+    let tmp = TempDir::new("physical-support");
+    let cas = tmp.path().join("cas");
+    for (timestamp, same_support) in [
+        ("1000,2000,2100,4000", true),
+        ("1001,2000,2100,4000", false),
+        ("1000,1999,2100,4000", false),
+    ] {
+        let csv = BALANCE_CSV.replacen("1000,2000,2000,3000", timestamp, 1);
+        let balance = tmp.write("balance.csv", &csv);
+        let (code, out) = run_cli(&[
+            "plant",
+            "met-import",
+            "--cas",
+            cas.to_str().unwrap(),
+            "--balance",
+            balance.to_str().unwrap(),
+            "--json",
+        ]);
+        if same_support {
+            assert_eq!(code, 0, "{out}");
+            assert!(out.contains(r#""state":"state_ii_reconstructed""#));
+        } else {
+            assert_ne!(code, 0);
+            assert!(out.contains("FMINE-REF-102"), "{out}");
+            assert!(out.contains("Concentrate physical interval"), "{out}");
+        }
+    }
+}
+
+#[test]
+fn parity_keeps_zero_placeholders_and_refuses_unassigned_material() {
+    let tmp = TempDir::new("extra-stream");
+    let cas = tmp.path().join("cas");
+    for (dry, contained, admitted) in [("0", "0", true), ("10", "0", false), ("0", "1", false)] {
+        let csv = format!(
+            "{BALANCE_CSV}2026-01,Other,{dry},CuT,0,{contained},Measured,91.9,Unstated,1000,2000,2000,3000\n"
+        );
+        let balance = tmp.write("balance.csv", &csv);
+        let (code, out) = run_cli(&[
+            "plant",
+            "met-import",
+            "--cas",
+            cas.to_str().unwrap(),
+            "--balance",
+            balance.to_str().unwrap(),
+            "--json",
+        ]);
+        if admitted {
+            assert_eq!(code, 0, "{out}");
+            assert!(out.contains(r#""state":"state_ii_reconstructed""#));
+        } else {
+            assert_ne!(code, 0);
+            assert!(out.contains("FMINE-REF-202"), "{out}");
+            assert!(out.contains("nonzero Other stream"), "{out}");
+        }
+    }
+}
+
+#[test]
+fn provisional_to_settled_copper_uses_the_two_declared_statements() {
+    use fmine_io::omf::json::{Json, parse};
+
+    let tmp = TempDir::new("provisional-settlement");
+    let balance = tmp.write("balance.csv", BALANCE_CSV);
+    let settled = tmp.write("settled.csv", SHIPMENT_CSV);
+    // A provisional settlement statement can omit seller, buyer, and umpire results.
+    let header = "LOT_ID,DRY_TONNES,SETTLEMENT_CU_PCT,PHYSICAL_START_NS,PHYSICAL_END_NS,COLLECTION_NS,AVAILABILITY_NS\n";
+    let rows = "UNMATCHED,50,10,1000,2000,2000,2500\nSHIP-01,9100,22,1000,2000,2000,2500\n";
+    let prior = tmp.write("prior.csv", &format!("{header}{rows}"));
+    let cas = tmp.path().join("cas");
+    let args = [
+        "plant",
+        "met-import",
+        "--cas",
+        cas.to_str().unwrap(),
+        "--balance",
+        balance.to_str().unwrap(),
+        "--shipment",
+        settled.to_str().unwrap(),
+        "--provisional-shipment",
+        prior.to_str().unwrap(),
+        "--json",
+    ];
+    let (code, out) = run_cli(&args);
+    assert_eq!(code, 0, "{out}");
+    let json = parse(out.as_bytes()).unwrap();
+    let result = json
+        .get("payload")
+        .unwrap()
+        .get("shipment_restatement")
+        .unwrap();
+    let lots = result.get("lots").and_then(Json::as_array).unwrap();
+    assert_eq!(lots.len(), 2);
+    assert_eq!(
+        lots[0]
+            .get("provisional")
+            .unwrap()
+            .get("row")
+            .and_then(Json::u64),
+        Some(3)
+    );
+    assert_eq!(
+        lots[0]
+            .get("settled")
+            .unwrap()
+            .get("row")
+            .and_then(Json::u64),
+        Some(2)
+    );
+    assert_eq!(
+        lots[1].get("status").and_then(Json::as_str),
+        Some("provisional_only")
+    );
+    assert_eq!(lots[1].get("adjustment"), Some(&Json::Null));
+    let delta = lots[0].get("adjustment").unwrap();
+    for (key, expected) in [
+        ("provisional_cu_t", "2002"),
+        ("settled_cu_t", "9864/5"),
+        ("dry_weight_effect_t", "-22"),
+        ("assay_effect_t", "-36/5"),
+        ("total_change_t", "-146/5"),
+    ] {
+        assert_eq!(
+            delta.get(key).and_then(Json::as_str),
+            Some(expected),
+            "{key}"
+        );
+    }
+    let digest = |bytes: &[u8]| fmine_core::hash::sha256(bytes).to_hex();
+    assert_eq!(
+        result
+            .get("settled_source")
+            .unwrap()
+            .get("digest")
+            .unwrap()
+            .as_str()
+            .unwrap(),
+        digest(SHIPMENT_CSV.as_bytes())
+    );
+    assert_eq!(
+        result
+            .get("provisional_source")
+            .unwrap()
+            .get("digest")
+            .unwrap()
+            .as_str()
+            .unwrap(),
+        digest(&fs::read(&prior).unwrap())
+    );
+    fs::write(
+        &prior,
+        format!("{header}{rows}").replace("SETTLEMENT_CU_PCT", "SELLER_CU_PCT"),
+    )
+    .unwrap();
+    let (code, wrong_basis) = run_cli(&args);
+    assert_ne!(code, 0);
+    assert!(wrong_basis.contains("SETTLEMENT_CU_PCT"), "{wrong_basis}");
+    fs::write(&prior, format!("{header}{rows}").replace("2500", "3500")).unwrap();
+    let (code, reversed) = run_cli(&args);
+    assert_ne!(code, 0);
+    assert!(reversed.contains("FMINE-REF-110"), "{reversed}");
 }

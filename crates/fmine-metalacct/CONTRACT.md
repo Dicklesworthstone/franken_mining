@@ -9,7 +9,7 @@ recorded receipts, transfers and issues. This close supports reconciliation and 
 - **Layer:** E
 - **Subsystem:** Bullion
 - **LOC budget:** 30,000 planned / 35,000 ceiling
-- **Allowed Module Families:** `[lib]`
+- **Allowed Module Families:** `[lib, shipment_restatement]`
 
 ## 2. Inputs
 
@@ -71,6 +71,10 @@ subsequent integration work. This calculation produces physical quantities for a
 
 `close_stocks` accepts `StockInput` and returns `StockClose`. Supporting types are
 `StockBasis`, `StockClass`, `AccountOpening`, `AccountClose`, `Movement`, and `Route`.
+
+`shipment_restatement::compare` matches provisional and settled shipment observations by lot
+and physical interval. Each matched result separates the copper adjustment in tonnes into dry-weight
+and settlement-assay effects. Unmatched observations retain their source row and vintage.
 
 ## 12. Proof obligations
 

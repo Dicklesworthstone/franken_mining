@@ -23,7 +23,7 @@ use fmine_units::ExactQty;
 pub const MET_IMPORT_PARITY_NO_CLAIM: &str = "Parity checks arithmetic reproduction against the site's own printed metallurgical balance on its exact printed rounding interval without adding unstated tolerances. Parity with a biased site statement is not physical truth and does not attest sampling accuracy or regulatory compliance.";
 
 /// Machine-readable documentation block for `fmine robot-docs` (`plant met-import`).
-pub const ROBOT_DOCS_JSON: &str = r#"{"verb":"plant met-import","usage":"plant met-import --cas <dir> --balance <csv> [--sampler <csv>] [--assay <csv>] [--shipment <csv>] [--feed-tag <csv>] [--strip-personal]","dialects":["met_balance_month_v1","met_sampler_record_v1","met_assay_record_v1","met_shipment_v1","met_feed_tag_v1"],"determinism":"Exact","personal_data_default":"refuse (FMINE-REF-303; --strip-personal excludes declared personal columns)","no_claim":"Parity reproduces arithmetic on exact printed rounding intervals without unstated site tolerances; parity with a biased statement is not physical truth."}"#;
+pub const ROBOT_DOCS_JSON: &str = r#"{"verb":"plant met-import","usage":"plant met-import --cas <dir> --balance <csv> [--sampler <csv>] [--assay <csv>] [--shipment <csv> [--provisional-shipment <csv>]] [--feed-tag <csv>] [--strip-personal]","dialects":["met_balance_month_v1","met_sampler_record_v1","met_assay_record_v1","met_shipment_v1","met_feed_tag_v1"],"determinism":"Exact","shipment_restatement":"Provide --provisional-shipment and --shipment for earlier and later records. Both use SETTLEMENT_CU_PCT on declared dry tonnes. Exact lot and physical interval identify matches.","personal_data_default":"refuse (FMINE-REF-303; --strip-personal excludes declared personal columns)","no_claim":"Parity reproduces arithmetic on exact printed rounding intervals without unstated site tolerances; parity with a biased statement is not physical truth."}"#;
 
 /// Physical stream role in a monthly metallurgical balance (`BD-336`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -133,9 +133,7 @@ impl GradeUnit {
             Self::GramsPerTonne => ExactQty::new(1, 1_000_000),
         }
         .map_err(|e| Refusal::new(RefusalCode::NumericalCertificateFailed207, e.to_string()))?;
-        let frac = value
-            .checked_mul(scale)
-            .map_err(|e| Refusal::new(RefusalCode::NumericalCertificateFailed207, e.to_string()))?;
+        let frac = exact_mul(value, scale)?;
         if frac.num() > frac.den() {
             return Err(Refusal::new(
                 RefusalCode::OutsidePhysicalDomain109,
@@ -175,11 +173,7 @@ impl TonneUnit {
         }
         match self {
             Self::Tonnes => Ok(value),
-            Self::Kilotonnes => value
-                .checked_mul(ExactQty::from_integer(1_000))
-                .map_err(|e| {
-                    Refusal::new(RefusalCode::NumericalCertificateFailed207, e.to_string())
-                }),
+            Self::Kilotonnes => exact_mul(value, ExactQty::from_integer(1_000)),
         }
     }
 }
@@ -293,14 +287,8 @@ impl PrintedRecovery {
             })?;
         let half_ulp = ExactQty::new(1, scale)
             .map_err(|e| Refusal::new(RefusalCode::NumericalCertificateFailed207, e.to_string()))?;
-        let lo = self
-            .value_pct
-            .checked_sub(half_ulp)
-            .map_err(|e| Refusal::new(RefusalCode::NumericalCertificateFailed207, e.to_string()))?;
-        let hi = self
-            .value_pct
-            .checked_add(half_ulp)
-            .map_err(|e| Refusal::new(RefusalCode::NumericalCertificateFailed207, e.to_string()))?;
+        let lo = exact_sub(self.value_pct, half_ulp)?;
+        let hi = exact_add(self.value_pct, half_ulp)?;
         Ok((lo, hi))
     }
 }
@@ -417,12 +405,8 @@ pub fn dry_tonnes_from_wet_and_moisture(
             ),
         ));
     }
-    let dry_factor = ExactQty::from_integer(1)
-        .checked_sub(moisture_fraction)
-        .map_err(|e| Refusal::new(RefusalCode::NumericalCertificateFailed207, e.to_string()))?;
-    wet_tonnes
-        .checked_mul(dry_factor)
-        .map_err(|e| Refusal::new(RefusalCode::NumericalCertificateFailed207, e.to_string()))
+    let dry_factor = exact_sub(ExactQty::from_integer(1), moisture_fraction)?;
+    exact_mul(wet_tonnes, dry_factor)
 }
 
 /// Validates a [`Shipment`] record's exact wet-to-dry mass conservation (`FMINE-REF-101` on mismatch)
@@ -471,10 +455,7 @@ pub fn validate_feed_tag(tag: &FeedTag) -> Result<(), Refusal> {
             format!("feed tag '{}' has negative fraction", tag.period_or_lot),
         ));
     }
-    let sum = tag
-        .fresh_fraction
-        .checked_add(tag.transitional_fraction)
-        .map_err(|e| Refusal::new(RefusalCode::NumericalCertificateFailed207, e.to_string()))?;
+    let sum = exact_add(tag.fresh_fraction, tag.transitional_fraction)?;
     if sum.num() > sum.den() {
         return Err(Refusal::new(
             RefusalCode::Conservation101,
@@ -671,6 +652,16 @@ pub fn evaluate_month_parity(month: &MetBalanceMonth) -> Result<MonthParityVerdi
             }
         }
         if row.stream == StreamRole::Other {
+            // The two-product boundary has no direction or recovery role for this flow.
+            if row.dry_tonnes.num() != 0 || row.stated_contained_t.is_some_and(|q| q.num() != 0) {
+                return Err(Refusal::new(
+                    RefusalCode::NotObservable202,
+                    format!(
+                        "period '{}' has a nonzero Other stream outside the feed/concentrate/tail balance; declare its role and balance boundary",
+                        month.period
+                    ),
+                ));
+            }
             continue;
         }
         if by_role.insert(row.stream, row).is_some() {
@@ -702,6 +693,21 @@ pub fn evaluate_month_parity(month: &MetBalanceMonth) -> Result<MonthParityVerdi
             format!("period '{}' missing Tail stream row", month.period),
         )
     })?;
+
+    for outlet in [conc, tail] {
+        if outlet.stamp.physical_valid_time() != feed.stamp.physical_valid_time() {
+            return Err(Refusal::new(
+                RefusalCode::SupportMismatch102,
+                format!(
+                    "period '{}' {:?} physical interval {:?} differs from Feed interval {:?}",
+                    month.period,
+                    outlet.stream,
+                    outlet.stamp.physical_valid_time(),
+                    feed.stamp.physical_valid_time()
+                ),
+            ));
+        }
+    }
 
     let f_grade = extract_species_mass_fraction(feed, &month.species, &month.period)?;
     let c_grade = extract_species_mass_fraction(conc, &month.species, &month.period)?;
@@ -834,31 +840,21 @@ pub fn evaluate_month_parity(month: &MetBalanceMonth) -> Result<MonthParityVerdi
                     }
                 }
             }
-            (_, RecoveryMethodLabel::Reconciled) => match (mass_hits, tp_hits) {
-                (true, false) => ParityState::StateIReproduced {
-                    formula: RecoveryFormula::MassMeasured,
-                },
-                (false, true) => ParityState::StateIReproduced {
-                    formula: RecoveryFormula::TwoProduct,
-                },
-                (true, true) => ParityState::StateIvUnresolved {
-                    matched_formulas: vec![
-                        RecoveryFormula::MassMeasured,
-                        RecoveryFormula::TwoProduct,
-                    ],
-                    closing_document: "Site reconciled metallurgical balance workbook and raw-to-reconciled adjustment log (both formulas match on printed rounding interval)".to_string(),
-                },
-                (false, false) => ParityState::StateIiiDiscrepancy {
-                    certificate: format!(
-                        "CERT-MET-RECONCILED-MISMATCH: period='{}' neither mass ({}%) nor two-product matches reconciled statement [{}, {}]%",
-                        month.period,
-                        fmt_qty(mass_rec_pct),
-                        fmt_qty(interval.0),
-                        fmt_qty(interval.1)
-                    ),
+            (_, RecoveryMethodLabel::Reconciled) => {
+                // The adjustment ledger and its algorithm are absent from this dialect.
+                // A matching candidate is evidence about the printed rate only.
+                let mut matched_formulas = Vec::new();
+                if mass_hits {
+                    matched_formulas.push(RecoveryFormula::MassMeasured);
+                }
+                if tp_hits {
+                    matched_formulas.push(RecoveryFormula::TwoProduct);
+                }
+                ParityState::StateIvUnresolved {
+                    matched_formulas,
                     closing_document: "Site reconciled metallurgical balance workbook and raw-to-reconciled adjustment log".to_string(),
-                },
-            },
+                }
+            }
             (_, RecoveryMethodLabel::Unstated) => match (mass_hits, tp_hits) {
                 (true, false) => ParityState::StateIiReconstructed {
                     formula: RecoveryFormula::MassMeasured,

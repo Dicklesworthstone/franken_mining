@@ -333,6 +333,127 @@ fn hindcast_scores_the_retained_approval_at_the_selected_record() {
 }
 
 #[test]
+fn observed_capital_closeout_scores_only_the_retained_action() {
+    const OBSERVED: &str = include_str!("../../../tests/capital/hindcast_observed_outcome.toml");
+    let f = Fixture::new();
+    fs::write(&f.model, HINDCAST_APPROVAL).unwrap();
+    let frozen = hindcast_freeze(&f);
+    let pin = field(&frozen.payload_json, "approval_digest");
+    let path = f.root.join("observed.toml");
+    fs::write(&path, OBSERVED).unwrap();
+    let unfrozen = hindcast_cli(
+        &f,
+        &[
+            "score",
+            "model.toml",
+            "--outcome",
+            "observed.toml",
+            "--approval-digest",
+            pin,
+        ],
+    );
+    assert_eq!(unfrozen.refusal.unwrap().code, "FMINE-REF-105");
+    let action = format!("stage_with_recourse@{pin}");
+    let cut = hindcast_time("2023-02-24T15:00:00Z");
+    let registered = head(&successful(execute_with_clock(
+        &f.record(f.initial, "chosen", &action),
+        &f.root,
+        &Clock(cut + 10),
+    )));
+    let at_resolution = head(&successful(execute_with_clock(
+        &f.record(registered, "too-late", &action),
+        &f.root,
+        &Clock(hindcast_time("2025-11-20T12:00:00Z") - 10),
+    )));
+    let score = |id| hindcast_recorded_score(&f, at_resolution, id, "observed.toml");
+    assert_eq!(score("too-late").refusal.unwrap().code, "FMINE-REF-108");
+    fs::write(&f.model, "changed after registration").unwrap();
+    let report = successful(score("chosen"));
+    assert!(
+        report
+            .rendered_markdown
+            .as_ref()
+            .unwrap()
+            .contains("Observed minus expected was -179/500")
+    );
+    let json = parse_json(report.payload_json.as_bytes()).unwrap();
+    let result = json.get("score").unwrap();
+    for (key, value) in [
+        ("basis", "observed_recorded_action"),
+        ("action", "stage_with_recourse"),
+        ("expected_delta_nav_usd_per_share", "129/500"),
+        ("observed_delta_nav_usd_per_share", "-1/10"),
+        ("observed_minus_expected_usd_per_share", "-179/500"),
+    ] {
+        assert_eq!(result.get(key).and_then(Json::as_str), Some(value));
+    }
+    for key in [
+        "h7a_regret_usd_per_share",
+        "h7d_regret_usd_per_share",
+        "capex_multiple",
+        "schedule_slip_months",
+    ] {
+        assert_eq!(result.get(key), Some(&Json::Null));
+    }
+    let with_measures = OBSERVED.replace(
+        "observed_nav_usd_m",
+        "capex_usd_m = \"0\"\nschedule_slip_months = \"-2\"\nobserved_nav_usd_m",
+    );
+    fs::write(&path, with_measures).unwrap();
+    let updated = successful(score("chosen"));
+    assert_eq!(field(&updated.payload_json, "capex_multiple"), "0");
+    assert_ne!(
+        field(&updated.payload_json, "outcome_digest"),
+        field(&report.payload_json, "outcome_digest")
+    );
+    fs::write(
+        &path,
+        OBSERVED.replace("stage_with_recourse", "approve_full"),
+    )
+    .unwrap();
+    assert_eq!(score("chosen").refusal.unwrap().code, "FMINE-REF-105");
+    fs::write(
+        &path,
+        OBSERVED.replace("[[evidence]]", "full_nav_usd_m = \"0\"\n[[evidence]]"),
+    )
+    .unwrap();
+    assert_eq!(score("chosen").refusal.unwrap().code, "FMINE-REF-105");
+}
+
+#[test]
+fn journal_replays_the_approval_time_cone_from_retained_bytes() {
+    const TRACED: &str = include_str!("../../../tests/capital/hindcast_approval_ancestry.toml");
+    let f = Fixture::new();
+    fs::write(&f.model, TRACED).unwrap();
+    let freeze = hindcast_freeze(&f);
+    let pin = field(&freeze.payload_json, "approval_digest");
+    let record = f.record(f.initial, "traced", &format!("approve_full@{pin}"));
+    let cut = hindcast_time("2023-02-24T15:00:00Z");
+    fs::write(&f.model, TRACED.replace("seq = 8", "seq = 7")).unwrap();
+    f.refuses_without_append(&record, cut + 10, "FMINE-REF-507");
+    fs::write(&f.model, TRACED).unwrap();
+    let head = head(&successful(execute_with_clock(
+        &record,
+        &f.root,
+        &Clock(cut + 10),
+    )));
+    fs::write(&f.model, "replaced after approval").unwrap();
+    fs::write(f.root.join("outcome.toml"), HINDCAST_OUTCOME).unwrap();
+    let result = successful(hindcast_recorded_score(&f, head, "traced", "outcome.toml"));
+    assert_eq!(field(&result.payload_json, "approval_digest"), pin);
+    let freeze = parse_json(freeze.payload_json.as_bytes()).unwrap();
+    let scored = parse_json(result.payload_json.as_bytes()).unwrap();
+    assert_eq!(freeze.get("ancestry"), scored.get("ancestry"));
+    assert!(
+        scored
+            .get("ancestry")
+            .unwrap()
+            .get("evidence_roots")
+            .is_some()
+    );
+}
+
+#[test]
 fn hindcast_requires_a_reviewed_pin_and_a_strict_pre_resolution_write() {
     let f = Fixture::new();
     fs::write(&f.model, HINDCAST_APPROVAL).unwrap();

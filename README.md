@@ -2399,6 +2399,12 @@ grade uses `g/t` or `%`, and recovery uses `%`. Ownership is `100%`, `100% basis
 outside this adapter. Merged label cells retain their original anchors, and one merged numeric origin
 cannot be imported as multiple observations.
 
+For comparative columns under a shared heading such as `For the three months ended June 30,`,
+set `period_cell` and `period_label` to that heading and add the separate year, for example
+`period_year_cell = "C3"` and `period_year_label = "2024"`. Each header must cover the amount's
+column above its row. The Claim cites both cells. The same layout supports Q1 through Q4, half-year,
+nine-month and full-year calendar periods with explicit duration and end date.
+
 When a filing splits a negative amount like `(1,250.50)` across two cells, keep `cell` on the opening
 fragment and add `accounting_close_cell = "C3"` if C3 holds the adjacent closing parenthesis. Both cells
 must originate in the same row. The report keeps both byte ranges and locators, and its exact number

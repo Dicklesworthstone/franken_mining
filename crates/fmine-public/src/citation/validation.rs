@@ -11,7 +11,7 @@ use fmine_core::hash::Digest32;
 use fmine_evidence::{Refusal, RefusalCode};
 use fmine_io::xlsx::{CellValue, Sheet, col_index_to_letters, parse_a1_ref};
 
-use super::{Cited, RULES, derived, locator, split_workbook_locator};
+use super::{Cited, RULES, derived, locator};
 use crate::aisc::{self, Calc, IdentityInstance, IdentityState, OperandRole, OperandValue};
 use crate::key::{self, KeyedCell, NilReason, PublicValue, StatusKind};
 use crate::sources::SourceKind;
@@ -26,33 +26,52 @@ pub struct CitationFinding {
     pub at: String,
 }
 
-pub(super) type Sources<'a> = BTreeMap<&'a str, &'a LoadedSource>;
+pub(crate) type Sources<'a> = BTreeMap<&'a str, &'a LoadedSource>;
 
-pub(super) fn resolve<'a>(
+pub(crate) fn resolve<'a>(
     sources: &Sources<'a>,
     at: &str,
     include_hidden: bool,
 ) -> Result<(&'a LoadedSource, &'a Sheet, u32, u32), &'static str> {
-    let (file, sheet_name, cell_ref) = split_workbook_locator(at).ok_or("invalid_locator")?;
-    let source = *sources.get(file).ok_or("unregistered_source")?;
-    let workbook = &source.workbook;
-    let sheet = workbook
-        .sheet(sheet_name)
-        .or_else(|| {
-            if !include_hidden {
-                return None;
-            }
-            workbook
-                .hidden_sheets
-                .iter()
-                .find(|s| s.name.eq_ignore_ascii_case(sheet_name))
-        })
-        .ok_or("unavailable_sheet")?;
+    let (prefix, cell_ref) = at.rsplit_once('!').ok_or("invalid_locator")?;
+    if !prefix.contains(':') {
+        return Err("invalid_locator");
+    }
     let (row, col) = parse_a1_ref(cell_ref).ok_or("invalid_locator")?;
     if format!("{}{row}", col_index_to_letters(col)) != cell_ref {
         return Err("invalid_locator");
     }
-    Ok((source, sheet, row, col))
+    // Filenames are literal, not URL-escaped. Resolve a complete registered filename and sheet
+    // rather than treating the first colon inside an otherwise valid filename as the separator.
+    let mut found_source = false;
+    let mut found = None;
+    for (separator, _) in prefix.match_indices(':') {
+        let Some(&source) = sources.get(&prefix[..separator]) else {
+            continue;
+        };
+        found_source = true;
+        let sheet_name = &prefix[separator + 1..];
+        let workbook = &source.workbook;
+        let sheet = workbook.sheet(sheet_name).or_else(|| {
+            include_hidden.then(|| {
+                workbook
+                    .hidden_sheets
+                    .iter()
+                    .find(|s| s.name.eq_ignore_ascii_case(sheet_name))
+            })?
+        });
+        if let Some(sheet) = sheet {
+            if found.is_some() {
+                return Err("ambiguous_source_locator");
+            }
+            found = Some((source, sheet, row, col));
+        }
+    }
+    found.ok_or(if found_source {
+        "unavailable_sheet"
+    } else {
+        "unregistered_source"
+    })
 }
 
 fn claim_issue(
@@ -390,8 +409,9 @@ fn workbook_findings(
                             .iter()
                             .chain(&row.mine_stats)
                             .any(|claim| {
-                                split_workbook_locator(&claim.locator)
-                                    .is_some_and(|(file, _, _)| file == source.file_name)
+                                resolve(sources, &claim.locator, false).is_ok_and(
+                                    |(input, _, _, _)| input.file_name == source.file_name,
+                                )
                             })
                 })
             };

@@ -18,6 +18,8 @@ use crate::{
     ReportSpec, render_report, verify_rendered_report,
 };
 
+mod findings;
+
 /// Converts a verified [`PublicAssuranceReport`] (`fmine-public`) into a canonical [`ReportSpec`]
 /// carrying every source workbook anchor, the `M0AS` state-root certificate, and checked summary
 /// `Claim` rows (`BD-072`, `BD-123`).
@@ -213,6 +215,13 @@ pub fn build_m0_report_spec(report: &PublicAssuranceReport) -> Result<ReportSpec
         ));
     }
 
+    let mut sections = vec![ReportSection {
+        heading: "Five-State Identity Ledger Summary".to_string(),
+        summary: "Exact counts over visible AISC identity instances bound to verified source workbooks; consistency never proves an issuer assertion true.".to_string(),
+        entries,
+        notes,
+    }];
+    sections.extend(findings::sections(report));
     Ok(ReportSpec {
         title: format!("M0 Public-Lane Assurance Report ({})", report.issuer),
         subtitle: Some(subtitle),
@@ -221,12 +230,7 @@ pub fn build_m0_report_spec(report: &PublicAssuranceReport) -> Result<ReportSpec
         reader_clearance: public,
         anchors,
         certificates,
-        sections: vec![ReportSection {
-            heading: "Five-State Identity Ledger Summary".to_string(),
-            summary: "Exact counts over visible AISC identity instances bound to verified source workbooks; consistency never proves an issuer assertion true.".to_string(),
-            entries,
-            notes,
-        }],
+        sections,
     })
 }
 
@@ -343,6 +347,47 @@ mod tests {
         assert_eq!(r1.anchor_count, assurance.sources.len());
         let spec = build_m0_report_spec(&assurance).expect("spec");
         assert_eq!(spec.anchors.len(), assurance.sources.len());
+        let section = |heading: &str| {
+            spec.sections
+                .iter()
+                .find(|section| section.heading == heading)
+                .expect("findings section")
+        };
+        assert_eq!(section("AISC discrepancies").notes.len(), n_iii);
+        assert_eq!(section("AISC undecidable identities").notes.len(), n_iv);
+        for instance in &assurance.instances {
+            let heading = match instance.state.code() {
+                "iii" => "AISC discrepancies",
+                "iv" => "AISC undecidable identities",
+                "ii" => "AISC explained identities",
+                "v" | "np" => "AISC refusals and unpublished identities",
+                _ => continue,
+            };
+            let file = crate::assure_markdown::text(&instance.file);
+            let family = crate::assure_markdown::text(instance.family.as_str());
+            let subject = crate::assure_markdown::text(&instance.subject);
+            assert!(section(heading).notes.iter().any(|row| {
+                row.contains(&file)
+                    && row.contains(&family)
+                    && row.contains(&subject)
+                    && row.contains(&instance.cell)
+            }));
+        }
+        assert!(
+            section("AISC extraction gaps")
+                .notes
+                .iter()
+                .any(|row| row.contains("Mystery Mine"))
+        );
+        assert!(
+            section("AISC undecidable identities")
+                .notes
+                .iter()
+                .any(|row| {
+                    row.contains("Site C")
+                        && row.contains("the sustaining capital the synthetic issuer used")
+                })
+        );
         for src in &assurance.sources {
             assert!(
                 r1.markdown.contains(&src.file_name),
@@ -358,6 +403,7 @@ mod tests {
             "synthetic assurance should carry >=2 sources for permutation check"
         );
         permuted.sources.reverse();
+        permuted.instances.reverse();
         let spec_perm = build_m0_report_spec(&permuted).expect("permuted spec");
         assert_eq!(spec.anchors, spec_perm.anchors);
         let r_perm = render_public_m0_report(&permuted).expect("permuted render");

@@ -290,6 +290,7 @@ pub enum CliCommand {
     },
     /// Check a disclosure draft against explicitly mapped, registered HTML source Claims.
     LintHtml {
+        quarterly_releases: bool,
         draft: PathBuf,
         issuer: String,
         definitions: PathBuf,
@@ -1627,6 +1628,7 @@ pub fn parse_args(
     let mut definitions = None;
     let mut cost_bridge = None;
     let mut html_definitions = None;
+    let mut quarterly_releases = false;
     let mut reserve_bindings = None;
 
     let mut i = 0;
@@ -1676,6 +1678,7 @@ pub fn parse_args(
             }
             "--synthetic" => synthetic = true,
             "--discover" => discover = true,
+            "--quarterly-releases" => quarterly_releases = true,
             "--site" => {
                 i += 1;
                 site = Some(args.get(i).ok_or("missing value for --site")?.clone());
@@ -1897,6 +1900,9 @@ pub fn parse_args(
         return Err(
             "--cost-bridge requires 'check tables --issuer <issuer> --definitions <path>'".into(),
         );
+    }
+    if quarterly_releases && (html_definitions.is_none() || positional[0] != "lint") {
+        return Err("--quarterly-releases requires lint with --html-definitions".into());
     }
     if html_definitions.is_some() && positional[0] != "lint" {
         return Err("--html-definitions requires 'lint'".into());
@@ -2218,7 +2224,7 @@ pub fn parse_args(
                         "--html-definitions is exclusive with --synthetic and --through".into(),
                     );
                 }
-                for flag in ["--issuer", "--as-of", "--discover"] {
+                for flag in ["--issuer", "--as-of", "--discover", "--quarterly-releases"] {
                     if args.iter().filter(|arg| arg.as_str() == flag).count() > 1 {
                         return Err(format!("{flag} may be supplied only once"));
                     }
@@ -2246,6 +2252,7 @@ pub fn parse_args(
             }
             if let Some(definitions) = html_definitions {
                 CliCommand::LintHtml {
+                    quarterly_releases,
                     draft: PathBuf::from(draft),
                     issuer: issuer.ok_or("HTML lint requires --issuer")?,
                     definitions,
@@ -3063,6 +3070,7 @@ fn execute_command_with_counts(
         CliCommand::RecoverySynthetic => recovery_envelope(fmine_public::recovery::run_synthetic()),
         CliCommand::RecoverySensitivity(options) => recovery::execute(options, workspace_root),
         CliCommand::LintHtml {
+            quarterly_releases,
             draft,
             issuer,
             definitions,
@@ -3073,6 +3081,7 @@ fn execute_command_with_counts(
             issuer,
             definitions,
             *discover,
+            *quarterly_releases,
             as_of.as_deref(),
             workspace_root,
         ),
@@ -3303,7 +3312,7 @@ fn execute_command_with_counts(
                 "recovery gap --issuer <issuer> [--through YYYYQn] [--price SCENARIO=USD_PER_LB]...",
                 "recovery gap --synthetic [--price SCENARIO=USD_PER_LB]...",
                 "lint <draft> --issuer <issuer> [--through YYYYQn] [--discover] [--as-of YYYY-MM-DD]",
-                "lint <draft> --issuer <issuer> --html-definitions <mapping.toml> [--discover] [--as-of YYYY-MM-DD]",
+                "lint <draft> --issuer <issuer> --html-definitions <mapping.toml> [--discover] [--as-of YYYY-MM-DD] [--quarterly-releases]",
                 "lint <draft> --synthetic [--discover]",
                 "lint <draft> --issuer <issuer> --reserve-bindings <bindings.toml> --as-of YYYY-MM-DD [--discover]",
                 "forecast assess --ledger <path> --cohort <name> --as-of YYYY-MM-DDTHH:MM:SSZ [--selector first-published|latest-as-of] [--provenance <path>]",
@@ -3555,6 +3564,7 @@ fn execute_command_with_counts(
                 ",\"html_lint\":{\"selection\":\"Explicit --html-definitions selects only mapped registered HTML Claims\",",
                 "\"equality\":\"Exact existing equality, precision, vintage and ambiguity checks; printed credit treatment is not inferred\",",
                 "\"period_arithmetic\":\"Exact production/sales cumulative differences and quarter sums; conditional gold AISC/cost-of-sales quarterly rates require four unique cumulative rate/sales operands in one filing, matching ownership and strictly positive incremental sales. Shared-variable rounding bounds retain signed rates, source Claims and explicit cost-definition assumptions; no rate subtraction or credit treatment is inferred\",",
+                "\"cumulative_rates\":\"H1, 9M and FY use each quarter's gold or copper cost rate and sold-metal quantity in one filing. Optional --quarterly-releases requires each pair in a single document whose registered release matches its printed quarter, with publication on or after quarter end. Competing eligible documents remain ambiguous.\",",
                 "\"publication\":\"Optional --as-of filters future source bytes before reads; registered dates are reported separately from equality\",",
                 "\"mapping_history\":\"Current mapping and registry bytes are bound; historical mapping availability is not established\"}"
             ));

@@ -438,7 +438,7 @@ The `fmine` CLI binary and command-execution library (`WP-06`, `BD-111`–`BD-11
     completed cost outcomes known strictly before that approval enter the lower-median actual/approval
     ratio. The held-out error uses the reported comparable actual. Selection, original scope and price
     normalization remain the submitter's declarations. The ratio has no calibration claim.
-- **LOC budget:** 73,025 planned / 73,025 ceiling
+- **LOC budget:** 74,200 planned / 74,200 ceiling
 - **Allowed Module Families:** `["cli", "envelope", "assure_report", "assure_figures", "assure_replay", "citation_check", "claim_inspection", "compare", "cost", "doctor", "drill", "drill_qaqc", "drill_quality", "drill_monitor", "drill_censored", "drill_verify_index", "triage", "geo", "investment", "pit", "plan_certificate", "recon", "repair", "robot", "verb_catalog", "schedule", "lane_cutoff", "route_blend", "plant", "worksheet_input", "html", "decision", "capital", "capital_return", "packet", "guidance", "guidance_capacity", "track_record", "track_record_as_of", "track_record_binding", "track_record_clusters", "track_record_data", "track_record_price", "recovery", "lint", "lint_publicness", "lint_guidance", "lint_html", "lint_reserve", "mirror", "forecast", "spatial", "reliance", "reliance_binding", "reliance_explicit", "reserve", "issued", "tables", "screen_target", "stock_value", "waterfall"]`
 
 - DESIGN (BD-225, plan §§17.8/22.3/23.4): `decide production --manifest <comparison.toml>`
@@ -1088,6 +1088,26 @@ The `fmine` binary and library surface (`WP-06`, `BD-111`–`BD-117`, `BD-071`).
     population. Differences describe price-ratio effects on unchanged physical production and supply no
     source audit, reserve classification or disclosure authority. The invented example at
     `crates/xtask/testdata/production_geo.toml` yields 3,860,000 and 3,640,000 GEO oz, a −220,000 oz difference.
+    DESIGN (BD-062): the alternate mode `metrics geo --issuer <key> --document <registered.pdf>
+    --series <key> --period YYYYFY|YYYYHn|YYYYQn --as-of YYYY-MM-DD` authenticates the explicitly
+    selected financial filing's bytes and requires complete reader agreement before calling the
+    same exact engine through `definitions::geo::source`. The evidence cut excludes later filings;
+    period selection retains every reader at each selected locator, including a disagreeing reader.
+    One declared metal population is compared under two named/versioned price decks. Exact oz/koz/Moz
+    and lb/klb/Mlb scales retain the original tokens, precision and units; no tonne, currency or
+    ownership conversion is inferred. The `fmine.production-geo.filing.v1` payload includes explicit
+    selection metadata and the source report, whose digest binds every reading, reader and definition
+    citation. JSON and Markdown retain the exact contributions and price-basis difference. Invented
+    filing examples remain labelled synthetic, Assumed and Internal; actual filing values remain
+    issuer assertions. This mode preserves worksheet output and does not complete authentic issuer
+    coverage, independent population completeness or the wider M0 gate.
+    Optional filing-only `--rounding closed-half-step` explicitly selects closed nearest-half-step
+    operand boxes. The v2 payload retains the complete v1 point report and adds exact total and signed
+    difference enclosures, original/admitted operand boxes and a separate digest. Production quantities
+    and each deck's gold denominator remain shared throughout the calculation; the reference difference
+    is exactly zero. Nonnegative production is an explicit domain intersection; unusable prices or
+    arithmetic overflow refuse. These conditional enclosures are not confidence intervals or an inferred
+    issuer rounding convention. Omitting the option preserves the v1 output.
   - `plan pit --upit <file.upit> --prec <file.prec> [--decimals N] [--round] [--list-blocks] [--candidate <file>]`
     (bd-ip99, bd-nq06, BD-250):
     reads both files as regular UTF-8 files bounded to 1 GiB each and binds their SHA-256 hashes.
@@ -1291,8 +1311,8 @@ The `fmine` binary and library surface (`WP-06`, `BD-111`–`BD-117`, `BD-071`).
     (BD-059/BD-345): checks only the mapped, registered HTML Claims through the existing exact equality
     kernel. The receipt retains full value, label, mapping and registry evidence. A separate source-publication
     assessment reports the registered dates; it does not establish historical availability of the current
-    mapping. Future source bytes are excluded before reads. HTML cost-credit treatment is unstated, so an
-    explicit by-product or co-product assertion remains unchecked. This source selector is exclusive with
+    mapping. Future source bytes are excluded before reads. A filed gold TCC row explicitly labelled
+    with a by-product or co-product basis can verify that same basis. Unqualified cost rows leave it unchecked. This source selector is exclusive with
     `--synthetic` and `--through`; ordinary workbook lint remains available through its existing selector.
     A separate `fmine.html_period_arithmetic.v1` receipt derives H1−Q1, 9M−H1 and FY−9M quarters and
     complete Q1-based H1/9M/FY sums for explicit gold/copper production and gold sales. Exact printed
@@ -1304,7 +1324,7 @@ The `fmine` binary and library surface (`WP-06`, `BD-111`–`BD-117`, `BD-071`).
     ownership conversion, historical mapping proof or issuer disclosure is inferred. The receipt binds
     the draft digest, complete selected Claim population and arithmetic findings. Independent exact
     source/CLI cases extend `xtask/tests/html_lint.rs` and its Python Fraction oracle.
-    DESIGN (BD-059/BD-345): the same receipt conditionally reconstructs quarterly gold AISC/CoS and
+    DESIGN (BD-059/BD-345): the same receipt conditionally reconstructs quarterly gold AISC, basis-qualified TCC and CoS and
     copper AISC/C1/CoS from `(R_cumulative*Q_cumulative - R_prior*Q_prior)/(Q_cumulative-Q_prior)`.
     Gold rates require sold koz; copper rates require explicitly printed sold Mlb, without inferring
     production denominators or tonne/pound conversions. All four rate/sales Claims must be unique,
@@ -1313,6 +1333,14 @@ The `fmine` binary and library surface (`WP-06`, `BD-111`–`BD-117`, `BD-071`).
     vertex bounds preserve the repeated sales variables and signed rates. Same-definition/sold-denominator
     assumptions accompany every result; credit treatment, accounting equivalence, issuer disclosure and
     calibration remain unestablished. Missing or competing inputs retain source evidence without a result.
+    A cumulative H1, 9M or FY rate uses all quarterly rates and their matching sales in the filing.
+    The receipt gives the exact range of `sum(rate × sales) / sum(sales)`, identifies the quarter
+    assigned to each parent Claim and compares the enclosure with the draft's printed precision.
+    With `--quarterly-releases`, an operand is eligible when the document's registered release equals
+    its printed quarter and its publication date falls on or after quarter end. A quarter's rate and
+    sales must share a file digest. Competing eligible readings give an ambiguous verdict. Later
+    comparatives remain visible with their exclusion reason. The result binds the cross-release
+    cost-definition assumption. Earliest publication and amendment status are unverified.
   - `assure public --issuer <issuer> [--through YYYYQn]`: the gate-eligible run over the filings in
     `registries/sources/<issuer>.toml`, optionally only those at or before a quarter;
   - `assure public --synthetic`: the known-answer run, never gate-eligible;

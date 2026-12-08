@@ -26,7 +26,7 @@ use crate::{Envelope, NextAction, json_string as js};
 
 mod rate;
 
-pub(super) const NO_CLAIM: &str = "Checks supported equalities, exact production/sales period arithmetic and conditional sales-weighted quarterly gold and copper cost rates against the selected registered HTML Claims. Copper quarterly rates require explicitly reported sold quantities in millions of pounds; no production denominator or tonne/pound conversion is inferred. Source publication dates come from the current registry; historical availability of the mapping and registry is not established. Arithmetic over public assertions does not make a derived figure an issuer disclosure. Credit treatment is not inferred from AISC/TCC/C1 labels. This does not establish the truth of issuer assertions, verify other prose, authenticate a historical information set or authorize disclosure.";
+pub(super) const NO_CLAIM: &str = "Checks supported equalities, exact production/sales period arithmetic and conditional sales-weighted quarterly and cumulative gold and copper cost rates against the selected registered HTML Claims. Copper rate calculations require explicitly reported sold quantities in millions of pounds; no production denominator or tonne/pound conversion is inferred. Source publication dates come from the current registry; historical availability of the mapping and registry is not established. Arithmetic over public assertions does not make a derived figure an issuer disclosure. A TCC credit basis requires an explicit filed by-product or co-product label. Unqualified AISC/TCC/C1 labels do not establish credit treatment. This does not establish the truth of issuer assertions, verify other prose, authenticate a historical information set or authorize disclosure.";
 
 fn optional(value: Option<&str>) -> String {
     value.map_or_else(|| "null".into(), js)
@@ -621,6 +621,7 @@ fn arithmetic_report(
     draft: &str,
     lint: &LintReport,
     snapshot: &HtmlClaimsReport,
+    quarterly_releases: bool,
 ) -> Result<(String, String), Refusal> {
     let mut findings = Vec::new();
     let mut markdown = String::new();
@@ -629,13 +630,20 @@ fn arithmetic_report(
         if let Some((json, text)) = arithmetic_finding(&mut targets, finding, snapshot)? {
             findings.push(json);
             markdown.push_str(&text);
-        } else if let Some((json, text)) = rate::finding(&mut targets, finding, snapshot)? {
+        } else if let Some((json, text)) =
+            rate::finding(&mut targets, finding, snapshot, quarterly_releases)?
+        {
             findings.push(json);
             markdown.push_str(&text);
         }
     }
+    let policy = if quarterly_releases {
+        ",\"cumulative_rate_sources\":\"quarter_matched_registered_releases\""
+    } else {
+        ""
+    };
     let body = format!(
-        "\"schema\":\"fmine.html_period_arithmetic.v1\",\"as_of\":{},\"draft_sha256\":{},\"claims_digest\":{},\"definitions_sha256\":{},\"registry_sha256\":{},\"selection\":\"complete unique admitted periods; no vintage selected by amount\",\"publication_basis\":\"current registered source dates; historical mapping availability unproved\",\"warning\":{},\"findings\":[{}]",
+        "\"schema\":\"fmine.html_period_arithmetic.v1\",\"as_of\":{},\"draft_sha256\":{},\"claims_digest\":{},\"definitions_sha256\":{},\"registry_sha256\":{},\"selection\":\"complete unique admitted periods; no vintage selected by amount\",\"publication_basis\":\"current registered source dates; historical mapping availability unproved\",\"warning\":{}{policy},\"findings\":[{}]",
         optional(snapshot.as_of.as_deref()),
         js(&lint.draft_digest.to_hex()),
         js(&snapshot.claims_digest.to_hex()),
@@ -666,6 +674,7 @@ pub(super) fn execute(
     issuer: &str,
     definitions: &Path,
     discover: bool,
+    quarterly_releases: bool,
     as_of: Option<&str>,
     root: &Path,
 ) -> Envelope {
@@ -699,7 +708,8 @@ pub(super) fn execute(
                 "HTML lint changed the canonical source population",
             ));
         }
-        let (arithmetic, arithmetic_markdown) = arithmetic_report(&draft, &lint, &snapshot)?;
+        let (arithmetic, arithmetic_markdown) =
+            arithmetic_report(&draft, &lint, &snapshot, quarterly_releases)?;
         let payload = format!(
             "{{\"schema\":\"fmine.lint_html_snapshot.v1\",\"issuer\":{},\"lane\":\"public\",\"read_mode\":\"verified_html_source_projection\",\"source_state_root\":null,\"as_of\":{},\"lint\":{},\"source_publication\":{},\"source_arithmetic\":{arithmetic},\"html_projection\":{}}}",
             js(issuer),
