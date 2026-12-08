@@ -13,7 +13,7 @@ use crate::js;
 use crate::sources::{DocumentRow, IssuerProfile};
 use crate::transcribe::TranscriptionReport;
 
-mod workbook;
+pub(crate) mod workbook;
 pub use workbook::{
     CompanyWorkbookCheck, CompanyWorkbookExclusion, CompanyWorkbookLabel, CompanyWorkbookState,
     LIMITATION as WORKBOOK_LIMITATION,

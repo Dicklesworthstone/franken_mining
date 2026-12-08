@@ -106,8 +106,9 @@ The public lane of M0 (`fmine assure public`).
   tokens, decimal values and printed steps. The floating compatibility projection is never an input.
   A mapping has no amount field. Gold/copper AISC and cost of sales, gold TCC, copper C1, gold production
   and sales, copper production, gold-equivalent production, processed/head grade and recovery use bounded
-  explicit metric/unit labels, exact source-label equality and a registered non-region site.
-  Ownership must be printed as `100%` / `100% basis` or `Attributable (<percentage>%)`; percentages are
+  explicit metric/unit labels, exact source-label equality and a registered site. The company branch below
+  admits only the bounded Total Gold metrics. Site ownership must be printed as `100%` / `100% basis` or
+  `Attributable (<percentage>%)`; percentages are
   reduced exactly. Periods come from canonical period codes or the existing explicit sheet-period forms,
   never table position. Source registration supplies the issuer and release; original and comparative
   periods keep that release independently. HTML line keys have their own `html:` namespace: importing a
@@ -147,6 +148,31 @@ The public lane of M0 (`fmine assure public`).
     `cell` holds the opening parenthesis and digits. The joined token retains its printed precision
     and negative sign. Both origins enter the canonical Claim, and the receipt retains a separate
     byte range for each. Either fragment missing, annotated or out of position refuses.
+
+  - Registered `Total Gold` HTML rows admit only gold AISC per ounce sold and gold sold, with a printed
+    `Attributable`, `Attributable basis` or `Attributable share` label. They retain `Scope::Company` and an
+    `Unprinted` numeric ownership key; the cited interpretation states an attributable company perimeter
+    without inventing one ownership fraction. Site ownership semantics are unchanged. These table Claims
+    do not establish all seven company-quotation labels, a narrative quotation or a PDF page citation.
+  - `html::compare_workbooks` compares the existing HTML Claims with canonical Mine Stats summary Claims
+    at the same issuer, subject, scope, valid period, reporting release, unit and explicitly mapped metric.
+    Gold AISC and sold are supported for company and site rows. Every HTML Claim remains a result:
+    unsupported metrics, absent or ambiguous counterparts, incompatible labels, ownership and unusable
+    values stay named. No matching value from another reporting vintage substitutes for a counterpart.
+    Source registration and reads are checked against the existing validators; selected and denominator
+    Claims retain their canonical IDs and source labels. Relevant reader and keying refusals keep their
+    source locator, digest and reason and prevent selection of a surviving usable row; unrelated subjects
+    and periods do not poison a comparison. Both company and site AISC require the same row's attributable
+    sold context. Shared summary-label and calendar-period readers preserve the annual company quotation
+    wrapper's stricter full-year rules. Exact displayed points and closed half-step enclosures distinguish
+    equal, possible rounding overlap and different values; unknown placeholders never become equality.
+    The complete comparison has its own digest and remains outside the workbook identity certificate.
+    Positive and negative controls run through `xtask/tests/public_html_claims_core.rs` and its shared
+    `xtask/testdata/public_html_claims.rs`: `company_html_keeps_attributable_perimeter_without_inventing_an_ownership_fraction`,
+    `html_comparisons_keep_every_site_claim_and_exact_values_above_float_precision`,
+    `html_comparisons_distinguish_numeric_disagreement_and_unknown_source_values` and
+    `html_comparisons_do_not_choose_one_duplicate_workbook_or_infer_sold_ownership` and
+    `html_comparisons_keep_relevant_reader_and_keying_refusals_before_selecting_a_survivor`.
 
 - DESIGN (BD-345): `lint::lint_cited(draft, claims)` checks a bounded equality grammar against canonical
   source assertions. It indexes Claim IDs and latest series once, then compares the named subject, supported

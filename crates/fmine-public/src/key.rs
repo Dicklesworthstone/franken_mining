@@ -585,6 +585,24 @@ pub fn parse_period_code(code: &str) -> Option<Period> {
     Some(Period { year: y, kind })
 }
 
+/// Calendar periods with an explicit duration. A month/day alone can also be an instant or YTD.
+pub(crate) fn parse_period_header(heading: &str, year: &str) -> Option<Period> {
+    let lower = heading.to_ascii_lowercase();
+    let heading = lower.strip_prefix("for the ").unwrap_or(&lower);
+    let heading = heading.strip_suffix(',').unwrap_or(heading);
+    let suffix = match heading {
+        "q1" | "three months ended march 31" => "Q1",
+        "q2" | "three months ended june 30" => "Q2",
+        "q3" | "three months ended september 30" => "Q3",
+        "q4" | "three months ended december 31" => "Q4",
+        "six months ended june 30" => "H1",
+        "nine months ended september 30" => "9M",
+        "year ended december 31" | "twelve months ended december 31" => "FY",
+        _ => return None,
+    };
+    parse_period_code(&format!("{year}{suffix}"))
+}
+
 fn normalized(text: &str) -> String {
     text.split_whitespace()
         .collect::<Vec<_>>()

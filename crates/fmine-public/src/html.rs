@@ -16,11 +16,17 @@ use fmine_registry::sources::{HtmlSourceRow, is_date, parse_sources_registry};
 use fmine_registry::toml_subset::{TomlField, TomlValue, parse_subset};
 
 use crate::key::{
-    KeyedCell, LineKey, NilReason, OwnershipBasis, Period, PublicKey, PublicValue, Scope,
-    ShareSource, StatusKind, Vintage, claims_digest, parse_period_code, parse_sheet_period,
+    KeyedCell, LineKey, NilReason, OwnershipBasis, PublicKey, PublicValue, Scope, ShareSource,
+    StatusKind, Vintage, claims_digest, parse_period_code, parse_period_header, parse_sheet_period,
     public_claim_anchored, scope_for,
 };
 use crate::sources::IssuerProfile;
+
+mod workbooks;
+pub use workbooks::{
+    HtmlWorkbookComparison, HtmlWorkbookComparisons, HtmlWorkbookState, HtmlWorkbookUnavailable,
+    compare_workbooks,
+};
 
 pub const SCHEMA: &str = "fmine.html-claims.v1";
 const MAX_DEFINITIONS_BYTES: usize = 1_048_576;
@@ -296,6 +302,13 @@ fn ownership(label: &str) -> Result<OwnershipBasis, Refusal> {
     })
 }
 
+fn company_ownership(label: &str) -> bool {
+    matches!(
+        label.to_ascii_lowercase().as_str(),
+        "attributable" | "attributable basis" | "attributable share"
+    )
+}
+
 fn metric_unit(metric: &str, unit: &str) -> Result<(&'static str, &'static str), Refusal> {
     let metric = metric.to_ascii_lowercase();
     let unit = unit.to_ascii_lowercase();
@@ -402,24 +415,6 @@ fn typed_value(
     })
 }
 
-/// Calendar periods with an explicit duration. A month/day alone can also be an instant or YTD.
-fn split_period(heading: &str, year: &str) -> Option<Period> {
-    let lower = heading.to_ascii_lowercase();
-    let heading = lower.strip_prefix("for the ").unwrap_or(&lower);
-    let heading = heading.strip_suffix(',').unwrap_or(heading);
-    let suffix = match heading {
-        "q1" | "three months ended march 31" => "Q1",
-        "q2" | "three months ended june 30" => "Q2",
-        "q3" | "three months ended september 30" => "Q3",
-        "q4" | "three months ended december 31" => "Q4",
-        "six months ended june 30" => "H1",
-        "nine months ended september 30" => "9M",
-        "year ended december 31" | "twelve months ended december 31" => "FY",
-        _ => return None,
-    };
-    parse_period_code(&format!("{year}{suffix}"))
-}
-
 fn header_above(header: &HtmlSourceCell, amount: &HtmlSourceCell) -> bool {
     header.row() + header.row_span() <= amount.row()
         && header.column() <= amount.column()
@@ -446,11 +441,12 @@ fn project(
         labels.push(found);
     }
     let subject = &labels[0].text;
+    let scope = scope_for(profile, subject, &source.release);
     if !profile.subjects.contains(subject)
-        || scope_for(profile, subject, &source.release) != Scope::Site
+        || !(scope == Scope::Site || (scope == Scope::Company && subject == "Total Gold"))
     {
         return Err(invalid(format!(
-            "{subject:?} must exactly name a registered site, not a region or company total"
+            "{subject:?} must exactly name a registered site or supported Total Gold company scope"
         )));
     }
     let (value_source, source_cell) = citation(document, mapping.table, &mapping.cell)?;
@@ -467,7 +463,7 @@ fn project(
                 mapping.id, value_source.requested_locator
             )));
         }
-        let period = split_period(period_label, &year.text).ok_or_else(|| {
+        let period = parse_period_header(period_label, &year.text).ok_or_else(|| {
             invalid(format!(
                 "unsupported split reporting period {period_label:?} / {:?}",
                 year.text
@@ -485,7 +481,19 @@ fn project(
         (period, None)
     };
     let (metric, unit) = metric_unit(&labels[2].text, &labels[3].text)?;
-    let basis = ownership(&labels[4].text)?;
+    let company = scope == Scope::Company;
+    let basis = if company {
+        if !matches!(metric, "html:aisc_usd_per_oz_sold" | "html:gold_sales_koz")
+            || !company_ownership(&labels[4].text)
+        {
+            return Err(invalid(
+                "company Total Gold requires an explicit attributable perimeter and a supported gold AISC or sold metric; no scalar ownership fraction is inferred",
+            ));
+        }
+        OwnershipBasis::Unprinted
+    } else {
+        ownership(&labels[4].text)?
+    };
     let status = crate::key::subject_status_for(&profile.subject_statuses, subject, &period);
     let (exact_number, accounting_close) = if let Some(at) = &mapping.accounting_close_cell {
         let value_at = coordinates(&mapping.cell)?;
@@ -527,7 +535,7 @@ fn project(
                 file_sha256: source.sha256.clone(),
             },
             ownership_basis: basis,
-            scope: Scope::Site,
+            scope,
             unit: unit.into(),
             line: LineKey {
                 label: metric.into(),
@@ -551,7 +559,11 @@ fn project(
         period.code(),
         metric.to_string(),
         unit.to_string(),
-        format!("{basis:?}"),
+        if company {
+            "attributable company perimeter; no single ownership fraction".into()
+        } else {
+            format!("{basis:?}")
+        },
     ];
     let mut interpretations: Vec<_> = ROLES
         .into_iter()
@@ -565,7 +577,12 @@ fn project(
         .collect();
     interpretations.push(HtmlInterpretation {
         role: "scope",
-        value: "site (registered subject)".into(),
+        value: if company {
+            "company (registered Total Gold)"
+        } else {
+            "site (registered subject)"
+        }
+        .into(),
         source: labels[0].clone(),
     });
     for (role, source) in [
