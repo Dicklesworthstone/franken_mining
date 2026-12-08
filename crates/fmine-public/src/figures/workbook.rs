@@ -209,6 +209,47 @@ fn aisc_header(text: &str) -> bool {
     matches!(note(rest), "" | "per ounce sold" | "per sold ounce")
 }
 
+fn copper_header(text: &str, metric: &str) -> bool {
+    let (text, _) = mine_stats::strip_footnote(&collapse(text));
+    let text = text.to_lowercase();
+    let (name, rate) = match metric {
+        "aisc_usd_per_lb" => ("all-in sustaining costs", true),
+        "c1_usd_per_lb" => ("c1 cash costs", true),
+        "cu_prod_100_kt" | "cu_prod_attr_kt" => ("copper produced", false),
+        "cu_sold_attr_kt" => ("copper sold", false),
+        _ => return false,
+    };
+    let Some(rest) = text.strip_prefix(name) else {
+        return false;
+    };
+    if rate {
+        let Some(rest) = note(rest).strip_prefix("($/lb)") else {
+            return false;
+        };
+        let rest = note(rest);
+        return rest.is_empty()
+            || ["per pound sold", "per sold pound"].iter().any(|suffix| {
+                rest.strip_prefix(suffix)
+                    .is_some_and(|tail| note(tail).is_empty())
+            });
+    }
+    let Some(basis) = note(rest)
+        .strip_prefix('(')
+        .and_then(|s| s.strip_suffix(')'))
+        .and_then(|s| {
+            s.strip_prefix("kt ")
+                .or_else(|| s.strip_prefix("thousands of tonnes "))
+        })
+    else {
+        return false;
+    };
+    if metric == "cu_prod_100_kt" {
+        matches!(basis, "100%" | "100% basis")
+    } else {
+        matches!(basis, "attributable" | "attributable share")
+    }
+}
+
 /// Locate the actual ancestor block and the year governing this contiguous group of metric columns.
 pub(crate) fn summary_labels(
     source: &LoadedSource,
@@ -270,11 +311,12 @@ pub(crate) fn summary_cell_labels(
     let period = label(source, sheet, block, 1, "period")?;
     let subject = label(source, sheet, row, 1, "subject")?;
     let metric_label = label(source, sheet, block + 1, column, "metric")?;
-    if !(if metric == SOLD {
-        sold_header(&metric_label.text)
-    } else {
-        aisc_header(&metric_label.text)
-    }) {
+    let supported = match metric {
+        SOLD => sold_header(&metric_label.text),
+        "aisc_usd_per_oz" => aisc_header(&metric_label.text),
+        _ => copper_header(&metric_label.text, metric),
+    };
+    if !supported {
         return Err(invalid(format!(
             "{} does not establish the quoted metric and attributable sold denominator",
             metric_label.at

@@ -953,3 +953,394 @@ fn html_comparison_refuses_changed_existing_claims_and_moves_digest_with_source_
     let (_, changed) = compare_fixture(&changed);
     assert_ne!(original.digest(), changed.digest());
 }
+
+fn copper_comparison_fixture(
+    subject: &str,
+    ownership: &str,
+    workbook_subject: &str,
+    sold_header: &str,
+    sales_unit: &str,
+    workbook_aisc: &str,
+    duplicate: Option<(&str, &str)>,
+) -> Fixture {
+    use fmine_io::xlsx::{MinimalCell, MinimalSheet, MinimalStyles, build_minimal_xlsx_styled};
+    let fixture = Fixture::new();
+    let production = if ownership == "100%" {
+        "100.00"
+    } else {
+        "60.00"
+    };
+    let source = format!(
+        "<table><tr><th colspan=\"3\">{subject}</th></tr>\
+         <tr><th colspan=\"3\">{ownership}</th></tr>\
+         <tr><th>Metric</th><th>2025Q2</th><th>Unit</th></tr>\
+         <tr><th>Copper production</th><td>{production}</td><th>kt</th></tr>\
+         <tr><th>Copper sales</th><td>55.00</td><th>{sales_unit}</th></tr>\
+         <tr><th>Copper C1 cash costs</th><td>-1.25</td><th>USD/lb sold</th></tr>\
+         <tr><th>Copper AISC</th><td>2.50</td><th>USD/lb sold</th></tr></table>"
+    );
+    let amount = |value: &str| {
+        if value.parse::<f64>().is_ok() {
+            MinimalCell::Styled {
+                raw: value.into(),
+                xf: 1,
+            }
+        } else {
+            MinimalCell::Text(value.into())
+        }
+    };
+    let mut cells = vec![
+        (
+            "A3".into(),
+            MinimalCell::Text("For the three months ended June 30,".into()),
+        ),
+        ("B3".into(), MinimalCell::Number(2025.0)),
+        (
+            "B4".into(),
+            MinimalCell::Text("Copper produced (kt 100%)".into()),
+        ),
+        (
+            "C4".into(),
+            MinimalCell::Text("Copper produced (thousands of tonnes attributable)".into()),
+        ),
+        ("D4".into(), MinimalCell::Text(sold_header.into())),
+        (
+            "E4".into(),
+            MinimalCell::Text("C1 Cash Costs (1) ($/lb) (2) per sold pound (3)".into()),
+        ),
+        (
+            "F4".into(),
+            MinimalCell::Text("All-in sustaining costs1 ($/lb)2 per pound sold3".into()),
+        ),
+        ("A5".into(), MinimalCell::Text(workbook_subject.into())),
+        ("B5".into(), amount("100.00")),
+        ("C5".into(), amount("60.00")),
+        ("D5".into(), amount("55.00")),
+        ("E5".into(), amount("-1.25")),
+        ("F5".into(), amount(workbook_aisc)),
+    ];
+    if let Some((subject, value)) = duplicate {
+        cells.extend([
+            ("A6".into(), MinimalCell::Text(subject.into())),
+            ("B6".into(), amount("100.00")),
+            ("C6".into(), amount("60.00")),
+            ("D6".into(), amount(value)),
+            ("E6".into(), amount(value)),
+            ("F6".into(), amount(value)),
+        ]);
+    }
+    let bytes = build_minimal_xlsx_styled(
+        &[MinimalSheet {
+            name: "QTD".into(),
+            hidden: false,
+            cells,
+        }],
+        Some(&MinimalStyles {
+            num_fmts: vec![(164, "0.00".into())],
+            xfs: vec![0, 164],
+        }),
+    );
+    fs::write(fixture.root.join("corpus/Stats.xlsx"), &bytes).unwrap();
+    fs::write(fixture.root.join("corpus/filing.html"), &source).unwrap();
+    let registered = format!(
+        "\n[[source]]\nfile = \"Stats.xlsx\"\nkind = \"mine_stats\"\nquarter = \"2025Q2\"\npath = \"Stats.xlsx\"\nurl_basis = \"W1 table\"\nbytes = {}\nsha256 = \"{}\"\n",
+        bytes.len(),
+        sha256(&bytes).to_hex()
+    );
+    fs::write(
+        fixture.root.join("registries/sources/html_example.toml"),
+        registry(&source, &registered).replace("Site A", subject),
+    )
+    .unwrap();
+    let mut mapping = "schema = \"fmine.html-claims.v1\"\nissuer = \"html_example\"\n".to_string();
+    for (row, metric, unit) in [
+        (4, "Copper production", "kt"),
+        (5, "Copper sales", sales_unit),
+        (6, "Copper C1 cash costs", "USD/lb sold"),
+        (7, "Copper AISC", "USD/lb sold"),
+    ] {
+        mapping.push_str(&format!(
+            "\n[[claim]]\nid = \"copper{row}\"\nfile = \"filing.html\"\ntable = 1\ncell = \"B{row}\"\n\
+             subject_cell = \"A1\"\nsubject_label = \"{subject}\"\nperiod_cell = \"B3\"\nperiod_label = \"2025Q2\"\n\
+             metric_cell = \"A{row}\"\nmetric_label = \"{metric}\"\nunit_cell = \"C{row}\"\nunit_label = \"{unit}\"\n\
+             ownership_cell = \"A2\"\nownership_label = \"{ownership}\"\n"
+        ));
+    }
+    fs::write(fixture.root.join("mappings.toml"), mapping).unwrap();
+    fixture
+}
+
+const COPPER_SOLD_HEADER: &str = "Copper sold (kt attributable share)4";
+
+fn copper_row<'a>(
+    comparisons: &'a fmine_public::html::HtmlWorkbookComparisons,
+    metric: &str,
+) -> &'a fmine_public::html::HtmlWorkbookComparison {
+    comparisons
+        .rows()
+        .iter()
+        .find(|row| row.html.cell.key.line.label == format!("html:{metric}"))
+        .unwrap()
+}
+
+#[test]
+fn native_copper_company_and_site_metrics_compare_with_exact_source_evidence() {
+    use fmine_public::html::HtmlWorkbookState;
+    for (subject, ownership, printed) in [
+        ("Total Copper", "Attributable", "Copper - Total7"),
+        ("Site A", "Attributable (60%)", "Site A (60%)"),
+    ] {
+        let fixture = copper_comparison_fixture(
+            subject,
+            ownership,
+            printed,
+            COPPER_SOLD_HEADER,
+            "kt",
+            "2.50",
+            None,
+        );
+        let (html, comparisons) = compare_fixture(&fixture);
+        assert_eq!(html.claims.len(), 4);
+        assert_eq!(comparisons.rows().len(), 4);
+        for (metric, source, field, unit) in [
+            ("copper_production_kt", "C5", "cu_prod_attr_kt", "kt"),
+            ("copper_sales_kt", "D5", "cu_sold_attr_kt", "kt"),
+            ("c1_usd_per_lb_sold", "E5", "c1_usd_per_lb", "usd_per_lb"),
+            (
+                "aisc_usd_per_lb_sold",
+                "F5",
+                "aisc_usd_per_lb",
+                "usd_per_lb",
+            ),
+        ] {
+            let row = copper_row(&comparisons, metric);
+            assert_eq!(row.state, HtmlWorkbookState::Equal, "{subject}/{metric}");
+            assert_eq!(row.workbooks[0].locator, format!("Stats.xlsx:QTD!{source}"));
+            assert_eq!(row.workbooks[0].key.line.label, format!("summary:{field}"));
+            assert_eq!(row.html.cell.key.unit, unit);
+            if subject == "Total Copper" {
+                assert_eq!(row.html.cell.key.scope, fmine_public::key::Scope::Company);
+                assert_eq!(row.html.cell.key.ownership_basis, OwnershipBasis::Unprinted);
+                assert_eq!(
+                    row.workbooks[0].key.ownership_basis,
+                    OwnershipBasis::Unprinted
+                );
+            }
+            if unit == "usd_per_lb" {
+                let denominator = row.denominator_claim.as_ref().unwrap();
+                assert_eq!(denominator.locator, "Stats.xlsx:QTD!D5");
+                assert_eq!(denominator.key.unit, "kt");
+                assert!(row.labels.iter().any(|l| l.role == "sold_metric"
+                    && l.text == COPPER_SOLD_HEADER
+                    && l.sha256 == denominator.key.reporting_vintage.file_sha256));
+            } else {
+                assert!(row.denominator_claim.is_none());
+            }
+        }
+        let (_, repeated) = compare_fixture(&fixture);
+        assert_eq!(comparisons.to_json(), repeated.to_json());
+        assert!(
+            comparisons
+                .to_json()
+                .contains("native copper production and sales")
+        );
+        assert!(fmine_io::omf::json::parse(comparisons.to_json().as_bytes()).is_ok());
+    }
+}
+
+#[test]
+fn native_copper_production_preserves_project_basis_and_company_metal() {
+    use fmine_public::html::HtmlWorkbookState;
+    let fixture = copper_comparison_fixture(
+        "Site A",
+        "100%",
+        "Site A (60%)",
+        COPPER_SOLD_HEADER,
+        "kt",
+        "2.50",
+        None,
+    );
+    let (_, comparisons) = compare_fixture(&fixture);
+    let production = copper_row(&comparisons, "copper_production_kt");
+    assert_eq!(production.state, HtmlWorkbookState::Equal);
+    assert_eq!(production.workbooks[0].locator, "Stats.xlsx:QTD!B5");
+    assert_eq!(
+        production.workbooks[0].key.line.label,
+        "summary:cu_prod_100_kt"
+    );
+    for metric in [
+        "copper_sales_kt",
+        "c1_usd_per_lb_sold",
+        "aisc_usd_per_lb_sold",
+    ] {
+        assert_eq!(
+            copper_row(&comparisons, metric).state,
+            HtmlWorkbookState::Unavailable
+        );
+        assert_eq!(
+            copper_row(&comparisons, metric).reason,
+            Some("ownership_mismatch")
+        );
+    }
+    for (subject, owner) in [
+        ("Total Copper", "100%"),
+        ("Total Copper", "Attributable (60%)"),
+        ("Total Gold", "Attributable"),
+    ] {
+        let fixture = copper_comparison_fixture(
+            subject,
+            owner,
+            subject,
+            COPPER_SOLD_HEADER,
+            "kt",
+            "2.50",
+            None,
+        );
+        let refusal = run(
+            &fixture.root,
+            "html_example",
+            std::path::Path::new("mappings.toml"),
+            None,
+        )
+        .unwrap_err();
+        assert!(
+            refusal.what.contains("company"),
+            "{subject}/{owner}: {refusal:?}"
+        );
+    }
+}
+
+#[test]
+fn native_copper_costs_require_attributable_sold_headers_in_the_same_native_unit() {
+    use fmine_public::html::HtmlWorkbookState;
+    for (header, available) in [
+        ("Copper sold (kt attributable)", true),
+        (
+            "Copper sold (thousands of tonnes attributable share)2",
+            true,
+        ),
+        ("Copper sold (kt 100%)", false),
+        ("Copper sold (kt)", false),
+        ("Copper sold (thousands of pounds attributable)", false),
+        ("Gold sold (000s ozs attributable share)", false),
+    ] {
+        let fixture = copper_comparison_fixture(
+            "Total Copper",
+            "Attributable",
+            "Total Copper",
+            header,
+            "kt",
+            "2.50",
+            None,
+        );
+        let (_, comparisons) = compare_fixture(&fixture);
+        for metric in [
+            "copper_sales_kt",
+            "c1_usd_per_lb_sold",
+            "aisc_usd_per_lb_sold",
+        ] {
+            assert_eq!(
+                copper_row(&comparisons, metric).state,
+                if available {
+                    HtmlWorkbookState::Equal
+                } else {
+                    HtmlWorkbookState::Unavailable
+                },
+                "{header}/{metric}"
+            );
+        }
+        assert_eq!(
+            copper_row(&comparisons, "copper_production_kt").state,
+            HtmlWorkbookState::Equal
+        );
+    }
+}
+
+#[test]
+fn native_copper_comparisons_preserve_rounding_and_never_convert_printed_mlb_sales() {
+    use fmine_public::html::HtmlWorkbookState;
+    for (value, state) in [
+        ("2.50", HtmlWorkbookState::Equal),
+        ("2.51", HtmlWorkbookState::RoundingOverlap),
+        ("2.52", HtmlWorkbookState::Different),
+    ] {
+        let fixture = copper_comparison_fixture(
+            "Total Copper",
+            "Attributable",
+            "Total Copper",
+            COPPER_SOLD_HEADER,
+            "kt",
+            value,
+            None,
+        );
+        let (_, comparisons) = compare_fixture(&fixture);
+        assert_eq!(
+            copper_row(&comparisons, "aisc_usd_per_lb_sold").state,
+            state
+        );
+        assert_eq!(
+            copper_row(&comparisons, "c1_usd_per_lb_sold").state,
+            HtmlWorkbookState::Equal
+        );
+    }
+    let fixture = copper_comparison_fixture(
+        "Site A",
+        "Attributable (60%)",
+        "Site A (60%)",
+        COPPER_SOLD_HEADER,
+        "Mlb",
+        "2.50",
+        None,
+    );
+    let (_, comparisons) = compare_fixture(&fixture);
+    let sales = copper_row(&comparisons, "copper_sales_mlb");
+    assert_eq!(sales.html.cell.key.unit, "Mlb");
+    assert_eq!(sales.state, HtmlWorkbookState::Unavailable);
+    assert_eq!(sales.reason, Some("unsupported_metric"));
+    assert!(sales.workbooks.is_empty());
+    assert_eq!(
+        copper_row(&comparisons, "aisc_usd_per_lb_sold").state,
+        HtmlWorkbookState::Equal
+    );
+}
+
+#[test]
+fn native_copper_comparisons_keep_refused_competitors_and_ignore_other_subjects() {
+    use fmine_public::html::HtmlWorkbookState;
+    for (subject, value, relevant) in [
+        ("Site A (120%)", "99.00", true),
+        ("Site A (60%)", "unreadable", true),
+        ("Site B (120%)", "99.00", false),
+        ("Site B (60%)", "unreadable", false),
+    ] {
+        let fixture = copper_comparison_fixture(
+            "Site A",
+            "Attributable (60%)",
+            "Site A (60%)",
+            COPPER_SOLD_HEADER,
+            "kt",
+            "2.50",
+            Some((subject, value)),
+        );
+        let (_, comparisons) = compare_fixture(&fixture);
+        for metric in [
+            "copper_sales_kt",
+            "c1_usd_per_lb_sold",
+            "aisc_usd_per_lb_sold",
+        ] {
+            let row = copper_row(&comparisons, metric);
+            if relevant {
+                assert_eq!(row.state, HtmlWorkbookState::Unavailable);
+                assert_eq!(row.reason, Some("unusable_workbook_candidate"));
+                assert!(
+                    row.unavailable_workbooks
+                        .iter()
+                        .any(|r| { r.at == "Stats.xlsx:QTD!D6" && !r.reason.is_empty() })
+                );
+            } else {
+                assert_eq!(row.state, HtmlWorkbookState::Equal);
+                assert!(row.unavailable_workbooks.is_empty());
+            }
+        }
+    }
+}

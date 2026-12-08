@@ -18,7 +18,9 @@ use crate::{LoadedSource, js};
 pub const SCHEMA: &str = "fmine.html-workbook-comparisons.v1";
 pub const RULES_VERSION: &str = "html-mine-stats-same-release/1";
 pub const LIMITATION: &str = "Gold AISC per ounce sold and gold sold are compared only at the same issuer, subject, scope, reporting release, physical period and unit. Source labels and ownership interpretations are retained without conversion. Equal printed points do not establish identical accounting policies or issuer truth. Closed half-displayed-step overlap is only a possible rounding explanation, including touching endpoints. Missing, ambiguous and unsupported counterparts remain explicit. This separately digested projection is outside the workbook identity certificate and makes no filed-page quotation or human sign-off claim.";
+const NATIVE_METALS_LIMITATION: &str = "Gold AISC per ounce sold and gold sold, copper AISC and C1 per pound sold, and native copper production and sales in kilotonnes are compared only at the same issuer, subject, scope, reporting release, physical period and unit. Source labels and ownership interpretations are retained without conversion. Copper production keeps its printed attributable or full-project basis; copper cost rates cite same-row attributable sales as denominator context without calculating a pound conversion. Equal printed points do not establish identical accounting policies or issuer truth. Closed half-displayed-step overlap is only a possible rounding explanation, including touching endpoints. Missing, ambiguous and unsupported counterparts remain explicit. This separately digested projection is outside the workbook identity certificate and makes no filed-page quotation or human sign-off claim.";
 const SOLD: &str = "au_sold_attr_koz";
+const COPPER_SOLD: &str = "cu_sold_attr_kt";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HtmlWorkbookState {
@@ -68,12 +70,54 @@ pub struct HtmlWorkbookComparisons {
     rows: Vec<HtmlWorkbookComparison>,
 }
 
-fn metric(claim: &KeyedCell) -> Option<(&'static str, &'static str)> {
-    match claim.key.line.label.as_str() {
-        "html:aisc_usd_per_oz_sold" => Some(("aisc_usd_per_oz", "usd_per_oz")),
-        "html:gold_sales_koz" => Some((SOLD, "koz")),
-        _ => None,
-    }
+#[derive(Clone, Copy)]
+struct Metric {
+    field: &'static str,
+    unit: &'static str,
+    company: &'static str,
+    sold: Option<(&'static str, &'static str)>,
+}
+
+fn metric(claim: &KeyedCell) -> Option<Metric> {
+    let (field, unit, company, sold) = match claim.key.line.label.as_str() {
+        "html:aisc_usd_per_oz_sold" => (
+            "aisc_usd_per_oz",
+            "usd_per_oz",
+            "Total Gold",
+            Some((SOLD, "koz")),
+        ),
+        "html:gold_sales_koz" => (SOLD, "koz", "Total Gold", None),
+        "html:aisc_usd_per_lb_sold" => (
+            "aisc_usd_per_lb",
+            "usd_per_lb",
+            "Total Copper",
+            Some((COPPER_SOLD, "kt")),
+        ),
+        "html:c1_usd_per_lb_sold" => (
+            "c1_usd_per_lb",
+            "usd_per_lb",
+            "Total Copper",
+            Some((COPPER_SOLD, "kt")),
+        ),
+        "html:copper_production_kt" => (
+            if claim.key.ownership_basis == OwnershipBasis::Consolidated100 {
+                "cu_prod_100_kt"
+            } else {
+                "cu_prod_attr_kt"
+            },
+            "kt",
+            "Total Copper",
+            None,
+        ),
+        "html:copper_sales_kt" => (COPPER_SOLD, "kt", "Total Copper", None),
+        _ => return None,
+    };
+    Some(Metric {
+        field,
+        unit,
+        company,
+        sold,
+    })
 }
 
 fn subject<'a>(profile: &'a IssuerProfile, printed: &'a str) -> &'a str {
@@ -92,7 +136,7 @@ fn unavailable_workbooks(
     reads: &[(String, MineStatsRead)],
     refusals: &[mine_stats::CellRefusal],
     html: &KeyedCell,
-    metric: &str,
+    metric: Metric,
 ) -> Vec<HtmlWorkbookUnavailable> {
     let key = &html.key;
     let mut unavailable = Vec::new();
@@ -114,7 +158,7 @@ fn unavailable_workbooks(
                 .to_lowercase();
             let subject = subject(profile, &raw.site);
             if raw.view != mine_stats::View::Summary
-                || (label != metric && !(metric != SOLD && label == SOLD))
+                || (label != metric.field && metric.sold.is_none_or(|(field, _)| label != field))
                 || key::parse_period_code(&raw.period) != Some(key.valid_period)
                 || subject != key.subject
                 || key::scope_for(profile, subject, &loaded.quarter) != key.scope
@@ -138,7 +182,7 @@ fn unavailable_workbooks(
             else {
                 continue;
             };
-            for wanted in [metric, SOLD] {
+            for wanted in std::iter::once(metric.field).chain(metric.sold.map(|(field, _)| field)) {
                 let Ok((_, period, labels)) = summary_cell_labels(loaded, sheet, cell, wanted)
                 else {
                     continue;
@@ -252,7 +296,7 @@ fn raw<'a>(
 
 fn evidence(
     row: &mut HtmlWorkbookComparison,
-    metric: &str,
+    metric: Metric,
     sources: &crate::citation::Sources<'_>,
     reads: &BTreeMap<&str, &MineStatsRead>,
     canonical: &[KeyedCell],
@@ -267,9 +311,9 @@ fn evidence(
         .ok_or("missing_workbook_read")?;
     let value = raw(loaded, read, cell)?;
     let (block, labels) =
-        summary_labels(loaded, value, metric).map_err(|_| "incompatible_workbook_labels")?;
+        summary_labels(loaded, value, metric.field).map_err(|_| "incompatible_workbook_labels")?;
     row.labels = labels;
-    if metric != SOLD {
+    if let Some((sold, sold_unit)) = metric.sold {
         let denominator: Vec<_> = canonical
             .iter()
             .filter(|c| {
@@ -278,7 +322,7 @@ fn evidence(
                     && c.key.scope == cell.key.scope
                     && c.key.valid_period == cell.key.valid_period
                     && c.key.reporting_vintage == cell.key.reporting_vintage
-                    && c.key.line.label == format!("summary:{SOLD}")
+                    && c.key.line.label == format!("summary:{sold}")
             })
             .collect();
         let [denominator] = denominator.as_slice() else {
@@ -286,12 +330,12 @@ fn evidence(
         };
         let den_raw = raw(loaded, read, denominator)?;
         let (den_block, den_labels) =
-            summary_labels(loaded, den_raw, SOLD).map_err(|_| "incompatible_sold_context")?;
+            summary_labels(loaded, den_raw, sold).map_err(|_| "incompatible_sold_context")?;
         if den_raw.sheet != value.sheet
             || den_block != block
             || fmine_io::xlsx::parse_a1_ref(&den_raw.cell).map(|x| x.0)
                 != fmine_io::xlsx::parse_a1_ref(&value.cell).map(|x| x.0)
-            || denominator.key.unit != "koz"
+            || denominator.key.unit != sold_unit
             || SeriesOwnershipBasis::from(denominator.key.ownership_basis)
                 != SeriesOwnershipBasis::from(cell.key.ownership_basis)
         {
@@ -308,7 +352,10 @@ fn evidence(
     Ok(())
 }
 
-fn classify(row: &HtmlWorkbookComparison, unit: &str) -> Result<HtmlWorkbookState, &'static str> {
+fn classify(
+    row: &HtmlWorkbookComparison,
+    metric: Metric,
+) -> Result<HtmlWorkbookState, &'static str> {
     let [workbook] = row.workbooks.as_slice() else {
         return Err(if row.workbooks.is_empty() {
             "missing_workbook_counterpart"
@@ -317,7 +364,7 @@ fn classify(row: &HtmlWorkbookComparison, unit: &str) -> Result<HtmlWorkbookStat
         });
     };
     let html = &row.html.cell;
-    if html.key.unit != unit || workbook.key.unit != unit {
+    if html.key.unit != metric.unit || workbook.key.unit != metric.unit {
         return Err("unit_mismatch");
     }
     if html.key.scope == Scope::Company {
@@ -327,7 +374,7 @@ fn classify(row: &HtmlWorkbookComparison, unit: &str) -> Result<HtmlWorkbookStat
             .iter()
             .filter(|i| i.role == "ownership")
             .collect();
-        if html.key.subject != "Total Gold"
+        if html.key.subject != metric.company
             || owner.len() != 1
             || !company_ownership(&owner[0].source.text)
             || html.key.ownership_basis != OwnershipBasis::Unprinted
@@ -414,7 +461,7 @@ pub fn compare_workbooks(
             denominator_claim: None,
             unavailable_workbooks: Vec::new(),
         };
-        if let Some((metric, unit)) = metric(&observation.cell) {
+        if let Some(metric) = metric(&observation.cell) {
             let key = &observation.cell.key;
             row.workbooks = canonical
                 .claims
@@ -425,7 +472,7 @@ pub fn compare_workbooks(
                         && c.key.scope == key.scope
                         && c.key.valid_period == key.valid_period
                         && c.key.reporting_vintage.release == key.reporting_vintage.release
-                        && c.key.line.label == format!("summary:{metric}")
+                        && c.key.line.label == format!("summary:{}", metric.field)
                 })
                 .cloned()
                 .collect();
@@ -459,7 +506,7 @@ pub fn compare_workbooks(
                     &read_index,
                     &canonical.claims,
                 )
-                .and_then(|()| classify(&row, unit))
+                .and_then(|()| classify(&row, metric))
             } else {
                 Err(if row.workbooks.is_empty() {
                     "missing_workbook_counterpart"
@@ -506,6 +553,13 @@ impl HtmlWorkbookComparisons {
     }
 
     fn body_json(&self) -> String {
+        let limitation = if self.rows.iter().any(|row| {
+            metric(&row.html.cell).is_some_and(|metric| metric.company == "Total Copper")
+        }) {
+            NATIVE_METALS_LIMITATION
+        } else {
+            LIMITATION
+        };
         let rows = self
             .rows
             .iter()
@@ -568,7 +622,7 @@ impl HtmlWorkbookComparisons {
             js(SCHEMA),
             js(RULES_VERSION),
             js(&self.issuer),
-            js(LIMITATION),
+            js(limitation),
             js(&self.html_claims_digest.to_hex())
         )
     }

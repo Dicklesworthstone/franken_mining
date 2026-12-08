@@ -154,9 +154,15 @@ The public lane of M0 (`fmine assure public`).
     `Unprinted` numeric ownership key; the cited interpretation states an attributable company perimeter
     without inventing one ownership fraction. Site ownership semantics are unchanged. These table Claims
     do not establish all seven company-quotation labels, a narrative quotation or a PDF page citation.
+    `Total Copper` uses the same explicit attributable perimeter for copper AISC/C1 per sold pound,
+    production and sales in native kt. Its printed metal must match every selected metric. The new
+    `html:copper_sales_kt` key retains kt; existing `html:copper_sales_mlb` retains Mlb without conversion.
   - `html::compare_workbooks` compares the existing HTML Claims with canonical Mine Stats summary Claims
     at the same issuer, subject, scope, valid period, reporting release, unit and explicitly mapped metric.
-    Gold AISC and sold are supported for company and site rows. Every HTML Claim remains a result:
+    Gold AISC and sold, copper AISC/C1 and copper production/sales in kt are supported for company and
+    site rows. Full-project copper production selects `cu_prod_100_kt`; explicitly attributable production
+    selects `cu_prod_attr_kt`. Copper cost rates require the same row's attributable sold-kt evidence as
+    denominator context without calculating a tonne/pound conversion. Every HTML Claim remains a result:
     unsupported metrics, absent or ambiguous counterparts, incompatible labels, ownership and unusable
     values stay named. No matching value from another reporting vintage substitutes for a counterpart.
     Source registration and reads are checked against the existing validators; selected and denominator
@@ -173,6 +179,8 @@ The public lane of M0 (`fmine assure public`).
     `html_comparisons_distinguish_numeric_disagreement_and_unknown_source_values` and
     `html_comparisons_do_not_choose_one_duplicate_workbook_or_infer_sold_ownership` and
     `html_comparisons_keep_relevant_reader_and_keying_refusals_before_selecting_a_survivor`.
+    Five `native_copper_*` controls cover company/site admissions, explicit production basis, native sold
+    context, signed costs and cent rounding, unchanged Mlb unavailability, and failed competing rows.
 
 - DESIGN (BD-345): `lint::lint_cited(draft, claims)` checks a bounded equality grammar against canonical
   source assertions. It indexes Claim IDs and latest series once, then compares the named subject, supported
