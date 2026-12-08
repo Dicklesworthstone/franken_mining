@@ -17,6 +17,8 @@ use fmine_public::{Lane, PublicAssuranceReport};
 use fmine_registry::sources::parse_sources_registry;
 use fmine_registry::transcriptions::{agree_all_periods, parse_transcriptions_all_periods};
 
+pub(super) mod supplements;
+
 /// A generated report and its issuance bindings. The caller serializes `envelope` once and hashes exactly
 /// the bytes it writes; this type does not accept a caller-supplied report or claim inventory.
 #[derive(Debug)]

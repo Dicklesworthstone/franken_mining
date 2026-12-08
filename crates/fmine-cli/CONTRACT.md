@@ -1943,6 +1943,15 @@ ordinary assurance run, retains source-validated company figures and their origi
 and includes typed consolidation comparison Claims and their input parents in recall. Comparative annual
 readings cannot disappear or collide merely because the report is being saved. The existing RINP v1 input
 manifest encoding and the selected workbook identity certificate remain unchanged.
+DESIGN: Both host-clock issuance routes accept the same explicit table and HTML appendix selections as
+the ordinary report: --definitions/--table-as-of and --html-definitions/--html-as-of. Definitions,
+transcriptions, optional reserve metrics and checked source bytes enter the input manifest. RINP v2 wraps
+that captured input root with the exact appendix paths and independent cuts; the no-appendix path keeps
+RINP v1. Tables compose before HTML, with the same separate appendix digests and workbook certificate scope.
+Every emitted HTML and source-cutoff Claim, including derived cutoff inputs and parent IDs, enters recall.
+Incomplete evaluated operands remain findings; changed source bytes or invalid selectors prevent issuance.
+Issued artifacts are bounded to 256 MiB, matching saved-report replay and accommodating the documented
+87,646,882-byte complete public envelope. Journal byte, frame and Claim-count bounds are unchanged.
 Public clearance, explicit staleness and canonical Claim IDs are checked without declassification. `init` binds
 a private raw 32-byte release key to the journal's role and freshness policy; capability possession proves no
 human review or regulatory authority. Host-clock mutations require that key, an exact independently trusted `--head`

@@ -764,7 +764,9 @@ local test authority is an independent time witness. Its input fingerprints perm
 - FACT (BD-347, `reliance::tests`): exact artifact issuance and current-use retrieval preserve bytes and
   refuse after withdrawal; invalid digest, key, time, stale or absent trust, and an existing destination
   cannot create an authorized output. A failed final append retains the unissued artifact and poisons its
-  writer. Artifact reads refuse special files and inputs over the separate 64 MiB bound.
+  writer. Artifact reads refuse special files and inputs over the separate 256 MiB bound. This matches
+  saved-report replay and accommodates the complete 87,646,882-byte 2026Q3 public envelope documented in
+  fmine-cli::assure_replay; journal and record bounds remain unchanged.
 - `reliance::tests` checks that forwarding selects the requested producer when different revisions emitted
   identical bytes, preserves its full provenance and adds only that revision's new recipient to recall.
   Missing/wrong receipt identity, pin, writer authority, key, bounded clock, current status, exact bytes or

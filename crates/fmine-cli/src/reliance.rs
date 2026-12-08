@@ -21,7 +21,7 @@ use fmine_runtime::{HostWallClock, WallClock};
 use crate::{Envelope, OutputFormat, json_string as text, reliance_binding};
 
 pub(crate) const VERBS_JSON: &str = concat!(
-    r#""assure public --synthetic|--issuer <issuer> --output <new-path> --journal <path> --head <hex> --release-key <path> --trust-host-clock --recipient-role <role> --purpose review --code-revision <git-sha>","#,
+    r#""assure public --synthetic|--issuer <issuer> [--definitions <path> --table-as-of <date>] [--html-definitions <path> --html-as-of <date>] --output <new-path> --journal <path> --head <hex> --release-key <path> --trust-host-clock --recipient-role <role> --purpose review --code-revision <git-sha>","#,
     r#""reliance init --journal <path> --release-key <private-32-byte-file>","#,
     r#""reliance issue --journal <path> --head <hex> --release-key <path> --trust-host-clock --synthetic|--issuer <issuer> --output <new-path> --recipient-role <role> --purpose review --code-revision <git-sha>","#,
     r#""reliance check --journal <path> --digest <hex> [--artifact <path>] [--head <hex> --trust-host-clock] [--as-of <UTC>|--require-current]","#,
@@ -32,7 +32,7 @@ pub(crate) const VERBS_JSON: &str = concat!(
     r#""reliance refresh --journal <path> --head <hex> --release-key <path> --trust-host-clock","#,
     r#""reliance recall --journal <path> [--code-revision <git-sha>] [--claim <id>] [--head <hex>] (at least one selector)""#,
 );
-pub(crate) const ROBOT_DOCS_JSON: &str = r#"{"mode":"local_capability_authority","default_read":"unknown_without_trusted_head_and_time","pin":"exact final head obtained independently of untrusted journal bytes","clock":"explicit operator-declared bounded host clock; never external time proof","historical_check":"--as-of UTC queries history under a fresh trusted status cut and never grants current reuse","current_gate":"check --require-current refuses unknown, withdrawn and superseded outputs while retaining status diagnostics; excludes --as-of","artifact":"exact stored bytes including final newline; receipt is separate","assurance_export":"assure public --output requires issuance authority and recipient; --format selects artifact and receipt format","issuance_id":"BLAKE3 of the canonical issuance frame; distinct from artifact digest and journal head","revision":"issue and assure public --output declare the Git SHA; executable BLAKE3 measured separately; reissue preserves the selected producer metadata","reissue":"selects an exact source issuance and records the new recipient after a fresh current-status check","recall":"recorded local issuances only; reissue registers another recipient, reuse does not; no notifications","release_role":"release-owner capability; no human-review attestation","roles":["release-owner","sponsor","reviewer-pool-N","agent-session:<32 lowercase hex>"],"purpose":["analysis","review","decision-support"]}"#;
+pub(crate) const ROBOT_DOCS_JSON: &str = r#"{"mode":"local_capability_authority","default_read":"unknown_without_trusted_head_and_time","pin":"exact final head obtained independently of untrusted journal bytes","clock":"explicit operator-declared bounded host clock; never external time proof","historical_check":"--as-of UTC queries history under a fresh trusted status cut and never grants current reuse","current_gate":"check --require-current refuses unknown, withdrawn and superseded outputs while retaining status diagnostics; excludes --as-of","artifact":"exact stored bytes including final newline, bounded to 256 MiB; receipt is separate","assurance_export":"assure public --output requires issuance authority and recipient; --format selects artifact and receipt format","appendix_export":"issue and assure public --output accept --definitions/--table-as-of and --html-definitions/--html-as-of; issuer required, --through excluded; source/mapping bytes and explicit cuts enter RINP v2; all emitted HTML and cutoff Claims enter recall","issuance_id":"BLAKE3 of the canonical issuance frame; distinct from artifact digest and journal head","revision":"issue and assure public --output declare the Git SHA; executable BLAKE3 measured separately; reissue preserves the selected producer metadata","reissue":"selects an exact source issuance and records the new recipient after a fresh current-status check","recall":"recorded local issuances only; reissue registers another recipient, reuse does not; no notifications","release_role":"release-owner capability; no human-review attestation","roles":["release-owner","sponsor","reviewer-pool-N","agent-session:<32 lowercase hex>"],"purpose":["analysis","review","decision-support"]}"#;
 const NO_CLAIM: &str = "Local report reliance only. A release key establishes local capability possession, not human review. Host-clock bounds are operator declarations, not external time proofs. Recall covers only recorded issuances; no external copies or recipients are contacted.";
 
 /// Parsed local journal operation. Construction is through the strict CLI parser.
@@ -62,6 +62,7 @@ enum Operation {
         output: PathBuf,
         issuer: Option<String>,
         through: Option<String>,
+        supplements: reliance_binding::supplements::Selection,
         recipient: RoleId,
         purpose: String,
         revision: String,
@@ -261,12 +262,20 @@ fn parse_operation(
             {
                 return Err("--through must be YYYYQ1..YYYYQ4".to_string());
             }
+            let supplements = reliance_binding::supplements::Selection {
+                table_definitions: fields.remove("--definitions").map(PathBuf::from),
+                table_as_of: fields.remove("--table-as-of"),
+                html_definitions: fields.remove("--html-definitions").map(PathBuf::from),
+                html_as_of: fields.remove("--html-as-of"),
+            };
+            supplements.validate(issuer.as_deref(), through.as_deref())?;
             let purpose = purpose(&mut fields)?;
             Operation::Issue {
                 key: PathBuf::from(required(&mut fields, "--release-key")?),
                 output: PathBuf::from(required(&mut fields, "--output")?),
                 issuer,
                 through,
+                supplements,
                 purpose,
                 recipient: role(&required(&mut fields, "--recipient-role")?)?,
                 revision: revision(required(&mut fields, "--code-revision")?)?,
@@ -819,16 +828,22 @@ fn execute_mutation(
             output,
             issuer,
             through,
+            supplements,
             recipient,
             purpose,
             revision,
             artifact_format,
             ..
         } => {
-            let prepared = reliance_binding::prepare(root, issuer.as_deref(), through.as_deref())?;
+            let prepared = reliance_binding::supplements::prepare(
+                root,
+                issuer.as_deref(),
+                through.as_deref(),
+                supplements,
+            )?;
             let bytes = artifact_bytes(&prepared.envelope, *artifact_format);
             if bytes.len() as u64 > MAX_ARTIFACT_BYTES {
-                return Err(io_error("rendered report exceeds 64 MiB artifact bound"));
+                return Err(io_error("rendered report exceeds 256 MiB artifact bound"));
             }
             let binary_digest = hash_file(image)?;
             let issue = IssuanceRecord {
