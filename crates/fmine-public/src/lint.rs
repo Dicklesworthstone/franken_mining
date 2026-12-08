@@ -320,6 +320,7 @@ fn metric(c: &KeyedCell) -> Option<Metric> {
         | "html:copper_production_kt"
         | "site::production (thousands of tonnes)" => Metric::CopperProduction,
         "summary:au_sold_attr_koz" | "ounces sold" | "html:gold_sales_koz" => Metric::Sales,
+        "site::sales (millions of pounds)" | "html:copper_sales_mlb" => Metric::CopperSales,
         "site:average grade (grams per tonne):processed"
         | "html:processed_grade_g_per_t"
         | "html:processed_grade_percent"
@@ -555,6 +556,15 @@ fn unit_matches(unit: UnitTok, key: &str, metric: Metric) -> bool {
 }
 
 fn units_match(ctx: &Context, n: &NumberToken, c: &KeyedCell, m: Metric) -> bool {
+    if m == Metric::CopperSales {
+        return c.key.unit == "Mlb"
+            && n.currency.is_none()
+            && matches!(
+                (n.unit, n.scale_word),
+                (Some(UnitTok::Mlb), None) | (Some(UnitTok::Lb), Some(ScaleWord::Million))
+            )
+            && ctx.units.iter().all(|u| Some(*u) == n.unit);
+    }
     if m.capex() {
         // The source names USD millions. Both currency and scale must be explicit in the draft;
         // a bare dollar sign, another currency or a thousand/billion amount is not reinterpreted.
@@ -574,13 +584,17 @@ fn has_unit(ctx: &Context, n: &NumberToken, metric: Metric) -> bool {
     !ctx.units.is_empty() || (metric.capex() && n.currency.is_some())
 }
 
-/// The lexer expands explicit scale words into base units. Capex comparisons undo the declared
-/// million multiplier exactly, preserving the draft's printed precision in the source's USD millions.
+/// Explicit scale words expand into base units. USD millions and million pounds undo that declared
+/// multiplier exactly; a printed Mlb unit already carries the source scale.
 fn amount_in_source_units(n: &NumberToken, metric: Metric) -> Option<(Dec, Dec)> {
-    if !metric.capex() {
+    if (!metric.capex() && metric != Metric::CopperSales)
+        || (metric == Metric::CopperSales && n.unit == Some(UnitTok::Mlb) && n.scale_word.is_none())
+    {
         return Some((n.value, n.step));
     }
-    if n.scale_word != Some(ScaleWord::Million) {
+    if n.scale_word != Some(ScaleWord::Million)
+        || (metric == Metric::CopperSales && n.unit != Some(UnitTok::Lb))
+    {
         return None;
     }
     let millions = |d: Dec| {
@@ -722,7 +736,9 @@ fn basis_findings(c: &Context, claim: &KeyedCell, metric: Metric) -> Vec<(Verdic
         B::Geo | B::Scorecard => true,
         B::NonGaap => !matches!(metric, Metric::Aisc | Metric::Tcc | Metric::C1),
         B::GoldOunces => {
-            claim.key.unit == "usd_per_lb" || metric == Metric::CopperProduction || metric.capex()
+            claim.key.unit == "usd_per_lb"
+                || matches!(metric, Metric::CopperProduction | Metric::CopperSales)
+                || metric.capex()
         }
         _ => false,
     }) {
@@ -992,6 +1008,7 @@ fn discover(
                 | Metric::CostOfSales
                 | Metric::Production
                 | Metric::CopperProduction
+                | Metric::CopperSales
                 | Metric::Sales
                 | Metric::ProcessedGrade
                 | Metric::Recovery
@@ -1069,7 +1086,7 @@ pub fn lint_cited(draft: &str, claims: &[KeyedCell]) -> LintReport {
     lint(draft, claims, LintMode::Cited)
 }
 
-/// Discovers AISC, TCC, copper C1, cost of sales, gold/copper production, gold sales, grade and recovery
+/// Discovers AISC, TCC, copper C1, cost of sales, gold/copper production and sales, grade and recovery
 /// using the explicit equality grammar of [`lint_cited`]. Other discovery is unchecked. All matching assertions remain
 /// candidates, including repeated vintages; numeric agreement never breaks a tie. Explicit citations
 /// retain cited-mode checks and are never silently repaired.

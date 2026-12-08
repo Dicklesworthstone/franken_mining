@@ -221,6 +221,7 @@ pub enum AmountKind {
     GoldProductionKoz,
     CopperProductionKt,
     GoldSalesKoz,
+    CopperSalesMlb,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -246,6 +247,7 @@ impl Amount {
             AmountKind::GoldProductionKoz => 0,
             AmountKind::CopperProductionKt => 1,
             AmountKind::GoldSalesKoz => 2,
+            AmountKind::CopperSalesMlb => 3,
         });
         match self.ownership {
             Ownership::Full => enc.put_u8(0),

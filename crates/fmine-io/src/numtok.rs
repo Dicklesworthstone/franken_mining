@@ -56,6 +56,7 @@ pub enum UnitTok {
     GramsPerTonne,
     Percent,
     Usd,
+    Mlb,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -406,6 +407,7 @@ fn unit(text: &str, at: usize) -> Option<(usize, UnitTok)> {
         ("%", U::Percent),
         ("koz", U::Koz),
         ("moz", U::Moz),
+        ("mlb", U::Mlb),
         ("kt", U::Kt),
         ("oz", U::Oz),
         ("ounces", U::Oz),
@@ -836,6 +838,21 @@ mod tests {
         );
         assert_eq!(n.scale_word, None, "a unit is not a scale-word conversion");
         assert_eq!(one("1.6 Moz").unit, Some(UnitTok::Moz));
+        let pounds = one("12.50 Mlb");
+        assert_eq!(
+            (pounds.value, pounds.step, pounds.unit, pounds.scale_word),
+            (dec(1250, 2), dec(1, 2), Some(UnitTok::Mlb), None)
+        );
+        let pounds = one("12.50 million pounds");
+        assert_eq!(
+            (pounds.value, pounds.step, pounds.unit, pounds.scale_word),
+            (
+                dec(12_500_000, 0),
+                dec(10_000, 0),
+                Some(UnitTok::Lb),
+                Some(ScaleWord::Million)
+            )
+        );
         assert_eq!(one("€1.6 million").currency, Some(Currency::Eur));
         for text in ["2.50 g/t", "2.50g/t", "2.50 grams per tonne"] {
             let n = one(text);

@@ -2442,7 +2442,8 @@ from numeric agreement. It does not prove that the current mapping or registry e
 This selector reads only the mapped HTML population and cannot be combined with `--through` or `--synthetic`.
 
 The same report now includes a separate `source_arithmetic` receipt for extensive quantities: gold and
-copper production, and gold sales. It derives Q2 from H1−Q1, Q3 from 9M−H1 and Q4 from FY−9M, or H1/9M/FY
+copper production and sales. Gold uses koz, copper production uses kt, and copper sales use Mlb
+(millions of pounds). It derives Q2 from H1−Q1, Q3 from 9M−H1 and Q4 from FY−9M, or H1/9M/FY
 from complete Q1-based quarter sums. Exact printed rounding bounds propagate through every operation;
 the result distinguishes a supported draft enclosure, a contradiction and precision the sources do not
 establish. Every operand must match the site, year, unit and ownership basis, with one eligible source per
@@ -4172,7 +4173,9 @@ without changing the workbook's numerical Claim.
 
 The same assessment can derive additive quarters from dated cumulative disclosures: **Q2 = H1 − Q1**,
 **Q3 = nine months − H1**, and **Q4 = full year − nine months**. Supported quantities are gold production
-and sales in `koz`, and copper production in `kt`. For example, an uncited draft line
+and sales in `koz`, copper production in `kt`, and copper sales in `Mlb`. Copper sales also accept the
+explicit draft units `million pounds` and `million lb`, preserving printed precision in millions of
+pounds. Bare pounds, tonnes and gold-ounce bases cannot stand in for that unit. For example, an uncited draft line
 `Example Mine Q4 2030 100% basis gold production is 100 koz.` can be checked with:
 
 ```bash
@@ -4206,8 +4209,9 @@ share Claim, the exact derived Claim and the dated source evidence. Ownership mu
 site, period and perimeter in the exact source vintage supplying the full-mine amount. Conflicting shares
 and competing amount vintages remain ambiguous; future, undated, missing or registry-corrected share evidence
 cannot authorize the conversion. Direct disclosed matches and contradictions keep priority. This is a
-full-mine-to-attributable arithmetic check for gold production/sales and copper production; reverse scaling,
-unit-cost scaling and a new issuer disclosure are not inferred.
+two-way arithmetic check for gold and copper production/sales: an explicit full-mine draft can also be
+checked by dividing an attributable amount by the same-source positive ownership share. Unit costs are
+not ownership-scaled, and neither direction creates a new issuer disclosure.
 
 DESIGN (BD-345.S4): gold **AISC and explicitly by-product total cash cost per sold ounce** can be derived
 from the same dated source table's cost numerator in US$ millions and attributable ounces sold in thousands:

@@ -17,6 +17,7 @@ pub enum Quantity {
     GoldProductionKoz,
     GoldSalesKoz,
     CopperProductionKt,
+    CopperSalesMlb,
 }
 
 impl Quantity {
@@ -25,6 +26,7 @@ impl Quantity {
         match self {
             Self::GoldProductionKoz | Self::GoldSalesKoz => "koz",
             Self::CopperProductionKt => "kt",
+            Self::CopperSalesMlb => "Mlb",
         }
     }
 }
@@ -352,6 +354,29 @@ mod tests {
                     Status::PrecisionNotEstablished
                 );
             }
+        }
+    }
+
+    #[test]
+    fn copper_sales_keep_million_pounds_and_signed_rounding_enclosures() {
+        for (end, expected) in [("160", "100"), ("60", "0"), ("10", "-50")] {
+            let report = assess(
+                Quantity::CopperSalesMlb,
+                2,
+                printed(expected, "1"),
+                &[observation("h1", 2, end), observation("q1", 1, "60")],
+            );
+            let center = Rat::from_decimal_str(expected).unwrap();
+            assert_eq!(report.status, Status::Derived);
+            assert_eq!(report.quantity.unit(), "Mlb");
+            assert_eq!(
+                report.pairs[0].interval.lo,
+                center.checked_sub(Rat::new(1, 10).unwrap()).unwrap()
+            );
+            assert_eq!(
+                report.pairs[0].interval.hi,
+                center.checked_add(Rat::new(1, 10).unwrap()).unwrap()
+            );
         }
     }
 

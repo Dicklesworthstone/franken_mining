@@ -307,6 +307,7 @@ fn quantity(c: &KeyedCell) -> Option<Quantity> {
             Some(Quantity::GoldProductionKoz)
         }
         ("summary:au_sold_attr_koz" | "ounces sold", "koz") => Some(Quantity::GoldSalesKoz),
+        ("site::sales (millions of pounds)", "Mlb") => Some(Quantity::CopperSalesMlb),
         (
             "summary:cu_prod_100_kt"
             | "summary:cu_prod_attr_kt"

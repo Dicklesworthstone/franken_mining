@@ -142,6 +142,9 @@ fn quantity(cell: &KeyedCell) -> Option<(AmountKind, Quantity)> {
             Some((AmountKind::CopperProductionKt, Quantity::CopperProductionKt))
         }
         ("html:gold_sales_koz", "koz") => Some((AmountKind::GoldSalesKoz, Quantity::GoldSalesKoz)),
+        ("html:copper_sales_mlb", "Mlb") => {
+            Some((AmountKind::CopperSalesMlb, Quantity::CopperSalesMlb))
+        }
         _ => None,
     }
 }
@@ -270,6 +273,7 @@ fn amount_json(claim: &Claim<Amount>) -> Result<String, Refusal> {
         AmountKind::GoldProductionKoz => ("gold_production", "koz"),
         AmountKind::CopperProductionKt => ("copper_production", "kt"),
         AmountKind::GoldSalesKoz => ("gold_sales", "koz"),
+        AmountKind::CopperSalesMlb => ("copper_sales", "Mlb"),
     };
     let ownership = match value.ownership {
         Ownership::Full => "100%".into(),

@@ -17,6 +17,7 @@ pub enum Metric {
     TotalCapex,
     SustainingCapex,
     ProjectCapex,
+    CopperSales,
 }
 
 impl Metric {
@@ -299,6 +300,8 @@ pub fn context(text: &str, tokens: &[Token], citations: &[Span], subjects: &[Str
         ("cost of sales", Metric::CostOfSales),
         ("copper production", Metric::CopperProduction),
         ("copper produced", Metric::CopperProduction),
+        ("copper sales", Metric::CopperSales),
+        ("copper sold", Metric::CopperSales),
         ("gold production", Metric::Production),
         ("gold produced", Metric::Production),
         ("gold sales", Metric::Sales),
@@ -351,6 +354,24 @@ pub fn context(text: &str, tokens: &[Token], citations: &[Span], subjects: &[Str
 #[cfg(test)]
 mod tests {
     use super::{erase, erase_phrase, word};
+
+    #[test]
+    fn copper_sales_phrases_are_not_reinterpreted_as_generic_gold_sales() {
+        for metric in ["copper sales", "copper sold"] {
+            for unit in ["Mlb", "million pounds", "million lb"] {
+                let draft = format!("Example Mine Q2 2030 attributable {metric} is 100 {unit}.");
+                let context = super::context(
+                    &draft,
+                    &super::super::tokenize(&draft),
+                    &[],
+                    &["example mine".to_string()],
+                );
+                assert!(context.supported, "{draft}");
+                assert_eq!(context.metrics, [super::Metric::CopperSales]);
+                assert_eq!(context.numbers, 1);
+            }
+        }
+    }
 
     /// The rescanning form `erase_phrase` replaced, kept verbatim as the reference.
     fn reference(text: &mut String, phrase: &str) -> usize {

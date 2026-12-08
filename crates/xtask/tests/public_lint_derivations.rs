@@ -2429,6 +2429,7 @@ fn exact_reverse_ownership_uses_the_declared_share_and_retains_rounding_and_ance
         AmountKind::GoldProductionKoz,
         AmountKind::CopperProductionKt,
         AmountKind::GoldSalesKoz,
+        AmountKind::CopperSalesMlb,
     ] {
         let input = amount(
             kind,
@@ -3533,6 +3534,236 @@ fn copper_cost_sheet(subject: &str, sold: &str, c1: &str, aisc: &str) -> Minimal
             ("B6".into(), number(aisc)),
         ],
     }
+}
+
+fn copper_sales_workspace() -> PathBuf {
+    let root = derivation_workspace();
+    let path = registry_path(&root, DERIVATION_ISSUER);
+    let mut registry = std::fs::read_to_string(&path).unwrap();
+    registry.push_str("\n[[mine_stats_label]]\nlabel = \"Sales (millions of pounds)\"\n");
+    std::fs::write(path, registry).unwrap();
+    root
+}
+
+fn copper_sales_sheet(period: &str, subject: &str, value: MinimalCell) -> MinimalSheet {
+    let (months, end) = match period {
+        "Q1" => ("three", "March 31"),
+        "Q2" => ("three", "June 30"),
+        "Q3" => ("three", "September 30"),
+        "Q4" => ("three", "December 31"),
+        "H1" => ("six", "June 30"),
+        "9M" => ("nine", "September 30"),
+        "FY" => ("twelve", "December 31"),
+        _ => panic!("unsupported invented copper period"),
+    };
+    MinimalSheet {
+        name: "Minestats1".into(),
+        hidden: false,
+        cells: vec![
+            ("B1".into(), MinimalCell::Text(subject.into())),
+            (
+                "A2".into(),
+                MinimalCell::Text(format!("For the {months} months ended {end},")),
+            ),
+            ("B2".into(), MinimalCell::Number(2030.0)),
+            (
+                "A3".into(),
+                MinimalCell::Text("Sales (millions of pounds)".into()),
+            ),
+            ("B3".into(), value),
+        ],
+    }
+}
+
+#[test]
+fn copper_sales_cumulative_differences_preserve_scale_precision_and_publication_cut() {
+    for (prior, current, q) in [("Q1", "H1", 2), ("H1", "9M", 3), ("9M", "FY", 4)] {
+        let root = copper_sales_workspace();
+        let mut hashes = Vec::new();
+        for (file, period, release, value, date) in [
+            ("Prior.xlsx", prior, "2030Q3", "60.004", "2030-11-01"),
+            ("Current.xlsx", current, "2030Q4", "160.004", "2031-02-01"),
+        ] {
+            hashes.push(source(
+                &root,
+                file,
+                release,
+                Some(date),
+                "0.00",
+                &[copper_sales_sheet(
+                    period,
+                    "Example Mine (60%)",
+                    number(value),
+                )],
+            ));
+        }
+        for unit in ["Mlb", "million pounds"] {
+            let draft = format!("Example Mine Q{q} 2030 attributable copper sales is 100 {unit}.");
+            let report = assess(&root, &draft, "2031-02-01");
+            assert_eq!(
+                string_field(derived(&report), "status"),
+                "derived",
+                "{}",
+                report.to_json()
+            );
+            assert_eq!(string_field(derived(&report), "unit"), "Mlb");
+            assert_eq!(
+                pair_interval(&report),
+                (rational("99.99"), rational("100.01"))
+            );
+            for hash in &hashes {
+                assert!(report.payload_json.contains(hash));
+            }
+            assert!(report.payload_json.contains("Prior.xlsx:Minestats1!B3"));
+            assert!(report.payload_json.contains("Current.xlsx:Minestats1!B3"));
+            assert_eq!(report, assess(&root, &draft, "2031-02-01"));
+            let precise = assess(&root, &draft.replace("100 ", "100.00 "), "2031-02-01");
+            assert_eq!(
+                string_field(derived(&precise), "status"),
+                "precision_not_established"
+            );
+            let before = assess(&root, &draft, "2031-01-31");
+            assert!(!before.payload_json.contains("\"status\":\"derivable\""));
+        }
+    }
+}
+
+#[test]
+fn copper_sales_quarter_sums_keep_the_full_population_and_signed_zero_amounts() {
+    for (second, total, lo, hi) in [
+        ("20.00", "30.0", "29.99", "30.01"),
+        ("0.00", "10.0", "9.99", "10.01"),
+        ("-20.00", "-10.0", "-10.01", "-9.99"),
+    ] {
+        let root = copper_sales_workspace();
+        for (q, value) in [(1, "10.00"), (2, second)] {
+            source(
+                &root,
+                &format!("Q{q}.xlsx"),
+                &format!("2030Q{q}"),
+                Some("2030-08-01"),
+                "0.00",
+                &[copper_sales_sheet(
+                    &format!("Q{q}"),
+                    "Example Mine (100%)",
+                    number(value),
+                )],
+            );
+        }
+        let draft = format!("Example Mine H1 2030 100% basis copper sold is {total} Mlb.");
+        let report = assess(&root, &draft, "2030-08-01");
+        let sum = quarter_sum_report(&report);
+        assert_eq!(
+            string_field(sum, "status"),
+            "derived",
+            "{}",
+            report.to_json()
+        );
+        let claim = sum.split_once("\"derived_claim\":").unwrap().1;
+        assert!(claim.contains("\"kind\":\"CopperSalesMlb\""));
+        for (side, expected) in [("lo", lo), ("hi", hi)] {
+            let value = rational(expected);
+            assert!(claim.contains(&format!(
+                "\"{side}\":{{\"num\":\"{}\",\"den\":\"{}\"}}",
+                value.num(),
+                value.den()
+            )));
+        }
+        let missing = assess(&root, &draft.replace("H1", "9M"), "2030-08-01");
+        assert_eq!(
+            string_field(quarter_sum_report(&missing), "status"),
+            "not_available"
+        );
+    }
+}
+
+#[test]
+fn copper_sales_direct_and_ownership_checks_keep_printed_units_and_share_evidence() {
+    let root = copper_sales_workspace();
+    source(
+        &root,
+        "Sales.xlsx",
+        "2030Q1",
+        Some("2030-05-01"),
+        "0.00",
+        &[copper_sales_sheet(
+            "Q1",
+            "Example Mine (60%)",
+            number("60.004"),
+        )],
+    );
+    for unit in ["Mlb", "million pounds", "million lb"] {
+        let draft = format!("Example Mine Q1 2030 attributable copper sales is 60.00 {unit}.");
+        let report = assess(&root, &draft, "2030-05-01");
+        assert!(
+            report.payload_json.contains("\"verdict\":\"verified\""),
+            "{}",
+            report.to_json()
+        );
+        assert!(report.payload_json.contains("\"status\":\"disclosed\""));
+        let earlier = assess(&root, &draft, "2030-04-30");
+        assert!(
+            earlier
+                .payload_json
+                .contains("\"status\":\"not_in_public_record\"")
+        );
+    }
+    for amount in [
+        "60.00 lb",
+        "60.00 kt",
+        "60.00 koz",
+        "60.00 million Mlb",
+        "US$60.00 Mlb",
+    ] {
+        let report = assess(
+            &root,
+            &format!("Example Mine Q1 2030 attributable copper sales is {amount}."),
+            "2030-05-01",
+        );
+        assert!(!report.payload_json.contains("\"verdict\":\"verified\""));
+        assert!(!report.payload_json.contains("\"status\":\"derivable\""));
+    }
+    let draft = "Example Mine Q1 2030 100% basis copper sales is 100.0 Mlb.";
+    let report = assess(&root, draft, "2030-05-01");
+    let scaling = ownership_report(&report);
+    assert_eq!(
+        string_field(scaling, "status"),
+        "derived",
+        "{}",
+        report.to_json()
+    );
+    assert!(scaling.contains("public-disclosure.ownership-unscale/1"));
+    assert!(scaling.contains("\"lo\":{\"num\":\"11999\",\"den\":\"120\"}"));
+    assert!(scaling.contains("\"hi\":{\"num\":\"12001\",\"den\":\"120\"}"));
+    assert!(scaling.contains("Sales.xlsx:Minestats1!B3"));
+
+    let root = copper_sales_workspace();
+    source(
+        &root,
+        "Full.xlsx",
+        "2030Q1",
+        Some("2030-05-01"),
+        "0.00",
+        &[
+            copper_sales_sheet("Q1", "Example Mine (100%)", number("100.00")),
+            summary("Q1", "Example Mine (60%)", ATTRIBUTABLE, number("999")),
+        ],
+    );
+    let report = assess(
+        &root,
+        "Example Mine Q1 2030 attributable copper sold is 60.0 Mlb.",
+        "2030-05-01",
+    );
+    let scaling = ownership_report(&report);
+    assert_eq!(
+        string_field(scaling, "status"),
+        "derived",
+        "{}",
+        report.to_json()
+    );
+    assert!(scaling.contains("public-disclosure.ownership-scale/1"));
+    assert!(scaling.contains("\"lo\":{\"num\":\"59997\",\"den\":\"1000\"}"));
+    assert!(scaling.contains("\"hi\":{\"num\":\"60003\",\"den\":\"1000\"}"));
 }
 
 fn copper_cost_source(root: &Path, file: &str, date: Option<&str>, sheet: MinimalSheet) -> String {
