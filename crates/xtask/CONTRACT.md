@@ -124,7 +124,9 @@ Not applicable: no Claims are emitted.
 
 ## 11. Public API
 - `check_loc_budget(root: &Path) -> Result<LocReport, Vec<String>>` (BD-003, BD-012; commands `loc` and `check-budget`).
-- `loc::{check_amend, evaluate, measure, read_amendments, budget_rows}`. These implement BD-012 (§28.4) through the command `check-amend [--base <rev>]`. `check-all` runs it against `HEAD` and prints its line `{"check":"check-amend","measured","changed","over_planned","amendments","approved","warnings"}`.
+- `loc::{check_amend, evaluate, measure, read_amendments, budget_rows}`. These implement BD-012 (§28.4) through the command `check-amend [--base <rev>]`. Per `docs/delivery/DECISION-2026-12-08-loc-budget-telemetry.md` (owner standing waiver in `BUDGET-AMEND-017` plus 2026-12-08 Rule 0 authorization), `check-all` prints `loc::check_amend` as non-blocking telemetry instead of failing the gate, while standalone `xtask check-amend` retains strict overrun errors (`test_synthetic_overrun_blocks_a_merge`).
+- `check_auxiliary_licenses(root: &Path) -> Result<(), Vec<String>>` (`RISK-17`, `NB-16`): ensures root `Cargo.toml`, `fuzz/Cargo.toml`, `web/wasm/Cargo.toml`, and `tools/fa-conformance/Cargo.toml` all declare `LicenseRef-MIT-OpenAI-Anthropic-Rider` (`test_check_auxiliary_licenses_rejects_plain_mit`).
+- `check_loc_budget` also asserts `program_planned_loc == sum(planned_loc)` and `program_ceiling_loc == sum(ceiling_loc)` (`NB-15`, `test_check_loc_budget_rejects_mismatched_or_missing_header`).
   - **Measuring a change.** A change is the diff from the merge-base of the base and `HEAD` to the working tree, untracked files included. It covers the `.rs` files git lists, and counts non-blank lines as `check_loc_budget` does.
   - **Over planned.** A change that adds LOC to a crate over its planned budget fails, unless the crate has an approved `docs/delivery/BUDGET-AMEND-nnn….md` record:
     - the record reads `Approval: approved by <who>, YYYY-MM-DD`;

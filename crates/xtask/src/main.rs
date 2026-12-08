@@ -562,10 +562,17 @@ fn main() -> ExitCode {
                 {
                     println!("{summary}");
                 }
-                if let Ok(report) = xtask::loc::check_amend(&root, "HEAD", false) {
-                    println!("{}", report.log_line());
-                    for w in &report.warnings {
-                        println!("WARN [check-amend]: {w}");
+                match xtask::loc::check_amend(&root, "HEAD", false) {
+                    Ok(report) => {
+                        println!("{}", report.log_line());
+                        for w in &report.warnings {
+                            println!("WARN [check-amend] (telemetry, non-blocking): {w}");
+                        }
+                    }
+                    Err(errs) => {
+                        for e in &errs {
+                            println!("WARN [check-amend] (telemetry, non-blocking): {e}");
+                        }
                     }
                 }
                 let ext_inc = xtask::loc::audit_external_includes(&root);

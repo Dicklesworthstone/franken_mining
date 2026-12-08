@@ -9,7 +9,7 @@ version = "0.1.0"
 publish = false
 edition = "2024"
 rust-version = "1.100"
-license = "MIT"
+license = "LicenseRef-MIT-OpenAI-Anthropic-Rider"
 
 [workspace]
 members = ["."]

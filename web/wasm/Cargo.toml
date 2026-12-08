@@ -3,7 +3,7 @@ name = "fmine-wasm"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
-license = "MIT"
+license = "LicenseRef-MIT-OpenAI-Anthropic-Rider"
 publish = false
 description = "The frankenmining.com figures' bridge to the workspace's own kernels: pitflow, nested shells, TopoSort, the spatial PIT monitor, Bond grinding, VOI and CVaR, as plain wasm32 exports."
 

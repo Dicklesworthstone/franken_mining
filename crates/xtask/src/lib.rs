@@ -68,6 +68,8 @@ pub fn check_loc_budget(root: &Path) -> Result<LocReport, Vec<String>> {
 
     let mut rows = Vec::new();
     let mut errors = Vec::new();
+    let mut header_planned: Option<usize> = None;
+    let mut header_ceiling: Option<usize> = None;
     let mut cur_name = String::new();
     let mut cur_layer = String::new();
     let mut cur_subsystem = String::new();
@@ -126,6 +128,12 @@ pub fn check_loc_budget(root: &Path) -> Result<LocReport, Vec<String>> {
             cur_planned = 0;
             cur_ceiling = 0;
             in_crate = true;
+        } else if !in_crate {
+            if let Some(val) = strip_kv_usize(line, "program_planned_loc") {
+                header_planned = Some(val);
+            } else if let Some(val) = strip_kv_usize(line, "program_ceiling_loc") {
+                header_ceiling = Some(val);
+            }
         } else if in_crate {
             if let Some(val) = strip_kv_str(line, "name") {
                 cur_name = val;
@@ -162,15 +170,37 @@ pub fn check_loc_budget(root: &Path) -> Result<LocReport, Vec<String>> {
     let total_ceiling: usize = rows.iter().map(|r| r.ceiling_loc).sum();
     let total_actual: usize = rows.iter().map(|r| r.actual_loc).sum();
 
-    // The §28.3 totals include registered amendments through BUDGET-AMEND-037.
-    if total_planned != 1_235_200 {
+    // The §28.3 totals include registered amendments through BUDGET-AMEND-038.
+    const EXPECTED_PLANNED_LOC: usize = 1_235_200;
+    const EXPECTED_CEILING_LOC: usize = 1_398_200;
+
+    match header_planned {
+        None => errors.push(
+            "registries/loc_budget.toml missing top-level program_planned_loc header".to_string(),
+        ),
+        Some(hp) if hp != total_planned => errors.push(format!(
+            "program_planned_loc header ({hp}) in loc_budget.toml does not equal sum of [[crate]] planned_loc ({total_planned})"
+        )),
+        Some(_) => {}
+    }
+    match header_ceiling {
+        None => errors.push(
+            "registries/loc_budget.toml missing top-level program_ceiling_loc header".to_string(),
+        ),
+        Some(hc) if hc != total_ceiling => errors.push(format!(
+            "program_ceiling_loc header ({hc}) in loc_budget.toml does not equal sum of [[crate]] ceiling_loc ({total_ceiling})"
+        )),
+        Some(_) => {}
+    }
+
+    if total_planned != EXPECTED_PLANNED_LOC {
         errors.push(format!(
-            "total_planned in loc_budget.toml must equal 1,234,800 (§28.3 and registered amendments), found {total_planned}"
+            "total_planned in loc_budget.toml must equal {EXPECTED_PLANNED_LOC} (§28.3 and registered amendments), found {total_planned}"
         ));
     }
-    if total_ceiling != 1_398_200 {
+    if total_ceiling != EXPECTED_CEILING_LOC {
         errors.push(format!(
-            "total_ceiling in loc_budget.toml must equal 1,397,800 (§28.3 and registered amendments), found {total_ceiling}"
+            "total_ceiling in loc_budget.toml must equal {EXPECTED_CEILING_LOC} (§28.3 and registered amendments), found {total_ceiling}"
         ));
     }
 
@@ -1192,12 +1222,14 @@ pub fn check_all(root: &Path) -> Result<LocReport, Vec<String>> {
         Ok(report) => all_errors.extend(report.errors),
         Err(e) => all_errors.extend(e),
     }
-    // §28.4.3 over what is about to be committed; CI runs `check-amend --base` over the pushed range.
-    if loc_report.is_some()
-        && let Err(e) = loc::check_amend(root, "HEAD", false)
-    {
+    if let Err(e) = check_auxiliary_licenses(root) {
         all_errors.extend(e);
     }
+    // Hard per-crate LOC amendment blocking in `check_all` is retired to non-blocking telemetry
+    // per `docs/delivery/DECISION-2026-12-08-loc-budget-telemetry.md` (owner standing waiver in
+    // `BUDGET-AMEND-017` + 2026-12-08 Rule 0 authorization). `xtask check-all` still prints
+    // `loc::check_amend` telemetry warnings, and `xtask check-amend` remains directly callable.
+    let _ = loc_report.as_ref();
     if all_errors.is_empty() {
         Ok(loc_report.unwrap_or(LocReport {
             rows: Vec::new(),
@@ -1207,6 +1239,59 @@ pub fn check_all(root: &Path) -> Result<LocReport, Vec<String>> {
         }))
     } else {
         Err(all_errors)
+    }
+}
+
+/// Required SPDX license expression across the root and standalone auxiliary Cargo workspaces (`RISK-17`, `NB-16`).
+pub const EXPECTED_WORKSPACE_LICENSE: &str = "LicenseRef-MIT-OpenAI-Anthropic-Rider";
+
+/// Standalone Cargo manifests checked for `RISK-17` license-rider alignment alongside root `Cargo.toml`.
+pub const LICENSE_CHECKED_MANIFESTS: &[(&str, &str)] = &[
+    ("Cargo.toml", "[workspace.package]"),
+    ("fuzz/Cargo.toml", "[package]"),
+    ("web/wasm/Cargo.toml", "[package]"),
+    ("tools/fa-conformance/Cargo.toml", "[package]"),
+];
+
+/// Verify root `Cargo.toml` and auxiliary standalone workspaces declare [`EXPECTED_WORKSPACE_LICENSE`] (`RISK-17`).
+pub fn check_auxiliary_licenses(root: &Path) -> Result<(), Vec<String>> {
+    let mut errors = Vec::new();
+    for (rel, section) in LICENSE_CHECKED_MANIFESTS {
+        let path = root.join(rel);
+        let text = match fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(e) => {
+                errors.push(format!("{rel}: failed to read manifest: {e}"));
+                continue;
+            }
+        };
+        let mut in_section = false;
+        let mut found: Option<String> = None;
+        for raw_line in text.lines() {
+            let line = raw_line.trim();
+            if line.starts_with('[') {
+                in_section = line == *section;
+                continue;
+            }
+            if in_section && let Some(val) = strip_kv_str(line, "license") {
+                found = Some(val);
+                break;
+            }
+        }
+        match found {
+            Some(ref val) if val == EXPECTED_WORKSPACE_LICENSE => {}
+            Some(val) => errors.push(format!(
+                "{rel}: {section} license must be \"{EXPECTED_WORKSPACE_LICENSE}\" (RISK-17), found \"{val}\""
+            )),
+            None => errors.push(format!(
+                "{rel}: missing license field under {section} (expected \"{EXPECTED_WORKSPACE_LICENSE}\", RISK-17)"
+            )),
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
     }
 }
 
@@ -2717,5 +2802,79 @@ mod tests {
             ExactQty::new(25, 4).unwrap(),
         ];
         assert_exact_statutory_unit_roundtrips(&vals).expect("unit roundtrips");
+    }
+
+    #[test]
+    fn test_check_loc_budget_rejects_mismatched_or_missing_header() {
+        let ws = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(|p| p.parent())
+            .expect("workspace root")
+            .to_path_buf();
+        let real = fs::read_to_string(ws.join("registries/loc_budget.toml")).expect("read real");
+        let tmp = std::env::temp_dir().join(format!("fmine_xtask_loc_hdr_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("registries")).expect("mkdir");
+
+        // Mismatched header must fail.
+        let tampered = real.replace(
+            "program_planned_loc = 1235200",
+            "program_planned_loc = 1234800",
+        );
+        assert_ne!(tampered, real);
+        fs::write(tmp.join("registries/loc_budget.toml"), tampered).expect("write tampered");
+        let errs = check_loc_budget(&tmp).expect_err("tampered header must fail");
+        assert!(
+            errs.iter().any(
+                |e| e.contains("program_planned_loc header (1234800)") && e.contains("1235200")
+            ),
+            "unexpected errs: {errs:?}"
+        );
+
+        // Missing ceiling header must fail.
+        let missing = real
+            .lines()
+            .filter(|l| !l.trim().starts_with("program_ceiling_loc"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        fs::write(tmp.join("registries/loc_budget.toml"), missing).expect("write missing");
+        let errs = check_loc_budget(&tmp).expect_err("missing ceiling header must fail");
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("missing top-level program_ceiling_loc")),
+            "unexpected errs: {errs:?}"
+        );
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_check_auxiliary_licenses_rejects_plain_mit() {
+        let tmp = std::env::temp_dir().join(format!("fmine_xtask_aux_lic_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        for (rel, section) in LICENSE_CHECKED_MANIFESTS {
+            let p = tmp.join(rel);
+            fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
+            fs::write(
+                &p,
+                format!("{section}\nlicense = \"{EXPECTED_WORKSPACE_LICENSE}\"\n"),
+            )
+            .expect("write");
+        }
+        check_auxiliary_licenses(&tmp).expect("all matching rider passes");
+
+        fs::write(
+            tmp.join("web/wasm/Cargo.toml"),
+            "[package]\nname = \"fmine-wasm\"\nlicense = \"MIT\"\n",
+        )
+        .expect("write bad license");
+        let errs = check_auxiliary_licenses(&tmp).expect_err("plain MIT must fail");
+        assert_eq!(errs.len(), 1, "unexpected errs: {errs:?}");
+        assert!(
+            errs[0].contains("web/wasm/Cargo.toml") && errs[0].contains("found \"MIT\""),
+            "unexpected err: {}",
+            errs[0]
+        );
+        let _ = fs::remove_dir_all(&tmp);
     }
 }
