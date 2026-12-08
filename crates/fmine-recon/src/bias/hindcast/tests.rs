@@ -190,6 +190,32 @@ fn appending_changing_or_deleting_later_evidence_preserves_earlier_forecast_dige
 }
 
 #[test]
+fn purged_replay_detects_a_later_value_read_outside_declared_ancestry() {
+    let model = model();
+    let cut = origin("early", 10, 1);
+    let rows = [
+        observation("available", (0, 5), 8, 1, 2.0),
+        observation("unreleased", (0, 5), 18, 2, -9.0),
+    ];
+    let graph = graph(&rows);
+    let full = freeze_one(&model, rows.iter(), &cut, &graph).unwrap();
+    verify_purged_replay(&model, &rows, &cut, &graph, &full).unwrap();
+
+    // An undeclared full-store read supplies the later assay's value to the fit.
+    // Its metadata still names only the early row and every declared cone passes.
+    let mut leaked = rows.clone();
+    leaked[0].observation.observed = rows[1].observation.observed;
+    let contaminated = freeze_one(&model, leaked.iter(), &cut, &graph).unwrap();
+    assert_eq!(
+        full.admitted_observations,
+        contaminated.admitted_observations
+    );
+    let err = verify_purged_replay(&model, &rows, &cut, &graph, &contaminated).unwrap_err();
+    assert_eq!(err.to_refusal().code, "FMINE-REF-110");
+    assert!(err.to_string().contains("origin early purged replay"));
+}
+
+#[test]
 fn twelve_origins_match_an_independent_scalar_precision_sum() {
     let rows: Vec<_> = (0..12)
         .map(|i| {

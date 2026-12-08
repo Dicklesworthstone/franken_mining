@@ -210,13 +210,68 @@ pub fn freeze_rolling_origins(
     });
     ordered
         .into_iter()
-        .map(|origin| freeze_one(model, observations, origin, graph))
+        .map(|origin| {
+            let forecast = freeze_one(model, observations.iter(), origin, graph)?;
+            verify_purged_replay(model, observations, origin, graph, &forecast)?;
+            Ok(forecast)
+        })
         .collect()
 }
 
-fn freeze_one(
+/// Rebuild a fold with access only to the rows observable at the cut and their declared
+/// dependencies. Select the inputs from source stamps, independently of the full run's read list.
+/// Recompute the posterior from the original prior. Only the full-store withheld count may differ.
+fn verify_purged_replay(
     model: &HindcastModel,
     observations: &[DatedBiasObservation],
+    origin: &HindcastOrigin,
+    graph: &TemporalGraph,
+    full: &FrozenBiasForecast,
+) -> Result<(), ReconError> {
+    let mut historical = Vec::new();
+    let mut pending = vec![model.root, origin.target.root];
+    for row in observations {
+        let stamp = &row.stamp;
+        let cut = &origin.cut;
+        if stamp.physical_valid_time().end_ns <= cut.decision_ns
+            && stamp.availability_time() <= cut.decision_ns
+            && cut
+                .anchor
+                .has_committed(stamp.record_time())
+                .map_err(|e| temporal(e.to_string()))?
+        {
+            historical.push(row);
+            pending.push(row.root);
+        }
+    }
+    let mut visited = BTreeSet::new();
+    let mut nodes = Vec::new();
+    while let Some(id) = pending.pop() {
+        if visited.insert(id) {
+            let node = graph
+                .node(&id)
+                .ok_or_else(|| temporal(format!("missing replay input {id}")))?;
+            pending.extend(node.parents.iter().copied());
+            nodes.push(node.clone());
+        }
+    }
+    let purged = TemporalGraph::new(nodes).map_err(|e| e.refusal())?;
+    let replay = freeze_one(model, historical.into_iter(), origin, &purged)?;
+    if replay.withheld_observations != 0
+        || replay.digest != full.digest
+        || replay.posterior != full.posterior
+    {
+        return Err(temporal(format!(
+            "origin {} purged replay disagrees with full forecast ({} versus {})",
+            origin.id, replay.digest, full.digest
+        )));
+    }
+    Ok(())
+}
+
+fn freeze_one<'a>(
+    model: &HindcastModel,
+    observations: impl ExactSizeIterator<Item = &'a DatedBiasObservation>,
     origin: &HindcastOrigin,
     graph: &TemporalGraph,
 ) -> Result<FrozenBiasForecast, ReconError> {
@@ -237,6 +292,7 @@ fn freeze_one(
     let target_terms = ordered_terms(&origin.target.terms)?;
     let model_cone = check_cone(graph, model.root, &origin.cut)?;
     let target_cone = check_cone(graph, origin.target.root, &origin.cut)?;
+    let observation_count = observations.len();
     let mut admitted = Vec::new();
     for row in observations {
         if row.stamp.availability_time() > origin.cut.decision_ns
@@ -354,7 +410,7 @@ fn freeze_one(
                 cone_digest: cone.digest(),
             })
             .collect(),
-        withheld_observations: observations.len() - admitted.len(),
+        withheld_observations: observation_count - admitted.len(),
         posterior,
         digest: blake3_hash(&[]),
     };
