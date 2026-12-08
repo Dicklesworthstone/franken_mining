@@ -438,7 +438,7 @@ The `fmine` CLI binary and command-execution library (`WP-06`, `BD-111`–`BD-11
     completed cost outcomes known strictly before that approval enter the lower-median actual/approval
     ratio. The held-out error uses the reported comparable actual. Selection, original scope and price
     normalization remain the submitter's declarations. The ratio has no calibration claim.
-- **LOC budget:** 75,000 planned / 75,000 ceiling
+- **LOC budget:** 75,400 planned / 75,400 ceiling
 - **Allowed Module Families:** `["cli", "envelope", "assure_report", "assure_figures", "assure_replay", "assure_tables", "assure_html", "citation_check", "claim_inspection", "compare", "cost", "doctor", "drill", "drill_qaqc", "drill_quality", "drill_monitor", "drill_censored", "drill_verify_index", "triage", "geo", "investment", "pit", "plan_certificate", "recon", "repair", "robot", "verb_catalog", "schedule", "lane_cutoff", "route_blend", "plant", "worksheet_input", "html", "decision", "capital", "capital_return", "packet", "guidance", "guidance_capacity", "track_record", "track_record_as_of", "track_record_binding", "track_record_clusters", "track_record_data", "track_record_price", "recovery", "lint", "lint_publicness", "lint_guidance", "lint_html", "lint_reserve", "mirror", "forecast", "spatial", "reliance", "reliance_binding", "reliance_explicit", "reserve", "issued", "tables", "screen_target", "stock_value", "waterfall"]`
 
 - DESIGN (BD-225, plan §§17.8/22.3/23.4): `decide production --manifest <comparison.toml>`
@@ -1948,6 +1948,20 @@ report bytes. `--artifact-format` belongs only to `reliance issue`, which retain
 Both host-clock issuance routes render the existing assurance envelope and bind its exact bytes, sorted output Claim IDs, actual
 ledger anchor, source/transcription/cutoff registry bytes and optional-file absence, consumed workbook/PDF
 hashes, lane and public label. The runtime executable is hashed; `--code-revision` is explicitly caller-declared.
+DESIGN: Issuance parses the captured transcription registry with the same independent-period rules as the
+ordinary assurance run, retains source-validated company figures and their original-workbook comparisons,
+and includes typed consolidation comparison Claims and their input parents in recall. Comparative annual
+readings cannot disappear or collide merely because the report is being saved. The existing RINP v1 input
+manifest encoding and the selected workbook identity certificate remain unchanged.
+DESIGN: Both host-clock issuance routes accept the same explicit table and HTML appendix selections as
+the ordinary report: --definitions/--table-as-of and --html-definitions/--html-as-of. Definitions,
+transcriptions, optional reserve metrics and checked source bytes enter the input manifest. RINP v2 wraps
+that captured input root with the exact appendix paths and independent cuts; the no-appendix path keeps
+RINP v1. Tables compose before HTML, with the same separate appendix digests and workbook certificate scope.
+Every emitted HTML and source-cutoff Claim, including derived cutoff inputs and parent IDs, enters recall.
+Incomplete evaluated operands remain findings; changed source bytes or invalid selectors prevent issuance.
+Issued artifacts are bounded to 256 MiB, matching saved-report replay and accommodating the documented
+87,646,882-byte complete public envelope. Journal byte, frame and Claim-count bounds are unchanged.
 Public clearance, explicit staleness and canonical Claim IDs are checked without declassification. `init` binds
 a private raw 32-byte release key to the journal's role and freshness policy; capability possession proves no
 human review or regulatory authority. Host-clock mutations require that key, an exact independently trusted `--head`
@@ -2021,9 +2035,11 @@ and a FIFO that must refuse before it can hold a journal lock indefinitely.
 - The `waterfall` payload (BD-333) reports first-published year-on-year public AISC bridges, signed additive
   fallbacks and named refusals. Bars carry rounding intervals and source citations; exact printed-rate gaps
   remain separate. It is descriptive and non-identifying, and its digest is bound into the M0AS v8 certificate.
-- DESIGN (BD-333): `metrics waterfall --issuer <issuer> --from YYYYQn --to YYYYQn [--site <subject>]`
-  exposes the same checked bridge for any two explicitly selected, increasing calendar quarters, including
-  Q4 to Q1 and nonadjacent years. It loads their original registered workbooks and preceding same-year
+- DESIGN (BD-333): `metrics waterfall --issuer <issuer> --from <period> --to <period> [--site <subject>]`
+  exposes the same checked bridge for increasing, nonoverlapping, equal-length quarters, H1, nine-month
+  or full-year periods (`YYYYQn`, `YYYYH1`, `YYYY9M`, `YYYYFY`), including Q4 to Q1 and nonadjacent years.
+  H1 uses its original Q2 release, nine months Q3 and FY Q4; the physical period remains distinct from
+  that release. It loads their original registered workbooks and preceding same-year
   Mine Stats originals needed by cumulative identity checks. Later comparatives never replace a missing
   original. All subjects observed at either endpoint remain in the result unless an exact named site is
   requested; missing counterparts, incompatible ownership and unsupported copper bases retain
@@ -2032,10 +2048,13 @@ and a FIFO that must refuse before it can hold a journal lock indefinitely.
   has its own digest and does not change the normal assurance population or claim M0 acceptance.
   DESIGN: explicit region and `Total Gold` selections use an exact additive accounting bridge over the
   same nonempty declared member population and each member's original printed share. Company membership
-  must cover every original QTD gold site/subtotal row, including zero and nil rows. Missing or changed
+  must cover every matching original QTD/YTD gold site/subtotal row, including zero and nil rows. Missing or changed
   members, status-qualified periods and ambiguous sources refuse. JSON and Markdown retain both
   perimeters; the digest binds them and the source labels. No single aggregate ownership percentage,
   grade or recovery is inferred, and the result does not establish complete accounting consolidation.
+  Cumulative selections require consistent printed ownership in every original quarter and full-period
+  subtotal membership. Direct registered-XLSX controls cover H1/9M/FY, LMDI balance/sales-timing effects,
+  signed fallback, aggregate membership, missing originals, altered source bytes and period-key mutation.
 - DESIGN (BD-064/BD-333): the selected bridge also accepts `--metric aisc|tcc`, defaulting to AISC.
   TCC uses its own reported total, per-sold-ounce rate and signed first-block reconciliation components.
   Sustaining adjustments do not enter its arithmetic; unrelated AISC and cost-of-sales identity failures

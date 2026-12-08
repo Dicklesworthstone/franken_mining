@@ -358,6 +358,7 @@ fn metric_unit(metric: &str, unit: &str) -> Result<(&'static str, &'static str),
         "gold production" | "gold produced" if gold_quantity => ("html:gold_production_koz", "koz"),
         "gold sales" | "gold sold" if gold_quantity => ("html:gold_sales_koz", "koz"),
         "copper sales" | "copper sold" if copper_pounds => ("html:copper_sales_mlb", "Mlb"),
+        "copper sales" | "copper sold" if copper_tonnes => ("html:copper_sales_kt", "kt"),
         "copper production" | "copper produced" if copper_tonnes => {
             ("html:copper_production_kt", "kt")
         }
@@ -443,10 +444,12 @@ fn project(
     let subject = &labels[0].text;
     let scope = scope_for(profile, subject, &source.release);
     if !profile.subjects.contains(subject)
-        || !(scope == Scope::Site || (scope == Scope::Company && subject == "Total Gold"))
+        || !(scope == Scope::Site
+            || (scope == Scope::Company
+                && matches!(subject.as_str(), "Total Gold" | "Total Copper")))
     {
         return Err(invalid(format!(
-            "{subject:?} must exactly name a registered site or supported Total Gold company scope"
+            "{subject:?} must exactly name a registered site or supported gold or copper company scope"
         )));
     }
     let (value_source, source_cell) = citation(document, mapping.table, &mapping.cell)?;
@@ -483,12 +486,21 @@ fn project(
     let (metric, unit) = metric_unit(&labels[2].text, &labels[3].text)?;
     let company = scope == Scope::Company;
     let basis = if company {
-        if !matches!(metric, "html:aisc_usd_per_oz_sold" | "html:gold_sales_koz")
-            || !company_ownership(&labels[4].text)
-        {
-            return Err(invalid(
-                "company Total Gold requires an explicit attributable perimeter and a supported gold AISC or sold metric; no scalar ownership fraction is inferred",
-            ));
+        let supported = match subject.as_str() {
+            "Total Gold" => matches!(metric, "html:aisc_usd_per_oz_sold" | "html:gold_sales_koz"),
+            "Total Copper" => matches!(
+                metric,
+                "html:aisc_usd_per_lb_sold"
+                    | "html:c1_usd_per_lb_sold"
+                    | "html:copper_production_kt"
+                    | "html:copper_sales_kt"
+            ),
+            _ => false,
+        };
+        if !supported || !company_ownership(&labels[4].text) {
+            return Err(invalid(format!(
+                "company {subject} requires an explicit attributable perimeter and a supported metric in its own metal and native unit; no scalar ownership fraction is inferred"
+            )));
         }
         OwnershipBasis::Unprinted
     } else {
@@ -578,11 +590,10 @@ fn project(
     interpretations.push(HtmlInterpretation {
         role: "scope",
         value: if company {
-            "company (registered Total Gold)"
+            format!("company (registered {subject})")
         } else {
-            "site (registered subject)"
-        }
-        .into(),
+            "site (registered subject)".into()
+        },
         source: labels[0].clone(),
     });
     for (role, source) in [

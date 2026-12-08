@@ -1,4 +1,4 @@
-# BUDGET-AMEND-034 for `fmine-registry` (renumbered from unpushed `031-fmine-registry.md` on merge of `9d14e6b8`)
+# BUDGET-AMEND-037 for `fmine-registry` (renumbered from unpushed `034-fmine-registry.md` on merge of `25d4940c`, originally `031-fmine-registry.md`)
 
 - **Crate:** `fmine-registry`
 - **Planned / ceiling before:** 9000 / 9000 (`BUDGET-AMEND-030-fmine-registry.md` on `origin/main`; prior local record `031` kept ceiling 9000).

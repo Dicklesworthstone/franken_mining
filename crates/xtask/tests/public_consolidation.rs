@@ -16,6 +16,7 @@ use fmine_public::{Lane, LoadedSource, PublicAssuranceReport, assess, synthetic}
 use fmine_units::ExactQty as Rat;
 
 #[path = "../../fmine-cli/src/assure_report.rs"]
+#[allow(dead_code)]
 mod assure_report;
 
 fn n(x: i128) -> Rat {

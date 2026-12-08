@@ -26,8 +26,9 @@ pub const MAX_JOURNAL_BYTES: u64 = 64 * 1024 * 1024;
 /// Bound on replay work, independent of the byte limit.
 pub const MAX_JOURNAL_RECORDS: usize = 100_000;
 /// Exact issued-artifact bytes retained in memory for one verified write or current-use copy.
-/// DESIGN (BD-347): the full M0 assurance JSON must fit under the same bound for issuance and reuse.
-pub const MAX_ARTIFACT_BYTES: u64 = 128 * 1024 * 1024;
+// FACT: the complete 2026Q3 public envelope is 87,646,882 bytes (fmine-cli::assure_replay).
+// DESIGN (BD-347): share replay's bounded 256 MiB capacity for complete issued assurance reports.
+pub const MAX_ARTIFACT_BYTES: u64 = 256 * 1024 * 1024;
 
 /// Register a new generic recipient while retaining one exact source issuance's producer provenance.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1309,6 +1310,18 @@ mod tests {
             .expect("oversized sparse file");
         assert_eq!(
             read_artifact(&oversized).expect_err("bound").code,
+            "FMINE-REF-506"
+        );
+    }
+
+    #[test]
+    fn complete_public_reports_fit_the_issuance_bound_without_unbounded_reads() {
+        assert!(artifact_bound(87_646_882).is_ok());
+        assert!(artifact_bound(MAX_ARTIFACT_BYTES).is_ok());
+        assert_eq!(
+            artifact_bound(MAX_ARTIFACT_BYTES + 1)
+                .expect_err("bounded report")
+                .code,
             "FMINE-REF-506"
         );
     }

@@ -679,3 +679,286 @@ fn actual_binary_renders_the_same_html_assurance_json_and_markdown() {
         );
     }
 }
+
+#[cfg(unix)]
+fn initialize_issuance(root: &Path) {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut key = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(root.join("release.key"))
+        .expect("test-only local release capability");
+    key.write_all(&[29; 32]).expect("release capability bytes");
+    success(
+        root,
+        &[
+            "reliance",
+            "init",
+            "--journal",
+            "reliance.log",
+            "--release-key",
+            "release.key",
+        ],
+    );
+}
+
+#[cfg(unix)]
+fn issue_in_journal(
+    root: &Path,
+    journal: &str,
+    selection: &[&str],
+    output: &str,
+    format: &str,
+) -> Envelope {
+    let head = fmine_io::reliance::Journal::open_read(&root.join(journal), None)
+        .expect("read current test journal head")
+        .head()
+        .to_hex();
+    let mut args: Vec<String> = selection.iter().map(|word| (*word).into()).collect();
+    args.extend(
+        [
+            "--output",
+            output,
+            "--format",
+            format,
+            "--journal",
+            journal,
+            "--head",
+            &head,
+            "--release-key",
+            "release.key",
+            "--trust-host-clock",
+            "--recipient-role",
+            "sponsor",
+            "--purpose",
+            "review",
+            "--code-revision",
+            "1111111111111111111111111111111111111111",
+        ]
+        .map(str::to_string),
+    );
+    fmine_cli::invoke(&args, root).0
+}
+
+#[cfg(unix)]
+fn issue_selected(root: &Path, selection: &[&str], output: &str, format: &str) -> Envelope {
+    issue_in_journal(root, "reliance.log", selection, output, format)
+}
+
+#[cfg(unix)]
+fn last_issuance_in(root: &Path, journal: &str) -> fmine_claim::reliance::IssuanceRecord {
+    fmine_io::reliance::Journal::open_read(&root.join(journal), None)
+        .expect("issued journal")
+        .ledger()
+        .issuances()
+        .last()
+        .copied()
+        .expect("issuance")
+        .clone()
+}
+
+#[cfg(unix)]
+fn last_issuance(root: &Path) -> fmine_claim::reliance::IssuanceRecord {
+    last_issuance_in(root, "reliance.log")
+}
+
+#[cfg(unix)]
+#[test]
+fn issued_html_and_table_artifacts_match_the_full_preview_and_recall_every_html_claim() {
+    let root = workspace("2117", "2030Q1");
+    add_tables(&root);
+    initialize_issuance(&root);
+    let mut selection = ASSURE.to_vec();
+    selection.extend([
+        "--html-as-of",
+        "2030-05-01",
+        "--definitions",
+        "tables.toml",
+        "--table-as-of",
+        "2030-05-02",
+    ]);
+    let preview = success(&root, &selection);
+    let html = fmine_public::html::run(&root, ISSUER, Path::new(MAPPING), Some("2030-05-01"))
+        .expect("typed HTML source Claims");
+    let mut manifest = None;
+    for (format, rendering, output) in [
+        ("json", OutputFormat::Json, "issued.json"),
+        ("markdown", OutputFormat::Markdown, "issued.md"),
+    ] {
+        let receipt = issue_selected(&root, &selection, output, format);
+        assert_eq!(receipt.exit_code, 0, "{}", receipt.to_json());
+        let bytes = std::fs::read(root.join(output)).expect("issued artifact");
+        let expected = match rendering {
+            OutputFormat::Json => preview.to_json(),
+            OutputFormat::Markdown => preview
+                .rendered_markdown
+                .clone()
+                .expect("combined Markdown"),
+        };
+        assert_eq!(bytes, format!("{expected}\n").as_bytes());
+        let record = last_issuance(&root);
+        assert_eq!(record.output_digest, fmine_core::blake3_hash(&bytes));
+        assert_eq!(record.lane, fmine_claim::reliance::IssuanceLane::Public);
+        assert!(
+            record
+                .output_claims
+                .windows(2)
+                .all(|pair| pair[0] < pair[1])
+        );
+        if let Some(prior) = manifest {
+            assert_eq!(
+                record.input_manifest_root, prior,
+                "format does not change selected inputs"
+            );
+        }
+        manifest = Some(record.input_manifest_root);
+        for claim in &html.claims {
+            assert!(record.output_claims.contains(&claim.cell.claim.claim_id));
+        }
+        if rendering == OutputFormat::Json {
+            let printed = String::from_utf8(bytes).expect("JSON artifact");
+            for (at, _) in printed.match_indices("clm_") {
+                let id = printed[at..at + 36]
+                    .parse()
+                    .expect("canonical printed Claim");
+                assert!(
+                    record.output_claims.contains(&id),
+                    "unbound emitted Claim {id}"
+                );
+            }
+        }
+    }
+    let journal = fmine_io::reliance::Journal::open_read(&root.join("reliance.log"), None)
+        .expect("recall journal");
+    for claim in &html.claims {
+        assert_eq!(
+            journal
+                .ledger()
+                .recall_claim(claim.cell.claim.claim_id)
+                .len(),
+            2
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn issuance_binds_appendix_bytes_and_each_cut_even_when_numeric_values_are_unchanged() {
+    let root = workspace("2117", "2030Q1");
+    add_tables(&root);
+    initialize_issuance(&root);
+    let mut selection = ASSURE.to_vec();
+    selection.extend(["--definitions", "tables.toml"]);
+    assert_eq!(
+        issue_selected(&root, &selection, "initial.json", "json").exit_code,
+        0
+    );
+    let mut prior = last_issuance(&root).input_manifest_root;
+    for (index, path) in [MAPPING, "tables.toml"].into_iter().enumerate() {
+        let mut bytes = std::fs::read(root.join(path)).expect("captured input");
+        bytes.extend_from_slice(b"\n# Different bytes, identical declared values.\n");
+        std::fs::write(root.join(path), bytes).expect("change selected input bytes");
+        let receipt = issue_selected(&root, &selection, &format!("changed-{index}.json"), "json");
+        assert_eq!(receipt.exit_code, 0, "{}", receipt.to_json());
+        let changed = last_issuance(&root).input_manifest_root;
+        assert_ne!(prior, changed, "{path} must affect the input root");
+        prior = changed;
+    }
+    let prior_output_digest = last_issuance(&root).output_digest;
+    let transcription_path = "registries/transcriptions/assure_html.toml";
+    let mut bytes = std::fs::read(root.join(transcription_path)).expect("captured transcriptions");
+    bytes.extend_from_slice(b"\n# Different bytes, identical declared values.\n");
+    std::fs::write(root.join(transcription_path), bytes).expect("change transcription bytes");
+    // A comment-only transcription change keeps rendered artifact bytes identical while shifting
+    // `input_manifest_root`, so the same journal must refuse under the frozen-record invariant.
+    let same_journal = issue_selected(&root, &selection, "changed-2-conflict.json", "json");
+    assert_eq!(
+        same_journal.refusal.as_ref().map(|r| r.code),
+        Some("FMINE-REF-507"),
+        "{}",
+        same_journal.to_json()
+    );
+    success(
+        &root,
+        &[
+            "reliance",
+            "init",
+            "--journal",
+            "transcriptions.log",
+            "--release-key",
+            "release.key",
+        ],
+    );
+    let fresh_receipt = issue_in_journal(
+        &root,
+        "transcriptions.log",
+        &selection,
+        "changed-2.json",
+        "json",
+    );
+    assert_eq!(fresh_receipt.exit_code, 0, "{}", fresh_receipt.to_json());
+    let fresh_record = last_issuance_in(&root, "transcriptions.log");
+    assert_eq!(fresh_record.output_digest, prior_output_digest);
+    assert_ne!(
+        prior, fresh_record.input_manifest_root,
+        "{transcription_path} must affect the input root"
+    );
+    prior = fresh_record.input_manifest_root;
+    for (index, cut) in [
+        ["--html-as-of", "2030-05-01"],
+        ["--table-as-of", "2030-05-02"],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        selection.extend(cut);
+        let receipt = issue_selected(&root, &selection, &format!("cut-{index}.json"), "json");
+        assert_eq!(receipt.exit_code, 0, "{}", receipt.to_json());
+        let changed = last_issuance(&root).input_manifest_root;
+        assert_ne!(
+            prior, changed,
+            "explicit appendix cut must affect the input root"
+        );
+        prior = changed;
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn failed_appendix_export_writes_neither_artifact_nor_issuance() {
+    let root = workspace("2117", "2030Q1");
+    initialize_issuance(&root);
+    let before = std::fs::read(root.join("reliance.log")).expect("journal before refusal");
+    for (index, extra) in [
+        vec!["--through", "2030Q1"],
+        vec!["--table-as-of", "2030-05-02"],
+        vec!["--html-as-of", "2030-02-30"],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut selection = ASSURE.to_vec();
+        selection.extend(extra);
+        let output = format!("invalid-{index}.json");
+        assert_eq!(
+            issue_selected(&root, &selection, &output, "json").exit_code,
+            2
+        );
+        assert!(!root.join(output).exists());
+    }
+    std::fs::write(root.join("corpus/Original.html"), b"changed HTML bytes")
+        .expect("source mutation");
+    let failure = issue_selected(&root, &ASSURE, "changed-source.json", "json");
+    assert!(
+        failure.to_json().contains("FMINE-REF-505"),
+        "{}",
+        failure.to_json()
+    );
+    assert!(!root.join("changed-source.json").exists());
+    assert_eq!(
+        std::fs::read(root.join("reliance.log")).expect("unchanged journal"),
+        before
+    );
+}

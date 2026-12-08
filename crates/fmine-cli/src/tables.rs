@@ -7,7 +7,7 @@ use std::path::Path;
 
 use fmine_core::hash::{Digest32, sha256};
 use fmine_evidence::{Refusal, RefusalCode};
-use fmine_metrics::cutoff::source::{self, SourceReport};
+use fmine_metrics::cutoff::source::{self, CutoffClaims, SourceReport};
 use fmine_metrics::roll_forward::{self, TableReport};
 use fmine_numerics::exact_feas::{BlameOutcome, CorrectionLabel, Interval, Outcome};
 use fmine_public::sources::{IssuerProfile, load_issuer_profile, transcriptions_path};
@@ -16,6 +16,7 @@ use fmine_public::{PublicAssuranceReport, run_public_assurance, run_synthetic_as
 use fmine_registry::metrics::MetricRegistry;
 use fmine_registry::sources::is_date;
 use fmine_registry::table_identities::parse_table_identities;
+use fmine_registry::transcriptions::{Agreement, TranscriptionRegistry, agree};
 
 use crate::guidance::{number, text};
 use crate::{Envelope, NextAction, json_string as js};
@@ -204,6 +205,52 @@ pub(super) fn evaluate_definitions(
     as_of: Option<&str>,
     cost_bridge: Option<(&str, &str)>,
 ) -> Result<Envelope, Refusal> {
+    evaluate_captured(root, profile, path, source, as_of, cost_bridge, None)
+        .map(|assessment| assessment.envelope)
+}
+
+/// Issuance supplies the registries parsed from its captured, manifest-bound bytes.
+pub(super) struct CapturedInputs {
+    pub transcriptions: TranscriptionRegistry,
+    pub metrics: MetricRegistry,
+}
+
+/// The rendered assessment and every typed cutoff Claim that its output contains.
+pub(super) struct CapturedAssessment {
+    pub envelope: Envelope,
+    pub cutoff_claims: Vec<CutoffClaims>,
+}
+
+impl CapturedInputs {
+    fn agreement(&self, document: &str, period: &str, quantities: &[String]) -> Agreement {
+        let mut registry = self.transcriptions.clone();
+        let locators: BTreeSet<_> = registry
+            .entries
+            .iter()
+            .filter(|entry| {
+                entry.locator.doc == document
+                    && entry.period == period
+                    && quantities.contains(&entry.quantity)
+            })
+            .map(|entry| entry.locator.clone())
+            .collect();
+        // Retain every reader at each selected locator, including differing quantity or period labels.
+        registry
+            .entries
+            .retain(|entry| locators.contains(&entry.locator));
+        agree(&registry)
+    }
+}
+
+pub(super) fn evaluate_captured(
+    root: &Path,
+    profile: &IssuerProfile,
+    path: &Path,
+    source: &str,
+    as_of: Option<&str>,
+    cost_bridge: Option<(&str, &str)>,
+    captured: Option<&CapturedInputs>,
+) -> Result<CapturedAssessment, Refusal> {
     let definitions =
         parse_table_identities(source, &profile.issuer, &profile.documents).map_err(|e| {
             Refusal::new(
@@ -242,36 +289,50 @@ pub(super) fn evaluate_definitions(
     let mut pending = Vec::new();
     for ((doc, period), keys) in &quantities {
         // With no explicit cut, inspect the currently registered named documents retrospectively.
-        let Some(report) = load_transcription_quantities_for_period_as_of(
-            profile,
-            root,
-            as_of.unwrap_or("9999-12-31"),
-            keys,
-            Some(doc),
-            period,
-        )?
-        else {
-            return Err(Refusal::new(
-                RefusalCode::InputMissingOrUnreadable506,
-                format!(
-                    "declared table values require {}",
-                    transcriptions_path(root, &profile.issuer).display()
-                ),
-            ));
+        let agreement = match captured {
+            Some(captured) => captured.agreement(doc, period, keys),
+            None => {
+                let Some(report) = load_transcription_quantities_for_period_as_of(
+                    profile,
+                    root,
+                    as_of.unwrap_or("9999-12-31"),
+                    keys,
+                    Some(doc),
+                    period,
+                )?
+                else {
+                    return Err(Refusal::new(
+                        RefusalCode::InputMissingOrUnreadable506,
+                        format!(
+                            "declared table values require {}",
+                            transcriptions_path(root, &profile.issuer).display()
+                        ),
+                    ));
+                };
+                report.agreement
+            }
         };
-        let clashes = report.agreement.accepted_pending_clashes();
+        if !agreement.is_consistent() {
+            return Err(Refusal::new(
+                RefusalCode::NotObservable202,
+                format!("declared table readers disagree in {doc} at {period}"),
+            ));
+        }
+        let clashes = agreement.accepted_pending_clashes();
         if !clashes.is_empty() {
             return Err(Refusal::new(
                 RefusalCode::NotObservable202,
                 clashes.join("; "),
             ));
         }
-        accepted.extend(report.agreement.accepted);
-        pending.extend(report.agreement.single_reader);
+        accepted.extend(agreement.accepted);
+        pending.extend(agreement.single_reader);
     }
     accepted.sort_by(|a, b| a.locator.cmp(&b.locator));
     pending.sort();
-    let metrics = if definitions
+    let loaded_metrics = if captured.is_some() {
+        MetricRegistry::default()
+    } else if definitions
         .identities
         .iter()
         .any(|d| d.replacement.is_some())
@@ -285,8 +346,9 @@ pub(super) fn evaluate_definitions(
     } else {
         MetricRegistry::default()
     };
+    let metrics = captured.map_or(&loaded_metrics, |captured| &captured.metrics);
     let report =
-        roll_forward::assess_with_metrics(&definitions, &accepted, &profile.documents, &metrics);
+        roll_forward::assess_with_metrics(&definitions, &accepted, &profile.documents, metrics);
     let bridge = cost_bridge
         .map(|(before, after)| roll_forward::cost_bridge::assess(&report, before, after))
         .transpose()?;
@@ -342,7 +404,16 @@ pub(super) fn evaluate_definitions(
         markdown.push_str(&bridge.to_markdown());
     }
     envelope.rendered_markdown = Some(markdown);
-    Ok(envelope)
+    let cutoff_claims = report
+        .cutoffs
+        .rows
+        .iter()
+        .filter_map(|row| row.claims().ok())
+        .collect();
+    Ok(CapturedAssessment {
+        envelope,
+        cutoff_claims,
+    })
 }
 
 fn outcome(value: &Outcome) -> &'static str {

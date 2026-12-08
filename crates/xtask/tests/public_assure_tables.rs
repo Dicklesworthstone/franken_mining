@@ -438,6 +438,91 @@ fn pending_period_and_cutoff_readings_remain_explicit_without_borrowing_agreed_v
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn issued_declared_cutoff_claims_are_recallable_and_pending_rows_remain_findings() {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    use fmine_io::reliance::Journal;
+
+    for mode in ["agreed", "pending_price"] {
+        let root = workspace(mode);
+        let preview = successful(&root, &ASSURE);
+        let mut key = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(root.join("release.key"))
+            .expect("test-only local release capability");
+        key.write_all(&[42; 32]).expect("release capability bytes");
+        successful(
+            &root,
+            &[
+                "reliance",
+                "init",
+                "--journal",
+                "issuance.log",
+                "--release-key",
+                "release.key",
+            ],
+        );
+        let head = Journal::open_read(&root.join("issuance.log"), None)
+            .expect("current issuance journal")
+            .head()
+            .to_hex();
+        let mut args = ASSURE.to_vec();
+        args.extend([
+            "--output",
+            "issued.json",
+            "--journal",
+            "issuance.log",
+            "--head",
+            &head,
+            "--release-key",
+            "release.key",
+            "--trust-host-clock",
+            "--recipient-role",
+            "sponsor",
+            "--purpose",
+            "review",
+            "--code-revision",
+            "1111111111111111111111111111111111111111",
+        ]);
+        successful(&root, &args);
+        let bytes = std::fs::read(root.join("issued.json")).expect("issued artifact");
+        assert_eq!(bytes, format!("{}\n", preview.to_json()).as_bytes());
+        let journal = Journal::open_read(&root.join("issuance.log"), None).expect("issued journal");
+        let issuances = journal.ledger().issuances();
+        assert_eq!(issuances.len(), 1);
+        let issuance = issuances[0];
+        assert_eq!(issuance.output_digest, fmine_core::blake3_hash(&bytes));
+        let payload = value(&preview);
+        let cutoff = &array(get(get(assessment(&payload), "checks"), "cutoffs"), "rows")[0];
+        if mode == "pending_price" {
+            assert_eq!(text(cutoff, "status"), "refused");
+            assert_eq!(get(cutoff, "claims"), &Json::Null);
+            continue;
+        }
+        assert_eq!(text(cutoff, "status"), "reproduced");
+        let claims = get(cutoff, "claims");
+        let inputs = array(claims, "inputs");
+        assert_eq!(inputs.len(), 4);
+        for expected in inputs
+            .iter()
+            .map(|claim| text(claim, "claim_id"))
+            .chain(std::iter::once(text(get(claims, "derived"), "claim_id")))
+        {
+            let id = issuance
+                .output_claims
+                .iter()
+                .find(|id| id.to_string() == expected)
+                .expect("every emitted cutoff input and derived Claim is bound to issuance");
+            assert_eq!(journal.ledger().recall_claim(*id).len(), 1);
+        }
+    }
+}
+
 fn assert_refusal(report: Envelope, code: &str) {
     assert_ne!(report.exit_code, 0, "{}", report.to_json());
     assert_eq!(report.status, "refused");
