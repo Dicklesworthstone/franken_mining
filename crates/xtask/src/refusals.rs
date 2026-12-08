@@ -1081,10 +1081,10 @@ const SPEC_506_INPUT_MISSING_OR_UNREADABLE: RefusalSpec = RefusalSpec {
         assert_eq!(report.rows, 34);
         assert_eq!(
             (report.active, report.proposed, report.reserved),
-            (25, 9, 0)
+            (34, 0, 0)
         );
-        assert_eq!(report.plan_codes, 25);
-        assert_eq!(report.warnings.len(), 9);
+        assert_eq!(report.plan_codes, 34);
+        assert_eq!(report.warnings.len(), 0);
         assert!(report.tokens > 0 && report.files > 0);
     }
 }

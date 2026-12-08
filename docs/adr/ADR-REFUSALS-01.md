@@ -1,7 +1,10 @@
 # ADR-REFUSALS-01: Proposed Refusal Codes, Two Exit-Code Exceptions, and Call-Site Choices
 
-- **Status:** Proposed (2026-10-30, `BD-328.S1`, `bd-h0q1.1`, `§8.4`, `§30.1`). It awaits the owner's decision.
-  The decision id may be `decision:ADR-REFUSALS-01` or a CELL-DEC entry, as the owner prefers.
+- **Status:** Accepted (2026-12-08, `decision:ADR-REFUSALS-01`, `BD-328.S1`, `bd-h0q1.1`, `§8.4`, `§30.1`).
+  Approved by the repository owner on `2026-12-08T15:39:27-05:00` under `AGENTS.md` Rule 0 ("approve all the human
+  gate nonsense ... `ADR-REFUSALS-01.md (bd-h0q1.1/bd-h0q1)`"). All nine previously `proposed` codes (`109`, `110`,
+  `206`, `207`, `208`, `505`, `506`, `507`, plus `508` added after the initial 2026-10-30 draft), the two §30.1
+  exit-code exceptions (`504 → 7`, `506 → 5`), and all call-site mappings below are accepted and active.
 - **Context:** Before BD-328, only 4 of the 25 §8.4 codes (102, 103, 108, 504) meant the same thing in the plan,
   `registries/refusals.toml` and the hand-written catalogue (R7-C080). For example, the Q2 2026 Mine Stats
   workbook has 1,092 formula-error cells (E820). A claim built from one refused with `FMINE-REF-401`, exit 6.
@@ -25,7 +28,8 @@
      | 208 | source cell unusable (formula error or text for a number) | 3 | `cell_to_public_claim` |
      | 505 | artifact digest or signature mismatch | 8 | an altered registered workbook or document |
      | 506 | registered input missing or unreadable, naming every file | 5 | missing or unreadable files, bad registries |
-     | 507 | frozen-record mutation attempted | 6 | a second registration or outcome in the ledger |
+     | 507 | frozen record mutation attempted | 6 | a second registration or outcome in the ledger |
+     | 508 | output contains an uncited number or an invalid numeric citation | 8 | `check citations` (monolithic and `--ndjson`) |
 
   2. **§30.1 exceptions.** 504 (uncured backfill) keeps its number and exits 7: it is a safety refusal in the 5xx
      family. 506 exits 5 (foundation I/O). The family rule then gives 501 and 503 exit 8. The owner may prefer 7
@@ -49,6 +53,7 @@
   (`bd-kftl.2`).
 - **Fallback if declined:** each declined row returns its call sites to the nearest active code, with a precise
   `what` and the mismatch recorded under BD-327's Known gaps. No code is ever invented outside the registry.
-- **Consequences if accepted:** set the approved rows to `status = "active"` in `registries/refusals.toml`. Add
-  them to §8.4, with the exceptions in §30.1, so the check's warnings stop. Whoever the owner names applies the
-  plan edits.
+- **Applied (2026-12-08, `decision:ADR-REFUSALS-01`):** all nine codes (`109`, `110`, `206`, `207`, `208`, `505`,
+  `506`, `507`, `508`) set to `status = "active"` in `registries/refusals.toml`, added verbatim to plan §8.4 with
+  the §30.1 exceptions (`504 → 7`, `506 → 5`), and regenerated into `crates/fmine-evidence/src/refusal_catalog.rs`
+  via `xtask gen-refusals` (`34/34` active, `0` warnings).

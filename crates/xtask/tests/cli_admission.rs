@@ -339,9 +339,7 @@ mod tests {
         assert!(rob.contains("\"FMT-ENV-1\""));
         assert!(rob.contains("\"issuers\":[\"barrick\"]"), "{rob}");
         assert!(rob.contains("{\"code\":\"FMINE-REF-502\",\"exit_code\":6,\"status\":\"active\","));
-        assert!(
-            rob.contains("{\"code\":\"FMINE-REF-506\",\"exit_code\":5,\"status\":\"proposed\",")
-        );
+        assert!(rob.contains("{\"code\":\"FMINE-REF-506\",\"exit_code\":5,\"status\":\"active\","));
         assert_eq!(
             rob.matches("{\"code\":\"FMINE-REF-").count(),
             CATALOG.len(),

@@ -819,7 +819,7 @@ mod tests {
         }
         for c in &bom.components {
             let expected_license = match &c.origin {
-                Origin::Path(_) => "MIT",
+                Origin::Path(_) => "LicenseRef-MIT-OpenAI-Anthropic-Rider",
                 Origin::CratesIo { .. } => pinned_registry
                     .get(c.name.as_str())
                     .map(|&(_, lic)| lic)

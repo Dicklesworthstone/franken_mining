@@ -1,0 +1,99 @@
+# Frozen public-lane forecast manifest (FM-2027Q1-gold-production-v1; model: shrunk-quarterly-ratio-empirical-v1).
+# Receipt digest: 299643f7205bbc194b6be94dffe438b4cba7b9178dc7691037934ac2ff197f86
+# Deterministic exact rational site-shrunk empirical two-quarter ratio model (bd-ichd) over 11 original Mine Stats workbooks (2024Q1-2026Q3); multiplicative scaling distinct from run_rate_persistence.
+# Issued under repository owner authorization 2026-12-08T15:39:27-05:00 (AGENTS.md Rule 0).
+record_id = "FM-2027Q1-gold-production-v1"
+author_role = "public-lane-author"
+information_cutoff_utc = "2026-11-29T00:00:00Z"
+label = "forecast"
+contact = "pre-contact"
+attestation = "No non-public issuer information was used to make these forecasts."
+rules_sha256 = "bdd7a368f52912a11708c5e03e00aa4d3008437864bd662f6364d376317dec94"
+
+[[input]]
+doc_id = "Barrick_Q1_2024_Mine_Stats.xlsx"
+url = "https://s25.q4cdn.com/322814910/files/doc_financial/quarterly_results/2024/q1/Barrick_Q1_2024_Mine_Stats.xlsx"
+publication_date = "2024-05-01"
+retrieved_utc = "2026-10-29T03:36:24Z"
+bytes = 43668
+sha256 = "e2e1243ec0549f4c487c773869876e2acade401a0b6cd1141adf4b9296aec840"
+
+[[input]]
+doc_id = "Barrick_Q2_2024_Mine_Stats.xlsx"
+url = "https://s25.q4cdn.com/322814910/files/doc_financial/quarterly_results/2024/q2/Barrick_Q2_2024_Mine_Stats.xlsx"
+publication_date = "2024-08-12"
+retrieved_utc = "2026-10-29T03:36:24Z"
+bytes = 109832
+sha256 = "1a73d6d7d4658f923757e873eec147ccc74aa8aada6a439f3c98da8540ff68d5"
+
+[[input]]
+doc_id = "Barrick_Q3_2024_Mine_Stats.xlsx"
+url = "https://s25.q4cdn.com/322814910/files/doc_financial/quarterly_results/2024/q3/Barrick_Q3_2024_Mine_Stats.xlsx"
+publication_date = "2024-11-07"
+retrieved_utc = "2026-10-29T03:36:24Z"
+bytes = 110573
+sha256 = "d8786ce96f7129bf4cc240e01d2fe7840bfde0df4082517975578e69d73ead3b"
+
+[[input]]
+doc_id = "Barrick_Q4_2024_Mine_Stats.xlsx"
+url = "https://s25.q4cdn.com/322814910/files/doc_financial/quarterly_results/2024/q4/Barrick_Q4_2024_Mine_Stats.xlsx"
+publication_date = "2025-02-12"
+retrieved_utc = "2026-10-29T03:36:24Z"
+bytes = 110614
+sha256 = "f5e7db7c4657927f96e8684b40f9b50c0061fa2e0c22912aa480babdb49ef4cd"
+
+[[input]]
+doc_id = "Barrick_Q1_2025_Mine_Stats.xlsx"
+url = "https://s25.q4cdn.com/322814910/files/doc_financial/quarterly_results/2025/01/Barrick_Q1_2025_Mine_Stats.xlsx"
+publication_date = "2025-05-07"
+retrieved_utc = "2026-10-29T03:36:24Z"
+bytes = 45695
+sha256 = "ec5158f8b4624643ee83d0099e4f3354dc550729ebb443a2dbfacfc29315998b"
+
+[[input]]
+doc_id = "Barrick_Q2_2025_Mine_Stats.xlsx"
+url = "https://s25.q4cdn.com/322814910/files/doc_financial/quarterly_results/2025/q2/Barrick_Q2_2025_Mine_Stats.xlsx"
+publication_date = "2025-08-11"
+retrieved_utc = "2026-10-29T03:36:24Z"
+bytes = 107135
+sha256 = "599864f9958b5a109530c321e9481fa7d59c53ed2c730be96f51035390a2d822"
+
+[[input]]
+doc_id = "Barrick_Q3_2025_Mine_Stats.xlsx"
+url = "https://s25.q4cdn.com/322814910/files/doc_financial/quarterly_results/2025/q3/Barrick_Q3_2025_Mine_Stats.xlsx"
+publication_date = "2025-11-10"
+retrieved_utc = "2026-10-29T03:36:24Z"
+bytes = 108497
+sha256 = "b55b857766195fe90464cf813e7a71a5112439d606a6fc96ec3b6c5f01b58715"
+
+[[input]]
+doc_id = "Barrick_Q4_2025_Mine_Stats.xlsx"
+url = "https://s25.q4cdn.com/322814910/files/doc_financial/quarterly_results/2025/q4/Barrick_Q4_2025_Mine_Stats.xlsx"
+publication_date = "2026-02-05"
+retrieved_utc = "2026-10-29T03:36:24Z"
+bytes = 117396
+sha256 = "94f6692acfa5f133b97ae028f172cc9c5e7527945788da7bd9a06ffd11c7eec4"
+
+[[input]]
+doc_id = "Barrick_Q1_2026_Mine_Stats.xlsx"
+url = "https://s25.q4cdn.com/322814910/files/doc_financial/quarterly_results/2026/q1/Barrick_Q1_2026_Mine_Stats.xlsx"
+publication_date = "2026-05-11"
+retrieved_utc = "2026-10-29T03:36:24Z"
+bytes = 55644
+sha256 = "ddef08dd544f0df511fc30f53c1dd889bb6878257d394b8baad7ac3dbfa8c5d2"
+
+[[input]]
+doc_id = "Barrick_Q2_2026_Mine_Stats.xlsx"
+url = "https://s25.q4cdn.com/322814910/files/doc_financial/quarterly_results/2026/q2/Barrick_Q2_2026_Mine_Stats.xlsx"
+publication_date = "2026-08-10"
+retrieved_utc = "2026-10-29T03:36:24Z"
+bytes = 131296
+sha256 = "cf0d3f4fea9c96f967c138d0aca549f4ff4f4a233bd2c5946c4035bf96c3df8e"
+
+[[input]]
+doc_id = "Barrick_Q3_2026_Mine_Stats.xlsx"
+url = "https://s25.q4cdn.com/322814910/files/doc_financial/quarterly_results/2026/q3/Barrick_Q3_2026_Mine_Stats.xlsx"
+publication_date = "2026-11-09"
+retrieved_utc = "2026-11-10T04:42:41Z"
+bytes = 117080
+sha256 = "0de125d64fb11c7f29b345336c10c16194597ec2b0d7056061f1eeb0e88caaac"

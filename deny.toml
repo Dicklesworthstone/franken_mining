@@ -24,57 +24,189 @@ version = 2
 # Never add LicenseRef-MIT-OpenAI-Anthropic-Rider here: rider crates are admitted only by name, below.
 allow = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Unicode-3.0", "Zlib"]
 
-# The workspace declares license = "MIT" (Cargo.toml [workspace.package]), but LICENSE reads "MIT License (with
-# OpenAI/Anthropic Rider)" (E681). The field is the owner's to change; until then these exceptions are unused.
-# Each is pending the RISK-17 owner/counsel decision.
+# Workspace crates declare license = "LicenseRef-MIT-OpenAI-Anthropic-Rider" in Cargo.toml [workspace.package],
+# matching LICENSE ("MIT License (with OpenAI/Anthropic Rider)", E681) per decision:RISK-17
+# (docs/delivery/DECISION-bd-ztci-risk-17-license.md). Admitted explicitly by crate name below.
+[[licenses.exceptions]]
+name = "fmine-acctpack"
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
 [[licenses.exceptions]]
 name = "fmine-array"
-allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # pending RISK-17 owner/counsel decision
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
+[[licenses.exceptions]]
+name = "fmine-authz"
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
+[[licenses.exceptions]]
+name = "fmine-belief"
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
+[[licenses.exceptions]]
+name = "fmine-blast"
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
 [[licenses.exceptions]]
 name = "fmine-calib"
-allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # pending RISK-17 owner/counsel decision
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
+[[licenses.exceptions]]
+name = "fmine-capital"
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
 [[licenses.exceptions]]
 name = "fmine-claim"
-allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # pending RISK-17 owner/counsel decision
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
 [[licenses.exceptions]]
 name = "fmine-cli"
-allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # pending RISK-17 owner/counsel decision
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
 [[licenses.exceptions]]
 name = "fmine-core"
-allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # pending RISK-17 owner/counsel decision
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
 [[licenses.exceptions]]
 name = "fmine-crs"
-allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # pending RISK-17 owner/counsel decision
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
 [[licenses.exceptions]]
 name = "fmine-decide"
-allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # pending RISK-17 owner/counsel decision
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
+[[licenses.exceptions]]
+name = "fmine-derive"
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
+[[licenses.exceptions]]
+name = "fmine-drill"
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
+[[licenses.exceptions]]
+name = "fmine-econ"
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
+[[licenses.exceptions]]
+name = "fmine-estimate"
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
 [[licenses.exceptions]]
 name = "fmine-evidence"
-allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # pending RISK-17 owner/counsel decision
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
+[[licenses.exceptions]]
+name = "fmine-explore"
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
+[[licenses.exceptions]]
+name = "fmine-fa-bridge"
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
+[[licenses.exceptions]]
+name = "fmine-flow"
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
+[[licenses.exceptions]]
+name = "fmine-gen"
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
+[[licenses.exceptions]]
+name = "fmine-geom"
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
+[[licenses.exceptions]]
+name = "fmine-geostat"
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
+[[licenses.exceptions]]
+name = "fmine-geotech"
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
+[[licenses.exceptions]]
+name = "fmine-infer"
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
 [[licenses.exceptions]]
 name = "fmine-io"
-allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # pending RISK-17 owner/counsel decision
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
+[[licenses.exceptions]]
+name = "fmine-lab"
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
+[[licenses.exceptions]]
+name = "fmine-ledger"
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
+[[licenses.exceptions]]
+name = "fmine-lp"
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
+[[licenses.exceptions]]
+name = "fmine-materials"
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
+[[licenses.exceptions]]
+name = "fmine-mcp"
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
+[[licenses.exceptions]]
+name = "fmine-metalacct"
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
 [[licenses.exceptions]]
 name = "fmine-metrics"
-allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # pending RISK-17 owner/counsel decision
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
 [[licenses.exceptions]]
 name = "fmine-numerics"
-allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # pending RISK-17 owner/counsel decision
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
+[[licenses.exceptions]]
+name = "fmine-object"
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
+[[licenses.exceptions]]
+name = "fmine-ops"
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
+[[licenses.exceptions]]
+name = "fmine-optimize"
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
+[[licenses.exceptions]]
+name = "fmine-oracles"
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
+[[licenses.exceptions]]
+name = "fmine-plan"
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
+[[licenses.exceptions]]
+name = "fmine-plant"
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
+[[licenses.exceptions]]
+name = "fmine-projection"
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
+[[licenses.exceptions]]
+name = "fmine-prospect"
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
 [[licenses.exceptions]]
 name = "fmine-public"
-allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # pending RISK-17 owner/counsel decision
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
+[[licenses.exceptions]]
+name = "fmine-qaqc"
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
+[[licenses.exceptions]]
+name = "fmine-recon"
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
 [[licenses.exceptions]]
 name = "fmine-registry"
-allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # pending RISK-17 owner/counsel decision
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
+[[licenses.exceptions]]
+name = "fmine-report"
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
+[[licenses.exceptions]]
+name = "fmine-reserves"
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
+[[licenses.exceptions]]
+name = "fmine-runtime"
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
+[[licenses.exceptions]]
+name = "fmine-service"
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
+[[licenses.exceptions]]
+name = "fmine-sync"
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
+[[licenses.exceptions]]
+name = "fmine-tailings"
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
+[[licenses.exceptions]]
+name = "fmine-telemetry"
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
 [[licenses.exceptions]]
 name = "fmine-time"
-allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # pending RISK-17 owner/counsel decision
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
+[[licenses.exceptions]]
+name = "fmine-tui"
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
 [[licenses.exceptions]]
 name = "fmine-units"
-allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # pending RISK-17 owner/counsel decision
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
+[[licenses.exceptions]]
+name = "fmine-verify"
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
+[[licenses.exceptions]]
+name = "fmine-view"
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
+[[licenses.exceptions]]
+name = "fmine-workforce"
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
 [[licenses.exceptions]]
 name = "xtask"
-allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # pending RISK-17 owner/counsel decision
+allow = ["LicenseRef-MIT-OpenAI-Anthropic-Rider"] # decision:RISK-17
 
 # Suite crates in the graph since fsqlite entered fmine-projection (BD-121): asupersync and the three crates of
 # its workspace declare the rider licence, so they are admitted by name.

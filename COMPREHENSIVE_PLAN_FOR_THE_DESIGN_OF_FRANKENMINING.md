@@ -762,11 +762,11 @@ Refusals are typed values, not errors. They render as plain sentences with a `fi
 
 | Code family | Example |
 |---|---|
-| `FMINE-REF-1xx` domain-law refusals | 101 conservation; 102 support mismatch; 103 non-additive average; 104 non-identifiable attribution; 105 basis mismatch (wet/dry, metal stage); 106 unregistered or incompatible CRS; 107 undeclared unit, basis or time zone on import (§25); 108 assay-availability lookahead (`AssayLagLookahead`; §6.3, G-TIME-2) |
-| `FMINE-REF-2xx` evidence refusals | 201 no claim in domain; 202 not observable; 203 outside AOA; 204 unbudgeted unknowns; 205 calibration required for decision-grade use |
+| `FMINE-REF-1xx` domain-law refusals | 101 conservation; 102 support mismatch; 103 non-additive average; 104 non-identifiable attribution; 105 basis mismatch (wet/dry, metal stage); 106 unregistered or incompatible CRS; 107 undeclared unit, basis or time zone on import (§25); 108 assay-availability lookahead (`AssayLagLookahead`; §6.3, G-TIME-2); 109 value outside its physical domain; 110 an ancestor was unavailable or unrecorded at the decision cut, or its temporal provenance cannot be verified |
+| `FMINE-REF-2xx` evidence refusals | 201 no claim in domain; 202 not observable; 203 outside AOA; 204 unbudgeted unknowns; 205 calibration required for decision-grade use; 206 forecast registered after its freeze or resolution; 207 numerical certificate failed (non-SPD, solver residual); 208 source cell unusable (formula error or text where a number is required) |
 | `FMINE-REF-3xx` authorization refusals | 301 MNPI wall; 302 venture wall; 303 residency; 304 missing human authority token |
 | `FMINE-REF-4xx` safety-semantic refusals | 401 unknown reactive ground → no ANFO plan; 402 unknown PAG → no NAF dump plan; 403 unknown moisture vs TML → no shipment release; 404 stale TSF instrumentation → no "within TARP" statement |
-| `FMINE-REF-5xx` integration & sequencing refusals | 501 FA refusal relayed (`FA-REF-nnn`); 502 stale anchor; 503 sibling capability unavailable, fallback engaged; 504 adjacent paste/cemented backfill uncured or strength-degraded (`FillStrength(t) < UCS_design`) → no secondary stope blast plan (§16.3) |
+| `FMINE-REF-5xx` integration & sequencing refusals | 501 FA refusal relayed (`FA-REF-nnn`); 502 stale anchor; 503 sibling capability unavailable, fallback engaged; 504 adjacent paste/cemented backfill uncured or strength-degraded (`FillStrength(t) < UCS_design`) → no secondary stope blast plan (§16.3); 505 artifact digest or signature mismatch; 506 registered input missing or unreadable; 507 frozen record mutation attempted; 508 output contains an uncited number or an invalid numeric citation |
 
 ## 9. Known knowns, known unknowns, unknown unknowns
 
@@ -6775,7 +6775,9 @@ world.**
 
 **Refusal family → exit code (R7-C092, R7-C100).** 1xx domain law → 3; 2xx evidence (insufficient, conflicted, stale,
 uncalibrated) → 3; 3xx authorization and walls → 7; 4xx safety-semantic → 7; 5xx anchor and artifact integrity →
-8 for a digest or signature mismatch and 6 for a stale anchor. Usage errors (unknown issuer, malformed id) are exit
+8 for a digest or signature mismatch and 6 for a stale anchor or frozen-record conflict (approved exceptions per
+`decision:ADR-REFUSALS-01`: `504` uncured backfill exits 7 as a safety refusal; `506` missing or unreadable
+registered input exits 5 as foundation I/O). Usage errors (unknown issuer, malformed id) are exit
 2 with no refusal code. A missing or unreadable registered input is a typed refusal that names the file, never a
 digest-mismatch code. `registries/refusals.toml` is the single source: the compiled catalogue is generated from it,
 and a CI check compares code, meaning and exit code in both directions with §8.4, §25.6 and §31.3.
@@ -7458,7 +7460,7 @@ visible by about month 6 and a countermeasure already designed into this plan.
 | RISK-14 | OEM export lock-in (F14) | Medium | Snapshot importers; data-ownership clauses | Sponsor |
 | RISK-15 | Procurement (F15) | Medium | Delivery partner; escrow | Owner |
 | RISK-16 | Scale (F16) | Deferred | Benchmarks; regeneration | Owner |
-| RISK-17 | **Licence rider** (MIT + OpenAI/Anthropic) on lifted code, the substrate and FrankenMining's own `LICENSE` (E681) in a client-facing product. The rider reaches anyone acting on behalf of, for the benefit of or under the direction of OpenAI or Anthropic, and bars making the software available to or for them, so the decision also covers agents hosted by those parties reading through `fmine-mcp` or the CLI (§30.4) | OPEN | Owner and counsel decision before M2, and before the M2 agent slice opens | Owner + counsel |
+| RISK-17 | **Licence rider** (MIT + OpenAI/Anthropic) on lifted code, the substrate and FrankenMining's own `LICENSE` (E681) in a client-facing product. The rider reaches anyone acting on behalf of, for the benefit of or under the direction of OpenAI or Anthropic, and bars making the software available to or for them, so the decision also covers agents hosted by those parties reading through `fmine-mcp` or the CLI (§30.4) | Accepted (owner, `2026-12-08`, `decision:RISK-17`) | Rider retained and `Cargo.toml` aligned to `LicenseRef-MIT-OpenAI-Anthropic-Rider` (`docs/delivery/DECISION-bd-ztci-risk-17-license.md`); optional external counsel review only if needed before third-party commercial distribution | Owner |
 | RISK-18 | asupersync 0.5.0 security and durability defects (B4 S3) | High | §31.4 mitigations; GATE-PIN-06 | Owner |
 | RISK-19 | Human review is the FA posting bottleneck (GB-28) | Medium | Monthly trunk; delegated reviewer ask (OPEN-BULL-3) | Controller |
 | RISK-20 | Name collisions (`fm`, `fmd`, `fm-*`) | Medium | `fmine-` prefix (OPEN-B4-09) | Owner |
@@ -7494,7 +7496,7 @@ records that the default, not a decision, is governing. Nothing is decided by si
 | OPEN | Question | Owner | Deadline | Default until decided |
 |---|---|---|---|---|
 | OPEN-B4-09 | Crate and binary naming: closed 2026-10-29, `fmine` (no crates.io collision, E651; `fm` collisions stay in RISK-20) | Owner | Commit 1 | `fmine` |
-| RISK-17 / OPEN-STRATA-6 | Is the MIT + OpenAI/Anthropic rider acceptable for lifted code in a client-facing product? | Owner + counsel | Before M2 | Lift only into internal builds; no client distribution |
+| RISK-17 / OPEN-STRATA-6 | Is the MIT + OpenAI/Anthropic rider acceptable for lifted code in a client-facing product? Closed 2026-12-08 by owner (`decision:RISK-17`, `docs/delivery/DECISION-bd-ztci-risk-17-license.md`): rider retained and `Cargo.toml` aligned to `LicenseRef-MIT-OpenAI-Anthropic-Rider` | Owner | Before M2 | Rider retained (`deny.toml` per-crate allowlist) |
 | OPEN-B4-01 | Residency statutes: narrowed by W3 (72 rows, 12 countries); counsel confirms the eight W3 §7 clauses | Counsel | Before any regional node | W3 rows as registered; `in_country_only` for every unknown pair |
 | OPEN-B4-02 | asupersync 0.6 bump: unreleased (crates.io max 0.5.0; E653–E655); coordinated by the suite maintainer once 0.6.x publishes and fgdb, FA and fastmcp move | Suite maintainer | GATE-PIN-06 | Stay on `=0.5.0` with §31.4 mitigations |
 | B5 p | Site data by month 7 | Sponsor | Month 4 | Not assumed (W4, E599); M2′ is fully planned, resourced from M1 |

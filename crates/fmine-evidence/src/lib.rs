@@ -202,11 +202,11 @@ mod tests {
         );
         assert_eq!(
             s(RefusalCode::InputMissingOrUnreadable506),
-            ("FMINE-REF-506", 5, RefusalStatus::Proposed)
+            ("FMINE-REF-506", 5, RefusalStatus::Active)
         );
         assert_eq!(
             s(RefusalCode::DigestMismatch505),
-            ("FMINE-REF-505", 8, RefusalStatus::Proposed)
+            ("FMINE-REF-505", 8, RefusalStatus::Active)
         );
         assert!(
             !RefusalCode::BasisMismatch105

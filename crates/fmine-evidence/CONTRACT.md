@@ -60,7 +60,7 @@ None is a Claim.
 - **Every refusal carries a catalogue row.**
   - `test_catalog_is_the_enum_in_order_and_refusals_carry_its_rows`: the catalogue equals the enum in order, every code parses back, an unregistered spelling parses to `None`, and `Refusal::new` copies its row's code, exit and fix.
   - `Refusal` is `#[non_exhaustive]`, so outside the crate it is built only through `Refusal::new`. The two `compile_fail` doctests on `Refusal` (`src/lib.rs`) show that a string code and a struct literal do not compile.
-  - `test_plan_meanings_on_known_codes` spot-checks the number, exit and status of four codes: 401 and 104 (active), 505 and 506 (proposed). It also checks that 105's fix does not say "clamp".
+  - `test_plan_meanings_on_known_codes` spot-checks the number, exit and status of four codes: 401, 104, 505 and 506 (all active per `decision:ADR-REFUSALS-01`). It also checks that 105's fix does not say "clamp".
 
 ## 5. Refusals
 This crate defines the refusal codes. `validate_color_payload` identifies malformed identities, intervals,
@@ -68,9 +68,7 @@ regimes and dispersions. `compose` demotes malformed inputs to Estimated with in
 `project_color` returns `None` for an assertion or a malformed basis that would supply the projected
 colour. `fmine_claim::Claim::color` reports either case as `FMINE-REF-205`.
 
-The catalogue has 33 codes:
-- 25 `active`, the codes plan §8.4 lists;
-- 8 `proposed`, awaiting the owner's plan amendment (`docs/adr/ADR-REFUSALS-01.md`): 109, 110, 206, 207, 208, 505, 506 and 507.
+The catalogue has 34 `active` codes listed in plan §8.4 (the original 25 plus 109, 110, 206, 207, 208, 505, 506, 507 and 508 accepted by `decision:ADR-REFUSALS-01` in `docs/adr/ADR-REFUSALS-01.md`).
 
 Exit codes follow §30.1's family rule, which `xtask check-refusals` checks. 1xx and 2xx exit 3, 3xx and 4xx exit 7, and 5xx exit 8 or 6. The 6s are 502 (stale anchor) and 507 (frozen-record mutation). The listed exceptions are 504 (exit 7) and 506 (exit 5).
 

@@ -69,7 +69,7 @@ edition = "2024"
 # The only compiler ever used or tested: rust-toolchain.toml's nightly-2026-08-31 is rustc 1.100 (bd-l736;
 # franken_surveillance_system declares the same). Clippy reads it as the MSRV for its version-gated lints.
 rust-version = "1.100"
-license = "MIT"
+license = "LicenseRef-MIT-OpenAI-Anthropic-Rider"
 authors = ["Jeffrey Emanuel", "FrankenMining Contributors"]
 repository = "https://github.com/Dicklesworthstone/franken_mining"
 homepage = "https://github.com/Dicklesworthstone/franken_mining"
