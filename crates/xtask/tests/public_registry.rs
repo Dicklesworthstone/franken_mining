@@ -217,3 +217,191 @@ fn altered_registered_file_is_refused_with_both_digests() {
         );
     }
 }
+
+#[test]
+fn sources_enrichment_sidecar_merges_typed_and_forward_compat_extensions() {
+    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..");
+    let core_text = fs::read_to_string(registry_path(&repo, "barrick")).expect("read barrick.toml");
+    let baseline = fmine_registry::sources::load_sources_registry(&registry_path(&repo, "barrick"))
+        .expect("baseline barrick registry");
+    assert!(baseline.enrichment.is_none(), "no sidecar in repo baseline");
+
+    let linked = baseline
+        .sources
+        .iter()
+        .find(|s| {
+            s.filed_reconciliation
+                .as_ref()
+                .and_then(|f| f.operating_ownership_pdf_sha256.as_ref())
+                .is_some()
+        })
+        .expect("barrick has operating_ownership_pdf_sha256");
+    let op_pdf = linked
+        .filed_reconciliation
+        .as_ref()
+        .and_then(|f| f.operating_ownership_pdf_sha256.clone())
+        .expect("op pdf digest");
+
+    // Simulate a frozen blind-intake barrick.toml with the enrichment field stripped into barrick.enrich.toml.
+    let needle = format!("operating_ownership_pdf_sha256 = \"{op_pdf}\"\n");
+    let stripped = core_text.replacen(&needle, "", 1);
+    assert_ne!(stripped, core_text);
+
+    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("enrich-sidecar-ok");
+    let reg = registry_path(&root, "barrick");
+    fs::create_dir_all(reg.parent().expect("registry dir")).expect("mkdir");
+    fs::write(&reg, &stripped).expect("write stripped barrick.toml");
+    let sidecar = fmine_registry::sources::enrichment_path(&reg);
+    let sidecar_text = format!(
+        "schema = \"{}\"\nissuer = \"barrick\"\next_batch = \"2026Q4-rehearsal\"\n\n\
+         [[source_enrichment]]\nfile = \"{}\"\nsha256 = \"{}\"\n\
+         operating_ownership_pdf_sha256 = \"{}\"\n\
+         ext_note = \"forward-compatible enrichment\"\next_rev = 2\n\n\
+         [[ext_future_audit]]\nkey = \"opaque\"\n",
+        fmine_registry::sources::SOURCES_ENRICH_SCHEMA,
+        linked.file,
+        linked.sha256,
+        op_pdf
+    );
+    fs::write(&sidecar, &sidecar_text).expect("write sidecar");
+
+    assert_eq!(
+        fmine_public::sources::registered_issuers(&root),
+        vec!["barrick".to_string()],
+        "sidecar file must never register as a second issuer"
+    );
+    let loaded = fmine_registry::sources::load_sources_registry(&reg).expect("load with sidecar");
+    let merged_src = loaded
+        .sources
+        .iter()
+        .find(|s| s.file == linked.file)
+        .expect("merged source");
+    assert_eq!(
+        merged_src
+            .filed_reconciliation
+            .as_ref()
+            .and_then(|f| f.operating_ownership_pdf_sha256.as_deref()),
+        Some(op_pdf.as_str())
+    );
+    let enrich = loaded.enrichment.as_ref().expect("enrichment attached");
+    assert_eq!(
+        enrich.sha256,
+        fmine_core::hash::sha256(sidecar_text.as_bytes()).to_hex()
+    );
+    assert_eq!(
+        enrich.source_extensions[&linked.file]["ext_note"],
+        "forward-compatible enrichment"
+    );
+    assert_eq!(enrich.source_extensions[&linked.file]["ext_rev"], "2");
+    assert_eq!(
+        enrich.extension_tables,
+        vec!["ext_future_audit".to_string()]
+    );
+    // Public profile loader must also admit the enriched registry cleanly.
+    let profile = load_issuer_profile(&root, "barrick").expect("profile with sidecar");
+    assert_eq!(profile.sources.len(), baseline.sources.len());
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn sources_enrichment_sidecar_refuses_typos_mismatched_sha_and_core_conflicts() {
+    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..");
+    let core_text = fs::read_to_string(registry_path(&repo, "barrick")).expect("read barrick.toml");
+    let baseline = fmine_registry::sources::parse_sources_registry(&core_text).expect("parse core");
+    let first = &baseline.sources[0];
+
+    // Core [[source]] still refuses unknown keys, even ext_-prefixed ones.
+    let bad_core = core_text.replacen(
+        &format!("file = \"{}\"\n", first.file),
+        &format!("file = \"{}\"\next_leak = \"nope\"\n", first.file),
+        1,
+    );
+    assert!(
+        fmine_registry::sources::parse_sources_registry(&bad_core).is_err(),
+        "core [[source]] must remain strictly fail-closed"
+    );
+
+    let cases: [(&str, String, &str); 5] = [
+        (
+            "non-ext key typo",
+            format!(
+                "schema = \"fmine.sources.enrich.v1\"\nissuer = \"barrick\"\n\n\
+                 [[source_enrichment]]\nfile = \"{}\"\nsha256 = \"{}\"\ntypo = \"x\"\n",
+                first.file, first.sha256
+            ),
+            "unknown key",
+        ),
+        (
+            "non-ext table typo",
+            "schema = \"fmine.sources.enrich.v1\"\nissuer = \"barrick\"\n\n\
+             [[future_table]]\nk = \"v\"\n"
+                .to_string(),
+            "unknown enrichment table",
+        ),
+        (
+            "mismatched sha256",
+            format!(
+                "schema = \"fmine.sources.enrich.v1\"\nissuer = \"barrick\"\n\n\
+                 [[source_enrichment]]\nfile = \"{}\"\nsha256 = \"{}\"\n",
+                first.file,
+                "0".repeat(64)
+            ),
+            "does not match core source",
+        ),
+        (
+            "unregistered results_release pdf",
+            format!(
+                "schema = \"fmine.sources.enrich.v1\"\nissuer = \"barrick\"\n\n\
+                 [[source_enrichment]]\nfile = \"{}\"\nsha256 = \"{}\"\n\
+                 operating_ownership_pdf_sha256 = \"{}\"\n",
+                first.file,
+                first.sha256,
+                "f".repeat(64)
+            ),
+            "results_release",
+        ),
+        (
+            "wrong issuer",
+            "schema = \"fmine.sources.enrich.v1\"\nissuer = \"other\"\n".to_string(),
+            "does not match",
+        ),
+    ];
+    for (label, text, needle) in cases {
+        let mut reg = baseline.clone();
+        let err =
+            fmine_registry::sources::apply_sources_enrichment(&mut reg, &text).expect_err(label);
+        assert!(
+            err.reason.contains(needle),
+            "{label}: expected {needle:?} in {:?}",
+            err.reason
+        );
+    }
+
+    // Core conflict on operating_ownership_pdf_sha256 refuses.
+    let linked = baseline
+        .sources
+        .iter()
+        .find(|s| {
+            s.filed_reconciliation
+                .as_ref()
+                .and_then(|f| f.operating_ownership_pdf_sha256.as_ref())
+                .is_some()
+        })
+        .expect("linked source");
+    let conflict = format!(
+        "schema = \"fmine.sources.enrich.v1\"\nissuer = \"barrick\"\n\n\
+         [[source_enrichment]]\nfile = \"{}\"\nsha256 = \"{}\"\n\
+         operating_ownership_pdf_sha256 = \"{}\"\n",
+        linked.file,
+        linked.sha256,
+        "b".repeat(64)
+    );
+    let mut reg = baseline.clone();
+    let err = fmine_registry::sources::apply_sources_enrichment(&mut reg, &conflict)
+        .expect_err("conflict must refuse");
+    assert!(err.reason.contains("conflicts with core source"), "{err}");
+}

@@ -235,6 +235,16 @@ then carries a reconciling report's HTTPS PDF URL, SHA-256 and positive one-base
 SEC accession is checked for its hyphenated numeric format. Without the policy, references remain
 optional and any supplied reference must be complete. Registry checks make no network calls.
 
+DESIGN (NB-2, `bd-4w06`). `load_sources_registry` supports an optional sibling sidecar file
+`<issuer>.enrich.toml` (`schema = "fmine.sources.enrich.v1"`, `SOURCES_ENRICH_SCHEMA`). When absent,
+`SourcesRegistry::enrichment` is `None` and core registry semantics are unchanged. When present (regular
+file `<= 4 MiB`), each `[[source_enrichment]]` row binds by `(file, sha256)` to an existing core
+`[[source]]` row, merges optional typed enrichment fields (starting with `operating_ownership_pdf_sha256`,
+checked against registered `results_release` PDFs and conflicting core declarations), and preserves
+forward-compatible `ext_*` fields and `[[ext_*]]` tables without relaxing strict fail-closed rejection
+of unknown core keys or non-`ext_` sidecar keys. The sidecar's SHA-256 is recorded in
+`SourcesEnrichment::sha256`.
+
 ## 5. Refusals
 - `RegistryError::MissingEntry`, `RegistryError::CatalogMismatch`, `RegistryError::Io`. Missing or out-of-sync registry entries fail closed with `RegistryError`.
 
@@ -258,7 +268,7 @@ Read-only TOML subset validation for the workspace registries; never mutates reg
 - `RegistryCatalog::load_from_root`, `RegistryError`
 - `calendars::{load_site_calendars, parse_site_calendars, SiteCalendars}`
 - `metrics::{MetricRegistry, ReserveMetal, ReserveReplacementRule}`
-- `sources::{SourcesRegistry, HtmlSourceRow}`
+- `sources::{SourcesRegistry, SourcesEnrichment, HtmlSourceRow, SOURCES_ENRICH_SCHEMA, apply_sources_enrichment, enrichment_path}`
 - `reserve_replacement::{parse_replacement_registry, ReplacementRegistry}`
 - `table_identities::{parse_table_identities, load_table_identities, TableIdentityRegistry, TableIdentity, Term, Replacement, CostRate, IdentityKind, TermRole}`
 - `transcriptions` and `toml_subset` parsers.

@@ -13,9 +13,13 @@ use std::path::Path;
 use crate::toml_subset::{SubsetError, TomlDoc, TomlField, TomlRow, TomlValue, parse_subset};
 
 mod availability;
+mod enrich;
 pub use availability::{
     PublicationCut, RegisteredSource, SourceAvailability, SourceKind, available_date, day_end,
     publication_cut, publication_date, retrieval_upper, source_publication_cut,
+};
+pub use enrich::{
+    SOURCES_ENRICH_SCHEMA, SourcesEnrichment, apply_sources_enrichment, enrichment_path,
 };
 
 /// Schema id a sources registry must declare.
@@ -373,6 +377,8 @@ pub struct SourcesRegistry {
     /// Explicit issuer disclosures and their exact scopes, in registry order. Empty for older registries.
     pub restatement_notes: Vec<RestatementNoteRow>,
     pub restatement_scopes: Vec<RestatementScopeRow>,
+    /// Optional digest-bound enrichment sidecar (`<issuer>.enrich.toml`, `bd-4w06`). `None` when absent.
+    pub enrichment: Option<SourcesEnrichment>,
 }
 
 impl SourcesRegistry {
@@ -1810,6 +1816,7 @@ pub fn parse_sources_registry(text: &str) -> Result<SourcesRegistry, SourcesErro
         html_sources,
         restatement_notes,
         restatement_scopes,
+        enrichment: None,
     })
 }
 
@@ -1819,7 +1826,7 @@ pub fn load_sources_registry(path: &Path) -> Result<SourcesRegistry, SourcesErro
         line: 0,
         reason: format!("cannot read {}: {e}", path.display()),
     })?;
-    let reg = parse_sources_registry(&text)?;
+    let mut reg = parse_sources_registry(&text)?;
     let stem = path
         .file_stem()
         .and_then(|s| s.to_str())
@@ -1833,6 +1840,7 @@ pub fn load_sources_registry(path: &Path) -> Result<SourcesRegistry, SourcesErro
             ),
         );
     }
+    enrich::load_optional_enrichment(path, &mut reg)?;
     Ok(reg)
 }
 
