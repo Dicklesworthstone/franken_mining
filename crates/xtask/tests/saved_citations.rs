@@ -1320,13 +1320,58 @@ fn hidden_exceptions_waterfall_rules_and_keyed_ordinals_authenticate_and_reject_
         r#"{{"v":0,"rule":"waterfall.closure","rules_version":"m0-tcc-waterfall/1","in":["{BOOK}:Q1 2030!C8"]}}"#
     );
     let valid = format!(
-        r#"{{"sources":[{source}],"cells":[{keyed_cell}],"disclosures":[{disclosure_scope}],"bars":[{bar}],"closure":{tcc_closure}}}"#
+        r#"{{"sources":[{source}],"cells":[{keyed_cell}],"disclosures":[{disclosure_scope}],"waterfall":{{"pairs":[{{"kind":"lmdi","scope":"gold_site","bars":[{bar}]}}],"counts":{{"pairs":1,"lmdi":1,"additive_fallback":0,"refused":0,"gold_site_pairs":1,"copper_site_pairs":0,"region_pairs":0,"company_pairs":0,"bars":1,"sign_not_determined":0}}}},"published_cutoffs":{{"cases":2,"reproduced":1,"within_input_rounding":1,"conflict":0,"rows":[{{"state":"reproduced"}},{{"state":"within_input_rounding"}}]}},"cross_vintage_ledger":{{"aisc":{{"comparisons":3,"instances":2,"excluded":1,"ii_stated":1,"ii_reconstructed":0,"by_state":{{"i":1,"ii":1,"iii":0,"iv":0,"v":0}},"entries":[{{"state":"i"}},{{"state":"ii","explanation":"stated"}},{{"state":null}}]}}}},"closure":{tcc_closure}}}"#
     );
     assert_eq!(run(&root, &valid, STRUCTURE).exit_code, 0, "{valid}");
     assert_eq!(run(&root, &valid, ISSUER).exit_code, 0, "{valid}");
 
     // Negative controls: every admission rule remains fail-closed.
     for (label, args, doc, expected_kind) in [
+        (
+            "tampered cross_vintage excluded count",
+            STRUCTURE,
+            valid.replace(r#""excluded":1"#, r#""excluded":2"#),
+            "count_mismatch",
+        ),
+        (
+            "tampered cross_vintage by_state count",
+            STRUCTURE,
+            valid.replace(r#""by_state":{"i":1,"#, r#""by_state":{"i":0,"#),
+            "count_mismatch",
+        ),
+        (
+            "tampered cross_vintage ii_stated count",
+            STRUCTURE,
+            valid.replace(r#""ii_stated":1"#, r#""ii_stated":0"#),
+            "count_mismatch",
+        ),
+        (
+            "waterfall point outside interval",
+            STRUCTURE,
+            valid.replace(r#""v":12.5"#, r#""v":20.0"#),
+            "invalid_citation_interval",
+        ),
+        (
+            "tampered waterfall bar count",
+            STRUCTURE,
+            valid.replace(r#""bars":1"#, r#""bars":2"#),
+            "count_mismatch",
+        ),
+        (
+            "extra field in waterfall counts",
+            STRUCTURE,
+            valid.replace(
+                r#""sign_not_determined":0"#,
+                r#""sign_not_determined":0,"rogue":9"#,
+            ),
+            "uncited_number",
+        ),
+        (
+            "tampered published_cutoffs count",
+            STRUCTURE,
+            valid.replace(r#""reproduced":1"#, r#""reproduced":2"#),
+            "count_mismatch",
+        ),
         (
             "waterfall rule with ledger version",
             STRUCTURE,

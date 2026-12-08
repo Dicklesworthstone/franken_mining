@@ -285,6 +285,9 @@ fn append_record(
     bytes: &[u8],
     limit: usize,
 ) -> Result<(), OutboxError> {
+    if bytes.len() > limit {
+        return Err(OutboxError::Conflict);
+    }
     let mut options = OpenOptions::new();
     options.read(true).append(true).create(true);
     #[cfg(unix)]
@@ -384,7 +387,14 @@ mod tests {
             .as_nanos();
         let path =
             std::env::temp_dir().join(format!("fmine-record-lock-{}-{nonce}", std::process::id()));
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_file(&self.0);
+            }
+        }
         File::create_new(&path).unwrap();
+        let _cleanup = Cleanup(path.clone());
 
         for exclusive in [false, true] {
             let file = OpenOptions::new()
@@ -409,5 +419,37 @@ mod tests {
             competitor.unlock().unwrap();
             drop(inherited);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn append_record_rejects_oversized_payload_without_creating_or_poisoning_slot() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("fmine-outbox-limit-{}-{nonce}", std::process::id()));
+        struct CleanupDir(PathBuf);
+        impl Drop for CleanupDir {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        fs::create_dir(&dir).unwrap();
+        let _cleanup = CleanupDir(dir.clone());
+        let fresh = dir.join("fresh.fmout");
+        assert!(matches!(
+            append_record(&dir, &fresh, &[1, 2, 3, 4, 5], 4),
+            Err(OutboxError::Conflict)
+        ));
+        assert!(!fresh.exists(), "oversized payload must not create slot");
+        let existing = dir.join("existing.fmout");
+        append_record(&dir, &existing, &[1, 2], 4).unwrap();
+        assert!(matches!(
+            append_record(&dir, &existing, &[1, 2, 3, 4, 5], 4),
+            Err(OutboxError::Conflict)
+        ));
+        assert_eq!(fs::read(&existing).unwrap(), vec![1, 2]);
     }
 }

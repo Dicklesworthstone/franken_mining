@@ -6,7 +6,7 @@ The public-filings assurance, five-state identity ledger, keyed public Claim ind
 - **Crate:** `fmine-public`
 - **Layer:** V
 - **Subsystem:** Portal
-- **LOC budget:** 32,200 planned / 32,200 ceiling
+- **LOC budget:** 32,600 planned / 32,600 ceiling
 - **Allowed Module Families:** `["sources", "aisc", "mine_stats", "mine_ledger", "synthetic", "live", "citation", "key", "lane", "consistency", "transcribe", "figures", "forecast", "guidance", "waterfall", "recovery", "lint", "html", "mirror", "markdown_lines"]`
 
 ## 2. Inputs

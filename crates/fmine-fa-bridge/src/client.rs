@@ -2713,5 +2713,425 @@ printf '%s\n' '{"v":1,"event":"plan","data":{"intent_kind":"PostEntry","period":
             dry_run(&cx, &path, directory, &book, channel, &intent, bytes),
             Err(DryRunError::Admission(_))
         ));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_po_bed_10_1000_seeded_outbox_crash_and_replay_recovery() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        use ed25519_dalek::SigningKey;
+        use fmine_core::rand::{PhiloxStream, RngKey};
+        use fmine_runtime::region::NodeRegion;
+
+        use crate::outbox::{
+            OutboxError, ReplayOutcome, ReviewedReplay, load_original, load_reviewed_plan,
+            replay_reviewed_batch, stage_original, stage_reviewed_plan,
+        };
+
+        struct CleanupDir(std::path::PathBuf);
+        impl Drop for CleanupDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let root = std::env::temp_dir().join(format!(
+            "fmine-po-bed-10-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let _cleanup = CleanupDir(root.clone());
+
+        let cx = Cx::ambient_root()
+            .open::<NodeRegion>()
+            .open::<FinanceBridgeRegion>();
+        let book = BookRow {
+            book_id: "SYN".into(),
+            site: "SITE".into(),
+            legal_entity: "SYN".into(),
+            ledger_of_record: LedgerOfRecord::Fa,
+        };
+        let parts = folded_parts();
+        assert!(parts.len() >= 2);
+        let native_book = "01".repeat(16);
+        let proposal_digest = Digest32([4; 32]);
+        let entry_digest = Digest32([5; 32]);
+        // Synthetic framing vector matching commit_receipt_binds_sealed_plan_certificate_and_publication.
+        let bytes = "46412d504f53542d504c414e00010000000b000000746573742d696e74656e740a000000746573742d656e7472792100000046412d504f53542d434552540001000000746573742d6365727469666963617465";
+        let plan_digest = "e26e53b709bef93016833e62f21cc60ad9fb4d5c8ff61bfb7918fd574aca2a48";
+        let certificate_digest = "7d95fcd88f558b78518e61102ec5f8364f85913c78335269268d5c356852ccb2";
+
+        let prepared_slots: Vec<_> = parts
+            .iter()
+            .take(2)
+            .map(|batch| {
+                let draft = workpaper_reply(0, detail_envelope(batch, 0).as_bytes(), batch)
+                    .unwrap()
+                    .post_intent(&book, &[Digest32([2; 32])])
+                    .unwrap();
+                let key_hex: String = batch
+                    .idempotency_key
+                    .bytes()
+                    .map(|b| format!("{b:02x}"))
+                    .collect();
+                let plan_json = format!(
+                    r#"{{"v":1,"event":"plan","book":"{native_book}","coordinate":{{"branch":"trunk","known_at":7}},"data":{{"intent_kind":"PostEntry","idempotency_key":"{key_hex}","class":"Original","period":"FY2026-P03","effective_date":"2026-03-31","principal":"00000000000000000000000000000102","snapshot_seq":7,"proposal_digest":"{proposal_digest}","bytes":"{bytes}","plan_digest":"{plan_digest}","certificate_digest":"{certificate_digest}"}}}}"#
+                );
+                let checkpoint =
+                    plan_checkpoint_digest(blake3_hash(draft.as_bytes()), plan_json.as_bytes());
+                let plan = draft
+                    .restore_plan(&book, plan_json.as_bytes(), checkpoint)
+                    .unwrap();
+                let vid = original_entry_vid(&[1; 16], 0x102, &batch.idempotency_key);
+                (batch.idempotency_key.clone(), draft, plan, checkpoint, vid)
+            })
+            .collect();
+
+        // Phase 1: 1,000 Philox-seeded torn-write, resume, single-bit-flip conflict,
+        // signature-mismatch, and checkpoint-mismatch recovery trials on real disk files.
+        let disk_dir = root.join("disk");
+        std::fs::create_dir(&disk_dir).unwrap();
+        for seed in 0u64..1_000 {
+            let mut rng = PhiloxStream::new(RngKey {
+                seed_root: seed,
+                partition: 0xB0,
+                domain: 10,
+                var_group: 0,
+                realization: 0,
+                brick: 0,
+            });
+            let (key, draft, plan, checkpoint, _) =
+                &prepared_slots[(rng.next_u64() as usize) % prepared_slots.len()];
+            let mut secret = [0u8; 32];
+            for chunk in secret.as_chunks_mut::<8>().0 {
+                *chunk = rng.next_u64().to_le_bytes();
+            }
+            let signer = SigningKey::from_bytes(&secret);
+            let trusted = signer.verifying_key();
+            secret[0] ^= 0x01;
+            let wrong_key = SigningKey::from_bytes(&secret).verifying_key();
+
+            let orig_path = stage_original(&cx, &disk_dir, &book, draft, &signer).unwrap();
+            let sealed = std::fs::read(&orig_path).unwrap();
+
+            // Torn .fmout prefix fails closed and resumes cleanly on exact same-key retry.
+            let cut = (rng.next_u64() as usize) % sealed.len();
+            std::fs::write(&orig_path, &sealed[..cut]).unwrap();
+            assert!(
+                load_original(&cx, &disk_dir, &book, key, &trusted).is_err(),
+                "seed {seed}: torn original cut={cut} loaded"
+            );
+            assert_eq!(
+                stage_original(&cx, &disk_dir, &book, draft, &signer).unwrap(),
+                orig_path
+            );
+            assert_eq!(std::fs::read(&orig_path).unwrap(), sealed);
+            assert_eq!(
+                &load_original(&cx, &disk_dir, &book, key, &trusted).unwrap(),
+                draft
+            );
+            assert!(matches!(
+                load_original(&cx, &disk_dir, &book, key, &wrong_key),
+                Err(OutboxError::Signature)
+            ));
+
+            // Single-bit flip anywhere in .fmout refuses both reload and overwrite.
+            let mut flipped = sealed.clone();
+            let flip_idx = (rng.next_u64() as usize) % flipped.len();
+            let flip_bit = 1u8 << ((rng.next_u64() as u8) % 8);
+            flipped[flip_idx] ^= flip_bit;
+            std::fs::write(&orig_path, &flipped).unwrap();
+            assert!(
+                load_original(&cx, &disk_dir, &book, key, &trusted).is_err(),
+                "seed {seed}: flipped original byte={flip_idx} loaded"
+            );
+            assert!(matches!(
+                stage_original(&cx, &disk_dir, &book, draft, &signer),
+                Err(OutboxError::Conflict)
+            ));
+            assert_eq!(std::fs::read(&orig_path).unwrap(), flipped);
+            std::fs::write(&orig_path, &sealed).unwrap();
+
+            // Wrong approved checkpoint is rejected with FMINE-REF-505 before staging .fmplan.
+            let mut bad_cp = checkpoint.0;
+            bad_cp[(rng.next_u64() as usize) % 32] ^= 0x80;
+            assert!(matches!(
+                stage_reviewed_plan(&cx, &disk_dir, &book, key, &trusted, plan, Digest32(bad_cp)),
+                Err(OutboxError::Intent(FaClientError::Admission(r)))
+                    if r.code == RefusalCode::DigestMismatch505.as_str()
+            ));
+
+            // Torn .fmplan prefix fails closed and resumes cleanly; bit flip triggers Conflict.
+            let plan_path =
+                stage_reviewed_plan(&cx, &disk_dir, &book, key, &trusted, plan, *checkpoint)
+                    .unwrap();
+            let plan_bytes = std::fs::read(&plan_path).unwrap();
+            let plan_cut = (rng.next_u64() as usize) % plan_bytes.len();
+            std::fs::write(&plan_path, &plan_bytes[..plan_cut]).unwrap();
+            assert!(
+                load_reviewed_plan(&cx, &disk_dir, &book, key, &trusted, *checkpoint).is_err(),
+                "seed {seed}: torn plan cut={plan_cut} loaded"
+            );
+            assert_eq!(
+                stage_reviewed_plan(&cx, &disk_dir, &book, key, &trusted, plan, *checkpoint)
+                    .unwrap(),
+                plan_path
+            );
+            let loaded =
+                load_reviewed_plan(&cx, &disk_dir, &book, key, &trusted, *checkpoint).unwrap();
+            assert_eq!(&loaded.0, draft);
+            assert_eq!(loaded.1.response_bytes(), plan.response_bytes());
+
+            let mut flipped_plan = plan_bytes.clone();
+            let p_idx = (rng.next_u64() as usize) % flipped_plan.len();
+            flipped_plan[p_idx] ^= 1u8 << ((rng.next_u64() as u8) % 8);
+            std::fs::write(&plan_path, &flipped_plan).unwrap();
+            assert!(
+                load_reviewed_plan(&cx, &disk_dir, &book, key, &trusted, *checkpoint).is_err(),
+                "seed {seed}: flipped plan byte={p_idx} loaded"
+            );
+            assert!(matches!(
+                stage_reviewed_plan(&cx, &disk_dir, &book, key, &trusted, plan, *checkpoint),
+                Err(OutboxError::Conflict)
+            ));
+            assert_eq!(std::fs::read(&plan_path).unwrap(), flipped_plan);
+
+            std::fs::remove_file(&plan_path).unwrap();
+            std::fs::remove_file(&orig_path).unwrap();
+        }
+
+        // Phase 2: 32 Philox-seeded stateful FA subprocess crash/replay campaigns verifying
+        // readback-before-commit and at-most-once commitment across read errors, stale plans,
+        // and indeterminate exit-9 crashes (both before and after simulated ledger commit).
+        let stale_json = r#"{"v":1,"event":"error","data":{"exit":6,"refusal_id":"FA-REF-034"}}"#;
+        let vid0 = format!("{:032x}", prepared_slots[0].4);
+        let vid1 = format!("{:032x}", prepared_slots[1].4);
+        let signer = SigningKey::from_bytes(&[73; 32]);
+        let trusted = signer.verifying_key();
+        let replay_dir = root.join("replay_outbox");
+        std::fs::create_dir(&replay_dir).unwrap();
+        for (key, draft, plan, checkpoint, _) in &prepared_slots {
+            stage_original(&cx, &replay_dir, &book, draft, &signer).unwrap();
+            stage_reviewed_plan(&cx, &replay_dir, &book, key, &trusted, plan, *checkpoint).unwrap();
+        }
+        let approvals = [
+            ReviewedReplay {
+                key: &prepared_slots[0].0,
+                approved_checkpoint: prepared_slots[0].3,
+            },
+            ReviewedReplay {
+                key: &prepared_slots[1].0,
+                approved_checkpoint: prepared_slots[1].3,
+            },
+        ];
+        let mut total_fault_retries = 0usize;
+        let mut total_crash_after_write_recoveries = 0usize;
+        for seed in 0u64..32 {
+            let mut rng = PhiloxStream::new(RngKey {
+                seed_root: seed,
+                partition: 0xB1,
+                domain: 10,
+                var_group: 1,
+                realization: 0,
+                brick: 0,
+            });
+            let run_dir = root.join(format!("campaign-{seed}"));
+            std::fs::create_dir(&run_dir).unwrap();
+            // Fault codes: 0=clean, 1=read_err, 2=crash_after_write, 3=crash_before_write, 4=stale_plan
+            let read_faults: String = (0..12)
+                .map(|i| {
+                    if i < 6 && rng.next_u64().is_multiple_of(4) {
+                        "1\n"
+                    } else {
+                        "0\n"
+                    }
+                })
+                .collect();
+            let commit_faults: String = (0..12)
+                .map(|i| {
+                    if i < 6 {
+                        match rng.next_u64() % 4 {
+                            0 => "0\n",
+                            1 => "2\n",
+                            2 => "3\n",
+                            _ => "4\n",
+                        }
+                    } else {
+                        "0\n"
+                    }
+                })
+                .collect();
+            std::fs::write(run_dir.join("read_faults"), read_faults).unwrap();
+            std::fs::write(run_dir.join("commit_faults"), commit_faults).unwrap();
+            let exe = run_dir.join("fa-sim");
+            let state = run_dir.to_str().unwrap();
+            assert!(!state.contains('\''));
+            let script = format!(
+                r#"#!/bin/sh
+STATE='{state}'
+if [ "$2" = entry ]; then
+  VID="$4"
+  : > "$STATE/last_absent"
+  N=0
+  [ -f "$STATE/rn" ] && read -r N < "$STATE/rn"
+  N=$((N + 1))
+  printf '%s\n' "$N" > "$STATE/rn"
+  I=0
+  F=0
+  while IFS= read -r LINE; do
+    I=$((I + 1))
+    if [ "$I" -eq "$N" ]; then
+      F="$LINE"
+      break
+    fi
+  done < "$STATE/read_faults"
+  if [ "$F" = 1 ]; then
+    exit 5
+  fi
+  if [ -f "$STATE/committed_$VID" ]; then
+    printf '{{"v":1,"event":"entry","book":"{native_book}","coordinate":{{"branch":"trunk","known_at":9}},"data":{{"vid":"%s","found":true,"class":"Original","effective_date":"2026-03-31","proposal_digest":"{proposal_digest}","entry_digest":"{entry_digest}","recorded_at":8}}}}\n' "$VID"
+  else
+    printf '%s\n' "$VID" > "$STATE/last_absent"
+    printf '{{"v":1,"event":"entry","book":"{native_book}","coordinate":{{"branch":"trunk","known_at":7}},"data":{{"vid":"%s","found":false}}}}\n' "$VID"
+  fi
+  exit 0
+fi
+[ "$2" = commit ] || exit 1
+BODY=""
+if IFS= read -r BODY; then
+  exit 1
+fi
+[ "$BODY" = '{bytes}' ] || exit 1
+if [ ! -s "$STATE/last_absent" ]; then
+  : > "$STATE/blind_commit"
+  exit 98
+fi
+read -r VID < "$STATE/last_absent"
+: > "$STATE/last_absent"
+printf '%s\n' "$VID" >> "$STATE/commits"
+if [ -f "$STATE/committed_$VID" ]; then
+  : > "$STATE/dup_error"
+  exit 99
+fi
+N=0
+[ -f "$STATE/cn" ] && read -r N < "$STATE/cn"
+N=$((N + 1))
+printf '%s\n' "$N" > "$STATE/cn"
+I=0
+F=0
+while IFS= read -r LINE; do
+  I=$((I + 1))
+  if [ "$I" -eq "$N" ]; then
+    F="$LINE"
+    break
+  fi
+done < "$STATE/commit_faults"
+case "$F" in
+  2)
+    : > "$STATE/committed_$VID"
+    printf '%s\n' "$VID" >> "$STATE/crash_after_write"
+    printf '%s\n' "$VID" >> "$STATE/ledger"
+    printf '{{"v":1,"event":"partial"'
+    exit 9
+    ;;
+  3)
+    exit 9
+    ;;
+  4)
+    printf '%s\n' '{stale_json}'
+    exit 6
+    ;;
+  *)
+    : > "$STATE/committed_$VID"
+    printf '%s\n' "$VID" >> "$STATE/ledger"
+    printf '{{"v":1,"event":"plan_committed","book":"{native_book}","coordinate":{{"branch":"trunk","known_at":8}},"data":{{"vid":"%s","entry_digest":"{entry_digest}","plan_digest":"{plan_digest}","certificate_digest":"{certificate_digest}","already_recorded":false,"period":"FY2026-P03","recorded_at":8}}}}\n' "$VID"
+    ;;
+esac
+"#
+            );
+            std::fs::write(&exe, script).unwrap();
+            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let daemon = FaDaemon::token_bound(
+                &exe,
+                Path::new("/synthetic book"),
+                Path::new("/synthetic token file"),
+                FaBuild::Release,
+            )
+            .unwrap();
+
+            let mut final_outcomes = None;
+            for _attempt in 0..16 {
+                match replay_reviewed_batch(&cx, &replay_dir, &book, &trusted, &daemon, &approvals)
+                {
+                    Ok(outcomes) => {
+                        final_outcomes = Some(outcomes);
+                        break;
+                    }
+                    Err(_) => {
+                        total_fault_retries += 1;
+                    }
+                }
+            }
+            assert!(
+                !run_dir.join("blind_commit").exists(),
+                "seed {seed}: commit issued without prior absent readback!"
+            );
+            assert!(
+                !run_dir.join("dup_error").exists(),
+                "seed {seed}: duplicate commit attempted!"
+            );
+            if let Ok(caw) = std::fs::read_to_string(run_dir.join("crash_after_write")) {
+                total_crash_after_write_recoveries += caw.lines().count();
+            }
+            let outcomes = final_outcomes.expect("seed campaign must converge within 16 retries");
+            assert_eq!(outcomes.len(), 2, "seed {seed}");
+            let ledger: Vec<String> = std::fs::read_to_string(run_dir.join("ledger"))
+                .unwrap()
+                .lines()
+                .map(str::to_owned)
+                .collect();
+            assert_eq!(
+                ledger,
+                vec![vid0.clone(), vid1.clone()],
+                "seed {seed}: exact-once commitment order violated"
+            );
+            let commits_before = std::fs::read_to_string(run_dir.join("commits"))
+                .unwrap()
+                .lines()
+                .count();
+            // Clear any unconsumed read faults from the campaign before testing healthy settled replay.
+            std::fs::write(run_dir.join("read_faults"), "").unwrap();
+            let idempotent =
+                replay_reviewed_batch(&cx, &replay_dir, &book, &trusted, &daemon, &approvals)
+                    .unwrap();
+            assert!(
+                idempotent
+                    .iter()
+                    .all(|o| matches!(o, ReplayOutcome::Existing(_))),
+                "seed {seed}: settled replay must return Existing for every slot"
+            );
+            let commits_after = std::fs::read_to_string(run_dir.join("commits"))
+                .unwrap()
+                .lines()
+                .count();
+            assert_eq!(
+                commits_before, commits_after,
+                "seed {seed}: settled replay issued an unexpected commit"
+            );
+        }
+        assert!(
+            total_fault_retries > 0,
+            "seeded crash schedule must trigger at least one retry"
+        );
+        assert!(
+            total_crash_after_write_recoveries > 0,
+            "seeded crash schedule must exercise at least one indeterminate crash-after-write recovery"
+        );
     }
 }

@@ -425,8 +425,8 @@ name = "fmine-public"
 layer = "V"
 subsystem = "Portal"
 phase = "A"
-planned_loc = 32200
-ceiling_loc = 32200
+planned_loc = 32600
+ceiling_loc = 32600
 charter = "Public-filings lane: issuer filings parsed into Public-basis Claims (§31.1)"
 
 [[crate]]

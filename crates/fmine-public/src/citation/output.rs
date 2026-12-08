@@ -11,7 +11,7 @@ use fmine_units::ExactQty;
 use super::{
     ALTERNATE_FOOTING_RECORDS, ALTERNATE_RATE_RECORDS, CONSISTENCY_CP95_HI, CONSISTENCY_CP95_LO,
     CONSISTENCY_RATE, CitationFinding, HIDDEN_COUNTS, IDENTITY_GROUPS, INSTANCE_COUNT,
-    ONE_CELL_STATES, RELAXED_RECORDS, REPORT_COUNT, RULES, RULES_VERSION, WATERFALL_BAR_RULES,
+    ONE_CELL_STATES, RELAXED_RECORDS, REPORT_COUNT, RULES, RULES_VERSION, WATERFALL_BAR_RULES_LEN,
     WATERFALL_RULES, WATERFALL_RULES_VERSIONS, WORKBOOK_COUNT, WORKBOOK_COUNTS, WorkbookCount,
     file_selector, identity_group_selector, split_file_selector, split_workbook_locator,
 };
@@ -522,9 +522,33 @@ impl<'a> Audit<'a> {
                         continue;
                     }
                     if has_value && key == "interval" && is_waterfall_bar_citation(value) {
-                        if !valid_interval(field) {
+                        if !valid_interval(value.get("v"), field) {
                             self.flag(&next, "invalid_citation_interval", "");
                         }
+                        continue;
+                    }
+                    if key == "counts"
+                        && matches!(
+                            next.as_str(),
+                            "$.waterfall.counts" | "$.payload.waterfall.counts"
+                        )
+                        && self.check_waterfall_counts(value, field, &next)
+                    {
+                        continue;
+                    }
+                    if matches!(path, "$.published_cutoffs" | "$.payload.published_cutoffs")
+                        && self.check_published_cutoff_count(value, key, field, &next)
+                    {
+                        continue;
+                    }
+                    if matches!(
+                        path,
+                        "$.cross_vintage_ledger.aisc"
+                            | "$.payload.cross_vintage_ledger.aisc"
+                            | "$.cross_vintage_ledger.mine_stats"
+                            | "$.payload.cross_vintage_ledger.mine_stats"
+                    ) && self.check_cross_vintage_summary(value, key, field, &next)
+                    {
                         continue;
                     }
                     if key == "occurrence"
@@ -868,6 +892,184 @@ impl<'a> Audit<'a> {
             .into_iter()
             .all(|key| non_empty_str(object, key))
     }
+
+    fn check_waterfall_counts(&mut self, wf: &Json, counts: &Json, path: &str) -> bool {
+        let (Some(pairs), Json::Object(fields)) =
+            (wf.get("pairs").and_then(Json::as_array), counts)
+        else {
+            return false;
+        };
+        let keys = [
+            "pairs",
+            "lmdi",
+            "additive_fallback",
+            "refused",
+            "gold_site_pairs",
+            "copper_site_pairs",
+            "region_pairs",
+            "company_pairs",
+            "bars",
+            "sign_not_determined",
+        ];
+        if fields.len() != keys.len() {
+            return false;
+        }
+        let mut exp = [0_u64; 10];
+        exp[0] = pairs.len() as u64;
+        for p in pairs {
+            let k = match p.get("kind").and_then(Json::as_str) {
+                Some("lmdi") => 1,
+                Some("additive_fallback") => 2,
+                Some("refused") => 3,
+                _ => return false,
+            };
+            let s = match p.get("scope").and_then(Json::as_str) {
+                Some("gold_site") => 4,
+                Some("copper_site") => 5,
+                Some("region") => 6,
+                Some("company") => 7,
+                _ => return false,
+            };
+            exp[k] += 1;
+            exp[s] += 1;
+            for b in p.get("bars").and_then(Json::as_array).unwrap_or(&[]) {
+                exp[8] += 1;
+                exp[9] +=
+                    u64::from(b.get("sign_not_determined").and_then(Json::as_bool) == Some(true));
+            }
+        }
+        let mut got = [0_u64; 10];
+        for (slot, key) in got.iter_mut().zip(keys) {
+            let Some(v) = counts.get(key).and_then(canonical_u64_num) else {
+                return false;
+            };
+            *slot = v;
+        }
+        for ((key, actual), want) in keys.into_iter().zip(got).zip(exp) {
+            if actual != want {
+                self.flag(&format!("{path}.{key}"), "count_mismatch", "");
+            }
+        }
+        true
+    }
+
+    fn check_published_cutoff_count(
+        &mut self,
+        pc: &Json,
+        key: &str,
+        field: &Json,
+        path: &str,
+    ) -> bool {
+        if !matches!(
+            key,
+            "cases" | "reproduced" | "within_input_rounding" | "conflict"
+        ) {
+            return false;
+        }
+        let (Some(rows), Some(got)) = (
+            pc.get("rows").and_then(Json::as_array),
+            canonical_u64_num(field),
+        ) else {
+            return false;
+        };
+        let want = if key == "cases" {
+            rows.len()
+        } else {
+            rows.iter()
+                .filter(|r| r.get("state").and_then(Json::as_str) == Some(key))
+                .count()
+        } as u64;
+        if got != want {
+            self.flag(path, "count_mismatch", "");
+        }
+        true
+    }
+
+    fn check_cross_vintage_summary(
+        &mut self,
+        ledger: &Json,
+        key: &str,
+        field: &Json,
+        path: &str,
+    ) -> bool {
+        if !matches!(
+            key,
+            "comparisons"
+                | "instances"
+                | "excluded"
+                | "ii_stated"
+                | "ii_reconstructed"
+                | "by_state"
+        ) {
+            return false;
+        }
+        let Some(entries) = ledger.get("entries").and_then(Json::as_array) else {
+            return false;
+        };
+        let (mut states, mut excluded, mut ii_stated, mut ii_reconstructed) =
+            ([0_u64; 5], 0_u64, 0_u64, 0_u64);
+        for entry in entries {
+            match entry.get("state") {
+                Some(Json::String(s)) => {
+                    let idx = match s.as_str() {
+                        "i" => 0,
+                        "ii" => {
+                            match entry.get("explanation").and_then(Json::as_str) {
+                                Some("stated") => ii_stated += 1,
+                                Some("reconstructed") => ii_reconstructed += 1,
+                                _ => return false,
+                            }
+                            1
+                        }
+                        "iii" => 2,
+                        "iv" => 3,
+                        "v" => 4,
+                        _ => return false,
+                    };
+                    states[idx] += 1;
+                }
+                Some(Json::Null) => excluded += 1,
+                _ => return false,
+            }
+        }
+        if key == "by_state" {
+            let Json::Object(map) = field else {
+                return false;
+            };
+            let labels = ["i", "ii", "iii", "iv", "v"];
+            if map.len() != labels.len() {
+                return false;
+            }
+            let mut got = [0_u64; 5];
+            for (slot, label) in got.iter_mut().zip(labels) {
+                let Some(v) = field.get(label).and_then(canonical_u64_num) else {
+                    return false;
+                };
+                *slot = v;
+            }
+            for ((label, actual), want) in labels.into_iter().zip(got).zip(states) {
+                if actual != want {
+                    self.flag(&format!("{path}.{label}"), "count_mismatch", "");
+                }
+            }
+            return true;
+        }
+        let Some(got) = canonical_u64_num(field) else {
+            return false;
+        };
+        let want = match key {
+            "comparisons" => entries.len() as u64,
+            "instances" => states.iter().sum(),
+            "excluded" => excluded,
+            "ii_stated" => ii_stated,
+            "ii_reconstructed" => ii_reconstructed,
+            _ => return false,
+        };
+        if got != want {
+            self.flag(path, "count_mismatch", "");
+        }
+        true
+    }
 }
 
 pub(super) fn is_canonical_index(s: &str) -> bool {
@@ -928,28 +1130,29 @@ fn is_waterfall_bar_citation(object: &Json) -> bool {
     object
         .get("rule")
         .and_then(Json::as_str)
-        .is_some_and(|rule| WATERFALL_BAR_RULES.contains(&rule))
+        .is_some_and(|rule| WATERFALL_RULES[..WATERFALL_BAR_RULES_LEN].contains(&rule))
         && object
             .get("rules_version")
             .and_then(Json::as_str)
             .is_some_and(|version| WATERFALL_RULES_VERSIONS.contains(&version))
 }
 
-fn valid_interval(value: &Json) -> bool {
-    let Some([Json::Number(lo), Json::Number(hi)]) = value.as_array() else {
-        return false;
-    };
-    if let (Ok(a), Ok(b)) = (
-        ExactQty::from_decimal_str(lo),
-        ExactQty::from_decimal_str(hi),
-    ) && let Ok(ord) = a.checked_cmp(b)
+fn le_num(a: &str, b: &str) -> bool {
+    if let (Ok(x), Ok(y)) = (ExactQty::from_decimal_str(a), ExactQty::from_decimal_str(b))
+        && let Ok(ord) = x.checked_cmp(y)
     {
         return ord != std::cmp::Ordering::Greater;
     }
-    matches!(
-        (lo.parse::<f64>(), hi.parse::<f64>()),
-        (Ok(a), Ok(b)) if a.is_finite() && b.is_finite() && a <= b
-    )
+    matches!((a.parse::<f64>(), b.parse::<f64>()), (Ok(x), Ok(y)) if x.is_finite() && y.is_finite() && x <= y)
+}
+
+fn valid_interval(point: Option<&Json>, value: &Json) -> bool {
+    let (Some(Json::Number(v)), Some([Json::Number(lo), Json::Number(hi)])) =
+        (point, value.as_array())
+    else {
+        return false;
+    };
+    le_num(lo, v) && le_num(v, hi)
 }
 
 fn scoped_count(count: &Json, rule: &str, selector: &str) -> Option<u64> {
