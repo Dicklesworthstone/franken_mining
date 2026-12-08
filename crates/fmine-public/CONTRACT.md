@@ -6,8 +6,8 @@ The public-filings assurance, five-state identity ledger, keyed public Claim ind
 - **Crate:** `fmine-public`
 - **Layer:** V
 - **Subsystem:** Portal
-- **LOC budget:** 29,600 planned / 29,600 ceiling
-- **Allowed Module Families:** `["sources", "aisc", "mine_stats", "mine_ledger", "synthetic", "live", "citation", "key", "lane", "consistency", "transcribe", "forecast", "guidance", "waterfall", "recovery", "lint", "html", "mirror", "markdown_lines"]`
+- **LOC budget:** 31,200 planned / 31,200 ceiling
+- **Allowed Module Families:** `["sources", "aisc", "mine_stats", "mine_ledger", "synthetic", "live", "citation", "key", "lane", "consistency", "transcribe", "figures", "forecast", "guidance", "waterfall", "recovery", "lint", "html", "mirror", "markdown_lines"]`
 
 ## 2. Inputs
 ### Mathematical & Domain Formulation
@@ -481,6 +481,28 @@ The public lane of M0 (`fmine assure public`).
   Printed subject labels use only the exact registered share-label mapping already used by the Claim
   adapter. The projection retains raw subjects and binds that mapping in its digest; unregistered label
   differences remain unkeyed.
+- DESIGN (BD-330.S1): `figures::assess` projects only the four declared `company_` quantity keys from
+  complete agreeing transcriptions of registered, byte-checked PDFs. It preserves exact printed tokens,
+  qualifiers, all seven label fields, GEO price-deck names and the complete filed-page/source metadata.
+  The transcription's `basis` supplies semicolon-separated `window`, `basis`, `metal_coverage`,
+  `denominator`, `ownership_basis` and `currency`; `period` remains the separate agreed field.
+  Nonpoint tokens, unknown keys, wrong units or bases, explicitly produced-ounce rows for sold metrics,
+  incomplete reader agreement and conflicting quotations refuse. Source order never selects a value.
+  Equal quotations retain every cross-citation in canonical order. The public run remains optional when
+  no company rows exist and skips this projection under `--through`, alongside PDF transcriptions.
+  DESIGN (BD-330.S1): `figures::assess_with_workbooks` additionally connects annual gold AISC and sold
+  quotations to the original fourth-quarter Mine Stats company's full-year Claims. It rechecks extraction,
+  canonical Claim identity and source registration, then binds the exact company, metric, calendar-window
+  and controlling-year headers. The same-block attributable sold header establishes AISC's denominator;
+  company ownership remains `Unprinted`, never an inferred scalar share. Comparisons use exact displayed
+  decimals and closed half-step rounding bounds, yielding `equal`, `rounding_overlap` or `different` while
+  preserving both assertions. Endpoint contact supplies only a possible rounding explanation. Other
+  release vintages remain cited exclusions. Ambiguous originals, wrong semantics and altered bindings
+  refuse; an absent original company population leaves the quotation available without a workbook check.
+  Multiple periods in one PDF are separately keyed. Workbook sources, labels, canonical Claims and results
+  join the quotation receipt's separate digest. Citation validation refuses receipts attached to different
+  workbook inventories, even for the same issuer. Synthetic regressions live in `public_company_workbook`
+  and `public_company_figures`; authentic company-source admission and the independent review remain open.
 - `lib`:
   - `load_registered_sources` verifies every registered file;
   - `assess` builds the ledger and the state root;
@@ -533,6 +555,13 @@ The public lane of M0 (`fmine assure public`).
 - Issuer-consistency counts and histories are a report over the existing ledger and keyed projection. They
   do not alter the numerical states or the identity-ledger root. Their binomial intervals describe the
   registered corpus counts, with no calibrated forecast claim or pass threshold.
+- DESIGN (BD-330.S1): `company_figures` uses `fmine.company-figures.v1`, `evidence: quoted`, cited numeric
+  objects and a separately digested document population. Its PDF locators include a registered page
+  bound and SHA-256; the emitted-JSON citation audit checks that local document scope. JSON and Markdown
+  retain qualifiers, ownership, denomination, metal coverage and named GEO price bases. This is outside
+  the identity-ledger certificate and establishes neither authentic issuer reproduction nor independent
+  human sign-off. Source admission for the real company figures and HTML exhibits remains open; the
+  regression fixtures are invented and cannot close BD-330 or a public-lane gate.
 - The report payload carries `lane` and `gate_eligible`. The no-claim line (`NO_CLAIM`), the four INV-002 flags
   and the next actions (`PublicAssuranceReport::next_actions`) are envelope fields, which `fmine-cli` prints.
 
@@ -629,13 +658,17 @@ The public lane of M0 (`fmine assure public`).
   value, both as displayed (`mine_ledger::displayed_number`). Units kt and Mlb (1 Mlb = 45,359,237/10⁸ kt,
   from `AVDP_LB_TO_GRAMS_NUM`) are tried on those numbers alone, apart from the registered alias. The section
   holds counts only and is not in the state root.
-- `transcribe::{load_transcription_report, load_transcription_report_as_of, load_transcription_quantities_as_of,
+- `transcribe::{load_transcription_report, load_transcription_report_all_periods, load_transcription_report_as_of, load_transcription_quantities_as_of,
   load_transcription_quantities_for_period_as_of,
   load_transcription_prefixes, load_transcription_prefixes_for_period, load_guidance_transcription_report,
   transcription_json, TranscriptionReport, CheckedDocument,
   TieOutcome}`, `sources::{DocumentRow, transcriptions_path}`, `IssuerProfile::documents` and
   `PublicAssuranceReport::transcriptions` (bd-plx1, bd-4wvl.4 part 2). With no `--through` bound (documents
   carry no release quarter), `run_public_assurance`:
+  - DESIGN (BD-070/BD-071): uses full-period admission, retaining every comparative column under its
+    explicit period. Repeated quantity names in different years are supported without excluding any
+    source rows. Reader disagreement at a locator and duplicate quantity locations within one period
+    still refuse. The separately exposed legacy unscoped loader retains document-wide uniqueness;
   - skips an absent `<workspace>/registries/transcriptions/<issuer>.toml`. A non-regular file, dangling link
     or unreadable registry at that path refuses with `FMINE-REF-506`. A readable link to a regular registry
     file is supported;

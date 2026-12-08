@@ -6,7 +6,7 @@ Parses and validates the canonical TOML registries in `registries/` (`loc_budget
 - **Crate:** `fmine-registry`
 - **Layer:** S0
 - **Subsystem:** Bedrock
-- **LOC budget:** 8,000 planned / 9,000 ceiling
+- **LOC budget:** 9,200 planned / 9,200 ceiling
 - **Allowed Module Families:** `["books", "calendars", "catalog", "metrics", "parser", "reserve_replacement", "sources", "table_identities", "toml_subset", "transcriptions"]`
 
 ## 2. Inputs
@@ -207,6 +207,13 @@ Validated `RegistryCatalog`, `SiteCalendars`, `MetricRegistry`, `SourcesRegistry
   each matching locator, including conflicting period or quantity assignments, so comparative columns
   cannot substitute for missing current values or conceal disagreement. Unscoped parsing and agreement
   remain conservative when a document presents one quantity at multiple locators.
+  DESIGN (BD-070/BD-071): the opt-in `parse_transcriptions_all_periods`,
+  `load_optional_transcriptions_all_periods` and `agree_all_periods` retain every comparative column.
+  Quantity uniqueness is per document and explicitly named period, still per reader at admission.
+  Agreement groups by physical locator before considering periods, so disagreeing period labels cannot
+  split readers into separate accepted values. Same-period duplicate locations remain clashes; other
+  periods survive in the diagnostic projection. Existing unscoped and selected-period APIs retain their
+  original contracts. The full-period agreement does not establish equivalence between period spellings.
   DESIGN (BD-341): track-record adapters admit one-sided guidance into the existing bound scorer, with
   inclusive hit/rounding-boundary behavior and no midpoint or normalized range statistic. Finite-interval
   baselines and point-only physical/table consumers refuse these tokens. Tie discovery includes point

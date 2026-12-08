@@ -1,10 +1,10 @@
 # registries/loc_budget.toml — Per-Crate LOC Budgets and Ceilings (§28.3, §28.4, BD-003)
 # Total: 59 crates across 7 layers (S0..T) plus gated fmine-simbridge.
-# Planned sum = 1,229,800 LOC; Ceiling sum = 1,393,800 LOC.
+# Planned sum = 1,232,800 LOC; Ceiling sum = 1,395,800 LOC.
 
 schema_version = 1
-program_planned_loc = 1229800
-program_ceiling_loc = 1393800
+program_planned_loc = 1232800
+program_ceiling_loc = 1395800
 
 [[crate]]
 name = "fmine-core"
@@ -65,8 +65,8 @@ name = "fmine-registry"
 layer = "S0"
 subsystem = "Bedrock"
 phase = "A"
-planned_loc = 8000
-ceiling_loc = 9000
+planned_loc = 9200
+ceiling_loc = 9200
 charter = "Registries-as-data loader and the registry-check library"
 
 [[crate]]
@@ -425,8 +425,8 @@ name = "fmine-public"
 layer = "V"
 subsystem = "Portal"
 phase = "A"
-planned_loc = 29600
-ceiling_loc = 29600
+planned_loc = 31200
+ceiling_loc = 31200
 charter = "Public-filings lane: issuer filings parsed into Public-basis Claims (§31.1)"
 
 [[crate]]
@@ -461,8 +461,8 @@ name = "fmine-cli"
 layer = "U"
 subsystem = "Adit"
 phase = "A"
-planned_loc = 74200
-ceiling_loc = 74200
+planned_loc = 74400
+ceiling_loc = 74400
 charter = "Binary fmine; robot NDJSON; verb registry; doctor and repair"
 
 [[crate]]

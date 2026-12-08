@@ -22,6 +22,12 @@ It performs zero filesystem I/O, zero network I/O, zero clocks, and zero threads
 - `RenderedReport`: canonical LF-terminated UTF-8 Markdown (`FD-FMD-00` plain-Markdown fallback without diagrams), `markdown_sha256`, `markdown_blake3`, `canonical_inputs_digest`, `ReportAuthorityFlags` (all four `INV-002` flags unconditionally `false`), and summary counts.
 - `render_report_metadata_json`: deterministic single-line JSON envelope carrying all digests, counts, renderer tag, `no_claim`, and the four `INV-002` `false` flags.
 - Emits no new `Claim`s and holds zero authority or control write paths (`INV-002`, `INV-011`).
+- DESIGN (BD-330.S1): `assure_markdown` renders the optional checked company quotations with their
+  printed tokens and qualifiers, full labels, filed-page hashes, cross-citations and separate digest.
+  It retains the reader-agreement and identity-certificate limitations without changing the receipt.
+  Original annual workbook comparisons render their state, displayed value, unit, release, Claim and
+  source hashes, all printed semantic labels and same-block sold-denominator evidence. Excluded comparative
+  releases remain visible; a rounding overlap is not presented as an established rounding convention.
 
 ## 4. Invariants
 - **INV-002 non-authority by type:** `ReportAuthorityFlags` exposes only `const fn` getters returning `false` for `reserve_disclosure_claim`, `execution_authorized`, `geotechnical_signoff`, and `regulatory_compliance_claim`; every rendered Markdown document embeds `NO_CLAIM_BANNER` and the four `false` flags (`test_report_renders_anchors_certificates_g_exec_and_no_claim_banner`).

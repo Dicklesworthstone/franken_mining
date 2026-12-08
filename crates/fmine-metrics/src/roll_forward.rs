@@ -46,9 +46,19 @@ pub struct ComponentCheck {
     pub rules: xf::Rules,
     pub certificate_digest: Option<String>,
     pub blame: Option<xf::BlameOutcome>,
+    /// Counterfactuals for signed movements in linear sums and balances. Each point satisfies
+    /// the entire component with that one printed value negated under the original rounding rules.
+    pub movement_sign_flips: Vec<MovementSignFlip>,
     /// Ranges satisfying every declared identity and printed box in a feasible component. These are
     /// mathematical possibilities, not issuer assertions; correction-set ranges appear in `blame` instead.
     pub implied: Vec<(String, Result<xf::Interval, String>)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MovementSignFlip {
+    pub locator: String,
+    pub hypothetical_printed: Rat,
+    pub witness: BTreeMap<String, Rat>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -481,6 +491,46 @@ fn bind(
     Ok((identity, sources))
 }
 
+fn movement_sign_flips(
+    cells: &[xf::Cell],
+    identities: &[xf::Identity],
+    rules: &xf::Rules,
+    movements: &BTreeSet<String>,
+) -> Vec<MovementSignFlip> {
+    // Physical bounds on cost rates and grades are validated at binding. This diagnostic
+    // is solely for additive balances, on which signed movements have their declared meaning.
+    if identities
+        .iter()
+        .any(|id| !matches!(id.kind, xf::IdentityKind::Sum { .. }))
+    {
+        return Vec::new();
+    }
+    let mut flips = Vec::new();
+    let mut trial = cells.to_vec();
+    for (index, cell) in cells.iter().enumerate() {
+        if !movements.contains(&cell.locator) || cell.printed.signum() == 0 {
+            continue;
+        }
+        let Ok(negated) = cell.printed.checked_neg() else {
+            continue;
+        };
+        trial[index].printed = negated;
+        if let Ok(components) = xf::solve(&trial, identities, rules)
+            && let [component] = components.as_slice()
+            && let xf::Outcome::Feasible { witness } = &component.outcome
+            && xf::check_witness(&trial, identities, rules, witness).is_ok()
+        {
+            flips.push(MovementSignFlip {
+                locator: cell.locator.clone(),
+                hypothetical_printed: negated,
+                witness: witness.clone(),
+            });
+        }
+        trial[index].printed = cell.printed;
+    }
+    flips
+}
+
 /// Checks every complete declared identity, retaining refusals in the declared denominator. Shared cells
 /// within a document are solved jointly. Distinct documents remain distinct vintages; there is no precedence
 /// rule or implicit cross-vintage equality. Caller-authenticated bytes are required for a source-backed use.
@@ -538,6 +588,7 @@ fn assess_inner(
         return report;
     }
     let mut groups: BTreeMap<String, Vec<(xf::Identity, Vec<SourceCell>)>> = BTreeMap::new();
+    let mut movements = BTreeSet::new();
     for definition in &report.definitions {
         let bound = (|| {
             if let Some(replacement) = &definition.replacement {
@@ -567,10 +618,22 @@ fn assess_inner(
             bind(definition, readings, documents)
         })();
         match bound {
-            Ok(bound) => groups
-                .entry(definition.doc.clone())
-                .or_default()
-                .push(bound),
+            Ok((identity, sources)) => {
+                if definition.kind == IdentityKind::RollForward {
+                    movements.extend(
+                        definition
+                            .terms
+                            .iter()
+                            .zip(&sources[1..])
+                            .filter(|(term, _)| term.role.is_movement())
+                            .map(|(_, source)| source.cell.locator.clone()),
+                    );
+                }
+                groups
+                    .entry(definition.doc.clone())
+                    .or_default()
+                    .push((identity, sources));
+            }
             Err(reason) => report.refused.push(IdentityRefusal {
                 identity: definition.id.clone(),
                 doc: definition.doc.clone(),
@@ -687,7 +750,13 @@ fn assess_inner(
             } else {
                 Vec::new()
             };
+            let movement_sign_flips = if certificate_digest.is_some() {
+                movement_sign_flips(&component_cells, &component_ids, &rules, &movements)
+            } else {
+                Vec::new()
+            };
             report.components.push(ComponentCheck {
+                movement_sign_flips,
                 component,
                 rules: rules.clone(),
                 certificate_digest,
@@ -922,6 +991,14 @@ fn blame_json(blame: &xf::BlameOutcome) -> String {
     }
 }
 
+fn witness_entries(witness: &BTreeMap<String, Rat>) -> String {
+    witness
+        .iter()
+        .map(|(loc, v)| format!("{{\"locator\":{},\"value\":{}}}", js(loc), rat(*v)))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 impl TableReport {
     fn body(&self) -> String {
         let metric_definitions = self.metric_definitions.iter().map(|d| format!(
@@ -945,7 +1022,7 @@ impl TableReport {
         let components = self.components.iter().map(|check| {
             let result = match &check.component.outcome {
                 xf::Outcome::Feasible { witness } => {
-                    let witness = witness.iter().map(|(loc, v)| format!("{{\"locator\":{},\"value\":{}}}", js(loc), rat(*v))).collect::<Vec<_>>().join(",");
+                    let witness = witness_entries(witness);
                     format!("\"verdict\":\"feasible\",\"checked\":true,\"witness\":[{witness}]")
                 }
                 xf::Outcome::Infeasible { certificate } => format!("\"verdict\":\"infeasible\",\"checked\":true,\"certificate\":{}", certificate_json(certificate)),
@@ -956,7 +1033,17 @@ impl TableReport {
                 let result = match value { Ok(iv) => format!("\"interval\":{}", interval(iv)), Err(error) => format!("\"unavailable\":{}", js(error)) };
                 format!("{{\"locator\":{},{result}}}", js(loc))
             }).collect::<Vec<_>>().join(",");
-            format!("{{\"identities\":{},\"cells\":{},{result},\"certificate_digest\":{},\"blame\":{},\"implied\":[{implied}]}}",
+            // Preserve historical report digests when the diagnostic adds no evidence.
+            let flips = if check.movement_sign_flips.is_empty() {
+                String::new()
+            } else {
+                let entries = check.movement_sign_flips.iter().map(|flip| format!(
+                    "{{\"locator\":{},\"hypothetical_printed\":{},\"checked\":true,\"witness\":[{}]}}",
+                    js(&flip.locator), rat(flip.hypothetical_printed), witness_entries(&flip.witness)
+                )).collect::<Vec<_>>().join(",");
+                format!(",\"movement_sign_flip_witnesses\":[{entries}]")
+            };
+            format!("{{\"identities\":{},\"cells\":{},{result}{flips},\"certificate_digest\":{},\"blame\":{},\"implied\":[{implied}]}}",
                 strings(&check.component.identities), strings(&check.component.cells), check.certificate_digest.as_ref().map_or_else(|| "null".into(), |s| js(s)),
                 check.blame.as_ref().map_or_else(|| "null".into(), blame_json))
         }).collect::<Vec<_>>().join(",");

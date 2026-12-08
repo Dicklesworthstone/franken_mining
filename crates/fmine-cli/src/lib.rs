@@ -4,6 +4,7 @@
 mod assure_figures;
 mod assure_replay;
 mod assure_report;
+mod assure_tables;
 mod capital;
 pub mod capital_return;
 mod citation_check;
@@ -179,6 +180,12 @@ pub enum CliCommand {
         issuer: String,
         through: Option<String>,
     },
+    /// Public workbook assurance with separately checked, explicitly declared PDF identities.
+    AssurePublicTables {
+        issuer: String,
+        definitions: PathBuf,
+        table_as_of: Option<String>,
+    },
     /// `fmine assure public --synthetic`: the known-answer run over synthetic workbooks (never gate-eligible).
     AssureSynthetic,
     /// Replay a saved JSON report against the explicitly selected current assurance inputs.
@@ -186,6 +193,13 @@ pub enum CliCommand {
         input: PathBuf,
         issuer: Option<String>,
         through: Option<String>,
+    },
+    /// Replay a complete report including its explicitly selected declared-table appendix.
+    AssureReplayTables {
+        input: PathBuf,
+        issuer: String,
+        definitions: PathBuf,
+        table_as_of: Option<String>,
     },
     /// Save exact assurance bytes and register their recipient under release authority.
     AssureExport(reliance::Command),
@@ -610,6 +624,7 @@ fn verb_hint(args: &[String]) -> &'static str {
             | "--through"
             | "--site"
             | "--as-of"
+            | "--table-as-of"
             | "--cohort-as-of"
             | "--price-subject"
             | "--ledger"
@@ -1627,6 +1642,7 @@ pub fn parse_args(
     let mut discover = false;
     let mut provenance = None;
     let mut definitions = None;
+    let mut table_as_of = None;
     let mut cost_bridge = None;
     let mut html_definitions = None;
     let mut quarterly_releases = false;
@@ -1759,8 +1775,20 @@ pub fn parse_args(
                     return Err("--definitions may be supplied only once".to_string());
                 }
                 definitions = Some(PathBuf::from(
-                    args.get(i).ok_or("missing value for --definitions")?,
+                    args.get(i)
+                        .filter(|value| !value.trim().is_empty() && !value.starts_with("--"))
+                        .ok_or("missing value for --definitions")?,
                 ));
+            }
+            "--table-as-of" => {
+                i += 1;
+                let value = args.get(i).ok_or("missing value for --table-as-of")?;
+                if !fmine_registry::sources::is_date(value) {
+                    return Err("--table-as-of requires YYYY-MM-DD".into());
+                }
+                if table_as_of.replace(value.clone()).is_some() {
+                    return Err("--table-as-of may be supplied only once".into());
+                }
             }
             "--html-definitions" => {
                 i += 1;
@@ -1892,8 +1920,20 @@ pub fn parse_args(
     if discover && positional[0] != "lint" {
         return Err("--discover requires 'lint'".to_string());
     }
-    if definitions.is_some() && positional[0] != "check" {
-        return Err("--definitions requires 'check tables'".to_string());
+    let assurance_tables = positional[0] == "assure"
+        && matches!(
+            positional.get(1).map(String::as_str),
+            Some("public" | "replay")
+        );
+    if definitions.is_some() && positional[0] != "check" && !assurance_tables {
+        return Err(
+            "--definitions requires 'check tables', 'assure public' or 'assure replay'".to_string(),
+        );
+    }
+    if table_as_of.is_some() && (!assurance_tables || definitions.is_none()) {
+        return Err(
+            "--table-as-of requires 'assure public' or 'assure replay' with --definitions".into(),
+        );
     }
     if cost_bridge.is_some()
         && (positional[0] != "check" || definitions.is_none() || issuer.is_none())
@@ -2007,6 +2047,39 @@ pub fn parse_args(
                 }
             } else if !matches!(mode, Some("public" | "challenges" | "replay")) {
                 return Err("expected 'fmine assure public', 'assure challenges' or 'assure replay' with an explicit source selector".into());
+            }
+            if let Some(definitions) = definitions {
+                if synthetic || through.is_some() {
+                    return Err("assurance --definitions requires --issuer without --synthetic or --through".into());
+                }
+                for flag in ["--issuer", "--workspace", "--synthetic", "--through"] {
+                    if args.iter().filter(|arg| arg.as_str() == flag).count() > 1 {
+                        return Err(format!("{flag} may be supplied only once"));
+                    }
+                }
+                let issuer = issuer.ok_or("assurance --definitions requires --issuer")?;
+                if !is_issuer_name(&issuer) || !registry_path(&workspace, &issuer).is_file() {
+                    return Err(format!("unknown issuer '{issuer}'"));
+                }
+                let command = if replay {
+                    let input = positional
+                        .get(2)
+                        .filter(|path| !path.trim().is_empty())
+                        .ok_or("assure replay requires a saved JSON report path")?;
+                    CliCommand::AssureReplayTables {
+                        input: PathBuf::from(input),
+                        issuer,
+                        definitions,
+                        table_as_of,
+                    }
+                } else {
+                    CliCommand::AssurePublicTables {
+                        issuer,
+                        definitions,
+                        table_as_of,
+                    }
+                };
+                return Ok((command, format, workspace));
             }
             if replay {
                 for flag in ["--issuer", "--synthetic", "--through", "--workspace"] {
@@ -2503,7 +2576,14 @@ fn report_envelope_with_counts(
         payload.push_str(",\"aisc_component_comparisons\":");
         payload.push_str(&assure_report::consolidation_json(report));
         if let Some(figures) = &figures {
-            payload.push_str(",\"company_figures\":");
+            let key = if report.company_figures.is_none() {
+                "company_figures"
+            } else {
+                "filed_company_figures"
+            };
+            payload.push_str(",\"");
+            payload.push_str(key);
+            payload.push_str("\":");
             payload.push_str(&figures.json);
         }
         if let Some(replacement) = replacement {
@@ -2866,6 +2946,11 @@ fn execute_command_with_counts(
                 }
             }
         }
+        CliCommand::AssurePublicTables {
+            issuer,
+            definitions,
+            table_as_of,
+        } => assure_tables::execute(workspace_root, issuer, definitions, table_as_of.as_deref()),
         CliCommand::AssureSynthetic => match run_synthetic_assurance(&[]) {
             Ok(mut report) => {
                 report_envelope_with_counts(&mut report, None, None, None, count_format)
@@ -2877,6 +2962,18 @@ fn execute_command_with_counts(
             issuer,
             through,
         } => assure_replay::execute(input, issuer.as_deref(), through.as_deref(), workspace_root),
+        CliCommand::AssureReplayTables {
+            input,
+            issuer,
+            definitions,
+            table_as_of,
+        } => assure_replay::execute_tables(
+            input,
+            issuer,
+            definitions,
+            table_as_of.as_deref(),
+            workspace_root,
+        ),
         CliCommand::ReportPublic { issuer, through }
         | CliCommand::AssureChallenges { issuer, through } => {
             let is_report = matches!(cmd, CliCommand::ReportPublic { .. });
@@ -3278,6 +3375,7 @@ fn execute_command_with_counts(
                 decision::scheme::USAGE,
                 capital::USAGE,
                 "assure public --issuer <issuer> [--through YYYYQn]",
+                "assure public --issuer <issuer> --definitions <path> [--table-as-of YYYY-MM-DD]",
                 "assure public --synthetic",
                 assure_replay::USAGE,
                 "assure challenges --issuer <issuer> [--through YYYYQn]",
@@ -3417,6 +3515,8 @@ fn execute_command_with_counts(
             payload.pop();
             payload.push_str(",\"assurance_replay\":");
             payload.push_str(assure_replay::ROBOT_DOCS_JSON);
+            payload.push_str(",\"assurance_tables\":");
+            payload.push_str(assure_tables::ROBOT_DOCS_JSON);
             payload.push_str(",\"citation_check\":");
             payload.push_str(citation_check::ROBOT_DOCS_JSON);
             payload.push_str(",\"reserve_replacement\":");

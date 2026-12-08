@@ -126,7 +126,10 @@ For a declared contrast h and independent future observation variance s², the f
 hΣhᵀ+s², retaining every covariance term, a central predictive interval and the full fitted posterior.
 The fixed prior predictive baseline uses the same contrast, future noise and interval level. Neither
 routine accepts outcomes. A caller can subsequently score the frozen predictions with `fmine-calib`.
-Unavailable records remain counted as withheld; they never influence the fit or the forecast digest.
+Each origin also rebuilds the fit from its declared prior in a separate in-memory view containing
+only physically complete, available and committed observations and the ancestry reachable from those
+observations, the model and the recipe. A forecast digest or posterior mismatch refuses with
+FMINE-REF-110. The full-store count of withheld observations is diagnostic.
 
 The RHBF version-1 digest binds the model's complete numerical priors and metadata, the target operator,
 noise and physical window, origin, admitted row values and stamps, checked temporal cones and predictions.

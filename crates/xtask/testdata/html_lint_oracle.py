@@ -443,7 +443,8 @@ class HtmlArithmetic(unittest.TestCase):
         return payload, arithmetic["findings"]
 
     def test_cumulative_differences_and_quarter_sums_match_independent_exact_answers(self):
-        for metric, unit in (("Gold production", "koz"), ("Gold sales", "koz"), ("Copper production", "kt")):
+        for metric, unit in (("Gold production", "koz"), ("Gold sales", "koz"),
+                             ("Copper production", "kt"), ("Copper sales", "Mlb")):
             for prior, current, target, rule in (
                 ("2030Q1", "2030H1", "Q2 2030", "H1-Q1"),
                 ("2030H1", "20309M", "Q3 2030", "9M-H1"),
@@ -472,6 +473,28 @@ class HtmlArithmetic(unittest.TestCase):
             total, radius = Fraction(value), Fraction(n, 200)
             self.assertEqual(bounds(rows[0]["derived_claim"]), (total - radius, total + radius))
             self.assertEqual(rows[0]["rule"], "quarter_sum")
+
+    def test_copper_sales_sums_and_direct_disclosures_preserve_explicit_million_pounds(self):
+        for n, target, total in ((2, "H1 2030", 30), (3, "9M 2030", 60), (4, "FY2030", 100)):
+            fixture = self.fixture([observation(f"2030Q{q}", f"{q * 10}.00", metric="Copper sales", unit="Mlb")
+                                    for q in range(1, n + 1)])
+            for unit in ("Mlb", "million pounds"):
+                payload, rows = self.assessment(fixture, target, f"{total}.0", "copper sales", unit)
+                self.assertEqual(rows[0]["status"], "derived", payload)
+                radius = Fraction(n, 200)
+                self.assertEqual(bounds(rows[0]["derived_claim"]), (total - radius, total + radius))
+                self.assertEqual(rows[0]["derived_claim"]["value"]["metric"], "copper_sales")
+                self.assertEqual(rows[0]["derived_claim"]["value"]["unit"], "Mlb")
+                self.assertEqual(len(rows[0]["source_evidence"]), n)
+            source = by_id(fixture.projection())["period_0"]
+            for unit in ("Mlb", "million pounds", "million lb"):
+                draft = sentence(source, f"10.00 {unit}", "copper sales", "Q1 2030")
+                result = success(fixture.lint(draft))
+                self.assertEqual(findings(result)[0]["verdict"], "verified", result)
+            for unit in ("lb", "kt", "koz", "million Mlb"):
+                draft = sentence(source, f"10.00 {unit}", "copper sales", "Q1 2030")
+                result = success(fixture.lint(draft))
+                self.assertNotEqual(findings(result)[0]["verdict"], "verified", result)
 
     def test_precision_signed_differences_and_large_decimals_never_round_through_float(self):
         fixture = self.fixture([observation("20309M", "100.00"), observation("2030FY", "140.00")])

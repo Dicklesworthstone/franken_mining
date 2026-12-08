@@ -2,4 +2,4 @@
 
 #![cfg(test)]
 
-include!("../../xtask/testdata/cli_recon_hindcast.rs");
+include!("../../xtask/testdata/recon_hindcast_contract.rs");

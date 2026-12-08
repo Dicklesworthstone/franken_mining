@@ -143,7 +143,7 @@ fn validate_assertions(
             .iter()
             .any(|s| s.trim().is_empty())
             || !locators.insert(&a.locator)
-            || !quantities.insert((&a.locator.doc, &a.quantity))
+            || !quantities.insert((&a.locator.doc, &a.quantity, &a.period))
         {
             return Err(unusable(format!(
                 "incomplete or duplicate PDF assertion at {}",

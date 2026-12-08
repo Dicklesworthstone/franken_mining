@@ -20,6 +20,12 @@ FrankenMining is not affiliated with Barrick; these are Barrick's public files, 
   `file<TAB>sha256` lines of the registry) and `census_digest_of_digests` (sha256 over `file<TAB>numeric digest`
   lines in registry order, with the digests from `python3 -I scripts/oracle/fidelity.py`).
 
+## Prospective 2026Q4 intake
+
+The Q4 trial uses the macOS arm64 importer rehearsed on Q3 in bead `bd-s9j3.4`. The binary digest, GitHub artifact ID, exact historical registry prefix, Q3 control root and independent-reader/comparison scripts are pinned in [blind_2026Q4.json](blind_2026Q4.json). Retain that revision of the scripts for intake and replay.
+
+After release, run `scripts/register_vintage.sh <Mine-Stats-URL> <AISC-URL>` to seal the independent census. Append the two reviewed Q4 source rows to the exact rehearsed registry and fetch the registered files. With `FMINE_BIN` pointing at the pinned executable, run `scripts/register_vintage.sh --run 2026Q3 <incoming-dir>`. The runner automatically selects the Q4 record. The `trial_comparison` event identifies the exact trial record and protocol after both runs pass the existing comparisons. A refusal retains the available receipts. Quantifying partial agreement after a census mismatch requires a cell-by-cell comparison.
+
 ## Run it
 
 You need git, bash, awk, curl, `sha256sum` or `shasum`, Python 3.11 or newer, and Rust through rustup.

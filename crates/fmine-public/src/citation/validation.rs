@@ -436,6 +436,98 @@ fn workbook_findings(
     }
 }
 
+fn company_claim_matches(
+    report: &PublicAssuranceReport,
+    sources: &Sources<'_>,
+    claim: &KeyedCell,
+) -> bool {
+    report.public_claims.cells.get(&claim.locator) == Some(claim)
+        && report
+            .mine_stats_claims
+            .claims
+            .iter()
+            .filter(|candidate| *candidate == claim)
+            .count()
+            == 1
+        && claim_issue(sources, &report.issuer, claim).is_ok()
+        && resolve(sources, &claim.locator, false)
+            .is_ok_and(|(source, _, _, _)| source.kind == SourceKind::MineStats)
+}
+
+fn company_workbook_findings(
+    report: &PublicAssuranceReport,
+    sources: &Sources<'_>,
+    add: &mut impl FnMut(String, &'static str, &str),
+) {
+    let Some(figures) = &report.company_figures else {
+        return;
+    };
+    for (index, figure) in figures.figures().iter().enumerate() {
+        let path = format!("$.company_figures.figures[{index}]");
+        if let Some(check) = &figure.workbook_check {
+            for (field, claim) in [
+                ("claim", Some(&check.claim)),
+                ("denominator_claim", check.denominator_claim.as_ref()),
+            ] {
+                if let Some(claim) = claim
+                    && !company_claim_matches(report, sources, claim)
+                {
+                    add(
+                        format!("{path}.workbook_check.{field}"),
+                        "noncanonical_company_workbook_claim",
+                        &claim.locator,
+                    );
+                }
+            }
+            let mut seen = BTreeSet::new();
+            for (i, note) in check.labels.iter().enumerate() {
+                let valid = resolve(sources, &note.at, false).is_ok_and(|(source, sheet, r, c)| {
+                    let text = sheet.cell(r, c).and_then(|cell| match &cell.value {
+                        CellValue::Text(text) | CellValue::Placeholder(text) => Some(text.as_str()),
+                        CellValue::Number(_) => cell.number_text.as_deref(),
+                        CellValue::FormulaError(_) => None,
+                    });
+                    note.sha256 == Digest32(source.workbook.sha256).to_hex()
+                        && text == Some(note.text.as_str())
+                        && resolve(sources, &check.claim.locator, false).is_ok_and(
+                            |(input, input_sheet, _, _)| {
+                                input.file_name == source.file_name
+                                    && input_sheet.name == sheet.name
+                            },
+                        )
+                });
+                if !valid || !seen.insert((note.role, &note.at)) {
+                    add(
+                        format!("{path}.workbook_check.labels[{i}]"),
+                        "company_workbook_label_mismatch",
+                        &note.at,
+                    );
+                }
+            }
+        }
+        for (i, exclusion) in figure.workbook_exclusions.iter().enumerate() {
+            let valid = report
+                .public_claims
+                .cells
+                .get(&exclusion.at)
+                .is_some_and(|claim| {
+                    company_claim_matches(report, sources, claim)
+                        && claim.claim.claim_id.to_string() == exclusion.claim_id
+                        && claim.key.reporting_vintage.file_sha256 == exclusion.sha256
+                        && claim.key.reporting_vintage.release == exclusion.release
+                        && claim.key.valid_period.code() == exclusion.period
+                });
+            if !valid {
+                add(
+                    format!("{path}.workbook_exclusions[{i}]"),
+                    "noncanonical_company_workbook_exclusion",
+                    &exclusion.at,
+                );
+            }
+        }
+    }
+}
+
 /// Rechecks canonical workbook Claims, visible AISC citations and rendered hidden exceptions against loaded sources.
 /// Blank cells, placeholders, unsupported displays and ledger refusals retain their meanings.
 /// File-byte authentication remains the loader's responsibility; registry interpretations
@@ -464,6 +556,17 @@ pub fn report_findings(report: &PublicAssuranceReport) -> Vec<CitationFinding> {
     }
     if (report.lane == Lane::Synthetic) != (report.issuer == crate::synthetic::SYNTHETIC_ISSUER) {
         add("$.lane".into(), "lane_issuer_mismatch", &report.issuer);
+    }
+    if report
+        .company_figures
+        .as_ref()
+        .is_some_and(|figures| !figures.matches_issuer(&report.issuer))
+    {
+        add(
+            "$.company_figures.issuer".into(),
+            "company_issuer_mismatch",
+            &report.issuer,
+        );
     }
     for (index, (at, cell)) in report.public_claims.cells.iter().enumerate() {
         let path = format!("$.public_claims.cells[{index}]");
@@ -516,6 +619,7 @@ pub fn report_findings(report: &PublicAssuranceReport) -> Vec<CitationFinding> {
         );
     }
     workbook_findings(report, &sources, &mut add);
+    company_workbook_findings(report, &sources, &mut add);
     findings.sort();
     findings.dedup();
     findings

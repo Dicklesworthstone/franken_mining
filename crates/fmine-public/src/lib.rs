@@ -10,6 +10,7 @@
 pub mod aisc;
 pub mod citation;
 pub mod consistency;
+pub mod figures;
 pub mod forecast;
 pub mod guidance;
 pub mod html;
@@ -499,6 +500,9 @@ pub struct PublicAssuranceReport {
     /// workspace has a transcription registry and the run has no `--through` bound. Report-only; not in the
     /// state root.
     pub transcriptions: Option<transcribe::TranscriptionReport>,
+    /// Reader-agreed company quotations retain full labels and their own source-bound digest.
+    /// They remain outside the identity-ledger certificate and independent human approval.
+    pub company_figures: Option<figures::CompanyFigures>,
     /// Optional retrospective recovery comparison from agreed historical PDF rows and source Claims.
     /// Its own digest binds the model and results; it is outside the M0 identity-ledger certificate.
     pub recovery: Option<recovery::RecoveryReport>,
@@ -1609,6 +1613,9 @@ impl PublicAssuranceReport {
         o.push_str(&transcribe::transcription_json(
             self.transcriptions.as_ref(),
         ));
+        if let Some(figures) = &self.company_figures {
+            let _ = write!(o, "\"company_figures\":{},", figures.to_json());
+        }
         let _ = write!(
             o,
             "\"recovery\":{},",
@@ -2492,6 +2499,7 @@ fn assess_inner(
         one_cell,
         ledger_anchor,
         transcriptions: None,
+        company_figures: None,
         recovery: None,
     }
 }
@@ -2786,7 +2794,7 @@ pub fn run_public_assurance(
     let transcriptions = if profile.through.is_some() {
         None
     } else {
-        transcribe::load_transcription_report(profile, root)?
+        transcribe::load_transcription_report_all_periods(profile, root)?
     };
     assess_registered_sources(profile, sources, transcriptions)
 }
@@ -2813,6 +2821,13 @@ pub fn assess_registered_sources(
             .workbook_comparisons
             .apply_filed_ownership(profile, &report.sources, readings);
     }
+    report.company_figures = figures::assess_with_workbooks(
+        profile,
+        transcriptions.as_ref(),
+        &report.sources,
+        &report.mine_stats,
+        &report.mine_stats_claims.claims,
+    )?;
     report.transcriptions = transcriptions;
     citation::validate_report(&report)?;
     Ok(report)

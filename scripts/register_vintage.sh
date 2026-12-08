@@ -22,8 +22,8 @@
 #   FMINE_FETCH_SLEEP     seconds between downloads (default 2)
 #   FMINE_INCOMING_STAMP  directory name under incoming/ (default: the UTC time)
 #   FMINE_BIN             fmine binary for --run (default <workspace>/target/release/fmine)
-#   FMINE_BLIND_RECORD    blind record for --run (default <workspace>/repro/barrick/blind_record.json), one JSON
-#                         object with "binary_sha256" (bd-s9j3.1 writes it when the binary is pushed)
+#   FMINE_BLIND_RECORD    override the blind record. The default for a 2026Q3 bound is
+#                         repro/barrick/blind_2026Q4.json; earlier rehearsals use blind_record.json.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -55,14 +55,16 @@ if [[ "${1:-}" == "--run" ]]; then
   dir="$3"
   [[ "$bound" =~ ^20[0-9]{2}Q[1-4]$ ]] || die "bound $bound is not YYYYQn"
   [[ -f "$dir/oracle.jsonl" && -f "$dir/log.jsonl" ]] || die "$dir has no sealed oracle"
-  preflight="$("${helper[@]}" sealed "$ws" "$dir" "$bound")"
-  printf '%s\n' "$preflight"
   bin="${FMINE_BIN:-$ws/target/release/fmine}"
-  record="${FMINE_BLIND_RECORD:-$ws/repro/barrick/blind_record.json}"
+  default_record="$ws/repro/barrick/blind_record.json"
+  [[ "$bound" != 2026Q3 ]] || default_record="$ws/repro/barrick/blind_2026Q4.json"
+  record="${FMINE_BLIND_RECORD:-$default_record}"
   [[ -x "$bin" ]] || die "no fmine binary at $bin"
   [[ -f "$record" ]] || die "no blind record at $record (bd-s9j3.1 writes it when the binary is pushed)"
   binary_sha256="$(digest "$bin")"
   "${helper[@]}" binary "$bin" "$record" "$binary_sha256"
+  preflight="$("${helper[@]}" sealed "$ws" "$dir" "$bound" "$record" "$binary_sha256")"
+  printf '%s\n' "$preflight"
   for mode in through all; do
     if [[ -e "$dir/run_$mode.json" || -L "$dir/run_$mode.json" ]]; then
       die "$dir already has a run receipt; use a fresh incoming directory"
@@ -104,7 +106,7 @@ if [[ "${1:-}" == "--run" ]]; then
     fi
   done
   ((failed == 0)) || exit "$failed"
-  exec "${helper[@]}" diff "$ws" "$dir" "$bound" "$binary_sha256"
+  exec "${helper[@]}" diff "$ws" "$dir" "$bound" "$binary_sha256" "$record"
 fi
 
 dry_run=()

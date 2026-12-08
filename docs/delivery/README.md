@@ -33,10 +33,10 @@ This directory holds machine- and human-verifiable admission records (`INT-*`), 
 
 ## Budget amendments
 
-FACT (updated 2026-12-07). **31** `BUDGET-AMEND-001`..`031` records exist in `docs/delivery/`:
+FACT (updated 2026-12-07). **35** `BUDGET-AMEND-001`..`035` records exist in `docs/delivery/`:
 - **001–005** (2026-11-20 original approvals): `fmine-public`, `fmine-cli`, `fmine-metrics`, `fmine-calib`, `fmine-capital`.
-- **006–028** (subsequent crate expansions; records `012`, `016`, `017`, `019–028` cite the standing waiver noted in `016`/`017`, pending explicit owner confirmation of post-Nov-20 standing-waiver scope): `006` (`fmine-cli`), `007` (`fmine-plant`), `008` (`fmine-metrics`), `009` (`fmine-calib`), `010` (`fmine-cli`), `011` (`fmine-cli`), `012` (`fmine-capital`), `013` (`fmine-calib`), `014` (`fmine-metrics`), `015` (`fmine-cli`), `016` (`fmine-registry`), `017` (`fmine-cli`), `018` (`fmine-public`), `019` (`fmine-cli`), `020` (`fmine-registry`), `021` (`fmine-plant`), `022` (`fmine-decide`), `023` (`fmine-metrics`), `024` (`fmine-fa-bridge`), `025` (`fmine-gen`), `026` (`fmine-verify`), `027` (`fmine-metrics`), `028` (`fmine-cli`).
-- **029–031** (2026-12-07 merge reconciliation & blind-binary sidecar): [`029`](./BUDGET-AMEND-029-fmine-public.md) (`fmine-public` → 29,600), [`030`](./BUDGET-AMEND-030-fmine-cli.md) (`fmine-cli` → 74,200), [`031`](./BUDGET-AMEND-031-fmine-registry.md) (`fmine-registry` planned → 9,000, ceiling unchanged at 9,000).
+- **006–032** (subsequent crate expansions; records citing the `BUDGET-AMEND-017` standing waiver pending any future owner change to the rule): `006` (`fmine-cli`), `007` (`fmine-plant`), `008` (`fmine-metrics`), `009` (`fmine-calib`), `010` (`fmine-cli`), `011` (`fmine-cli`), `012` (`fmine-capital`), `013` (`fmine-calib`), `014` (`fmine-metrics`), `015` (`fmine-cli`), `016` (`fmine-registry`), `017` (`fmine-cli`), `018` (`fmine-public`), `019` (`fmine-cli`), `020` (`fmine-registry`), `021` (`fmine-plant`), `022` (`fmine-decide`), `023` (`fmine-metrics`), `024` (`fmine-fa-bridge`), `025` (`fmine-gen`), `026` (`fmine-verify`), `027` (`fmine-metrics`), `028` (`fmine-cli`), `029` (`fmine-public`), `030` (`fmine-registry`), `031` (`fmine-public`), `032` (`fmine-cli`).
+- **033–035** (2026-12-07 merge reconciliation of `9d14e6b8` + `ca932dfa`): [`033`](./BUDGET-AMEND-033-fmine-cli.md) (`fmine-cli` → 74,400), [`034`](./BUDGET-AMEND-034-fmine-registry.md) (`fmine-registry` → 9,200), [`035`](./BUDGET-AMEND-035-fmine-public.md) (`fmine-public` → 31,200).
 - See `xtask check-loc-includes` (printed by `xtask check-all`, `bd-7o8o`) for external `include!()` / `#[path = "..."]` Rust LOC stored outside owning crate directories.
 
 ## Project reality check, December 5, 2026

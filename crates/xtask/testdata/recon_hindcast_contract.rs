@@ -82,6 +82,10 @@ fn native_hindcast_refits_at_each_cut_with_correct_predictive_noise_and_prior() 
     let fixture = Fixture::new(MODEL);
     let result = fixture.freeze();
     let report = payload(&result);
+    assert_eq!(
+        string(&report, "generator_replay"),
+        "matched_on_purged_inputs"
+    );
     let early = forecast(&report, "early");
     let later = forecast(&report, "later");
     // Independent conjugate answers: precision 1 + n, mean sum(y)/(1+n).

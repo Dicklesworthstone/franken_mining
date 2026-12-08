@@ -438,8 +438,8 @@ The `fmine` CLI binary and command-execution library (`WP-06`, `BD-111`–`BD-11
     completed cost outcomes known strictly before that approval enter the lower-median actual/approval
     ratio. The held-out error uses the reported comparable actual. Selection, original scope and price
     normalization remain the submitter's declarations. The ratio has no calibration claim.
-- **LOC budget:** 74,200 planned / 74,200 ceiling
-- **Allowed Module Families:** `["cli", "envelope", "assure_report", "assure_figures", "assure_replay", "citation_check", "claim_inspection", "compare", "cost", "doctor", "drill", "drill_qaqc", "drill_quality", "drill_monitor", "drill_censored", "drill_verify_index", "triage", "geo", "investment", "pit", "plan_certificate", "recon", "repair", "robot", "verb_catalog", "schedule", "lane_cutoff", "route_blend", "plant", "worksheet_input", "html", "decision", "capital", "capital_return", "packet", "guidance", "guidance_capacity", "track_record", "track_record_as_of", "track_record_binding", "track_record_clusters", "track_record_data", "track_record_price", "recovery", "lint", "lint_publicness", "lint_guidance", "lint_html", "lint_reserve", "mirror", "forecast", "spatial", "reliance", "reliance_binding", "reliance_explicit", "reserve", "issued", "tables", "screen_target", "stock_value", "waterfall"]`
+- **LOC budget:** 74,400 planned / 74,400 ceiling
+- **Allowed Module Families:** `["cli", "envelope", "assure_report", "assure_figures", "assure_replay", "assure_tables", "citation_check", "claim_inspection", "compare", "cost", "doctor", "drill", "drill_qaqc", "drill_quality", "drill_monitor", "drill_censored", "drill_verify_index", "triage", "geo", "investment", "pit", "plan_certificate", "recon", "repair", "robot", "verb_catalog", "schedule", "lane_cutoff", "route_blend", "plant", "worksheet_input", "html", "decision", "capital", "capital_return", "packet", "guidance", "guidance_capacity", "track_record", "track_record_as_of", "track_record_binding", "track_record_clusters", "track_record_data", "track_record_price", "recovery", "lint", "lint_publicness", "lint_guidance", "lint_html", "lint_reserve", "mirror", "forecast", "spatial", "reliance", "reliance_binding", "reliance_explicit", "reserve", "issued", "tables", "screen_target", "stock_value", "waterfall"]`
 
 - DESIGN (BD-225, plan §§17.8/22.3/23.4): `decide production --manifest <comparison.toml>`
   compares two to sixteen complete source-bound production/valuation alternatives plus one common
@@ -2845,6 +2845,16 @@ None: every failure is a usage error or a typed refusal.
   An explicit `--synthetic --metric capex` demonstration uses invented, Assumed evidence. Integration tests
   exercise the executable with generated source bytes and independently calculated rational expectations;
   it proves the adapter, not authentic issuer filing coverage or the full BD-346 gate.
+- DESIGN (BD-070/BD-071/BD-335): `assure public --issuer <issuer> --definitions <path>` retains the normal
+  workbook assurance and appends the unchanged source-checked `check tables` assessment under
+  `declared_tables.assessment`. Its separate digest binds the full baseline payload, table results,
+  identity anchor and certificate. The workbook certificate does not cover the appendix. Optional
+  `--table-as-of YYYY-MM-DD` dates only the declared table evidence, with no dropped future documents;
+  `--through` and `--synthetic` are incompatible. Sources and agreement failures refuse the whole
+  combined run; exact infeasibility and missing individual operands remain findings. The same explicit
+  definitions and table cut are supported by `assure replay`, which compares the complete envelope.
+  Comparative same-name quantities remain distinct through full-period admission. Integration and
+  actual-binary parity checks use invented sources in `public_assure_tables`; no real-source gate closes.
 - DESIGN (BD-340.S5/S8): `check tables` exposes the existing workbook identity ledger, or checks a strict
   `--definitions` registry of PDF sums, reserve roll-forwards, named reserve-replacement ratios and
   dry-tonnage/grade/contained-metal checks for gold and copper. The PDF mode verifies every declared

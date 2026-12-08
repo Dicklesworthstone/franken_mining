@@ -49,6 +49,7 @@ pub(super) fn interpret(c: &KeyedCell, kind: Quantity) -> Result<Claim<Amount>, 
             Quantity::GoldProductionKoz => AmountKind::GoldProductionKoz,
             Quantity::CopperProductionKt => AmountKind::CopperProductionKt,
             Quantity::GoldSalesKoz => AmountKind::GoldSalesKoz,
+            Quantity::CopperSalesMlb => AmountKind::CopperSalesMlb,
         },
         ownership,
         period: CalendarPeriod {

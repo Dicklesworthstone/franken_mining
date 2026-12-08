@@ -477,6 +477,139 @@ mod tests {
     }
 
     #[test]
+    fn full_period_admission_retains_every_comparative_value_and_original_agreement() {
+        let text = comparative_registry();
+        let parsed = parse_transcriptions_all_periods(&text, "demo", &docs()).unwrap();
+        assert_eq!(parsed.entries.len(), 16);
+        let full = agree_all_periods(&parsed);
+        assert!(full.is_consistent());
+        assert!(full.single_reader.is_empty());
+        assert_eq!(full.accepted.len(), 8);
+        for period in ["2029", "2030"] {
+            let selected = parse_transcriptions_for_period(&text, "demo", &docs(), period).unwrap();
+            let expected = agree(&selected).accepted;
+            let actual: Vec<_> = full
+                .accepted
+                .iter()
+                .filter(|a| a.period == period)
+                .cloned()
+                .collect();
+            assert_eq!(actual, expected);
+        }
+        let mut reversed = parsed.clone();
+        reversed.entries.reverse();
+        assert_eq!(full, agree_all_periods(&reversed));
+        assert_eq!(full.digest(), agree_all_periods(&reversed).digest());
+        assert!(
+            !agree(&parsed).is_consistent(),
+            "legacy document-wide admission stays explicit"
+        );
+    }
+
+    #[test]
+    fn full_period_admission_keeps_reader_period_disagreements_and_pending_identities() {
+        let original = golden();
+        let wrong_period = registry(&original).replacen(
+            "period = \"2030\"\nreader = \"reader_b\"",
+            "period = \"2029\"\nreader = \"reader_b\"",
+            1,
+        );
+        let parsed = parse_transcriptions_all_periods(&wrong_period, "demo", &docs()).unwrap();
+        let agreement = agree_all_periods(&parsed);
+        assert!(!agreement.is_consistent());
+        assert_eq!(agreement.disagreements.len(), 1);
+        assert_eq!(agreement.disagreements[0].fields, ["period"]);
+        assert_eq!(agreement.disagreements[0].readers, ["reader_a", "reader_b"]);
+        assert_eq!(agreement.accepted.len(), 3);
+        assert!(!agreement.is_complete_for_prefix("depletion"));
+
+        let pending = entry(
+            "reader_a",
+            "Deck.pdf",
+            14,
+            "Depletion",
+            "(4.1)",
+            "depletion",
+        )
+        .replace("2030", "2029");
+        let parsed = parse_transcriptions_all_periods(
+            &registry(&[original, vec![pending]].concat()),
+            "demo",
+            &docs(),
+        )
+        .unwrap();
+        let agreement = agree_all_periods(&parsed);
+        assert!(agreement.is_consistent());
+        assert_eq!(agreement.accepted.len(), 4);
+        assert_eq!(agreement.single_reader.len(), 1);
+        assert!(!agreement.is_complete_for_prefix("depletion"));
+        assert!(agreement.is_complete_for_prefix("company_"));
+    }
+
+    #[test]
+    fn full_period_admission_never_accepts_two_locations_for_the_same_period() {
+        let text = comparative_registry();
+        let duplicate = entry(
+            "reader_a",
+            "Deck.pdf",
+            14,
+            "Duplicate",
+            "(3.6)",
+            "depletion",
+        );
+        assert!(
+            parse_transcriptions_all_periods(&format!("{text}{duplicate}"), "demo", &docs())
+                .is_err()
+        );
+        let mut distinct_readers = vec![];
+        for reader in ["reader_c", "reader_d"] {
+            distinct_readers.push(entry(
+                reader,
+                "Deck.pdf",
+                14,
+                "Duplicate",
+                "(3.6)",
+                "depletion",
+            ));
+        }
+        let parsed = parse_transcriptions_all_periods(
+            &format!("{text}{}", distinct_readers.concat()),
+            "demo",
+            &docs(),
+        )
+        .unwrap();
+        let agreement = agree_all_periods(&parsed);
+        assert!(!agreement.is_consistent());
+        assert_eq!(agreement.quantity_clashes.len(), 1);
+        assert_eq!(agreement.quantity_clashes[0].2.len(), 2);
+        assert_eq!(
+            agreement.accepted.len(),
+            7,
+            "other periods survive the clash"
+        );
+        assert!(
+            agreement
+                .accepted
+                .iter()
+                .any(|a| a.locator.doc == "Deck.pdf"
+                    && a.quantity == "depletion"
+                    && a.period == "2029")
+        );
+        assert!(
+            !agreement
+                .accepted
+                .iter()
+                .any(|a| a.locator.doc == "Deck.pdf"
+                    && a.quantity == "depletion"
+                    && a.period == "2030")
+        );
+        let invalid = duplicate.replace("2030", "2028").replace(SHA_D, SHA_E);
+        assert!(
+            parse_transcriptions_all_periods(&format!("{text}{invalid}"), "demo", &docs()).is_err()
+        );
+    }
+
+    #[test]
     fn test_period_selection_accepts_comparative_columns_without_changing_unscoped_admission() {
         let text = comparative_registry();
         assert!(parse_transcriptions(&text, "demo", &docs()).is_err());

@@ -880,6 +880,169 @@ fn derived_sections(out: &mut String, report: &PublicAssuranceReport) {
     } else {
         out.push_str("\nPDF transcription assessment: not present in this run.\n");
     }
+    if let Some(figures) = &report.company_figures {
+        let _ = writeln!(
+            out,
+            "\n### Company figures as quoted\n\nQuotation-report digest: `{}`. {}\n",
+            figures.digest().to_hex(),
+            fmine_public::figures::LIMITATION
+        );
+        table(
+            out,
+            &[
+                "Figure / period",
+                "Quoted value / unit",
+                "Full label",
+                "Filed page / SHA-256",
+                "Filed URL / publication evidence",
+            ],
+        );
+        for figure in figures.figures() {
+            let label = &figure.label;
+            let labels = format!(
+                "window: {}; basis: {}; metal coverage: {}; denominator: {}; ownership: {}; currency: {}; price deck: {}",
+                label.window,
+                label.basis,
+                label.metal_coverage,
+                label.denominator,
+                label.ownership_basis,
+                label.currency,
+                label.price_deck.as_deref().unwrap_or("none")
+            );
+            row(
+                out,
+                &[
+                    format!("{} / {}", figure.id, label.period),
+                    format!(
+                        "{}{} {}",
+                        figure
+                            .qualifier
+                            .as_ref()
+                            .map_or_else(String::new, |s| format!("{s} ")),
+                        figure.token,
+                        figure.unit
+                    ),
+                    labels,
+                    format!(
+                        "{} / {}",
+                        figure.primary.reading.locator, figure.primary.reading.doc_sha256
+                    ),
+                    format!(
+                        "{} / {} ({})",
+                        figure.primary.document.url,
+                        figure.primary.document.published_at,
+                        figure.primary.document.published_at_basis
+                    ),
+                ],
+            );
+        }
+        if figures
+            .figures()
+            .iter()
+            .any(|figure| figure.workbook_check.is_some())
+        {
+            let _ = writeln!(out, "\n{}\n", fmine_public::figures::WORKBOOK_LIMITATION);
+        }
+        for figure in figures.figures() {
+            let _ = writeln!(
+                out,
+                "\n#### {} / {} evidence\n",
+                text(&figure.id),
+                text(&figure.label.period)
+            );
+            for citation in &figure.cross_cites {
+                let _ = writeln!(
+                    out,
+                    "\nCross-citation: {} / `{}` / {} / {} ({}).\n",
+                    text(&citation.reading.locator.to_string()),
+                    citation.reading.doc_sha256,
+                    text(&citation.document.url),
+                    text(&citation.document.published_at),
+                    text(&citation.document.published_at_basis)
+                );
+            }
+            if let Some(check) = &figure.workbook_check {
+                let claim = &check.claim;
+                table(
+                    out,
+                    &[
+                        "Workbook comparison",
+                        "Displayed value / unit",
+                        "Original release",
+                        "Cell / SHA-256",
+                        "Claim ID",
+                    ],
+                );
+                row(
+                    out,
+                    &[
+                        check.state.as_str().into(),
+                        format!("{} {}", check.displayed, claim.key.unit),
+                        claim.key.reporting_vintage.release.clone(),
+                        format!(
+                            "{} / {}",
+                            claim.locator, claim.key.reporting_vintage.file_sha256
+                        ),
+                        claim.claim.claim_id.to_string(),
+                    ],
+                );
+                if let Some(denominator) = &check.denominator_claim {
+                    let _ = writeln!(
+                        out,
+                        "\nAttributable sold denominator evidence: Claim `{}` at {} / `{}`. This identifies the source label and does not recompute the quoted rate.\n",
+                        denominator.claim.claim_id,
+                        text(&denominator.locator),
+                        denominator.key.reporting_vintage.file_sha256
+                    );
+                }
+                table(
+                    out,
+                    &["Label role", "Exact printed text", "Cell", "SHA-256"],
+                );
+                for label in &check.labels {
+                    row(
+                        out,
+                        &[
+                            label.role.into(),
+                            label.text.clone(),
+                            label.at.clone(),
+                            label.sha256.clone(),
+                        ],
+                    );
+                }
+            } else if matches!(
+                figure.id.as_str(),
+                "company_gold_aisc_usd_per_oz" | "company_gold_sold_koz"
+            ) {
+                out.push_str("\nOriginal annual company workbook comparison: not available for this period.\n");
+            }
+            if !figure.workbook_exclusions.is_empty() {
+                out.push_str("\nOther company vintages retained without substitution:\n\n");
+                table(
+                    out,
+                    &[
+                        "Release",
+                        "Period",
+                        "Exclusion",
+                        "Cell / SHA-256",
+                        "Claim ID",
+                    ],
+                );
+                for excluded in &figure.workbook_exclusions {
+                    row(
+                        out,
+                        &[
+                            excluded.release.clone(),
+                            excluded.period.clone(),
+                            excluded.reason.into(),
+                            format!("{} / {}", excluded.at, excluded.sha256),
+                            excluded.claim_id.clone(),
+                        ],
+                    );
+                }
+            }
+        }
+    }
     if let Some(recovery) = &report.recovery {
         let _ = writeln!(
             out,

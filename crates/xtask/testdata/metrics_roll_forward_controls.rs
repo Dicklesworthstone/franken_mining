@@ -188,6 +188,67 @@
     }
 
     #[test]
+    fn a_movement_sign_flip_must_reconcile_the_balance_and_the_printed_subtotal() {
+        // Synthetic: the balance reads 75 = 100 - 20 - transfer, the subtotal 13 = 8 + transfer.
+        // The reported transfer is (5); both identities admit +5.
+        let (mut registry, mut readings) = roll_forward();
+        registry.identities.push(sum(
+            "movements",
+            "subtotal",
+            "2030FY",
+            &[("transfer", "2030FY", 1), ("other", "2030FY", 1)],
+        ));
+        readings[3] = reading("close", "75", "2030FY");
+        readings.extend([
+            reading("subtotal", "13", "2030FY"),
+            reading("other", "8", "2030FY"),
+        ]);
+        let report = assess(&registry, &readings, &[document()]);
+        assert!(report.refused.is_empty());
+        let component = &report.components[0];
+        assert_eq!(component.component.identities, ["movements", "reserves"]);
+        assert!(matches!(
+            component.component.outcome,
+            xf::Outcome::Infeasible { .. }
+        ));
+        let [flip] = component.movement_sign_flips.as_slice() else {
+            panic!(
+                "expected one movement sign reversal: {:?}",
+                component.movement_sign_flips
+            );
+        };
+        assert_eq!(flip.locator, readings[2].locator.to_string());
+        assert_eq!(flip.hypothetical_printed, Rat::from_integer(5));
+        assert_eq!(flip.witness.len(), component.component.cells.len());
+        assert!(
+            report
+                .to_json()
+                .contains("\"movement_sign_flip_witnesses\":[{")
+        );
+        assert!(
+            report
+                .cells
+                .iter()
+                .any(|s| s.source.token == "(5)" && s.cell.locator == flip.locator)
+        );
+
+        // A subtotal that already includes the printed (5) invalidates that counterfactual.
+        readings[4] = reading("subtotal", "3", "2030FY");
+        let contradicted = assess(&registry, &readings, &[document()]);
+        assert_eq!(contradicted.components.len(), 1);
+        assert!(matches!(
+            contradicted.components[0].component.outcome,
+            xf::Outcome::Infeasible { .. }
+        ));
+        assert!(contradicted.components[0].movement_sign_flips.is_empty());
+        assert!(
+            !contradicted
+                .to_json()
+                .contains("movement_sign_flip_witnesses")
+        );
+    }
+
+    #[test]
     fn explicit_multiyear_membership_gives_the_exact_copied_row_implied_interval() {
         // Invented source records with the E692-shaped arithmetic; this is not an authenticated issuer test.
         let definition = sum(

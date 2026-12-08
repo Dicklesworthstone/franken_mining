@@ -1314,6 +1314,100 @@ The JSON envelope and state root are the same for either presentation. A synthet
 ineligible for a public-lane gate, and a readable report does not turn the current implementation into
 a complete M0 gate pass.
 
+### Read company figures with their filed labels
+
+DESIGN (BD-330.S1): an unbounded `assure public` run now includes an optional `company_figures`
+section in JSON and **Company figures as quoted** in Markdown. It reads the existing local two-reader
+transcription registry and checks the cited registered PDF bytes. Each quotation keeps its printed
+token and qualifier, full label, filed page, source hash, publication evidence and agreeing reader role
+IDs. Repeated matching quotations become cross-citations; conflicting values, precision or labels refuse.
+
+The supported quantity keys are:
+
+| Quantity | Unit | Basis | Metal coverage | Denominator | Currency |
+|---|---|---|---|---|---|
+| `company_gold_aisc_usd_per_oz` | `USD_per_oz` | `reported_non_gaap` | `gold` | `attributable_ounces_sold` | `USD` |
+| `company_gold_sold_koz` | `koz` | `reported` | `gold` | `none` | `none` |
+| `company_gold_reserve_replacement_pct` | `percent` | `excluding_acquisitions_and_divestments` | `gold` | `depletion` | `none` |
+| `company_geo_reserve_replacement_pct` | `percent` | `excluding_acquisitions_and_divestments` | `gold_equivalent` | `depletion` | `none` |
+
+All four require `ownership_basis=attributable`. The `basis` field of each transcription contains
+semicolon-separated label fields. This invented AISC entry shows the syntax; the source document and
+its hash must already be registered, and a second reader must enter the same value and labels independently:
+
+```toml
+[[entry]]
+doc = "Example_Annual_Report.pdf"
+doc_sha256 = "<registered source SHA-256>"
+page = 4
+table = "Company metrics"
+row = "Gold all-in sustaining costs"
+col = "2030"
+token = "2117"
+quantity = "company_gold_aisc_usd_per_oz"
+unit = "USD_per_oz"
+basis = "window=2030-01-01/2030-12-31;basis=reported_non_gaap;metal_coverage=gold;denominator=attributable_ounces_sold;ownership_basis=attributable;currency=USD"
+period = "2030FY"
+reader = "reader_a"
+```
+
+The seventh label field, `period`, comes from the agreeing transcription. Windows use complete calendar
+years: one year uses a period such as `2030FY`; a multi-year window uses `2028-2030` for
+`2028-01-01/2030-12-31`. Preserve a printed qualifier with, for example, `;qualifier=close to`.
+GEO replacement also requires `;price_deck=<the named filed price basis>`; it cannot borrow another
+figure's price deck. Row labels explicitly naming produced ounces cannot support sold-ounce figures.
+
+Annual gold AISC and sold quotations also receive a `workbook_check` when the registered original
+fourth-quarter Mine Stats workbook contains the corresponding full-year **Total Gold** row. The check
+retains its canonical Claim, displayed and stored numbers, unit, release, workbook hash and printed
+company, metric, period and year headers. For AISC, the attributable sold header must come from the same
+row and reporting block. Company ownership stays as printed; no single company ownership fraction is
+invented.
+
+The result is `equal`, `rounding_overlap` or `different`. It compares displayed decimals exactly;
+overlapping closed half-step intervals indicate only a possible rounding explanation. Both assertions
+remain visible when they differ. Later comparative releases appear in `workbook_exclusions` and never
+replace the original annual value. Missing original-year company coverage leaves a standalone quotation;
+ambiguous original counterparts, contradictory labels or altered source bindings refuse. Multiple annual
+periods in one filing are supported without treating their same-named quantities as interchangeable.
+
+```bash
+fmine assure public --issuer <registered-issuer> --json > assurance.json
+fmine assure public --issuer <registered-issuer> --format markdown > assurance.md
+```
+
+An absent company population leaves this section `null`; incomplete company reader agreement refuses.
+The `--through` mode continues to omit PDF transcriptions. The quotation report has its own digest and
+stays outside the identity-ledger certificate. It does not recompute a figure into an issuer's name,
+establish complete issuer coverage, or supply the independent human filed-page sign-off. Authentic
+company-source admission, HTML exhibit support and that independent review remain open BD-330 work.
+
+### Include declared reserve and cutoff checks in assurance
+
+`assure public --definitions` now includes the complete source-checked document-table assessment in
+the main JSON and Markdown report. It uses the same explicit declarations and evaluator as `check tables`,
+including reserve filing vintages, signed roll-forwards, multi-year sums, replacement ratios and
+source-bound cutoff checks. Same-named quantities in different periods retain their own readings.
+
+```bash
+fmine assure public --issuer barrick \
+  --definitions repro/barrick/e698_roll_forwards.toml --json > assurance.json
+fmine assure replay assurance.json --issuer barrick \
+  --definitions repro/barrick/e698_roll_forwards.toml --json
+```
+
+The `declared_tables` appendix retains the standalone assessment, checked document hashes, explicit
+bases, exact results, pending readers and unavailable individual operands. Arithmetic conflicts remain
+findings; missing or altered source files and reader disagreement refuse the combined command. The
+workbook anchor and identity certificate stay unchanged. A separate appendix digest binds the table
+assessment and the entire baseline payload, including its report-only sections.
+
+Optional `--table-as-of YYYY-MM-DD` limits only the declared document tables. Every declared document
+must have a registered publication date at or before the cut; later sources are refused instead of
+dropped. It does not date-limit the workbook report or authenticate publication timestamps. Use the same
+option when replaying a saved report. Definitions cannot be combined with `--through` or `--synthetic`.
+The combined view does not enlarge the workbook certificate or establish a complete real-source M0 gate.
+
 ### Replay saved assurance evidence
 
 Save the complete JSON envelope and use the same source selection to reproduce it later.
@@ -2446,7 +2540,8 @@ from numeric agreement. It does not prove that the current mapping or registry e
 This selector reads only the mapped HTML population and cannot be combined with `--through` or `--synthetic`.
 
 The same report now includes a separate `source_arithmetic` receipt for extensive quantities: gold and
-copper production, and gold sales. It derives Q2 from H1−Q1, Q3 from 9M−H1 and Q4 from FY−9M, or H1/9M/FY
+copper production and sales. Gold uses koz, copper production uses kt, and copper sales use Mlb
+(millions of pounds). It derives Q2 from H1−Q1, Q3 from 9M−H1 and Q4 from FY−9M, or H1/9M/FY
 from complete Q1-based quarter sums. Exact printed rounding bounds propagate through every operation;
 the result distinguishes a supported draft enclosure, a contradiction and precision the sources do not
 establish. Every operand must match the site, year, unit and ownership basis, with one eligible source per
@@ -4178,7 +4273,9 @@ without changing the workbook's numerical Claim.
 
 The same assessment can derive additive quarters from dated cumulative disclosures: **Q2 = H1 − Q1**,
 **Q3 = nine months − H1**, and **Q4 = full year − nine months**. Supported quantities are gold production
-and sales in `koz`, and copper production in `kt`. For example, an uncited draft line
+and sales in `koz`, copper production in `kt`, and copper sales in `Mlb`. Copper sales also accept the
+explicit draft units `million pounds` and `million lb`, preserving printed precision in millions of
+pounds. Bare pounds, tonnes and gold-ounce bases cannot stand in for that unit. For example, an uncited draft line
 `Example Mine Q4 2030 100% basis gold production is 100 koz.` can be checked with:
 
 ```bash
@@ -4212,8 +4309,9 @@ share Claim, the exact derived Claim and the dated source evidence. Ownership mu
 site, period and perimeter in the exact source vintage supplying the full-mine amount. Conflicting shares
 and competing amount vintages remain ambiguous; future, undated, missing or registry-corrected share evidence
 cannot authorize the conversion. Direct disclosed matches and contradictions keep priority. This is a
-full-mine-to-attributable arithmetic check for gold production/sales and copper production; reverse scaling,
-unit-cost scaling and a new issuer disclosure are not inferred.
+two-way arithmetic check for gold and copper production/sales: an explicit full-mine draft can also be
+checked by dividing an attributable amount by the same-source positive ownership share. Unit costs are
+not ownership-scaled, and neither direction creates a new issuer disclosure.
 
 DESIGN (BD-345.S4): gold **AISC and explicitly by-product total cash cost per sold ounce** can be derived
 from the same dated source table's cost numerator in US$ millions and attributable ounces sold in thousands:
