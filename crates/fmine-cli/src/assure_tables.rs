@@ -6,10 +6,11 @@ use std::path::Path;
 
 use fmine_core::hash::sha256;
 use fmine_evidence::{Refusal, RefusalCode};
-use fmine_public::sources::load_issuer_profile;
 use fmine_registry::sources::is_date;
 
-use crate::{CliCommand, Envelope, execute_command, json_string as js, tables, to_doctor};
+use crate::{
+    Envelope, json_string as js, load_public_assurance, report_envelope, tables, to_doctor,
+};
 
 const SCHEMA: &str = "fmine.assurance-tables.v1";
 pub(super) const ROBOT_DOCS_JSON: &str = r#"{"command":"assure public --issuer <issuer> --definitions <path> [--table-as-of YYYY-MM-DD]","schema":"fmine.assurance-tables.v1","input":"Explicit fmine.table-identities.v1 definitions and registered workbook/PDF source bytes with reader-agreed transcriptions","output":"The unchanged workbook assurance plus declared_tables.assessment with full source-checked reserve, roll-forward and cutoff findings","binding":"Separate appendix digest binds the complete table assessment, baseline assurance payload, identity anchor and certificate","certificate_scope":"The workbook identity certificate does not cover the appendix","table_as_of":"Applies only to declared document tables; every declared document must be published by the cut, and workbook assurance remains retrospective","replay":"assure replay <saved.json> --issuer <issuer> --definitions <path> [--table-as-of YYYY-MM-DD]","exclusions":"Cannot combine with --through or --synthetic; source failures refuse the whole combined command, while evaluated infeasibility and unavailable individual operands remain findings"}"#;
@@ -27,19 +28,15 @@ pub(super) fn execute(
             "--table-as-of needs a valid YYYY-MM-DD date and limits only declared document tables",
         ));
     }
-    let mut assurance = execute_command(
-        &CliCommand::AssurePublic {
-            issuer: issuer.to_string(),
-            through: None,
-        },
-        root,
-    );
+    let loaded = match load_public_assurance(issuer, None, root) {
+        Ok(loaded) => loaded,
+        Err(envelope) => return *envelope,
+    };
+    let mut assurance = report_envelope(&loaded.report, loaded.cutoffs.as_deref());
     if assurance.status != "ok" {
         return assurance;
     }
-    let assessed = load_issuer_profile(root, issuer).and_then(|profile| {
-        tables::document_tables(root, &profile, definitions, table_as_of, None)
-    });
+    let assessed = tables::document_tables(root, &loaded.profile, definitions, table_as_of, None);
     let assessment = match assessed {
         Ok(assessment) => assessment,
         Err(refusal) => return refused(refusal),
@@ -54,7 +51,7 @@ fn refused(refusal: Refusal) -> Envelope {
     Envelope::refused("assure public", refusal, to_doctor())
 }
 
-fn attach(
+pub(super) fn attach(
     assurance: &mut Envelope,
     issuer: &str,
     table_as_of: Option<&str>,

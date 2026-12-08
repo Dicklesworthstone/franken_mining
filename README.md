@@ -1408,6 +1408,28 @@ dropped. It does not date-limit the workbook report or authenticate publication 
 option when replaying a saved report. Definitions cannot be combined with `--through` or `--synthetic`.
 The combined view does not enlarge the workbook certificate or establish a complete real-source M0 gate.
 
+### Include registered HTML evidence in assurance
+
+Use the same explicit mappings as `html claims` to retain web-table Claims alongside the workbook report:
+
+```bash
+fmine assure public --issuer example --html-definitions local/html-claims.toml --json > assurance.json
+fmine assure replay assurance.json --issuer example --html-definitions local/html-claims.toml --json
+```
+
+The `declared_html` appendix preserves the complete standalone HTML assessment, including source hashes,
+printed labels, exact tokens, Claims and excluded sources. Gold AISC and sales compare with Mine Stats only
+when issuer, subject, physical period, reporting release, unit and printed ownership basis match.
+Registered company `Total Gold` requires an explicit attributable label and the AISC row's same-block sold
+context; no single company ownership percentage is inferred. Equal points, possible rounding overlap,
+different values, unpublished values and unavailable counterparts remain distinct findings.
+
+`--html-as-of YYYY-MM-DD` applies only to the HTML appendix and lists future mapped sources without opening
+them. You can also supply `--definitions` with its separate `--table-as-of` cut. Document tables attach first;
+the HTML digest then binds the complete preceding payload and both HTML assessments. The workbook anchor
+and certificate remain unchanged, and neither appendix expands their scope. Replay requires the same
+explicit selections. These options cannot be combined with `--through` or `--synthetic`.
+
 ### Replay saved assurance evidence
 
 Save the complete JSON envelope and use the same source selection to reproduce it later.
@@ -2425,8 +2447,11 @@ cargo run -p fmine-cli -- html claims --issuer example --definitions local/html-
 cargo run -p fmine-cli -- html claims --issuer example --definitions local/html-claims.toml --as-of 2025-05-01 --json
 ```
 
-The current supported population is site-level AISC, TCC, gold-equivalent production, processed/head grade
-and recovery. It preserves printed numbers exactly, including large decimals and accounting parentheses.
+The supported site population includes AISC, TCC, gold and copper production and sales, gold-equivalent
+production, processed/head grade and recovery. Registered company `Total Gold` also supports gold AISC
+per sold ounce and attributable gold sales when the mapped source explicitly prints the attributable
+basis. Company scope retains its printed basis without inventing a scalar share. Printed numbers remain
+exact, including large decimals and accounting parentheses.
 Each result contains its full Claim receipt, period and publication vintage, ownership, unit, printed token,
 exact decimal value and step, original table/cell anchor and byte range. Label citations and both the mapping
 and source-registry hashes explain how the source became that Claim. Dashes, `n/a`, empty cells and numeric

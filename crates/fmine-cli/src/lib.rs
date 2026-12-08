@@ -1,5 +1,6 @@
 //! FrankenMining CLI (`fmine`) implementation (`WP-06`, `BD-111`–`BD-117`, `BD-071`).
 
+pub mod assure_html;
 mod assure_replay;
 mod assure_report;
 mod assure_tables;
@@ -184,6 +185,8 @@ pub enum CliCommand {
         definitions: PathBuf,
         table_as_of: Option<String>,
     },
+    /// Public workbook assurance with explicitly selected HTML Claims and optional document tables.
+    AssurePublicHtml(assure_html::Command),
     /// `fmine assure public --synthetic`: the known-answer run over synthetic workbooks (never gate-eligible).
     AssureSynthetic,
     /// Replay a saved JSON report against the explicitly selected current assurance inputs.
@@ -198,6 +201,11 @@ pub enum CliCommand {
         issuer: String,
         definitions: PathBuf,
         table_as_of: Option<String>,
+    },
+    /// Replay the complete report with explicitly selected HTML and optional document-table appendices.
+    AssureReplayHtml {
+        input: PathBuf,
+        selection: assure_html::Command,
     },
     /// Save exact assurance bytes and register their recipient under release authority.
     AssureExport(reliance::Command),
@@ -622,6 +630,7 @@ fn verb_hint(args: &[String]) -> &'static str {
             | "--site"
             | "--as-of"
             | "--table-as-of"
+            | "--html-as-of"
             | "--cohort-as-of"
             | "--price-subject"
             | "--ledger"
@@ -1642,6 +1651,7 @@ pub fn parse_args(
     let mut table_as_of = None;
     let mut cost_bridge = None;
     let mut html_definitions = None;
+    let mut html_as_of = None;
     let mut quarterly_releases = false;
     let mut reserve_bindings = None;
 
@@ -1785,6 +1795,16 @@ pub fn parse_args(
                 }
                 if table_as_of.replace(value.clone()).is_some() {
                     return Err("--table-as-of may be supplied only once".into());
+                }
+            }
+            "--html-as-of" => {
+                i += 1;
+                let value = args.get(i).ok_or("missing value for --html-as-of")?;
+                if !fmine_registry::sources::is_date(value) {
+                    return Err("--html-as-of requires YYYY-MM-DD".into());
+                }
+                if html_as_of.replace(value.clone()).is_some() {
+                    return Err("--html-as-of may be supplied only once".into());
                 }
             }
             "--html-definitions" => {
@@ -1942,8 +1962,16 @@ pub fn parse_args(
     if quarterly_releases && (html_definitions.is_none() || positional[0] != "lint") {
         return Err("--quarterly-releases requires lint with --html-definitions".into());
     }
-    if html_definitions.is_some() && positional[0] != "lint" {
-        return Err("--html-definitions requires 'lint'".into());
+    if html_definitions.is_some() && positional[0] != "lint" && !assurance_tables {
+        return Err(
+            "--html-definitions requires 'lint', 'assure public' or 'assure replay'".into(),
+        );
+    }
+    if html_as_of.is_some() && (!assurance_tables || html_definitions.is_none()) {
+        return Err(
+            "--html-as-of requires 'assure public' or 'assure replay' with --html-definitions"
+                .into(),
+        );
     }
     if reserve_bindings.is_some()
         && (positional[0] != "lint"
@@ -2045,36 +2073,60 @@ pub fn parse_args(
             } else if !matches!(mode, Some("public" | "challenges" | "replay")) {
                 return Err("expected 'fmine assure public', 'assure challenges' or 'assure replay' with an explicit source selector".into());
             }
-            if let Some(definitions) = definitions {
+            if definitions.is_some() || html_definitions.is_some() {
                 if synthetic || through.is_some() {
-                    return Err("assurance --definitions requires --issuer without --synthetic or --through".into());
+                    return Err("assurance source appendices require --issuer without --synthetic or --through".into());
                 }
                 for flag in ["--issuer", "--workspace", "--synthetic", "--through"] {
                     if args.iter().filter(|arg| arg.as_str() == flag).count() > 1 {
                         return Err(format!("{flag} may be supplied only once"));
                     }
                 }
-                let issuer = issuer.ok_or("assurance --definitions requires --issuer")?;
+                let issuer = issuer.ok_or("assurance source appendices require --issuer")?;
                 if !is_issuer_name(&issuer) || !registry_path(&workspace, &issuer).is_file() {
                     return Err(format!("unknown issuer '{issuer}'"));
                 }
-                let command = if replay {
-                    let input = positional
-                        .get(2)
-                        .filter(|path| !path.trim().is_empty())
-                        .ok_or("assure replay requires a saved JSON report path")?;
-                    CliCommand::AssureReplayTables {
-                        input: PathBuf::from(input),
+                let input = if replay {
+                    Some(PathBuf::from(
+                        positional
+                            .get(2)
+                            .filter(|path| !path.trim().is_empty())
+                            .ok_or("assure replay requires a saved JSON report path")?,
+                    ))
+                } else {
+                    None
+                };
+                let command = if let Some(html_definitions) = html_definitions {
+                    if issuer == "synthetic" {
+                        return Err("HTML assurance requires a registered issuer".into());
+                    }
+                    let selection = assure_html::Command {
                         issuer,
-                        definitions,
+                        html_definitions,
+                        html_as_of,
+                        table_definitions: definitions,
                         table_as_of,
+                    };
+                    match input {
+                        Some(input) => CliCommand::AssureReplayHtml { input, selection },
+                        None => CliCommand::AssurePublicHtml(selection),
+                    }
+                } else if let Some(definitions) = definitions {
+                    match input {
+                        Some(input) => CliCommand::AssureReplayTables {
+                            input,
+                            issuer,
+                            definitions,
+                            table_as_of,
+                        },
+                        None => CliCommand::AssurePublicTables {
+                            issuer,
+                            definitions,
+                            table_as_of,
+                        },
                     }
                 } else {
-                    CliCommand::AssurePublicTables {
-                        issuer,
-                        definitions,
-                        table_as_of,
-                    }
+                    return Err("assurance source appendices require definitions".into());
                 };
                 return Ok((command, format, workspace));
             }
@@ -2531,6 +2583,94 @@ fn published_cutoffs(workspace_root: &Path, issuer: &str) -> Result<Option<Strin
     }
 }
 
+/// The workbook assurance snapshot shared by explicitly selected source appendices.
+struct LoadedPublic {
+    profile: fmine_public::sources::IssuerProfile,
+    report: fmine_public::PublicAssuranceReport,
+    cutoffs: Option<String>,
+}
+
+fn load_public_assurance(
+    issuer: &str,
+    through: Option<&str>,
+    workspace_root: &Path,
+) -> Result<LoadedPublic, Box<Envelope>> {
+    if let Err(refusal) = fmine_public::refuse_if_salted(workspace_root) {
+        return Err(Box::new(Envelope::refused(
+            "assure public",
+            refusal,
+            to_doctor(),
+        )));
+    }
+    if let Some(bound) = through
+        && !is_through_bound(bound)
+    {
+        return Err(Box::new(Envelope::usage_error(
+            "assure public",
+            &format!("--through '{bound}' is not a quarter YYYYQ1..YYYYQ4"),
+        )));
+    }
+    if !is_issuer_name(issuer) || !registry_path(workspace_root, issuer).is_file() {
+        return Err(Box::new(Envelope::usage_error(
+            "assure public",
+            &format!(
+                "unknown issuer '{issuer}' (registered: {})",
+                registered_issuers(workspace_root).join(", ")
+            ),
+        )));
+    }
+    let profile = load_issuer_profile(workspace_root, issuer)
+        .and_then(|profile| match through {
+            Some(bound) => profile.through(bound),
+            None => Ok(profile),
+        })
+        .map_err(|refusal| Box::new(Envelope::refused("assure public", refusal, to_doctor())))?;
+    let cutoffs = published_cutoffs(workspace_root, issuer)
+        .map_err(|refusal| Box::new(Envelope::refused("assure public", refusal, to_doctor())))?;
+    let report = match run_public_assurance(&profile, workspace_root) {
+        Ok(report) => report,
+        Err(refusal) => {
+            let mut next_actions = to_doctor();
+            if issuer == "barrick"
+                && profile.issuer == "barrick"
+                && refusal.code == RefusalCode::InputMissingOrUnreadable506.as_str()
+            {
+                let corpus = workspace_root.join(&profile.corpus_dir);
+                let missing = profile.sources.iter().any(|source| {
+                    // A dangling link still occupies the path used by the fetch script.
+                    std::fs::symlink_metadata(corpus.join(&source.file_name))
+                        .is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
+                });
+                if missing {
+                    let action = match profile.through.as_deref() {
+                        Some(bound) => NextAction::new(
+                            format!("repro/barrick/fetch.sh --through {bound}"),
+                            format!(
+                                "from the repository checkout, fetch missing Barrick workbooks and verify those registered through {bound}. Resolve doctor findings for existing files within that range first. Set FMINE_WORKSPACE if assurance uses another workspace"
+                            ),
+                        ),
+                        None => NextAction::new(
+                            "repro/barrick/fetch.sh",
+                            "from the repository checkout, fetch missing Barrick workbooks and verify the full registered corpus after resolving doctor findings for existing entries. Set FMINE_WORKSPACE if assurance uses another workspace",
+                        ),
+                    };
+                    next_actions.push(action);
+                }
+            }
+            return Err(Box::new(Envelope::refused(
+                "assure public",
+                refusal,
+                next_actions,
+            )));
+        }
+    };
+    Ok(LoadedPublic {
+        profile,
+        report,
+        cutoffs,
+    })
+}
+
 /// The report's envelope. The cut-off section, when there is one, is the payload's last field; it is not in the
 /// state root, so the certificate is the same with or without it.
 fn report_envelope(
@@ -2805,73 +2945,12 @@ pub fn execute_command(cmd: &CliCommand, workspace_root: &Path) -> Envelope {
                 .map(|(before, after)| (before.as_str(), after.as_str())),
         ),
         CliCommand::AssurePublic { issuer, through } => {
-            if let Err(refusal) = fmine_public::refuse_if_salted(workspace_root) {
-                return Envelope::refused("assure public", refusal, to_doctor());
-            }
-            if let Some(bound) = through.as_deref()
-                && !is_through_bound(bound)
-            {
-                return Envelope::usage_error(
-                    "assure public",
-                    &format!("--through '{bound}' is not a quarter YYYYQ1..YYYYQ4"),
-                );
-            }
-            if !is_issuer_name(issuer) || !registry_path(workspace_root, issuer).is_file() {
-                return Envelope::usage_error(
-                    "assure public",
-                    &format!(
-                        "unknown issuer '{issuer}' (registered: {})",
-                        registered_issuers(workspace_root).join(", ")
-                    ),
-                );
-            }
-            let profile = match (load_issuer_profile(workspace_root, issuer), through) {
-                (Ok(p), Some(bound)) => p.through(bound),
-                (loaded, None) => loaded,
-                (Err(e), Some(_)) => Err(e),
-            };
-            let profile = match profile {
-                Ok(p) => p,
-                Err(refusal) => return Envelope::refused("assure public", refusal, to_doctor()),
-            };
-            let cutoffs = match published_cutoffs(workspace_root, issuer) {
-                Ok(section) => section,
-                Err(refusal) => return Envelope::refused("assure public", refusal, to_doctor()),
-            };
-            match run_public_assurance(&profile, workspace_root) {
-                Ok(report) => report_envelope(&report, cutoffs.as_deref()),
-                Err(refusal) => {
-                    let mut next_actions = to_doctor();
-                    if issuer == "barrick"
-                        && profile.issuer == "barrick"
-                        && refusal.code == RefusalCode::InputMissingOrUnreadable506.as_str()
-                    {
-                        let corpus = workspace_root.join(&profile.corpus_dir);
-                        let missing = profile.sources.iter().any(|source| {
-                            // A dangling link still occupies the path used by the fetch script.
-                            std::fs::symlink_metadata(corpus.join(&source.file_name))
-                                .is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
-                        });
-                        if missing {
-                            let action = match profile.through.as_deref() {
-                                Some(bound) => NextAction::new(
-                                    format!("repro/barrick/fetch.sh --through {bound}"),
-                                    format!(
-                                        "from the repository checkout, fetch missing Barrick workbooks and verify those registered through {bound}. Resolve doctor findings for existing files within that range first. Set FMINE_WORKSPACE if assurance uses another workspace"
-                                    ),
-                                ),
-                                None => NextAction::new(
-                                    "repro/barrick/fetch.sh",
-                                    "from the repository checkout, fetch missing Barrick workbooks and verify the full registered corpus after resolving doctor findings for existing entries. Set FMINE_WORKSPACE if assurance uses another workspace",
-                                ),
-                            };
-                            next_actions.push(action);
-                        }
-                    }
-                    Envelope::refused("assure public", refusal, next_actions)
-                }
+            match load_public_assurance(issuer, through.as_deref(), workspace_root) {
+                Ok(loaded) => report_envelope(&loaded.report, loaded.cutoffs.as_deref()),
+                Err(envelope) => *envelope,
             }
         }
+        CliCommand::AssurePublicHtml(selection) => assure_html::execute(selection, workspace_root),
         CliCommand::AssurePublicTables {
             issuer,
             definitions,
@@ -2898,6 +2977,9 @@ pub fn execute_command(cmd: &CliCommand, workspace_root: &Path) -> Envelope {
             table_as_of.as_deref(),
             workspace_root,
         ),
+        CliCommand::AssureReplayHtml { input, selection } => {
+            assure_replay::execute_html(input, selection, workspace_root)
+        }
         CliCommand::ReportPublic { issuer, through }
         | CliCommand::AssureChallenges { issuer, through } => {
             let is_report = matches!(cmd, CliCommand::ReportPublic { .. });
@@ -3274,6 +3356,7 @@ pub fn execute_command(cmd: &CliCommand, workspace_root: &Path) -> Envelope {
                 capital::USAGE,
                 "assure public --issuer <issuer> [--through YYYYQn]",
                 "assure public --issuer <issuer> --definitions <path> [--table-as-of YYYY-MM-DD]",
+                assure_html::USAGE,
                 "assure public --synthetic",
                 assure_replay::USAGE,
                 "assure challenges --issuer <issuer> [--through YYYYQn]",
@@ -3415,6 +3498,8 @@ pub fn execute_command(cmd: &CliCommand, workspace_root: &Path) -> Envelope {
             payload.push_str(assure_replay::ROBOT_DOCS_JSON);
             payload.push_str(",\"assurance_tables\":");
             payload.push_str(assure_tables::ROBOT_DOCS_JSON);
+            payload.push_str(",\"assurance_html\":");
+            payload.push_str(assure_html::ROBOT_DOCS_JSON);
             payload.push_str(",\"citation_check\":");
             payload.push_str(citation_check::ROBOT_DOCS_JSON);
             payload.push_str(",\"reserve_replacement\":");

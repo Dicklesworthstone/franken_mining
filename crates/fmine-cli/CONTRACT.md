@@ -438,8 +438,8 @@ The `fmine` CLI binary and command-execution library (`WP-06`, `BD-111`–`BD-11
     completed cost outcomes known strictly before that approval enter the lower-median actual/approval
     ratio. The held-out error uses the reported comparable actual. Selection, original scope and price
     normalization remain the submitter's declarations. The ratio has no calibration claim.
-- **LOC budget:** 74,000 planned / 74,000 ceiling
-- **Allowed Module Families:** `["cli", "envelope", "assure_report", "assure_replay", "assure_tables", "citation_check", "claim_inspection", "compare", "cost", "doctor", "drill", "drill_qaqc", "drill_quality", "drill_monitor", "drill_censored", "drill_verify_index", "triage", "geo", "investment", "pit", "plan_certificate", "recon", "repair", "robot", "verb_catalog", "schedule", "lane_cutoff", "route_blend", "plant", "worksheet_input", "html", "decision", "capital", "capital_return", "packet", "guidance", "guidance_capacity", "track_record", "track_record_as_of", "track_record_binding", "track_record_clusters", "track_record_data", "track_record_price", "recovery", "lint", "lint_publicness", "lint_guidance", "lint_html", "lint_reserve", "mirror", "forecast", "spatial", "reliance", "reliance_binding", "reliance_explicit", "reserve", "issued", "tables", "screen_target", "stock_value", "waterfall"]`
+- **LOC budget:** 75,000 planned / 75,000 ceiling
+- **Allowed Module Families:** `["cli", "envelope", "assure_report", "assure_replay", "assure_tables", "assure_html", "citation_check", "claim_inspection", "compare", "cost", "doctor", "drill", "drill_qaqc", "drill_quality", "drill_monitor", "drill_censored", "drill_verify_index", "triage", "geo", "investment", "pit", "plan_certificate", "recon", "repair", "robot", "verb_catalog", "schedule", "lane_cutoff", "route_blend", "plant", "worksheet_input", "html", "decision", "capital", "capital_return", "packet", "guidance", "guidance_capacity", "track_record", "track_record_as_of", "track_record_binding", "track_record_clusters", "track_record_data", "track_record_price", "recovery", "lint", "lint_publicness", "lint_guidance", "lint_html", "lint_reserve", "mirror", "forecast", "spatial", "reliance", "reliance_binding", "reliance_explicit", "reserve", "issued", "tables", "screen_target", "stock_value", "waterfall"]`
 
 - DESIGN (BD-225, plan §§17.8/22.3/23.4): `decide production --manifest <comparison.toml>`
   compares two to sixteen complete source-bound production/valuation alternatives plus one common
@@ -2831,6 +2831,21 @@ None: every failure is a usage error or a typed refusal.
   definitions and table cut are supported by `assure replay`, which compares the complete envelope.
   Comparative same-name quantities remain distinct through full-period admission. Integration and
   actual-binary parity checks use invented sources in `public_assure_tables`; no real-source gate closes.
+- DESIGN (BD-330.S1): `assure public --issuer <issuer> --html-definitions <path>` retains the full
+  registered HTML Claim assessment and same-release workbook comparisons under `declared_html`.
+  Gold AISC and sales compare exact displayed values and closed rounding intervals only after issuer,
+  subject, scope, physical period, release, unit and printed-basis admission. Company Total Gold
+  requires explicit attributable labels and the AISC row's same-block sold context. Missing,
+  ambiguous, unsupported and unpublished counterparts remain visible; no scalar company share is inferred.
+  `--html-as-of YYYY-MM-DD` cuts only eligible HTML sources and lists unopened future sources.
+  Optional `--definitions` / `--table-as-of` still apply separately to document tables, which attach
+  before HTML. The HTML digest binds its complete assessment, comparisons and preceding payload;
+  the workbook identity certificate remains unchanged and covers neither appendix. One shared workbook
+  snapshot feeds both comparisons and report rendering; registry changes between reads refuse.
+  `assure replay` regenerates the same explicit selections and compares the whole envelope.
+  `--through` and `--synthetic` cannot be combined with these appendices. Direct integration and
+  binary-parity scenarios in `public_assure_html` use generated workbooks and invented HTML/PDF bytes.
+  They are not authentic issuer evidence or a closed real-source acceptance gate.
 - DESIGN (BD-340.S5/S8): `check tables` exposes the existing workbook identity ledger, or checks a strict
   `--definitions` registry of PDF sums, reserve roll-forwards, named reserve-replacement ratios and
   dry-tonnage/grade/contained-metal checks for gold and copper. The PDF mode verifies every declared
