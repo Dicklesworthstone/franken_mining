@@ -907,6 +907,29 @@ fn streaming_ndjson_verifies_records_and_catches_planted_faults() {
     )
     .0;
     assert_eq!(dup_env.exit_code, 2);
+
+    // Salted workspace marker refuses before missing-file FMINE-REF-506 when --issuer is set.
+    let salted_root = root.join("salted-ws");
+    std::fs::create_dir_all(&salted_root).expect("mkdir salted");
+    std::fs::write(
+        salted_root.join("review-packet.toml"),
+        "packet = \"salted\"\n",
+    )
+    .expect("write salted marker");
+    let salted_env = invoke(
+        &[
+            "check".into(),
+            "citations".into(),
+            "does-not-exist.ndjson".into(),
+            "--issuer".into(),
+            "synthetic".into(),
+            "--ndjson".into(),
+        ],
+        &salted_root,
+    )
+    .0;
+    let salted_ref = salted_env.refusal.as_ref().expect("salted refusal");
+    assert_eq!(salted_ref.code, "FMINE-REF-301", "{salted_ref:?}");
 }
 
 #[test]
@@ -949,7 +972,6 @@ fn streaming_ndjson_handles_over_128mib_stream_and_rejects_oversized_line() {
             remaining: count,
         }),
         None,
-        None,
     )
     .expect("over-128 MiB stream must succeed in bounded memory");
     assert_eq!(audit.records, count);
@@ -984,10 +1006,101 @@ fn streaming_ndjson_handles_over_128mib_stream_and_rejects_oversized_line() {
             done_nl: false,
         }),
         None,
-        None,
     )
     .expect("oversized line returns finding");
     assert_eq!(bad.findings.len(), 1);
     assert_eq!(bad.findings[0].path, "line[1]:$");
     assert_eq!(bad.findings[0].kind, "line_too_large");
+
+    // Exact MAX_CITATION_NDJSON_LINE_BYTES JSON payload + CRLF (including split `\r` | `\n` across
+    // fill_buf boundaries) must succeed, while + `\r\r\n` and + `\r<EOF>` must refuse as line_too_large.
+    let limit = fmine_public::citation::MAX_CITATION_NDJSON_LINE_BYTES;
+    let prefix = b"{\"sources\":[],\"note\":\"";
+    let suffix = b"\"}";
+    let pad_len = limit - prefix.len() - suffix.len();
+    let mut exact_json = Vec::with_capacity(limit + 3);
+    exact_json.extend_from_slice(prefix);
+    exact_json.resize(prefix.len() + pad_len, b'x');
+    exact_json.extend_from_slice(suffix);
+    assert_eq!(exact_json.len(), limit);
+
+    struct SplitReader {
+        chunks: Vec<Vec<u8>>,
+        idx: usize,
+        offset: usize,
+        interrupt_once: bool,
+    }
+    impl Read for SplitReader {
+        fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+            if self.interrupt_once {
+                self.interrupt_once = false;
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "EINTR"));
+            }
+            while self.idx < self.chunks.len() && self.offset >= self.chunks[self.idx].len() {
+                self.idx += 1;
+                self.offset = 0;
+            }
+            if self.idx >= self.chunks.len() {
+                return Ok(0);
+            }
+            let c = &self.chunks[self.idx][self.offset..];
+            let n = c.len().min(out.len());
+            out[..n].copy_from_slice(&c[..n]);
+            self.offset += n;
+            Ok(n)
+        }
+    }
+    let mut with_cr = exact_json.clone();
+    with_cr.push(b'\r');
+    let ok_split = fmine_public::citation::audit_citations_ndjson_reader(
+        BufReader::with_capacity(
+            64 * 1024,
+            SplitReader {
+                chunks: vec![with_cr.clone(), b"\n".to_vec()],
+                idx: 0,
+                offset: 0,
+                interrupt_once: true,
+            },
+        ),
+        None,
+    )
+    .expect("exact-limit split CRLF with EINTR retries cleanly");
+    assert!(ok_split.findings.is_empty(), "{:?}", ok_split.findings);
+    assert_eq!(ok_split.records, 1);
+
+    // Double CR before LF (`[limit]\r\r\n`) and lone CR at EOF (`[limit]\r`) exceed limit by 1 byte.
+    for tail in [b"\r\n".as_slice(), b"".as_slice()] {
+        let rej = fmine_public::citation::audit_citations_ndjson_reader(
+            BufReader::with_capacity(
+                64 * 1024,
+                SplitReader {
+                    chunks: vec![with_cr.clone(), tail.to_vec()],
+                    idx: 0,
+                    offset: 0,
+                    interrupt_once: false,
+                },
+            ),
+            None,
+        )
+        .expect("oversized CR tail returns finding");
+        assert_eq!(rej.findings.len(), 1, "{:?}", rej.findings);
+        assert_eq!(rej.findings[0].kind, "line_too_large");
+    }
+
+    // Numeric line ordering: line[2] must precede line[10] (not lexicographic line[10] < line[2]).
+    let mut lines = String::new();
+    for n in 1..=10 {
+        if n == 2 || n == 10 {
+            lines.push_str("{\"sources\":[],\"rogue\":1}\n");
+        } else {
+            lines.push_str("{\"sources\":[]}\n");
+        }
+    }
+    let ordered = fmine_public::citation::audit_citations_ndjson_reader(
+        io::Cursor::new(lines.as_bytes()),
+        None,
+    )
+    .expect("ordered findings");
+    let paths: Vec<&str> = ordered.findings.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(paths, vec!["line[2]:$.rogue", "line[10]:$.rogue"]);
 }

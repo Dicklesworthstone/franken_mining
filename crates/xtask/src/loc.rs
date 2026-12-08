@@ -500,16 +500,17 @@ pub struct ExternalIncludeReport {
 }
 
 impl ExternalIncludeReport {
-    /// Structured JSON line emitted by `xtask check-all` and `xtask loc`.
+    /// Structured JSON line emitted by `xtask check-all` and `xtask check-loc-includes`.
     #[must_use]
     pub fn log_line(&self) -> String {
         let items: Vec<String> = self
             .rows
             .iter()
             .map(|r| {
+                let escaped = r.crate_name.replace('\\', "\\\\").replace('"', "\\\"");
                 format!(
-                    "{{\"crate\":\"{}\",\"files\":{},\"external_loc\":{}}}",
-                    r.crate_name, r.files, r.external_loc
+                    "{{\"crate\":\"{escaped}\",\"files\":{},\"external_loc\":{}}}",
+                    r.files, r.external_loc
                 )
             })
             .collect();
@@ -524,50 +525,183 @@ impl ExternalIncludeReport {
     }
 }
 
-fn extract_quoted(rest: &str) -> Option<&str> {
-    let inner = rest.trim_start().strip_prefix('"')?;
-    let end = inner.find('"')?;
-    let path = &inner[..end];
-    (!path.is_empty() && !path.contains('\\')).then_some(path)
+fn is_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
 }
 
-fn collect_line_refs(line: &str) -> Vec<&str> {
-    let code = line.split("//").next().unwrap_or("");
-    let mut out = Vec::new();
-    let mut scan = code;
-    while let Some(idx) = scan.find("include!") {
-        let after = scan[idx + "include!".len()..].trim_start();
-        if let Some(paren) = after.strip_prefix('(')
-            && let Some(p) = extract_quoted(paren)
-        {
-            out.push(p);
+fn skip_ws_and_comments(b: &[u8], mut i: usize) -> usize {
+    while i < b.len() {
+        if b[i].is_ascii_whitespace() {
+            i += 1;
+        } else if i + 1 < b.len() && b[i] == b'/' && b[i + 1] == b'/' {
+            i += 2;
+            while i < b.len() && b[i] != b'\n' {
+                i += 1;
+            }
+        } else if i + 1 < b.len() && b[i] == b'/' && b[i + 1] == b'*' {
+            i += 2;
+            let mut depth = 1usize;
+            while i + 1 < b.len() && depth > 0 {
+                if b[i] == b'/' && b[i + 1] == b'*' {
+                    depth += 1;
+                    i += 2;
+                } else if b[i] == b'*' && b[i + 1] == b'/' {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            if depth > 0 {
+                return b.len();
+            }
+        } else {
+            break;
         }
-        scan = &scan[idx + "include!".len()..];
     }
-    let mut pscan = code;
-    while let Some(idx) = pscan.find("#[") {
-        let after = pscan[idx + 2..].trim_start();
-        if let Some(rest) = after.strip_prefix("path")
-            && let Some(eq) = rest.trim_start().strip_prefix('=')
-            && let Some(p) = extract_quoted(eq)
-        {
-            out.push(p);
+    i
+}
+
+fn scan_raw_string(b: &[u8], i: usize) -> Option<usize> {
+    let mut j = i;
+    if j < b.len() && matches!(b[j], b'b' | b'c') {
+        j += 1;
+    }
+    if j >= b.len() || b[j] != b'r' {
+        return None;
+    }
+    if i > 0 && is_ident_byte(b[i - 1]) {
+        return None;
+    }
+    j += 1;
+    let hashes_start = j;
+    while j < b.len() && b[j] == b'#' {
+        j += 1;
+    }
+    let hashes = j - hashes_start;
+    if j >= b.len() || b[j] != b'"' {
+        return None;
+    }
+    j += 1;
+    while j < b.len() {
+        if b[j] == b'"' {
+            let mut k = j + 1;
+            while k < b.len() && k - (j + 1) < hashes && b[k] == b'#' {
+                k += 1;
+            }
+            if k - (j + 1) == hashes {
+                return Some(k);
+            }
         }
-        pscan = &pscan[idx + 2..];
+        j += 1;
+    }
+    Some(b.len())
+}
+
+fn scan_quoted(text: &str, start: usize) -> Option<(&str, usize)> {
+    let b = text.as_bytes();
+    if start >= b.len() || b[start] != b'"' {
+        return None;
+    }
+    let mut i = start + 1;
+    while i < b.len() {
+        if b[i] == b'\\' {
+            i = (i + 2).min(b.len());
+        } else if b[i] == b'"' {
+            let inner = &text[start + 1..i];
+            return Some((inner, i + 1));
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+fn collect_file_refs(text: &str) -> Vec<&str> {
+    let b = text.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        let skipped = skip_ws_and_comments(b, i);
+        if skipped != i {
+            i = skipped;
+            continue;
+        }
+        if let Some(end) = scan_raw_string(b, i) {
+            i = end;
+            continue;
+        }
+        if b[i] == b'"' {
+            i = scan_quoted(text, i).map_or(b.len(), |(_, end)| end);
+            continue;
+        }
+        if b[i] == b'\'' && i + 1 < b.len() {
+            if b[i + 1] == b'\\' {
+                let mut k = i + 2;
+                if k < b.len() {
+                    k += 1;
+                }
+                while k < b.len() && b[k] != b'\'' && b[k] != b'\n' {
+                    k += 1;
+                }
+                if k < b.len() && b[k] == b'\'' {
+                    i = k + 1;
+                    continue;
+                }
+            } else if let Some(ch) = text[i + 1..].chars().next() {
+                let after = i + 1 + ch.len_utf8();
+                if after < b.len() && b[after] == b'\'' {
+                    i = after + 1;
+                    continue;
+                }
+            }
+        }
+        if b[i..].starts_with(b"include") && (i == 0 || !is_ident_byte(b[i - 1])) {
+            let bang = skip_ws_and_comments(b, i + "include".len());
+            if bang < b.len() && b[bang] == b'!' {
+                let open = skip_ws_and_comments(b, bang + 1);
+                if open < b.len() && matches!(b[open], b'(' | b'{' | b'[') {
+                    let arg = skip_ws_and_comments(b, open + 1);
+                    if let Some((path, end)) = scan_quoted(text, arg)
+                        && !path.is_empty()
+                        && !path.contains('\\')
+                    {
+                        out.push(path);
+                        i = end;
+                        continue;
+                    }
+                }
+            }
+        }
+        if i + 1 < b.len() && b[i] == b'#' && b[i + 1] == b'[' {
+            let k = skip_ws_and_comments(b, i + 2);
+            if b[k..].starts_with(b"path") {
+                let eq = skip_ws_and_comments(b, k + "path".len());
+                if eq < b.len() && b[eq] == b'=' {
+                    let arg = skip_ws_and_comments(b, eq + 1);
+                    if let Some((path, end)) = scan_quoted(text, arg)
+                        && !path.is_empty()
+                        && !path.contains('\\')
+                    {
+                        out.push(path);
+                        i = end;
+                        continue;
+                    }
+                }
+            }
+        }
+        i += 1;
     }
     out
 }
 
-/// Recursively counts external `.rs` files referenced via `include!()` or `#[path = "..."]` outside `crate_dir`.
-#[must_use]
-pub fn count_external_includes(crate_dir: &Path) -> (usize, usize) {
+fn collect_external_includes(crate_dir: &Path) -> BTreeMap<std::path::PathBuf, usize> {
     let Ok(canon_crate) = fs::canonicalize(crate_dir) else {
-        return (0, 0);
+        return BTreeMap::new();
     };
     let mut stack = crate::collect_rs_files(crate_dir);
     let mut visited = BTreeSet::new();
-    let mut ext_files = 0usize;
-    let mut ext_loc = 0usize;
+    let mut external = BTreeMap::new();
     while let Some(path) = stack.pop() {
         let Ok(canon) = fs::canonicalize(&path) else {
             continue;
@@ -579,41 +713,47 @@ pub fn count_external_includes(crate_dir: &Path) -> (usize, usize) {
             continue;
         };
         if !canon.starts_with(&canon_crate) {
-            ext_files += 1;
-            ext_loc += text.lines().filter(|l| !l.trim().is_empty()).count();
+            external.insert(canon.clone(), non_blank(&text));
         }
         let Some(parent) = canon.parent() else {
             continue;
         };
-        for line in text.lines() {
-            for rel in collect_line_refs(line) {
-                let target = parent.join(rel);
-                if target.extension().and_then(|e| e.to_str()) == Some("rs") && target.is_file() {
-                    stack.push(target);
-                }
+        for rel in collect_file_refs(&text) {
+            let target = parent.join(rel);
+            if target.extension().and_then(|e| e.to_str()) == Some("rs") && target.is_file() {
+                stack.push(target);
             }
         }
     }
-    (ext_files, ext_loc)
+    external
+}
+
+/// Recursively counts external `.rs` files referenced via `include!()` or `#[path = "..."]` outside `crate_dir`.
+#[must_use]
+pub fn count_external_includes(crate_dir: &Path) -> (usize, usize) {
+    let external = collect_external_includes(crate_dir);
+    (external.len(), external.values().sum())
 }
 
 /// Audits every crate registered in `registries/loc_budget.toml` for external `include!()` / `#[path]` Rust files.
+/// Workspace totals deduplicate canonical external files shared by more than one crate.
 #[must_use]
 pub fn audit_external_includes(root: &Path) -> ExternalIncludeReport {
-    let budget_text =
-        fs::read_to_string(root.join("registries/loc_budget.toml")).unwrap_or_default();
+    let budget_text = fs::read_to_string(root.join(BUDGET_PATH)).unwrap_or_default();
     let mut rows = Vec::new();
-    let mut total_files = 0usize;
-    let mut total_external_loc = 0usize;
+    let mut unique_external = BTreeMap::new();
     for crate_name in budget_rows(&budget_text).into_keys() {
         let dir = root.join("crates").join(&crate_name);
         if !dir.is_dir() {
             continue;
         }
-        let (files, external_loc) = count_external_includes(&dir);
-        if files > 0 {
-            total_files += files;
-            total_external_loc += external_loc;
+        let ext = collect_external_includes(&dir);
+        if !ext.is_empty() {
+            let files = ext.len();
+            let external_loc = ext.values().sum();
+            for (p, loc) in ext {
+                unique_external.entry(p).or_insert(loc);
+            }
             rows.push(ExternalIncludeRow {
                 crate_name,
                 files,
@@ -621,6 +761,8 @@ pub fn audit_external_includes(root: &Path) -> ExternalIncludeReport {
             });
         }
     }
+    let total_files = unique_external.len();
+    let total_external_loc = unique_external.values().sum();
     let xtask_loc = crate::count_rust_loc(&root.join("crates/xtask"));
     ExternalIncludeReport {
         rows,
@@ -1174,23 +1316,38 @@ mod tests {
         assert_eq!(measure(&inner, "HEAD").expect("nested"), None);
     }
 
-    /// NB-3 (`bd-7o8o`): planted external `include!()`, `#[path = "..."]`, recursive nesting, and cycles are counted once;
-    /// commented directives are ignored.
+    /// NB-3 (`bd-7o8o`): planted external `include!()`, multi-line/braced directives, `#[path = "..."]`,
+    /// recursive nesting, cycles, comments, raw strings, char literals, identifier boundaries, Unicode
+    /// identifiers, and cross-crate shared-file deduplication.
     #[test]
     fn test_external_include_audit_catches_include_path_nesting_and_cycles() {
         let (root, _c) = scratch("ext-inc");
-        let crate_dir = root.join("crates/fmine-demo");
+        let crate_dir = root.join("crates/fmine-io");
+        let crate_b = root.join("crates/fmine-array");
         let ext_dir = root.join("crates/xtask/testdata");
         fs::create_dir_all(crate_dir.join("tests")).expect("mkdir tests");
+        fs::create_dir_all(crate_b.join("tests")).expect("mkdir tests b");
         fs::create_dir_all(&ext_dir).expect("mkdir ext");
         fs::write(
             crate_dir.join("tests/suite.rs"),
-            "// include!(\"../../xtask/testdata/commented.rs\");\n\
-             include!(\"../../xtask/testdata/a.rs\");\n\
-             #[path = \"../../xtask/testdata/b.rs\"]\n\
-             mod b;\n",
+            "const Q: char = '\"';\n\
+             const DONN\u{c9}ES: &str = \"include!(\\\"../../xtask/testdata/commented.rs\\\")\";\n\
+             const RAW: &str = r#\"#[path = \"../../xtask/testdata/commented.rs\"]\"#;\n\
+             // include!(\"../../xtask/testdata/commented.rs\");\n\
+             /* outer /* include!(\"../../xtask/testdata/commented.rs\"); */ still comment */\n\
+             my_include!(\"../../xtask/testdata/commented.rs\");\n\
+             include!(\n    \"../../xtask/testdata/a.rs\"\n);\n\
+             #[path =\n    \"../../xtask/testdata/b.rs\"]\n\
+             mod b;\n\
+             std::include! { \"../../xtask/testdata/c.rs\" }\n",
         )
         .expect("write suite");
+        // Second crate shares a.rs -> workspace totals must deduplicate canonical paths.
+        fs::write(
+            crate_b.join("tests/shared.rs"),
+            "include!(\"../../xtask/testdata/a.rs\");\n",
+        )
+        .expect("write shared");
         fs::write(
             ext_dir.join("commented.rs"),
             "fn should_not_count() {}\nfn nope() {}\n",
@@ -1202,6 +1359,7 @@ mod tests {
         )
         .expect("write a");
         fs::write(ext_dir.join("b.rs"), "fn from_b() {}\n").expect("write b");
+        fs::write(ext_dir.join("c.rs"), "fn from_c() {}\n").expect("write c");
         // Cyclic include back to a.rs must terminate and never double-count.
         fs::write(
             ext_dir.join("nested.rs"),
@@ -1210,11 +1368,12 @@ mod tests {
         .expect("write nested");
 
         let (files, loc) = count_external_includes(&crate_dir);
-        assert_eq!(files, 3, "a.rs, b.rs, and nested.rs (not commented.rs)");
-        assert_eq!(
-            loc,
-            2 + 1 + 2,
-            "non-blank lines across the 3 external files"
-        );
+        assert_eq!(files, 4, "a.rs, b.rs, c.rs, nested.rs (not commented.rs)");
+        assert_eq!(loc, 2 + 1 + 1 + 2, "non-blank lines across 4 files");
+
+        let report = audit_external_includes(&root);
+        assert_eq!(report.rows.len(), 2);
+        assert_eq!(report.total_files, 4, "shared a.rs/nested.rs deduplicated");
+        assert_eq!(report.total_external_loc, 6);
     }
 }

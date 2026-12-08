@@ -73,17 +73,9 @@ pub(crate) fn execute(input: &Path, issuer: Option<&str>, ndjson: bool, root: &P
             Some(issuer) => {
                 let profile = load_issuer_profile(root, issuer)?;
                 let audit = citation::audit_workbook_citations(&text, profile, root)?;
-                let files = audit
-                    .workbooks
-                    .iter()
-                    .map(|(name, digest)| {
-                        format!(r#"{{"file":{},"sha256":{}}}"#, js(name), js(digest))
-                    })
-                    .collect::<Vec<_>>()
-                    .join(",");
-                let verification = format!(
-                    r#"{{"issuer":{},"workbooks":[{files}],"matching_cell_values":{},"matching_derivations":{}}}"#,
-                    js(issuer),
+                let verification = format_workbook_verification(
+                    issuer,
+                    &audit.workbooks,
                     audit.matching_cell_values,
                     audit.matching_derivations,
                 );
@@ -104,8 +96,17 @@ pub(crate) fn execute(input: &Path, issuer: Option<&str>, ndjson: bool, root: &P
 
 fn execute_ndjson(input: &Path, issuer: Option<&str>, root: &Path) -> Envelope {
     let run = || -> Result<Envelope, Refusal> {
+        if issuer.is_some() {
+            fmine_public::refuse_if_salted(root)?;
+        }
         let full = root.join(input);
         let io_err = |msg: String| Refusal::new(RefusalCode::InputMissingOrUnreadable506, msg);
+        let path_str = full.to_str().ok_or_else(|| {
+            io_err(format!(
+                "citation audit {}: path must be UTF-8",
+                full.display()
+            ))
+        })?;
         let meta = std::fs::metadata(&full)
             .map_err(|e| io_err(format!("citation audit {}: {e}", full.display())))?;
         if !meta.is_file() {
@@ -119,35 +120,36 @@ fn execute_ndjson(input: &Path, issuer: Option<&str>, root: &Path) -> Envelope {
             .transpose()?;
         let file = File::open(&full)
             .map_err(|e| io_err(format!("citation audit {}: {e}", full.display())))?;
+        if !file
+            .metadata()
+            .map_err(|e| io_err(format!("citation audit {}: {e}", full.display())))?
+            .is_file()
+        {
+            return Err(io_err(format!(
+                "citation audit {} is not a regular file",
+                full.display()
+            )));
+        }
         let audit = citation::audit_citations_ndjson_reader(
             BufReader::new(file),
-            profile.as_ref(),
-            profile.as_ref().map(|_| root),
+            profile.as_ref().map(|p| (p, root)),
         )?;
         let (verification, no_claim) = match issuer {
-            Some(name) => {
-                let files = audit
-                    .workbooks
-                    .iter()
-                    .map(|(f, d)| format!(r#"{{"file":{},"sha256":{}}}"#, js(f), js(d)))
-                    .collect::<Vec<_>>()
-                    .join(",");
-                (
-                    format!(
-                        r#"{{"issuer":{},"workbooks":[{files}],"matching_cell_values":{},"matching_derivations":{}}}"#,
-                        js(name),
-                        audit.matching_cell_values,
-                        audit.matching_derivations,
-                    ),
-                    WORKBOOKS,
-                )
-            }
+            Some(name) => (
+                format_workbook_verification(
+                    name,
+                    &audit.workbooks,
+                    audit.matching_cell_values,
+                    audit.matching_derivations,
+                ),
+                WORKBOOKS,
+            ),
             None => ("null".into(), STRUCTURE_ONLY),
         };
         let rows = format_finding_rows(&audit.findings);
         let stream_json = format!(
             r#"{{"path":{},"blake3":{},"bytes":{},"records":{},"max_line_bytes":{}}}"#,
-            js(&full.display().to_string()),
+            js(path_str),
             js(&audit.blake3),
             audit.bytes,
             audit.records,
@@ -169,6 +171,23 @@ fn execute_ndjson(input: &Path, issuer: Option<&str>, root: &Path) -> Envelope {
         Ok(envelope)
     };
     run().unwrap_or_else(|refusal| Envelope::refused(VERB, refusal, to_doctor()))
+}
+
+fn format_workbook_verification(
+    issuer: &str,
+    workbooks: &std::collections::BTreeMap<String, String>,
+    matching_cell_values: usize,
+    matching_derivations: usize,
+) -> String {
+    let files = workbooks
+        .iter()
+        .map(|(name, digest)| format!(r#"{{"file":{},"sha256":{}}}"#, js(name), js(digest)))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        r#"{{"issuer":{},"workbooks":[{files}],"matching_cell_values":{matching_cell_values},"matching_derivations":{matching_derivations}}}"#,
+        js(issuer),
+    )
 }
 
 fn format_finding_rows(findings: &[CitationFinding]) -> String {

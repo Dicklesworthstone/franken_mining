@@ -2131,8 +2131,9 @@ and a FIFO that must refuse before it can hold a journal lock indefinitely.
   no future outcome is read, and no model or baseline values are recomputed. External timestamp proofs
   and issuance remain unverified; an existing receipt is not treated as evidence by this command.
 - DESIGN (BD-067/BD-334): `forecast_candidate::{Command, execute}` exposes `forecast record build` with
-  required rules, explicit `--model pooled-quarterly-ratio-empirical-v1` or
-  `--model seasonal-quarterly-ratio-empirical-v1`, and an explicit UTC evidence cut. It uses
+  required rules, explicit `--model` (`pooled-quarterly-ratio-empirical-v1`,
+  `seasonal-quarterly-ratio-empirical-v1`, `pooled-quarterly-change-empirical-v1`,
+  `seasonal-quarterly-change-empirical-v1`, or `shrunk-quarterly-ratio-empirical-v1`), and an explicit UTC evidence cut. It uses
   the public source adapter and pure candidate kernel, retaining the complete live site/target population,
   exact model rows, actual decimal CSV rows, historical ratio/exclusion audits and canonical source Claims.
   JSON schema `fmine.forecast-record-candidate.v1` and Markdown label the draft uncalibrated and identify

@@ -249,7 +249,15 @@ fn sources_enrichment_sidecar_merges_typed_and_forward_compat_extensions() {
     let stripped = core_text.replacen(&needle, "", 1);
     assert_ne!(stripped, core_text);
 
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
     let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("enrich-sidecar-ok");
+    let _cleanup = Cleanup(root.clone());
+    let _ = fs::remove_dir_all(&root);
     let reg = registry_path(&root, "barrick");
     fs::create_dir_all(reg.parent().expect("registry dir")).expect("mkdir");
     fs::write(&reg, &stripped).expect("write stripped barrick.toml");
@@ -291,6 +299,10 @@ fn sources_enrichment_sidecar_merges_typed_and_forward_compat_extensions() {
         fmine_core::hash::sha256(sidecar_text.as_bytes()).to_hex()
     );
     assert_eq!(
+        enrich.top_extensions.get("ext_batch").map(String::as_str),
+        Some("2026Q4-rehearsal")
+    );
+    assert_eq!(
         enrich.source_extensions[&linked.file]["ext_note"],
         "forward-compatible enrichment"
     );
@@ -299,10 +311,14 @@ fn sources_enrichment_sidecar_merges_typed_and_forward_compat_extensions() {
         enrich.extension_tables,
         vec!["ext_future_audit".to_string()]
     );
+    let mut loaded = loaded;
+    let dup_err = fmine_registry::sources::apply_sources_enrichment(&mut loaded, &sidecar_text)
+        .expect_err("double enrichment must refuse");
+    assert!(dup_err.reason.contains("already applied"), "{dup_err}");
+
     // Public profile loader must also admit the enriched registry cleanly.
     let profile = load_issuer_profile(&root, "barrick").expect("profile with sidecar");
     assert_eq!(profile.sources.len(), baseline.sources.len());
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -404,4 +420,53 @@ fn sources_enrichment_sidecar_refuses_typos_mismatched_sha_and_core_conflicts() 
     let err = fmine_registry::sources::apply_sources_enrichment(&mut reg, &conflict)
         .expect_err("conflict must refuse");
     assert!(err.reason.contains("conflicts with core source"), "{err}");
+
+    // Bare `ext_` key and `[[ext_]]` table are refused.
+    for bad_ext in [
+        "schema = \"fmine.sources.enrich.v1\"\nissuer = \"barrick\"\next_ = \"nope\"\n",
+        "schema = \"fmine.sources.enrich.v1\"\nissuer = \"barrick\"\n\n[[ext_]]\nk = \"v\"\n",
+    ] {
+        let mut r = baseline.clone();
+        assert!(
+            fmine_registry::sources::apply_sources_enrichment(&mut r, bad_ext).is_err(),
+            "bare ext_ must refuse: {bad_ext}"
+        );
+    }
+
+    // Atomic rollback: row 1 valid operating_ownership_pdf_sha256 + row 2 invalid must leave `reg` unchanged.
+    let op_pdf = linked
+        .filed_reconciliation
+        .as_ref()
+        .and_then(|f| f.operating_ownership_pdf_sha256.clone())
+        .expect("op pdf digest");
+    let stripped = core_text.replacen(
+        &format!("operating_ownership_pdf_sha256 = \"{op_pdf}\"\n"),
+        "",
+        1,
+    );
+    let mut atomic_reg =
+        fmine_registry::sources::parse_sources_registry(&stripped).expect("parse stripped");
+    let before = atomic_reg.clone();
+    let other = baseline
+        .sources
+        .iter()
+        .find(|s| s.file != linked.file)
+        .expect("second source");
+    let partial = format!(
+        "schema = \"fmine.sources.enrich.v1\"\nissuer = \"barrick\"\n\n\
+         [[source_enrichment]]\nfile = \"{}\"\nsha256 = \"{}\"\n\
+         operating_ownership_pdf_sha256 = \"{op_pdf}\"\n\n\
+         [[source_enrichment]]\nfile = \"{}\"\nsha256 = \"{}\"\n",
+        linked.file,
+        linked.sha256,
+        other.file,
+        "0".repeat(64)
+    );
+    let err = fmine_registry::sources::apply_sources_enrichment(&mut atomic_reg, &partial)
+        .expect_err("row 2 mismatch must fail");
+    assert!(err.reason.contains("does not match core source"), "{err}");
+    assert_eq!(
+        atomic_reg, before,
+        "failed enrichment must not partially mutate earlier sources"
+    );
 }

@@ -238,12 +238,13 @@ optional and any supplied reference must be complete. Registry checks make no ne
 DESIGN (NB-2, `bd-4w06`). `load_sources_registry` supports an optional sibling sidecar file
 `<issuer>.enrich.toml` (`schema = "fmine.sources.enrich.v1"`, `SOURCES_ENRICH_SCHEMA`). When absent,
 `SourcesRegistry::enrichment` is `None` and core registry semantics are unchanged. When present (regular
-file `<= 4 MiB`), each `[[source_enrichment]]` row binds by `(file, sha256)` to an existing core
-`[[source]]` row, merges optional typed enrichment fields (starting with `operating_ownership_pdf_sha256`,
-checked against registered `results_release` PDFs and conflicting core declarations), and preserves
-forward-compatible `ext_*` fields and `[[ext_*]]` tables without relaxing strict fail-closed rejection
-of unknown core keys or non-`ext_` sidecar keys. The sidecar's SHA-256 is recorded in
-`SourcesEnrichment::sha256`.
+file `<= 4 MiB`, checked pre- and post-open with bounded read), each `[[source_enrichment]]` row binds by
+`(file, sha256)` to an existing core `[[source]]` row, atomically merges optional typed enrichment fields
+(starting with `operating_ownership_pdf_sha256`, checked against registered `results_release` PDFs and
+conflicting core declarations; no partial mutation on error), refuses double application, and preserves
+non-empty forward-compatible `ext_<name>` top-level/row fields (`top_extensions`, `source_extensions`) and
+`[[ext_<name>]]` tables without relaxing strict fail-closed rejection of unknown core keys, bare `ext_`,
+or non-`ext_` sidecar keys. The sidecar's SHA-256 is recorded in `SourcesEnrichment::sha256`.
 
 ## 5. Refusals
 - `RegistryError::MissingEntry`, `RegistryError::CatalogMismatch`, `RegistryError::Io`. Missing or out-of-sync registry entries fail closed with `RegistryError`.

@@ -777,11 +777,19 @@ mod tests {
         assert!(!env.payload_json.contains("next_actions"));
     }
 
+    struct TempDirGuard(std::path::PathBuf);
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     /// BD-328.S3 (`bd-h0q1.3`): empty workspace with barrick registry exits 5 (`FMINE-REF-506`) naming every registered workbook.
     #[test]
     fn test_e2e_assure_empty_workspace_506_exit_5() {
         let root = workspace_root();
         let ws = std::env::temp_dir().join(format!("fmine-h0q1-empty-{}", std::process::id()));
+        let _guard = TempDirGuard(ws.clone());
         let _ = std::fs::remove_dir_all(&ws);
         let reg_dir = ws.join("registries/sources");
         std::fs::create_dir_all(&reg_dir).expect("mkdir");
@@ -821,13 +829,13 @@ mod tests {
             parsed.get("code").and_then(|v| v.as_str()),
             Some("FMINE-REF-506")
         );
-        let _ = std::fs::remove_dir_all(&ws);
     }
 
     /// BD-328.S3 (`bd-h0q1.3`): single altered registered workbook exits 8 (`FMINE-REF-505`) quoting both digests.
     #[test]
     fn test_e2e_altered_file_505_exit_8() {
         let ws = std::env::temp_dir().join(format!("fmine-h0q1-alt-{}", std::process::id()));
+        let _guard = TempDirGuard(ws.clone());
         let _ = std::fs::remove_dir_all(&ws);
         std::fs::create_dir_all(ws.join("registries/sources")).expect("mkdir reg");
         std::fs::create_dir_all(ws.join("corpus")).expect("mkdir corpus");
@@ -873,7 +881,6 @@ mod tests {
                 .map(|a| a.len()),
             Some(2)
         );
-        let _ = std::fs::remove_dir_all(&ws);
     }
 
     /// BD-328.S3 (`bd-h0q1.3`): unknown issuer exits 2 with no refusal object (never exit 6 / 401).

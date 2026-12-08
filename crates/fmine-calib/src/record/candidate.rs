@@ -180,6 +180,9 @@ pub fn build_candidate(
 /// missing and negative production histories are excluded without bridging. Production points still
 /// require positive observations, and negative production forecasts refuse rather than clamp.
 /// Pooling absolute changes across sites is an explicit exchangeability assumption, not a fitted effect.
+/// The shrunk ratio model (`ShrunkQuarterlyRatio`) blends each site's own empirical ratio quantiles with
+/// the cross-site pooled quantiles using exact rational weight `w = n_site / (n_site + 4)` (falling back
+/// to `w = 0` when a site has zero admissible own ratios). It remains uncalibrated (`uncalibrated=true`).
 pub fn build_candidate_with_model(
     rules: &RecordRules,
     series: &[CandidateSeries],
@@ -305,7 +308,7 @@ pub fn build_candidate_with_model(
         ));
     }
     let mut pools = Vec::with_capacity(rules.targets.len());
-    let mut site_ratios: BTreeMap<(String, String), Vec<Rat>> = BTreeMap::new();
+    let mut site_ratios: BTreeMap<(&str, &str), Vec<Rat>> = BTreeMap::new();
     for target in &rules.targets {
         if model.is_additive() && TargetMetric::from_target(target).is_none() {
             return Err(invalid(format!(
@@ -363,7 +366,7 @@ pub fn build_candidate_with_model(
                         changes.push(r);
                         if model.is_shrunk() {
                             site_ratios
-                                .entry(((*site).to_string(), target.id.clone()))
+                                .entry((*site, target.id.as_str()))
                                 .or_default()
                                 .push(r);
                         }
@@ -438,7 +441,7 @@ pub fn build_candidate_with_model(
                 .ok_or_else(|| invalid("missing point observation after validation"))?;
             let (raw_lo, raw_med, raw_hi) = if model.is_shrunk() {
                 let own = site_ratios
-                    .get(&((*site).to_string(), pool.target.clone()))
+                    .get(&(*site, pool.target.as_str()))
                     .map(Vec::as_slice)
                     .unwrap_or(&[]);
                 shrink_ratio_quantiles(

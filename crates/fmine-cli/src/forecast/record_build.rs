@@ -660,6 +660,11 @@ fn render_markdown(report: &PublicCandidate, inputs: Option<&str>) -> String {
             pool.pool_through,
             pool.point_quarter
         );
+        if report.candidate.model_id == SHRUNK_MODEL_ID {
+            out.push_str(
+                "  Displayed quantiles in JSON reflect the cross-site pool; each site row blends its own empirical ratio quantiles with this pool using exact rational weight w = n_site / (n_site + 4) (w = 0 when n_site = 0).\n",
+            );
+        }
         if let Some(q) = pool.seasonal_destination_quarter {
             let _ = writeln!(
                 out,

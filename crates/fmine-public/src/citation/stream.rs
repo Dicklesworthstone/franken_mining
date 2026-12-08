@@ -3,7 +3,7 @@
 //! Determinism: Exact
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::BufRead;
+use std::io::{BufRead, ErrorKind};
 use std::path::Path;
 
 use fmine_core::Digest32;
@@ -50,16 +50,21 @@ fn read_bounded_line<R: BufRead>(
     let mut saw_any = false;
     let mut too_large = false;
     loop {
-        let chunk = reader.fill_buf().map_err(|e| {
-            Refusal::new(
-                RefusalCode::InputMissingOrUnreadable506,
-                format!("citation stream read failed: {e}"),
-            )
-        })?;
+        let chunk = match reader.fill_buf() {
+            Ok(c) => c,
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => {
+                return Err(Refusal::new(
+                    RefusalCode::InputMissingOrUnreadable506,
+                    format!("citation stream read failed: {e}"),
+                ));
+            }
+        };
         if chunk.is_empty() {
             return Ok(if !saw_any {
                 LineRead::Eof
-            } else if too_large {
+            } else if too_large || buf.len() > limit {
+                buf.clear();
                 LineRead::TooLarge
             } else {
                 LineRead::Ok
@@ -74,18 +79,29 @@ fn read_bounded_line<R: BufRead>(
         hasher.update(slice);
         *total_bytes = total_bytes.saturating_add(take as u64);
         if !too_large {
-            let content = if done {
-                slice.strip_suffix(b"\n").unwrap_or(slice)
-            } else {
-                slice
-            };
-            if buf.len().saturating_add(content.len()) > limit {
-                too_large = true;
-                buf.clear();
-            } else {
-                buf.extend_from_slice(content);
-                if done && buf.last() == Some(&b'\r') {
+            if done {
+                let mut content = slice.strip_suffix(b"\n").unwrap_or(slice);
+                if let Some(stripped) = content.strip_suffix(b"\r") {
+                    content = stripped;
+                } else if content.is_empty() && buf.last() == Some(&b'\r') {
                     buf.pop();
+                }
+                if buf.len().saturating_add(content.len()) > limit {
+                    too_large = true;
+                    buf.clear();
+                } else {
+                    buf.extend_from_slice(content);
+                }
+            } else {
+                let next_len = buf.len().checked_add(slice.len());
+                let cr_limit = limit.checked_add(1);
+                if next_len.is_some_and(|n| n <= limit)
+                    || (next_len.is_some() && next_len == cr_limit && slice.last() == Some(&b'\r'))
+                {
+                    buf.extend_from_slice(slice);
+                } else {
+                    too_large = true;
+                    buf.clear();
                 }
             }
         }
@@ -101,13 +117,12 @@ fn read_bounded_line<R: BufRead>(
 }
 
 /// Audits an NDJSON stream of citation objects or `fmine.env.v1` envelopes with bounded per-line memory.
-/// When `profile` and `root` are supplied, each referenced registered workbook is loaded and hashed once.
+/// When `verify` is supplied, each referenced registered workbook is loaded and hashed once.
 pub fn audit_citations_ndjson_reader<R: BufRead>(
     mut reader: R,
-    profile: Option<&IssuerProfile>,
-    root: Option<&Path>,
+    verify: Option<(&IssuerProfile, &Path)>,
 ) -> Result<StreamCitationAudit, Refusal> {
-    if let (Some(_), Some(ws)) = (profile, root) {
+    if let Some((_, ws)) = verify {
         crate::refuse_if_salted(ws)?;
     }
     let mut out = StreamCitationAudit::default();
@@ -125,18 +140,18 @@ pub fn audit_citations_ndjson_reader<R: BufRead>(
         )? {
             LineRead::Eof => break,
             LineRead::TooLarge => {
-                line_no += 1;
-                out.records += 1;
+                line_no = line_no.saturating_add(1);
+                out.records = out.records.saturating_add(1);
                 out.findings
                     .push(finding(&format!("line[{line_no}]:$"), "line_too_large", ""));
                 continue;
             }
-            LineRead::Ok => line_no += 1,
+            LineRead::Ok => line_no = line_no.saturating_add(1),
         }
         if buf.iter().all(u8::is_ascii_whitespace) {
             continue;
         }
-        out.records += 1;
+        out.records = out.records.saturating_add(1);
         let prefix = |p: &str| format!("line[{line_no}]:{p}");
         let Ok(text) = std::str::from_utf8(&buf) else {
             out.findings.push(finding(&prefix("$"), "invalid_utf8", ""));
@@ -152,7 +167,7 @@ pub fn audit_citations_ndjson_reader<R: BufRead>(
             }
         };
         let mut line_findings = findings(value, path);
-        if let (Some(prof), Some(ws)) = (profile, root) {
+        if let Some((prof, ws)) = verify {
             let rows = value.get("sources").and_then(Json::as_array).unwrap_or(&[]);
             let need: BTreeSet<&str> = rows
                 .iter()
@@ -178,10 +193,16 @@ pub fn audit_citations_ndjson_reader<R: BufRead>(
                 ..WorkbookCitationAudit::default()
             };
             audit_value_with_loaded(value, path, rows, &registered, &mut wb);
-            out.matching_cell_values += wb.matching_cell_values;
-            out.matching_derivations += wb.matching_derivations;
+            out.matching_cell_values = out
+                .matching_cell_values
+                .saturating_add(wb.matching_cell_values);
+            out.matching_derivations = out
+                .matching_derivations
+                .saturating_add(wb.matching_derivations);
             line_findings = wb.findings;
         }
+        // `line_findings` is already sorted & deduped within this line; emitting in ascending
+        // `line_no` order preserves exact numeric line order (`line[2]` before `line[10]`).
         for f in line_findings {
             out.findings.push(finding(&prefix(&f.path), f.kind, &f.at));
         }
@@ -190,7 +211,5 @@ pub fn audit_citations_ndjson_reader<R: BufRead>(
         out.findings.push(finding("$", "empty_stream", ""));
     }
     out.blake3 = hasher.finalize().to_hex();
-    out.findings.sort();
-    out.findings.dedup();
     Ok(out)
 }

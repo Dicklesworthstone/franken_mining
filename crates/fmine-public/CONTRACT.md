@@ -14,13 +14,17 @@ The public-filings assurance, five-state identity ledger, keyed public Claim ind
 The public lane of M0 (`fmine assure public`).
 
 - DESIGN (BD-329.S2): `citation::uncited` checks the numeric declarations of a saved citation
-- DESIGN (NB-4, `bd-8vsj`): `citation::{audit_citations_ndjson_reader, StreamCitationAudit, MAX_CITATION_NDJSON_LINE_BYTES}` streams newline-delimited JSON records line-by-line (16 MiB/line cap, unbounded stream length, streaming BLAKE3 digest, lazy per-workbook cache when `IssuerProfile` is supplied) with line-prefixed finding paths `line[N]:...`.
   object. `citation::audit_workbook_citations` resolves its named files through an explicit issuer
   registry, verifies their length and SHA-256, and checks visible displayed or stored values.
   Component sums, signed residuals, numeric-cell counts and outward-rounded rate bounds replay
   exact arithmetic on the supplied locators. Findings name the submitted JSON path. A match
   establishes the supplied equation and source values within the registry, with membership and
   accounting roles still supplied by the caller.
+
+- DESIGN (NB-4, `bd-8vsj`): `citation::{audit_citations_ndjson_reader, StreamCitationAudit, MAX_CITATION_NDJSON_LINE_BYTES}`
+  streams newline-delimited JSON records line-by-line (16 MiB/line cap excluding `\r\n`/`\n`, unbounded
+  stream length, `EINTR`-safe reads, streaming BLAKE3 digest, lazy per-workbook cache when
+  `verify: Option<(&IssuerProfile, &Path)>` is supplied) with numeric line-ordered finding paths `line[N]:...`.
 
 - DESIGN (BD-273/BD-332): visible company `Total` or `Total Gold` columns in an explicitly labelled gold
   AISC reconciliation enter the shared public Claim index under `Total Gold` and `Scope::Company`.
