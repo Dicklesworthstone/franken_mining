@@ -11,11 +11,12 @@ use fmine_io::xlsx::{CellValue, ExtractedCell, Sheet};
 use fmine_registry::transcriptions::Locator;
 use fmine_units::ExactQty;
 
-use super::output::{child_path, finding, findings, parse_document, payload};
+use super::output::{child_path, finding, findings, is_canonical_index, parse_document, payload};
 use super::validation::{Sources, resolve};
 use super::{
     COMPONENT_SUM, COUNT, CitationFinding, HIDDEN_COUNTS, INSTANCE_COUNT, RATE_INTERVAL, RESIDUAL,
-    RULES_VERSION, WORKBOOK_COUNT, WORKBOOK_COUNTS, WorkbookCount, split_file_selector,
+    RULES_VERSION, WATERFALL_RULES, WATERFALL_RULES_VERSIONS, WORKBOOK_COUNT, WORKBOOK_COUNTS,
+    WorkbookCount, split_file_selector,
 };
 use crate::aisc::{self, OperandRole, OperandValue};
 use crate::load_registered_sources;
@@ -421,7 +422,30 @@ fn verify_derivation(
     let Some(rule) = object.get("rule").and_then(Json::as_str) else {
         return Ok(false);
     };
-    if object.get("rules_version").and_then(Json::as_str) != Some(RULES_VERSION) {
+    let version = object.get("rules_version").and_then(Json::as_str);
+    if WATERFALL_RULES.contains(&rule)
+        && version.is_some_and(|v| WATERFALL_RULES_VERSIONS.contains(&v))
+    {
+        let inputs = object.get("in").and_then(Json::as_array).unwrap_or(&[]);
+        if inputs.is_empty() {
+            return Err(finding(
+                &format!("{path}.in"),
+                "invalid_derivation_arity",
+                "",
+            ));
+        }
+        for (i, input) in inputs.iter().enumerate() {
+            let at = input.as_str().unwrap_or_default();
+            let input_path = format!("{path}.in[{i}]");
+            let (_, sheet, row, col) =
+                resolve(books, at, false).map_err(|kind| finding(&input_path, kind, at))?;
+            if sheet.cell(row, col).is_none() {
+                return Err(finding(&input_path, "missing_source_cell", at));
+            }
+        }
+        return Ok(false);
+    }
+    if version != Some(RULES_VERSION) {
         return Ok(false);
     }
     let count = WORKBOOK_COUNTS.iter().find(|count| count.rule == rule);
@@ -456,11 +480,12 @@ fn verify_derivation(
     }
     let mut seen = BTreeSet::new();
     let mut values = Vec::with_capacity(inputs.len());
+    let include_hidden = is_hidden_scope_exception(path);
     for (i, input) in inputs.iter().enumerate() {
         let at = input.as_str().unwrap_or_default();
         let input_path = format!("{path}.in[{i}]");
         let (source, sheet, row, col) =
-            resolve(books, at, false).map_err(|kind| finding(&input_path, kind, at))?;
+            resolve(books, at, include_hidden).map_err(|kind| finding(&input_path, kind, at))?;
         if !seen.insert((source.file_name.as_str(), sheet.name.as_str(), row, col)) {
             return Err(finding(&input_path, "duplicate_derivation_input", at));
         }
@@ -537,23 +562,35 @@ fn verify_derivation(
     }
 }
 
+fn is_hidden_scope_exception(path: &str) -> bool {
+    let path = path
+        .strip_prefix("$.payload.")
+        .or_else(|| path.strip_prefix("$."))
+        .unwrap_or_default();
+    path.strip_prefix("hidden_scope.exceptions[")
+        .and_then(|rest| rest.split_once("]."))
+        .is_some_and(|(index, _)| is_canonical_index(index))
+}
+
 fn is_aisc_identity_operand(path: &str) -> bool {
     let path = path
         .strip_prefix("$.payload.")
         .or_else(|| path.strip_prefix("$."))
         .unwrap_or_default();
-    ["instances[", "identity_ledger.exceptions["]
-        .into_iter()
-        .any(|prefix| {
-            path.strip_prefix(prefix)
-                .and_then(|path| path.split_once("].cited.operands["))
-                .is_some_and(|(instance, operand)| {
-                    instance.parse::<usize>().is_ok()
-                        && operand
-                            .strip_suffix(']')
-                            .is_some_and(|index| index.parse::<usize>().is_ok())
-                })
-        })
+    [
+        "instances[",
+        "identity_ledger.exceptions[",
+        "hidden_scope.exceptions[",
+    ]
+    .into_iter()
+    .any(|prefix| {
+        path.strip_prefix(prefix)
+            .and_then(|path| path.split_once("].cited.operands["))
+            .is_some_and(|(instance, operand)| {
+                is_canonical_index(instance)
+                    && operand.strip_suffix(']').is_some_and(is_canonical_index)
+            })
+    })
 }
 
 fn verify_number(
@@ -563,7 +600,9 @@ fn verify_number(
     path: &str,
     submitted: &str,
 ) -> Result<(), (&'static str, &'static str)> {
-    let (source, sheet, row, col) = resolve(books, at, false).map_err(|kind| ("at", kind))?;
+    let include_hidden = is_hidden_scope_exception(path);
+    let (source, sheet, row, col) =
+        resolve(books, at, include_hidden).map_err(|kind| ("at", kind))?;
     let digest = Digest32(source.workbook.sha256).to_hex();
     if !citation
         .get("sha256")

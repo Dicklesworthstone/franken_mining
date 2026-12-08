@@ -1301,3 +1301,199 @@ fn nested_company_figures_pdf_and_canonical_bytes_rules() {
         forged.payload_json
     );
 }
+
+#[test]
+fn hidden_exceptions_waterfall_rules_and_keyed_ordinals_authenticate_and_reject_forgeries() {
+    let (root, digest) = fixture();
+    let pdf_sha = "c".repeat(64);
+    let source = format!(
+        r#"{{"file":"{BOOK}","sha256":"{digest}","filed_reconciliation":{{"pdf_url":"https://example.test/mda.pdf","pdf_sha256":"{pdf_sha}","page":12,"accession":"0001-24-000001"}}}}"#
+    );
+    let keyed_cell = format!(
+        r#"{{"claim_id":"clm_1","at":"{BOOK}:Q1 2030!C8","sha256":"{digest}","issuer":"synthetic","subject":"MineA","period":"2030Q1","vintage":"2030Q1","line":"aisc:total","unit":"usd_m","occurrence":0}}"#
+    );
+    let disclosure_scope = r#"{"scope":{"line":"aisc:total","occurrence":1,"period_from":"2029Q4","period_to":"2030Q1","subject":"MineA","unit":"usd_m"}}"#;
+    let bar = format!(
+        r#"{{"id":"cost","v":12.5,"rule":"waterfall.lmdi.cost","rules_version":"m0-waterfall/1","in":["{BOOK}:Q1 2030!C5","{BOOK}:Q1 2030!C8"],"interval":[10.0,15.25]}}"#
+    );
+    let tcc_closure = format!(
+        r#"{{"v":0,"rule":"waterfall.closure","rules_version":"m0-tcc-waterfall/1","in":["{BOOK}:Q1 2030!C8"]}}"#
+    );
+    let valid = format!(
+        r#"{{"sources":[{source}],"cells":[{keyed_cell}],"disclosures":[{disclosure_scope}],"bars":[{bar}],"closure":{tcc_closure}}}"#
+    );
+    assert_eq!(run(&root, &valid, STRUCTURE).exit_code, 0, "{valid}");
+    assert_eq!(run(&root, &valid, ISSUER).exit_code, 0, "{valid}");
+
+    // Negative controls: every admission rule remains fail-closed.
+    for (label, args, doc, expected_kind) in [
+        (
+            "waterfall rule with ledger version",
+            STRUCTURE,
+            valid.replace("m0-waterfall/1", "m0-ledger/1"),
+            "unknown_rules_version",
+        ),
+        (
+            "unknown rule with waterfall version",
+            STRUCTURE,
+            valid.replace("waterfall.lmdi.cost", "waterfall.bogus"),
+            "unknown_rule",
+        ),
+        (
+            "reversed waterfall interval",
+            STRUCTURE,
+            valid.replace("[10.0,15.25]", "[15.25,10.0]"),
+            "invalid_citation_interval",
+        ),
+        (
+            "three-element waterfall interval",
+            STRUCTURE,
+            valid.replace("[10.0,15.25]", "[10.0,12.5,15.25]"),
+            "invalid_citation_interval",
+        ),
+        (
+            "standalone bare interval",
+            STRUCTURE,
+            format!(r#"{{"sources":[{source}],"interval":[1,2]}}"#),
+            "uncited_number",
+        ),
+        (
+            "missing workbook cell in waterfall input",
+            ISSUER,
+            valid.replace("Q1 2030!C5", "Q1 2030!ZZ999"),
+            "missing_source_cell",
+        ),
+        (
+            "bare top-level occurrence",
+            STRUCTURE,
+            r#"{"occurrence":0}"#.to_string(),
+            "uncited_number",
+        ),
+        (
+            "negative keyed occurrence",
+            STRUCTURE,
+            valid.replace(r#""occurrence":0"#, r#""occurrence":-1"#),
+            "uncited_number",
+        ),
+        (
+            "fractional keyed occurrence",
+            STRUCTURE,
+            valid.replace(r#""occurrence":0"#, r#""occurrence":0.5"#),
+            "uncited_number",
+        ),
+        (
+            "top-level forged disclosure scope",
+            STRUCTURE,
+            r#"{"scope":{"line":"a","occurrence":0,"period_from":"2029Q4","period_to":"2030Q1","subject":"s","unit":"u"}}"#.to_string(),
+            "uncited_number",
+        ),
+        (
+            "rogue number inside keyed cell",
+            STRUCTURE,
+            valid.replace(r#""occurrence":0"#, r#""occurrence":0,"rogue":1637"#),
+            "uncited_number",
+        ),
+        (
+            "zero filed_reconciliation page",
+            STRUCTURE,
+            valid.replace(r#""page":12"#, r#""page":0"#),
+            "uncited_number",
+        ),
+        (
+            "extra field in filed_reconciliation",
+            STRUCTURE,
+            valid.replace(r#""page":12"#, r#""page":12,"extra":"x""#),
+            "uncited_number",
+        ),
+    ] {
+        let env = run(&root, &doc, args);
+        assert_eq!(env.exit_code, 8, "{label}: {}", env.to_json());
+        assert!(
+            env.payload_json.contains(expected_kind),
+            "{label}: expected {expected_kind}, got {}",
+            env.payload_json
+        );
+    }
+
+    // Hidden-sheet citations verify inside hidden_scope.exceptions, catch value tampering,
+    // and stay refused inside visible scope.
+    let assured = invoke(
+        &[
+            "assure".into(),
+            "public".into(),
+            "--issuer".into(),
+            "synthetic".into(),
+        ],
+        &root,
+    )
+    .0;
+    assert_eq!(assured.exit_code, 0, "{}", assured.to_json());
+    let (_, after_hidden) = assured
+        .payload_json
+        .split_once(r#""hidden_scope":"#)
+        .expect("synthetic hidden_scope");
+    let (hidden_obj, _) = after_hidden
+        .split_once(r#","construction_discovery":"#)
+        .expect("end of hidden_scope");
+    assert!(
+        hidden_obj.contains("Q4 2029!"),
+        "expected hidden Q4 2029 locator in {hidden_obj}"
+    );
+    let hidden_doc = format!(
+        r#"{{"sources":[{{"file":"{BOOK}","sha256":"{digest}"}}],"hidden_scope":{hidden_obj}}}"#
+    );
+    let hidden_ok = run(&root, &hidden_doc, ISSUER);
+    assert_eq!(hidden_ok.exit_code, 0, "{}", hidden_ok.to_json());
+    let hidden_payload = payload(&hidden_ok);
+    let hidden_verif = get(&hidden_payload, "workbook_verification");
+    let hidden_matches = get(hidden_verif, "matching_cell_values")
+        .u64()
+        .expect("hidden cell count");
+    assert!(hidden_matches >= 5, "{}", hidden_ok.payload_json);
+    let hidden_derivs = get(hidden_verif, "matching_derivations")
+        .u64()
+        .expect("hidden derivation count");
+    assert!(hidden_derivs >= 4, "{}", hidden_ok.payload_json);
+
+    let assured_payload = payload(&assured);
+    let parsed = get(&assured_payload, "hidden_scope");
+    let first_op = &get(
+        get(
+            &get(parsed, "exceptions").as_array().expect("exc")[0],
+            "cited",
+        ),
+        "operands",
+    )
+    .as_array()
+    .expect("ops")[0];
+    let v_str = match get(first_op, "v") {
+        Json::Number(s) => s.clone(),
+        other => panic!("expected numeric operand v, got {other:?}"),
+    };
+    let bad_doc = hidden_doc.replacen(&format!(r#""v":{v_str}"#), r#""v":999999"#, 1);
+    assert_ne!(bad_doc, hidden_doc);
+    let hidden_bad = run(&root, &bad_doc, ISSUER);
+    assert_eq!(hidden_bad.exit_code, 8, "{}", hidden_bad.to_json());
+    assert!(
+        hidden_bad.payload_json.contains("source_value_mismatch"),
+        "{}",
+        hidden_bad.payload_json
+    );
+
+    let (_, after_exc) = hidden_obj
+        .split_once(r#""exceptions":"#)
+        .expect("exceptions array");
+    let (exc_array, _) = after_exc
+        .split_once(r#","unregistered_headers":"#)
+        .expect("end of exceptions");
+    let smuggled_visible = format!(
+        r#"{{"sources":[{{"file":"{BOOK}","sha256":"{digest}"}}],"identity_ledger":{{"exceptions":{exc_array}}}}}"#
+    );
+    let visible_bad = run(&root, &smuggled_visible, ISSUER);
+    assert_eq!(visible_bad.exit_code, 8, "{}", visible_bad.to_json());
+    assert!(
+        visible_bad.payload_json.contains("unavailable_sheet"),
+        "{}",
+        visible_bad.payload_json
+    );
+}

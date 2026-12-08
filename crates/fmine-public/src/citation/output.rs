@@ -6,13 +6,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use fmine_io::omf::json::{self, Json};
 use fmine_io::xlsx::{col_index_to_letters, parse_a1_ref};
 use fmine_registry::transcriptions::Locator;
+use fmine_units::ExactQty;
 
 use super::{
     ALTERNATE_FOOTING_RECORDS, ALTERNATE_RATE_RECORDS, CONSISTENCY_CP95_HI, CONSISTENCY_CP95_LO,
     CONSISTENCY_RATE, CitationFinding, HIDDEN_COUNTS, IDENTITY_GROUPS, INSTANCE_COUNT,
-    ONE_CELL_STATES, RELAXED_RECORDS, REPORT_COUNT, RULES, RULES_VERSION, WORKBOOK_COUNT,
-    WORKBOOK_COUNTS, WorkbookCount, file_selector, identity_group_selector, split_file_selector,
-    split_workbook_locator,
+    ONE_CELL_STATES, RELAXED_RECORDS, REPORT_COUNT, RULES, RULES_VERSION, WATERFALL_BAR_RULES,
+    WATERFALL_RULES, WATERFALL_RULES_VERSIONS, WORKBOOK_COUNT, WORKBOOK_COUNTS, WorkbookCount,
+    file_selector, identity_group_selector, split_file_selector, split_workbook_locator,
 };
 use crate::aisc::IdentityFamily;
 use crate::{HIDDEN_SCOPE, STATE_CODES, js};
@@ -520,6 +521,20 @@ impl<'a> Audit<'a> {
                     if has_value && key == "v" && matches!(field, Json::Number(_)) {
                         continue;
                     }
+                    if has_value && key == "interval" && is_waterfall_bar_citation(value) {
+                        if !valid_interval(field) {
+                            self.flag(&next, "invalid_citation_interval", "");
+                        }
+                        continue;
+                    }
+                    if key == "occurrence"
+                        && self.is_keyed_occurrence_owner(path, value, fields, field)
+                    {
+                        continue;
+                    }
+                    if key == "page" && is_sources_row_reconciliation(path, value, fields) {
+                        continue;
+                    }
                     if matches!(
                         key.as_str(),
                         "reason" | "why" | "no_claim" | "rule_text" | "missing_fact"
@@ -610,16 +625,23 @@ impl<'a> Audit<'a> {
 
     fn derivation(&mut self, object: &Json, path: &str) {
         let rule = object.get("rule").and_then(Json::as_str);
+        let version = object.get("rules_version").and_then(Json::as_str);
         let workbook_count = WORKBOOK_COUNTS
             .iter()
             .find(|count| Some(count.rule) == rule);
-        if workbook_count.is_none()
-            && rule != Some(WORKBOOK_COUNT)
-            && !rule.is_some_and(|rule| RULES.contains(&rule))
-        {
+        let is_waterfall = rule.is_some_and(|rule| WATERFALL_RULES.contains(&rule));
+        let known_ledger = workbook_count.is_some()
+            || rule == Some(WORKBOOK_COUNT)
+            || rule.is_some_and(|rule| RULES.contains(&rule));
+        if !known_ledger && !is_waterfall {
             self.flag(&format!("{path}.rule"), "unknown_rule", "");
         }
-        if object.get("rules_version").and_then(Json::as_str) != Some(RULES_VERSION) {
+        let version_ok = if is_waterfall {
+            version.is_some_and(|v| WATERFALL_RULES_VERSIONS.contains(&v))
+        } else {
+            version == Some(RULES_VERSION)
+        };
+        if !version_ok {
             self.flag(
                 &format!("{path}.rules_version"),
                 "unknown_rules_version",
@@ -806,6 +828,128 @@ impl<'a> Audit<'a> {
             Some(count + usize::from(selected))
         })
     }
+    fn is_keyed_occurrence_owner(
+        &self,
+        path: &str,
+        object: &Json,
+        fields: &[(String, Json)],
+        occurrence: &Json,
+    ) -> bool {
+        if canonical_u64_num(occurrence).is_none() {
+            return false;
+        }
+        if is_disclosure_scope_path(path)
+            && fields.len() == 6
+            && ["line", "period_from", "period_to", "subject", "unit"]
+                .into_iter()
+                .all(|key| non_empty_str(object, key))
+        {
+            return true;
+        }
+        let Some(at) = object.get("at").and_then(Json::as_str) else {
+            return false;
+        };
+        let Some((file, _, cell)) = split_workbook_locator(at) else {
+            return false;
+        };
+        let Some(expected_sha) = self.sources.get(file).copied() else {
+            return false;
+        };
+        cell.bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+            && parse_a1_ref(cell).is_some()
+            && object
+                .get("sha256")
+                .and_then(Json::as_str)
+                .is_some_and(|s| s.eq_ignore_ascii_case(expected_sha))
+            && [
+                "claim_id", "issuer", "subject", "period", "vintage", "line", "unit",
+            ]
+            .into_iter()
+            .all(|key| non_empty_str(object, key))
+    }
+}
+
+pub(super) fn is_canonical_index(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) && (s == "0" || !s.starts_with('0'))
+}
+
+fn canonical_u64_num(value: &Json) -> Option<u64> {
+    let Json::Number(s) = value else {
+        return None;
+    };
+    is_canonical_index(s).then(|| s.parse::<u64>().ok())?
+}
+
+fn non_empty_str(object: &Json, key: &str) -> bool {
+    object
+        .get(key)
+        .and_then(Json::as_str)
+        .is_some_and(|s| !s.is_empty())
+}
+
+fn is_disclosure_scope_path(path: &str) -> bool {
+    let Some(prefix) = path.strip_suffix("].scope") else {
+        return false;
+    };
+    let Some((head, idx)) = prefix.rsplit_once('[') else {
+        return false;
+    };
+    is_canonical_index(idx)
+        && (head.ends_with(".disclosures") || head.ends_with(".verified_scopes"))
+}
+
+fn is_sources_row_reconciliation(path: &str, object: &Json, fields: &[(String, Json)]) -> bool {
+    let rel = path
+        .strip_prefix("$.payload.")
+        .or_else(|| path.strip_prefix("$."))
+        .unwrap_or_default();
+    let Some(idx) = rel
+        .strip_prefix("sources[")
+        .and_then(|s| s.strip_suffix("].filed_reconciliation"))
+    else {
+        return false;
+    };
+    is_canonical_index(idx)
+        && fields.len() == 4
+        && non_empty_str(object, "pdf_url")
+        && object
+            .get("pdf_sha256")
+            .and_then(Json::as_str)
+            .is_some_and(valid_digest)
+        && non_empty_str(object, "accession")
+        && object
+            .get("page")
+            .and_then(canonical_u64_num)
+            .is_some_and(|page| page > 0)
+}
+
+fn is_waterfall_bar_citation(object: &Json) -> bool {
+    object
+        .get("rule")
+        .and_then(Json::as_str)
+        .is_some_and(|rule| WATERFALL_BAR_RULES.contains(&rule))
+        && object
+            .get("rules_version")
+            .and_then(Json::as_str)
+            .is_some_and(|version| WATERFALL_RULES_VERSIONS.contains(&version))
+}
+
+fn valid_interval(value: &Json) -> bool {
+    let Some([Json::Number(lo), Json::Number(hi)]) = value.as_array() else {
+        return false;
+    };
+    if let (Ok(a), Ok(b)) = (
+        ExactQty::from_decimal_str(lo),
+        ExactQty::from_decimal_str(hi),
+    ) && let Ok(ord) = a.checked_cmp(b)
+    {
+        return ord != std::cmp::Ordering::Greater;
+    }
+    matches!(
+        (lo.parse::<f64>(), hi.parse::<f64>()),
+        (Ok(a), Ok(b)) if a.is_finite() && b.is_finite() && a <= b
+    )
 }
 
 fn scoped_count(count: &Json, rule: &str, selector: &str) -> Option<u64> {

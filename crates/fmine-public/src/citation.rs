@@ -52,6 +52,39 @@ pub const RULES: [&str; 9] = [
     CONSISTENCY_CP95_HI,
 ];
 
+/// Versions accepted for descriptive LMDI/additive waterfall derivations (`waterfall.rs`).
+pub const WATERFALL_RULES_VERSIONS: [&str; 2] = ["m0-waterfall/1", "m0-tcc-waterfall/1"];
+
+/// Registered waterfall bar rules whose derived objects also carry an ordered `[lo, hi]` `interval`.
+pub(super) const WATERFALL_BAR_RULES: [&str; 10] = [
+    "waterfall.lmdi.cost",
+    "waterfall.lmdi.tonnes",
+    "waterfall.lmdi.grade",
+    "waterfall.lmdi.recovery",
+    "waterfall.lmdi.balance",
+    "waterfall.lmdi.sales_timing",
+    "waterfall.additive.line",
+    "waterfall.additive.volume",
+    "copper.waterfall.additive.line",
+    "copper.waterfall.additive.sold_volume",
+];
+
+/// All registered waterfall derivation rules paired strictly with [`WATERFALL_RULES_VERSIONS`].
+pub const WATERFALL_RULES: [&str; 12] = [
+    "waterfall.lmdi.cost",
+    "waterfall.lmdi.tonnes",
+    "waterfall.lmdi.grade",
+    "waterfall.lmdi.recovery",
+    "waterfall.lmdi.balance",
+    "waterfall.lmdi.sales_timing",
+    "waterfall.additive.line",
+    "waterfall.additive.volume",
+    "waterfall.rate_reconciliation",
+    "waterfall.closure",
+    "copper.waterfall.additive.line",
+    "copper.waterfall.additive.sold_volume",
+];
+
 /// Number of saved identity records selected by family, state or a canonical group member list.
 pub const INSTANCE_COUNT: &str = "ledger.instance_count";
 
