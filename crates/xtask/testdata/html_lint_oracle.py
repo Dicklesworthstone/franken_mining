@@ -953,8 +953,24 @@ class HtmlQuarterRate(unittest.TestCase):
             self.assertIsNone(rows[0]["derived_claim"])
             if code:
                 self.assertEqual(rows[0]["refusal"]["code"], code)
+        # Native kt copper sales are admitted as html:copper_sales_kt (4e959bc0) without converting to Mlb.
+        for kt_indices in ((1,), (1, 3)):
+            observations = rate_rows(metric="Copper C1 cash costs", values=values, copper=True)
+            for idx in kt_indices:
+                observations[idx]["unit"] = "kt"
+            fixture = self.fixture(observations)
+            projected = fixture.invoke()
+            self.assertEqual(projected["exit_code"], 0, projected)
+            for idx in kt_indices:
+                self.assertEqual(
+                    projected["payload"]["claims"][idx]["claim"]["metric_key"],
+                    "html:copper_sales_kt",
+                )
+            _, rows = self.assess(fixture, "1.40", metric="C1", copper=True)
+            self.assertEqual(rows[0]["status"], "not_available", rows)
+            self.assertIsNone(rows[0]["derived_claim"])
         observations = rate_rows(metric="Copper C1 cash costs", values=values, copper=True)
-        observations[1]["unit"] = "kt"
+        observations[1]["unit"] = "koz"
         fixture = self.fixture(observations)
         FIXTURES.refused(fixture.invoke(), "FMINE-REF-208")
 
