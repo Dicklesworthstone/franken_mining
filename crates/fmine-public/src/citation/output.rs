@@ -22,6 +22,13 @@ mod consistency;
 /// Bound input allocation before parsing, with room for the complete 2026Q3 Barrick envelope.
 pub const MAX_CITATION_JSON_BYTES: usize = 128 * 1024 * 1024;
 
+/// Strict canonical positive decimal string (`"4"`, never `"+4"`, `"04"` or `"0"`).
+pub(super) fn canonical_pos_u64(value: &Json) -> Option<u64> {
+    let s = value.as_str()?;
+    let n = s.parse::<u64>().ok()?;
+    (n > 0 && n.to_string() == s).then_some(n)
+}
+
 /// Find uncited numeric leaves, invalid cited-number objects and digits hidden in explanatory prose.
 ///
 /// An fmine.env.v1 envelope is audited at its required object payload; envelope metadata is outside
@@ -165,10 +172,7 @@ impl<'a> Audit<'a> {
             }
             if self.root.get("schema").and_then(Json::as_str) == Some(crate::figures::SCHEMA) {
                 if let Some(bytes) = row.get("bytes")
-                    && !bytes
-                        .as_str()
-                        .and_then(|s| Some((s, s.parse::<u64>().ok()?)))
-                        .is_some_and(|(s, n)| n > 0 && n.to_string() == s)
+                    && canonical_pos_u64(bytes).is_none()
                 {
                     self.flag(&format!("{path}[{i}].bytes"), "invalid_source_bytes", at);
                 }
@@ -185,12 +189,13 @@ impl<'a> Audit<'a> {
                 }
             }
             if let Some(pages) = row.get("pages") {
-                match pages.as_str().and_then(|s| s.parse::<u64>().ok()) {
-                    Some(pages) if pages > 0 => {
+                match canonical_pos_u64(pages) {
+                    Some(pages) if !at.is_empty() => {
                         let escaped = Locator::format_citation(at, "");
                         self.documents.insert(escaped, (digest, pages));
                     }
-                    _ => self.flag(&format!("{path}[{i}].pages"), "invalid_document_pages", at),
+                    Some(_) => {}
+                    None => self.flag(&format!("{path}[{i}].pages"), "invalid_document_pages", at),
                 }
             }
         }

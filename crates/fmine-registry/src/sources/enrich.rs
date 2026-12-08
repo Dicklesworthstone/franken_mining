@@ -140,29 +140,26 @@ pub fn apply_sources_enrichment(reg: &mut SourcesRegistry, text: &str) -> Result
     Ok(())
 }
 
-pub(super) fn load_optional_enrichment(
-    path: &Path,
-    reg: &mut SourcesRegistry,
-) -> Result<(), SourcesError> {
-    let sidecar = enrichment_path(path);
+/// Reads an optional `.enrich.toml` sidecar once, enforcing regular-file and 4 MiB bounds.
+pub fn read_enrichment_bytes(sidecar: &Path) -> Result<Option<Vec<u8>>, SourcesError> {
     let err = |line, reason| SourcesError {
         line,
         reason: format!("sidecar {}: {reason}", sidecar.display()),
     };
     let io = |e: std::io::Error| err(0, e.to_string());
     let bad = || err(0, format!("must be regular file <= {MAX_ENRICH_BYTES} B"));
-    if let Err(e) = symlink_metadata(&sidecar) {
+    if let Err(e) = symlink_metadata(sidecar) {
         return if e.kind() == ErrorKind::NotFound {
-            Ok(())
+            Ok(None)
         } else {
             Err(io(e))
         };
     }
-    let meta = metadata(&sidecar).map_err(io)?;
+    let meta = metadata(sidecar).map_err(io)?;
     if !meta.is_file() || meta.len() > MAX_ENRICH_BYTES {
         return Err(bad());
     }
-    let file = File::open(&sidecar).map_err(io)?;
+    let file = File::open(sidecar).map_err(io)?;
     if !file.metadata().map_err(io)?.is_file() {
         return Err(bad());
     }
@@ -172,6 +169,21 @@ pub(super) fn load_optional_enrichment(
     if bytes.len() as u64 > MAX_ENRICH_BYTES {
         return Err(bad());
     }
+    Ok(Some(bytes))
+}
+
+pub(super) fn load_optional_enrichment(
+    path: &Path,
+    reg: &mut SourcesRegistry,
+) -> Result<(), SourcesError> {
+    let sidecar = enrichment_path(path);
+    let Some(bytes) = read_enrichment_bytes(&sidecar)? else {
+        return Ok(());
+    };
+    let err = |line, reason| SourcesError {
+        line,
+        reason: format!("sidecar {}: {reason}", sidecar.display()),
+    };
     let text = String::from_utf8(bytes).map_err(|e| err(0, e.to_string()))?;
     apply_sources_enrichment(reg, &text).map_err(|e| err(e.line, e.reason))
 }

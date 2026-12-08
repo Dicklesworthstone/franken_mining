@@ -236,11 +236,10 @@ fn company_pdf_docs(object: &Json) -> BTreeSet<String> {
         .flatten()
         .filter(|row| {
             row.get("pages")
-                .and_then(Json::as_str)
-                .and_then(|s| s.parse::<u64>().ok())
-                .is_some_and(|n| n > 0)
+                .and_then(super::output::canonical_pos_u64)
+                .is_some()
         })
-        .filter_map(|row| row.get("file")?.as_str())
+        .filter_map(|row| row.get("file")?.as_str().filter(|file| !file.is_empty()))
         .map(|file| Locator::format_citation(file, ""))
         .collect()
 }

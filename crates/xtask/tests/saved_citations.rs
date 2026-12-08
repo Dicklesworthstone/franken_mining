@@ -1148,6 +1148,47 @@ fn nested_company_figures_pdf_and_canonical_bytes_rules() {
         );
     }
 
+    // Non-canonical pages strings ("+4", "04", "0") are refused and never enter pdf_docs.
+    for bad_pages in ["+4", "04", "0"] {
+        let doc = valid.replace(r#""pages":"4""#, &format!(r#""pages":"{bad_pages}""#));
+        let structural = run(&root, &doc, STRUCTURE);
+        assert_eq!(
+            structural.exit_code,
+            8,
+            "{bad_pages}: {}",
+            structural.to_json()
+        );
+        assert!(
+            structural.payload_json.contains("invalid_document_pages"),
+            "{bad_pages}: {}",
+            structural.payload_json
+        );
+        let verified = run(&root, &doc, ISSUER);
+        assert_eq!(verified.exit_code, 8, "{bad_pages}: {}", verified.to_json());
+        assert!(
+            verified.payload_json.contains("invalid_document_pages"),
+            "{bad_pages}: {}",
+            verified.payload_json
+        );
+    }
+
+    // Empty file name with valid pages must never insert ":" into documents or pdf_docs.
+    let empty_file = format!(
+        r#"{{"sources":[{{"file":"{BOOK}","sha256":"{digest}"}}],"printed":{{"v":350,"at":"{BOOK}:Q1 2030!C8","sha256":"{digest}"}},"company_figures":{{"schema":"fmine.company-figures.v1","sources":[{{"file":"","sha256":"{pdf_sha}","pages":"4","bytes":"53"}}],"figures":[{{"value":{{"v":1637,"at":":p1:Summary:AISC/FY","sha256":"{pdf_sha}"}}}}]}}}}"#,
+    );
+    let empty_env = run(&root, &empty_file, ISSUER);
+    assert_eq!(empty_env.exit_code, 8, "{}", empty_env.to_json());
+    assert!(
+        empty_env.payload_json.contains("invalid_source"),
+        "{}",
+        empty_env.payload_json
+    );
+    assert!(
+        empty_env.payload_json.contains("invalid_locator"),
+        "{}",
+        empty_env.payload_json
+    );
+
     // A forged workbook cell inside company_figures is still verified and refused.
     let smuggled =
         format!(r#",{{"value":{{"v":999999,"at":"{BOOK}:Q1 2030!C8","sha256":"{digest}"}}}}"#,);

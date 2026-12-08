@@ -20,6 +20,7 @@ pub use availability::{
 };
 pub use enrich::{
     SOURCES_ENRICH_SCHEMA, SourcesEnrichment, apply_sources_enrichment, enrichment_path,
+    read_enrichment_bytes,
 };
 
 /// Schema id a sources registry must declare.

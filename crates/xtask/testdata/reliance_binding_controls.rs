@@ -1234,3 +1234,52 @@ fn consolidation_comparison_and_input_claims_enter_the_issued_recall_inventory()
         );
     }
 }
+
+#[test]
+fn issuance_applies_and_binds_optional_sources_enrichment_sidecar() {
+    let root = workspace();
+    let before = prepare(&root, Some("synthetic"), None).expect("baseline without sidecar");
+    let sidecar = root.join("registries/sources/synthetic.enrich.toml");
+    std::fs::write(
+        &sidecar,
+        "schema = \"fmine.sources.enrich.v1\"\nissuer = \"synthetic\"\next_note = \"v1\"\n",
+    )
+    .expect("write sidecar v1");
+    let with_sidecar = prepare(&root, Some("synthetic"), None).expect("issuance with sidecar v1");
+    assert_ne!(with_sidecar.input_manifest_root, before.input_manifest_root);
+    let args = [
+        "assure",
+        "public",
+        "--issuer",
+        "synthetic",
+        "--format",
+        "json",
+    ]
+    .map(str::to_string);
+    let (preview, exit) = crate::run(&args, &root);
+    assert_eq!(exit, 0);
+    assert_eq!(
+        with_sidecar.envelope.render(crate::OutputFormat::Json),
+        preview
+    );
+
+    std::fs::write(
+        &sidecar,
+        "schema = \"fmine.sources.enrich.v1\"\nissuer = \"synthetic\"\next_note = \"v2\"\n",
+    )
+    .expect("write sidecar v2");
+    let edited = prepare(&root, Some("synthetic"), None).expect("issuance with sidecar v2");
+    assert_ne!(edited.input_manifest_root, with_sidecar.input_manifest_root);
+
+    std::fs::write(
+        &sidecar,
+        "schema = \"fmine.sources.enrich.v1\"\nissuer = \"synthetic\"\nunknown_field = \"nope\"\n",
+    )
+    .expect("write invalid sidecar");
+    assert_eq!(
+        prepare(&root, Some("synthetic"), None)
+            .expect_err("invalid sidecar refused")
+            .code,
+        "FMINE-REF-506"
+    );
+}

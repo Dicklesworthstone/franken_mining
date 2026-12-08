@@ -15,7 +15,9 @@ use fmine_metrics::cutoff::source::SourceReport;
 use fmine_public::sources::{IssuerProfile, is_issuer_name, is_through_bound};
 use fmine_public::transcribe::{CheckedDocument, TranscriptionReport, tie_outcome};
 use fmine_public::{Lane, PublicAssuranceReport};
-use fmine_registry::sources::parse_sources_registry;
+use fmine_registry::sources::{
+    apply_sources_enrichment, parse_sources_registry, read_enrichment_bytes,
+};
 use fmine_registry::transcriptions::{agree_all_periods, parse_transcriptions_all_periods};
 
 pub(super) mod supplements;
@@ -325,12 +327,24 @@ fn snapshot(root: &Path, issuer: Option<&str>, through: Option<&str>) -> Result<
     let name = format!("registries/sources/{issuer}.toml");
     let bytes = read(root, &name, false, &mut inputs)?
         .ok_or_else(|| input(format!("{name}: missing registry")))?;
-    let registry =
+    let mut registry =
         parse_sources_registry(text(&bytes, &name)?).map_err(|e| input(format!("{name}: {e}")))?;
     if registry.issuer != issuer {
         return Err(input(format!(
             "{name}: issuer does not match registry name"
         )));
+    }
+    let enrich_name = format!("registries/sources/{issuer}.enrich.toml");
+    let enrich_bytes =
+        read_enrichment_bytes(&root.join(&enrich_name)).map_err(|e| input(e.to_string()))?;
+    bind(
+        &mut inputs,
+        enrich_name.clone(),
+        enrich_bytes.as_deref().map(sha256),
+    )?;
+    if let Some(enrich_bytes) = enrich_bytes {
+        apply_sources_enrichment(&mut registry, text(&enrich_bytes, &enrich_name)?)
+            .map_err(|e| input(format!("{enrich_name}: {e}")))?;
     }
     let mut profile = IssuerProfile::from_registry(registry).map_err(input)?;
     if let Some(bound) = through {
