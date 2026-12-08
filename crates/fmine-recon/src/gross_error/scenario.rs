@@ -1,5 +1,5 @@
 //! Prospective detection power for a declared persistent measurement bias (BD-150, GATE-TOUCH-02).
-//! Determinism: DeterministicPerIsa.
+//! Determinism: DeterministicPerIsa
 
 use std::collections::BTreeMap;
 

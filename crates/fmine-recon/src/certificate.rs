@@ -101,7 +101,7 @@ pub struct CertifiedFactorInterval {
     pub registry_key: String,
     /// Non-empty definition version (`G-TOUCH-4` refuses empty version).
     pub definition_version: String,
-    /// Posterior mean.
+    /// Factor point estimate (ratio of reconciled estimates for Gaussian worksheet factors).
     pub mean: f64,
     /// Lower interval bound (`<= upper`).
     pub ci_lower: f64,

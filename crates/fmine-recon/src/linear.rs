@@ -4,6 +4,8 @@
 //! Determinism: DeterministicPerIsa (delegates LDLᵀ reconciliation to `fmine_numerics::reconciliation`
 //! and uses canonical `BTreeMap` variable order + BLAKE3 digests).
 
+pub mod factor;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use fmine_core::codec::Encoder;

@@ -41,7 +41,7 @@ fn matched_cohort_command_reports_hidden_grade_loss_and_boundary_control() {
     assert!(report.contains(&sha256(EXAMPLE.as_bytes()).to_string()));
 }
 
-mod bias_scenarios {
+mod posterior_controls {
     use fmine_core::hash::sha256;
     use fmine_io::omf::json::{Json, parse};
     use std::path::Path;
@@ -167,5 +167,108 @@ mod bias_scenarios {
         let (code, msg) = run(&old, "json");
         assert_eq!(code, 0, "{msg}");
         assert!(msg.contains("\"bias_scenarios\":[]"));
+    }
+    #[test]
+    fn weak_denominators_and_mixed_channels_withhold_only_affected_factors_and_block_close() {
+        let base = MODEL.split("[[bias_scenario]]").next().unwrap();
+        let model = format!(
+            r#"{base}
+[[variable]]
+id = "small"
+channel = "dry_mass"
+observed = "1"
+std_dev = "1"
+[[variable]]
+id = "water"
+channel = "water_mass"
+observed = "4"
+std_dev = "1"
+[[f_factor]]
+registry_key = "site:transferred"
+definition_version = "v1"
+numerator = "receipt"
+denominator = "dispatch"
+[[f_factor]]
+registry_key = "site:weak"
+definition_version = "v1"
+numerator = "receipt"
+denominator = "small"
+"#
+        );
+        let bad_units = r#"
+[[f_factor]]
+registry_key = "site:mixed"
+definition_version = "v1"
+numerator = "water"
+denominator = "dispatch"
+"#;
+        let mixed = format!("{model}{bad_units}");
+        let (code, msg) = run(&mixed, "json");
+        assert_eq!(code, 0, "{msg}");
+        let report = parse(msg.as_bytes()).unwrap();
+        let payload = report.get("payload").unwrap();
+        assert_eq!(payload.get("review_target_digest"), Some(&Json::Null));
+        assert_eq!(
+            payload.get("factor_interval_method").unwrap().as_str(),
+            Some("fieller_gaussian_contrast")
+        );
+        let factors = payload.get("f_factors").unwrap().as_array().unwrap();
+        assert_eq!(factors.len(), 1);
+        assert!((number(&factors[0], "mean") - 1.0).abs() < 1e-12);
+        let withheld = payload.get("refused_factors").unwrap().as_array().unwrap();
+        assert_eq!(withheld.len(), 2);
+        assert_eq!(
+            withheld[0].get("refusal_code").unwrap().as_str(),
+            Some("FMINE-REF-202")
+        );
+        assert_eq!(
+            withheld[1].get("refusal_code").unwrap().as_str(),
+            Some("FMINE-REF-107")
+        );
+        let (_, md) = run(&mixed, "markdown");
+        assert!(md.contains("90.00%") && md.contains("site:weak") && md.contains("site:mixed"));
+        let (code, msg) = run(
+            &model.replace("confidence_level = \"0.90\"", "confidence_level = \"0.50\""),
+            "json",
+        );
+        assert_eq!(code, 0, "{msg}");
+        let lower_confidence = parse(msg.as_bytes()).unwrap();
+        let accepted = lower_confidence.get("payload").unwrap();
+        assert_eq!(
+            accepted.get("f_factors").unwrap().as_array().unwrap().len(),
+            2
+        );
+        assert!(
+            accepted
+                .get("review_target_digest")
+                .and_then(Json::as_str)
+                .is_some()
+        );
+        let dir =
+            std::env::temp_dir().join(format!("fmine-withheld-factor-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("worksheet.toml"), &mixed).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_fmine"))
+            .args([
+                "recon",
+                "close",
+                "--input",
+                "worksheet.toml",
+                "--out-dir",
+                "close",
+                "--allow-draft",
+                "--workspace",
+            ])
+            .arg(&dir)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(
+            String::from_utf8(output.stdout)
+                .unwrap()
+                .contains("FMINE-REF-202")
+        );
+        assert!(!dir.join("close").exists());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

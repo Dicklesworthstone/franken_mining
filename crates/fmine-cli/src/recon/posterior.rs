@@ -12,7 +12,6 @@ use std::path::{Path, PathBuf};
 
 use fmine_core::anchor::SourceAnchor;
 use fmine_core::cert::{DeterminismClass, InputDigest};
-use fmine_core::det;
 use fmine_core::hash::{Digest32, blake3_hash, sha256};
 use fmine_evidence::{Refusal, RefusalCode};
 use fmine_recon::bias::{
@@ -36,6 +35,7 @@ use fmine_recon::identifiability::{
     CandidateMeasurement, CandidateMeasurementKind, IdentifiabilityReport, MeasurementVoiRequest,
     MeasurementVoiScore, analyze_hierarchical_identifiability, evaluate_measurement_voi,
 };
+use fmine_recon::linear::factor::{GaussianConfidence, posterior_factor};
 use fmine_recon::linear::{
     CovarianceOffDiagonal, DirectGradeReconciliationAttempt, ExtensiveChannel, LinearReconResult,
     MeasuredVariable, NamedLinearConstraint, NamedLinearRequest, VariableKey,
@@ -55,6 +55,7 @@ pub(crate) const ROBOT_DOCS_JSON: &str = concat!(
     r#""run_command":"recon run --input <worksheet.toml>","#,
     r#""close_command":"recon close --input <recon-posterior.toml> --out-dir <dir> (--reviewer-role <role> --against-digest <hex> | --allow-draft) [--code-revision <rev>]","#,
     r#""bias_scenarios":"Optional [[bias_scenario]] rows require id, independent_periods (positive integer as a string), basis (channel_units or percent_of_observed), and shifts (variable:signed_amount terms). Shifts persist simultaneously over independent periods with the declared covariance. Reports prospective test rejection probabilities.","#,
+    r#""factor_intervals":"Ratio of same-channel reconciled point estimates with Fieller confidence limits from their joint Gaussian covariance at confidence_level. An unbounded or incompatible factor is withheld in recon run and blocks recon close.","#,
     r#""posterior_guards":["G-TOUCH-1 extensive-only (FMINE-REF-103)","G-TOUCH-2 identifiability attribution refusal (FMINE-REF-104)","G-TOUCH-4 F-factor definition_version & interval (FMINE-REF-107)","INV-005 gross-error commit gate (FMINE-REF-101)","INV-002 all four authority flags false"],"#,
     r#""attestation":"recon run emits review_target_digest (BLAKE3) without writing files; recon close verifies --against-digest matches review_target_digest unless --allow-draft is passed, then writes recon_certificate.rcrt, recon_certificate.cert (FMT-CERT-1), and inputs/<locator> verifiable by fmine-verify cert --inputs-dir","#,
     r#""example":"tests/recon/posterior_gb24.toml"}"#,
@@ -486,6 +487,7 @@ struct EvaluatedPosterior {
     gross_error: GrossErrorReport,
     bias_scenarios: BTreeMap<String, ScenarioPower>,
     f_factors: Vec<CertifiedFactorInterval>,
+    refused_factors: Vec<(FactorSpec, Refusal)>,
     parity_notes: Vec<ParityExplanation>,
     forecast_scores: Vec<RegisteredForecastScore>,
     bias_fit: Option<HierarchicalBiasResult>,
@@ -497,7 +499,7 @@ struct EvaluatedPosterior {
     bias_terms: Vec<CertifiedQuantityInterval>,
     cert_balance: BalanceCertificateSummary,
     cert_identifiability: IdentifiabilityCertificateSummary,
-    review_target_digest: String,
+    review_target_digest: Option<String>,
 }
 
 impl EvaluatedPosterior {
@@ -939,8 +941,8 @@ fn evaluate_posterior(
                 .map_err(|e| e.to_refusal())
         })
         .collect::<Result<_, _>>()?;
-    let z_crit = det::norm_ppf(0.5 + 0.5 * confidence_level);
-    let n_vars = linear.variables.len();
+    let confidence = GaussianConfidence::try_from(confidence_level)?;
+    let z_crit = confidence.critical_value();
 
     let mut node_quantities = Vec::new();
     let mut latent_inventories = Vec::new();
@@ -972,9 +974,10 @@ fn evaluate_posterior(
         }
     }
 
-    // Compute F-factors + delta-method intervals from full reconciled posterior covariance.
+    // Invert the joint Gaussian contrast for each same-channel ratio.
     let mut f_factors = Vec::with_capacity(factor_specs.len());
-    for fs in &factor_specs {
+    let mut refused_factors = Vec::new();
+    for fs in factor_specs {
         let num_key = id_to_key.get(&fs.numerator).ok_or_else(|| {
             input_err(format!(
                 "f_factor '{}' references unknown numerator '{}'",
@@ -987,59 +990,23 @@ fn evaluate_posterior(
                 fs.registry_key, fs.denominator
             ))
         })?;
-        let i_num = linear.index_of(num_key).ok_or_else(|| {
-            domain_err(format!(
-                "f_factor '{}' numerator missing from solution",
-                fs.registry_key
-            ))
-        })?;
-        let i_den = linear.index_of(den_key).ok_or_else(|| {
-            domain_err(format!(
-                "f_factor '{}' denominator missing from solution",
-                fs.registry_key
-            ))
-        })?;
-        let mu_n = linear.estimates[i_num];
-        let mu_d = linear.estimates[i_den];
-        if !(mu_d.is_finite() && mu_d > 0.0) {
-            return Err(domain_err(format!(
-                "f_factor '{}' reconciled denominator '{}' must be strictly positive, got {mu_d}",
-                fs.registry_key, fs.denominator
-            )));
+        match posterior_factor(&linear, num_key, den_key, confidence) {
+            Ok(bounds) => f_factors.push(CertifiedFactorInterval {
+                registry_key: fs.registry_key,
+                definition_version: fs.definition_version,
+                mean: bounds.estimate,
+                ci_lower: bounds.lower,
+                ci_upper: bounds.upper,
+            }),
+            Err(mut refusal) if matches!(refusal.code, "FMINE-REF-107" | "FMINE-REF-202") => {
+                refusal.what = format!(
+                    "{} (F-factor '{}' version '{}')",
+                    refusal.what, fs.registry_key, fs.definition_version
+                );
+                refused_factors.push((fs, refusal));
+            }
+            Err(other) => return Err(other),
         }
-        let ratio = mu_n / mu_d;
-        let v_nn = linear.posterior_covariance[i_num * n_vars + i_num];
-        let v_dd = linear.posterior_covariance[i_den * n_vars + i_den];
-        let v_nd = linear.posterior_covariance[i_num * n_vars + i_den];
-        let g_n = 1.0 / mu_d;
-        let g_d = -mu_n / (mu_d * mu_d);
-        let var_r = (g_n * g_n * v_nn + 2.0 * g_n * g_d * v_nd + g_d * g_d * v_dd).max(0.0);
-        let sd_r = det::sqrt(var_r);
-        let ci_lower = ratio - z_crit * sd_r;
-        let ci_upper = ratio + z_crit * sd_r;
-        if !(ratio.is_finite()
-            && g_n.is_finite()
-            && g_d.is_finite()
-            && var_r.is_finite()
-            && sd_r.is_finite()
-            && ci_lower.is_finite()
-            && ci_upper.is_finite())
-        {
-            return Err(Refusal::new(
-                RefusalCode::NumericalCertificateFailed207,
-                format!(
-                    "f_factor '{}' delta-method ratio/variance overflowed binary64 range",
-                    fs.registry_key
-                ),
-            ));
-        }
-        f_factors.push(CertifiedFactorInterval {
-            registry_key: fs.registry_key.clone(),
-            definition_version: fs.definition_version.clone(),
-            mean: ratio,
-            ci_lower,
-            ci_upper,
-        });
     }
 
     // Optional hierarchical bias posteriors + identifiability + Measurement VOI.
@@ -1204,6 +1171,7 @@ fn evaluate_posterior(
         gross_error,
         bias_scenarios,
         f_factors,
+        refused_factors,
         parity_notes,
         forecast_scores,
         bias_fit,
@@ -1215,10 +1183,12 @@ fn evaluate_posterior(
         bias_terms,
         cert_balance,
         cert_identifiability,
-        review_target_digest: String::new(),
+        review_target_digest: None,
     };
     let preview = eval.build_certificate(AttestationStatus::DraftUnreviewed, false)?;
-    eval.review_target_digest = preview.replay_digest_blake3.to_hex();
+    if eval.refused_factors.is_empty() {
+        eval.review_target_digest = Some(preview.replay_digest_blake3.to_hex());
+    }
     Ok(eval)
 }
 
@@ -1306,8 +1276,15 @@ fn render_markdown(
             }
         }
     }
+    if !eval.f_factors.is_empty() || !eval.refused_factors.is_empty() {
+        let _ = writeln!(
+            md,
+            "\n## F-Factors (`G-TOUCH-4`)\n\nFieller confidence sets at {:.2}% for ratios of same-channel reconciled estimates.",
+            100.0 * eval.confidence_level
+        );
+    }
     if !eval.f_factors.is_empty() {
-        md.push_str("\n## F-Factors (`G-TOUCH-4`)\n\n| Registry Key | Version | Mean | CI Lower | CI Upper |\n|---|---|---:|---:|---:|\n");
+        md.push_str("\n| Registry Key | Version | Estimate | CI Lower | CI Upper |\n|---|---|---:|---:|---:|\n");
         for ff in &eval.f_factors {
             let _ = writeln!(
                 md,
@@ -1321,6 +1298,14 @@ fn render_markdown(
         }
     }
 
+    for (_, refusal) in &eval.refused_factors {
+        let _ = writeln!(
+            md,
+            "\nWithheld (`{}`): {}.",
+            refusal.code,
+            markdown_cell(&refusal.what)
+        );
+    }
     if let Some(id_rep) = &eval.identifiability {
         let _ = writeln!(
             md,
@@ -1350,6 +1335,8 @@ fn render_markdown(
         md,
         "\n## Digest & Attestation\n\n- Review target digest (BLAKE3): `{}`",
         eval.review_target_digest
+            .as_deref()
+            .unwrap_or("unavailable")
     );
     if let Some(cert) = closed_cert {
         let _ = writeln!(
@@ -1421,6 +1408,10 @@ fn posterior_core_json(eval: &EvaluatedPosterior, source_json: &str) -> String {
             )
         })
         .collect();
+    let refused_factors: Vec<_> = eval.refused_factors.iter().map(|(spec, refusal)| format!(
+        r#"{{"registry_key":{},"definition_version":{},"numerator":{},"denominator":{},"refusal_code":{},"reason":{}}}"#,
+        quote(&spec.registry_key),quote(&spec.definition_version),quote(&spec.numerator),quote(&spec.denominator),
+        quote(refusal.code),quote(&refusal.what))).collect();
     let refused_json: Vec<String> = eval
         .refused_pairs
         .iter()
@@ -1505,7 +1496,7 @@ fn posterior_core_json(eval: &EvaluatedPosterior, source_json: &str) -> String {
         .map_or_else(|| "null".to_string(), |b| quote(&b.update_event.digest_hex));
 
     format!(
-        "\"source\":{source_json},\"site\":{},\"period\":{},\"evidence_cut_id\":{},\"error_model_version\":{},\"ownership_basis\":{},\"confidence_level\":{},\"linear_digest_blake3\":{},\"bias_digest_blake3\":{bias_digest},\"review_target_digest\":{},\"balance\":{{\"chi_square\":{},\"degrees_of_freedom\":{},\"global_p_value\":{},\"global_critical_value\":{},\"max_relative_closure_error\":{},\"disposition\":{},\"flagged_suspects\":[{}]}},\"variables\":[{}],\"detectable_biases\":[{}],\"bias_scenarios\":[{}],\"f_factors\":[{}],\"identifiability\":{{\"observation_rank\":{},\"parameter_count\":{},\"refused_pairs\":[{}],\"measurement_voi\":[{}]}},\"authority_flags\":{{\"reserve_disclosure_claim\":false,\"execution_authorized\":false,\"geotechnical_signoff\":false,\"regulatory_compliance_claim\":false}}",
+        "\"source\":{source_json},\"site\":{},\"period\":{},\"evidence_cut_id\":{},\"error_model_version\":{},\"ownership_basis\":{},\"confidence_level\":{},\"linear_digest_blake3\":{},\"bias_digest_blake3\":{bias_digest},\"review_target_digest\":{},\"balance\":{{\"chi_square\":{},\"degrees_of_freedom\":{},\"global_p_value\":{},\"global_critical_value\":{},\"max_relative_closure_error\":{},\"disposition\":{},\"flagged_suspects\":[{}]}},\"variables\":[{}],\"detectable_biases\":[{}],\"bias_scenarios\":[{}],\"factor_interval_method\":\"fieller_gaussian_contrast\",\"f_factors\":[{}],\"refused_factors\":[{}],\"identifiability\":{{\"observation_rank\":{},\"parameter_count\":{},\"refused_pairs\":[{}],\"measurement_voi\":[{}]}},\"authority_flags\":{{\"reserve_disclosure_claim\":false,\"execution_authorized\":false,\"geotechnical_signoff\":false,\"regulatory_compliance_claim\":false}}",
         quote(&eval.site),
         quote(&eval.period),
         quote(&eval.evidence_cut_id),
@@ -1513,7 +1504,9 @@ fn posterior_core_json(eval: &EvaluatedPosterior, source_json: &str) -> String {
         quote(&eval.ownership_basis),
         json_f64(eval.confidence_level),
         quote(&eval.linear.digest_hex),
-        quote(&eval.review_target_digest),
+        eval.review_target_digest
+            .as_deref()
+            .map_or_else(|| "null".into(), quote),
         json_f64(eval.gross_error.global_chi_square),
         eval.gross_error.degrees_of_freedom,
         json_f64(eval.gross_error.global_p_value),
@@ -1530,6 +1523,7 @@ fn posterior_core_json(eval: &EvaluatedPosterior, source_json: &str) -> String {
         mdb_json.join(","),
         scenarios.join(","),
         ff_json.join(","),
+        refused_factors.join(","),
         eval.cert_identifiability.observation_rank,
         eval.cert_identifiability.parameter_count,
         refused_json.join(","),
@@ -1548,16 +1542,23 @@ pub(super) fn run_posterior(
     let core = posterior_core_json(&eval, &source_json);
     let payload = format!("{{\"schema\":\"fmine.recon-posterior-result.v1\",{core}}}");
     let markdown = render_markdown(&eval, anchor, None);
-    let next = match eval.gross_error.disposition {
-        CommitDisposition::Admit => vec![NextAction::new(
+    let next = match (
+        eval.gross_error.disposition,
+        eval.review_target_digest.as_deref(),
+    ) {
+        (CommitDisposition::Admit, Some(digest)) => vec![NextAction::new(
             format!(
                 "fmine recon close --input {} --out-dir <out-dir> --reviewer-role <role> --against-digest {}",
                 input_path.display(),
-                eval.review_target_digest
+                digest
             ),
             "Seal attested ReconciliationCertificate and FMT-CERT-1 after human review of this digest",
         )],
-        CommitDisposition::RefuseForInvestigation => vec![NextAction::new(
+        (CommitDisposition::Admit, None) => vec![NextAction::new(
+            "Resolve withheld F-factors before period close",
+            "Each requested factor requires matching channels and bounded confidence limits",
+        )],
+        (CommitDisposition::RefuseForInvestigation, _) => vec![NextAction::new(
             "Investigate flagged gross-error suspects before attempting recon close",
             "INV-005 blocks sealing periods with Reject/RefuseForInvestigation disposition (FMINE-REF-101)",
         )],
@@ -1600,6 +1601,13 @@ fn close_inner(cmd: &CloseCommand, root: &Path) -> Result<Envelope, Refusal> {
 
     // Hard gate INV-005: refuse commit if gross error rejected — write ZERO files.
     enforce_commit_gate(&eval.gross_error).map_err(|e| e.to_refusal())?;
+    if let Some((_, refusal)) = eval.refused_factors.first() {
+        return Err(refusal.clone());
+    }
+    let review_target = eval
+        .review_target_digest
+        .as_deref()
+        .ok_or_else(|| input_err("reconciliation has no review target"))?;
 
     // Hard attestation gate (§20.9, INV-002): verify reviewer against exact draft digest unless --allow-draft.
     let attestation = if cmd.allow_draft {
@@ -1633,18 +1641,18 @@ fn close_inner(cmd: &CloseCommand, root: &Path) -> Result<Envelope, Refusal> {
                 format!("--against-digest '{against}' must be a 64-character hex BLAKE3 digest"),
             ));
         }
-        if !against.eq_ignore_ascii_case(&eval.review_target_digest) {
+        if !against.eq_ignore_ascii_case(review_target) {
             return Err(Refusal::new(
                 RefusalCode::DigestMismatch505,
                 format!(
                     "--against-digest '{against}' does not match current run review_target_digest '{}'; re-review `fmine recon run` output before closing",
-                    eval.review_target_digest
+                    review_target
                 ),
             ));
         }
         AttestationStatus::ReviewedAgainst {
             reviewer_role: role.to_string(),
-            against_digest_hex: eval.review_target_digest.clone(),
+            against_digest_hex: review_target.to_owned(),
         }
     };
 
