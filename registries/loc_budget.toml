@@ -65,7 +65,7 @@ name = "fmine-registry"
 layer = "S0"
 subsystem = "Bedrock"
 phase = "A"
-planned_loc = 8000
+planned_loc = 9000
 ceiling_loc = 9000
 charter = "Registries-as-data loader and the registry-check library"
 
@@ -425,8 +425,8 @@ name = "fmine-public"
 layer = "V"
 subsystem = "Portal"
 phase = "A"
-planned_loc = 28500
-ceiling_loc = 28500
+planned_loc = 30000
+ceiling_loc = 30000
 charter = "Public-filings lane: issuer filings parsed into Public-basis Claims (§31.1)"
 
 [[crate]]

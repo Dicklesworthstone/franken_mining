@@ -23,7 +23,8 @@ use fmine_numerics::exact_feas::discover::{
 use fmine_numerics::exact_feas::{Convention, Rat};
 use fmine_registry::sources::is_date;
 use fmine_registry::transcriptions::{
-    Accepted, Agreement, Decimal, Locator, Token, agree, load_optional_transcriptions,
+    Accepted, Agreement, Decimal, Locator, Token, agree, agree_all_periods,
+    load_optional_transcriptions, load_optional_transcriptions_all_periods,
 };
 
 use crate::js;
@@ -237,6 +238,22 @@ pub fn load_transcription_report(
     load_report(profile, root, None, None, false)
 }
 
+/// Full assurance admission retains comparative columns under their explicitly named periods.
+/// All documents and locator readers remain checked; same-period duplicates and any reader
+/// disagreement still refuse. Mixed-period quantities do not enter a cross-document rounding tie.
+pub fn load_transcription_report_all_periods(
+    profile: &IssuerProfile,
+    root: &Path,
+) -> Result<Option<TranscriptionReport>, Refusal> {
+    load_report(
+        profile,
+        root,
+        None,
+        Some(QuantitySelection::AllPeriods),
+        false,
+    )
+}
+
 /// Loads only rows whose registered document was public by `as_of`. Future documents' bytes and
 /// reader agreements cannot block an earlier evidence cut. Registry syntax and document identities
 /// remain checked; the general assurance loader above still checks every cited document.
@@ -324,6 +341,7 @@ pub fn load_transcription_prefixes_for_period(
 }
 
 enum QuantitySelection<'a> {
+    AllPeriods,
     Keys(&'a [String], Option<&'a str>, Option<&'a str>),
     Prefixes(&'a [&'a str], Option<&'a str>),
 }
@@ -367,11 +385,16 @@ fn load_report(
         Some(QuantitySelection::Keys(_, _, period) | QuantitySelection::Prefixes(_, period)) => {
             *period
         }
-        None => None,
+        Some(QuantitySelection::AllPeriods) | None => None,
     };
-    let Some(mut reg) =
+    let all_periods = matches!(quantities, Some(QuantitySelection::AllPeriods));
+    let loaded = if all_periods {
+        load_optional_transcriptions_all_periods(&path, &profile.issuer, &profile.documents)
+    } else {
         load_optional_transcriptions(&path, &profile.issuer, &profile.documents, period)
-            .map_err(|e| crate::input_refusal(format!("transcription registry {registry}: {e}")))?
+    };
+    let Some(mut reg) = loaded
+        .map_err(|e| crate::input_refusal(format!("transcription registry {registry}: {e}")))?
     else {
         return Ok(None);
     };
@@ -388,6 +411,7 @@ fn load_report(
             .entries
             .iter()
             .filter(|e| match &selection {
+                QuantitySelection::AllPeriods => true,
                 QuantitySelection::Keys(keys, document, period) => {
                     keys.contains(&e.quantity)
                         && document.is_none_or(|doc| e.locator.doc == doc)
@@ -410,7 +434,11 @@ fn load_report(
         .filter(|d| reg.entries.iter().any(|e| e.locator.doc == d.file))
         .collect();
     let documents = check_docs(&cited, root)?;
-    let agreement = agree(&reg);
+    let agreement = if all_periods {
+        agree_all_periods(&reg)
+    } else {
+        agree(&reg)
+    };
     if !agreement.is_consistent()
         && !(guidance_only && agreement.is_complete_for_prefix("guidance_"))
     {

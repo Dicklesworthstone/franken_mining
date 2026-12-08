@@ -2595,7 +2595,7 @@ pub fn run_public_assurance(
     let transcriptions = if profile.through.is_some() {
         None
     } else {
-        transcribe::load_transcription_report(profile, root)?
+        transcribe::load_transcription_report_all_periods(profile, root)?
     };
     let lane = if profile.issuer == synthetic::SYNTHETIC_ISSUER {
         Lane::Synthetic

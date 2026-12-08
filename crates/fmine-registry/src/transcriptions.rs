@@ -237,7 +237,18 @@ pub fn parse_transcriptions(
     issuer: &str,
     documents: &[DocumentRow],
 ) -> Result<TranscriptionRegistry, SourcesError> {
-    parse_transcriptions_in_period(text, issuer, documents, None)
+    parse_transcriptions_in_period(text, issuer, documents, None, false)
+}
+
+/// Checks every row while allowing a quantity to recur in distinct explicitly named periods.
+/// Each reader may still enter that quantity only once per document and period. No rows or readers
+/// are selected away; use [`agree_all_periods`] to keep the same period boundary during agreement.
+pub fn parse_transcriptions_all_periods(
+    text: &str,
+    issuer: &str,
+    documents: &[DocumentRow],
+) -> Result<TranscriptionRegistry, SourcesError> {
+    parse_transcriptions_in_period(text, issuer, documents, None, true)
 }
 
 /// Checks all registry rows, then selects one period before checking quantity uniqueness.
@@ -252,7 +263,7 @@ pub fn parse_transcriptions_for_period(
     if period.trim().is_empty() {
         return fail(0, "transcription period selection must be nonempty");
     }
-    parse_transcriptions_in_period(text, issuer, documents, Some(period))
+    parse_transcriptions_in_period(text, issuer, documents, Some(period), false)
 }
 
 fn parse_transcriptions_in_period(
@@ -260,6 +271,7 @@ fn parse_transcriptions_in_period(
     issuer: &str,
     documents: &[DocumentRow],
     selected_period: Option<&str>,
+    independent_periods: bool,
 ) -> Result<TranscriptionRegistry, SourcesError> {
     let doc = parse_subset(text)?;
     let top = Fields {
@@ -307,6 +319,7 @@ fn parse_transcriptions_in_period(
         let (page, page_line) = f.positive_int("page")?;
         let (token, token_line) = f.string("token")?;
         let (quantity, quantity_line) = f.string("quantity")?;
+        let (period, _) = f.string("period")?;
         let (reader, reader_line) = f.string("reader")?;
         let Some(registered) = documents.iter().find(|d| d.file == doc_name) else {
             return fail(
@@ -365,7 +378,10 @@ fn parse_transcriptions_in_period(
         }
         if selected_period.is_none()
             && entries.iter().any(|e| {
-                e.reader == reader && e.locator.doc == locator.doc && e.quantity == quantity
+                e.reader == reader
+                    && e.locator.doc == locator.doc
+                    && e.quantity == quantity
+                    && (!independent_periods || e.period == period)
             })
         {
             return fail(
@@ -384,7 +400,7 @@ fn parse_transcriptions_in_period(
             quantity,
             unit: f.string("unit")?.0,
             basis: f.string("basis")?.0,
-            period: f.string("period")?.0,
+            period,
             reader,
             line: row.line,
         });
@@ -454,6 +470,25 @@ pub fn load_optional_transcriptions(
     documents: &[DocumentRow],
     period: Option<&str>,
 ) -> Result<Option<TranscriptionRegistry>, SourcesError> {
+    load_optional_with_periods(path, issuer, documents, period, false)
+}
+
+/// Loads all comparative periods without relaxing per-locator or within-period uniqueness.
+pub fn load_optional_transcriptions_all_periods(
+    path: &Path,
+    issuer: &str,
+    documents: &[DocumentRow],
+) -> Result<Option<TranscriptionRegistry>, SourcesError> {
+    load_optional_with_periods(path, issuer, documents, None, true)
+}
+
+fn load_optional_with_periods(
+    path: &Path,
+    issuer: &str,
+    documents: &[DocumentRow],
+    period: Option<&str>,
+    independent_periods: bool,
+) -> Result<Option<TranscriptionRegistry>, SourcesError> {
     let cannot_read = |error: std::io::Error| SourcesError {
         line: 0,
         reason: format!("cannot read {}: {error}", path.display()),
@@ -471,9 +506,10 @@ pub fn load_optional_transcriptions(
         );
     }
     let text = std::fs::read_to_string(path).map_err(cannot_read)?;
-    match period {
-        Some(period) => parse_transcriptions_for_period(&text, issuer, documents, period),
-        None => parse_transcriptions(&text, issuer, documents),
+    match (period, independent_periods) {
+        (Some(period), _) => parse_transcriptions_for_period(&text, issuer, documents, period),
+        (None, true) => parse_transcriptions_all_periods(&text, issuer, documents),
+        (None, false) => parse_transcriptions(&text, issuer, documents),
     }
     .map(Some)
 }
@@ -510,6 +546,7 @@ pub struct Agreement {
     pub single_reader: Vec<(Locator, String)>,
     pub disagreements: Vec<Disagreement>,
     /// One quantity agreed at two locators of one document: `(doc, quantity, locators)`. Neither is accepted.
+    /// With [`agree_all_periods`], a clash requires the same explicitly named period as well.
     pub quantity_clashes: Vec<(String, String, Vec<Locator>)>,
     /// Every quantity named by any reader at a rejected locator. No raw tokens are retained here.
     /// Missing metadata remains unknown, including for manually constructed legacy agreements.
@@ -616,6 +653,17 @@ impl Agreement {
 /// Groups entries by locator and accepts those that two or more readers entered alike.
 #[must_use]
 pub fn agree(registry: &TranscriptionRegistry) -> Agreement {
+    agree_with_periods(registry, false)
+}
+
+/// Accepts comparative columns independently, while keeping every reader at a locator together.
+/// A period disagreement at one locator still refuses; this does not select a preferred year or reader.
+#[must_use]
+pub fn agree_all_periods(registry: &TranscriptionRegistry) -> Agreement {
+    agree_with_periods(registry, true)
+}
+
+fn agree_with_periods(registry: &TranscriptionRegistry, independent_periods: bool) -> Agreement {
     let mut by_locator: BTreeMap<&Locator, Vec<&EntryRow>> = BTreeMap::new();
     for e in &registry.entries {
         by_locator.entry(&e.locator).or_default().push(e);
@@ -667,16 +715,23 @@ pub fn agree(registry: &TranscriptionRegistry) -> Agreement {
             });
         }
     }
-    let mut seen: BTreeMap<(String, String), Vec<Locator>> = BTreeMap::new();
+    let mut seen: BTreeMap<(String, String, Option<String>), Vec<Locator>> = BTreeMap::new();
     for a in &out.accepted {
-        seen.entry((a.locator.doc.clone(), a.quantity.clone()))
-            .or_default()
-            .push(a.locator.clone());
+        seen.entry((
+            a.locator.doc.clone(),
+            a.quantity.clone(),
+            independent_periods.then(|| a.period.clone()),
+        ))
+        .or_default()
+        .push(a.locator.clone());
     }
-    for ((doc, quantity), locators) in seen {
+    for ((doc, quantity, period), locators) in seen {
         if locators.len() > 1 {
-            out.accepted
-                .retain(|a| !(a.locator.doc == doc && a.quantity == quantity));
+            out.accepted.retain(|a| {
+                !(a.locator.doc == doc
+                    && a.quantity == quantity
+                    && period.as_ref().is_none_or(|period| a.period == *period))
+            });
             out.quantity_clashes.push((doc, quantity, locators));
         }
     }

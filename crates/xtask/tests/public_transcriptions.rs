@@ -11,7 +11,8 @@ mod tests {
     use fmine_numerics::exact_feas::discover::TieFinding;
     use fmine_public::sources::{load_issuer_profile, registry_path, transcriptions_path};
     use fmine_public::transcribe::{
-        load_transcription_report, load_transcription_report_as_of, transcription_json,
+        load_transcription_report, load_transcription_report_all_periods,
+        load_transcription_report_as_of, transcription_json,
     };
     use fmine_public::{PublicAssuranceReport, run_public_assurance, synthetic};
 
@@ -108,6 +109,45 @@ mod tests {
 
     fn run(ws: &Path) -> Result<PublicAssuranceReport, Refusal> {
         run_public_assurance(&load_issuer_profile(ws, "synthetic").expect("registry"), ws)
+    }
+
+    #[test]
+    fn main_assurance_retains_comparative_periods_without_manufacturing_ties() {
+        let current = rows();
+        let comparative: Vec<_> = current
+            .iter()
+            .map(|row| row.replace("2030", "2029"))
+            .collect();
+        let ws = workspace("all-periods", &[current, comparative].concat());
+        let profile = load_issuer_profile(&ws, "synthetic").expect("registry");
+        assert!(
+            load_transcription_report(&profile, &ws).is_err(),
+            "legacy parser stays strict"
+        );
+        let full = load_transcription_report_all_periods(&profile, &ws)
+            .unwrap()
+            .unwrap();
+        assert_eq!((full.entries, full.agreement.accepted.len()), (16, 8));
+        assert!(full.agreement.is_consistent());
+        assert_eq!(full.documents.len(), 2);
+        assert!(
+            full.tie.is_none(),
+            "mixed periods are not interchangeable tie operands"
+        );
+        let main = run(&ws).unwrap();
+        assert_eq!(main.transcriptions.as_ref(), Some(&full));
+        let json = main.to_json();
+        assert!(json.contains("2029"));
+        assert!(json.contains("2030"));
+
+        let path = transcriptions_path(&ws, "synthetic");
+        let original = std::fs::read_to_string(&path).unwrap();
+        let disagree = original.replacen("token = \"(3.6)\"", "token = \"(9.9)\"", 1);
+        std::fs::write(&path, disagree).unwrap();
+        assert_eq!(run(&ws).unwrap_err().code, "FMINE-REF-202");
+        std::fs::write(&path, original).unwrap();
+        std::fs::write(ws.join("docs/Deck.pdf"), b"changed source").unwrap();
+        assert_eq!(run(&ws).unwrap_err().code, "FMINE-REF-505");
     }
 
     #[test]

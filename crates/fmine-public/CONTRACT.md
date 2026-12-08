@@ -6,7 +6,7 @@ The public-filings assurance, five-state identity ledger, keyed public Claim ind
 - **Crate:** `fmine-public`
 - **Layer:** V
 - **Subsystem:** Portal
-- **LOC budget:** 28,500 planned / 28,500 ceiling
+- **LOC budget:** 30,000 planned / 30,000 ceiling
 - **Allowed Module Families:** `["sources", "aisc", "mine_stats", "mine_ledger", "synthetic", "live", "citation", "key", "lane", "consistency", "transcribe", "figures", "forecast", "guidance", "waterfall", "recovery", "lint", "html", "mirror", "markdown_lines"]`
 
 ## 2. Inputs
@@ -640,13 +640,17 @@ The public lane of M0 (`fmine assure public`).
   value, both as displayed (`mine_ledger::displayed_number`). Units kt and Mlb (1 Mlb = 45,359,237/10⁸ kt,
   from `AVDP_LB_TO_GRAMS_NUM`) are tried on those numbers alone, apart from the registered alias. The section
   holds counts only and is not in the state root.
-- `transcribe::{load_transcription_report, load_transcription_report_as_of, load_transcription_quantities_as_of,
+- `transcribe::{load_transcription_report, load_transcription_report_all_periods, load_transcription_report_as_of, load_transcription_quantities_as_of,
   load_transcription_quantities_for_period_as_of,
   load_transcription_prefixes, load_transcription_prefixes_for_period, load_guidance_transcription_report,
   transcription_json, TranscriptionReport, CheckedDocument,
   TieOutcome}`, `sources::{DocumentRow, transcriptions_path}`, `IssuerProfile::documents` and
   `PublicAssuranceReport::transcriptions` (bd-plx1, bd-4wvl.4 part 2). With no `--through` bound (documents
   carry no release quarter), `run_public_assurance`:
+  - DESIGN (BD-070/BD-071): uses full-period admission, retaining every comparative column under its
+    explicit period. Repeated quantity names in different years are supported without excluding any
+    source rows. Reader disagreement at a locator and duplicate quantity locations within one period
+    still refuse. The separately exposed legacy unscoped loader retains document-wide uniqueness;
   - skips an absent `<workspace>/registries/transcriptions/<issuer>.toml`. A non-regular file, dangling link
     or unreadable registry at that path refuses with `FMINE-REF-506`. A readable link to a regular registry
     file is supported;
