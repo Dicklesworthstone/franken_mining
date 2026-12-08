@@ -18,7 +18,7 @@ use super::{
 };
 use crate::aisc::{self, OperandRole, OperandValue};
 use crate::load_registered_sources;
-use crate::sources::IssuerProfile;
+use crate::sources::{IssuerProfile, SourceKind};
 
 /// Files verified by the loader, extracted numbers that match the cell, and structural or workbook findings.
 #[derive(Debug, Default)]
@@ -156,7 +156,7 @@ impl WorkbookCitationAudit {
             Json::Object(fields) => {
                 if let Some(Json::Number(submitted)) = value.get("v") {
                     if let Some(at) = value.get("at").and_then(Json::as_str) {
-                        match verify_number(books, at, value, submitted) {
+                        match verify_number(books, at, value, path, submitted) {
                             Ok(()) => self.matching_cell_values += 1,
                             Err((field, kind)) => {
                                 self.findings
@@ -369,10 +369,30 @@ fn verify_derivation(
     }
 }
 
+fn is_aisc_identity_operand(path: &str) -> bool {
+    let path = path
+        .strip_prefix("$.payload.")
+        .or_else(|| path.strip_prefix("$."))
+        .unwrap_or_default();
+    ["instances[", "identity_ledger.exceptions["]
+        .into_iter()
+        .any(|prefix| {
+            path.strip_prefix(prefix)
+                .and_then(|path| path.split_once("].cited.operands["))
+                .is_some_and(|(instance, operand)| {
+                    instance.parse::<usize>().is_ok()
+                        && operand
+                            .strip_suffix(']')
+                            .is_some_and(|index| index.parse::<usize>().is_ok())
+                })
+        })
+}
+
 fn verify_number(
     books: &Sources<'_>,
     at: &str,
     citation: &Json,
+    path: &str,
     submitted: &str,
 ) -> Result<(), (&'static str, &'static str)> {
     let (source, sheet, row, col) = resolve(books, at, false).map_err(|kind| ("at", kind))?;
@@ -385,12 +405,20 @@ fn verify_number(
         return Err(("sha256", "registered_digest_mismatch"));
     }
     let cell = sheet.cell(row, col).ok_or(("at", "missing_source_cell"))?;
-    compare_cell(cell, citation.get("value_basis"), submitted)
+    let identity_operand =
+        source.kind == SourceKind::AiscReconciliation && is_aisc_identity_operand(path);
+    compare_cell(
+        cell,
+        citation.get("value_basis"),
+        identity_operand,
+        submitted,
+    )
 }
 
 fn compare_cell(
     cell: &ExtractedCell,
     basis: Option<&Json>,
+    identity_operand: bool,
     submitted: &str,
 ) -> Result<(), (&'static str, &'static str)> {
     let stored = cell
@@ -403,7 +431,12 @@ fn compare_cell(
                 .displayed()
                 .and_then(Result::ok)
                 .ok_or(("at", "source_display_unavailable"))?;
-            if shown.token.is_some() {
+            // DESIGN (bd-sjrh.1): the AISC ledger uses numeric zero even when its format shows a token.
+            if shown.token.is_some()
+                && (!identity_operand
+                    || basis.is_some()
+                    || ExactQty::from_decimal_str(stored) != Ok(ExactQty::from_integer(0)))
+            {
                 return Err(("at", "source_displays_token"));
             }
             let denominator = 10_i128

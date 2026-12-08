@@ -796,7 +796,9 @@ The public lane of M0 (`fmine assure public`).
   - **Operand scope** (DESIGN, bd-sjrh.2.1): local AISC inputs bind to the instance's workbook, sheet and column.
     A calculated rate or footing total binds to its printed cell. Regional member inputs can cite other columns
     on that sheet. Registered components and label checks can cite source cells outside the table.
-  - **Size:** the real payload is about 7.3 MB.
+  - **Numeric zero operands** (DESIGN, bd-sjrh.1): a saved visible AISC operand uses the ledger's whole
+    numeric value when the workbook stores exactly zero and the number format renders a token. A literal
+    placeholder cannot verify as a number. Explicit displayed-value citations still require a displayed number.
   - **Remaining scope.** Extend the uncited-number validator to all requested payloads (BD-329.S2).
 - **Structured states** (bd-sjrh.1 part 1):
   - `aisc::{RefusedReason, NotPublishedReason}`: each has a unique snake_case `code()` and a `why()` text with no

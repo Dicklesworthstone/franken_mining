@@ -366,12 +366,67 @@ mod tests {
         let percent = sheet.cell(1, 1).unwrap();
         let dash = sheet.cell(2, 1).unwrap();
         let stored = Json::String("stored".into());
-        assert_eq!(compare_cell(percent, None, "27"), Ok(()));
-        assert_eq!(compare_cell(percent, Some(&stored), "0.27"), Ok(()));
+        assert_eq!(compare_cell(percent, None, false, "27"), Ok(()));
+        assert_eq!(compare_cell(percent, Some(&stored), false, "0.27"), Ok(()));
         assert_eq!(
-            compare_cell(dash, None, "0"),
+            compare_cell(dash, None, false, "0"),
             Err(("at", "source_displays_token"))
         );
-        assert_eq!(compare_cell(dash, Some(&stored), "0"), Ok(()));
+        assert_eq!(compare_cell(dash, Some(&stored), false, "0"), Ok(()));
+    }
+
+    #[test]
+    fn saved_aisc_operands_replay_the_numeric_zero_behind_a_dash() {
+        let source = arithmetic_source();
+        let books = Sources::from([(source.file_name.as_str(), &source)]);
+        let digest = Digest32(source.workbook.sha256).to_hex();
+        let instance = "$.payload.instances[0].cited.operands[0]";
+        let exception = "$.identity_ledger.exceptions[2].cited.operands[1]";
+        for (path, cell, value, basis, expected) in [
+            (instance, "A6", "0", "", None),
+            (exception, "A6", "0", "", None),
+            (
+                instance,
+                "A6",
+                "1",
+                "",
+                Some(("v", "source_value_mismatch")),
+            ),
+            (
+                instance,
+                "A4",
+                "0",
+                "",
+                Some(("at", "non_numeric_source_cell")),
+            ),
+            (
+                instance,
+                "A6",
+                "0",
+                r#","value_basis":"displayed""#,
+                Some(("at", "source_displays_token")),
+            ),
+            (
+                "$.figure",
+                "A6",
+                "0",
+                "",
+                Some(("at", "source_displays_token")),
+            ),
+        ] {
+            let at = format!("arithmetic.xlsx:Figures!{cell}");
+            let citation = json::parse(
+                format!(r#"{{"v":{value},"at":"{at}","sha256":"{digest}"{basis}}}"#).as_bytes(),
+            )
+            .unwrap();
+            let mut audit = WorkbookCitationAudit::default();
+            audit.walk(&citation, path, &books, false);
+            assert_eq!(audit.matching_cell_values, usize::from(expected.is_none()));
+            let findings: Vec<_> = expected
+                .map(|(field, kind)| finding(&child_path(path, field), kind, &at))
+                .into_iter()
+                .collect();
+            assert_eq!(audit.findings, findings, "{path} {cell}");
+        }
     }
 }
