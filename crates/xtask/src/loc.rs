@@ -507,10 +507,11 @@ impl ExternalIncludeReport {
             .rows
             .iter()
             .map(|r| {
-                let escaped = r.crate_name.replace('\\', "\\\\").replace('"', "\\\"");
                 format!(
-                    "{{\"crate\":\"{escaped}\",\"files\":{},\"external_loc\":{}}}",
-                    r.files, r.external_loc
+                    "{{\"crate\":\"{}\",\"files\":{},\"external_loc\":{}}}",
+                    escape_json_str(&r.crate_name),
+                    r.files,
+                    r.external_loc
                 )
             })
             .collect();
@@ -525,8 +526,26 @@ impl ExternalIncludeReport {
     }
 }
 
+fn escape_json_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                let _ = std::fmt::Write::write_fmt(&mut out, format_args!("\\u{:04x}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 fn is_ident_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_'
+    b.is_ascii_alphanumeric() || b == b'_' || !b.is_ascii()
 }
 
 fn skip_ws_and_comments(b: &[u8], mut i: usize) -> usize {
@@ -617,6 +636,43 @@ fn scan_quoted(text: &str, start: usize) -> Option<(&str, usize)> {
     None
 }
 
+fn scan_string_literal(text: &str, start: usize) -> Option<(&str, usize)> {
+    let b = text.as_bytes();
+    if start >= b.len() {
+        return None;
+    }
+    if b[start] == b'"' {
+        return scan_quoted(text, start);
+    }
+    if b[start] != b'r' {
+        return None;
+    }
+    let mut j = start + 1;
+    let hashes_start = j;
+    while j < b.len() && b[j] == b'#' {
+        j += 1;
+    }
+    let hashes = j - hashes_start;
+    if j >= b.len() || b[j] != b'"' {
+        return None;
+    }
+    let content_start = j + 1;
+    j = content_start;
+    while j < b.len() {
+        if b[j] == b'"' {
+            let mut k = j + 1;
+            while k < b.len() && k - (j + 1) < hashes && b[k] == b'#' {
+                k += 1;
+            }
+            if k - (j + 1) == hashes {
+                return Some((&text[content_start..j], k));
+            }
+        }
+        j += 1;
+    }
+    None
+}
+
 fn collect_file_refs(text: &str) -> Vec<&str> {
     let b = text.as_bytes();
     let mut out = Vec::new();
@@ -656,19 +712,32 @@ fn collect_file_refs(text: &str) -> Vec<&str> {
                 }
             }
         }
-        if b[i..].starts_with(b"include") && (i == 0 || !is_ident_byte(b[i - 1])) {
+        if b[i..].starts_with(b"include")
+            && (i == 0 || (!is_ident_byte(b[i - 1]) && b[i - 1] != b'#'))
+        {
             let bang = skip_ws_and_comments(b, i + "include".len());
             if bang < b.len() && b[bang] == b'!' {
                 let open = skip_ws_and_comments(b, bang + 1);
                 if open < b.len() && matches!(b[open], b'(' | b'{' | b'[') {
+                    let close_tok = match b[open] {
+                        b'(' => b')',
+                        b'{' => b'}',
+                        _ => b']',
+                    };
                     let arg = skip_ws_and_comments(b, open + 1);
-                    if let Some((path, end)) = scan_quoted(text, arg)
+                    if let Some((path, end)) = scan_string_literal(text, arg)
                         && !path.is_empty()
                         && !path.contains('\\')
                     {
-                        out.push(path);
-                        i = end;
-                        continue;
+                        let mut after = skip_ws_and_comments(b, end);
+                        if b.get(after) == Some(&b',') {
+                            after = skip_ws_and_comments(b, after + 1);
+                        }
+                        if b.get(after) == Some(&close_tok) {
+                            out.push(path);
+                            i = after + 1;
+                            continue;
+                        }
                     }
                 }
             }
@@ -679,13 +748,16 @@ fn collect_file_refs(text: &str) -> Vec<&str> {
                 let eq = skip_ws_and_comments(b, k + "path".len());
                 if eq < b.len() && b[eq] == b'=' {
                     let arg = skip_ws_and_comments(b, eq + 1);
-                    if let Some((path, end)) = scan_quoted(text, arg)
+                    if let Some((path, end)) = scan_string_literal(text, arg)
                         && !path.is_empty()
                         && !path.contains('\\')
                     {
-                        out.push(path);
-                        i = end;
-                        continue;
+                        let after = skip_ws_and_comments(b, end);
+                        if b.get(after) == Some(&b']') {
+                            out.push(path);
+                            i = after + 1;
+                            continue;
+                        }
                     }
                 }
             }
@@ -1336,10 +1408,14 @@ mod tests {
              // include!(\"../../xtask/testdata/commented.rs\");\n\
              /* outer /* include!(\"../../xtask/testdata/commented.rs\"); */ still comment */\n\
              my_include!(\"../../xtask/testdata/commented.rs\");\n\
-             include!(\n    \"../../xtask/testdata/a.rs\"\n);\n\
-             #[path =\n    \"../../xtask/testdata/b.rs\"]\n\
+             \u{3b1}include!(\"../../xtask/testdata/commented.rs\");\n\
+             r#include!(\"../../xtask/testdata/commented.rs\");\n\
+             include!(\"../../xtask/testdata/commented.rs\" + x);\n\
+             #[path = \"../../xtask/testdata/commented.rs\" extra]\n\
+             include!(\n    \"../../xtask/testdata/a.rs\",\n);\n\
+             #[path =\n    r\"../../xtask/testdata/b.rs\"]\n\
              mod b;\n\
-             std::include! { \"../../xtask/testdata/c.rs\" }\n",
+             std::include! { r#\"../../xtask/testdata/c.rs\"# }\n",
         )
         .expect("write suite");
         // Second crate shares a.rs -> workspace totals must deduplicate canonical paths.
@@ -1375,5 +1451,20 @@ mod tests {
         assert_eq!(report.rows.len(), 2);
         assert_eq!(report.total_files, 4, "shared a.rs/nested.rs deduplicated");
         assert_eq!(report.total_external_loc, 6);
+        let ctrl = ExternalIncludeReport {
+            rows: vec![ExternalIncludeRow {
+                crate_name: "a\"b\\c\n\t\x07".to_string(),
+                files: 1,
+                external_loc: 2,
+            }],
+            total_files: 1,
+            total_external_loc: 2,
+            xtask_loc: 0,
+        };
+        assert!(
+            ctrl.log_line().contains(r#""crate":"a\"b\\c\n\t\u0007""#),
+            "{}",
+            ctrl.log_line()
+        );
     }
 }

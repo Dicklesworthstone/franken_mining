@@ -8,6 +8,7 @@ use fmine_core::Digest32;
 use fmine_evidence::Refusal;
 use fmine_io::omf::json::Json;
 use fmine_io::xlsx::{CellValue, ExtractedCell, Sheet};
+use fmine_registry::transcriptions::Locator;
 use fmine_units::ExactQty;
 
 use super::output::{child_path, finding, findings, parse_document, payload};
@@ -162,15 +163,31 @@ impl WorkbookCitationAudit {
     }
 
     fn walk(&mut self, value: &Json, path: &str, books: &Sources<'_>, all_sources_verified: bool) {
+        self.walk_scoped(value, path, books, all_sources_verified, &BTreeSet::new());
+    }
+
+    fn walk_scoped(
+        &mut self,
+        value: &Json,
+        path: &str,
+        books: &Sources<'_>,
+        all_sources_verified: bool,
+        pdf_docs: &BTreeSet<String>,
+    ) {
         match value {
             Json::Object(fields) => {
                 if let Some(Json::Number(submitted)) = value.get("v") {
                     if let Some(at) = value.get("at").and_then(Json::as_str) {
-                        match verify_number(books, at, value, path, submitted) {
-                            Ok(()) => self.matching_cell_values += 1,
-                            Err((field, kind)) => {
-                                self.findings
-                                    .push(finding(&child_path(path, field), kind, at))
+                        let is_declared_pdf = at
+                            .split_once(':')
+                            .is_some_and(|(file, _)| pdf_docs.contains(&format!("{file}:")));
+                        if !is_declared_pdf {
+                            match verify_number(books, at, value, path, submitted) {
+                                Ok(()) => self.matching_cell_values += 1,
+                                Err((field, kind)) => {
+                                    self.findings
+                                        .push(finding(&child_path(path, field), kind, at))
+                                }
                             }
                         }
                     } else if value.get("rule").and_then(Json::as_str) != Some(INSTANCE_COUNT) {
@@ -183,17 +200,49 @@ impl WorkbookCitationAudit {
                     }
                 }
                 for (key, child) in fields {
-                    self.walk(child, &child_path(path, key), books, all_sources_verified);
+                    let next = child_path(path, key);
+                    if key == "company_figures"
+                        && child.get("schema").and_then(Json::as_str)
+                            == Some(crate::figures::SCHEMA)
+                    {
+                        let docs = company_pdf_docs(child);
+                        self.walk_scoped(child, &next, books, all_sources_verified, &docs);
+                    } else {
+                        self.walk_scoped(child, &next, books, all_sources_verified, pdf_docs);
+                    }
                 }
             }
             Json::Array(values) => {
                 for (i, child) in values.iter().enumerate() {
-                    self.walk(child, &format!("{path}[{i}]"), books, all_sources_verified);
+                    self.walk_scoped(
+                        child,
+                        &format!("{path}[{i}]"),
+                        books,
+                        all_sources_verified,
+                        pdf_docs,
+                    );
                 }
             }
             _ => {}
         }
     }
+}
+
+fn company_pdf_docs(object: &Json) -> BTreeSet<String> {
+    object
+        .get("sources")
+        .and_then(Json::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|row| {
+            row.get("pages")
+                .and_then(Json::as_str)
+                .and_then(|s| s.parse::<u64>().ok())
+                .is_some_and(|n| n > 0)
+        })
+        .filter_map(|row| row.get("file")?.as_str())
+        .map(|file| Locator::format_citation(file, ""))
+        .collect()
 }
 
 fn verify_workbook_count(

@@ -167,8 +167,8 @@ impl<'a> Audit<'a> {
                 if let Some(bytes) = row.get("bytes")
                     && !bytes
                         .as_str()
-                        .and_then(|s| s.parse::<u64>().ok())
-                        .is_some_and(|n| n > 0)
+                        .and_then(|s| Some((s, s.parse::<u64>().ok()?)))
+                        .is_some_and(|(s, n)| n > 0 && n.to_string() == s)
                 {
                     self.flag(&format!("{path}[{i}].bytes"), "invalid_source_bytes", at);
                 }

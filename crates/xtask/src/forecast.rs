@@ -987,9 +987,10 @@ mod tests {
         }
     }
 
-    /// The FY2026 persistence baselines on the ten registered workbooks (local corpus): both targets pool the 11
-    /// live sites' 9 consecutive pairs, 2024Q1-2026Q2, and with the 2026Q3 workbook not yet registered no site gets
-    /// an interval. Prints counts only (RISK-31).
+    /// The FY2026 persistence baselines on the registered workbooks (local corpus): both targets pool the 11
+    /// live sites' 9 consecutive pairs (2024Q1-2026Q2), and once the 2026Q3 workbook is registered each site
+    /// receives an ordered persistence interval (or `None` when the point quarter is not printed). Prints counts
+    /// only (RISK-31).
     #[test]
     #[ignore = "needs the registered Mine Stats workbooks under corpus_of_input_docs/"]
     fn test_fy2026_persistence_baselines_on_registered_files() {
@@ -1015,7 +1016,29 @@ mod tests {
             );
             assert_eq!(b.q_lo.checked_cmp(one), Ok(std::cmp::Ordering::Less));
             assert_eq!(b.q_hi.checked_cmp(one), Ok(std::cmp::Ordering::Greater));
-            assert_eq!(b.intervals, None, "2026Q3 is not registered yet");
+            let intervals = b
+                .intervals
+                .as_ref()
+                .expect("2026Q3 Mine Stats workbook is registered");
+            assert_eq!(intervals.len(), 11, "{}", b.target);
+            let populated = intervals.iter().filter(|(_, iv)| iv.is_some()).count();
+            assert!(populated >= 8, "{}: only {populated} intervals", b.target);
+            for (site, iv) in intervals {
+                if let Some(iv) = iv {
+                    assert_eq!(
+                        iv.lower.checked_cmp(iv.point),
+                        Ok(std::cmp::Ordering::Less),
+                        "{} / {site}",
+                        b.target
+                    );
+                    assert_eq!(
+                        iv.point.checked_cmp(iv.upper),
+                        Ok(std::cmp::Ordering::Less),
+                        "{} / {site}",
+                        b.target
+                    );
+                }
+            }
         }
     }
 

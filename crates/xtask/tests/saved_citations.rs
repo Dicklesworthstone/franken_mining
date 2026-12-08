@@ -1104,3 +1104,58 @@ fn streaming_ndjson_handles_over_128mib_stream_and_rejects_oversized_line() {
     let paths: Vec<&str> = ordered.findings.iter().map(|f| f.path.as_str()).collect();
     assert_eq!(paths, vec!["line[2]:$.rogue", "line[10]:$.rogue"]);
 }
+
+#[test]
+fn nested_company_figures_pdf_and_canonical_bytes_rules() {
+    let (root, digest) = fixture();
+    let pdf_sha = "c".repeat(64);
+    let make_doc = |bytes_field: &str, extra_fig: &str| {
+        format!(
+            r#"{{"sources":[{{"file":"{BOOK}","sha256":"{digest}"}}],"printed":{{"v":350,"at":"{BOOK}:Q1 2030!C8","sha256":"{digest}"}},"company_figures":{{"schema":"fmine.company-figures.v1","sources":[{{"file":"Stmt:v2.pdf","sha256":"{pdf_sha}","pages":"4","bytes":"{bytes_field}"}},{{"file":"{BOOK}","sha256":"{digest}","bytes":"128"}}],"figures":[{{"value":{{"v":1637,"at":"Stmt%3Av2.pdf:p4:Summary:AISC/FY","sha256":"{pdf_sha}"}}}}{extra_fig}]}}}}"#,
+        )
+    };
+    // Valid nested PDF quotation with escaped colon passes both monolithic and --ndjson issuer audits.
+    let valid = make_doc("53", "");
+    let mono = run(&root, &valid, ISSUER);
+    assert_eq!(mono.exit_code, 0, "{}", mono.to_json());
+    assert_eq!(
+        get(
+            get(&payload(&mono), "workbook_verification"),
+            "matching_cell_values"
+        )
+        .u64(),
+        Some(1)
+    );
+    let ndjson_args = &[
+        "check",
+        "citations",
+        "saved.json",
+        "--issuer",
+        "synthetic",
+        "--ndjson",
+    ];
+    let streamed = run(&root, &format!("{valid}\n"), ndjson_args);
+    assert_eq!(streamed.exit_code, 0, "{}", streamed.to_json());
+
+    // Non-canonical bytes strings ("+53", "053", "0") are refused as invalid_source_bytes.
+    for bad_bytes in ["+53", "053", "0"] {
+        let env = run(&root, &make_doc(bad_bytes, ""), STRUCTURE);
+        assert_eq!(env.exit_code, 8, "{bad_bytes}: {}", env.to_json());
+        assert!(
+            env.payload_json.contains("invalid_source_bytes"),
+            "{bad_bytes}: {}",
+            env.payload_json
+        );
+    }
+
+    // A forged workbook cell inside company_figures is still verified and refused.
+    let smuggled =
+        format!(r#",{{"value":{{"v":999999,"at":"{BOOK}:Q1 2030!C8","sha256":"{digest}"}}}}"#,);
+    let forged = run(&root, &make_doc("53", &smuggled), ISSUER);
+    assert_eq!(forged.exit_code, 8, "{}", forged.to_json());
+    assert!(
+        forged.payload_json.contains("source_value_mismatch"),
+        "{}",
+        forged.payload_json
+    );
+}
