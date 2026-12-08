@@ -3,6 +3,13 @@
 ## 1. Purpose
 The public-filings assurance, five-state identity ledger, keyed public Claim index, cross-vintage comparison, guidance track-record, public waterfall, and disclosure-lint crate (Portal, layer `V`, M0 `fmine assure public`).
 
+- DESIGN (BD-345). `HtmlClaim::attributable_company`, `lint::lint_html` and
+  `EqualityTargets::get_html` admit a printed attributable company perimeter only with the original
+  ownership, subject, scope, metric, unit, value and mapping anchors. The source Claim ID and unprinted
+  scalar ownership key remain unchanged. Ordinary `KeyedCell` lint cannot infer this context from a
+  company name. The HTML lint oracle and source-mutation regression exercise the typed admission and
+  the CLI's exact same-filing company gold AISC arithmetic on invented sources.
+
 - **Crate:** `fmine-public`
 - **Layer:** V
 - **Subsystem:** Portal

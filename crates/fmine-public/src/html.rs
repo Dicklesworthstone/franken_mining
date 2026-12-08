@@ -62,6 +62,62 @@ pub struct HtmlClaim {
     pub exact_number: Option<NumberToken>,
 }
 
+impl HtmlClaim {
+    /// DESIGN: the printed company perimeter is attributable, but has no single scalar interest.
+    /// A verified HTML projection supplies the labels; their anchors must remain in the original Claim.
+    /// Bare `OwnershipBasis::Unprinted` cells never establish this interpretation.
+    pub fn attributable_company(&self) -> Result<Option<&HtmlInterpretation>, Refusal> {
+        let cell = &self.cell;
+        if cell.key.scope != Scope::Company {
+            return Ok(None);
+        }
+        cell.claim.check_id()?;
+        let failure =
+            || invalid("company ownership requires its original attributable HTML labels");
+        let interpretation = |role| {
+            let mut found = self.interpretations.iter().filter(|item| item.role == role);
+            let first = found.next().ok_or_else(failure)?;
+            if found.next().is_some() {
+                return Err(failure());
+            }
+            Ok(first)
+        };
+        let owner = interpretation("ownership")?;
+        let subject = interpretation("subject")?;
+        let scope = interpretation("scope")?;
+        let metric = interpretation("metric")?;
+        let unit = interpretation("unit")?;
+        if cell.key.ownership_basis != OwnershipBasis::Unprinted
+            || cell.printed_basis != OwnershipBasis::Unprinted
+            || !company_metric(&cell.key.subject, &cell.key.line.label)
+            || !company_ownership(&owner.source.text)
+            || owner.value != "attributable company perimeter; no single ownership fraction"
+            || subject.source.text != cell.key.subject
+            || subject.value != cell.key.subject
+            || scope.source != subject.source
+            || scope.value != format!("company (registered {})", cell.key.subject)
+            || metric_unit(&metric.source.text, &unit.source.text)?
+                != (cell.key.line.label.as_str(), cell.key.unit.as_str())
+            || metric.value != cell.key.line.label
+            || unit.value != cell.key.unit
+            || cell.claim.metric_key != cell.key.line.label
+            || cell.claim.value_tag()
+                != crate::key::canonical_value_tag(&cell.key, &cell.claim.value)
+            || !cell.claim.anchors.contains(&self.value_source.anchor)
+            || !cell.claim.anchors.contains(&self.mapping_source)
+            || [owner, subject, scope, metric, unit].iter().any(|item| {
+                !cell.claim.anchors.contains(&item.source.anchor)
+                    || item.source.anchor.artifact_sha256
+                        != self.value_source.anchor.artifact_sha256
+                    || item.source.anchor.artifact_path != self.value_source.anchor.artifact_path
+            })
+        {
+            return Err(failure());
+        }
+        Ok(Some(owner))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct HtmlClaimsReport {
     pub issuer: String,
@@ -309,6 +365,20 @@ fn company_ownership(label: &str) -> bool {
     )
 }
 
+fn company_metric(subject: &str, metric: &str) -> bool {
+    match subject {
+        "Total Gold" => matches!(metric, "html:aisc_usd_per_oz_sold" | "html:gold_sales_koz"),
+        "Total Copper" => matches!(
+            metric,
+            "html:aisc_usd_per_lb_sold"
+                | "html:c1_usd_per_lb_sold"
+                | "html:copper_production_kt"
+                | "html:copper_sales_kt"
+        ),
+        _ => false,
+    }
+}
+
 fn metric_unit(metric: &str, unit: &str) -> Result<(&'static str, &'static str), Refusal> {
     let metric = metric.to_ascii_lowercase();
     let unit = unit.to_ascii_lowercase();
@@ -486,18 +556,7 @@ fn project(
     let (metric, unit) = metric_unit(&labels[2].text, &labels[3].text)?;
     let company = scope == Scope::Company;
     let basis = if company {
-        let supported = match subject.as_str() {
-            "Total Gold" => matches!(metric, "html:aisc_usd_per_oz_sold" | "html:gold_sales_koz"),
-            "Total Copper" => matches!(
-                metric,
-                "html:aisc_usd_per_lb_sold"
-                    | "html:c1_usd_per_lb_sold"
-                    | "html:copper_production_kt"
-                    | "html:copper_sales_kt"
-            ),
-            _ => false,
-        };
-        if !supported || !company_ownership(&labels[4].text) {
+        if !company_metric(subject, metric) || !company_ownership(&labels[4].text) {
             return Err(invalid(format!(
                 "company {subject} requires an explicit attributable perimeter and a supported metric in its own metal and native unit; no scalar ownership fraction is inferred"
             )));

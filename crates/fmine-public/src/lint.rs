@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use fmine_core::hash::{Digest32, blake3_hash, sha256};
+use fmine_evidence::Refusal;
 use fmine_io::numtok::equality::{self, Context, Metric};
 use fmine_io::numtok::{
     BasisTok, Currency, Dec, NumberToken, PeriodTok, ScaleWord, Span, Token, UnitTok, tokenize,
@@ -361,6 +362,8 @@ struct Index<'a> {
     superseded: BTreeSet<String>,
     subjects: Vec<String>,
     discovery: BTreeMap<(String, Period, Metric), Vec<&'a KeyedCell>>,
+    /// Only populated from the verified HTML projection, never inferred from a company's name.
+    attributable_companies: BTreeSet<String>,
 }
 
 impl<'a> Index<'a> {
@@ -685,21 +688,31 @@ fn missing_basis(c: &Context, metric: Metric) -> Option<&'static str> {
     }
 }
 
-fn basis_findings(c: &Context, claim: &KeyedCell, metric: Metric) -> Vec<(Verdict, &'static str)> {
+fn basis_findings(
+    c: &Context,
+    claim: &KeyedCell,
+    metric: Metric,
+    attributable_company: bool,
+) -> Vec<(Verdict, &'static str)> {
     use BasisTok as B;
     let mut failures = Vec::new();
     if let Some(reason) = missing_basis(c, metric) {
         failures.push((Verdict::Ambiguous, reason));
     }
     let ownership: Vec<_> = c.bases.iter().filter(|b| b.is_ownership()).collect();
-    if ownership.len() == 1
-        && !matches!(
-            (ownership[0], claim.key.ownership_basis),
-            (B::Attributable, OwnershipBasis::Attributable { .. })
-                | (B::Hundred, OwnershipBasis::Consolidated100)
-                | (B::Unprinted, OwnershipBasis::Unprinted)
-        )
-    {
+    let matches_ownership = |basis: &B| {
+        if attributable_company {
+            *basis == B::Attributable
+        } else {
+            matches!(
+                (basis, claim.key.ownership_basis),
+                (B::Attributable, OwnershipBasis::Attributable { .. })
+                    | (B::Hundred, OwnershipBasis::Consolidated100)
+                    | (B::Unprinted, OwnershipBasis::Unprinted)
+            )
+        }
+    };
+    if ownership.len() == 1 && !matches_ownership(ownership[0]) {
         failures.push((Verdict::BasisMismatch, "ownership"));
     }
     let sold = if claim.key.unit == "usd_per_lb" {
@@ -790,6 +803,25 @@ impl<'a> EqualityTargets<'a> {
     /// Parses one bounded equality at the exact amount span, retaining the existing metric/basis grammar.
     /// The caller must independently admit source evidence and resolve competing ownership shares.
     pub fn get(&mut self, span: Span, prototype: &KeyedCell) -> Option<EqualityTarget> {
+        self.get_with_ownership(span, prototype, false)
+    }
+
+    /// Retains a verified HTML company's printed attributable perimeter without inventing a share.
+    pub fn get_html(
+        &mut self,
+        span: Span,
+        source: &crate::html::HtmlClaim,
+    ) -> Option<EqualityTarget> {
+        let company = source.attributable_company().ok()?.is_some();
+        self.get_with_ownership(span, &source.cell, company)
+    }
+
+    fn get_with_ownership(
+        &mut self,
+        span: Span,
+        prototype: &KeyedCell,
+        attributable_company: bool,
+    ) -> Option<EqualityTarget> {
         self.draft.get(span.0..span.1)?;
         // Statements, and a statement's tokens, are disjoint and in order: only the first ending at or after the
         // amount can hold it, and only the first starting at or after it can be it.
@@ -830,7 +862,7 @@ impl<'a> EqualityTargets<'a> {
             || ctx.periods.len() != 1
             || !has_unit(ctx, amount, metric)
             || !units_match(ctx, amount, prototype, metric)
-            || !basis_findings(ctx, prototype, metric).is_empty()
+            || !basis_findings(ctx, prototype, metric, attributable_company).is_empty()
         {
             return None;
         }
@@ -937,7 +969,12 @@ fn finding(
             _ => {}
         }
     }
-    failures.extend(basis_findings(&ctx, claim, m));
+    failures.extend(basis_findings(
+        &ctx,
+        claim,
+        m,
+        index.attributable_companies.contains(&link.id),
+    ));
     if matches!(
         claim.key.ownership_basis,
         OwnershipBasis::Attributable { .. }
@@ -1047,7 +1084,16 @@ fn discover(
         .copied()
         .filter(|c| {
             units_match(ctx, n, c, m)
-                && basis_findings(ctx, c, m).iter().all(|(_, reason)| {
+                && basis_findings(
+                    ctx,
+                    c,
+                    m,
+                    index
+                        .attributable_companies
+                        .contains(&c.claim.claim_id.to_string()),
+                )
+                .iter()
+                .all(|(_, reason)| {
                     matches!(
                         *reason,
                         "registered_printed_basis_conflict" | "source_credit_basis_unstated"
@@ -1097,6 +1143,34 @@ pub fn lint_discover(draft: &str, claims: &[KeyedCell]) -> LintReport {
 
 fn lint(draft: &str, claims: &[KeyedCell], mode: LintMode) -> LintReport {
     let index = Index::new(claims);
+    lint_indexed(draft, claims, mode, &index)
+}
+
+/// Checks the verified HTML projection, including source-bound company attributable perimeters.
+/// Original Claims, their numeric ownership keys and the snapshot digest are preserved exactly.
+pub fn lint_html(
+    draft: &str,
+    claims: &[crate::html::HtmlClaim],
+    mode: LintMode,
+) -> Result<LintReport, Refusal> {
+    let cells: Vec<_> = claims.iter().map(|source| source.cell.clone()).collect();
+    let mut index = Index::new(&cells);
+    for source in claims {
+        if source.attributable_company()?.is_some() {
+            index
+                .attributable_companies
+                .insert(source.cell.claim.claim_id.to_string());
+        }
+    }
+    Ok(lint_indexed(draft, &cells, mode, &index))
+}
+
+fn lint_indexed(
+    draft: &str,
+    claims: &[KeyedCell],
+    mode: LintMode,
+    index: &Index<'_>,
+) -> LintReport {
     let mut sorted: Vec<_> = claims.iter().collect();
     sorted.sort_by_cached_key(|c| c.to_json());
     let mut report = LintReport {
@@ -1114,14 +1188,14 @@ fn lint(draft: &str, claims: &[KeyedCell], mode: LintMode) -> LintReport {
         let tokens = tokenize(text);
         let links = links(text);
         let ctx = (mode == LintMode::Discovered && links.is_empty() && !text.contains("fmine:"))
-            .then(|| context(text, &tokens, &[], &index));
+            .then(|| context(text, &tokens, &[], index));
         let before = report.findings.len();
         for token in &tokens {
             match token {
                 Token::Number(n) => report.findings.push(if let Some(ctx) = &ctx {
-                    discover(n, span.0, text, &tokens, &index, ctx)
+                    discover(n, span.0, text, &tokens, index, ctx)
                 } else {
-                    finding(n, span.0, text, &tokens, &links, &index)
+                    finding(n, span.0, text, &tokens, &links, index)
                 }),
                 Token::UnsupportedNumber {
                     span: s,

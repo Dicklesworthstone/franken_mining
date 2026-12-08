@@ -17,7 +17,7 @@ use fmine_public::html::{HtmlClaim, HtmlClaimsReport};
 use fmine_public::key::{
     KeyedCell, OwnershipBasis, Period, PeriodKind, PublicValue, Scope, canonical_value_tag,
 };
-use fmine_public::lint::{EqualityTargets, LintFinding, LintReport};
+use fmine_public::lint::{EqualityTargets, LintFinding, LintMode, LintReport};
 use fmine_public::sources::is_issuer_name;
 use fmine_registry::sources::is_date;
 
@@ -26,7 +26,7 @@ use crate::{Envelope, NextAction, json_string as js};
 
 mod rate;
 
-pub(super) const NO_CLAIM: &str = "Checks supported equalities, exact production/sales period arithmetic and conditional sales-weighted quarterly and cumulative gold and copper cost rates against the selected registered HTML Claims. Copper rate calculations require explicitly reported sold quantities in millions of pounds; no production denominator or tonne/pound conversion is inferred. Source publication dates come from the current registry; historical availability of the mapping and registry is not established. Arithmetic over public assertions does not make a derived figure an issuer disclosure. A TCC credit basis requires an explicit filed by-product or co-product label. Unqualified AISC/TCC/C1 labels do not establish credit treatment. This does not establish the truth of issuer assertions, verify other prose, authenticate a historical information set or authorize disclosure.";
+pub(super) const NO_CLAIM: &str = "Checks supported equalities, exact production/sales period arithmetic and conditional sales-weighted quarterly and cumulative gold and copper cost rates against the selected registered HTML Claims. Company equalities retain the printed attributable perimeter without a scalar ownership fraction; company gold AISC arithmetic requires one filing. Copper rate calculations require explicitly reported sold quantities in millions of pounds; no production denominator or tonne/pound conversion is inferred. Source publication dates come from the current registry; historical availability of the mapping and registry is not established. Arithmetic over public assertions does not make a derived figure an issuer disclosure. A TCC credit basis requires an explicit filed by-product or co-product label. Unqualified AISC/TCC/C1 labels do not establish credit treatment. This does not establish the truth of issuer assertions, verify other prose, authenticate a historical information set or authorize disclosure.";
 
 fn optional(value: Option<&str>) -> String {
     value.map_or_else(|| "null".into(), js)
@@ -696,16 +696,12 @@ pub(super) fn execute(
     let run = || -> Result<Envelope, Refusal> {
         let draft = crate::lint::read_draft(&root.join(path))?;
         let snapshot = fmine_public::html::run(root, issuer, definitions, as_of)?;
-        let cells: Vec<_> = snapshot
-            .claims
-            .iter()
-            .map(|claim| claim.cell.clone())
-            .collect();
-        let lint = if discover {
-            fmine_public::lint::lint_discover(&draft, &cells)
+        let mode = if discover {
+            LintMode::Discovered
         } else {
-            fmine_public::lint::lint_cited(&draft, &cells)
+            LintMode::Cited
         };
+        let lint = fmine_public::lint::lint_html(&draft, &snapshot.claims, mode)?;
         if lint.claims_digest != snapshot.claims_digest {
             return Err(Refusal::new(
                 RefusalCode::FrozenRecordMutation507,

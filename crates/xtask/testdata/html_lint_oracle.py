@@ -630,14 +630,15 @@ class RateFixture(Fixture):
             for index, row in enumerate(rows):
                 metric, unit = row["metric"], row["unit"]
                 basis = row.get("basis", "100%")
+                subject = row.get("subject", "Site A")
                 tables.append(
-                    f"<table><tr><th>Site A</th><th>{basis}</th></tr>"
+                    f"<table><tr><th>{subject}</th><th>{basis}</th></tr>"
                     f"<tr><th>{metric}</th><th>{row['period']}</th></tr>"
                     f"<tr><th>{unit}</th><td>{row['value']}</td></tr></table>"
                 )
                 self.mapping += "\n[[claim]]\n" + FIXTURES.fields({
                     "id": f"rate_{copy}_{index}", "file": file, "table": index + 1, "cell": "B3",
-                    "subject_cell": "A1", "subject_label": "Site A",
+                    "subject_cell": "A1", "subject_label": subject,
                     "period_cell": "B2", "period_label": row["period"],
                     "metric_cell": "A2", "metric_label": metric,
                     "unit_cell": "A3", "unit_label": unit,
@@ -649,7 +650,10 @@ class RateFixture(Fixture):
         registry = FIXTURES.fields({
             "schema": "fmine.sources.v1", "issuer": ISSUER, "corpus_dir": "corpus",
             "retrieved_utc": "2031-03-01T00:00:00Z", "url_prefix": "https://example.invalid/",
-        }) + '\n[[subject]]\nname = "Site A"\n'
+        })
+        for subject in sorted({row.get("subject", "Site A")
+                               for _, _, rows in self.filings for row in rows}):
+            registry += "\n[[subject]]\n" + FIXTURES.fields({"name": subject})
         for (release, published, _), (file, data) in zip(self.filings, self.documents.items()):
             registry += "\n[[html]]\n" + FIXTURES.fields({
                 "file": file, "release": release,
@@ -710,6 +714,10 @@ def cumulative_rate_bounds(rows):
     return min(values), max(values)
 
 
+def company_rows(rows, subject="Total Gold"):
+    return [dict(row, subject=subject, basis="Attributable") for row in rows]
+
+
 class HtmlQuarterRate(unittest.TestCase):
     binary = None
 
@@ -719,11 +727,131 @@ class HtmlQuarterRate(unittest.TestCase):
         return fixture
 
     def assess(self, fixture, value="140.0", target="Q4 2030", metric="AISC", flags=(), discover=True,
-               copper=False):
+               copper=False, subject="Site A", basis="100% basis"):
         denominator, unit = ("pound", "lb") if copper else ("ounce", "oz")
-        draft = f"Site A {target} 100% basis {metric} per {denominator} sold is US${value}/{unit}.\n"
+        draft = f"{subject} {target} {basis} {metric} per {denominator} sold is US${value}/{unit}.\n"
         payload = success(fixture.lint(draft, (("--discover",) if discover else ()) + flags))
         return payload, payload["source_arithmetic"]["findings"]
+
+    def test_company_equalities_use_printed_attributable_labels_without_a_scalar_interest(self):
+        observations = company_rows(rate_rows()) + company_rows([
+            observation("2030FY", "2.50", metric="Copper AISC", unit="US$/lb sold"),
+            observation("2030FY", "1.25", metric="Copper C1 cash costs", unit="US$/lb sold"),
+            observation("2030FY", "150.00", metric="Copper production", unit="kt"),
+        ], "Total Copper")
+        fixture = self.fixture(observations)
+        projection = fixture.projection()
+        rows = by_id(projection)
+        cases = ((2, "Total Gold", "AISC per ounce sold", "US$120.00/oz"),
+                 (3, "Total Gold", "gold sales", "200.000 koz"),
+                 (4, "Total Copper", "AISC per pound sold", "US$2.50/lb"),
+                 (5, "Total Copper", "C1 per pound sold", "US$1.25/lb"),
+                 (6, "Total Copper", "copper production", "150.00 kt"))
+        for cited in (True, False):
+            draft = ""
+            for index, subject, metric, amount in cases:
+                source = rows[f"rate_0_{index}"]
+                value = f"[{amount}](fmine:{claim_id(source)})" if cited else amount
+                draft += f"{subject} FY2030 attributable {metric} is {value}.\n"
+            draft += "PRIVATE_COMPANY_DRAFT_SENTENCE.\n"
+            envelope = fixture.lint(draft, () if cited else ("--discover",))
+            payload = success(envelope)
+            self.assertEqual([f["verdict"] for f in findings(payload)], ["verified"] * len(cases))
+            self.assertEqual(payload["html_projection"], projection)
+            self.assertEqual(payload["lint"]["claims_digest"], projection["claims_digest"])
+            self.assertNotIn("PRIVATE_COMPANY_DRAFT_SENTENCE", json.dumps(envelope))
+            for finding, (index, _, _, _) in zip(findings(payload), cases):
+                source = rows[f"rate_0_{index}"]
+                self.assertEqual(finding["source_claim"]["claim_id"], claim_id(source))
+                self.assertEqual(finding["source_claim"]["ownership_basis"], {"kind": "unprinted"})
+                owner = next(i for i in source["interpretations"] if i["role"] == "ownership")
+                self.assertEqual(owner["source"]["text"], "Attributable")
+                self.assertIn(owner["source"]["anchor"], source["claim"]["anchors"])
+        amount = f'[US$120.00/oz](fmine:{claim_id(rows["rate_0_2"])})'
+        for basis in ("100% basis", "ownership basis unprinted"):
+            payload = success(fixture.lint(f"Total Gold FY2030 {basis} AISC per ounce sold is {amount}."))
+            self.assertEqual(findings(payload)[0]["verdict"], "basis_mismatch")
+
+    def test_company_aisc_quarterly_and_cumulative_rates_preserve_exact_weights_and_parents(self):
+        for prior, current, target in (("2030Q1", "2030H1", "Q2 2030"),
+                                       ("2030H1", "20309M", "Q3 2030"),
+                                       ("20309M", "2030FY", "Q4 2030")):
+            observations = company_rows(rate_rows(prior, current))
+            fixture = self.fixture(observations)
+            payload, rows = self.assess(fixture, target=target, subject="Total Gold", basis="attributable")
+            self.assertEqual(rows[0]["status"], "derived", payload)
+            self.assertEqual(bounds(rows[0]["derived_claim"]), rate_bounds(tuple(r["value"] for r in observations)))
+            self.assertEqual(set(rows[0]["derived_claim"]["parents"]),
+                             {e["claim"]["claim_id"] for e in rows[0]["source_evidence"]})
+            value = rows[0]["derived_claim"]["value"]
+            self.assertEqual((value["ownership"], value["ownership_fraction"], value["scope"]),
+                             ("attributable_company", None, "company"))
+            self.assertIn("no single ownership fraction", rows[0]["assumption"])
+            self.assertEqual(payload, self.assess(fixture, target=target, subject="Total Gold", basis="attributable")[0])
+        for n, target, amount in ((2, "H1 2030", "20.0"), (3, "9M 2030", "26.7"), (4, "FY2030", "30.0")):
+            observations = company_rows(cumulative_rate_rows(n))
+            payload, rows = self.assess(self.fixture(observations), amount, target,
+                                        subject="Total Gold", basis="attributable")
+            self.assertEqual(rows[0]["status"], "derived", payload)
+            self.assertEqual(bounds(rows[0]["derived_claim"]), cumulative_rate_bounds(observations))
+            self.assertEqual(len(rows[0]["derived_claim"]["parents"]), 2 * n)
+            self.assertEqual(rows[0]["derived_claim"]["value"]["ownership"], "attributable_company")
+
+    def test_company_rate_missing_sales_competition_precision_and_direct_conflict_remain_visible(self):
+        observations = company_rows(rate_rows())
+        for fixture, expected in ((self.fixture(observations[:-1]), "not_available"),
+                                  (self.fixture(observations, copies=2), "ambiguous")):
+            _, rows = self.assess(fixture, subject="Total Gold", basis="attributable")
+            self.assertEqual(rows[0]["status"], expected)
+            self.assertIsNone(rows[0]["derived_claim"])
+        for value, expected in (("140.00", "precision_not_established"), ("150.0", "contradicted")):
+            _, rows = self.assess(self.fixture(observations), value, subject="Total Gold", basis="attributable")
+            self.assertEqual(rows[0]["status"], expected)
+        placeholders = [dict(row) for row in observations]
+        placeholders[-1]["value"] = "—"
+        _, rows = self.assess(self.fixture(placeholders), subject="Total Gold", basis="attributable")
+        self.assertEqual((rows[0]["status"], rows[0]["refusal"]["code"]), ("refused", "FMINE-REF-208"))
+        direct = observations + company_rows([observation("2030Q4", "99.00", metric="AISC", unit="US$/oz sold")])
+        payload, rows = self.assess(self.fixture(direct), subject="Total Gold", basis="attributable")
+        self.assertEqual(findings(payload)[0]["verdict"], "value_mismatch")
+        self.assertEqual(rows, [])
+
+    def test_company_rates_require_one_filing_and_do_not_imply_perimeter_continuity(self):
+        observations = company_rows(rate_rows())
+        fixture = RateFixture(self.binary, observations, filings=[
+            ("2030Q3", "2030-11-01", observations[:2]),
+            ("2030Q4", "2031-02-01", observations[2:]),
+        ])
+        fixture.write()
+        _, rows = self.assess(fixture, subject="Total Gold", basis="attributable")
+        self.assertEqual((rows[0]["status"], rows[0]["refusal"]["code"]), ("refused", "FMINE-REF-105"))
+        quarters = company_rows(cumulative_rate_rows(2))
+        fixture = self.fixture(quarters)
+        _, rows = self.assess(fixture, "20.0", "H1 2030", flags=("--quarterly-releases",),
+                              subject="Total Gold", basis="attributable")
+        self.assertEqual((rows[0]["status"], rows[0]["refusal"]["code"]), ("refused", "FMINE-REF-105"))
+        self.assertIn("company perimeter continuity", rows[0]["reason"])
+
+    def test_company_sources_keep_publication_cuts_mapping_binding_and_disclosure_privacy(self):
+        fixture = self.fixture(company_rows(rate_rows()), copies=2, omit=("Rates1.html",))
+        payload, rows = self.assess(fixture, flags=("--as-of", "2031-02-01"),
+                                    subject="Total Gold", basis="attributable")
+        self.assertEqual(rows[0]["status"], "derived")
+        self.assertFalse((fixture.root / "corpus/Rates1.html").exists())
+        self.assertEqual([s["file"] for s in payload["html_projection"]["excluded_sources"]], ["Rates1.html"])
+        previous = rows[0]["derived_claim"]["claim_id"]
+        (fixture.root / MAPPING).write_text("# revised source selection\n" + fixture.mapping)
+        changed, rows = self.assess(fixture, flags=("--as-of", "2031-02-01"),
+                                   subject="Total Gold", basis="attributable")
+        self.assertNotEqual(previous, rows[0]["derived_claim"]["claim_id"])
+        self.assertNotEqual(payload["source_arithmetic"]["digest"], changed["source_arithmetic"]["digest"])
+        draft = "PRIVATE_COMPANY_RATE_CONTEXT.\nTotal Gold Q4 2030 attributable AISC per ounce sold is US$140.0/oz."
+        envelope = fixture.lint(draft, ("--discover", "--as-of", "2031-02-01"))
+        self.assertNotIn("PRIVATE_COMPANY_RATE_CONTEXT", json.dumps(envelope))
+        rendered = fixture.run(("--discover", "--as-of", "2031-02-01", "--format", "markdown"), arguments=BASE)
+        self.assertEqual(rendered.returncode, 0, rendered.stderr)
+        self.assertIn("no single ownership fraction", rendered.stdout)
+        self.assertNotIn("PRIVATE_COMPANY_RATE_CONTEXT", rendered.stdout)
 
     def test_cumulative_rates_use_every_quarter_and_its_own_sold_quantity(self):
         for copper in (False, True):
@@ -1058,11 +1186,16 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("binary", type=Path)
     parser.add_argument("--fixture-only", action="store_true")
+    parser.add_argument("--company-fixture-only", action="store_true")
     options = parser.parse_args()
     HtmlLint.binary = options.binary.resolve()
     HtmlArithmetic.binary = options.binary.resolve()
     HtmlQuarterRate.binary = options.binary.resolve()
-    if options.fixture_only:
+    if options.company_fixture_only:
+        fixture = RateFixture(HtmlLint.binary, company_rows(rate_rows()))
+        fixture.write()
+        print(fixture.root)
+    elif options.fixture_only:
         fixture = Fixture(HtmlLint.binary)
         fixture.write()
         print(fixture.root)

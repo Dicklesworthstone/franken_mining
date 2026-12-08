@@ -7,6 +7,15 @@ The `fmine` CLI binary and command-execution library (`WP-06`, `BD-111`–`BD-11
 - **Layer:** U
 - **Subsystem:** Adit
 
+- DESIGN (BD-345). Registered HTML disclosure lint uses the printed attributable company perimeter for
+  Total Gold AISC and sales and supported Total Copper AISC, C1 and production equalities. It retains
+  source Claim IDs and ownership-label anchors without inventing a scalar ownership fraction. Company
+  gold AISC can be reconstructed for quarters and cumulative periods from same-filing rates and sales
+  through the existing exact rounding-interval engine. Missing sales, competing assertions, direct
+  reported values and insufficient precision stay explicit. Cross-filing company aggregation requires
+  perimeter-continuity evidence and currently refuses. Synthetic HTML fixtures cover both equality
+  modes, exact weighted arithmetic, publication cuts, mapping changes and draft privacy.
+
 - DESIGN (BD-353 / bd-dvp6, plan §3, §23.6). `decide scheme (--input <scheme.toml> | --public-circular-2026)`
   evaluates exact piecewise compensation-formula exposure over admitted metric definitions and rounding intervals via `fmine-decide::bounds::scheme`. Refuses personal remuneration/identity keys (`FMINE-REF-303`), safety/critical-control metrics (`G-HELM-1`, `FMINE-REF-109`), and wrong metric vintages (`FMINE-REF-502`). Undisclosed adjustment bridges (`--public-circular-2026` citing `E605–E608`, `OPEN-BULL-1`) emit `ambiguity_warning` without fabricating a factor. Ranges straddling thresholds never collapse to points (`SCHEME_NO_CLAIM`, all `INV-002` authority flags `false`).
 

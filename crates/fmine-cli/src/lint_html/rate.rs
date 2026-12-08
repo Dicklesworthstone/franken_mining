@@ -21,6 +21,7 @@ fn family(cell: &KeyedCell) -> Option<&'static str> {
 
 fn printed(source: &HtmlClaim, rate: bool) -> Result<Printed, Refusal> {
     let cell = &source.cell;
+    let company = source.attributable_company()?.is_some();
     let invalid = || {
         Refusal::new(
             RefusalCode::SourceCellUnusable208,
@@ -50,9 +51,9 @@ fn printed(source: &HtmlClaim, rate: bool) -> Result<Printed, Refusal> {
         || number.percent
         || cell.claim.metric_key != cell.key.line.label
         || cell.claim.value_tag() != canonical_value_tag(&cell.key, &cell.claim.value)
-        || cell.key.scope != Scope::Site
+        || !(cell.key.scope == Scope::Site || company)
         || cell.printed_basis != cell.key.ownership_basis
-        || cell.key.ownership_basis == OwnershipBasis::Unprinted
+        || (cell.key.ownership_basis == OwnershipBasis::Unprinted && !company)
         || cell.claim.additivity != additivity
         || cell.claim.support != SpatialSupport::PeriodAggregate
         || cell.claim.representation != Representation::Deterministic
@@ -109,7 +110,7 @@ pub(super) fn finding(
     let Some((prototype, target, family)) = snapshot.claims.iter().find_map(|source| {
         Some((
             source,
-            targets.get(finding.span, &source.cell)?,
+            targets.get_html(finding.span, source)?,
             family(&source.cell)?,
         ))
     }) else {
@@ -118,6 +119,7 @@ pub(super) fn finding(
     let Some(unit) = quarter_rate::family_unit(family) else {
         return Ok(None);
     };
+    let company = prototype.attributable_company()?.is_some();
     let sales_metric = match unit {
         CostRateUnit::GoldKoz => "html:gold_sales_koz",
         CostRateUnit::CopperMillionPounds => "html:copper_sales_mlb",
@@ -158,6 +160,13 @@ pub(super) fn finding(
             "quarter_rate",
             "quarter_sales",
         )
+    };
+    let assumption = if company {
+        format!(
+            "{assumption} The source identifies an attributable company perimeter; no single ownership fraction or inter-filing perimeter continuity is inferred."
+        )
+    } else {
+        assumption.into()
     };
     let is_rate = |source: &HtmlClaim| {
         source.cell.key.line.label == prototype.cell.key.line.label
@@ -215,6 +224,12 @@ pub(super) fn finding(
                 "inspect or cite the directly reported rate; arithmetic does not replace it".into();
             return Ok(());
         }
+        if company && match_releases {
+            return Err(Refusal::new(
+                RefusalCode::BasisMismatch105,
+                "company cost-rate arithmetic requires one filing; quarter-matched releases do not establish company perimeter continuity",
+            ));
+        }
         let mut slots = Vec::new();
         for period in periods {
             for rate in [true, false] {
@@ -249,6 +264,7 @@ pub(super) fn finding(
                 source.cell.key.ownership_basis == prototype.cell.key.ownership_basis
             };
             if !basis_matches
+                || source.cell.key.scope != prototype.cell.key.scope
                 || (!match_releases && source.cell.key.reporting_vintage != key.reporting_vintage)
                 || source.cell.key.line.occurrence != key.line.occurrence
             {
@@ -332,10 +348,19 @@ pub(super) fn finding(
         })
         .collect::<Result<Vec<_>, Refusal>>()?
         .join(",");
-    let ownership = match prototype.cell.key.ownership_basis {
-        OwnershipBasis::Consolidated100 => "100%".into(),
-        OwnershipBasis::Attributable { num, den, .. } => format!("attributable:{num}/{den}"),
-        OwnershipBasis::Unprinted => "unprinted".into(),
+    let ownership = if company {
+        "attributable_company".into()
+    } else {
+        match prototype.cell.key.ownership_basis {
+            OwnershipBasis::Consolidated100 => "100%".into(),
+            OwnershipBasis::Attributable { num, den, .. } => format!("attributable:{num}/{den}"),
+            OwnershipBasis::Unprinted => "unprinted".into(),
+        }
+    };
+    let company_scope = if company {
+        ",\"scope\":\"company\",\"ownership_fraction\":null"
+    } else {
+        ""
     };
     let credit_basis = match family {
         "tcc_by_product_per_oz" => ",\"credit_basis\":\"by_product\"",
@@ -344,7 +369,7 @@ pub(super) fn finding(
     };
     let value_json = |interval| {
         format!(
-            "{{\"issuer\":{},\"subject\":{},\"metric\":{}{credit_basis},\"unit\":{},\"ownership\":{},\"period\":{},\"interval\":{}}}",
+            "{{\"issuer\":{},\"subject\":{},\"metric\":{}{credit_basis},\"unit\":{},\"ownership\":{}{company_scope},\"period\":{},\"interval\":{}}}",
             js(&prototype.cell.key.issuer),
             js(&prototype.cell.key.subject),
             js(family),
@@ -378,7 +403,7 @@ pub(super) fn finding(
         js(&reason),
         js(rule),
         js(formula),
-        js(assumption),
+        js(&assumption),
         js(&target.period.code()),
         js(unit.rate_unit()),
         draft_interval.map_or_else(|| "null".into(), interval_json),
