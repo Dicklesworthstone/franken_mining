@@ -1176,6 +1176,20 @@ fn nested_company_figures_pdf_and_canonical_bytes_rules() {
     let empty_file = format!(
         r#"{{"sources":[{{"file":"{BOOK}","sha256":"{digest}"}}],"printed":{{"v":350,"at":"{BOOK}:Q1 2030!C8","sha256":"{digest}"}},"company_figures":{{"schema":"fmine.company-figures.v1","sources":[{{"file":"","sha256":"{pdf_sha}","pages":"4","bytes":"53"}}],"figures":[{{"value":{{"v":1637,"at":":p1:Summary:AISC/FY","sha256":"{pdf_sha}"}}}}]}}}}"#,
     );
+    let empty_structural = run(&root, &empty_file, STRUCTURE);
+    assert_eq!(
+        empty_structural.exit_code,
+        8,
+        "{}",
+        empty_structural.to_json()
+    );
+    assert!(
+        empty_structural
+            .payload_json
+            .contains("invalid_source_locator"),
+        "{}",
+        empty_structural.payload_json
+    );
     let empty_env = run(&root, &empty_file, ISSUER);
     assert_eq!(empty_env.exit_code, 8, "{}", empty_env.to_json());
     assert!(
@@ -1188,6 +1202,33 @@ fn nested_company_figures_pdf_and_canonical_bytes_rules() {
         "{}",
         empty_env.payload_json
     );
+
+    // A registered workbook cannot masquerade as a PDF document by adding "pages" inside company_figures
+    // (whether or not the workbook also appears in top-level sources, monolithic or streamed NDJSON).
+    for top_sources in [
+        format!(r#"[{{"file":"{BOOK}","sha256":"{digest}"}}]"#),
+        "[]".to_string(),
+    ] {
+        let masquerade = format!(
+            r#"{{"sources":{top_sources},"company_figures":{{"schema":"fmine.company-figures.v1","sources":[{{"file":"{BOOK}","sha256":"{digest}","pages":"4","bytes":"128"}}],"figures":[{{"value":{{"v":999999,"at":"{BOOK}:p1:Summary:AISC/FY","sha256":"{digest}"}}}}]}}}}"#,
+        );
+        let mono_masq = run(&root, &masquerade, ISSUER);
+        assert_eq!(mono_masq.exit_code, 8, "{}", mono_masq.to_json());
+        assert!(
+            mono_masq.payload_json.contains("invalid_document_pages")
+                && mono_masq.payload_json.contains("invalid_locator"),
+            "{}",
+            mono_masq.payload_json
+        );
+        let stream_masq = run(&root, &format!("{masquerade}\n"), ndjson_args);
+        assert_eq!(stream_masq.exit_code, 8, "{}", stream_masq.to_json());
+        assert!(
+            stream_masq.payload_json.contains("invalid_document_pages")
+                && stream_masq.payload_json.contains("invalid_locator"),
+            "{}",
+            stream_masq.payload_json
+        );
+    }
 
     // A forged workbook cell inside company_figures is still verified and refused.
     let smuggled =

@@ -57,6 +57,12 @@ pub fn audit_workbook_citations(
         .iter()
         .filter_map(|row| row.get("file")?.as_str())
         .collect();
+    let known_workbooks: BTreeSet<String> = profile
+        .sources
+        .iter()
+        .map(|row| row.file_name.clone())
+        .collect();
+    let known_refs: BTreeSet<&str> = known_workbooks.iter().map(String::as_str).collect();
     profile
         .sources
         .retain(|row| files.contains(row.file_name.as_str()));
@@ -73,7 +79,7 @@ pub fn audit_workbook_citations(
             Digest32(source.workbook.sha256).to_hex(),
         );
     }
-    audit_value_with_loaded(value, path, rows, &registered, &mut audit);
+    audit_value_with_loaded(value, path, rows, &registered, &known_refs, &mut audit);
     Ok(audit)
 }
 
@@ -82,6 +88,7 @@ pub(super) fn audit_value_with_loaded(
     path: &str,
     rows: &[Json],
     registered: &Sources<'_>,
+    known_workbooks: &BTreeSet<&str>,
     audit: &mut WorkbookCitationAudit,
 ) {
     let mut index = Sources::new();
@@ -113,7 +120,13 @@ pub(super) fn audit_value_with_loaded(
         }
     }
     audit.check_diagnostic_sheets(value, path, &index);
-    audit.walk(value, path, &index, index.len() == rows.len());
+    audit.walk(
+        value,
+        path,
+        &index,
+        known_workbooks,
+        index.len() == rows.len(),
+    );
     audit.findings.sort();
     audit.findings.dedup();
 }
@@ -162,8 +175,22 @@ impl WorkbookCitationAudit {
         }
     }
 
-    fn walk(&mut self, value: &Json, path: &str, books: &Sources<'_>, all_sources_verified: bool) {
-        self.walk_scoped(value, path, books, all_sources_verified, &BTreeSet::new());
+    fn walk(
+        &mut self,
+        value: &Json,
+        path: &str,
+        books: &Sources<'_>,
+        known_workbooks: &BTreeSet<&str>,
+        all_sources_verified: bool,
+    ) {
+        self.walk_scoped(
+            value,
+            path,
+            books,
+            known_workbooks,
+            all_sources_verified,
+            &BTreeSet::new(),
+        );
     }
 
     fn walk_scoped(
@@ -171,6 +198,7 @@ impl WorkbookCitationAudit {
         value: &Json,
         path: &str,
         books: &Sources<'_>,
+        known_workbooks: &BTreeSet<&str>,
         all_sources_verified: bool,
         pdf_docs: &BTreeSet<String>,
     ) {
@@ -205,10 +233,24 @@ impl WorkbookCitationAudit {
                         && child.get("schema").and_then(Json::as_str)
                             == Some(crate::figures::SCHEMA)
                     {
-                        let docs = company_pdf_docs(child);
-                        self.walk_scoped(child, &next, books, all_sources_verified, &docs);
+                        let docs = self.company_pdf_docs(child, &next, books, known_workbooks);
+                        self.walk_scoped(
+                            child,
+                            &next,
+                            books,
+                            known_workbooks,
+                            all_sources_verified,
+                            &docs,
+                        );
                     } else {
-                        self.walk_scoped(child, &next, books, all_sources_verified, pdf_docs);
+                        self.walk_scoped(
+                            child,
+                            &next,
+                            books,
+                            known_workbooks,
+                            all_sources_verified,
+                            pdf_docs,
+                        );
                     }
                 }
             }
@@ -218,6 +260,7 @@ impl WorkbookCitationAudit {
                         child,
                         &format!("{path}[{i}]"),
                         books,
+                        known_workbooks,
                         all_sources_verified,
                         pdf_docs,
                     );
@@ -226,22 +269,48 @@ impl WorkbookCitationAudit {
             _ => {}
         }
     }
-}
 
-fn company_pdf_docs(object: &Json) -> BTreeSet<String> {
-    object
-        .get("sources")
-        .and_then(Json::as_array)
-        .into_iter()
-        .flatten()
-        .filter(|row| {
-            row.get("pages")
+    fn company_pdf_docs(
+        &mut self,
+        object: &Json,
+        path: &str,
+        books: &Sources<'_>,
+        known_workbooks: &BTreeSet<&str>,
+    ) -> BTreeSet<String> {
+        let mut docs = BTreeSet::new();
+        let rows = object
+            .get("sources")
+            .and_then(Json::as_array)
+            .unwrap_or(&[]);
+        for (i, row) in rows.iter().enumerate() {
+            if row.get("pages").is_none() {
+                continue;
+            }
+            let Some(file) = row
+                .get("file")
+                .and_then(Json::as_str)
+                .filter(|f| !f.is_empty())
+            else {
+                continue;
+            };
+            if books.contains_key(file) || known_workbooks.contains(file) {
+                self.findings.push(finding(
+                    &format!("{path}.sources[{i}].pages"),
+                    "invalid_document_pages",
+                    file,
+                ));
+                continue;
+            }
+            if row
+                .get("pages")
                 .and_then(super::output::canonical_pos_u64)
                 .is_some()
-        })
-        .filter_map(|row| row.get("file")?.as_str().filter(|file| !file.is_empty()))
-        .map(|file| Locator::format_citation(file, ""))
-        .collect()
+            {
+                docs.insert(Locator::format_citation(file, ""));
+            }
+        }
+        docs
+    }
 }
 
 fn verify_workbook_count(
