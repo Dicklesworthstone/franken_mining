@@ -9,7 +9,7 @@
 ## 1. CI and Release Policy (`DESIGN`)
 
 - **Doodlestein Self-Releaser (`/dsr`) only.** Hosted GitHub Actions workflows are **never** treated as a development gate, CI signal, or release mechanism in this repository.
-- Existing `.github/workflows/*.yml` files remain untouched on disk solely to honor `AGENTS.md` Rule 1 (no file deletion without explicit per-file command).
+- `.github/workflows/blind-binary.yml`, `.github/workflows/ci.yml`, `.github/workflows/lift-drift.yml`, and `.github/workflows/real-files.yml` were removed via `git rm` on `2026-12-08T16:03:05-05:00` under explicit repository owner Rule 1 authorization (`"yes delete it: 2. Confirm if you ever want .github/workflows/*.yml explicitly deleted (kept untouched under Rule 1)."`). Prior workflow contents remain in git history at `commit:1cd190a3`.
 - `bd-s4oy.3` (hosted GitHub Actions scheduled verification runs) is closed under this policy (`decision:DSR-ONLY-2026-12-08`).
 
 ## 2. Technically Executed & Verified Items (`FACT`)
