@@ -9,6 +9,8 @@ use fmine_public::key::SeriesOwnershipBasis;
 fn family(cell: &KeyedCell) -> Option<&'static str> {
     match (cell.key.line.label.as_str(), cell.key.unit.as_str()) {
         ("html:aisc_usd_per_oz_sold", "usd_per_oz") => Some("aisc_per_oz"),
+        ("html:tcc_by_product_usd_per_oz_sold", "usd_per_oz") => Some("tcc_by_product_per_oz"),
+        ("html:tcc_co_product_usd_per_oz_sold", "usd_per_oz") => Some("tcc_co_product_per_oz"),
         ("html:cos_usd_per_oz_sold", "usd_per_oz") => Some("cos_per_oz"),
         ("html:aisc_usd_per_lb_sold", "usd_per_lb") => Some("aisc_per_lb"),
         ("html:c1_usd_per_lb_sold", "usd_per_lb") => Some("c1_per_lb"),
@@ -257,7 +259,9 @@ pub(super) fn finding(
             }
         }
         let inputs = slots
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| {
                 let (rate, sales) = (pair[0][0], pair[1][0]);
                 if rate.cell.key.reporting_vintage != sales.cell.key.reporting_vintage {
@@ -333,9 +337,14 @@ pub(super) fn finding(
         OwnershipBasis::Attributable { num, den, .. } => format!("attributable:{num}/{den}"),
         OwnershipBasis::Unprinted => "unprinted".into(),
     };
+    let credit_basis = match family {
+        "tcc_by_product_per_oz" => ",\"credit_basis\":\"by_product\"",
+        "tcc_co_product_per_oz" => ",\"credit_basis\":\"co_product\"",
+        _ => "",
+    };
     let value_json = |interval| {
         format!(
-            "{{\"issuer\":{},\"subject\":{},\"metric\":{},\"unit\":{},\"ownership\":{},\"period\":{},\"interval\":{}}}",
+            "{{\"issuer\":{},\"subject\":{},\"metric\":{}{credit_basis},\"unit\":{},\"ownership\":{},\"period\":{},\"interval\":{}}}",
             js(&prototype.cell.key.issuer),
             js(&prototype.cell.key.subject),
             js(family),

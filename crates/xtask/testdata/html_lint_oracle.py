@@ -780,6 +780,74 @@ class HtmlQuarterRate(unittest.TestCase):
             self.assertIsNone(rows[0]["derived_claim"])
             self.assertIn(detail, {e["quarter_release_status"] for e in rows[0]["source_evidence"]})
 
+    def test_gold_tcc_preserves_filed_credit_basis_for_equal_values_and_derived_rates(self):
+        def label(credit):
+            return f"Gold total cash costs per ounce (on a {credit} basis)"
+        direct = [observation("2030Q2", "20.00", metric=label(c), unit="US$/oz sold")
+                  for c in ("by-product", "co-product")]
+        fixture = self.fixture(direct)
+        claims = by_id(fixture.projection())
+        for i, credit in enumerate(("by-product", "co-product")):
+            row = claims[f"rate_0_{i}"]
+            wrong = claims[f"rate_0_{1-i}"]
+            for cited in (True, False):
+                draft = sentence(row, "US$20.00/oz", "TCC per ounce sold", "Q2 2030", credit+" ", cited=cited)
+                receipt = success(fixture.lint(draft, () if cited else ("--discover",)))
+                result = findings(receipt)[0]
+                self.assertEqual(result["verdict"], "verified", result)
+                self.assertEqual(result["source_claim"]["claim_id"], claim_id(row))
+            draft = sentence(wrong, "US$20.00/oz", "TCC per ounce sold", "Q2 2030", credit+" ")
+            result = findings(success(fixture.lint(draft)))[0]
+            self.assertEqual(result["verdict"], "basis_mismatch", result)
+            unqualified = sentence(row, "US$20.00/oz", "TCC per ounce sold", "Q2 2030")
+            self.assertEqual(findings(success(fixture.lint(unqualified)))[0]["verdict"], "ambiguous")
+        plain = "Site A Q2 2030 100% basis TCC per ounce sold is US$20.00/oz."
+        self.assertEqual(findings(success(fixture.lint(plain, ("--discover",))))[0]["verdict"], "ambiguous")
+
+        for credit, basis in (("by-product", "by_product"), ("co-product", "co_product")):
+            rate = label(credit)
+            observations = rate_rows(metric=rate)
+            difference = self.fixture(observations)
+            _, rows = self.assess(difference, "140.0", "Q4 2030", f"{credit} TCC")
+            self.assertEqual(rows[0]["status"], "derived", rows)
+            self.assertEqual(bounds(rows[0]["derived_claim"]), rate_bounds([r["value"] for r in observations]))
+            self.assertEqual(rows[0]["derived_claim"]["value"]["credit_basis"], basis)
+            amounts = cumulative_rate_rows(2)
+            for r in amounts[::2]:
+                r["metric"] = rate
+            _, rows = self.assess(self.fixture(amounts), "20.0", "H1 2030", f"{credit} TCC")
+            self.assertEqual(rows[0]["status"], "derived", rows)
+            self.assertEqual(bounds(rows[0]["derived_claim"]), cumulative_rate_bounds(amounts))
+            self.assertEqual(rows[0]["derived_claim"]["value"]["credit_basis"], basis)
+            self.assertEqual(len(rows[0]["derived_claim"]["parents"]), 4)
+            releases = [("2030Q1", "2030-05-01", amounts[:2]), ("2030Q2", "2030-08-01", amounts[2:]),
+                        ("2030Q3", "2030-11-01", [dict(amounts[0], value="999.000")])]
+            filed = RateFixture(self.binary, [], filings=releases)
+            filed.write()
+            _, matched = self.assess(filed, "20.0", "H1 2030", f"{credit} TCC", ("--quarterly-releases",))
+            self.assertEqual(matched[0]["status"], "derived")
+            self.assertEqual(matched[0]["derived_claim"]["value"]["credit_basis"], basis)
+            self.assertEqual(bounds(matched[0]["derived_claim"]), cumulative_rate_bounds(amounts))
+            eligible = [e for e in matched[0]["source_evidence"] if e["quarter_release_status"] == "eligible"]
+            self.assertEqual({e["publication"]["release"] for e in eligible}, {"2030Q1", "2030Q2"})
+            self.assertEqual(set(matched[0]["derived_claim"]["parents"]), {e["claim"]["claim_id"] for e in eligible})
+            self.assertEqual(len(matched[0]["source_evidence"]), 5)
+            _, rows = self.assess(self.fixture(amounts), "20.0", "H1 2030", "TCC")
+            self.assertEqual(rows, [])
+            amounts[2]["metric"] = label("co-product" if credit == "by-product" else "by-product")
+            _, rows = self.assess(self.fixture(amounts), "20.0", "H1 2030", f"{credit} TCC")
+            self.assertEqual(rows[0]["status"], "not_available")
+            self.assertIsNone(rows[0]["derived_claim"])
+
+        for metric, unit in ((label("by-product"), "USD million"), (label("co-product"), "US$/lb sold"),
+                             ("Copper total cash costs per ounce (on a by-product basis)", "US$/oz sold"),
+                             ("Company total cash costs per ounce (on a co-product basis)", "US$/oz sold"),
+                             ("Gold C1 cash costs", "US$/lb sold"), ("Copper C1 cash costs", "US$/oz sold")):
+            fixture = self.fixture([observation("2030Q1", "20.00", metric=metric, unit=unit)])
+            result = fixture.invoke()
+            FIXTURES.refused(result)
+            self.assertIn("unsupported metric/unit labels", result["refusal"]["what"])
+
     def test_all_quarters_and_cost_families_match_independent_exact_enclosures(self):
         for metric in ("AISC", "Gold cost of sales"):
             for prior, current, target in (("2030Q1", "2030H1", "Q2 2030"),

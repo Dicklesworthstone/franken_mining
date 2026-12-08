@@ -1311,8 +1311,8 @@ The `fmine` binary and library surface (`WP-06`, `BD-111`–`BD-117`, `BD-071`).
     (BD-059/BD-345): checks only the mapped, registered HTML Claims through the existing exact equality
     kernel. The receipt retains full value, label, mapping and registry evidence. A separate source-publication
     assessment reports the registered dates; it does not establish historical availability of the current
-    mapping. Future source bytes are excluded before reads. HTML cost-credit treatment is unstated, so an
-    explicit by-product or co-product assertion remains unchecked. This source selector is exclusive with
+    mapping. Future source bytes are excluded before reads. A filed gold TCC row explicitly labelled
+    with a by-product or co-product basis can verify that same basis. Unqualified cost rows leave it unchecked. This source selector is exclusive with
     `--synthetic` and `--through`; ordinary workbook lint remains available through its existing selector.
     A separate `fmine.html_period_arithmetic.v1` receipt derives H1−Q1, 9M−H1 and FY−9M quarters and
     complete Q1-based H1/9M/FY sums for explicit gold/copper production and gold sales. Exact printed
@@ -1324,7 +1324,7 @@ The `fmine` binary and library surface (`WP-06`, `BD-111`–`BD-117`, `BD-071`).
     ownership conversion, historical mapping proof or issuer disclosure is inferred. The receipt binds
     the draft digest, complete selected Claim population and arithmetic findings. Independent exact
     source/CLI cases extend `xtask/tests/html_lint.rs` and its Python Fraction oracle.
-    DESIGN (BD-059/BD-345): the same receipt conditionally reconstructs quarterly gold AISC/CoS and
+    DESIGN (BD-059/BD-345): the same receipt conditionally reconstructs quarterly gold AISC, basis-qualified TCC and CoS and
     copper AISC/C1/CoS from `(R_cumulative*Q_cumulative - R_prior*Q_prior)/(Q_cumulative-Q_prior)`.
     Gold rates require sold koz; copper rates require explicitly printed sold Mlb, without inferring
     production denominators or tonne/pound conversions. All four rate/sales Claims must be unique,

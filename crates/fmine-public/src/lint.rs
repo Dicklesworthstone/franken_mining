@@ -293,6 +293,8 @@ fn metric(c: &KeyedCell) -> Option<Metric> {
         | "site:costs per pound ($/lb):all-in sustaining costs" => Metric::Aisc,
         "summary:tcc_usd_per_oz"
         | "html:tcc_usd_per_oz_sold"
+        | "html:tcc_by_product_usd_per_oz_sold"
+        | "html:tcc_co_product_usd_per_oz_sold"
         | "total cash costs per ounce"
         | "total cash costs per ounce (on a co-product basis)"
         | "site:costs per ounce:total cash costs"
@@ -331,6 +333,11 @@ fn metric(c: &KeyedCell) -> Option<Metric> {
     })
 }
 
+fn coproduct_rate(c: &KeyedCell) -> bool {
+    c.key.line.label == "html:tcc_co_product_usd_per_oz_sold"
+        || crate::aisc::is_coproduct_rate(&c.key.line.label)
+}
+
 type AttributionKey = (String, String, Period, Scope, String, Metric, bool);
 
 fn attribution_key(c: &KeyedCell) -> Option<AttributionKey> {
@@ -341,7 +348,7 @@ fn attribution_key(c: &KeyedCell) -> Option<AttributionKey> {
         c.key.scope.clone(),
         c.key.unit.clone(),
         metric(c)?,
-        crate::aisc::is_coproduct_rate(&c.key.line.label),
+        coproduct_rate(c),
     ))
 }
 
@@ -692,11 +699,11 @@ fn basis_findings(c: &Context, claim: &KeyedCell, metric: Metric) -> Vec<(Verdic
     {
         failures.push((Verdict::BasisMismatch, "sold_produced_denominator"));
     }
-    let co_product = crate::aisc::is_coproduct_rate(&claim.key.line.label);
+    let co_product = coproduct_rate(claim);
     if co_product && !c.bases.iter().any(|basis| basis.is_credit()) {
         failures.push((Verdict::Ambiguous, "credit_basis_required"));
     }
-    // HTML labels establish the printed rate, not the issuer's by-/co-product definition.
+    // These unqualified HTML labels carry no by-/co-product definition.
     let unstated_credit = matches!(
         claim.key.line.label.as_str(),
         "html:aisc_usd_per_oz_sold"

@@ -299,52 +299,53 @@ fn ownership(label: &str) -> Result<OwnershipBasis, Refusal> {
 fn metric_unit(metric: &str, unit: &str) -> Result<(&'static str, &'static str), Refusal> {
     let metric = metric.to_ascii_lowercase();
     let unit = unit.to_ascii_lowercase();
-    let gold_cost = matches!(unit.as_str(), "us$/oz sold" | "usd/oz sold");
-    let copper_cost = matches!(unit.as_str(), "us$/lb sold" | "usd/lb sold");
+    let unsupported = || {
+        invalid(format!(
+            "unsupported metric/unit labels {metric:?} / {unit:?}"
+        ))
+    };
+    if matches!(unit.as_str(), "us$/oz sold" | "usd/oz sold") {
+        let rate = match metric.strip_prefix("gold ").unwrap_or(&metric) {
+            "aisc" | "all-in sustaining costs" => "html:aisc_usd_per_oz_sold",
+            "tcc" | "total cash costs" => "html:tcc_usd_per_oz_sold",
+            "total cash costs per ounce (on a by-product basis)" => {
+                "html:tcc_by_product_usd_per_oz_sold"
+            }
+            "total cash costs per ounce (on a co-product basis)" => {
+                "html:tcc_co_product_usd_per_oz_sold"
+            }
+            "cost of sales" => "html:cos_usd_per_oz_sold",
+            _ => return Err(unsupported()),
+        };
+        return Ok((rate, "usd_per_oz"));
+    }
+    if matches!(unit.as_str(), "us$/lb sold" | "usd/lb sold") {
+        let rate = match metric.strip_prefix("copper ").unwrap_or(&metric) {
+            "aisc" | "all-in sustaining costs" => "html:aisc_usd_per_lb_sold",
+            "c1" | "c1 cash costs" => "html:c1_usd_per_lb_sold",
+            "cost of sales" => "html:cos_usd_per_lb_sold",
+            _ => return Err(unsupported()),
+        };
+        return Ok((rate, "usd_per_lb"));
+    }
     let gold_quantity = matches!(
         unit.as_str(),
         "koz" | "thousand gold ounces" | "thousand ounces"
     );
+    let copper_pounds = matches!(
+        unit.as_str(),
+        "mlb" | "million pounds" | "million copper pounds"
+    );
+    let copper_tonnes = matches!(
+        unit.as_str(),
+        "kt" | "thousand tonnes" | "thousands of tonnes" | "thousand copper tonnes"
+    );
     let percent = matches!(unit.as_str(), "%" | "percent");
     Ok(match metric.as_str() {
-        "aisc" | "all-in sustaining costs" | "gold aisc" | "gold all-in sustaining costs"
-            if gold_cost =>
-        {
-            ("html:aisc_usd_per_oz_sold", "usd_per_oz")
-        }
-        "aisc" | "all-in sustaining costs" | "copper aisc" | "copper all-in sustaining costs"
-            if copper_cost =>
-        {
-            ("html:aisc_usd_per_lb_sold", "usd_per_lb")
-        }
-        "tcc" | "total cash costs" | "gold tcc" | "gold total cash costs" if gold_cost => {
-            ("html:tcc_usd_per_oz_sold", "usd_per_oz")
-        }
-        "c1" | "c1 cash costs" | "copper c1" | "copper c1 cash costs" if copper_cost => {
-            ("html:c1_usd_per_lb_sold", "usd_per_lb")
-        }
-        "cost of sales" | "gold cost of sales" if gold_cost => {
-            ("html:cos_usd_per_oz_sold", "usd_per_oz")
-        }
-        "cost of sales" | "copper cost of sales" if copper_cost => {
-            ("html:cos_usd_per_lb_sold", "usd_per_lb")
-        }
         "gold production" | "gold produced" if gold_quantity => ("html:gold_production_koz", "koz"),
         "gold sales" | "gold sold" if gold_quantity => ("html:gold_sales_koz", "koz"),
-        "copper sales" | "copper sold"
-            if matches!(
-                unit.as_str(),
-                "mlb" | "million pounds" | "million copper pounds"
-            ) =>
-        {
-            ("html:copper_sales_mlb", "Mlb")
-        }
-        "copper production" | "copper produced"
-            if matches!(
-                unit.as_str(),
-                "kt" | "thousand tonnes" | "thousands of tonnes" | "thousand copper tonnes"
-            ) =>
-        {
+        "copper sales" | "copper sold" if copper_pounds => ("html:copper_sales_mlb", "Mlb"),
+        "copper production" | "copper produced" if copper_tonnes => {
             ("html:copper_production_kt", "kt")
         }
         "gold-equivalent production" | "gold equivalent production"
@@ -357,11 +358,7 @@ fn metric_unit(metric: &str, unit: &str) -> Result<(&'static str, &'static str),
         }
         "processed grade" | "head grade" if percent => ("html:processed_grade_percent", "percent"),
         "recovery" | "gold recovery" if percent => ("html:recovery_percent", "percent"),
-        _ => {
-            return Err(invalid(format!(
-                "unsupported metric/unit labels {metric:?} / {unit:?}"
-            )));
-        }
+        _ => return Err(unsupported()),
     })
 }
 

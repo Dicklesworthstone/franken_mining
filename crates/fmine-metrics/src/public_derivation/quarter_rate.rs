@@ -50,7 +50,11 @@ impl PeriodSources {
 #[must_use]
 pub fn family_unit(family: &str) -> Option<CostRateUnit> {
     match family {
-        "aisc_per_oz" | "tcc_per_oz" | "cos_per_oz" => Some(CostRateUnit::GoldKoz),
+        "aisc_per_oz"
+        | "tcc_per_oz"
+        | "tcc_by_product_per_oz"
+        | "tcc_co_product_per_oz"
+        | "cos_per_oz" => Some(CostRateUnit::GoldKoz),
         "aisc_per_lb" | "c1_per_lb" | "cos_per_lb" => Some(CostRateUnit::CopperMillionPounds),
         _ => None,
     }

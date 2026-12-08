@@ -169,8 +169,10 @@ The public lane of M0 (`fmine assure public`).
   ownership checks are the same as for gold, with no ounce/pound conversion. The HTML source keys join
   these same checks for gold/copper costs and production, and gold sales. Explicitly printed copper-sales
   Mlb rows supply typed extensive operands for conditional quarterly copper rates; copper tonnes and
-  production rows are not converted into sold pounds. Printed HTML AISC/TCC/C1 labels
-  never establish by-/co-product treatment: an explicit credit-basis assertion remains unchecked.
+  production rows are not converted into sold pounds. Unqualified HTML AISC/TCC/C1 labels leave
+  credit treatment unchecked. A filed gold total-cash-cost row explicitly labelled “on a by-product
+  basis” or “on a co-product basis” and denominated in USD per ounce sold has a separate canonical
+  metric key for that basis. Its equality and period calculations require the matching draft qualifier.
   Explicitly printed gold co-product TCC and AISC stay distinct from by-product rates. Their cited and
   discovery checks require the co-product qualifier and retain original publication cuts, source hashes
   and ownership evidence. A direct printed co-product rate is used without inventing a credit add-back.
