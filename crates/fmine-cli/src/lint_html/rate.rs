@@ -1,9 +1,10 @@
 //! Conditional quarterly and cumulative gold/copper cost rates from matched rates and sales.
-//! All operands must come from one filing; competing vintages never disappear through selection.
+//! One-filing and quarter-matched release policies retain the evidence behind every candidate.
 
 use super::*;
 use fmine_metrics::public_derivation::CostRateUnit;
-use fmine_metrics::public_derivation::quarter_rate::{self, PrintedPeriod};
+use fmine_metrics::public_derivation::quarter_rate::{self, PeriodSources, PrintedPeriod};
+use fmine_public::key::SeriesOwnershipBasis;
 
 fn family(cell: &KeyedCell) -> Option<&'static str> {
     match (cell.key.line.label.as_str(), cell.key.unit.as_str()) {
@@ -69,10 +70,36 @@ fn printed(source: &HtmlClaim, rate: bool) -> Result<Printed, Refusal> {
     })
 }
 
+fn release_status(source: &HtmlClaim, snapshot: &HtmlClaimsReport) -> &'static str {
+    let key = &source.cell.key;
+    let end = match key.valid_period.kind {
+        PeriodKind::Quarter(1) => "03-31",
+        PeriodKind::Quarter(2) => "06-30",
+        PeriodKind::Quarter(3) => "09-30",
+        PeriodKind::Quarter(4) => "12-31",
+        _ => return "direct_period",
+    };
+    let vintage = &key.reporting_vintage;
+    if vintage.release != key.valid_period.code() {
+        return "different_release";
+    }
+    let close = format!("{:04}-{end}", key.valid_period.year);
+    match snapshot
+        .sources
+        .iter()
+        .find(|doc| doc.sha256 == vintage.file_sha256 && doc.release == vintage.release)
+    {
+        Some(doc) if doc.published_at >= close => "eligible",
+        Some(_) => "published_before_quarter_end",
+        None => "unbound_release",
+    }
+}
+
 pub(super) fn finding(
     targets: &mut EqualityTargets<'_>,
     finding: &LintFinding,
     snapshot: &HtmlClaimsReport,
+    quarterly_releases: bool,
 ) -> Result<Option<(String, String)>, Refusal> {
     if finding.claim_id.is_some() || finding.source.is_some() || !finding.candidates.is_empty() {
         return Ok(None);
@@ -103,6 +130,12 @@ pub(super) fn finding(
         _ => return Ok(None),
     };
     let quarterly = matches!(target.period.kind, PeriodKind::Quarter(_));
+    let match_releases = quarterly_releases && !quarterly;
+    let policy = if match_releases {
+        PeriodSources::QuarterMatchedReleases
+    } else {
+        PeriodSources::OneFiling
+    };
     let (rule, assumption, formula, category, support, rate_role, sales_role) = if quarterly {
         (
             quarter_rate::rule(unit),
@@ -115,8 +148,8 @@ pub(super) fn finding(
         )
     } else {
         (
-            quarter_rate::PERIOD_RULE,
-            quarter_rate::PERIOD_ASSUMPTION,
+            policy.rule(),
+            policy.assumption(),
             "sum(quarter_rate*quarter_sales)/sum(quarter_sales)",
             "html_sales_weighted_period_rate",
             "cumulative",
@@ -154,6 +187,8 @@ pub(super) fn finding(
     let mut status = "not_available";
     let mut reason = if quarterly {
         "both cumulative periods require their own rate and matching sold-metal quantity"
+    } else if match_releases {
+        "each quarter needs a rate and sales from the same quarter-matched registered release published on or after quarter end"
     } else {
         "each constituent quarter requires its own rate and matching sold-metal quantity"
     }
@@ -186,7 +221,10 @@ pub(super) fn finding(
                         .iter()
                         .copied()
                         .filter(|source| {
-                            source.cell.key.valid_period.kind == period && is_rate(source) == rate
+                            source.cell.key.valid_period.kind == period
+                                && is_rate(source) == rate
+                                && (!match_releases
+                                    || release_status(source, snapshot) == "eligible")
                         })
                         .collect::<Vec<_>>(),
                 );
@@ -202,13 +240,19 @@ pub(super) fn finding(
         }
         let key = &slots[0][0].cell.key;
         for source in slots.iter().map(|slot| slot[0]) {
-            if source.cell.key.ownership_basis != prototype.cell.key.ownership_basis
-                || source.cell.key.reporting_vintage != key.reporting_vintage
+            let basis_matches = if match_releases {
+                SeriesOwnershipBasis::from(source.cell.key.ownership_basis)
+                    == SeriesOwnershipBasis::from(prototype.cell.key.ownership_basis)
+            } else {
+                source.cell.key.ownership_basis == prototype.cell.key.ownership_basis
+            };
+            if !basis_matches
+                || (!match_releases && source.cell.key.reporting_vintage != key.reporting_vintage)
                 || source.cell.key.line.occurrence != key.line.occurrence
             {
                 return Err(Refusal::new(
                     RefusalCode::BasisMismatch105,
-                    "cost-rate operands must share one filing, subject perimeter and printed ownership basis",
+                    "cost-rate operands must share the selected filing basis, subject perimeter and printed ownership basis",
                 ));
             }
         }
@@ -216,6 +260,12 @@ pub(super) fn finding(
             .chunks_exact(2)
             .map(|pair| {
                 let (rate, sales) = (pair[0][0], pair[1][0]);
+                if rate.cell.key.reporting_vintage != sales.cell.key.reporting_vintage {
+                    return Err(Refusal::new(
+                        RefusalCode::BasisMismatch105,
+                        "each quarter's rate and sales must share the same registered filing",
+                    ));
+                }
                 Ok(quarter_rate::SourcePeriod {
                     period: calendar(rate.cell.key.valid_period),
                     rate: &rate.cell.claim,
@@ -238,7 +288,7 @@ pub(super) fn finding(
                 current.printed,
             )?
         } else {
-            quarter_rate::derive_period(family, target, &inputs)?
+            quarter_rate::derive_period_from(family, target, &inputs, policy)?
         };
         status = compare(draft, output.value)?;
         reason = match status {
@@ -257,8 +307,16 @@ pub(super) fn finding(
     let evidence = sources
         .iter()
         .map(|source| {
+            let selection = if match_releases {
+                format!(
+                    ",\"quarter_release_status\":{}",
+                    js(release_status(source, snapshot))
+                )
+            } else {
+                String::new()
+            };
             Ok(format!(
-                "{{\"role\":{},\"claim\":{},\"publication\":{}}}",
+                "{{\"role\":{}{selection},\"claim\":{},\"publication\":{}}}",
                 js(if is_rate(source) {
                     rate_role
                 } else {
@@ -337,9 +395,18 @@ pub(super) fn finding(
         );
     }
     for source in sources {
+        let selection = if match_releases {
+            format!(
+                "; registered release {}; {}",
+                source.cell.key.reporting_vintage.release,
+                release_status(source, snapshot)
+            )
+        } else {
+            String::new()
+        };
         let _ = writeln!(
             markdown,
-            "  - Source Claim `{}`: {}; SHA-256 `{}`.",
+            "  - Source Claim `{}`: {}; SHA-256 `{}`{selection}.",
             source.cell.claim.claim_id,
             crate::guidance::text(&source.cell.locator),
             source.cell.key.reporting_vintage.file_sha256

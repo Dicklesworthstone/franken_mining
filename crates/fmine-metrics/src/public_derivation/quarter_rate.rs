@@ -19,6 +19,33 @@ pub const COPPER_ASSUMPTION: &str = "Both cumulative rates use the same issuer-r
 pub const PERIOD_RULE: &str = "public-disclosure.sales-weighted-period-rate/1";
 pub const PERIOD_ASSUMPTION: &str = "Each quarter uses the same issuer cost definition and matching sold-metal denominator in one filing. The cumulative numerator is the sum of implied quarterly costs. Credit treatment and accounting-definition equivalence remain unverified.";
 
+/// The adapter authenticates the selected documents before choosing this derivation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PeriodSources {
+    OneFiling,
+    QuarterMatchedReleases,
+}
+
+impl PeriodSources {
+    pub const fn rule(self) -> &'static str {
+        match self {
+            Self::OneFiling => PERIOD_RULE,
+            Self::QuarterMatchedReleases => {
+                "public-disclosure.quarter-release-weighted-period-rate/1"
+            }
+        }
+    }
+
+    pub const fn assumption(self) -> &'static str {
+        match self {
+            Self::OneFiling => PERIOD_ASSUMPTION,
+            Self::QuarterMatchedReleases => {
+                "Each rate and its sales are reported together in a registered release matching the printed quarter and published on or after quarter end. Combining quarters assumes a consistent issuer cost definition and site perimeter across releases. The source registry does not certify first publication or amendment status."
+            }
+        }
+    }
+}
+
 /// The rate family fixes the sold-metal unit; the common cumulative sales scale cancels.
 #[must_use]
 pub fn family_unit(family: &str) -> Option<CostRateUnit> {
@@ -194,6 +221,15 @@ pub fn derive_period<T>(
     target: Period,
     quarters: &[SourcePeriod<'_, T>],
 ) -> Result<Claim<Interval>> {
+    derive_period_from(family, target, quarters, PeriodSources::OneFiling)
+}
+
+pub fn derive_period_from<T>(
+    family: &str,
+    target: Period,
+    quarters: &[SourcePeriod<'_, T>],
+    policy: PeriodSources,
+) -> Result<Claim<Interval>> {
     if family_unit(family).is_none()
         || target.year == 0
         || target.first_month != 1
@@ -229,8 +265,8 @@ pub fn derive_period<T>(
         target,
         &sources,
         || period_bounds(&prints),
-        PERIOD_RULE,
-        PERIOD_ASSUMPTION,
+        policy.rule(),
+        policy.assumption(),
     )
 }
 

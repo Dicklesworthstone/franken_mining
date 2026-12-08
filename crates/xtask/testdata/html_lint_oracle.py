@@ -352,6 +352,8 @@ class HtmlLint(unittest.TestCase):
             (*BASE, "--as-of", "2025-05-01", "--as-of", "2025-08-01"),
             (*BASE, "--discover", "--discover"),
             (*BASE, "--issuer", ISSUER), ("doctor", "--html-definitions", MAPPING),
+            (*BASE, "--quarterly-releases", "--quarterly-releases"),
+            ("lint", "draft.md", "--synthetic", "--quarterly-releases"),
             ("lint", "draft.md", "--issuer", ISSUER, "--html-definitions"),
         ):
             with self.subTest(arguments=arguments):
@@ -589,17 +591,20 @@ class HtmlArithmetic(unittest.TestCase):
 
 
 class RateFixture(Fixture):
-    """One invented filing carries all cumulative operands, with optional later-vintage competition."""
+    """Write explicitly dated invented filings, each with its own mapped source operands."""
 
-    def __init__(self, binary, observations, copies=1):
+    def __init__(self, binary, observations, copies=1, filings=None):
         super().__init__(binary)
         self.observations = observations
         self.documents = {}
         self.mapping = FIXTURES.fields({"schema": "fmine.html-claims.v1", "issuer": ISSUER})
-        for copy in range(copies):
+        self.filings = filings or [("2030Q4" if i == 0 else "2031Q1",
+                                   "2031-02-01" if i == 0 else "2031-03-01", observations)
+                                  for i in range(copies)]
+        for copy, (_, _, rows) in enumerate(self.filings):
             file = f"Rates{copy}.html"
             tables = []
-            for index, row in enumerate(observations):
+            for index, row in enumerate(rows):
                 metric, unit = row["metric"], row["unit"]
                 basis = row.get("basis", "100%")
                 tables.append(
@@ -622,11 +627,11 @@ class RateFixture(Fixture):
             "schema": "fmine.sources.v1", "issuer": ISSUER, "corpus_dir": "corpus",
             "retrieved_utc": "2031-03-01T00:00:00Z", "url_prefix": "https://example.invalid/",
         }) + '\n[[subject]]\nname = "Site A"\n'
-        for index, (file, data) in enumerate(self.documents.items()):
+        for (release, published, _), (file, data) in zip(self.filings, self.documents.items()):
             registry += "\n[[html]]\n" + FIXTURES.fields({
-                "file": file, "release": "2030Q4" if index == 0 else "2031Q1",
+                "file": file, "release": release,
                 "url": f"https://example.invalid/{file}", "url_basis": "fetched and verified 2031-03-01",
-                "published_at": "2031-02-01" if index == 0 else "2031-03-01",
+                "published_at": published,
                 "published_at_basis": "FACT: invented fixture publication date",
                 "bytes": len(data), "sha256": FIXTURES.sha(data),
             })
@@ -732,6 +737,48 @@ class HtmlQuarterRate(unittest.TestCase):
         payload, rows = self.assess(self.fixture(observations), "20.0", "H1 2030")
         self.assertEqual(findings(payload)[0]["verdict"], "value_mismatch")
         self.assertEqual(rows, [])
+
+    def test_quarter_matched_releases_compare_cumulative_cost_and_keep_excluded_comparatives(self):
+        amounts = cumulative_rate_rows(2)
+        q1 = ("2030Q1", "2030-05-01", amounts[:2])
+        q2 = ("2030Q2", "2030-08-01", amounts[2:])
+        later = ("2030Q3", "2030-11-01", [dict(a, value="800.000") for a in amounts[:2]])
+        def filed(releases):
+            fixture = RateFixture(self.binary, [], filings=releases)
+            fixture.write()
+            return fixture
+        flag = ("--quarterly-releases",)
+        fixture = filed([q1, q2])
+        _, old = self.assess(fixture, "20.0", "H1 2030")
+        self.assertEqual(old[0]["refusal"]["code"], "FMINE-REF-105")
+        payload, rows = self.assess(fixture, "20.0", "H1 2030", flags=flag)
+        self.assertEqual(payload["source_arithmetic"]["cumulative_rate_sources"], "quarter_matched_registered_releases")
+        row = rows[0]
+        self.assertEqual(row["status"], "derived", row)
+        self.assertEqual(row["rule"], "public-disclosure.quarter-release-weighted-period-rate/1")
+        self.assertEqual(bounds(row["derived_claim"]), cumulative_rate_bounds(amounts))
+        self.assertEqual({item["publication"]["release"] for item in row["source_evidence"]}, {"2030Q1", "2030Q2"})
+        _, early = self.assess(fixture, "20.0", "H1 2030", flags=(*flag, "--as-of", "2030-07-31"))
+        self.assertEqual(early[0]["status"], "not_available")
+        self.assertEqual({item["publication"]["release"] for item in early[0]["source_evidence"]}, {"2030Q1"})
+
+        fixture = filed([q1, q2, later])
+        _, rows = self.assess(fixture, "20.0", "H1 2030", flags=flag)
+        self.assertEqual(bounds(row["derived_claim"]), bounds(rows[0]["derived_claim"]))
+        eligible = [e for e in rows[0]["source_evidence"] if e["quarter_release_status"] == "eligible"]
+        self.assertEqual(set(rows[0]["derived_claim"]["parents"]), {e["claim"]["claim_id"] for e in eligible})
+        self.assertEqual(sum(e["quarter_release_status"] == "different_release" for e in rows[0]["source_evidence"]), 2)
+        for releases, expected, detail in [
+            ([q2, later], "not_available", "different_release"),
+            ([("2030Q1", "2030-03-30", amounts[:2]), q2], "not_available", "published_before_quarter_end"),
+            ([q1, q1, q2], "ambiguous", "eligible"),
+            ([q1, ("2030Q2", "2030-07-31", [amounts[2]]),
+              ("2030Q2", "2030-08-01", [amounts[3]])], "refused", "eligible"),
+        ]:
+            _, rows = self.assess(filed(releases), "20.0", "H1 2030", flags=flag)
+            self.assertEqual(rows[0]["status"], expected, rows[0])
+            self.assertIsNone(rows[0]["derived_claim"])
+            self.assertIn(detail, {e["quarter_release_status"] for e in rows[0]["source_evidence"]})
 
     def test_all_quarters_and_cost_families_match_independent_exact_enclosures(self):
         for metric in ("AISC", "Gold cost of sales"):

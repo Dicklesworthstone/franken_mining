@@ -621,6 +621,7 @@ fn arithmetic_report(
     draft: &str,
     lint: &LintReport,
     snapshot: &HtmlClaimsReport,
+    quarterly_releases: bool,
 ) -> Result<(String, String), Refusal> {
     let mut findings = Vec::new();
     let mut markdown = String::new();
@@ -629,13 +630,20 @@ fn arithmetic_report(
         if let Some((json, text)) = arithmetic_finding(&mut targets, finding, snapshot)? {
             findings.push(json);
             markdown.push_str(&text);
-        } else if let Some((json, text)) = rate::finding(&mut targets, finding, snapshot)? {
+        } else if let Some((json, text)) =
+            rate::finding(&mut targets, finding, snapshot, quarterly_releases)?
+        {
             findings.push(json);
             markdown.push_str(&text);
         }
     }
+    let policy = if quarterly_releases {
+        ",\"cumulative_rate_sources\":\"quarter_matched_registered_releases\""
+    } else {
+        ""
+    };
     let body = format!(
-        "\"schema\":\"fmine.html_period_arithmetic.v1\",\"as_of\":{},\"draft_sha256\":{},\"claims_digest\":{},\"definitions_sha256\":{},\"registry_sha256\":{},\"selection\":\"complete unique admitted periods; no vintage selected by amount\",\"publication_basis\":\"current registered source dates; historical mapping availability unproved\",\"warning\":{},\"findings\":[{}]",
+        "\"schema\":\"fmine.html_period_arithmetic.v1\",\"as_of\":{},\"draft_sha256\":{},\"claims_digest\":{},\"definitions_sha256\":{},\"registry_sha256\":{},\"selection\":\"complete unique admitted periods; no vintage selected by amount\",\"publication_basis\":\"current registered source dates; historical mapping availability unproved\",\"warning\":{}{policy},\"findings\":[{}]",
         optional(snapshot.as_of.as_deref()),
         js(&lint.draft_digest.to_hex()),
         js(&snapshot.claims_digest.to_hex()),
@@ -666,6 +674,7 @@ pub(super) fn execute(
     issuer: &str,
     definitions: &Path,
     discover: bool,
+    quarterly_releases: bool,
     as_of: Option<&str>,
     root: &Path,
 ) -> Envelope {
@@ -699,7 +708,8 @@ pub(super) fn execute(
                 "HTML lint changed the canonical source population",
             ));
         }
-        let (arithmetic, arithmetic_markdown) = arithmetic_report(&draft, &lint, &snapshot)?;
+        let (arithmetic, arithmetic_markdown) =
+            arithmetic_report(&draft, &lint, &snapshot, quarterly_releases)?;
         let payload = format!(
             "{{\"schema\":\"fmine.lint_html_snapshot.v1\",\"issuer\":{},\"lane\":\"public\",\"read_mode\":\"verified_html_source_projection\",\"source_state_root\":null,\"as_of\":{},\"lint\":{},\"source_publication\":{},\"source_arithmetic\":{arithmetic},\"html_projection\":{}}}",
             js(issuer),

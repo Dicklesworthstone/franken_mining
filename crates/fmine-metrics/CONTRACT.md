@@ -784,6 +784,8 @@ rounding corners, reversal, stable line order, missing/duplicate lines, basis mi
 - `public_derivation::quarter_rate::derive_period` checks that two, three or four quarters
   exactly cover H1, 9M or FY. It bounds the sales-weighted rate over the quarter sales vertices
   using the printed lower and upper rates, and binds every quarterly rate and sales Claim.
+  `derive_period_from` also accepts quarter-matched release evidence certified by the source adapter.
+  Its rule ID and assumption distinguish a multi-filing derivation from the single-filing result.
 
 ## 11. Public API
 
