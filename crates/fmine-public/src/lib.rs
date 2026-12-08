@@ -10,6 +10,7 @@
 pub mod aisc;
 pub mod citation;
 pub mod consistency;
+pub mod figures;
 pub mod forecast;
 pub mod guidance;
 pub mod html;
@@ -487,6 +488,9 @@ pub struct PublicAssuranceReport {
     /// workspace has a transcription registry and the run has no `--through` bound. Report-only; not in the
     /// state root.
     pub transcriptions: Option<transcribe::TranscriptionReport>,
+    /// Reader-agreed company quotations retain full labels and their own source-bound digest.
+    /// They remain outside the identity-ledger certificate and independent human approval.
+    pub company_figures: Option<figures::CompanyFigures>,
     /// Optional retrospective recovery comparison from agreed historical PDF rows and source Claims.
     /// Its own digest binds the model and results; it is outside the M0 identity-ledger certificate.
     pub recovery: Option<recovery::RecoveryReport>,
@@ -1418,6 +1422,13 @@ impl PublicAssuranceReport {
         ));
         let _ = write!(
             o,
+            "\"company_figures\":{},",
+            self.company_figures
+                .as_ref()
+                .map_or_else(|| "null".to_string(), figures::CompanyFigures::to_json)
+        );
+        let _ = write!(
+            o,
             "\"recovery\":{},",
             self.recovery
                 .as_ref()
@@ -2289,6 +2300,7 @@ fn assess_inner(
         one_cell,
         ledger_anchor,
         transcriptions: None,
+        company_figures: None,
         recovery: None,
     }
 }
@@ -2596,6 +2608,7 @@ pub fn run_public_assurance(
         transcriptions.as_ref(),
         &report.mine_stats_claims.claims,
     )?;
+    report.company_figures = figures::assess(profile, transcriptions.as_ref())?;
     report.transcriptions = transcriptions;
     citation::validate_report(&report)?;
     Ok(report)

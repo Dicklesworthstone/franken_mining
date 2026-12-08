@@ -1314,6 +1314,60 @@ The JSON envelope and state root are the same for either presentation. A synthet
 ineligible for a public-lane gate, and a readable report does not turn the current implementation into
 a complete M0 gate pass.
 
+### Read company figures with their filed labels
+
+DESIGN (BD-330.S1): an unbounded `assure public` run now includes an optional `company_figures`
+section in JSON and **Company figures as quoted** in Markdown. It reads the existing local two-reader
+transcription registry and checks the cited registered PDF bytes. Each quotation keeps its printed
+token and qualifier, full label, filed page, source hash, publication evidence and agreeing reader role
+IDs. Repeated matching quotations become cross-citations; conflicting values, precision or labels refuse.
+
+The supported quantity keys are:
+
+| Quantity | Unit | Basis | Metal coverage | Denominator | Currency |
+|---|---|---|---|---|---|
+| `company_gold_aisc_usd_per_oz` | `USD_per_oz` | `reported_non_gaap` | `gold` | `attributable_ounces_sold` | `USD` |
+| `company_gold_sold_koz` | `koz` | `reported` | `gold` | `none` | `none` |
+| `company_gold_reserve_replacement_pct` | `percent` | `excluding_acquisitions_and_divestments` | `gold` | `depletion` | `none` |
+| `company_geo_reserve_replacement_pct` | `percent` | `excluding_acquisitions_and_divestments` | `gold_equivalent` | `depletion` | `none` |
+
+All four require `ownership_basis=attributable`. The `basis` field of each transcription contains
+semicolon-separated label fields. This invented AISC entry shows the syntax; the source document and
+its hash must already be registered, and a second reader must enter the same value and labels independently:
+
+```toml
+[[entry]]
+doc = "Example_Annual_Report.pdf"
+doc_sha256 = "<registered source SHA-256>"
+page = 4
+table = "Company metrics"
+row = "Gold all-in sustaining costs"
+col = "2030"
+token = "2117"
+quantity = "company_gold_aisc_usd_per_oz"
+unit = "USD_per_oz"
+basis = "window=2030-01-01/2030-12-31;basis=reported_non_gaap;metal_coverage=gold;denominator=attributable_ounces_sold;ownership_basis=attributable;currency=USD"
+period = "2030FY"
+reader = "reader_a"
+```
+
+The seventh label field, `period`, comes from the agreeing transcription. Windows use complete calendar
+years: one year uses a period such as `2030FY`; a multi-year window uses `2028-2030` for
+`2028-01-01/2030-12-31`. Preserve a printed qualifier with, for example, `;qualifier=close to`.
+GEO replacement also requires `;price_deck=<the named filed price basis>`; it cannot borrow another
+figure's price deck. Row labels explicitly naming produced ounces cannot support sold-ounce figures.
+
+```bash
+fmine assure public --issuer <registered-issuer> --json > assurance.json
+fmine assure public --issuer <registered-issuer> --format markdown > assurance.md
+```
+
+An absent company population leaves this section `null`; incomplete company reader agreement refuses.
+The `--through` mode continues to omit PDF transcriptions. The quotation report has its own digest and
+stays outside the identity-ledger certificate. It does not recompute a figure into an issuer's name,
+establish complete issuer coverage, or supply the independent human filed-page sign-off. Authentic
+company-source admission, HTML exhibit support and that independent review remain open BD-330 work.
+
 ### Replay saved assurance evidence
 
 Save the complete JSON envelope and use the same source selection to reproduce it later.

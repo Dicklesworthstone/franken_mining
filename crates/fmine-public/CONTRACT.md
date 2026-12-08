@@ -7,7 +7,7 @@ The public-filings assurance, five-state identity ledger, keyed public Claim ind
 - **Layer:** V
 - **Subsystem:** Portal
 - **LOC budget:** 28,500 planned / 28,500 ceiling
-- **Allowed Module Families:** `["sources", "aisc", "mine_stats", "mine_ledger", "synthetic", "live", "citation", "key", "lane", "consistency", "transcribe", "forecast", "guidance", "waterfall", "recovery", "lint", "html", "mirror", "markdown_lines"]`
+- **Allowed Module Families:** `["sources", "aisc", "mine_stats", "mine_ledger", "synthetic", "live", "citation", "key", "lane", "consistency", "transcribe", "figures", "forecast", "guidance", "waterfall", "recovery", "lint", "html", "mirror", "markdown_lines"]`
 
 ## 2. Inputs
 ### Mathematical & Domain Formulation
@@ -476,6 +476,15 @@ The public lane of M0 (`fmine assure public`).
   Printed subject labels use only the exact registered share-label mapping already used by the Claim
   adapter. The projection retains raw subjects and binds that mapping in its digest; unregistered label
   differences remain unkeyed.
+- DESIGN (BD-330.S1): `figures::assess` projects only the four declared `company_` quantity keys from
+  complete agreeing transcriptions of registered, byte-checked PDFs. It preserves exact printed tokens,
+  qualifiers, all seven label fields, GEO price-deck names and the complete filed-page/source metadata.
+  The transcription's `basis` supplies semicolon-separated `window`, `basis`, `metal_coverage`,
+  `denominator`, `ownership_basis` and `currency`; `period` remains the separate agreed field.
+  Nonpoint tokens, unknown keys, wrong units or bases, explicitly produced-ounce rows for sold metrics,
+  incomplete reader agreement and conflicting quotations refuse. Source order never selects a value.
+  Equal quotations retain every cross-citation in canonical order. The public run remains optional when
+  no company rows exist and skips this projection under `--through`, alongside PDF transcriptions.
 - `lib`:
   - `load_registered_sources` verifies every registered file;
   - `assess` builds the ledger and the state root;
@@ -528,6 +537,13 @@ The public lane of M0 (`fmine assure public`).
 - Issuer-consistency counts and histories are a report over the existing ledger and keyed projection. They
   do not alter the numerical states or the identity-ledger root. Their binomial intervals describe the
   registered corpus counts, with no calibrated forecast claim or pass threshold.
+- DESIGN (BD-330.S1): `company_figures` uses `fmine.company-figures.v1`, `evidence: quoted`, cited numeric
+  objects and a separately digested document population. Its PDF locators include a registered page
+  bound and SHA-256; the emitted-JSON citation audit checks that local document scope. JSON and Markdown
+  retain qualifiers, ownership, denomination, metal coverage and named GEO price bases. This is outside
+  the identity-ledger certificate and establishes neither authentic issuer reproduction nor independent
+  human sign-off. Source admission for the real company figures and HTML exhibits remains open; the
+  regression fixtures are invented and cannot close BD-330 or a public-lane gate.
 - The report payload carries `lane` and `gate_eligible`. The no-claim line (`NO_CLAIM`), the four INV-002 flags
   and the next actions (`PublicAssuranceReport::next_actions`) are envelope fields, which `fmine-cli` prints.
 

@@ -880,6 +880,74 @@ fn derived_sections(out: &mut String, report: &PublicAssuranceReport) {
     } else {
         out.push_str("\nPDF transcription assessment: not present in this run.\n");
     }
+    if let Some(figures) = &report.company_figures {
+        let _ = writeln!(
+            out,
+            "\n### Company figures as quoted\n\nQuotation-report digest: `{}`. {}\n",
+            figures.digest().to_hex(),
+            fmine_public::figures::LIMITATION
+        );
+        table(
+            out,
+            &[
+                "Figure / period",
+                "Quoted value / unit",
+                "Full label",
+                "Filed page / SHA-256",
+                "Filed URL / publication evidence",
+            ],
+        );
+        for figure in figures.figures() {
+            let label = &figure.label;
+            let labels = format!(
+                "window: {}; basis: {}; metal coverage: {}; denominator: {}; ownership: {}; currency: {}; price deck: {}",
+                label.window,
+                label.basis,
+                label.metal_coverage,
+                label.denominator,
+                label.ownership_basis,
+                label.currency,
+                label.price_deck.as_deref().unwrap_or("none")
+            );
+            row(
+                out,
+                &[
+                    format!("{} / {}", figure.id, label.period),
+                    format!(
+                        "{}{} {}",
+                        figure
+                            .qualifier
+                            .as_ref()
+                            .map_or_else(String::new, |s| format!("{s} ")),
+                        figure.token,
+                        figure.unit
+                    ),
+                    labels,
+                    format!(
+                        "{} / {}",
+                        figure.primary.reading.locator, figure.primary.reading.doc_sha256
+                    ),
+                    format!(
+                        "{} / {} ({})",
+                        figure.primary.document.url,
+                        figure.primary.document.published_at,
+                        figure.primary.document.published_at_basis
+                    ),
+                ],
+            );
+            for citation in &figure.cross_cites {
+                let _ = writeln!(
+                    out,
+                    "\nCross-citation: {} / `{}` / {} / {} ({}).\n",
+                    text(&citation.reading.locator.to_string()),
+                    citation.reading.doc_sha256,
+                    text(&citation.document.url),
+                    text(&citation.document.published_at),
+                    text(&citation.document.published_at_basis)
+                );
+            }
+        }
+    }
     if let Some(recovery) = &report.recovery {
         let _ = writeln!(
             out,

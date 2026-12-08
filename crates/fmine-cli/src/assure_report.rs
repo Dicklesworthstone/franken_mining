@@ -20,6 +20,7 @@ pub(super) fn consolidation_json(report: &PublicAssuranceReport) -> String {
 
 /// Render existing assessed values and packet evidence, without altering the report or its certificate.
 pub(super) fn markdown(report: &PublicAssuranceReport) -> Result<String, Refusal> {
+    fmine_public::citation::validate_report(report)?;
     let packets = packet::packets_from_report(report)?;
     let packet_markdowns: Vec<String> = packets.iter().map(|p| p.to_markdown()).collect();
     Ok(fmine_report::assure_markdown::render_markdown(

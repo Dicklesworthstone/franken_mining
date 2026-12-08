@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use fmine_io::omf::json::{self, Json};
 use fmine_io::xlsx::parse_a1_ref;
+use fmine_registry::transcriptions::Locator;
 
 use super::{CitationFinding, INSTANCE_COUNT, RULES, RULES_VERSION};
 use crate::aisc::IdentityFamily;
@@ -58,6 +59,7 @@ pub(super) fn findings(payload: &Json, path: &str) -> Vec<CitationFinding> {
     let mut audit = Audit {
         root: payload,
         sources: BTreeMap::new(),
+        documents: BTreeMap::new(),
         findings: Vec::new(),
     };
     audit.read_sources(path);
@@ -92,6 +94,8 @@ pub(super) fn child_path(path: &str, key: &str) -> String {
 struct Audit<'a> {
     root: &'a Json,
     sources: BTreeMap<&'a str, &'a str>,
+    /// Escaped document names map to their digest and declared page count.
+    documents: BTreeMap<String, (&'a str, u64)>,
     findings: Vec<CitationFinding>,
 }
 
@@ -117,6 +121,15 @@ impl<'a> Audit<'a> {
             } else if self.sources.insert(at, digest).is_some() {
                 self.flag(&format!("{path}[{i}]"), "duplicate_source", at);
             }
+            if let Some(pages) = row.get("pages") {
+                match pages.as_str().and_then(|s| s.parse::<u64>().ok()) {
+                    Some(pages) if pages > 0 => {
+                        let escaped = Locator::format_citation(at, "");
+                        self.documents.insert(escaped, (digest, pages));
+                    }
+                    _ => self.flag(&format!("{path}[{i}].pages"), "invalid_document_pages", at),
+                }
+            }
         }
     }
 
@@ -135,6 +148,15 @@ impl<'a> Audit<'a> {
                 }
                 for (key, field) in fields {
                     let next = child_path(path, key);
+                    // Company quotations carry their own checked document population and digest.
+                    // Keep that explicit source scope separate from the parent workbook ledger.
+                    if key == "company_figures"
+                        && field.get("schema").and_then(Json::as_str)
+                            == Some(crate::figures::SCHEMA)
+                    {
+                        self.findings.extend(findings(field, &next));
+                        continue;
+                    }
                     if has_value && key == "v" && matches!(field, Json::Number(_)) {
                         continue;
                     }
@@ -184,6 +206,29 @@ impl<'a> Audit<'a> {
             self.flag(path, "invalid_source_locator", at);
             return None;
         };
+        if let Some((digest, pages)) = self.documents.get(&format!("{file}:")).copied() {
+            let valid = address
+                .strip_prefix('p')
+                .and_then(|s| s.split_once(':'))
+                .and_then(|(page, rest)| Some((page.parse::<u64>().ok()?, page, rest)))
+                .is_some_and(|(page, printed, rest)| {
+                    page > 0
+                        && page <= pages
+                        && page.to_string() == printed
+                        && rest.split_once(':').is_some_and(|(table, rest)| {
+                            !table.is_empty()
+                                && rest.split_once('/').is_some_and(|(row, column)| {
+                                    !row.is_empty() && !column.is_empty()
+                                })
+                        })
+                        && !address.chars().any(char::is_control)
+                });
+            if valid {
+                return Some(digest);
+            }
+            self.flag(path, "invalid_source_locator", at);
+            return None;
+        }
         let valid = address.rsplit_once('!').is_some_and(|(sheet, cell)| {
             !sheet.is_empty()
                 && cell

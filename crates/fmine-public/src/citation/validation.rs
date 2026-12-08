@@ -455,6 +455,17 @@ pub fn report_findings(report: &PublicAssuranceReport) -> Vec<CitationFinding> {
     if (report.lane == Lane::Synthetic) != (report.issuer == crate::synthetic::SYNTHETIC_ISSUER) {
         add("$.lane".into(), "lane_issuer_mismatch", &report.issuer);
     }
+    if report
+        .company_figures
+        .as_ref()
+        .is_some_and(|figures| !figures.matches_issuer(&report.issuer))
+    {
+        add(
+            "$.company_figures.issuer".into(),
+            "company_issuer_mismatch",
+            &report.issuer,
+        );
+    }
     for (index, (at, cell)) in report.public_claims.cells.iter().enumerate() {
         let path = format!("$.public_claims.cells[{index}]");
         if at != &cell.locator {
