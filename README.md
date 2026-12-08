@@ -6572,19 +6572,14 @@ receive a compatibility projection; use the fallible API for source evidence and
 
 ## Workspace and budget
 
-The crate map has 59 crates in 7 layers, each with a LOC budget (`registries/loc_budget.toml`; ceiling 1.15× plan).
-A crate joins the workspace only with its first real slice. The first slice covers:
+The crate map has 59 plan crates plus gated `fmine-simbridge` (`60` registered crate manifests and `xtask`) in 7 layers, each with a LOC budget (`registries/loc_budget.toml`; see `xtask check-loc-includes` for external `include!()` / `#[path]` test lines). All 60 crate manifests and contracts exist in `crates/`; `fmine-cli` currently links 34 workspace crates and 2 direct crates.io dependencies (`lz4_flex =0.14.2`, `rustix =1.1.6`), and `registries/verbs.toml` registers 117 verbs (90 read-only, 27 mutating). Production binaries (`fmine`, `fmine-verify`, `fmine-mcp`, `fmine-tui`, `fmined`) run synchronously on `std` for M0–M2 auditability (`docs/adr/ADR-RUNTIME-POSTURE-01.md`), while `asupersync =0.6.2` verifies protocol determinism in `fmine-lab` / `fmine-verify` and powers `fsqlite =0.5.1` in `fmine-projection`. Key initial M0–M1 slices include:
 - the S0 substrate: `fmine-core`, `-units`, `-time`, `-crs`, `-evidence`, `-claim`, `-registry`, `-array`;
-- `fmine-runtime`, which so far holds only the host wall clock;
-- `fmine-numerics` and `fmine-calib`;
+- `fmine-runtime` (host wall clock, bounded subprocess runner, capability-scoped effects, durable obligation registry);
+- `fmine-numerics` and `fmine-calib` (including empirical and exact rational site-shrunk quarterly ratio forecast candidates);
 - `fmine-geom`, the Strata geometry kernel: exact predicates and the sparse `VdbGrid`, lifted from frankensim;
-- `fmine-optimize`, so far only `pitflow`:
-  - a certified ultimate pit by pseudoflow, which matches MineLib's published UPIT optima on the 11 instances
-    tried, up to 2.1M blocks, and which `fmine plan pit` runs on a UPIT pair;
-  - nested pit shells across revenue factors;
-  - precedence arcs from slope angles by azimuth sector and geotechnical domain;
-- the public lane: `fmine-io`, `fmine-public`, `fmine-metrics`;
-- `fmine-decide` and `fmine-cli`;
+- `fmine-optimize` (`pitflow`, pseudoflow UPIT matching MineLib's 11 instances up to 2.1M blocks, nested revenue-factor pit shells, slope-sector precedence arcs, PCPSP scheduling, and PDLP);
+- the public lane: `fmine-io`, `fmine-public` (including optional `<issuer>.enrich.toml` sidecars and bounded `--ndjson` citation streaming), `fmine-metrics`;
+- `fmine-decide`, `fmine-report`, `fmine-cli`, `fmine-mcp`, `fmine-tui`, `fmine-service`, `fmine-verify`;
 - `xtask`.
 
 The workspace runs under these rules:
@@ -6651,12 +6646,12 @@ their exports. Not a general MILP solver. Not an aggregate ESG score.
 ```text
 COMPREHENSIVE_PLAN_FOR_THE_DESIGN_OF_FRANKENMINING.md   the technical constitution
 AGENTS.md                                               the operating contract for agents
-planning/mor/MOR_CASE.md                                the evidence register (E001–E852)
+planning/mor/MOR_CASE.md                                the evidence register (E001–E876)
 planning/corpus/                                        evidence notes on the source documents (C1–C6)
 planning/research/                                      research R1–R8 and primary-source passes W1–W5
 planning/brenner/                                       hypothesis passes B1–B6
 planning/mor/audits/                                    AUDIT_1–AUDIT_5
-crates/                                                 the fmine-* workspace crates (scaffold in progress)
+crates/                                                 60 registered fmine-* workspace crates plus xtask
 fuzz/                                                   coverage-guided fuzz targets: decoders, CLI (scripts/fuzz.sh)
 registries/                                             verbs, units, CRS, calendars, refusals, lifts, budgets, topology
 docs/                                                   ADRs, delivery notes, CONTRACT template

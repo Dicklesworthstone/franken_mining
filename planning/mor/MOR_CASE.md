@@ -325,9 +325,9 @@ checked numerically. The plan's Appendix H.5b lists the corrections. New evidenc
 - **E670** Loulo-Gounkoto (80% basis): Q2 2026 914 kt processed at 3.25 g/t with 92% recovery; production 88 koz in
   Q2, 64 koz in Q1 and 152 koz in H1; royalties (US$/oz) Q1 684, Q2 585, H1 629; TCC Q2 1,897, H1 1,906; AISC Q2
   2,240, H1 2,104 (`Barrick_Q2_2026_Mine_Stats.xlsx` and `Barrick_Q1_2026_Mine_Stats.xlsx`, sheet `Minestats3`; FACT).
-- **E671** Qualified persons named in the Q2 2026 release endnote: Richard Peattie (Chief Technical Officer), Sam
-  Baldwin (VP Geology, MAIG), Joel Holliday (EVP Exploration), Jesse Clark (VP Geology, SME RM) (Q2 2026 workbook,
-  sheet `Endnote`, cell A2; FACT).
+- **E671** Qualified persons in the Q2 2026 release endnote (roles only per `DECISION-bd-uua9-qp-roles-only.md`):
+  Chief Technical Officer; VP Geology, MAIG; EVP Exploration; VP Geology, SME RM (Q2 2026 workbook, sheet
+  `Endnote`, cell A2; FACT).
 - **E672** Pueblo Viejo ownership: 60% Barrick, 40% Newmont (PV TR PDF p.15; FACT).
 
 **Corrections to the 2026-10-29 AUDIT_4/AUDIT_5 block above (append-only).**

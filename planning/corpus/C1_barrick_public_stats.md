@@ -155,9 +155,9 @@ Sayid). All quantities are at attributable share.
   Copper AISC adds sustaining capex, sustaining leases, G&A **and royalties**.
 - **#3, sustaining vs project capex (A11).**
 - **#4, cost per tonne (A14).**
-- **QPs (A2):**
-  - Q1 lists Jesse Clark, Richard Peattie and Joel Holliday.
-  - Q2 lists Richard Peattie, Sam Baldwin, Joel Holliday and Jesse Clark.
+- **QPs (A2)** (roles only per `DECISION-bd-uua9-qp-roles-only.md`; names omitted under the personal-data rule):
+  - Q1 lists three qualified persons: VP Geology (SME RM), Chief Technical Officer, and EVP Exploration.
+  - Q2 lists four qualified persons: Chief Technical Officer, VP Geology (MAIG), EVP Exploration, and VP Geology (SME RM).
   - The reserve and resource as-of date is 31 Dec 2025.
 
 ### 3.3 Row and column maps (generated from the parsed workbooks)

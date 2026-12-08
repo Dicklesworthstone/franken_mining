@@ -9,7 +9,7 @@ Verdict: **PASS** (criteria 1–8 verified against pinned `asupersync =0.6.2` re
 - **Tracked `Cargo.lock` SHA-256 (FACT):** `191c843142404587819898273eca770f0aa5274dab5e354ca771d8e2f444f451`
   - Single `asupersync =0.6.2` package ID in both native closures (`x86_64-unknown-linux-gnu`, `aarch64-apple-darwin`); absent from `wasm32-unknown-unknown` (`xtask check-int-as-001a` PASS inside `xtask check-all`).
   - `fmine-lab` links `asupersync =0.6.2` (`default-features = false`, `features = ["runtime-core", "native-runtime"]`) under `[target.'cfg(not(target_arch = "wasm32"))'.dependencies]` only; `fmine-verify` links it only under native `dev-dependencies` (production `fmine-verify` remains `std`-only).
-- **`OPEN-SUITE-1` status (FACT):** **CLOSED** (plan §27.5 / §27.7). `franken-evidence`, `franken-decision`, and `franken-kernel` `0.6.0` resolve cleanly in `Cargo.lock` and remain confined to `fmine-decide` (`L-4`), leaving S0 crates `std`-only.
+- **`OPEN-SUITE-1` status (FACT):** **CLOSED** (plan §27.5 / §27.7). `franken-evidence`, `franken-decision`, and `franken-kernel` `0.6.0` resolve cleanly in `Cargo.lock` as transitive dependencies of `asupersync =0.6.2` (`fmine-lab` / `fmine-verify` dev-dep); `fmine-decide` itself has zero external crates.io dependencies (pure workspace crates, leaving S0 crates `std`-only; corrected 2026-12-07 from earlier note that named `fmine-decide` directly).
 - **Companion admission & gate records:**
   - `docs/delivery/INT-AS-001.md` (`INT-AS-001a` closure & criterion 9: PASS)
   - `docs/delivery/INT-ATP-001.md` (`BD-110` criterion 7 ATP/QUIC/CAS/residency: PASS)

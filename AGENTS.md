@@ -132,7 +132,7 @@ After publishing `main`, fast-forward both local and remote `master` to the same
 
 - `COMPREHENSIVE_PLAN_FOR_THE_DESIGN_OF_FRANKENMINING.md` is the technical constitution. It sets architecture,
   claims, invariants, gates, milestones, crates, budgets and the 320 plan beads (§39).
-- `planning/mor/MOR_CASE.md` is the evidence register (E001–E672). Every FACT in the plan cites an E id, and the
+- `planning/mor/MOR_CASE.md` is the evidence register (E001–E876). Every FACT in the plan cites an E id, and the
   E rows cite a file, page, sheet and cell, or a URL and date.
 - `planning/corpus/C1–C6` hold the corpus evidence notes. `planning/research/R1–R8` and `W1–W5` hold the research
   and primary-source passes. `planning/brenner/B1–B6` and `planning/mor/audits/` hold the hypothesis passes and
@@ -517,7 +517,7 @@ br close <id> --reason "test:<crate>::<path>::<fn> ... commit:<sha7>"
 br sync --flush-only
 ```
 
-`.beads/issues.jsonl` mirrors the plan's §39 rows (320 beads, 533 edges, acyclic); keep titles and acceptance
+`.beads/issues.jsonl` mirrors the plan's §39 rows (originally 320 beads / 533 edges; 357 mapped §39 rows plus live follow-up beads, acyclic; check `br stats`); keep titles and acceptance
 text in step with the plan. Use Bead IDs in Agent Mail threads and commit messages. `br sync --flush-only` does
 not commit; stage and commit intentionally.
 
