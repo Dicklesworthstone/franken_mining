@@ -89,7 +89,7 @@ pub(super) fn execute(
     result.unwrap_or_else(|r| Envelope::refused("check tables", r, actions()))
 }
 
-fn document_tables(
+pub(super) fn document_tables(
     root: &Path,
     profile: &IssuerProfile,
     path: &Path,

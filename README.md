@@ -1382,6 +1382,32 @@ stays outside the identity-ledger certificate. It does not recompute a figure in
 establish complete issuer coverage, or supply the independent human filed-page sign-off. Authentic
 company-source admission, HTML exhibit support and that independent review remain open BD-330 work.
 
+### Include declared reserve and cutoff checks in assurance
+
+`assure public --definitions` now includes the complete source-checked document-table assessment in
+the main JSON and Markdown report. It uses the same explicit declarations and evaluator as `check tables`,
+including reserve filing vintages, signed roll-forwards, multi-year sums, replacement ratios and
+source-bound cutoff checks. Same-named quantities in different periods retain their own readings.
+
+```bash
+fmine assure public --issuer barrick \
+  --definitions repro/barrick/e698_roll_forwards.toml --json > assurance.json
+fmine assure replay assurance.json --issuer barrick \
+  --definitions repro/barrick/e698_roll_forwards.toml --json
+```
+
+The `declared_tables` appendix retains the standalone assessment, checked document hashes, explicit
+bases, exact results, pending readers and unavailable individual operands. Arithmetic conflicts remain
+findings; missing or altered source files and reader disagreement refuse the combined command. The
+workbook anchor and identity certificate stay unchanged. A separate appendix digest binds the table
+assessment and the entire baseline payload, including its report-only sections.
+
+Optional `--table-as-of YYYY-MM-DD` limits only the declared document tables. Every declared document
+must have a registered publication date at or before the cut; later sources are refused instead of
+dropped. It does not date-limit the workbook report or authenticate publication timestamps. Use the same
+option when replaying a saved report. Definitions cannot be combined with `--through` or `--synthetic`.
+The combined view does not enlarge the workbook certificate or establish a complete real-source M0 gate.
+
 ### Replay saved assurance evidence
 
 Save the complete JSON envelope and use the same source selection to reproduce it later.

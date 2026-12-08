@@ -162,16 +162,16 @@ pub fn check_loc_budget(root: &Path) -> Result<LocReport, Vec<String>> {
     let total_ceiling: usize = rows.iter().map(|r| r.ceiling_loc).sum();
     let total_actual: usize = rows.iter().map(|r| r.actual_loc).sum();
 
-    // The §28.3 totals include BUDGET-AMEND-030/031's comparative transcription
-    // admission and company workbook evidence scope.
-    if total_planned != 1_230_500 {
+    // The §28.3 totals include BUDGET-AMEND-030/031/032's comparative transcription,
+    // company workbook evidence and declared-table assurance composition.
+    if total_planned != 1_231_000 {
         errors.push(format!(
-            "total_planned in loc_budget.toml must equal 1,230,500 (§28.3 and registered amendments), found {total_planned}"
+            "total_planned in loc_budget.toml must equal 1,231,000 (§28.3 and registered amendments), found {total_planned}"
         ));
     }
-    if total_ceiling != 1_393_500 {
+    if total_ceiling != 1_394_000 {
         errors.push(format!(
-            "total_ceiling in loc_budget.toml must equal 1,393,500 (§28.3 and registered amendments), found {total_ceiling}"
+            "total_ceiling in loc_budget.toml must equal 1,394,000 (§28.3 and registered amendments), found {total_ceiling}"
         ));
     }
 
@@ -2552,8 +2552,8 @@ mod tests {
             .to_path_buf();
         let report = check_all(&root).expect("GATE-LAYERS-00 check-all must pass with zero errors");
         assert!(report.rows.len() >= 59);
-        assert_eq!(report.total_planned, 1_230_500);
-        assert_eq!(report.total_ceiling, 1_393_500);
+        assert_eq!(report.total_planned, 1_231_000);
+        assert_eq!(report.total_ceiling, 1_394_000);
         assert!(report.total_actual > 4_000);
     }
 
