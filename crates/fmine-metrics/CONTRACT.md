@@ -781,6 +781,10 @@ rounding corners, reversal, stable line order, missing/duplicate lines, basis mi
   unchanged. This conditional arithmetic does not
   establish accounting-definition equivalence, credit treatment, real-issuer acceptance or calibration.
 
+- `public_derivation::quarter_rate::derive_period` checks that two, three or four quarters
+  exactly cover H1, 9M or FY. It bounds the sales-weighted rate over the quarter sales vertices
+  using the printed lower and upper rates, and binds every quarterly rate and sales Claim.
+
 ## 11. Public API
 
 DESIGN (BD-061): `definitions::capital_return` exposes `TaxBasis`, `CapitalBasis`, `Annualization`,

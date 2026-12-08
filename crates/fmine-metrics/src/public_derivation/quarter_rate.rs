@@ -4,6 +4,8 @@
 //! lose that dependence. A positive denominator makes the ratio linear-fractional in each coordinate,
 //! so its extrema over the four printed rounding boxes occur at vertices.
 
+use fmine_numerics::exact_feas::Rat;
+
 use super::{
     AdditivityClass, Claim, CostRateUnit, EvidenceClass, Interval, Period, Printed, RefusalCode,
     Representation, Result, SpatialSupport, checked, refusal, validate_source,
@@ -13,6 +15,9 @@ pub const RULE: &str = "public-disclosure.sales-weighted-quarter-rate/1";
 pub const ASSUMPTION: &str = "Both cumulative rates use the same issuer-reported cost definition and matching sold-gold denominator in one filing. The quarter numerator is the difference of implied cumulative costs; credit treatment and accounting-definition equivalence are not independently established.";
 pub const COPPER_RULE: &str = "public-disclosure.copper-sales-weighted-quarter-rate/1";
 pub const COPPER_ASSUMPTION: &str = "Both cumulative rates use the same issuer-reported cost definition and matching sold-copper denominator in millions of pounds in one filing. The quarter numerator is the difference of implied cumulative costs; credit treatment and accounting-definition equivalence are not independently established. No production denominator or tonne/pound conversion is inferred.";
+
+pub const PERIOD_RULE: &str = "public-disclosure.sales-weighted-period-rate/1";
+pub const PERIOD_ASSUMPTION: &str = "Each quarter uses the same issuer cost definition and matching sold-metal denominator in one filing. The cumulative numerator is the sum of implied quarterly costs. Credit treatment and accounting-definition equivalence remain unverified.";
 
 /// The rate family fixes the sold-metal unit; the common cumulative sales scale cancels.
 #[must_use]
@@ -105,6 +110,130 @@ pub fn bounds(prior: PrintedPeriod, current: PrintedPeriod) -> Result<Interval> 
     })
 }
 
+/// Quarterly sales occur in both the numerator and denominator. For positive weights the mean
+/// increases with every rate. At fixed rate endpoints it is linear-fractional in each weight,
+/// hence its extrema occur at weight vertices (at most sixteen for a full year).
+fn period_bounds(quarters: &[PrintedPeriod]) -> Result<Interval> {
+    if !(2..=4).contains(&quarters.len()) {
+        return Err(refusal(
+            RefusalCode::BasisMismatch105,
+            "expected two to four quarters",
+        ));
+    }
+    let boxes = quarters
+        .iter()
+        .map(|q| {
+            let interval = |p: Printed| {
+                p.interval()
+                    .map_err(|e| refusal(RefusalCode::NumericalCertificateFailed207, &e))
+            };
+            let sales = interval(q.sales)?;
+            if sales.lo.signum() <= 0 {
+                return Err(refusal(
+                    RefusalCode::NonIdentifiableAttribution104,
+                    "every quarter needs a strictly positive sold-metal enclosure",
+                ));
+            }
+            Ok((interval(q.rate)?, sales))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let mut range: Option<Interval> = None;
+    for vertex in 0..(1 << boxes.len()) {
+        let (mut low, mut high, mut sales_sum) = (
+            Rat::from_integer(0),
+            Rat::from_integer(0),
+            Rat::from_integer(0),
+        );
+        for (i, (rate, sales)) in boxes.iter().enumerate() {
+            let weight = if vertex & (1 << i) == 0 {
+                sales.lo
+            } else {
+                sales.hi
+            };
+            low = checked(low.checked_add(checked(rate.lo.checked_mul(weight))?))?;
+            high = checked(high.checked_add(checked(rate.hi.checked_mul(weight))?))?;
+            sales_sum = checked(sales_sum.checked_add(weight))?;
+        }
+        let lo = checked(low.checked_div(sales_sum))?;
+        let hi = checked(high.checked_div(sales_sum))?;
+        if let Some(range) = &mut range {
+            if checked(lo.checked_cmp(range.lo))?.is_lt() {
+                range.lo = lo;
+            }
+            if checked(hi.checked_cmp(range.hi))?.is_gt() {
+                range.hi = hi;
+            }
+        } else {
+            range = Some(Interval {
+                lo,
+                hi,
+                lo_strict: false,
+                hi_strict: false,
+            });
+        }
+    }
+    range.ok_or_else(|| {
+        refusal(
+            RefusalCode::NumericalCertificateFailed207,
+            "no checked sales vertices",
+        )
+    })
+}
+
+/// The adapter binds each printed value and calendar quarter to its canonical source Claim.
+pub struct SourcePeriod<'a, T> {
+    pub period: Period,
+    pub rate: &'a Claim<T>,
+    pub sales: &'a Claim<T>,
+    pub printed: PrintedPeriod,
+}
+
+/// Reconstruct a cumulative reported cost rate from all its constituent quarters in calendar order.
+pub fn derive_period<T>(
+    family: &str,
+    target: Period,
+    quarters: &[SourcePeriod<'_, T>],
+) -> Result<Claim<Interval>> {
+    if family_unit(family).is_none()
+        || target.year == 0
+        || target.first_month != 1
+        || !matches!(target.last_month, 6 | 9 | 12)
+        || quarters.len() != usize::from(target.last_month / 3)
+    {
+        return Err(refusal(
+            RefusalCode::BasisMismatch105,
+            "period cost rate requires H1, 9M or FY with every quarter",
+        ));
+    }
+    for (q, first_month) in quarters.iter().zip([1, 4, 7, 10]) {
+        if q.period
+            != (Period {
+                year: target.year,
+                first_month,
+                last_month: first_month + 2,
+            })
+        {
+            return Err(refusal(
+                RefusalCode::BasisMismatch105,
+                "cost-rate quarters must cover the target once in calendar order",
+            ));
+        }
+    }
+    let sources = quarters
+        .iter()
+        .flat_map(|q| [q.rate, q.sales])
+        .collect::<Vec<_>>();
+    let prints = quarters.iter().map(|q| q.printed).collect::<Vec<_>>();
+    claim(
+        family,
+        target,
+        &sources,
+        || period_bounds(&prints),
+        PERIOD_RULE,
+        PERIOD_ASSUMPTION,
+    )
+}
+
 /// Four canonical source Claims in role order: prior rate, prior sales, current rate, current sales.
 /// The adapter checks that printed values, calendar support, issuer, site, ownership and filing match.
 /// This constructor retains all four parents and never upgrades their evidence or calibration state.
@@ -132,13 +261,31 @@ pub fn derive<T>(
             "sales-weighted quarter requires Q2, Q3 or Q4",
         ));
     }
+    claim(
+        family,
+        target,
+        &sources,
+        || bounds(prior, current),
+        rule(unit),
+        assumption(unit),
+    )
+}
+
+fn claim<T>(
+    family: &str,
+    target: Period,
+    sources: &[&Claim<T>],
+    calculate: impl FnOnce() -> Result<Interval>,
+    rule: &str,
+    assumption: &str,
+) -> Result<Claim<Interval>> {
     let first = sources[0];
     let mut evidence = first.evidence.meet(EvidenceClass::Derived);
     let mut epistemic = first.epistemic;
     let mut state = first.state;
     let mut confidentiality = first.confidentiality().clone();
     let (mut terms, mut parents, mut anchors) = (Vec::new(), Vec::new(), Vec::new());
-    for (index, source) in sources.into_iter().enumerate() {
+    for (index, source) in sources.iter().copied().enumerate() {
         validate_source(source, &source.metric_key, source.value_tag())?;
         let expected = if index.is_multiple_of(2) {
             AdditivityClass::IntensiveWeighted
@@ -163,7 +310,7 @@ pub fn derive<T>(
             }
         }
     }
-    let interval = bounds(prior, current)?;
+    let interval = calculate()?;
     let tag = format!(
         "{family}:{}:{}-{}:{}/{}:{}/{}:{}",
         target.year,
@@ -173,12 +320,12 @@ pub fn derive<T>(
         interval.lo.den(),
         interval.hi.num(),
         interval.hi.den(),
-        assumption(unit)
+        assumption
     );
     anchors.sort();
     anchors.dedup();
     Ok(Claim::new(
-        rule(unit),
+        rule,
         interval,
         &tag,
         Representation::Deterministic,
@@ -227,6 +374,28 @@ mod tests {
             item.sales.step = Rat::from_integer(4);
         }
         assert_eq!(bounds(scaled[0], scaled[1]).unwrap(), result);
+    }
+
+    #[test]
+    fn cumulative_rate_uses_sales_weights_and_preserves_signed_rounding_extrema() {
+        // The first rate is lower throughout its box. The minimum uses its largest sales and
+        // the other quarter's smallest sales; the maximum reverses the two sales endpoints.
+        let result = period_bounds(&[period(-10, 10), period(30, 30)]).unwrap();
+        assert_eq!(result.lo, Rat::new(37, 2).unwrap());
+        assert_eq!(result.hi, Rat::new(43, 2).unwrap());
+        let equal = period_bounds(&[period(5, 100); 4]).unwrap();
+        assert_eq!(equal.lo, Rat::new(9, 2).unwrap());
+        assert_eq!(equal.hi, Rat::new(11, 2).unwrap());
+        assert_eq!(
+            period_bounds(&[period(2, 1), period(5, 100)])
+                .unwrap_err()
+                .code,
+            "FMINE-REF-104"
+        );
+        assert_eq!(
+            period_bounds(&[period(5, 100)]).unwrap_err().code,
+            "FMINE-REF-105"
+        );
     }
 
     #[test]

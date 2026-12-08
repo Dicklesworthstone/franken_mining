@@ -1,4 +1,4 @@
-//! Conditional quarterly gold/copper cost rates from matching cumulative rates and sold quantities.
+//! Conditional quarterly and cumulative gold/copper cost rates from matched rates and sales.
 //! All operands must come from one filing; competing vintages never disappear through selection.
 
 use super::*;
@@ -22,7 +22,7 @@ fn printed(source: &HtmlClaim, rate: bool) -> Result<Printed, Refusal> {
         Refusal::new(
             RefusalCode::SourceCellUnusable208,
             format!(
-                "quarterly cost-rate arithmetic requires an unflagged exact source at {}",
+                "cost-rate arithmetic requires an unflagged exact source at {}",
                 cell.locator
             ),
         )
@@ -94,10 +94,35 @@ pub(super) fn finding(
         CostRateUnit::CopperMillionPounds => "html:copper_sales_mlb",
     };
     let periods = match target.period.kind {
-        PeriodKind::Quarter(2) => [PeriodKind::Quarter(1), PeriodKind::H1],
-        PeriodKind::Quarter(3) => [PeriodKind::H1, PeriodKind::NineMonths],
-        PeriodKind::Quarter(4) => [PeriodKind::NineMonths, PeriodKind::FullYear],
+        PeriodKind::Quarter(2) => vec![PeriodKind::Quarter(1), PeriodKind::H1],
+        PeriodKind::Quarter(3) => vec![PeriodKind::H1, PeriodKind::NineMonths],
+        PeriodKind::Quarter(4) => vec![PeriodKind::NineMonths, PeriodKind::FullYear],
+        PeriodKind::H1 => (1..=2).map(PeriodKind::Quarter).collect(),
+        PeriodKind::NineMonths => (1..=3).map(PeriodKind::Quarter).collect(),
+        PeriodKind::FullYear => (1..=4).map(PeriodKind::Quarter).collect(),
         _ => return Ok(None),
+    };
+    let quarterly = matches!(target.period.kind, PeriodKind::Quarter(_));
+    let (rule, assumption, formula, category, support, rate_role, sales_role) = if quarterly {
+        (
+            quarter_rate::rule(unit),
+            quarter_rate::assumption(unit),
+            "(current_rate*current_sales-prior_rate*prior_sales)/(current_sales-prior_sales)",
+            "html_sales_weighted_quarter_rate",
+            "quarterly",
+            "cumulative_rate",
+            "cumulative_sales",
+        )
+    } else {
+        (
+            quarter_rate::PERIOD_RULE,
+            quarter_rate::PERIOD_ASSUMPTION,
+            "sum(quarter_rate*quarter_sales)/sum(quarter_sales)",
+            "html_sales_weighted_period_rate",
+            "cumulative",
+            "quarter_rate",
+            "quarter_sales",
+        )
     };
     let is_rate = |source: &HtmlClaim| {
         source.cell.key.line.label == prototype.cell.key.line.label
@@ -127,9 +152,12 @@ pub(super) fn finding(
         )
     });
     let mut status = "not_available";
-    let mut reason =
+    let mut reason = if quarterly {
         "both cumulative periods require their own rate and matching sold-metal quantity"
-            .to_string();
+    } else {
+        "each constituent quarter requires its own rate and matching sold-metal quantity"
+    }
+    .to_string();
     let mut derived = None;
     let mut draft_interval = None;
     let mut refusal = None;
@@ -172,37 +200,46 @@ pub(super) fn finding(
         if slots.iter().any(Vec::is_empty) {
             return Ok(());
         }
-        let [pr, pq, cr, cq] = [slots[0][0], slots[1][0], slots[2][0], slots[3][0]];
-        let key = &pr.cell.key;
-        for source in [pq, cr, cq] {
-            if source.cell.key.ownership_basis != key.ownership_basis
+        let key = &slots[0][0].cell.key;
+        for source in slots.iter().map(|slot| slot[0]) {
+            if source.cell.key.ownership_basis != prototype.cell.key.ownership_basis
                 || source.cell.key.reporting_vintage != key.reporting_vintage
                 || source.cell.key.line.occurrence != key.line.occurrence
             {
                 return Err(Refusal::new(
                     RefusalCode::BasisMismatch105,
-                    "quarterly cost-rate operands must share one filing, subject perimeter and printed ownership basis",
+                    "cost-rate operands must share one filing, subject perimeter and printed ownership basis",
                 ));
             }
         }
-        let output = quarter_rate::derive(
-            family,
-            calendar(target.period),
-            [
-                &pr.cell.claim,
-                &pq.cell.claim,
-                &cr.cell.claim,
-                &cq.cell.claim,
-            ],
-            PrintedPeriod {
-                rate: printed(pr, true)?,
-                sales: printed(pq, false)?,
-            },
-            PrintedPeriod {
-                rate: printed(cr, true)?,
-                sales: printed(cq, false)?,
-            },
-        )?;
+        let inputs = slots
+            .chunks_exact(2)
+            .map(|pair| {
+                let (rate, sales) = (pair[0][0], pair[1][0]);
+                Ok(quarter_rate::SourcePeriod {
+                    period: calendar(rate.cell.key.valid_period),
+                    rate: &rate.cell.claim,
+                    sales: &sales.cell.claim,
+                    printed: PrintedPeriod {
+                        rate: printed(rate, true)?,
+                        sales: printed(sales, false)?,
+                    },
+                })
+            })
+            .collect::<Result<Vec<_>, Refusal>>()?;
+        let target = calendar(target.period);
+        let output = if quarterly {
+            let (prior, current) = (&inputs[0], &inputs[1]);
+            quarter_rate::derive(
+                family,
+                target,
+                [prior.rate, prior.sales, current.rate, current.sales],
+                prior.printed,
+                current.printed,
+            )?
+        } else {
+            quarter_rate::derive_period(family, target, &inputs)?
+        };
         status = compare(draft, output.value)?;
         reason = match status {
             "derived" => "under the stated sales-weighted identity, the exact source enclosure fits the draft precision",
@@ -223,9 +260,9 @@ pub(super) fn finding(
             Ok(format!(
                 "{{\"role\":{},\"claim\":{},\"publication\":{}}}",
                 js(if is_rate(source) {
-                    "cumulative_rate"
+                    rate_role
                 } else {
-                    "cumulative_sales"
+                    sales_role
                 }),
                 canonical_claim_json(&source.cell.claim, "html_source", source.cell.to_json())?,
                 source_date(&source.cell, snapshot)?,
@@ -252,13 +289,7 @@ pub(super) fn finding(
     };
     let derived_json = derived
         .as_ref()
-        .map(|claim| {
-            canonical_claim_json(
-                claim,
-                "html_sales_weighted_quarter_rate",
-                value_json(claim.value),
-            )
-        })
+        .map(|claim| canonical_claim_json(claim, category, value_json(claim.value)))
         .transpose()?
         .unwrap_or_else(|| "null".into());
     let refusal_json = refusal.as_ref().map_or_else(
@@ -273,24 +304,25 @@ pub(super) fn finding(
         },
     );
     let json = format!(
-        "{{\"span\":{{\"start_byte\":{},\"end_byte\":{}}},\"status\":{},\"reason\":{},\"rule\":{},\"formula\":\"(current_rate*current_sales-prior_rate*prior_sales)/(current_sales-prior_sales)\",\"assumption\":{},\"target_period\":{},\"unit\":{},\"draft_interval\":{},\"source_evidence\":[{evidence}],\"derived_claim\":{derived_json},\"refusal\":{refusal_json}}}",
+        "{{\"span\":{{\"start_byte\":{},\"end_byte\":{}}},\"status\":{},\"reason\":{},\"rule\":{},\"formula\":{},\"assumption\":{},\"target_period\":{},\"unit\":{},\"draft_interval\":{},\"source_evidence\":[{evidence}],\"derived_claim\":{derived_json},\"refusal\":{refusal_json}}}",
         finding.span.0,
         finding.span.1,
         js(status),
         js(&reason),
-        js(quarter_rate::rule(unit)),
-        js(quarter_rate::assumption(unit)),
+        js(rule),
+        js(formula),
+        js(assumption),
         js(&target.period.code()),
         js(unit.rate_unit()),
         draft_interval.map_or_else(|| "null".into(), interval_json),
     );
     let mut markdown = format!(
-        "- Bytes {}–{}: **{status}**, sales-weighted quarterly {family}, {}. {}\n  - Assumption: {}\n",
+        "- Bytes {}–{}: **{status}**, sales-weighted {support} {family}, {}. {}\n  - Assumption: {}\n",
         finding.span.0,
         finding.span.1,
         target.period.code(),
         crate::guidance::text(&reason),
-        quarter_rate::assumption(unit),
+        assumption,
     );
     if let Some(claim) = derived {
         let _ = writeln!(

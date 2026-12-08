@@ -1333,6 +1333,9 @@ The `fmine` binary and library surface (`WP-06`, `BD-111`–`BD-117`, `BD-071`).
     vertex bounds preserve the repeated sales variables and signed rates. Same-definition/sold-denominator
     assumptions accompany every result; credit treatment, accounting equivalence, issuer disclosure and
     calibration remain unestablished. Missing or competing inputs retain source evidence without a result.
+    A cumulative H1, 9M or FY rate uses all quarterly rates and their matching sales in the filing.
+    The receipt gives the exact range of `sum(rate × sales) / sum(sales)`, identifies the quarter
+    assigned to each parent Claim and compares the enclosure with the draft's printed precision.
   - `assure public --issuer <issuer> [--through YYYYQn]`: the gate-eligible run over the filings in
     `registries/sources/<issuer>.toml`, optionally only those at or before a quarter;
   - `assure public --synthetic`: the known-answer run, never gate-eligible;

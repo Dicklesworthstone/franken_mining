@@ -658,6 +658,30 @@ def rate_bounds(values):
     return min(answers), max(answers)
 
 
+def cumulative_rate_rows(n, copper=False):
+    amounts = [("-40.000", "100.000"), ("40.000", "300.000"),
+               ("40.000", "200.000"), ("40.000", "200.000")]
+    rate_unit, sales_unit = ("US$/lb sold", "Mlb") if copper else ("US$/oz sold", "koz")
+    rows = []
+    for quarter, (rate, sales) in enumerate(amounts[:n], start=1):
+        period = f"2030Q{quarter}"
+        rows.append(observation(period, rate, metric="Copper C1 cash costs" if copper else "AISC", unit=rate_unit))
+        rows.append(observation(period, sales, metric="Copper sales" if copper else "Gold sales", unit=sales_unit))
+    return rows
+
+
+def cumulative_rate_bounds(rows):
+    # Enumerate both endpoints of every printed rate and every weight independently.
+    boxes = []
+    for row in rows:
+        token = row["value"]
+        radius = Fraction(1, 2 * 10 ** len(token.partition(".")[2]))
+        boxes.append((Fraction(token) - radius, Fraction(token) + radius))
+    values = [sum(rate * sales for rate, sales in zip(vertex[::2], vertex[1::2])) / sum(vertex[1::2])
+              for vertex in product(*boxes)]
+    return min(values), max(values)
+
+
 class HtmlQuarterRate(unittest.TestCase):
     binary = None
 
@@ -672,6 +696,42 @@ class HtmlQuarterRate(unittest.TestCase):
         draft = f"Site A {target} 100% basis {metric} per {denominator} sold is US${value}/{unit}.\n"
         payload = success(fixture.lint(draft, (("--discover",) if discover else ()) + flags))
         return payload, payload["source_arithmetic"]["findings"]
+
+    def test_cumulative_rates_use_every_quarter_and_its_own_sold_quantity(self):
+        for copper in (False, True):
+            metric = "C1" if copper else "AISC"
+            for n, target, amount in ((2, "H1 2030", "20.0"), (3, "9M 2030", "26.7"), (4, "FY2030", "30.0")):
+                observations = cumulative_rate_rows(n, copper)
+                fixture = self.fixture(observations)
+                payload, rows = self.assess(fixture, amount, target, metric, copper=copper)
+                self.assertEqual(len(rows), 1, payload)
+                row = rows[0]
+                self.assertEqual(row["status"], "derived", row)
+                self.assertEqual(row["rule"], "public-disclosure.sales-weighted-period-rate/1")
+                self.assertEqual(bounds(row["derived_claim"]), cumulative_rate_bounds(observations))
+                self.assertEqual(len(row["derived_claim"]["parents"]), 2*n)
+                self.assertEqual(set(row["derived_claim"]["parents"]), {e["claim"]["claim_id"] for e in row["source_evidence"]})
+                self.assertEqual([e["role"] for e in row["source_evidence"]], ["quarter_rate", "quarter_sales"]*n)
+                self.assertTrue(all(e["publication"]["file"] == "Rates0.html" for e in row["source_evidence"]))
+                _, wrong = self.assess(fixture, "80.0", target, metric, copper=copper)
+                self.assertEqual(wrong[0]["status"], "contradicted")
+
+    def test_cumulative_cost_missing_quarter_sales_ambiguity_and_direct_precedence(self):
+        observations = cumulative_rate_rows(2)
+        _, rows = self.assess(self.fixture(observations[:-1]), "20.0", "H1 2030")
+        self.assertEqual(rows[0]["status"], "not_available")
+        self.assertIsNone(rows[0]["derived_claim"])
+        _, rows = self.assess(self.fixture(observations, copies=2), "20.0", "H1 2030")
+        self.assertEqual(rows[0]["status"], "ambiguous")
+        self.assertEqual(len(rows[0]["source_evidence"]), 8)
+        changed = [dict(row) for row in observations]
+        changed[-1]["value"] = "0.000"
+        _, rows = self.assess(self.fixture(changed), "20.0", "H1 2030")
+        self.assertEqual(rows[0]["refusal"]["code"], "FMINE-REF-104")
+        observations.append(observation("2030H1", "45.00", metric="AISC", unit="US$/oz sold"))
+        payload, rows = self.assess(self.fixture(observations), "20.0", "H1 2030")
+        self.assertEqual(findings(payload)[0]["verdict"], "value_mismatch")
+        self.assertEqual(rows, [])
 
     def test_all_quarters_and_cost_families_match_independent_exact_enclosures(self):
         for metric in ("AISC", "Gold cost of sales"):
