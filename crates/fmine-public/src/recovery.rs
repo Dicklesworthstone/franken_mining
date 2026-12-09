@@ -840,9 +840,9 @@ fn estimate_json(e: Estimate, rule: &str, inputs: &[String]) -> String {
 fn sqrt_json(s: SquareRoot, rule: &str, inputs: &[String]) -> String {
     format!(
         "{{\"approx\":{},\"lo\":{},\"hi\":{},\"interpretation\":\"numerical square-root enclosure only\"}}",
-        derived(&s.approx.to_string(), rule, inputs),
-        derived(&s.enclosure[0].to_string(), rule, inputs),
-        derived(&s.enclosure[1].to_string(), rule, inputs)
+        derived(&s.approx.value().to_string(), rule, inputs),
+        derived(&s.enclosure[0].value().to_string(), rule, inputs),
+        derived(&s.enclosure[1].value().to_string(), rule, inputs)
     )
 }
 

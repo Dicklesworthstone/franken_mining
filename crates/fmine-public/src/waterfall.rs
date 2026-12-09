@@ -178,11 +178,11 @@ impl WaterfallReport {
                     }
                     BarPoint::Approx(v) => {
                         enc.put_u8(1);
-                        enc.put_u64(v.to_bits());
+                        enc.put_u64(v.value().to_bits());
                     }
                 }
                 for bound in b.enclosure {
-                    enc.put_u64(bound.to_bits());
+                    enc.put_u64(bound.value().to_bits());
                 }
                 enc.put_u8(u8::from(b.sign_not_determined));
                 encode_strings(&mut enc, &b.inputs);
@@ -191,7 +191,7 @@ impl WaterfallReport {
                 closure_residual, ..
             } = bridge
             {
-                enc.put_u64(closure_residual.to_bits());
+                enc.put_u64(closure_residual.value().to_bits());
             }
         }
         blake3_hash(&enc.finish())
@@ -300,12 +300,12 @@ fn bar_json(b: &Bar, metric: WaterfallMetric) -> String {
         "{{\"id\":{},\"v\":{},\"point_kind\":\"midpoint\",\"exact\":{exact},\"rule\":{},\
          \"rules_version\":{},\"in\":[{}],\"interval\":[{},{}],\"sign_not_determined\":{}}}",
         js(&b.id),
-        b.point.as_f64(),
+        b.point.as_qty().value(),
         js(b.rule),
         js(metric.rules_version()),
         strings(&b.inputs),
-        b.enclosure[0],
-        b.enclosure[1],
+        b.enclosure[0].value(),
+        b.enclosure[1].value(),
         b.sign_not_determined
     )
 }
@@ -398,7 +398,7 @@ fn pair_json(p: &PairOutcome, metric: WaterfallMetric) -> String {
             let residual = match bridge {
                 Bridge::Lmdi {
                     closure_residual, ..
-                } => *closure_residual,
+                } => closure_residual.value(),
                 Bridge::AdditiveFallback { .. } => 0.0,
             };
             let closure_inputs = bridge
