@@ -31,7 +31,7 @@ use fmine_materials::cards::{CorrelationKind, LinearCorrelationCard, ValidityBox
 use fmine_materials::corpus::{MaterialClass, MaterialEntry, MaterialParam, seal_corpus};
 use fmine_registry::toml_subset::TomlDoc;
 use fmine_time::{Anchor, QuadTemporalStamp, RecordTime, TimeEvidence, ValidTime};
-use fmine_units::ExactQty;
+use fmine_units::{ExactQty, Grade, Qty};
 
 use crate::geotech::{
     SliceInput, default_next_actions, evidence_class_str, fmt_f64, invalid_input, load_worksheet,
@@ -589,8 +589,8 @@ pub(super) fn execute_estimate(input: &SliceInput, root: &Path) -> Envelope {
                     block_id: bid.clone(),
                     support,
                     grid_frame: grid_frame.clone(),
-                    dry_tonnes: *t,
-                    grade_gpt: *g,
+                    dry_tonnes: Qty::new(*t),
+                    grade_gpt: Grade::from_g_per_t(*g),
                 })
                 .collect()
         })
@@ -601,7 +601,11 @@ pub(super) fn execute_estimate(input: &SliceInput, root: &Path) -> Envelope {
         expected_grid_frame: grid_frame,
         staleness: BeliefStaleness::Fresh,
         realizations,
-        cutoffs_gpt: ei.cutoffs_gpt,
+        cutoffs_gpt: ei
+            .cutoffs_gpt
+            .into_iter()
+            .map(Grade::from_g_per_t)
+            .collect(),
         calibrated: false,
     };
     let direct_tg = match build_tonnage_grade_certificate(&tg_input) {
@@ -648,14 +652,14 @@ pub(super) fn execute_estimate(input: &SliceInput, root: &Path) -> Envelope {
         .map(|row| {
             format!(
                 "{{\"cutoff_gpt\":{},\"tonnes_p10\":{},\"tonnes_p50\":{},\"tonnes_p90\":{},\"tonnes_mean\":{},\"metal_oz_p50\":{},\"metal_oz_mean\":{},\"derived_grade_gpt\":{}}}",
-                fmt_f64(row.cutoff_gpt),
-                fmt_f64(row.tonnes_p10),
-                fmt_f64(row.tonnes_p50),
-                fmt_f64(row.tonnes_p90),
-                fmt_f64(row.tonnes_mean),
-                fmt_f64(row.metal_oz_p50),
-                fmt_f64(row.metal_oz_mean),
-                fmt_f64(row.derived_grade_gpt),
+                fmt_f64(row.cutoff_gpt.g_per_t()),
+                fmt_f64(row.tonnes_p10.value()),
+                fmt_f64(row.tonnes_p50.value()),
+                fmt_f64(row.tonnes_p90.value()),
+                fmt_f64(row.tonnes_mean.value()),
+                fmt_f64(row.metal_oz_p50.value()),
+                fmt_f64(row.metal_oz_mean.value()),
+                fmt_f64(row.derived_grade_gpt.g_per_t()),
             )
         })
         .collect::<Vec<_>>()

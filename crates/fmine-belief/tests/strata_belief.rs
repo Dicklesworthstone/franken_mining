@@ -25,6 +25,7 @@ use fmine_claim::SpatialSupport;
 use fmine_core::hash::blake3_hash;
 use fmine_evidence::RefusalCode;
 use fmine_time::{Anchor, QuadTemporalStamp, RecordTime, TimeEvidence, ValidTime};
+use fmine_units::{Grade, Qty};
 
 #[test]
 fn belief_spec_identity_binds_attribute_aggregation_and_censoring_rules() {
@@ -170,28 +171,31 @@ fn test_g_strata_1_8_9_10_and_inv_016_as_of_decision_guards() {
     // G-STRATA-8: uniform weights -> ESS = N (healthy); collapsed weights -> HyperDegenerate.
     let ess_ok = evaluate_particle_ess(&ParticleEssInput {
         domain_id: "DOM-BRECCIA-01".to_string(),
-        unnormalized_weights: vec![1.0; 10],
-        min_ess_fraction: 0.30,
+        unnormalized_weights: vec![Qty::new(1.0); 10],
+        min_ess_fraction: Qty::new(0.30),
     })
     .expect("ESS healthy");
-    assert!((ess_ok.ess - 10.0).abs() < 1e-12);
+    assert!((ess_ok.ess.value() - 10.0).abs() < 1e-12);
     assert!(!ess_ok.hyper_degenerate);
 
     let ess_bad = evaluate_particle_ess(&ParticleEssInput {
         domain_id: "DOM-BRECCIA-01".to_string(),
-        unnormalized_weights: vec![100.0, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1],
-        min_ess_fraction: 0.30,
+        unnormalized_weights: [100.0, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1]
+            .into_iter()
+            .map(Qty::new)
+            .collect(),
+        min_ess_fraction: Qty::new(0.30),
     })
     .expect("ESS degenerate");
-    assert!(ess_bad.ess < 1.1);
+    assert!(ess_bad.ess.value() < 1.1);
     assert!(ess_bad.hyper_degenerate);
 
     // G-STRATA-9: intercept contradiction flags volume Conflicted.
     let conf = evaluate_intercept_conflict(&InterceptConflictInput {
         volume_id: "VOL-HW-02".to_string(),
         hole_id: "DDH-204".to_string(),
-        predicted_contact_signed_distance_m: 14.5,
-        tolerance_m: 5.0,
+        predicted_contact_signed_distance_m: Qty::new(14.5),
+        tolerance_m: Qty::new(5.0),
     })
     .expect("conflict check");
     assert!(conf.volume_conflicted);
@@ -203,93 +207,93 @@ fn test_implicit_cubic_rbf_exact_contact_and_csg_design_envelopes() {
     // Exact planar contact oracle: f(x, y, z) = z - 100.0 (zero at z=100, positive above).
     let pts = vec![
         RbfControlPoint {
-            x_m: 0.0,
-            y_m: 0.0,
-            z_m: 100.0,
-            signed_value: 0.0,
+            x_m: Qty::new(0.0),
+            y_m: Qty::new(0.0),
+            z_m: Qty::new(100.0),
+            signed_value: Qty::new(0.0),
         },
         RbfControlPoint {
-            x_m: 50.0,
-            y_m: 0.0,
-            z_m: 100.0,
-            signed_value: 0.0,
+            x_m: Qty::new(50.0),
+            y_m: Qty::new(0.0),
+            z_m: Qty::new(100.0),
+            signed_value: Qty::new(0.0),
         },
         RbfControlPoint {
-            x_m: 0.0,
-            y_m: 50.0,
-            z_m: 100.0,
-            signed_value: 0.0,
+            x_m: Qty::new(0.0),
+            y_m: Qty::new(50.0),
+            z_m: Qty::new(100.0),
+            signed_value: Qty::new(0.0),
         },
         RbfControlPoint {
-            x_m: 50.0,
-            y_m: 50.0,
-            z_m: 100.0,
-            signed_value: 0.0,
+            x_m: Qty::new(50.0),
+            y_m: Qty::new(50.0),
+            z_m: Qty::new(100.0),
+            signed_value: Qty::new(0.0),
         },
         RbfControlPoint {
-            x_m: 25.0,
-            y_m: 25.0,
-            z_m: 120.0,
-            signed_value: 20.0,
+            x_m: Qty::new(25.0),
+            y_m: Qty::new(25.0),
+            z_m: Qty::new(120.0),
+            signed_value: Qty::new(20.0),
         },
         RbfControlPoint {
-            x_m: 25.0,
-            y_m: 25.0,
-            z_m: 80.0,
-            signed_value: -20.0,
+            x_m: Qty::new(25.0),
+            y_m: Qty::new(25.0),
+            z_m: Qty::new(80.0),
+            signed_value: Qty::new(-20.0),
         },
     ];
     let model = fit_implicit_rbf(&ImplicitRbfInput {
         surface_id: "CONTACT-FAULT-PLANE".to_string(),
         control_points: pts,
-        smoothing_lambda: 0.0,
+        smoothing_lambda: Qty::new(0.0),
     })
     .expect("RBF fits exactly");
-    assert!(model.max_control_residual < 1e-9);
+    assert!(model.max_control_residual.value() < 1e-9);
 
     let q_above = evaluate_implicit_rbf(
         &model,
         &ImplicitQueryPoint {
-            x_m: 20.0,
-            y_m: 30.0,
-            z_m: 115.0,
-            soft_contact_bandwidth_m: 5.0,
+            x_m: Qty::new(20.0),
+            y_m: Qty::new(30.0),
+            z_m: Qty::new(115.0),
+            soft_contact_bandwidth_m: Qty::new(5.0),
         },
     )
     .expect("eval above");
-    assert!((q_above.signed_distance_m - 15.0).abs() < 1e-8);
+    assert!((q_above.signed_distance_m.value() - 15.0).abs() < 1e-8);
     assert!(q_above.inside_domain);
-    assert!(q_above.soft_blend_weight > 0.95);
+    assert!(q_above.soft_blend_weight.value() > 0.95);
 
     let q_on = evaluate_implicit_rbf(
         &model,
         &ImplicitQueryPoint {
-            x_m: 25.0,
-            y_m: 25.0,
-            z_m: 100.0,
-            soft_contact_bandwidth_m: 5.0,
+            x_m: Qty::new(25.0),
+            y_m: Qty::new(25.0),
+            z_m: Qty::new(100.0),
+            soft_contact_bandwidth_m: Qty::new(5.0),
         },
     )
     .expect("eval on contact");
-    assert!(q_on.signed_distance_m.abs() < 1e-8);
-    assert!((q_on.soft_blend_weight - 0.5).abs() < 1e-8);
+    assert!(q_on.signed_distance_m.value().abs() < 1e-8);
+    assert!((q_on.soft_blend_weight.value() - 0.5).abs() < 1e-8);
 
     // CSG design envelopes: SmoothUnion strictly <= HardUnion near boundary.
     let hard = evaluate_csg_envelope(&CsgEnvelopeInput {
         op: CsgOp::HardUnion,
-        sdf_a_m: 1.0,
-        sdf_b_m: 1.5,
-        smooth_radius_m: 4.0,
+        sdf_a_m: Qty::new(1.0),
+        sdf_b_m: Qty::new(1.5),
+        smooth_radius_m: Qty::new(4.0),
     })
     .expect("hard union");
     let smooth = evaluate_csg_envelope(&CsgEnvelopeInput {
         op: CsgOp::SmoothUnion,
-        sdf_a_m: 1.0,
-        sdf_b_m: 1.5,
-        smooth_radius_m: 4.0,
+        sdf_a_m: Qty::new(1.0),
+        sdf_b_m: Qty::new(1.5),
+        smooth_radius_m: Qty::new(4.0),
     })
     .expect("smooth union");
-    assert!(smooth.combined_sdf_m < hard.combined_sdf_m);
+    assert!(smooth.combined_sdf_m.value() < hard.combined_sdf_m.value());
 }
 
 #[test]
@@ -298,15 +302,15 @@ fn test_g_strata_4_5_11_physical_regularization_and_tonnage_grade_certificate() 
     let cells = vec![
         // Dense massive sulphide sub-cell (rho = 4.2 t/m^3, 10 g/t)
         SubCellSample {
-            volume_m3: 100.0,
-            dry_density_t_per_m3: 4.2,
-            grade_gpt: 10.0,
+            volume_m3: Qty::new(100.0),
+            dry_density_t_per_m3: Qty::new(4.2),
+            grade_gpt: Grade::from_g_per_t(10.0),
         },
         // Light oxide host rock sub-cell (rho = 2.1 t/m^3, 1 g/t)
         SubCellSample {
-            volume_m3: 100.0,
-            dry_density_t_per_m3: 2.1,
-            grade_gpt: 1.0,
+            volume_m3: Qty::new(100.0),
+            dry_density_t_per_m3: Qty::new(2.1),
+            grade_gpt: Grade::from_g_per_t(1.0),
         },
     ];
     let err_ns = regularize_physical_block(&RegularizeBlockInput {
@@ -324,9 +328,9 @@ fn test_g_strata_4_5_11_physical_regularization_and_tonnage_grade_certificate() 
         sub_cells: cells,
     })
     .expect("physical regularization valid");
-    assert!((reg.total_dry_mass_t - 630.0).abs() < 1e-12);
-    assert!((reg.density_weighted_grade_gpt - 7.0).abs() < 1e-12);
-    assert!((reg.naive_unweighted_grade_gpt - 5.5).abs() < 1e-12);
+    assert!((reg.total_dry_mass_t.value() - 630.0).abs() < 1e-12);
+    assert!((reg.density_weighted_grade_gpt.g_per_t() - 7.0).abs() < 1e-12);
+    assert!((reg.naive_unweighted_grade_gpt.g_per_t() - 5.5).abs() < 1e-12);
     assert!(reg.conservation.within_1e9_tolerance);
 
     // 2. G-STRATA-5 brick regeneration integrity audit.
@@ -366,15 +370,15 @@ fn test_g_strata_4_5_11_physical_regularization_and_tonnage_grade_certificate() 
                     block_id: "B1".to_string(),
                     support: smu,
                     grid_frame: frame.clone(),
-                    dry_tonnes: 1_000.0,
-                    grade_gpt: 4.0,
+                    dry_tonnes: Qty::new(1_000.0),
+                    grade_gpt: Grade::from_g_per_t(4.0),
                 },
                 RealizationBlockSample {
                     block_id: "B2".to_string(),
                     support: smu,
                     grid_frame: frame.clone(),
-                    dry_tonnes: 3_000.0,
-                    grade_gpt: 2.0,
+                    dry_tonnes: Qty::new(3_000.0),
+                    grade_gpt: Grade::from_g_per_t(2.0),
                 },
             ],
             vec![
@@ -382,51 +386,51 @@ fn test_g_strata_4_5_11_physical_regularization_and_tonnage_grade_certificate() 
                     block_id: "B1".to_string(),
                     support: smu,
                     grid_frame: frame.clone(),
-                    dry_tonnes: 1_000.0,
-                    grade_gpt: 4.4,
+                    dry_tonnes: Qty::new(1_000.0),
+                    grade_gpt: Grade::from_g_per_t(4.4),
                 },
                 RealizationBlockSample {
                     block_id: "B2".to_string(),
                     support: smu,
                     grid_frame: frame,
-                    dry_tonnes: 3_000.0,
-                    grade_gpt: 2.2,
+                    dry_tonnes: Qty::new(3_000.0),
+                    grade_gpt: Grade::from_g_per_t(2.2),
                 },
             ],
         ],
-        cutoffs_gpt: vec![1.0, 3.0],
+        cutoffs_gpt: vec![Grade::from_g_per_t(1.0), Grade::from_g_per_t(3.0)],
         calibrated: false,
     })
     .expect("certificate valid");
     assert_eq!(cert.rows.len(), 2);
     // At 1.0 g/t cutoff, all 4,000 t included; derived grade = (4000*1 + 6000 + 4400 + 6600)/8000 = 2.625 g/t!
-    assert!((cert.rows[0].derived_grade_gpt - 2.625).abs() < 1e-12);
+    assert!((cert.rows[0].derived_grade_gpt.g_per_t() - 2.625).abs() < 1e-12);
     assert!(!cert.reserve_disclosure_claim);
 
     let pack = build_classification_support_pack(&ClassificationSupportInput {
         domain_id: "DOM-BRECCIA-01".to_string(),
-        max_range_multiple: 1.5,
+        max_range_multiple: Qty::new(1.5),
         blocks: vec![
             ClassificationBlockMetric {
                 block_id: "IN-1".to_string(),
-                kriging_efficiency: 0.72,
-                slope_of_regression: 0.88,
-                drill_spacing_over_range: 0.45,
-                nearest_sample_over_range: 0.60,
+                kriging_efficiency: Qty::new(0.72),
+                slope_of_regression: Qty::new(0.88),
+                drill_spacing_over_range: Qty::new(0.45),
+                nearest_sample_over_range: Qty::new(0.60),
             },
             ClassificationBlockMetric {
                 block_id: "EXTRAP-1".to_string(),
-                kriging_efficiency: 0.05,
-                slope_of_regression: 0.20,
-                drill_spacing_over_range: 2.40,
-                nearest_sample_over_range: 2.10, // > 1.5 -> Extrapolated & excluded!
+                kriging_efficiency: Qty::new(0.05),
+                slope_of_regression: Qty::new(0.20),
+                drill_spacing_over_range: Qty::new(2.40),
+                nearest_sample_over_range: Qty::new(2.10), // > 1.5 -> Extrapolated & excluded!
             },
         ],
     })
     .expect("pack valid");
     assert_eq!(pack.included_blocks, 1);
     assert_eq!(pack.extrapolated_block_ids, vec!["EXTRAP-1".to_string()]);
-    assert!((pack.mean_kriging_efficiency_included.unwrap() - 0.72).abs() < 1e-12);
+    assert!((pack.mean_kriging_efficiency_included.unwrap().value() - 0.72).abs() < 1e-12);
     assert!(!pack.assigns_resource_class);
     assert!(!pack.reserve_disclosure_claim);
 }

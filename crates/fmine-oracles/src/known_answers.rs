@@ -22,6 +22,7 @@ use fmine_plan::refractory::{
     evaluate_roaster_curvature_correction,
 };
 use fmine_plan::routes::{PuebloViejoCostInput, SulfurBasis, evaluate_pueblo_viejo_float_pox_cost};
+use fmine_units::{Grade, Qty};
 
 /// Plan §33.1 four-claim taxonomy (never conflated!).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -235,14 +236,14 @@ pub fn run_known_answer_suite() -> Result<OracleSuiteReport, Refusal> {
         space: TransformSpace::PhysicalSpace,
         sub_cells: vec![
             SubCellSample {
-                volume_m3: 100.0,
-                dry_density_t_per_m3: 4.2,
-                grade_gpt: 10.0,
+                volume_m3: Qty::new(100.0),
+                dry_density_t_per_m3: Qty::new(4.2),
+                grade_gpt: Grade::from_g_per_t(10.0),
             },
             SubCellSample {
-                volume_m3: 100.0,
-                dry_density_t_per_m3: 2.1,
-                grade_gpt: 1.0,
+                volume_m3: Qty::new(100.0),
+                dry_density_t_per_m3: Qty::new(2.1),
+                grade_gpt: Grade::from_g_per_t(1.0),
             },
         ],
     })?;
@@ -252,7 +253,7 @@ pub fn run_known_answer_suite() -> Result<OracleSuiteReport, Refusal> {
         OracleClaimKind::KnownAnswers,
         "Plan §13.4, G-STRATA-11",
         7.0,
-        reg.density_weighted_grade_gpt,
+        reg.density_weighted_grade_gpt.g_per_t(),
         1e-12,
     );
 
@@ -261,45 +262,45 @@ pub fn run_known_answer_suite() -> Result<OracleSuiteReport, Refusal> {
         surface_id: "ORAC-PLANE".to_string(),
         control_points: vec![
             RbfControlPoint {
-                x_m: 0.0,
-                y_m: 0.0,
-                z_m: 50.0,
-                signed_value: 0.0,
+                x_m: Qty::new(0.0),
+                y_m: Qty::new(0.0),
+                z_m: Qty::new(50.0),
+                signed_value: Qty::new(0.0),
             },
             RbfControlPoint {
-                x_m: 10.0,
-                y_m: 0.0,
-                z_m: 50.0,
-                signed_value: 0.0,
+                x_m: Qty::new(10.0),
+                y_m: Qty::new(0.0),
+                z_m: Qty::new(50.0),
+                signed_value: Qty::new(0.0),
             },
             RbfControlPoint {
-                x_m: 0.0,
-                y_m: 10.0,
-                z_m: 50.0,
-                signed_value: 0.0,
+                x_m: Qty::new(0.0),
+                y_m: Qty::new(10.0),
+                z_m: Qty::new(50.0),
+                signed_value: Qty::new(0.0),
             },
             RbfControlPoint {
-                x_m: 5.0,
-                y_m: 5.0,
-                z_m: 60.0,
-                signed_value: 10.0,
+                x_m: Qty::new(5.0),
+                y_m: Qty::new(5.0),
+                z_m: Qty::new(60.0),
+                signed_value: Qty::new(10.0),
             },
             RbfControlPoint {
-                x_m: 5.0,
-                y_m: 5.0,
-                z_m: 40.0,
-                signed_value: -10.0,
+                x_m: Qty::new(5.0),
+                y_m: Qty::new(5.0),
+                z_m: Qty::new(40.0),
+                signed_value: Qty::new(-10.0),
             },
         ],
-        smoothing_lambda: 0.0,
+        smoothing_lambda: Qty::new(0.0),
     })?;
     let rbf_q = evaluate_implicit_rbf(
         &rbf,
         &ImplicitQueryPoint {
-            x_m: 3.0,
-            y_m: 7.0,
-            z_m: 58.0,
-            soft_contact_bandwidth_m: 2.0,
+            x_m: Qty::new(3.0),
+            y_m: Qty::new(7.0),
+            z_m: Qty::new(58.0),
+            soft_contact_bandwidth_m: Qty::new(2.0),
         },
     )?;
     push_check(
@@ -308,7 +309,7 @@ pub fn run_known_answer_suite() -> Result<OracleSuiteReport, Refusal> {
         OracleClaimKind::KnownAnswers,
         "Plan §13.3, §13.9 fm-implicit",
         8.0,
-        rbf_q.signed_distance_m,
+        rbf_q.signed_distance_m.value(),
         1e-9,
     );
 

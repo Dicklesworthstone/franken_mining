@@ -13,6 +13,7 @@ use fmine_plan::cutoff::{
     solve_fixed_point_cutoff,
 };
 use fmine_plan::stochastic::{CandidateLomPlan, StochasticLomInput, evaluate_stochastic_lom};
+use fmine_units::Qty;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MetamorphicCheckRow {
@@ -204,23 +205,23 @@ pub fn run_metamorphic_suite() -> Result<MetamorphicSuiteReport, Refusal> {
     });
 
     // 3. Particle ESS is invariant under positive weight rescaling w -> 7.5 * w (G-STRATA-8).
-    let w_base = vec![1.0, 2.5, 0.7, 4.2, 1.8];
-    let w_scaled: Vec<f64> = w_base.iter().map(|&w| w * 7.5).collect();
+    let w_base = [1.0, 2.5, 0.7, 4.2, 1.8];
+    let w_scaled: Vec<_> = w_base.iter().map(|&w| Qty::new(w * 7.5)).collect();
     let e1 = evaluate_particle_ess(&ParticleEssInput {
         domain_id: "D1".to_string(),
-        unnormalized_weights: w_base,
-        min_ess_fraction: 0.30,
+        unnormalized_weights: w_base.into_iter().map(Qty::new).collect(),
+        min_ess_fraction: Qty::new(0.30),
     })?;
     let e2 = evaluate_particle_ess(&ParticleEssInput {
         domain_id: "D1".to_string(),
         unnormalized_weights: w_scaled,
-        min_ess_fraction: 0.30,
+        min_ess_fraction: Qty::new(0.30),
     })?;
-    let ess_ok = (e1.ess - e2.ess).abs() < 1e-12;
+    let ess_ok = (e1.ess.value() - e2.ess.value()).abs() < 1e-12;
     rows.push(MetamorphicCheckRow {
         relation_id: "META-STRATA-ESS-SCALE-INVARIANCE".to_string(),
         passed: ess_ok,
-        detail: format!("delta_ess={:.3e}", (e1.ess - e2.ess).abs()),
+        detail: format!("delta_ess={:.3e}", (e1.ess.value() - e2.ess.value()).abs()),
     });
 
     // 4. Swebrec CDF is strictly monotone non-decreasing across sieve sizes (fmine-blast).

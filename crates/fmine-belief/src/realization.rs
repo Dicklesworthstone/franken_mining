@@ -6,6 +6,11 @@
 use fmine_core::codec::Encoder;
 use fmine_core::hash::blake3_hash;
 use fmine_evidence::{Refusal, RefusalCode};
+use fmine_units::{Contained, Dry, Grade, Mass, Neutral, Qty, Volume};
+
+/// Zero-sized phantom dimension marker for dry bulk density (`t / m^3`, `L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DryDensity;
 
 fn domain_err(msg: impl Into<String>) -> Refusal {
     Refusal::new(RefusalCode::OutsidePhysicalDomain109, msg.into())
@@ -25,9 +30,9 @@ pub enum TransformSpace {
 /// Fine-support sub-cell sample `(volume, dry density, metal grade)`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SubCellSample {
-    pub volume_m3: f64,
-    pub dry_density_t_per_m3: f64,
-    pub grade_gpt: f64,
+    pub volume_m3: Qty<Volume>,
+    pub dry_density_t_per_m3: Qty<DryDensity>,
+    pub grade_gpt: Grade<Contained>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -40,26 +45,26 @@ pub struct RegularizeBlockInput {
 /// Extensive conservation witness (`G-STRATA-4`, `PO-STRATA-3`, `INV-005`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ConservationWitness {
-    pub sum_subcell_mass_t: f64,
-    pub block_mass_t: f64,
-    pub sum_subcell_metal_g: f64,
-    pub block_metal_g: f64,
-    pub max_relative_residual: f64,
+    pub sum_subcell_mass_t: Qty<Mass, Dry>,
+    pub block_mass_t: Qty<Mass, Dry>,
+    pub sum_subcell_metal_g: Qty<Mass, Dry, Contained>,
+    pub block_metal_g: Qty<Mass, Dry, Contained>,
+    pub max_relative_residual: Qty<Neutral>,
     pub within_1e9_tolerance: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct RegularizedBlockReport {
     pub block_id: String,
-    pub total_volume_m3: f64,
-    pub total_dry_mass_t: f64,
-    pub total_metal_grams: f64,
+    pub total_volume_m3: Qty<Volume>,
+    pub total_dry_mass_t: Qty<Mass, Dry>,
+    pub total_metal_grams: Qty<Mass, Dry, Contained>,
     /// Exact volume-weighted dry bulk density `M_V / V` (t/m^3).
-    pub regularized_density_t_per_m3: f64,
+    pub regularized_density_t_per_m3: Qty<DryDensity>,
     /// Exact density-weighted grade `sum(v_q * rho_q * g_q) / sum(v_q * rho_q)` (g/t).
-    pub density_weighted_grade_gpt: f64,
+    pub density_weighted_grade_gpt: Grade<Contained>,
     /// Naive unweighted grade average reported strictly for bias diagnostics (never authoritative).
-    pub naive_unweighted_grade_gpt: f64,
+    pub naive_unweighted_grade_gpt: Grade<Contained>,
     pub conservation: ConservationWitness,
     pub digest_hex: String,
     pub reserve_disclosure_claim: bool,
@@ -91,22 +96,25 @@ pub fn regularize_physical_block(
     let mut total_metal_g = 0.0_f64;
     let mut sum_grade = 0.0_f64;
     for c in &input.sub_cells {
-        if !c.volume_m3.is_finite()
-            || c.volume_m3 <= 0.0
-            || !c.dry_density_t_per_m3.is_finite()
-            || c.dry_density_t_per_m3 <= 0.0
-            || !c.grade_gpt.is_finite()
-            || c.grade_gpt < 0.0
+        let vol = c.volume_m3.value();
+        let rho = c.dry_density_t_per_m3.value();
+        let grd = c.grade_gpt.g_per_t();
+        if !vol.is_finite()
+            || vol <= 0.0
+            || !rho.is_finite()
+            || rho <= 0.0
+            || !grd.is_finite()
+            || grd < 0.0
         {
             return Err(domain_err(
                 "fmine-belief::realization: sub-cell volume and density must be > 0 and grade >= 0",
             ));
         }
-        let m_q = c.volume_m3 * c.dry_density_t_per_m3;
-        total_vol += c.volume_m3;
+        let m_q = vol * rho;
+        total_vol += vol;
         total_mass += m_q;
-        total_metal_g += m_q * c.grade_gpt;
-        sum_grade += c.grade_gpt;
+        total_metal_g += m_q * grd;
+        sum_grade += grd;
     }
 
     let regularized_density_t_per_m3 = total_mass / total_vol;
@@ -142,18 +150,18 @@ pub fn regularize_physical_block(
 
     Ok(RegularizedBlockReport {
         block_id: input.block_id.clone(),
-        total_volume_m3: total_vol,
-        total_dry_mass_t: total_mass,
-        total_metal_grams: total_metal_g,
-        regularized_density_t_per_m3,
-        density_weighted_grade_gpt,
-        naive_unweighted_grade_gpt,
+        total_volume_m3: Qty::new(total_vol),
+        total_dry_mass_t: Qty::new(total_mass),
+        total_metal_grams: Qty::new(total_metal_g),
+        regularized_density_t_per_m3: Qty::new(regularized_density_t_per_m3),
+        density_weighted_grade_gpt: Grade::from_g_per_t(density_weighted_grade_gpt),
+        naive_unweighted_grade_gpt: Grade::from_g_per_t(naive_unweighted_grade_gpt),
         conservation: ConservationWitness {
-            sum_subcell_mass_t: total_mass,
-            block_mass_t,
-            sum_subcell_metal_g: total_metal_g,
-            block_metal_g,
-            max_relative_residual,
+            sum_subcell_mass_t: Qty::new(total_mass),
+            block_mass_t: Qty::new(block_mass_t),
+            sum_subcell_metal_g: Qty::new(total_metal_g),
+            block_metal_g: Qty::new(block_metal_g),
+            max_relative_residual: Qty::new(max_relative_residual),
             within_1e9_tolerance,
         },
         digest_hex,

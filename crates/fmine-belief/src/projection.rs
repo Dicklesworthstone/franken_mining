@@ -9,6 +9,7 @@ use fmine_core::codec::Encoder;
 use fmine_core::det::sqrt;
 use fmine_core::hash::blake3_hash;
 use fmine_evidence::{EvidenceClass, Refusal, RefusalCode};
+use fmine_units::{Contained, Dry, Grade, Mass, Neutral, Qty};
 
 /// Exact statutory grams per troy ounce.
 pub const GRAMS_PER_TROY_OZ: f64 = 31.103_476_8;
@@ -35,8 +36,8 @@ pub struct RealizationBlockSample {
     pub block_id: String,
     pub support: SpatialSupport,
     pub grid_frame: GridFrameId,
-    pub dry_tonnes: f64,
-    pub grade_gpt: f64,
+    pub dry_tonnes: Qty<Mass, Dry>,
+    pub grade_gpt: Grade<Contained>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -48,26 +49,26 @@ pub struct TonnageGradeInput {
     /// Realization ensemble: outer vec = realizations (`M >= 1`), inner vec = blocks in region.
     pub realizations: Vec<Vec<RealizationBlockSample>>,
     /// Cut-off grades (g/t) to report tonnage/metal/grade distributions above.
-    pub cutoffs_gpt: Vec<f64>,
+    pub cutoffs_gpt: Vec<Grade<Contained>>,
     pub calibrated: bool,
 }
 
 /// Per-cutoff ensemble distribution (`P10/P50/P90`, MC half-width; grade derived strictly as `metal / tonnes`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct CutoffDistributionRow {
-    pub cutoff_gpt: f64,
-    pub tonnes_p10: f64,
-    pub tonnes_p50: f64,
-    pub tonnes_p90: f64,
-    pub tonnes_mean: f64,
-    pub tonnes_mc_halfwidth_95: f64,
-    pub metal_oz_p10: f64,
-    pub metal_oz_p50: f64,
-    pub metal_oz_p90: f64,
-    pub metal_oz_mean: f64,
-    pub metal_oz_mc_halfwidth_95: f64,
+    pub cutoff_gpt: Grade<Contained>,
+    pub tonnes_p10: Qty<Mass, Dry>,
+    pub tonnes_p50: Qty<Mass, Dry>,
+    pub tonnes_p90: Qty<Mass, Dry>,
+    pub tonnes_mean: Qty<Mass, Dry>,
+    pub tonnes_mc_halfwidth_95: Qty<Mass, Dry>,
+    pub metal_oz_p10: Qty<Mass, Dry, Contained>,
+    pub metal_oz_p50: Qty<Mass, Dry, Contained>,
+    pub metal_oz_p90: Qty<Mass, Dry, Contained>,
+    pub metal_oz_mean: Qty<Mass, Dry, Contained>,
+    pub metal_oz_mc_halfwidth_95: Qty<Mass, Dry, Contained>,
     /// Exact derived mean grade `(metal_oz_mean * 31.1034768) / tonnes_mean` (never averaged grades!).
-    pub derived_grade_gpt: f64,
+    pub derived_grade_gpt: Grade<Contained>,
 }
 
 /// Self-verifying `TonnageGradeCertificate` (plan §13.11; `INV-002` false disclosure flag).
@@ -127,7 +128,8 @@ pub fn build_tonnage_grade_certificate(
         ));
     }
     for &co in &input.cutoffs_gpt {
-        if !co.is_finite() || co < 0.0 {
+        let co_v = co.g_per_t();
+        if !co_v.is_finite() || co_v < 0.0 {
             return Err(domain_err(
                 "fmine-belief::projection: cutoffs_gpt must be finite and non-negative",
             ));
@@ -158,11 +160,9 @@ pub fn build_tonnage_grade_certificate(
                     ),
                 ));
             }
-            if !b.dry_tonnes.is_finite()
-                || b.dry_tonnes <= 0.0
-                || !b.grade_gpt.is_finite()
-                || b.grade_gpt < 0.0
-            {
+            let t = b.dry_tonnes.value();
+            let g = b.grade_gpt.g_per_t();
+            if !t.is_finite() || t <= 0.0 || !g.is_finite() || g < 0.0 {
                 return Err(domain_err(format!(
                     "fmine-belief::projection: invalid mass/grade in block '{}'",
                     b.block_id
@@ -174,15 +174,18 @@ pub fn build_tonnage_grade_certificate(
     let m = input.realizations.len();
     let mut rows = Vec::with_capacity(input.cutoffs_gpt.len());
     for &co in &input.cutoffs_gpt {
+        let co_v = co.g_per_t();
         let mut tonnes_vec = Vec::with_capacity(m);
         let mut oz_vec = Vec::with_capacity(m);
         for blocks in &input.realizations {
             let mut t_sum = 0.0_f64;
             let mut g_sum = 0.0_f64;
             for b in blocks {
-                if b.grade_gpt >= co {
-                    t_sum += b.dry_tonnes;
-                    g_sum += b.dry_tonnes * b.grade_gpt;
+                let t = b.dry_tonnes.value();
+                let g = b.grade_gpt.g_per_t();
+                if g >= co_v {
+                    t_sum += t;
+                    g_sum += t * g;
                 }
             }
             tonnes_vec.push(t_sum);
@@ -201,17 +204,17 @@ pub fn build_tonnage_grade_certificate(
         };
         rows.push(CutoffDistributionRow {
             cutoff_gpt: co,
-            tonnes_p10: percentile_sorted(&tonnes_vec, 0.10),
-            tonnes_p50: percentile_sorted(&tonnes_vec, 0.50),
-            tonnes_p90: percentile_sorted(&tonnes_vec, 0.90),
-            tonnes_mean,
-            tonnes_mc_halfwidth_95,
-            metal_oz_p10: percentile_sorted(&oz_vec, 0.10),
-            metal_oz_p50: percentile_sorted(&oz_vec, 0.50),
-            metal_oz_p90: percentile_sorted(&oz_vec, 0.90),
-            metal_oz_mean,
-            metal_oz_mc_halfwidth_95,
-            derived_grade_gpt,
+            tonnes_p10: Qty::new(percentile_sorted(&tonnes_vec, 0.10)),
+            tonnes_p50: Qty::new(percentile_sorted(&tonnes_vec, 0.50)),
+            tonnes_p90: Qty::new(percentile_sorted(&tonnes_vec, 0.90)),
+            tonnes_mean: Qty::new(tonnes_mean),
+            tonnes_mc_halfwidth_95: Qty::new(tonnes_mc_halfwidth_95),
+            metal_oz_p10: Qty::new(percentile_sorted(&oz_vec, 0.10)),
+            metal_oz_p50: Qty::new(percentile_sorted(&oz_vec, 0.50)),
+            metal_oz_p90: Qty::new(percentile_sorted(&oz_vec, 0.90)),
+            metal_oz_mean: Qty::new(metal_oz_mean),
+            metal_oz_mc_halfwidth_95: Qty::new(metal_oz_mc_halfwidth_95),
+            derived_grade_gpt: Grade::from_g_per_t(derived_grade_gpt),
         });
     }
 
@@ -220,9 +223,9 @@ pub fn build_tonnage_grade_certificate(
     enc.put_str(&input.region_id);
     enc.put_u64(m as u64);
     for r in &rows {
-        enc.put_u64(norm(r.cutoff_gpt).to_bits());
-        enc.put_u64(norm(r.tonnes_p50).to_bits());
-        enc.put_u64(norm(r.metal_oz_p50).to_bits());
+        enc.put_u64(norm(r.cutoff_gpt.g_per_t()).to_bits());
+        enc.put_u64(norm(r.tonnes_p50.value()).to_bits());
+        enc.put_u64(norm(r.metal_oz_p50.value()).to_bits());
     }
     let digest_hex = blake3_hash(&enc.finish()).to_hex();
 
@@ -246,18 +249,18 @@ pub fn build_tonnage_grade_certificate(
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClassificationBlockMetric {
     pub block_id: String,
-    pub kriging_efficiency: f64,
-    pub slope_of_regression: f64,
-    pub drill_spacing_over_range: f64,
+    pub kriging_efficiency: Qty<Neutral>,
+    pub slope_of_regression: Qty<Neutral>,
+    pub drill_spacing_over_range: Qty<Neutral>,
     /// Distance to nearest sample divided by variogram range (blocks `> max_range_multiple` are `Extrapolated`).
-    pub nearest_sample_over_range: f64,
+    pub nearest_sample_over_range: Qty<Neutral>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClassificationSupportInput {
     pub domain_id: String,
     /// Maximum `nearest_sample_over_range` multiple before `G-STRATA-7` marks a block `Extrapolated`.
-    pub max_range_multiple: f64,
+    pub max_range_multiple: Qty<Neutral>,
     pub blocks: Vec<ClassificationBlockMetric>,
 }
 
@@ -268,9 +271,9 @@ pub struct ClassificationSupportPack {
     pub total_blocks: usize,
     pub included_blocks: usize,
     pub extrapolated_block_ids: Vec<String>,
-    pub mean_kriging_efficiency_included: Option<f64>,
-    pub mean_slope_of_regression_included: Option<f64>,
-    pub mean_spacing_over_range_included: Option<f64>,
+    pub mean_kriging_efficiency_included: Option<Qty<Neutral>>,
+    pub mean_slope_of_regression_included: Option<Qty<Neutral>>,
+    pub mean_spacing_over_range_included: Option<Qty<Neutral>>,
     /// Explicitly `false`: FrankenMining supplies evidence and never classifies a resource (`INV-002`).
     pub assigns_resource_class: bool,
     pub reserve_disclosure_claim: bool,
@@ -287,7 +290,8 @@ pub fn build_classification_support_pack(
             "fmine-belief::projection: domain_id and blocks must be non-empty",
         ));
     }
-    if !input.max_range_multiple.is_finite() || input.max_range_multiple <= 0.0 {
+    let max_mult = input.max_range_multiple.value();
+    if !max_mult.is_finite() || max_mult <= 0.0 {
         return Err(domain_err(
             "fmine-belief::projection: max_range_multiple must be > 0",
         ));
@@ -306,31 +310,39 @@ pub fn build_classification_support_pack(
                 b.block_id
             )));
         }
-        if !b.kriging_efficiency.is_finite()
-            || !b.slope_of_regression.is_finite()
-            || !b.drill_spacing_over_range.is_finite()
-            || b.drill_spacing_over_range < 0.0
-            || !b.nearest_sample_over_range.is_finite()
-            || b.nearest_sample_over_range < 0.0
+        let ke = b.kriging_efficiency.value();
+        let sr = b.slope_of_regression.value();
+        let sp = b.drill_spacing_over_range.value();
+        let nr = b.nearest_sample_over_range.value();
+        if !ke.is_finite()
+            || !sr.is_finite()
+            || !sp.is_finite()
+            || sp < 0.0
+            || !nr.is_finite()
+            || nr < 0.0
         {
             return Err(domain_err(format!(
                 "fmine-belief::projection: invalid metrics on block '{}'",
                 b.block_id
             )));
         }
-        if b.nearest_sample_over_range > input.max_range_multiple {
+        if nr > max_mult {
             extrapolated_block_ids.push(b.block_id.clone());
         } else {
-            sum_ke += b.kriging_efficiency;
-            sum_sr += b.slope_of_regression;
-            sum_sp += b.drill_spacing_over_range;
+            sum_ke += ke;
+            sum_sr += sr;
+            sum_sp += sp;
             included += 1;
         }
     }
 
     let (mean_ke, mean_sr, mean_sp) = if included > 0 {
         let nf = included as f64;
-        (Some(sum_ke / nf), Some(sum_sr / nf), Some(sum_sp / nf))
+        (
+            Some(Qty::new(sum_ke / nf)),
+            Some(Qty::new(sum_sr / nf)),
+            Some(Qty::new(sum_sp / nf)),
+        )
     } else {
         (None, None, None)
     };

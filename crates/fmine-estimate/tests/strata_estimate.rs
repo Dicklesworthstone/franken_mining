@@ -18,7 +18,7 @@ use fmine_estimate::certificate::{ReplayVerificationInput, SnapshotTriple, verif
 use fmine_estimate::runner::{EstimationRunInput, execute_estimation_run};
 use fmine_evidence::{EvidenceClass, RefusalCode};
 use fmine_time::{Anchor, QuadTemporalStamp, RecordTime, TimeEvidence, ValidTime};
-use fmine_units::{MassFraction, Qty};
+use fmine_units::{Grade, MassFraction, Qty};
 
 fn sample_run_input(t0: i64, cutoff_ns: i64, assay_avail_ns: i64) -> EstimationRunInput {
     let smu = SpatialSupport::SmuBlock {
@@ -78,30 +78,30 @@ fn sample_run_input(t0: i64, cutoff_ns: i64, assay_avail_ns: i64) -> EstimationR
                     block_id: "B-1".to_string(),
                     support: smu,
                     grid_frame: frame.clone(),
-                    dry_tonnes: 2_700.0,
-                    grade_gpt: 3.5,
+                    dry_tonnes: Qty::new(2_700.0),
+                    grade_gpt: Grade::from_g_per_t(3.5),
                 }],
                 vec![RealizationBlockSample {
                     block_id: "B-1".to_string(),
                     support: smu,
                     grid_frame: frame,
-                    dry_tonnes: 2_700.0,
-                    grade_gpt: 3.9,
+                    dry_tonnes: Qty::new(2_700.0),
+                    grade_gpt: Grade::from_g_per_t(3.9),
                 }],
             ],
-            cutoffs_gpt: vec![1.0, 2.5],
+            cutoffs_gpt: vec![Grade::from_g_per_t(1.0), Grade::from_g_per_t(2.5)],
             // Caller tries to self-assert calibrated = true; runner MUST override via G3!
             calibrated: true,
         },
         classification_input: Some(ClassificationSupportInput {
             domain_id: "DOM-MAIN-AU".to_string(),
-            max_range_multiple: 1.5,
+            max_range_multiple: Qty::new(1.5),
             blocks: vec![ClassificationBlockMetric {
                 block_id: "B-1".to_string(),
-                kriging_efficiency: 0.78,
-                slope_of_regression: 0.91,
-                drill_spacing_over_range: 0.40,
-                nearest_sample_over_range: 0.50,
+                kriging_efficiency: Qty::new(0.78),
+                slope_of_regression: Qty::new(0.91),
+                drill_spacing_over_range: Qty::new(0.40),
+                nearest_sample_over_range: Qty::new(0.50),
             }],
         }),
         calibration_gate: None,

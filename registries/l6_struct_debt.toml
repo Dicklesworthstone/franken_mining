@@ -11,11 +11,6 @@
 #    remove each row once `0/0` (`check-claims` refuses explicit `0/0` rows); retire this file when empty.
 
 [[debt]]
-crate = "fmine-belief"
-max_returns = 0
-max_fields = 62
-
-[[debt]]
 crate = "fmine-blast"
 max_returns = 0
 max_fields = 101

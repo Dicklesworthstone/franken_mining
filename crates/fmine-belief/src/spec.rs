@@ -7,6 +7,7 @@ use fmine_core::codec::Encoder;
 use fmine_core::hash::blake3_hash;
 use fmine_evidence::{Refusal, RefusalCode};
 use fmine_time::{Anchor, AsOfQuery, QuadTemporalStamp, QueryPurpose, TimeError, ValidTime};
+use fmine_units::{Length, Neutral, Qty};
 
 fn domain_err(msg: impl Into<String>) -> Refusal {
     Refusal::new(RefusalCode::OutsidePhysicalDomain109, msg.into())
@@ -271,17 +272,17 @@ pub fn check_censored_handling(attr: &AttributeSpec) -> Result<(), Refusal> {
 pub struct ParticleEssInput {
     pub domain_id: String,
     /// Unnormalized non-negative importance weights `w_i >= 0`.
-    pub unnormalized_weights: Vec<f64>,
+    pub unnormalized_weights: Vec<Qty<Neutral>>,
     /// Minimum ESS fraction threshold (`0.30` per `G-STRATA-8`).
-    pub min_ess_fraction: f64,
+    pub min_ess_fraction: Qty<Neutral>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParticleEssReport {
     pub domain_id: String,
     pub particle_count: usize,
-    pub ess: f64,
-    pub ess_fraction: f64,
+    pub ess: Qty<Neutral>,
+    pub ess_fraction: Qty<Neutral>,
     /// True when `ESS < min_ess_fraction * N` (`G-STRATA-8` schedules a hyperparameter refit).
     pub hyper_degenerate: bool,
     pub reserve_disclosure_claim: bool,
@@ -296,14 +297,16 @@ pub fn evaluate_particle_ess(input: &ParticleEssInput) -> Result<ParticleEssRepo
             "fmine-belief::spec: domain_id and unnormalized_weights must be non-empty",
         ));
     }
-    if !input.min_ess_fraction.is_finite() || !(0.0..=1.0).contains(&input.min_ess_fraction) {
+    let min_frac = input.min_ess_fraction.value();
+    if !min_frac.is_finite() || !(0.0..=1.0).contains(&min_frac) {
         return Err(domain_err(
             "fmine-belief::spec: min_ess_fraction must lie in [0, 1]",
         ));
     }
     let mut sum_w = 0.0_f64;
     let mut sum_w2 = 0.0_f64;
-    for &w in &input.unnormalized_weights {
+    for &wq in &input.unnormalized_weights {
+        let w = wq.value();
         if !w.is_finite() || w < 0.0 {
             return Err(domain_err(
                 "fmine-belief::spec: particle weights must be finite and non-negative",
@@ -320,13 +323,13 @@ pub fn evaluate_particle_ess(input: &ParticleEssInput) -> Result<ParticleEssRepo
     let n = input.unnormalized_weights.len();
     let ess = (sum_w * sum_w) / sum_w2;
     let ess_fraction = ess / (n as f64);
-    let hyper_degenerate = ess_fraction < input.min_ess_fraction;
+    let hyper_degenerate = ess_fraction < min_frac;
 
     Ok(ParticleEssReport {
         domain_id: input.domain_id.clone(),
         particle_count: n,
-        ess,
-        ess_fraction,
+        ess: Qty::new(ess),
+        ess_fraction: Qty::new(ess_fraction),
         hyper_degenerate,
         reserve_disclosure_claim: false,
         execution_authorized: false,
@@ -340,16 +343,16 @@ pub struct InterceptConflictInput {
     pub volume_id: String,
     pub hole_id: String,
     /// Predicted signed distance to contact at the observed lithology intercept (metres).
-    pub predicted_contact_signed_distance_m: f64,
+    pub predicted_contact_signed_distance_m: Qty<Length>,
     /// Maximum permitted positional tolerance before flagging `Conflicted` (metres).
-    pub tolerance_m: f64,
+    pub tolerance_m: Qty<Length>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct InterceptConflictReport {
     pub volume_id: String,
     pub hole_id: String,
-    pub discrepancy_m: f64,
+    pub discrepancy_m: Qty<Length>,
     pub volume_conflicted: bool,
     pub requires_human_reinterpretation: bool,
     pub reserve_disclosure_claim: bool,
@@ -366,21 +369,20 @@ pub fn evaluate_intercept_conflict(
             "fmine-belief::spec: volume_id and hole_id must be non-empty",
         ));
     }
-    if !input.predicted_contact_signed_distance_m.is_finite()
-        || !input.tolerance_m.is_finite()
-        || input.tolerance_m < 0.0
-    {
+    let dist = input.predicted_contact_signed_distance_m.value();
+    let tol = input.tolerance_m.value();
+    if !dist.is_finite() || !tol.is_finite() || tol < 0.0 {
         return Err(domain_err(
             "fmine-belief::spec: signed distance and non-negative tolerance must be finite",
         ));
     }
-    let discrepancy_m = input.predicted_contact_signed_distance_m.abs();
-    let volume_conflicted = discrepancy_m > input.tolerance_m;
+    let discrepancy_m = dist.abs();
+    let volume_conflicted = discrepancy_m > tol;
 
     Ok(InterceptConflictReport {
         volume_id: input.volume_id.clone(),
         hole_id: input.hole_id.clone(),
-        discrepancy_m,
+        discrepancy_m: Qty::new(discrepancy_m),
         volume_conflicted,
         requires_human_reinterpretation: volume_conflicted,
         reserve_disclosure_claim: false,
