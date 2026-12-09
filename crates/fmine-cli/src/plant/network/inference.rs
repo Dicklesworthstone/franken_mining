@@ -182,7 +182,7 @@ fn diagnostics<K>(value: &InferredFlowsheet<K>) -> String {
     let normalized = value
         .normalized_adjustments
         .iter()
-        .map(|q| q.map_or_else(|| "null".into(), number))
+        .map(|q| q.map_or_else(|| "null".into(), |v| number(v.value())))
         .collect::<Vec<_>>()
         .join(",");
     let gross_error = match &value.gross_error {
@@ -191,7 +191,7 @@ fn diagnostics<K>(value: &InferredFlowsheet<K>) -> String {
             degrees_of_freedom,
         } => format!(
             "{{\"status\":\"available\",\"chi_square\":{},\"degrees_of_freedom\":{}}}",
-            number(*chi_square),
+            number(chi_square.value()),
             degrees_of_freedom
         ),
         GrossErrorDiagnostic::NoRedundancy => {

@@ -223,9 +223,13 @@ pub(super) fn execute(input: &SliceInput, root: &Path) -> Envelope {
 
     let shadows = ProcessingShadowValues {
         roaster_binding: params.roaster_binding,
-        oxide_value_per_oz_usd: params.oxide_usd_per_oz,
-        single_refractory_value_per_oz_usd: params.single_refractory_usd_per_oz,
-        double_refractory_value_per_oz_usd: params.double_refractory_usd_per_oz,
+        oxide_value_per_oz_usd: fmine_units::Qty::new(params.oxide_usd_per_oz),
+        single_refractory_value_per_oz_usd: fmine_units::Qty::new(
+            params.single_refractory_usd_per_oz,
+        ),
+        double_refractory_value_per_oz_usd: fmine_units::Qty::new(
+            params.double_refractory_usd_per_oz,
+        ),
     };
     let problem = match build_fourmile_problem(shadows, false) {
         Ok(p) => p,
@@ -235,15 +239,19 @@ pub(super) fn execute(input: &SliceInput, root: &Path) -> Envelope {
         seed_root: params.seed_root,
         submodularity_spot_checks: params.submodularity_spot_checks,
     };
-    let cert = match optimize_drill_portfolio(&problem, UsdM(params.budget_usd_m), &cfg) {
+    let cert = match optimize_drill_portfolio(
+        &problem,
+        UsdM(fmine_units::Qty::new(params.budget_usd_m)),
+        &cfg,
+    ) {
         Ok(c) => c,
         Err(r) => return Envelope::refused(VERB, r, default_next_actions()),
     };
     let split = match evaluate_fourmile_refractory_split(
-        UsdM(params.budget_usd_m),
-        UsdPerOz(params.oxide_usd_per_oz),
-        UsdPerOz(params.single_refractory_usd_per_oz),
-        UsdPerOz(params.double_refractory_usd_per_oz),
+        UsdM(fmine_units::Qty::new(params.budget_usd_m)),
+        UsdPerOz(fmine_units::Qty::new(params.oxide_usd_per_oz)),
+        UsdPerOz(fmine_units::Qty::new(params.single_refractory_usd_per_oz)),
+        UsdPerOz(fmine_units::Qty::new(params.double_refractory_usd_per_oz)),
         &cfg,
     ) {
         Ok(s) => s,
@@ -260,8 +268,8 @@ pub(super) fn execute(input: &SliceInput, root: &Path) -> Envelope {
                 js(a.evidence_id),
                 js(a.zone_label),
                 js(feed_class_str(a.ore_feed)),
-                fmt_f64(a.interval_m),
-                fmt_f64(a.grade_g_per_t),
+                fmt_f64(a.interval_m.value()),
+                fmt_f64(a.grade_g_per_t.value()),
                 a.is_directional_daughter,
             )
         })
@@ -270,7 +278,7 @@ pub(super) fn execute(input: &SliceInput, root: &Path) -> Envelope {
     let by_feed_json = cert
         .expected_value_by_feed
         .iter()
-        .map(|(&k, &v)| format!("{}:{}", js(feed_class_str(k)), fmt_f64(v)))
+        .map(|(&k, &v)| format!("{}:{}", js(feed_class_str(k)), fmt_f64(v.value())))
         .collect::<Vec<_>>()
         .join(",");
     let diag_param = diag.parameters.first();
@@ -298,28 +306,28 @@ pub(super) fn execute(input: &SliceInput, root: &Path) -> Envelope {
         diag.draws_per_chain,
         diag.total_divergences,
         js(diag_verdict),
-        fmt_f64(cert.budget_usd_m),
-        fmt_f64(cert.total_cost_usd_m),
-        fmt_f64(cert.expected_value_usd_m),
-        fmt_f64(cert.upper_bound_usd_m),
-        fmt_f64(cert.optimality_gap_usd_m),
-        fmt_f64(cert.optimality_gap_ratio),
-        fmt_f64(cert.lagrangian_dual_lambda),
+        fmt_f64(cert.budget_usd_m.value()),
+        fmt_f64(cert.total_cost_usd_m.value()),
+        fmt_f64(cert.expected_value_usd_m.value()),
+        fmt_f64(cert.upper_bound_usd_m.value()),
+        fmt_f64(cert.optimality_gap_usd_m.value()),
+        fmt_f64(cert.optimality_gap_ratio.value()),
+        fmt_f64(cert.lagrangian_dual_lambda.value()),
         cert.submodularity_checks_run,
         cert.submodularity_verified,
         cert.activation_tree.len(),
         js(&cert_hex),
-        fmt_f64(split.unconstrained_single_refractory_share),
-        fmt_f64(split.binding_single_refractory_share),
+        fmt_f64(split.unconstrained_single_refractory_share.value()),
+        fmt_f64(split.binding_single_refractory_share.value()),
         split.portfolio_flipped_under_roaster_constraint,
     );
     let md = format!(
         "# Lodestar Exploration Portfolio (Public Basis)\n\n- Mode: `{mode}` | Budget: `${}M` | Total cost: `${}M`\n- Expected value: `${}M` (dual upper bound `${}M`, gap `{}`)\n- Submodularity verified: `{}` (`{}` checks)\n- Cox detection probability (`h = {}`): `{}` | MCMC verdict: `{diag_verdict}`\n- Roaster split flipped portfolio: `{}`\n- Certificate digest: `{cert_hex}`\n\n{NO_CLAIM}\n",
-        fmt_f64(cert.budget_usd_m),
-        fmt_f64(cert.total_cost_usd_m),
-        fmt_f64(cert.expected_value_usd_m),
-        fmt_f64(cert.upper_bound_usd_m),
-        fmt_f64(cert.optimality_gap_ratio),
+        fmt_f64(cert.budget_usd_m.value()),
+        fmt_f64(cert.total_cost_usd_m.value()),
+        fmt_f64(cert.expected_value_usd_m.value()),
+        fmt_f64(cert.upper_bound_usd_m.value()),
+        fmt_f64(cert.optimality_gap_ratio.value()),
         cert.submodularity_verified,
         cert.submodularity_checks_run,
         fmt_f64(params.hazard_intensity),

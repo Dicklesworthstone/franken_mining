@@ -358,8 +358,8 @@ fn bridge_json(bridge: &WorksheetBridge, format: &BridgeFormat) -> Result<String
                 js(&rat(point)),
                 js(format.rate_unit),
                 js(bar.rule),
-                bar.enclosure[0],
-                bar.enclosure[1],
+                bar.enclosure[0].value(),
+                bar.enclosure[1].value(),
                 bar.sign_not_determined,
             ))
         })
@@ -420,8 +420,8 @@ fn markdown(
             "| {} | {} | {} to {} | {} |",
             text(&bar.id),
             rat(point),
-            bar.enclosure[0],
-            bar.enclosure[1],
+            bar.enclosure[0].value(),
+            bar.enclosure[1].value(),
             if bar.sign_not_determined {
                 "not determined"
             } else {

@@ -156,15 +156,15 @@ fn markdown(command: &Command, report: &WaterfallReport) -> String {
                 for bar in bridge.bars() {
                     let point = match bar.point {
                         BarPoint::Exact(value) => number(value),
-                        BarPoint::Approx(value) => format!("approximately {value}"),
+                        BarPoint::Approx(value) => format!("approximately {}", value.value()),
                     };
                     let _ = writeln!(
                         out,
                         "| {} | {} | {} to {} | {} |",
                         text(&bar.id),
                         point,
-                        bar.enclosure[0],
-                        bar.enclosure[1],
+                        bar.enclosure[0].value(),
+                        bar.enclosure[1].value(),
                         if bar.sign_not_determined {
                             "not determined"
                         } else {

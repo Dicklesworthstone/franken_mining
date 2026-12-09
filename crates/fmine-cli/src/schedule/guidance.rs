@@ -96,14 +96,19 @@ pub(super) fn solve(
         return Ok(guidance);
     }
     let r = lp::relaxation(model, &scope.blocks, decimals)?;
-    let problem = LpProblem::new(r.cost, &r.matrix, r.row_lo, r.row_hi, r.col_lo, r.col_hi)?;
+    let cost: Vec<f64> = r.cost.into_iter().map(fmine_units::Qty::value).collect();
+    let row_lo: Vec<f64> = r.row_lo.into_iter().map(fmine_units::Qty::value).collect();
+    let row_hi: Vec<f64> = r.row_hi.into_iter().map(fmine_units::Qty::value).collect();
+    let col_lo: Vec<f64> = r.col_lo.into_iter().map(fmine_units::Qty::value).collect();
+    let col_hi: Vec<f64> = r.col_hi.into_iter().map(fmine_units::Qty::value).collect();
+    let problem = LpProblem::new(cost, &r.matrix, row_lo, row_hi, col_lo, col_hi)?;
     guidance.columns = problem.cols();
     guidance.rows = problem.rows();
     guidance.entries = problem.nnz();
     let solved = pdlp::solve(
         &problem,
         &PdlpOptions {
-            tolerance: TOLERANCE,
+            tolerance: fmine_units::Qty::new(TOLERANCE),
             max_iterations: iterations as u64,
             threads: 1,
         },
@@ -119,7 +124,8 @@ pub(super) fn solve(
         }
     };
     guidance.iterations = solved.progress().iterations;
-    guidance.solution = lp::Solution::new(model, &scope.blocks, solved.x())?;
+    let x_raw: Vec<f64> = solved.x().iter().map(|v| v.value()).collect();
+    guidance.solution = lp::Solution::new(model, &scope.blocks, &x_raw)?;
     Ok(guidance)
 }
 

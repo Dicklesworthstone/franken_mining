@@ -20,7 +20,7 @@ use fmine_plant::flowsheet::{
     },
     worksheet::{self, BASIS, ErrorModel, Original, channel_name, coordinate_name, location_name},
 };
-use fmine_plant::reconciliation::{Kilograms, KilogramsSquared};
+use fmine_plant::reconciliation::{ChiSquare, Kilograms, KilogramsSquared, StandardizedAdjustment};
 use fmine_units::ExactQty;
 
 use super::{MAX_BYTES, claim_json, exact, number, numbers, quoted};
@@ -281,7 +281,7 @@ fn diagnostics(value: &FlowsheetReconciliation) -> String {
     let normalized = value
         .normalized_adjustments
         .iter()
-        .map(|v| v.map_or_else(|| "null".into(), number))
+        .map(|v| v.map_or_else(|| "null".into(), |q| number(q.value())))
         .collect::<Vec<_>>()
         .join(",");
     format!(
@@ -300,7 +300,7 @@ fn diagnostics(value: &FlowsheetReconciliation) -> String {
                 .iter()
                 .map(|q| q.value())
         ),
-        number(value.chi_square),
+        number(value.chi_square.value()),
         value.degrees_of_freedom
     )
 }
@@ -353,8 +353,8 @@ fn measured_result(
 
 fn policy_json(
     covariance: &[KilogramsSquared],
-    global_limit: f64,
-    adjustment_limit: Option<f64>,
+    global_limit: ChiSquare,
+    adjustment_limit: Option<StandardizedAdjustment>,
     closure_tolerances: &BTreeMap<MaterialChannel, Kilograms>,
 ) -> String {
     let tolerances = closure_tolerances
@@ -371,8 +371,8 @@ fn policy_json(
     format!(
         "\"covariance_kg2\":{},\"unbiased_gaussian_errors\":true,\"global_chi_square_limit\":{},\"normalized_adjustment_limit\":{},\"closure_tolerances_kg\":[{}]",
         numbers(covariance.iter().map(|q| q.value())),
-        number(global_limit),
-        adjustment_limit.map_or_else(|| "null".into(), number),
+        number(global_limit.value()),
+        adjustment_limit.map_or_else(|| "null".into(), |q| number(q.value())),
         tolerances
     )
 }
