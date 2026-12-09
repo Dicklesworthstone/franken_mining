@@ -13,6 +13,15 @@ use fmine_prospect::{
     evaluate_fourmile_refractory_split, fourmile_intercept_anchors, optimize_drill_portfolio,
     solve_exact_brute_force,
 };
+use fmine_units::Qty;
+
+fn usdm(v: f64) -> UsdM {
+    UsdM(Qty::new(v))
+}
+
+fn usd_oz(v: f64) -> UsdPerOz {
+    UsdPerOz(Qty::new(v))
+}
 
 fn next_unit(rng: &mut PhiloxStream) -> f64 {
     ((rng.next_u64() >> 11) as f64 + 0.5) * (1.0 / ((1u64 << 53) as f64))
@@ -77,17 +86,17 @@ fn random_pad_tree(
                     } else {
                         0.10 + 0.70 * next_unit(&mut rng)
                     };
-                    probs.push(d);
+                    probs.push(Qty::new(d));
                 }
                 wedges.push(WedgeHoleSpec {
                     hole_id: format!("P{p}-W{w}-H{h}"),
-                    incremental_cost_usd_m: inc_cost,
+                    incremental_cost_usd_m: Qty::new(inc_cost),
                     detection_probs: probs,
                 });
             }
             parents.push(ParentHoleSpec {
                 parent_id: format!("P{p}-W{w}"),
-                setup_cost_usd_m: parent_setup,
+                setup_cost_usd_m: Qty::new(parent_setup),
                 max_wedges,
                 wedges,
             });
@@ -100,7 +109,7 @@ fn random_pad_tree(
                 _ => PadKind::UndergroundDriftStation,
             },
             earliest_year: 2026 + (p as u16 % 2),
-            setup_cost_usd_m: pad_setup,
+            setup_cost_usd_m: Qty::new(pad_setup),
             max_parents,
             parents,
         });
@@ -126,21 +135,21 @@ fn random_pad_tree(
             targets.push(DepositScenarioTarget {
                 target_idx: t,
                 ore_feed: feed,
-                contained_oz_k: 100.0 + 900.0 * next_unit(&mut rng),
-                deal_net_share: 0.5 + 0.5 * next_unit(&mut rng),
+                contained_oz_k: Qty::new(100.0 + 900.0 * next_unit(&mut rng)),
+                deal_net_share: Qty::new(0.5 + 0.5 * next_unit(&mut rng)),
             });
         }
         realizations.push(PosteriorRealization {
-            weight: w / sum_w,
+            weight: Qty::new(w / sum_w),
             targets,
         });
     }
 
     let shadows = ProcessingShadowValues {
         roaster_binding: true,
-        oxide_value_per_oz_usd: 500.0,
-        single_refractory_value_per_oz_usd: 450.0,
-        double_refractory_value_per_oz_usd: 280.0,
+        oxide_value_per_oz_usd: Qty::new(500.0),
+        single_refractory_value_per_oz_usd: Qty::new(450.0),
+        double_refractory_value_per_oz_usd: Qty::new(280.0),
     };
     let budget_frac = 0.20 + 0.65 * next_unit(&mut rng);
     let budget = total_all_cost * budget_frac;
@@ -167,8 +176,8 @@ fn test_po_lode_15_fixed_charge_pad_trees_vs_brute_force() {
 
     for inst in 0..40u32 {
         let (problem, budget) = random_pad_tree(0x0BD3_1501, inst, false);
-        let exact = solve_exact_brute_force(&problem, UsdM(budget)).expect("exact brute force");
-        let cert = optimize_drill_portfolio(&problem, UsdM(budget), &cfg).expect("optimize");
+        let exact = solve_exact_brute_force(&problem, usdm(budget)).expect("exact brute force");
+        let cert = optimize_drill_portfolio(&problem, usdm(budget), &cfg).expect("optimize");
 
         assert_eq!(
             cert.guaranteed_ratio_regime,
@@ -177,39 +186,39 @@ fn test_po_lode_15_fixed_charge_pad_trees_vs_brute_force() {
         assert!(cert.submodularity_verified);
         assert_eq!(cert.submodularity_checks_run, 32);
         assert!(
-            cert.total_cost_usd_m <= budget + 1.0e-12,
+            cert.total_cost_usd_m.value() <= budget + 1.0e-12,
             "inst {inst}: total_cost {} exceeded budget {budget}",
-            cert.total_cost_usd_m
+            cert.total_cost_usd_m.value()
         );
-        let recomposed_cost = cert.pad_setup_cost_usd_m
-            + cert.parent_setup_cost_usd_m
-            + cert.wedge_incremental_cost_usd_m;
+        let recomposed_cost = cert.pad_setup_cost_usd_m.value()
+            + cert.parent_setup_cost_usd_m.value()
+            + cert.wedge_incremental_cost_usd_m.value();
         assert!(
-            (recomposed_cost - cert.total_cost_usd_m).abs() < 1.0e-12,
+            (recomposed_cost - cert.total_cost_usd_m.value()).abs() < 1.0e-12,
             "inst {inst}: cost decomposition mismatch"
         );
 
         // PO-LODE-15 core inequalities: F(S_hat) <= OPT <= upper_bound_usd_m.
         assert!(
-            cert.expected_value_usd_m <= exact.optimal_value_usd_m + 1.0e-10,
+            cert.expected_value_usd_m.value() <= exact.optimal_value_usd_m.value() + 1.0e-10,
             "inst {inst}: F(S_hat)={} exceeded brute-force OPT={}",
-            cert.expected_value_usd_m,
-            exact.optimal_value_usd_m
+            cert.expected_value_usd_m.value(),
+            exact.optimal_value_usd_m.value()
         );
         assert!(
-            cert.upper_bound_usd_m + 1.0e-10 >= exact.optimal_value_usd_m,
+            cert.upper_bound_usd_m.value() + 1.0e-10 >= exact.optimal_value_usd_m.value(),
             "PO-LODE-15 VIOLATION inst {inst}: upper_bound={} < brute-force OPT={} (F={})",
-            cert.upper_bound_usd_m,
-            exact.optimal_value_usd_m,
-            cert.expected_value_usd_m
+            cert.upper_bound_usd_m.value(),
+            exact.optimal_value_usd_m.value(),
+            cert.expected_value_usd_m.value()
         );
 
-        if exact.optimal_value_usd_m > 0.0 {
-            let ratio = cert.expected_value_usd_m / exact.optimal_value_usd_m;
+        if exact.optimal_value_usd_m.value() > 0.0 {
+            let ratio = cert.expected_value_usd_m.value() / exact.optimal_value_usd_m.value();
             if ratio < worst_ratio_to_opt {
                 worst_ratio_to_opt = ratio;
             }
-            let bound_over_opt = cert.upper_bound_usd_m / exact.optimal_value_usd_m;
+            let bound_over_opt = cert.upper_bound_usd_m.value() / exact.optimal_value_usd_m.value();
             if bound_over_opt > max_dual_tightness {
                 max_dual_tightness = bound_over_opt;
             }
@@ -229,8 +238,8 @@ fn test_po_lode_15_zero_setup_modular_knapsack_guarantee_vs_brute_force() {
 
     for inst in 0..40u32 {
         let (problem, budget) = random_pad_tree(0x0BD3_1502, inst, true);
-        let exact = solve_exact_brute_force(&problem, UsdM(budget)).expect("exact brute force");
-        let cert = optimize_drill_portfolio(&problem, UsdM(budget), &cfg).expect("optimize");
+        let exact = solve_exact_brute_force(&problem, usdm(budget)).expect("exact brute force");
+        let cert = optimize_drill_portfolio(&problem, usdm(budget), &cfg).expect("optimize");
 
         assert_eq!(
             cert.guaranteed_ratio_regime,
@@ -238,21 +247,22 @@ fn test_po_lode_15_zero_setup_modular_knapsack_guarantee_vs_brute_force() {
         );
         assert!(cert.submodularity_verified);
         assert!(
-            cert.expected_value_usd_m <= exact.optimal_value_usd_m + 1.0e-10,
+            cert.expected_value_usd_m.value() <= exact.optimal_value_usd_m.value() + 1.0e-10,
             "inst {inst}: F(S_hat) exceeded OPT"
         );
         assert!(
-            cert.upper_bound_usd_m + 1.0e-10 >= exact.optimal_value_usd_m,
+            cert.upper_bound_usd_m.value() + 1.0e-10 >= exact.optimal_value_usd_m.value(),
             "PO-LODE-15 modular inst {inst}: upper_bound={} < OPT={}",
-            cert.upper_bound_usd_m,
-            exact.optimal_value_usd_m
+            cert.upper_bound_usd_m.value(),
+            exact.optimal_value_usd_m.value()
         );
         // PO-LODE-15 modular knapsack guarantee: F(S_hat) >= ((1 - 1/e)/2) * OPT.
         assert!(
-            cert.expected_value_usd_m + 1.0e-10 >= half_one_minus_inv_e * exact.optimal_value_usd_m,
+            cert.expected_value_usd_m.value() + 1.0e-10
+                >= half_one_minus_inv_e * exact.optimal_value_usd_m.value(),
             "PO-LODE-15 modular ratio failed on inst {inst}: F={} vs bound={}",
-            cert.expected_value_usd_m,
-            half_one_minus_inv_e * exact.optimal_value_usd_m
+            cert.expected_value_usd_m.value(),
+            half_one_minus_inv_e * exact.optimal_value_usd_m.value()
         );
     }
 }
@@ -263,7 +273,7 @@ fn test_adversarial_knapsack_trap_rescued_by_fallback() {
     // - Hole A: cost 1.0, value 1.2 (ratio 1.2 -> picked first by pure cost-benefit greedy, leaving rem 9.0)
     // - Hole B: cost 10.0, value 9.5 (ratio 0.95 -> blocked after Hole A, but 8x better alone!)
     let shadows =
-        ProcessingShadowValues::new(false, UsdPerOz(1000.0), UsdPerOz(1000.0), UsdPerOz(1000.0))
+        ProcessingShadowValues::new(false, usd_oz(1000.0), usd_oz(1000.0), usd_oz(1000.0))
             .expect("shadows");
     let problem = DrillPortfolioProblem {
         n_targets: 2,
@@ -272,52 +282,54 @@ fn test_adversarial_knapsack_trap_rescued_by_fallback() {
             pad_id: "PAD-TRAP".to_string(),
             kind: PadKind::SurfacePad,
             earliest_year: 2026,
-            setup_cost_usd_m: 0.0,
+            setup_cost_usd_m: Qty::new(0.0),
             max_parents: None,
             parents: vec![ParentHoleSpec {
                 parent_id: "PARENT-TRAP".to_string(),
-                setup_cost_usd_m: 0.0,
+                setup_cost_usd_m: Qty::new(0.0),
                 max_wedges: None,
                 wedges: vec![
                     WedgeHoleSpec {
                         hole_id: "HOLE-TINY-TRAP".to_string(),
-                        incremental_cost_usd_m: 1.0,
-                        detection_probs: vec![0.12, 0.0],
+                        incremental_cost_usd_m: Qty::new(1.0),
+                        detection_probs: vec![Qty::new(0.12), Qty::new(0.0)],
                     },
                     WedgeHoleSpec {
                         hole_id: "HOLE-BIG-WINNER".to_string(),
-                        incremental_cost_usd_m: 10.0,
-                        detection_probs: vec![0.0, 0.95],
+                        incremental_cost_usd_m: Qty::new(10.0),
+                        detection_probs: vec![Qty::new(0.0), Qty::new(0.95)],
                     },
                 ],
             }],
         }],
         realizations: vec![PosteriorRealization {
-            weight: 1.0,
+            weight: Qty::new(1.0),
             targets: vec![
                 DepositScenarioTarget {
                     target_idx: 0,
                     ore_feed: OreFeedClass::OxideCil,
-                    contained_oz_k: 10.0, // $10M value -> Hole A gains $1.2M
-                    deal_net_share: 1.0,
+                    contained_oz_k: Qty::new(10.0), // $10M value -> Hole A gains $1.2M
+                    deal_net_share: Qty::new(1.0),
                 },
                 DepositScenarioTarget {
                     target_idx: 1,
                     ore_feed: OreFeedClass::OxideCil,
-                    contained_oz_k: 10.0, // $10M value -> Hole B gains $9.5M
-                    deal_net_share: 1.0,
+                    contained_oz_k: Qty::new(10.0), // $10M value -> Hole B gains $9.5M
+                    deal_net_share: Qty::new(1.0),
                 },
             ],
         }],
     };
-    let exact = solve_exact_brute_force(&problem, UsdM(10.0)).expect("exact");
-    let cert = optimize_drill_portfolio(&problem, UsdM(10.0), &PortfolioOptimizerConfig::default())
+    let exact = solve_exact_brute_force(&problem, usdm(10.0)).expect("exact");
+    let cert = optimize_drill_portfolio(&problem, usdm(10.0), &PortfolioOptimizerConfig::default())
         .expect("optimize");
 
     assert_eq!(exact.optimal_hole_ids, vec!["HOLE-BIG-WINNER"]);
     assert_eq!(cert.selected_hole_ids(), vec!["HOLE-BIG-WINNER"]);
-    assert!((cert.expected_value_usd_m - exact.optimal_value_usd_m).abs() < 1.0e-12);
-    assert!(cert.upper_bound_usd_m + 1.0e-12 >= exact.optimal_value_usd_m);
+    assert!(
+        (cert.expected_value_usd_m.value() - exact.optimal_value_usd_m.value()).abs() < 1.0e-12
+    );
+    assert!(cert.upper_bound_usd_m.value() + 1.0e-12 >= exact.optimal_value_usd_m.value());
 }
 
 #[test]
@@ -330,36 +342,40 @@ fn test_fourmile_surface_vs_bullion_hill_vs_goldrush_mpd_and_brute_force() {
         anchors[0].ore_feed,
         OreFeedClass::DoubleRefractoryRoasterOnly
     );
-    assert!((anchors[0].grade_g_per_t - 16.25).abs() < 1.0e-12);
+    assert!((anchors[0].grade_g_per_t.value() - 16.25).abs() < 1.0e-12);
     assert_eq!(anchors[1].hole_id, "FM24-209D");
     assert_eq!(
         anchors[1].ore_feed,
         OreFeedClass::SingleRefractoryRoasterOrAutoclave
     );
-    assert!((anchors[1].grade_g_per_t - 47.07).abs() < 1.0e-12);
+    assert!((anchors[1].grade_g_per_t.value() - 47.07).abs() < 1.0e-12);
     assert_eq!(anchors[2].hole_id, "FM25-260DW1");
     assert!(anchors[2].is_directional_daughter);
 
-    let shadows =
-        ProcessingShadowValues::new(true, UsdPerOz(480.0), UsdPerOz(460.0), UsdPerOz(260.0))
-            .expect("binding roaster shadows");
+    let shadows = ProcessingShadowValues::new(true, usd_oz(480.0), usd_oz(460.0), usd_oz(260.0))
+        .expect("binding roaster shadows");
     let problem = build_fourmile_problem(shadows, false).expect("fourmile problem");
     assert_eq!(problem.total_holes(), 12);
     let cfg = PortfolioOptimizerConfig::default();
 
     // Budget tier 1 ($3.0M): underground setups ($3.2M / $5.0M) unaffordable -> surface directional fan wins.
-    let cert_surf = optimize_drill_portfolio(&problem, UsdM(3.0), &cfg).expect("surface budget");
-    let exact_surf = solve_exact_brute_force(&problem, UsdM(3.0)).expect("exact surface");
+    let cert_surf = optimize_drill_portfolio(&problem, usdm(3.0), &cfg).expect("surface budget");
+    let exact_surf = solve_exact_brute_force(&problem, usdm(3.0)).expect("exact surface");
     assert_eq!(
         cert_surf.activated_pad_ids(),
         vec!["PAD-FOURMILE-SURF-2026"]
     );
-    assert!((cert_surf.expected_value_usd_m - exact_surf.optimal_value_usd_m).abs() < 1.0e-10);
-    assert!(cert_surf.upper_bound_usd_m + 1.0e-10 >= exact_surf.optimal_value_usd_m);
+    assert!(
+        (cert_surf.expected_value_usd_m.value() - exact_surf.optimal_value_usd_m.value()).abs()
+            < 1.0e-10
+    );
+    assert!(
+        cert_surf.upper_bound_usd_m.value() + 1.0e-10 >= exact_surf.optimal_value_usd_m.value()
+    );
 
     // Budget tier 2 ($5.5M): 2026 Bullion Hill decline bay replaces deep surface fans.
-    let cert_bh = optimize_drill_portfolio(&problem, UsdM(5.5), &cfg).expect("bullion hill budget");
-    let exact_bh = solve_exact_brute_force(&problem, UsdM(5.5)).expect("exact bullion hill");
+    let cert_bh = optimize_drill_portfolio(&problem, usdm(5.5), &cfg).expect("bullion hill budget");
+    let exact_bh = solve_exact_brute_force(&problem, usdm(5.5)).expect("exact bullion hill");
     assert!(
         cert_bh
             .activated_pad_ids()
@@ -367,13 +383,13 @@ fn test_fourmile_surface_vs_bullion_hill_vs_goldrush_mpd_and_brute_force() {
         "expected Bullion Hill decline pad at $5.5M, got {:?}",
         cert_bh.activated_pad_ids()
     );
-    assert!(cert_bh.expected_value_usd_m <= exact_bh.optimal_value_usd_m + 1.0e-10);
-    assert!(cert_bh.upper_bound_usd_m + 1.0e-10 >= exact_bh.optimal_value_usd_m);
+    assert!(cert_bh.expected_value_usd_m.value() <= exact_bh.optimal_value_usd_m.value() + 1.0e-10);
+    assert!(cert_bh.upper_bound_usd_m.value() + 1.0e-10 >= exact_bh.optimal_value_usd_m.value());
 
     // Budget tier 3 ($7.0M): 2027 Goldrush MPD drift station replaces deep surface fans (E657).
     let cert_mpd =
-        optimize_drill_portfolio(&problem, UsdM(7.0), &cfg).expect("goldrush mpd budget");
-    let exact_mpd = solve_exact_brute_force(&problem, UsdM(7.0)).expect("exact goldrush mpd");
+        optimize_drill_portfolio(&problem, usdm(7.0), &cfg).expect("goldrush mpd budget");
+    let exact_mpd = solve_exact_brute_force(&problem, usdm(7.0)).expect("exact goldrush mpd");
     assert!(
         cert_mpd
             .activated_pad_ids()
@@ -381,17 +397,19 @@ fn test_fourmile_surface_vs_bullion_hill_vs_goldrush_mpd_and_brute_force() {
         "expected Goldrush MPD pad at $7.0M, got {:?}",
         cert_mpd.activated_pad_ids()
     );
-    assert!(cert_mpd.expected_value_usd_m <= exact_mpd.optimal_value_usd_m + 1.0e-10);
-    assert!(cert_mpd.upper_bound_usd_m + 1.0e-10 >= exact_mpd.optimal_value_usd_m);
     assert!(
-        cert_mpd.expected_value_usd_m > cert_bh.expected_value_usd_m
-            && cert_bh.expected_value_usd_m > cert_surf.expected_value_usd_m,
+        cert_mpd.expected_value_usd_m.value() <= exact_mpd.optimal_value_usd_m.value() + 1.0e-10
+    );
+    assert!(cert_mpd.upper_bound_usd_m.value() + 1.0e-10 >= exact_mpd.optimal_value_usd_m.value());
+    assert!(
+        cert_mpd.expected_value_usd_m.value() > cert_bh.expected_value_usd_m.value()
+            && cert_bh.expected_value_usd_m.value() > cert_surf.expected_value_usd_m.value(),
         "expected value must increase monotonically across budget tiers"
     );
 
     // Bitwise determinism of PRTC v1 certificate digest across repeated runs.
     let cert_mpd_repeat =
-        optimize_drill_portfolio(&problem, UsdM(7.0), &cfg).expect("repeat goldrush mpd");
+        optimize_drill_portfolio(&problem, usdm(7.0), &cfg).expect("repeat goldrush mpd");
     assert_eq!(
         cert_mpd.certificate_digest,
         cert_mpd_repeat.certificate_digest
@@ -408,10 +426,10 @@ fn test_fourmile_wenban_double_vs_silicified_single_refractory_voi_split() {
     // - Binding NGM roaster ($460/oz Single Refractory vs $260/oz Double Refractory):
     //   Silicified Single Refractory (FM24-209D / FM25-260DW1) flips to top priority (§11.7).
     let split = evaluate_fourmile_refractory_split(
-        UsdM(3.0),
-        UsdPerOz(400.0),
-        UsdPerOz(460.0),
-        UsdPerOz(260.0),
+        usdm(3.0),
+        usd_oz(400.0),
+        usd_oz(460.0),
+        usd_oz(260.0),
         &cfg,
     )
     .expect("fourmile refractory split");
@@ -441,11 +459,11 @@ fn test_fourmile_wenban_double_vs_silicified_single_refractory_voi_split() {
         split.binding_roaster.selected_hole_ids()
     );
     assert!(
-        split.binding_single_refractory_share > 0.85
-            && split.unconstrained_single_refractory_share < 0.25,
+        split.binding_single_refractory_share.value() > 0.85
+            && split.unconstrained_single_refractory_share.value() < 0.25,
         "expected decisive single-refractory value share flip: unconstrained={:.3}, binding={:.3}",
-        split.unconstrained_single_refractory_share,
-        split.binding_single_refractory_share
+        split.unconstrained_single_refractory_share.value(),
+        split.binding_single_refractory_share.value()
     );
 }
 
@@ -455,11 +473,10 @@ fn test_fourmile_dual_basis_ngm_transfer_price_wall_and_refusals() {
     let ngm_venture = reg.venture("NGM").expect("NGM venture");
     let fourmile_wall = reg.wall("W-FOURMILE-VENDIN").expect("Fourmile wall");
 
-    let shadows =
-        ProcessingShadowValues::new(true, UsdPerOz(480.0), UsdPerOz(460.0), UsdPerOz(260.0))
-            .expect("shadows");
+    let shadows = ProcessingShadowValues::new(true, usd_oz(480.0), usd_oz(460.0), usd_oz(260.0))
+        .expect("shadows");
     let dual = build_fourmile_dual_basis_program(
-        UsdM(7.0),
+        usdm(7.0),
         shadows,
         fourmile_wall.clone(),
         &PortfolioOptimizerConfig::default(),
@@ -533,12 +550,13 @@ fn test_fourmile_dual_basis_ngm_transfer_price_wall_and_refusals() {
         vec![pub_claim.claim_id, full_claim.claim_id]
     );
     assert!(
-        full_cert.expected_value_usd_m > pub_cert.expected_value_usd_m,
+        full_cert.expected_value_usd_m.value() > pub_cert.expected_value_usd_m.value(),
         "unreleased deep-silicified shift increases Full expected value"
     );
     assert!(
-        (delta_claim.value - (full_cert.expected_value_usd_m - pub_cert.expected_value_usd_m))
-            .abs()
+        (delta_claim.value
+            - (full_cert.expected_value_usd_m.value() - pub_cert.expected_value_usd_m.value()))
+        .abs()
             < 1.0e-12
     );
 
@@ -546,7 +564,7 @@ fn test_fourmile_dual_basis_ngm_transfer_price_wall_and_refusals() {
     assert_eq!(
         optimize_drill_portfolio(
             &build_fourmile_problem(shadows, false).expect("base"),
-            UsdM(5.0),
+            usdm(5.0),
             &PortfolioOptimizerConfig {
                 submodularity_spot_checks: 0,
                 ..PortfolioOptimizerConfig::default()
@@ -559,22 +577,22 @@ fn test_fourmile_dual_basis_ngm_transfer_price_wall_and_refusals() {
 
     // Fail-closed domain refusals (FMINE-REF-109).
     assert_eq!(
-        Prob(1.0)
+        Prob(Qty::new(1.0))
             .validate_detection()
             .expect_err("d=1.0 must refuse")
             .code,
         RefusalCode::OutsidePhysicalDomain109.as_str()
     );
     assert_eq!(
-        ProcessingShadowValues::new(true, UsdPerOz(400.0), UsdPerOz(300.0), UsdPerOz(350.0))
+        ProcessingShadowValues::new(true, usd_oz(400.0), usd_oz(300.0), usd_oz(350.0))
             .expect_err("roaster_binding with single<=double must refuse")
             .code,
         RefusalCode::OutsidePhysicalDomain109.as_str()
     );
     let mut bad_prob = build_fourmile_problem(shadows, false).expect("base");
-    bad_prob.pads[0].parents[0].wedges[0].detection_probs[0] = 1.0;
+    bad_prob.pads[0].parents[0].wedges[0].detection_probs[0] = Qty::new(1.0);
     assert_eq!(
-        optimize_drill_portfolio(&bad_prob, UsdM(5.0), &PortfolioOptimizerConfig::default())
+        optimize_drill_portfolio(&bad_prob, usdm(5.0), &PortfolioOptimizerConfig::default())
             .expect_err("detection_prob==1.0 must refuse")
             .code,
         RefusalCode::OutsidePhysicalDomain109.as_str()
@@ -585,8 +603,8 @@ fn test_fourmile_dual_basis_ngm_transfer_price_wall_and_refusals() {
     for i in 0..=MAX_BRUTE_FORCE_HOLES {
         wedges_21.push(WedgeHoleSpec {
             hole_id: format!("H-{i}"),
-            incremental_cost_usd_m: 1.0,
-            detection_probs: vec![0.2],
+            incremental_cost_usd_m: Qty::new(1.0),
+            detection_probs: vec![Qty::new(0.2)],
         });
     }
     let big_prob = DrillPortfolioProblem {
@@ -596,27 +614,27 @@ fn test_fourmile_dual_basis_ngm_transfer_price_wall_and_refusals() {
             pad_id: "PAD-BIG".to_string(),
             kind: PadKind::SurfacePad,
             earliest_year: 2026,
-            setup_cost_usd_m: 0.0,
+            setup_cost_usd_m: Qty::new(0.0),
             max_parents: None,
             parents: vec![ParentHoleSpec {
                 parent_id: "PARENT-BIG".to_string(),
-                setup_cost_usd_m: 0.0,
+                setup_cost_usd_m: Qty::new(0.0),
                 max_wedges: None,
                 wedges: wedges_21,
             }],
         }],
         realizations: vec![PosteriorRealization {
-            weight: 1.0,
+            weight: Qty::new(1.0),
             targets: vec![DepositScenarioTarget {
                 target_idx: 0,
                 ore_feed: OreFeedClass::OxideCil,
-                contained_oz_k: 100.0,
-                deal_net_share: 1.0,
+                contained_oz_k: Qty::new(100.0),
+                deal_net_share: Qty::new(1.0),
             }],
         }],
     };
     assert_eq!(
-        solve_exact_brute_force(&big_prob, UsdM(5.0))
+        solve_exact_brute_force(&big_prob, usdm(5.0))
             .expect_err("21 holes must refuse brute force")
             .code,
         RefusalCode::OutsidePhysicalDomain109.as_str()
@@ -625,13 +643,13 @@ fn test_fourmile_dual_basis_ngm_transfer_price_wall_and_refusals() {
     // Zero budget produces valid empty portfolio with 0 upper bound.
     let zero_cert = optimize_drill_portfolio(
         &build_fourmile_problem(shadows, false).expect("base"),
-        UsdM(0.0),
+        usdm(0.0),
         &PortfolioOptimizerConfig::default(),
     )
     .expect("zero budget");
     assert!(zero_cert.selected_hole_ids().is_empty());
-    assert_eq!(zero_cert.expected_value_usd_m, 0.0);
-    assert_eq!(zero_cert.upper_bound_usd_m, 0.0);
+    assert_eq!(zero_cert.expected_value_usd_m.value(), 0.0);
+    assert_eq!(zero_cert.upper_bound_usd_m.value(), 0.0);
 }
 
 #[test]
@@ -639,7 +657,7 @@ fn test_fresh_eyes_regressions_knife_edge_budget_extreme_dual_and_zero_gain_hole
     // 1. Knife-edge floating-point budget (0.1 + 0.2 == 0.30000000000000004 > 0.3) must NOT
     //    abort greedy early when another strictly smaller hole fits inside the remaining budget.
     let shadows =
-        ProcessingShadowValues::new(false, UsdPerOz(1000.0), UsdPerOz(1000.0), UsdPerOz(1000.0))
+        ProcessingShadowValues::new(false, usd_oz(1000.0), usd_oz(1000.0), usd_oz(1000.0))
             .expect("shadows");
     let knife_problem = DrillPortfolioProblem {
         n_targets: 3,
@@ -648,72 +666,74 @@ fn test_fresh_eyes_regressions_knife_edge_budget_extreme_dual_and_zero_gain_hole
             pad_id: "PAD-KNIFE".to_string(),
             kind: PadKind::SurfacePad,
             earliest_year: 2026,
-            setup_cost_usd_m: 0.0,
+            setup_cost_usd_m: Qty::new(0.0),
             max_parents: None,
             parents: vec![ParentHoleSpec {
                 parent_id: "PARENT-KNIFE".to_string(),
-                setup_cost_usd_m: 0.0,
+                setup_cost_usd_m: Qty::new(0.0),
                 max_wedges: None,
                 wedges: vec![
                     WedgeHoleSpec {
                         hole_id: "H-FIRST".to_string(),
-                        incremental_cost_usd_m: 0.1,
-                        detection_probs: vec![0.8, 0.0, 0.0],
+                        incremental_cost_usd_m: Qty::new(0.1),
+                        detection_probs: vec![Qty::new(0.8), Qty::new(0.0), Qty::new(0.0)],
                     },
                     WedgeHoleSpec {
                         hole_id: "H-KNIFE-OVERSHOOT".to_string(),
-                        incremental_cost_usd_m: 0.2,
-                        detection_probs: vec![0.0, 0.7, 0.0],
+                        incremental_cost_usd_m: Qty::new(0.2),
+                        detection_probs: vec![Qty::new(0.0), Qty::new(0.7), Qty::new(0.0)],
                     },
                     WedgeHoleSpec {
                         hole_id: "H-SMALL-FITS".to_string(),
-                        incremental_cost_usd_m: 0.15,
-                        detection_probs: vec![0.0, 0.0, 0.5],
+                        incremental_cost_usd_m: Qty::new(0.15),
+                        detection_probs: vec![Qty::new(0.0), Qty::new(0.0), Qty::new(0.5)],
                     },
                     // Zero-gain hole exercises early-exit branch cleanly.
                     WedgeHoleSpec {
                         hole_id: "H-ZERO-GAIN".to_string(),
-                        incremental_cost_usd_m: 0.05,
-                        detection_probs: vec![0.0, 0.0, 0.0],
+                        incremental_cost_usd_m: Qty::new(0.05),
+                        detection_probs: vec![Qty::new(0.0), Qty::new(0.0), Qty::new(0.0)],
                     },
                 ],
             }],
         }],
         realizations: vec![PosteriorRealization {
-            weight: 1.0,
+            weight: Qty::new(1.0),
             targets: vec![
                 DepositScenarioTarget {
                     target_idx: 0,
                     ore_feed: OreFeedClass::OxideCil,
-                    contained_oz_k: 10.0,
-                    deal_net_share: 1.0,
+                    contained_oz_k: Qty::new(10.0),
+                    deal_net_share: Qty::new(1.0),
                 },
                 DepositScenarioTarget {
                     target_idx: 1,
                     ore_feed: OreFeedClass::OxideCil,
-                    contained_oz_k: 10.0,
-                    deal_net_share: 1.0,
+                    contained_oz_k: Qty::new(10.0),
+                    deal_net_share: Qty::new(1.0),
                 },
                 DepositScenarioTarget {
                     target_idx: 2,
                     ore_feed: OreFeedClass::OxideCil,
-                    contained_oz_k: 10.0,
-                    deal_net_share: 1.0,
+                    contained_oz_k: Qty::new(10.0),
+                    deal_net_share: Qty::new(1.0),
                 },
             ],
         }],
     };
     let cert = optimize_drill_portfolio(
         &knife_problem,
-        UsdM(0.3),
+        usdm(0.3),
         &PortfolioOptimizerConfig::default(),
     )
     .expect("knife-edge budget");
-    let exact = solve_exact_brute_force(&knife_problem, UsdM(0.3)).expect("exact knife-edge");
-    assert!(cert.total_cost_usd_m <= 0.3);
+    let exact = solve_exact_brute_force(&knife_problem, usdm(0.3)).expect("exact knife-edge");
+    assert!(cert.total_cost_usd_m.value() <= 0.3);
     assert_eq!(cert.selected_hole_ids(), vec!["H-FIRST", "H-SMALL-FITS"]);
-    assert!((cert.expected_value_usd_m - exact.optimal_value_usd_m).abs() < 1.0e-12);
-    assert!(cert.upper_bound_usd_m + 1.0e-12 >= exact.optimal_value_usd_m);
+    assert!(
+        (cert.expected_value_usd_m.value() - exact.optimal_value_usd_m.value()).abs() < 1.0e-12
+    );
+    assert!(cert.upper_bound_usd_m.value() + 1.0e-12 >= exact.optimal_value_usd_m.value());
 
     // 2. Extreme scale where delta_h / c_h overflows f64 (1e200 / 1e-150 = inf) MUST still
     //    succeed cleanly using the exact convex upper bracket L(0) / budget!
@@ -724,44 +744,50 @@ fn test_fresh_eyes_regressions_knife_edge_budget_extreme_dual_and_zero_gain_hole
             pad_id: "PAD-EXTREME".to_string(),
             kind: PadKind::SurfacePad,
             earliest_year: 2026,
-            setup_cost_usd_m: 1.0,
+            setup_cost_usd_m: Qty::new(1.0),
             max_parents: None,
             parents: vec![ParentHoleSpec {
                 parent_id: "PARENT-EXTREME".to_string(),
-                setup_cost_usd_m: 0.0,
+                setup_cost_usd_m: Qty::new(0.0),
                 max_wedges: None,
                 wedges: vec![
                     WedgeHoleSpec {
                         hole_id: "H-TINY-COST".to_string(),
-                        incremental_cost_usd_m: 1.0e-150,
-                        detection_probs: vec![0.5],
+                        incremental_cost_usd_m: Qty::new(1.0e-150),
+                        detection_probs: vec![Qty::new(0.5)],
                     },
                     WedgeHoleSpec {
                         hole_id: "H-SECOND".to_string(),
-                        incremental_cost_usd_m: 2.0,
-                        detection_probs: vec![0.5],
+                        incremental_cost_usd_m: Qty::new(2.0),
+                        detection_probs: vec![Qty::new(0.5)],
                     },
                 ],
             }],
         }],
         realizations: vec![PosteriorRealization {
-            weight: 1.0,
+            weight: Qty::new(1.0),
             targets: vec![DepositScenarioTarget {
                 target_idx: 0,
                 ore_feed: OreFeedClass::OxideCil,
-                contained_oz_k: 1.0e200,
-                deal_net_share: 1.0,
+                contained_oz_k: Qty::new(1.0e200),
+                deal_net_share: Qty::new(1.0),
             }],
         }],
     };
     let ext_cert = optimize_drill_portfolio(
         &extreme_problem,
-        UsdM(1.5),
+        usdm(1.5),
         &PortfolioOptimizerConfig::default(),
     )
     .expect("convex bracket L(0)/B avoids ratio overflow");
-    let ext_exact = solve_exact_brute_force(&extreme_problem, UsdM(1.5)).expect("exact extreme");
-    assert!((ext_cert.expected_value_usd_m - ext_exact.optimal_value_usd_m).abs() <= 1.0e188);
-    assert!(ext_cert.upper_bound_usd_m >= ext_exact.optimal_value_usd_m * (1.0 - 1.0e-12));
-    assert!(ext_cert.upper_bound_usd_m.is_finite());
+    let ext_exact = solve_exact_brute_force(&extreme_problem, usdm(1.5)).expect("exact extreme");
+    assert!(
+        (ext_cert.expected_value_usd_m.value() - ext_exact.optimal_value_usd_m.value()).abs()
+            <= 1.0e188
+    );
+    assert!(
+        ext_cert.upper_bound_usd_m.value()
+            >= ext_exact.optimal_value_usd_m.value() * (1.0 - 1.0e-12)
+    );
+    assert!(ext_cert.upper_bound_usd_m.value().is_finite());
 }

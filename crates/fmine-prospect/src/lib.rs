@@ -9,89 +9,129 @@
 //! Determinism: BitwisePortable
 
 use fmine_evidence::{Refusal, RefusalCode};
+use fmine_units::Qty;
 
 pub mod fourmile;
 pub mod portfolio;
 
-/// Validated monetary amount in USD millions (`$M`) for L-6 compliance (zero bare `f64` params).
+/// Unit marker for monetary amounts in USD millions (`$M`, `L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UsdMillion;
+
+/// Unit marker for metal shadow prices in USD per troy ounce (`$/oz`, `L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UsdPerOzUnit;
+
+/// Unit marker for drill-hole target detection probability strictly in `[0, 1)` (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DetectionProb;
+
+/// Unit marker for reported drill-intercept gold grade in `g/t` (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GramsPerTonne;
+
+/// Unit marker for contained gold endowment in thousands of troy ounces (`koz`, `L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ThousandTroyOz;
+
+/// Unit marker for dimensionless economic shares and optimality gap ratios in `[0, 1]` (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ValueShare;
+
+/// Unit marker for posterior realization weights summing to `1.0` (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PosteriorWeight;
+
+/// Unit marker for Lagrangian tree-knapsack shadow price multiplier `λ* >= 0` (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DualMultiplier;
+
+/// Unit marker for submodularity diminishing-returns spot-check residual (`$M`, `L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SubmodularityViolation;
+
+/// Validated monetary amount in USD millions (`$M`) for L-6 compliance (zero bare `f64` params/fields).
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct UsdM(pub f64);
+pub struct UsdM(pub Qty<UsdMillion>);
 
 impl UsdM {
     /// Validate finite non-negative USD millions (`FMINE-REF-109`).
-    pub fn validate_non_negative(self) -> Result<f64, Refusal> {
-        if !self.0.is_finite() || self.0 < 0.0 {
+    pub fn validate_non_negative(self) -> Result<Qty<UsdMillion>, Refusal> {
+        let v = self.0.value();
+        if !v.is_finite() || v < 0.0 {
             return Err(Refusal::new(
                 RefusalCode::OutsidePhysicalDomain109,
-                format!("UsdM amount must be finite and >= 0, got {}", self.0),
+                format!("UsdM amount must be finite and >= 0, got {v}"),
             ));
         }
         Ok(self.0)
     }
 
     /// Validate finite strictly positive USD millions (`FMINE-REF-109`).
-    pub fn validate_positive(self) -> Result<f64, Refusal> {
-        if !self.0.is_finite() || self.0 <= 0.0 {
+    pub fn validate_positive(self) -> Result<Qty<UsdMillion>, Refusal> {
+        let v = self.0.value();
+        if !v.is_finite() || v <= 0.0 {
             return Err(Refusal::new(
                 RefusalCode::OutsidePhysicalDomain109,
-                format!("UsdM amount must be finite and > 0, got {}", self.0),
+                format!("UsdM amount must be finite and > 0, got {v}"),
             ));
         }
         Ok(self.0)
     }
 
-    /// Extract underlying value after validation.
+    /// Extract underlying typed quantity.
     #[must_use]
-    pub const fn get(self) -> f64 {
+    pub const fn get(self) -> Qty<UsdMillion> {
         self.0
     }
 }
 
 /// Validated metal shadow price in USD per troy ounce (`$/oz`) for L-6 compliance.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct UsdPerOz(pub f64);
+pub struct UsdPerOz(pub Qty<UsdPerOzUnit>);
 
 impl UsdPerOz {
     /// Validate finite non-negative USD/oz shadow value (`FMINE-REF-109`).
-    pub fn validate_non_negative(self) -> Result<f64, Refusal> {
-        if !self.0.is_finite() || self.0 < 0.0 {
+    pub fn validate_non_negative(self) -> Result<Qty<UsdPerOzUnit>, Refusal> {
+        let v = self.0.value();
+        if !v.is_finite() || v < 0.0 {
             return Err(Refusal::new(
                 RefusalCode::OutsidePhysicalDomain109,
-                format!("UsdPerOz value must be finite and >= 0, got {}", self.0),
+                format!("UsdPerOz value must be finite and >= 0, got {v}"),
             ));
         }
         Ok(self.0)
     }
 
-    /// Extract underlying value after validation.
+    /// Extract underlying typed quantity.
     #[must_use]
-    pub const fn get(self) -> f64 {
+    pub const fn get(self) -> Qty<UsdPerOzUnit> {
         self.0
     }
 }
 
 /// Validated probability strictly below `1.0` (`[0, 1)`) enforcing `"Detection is never 1"`.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Prob(pub f64);
+pub struct Prob(pub Qty<DetectionProb>);
 
 impl Prob {
     /// Validate a hole detection probability in `[0, 1)` (`FMINE-REF-109`, §11.5(D)).
-    pub fn validate_detection(self) -> Result<f64, Refusal> {
-        if !self.0.is_finite() || self.0 < 0.0 || self.0 >= 1.0 {
+    pub fn validate_detection(self) -> Result<Qty<DetectionProb>, Refusal> {
+        let v = self.0.value();
+        if !v.is_finite() || v < 0.0 || v >= 1.0 {
             return Err(Refusal::new(
                 RefusalCode::OutsidePhysicalDomain109,
                 format!(
-                    "detection probability must be finite and lie in [0, 1) (detection is never 1), got {}",
-                    self.0
+                    "detection probability must be finite and lie in [0, 1) (detection is never 1), got {v}"
                 ),
             ));
         }
         Ok(self.0)
     }
 
-    /// Extract underlying value after validation.
+    /// Extract underlying typed quantity.
     #[must_use]
-    pub const fn get(self) -> f64 {
+    pub const fn get(self) -> Qty<DetectionProb> {
         self.0
     }
 }

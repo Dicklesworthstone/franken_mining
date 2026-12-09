@@ -17,7 +17,7 @@ Lodestar drill-target and pad/parent/wedge portfolio optimization engine (`BD-31
 - [`DrillPortfolioProblem`]: unique validated [`PadSpec`] → [`ParentHoleSpec`] → [`WedgeHoleSpec`] tree with non-negative pad/parent set-up costs (`USD M`), strictly positive incremental wedge costs (`USD M`), optional `max_parents` / `max_wedges` matroid caps, per-target hole detection probabilities $d_{h,k} \in [0, 1)$, [`ProcessingShadowValues`] (`USD/oz` by [`OreFeedClass`]), and normalized [`PosteriorRealization`] target ensemble with `deal_net_share ∈ (0, 1]`.
 - Typed budget wrapper [`UsdM`] (no bare `f64` parameters in public functions; `L-6`), deterministic `seed_root`, and [`PortfolioOptimizerConfig`].
 - For Fourmile dual-basis workflows: [`LabelRegistry`], [`WallId`], [`VentureId`], and reader [`Confidentiality`] clearance (`fmine-claim`).
-- Dependencies: `fmine-core`, `fmine-evidence`, `fmine-claim` (`E -> S0`, strictly downward per `L-1`).
+- Dependencies: `fmine-core`, `fmine-evidence`, `fmine-claim`, `fmine-units` (`E -> S0`, strictly downward per `L-1`).
 
 ## 3. Outputs
 - [`PortfolioCertificate`]: selected [`PortfolioStrategy`], exact cost decomposition (pad setup, parent setup, wedge incremental), expected coverage value $F(\hat{S})$ and per-[`OreFeedClass`] decomposition, canonical [`ActivatedPad`] tree, [`MarginalGainStep`] trace, exact Lagrangian dual multiplier $\lambda^*$ and global upper bound (`upper_bound_usd_m >= OPT >= expected_value_usd_m`), optimality gap, [`GuaranteedRatioRegime`], submodularity spot-check record, and canonical `PRTC` v1 BLAKE3 `certificate_digest`.
@@ -31,7 +31,7 @@ Lodestar drill-target and pad/parent/wedge portfolio optimization engine (`BD-31
 - Cost enters strictly as the budget constraint $\text{cost}(S) \le B$, never subtracted from the monotone coverage objective $F(S)$ (§11.5(E)).
 - `INV-007` & §11.7: Dual-basis Fourmile `Full` valuations and the `Full - Public` basis delta carry `Confidentiality::mnpi(wall)` and can never be exported to `Public` or NGM JV-partner clearances without the wall (`FMINE-REF-301`).
 - `INV-010`: Bitwise-identical [`PortfolioCertificate`] and `PRTC` v1 digest across repeated runs (`BitwisePortable`).
-- `L-6`: Zero bare `f64` parameters in `pub fn` signatures (`xtask check-claims`).
+- `L-6`: Zero bare `f64` parameters, return types, or public struct/enum fields across the crate; all monetary, physical, endowment, and probability fields use `fmine-units::Qty<...>` markers (`xtask check-claims`).
 
 ## 5. Refusals
 - `FMINE-REF-109` (exit 3): negative/non-finite budget or costs, zero/negative wedge incremental cost, empty pads/parents/wedges or duplicate IDs, `max_parents == Some(0)` or `max_wedges == Some(0)`, detection probability outside `[0, 1)`, invalid posterior realization weights (not summing to 1) or out-of-range `target_idx`/`deal_net_share`, `roaster_binding == true` with `single_refractory_value_per_oz_usd <= double_refractory_value_per_oz_usd`, or calling `solve_exact_brute_force` on `> 20` holes.

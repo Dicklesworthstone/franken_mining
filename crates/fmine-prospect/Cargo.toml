@@ -14,6 +14,7 @@ description = "Lodestar prospectivity & drill-portfolio engine: two-level Pad/Pa
 fmine-claim = { path = "../fmine-claim" }
 fmine-core = { path = "../fmine-core" }
 fmine-evidence = { path = "../fmine-evidence" }
+fmine-units = { path = "../fmine-units" }
 
 [lints]
 workspace = true

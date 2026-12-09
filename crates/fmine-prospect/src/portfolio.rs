@@ -10,8 +10,12 @@ use fmine_core::codec::Encoder;
 use fmine_core::hash::{Digest32, blake3_hash};
 use fmine_core::rand::{PhiloxStream, RngKey};
 use fmine_evidence::{Refusal, RefusalCode};
+use fmine_units::Qty;
 
-use crate::{UsdM, UsdPerOz};
+use crate::{
+    DetectionProb, DualMultiplier, PosteriorWeight, SubmodularityViolation, ThousandTroyOz, UsdM,
+    UsdMillion, UsdPerOz, UsdPerOzUnit, ValueShare,
+};
 
 /// Maximum total wedge hole count permitted by [`solve_exact_brute_force`] (`PO-LODE-15` specifies
 /// brute-force verification on synthetic pad trees with `<= 20` holes).
@@ -78,9 +82,9 @@ impl OreFeedClass {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ProcessingShadowValues {
     pub roaster_binding: bool,
-    pub oxide_value_per_oz_usd: f64,
-    pub single_refractory_value_per_oz_usd: f64,
-    pub double_refractory_value_per_oz_usd: f64,
+    pub oxide_value_per_oz_usd: Qty<UsdPerOzUnit>,
+    pub single_refractory_value_per_oz_usd: Qty<UsdPerOzUnit>,
+    pub double_refractory_value_per_oz_usd: Qty<UsdPerOzUnit>,
 }
 
 impl ProcessingShadowValues {
@@ -103,27 +107,26 @@ impl ProcessingShadowValues {
 
     /// Validate physical/economic shadow-value invariants (guards against struct-literal bypass).
     pub fn validate(&self) -> Result<(), Refusal> {
-        if !(self.oxide_value_per_oz_usd.is_finite()
-            && self.oxide_value_per_oz_usd >= 0.0
-            && self.single_refractory_value_per_oz_usd.is_finite()
-            && self.single_refractory_value_per_oz_usd >= 0.0
-            && self.double_refractory_value_per_oz_usd.is_finite()
-            && self.double_refractory_value_per_oz_usd >= 0.0)
+        let ox = self.oxide_value_per_oz_usd.value();
+        let sr = self.single_refractory_value_per_oz_usd.value();
+        let dr = self.double_refractory_value_per_oz_usd.value();
+        if !(ox.is_finite()
+            && ox >= 0.0
+            && sr.is_finite()
+            && sr >= 0.0
+            && dr.is_finite()
+            && dr >= 0.0)
         {
             return Err(Refusal::new(
                 RefusalCode::OutsidePhysicalDomain109,
                 "ProcessingShadowValues requires finite non-negative USD/oz values",
             ));
         }
-        if self.roaster_binding
-            && self.single_refractory_value_per_oz_usd <= self.double_refractory_value_per_oz_usd
-        {
+        if self.roaster_binding && sr <= dr {
             return Err(Refusal::new(
                 RefusalCode::OutsidePhysicalDomain109,
                 format!(
-                    "roaster_binding=true requires single_refractory shadow value ({}) > double_refractory ({}) per §11.7",
-                    self.single_refractory_value_per_oz_usd,
-                    self.double_refractory_value_per_oz_usd
+                    "roaster_binding=true requires single_refractory shadow value ({sr}) > double_refractory ({dr}) per §11.7",
                 ),
             ));
         }
@@ -132,7 +135,7 @@ impl ProcessingShadowValues {
 
     /// Shadow value in USD/oz for `feed`.
     #[must_use]
-    pub const fn value_per_oz(&self, feed: OreFeedClass) -> f64 {
+    pub const fn value_per_oz(&self, feed: OreFeedClass) -> Qty<UsdPerOzUnit> {
         match feed {
             OreFeedClass::OxideCil => self.oxide_value_per_oz_usd,
             OreFeedClass::SingleRefractoryRoasterOrAutoclave => {
@@ -148,10 +151,10 @@ impl ProcessingShadowValues {
 pub struct WedgeHoleSpec {
     pub hole_id: String,
     /// Incremental drilling cost $c_h > 0$ (`USD M`) once its pad and parent collar are active.
-    pub incremental_cost_usd_m: f64,
+    pub incremental_cost_usd_m: Qty<UsdMillion>,
     /// Per-target detection probabilities $d_{h,k} \in [0, 1)$ (`len == n_targets`).
     /// Detection is NEVER 1 (§11.5(D)).
-    pub detection_probs: Vec<f64>,
+    pub detection_probs: Vec<Qty<DetectionProb>>,
 }
 
 /// Candidate parent collar / mother hole from which directional wedge daughters kick off (§11.5(E)).
@@ -162,7 +165,7 @@ pub struct WedgeHoleSpec {
 pub struct ParentHoleSpec {
     pub parent_id: String,
     /// Shared mother-hole / collar setup cost $C_{\text{parent}, w} \ge 0$ (`USD M`).
-    pub setup_cost_usd_m: f64,
+    pub setup_cost_usd_m: Qty<UsdMillion>,
     /// Optional laminar-matroid cardinality cap on active wedges kicked off this parent (`>= 1`).
     pub max_wedges: Option<usize>,
     pub wedges: Vec<WedgeHoleSpec>,
@@ -176,7 +179,7 @@ pub struct PadSpec {
     /// Earliest calendar year this platform becomes available for drilling (e.g., 2026 vs. 2027).
     pub earliest_year: u16,
     /// Shared pad construction or underground bay/decline setup cost $C_{\text{pad}, p} \ge 0$ (`USD M`).
-    pub setup_cost_usd_m: f64,
+    pub setup_cost_usd_m: Qty<UsdMillion>,
     /// Optional laminar-matroid cardinality cap on active parent collars on this pad (`>= 1`).
     pub max_parents: Option<usize>,
     pub parents: Vec<ParentHoleSpec>,
@@ -189,16 +192,16 @@ pub struct DepositScenarioTarget {
     pub target_idx: usize,
     pub ore_feed: OreFeedClass,
     /// Contained gold (or gold-equivalent) endowment in thousands of ounces (`koz >= 0`).
-    pub contained_oz_k: f64,
+    pub contained_oz_k: Qty<ThousandTroyOz>,
     /// Net attributable/deal-adjusted economic share in `(0, 1]` (§11.5(E) deal terms).
-    pub deal_net_share: f64,
+    pub deal_net_share: Qty<ValueShare>,
 }
 
 /// One weighted posterior realization of undiscovered deposit targets (`§11.5(E)`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct PosteriorRealization {
     /// Posterior probability weight (`> 0`; weights across realizations sum to `1.0`).
-    pub weight: f64,
+    pub weight: Qty<PosteriorWeight>,
     pub targets: Vec<DepositScenarioTarget>,
 }
 
@@ -243,12 +246,13 @@ impl DrillPortfolioProblem {
                     format!("duplicate pad_id {:?}", pad.pad_id),
                 ));
             }
-            if !pad.setup_cost_usd_m.is_finite() || pad.setup_cost_usd_m < 0.0 {
+            let pad_setup = pad.setup_cost_usd_m.value();
+            if !pad_setup.is_finite() || pad_setup < 0.0 {
                 return Err(Refusal::new(
                     RefusalCode::OutsidePhysicalDomain109,
                     format!(
-                        "pad {:?} setup_cost_usd_m must be finite and >= 0, got {}",
-                        pad.pad_id, pad.setup_cost_usd_m
+                        "pad {:?} setup_cost_usd_m must be finite and >= 0, got {pad_setup}",
+                        pad.pad_id
                     ),
                 ));
             }
@@ -277,12 +281,13 @@ impl DrillPortfolioProblem {
                         format!("duplicate parent_id {:?}", parent.parent_id),
                     ));
                 }
-                if !parent.setup_cost_usd_m.is_finite() || parent.setup_cost_usd_m < 0.0 {
+                let parent_setup = parent.setup_cost_usd_m.value();
+                if !parent_setup.is_finite() || parent_setup < 0.0 {
                     return Err(Refusal::new(
                         RefusalCode::OutsidePhysicalDomain109,
                         format!(
-                            "parent {:?} setup_cost_usd_m must be finite and >= 0, got {}",
-                            parent.parent_id, parent.setup_cost_usd_m
+                            "parent {:?} setup_cost_usd_m must be finite and >= 0, got {parent_setup}",
+                            parent.parent_id
                         ),
                     ));
                 }
@@ -317,14 +322,13 @@ impl DrillPortfolioProblem {
                             format!("duplicate hole_id {:?}", hole.hole_id),
                         ));
                     }
-                    if !hole.incremental_cost_usd_m.is_finite()
-                        || hole.incremental_cost_usd_m <= 0.0
-                    {
+                    let hole_inc = hole.incremental_cost_usd_m.value();
+                    if !hole_inc.is_finite() || hole_inc <= 0.0 {
                         return Err(Refusal::new(
                             RefusalCode::OutsidePhysicalDomain109,
                             format!(
-                                "hole {:?} incremental_cost_usd_m must be finite and > 0, got {}",
-                                hole.hole_id, hole.incremental_cost_usd_m
+                                "hole {:?} incremental_cost_usd_m must be finite and > 0, got {hole_inc}",
+                                hole.hole_id
                             ),
                         ));
                     }
@@ -339,13 +343,14 @@ impl DrillPortfolioProblem {
                             ),
                         ));
                     }
-                    for (t_idx, &d) in hole.detection_probs.iter().enumerate() {
+                    for (t_idx, &dq) in hole.detection_probs.iter().enumerate() {
+                        let d = dq.value();
                         if !d.is_finite() || d < 0.0 || d >= 1.0 {
                             return Err(Refusal::new(
                                 RefusalCode::OutsidePhysicalDomain109,
                                 format!(
-                                    "hole {:?} target[{t_idx}] detection prob {} must lie in [0, 1) (detection is never 1)",
-                                    hole.hole_id, d
+                                    "hole {:?} target[{t_idx}] detection prob {d} must lie in [0, 1) (detection is never 1)",
+                                    hole.hole_id
                                 ),
                             ));
                         }
@@ -361,16 +366,14 @@ impl DrillPortfolioProblem {
         }
         let mut weight_sum = 0.0_f64;
         for (r_idx, r) in self.realizations.iter().enumerate() {
-            if !r.weight.is_finite() || r.weight <= 0.0 {
+            let rw = r.weight.value();
+            if !rw.is_finite() || rw <= 0.0 {
                 return Err(Refusal::new(
                     RefusalCode::OutsidePhysicalDomain109,
-                    format!(
-                        "realization[{r_idx}] weight must be finite and > 0, got {}",
-                        r.weight
-                    ),
+                    format!("realization[{r_idx}] weight must be finite and > 0, got {rw}"),
                 ));
             }
-            weight_sum += r.weight;
+            weight_sum += rw;
             for (t_idx, t) in r.targets.iter().enumerate() {
                 if t.target_idx >= self.n_targets {
                     return Err(Refusal::new(
@@ -381,7 +384,8 @@ impl DrillPortfolioProblem {
                         ),
                     ));
                 }
-                if !t.contained_oz_k.is_finite() || t.contained_oz_k < 0.0 {
+                let oz_k = t.contained_oz_k.value();
+                if !oz_k.is_finite() || oz_k < 0.0 {
                     return Err(Refusal::new(
                         RefusalCode::OutsidePhysicalDomain109,
                         format!(
@@ -389,22 +393,17 @@ impl DrillPortfolioProblem {
                         ),
                     ));
                 }
-                if !t.deal_net_share.is_finite()
-                    || t.deal_net_share <= 0.0
-                    || t.deal_net_share > 1.0
-                {
+                let share = t.deal_net_share.value();
+                if !share.is_finite() || share <= 0.0 || share > 1.0 {
                     return Err(Refusal::new(
                         RefusalCode::OutsidePhysicalDomain109,
                         format!(
-                            "realization[{r_idx}].targets[{t_idx}].deal_net_share must lie in (0, 1], got {}",
-                            t.deal_net_share
+                            "realization[{r_idx}].targets[{t_idx}].deal_net_share must lie in (0, 1], got {share}"
                         ),
                     ));
                 }
-                let val = t.contained_oz_k
-                    * self.shadow_values.value_per_oz(t.ore_feed)
-                    * 1.0e-3
-                    * t.deal_net_share;
+                let val =
+                    oz_k * self.shadow_values.value_per_oz(t.ore_feed).value() * 1.0e-3 * share;
                 if !val.is_finite() {
                     return Err(Refusal::new(
                         RefusalCode::NumericalCertificateFailed207,
@@ -504,14 +503,14 @@ impl GuaranteedRatioRegime {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ActivatedWedge {
     pub hole_id: String,
-    pub incremental_cost_usd_m: f64,
+    pub incremental_cost_usd_m: Qty<UsdMillion>,
 }
 
 /// Activated parent collar inside an activated pad.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ActivatedParent {
     pub parent_id: String,
-    pub setup_cost_usd_m: f64,
+    pub setup_cost_usd_m: Qty<UsdMillion>,
     pub wedges: Vec<ActivatedWedge>,
 }
 
@@ -521,7 +520,7 @@ pub struct ActivatedPad {
     pub pad_id: String,
     pub kind: PadKind,
     pub earliest_year: u16,
-    pub setup_cost_usd_m: f64,
+    pub setup_cost_usd_m: Qty<UsdMillion>,
     pub parents: Vec<ActivatedParent>,
 }
 
@@ -530,10 +529,10 @@ pub struct ActivatedPad {
 pub struct MarginalGainStep {
     pub step_index: usize,
     pub added_hole_ids: Vec<String>,
-    pub incremental_cost_usd_m: f64,
-    pub marginal_gain_usd_m: f64,
-    pub cumulative_cost_usd_m: f64,
-    pub cumulative_value_usd_m: f64,
+    pub incremental_cost_usd_m: Qty<UsdMillion>,
+    pub marginal_gain_usd_m: Qty<UsdMillion>,
+    pub cumulative_cost_usd_m: Qty<UsdMillion>,
+    pub cumulative_value_usd_m: Qty<UsdMillion>,
 }
 
 /// Verifiable drill-portfolio optimization certificate (`BD-315`, §11.5(E), `PO-LODE-13`, `PO-LODE-15`).
@@ -541,24 +540,24 @@ pub struct MarginalGainStep {
 pub struct PortfolioCertificate {
     pub strategy_selected: PortfolioStrategy,
     pub guaranteed_ratio_regime: GuaranteedRatioRegime,
-    pub budget_usd_m: f64,
-    pub total_cost_usd_m: f64,
-    pub pad_setup_cost_usd_m: f64,
-    pub parent_setup_cost_usd_m: f64,
-    pub wedge_incremental_cost_usd_m: f64,
-    pub expected_value_usd_m: f64,
+    pub budget_usd_m: Qty<UsdMillion>,
+    pub total_cost_usd_m: Qty<UsdMillion>,
+    pub pad_setup_cost_usd_m: Qty<UsdMillion>,
+    pub parent_setup_cost_usd_m: Qty<UsdMillion>,
+    pub wedge_incremental_cost_usd_m: Qty<UsdMillion>,
+    pub expected_value_usd_m: Qty<UsdMillion>,
     /// Decomposition of expected value $F(\hat{S})$ by metallurgical ore feed class (§11.7).
-    pub expected_value_by_feed: BTreeMap<OreFeedClass, f64>,
+    pub expected_value_by_feed: BTreeMap<OreFeedClass, Qty<UsdMillion>>,
     pub activation_tree: Vec<ActivatedPad>,
     pub marginal_gain_trace: Vec<MarginalGainStep>,
     /// Optimal Lagrange multiplier $\lambda^* \ge 0$ minimizing the tree-knapsack dual $L(\lambda)$.
-    pub lagrangian_dual_lambda: f64,
+    pub lagrangian_dual_lambda: Qty<DualMultiplier>,
     /// Sound data-dependent global upper bound on the optimum (`upper_bound_usd_m >= OPT >= F(S_hat)`).
-    pub upper_bound_usd_m: f64,
-    pub optimality_gap_usd_m: f64,
-    pub optimality_gap_ratio: f64,
+    pub upper_bound_usd_m: Qty<UsdMillion>,
+    pub optimality_gap_usd_m: Qty<UsdMillion>,
+    pub optimality_gap_ratio: Qty<ValueShare>,
     pub submodularity_checks_run: usize,
-    pub submodularity_max_violation: f64,
+    pub submodularity_max_violation: Qty<SubmodularityViolation>,
     pub submodularity_verified: bool,
     pub certificate_digest: Digest32,
 }
@@ -589,19 +588,19 @@ impl PortfolioCertificate {
 
     /// Expected value attributable to `feed` (`0.0` if absent).
     #[must_use]
-    pub fn value_for_feed(&self, feed: OreFeedClass) -> f64 {
+    pub fn value_for_feed(&self, feed: OreFeedClass) -> Qty<UsdMillion> {
         self.expected_value_by_feed
             .get(&feed)
             .copied()
-            .unwrap_or(0.0)
+            .unwrap_or(Qty::new(0.0))
     }
 }
 
 /// Exact brute-force optimum on small synthetic pad trees (`<= 20` holes, `PO-LODE-15`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExactPortfolioOptimum {
-    pub optimal_value_usd_m: f64,
-    pub optimal_cost_usd_m: f64,
+    pub optimal_value_usd_m: Qty<UsdMillion>,
+    pub optimal_cost_usd_m: Qty<UsdMillion>,
     pub optimal_hole_ids: Vec<String>,
     pub feasible_subsets_evaluated: u64,
 }
@@ -662,12 +661,12 @@ impl CompiledProblem {
         let mut is_pure_modular = true;
 
         for (p_idx, pad) in problem.pads.iter().enumerate() {
-            if pad.setup_cost_usd_m > 0.0 || pad.max_parents.is_some() {
+            if pad.setup_cost_usd_m.value() > 0.0 || pad.max_parents.is_some() {
                 is_pure_modular = false;
             }
             let mut p_parent_indices = Vec::with_capacity(pad.parents.len());
             for parent in &pad.parents {
-                if parent.setup_cost_usd_m > 0.0 || parent.max_wedges.is_some() {
+                if parent.setup_cost_usd_m.value() > 0.0 || parent.max_wedges.is_some() {
                     is_pure_modular = false;
                 }
                 let w_idx = parents.len();
@@ -680,14 +679,14 @@ impl CompiledProblem {
                         pad_idx: p_idx,
                         parent_idx: w_idx,
                         hole_id: hole.hole_id.clone(),
-                        incremental_cost: hole.incremental_cost_usd_m,
-                        detection_probs: hole.detection_probs.clone(),
+                        incremental_cost: hole.incremental_cost_usd_m.value(),
+                        detection_probs: hole.detection_probs.iter().map(|q| q.value()).collect(),
                     });
                 }
                 parents.push(CompiledParent {
                     pad_idx: p_idx,
                     parent_id: parent.parent_id.clone(),
-                    setup_cost: parent.setup_cost_usd_m,
+                    setup_cost: parent.setup_cost_usd_m.value(),
                     max_wedges: parent.max_wedges,
                     hole_indices: w_hole_indices,
                 });
@@ -696,7 +695,7 @@ impl CompiledProblem {
                 pad_id: pad.pad_id.clone(),
                 kind: pad.kind,
                 earliest_year: pad.earliest_year,
-                setup_cost: pad.setup_cost_usd_m,
+                setup_cost: pad.setup_cost_usd_m.value(),
                 max_parents: pad.max_parents,
                 parent_indices: p_parent_indices,
             });
@@ -723,11 +722,11 @@ impl CompiledProblem {
         let mut max_possible_value = 0.0_f64;
         for r in &problem.realizations {
             for t in &r.targets {
-                let dollar_val = t.contained_oz_k
-                    * problem.shadow_values.value_per_oz(t.ore_feed)
+                let dollar_val = t.contained_oz_k.value()
+                    * problem.shadow_values.value_per_oz(t.ore_feed).value()
                     * 1.0e-3
-                    * t.deal_net_share;
-                let w_val = r.weight * dollar_val;
+                    * t.deal_net_share.value();
+                let w_val = r.weight.value() * dollar_val;
                 max_possible_value += w_val;
                 targets.push(CompiledTarget {
                     target_idx: t.target_idx,
@@ -867,14 +866,14 @@ impl CompiledProblem {
                         let hole = &self.holes[h_idx];
                         active_wedges.push(ActivatedWedge {
                             hole_id: hole.hole_id.clone(),
-                            incremental_cost_usd_m: hole.incremental_cost,
+                            incremental_cost_usd_m: Qty::new(hole.incremental_cost),
                         });
                     }
                 }
                 if !active_wedges.is_empty() {
                     active_parents.push(ActivatedParent {
                         parent_id: parent.parent_id.clone(),
-                        setup_cost_usd_m: parent.setup_cost,
+                        setup_cost_usd_m: Qty::new(parent.setup_cost),
                         wedges: active_wedges,
                     });
                 }
@@ -884,7 +883,7 @@ impl CompiledProblem {
                     pad_id: pad.pad_id.clone(),
                     kind: pad.kind,
                     earliest_year: pad.earliest_year,
-                    setup_cost_usd_m: pad.setup_cost,
+                    setup_cost_usd_m: Qty::new(pad.setup_cost),
                     parents: active_parents,
                 });
             }
@@ -1393,10 +1392,10 @@ fn run_bundle_greedy(
         trace.push(MarginalGainStep {
             step_index: trace.len(),
             added_hole_ids: added_ids,
-            incremental_cost_usd_m: actual_inc_cost,
-            marginal_gain_usd_m: actual_gain,
-            cumulative_cost_usd_m: cum_cost,
-            cumulative_value_usd_m: cum_value,
+            incremental_cost_usd_m: Qty::new(actual_inc_cost),
+            marginal_gain_usd_m: Qty::new(actual_gain),
+            cumulative_cost_usd_m: Qty::new(cum_cost),
+            cumulative_value_usd_m: Qty::new(cum_value),
         });
     }
 
@@ -1432,10 +1431,10 @@ fn best_singleton_candidate(compiled: &CompiledProblem, budget: f64) -> Option<C
             trace: vec![MarginalGainStep {
                 step_index: 0,
                 added_hole_ids: vec![hole.hole_id.clone()],
-                incremental_cost_usd_m: total_cost,
-                marginal_gain_usd_m: gain,
-                cumulative_cost_usd_m: total_cost,
-                cumulative_value_usd_m: gain,
+                incremental_cost_usd_m: Qty::new(total_cost),
+                marginal_gain_usd_m: Qty::new(gain),
+                cumulative_cost_usd_m: Qty::new(total_cost),
+                cumulative_value_usd_m: Qty::new(gain),
             }],
             total_cost,
             value: gain,
@@ -1481,10 +1480,10 @@ fn best_single_parent_candidate(
                     trace: vec![MarginalGainStep {
                         step_index: 0,
                         added_hole_ids: hole_ids,
-                        incremental_cost_usd_m: cost,
-                        marginal_gain_usd_m: val,
-                        cumulative_cost_usd_m: cost,
-                        cumulative_value_usd_m: val,
+                        incremental_cost_usd_m: Qty::new(cost),
+                        marginal_gain_usd_m: Qty::new(val),
+                        cumulative_cost_usd_m: Qty::new(cost),
+                        cumulative_value_usd_m: Qty::new(val),
                     }],
                     total_cost: cost,
                     value: val,
@@ -1527,10 +1526,10 @@ fn best_single_pad_candidate(
                     trace: vec![MarginalGainStep {
                         step_index: 0,
                         added_hole_ids: hole_ids,
-                        incremental_cost_usd_m: cost,
-                        marginal_gain_usd_m: val,
-                        cumulative_cost_usd_m: cost,
-                        cumulative_value_usd_m: val,
+                        incremental_cost_usd_m: Qty::new(cost),
+                        marginal_gain_usd_m: Qty::new(val),
+                        cumulative_cost_usd_m: Qty::new(cost),
+                        cumulative_value_usd_m: Qty::new(val),
                     }],
                     total_cost: cost,
                     value: val,
@@ -1797,7 +1796,7 @@ pub fn optimize_drill_portfolio(
     budget: UsdM,
     config: &PortfolioOptimizerConfig,
 ) -> Result<PortfolioCertificate, Refusal> {
-    let b = budget.validate_non_negative()?;
+    let b = budget.validate_non_negative()?.value();
     if config.submodularity_spot_checks == 0 {
         return Err(Refusal::new(
             RefusalCode::OutsidePhysicalDomain109,
@@ -1956,15 +1955,15 @@ pub fn optimize_drill_portfolio(
         enc.put_str(&pad.pad_id);
         enc.put_u8(pad.kind.tag());
         enc.put_u16(pad.earliest_year);
-        enc.put_u64(canon_f64_bits(pad.setup_cost_usd_m));
+        enc.put_u64(canon_f64_bits(pad.setup_cost_usd_m.value()));
         enc.put_u64(pad.parents.len() as u64);
         for parent in &pad.parents {
             enc.put_str(&parent.parent_id);
-            enc.put_u64(canon_f64_bits(parent.setup_cost_usd_m));
+            enc.put_u64(canon_f64_bits(parent.setup_cost_usd_m.value()));
             enc.put_u64(parent.wedges.len() as u64);
             for wedge in &parent.wedges {
                 enc.put_str(&wedge.hole_id);
-                enc.put_u64(canon_f64_bits(wedge.incremental_cost_usd_m));
+                enc.put_u64(canon_f64_bits(wedge.incremental_cost_usd_m.value()));
             }
         }
     }
@@ -1975,10 +1974,10 @@ pub fn optimize_drill_portfolio(
         for id in &step.added_hole_ids {
             enc.put_str(id);
         }
-        enc.put_u64(canon_f64_bits(step.incremental_cost_usd_m));
-        enc.put_u64(canon_f64_bits(step.marginal_gain_usd_m));
-        enc.put_u64(canon_f64_bits(step.cumulative_cost_usd_m));
-        enc.put_u64(canon_f64_bits(step.cumulative_value_usd_m));
+        enc.put_u64(canon_f64_bits(step.incremental_cost_usd_m.value()));
+        enc.put_u64(canon_f64_bits(step.marginal_gain_usd_m.value()));
+        enc.put_u64(canon_f64_bits(step.cumulative_cost_usd_m.value()));
+        enc.put_u64(canon_f64_bits(step.cumulative_value_usd_m.value()));
     }
     enc.put_u64(canon_f64_bits(dual_lambda));
     enc.put_u64(canon_f64_bits(upper_bound));
@@ -1989,24 +1988,29 @@ pub fn optimize_drill_portfolio(
     enc.put_u8(u8::from(submod_ok));
     let certificate_digest = blake3_hash(&enc.finish());
 
+    let expected_value_by_feed = expected_value_by_feed
+        .into_iter()
+        .map(|(k, v)| (k, Qty::new(v)))
+        .collect();
+
     Ok(PortfolioCertificate {
         strategy_selected: best.strategy,
         guaranteed_ratio_regime: regime,
-        budget_usd_m: b,
-        total_cost_usd_m: total_cost,
-        pad_setup_cost_usd_m: pad_setup_cost,
-        parent_setup_cost_usd_m: parent_setup_cost,
-        wedge_incremental_cost_usd_m: wedge_inc_cost,
-        expected_value_usd_m: expected_value,
+        budget_usd_m: Qty::new(b),
+        total_cost_usd_m: Qty::new(total_cost),
+        pad_setup_cost_usd_m: Qty::new(pad_setup_cost),
+        parent_setup_cost_usd_m: Qty::new(parent_setup_cost),
+        wedge_incremental_cost_usd_m: Qty::new(wedge_inc_cost),
+        expected_value_usd_m: Qty::new(expected_value),
         expected_value_by_feed,
         activation_tree,
         marginal_gain_trace: best.trace,
-        lagrangian_dual_lambda: dual_lambda,
-        upper_bound_usd_m: upper_bound,
-        optimality_gap_usd_m: gap,
-        optimality_gap_ratio: gap_ratio,
+        lagrangian_dual_lambda: Qty::new(dual_lambda),
+        upper_bound_usd_m: Qty::new(upper_bound),
+        optimality_gap_usd_m: Qty::new(gap),
+        optimality_gap_ratio: Qty::new(gap_ratio),
         submodularity_checks_run: submod_checks,
-        submodularity_max_violation: submod_max_viol,
+        submodularity_max_violation: Qty::new(submod_max_viol),
         submodularity_verified: submod_ok,
         certificate_digest,
     })
@@ -2018,7 +2022,7 @@ pub fn solve_exact_brute_force(
     problem: &DrillPortfolioProblem,
     budget: UsdM,
 ) -> Result<ExactPortfolioOptimum, Refusal> {
-    let b = budget.validate_non_negative()?;
+    let b = budget.validate_non_negative()?.value();
     let compiled = CompiledProblem::compile(problem)?;
     let n_holes = compiled.holes.len();
     if n_holes > MAX_BRUTE_FORCE_HOLES {
@@ -2072,8 +2076,8 @@ pub fn solve_exact_brute_force(
         .collect();
 
     Ok(ExactPortfolioOptimum {
-        optimal_value_usd_m: best_val,
-        optimal_cost_usd_m: best_cost,
+        optimal_value_usd_m: Qty::new(best_val),
+        optimal_cost_usd_m: Qty::new(best_cost),
         optimal_hole_ids,
         feasible_subsets_evaluated: feasible_count,
     })
