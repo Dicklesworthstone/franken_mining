@@ -102,12 +102,12 @@ fn build_reference_chains(hazard: f64) -> (Vec<Vec<Vec<f64>>>, Vec<ChainRuntimeS
     for c in 0..n_chains {
         let mut draws = Vec::with_capacity(n_draws);
         let mut energies = Vec::with_capacity(n_draws);
-        let phase = (c as f64) * 1.570_796_326_794_896_6;
+        let phase = (c as f64) * std::f64::consts::FRAC_PI_2;
         for d in 0..n_draws {
             let t = (d as f64) * 2.399_963_229_728_653 + phase;
-            let u = cos(t) + 0.35 * cos(t * 2.718_281_828);
+            let u = cos(t) + 0.35 * cos(t * std::f64::consts::E);
             draws.push(vec![hazard + 0.04 * u]);
-            energies.push(1.2 + 0.9 * cos(t * 1.618_033_988 + (c as f64) * 0.4));
+            energies.push(1.2 + 0.9 * cos(t * 1.732_05 + (c as f64) * 0.4));
         }
         chains.push(draws);
         stats.push(ChainRuntimeStats {

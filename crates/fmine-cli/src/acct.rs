@@ -86,7 +86,7 @@ fn synthetic_inputs() -> AcctInputs {
                     account: "1410".to_string(),
                     side: PostingSide::Debit,
                     unit: "USD".to_string(),
-                    amount_minor: 125_000_00,
+                    amount_minor: 12_500_000,
                     dimensions: vec![DimensionTag {
                         kind_id: 1,
                         key: "site".to_string(),
@@ -99,7 +99,7 @@ fn synthetic_inputs() -> AcctInputs {
                     account: "5100".to_string(),
                     side: PostingSide::Credit,
                     unit: "USD".to_string(),
-                    amount_minor: 125_000_00,
+                    amount_minor: 12_500_000,
                     dimensions: vec![DimensionTag {
                         kind_id: 1,
                         key: "site".to_string(),
@@ -119,7 +119,7 @@ fn synthetic_inputs() -> AcctInputs {
                     account: "1410".to_string(),
                     side: PostingSide::Debit,
                     unit: "USD".to_string(),
-                    amount_minor: 84_500_00,
+                    amount_minor: 8_450_000,
                     dimensions: vec![DimensionTag {
                         kind_id: 1,
                         key: "site".to_string(),
@@ -132,7 +132,7 @@ fn synthetic_inputs() -> AcctInputs {
                     account: "5100".to_string(),
                     side: PostingSide::Credit,
                     unit: "USD".to_string(),
-                    amount_minor: 84_500_00,
+                    amount_minor: 8_450_000,
                     dimensions: vec![DimensionTag {
                         kind_id: 1,
                         key: "site".to_string(),

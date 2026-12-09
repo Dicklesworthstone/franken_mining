@@ -4,6 +4,8 @@
 //! `fmine-materials`, `fmine-geostat`, `fmine-belief`, `fmine-estimate`, `fmine-infer`,
 //! `fmine-prospect`, `fmine-view` (+ `fmine-geom`), and `fmine-fa-bridge`.
 
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -28,16 +30,17 @@ fn fmine_bin() -> PathBuf {
     }
     let bin_name = if cfg!(windows) { "fmine.exe" } else { "fmine" };
     let exe = std::env::current_exe().expect("current test exe");
-    for dir in exe.ancestors().skip(1).take(6) {
-        let candidate = dir.join(bin_name);
-        if candidate.is_file() {
-            return candidate;
-        }
-    }
-    panic!(
-        "sibling {bin_name} binary not found in ancestors of {}; build `-p fmine-cli --bin fmine` first",
-        exe.display()
-    );
+    exe.ancestors()
+        .skip(1)
+        .take(6)
+        .map(|dir| dir.join(bin_name))
+        .find(|candidate| candidate.is_file())
+        .unwrap_or_else(|| {
+            unreachable!(
+                "sibling {bin_name} binary not found in ancestors of {}; build `-p fmine-cli --bin fmine` first",
+                exe.display()
+            )
+        })
 }
 
 struct TempWorksheet {
