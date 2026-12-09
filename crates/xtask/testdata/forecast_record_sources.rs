@@ -557,6 +557,7 @@ fn capex_guidance_requires_quarter_scope_and_matching_ownership_without_scaling(
                     basis: "attributable:1/2;capex=issuer-reported-total".into(),
                     period: "2030Q4".into(),
                     reader: reader.into(),
+                    reader_kind: None,
                     line: 1,
                 })
                 .collect(),
@@ -942,6 +943,7 @@ fn copper_guidance_uses_its_own_share_and_requires_each_sold_pound_definition() 
                         basis: basis.into(),
                         period: "2030FY".into(),
                         reader: reader.into(),
+                        reader_kind: None,
                         line: 1,
                     })
                     .collect(),
@@ -1538,6 +1540,7 @@ fn latest_guidance_requires_agreement_and_converts_its_own_share_before_subtract
         basis: "attributable:4/5".into(),
         period: "2030FY".into(),
         reader: reader.into(),
+        reader_kind: None,
         line: 1,
     };
     let mut guidance = Guidance {

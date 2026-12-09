@@ -19,10 +19,62 @@ use std::path::Path;
 use fmine_core::hash::sha256;
 
 use crate::sources::{DocumentRow, Fields, SourcesError, fail, is_lower_hex64};
-use crate::toml_subset::parse_subset;
+use crate::toml_subset::{TomlValue, parse_subset};
 
-/// Schema id a transcription registry must declare.
+/// Legacy schema id: `reader_kind` is optional (validated if present).
 pub const TRANSCRIPTIONS_SCHEMA: &str = "fmine.transcriptions.v1";
+/// Strict schema id (`bd-bsw3` / `NB-14`): `reader_kind = "human" | "agent"` is mandatory on every row.
+pub const TRANSCRIPTIONS_SCHEMA_V2: &str = "fmine.transcriptions.v2";
+
+/// Whether a transcription entry was read by a human analyst/QP or an automated AI agent (`bd-bsw3`, `INV-006`).
+///
+/// Agent cross-reads are strictly distinct from independent human verification and never upgrade to human provenance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ReaderKind {
+    Human,
+    Agent,
+}
+
+impl ReaderKind {
+    /// Parses `"human"` or `"agent"`; rejects every other string.
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw {
+            "human" => Ok(Self::Human),
+            "agent" => Ok(Self::Agent),
+            other => Err(format!(
+                "reader_kind {other:?} must be \"human\" or \"agent\""
+            )),
+        }
+    }
+
+    /// Canonical lowercase serialization token.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Human => "human",
+            Self::Agent => "agent",
+        }
+    }
+}
+
+impl fmt::Display for ReaderKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Summary of reader provenance at one locator (`INV-006`: agent or untagged rows never promote to human).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ReaderProvenance {
+    /// At least two distinct readers explicitly tagged `reader_kind = "human"`.
+    TwoOrMoreHumans,
+    /// Mix of human and agent (or only one human) readers; does not satisfy two-human independence.
+    MixedOrSingleHuman,
+    /// Every tagged reader at this locator is `reader_kind = "agent"`.
+    AgentOnly,
+    /// Legacy `v1` rows omitting `reader_kind` (unclassified; never treated as human-verified).
+    UnclassifiedLegacy,
+}
 /// The most decimal places a token may print.
 pub const MAX_SCALE: u32 = 18;
 
@@ -224,6 +276,9 @@ pub struct EntryRow {
     pub period: String,
     /// A role id, never a person's name.
     pub reader: String,
+    /// Explicit provenance distinguishing human from automated agent readers (`bd-bsw3`, `INV-006`).
+    /// Mandatory under [`TRANSCRIPTIONS_SCHEMA_V2`]; optional (validated if supplied) under [`TRANSCRIPTIONS_SCHEMA`].
+    pub reader_kind: Option<ReaderKind>,
     pub line: usize,
 }
 
@@ -233,6 +288,40 @@ pub struct TranscriptionRegistry {
     pub issuer: String,
     /// In file order.
     pub entries: Vec<EntryRow>,
+}
+
+impl TranscriptionRegistry {
+    /// Classifies reader provenance for `locator` without promoting agent or legacy untagged rows (`INV-006`).
+    #[must_use]
+    pub fn provenance_for_locator(&self, locator: &Locator) -> ReaderProvenance {
+        let mut human_readers: BTreeSet<&str> = BTreeSet::new();
+        let mut has_agent = false;
+        let mut has_unclassified = false;
+        for entry in self.entries.iter().filter(|e| &e.locator == locator) {
+            match entry.reader_kind {
+                Some(ReaderKind::Human) => {
+                    human_readers.insert(entry.reader.as_str());
+                }
+                Some(ReaderKind::Agent) => has_agent = true,
+                None => has_unclassified = true,
+            }
+        }
+        if human_readers.len() >= 2 {
+            ReaderProvenance::TwoOrMoreHumans
+        } else if !human_readers.is_empty() {
+            ReaderProvenance::MixedOrSingleHuman
+        } else if has_agent && !has_unclassified {
+            ReaderProvenance::AgentOnly
+        } else {
+            ReaderProvenance::UnclassifiedLegacy
+        }
+    }
+
+    /// True iff at least two distinct readers explicitly tagged `reader_kind = "human"` entered `locator`.
+    #[must_use]
+    pub fn has_two_independent_humans(&self, locator: &Locator) -> bool {
+        self.provenance_for_locator(locator) == ReaderProvenance::TwoOrMoreHumans
+    }
 }
 
 fn is_key(s: &str) -> bool {
@@ -292,12 +381,18 @@ fn parse_transcriptions_in_period(
     };
     top.only(&["schema", "issuer"])?;
     let (schema, schema_line) = top.string("schema")?;
-    if schema != TRANSCRIPTIONS_SCHEMA {
-        return fail(
-            schema_line,
-            format!("schema {schema:?} is not {TRANSCRIPTIONS_SCHEMA:?}"),
-        );
-    }
+    let require_reader_kind = match schema.as_str() {
+        TRANSCRIPTIONS_SCHEMA => false,
+        TRANSCRIPTIONS_SCHEMA_V2 => true,
+        _ => {
+            return fail(
+                schema_line,
+                format!(
+                    "schema {schema:?} is not {TRANSCRIPTIONS_SCHEMA:?} or {TRANSCRIPTIONS_SCHEMA_V2:?}"
+                ),
+            );
+        }
+    };
     let (named, issuer_line) = top.string("issuer")?;
     if named != issuer {
         return fail(
@@ -306,6 +401,7 @@ fn parse_transcriptions_in_period(
         );
     }
     let mut entries: Vec<EntryRow> = Vec::new();
+    let mut reader_kinds: BTreeMap<String, ReaderKind> = BTreeMap::new();
     for row in &doc.rows {
         if row.table != "entry" {
             return fail(row.line, format!("unknown table [[{}]]", row.table));
@@ -324,7 +420,29 @@ fn parse_transcriptions_in_period(
             "basis",
             "period",
             "reader",
+            "reader_kind",
         ])?;
+        let reader_kind = match row.get("reader_kind") {
+            Some(field) => match &field.value {
+                TomlValue::Str(raw) => match ReaderKind::parse(raw) {
+                    Ok(kind) => Some(kind),
+                    Err(reason) => return fail(field.line, reason),
+                },
+                TomlValue::Int(_) => {
+                    return fail(
+                        field.line,
+                        "reader_kind must be a string (\"human\" or \"agent\")",
+                    );
+                }
+            },
+            None if require_reader_kind => {
+                return fail(
+                    row.line,
+                    "missing required field \"reader_kind\" (\"human\" or \"agent\") under fmine.transcriptions.v2",
+                );
+            }
+            None => None,
+        };
         let (doc_name, doc_line) = f.string("doc")?;
         let (doc_sha256, sha_line) = f.string("doc_sha256")?;
         let (page, page_line) = f.positive_int("page")?;
@@ -375,6 +493,20 @@ fn parse_transcriptions_in_period(
                 format!("reader {reader:?} must be a role id (lowercase letters, digits, _ or -)"),
             );
         }
+        if let Some(kind) = reader_kind
+            && let Some(&prev) = reader_kinds.get(&reader)
+            && prev != kind
+        {
+            return fail(
+                reader_line,
+                format!(
+                    "reader {reader:?} declared conflicting reader_kind {kind:?} (previously {prev:?})"
+                ),
+            );
+        }
+        if let Some(kind) = reader_kind {
+            reader_kinds.insert(reader.clone(), kind);
+        }
         let locator = Locator {
             doc: doc_name,
             page,
@@ -414,6 +546,7 @@ fn parse_transcriptions_in_period(
             basis: f.string("basis")?.0,
             period,
             reader,
+            reader_kind,
             line: row.line,
         });
     }

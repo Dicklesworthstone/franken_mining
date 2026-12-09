@@ -887,4 +887,93 @@ mod tests {
             .push(("Deck.pdf".into(), "price_site_a_gold".into(), vec![]));
         assert!(!empty_clash.is_complete_for_prefix("guidance_"));
     }
+
+    #[test]
+    fn test_reader_kind_v2_enforcement_and_no_agent_promotion() {
+        let dlist = docs();
+        let loc = |row: &str| Locator {
+            doc: "Deck.pdf".into(),
+            page: 1,
+            table: "Reserves roll-forward".into(),
+            row: row.into(),
+            col: "2030".into(),
+        };
+        let row_with_kind = |reader: &str, kind: &str, row: &str, qty: &str| {
+            format!(
+                "{}reader_kind = \"{kind}\"\n",
+                entry(reader, "Deck.pdf", 1, row, "12.5", qty)
+            )
+        };
+
+        // v2 requires reader_kind on every entry.
+        let missing_v2 = format!(
+            "schema = \"fmine.transcriptions.v2\"\nissuer = \"syn\"\n{}",
+            entry("analyst_a", "Deck.pdf", 1, "Opening", "12.5", "opening_moz")
+        );
+        let err = parse_transcriptions(&missing_v2, "syn", &dlist).unwrap_err();
+        assert!(err.reason.contains("reader_kind"), "{err:?}");
+
+        // Invalid reader_kind string or non-string is refused in both v1 and v2.
+        for schema in [TRANSCRIPTIONS_SCHEMA, TRANSCRIPTIONS_SCHEMA_V2] {
+            let bad_str = format!(
+                "schema = \"{schema}\"\nissuer = \"syn\"\n{}",
+                row_with_kind("bot_a", "llm", "Opening", "opening_moz")
+            );
+            let err = parse_transcriptions(&bad_str, "syn", &dlist).unwrap_err();
+            assert!(err.reason.contains("must be \"human\" or \"agent\""), "{err:?}");
+
+            let bad_int = format!(
+                "schema = \"{schema}\"\nissuer = \"syn\"\n{}reader_kind = 1\n",
+                entry("bot_a", "Deck.pdf", 1, "Opening", "12.5", "opening_moz")
+            );
+            let err = parse_transcriptions(&bad_int, "syn", &dlist).unwrap_err();
+            assert!(err.reason.contains("must be a string"), "{err:?}");
+        }
+
+        // Same reader switching between agent and human within one registry is refused (INV-006).
+        let flipped = format!(
+            "schema = \"fmine.transcriptions.v2\"\nissuer = \"syn\"\n{}{}",
+            row_with_kind("reader_x", "agent", "Opening", "opening_moz"),
+            row_with_kind("reader_x", "human", "Closing", "closing_moz"),
+        );
+        let err = parse_transcriptions(&flipped, "syn", &dlist).unwrap_err();
+        assert!(err.reason.contains("conflicting reader_kind"), "{err:?}");
+
+        // Provenance classification never promotes agent-only or mixed rows to TwoOrMoreHumans.
+        let v2_ok = format!(
+            "schema = \"fmine.transcriptions.v2\"\nissuer = \"syn\"\n{}{}{}{}{}{}",
+            row_with_kind("agent_1", "agent", "AgentRow", "q_agent"),
+            row_with_kind("agent_2", "agent", "AgentRow", "q_agent"),
+            row_with_kind("human_1", "human", "MixedRow", "q_mixed"),
+            row_with_kind("agent_1", "agent", "MixedRow", "q_mixed"),
+            row_with_kind("human_1", "human", "HumanRow", "q_human"),
+            row_with_kind("human_2", "human", "HumanRow", "q_human"),
+        );
+        let reg = parse_transcriptions(&v2_ok, "syn", &dlist).expect("valid v2 registry");
+        assert_eq!(reg.provenance_for_locator(&loc("AgentRow")), ReaderProvenance::AgentOnly);
+        assert!(!reg.has_two_independent_humans(&loc("AgentRow")));
+        assert_eq!(
+            reg.provenance_for_locator(&loc("MixedRow")),
+            ReaderProvenance::MixedOrSingleHuman
+        );
+        assert!(!reg.has_two_independent_humans(&loc("MixedRow")));
+        assert_eq!(
+            reg.provenance_for_locator(&loc("HumanRow")),
+            ReaderProvenance::TwoOrMoreHumans
+        );
+        assert!(reg.has_two_independent_humans(&loc("HumanRow")));
+
+        // Legacy v1 untagged rows stay UnclassifiedLegacy (never promoted to human).
+        let v1_legacy = format!(
+            "schema = \"fmine.transcriptions.v1\"\nissuer = \"syn\"\n{}{}",
+            entry("r1", "Deck.pdf", 1, "LegacyRow", "10.0", "q_legacy"),
+            entry("r2", "Deck.pdf", 1, "LegacyRow", "10.0", "q_legacy"),
+        );
+        let reg_v1 = parse_transcriptions(&v1_legacy, "syn", &dlist).expect("valid legacy v1");
+        assert_eq!(
+            reg_v1.provenance_for_locator(&loc("LegacyRow")),
+            ReaderProvenance::UnclassifiedLegacy
+        );
+        assert!(!reg_v1.has_two_independent_humans(&loc("LegacyRow")));
+    }
 }
