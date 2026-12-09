@@ -26,9 +26,9 @@ Outside the crate only `fmine-io`'s `omf::proportions_in_surface` (bd-aqfl) call
 ## 3. Outputs
 - `Sign` (`Negative`, `Zero`, `Positive`): the exact sign of the determinant. `Zero` means exactly degenerate (collinear, coplanar, cocircular or cospherical).
 - `Stage` (`Filtered`, `Adaptive`, `Exact`), from the `*_with_stage` forms: which rung of the ladder decided the sign.
-- `VdbGrid` reads (`get`, `is_active`, `active_count`, `iter_active`) and `VdbStats`, a layout-derived memory estimate (`memory_stats`, `to_json`).
-- `winding`: an `f64` generalized winding number (`triangle_winding` per triangle in `[−½, ½]`, `winding_exact`, `WindingOctree::winding`) and the `inside` classification (`w > ½`).
-- `volcert`: a certified `ClosedMesh` (welded `Soup`, bounding box); a `VolumeEnclosure` `[lo, hi]` in the cube of the coordinate unit; and `Proportions`, a `VdbGrid<BlockProportion>` over block indices where each stored block carries `inside` and `band` sub-cell counts (an absent block is wholly outside), with `bounds` giving `[inside, inside + band] / 8^depth` and `ProportionStats` counting near blocks, crossed blocks and winding queries.
+- `VdbGrid` reads (`get`, `is_active`, `active_count`, `iter_active`) and `VdbStats`, a layout-derived memory estimate (`memory_stats`, `to_json`, with `bytes_per_active: Qty<BytesPerActive>` per `L-6`).
+- `winding`: a `Qty<WindingNumber>` generalized winding number (`triangle_winding` per triangle in `[−½, ½]`, `winding_exact`, `WindingOctree::winding`), `Qty<Length>` soup vertex/triangle accessors (`position`, `corners`), and the `inside` classification (`w > ½`).
+- `volcert`: a certified `ClosedMesh` (welded `Soup`, `[[Qty<Length>; 3]; 2]` bounding box); a `VolumeEnclosure` `[lo, hi]` as `Qty<Volume>` in the cube of the coordinate unit; `BlockGrid` `[Qty<Length>; 3]` origin/size accessors; and `Proportions`, a `VdbGrid<BlockProportion>` over block indices where each stored block carries `inside` and `band` sub-cell counts (an absent block is wholly outside), with `bounds` giving `[Qty<VolumeFraction>; 2]` (`[inside, inside + band] / 8^depth`) and `ProportionStats` counting near blocks, crossed blocks and winding queries.
 
 None is a Claim.
 

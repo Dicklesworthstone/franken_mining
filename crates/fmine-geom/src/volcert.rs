@@ -28,6 +28,11 @@
 use std::collections::BTreeMap;
 
 use fmine_evidence::{Refusal, RefusalCode};
+use fmine_units::{Length, Qty, Volume};
+
+/// Unit marker for a dimensionless block volume fraction in `[0, 1]` (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VolumeFraction;
 
 use crate::exact::expansion::{fast_expansion_sum_zeroelim, prod_diff, scale_expansion_zeroelim};
 use crate::exact::{Sign, orient2d, orient3d};
@@ -68,14 +73,14 @@ pub struct VolumeEnclosure {
 impl VolumeEnclosure {
     /// The lower end.
     #[must_use]
-    pub fn lo(&self) -> f64 {
-        self.lo
+    pub fn lo(&self) -> Qty<Volume> {
+        Qty::new(self.lo)
     }
 
     /// The upper end.
     #[must_use]
-    pub fn hi(&self) -> f64 {
-        self.hi
+    pub fn hi(&self) -> Qty<Volume> {
+        Qty::new(self.hi)
     }
 }
 
@@ -128,7 +133,7 @@ impl ClosedMesh {
         check_closed(&tris)?;
         let soup = Soup::new(welded, tris)?;
         for i in 0..soup.position_count() {
-            for x in soup.position(i).unwrap_or_default() {
+            for x in soup.position(i).map_or([0.0; 3], |p| p.map(Qty::value)) {
                 if x != 0.0 && !(MIN_MAGNITUDE..=MAX_MAGNITUDE).contains(&x.abs()) {
                     return Err(outside_domain(format!(
                         "closed mesh: coordinate {x:e} of vertex {i} is outside the magnitudes 2^-200 to 2^200 \
@@ -140,9 +145,11 @@ impl ClosedMesh {
         let mut corners = Vec::with_capacity(soup.triangles().len());
         for t in 0..soup.triangles().len() {
             corners.push(
-                soup.corners(t).ok_or_else(|| {
-                    uncertified(format!("closed mesh: triangle {t} has no corners"))
-                })?,
+                soup.corners(t)
+                    .map(|tri| tri.map(|p| p.map(Qty::value)))
+                    .ok_or_else(|| {
+                        uncertified(format!("closed mesh: triangle {t} has no corners"))
+                    })?,
             );
         }
         let boxes: Vec<[[f64; 3]; 2]> = corners.iter().map(triangle_box).collect();
@@ -180,8 +187,8 @@ impl ClosedMesh {
 
     /// The axis-aligned bounding box `[min, max]` of the triangles.
     #[must_use]
-    pub fn bounds(&self) -> [[f64; 3]; 2] {
-        self.bounds
+    pub fn bounds(&self) -> [[Qty<Length>; 3]; 2] {
+        self.bounds.map(|p| p.map(Qty::new))
     }
 
     /// The enclosure of the volume, the integral of the winding number over space (PO-STRATA-8).
@@ -321,14 +328,14 @@ impl BlockGrid {
 
     /// The origin, the lowest corner of block `(0, 0, 0)`.
     #[must_use]
-    pub fn origin(&self) -> [f64; 3] {
-        self.origin
+    pub fn origin(&self) -> [Qty<Length>; 3] {
+        self.origin.map(Qty::new)
     }
 
     /// The block size along each axis.
     #[must_use]
-    pub fn size(&self) -> [f64; 3] {
-        self.size
+    pub fn size(&self) -> [Qty<Length>; 3] {
+        self.size.map(Qty::new)
     }
 
     /// The number of blocks along each axis.
@@ -749,12 +756,12 @@ impl Proportions {
 
     /// The enclosure `[inside, inside + band] / 8^depth` of block `ijk`'s proportion inside the mesh, exact.
     #[must_use]
-    pub fn bounds(&self, ijk: [u32; 3]) -> [f64; 2] {
+    pub fn bounds(&self, ijk: [u32; 3]) -> [Qty<VolumeFraction>; 2] {
         let p = self.get(ijk);
         let cells = f64::from(self.cells_per_block());
         [
-            f64::from(p.inside) / cells,
-            f64::from(p.inside + p.band) / cells,
+            Qty::new(f64::from(p.inside) / cells),
+            Qty::new(f64::from(p.inside + p.band) / cells),
         ]
     }
 
@@ -1020,7 +1027,7 @@ pub fn block_proportions(
             return Ok(known);
         }
         queries += 1;
-        let w = winding_exact(&mesh.soup, point)?;
+        let w = winding_exact(&mesh.soup, point)?.value();
         let k = w.round();
         if (w - k).abs() > INTEGRAL_TOLERANCE {
             return Err(uncertified(format!(
@@ -1276,7 +1283,11 @@ mod tests {
         grid: &BlockGrid,
         depth: u8,
     ) -> (u64, u64) {
-        let (origin, size, counts) = (grid.origin(), grid.size(), grid.counts());
+        let (origin, size, counts) = (
+            grid.origin().map(Qty::value),
+            grid.size().map(Qty::value),
+            grid.counts(),
+        );
         let mesh = certify(mesh);
         let grid = *grid;
         let got = block_proportions(&mesh, &grid, depth).unwrap();
@@ -1359,7 +1370,7 @@ mod tests {
             );
             // Sub-cells meeting the surface only on their boundary, which a closed-cell test would put in the band.
             let side = 1u32 << depth;
-            let step: [f64; 3] = std::array::from_fn(|a| grid.size()[a] / f64::from(side));
+            let step: [f64; 3] = std::array::from_fn(|a| grid.size()[a].value() / f64::from(side));
             for z in 0..3 * side {
                 for y in 0..5 * side {
                     for x in 0..4 * side {
@@ -1441,7 +1452,7 @@ mod tests {
                 inside: 512,
                 band: 0
             }));
-        assert_eq!(got.bounds([1, 1, 1]), [1.0, 1.0]);
+        assert_eq!(got.bounds([1, 1, 1]).map(Qty::value), [1.0, 1.0]);
         assert_eq!(
             got.stats().winding_queries,
             1,
@@ -1456,9 +1467,12 @@ mod tests {
     #[test]
     fn volumes_enclose_exact_analytic_values_even_far_from_the_origin() {
         let tight = |v: VolumeEnclosure, exact: f64| {
-            assert!(v.lo() <= exact && exact <= v.hi(), "{v:?} misses {exact}");
             assert!(
-                v.hi() - v.lo() <= 16.0 * f64::EPSILON * exact,
+                v.lo().value() <= exact && exact <= v.hi().value(),
+                "{v:?} misses {exact}"
+            );
+            assert!(
+                v.hi().value() - v.lo().value() <= 16.0 * f64::EPSILON * exact,
                 "{v:?} is wide"
             );
         };
@@ -1491,12 +1505,12 @@ mod tests {
         tight(v, 6.125);
         println!(
             "{{\"test\":\"volcert_far_box\",\"lo\":{:e},\"hi\":{:e},\"naive_f64\":{naive:e}}}",
-            v.lo(),
-            v.hi()
+            v.lo().value(),
+            v.hi().value()
         );
         // A refined sphere sits inside its circumscribed ball.
         let s = certify(sphere([0.0; 3], 1.0, 4)).volume();
-        assert!(s.hi() < 4.0 / 3.0 * std::f64::consts::PI && s.lo() > 4.0);
+        assert!(s.hi().value() < 4.0 / 3.0 * std::f64::consts::PI && s.lo().value() > 4.0);
     }
 
     /// Over a grid covering the mesh, `sum(inside)` and `sum(inside + band)` bracket the exact volume, and the band
@@ -1508,7 +1522,7 @@ mod tests {
         name: &str,
     ) -> Vec<f64> {
         let v = mesh.volume();
-        let block = grid.size().iter().product::<f64>();
+        let block = grid.size().iter().map(|q| q.value()).product::<f64>();
         let mut bands = Vec::new();
         for depth in depths {
             let got = block_proportions(mesh, grid, depth).unwrap();
@@ -1518,7 +1532,7 @@ mod tests {
             });
             let (lo, hi) = (inside as f64 * cell, (inside + band) as f64 * cell);
             assert!(
-                lo <= v.hi() && v.lo() <= hi,
+                lo <= v.hi().value() && v.lo().value() <= hi,
                 "{name} depth {depth}: [{lo}, {hi}] misses {v:?}"
             );
             let stats = got.stats();
@@ -1526,7 +1540,7 @@ mod tests {
                 "{{\"test\":\"volcert_bracket\",\"mesh\":\"{name}\",\"depth\":{depth},\"inside_volume\":{lo},\
                  \"outer_volume\":{hi},\"exact_lo\":{},\"near_blocks\":{},\"crossed_blocks\":{},\
                  \"winding_queries\":{}}}",
-                v.lo(),
+                v.lo().value(),
                 stats.near_blocks,
                 stats.crossed_blocks,
                 stats.winding_queries
@@ -1733,8 +1747,8 @@ mod tests {
         for (mesh, grid, depth) in cases {
             let mesh = certify(mesh);
             let v = mesh.volume();
-            bytes.extend(v.lo().to_bits().to_le_bytes());
-            bytes.extend(v.hi().to_bits().to_le_bytes());
+            bytes.extend(v.lo().value().to_bits().to_le_bytes());
+            bytes.extend(v.hi().value().to_bits().to_le_bytes());
             let got = block_proportions(&mesh, &grid, depth).unwrap();
             for (ijk, p) in got.iter() {
                 for x in ijk.into_iter().chain([p.inside(), p.band()]) {

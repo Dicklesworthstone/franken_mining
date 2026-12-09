@@ -1,4 +1,4 @@
-//! Provenance: frankensim crates/fs-rep-mesh/src/winding.rs @ 20463525d9775a18c1b237d2676f364f367175ab; licence LicenseRef-MIT-OpenAI-Anthropic-Rider; Changes: `atan2` is fmine-core's `det::atan2`, not std's; fs-geom's `Point3` and `Vec3` (src/lib.rs at the same commit, without `offset`) are copied in as private types, with two conversions added, and the public API takes `[f64; 3]`; `Soup`'s fields are private and `Soup::new` refuses (FMINE-REF-109) a non-finite coordinate, a corner index past the positions or more than `u32::MAX` triangles, so the private `tri` cannot index out of range; `triangle_winding`, `winding_exact`, `WindingOctree::build`, `winding` and `inside` return `Result`, refusing a non-finite query point (FMINE-REF-109) or arithmetic that leaves the finite range (FMINE-REF-207); `build` refuses a `beta` below 1 or not finite instead of raising it to 1; `WindingOctree` borrows its soup, so no query can pass a different one; an empty soup's octree holds no NaN centroid; a test module is added (the differential corpus against upstream, upstream's conformance checks rmesh-003 and rmesh-004, refusals and a golden digest); Left out: nothing in this file (fs-rep-mesh's `shapes` generators, repair and contouring are not lifted)
+//! Provenance: frankensim crates/fs-rep-mesh/src/winding.rs @ 20463525d9775a18c1b237d2676f364f367175ab; licence LicenseRef-MIT-OpenAI-Anthropic-Rider; Changes: `atan2` is fmine-core's `det::atan2`, not std's; fs-geom's `Point3` and `Vec3` (src/lib.rs at the same commit, without `offset`) are copied in as private types, with two conversions added, and the public API takes `[f64; 3]` while returning phantom-typed `fmine_units::Qty<Length>` coordinates and `Qty<WindingNumber>` outputs per L-6; `Soup`'s fields are private and `Soup::new` refuses (FMINE-REF-109) a non-finite coordinate, a corner index past the positions or more than `u32::MAX` triangles, so the private `tri` cannot index out of range; `triangle_winding`, `winding_exact`, `WindingOctree::build`, `winding` and `inside` return `Result`, refusing a non-finite query point (FMINE-REF-109) or arithmetic that leaves the finite range (FMINE-REF-207); `build` refuses a `beta` below 1 or not finite instead of raising it to 1; `WindingOctree` borrows its soup, so no query can pass a different one; an empty soup's octree holds no NaN centroid; a test module is added (the differential corpus against upstream, upstream's conformance checks rmesh-003 and rmesh-004, refusals and a golden digest); Left out: nothing in this file (fs-rep-mesh's `shapes` generators, repair and contouring are not lifted)
 //! Determinism: BitwisePortable (IEEE `+ − × ÷`, `sqrt` and `mul_add` in upstream's order; `atan2` is `det::atan2`).
 //!
 //! Generalized winding numbers (plan §7.2, Barill et al.): ROBUST
@@ -14,6 +14,11 @@
 
 use fmine_core::det::atan2;
 use fmine_evidence::{Refusal, RefusalCode};
+use fmine_units::{Length, Qty};
+
+/// Unit marker for a dimensionless generalized winding number (solid angle divided by `4π`, `L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindingNumber;
 
 /// A point in ℝ³. Minimal geometry-local type (fs-la owns real linear
 /// algebra; these exist so charts need no L1 dependency).
@@ -172,8 +177,8 @@ impl Soup {
 
     /// Vertex position `i`, or `None` past the last one.
     #[must_use]
-    pub fn position(&self, i: usize) -> Option<[f64; 3]> {
-        self.positions.get(i).map(|p| p.array())
+    pub fn position(&self, i: usize) -> Option<[Qty<Length>; 3]> {
+        self.positions.get(i).map(|p| p.array().map(Qty::new))
     }
 
     /// The triangles as corner-index triples.
@@ -184,8 +189,8 @@ impl Soup {
 
     /// The corner positions of triangle `t`, or `None` past the last triangle.
     #[must_use]
-    pub fn corners(&self, t: usize) -> Option<[[f64; 3]; 3]> {
-        (t < self.triangles.len()).then(|| self.tri(t).map(Point3::array))
+    pub fn corners(&self, t: usize) -> Option<[[Qty<Length>; 3]; 3]> {
+        (t < self.triangles.len()).then(|| self.tri(t).map(|p| p.array().map(Qty::new)))
     }
 
     /// Triangle corner positions. `Soup::new` checked every index, and callers pass `t` below the triangle count.
@@ -223,13 +228,14 @@ pub fn triangle_winding(
     a: [f64; 3],
     b: [f64; 3],
     c: [f64; 3],
-) -> Result<f64, Refusal> {
+) -> Result<Qty<WindingNumber>, Refusal> {
     solid_angle(
         Point3::finite("triangle_winding query point", p)?,
         Point3::finite("triangle_winding corner a", a)?,
         Point3::finite("triangle_winding corner b", b)?,
         Point3::finite("triangle_winding corner c", c)?,
     )
+    .map(Qty::new)
 }
 
 fn cross(a: Vec3, b: Vec3) -> Vec3 {
@@ -245,14 +251,15 @@ fn cross(a: Vec3, b: Vec3) -> Vec3 {
 ///
 /// # Errors
 /// `FMINE-REF-109` for a non-finite `p`, and `FMINE-REF-207` when a triangle's arithmetic overflows.
-pub fn winding_exact(soup: &Soup, p: [f64; 3]) -> Result<f64, Refusal> {
+pub fn winding_exact(soup: &Soup, p: [f64; 3]) -> Result<Qty<WindingNumber>, Refusal> {
     let p = Point3::finite("winding_exact query point", p)?;
     (0..soup.triangles.len())
         .map(|t| {
             let [a, b, c] = soup.tri(t);
             solid_angle(p, a, b, c)
         })
-        .sum()
+        .sum::<Result<f64, Refusal>>()
+        .map(Qty::new)
 }
 
 /// One octree node of the dipole hierarchy.
@@ -431,14 +438,14 @@ impl<'a> WindingOctree<'a> {
     ///
     /// # Errors
     /// `FMINE-REF-109` for a non-finite `p`, and `FMINE-REF-207` when the arithmetic overflows.
-    pub fn winding(&self, p: [f64; 3]) -> Result<f64, Refusal> {
+    pub fn winding(&self, p: [f64; 3]) -> Result<Qty<WindingNumber>, Refusal> {
         let p = Point3::finite("WindingOctree query point", p)?;
         if self.soup.triangles.is_empty() {
-            return Ok(-0.0);
+            return Ok(Qty::new(-0.0));
         }
         let w = self.eval_node(self.soup, &self.root, p)?;
         finite_arithmetic("WindingOctree", &[w])?;
-        Ok(w)
+        Ok(Qty::new(w))
     }
 
     /// Classify by the robust `w > 0.5` rule.
@@ -446,7 +453,7 @@ impl<'a> WindingOctree<'a> {
     /// # Errors
     /// As [`WindingOctree::winding`].
     pub fn inside(&self, p: [f64; 3]) -> Result<bool, Refusal> {
-        Ok(self.winding(p)? > 0.5)
+        Ok(self.winding(p)?.value() > 0.5)
     }
 }
 
@@ -535,10 +542,10 @@ mod tests {
     /// The lifted answers at `p`: exact, then the octree at each of `BETAS`.
     fn lifted(soup: &Soup, octrees: &[WindingOctree<'_>], p: [f64; 3]) -> [f64; 4] {
         [
-            winding_exact(soup, p).expect("finite"),
-            octrees[0].winding(p).expect("finite"),
-            octrees[1].winding(p).expect("finite"),
-            octrees[2].winding(p).expect("finite"),
+            winding_exact(soup, p).expect("finite").value(),
+            octrees[0].winding(p).expect("finite").value(),
+            octrees[1].winding(p).expect("finite").value(),
+            octrees[2].winding(p).expect("finite").value(),
         ]
     }
 
@@ -652,17 +659,21 @@ mod tests {
             ("far_cube", [1.0e6 + 1.0, -2.0e6, 3.0e5], 1.0),
         ] {
             let soup = &case(&cases, name).soup;
-            let w = winding_exact(soup, p).expect("finite");
+            let w = winding_exact(soup, p).expect("finite").value();
             assert!((w - want).abs() < 1e-9, "{name} at {p:?}: {w}");
             let octree = WindingOctree::build(soup, 2.0).expect("beta 2");
             assert!(
-                (octree.winding(p).expect("finite") - want).abs() < 0.05,
+                (octree.winding(p).expect("finite").value() - want).abs() < 0.05,
                 "{name}"
             );
         }
         // Scaling and translating the soup and the point together leaves the number alone.
-        let unit = winding_exact(&cube([0.0; 3], 1.0), [0.25, 0.5, -0.75]).expect("finite");
-        let moved = winding_exact(&cube([7.0, -3.0, 2.0], 8.0), [9.0, 1.0, -4.0]).expect("finite");
+        let unit = winding_exact(&cube([0.0; 3], 1.0), [0.25, 0.5, -0.75])
+            .expect("finite")
+            .value();
+        let moved = winding_exact(&cube([7.0, -3.0, 2.0], 8.0), [9.0, 1.0, -4.0])
+            .expect("finite")
+            .value();
         assert!(
             (unit - 1.0).abs() < 1e-12 && (moved - 1.0).abs() < 1e-12,
             "{unit} {moved}"
@@ -714,8 +725,8 @@ mod tests {
             if (r - 1.0).abs() < 0.1 {
                 continue;
             }
-            let exact = winding_exact(soup, p.array()).expect("finite");
-            let approx = octree.winding(p.array()).expect("finite");
+            let exact = winding_exact(soup, p.array()).expect("finite").value();
+            let approx = octree.winding(p.array()).expect("finite").value();
             worst = worst.max((approx - exact).abs());
             used += 1;
         }
@@ -791,9 +802,16 @@ mod tests {
         );
         let soup = Soup::new(tri, vec![[0, 1, 2]]).expect("valid");
         assert_eq!(soup.corners(1), None);
-        assert_eq!(soup.corners(0).map(|t| t[1]), Some([1.0, 0.0, 0.0]));
         assert_eq!(
-            (soup.position_count(), soup.position(2), soup.position(3)),
+            soup.corners(0).map(|t| t[1].map(Qty::value)),
+            Some([1.0, 0.0, 0.0])
+        );
+        assert_eq!(
+            (
+                soup.position_count(),
+                soup.position(2).map(|p| p.map(Qty::value)),
+                soup.position(3)
+            ),
             (3, Some([0.0, 1.0, 0.0]), None)
         );
         let octree = WindingOctree::build(&soup, 2.0).expect("beta 2");
@@ -845,16 +863,21 @@ mod tests {
         assert_eq!(code(WindingOctree::build(&edge, 2.0)), "FMINE-REF-207");
         // Below the overflow the same shape answers.
         let big = cube([0.0; 3], 1.0e100);
-        assert!((winding_exact(&big, [0.0; 3]).expect("finite") - 1.0).abs() < 1e-12);
+        assert!((winding_exact(&big, [0.0; 3]).expect("finite").value() - 1.0).abs() < 1e-12);
     }
 
     #[test]
     fn the_empty_soup_winds_zero() {
         let empty = Soup::new(Vec::new(), Vec::new()).expect("valid");
-        let w = winding_exact(&empty, [0.5, 0.0, 0.0]).expect("finite");
+        let w = winding_exact(&empty, [0.5, 0.0, 0.0])
+            .expect("finite")
+            .value();
         assert_eq!(w.to_bits(), (-0.0_f64).to_bits());
         let octree = WindingOctree::build(&empty, 2.0).expect("beta 2");
-        assert_eq!(octree.winding([0.0; 3]).map(f64::to_bits), Ok(w.to_bits()));
+        assert_eq!(
+            octree.winding([0.0; 3]).map(|q| q.value().to_bits()),
+            Ok(w.to_bits())
+        );
         assert_eq!(octree.inside([0.0; 3]), Ok(false));
         assert!(std::ptr::eq(octree.soup(), &empty));
     }

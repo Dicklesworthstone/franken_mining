@@ -1,4 +1,4 @@
-//! Provenance: frankensim crates/fs-rep-sdf/src/vdb.rs @ 20463525d9775a18c1b237d2676f364f367175ab; licence LicenseRef-MIT-OpenAI-Anthropic-Rider; Changes: unsplit's expect calls become masked casts; dilate refuses (FMINE-REF-109) instead of overflowing when an active voxel sits on the i32 index boundary, and erode treats an out-of-range neighbour as inactive; a test module is added (upstream's conformance oracle check rsdf-004, a golden iter_active digest, boundary tests); Left out: nothing in this file (fs-rep-sdf's SDF, narrow-band and level-set code that sits on the grid is not lifted)
+//! Provenance: frankensim crates/fs-rep-sdf/src/vdb.rs @ 20463525d9775a18c1b237d2676f364f367175ab; licence LicenseRef-MIT-OpenAI-Anthropic-Rider; Changes: unsplit's expect calls become masked casts; dilate refuses (FMINE-REF-109) instead of overflowing when an active voxel sits on the i32 index boundary, and erode treats an out-of-range neighbour as inactive; VdbStats.bytes_per_active is wrapped in fmine_units::Qty<BytesPerActive> per L-6; a test module is added (upstream's conformance oracle check rsdf-004, a golden iter_active digest, boundary tests); Left out: nothing in this file (fs-rep-sdf's SDF, narrow-band and level-set code that sits on the grid is not lifted)
 //! Determinism: BitwisePortable (integer index arithmetic; the one float operation is the `bytes_per_active`
 //! division in `memory_stats`).
 //!
@@ -15,6 +15,11 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use fmine_evidence::{Refusal, RefusalCode};
+use fmine_units::Qty;
+
+/// Unit marker for layout-estimated resident bytes per active voxel (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BytesPerActive;
 
 const LEAF_LOG2: i32 = 3;
 const LEAF_DIM: i32 = 1 << LEAF_LOG2; // 8
@@ -105,7 +110,7 @@ pub struct VdbStats {
     /// layout — not an allocator measurement).
     pub resident_bytes: u64,
     /// Resident bytes per active voxel.
-    pub bytes_per_active: f64,
+    pub bytes_per_active: Qty<BytesPerActive>,
 }
 
 impl VdbStats {
@@ -117,7 +122,11 @@ impl VdbStats {
             s,
             "{{\"active\":{},\"leaves\":{},\"internals\":{},\"resident_bytes\":{},\
              \"bytes_per_active\":{:.2}}}",
-            self.active, self.leaves, self.internals, self.resident_bytes, self.bytes_per_active
+            self.active,
+            self.leaves,
+            self.internals,
+            self.resident_bytes,
+            self.bytes_per_active.value()
         );
         s
     }
@@ -324,7 +333,7 @@ impl<T: Copy> VdbGrid<T> {
             leaves,
             internals,
             resident_bytes: resident,
-            bytes_per_active: resident as f64 / active.max(1) as f64,
+            bytes_per_active: Qty::new(resident as f64 / active.max(1) as f64),
         }
     }
 }

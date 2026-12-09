@@ -10,6 +10,7 @@ description = "Geometry kernels: exact adaptive-precision orientation, incircle 
 [dependencies]
 fmine-core = { path = "../fmine-core" }
 fmine-evidence = { path = "../fmine-evidence" }
+fmine-units = { path = "../fmine-units" }
 
 [lints]
 workspace = true
