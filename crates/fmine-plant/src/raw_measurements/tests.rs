@@ -127,9 +127,9 @@ fn fixture() -> Vec<Claim<RawTransferInput>> {
 fn model(inputs: &[Claim<RawTransferInput>]) -> Claim<RawTransferErrorModel> {
     let admitted = admit(inputs).unwrap();
     let n = admitted.sources.len() - 1;
-    let mut correlation = vec![0.0; n * n];
+    let mut correlation = vec![Correlation::new(0.0); n * n];
     for i in 0..n {
-        correlation[i * n + i] = 1.0;
+        correlation[i * n + i] = Correlation::new(1.0);
     }
     let mass_indices: Vec<_> = admitted.sources[1..]
         .iter()
@@ -138,8 +138,8 @@ fn model(inputs: &[Claim<RawTransferInput>]) -> Claim<RawTransferErrorModel> {
         .collect();
     if mass_indices.len() >= 2 {
         let (a, b) = (mass_indices[0], mass_indices[1]);
-        correlation[a * n + b] = 0.5;
-        correlation[b * n + a] = 0.5;
+        correlation[a * n + b] = Correlation::new(0.5);
+        correlation[b * n + a] = Correlation::new(0.5);
     }
     let value = RawTransferErrorModel {
         scope: inputs[0].value.scope.clone(),
@@ -152,8 +152,10 @@ fn model(inputs: &[Claim<RawTransferInput>]) -> Claim<RawTransferErrorModel> {
                 RawTransferValue::WetMass { .. } => {
                     StandardUncertainty::MassKg(Kilograms::new(1.0))
                 }
-                RawTransferValue::Moisture { .. } => StandardUncertainty::Fraction(0.01),
-                _ => StandardUncertainty::Fraction(0.001),
+                RawTransferValue::Moisture { .. } => {
+                    StandardUncertainty::Fraction(Fraction::new(0.01))
+                }
+                _ => StandardUncertainty::Fraction(Fraction::new(0.001)),
             })
             .collect(),
         correlation,
@@ -305,8 +307,8 @@ fn moisture_rounding_to_one_keeps_exact_dry_matter_and_nonzero_covariance() {
     let mut error = model(&inputs);
     error.value.standard_uncertainties = vec![
         StandardUncertainty::MassKg(Kilograms::new(1.0)),
-        StandardUncertainty::Fraction(0.0),
-        StandardUncertainty::Fraction(0.0),
+        StandardUncertainty::Fraction(Fraction::new(0.0)),
+        StandardUncertainty::Fraction(Fraction::new(0.0)),
     ];
     refresh_model(&mut error);
     let receipt = project_transfer(&inputs, &error).unwrap();
@@ -365,7 +367,7 @@ fn zero_uncertainty_is_explicit_and_lost_numeric_range_is_refused() {
     for scale in &mut error.value.standard_uncertainties {
         *scale = match scale {
             StandardUncertainty::MassKg(_) => StandardUncertainty::MassKg(Kilograms::new(0.0)),
-            _ => StandardUncertainty::Fraction(0.0),
+            _ => StandardUncertainty::Fraction(Fraction::new(0.0)),
         };
     }
     refresh_model(&mut error);
@@ -380,7 +382,7 @@ fn zero_uncertainty_is_explicit_and_lost_numeric_range_is_refused() {
     );
     for value in [f64::from_bits(1), 1e-200, f64::MAX] {
         let mut error = error.clone();
-        error.value.standard_uncertainties[1] = StandardUncertainty::Fraction(value);
+        error.value.standard_uncertainties[1] = StandardUncertainty::Fraction(Fraction::new(value));
         refresh_model(&mut error);
         refuses(&inputs, &error, RefusalCode::NumericalCertificateFailed207);
     }
@@ -487,28 +489,31 @@ fn error_model_requires_matching_sources_dimensions_and_valid_declared_correlati
             1 => {
                 error.value.standard_uncertainties.pop();
             }
-            _ => error.value.standard_uncertainties[0] = StandardUncertainty::Fraction(1.0),
+            _ => {
+                error.value.standard_uncertainties[0] =
+                    StandardUncertainty::Fraction(Fraction::new(1.0))
+            }
         }
         refresh_model(&mut error);
         refuses(&inputs, &error, RefusalCode::BasisMismatch105);
     }
     for value in [f64::NAN, f64::INFINITY, -0.01] {
         let mut error = original.clone();
-        error.value.standard_uncertainties[1] = StandardUncertainty::Fraction(value);
+        error.value.standard_uncertainties[1] = StandardUncertainty::Fraction(Fraction::new(value));
         refresh_model(&mut error);
         refuses(&inputs, &error, RefusalCode::OutsidePhysicalDomain109);
     }
     for value in [0.0, 0.5, f64::NAN, f64::INFINITY, 1.1] {
         let mut error = original.clone();
-        error.value.correlation[0] = value;
+        error.value.correlation[0] = Correlation::new(value);
         refresh_model(&mut error);
         refuses(&inputs, &error, RefusalCode::OutsidePhysicalDomain109);
     }
     for asymmetric in [true, false] {
         let mut error = original.clone();
-        error.value.correlation[1] = 1.0;
+        error.value.correlation[1] = Correlation::new(1.0);
         if !asymmetric {
-            error.value.correlation[6] = 1.0;
+            error.value.correlation[6] = Correlation::new(1.0);
         }
         refresh_model(&mut error);
         refuses(&inputs, &error, RefusalCode::NumericalCertificateFailed207);
@@ -530,7 +535,7 @@ fn raw_payloads_and_covariance_models_are_rebound_independently_of_claim_ids() {
     changed[1].check_id().unwrap();
     refuses(&changed, &error, RefusalCode::FrozenRecordMutation507);
     let mut changed = error.clone();
-    changed.value.correlation[3] = 0.4;
+    changed.value.correlation[3] = Correlation::new(0.4);
     changed.check_id().unwrap();
     refuses(&inputs, &changed, RefusalCode::FrozenRecordMutation507);
     for slot in 0..inputs.len() {

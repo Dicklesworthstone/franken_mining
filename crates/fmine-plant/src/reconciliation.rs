@@ -22,11 +22,23 @@ pub const OUTPUT_METRIC: &str = "plant.inventory.reconciled_interval/1";
 const BALANCE_ROW: [f64; 5] = [1.0, 1.0, -1.0, -1.0, -1.0];
 
 /// Squared-mass marker; every covariance entry uses kg², including signed cross terms.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SquaredMass;
+/// Marker for a dimensionless chi-square test statistic or rejection limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChiSquareStat;
+/// Marker for a standardized residual / normalized adjustment (in units of standard deviations).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StandardizedResidual;
+/// Marker for a dimensionless fraction (mass fraction, bypass/dead fraction, or conditional recovery).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DimensionlessFraction;
 /// Every mass coordinate in this module is total elemental kg, across all phases.
 pub type Kilograms = Qty<Mass>;
 pub type KilogramsSquared = Qty<SquaredMass>;
+pub type ChiSquare = Qty<ChiSquareStat>;
+pub type StandardizedAdjustment = Qty<StandardizedResidual>;
+pub type Fraction = Qty<DimensionlessFraction>;
 
 /// Original measurement-error declaration bound to the five specific source
 /// claim identities. Order: opening, feed, product, other outflow, closing.
@@ -42,10 +54,10 @@ pub struct InventoryErrorModel {
     /// Explicit model assumption required for the chi-square interpretation.
     pub unbiased_gaussian_errors: bool,
     /// Caller-declared rejection threshold, with its source in this model's anchors.
-    pub global_chi_square_limit: f64,
+    pub global_chi_square_limit: ChiSquare,
     /// Optional declared simultaneous-test policy. Diagnostics are correlated;
     /// this threshold is not derived from an uncorrected individual p-value.
-    pub normalized_adjustment_limit: Option<f64>,
+    pub normalized_adjustment_limit: Option<StandardizedAdjustment>,
     /// Required domain closure allowance in kg, independent of numerical audits.
     pub closure_tolerance_kg: Kilograms,
 }
@@ -66,10 +78,10 @@ impl InventoryErrorModel {
             enc.put_u64(v.value().to_bits());
         }
         enc.put_u8(u8::from(self.unbiased_gaussian_errors));
-        enc.put_u64(self.global_chi_square_limit.to_bits());
+        enc.put_u64(self.global_chi_square_limit.value().to_bits());
         enc.put_u8(u8::from(self.normalized_adjustment_limit.is_some()));
         if let Some(v) = self.normalized_adjustment_limit {
-            enc.put_u64(v.to_bits());
+            enc.put_u64(v.value().to_bits());
         }
         enc.put_u64(self.closure_tolerance_kg.value().to_bits());
         blake3_hash(&enc.finish()).to_hex()
@@ -85,12 +97,12 @@ pub struct InventoryReconciliation {
     pub estimates_kg: [Kilograms; 5],
     pub adjustments_kg: [Kilograms; 5],
     pub posterior_covariance: [KilogramsSquared; 25],
-    pub normalized_adjustments: [Option<f64>; 5],
+    pub normalized_adjustments: [Option<StandardizedAdjustment>; 5],
     pub raw_residual_kg: Kilograms,
     /// Original exact nominal imbalance, before any binary64 conversion.
     pub raw_residual_exact_kg: ExactQty,
     pub reconciled_residual_kg: Kilograms,
-    pub chi_square: f64,
+    pub chi_square: ChiSquare,
     pub degrees_of_freedom: usize,
 }
 
@@ -405,11 +417,11 @@ pub fn reconcile_inventory(
         ));
     }
     if !model.unbiased_gaussian_errors
-        || !model.global_chi_square_limit.is_finite()
-        || model.global_chi_square_limit <= 0.0
+        || !model.global_chi_square_limit.value().is_finite()
+        || model.global_chi_square_limit.value() <= 0.0
         || model
             .normalized_adjustment_limit
-            .is_some_and(|v| !v.is_finite() || v <= 0.0)
+            .is_some_and(|v| !v.value().is_finite() || v.value() <= 0.0)
         || !model.closure_tolerance_kg.value().is_finite()
         || model.closure_tolerance_kg.value() < 0.0
     {
@@ -484,11 +496,13 @@ pub fn reconcile_inventory(
         posterior_covariance: core::array::from_fn(|i| {
             KilogramsSquared::new(result.posterior_covariance[i])
         }),
-        normalized_adjustments: core::array::from_fn(|i| result.normalized_adjustments[i]),
+        normalized_adjustments: core::array::from_fn(|i| {
+            result.normalized_adjustments[i].map(StandardizedAdjustment::new)
+        }),
         raw_residual_kg: Kilograms::new(result.raw_residuals[0]),
         raw_residual_exact_kg: raw_exact,
         reconciled_residual_kg: Kilograms::new(result.reconciled_residuals[0]),
-        chi_square: result.chi_square,
+        chi_square: ChiSquare::new(result.chi_square),
         degrees_of_freedom: result.degrees_of_freedom,
     };
     let rejection = if result.estimates.iter().any(|v| *v < 0.0) {
@@ -501,12 +515,13 @@ pub fn reconcile_inventory(
             RefusalCode::Conservation101,
             "fitted residual exceeds declared kg closure allowance",
         ))
-    } else if result.chi_square > model.global_chi_square_limit {
+    } else if result.chi_square > model.global_chi_square_limit.value() {
         Some(fail(
             RefusalCode::Conservation101,
             format!(
                 "global chi-square {} exceeds declared limit {}; all observations retained for investigation",
-                result.chi_square, model.global_chi_square_limit
+                result.chi_square,
+                model.global_chi_square_limit.value()
             ),
         ))
     } else if let Some(limit) = model.normalized_adjustment_limit
@@ -514,12 +529,13 @@ pub fn reconcile_inventory(
             .normalized_adjustments
             .iter()
             .flatten()
-            .any(|v| v.abs() > limit)
+            .any(|v| v.abs() > limit.value())
     {
         Some(fail(
             RefusalCode::Conservation101,
             format!(
-                "normalized adjustment exceeds declared limit {limit}; correlated diagnostics do not identify a unique faulty instrument"
+                "normalized adjustment exceeds declared limit {}; correlated diagnostics do not identify a unique faulty instrument",
+                limit.value()
             ),
         ))
     } else {

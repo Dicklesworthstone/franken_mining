@@ -43,7 +43,7 @@ fn full_reference_and_cross_lot_covariance_match_independent_gls_answer() {
         s.conditional_standard_error.value(),
         (149.0_f64 / 34_000_000.0).sqrt(),
     );
-    close(s.chi_square, 2.0 / 17.0);
+    close(s.chi_square.value(), 2.0 / 17.0);
     assert_eq!(s.degrees_of_freedom, 1);
     for (actual, expected) in s
         .difference_covariance
@@ -117,7 +117,7 @@ fn valid_correlated_gls_weights_can_put_the_offset_outside_the_observed_range() 
     // underlying same-role 2x2 raw covariance blocks have determinant 7/16.
     close(s.differential_bias.value(), 7.0 / 4000.0);
     close(s.conditional_variance.value(), 7.0 / 8_000_000.0);
-    close(s.chi_square, 0.5);
+    close(s.chi_square.value(), 0.5);
     assert!(s.differential_bias.value() < s.pairs[0].exact_difference.to_f64());
 }
 
@@ -136,7 +136,7 @@ fn a_signed_constant_offset_is_detected_without_changing_the_original_assays() {
         let receipt = run(&text);
         let s = receipt.diagnostics().expect("diagnostics");
         close(s.differential_bias.value(), offset);
-        assert!(s.chi_square < 1e-20);
+        assert!(s.chi_square.value() < 1e-20);
         assert!(receipt.refusal().is_none());
         assert_eq!(s.descriptive_sample_variance, ZERO);
         assert_eq!(
@@ -168,7 +168,7 @@ fn statistical_failure_retains_every_pair_without_an_admitted_bias_claim() {
     let s = receipt
         .diagnostics()
         .expect("failed-model diagnostics retained");
-    close(s.chi_square, 2.0 / 17.0);
+    close(s.chi_square.value(), 2.0 / 17.0);
     assert_eq!(s.pairs.len(), 2);
     assert!(receipt.to_json().contains("\"admitted_claim\":null"));
     assert!(receipt.to_markdown().contains("Refused FMINE-REF-201"));
@@ -371,7 +371,7 @@ fn impossible_fitted_fraction_is_retained_but_never_admitted_even_with_a_loose_p
     assert!(receipt.claim().is_none());
     let s = receipt.diagnostics().expect("unclamped diagnostics");
     close(s.differential_bias.value(), 1.2);
-    close(s.chi_square, 1_280_000.0);
+    close(s.chi_square.value(), 1_280_000.0);
 }
 
 fn independent_population(count: usize) -> String {
@@ -416,7 +416,7 @@ fn independent_equal_precision_populations_match_closed_form_through_the_limit()
         close(s.differential_bias.value(), 0.01);
         close(s.conditional_variance.value(), 2e-6 / n as f64);
         assert_eq!(s.degrees_of_freedom, n - 1);
-        assert!(s.chi_square < 1e-20);
+        assert!(s.chi_square.value() < 1e-20);
     }
     let text = independent_population(MAX_PAIRS + 1);
     assert_eq!(

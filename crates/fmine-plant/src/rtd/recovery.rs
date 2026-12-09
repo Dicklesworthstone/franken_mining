@@ -62,10 +62,10 @@ pub struct IntervalRecovery {
     pub aligned_feed_equivalent_kg: Kilograms,
     /// Diagnostic only. It can be negative when retained high-grade feed exits.
     /// None means zero same-interval feed; no ratio is fabricated.
-    pub same_interval_recovery: Option<f64>,
+    pub same_interval_recovery: Option<Fraction>,
     /// Conditional recovered fraction under the explicit separation declaration.
     /// None means both aligned metal and observed tail metal are zero.
-    pub lag_aligned_recovery: Option<f64>,
+    pub lag_aligned_recovery: Option<Fraction>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -103,11 +103,14 @@ impl<'a> RecoveryReceipt<'a> {
     }
 }
 
-fn recovery(tail: f64, incoming: f64) -> Result<Option<f64>> {
+fn recovery(tail: f64, incoming: f64) -> Result<Option<Fraction>> {
     if incoming == 0.0 {
         Ok(None)
     } else {
-        Ok(Some(quotient(sum([incoming, -tail])?, incoming)?))
+        Ok(Some(Fraction::new(quotient(
+            sum([incoming, -tail])?,
+            incoming,
+        )?)))
     }
 }
 
@@ -206,7 +209,7 @@ pub fn compare_recovery<'a>(
         for value in [point.same_interval_recovery, point.lag_aligned_recovery] {
             enc.put_u8(u8::from(value.is_some()));
             if let Some(value) = value {
-                enc.put_u64(value.to_bits());
+                enc.put_u64(value.value().to_bits());
             }
         }
         intervals.push(point);

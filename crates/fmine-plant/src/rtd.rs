@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::flowsheet::{ElementKey, FlowsheetScope, MaterialAmounts, validate_amounts};
 use crate::inventory::{admit_source, put_source_envelope};
-use crate::reconciliation::{Kilograms, Metadata, represented_rational};
+use crate::reconciliation::{Fraction, Kilograms, Metadata, represented_rational};
 use fmine_claim::{AdditivityClass, Claim, ClaimId};
 use fmine_core::{codec::Encoder, hash::blake3_hash};
 use fmine_evidence::{Refusal, RefusalCode};
@@ -34,8 +34,11 @@ pub const OUTPUT_METRIC: &str = "plant.rtd.transport/1";
 pub const MAX_INTERVALS: usize = 4096;
 
 /// Volumetric flow dimension, in m³/s, explicitly including the bypass branch.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VolumetricFlow;
+/// Marker for dimensionless active-tank residence turnovers (`Q_active · Δt / V_tank`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TankTurnovers;
 pub type CubicMetres = Qty<Volume>;
 pub type CubicMetresPerSecond = Qty<VolumetricFlow>;
 /// Every coordinate is kg; elemental channels overlap dry matter/water.
@@ -53,8 +56,8 @@ pub struct RtdModel {
     /// Actual tank flow is (1-bypass_fraction)*Q_total. At constant flow, the
     /// active-path mean residence is (1-dead_fraction)*V/[(1-bypass_fraction)*Q_total].
     /// In the plan's V_active/Q notation, Q means actual active-train flow.
-    pub bypass_fraction: f64,
-    pub dead_fraction: f64,
+    pub bypass_fraction: Fraction,
+    pub dead_fraction: Fraction,
     /// Validity limits on each observed INTERVAL-MEAN total slurry flow.
     /// Integrated volume / elapsed time cannot establish pointwise bounds on
     /// unobserved within-interval Q(t); no such guarantee is returned.
@@ -82,8 +85,8 @@ impl RtdModel {
         enc.put_u64(self.tanks as u64);
         for value in [
             self.volume_m3.value(),
-            self.bypass_fraction,
-            self.dead_fraction,
+            self.bypass_fraction.value(),
+            self.dead_fraction.value(),
             self.total_flow_domain_m3_per_s[0].value(),
             self.total_flow_domain_m3_per_s[1].value(),
         ] {
@@ -144,7 +147,7 @@ pub struct RtdInterval {
     pub scope: FlowsheetScope,
     pub feed_source: ClaimId,
     /// Integral of actual active-train Q divided by one active tank volume.
-    pub active_tank_turnovers: f64,
+    pub active_tank_turnovers: Qty<TankTurnovers>,
     pub opening_inventory_kg: ChannelMasses,
     pub feed_kg: ChannelMasses,
     pub bypass_kg: ChannelMasses,
@@ -313,10 +316,10 @@ fn admit_model(model: &RtdModel) -> Result<Vec<MaterialChannel>> {
         || !(1..=65536).contains(&model.max_kernel_steps)
         || !model.volume_m3.value().is_finite()
         || model.volume_m3.value() <= 0.0
-        || !model.bypass_fraction.is_finite()
-        || !(0.0..=1.0).contains(&model.bypass_fraction)
-        || !model.dead_fraction.is_finite()
-        || !(0.0..1.0).contains(&model.dead_fraction)
+        || !model.bypass_fraction.value().is_finite()
+        || !(0.0..=1.0).contains(&model.bypass_fraction.value())
+        || !model.dead_fraction.value().is_finite()
+        || !(0.0..1.0).contains(&model.dead_fraction.value())
         || !low.is_finite()
         || !high.is_finite()
         || low < 0.0
@@ -446,7 +449,7 @@ pub fn propagate(
         .map(|a| convert(a, m, source_coordinates))
         .collect::<Result<Vec<_>>>()?;
     let dead = convert(&opening.value.dead, m, source_coordinates)?;
-    if m.dead_fraction == 0.0 && dead.iter().any(|&q| q != 0.0) {
+    if m.dead_fraction.value() == 0.0 && dead.iter().any(|&q| q != 0.0) {
         return Err(fail(
             RefusalCode::OutsidePhysicalDomain109,
             "nonzero dead stock requires nonzero dead volume",
@@ -454,7 +457,7 @@ pub fn propagate(
     }
     let initial = inventory_total(&stock, &dead)?;
     let tank_volume = quotient(
-        product(1.0 - m.dead_fraction, m.volume_m3.value())?,
+        product(1.0 - m.dead_fraction.value(), m.volume_m3.value())?,
         m.tanks as f64,
     )?;
     let tolerances: Vec<_> = m
@@ -523,10 +526,13 @@ pub fn propagate(
             ));
         }
         let before = inventory_total(&stock, &dead)?;
-        let x = quotient(product(1.0 - m.bypass_fraction, volume)?, tank_volume)?;
+        let x = quotient(
+            product(1.0 - m.bypass_fraction.value(), volume)?,
+            tank_volume,
+        )?;
         let bypass = input
             .iter()
-            .map(|&q| product(m.bypass_fraction, q))
+            .map(|&q| product(m.bypass_fraction.value(), q))
             .collect::<Result<Vec<_>>>()?;
         let mut discharged: Vec<_> = keys.iter().map(|_| Sum::default()).collect();
         if x > 0.0 {
@@ -540,7 +546,7 @@ pub fn propagate(
             let weights = kernel::weights(m.tanks, quotient(x, count as f64)?)?;
             let step_feed = input
                 .iter()
-                .map(|&q| quotient(product(1.0 - m.bypass_fraction, q)?, count as f64))
+                .map(|&q| quotient(product(1.0 - m.bypass_fraction.value(), q)?, count as f64))
                 .collect::<Result<Vec<_>>>()?;
             for _ in 0..count {
                 poll(&mut cancelled)?;
@@ -569,7 +575,7 @@ pub fn propagate(
         let interval = RtdInterval {
             scope: f.scope.clone(),
             feed_source: source.claim_id,
-            active_tank_turnovers: x,
+            active_tank_turnovers: Qty::new(x),
             opening_inventory_kg: estimates(&keys, &before),
             feed_kg: estimates(&keys, &input),
             bypass_kg: estimates(&keys, &bypass),

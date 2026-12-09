@@ -18,7 +18,8 @@ use super::{
 use crate::{
     inventory,
     reconciliation::{
-        Kilograms, KilogramsSquared, Metadata, nominal_with_precision_budget, represented_rational,
+        ChiSquare, Kilograms, KilogramsSquared, Metadata, StandardizedAdjustment,
+        nominal_with_precision_budget, represented_rational,
     },
 };
 use fmine_claim::{AdditivityClass, Claim, ClaimId};
@@ -72,10 +73,10 @@ pub struct FlowsheetErrorModel {
     /// between streams, stocktakes or different elements is inferred.
     pub covariance: Vec<KilogramsSquared>,
     pub unbiased_gaussian_errors: bool,
-    pub global_chi_square_limit: f64,
+    pub global_chi_square_limit: ChiSquare,
     /// An explicit simultaneous diagnostic policy; individual adjustments are
     /// correlated and do not identify a uniquely faulty instrument.
-    pub normalized_adjustment_limit: Option<f64>,
+    pub normalized_adjustment_limit: Option<StandardizedAdjustment>,
     /// Exactly one nonnegative allowance for EVERY carrier/element, in kg.
     /// These are domain allowances, separate from the numerical owner's audit.
     pub closure_tolerances_kg: BTreeMap<MaterialChannel, Kilograms>,
@@ -96,8 +97,11 @@ impl FlowsheetErrorModel {
             enc.put_u64(value.value().to_bits());
         }
         enc.put_u8(u8::from(self.unbiased_gaussian_errors));
-        enc.put_u64(self.global_chi_square_limit.to_bits());
-        put_optional(&mut enc, self.normalized_adjustment_limit);
+        enc.put_u64(self.global_chi_square_limit.value().to_bits());
+        put_optional(
+            &mut enc,
+            self.normalized_adjustment_limit.map(|v| v.value()),
+        );
         enc.put_u64(self.closure_tolerances_kg.len() as u64);
         for (channel, tolerance) in &self.closure_tolerances_kg {
             put_channel(&mut enc, channel);
@@ -163,10 +167,10 @@ pub struct FlowsheetReconciliation {
     /// Both matrices are full n×n and follow `observations` exactly.
     pub posterior_covariance: Vec<KilogramsSquared>,
     pub adjustment_covariance: Vec<KilogramsSquared>,
-    pub normalized_adjustments: Vec<Option<f64>>,
+    pub normalized_adjustments: Vec<Option<StandardizedAdjustment>>,
     pub conservation: Vec<ConservationDiagnostic>,
     pub boundary: BoundaryProjection,
-    pub chi_square: f64,
+    pub chi_square: ChiSquare,
     pub degrees_of_freedom: usize,
 }
 
@@ -663,11 +667,11 @@ pub fn reconcile_flowsheet(
         ));
     }
     if !model.unbiased_gaussian_errors
-        || !model.global_chi_square_limit.is_finite()
-        || model.global_chi_square_limit <= 0.0
+        || !model.global_chi_square_limit.value().is_finite()
+        || model.global_chi_square_limit.value() <= 0.0
         || model
             .normalized_adjustment_limit
-            .is_some_and(|v| !v.is_finite() || v <= 0.0)
+            .is_some_and(|v| !v.value().is_finite() || v.value() <= 0.0)
         || model
             .closure_tolerances_kg
             .values()
@@ -735,12 +739,13 @@ pub fn reconcile_flowsheet(
             "fitted unit residual exceeds its declared channel allowance",
         ));
     }
-    if rejection.is_none() && result.chi_square > model.global_chi_square_limit {
+    if rejection.is_none() && result.chi_square > model.global_chi_square_limit.value() {
         rejection = Some(fail(
             RefusalCode::Conservation101,
             format!(
                 "global chi-square {} exceeds declared limit {}; all observations retained",
-                result.chi_square, model.global_chi_square_limit
+                result.chi_square,
+                model.global_chi_square_limit.value()
             ),
         ));
     }
@@ -750,12 +755,13 @@ pub fn reconcile_flowsheet(
             .normalized_adjustments
             .iter()
             .flatten()
-            .any(|value| value.abs() > limit)
+            .any(|value| value.abs() > limit.value())
     {
         rejection = Some(fail(
             RefusalCode::Conservation101,
             format!(
-                "normalized adjustment exceeds declared limit {limit}; correlated diagnostics are not unique fault attribution"
+                "normalized adjustment exceeds declared limit {}; correlated diagnostics are not unique fault attribution",
+                limit.value()
             ),
         ));
     }
@@ -805,10 +811,14 @@ pub fn reconcile_flowsheet(
             .copied()
             .map(KilogramsSquared::new)
             .collect(),
-        normalized_adjustments: result.normalized_adjustments,
+        normalized_adjustments: result
+            .normalized_adjustments
+            .into_iter()
+            .map(|v| v.map(StandardizedAdjustment::new))
+            .collect(),
         conservation,
         boundary,
-        chi_square: result.chi_square,
+        chi_square: ChiSquare::new(result.chi_square),
         degrees_of_freedom: result.degrees_of_freedom,
     };
     put_diagnostics(&mut enc, &diagnostics);
@@ -856,7 +866,7 @@ fn put_diagnostics(enc: &mut Encoder, d: &FlowsheetReconciliation) {
         }
     }
     for value in &d.normalized_adjustments {
-        put_optional(enc, *value);
+        put_optional(enc, value.map(|v| v.value()));
     }
     for row in &d.conservation {
         enc.put_str(row.unit.as_str());
@@ -883,7 +893,7 @@ fn put_diagnostics(enc: &mut Encoder, d: &FlowsheetReconciliation) {
         enc.put_u64(row.raw_residual_kg.value().to_bits());
         enc.put_u64(row.reconciled_residual_kg.value().to_bits());
     }
-    enc.put_u64(d.chi_square.to_bits());
+    enc.put_u64(d.chi_square.value().to_bits());
     enc.put_u64(d.degrees_of_freedom as u64);
 }
 

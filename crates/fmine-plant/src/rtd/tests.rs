@@ -80,8 +80,8 @@ fn model(n: usize, volume: f64, end: i64) -> Claim<RtdModel> {
         elements: BTreeSet::from([au()]),
         tanks: n,
         volume_m3: CubicMetres::new(volume),
-        bypass_fraction: 0.0,
-        dead_fraction: 0.0,
+        bypass_fraction: Fraction::new(0.0),
+        dead_fraction: Fraction::new(0.0),
         total_flow_domain_m3_per_s: [
             CubicMetresPerSecond::new(0.0),
             CubicMetresPerSecond::new(1000.0),
@@ -240,8 +240,8 @@ fn gb41_rectangular_grade_pulse_recovers_flat_88_percent_from_independent_tails(
         0.8319845677220571,
     ];
     for (point, wrong) in c.claim().value.intervals.iter().zip(naive) {
-        close(point.lag_aligned_recovery.unwrap(), 0.88, 4e-15);
-        close(point.same_interval_recovery.unwrap(), wrong, 4e-15);
+        close(point.lag_aligned_recovery.unwrap().value(), 0.88, 4e-15);
+        close(point.same_interval_recovery.unwrap().value(), wrong, 4e-15);
     }
     assert_eq!(c.claim().evidence, EvidenceClass::Assumed);
     assert_eq!(c.claim().state, KnowledgeState::Estimated);
@@ -283,8 +283,8 @@ fn varying_clock_duration_uses_actual_throughput_volume_and_retains_shutdown_sto
 #[test]
 fn bypass_reduces_actual_tank_flow_and_dead_inventory_never_disappears() {
     let mut m = model(1, 2.0, SECOND).value;
-    m.bypass_fraction = 0.5;
-    m.dead_fraction = 0.5;
+    m.bypass_fraction = Fraction::new(0.5);
+    m.dead_fraction = Fraction::new(0.5);
     let m = model_claim(m);
     let mut o = opening(vec![amounts("10", "20", "1")]).value;
     o.dead = amounts("7", "14", "0.7");
@@ -293,7 +293,7 @@ fn bypass_reduces_actual_tank_flow_and_dead_inventory_never_disappears() {
     let r = propagate(&m, &o, &f, || false).unwrap();
     let point = &r.summary().intervals[0];
     // V_active=1 m3, Q_active*dt=.5*2=1 m3; x=1, NOT2.
-    assert_eq!(point.active_tank_turnovers, 1.0);
+    assert_eq!(point.active_tank_turnovers, Qty::new(1.0));
     close(kg(&point.bypass_kg, gold()), 2.0, 0.0);
     close(
         kg(&point.tank_outflow_kg, gold()),
@@ -307,7 +307,7 @@ fn bypass_reduces_actual_tank_flow_and_dead_inventory_never_disappears() {
         2e-15,
     );
     let mut bypass_only = m.value.clone();
-    bypass_only.bypass_fraction = 1.0;
+    bypass_only.bypass_fraction = Fraction::new(1.0);
     let identity = propagate(&model_claim(bypass_only), &o, &f, || false).unwrap();
     let p = &identity.summary().intervals[0];
     assert_eq!(p.feed_kg, p.total_outflow_kg);

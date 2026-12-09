@@ -24,7 +24,7 @@ use crate::{
             bad, check_source, claim_json, declared, exact, fields, get, integer, quantity, quoted,
         },
     },
-    reconciliation::{Metadata, represented_rational},
+    reconciliation::{ChiSquare, Metadata, represented_rational},
 };
 
 #[cfg(test)]
@@ -106,7 +106,7 @@ pub struct SamplerAuditSummary {
     pub descriptive_sample_variance: ExactQty,
     pub difference_covariance: Vec<DifferenceVariance>,
     pub pairs: Vec<PairDiagnostic>,
-    pub chi_square: f64,
+    pub chi_square: ChiSquare,
     pub degrees_of_freedom: usize,
 }
 
@@ -477,7 +477,7 @@ fn fit(input: &SamplerAuditInput) -> Result<SamplerAuditSummary> {
             .map(DifferenceVariance::new)
             .collect(),
         pairs,
-        chi_square: result.chi_square,
+        chi_square: ChiSquare::new(result.chi_square),
         degrees_of_freedom: result.degrees_of_freedom,
     })
 }
@@ -500,7 +500,9 @@ pub fn evaluate(text: &str, source: &SourceAnchor) -> Result<SamplerAuditReceipt
                     RefusalCode::OutsidePhysicalDomain109,
                     "the fitted sampler-minus-reference mass fraction leaves [-1, 1]; retain diagnostics without clamping or admitting the offset",
                 ));
-            } else if summary.chi_square > number(receipt.input.value.global_chi_square_limit)? {
+            } else if summary.chi_square.value()
+                > number(receipt.input.value.global_chi_square_limit)?
+            {
                 receipt.refusal = Some(Refusal::new(
                     RefusalCode::NoClaimInDomain201,
                     "paired assays exceed the declared chi-square limit for one constant sampler-minus-reference offset; retain all pairs and investigate the model",
@@ -559,7 +561,7 @@ impl SamplerAuditReceipt {
             exact(s.descriptive_mean),
             exact(s.descriptive_sample_variance),
             covariance,
-            s.chi_square,
+            s.chi_square.value(),
             s.degrees_of_freedom,
             rows
         )
@@ -655,7 +657,7 @@ impl SamplerAuditReceipt {
                 s.conditional_standard_error.value(),
                 s.conditional_normal_95_interval[0].value(),
                 s.conditional_normal_95_interval[1].value(),
-                s.chi_square,
+                s.chi_square.value(),
                 s.degrees_of_freedom,
                 input.global_chi_square_limit.num(),
                 input.global_chi_square_limit.den()

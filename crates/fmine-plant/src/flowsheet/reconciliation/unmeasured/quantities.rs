@@ -5,10 +5,10 @@
 //! Determinism: DeterministicPerIsa
 
 use super::{
-    AdditivityClass, BTreeMap, BTreeSet, Claim, ClaimId, Encoder, FlowsheetInput, FlowsheetScope,
-    InferenceEncoding, InferredFlowsheet, InferredFlowsheetReceipt, Kilograms, KilogramsSquared,
-    MaterialChannel, ModelView, ObservationKey, ObservationLocation, RefusalCode,
-    RejectedInference, Result, StocktakeKind, UnmeasuredFlowOutcome,
+    AdditivityClass, BTreeMap, BTreeSet, ChiSquare, Claim, ClaimId, Encoder, FlowsheetInput,
+    FlowsheetScope, InferenceEncoding, InferredFlowsheet, InferredFlowsheetReceipt, Kilograms,
+    KilogramsSquared, MaterialChannel, ModelView, ObservationKey, ObservationLocation, RefusalCode,
+    RejectedInference, Result, StandardizedAdjustment, StocktakeKind, UnmeasuredFlowOutcome,
     admit_flowsheet_with_unmeasured_quantities, blake3_hash, coordinates, fail, inventory,
     put_channel, put_key, put_optional, put_time, reconcile_selected,
 };
@@ -35,8 +35,8 @@ pub struct UnmeasuredQuantityModel {
     /// Full covariance ONLY of genuine observations, in their canonical order.
     pub covariance: Vec<KilogramsSquared>,
     pub unbiased_gaussian_errors: bool,
-    pub global_chi_square_limit: f64,
-    pub normalized_adjustment_limit: Option<f64>,
+    pub global_chi_square_limit: ChiSquare,
+    pub normalized_adjustment_limit: Option<StandardizedAdjustment>,
     pub closure_tolerances_kg: BTreeMap<MaterialChannel, Kilograms>,
 }
 
@@ -60,8 +60,11 @@ impl UnmeasuredQuantityModel {
             enc.put_u64(value.value().to_bits());
         }
         enc.put_u8(u8::from(self.unbiased_gaussian_errors));
-        enc.put_u64(self.global_chi_square_limit.to_bits());
-        put_optional(&mut enc, self.normalized_adjustment_limit);
+        enc.put_u64(self.global_chi_square_limit.value().to_bits());
+        put_optional(
+            &mut enc,
+            self.normalized_adjustment_limit.map(|v| v.value()),
+        );
         enc.put_u64(self.closure_tolerances_kg.len() as u64);
         for (channel, tolerance) in &self.closure_tolerances_kg {
             put_channel(&mut enc, channel);
@@ -121,8 +124,8 @@ pub fn reconcile_unmeasured_quantities(
             observations: &model.observations,
             covariance: &model.covariance,
             unbiased_gaussian_errors: model.unbiased_gaussian_errors,
-            global_chi_square_limit: model.global_chi_square_limit,
-            normalized_adjustment_limit: model.normalized_adjustment_limit,
+            global_chi_square_limit: model.global_chi_square_limit.value(),
+            normalized_adjustment_limit: model.normalized_adjustment_limit.map(|v| v.value()),
             closure_tolerances_kg: &model.closure_tolerances_kg,
         },
         &model.unmeasured,

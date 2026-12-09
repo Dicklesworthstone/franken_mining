@@ -13,7 +13,9 @@ use fmine_units::ExactQty;
 
 use crate::flowsheet::reconciliation::unmeasured::GrossErrorDiagnostic;
 use crate::flowsheet::{ElementKey, FlowsheetScope, MaterialAmounts};
-use crate::reconciliation::{Kilograms, KilogramsSquared};
+use crate::reconciliation::{
+    ChiSquare, Fraction, Kilograms, KilogramsSquared, StandardizedAdjustment,
+};
 use crate::rtd::{
     CubicMetres, CubicMetresPerSecond, MODEL_METRIC, MaterialChannel, OPENING_METRIC, RtdModel,
     RtdOpening,
@@ -357,8 +359,8 @@ pub fn evaluate(text: &str, source: &SourceAnchor) -> Result<WorksheetResult> {
         elements: BTreeSet::from([element.clone()]),
         tanks,
         volume_m3: CubicMetres::new(finite(get(&top, "volume_m3")?)?),
-        bypass_fraction: finite(get(&top, "bypass_fraction")?)?,
-        dead_fraction: finite(get(&top, "dead_fraction")?)?,
+        bypass_fraction: Fraction::new(finite(get(&top, "bypass_fraction")?)?),
+        dead_fraction: Fraction::new(finite(get(&top, "dead_fraction")?)?),
         total_flow_domain_m3_per_s: [
             CubicMetresPerSecond::new(finite(get(&top, "min_flow_m3_per_s")?)?),
             CubicMetresPerSecond::new(finite(get(&top, "max_flow_m3_per_s")?)?),
@@ -635,12 +637,13 @@ pub fn evaluate(text: &str, source: &SourceAnchor) -> Result<WorksheetResult> {
         fixed_transport,
         opening_treatment,
         unbiased_gaussian_errors: boolean(get(&top, "unbiased_gaussian_errors")?)?,
-        global_chi_square_limit: finite(get(&top, "global_chi_square_limit")?)?,
+        global_chi_square_limit: ChiSquare::new(finite(get(&top, "global_chi_square_limit")?)?),
         normalized_adjustment_limit: top
             .get("normalized_adjustment_limit")
             .copied()
             .map(finite)
-            .transpose()?,
+            .transpose()?
+            .map(StandardizedAdjustment::new),
         closure_tolerance_kg: Kilograms::new(finite(get(&top, "closure_tolerance_kg")?)?),
     };
     let tag = errors.canonical_tag();
@@ -794,7 +797,7 @@ fn gross(diagnostic: &GrossErrorDiagnostic) -> String {
             degrees_of_freedom,
         } => format!(
             "{{\"status\":\"available\",\"chi_square\":{},\"degrees_of_freedom\":{degrees_of_freedom}}}",
-            number(*chi_square)
+            number(chi_square.value())
         ),
     }
 }
@@ -919,7 +922,7 @@ impl WorksheetResult {
         let normalized = d
             .normalized_adjustments
             .iter()
-            .map(|v| v.map_or_else(|| "null".into(), number))
+            .map(|v| v.map_or_else(|| "null".into(), |q| number(q.value())))
             .collect::<Vec<_>>()
             .join(",");
         format!(
@@ -947,8 +950,8 @@ impl WorksheetResult {
             claim_json(outcome.model()),
             model.tanks,
             number(model.volume_m3.value()),
-            number(model.bypass_fraction),
-            number(model.dead_fraction),
+            number(model.bypass_fraction.value()),
+            number(model.dead_fraction.value()),
             model.max_kernel_steps,
             match outcome.opening() {
                 InverseOpening::Specified(value) => claim_json(value),
@@ -959,21 +962,21 @@ impl WorksheetResult {
             claim_json(outcome.error_model()),
             quoted(&e.error_model_basis),
             numbers(e.covariance.iter().map(|v| v.value())),
-            number(e.global_chi_square_limit),
+            number(e.global_chi_square_limit.value()),
             e.normalized_adjustment_limit
-                .map_or_else(|| "null".into(), number),
+                .map_or_else(|| "null".into(), |q| number(q.value())),
             number(e.closure_tolerance_kg.value()),
             numbers(d.observed_kg.iter().map(|v| v.value())),
             numbers(d.estimates_kg.iter().map(|v| v.value())),
             numbers(d.measured_adjustments_kg.iter().map(|v| v.value())),
             numbers(d.posterior_covariance.iter().map(|v| v.value())),
             numbers(d.measured_adjustment_covariance.iter().map(|v| v.value())),
-            numbers(d.response_matrix.iter().copied()),
+            numbers(d.response_matrix.iter().map(|v| v.value())),
             outcome.intervals().len(),
             outcome.intervals().len(),
             numbers(d.raw_observed_residual_kg.iter().map(|v| v.value())),
             numbers(d.fitted_opening_kg.iter().map(|v| v.value())),
-            numbers(d.opening_response_matrix.iter().copied()),
+            numbers(d.opening_response_matrix.iter().map(|v| v.value())),
             if fitted_opening {
                 outcome.intervals().len()
             } else {
@@ -1074,7 +1077,8 @@ impl WorksheetResult {
                     number(d.observed_kg[i].value()),
                     number(d.estimates_kg[i].value()),
                     number(d.measured_adjustments_kg[i].value()),
-                    d.normalized_adjustments[i].map_or_else(|| "Undefined".into(), number)
+                    d.normalized_adjustments[i]
+                        .map_or_else(|| "Undefined".into(), |q| number(q.value()))
                 );
             }
         }
@@ -1112,9 +1116,9 @@ impl WorksheetResult {
                 let _ = writeln!(
                     out,
                     "Conditional chi-square: {}; degrees of freedom: {}; declared limit: {}. Correlated adjustment diagnostics do not identify a uniquely faulty sensor.\n",
-                    number(chi_square),
+                    number(chi_square.value()),
                     degrees_of_freedom,
-                    number(outcome.error_model().value.global_chi_square_limit)
+                    number(outcome.error_model().value.global_chi_square_limit.value())
                 );
             }
         }

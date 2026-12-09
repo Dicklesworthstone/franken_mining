@@ -267,8 +267,8 @@ pub fn evaluate(text: &str, source: &SourceAnchor) -> Result<WorksheetResult> {
         elements: BTreeSet::from([element.clone()]),
         tanks,
         volume_m3: CubicMetres::new(finite(get(&top, "volume_m3")?)?),
-        bypass_fraction: finite(get(&top, "bypass_fraction")?)?,
-        dead_fraction: finite(get(&top, "dead_fraction")?)?,
+        bypass_fraction: Fraction::new(finite(get(&top, "bypass_fraction")?)?),
+        dead_fraction: Fraction::new(finite(get(&top, "dead_fraction")?)?),
         total_flow_domain_m3_per_s: [
             CubicMetresPerSecond::new(finite(get(&top, "min_flow_m3_per_s")?)?),
             CubicMetresPerSecond::new(finite(get(&top, "max_flow_m3_per_s")?)?),
@@ -498,8 +498,8 @@ fn number(value: f64) -> String {
         value.to_string()
     }
 }
-fn ratio(value: Option<f64>) -> String {
-    value.map_or_else(|| "null".into(), number)
+fn ratio(value: Option<Fraction>) -> String {
+    value.map_or_else(|| "null".into(), |q| number(q.value()))
 }
 fn claim_json<T>(claim: &Claim<T>) -> String {
     let sources = claim
@@ -554,7 +554,7 @@ fn interval_json(interval: &RtdInterval) -> String {
         interval.scope.interval.start_ns,
         interval.scope.interval.end_ns,
         quoted(&interval.feed_source.to_string()),
-        number(interval.active_tank_turnovers),
+        number(interval.active_tank_turnovers.value()),
         masses(&interval.opening_inventory_kg),
         masses(&interval.feed_kg),
         masses(&interval.bypass_kg),
@@ -699,10 +699,10 @@ impl WorksheetResult {
                     number(value.tail_element_kg.value()),
                     value
                         .same_interval_recovery
-                        .map_or_else(|| "undefined".into(), number),
+                        .map_or_else(|| "undefined".into(), |q| number(q.value())),
                     value
                         .lag_aligned_recovery
-                        .map_or_else(|| "undefined".into(), number),
+                        .map_or_else(|| "undefined".into(), |q| number(q.value())),
                 ));
             }
         }

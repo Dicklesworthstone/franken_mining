@@ -93,7 +93,7 @@ fn model(inputs: &[Claim<FlowsheetInput>]) -> FlowsheetErrorModel {
             .map(|i| KilogramsSquared::new(if i / n == i % n { 1.0 } else { 0.0 }))
             .collect(),
         unbiased_gaussian_errors: true,
-        global_chi_square_limit: 9.0,
+        global_chi_square_limit: ChiSquare::new(9.0),
         normalized_adjustment_limit: None,
     }
 }
@@ -179,7 +179,7 @@ fn two_metal_posterior_matches_an_independent_rational_covariance_oracle() {
     for i in [oc, cc] {
         close(result.estimates_kg[i].value(), 302.0 / 15.0);
     }
-    close(result.chi_square, 8.0 / 15.0);
+    close(result.chi_square.value(), 8.0 / 15.0);
     close(result.posterior_covariance[oa * n + oa].value(), 7.0 / 15.0);
     close(result.posterior_covariance[oa * n + oc].value(), 2.0 / 15.0);
     close(result.posterior_covariance[ca * n + cc].value(), 2.0 / 15.0);
@@ -257,7 +257,7 @@ fn whole_boundary_projection_cannot_lose_a_kilogram_that_unit_balances_retain() 
     let inputs = closed_two_store_boundary("1000000");
     let outcome = reconcile_flowsheet(&inputs, &bind_model(model(&inputs))).unwrap();
     let result = &outcome.admitted_claim().unwrap().value;
-    close(result.chi_square, 0.0);
+    close(result.chi_square.value(), 0.0);
     assert_eq!(result.degrees_of_freedom, 4);
     close(
         result.boundary.conservation[0]
@@ -333,7 +333,7 @@ fn matching_boundary_total_losses_cannot_cancel_between_opening_and_closing() {
     let small = inputs("1000000", "1", "1");
     let outcome = reconcile_flowsheet(&small, &bind_model(model(&small))).unwrap();
     let result = &outcome.admitted_claim().unwrap().value;
-    close(result.chi_square, 0.0);
+    close(result.chi_square.value(), 0.0);
     for (i, key) in result.boundary.keys.iter().enumerate() {
         if key.channel == MaterialChannel::DrySolids
             && matches!(

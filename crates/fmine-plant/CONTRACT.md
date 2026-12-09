@@ -195,6 +195,15 @@ ParityState, MonthParityVerdict, ParityTable, dry_tonnes_from_wet_and_moisture, 
 validate_feed_tag, evaluate_month_parity, evaluate_parity_table}` (`BD-336` / `bd-chwo`, Exact determinism,
 zero bare `f64`).
 
+`reconciliation` and `flowsheet::reconciliation` (zero bare `f64`): `ChiSquare`,
+`StandardizedAdjustment`, `Fraction`, `Kilograms`, `KilogramsSquared` wrap all public statistical
+and physical quantities. `raw_measurements` adds `Correlation`, `StandardizedMisfit`, and
+`ConvergenceResidual`; `rtd` adds `TankTurnovers` and `ResponseWeight` (with `rtd::kernel`
+internalized to `pub(super)`); `measurements::sampler` wraps every public scalar in `Qty<...>`
+(`CoverageMultiplier`, `RelativePrecision`, `VarianceShare`, `SampledMeasurand`,
+`SignificanceLevel`, `ZScore`, `PitValue`, `EProcessWealth`, `ThroughputMtpa`, `AccountedMetal`,
+`McfRatio`).
+
 ## 12. Proof obligations
 
 PO-UNIT-2: quantities enter as `Claim<MetalBalanceInput>` using exact kg values; `xtask check-claims`

@@ -278,7 +278,7 @@ fn model(
         observations,
         unmeasured: unknown,
         unbiased_gaussian_errors: true,
-        global_chi_square_limit: 10.0,
+        global_chi_square_limit: ChiSquare::new(10.0),
         normalized_adjustment_limit: None,
     };
     let tag = value.canonical_tag();
@@ -453,9 +453,9 @@ fn remaining_redundancy_adjusts_observations_and_can_reject_the_whole_inference(
     else {
         panic!("three remaining channel constraints")
     };
-    close(chi_square, 6.25);
+    close(chi_square.value(), 6.25);
     assert_eq!(degrees_of_freedom, 3);
-    model.value.global_chi_square_limit = 1.0;
+    model.value.global_chi_square_limit = ChiSquare::new(1.0);
     refresh_model(&mut model);
     let rejected = reconcile_unmeasured_quantities(&inputs, &model).unwrap();
     assert_eq!(rejected.admitted_claim().unwrap_err().code, "FMINE-REF-101");

@@ -104,7 +104,7 @@ fn model(inputs: &[Claim<FlowsheetInput>], unknown: &[&str]) -> Claim<Unmeasured
         observations,
         unmeasured_streams: unknown,
         unbiased_gaussian_errors: true,
-        global_chi_square_limit: 9.0,
+        global_chi_square_limit: ChiSquare::new(9.0),
         normalized_adjustment_limit: None,
     };
     let tag = value.canonical_tag();
@@ -225,7 +225,7 @@ fn missing_tails_in_shared_recycle_have_analytic_mean_joint_covariance_and_redun
     else {
         panic!("three redundant constraints")
     };
-    close(*chi_square, 0.2);
+    close(chi_square.value(), 0.2);
     assert_eq!(*degrees_of_freedom, 3);
     let other = d
         .boundary
@@ -260,7 +260,7 @@ fn missing_tails_in_shared_recycle_have_analytic_mean_joint_covariance_and_redun
 fn identifiable_zero_redundancy_reports_no_gross_error_test() {
     let inputs = storage(amount("10", "20", "1"), amount("7", "15", "0.8"), false);
     let mut model = model(&inputs, &["product"]);
-    model.value.global_chi_square_limit = 1e-20;
+    model.value.global_chi_square_limit = ChiSquare::new(1e-20);
     refresh_model(&mut model);
     let result = reconcile_unmeasured_flowsheet(&inputs, &model).unwrap();
     let d = &result.admitted_claim().unwrap().value;
@@ -427,7 +427,7 @@ fn residual_redundancy_still_rejects_gross_errors() {
     else {
         panic!("redundancy present")
     };
-    close(chi_square, 80.0);
+    close(chi_square.value(), 80.0);
     assert_eq!(degrees_of_freedom, 3);
 }
 

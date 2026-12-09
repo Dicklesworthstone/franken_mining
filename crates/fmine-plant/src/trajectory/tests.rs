@@ -126,7 +126,7 @@ fn model(inputs: &[Claim<TrajectoryInput>]) -> Claim<TrajectoryErrorModel> {
         covariance,
         error_model_basis: "synthetic unit measurement variances".into(),
         unbiased_gaussian_errors: true,
-        global_chi_square_limit: 10.0,
+        global_chi_square_limit: ChiSquare::new(10.0),
         normalized_adjustment_limit: None,
         closure_tolerance_kg: Kilograms::new(1e-8),
     };
@@ -250,7 +250,7 @@ fn independent_and_correlated_full_posteriors_match_direct_single_closure_oracle
         else {
             panic!("one redundant closure");
         };
-        close(chi_square, 25.0 / variance);
+        close(chi_square.value(), 25.0 / variance);
         assert_eq!(degrees_of_freedom, 1);
         for row in &d.conservation {
             close(row.reconciled_residual_kg.value(), 0.0);
@@ -468,7 +468,7 @@ fn fully_measured_shared_stock_is_one_coordinate_and_not_two_observations() {
 fn physical_and_gross_error_rejections_keep_the_entire_candidate_and_sources() {
     let inputs = inputs(true);
     let mut policy = model(&inputs);
-    policy.value.global_chi_square_limit = 1.0;
+    policy.value.global_chi_square_limit = ChiSquare::new(1.0);
     refresh_model(&mut policy);
     let rejected = reconcile_trajectory(&inputs, &policy).unwrap();
     assert_eq!(rejected.refusal().unwrap().code, "FMINE-REF-101");
@@ -480,7 +480,7 @@ fn physical_and_gross_error_rejections_keep_the_entire_candidate_and_sources() {
     );
     assert!(!rejected.digest().is_empty());
     let mut normalized = model(&inputs);
-    normalized.value.normalized_adjustment_limit = Some(1.0);
+    normalized.value.normalized_adjustment_limit = Some(StandardizedAdjustment::new(1.0));
     refresh_model(&mut normalized);
     assert_eq!(
         reconcile_trajectory(&inputs, &normalized)

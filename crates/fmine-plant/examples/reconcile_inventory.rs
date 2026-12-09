@@ -6,8 +6,8 @@ use fmine_evidence::{EpistemicStatus, EvidenceClass, KnowledgeState, Refusal};
 use fmine_plant::{
     inventory::{BalanceScope, BalanceValue, INPUT_METRIC, MetalBalanceInput},
     reconciliation::{
-        ERROR_MODEL_METRIC, InventoryErrorModel, InventoryReconciliationOutcome, Kilograms,
-        KilogramsSquared, reconcile_inventory,
+        ChiSquare, ERROR_MODEL_METRIC, InventoryErrorModel, InventoryReconciliationOutcome,
+        Kilograms, KilogramsSquared, reconcile_inventory,
     },
 };
 use fmine_time::ValidTime;
@@ -81,7 +81,7 @@ fn example(closing: i128) -> Result<InventoryReconciliationOutcome, Refusal> {
             })
         }),
         unbiased_gaussian_errors: true,
-        global_chi_square_limit: 9.0,
+        global_chi_square_limit: ChiSquare::new(9.0),
         normalized_adjustment_limit: None,
         closure_tolerance_kg: Kilograms::new(1e-9),
     };
@@ -107,7 +107,7 @@ fn main() -> Result<(), Refusal> {
         println!(
             "{label}: raw residual={:.9} kg; chi-square={:.9}; degrees of freedom={}",
             d.raw_residual_kg.value(),
-            d.chi_square,
+            d.chi_square.value(),
             d.degrees_of_freedom
         );
         for (i, role) in ["opening", "feed", "product", "other outflow", "closing"]

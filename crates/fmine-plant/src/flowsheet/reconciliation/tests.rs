@@ -224,7 +224,7 @@ pub(super) fn model(inputs: &[Claim<FlowsheetInput>]) -> Claim<FlowsheetErrorMod
         observations: keys,
         covariance,
         unbiased_gaussian_errors: true,
-        global_chi_square_limit: 9.0,
+        global_chi_square_limit: ChiSquare::new(9.0),
         normalized_adjustment_limit: None,
     };
     let tag = value.canonical_tag();
@@ -287,7 +287,7 @@ fn joint_recycle_fit_matches_two_by_two_analytic_oracle() {
     let d = &claim.value;
     // For dry mass, A V A' = [[6,-2],[-2,5]], residual [0,1].
     // Its inverse gives multiplier [1/13,3/13] and chi-square 3/13.
-    close(d.chi_square, 3.0 / 13.0);
+    close(d.chi_square.value(), 3.0 / 13.0);
     assert_eq!(d.degrees_of_freedom, 6); // 2 units × 3 channels; no outer duplicate rows.
     assert_eq!(d.observations.len(), 27); // 9 observations, NOT duplicated internal edges.
     for (name, expected) in [
@@ -353,7 +353,7 @@ fn off_diagonal_errors_change_the_coupled_fit_and_cross_element_inference() {
     let outcome = reconcile_flowsheet(&inputs, &model).unwrap();
     let d = &outcome.admitted_claim().unwrap().value;
     // A V A' = [[6,-9/4],[-9/4,5]]. Correlation is not discarded.
-    close(d.chi_square, 32.0 / 133.0);
+    close(d.chi_square.value(), 32.0 / 133.0);
     close(d.adjustments_kg[f].value(), -29.0 / 133.0);
     close(d.adjustments_kg[p].value(), 4.0 / 133.0);
     let au = index(
@@ -379,9 +379,9 @@ fn gross_error_and_declared_adjustment_policy_preserve_rejected_evidence() {
     for individual in [false, true] {
         let mut model = model(&inputs);
         if individual {
-            model.value.normalized_adjustment_limit = Some(0.1);
+            model.value.normalized_adjustment_limit = Some(StandardizedAdjustment::new(0.1));
         } else {
-            model.value.global_chi_square_limit = 0.1;
+            model.value.global_chi_square_limit = ChiSquare::new(0.1);
         }
         refresh_model(&mut model);
         let result = reconcile_flowsheet(&inputs, &model).unwrap();
@@ -392,7 +392,7 @@ fn gross_error_and_declared_adjustment_policy_preserve_rejected_evidence() {
         assert_eq!(rejection.inputs().len(), inputs.len());
         assert_eq!(rejection.error_model(), &model);
         assert_eq!(rejection.diagnostics().observations.len(), 27);
-        close(rejection.diagnostics().chi_square, 3.0 / 13.0);
+        close(rejection.diagnostics().chi_square.value(), 3.0 / 13.0);
         assert!(!rejection.digest().is_empty());
     }
 }
@@ -401,7 +401,7 @@ fn gross_error_and_declared_adjustment_policy_preserve_rejected_evidence() {
 fn negative_and_impossible_fitted_compositions_are_rejected_without_clamping() {
     let inputs = storage(carriers("0", "1"), carriers("10", "1"));
     let mut model = model(&inputs);
-    model.value.global_chi_square_limit = 1e9;
+    model.value.global_chi_square_limit = ChiSquare::new(1e9);
     model.value.covariance[1] = KilogramsSquared::new(-0.9);
     model.value.covariance[4] = KilogramsSquared::new(-0.9);
     refresh_model(&mut model);
@@ -419,7 +419,7 @@ fn negative_and_impossible_fitted_compositions_are_rejected_without_clamping() {
     // the first dry mass and the second gold mass, so a linear fit is impossible.
     let inputs = storage(amounts("1", "0", "0.1"), amounts("100", "0", "100"));
     let mut model = self::model(&inputs);
-    model.value.global_chi_square_limit = 1e9;
+    model.value.global_chi_square_limit = ChiSquare::new(1e9);
     let n = model.value.observations.len();
     for (i, variance) in [0.0001, 1.0, 100.0, 100.0, 1.0, 0.0001]
         .into_iter()

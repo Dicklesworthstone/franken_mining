@@ -90,8 +90,8 @@ fn setup(feeds: &[Option<&str>], outlets: &[&str]) -> Inputs {
         elements: BTreeSet::from([element()]),
         tanks: 1,
         volume_m3: CubicMetres::new(1.0),
-        bypass_fraction: 0.0,
-        dead_fraction: 0.0,
+        bypass_fraction: Fraction::new(0.0),
+        dead_fraction: Fraction::new(0.0),
         total_flow_domain_m3_per_s: [
             CubicMetresPerSecond::new(0.0),
             CubicMetresPerSecond::new(2.0),
@@ -147,7 +147,7 @@ fn setup(feeds: &[Option<&str>], outlets: &[&str]) -> Inputs {
         fixed_transport: true,
         opening_treatment: OpeningTreatment::Fixed,
         unbiased_gaussian_errors: true,
-        global_chi_square_limit: 100.0,
+        global_chi_square_limit: ChiSquare::new(100.0),
         normalized_adjustment_limit: None,
         closure_tolerance_kg: Kilograms::new(1e-8),
     });
@@ -255,7 +255,7 @@ fn measured_opening_joint_gls_matches_independent_one_tank_answer() {
         panic!("measured feed supplies one redundant equation");
     };
     assert_eq!(degrees_of_freedom, 1);
-    close(chi_square, 7.61319826872064, 6e-14);
+    close(chi_square.value(), 7.61319826872064, 6e-14);
     assert_eq!(result.opening().specified(), Some(&input.1));
     assert_eq!(result.error_model(), &input.3);
     assert_eq!(result, run(&input).unwrap());
@@ -326,7 +326,7 @@ fn measured_opening_and_missing_feeds_retain_full_joint_covariance() {
         8e-14,
     );
     for (actual, expected) in r.opening_response_matrix.iter().zip([g, a * g]) {
-        close(*actual, expected, 1e-15);
+        close(actual.value(), expected, 1e-15);
     }
     close(r.closing_inventory_kg[1].value(), 5.124594381135752, 8e-14);
     assert!(
@@ -384,7 +384,7 @@ fn measured_two_tank_openings_retain_separate_closed_form_responses() {
         2.0 * a - 3.0 * a * a,
         a - a * a,
     ]) {
-        close(*actual, expected, 1e-15);
+        close(actual.value(), expected, 1e-15);
     }
     for (actual, expected) in r.response_matrix.iter().zip([
         3.0 * a - 1.0,
@@ -392,7 +392,7 @@ fn measured_two_tank_openings_retain_separate_closed_form_responses() {
         2.0 * (1.0 - a) * (1.0 - 2.0 * a),
         3.0 * a - 1.0,
     ]) {
-        close(*actual, expected, 1e-15);
+        close(actual.value(), expected, 1e-15);
     }
     close(r.fitted_opening_kg[0].value(), 1.0, 1e-14);
     close(r.fitted_opening_kg[1].value(), 3.0, 1e-14);
@@ -509,7 +509,7 @@ fn two_missing_feeds_recover_closed_form_and_full_correlated_covariance() {
     let a = (-1.0_f64).exp();
     let b = (1.0 - a).powi(2);
     for (actual, expected) in r.response_matrix.iter().zip([a, 0.0, b, a]) {
-        close(*actual, expected, 1e-15);
+        close(actual.value(), expected, 1e-15);
     }
     // Cov(F)=H^-1 V H^-T. Include the negative temporal cross covariance.
     let g = [1.0 / a, 0.0, -b / (a * a), 1.0 / a];
@@ -588,7 +588,7 @@ fn observed_feed_and_outlet_are_jointly_adjusted_against_independent_gls() {
         panic!("missing redundant diagnostic");
     };
     assert_eq!(degrees_of_freedom, 1);
-    close(chi_square, residual * residual / denominator, 4e-14);
+    close(chi_square.value(), residual * residual / denominator, 4e-14);
     assert!(r.measured_adjustments_kg.iter().all(|q| q.value() != 0.0));
     assert_eq!(result.intervals(), input.2);
     assert_eq!(
@@ -672,18 +672,18 @@ fn physical_negative_and_gross_error_fits_keep_diagnostics_without_claims() {
 
     let mut gross = setup(&[Some("10")], &["20"]);
     let mut error = gross.3.value.clone();
-    error.global_chi_square_limit = 1.0;
+    error.global_chi_square_limit = ChiSquare::new(1.0);
     gross.3 = error_claim(error);
     let result = run(&gross).unwrap();
     assert_eq!(result.refusal().unwrap().code, "FMINE-REF-101");
     assert!(result.admitted_claim().is_err());
     assert_eq!(result.intervals(), gross.2);
     assert!(
-        matches!(result.diagnostics().gross_error, GrossErrorDiagnostic::Available { chi_square, .. } if chi_square > 1.0)
+        matches!(result.diagnostics().gross_error, GrossErrorDiagnostic::Available { chi_square, .. } if chi_square.value() > 1.0)
     );
     let mut error = gross.3.value.clone();
-    error.global_chi_square_limit = 10000.0;
-    error.normalized_adjustment_limit = Some(0.1);
+    error.global_chi_square_limit = ChiSquare::new(10000.0);
+    error.normalized_adjustment_limit = Some(StandardizedAdjustment::new(0.1));
     gross.3 = error_claim(error);
     assert!(
         run(&gross)
@@ -714,7 +714,7 @@ fn two_tank_independent_solution_and_throughput_clock_equivalence() {
         2e-13,
     );
     close(
-        original.diagnostics().response_matrix[0],
+        original.diagnostics().response_matrix[0].value(),
         3.0 * (-1.0_f64).exp() - 1.0,
         6e-16,
     );
@@ -741,8 +741,8 @@ fn two_tank_independent_solution_and_throughput_clock_equivalence() {
 fn complete_bypass_dead_stock_and_shutdown_are_explicit() {
     let mut input = setup(&[None], &["7"]);
     let mut model = input.0.value.clone();
-    model.bypass_fraction = 1.0;
-    model.dead_fraction = 0.25;
+    model.bypass_fraction = Fraction::new(1.0);
+    model.dead_fraction = Fraction::new(0.25);
     input.0 = model_claim(model);
     let mut opening = input.1.value.clone();
     opening.dead = masses("3");
@@ -753,7 +753,7 @@ fn complete_bypass_dead_stock_and_shutdown_are_explicit() {
     assert_eq!(r.fitted_feed_kg[0].value(), 7.0);
     assert_eq!(r.predicted_outlet_kg[0].value(), 7.0);
     assert_eq!(r.closing_inventory_kg[0].value(), 5.0);
-    assert_eq!(r.response_matrix, [1.0]);
+    assert_eq!(r.response_matrix, [Qty::new(1.0)]);
     assert_eq!(r.kernel_steps, 0);
 
     let mut row = input.2[0].value.clone();
@@ -797,7 +797,7 @@ fn weak_transfer_reports_large_uncertainty_instead_of_regularizing() {
     // subtraction of 1-exp(-x) is used in this independent small-x control.
     let x: f64 = 1e-10;
     let h = x / 2.0 - x.powi(2) / 6.0 + x.powi(3) / 24.0;
-    close(r.response_matrix[0], h, 2e-25);
+    close(r.response_matrix[0].value(), h, 2e-25);
     close(r.fitted_feed_kg[0].value(), 0.0000000005 / h, 5e-14);
     let expected = 1.0 / (h * h);
     close(r.posterior_covariance[3].value() / expected, 1.0, 3e-15);
@@ -1008,9 +1008,13 @@ fn redundant_observations_estimate_opening_and_adjust_flows_without_an_initial_p
         panic!("one redundant balance");
     };
     assert_eq!(degrees_of_freedom, 1);
-    close(chi_square, residual * residual / balance_variance, 3e-14);
+    close(
+        chi_square.value(),
+        residual * residual / balance_variance,
+        3e-14,
+    );
     let mut strict = errors.value.clone();
-    strict.global_chi_square_limit = chi_square / 2.0;
+    strict.global_chi_square_limit = ChiSquare::new(chi_square.value() / 2.0);
     let rejected =
         deconvolve_unmeasured_opening(&input.0, &opening, &input.2, &error_claim(strict), || false)
             .unwrap();
@@ -1047,7 +1051,7 @@ fn two_tank_unmeasured_initial_stocks_are_separately_observable() {
         2.0 * a - 3.0 * a * a,
         a - a * a,
     ]) {
-        close(*actual, expected, 2e-15);
+        close(actual.value(), expected, 2e-15);
     }
     assert_eq!(r.opening_coordinate_indices, [4, 5]);
     assert_eq!(r.gross_error, GrossErrorDiagnostic::NoRedundancy);
@@ -1064,7 +1068,7 @@ fn unmeasured_opening_refuses_unobservable_or_negative_initial_inventory() {
         };
         if bypass {
             let mut model = input.0.value.clone();
-            model.bypass_fraction = 1.0;
+            model.bypass_fraction = Fraction::new(1.0);
             input.0 = model_claim(model);
         }
         let (opening, errors) = unmeasured_opening(&input);
@@ -1353,9 +1357,9 @@ fn mixed_opening_redundant_fit_matches_an_independently_eliminated_constraint() 
         panic!("one redundant constraint");
     };
     assert_eq!(degrees_of_freedom, 1);
-    close(chi_square, residual * residual / variance, 3e-14);
+    close(chi_square.value(), residual * residual / variance, 3e-14);
     let mut strict = errors.value.clone();
-    strict.global_chi_square_limit = chi_square / 2.0;
+    strict.global_chi_square_limit = ChiSquare::new(chi_square.value() / 2.0);
     let rejected =
         deconvolve_mixed_opening(&input.0, &opening, &input.2, &error_claim(strict), || false)
             .unwrap();
@@ -1374,7 +1378,7 @@ fn mixed_opening_refuses_unobservable_stocks_and_retains_negative_fit_diagnostic
     assert!(negative.diagnostics().fitted_opening_kg[0].value() < 0.0);
     assert!(negative.admitted_claim().is_err());
     let mut model = input.0.value.clone();
-    model.bypass_fraction = 1.0;
+    model.bypass_fraction = Fraction::new(1.0);
     input.0 = model_claim(model);
     let mut bypass_errors = errors.value.clone();
     bypass_errors.model_source = input.0.claim_id;

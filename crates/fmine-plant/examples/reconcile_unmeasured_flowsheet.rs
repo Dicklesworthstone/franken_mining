@@ -17,7 +17,7 @@ use fmine_plant::{
             },
         },
     },
-    reconciliation::{Kilograms, KilogramsSquared},
+    reconciliation::{ChiSquare, Kilograms, KilogramsSquared},
 };
 use fmine_time::ValidTime;
 use fmine_units::ExactQty;
@@ -178,7 +178,7 @@ fn run() -> Result<()> {
         unmeasured_streams: unmeasured,
         covariance,
         unbiased_gaussian_errors: true,
-        global_chi_square_limit: 9.0,
+        global_chi_square_limit: ChiSquare::new(9.0),
         normalized_adjustment_limit: None,
     };
     let tag = model.canonical_tag();
@@ -209,7 +209,8 @@ fn run() -> Result<()> {
             degrees_of_freedom,
         } => {
             println!(
-                "Gross-error chi-square {chi_square}, degrees of freedom {degrees_of_freedom}"
+                "Gross-error chi-square {}, degrees of freedom {degrees_of_freedom}",
+                chi_square.value()
             );
         }
     }

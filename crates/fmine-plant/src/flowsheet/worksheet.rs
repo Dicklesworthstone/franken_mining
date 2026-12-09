@@ -24,7 +24,7 @@ use crate::flowsheet::{
         },
     },
 };
-use crate::reconciliation::{Kilograms, KilogramsSquared};
+use crate::reconciliation::{ChiSquare, Kilograms, KilogramsSquared, StandardizedAdjustment};
 
 const SCHEMA: &str = "fmine.plant-flowsheet.v1";
 /// Explicit conserved-material basis required by all supported worksheet schemas.
@@ -667,12 +667,13 @@ pub fn parse(
         ));
     }
     let covariance = covariance.into_iter().map(|value| value.ok_or_else(|| bad(1, "every unordered covariance pair is required, including explicit zero cross terms"))).collect::<Result<_, _>>()?;
-    let global_chi_square_limit = finite(get(&top, "global_chi_square_limit")?)?;
+    let global_chi_square_limit = ChiSquare::new(finite(get(&top, "global_chi_square_limit")?)?);
     let normalized_adjustment_limit = top
         .get("normalized_adjustment_limit")
         .copied()
         .map(finite)
-        .transpose()?;
+        .transpose()?
+        .map(StandardizedAdjustment::new);
     let basis = get(&top, "error_model_basis")?;
     let locator = format!(
         "error_model_basis line {}; all explicit covariance pairs, channel tolerances and rejection limits",

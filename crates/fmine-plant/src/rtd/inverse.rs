@@ -9,11 +9,17 @@
 
 use super::*;
 use crate::flowsheet::reconciliation::unmeasured::GrossErrorDiagnostic;
-use crate::reconciliation::{KilogramsSquared, nominal_with_precision_budget};
+use crate::reconciliation::{
+    ChiSquare, KilogramsSquared, StandardizedAdjustment, nominal_with_precision_budget,
+};
 use fmine_numerics::reconciliation::{
     partial::{PartialReconciliation, reconcile_with_unmeasured},
     reconcile_linear,
 };
+
+/// Marker for dimensionless linear RTD outlet-response matrix entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResponseWeight;
 
 pub mod worksheet;
 
@@ -247,8 +253,8 @@ pub struct InverseErrorModel {
     pub fixed_transport: bool,
     pub opening_treatment: OpeningTreatment,
     pub unbiased_gaussian_errors: bool,
-    pub global_chi_square_limit: f64,
-    pub normalized_adjustment_limit: Option<f64>,
+    pub global_chi_square_limit: ChiSquare,
+    pub normalized_adjustment_limit: Option<StandardizedAdjustment>,
     pub closure_tolerance_kg: Kilograms,
 }
 impl InverseErrorModel {
@@ -277,8 +283,11 @@ impl InverseErrorModel {
         enc.put_str(&self.error_model_basis);
         enc.put_u8(u8::from(self.fixed_transport));
         enc.put_u8(u8::from(self.unbiased_gaussian_errors));
-        enc.put_u64(self.global_chi_square_limit.to_bits());
-        put_optional(&mut enc, self.normalized_adjustment_limit);
+        enc.put_u64(self.global_chi_square_limit.value().to_bits());
+        put_optional(
+            &mut enc,
+            self.normalized_adjustment_limit.map(|v| v.value()),
+        );
         enc.put_u64(self.closure_tolerance_kg.value().to_bits());
         blake3_hash(&enc.finish()).to_hex()
     }
@@ -301,16 +310,16 @@ pub struct InverseReconciliation {
     /// Full row-major covariance in `estimates_kg` order; correlated, not diagonal.
     pub posterior_covariance: Vec<KilogramsSquared>,
     pub measured_adjustment_covariance: Vec<KilogramsSquared>,
-    pub normalized_adjustments: Vec<Option<f64>>,
+    pub normalized_adjustments: Vec<Option<StandardizedAdjustment>>,
     pub feed_coordinate_indices: Vec<usize>,
     pub outlet_coordinate_indices: Vec<usize>,
     /// Empty for fixed stocks; otherwise one measured or inferred coordinate per tank.
     pub opening_coordinate_indices: Vec<usize>,
     pub fitted_opening_kg: Vec<Kilograms>,
     /// Causal N-by-N outlet response to integrated interval feed masses.
-    pub response_matrix: Vec<f64>,
+    pub response_matrix: Vec<Qty<ResponseWeight>>,
     /// N-by-tanks response to unit active opening stocks, empty in fixed mode.
-    pub opening_response_matrix: Vec<f64>,
+    pub opening_response_matrix: Vec<Qty<ResponseWeight>>,
     /// Fitted initial-stock contribution, independently propagated through the train.
     pub opening_outlet_kg: Vec<Kilograms>,
     pub fitted_feed_kg: Vec<Kilograms>,
@@ -631,7 +640,7 @@ fn response(
         }
     };
     let all_dead = convert(dead_stock, model, count + model.tanks + 1)?;
-    if model.dead_fraction == 0.0 && all_dead.iter().any(|value| *value != 0.0) {
+    if model.dead_fraction.value() == 0.0 && all_dead.iter().any(|value| *value != 0.0) {
         return Err(fail(
             RefusalCode::OutsidePhysicalDomain109,
             "nonzero dead stock requires nonzero dead volume",
@@ -639,7 +648,7 @@ fn response(
     }
     let dead = selected(dead_stock)?;
     let tank_volume = quotient(
-        product(1.0 - model.dead_fraction, model.volume_m3.value())?,
+        product(1.0 - model.dead_fraction.value(), model.volume_m3.value())?,
         model.tanks as f64,
     )?;
     let mut transitions = Vec::with_capacity(count);
@@ -686,7 +695,10 @@ fn response(
                 "inverse interval-average flow is outside the declared domain",
             ));
         }
-        let x = quotient(product(1.0 - model.bypass_fraction, volume)?, tank_volume)?;
+        let x = quotient(
+            product(1.0 - model.bypass_fraction.value(), volume)?,
+            tank_volume,
+        )?;
         let step_count = if x == 0.0 {
             0.0
         } else {
@@ -756,7 +768,7 @@ fn response(
         if let Some(weights) = &transition.weights {
             let mut input = vec![0.0; count + opening_columns];
             input[t + opening_columns] =
-                quotient(1.0 - model.bypass_fraction, transition.count as f64)?;
+                quotient(1.0 - model.bypass_fraction.value(), transition.count as f64)?;
             for _ in 0..transition.count {
                 poll(cancelled)?;
                 for (acc, value) in
@@ -771,7 +783,7 @@ fn response(
         // With zero throughput the integrated feed is physically zero, including
         // a complete-bypass model. Its missing feed is therefore unobservable.
         if intervals[t].value.slurry_volume_m3.value() > 0.0 {
-            outlet[t + opening_columns].add(model.bypass_fraction)?;
+            outlet[t + opening_columns].add(model.bypass_fraction.value())?;
         }
         if treatment == OpeningTreatment::Fixed {
             initial_outlet.push(outlet[0].finish()?);
@@ -829,10 +841,10 @@ fn replay(
     for (transition, &incoming) in response.transitions.iter().zip(feed) {
         poll(cancelled)?;
         let mut discharged = Sum::default();
-        discharged.add(product(model.bypass_fraction, incoming)?)?;
+        discharged.add(product(model.bypass_fraction.value(), incoming)?)?;
         if let Some(weights) = &transition.weights {
             let part = quotient(
-                product(1.0 - model.bypass_fraction, incoming)?,
+                product(1.0 - model.bypass_fraction.value(), incoming)?,
                 transition.count as f64,
             )?;
             for _ in 0..transition.count {
@@ -1018,10 +1030,10 @@ fn deconvolve_inner(
         || e.error_model_basis.len() > 4096
         || !e.fixed_transport
         || !e.unbiased_gaussian_errors
-        || !e.global_chi_square_limit.is_finite()
-        || e.global_chi_square_limit <= 0.0
+        || !e.global_chi_square_limit.value().is_finite()
+        || e.global_chi_square_limit.value() <= 0.0
         || e.normalized_adjustment_limit
-            .is_some_and(|v| !v.is_finite() || v <= 0.0)
+            .is_some_and(|v| !v.value().is_finite() || v.value() <= 0.0)
         || !e.closure_tolerance_kg.value().is_finite()
         || e.closure_tolerance_kg.value() < 0.0
     {
@@ -1233,7 +1245,7 @@ fn deconvolve_inner(
             RefusalCode::Conservation101,
             "inverse forward replay or conservation exceeds the declared kg allowance",
         ))
-    } else if fit.degrees_of_freedom > 0 && fit.chi_square > e.global_chi_square_limit {
+    } else if fit.degrees_of_freedom > 0 && fit.chi_square > e.global_chi_square_limit.value() {
         Some(fail(
             RefusalCode::Conservation101,
             "inverse joint gross-error statistic exceeds the declared limit; every observation is retained",
@@ -1243,7 +1255,7 @@ fn deconvolve_inner(
             fit.normalized_adjustments
                 .iter()
                 .flatten()
-                .any(|v| v.abs() > limit)
+                .any(|v| v.abs() > limit.value())
         })
     {
         Some(fail(
@@ -1257,7 +1269,7 @@ fn deconvolve_inner(
         GrossErrorDiagnostic::NoRedundancy
     } else {
         GrossErrorDiagnostic::Available {
-            chi_square: fit.chi_square,
+            chi_square: ChiSquare::new(fit.chi_square),
             degrees_of_freedom: fit.degrees_of_freedom,
         }
     };
@@ -1280,13 +1292,17 @@ fn deconvolve_inner(
             .into_iter()
             .map(KilogramsSquared::new)
             .collect(),
-        normalized_adjustments: fit.normalized_adjustments,
+        normalized_adjustments: fit
+            .normalized_adjustments
+            .into_iter()
+            .map(|v| v.map(StandardizedAdjustment::new))
+            .collect(),
         feed_coordinate_indices: feed_indices,
         outlet_coordinate_indices: outlet_indices,
         opening_coordinate_indices: opening_indices,
         fitted_opening_kg: masses(fitted_opening),
-        response_matrix: response.matrix,
-        opening_response_matrix: response.opening_matrix,
+        response_matrix: response.matrix.into_iter().map(Qty::new).collect(),
+        opening_response_matrix: response.opening_matrix.into_iter().map(Qty::new).collect(),
         opening_outlet_kg: masses(opening_outlet),
         fitted_feed_kg: masses(feed),
         fitted_outlet_kg: masses(out),
@@ -1339,7 +1355,7 @@ fn deconvolve_inner(
         }
         enc.put_u64(diagnostics.opening_response_matrix.len() as u64);
         for value in &diagnostics.opening_response_matrix {
-            enc.put_u64(value.to_bits());
+            enc.put_u64(value.value().to_bits());
         }
     }
     enc.put_u8(u8::from(rejection.is_some()));
@@ -1403,7 +1419,7 @@ fn put_diagnostics(enc: &mut Encoder, value: &InverseReconciliation) {
     }
     enc.put_u64(value.normalized_adjustments.len() as u64);
     for &v in &value.normalized_adjustments {
-        put_optional(enc, v);
+        put_optional(enc, v.map(|q| q.value()));
     }
     for indices in [
         &value.feed_coordinate_indices,
@@ -1416,7 +1432,7 @@ fn put_diagnostics(enc: &mut Encoder, value: &InverseReconciliation) {
     }
     enc.put_u64(value.response_matrix.len() as u64);
     for v in &value.response_matrix {
-        enc.put_u64(v.to_bits());
+        enc.put_u64(v.value().to_bits());
     }
     enc.put_u64(value.whole_window_residual_kg.value().to_bits());
     enc.put_u64(value.kernel_steps as u64);
@@ -1427,7 +1443,7 @@ fn put_diagnostics(enc: &mut Encoder, value: &InverseReconciliation) {
             degrees_of_freedom,
         } => {
             enc.put_u8(1);
-            enc.put_u64(chi_square.to_bits());
+            enc.put_u64(chi_square.value().to_bits());
             enc.put_u64(degrees_of_freedom as u64);
         }
     }

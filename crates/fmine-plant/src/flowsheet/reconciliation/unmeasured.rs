@@ -19,7 +19,8 @@ use crate::flowsheet::{
 use crate::{
     inventory,
     reconciliation::{
-        Kilograms, KilogramsSquared, Metadata, nominal_with_precision_budget, represented_rational,
+        ChiSquare, Kilograms, KilogramsSquared, Metadata, StandardizedAdjustment,
+        nominal_with_precision_budget, represented_rational,
     },
 };
 use fmine_claim::{AdditivityClass, Claim, ClaimId};
@@ -53,8 +54,8 @@ pub struct UnmeasuredFlowModel {
     /// Full covariance ONLY of the genuine observed coordinates, in kg².
     pub covariance: Vec<KilogramsSquared>,
     pub unbiased_gaussian_errors: bool,
-    pub global_chi_square_limit: f64,
-    pub normalized_adjustment_limit: Option<f64>,
+    pub global_chi_square_limit: ChiSquare,
+    pub normalized_adjustment_limit: Option<StandardizedAdjustment>,
     pub closure_tolerances_kg: BTreeMap<MaterialChannel, Kilograms>,
 }
 impl UnmeasuredFlowModel {
@@ -77,8 +78,11 @@ impl UnmeasuredFlowModel {
             enc.put_u64(value.value().to_bits());
         }
         enc.put_u8(u8::from(self.unbiased_gaussian_errors));
-        enc.put_u64(self.global_chi_square_limit.to_bits());
-        put_optional(&mut enc, self.normalized_adjustment_limit);
+        enc.put_u64(self.global_chi_square_limit.value().to_bits());
+        put_optional(
+            &mut enc,
+            self.normalized_adjustment_limit.map(|v| v.value()),
+        );
         enc.put_u64(self.closure_tolerances_kg.len() as u64);
         for (channel, tolerance) in &self.closure_tolerances_kg {
             put_channel(&mut enc, channel);
@@ -93,7 +97,7 @@ impl UnmeasuredFlowModel {
 #[derive(Debug, Clone, PartialEq)]
 pub enum GrossErrorDiagnostic {
     Available {
-        chi_square: f64,
+        chi_square: ChiSquare,
         degrees_of_freedom: usize,
     },
     NoRedundancy,
@@ -135,7 +139,7 @@ pub struct InferredFlowsheet<K = UnmeasuredFlowKey> {
     pub measured_adjustments_kg: Vec<Kilograms>,
     pub posterior_covariance: Vec<KilogramsSquared>,
     pub measured_adjustment_covariance: Vec<KilogramsSquared>,
-    pub normalized_adjustments: Vec<Option<f64>>,
+    pub normalized_adjustments: Vec<Option<StandardizedAdjustment>>,
     pub conservation: Vec<UnitConservation>,
     pub boundary: InferredBoundary,
     pub gross_error: GrossErrorDiagnostic,
@@ -506,8 +510,8 @@ pub fn reconcile_unmeasured_flowsheet(
             observations: &model.observations,
             covariance: &model.covariance,
             unbiased_gaussian_errors: model.unbiased_gaussian_errors,
-            global_chi_square_limit: model.global_chi_square_limit,
-            normalized_adjustment_limit: model.normalized_adjustment_limit,
+            global_chi_square_limit: model.global_chi_square_limit.value(),
+            normalized_adjustment_limit: model.normalized_adjustment_limit.map(|v| v.value()),
             closure_tolerances_kg: &model.closure_tolerances_kg,
         },
         &unknown,
@@ -699,7 +703,7 @@ fn reconcile_selected<M: Clone, K>(
             ));
         }
         GrossErrorDiagnostic::Available {
-            chi_square: result.chi_square,
+            chi_square: ChiSquare::new(result.chi_square),
             degrees_of_freedom: result.degrees_of_freedom,
         }
     };
@@ -758,7 +762,11 @@ fn reconcile_selected<M: Clone, K>(
             .into_iter()
             .map(KilogramsSquared::new)
             .collect(),
-        normalized_adjustments: result.normalized_adjustments,
+        normalized_adjustments: result
+            .normalized_adjustments
+            .into_iter()
+            .map(|v| v.map(StandardizedAdjustment::new))
+            .collect(),
         conservation,
         boundary,
         gross_error,
@@ -817,7 +825,7 @@ fn put_diagnostics<K>(
         }
     }
     for value in &d.normalized_adjustments {
-        put_optional(enc, *value);
+        put_optional(enc, value.map(|v| v.value()));
     }
     for row in &d.conservation {
         enc.put_str(row.unit.as_str());
@@ -848,7 +856,7 @@ fn put_diagnostics<K>(
             degrees_of_freedom,
         } => {
             enc.put_u8(1);
-            enc.put_u64(chi_square.to_bits());
+            enc.put_u64(chi_square.value().to_bits());
             enc.put_u64(degrees_of_freedom as u64);
         }
     }

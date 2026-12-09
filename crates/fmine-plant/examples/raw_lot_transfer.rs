@@ -8,10 +8,10 @@ use fmine_evidence::{EpistemicStatus, EvidenceClass, KnowledgeState, Refusal, Re
 use fmine_plant::{
     flowsheet::{ElementKey, FlowsheetScope, StreamId},
     raw_measurements::{
-        ERROR_MODEL_METRIC, INPUT_METRIC, RawTransferErrorModel, RawTransferInput,
+        Correlation, ERROR_MODEL_METRIC, INPUT_METRIC, RawTransferErrorModel, RawTransferInput,
         RawTransferValue, StandardUncertainty, observation_order, project_transfer,
     },
-    reconciliation::Kilograms,
+    reconciliation::{Fraction, Kilograms},
 };
 use fmine_time::ValidTime;
 use fmine_units::ExactQty;
@@ -113,14 +113,14 @@ fn main() -> Result<(), Refusal> {
             source(INPUT_METRIC, input, &tag, additivity, support)
         })
         .collect();
-    let mut correlation = vec![0.0; 36];
+    let mut correlation = vec![Correlation::new(0.0); 36];
     for i in 0..6 {
-        correlation[6 * i + i] = 1.0;
+        correlation[6 * i + i] = Correlation::new(1.0);
     }
     // Explicit 0.5 correlation between lot weights; every other off-diagonal
     // is explicitly zero in this constructed model, not inferred by the API.
-    correlation[3] = 0.5;
-    correlation[18] = 0.5;
+    correlation[3] = Correlation::new(0.5);
+    correlation[18] = Correlation::new(0.5);
     let value = RawTransferErrorModel {
         scope,
         stream,
@@ -128,11 +128,11 @@ fn main() -> Result<(), Refusal> {
         observation_ids: observation_order(&inputs)?,
         standard_uncertainties: vec![
             StandardUncertainty::MassKg(Kilograms::new(1.0)),
-            StandardUncertainty::Fraction(0.01),
-            StandardUncertainty::Fraction(0.001),
+            StandardUncertainty::Fraction(Fraction::new(0.01)),
+            StandardUncertainty::Fraction(Fraction::new(0.001)),
             StandardUncertainty::MassKg(Kilograms::new(1.0)),
-            StandardUncertainty::Fraction(0.01),
-            StandardUncertainty::Fraction(0.001),
+            StandardUncertainty::Fraction(Fraction::new(0.01)),
+            StandardUncertainty::Fraction(Fraction::new(0.001)),
         ],
         correlation,
         first_order_approximation_accepted: true,

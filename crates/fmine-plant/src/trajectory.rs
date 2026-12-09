@@ -19,7 +19,10 @@ use fmine_units::ExactQty;
 use crate::{
     flowsheet::reconciliation::unmeasured::GrossErrorDiagnostic,
     inventory::{self, BalanceScope},
-    reconciliation::{Kilograms, KilogramsSquared, Metadata, nominal_with_precision_budget},
+    reconciliation::{
+        ChiSquare, Kilograms, KilogramsSquared, Metadata, StandardizedAdjustment,
+        nominal_with_precision_budget,
+    },
 };
 
 mod render;
@@ -202,8 +205,8 @@ pub struct TrajectoryErrorModel {
     pub covariance: Vec<KilogramsSquared>,
     pub error_model_basis: String,
     pub unbiased_gaussian_errors: bool,
-    pub global_chi_square_limit: f64,
-    pub normalized_adjustment_limit: Option<f64>,
+    pub global_chi_square_limit: ChiSquare,
+    pub normalized_adjustment_limit: Option<StandardizedAdjustment>,
     pub closure_tolerance_kg: Kilograms,
 }
 impl TrajectoryErrorModel {
@@ -222,8 +225,11 @@ impl TrajectoryErrorModel {
             enc.put_u64(value.value().to_bits());
         }
         enc.put_u8(u8::from(self.unbiased_gaussian_errors));
-        enc.put_u64(self.global_chi_square_limit.to_bits());
-        put_optional(&mut enc, self.normalized_adjustment_limit);
+        enc.put_u64(self.global_chi_square_limit.value().to_bits());
+        put_optional(
+            &mut enc,
+            self.normalized_adjustment_limit.map(|v| v.value()),
+        );
         enc.put_u64(self.closure_tolerance_kg.value().to_bits());
         blake3_hash(&enc.finish()).to_hex()
     }
@@ -254,7 +260,7 @@ pub struct InventoryTrajectory {
     /// Full row-major joint covariance in the same measured-then-latent order.
     pub posterior_covariance: Vec<KilogramsSquared>,
     pub measured_adjustment_covariance: Vec<KilogramsSquared>,
-    pub normalized_adjustments: Vec<Option<f64>>,
+    pub normalized_adjustments: Vec<Option<StandardizedAdjustment>>,
     pub conservation: Vec<PeriodConservation>,
     pub gross_error: GrossErrorDiagnostic,
 }
@@ -619,11 +625,11 @@ pub fn reconcile_trajectory(
     }
     if !named(&model.error_model_basis)
         || !model.unbiased_gaussian_errors
-        || !model.global_chi_square_limit.is_finite()
-        || model.global_chi_square_limit <= 0.0
+        || !model.global_chi_square_limit.value().is_finite()
+        || model.global_chi_square_limit.value() <= 0.0
         || model
             .normalized_adjustment_limit
-            .is_some_and(|v| !v.is_finite() || v <= 0.0)
+            .is_some_and(|v| !v.value().is_finite() || v.value() <= 0.0)
         || !model.closure_tolerance_kg.value().is_finite()
         || model.closure_tolerance_kg.value() < 0.0
     {
@@ -747,7 +753,7 @@ pub fn reconcile_trajectory(
             RefusalCode::Conservation101,
             "a period fails its declared conservation allowance",
         ))
-    } else if fit.degrees_of_freedom > 0 && fit.chi_square > model.global_chi_square_limit {
+    } else if fit.degrees_of_freedom > 0 && fit.chi_square > model.global_chi_square_limit.value() {
         Some(fail(
             RefusalCode::Conservation101,
             "joint gross-error statistic exceeds the declared limit; every observation is retained",
@@ -757,7 +763,7 @@ pub fn reconcile_trajectory(
             fit.normalized_adjustments
                 .iter()
                 .flatten()
-                .any(|v| v.abs() > limit)
+                .any(|v| v.abs() > limit.value())
         })
     {
         Some(fail(
@@ -771,7 +777,7 @@ pub fn reconcile_trajectory(
         GrossErrorDiagnostic::NoRedundancy
     } else {
         GrossErrorDiagnostic::Available {
-            chi_square: fit.chi_square,
+            chi_square: ChiSquare::new(fit.chi_square),
             degrees_of_freedom: fit.degrees_of_freedom,
         }
     };
@@ -810,7 +816,11 @@ pub fn reconcile_trajectory(
             .into_iter()
             .map(KilogramsSquared::new)
             .collect(),
-        normalized_adjustments: fit.normalized_adjustments,
+        normalized_adjustments: fit
+            .normalized_adjustments
+            .into_iter()
+            .map(|v| v.map(StandardizedAdjustment::new))
+            .collect(),
         conservation,
         gross_error,
     };
@@ -876,7 +886,7 @@ fn put_diagnostics(enc: &mut Encoder, value: &InventoryTrajectory) {
         }
     }
     for value in &value.normalized_adjustments {
-        put_optional(enc, *value);
+        put_optional(enc, value.map(|v| v.value()));
     }
     for row in &value.conservation {
         put_time(enc, row.interval);
@@ -891,7 +901,7 @@ fn put_diagnostics(enc: &mut Encoder, value: &InventoryTrajectory) {
             degrees_of_freedom,
         } => {
             enc.put_u8(1);
-            enc.put_u64(chi_square.to_bits());
+            enc.put_u64(chi_square.value().to_bits());
             enc.put_u64(degrees_of_freedom as u64);
         }
     }

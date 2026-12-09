@@ -36,8 +36,8 @@ fn fitted_dry_stream(id: &str, direction: &str, dry_kg: f64) -> ReconciledStream
         water_kg: Kilograms::new(0.0),
         elemental_kg: Kilograms::new(0.0),
         predicted_wet_kg: Kilograms::new(dry_kg),
-        derived_water_fraction: 0.0,
-        derived_dry_element_fraction: 0.0,
+        derived_water_fraction: Fraction::new(0.0),
+        derived_dry_element_fraction: Fraction::new(0.0),
     }
 }
 
@@ -109,23 +109,25 @@ fn nonlinear_raw_likelihood_recovers_independent_extensive_known_answer() {
         near(actual.water_kg.value(), expected[1], 1e-7);
         near(actual.elemental_kg.value(), expected[2], 1e-7);
         near(
-            actual.derived_dry_element_fraction,
+            actual.derived_dry_element_fraction.value(),
             actual.elemental_kg.value() / actual.dry_kg.value(),
             1e-15,
         );
     }
-    near(summary.standardized_misfit, 0.818625, 1e-9);
+    near(summary.standardized_misfit.value(), 0.818625, 1e-9);
     for (actual, expected) in summary
         .standardized_measurement_residuals
         .iter()
         .zip([-0.08, 0.1, -0.8, 0.04, -0.025, 0.4])
     {
-        near(*actual, expected, 1e-7);
+        near(actual.value(), expected, 1e-7);
     }
     assert!(summary.residuals_kg.iter().all(|v| v.value().abs() <= 1e-8));
     assert!(summary.raw_residuals_exact_kg.iter().any(|v| *v != ZERO));
     assert!(summary.iterations > 1);
-    assert!(summary.relative_stationarity <= 1e-9 && summary.standardized_step <= 1e-9);
+    assert!(
+        summary.relative_stationarity.value() <= 1e-9 && summary.standardized_step.value() <= 1e-9
+    );
     // Along conservation, both streams have the same D/W/E perturbation.
     // The independent information matrix is
     // [357/160, 6/5, -15/32; 6/5, 26/5, 0; -15/32, 0, 125/16].
@@ -207,7 +209,7 @@ fn trace_element_rescaling_does_not_hide_unresolved_metal_steps() {
     near(summary.streams[0].dry_kg.value(), 80.0, 1e-7);
     near(summary.streams[0].elemental_kg.value(), 8e-6, 1e-13);
     near(summary.streams[1].elemental_kg.value(), 2e-6, 1e-13);
-    near(summary.standardized_misfit, 0.818625, 1e-9);
+    near(summary.standardized_misfit.value(), 0.818625, 1e-9);
 }
 
 #[test]
@@ -218,7 +220,7 @@ fn full_raw_correlation_changes_fit_and_is_never_replaced_by_independence() {
     );
     let result = run(&text);
     let summary = admitted(&result);
-    assert!((summary.standardized_misfit - 0.818625).abs() > 1e-5);
+    assert!((summary.standardized_misfit.value() - 0.818625).abs() > 1e-5);
     assert!(summary.residuals_kg.iter().all(|v| v.value().abs() <= 1e-8));
     near(result.parsed.correlation[3], 0.5, 0.0);
 }
@@ -232,7 +234,7 @@ fn rejection_retains_originals_and_diagnostics_without_an_admitted_claim() {
     let result = run(&text);
     assert_eq!(result.refusal().unwrap().code, "FMINE-REF-101");
     near(
-        result.diagnostics().unwrap().standardized_misfit,
+        result.diagnostics().unwrap().standardized_misfit.value(),
         0.818625,
         1e-9,
     );
@@ -274,7 +276,9 @@ fn measurement_screen_retains_every_exceeded_coordinate_and_the_unchanged_fit() 
         assert!(result.to_markdown().contains(coordinate));
     }
 
-    let exact_limit = admitted(&reference).standardized_measurement_residuals[2].abs();
+    let exact_limit = admitted(&reference).standardized_measurement_residuals[2]
+        .value()
+        .abs();
     let result = run(&with_measurement_limit(&exact_limit.to_string()));
     assert_eq!(admitted(&result), admitted(&reference));
     assert_ne!(result.digest(), reference.digest());

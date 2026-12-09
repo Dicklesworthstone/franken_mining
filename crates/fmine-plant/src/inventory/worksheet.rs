@@ -14,8 +14,8 @@ use fmine_units::ExactQty;
 use crate::{
     inventory::{self, BalanceScope, BalanceValue, MetalBalanceInput},
     reconciliation::{
-        self, InventoryErrorModel, InventoryReconciliation, InventoryReconciliationOutcome,
-        Kilograms, KilogramsSquared,
+        self, ChiSquare, InventoryErrorModel, InventoryReconciliation,
+        InventoryReconciliationOutcome, Kilograms, KilogramsSquared, StandardizedAdjustment,
     },
 };
 
@@ -368,12 +368,13 @@ fn parse_worksheet(text: &str, source: &SourceAnchor, mode: Mode) -> Result<Work
             observation_ids: core::array::from_fn(|i| inputs[i + 1].claim_id),
             covariance: matrix,
             unbiased_gaussian_errors: true,
-            global_chi_square_limit: finite(get(&top, "global_chi_square_limit")?)?,
+            global_chi_square_limit: ChiSquare::new(finite(get(&top, "global_chi_square_limit")?)?),
             normalized_adjustment_limit: top
                 .get("normalized_adjustment_limit")
                 .copied()
                 .map(finite)
-                .transpose()?,
+                .transpose()?
+                .map(StandardizedAdjustment::new),
             closure_tolerance_kg: Kilograms::new(finite(get(&top, "closure_tolerance_kg")?)?),
         };
         let tag = model.canonical_tag();
@@ -493,7 +494,7 @@ fn diagnostics(value: &InventoryReconciliation) -> String {
     let normalized = value
         .normalized_adjustments
         .iter()
-        .map(|v| v.map_or_else(|| "null".into(), number))
+        .map(|v| v.map_or_else(|| "null".into(), |q| number(q.value())))
         .collect::<Vec<_>>()
         .join(",");
     format!(
@@ -511,7 +512,7 @@ fn diagnostics(value: &InventoryReconciliation) -> String {
         exact(value.raw_residual_exact_kg),
         number(value.raw_residual_kg.value()),
         number(value.reconciled_residual_kg.value()),
-        number(value.chi_square),
+        number(value.chi_square.value()),
         value.degrees_of_freedom
     )
 }
@@ -572,7 +573,7 @@ pub fn evaluate(text: &str, source: &SourceAnchor, mode: Mode) -> Result<Workshe
     let model_json = worksheet.model.as_ref().map_or_else(|| "null".into(), |model| format!(
         "{{\"claim\":{},\"basis\":{},\"covariance_kg2\":{},\"unbiased_gaussian_errors\":true,\"global_chi_square_limit\":{},\"normalized_adjustment_limit\":{},\"closure_tolerance_kg\":{}}}",
         claim_json(model), quoted(worksheet.model_basis.as_deref().unwrap_or("")), numbers(model.value.covariance.map(|v| v.value())),
-        number(model.value.global_chi_square_limit), model.value.normalized_adjustment_limit.map_or_else(|| "null".into(), number), number(model.value.closure_tolerance_kg.value())));
+        number(model.value.global_chi_square_limit.value()), model.value.normalized_adjustment_limit.map_or_else(|| "null".into(), |q| number(q.value())), number(model.value.closure_tolerance_kg.value())));
     let (refusal, admitted, digest, result) = match mode {
         Mode::Balance => match inventory::account_interval(&worksheet.inputs) {
             Ok(receipt) => {

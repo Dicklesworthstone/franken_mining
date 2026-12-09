@@ -18,14 +18,24 @@ use fmine_evidence::{Refusal, RefusalCode};
 use fmine_numerics::reconciliation::nonlinear::{NonlinearProblem, reconcile_nonlinear};
 use fmine_registry::toml_subset::parse_subset;
 use fmine_time::ValidTime;
-use fmine_units::ExactQty;
+use fmine_units::{ExactQty, Qty};
 
 use super::worksheet::markdown_text;
 use crate::inventory::{
     BalanceScope, put_source_envelope,
     worksheet::{bad, declared, exact, fields, get, integer, quantity, quoted},
 };
-use crate::reconciliation::{Kilograms, KilogramsSquared, Metadata, represented_rational};
+use crate::reconciliation::{
+    Fraction, Kilograms, KilogramsSquared, Metadata, StandardizedAdjustment, represented_rational,
+};
+
+/// Marker for dimensionless standardized nonlinear reconciliation objective (misfit).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StandardizedMisfit;
+
+/// Marker for dimensionless solver convergence residual (stationarity or relative step).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConvergenceResidual;
 
 pub const MAX_BYTES: u64 = 1024 * 1024;
 pub const SCHEMA: &str = "fmine.plant-raw-balance.v1";
@@ -79,8 +89,8 @@ pub struct ReconciledStream {
     pub water_kg: Kilograms,
     pub elemental_kg: Kilograms,
     pub predicted_wet_kg: Kilograms,
-    pub derived_water_fraction: f64,
-    pub derived_dry_element_fraction: f64,
+    pub derived_water_fraction: Fraction,
+    pub derived_dry_element_fraction: Fraction,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -95,10 +105,10 @@ pub struct RawBalanceSummary {
     pub residuals_kg: [Kilograms; 3],
     /// Canonical stream order, each [dry matter, H2O, element]; all entries kg².
     pub local_extensive_covariance: Vec<KilogramsSquared>,
-    pub standardized_measurement_residuals: Vec<f64>,
-    pub standardized_misfit: f64,
-    pub relative_stationarity: f64,
-    pub standardized_step: f64,
+    pub standardized_measurement_residuals: Vec<StandardizedAdjustment>,
+    pub standardized_misfit: Qty<StandardizedMisfit>,
+    pub relative_stationarity: Qty<ConvergenceResidual>,
+    pub standardized_step: Qty<ConvergenceResidual>,
     pub iterations: usize,
     pub backtracks: usize,
 }
@@ -126,7 +136,7 @@ impl MeasurementScreen {
             .streams
             .iter()
             .flat_map(|stream| CHANNELS.map(|channel| (&stream.id, channel)))
-            .zip(residuals.iter().copied())
+            .zip(residuals.iter().map(|r| r.value()))
             .filter(|(_, residual)| residual.abs() > limit)
             .map(|((stream, channel), residual)| (format!("{stream}/{channel}"), residual))
             .collect();
@@ -255,12 +265,14 @@ impl WorksheetResult {
                     row.dry_kg.value(),
                     row.water_kg.value(),
                     row.elemental_kg.value(),
-                    row.derived_dry_element_fraction
+                    row.derived_dry_element_fraction.value()
                 ));
             }
             out.push_str(&format!(
                 "\nStandardized misfit: {}. Iterations: {}. KKT residual: {}.\n\n",
-                s.standardized_misfit, s.iterations, s.relative_stationarity
+                s.standardized_misfit.value(),
+                s.iterations,
+                s.relative_stationarity.value()
             ));
         }
         if let Some(screen) = &self.measurement_screen {
@@ -759,8 +771,8 @@ fn solve(input: &Parsed) -> Result<RawBalanceSummary> {
             water_kg: Kilograms::new(w),
             elemental_kg: Kilograms::new(e),
             predicted_wet_kg: Kilograms::new(d + w),
-            derived_water_fraction: w / (d + w),
-            derived_dry_element_fraction: e / d,
+            derived_water_fraction: Fraction::new(w / (d + w)),
+            derived_dry_element_fraction: Fraction::new(e / d),
         });
     }
     let residuals = audit_reported_balance(
@@ -790,10 +802,14 @@ fn solve(input: &Parsed) -> Result<RawBalanceSummary> {
         raw_residuals_exact_kg: raw_residuals,
         residuals_kg: residuals,
         local_extensive_covariance: covariance,
-        standardized_measurement_residuals: fit.standardized_measurement_residuals,
-        standardized_misfit: fit.objective,
-        relative_stationarity: fit.relative_stationarity,
-        standardized_step: fit.relative_step,
+        standardized_measurement_residuals: fit
+            .standardized_measurement_residuals
+            .into_iter()
+            .map(StandardizedAdjustment::new)
+            .collect(),
+        standardized_misfit: Qty::new(fit.objective),
+        relative_stationarity: Qty::new(fit.relative_stationarity),
+        standardized_step: Qty::new(fit.relative_step),
         iterations: fit.iterations,
         backtracks: fit.backtracks,
     })
@@ -828,12 +844,13 @@ pub fn evaluate(text: &str, source: &SourceAnchor) -> Result<WorksheetResult> {
             let screen = parsed
                 .measurement_limit
                 .map(|limit| MeasurementScreen::evaluate(limit, &result));
-            let refusal = (result.standardized_misfit > parsed.limit).then(|| {
+            let refusal = (result.standardized_misfit.value() > parsed.limit).then(|| {
                 Refusal::new(
                     RefusalCode::Conservation101,
                     format!(
                         "raw-measurement misfit {} exceeds declared limit {}",
-                        result.standardized_misfit, parsed.limit
+                        result.standardized_misfit.value(),
+                        parsed.limit
                     ),
                 )
             }).or_else(|| {
@@ -910,8 +927,8 @@ fn summary_json(s: &RawBalanceSummary) -> String {
         format!(
             "{{\"id\":{},\"direction\":{},\"dry_kg\":{},\"water_kg\":{},\"elemental_kg\":{},\"predicted_wet_kg\":{},\"derived_water_fraction\":{},\"derived_dry_element_fraction\":{}}}",
             quoted(&r.id), quoted(&r.direction), r.dry_kg.value(), r.water_kg.value(),
-            r.elemental_kg.value(), r.predicted_wet_kg.value(), r.derived_water_fraction,
-            r.derived_dry_element_fraction
+            r.elemental_kg.value(), r.predicted_wet_kg.value(), r.derived_water_fraction.value(),
+            r.derived_dry_element_fraction.value()
         )
     }).collect::<Vec<_>>().join(",");
     let scope = format!(
@@ -937,10 +954,15 @@ fn summary_json(s: &RawBalanceSummary) -> String {
                 .map(|q| q.value())
                 .collect::<Vec<_>>()
         ),
-        numbers(&s.standardized_measurement_residuals),
-        s.standardized_misfit,
-        s.relative_stationarity,
-        s.standardized_step,
+        numbers(
+            &s.standardized_measurement_residuals
+                .iter()
+                .map(|q| q.value())
+                .collect::<Vec<_>>()
+        ),
+        s.standardized_misfit.value(),
+        s.relative_stationarity.value(),
+        s.standardized_step.value(),
         s.iterations,
         s.backtracks
     )

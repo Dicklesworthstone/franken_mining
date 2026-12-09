@@ -13,13 +13,20 @@ use crate::flowsheet::{
     ElementKey, FlowsheetInput, FlowsheetScope, FlowsheetValue, MaterialAmounts, StreamId,
 };
 use crate::inventory::{admit_source_at_support, put_source_envelope};
-use crate::reconciliation::{Kilograms, KilogramsSquared, Metadata};
+use crate::reconciliation::{Fraction, Kilograms, KilogramsSquared, Metadata};
 use fmine_claim::{AdditivityClass, Claim, ClaimId, Representation, SpatialSupport};
 use fmine_core::{codec::Encoder, hash::blake3_hash};
 use fmine_evidence::{Refusal, RefusalCode};
 use fmine_numerics::reconciliation::{MAX_OBSERVATIONS, propagate_linear_covariance};
 use fmine_time::ValidTime;
-use fmine_units::{ExactQty, UnitsError};
+use fmine_units::{ExactQty, Qty, UnitsError};
+
+/// Marker for a dimensionless Pearson correlation coefficient in `[-1, 1]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CorrelationCoeff;
+
+/// Typed raw-measurement correlation coefficient.
+pub type Correlation = Qty<CorrelationCoeff>;
 
 /// Extensive conservation fitted directly against nonlinear raw observations.
 pub mod balance;
@@ -154,13 +161,13 @@ impl RawTransferInput {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum StandardUncertainty {
     MassKg(Kilograms),
-    Fraction(f64),
+    Fraction(Fraction),
 }
 impl StandardUncertainty {
     fn scalar(self) -> f64 {
         match self {
             Self::MassKg(q) => q.value(),
-            Self::Fraction(q) => q,
+            Self::Fraction(q) => q.value(),
         }
     }
 }
@@ -176,7 +183,7 @@ pub struct RawTransferErrorModel {
     pub observation_ids: Vec<ClaimId>,
     pub standard_uncertainties: Vec<StandardUncertainty>,
     /// Row-major n×n, strictly positive definite, exactly symmetric, unit diagonal.
-    pub correlation: Vec<f64>,
+    pub correlation: Vec<Correlation>,
     /// Source-backed applicability assumption, not a computed curvature guarantee.
     pub first_order_approximation_accepted: bool,
 }
@@ -196,7 +203,7 @@ impl RawTransferErrorModel {
         }
         enc.put_u64(self.correlation.len() as u64);
         for value in &self.correlation {
-            enc.put_u64(value.to_bits());
+            enc.put_u64(value.value().to_bits());
         }
         enc.put_u8(u8::from(self.first_order_approximation_accepted));
         blake3_hash(&enc.finish()).to_hex()
@@ -528,8 +535,8 @@ fn admit_error_model(inputs: &Admitted<'_>, source: &Claim<RawTransferErrorModel
     if model
         .correlation
         .iter()
-        .any(|v| !v.is_finite() || v.abs() > 1.0)
-        || (0..n).any(|i| model.correlation[i * n + i] != 1.0)
+        .any(|v| !v.value().is_finite() || v.value().abs() > 1.0)
+        || (0..n).any(|i| model.correlation[i * n + i].value() != 1.0)
     {
         return Err(fail(
             RefusalCode::OutsidePhysicalDomain109,
@@ -619,11 +626,16 @@ pub fn project_transfer(
             jacobian[row + e + 2] = standardized_derivative(dry, scales[start + e + 2])?;
         }
     }
-    let linearized_covariance =
-        propagate_linear_covariance(&error_model.value.correlation, &jacobian, n, width)?
-            .into_iter()
-            .map(KilogramsSquared::new)
-            .collect();
+    let correlation_raw: Vec<f64> = error_model
+        .value
+        .correlation
+        .iter()
+        .map(|v| v.value())
+        .collect();
+    let linearized_covariance = propagate_linear_covariance(&correlation_raw, &jacobian, n, width)?
+        .into_iter()
+        .map(KilogramsSquared::new)
+        .collect();
     let mut grades = BTreeMap::new();
     let mut elements_kg = BTreeMap::new();
     let mut covariance_order = vec![ProjectedChannel::DryMatter, ProjectedChannel::Water];

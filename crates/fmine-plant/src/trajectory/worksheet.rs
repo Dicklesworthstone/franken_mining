@@ -420,12 +420,13 @@ pub fn evaluate(text: &str, source: &SourceAnchor) -> Result<WorksheetResult> {
         covariance,
         error_model_basis: get(&top, "error_model_basis")?.0.into(),
         unbiased_gaussian_errors: boolean(get(&top, "unbiased_gaussian_errors")?)?,
-        global_chi_square_limit: number(get(&top, "global_chi_square_limit")?)?,
+        global_chi_square_limit: ChiSquare::new(number(get(&top, "global_chi_square_limit")?)?),
         normalized_adjustment_limit: top
             .get("normalized_adjustment_limit")
             .copied()
             .map(number)
-            .transpose()?,
+            .transpose()?
+            .map(StandardizedAdjustment::new),
         closure_tolerance_kg: Kilograms::new(number(get(&top, "closure_tolerance_kg")?)?),
     };
     let tag = model.canonical_tag();

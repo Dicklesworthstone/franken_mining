@@ -75,7 +75,7 @@ fn setup(
             KilogramsSquared::new(if i / 5 == i % 5 { variance[i / 5] } else { 0.0 })
         }),
         unbiased_gaussian_errors: true,
-        global_chi_square_limit: 9.0,
+        global_chi_square_limit: ChiSquare::new(9.0),
         normalized_adjustment_limit: None,
         closure_tolerance_kg: Kilograms::new(1e-9),
     };
@@ -118,7 +118,7 @@ fn uncertain_inventory_closes_with_full_covariance_and_original_sources() {
     {
         close(actual.value(), expected);
     }
-    close(d.chi_square, 1.0 / 16.0);
+    close(d.chi_square.value(), 1.0 / 16.0);
     close(d.reconciled_residual_kg.value(), 0.0);
     assert_eq!(d.raw_residual_exact_kg, q("-1"));
     close(d.posterior_covariance[1].value(), -4.0 / 16.0);
@@ -138,7 +138,7 @@ fn declared_correlation_changes_the_weighted_adjustment() {
     rebind_model(&mut model);
     let result = reconcile_inventory(&inputs, &model).unwrap();
     let d = &result.admitted_claim().unwrap().value;
-    close(d.chi_square, 0.1);
+    close(d.chi_square.value(), 0.1);
     close(d.estimates_kg[1].value(), 100.1);
     close(d.estimates_kg[4].value(), 30.4);
 }
@@ -153,20 +153,20 @@ fn gross_errors_remain_visible_without_an_admitted_balance_claim() {
     };
     assert_eq!(report.inputs(), inputs);
     assert_eq!(report.error_model(), &model);
-    close(report.diagnostics().chi_square, 80.0);
+    close(report.diagnostics().chi_square.value(), 80.0);
     assert_eq!(report.diagnostics().raw_residual_exact_kg, q("-20"));
     assert!(report.refusal().what.contains("all observations retained"));
     // One balance gives equal-magnitude standardized diagnostics; no unique
     // sensor can be blamed from this boundary equation alone.
     for z in report.diagnostics().normalized_adjustments {
-        close(z.unwrap().abs(), 80.0_f64.sqrt());
+        close(z.unwrap().value().abs(), 80.0_f64.sqrt());
     }
 }
 
 #[test]
 fn declared_adjustment_policy_and_negative_fitted_mass_reject() {
     let (inputs, mut model) = setup(["10", "100", "72", "8", "31"], [1.0; 5]);
-    model.value.normalized_adjustment_limit = Some(0.1);
+    model.value.normalized_adjustment_limit = Some(StandardizedAdjustment::new(0.1));
     rebind_model(&mut model);
     assert_eq!(
         reconcile_inventory(&inputs, &model)
@@ -177,7 +177,7 @@ fn declared_adjustment_policy_and_negative_fitted_mass_reject() {
         "FMINE-REF-101"
     );
     let (inputs, mut model) = setup(["0", "1", "0", "0", "0"], [100.0, 1.0, 1.0, 1.0, 1.0]);
-    model.value.global_chi_square_limit = 1e6;
+    model.value.global_chi_square_limit = ChiSquare::new(1e6);
     rebind_model(&mut model);
     assert_eq!(
         reconcile_inventory(&inputs, &model)
@@ -234,8 +234,8 @@ fn invalid_models_states_sources_and_covariance_refuse() {
                 wrong.value.covariance[1] = KilogramsSquared::new(2.0);
                 wrong.value.covariance[5] = KilogramsSquared::new(2.0);
             }
-            4 => wrong.value.global_chi_square_limit = f64::INFINITY,
-            5 => wrong.value.normalized_adjustment_limit = Some(0.0),
+            4 => wrong.value.global_chi_square_limit = ChiSquare::new(f64::INFINITY),
+            5 => wrong.value.normalized_adjustment_limit = Some(StandardizedAdjustment::new(0.0)),
             6 => wrong.value.closure_tolerance_kg = Kilograms::new(-1.0),
             _ => wrong.value.covariance[0] = KilogramsSquared::new(f64::NAN),
         }

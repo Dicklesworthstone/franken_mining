@@ -14,7 +14,7 @@ use fmine_plant::{
             ObservationLocation, observation_order, reconcile_flowsheet,
         },
     },
-    reconciliation::{Kilograms, KilogramsSquared},
+    reconciliation::{ChiSquare, Kilograms, KilogramsSquared},
 };
 use fmine_time::ValidTime;
 use fmine_units::ExactQty;
@@ -238,7 +238,7 @@ fn run() -> Result<()> {
         observations,
         covariance,
         unbiased_gaussian_errors: true,
-        global_chi_square_limit: 9.0,
+        global_chi_square_limit: ChiSquare::new(9.0),
         normalized_adjustment_limit: None,
     };
     let tag = model.canonical_tag();
@@ -258,7 +258,7 @@ fn run() -> Result<()> {
         "{} coordinates, {} independent unit/channel constraints, chi-square {:.12}",
         d.observations.len(),
         d.degrees_of_freedom,
-        d.chi_square
+        d.chi_square.value()
     );
     for name in ["feed", "mill-discharge", "recycle", "product", "tails"] {
         let i = d

@@ -194,7 +194,7 @@ fn gross(diagnostic: &GrossErrorDiagnostic) -> String {
             degrees_of_freedom,
         } => format!(
             "{{\"status\":\"available\",\"chi_square\":{},\"degrees_of_freedom\":{degrees_of_freedom}}}",
-            number(*chi_square)
+            number(chi_square.value())
         ),
     }
 }
@@ -243,7 +243,7 @@ pub(super) fn json(submitted: &str, source: &SourceAnchor, outcome: &TrajectoryO
     let normalized = d
         .normalized_adjustments
         .iter()
-        .map(|v| v.map_or_else(|| "null".into(), number))
+        .map(|v| v.map_or_else(|| "null".into(), |q| number(q.value())))
         .collect::<Vec<_>>()
         .join(",");
     let rejection = outcome.refusal().map_or_else(
@@ -280,9 +280,9 @@ pub(super) fn json(submitted: &str, source: &SourceAnchor, outcome: &TrajectoryO
         claim(outcome.error_model()),
         quoted(&m.error_model_basis),
         numbers(m.covariance.iter().map(|v| v.value())),
-        number(m.global_chi_square_limit),
+        number(m.global_chi_square_limit.value()),
         m.normalized_adjustment_limit
-            .map_or_else(|| "null".into(), number),
+            .map_or_else(|| "null".into(), |q| number(q.value())),
         number(m.closure_tolerance_kg.value()),
         numbers(d.observed_kg.iter().map(|v| v.value())),
         numbers(d.estimates_kg.iter().map(|v| v.value())),
@@ -393,7 +393,7 @@ pub(super) fn markdown(outcome: &TrajectoryOutcome) -> String {
     match d.gross_error {
         GrossErrorDiagnostic::NoRedundancy => out.push_str("\nNo redundant conservation information remains: the gross-error test is unavailable. Zero fitted adjustments are not evidence of measurement accuracy.\n"),
         GrossErrorDiagnostic::Available { chi_square, degrees_of_freedom } => {
-            let _ = writeln!(out, "\nJoint chi-square: {}; degrees of freedom: {degrees_of_freedom}; declared limit: {}. Normalized adjustments are correlated diagnostics.\n", number(chi_square), number(outcome.error_model().value.global_chi_square_limit));
+            let _ = writeln!(out, "\nJoint chi-square: {}; degrees of freedom: {degrees_of_freedom}; declared limit: {}. Normalized adjustments are correlated diagnostics.\n", number(chi_square.value()), number(outcome.error_model().value.global_chi_square_limit.value()));
         }
     }
     let _ = writeln!(

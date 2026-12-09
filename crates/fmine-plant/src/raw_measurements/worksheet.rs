@@ -21,7 +21,7 @@ use crate::{
         self, ProjectedChannel, RawTransferErrorModel, RawTransferInput, RawTransferValue,
         StandardUncertainty, TransferProjection,
     },
-    reconciliation::Kilograms,
+    reconciliation::{Fraction, Kilograms},
 };
 
 pub const MAX_BYTES: u64 = 1024 * 1024;
@@ -707,7 +707,7 @@ fn parse(text: &str, source: &SourceAnchor) -> Result<Worksheet, Refusal> {
         let uncertainty = if unit == "kg" {
             StandardUncertainty::MassKg(Kilograms::new(sigma))
         } else {
-            StandardUncertainty::Fraction(sigma)
+            StandardUncertainty::Fraction(Fraction::new(sigma))
         };
         let start = get(&f, "start_ns")?;
         let end = get(&f, "end_ns")?;
@@ -803,7 +803,11 @@ fn model(
             .collect(),
         correlation: order
             .iter()
-            .flat_map(|&i| order.iter().map(move |&j| worksheet.correlation[i * n + j]))
+            .flat_map(|&i| {
+                order.iter().map(move |&j| {
+                    raw_measurements::Correlation::new(worksheet.correlation[i * n + j])
+                })
+            })
             .collect(),
         first_order_approximation_accepted: worksheet.first_order,
     };
@@ -826,7 +830,7 @@ fn model(
 fn scalar(value: StandardUncertainty) -> f64 {
     match value {
         StandardUncertainty::MassKg(q) => q.value(),
-        StandardUncertainty::Fraction(q) => q,
+        StandardUncertainty::Fraction(q) => q.value(),
     }
 }
 fn observation_json(row: &Observation) -> String {
@@ -946,9 +950,10 @@ fn model_json(
         })
         .collect::<Vec<_>>()
         .join(",");
-    let correlation = model.map_or(worksheet.correlation.as_slice(), |m| {
-        m.value.correlation.as_slice()
-    });
+    let correlation = model.map_or_else(
+        || numbers(worksheet.correlation.iter().copied()),
+        |m| numbers(m.value.correlation.iter().map(|q| q.value())),
+    );
     format!(
         concat!(
             "{{\"basis\":{},\"first_order_approximation_accepted\":{},\"canonical_binding\":{},\"coordinate_order\":[{coordinates}],",
@@ -957,7 +962,7 @@ fn model_json(
         quoted(&worksheet.model_basis),
         worksheet.first_order,
         model.is_some(),
-        numbers(correlation.iter().copied()),
+        correlation,
         model.map_or_else(|| "null".into(), claim_json),
         coordinates = coordinates,
         uncertainties = uncertainties,

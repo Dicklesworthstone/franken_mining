@@ -14,7 +14,7 @@ use fmine_core::{anchor::SourceAnchor, hash::sha256};
 use fmine_evidence::{EpistemicStatus, EvidenceClass, KnowledgeState, Refusal, RefusalCode};
 use fmine_plant::{
     flowsheet::{ElementKey, FlowsheetScope, MaterialAmounts},
-    reconciliation::Kilograms,
+    reconciliation::{Fraction, Kilograms},
     rtd::{
         CubicMetres, CubicMetresPerSecond, FEED_METRIC, MODEL_METRIC, MaterialChannel,
         OPENING_METRIC, RtdFeed, RtdModel, RtdOpening, propagate,
@@ -109,8 +109,8 @@ fn main() -> Result<(), Refusal> {
         elements: BTreeSet::from([au()]),
         tanks: 8,
         volume_m3: CubicMetres::new(24.0),
-        bypass_fraction: 0.0,
-        dead_fraction: 0.0,
+        bypass_fraction: Fraction::new(0.0),
+        dead_fraction: Fraction::new(0.0),
         total_flow_domain_m3_per_s: [
             CubicMetresPerSecond::new(0.0),
             CubicMetresPerSecond::new(0.0004),
@@ -209,10 +209,10 @@ fn main() -> Result<(), Refusal> {
     {
         let naive = comparison
             .same_interval_recovery
-            .map_or("undefined".into(), |r| format!("{:.9}%", 100.0 * r));
+            .map_or("undefined".into(), |r| format!("{:.9}%", 100.0 * r.value()));
         let aligned = comparison
             .lag_aligned_recovery
-            .map_or("undefined".into(), |r| format!("{:.9}%", 100.0 * r));
+            .map_or("undefined".into(), |r| format!("{:.9}%", 100.0 * r.value()));
         println!(
             "{}..{} | {:.12} | {:.12} | {:.12} | {} | {} | {:.12}",
             comparison.interval.start_ns / HOUR,
