@@ -2,19 +2,23 @@
 //! product Gauss–Legendre segment/block covariances, synthetic sub-block mass conservation,
 //! heteroscedastic DD vs. BH error-variance weighting, and exact blasthole bias filtering.
 
-use fmine_geostat::GeostatError;
 use fmine_geostat::krige::Search;
 use fmine_geostat::model::{Model, Ranges, Rotation, Shape, Structure};
 use fmine_geostat::multisupport::{
     BiasMode, MultiSupportKriged, MultiSupportObservation, MultiSupportParams, ObservationSource,
     ObservationSupport, QuadratureOrder, multisupport_krige, support_covariance,
 };
+use fmine_geostat::{GeostatError, Length, Qty};
+
+fn pt(p: [f64; 3]) -> [Qty<Length>; 3] {
+    [Qty::new(p[0]), Qty::new(p[1]), Qty::new(p[2])]
+}
 
 fn iso_ranges(r: f64) -> Ranges {
     Ranges {
-        major_m: r,
-        semi_m: r,
-        minor_m: r,
+        major_m: Qty::new(r),
+        semi_m: Qty::new(r),
+        minor_m: Qty::new(r),
     }
 }
 
@@ -34,25 +38,25 @@ fn test_gauss_legendre_segment_covariance_matches_analytical_exponential_integra
     let a = 30.0;
     let length = 12.0;
     let model = Model::new(
-        0.25, // nugget averages to 0 over a non-zero segment!
+        Qty::new(0.25), // nugget averages to 0 over a non-zero segment!
         vec![Structure {
             shape: Shape::Exponential,
-            sill: 1.0,
+            sill: Qty::new(1.0),
             ranges: iso_ranges(a),
             rotation: Rotation::NONE,
         }],
     )
     .unwrap();
     let seg = ObservationSupport::Segment {
-        start_m: [0.0, 0.0, 0.0],
-        end_m: [0.0, 0.0, length],
+        start_m: pt([0.0, 0.0, 0.0]),
+        end_m: pt([0.0, 0.0, length]),
         order: QuadratureOrder::G5,
     };
 
     let k = 3.0 / a;
     let kl = k * length;
     let exact = 2.0 * (kl - 1.0 + (-kl).exp()) / (kl * kl);
-    let quad = support_covariance(&model, &seg, &seg).unwrap();
+    let quad = support_covariance(&model, &seg, &seg).unwrap().value();
     // Note: |x - x'| has a slope kink at x == x' so product G5 matches within ~0.015 (smooth cross-segment matches < 1e-10).
     assert!(
         (quad - exact).abs() < 0.02,
@@ -64,12 +68,12 @@ fn test_gauss_legendre_segment_covariance_matches_analytical_exponential_integra
     //               = exp(-k d) * (exp(k L) - 1) * (1 - exp(-k L)) / (k L)^2
     let d = 15.0;
     let seg2 = ObservationSupport::Segment {
-        start_m: [0.0, 0.0, d],
-        end_m: [0.0, 0.0, d + length],
+        start_m: pt([0.0, 0.0, d]),
+        end_m: pt([0.0, 0.0, d + length]),
         order: QuadratureOrder::G5,
     };
     let exact_cross = (-k * d).exp() * (kl.exp() - 1.0) * (1.0 - (-kl).exp()) / (kl * kl);
-    let quad_cross = support_covariance(&model, &seg, &seg2).unwrap();
+    let quad_cross = support_covariance(&model, &seg, &seg2).unwrap().value();
     assert!(
         (quad_cross - exact_cross).abs() < 1e-10,
         "disjoint smooth segment G5 quad={quad_cross:.12} vs analytical={exact_cross:.12}"
@@ -82,19 +86,19 @@ fn test_joint_dd_bh_kriging_passes_exact_synthetic_mass_conservation() {
     // the volume-weighted mean of the 8 octant sub-blocks (5x5x5 m) MUST equal the kriged parent SMU (10x10x10 m)
     // to machine precision under BOTH UnbiasedCommonMean and FilterBlastholeBias!
     let model = Model::new(
-        0.15,
+        Qty::new(0.15),
         vec![Structure {
             shape: Shape::Spherical,
-            sill: 0.85,
+            sill: Qty::new(0.85),
             ranges: Ranges {
-                major_m: 60.0,
-                semi_m: 40.0,
-                minor_m: 25.0,
+                major_m: Qty::new(60.0),
+                semi_m: Qty::new(40.0),
+                minor_m: Qty::new(25.0),
             },
             rotation: Rotation {
-                azimuth_deg: 25.0,
-                dip_deg: -10.0,
-                rake_deg: 0.0,
+                azimuth_deg: Qty::new(25.0),
+                dip_deg: Qty::new(-10.0),
+                rake_deg: Qty::new(0.0),
             },
         }],
     )
@@ -105,62 +109,62 @@ fn test_joint_dd_bh_kriging_passes_exact_synthetic_mass_conservation() {
     let observations = vec![
         MultiSupportObservation {
             support: ObservationSupport::Segment {
-                start_m: [-8.0, -6.0, -5.0],
-                end_m: [-8.0, -6.0, -3.0],
+                start_m: pt([-8.0, -6.0, -5.0]),
+                end_m: pt([-8.0, -6.0, -3.0]),
                 order: QuadratureOrder::G4,
             },
-            value: 2.40,
-            error_variance: 0.02,
+            value: Qty::new(2.40),
+            error_variance: Qty::new(0.02),
             source: ObservationSource::DiamondCore,
         },
         MultiSupportObservation {
             support: ObservationSupport::Segment {
-                start_m: [9.0, 7.0, 2.0],
-                end_m: [9.0, 7.0, 4.0],
+                start_m: pt([9.0, 7.0, 2.0]),
+                end_m: pt([9.0, 7.0, 4.0]),
                 order: QuadratureOrder::G4,
             },
-            value: 1.10,
-            error_variance: 0.02,
+            value: Qty::new(1.10),
+            error_variance: Qty::new(0.02),
             source: ObservationSource::DiamondCore,
         },
         MultiSupportObservation {
             support: ObservationSupport::Segment {
-                start_m: [0.0, -10.0, -4.0],
-                end_m: [0.0, -10.0, -2.0],
+                start_m: pt([0.0, -10.0, -4.0]),
+                end_m: pt([0.0, -10.0, -2.0]),
                 order: QuadratureOrder::G4,
             },
-            value: 1.85,
-            error_variance: 0.03,
+            value: Qty::new(1.85),
+            error_variance: Qty::new(0.03),
             source: ObservationSource::DiamondCore,
         },
         MultiSupportObservation {
             support: ObservationSupport::Segment {
-                start_m: [-3.0, 4.0, -5.0],
-                end_m: [-3.0, 4.0, 5.0],
+                start_m: pt([-3.0, 4.0, -5.0]),
+                end_m: pt([-3.0, 4.0, 5.0]),
                 order: QuadratureOrder::G4,
             },
-            value: 3.10,
-            error_variance: 0.18,
+            value: Qty::new(3.10),
+            error_variance: Qty::new(0.18),
             source: ObservationSource::Blasthole,
         },
         MultiSupportObservation {
             support: ObservationSupport::Segment {
-                start_m: [4.0, -3.0, -5.0],
-                end_m: [4.0, -3.0, 5.0],
+                start_m: pt([4.0, -3.0, -5.0]),
+                end_m: pt([4.0, -3.0, 5.0]),
                 order: QuadratureOrder::G4,
             },
-            value: 1.55,
-            error_variance: 0.22,
+            value: Qty::new(1.55),
+            error_variance: Qty::new(0.22),
             source: ObservationSource::Blasthole,
         },
         MultiSupportObservation {
             support: ObservationSupport::Segment {
-                start_m: [2.0, 6.0, -5.0],
-                end_m: [2.0, 6.0, 5.0],
+                start_m: pt([2.0, 6.0, -5.0]),
+                end_m: pt([2.0, 6.0, 5.0]),
                 order: QuadratureOrder::G4,
             },
-            value: 2.20,
-            error_variance: 0.20,
+            value: Qty::new(2.20),
+            error_variance: Qty::new(0.20),
             source: ObservationSource::Blasthole,
         },
     ];
@@ -169,8 +173,8 @@ fn test_joint_dd_bh_kriging_passes_exact_synthetic_mass_conservation() {
     // Its 8 octant sub-blocks are 5x5x5 m centred at [±2.5, ±2.5, ±2.5], each discretised 2x2x2 = 8 points,
     // whose union is the EXACT same 64 quadrature points!
     let parent_block = ObservationSupport::Block {
-        center_m: [0.0, 0.0, 0.0],
-        size_m: [10.0, 10.0, 10.0],
+        center_m: pt([0.0, 0.0, 0.0]),
+        size_m: pt([10.0, 10.0, 10.0]),
         points: [4, 4, 4],
     };
 
@@ -186,13 +190,13 @@ fn test_joint_dd_bh_kriging_passes_exact_synthetic_mass_conservation() {
         };
 
         // Unbiasedness constraint: sum(weights) == 1.
-        let w_sum: f64 = parent_weights.iter().map(|w| w.weight).sum();
+        let w_sum: f64 = parent_weights.iter().map(|w| w.weight.value()).sum();
         assert!((w_sum - 1.0).abs() < 1e-12, "sum(lambda) = {w_sum}");
         if bias_mode == BiasMode::FilterBlastholeBias {
             let bh_w_sum: f64 = parent_weights
                 .iter()
                 .filter(|w| observations[w.observation].source == ObservationSource::Blasthole)
-                .map(|w| w.weight)
+                .map(|w| w.weight.value())
                 .sum();
             assert!(
                 bh_w_sum.abs() < 1e-12,
@@ -208,8 +212,8 @@ fn test_joint_dd_bh_kriging_passes_exact_synthetic_mass_conservation() {
             for &sy in &[-2.5, 2.5] {
                 for &sz in &[-2.5, 2.5] {
                     let sub = ObservationSupport::Block {
-                        center_m: [sx, sy, sz],
-                        size_m: [5.0, 5.0, 5.0],
+                        center_m: pt([sx, sy, sz]),
+                        size_m: pt([5.0, 5.0, 5.0]),
                         points: [2, 2, 2],
                     };
                     let MultiSupportKriged::Estimate {
@@ -218,11 +222,11 @@ fn test_joint_dd_bh_kriging_passes_exact_synthetic_mass_conservation() {
                     else {
                         panic!("sub-block must be estimated");
                     };
-                    sub_metal_sum += sub_mass * sub_grade;
+                    sub_metal_sum += sub_mass * sub_grade.value();
                 }
             }
         }
-        let parent_metal = parent_mass * parent_grade;
+        let parent_metal = parent_mass * parent_grade.value();
         assert!(
             (sub_metal_sum - parent_metal).abs() < 1e-9,
             "{bias_mode:?}: sub-block metal sum {sub_metal_sum:.12} != parent metal {parent_metal:.12}"
@@ -233,10 +237,10 @@ fn test_joint_dd_bh_kriging_passes_exact_synthetic_mass_conservation() {
 #[test]
 fn test_heteroscedastic_error_downweights_noisy_blasthole_and_filter_eliminates_bh_bias() {
     let model = Model::new(
-        0.10,
+        Qty::new(0.10),
         vec![Structure {
             shape: Shape::Spherical,
-            sill: 0.90,
+            sill: Qty::new(0.90),
             ranges: iso_ranges(40.0),
             rotation: Rotation::NONE,
         }],
@@ -246,15 +250,15 @@ fn test_heteroscedastic_error_downweights_noisy_blasthole_and_filter_eliminates_
     // Two symmetric observations at ±10 m from target: DD core (low noise 0.01) vs BH (high noise 0.50).
     let sym_obs = vec![
         MultiSupportObservation {
-            support: ObservationSupport::Point([-10.0, 0.0, 0.0]),
-            value: 2.0,
-            error_variance: 0.01,
+            support: ObservationSupport::Point(pt([-10.0, 0.0, 0.0])),
+            value: Qty::new(2.0),
+            error_variance: Qty::new(0.01),
             source: ObservationSource::DiamondCore,
         },
         MultiSupportObservation {
-            support: ObservationSupport::Point([10.0, 0.0, 0.0]),
-            value: 4.0,
-            error_variance: 0.50,
+            support: ObservationSupport::Point(pt([10.0, 0.0, 0.0])),
+            value: Qty::new(4.0),
+            error_variance: Qty::new(0.50),
             source: ObservationSource::Blasthole,
         },
     ];
@@ -267,58 +271,69 @@ fn test_heteroscedastic_error_downweights_noisy_blasthole_and_filter_eliminates_
     let MultiSupportKriged::Estimate { weights, value, .. } = multisupport_krige(
         &p_common,
         &sym_obs,
-        &ObservationSupport::Point([0.0, 0.0, 0.0]),
+        &ObservationSupport::Point(pt([0.0, 0.0, 0.0])),
     )
     .unwrap() else {
         panic!("must estimate");
     };
-    let w_dd = weights.iter().find(|w| w.observation == 0).unwrap().weight;
-    let w_bh = weights.iter().find(|w| w.observation == 1).unwrap().weight;
+    let w_dd = weights
+        .iter()
+        .find(|w| w.observation == 0)
+        .unwrap()
+        .weight
+        .value();
+    let w_bh = weights
+        .iter()
+        .find(|w| w.observation == 1)
+        .unwrap()
+        .weight
+        .value();
     assert!(
         w_dd > w_bh + 0.15,
         "low-noise DD core (w={w_dd:.4}) must strictly outweigh noisy BH (w={w_bh:.4})"
     );
     assert!(
-        value < 2.85,
-        "estimate {value:.4} must lean toward low-noise DD core (2.0)"
+        value.value() < 2.85,
+        "estimate {:.4} must lean toward low-noise DD core (2.0)",
+        value.value()
     );
 
     // Exact invariance to arbitrary unknown constant blasthole bias under FilterBlastholeBias!
     let base_obs = vec![
         MultiSupportObservation {
-            support: ObservationSupport::Point([-12.0, 0.0, 0.0]),
-            value: 1.4,
-            error_variance: 0.02,
+            support: ObservationSupport::Point(pt([-12.0, 0.0, 0.0])),
+            value: Qty::new(1.4),
+            error_variance: Qty::new(0.02),
             source: ObservationSource::DiamondCore,
         },
         MultiSupportObservation {
-            support: ObservationSupport::Point([12.0, 0.0, 0.0]),
-            value: 2.6,
-            error_variance: 0.02,
+            support: ObservationSupport::Point(pt([12.0, 0.0, 0.0])),
+            value: Qty::new(2.6),
+            error_variance: Qty::new(0.02),
             source: ObservationSource::DiamondCore,
         },
         MultiSupportObservation {
-            support: ObservationSupport::Point([-4.0, 3.0, 0.0]),
-            value: 1.7,
-            error_variance: 0.15,
+            support: ObservationSupport::Point(pt([-4.0, 3.0, 0.0])),
+            value: Qty::new(1.7),
+            error_variance: Qty::new(0.15),
             source: ObservationSource::Blasthole,
         },
         MultiSupportObservation {
-            support: ObservationSupport::Point([4.0, -3.0, 0.0]),
-            value: 2.3,
-            error_variance: 0.15,
+            support: ObservationSupport::Point(pt([4.0, -3.0, 0.0])),
+            value: Qty::new(2.3),
+            error_variance: Qty::new(0.15),
             source: ObservationSource::Blasthole,
         },
     ];
     let mut biased_obs = base_obs.clone();
     for o in &mut biased_obs {
         if o.source == ObservationSource::Blasthole {
-            o.value += 0.75; // Inject +0.75 g/t systematic blasthole bias!
+            o.value = Qty::new(o.value.value() + 0.75); // Inject +0.75 g/t systematic blasthole bias!
         }
     }
     let p_bias =
         MultiSupportParams::new(model, wide_search(50.0), BiasMode::FilterBlastholeBias).unwrap();
-    let target = ObservationSupport::Point([0.0, 0.0, 0.0]);
+    let target = ObservationSupport::Point(pt([0.0, 0.0, 0.0]));
     let MultiSupportKriged::Estimate { value: v_clean, .. } =
         multisupport_krige(&p_bias, &base_obs, &target).unwrap()
     else {
@@ -331,18 +346,20 @@ fn test_heteroscedastic_error_downweights_noisy_blasthole_and_filter_eliminates_
         panic!("biased must estimate");
     };
     assert!(
-        (v_clean - v_biased).abs() < 1e-12,
-        "FilterBlastholeBias must be exactly invariant to constant BH bias (+0.75 g/t): clean={v_clean}, biased={v_biased}"
+        (v_clean.value() - v_biased.value()).abs() < 1e-12,
+        "FilterBlastholeBias must be exactly invariant to constant BH bias (+0.75 g/t): clean={}, biased={}",
+        v_clean.value(),
+        v_biased.value()
     );
 }
 
 #[test]
 fn test_multisupport_refuses_non_identifiable_bh_only_bias_and_invalid_inputs() {
     let model = Model::new(
-        0.1,
+        Qty::new(0.1),
         vec![Structure {
             shape: Shape::Spherical,
-            sill: 0.9,
+            sill: Qty::new(0.9),
             ranges: iso_ranges(30.0),
             rotation: Rotation::NONE,
         }],
@@ -358,22 +375,22 @@ fn test_multisupport_refuses_non_identifiable_bh_only_bias_and_invalid_inputs() 
     // Only blastholes in neighbourhood -> blasthole bias is non-identifiable (FMINE-REF-202).
     let bh_only = [
         MultiSupportObservation {
-            support: ObservationSupport::Point([-5.0, 0.0, 0.0]),
-            value: 1.0,
-            error_variance: 0.1,
+            support: ObservationSupport::Point(pt([-5.0, 0.0, 0.0])),
+            value: Qty::new(1.0),
+            error_variance: Qty::new(0.1),
             source: ObservationSource::Blasthole,
         },
         MultiSupportObservation {
-            support: ObservationSupport::Point([5.0, 0.0, 0.0]),
-            value: 2.0,
-            error_variance: 0.1,
+            support: ObservationSupport::Point(pt([5.0, 0.0, 0.0])),
+            value: Qty::new(2.0),
+            error_variance: Qty::new(0.1),
             source: ObservationSource::Blasthole,
         },
     ];
     let err = multisupport_krige(
         &p_bias,
         &bh_only,
-        &ObservationSupport::Point([0.0, 0.0, 0.0]),
+        &ObservationSupport::Point(pt([0.0, 0.0, 0.0])),
     )
     .unwrap_err();
     assert!(matches!(err, GeostatError::NotObservable { .. }));
@@ -382,15 +399,15 @@ fn test_multisupport_refuses_non_identifiable_bh_only_bias_and_invalid_inputs() 
     // Negative error variance is refused (FMINE-REF-109).
     let neg_err = [
         MultiSupportObservation {
-            support: ObservationSupport::Point([-5.0, 0.0, 0.0]),
-            value: 1.0,
-            error_variance: -0.01,
+            support: ObservationSupport::Point(pt([-5.0, 0.0, 0.0])),
+            value: Qty::new(1.0),
+            error_variance: Qty::new(-0.01),
             source: ObservationSource::DiamondCore,
         },
         MultiSupportObservation {
-            support: ObservationSupport::Point([5.0, 0.0, 0.0]),
-            value: 2.0,
-            error_variance: 0.01,
+            support: ObservationSupport::Point(pt([5.0, 0.0, 0.0])),
+            value: Qty::new(2.0),
+            error_variance: Qty::new(0.01),
             source: ObservationSource::DiamondCore,
         },
     ];
@@ -400,7 +417,7 @@ fn test_multisupport_refuses_non_identifiable_bh_only_bias_and_invalid_inputs() 
         multisupport_krige(
             &p_common,
             &neg_err,
-            &ObservationSupport::Point([0.0, 0.0, 0.0])
+            &ObservationSupport::Point(pt([0.0, 0.0, 0.0]))
         )
         .unwrap_err()
         .to_refusal()
@@ -410,8 +427,8 @@ fn test_multisupport_refuses_non_identifiable_bh_only_bias_and_invalid_inputs() 
 
     // Zero-length segment is refused (FMINE-REF-109).
     let zero_seg = ObservationSupport::Segment {
-        start_m: [1.0, 2.0, 3.0],
-        end_m: [1.0, 2.0, 3.0],
+        start_m: pt([1.0, 2.0, 3.0]),
+        end_m: pt([1.0, 2.0, 3.0]),
         order: QuadratureOrder::G3,
     };
     assert_eq!(
@@ -423,21 +440,21 @@ fn test_multisupport_refuses_non_identifiable_bh_only_bias_and_invalid_inputs() 
     );
 
     // Overflowing covariance scale (sill + error_variance > f64::MAX) is refused cleanly (FMINE-REF-207).
-    let huge_model = Model::new(1.0e308, vec![]).unwrap();
+    let huge_model = Model::new(Qty::new(1.0e308), vec![]).unwrap();
     let p_huge =
         MultiSupportParams::new(huge_model, wide_search(50.0), BiasMode::UnbiasedCommonMean)
             .unwrap();
     let huge_err = [
         MultiSupportObservation {
-            support: ObservationSupport::Point([-5.0, 0.0, 0.0]),
-            value: 1.0,
-            error_variance: 1.0e308,
+            support: ObservationSupport::Point(pt([-5.0, 0.0, 0.0])),
+            value: Qty::new(1.0),
+            error_variance: Qty::new(1.0e308),
             source: ObservationSource::DiamondCore,
         },
         MultiSupportObservation {
-            support: ObservationSupport::Point([5.0, 0.0, 0.0]),
-            value: 2.0,
-            error_variance: 1.0e308,
+            support: ObservationSupport::Point(pt([5.0, 0.0, 0.0])),
+            value: Qty::new(2.0),
+            error_variance: Qty::new(1.0e308),
             source: ObservationSource::DiamondCore,
         },
     ];
@@ -445,7 +462,7 @@ fn test_multisupport_refuses_non_identifiable_bh_only_bias_and_invalid_inputs() 
         multisupport_krige(
             &p_huge,
             &huge_err,
-            &ObservationSupport::Point([0.0, 0.0, 0.0])
+            &ObservationSupport::Point(pt([0.0, 0.0, 0.0]))
         )
         .unwrap_err()
         .to_refusal()

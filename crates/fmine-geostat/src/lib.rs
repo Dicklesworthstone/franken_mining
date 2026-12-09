@@ -34,3 +34,72 @@ pub mod sim;
 pub mod validate;
 
 pub use error::GeostatError;
+pub use fmine_drill::{Degrees, Probability, RelativeError, UnitComponent};
+pub use fmine_units::{Dry, Length, Mass, Qty, Volume};
+
+/// Phantom marker for a spatial sample, grade, cut-off, or estimate in one caller-declared unit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SampleValue;
+
+/// Phantom marker for semivariance, sill, nugget, covariance, Lagrange multiplier, or error variance
+/// (in sample value units squared).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Variance;
+
+/// Phantom marker for a dimensionless unit-sill variogram shape value in `[0, 1]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnitSemivariance;
+
+/// Phantom marker for a dimensionless linear kriging weight.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KrigingWeight;
+
+/// Phantom marker for a dimensionless multiplicative range-search bound factor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RangeReachFactor;
+
+/// Phantom marker for a weighted least-squares variogram fit objective (`Variance²`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FitObjective;
+
+/// Phantom marker for dry bulk density in tonnes per cubic metre (`t/m³`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DryBulkDensity;
+
+/// Phantom marker for contained metal (`dry tonnes × grade` in the caller's grade unit).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContainedMetal;
+
+/// Phantom marker for a dimensionless GSLIB power-law tail extrapolation exponent (`> 0`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TailPower;
+
+/// Phantom marker for a standard normal-score value in Gaussian N(0, 1) space.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NormalScoreUnit;
+
+/// Phantom marker for a dimensionless Pearson or cross-domain correlation in `[-1, 1]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Correlation;
+
+/// Phantom marker for a dimensionless dispersion, nugget-to-sill, spacing-to-range, or distance ratio.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VarianceRatio;
+
+/// Phantom marker for dimensionless kriging efficiency `KE = 1 - MSE / Var(Z)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KrigingEfficiency;
+
+/// Phantom marker for a dimensionless regression or RMA slope scalar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SlopeUnit;
+
+#[inline]
+pub(crate) const fn q3(v: [Qty<Length>; 3]) -> [f64; 3] {
+    [v[0].value(), v[1].value(), v[2].value()]
+}
+
+#[inline]
+pub(crate) const fn l3(v: [f64; 3]) -> [Qty<Length>; 3] {
+    [Qty::new(v[0]), Qty::new(v[1]), Qty::new(v[2])]
+}

@@ -15,6 +15,7 @@
 
 use fmine_claim::SpatialSupport;
 use fmine_core::hash::sha256;
+use fmine_geostat::Qty;
 use fmine_geostat::krige::{BlockSupport, Kriged, OkParams, Search, ordinary};
 use fmine_geostat::model::{Model, Ranges, Rotation, Shape, Structure};
 use fmine_geostat::samples::{Sample, SampleSet};
@@ -50,17 +51,17 @@ fn num(s: &str) -> f64 {
 
 fn rotation(f: &[&str]) -> Rotation {
     Rotation {
-        azimuth_deg: num(f[0]),
-        dip_deg: num(f[1]),
-        rake_deg: num(f[2]),
+        azimuth_deg: Qty::new(num(f[0])),
+        dip_deg: Qty::new(num(f[1])),
+        rake_deg: Qty::new(num(f[2])),
     }
 }
 
 fn ranges(f: &[&str]) -> Ranges {
     Ranges {
-        major_m: num(f[0]),
-        semi_m: num(f[1]),
-        minor_m: num(f[2]),
+        major_m: Qty::new(num(f[0])),
+        semi_m: Qty::new(num(f[1])),
+        minor_m: Qty::new(num(f[2])),
     }
 }
 
@@ -95,11 +96,11 @@ fn cases() -> Vec<Case> {
                 let r = ranges(&f[3..6]);
                 case.unwrap().structures.push(Structure {
                     shape,
-                    sill: num(f[2]),
+                    sill: Qty::new(num(f[2])),
                     ranges: Ranges {
-                        major_m: r.major_m / scale,
-                        semi_m: r.semi_m / scale,
-                        minor_m: r.minor_m / scale,
+                        major_m: Qty::new(r.major_m.value() / scale),
+                        semi_m: Qty::new(r.semi_m.value() / scale),
+                        minor_m: Qty::new(r.minor_m.value() / scale),
                     },
                     rotation: rotation(&f[6..9]),
                 });
@@ -122,16 +123,20 @@ fn cases() -> Vec<Case> {
                     BlockSupport::Point
                 } else {
                     BlockSupport::Block {
-                        size_m: [num(f[1]), num(f[2]), num(f[3])],
+                        size_m: [
+                            Qty::new(num(f[1])),
+                            Qty::new(num(f[2])),
+                            Qty::new(num(f[3])),
+                        ],
                         points,
                     }
                 };
             }
             "sample" => case.unwrap().samples.push(Sample {
-                east_m: num(f[1]),
-                north_m: num(f[2]),
-                up_m: num(f[3]),
-                value: num(f[4]),
+                east_m: Qty::new(num(f[1])),
+                north_m: Qty::new(num(f[2])),
+                up_m: Qty::new(num(f[3])),
+                value: Qty::new(num(f[4])),
                 hole: 0,
             }),
             "target" => {
@@ -184,8 +189,8 @@ fn test_declared_ok_reproduces_kt3d_ordinary_kriging() {
     assert_eq!(cases.len(), 6);
     let (mut estimated, mut unestimated, mut worst) = (0, 0, [0.0_f64; 4]);
     for case in &cases {
-        let model = Model::new(case.nugget, case.structures.clone()).unwrap();
-        let sill = model.sill();
+        let model = Model::new(Qty::new(case.nugget), case.structures.clone()).unwrap();
+        let sill = model.sill().value();
         let params = OkParams::new(model, case.search, case.support).unwrap();
         let samples = SampleSet::new(
             "EPSG:32735",
@@ -195,7 +200,12 @@ fn test_declared_ok_reproduces_kt3d_ordinary_kriging() {
         )
         .unwrap();
         for (at, answer) in &case.targets {
-            let got = ordinary(&params, &samples, *at).unwrap();
+            let got = ordinary(
+                &params,
+                &samples,
+                [Qty::new(at[0]), Qty::new(at[1]), Qty::new(at[2])],
+            )
+            .unwrap();
             let what = format!("{} at {at:?}", case.name);
             match (answer, got) {
                 (Answer::Unestimated(na), Kriged::Unestimated { found }) => {
@@ -220,14 +230,14 @@ fn test_declared_ok_reproduces_kt3d_ordinary_kriging() {
                     let theirs: Vec<usize> = used.iter().map(|u| u.0).collect();
                     assert_eq!(ours, theirs, "{what}: neighbourhood");
                     let errors = [
-                        relative(v, *value, 0.0),
-                        relative(s2, *variance, 1e-6 * sill),
+                        relative(v.value(), *value, 0.0),
+                        relative(s2.value(), *variance, 1e-6 * sill),
                         weights
                             .iter()
                             .zip(used)
-                            .map(|(w, u)| (w.weight - u.1).abs())
+                            .map(|(w, u)| (w.weight.value() - u.1).abs())
                             .fold(0.0, f64::max),
-                        (mu - lagrange).abs() / sill,
+                        (mu.value() - lagrange).abs() / sill,
                     ];
                     for (k, (e, label)) in errors
                         .iter()

@@ -17,7 +17,6 @@ use fmine_core::cert::{Certificate, DeterminismClass, InputDigest};
 use fmine_core::codec::{Decoder, Encoder};
 use fmine_core::det;
 use fmine_core::hash::{Digest32, blake3_hash, sha256};
-use fmine_geostat::GeostatError;
 use fmine_geostat::krige::Search;
 use fmine_geostat::model::{Model, Ranges, Rotation, Shape, Structure};
 use fmine_geostat::sim::{
@@ -25,6 +24,7 @@ use fmine_geostat::sim::{
     SmuSummaryMeta, brick_merkle_root, regenerate_brick, strata_bg_partition,
     summarize_smu_ensemble, verify_brick_regeneration,
 };
+use fmine_geostat::{GeostatError, Qty};
 use fmine_ledger::batch::GENESIS_PREV_HASH;
 use fmine_ledger::l0::L0Ledger;
 use fmine_ledger::segment::{SegmentReader, SegmentWriter};
@@ -92,8 +92,8 @@ fn decode_points(bytes: &[u8]) -> Vec<ConditioningPoint> {
         .0
         .iter()
         .map(|c| ConditioningPoint {
-            pos_m: [c[0], c[1], c[2]],
-            value: c[3],
+            pos_m: [c[0], c[1], c[2]].map(Qty::new),
+            value: Qty::new(c[3]),
         })
         .collect()
 }
@@ -102,14 +102,14 @@ fn build_regen_spec(spec_bytes: &[u8]) -> (BrickRegenSpec, u32, Vec<BrickCoord>)
     let f = decode_f64_frame(spec_bytes, *b"BSPC");
     let (nugget, sill, range_m, n_real) = (f[0], f[1], f[2], f[3] as u32);
     let model = Model::new(
-        nugget,
+        Qty::new(nugget),
         vec![Structure {
             shape: Shape::Spherical,
-            sill,
+            sill: Qty::new(sill),
             ranges: Ranges {
-                major_m: range_m,
-                semi_m: range_m,
-                minor_m: range_m * 0.5,
+                major_m: Qty::new(range_m),
+                semi_m: Qty::new(range_m),
+                minor_m: Qty::new(range_m * 0.5),
             },
             rotation: Rotation::NONE,
         }],
@@ -117,15 +117,15 @@ fn build_regen_spec(spec_bytes: &[u8]) -> (BrickRegenSpec, u32, Vec<BrickCoord>)
     .expect("model");
     let search = Search {
         radii: Ranges {
-            major_m: 120.0,
-            semi_m: 120.0,
-            minor_m: 60.0,
+            major_m: Qty::new(120.0),
+            semi_m: Qty::new(120.0),
+            minor_m: Qty::new(60.0),
         },
         rotation: Rotation::NONE,
         min_samples: 0,
         max_samples: 12,
     };
-    let grid = BrickGridSpec::new([0.0; 3], [5.0; 3]).expect("grid");
+    let grid = BrickGridSpec::new([0.0; 3].map(Qty::new), [5.0; 3].map(Qty::new)).expect("grid");
     let coords: Vec<BrickCoord> = [(0, 0), (1, 0), (0, 1), (1, 1)]
         .into_iter()
         .map(|(x, y)| BrickCoord::new(x, y, 0).expect("coord"))
@@ -139,7 +139,7 @@ fn build_regen_spec(spec_bytes: &[u8]) -> (BrickRegenSpec, u32, Vec<BrickCoord>)
         model,
         n_lines: 32,
         search,
-        prior_mean: GaussianMean(0.0),
+        prior_mean: GaussianMean(Qty::new(0.0)),
         grid,
     };
     (spec, n_real, coords)
@@ -157,10 +157,10 @@ fn compute_projection(spec_bytes: &[u8], ev_bytes: &[u8]) -> (Vec<u8>, SmuSummar
             let b = regenerate_brick(&spec, r, c, &pts).expect("regen brick");
             verify_brick_regeneration(b.digest, &b).expect("G-STRATA-5 self-check");
             if c.bx == 0 && c.by == 0 {
-                anchor_grades.push(1.85 * det::exp(0.45 * b.values[0]));
+                anchor_grades.push(Qty::new(1.85 * det::exp(0.45 * b.values[0].value())));
             }
             for &y in &b.values {
-                let g = 1.85 * det::exp(0.45 * y);
+                let g = 1.85 * det::exp(0.45 * y.value());
                 if g >= 1.17 {
                     ore_t += 500.0;
                     metal_g += 500.0 * g;
@@ -174,9 +174,9 @@ fn compute_projection(spec_bytes: &[u8], ev_bytes: &[u8]) -> (Vec<u8>, SmuSummar
     let smu = summarize_smu_ensemble(
         &anchor_grades,
         &SmuSummaryMeta {
-            cutoffs: [0.5, 1.17, 2.0, 3.0],
-            distance_to_data_m: 12.5,
-            domain_probs: [1.0, 0.0, 0.0, 0.0],
+            cutoffs: [0.5, 1.17, 2.0, 3.0].map(Qty::new),
+            distance_to_data_m: Qty::new(12.5),
+            domain_probs: [1.0, 0.0, 0.0, 0.0].map(Qty::new),
             domain_ids: [1, 0, 0, 0],
             soft_contact: false,
         },
@@ -430,7 +430,7 @@ fn test_gate_strata_g5_independent_qp_brick_regeneration_and_snapshot_triple_rep
     let mut bad_brick =
         regenerate_brick(&regen_spec, 0, coords[0], &decode_points(&ev_cas)).expect("brick");
     let good_digest = bad_brick.digest;
-    bad_brick.values[0] = f64::from_bits(bad_brick.values[0].to_bits() ^ 1);
+    bad_brick.values[0] = Qty::new(f64::from_bits(bad_brick.values[0].value().to_bits() ^ 1));
     let b_err = verify_brick_regeneration(good_digest, &bad_brick).expect_err("G-STRATA-5 tamper");
     assert!(
         matches!(b_err, GeostatError::DigestMismatch { .. })

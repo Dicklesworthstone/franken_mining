@@ -27,15 +27,15 @@
 use fmine_core::det;
 use fmine_numerics::cholesky_solve;
 
-use crate::GeostatError;
 use crate::experimental::Experimental;
 use crate::model::{self, MAX_STRUCTURES, Model, Ranges, Rotation, Shape, Structure};
+use crate::{FitObjective, GeostatError, Length, Qty, RangeReachFactor};
 
 /// Most objective evaluations one fit may spend.
 pub const MAX_EVALUATIONS: u32 = 200_000;
 
 /// A fitted range lies between the shortest lag over this and the longest times it.
-pub const RANGE_REACH: f64 = 1000.0;
+pub const RANGE_REACH: Qty<RangeReachFactor> = Qty::new(1000.0);
 
 const MAX_RESTARTS: u32 = 20;
 /// Initial simplex step in log range (a factor of e^0.5 ≈ 1.65), and the step of each restart.
@@ -65,15 +65,15 @@ pub enum Weights {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Range {
     /// Held at this value.
-    Fixed(f64),
+    Fixed(Qty<Length>),
     /// Fitted, starting here.
-    Free(f64),
+    Free(Qty<Length>),
 }
 
 impl Range {
     const fn value(self) -> f64 {
         match self {
-            Self::Fixed(v) | Self::Free(v) => v,
+            Self::Fixed(v) | Self::Free(v) => v.value(),
         }
     }
 }
@@ -122,7 +122,7 @@ pub struct Fit {
     /// The model.
     pub model: Model,
     /// The weighted sum of squares it leaves, with the weights averaging 1.
-    pub objective: f64,
+    pub objective: Qty<FitObjective>,
     /// The lags it was fitted to.
     pub points: usize,
     /// Objective evaluations spent.
@@ -184,15 +184,15 @@ impl Problem<'_> {
             let frame = model::frame(
                 rotation,
                 &Ranges {
-                    major_m: r[0],
-                    semi_m: r[1],
-                    minor_m: r[2],
+                    major_m: Qty::new(r[0]),
+                    semi_m: Qty::new(r[1]),
+                    minor_m: Qty::new(r[2]),
                 },
             );
             cols.push(
                 self.points
                     .iter()
-                    .map(|p| s.shape.at(model::scaled(&frame, p.lag)))
+                    .map(|p| s.shape.at_raw(model::scaled(&frame, p.lag)))
                     .collect(),
             );
         }
@@ -437,19 +437,19 @@ pub fn fit(variograms: &[Experimental], spec: &Spec) -> Result<Fit, GeostatError
         .zip(&sills[offset..])
         .map(|(((s, rotation), r), sill)| Structure {
             shape: s.shape,
-            sill: *sill,
+            sill: Qty::new(*sill),
             ranges: Ranges {
-                major_m: r[0],
-                semi_m: r[1],
-                minor_m: r[2],
+                major_m: Qty::new(r[0]),
+                semi_m: Qty::new(r[1]),
+                minor_m: Qty::new(r[2]),
             },
             rotation: *rotation,
         })
         .collect();
     let nugget = if spec.nugget { sills[0] } else { 0.0 };
     Ok(Fit {
-        model: Model::new(nugget, structures)?,
-        objective,
+        model: Model::new(Qty::new(nugget), structures)?,
+        objective: Qty::new(objective),
         points: problem.points.len(),
         evaluations: search.evaluations,
         restarts,
@@ -476,29 +476,23 @@ fn problem<'a>(variograms: &[Experimental], spec: &'a Spec) -> Result<Problem<'a
         if e.lags.is_empty() {
             continue;
         }
-        let u = e.direction.frame()[0];
+        let u = e.direction.frame_raw()[0];
         omni |= e.direction.is_omnidirectional();
         directions.push(u);
         for (l, lag) in e.lags.iter().enumerate() {
-            let ok = lag.pairs > 0
-                && lag.mean_distance_m.is_finite()
-                && lag.mean_distance_m > 0.0
-                && lag.gamma.is_finite()
-                && lag.gamma >= 0.0;
+            let h = lag.mean_distance_m.value();
+            let gamma = lag.gamma.value();
+            let ok = lag.pairs > 0 && h.is_finite() && h > 0.0 && gamma.is_finite() && gamma >= 0.0;
             if !ok {
                 return Err(GeostatError::invalid(
                     format!("variograms[{v}].lags[{l}]"),
-                    format!(
-                        "{} pairs, distance {} m, γ {}",
-                        lag.pairs, lag.mean_distance_m, lag.gamma
-                    ),
+                    format!("{} pairs, distance {h} m, γ {gamma}", lag.pairs),
                 ));
             }
-            let h = lag.mean_distance_m;
             let n = lag.pairs as f64;
             points.push(Point {
                 lag: [u[0] * h, u[1] * h, u[2] * h],
-                gamma: lag.gamma,
+                gamma,
                 weight: match spec.weights {
                     Weights::Pairs => n,
                     Weights::PairsOverDistanceSquared => n / (h * h),
@@ -520,7 +514,10 @@ fn problem<'a>(variograms: &[Experimental], spec: &'a Spec) -> Result<Problem<'a
         let h = det::sqrt(p.lag[0] * p.lag[0] + p.lag[1] * p.lag[1] + p.lag[2] * p.lag[2]);
         (lo.min(h), hi.max(h))
     });
-    let (lo, hi) = (shortest / RANGE_REACH, longest * RANGE_REACH);
+    let (lo, hi) = (
+        shortest / RANGE_REACH.value(),
+        longest * RANGE_REACH.value(),
+    );
 
     let mut rotations = Vec::with_capacity(spec.structures.len());
     let mut base = Vec::with_capacity(spec.structures.len());
@@ -607,7 +604,7 @@ fn identifiable(
     axes: &[(Option<usize>, Range)],
     directions: &[[f64; 3]],
 ) -> Result<(), GeostatError> {
-    let frame = rotation.axes();
+    let frame = rotation.axes_raw();
     let mut basis: Vec<Vec<f64>> = Vec::new();
     for (axis, range) in axes {
         let (Some(a), Range::Free(_)) = (axis, range) else {

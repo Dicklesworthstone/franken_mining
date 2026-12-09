@@ -12,7 +12,7 @@ use fmine_claim::SpatialSupport;
 use fmine_drill::composite::CompositeSet;
 use fmine_drill::desurvey::Trace;
 
-use crate::GeostatError;
+use crate::{GeostatError, Length, Qty, SampleValue, Variance};
 
 /// Most samples one set may hold.
 pub const MAX_SAMPLES: usize = u32::MAX as usize;
@@ -21,13 +21,13 @@ pub const MAX_SAMPLES: usize = u32::MAX as usize;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sample {
     /// Easting, m.
-    pub east_m: f64,
+    pub east_m: Qty<Length>,
     /// Northing, m.
-    pub north_m: f64,
+    pub north_m: Qty<Length>,
     /// Elevation, m.
-    pub up_m: f64,
+    pub up_m: Qty<Length>,
     /// Its value.
-    pub value: f64,
+    pub value: Qty<SampleValue>,
     /// Its hole, as an index into [`SampleSet::holes`].
     pub hole: u32,
 }
@@ -80,10 +80,10 @@ impl SampleSet {
                 ));
             }
             for (name, v) in [
-                ("east_m", s.east_m),
-                ("north_m", s.north_m),
-                ("up_m", s.up_m),
-                ("value", s.value),
+                ("east_m", s.east_m.value()),
+                ("north_m", s.north_m.value()),
+                ("up_m", s.up_m.value()),
+                ("value", s.value.value()),
             ] {
                 if !v.is_finite() {
                     return Err(GeostatError::invalid(
@@ -127,18 +127,18 @@ impl SampleSet {
 
     /// The population variance of the values, the usual reference for a model's total sill; `None` when empty.
     #[must_use]
-    pub fn variance(&self) -> Option<f64> {
+    pub fn variance(&self) -> Option<Qty<Variance>> {
         if self.samples.is_empty() {
             return None;
         }
         let n = self.samples.len() as f64;
-        let mean = self.samples.iter().map(|s| s.value).sum::<f64>() / n;
+        let mean = self.samples.iter().map(|s| s.value.value()).sum::<f64>() / n;
         let ss = self
             .samples
             .iter()
-            .map(|s| (s.value - mean) * (s.value - mean))
+            .map(|s| (s.value.value() - mean) * (s.value.value() - mean))
             .sum::<f64>();
-        Some(ss / n)
+        Some(Qty::new(ss / n))
     }
 }
 
@@ -286,10 +286,10 @@ pub fn from_composites(
                 ));
             }
             out.set.samples.push(Sample {
-                east_m: p.easting_m.value(),
-                north_m: p.northing_m.value(),
-                up_m: p.elevation_m.value(),
-                value,
+                east_m: p.easting_m,
+                north_m: p.northing_m,
+                up_m: p.elevation_m,
+                value: Qty::new(value),
                 hole,
             });
         }

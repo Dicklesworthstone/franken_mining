@@ -20,9 +20,9 @@
 use fmine_core::det;
 use fmine_numerics::cholesky_solve;
 
-use crate::GeostatError;
 use crate::krige::{MAX_DISCRETISATION, MAX_NEIGHBOURS, Search};
 use crate::model::{Model, check_ranges, frame};
+use crate::{GeostatError, KrigingWeight, Length, Qty, SampleValue, Variance, l3, q3};
 
 /// Exact Gauss–Legendre quadrature order along a 1D drillhole or blasthole segment (`BD-316`, plan §13.7).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,22 +82,22 @@ impl QuadratureOrder {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ObservationSupport {
     /// Point support at `[east_m, north_m, up_m]`.
-    Point([f64; 3]),
+    Point([Qty<Length>; 3]),
     /// Straight desurveyed drill core composite or blasthole/RC interval integrated by Gauss–Legendre quadrature.
     Segment {
         /// Interval start coordinate `[east_m, north_m, up_m]`.
-        start_m: [f64; 3],
+        start_m: [Qty<Length>; 3],
         /// Interval end coordinate `[east_m, north_m, up_m]`.
-        end_m: [f64; 3],
+        end_m: [Qty<Length>; 3],
         /// 1D Gauss–Legendre quadrature order along the segment.
         order: QuadratureOrder,
     },
     /// Rectangular block centred on `center_m`, of `size_m` along east/north/up, discretised by `points` per axis.
     Block {
         /// Block centre `[east_m, north_m, up_m]`.
-        center_m: [f64; 3],
+        center_m: [Qty<Length>; 3],
         /// Block dimensions `[dx_m, dy_m, dz_m]`.
-        size_m: [f64; 3],
+        size_m: [Qty<Length>; 3],
         /// Equal sub-cell discretisation counts along each axis.
         points: [u32; 3],
     },
@@ -106,21 +106,30 @@ pub enum ObservationSupport {
 impl ObservationSupport {
     /// Geometric centre `[east_m, north_m, up_m]` used for neighbourhood search ellipsoid distance.
     #[must_use]
-    pub fn center(&self) -> [f64; 3] {
+    pub fn center(&self) -> [Qty<Length>; 3] {
+        l3(self.center_raw())
+    }
+
+    fn center_raw(&self) -> [f64; 3] {
         match *self {
-            Self::Point(p) => p,
-            Self::Segment { start_m, end_m, .. } => [
-                0.5 * (start_m[0] + end_m[0]),
-                0.5 * (start_m[1] + end_m[1]),
-                0.5 * (start_m[2] + end_m[2]),
-            ],
-            Self::Block { center_m, .. } => center_m,
+            Self::Point(p) => q3(p),
+            Self::Segment { start_m, end_m, .. } => {
+                let s = q3(start_m);
+                let e = q3(end_m);
+                [
+                    0.5 * (s[0] + e[0]),
+                    0.5 * (s[1] + e[1]),
+                    0.5 * (s[2] + e[2]),
+                ]
+            }
+            Self::Block { center_m, .. } => q3(center_m),
         }
     }
 
     fn quadrature_points(&self, field: &str) -> Result<Vec<([f64; 3], f64)>, GeostatError> {
         match *self {
             Self::Point(p) => {
+                let p = q3(p);
                 check_point(field, p)?;
                 Ok(vec![(p, 1.0)])
             }
@@ -129,6 +138,8 @@ impl ObservationSupport {
                 end_m,
                 order,
             } => {
+                let start_m = q3(start_m);
+                let end_m = q3(end_m);
                 check_point(&format!("{field}.start_m"), start_m)?;
                 check_point(&format!("{field}.end_m"), end_m)?;
                 if start_m == end_m {
@@ -158,6 +169,8 @@ impl ObservationSupport {
                 size_m,
                 points,
             } => {
+                let center_m = q3(center_m);
+                let size_m = q3(size_m);
                 check_point(&format!("{field}.center_m"), center_m)?;
                 for (axis, (&size, count)) in ["east", "north", "up"]
                     .iter()
@@ -227,9 +240,9 @@ pub struct MultiSupportObservation {
     /// Physical support of the sample (point, desurveyed segment, or block).
     pub support: ObservationSupport,
     /// Measured value on `support`.
-    pub value: f64,
+    pub value: Qty<SampleValue>,
     /// Heteroscedastic measurement-error variance $\sigma^2_{\varepsilon,i} \ge 0$ (in value units squared).
-    pub error_variance: f64,
+    pub error_variance: Qty<Variance>,
     /// Observation source class (DD vs. BH vs. RC).
     pub source: ObservationSource,
 }
@@ -261,7 +274,7 @@ impl MultiSupportParams {
     /// [`GeostatError::Invalid`] for a zero-sill model, invalid search radii/rotation, `min_samples == 0`,
     /// or `max_samples < max(min_samples, 2)` or `> MAX_NEIGHBOURS`.
     pub fn new(model: Model, search: Search, bias_mode: BiasMode) -> Result<Self, GeostatError> {
-        if model.sill() <= 0.0 {
+        if model.sill_raw() <= 0.0 {
             return Err(GeostatError::invalid(
                 "ms.model",
                 "a model with no sill has no covariance to krige with",
@@ -313,7 +326,7 @@ impl MultiSupportParams {
     fn neighbours(&self, obs: &[MultiSupportObservation], target_center: [f64; 3]) -> Vec<usize> {
         let mut inside: Vec<(f64, usize)> = Vec::new();
         for (i, o) in obs.iter().enumerate() {
-            let lag = sub3(o.support.center(), target_center);
+            let lag = sub3(o.support.center_raw(), target_center);
             let mut d2 = 0.0;
             for row in &self.search_frame {
                 let c = row[0] * lag[0] + row[1] * lag[1] + row[2] * lag[2];
@@ -335,7 +348,7 @@ pub struct MultiSupportWeight {
     /// Index of the observation in the input slice.
     pub observation: usize,
     /// Kriging weight $\lambda_i$.
-    pub weight: f64,
+    pub weight: Qty<KrigingWeight>,
 }
 
 /// Result of heteroscedastic multi-support kriging at one target support (`BD-316`).
@@ -344,13 +357,13 @@ pub enum MultiSupportKriged {
     /// Multi-support kriging estimate, variance, Lagrange multipliers, and weights.
     Estimate {
         /// $\sum_i \lambda_i z_i$.
-        value: f64,
+        value: Qty<SampleValue>,
         /// Kriging variance $\bar{C}(V, V) - \sum_i \lambda_i \bar{C}(v_i, V) - \mu_1$.
-        variance: f64,
+        variance: Qty<Variance>,
         /// Unbiasedness Lagrange multiplier $\mu_1$ ($\sum \lambda_i = 1$).
-        lagrange_mean: f64,
+        lagrange_mean: Qty<Variance>,
         /// Blasthole bias Lagrange multiplier $\mu_2$ (`0.0` when inactive or no blastholes present).
-        lagrange_bias: f64,
+        lagrange_bias: Qty<Variance>,
         /// Observation weights, nearest centre first.
         weights: Vec<MultiSupportWeight>,
     },
@@ -375,16 +388,16 @@ pub fn support_covariance(
     model: &Model,
     a: &ObservationSupport,
     b: &ObservationSupport,
-) -> Result<f64, GeostatError> {
+) -> Result<Qty<Variance>, GeostatError> {
     let qa = a.quadrature_points("support_a")?;
     let qb = b.quadrature_points("support_b")?;
-    Ok(quadrature_covariance(
+    Ok(Qty::new(quadrature_covariance(
         model,
         matches!(a, ObservationSupport::Point(_)),
         &qa,
         matches!(b, ObservationSupport::Point(_)),
         &qb,
-    ))
+    )))
 }
 
 fn quadrature_covariance(
@@ -395,7 +408,7 @@ fn quadrature_covariance(
     qb: &[([f64; 3], f64)],
 ) -> f64 {
     if a_is_point && b_is_point && qa[0].0 == qb[0].0 {
-        return model.sill();
+        return model.sill_raw();
     }
     let mut sum = 0.0;
     for &(pa, wa) in qa {
@@ -423,16 +436,18 @@ pub fn multisupport_krige(
     let target_is_point = matches!(target, ObservationSupport::Point(_));
 
     for (i, obs) in observations.iter().enumerate() {
-        if !obs.value.is_finite() {
+        let v = obs.value.value();
+        let ev = obs.error_variance.value();
+        if !v.is_finite() {
             return Err(GeostatError::invalid(
                 format!("ms.observations[{i}].value"),
-                format!("{} is not finite", obs.value),
+                format!("{v} is not finite"),
             ));
         }
-        if !(obs.error_variance.is_finite() && obs.error_variance >= 0.0) {
+        if !(ev.is_finite() && ev >= 0.0) {
             return Err(GeostatError::invalid(
                 format!("ms.observations[{i}].error_variance"),
-                format!("{} must be finite and non-negative", obs.error_variance),
+                format!("{ev} must be finite and non-negative"),
             ));
         }
         // Validate every observation support eagerly so malformed inputs are never silently ignored outside search.
@@ -441,7 +456,7 @@ pub fn multisupport_krige(
             .quadrature_points(&format!("ms.observations[{i}].support"))?;
     }
 
-    let near = params.neighbours(observations, target.center());
+    let near = params.neighbours(observations, target.center_raw());
     let n = near.len();
     if n < params.search.min_samples.max(2) {
         return Ok(MultiSupportKriged::Unestimated { found: n });
@@ -454,10 +469,10 @@ pub fn multisupport_krige(
         let obs = &observations[idx];
         near_quads.push(obs.support.quadrature_points("ms.obs")?);
         near_is_point.push(matches!(obs.support, ObservationSupport::Point(_)));
-        max_err_var = max_err_var.max(obs.error_variance);
+        max_err_var = max_err_var.max(obs.error_variance.value());
     }
 
-    let scale = params.model.sill() + max_err_var;
+    let scale = params.model.sill_raw() + max_err_var;
     if !(scale.is_finite() && scale > 0.0) {
         return Err(GeostatError::NoConvergence {
             detail: "multi-support covariance scale overflowed finite f64 range".to_string(),
@@ -474,7 +489,7 @@ pub fn multisupport_krige(
                 &near_quads[j],
             );
             if i == j {
-                cov += observations[near[i]].error_variance;
+                cov += observations[near[i]].error_variance.value();
             }
             let v = cov / scale;
             mat[i * n + j] = v;
@@ -574,19 +589,19 @@ pub fn multisupport_krige(
     let mut weights = Vec::with_capacity(n);
     for (k, &idx) in near.iter().enumerate() {
         let w = lambda[k];
-        value += w * observations[idx].value;
+        value += w * observations[idx].value.value();
         explained += w * rhs[k];
         weights.push(MultiSupportWeight {
             observation: idx,
-            weight: w,
+            weight: Qty::new(w),
         });
     }
 
     Ok(MultiSupportKriged::Estimate {
-        value,
-        variance: c_vv - scale * (explained + mu1),
-        lagrange_mean: scale * mu1,
-        lagrange_bias: scale * mu2,
+        value: Qty::new(value),
+        variance: Qty::new(c_vv - scale * (explained + mu1)),
+        lagrange_mean: Qty::new(scale * mu1),
+        lagrange_bias: Qty::new(scale * mu2),
         weights,
     })
 }

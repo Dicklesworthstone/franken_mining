@@ -14,7 +14,7 @@ Strata variography, kriging, conditional simulation and validation (`BD-237`, `B
 - For experimental variograms: up to 64 `experimental::Direction`s (azimuth, dip, angle tolerance, horizontal and vertical bandwidths), `experimental::Lags` (count up to 1,000, width, tolerance above 0 and at most the width) and a `Pairs` scope (any pair, pairs within a hole, pairs across holes).
 - For a fit: experimental variograms and a `fit::Spec`: whether there is a nugget, the structures (shape, and isotropic or anisotropic ranges each fixed or free from an initial value, under a fixed rotation), and the lag weights (`Pairs`: N, or `PairsOverDistanceSquared`: N / h²).
 - For kriging: a `model::Model`, a `krige::Search` (an ellipsoid given as radii and a `setrot` rotation, with the fewest and most samples to take) and a `krige::BlockSupport` (a point, or a block's size and its discretisation points along each axis), then a sample set and a target point.
-- Dependencies: `fmine-core` (`det` arithmetic), `fmine-evidence` (refusals), `fmine-claim` (`SpatialSupport`), `fmine-drill` (traces and composites) and `fmine-numerics` (`cholesky_solve`, for the fit and the kriging system) (`K2 -> S0`, `K2 -> K0`, `K2 -> K1`). Zero external crates.
+- Dependencies: `fmine-core` (`det` arithmetic), `fmine-units` (`Qty`, `Length`, `Volume`, `Mass`, `Dry`), `fmine-evidence` (refusals), `fmine-claim` (`SpatialSupport`), `fmine-drill` (traces, composites and typed `Degrees`/`Probability`/`RelativeError`/`UnitComponent` markers) and `fmine-numerics` (`cholesky_solve`, for the fit and the kriging system) (`K2 -> S0`, `K2 -> K0`, `K2 -> K1`). Zero external crates. All public physical/geostatistical quantities cross crate boundaries as typed `Qty<U>` wrappers (L-6 `0/0` bare `f64` debt; `Shape::at(h: f64)` keeps its registered dimensionless unit-lag allow row in `registries/l6_allow.toml`).
 
 ## 3. Outputs
 - `samples::FromComposites`: the sample set (each kept composite at the trace point of its mid-depth, rounded down to the millimetre) and the count of composites left out because they had another support, no value, part of their core unsampled, or censored bounds (counted whether substituted or refused).
@@ -81,6 +81,7 @@ Not applicable: no Claims are emitted, so no `EvidenceClass` or `KnowledgeState`
 - The fit weights are N and N/h²; Cressie's weights, which use the model's own γ, are not offered.
 
 ## 11. Public API
+- Root typed unit markers & re-exports (`fmine_units::{Dry, Length, Mass, Qty, Volume}`, `fmine_drill::{Degrees, Probability, RelativeError, UnitComponent}`, plus `SampleValue`, `Variance`, `UnitSemivariance`, `KrigingWeight`, `RangeReachFactor`, `FitObjective`, `DryBulkDensity`, `ContainedMetal`, `TailPower`, `NormalScoreUnit`, `Correlation`, `VarianceRatio`, `KrigingEfficiency`, `SlopeUnit`)
 - `GeostatError` (`error::GeostatError`)
 - `samples::{MAX_SAMPLES, Sample, SampleSet, Censored, FromComposites, from_composites}`
 - `experimental::{MAX_LAGS, MAX_DIRECTIONS, Direction, Lags, Pairs, Lag, Experimental, ExperimentalSet, experimental}`

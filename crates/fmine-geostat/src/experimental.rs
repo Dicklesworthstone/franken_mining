@@ -18,9 +18,9 @@
 
 use fmine_core::det;
 
-use crate::GeostatError;
 use crate::model::Rotation;
 use crate::samples::{Sample, SampleSet};
+use crate::{Degrees, GeostatError, Length, Qty, SampleValue, UnitComponent, Variance};
 
 /// Most lags one variogram may have.
 pub const MAX_LAGS: u32 = 1000;
@@ -36,67 +36,79 @@ const MAX_CELLS_PER_AXIS: f64 = 1e9;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Direction {
     /// Azimuth, clockwise from north, degrees.
-    pub azimuth_deg: f64,
+    pub azimuth_deg: Qty<Degrees>,
     /// Dip from horizontal, negative downward, degrees.
-    pub dip_deg: f64,
+    pub dip_deg: Qty<Degrees>,
     /// Half-angle of the cone of accepted pairs, degrees; 90 is omnidirectional.
-    pub angle_tolerance_deg: f64,
+    pub angle_tolerance_deg: Qty<Degrees>,
     /// Largest horizontal offset from the direction line, m.
-    pub bandwidth_h_m: f64,
+    pub bandwidth_h_m: Qty<Length>,
     /// Largest vertical offset from the direction line, m.
-    pub bandwidth_v_m: f64,
+    pub bandwidth_v_m: Qty<Length>,
 }
 
 impl Direction {
     /// Every pair, whatever its direction.
     pub const OMNIDIRECTIONAL: Self = Self {
-        azimuth_deg: 0.0,
-        dip_deg: 0.0,
-        angle_tolerance_deg: 90.0,
-        bandwidth_h_m: f64::INFINITY,
-        bandwidth_v_m: f64::INFINITY,
+        azimuth_deg: Qty::new(0.0),
+        dip_deg: Qty::new(0.0),
+        angle_tolerance_deg: Qty::new(90.0),
+        bandwidth_h_m: Qty::new(f64::INFINITY),
+        bandwidth_v_m: Qty::new(f64::INFINITY),
     };
 
     /// Whether every direction counts.
     #[must_use]
     pub fn is_omnidirectional(&self) -> bool {
-        self.angle_tolerance_deg >= 90.0
+        self.angle_tolerance_deg.value() >= 90.0
     }
 
     /// The direction's unit vector u, then the horizontal v perpendicular to it and w = u × v: the axes of a
     /// [`Rotation`] with this azimuth and dip and no rake.
     #[must_use]
-    pub fn frame(&self) -> [[f64; 3]; 3] {
+    pub fn frame(&self) -> [[Qty<UnitComponent>; 3]; 3] {
         Rotation {
             azimuth_deg: self.azimuth_deg,
             dip_deg: self.dip_deg,
-            rake_deg: 0.0,
+            rake_deg: Qty::new(0.0),
         }
         .axes()
     }
 
+    pub(crate) fn frame_raw(&self) -> [[f64; 3]; 3] {
+        Rotation {
+            azimuth_deg: self.azimuth_deg,
+            dip_deg: self.dip_deg,
+            rake_deg: Qty::new(0.0),
+        }
+        .axes_raw()
+    }
+
     fn check(&self, field: &str) -> Result<(), GeostatError> {
-        if !self.azimuth_deg.is_finite() {
+        let az = self.azimuth_deg.value();
+        let dip = self.dip_deg.value();
+        let tol = self.angle_tolerance_deg.value();
+        if !az.is_finite() {
             return Err(GeostatError::invalid(
                 format!("{field}.azimuth_deg"),
-                format!("{} is not finite", self.azimuth_deg),
+                format!("{az} is not finite"),
             ));
         }
-        if !(self.dip_deg.is_finite() && (-90.0..=90.0).contains(&self.dip_deg)) {
+        if !(dip.is_finite() && (-90.0..=90.0).contains(&dip)) {
             return Err(GeostatError::invalid(
                 format!("{field}.dip_deg"),
-                format!("{} is not between -90 and 90", self.dip_deg),
+                format!("{dip} is not between -90 and 90"),
             ));
         }
-        if !(self.angle_tolerance_deg > 0.0 && self.angle_tolerance_deg <= 90.0) {
+        if !(tol > 0.0 && tol <= 90.0) {
             return Err(GeostatError::invalid(
                 format!("{field}.angle_tolerance_deg"),
-                format!("{} is not above 0 and at most 90", self.angle_tolerance_deg),
+                format!("{tol} is not above 0 and at most 90"),
             ));
         }
         for (name, band) in [
-            ("bandwidth_h_m", self.bandwidth_h_m),
-            ("bandwidth_v_m", self.bandwidth_v_m),
+            ("bandwidth_h_m", self.bandwidth_h_m.value()),
+            ("bandwidth_v_m", self.bandwidth_v_m.value()),
         ] {
             if band.is_nan() || band <= 0.0 {
                 return Err(GeostatError::invalid(
@@ -115,32 +127,31 @@ pub struct Lags {
     /// Number of lags, the k-th centred at k·width.
     pub count: u32,
     /// Lag width, m.
-    pub width_m: f64,
+    pub width_m: Qty<Length>,
     /// Lag tolerance, m: above 0 and at most the width.
-    pub tolerance_m: f64,
+    pub tolerance_m: Qty<Length>,
 }
 
 impl Lags {
     fn check(&self) -> Result<(), GeostatError> {
+        let width_m = self.width_m.value();
+        let tolerance_m = self.tolerance_m.value();
         if self.count == 0 || self.count > MAX_LAGS {
             return Err(GeostatError::invalid(
                 "lags.count",
                 format!("{} lags; 1 to {MAX_LAGS}", self.count),
             ));
         }
-        if !(self.width_m.is_finite() && self.width_m > 0.0) {
+        if !(width_m.is_finite() && width_m > 0.0) {
             return Err(GeostatError::invalid(
                 "lags.width_m",
-                format!("{} is not a positive, finite width", self.width_m),
+                format!("{width_m} is not a positive, finite width"),
             ));
         }
-        if !(self.tolerance_m > 0.0 && self.tolerance_m <= self.width_m) {
+        if !(tolerance_m > 0.0 && tolerance_m <= width_m) {
             return Err(GeostatError::invalid(
                 "lags.tolerance_m",
-                format!(
-                    "{} is not above 0 and at most the width {}",
-                    self.tolerance_m, self.width_m
-                ),
+                format!("{tolerance_m} is not above 0 and at most the width {width_m}"),
             ));
         }
         Ok(())
@@ -148,20 +159,20 @@ impl Lags {
 
     /// The farthest a counted pair can be apart.
     fn reach(&self) -> f64 {
-        f64::from(self.count) * self.width_m + self.tolerance_m
+        f64::from(self.count) * self.width_m.value() + self.tolerance_m.value()
     }
 
     /// The lags a pair `h` apart may count in: a superset of those with |h − k·width| ≤ tolerance.
     fn candidates(&self, h: f64) -> (u32, u32) {
-        let lo = ((h - self.tolerance_m) / self.width_m).floor() - 1.0;
-        let hi = ((h + self.tolerance_m) / self.width_m).floor() + 1.0;
+        let lo = ((h - self.tolerance_m.value()) / self.width_m.value()).floor() - 1.0;
+        let hi = ((h + self.tolerance_m.value()) / self.width_m.value()).floor() + 1.0;
         let count = f64::from(self.count);
         // Both are clamped into 1..=count first, so the casts are exact.
         (lo.clamp(1.0, count) as u32, hi.clamp(0.0, count) as u32)
     }
 
     fn holds(&self, k: u32, h: f64) -> bool {
-        (h - f64::from(k) * self.width_m).abs() <= self.tolerance_m
+        (h - f64::from(k) * self.width_m.value()).abs() <= self.tolerance_m.value()
     }
 }
 
@@ -194,13 +205,13 @@ pub struct Lag {
     /// Pairs counted in it.
     pub pairs: u64,
     /// Their mean distance, m.
-    pub mean_distance_m: f64,
+    pub mean_distance_m: Qty<Length>,
     /// The semivariogram value.
-    pub gamma: f64,
+    pub gamma: Qty<Variance>,
     /// Mean value of the head samples.
-    pub head_mean: f64,
+    pub head_mean: Qty<SampleValue>,
     /// Mean value of the tail samples.
-    pub tail_mean: f64,
+    pub tail_mean: Qty<SampleValue>,
 }
 
 /// The experimental variogram of one direction: its lags that hold at least one pair, by k.
@@ -266,11 +277,11 @@ pub fn experimental(
     let tests: Vec<Test> = directions
         .iter()
         .map(|d| Test {
-            frame: d.frame(),
-            cos_tolerance: det::sin_cos(d.angle_tolerance_deg * crate::model::DEG).1,
+            frame: d.frame_raw(),
+            cos_tolerance: det::sin_cos(d.angle_tolerance_deg.value() * crate::model::DEG).1,
             omni: d.is_omnidirectional(),
-            band_h: d.bandwidth_h_m,
-            band_v: d.bandwidth_v_m,
+            band_h: d.bandwidth_h_m.value(),
+            band_v: d.bandwidth_v_m.value(),
         })
         .collect();
     let points = samples.samples();
@@ -286,7 +297,11 @@ pub fn experimental(
             if !pairs.admits(a, b) {
                 continue;
             }
-            let d = [b.east_m - a.east_m, b.north_m - a.north_m, b.up_m - a.up_m];
+            let d = [
+                b.east_m.value() - a.east_m.value(),
+                b.north_m.value() - a.north_m.value(),
+                b.up_m.value() - a.up_m.value(),
+            ];
             let h2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
             if h2 == 0.0 {
                 coincident_pairs += 1;
@@ -307,9 +322,9 @@ pub fn experimental(
                     continue;
                 }
                 let (head, tail) = if along >= 0.0 {
-                    (b.value, a.value)
+                    (b.value.value(), a.value.value())
                 } else {
-                    (a.value, b.value)
+                    (a.value.value(), b.value.value())
                 };
                 let diff = head - tail;
                 for k in k_lo..=k_hi {
@@ -338,10 +353,10 @@ pub fn experimental(
                     Lag {
                         k,
                         pairs: s.n,
-                        mean_distance_m: s.h / n,
-                        gamma: s.sq / (2.0 * n),
-                        head_mean: s.head / n,
-                        tail_mean: s.tail / n,
+                        mean_distance_m: Qty::new(s.h / n),
+                        gamma: Qty::new(s.sq / (2.0 * n)),
+                        head_mean: Qty::new(s.head / n),
+                        tail_mean: Qty::new(s.tail / n),
                     }
                 })
                 .collect(),
@@ -371,7 +386,11 @@ impl Grid {
     fn new(points: &[Sample], reach: f64) -> Result<Self, GeostatError> {
         let mut origin = [f64::INFINITY; 3];
         for p in points {
-            for (o, c) in origin.iter_mut().zip([p.east_m, p.north_m, p.up_m]) {
+            for (o, c) in
+                origin
+                    .iter_mut()
+                    .zip([p.east_m.value(), p.north_m.value(), p.up_m.value()])
+            {
                 *o = o.min(c);
             }
         }
@@ -379,11 +398,11 @@ impl Grid {
         let mut keys = Vec::with_capacity(points.len());
         for p in points {
             let mut key = [0i64; 3];
-            for ((k, o), c) in key
-                .iter_mut()
-                .zip(origin)
-                .zip([p.east_m, p.north_m, p.up_m])
-            {
+            for ((k, o), c) in key.iter_mut().zip(origin).zip([
+                p.east_m.value(),
+                p.north_m.value(),
+                p.up_m.value(),
+            ]) {
                 let index = ((c - o) / cell).floor();
                 if index > MAX_CELLS_PER_AXIS {
                     return Err(GeostatError::invalid(
@@ -441,10 +460,10 @@ mod tests {
             points
                 .iter()
                 .map(|&(p, value, hole)| Sample {
-                    east_m: p[0],
-                    north_m: p[1],
-                    up_m: p[2],
-                    value,
+                    east_m: Qty::new(p[0]),
+                    north_m: Qty::new(p[1]),
+                    up_m: Qty::new(p[2]),
+                    value: Qty::new(value),
                     hole,
                 })
                 .collect(),
@@ -456,8 +475,8 @@ mod tests {
     fn test_candidate_lags_cover_every_lag_a_distance_holds() {
         let lags = Lags {
             count: 12,
-            width_m: 2.5,
-            tolerance_m: 2.0,
+            width_m: Qty::new(2.5),
+            tolerance_m: Qty::new(2.0),
         };
         for step in 0..4000 {
             let h = f64::from(step) * 0.0125;
@@ -492,7 +511,11 @@ mod tests {
             grid.after(i, &mut near);
             let mut want = Vec::new();
             for (j, b) in samples.samples().iter().enumerate().skip(i + 1) {
-                let d = [b.east_m - a.east_m, b.north_m - a.north_m, b.up_m - a.up_m];
+                let d = [
+                    b.east_m.value() - a.east_m.value(),
+                    b.north_m.value() - a.north_m.value(),
+                    b.up_m.value() - a.up_m.value(),
+                ];
                 if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() <= reach {
                     want.push(j as u32);
                 }
@@ -510,23 +533,29 @@ mod tests {
         let samples = set(&[([0.0; 3], 1.0, 0), ([1.0, 0.0, 0.0], 2.0, 0)], 1);
         let ok = Lags {
             count: 4,
-            width_m: 1.0,
-            tolerance_m: 0.5,
+            width_m: Qty::new(1.0),
+            tolerance_m: Qty::new(0.5),
         };
         let bad_lags = [
             (Lags { count: 0, ..ok }, "lags.count"),
             (Lags { count: 1001, ..ok }, "lags.count"),
-            (Lags { width_m: 0.0, ..ok }, "lags.width_m"),
             (
                 Lags {
-                    tolerance_m: 1.5,
+                    width_m: Qty::new(0.0),
+                    ..ok
+                },
+                "lags.width_m",
+            ),
+            (
+                Lags {
+                    tolerance_m: Qty::new(1.5),
                     ..ok
                 },
                 "lags.tolerance_m",
             ),
             (
                 Lags {
-                    tolerance_m: f64::NAN,
+                    tolerance_m: Qty::new(f64::NAN),
                     ..ok
                 },
                 "lags.tolerance_m",
@@ -542,42 +571,42 @@ mod tests {
         let bad_directions = [
             (
                 Direction {
-                    dip_deg: -91.0,
+                    dip_deg: Qty::new(-91.0),
                     ..d
                 },
                 "directions[0].dip_deg",
             ),
             (
                 Direction {
-                    azimuth_deg: f64::INFINITY,
+                    azimuth_deg: Qty::new(f64::INFINITY),
                     ..d
                 },
                 "directions[0].azimuth_deg",
             ),
             (
                 Direction {
-                    angle_tolerance_deg: 0.0,
+                    angle_tolerance_deg: Qty::new(0.0),
                     ..d
                 },
                 "directions[0].angle_tolerance_deg",
             ),
             (
                 Direction {
-                    angle_tolerance_deg: 91.0,
+                    angle_tolerance_deg: Qty::new(91.0),
                     ..d
                 },
                 "directions[0].angle_tolerance_deg",
             ),
             (
                 Direction {
-                    bandwidth_h_m: 0.0,
+                    bandwidth_h_m: Qty::new(0.0),
                     ..d
                 },
                 "directions[0].bandwidth_h_m",
             ),
             (
                 Direction {
-                    bandwidth_v_m: f64::NAN,
+                    bandwidth_v_m: Qty::new(f64::NAN),
                     ..d
                 },
                 "directions[0].bandwidth_v_m",

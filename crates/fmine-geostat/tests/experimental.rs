@@ -58,7 +58,17 @@ fn brute_force(
     let count = lags.count as usize;
     let mut sums = vec![vec![Sums::default(); count]; directions.len()];
     let mut coincident = 0;
-    let frames: Vec<[[f64; 3]; 3]> = directions.iter().map(Direction::frame).collect();
+    let frames: Vec<[[f64; 3]; 3]> = directions
+        .iter()
+        .map(|d| {
+            let f = d.frame();
+            [
+                [f[0][0].value(), f[0][1].value(), f[0][2].value()],
+                [f[1][0].value(), f[1][1].value(), f[1][2].value()],
+                [f[2][0].value(), f[2][1].value(), f[2][2].value()],
+            ]
+        })
+        .collect();
     for (i, a) in points.iter().enumerate() {
         for b in &points[i + 1..] {
             let keep = match pairs {
@@ -69,7 +79,11 @@ fn brute_force(
             if !keep {
                 continue;
             }
-            let d = [b.east_m - a.east_m, b.north_m - a.north_m, b.up_m - a.up_m];
+            let d = [
+                b.east_m.value() - a.east_m.value(),
+                b.north_m.value() - a.north_m.value(),
+                b.up_m.value() - a.up_m.value(),
+            ];
             let h2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
             if h2 == 0.0 {
                 coincident += 1;
@@ -79,24 +93,26 @@ fn brute_force(
             for ((dir, f), row) in directions.iter().zip(&frames).zip(&mut sums) {
                 let dot = |v: [f64; 3]| d[0] * v[0] + d[1] * v[1] + d[2] * v[2];
                 let along = dot(f[0]);
-                if dir.angle_tolerance_deg < 90.0 {
-                    let cos =
-                        det::sin_cos(dir.angle_tolerance_deg * std::f64::consts::PI / 180.0).1;
+                if dir.angle_tolerance_deg.value() < 90.0 {
+                    let cos = det::sin_cos(
+                        dir.angle_tolerance_deg.value() * std::f64::consts::PI / 180.0,
+                    )
+                    .1;
                     if along.abs() < cos * h
-                        || dot(f[1]).abs() > dir.bandwidth_h_m
-                        || dot(f[2]).abs() > dir.bandwidth_v_m
+                        || dot(f[1]).abs() > dir.bandwidth_h_m.value()
+                        || dot(f[2]).abs() > dir.bandwidth_v_m.value()
                     {
                         continue;
                     }
                 }
                 let (head, tail) = if along >= 0.0 {
-                    (b.value, a.value)
+                    (b.value.value(), a.value.value())
                 } else {
-                    (a.value, b.value)
+                    (a.value.value(), b.value.value())
                 };
                 for (k, s) in row.iter_mut().enumerate() {
-                    let centre = (k + 1) as f64 * lags.width_m;
-                    if (h - centre).abs() <= lags.tolerance_m {
+                    let centre = (k + 1) as f64 * lags.width_m.value();
+                    if (h - centre).abs() <= lags.tolerance_m.value() {
                         s.n += 1;
                         s.h += h;
                         s.sq += (head - tail) * (head - tail);
@@ -118,10 +134,10 @@ fn brute_force(
                     Lag {
                         k: u32::try_from(k + 1).unwrap(),
                         pairs: s.n,
-                        mean_distance_m: s.h / n,
-                        gamma: s.sq / (2.0 * n),
-                        head_mean: s.head / n,
-                        tail_mean: s.tail / n,
+                        mean_distance_m: Qty::new(s.h / n),
+                        gamma: Qty::new(s.sq / (2.0 * n)),
+                        head_mean: Qty::new(s.head / n),
+                        tail_mean: Qty::new(s.tail / n),
                     }
                 })
                 .collect()
@@ -137,10 +153,10 @@ fn bits(lags: &[Lag]) -> Vec<(u32, u64, [u64; 4])> {
                 l.k,
                 l.pairs,
                 [
-                    l.mean_distance_m.to_bits(),
-                    l.gamma.to_bits(),
-                    l.head_mean.to_bits(),
-                    l.tail_mean.to_bits(),
+                    l.mean_distance_m.value().to_bits(),
+                    l.gamma.value().to_bits(),
+                    l.head_mean.value().to_bits(),
+                    l.tail_mean.value().to_bits(),
                 ],
             )
         })
@@ -152,43 +168,43 @@ fn test_the_grid_search_gives_the_brute_force_lags_bit_for_bit() {
     let directions = [
         Direction::OMNIDIRECTIONAL,
         Direction {
-            azimuth_deg: 0.0,
-            dip_deg: 0.0,
-            angle_tolerance_deg: 22.5,
-            bandwidth_h_m: 20.0,
-            bandwidth_v_m: 8.0,
+            azimuth_deg: Qty::new(0.0),
+            dip_deg: Qty::new(0.0),
+            angle_tolerance_deg: Qty::new(22.5),
+            bandwidth_h_m: Qty::new(20.0),
+            bandwidth_v_m: Qty::new(8.0),
         },
         Direction {
-            azimuth_deg: 45.0,
-            dip_deg: -30.0,
-            angle_tolerance_deg: 15.0,
-            bandwidth_h_m: f64::INFINITY,
-            bandwidth_v_m: 5.0,
+            azimuth_deg: Qty::new(45.0),
+            dip_deg: Qty::new(-30.0),
+            angle_tolerance_deg: Qty::new(15.0),
+            bandwidth_h_m: Qty::new(f64::INFINITY),
+            bandwidth_v_m: Qty::new(5.0),
         },
         Direction {
-            azimuth_deg: 0.0,
-            dip_deg: -90.0,
-            angle_tolerance_deg: 10.0,
-            bandwidth_h_m: f64::INFINITY,
-            bandwidth_v_m: f64::INFINITY,
+            azimuth_deg: Qty::new(0.0),
+            dip_deg: Qty::new(-90.0),
+            angle_tolerance_deg: Qty::new(10.0),
+            bandwidth_h_m: Qty::new(f64::INFINITY),
+            bandwidth_v_m: Qty::new(f64::INFINITY),
         },
     ];
     let schemes = [
         Lags {
             count: 12,
-            width_m: 10.0,
-            tolerance_m: 5.0,
+            width_m: Qty::new(10.0),
+            tolerance_m: Qty::new(5.0),
         },
         // Overlapping classes: a pair counts in two lags.
         Lags {
             count: 8,
-            width_m: 15.0,
-            tolerance_m: 12.0,
+            width_m: Qty::new(15.0),
+            tolerance_m: Qty::new(12.0),
         },
         Lags {
             count: 40,
-            width_m: 2.5,
-            tolerance_m: 0.5,
+            width_m: Qty::new(2.5),
+            tolerance_m: Qty::new(0.5),
         },
     ];
     for seed in 0..4_u64 {
@@ -196,10 +212,10 @@ fn test_the_grid_search_gives_the_brute_force_lags_bit_for_bit() {
         // 450 m on every axis: at least four grid cells along each, so every neighbouring cell is searched.
         let mut points: Vec<Sample> = (0..1_500)
             .map(|i| Sample {
-                east_m: 400_000.0 + 450.0 * rng.unit(),
-                north_m: 8_640_000.0 + 450.0 * rng.unit(),
-                up_m: 1_200.0 + 450.0 * rng.unit(),
-                value: 0.01 * rng.unit() + if i % 3 == 0 { 0.02 } else { 0.0 },
+                east_m: Qty::new(400_000.0 + 450.0 * rng.unit()),
+                north_m: Qty::new(8_640_000.0 + 450.0 * rng.unit()),
+                up_m: Qty::new(1_200.0 + 450.0 * rng.unit()),
+                value: Qty::new(0.01 * rng.unit() + if i % 3 == 0 { 0.02 } else { 0.0 }),
                 hole: u32::try_from(i % 9).unwrap(),
             })
             .collect();
@@ -369,7 +385,15 @@ fn test_composites_of_two_holes_give_the_variograms_worked_by_hand() {
     let at: Vec<(u32, f64, f64, f64, f64)> = set
         .samples()
         .iter()
-        .map(|s| (s.hole, s.east_m, s.north_m, s.up_m, s.value))
+        .map(|s| {
+            (
+                s.hole,
+                s.east_m.value(),
+                s.north_m.value(),
+                s.up_m.value(),
+                s.value.value(),
+            )
+        })
         .collect();
     let want = [
         (0, 421_000.0, 1_299.0, 0.01),
@@ -395,16 +419,16 @@ fn test_composites_of_two_holes_give_the_variograms_worked_by_hand() {
 
     // Down the holes: lags of 2, 4 and 6 m.
     let down = Direction {
-        azimuth_deg: 0.0,
-        dip_deg: -90.0,
-        angle_tolerance_deg: 10.0,
-        bandwidth_h_m: f64::INFINITY,
-        bandwidth_v_m: f64::INFINITY,
+        azimuth_deg: Qty::new(0.0),
+        dip_deg: Qty::new(-90.0),
+        angle_tolerance_deg: Qty::new(10.0),
+        bandwidth_h_m: Qty::new(f64::INFINITY),
+        bandwidth_v_m: Qty::new(f64::INFINITY),
     };
     let lags = Lags {
         count: 3,
-        width_m: 2.0,
-        tolerance_m: 1.0,
+        width_m: Qty::new(2.0),
+        tolerance_m: Qty::new(1.0),
     };
     let v = experimental(set, &[down], &lags, Pairs::SameHole).unwrap();
     let l = &v.variograms[0].lags;
@@ -414,43 +438,52 @@ fn test_composites_of_two_holes_give_the_variograms_worked_by_hand() {
     );
     // Lag 1: A gives differences 0.01, 0.02, 0.03 and B 0.015, 0.02. Head is the deeper sample.
     assert!(
-        close(l[0].gamma, (1e-4 + 4e-4 + 9e-4 + 2.25e-4 + 4e-4) / 10.0),
+        close(
+            l[0].gamma.value(),
+            (1e-4 + 4e-4 + 9e-4 + 2.25e-4 + 4e-4) / 10.0
+        ),
         "{:?}",
         l[0]
     );
     assert!(
-        close(l[0].head_mean, (0.02 + 0.04 + 0.07 + 0.03 + 0.05) / 5.0),
+        close(
+            l[0].head_mean.value(),
+            (0.02 + 0.04 + 0.07 + 0.03 + 0.05) / 5.0
+        ),
         "{:?}",
         l[0]
     );
     assert!(
-        close(l[0].tail_mean, (0.01 + 0.02 + 0.04 + 0.045 + 0.03) / 5.0),
+        close(
+            l[0].tail_mean.value(),
+            (0.01 + 0.02 + 0.04 + 0.045 + 0.03) / 5.0
+        ),
         "{:?}",
         l[0]
     );
-    assert!((l[0].mean_distance_m - 2.0).abs() < 1e-9);
+    assert!((l[0].mean_distance_m.value() - 2.0).abs() < 1e-9);
     // Lag 2: 0.03 and 0.05 in A, 0.005 in B. Lag 3: 0.06 in A.
     assert!(
-        close(l[1].gamma, (9e-4 + 25e-4 + 0.25e-4) / 6.0),
+        close(l[1].gamma.value(), (9e-4 + 25e-4 + 0.25e-4) / 6.0),
         "{:?}",
         l[1]
     );
-    assert!(close(l[2].gamma, 36e-4 / 2.0), "{:?}", l[2]);
+    assert!(close(l[2].gamma.value(), 36e-4 / 2.0), "{:?}", l[2]);
     let across = experimental(set, &[down], &lags, Pairs::OtherHoles).unwrap();
     assert!(across.variograms[0].lags.is_empty());
 
     // Across the holes, east: only the pairs at one depth lie within 10° of horizontal (the next are 11.3° off).
     let east = Direction {
-        azimuth_deg: 90.0,
-        dip_deg: 0.0,
-        angle_tolerance_deg: 10.0,
-        bandwidth_h_m: f64::INFINITY,
-        bandwidth_v_m: f64::INFINITY,
+        azimuth_deg: Qty::new(90.0),
+        dip_deg: Qty::new(0.0),
+        angle_tolerance_deg: Qty::new(10.0),
+        bandwidth_h_m: Qty::new(f64::INFINITY),
+        bandwidth_v_m: Qty::new(f64::INFINITY),
     };
     let ten = Lags {
         count: 1,
-        width_m: 10.0,
-        tolerance_m: 1.0,
+        width_m: Qty::new(10.0),
+        tolerance_m: Qty::new(1.0),
     };
     let v = experimental(
         set,
@@ -463,17 +496,17 @@ fn test_composites_of_two_holes_give_the_variograms_worked_by_hand() {
     assert_eq!(e.len(), 1);
     assert_eq!(e[0].pairs, 3);
     assert!(
-        close(e[0].gamma, (12.25e-4 + 1e-4 + 1e-4) / 6.0),
+        close(e[0].gamma.value(), (12.25e-4 + 1e-4 + 1e-4) / 6.0),
         "{:?}",
         e[0]
     );
     assert!(
-        close(e[0].head_mean, (0.045 + 0.03 + 0.05) / 3.0),
+        close(e[0].head_mean.value(), (0.045 + 0.03 + 0.05) / 3.0),
         "{:?}",
         e[0]
     );
     assert!(
-        close(e[0].tail_mean, (0.01 + 0.02 + 0.04) / 3.0),
+        close(e[0].tail_mean.value(), (0.01 + 0.02 + 0.04) / 3.0),
         "{:?}",
         e[0]
     );

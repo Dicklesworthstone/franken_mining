@@ -93,31 +93,31 @@ fn synthetic_krige() -> KrigeInputs {
         ],
         samples: vec![
             Sample {
-                east_m: 85.0,
-                north_m: 95.0,
-                up_m: 1500.0,
-                value: 3.8,
+                east_m: Qty::new(85.0),
+                north_m: Qty::new(95.0),
+                up_m: Qty::new(1500.0),
+                value: Qty::new(3.8),
                 hole: 0,
             },
             Sample {
-                east_m: 115.0,
-                north_m: 105.0,
-                up_m: 1500.0,
-                value: 4.6,
+                east_m: Qty::new(115.0),
+                north_m: Qty::new(105.0),
+                up_m: Qty::new(1500.0),
+                value: Qty::new(4.6),
                 hole: 1,
             },
             Sample {
-                east_m: 100.0,
-                north_m: 82.0,
-                up_m: 1501.0,
-                value: 4.1,
+                east_m: Qty::new(100.0),
+                north_m: Qty::new(82.0),
+                up_m: Qty::new(1501.0),
+                value: Qty::new(4.1),
                 hole: 2,
             },
             Sample {
-                east_m: 98.0,
-                north_m: 120.0,
-                up_m: 1499.0,
-                value: 3.4,
+                east_m: Qty::new(98.0),
+                north_m: Qty::new(120.0),
+                up_m: Qty::new(1499.0),
+                value: Qty::new(3.4),
                 hole: 3,
             },
         ],
@@ -164,10 +164,10 @@ fn parse_krige_worksheet(doc: &TomlDoc) -> Result<KrigeInputs, Refusal> {
         let hole =
             u32::try_from(hole_idx).map_err(|_| invalid_input("hole index overflows u32"))?;
         samples.push(Sample {
-            east_m: row_req_f64(row, "east_m")?,
-            north_m: row_req_f64(row, "north_m")?,
-            up_m: row_req_f64(row, "up_m")?,
-            value: row_req_f64(row, "value")?,
+            east_m: Qty::new(row_req_f64(row, "east_m")?),
+            north_m: Qty::new(row_req_f64(row, "north_m")?),
+            up_m: Qty::new(row_req_f64(row, "up_m")?),
+            value: Qty::new(row_req_f64(row, "value")?),
             hole,
         });
     }
@@ -216,31 +216,18 @@ pub(super) fn execute_krige(input: &SliceInput, root: &Path) -> Envelope {
         )
     };
 
-    let rot = Rotation {
-        azimuth_deg: 0.0,
-        dip_deg: 0.0,
-        rake_deg: 0.0,
-    };
     let ranges = Ranges {
-        major_m: ki.range_m,
-        semi_m: ki.range_m,
-        minor_m: ki.range_m,
+        major_m: Qty::new(ki.range_m),
+        semi_m: Qty::new(ki.range_m),
+        minor_m: Qty::new(ki.range_m),
     };
     let model = match Model::new(
-        ki.nugget,
+        Qty::new(ki.nugget),
         vec![Structure {
             shape: ki.shape,
-            sill: ki.sill,
-            ranges: Ranges {
-                major_m: ranges.major_m,
-                semi_m: ranges.semi_m,
-                minor_m: ranges.minor_m,
-            },
-            rotation: Rotation {
-                azimuth_deg: rot.azimuth_deg,
-                dip_deg: rot.dip_deg,
-                rake_deg: rot.rake_deg,
-            },
+            sill: Qty::new(ki.sill),
+            ranges,
+            rotation: Rotation::NONE,
         }],
     ) {
         Ok(m) => m,
@@ -248,18 +235,18 @@ pub(super) fn execute_krige(input: &SliceInput, root: &Path) -> Envelope {
     };
     let support = match ki.block_size_m {
         Some(size_m) => BlockSupport::Block {
-            size_m,
+            size_m: size_m.map(Qty::new),
             points: [2, 2, 2],
         },
         None => BlockSupport::Point,
     };
     let search = Search {
         radii: Ranges {
-            major_m: ki.range_m * 1.5,
-            semi_m: ki.range_m * 1.5,
-            minor_m: ki.range_m * 1.5,
+            major_m: Qty::new(ki.range_m * 1.5),
+            semi_m: Qty::new(ki.range_m * 1.5),
+            minor_m: Qty::new(ki.range_m * 1.5),
         },
-        rotation: rot,
+        rotation: Rotation::NONE,
         min_samples: 2,
         max_samples: 16,
     };
@@ -276,7 +263,7 @@ pub(super) fn execute_krige(input: &SliceInput, root: &Path) -> Envelope {
         Ok(s) => s,
         Err(e) => return Envelope::refused(KRIGE_VERB, map_geo(e), default_next_actions()),
     };
-    let kriged = match ordinary(&params, &sample_set, ki.target) {
+    let kriged = match ordinary(&params, &sample_set, ki.target.map(Qty::new)) {
         Ok(k) => k,
         Err(e) => return Envelope::refused(KRIGE_VERB, map_geo(e), default_next_actions()),
     };
@@ -353,12 +340,12 @@ pub(super) fn execute_krige(input: &SliceInput, root: &Path) -> Envelope {
             lagrange,
             weights,
         } => {
-            let sum_w: f64 = weights.iter().map(|w| w.weight).sum();
+            let sum_w: f64 = weights.iter().map(|w| w.weight.value()).sum();
             format!(
                 "{{\"status\":\"estimated\",\"value\":{},\"variance\":{},\"lagrange\":{},\"samples_used\":{},\"weight_sum\":{}}}",
-                fmt_f64(*value),
-                fmt_f64(*variance),
-                fmt_f64(*lagrange),
+                fmt_f64(value.value()),
+                fmt_f64(variance.value()),
+                fmt_f64(lagrange.value()),
                 weights.len(),
                 fmt_f64(sum_w),
             )

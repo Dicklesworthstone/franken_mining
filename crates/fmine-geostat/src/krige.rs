@@ -25,9 +25,9 @@
 
 use fmine_numerics::cholesky_solve;
 
-use crate::GeostatError;
 use crate::model::{Model, Ranges, Rotation, check_ranges, frame};
 use crate::samples::{Sample, SampleSet};
+use crate::{GeostatError, KrigingWeight, Length, Qty, SampleValue, Variance, q3};
 
 /// Most samples a neighbourhood may take.
 pub const MAX_NEIGHBOURS: usize = 256;
@@ -57,7 +57,7 @@ pub enum BlockSupport {
     /// each axis.
     Block {
         /// The block's size along east, north and up, m.
-        size_m: [f64; 3],
+        size_m: [Qty<Length>; 3],
         /// Discretisation points along each axis.
         points: [u32; 3],
     },
@@ -83,7 +83,7 @@ pub struct Weight {
     /// The sample's index in the sample set.
     pub sample: usize,
     /// Its kriging weight.
-    pub weight: f64,
+    pub weight: Qty<KrigingWeight>,
 }
 
 /// The result at one target.
@@ -92,12 +92,12 @@ pub enum Kriged {
     /// An estimate.
     Estimate {
         /// Σλz, in the samples' units.
-        value: f64,
+        value: Qty<SampleValue>,
         /// The kriging variance, in the samples' units squared. At a sample's own location under point support it
         /// is zero to rounding, and rounding can leave it slightly below zero; it is reported as computed.
-        variance: f64,
+        variance: Qty<Variance>,
         /// μ, in the samples' units squared.
-        lagrange: f64,
+        lagrange: Qty<Variance>,
         /// The weights, nearest sample first.
         weights: Vec<Weight>,
     },
@@ -117,7 +117,7 @@ impl OkParams {
     /// [`MAX_NEIGHBOURS`], a block size that is not positive and finite, or a discretisation with an axis of no
     /// points or more than [`MAX_DISCRETISATION`] points in all.
     pub fn new(model: Model, search: Search, support: BlockSupport) -> Result<Self, GeostatError> {
-        let sill = model.sill();
+        let sill = model.sill_raw();
         if sill <= 0.0 {
             return Err(GeostatError::invalid(
                 "ok.model",
@@ -184,8 +184,8 @@ impl OkParams {
     /// C̄(V, V): the total sill for a point, and the mean nugget-free covariance over every pair of
     /// discretisation points for a block.
     #[must_use]
-    pub const fn block_covariance(&self) -> f64 {
-        self.cbb
+    pub const fn block_covariance(&self) -> Qty<Variance> {
+        Qty::new(self.cbb)
     }
 
     /// The indices of the samples in the neighbourhood of `target`, nearest first, at most `max_samples`.
@@ -211,7 +211,7 @@ impl OkParams {
     /// zero lag, the nugget-free covariance elsewhere.
     fn point_covariance(&self, lag: [f64; 3]) -> f64 {
         if lag == [0.0; 3] {
-            self.model.sill()
+            self.model.sill_raw()
         } else {
             self.model.structured_covariance(lag)
         }
@@ -238,8 +238,9 @@ impl OkParams {
 pub fn ordinary(
     params: &OkParams,
     samples: &SampleSet,
-    target: [f64; 3],
+    target: [Qty<Length>; 3],
 ) -> Result<Kriged, GeostatError> {
+    let target = q3(target);
     if target.iter().any(|c| !c.is_finite()) {
         return Err(GeostatError::invalid(
             "ok.target",
@@ -252,7 +253,7 @@ pub fn ordinary(
     if n < params.search.min_samples.max(2) {
         return Ok(Kriged::Unestimated { found: n });
     }
-    let sill = params.model.sill();
+    let sill = params.model.sill_raw();
     let mut c = vec![0.0; n * n];
     for (i, &si) in near.iter().enumerate() {
         for (j, &sj) in near.iter().enumerate().take(i + 1) {
@@ -280,23 +281,23 @@ pub fn ordinary(
     let mut weights = Vec::with_capacity(n);
     for (k, &s) in near.iter().enumerate() {
         let w = a[k] - mu * b[k];
-        value += w * all[s].value;
+        value += w * all[s].value.value();
         explained += w * r[k];
         weights.push(Weight {
             sample: s,
-            weight: w,
+            weight: Qty::new(w),
         });
     }
     Ok(Kriged::Estimate {
-        value,
-        variance: sill * (params.cbb / sill - explained - mu),
-        lagrange: sill * mu,
+        value: Qty::new(value),
+        variance: Qty::new(sill * (params.cbb / sill - explained - mu)),
+        lagrange: Qty::new(sill * mu),
         weights,
     })
 }
 
 fn position(s: &Sample) -> [f64; 3] {
-    [s.east_m, s.north_m, s.up_m]
+    [s.east_m.value(), s.north_m.value(), s.up_m.value()]
 }
 
 fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
@@ -309,6 +310,7 @@ fn offsets(support: &BlockSupport) -> Result<Vec<[f64; 3]>, GeostatError> {
     let BlockSupport::Block { size_m, points } = *support else {
         return Ok(vec![[0.0; 3]]);
     };
+    let size_m = q3(size_m);
     for (axis, (size, count)) in ["east", "north", "up"]
         .iter()
         .zip(size_m.iter().zip(points))
@@ -363,10 +365,10 @@ mod tests {
         let samples = points
             .iter()
             .map(|&(p, value)| Sample {
-                east_m: p[0],
-                north_m: p[1],
-                up_m: p[2],
-                value,
+                east_m: Qty::new(p[0]),
+                north_m: Qty::new(p[1]),
+                up_m: Qty::new(p[2]),
+                value: Qty::new(value),
                 hole: 0,
             })
             .collect();
@@ -381,10 +383,10 @@ mod tests {
 
     fn spherical(nugget: f64, sill: f64, range_m: f64) -> Model {
         Model::new(
-            nugget,
+            Qty::new(nugget),
             vec![Structure {
                 shape: Shape::Spherical,
-                sill,
+                sill: Qty::new(sill),
                 ranges: Ranges::isotropic(range_m),
                 rotation: Rotation::NONE,
             }],
@@ -421,17 +423,27 @@ mod tests {
             variance,
             lagrange,
             weights,
-        } = ordinary(&ok, &samples, [0.0, 0.0, 0.0]).unwrap()
+        } = ordinary(&ok, &samples, crate::l3([0.0, 0.0, 0.0])).unwrap()
         else {
             panic!("estimated");
         };
         let (total, c12, c0) = (1.0, 0.8 * sph(20.0 / 50.0), 0.8 * sph(10.0 / 50.0));
         let mu = c0 - (total + c12) / 2.0;
-        assert!((value - 2.0).abs() < 1e-12, "{value}");
-        assert!((lagrange - mu).abs() < 1e-12, "{lagrange} vs {mu}");
-        assert!((variance - (total - c0 - mu)).abs() < 1e-12, "{variance}");
+        assert!((value.value() - 2.0).abs() < 1e-12, "{value:?}");
+        assert!(
+            (lagrange.value() - mu).abs() < 1e-12,
+            "{lagrange:?} vs {mu}"
+        );
+        assert!(
+            (variance.value() - (total - c0 - mu)).abs() < 1e-12,
+            "{variance:?}"
+        );
         assert_eq!(weights.iter().map(|w| w.sample).collect::<Vec<_>>(), [0, 1]);
-        assert!(weights.iter().all(|w| (w.weight - 0.5).abs() < 1e-12));
+        assert!(
+            weights
+                .iter()
+                .all(|w| (w.weight.value() - 0.5).abs() < 1e-12)
+        );
     }
 
     /// A block's C̄(V, V) is the mean nugget-free covariance over every pair of its points: for a block of two
@@ -439,12 +451,12 @@ mod tests {
     #[test]
     fn test_a_block_averages_the_covariance_without_the_nugget() {
         let support = BlockSupport::Block {
-            size_m: [20.0, 4.0, 4.0],
+            size_m: crate::l3([20.0, 4.0, 4.0]),
             points: [2, 1, 1],
         };
         let ok = OkParams::new(spherical(0.3, 0.7, 40.0), search(100.0, 2, 8), support).unwrap();
         let want = (2.0 * 0.7 + 2.0 * 0.7 * sph(10.0 / 40.0)) / 4.0;
-        assert!((ok.block_covariance() - want).abs() < 1e-15);
+        assert!((ok.block_covariance().value() - want).abs() < 1e-15);
         assert_eq!(ok.offsets, vec![[-5.0, 0.0, 0.0], [5.0, 0.0, 0.0]]);
     }
 
@@ -455,7 +467,7 @@ mod tests {
                 spherical(0.3, 0.7, 40.0),
                 search(100.0, 2, 8),
                 BlockSupport::Block {
-                    size_m: [20.0, 4.0, 4.0],
+                    size_m: crate::l3([20.0, 4.0, 4.0]),
                     points,
                 },
             )
@@ -491,20 +503,20 @@ mod tests {
         ]);
         let Kriged::Estimate {
             value, variance, ..
-        } = ordinary(&ok, &samples, [0.0, 0.0, 0.0]).unwrap()
+        } = ordinary(&ok, &samples, crate::l3([0.0, 0.0, 0.0])).unwrap()
         else {
             panic!("estimated");
         };
         assert!(
-            (value - 2.5).abs() < 1e-12 && variance.abs() < 1e-12,
-            "{value} {variance}"
+            (value.value() - 2.5).abs() < 1e-12 && variance.value().abs() < 1e-12,
+            "{value:?} {variance:?}"
         );
         assert_eq!(
-            ordinary(&ok, &samples, [200.0, 5.0, 0.0]).unwrap(),
+            ordinary(&ok, &samples, crate::l3([200.0, 5.0, 0.0])).unwrap(),
             Kriged::Unestimated { found: 1 }
         );
         let twins = set(&[([0.0, 0.0, 0.0], 1.0), ([0.0, 0.0, 0.0], 2.0)]);
-        let err = ordinary(&ok, &twins, [5.0, 0.0, 0.0]).unwrap_err();
+        let err = ordinary(&ok, &twins, crate::l3([5.0, 0.0, 0.0])).unwrap_err();
         assert!(matches!(err, GeostatError::NotObservable { .. }), "{err}");
     }
 
@@ -523,7 +535,9 @@ mod tests {
             ([5.0, 0.0, 0.0], 2.0),
             ([0.0, 0.0, 10.0], 3.0),
         ]);
-        let Kriged::Estimate { weights, .. } = ordinary(&ok, &samples, [0.0; 3]).unwrap() else {
+        let Kriged::Estimate { weights, .. } =
+            ordinary(&ok, &samples, crate::l3([0.0; 3])).unwrap()
+        else {
             panic!("estimated");
         };
         assert_eq!(weights.iter().map(|w| w.sample).collect::<Vec<_>>(), [1, 0]);
@@ -532,7 +546,9 @@ mod tests {
             ([5.0, 0.0, 0.0], 2.0),
             ([0.0, 0.0, -10.0], 1.0),
         ]);
-        let Kriged::Estimate { weights, .. } = ordinary(&ok, &flipped, [0.0; 3]).unwrap() else {
+        let Kriged::Estimate { weights, .. } =
+            ordinary(&ok, &flipped, crate::l3([0.0; 3])).unwrap()
+        else {
             panic!("estimated");
         };
         assert_eq!(weights.iter().map(|w| w.sample).collect::<Vec<_>>(), [1, 0]);
@@ -556,7 +572,10 @@ mod tests {
             BlockSupport::Point
         ));
         assert!(refused(search(-1.0, 2, 8), BlockSupport::Point));
-        let block = |size_m, points| BlockSupport::Block { size_m, points };
+        let block = |size_m: [f64; 3], points| BlockSupport::Block {
+            size_m: crate::l3(size_m),
+            points,
+        };
         assert!(refused(
             search(30.0, 2, 8),
             block([10.0, 0.0, 5.0], [2, 2, 2])
@@ -569,7 +588,7 @@ mod tests {
             search(30.0, 2, 8),
             block([10.0, 10.0, 5.0], [11, 10, 10])
         ));
-        let none = Model::new(0.0, Vec::new()).unwrap();
+        let none = Model::new(Qty::new(0.0), Vec::new()).unwrap();
         assert!(matches!(
             OkParams::new(none, search(30.0, 2, 8), BlockSupport::Point),
             Err(GeostatError::Invalid { .. })
@@ -577,7 +596,7 @@ mod tests {
         let ok = OkParams::new(model, search(30.0, 2, 8), BlockSupport::Point).unwrap();
         let samples = set(&[([0.0, 0.0, 0.0], 1.0)]);
         assert!(matches!(
-            ordinary(&ok, &samples, [f64::NAN, 0.0, 0.0]),
+            ordinary(&ok, &samples, crate::l3([f64::NAN, 0.0, 0.0])),
             Err(GeostatError::Invalid { .. })
         ));
     }

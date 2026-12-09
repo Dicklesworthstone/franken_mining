@@ -16,11 +16,6 @@ max_returns = 14
 max_fields = 136
 
 [[debt]]
-crate = "fmine-geostat"
-max_returns = 14
-max_fields = 129
-
-[[debt]]
 crate = "fmine-infer"
 max_returns = 42
 max_fields = 103

@@ -14,57 +14,64 @@
 
 use fmine_core::det;
 use fmine_core::rand::RngKey;
-use fmine_geostat::GeostatError;
 use fmine_geostat::krige::Search;
 use fmine_geostat::model::{Model, Ranges, Rotation, Shape, Structure};
 use fmine_geostat::sim::{
     ConditioningPoint, GaussianMean, SgsConfig, SkParams, SubCellNode, TurningBandsConfig,
     ValueSpace, regularize_subcells, sgs_simulate, simple_krige, turning_bands_simulate,
 };
+use fmine_geostat::{GeostatError, Length, NormalScoreUnit, Qty};
 
 const MU_LOG_GRADE: f64 = 0.5;
 const SIGMA_LOG_GRADE: f64 = 0.6;
 const SUBCELL_VOLUME_M3: f64 = 500.0; // 10m x 10m x 5m SMU sub-cell (8 per 20x20x10m panel)
 const SUBCELL_DENSITY_T_M3: f64 = 2.60;
 
-fn panel_geometry() -> ([[f64; 3]; 4], [[f64; 3]; 8]) {
+type Coord3 = [Qty<Length>; 3];
+
+fn pt(p: [f64; 3]) -> Coord3 {
+    [Qty::new(p[0]), Qty::new(p[1]), Qty::new(p[2])]
+}
+
+fn panel_geometry() -> ([Coord3; 4], [Coord3; 8]) {
     // 4 drillhole composites at the corners of a 20m x 20m x 10m panel.
     let drills = [
-        [-10.0, -10.0, 0.0],
-        [10.0, -10.0, 0.0],
-        [-10.0, 10.0, 0.0],
-        [10.0, 10.0, 0.0],
+        pt([-10.0, -10.0, 0.0]),
+        pt([10.0, -10.0, 0.0]),
+        pt([-10.0, 10.0, 0.0]),
+        pt([10.0, 10.0, 0.0]),
     ];
     // 2 x 2 x 2 = 8 SMU sub-cell centroids inside the panel.
     let subcells = [
-        [-5.0, -5.0, -2.5],
-        [5.0, -5.0, -2.5],
-        [-5.0, 5.0, -2.5],
-        [5.0, 5.0, -2.5],
-        [-5.0, -5.0, 2.5],
-        [5.0, -5.0, 2.5],
-        [-5.0, 5.0, 2.5],
-        [5.0, 5.0, 2.5],
+        pt([-5.0, -5.0, -2.5]),
+        pt([5.0, -5.0, -2.5]),
+        pt([-5.0, 5.0, -2.5]),
+        pt([5.0, 5.0, -2.5]),
+        pt([-5.0, -5.0, 2.5]),
+        pt([5.0, -5.0, 2.5]),
+        pt([-5.0, 5.0, 2.5]),
+        pt([5.0, 5.0, 2.5]),
     ];
     (drills, subcells)
 }
 
-fn physical_panel_metal(normal_scores: &[f64]) -> f64 {
+fn physical_panel_metal(normal_scores: &[Qty<NormalScoreUnit>]) -> f64 {
     let nodes: Vec<SubCellNode> = normal_scores
         .iter()
         .map(|&y| SubCellNode {
-            volume_m3: SUBCELL_VOLUME_M3,
-            dry_density_t_per_m3: SUBCELL_DENSITY_T_M3,
-            grade: det::exp(MU_LOG_GRADE + SIGMA_LOG_GRADE * y),
+            volume_m3: Qty::new(SUBCELL_VOLUME_M3),
+            dry_density_t_per_m3: Qty::new(SUBCELL_DENSITY_T_M3),
+            grade: Qty::new(det::exp(MU_LOG_GRADE + SIGMA_LOG_GRADE * y.value())),
         })
         .collect();
     regularize_subcells(ValueSpace::Physical, &nodes)
         .expect("physical-space regularization must succeed")
         .contained_metal
+        .value()
 }
 
-fn naive_transformed_space_panel_metal(normal_scores: &[f64]) -> f64 {
-    let mean_y = normal_scores.iter().sum::<f64>() / normal_scores.len() as f64;
+fn naive_transformed_space_panel_metal(normal_scores: &[Qty<NormalScoreUnit>]) -> f64 {
+    let mean_y = normal_scores.iter().map(|y| y.value()).sum::<f64>() / normal_scores.len() as f64;
     let total_mass = SUBCELL_VOLUME_M3 * SUBCELL_DENSITY_T_M3 * normal_scores.len() as f64;
     total_mass * det::exp(MU_LOG_GRADE + SIGMA_LOG_GRADE * mean_y)
 }
@@ -82,14 +89,14 @@ fn rng_key(partition: u32, realization: u32) -> RngKey {
 
 fn spherical_model() -> Model {
     Model::new(
-        0.05,
+        Qty::new(0.05),
         vec![Structure {
             shape: Shape::Spherical,
-            sill: 0.95,
+            sill: Qty::new(0.95),
             ranges: Ranges {
-                major_m: 30.0,
-                semi_m: 30.0,
-                minor_m: 30.0,
+                major_m: Qty::new(30.0),
+                semi_m: Qty::new(30.0),
+                minor_m: Qty::new(30.0),
             },
             rotation: Rotation::NONE,
         }],
@@ -100,9 +107,9 @@ fn spherical_model() -> Model {
 fn full_search() -> Search {
     Search {
         radii: Ranges {
-            major_m: 200.0,
-            semi_m: 200.0,
-            minor_m: 200.0,
+            major_m: Qty::new(200.0),
+            semi_m: Qty::new(200.0),
+            minor_m: Qty::new(200.0),
         },
         rotation: Rotation::NONE,
         min_samples: 0,
@@ -113,7 +120,8 @@ fn full_search() -> Search {
 #[test]
 fn test_gate_strata_g3_sgs_80pct_panel_metal_coverage_over_100_panels() {
     let model = spherical_model();
-    let sk = SkParams::new(model, full_search(), GaussianMean(0.0)).expect("valid SkParams");
+    let sk =
+        SkParams::new(model, full_search(), GaussianMean(Qty::new(0.0))).expect("valid SkParams");
     let (drills, subcells) = panel_geometry();
     let mut joint_coords = Vec::with_capacity(12);
     joint_coords.extend_from_slice(&drills);
@@ -122,9 +130,9 @@ fn test_gate_strata_g3_sgs_80pct_panel_metal_coverage_over_100_panels() {
     // G-STRATA-11 negative guard: averaging normal scores directly must refuse with FMINE-REF-103.
     let probe_nodes: Vec<SubCellNode> = (0..8)
         .map(|i| SubCellNode {
-            volume_m3: SUBCELL_VOLUME_M3,
-            dry_density_t_per_m3: SUBCELL_DENSITY_T_M3,
-            grade: f64::from(i) * 0.2,
+            volume_m3: Qty::new(SUBCELL_VOLUME_M3),
+            dry_density_t_per_m3: Qty::new(SUBCELL_DENSITY_T_M3),
+            grade: Qty::new(f64::from(i) * 0.2),
         })
         .collect();
     let err = regularize_subcells(ValueSpace::NormalScore, &probe_nodes).unwrap_err();
@@ -295,32 +303,32 @@ fn test_gate_strata_g3_sgs_80pct_panel_metal_coverage_over_100_panels() {
     // full conditional simulation is required for calibrated panel-metal intervals).
     let sk_pt = simple_krige(&sk, &cond0, subcells[0]).expect("SK estimate");
     assert!(
-        matches!(sk_pt, fmine_geostat::sim::SkResult::Estimate { variance, .. } if variance > 0.1)
+        matches!(sk_pt, fmine_geostat::sim::SkResult::Estimate { variance, .. } if variance.value() > 0.1)
     );
 }
 
 #[test]
 fn test_gate_strata_g3_turning_bands_80pct_panel_metal_coverage_over_64_panels() {
     let model = Model::new(
-        0.05,
+        Qty::new(0.05),
         vec![Structure {
             shape: Shape::Exponential,
-            sill: 0.95,
+            sill: Qty::new(0.95),
             ranges: Ranges {
-                major_m: 40.0,
-                semi_m: 25.0,
-                minor_m: 15.0,
+                major_m: Qty::new(40.0),
+                semi_m: Qty::new(25.0),
+                minor_m: Qty::new(15.0),
             },
             rotation: Rotation {
-                azimuth_deg: 25.0,
-                dip_deg: -10.0,
-                rake_deg: 0.0,
+                azimuth_deg: Qty::new(25.0),
+                dip_deg: Qty::new(-10.0),
+                rake_deg: Qty::new(0.0),
             },
         }],
     )
     .expect("valid anisotropic exponential model");
-    let sk =
-        SkParams::new(model.clone(), full_search(), GaussianMean(0.0)).expect("valid SkParams");
+    let sk = SkParams::new(model.clone(), full_search(), GaussianMean(Qty::new(0.0)))
+        .expect("valid SkParams");
     let (drills, subcells) = panel_geometry();
     let mut joint_coords = Vec::with_capacity(12);
     joint_coords.extend_from_slice(&drills);
@@ -355,14 +363,14 @@ fn test_gate_strata_g3_turning_bands_80pct_panel_metal_coverage_over_64_panels()
             let tb_cfg = TurningBandsConfig::new(
                 model.clone(),
                 128,
-                [0.0, 0.0, 0.0],
+                pt([0.0, 0.0, 0.0]),
                 rng_key(12, p * 1_000 + r),
             )
             .expect("valid TurningBandsConfig");
             let sim = turning_bands_simulate(
                 &tb_cfg,
                 &search,
-                GaussianMean(0.0),
+                GaussianMean(Qty::new(0.0)),
                 &conditioning,
                 &subcells,
             )

@@ -16,9 +16,12 @@ use fmine_core::hash::{Digest32, blake3_hash};
 use fmine_core::rand::{PhiloxStream, RngKey};
 use fmine_numerics::cholesky_solve;
 
-use crate::GeostatError;
 use crate::krige::{MAX_NEIGHBOURS, Search};
 use crate::model::{Model, Shape, check_ranges, frame};
+use crate::{
+    ContainedMetal, Correlation, Dry, DryBulkDensity, GeostatError, Length, Mass, NormalScoreUnit,
+    Probability, Qty, SampleValue, TailPower, Variance, Volume, l3, q3,
+};
 
 /// Edge length (nodes per axis) of a sparse leaf realization brick (8×8×8 = 512 nodes, plan §13.5).
 pub const BRICK_EDGE: usize = 8;
@@ -61,39 +64,39 @@ pub fn background_rng_key(seed_root: u64, var_group: u32, realization: u32, bric
 
 /// A value in standard normal-score space $\mathcal{N}(0, 1)$.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct NormalScore(pub f64);
+pub struct NormalScore(pub Qty<NormalScoreUnit>);
 
 /// A value in original physical units (e.g. g/t Au, % Cu, t/m³).
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct OriginalValue(pub f64);
+pub struct OriginalValue(pub Qty<SampleValue>);
 
-/// Stationary prior mean in Gaussian space (usually `GaussianMean(0.0)` for standard normal scores).
+/// Stationary prior mean in Gaussian space (usually `GaussianMean(Qty::new(0.0))` for standard normal scores).
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct GaussianMean(pub f64);
+pub struct GaussianMean(pub Qty<NormalScoreUnit>);
 
 /// Signed distance $\phi(x)$ to a geological contact surface, m (positive inside domain A, negative in domain B).
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct SignedDistanceM(pub f64);
+pub struct SignedDistanceM(pub Qty<Length>);
 
 /// Logistic transition half-width $\ell > 0$ across a soft contact, m.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct TransitionWidthM(pub f64);
+pub struct TransitionWidthM(pub Qty<Length>);
 
 /// Cross-correlation $\rho_{ab} \in (-1, 1]$ between domain A and domain B Gaussian fields at a contact node.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct CrossCorrelation(pub f64);
+pub struct CrossCorrelation(pub Qty<Correlation>);
 
 /// Tail extrapolation parameters for normal-score back-transformation (GSLIB `backtr` power-law tails).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TailModel {
     /// Minimum physical value attained in the lower tail ($z_{\min} \le \min_i z_i$).
-    pub lower_bound: f64,
+    pub lower_bound: Qty<SampleValue>,
     /// Maximum physical value attained in the upper tail ($z_{\max} \ge \max_i z_i$).
-    pub upper_bound: f64,
+    pub upper_bound: Qty<SampleValue>,
     /// Lower-tail power parameter $\omega_{\text{low}} > 0$ (`1.0` = linear in CDF).
-    pub lower_power: f64,
+    pub lower_power: Qty<TailPower>,
     /// Upper-tail power parameter $\omega_{\text{high}} > 0$ (`1.0` = linear in CDF).
-    pub upper_power: f64,
+    pub upper_power: Qty<TailPower>,
 }
 
 impl TailModel {
@@ -103,8 +106,8 @@ impl TailModel {
         Self {
             lower_bound: lower_bound.0,
             upper_bound: upper_bound.0,
-            lower_power: 1.0,
-            upper_power: 1.0,
+            lower_power: Qty::new(1.0),
+            upper_power: Qty::new(1.0),
         }
     }
 }
@@ -123,7 +126,7 @@ pub struct NormalScoreTransform {
     /// Corresponding normal scores $y_k = \Phi^{-1}(p_k)$.
     scores: Vec<f64>,
     /// Forward scores aligned with the original input order (exact despiked transform of the training samples).
-    forward_scores: Vec<f64>,
+    forward_scores: Vec<Qty<NormalScoreUnit>>,
     /// Tail extrapolation bounds and powers.
     tails: TailModel,
 }
@@ -134,7 +137,7 @@ impl NormalScoreTransform {
     /// # Errors
     /// [`GeostatError::Invalid`] if fewer than 2 values are supplied, any value is non-finite, or `tails`
     /// violates `lower_bound <= min(values)`, `upper_bound >= max(values)`, or positive finite powers.
-    pub fn fit(values: &[f64], tails: TailModel) -> Result<Self, GeostatError> {
+    pub fn fit(values: &[Qty<SampleValue>], tails: TailModel) -> Result<Self, GeostatError> {
         if values.len() < 2 {
             return Err(GeostatError::invalid(
                 "nscore.values",
@@ -142,24 +145,24 @@ impl NormalScoreTransform {
             ));
         }
         for (i, &v) in values.iter().enumerate() {
-            if !v.is_finite() {
+            if !v.value().is_finite() {
                 return Err(GeostatError::invalid(
                     format!("nscore.values[{i}]"),
-                    format!("{v} is not finite"),
+                    format!("{} is not finite", v.value()),
                 ));
             }
         }
         for (name, v) in [
-            ("tails.lower_bound", tails.lower_bound),
-            ("tails.upper_bound", tails.upper_bound),
+            ("tails.lower_bound", tails.lower_bound.value()),
+            ("tails.upper_bound", tails.upper_bound.value()),
         ] {
             if !v.is_finite() {
                 return Err(GeostatError::invalid(name, format!("{v} is not finite")));
             }
         }
         for (name, p) in [
-            ("tails.lower_power", tails.lower_power),
-            ("tails.upper_power", tails.upper_power),
+            ("tails.lower_power", tails.lower_power.value()),
+            ("tails.upper_power", tails.upper_power.value()),
         ] {
             if !(p.is_finite() && p > 0.0) {
                 return Err(GeostatError::invalid(
@@ -171,29 +174,28 @@ impl NormalScoreTransform {
 
         let mut indexed: Vec<(f64, usize)> = values
             .iter()
-            .copied()
             .enumerate()
-            .map(|(i, v)| (v, i))
+            .map(|(i, v)| (v.value(), i))
             .collect();
         indexed.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
 
         let z_min = indexed[0].0;
         let z_max = indexed[indexed.len() - 1].0;
-        if tails.lower_bound > z_min {
+        if tails.lower_bound.value() > z_min {
             return Err(GeostatError::invalid(
                 "nscore.tails.lower_bound",
                 format!(
                     "lower bound {} exceeds minimum sample value {z_min}",
-                    tails.lower_bound
+                    tails.lower_bound.value()
                 ),
             ));
         }
-        if tails.upper_bound < z_max {
+        if tails.upper_bound.value() < z_max {
             return Err(GeostatError::invalid(
                 "nscore.tails.upper_bound",
                 format!(
                     "upper bound {} is below maximum sample value {z_max}",
-                    tails.upper_bound
+                    tails.upper_bound.value()
                 ),
             ));
         }
@@ -203,7 +205,7 @@ impl NormalScoreTransform {
         let mut sorted_values = Vec::with_capacity(n);
         let mut probs = Vec::with_capacity(n);
         let mut scores = Vec::with_capacity(n);
-        let mut forward_scores = vec![0.0; n];
+        let mut forward_scores = vec![Qty::new(0.0); n];
 
         for (rank, &(val, orig_idx)) in indexed.iter().enumerate() {
             let p = (rank as f64 + 0.5) / nf;
@@ -211,7 +213,7 @@ impl NormalScoreTransform {
             sorted_values.push(val);
             probs.push(p);
             scores.push(y);
-            forward_scores[orig_idx] = y;
+            forward_scores[orig_idx] = Qty::new(y);
         }
 
         Ok(Self {
@@ -225,7 +227,7 @@ impl NormalScoreTransform {
 
     /// The despiked normal scores of the original training samples, in their original order.
     #[must_use]
-    pub fn training_scores(&self) -> &[f64] {
+    pub fn training_scores(&self) -> &[Qty<NormalScoreUnit>] {
         &self.forward_scores
     }
 
@@ -234,17 +236,18 @@ impl NormalScoreTransform {
     /// # Errors
     /// [`GeostatError::Invalid`] if `value` is not finite or lies outside `[lower_bound, upper_bound]`.
     pub fn forward(&self, value: OriginalValue) -> Result<NormalScore, GeostatError> {
-        let z = value.0;
+        let z = value.0.value();
+        let lo_bound = self.tails.lower_bound.value();
+        let hi_bound = self.tails.upper_bound.value();
+        let lo_pow = self.tails.lower_power.value();
+        let hi_pow = self.tails.upper_power.value();
         if !z.is_finite() {
             return Err(GeostatError::invalid("nscore.value", "not finite"));
         }
-        if z < self.tails.lower_bound || z > self.tails.upper_bound {
+        if z < lo_bound || z > hi_bound {
             return Err(GeostatError::invalid(
                 "nscore.value",
-                format!(
-                    "{z} lies outside declared tail bounds [{}, {}]",
-                    self.tails.lower_bound, self.tails.upper_bound
-                ),
+                format!("{z} lies outside declared tail bounds [{lo_bound}, {hi_bound}]"),
             ));
         }
         let n = self.sorted_values.len();
@@ -252,51 +255,53 @@ impl NormalScoreTransform {
         let zn = self.sorted_values[n - 1];
 
         if z < z0 {
-            let span = z0 - self.tails.lower_bound;
+            let span = z0 - lo_bound;
             if span <= 0.0 {
-                return Ok(NormalScore(self.scores[0]));
+                return Ok(NormalScore(Qty::new(self.scores[0])));
             }
-            let ratio = ((z - self.tails.lower_bound) / span).clamp(0.0, 1.0);
+            let ratio = ((z - lo_bound) / span).clamp(0.0, 1.0);
             if ratio == 0.0 {
                 // Bounded strictly inside (0, 1) so the normal score remains finite.
                 let p = self.probs[0] * 1e-6;
-                return Ok(NormalScore(det::norm_ppf(p)));
+                return Ok(NormalScore(Qty::new(det::norm_ppf(p))));
             }
-            let p = self.probs[0] * det_pow(ratio, self.tails.lower_power);
-            return Ok(NormalScore(det::norm_ppf(p.clamp(1e-15, 1.0 - 1e-15))));
+            let p = self.probs[0] * det_pow(ratio, lo_pow);
+            return Ok(NormalScore(Qty::new(det::norm_ppf(
+                p.clamp(1e-15, 1.0 - 1e-15),
+            ))));
         }
 
         if z > zn {
-            let span = self.tails.upper_bound - zn;
+            let span = hi_bound - zn;
             if span <= 0.0 {
-                return Ok(NormalScore(self.scores[n - 1]));
+                return Ok(NormalScore(Qty::new(self.scores[n - 1])));
             }
-            let ratio = ((self.tails.upper_bound - z) / span).clamp(0.0, 1.0);
+            let ratio = ((hi_bound - z) / span).clamp(0.0, 1.0);
             if ratio == 0.0 {
                 let p = 1.0 - (1.0 - self.probs[n - 1]) * 1e-6;
-                return Ok(NormalScore(det::norm_ppf(p)));
+                return Ok(NormalScore(Qty::new(det::norm_ppf(p))));
             }
-            let tail_prob = (1.0 - self.probs[n - 1]) * det_pow(ratio, self.tails.upper_power);
+            let tail_prob = (1.0 - self.probs[n - 1]) * det_pow(ratio, hi_pow);
             let p = (1.0 - tail_prob).clamp(1e-15, 1.0 - 1e-15);
-            return Ok(NormalScore(det::norm_ppf(p)));
+            return Ok(NormalScore(Qty::new(det::norm_ppf(p))));
         }
 
         // Exact tie-plateau handling: map exact ties to the midpoint of their normal-score span.
         let lo_idx = self.sorted_values.partition_point(|&v| v < z);
         if lo_idx < n && self.sorted_values[lo_idx] == z {
             let hi_idx = self.sorted_values.partition_point(|&v| v <= z) - 1;
-            return Ok(NormalScore(
+            return Ok(NormalScore(Qty::new(
                 0.5 * (self.scores[lo_idx] + self.scores[hi_idx]),
-            ));
+            )));
         }
         // Strictly between sorted_values[lo_idx - 1] and sorted_values[lo_idx].
         let i0 = lo_idx - 1;
         let i1 = lo_idx;
         let dz = self.sorted_values[i1] - self.sorted_values[i0];
         let frac = (z - self.sorted_values[i0]) / dz;
-        Ok(NormalScore(
+        Ok(NormalScore(Qty::new(
             self.scores[i0] + frac * (self.scores[i1] - self.scores[i0]),
-        ))
+        )))
     }
 
     /// Back-transform a standard normal score to physical units.
@@ -304,7 +309,11 @@ impl NormalScoreTransform {
     /// # Errors
     /// [`GeostatError::Invalid`] if `score` is not finite.
     pub fn back_transform(&self, score: NormalScore) -> Result<OriginalValue, GeostatError> {
-        let y = score.0;
+        let y = score.0.value();
+        let lo_bound = self.tails.lower_bound.value();
+        let hi_bound = self.tails.upper_bound.value();
+        let lo_pow = self.tails.lower_power.value();
+        let hi_pow = self.tails.upper_power.value();
         if !y.is_finite() {
             return Err(GeostatError::invalid("nscore.score", "not finite"));
         }
@@ -318,11 +327,10 @@ impl NormalScoreTransform {
             let factor = if ratio == 0.0 {
                 0.0
             } else {
-                det_pow(ratio, 1.0 / self.tails.lower_power)
+                det_pow(ratio, 1.0 / lo_pow)
             };
-            let z =
-                self.tails.lower_bound + (self.sorted_values[0] - self.tails.lower_bound) * factor;
-            return Ok(OriginalValue(z));
+            let z = lo_bound + (self.sorted_values[0] - lo_bound) * factor;
+            return Ok(OriginalValue(Qty::new(z)));
         }
 
         if y >= yn {
@@ -332,21 +340,20 @@ impl NormalScoreTransform {
             let factor = if ratio == 0.0 {
                 0.0
             } else {
-                det_pow(ratio, 1.0 / self.tails.upper_power)
+                det_pow(ratio, 1.0 / hi_pow)
             };
-            let z = self.tails.upper_bound
-                - (self.tails.upper_bound - self.sorted_values[n - 1]) * factor;
-            return Ok(OriginalValue(z));
+            let z = hi_bound - (hi_bound - self.sorted_values[n - 1]) * factor;
+            return Ok(OriginalValue(Qty::new(z)));
         }
 
         let hi = self.scores.partition_point(|&s| s < y);
         if self.scores[hi] == y {
-            return Ok(OriginalValue(self.sorted_values[hi]));
+            return Ok(OriginalValue(Qty::new(self.sorted_values[hi])));
         }
         let lo = hi - 1;
         let frac = (y - self.scores[lo]) / (self.scores[hi] - self.scores[lo]);
         let z = self.sorted_values[lo] + frac * (self.sorted_values[hi] - self.sorted_values[lo]);
-        Ok(OriginalValue(z))
+        Ok(OriginalValue(Qty::new(z)))
     }
 }
 
@@ -380,18 +387,18 @@ pub enum ValueSpace {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SubCellNode {
     /// Sub-cell volume weight $w_q > 0$, m³.
-    pub volume_m3: f64,
+    pub volume_m3: Qty<Volume>,
     /// Dry bulk density $\rho(x_q) > 0$, t/m³.
-    pub dry_density_t_per_m3: f64,
+    pub dry_density_t_per_m3: Qty<DryBulkDensity>,
     /// Concentration / grade $z_m(x_q)$ in physical units (e.g. g/t or fraction).
-    pub grade: f64,
+    pub grade: Qty<SampleValue>,
 }
 
 /// One fine-support sub-cell node in normal-score space, prior to back-transformation (`G-STRATA-11`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TransformedSubCell {
     /// Sub-cell volume weight $w_q > 0$, m³.
-    pub volume_m3: f64,
+    pub volume_m3: Qty<Volume>,
     /// Normal score of dry bulk density.
     pub density_score: NormalScore,
     /// Normal score of grade.
@@ -402,15 +409,15 @@ pub struct TransformedSubCell {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RegularizedBlock {
     /// Total volume $V = \sum_q w_q$, m³.
-    pub total_volume_m3: f64,
+    pub total_volume_m3: Qty<Volume>,
     /// Total dry mass $M_V = \sum_q w_q \rho(x_q)$, t.
-    pub dry_mass_t: f64,
+    pub dry_mass_t: Qty<Mass, Dry>,
     /// Contained metal quantity $Q_{V,m} = \sum_q w_q \rho(x_q) z_m(x_q)$ (in mass × grade units).
-    pub contained_metal: f64,
+    pub contained_metal: Qty<ContainedMetal>,
     /// Density-weighted mean grade $g_{V,m} = Q_{V,m} / M_V$.
-    pub mean_grade: f64,
+    pub mean_grade: Qty<SampleValue>,
     /// Volume-weighted mean dry bulk density $\bar{\rho}_V = M_V / V$, t/m³.
-    pub mean_density_t_per_m3: f64,
+    pub mean_density_t_per_m3: Qty<DryBulkDensity>,
 }
 
 /// Regularize fine-support sub-cells into one block (`G-STRATA-11`, plan §13.4).
@@ -442,28 +449,31 @@ pub fn regularize_subcells(
     let mut dry_mass_t = 0.0;
     let mut contained_metal = 0.0;
     for (i, cell) in subcells.iter().enumerate() {
-        if !(cell.volume_m3.is_finite() && cell.volume_m3 > 0.0) {
+        let vol = cell.volume_m3.value();
+        let rho = cell.dry_density_t_per_m3.value();
+        let grade = cell.grade.value();
+        if !(vol.is_finite() && vol > 0.0) {
             return Err(GeostatError::invalid(
                 format!("regularize.subcells[{i}].volume_m3"),
-                format!("{} must be positive and finite", cell.volume_m3),
+                format!("{vol} must be positive and finite"),
             ));
         }
-        if !(cell.dry_density_t_per_m3.is_finite() && cell.dry_density_t_per_m3 > 0.0) {
+        if !(rho.is_finite() && rho > 0.0) {
             return Err(GeostatError::invalid(
                 format!("regularize.subcells[{i}].dry_density_t_per_m3"),
-                format!("{} must be positive and finite", cell.dry_density_t_per_m3),
+                format!("{rho} must be positive and finite"),
             ));
         }
-        if !cell.grade.is_finite() {
+        if !grade.is_finite() {
             return Err(GeostatError::invalid(
                 format!("regularize.subcells[{i}].grade"),
-                format!("{} is not finite", cell.grade),
+                format!("{grade} is not finite"),
             ));
         }
-        let mass = cell.volume_m3 * cell.dry_density_t_per_m3;
-        total_volume_m3 += cell.volume_m3;
+        let mass = vol * rho;
+        total_volume_m3 += vol;
         dry_mass_t += mass;
-        contained_metal += mass * cell.grade;
+        contained_metal += mass * grade;
     }
     if !(total_volume_m3.is_finite()
         && dry_mass_t.is_finite()
@@ -475,11 +485,11 @@ pub fn regularize_subcells(
         });
     }
     Ok(RegularizedBlock {
-        total_volume_m3,
-        dry_mass_t,
-        contained_metal,
-        mean_grade: contained_metal / dry_mass_t,
-        mean_density_t_per_m3: dry_mass_t / total_volume_m3,
+        total_volume_m3: Qty::new(total_volume_m3),
+        dry_mass_t: Qty::new(dry_mass_t),
+        contained_metal: Qty::new(contained_metal),
+        mean_grade: Qty::new(contained_metal / dry_mass_t),
+        mean_density_t_per_m3: Qty::new(dry_mass_t / total_volume_m3),
     })
 }
 
@@ -502,7 +512,12 @@ pub fn back_transform_and_regularize(
     let mut physical = Vec::with_capacity(nodes.len());
     for node in nodes {
         let grade = grade_transform.back_transform(node.grade_score)?.0;
-        let dry_density_t_per_m3 = density_transform.back_transform(node.density_score)?.0;
+        let dry_density_t_per_m3 = Qty::new(
+            density_transform
+                .back_transform(node.density_score)?
+                .0
+                .value(),
+        );
         physical.push(SubCellNode {
             volume_m3: node.volume_m3,
             dry_density_t_per_m3,
@@ -516,9 +531,9 @@ pub fn back_transform_and_regularize(
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ConditioningPoint {
     /// Coordinate `[east_m, north_m, up_m]`.
-    pub pos_m: [f64; 3],
+    pub pos_m: [Qty<Length>; 3],
     /// Value at `pos_m` (in Gaussian normal-score space for SGS / turning-bands conditioning).
-    pub value: f64,
+    pub value: Qty<NormalScoreUnit>,
 }
 
 /// Validated Simple Kriging parameters (`Estimator::Sk`, plan §13.3).
@@ -537,9 +552,9 @@ pub enum SkResult {
     /// `min_samples == 0`).
     Estimate {
         /// $m + \sum_i \lambda_i (z_i - m)$.
-        value: f64,
+        value: Qty<NormalScoreUnit>,
         /// $C(0) - \sum_i \lambda_i c_i$.
-        variance: f64,
+        variance: Qty<Variance>,
         /// Number of conditioning neighbours used.
         neighbours: usize,
     },
@@ -564,16 +579,17 @@ impl SkParams {
         search: Search,
         prior_mean: GaussianMean,
     ) -> Result<Self, GeostatError> {
-        if model.sill() <= 0.0 {
+        if model.sill_raw() <= 0.0 {
             return Err(GeostatError::invalid(
                 "sk.model",
                 "a model with no sill has no covariance to krige with",
             ));
         }
-        if !prior_mean.0.is_finite() {
+        let pm = prior_mean.0.value();
+        if !pm.is_finite() {
             return Err(GeostatError::invalid(
                 "sk.prior_mean",
-                format!("{} is not finite", prior_mean.0),
+                format!("{pm} is not finite"),
             ));
         }
         check_ranges("sk.search", &search.radii)?;
@@ -594,7 +610,7 @@ impl SkParams {
             search_frame: frame(&search.rotation, &search.radii),
             model,
             search,
-            prior_mean: prior_mean.0,
+            prior_mean: pm,
         })
     }
 
@@ -613,12 +629,12 @@ impl SkParams {
     /// The stationary prior mean.
     #[must_use]
     pub const fn prior_mean(&self) -> GaussianMean {
-        GaussianMean(self.prior_mean)
+        GaussianMean(Qty::new(self.prior_mean))
     }
 
     fn point_covariance(&self, lag: [f64; 3]) -> f64 {
         if lag == [0.0; 3] {
-            self.model.sill()
+            self.model.sill_raw()
         } else {
             self.model.structured_covariance(lag)
         }
@@ -627,7 +643,7 @@ impl SkParams {
     fn neighbours(&self, pool: &[ConditioningPoint], target: [f64; 3]) -> Vec<usize> {
         let mut inside: Vec<(f64, usize)> = Vec::new();
         for (i, p) in pool.iter().enumerate() {
-            let lag = sub3(p.pos_m, target);
+            let lag = sub3(q3(p.pos_m), target);
             let mut d2 = 0.0;
             for row in &self.search_frame {
                 let c = row[0] * lag[0] + row[1] * lag[1] + row[2] * lag[2];
@@ -650,21 +666,21 @@ impl SkParams {
     ) -> Result<(f64, f64, usize), GeostatError> {
         let near = self.neighbours(pool, target);
         let n = near.len();
-        let sill = self.model.sill();
+        let sill = self.model.sill_raw();
         if n == 0 {
             return Ok((self.prior_mean, sill, 0));
         }
         let mut c = vec![0.0; n * n];
         for (i, &si) in near.iter().enumerate() {
             for (j, &sj) in near.iter().enumerate().take(i + 1) {
-                let v = self.point_covariance(sub3(pool[si].pos_m, pool[sj].pos_m)) / sill;
+                let v = self.point_covariance(sub3(q3(pool[si].pos_m), q3(pool[sj].pos_m))) / sill;
                 c[i * n + j] = v;
                 c[j * n + i] = v;
             }
         }
         let mut r = Vec::with_capacity(n);
         for &si in &near {
-            r.push(self.point_covariance(sub3(pool[si].pos_m, target)) / sill);
+            r.push(self.point_covariance(sub3(q3(pool[si].pos_m), target)) / sill);
         }
         let weights = cholesky_solve(&c, &r, n).map_err(|e| {
             GeostatError::not_observable(format!(
@@ -675,7 +691,7 @@ impl SkParams {
         let mut explained = 0.0;
         for (k, &si) in near.iter().enumerate() {
             let w = weights[k];
-            est += w * (pool[si].value - self.prior_mean);
+            est += w * (pool[si].value.value() - self.prior_mean);
             explained += w * r[k];
         }
         let variance = sill * (1.0 - explained);
@@ -691,8 +707,9 @@ impl SkParams {
 pub fn simple_krige(
     params: &SkParams,
     conditioning: &[ConditioningPoint],
-    target: [f64; 3],
+    target: [Qty<Length>; 3],
 ) -> Result<SkResult, GeostatError> {
+    let target = q3(target);
     check_point("sk.target", target)?;
     check_conditioning(conditioning)?;
     let (value, variance, neighbours) = params.solve_internal(conditioning, target)?;
@@ -700,8 +717,8 @@ pub fn simple_krige(
         return Ok(SkResult::Unestimated { found: neighbours });
     }
     Ok(SkResult::Estimate {
-        value,
-        variance,
+        value: Qty::new(value),
+        variance: Qty::new(variance),
         neighbours,
     })
 }
@@ -719,7 +736,7 @@ pub struct SgsConfig {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SgsResult {
     /// Simulated Gaussian-space values aligned with the input `targets` slice.
-    pub values: Vec<f64>,
+    pub values: Vec<Qty<NormalScoreUnit>>,
     /// Visit order (indices into `targets`) drawn deterministically from the keyed Philox stream.
     pub visit_order: Vec<usize>,
     /// BLAKE3 digest over canonical little-endian IEEE-754 output bytes.
@@ -741,7 +758,7 @@ pub struct SgsResult {
 pub fn sgs_simulate(
     config: &SgsConfig,
     conditioning: &[ConditioningPoint],
-    targets: &[[f64; 3]],
+    targets: &[[Qty<Length>; 3]],
 ) -> Result<SgsResult, GeostatError> {
     if targets.is_empty() {
         return Err(GeostatError::invalid(
@@ -750,13 +767,14 @@ pub fn sgs_simulate(
         ));
     }
     check_conditioning(conditioning)?;
-    for (i, &t) in targets.iter().enumerate() {
+    let raw_targets: Vec<[f64; 3]> = targets.iter().map(|&t| q3(t)).collect();
+    for (i, &t) in raw_targets.iter().enumerate() {
         check_point(&format!("sgs.targets[{i}]"), t)?;
     }
-    check_no_duplicate_targets(targets)?;
+    check_no_duplicate_targets(&raw_targets)?;
 
     let mut stream = PhiloxStream::new(config.rng_key);
-    let n_targets = targets.len();
+    let n_targets = raw_targets.len();
     let mut visit_order: Vec<usize> = (0..n_targets).collect();
     for i in (1..n_targets).rev() {
         let j = next_bounded_usize(&mut stream, i + 1);
@@ -766,23 +784,23 @@ pub fn sgs_simulate(
     let mut pool: Vec<ConditioningPoint> = Vec::with_capacity(conditioning.len() + n_targets);
     pool.extend_from_slice(conditioning);
 
-    let sill = config.sk.model().sill();
+    let sill = config.sk.model().sill_raw();
     let neg_var_tol = -1e-12 * sill;
-    let mut values = vec![0.0; n_targets];
+    let mut raw_values = vec![0.0; n_targets];
 
     for &idx in &visit_order {
-        let target = targets[idx];
+        let target = raw_targets[idx];
         let u = stream.next_normal();
         // Exact datum honouring: if target coincides with a hard datum, take its value directly and do not
         // duplicate the coordinate in `pool`. Refuse duplicate hard data at the exact same coordinate.
-        let mut hard_matches = conditioning.iter().filter(|p| p.pos_m == target);
+        let mut hard_matches = conditioning.iter().filter(|p| q3(p.pos_m) == target);
         if let Some(first_hard) = hard_matches.next() {
             if hard_matches.next().is_some() {
                 return Err(GeostatError::not_observable(format!(
                     "duplicate conditioning samples at target {target:?} produce a singular covariance matrix"
                 )));
             }
-            values[idx] = first_hard.value;
+            raw_values[idx] = first_hard.value.value();
             continue;
         }
         let (mean, var, _) = config.sk.solve_internal(&pool, target)?;
@@ -795,16 +813,16 @@ pub fn sgs_simulate(
         }
         let std_dev = if var <= 0.0 { 0.0 } else { det::sqrt(var) };
         let simulated = mean + std_dev * u;
-        values[idx] = simulated;
+        raw_values[idx] = simulated;
         pool.push(ConditioningPoint {
-            pos_m: target,
-            value: simulated,
+            pos_m: l3(target),
+            value: Qty::new(simulated),
         });
     }
 
-    let digest = hash_f64_slice(b"FMNESGS1", &values);
+    let digest = hash_f64_slice(b"FMNESGS1", &raw_values);
     Ok(SgsResult {
-        values,
+        values: raw_values.into_iter().map(Qty::new).collect(),
         visit_order,
         digest,
     })
@@ -818,7 +836,7 @@ pub struct TurningBandsConfig {
     /// Number of turning-bands lines per nested structure (e.g. 256 or 512; recommended >= 128).
     pub n_lines: usize,
     /// Origin `[east_m, north_m, up_m]` subtracted before phase projection to preserve precision in UTM frames.
-    pub origin_m: [f64; 3],
+    pub origin_m: [Qty<Length>; 3],
     /// Keyed Philox stream identity `(seed_root, partition, domain, var_group, realization, brick)`.
     pub rng_key: RngKey,
 }
@@ -832,10 +850,10 @@ impl TurningBandsConfig {
     pub fn new(
         model: Model,
         n_lines: usize,
-        origin_m: [f64; 3],
+        origin_m: [Qty<Length>; 3],
         rng_key: RngKey,
     ) -> Result<Self, GeostatError> {
-        if model.sill() <= 0.0 {
+        if model.sill_raw() <= 0.0 {
             return Err(GeostatError::invalid(
                 "tb.model",
                 "a model with no sill cannot be simulated",
@@ -847,7 +865,7 @@ impl TurningBandsConfig {
                 format!("{n_lines} lines; must be in 1..={MAX_TURNING_BANDS_LINES}"),
             ));
         }
-        check_point("tb.origin_m", origin_m)?;
+        check_point("tb.origin_m", q3(origin_m))?;
         Ok(Self {
             model,
             n_lines,
@@ -906,7 +924,7 @@ impl TurningBandsField {
     /// # Errors
     /// Propagates validation errors if `config` was modified outside [`TurningBandsConfig::new`].
     pub fn new(config: &TurningBandsConfig) -> Result<Self, GeostatError> {
-        if config.model.sill() <= 0.0 {
+        if config.model.sill_raw() <= 0.0 {
             return Err(GeostatError::invalid(
                 "tb.model",
                 "a model with no sill cannot be simulated",
@@ -921,11 +939,12 @@ impl TurningBandsField {
                 ),
             ));
         }
-        check_point("tb.origin_m", config.origin_m)?;
+        let origin_m = q3(config.origin_m);
+        check_point("tb.origin_m", origin_m)?;
 
         let base_digest = hash_rng_key(config.rng_key);
         let nugget_key_digest = derive_tag_digest(&base_digest, b"FMNETBNU", 0, 0);
-        let nugget_std = det::sqrt(config.model.nugget());
+        let nugget_std = det::sqrt(config.model.nugget().value());
         let inv_sqrt_l = 1.0 / det::sqrt(config.n_lines as f64);
         let sqrt12 = det::sqrt(12.0);
         let sqrt6 = det::sqrt(6.0);
@@ -939,7 +958,8 @@ impl TurningBandsField {
             .zip(config.model.frames().iter())
             .enumerate()
         {
-            if s.sill == 0.0 {
+            let sill = s.sill.value();
+            if sill == 0.0 {
                 continue;
             }
             let struct_key = derive_child_rng_key(&base_digest, b"FMNETBST", s_idx as u32, 0);
@@ -963,7 +983,7 @@ impl TurningBandsField {
                             bucket_stream: PhiloxStream::new(bucket_key),
                         });
                     }
-                    det::sqrt(s.sill) * inv_sqrt_l * sqrt12
+                    det::sqrt(sill) * inv_sqrt_l * sqrt12
                 }
                 Shape::Exponential => {
                     for _ in 0..config.n_lines {
@@ -983,7 +1003,7 @@ impl TurningBandsField {
                             phase_cycles,
                         });
                     }
-                    det::sqrt(s.sill) * inv_sqrt_l * SQRT_2
+                    det::sqrt(sill) * inv_sqrt_l * SQRT_2
                 }
                 Shape::Gaussian => {
                     for _ in 0..config.n_lines {
@@ -999,7 +1019,7 @@ impl TurningBandsField {
                             phase_cycles,
                         });
                     }
-                    det::sqrt(s.sill) * inv_sqrt_l * SQRT_2
+                    det::sqrt(sill) * inv_sqrt_l * SQRT_2
                 }
             };
 
@@ -1012,7 +1032,7 @@ impl TurningBandsField {
         }
 
         Ok(Self {
-            origin_m: config.origin_m,
+            origin_m,
             nugget_std,
             nugget_key_digest,
             structures,
@@ -1023,7 +1043,14 @@ impl TurningBandsField {
     ///
     /// # Errors
     /// [`GeostatError::Invalid`] if `pos_m` is not finite or its scaled projection exceeds safe bucket range.
-    pub fn eval_unconditional(&self, pos_m: [f64; 3]) -> Result<f64, GeostatError> {
+    pub fn eval_unconditional(
+        &self,
+        pos_m: [Qty<Length>; 3],
+    ) -> Result<Qty<NormalScoreUnit>, GeostatError> {
+        self.eval_unconditional_raw(q3(pos_m)).map(Qty::new)
+    }
+
+    fn eval_unconditional_raw(&self, pos_m: [f64; 3]) -> Result<f64, GeostatError> {
         check_point("tb.pos_m", pos_m)?;
         let rel = sub3(pos_m, self.origin_m);
         check_point("tb.rel", rel)?;
@@ -1097,7 +1124,7 @@ impl TurningBandsField {
 #[derive(Clone, Debug, PartialEq)]
 pub struct TurningBandsResult {
     /// Simulated values aligned with `targets`.
-    pub values: Vec<f64>,
+    pub values: Vec<Qty<NormalScoreUnit>>,
     /// BLAKE3 digest over canonical little-endian IEEE-754 output bytes.
     pub digest: Digest32,
 }
@@ -1115,7 +1142,7 @@ pub fn turning_bands_simulate(
     sk_search: &Search,
     prior_mean: GaussianMean,
     conditioning: &[ConditioningPoint],
-    targets: &[[f64; 3]],
+    targets: &[[Qty<Length>; 3]],
 ) -> Result<TurningBandsResult, GeostatError> {
     if targets.is_empty() {
         return Err(GeostatError::invalid(
@@ -1124,21 +1151,25 @@ pub fn turning_bands_simulate(
         ));
     }
     check_conditioning(conditioning)?;
-    for (i, &t) in targets.iter().enumerate() {
+    let raw_targets: Vec<[f64; 3]> = targets.iter().map(|&t| q3(t)).collect();
+    for (i, &t) in raw_targets.iter().enumerate() {
         check_point(&format!("tb.targets[{i}]"), t)?;
     }
 
     let field = TurningBandsField::new(config)?;
-    let values = evaluate_conditioned_field(
+    let raw_values = evaluate_conditioned_field(
         &field,
         &config.model,
         sk_search,
         prior_mean,
         conditioning,
-        targets,
+        &raw_targets,
     )?;
-    let digest = hash_f64_slice(b"FMNETB01", &values);
-    Ok(TurningBandsResult { values, digest })
+    let digest = hash_f64_slice(b"FMNETB01", &raw_values);
+    Ok(TurningBandsResult {
+        values: raw_values.into_iter().map(Qty::new).collect(),
+        digest,
+    })
 }
 
 fn evaluate_conditioned_field(
@@ -1149,19 +1180,20 @@ fn evaluate_conditioned_field(
     conditioning: &[ConditioningPoint],
     targets: &[[f64; 3]],
 ) -> Result<Vec<f64>, GeostatError> {
-    if !prior_mean.0.is_finite() {
+    let pm = prior_mean.0.value();
+    if !pm.is_finite() {
         return Err(GeostatError::invalid(
             "tb.prior_mean",
-            format!("{} is not finite", prior_mean.0),
+            format!("{pm} is not finite"),
         ));
     }
     // Validate search & model unconditionally so invalid search parameters are never silently ignored when
     // conditioning is empty.
-    let sk_zero = SkParams::new(model.clone(), *sk_search, GaussianMean(0.0))?;
+    let sk_zero = SkParams::new(model.clone(), *sk_search, GaussianMean(Qty::new(0.0)))?;
     if conditioning.is_empty() {
         let mut out = Vec::with_capacity(targets.len());
         for &t in targets {
-            out.push(prior_mean.0 + field.eval_unconditional(t)?);
+            out.push(pm + field.eval_unconditional_raw(t)?);
         }
         return Ok(out);
     }
@@ -1169,17 +1201,17 @@ fn evaluate_conditioned_field(
     // Build residual pool: e_i = (z_i - m) - Z_uc(x_i), kriged with zero prior mean!
     let mut residual_pool = Vec::with_capacity(conditioning.len());
     for pt in conditioning {
-        let z_uc = field.eval_unconditional(pt.pos_m)?;
+        let z_uc = field.eval_unconditional_raw(q3(pt.pos_m))?;
         residual_pool.push(ConditioningPoint {
             pos_m: pt.pos_m,
-            value: (pt.value - prior_mean.0) - z_uc,
+            value: Qty::new((pt.value.value() - pm) - z_uc),
         });
     }
     let mut out = Vec::with_capacity(targets.len());
     for &t in targets {
-        let z_uc = field.eval_unconditional(t)?;
+        let z_uc = field.eval_unconditional_raw(t)?;
         let (k_residual, _, _) = sk_zero.solve_internal(&residual_pool, t)?;
-        out.push(prior_mean.0 + z_uc + k_residual);
+        out.push(pm + z_uc + k_residual);
     }
     Ok(out)
 }
@@ -1231,9 +1263,9 @@ impl BrickCoord {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BrickGridSpec {
     /// World origin `[east_m, north_m, up_m]` of brick `(0, 0, 0)` corner `(0, 0, 0)`.
-    pub origin_m: [f64; 3],
+    pub origin_m: [Qty<Length>; 3],
     /// Node spacing `[dx_m, dy_m, dz_m]`, strictly positive and finite.
-    pub node_spacing_m: [f64; 3],
+    pub node_spacing_m: [Qty<Length>; 3],
 }
 
 impl BrickGridSpec {
@@ -1241,9 +1273,12 @@ impl BrickGridSpec {
     ///
     /// # Errors
     /// [`GeostatError::Invalid`] for non-finite origin or non-positive/non-finite spacing.
-    pub fn new(origin_m: [f64; 3], node_spacing_m: [f64; 3]) -> Result<Self, GeostatError> {
-        check_point("brick_grid.origin_m", origin_m)?;
-        for (axis, &s) in ["east", "north", "up"].iter().zip(&node_spacing_m) {
+    pub fn new(
+        origin_m: [Qty<Length>; 3],
+        node_spacing_m: [Qty<Length>; 3],
+    ) -> Result<Self, GeostatError> {
+        check_point("brick_grid.origin_m", q3(origin_m))?;
+        for (axis, &s) in ["east", "north", "up"].iter().zip(&q3(node_spacing_m)) {
             if !(s.is_finite() && s > 0.0) {
                 return Err(GeostatError::invalid(
                     format!("brick_grid.node_spacing_m.{axis}"),
@@ -1259,19 +1294,26 @@ impl BrickGridSpec {
 
     /// Cell-centre coordinates of all 512 nodes in `coord` in canonical `(ix, iy, iz)` order (`ix * 64 + iy * 8 + iz`).
     #[must_use]
-    pub fn brick_node_coords(&self, coord: BrickCoord) -> Vec<[f64; 3]> {
+    pub fn brick_node_coords(&self, coord: BrickCoord) -> Vec<[Qty<Length>; 3]> {
+        self.brick_node_coords_raw(coord)
+            .into_iter()
+            .map(l3)
+            .collect()
+    }
+
+    fn brick_node_coords_raw(&self, coord: BrickCoord) -> Vec<[f64; 3]> {
         let mut out = Vec::with_capacity(BRICK_NODES);
+        let origin = q3(self.origin_m);
+        let spacing = q3(self.node_spacing_m);
         let base_x = i64::from(coord.bx) * (BRICK_EDGE as i64);
         let base_y = i64::from(coord.by) * (BRICK_EDGE as i64);
         let base_z = i64::from(coord.bz) * (BRICK_EDGE as i64);
         for ix in 0..BRICK_EDGE {
-            let x = self.origin_m[0] + ((base_x + ix as i64) as f64 + 0.5) * self.node_spacing_m[0];
+            let x = origin[0] + ((base_x + ix as i64) as f64 + 0.5) * spacing[0];
             for iy in 0..BRICK_EDGE {
-                let y =
-                    self.origin_m[1] + ((base_y + iy as i64) as f64 + 0.5) * self.node_spacing_m[1];
+                let y = origin[1] + ((base_y + iy as i64) as f64 + 0.5) * spacing[1];
                 for iz in 0..BRICK_EDGE {
-                    let z = self.origin_m[2]
-                        + ((base_z + iz as i64) as f64 + 0.5) * self.node_spacing_m[2];
+                    let z = origin[2] + ((base_z + iz as i64) as f64 + 0.5) * spacing[2];
                     out.push([x, y, z]);
                 }
             }
@@ -1290,7 +1332,7 @@ pub struct RegeneratedBrick {
     /// Brick coordinate `(bx, by, bz)`.
     pub coord: BrickCoord,
     /// 512 simulated values in canonical `(ix, iy, iz)` order.
-    pub values: Vec<f64>,
+    pub values: Vec<Qty<NormalScoreUnit>>,
     /// BLAKE3 digest over the canonical `FMNEBRCK` encoding of header + 512 values.
     pub digest: Digest32,
 }
@@ -1309,7 +1351,7 @@ impl RegeneratedBrick {
         buf.extend_from_slice(&self.coord.bz.to_le_bytes());
         buf.extend_from_slice(&(self.values.len() as u64).to_le_bytes());
         for &v in &self.values {
-            buf.extend_from_slice(&canonical_f64_bits(v).to_le_bytes());
+            buf.extend_from_slice(&canonical_f64_bits(v.value()).to_le_bytes());
         }
         blake3_hash(&buf)
     }
@@ -1374,7 +1416,7 @@ pub fn regenerate_brick(
         field_key,
     )?;
     let field = TurningBandsField::new(&tb_cfg)?;
-    let targets = spec.grid.brick_node_coords(coord);
+    let targets = spec.grid.brick_node_coords_raw(coord);
     let values = evaluate_conditioned_field(
         &field,
         &spec.model,
@@ -1382,7 +1424,10 @@ pub fn regenerate_brick(
         spec.prior_mean,
         conditioning,
         &targets,
-    )?;
+    )?
+    .into_iter()
+    .map(Qty::new)
+    .collect();
 
     let mut brick = RegeneratedBrick {
         spec_hash: spec.spec_hash,
@@ -1500,12 +1545,12 @@ const _: () = assert!(std::mem::size_of::<SmuSummary>() <= 64);
 /// Inputs for computing a compact [`SmuSummary`] from an ensemble of physical-space SMU values.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SmuSummaryMeta {
-    /// Up to 4 cut-off thresholds (unused slots may be `f64::INFINITY`).
-    pub cutoffs: [f64; 4],
+    /// Up to 4 cut-off thresholds (unused slots may be `Qty::new(f64::INFINITY)`).
+    pub cutoffs: [Qty<SampleValue>; 4],
     /// Distance to nearest conditioning datum, m (`>= 0`, finite).
-    pub distance_to_data_m: f64,
+    pub distance_to_data_m: Qty<Length>,
     /// Top-4 domain membership probabilities in `[0, 1]`.
-    pub domain_probs: [f64; 4],
+    pub domain_probs: [Qty<Probability>; 4],
     /// Corresponding domain IDs.
     pub domain_ids: [u16; 4],
     /// Whether this SMU was produced with soft-contact blending.
@@ -1518,7 +1563,7 @@ pub struct SmuSummaryMeta {
 /// [`GeostatError::Invalid`] if `realizations` is empty, any realization is non-finite, `distance_to_data_m`
 /// is negative or non-finite, or any `domain_probs` entry lies outside `[0, 1]`.
 pub fn summarize_smu_ensemble(
-    realizations: &[f64],
+    realizations: &[Qty<SampleValue>],
     meta: &SmuSummaryMeta,
 ) -> Result<SmuSummary, GeostatError> {
     if realizations.is_empty() {
@@ -1527,26 +1572,28 @@ pub fn summarize_smu_ensemble(
             "at least one realization is required",
         ));
     }
-    if !(meta.distance_to_data_m.is_finite() && meta.distance_to_data_m >= 0.0) {
+    let dist_m = meta.distance_to_data_m.value();
+    if !(dist_m.is_finite() && dist_m >= 0.0) {
         return Err(GeostatError::invalid(
             "smu.distance_to_data_m",
-            format!(
-                "{} must be finite and non-negative",
-                meta.distance_to_data_m
-            ),
+            format!("{dist_m} must be finite and non-negative"),
         ));
     }
+    let mut raw_reals = Vec::with_capacity(realizations.len());
     for (i, &v) in realizations.iter().enumerate() {
-        if !v.is_finite() {
+        let val = v.value();
+        if !val.is_finite() {
             return Err(GeostatError::invalid(
                 format!("smu.realizations[{i}]"),
-                format!("{v} is not finite"),
+                format!("{val} is not finite"),
             ));
         }
+        raw_reals.push(val);
     }
     let mut domain_probs_q16 = [0u16; 4];
     let mut domain_prob_sum = 0.0;
     for (i, &p) in meta.domain_probs.iter().enumerate() {
+        let p = p.value();
         if !(p.is_finite() && (0.0..=1.0).contains(&p)) {
             return Err(GeostatError::invalid(
                 format!("smu.domain_probs[{i}]"),
@@ -1563,15 +1610,15 @@ pub fn summarize_smu_ensemble(
         ));
     }
 
-    let n = realizations.len();
+    let n = raw_reals.len();
     let nf = n as f64;
-    let mean = realizations.iter().fold(0.0, |acc, &v| acc + v) / nf;
-    let var = realizations
+    let mean = raw_reals.iter().fold(0.0, |acc, &v| acc + v) / nf;
+    let var = raw_reals
         .iter()
         .fold(0.0, |acc, &v| acc + (v - mean) * (v - mean))
         / nf;
 
-    let mut sorted = realizations.to_vec();
+    let mut sorted = raw_reals.clone();
     sorted.sort_by(f64::total_cmp);
 
     let p10 = empirical_quantile_sorted(&sorted, 0.10);
@@ -1580,10 +1627,11 @@ pub fn summarize_smu_ensemble(
 
     let mut prob_above_cutoffs = [0.0f32; 4];
     for (slot, &c) in prob_above_cutoffs.iter_mut().zip(&meta.cutoffs) {
+        let c = c.value();
         if c.is_nan() {
             return Err(GeostatError::invalid("smu.cutoffs", "NaN cutoff"));
         }
-        let count = realizations.iter().filter(|&&v| v > c).count();
+        let count = raw_reals.iter().filter(|&&v| v > c).count();
         *slot = (count as f64 / nf) as f32;
     }
 
@@ -1596,7 +1644,7 @@ pub fn summarize_smu_ensemble(
         p10_metal: p10 as f32,
         p50_metal: p50 as f32,
         p90_metal: p90 as f32,
-        distance_to_data_m: meta.distance_to_data_m as f32,
+        distance_to_data_m: dist_m as f32,
         prob_above_cutoffs,
         domain_probs_q16,
         domain_ids: meta.domain_ids,
@@ -1623,16 +1671,18 @@ impl SoftContactSpec {
         transition_width: TransitionWidthM,
         rho_ab: CrossCorrelation,
     ) -> Result<Self, GeostatError> {
-        if !(transition_width.0.is_finite() && transition_width.0 > 0.0) {
+        let tw = transition_width.0.value();
+        let rho = rho_ab.0.value();
+        if !(tw.is_finite() && tw > 0.0) {
             return Err(GeostatError::invalid(
                 "soft_contact.transition_width",
-                format!("{} must be positive and finite", transition_width.0),
+                format!("{tw} must be positive and finite"),
             ));
         }
-        if !(rho_ab.0.is_finite() && rho_ab.0 > -1.0 && rho_ab.0 <= 1.0) {
+        if !(rho.is_finite() && rho > -1.0 && rho <= 1.0) {
             return Err(GeostatError::invalid(
                 "soft_contact.rho_ab",
-                format!("{} must be finite and in (-1, 1]", rho_ab.0),
+                format!("{rho} must be finite and in (-1, 1]"),
             ));
         }
         Ok(Self {
@@ -1659,21 +1709,24 @@ pub fn blend_soft_contact(
     spec: &SoftContactSpec,
 ) -> Result<NormalScore, GeostatError> {
     let _ = SoftContactSpec::new(spec.transition_width, spec.rho_ab)?;
+    let za = z_a.0.value();
+    let zb = z_b.0.value();
+    let sd = signed_distance.0.value();
     for (name, v) in [
-        ("soft_contact.z_a", z_a.0),
-        ("soft_contact.z_b", z_b.0),
-        ("soft_contact.signed_distance", signed_distance.0),
+        ("soft_contact.z_a", za),
+        ("soft_contact.z_b", zb),
+        ("soft_contact.signed_distance", sd),
     ] {
         if !v.is_finite() {
             return Err(GeostatError::invalid(name, format!("{v} is not finite")));
         }
     }
-    let u = signed_distance.0 / spec.transition_width.0;
+    let u = sd / spec.transition_width.0.value();
     let w = logistic_sigmoid(u);
     let one_minus_w = 1.0 - w;
-    let var = w * w + one_minus_w * one_minus_w + 2.0 * w * one_minus_w * spec.rho_ab.0;
+    let var = w * w + one_minus_w * one_minus_w + 2.0 * w * one_minus_w * spec.rho_ab.0.value();
     let denom = det::sqrt(var);
-    Ok(NormalScore((w * z_a.0 + one_minus_w * z_b.0) / denom))
+    Ok(NormalScore(Qty::new((w * za + one_minus_w * zb) / denom)))
 }
 
 /// Blend paired domain-A and domain-B normal-score fields across a contact signed-distance array (`BD-317`).
@@ -1681,11 +1734,11 @@ pub fn blend_soft_contact(
 /// # Errors
 /// [`GeostatError::Invalid`] if slice lengths differ or any value/spec is invalid.
 pub fn blend_soft_contact_fields(
-    field_a: &[f64],
-    field_b: &[f64],
-    signed_distances_m: &[f64],
+    field_a: &[Qty<NormalScoreUnit>],
+    field_b: &[Qty<NormalScoreUnit>],
+    signed_distances_m: &[Qty<Length>],
     spec: &SoftContactSpec,
-) -> Result<Vec<f64>, GeostatError> {
+) -> Result<Vec<Qty<NormalScoreUnit>>, GeostatError> {
     let _ = SoftContactSpec::new(spec.transition_width, spec.rho_ab)?;
     if field_a.len() != field_b.len() || field_a.len() != signed_distances_m.len() {
         return Err(GeostatError::invalid(
@@ -1736,11 +1789,11 @@ fn check_point(field: &str, p: [f64; 3]) -> Result<(), GeostatError> {
 
 fn check_conditioning(conditioning: &[ConditioningPoint]) -> Result<(), GeostatError> {
     for (i, pt) in conditioning.iter().enumerate() {
-        check_point(&format!("conditioning[{i}].pos_m"), pt.pos_m)?;
-        if !pt.value.is_finite() {
+        check_point(&format!("conditioning[{i}].pos_m"), q3(pt.pos_m))?;
+        if !pt.value.value().is_finite() {
             return Err(GeostatError::invalid(
                 format!("conditioning[{i}].value"),
-                format!("{} is not finite", pt.value),
+                format!("{} is not finite", pt.value.value()),
             ));
         }
     }

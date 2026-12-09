@@ -3,7 +3,6 @@
 
 use fmine_core::det;
 use fmine_core::rand::{PhiloxStream, RngKey};
-use fmine_geostat::GeostatError;
 use fmine_geostat::model::{Model, Ranges, Rotation, Shape, Structure};
 use fmine_geostat::validate::{
     DistanceM, GradeCutoff, LucDomainMetrics, LucValidityDomain, LucViolation, RegressionSlope,
@@ -11,6 +10,7 @@ use fmine_geostat::validate::{
     ValidationPair, ValidationPolicy, ValidationStats, ValidationVerdict, ValidityVerdict,
     check_slope_against_regression_threshold,
 };
+use fmine_geostat::{GeostatError, Qty};
 
 /// Build a deterministic dataset with exact mean `m`, truth std `sigma_z`, estimate std `sigma_zhat`,
 /// and exact Pearson correlation `rho` (so regression slope `b = rho * sigma_z / sigma_zhat` and
@@ -64,9 +64,9 @@ fn synthetic_exact_moments(
             let z_est = mean + sigma_zhat * u_est;
             let z_true = mean + sigma_z * (rho * u_est + ortho_w * u_err);
             ValidationPair {
-                truth: z_true,
-                estimate: z_est,
-                mass_t: 2.7, // 1x1x1 m synthetic block at 2.7 t/m^3
+                truth: Qty::new(z_true),
+                estimate: Qty::new(z_est),
+                mass_t: Qty::new(2.7), // 1x1x1 m synthetic block at 2.7 t/m^3
             }
         })
         .collect()
@@ -75,8 +75,8 @@ fn synthetic_exact_moments(
 #[test]
 fn test_rma_vs_regression_comparison_is_refused() {
     let threshold = RegressionSlopeThreshold::GB11_DEFAULT;
-    let reg = RegressionSlope::new(SlopeScalar(0.96)).unwrap();
-    let rma = RmaSlope::new(SlopeScalar(1.00)).unwrap();
+    let reg = RegressionSlope::new(SlopeScalar(Qty::new(0.96))).unwrap();
+    let rma = RmaSlope::new(SlopeScalar(Qty::new(1.00))).unwrap();
 
     // Regression slope compares cleanly against a regression-slope threshold.
     assert!(
@@ -99,22 +99,22 @@ fn test_gb11_conditional_bias_and_abzalov_rma_identity() {
     // Plan §13.1 GB-11 / E354 / E355: an estimator that restores SMU variance (sigma_Z* = sigma_Z)
     // has RMA slope = 1.0 even when correlation r = 0.85, which implies true regression slope b = 0.85.
     let pairs = synthetic_exact_moments(2_000, 1.0, 1.0, 1.0, 0.85);
-    let stats = ValidationStats::compute(&pairs, &[GradeCutoff(1.5)]).unwrap();
-    assert!((stats.slope_rma.value() - 1.0).abs() < 1e-12);
-    assert!((stats.rho - 0.85).abs() < 1e-12);
-    assert!((stats.slope_regression.value() - 0.85).abs() < 1e-12);
-    assert!((stats.variance_ratio - 1.0).abs() < 1e-12);
+    let stats = ValidationStats::compute(&pairs, &[GradeCutoff(Qty::new(1.5))]).unwrap();
+    assert!((stats.slope_rma.value().value() - 1.0).abs() < 1e-12);
+    assert!((stats.rho.value() - 0.85).abs() < 1e-12);
+    assert!((stats.slope_regression.value().value() - 0.85).abs() < 1e-12);
+    assert!((stats.variance_ratio.value() - 1.0).abs() < 1e-12);
 
     // Plan §13.1 GB-11 extreme stress case: variance-restored estimator with poor local correlation (rho = 0.1)
     // still shows RMA slope = 1.0, while regression slope collapses to b = 0.1 and delivered grade above
     // cut-off collapses toward the domain mean m = 1.0!
     let stress = synthetic_exact_moments(4_000, 1.0, 1.0, 1.0, 0.10);
-    let stress_stats = ValidationStats::compute(&stress, &[GradeCutoff(2.0)]).unwrap();
-    assert!((stress_stats.slope_rma.value() - 1.0).abs() < 1e-12);
-    assert!((stress_stats.slope_regression.value() - 0.10).abs() < 1e-12);
+    let stress_stats = ValidationStats::compute(&stress, &[GradeCutoff(Qty::new(2.0))]).unwrap();
+    assert!((stress_stats.slope_rma.value().value() - 1.0).abs() < 1e-12);
+    assert!((stress_stats.slope_regression.value().value() - 0.10).abs() < 1e-12);
     let dev = &stress_stats.cutoff_deviations[0];
-    let est_grade = dev.estimated_mean_grade_above.unwrap();
-    let delivered_grade = dev.selected_true_grade.unwrap();
+    let est_grade = dev.estimated_mean_grade_above.unwrap().value();
+    let delivered_grade = dev.selected_true_grade.unwrap().value();
     // E[Z | Z* >= 2.0] = 1.0 + 0.10 * (E[Z* | Z* >= 2.0] - 1.0) ≈ 1.15 vs estimated grade ≈ 2.5!
     assert!(
         est_grade > 2.2 && delivered_grade < 1.35,
@@ -127,16 +127,19 @@ fn test_e358_1x1m_synthetic_case_is_flagged_inadequate_despite_high_slope() {
     // Plan §13.3 line 1737–1738 (BD-298 acceptance criterion, E358):
     // 1x1 m synthetic blocks with variance ratio sigma_Z*/sigma_Z = 0.45 and rho = 0.414 -> b = 0.92.
     let pairs_e358 = synthetic_exact_moments(4_000, 1.5, 1.2, 1.2 * 0.45, 0.414);
-    let stats_e358 =
-        ValidationStats::compute(&pairs_e358, &[GradeCutoff(1.0), GradeCutoff(2.5)]).unwrap();
-    assert!((stats_e358.variance_ratio - 0.45).abs() < 1e-12);
-    assert!((stats_e358.rho - 0.414).abs() < 1e-12);
-    assert!((stats_e358.slope_regression.value() - 0.92).abs() < 1e-12);
+    let stats_e358 = ValidationStats::compute(
+        &pairs_e358,
+        &[GradeCutoff(Qty::new(1.0)), GradeCutoff(Qty::new(2.5))],
+    )
+    .unwrap();
+    assert!((stats_e358.variance_ratio.value() - 0.45).abs() < 1e-12);
+    assert!((stats_e358.rho.value() - 0.414).abs() < 1e-12);
+    assert!((stats_e358.slope_regression.value().value() - 0.92).abs() < 1e-12);
 
     // Even under a relaxed slope threshold (0.90) that b = 0.92 passes, the 1x1 m case MUST STILL be flagged
     // inadequate because correlation (0.414), variance ratio (0.45) and cut-off grade-tonnage fail!
     let policy_relaxed_slope = ValidationPolicy {
-        min_regression_slope: RegressionSlopeThreshold::new(SlopeScalar(0.90)).unwrap(),
+        min_regression_slope: RegressionSlopeThreshold::new(SlopeScalar(Qty::new(0.90))).unwrap(),
         ..ValidationPolicy::GB11_STANDARD
     };
     let verdict = stats_e358.evaluate(&policy_relaxed_slope).unwrap();
@@ -168,8 +171,8 @@ fn test_e358_1x1m_synthetic_case_is_flagged_inadequate_despite_high_slope() {
     // Also test the exact GB-11 default policy (b >= 0.95) on a smoothed case where b = 0.96 > 0.95!
     // sigma_Z*/sigma_Z = 0.45, rho = 0.432 => b = 0.432 / 0.45 = 0.96 > 0.95!
     let pairs_b96 = synthetic_exact_moments(4_000, 1.5, 1.2, 1.2 * 0.45, 0.432);
-    let stats_b96 = ValidationStats::compute(&pairs_b96, &[GradeCutoff(2.5)]).unwrap();
-    assert!((stats_b96.slope_regression.value() - 0.96).abs() < 1e-12);
+    let stats_b96 = ValidationStats::compute(&pairs_b96, &[GradeCutoff(Qty::new(2.5))]).unwrap();
+    assert!((stats_b96.slope_regression.value().value() - 0.96).abs() < 1e-12);
     let verdict_b96 = stats_b96
         .evaluate(&ValidationPolicy::GB11_STANDARD)
         .unwrap();
@@ -183,10 +186,14 @@ fn test_e358_1x1m_synthetic_case_is_flagged_inadequate_despite_high_slope() {
 fn test_gb11_flip_passes_when_all_criteria_hold() {
     // Well-informed domain: sigma_Z*/sigma_Z = 0.96, rho = 0.97 => b = 0.97 / 0.96 = 1.0104 >= 0.95.
     let pairs = synthetic_exact_moments(4_000, 2.0, 1.0, 0.96, 0.97);
-    let stats = ValidationStats::compute(&pairs, &[GradeCutoff(1.5), GradeCutoff(2.5)]).unwrap();
+    let stats = ValidationStats::compute(
+        &pairs,
+        &[GradeCutoff(Qty::new(1.5)), GradeCutoff(Qty::new(2.5))],
+    )
+    .unwrap();
     let verdict = stats.evaluate(&ValidationPolicy::GB11_STANDARD).unwrap();
     assert_eq!(verdict, ValidationVerdict::Adequate);
-    assert!(stats.kriging_efficiency > 0.90);
+    assert!(stats.kriging_efficiency.value() > 0.90);
 }
 
 #[test]
@@ -195,21 +202,26 @@ fn test_luc_validity_domain_enforces_all_four_e353_guards() {
 
     // Valid low-nugget, tightly drilled interior panel.
     let good_model = Model::new(
-        0.20,
+        Qty::new(0.20),
         vec![Structure {
             shape: Shape::Spherical,
-            sill: 0.80,
+            sill: Qty::new(0.80),
             ranges: Ranges {
-                major_m: 80.0,
-                semi_m: 60.0,
-                minor_m: 40.0,
+                major_m: Qty::new(80.0),
+                semi_m: Qty::new(60.0),
+                minor_m: Qty::new(40.0),
             },
             rotation: Rotation::NONE,
         }],
     )
     .unwrap();
-    let good_metrics =
-        LucDomainMetrics::from_model(&good_model, DistanceM(25.0), DistanceM(20.0), false).unwrap();
+    let good_metrics = LucDomainMetrics::from_model(
+        &good_model,
+        DistanceM(Qty::new(25.0)),
+        DistanceM(Qty::new(20.0)),
+        false,
+    )
+    .unwrap();
     assert_eq!(
         domain.evaluate(&good_metrics).unwrap(),
         ValidityVerdict::InsideValidity
@@ -218,7 +230,7 @@ fn test_luc_validity_domain_enforces_all_four_e353_guards() {
 
     // 1. High nugget-to-sill ratio (0.60 > 0.35).
     let high_nugget = LucDomainMetrics {
-        nugget_sill_ratio: 0.60,
+        nugget_sill_ratio: Qty::new(0.60),
         ..good_metrics
     };
     let v = domain.evaluate(&high_nugget).unwrap();
@@ -233,7 +245,7 @@ fn test_luc_validity_domain_enforces_all_four_e353_guards() {
 
     // 2. Sparse drill spacing relative to variogram range.
     let sparse = LucDomainMetrics {
-        spacing_to_range_ratio: 1.10,
+        spacing_to_range_ratio: Qty::new(1.10),
         ..good_metrics
     };
     assert!(matches!(
@@ -244,7 +256,7 @@ fn test_luc_validity_domain_enforces_all_four_e353_guards() {
 
     // 3. Remote data-to-panel distance.
     let remote = LucDomainMetrics {
-        panel_distance_ratio: 1.40,
+        panel_distance_ratio: Qty::new(1.40),
         ..good_metrics
     };
     assert!(matches!(
@@ -265,9 +277,14 @@ fn test_luc_validity_domain_enforces_all_four_e353_guards() {
     ));
 
     // Pure-nugget model has no structured range -> refused with FMINE-REF-202.
-    let pure_nugget = Model::new(1.0, vec![]).unwrap();
-    let err = LucDomainMetrics::from_model(&pure_nugget, DistanceM(10.0), DistanceM(10.0), false)
-        .unwrap_err();
+    let pure_nugget = Model::new(Qty::new(1.0), vec![]).unwrap();
+    let err = LucDomainMetrics::from_model(
+        &pure_nugget,
+        DistanceM(Qty::new(10.0)),
+        DistanceM(Qty::new(10.0)),
+        false,
+    )
+    .unwrap_err();
     assert_eq!(err.to_refusal().code, "FMINE-REF-202");
 }
 
@@ -275,9 +292,9 @@ fn test_luc_validity_domain_enforces_all_four_e353_guards() {
 fn test_validation_refuses_degenerate_and_invalid_inputs() {
     // Too few pairs -> FMINE-REF-109.
     let one = [ValidationPair {
-        truth: 1.0,
-        estimate: 1.0,
-        mass_t: 1.0,
+        truth: Qty::new(1.0),
+        estimate: Qty::new(1.0),
+        mass_t: Qty::new(1.0),
     }];
     assert_eq!(
         ValidationStats::compute(&one, &[])
@@ -290,14 +307,14 @@ fn test_validation_refuses_degenerate_and_invalid_inputs() {
     // Zero variance in estimate -> FMINE-REF-202.
     let flat_est = [
         ValidationPair {
-            truth: 1.0,
-            estimate: 2.0,
-            mass_t: 1.0,
+            truth: Qty::new(1.0),
+            estimate: Qty::new(2.0),
+            mass_t: Qty::new(1.0),
         },
         ValidationPair {
-            truth: 3.0,
-            estimate: 2.0,
-            mass_t: 1.0,
+            truth: Qty::new(3.0),
+            estimate: Qty::new(2.0),
+            mass_t: Qty::new(1.0),
         },
     ];
     assert_eq!(
@@ -311,14 +328,14 @@ fn test_validation_refuses_degenerate_and_invalid_inputs() {
     // Non-positive mass -> FMINE-REF-109.
     let bad_mass = [
         ValidationPair {
-            truth: 1.0,
-            estimate: 1.1,
-            mass_t: 0.0,
+            truth: Qty::new(1.0),
+            estimate: Qty::new(1.1),
+            mass_t: Qty::new(0.0),
         },
         ValidationPair {
-            truth: 2.0,
-            estimate: 1.9,
-            mass_t: 1.0,
+            truth: Qty::new(2.0),
+            estimate: Qty::new(1.9),
+            mass_t: Qty::new(1.0),
         },
     ];
     assert_eq!(
@@ -332,14 +349,14 @@ fn test_validation_refuses_degenerate_and_invalid_inputs() {
     // Overflowing moments -> FMINE-REF-207 (never silently NaN).
     let huge = [
         ValidationPair {
-            truth: -1.0e200,
-            estimate: -1.0e200,
-            mass_t: 1.0,
+            truth: Qty::new(-1.0e200),
+            estimate: Qty::new(-1.0e200),
+            mass_t: Qty::new(1.0),
         },
         ValidationPair {
-            truth: 1.0e200,
-            estimate: 1.0e200,
-            mass_t: 1.0,
+            truth: Qty::new(1.0e200),
+            estimate: Qty::new(1.0e200),
+            mass_t: Qty::new(1.0),
         },
     ];
     assert_eq!(

@@ -69,14 +69,14 @@ fn pit_precedence() -> Vec<Vec<u32>> {
 
 fn simulate_strata_ore_grades(partition: u32, n: u32, cal_factor: f64) -> Vec<[f64; 4]> {
     let model = Model::new(
-        0.05,
+        Qty::new(0.05),
         vec![Structure {
             shape: Shape::Spherical,
-            sill: 0.95,
+            sill: Qty::new(0.95),
             ranges: Ranges {
-                major_m: 35.0,
-                semi_m: 35.0,
-                minor_m: 20.0,
+                major_m: Qty::new(35.0),
+                semi_m: Qty::new(35.0),
+                minor_m: Qty::new(20.0),
             },
             rotation: Rotation::NONE,
         }],
@@ -84,34 +84,34 @@ fn simulate_strata_ore_grades(partition: u32, n: u32, cal_factor: f64) -> Vec<[f
     .expect("model");
     let search = Search {
         radii: Ranges {
-            major_m: 80.0,
-            semi_m: 80.0,
-            minor_m: 40.0,
+            major_m: Qty::new(80.0),
+            semi_m: Qty::new(80.0),
+            minor_m: Qty::new(40.0),
         },
         rotation: Rotation::NONE,
         min_samples: 0,
         max_samples: 16,
     };
-    let sk = SkParams::new(model, search, GaussianMean(0.0)).expect("sk");
+    let sk = SkParams::new(model, search, GaussianMean(Qty::new(0.0))).expect("sk");
     let conditioning = vec![
         ConditioningPoint {
-            pos_m: [0.5, 0.0, 0.0],
-            value: 0.55,
+            pos_m: [0.5, 0.0, 0.0].map(Qty::new),
+            value: Qty::new(0.55),
         },
         ConditioningPoint {
-            pos_m: [9.5, 0.0, 0.0],
-            value: 0.50,
+            pos_m: [9.5, 0.0, 0.0].map(Qty::new),
+            value: Qty::new(0.50),
         },
         ConditioningPoint {
-            pos_m: [58.0, 0.0, 0.0],
-            value: 0.65,
+            pos_m: [58.0, 0.0, 0.0].map(Qty::new),
+            value: Qty::new(0.65),
         },
     ];
     let targets = [
-        [0.0, 0.0, 0.0],
-        [10.0, 0.0, 0.0],
-        [20.0, 0.0, 0.0],
-        [30.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0].map(Qty::new),
+        [10.0, 0.0, 0.0].map(Qty::new),
+        [20.0, 0.0, 0.0].map(Qty::new),
+        [30.0, 0.0, 0.0].map(Qty::new),
     ];
     (0..n)
         .map(|r| {
@@ -129,7 +129,7 @@ fn simulate_strata_ore_grades(partition: u32, n: u32, cal_factor: f64) -> Vec<[f
             let sim = sgs_simulate(&cfg, &conditioning, &targets).expect("sgs");
             let mut grades = [0.0_f64; 4];
             for (i, &y) in sim.values.iter().enumerate() {
-                grades[i] = 1.65 * det::exp(0.62 * y) * cal_factor;
+                grades[i] = 1.65 * det::exp(0.62 * y.value()) * cal_factor;
             }
             grades
         })
