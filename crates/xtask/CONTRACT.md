@@ -100,7 +100,7 @@ Not applicable: no Claims are emitted.
 - The static checks read text, not a Rust syntax tree:
   - `check-det` matches `.name(` and `f64::name(` outside comments and test code.
   - `check_scope` matches the `mod` lines of `src/lib.rs`.
-  - `check_claims` (L-6) reads each `pub fn` signature, across lines, in the production code of the K and E crates except `fmine-numerics`. Test code and line comments are skipped. A parameter fails when its type is exactly `f64`. It does not check return types, which the plan's L-6 also names, nor `pub(crate)` or private functions, slices, tuples, closures' arguments or struct fields. A `pub fn` written inside a string literal is read as code.
+  - `check_claims` (L-6, `bd-bsb8`) reads each `pub fn` parameter list, `pub fn` return type, and `pub struct` / `pub enum` public field in the production code of the K and E crates except `fmine-numerics`. Test code, line/block comments, and string/char literal bodies are stripped. Any bare `f64` parameter fails unless listed in `registries/l6_allow.toml`; any crate exceeding its baseline ceiling of bare `f64` return types or `pub struct`/`pub enum` fields (outside `Claim<...>`) in `registries/l6_struct_debt.toml` fails.
   - An allow row matches by crate, file, function name and parameter, not by `impl` type, so two `pub fn new` in one file share their rows.
 - `check-amend` needs the root to be a git work tree's top level. Without one it is a warning in `check-all`, and an error with `--base`.
 - `check-lifts --upstream` and `check-lift-drift` need a frankensim checkout. CI runs only the drift check, each quarter (`.github/workflows/lift-drift.yml`). `test_upstream_known_answers_when_a_checkout_is_given` passes without running when `FRANKENSIM_PATH` is unset.
@@ -183,12 +183,12 @@ Not applicable: no Claims are emitted.
   - it cites a `GATE-…` token with no `docs/delivery/<token>*.md` record holding a `Verdict: PASS` line (R-GATE);
   - it is closed over a `blocks` dependency that is not closed (R-BLOCKED).
   A `test:` reference's last `::` segment must be a `fn` anywhere under `crates/`. It is not looked up in the named crate, because tests have moved between crates since they were cited. A `record:` reference must be a file, and `ci:` and `commit:` are format-checked only. Ten closes within 60 s is a warning (R-WINDOW). The JSONL reader is hand-written (no serde), and a malformed line is an error naming its number.
-- `check_claims(root: &Path) -> Result<(), Vec<String>>` (L-6, BD-009, bd-u56b): deny by default. Every bare `f64` parameter of a K/E `pub fn` fails unless `registries/l6_allow.toml` names it.
+- `check_claims(root: &Path) -> Result<(), Vec<String>>` (L-6, BD-009, bd-u56b, bd-bsb8): deny by default on `pub fn` bare `f64` parameters (`registries/l6_allow.toml`), plus a non-regressing per-crate baseline ratchet on bare `f64` return types and `pub struct`/`pub enum` fields (`registries/l6_struct_debt.toml`, excluding `Claim<...>`).
   - A row is `[[allow]]` with `crate`, `file` (relative to the crate), `fn`, `params` (comma-separated), `kind` and `reason`.
   - `kind` is `generic` (dimensionless, or a statistical function over values in the caller's own unit) or `debt` (a physical quantity or money passed bare).
   - A row fails when a field is missing, unknown or not a string, the kind is neither, the reason or `params` is empty, a parameter is listed twice in the file, or a parameter matches no site. A key or table outside `[[allow]]` fails too, and a missing file reads as empty.
   - `check_bare_quantity_signature(path, prod_code)` fails on the first bare `f64` parameter of one source, with no allow-list.
-- `claims::{bare_f64_params, parse_allow, evaluate, BareParam, AllowRow, Site, ALLOW_PATH, KINDS}`: the scanner, the allow-list reader and the matcher behind `check_claims`.
+- `claims::{bare_f64_params, bare_f64_returns, bare_f64_fields, contains_bare_f64, parse_allow, evaluate, parse_debt, evaluate_debt, BareParam, BareReturn, BareField, AllowRow, DebtRow, DebtCounts, Site, ALLOW_PATH, DEBT_PATH, KINDS}`: the scanner, allow-list, and debt-ratchet reader/matcher behind `check_claims`.
 - `check_det(root: &Path) -> Result<DetReport, Vec<String>>` (bd-hp2j.1; command `check-det`, and `check-all` prints its line `{"check":"check-det","files","headers_missing":0,"violations":0,"bitwise_files"}`).
   - Every production file of a K or E crate declares `//! Determinism: <class>`, with a §29.2 class (`DET_CLASSES`).
   - A `BitwisePortable` file calls none of `BANNED_TRANSCENDENTALS`, as `.name(` or `f64::name(`, outside comments and test code (`banned_transcendental_calls`).
@@ -285,7 +285,7 @@ Not applicable: no Claims are emitted.
   - `test_seeded_method_call_ln_in_bitwise_portable_fails`;
   - `test_seeded_ufcs_f64_exp_in_bitwise_portable_fails`;
   - `test_workspace_check_det_passes_and_logs`.
-- PO-UNIT-2 (no K or E public function takes a bare `f64` for a physical quantity) is enforced for parameters by `check_claims` in `check-all`; all `debt` rows in `registries/l6_allow.toml` are retired, while return types remain unchecked (Known gaps). Tests:
+- PO-UNIT-2 (no K or E public function exposes bare `f64` for a physical quantity) is enforced for parameters (`registries/l6_allow.toml`) and ratcheted for return types and `pub struct`/`pub enum` fields (`registries/l6_struct_debt.toml`, `bd-bsb8`) by `check_claims` in `check-all`; existing debt conversion (including `fmine-recon`) remains open under `bd-bsb8`. Tests:
   - `test_l6_any_bare_f64_parameter_fails_on_one_line_or_several`;
   - `test_l6_typed_private_and_commented_parameters_pass`;
   - `test_l6_allow_rows_excuse_their_sites_and_refuse_stale_or_empty_ones`;

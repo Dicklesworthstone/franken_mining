@@ -740,15 +740,17 @@ fn module_name(item: &str) -> Option<&str> {
     (!name.is_empty()).then_some(name)
 }
 
-/// Check `L-6` (`BD-009`, bd-u56b): no `pub fn` of a `K` or `E` crate takes a bare `f64`, unless
-/// `registries/l6_allow.toml` names the parameter with its kind and reason ([`claims`]). `fmine-numerics` is not
-/// scanned: its solvers work on bare numbers by design. A missing allow-list reads as empty.
+/// Check `L-6` (`BD-009`, bd-u56b, bd-bsb8): no `pub fn` of a `K` or `E` crate takes a bare `f64` unless
+/// `registries/l6_allow.toml` names it, and no `K` or `E` crate exceeds its recorded baseline ceiling in
+/// `registries/l6_struct_debt.toml` for bare `f64` `pub fn` return types or `pub struct`/`pub enum` fields
+/// (excluding `Claim<f64>`). `fmine-numerics` is exempt: its solvers work on bare numbers by design.
 pub fn check_claims(root: &Path) -> Result<(), Vec<String>> {
     let report = check_loc_budget(root)?;
     let crate_layers: BTreeMap<String, String> =
         report.rows.into_iter().map(|r| (r.name, r.layer)).collect();
 
     let mut sites = Vec::new();
+    let mut debt_observed: BTreeMap<String, claims::DebtCounts> = BTreeMap::new();
     let mut errors = Vec::new();
     for member_toml in workspace_member_manifests(root)? {
         let (pkg_name, _, _) = parse_cargo_manifest(&member_toml)?;
@@ -756,6 +758,7 @@ pub fn check_claims(root: &Path) -> Result<(), Vec<String>> {
         if !(layer.starts_with('K') || layer == "E") || pkg_name == "fmine-numerics" {
             continue;
         }
+        let counts = debt_observed.entry(pkg_name.clone()).or_default();
         let crate_dir = member_toml.parent().unwrap_or(root);
         for rs_file in collect_rs_files(&crate_dir.join("src")) {
             let content = match fs::read_to_string(&rs_file) {
@@ -765,18 +768,21 @@ pub fn check_claims(root: &Path) -> Result<(), Vec<String>> {
                     continue;
                 }
             };
+            let prod = strip_cfg_test(&content);
             let file = rs_file
                 .strip_prefix(crate_dir)
                 .unwrap_or(&rs_file)
                 .to_string_lossy()
                 .replace('\\', "/");
-            for bare in claims::bare_f64_params(&strip_cfg_test(&content)) {
+            for bare in claims::bare_f64_params(&prod) {
                 sites.push(claims::Site {
                     krate: pkg_name.clone(),
                     file: file.clone(),
                     bare,
                 });
             }
+            counts.returns += claims::bare_f64_returns(&prod).len();
+            counts.fields += claims::bare_f64_fields(&prod).len();
         }
     }
     let allow_text = match fs::read_to_string(root.join(claims::ALLOW_PATH)) {
@@ -786,6 +792,16 @@ pub fn check_claims(root: &Path) -> Result<(), Vec<String>> {
     };
     match claims::parse_allow(&allow_text) {
         Ok(rows) => errors.extend(claims::evaluate(&sites, &rows)),
+        Err(e) => errors.extend(e),
+    }
+
+    let debt_text = match fs::read_to_string(root.join(claims::DEBT_PATH)) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(vec![format!("{}: {e}", claims::DEBT_PATH)]),
+    };
+    match claims::parse_debt(&debt_text) {
+        Ok(rows) => errors.extend(claims::evaluate_debt(&debt_observed, &rows)),
         Err(e) => errors.extend(e),
     }
 

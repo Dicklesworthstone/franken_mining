@@ -1,0 +1,121 @@
+# registries/l6_struct_debt.toml — Non-regressing L-6 baseline ratchet (bd-bsb8 / NB-11, plan §28.5 L-6, INV-001)
+#
+# Rule 0.1 creation-gate record:
+# 1. Concrete consumer: `xtask check-claims` (`crates/xtask/src/claims.rs`, invoked by `xtask check-all`).
+# 2. Gate enforced: `GATE-LAYERS-00` — hard error if any non-`fmine-numerics` K/E crate exceeds its recorded
+#    ceiling of bare `f64` `pub fn` return types or `pub struct`/`pub enum` public fields (outside `Claim<...>`).
+#    K/E crates omitted from this file are locked at `0` returns and `0` fields.
+# 3. Observed defect class: prior to `bd-bsb8`, `check-claims` scanned only direct `param: f64` arguments,
+#    allowing 122 bare `f64` return types and 1,816 bare `pub f64` struct/enum fields across 22 K/E crates.
+# 4. Retirement condition: lower each row as bare fields/returns migrate to `fmine-units` / `Claim<T>`;
+#    remove each row once `0/0` (`check-claims` refuses explicit `0/0` rows); retire this file when empty.
+
+[[debt]]
+crate = "fmine-belief"
+max_returns = 0
+max_fields = 62
+
+[[debt]]
+crate = "fmine-blast"
+max_returns = 0
+max_fields = 101
+
+[[debt]]
+crate = "fmine-calib"
+max_returns = 14
+max_fields = 136
+
+[[debt]]
+crate = "fmine-decide"
+max_returns = 0
+max_fields = 4
+
+[[debt]]
+crate = "fmine-drill"
+max_returns = 4
+max_fields = 90
+
+[[debt]]
+crate = "fmine-econ"
+max_returns = 0
+max_fields = 3
+
+[[debt]]
+crate = "fmine-estimate"
+max_returns = 0
+max_fields = 8
+
+[[debt]]
+crate = "fmine-geom"
+max_returns = 11
+max_fields = 1
+
+[[debt]]
+crate = "fmine-geostat"
+max_returns = 14
+max_fields = 129
+
+[[debt]]
+crate = "fmine-geotech"
+max_returns = 1
+max_fields = 65
+
+[[debt]]
+crate = "fmine-infer"
+max_returns = 42
+max_fields = 103
+
+[[debt]]
+crate = "fmine-lp"
+max_returns = 8
+max_fields = 9
+
+[[debt]]
+crate = "fmine-metrics"
+max_returns = 4
+max_fields = 44
+
+[[debt]]
+crate = "fmine-ops"
+max_returns = 0
+max_fields = 161
+
+[[debt]]
+crate = "fmine-optimize"
+max_returns = 2
+max_fields = 12
+
+[[debt]]
+crate = "fmine-plan"
+max_returns = 0
+max_fields = 155
+
+[[debt]]
+crate = "fmine-plant"
+max_returns = 2
+max_fields = 74
+
+[[debt]]
+crate = "fmine-prospect"
+max_returns = 9
+max_fields = 39
+
+[[debt]]
+crate = "fmine-qaqc"
+max_returns = 6
+max_fields = 159
+
+[[debt]]
+crate = "fmine-recon"
+max_returns = 5
+max_fields = 387
+
+[[debt]]
+crate = "fmine-tailings"
+max_returns = 0
+max_fields = 65
+
+[[debt]]
+crate = "fmine-workforce"
+max_returns = 0
+max_fields = 9
