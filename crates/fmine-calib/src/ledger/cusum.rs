@@ -11,14 +11,15 @@ use fmine_evidence::{Refusal, RefusalCode};
 use fmine_numerics::eproc::cusum::{CusumError, CusumSnapshot, MAX_OBSERVATIONS, TwoSidedCusum};
 
 use super::{ForecastPayload, FrozenForecast, MemberAssessment, MemberOutcome, domain, floats};
+use crate::{ForecastValue, Qty, ZScore};
 
 /// Explicit monitoring choices, frozen with the cohort before any member outcome.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CusumMonitorPolicy {
     /// Positive reference allowance in standardized-residual units (`k`, often half the target shift).
-    pub reference_value: f64,
+    pub reference_value: Qty<ZScore>,
     /// Positive threshold `h`; reaching it in either direction records a sticky alarm.
-    pub threshold: f64,
+    pub threshold: Qty<ZScore>,
     /// Physical/statistical support of one forecast residual, including any relevant aggregation.
     pub support: String,
     /// Declared reference law and dependence assumptions for the standardized residuals.
@@ -47,7 +48,8 @@ impl CusumMonitorPolicy {
                 "CUSUM needs a nonempty bounded frozen observation order",
             ));
         }
-        TwoSidedCusum::new(self.reference_value, self.threshold).map_err(numerical_refusal)?;
+        TwoSidedCusum::new(self.reference_value.value(), self.threshold.value())
+            .map_err(numerical_refusal)?;
         Ok(())
     }
 
@@ -63,7 +65,7 @@ impl CusumMonitorPolicy {
     }
 
     pub(super) fn encode(&self, enc: &mut Encoder) {
-        floats(enc, &[self.reference_value, self.threshold]);
+        floats(enc, &[self.reference_value.value(), self.threshold.value()]);
         enc.put_str(&self.support);
         enc.put_str(&self.reference_assumption);
         enc.put_str(&self.tuning_basis);
@@ -78,9 +80,9 @@ impl CusumMonitorPolicy {
 #[derive(Debug, Clone, PartialEq)]
 pub struct CusumObservation {
     pub member: MemberAssessment,
-    pub mean: f64,
-    pub std_dev: f64,
-    pub standardized_residual: f64,
+    pub mean: Qty<ForecastValue>,
+    pub std_dev: Qty<ForecastValue>,
+    pub standardized_residual: Qty<ZScore>,
     pub snapshot: CusumSnapshot,
 }
 
@@ -126,9 +128,9 @@ impl CusumMonitorAssessment {
             floats(
                 enc,
                 &[
-                    observation.mean,
-                    observation.std_dev,
-                    observation.standardized_residual,
+                    observation.mean.value(),
+                    observation.std_dev.value(),
+                    observation.standardized_residual.value(),
                 ],
             );
             encode_snapshot(observation.snapshot, enc);
@@ -145,11 +147,11 @@ impl CusumMonitorAssessment {
 
 pub(super) fn gaussian_reference(payload: &ForecastPayload) -> Result<(f64, f64), Refusal> {
     if let ForecastPayload::Gaussian { mean, std_dev } = payload
-        && mean.is_finite()
-        && std_dev.is_finite()
-        && *std_dev > 0.0
+        && mean.value().is_finite()
+        && std_dev.value().is_finite()
+        && std_dev.value() > 0.0
     {
-        Ok((*mean, *std_dev))
+        Ok((mean.value(), std_dev.value()))
     } else {
         Err(domain(
             "residual CUSUM requires every frozen forecast to be Gaussian",
@@ -173,8 +175,8 @@ pub(super) fn assess(
         .iter()
         .map(|member| (member.forecast_id, member))
         .collect();
-    let mut process =
-        TwoSidedCusum::new(policy.reference_value, policy.threshold).map_err(numerical_refusal)?;
+    let mut process = TwoSidedCusum::new(policy.reference_value.value(), policy.threshold.value())
+        .map_err(numerical_refusal)?;
     let mut observations = Vec::new();
     let mut blocked_by = None;
     let mut n_deferred = 0;
@@ -195,7 +197,8 @@ pub(super) fn assess(
         }
         match original.outcome {
             MemberOutcome::Resolved { value, .. } => {
-                let standardized_residual = crate::standardized_residual(mean, std_dev, value);
+                let standardized_residual =
+                    crate::standardized_residual(mean, std_dev, value.value());
                 if !standardized_residual.is_finite() {
                     return Err(numerical_refusal(CusumError::NumericalFailure));
                 }
@@ -204,9 +207,9 @@ pub(super) fn assess(
                     .map_err(numerical_refusal)?;
                 observations.push(CusumObservation {
                     member: (*original).clone(),
-                    mean,
-                    std_dev,
-                    standardized_residual,
+                    mean: Qty::new(mean),
+                    std_dev: Qty::new(std_dev),
+                    standardized_residual: Qty::new(standardized_residual),
                     snapshot,
                 });
             }

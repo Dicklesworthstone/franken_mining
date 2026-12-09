@@ -8,6 +8,7 @@ mod ledger {
     pub use fmine_calib::ledger::*;
 }
 
+use fmine_calib::Qty;
 use fmine_calib::ledger::correction::NO_CLAIM;
 use fmine_calib::ledger::{ForecastLedger, ForecastMetadata, ForecastPayload, OutcomeSelector};
 use fmine_core::{Digest32, ObjectId};

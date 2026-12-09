@@ -8,7 +8,7 @@ use fmine_calib::ledger::binding::{
 use fmine_calib::ledger::comparison::{PairStatus, PairedScore};
 use fmine_calib::{
     AssessmentPolicy, CohortSpec, ForecastLedger, ForecastPayload, OutcomeCitation, OutcomeKind,
-    OutcomeSelector,
+    OutcomeSelector, Qty,
 };
 use fmine_core::{Digest32, ObjectId};
 use fmine_numerics::exact_feas::Rat;
@@ -27,9 +27,9 @@ fn forecast(ledger: &mut ForecastLedger, name: &str, lo: f64, hi: f64) -> Object
             1,
             deadline(),
             ForecastPayload::Interval {
-                lo,
-                hi,
-                nominal: Some(0.5),
+                lo: Qty::new(lo),
+                hi: Qty::new(hi),
+                nominal: Some(Qty::new(0.5)),
             },
         )
         .unwrap()
@@ -61,7 +61,7 @@ fn cohort(
                 .unwrap(),
             eligible_sources: vec!["synthetic".into()],
             policy: AssessmentPolicy {
-                alpha: 0.5,
+                alpha: Qty::new(0.5),
                 ..AssessmentPolicy::default()
             },
         })
@@ -84,7 +84,7 @@ fn publish(ledger: &mut ForecastLedger, id: ObjectId, value: f64, cell: &str) {
             deadline() + 1,
             deadline() + 2,
             OutcomeKind::Published {
-                value,
+                value: Qty::new(value),
                 citation: citation(cell),
             },
         )
@@ -297,7 +297,7 @@ fn saved_comparison_is_immutable_after_later_outcomes() {
                     deadline() + 11,
                     deadline() + 12,
                     OutcomeKind::Published {
-                        value: 15.0,
+                        value: Qty::new(15.0),
                         citation: citation(&format!("Sheet!{i}")),
                     },
                 )
@@ -363,13 +363,13 @@ fn finite_forecast(ledger: &mut ForecastLedger, name: &str, payload: ForecastPay
 
 fn empirical(values: &[f64]) -> ForecastPayload {
     ForecastPayload::Empirical {
-        samples: values.to_vec(),
+        samples: values.iter().copied().map(Qty::new).collect(),
     }
 }
 
 fn weighted(values: &[f64], weights: &[(i128, i128)]) -> ForecastPayload {
     ForecastPayload::WeightedEmpirical {
-        samples: values.to_vec(),
+        samples: values.iter().copied().map(Qty::new).collect(),
         weights: weights
             .iter()
             .map(|&(n, d)| Rat::new(n, d).unwrap())
@@ -598,17 +598,17 @@ fn crps_permutation_splitting_replication_and_signed_zero_preserve_the_distribut
 fn crps_refuses_unsupported_distributions_without_silently_selecting_a_subset() {
     for unsupported in [
         ForecastPayload::Gaussian {
-            mean: 1.0,
-            std_dev: 1.0,
+            mean: Qty::new(1.0),
+            std_dev: Qty::new(1.0),
         },
         ForecastPayload::Interval {
-            lo: 0.0,
-            hi: 2.0,
+            lo: Qty::new(0.0),
+            hi: Qty::new(2.0),
             nominal: None,
         },
         ForecastPayload::Quantiles {
-            levels: vec![0.25, 0.75],
-            values: vec![0.0, 2.0],
+            levels: vec![Qty::new(0.25), Qty::new(0.75)],
+            values: vec![Qty::new(0.0), Qty::new(2.0)],
         },
     ] {
         let mut ledger = ForecastLedger::new();
@@ -673,7 +673,10 @@ fn crps_keeps_source_mismatches_missing_members_and_exact_capacity_failures_visi
 }
 
 fn gaussian(mean: f64, std_dev: f64) -> ForecastPayload {
-    ForecastPayload::Gaussian { mean, std_dev }
+    ForecastPayload::Gaussian {
+        mean: Qty::new(mean),
+        std_dev: Qty::new(std_dev),
+    }
 }
 
 #[test]
@@ -721,15 +724,21 @@ fn gaussian_crps_retains_full_public_pairing_and_distinct_approximate_results() 
         (1, 1, 0, 0)
     );
     close(
-        report.observed_mean_difference.unwrap(),
+        report.observed_mean_difference.unwrap().value(),
         -1.219_096_844_430_794_1,
     );
     let pending = report.members[1].completion.unwrap();
-    close(pending.0, -2.564_189_583_547_756);
-    close(pending.1, 1.452_791_821_685_903_3);
+    close(pending.0.value(), -2.564_189_583_547_756);
+    close(pending.1.value(), 1.452_791_821_685_903_3);
     let whole = report.whole_population.unwrap();
-    close(whole.0, (-1.219_096_844_430_794_1 + pending.0) / 2.0);
-    close(whole.1, (-1.219_096_844_430_794_1 + pending.1) / 2.0);
+    close(
+        whole.0.value(),
+        (-1.219_096_844_430_794_1 + pending.0.value()) / 2.0,
+    );
+    close(
+        whole.1.value(),
+        (-1.219_096_844_430_794_1 + pending.1.value()) / 2.0,
+    );
     assert_eq!(
         ledger.compare_assessments_full_crps(left, right).unwrap(),
         CrpsComparison::Gaussian(report.clone())
@@ -737,8 +746,14 @@ fn gaussian_crps_retains_full_public_pairing_and_distinct_approximate_results() 
     let reverse = ledger
         .compare_assessments_gaussian_crps(right, left)
         .unwrap();
-    close(reverse.whole_population.unwrap().0, -whole.1);
-    close(reverse.whole_population.unwrap().1, -whole.0);
+    close(
+        reverse.whole_population.unwrap().0.value(),
+        -whole.1.value(),
+    );
+    close(
+        reverse.whole_population.unwrap().1.value(),
+        -whole.0.value(),
+    );
     assert_ne!(reverse.digest, report.digest);
     assert_eq!(
         old_interval,

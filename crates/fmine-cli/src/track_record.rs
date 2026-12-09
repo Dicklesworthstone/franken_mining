@@ -317,7 +317,9 @@ pub(super) fn render(report: &TrackRecordReport) -> String {
         if let Some((lo, hi)) = scores.iid_reference_interval_90 {
             let _ = writeln!(
                 out,
-                "IID-only binomial reference interval at the stated ninety-percent level: ≈ {lo:.6} to {hi:.6}. This assumes independent, identically distributed hits; it does not account for common year or site effects.\n"
+                "IID-only binomial reference interval at the stated ninety-percent level: ≈ {:.6} to {:.6}. This assumes independent, identically distributed hits; it does not account for common year or site effects.\n",
+                lo.value(),
+                hi.value(),
             );
         }
         if let Some(bounds) = scores.iid_reference_interval_90_exact {

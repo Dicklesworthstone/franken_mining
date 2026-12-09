@@ -30,20 +30,20 @@ pub struct CorrectionSeriesProposal {
     pub target_cohorts: Vec<Cohort>,
     pub training_as_of_ns: i64,
     pub selector: OutcomeSelector,
-    pub alpha: f64,
+    pub alpha: Qty<Probability>,
     pub metadata: ForecastMetadata,
     pub members: Vec<CorrectionMember>,
-    pub mean_error: f64,
-    pub sample_error_std_dev: f64,
-    pub adjustment: f64,
-    pub inflation: f64,
+    pub mean_error: Qty<Scalar>,
+    pub sample_error_std_dev: Qty<Scalar>,
+    pub adjustment: Qty<Scalar>,
+    pub inflation: Qty<ScaleFactor>,
     pub required_training_hits: usize,
     pub raw_training_hits: usize,
     pub corrected_training_hits: usize,
     pub raw: FrozenForecast,
-    pub raw_interval: (f64, f64),
+    pub raw_interval: (Qty<ForecastValue>, Qty<ForecastValue>),
     pub corrected: ForecastPayload,
-    pub corrected_interval: (f64, f64),
+    pub corrected_interval: (Qty<ForecastValue>, Qty<ForecastValue>),
     pub digest: Digest32,
 }
 
@@ -262,10 +262,10 @@ impl ForecastLedger {
             .collect::<Vec<_>>();
         if training.iter().any(|row| {
             row.parent.selector != selector
-                || row.parent.cohort.spec.policy.alpha.to_bits() != alpha.to_bits()
+                || row.parent.cohort.spec.policy.alpha.value().to_bits() != alpha.value().to_bits()
         }) || target_cohorts
             .iter()
-            .any(|cohort| cohort.spec.policy.alpha.to_bits() != alpha.to_bits())
+            .any(|cohort| cohort.spec.policy.alpha.value().to_bits() != alpha.value().to_bits())
         {
             return Err(domain(
                 "correction series and target require matching selector and exact alpha",
@@ -306,7 +306,7 @@ impl ForecastLedger {
                     ));
                 }
                 if !event.kind.publication().is_some_and(|(actual, source)| {
-                    actual.to_bits() == value.to_bits() && source == citation
+                    actual.to_bits() == value.value().to_bits() && source == citation
                 }) {
                     return Err(domain(
                         "correction selected source differs from its retained outcome event",
@@ -325,7 +325,7 @@ impl ForecastLedger {
                 selected.push(member.clone());
             }
         }
-        let fit = self.fit_correction(raw, metadata, alpha, &selected, method)?;
+        let fit = self.fit_correction(raw, metadata, alpha.value(), &selected, method)?;
         let mut report = CorrectionSeriesProposal {
             method,
             parents: training.into_iter().map(|row| row.parent).collect(),
@@ -382,15 +382,15 @@ fn series_digest(report: &CorrectionSeriesProposal) -> Digest32 {
     floats(
         &mut enc,
         &[
-            report.alpha,
-            report.mean_error,
-            report.sample_error_std_dev,
-            report.adjustment,
-            report.inflation,
-            report.raw_interval.0,
-            report.raw_interval.1,
-            report.corrected_interval.0,
-            report.corrected_interval.1,
+            report.alpha.value(),
+            report.mean_error.value(),
+            report.sample_error_std_dev.value(),
+            report.adjustment.value(),
+            report.inflation.value(),
+            report.raw_interval.0.value(),
+            report.raw_interval.1.value(),
+            report.corrected_interval.0.value(),
+            report.corrected_interval.1.value(),
         ],
     );
     for count in [
@@ -406,9 +406,9 @@ fn series_digest(report: &CorrectionSeriesProposal) -> Digest32 {
         floats(
             &mut enc,
             &[
-                member.error,
-                member.corrected_interval.0,
-                member.corrected_interval.1,
+                member.error.value(),
+                member.corrected_interval.0.value(),
+                member.corrected_interval.1.value(),
             ],
         );
         enc.put_u8(u8::from(member.raw_inside));

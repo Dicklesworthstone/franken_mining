@@ -17,7 +17,7 @@
 #![allow(clippy::expect_used)]
 
 use fmine_calib::{
-    DualSurpriseConfig, ForecastOutcome, LayeredConfig, LayeredRecalibrator, RawForecast,
+    DualSurpriseConfig, ForecastOutcome, LayeredConfig, LayeredRecalibrator, Qty, RawForecast,
     gaussian_crps, winkler_interval_score,
 };
 use fmine_core::det::{ln, sqrt};
@@ -140,19 +140,19 @@ fn run_world_batch(
         // The E3 configuration: L5's scale anchors the warm-up prior and the mature segment's variance ridge.
         let mut stack = LayeredRecalibrator::new(LayeredConfig {
             monitor: DualSurpriseConfig {
-                eproc_alpha,
-                cusum_k,
-                cusum_h,
-                alarm_scale,
+                eproc_alpha: Qty::new(eproc_alpha),
+                cusum_k: Qty::new(cusum_k),
+                cusum_h: Qty::new(cusum_h),
+                alarm_scale: Qty::new(alarm_scale),
             },
-            prior_kappa: 0.25,
-            prior_alpha: 1.0,
-            prior_scale_mult: alarm_scale,
+            prior_kappa: Qty::new(0.25),
+            prior_alpha: Qty::new(1.0),
+            prior_scale_mult: Qty::new(alarm_scale),
         })
         .expect("layered stack");
         let raw = RawForecast {
-            mean: 0.0,
-            std_dev: sigma,
+            mean: Qty::new(0.0),
+            std_dev: Qty::new(sigma),
         };
         let mut snap = None;
 
@@ -162,7 +162,7 @@ fn run_world_batch(
                 .predict(raw)
                 .expect("stack predict")
                 .published_interval_80;
-            let center = published.center;
+            let center = published.center.value();
 
             let y = if channel == 0 {
                 ln(p.plant_sampler_grade_g_per_t / BASE_TRUE_GRADE)
@@ -171,7 +171,7 @@ fn run_world_batch(
             };
 
             let raw_half = Q90_STANDARD_NORMAL * sigma;
-            let lay_half = published.half_width * unconditional_l3_scale;
+            let lay_half = published.half_width.value() * unconditional_l3_scale;
             total_raw_width += 2.0 * raw_half;
             total_layered_width += 2.0 * lay_half;
             if y >= -raw_half && y <= raw_half {
@@ -180,20 +180,23 @@ fn run_world_batch(
             if y >= center - lay_half && y <= center + lay_half {
                 layered_covered += 1;
             }
-            total_raw_crps += gaussian_crps(0.0, sigma, y).expect("raw crps");
-            total_layered_crps +=
-                gaussian_crps(center, lay_half / Q90_STANDARD_NORMAL, y).expect("layered crps");
-            total_raw_winkler +=
-                winkler_interval_score(-raw_half, raw_half, 0.2, y).expect("raw winkler");
+            total_raw_crps += gaussian_crps(0.0, sigma, y).expect("raw crps").value();
+            total_layered_crps += gaussian_crps(center, lay_half / Q90_STANDARD_NORMAL, y)
+                .expect("layered crps")
+                .value();
+            total_raw_winkler += winkler_interval_score(-raw_half, raw_half, 0.2, y)
+                .expect("raw winkler")
+                .value();
             total_layered_winkler +=
                 winkler_interval_score(center - lay_half, center + lay_half, 0.2, y)
-                    .expect("layered winkler");
+                    .expect("layered winkler")
+                    .value();
             total_obs += 1;
 
             // The stack's monitor reads z = (y - 0) / sigma, the same residual as before.
             snap = Some(
                 stack
-                    .observe_resolution(raw, ForecastOutcome(y))
+                    .observe_resolution(raw, ForecastOutcome(Qty::new(y)))
                     .expect("stack observe"),
             );
         }

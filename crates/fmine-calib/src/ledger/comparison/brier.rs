@@ -14,7 +14,7 @@ const TWO: Rat = Rat::from_integer(2);
 pub(super) fn admit(payload: &ForecastPayload) -> Result<(), Refusal> {
     match payload {
         ForecastPayload::Bernoulli { probability }
-            if probability.is_finite() && (0.0..=1.0).contains(probability) =>
+            if probability.value().is_finite() && (0.0..=1.0).contains(&probability.value()) =>
         {
             Ok(())
         }
@@ -47,8 +47,8 @@ pub(super) fn scores(
     if p == q {
         return Some((ZERO, ZERO));
     }
-    let p = exact(*p).ok()?;
-    let q = exact(*q).ok()?;
+    let p = exact(p.value()).ok()?;
+    let q = exact(q.value()).ok()?;
     let gap = p.checked_sub(q).ok()?;
     let sum = p.checked_add(q).ok()?;
     let difference = |y: f64| {
@@ -74,7 +74,9 @@ mod tests {
     use super::*;
 
     fn event(probability: f64) -> ForecastPayload {
-        ForecastPayload::Bernoulli { probability }
+        ForecastPayload::Bernoulli {
+            probability: crate::Qty::new(probability),
+        }
     }
 
     #[test]
@@ -120,7 +122,7 @@ mod tests {
         assert!(admit(&event(-0.1)).is_err());
         assert!(
             admit(&ForecastPayload::Empirical {
-                samples: vec![0.0, 1.0]
+                samples: vec![crate::Qty::new(0.0), crate::Qty::new(1.0)]
             })
             .is_err()
         );

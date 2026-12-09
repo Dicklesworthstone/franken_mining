@@ -11,7 +11,7 @@ use super::super::{
     ForecastLedger, ForecastPayload, MemberAssessment, MemberOutcome, OutcomeSelector, ScoreBounds,
     absent, floats, optional_float,
 };
-use crate::gaussian_log_score;
+use crate::{ForecastValue, Qty, ScoreValue, gaussian_log_score};
 
 pub const METHOD: &str = "Gaussian negative log predictive density: ln(sigma) + ln(2*pi)/2 + (y-mu)^2/(2*sigma^2), in nats relative to the frozen target unit. Lower is better; negative density losses are valid. Changing the target unit by a positive factor adds its logarithm to the loss, so different units must not be compared. Only Gaussian members enter the explicitly named supported population; every other distribution remains visible. Missing outcomes retain their denominator and use the prospectively frozen outcome domain: the minimum is at the mean or nearest domain endpoint and the maximum at an endpoint. Without a domain the minimum is at the mean and the upper bound is unbounded. These are floating-point arithmetic completion bounds, not certified outward enclosures or confidence intervals. Unrepresentable arithmetic stays explicit and invalidates affected averages without dropping members. No calibration, independence or predictive-skill claim is supplied.";
 
@@ -19,8 +19,8 @@ pub const METHOD: &str = "Gaussian negative log predictive density: ln(sigma) + 
 pub struct GaussianLogMember {
     pub member: MemberAssessment,
     pub distribution: &'static str,
-    pub parameters: Option<(f64, f64)>,
-    pub loss: Option<f64>,
+    pub parameters: Option<(Qty<ForecastValue>, Qty<ForecastValue>)>,
+    pub loss: Option<Qty<ScoreValue>>,
     /// Absent for unsupported distributions or an unrepresentable loss/bound.
     pub completion: Option<ScoreBounds>,
 }
@@ -45,13 +45,13 @@ pub struct GaussianLogDiagnostics {
     pub cohort: Digest32,
     pub as_of_ns: i64,
     pub selector: OutcomeSelector,
-    pub outcome_bounds: Option<(f64, f64)>,
+    pub outcome_bounds: Option<(Qty<ForecastValue>, Qty<ForecastValue>)>,
     pub members: Vec<GaussianLogMember>,
     pub n_supported: usize,
     pub n_resolved: usize,
     pub n_scored: usize,
     pub n_arithmetic_indeterminate: usize,
-    pub observed_mean: Option<f64>,
+    pub observed_mean: Option<Qty<ScoreValue>>,
     pub whole_supported: Option<ScoreBounds>,
     pub digest: Digest32,
 }
@@ -62,17 +62,20 @@ fn finite(value: f64) -> Option<f64> {
 
 fn missing_bounds(mean: f64, std_dev: f64, domain: Option<(f64, f64)>) -> Option<ScoreBounds> {
     let (minimum_at, upper) = if let Some((lo, hi)) = domain {
-        let left = gaussian_log_score(mean, std_dev, lo).ok()?;
-        let right = gaussian_log_score(mean, std_dev, hi).ok()?;
+        let left = gaussian_log_score(mean, std_dev, lo).ok()?.value();
+        let right = gaussian_log_score(mean, std_dev, hi).ok()?.value();
         (mean.max(lo).min(hi), Some(left.max(right)))
     } else {
         (mean, None)
     };
-    let lower = gaussian_log_score(mean, std_dev, minimum_at).ok()?;
+    let lower = gaussian_log_score(mean, std_dev, minimum_at).ok()?.value();
     if upper.is_some_and(|upper| upper < lower) {
         return None;
     }
-    Some(ScoreBounds { lower, upper })
+    Some(ScoreBounds {
+        lower: Qty::new(lower),
+        upper: upper.map(Qty::new),
+    })
 }
 
 impl ForecastLedger {
@@ -113,7 +116,8 @@ impl ForecastLedger {
             let (loss, completion) = if let Some((mean, std_dev)) = parameters {
                 match member.outcome {
                     MemberOutcome::Resolved { value, .. } => {
-                        let loss = gaussian_log_score(mean, std_dev, value).ok();
+                        let loss =
+                            gaussian_log_score(mean.value(), std_dev.value(), value.value()).ok();
                         (
                             loss,
                             loss.map(|loss| ScoreBounds {
@@ -122,9 +126,14 @@ impl ForecastLedger {
                             }),
                         )
                     }
-                    MemberOutcome::Unresolved { .. } => {
-                        (None, missing_bounds(mean, std_dev, outcome_bounds))
-                    }
+                    MemberOutcome::Unresolved { .. } => (
+                        None,
+                        missing_bounds(
+                            mean.value(),
+                            std_dev.value(),
+                            outcome_bounds.map(|(lo, hi)| (lo.value(), hi.value())),
+                        ),
+                    ),
                 }
             } else {
                 (None, None)
@@ -148,33 +157,28 @@ impl ForecastLedger {
         } else {
             resolved
                 .iter()
-                .try_fold(0.0, |sum, m| finite(sum + m.loss?))
+                .try_fold(0.0, |sum, m| finite(sum + m.loss?.value()))
                 .and_then(|sum| finite(sum / resolved.len() as f64))
+                .map(Qty::new)
         };
         let whole_supported = if supported.is_empty() {
             None
         } else {
             supported
                 .iter()
-                .try_fold(
-                    ScoreBounds {
-                        lower: 0.0,
-                        upper: Some(0.0),
-                    },
-                    |sum, m| {
-                        let b = m.completion?;
-                        Some(ScoreBounds {
-                            lower: finite(sum.lower + b.lower)?,
-                            upper: match (sum.upper, b.upper) {
-                                (Some(left), Some(right)) => Some(finite(left + right)?),
-                                _ => None,
-                            },
-                        })
-                    },
-                )
-                .map(|sum| ScoreBounds {
-                    lower: sum.lower / supported.len() as f64,
-                    upper: sum.upper.map(|upper| upper / supported.len() as f64),
+                .try_fold((0.0, Some(0.0)), |(sum_lo, sum_hi), m| {
+                    let b = m.completion?;
+                    Some((
+                        finite(sum_lo + b.lower.value())?,
+                        match (sum_hi, b.upper) {
+                            (Some(left), Some(right)) => Some(finite(left + right.value())?),
+                            _ => None,
+                        },
+                    ))
+                })
+                .map(|(sum_lo, sum_hi)| ScoreBounds {
+                    lower: Qty::new(sum_lo / supported.len() as f64),
+                    upper: sum_hi.map(|upper| Qty::new(upper / supported.len() as f64)),
                 })
         };
         let mut report = GaussianLogDiagnostics {
@@ -200,8 +204,8 @@ impl ForecastLedger {
 fn encode_bounds(enc: &mut Encoder, bounds: Option<ScoreBounds>) {
     enc.put_u8(u8::from(bounds.is_some()));
     if let Some(bounds) = bounds {
-        floats(enc, &[bounds.lower]);
-        optional_float(enc, bounds.upper);
+        floats(enc, &[bounds.lower.value()]);
+        optional_float(enc, bounds.upper.map(Qty::value));
     }
 }
 
@@ -215,8 +219,8 @@ fn bounds_json(bounds: Option<ScoreBounds>) -> String {
         |b| {
             format!(
                 "{{\"lower\":{},\"upper\":{},\"upper_unbounded\":{}}}",
-                b.lower,
-                number(b.upper),
+                b.lower.value(),
+                number(b.upper.map(Qty::value)),
                 b.upper.is_none()
             )
         },
@@ -229,9 +233,9 @@ fn bounds_text(bounds: Option<ScoreBounds>) -> String {
         |b| {
             format!(
                 "[{}, {}]",
-                b.lower,
+                b.lower.value(),
                 b.upper
-                    .map_or_else(|| "unbounded".into(), |v| v.to_string())
+                    .map_or_else(|| "unbounded".into(), |v| v.value().to_string())
             )
         },
     )
@@ -267,7 +271,7 @@ impl GaussianLogDiagnostics {
         enc.put_u8(u8::from(self.selector == OutcomeSelector::LatestAsOf));
         enc.put_u8(u8::from(self.outcome_bounds.is_some()));
         if let Some((lo, hi)) = self.outcome_bounds {
-            floats(&mut enc, &[lo, hi]);
+            floats(&mut enc, &[lo.value(), hi.value()]);
         }
         for count in [
             self.n_supported,
@@ -277,7 +281,7 @@ impl GaussianLogDiagnostics {
         ] {
             enc.put_u64(count as u64);
         }
-        optional_float(&mut enc, self.observed_mean);
+        optional_float(&mut enc, self.observed_mean.map(Qty::value));
         encode_bounds(&mut enc, self.whole_supported);
         enc.put_u64(self.members.len() as u64);
         for member in &self.members {
@@ -285,9 +289,9 @@ impl GaussianLogDiagnostics {
             enc.put_str(member.distribution);
             enc.put_u8(u8::from(member.parameters.is_some()));
             if let Some((mean, std_dev)) = member.parameters {
-                floats(&mut enc, &[mean, std_dev]);
+                floats(&mut enc, &[mean.value(), std_dev.value()]);
             }
-            optional_float(&mut enc, member.loss);
+            optional_float(&mut enc, member.loss.map(Qty::value));
             encode_bounds(&mut enc, member.completion);
         }
         enc.finish()
@@ -296,17 +300,18 @@ impl GaussianLogDiagnostics {
     pub fn to_json(&self) -> String {
         let members = self.members.iter().map(|m| {
             let event = m.member.selected_event.map_or_else(|| "null".into(), |(seq, digest)| format!("{{\"seq\":{seq},\"digest\":\"{digest}\"}}"));
-            let parameters = m.parameters.map_or_else(|| "null".into(), |(mean, std_dev)| format!("{{\"mean\":{mean},\"std_dev\":{std_dev}}}"));
+            let parameters = m.parameters.map_or_else(|| "null".into(), |(mean, std_dev)| format!("{{\"mean\":{},\"std_dev\":{}}}", mean.value(), std_dev.value()));
             format!("{{\"forecast_id\":\"{}\",\"selected_event\":{event},\"distribution\":\"{}\",\"parameters\":{parameters},\"status\":\"{}\",\"loss\":{},\"completion\":{}}}",
-                m.member.forecast_id, m.distribution, m.status(), number(m.loss), bounds_json(m.completion))
+                m.member.forecast_id, m.distribution, m.status(), number(m.loss.map(Qty::value)), bounds_json(m.completion))
         }).collect::<Vec<_>>().join(",");
         let selector = match self.selector {
             OutcomeSelector::FirstPublished => "first-published",
             OutcomeSelector::LatestAsOf => "latest-as-of",
         };
-        let domain = self
-            .outcome_bounds
-            .map_or_else(|| "null".into(), |(lo, hi)| format!("[{lo},{hi}]"));
+        let domain = self.outcome_bounds.map_or_else(
+            || "null".into(),
+            |(lo, hi)| format!("[{},{}]", lo.value(), hi.value()),
+        );
         format!(
             "{{\"schema\":\"fmine.forecast-gaussian-log.v1\",\"assessment_digest\":\"{}\",\"cohort\":\"{}\",\"digest\":\"{}\",\"as_of_ns\":{},\"selector\":\"{selector}\",\"method\":\"{METHOD}\",\"outcome_bounds\":{domain},\"n_members\":{},\"n_supported\":{},\"n_unsupported\":{},\"n_resolved\":{},\"n_unresolved\":{},\"n_scored\":{},\"n_arithmetic_indeterminate\":{},\"observed_status\":\"{}\",\"observed_mean\":{},\"completion_status\":\"{}\",\"whole_supported\":{},\"members\":[{members}]}}",
             self.assessment_digest,
@@ -321,7 +326,7 @@ impl GaussianLogDiagnostics {
             self.n_scored,
             self.n_arithmetic_indeterminate,
             self.observed_status(),
-            number(self.observed_mean),
+            number(self.observed_mean.map(Qty::value)),
             self.completion_status(),
             bounds_json(self.whole_supported)
         )
@@ -339,7 +344,7 @@ impl GaussianLogDiagnostics {
             self.n_scored,
             self.n_arithmetic_indeterminate,
             self.observed_mean
-                .map_or_else(|| "unavailable".into(), |v| v.to_string()),
+                .map_or_else(|| "unavailable".into(), |v| v.value().to_string()),
             self.observed_status(),
             bounds_text(self.whole_supported),
             self.completion_status()
@@ -350,10 +355,10 @@ impl GaussianLogDiagnostics {
                 "| `{}` | {} | {} | {} | {} | {} | {} |",
                 m.member.forecast_id,
                 m.distribution,
-                number(m.parameters.map(|p| p.0)),
-                number(m.parameters.map(|p| p.1)),
+                number(m.parameters.map(|p| p.0.value())),
+                number(m.parameters.map(|p| p.1.value())),
                 m.status(),
-                number(m.loss),
+                number(m.loss.map(Qty::value)),
                 bounds_text(m.completion)
             );
         }

@@ -1425,12 +1425,12 @@ fn apply_source(state: &mut Replay, row: Row<'_>, recorded_ns: i64) -> Result<()
         let number = exact.num() as f64 / exact.den() as f64;
         let kind = match supersedes {
             Some(supersedes) => fmine_calib::OutcomeKind::Restated {
-                value: number,
+                value: fmine_calib::Qty::new(number),
                 citation: citation.clone(),
                 supersedes,
             },
             None => fmine_calib::OutcomeKind::Published {
-                value: number,
+                value: fmine_calib::Qty::new(number),
                 citation: citation.clone(),
             },
         };
@@ -2232,7 +2232,8 @@ fn markdown(
                 MemberOutcome::Resolved {
                     value, citation, ..
                 } => format!(
-                    "{value}; {} / {}; SHA-256 `{}`",
+                    "{}; {} / {}; SHA-256 `{}`",
+                    value.value(),
                     text(&citation.source),
                     text(&citation.locator),
                     Digest32(citation.sha256).to_hex(),
@@ -2247,7 +2248,8 @@ fn markdown(
             let _ = writeln!(
                 out,
                 "\nWhole-cohort coverage completion bounds: [{}, {}]. These bounds retain unresolved members and are not confidence intervals.",
-                coverage.whole_cohort.0, coverage.whole_cohort.1
+                coverage.whole_cohort.0.value(),
+                coverage.whole_cohort.1.value()
             );
         }
         super::segments::assessment_markdown(&mut out, state, report)?;
@@ -2257,12 +2259,15 @@ fn markdown(
             let _ = writeln!(
                 out,
                 "\n## Event log score\n\nFrozen probability floor: {}. Loss: -ln(max(P(observed outcome), floor)), in nats. Scored: {} of {}; observed mean: {}. Whole-cohort completion bounds: [{}, {}].\n\nEvery unresolved member remains in these completion bounds. The explicit floor caps extreme losses and removes strict propriety in the floored tails; the original probabilities and proper Brier score are unchanged. This descriptive score does not establish calibration.",
-                log.probability_floor,
+                log.probability_floor.value(),
                 score.n_scored,
                 report.summary.n_members,
-                display_or(score.observed_mean, "unscored"),
-                score.whole_cohort.lower,
-                display_or(score.whole_cohort.upper, "unbounded"),
+                display_or(score.observed_mean.map(fmine_calib::Qty::value), "unscored"),
+                score.whole_cohort.lower.value(),
+                display_or(
+                    score.whole_cohort.upper.map(fmine_calib::Qty::value),
+                    "unbounded"
+                ),
             );
         }
         if let Some(monitor) = &report.cusum_monitor {
@@ -2275,8 +2280,8 @@ fn markdown(
                 "\n## Sequential coverage monitor\n\nDeclared support: {}. Declared assumption: {}. The exact conditional null is P(interval hit | past) = {}; this assumption is supplied, not independently verified. Alarm alpha: {}.\n\nOriginal publications in frozen order: {} observed, {} hits. Log e-value: {}; running maximum: {}; log alarm threshold: {}. First crossing: {}. Alarmed: {}.\n\nRestatements do not replace this sequence. An alarm does not recalibrate the forecasts.\n\n| Order | Forecast | Frozen interval | Original outcome and citation | Hit | Event digest | Source Claim |\n|---|---|---|---|---|---|---|",
                 text(&monitor.policy.support),
                 text(&monitor.policy.conditional_null),
-                monitor.null_probability,
-                monitor.policy.alarm_alpha,
+                monitor.null_probability.value(),
+                monitor.policy.alarm_alpha.value(),
                 snapshot.n,
                 snapshot.hits,
                 snapshot.log_e_value,
@@ -2306,9 +2311,9 @@ fn markdown(
                         "| {} | {} | [{}, {}] | {}; {} / {} / {}; SHA-256 `{}` | {} | `{}` | {} |",
                         index + 1,
                         text(alias),
-                        observation.interval.0,
-                        observation.interval.1,
-                        value,
+                        observation.interval.0.value(),
+                        observation.interval.1.value(),
+                        value.value(),
                         text(&citation.source),
                         text(&citation.vintage),
                         text(&citation.locator),

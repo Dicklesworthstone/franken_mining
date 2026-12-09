@@ -19,7 +19,8 @@ use crate::scoring::{
     empirical_interval, gaussian_crps_bounds, validate_weighted, weighted_empirical_interval,
 };
 use crate::{
-    CalibrationFlag, CalibrationReport, ScoreError, gaussian_crps, winkler_interval_score,
+    CalibrationFlag, CalibrationReport, Correlation, EffectiveCount, ForecastValue, Probability,
+    Qty, ScoreError, ScoreValue, ZScore, gaussian_crps, winkler_interval_score,
 };
 
 pub mod binding;
@@ -43,31 +44,27 @@ pub const MIN_CALIBRATION_N: usize = 35;
 #[derive(Debug, Clone, PartialEq)]
 pub enum ForecastPayload {
     Gaussian {
-        mean: f64,
-        std_dev: f64,
+        mean: Qty<ForecastValue>,
+        std_dev: Qty<ForecastValue>,
     },
     Interval {
-        lo: f64,
-        hi: f64,
-        nominal: Option<f64>,
+        lo: Qty<ForecastValue>,
+        hi: Qty<ForecastValue>,
+        nominal: Option<Qty<Probability>>,
     },
     Quantiles {
-        levels: Vec<f64>,
-        values: Vec<f64>,
+        levels: Vec<Qty<Probability>>,
+        values: Vec<Qty<ForecastValue>>,
     },
     /// An event probability, needed for bounded Brier-score assessments.
-    Bernoulli {
-        probability: f64,
-    },
+    Bernoulli { probability: Qty<Probability> },
     /// Uniform univariate predictive draws, retained in supplied order in the frozen identity.
     /// Repeated values are probability mass, not duplicate records; no joint realization semantics.
-    Empirical {
-        samples: Vec<f64>,
-    },
+    Empirical { samples: Vec<Qty<ForecastValue>> },
     /// Complete univariate scenarios with strictly positive exact probabilities summing to one.
     /// Supplied order and exact probabilities are frozen; no normalization or resampling is implied.
     WeightedEmpirical {
-        samples: Vec<f64>,
+        samples: Vec<Qty<ForecastValue>>,
         weights: Vec<ExactQty>,
     },
 }
@@ -76,37 +73,45 @@ impl ForecastPayload {
     fn validate(&self) -> Result<(), Refusal> {
         let ok = match self {
             Self::Gaussian { mean, std_dev } => {
-                mean.is_finite()
-                    && std_dev.is_finite()
-                    && *std_dev > 0.0
-                    && (mean - 1.281_551_565_544_600_4 * std_dev).is_finite()
-                    && (mean + 1.281_551_565_544_600_4 * std_dev).is_finite()
+                let (m, s) = (mean.value(), std_dev.value());
+                m.is_finite()
+                    && s.is_finite()
+                    && s > 0.0
+                    && (m - 1.281_551_565_544_600_4 * s).is_finite()
+                    && (m + 1.281_551_565_544_600_4 * s).is_finite()
             }
             Self::Interval { lo, hi, nominal } => {
+                let (lo, hi) = (lo.value(), hi.value());
                 lo.is_finite()
                     && hi.is_finite()
                     && lo <= hi
                     && (hi - lo).is_finite()
-                    && nominal.is_none_or(|p| p.is_finite() && p > 0.0 && p < 1.0)
+                    && nominal.is_none_or(|p| {
+                        let p = p.value();
+                        p.is_finite() && p > 0.0 && p < 1.0
+                    })
             }
             Self::Quantiles { levels, values } => {
                 levels.len() >= 2
                     && levels.len() == values.len()
-                    && levels.iter().all(|p| p.is_finite() && *p > 0.0 && *p < 1.0)
-                    && levels.windows(2).all(|w| w[0] < w[1])
-                    && values.iter().all(|x| x.is_finite())
-                    && values.windows(2).all(|w| w[0] <= w[1])
+                    && levels
+                        .iter()
+                        .all(|p| p.value().is_finite() && p.value() > 0.0 && p.value() < 1.0)
+                    && levels.windows(2).all(|w| w[0].value() < w[1].value())
+                    && values.iter().all(|x| x.value().is_finite())
+                    && values.windows(2).all(|w| w[0].value() <= w[1].value())
             }
             Self::Bernoulli { probability } => {
-                probability.is_finite() && (0.0..=1.0).contains(probability)
+                let p = probability.value();
+                p.is_finite() && (0.0..=1.0).contains(&p)
             }
             Self::Empirical { samples } => {
                 !samples.is_empty()
                     && samples.len() <= MAX_EMPIRICAL_SAMPLES
-                    && samples.iter().all(|x| x.is_finite())
+                    && samples.iter().all(|x| x.value().is_finite())
             }
             Self::WeightedEmpirical { samples, weights } => {
-                validate_weighted(samples, weights).map_err(score_refusal)?;
+                validate_weighted(&raw_values(samples), weights).map_err(score_refusal)?;
                 true
             }
         };
@@ -126,34 +131,39 @@ impl ForecastPayload {
                 } else {
                     norm_inv(1.0 - alpha / 2.0)
                 };
-                (*mean - z * std_dev, *mean + z * std_dev)
+                let (m, s) = (mean.value(), std_dev.value());
+                (m - z * s, m + z * s)
             }
             Self::Interval { lo, hi, nominal } => {
-                if nominal.is_some_and(|p| (p - (1.0 - alpha)).abs() > 1e-12) {
+                if nominal.is_some_and(|p| (p.value() - (1.0 - alpha)).abs() > 1e-12) {
                     return Err(ScoreError::InvalidParameter {
                         name: "nominal_level",
-                        value: nominal.unwrap_or(0.0),
+                        value: Qty::new(nominal.map_or(0.0, Qty::value)),
                     });
                 }
-                (*lo, *hi)
+                (lo.value(), hi.value())
             }
             Self::Quantiles { levels, values } => {
                 let at = |p: f64| {
                     levels
                         .iter()
-                        .position(|x| (*x - p).abs() < 1e-12)
-                        .and_then(|i| values.get(i).copied())
+                        .position(|x| (x.value() - p).abs() < 1e-12)
+                        .and_then(|i| values.get(i).map(|v| v.value()))
                         .ok_or(ScoreError::InvalidParameter {
                             name: "missing_quantile_level",
-                            value: p,
+                            value: Qty::new(p),
                         })
                 };
                 (at(alpha / 2.0)?, at(1.0 - alpha / 2.0)?)
             }
             Self::Bernoulli { .. } => return Ok(None),
-            Self::Empirical { samples } => empirical_interval(samples, alpha)?,
+            Self::Empirical { samples } => {
+                let (lo, hi) = empirical_interval(&raw_values(samples), alpha)?;
+                (lo.value(), hi.value())
+            }
             Self::WeightedEmpirical { samples, weights } => {
-                weighted_empirical_interval(samples, weights, alpha)?
+                let (lo, hi) = weighted_empirical_interval(&raw_values(samples), weights, alpha)?;
+                (lo.value(), hi.value())
             }
         };
         if pair.0.is_finite() && pair.1.is_finite() && (pair.1 - pair.0).is_finite() {
@@ -167,34 +177,36 @@ impl ForecastPayload {
         match self {
             Self::Gaussian { mean, std_dev } => {
                 enc.put_u8(0);
-                floats(enc, &[*mean, *std_dev]);
+                floats(enc, &[mean.value(), std_dev.value()]);
             }
             Self::Interval { lo, hi, nominal } => {
                 enc.put_u8(1);
-                floats(enc, &[*lo, *hi]);
-                optional_float(enc, *nominal);
+                floats(enc, &[lo.value(), hi.value()]);
+                optional_float(enc, nominal.map(Qty::value));
             }
             Self::Quantiles { levels, values } => {
                 enc.put_u8(2);
                 enc.put_u64(levels.len() as u64);
                 for (p, x) in levels.iter().zip(values) {
-                    floats(enc, &[*p, *x]);
+                    floats(enc, &[p.value(), x.value()]);
                 }
             }
             Self::Bernoulli { probability } => {
                 enc.put_u8(3);
-                floats(enc, &[*probability]);
+                floats(enc, &[probability.value()]);
             }
             Self::Empirical { samples } => {
                 enc.put_u8(4);
                 enc.put_u64(samples.len() as u64);
-                floats(enc, samples);
+                for s in samples {
+                    floats(enc, &[s.value()]);
+                }
             }
             Self::WeightedEmpirical { samples, weights } => {
                 enc.put_u8(5);
                 enc.put_u64(samples.len() as u64);
                 for (&sample, weight) in samples.iter().zip(weights) {
-                    floats(enc, &[sample]);
+                    floats(enc, &[sample.value()]);
                     enc.put_i128(weight.num());
                     enc.put_i128(weight.den());
                 }
@@ -229,12 +241,12 @@ impl FrozenForecast {
 #[derive(Debug, Clone, PartialEq)]
 pub struct AssessmentPolicy {
     /// Central interval tail probability (0.2 means an 80% interval).
-    pub alpha: f64,
+    pub alpha: Qty<Probability>,
     pub min_calibration_n: usize,
     /// Equicorrelation range; the lower effective sample uses the upper correlation.
-    pub correlation_range: (f64, f64),
+    pub correlation_range: (Qty<Correlation>, Qty<Correlation>),
     /// A declared physical outcome domain can bound completion scores. Observations outside it refuse.
-    pub outcome_bounds: Option<(f64, f64)>,
+    pub outcome_bounds: Option<(Qty<ForecastValue>, Qty<ForecastValue>)>,
     /// Opt into Gaussian CRPS extrema over `outcome_bounds`, preserving legacy assessment identities
     /// when false. Requires a finite domain and only Gaussian/empirical members, including a Gaussian.
     pub gaussian_crps_bounds: bool,
@@ -243,15 +255,15 @@ pub struct AssessmentPolicy {
     /// Optional prospectively tuned Gaussian residual change diagnostic; no implied false-alarm bound.
     pub cusum_monitor: Option<CusumMonitorPolicy>,
     /// Optional event log-loss floor in `(0, 0.5)`, frozen before outcomes. Bernoulli cohorts only.
-    pub event_log_floor: Option<f64>,
+    pub event_log_floor: Option<Qty<Probability>>,
 }
 
 impl Default for AssessmentPolicy {
     fn default() -> Self {
         Self {
-            alpha: 0.2,
+            alpha: Qty::new(0.2),
             min_calibration_n: MIN_CALIBRATION_N,
-            correlation_range: (0.0, 0.5),
+            correlation_range: (Qty::new(0.0), Qty::new(0.5)),
             outcome_bounds: None,
             gaussian_crps_bounds: false,
             coverage_monitor: None,
@@ -263,19 +275,23 @@ impl Default for AssessmentPolicy {
 
 impl AssessmentPolicy {
     fn validate(&self) -> Result<(), Refusal> {
-        let (a, b) = self.correlation_range;
-        if !(self.alpha.is_finite()
-            && self.alpha > 0.0
-            && self.alpha < 1.0
+        let alpha = self.alpha.value();
+        let (a, b) = (
+            self.correlation_range.0.value(),
+            self.correlation_range.1.value(),
+        );
+        if !(alpha.is_finite()
+            && alpha > 0.0
+            && alpha < 1.0
             && self.min_calibration_n >= MIN_CALIBRATION_N
             && a.is_finite()
             && b.is_finite()
             && a >= 0.0
             && a <= b
             && b <= 1.0)
-            || self
-                .outcome_bounds
-                .is_some_and(|(lo, hi)| !lo.is_finite() || !hi.is_finite() || lo > hi)
+            || self.outcome_bounds.is_some_and(|(lo, hi)| {
+                !lo.value().is_finite() || !hi.value().is_finite() || lo.value() > hi.value()
+            })
         {
             return Err(domain(
                 "invalid frozen assessment policy; the calibration minimum must be at least 35",
@@ -289,13 +305,13 @@ impl AssessmentPolicy {
             ));
         }
         if let Some(monitor) = &self.coverage_monitor {
-            monitor.validate(self.alpha)?;
+            monitor.validate(alpha)?;
         }
         if let Some(monitor) = &self.cusum_monitor {
             monitor.validate()?;
         }
         if let Some(floor) = self.event_log_floor {
-            bernoulli_log_score(0.5, true, floor).map_err(score_refusal)?;
+            bernoulli_log_score(0.5, true, floor.value()).map_err(score_refusal)?;
             if self.coverage_monitor.is_some() {
                 return Err(domain(
                     "event log scoring and continuous interval monitoring need separate cohorts",
@@ -314,15 +330,15 @@ impl AssessmentPolicy {
         floats(
             enc,
             &[
-                self.alpha,
-                self.correlation_range.0,
-                self.correlation_range.1,
+                self.alpha.value(),
+                self.correlation_range.0.value(),
+                self.correlation_range.1.value(),
             ],
         );
         enc.put_u64(self.min_calibration_n as u64);
         enc.put_u8(u8::from(self.outcome_bounds.is_some()));
         if let Some((lo, hi)) = self.outcome_bounds {
-            floats(enc, &[lo, hi]);
+            floats(enc, &[lo.value(), hi.value()]);
         }
         // DESIGN: v4 alone records this opt-in and the optional monitor's presence. Older policy
         // bytes retain their exact layout, including bounded domains with legacy Gaussian bounds.
@@ -336,7 +352,7 @@ impl AssessmentPolicy {
         }
         // DESIGN: only the opt-in v3 frame binds this floor; v1/v2 policy bytes stay unchanged.
         if let Some(floor) = self.event_log_floor {
-            floats(enc, &[floor]);
+            floats(enc, &[floor.value()]);
         }
         // DESIGN: only the opt-in COH1/v6 frame appends CUSUM; all older policy bytes stay unchanged.
         if let Some(monitor) = &self.cusum_monitor {
@@ -426,11 +442,11 @@ impl MissingReason {
 #[derive(Debug, Clone, PartialEq)]
 pub enum OutcomeKind {
     Published {
-        value: f64,
+        value: Qty<ForecastValue>,
         citation: OutcomeCitation,
     },
     Restated {
-        value: f64,
+        value: Qty<ForecastValue>,
         citation: OutcomeCitation,
         supersedes: u64,
     },
@@ -445,7 +461,7 @@ impl OutcomeKind {
             Self::Published { value, citation }
             | Self::Restated {
                 value, citation, ..
-            } => Some((*value, citation)),
+            } => Some((value.value(), citation)),
             Self::Missing { .. } => None,
         }
     }
@@ -454,7 +470,7 @@ impl OutcomeKind {
         match self {
             Self::Published { value, citation } => {
                 enc.put_u8(0);
-                floats(enc, &[*value]);
+                floats(enc, &[value.value()]);
                 citation.encode(enc);
             }
             Self::Restated {
@@ -463,7 +479,7 @@ impl OutcomeKind {
                 supersedes,
             } => {
                 enc.put_u8(1);
-                floats(enc, &[*value]);
+                floats(enc, &[value.value()]);
                 citation.encode(enc);
                 enc.put_u64(*supersedes);
             }
@@ -496,7 +512,7 @@ pub enum OutcomeSelector {
 #[derive(Debug, Clone, PartialEq)]
 pub enum MemberOutcome {
     Resolved {
-        value: f64,
+        value: Qty<ForecastValue>,
         event_seq: u64,
         event_digest: Digest32,
         citation: OutcomeCitation,
@@ -517,37 +533,37 @@ pub struct MemberAssessment {
 /// Bounds on the final whole-cohort average, not a statistical confidence interval.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ScoreBounds {
-    pub lower: f64,
+    pub lower: Qty<ScoreValue>,
     /// `None` means no finite upper bound, never zero or a forecast-imputed outcome.
-    pub upper: Option<f64>,
+    pub upper: Option<Qty<ScoreValue>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ScoreSummary {
     pub n_scored: usize,
-    pub observed_mean: Option<f64>,
+    pub observed_mean: Option<Qty<ScoreValue>>,
     pub whole_cohort: ScoreBounds,
 }
 
 /// A capped binary log loss in nats, retaining the predeclared floor beside its full-cohort bounds.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct EventLogScoreSummary {
-    pub probability_floor: f64,
+    pub probability_floor: Qty<Probability>,
     pub score: ScoreSummary,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CoverageSummary {
     pub inside: usize,
-    pub observed_fraction: Option<f64>,
-    pub whole_cohort: (f64, f64),
+    pub observed_fraction: Option<Qty<Probability>>,
+    pub whole_cohort: (Qty<Probability>, Qty<Probability>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct EffectiveSampleSize {
-    pub lower: f64,
-    pub upper: f64,
-    pub correlation_range: (f64, f64),
+    pub lower: Qty<EffectiveCount>,
+    pub upper: Qty<EffectiveCount>,
+    pub correlation_range: (Qty<Correlation>, Qty<Correlation>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -567,7 +583,7 @@ pub struct AssessmentSummary {
     /// Available only for all-Bernoulli cohorts with a prospectively frozen probability floor.
     pub event_log: Option<EventLogScoreSummary>,
     pub effective_n: EffectiveSampleSize,
-    pub mean_standardized_bias: Option<f64>,
+    pub mean_standardized_bias: Option<Qty<ZScore>>,
     pub flag: CalibrationFlag,
 }
 
@@ -622,7 +638,10 @@ impl ForecastLedger {
             metadata: None,
             registered_ns,
             freeze_time_ns,
-            payload: ForecastPayload::Gaussian { mean, std_dev },
+            payload: ForecastPayload::Gaussian {
+                mean: Qty::new(mean),
+                std_dev: Qty::new(std_dev),
+            },
         })
     }
 
@@ -865,7 +884,7 @@ impl ForecastLedger {
                 && spec
                     .policy
                     .outcome_bounds
-                    .is_some_and(|(lo, hi)| lo > 0.0 || hi < 1.0)
+                    .is_some_and(|(lo, hi)| lo.value() > 0.0 || hi.value() < 1.0)
             {
                 return Err(domain(
                     "a binary outcome domain must include both zero and one",
@@ -878,10 +897,10 @@ impl ForecastLedger {
             }
             bernoulli = Some(event);
             rec.payload
-                .interval(spec.policy.alpha)
+                .interval(spec.policy.alpha.value())
                 .map_err(score_refusal)?;
             if spec.policy.coverage_monitor.is_some() {
-                coverage::monitor_interval(&rec.payload, spec.policy.alpha)?;
+                coverage::monitor_interval(&rec.payload, spec.policy.alpha.value())?;
             }
             if spec.policy.cusum_monitor.is_some() {
                 cusum::gaussian_reference(&rec.payload)?;
@@ -1030,7 +1049,7 @@ impl ForecastLedger {
                     .spec
                     .policy
                     .outcome_bounds
-                    .is_some_and(|(lo, hi)| value < lo || value > hi)
+                    .is_some_and(|(lo, hi)| value < lo.value() || value > hi.value())
                 {
                     return Err(domain(
                         "outcome is outside the cohort's predeclared physical domain",
@@ -1082,7 +1101,7 @@ impl ForecastLedger {
             outcome_ns,
             outcome_ns,
             OutcomeKind::Published {
-                value: realized,
+                value: Qty::new(realized),
                 citation: OutcomeCitation {
                     source: "legacy:uncited".into(),
                     vintage: outcome_ns.to_string(),
@@ -1131,7 +1150,12 @@ impl ForecastLedger {
                 .map(|policy| {
                     let originals =
                         self.select_members(&records, as_of_ns, OutcomeSelector::FirstPublished);
-                    coverage::assess(policy, frozen.spec.policy.alpha, &records, &originals)
+                    coverage::assess(
+                        policy,
+                        frozen.spec.policy.alpha.value(),
+                        &records,
+                        &originals,
+                    )
                 })
                 .transpose()?;
             let cusum_monitor = frozen
@@ -1206,7 +1230,7 @@ impl ForecastLedger {
                 let outcome = match selected {
                     Some(event) => match event.kind.publication() {
                         Some((value, citation)) => MemberOutcome::Resolved {
-                            value,
+                            value: Qty::new(value),
                             event_seq: event.seq,
                             event_digest: event.digest,
                             citation: citation.clone(),
@@ -1272,7 +1296,7 @@ impl ForecastLedger {
         {
             return Err(ScoreError::InvalidParameter {
                 name: "evaluate_model_requires_gaussian_cohort",
-                value: 0.0,
+                value: Qty::new(0.0),
             });
         }
         let members = self.select_members(&records, i64::MAX, OutcomeSelector::FirstPublished);
@@ -1282,13 +1306,19 @@ impl ForecastLedger {
             n_scored: s.n_resolved,
             n_unresolved: s.n_unresolved,
             whole_cohort_coverage_80: s.coverage.map(|c| c.whole_cohort),
-            mean_crps: s.crps.and_then(|x| x.observed_mean).unwrap_or(0.0),
+            mean_crps: s
+                .crps
+                .and_then(|x| x.observed_mean)
+                .unwrap_or(Qty::new(0.0)),
             mean_winkler_80: s
                 .interval_score
                 .and_then(|x| x.observed_mean)
-                .unwrap_or(0.0),
-            empirical_coverage_80: s.coverage.and_then(|c| c.observed_fraction).unwrap_or(0.0),
-            mean_standardized_bias: s.mean_standardized_bias.unwrap_or(0.0),
+                .unwrap_or(Qty::new(0.0)),
+            empirical_coverage_80: s
+                .coverage
+                .and_then(|c| c.observed_fraction)
+                .unwrap_or(Qty::new(0.0)),
+            mean_standardized_bias: s.mean_standardized_bias.unwrap_or(Qty::new(0.0)),
             flag: if s.n_resolved == 0 {
                 CalibrationFlag::Unscored
             } else {
@@ -1326,10 +1356,10 @@ impl ScoreAccumulator {
     fn finish(&self, n: usize, scored: usize) -> ScoreSummary {
         ScoreSummary {
             n_scored: scored,
-            observed_mean: (scored > 0).then(|| self.observed / scored as f64),
+            observed_mean: (scored > 0).then(|| Qty::new(self.observed / scored as f64)),
             whole_cohort: ScoreBounds {
-                lower: self.lower / n as f64,
-                upper: self.upper.map(|u| u / n as f64),
+                lower: Qty::new(self.lower / n as f64),
+                upper: self.upper.map(|u| Qty::new(u / n as f64)),
             },
         }
     }
@@ -1341,6 +1371,10 @@ fn summarize(
     policy: &AssessmentPolicy,
 ) -> Result<AssessmentSummary, ScoreError> {
     let n = records.len();
+    let alpha = policy.alpha.value();
+    let outcome_bounds = policy
+        .outcome_bounds
+        .map(|(lo, hi)| (lo.value(), hi.value()));
     let mut missing = BTreeMap::new();
     let mut resolved = 0;
     let mut inside = 0;
@@ -1376,7 +1410,7 @@ fn summarize(
         let y = match &member.outcome {
             MemberOutcome::Resolved { value, .. } => {
                 resolved += 1;
-                Some(*value)
+                Some(value.value())
             }
             MemberOutcome::Unresolved { reason } => {
                 *missing.entry(*reason).or_default() += 1;
@@ -1384,35 +1418,35 @@ fn summarize(
             }
         };
         let empirical = if let ForecastPayload::Empirical { samples } = &rec.payload {
-            Some(SortedEmpirical::new(samples)?)
+            Some(SortedEmpirical::new(&raw_values(samples))?)
         } else {
             None
         };
         let weighted = if let ForecastPayload::WeightedEmpirical { samples, weights } = &rec.payload
         {
-            Some(SortedWeightedEmpirical::new(samples, weights)?)
+            Some(SortedWeightedEmpirical::new(&raw_values(samples), weights)?)
         } else {
             None
         };
         let forecast_interval = if let Some(empirical) = &empirical {
-            Some(empirical.interval(policy.alpha)?)
+            Some(empirical.interval(alpha)?)
         } else if let Some(weighted) = &weighted {
-            Some(weighted.interval(policy.alpha)?)
+            Some(weighted.interval(alpha)?)
         } else {
-            rec.payload.interval(policy.alpha)?
+            rec.payload.interval(alpha)?
         };
         if let Some((lo, hi)) = forecast_interval {
             let score = y
-                .map(|v| winkler_interval_score(lo, hi, policy.alpha, v))
+                .map(|v| winkler_interval_score(lo, hi, alpha, v).map(Qty::value))
                 .transpose()?;
             if y.is_some_and(|v| lo <= v && v <= hi) {
                 inside += 1;
             }
             let bounds = if let Some(s) = score {
                 (s, Some(s))
-            } else if let Some((yl, yu)) = policy.outcome_bounds {
-                let left = winkler_interval_score(lo, hi, policy.alpha, yl)?;
-                let right = winkler_interval_score(lo, hi, policy.alpha, yu)?;
+            } else if let Some((yl, yu)) = outcome_bounds {
+                let left = winkler_interval_score(lo, hi, alpha, yl)?.value();
+                let right = winkler_interval_score(lo, hi, alpha, yu)?.value();
                 let min = if yu < lo {
                     right
                 } else if yl > hi {
@@ -1427,16 +1461,19 @@ fn summarize(
             interval.add(score, bounds)?;
         }
         if let ForecastPayload::Gaussian { mean, std_dev } = rec.payload {
-            let score = y.map(|v| gaussian_crps(mean, std_dev, v)).transpose()?;
+            let (mean, std_dev) = (mean.value(), std_dev.value());
+            let score = y
+                .map(|v| gaussian_crps(mean, std_dev, v).map(Qty::value))
+                .transpose()?;
             if let Some(y) = y {
                 z_sum = finite(z_sum + finite((y - mean) / std_dev)?)?;
             }
             let bounds = if let Some(score) = score {
                 (score, Some(score))
             } else if policy.gaussian_crps_bounds {
-                let domain = policy.outcome_bounds.ok_or(ScoreError::InvalidParameter {
+                let domain = outcome_bounds.ok_or(ScoreError::InvalidParameter {
                     name: "gaussian_crps_bounds_requires_domain",
-                    value: 0.0,
+                    value: Qty::new(0.0),
                 })?;
                 let (lower, upper) = gaussian_crps_bounds(mean, std_dev, domain)?;
                 (lower, Some(upper))
@@ -1451,7 +1488,7 @@ fn summarize(
             let bounds = if let Some(score) = score {
                 (score, Some(score))
             } else {
-                empirical.bounds(policy.outcome_bounds)?
+                empirical.bounds(outcome_bounds)?
             };
             crps.add(score, bounds)?;
         }
@@ -1460,11 +1497,12 @@ fn summarize(
             let bounds = if let Some(score) = score {
                 (score, Some(score))
             } else {
-                weighted.bounds(policy.outcome_bounds)?
+                weighted.bounds(outcome_bounds)?
             };
             crps.add(score, bounds)?;
         }
-        if let ForecastPayload::Bernoulli { probability: p } = rec.payload {
+        if let ForecastPayload::Bernoulli { probability } = rec.payload {
+            let p = probability.value();
             let loss0 = p * p;
             let loss1 = (1.0 - p) * (1.0 - p);
             let score = y.map(|v| if v == 0.0 { loss0 } else { loss1 });
@@ -1473,8 +1511,9 @@ fn summarize(
                 score.map_or((loss0.min(loss1), Some(loss0.max(loss1))), |s| (s, Some(s))),
             )?;
             if let Some(floor) = policy.event_log_floor {
-                let loss0 = bernoulli_log_score(p, false, floor)?;
-                let loss1 = bernoulli_log_score(p, true, floor)?;
+                let f = floor.value();
+                let loss0 = bernoulli_log_score(p, false, f)?.value();
+                let loss1 = bernoulli_log_score(p, true, f)?.value();
                 let score = y.map(|v| if v == 0.0 { loss0 } else { loss1 });
                 event_log.add(
                     score,
@@ -1486,10 +1525,10 @@ fn summarize(
     let n_unresolved = n - resolved;
     let coverage = (n > 0 && !events).then(|| CoverageSummary {
         inside,
-        observed_fraction: (resolved > 0).then(|| inside as f64 / resolved as f64),
+        observed_fraction: (resolved > 0).then(|| Qty::new(inside as f64 / resolved as f64)),
         whole_cohort: (
-            inside as f64 / n as f64,
-            (inside + n_unresolved) as f64 / n as f64,
+            Qty::new(inside as f64 / n as f64),
+            Qty::new((inside + n_unresolved) as f64 / n as f64),
         ),
     });
     let effective = |rho: f64| {
@@ -1499,9 +1538,10 @@ fn summarize(
             resolved as f64 / (1.0 + (resolved - 1) as f64 * rho)
         }
     };
+    let effective_lower = effective(policy.correlation_range.1.value());
     let effective_n = EffectiveSampleSize {
-        lower: effective(policy.correlation_range.1),
-        upper: effective(policy.correlation_range.0),
+        lower: Qty::new(effective_lower),
+        upper: Qty::new(effective(policy.correlation_range.0.value())),
         correlation_range: policy.correlation_range,
     };
     let bias = (all_gaussian && resolved > 0).then(|| z_sum / resolved as f64);
@@ -1513,16 +1553,16 @@ fn summarize(
         || has_weighted
         || !has_nominal
         || n_unresolved > 0
-        || effective_n.lower < policy.min_calibration_n as f64
+        || effective_lower < policy.min_calibration_n as f64
     {
         CalibrationFlag::Descriptive
     } else if bias.is_some_and(|b| b.abs() > 0.5) {
         CalibrationFlag::Biased
     } else {
         let cov = inside as f64 / resolved as f64;
-        if cov < 1.0 - policy.alpha - 0.15 {
+        if cov < 1.0 - alpha - 0.15 {
             CalibrationFlag::Overconfident
-        } else if cov > 1.0 - policy.alpha + 0.15 {
+        } else if cov > 1.0 - alpha + 0.15 {
             CalibrationFlag::Descriptive
         } else {
             CalibrationFlag::Calibrated
@@ -1546,7 +1586,7 @@ fn summarize(
                 score: event_log.finish(n, resolved),
             }),
         effective_n,
-        mean_standardized_bias: bias,
+        mean_standardized_bias: bias.map(Qty::new),
         flag,
     })
 }
@@ -1596,28 +1636,31 @@ impl Assessment {
         enc.put_u8(u8::from(s.coverage.is_some()));
         if let Some(c) = s.coverage {
             enc.put_u64(c.inside as u64);
-            optional_float(&mut enc, c.observed_fraction);
-            floats(&mut enc, &[c.whole_cohort.0, c.whole_cohort.1]);
+            optional_float(&mut enc, c.observed_fraction.map(Qty::value));
+            floats(
+                &mut enc,
+                &[c.whole_cohort.0.value(), c.whole_cohort.1.value()],
+            );
         }
         for score in [s.crps, s.interval_score, s.brier] {
             enc.put_u8(u8::from(score.is_some()));
             if let Some(score) = score {
                 enc.put_u64(score.n_scored as u64);
-                optional_float(&mut enc, score.observed_mean);
-                floats(&mut enc, &[score.whole_cohort.lower]);
-                optional_float(&mut enc, score.whole_cohort.upper);
+                optional_float(&mut enc, score.observed_mean.map(Qty::value));
+                floats(&mut enc, &[score.whole_cohort.lower.value()]);
+                optional_float(&mut enc, score.whole_cohort.upper.map(Qty::value));
             }
         }
         floats(
             &mut enc,
             &[
-                s.effective_n.lower,
-                s.effective_n.upper,
-                s.effective_n.correlation_range.0,
-                s.effective_n.correlation_range.1,
+                s.effective_n.lower.value(),
+                s.effective_n.upper.value(),
+                s.effective_n.correlation_range.0.value(),
+                s.effective_n.correlation_range.1.value(),
             ],
         );
-        optional_float(&mut enc, s.mean_standardized_bias);
+        optional_float(&mut enc, s.mean_standardized_bias.map(Qty::value));
         enc.put_u8(match s.flag {
             CalibrationFlag::Unscored => 0,
             CalibrationFlag::Descriptive => 1,
@@ -1634,11 +1677,11 @@ impl Assessment {
             monitor.encode(&mut enc);
         }
         if let Some(log) = s.event_log {
-            floats(&mut enc, &[log.probability_floor]);
+            floats(&mut enc, &[log.probability_floor.value()]);
             enc.put_u64(log.score.n_scored as u64);
-            optional_float(&mut enc, log.score.observed_mean);
-            floats(&mut enc, &[log.score.whole_cohort.lower]);
-            optional_float(&mut enc, log.score.whole_cohort.upper);
+            optional_float(&mut enc, log.score.observed_mean.map(Qty::value));
+            floats(&mut enc, &[log.score.whole_cohort.lower.value()]);
+            optional_float(&mut enc, log.score.whole_cohort.upper.map(Qty::value));
         }
         if let Some(monitor) = &self.cusum_monitor {
             monitor.encode(&mut enc);
@@ -1663,7 +1706,7 @@ impl MemberAssessment {
                 citation,
             } => {
                 enc.put_u8(0);
-                floats(enc, &[*value]);
+                floats(enc, &[value.value()]);
                 enc.put_u64(*event_seq);
                 enc.put_fixed(&event_digest.0);
                 citation.encode(enc);
@@ -1676,6 +1719,9 @@ impl MemberAssessment {
     }
 }
 
+fn raw_values<U: Copy>(values: &[Qty<U>]) -> Vec<f64> {
+    values.iter().map(|x| x.value()).collect()
+}
 fn floats(enc: &mut Encoder, values: &[f64]) {
     for x in values {
         enc.put_u64(x.to_bits());
@@ -1726,7 +1772,7 @@ mod tests {
 
     fn published(value: f64) -> OutcomeKind {
         OutcomeKind::Published {
-            value,
+            value: Qty::new(value),
             citation: citation("v1"),
         }
     }
@@ -1760,9 +1806,9 @@ mod tests {
 
     fn interval() -> ForecastPayload {
         ForecastPayload::Interval {
-            lo: 0.0,
-            hi: 1.0,
-            nominal: Some(0.8),
+            lo: Qty::new(0.0),
+            hi: Qty::new(1.0),
+            nominal: Some(Qty::new(0.8)),
         }
     }
 
@@ -1773,10 +1819,12 @@ mod tests {
             let (mut ledger, cohort, ids) = make_cohort(
                 probabilities
                     .iter()
-                    .map(|p| ForecastPayload::Bernoulli { probability: *p })
+                    .map(|p| ForecastPayload::Bernoulli {
+                        probability: Qty::new(*p),
+                    })
                     .collect(),
                 AssessmentPolicy {
-                    event_log_floor: Some(0.01),
+                    event_log_floor: Some(Qty::new(0.01)),
                     ..AssessmentPolicy::default()
                 },
             );
@@ -1808,11 +1856,11 @@ mod tests {
                 minimum = minimum.min(total);
                 maximum = maximum.max(total);
             }
-            assert_eq!(log.probability_floor, 0.01);
+            assert_eq!(log.probability_floor.value(), 0.01);
             assert_eq!(log.score.n_scored, observed);
             assert_eq!(log.score.observed_mean.is_none(), observed == 0);
-            assert!((log.score.whole_cohort.lower - minimum).abs() < 2e-14);
-            assert!((log.score.whole_cohort.upper.unwrap() - maximum).abs() < 2e-14);
+            assert!((log.score.whole_cohort.lower.value() - minimum).abs() < 2e-14);
+            assert!((log.score.whole_cohort.upper.unwrap().value() - maximum).abs() < 2e-14);
             assert_eq!(report.summary.n_members, probabilities.len());
             assert_eq!(report.summary.n_unresolved, probabilities.len() - observed);
             assert!(report.summary.brier.is_some());
@@ -1829,11 +1877,13 @@ mod tests {
 
     #[test]
     fn event_log_floor_is_frozen_and_restatements_preserve_old_assessments() {
-        let build = |floor| {
+        let build = |floor: Option<f64>| {
             make_cohort(
-                vec![ForecastPayload::Bernoulli { probability: 0.0 }],
+                vec![ForecastPayload::Bernoulli {
+                    probability: Qty::new(0.0),
+                }],
                 AssessmentPolicy {
-                    event_log_floor: floor,
+                    event_log_floor: floor.map(Qty::new),
                     ..AssessmentPolicy::default()
                 },
             )
@@ -1871,6 +1921,7 @@ mod tests {
                 .score
                 .observed_mean
                 .unwrap()
+                .value()
                 - 100.0_f64.ln())
             .abs()
                 < 1e-14
@@ -1881,7 +1932,7 @@ mod tests {
                 104,
                 105,
                 OutcomeKind::Restated {
-                    value: 0.0,
+                    value: Qty::new(0.0),
                     citation: citation("v2"),
                     supersedes: 1,
                 },
@@ -1893,7 +1944,7 @@ mod tests {
             .clone();
         assert_eq!(
             latest.summary.event_log.unwrap().score.observed_mean,
-            Some(0.0)
+            Some(Qty::new(0.0))
         );
         assert_ne!(original.digest, latest.digest);
         assert_eq!(
@@ -1912,7 +1963,7 @@ mod tests {
             .event_log
             .as_mut()
             .unwrap()
-            .probability_floor = 0.02;
+            .probability_floor = Qty::new(0.02);
         assert_ne!(blake3_hash(&altered.canonical_bytes()), original.digest);
     }
 
@@ -1923,10 +1974,10 @@ mod tests {
         spec.name = "bad log floor".into();
         spec.frozen_at_ns = 99;
         for floor in [0.0, -0.1, 0.5, 1.0, f64::NAN, f64::INFINITY] {
-            spec.policy.event_log_floor = Some(floor);
+            spec.policy.event_log_floor = Some(Qty::new(floor));
             assert!(ledger.freeze_cohort(spec.clone()).is_err());
         }
-        spec.policy.event_log_floor = Some(0.01);
+        spec.policy.event_log_floor = Some(Qty::new(0.01));
         assert!(
             ledger.freeze_cohort(spec.clone()).is_err(),
             "continuous members cannot be event-scored"
@@ -1967,8 +2018,8 @@ mod tests {
             (10, 8, 2)
         );
         let c = a.summary.coverage.expect("coverage");
-        assert_eq!(c.observed_fraction, Some(7.0 / 8.0));
-        assert_eq!(c.whole_cohort, (0.7, 0.9));
+        assert_eq!(c.observed_fraction, Some(Qty::new(7.0 / 8.0)));
+        assert_eq!(c.whole_cohort, (Qty::new(0.7), Qty::new(0.9)));
         assert_eq!(a.summary.unresolved_by_reason[&MissingReason::Divested], 1);
         assert_eq!(a.summary.unresolved_by_reason[&MissingReason::Overdue], 1);
         assert_eq!(a.summary.flag, CalibrationFlag::Descriptive);
@@ -2003,9 +2054,9 @@ mod tests {
                 1,
                 100,
                 ForecastPayload::Interval {
-                    lo: 1476.0,
-                    hi: 1490.0,
-                    nominal: Some(0.8),
+                    lo: Qty::new(1476.0),
+                    hi: Qty::new(1490.0),
+                    nominal: Some(Qty::new(0.8)),
                 },
             )
             .expect("forecast");
@@ -2025,7 +2076,7 @@ mod tests {
                 101,
                 102,
                 OutcomeKind::Published {
-                    value: 1479.0,
+                    value: Qty::new(1479.0),
                     citation: original,
                 },
             )
@@ -2041,7 +2092,7 @@ mod tests {
                 201,
                 202,
                 OutcomeKind::Restated {
-                    value: 1474.0,
+                    value: Qty::new(1474.0),
                     citation: restatement,
                     supersedes: first_seq,
                 },
@@ -2059,11 +2110,11 @@ mod tests {
         assert_eq!(latest.summary.coverage.expect("coverage").inside, 0);
         assert_eq!(
             first.summary.interval_score.expect("score").observed_mean,
-            Some(14.0)
+            Some(Qty::new(14.0))
         );
         assert_eq!(
             latest.summary.interval_score.expect("score").observed_mean,
-            Some(34.0)
+            Some(Qty::new(34.0))
         );
         assert_ne!(first.digest, latest.digest);
         let replay = ledger
@@ -2101,7 +2152,7 @@ mod tests {
                 151,
                 199,
                 OutcomeKind::Restated {
-                    value: 2.0,
+                    value: Qty::new(2.0),
                     citation: citation("v2"),
                     supersedes: 1,
                 },
@@ -2167,8 +2218,8 @@ mod tests {
                     101,
                     102,
                     OutcomeKind::Published {
-                        value: 0.5,
-                        citation: bad_source
+                        value: Qty::new(0.5),
+                        citation: bad_source,
                     }
                 )
                 .expect_err("source")
@@ -2214,9 +2265,9 @@ mod tests {
                     103,
                     104,
                     OutcomeKind::Restated {
-                        value: 2.0,
+                        value: Qty::new(2.0),
                         citation: citation("v2"),
-                        supersedes: 99
+                        supersedes: 99,
                     }
                 )
                 .expect_err("wrong predecessor")
@@ -2249,9 +2300,9 @@ mod tests {
                     105,
                     106,
                     OutcomeKind::Restated {
-                        value: 2.0,
+                        value: Qty::new(2.0),
                         citation: citation("v2"),
-                        supersedes: 1
+                        supersedes: 1,
                     }
                 )
                 .expect_err("no implicit target fallback")
@@ -2269,7 +2320,9 @@ mod tests {
                 let (mut events, ec, eids) = make_cohort(
                     probs
                         .iter()
-                        .map(|p| ForecastPayload::Bernoulli { probability: *p })
+                        .map(|p| ForecastPayload::Bernoulli {
+                            probability: Qty::new(*p),
+                        })
                         .collect(),
                     AssessmentPolicy::default(),
                 );
@@ -2319,15 +2372,18 @@ mod tests {
                 assert_eq!(rs.summary.n_members, n);
                 assert_eq!(
                     rs.summary.coverage.expect("coverage").whole_cohort,
-                    (min_hits as f64 / n as f64, max_hits as f64 / n as f64)
+                    (
+                        Qty::new(min_hits as f64 / n as f64),
+                        Qty::new(max_hits as f64 / n as f64),
+                    )
                 );
                 let b = es.summary.brier.expect("Brier").whole_cohort;
                 assert!(
-                    (b.lower - min_score).abs() < 1e-12,
+                    (b.lower.value() - min_score).abs() < 1e-12,
                     "n={n}, prefix={prefix}"
                 );
                 assert!(
-                    (b.upper.expect("bounded") - max_score).abs() < 1e-12,
+                    (b.upper.expect("bounded").value() - max_score).abs() < 1e-12,
                     "n={n}, prefix={prefix}"
                 );
             }
@@ -2337,13 +2393,13 @@ mod tests {
     #[test]
     fn interval_bounds_use_registered_domain_and_crps_never_invents_an_upper_bound() {
         let policy = AssessmentPolicy {
-            outcome_bounds: Some((0.0, 3.0)),
+            outcome_bounds: Some((Qty::new(0.0), Qty::new(3.0))),
             ..AssessmentPolicy::default()
         };
         let p = ForecastPayload::Interval {
-            lo: 1.0,
-            hi: 2.0,
-            nominal: Some(0.8),
+            lo: Qty::new(1.0),
+            hi: Qty::new(2.0),
+            nominal: Some(Qty::new(0.8)),
         };
         let (mut ledger, cohort, ids) = make_cohort(vec![p; 2], policy);
         assert_eq!(
@@ -2362,19 +2418,19 @@ mod tests {
             .summary
             .interval_score
             .expect("score");
-        assert_eq!(s.observed_mean, Some(6.0));
+        assert_eq!(s.observed_mean, Some(Qty::new(6.0)));
         assert_eq!(
             s.whole_cohort,
             ScoreBounds {
-                lower: 3.5,
-                upper: Some(8.5)
+                lower: Qty::new(3.5),
+                upper: Some(Qty::new(8.5)),
             }
         );
         let (mut normal, cohort, ids) = make_cohort(
             vec![
                 ForecastPayload::Gaussian {
-                    mean: 0.0,
-                    std_dev: 1.0
+                    mean: Qty::new(0.0),
+                    std_dev: Qty::new(1.0),
                 };
                 2
             ],
@@ -2390,30 +2446,35 @@ mod tests {
         assert_eq!(s.crps.expect("CRPS").whole_cohort.upper, None);
         assert_eq!(s.interval_score.expect("interval").whole_cohort.upper, None);
         assert_eq!(
-            s.crps.expect("CRPS").whole_cohort.lower,
-            s.crps.expect("CRPS").observed_mean.expect("observed") / 2.0
+            s.crps.expect("CRPS").whole_cohort.lower.value(),
+            s.crps
+                .expect("CRPS")
+                .observed_mean
+                .expect("observed")
+                .value()
+                / 2.0
         );
     }
 
     #[test]
     fn gaussian_domain_completion_retains_missing_members_and_sealed_assessments() {
         let normal = ForecastPayload::Gaussian {
-            mean: 0.0,
-            std_dev: 1.0,
+            mean: Qty::new(0.0),
+            std_dev: Qty::new(1.0),
         };
         let (mut ledger, cohort, ids) = make_cohort(
             vec![
                 normal.clone(),
                 ForecastPayload::Empirical {
-                    samples: vec![-2.0, 2.0],
+                    samples: vec![Qty::new(-2.0), Qty::new(2.0)],
                 },
                 normal,
                 ForecastPayload::Empirical {
-                    samples: vec![0.0, 2.0],
+                    samples: vec![Qty::new(0.0), Qty::new(2.0)],
                 },
             ],
             AssessmentPolicy {
-                outcome_bounds: Some((-1.0, 2.0)),
+                outcome_bounds: Some((Qty::new(-1.0), Qty::new(2.0))),
                 gaussian_crps_bounds: true,
                 ..AssessmentPolicy::default()
             },
@@ -2438,10 +2499,10 @@ mod tests {
         // CRPS of [-2,2] at zero is 1, and [0,2] has extrema 0.5 and 1.5 over [-1,2].
         let (at_mean, at_two) = (0.233_694_977_255_109_07, 1.452_791_821_685_903);
         for (actual, expected) in [
-            (crps.observed_mean.unwrap(), (at_mean + 1.0) / 2.0),
-            (crps.whole_cohort.lower, (2.0 * at_mean + 1.5) / 4.0),
+            (crps.observed_mean.unwrap().value(), (at_mean + 1.0) / 2.0),
+            (crps.whole_cohort.lower.value(), (2.0 * at_mean + 1.5) / 4.0),
             (
-                crps.whole_cohort.upper.unwrap(),
+                crps.whole_cohort.upper.unwrap().value(),
                 (at_mean + at_two + 2.5) / 4.0,
             ),
         ] {
@@ -2466,7 +2527,10 @@ mod tests {
             .assess(cohort, 105, OutcomeSelector::FirstPublished)
             .unwrap();
         let total = completed.summary.crps.unwrap();
-        assert!((total.observed_mean.unwrap() - crps.whole_cohort.upper.unwrap()).abs() < 2e-13);
+        assert!(
+            (total.observed_mean.unwrap().value() - crps.whole_cohort.upper.unwrap().value()).abs()
+                < 2e-13
+        );
         assert_eq!(total.whole_cohort.lower, total.whole_cohort.upper.unwrap());
         assert_eq!(
             ledger
@@ -2480,11 +2544,11 @@ mod tests {
     #[test]
     fn gaussian_domain_opt_in_is_frozen_and_refusals_do_not_advance_authority() {
         let normal = ForecastPayload::Gaussian {
-            mean: 0.0,
-            std_dev: 1.0,
+            mean: Qty::new(0.0),
+            std_dev: Qty::new(1.0),
         };
         let policy = AssessmentPolicy {
-            outcome_bounds: Some((-1.0, 2.0)),
+            outcome_bounds: Some((Qty::new(-1.0), Qty::new(2.0))),
             ..AssessmentPolicy::default()
         };
         let (mut ledger, old, ids) = make_cohort(vec![normal.clone()], policy.clone());
@@ -2506,14 +2570,14 @@ mod tests {
         spec.policy.outcome_bounds = None;
         spec.frozen_at_ns = 50;
         assert!(ledger.freeze_cohort(spec.clone()).is_err());
-        spec.policy.outcome_bounds = Some((-1.0, 2.0));
+        spec.policy.outcome_bounds = Some((Qty::new(-1.0), Qty::new(2.0)));
         spec.frozen_at_ns = 2;
         let new = ledger.freeze_cohort(spec).unwrap();
         assert_ne!(old, new);
         let mut monitored = ledger.cohort(new).unwrap().spec.clone();
         monitored.name = "bounded and monitored".into();
         monitored.policy.coverage_monitor = Some(CoverageMonitorPolicy {
-            alarm_alpha: 0.05,
+            alarm_alpha: Qty::new(0.05),
             support: "synthetic independent annual total".into(),
             conditional_null: "Assume P(hit_t | past) = 0.8".into(),
             order: ids.clone(),
@@ -2534,8 +2598,8 @@ mod tests {
         assert_eq!(
             legacy.summary.crps.unwrap().whole_cohort,
             ScoreBounds {
-                lower: 0.0,
-                upper: None
+                lower: Qty::new(0.0),
+                upper: None,
             }
         );
         assert_eq!(&legacy.canonical_bytes()[8..10], &1u16.to_le_bytes());
@@ -2544,9 +2608,11 @@ mod tests {
 
         for payload in [
             interval(),
-            ForecastPayload::Bernoulli { probability: 0.5 },
+            ForecastPayload::Bernoulli {
+                probability: Qty::new(0.5),
+            },
             ForecastPayload::Empirical {
-                samples: vec![0.0, 1.0],
+                samples: vec![Qty::new(0.0), Qty::new(1.0)],
             },
         ] {
             let (mut ledger, old, _) = make_cohort(vec![payload], policy.clone());
@@ -2562,11 +2628,11 @@ mod tests {
 
         let (mut ledger, cohort, _) = make_cohort(
             vec![ForecastPayload::Gaussian {
-                mean: 0.0,
-                std_dev: 1e-308,
+                mean: Qty::new(0.0),
+                std_dev: Qty::new(1e-308),
             }],
             AssessmentPolicy {
-                outcome_bounds: Some((2.0, 3.0)),
+                outcome_bounds: Some((Qty::new(2.0), Qty::new(3.0))),
                 gaussian_crps_bounds: true,
                 ..AssessmentPolicy::default()
             },
@@ -2577,17 +2643,17 @@ mod tests {
         assert_eq!(
             bounded.summary.crps.unwrap().whole_cohort,
             ScoreBounds {
-                lower: 2.0,
-                upper: Some(3.0)
+                lower: Qty::new(2.0),
+                upper: Some(Qty::new(3.0)),
             }
         );
         let (mut ledger, cohort, _) = make_cohort(
             vec![ForecastPayload::Gaussian {
-                mean: f64::MAX,
-                std_dev: 1.0,
+                mean: Qty::new(f64::MAX),
+                std_dev: Qty::new(1.0),
             }],
             AssessmentPolicy {
-                outcome_bounds: Some((-f64::MAX, 0.0)),
+                outcome_bounds: Some((Qty::new(-f64::MAX), Qty::new(0.0))),
                 gaussian_crps_bounds: true,
                 ..AssessmentPolicy::default()
             },
@@ -2609,14 +2675,14 @@ mod tests {
         residual: impl Fn(usize) -> f64,
     ) -> CalibrationFlag {
         let policy = AssessmentPolicy {
-            correlation_range: (0.0, rho_high),
+            correlation_range: (Qty::new(0.0), Qty::new(rho_high)),
             ..AssessmentPolicy::default()
         };
         let (mut ledger, cohort, ids) = make_cohort(
             vec![
                 ForecastPayload::Gaussian {
-                    mean: 0.0,
-                    std_dev: 1.0
+                    mean: Qty::new(0.0),
+                    std_dev: Qty::new(1.0),
                 };
                 n
             ],
@@ -2663,7 +2729,7 @@ mod tests {
         let (mut ledger, cohort, ids) = make_cohort(
             vec![interval(); 40],
             AssessmentPolicy {
-                correlation_range: (0.0, 0.0),
+                correlation_range: (Qty::new(0.0), Qty::new(0.0)),
                 ..AssessmentPolicy::default()
             },
         );
@@ -2690,14 +2756,14 @@ mod tests {
     #[test]
     fn guidance_has_no_fabricated_level_and_quantiles_are_scored_at_declared_levels() {
         let guidance = ForecastPayload::Interval {
-            lo: 0.0,
-            hi: 1.0,
+            lo: Qty::new(0.0),
+            hi: Qty::new(1.0),
             nominal: None,
         };
         let (mut ledger, cohort, ids) = make_cohort(
             vec![guidance; 40],
             AssessmentPolicy {
-                correlation_range: (0.0, 0.0),
+                correlation_range: (Qty::new(0.0), Qty::new(0.0)),
                 ..AssessmentPolicy::default()
             },
         );
@@ -2716,12 +2782,12 @@ mod tests {
             .expect("guidance report");
         assert_eq!(
             a.summary.coverage.expect("hit rate").observed_fraction,
-            Some(0.8)
+            Some(Qty::new(0.8))
         );
         assert_eq!(a.summary.flag, CalibrationFlag::Descriptive);
         let quantiles = ForecastPayload::Quantiles {
-            levels: vec![0.1, 0.5, 0.9],
-            values: vec![10.0, 20.0, 30.0],
+            levels: vec![Qty::new(0.1), Qty::new(0.5), Qty::new(0.9)],
+            values: vec![Qty::new(10.0), Qty::new(20.0), Qty::new(30.0)],
         };
         let (mut ledger, cohort, ids) = make_cohort(vec![quantiles], AssessmentPolicy::default());
         ledger
@@ -2735,7 +2801,7 @@ mod tests {
                 .interval_score
                 .expect("score")
                 .observed_mean,
-            Some(70.0)
+            Some(Qty::new(70.0))
         );
     }
 
@@ -2768,8 +2834,8 @@ mod tests {
             (report.n_members, report.n_scored, report.n_unresolved),
             (1, 1, 0)
         );
-        assert_eq!(report.empirical_coverage_80, 1.0);
-        assert_eq!(report.mean_standardized_bias, 0.0);
+        assert_eq!(report.empirical_coverage_80.value(), 1.0);
+        assert_eq!(report.mean_standardized_bias.value(), 0.0);
         assert_eq!(ledger.forecast(existing), Some(&original));
     }
 
@@ -2811,8 +2877,8 @@ mod tests {
                 1,
                 100,
                 ForecastPayload::Gaussian {
-                    mean: 1.0,
-                    std_dev: 1.0,
+                    mean: Qty::new(1.0),
+                    std_dev: Qty::new(1.0),
                 },
             )
             .expect("new id");
@@ -2822,8 +2888,8 @@ mod tests {
                 1,
                 100,
                 ForecastPayload::Gaussian {
-                    mean: 1.0 + 1e-10,
-                    std_dev: 1.0,
+                    mean: Qty::new(1.0 + 1e-10),
+                    std_dev: Qty::new(1.0),
                 },
             )
             .expect("distinct new id");
@@ -2840,7 +2906,10 @@ mod tests {
         ledger.record_outcome(a, 101, 0.0).expect("outcome");
         let r = ledger.evaluate_model("m").expect("report");
         assert_eq!((r.n_members, r.n_scored, r.n_unresolved), (2, 1, 1));
-        assert_eq!(r.whole_cohort_coverage_80, Some((0.5, 1.0)));
+        assert_eq!(
+            r.whole_cohort_coverage_80,
+            Some((Qty::new(0.5), Qty::new(1.0)))
+        );
         assert_eq!(r.flag, CalibrationFlag::Descriptive);
     }
 
@@ -2854,7 +2923,9 @@ mod tests {
                 "golden",
                 1,
                 100,
-                ForecastPayload::Bernoulli { probability: 0.25 },
+                ForecastPayload::Bernoulli {
+                    probability: Qty::new(0.25),
+                },
             )
             .expect("forecast");
         assert_eq!(id.to_string(), "for_e2f937292ccd78013f38f746550e29a5");
@@ -2866,7 +2937,7 @@ mod tests {
                 resolution_rule: "binary event".into(),
                 eligible_sources: vec!["synthetic".into()],
                 policy: AssessmentPolicy {
-                    correlation_range: (0.0, 0.0),
+                    correlation_range: (Qty::new(0.0), Qty::new(0.0)),
                     ..AssessmentPolicy::default()
                 },
             })
@@ -2881,7 +2952,7 @@ mod tests {
                 101,
                 102,
                 OutcomeKind::Published {
-                    value: 1.0,
+                    value: Qty::new(1.0),
                     citation: OutcomeCitation {
                         source: "synthetic".into(),
                         vintage: "v1".into(),
@@ -2898,7 +2969,10 @@ mod tests {
         let a = ledger
             .assess(cohort, 103, OutcomeSelector::FirstPublished)
             .expect("assessment");
-        assert_eq!(a.summary.brier.expect("Brier").observed_mean, Some(0.5625));
+        assert_eq!(
+            a.summary.brier.expect("Brier").observed_mean,
+            Some(Qty::new(0.5625))
+        );
         assert_eq!(
             a.digest.to_hex(),
             "7d8c61e468bab0d43ed0cbe695da8dc63a0c11a94a1fed2d5628d9229ede0af9"
@@ -3059,7 +3133,7 @@ mod tests {
                     101,
                     1000,
                     OutcomeKind::Published {
-                        value: 0.5,
+                        value: Qty::new(0.5),
                         citation: wrong,
                     }
                 )
@@ -3077,8 +3151,8 @@ mod tests {
                     2000,
                     3000,
                     ForecastPayload::Gaussian {
-                        mean: f64::NAN,
-                        std_dev: 1.0,
+                        mean: Qty::new(f64::NAN),
+                        std_dev: Qty::new(1.0),
                     }
                 )
                 .is_err()
@@ -3112,18 +3186,18 @@ mod tests {
         let (mut ledger, cohort, ids) = make_cohort(
             vec![
                 ForecastPayload::Gaussian {
-                    mean: 0.0,
-                    std_dev: 1.0,
+                    mean: Qty::new(0.0),
+                    std_dev: Qty::new(1.0),
                 },
                 ForecastPayload::Empirical {
-                    samples: vec![-2.0, 2.0],
+                    samples: vec![Qty::new(-2.0), Qty::new(2.0)],
                 },
                 ForecastPayload::Empirical {
-                    samples: vec![0.0, 2.0],
+                    samples: vec![Qty::new(0.0), Qty::new(2.0)],
                 },
             ],
             AssessmentPolicy {
-                outcome_bounds: Some((-3.0, 3.0)),
+                outcome_bounds: Some((Qty::new(-3.0), Qty::new(3.0))),
                 ..AssessmentPolicy::default()
             },
         );
@@ -3137,12 +3211,15 @@ mod tests {
             .unwrap();
         let summary = &assessment.summary;
         let crps = summary.crps.expect("both distribution types have CRPS");
-        let gaussian = gaussian_crps(0.0, 1.0, 0.0).unwrap();
+        let gaussian = gaussian_crps(0.0, 1.0, 0.0).unwrap().value();
         for (actual, expected) in [
-            (crps.observed_mean.unwrap(), (gaussian + 1.0) / 2.0),
-            (crps.whole_cohort.lower, (gaussian + 1.0 + 0.5) / 3.0),
+            (crps.observed_mean.unwrap().value(), (gaussian + 1.0) / 2.0),
             (
-                crps.whole_cohort.upper.unwrap(),
+                crps.whole_cohort.lower.value(),
+                (gaussian + 1.0 + 0.5) / 3.0,
+            ),
+            (
+                crps.whole_cohort.upper.unwrap().value(),
                 (gaussian + 1.0 + 3.5) / 3.0,
             ),
         ] {
@@ -3153,14 +3230,17 @@ mod tests {
             (summary.n_members, summary.n_resolved, summary.n_unresolved),
             (3, 2, 1)
         );
-        assert_eq!(summary.coverage.unwrap().whole_cohort, (2.0 / 3.0, 1.0));
+        assert_eq!(
+            summary.coverage.unwrap().whole_cohort,
+            (Qty::new(2.0 / 3.0), Qty::new(1.0))
+        );
         assert_eq!(summary.mean_standardized_bias, None);
         assert_eq!(summary.flag, CalibrationFlag::Descriptive);
 
         let (mut ledger, cohort, _) = make_cohort(
             vec![
                 ForecastPayload::Empirical {
-                    samples: vec![0.0, 2.0],
+                    samples: vec![Qty::new(0.0), Qty::new(2.0)],
                 },
                 interval(),
             ],
@@ -3179,7 +3259,10 @@ mod tests {
 
     #[test]
     fn empirical_draw_order_is_frozen_while_distribution_scores_are_order_invariant() {
-        let samples = [vec![4.0, -2.0, 1.0], vec![-2.0, 1.0, 4.0]];
+        let samples = [
+            vec![Qty::new(4.0), Qty::new(-2.0), Qty::new(1.0)],
+            vec![Qty::new(-2.0), Qty::new(1.0), Qty::new(4.0)],
+        ];
         let mut ids = Vec::new();
         let mut summaries = Vec::new();
         let mut digests = Vec::new();
@@ -3210,9 +3293,9 @@ mod tests {
         let mut ledger = ForecastLedger::new();
         for samples in [
             vec![],
-            vec![f64::NAN],
-            vec![f64::INFINITY],
-            vec![0.0; MAX_EMPIRICAL_SAMPLES + 1],
+            vec![Qty::new(f64::NAN)],
+            vec![Qty::new(f64::INFINITY)],
+            vec![Qty::new(0.0); MAX_EMPIRICAL_SAMPLES + 1],
         ] {
             assert!(
                 ledger
@@ -3226,14 +3309,14 @@ mod tests {
                 1,
                 100,
                 ForecastPayload::Empirical {
-                    samples: vec![0.0; MAX_EMPIRICAL_SAMPLES],
+                    samples: vec![Qty::new(0.0); MAX_EMPIRICAL_SAMPLES],
                 },
             )
             .unwrap();
 
         let (mut ledger, cohort, ids) = make_cohort(
             vec![ForecastPayload::Empirical {
-                samples: vec![-f64::MAX],
+                samples: vec![Qty::new(-f64::MAX)],
             }],
             AssessmentPolicy::default(),
         );
@@ -3250,14 +3333,16 @@ mod tests {
                 "after refused assessment",
                 102,
                 200,
-                ForecastPayload::Empirical { samples: vec![0.0] },
+                ForecastPayload::Empirical {
+                    samples: vec![Qty::new(0.0)],
+                },
             )
             .expect("refused arithmetic neither seals nor advances the assessment cut");
     }
 
     fn weighted(samples: Vec<f64>, numerators: &[i128], denominator: i128) -> ForecastPayload {
         ForecastPayload::WeightedEmpirical {
-            samples,
+            samples: samples.into_iter().map(Qty::new).collect(),
             weights: numerators
                 .iter()
                 .map(|n| ExactQty::new(*n, denominator).unwrap())
@@ -3270,17 +3355,17 @@ mod tests {
         let (mut ledger, cohort, ids) = make_cohort(
             vec![
                 ForecastPayload::Gaussian {
-                    mean: 0.0,
-                    std_dev: 1.0,
+                    mean: Qty::new(0.0),
+                    std_dev: Qty::new(1.0),
                 },
                 weighted(vec![0.0, 4.0], &[1, 3], 4),
                 ForecastPayload::Empirical {
-                    samples: vec![0.0, 2.0],
+                    samples: vec![Qty::new(0.0), Qty::new(2.0)],
                 },
                 weighted(vec![0.0, 4.0], &[1, 3], 4),
             ],
             AssessmentPolicy {
-                outcome_bounds: Some((-2.0, 6.0)),
+                outcome_bounds: Some((Qty::new(-2.0), Qty::new(6.0))),
                 gaussian_crps_bounds: true,
                 ..AssessmentPolicy::default()
             },
@@ -3295,15 +3380,18 @@ mod tests {
             .unwrap();
         let summary = &report.summary;
         let score = summary.crps.unwrap();
-        let observed = gaussian_crps(0.0, 1.0, 0.0).unwrap() + 2.25;
+        let observed = gaussian_crps(0.0, 1.0, 0.0).unwrap().value() + 2.25;
         assert_eq!(
             (summary.n_members, summary.n_resolved, summary.n_unresolved),
             (4, 2, 2)
         );
         assert_eq!(score.n_scored, 2);
-        assert!((score.observed_mean.unwrap() - observed / 2.0).abs() < 1e-14);
-        assert!((score.whole_cohort.lower - (observed + 0.5 + 0.25) / 4.0).abs() < 1e-14);
-        assert!((score.whole_cohort.upper.unwrap() - (observed + 4.5 + 4.25) / 4.0).abs() < 1e-14);
+        assert!((score.observed_mean.unwrap().value() - observed / 2.0).abs() < 1e-14);
+        assert!((score.whole_cohort.lower.value() - (observed + 0.5 + 0.25) / 4.0).abs() < 1e-14);
+        assert!(
+            (score.whole_cohort.upper.unwrap().value() - (observed + 4.5 + 4.25) / 4.0).abs()
+                < 1e-14
+        );
         assert_eq!(summary.flag, CalibrationFlag::Descriptive);
         assert_eq!(summary.mean_standardized_bias, None);
 
@@ -3317,8 +3405,8 @@ mod tests {
         assert_eq!(
             report.summary.crps.unwrap().whole_cohort,
             ScoreBounds {
-                lower: 0.25,
-                upper: None
+                lower: Qty::new(0.25),
+                upper: None,
             }
         );
         assert_eq!(report.summary.flag, CalibrationFlag::Unscored);
@@ -3362,7 +3450,7 @@ mod tests {
                     103,
                     103,
                     OutcomeKind::Restated {
-                        value: 4.0,
+                        value: Qty::new(4.0),
                         citation: citation("v2"),
                         supersedes: 1,
                     },
@@ -3377,11 +3465,17 @@ mod tests {
             let revised = ledger
                 .assess(cohort, 104, OutcomeSelector::LatestAsOf)
                 .unwrap();
-            assert_eq!(revised.summary.crps.unwrap().observed_mean, Some(0.25));
+            assert_eq!(
+                revised.summary.crps.unwrap().observed_mean,
+                Some(Qty::new(0.25))
+            );
         }
         assert_ne!(identities[0], identities[1]);
         assert_eq!(summaries[0], summaries[1]);
-        assert_eq!(summaries[0].crps.unwrap().observed_mean, Some(1.75));
+        assert_eq!(
+            summaries[0].crps.unwrap().observed_mean,
+            Some(Qty::new(1.75))
+        );
 
         let denominator = 100_000_000_000_000_000_000;
         let mut ids = Vec::new();
@@ -3425,7 +3519,11 @@ mod tests {
         let report = ledger.coverage_diagnostics(digest).unwrap();
         assert_eq!(
             report.members[0].intervals.map(|i| i.bounds),
-            [Some((1.0, 1.0)), Some((0.0, 1.0)), Some((0.0, 2.0))]
+            [
+                Some((Qty::new(1.0), Qty::new(1.0))),
+                Some((Qty::new(0.0), Qty::new(1.0))),
+                Some((Qty::new(0.0), Qty::new(2.0))),
+            ]
         );
         assert_eq!(
             report.levels.map(|l| (l.n_supported, l.inside, l.above)),
@@ -3450,7 +3548,7 @@ mod tests {
         let (mut ledger, cohort, ids) = make_cohort(
             vec![payload; 35],
             AssessmentPolicy {
-                correlation_range: (0.0, 0.0),
+                correlation_range: (Qty::new(0.0), Qty::new(0.0)),
                 ..AssessmentPolicy::default()
             },
         );
@@ -3464,7 +3562,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             report.summary.coverage.unwrap().observed_fraction,
-            Some(0.8)
+            Some(Qty::new(0.8))
         );
         assert_eq!(report.summary.flag, CalibrationFlag::Descriptive);
     }

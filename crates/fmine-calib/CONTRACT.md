@@ -884,6 +884,7 @@ The cohort store is in memory. Its canonical assessment bytes can be retained by
 durable ledger or external timestamp authority. Caller-supplied times are ordering inputs, not time proofs
 
 ## 11. Public API
+- L-6 typed quantity markers (`0/0` bare `f64` public returns and struct/enum fields; `registries/l6_struct_debt.toml` retired): `Qty` and `Length` (re-exported from `fmine_units`), plus root phantom dimension markers `Scalar`, `ForecastValue`, `ScoreValue`, `Probability`, `ZScore`, `ScaleFactor`, `Variance`, `LogWealth`, `Correlation`, and `EffectiveCount`. Existing `registries/l6_allow.toml` scalar kernel parameters and all durable binary frame encodings / golden digests remain unchanged.
 - `FrozenForecast`, `ForecastPayload`, `ForecastLedger`, `apply_calibration_gate`
 - `gaussian_crps`, `gaussian_log_score`, `winkler_interval_score`, `ReferenceClassPrior`, `SpatialFrontPitMonitor`
 - `record::{candidate::build_candidate, scoring::assess, TargetMetric}`

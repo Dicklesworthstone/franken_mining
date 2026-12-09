@@ -100,15 +100,18 @@ impl Scores {
         };
         let failure = |error| domain_err(format!("{} score: {error}", forecast.origin_id));
         Ok(Self {
-            crps: gaussian_crps(mean, sd, value).map_err(failure)?,
-            negative_log_density: gaussian_log_score(mean, sd, value).map_err(failure)?,
+            crps: gaussian_crps(mean, sd, value).map_err(failure)?.value(),
+            negative_log_density: gaussian_log_score(mean, sd, value)
+                .map_err(failure)?
+                .value(),
             interval: winkler_interval_score(
                 lo,
                 hi,
                 1.0 - forecast.confidence_level.value(),
                 value,
             )
-            .map_err(failure)?,
+            .map_err(failure)?
+            .value(),
             covered: value >= lo && value <= hi,
         })
     }

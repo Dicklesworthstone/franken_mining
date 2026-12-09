@@ -17,7 +17,7 @@ use fmine_numerics::exact_feas::{Interval, Rat};
 
 pub use super::Side;
 use super::{Guidance, GuidanceScoreError, PrintedOutcome, ScoringMember};
-use crate::CalibrationFlag;
+use crate::{CalibrationFlag, Probability, Qty};
 
 type Result<T> = std::result::Result<T, Refusal>;
 
@@ -448,7 +448,7 @@ pub struct GuidanceSummary {
     /// Equal-tailed interval under an IID binomial model for resolved printed-point hits only.
     /// This is not dependence-adjusted or a confidence interval for the whole cohort.
     /// Each float exactly represents the corresponding certified dyadic endpoint.
-    pub binomial_90: Option<(f64, f64)>,
+    pub binomial_90: Option<(Qty<Probability>, Qty<Probability>)>,
     /// Canonical outward rational enclosure of the same IID binomial reference interval.
     pub binomial_90_exact: Option<Interval>,
     pub z_members: usize,
@@ -524,8 +524,8 @@ impl GuidanceSummary {
         optional_interval(&mut e, self.bias_confidence_interval);
         e.put_u8(u8::from(self.binomial_90.is_some()));
         if let Some((lo, hi)) = self.binomial_90 {
-            e.put_u64(lo.to_bits());
-            e.put_u64(hi.to_bits());
+            e.put_u64(lo.value().to_bits());
+            e.put_u64(hi.value().to_bits());
         }
         optional_interval(&mut e, self.binomial_90_exact);
         e.put_u8(self.flag as u8);
@@ -987,8 +987,8 @@ mod tests {
                 .collect();
             let summary = summarize(&members).expect("summary").value;
             let actual = summary.binomial_90.expect("CP interval");
-            assert!((actual.0 - expected.0).abs() < 1e-12);
-            assert!((actual.1 - expected.1).abs() < 1e-12);
+            assert!((actual.0.value() - expected.0).abs() < 1e-12);
+            assert!((actual.1.value() - expected.1).abs() < 1e-12);
             assert_eq!(summary.flag, CalibrationFlag::Descriptive);
             assert_eq!(
                 (
@@ -1045,8 +1045,8 @@ mod tests {
         assert_eq!(
             summary.value.binomial_90,
             Some((
-                certified.lo.num() as f64 / certified.lo.den() as f64,
-                certified.hi.num() as f64 / certified.hi.den() as f64,
+                Qty::new(certified.lo.num() as f64 / certified.lo.den() as f64),
+                Qty::new(certified.hi.num() as f64 / certified.hi.den() as f64),
             ))
         );
         assert_eq!(summary.value.resolved, 2);

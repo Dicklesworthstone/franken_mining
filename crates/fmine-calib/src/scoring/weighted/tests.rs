@@ -26,7 +26,9 @@ fn quadratic(samples: &[f64], weights: &[ExactQty], outcome: f64) -> f64 {
 fn weighted_crps_matches_independent_definition_and_hand_answers() {
     for (outcome, expected) in [(-1.0, 3.25), (0.0, 2.25), (1.0, 1.75), (4.0, 0.25)] {
         assert_eq!(
-            weighted_empirical_crps(&[0.0, 4.0], &[q(1, 4), q(3, 4)], outcome).unwrap(),
+            weighted_empirical_crps(&[0.0, 4.0], &[q(1, 4), q(3, 4)], outcome)
+                .unwrap()
+                .value(),
             expected
         );
     }
@@ -37,7 +39,9 @@ fn weighted_crps_matches_independent_definition_and_hand_answers() {
                 for numerators in [[1, 2, 7], [2, 3, 5], [8, 1, 1]] {
                     let weights = numerators.map(|n| q(n, 10));
                     for outcome in [-4.0, -3.0, -1.0, 0.0, 1.0, 4.0, 5.0] {
-                        let actual = weighted_empirical_crps(&samples, &weights, outcome).unwrap();
+                        let actual = weighted_empirical_crps(&samples, &weights, outcome)
+                            .unwrap()
+                            .value();
                         let expected = quadratic(&samples, &weights, outcome);
                         assert!((actual - expected).abs() < 2e-14);
                     }
@@ -58,7 +62,7 @@ fn weighted_quantiles_use_exact_mass_at_jumps_and_adjacent_decimal_levels() {
     ] {
         assert_eq!(
             weighted_empirical_interval(&samples, &weights, alpha).unwrap(),
-            expected
+            (Qty::new(expected.0), Qty::new(expected.1))
         );
     }
     // The first mass rounds to 0.1 as f64 but is strictly below the exact 1/10 jump.
@@ -68,7 +72,7 @@ fn weighted_quantiles_use_exact_mass_at_jumps_and_adjacent_decimal_levels() {
     assert_eq!(
         weighted_empirical_interval(&[2.0, 7.0], &[below, ONE.checked_sub(below).unwrap()], 0.2)
             .unwrap(),
-        (7.0, 7.0)
+        (Qty::new(7.0), Qty::new(7.0))
     );
 }
 
@@ -77,16 +81,21 @@ fn weighted_scores_retain_tiny_tail_mass_and_avoid_cancellation() {
     let tail = q(1, 100_000_000_000_000_000_000);
     let large = ONE.checked_sub(tail).unwrap();
     assert_eq!(large.to_f64(), 1.0);
-    let score = weighted_empirical_crps(&[0.0, 1e40], &[large, tail], 0.0).unwrap();
+    let score = weighted_empirical_crps(&[0.0, 1e40], &[large, tail], 0.0)
+        .unwrap()
+        .value();
     assert!((score - 1.0).abs() < 4e-16);
     let offset = 1e16;
     assert_eq!(
-        weighted_empirical_crps(&[offset, offset + 4.0], &[q(1, 4), q(3, 4)], offset).unwrap(),
+        weighted_empirical_crps(&[offset, offset + 4.0], &[q(1, 4), q(3, 4)], offset)
+            .unwrap()
+            .value(),
         2.25
     );
     // A full signed gap overflows, while this probability-weighted positive contribution fits.
-    let score =
-        weighted_empirical_crps(&[-f64::MAX, f64::MAX], &[q(1, 2), q(1, 2)], -f64::MAX).unwrap();
+    let score = weighted_empirical_crps(&[-f64::MAX, f64::MAX], &[q(1, 2), q(1, 2)], -f64::MAX)
+        .unwrap()
+        .value();
     assert_eq!(score, f64::MAX / 2.0);
 }
 
@@ -95,19 +104,24 @@ fn weighted_permutation_ties_and_affine_changes_preserve_the_distribution() {
     let samples = [-2.0, 1.0, 5.0];
     let weights = [q(1, 5), q(3, 10), q(1, 2)];
     for outcome in [-4.0, 0.0, 1.0, 5.0, 8.0] {
-        let expected = weighted_empirical_crps(&samples, &weights, outcome).unwrap();
+        let expected = weighted_empirical_crps(&samples, &weights, outcome)
+            .unwrap()
+            .value();
         for indices in [[0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
             let permuted = indices.map(|i| samples[i]);
             let probabilities = indices.map(|i| weights[i]);
             assert_eq!(
                 weighted_empirical_crps(&permuted, &probabilities, outcome)
                     .unwrap()
+                    .value()
                     .to_bits(),
                 expected.to_bits()
             );
         }
         let changed = samples.map(|x| 8.0 * x + 16.0);
-        let actual = weighted_empirical_crps(&changed, &weights, 8.0 * outcome + 16.0).unwrap();
+        let actual = weighted_empirical_crps(&changed, &weights, 8.0 * outcome + 16.0)
+            .unwrap()
+            .value();
         assert!((actual - 8.0 * expected).abs() < 1e-13);
     }
     for outcome in [-1.0, 0.0, 1.0, 3.0] {
@@ -123,12 +137,14 @@ fn weighted_permutation_ties_and_affine_changes_preserve_the_distribution() {
         );
     }
     assert_eq!(
-        weighted_empirical_crps(&[3.0, 3.0], &[q(1, 7), q(6, 7)], -2.0).unwrap(),
+        weighted_empirical_crps(&[3.0, 3.0], &[q(1, 7), q(6, 7)], -2.0)
+            .unwrap()
+            .value(),
         5.0
     );
     assert_eq!(
         weighted_empirical_interval(&[3.0, 3.0], &[q(1, 7), q(6, 7)], 0.2).unwrap(),
-        (3.0, 3.0)
+        (Qty::new(3.0), Qty::new(3.0))
     );
 }
 

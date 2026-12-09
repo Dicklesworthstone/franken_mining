@@ -13,7 +13,7 @@ use std::fmt;
 use fmine_numerics::brent_root;
 pub use fmine_numerics::exact_feas::{Interval, Rat};
 
-use crate::CalibrationFlag;
+use crate::{CalibrationFlag, Probability, Qty};
 
 /// Canonical Claim validation and provenance around the exact numerical primitives.
 pub mod claims;
@@ -243,7 +243,7 @@ pub struct GuidanceSummary {
     pub above_midpoint: usize,
     pub observed_hit_rate: Option<Rat>,
     /// IID Bernoulli reference only; exactly representable float projection of the certified dyadic bounds.
-    pub iid_reference_interval_90: Option<(f64, f64)>,
+    pub iid_reference_interval_90: Option<(Qty<Probability>, Qty<Probability>)>,
     /// Canonical outward CP90 bounds, conditional on independent identically distributed Bernoulli hits.
     pub iid_reference_interval_90_exact: Option<Interval>,
     /// [printed hits / all members, (printed hits + missing) / all members]. No sampling inference.
@@ -313,7 +313,9 @@ impl GuidanceSummary {
         let reference = self.iid_reference_interval_90.map_or_else(
             || "null".to_owned(),
             |(lo, hi)| format!(
-                "{{\"lo\":{lo},\"hi\":{hi},\"level\":0.9,\"assumption\":\"independent_identically_distributed_bernoulli_hits\"}}",
+                "{{\"lo\":{},\"hi\":{},\"level\":0.9,\"assumption\":\"independent_identically_distributed_bernoulli_hits\"}}",
+                lo.value(),
+                hi.value(),
             ),
         );
         let flag = if self.n_resolved == 0 {
@@ -407,15 +409,19 @@ fn binomial_interval(k: usize, n: usize, max_iter: usize) -> Result<(f64, f64)> 
 /// A two-sided 90% Clopper-Pearson interval. The numerical roots must converge; zero outcomes, invalid counts,
 /// or a sample above the fixed computation budget refuse instead of returning an estimate.
 /// For certified outward rational endpoints use [`clopper_pearson_90_exact`].
-pub fn clopper_pearson_90(k: usize, n: usize) -> Result<(f64, f64)> {
-    binomial_interval(k, n, 200)
+pub fn clopper_pearson_90(k: usize, n: usize) -> Result<(Qty<Probability>, Qty<Probability>)> {
+    let (lo, hi) = binomial_interval(k, n, 200)?;
+    Ok((Qty::new(lo), Qty::new(hi)))
 }
 
 /// Equal-tailed 95% Clopper–Pearson interval for `successes` of `trials` (descriptive, no pass threshold).
 /// Returns no interval for an empty/invalid sample or beyond the explicit 100,000-trial computation budget.
 /// DESIGN: invert binomial tails by fixed bisection, using the existing portable transcendental functions.
 #[must_use]
-pub fn clopper_pearson_95(successes: usize, trials: usize) -> Option<(f64, f64)> {
+pub fn clopper_pearson_95(
+    successes: usize,
+    trials: usize,
+) -> Option<(Qty<Probability>, Qty<Probability>)> {
     if trials == 0 || successes > trials || trials > 100_000 {
         return None;
     }
@@ -432,16 +438,16 @@ pub fn clopper_pearson_95(successes: usize, trials: usize) -> Option<(f64, f64)>
         (lo + hi) / 2.0
     };
     Some((
-        if successes == 0 {
+        Qty::new(if successes == 0 {
             0.0
         } else {
             invert(successes - 1, 0.975)
-        },
-        if successes == trials {
+        }),
+        Qty::new(if successes == trials {
             1.0
         } else {
             invert(successes, 0.025)
-        },
+        }),
     ))
 }
 
@@ -575,8 +581,8 @@ pub fn summarize(members: &[ScoringMember]) -> Result<GuidanceSummary> {
         // Every endpoint is a dyadic with numerator and denominator at most 2^40, so both conversions
         // and this division are exact in f64. The rational bounds remain the canonical representation.
         summary.iid_reference_interval_90 = Some((
-            reference.lo.num() as f64 / reference.lo.den() as f64,
-            reference.hi.num() as f64 / reference.hi.den() as f64,
+            Qty::new(reference.lo.num() as f64 / reference.lo.den() as f64),
+            Qty::new(reference.hi.num() as f64 / reference.hi.den() as f64),
         ));
         summary.iid_reference_interval_90_exact = Some(reference);
     }
@@ -755,12 +761,12 @@ mod tests {
         let rows: Vec<_> = (0..10).map(|i| member(&i.to_string(), Some(125))).collect();
         let (lo, hi) = summarize(&rows).unwrap().iid_reference_interval_90.unwrap();
         let expected = 1.0 - fmine_core::det::exp(fmine_core::det::ln(0.05) / 10.0);
-        assert_eq!(lo, 0.0);
-        assert!((hi - expected).abs() < 1e-12);
+        assert_eq!(lo.value(), 0.0);
+        assert!((hi.value() - expected).abs() < 1e-12);
         let rows: Vec<_> = (0..10).map(|i| member(&i.to_string(), Some(110))).collect();
         let (lo, hi) = summarize(&rows).unwrap().iid_reference_interval_90.unwrap();
-        assert!((lo - (1.0 - expected)).abs() < 1e-12);
-        assert_eq!(hi, 1.0);
+        assert!((lo.value() - (1.0 - expected)).abs() < 1e-12);
+        assert_eq!(hi.value(), 1.0);
     }
 
     #[test]
@@ -849,16 +855,16 @@ mod tests {
     #[test]
     fn test_clopper_pearson_single_member_and_maximum_budget() {
         let one = clopper_pearson_90(1, 1).unwrap();
-        assert!((one.0 - 0.05).abs() < 1e-12);
-        assert_eq!(one.1, 1.0);
+        assert!((one.0.value() - 0.05).abs() < 1e-12);
+        assert_eq!(one.1.value(), 1.0);
         let zero = clopper_pearson_90(0, MAX_BINOMIAL_N).unwrap();
         let expected =
             1.0 - fmine_core::det::exp(fmine_core::det::ln(0.05) / MAX_BINOMIAL_N as f64);
-        assert_eq!(zero.0, 0.0);
-        assert!((zero.1 - expected).abs() < 1e-12);
+        assert_eq!(zero.0.value(), 0.0);
+        assert!((zero.1.value() - expected).abs() < 1e-12);
         let central = clopper_pearson_90(MAX_BINOMIAL_N / 2, MAX_BINOMIAL_N).unwrap();
-        assert!(central.0 < 0.5 && central.1 > 0.5);
-        assert!((central.0 + central.1 - 1.0).abs() < 1e-12);
+        assert!(central.0.value() < 0.5 && central.1.value() > 0.5);
+        assert!((central.0.value() + central.1.value() - 1.0).abs() < 1e-12);
     }
 
     #[test]
@@ -869,8 +875,14 @@ mod tests {
                 let reference =
                     fmine_numerics::exact_feas::power::clopper_pearson(k as u64, n as u64, 0.1)
                         .expect("reference");
-                assert!((actual.0 - reference.0).abs() < 1e-10, "{k}/{n} lower");
-                assert!((actual.1 - reference.1).abs() < 1e-10, "{k}/{n} upper");
+                assert!(
+                    (actual.0.value() - reference.0).abs() < 1e-10,
+                    "{k}/{n} lower"
+                );
+                assert!(
+                    (actual.1.value() - reference.1).abs() < 1e-10,
+                    "{k}/{n} upper"
+                );
             }
         }
     }
@@ -890,8 +902,8 @@ mod tests {
             let approximate = clopper_pearson_90(k, MAX_CP_TRIALS).unwrap();
             let lo = exact.lo.num() as f64 / exact.lo.den() as f64;
             let hi = exact.hi.num() as f64 / exact.hi.den() as f64;
-            assert!((lo - approximate.0).abs() < 2e-12);
-            assert!((hi - approximate.1).abs() < 2e-12);
+            assert!((lo - approximate.0.value()).abs() < 2e-12);
+            assert!((hi - approximate.1.value()).abs() < 2e-12);
             if k > 0 {
                 assert_eq!(exact.lo.checked_add(exact.hi).unwrap(), q(1, 1));
             }
@@ -930,8 +942,14 @@ mod tests {
         let exact = summary.iid_reference_interval_90_exact.unwrap();
         assert_eq!(exact, clopper_pearson_90_exact(1, 2).unwrap());
         let floats = summary.iid_reference_interval_90.unwrap();
-        assert_eq!(floats.0, exact.lo.num() as f64 / exact.lo.den() as f64);
-        assert_eq!(floats.1, exact.hi.num() as f64 / exact.hi.den() as f64);
+        assert_eq!(
+            floats.0.value(),
+            exact.lo.num() as f64 / exact.lo.den() as f64
+        );
+        assert_eq!(
+            floats.1.value(),
+            exact.hi.num() as f64 / exact.hi.den() as f64
+        );
         let json = summary.to_json();
         assert!(json.contains(&format!(
             "\"iid_reference_interval_90_exact\":{}",

@@ -16,7 +16,10 @@ use fmine_evidence::{
 use fmine_registry::toml_subset::{TomlField, TomlValue, parse_subset};
 use fmine_units::Qty;
 
-use super::{SpatialFrontPitMonitor, SpatialSample, blake3_hash};
+use super::{
+    ForecastValue, LogWealth, Probability, SpatialFrontPitMonitor, SpatialSample, ZScore,
+    blake3_hash,
+};
 
 pub const SCHEMA: &str = "fmine.spatial-monitor.v1";
 pub const MAX_BYTES: u64 = 4 * 1024 * 1024;
@@ -55,15 +58,15 @@ pub struct Observation {
 pub struct SpatialRow {
     pub sequence: usize,
     pub observation: Observation,
-    pub conditional_mean: f64,
-    pub conditional_std_dev: f64,
-    pub standardized_residual: f64,
-    pub pit: f64,
-    pub location_log_wealth: f64,
-    pub location_max_log_wealth: f64,
-    pub dispersion_log_wealth: f64,
-    pub dispersion_max_log_wealth: f64,
-    pub log_threshold: f64,
+    pub conditional_mean: Qty<ForecastValue>,
+    pub conditional_std_dev: Qty<ForecastValue>,
+    pub standardized_residual: Qty<ZScore>,
+    pub pit: Qty<Probability>,
+    pub location_log_wealth: Qty<LogWealth>,
+    pub location_max_log_wealth: Qty<LogWealth>,
+    pub dispersion_log_wealth: Qty<LogWealth>,
+    pub dispersion_max_log_wealth: Qty<LogWealth>,
+    pub log_threshold: Qty<LogWealth>,
     pub location_alarm: bool,
     pub dispersion_alarm: bool,
 }
@@ -349,11 +352,11 @@ fn observation(
         available_ns,
         prediction_registered_ns: integer(items, "prediction_registered_ns")?,
         sample: SpatialSample {
-            x: number(items, "x_m")?,
-            y: number(items, "y_m")?,
-            z: number(items, "z_m")?,
-            prior_mean: number(items, "prior_mean")?,
-            observed_value: number(items, "observed_value")?,
+            x: Qty::new(number(items, "x_m")?),
+            y: Qty::new(number(items, "y_m")?),
+            z: Qty::new(number(items, "z_m")?),
+            prior_mean: Qty::new(number(items, "prior_mean")?),
+            observed_value: Qty::new(number(items, "observed_value")?),
         },
         declared_locator: text(items, "locator")?.into(),
     };
@@ -505,17 +508,21 @@ fn evaluate_at(text: &str, source: SourceAnchor, cutoff_ns: Option<i64>) -> Resu
     for (observation, line) in observations {
         let sample = observation.sample;
         for prior in &monitor.history {
-            let dx = sample.x - prior.x;
-            let dy = sample.y - prior.y;
-            let dz = sample.z - prior.z;
+            let dx = sample.x.value() - prior.x.value();
+            let dy = sample.y.value() - prior.y.value();
+            let dz = sample.z.value() - prior.z.value();
             if !(dx * dx + dy * dy + dz * dz).is_finite() {
                 return Err(numerical("squared spatial distance is not representable"));
             }
         }
-        let (conditional_mean, conditional_std_dev) =
-            monitor.predictive(sample.x, sample.y, sample.z, sample.prior_mean)?;
+        let (conditional_mean, conditional_std_dev) = monitor.predictive(
+            sample.x.value(),
+            sample.y.value(),
+            sample.z.value(),
+            sample.prior_mean.value(),
+        )?;
         let standardized_residual =
-            (sample.observed_value - conditional_mean) / conditional_std_dev;
+            (sample.observed_value.value() - conditional_mean) / conditional_std_dev;
         if !conditional_mean.is_finite()
             || !conditional_std_dev.is_finite()
             || conditional_std_dev <= 0.0
@@ -540,25 +547,25 @@ fn evaluate_at(text: &str, source: SourceAnchor, cutoff_ns: Option<i64>) -> Resu
         let value = SpatialRow {
             sequence: rows.len() + 1,
             observation,
-            conditional_mean,
-            conditional_std_dev,
-            standardized_residual,
+            conditional_mean: Qty::new(conditional_mean),
+            conditional_std_dev: Qty::new(conditional_std_dev),
+            standardized_residual: Qty::new(standardized_residual),
             pit,
-            location_log_wealth: monitor.location_eproc.log_wealth(),
-            location_max_log_wealth: monitor.location_eproc.max_log_wealth(),
-            dispersion_log_wealth: monitor.dispersion_eproc.log_wealth(),
-            dispersion_max_log_wealth: monitor.dispersion_eproc.max_log_wealth(),
-            log_threshold: monitor.location_eproc.log_threshold(),
+            location_log_wealth: Qty::new(monitor.location_eproc.log_wealth()),
+            location_max_log_wealth: Qty::new(monitor.location_eproc.max_log_wealth()),
+            dispersion_log_wealth: Qty::new(monitor.dispersion_eproc.log_wealth()),
+            dispersion_max_log_wealth: Qty::new(monitor.dispersion_eproc.max_log_wealth()),
+            log_threshold: Qty::new(monitor.location_eproc.log_threshold()),
             location_alarm: monitor.location_eproc.rejected_null(),
             dispersion_alarm: monitor.dispersion_eproc.rejected_null(),
         };
         if ![
-            value.pit,
-            value.location_log_wealth,
-            value.location_max_log_wealth,
-            value.dispersion_log_wealth,
-            value.dispersion_max_log_wealth,
-            value.log_threshold,
+            value.pit.value(),
+            value.location_log_wealth.value(),
+            value.location_max_log_wealth.value(),
+            value.dispersion_log_wealth.value(),
+            value.dispersion_max_log_wealth.value(),
+            value.log_threshold.value(),
         ]
         .into_iter()
         .all(f64::is_finite)
@@ -672,11 +679,11 @@ fn observation_json(o: &Observation, policy: &Policy) -> String {
         js(&o.id),
         js(&o.available_ns.to_string()),
         js(&o.prediction_registered_ns.to_string()),
-        o.sample.x,
-        o.sample.y,
-        o.sample.z,
-        o.sample.prior_mean,
-        o.sample.observed_value,
+        o.sample.x.value(),
+        o.sample.y.value(),
+        o.sample.z.value(),
+        o.sample.prior_mean.value(),
+        o.sample.observed_value.value(),
         js(&policy.target_unit),
         js(&policy.coordinate_frame),
         js(&policy.support),
@@ -689,15 +696,15 @@ fn row_json(row: &SpatialRow, policy: &Policy) -> String {
         "{{\"sequence\":{},\"observation\":{},\"conditional_mean\":{},\"conditional_std_dev\":{},\"standardized_residual\":{},\"pit\":{},\"location_log_wealth\":{},\"location_max_log_wealth\":{},\"dispersion_log_wealth\":{},\"dispersion_max_log_wealth\":{},\"log_threshold\":{},\"location_alarm\":{},\"dispersion_alarm\":{}}}",
         row.sequence,
         observation_json(&row.observation, policy),
-        row.conditional_mean,
-        row.conditional_std_dev,
-        row.standardized_residual,
-        row.pit,
-        row.location_log_wealth,
-        row.location_max_log_wealth,
-        row.dispersion_log_wealth,
-        row.dispersion_max_log_wealth,
-        row.log_threshold,
+        row.conditional_mean.value(),
+        row.conditional_std_dev.value(),
+        row.standardized_residual.value(),
+        row.pit.value(),
+        row.location_log_wealth.value(),
+        row.location_max_log_wealth.value(),
+        row.dispersion_log_wealth.value(),
+        row.dispersion_max_log_wealth.value(),
+        row.log_threshold.value(),
         row.location_alarm,
         row.dispersion_alarm
     )
@@ -953,11 +960,11 @@ impl SpatialReceipt {
                 "| {} | {} | {} | {} | {} | {} | {} |",
                 value.sequence,
                 markdown(&value.observation.id),
-                sample.x,
-                sample.y,
-                sample.z,
-                sample.prior_mean,
-                sample.observed_value
+                sample.x.value(),
+                sample.y.value(),
+                sample.z.value(),
+                sample.prior_mean.value(),
+                sample.observed_value.value()
             );
         }
         out.push_str(
@@ -983,10 +990,10 @@ impl SpatialReceipt {
                 out,
                 "| {} | {} | {} | {} | {} |",
                 value.sequence,
-                value.conditional_mean,
-                value.conditional_std_dev,
-                value.standardized_residual,
-                value.pit
+                value.conditional_mean.value(),
+                value.conditional_std_dev.value(),
+                value.standardized_residual.value(),
+                value.pit.value()
             );
         }
         out.push_str(
@@ -997,21 +1004,22 @@ impl SpatialReceipt {
             for (monitor, current, peak, alarm) in [
                 (
                     "Location",
-                    value.location_log_wealth,
-                    value.location_max_log_wealth,
+                    value.location_log_wealth.value(),
+                    value.location_max_log_wealth.value(),
                     value.location_alarm,
                 ),
                 (
                     "Dispersion",
-                    value.dispersion_log_wealth,
-                    value.dispersion_max_log_wealth,
+                    value.dispersion_log_wealth.value(),
+                    value.dispersion_max_log_wealth.value(),
                     value.dispersion_alarm,
                 ),
             ] {
                 let _ = writeln!(
                     out,
                     "| {} | {monitor} | {current} | {peak} | {} | {alarm} |",
-                    value.sequence, value.log_threshold
+                    value.sequence,
+                    value.log_threshold.value()
                 );
             }
         }

@@ -24,7 +24,7 @@ mod tests {
 
     #[test]
     fn timestamp_proof_uses_retained_plant_start_including_inherited_corrections() {
-        use fmine_calib::ForecastPayload;
+        use fmine_calib::{ForecastPayload, Qty};
 
         let mut state = Replay::default();
         for model in ["plant-production:synthetic", "synthetic-corrected"] {
@@ -35,8 +35,8 @@ mod tests {
                     1_000_000_000,
                     20_000_000_000,
                     ForecastPayload::Interval {
-                        lo: 40.0,
-                        hi: 50.0,
+                        lo: Qty::new(40.0),
+                        hi: Qty::new(50.0),
                         nominal: None,
                     },
                 )

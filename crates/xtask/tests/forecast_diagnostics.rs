@@ -9,7 +9,7 @@ use fmine_calib::ledger::diagnostics::{
 };
 use fmine_calib::{
     AssessmentPolicy, CohortSpec, ForecastLedger, ForecastPayload, MemberOutcome, MissingReason,
-    OutcomeCitation, OutcomeKind, OutcomeSelector,
+    OutcomeCitation, OutcomeKind, OutcomeSelector, Qty,
 };
 use fmine_core::codec::Encoder;
 use fmine_core::hash::{Digest32, blake3_hash};
@@ -27,7 +27,7 @@ fn build_ledger_at(
     build_ledger_with_policy(
         payloads,
         AssessmentPolicy {
-            alpha,
+            alpha: Qty::new(alpha),
             ..AssessmentPolicy::default()
         },
     )
@@ -77,7 +77,7 @@ fn publish(ledger: &mut ForecastLedger, id: ObjectId, value: f64) {
             100,
             100,
             OutcomeKind::Published {
-                value,
+                value: Qty::new(value),
                 citation: citation("original"),
             },
         )
@@ -86,8 +86,8 @@ fn publish(ledger: &mut ForecastLedger, id: ObjectId, value: f64) {
 
 fn gaussian() -> ForecastPayload {
     ForecastPayload::Gaussian {
-        mean: 10.0,
-        std_dev: 2.0,
+        mean: Qty::new(10.0),
+        std_dev: Qty::new(2.0),
     }
 }
 
@@ -104,7 +104,10 @@ fn gaussian_log_losses_match_density_answers_and_keep_negative_scores() {
     let (mut ledger, ids, cohort) = build_ledger(
         cases
             .iter()
-            .map(|&(mean, std_dev, _, _)| ForecastPayload::Gaussian { mean, std_dev })
+            .map(|&(mean, std_dev, _, _)| ForecastPayload::Gaussian {
+                mean: Qty::new(mean),
+                std_dev: Qty::new(std_dev),
+            })
             .collect(),
     );
     for (id, (_, _, outcome, _)) in ids.iter().zip(cases) {
@@ -127,13 +130,17 @@ fn gaussian_log_losses_match_density_answers_and_keep_negative_scores() {
             .find(|m| m.member.forecast_id == *id)
             .unwrap();
         let loss = member.loss.unwrap();
-        assert!((loss - expected).abs() < 1e-12, "{loss} versus {expected}");
+        assert!(
+            (loss.value() - expected).abs() < 1e-12,
+            "{} versus {expected}",
+            loss.value()
+        );
         assert_eq!(member.completion.unwrap().lower, loss);
         assert_eq!(member.completion.unwrap().upper, Some(loss));
         assert_eq!(member.status(), "resolved");
     }
     let mean = cases.iter().map(|c| c.3).sum::<f64>() / cases.len() as f64;
-    assert!((report.observed_mean.unwrap() - mean).abs() < 1e-12);
+    assert!((report.observed_mean.unwrap().value() - mean).abs() < 1e-12);
     assert_eq!(
         report.whole_supported.unwrap().lower,
         report.observed_mean.unwrap()
@@ -159,23 +166,23 @@ fn gaussian_log_completion_uses_frozen_domain_and_retains_unsupported_and_missin
     let (mut ledger, ids, cohort) = build_ledger_with_policy(
         vec![
             ForecastPayload::Gaussian {
-                mean: 0.0,
-                std_dev: 1.0,
+                mean: Qty::new(0.0),
+                std_dev: Qty::new(1.0),
             },
             ForecastPayload::Gaussian {
-                mean: 0.0,
-                std_dev: 1.0,
+                mean: Qty::new(0.0),
+                std_dev: Qty::new(1.0),
             },
             ForecastPayload::Gaussian {
-                mean: 5.0,
-                std_dev: 1.0,
+                mean: Qty::new(5.0),
+                std_dev: Qty::new(1.0),
             },
             ForecastPayload::Empirical {
-                samples: vec![0.0, 1.0],
+                samples: vec![Qty::new(0.0), Qty::new(1.0)],
             },
         ],
         AssessmentPolicy {
-            outcome_bounds: Some((-1.0, 2.0)),
+            outcome_bounds: Some((Qty::new(-1.0), Qty::new(2.0))),
             ..AssessmentPolicy::default()
         },
     );
@@ -215,8 +222,8 @@ fn gaussian_log_completion_uses_frozen_domain_and_retains_unsupported_and_missin
     );
     let c = 0.918_938_533_204_672_7;
     let bounds = pending.completion.unwrap();
-    assert!((bounds.lower - c).abs() < 1e-14);
-    assert!((bounds.upper.unwrap() - c - 2.0).abs() < 1e-14);
+    assert!((bounds.lower.value() - c).abs() < 1e-14);
+    assert!((bounds.upper.unwrap().value() - c - 2.0).abs() < 1e-14);
     let outside = report
         .members
         .iter()
@@ -224,11 +231,11 @@ fn gaussian_log_completion_uses_frozen_domain_and_retains_unsupported_and_missin
         .unwrap()
         .completion
         .unwrap();
-    assert!((outside.lower - c - 4.5).abs() < 1e-14);
-    assert!((outside.upper.unwrap() - c - 18.0).abs() < 1e-14);
+    assert!((outside.lower.value() - c - 4.5).abs() < 1e-14);
+    assert!((outside.upper.unwrap().value() - c - 18.0).abs() < 1e-14);
     let whole = report.whole_supported.unwrap();
-    assert!((whole.lower - c - 1.5).abs() < 1e-14);
-    assert!((whole.upper.unwrap() - c - 20.0 / 3.0).abs() < 1e-14);
+    assert!((whole.lower.value() - c - 1.5).abs() < 1e-14);
+    assert!((whole.upper.unwrap().value() - c - 20.0 / 3.0).abs() < 1e-14);
     assert_eq!(
         report
             .members
@@ -239,15 +246,15 @@ fn gaussian_log_completion_uses_frozen_domain_and_retains_unsupported_and_missin
         "unsupported_distribution"
     );
     let (mut unbounded, _, cohort) = build_ledger(vec![ForecastPayload::Gaussian {
-        mean: 0.0,
-        std_dev: 0.1,
+        mean: Qty::new(0.0),
+        std_dev: Qty::new(0.1),
     }]);
     let parent = unbounded
         .assess(cohort, 101, OutcomeSelector::FirstPublished)
         .unwrap()
         .digest;
     let report = unbounded.gaussian_log_diagnostics(parent).unwrap();
-    assert!(report.whole_supported.unwrap().lower < 0.0);
+    assert!(report.whole_supported.unwrap().lower.value() < 0.0);
     assert_eq!(report.whole_supported.unwrap().upper, None);
     assert_eq!(report.observed_mean, None);
     assert!(
@@ -263,13 +270,13 @@ fn gaussian_log_arithmetic_failure_keeps_members_and_does_not_become_an_unbounde
         let (mut ledger, ids, cohort) = build_ledger_with_policy(
             vec![
                 ForecastPayload::Gaussian {
-                    mean: 0.0,
-                    std_dev: 1.0
+                    mean: Qty::new(0.0),
+                    std_dev: Qty::new(1.0)
                 };
                 2
             ],
             AssessmentPolicy {
-                outcome_bounds: (!resolved).then_some((0.0, 1e155)),
+                outcome_bounds: (!resolved).then_some((Qty::new(0.0), Qty::new(1e155))),
                 ..AssessmentPolicy::default()
             },
         );
@@ -317,7 +324,7 @@ fn gaussian_log_projection_preserves_saved_selections_replay_and_existing_diagno
             102,
             102,
             OutcomeKind::Restated {
-                value: 20.0,
+                value: Qty::new(20.0),
                 citation: citation("revision"),
                 supersedes: 1,
             },
@@ -329,7 +336,7 @@ fn gaussian_log_projection_preserves_saved_selections_replay_and_existing_diagno
             102,
             102,
             OutcomeKind::Published {
-                value: 12.0,
+                value: Qty::new(12.0),
                 citation: citation("original"),
             },
         )
@@ -376,14 +383,14 @@ fn gaussian_log_projection_preserves_saved_selections_replay_and_existing_diagno
             .outcome
     );
     let mut changed = report.clone();
-    changed.members[0].loss = Some(0.0);
+    changed.members[0].loss = Some(Qty::new(0.0));
     assert_ne!(blake3_hash(&changed.canonical_bytes()), report.digest);
 }
 
 #[test]
 fn gaussian_log_report_marks_an_entirely_unsupported_population_without_an_invented_mean() {
     let (mut ledger, ids, cohort) = build_ledger(vec![ForecastPayload::Empirical {
-        samples: vec![0.0, 1.0],
+        samples: vec![Qty::new(0.0), Qty::new(1.0)],
     }]);
     publish(&mut ledger, ids[0], 0.0);
     let parent = ledger
@@ -419,7 +426,7 @@ fn member(report: &AssessmentDiagnostics, id: ObjectId) -> &DiagnosticMember {
 
 fn weighted(samples: Vec<f64>, numerators: &[i128], denominator: i128) -> ForecastPayload {
     ForecastPayload::WeightedEmpirical {
-        samples,
+        samples: samples.into_iter().map(Qty::new).collect(),
         weights: numerators
             .iter()
             .map(|n| ExactQty::new(*n, denominator).unwrap())
@@ -432,7 +439,7 @@ fn weighted_ranks_keep_exact_ties_missing_members_and_separate_populations() {
     let mut payloads = vec![weighted(vec![-2.0, 0.0, 0.0, 4.0], &[1, 2, 5, 2], 10); 8];
     payloads.extend([
         ForecastPayload::Empirical {
-            samples: vec![0.0, 4.0],
+            samples: vec![Qty::new(0.0), Qty::new(4.0)],
         },
         gaussian(),
     ]);
@@ -512,7 +519,7 @@ fn weighted_ranks_keep_exact_ties_missing_members_and_separate_populations() {
             102,
             102,
             OutcomeKind::Restated {
-                value: 4.0,
+                value: Qty::new(4.0),
                 citation: citation("restated"),
                 supersedes: 1,
             },
@@ -578,7 +585,7 @@ fn weighted_permutations_preserve_ranks_and_sub_float_probability_changes_move_b
 #[test]
 fn uniform_empirical_diagnostics_keep_the_prior_v2_wire_layout() {
     let (mut ledger, ids, cohort) = build_ledger(vec![ForecastPayload::Empirical {
-        samples: vec![0.0, 4.0],
+        samples: vec![Qty::new(0.0), Qty::new(4.0)],
     }]);
     let parent = ledger
         .assess(cohort, 3, OutcomeSelector::FirstPublished)
@@ -622,7 +629,9 @@ fn non_empirical_diagnostics_match_the_prior_v1_wire_layout() {
     for (payload, probability) in [
         (gaussian(), None),
         (
-            ForecastPayload::Bernoulli { probability: 0.25 },
+            ForecastPayload::Bernoulli {
+                probability: Qty::new(0.25),
+            },
             Some(0.25_f64),
         ),
     ] {
@@ -701,7 +710,7 @@ fn non_empirical_diagnostics_match_the_prior_v1_wire_layout() {
 #[test]
 fn empirical_ties_and_missing_members_have_exact_rank_counts_and_completion_bounds() {
     let payload = ForecastPayload::Empirical {
-        samples: vec![-2.0, 0.0, 0.0, 4.0],
+        samples: vec![Qty::new(-2.0), Qty::new(0.0), Qty::new(0.0), Qty::new(4.0)],
     };
     let (mut ledger, ids, cohort) = build_ledger(vec![payload; 8]);
     for (id, outcome) in ids.iter().zip([-3.0, -2.0, -1.0, 0.0, 4.0, 5.0]) {
@@ -803,8 +812,8 @@ fn empirical_ties_and_missing_members_have_exact_rank_counts_and_completion_boun
 #[test]
 fn degenerate_empirical_forecasts_and_gaussian_tail_projections_remain_explicit() {
     for samples in [
-        vec![7.0],
-        vec![7.0; fmine_calib::scoring::MAX_EMPIRICAL_SAMPLES],
+        vec![Qty::new(7.0)],
+        vec![Qty::new(7.0); fmine_calib::scoring::MAX_EMPIRICAL_SAMPLES],
     ] {
         let n_samples = samples.len();
         let (mut ledger, ids, cohort) = build_ledger(vec![ForecastPayload::Empirical { samples }]);
@@ -841,7 +850,9 @@ fn degenerate_empirical_forecasts_and_gaussian_tail_projections_remain_explicit(
 #[test]
 fn empirical_sample_permutations_preserve_ranks_but_keep_distinct_frozen_identities() {
     let reports = [vec![-2.0, 0.0, 0.0, 4.0], vec![0.0, 4.0, -2.0, 0.0]].map(|samples| {
-        let (mut ledger, ids, cohort) = build_ledger(vec![ForecastPayload::Empirical { samples }]);
+        let (mut ledger, ids, cohort) = build_ledger(vec![ForecastPayload::Empirical {
+            samples: samples.into_iter().map(Qty::new).collect(),
+        }]);
         publish(&mut ledger, ids[0], 0.0);
         diagnostics(&mut ledger, cohort, 101, OutcomeSelector::FirstPublished)
     });
@@ -858,7 +869,7 @@ fn empirical_sample_permutations_preserve_ranks_but_keep_distinct_frozen_identit
 #[test]
 fn empirical_restatements_preserve_saved_counts_sources_and_parent_bytes() {
     let payload = ForecastPayload::Empirical {
-        samples: vec![-2.0, 0.0, 0.0, 4.0],
+        samples: vec![Qty::new(-2.0), Qty::new(0.0), Qty::new(0.0), Qty::new(4.0)],
     };
     let (mut ledger, ids, cohort) = build_ledger(vec![payload; 2]);
     publish(&mut ledger, ids[0], 0.0);
@@ -874,7 +885,7 @@ fn empirical_restatements_preserve_saved_counts_sources_and_parent_bytes() {
             102,
             102,
             OutcomeKind::Restated {
-                value: 4.0,
+                value: Qty::new(4.0),
                 citation: citation("revision"),
                 supersedes: 1,
             },
@@ -886,7 +897,7 @@ fn empirical_restatements_preserve_saved_counts_sources_and_parent_bytes() {
             102,
             102,
             OutcomeKind::Published {
-                value: 1.0,
+                value: Qty::new(1.0),
                 citation: citation("original"),
             },
         )
@@ -944,8 +955,14 @@ fn gaussian_pit_matches_known_normal_values_and_retains_missing_members() {
         pit.bins.map(|bin| bin.count),
         [0, 1, 0, 0, 0, 1, 0, 0, 1, 0]
     );
-    assert_eq!(pit.bins[5].whole_population_fraction, (0.25, 0.5));
-    assert_eq!(pit.bins[0].whole_population_fraction, (0.0, 0.25));
+    assert_eq!(
+        pit.bins[5].whole_population_fraction,
+        (Qty::new(0.25), Qty::new(0.5))
+    );
+    assert_eq!(
+        pit.bins[0].whole_population_fraction,
+        (Qty::new(0.0), Qty::new(0.25))
+    );
     for (id, expected) in ids
         .iter()
         .zip([0.158_655_253_931_457_07, 0.5, 0.841_344_746_068_542_9])
@@ -954,7 +971,7 @@ fn gaussian_pit_matches_known_normal_values_and_retains_missing_members() {
         let DiagnosticValue::GaussianPit(Some(actual)) = item.value else {
             panic!("resolved Gaussian");
         };
-        assert!((actual - expected).abs() < 7.5e-8);
+        assert!((actual.value() - expected).abs() < 7.5e-8);
     }
     let pending = member(&report, ids[3]);
     assert_eq!(pending.value, DiagnosticValue::GaussianPit(None));
@@ -974,7 +991,9 @@ fn gaussian_pit_matches_known_normal_values_and_retains_missing_members() {
 fn reliability_keeps_resolved_and_full_populations_distinct_and_empty_bins_absent() {
     let (mut ledger, ids, cohort) = build_ledger(
         [0.1, 0.15, 0.19, 0.0, 1.0]
-            .map(|probability| ForecastPayload::Bernoulli { probability })
+            .map(|probability| ForecastPayload::Bernoulli {
+                probability: Qty::new(probability),
+            })
             .to_vec(),
     );
     for (index, value) in [(0, 1.0), (1, 0.0), (3, 0.0), (4, 1.0)] {
@@ -988,12 +1007,21 @@ fn reliability_keeps_resolved_and_full_populations_distinct_and_empty_bins_absen
     );
     let bin = diagram.bins[1];
     assert_eq!((bin.n_members, bin.n_resolved, bin.n_events), (3, 2, 1));
-    assert!((bin.mean_probability.unwrap() - 0.44 / 3.0).abs() < 1e-15);
-    assert_eq!(bin.mean_resolved_probability, Some(0.125));
-    assert_eq!(bin.observed_frequency, Some(0.5));
-    assert_eq!(bin.whole_bin_frequency, Some((1.0 / 3.0, 2.0 / 3.0)));
-    assert_eq!(diagram.bins[0].whole_bin_frequency, Some((0.0, 0.0)));
-    assert_eq!(diagram.bins[9].whole_bin_frequency, Some((1.0, 1.0)));
+    assert!((bin.mean_probability.unwrap().value() - 0.44 / 3.0).abs() < 1e-15);
+    assert_eq!(bin.mean_resolved_probability, Some(Qty::new(0.125)));
+    assert_eq!(bin.observed_frequency, Some(Qty::new(0.5)));
+    assert_eq!(
+        bin.whole_bin_frequency,
+        Some((Qty::new(1.0 / 3.0), Qty::new(2.0 / 3.0)))
+    );
+    assert_eq!(
+        diagram.bins[0].whole_bin_frequency,
+        Some((Qty::new(0.0), Qty::new(0.0)))
+    );
+    assert_eq!(
+        diagram.bins[9].whole_bin_frequency,
+        Some((Qty::new(1.0), Qty::new(1.0)))
+    );
     let empty = diagram.bins[2];
     assert_eq!(
         (
@@ -1018,7 +1046,7 @@ fn newer_outcomes_and_restatements_cannot_rewrite_saved_diagnostics() {
             102,
             102,
             OutcomeKind::Restated {
-                value: 8.0,
+                value: Qty::new(8.0),
                 citation: citation("revision"),
                 supersedes: 1,
             },
@@ -1030,7 +1058,7 @@ fn newer_outcomes_and_restatements_cannot_rewrite_saved_diagnostics() {
             102,
             102,
             OutcomeKind::Published {
-                value: 12.0,
+                value: Qty::new(12.0),
                 citation: citation("original"),
             },
         )
@@ -1051,7 +1079,7 @@ fn mixed_continuous_payloads_keep_empirical_ranks_separate_and_sparse_quantiles_
     let (mut ledger, ids, cohort) = build_ledger(vec![
         gaussian(),
         ForecastPayload::Empirical {
-            samples: vec![8.0, 10.0, 12.0],
+            samples: vec![Qty::new(8.0), Qty::new(10.0), Qty::new(12.0)],
         },
     ]);
     publish(&mut ledger, ids[0], 10.0);
@@ -1073,8 +1101,8 @@ fn mixed_continuous_payloads_keep_empirical_ranks_separate_and_sparse_quantiles_
     assert_eq!(report.empirical_rank.as_ref().unwrap().n_members, 1);
     assert!(report.bernoulli_reliability.is_none());
     let (mut ledger, _, cohort) = build_ledger(vec![ForecastPayload::Quantiles {
-        levels: vec![0.1, 0.9],
-        values: vec![0.0, 1.0],
+        levels: vec![Qty::new(0.1), Qty::new(0.9)],
+        values: vec![Qty::new(0.0), Qty::new(1.0)],
     }]);
     let report = diagnostics(&mut ledger, cohort, 3, OutcomeSelector::FirstPublished);
     assert!(report.gaussian_pit.is_none());
@@ -1108,8 +1136,8 @@ fn multilevel_coverage_uses_known_gaussian_quantiles_and_keeps_the_frozen_denomi
     .enumerate()
     {
         let (lo, hi) = report.members[0].intervals[i].bounds.unwrap();
-        assert!((lo - (10.0 - 2.0 * z)).abs() < 1e-7);
-        assert!((hi - (10.0 + 2.0 * z)).abs() < 1e-7);
+        assert!((lo.value() - (10.0 - 2.0 * z)).abs() < 1e-7);
+        assert!((hi.value() - (10.0 + 2.0 * z)).abs() < 1e-7);
         let s = report.levels[i];
         assert_eq!(
             (
@@ -1141,7 +1169,7 @@ fn multilevel_coverage_uses_known_gaussian_quantiles_and_keeps_the_frozen_denomi
             102,
             102,
             OutcomeKind::Restated {
-                value: 20.0,
+                value: Qty::new(20.0),
                 citation: citation("restated"),
                 supersedes: 1,
             },
@@ -1165,7 +1193,7 @@ fn multilevel_coverage_uses_known_gaussian_quantiles_and_keeps_the_frozen_denomi
 fn empirical_coverage_retains_ties_exact_boundaries_and_unresolved_members() {
     let (mut ledger, ids, cohort) = build_ledger(vec![
         ForecastPayload::Empirical {
-            samples: vec![-2.0, 0.0, 0.0, 4.0]
+            samples: vec![Qty::new(-2.0), Qty::new(0.0), Qty::new(0.0), Qty::new(4.0)]
         };
         4
     ]);
@@ -1180,7 +1208,11 @@ fn empirical_coverage_retains_ties_exact_boundaries_and_unresolved_members() {
     for member in &report.members {
         assert_eq!(
             member.intervals.map(|v| v.bounds),
-            [Some((-2.0, 0.0)), Some((-2.0, 4.0)), Some((-2.0, 4.0))]
+            [
+                Some((Qty::new(-2.0), Qty::new(0.0))),
+                Some((Qty::new(-2.0), Qty::new(4.0))),
+                Some((Qty::new(-2.0), Qty::new(4.0)))
+            ]
         );
     }
     assert_eq!(
@@ -1202,17 +1234,17 @@ fn coverage_levels_require_exact_declarations_and_do_not_invent_sparse_quantiles
     let cases = [
         (
             ForecastPayload::Interval {
-                lo: -1.0,
-                hi: 1.0,
-                nominal: Some(0.95),
+                lo: Qty::new(-1.0),
+                hi: Qty::new(1.0),
+                nominal: Some(Qty::new(0.95)),
             },
             0.05,
             [MissingLevel, MissingLevel, Inside],
         ),
         (
             ForecastPayload::Interval {
-                lo: -1.0,
-                hi: 1.0,
+                lo: Qty::new(-1.0),
+                hi: Qty::new(1.0),
                 nominal: None,
             },
             0.2,
@@ -1220,46 +1252,65 @@ fn coverage_levels_require_exact_declarations_and_do_not_invent_sparse_quantiles
         ),
         (
             ForecastPayload::Interval {
-                lo: -1.0,
-                hi: 1.0,
-                nominal: Some(f64::from_bits(0.8_f64.to_bits() + 1)),
+                lo: Qty::new(-1.0),
+                hi: Qty::new(1.0),
+                nominal: Some(Qty::new(f64::from_bits(0.8_f64.to_bits() + 1))),
             },
             0.2,
             [MissingLevel; 3],
         ),
         (
             ForecastPayload::Quantiles {
-                levels: vec![0.1, 0.9],
-                values: vec![-1.0, 1.0],
+                levels: vec![Qty::new(0.1), Qty::new(0.9)],
+                values: vec![Qty::new(-1.0), Qty::new(1.0)],
             },
             0.2,
             [MissingLevel, Inside, MissingLevel],
         ),
         (
             ForecastPayload::Quantiles {
-                levels: vec![f64::from_bits(0.1_f64.to_bits() + 1), 0.9],
-                values: vec![-1.0, 1.0],
+                levels: vec![
+                    Qty::new(f64::from_bits(0.1_f64.to_bits() + 1)),
+                    Qty::new(0.9),
+                ],
+                values: vec![Qty::new(-1.0), Qty::new(1.0)],
             },
             0.2,
             [MissingLevel; 3],
         ),
         (
             ForecastPayload::Quantiles {
-                levels: vec![0.025, 0.1, 0.25, 0.75, 0.9, 0.975],
-                values: vec![-3.0, -2.0, -1.0, 1.0, 2.0, 3.0],
+                levels: vec![
+                    Qty::new(0.025),
+                    Qty::new(0.1),
+                    Qty::new(0.25),
+                    Qty::new(0.75),
+                    Qty::new(0.9),
+                    Qty::new(0.975),
+                ],
+                values: vec![
+                    Qty::new(-3.0),
+                    Qty::new(-2.0),
+                    Qty::new(-1.0),
+                    Qty::new(1.0),
+                    Qty::new(2.0),
+                    Qty::new(3.0),
+                ],
             },
             0.2,
             [Inside; 3],
         ),
         (
-            ForecastPayload::Bernoulli { probability: 0.5 },
+            ForecastPayload::Bernoulli {
+                probability: Qty::new(0.5),
+            },
             0.2,
             [EventDistribution; 3],
         ),
         (
             ForecastPayload::Gaussian {
-                mean: 0.0,
-                std_dev: 6e307,
+                mean: Qty::new(0.0),
+                std_dev: Qty::new(6e307),
             },
             0.2,
             [Inside, Inside, UnrepresentableInterval],

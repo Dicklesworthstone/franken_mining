@@ -530,6 +530,7 @@ const fn gcd(mut a: u32, mut b: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Qty;
     use crate::ledger::{AssessmentPolicy, ForecastLedger};
     use fmine_core::codec::crc32c;
 
@@ -557,8 +558,8 @@ mod tests {
                         1,
                         deadline,
                         ForecastPayload::Interval {
-                            lo: 100.0,
-                            hi: 120.0,
+                            lo: Qty::new(100.0),
+                            hi: Qty::new(120.0),
                             nominal: None,
                         },
                     )
@@ -752,7 +753,7 @@ mod tests {
                         revision + 100,
                         revision + 100,
                         OutcomeKind::Published {
-                            value: 110.0,
+                            value: Qty::new(110.0),
                             citation: citation("1971Q1"),
                         },
                     )
@@ -768,7 +769,7 @@ mod tests {
                         end + 1,
                         end + 1,
                         OutcomeKind::Published {
-                            value: 110.0,
+                            value: Qty::new(110.0),
                             citation: citation("1970Q4"),
                         },
                     )
@@ -787,7 +788,7 @@ mod tests {
                         revision + 100,
                         revision + 100,
                         OutcomeKind::Restated {
-                            value: 115.0,
+                            value: Qty::new(115.0),
                             citation: citation(forbidden),
                             supersedes: 1,
                         },
@@ -805,7 +806,7 @@ mod tests {
                         end + 2,
                         end + 2,
                         OutcomeKind::Published {
-                            value: 110.0,
+                            value: Qty::new(110.0),
                             citation: citation("1970Q4"),
                         },
                     )
@@ -820,7 +821,7 @@ mod tests {
                             revision,
                             revision,
                             OutcomeKind::Restated {
-                                value: 115.0,
+                                value: Qty::new(115.0),
                                 citation: citation("1971Q2"),
                                 supersedes: 1,
                             },
@@ -836,7 +837,7 @@ mod tests {
                             revision + 100,
                             revision + 100,
                             OutcomeKind::Restated {
-                                value: 112.0,
+                                value: Qty::new(112.0),
                                 citation: citation("1971Q1"),
                                 supersedes: 2,
                             },
@@ -855,7 +856,7 @@ mod tests {
                             revision + 1,
                             revision + 1,
                             OutcomeKind::Restated {
-                                value: 110.0,
+                                value: Qty::new(110.0),
                                 citation: citation("1971Q2"),
                                 supersedes: 1,
                             },
@@ -878,7 +879,7 @@ mod tests {
                     .find(|member| member.forecast_id == ids[0])
                     .unwrap();
                 match &member.outcome {
-                    MemberOutcome::Resolved { value, .. } => assert_eq!(*value, expected),
+                    MemberOutcome::Resolved { value, .. } => assert_eq!(value.value(), expected),
                     other => panic!("expected retained publication, got {other:?}"),
                 }
             }
@@ -1363,7 +1364,7 @@ mod tests {
                     end + 1,
                     end + 1,
                     OutcomeKind::Published {
-                        value: 110.0,
+                        value: Qty::new(110.0),
                         citation: OutcomeCitation {
                             source: "barrick".into(),
                             vintage: "1970Q4".into(),
@@ -1408,8 +1409,8 @@ mod tests {
                 end + 1,
                 end + 4,
                 ForecastPayload::Interval {
-                    lo: 100.0,
-                    hi: 120.0,
+                    lo: Qty::new(100.0),
+                    hi: Qty::new(120.0),
                     nominal: None,
                 },
             )
@@ -1470,7 +1471,9 @@ mod tests {
                 "event",
                 1,
                 100,
-                ForecastPayload::Bernoulli { probability: 0.5 },
+                ForecastPayload::Bernoulli {
+                    probability: Qty::new(0.5),
+                },
             )
             .unwrap();
         assert_eq!(

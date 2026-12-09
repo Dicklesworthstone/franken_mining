@@ -1068,7 +1068,7 @@ fn summary_json(s: &TrackRecordSummary) -> String {
         SummaryScope::Annual { year } => year.to_string(),
         SummaryScope::SiteHistory { .. } => "null".into(),
     };
-    let cp = v.binomial_90.map_or_else(|| "null".into(),|(lo,hi)| format!("{{\"lo\":{lo},\"hi\":{hi},\"assumption\":\"independent Bernoulli outcomes; not established for sites sharing year shocks\"}}"));
+    let cp = v.binomial_90.map_or_else(|| "null".into(),|(lo,hi)| format!("{{\"lo\":{},\"hi\":{},\"assumption\":\"independent Bernoulli outcomes; not established for sites sharing year shocks\"}}", lo.value(), hi.value()));
     let certified = v.binomial_90_exact.map_or_else(|| "null".into(), interval);
     let fields = format!(
         "{},\"binomial_90_exact\":{certified}",

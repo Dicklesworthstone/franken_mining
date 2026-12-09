@@ -12,13 +12,14 @@ use fmine_evidence::Refusal;
 
 use super::super::{ForecastLedger, ForecastPayload, MemberAssessment, OutcomeSelector};
 use super::{PairStatus, PairedInputs, SelectedPair, absent, domain, paired_inputs};
+use crate::{ForecastValue, Probability, Qty, ScoreValue};
 
 pub const METHOD: &str = "Paired Gaussian full-distribution CRPS, left minus right, at identical frozen public targets, ownership, vintage permissions, alpha, assessment cut and outcome selector. Negative differences favor the left forecast. Identical selected values and complete citations are required for observed pairs; the union retains unresolved, unmatched and source-mismatched subjects. Missing-outcome extrema use both infinite-tail limits and the unique normal-CDF crossing (or monotonicity at equal scales), without a declared outcome domain. Gaussian values and extrema are floating-point approximations, not exact rational results or certified numerical enclosures. They are arithmetic completion diagnostics, not confidence intervals, sequential significance, calibration or predictive skill. Registration times and information sets may differ.";
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GaussianParameters {
-    pub mean: f64,
-    pub std_dev: f64,
+    pub mean: Qty<ForecastValue>,
+    pub std_dev: Qty<ForecastValue>,
 }
 
 impl GaussianParameters {
@@ -43,8 +44,8 @@ pub struct GaussianPairedMember {
     pub left_parameters: Option<GaussianParameters>,
     pub right_parameters: Option<GaussianParameters>,
     pub status: PairStatus,
-    pub difference: Option<f64>,
-    pub completion: Option<(f64, f64)>,
+    pub difference: Option<Qty<ScoreValue>>,
+    pub completion: Option<(Qty<ScoreValue>, Qty<ScoreValue>)>,
     /// A required finite result was not representable. The member remains in every population count.
     pub arithmetic_indeterminate: bool,
 }
@@ -60,7 +61,7 @@ pub struct GaussianPairedAssessment {
     pub unit: String,
     pub ownership: String,
     pub period: String,
-    pub alpha: f64,
+    pub alpha: Qty<Probability>,
     pub as_of_ns: i64,
     pub selector: OutcomeSelector,
     pub members: Vec<GaussianPairedMember>,
@@ -68,8 +69,8 @@ pub struct GaussianPairedAssessment {
     pub n_unresolved: usize,
     pub n_unmatched: usize,
     pub n_arithmetic_indeterminate: usize,
-    pub observed_mean_difference: Option<f64>,
-    pub whole_population: Option<(f64, f64)>,
+    pub observed_mean_difference: Option<Qty<ScoreValue>>,
+    pub whole_population: Option<(Qty<ScoreValue>, Qty<ScoreValue>)>,
     pub digest: Digest32,
 }
 
@@ -142,16 +143,18 @@ fn difference(left: GaussianParameters, right: GaussianParameters, outcome: f64)
     if left == right {
         return Some(0.0);
     }
-    let absolute = absolute_error_difference(left.mean, right.mean, outcome)?;
-    let spread = left.std_dev - right.std_dev;
-    let tails = tail_correction(left.std_dev, residual(left.mean, left.std_dev, outcome))
-        - tail_correction(right.std_dev, residual(right.mean, right.std_dev, outcome));
+    let (lm, ls) = (left.mean.value(), left.std_dev.value());
+    let (rm, rs) = (right.mean.value(), right.std_dev.value());
+    let absolute = absolute_error_difference(lm, rm, outcome)?;
+    let spread = ls - rs;
+    let tails = tail_correction(ls, residual(lm, ls, outcome))
+        - tail_correction(rs, residual(rm, rs, outcome));
     finite((-spread).mul_add(inv_sqrt_pi(), absolute) + tails)
 }
 
 fn extrema(left: GaussianParameters, right: GaussianParameters) -> Option<(f64, f64)> {
-    let means = finite(left.mean - right.mean)?;
-    let scales = left.std_dev - right.std_dev;
+    let means = finite(left.mean.value() - right.mean.value())?;
+    let scales = left.std_dev.value() - right.std_dev.value();
     let low_tail = finite((-scales).mul_add(inv_sqrt_pi(), means))?;
     let high_tail = finite((-scales).mul_add(inv_sqrt_pi(), -means))?;
     let (mut lo, mut hi) = (low_tail.min(high_tail), low_tail.max(high_tail));
@@ -225,7 +228,10 @@ pub(super) fn score_member(
     let lp = parameters(left)?;
     let rp = parameters(right)?;
     let eligible = matches!(status, PairStatus::Paired | PairStatus::Unresolved);
-    let completion = eligible.then(|| scores(lp?, rp?, value)).flatten();
+    let completion = eligible
+        .then(|| scores(lp?, rp?, value))
+        .flatten()
+        .map(|(lo, hi)| (Qty::new(lo), Qty::new(hi)));
     Ok(GaussianPairedMember {
         subject,
         left: left.cloned(),
@@ -272,10 +278,14 @@ impl ForecastLedger {
             members
                 .iter()
                 .filter(|m| m.status == PairStatus::Paired)
-                .map(|m| m.difference),
-        );
-        let whole_population = mean(members.iter().map(|m| m.completion.map(|b| b.0)))
-            .zip(mean(members.iter().map(|m| m.completion.map(|b| b.1))));
+                .map(|m| m.difference.map(Qty::value)),
+        )
+        .map(Qty::new);
+        let whole_population = mean(members.iter().map(|m| m.completion.map(|b| b.0.value())))
+            .zip(mean(
+                members.iter().map(|m| m.completion.map(|b| b.1.value())),
+            ))
+            .map(|(lo, hi)| (Qty::new(lo), Qty::new(hi)));
         let mut report = GaussianPairedAssessment {
             left_assessment: left.digest,
             right_assessment: right.digest,
@@ -308,10 +318,10 @@ impl ForecastLedger {
 
 impl GaussianPairedAssessment {
     fn canonical_bytes(&self) -> Vec<u8> {
-        fn number(enc: &mut Encoder, value: Option<f64>) {
+        fn number(enc: &mut Encoder, value: Option<Qty<ScoreValue>>) {
             enc.put_u8(u8::from(value.is_some()));
             if let Some(value) = value {
-                enc.put_u64(value.to_bits());
+                enc.put_u64(value.value().to_bits());
             }
         }
         let mut enc = Encoder::new_frame(*b"GCRP", 1);

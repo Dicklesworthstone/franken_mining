@@ -15,6 +15,7 @@ use super::{
     MissingReason, OutcomeSelector, ScoreSummary, absent, domain, floats, optional_float,
     score_refusal, summarize,
 };
+use crate::{Probability, Qty, ZScore};
 
 /// Declared labels, frozen with the predictive distribution. Use role/model identifiers for authors;
 /// this public-lane record is not a place for personal names. Labels do not authenticate their own truth.
@@ -88,7 +89,7 @@ pub struct DescriptiveSummary {
     pub interval_score: Option<ScoreSummary>,
     pub brier: Option<ScoreSummary>,
     pub event_log: Option<EventLogScoreSummary>,
-    pub mean_standardized_bias: Option<f64>,
+    pub mean_standardized_bias: Option<Qty<ZScore>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -106,7 +107,7 @@ pub struct SegmentedAssessment {
     pub cohort: Digest32,
     pub as_of_ns: i64,
     pub selector: OutcomeSelector,
-    pub alpha: f64,
+    pub alpha: Qty<Probability>,
     pub n_members: usize,
     pub groups: Vec<SegmentAssessment>,
     pub unclassified_members: Vec<ObjectId>,
@@ -244,7 +245,7 @@ impl SegmentedAssessment {
             OutcomeSelector::FirstPublished => 0,
             OutcomeSelector::LatestAsOf => 1,
         });
-        floats(&mut enc, &[self.alpha]);
+        floats(&mut enc, &[self.alpha.value()]);
         enc.put_u64(self.n_members as u64);
         enc.put_u64(self.groups.len() as u64);
         for group in &self.groups {
@@ -277,8 +278,14 @@ impl DescriptiveSummary {
         enc.put_u8(u8::from(self.coverage.is_some()));
         if let Some(coverage) = self.coverage {
             enc.put_u64(coverage.inside as u64);
-            optional_float(enc, coverage.observed_fraction);
-            floats(enc, &[coverage.whole_cohort.0, coverage.whole_cohort.1]);
+            optional_float(enc, coverage.observed_fraction.map(Qty::value));
+            floats(
+                enc,
+                &[
+                    coverage.whole_cohort.0.value(),
+                    coverage.whole_cohort.1.value(),
+                ],
+            );
         }
         enc.put_u8(u8::from(self.gaussian_crps_bounds));
         for score in [self.crps, self.interval_score, self.brier] {
@@ -289,18 +296,18 @@ impl DescriptiveSummary {
         }
         enc.put_u8(u8::from(self.event_log.is_some()));
         if let Some(log) = self.event_log {
-            floats(enc, &[log.probability_floor]);
+            floats(enc, &[log.probability_floor.value()]);
             encode_score(enc, log.score);
         }
-        optional_float(enc, self.mean_standardized_bias);
+        optional_float(enc, self.mean_standardized_bias.map(Qty::value));
     }
 }
 
 fn encode_score(enc: &mut Encoder, score: ScoreSummary) {
     enc.put_u64(score.n_scored as u64);
-    optional_float(enc, score.observed_mean);
-    floats(enc, &[score.whole_cohort.lower]);
-    optional_float(enc, score.whole_cohort.upper);
+    optional_float(enc, score.observed_mean.map(Qty::value));
+    floats(enc, &[score.whole_cohort.lower.value()]);
+    optional_float(enc, score.whole_cohort.upper.map(Qty::value));
 }
 
 #[cfg(test)]
@@ -322,9 +329,9 @@ mod tests {
 
     fn interval() -> ForecastPayload {
         ForecastPayload::Interval {
-            lo: 0.0,
-            hi: 2.0,
-            nominal: Some(0.8),
+            lo: Qty::new(0.0),
+            hi: Qty::new(2.0),
+            nominal: Some(Qty::new(0.8)),
         }
     }
 
@@ -347,7 +354,7 @@ mod tests {
             resolution_rule: "fixed synthetic quarterly production".into(),
             eligible_sources: vec!["synthetic".into()],
             policy: AssessmentPolicy {
-                outcome_bounds: Some((0.0, 4.0)),
+                outcome_bounds: Some((Qty::new(0.0), Qty::new(4.0))),
                 ..AssessmentPolicy::default()
             },
         }
@@ -369,7 +376,7 @@ mod tests {
                 200,
                 200,
                 OutcomeKind::Published {
-                    value,
+                    value: Qty::new(value),
                     citation: citation("original"),
                 },
             )
@@ -501,10 +508,13 @@ mod tests {
         );
         let score = group.summary.interval_score.unwrap();
         // Independent arithmetic: width 2; miss by 1 with 2/alpha=10 gives 12. Pending loss is [2,22].
-        assert_eq!(score.observed_mean, Some(12.0));
-        assert_eq!(score.whole_cohort.lower, 7.0);
-        assert_eq!(score.whole_cohort.upper, Some(17.0));
-        assert_eq!(group.summary.coverage.unwrap().whole_cohort, (0.0, 0.5));
+        assert_eq!(score.observed_mean, Some(Qty::new(12.0)));
+        assert_eq!(score.whole_cohort.lower.value(), 7.0);
+        assert_eq!(score.whole_cohort.upper, Some(Qty::new(17.0)));
+        assert_eq!(
+            group.summary.coverage.unwrap().whole_cohort,
+            (Qty::new(0.0), Qty::new(0.5))
+        );
         assert_eq!(report.digest, blake3_hash(&report.canonical_bytes()));
         ledger
             .append_outcome(
@@ -512,7 +522,7 @@ mod tests {
                 202,
                 202,
                 OutcomeKind::Restated {
-                    value: 1.0,
+                    value: Qty::new(1.0),
                     citation: citation("restated"),
                     supersedes: 1,
                 },
@@ -530,7 +540,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             changed_group.summary.interval_score.unwrap().observed_mean,
-            Some(2.0)
+            Some(Qty::new(2.0))
         );
         assert_ne!(report.digest, changed.digest);
         assert_eq!(
@@ -646,7 +656,9 @@ mod tests {
                 "event-model",
                 1,
                 100,
-                ForecastPayload::Bernoulli { probability: 0.25 },
+                ForecastPayload::Bernoulli {
+                    probability: Qty::new(0.25),
+                },
                 labels.clone(),
             )
             .unwrap();
@@ -655,12 +667,14 @@ mod tests {
                 "event-model",
                 1,
                 101,
-                ForecastPayload::Bernoulli { probability: 0.75 },
+                ForecastPayload::Bernoulli {
+                    probability: Qty::new(0.75),
+                },
                 labels,
             )
             .unwrap();
         let mut cohort = spec(vec![a, b]);
-        cohort.policy.event_log_floor = Some(0.01);
+        cohort.policy.event_log_floor = Some(Qty::new(0.01));
         let cohort = ledger.freeze_cohort(cohort).unwrap();
         publish(&mut ledger, b, 1.0);
         let assessment = ledger
@@ -672,14 +686,14 @@ mod tests {
         assert!(summary.coverage.is_none());
         assert!(summary.interval_score.is_none());
         let brier = summary.brier.unwrap();
-        assert_eq!(brier.observed_mean, Some(0.0625));
-        assert_eq!(brier.whole_cohort.lower, 0.0625);
-        assert_eq!(brier.whole_cohort.upper, Some(0.3125));
+        assert_eq!(brier.observed_mean, Some(Qty::new(0.0625)));
+        assert_eq!(brier.whole_cohort.lower.value(), 0.0625);
+        assert_eq!(brier.whole_cohort.upper, Some(Qty::new(0.3125)));
         let event_log = summary.event_log.unwrap();
-        assert_eq!(event_log.probability_floor, 0.01);
-        assert!((event_log.score.observed_mean.unwrap() + 0.75_f64.ln()).abs() < 1e-14);
-        assert!((event_log.score.whole_cohort.lower + 0.75_f64.ln()).abs() < 1e-14);
+        assert_eq!(event_log.probability_floor.value(), 0.01);
+        assert!((event_log.score.observed_mean.unwrap().value() + 0.75_f64.ln()).abs() < 1e-14);
+        assert!((event_log.score.whole_cohort.lower.value() + 0.75_f64.ln()).abs() < 1e-14);
         let upper = -(0.75_f64.ln() + 0.25_f64.ln()) / 2.0;
-        assert!((event_log.score.whole_cohort.upper.unwrap() - upper).abs() < 1e-14);
+        assert!((event_log.score.whole_cohort.upper.unwrap().value() - upper).abs() < 1e-14);
     }
 }

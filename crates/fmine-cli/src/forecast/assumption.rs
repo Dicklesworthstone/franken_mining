@@ -6,7 +6,7 @@ use std::path::Path;
 
 use fmine_calib::ledger::binding::PublicPeriod;
 use fmine_calib::ledger::{ForecastMetadata, ForecastPayload};
-use fmine_calib::{OutcomeCitation, OutcomeKind};
+use fmine_calib::{OutcomeCitation, OutcomeKind, Qty};
 use fmine_claim::{AdditivityClass, Claim, Confidentiality, Representation, SpatialSupport};
 use fmine_core::anchor::SourceAnchor;
 use fmine_core::hash::sha256;
@@ -415,8 +415,8 @@ pub(super) fn apply_forecast(
         upper,
         admission.end,
         ForecastPayload::Interval {
-            lo,
-            hi,
+            lo: Qty::new(lo),
+            hi: Qty::new(hi),
             nominal: None,
         },
         metadata,
@@ -566,7 +566,7 @@ pub(super) fn apply_outcome(
         available,
         upper,
         OutcomeKind::Published {
-            value: lo,
+            value: Qty::new(lo),
             citation,
         },
     )?;

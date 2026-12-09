@@ -14,6 +14,7 @@ use super::super::{
     ForecastLedger, ForecastPayload, MemberAssessment, MemberOutcome, OutcomeSelector, absent,
     floats,
 };
+use crate::{ForecastValue, Probability, Qty};
 
 pub const METHOD: &str = "Supplemental twice-pinball loss: 2*p*(y-q) for y>=q, otherwise 2*(1-p)*(q-y). At p=0.5 this is absolute error; for exactly complementary levels p and 1-p, their summed losses divided by 2p give the interval score. The frozen assessment's interval score is unchanged. Every supplied level is scored separately, with no interpolation, CDF, CRPS approximation or pooled score across different levels. Exact rational arithmetic uses the frozen binary floating-point values, not reinterpreted decimal text. Capacity failures remain explicit and invalidate affected averages rather than dropping members. Completion bounds retain all members supplying that exact level, using only the prospectively frozen outcome domain; without a domain the upper bound is unbounded. Other levels and distributions remain visible. These are descriptive losses and arithmetic bounds, not confidence intervals, calibration verdicts or predictive-skill claims.";
 const ZERO: ExactQty = ExactQty::from_integer(0);
@@ -30,8 +31,8 @@ pub struct QuantileLossBounds {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct QuantileLoss {
     /// The exact frozen probability and quantile, retained even if arithmetic cannot represent the loss.
-    pub level: f64,
-    pub value: f64,
+    pub level: Qty<Probability>,
+    pub value: Qty<ForecastValue>,
     pub loss: Option<ExactQty>,
     /// None means exact arithmetic was unavailable. A resolved loss has identical lower and upper bounds.
     pub completion: Option<QuantileLossBounds>,
@@ -60,7 +61,7 @@ pub struct QuantileLossMember {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct QuantileLossLevel {
-    pub level: f64,
+    pub level: Qty<Probability>,
     pub n_supplied: usize,
     pub n_not_supplied: usize,
     pub n_resolved: usize,
@@ -99,7 +100,7 @@ pub struct QuantileDiagnostics {
     pub cohort: Digest32,
     pub as_of_ns: i64,
     pub selector: OutcomeSelector,
-    pub outcome_bounds: Option<(f64, f64)>,
+    pub outcome_bounds: Option<(Qty<ForecastValue>, Qty<ForecastValue>)>,
     pub members: Vec<QuantileLossMember>,
     pub levels: Vec<QuantileLossLevel>,
     pub digest: Digest32,
@@ -194,7 +195,7 @@ fn divide(sum: ExactQty, count: usize) -> Result<ExactQty, UnitsError> {
 }
 
 fn summarize(
-    level: f64,
+    level: Qty<Probability>,
     members: &[QuantileLossMember],
     entries: &[(bool, QuantileLoss)],
 ) -> QuantileLossLevel {
@@ -284,9 +285,10 @@ impl ForecastLedger {
                 .ok_or_else(|| absent("quantile member's frozen forecast is unavailable"))?
                 .payload;
             let outcome = match member.outcome {
-                MemberOutcome::Resolved { value, .. } => Some(value),
+                MemberOutcome::Resolved { value, .. } => Some(value.value()),
                 MemberOutcome::Unresolved { .. } => None,
             };
+            let raw_bounds = outcome_bounds.map(|(lo, hi)| (lo.value(), hi.value()));
             let (distribution, quantiles) = match payload {
                 ForecastPayload::Quantiles { levels, values } => (
                     "quantiles",
@@ -294,14 +296,15 @@ impl ForecastLedger {
                         .iter()
                         .zip(values)
                         .map(|(&level, &value)| {
-                            let loss = outcome.and_then(|y| loss(level, value, y).ok());
+                            let loss =
+                                outcome.and_then(|y| loss(level.value(), value.value(), y).ok());
                             let completion = if outcome.is_some() {
                                 loss.map(|score| QuantileLossBounds {
                                     lower: score,
                                     upper: Some(score),
                                 })
                             } else {
-                                missing_bounds(level, value, outcome_bounds).ok()
+                                missing_bounds(level.value(), value.value(), raw_bounds).ok()
                             };
                             let entry = QuantileLoss {
                                 level,
@@ -310,7 +313,7 @@ impl ForecastLedger {
                                 completion,
                             };
                             by_level
-                                .entry(level.to_bits())
+                                .entry(level.value().to_bits())
                                 .or_default()
                                 .push((outcome.is_some(), entry));
                             entry
@@ -332,7 +335,7 @@ impl ForecastLedger {
         // All levels are strictly positive finite values, so their bit order is their numeric order.
         let levels = by_level
             .into_iter()
-            .map(|(bits, entries)| summarize(f64::from_bits(bits), &members, &entries))
+            .map(|(bits, entries)| summarize(Qty::new(f64::from_bits(bits)), &members, &entries))
             .collect();
         let mut report = QuantileDiagnostics {
             assessment_digest: digest,
@@ -423,11 +426,11 @@ impl QuantileDiagnostics {
         enc.put_u8(u8::from(self.selector == OutcomeSelector::LatestAsOf));
         enc.put_u8(u8::from(self.outcome_bounds.is_some()));
         if let Some((lo, hi)) = self.outcome_bounds {
-            floats(&mut enc, &[lo, hi]);
+            floats(&mut enc, &[lo.value(), hi.value()]);
         }
         enc.put_u64(self.levels.len() as u64);
         for level in &self.levels {
-            floats(&mut enc, &[level.level]);
+            floats(&mut enc, &[level.level.value()]);
             for count in [
                 level.n_supplied,
                 level.n_not_supplied,
@@ -447,7 +450,7 @@ impl QuantileDiagnostics {
             enc.put_str(member.distribution);
             enc.put_u64(member.quantiles.len() as u64);
             for q in &member.quantiles {
-                floats(&mut enc, &[q.level, q.value]);
+                floats(&mut enc, &[q.level.value(), q.value.value()]);
                 encode_exact(&mut enc, q.loss);
                 encode_bounds(&mut enc, q.completion);
             }
@@ -459,14 +462,14 @@ impl QuantileDiagnostics {
     pub fn to_json(&self) -> String {
         let levels = self.levels.iter().map(|s| format!(
             "{{\"level\":{},\"level_bits\":\"{:016x}\",\"n_supplied\":{},\"n_not_supplied\":{},\"n_resolved\":{},\"n_unresolved\":{},\"n_scored\":{},\"n_arithmetic_indeterminate\":{},\"observed_status\":\"{}\",\"observed_mean\":{},\"completion_status\":\"{}\",\"whole_supplied\":{}}}",
-            s.level, s.level.to_bits(), s.n_supplied, s.n_not_supplied, s.n_resolved, s.n_unresolved, s.n_scored, s.n_arithmetic_indeterminate,
+            s.level.value(), s.level.value().to_bits(), s.n_supplied, s.n_not_supplied, s.n_resolved, s.n_unresolved, s.n_scored, s.n_arithmetic_indeterminate,
             s.observed_status(), exact_json(s.observed_mean), s.completion_status(), bounds_json(s.whole_supplied)
         )).collect::<Vec<_>>().join(",");
         let members = self.members.iter().map(|m| {
             let resolved = matches!(m.member.outcome, MemberOutcome::Resolved { .. });
             let quantiles = m.quantiles.iter().map(|q| format!(
                 "{{\"level\":{},\"level_bits\":\"{:016x}\",\"value\":{},\"status\":\"{}\",\"loss\":{},\"completion\":{}}}",
-                q.level, q.level.to_bits(), q.value, q.status(resolved), exact_json(q.loss), bounds_json(q.completion)
+                q.level.value(), q.level.value().to_bits(), q.value.value(), q.status(resolved), exact_json(q.loss), bounds_json(q.completion)
             )).collect::<Vec<_>>().join(",");
             let event = m.member.selected_event.map_or_else(|| "null".into(), |(seq, digest)| format!("{{\"seq\":{seq},\"digest\":\"{digest}\"}}"));
             format!("{{\"forecast_id\":\"{}\",\"selected_event\":{event},\"distribution\":\"{}\",\"status\":\"{}\",\"outcome_resolved\":{resolved},\"quantiles\":[{quantiles}]}}",
@@ -476,9 +479,10 @@ impl QuantileDiagnostics {
             OutcomeSelector::FirstPublished => "first-published",
             OutcomeSelector::LatestAsOf => "latest-as-of",
         };
-        let domain = self
-            .outcome_bounds
-            .map_or_else(|| "null".into(), |(lo, hi)| format!("[{lo},{hi}]"));
+        let domain = self.outcome_bounds.map_or_else(
+            || "null".into(),
+            |(lo, hi)| format!("[{},{}]", lo.value(), hi.value()),
+        );
         let supported = self
             .members
             .iter()
@@ -508,7 +512,7 @@ impl QuantileDiagnostics {
             let _ = writeln!(
                 out,
                 "| {} | {} / {} | {} | {} | {} | {} | {} | {} |",
-                s.level,
+                s.level.value(),
                 s.n_supplied,
                 self.members.len(),
                 s.n_resolved,
@@ -534,8 +538,8 @@ impl QuantileDiagnostics {
                     out,
                     "| `{}` | {} | {} | {} | {} | {} |",
                     m.member.forecast_id,
-                    q.level,
-                    q.value,
+                    q.level.value(),
+                    q.value.value(),
                     q.status(resolved),
                     exact_text(q.loss),
                     bounds_text(q.completion)

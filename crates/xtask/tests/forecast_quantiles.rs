@@ -9,7 +9,7 @@ use fmine_calib::ledger::diagnostics::quantiles::{
 };
 use fmine_calib::{
     Assessment, AssessmentPolicy, CohortSpec, ForecastLedger, ForecastPayload, MemberOutcome,
-    MissingReason, OutcomeCitation, OutcomeKind, OutcomeSelector,
+    MissingReason, OutcomeCitation, OutcomeKind, OutcomeSelector, Qty,
 };
 use fmine_core::hash::{Digest32, blake3_hash, sha256};
 use fmine_core::id::ObjectId;
@@ -21,8 +21,8 @@ fn rat(num: i128, den: i128) -> ExactQty {
 
 fn table(values: [f64; 3]) -> ForecastPayload {
     ForecastPayload::Quantiles {
-        levels: vec![0.25, 0.5, 0.75],
-        values: values.to_vec(),
+        levels: vec![Qty::new(0.25), Qty::new(0.5), Qty::new(0.75)],
+        values: values.into_iter().map(Qty::new).collect(),
     }
 }
 
@@ -49,8 +49,8 @@ fn ledger(
             resolution_rule: "Synthetic output in fixed units".into(),
             eligible_sources: vec!["synthetic".into()],
             policy: AssessmentPolicy {
-                alpha,
-                outcome_bounds: bounds,
+                alpha: Qty::new(alpha),
+                outcome_bounds: bounds.map(|(lo, hi)| (Qty::new(lo), Qty::new(hi))),
                 ..AssessmentPolicy::default()
             },
         })
@@ -74,7 +74,7 @@ fn publish(ledger: &mut ForecastLedger, id: ObjectId, value: f64) {
             100,
             100,
             OutcomeKind::Published {
-                value,
+                value: Qty::new(value),
                 citation: citation("original"),
             },
         )
@@ -111,7 +111,7 @@ fn every_supplied_level_scores_and_a_changed_median_leaves_the_frozen_interval_s
     let (parent, report) = assess(&mut ledger, cohort);
     assert_eq!(
         parent.summary.interval_score.unwrap().observed_mean,
-        Some(10.0)
+        Some(Qty::new(10.0))
     );
     assert_eq!(
         report
@@ -151,8 +151,8 @@ fn every_supplied_level_scores_and_a_changed_median_leaves_the_frozen_interval_s
 #[test]
 fn loss_uses_exact_frozen_binary_probabilities_and_preserves_a_one_ulp_error() {
     let payload = ForecastPayload::Quantiles {
-        levels: vec![0.1, 0.5, 0.9],
-        values: vec![1.0, 1.0, 2.0],
+        levels: vec![Qty::new(0.1), Qty::new(0.5), Qty::new(0.9)],
+        values: vec![Qty::new(1.0), Qty::new(1.0), Qty::new(2.0)],
     };
     let (mut ledger, ids, cohort) = ledger(vec![payload], None, 0.2);
     publish(&mut ledger, ids[0], f64::from_bits(1.0_f64.to_bits() + 1));
@@ -279,12 +279,12 @@ fn missing_loss_minima_respect_outside_domain_quantiles_and_unbounded_domains() 
 #[test]
 fn sparse_tables_and_other_distributions_do_not_acquire_invented_quantiles() {
     let sparse = ForecastPayload::Quantiles {
-        levels: vec![0.25, 0.75],
-        values: vec![10.0, 20.0],
+        levels: vec![Qty::new(0.25), Qty::new(0.75)],
+        values: vec![Qty::new(10.0), Qty::new(20.0)],
     };
     let gaussian = ForecastPayload::Gaussian {
-        mean: 15.0,
-        std_dev: 2.0,
+        mean: Qty::new(15.0),
+        std_dev: Qty::new(2.0),
     };
     let (mut ledger, ids, cohort) =
         ledger(vec![table([10.0, 15.0, 20.0]), sparse, gaussian], None, 0.5);
@@ -295,7 +295,7 @@ fn sparse_tables_and_other_distributions_do_not_acquire_invented_quantiles() {
             .levels
             .iter()
             .map(|s| (
-                s.level,
+                s.level.value(),
                 s.n_supplied,
                 s.n_not_supplied,
                 s.n_resolved,
@@ -327,8 +327,18 @@ fn sparse_tables_and_other_distributions_do_not_acquire_invented_quantiles() {
 #[test]
 fn unrepresentable_losses_never_hide_a_member_or_block_the_parent_assessment() {
     let payload = |first| ForecastPayload::Quantiles {
-        levels: vec![1.0e-300, 0.25, 0.5, 0.75],
-        values: vec![first, 18.0, 18.0, 20.0],
+        levels: vec![
+            Qty::new(1.0e-300),
+            Qty::new(0.25),
+            Qty::new(0.5),
+            Qty::new(0.75),
+        ],
+        values: vec![
+            Qty::new(first),
+            Qty::new(18.0),
+            Qty::new(18.0),
+            Qty::new(20.0),
+        ],
     };
     let (mut ledger, ids, cohort) = ledger(vec![payload(0.0), payload(18.0)], None, 0.5);
     for id in &ids {
@@ -337,7 +347,7 @@ fn unrepresentable_losses_never_hide_a_member_or_block_the_parent_assessment() {
     let (parent, report) = assess(&mut ledger, cohort);
     assert_eq!(
         parent.summary.interval_score.unwrap().observed_mean,
-        Some(2.0)
+        Some(Qty::new(2.0))
     );
     let smallest = report.levels[0];
     assert_eq!(
@@ -387,8 +397,8 @@ fn ledger_for_tiny_missing(
 ) -> (ForecastLedger, Vec<ObjectId>, Digest32) {
     ledger(
         vec![ForecastPayload::Quantiles {
-            levels: vec![1.0e-300, 0.25, 0.75],
-            values: vec![0.0, 10.0, 20.0],
+            levels: vec![Qty::new(1.0e-300), Qty::new(0.25), Qty::new(0.75)],
+            values: vec![Qty::new(0.0), Qty::new(10.0), Qty::new(20.0)],
         }],
         bounds,
         0.5,
@@ -435,7 +445,7 @@ fn source_binding_and_saved_quantile_results_survive_restatements_and_detect_tam
             102,
             102,
             OutcomeKind::Restated {
-                value: 12.0,
+                value: Qty::new(12.0),
                 citation: citation("restatement"),
                 supersedes: 1,
             },
@@ -497,7 +507,7 @@ fn source_binding_and_saved_quantile_results_survive_restatements_and_detect_tam
     }
     assert_ne!(blake3_hash(&tampered.canonical_bytes()), old.digest);
     let mut tampered = old.clone();
-    tampered.members[0].quantiles[1].value = 14.0;
+    tampered.members[0].quantiles[1].value = Qty::new(14.0);
     assert_ne!(blake3_hash(&tampered.canonical_bytes()), old.digest);
     let mut tampered = old.clone();
     tampered.outcome_bounds = None;

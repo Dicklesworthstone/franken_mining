@@ -10,6 +10,7 @@ use super::{
     ForecastLedger, ForecastMetadata, ForecastPayload, FrozenForecast, MemberAssessment,
     MemberOutcome, OutcomeSelector, absent, domain, floats, late, score_refusal,
 };
+use crate::{ForecastValue, Probability, Qty, Scalar, ScaleFactor};
 
 mod series;
 pub use series::{
@@ -82,8 +83,8 @@ pub struct CorrectionMember {
     pub raw: FrozenForecast,
     pub selected: MemberAssessment,
     /// Log(actual / raw mean), or actual - raw mean in the target's unit, under the declared method.
-    pub error: f64,
-    pub corrected_interval: (f64, f64),
+    pub error: Qty<Scalar>,
+    pub corrected_interval: (Qty<ForecastValue>, Qty<ForecastValue>),
     pub raw_inside: bool,
     pub corrected_inside: bool,
 }
@@ -97,36 +98,36 @@ pub struct CorrectionProposal {
     pub cohort_digest: Digest32,
     pub training_as_of_ns: i64,
     pub selector: OutcomeSelector,
-    pub alpha: f64,
+    pub alpha: Qty<Probability>,
     pub metadata: ForecastMetadata,
     pub members: Vec<CorrectionMember>,
-    pub mean_error: f64,
-    pub sample_error_std_dev: f64,
+    pub mean_error: Qty<Scalar>,
+    pub sample_error_std_dev: Qty<Scalar>,
     /// Multiplicative factor or additive shift, according to `method`.
-    pub adjustment: f64,
-    pub inflation: f64,
+    pub adjustment: Qty<Scalar>,
+    pub inflation: Qty<ScaleFactor>,
     pub required_training_hits: usize,
     pub raw_training_hits: usize,
     pub corrected_training_hits: usize,
     pub raw: FrozenForecast,
-    pub raw_interval: (f64, f64),
+    pub raw_interval: (Qty<ForecastValue>, Qty<ForecastValue>),
     pub corrected: ForecastPayload,
-    pub corrected_interval: (f64, f64),
+    pub corrected_interval: (Qty<ForecastValue>, Qty<ForecastValue>),
     pub digest: Digest32,
 }
 
 struct FittedCorrection {
     members: Vec<CorrectionMember>,
-    mean_error: f64,
-    sample_error_std_dev: f64,
-    adjustment: f64,
-    inflation: f64,
+    mean_error: Qty<Scalar>,
+    sample_error_std_dev: Qty<Scalar>,
+    adjustment: Qty<Scalar>,
+    inflation: Qty<ScaleFactor>,
     required_training_hits: usize,
     raw_training_hits: usize,
     corrected_training_hits: usize,
-    raw_interval: (f64, f64),
+    raw_interval: (Qty<ForecastValue>, Qty<ForecastValue>),
     corrected: ForecastPayload,
-    corrected_interval: (f64, f64),
+    corrected_interval: (Qty<ForecastValue>, Qty<ForecastValue>),
 }
 
 fn numeric(value: f64) -> Result<f64, Refusal> {
@@ -154,7 +155,7 @@ fn gaussian(payload: &ForecastPayload, method: CorrectionMethod) -> Result<(f64,
             "correction requires Gaussian forecasts throughout the complete cohort",
         ));
     };
-    Ok((method.value(*mean)?, positive(*std_dev)?))
+    Ok((method.value(mean.value())?, positive(std_dev.value())?))
 }
 
 fn interval(payload: &ForecastPayload, alpha: f64) -> Result<(f64, f64), Refusal> {
@@ -179,12 +180,12 @@ fn corrected(
     let (mean, std_dev) = gaussian(raw, method)?;
     let result = match method {
         CorrectionMethod::MultiplicativeLog => ForecastPayload::Gaussian {
-            mean: positive(mean * adjustment)?,
-            std_dev: positive(positive(std_dev * adjustment)? * inflation)?,
+            mean: Qty::new(positive(mean * adjustment)?),
+            std_dev: Qty::new(positive(positive(std_dev * adjustment)? * inflation)?),
         },
         CorrectionMethod::AdditiveResidual => ForecastPayload::Gaussian {
-            mean: numeric(mean + adjustment)?,
-            std_dev: positive(std_dev * inflation)?,
+            mean: Qty::new(numeric(mean + adjustment)?),
+            std_dev: Qty::new(positive(std_dev * inflation)?),
         },
     };
     result.validate()?;
@@ -254,7 +255,7 @@ impl ForecastLedger {
         let alpha = cohort.spec.policy.alpha;
         if self.cohorts.values().any(|target| {
             target.spec.members.contains(&raw_forecast_id)
-                && target.spec.policy.alpha.to_bits() != alpha.to_bits()
+                && target.spec.policy.alpha.value().to_bits() != alpha.value().to_bits()
         }) {
             return Err(domain(
                 "correction target cohorts must use the training assessment's exact alpha",
@@ -266,7 +267,8 @@ impl ForecastLedger {
                 "correction needs at least two resolved members and no unresolved member in the complete frozen cohort",
             ));
         }
-        let fit = self.fit_correction(raw, metadata, alpha, &assessment.per_member, method)?;
+        let fit =
+            self.fit_correction(raw, metadata, alpha.value(), &assessment.per_member, method)?;
         let mut report = CorrectionProposal {
             method,
             assessment_digest,
@@ -332,7 +334,7 @@ impl ForecastLedger {
                     "an unresolved member cannot be excluded from correction fitting",
                 ));
             };
-            let value = method.value(*value)?;
+            let value = method.value(value.value())?;
             let error = match method {
                 // DESIGN: logarithm subtraction avoids overflowing a representable pair's ratio.
                 CorrectionMethod::MultiplicativeLog => numeric(det::ln(value) - det::ln(mean))?,
@@ -342,14 +344,14 @@ impl ForecastLedger {
             members.push(CorrectionMember {
                 raw: forecast.clone(),
                 selected: selected.clone(),
-                error,
-                corrected_interval: (0.0, 0.0),
+                error: Qty::new(error),
+                corrected_interval: (Qty::new(0.0), Qty::new(0.0)),
                 raw_inside: inside(interval(&forecast.payload, alpha)?, value),
                 corrected_inside: false,
             });
         }
         let sample_error_variance = members.iter().try_fold(0.0, |sum, member| {
-            let residual = member.error - mean_error;
+            let residual = member.error.value() - mean_error;
             numeric(sum + residual * residual / (n - 1) as f64)
         })?;
         let sample_error_std_dev = numeric(sample_error_variance.sqrt())?;
@@ -358,8 +360,8 @@ impl ForecastLedger {
             CorrectionMethod::AdditiveResidual => mean_error,
         };
         let unit_gaussian = ForecastPayload::Gaussian {
-            mean: 0.0,
-            std_dev: 1.0,
+            mean: Qty::new(0.0),
+            std_dev: Qty::new(1.0),
         };
         let z = positive(interval(&unit_gaussian, alpha)?.1)?;
         let mut required_inflations = Vec::with_capacity(n);
@@ -377,7 +379,7 @@ impl ForecastLedger {
                     (numeric(mean + adjustment)?, positive(std_dev * z)?)
                 }
             };
-            required_inflations.push(numeric((value - center).abs() / radius)?);
+            required_inflations.push(numeric((value.value() - center).abs() / radius)?);
         }
         required_inflations.sort_by(f64::total_cmp);
         // DESIGN: inverse empirical CDF at 1-alpha, with one complete training denominator. The
@@ -393,14 +395,15 @@ impl ForecastLedger {
             1.0
         };
         for member in &mut members {
-            member.corrected_interval = interval(
+            let ci = interval(
                 &corrected(&member.raw.payload, adjustment, inflation, method)?,
                 alpha,
             )?;
+            member.corrected_interval = (Qty::new(ci.0), Qty::new(ci.1));
             let MemberOutcome::Resolved { value, .. } = member.selected.outcome else {
                 return Err(domain("correction member unexpectedly unresolved"));
             };
-            member.corrected_inside = inside(member.corrected_interval, value);
+            member.corrected_inside = inside(ci, value.value());
         }
         let raw_training_hits = members.iter().filter(|member| member.raw_inside).count();
         let corrected_training_hits = members
@@ -413,17 +416,22 @@ impl ForecastLedger {
             ));
         }
         let corrected = corrected(&raw.payload, adjustment, inflation, method)?;
+        let raw_interval = interval(&raw.payload, alpha)?;
+        let corrected_interval = interval(&corrected, alpha)?;
         Ok(FittedCorrection {
             members,
-            mean_error,
-            sample_error_std_dev,
-            adjustment,
-            inflation,
+            mean_error: Qty::new(mean_error),
+            sample_error_std_dev: Qty::new(sample_error_std_dev),
+            adjustment: Qty::new(adjustment),
+            inflation: Qty::new(inflation),
             required_training_hits,
             raw_training_hits,
             corrected_training_hits,
-            raw_interval: interval(&raw.payload, alpha)?,
-            corrected_interval: interval(&corrected, alpha)?,
+            raw_interval: (Qty::new(raw_interval.0), Qty::new(raw_interval.1)),
+            corrected_interval: (
+                Qty::new(corrected_interval.0),
+                Qty::new(corrected_interval.1),
+            ),
             corrected,
         })
     }
@@ -446,15 +454,15 @@ fn digest(report: &CorrectionProposal) -> Digest32 {
     floats(
         &mut enc,
         &[
-            report.alpha,
-            report.mean_error,
-            report.sample_error_std_dev,
-            report.adjustment,
-            report.inflation,
-            report.raw_interval.0,
-            report.raw_interval.1,
-            report.corrected_interval.0,
-            report.corrected_interval.1,
+            report.alpha.value(),
+            report.mean_error.value(),
+            report.sample_error_std_dev.value(),
+            report.adjustment.value(),
+            report.inflation.value(),
+            report.raw_interval.0.value(),
+            report.raw_interval.1.value(),
+            report.corrected_interval.0.value(),
+            report.corrected_interval.1.value(),
         ],
     );
     for count in [
@@ -470,9 +478,9 @@ fn digest(report: &CorrectionProposal) -> Digest32 {
         floats(
             &mut enc,
             &[
-                member.error,
-                member.corrected_interval.0,
-                member.corrected_interval.1,
+                member.error.value(),
+                member.corrected_interval.0.value(),
+                member.corrected_interval.1.value(),
             ],
         );
         enc.put_u8(u8::from(member.raw_inside));

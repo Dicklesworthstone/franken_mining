@@ -801,7 +801,7 @@ pub(in crate::forecast) fn apply(
         candidate.available_ns,
         upper,
         OutcomeKind::Published {
-            value: candidate.value,
+            value: fmine_calib::Qty::new(candidate.value),
             citation: candidate.citation,
         },
     )?;

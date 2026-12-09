@@ -15,6 +15,7 @@ use super::{
     Assessment, ForecastLedger, MemberAssessment, MemberOutcome, OutcomeSelector, absent, domain,
 };
 use crate::record::{interval_score, scoring::interval_score_difference_bounds};
+use crate::{ForecastValue, Probability, Qty};
 
 mod brier;
 mod crps;
@@ -71,8 +72,8 @@ pub struct PairedMember {
     pub subject: String,
     pub left: Option<MemberAssessment>,
     pub right: Option<MemberAssessment>,
-    pub left_interval: Option<(f64, f64)>,
-    pub right_interval: Option<(f64, f64)>,
+    pub left_interval: Option<(Qty<ForecastValue>, Qty<ForecastValue>)>,
+    pub right_interval: Option<(Qty<ForecastValue>, Qty<ForecastValue>)>,
     pub status: PairStatus,
     pub difference: Option<Rat>,
     pub completion: Option<(Rat, Rat)>,
@@ -92,7 +93,7 @@ pub struct PairedAssessment {
     pub unit: String,
     pub ownership: String,
     pub period: String,
-    pub alpha: f64,
+    pub alpha: Qty<Probability>,
     pub as_of_ns: i64,
     pub selector: OutcomeSelector,
     pub members: Vec<PairedMember>,
@@ -143,7 +144,7 @@ fn select_pair<'a>(
                     citation: bc,
                     ..
                 },
-            ) if a == b && ac == bc => (PairStatus::Paired, Some(*a)),
+            ) if a == b && ac == bc => (PairStatus::Paired, Some(a.value())),
             (MemberOutcome::Unresolved { .. }, MemberOutcome::Unresolved { .. }) => {
                 (PairStatus::Unresolved, None)
             }
@@ -163,7 +164,7 @@ struct PairedInputs<'a> {
     left: &'a Assessment,
     right: &'a Assessment,
     policy: PublicResolutionPolicy,
-    alpha: f64,
+    alpha: Qty<Probability>,
     members: Vec<SelectedPair<'a>>,
 }
 
@@ -178,7 +179,14 @@ fn saved(ledger: &ForecastLedger, digest: Digest32) -> Result<&Assessment, Refus
 fn policy(
     ledger: &ForecastLedger,
     assessment: &Assessment,
-) -> Result<(PublicResolutionPolicy, PublicVintagePolicy, f64), Refusal> {
+) -> Result<
+    (
+        PublicResolutionPolicy,
+        PublicVintagePolicy,
+        Qty<Probability>,
+    ),
+    Refusal,
+> {
     let cohort = ledger
         .cohorts
         .get(&assessment.cohort)
@@ -226,7 +234,7 @@ fn paired_inputs(
         || lp.period != rp.period
         || lp.ownership != rp.ownership
         || lv != rv
-        || la.to_bits() != ra.to_bits()
+        || la.value().to_bits() != ra.value().to_bits()
     {
         return Err(domain(
             "paired comparisons require identical frozen target, ownership, vintage permission and alpha",
@@ -251,13 +259,18 @@ fn paired_inputs(
     })
 }
 
-fn bounds(ledger: &ForecastLedger, member: &MemberAssessment, alpha: f64) -> Option<(f64, f64)> {
-    ledger
+fn bounds(
+    ledger: &ForecastLedger,
+    member: &MemberAssessment,
+    alpha: Qty<Probability>,
+) -> Option<(Qty<ForecastValue>, Qty<ForecastValue>)> {
+    let (lo, hi) = ledger
         .records
         .get(&member.forecast_id)?
         .payload
-        .interval(alpha)
-        .ok()?
+        .interval(alpha.value())
+        .ok()??;
+    Some((Qty::new(lo), Qty::new(hi)))
 }
 
 fn difference(left: (Rat, Rat), right: (Rat, Rat), alpha: Rat, value: Rat) -> Option<Rat> {
@@ -268,15 +281,15 @@ fn difference(left: (Rat, Rat), right: (Rat, Rat), alpha: Rat, value: Rat) -> Op
 }
 
 fn scores(
-    left: Option<(f64, f64)>,
-    right: Option<(f64, f64)>,
-    alpha: f64,
+    left: Option<(Qty<ForecastValue>, Qty<ForecastValue>)>,
+    right: Option<(Qty<ForecastValue>, Qty<ForecastValue>)>,
+    alpha: Qty<Probability>,
     value: Option<f64>,
 ) -> Option<(Rat, Rat)> {
     let (left, right) = (left?, right?);
-    let left = (exact(left.0).ok()?, exact(left.1).ok()?);
-    let right = (exact(right.0).ok()?, exact(right.1).ok()?);
-    let alpha = exact(alpha).ok()?;
+    let left = (exact(left.0.value()).ok()?, exact(left.1.value()).ok()?);
+    let right = (exact(right.0.value()).ok()?, exact(right.1.value()).ok()?);
+    let alpha = exact(alpha.value()).ok()?;
     match value {
         Some(value) => {
             let score = difference(left, right, alpha, exact(value).ok()?)?;
@@ -289,7 +302,7 @@ fn scores(
 fn score_member(
     ledger: &ForecastLedger,
     selected: SelectedPair<'_>,
-    alpha: f64,
+    alpha: Qty<Probability>,
     score: PairedScore,
 ) -> Result<PairedMember, Refusal> {
     let SelectedPair {
@@ -526,8 +539,8 @@ impl PairedAssessment {
             for interval in [member.left_interval, member.right_interval] {
                 enc.put_u8(u8::from(interval.is_some()));
                 if let Some((lo, hi)) = interval {
-                    enc.put_u64(lo.to_bits());
-                    enc.put_u64(hi.to_bits());
+                    enc.put_u64(lo.value().to_bits());
+                    enc.put_u64(hi.value().to_bits());
                 }
             }
             rat(&mut enc, member.difference);

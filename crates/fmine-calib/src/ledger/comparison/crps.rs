@@ -29,12 +29,12 @@ fn points(payload: &ForecastPayload) -> Result<Vec<(f64, ExactQty)>, UnitsError>
             let weight = ONE.checked_div(Rat::from_integer(samples.len() as i128))?;
             samples
                 .iter()
-                .map(|&value| (value, weight))
+                .map(|&value| (value.value(), weight))
                 .collect::<Vec<_>>()
         }
         ForecastPayload::WeightedEmpirical { samples, weights } => samples
             .iter()
-            .copied()
+            .map(|value| value.value())
             .zip(weights.iter().copied())
             .collect(),
         _ => return Err(UnitsError::Overflow), // Admission refuses unsupported payloads separately.

@@ -57,22 +57,24 @@ fn run(text: &str) -> Result<SpatialReceipt> {
 fn first_step_and_conditioned_second_step_match_gaussian_known_answers() {
     let receipt = run(&fixture()).expect("valid synthetic worksheet");
     let first = &receipt.rows()[0].value;
-    assert_eq!(first.conditional_mean, 5.0);
-    assert_eq!(first.conditional_std_dev, 1.0);
-    assert_eq!(first.standardized_residual, 1.0);
-    assert!((first.pit - 0.841_344_746_068_542_9).abs() < 1e-6);
-    assert_eq!(first.location_log_wealth, 0.0);
-    assert_eq!(first.dispersion_log_wealth, 0.0);
+    assert_eq!(first.conditional_mean.value(), 5.0);
+    assert_eq!(first.conditional_std_dev.value(), 1.0);
+    assert_eq!(first.standardized_residual.value(), 1.0);
+    assert!((first.pit.value() - 0.841_344_746_068_542_9).abs() < 1e-6);
+    assert_eq!(first.location_log_wealth.value(), 0.0);
+    assert_eq!(first.dispersion_log_wealth.value(), 0.0);
 
     // Independent two-dimensional Gaussian conditioning with C(30) = 0.75 exp(-1).
     let covariance = 0.75 * (-1.0_f64).exp();
     let expected_mean = 5.0 + covariance;
     let expected_sd = (1.0 - covariance * covariance).sqrt();
     let second = &receipt.rows()[1].value;
-    assert!((second.conditional_mean - expected_mean).abs() < 1e-13);
-    assert!((second.conditional_std_dev - expected_sd).abs() < 1e-13);
-    assert!((second.standardized_residual - (5.0 - expected_mean) / expected_sd).abs() < 1e-13);
-    assert!((second.log_threshold - 40.0_f64.ln()).abs() < 1e-13);
+    assert!((second.conditional_mean.value() - expected_mean).abs() < 1e-13);
+    assert!((second.conditional_std_dev.value() - expected_sd).abs() < 1e-13);
+    assert!(
+        (second.standardized_residual.value() - (5.0 - expected_mean) / expected_sd).abs() < 1e-13
+    );
+    assert!((second.log_threshold.value() - 40.0_f64.ln()).abs() < 1e-13);
     assert_eq!(receipt.claim().value.observations, 2);
 }
 
@@ -153,25 +155,25 @@ fn markdown_retains_inputs_diagnostics_monitor_history_and_claim_bindings() {
             format!(
                 "| {} | {} | {} | {} | {} |",
                 row.sequence,
-                row.conditional_mean,
-                row.conditional_std_dev,
-                row.standardized_residual,
-                row.pit
+                row.conditional_mean.value(),
+                row.conditional_std_dev.value(),
+                row.standardized_residual.value(),
+                row.pit.value()
             ),
             format!(
                 "| {} | Location | {} | {} | {} | {} |",
                 row.sequence,
-                row.location_log_wealth,
-                row.location_max_log_wealth,
-                row.log_threshold,
+                row.location_log_wealth.value(),
+                row.location_max_log_wealth.value(),
+                row.log_threshold.value(),
                 row.location_alarm
             ),
             format!(
                 "| {} | Dispersion | {} | {} | {} | {} |",
                 row.sequence,
-                row.dispersion_log_wealth,
-                row.dispersion_max_log_wealth,
-                row.log_threshold,
+                row.dispersion_log_wealth.value(),
+                row.dispersion_max_log_wealth.value(),
+                row.log_threshold.value(),
                 row.dispersion_alarm
             ),
         ] {
@@ -461,14 +463,14 @@ fn first_alarm_survives_later_observations_and_matches_existing_monitor() {
         let (pit, alarm) = monitor
             .observe_sample(row.observation.sample)
             .expect("same observation");
-        assert_eq!(row.pit.to_bits(), pit.to_bits());
+        assert_eq!(row.pit.value().to_bits(), pit.value().to_bits());
         assert_eq!(row.location_alarm || row.dispersion_alarm, alarm);
         assert_eq!(
-            row.location_log_wealth.to_bits(),
+            row.location_log_wealth.value().to_bits(),
             monitor.location_eproc.log_wealth().to_bits()
         );
         assert_eq!(
-            row.dispersion_log_wealth.to_bits(),
+            row.dispersion_log_wealth.value().to_bits(),
             monitor.dispersion_eproc.log_wealth().to_bits()
         );
         if row.sequence >= first.sequence {
@@ -526,9 +528,11 @@ fn investigations_bind_each_spatial_null_and_cannot_reopen_an_extended_prefix() 
             .find(|claim| {
                 let row = &claim.value;
                 match monitor {
-                    SpatialMonitorKind::Location => row.location_log_wealth >= row.log_threshold,
+                    SpatialMonitorKind::Location => {
+                        row.location_log_wealth.value() >= row.log_threshold.value()
+                    }
                     SpatialMonitorKind::Dispersion => {
-                        row.dispersion_log_wealth >= row.log_threshold
+                        row.dispersion_log_wealth.value() >= row.log_threshold.value()
                     }
                 }
             })

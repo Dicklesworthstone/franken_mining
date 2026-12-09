@@ -16,12 +16,13 @@ use fmine_numerics::eproc::coverage::{
 };
 
 use super::{ForecastPayload, FrozenForecast, MemberAssessment, MemberOutcome, domain, floats};
+use crate::{ForecastValue, Probability, Qty};
 
 /// A prospective monitoring declaration, frozen as part of the cohort before outcomes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CoverageMonitorPolicy {
     /// Anytime alarm probability under the declared conditional point null; distinct from interval alpha.
-    pub alarm_alpha: f64,
+    pub alarm_alpha: Qty<Probability>,
     /// Physical/statistical support, for example non-overlapping monthly reconciled domain totals.
     pub support: String,
     /// Why exact conditional Bernoulli coverage is assumed at this support and frozen order.
@@ -42,7 +43,7 @@ impl CoverageMonitorPolicy {
                 "coverage monitoring needs a nonempty bounded frozen observation order",
             ));
         }
-        BernoulliCoverageProcess::new(1.0 - interval_alpha, self.alarm_alpha)
+        BernoulliCoverageProcess::new(1.0 - interval_alpha, self.alarm_alpha.value())
             .map_err(numerical_refusal)?;
         Ok(())
     }
@@ -59,7 +60,7 @@ impl CoverageMonitorPolicy {
     }
 
     pub(super) fn encode(&self, enc: &mut Encoder) {
-        floats(enc, &[self.alarm_alpha]);
+        floats(enc, &[self.alarm_alpha.value()]);
         enc.put_str(&self.support);
         enc.put_str(&self.conditional_null);
         enc.put_u64(self.order.len() as u64);
@@ -75,7 +76,7 @@ pub struct CoverageObservation {
     /// Retains the original value, citation, event sequence and event digest for independent provenance checks.
     pub member: MemberAssessment,
     /// Frozen forecast's inclusive central interval in the forecast's own units.
-    pub interval: (f64, f64),
+    pub interval: (Qty<ForecastValue>, Qty<ForecastValue>),
     pub hit: bool,
 }
 
@@ -84,7 +85,7 @@ pub struct CoverageObservation {
 pub struct CoverageMonitorAssessment {
     /// Retained beside the evidence so a renderer need not reconstruct the assumption from prose elsewhere.
     pub policy: CoverageMonitorPolicy,
-    pub null_probability: f64,
+    pub null_probability: Qty<Probability>,
     pub observations: Vec<CoverageObservation>,
     /// The first unresolved member, including an explicit missing-event hash when one exists.
     pub blocked_by: Option<MemberAssessment>,
@@ -99,11 +100,17 @@ pub struct CoverageMonitorAssessment {
 impl CoverageMonitorAssessment {
     pub(super) fn encode(&self, enc: &mut Encoder) {
         self.policy.encode(enc);
-        floats(enc, &[self.null_probability]);
+        floats(enc, &[self.null_probability.value()]);
         enc.put_u64(self.observations.len() as u64);
         for observation in &self.observations {
             observation.member.encode(enc);
-            floats(enc, &[observation.interval.0, observation.interval.1]);
+            floats(
+                enc,
+                &[
+                    observation.interval.0.value(),
+                    observation.interval.1.value(),
+                ],
+            );
             enc.put_u8(u8::from(observation.hit));
         }
         enc.put_u8(u8::from(self.blocked_by.is_some()));
@@ -137,7 +144,9 @@ pub(super) fn monitor_interval(
     alpha: f64,
 ) -> Result<(f64, f64), Refusal> {
     let (lo, hi) = match payload {
-        ForecastPayload::Interval { nominal, .. } if *nominal != Some(1.0 - alpha) => {
+        ForecastPayload::Interval { nominal, .. }
+            if nominal.map(Qty::value) != Some(1.0 - alpha) =>
+        {
             return Err(domain(
                 "coverage monitoring requires an explicit interval probability exactly matching 1-alpha",
             ));
@@ -152,8 +161,8 @@ pub(super) fn monitor_interval(
             let at = |level| {
                 levels
                     .iter()
-                    .position(|p| *p == level)
-                    .and_then(|i| values.get(i).copied())
+                    .position(|p| p.value() == level)
+                    .and_then(|i| values.get(i).map(|v| v.value()))
                     .ok_or_else(|| domain(
                         "coverage monitoring requires exact central quantile levels alpha/2 and 1-alpha/2",
                     ))
@@ -193,7 +202,7 @@ pub(super) fn assess(
     policy.validate_members(&members)?;
     let forecasts: BTreeMap<_, _> = records.iter().map(|r| (r.forecast_id, *r)).collect();
     let outcomes: BTreeMap<_, _> = originals.iter().map(|m| (m.forecast_id, m)).collect();
-    let mut process = BernoulliCoverageProcess::new(1.0 - alpha, policy.alarm_alpha)
+    let mut process = BernoulliCoverageProcess::new(1.0 - alpha, policy.alarm_alpha.value())
         .map_err(numerical_refusal)?;
     let mut observations = Vec::new();
     let mut blocked_by = None;
@@ -215,11 +224,12 @@ pub(super) fn assess(
         }
         match original.outcome {
             MemberOutcome::Resolved { value, .. } => {
-                let hit = value >= interval.0 && value <= interval.1;
+                let v = value.value();
+                let hit = v >= interval.0 && v <= interval.1;
                 process.observe(hit).map_err(numerical_refusal)?;
                 observations.push(CoverageObservation {
                     member: (*original).clone(),
-                    interval,
+                    interval: (Qty::new(interval.0), Qty::new(interval.1)),
                     hit,
                 });
             }
@@ -228,7 +238,7 @@ pub(super) fn assess(
     }
     Ok(CoverageMonitorAssessment {
         policy: policy.clone(),
-        null_probability: 1.0 - alpha,
+        null_probability: Qty::new(1.0 - alpha),
         observations,
         blocked_by,
         n_deferred,

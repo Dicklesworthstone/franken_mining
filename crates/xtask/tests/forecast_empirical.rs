@@ -187,22 +187,27 @@ fn empirical_scores_match_an_independent_definition_and_inverse_cdf_boundaries()
     ] {
         for y in [-3.0, 0.0, 2.0, 5.0, 10.0, 20.0] {
             let expected = quadratic_crps(&samples, y);
-            let actual = empirical_crps(&samples, y).unwrap();
+            let actual = empirical_crps(&samples, y).unwrap().value();
             assert!((actual - expected).abs() <= 1e-12, "{samples:?}, y={y}");
             let mut reverse = samples.clone();
             reverse.reverse();
-            assert_eq!(actual, empirical_crps(&reverse, y).unwrap());
+            assert_eq!(actual, empirical_crps(&reverse, y).unwrap().value());
             let repeated = [samples.clone(), samples.clone()].concat();
-            assert_eq!(actual, empirical_crps(&repeated, y).unwrap());
+            assert_eq!(actual, empirical_crps(&repeated, y).unwrap().value());
         }
     }
     let base = 2_f64.powi(50);
     let translated = [base + 1.0, base + 2.0, base + 4.0, base + 8.0];
-    assert_eq!(empirical_crps(&translated, base + 3.0).unwrap(), 0.8125);
+    assert_eq!(
+        empirical_crps(&translated, base + 3.0).unwrap().value(),
+        0.8125
+    );
     let hundred: Vec<f64> = (0..100).map(f64::from).collect();
     // 0.07 * 100 rounds above seven; ceil(p*n) would incorrectly choose the eighth sample.
-    assert_eq!(empirical_interval(&hundred, 0.14).unwrap(), (6.0, 92.0));
-    assert_eq!(empirical_interval(&[7.0; 4], 0.2).unwrap(), (7.0, 7.0));
+    let (lo, hi) = empirical_interval(&hundred, 0.14).unwrap();
+    assert_eq!((lo.value(), hi.value()), (6.0, 92.0));
+    let (lo, hi) = empirical_interval(&[7.0; 4], 0.2).unwrap();
+    assert_eq!((lo.value(), hi.value()), (7.0, 7.0));
 }
 
 #[test]

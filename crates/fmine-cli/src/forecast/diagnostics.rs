@@ -3,11 +3,11 @@
 
 use std::fmt::Write as _;
 
-use fmine_calib::Assessment;
 use fmine_calib::ledger::diagnostics::{
     BIN_RULE, DiagnosticValue, EMPIRICAL_METHOD, GAUSSIAN_CALIBRATION_METHOD, PIT_METHOD, SCOPE,
     WEIGHTED_METHOD,
 };
+use fmine_calib::{Assessment, Qty};
 use fmine_evidence::Refusal;
 use fmine_units::ExactQty;
 
@@ -50,10 +50,13 @@ pub(super) fn assessment_json(state: &Replay, report: &Assessment) -> Result<Str
             let value = match item.value {
                 DiagnosticValue::GaussianPit(pit) => format!(
                     "{{\"kind\":\"gaussian_pit\",\"value\":{}}}",
-                    optional_number(pit)
+                    optional_number(pit.map(Qty::value))
                 ),
                 DiagnosticValue::EventProbability(probability) => {
-                    format!("{{\"kind\":\"event_probability\",\"value\":{probability}}}")
+                    format!(
+                        "{{\"kind\":\"event_probability\",\"value\":{}}}",
+                        probability.value()
+                    )
                 }
                 DiagnosticValue::EmpiricalRank { n_samples, counts } => {
                     let fields = counts.map_or_else(
@@ -105,16 +108,16 @@ pub(super) fn assessment_json(state: &Replay, report: &Assessment) -> Result<Str
     let gaussian = diagnostics.gaussian_pit.as_ref().map_or_else(|| "null".into(), |pit| {
         let bins = pit.bins.iter().enumerate().map(|(i, bin)| format!(
             "{{\"lower\":{},\"upper\":{},\"upper_inclusive\":{},\"count\":{},\"whole_population_fraction\":{}}}",
-            bin.lower, bin.upper, i == 9, bin.count, pair(bin.whole_population_fraction),
+            bin.lower.value(), bin.upper.value(), i == 9, bin.count, pair(bin.whole_population_fraction),
         )).collect::<Vec<_>>().join(",");
         format!("{{\"n_members\":{},\"n_resolved\":{},\"n_unresolved\":{},\"method\":{},\"bins\":[{bins}]}}", pit.n_members, pit.n_resolved, pit.n_unresolved, js(PIT_METHOD))
     });
     let bernoulli = diagnostics.bernoulli_reliability.as_ref().map_or_else(|| "null".into(), |reliability| {
         let bins = reliability.bins.iter().enumerate().map(|(i, bin)| format!(
             "{{\"lower\":{},\"upper\":{},\"upper_inclusive\":{},\"n_members\":{},\"n_resolved\":{},\"n_unresolved\":{},\"n_events\":{},\"mean_probability\":{},\"mean_resolved_probability\":{},\"observed_frequency\":{},\"whole_bin_frequency\":{}}}",
-            bin.lower, bin.upper, i == 9, bin.n_members, bin.n_resolved, bin.n_members - bin.n_resolved,
-            bin.n_events, optional_number(bin.mean_probability), optional_number(bin.mean_resolved_probability),
-            optional_number(bin.observed_frequency), bin.whole_bin_frequency.map_or_else(|| "null".into(), pair),
+            bin.lower.value(), bin.upper.value(), i == 9, bin.n_members, bin.n_resolved, bin.n_members - bin.n_resolved,
+            bin.n_events, optional_number(bin.mean_probability.map(Qty::value)), optional_number(bin.mean_resolved_probability.map(Qty::value)),
+            optional_number(bin.observed_frequency.map(Qty::value)), bin.whole_bin_frequency.map_or_else(|| "null".into(), pair),
         )).collect::<Vec<_>>().join(",");
         format!("{{\"n_members\":{},\"n_resolved\":{},\"n_unresolved\":{},\"bins\":[{bins}]}}", reliability.n_members, reliability.n_resolved, reliability.n_unresolved)
     });
@@ -140,9 +143,9 @@ pub(super) fn assessment_json(state: &Replay, report: &Assessment) -> Result<Str
             js(&diagnostics.digest.to_hex()),
             score.n_members,
             score.n_resolved,
-            optional_number(score.pit_ks),
+            optional_number(score.pit_ks.map(Qty::value)),
             js(score.flag.as_str()),
-            score.score,
+            score.score.value(),
             js(GAUSSIAN_CALIBRATION_METHOD),
         )
     });
@@ -184,12 +187,12 @@ pub(super) fn assessment_markdown(
         let _ = writeln!(
             out,
             "### Gaussian calibration score\n\n**{}** under the saved `{}` flag. Of {} resolved forecasts, {} fell inside the 80% interval. The frozen cohort has {} members. PIT CDF distance is {}.\n\n{GAUSSIAN_CALIBRATION_METHOD}\n",
-            score.score,
+            score.score.value(),
             score.flag.as_str(),
             score.n_resolved,
             score.inside_80,
             score.n_members,
-            display_or(score.pit_ks, "unavailable"),
+            display_or(score.pit_ks.map(Qty::value), "unavailable"),
         );
     }
     if let Some(pit) = &diagnostics.gaussian_pit {
@@ -202,12 +205,12 @@ pub(super) fn assessment_markdown(
             let _ = writeln!(
                 out,
                 "| [{}, {}{} | {} | {} | {} |",
-                bin.lower,
-                bin.upper,
+                bin.lower.value(),
+                bin.upper.value(),
                 if index == 9 { "]" } else { ")" },
                 bin.count,
-                bin.whole_population_fraction.0,
-                bin.whole_population_fraction.1
+                bin.whole_population_fraction.0.value(),
+                bin.whole_population_fraction.1.value()
             );
         }
     }
@@ -220,20 +223,20 @@ pub(super) fn assessment_markdown(
         for (index, bin) in reliability.bins.iter().enumerate() {
             let bounds = bin.whole_bin_frequency.map_or_else(
                 || "unavailable".into(),
-                |(lower, upper)| format!("[{lower}, {upper}]"),
+                |(lower, upper)| format!("[{}, {}]", lower.value(), upper.value()),
             );
             let _ = writeln!(
                 out,
                 "| [{}, {}{} | {} / {} | {} | {} | {} | {} | {} |",
-                bin.lower,
-                bin.upper,
+                bin.lower.value(),
+                bin.upper.value(),
                 if index == 9 { "]" } else { ")" },
                 bin.n_resolved,
                 bin.n_members,
                 bin.n_events,
-                display_or(bin.mean_probability, "unavailable"),
-                display_or(bin.mean_resolved_probability, "unavailable"),
-                display_or(bin.observed_frequency, "unavailable"),
+                display_or(bin.mean_probability.map(Qty::value), "unavailable"),
+                display_or(bin.mean_resolved_probability.map(Qty::value), "unavailable"),
+                display_or(bin.observed_frequency.map(Qty::value), "unavailable"),
                 bounds
             );
         }
@@ -285,12 +288,14 @@ pub(super) fn assessment_markdown(
     out.push_str("\n### Diagnostic membership\n\nEach forecast retains the exact selected outcome and source shown in the parent assessment. Unsupported distributions are not dropped or assigned an invented CDF.\n\n| Forecast | Diagnostic | Value |\n|---|---|---|\n");
     for item in &diagnostics.members {
         let (kind, value) = match &item.value {
-            DiagnosticValue::GaussianPit(pit) => {
-                ("Gaussian PIT".into(), display_or(*pit, "unavailable"))
-            }
-            DiagnosticValue::EventProbability(probability) => {
-                ("Bernoulli probability".into(), probability.to_string())
-            }
+            DiagnosticValue::GaussianPit(pit) => (
+                "Gaussian PIT".into(),
+                display_or(pit.map(Qty::value), "unavailable"),
+            ),
+            DiagnosticValue::EventProbability(probability) => (
+                "Bernoulli probability".into(),
+                probability.value().to_string(),
+            ),
             DiagnosticValue::EmpiricalRank { n_samples, counts } => (
                 "Empirical CDF bounds".into(),
                 counts.map_or_else(

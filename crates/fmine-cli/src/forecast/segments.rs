@@ -5,7 +5,7 @@
 use std::fmt::Write as _;
 
 use fmine_calib::ledger::segments::{DescriptiveSummary, ForecastMetadata, SegmentedAssessment};
-use fmine_calib::{Assessment, ScoreSummary};
+use fmine_calib::{Assessment, Qty, ScoreSummary};
 use fmine_core::ObjectId;
 use fmine_evidence::Refusal;
 
@@ -84,7 +84,7 @@ fn summary_json(summary: &DescriptiveSummary) -> String {
     let coverage = coverage_json(summary.coverage);
     let event_log = summary.event_log.map_or_else(|| "null".into(), |log| format!(
         "{{\"probability_floor\":{},\"units\":\"nats\",\"strictly_proper\":false,\"score\":{}}}",
-        log.probability_floor, score_json(Some(log.score)),
+        log.probability_floor.value(), score_json(Some(log.score)),
     ));
     format!(
         "{{\"n_members\":{},\"n_resolved\":{},\"n_unresolved\":{},\"unresolved_by_reason\":{{{reasons}}},\"coverage\":{coverage},\"crps\":{},\"gaussian_crps_bounds\":{},\"interval_score\":{},\"brier\":{},\"event_log\":{event_log},\"mean_standardized_bias\":{}}}",
@@ -95,7 +95,7 @@ fn summary_json(summary: &DescriptiveSummary) -> String {
         summary.gaussian_crps_bounds,
         score_json(summary.interval_score),
         score_json(summary.brier),
-        optional_number(summary.mean_standardized_bias),
+        optional_number(summary.mean_standardized_bias.map(Qty::value)),
     )
 }
 
@@ -123,7 +123,7 @@ pub(super) fn assessment_json(state: &Replay, report: &Assessment) -> Result<Str
         js(&segmented.digest.to_hex()),
         utc(segmented.as_of_ns),
         js(selector_name(segmented.selector)),
-        segmented.alpha,
+        segmented.alpha.value(),
         segmented.n_members,
         ids(&segmented.unclassified_members),
     ))
@@ -135,9 +135,9 @@ fn score_markdown(out: &mut String, name: &str, score: Option<ScoreSummary>, uni
             out,
             "| {name} | {} | {} | {} | {} | {} |",
             score.n_scored,
-            display_or(score.observed_mean, "unscored"),
-            score.whole_cohort.lower,
-            display_or(score.whole_cohort.upper, "unbounded"),
+            display_or(score.observed_mean.map(Qty::value), "unscored"),
+            score.whole_cohort.lower.value(),
+            display_or(score.whole_cohort.upper.map(Qty::value), "unbounded"),
             crate::guidance::text(unit),
         );
     }
@@ -157,7 +157,7 @@ pub(super) fn assessment_markdown(
         "\n## Forecast segments\n\nAll grouping labels were frozen with each forecast. These are descriptive comparisons; no subgroup calibration verdict, independence estimate or ranking is inferred. Missing outcomes remain in each segment's completion bounds, which are not confidence intervals.\n\nParent assessment: `{}`. Segment report: `{}`. Alpha: {}. Members: {}.\n",
         segmented.assessment_digest.to_hex(),
         segmented.digest.to_hex(),
-        segmented.alpha,
+        segmented.alpha.value(),
         segmented.n_members,
     );
     for group in &segmented.groups {
@@ -189,9 +189,9 @@ pub(super) fn assessment_markdown(
                 out,
                 "Interval hits: {}. Observed fraction: {}. Full-segment coverage completion bounds: [{}, {}].\n",
                 coverage.inside,
-                display_or(coverage.observed_fraction, "unscored"),
-                coverage.whole_cohort.0,
-                coverage.whole_cohort.1,
+                display_or(coverage.observed_fraction.map(Qty::value), "unscored"),
+                coverage.whole_cohort.0.value(),
+                coverage.whole_cohort.1.value(),
             );
         }
         for (reason, count) in &s.unresolved_by_reason {
@@ -206,11 +206,15 @@ pub(super) fn assessment_markdown(
             let _ = writeln!(
                 out,
                 "\nFrozen log-loss floor: {}. The cap removes strict propriety in the floored tails; probabilities and Brier scores remain unchanged.\n",
-                log.probability_floor,
+                log.probability_floor.value(),
             );
         }
         if let Some(bias) = s.mean_standardized_bias {
-            let _ = writeln!(out, "\nMean standardized Gaussian bias: {bias}.\n");
+            let _ = writeln!(
+                out,
+                "\nMean standardized Gaussian bias: {}.\n",
+                bias.value()
+            );
         }
     }
     Ok(())

@@ -26,7 +26,10 @@ fn citation(index: usize, vintage: &str) -> OutcomeCitation {
 }
 
 fn gaussian_payload(mean: f64, std_dev: f64) -> ForecastPayload {
-    ForecastPayload::Gaussian { mean, std_dev }
+    ForecastPayload::Gaussian {
+        mean: Qty::new(mean),
+        std_dev: Qty::new(std_dev),
+    }
 }
 
 fn setup(
@@ -68,7 +71,7 @@ fn setup(
                     101,
                     102,
                     OutcomeKind::Published {
-                        value: *value,
+                        value: Qty::new(*value),
                         citation: citation(i, "original"),
                     },
                 )
@@ -130,15 +133,15 @@ fn constant_ratio_bias_is_visible_and_zero_log_dispersion_never_collapses_interv
             )
             .expect("explicit legacy method")
     );
-    close(proposal.adjustment, 2.0);
-    close(proposal.mean_error, std::f64::consts::LN_2);
-    close(proposal.sample_error_std_dev, 0.0);
-    assert_eq!(proposal.inflation, 1.0);
+    close(proposal.adjustment.value(), 2.0);
+    close(proposal.mean_error.value(), std::f64::consts::LN_2);
+    close(proposal.sample_error_std_dev.value(), 0.0);
+    assert_eq!(proposal.inflation, Qty::new(1.0));
     let ForecastPayload::Gaussian { mean, std_dev } = proposal.corrected else {
         panic!("Gaussian")
     };
-    close(mean, 100.0);
-    close(std_dev, 10.0);
+    close(mean.value(), 100.0);
+    close(std_dev.value(), 10.0);
     assert_eq!(proposal.raw_training_hits, 0);
     assert_eq!(proposal.corrected_training_hits, 3);
     assert_eq!(proposal.required_training_hits, 3);
@@ -168,16 +171,16 @@ fn overprediction_bias_rescales_width_before_the_inflation_floor() {
     let report = ledger
         .correction_proposal(assessment, target)
         .expect("downward correction");
-    close(report.adjustment, 0.5);
-    assert_eq!(report.inflation, 1.0);
+    close(report.adjustment.value(), 0.5);
+    assert_eq!(report.inflation, Qty::new(1.0));
     let ForecastPayload::Gaussian { mean, std_dev } = report.corrected else {
         panic!("Gaussian")
     };
-    close(mean, 25.0);
-    close(std_dev, 2.5);
+    close(mean.value(), 25.0);
+    close(std_dev.value(), 2.5);
     assert!(
-        report.corrected_interval.1 - report.corrected_interval.0
-            < report.raw_interval.1 - report.raw_interval.0
+        report.corrected_interval.1.value() - report.corrected_interval.0.value()
+            < report.raw_interval.1.value() - report.raw_interval.0.value()
     );
 }
 
@@ -197,11 +200,14 @@ fn reciprocal_ratio_known_answer_restores_training_coverage_without_claiming_val
     let proposal = ledger
         .correction_proposal(assessment, target)
         .expect("proposal");
-    close(proposal.adjustment, 1.0);
-    close(proposal.sample_error_std_dev, std::f64::consts::LN_2);
-    close(proposal.inflation, 10.0 / 1.281_551_565_544_600_4);
-    close(proposal.corrected_interval.0, 0.0);
-    close(proposal.corrected_interval.1, 60.0);
+    close(proposal.adjustment.value(), 1.0);
+    close(
+        proposal.sample_error_std_dev.value(),
+        std::f64::consts::LN_2,
+    );
+    close(proposal.inflation.value(), 10.0 / 1.281_551_565_544_600_4);
+    close(proposal.corrected_interval.0.value(), 0.0);
+    close(proposal.corrected_interval.1.value(), 60.0);
     assert_eq!(
         (proposal.raw_training_hits, proposal.corrected_training_hits),
         (1, 3)
@@ -226,7 +232,7 @@ fn saved_selection_is_stable_after_later_training_restatements() {
             130,
             131,
             OutcomeKind::Restated {
-                value: 200.0,
+                value: Qty::new(200.0),
                 citation: citation(0, "restatement"),
                 supersedes: predecessor,
             },
@@ -263,9 +269,9 @@ fn incomplete_nonpositive_and_non_gaussian_populations_refuse_without_filtering(
     for target in [
         gaussian_payload(0.0, 1.0),
         ForecastPayload::Interval {
-            lo: 40.0,
-            hi: 60.0,
-            nominal: Some(0.8),
+            lo: Qty::new(40.0),
+            hi: Qty::new(60.0),
+            nominal: Some(Qty::new(0.8)),
         },
     ] {
         let (ledger, assessment, target, _) = setup(
@@ -364,7 +370,7 @@ fn unseen_assessments_early_targets_and_conflicting_alpha_refuse() {
             resolution_rule: "same synthetic quantity".into(),
             eligible_sources: vec!["synthetic".into()],
             policy: AssessmentPolicy {
-                alpha: 0.1,
+                alpha: Qty::new(0.1),
                 ..AssessmentPolicy::default()
             },
         })
@@ -401,10 +407,10 @@ fn additive_constant_residual_keeps_signed_and_zero_values_and_predictive_width(
         .correction_proposal_with_method(assessment, target, CorrectionMethod::AdditiveResidual)
         .expect("signed additive proposal");
     assert_eq!(proposal.method, CorrectionMethod::AdditiveResidual);
-    close(proposal.mean_error, 2.0);
-    close(proposal.adjustment, 2.0);
-    close(proposal.sample_error_std_dev, 0.0);
-    assert_eq!(proposal.inflation, 1.0);
+    close(proposal.mean_error.value(), 2.0);
+    close(proposal.adjustment.value(), 2.0);
+    close(proposal.sample_error_std_dev.value(), 0.0);
+    assert_eq!(proposal.inflation, Qty::new(1.0));
     assert_eq!(proposal.corrected, gaussian_payload(-3.0, 1.0));
     assert_eq!(
         (
@@ -416,9 +422,9 @@ fn additive_constant_residual_keeps_signed_and_zero_values_and_predictive_width(
     );
     assert_eq!(proposal.members.len(), 3);
     for member in &proposal.members {
-        close(member.error, 2.0);
+        close(member.error.value(), 2.0);
         close(
-            member.corrected_interval.1 - member.corrected_interval.0,
+            member.corrected_interval.1.value() - member.corrected_interval.0.value(),
             2.0 * 1.281_551_565_544_600_4,
         );
     }
@@ -438,7 +444,7 @@ fn additive_constant_residual_keeps_signed_and_zero_values_and_predictive_width(
             130,
             131,
             OutcomeKind::Restated {
-                value: -100.0,
+                value: Qty::new(-100.0),
                 citation: citation(0, "later"),
                 supersedes: predecessor,
             },
@@ -485,22 +491,22 @@ fn additive_residual_dispersion_inflates_against_the_complete_empirical_rank() {
     let proposal = ledger
         .correction_proposal_with_method(assessment, target, CorrectionMethod::AdditiveResidual)
         .expect("additive dispersion");
-    close(proposal.mean_error, 0.0);
-    close(proposal.adjustment, 0.0);
-    close(proposal.sample_error_std_dev, 4.0);
-    close(proposal.inflation, 4.0 / 1.281_551_565_544_600_4);
-    close(proposal.corrected_interval.0, -13.0);
-    close(proposal.corrected_interval.1, 3.0);
+    close(proposal.mean_error.value(), 0.0);
+    close(proposal.adjustment.value(), 0.0);
+    close(proposal.sample_error_std_dev.value(), 4.0);
+    close(proposal.inflation.value(), 4.0 / 1.281_551_565_544_600_4);
+    close(proposal.corrected_interval.0.value(), -13.0);
+    close(proposal.corrected_interval.1.value(), 3.0);
     assert_eq!(
         (proposal.raw_training_hits, proposal.corrected_training_hits),
         (1, 3)
     );
-    assert!(proposal.inflation > 1.0);
+    assert!(proposal.inflation.value() > 1.0);
     let ForecastPayload::Gaussian { mean, std_dev } = proposal.corrected else {
         panic!("Gaussian")
     };
-    close(mean, -5.0);
-    assert!(std_dev > 2.0);
+    close(mean.value(), -5.0);
+    assert!(std_dev.value() > 2.0);
 }
 
 #[test]
@@ -513,9 +519,9 @@ fn additive_downward_shift_crosses_zero_without_narrowing_or_changing_log_identi
     let proposal = ledger
         .correction_proposal_with_method(assessment, target, CorrectionMethod::AdditiveResidual)
         .expect("negative corrected mean");
-    close(proposal.adjustment, -2.0);
+    close(proposal.adjustment.value(), -2.0);
     assert_eq!(proposal.corrected, gaussian_payload(-2.0, 3.0));
-    assert_eq!(proposal.inflation, 1.0);
+    assert_eq!(proposal.inflation, Qty::new(1.0));
 
     let (ledger, assessment, target, _) = setup(
         &[(10.0, 1.0, Some(12.0)), (20.0, 2.0, Some(22.0))],
@@ -553,9 +559,9 @@ fn additive_still_refuses_incomplete_non_gaussian_and_unrepresentable_proposals(
     }
     for target in [
         ForecastPayload::Interval {
-            lo: -10.0,
-            hi: 0.0,
-            nominal: Some(0.8),
+            lo: Qty::new(-10.0),
+            hi: Qty::new(0.0),
+            nominal: Some(Qty::new(0.8)),
         },
         gaussian_payload(-5.0, f64::from_bits(1)),
     ] {

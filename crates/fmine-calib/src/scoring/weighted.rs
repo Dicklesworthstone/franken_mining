@@ -6,7 +6,7 @@ use std::cmp::Ordering;
 use fmine_units::ExactQty;
 
 use super::{MAX_EMPIRICAL_SAMPLES, PositiveSum, arithmetic, weighted_gap};
-use crate::ScoreError;
+use crate::{ForecastValue, Qty, ScoreError, ScoreValue};
 
 const ZERO: ExactQty = ExactQty::from_integer(0);
 const ONE: ExactQty = ExactQty::from_integer(1);
@@ -22,8 +22,10 @@ pub fn weighted_empirical_crps(
     samples: &[f64],
     weights: &[ExactQty],
     outcome: f64,
-) -> Result<f64, ScoreError> {
-    SortedWeightedEmpirical::new(samples, weights)?.crps(outcome)
+) -> Result<Qty<ScoreValue>, ScoreError> {
+    SortedWeightedEmpirical::new(samples, weights)?
+        .crps(outcome)
+        .map(Qty::new)
 }
 
 /// Central interval of an exact-weight finite predictive distribution, without interpolation.
@@ -37,21 +39,22 @@ pub fn weighted_empirical_interval(
     samples: &[f64],
     weights: &[ExactQty],
     alpha: f64,
-) -> Result<(f64, f64), ScoreError> {
-    SortedWeightedEmpirical::new(samples, weights)?.interval(alpha)
+) -> Result<(Qty<ForecastValue>, Qty<ForecastValue>), ScoreError> {
+    let (lo, hi) = SortedWeightedEmpirical::new(samples, weights)?.interval(alpha)?;
+    Ok((Qty::new(lo), Qty::new(hi)))
 }
 
 pub(crate) fn validate_weighted(samples: &[f64], weights: &[ExactQty]) -> Result<(), ScoreError> {
     if samples.is_empty() || samples.len() > MAX_EMPIRICAL_SAMPLES {
         return Err(ScoreError::InvalidParameter {
             name: "weighted_empirical_sample_count",
-            value: samples.len() as f64,
+            value: Qty::new(samples.len() as f64),
         });
     }
     if samples.len() != weights.len() {
         return Err(ScoreError::InvalidParameter {
             name: "weighted_empirical_weight_count",
-            value: weights.len() as f64,
+            value: Qty::new(weights.len() as f64),
         });
     }
     if samples.iter().any(|value| !value.is_finite()) {
@@ -62,7 +65,7 @@ pub(crate) fn validate_weighted(samples: &[f64], weights: &[ExactQty]) -> Result
         if weight.signum() <= 0 || weight.num() > weight.den() {
             return Err(ScoreError::InvalidParameter {
                 name: "weighted_empirical_probability",
-                value: weight.to_f64(),
+                value: Qty::new(weight.to_f64()),
             });
         }
         total = total
@@ -72,7 +75,7 @@ pub(crate) fn validate_weighted(samples: &[f64], weights: &[ExactQty]) -> Result
     if total != ONE {
         return Err(ScoreError::InvalidParameter {
             name: "weighted_empirical_probability_sum",
-            value: total.to_f64(),
+            value: Qty::new(total.to_f64()),
         });
     }
     Ok(())
@@ -134,7 +137,7 @@ impl SortedWeightedEmpirical {
             return Err(ScoreError::NonFinite);
         }
         if !(alpha > 0.0 && alpha < 1.0) {
-            return Err(ScoreError::AlphaOutOfDomain(alpha));
+            return Err(ScoreError::AlphaOutOfDomain(Qty::new(alpha)));
         }
         let tail = ExactQty::from_decimal_str(&alpha.to_string())
             .and_then(|level| level.checked_div(TWO))
@@ -191,7 +194,10 @@ impl SortedWeightedEmpirical {
                 return Err(ScoreError::NonFinite);
             }
             if lo > hi {
-                return Err(ScoreError::InvertedInterval { lo, hi });
+                return Err(ScoreError::InvertedInterval {
+                    lo: Qty::new(lo),
+                    hi: Qty::new(hi),
+                });
             }
             // The loss is convex in the outcome. This selects its domain extremizer, never repairs
             // an observation: actual outcomes must independently satisfy the frozen domain.

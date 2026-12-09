@@ -18,6 +18,7 @@ use super::{
     PairStatus, PairedMember, PairedScore, SelectedPair, absent, domain, saved, score_member,
     select_pair,
 };
+use crate::{Probability, Qty, ScoreValue};
 
 pub const METHOD: &str = "Explicit supplied-target paired scoring, left minus right. Physical targets are the exact domain, site, horizon, quantity and unit labels frozen with each forecast; matched targets also require identical outcome deadlines. Each cohort must contain at most one forecast per complete target. Frozen resolution rule, eligible sources, quantity, unit, alpha, assessment cut and selector must agree. Public-bound and unclassified legacy cohorts refuse. Observed pairs require identical selected numeric values and complete citations; equality alone does not establish physical support. Missing forecasts, unresolved outcomes and source-selection mismatches remain in the union. The existing exact interval or finite-distribution CRPS owner computes scores and missing-outcome extrema. Whole-population completion bounds require a forecast and compatible selection on both sides for every target. These are descriptive arithmetic bounds, not confidence intervals, model-race significance, calibration or predictive skill. Target declarations and outcome citations remain supplied and unverified; no authenticated public-outcome claim is implied. Model families, authors, registration times and information sets may differ.";
 
@@ -71,7 +72,7 @@ pub struct SuppliedPairedAssessment {
     pub eligible_sources: Vec<String>,
     pub quantity: String,
     pub unit: String,
-    pub alpha: f64,
+    pub alpha: Qty<Probability>,
     pub as_of_ns: i64,
     pub selector: OutcomeSelector,
     pub members: Vec<SuppliedPairedMember>,
@@ -102,7 +103,7 @@ pub struct SuppliedGaussianAssessment {
     pub eligible_sources: Vec<String>,
     pub quantity: String,
     pub unit: String,
-    pub alpha: f64,
+    pub alpha: Qty<Probability>,
     pub as_of_ns: i64,
     pub selector: OutcomeSelector,
     pub members: Vec<SuppliedGaussianMember>,
@@ -110,8 +111,8 @@ pub struct SuppliedGaussianAssessment {
     pub n_unresolved: usize,
     pub n_unmatched: usize,
     pub n_arithmetic_indeterminate: usize,
-    pub observed_mean_difference: Option<f64>,
-    pub whole_population: Option<(f64, f64)>,
+    pub observed_mean_difference: Option<Qty<ScoreValue>>,
+    pub whole_population: Option<(Qty<ScoreValue>, Qty<ScoreValue>)>,
     pub digest: Digest32,
 }
 
@@ -197,7 +198,7 @@ fn paired_inputs(
     }
     if lc.spec.resolution_rule != rc.spec.resolution_rule
         || lc.spec.eligible_sources != rc.spec.eligible_sources
-        || lc.spec.policy.alpha.to_bits() != rc.spec.policy.alpha.to_bits()
+        || lc.spec.policy.alpha.value().to_bits() != rc.spec.policy.alpha.value().to_bits()
     {
         return Err(domain(
             "supplied comparisons require identical frozen resolution rules, eligible sources and alpha",
@@ -408,12 +409,20 @@ impl ForecastLedger {
             members
                 .iter()
                 .filter(|m| m.pair.status == PairStatus::Paired)
-                .map(|m| m.pair.difference),
-        );
-        let whole_population =
-            gaussian::mean(members.iter().map(|m| m.pair.completion.map(|b| b.0))).zip(
-                gaussian::mean(members.iter().map(|m| m.pair.completion.map(|b| b.1))),
-            );
+                .map(|m| m.pair.difference.map(Qty::value)),
+        )
+        .map(Qty::new);
+        let whole_population = gaussian::mean(
+            members
+                .iter()
+                .map(|m| m.pair.completion.map(|b| b.0.value())),
+        )
+        .zip(gaussian::mean(
+            members
+                .iter()
+                .map(|m| m.pair.completion.map(|b| b.1.value())),
+        ))
+        .map(|(lo, hi)| (Qty::new(lo), Qty::new(hi)));
         let mut result = SuppliedGaussianAssessment {
             left_assessment: left.digest,
             right_assessment: right.digest,
@@ -445,10 +454,10 @@ impl ForecastLedger {
 
 impl SuppliedGaussianAssessment {
     fn canonical_bytes(&self) -> Vec<u8> {
-        fn number(enc: &mut Encoder, value: Option<f64>) {
+        fn number(enc: &mut Encoder, value: Option<Qty<ScoreValue>>) {
             enc.put_u8(u8::from(value.is_some()));
             if let Some(value) = value {
-                enc.put_u64(value.to_bits());
+                enc.put_u64(value.value().to_bits());
             }
         }
         let mut enc = Encoder::new_frame(*b"SGCR", 1);
@@ -509,8 +518,8 @@ impl SuppliedPairedAssessment {
             for interval in [pair.left_interval, pair.right_interval] {
                 enc.put_u8(u8::from(interval.is_some()));
                 if let Some((lo, hi)) = interval {
-                    enc.put_u64(lo.to_bits());
-                    enc.put_u64(hi.to_bits());
+                    enc.put_u64(lo.value().to_bits());
+                    enc.put_u64(hi.value().to_bits());
                 }
             }
             rat(&mut enc, pair.difference);

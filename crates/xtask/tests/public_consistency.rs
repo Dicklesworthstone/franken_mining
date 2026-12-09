@@ -349,14 +349,14 @@ for h in ambiguous['transitions']:
     fn test_clopper_pearson_known_answers_and_edge_cases() {
         // Equal-tailed exact-binomial limits: for 0/5, (1-p)^5 = 0.025; the 5/5 case is its reflection.
         let (lo, hi) = clopper_pearson_95(0, 5).unwrap();
-        assert_eq!(lo, 0.0);
-        assert!((hi - 0.5218237501049815).abs() < 1e-12, "{hi}");
+        assert_eq!(lo.value(), 0.0);
+        assert!((hi.value() - 0.5218237501049815).abs() < 1e-12, "{hi:?}");
         let (lo, hi) = clopper_pearson_95(5, 5).unwrap();
-        assert!((lo - 0.4781762498950185).abs() < 1e-12, "{lo}");
-        assert_eq!(hi, 1.0);
+        assert!((lo.value() - 0.4781762498950185).abs() < 1e-12, "{lo:?}");
+        assert_eq!(hi.value(), 1.0);
         let (lo, hi) = clopper_pearson_95(5, 10).unwrap();
-        assert!((lo - 0.1870860284473985).abs() < 1e-12, "{lo}");
-        assert!((hi - 0.8129139715526015).abs() < 1e-12, "{hi}");
+        assert!((lo.value() - 0.1870860284473985).abs() < 1e-12, "{lo:?}");
+        assert!((hi.value() - 0.8129139715526015).abs() < 1e-12, "{hi:?}");
         assert_eq!(clopper_pearson_95(0, 0), None);
         assert_eq!(clopper_pearson_95(6, 5), None);
         assert_eq!(clopper_pearson_95(1, 100_001), None);
@@ -369,7 +369,7 @@ for h in ambiguous['transitions']:
         ] {
             let actual = clopper_pearson_95(k, n).unwrap();
             assert!(
-                (actual.0 - lo).abs() < 1e-11 && (actual.1 - hi).abs() < 1e-11,
+                (actual.0.value() - lo).abs() < 1e-11 && (actual.1.value() - hi).abs() < 1e-11,
                 "{k}/{n}: {actual:?}"
             );
         }
@@ -377,6 +377,7 @@ for h in ambiguous['transitions']:
             for k in [0, 1, n / 2, n - 1, n] {
                 let (lo, hi) = clopper_pearson_95(k, n).unwrap();
                 let (rlo, rhi) = clopper_pearson_95(n - k, n).unwrap();
+                let (lo, hi, rlo, rhi) = (lo.value(), hi.value(), rlo.value(), rhi.value());
                 let observed = k as f64 / n as f64;
                 assert!(lo <= observed && observed <= hi, "{k}/{n}: {lo}..{hi}");
                 assert!((lo + rhi - 1.0).abs() < 1e-10);

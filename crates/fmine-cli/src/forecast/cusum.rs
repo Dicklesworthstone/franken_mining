@@ -3,6 +3,7 @@
 
 use std::fmt::Write as _;
 
+use fmine_calib::Qty;
 use fmine_calib::ledger::{CusumMonitorAssessment, CusumMonitorPolicy};
 use fmine_numerics::eproc::cusum::CusumSnapshot;
 
@@ -24,8 +25,8 @@ pub(super) fn parse(row: &Row<'_>, state: &Replay) -> Result<Option<CusumMonitor
         return Ok(None);
     }
     Ok(Some(CusumMonitorPolicy {
-        reference_value: row.number("cusum_reference_value")?,
-        threshold: row.number("cusum_threshold")?,
+        reference_value: Qty::new(row.number("cusum_reference_value")?),
+        threshold: Qty::new(row.number("cusum_threshold")?),
         support: row.string("cusum_support")?.to_string(),
         reference_assumption: row.string("cusum_reference_assumption")?.to_string(),
         tuning_basis: row.string("cusum_tuning_basis")?.to_string(),
@@ -40,8 +41,8 @@ pub(super) fn parse(row: &Row<'_>, state: &Replay) -> Result<Option<CusumMonitor
 pub(super) fn policy_json(p: &CusumMonitorPolicy) -> String {
     format!(
         "{{\"reference_value\":{},\"threshold\":{},\"support\":{},\"reference_assumption\":{},\"tuning_basis\":{},\"order\":[{}]}}",
-        p.reference_value,
-        p.threshold,
+        p.reference_value.value(),
+        p.threshold.value(),
         js(&p.support),
         js(&p.reference_assumption),
         js(&p.tuning_basis),
@@ -76,7 +77,7 @@ pub(super) fn assessment_json(state: &Replay, report: &Assessment) -> Result<Str
     let observations = m.observations.iter().map(|o| {
         Ok(format!(
             "{{\"member\":{},\"mean\":{},\"std_dev\":{},\"standardized_residual\":{},\"snapshot\":{}}}",
-            state.member_json(&o.member)?, o.mean, o.std_dev, o.standardized_residual, snapshot_json(o.snapshot),
+            state.member_json(&o.member)?, o.mean.value(), o.std_dev.value(), o.standardized_residual.value(), snapshot_json(o.snapshot),
         ))
     }).collect::<Result<Vec<_>, Refusal>>()?.join(",");
     let blocked = m
@@ -109,8 +110,8 @@ pub(super) fn markdown(state: &Replay, m: &CusumMonitorAssessment) -> String {
         text(&m.policy.support),
         text(&m.policy.reference_assumption),
         text(&m.policy.tuning_basis),
-        m.policy.reference_value,
-        m.policy.threshold,
+        m.policy.reference_value.value(),
+        m.policy.threshold.value(),
         s.n,
         s.upper,
         s.lower,
@@ -134,14 +135,14 @@ pub(super) fn markdown(state: &Replay, m: &CusumMonitorAssessment) -> String {
                 "| {} | {} | {} / {} | {}; {} / {} / {}; SHA-256 `{}` | {} | {} / {} | `{event}` |",
                 i + 1,
                 text(state.alias(o.member.forecast_id)),
-                o.mean,
-                o.std_dev,
-                value,
+                o.mean.value(),
+                o.std_dev.value(),
+                value.value(),
                 text(&citation.source),
                 text(&citation.vintage),
                 text(&citation.locator),
                 fmine_core::hash::Digest32(citation.sha256).to_hex(),
-                o.standardized_residual,
+                o.standardized_residual.value(),
                 o.snapshot.upper,
                 o.snapshot.lower,
             );

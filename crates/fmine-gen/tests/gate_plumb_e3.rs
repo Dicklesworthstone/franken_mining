@@ -23,7 +23,7 @@
 
 use fmine_calib::{
     DualSurpriseConfig, ForecastOutcome, GlobalPosteriorBaseline, LayeredConfig,
-    LayeredRecalibrator, RawForecast,
+    LayeredRecalibrator, Qty, RawForecast,
 };
 use fmine_core::det::{ln, sqrt};
 use fmine_core::rand::{PhiloxStream, RngKey};
@@ -45,15 +45,15 @@ const CAPEX_BASE_SIGMA: f64 = 0.10;
 fn layered_config() -> LayeredConfig {
     LayeredConfig {
         monitor: DualSurpriseConfig {
-            eproc_alpha: 0.04,
-            cusum_k: 0.5,
-            cusum_h: 8.5,
-            alarm_scale: 1.50,
+            eproc_alpha: Qty::new(0.04),
+            cusum_k: Qty::new(0.5),
+            cusum_h: Qty::new(8.5),
+            alarm_scale: Qty::new(1.50),
         },
         // DESIGN: Use L5's 1.5x scale for the warm-up prior and the mature segment's variance ridge.
-        prior_kappa: 0.25,
-        prior_alpha: 1.0,
-        prior_scale_mult: 1.5,
+        prior_kappa: Qty::new(0.25),
+        prior_alpha: Qty::new(1.0),
+        prior_scale_mult: Qty::new(1.5),
     }
 }
 
@@ -103,8 +103,8 @@ where
     for w in 0..worlds {
         let (ys, raw_sigma) = generate_world(w);
         let raw = RawForecast {
-            mean: 0.0,
-            std_dev: raw_sigma,
+            mean: Qty::new(0.0),
+            std_dev: Qty::new(raw_sigma),
         };
         let mut stack = LayeredRecalibrator::new(cfg).expect("layered stack");
         let mut global = GlobalPosteriorBaseline::new(cfg).expect("global posterior");
@@ -119,7 +119,7 @@ where
 
             if alarm_step.is_some() && post_count < POST_ALARM_WINDOW {
                 post_count += 1;
-                let y_obs = ForecastOutcome(y);
+                let y_obs = ForecastOutcome(Qty::new(y));
                 let l_hit = usize::from(pred.published_interval_80.contains(y_obs));
                 let g_hit = usize::from(glob_iv.contains(y_obs));
                 let r_hit = usize::from(pred.raw_interval_80.contains(y_obs));
@@ -141,10 +141,10 @@ where
             }
 
             let snap = stack
-                .observe_resolution(raw, ForecastOutcome(y))
+                .observe_resolution(raw, ForecastOutcome(Qty::new(y)))
                 .expect("stack observe");
             global
-                .observe_resolution(raw, ForecastOutcome(y))
+                .observe_resolution(raw, ForecastOutcome(Qty::new(y)))
                 .expect("global observe");
 
             eproc_alarmed = snap.eproc_alarm;
@@ -330,8 +330,8 @@ fn test_gate_plumb_e3_layered_stack_restores_coverage_while_global_posterior_fai
     let ctrl_harness = ScoringHarness::new(GATE_PLUMB_E3_SEED_BASE + 20_000, "gate-plumb-e3-ctrl");
     let cfg = layered_config();
     let raw = RawForecast {
-        mean: 0.0,
-        std_dev: fault_sigma,
+        mean: Qty::new(0.0),
+        std_dev: Qty::new(fault_sigma),
     };
     let mut ctrl_alarms = 0usize;
     let mut ctrl_raw_width = 0.0_f64;
@@ -344,11 +344,11 @@ fn test_gate_plumb_e3_layered_stack_restores_coverage_while_global_posterior_fai
         let mut stack = LayeredRecalibrator::new(cfg).expect("layered stack");
         for p in &obs.periods {
             let pred = stack.predict(raw).expect("predict");
-            ctrl_raw_width += 2.0 * pred.raw_interval_80.half_width;
-            ctrl_pub_width += 2.0 * pred.published_interval_80.half_width;
+            ctrl_raw_width += 2.0 * pred.raw_interval_80.half_width.value();
+            ctrl_pub_width += 2.0 * pred.published_interval_80.half_width.value();
             let y = ln(p.plant_sampler_grade_g_per_t / BASE_TRUE_GRADE);
             stack
-                .observe_resolution(raw, ForecastOutcome(y))
+                .observe_resolution(raw, ForecastOutcome(Qty::new(y)))
                 .expect("observe");
         }
         if stack.monitor_snapshot().any_alarm {

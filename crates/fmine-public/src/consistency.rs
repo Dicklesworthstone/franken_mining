@@ -268,8 +268,8 @@ fn family_counts_json<F: ConsistencyFamily>(
                         |(lo, hi)| {
                             format!(
                                 "[{},{}]",
-                                statistic(lo, CONSISTENCY_CP95_LO),
-                                statistic(hi, CONSISTENCY_CP95_HI)
+                                statistic(lo.value(), CONSISTENCY_CP95_LO),
+                                statistic(hi.value(), CONSISTENCY_CP95_HI)
                             )
                         },
                     );

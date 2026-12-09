@@ -3,7 +3,7 @@
 //! This module supplies no shared realization-space or calibration claim; weighting must be explicit.
 //! Determinism: DeterministicPerIsa (no cross-host empirical-score digest has been established).
 
-use crate::ScoreError;
+use crate::{ForecastValue, Probability, Qty, ScoreError, ScoreValue};
 use fmine_core::det;
 
 mod weighted;
@@ -23,16 +23,19 @@ pub(crate) fn gaussian_crps_bounds(
         return Err(ScoreError::NonFinite);
     }
     if lo > hi {
-        return Err(ScoreError::InvertedInterval { lo, hi });
+        return Err(ScoreError::InvertedInterval {
+            lo: Qty::new(lo),
+            hi: Qty::new(hi),
+        });
     }
-    let left = crate::gaussian_crps(mean, std_dev, lo)?;
-    let right = crate::gaussian_crps(mean, std_dev, hi)?;
+    let left = crate::gaussian_crps(mean, std_dev, lo)?.value();
+    let right = crate::gaussian_crps(mean, std_dev, hi)?.value();
     let minimum = if mean < lo {
         left
     } else if mean > hi {
         right
     } else {
-        crate::gaussian_crps(mean, std_dev, mean)?
+        crate::gaussian_crps(mean, std_dev, mean)?.value()
     };
     let maximum = left.max(right);
     if [left, right, minimum]
@@ -56,20 +59,20 @@ pub fn bernoulli_log_score(
     probability: f64,
     outcome: bool,
     probability_floor: f64,
-) -> Result<f64, ScoreError> {
+) -> Result<Qty<ScoreValue>, ScoreError> {
     if !probability.is_finite() || !probability_floor.is_finite() {
         return Err(ScoreError::NonFinite);
     }
     if !(0.0..=1.0).contains(&probability) {
         return Err(ScoreError::InvalidParameter {
             name: "event_probability",
-            value: probability,
+            value: Qty::new(probability),
         });
     }
     if !(probability_floor > 0.0 && probability_floor < 0.5) {
         return Err(ScoreError::InvalidParameter {
             name: "event_log_floor",
-            value: probability_floor,
+            value: Qty::new(probability_floor),
         });
     }
     let assigned = if outcome {
@@ -92,7 +95,7 @@ pub fn bernoulli_log_score(
         -det::ln(assigned)
     };
     if loss.is_finite() && loss >= 0.0 {
-        Ok(loss)
+        Ok(Qty::new(loss))
     } else {
         Err(arithmetic("event log score"))
     }
@@ -106,8 +109,8 @@ pub const MAX_EMPIRICAL_SAMPLES: usize = 4096;
 /// DESIGN: integrate the squared ECDF error over positive sorted gaps in O(n log n) time and O(n)
 /// scratch space. This avoids subtracting two large absolute-deviation expectations. Invalid sample
 /// counts, nonfinite inputs and unrepresentable score arithmetic refuse; no score is clamped.
-pub fn empirical_crps(samples: &[f64], outcome: f64) -> Result<f64, ScoreError> {
-    SortedEmpirical::new(samples)?.crps(outcome)
+pub fn empirical_crps(samples: &[f64], outcome: f64) -> Result<Qty<ScoreValue>, ScoreError> {
+    SortedEmpirical::new(samples)?.crps(outcome).map(Qty::new)
 }
 
 /// The central `(1 - alpha)` interval of the uniform empirical distribution.
@@ -116,8 +119,12 @@ pub fn empirical_crps(samples: &[f64], outcome: f64) -> Result<f64, ScoreError> 
 /// A quantile is the first sorted sample whose computed f64 CDF fraction `k / n` is at least the
 /// requested level. Equality selects that sample, including exact CDF jumps; levels rounded to zero
 /// or one select the minimum or maximum. Comparing CDF fractions avoids a rounded `ceil(n * p)`.
-pub fn empirical_interval(samples: &[f64], alpha: f64) -> Result<(f64, f64), ScoreError> {
-    SortedEmpirical::new(samples)?.interval(alpha)
+pub fn empirical_interval(
+    samples: &[f64],
+    alpha: f64,
+) -> Result<(Qty<ForecastValue>, Qty<ForecastValue>), ScoreError> {
+    let (lo, hi) = SortedEmpirical::new(samples)?.interval(alpha)?;
+    Ok((Qty::new(lo), Qty::new(hi)))
 }
 
 /// One sort can serve an assessment's interval, score and unresolved-outcome bounds.
@@ -130,7 +137,7 @@ impl SortedEmpirical {
         if samples.is_empty() || samples.len() > MAX_EMPIRICAL_SAMPLES {
             return Err(ScoreError::InvalidParameter {
                 name: "empirical_sample_count",
-                value: samples.len() as f64,
+                value: Qty::new(samples.len() as f64),
             });
         }
         if samples.iter().any(|value| !value.is_finite()) {
@@ -161,7 +168,7 @@ impl SortedEmpirical {
             return Err(ScoreError::NonFinite);
         }
         if !(alpha > 0.0 && alpha < 1.0) {
-            return Err(ScoreError::AlphaOutOfDomain(alpha));
+            return Err(ScoreError::AlphaOutOfDomain(Qty::<Probability>::new(alpha)));
         }
         Ok((self.quantile(alpha / 2.0), self.quantile(1.0 - alpha / 2.0)))
     }
@@ -305,7 +312,7 @@ mod tests {
                 assert!((actual.1 - sd * expected.1).abs() < 2e-13);
                 for step in 0..=1024 {
                     let y = shifted.0 + (shifted.1 - shifted.0) * f64::from(step) / 1024.0;
-                    let score = crate::gaussian_crps(mean, sd, y).unwrap();
+                    let score = crate::gaussian_crps(mean, sd, y).unwrap().value();
                     assert!(score >= actual.0 - 2e-13 && score <= actual.1 + 2e-13);
                 }
             }
@@ -347,25 +354,28 @@ mod tests {
             for occurred in [false, true] {
                 let assigned = if occurred { p } else { 1.0 - p };
                 let expected = -assigned.max(0.01).ln();
-                let got = bernoulli_log_score(p, occurred, 0.01).unwrap();
+                let got = bernoulli_log_score(p, occurred, 0.01).unwrap().value();
                 assert!((got - expected).abs() < 2e-14, "p={p}, outcome={occurred}");
             }
         }
-        assert_eq!(bernoulli_log_score(1.0, true, 0.01).unwrap(), 0.0);
-        assert_eq!(bernoulli_log_score(0.0, false, 0.01).unwrap(), 0.0);
+        assert_eq!(bernoulli_log_score(1.0, true, 0.01).unwrap().value(), 0.0);
+        assert_eq!(bernoulli_log_score(0.0, false, 0.01).unwrap().value(), 0.0);
         assert_eq!(
             bernoulli_log_score(0.0, true, 0.01).unwrap(),
             bernoulli_log_score(0.005, true, 0.01).unwrap()
         );
         // FACT: -ln(1-p) is positive even when floating-point subtraction rounds 1-p to one.
         for p in [f64::from_bits(1), 1e-300, 1e-20, 1e-12, 1e-8] {
-            let got = bernoulli_log_score(p, false, 0.01).unwrap();
+            let got = bernoulli_log_score(p, false, 0.01).unwrap().value();
             let expected = -(-p).ln_1p();
             assert!(got > 0.0);
             assert!((got / expected - 1.0).abs() < 2e-14);
         }
         let smallest = f64::from_bits(1);
-        assert!((bernoulli_log_score(0.0, true, smallest).unwrap() + smallest.ln()).abs() < 1e-12);
+        assert!(
+            (bernoulli_log_score(0.0, true, smallest).unwrap().value() + smallest.ln()).abs()
+                < 1e-12
+        );
     }
 
     #[test]
@@ -398,10 +408,10 @@ mod tests {
 
     #[test]
     fn empirical_crps_matches_independent_pairwise_known_answers() {
-        assert_eq!(empirical_crps(&[2.0], 5.0).unwrap(), 3.0);
-        assert_eq!(empirical_crps(&[2.0, 2.0, 2.0], 2.0).unwrap(), 0.0);
-        assert_eq!(empirical_crps(&[0.0, 2.0], 1.0).unwrap(), 0.5);
-        assert_eq!(empirical_crps(&[0.0, 2.0], 3.0).unwrap(), 1.5);
+        assert_eq!(empirical_crps(&[2.0], 5.0).unwrap().value(), 3.0);
+        assert_eq!(empirical_crps(&[2.0, 2.0, 2.0], 2.0).unwrap().value(), 0.0);
+        assert_eq!(empirical_crps(&[0.0, 2.0], 1.0).unwrap().value(), 0.5);
+        assert_eq!(empirical_crps(&[0.0, 2.0], 3.0).unwrap().value(), 1.5);
         let values = [-1.0, 0.0, 2.0];
         for code in 0..81 {
             let mut digits = code;
@@ -413,7 +423,7 @@ mod tests {
                 })
                 .collect();
             for outcome in [-2.0, -0.5, 0.0, 1.0, 3.0] {
-                let got = empirical_crps(&samples, outcome).unwrap();
+                let got = empirical_crps(&samples, outcome).unwrap().value();
                 assert_eq!(got, quadratic_oracle(&samples, outcome));
             }
         }
@@ -426,8 +436,8 @@ mod tests {
         let replicated = original.repeat(2);
         for values in [&reordered[..], &replicated] {
             assert_eq!(
-                empirical_crps(values, 3.0).unwrap().to_bits(),
-                empirical_crps(&original, 3.0).unwrap().to_bits()
+                empirical_crps(values, 3.0).unwrap().value().to_bits(),
+                empirical_crps(&original, 3.0).unwrap().value().to_bits()
             );
             for alpha in [0.1, 0.2, 0.5, 0.9] {
                 assert_eq!(
@@ -441,15 +451,21 @@ mod tests {
     #[test]
     fn inverse_ecdf_selects_closed_jumps_without_rounded_rank_multiplication() {
         let samples: Vec<_> = (0..100).map(f64::from).collect();
-        assert_eq!(empirical_interval(&samples, 0.14).unwrap(), (6.0, 92.0));
-        assert_eq!(empirical_interval(&[7.0], 0.2).unwrap(), (7.0, 7.0));
+        assert_eq!(
+            empirical_interval(&samples, 0.14).unwrap(),
+            (Qty::new(6.0), Qty::new(92.0))
+        );
+        assert_eq!(
+            empirical_interval(&[7.0], 0.2).unwrap(),
+            (Qty::new(7.0), Qty::new(7.0))
+        );
         assert_eq!(
             empirical_interval(&[0.0, 1.0, 2.0, 3.0], 0.5).unwrap(),
-            (0.0, 2.0)
+            (Qty::new(0.0), Qty::new(2.0))
         );
         assert_eq!(
             empirical_interval(&[0.0, 1.0], f64::from_bits(1)).unwrap(),
-            (0.0, 1.0)
+            (Qty::new(0.0), Qty::new(1.0))
         );
     }
 
@@ -457,11 +473,15 @@ mod tests {
     fn positive_gap_scores_retain_large_offsets_and_representable_wide_gaps() {
         let offset = 1e16;
         assert_eq!(
-            empirical_crps(&[offset, offset + 4.0], offset + 2.0).unwrap(),
+            empirical_crps(&[offset, offset + 4.0], offset + 2.0)
+                .unwrap()
+                .value(),
             1.0
         );
         assert_eq!(
-            empirical_crps(&[-f64::MAX, f64::MAX], f64::MAX).unwrap(),
+            empirical_crps(&[-f64::MAX, f64::MAX], f64::MAX)
+                .unwrap()
+                .value(),
             f64::MAX / 2.0
         );
         assert!(matches!(
@@ -482,7 +502,9 @@ mod tests {
         }
         assert!(empirical_crps(&vec![0.0; MAX_EMPIRICAL_SAMPLES + 1], 0.0).is_err());
         assert_eq!(
-            empirical_crps(&vec![0.0; MAX_EMPIRICAL_SAMPLES], 0.0).unwrap(),
+            empirical_crps(&vec![0.0; MAX_EMPIRICAL_SAMPLES], 0.0)
+                .unwrap()
+                .value(),
             0.0
         );
         assert!(empirical_crps(&[0.0], f64::NAN).is_err());

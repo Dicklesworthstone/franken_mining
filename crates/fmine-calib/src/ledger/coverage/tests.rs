@@ -11,9 +11,9 @@ use fmine_core::hash::{Digest32, blake3_hash};
 
 fn interval() -> ForecastPayload {
     ForecastPayload::Interval {
-        lo: 0.0,
-        hi: 1.0,
-        nominal: Some(0.8),
+        lo: Qty::new(0.0),
+        hi: Qty::new(1.0),
+        nominal: Some(Qty::new(0.8)),
     }
 }
 
@@ -28,7 +28,7 @@ fn citation(vintage: &str) -> OutcomeCitation {
 
 fn published(value: f64) -> OutcomeKind {
     OutcomeKind::Published {
-        value,
+        value: Qty::new(value),
         citation: citation("v1"),
     }
 }
@@ -52,7 +52,7 @@ fn setup(payloads: Vec<ForecastPayload>) -> (ForecastLedger, CohortSpec, Vec<Obj
         eligible_sources: vec!["synthetic".into()],
         policy: AssessmentPolicy {
             coverage_monitor: Some(CoverageMonitorPolicy {
-                alarm_alpha: 0.05,
+                alarm_alpha: Qty::new(0.05),
                 support: "Non-overlapping synthetic monthly reconciled domain totals".into(),
                 conditional_null:
                     "Assume P(hit_t | every prior monthly outcome) = 0.8 in frozen month order"
@@ -129,7 +129,7 @@ fn originals_and_first_crossing_survive_restatements_and_lower_current_evidence(
                 104,
                 105,
                 OutcomeKind::Restated {
-                    value: 0.5,
+                    value: Qty::new(0.5),
                     citation: citation("v2"),
                     supersedes: 1,
                 },
@@ -241,7 +241,7 @@ fn malformed_monitor_policies_refuse_without_mutating_authority() {
     let mut invalid = Vec::new();
     for alarm_alpha in [0.0, 1.0, -0.1, f64::NAN, f64::INFINITY] {
         invalid.push(CoverageMonitorPolicy {
-            alarm_alpha,
+            alarm_alpha: Qty::new(alarm_alpha),
             ..valid.clone()
         });
     }
@@ -288,22 +288,24 @@ fn malformed_monitor_policies_refuse_without_mutating_authority() {
 fn missing_probability_discrete_payloads_and_nearby_nominals_are_not_exact_nulls() {
     let bad_payloads = [
         ForecastPayload::Interval {
-            lo: 0.0,
-            hi: 1.0,
+            lo: Qty::new(0.0),
+            hi: Qty::new(1.0),
             nominal: None,
         },
         ForecastPayload::Interval {
-            lo: 0.0,
-            hi: 1.0,
-            nominal: Some(0.8 + 1e-13),
+            lo: Qty::new(0.0),
+            hi: Qty::new(1.0),
+            nominal: Some(Qty::new(0.8 + 1e-13)),
         },
-        ForecastPayload::Bernoulli { probability: 0.8 },
+        ForecastPayload::Bernoulli {
+            probability: Qty::new(0.8),
+        },
         ForecastPayload::Empirical {
-            samples: vec![0.0, 1.0, 2.0],
+            samples: vec![Qty::new(0.0), Qty::new(1.0), Qty::new(2.0)],
         },
         ForecastPayload::Quantiles {
-            levels: vec![0.1 + 1e-13, 0.9],
-            values: vec![0.0, 1.0],
+            levels: vec![Qty::new(0.1 + 1e-13), Qty::new(0.9)],
+            values: vec![Qty::new(0.0), Qty::new(1.0)],
         },
     ];
     for payload in bad_payloads {
@@ -326,17 +328,17 @@ fn missing_probability_discrete_payloads_and_nearby_nominals_are_not_exact_nulls
 fn collapsed_intervals_refuse_monitoring_but_allow_descriptive_scoring() {
     let collapsed_payloads = [
         ForecastPayload::Interval {
-            lo: 1.0,
-            hi: 1.0,
-            nominal: Some(0.8),
+            lo: Qty::new(1.0),
+            hi: Qty::new(1.0),
+            nominal: Some(Qty::new(0.8)),
         },
         ForecastPayload::Quantiles {
-            levels: vec![0.1, 0.9],
-            values: vec![1.0, 1.0],
+            levels: vec![Qty::new(0.1), Qty::new(0.9)],
+            values: vec![Qty::new(1.0), Qty::new(1.0)],
         },
         ForecastPayload::Gaussian {
-            mean: 1e16,
-            std_dev: 0.1,
+            mean: Qty::new(1e16),
+            std_dev: Qty::new(0.1),
         },
     ];
     for payload in collapsed_payloads {
@@ -354,13 +356,13 @@ fn collapsed_intervals_refuse_monitoring_but_allow_descriptive_scoring() {
 #[test]
 fn gaussian_and_exact_central_quantiles_are_admitted_without_tolerance_aliasing() {
     let quantiles = ForecastPayload::Quantiles {
-        levels: vec![0.1 - 1e-13, 0.1, 0.9],
-        values: vec![-10.0, 0.0, 1.0],
+        levels: vec![Qty::new(0.1 - 1e-13), Qty::new(0.1), Qty::new(0.9)],
+        values: vec![Qty::new(-10.0), Qty::new(0.0), Qty::new(1.0)],
     };
     let (mut ledger, spec, ids) = setup(vec![
         ForecastPayload::Gaussian {
-            mean: 0.0,
-            std_dev: 1.0,
+            mean: Qty::new(0.0),
+            std_dev: Qty::new(1.0),
         },
         quantiles,
     ]);
@@ -376,7 +378,10 @@ fn gaussian_and_exact_central_quantiles_are_admitted_without_tolerance_aliasing(
             .assess(cohort, 103, OutcomeSelector::FirstPublished)
             .unwrap(),
     );
-    assert_eq!(evidence.observations[1].interval, (0.0, 1.0));
+    assert_eq!(
+        evidence.observations[1].interval,
+        (Qty::new(0.0), Qty::new(1.0))
+    );
     assert!(!evidence.observations[1].hit);
     assert_eq!(evidence.snapshot.hits, 1);
 }
@@ -388,7 +393,7 @@ fn correlation_sensitivity_never_changes_conditional_evidence() {
     for rho in [0.0, 0.9] {
         let mut trial = ledger.clone();
         let mut policy = spec.clone();
-        policy.policy.correlation_range = (rho, rho);
+        policy.policy.correlation_range = (Qty::new(rho), Qty::new(rho));
         let cohort = trial.freeze_cohort(policy).unwrap();
         for (i, id) in ids.iter().enumerate() {
             trial
@@ -482,7 +487,7 @@ fn configuration_and_every_monitor_evidence_component_are_digest_bound() {
     edits[0].coverage_monitor.as_mut().unwrap().observations[0].hit = false;
     edits[1].coverage_monitor.as_mut().unwrap().observations[0]
         .interval
-        .1 = 2.0;
+        .1 = Qty::new(2.0);
     edits[2].coverage_monitor.as_mut().unwrap().observations[0]
         .member
         .selected_event = None;
@@ -519,7 +524,7 @@ fn configuration_and_every_monitor_evidence_component_are_digest_bound() {
         .as_mut()
         .unwrap()
         .policy
-        .alarm_alpha = 0.1;
+        .alarm_alpha = Qty::new(0.1);
     for edited in edits {
         assert_ne!(blake3_hash(&edited.canonical_bytes()), original.digest);
     }
@@ -533,7 +538,9 @@ fn unmonitored_assessment_matches_the_complete_legacy_v1_frame() {
             "golden",
             1,
             100,
-            ForecastPayload::Bernoulli { probability: 0.25 },
+            ForecastPayload::Bernoulli {
+                probability: Qty::new(0.25),
+            },
         )
         .unwrap();
     let cohort = ledger
@@ -544,7 +551,7 @@ fn unmonitored_assessment_matches_the_complete_legacy_v1_frame() {
             resolution_rule: "binary event".into(),
             eligible_sources: vec!["synthetic".into()],
             policy: AssessmentPolicy {
-                correlation_range: (0.0, 0.0),
+                correlation_range: (Qty::new(0.0), Qty::new(0.0)),
                 ..AssessmentPolicy::default()
             },
         })
@@ -561,7 +568,7 @@ fn unmonitored_assessment_matches_the_complete_legacy_v1_frame() {
             101,
             102,
             OutcomeKind::Published {
-                value: 1.0,
+                value: Qty::new(1.0),
                 citation,
             },
         )
@@ -633,7 +640,7 @@ fn an_early_alarm_precludes_positive_calibration_after_aggregate_recovery() {
         })
         .collect();
     let (ledger, mut spec, ids) = setup(vec![interval(); outcomes.len()]);
-    spec.policy.correlation_range = (0.0, 0.0);
+    spec.policy.correlation_range = (Qty::new(0.0), Qty::new(0.0));
     for enabled in [false, true] {
         let mut trial = ledger.clone();
         let mut policy = spec.clone();
@@ -651,7 +658,7 @@ fn an_early_alarm_precludes_positive_calibration_after_aggregate_recovery() {
             .unwrap();
         assert_eq!(
             report.summary.coverage.unwrap().observed_fraction,
-            Some(0.8)
+            Some(Qty::new(0.8))
         );
         if enabled {
             assert_eq!(monitor(report).snapshot.first_crossing, Some(3));
@@ -671,12 +678,12 @@ fn coverage_alarm_preserves_existing_overconfidence_and_bias_findings() {
     ] {
         let (mut ledger, mut spec, ids) = setup(vec![
             ForecastPayload::Gaussian {
-                mean: 0.0,
-                std_dev: 1.0
+                mean: Qty::new(0.0),
+                std_dev: Qty::new(1.0),
             };
             40
         ]);
-        spec.policy.correlation_range = (0.0, 0.0);
+        spec.policy.correlation_range = (Qty::new(0.0), Qty::new(0.0));
         let cohort = ledger.freeze_cohort(spec).unwrap();
         for (i, id) in ids.iter().enumerate() {
             let value = if expected == crate::CalibrationFlag::Biased || i % 2 == 0 {

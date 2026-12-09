@@ -12,7 +12,7 @@ use fmine_calib::record::{format_utc, parse_hex32, parse_utc};
 use fmine_calib::{
     Assessment, AssessmentPolicy, CalibrationFlag, Cohort, CohortSpec, CoverageMonitorAssessment,
     CoverageMonitorPolicy, CoverageSummary, ForecastLedger, ForecastPayload, MemberAssessment,
-    MemberOutcome, MissingReason, OutcomeCitation, OutcomeKind, OutcomeSelector, ScoreSummary,
+    MemberOutcome, MissingReason, OutcomeCitation, OutcomeKind, OutcomeSelector, Qty, ScoreSummary,
 };
 use fmine_core::hash::{Digest32, sha256};
 use fmine_core::id::ObjectId;
@@ -226,26 +226,26 @@ impl Replay {
         }
         let payload = match kind {
             "gaussian" => ForecastPayload::Gaussian {
-                mean: row.number("mean")?,
-                std_dev: row.number("std_dev")?,
+                mean: Qty::new(row.number("mean")?),
+                std_dev: Qty::new(row.number("std_dev")?),
             },
             "interval" => ForecastPayload::Interval {
-                lo: row.number("lo")?,
-                hi: row.number("hi")?,
-                nominal: row.optional_number("nominal")?,
+                lo: Qty::new(row.number("lo")?),
+                hi: Qty::new(row.number("hi")?),
+                nominal: row.optional_number("nominal")?.map(Qty::new),
             },
             "quantiles" => ForecastPayload::Quantiles {
-                levels: row.numbers("levels")?,
-                values: row.numbers("values")?,
+                levels: row.numbers("levels")?.into_iter().map(Qty::new).collect(),
+                values: row.numbers("values")?.into_iter().map(Qty::new).collect(),
             },
             "bernoulli" => ForecastPayload::Bernoulli {
-                probability: row.number("probability")?,
+                probability: Qty::new(row.number("probability")?),
             },
             "empirical" => ForecastPayload::Empirical {
-                samples: row.numbers("samples")?,
+                samples: row.numbers("samples")?.into_iter().map(Qty::new).collect(),
             },
             "weighted_empirical" => ForecastPayload::WeightedEmpirical {
-                samples: row.numbers("samples")?,
+                samples: row.numbers("samples")?.into_iter().map(Qty::new).collect(),
                 weights: row.exact_weights()?,
             },
             _ => return Err(invalid("unsupported forecast kind")),
@@ -302,7 +302,7 @@ impl Replay {
         )?;
         let mut policy = AssessmentPolicy::default();
         if let Some(alpha) = row.optional_number("alpha")? {
-            policy.alpha = alpha;
+            policy.alpha = Qty::new(alpha);
         }
         if let Some(n) = row.optional_integer("min_calibration_n")? {
             policy.min_calibration_n = usize::try_from(n)
@@ -310,15 +310,15 @@ impl Replay {
         }
         policy.correlation_range = (
             row.optional_number("rho_low")?
-                .unwrap_or(policy.correlation_range.0),
+                .map_or(policy.correlation_range.0, Qty::new),
             row.optional_number("rho_high")?
-                .unwrap_or(policy.correlation_range.1),
+                .map_or(policy.correlation_range.1, Qty::new),
         );
         policy.outcome_bounds = match (
             row.optional_number("outcome_lo")?,
             row.optional_number("outcome_hi")?,
         ) {
-            (Some(lo), Some(hi)) => Some((lo, hi)),
+            (Some(lo), Some(hi)) => Some((Qty::new(lo), Qty::new(hi))),
             (None, None) => None,
             _ => {
                 return Err(invalid(
@@ -335,10 +335,10 @@ impl Replay {
                 ));
             }
         };
-        policy.event_log_floor = row.optional_number("event_log_floor")?;
+        policy.event_log_floor = row.optional_number("event_log_floor")?.map(Qty::new);
         if MONITOR_FIELDS.iter().any(|key| row.0.get(key).is_some()) {
             policy.coverage_monitor = Some(CoverageMonitorPolicy {
-                alarm_alpha: row.number("monitor_alarm_alpha")?,
+                alarm_alpha: Qty::new(row.number("monitor_alarm_alpha")?),
                 support: row.string("monitor_support")?.to_string(),
                 conditional_null: row.string("monitor_conditional_null")?.to_string(),
                 order: row
@@ -515,7 +515,7 @@ impl Replay {
                 reason: missing(row.string("reason")?)?,
             },
             _ => {
-                let value = row.number("value")?;
+                let value = Qty::new(row.number("value")?);
                 let citation = OutcomeCitation {
                     source: identifier(row.string("source")?)?.to_string(),
                     vintage: row.string("vintage")?.to_string(),
@@ -716,7 +716,7 @@ impl Replay {
         Ok(format!(
             "{{\"policy\":{},\"null_probability\":{},\"selector\":\"first-published\",\"null_kind\":\"exact_conditional_point_null\",\"assumption_verified\":false,\"n_observed\":{},\"hits\":{},\"log_e_value\":{},\"max_log_e_value\":{},\"log_threshold\":{},\"e_value\":{},\"max_e_value\":{},\"threshold\":{},\"first_crossing\":{},\"alarmed\":{},\"blocked_by\":{blocked},\"n_deferred\":{},\"n_deferred_resolved\":{},\"observations\":[{observations}]}}",
             monitor_policy_json(&monitor.policy),
-            monitor.null_probability,
+            monitor.null_probability.value(),
             s.n,
             s.hits,
             s.log_e_value,
@@ -769,7 +769,8 @@ impl Replay {
             MemberOutcome::Resolved {
                 value, citation, ..
             } => format!(
-                "{{\"status\":\"resolved\",\"value\":{value},\"citation\":{{\"source\":{},\"vintage\":{},\"locator\":{},\"sha256\":{}}}}}",
+                "{{\"status\":\"resolved\",\"value\":{},\"citation\":{{\"source\":{},\"vintage\":{},\"locator\":{},\"sha256\":{}}}}}",
+                value.value(),
                 js(&citation.source),
                 js(&citation.vintage),
                 js(&citation.locator),
@@ -1000,8 +1001,8 @@ fn display_or<T: ToString>(value: Option<T>, missing: &str) -> String {
 fn optional_number(n: Option<f64>) -> String {
     display_or(n, "null")
 }
-fn pair((lo, hi): (f64, f64)) -> String {
-    format!("[{lo},{hi}]")
+fn pair<U: Copy>((lo, hi): (Qty<U>, Qty<U>)) -> String {
+    format!("[{},{}]", lo.value(), hi.value())
 }
 
 fn coverage_json(coverage: Option<CoverageSummary>) -> String {
@@ -1011,7 +1012,7 @@ fn coverage_json(coverage: Option<CoverageSummary>) -> String {
             format!(
                 "{{\"inside\":{},\"observed_fraction\":{},\"whole_cohort\":{}}}",
                 coverage.inside,
-                optional_number(coverage.observed_fraction),
+                optional_number(coverage.observed_fraction.map(Qty::value)),
                 pair(coverage.whole_cohort),
             )
         },
@@ -1046,9 +1047,9 @@ fn cohort_json(cohort: &Cohort) -> String {
         .map_or_else(String::new, |policy| {
             format!(",\"coverage_monitor\":{}", monitor_policy_json(policy))
         });
-    let event_log = p
-        .event_log_floor
-        .map_or_else(String::new, |floor| format!(",\"event_log_floor\":{floor}"));
+    let event_log = p.event_log_floor.map_or_else(String::new, |floor| {
+        format!(",\"event_log_floor\":{}", floor.value())
+    });
     let cusum = p.cusum_monitor.as_ref().map_or_else(String::new, |policy| {
         format!(",\"cusum_monitor\":{}", cusum::policy_json(policy))
     });
@@ -1068,7 +1069,7 @@ fn cohort_json(cohort: &Cohort) -> String {
             .map(|s| js(s))
             .collect::<Vec<_>>()
             .join(","),
-        p.alpha,
+        p.alpha.value(),
         p.min_calibration_n,
         pair(p.correlation_range),
         p.outcome_bounds.map_or_else(|| "null".to_string(), pair)
@@ -1078,7 +1079,7 @@ fn cohort_json(cohort: &Cohort) -> String {
 fn monitor_policy_json(policy: &CoverageMonitorPolicy) -> String {
     format!(
         "{{\"alarm_alpha\":{},\"support\":{},\"conditional_null\":{},\"order\":[{}]}}",
-        policy.alarm_alpha,
+        policy.alarm_alpha.value(),
         js(&policy.support),
         js(&policy.conditional_null),
         policy
@@ -1091,40 +1092,44 @@ fn monitor_policy_json(policy: &CoverageMonitorPolicy) -> String {
 }
 
 fn payload_json(payload: &ForecastPayload) -> String {
+    fn array<U: Copy>(v: &[Qty<U>]) -> String {
+        v.iter()
+            .map(|x| x.value().to_string())
+            .collect::<Vec<_>>()
+            .join(",")
+    }
     match payload {
         ForecastPayload::Gaussian { mean, std_dev } => {
-            format!("{{\"kind\":\"gaussian\",\"mean\":{mean},\"std_dev\":{std_dev}}}")
-        }
-        ForecastPayload::Interval { lo, hi, nominal } => format!(
-            "{{\"kind\":\"interval\",\"lo\":{lo},\"hi\":{hi},\"nominal\":{}}}",
-            optional_number(*nominal)
-        ),
-        ForecastPayload::Quantiles { levels, values } => {
-            let array = |v: &[f64]| v.iter().map(f64::to_string).collect::<Vec<_>>().join(",");
             format!(
-                "{{\"kind\":\"quantiles\",\"levels\":[{}],\"values\":[{}]}}",
-                array(levels),
-                array(values)
+                "{{\"kind\":\"gaussian\",\"mean\":{},\"std_dev\":{}}}",
+                mean.value(),
+                std_dev.value()
             )
         }
+        ForecastPayload::Interval { lo, hi, nominal } => format!(
+            "{{\"kind\":\"interval\",\"lo\":{},\"hi\":{},\"nominal\":{}}}",
+            lo.value(),
+            hi.value(),
+            optional_number(nominal.map(Qty::value))
+        ),
+        ForecastPayload::Quantiles { levels, values } => format!(
+            "{{\"kind\":\"quantiles\",\"levels\":[{}],\"values\":[{}]}}",
+            array(levels),
+            array(values)
+        ),
         ForecastPayload::Bernoulli { probability } => {
-            format!("{{\"kind\":\"bernoulli\",\"probability\":{probability}}}")
+            format!(
+                "{{\"kind\":\"bernoulli\",\"probability\":{}}}",
+                probability.value()
+            )
         }
         ForecastPayload::Empirical { samples } => format!(
             "{{\"kind\":\"empirical\",\"weight_kind\":\"uniform\",\"quantile_rule\":\"inverse_ecdf\",\"samples\":[{}]}}",
-            samples
-                .iter()
-                .map(f64::to_string)
-                .collect::<Vec<_>>()
-                .join(",")
+            array(samples)
         ),
         ForecastPayload::WeightedEmpirical { samples, weights } => format!(
             "{{\"kind\":\"weighted_empirical\",\"weight_kind\":\"exact_probability\",\"quantile_rule\":\"inverse_exact_cdf_decimal_alpha\",\"samples\":[{}],\"weights\":[{}]}}",
-            samples
-                .iter()
-                .map(f64::to_string)
-                .collect::<Vec<_>>()
-                .join(","),
+            array(samples),
             weights
                 .iter()
                 .map(|weight| js(&format!("{}/{}", weight.num(), weight.den())))
@@ -1137,7 +1142,7 @@ fn payload_json(payload: &ForecastPayload) -> String {
 fn score_json(score: Option<ScoreSummary>) -> String {
     score.map_or_else(|| "null".to_string(), |s| format!(
         "{{\"n_scored\":{},\"observed_mean\":{},\"whole_cohort\":{{\"lower\":{},\"upper\":{},\"upper_unbounded\":{}}}}}",
-        s.n_scored, optional_number(s.observed_mean), s.whole_cohort.lower, optional_number(s.whole_cohort.upper), s.whole_cohort.upper.is_none()))
+        s.n_scored, optional_number(s.observed_mean.map(Qty::value)), s.whole_cohort.lower.value(), optional_number(s.whole_cohort.upper.map(Qty::value)), s.whole_cohort.upper.is_none()))
 }
 
 fn summary_json(report: &Assessment) -> String {
@@ -1145,7 +1150,7 @@ fn summary_json(report: &Assessment) -> String {
     let event_log = s.event_log.map_or_else(String::new, |log| {
         format!(
             ",\"event_log\":{{\"probability_floor\":{},\"units\":\"nats\",\"loss_kind\":\"capped_negative_log_probability\",\"strictly_proper\":false,\"score\":{}}}",
-            log.probability_floor, score_json(Some(log.score)),
+            log.probability_floor.value(), score_json(Some(log.score)),
         )
     });
     let coverage = coverage_json(s.coverage);
@@ -1158,10 +1163,10 @@ fn summary_json(report: &Assessment) -> String {
         score_json(s.crps),
         score_json(s.interval_score),
         score_json(s.brier),
-        s.effective_n.lower,
-        s.effective_n.upper,
+        s.effective_n.lower.value(),
+        s.effective_n.upper.value(),
         pair(s.effective_n.correlation_range),
-        optional_number(s.mean_standardized_bias),
+        optional_number(s.mean_standardized_bias.map(Qty::value)),
         js(s.flag.as_str())
     )
 }

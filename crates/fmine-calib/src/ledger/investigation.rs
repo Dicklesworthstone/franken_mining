@@ -570,7 +570,7 @@ fn trigger(assessment: &Assessment, monitor: MonitorKind) -> Result<CaseTrigger,
         ));
     };
     citation.validate()?;
-    if !value.is_finite()
+    if !value.value().is_finite()
         || member.forecast_id != expected
         || member.selected_event != Some((*event_seq, *event_digest))
     {

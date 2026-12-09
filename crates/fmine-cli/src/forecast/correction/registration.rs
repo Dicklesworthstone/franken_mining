@@ -73,7 +73,7 @@ impl Inherited {
             },
         };
         Ok(Self {
-            alpha: cohort.spec.policy.alpha,
+            alpha: cohort.spec.policy.alpha.value(),
             eligible_sources: cohort.spec.eligible_sources.clone(),
             source,
         })
@@ -357,8 +357,8 @@ fn prepare_inner(state: &mut Replay, request: &Registration) -> Result<Prepared,
         js(&digests(&targets)),
         js(&request.model_key),
         js(&request.author_role),
-        mean.to_bits(),
-        std_dev.to_bits(),
+        mean.value().to_bits(),
+        std_dev.value().to_bits(),
         raw.freeze_time_ns,
     );
     if let Some(start) = plant_start {
@@ -486,8 +486,16 @@ pub(in crate::forecast) fn apply(
         prepared.metadata,
     )?;
     let (adjustment, inflation, unit) = match &prepared.proposal {
-        Proposal::Single(report) => (report.adjustment, report.inflation, &report.metadata.unit),
-        Proposal::Series(report) => (report.adjustment, report.inflation, &report.metadata.unit),
+        Proposal::Single(report) => (
+            report.adjustment.value(),
+            report.inflation.value(),
+            &report.metadata.unit,
+        ),
+        Proposal::Series(report) => (
+            report.adjustment.value(),
+            report.inflation.value(),
+            &report.metadata.unit,
+        ),
     };
     let version = super::version(method);
     let adjustment = match method {

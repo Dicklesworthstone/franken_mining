@@ -10,7 +10,7 @@ use fmine_calib::ledger::comparison::supplied::SuppliedCrpsComparison;
 use fmine_calib::ledger::comparison::{PairStatus, PairedScore};
 use fmine_calib::{
     AssessmentPolicy, CohortSpec, ForecastLedger, ForecastPayload, OutcomeCitation, OutcomeKind,
-    OutcomeSelector,
+    OutcomeSelector, Qty,
 };
 use fmine_core::{Digest32, ObjectId};
 use fmine_numerics::exact_feas::Rat;
@@ -33,7 +33,7 @@ fn metadata(site: &str) -> ForecastMetadata {
 
 fn payload(shift: f64) -> ForecastPayload {
     ForecastPayload::WeightedEmpirical {
-        samples: vec![shift, 4.0 + shift],
+        samples: vec![Qty::new(shift), Qty::new(4.0 + shift)],
         weights: vec![r(1, 4), r(3, 4)],
     }
 }
@@ -59,7 +59,7 @@ fn spec(name: &str, members: Vec<ObjectId>) -> CohortSpec {
             .into(),
         eligible_sources: vec!["synthetic:mill-report".into()],
         policy: AssessmentPolicy {
-            alpha: 0.5,
+            alpha: Qty::new(0.5),
             ..AssessmentPolicy::default()
         },
     }
@@ -72,7 +72,7 @@ fn publish(ledger: &mut ForecastLedger, id: ObjectId, locator: &str) {
             11,
             12,
             OutcomeKind::Published {
-                value: 3.0,
+                value: Qty::new(3.0),
                 citation: OutcomeCitation {
                     source: "synthetic:mill-report".into(),
                     vintage: "invented-complete-hour".into(),
@@ -197,7 +197,7 @@ fn supplied_weighted_models_have_exact_scores_and_complete_unresolved_bounds() {
                 21,
                 22,
                 OutcomeKind::Published {
-                    value: 3.0,
+                    value: Qty::new(3.0),
                     citation: OutcomeCitation {
                         source: "synthetic:mill-report".into(),
                         vintage: "invented-complete-hour".into(),
@@ -320,7 +320,7 @@ fn incompatible_frozen_rules_sources_units_deadlines_cuts_and_selectors_refuse()
         match change {
             "rule" => right_spec.resolution_rule = "Different resolution definition".into(),
             "sources" => right_spec.eligible_sources = vec!["other:supplied-source".into()],
-            "alpha" => right_spec.policy.alpha = 0.2,
+            "alpha" => right_spec.policy.alpha = Qty::new(0.2),
             _ => {}
         }
         let rc = ledger.freeze_cohort(right_spec).unwrap();
@@ -423,9 +423,9 @@ fn an_unsupported_unmatched_distribution_cannot_be_silently_dropped() {
         metadata("B"),
         10,
         ForecastPayload::Interval {
-            lo: 0.0,
-            hi: 4.0,
-            nominal: Some(0.5),
+            lo: Qty::new(0.0),
+            hi: Qty::new(4.0),
+            nominal: Some(Qty::new(0.5)),
         },
     );
     let lc = ledger.freeze_cohort(spec("raw", vec![l, missing])).unwrap();
@@ -456,7 +456,7 @@ fn event_spec(name: &str, members: Vec<ObjectId>) -> CohortSpec {
     let mut spec = spec(name, members);
     spec.resolution_rule =
         "Supplied binary event: complete frozen processing hour meets production target".into();
-    spec.policy.outcome_bounds = Some((0.0, 1.0));
+    spec.policy.outcome_bounds = Some((Qty::new(0.0), Qty::new(1.0)));
     spec
 }
 
@@ -467,7 +467,7 @@ fn publish_event(ledger: &mut ForecastLedger, id: ObjectId, value: f64, locator:
             11,
             12,
             OutcomeKind::Published {
-                value,
+                value: Qty::new(value),
                 citation: OutcomeCitation {
                     source: "synthetic:mill-report".into(),
                     vintage: "invented-complete-hour".into(),
@@ -490,7 +490,9 @@ fn supplied_brier_comparison_keeps_binary_extremes_missing_events_and_saved_cuts
                 "left",
                 event_metadata(site),
                 10,
-                ForecastPayload::Bernoulli { probability },
+                ForecastPayload::Bernoulli {
+                    probability: Qty::new(probability),
+                },
             )
         })
         .collect();
@@ -502,15 +504,17 @@ fn supplied_brier_comparison_keeps_binary_extremes_missing_events_and_saved_cuts
                 "right",
                 event_metadata(site),
                 10,
-                ForecastPayload::Bernoulli { probability },
+                ForecastPayload::Bernoulli {
+                    probability: Qty::new(probability),
+                },
             )
         })
         .collect();
     let mut left_spec = event_spec("left", left.clone());
     let mut right_spec = event_spec("right", right.clone());
     // Brier compares original probabilities; these different log-loss floors cannot clip them.
-    left_spec.policy.event_log_floor = Some(0.01);
-    right_spec.policy.event_log_floor = Some(0.1);
+    left_spec.policy.event_log_floor = Some(Qty::new(0.01));
+    right_spec.policy.event_log_floor = Some(Qty::new(0.1));
     let lc = ledger.freeze_cohort(left_spec).unwrap();
     let rc = ledger.freeze_cohort(right_spec).unwrap();
     for id in [left[0], right[0]] {
@@ -594,7 +598,7 @@ fn supplied_brier_comparison_keeps_binary_extremes_missing_events_and_saved_cuts
                     21,
                     22,
                     OutcomeKind::Published {
-                        value: 0.0,
+                        value: Qty::new(0.0),
                         citation: OutcomeCitation {
                             source: "synthetic:mill-report".into(),
                             vintage: "invented-complete-hour".into(),
@@ -640,7 +644,9 @@ fn brier_pairing_refuses_incompatible_targets_and_keeps_source_mismatches() {
             "left",
             event_metadata("A"),
             10,
-            ForecastPayload::Bernoulli { probability: 0.0 },
+            ForecastPayload::Bernoulli {
+                probability: Qty::new(0.0),
+            },
         );
         let mut changed = event_metadata("A");
         match change {
@@ -654,7 +660,9 @@ fn brier_pairing_refuses_incompatible_targets_and_keeps_source_mismatches() {
             "right",
             changed,
             if change == "due" { 9 } else { 10 },
-            ForecastPayload::Bernoulli { probability: 1.0 },
+            ForecastPayload::Bernoulli {
+                probability: Qty::new(1.0),
+            },
         );
         let lc = ledger
             .freeze_cohort(event_spec("left", vec![left]))
@@ -713,7 +721,7 @@ fn brier_requires_binary_forecasts_and_keeps_unrepresentable_members() {
         event_metadata("A"),
         10,
         ForecastPayload::Bernoulli {
-            probability: f64::from_bits(1),
+            probability: Qty::new(f64::from_bits(1)),
         },
     );
     let right = register(
@@ -721,7 +729,9 @@ fn brier_requires_binary_forecasts_and_keeps_unrepresentable_members() {
         "right",
         event_metadata("A"),
         10,
-        ForecastPayload::Bernoulli { probability: 0.5 },
+        ForecastPayload::Bernoulli {
+            probability: Qty::new(0.5),
+        },
     );
     let lc = ledger
         .freeze_cohort(event_spec("left", vec![left]))
@@ -750,7 +760,9 @@ fn brier_requires_binary_forecasts_and_keeps_unrepresentable_members() {
         "left",
         event_metadata("A"),
         10,
-        ForecastPayload::Bernoulli { probability: 0.5 },
+        ForecastPayload::Bernoulli {
+            probability: Qty::new(0.5),
+        },
     );
     let right = register(
         &mut ledger,
@@ -758,7 +770,7 @@ fn brier_requires_binary_forecasts_and_keeps_unrepresentable_members() {
         event_metadata("B"),
         10,
         ForecastPayload::Empirical {
-            samples: vec![0.0, 1.0],
+            samples: vec![Qty::new(0.0), Qty::new(1.0)],
         },
     );
     let lc = ledger
@@ -781,7 +793,9 @@ fn event(ledger: &mut ForecastLedger, name: &str, site: &str, probability: f64) 
         name,
         event_metadata(site),
         10,
-        ForecastPayload::Bernoulli { probability },
+        ForecastPayload::Bernoulli {
+            probability: Qty::new(probability),
+        },
     )
 }
 
@@ -830,7 +844,10 @@ fn brier_completion_bounds_match_every_binary_completion_through_ten_members() {
 }
 
 fn gaussian(mean: f64, std_dev: f64) -> ForecastPayload {
-    ForecastPayload::Gaussian { mean, std_dev }
+    ForecastPayload::Gaussian {
+        mean: Qty::new(mean),
+        std_dev: Qty::new(std_dev),
+    }
 }
 
 fn near(actual: f64, expected: f64) {
@@ -898,13 +915,25 @@ fn supplied_gaussian_crps_keeps_full_distributions_missing_targets_and_saved_out
     // Independent closed form at the common mean:
     // CRPS(N(mu,sigma²),mu) = sigma (sqrt(2)-1)/sqrt(pi).
     let difference = -(2.0_f64.sqrt() - 1.0) / std::f64::consts::PI.sqrt();
-    near(compared.members[0].pair.difference.unwrap(), difference);
-    near(compared.observed_mean_difference.unwrap(), difference);
-    assert_eq!(compared.members[1].pair.completion, Some((-1.0, 1.0)));
-    assert_eq!(compared.members[2].pair.completion, Some((0.0, 0.0)));
+    near(
+        compared.members[0].pair.difference.unwrap().value(),
+        difference,
+    );
+    near(
+        compared.observed_mean_difference.unwrap().value(),
+        difference,
+    );
+    assert_eq!(
+        compared.members[1].pair.completion,
+        Some((Qty::new(-1.0), Qty::new(1.0)))
+    );
+    assert_eq!(
+        compared.members[2].pair.completion,
+        Some((Qty::new(0.0), Qty::new(0.0)))
+    );
     let bounds = compared.whole_population.unwrap();
-    near(bounds.0, (difference - 1.0) / 3.0);
-    near(bounds.1, (difference + 1.0) / 3.0);
+    near(bounds.0.value(), (difference - 1.0) / 3.0);
+    near(bounds.1.value(), (difference + 1.0) / 3.0);
     assert_eq!(compared.members[0].outcome_due_ns, 10);
     assert_eq!(compared.members[0].target.site, "A");
     assert_eq!(
@@ -914,14 +943,26 @@ fn supplied_gaussian_crps_keeps_full_distributions_missing_targets_and_saved_out
     let reverse = ledger
         .compare_supplied_assessments_gaussian_crps(rr, l)
         .unwrap();
-    near(reverse.observed_mean_difference.unwrap(), -difference);
-    near(reverse.whole_population.unwrap().0, -bounds.1);
-    near(reverse.whole_population.unwrap().1, -bounds.0);
+    near(
+        reverse.observed_mean_difference.unwrap().value(),
+        -difference,
+    );
+    near(
+        reverse.whole_population.unwrap().0.value(),
+        -bounds.1.value(),
+    );
+    near(
+        reverse.whole_population.unwrap().1.value(),
+        -bounds.0.value(),
+    );
     // Comparing a saved assessment to itself is exactly zero, including its unresolved members.
     let entirely_unresolved = ledger
         .compare_supplied_assessments_gaussian_crps(l, l)
         .unwrap();
-    assert_eq!(entirely_unresolved.whole_population, Some((0.0, 0.0)));
+    assert_eq!(
+        entirely_unresolved.whole_population,
+        Some((Qty::new(0.0), Qty::new(0.0)))
+    );
     for id in [left[1], right[1], left[2], right[2]] {
         ledger
             .append_outcome(
@@ -929,7 +970,7 @@ fn supplied_gaussian_crps_keeps_full_distributions_missing_targets_and_saved_out
                 21,
                 22,
                 OutcomeKind::Published {
-                    value: 3.0,
+                    value: Qty::new(3.0),
                     citation: OutcomeCitation {
                         source: "synthetic:mill-report".into(),
                         vintage: "invented-complete-hour".into(),
@@ -1018,7 +1059,7 @@ fn supplied_gaussian_comparison_checks_frozen_targets_and_keeps_source_mismatche
             // Both cohorts can assess the observed mill report. Only the
             // comparison should refuse the different frozen source lists.
             "sources" => rs.eligible_sources.push("other:source".into()),
-            "alpha" => rs.policy.alpha = 0.2,
+            "alpha" => rs.policy.alpha = Qty::new(0.2),
             _ => {}
         }
         let rc = ledger.freeze_cohort(rs).unwrap();
@@ -1086,11 +1127,13 @@ fn gaussian_comparison_never_drops_mixed_or_unrepresentable_members() {
     for other in [
         payload(0.0),
         ForecastPayload::Interval {
-            lo: 0.0,
-            hi: 4.0,
-            nominal: Some(0.5),
+            lo: Qty::new(0.0),
+            hi: Qty::new(4.0),
+            nominal: Some(Qty::new(0.5)),
         },
-        ForecastPayload::Bernoulli { probability: 0.5 },
+        ForecastPayload::Bernoulli {
+            probability: Qty::new(0.5),
+        },
     ] {
         let mut ledger = ForecastLedger::new();
         let left = register(&mut ledger, "left", metadata("A"), 10, gaussian(0.0, 1.0));

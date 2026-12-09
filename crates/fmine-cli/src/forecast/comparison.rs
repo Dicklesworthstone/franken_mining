@@ -2,7 +2,6 @@
 
 use std::fmt::Write as _;
 
-use fmine_calib::ForecastPayload;
 use fmine_calib::ledger::comparison::gaussian::{
     GaussianPairedAssessment, METHOD as GAUSSIAN_METHOD,
 };
@@ -11,6 +10,7 @@ use fmine_calib::ledger::comparison::supplied::{
     SuppliedGaussianAssessment, SuppliedPairedAssessment,
 };
 use fmine_calib::ledger::comparison::{CrpsComparison, PairedAssessment, PairedScore};
+use fmine_calib::{ForecastPayload, ForecastValue, Qty, ScoreValue};
 use fmine_numerics::exact_feas::Rat;
 
 use super::{Replay, absent, js, optional_number, selector_name, utc};
@@ -121,7 +121,7 @@ fn supplied_json(state: &Replay, report: &SuppliedPairedAssessment) -> Result<St
         js(&report.resolution_rule),
         js(&report.quantity),
         js(&report.unit),
-        report.alpha,
+        report.alpha.value(),
         utc(report.as_of_ns),
         js(selector_name(report.selector)),
         js(report.method()),
@@ -157,7 +157,7 @@ fn supplied_markdown(state: &Replay, report: &SuppliedPairedAssessment) -> Resul
         text(&report.unit),
         utc(report.as_of_ns).trim_matches('"'),
         selector_name(report.selector),
-        report.alpha,
+        report.alpha.value(),
         report.n_paired,
         report.n_unresolved,
         report.n_unmatched,
@@ -210,10 +210,10 @@ fn supplied_markdown(state: &Replay, report: &SuppliedPairedAssessment) -> Resul
     Ok(out)
 }
 
-fn gaussian_bounds(value: Option<(f64, f64)>) -> String {
+fn gaussian_bounds(value: Option<(Qty<ScoreValue>, Qty<ScoreValue>)>) -> String {
     value.map_or_else(
         || "null".into(),
-        |(lo, hi)| format!("{{\"lower\":{lo},\"upper\":{hi}}}"),
+        |(lo, hi)| format!("{{\"lower\":{},\"upper\":{}}}", lo.value(), hi.value()),
     )
 }
 
@@ -239,7 +239,7 @@ fn supplied_gaussian_json(
         Ok(format!(
             "{{\"target\":{{\"domain\":{},\"site\":{},\"horizon\":{},\"quantity\":{},\"unit\":{},\"outcome_due\":{}}},\"status\":{},\"left\":{left},\"right\":{right},\"difference\":{},\"completion\":{},\"arithmetic_indeterminate\":{}}}",
             js(&target.domain), js(&target.site), js(&target.horizon), js(&target.quantity), js(&target.unit),
-            utc(member.outcome_due_ns), js(pair.status.as_str()), optional_number(pair.difference),
+            utc(member.outcome_due_ns), js(pair.status.as_str()), optional_number(pair.difference.map(Qty::value)),
             gaussian_bounds(pair.completion), pair.arithmetic_indeterminate,
         ))
     }).collect::<Result<Vec<_>, Refusal>>()?.join(",");
@@ -264,7 +264,7 @@ fn supplied_gaussian_json(
         js(&report.resolution_rule),
         js(&report.quantity),
         js(&report.unit),
-        report.alpha,
+        report.alpha.value(),
         utc(report.as_of_ns),
         js(selector_name(report.selector)),
         js(SUPPLIED_GAUSSIAN_METHOD),
@@ -277,7 +277,7 @@ fn supplied_gaussian_json(
             report.observed_mean_difference.is_some(),
             report.n_paired == 0
         )),
-        optional_number(report.observed_mean_difference),
+        optional_number(report.observed_mean_difference.map(Qty::value)),
         js(completion_status),
         gaussian_bounds(report.whole_population),
     ))
@@ -288,8 +288,9 @@ fn supplied_gaussian_markdown(
     report: &SuppliedGaussianAssessment,
 ) -> Result<String, Refusal> {
     let text = crate::guidance::text;
-    let display =
-        |value: Option<f64>| value.map_or_else(|| "unavailable".into(), |x| x.to_string());
+    let display = |v: Option<Qty<ScoreValue>>| {
+        v.map_or_else(|| "unavailable".into(), |x| x.value().to_string())
+    };
     let mut out = format!(
         "# Paired supplied-target Gaussian CRPS assessment\n\n{SUPPLIED_GAUSSIAN_METHOD}\n\nArithmetic: **approximate**. The completion extrema are not certified numerical enclosures. Source citations: **supplied, not verified**.\n\nComparison: `{}`.\n\nLeft assessment: `{}`. Right assessment: `{}`.\n\nFrozen rule: {}. Eligible sources: {}. Quantity: {} ({}).\n\nAssessment cut: {}. Selector: {}. Frozen alpha: {} (compatibility only; CRPS uses the complete distribution).\n\nPaired outcomes: {}. Unresolved pairs: {}. Unmatched targets or selections: {}. Arithmetic indeterminate: {}.\n\nObserved mean difference: {}.\n\nWhole-population completion: {}.\n\n| Site | Domain | Horizon | Outcome due | Status | Left minus right | Completion |\n|---|---|---|---|---|---:|---|\n",
         report.digest,
@@ -301,15 +302,16 @@ fn supplied_gaussian_markdown(
         text(&report.unit),
         utc(report.as_of_ns).trim_matches('"'),
         selector_name(report.selector),
-        report.alpha,
+        report.alpha.value(),
         report.n_paired,
         report.n_unresolved,
         report.n_unmatched,
         report.n_arithmetic_indeterminate,
         display(report.observed_mean_difference),
-        report
-            .whole_population
-            .map_or_else(|| "unavailable".into(), |(lo, hi)| format!("[{lo}, {hi}]")),
+        report.whole_population.map_or_else(
+            || "unavailable".into(),
+            |(lo, hi)| format!("[{}, {}]", lo.value(), hi.value())
+        ),
     );
     for member in &report.members {
         let pair = &member.pair;
@@ -327,8 +329,10 @@ fn supplied_gaussian_markdown(
                 ""
             },
             display(pair.difference),
-            pair.completion
-                .map_or_else(|| "unavailable".into(), |(lo, hi)| format!("[{lo}, {hi}]")),
+            pair.completion.map_or_else(
+                || "unavailable".into(),
+                |(lo, hi)| format!("[{}, {}]", lo.value(), hi.value())
+            ),
         );
     }
     out.push_str("\n## Frozen Gaussian distributions and supplied source evidence\n");
@@ -353,7 +357,7 @@ fn gaussian_json(state: &Replay, report: &GaussianPairedAssessment) -> Result<St
         let right = member.right.as_ref().map(|m| state.member_json(m)).transpose()?.unwrap_or_else(|| "null".into());
         Ok(format!(
             "{{\"subject\":{},\"status\":{},\"left\":{left},\"right\":{right},\"difference\":{},\"completion\":{},\"arithmetic_indeterminate\":{}}}",
-            js(&member.subject), js(member.status.as_str()), optional_number(member.difference),
+            js(&member.subject), js(member.status.as_str()), optional_number(member.difference.map(Qty::value)),
             gaussian_bounds(member.completion), member.arithmetic_indeterminate,
         ))
     }).collect::<Result<Vec<_>, Refusal>>()?.join(",");
@@ -374,7 +378,7 @@ fn gaussian_json(state: &Replay, report: &GaussianPairedAssessment) -> Result<St
         js(&report.unit),
         js(&report.ownership),
         js(&report.period),
-        report.alpha,
+        report.alpha.value(),
         utc(report.as_of_ns),
         js(selector_name(report.selector)),
         js(GAUSSIAN_METHOD),
@@ -387,7 +391,7 @@ fn gaussian_json(state: &Replay, report: &GaussianPairedAssessment) -> Result<St
             report.observed_mean_difference.is_some(),
             report.n_paired == 0
         )),
-        optional_number(report.observed_mean_difference),
+        optional_number(report.observed_mean_difference.map(Qty::value)),
         js(completion_status),
         gaussian_bounds(report.whole_population),
     ))
@@ -395,8 +399,9 @@ fn gaussian_json(state: &Replay, report: &GaussianPairedAssessment) -> Result<St
 
 fn gaussian_markdown(report: &GaussianPairedAssessment) -> String {
     let text = crate::guidance::text;
-    let display =
-        |value: Option<f64>| value.map_or_else(|| "unavailable".into(), |x| x.to_string());
+    let display = |v: Option<Qty<ScoreValue>>| {
+        v.map_or_else(|| "unavailable".into(), |x| x.value().to_string())
+    };
     let mut out = format!(
         "# Paired Gaussian CRPS assessment\n\n{GAUSSIAN_METHOD}\n\nArithmetic: **approximate**. The completion extrema are not certified numerical enclosures.\n\nComparison: `{}`\n\nLeft assessment: `{}`\n\nRight assessment: `{}`\n\nTarget: {} / {} / {} / {} / {}.\n\nAssessment cut: {}. Outcome selector: {}. Frozen alpha: {} (compatibility only; CRPS uses the complete distribution).\n\nPaired outcomes: {}. Unresolved pairs: {}. Unmatched subjects or selections: {}. Arithmetic indeterminate: {}.\n\nObserved mean difference: {}.\n\nWhole-population completion: {}.\n\n| Subject | Status | Left minus right | Completion |\n|---|---|---:|---|\n",
         report.digest,
@@ -409,15 +414,16 @@ fn gaussian_markdown(report: &GaussianPairedAssessment) -> String {
         text(&report.period),
         utc(report.as_of_ns).trim_matches('"'),
         selector_name(report.selector),
-        report.alpha,
+        report.alpha.value(),
         report.n_paired,
         report.n_unresolved,
         report.n_unmatched,
         report.n_arithmetic_indeterminate,
         display(report.observed_mean_difference),
-        report
-            .whole_population
-            .map_or_else(|| "unavailable".into(), |(lo, hi)| format!("[{lo}, {hi}]")),
+        report.whole_population.map_or_else(
+            || "unavailable".into(),
+            |(lo, hi)| format!("[{}, {}]", lo.value(), hi.value())
+        ),
     );
     for member in &report.members {
         let _ = writeln!(
@@ -431,9 +437,10 @@ fn gaussian_markdown(report: &GaussianPairedAssessment) -> String {
                 ""
             },
             display(member.difference),
-            member
-                .completion
-                .map_or_else(|| "unavailable".into(), |(lo, hi)| format!("[{lo}, {hi}]"))
+            member.completion.map_or_else(
+                || "unavailable".into(),
+                |(lo, hi)| format!("[{}, {}]", lo.value(), hi.value())
+            )
         );
     }
     out.push_str("\n## Frozen Gaussian distributions and selected source evidence\n");
@@ -447,8 +454,8 @@ fn gaussian_markdown(report: &GaussianPairedAssessment) -> String {
                     out,
                     "\n{side} {}: Gaussian mean {}, standard deviation {} ({}).",
                     text(&member.subject),
-                    parameters.mean,
-                    parameters.std_dev,
+                    parameters.mean.value(),
+                    parameters.std_dev.value(),
                     text(&report.unit)
                 );
             }
@@ -489,8 +496,11 @@ fn bounds(value: Option<(Rat, Rat)>) -> String {
     )
 }
 
-fn interval(value: Option<(f64, f64)>) -> String {
-    value.map_or_else(|| "null".into(), |(lo, hi)| format!("[{lo},{hi}]"))
+fn interval(value: Option<(Qty<ForecastValue>, Qty<ForecastValue>)>) -> String {
+    value.map_or_else(
+        || "null".into(),
+        |(lo, hi)| format!("[{},{}]", lo.value(), hi.value()),
+    )
 }
 
 fn mean_status(report: &PairedAssessment) -> &'static str {
@@ -549,7 +559,7 @@ pub(super) fn json(state: &Replay, report: &PairedAssessment) -> Result<String, 
         js(&report.unit),
         js(&report.ownership),
         js(&report.period),
-        report.alpha,
+        report.alpha.value(),
         utc(report.as_of_ns),
         js(selector_name(report.selector)),
         js(report.score.method()),
@@ -600,7 +610,7 @@ pub(super) fn markdown(report: &PairedAssessment) -> String {
         text(&report.period),
         utc(report.as_of_ns).trim_matches('"'),
         selector_name(report.selector),
-        report.alpha,
+        report.alpha.value(),
         report.n_paired,
         report.n_unresolved,
         report.n_unmatched,
@@ -676,12 +686,12 @@ pub(super) fn markdown_crps(state: &Replay, report: &PairedAssessment) -> Result
             match &forecast.payload {
                 ForecastPayload::Empirical { samples } => {
                     for value in samples {
-                        let _ = writeln!(out, "| {value} | 1/{} |", samples.len());
+                        let _ = writeln!(out, "| {} | 1/{} |", value.value(), samples.len());
                     }
                 }
                 ForecastPayload::WeightedEmpirical { samples, weights } => {
                     for (value, weight) in samples.iter().zip(weights) {
-                        let _ = writeln!(out, "| {value} | {} |", display(*weight));
+                        let _ = writeln!(out, "| {} | {} |", value.value(), display(*weight));
                     }
                 }
                 _ => return Err(super::invalid("paired CRPS distribution is unsupported")),

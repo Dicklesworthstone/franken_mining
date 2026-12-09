@@ -10,9 +10,10 @@ use fmine_evidence::Refusal;
 
 use super::super::{
     ForecastLedger, ForecastPayload, MemberAssessment, MemberOutcome, OutcomeSelector, absent,
-    floats, score_refusal,
+    floats, raw_values, score_refusal,
 };
 use crate::scoring::{SortedEmpirical, SortedWeightedEmpirical};
+use crate::{ForecastValue, Qty};
 
 pub const METHOD: &str = "Central 50/80/95 percent intervals use the frozen Gaussian distribution or inverse empirical CDF; explicit intervals and quantiles require exactly matching declared levels. Bounds are inclusive. Empirical ties may give more than the nominal mass. Completion bounds use all supported members, including unresolved outcomes; unsupported levels are counted separately. These are descriptive arithmetic bounds, not confidence intervals, calibration verdicts or independence claims.";
 const LEVELS: [(u8, f64); 3] = [(50, 0.5), (80, 0.2), (95, 0.05)];
@@ -47,7 +48,7 @@ impl CoverageStatus {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CoverageInterval {
     /// Absent exactly when the frozen payload cannot supply this central interval.
-    pub bounds: Option<(f64, f64)>,
+    pub bounds: Option<(Qty<ForecastValue>, Qty<ForecastValue>)>,
     pub status: CoverageStatus,
 }
 
@@ -103,13 +104,18 @@ fn interval(
         ForecastPayload::Bernoulli { .. } => return unavailable(EventDistribution),
         ForecastPayload::Interval { nominal: None, .. } => return unavailable(UnstatedLevel),
         ForecastPayload::Interval { lo, hi, nominal } => {
-            if *nominal != Some(f64::from(percent) / 100.0) {
+            if nominal.map(Qty::value) != Some(f64::from(percent) / 100.0) {
                 return unavailable(MissingLevel);
             }
-            Some((*lo, *hi))
+            Some((lo.value(), hi.value()))
         }
         ForecastPayload::Quantiles { levels, values } => {
-            let at = |level| levels.iter().position(|p| *p == level).map(|i| values[i]);
+            let at = |level| {
+                levels
+                    .iter()
+                    .position(|p| p.value() == level)
+                    .map(|i| values[i].value())
+            };
             match (at(alpha / 2.0), at(1.0 - alpha / 2.0)) {
                 (Some(lo), Some(hi)) => Some((lo, hi)),
                 _ => return unavailable(MissingLevel),
@@ -123,7 +129,7 @@ fn interval(
         return unavailable(UnrepresentableInterval);
     };
     CoverageInterval {
-        bounds: Some((lo, hi)),
+        bounds: Some((Qty::new(lo), Qty::new(hi))),
         status: match outcome {
             None => Unresolved,
             Some(y) if y < lo => Below,
@@ -160,19 +166,20 @@ impl ForecastLedger {
                 .ok_or_else(|| absent("coverage member's frozen forecast is unavailable"))?
                 .payload;
             let outcome = match member.outcome {
-                MemberOutcome::Resolved { value, .. } => Some(value),
+                MemberOutcome::Resolved { value, .. } => Some(value.value()),
                 MemberOutcome::Unresolved { .. } => None,
             };
             let empirical = match payload {
                 ForecastPayload::Empirical { samples } => {
-                    Some(SortedEmpirical::new(samples).map_err(score_refusal)?)
+                    Some(SortedEmpirical::new(&raw_values(samples)).map_err(score_refusal)?)
                 }
                 _ => None,
             };
             let weighted = match payload {
-                ForecastPayload::WeightedEmpirical { samples, weights } => {
-                    Some(SortedWeightedEmpirical::new(samples, weights).map_err(score_refusal)?)
-                }
+                ForecastPayload::WeightedEmpirical { samples, weights } => Some(
+                    SortedWeightedEmpirical::new(&raw_values(samples), weights)
+                        .map_err(score_refusal)?,
+                ),
                 _ => None,
             };
             let intervals = LEVELS.map(|level| {
@@ -242,7 +249,7 @@ impl CoverageDiagnostics {
                 enc.put_str(value.status.as_str());
                 enc.put_u8(u8::from(value.bounds.is_some()));
                 if let Some((lo, hi)) = value.bounds {
-                    floats(&mut enc, &[lo, hi]);
+                    floats(&mut enc, &[lo.value(), hi.value()]);
                 }
             }
         }
@@ -271,9 +278,10 @@ impl CoverageDiagnostics {
                     .iter()
                     .zip(m.intervals)
                     .map(|((percent, _), v)| {
-                        let bounds = v
-                            .bounds
-                            .map_or_else(|| "null".into(), |(lo, hi)| format!("[{lo},{hi}]"));
+                        let bounds = v.bounds.map_or_else(
+                            || "null".into(),
+                            |(lo, hi)| format!("[{},{}]", lo.value(), hi.value()),
+                        );
                         format!(
                             "{{\"percent\":{percent},\"bounds\":{bounds},\"status\":\"{}\"}}",
                             v.status.as_str()
@@ -335,9 +343,10 @@ impl CoverageDiagnostics {
         out.push_str("\nEvery forecast links to its exact selected outcome and source in the parent assessment.\n\n| Forecast | Level | Inclusive interval | Result |\n|---|---:|---|---|\n");
         for m in &self.members {
             for ((percent, _), v) in LEVELS.iter().zip(m.intervals) {
-                let bounds = v
-                    .bounds
-                    .map_or_else(|| "unavailable".into(), |(lo, hi)| format!("[{lo}, {hi}]"));
+                let bounds = v.bounds.map_or_else(
+                    || "unavailable".into(),
+                    |(lo, hi)| format!("[{}, {}]", lo.value(), hi.value()),
+                );
                 let _ = writeln!(
                     out,
                     "| `{}` | {percent}% | {bounds} | {} |",

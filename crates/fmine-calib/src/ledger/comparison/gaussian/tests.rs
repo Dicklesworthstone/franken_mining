@@ -3,7 +3,10 @@
 use super::*;
 
 fn normal(mean: f64, std_dev: f64) -> GaussianParameters {
-    GaussianParameters { mean, std_dev }
+    GaussianParameters {
+        mean: Qty::new(mean),
+        std_dev: Qty::new(std_dev),
+    }
 }
 
 fn close(actual: f64, expected: f64) {
@@ -95,14 +98,18 @@ fn gaussian_global_candidates_bound_independent_grid_and_preserve_units_and_tran
         for i in -160..=160 {
             let y = f64::from(i) * 0.25;
             // Existing scalar owner uses the usual closed form; the candidate evaluates a stable difference.
-            let reference = crate::gaussian_crps(left.mean, left.std_dev, y).unwrap()
-                - crate::gaussian_crps(right.mean, right.std_dev, y).unwrap();
+            let reference = crate::gaussian_crps(left.mean.value(), left.std_dev.value(), y)
+                .unwrap()
+                .value()
+                - crate::gaussian_crps(right.mean.value(), right.std_dev.value(), y)
+                    .unwrap()
+                    .value();
             close(difference(left, right, y).unwrap(), reference);
             assert!(reference >= bounds.0 - 1e-12 && reference <= bounds.1 + 1e-12);
             close(
                 difference(
-                    normal(left.mean + 1e12, left.std_dev),
-                    normal(right.mean + 1e12, right.std_dev),
+                    normal(left.mean.value() + 1e12, left.std_dev.value()),
+                    normal(right.mean.value() + 1e12, right.std_dev.value()),
                     y + 1e12,
                 )
                 .unwrap(),
@@ -111,8 +118,8 @@ fn gaussian_global_candidates_bound_independent_grid_and_preserve_units_and_tran
             let factor = 1e120;
             close(
                 difference(
-                    normal(left.mean * factor, left.std_dev * factor),
-                    normal(right.mean * factor, right.std_dev * factor),
+                    normal(left.mean.value() * factor, left.std_dev.value() * factor),
+                    normal(right.mean.value() * factor, right.std_dev.value() * factor),
                     y * factor,
                 )
                 .unwrap()

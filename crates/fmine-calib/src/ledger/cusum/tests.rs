@@ -9,7 +9,10 @@ use crate::{
 use fmine_core::hash::blake3_hash;
 
 fn gaussian(mean: f64, std_dev: f64) -> ForecastPayload {
-    ForecastPayload::Gaussian { mean, std_dev }
+    ForecastPayload::Gaussian {
+        mean: Qty::new(mean),
+        std_dev: Qty::new(std_dev),
+    }
 }
 
 fn citation(vintage: &str) -> OutcomeCitation {
@@ -23,7 +26,7 @@ fn citation(vintage: &str) -> OutcomeCitation {
 
 fn published(value: f64) -> OutcomeKind {
     OutcomeKind::Published {
-        value,
+        value: Qty::new(value),
         citation: citation("v1"),
     }
 }
@@ -74,8 +77,8 @@ fn setup_with_metadata(
         eligible_sources: vec!["synthetic".into()],
         policy: AssessmentPolicy {
             cusum_monitor: Some(CusumMonitorPolicy {
-                reference_value: 0.5,
-                threshold: 2.0,
+                reference_value: Qty::new(0.5),
+                threshold: Qty::new(2.0),
                 support: "Non-overlapping synthetic monthly observations".into(),
                 reference_assumption: "Independent standard-normal standardized forecast residuals"
                     .into(),
@@ -129,11 +132,14 @@ fn gaussian_residuals_use_each_frozen_mean_and_scale_and_retain_sources() {
     let z = evidence
         .observations
         .iter()
-        .map(|row| row.standardized_residual)
+        .map(|row| row.standardized_residual.value())
         .collect::<Vec<_>>();
     assert_eq!(z, [1.5, 1.5, -1.0, -2.5]);
     for (i, observation) in evidence.observations.iter().enumerate() {
-        assert_eq!((observation.mean, observation.std_dev), references[i]);
+        assert_eq!(
+            (observation.mean.value(), observation.std_dev.value()),
+            references[i]
+        );
         assert_eq!(observation.member.forecast_id, ids[i]);
         assert!(matches!(&observation.member.outcome,
             MemberOutcome::Resolved { citation: source, .. } if source == &citation("v1")));
@@ -236,7 +242,7 @@ fn original_evidence_and_alarm_survive_restatements_and_aggregate_recovery() {
                 104,
                 105,
                 OutcomeKind::Restated {
-                    value: 0.0,
+                    value: Qty::new(0.0),
                     citation: citation("v2"),
                     supersedes: 1,
                 },
@@ -265,7 +271,7 @@ fn original_evidence_and_alarm_survive_restatements_and_aggregate_recovery() {
 fn monitor_suppresses_only_a_positive_calibration_label() {
     let flags = |mode: u8, enabled: bool| {
         let (mut ledger, mut spec, ids) = setup(vec![gaussian(0.0, 1.0); 40]);
-        spec.policy.correlation_range = (0.0, 0.0);
+        spec.policy.correlation_range = (Qty::new(0.0), Qty::new(0.0));
         if !enabled {
             spec.policy.cusum_monitor = None;
         }
@@ -302,11 +308,11 @@ fn invalid_policies_and_nongaussian_members_refuse_without_freezing() {
     let mut invalid = Vec::new();
     for value in [0.0, -1.0, f64::INFINITY, f64::NAN] {
         invalid.push(CusumMonitorPolicy {
-            reference_value: value,
+            reference_value: Qty::new(value),
             ..valid.clone()
         });
         invalid.push(CusumMonitorPolicy {
-            threshold: value,
+            threshold: Qty::new(value),
             ..valid.clone()
         });
     }
@@ -346,18 +352,20 @@ fn invalid_policies_and_nongaussian_members_refuse_without_freezing() {
         assert!(copy.freeze_cohort(spec.clone()).is_ok());
     }
     for unsupported in [
-        ForecastPayload::Bernoulli { probability: 0.5 },
+        ForecastPayload::Bernoulli {
+            probability: Qty::new(0.5),
+        },
         ForecastPayload::Interval {
-            lo: -1.0,
-            hi: 1.0,
-            nominal: Some(0.8),
+            lo: Qty::new(-1.0),
+            hi: Qty::new(1.0),
+            nominal: Some(Qty::new(0.8)),
         },
         ForecastPayload::Quantiles {
-            levels: vec![0.1, 0.9],
-            values: vec![-1.0, 1.0],
+            levels: vec![Qty::new(0.1), Qty::new(0.9)],
+            values: vec![Qty::new(-1.0), Qty::new(1.0)],
         },
         ForecastPayload::Empirical {
-            samples: vec![-1.0, 1.0],
+            samples: vec![Qty::new(-1.0), Qty::new(1.0)],
         },
     ] {
         let (mut ledger, spec, _) = setup(vec![unsupported]);
@@ -372,7 +380,7 @@ fn invalid_policies_and_nongaussian_members_refuse_without_freezing() {
     }
     let mut copy = ledger;
     let mut bad = spec;
-    bad.policy.event_log_floor = Some(0.01);
+    bad.policy.event_log_floor = Some(Qty::new(0.01));
     assert!(
         copy.freeze_cohort(bad)
             .unwrap_err()
@@ -390,11 +398,11 @@ fn cusum_composes_with_coverage_bounds_and_declared_metadata() {
                     setup_with_metadata(vec![gaussian(0.0, 1.0); 2], metadata);
                 if bounds {
                     spec.policy.gaussian_crps_bounds = true;
-                    spec.policy.outcome_bounds = Some((-4.0, 4.0));
+                    spec.policy.outcome_bounds = Some((Qty::new(-4.0), Qty::new(4.0)));
                 }
                 if coverage {
                     spec.policy.coverage_monitor = Some(CoverageMonitorPolicy {
-                        alarm_alpha: 0.05,
+                        alarm_alpha: Qty::new(0.05),
                         support: "Synthetic independent months".into(),
                         conditional_null: "Assumed conditional hit probability 0.8".into(),
                         order: ids.clone(),
@@ -428,13 +436,13 @@ fn policy_and_observation_changes_bind_the_assessment_digest() {
         .cusum_monitor
         .as_mut()
         .unwrap()
-        .reference_value = 0.25;
+        .reference_value = Qty::new(0.25);
     specifications[2]
         .policy
         .cusum_monitor
         .as_mut()
         .unwrap()
-        .threshold = 3.0;
+        .threshold = Qty::new(3.0);
     specifications[3]
         .policy
         .cusum_monitor
@@ -481,9 +489,24 @@ fn policy_and_observation_changes_bind_the_assessment_digest() {
         .unwrap()
         .clone();
     let mut edits = vec![original.clone(); 11];
-    edits[0].cusum_monitor.as_mut().unwrap().observations[0].standardized_residual += 0.25;
-    edits[1].cusum_monitor.as_mut().unwrap().observations[0].mean += 0.25;
-    edits[2].cusum_monitor.as_mut().unwrap().observations[0].std_dev += 0.25;
+    edits[0].cusum_monitor.as_mut().unwrap().observations[0].standardized_residual = Qty::new(
+        edits[0].cusum_monitor.as_ref().unwrap().observations[0]
+            .standardized_residual
+            .value()
+            + 0.25,
+    );
+    edits[1].cusum_monitor.as_mut().unwrap().observations[0].mean = Qty::new(
+        edits[1].cusum_monitor.as_ref().unwrap().observations[0]
+            .mean
+            .value()
+            + 0.25,
+    );
+    edits[2].cusum_monitor.as_mut().unwrap().observations[0].std_dev = Qty::new(
+        edits[2].cusum_monitor.as_ref().unwrap().observations[0]
+            .std_dev
+            .value()
+            + 0.25,
+    );
     edits[3].cusum_monitor.as_mut().unwrap().observations[0]
         .member
         .selected_event = None;
@@ -515,8 +538,8 @@ fn policy_and_observation_changes_bind_the_assessment_digest() {
 #[test]
 fn numerical_refusal_does_not_seal_or_cache_assessment() {
     let (mut ledger, mut spec, ids) = setup(vec![gaussian(0.0, 1.0)]);
-    spec.policy.alpha = 0.9;
-    spec.policy.cusum_monitor.as_mut().unwrap().reference_value = f64::MAX;
+    spec.policy.alpha = Qty::new(0.9);
+    spec.policy.cusum_monitor.as_mut().unwrap().reference_value = Qty::new(f64::MAX);
     let cohort = ledger.freeze_cohort(spec).unwrap();
     ledger
         .append_outcome(ids[0], 101, 102, published(6e307))

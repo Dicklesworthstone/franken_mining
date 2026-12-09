@@ -15,7 +15,38 @@ use fmine_numerics::cholesky_solve;
 use fmine_numerics::eproc::ScoreBettingEProcess;
 use fmine_numerics::eproc::cusum::TwoSidedCusum;
 use fmine_numerics::norm_cdf;
-use fmine_units::{Length, Qty};
+pub use fmine_units::{Length, Qty};
+
+/// Dimensionless real scalar parameter or error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Scalar;
+/// Value in the forecast target's own declared unit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ForecastValue;
+/// Proper scoring rule loss, difference, or calibration score.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScoreValue;
+/// Probability, coverage fraction, significance level, or PIT in `[0, 1]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Probability;
+/// Standardized residual, bias, or CUSUM threshold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ZScore;
+/// Dimensionless scale factor or multiplier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScaleFactor;
+/// Variance in the target's squared unit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Variance;
+/// E-process log wealth or log alarm threshold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LogWealth;
+/// Equicorrelation parameter in `[0, 1]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Correlation;
+/// Effective sample size count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EffectiveCount;
 
 pub mod guidance_scores;
 pub mod ledger;
@@ -63,11 +94,11 @@ pub struct CalibrationReport {
     pub n_scored: usize,
     pub n_unresolved: usize,
     /// A bound on final coverage, not a confidence interval; absent for an empty model.
-    pub whole_cohort_coverage_80: Option<(f64, f64)>,
-    pub mean_crps: f64,
-    pub mean_winkler_80: f64,
-    pub empirical_coverage_80: f64,
-    pub mean_standardized_bias: f64,
+    pub whole_cohort_coverage_80: Option<(Qty<Probability>, Qty<Probability>)>,
+    pub mean_crps: Qty<ScoreValue>,
+    pub mean_winkler_80: Qty<ScoreValue>,
+    pub empirical_coverage_80: Qty<Probability>,
+    pub mean_standardized_bias: Qty<ZScore>,
     pub flag: CalibrationFlag,
 }
 
@@ -95,14 +126,15 @@ pub fn apply_calibration_gate<T: Clone>(claim: &mut Claim<T>, flag: CalibrationF
 /// Closed-form Gneiting & Raftery (2007) Continuous Ranked Probability Score (`CRPS`)
 /// for $\mathcal{N}(\mu, \sigma^2)$ evaluated at realization $y$:
 /// $\text{CRPS}(\mathcal{N}(\mu, \sigma^2), y) = \sigma \left[ z (2 \Phi(z) - 1) + 2 \phi(z) - \frac{1}{\sqrt{\pi}} \right]$.
-pub fn gaussian_crps(mean: f64, std_dev: f64, y: f64) -> Result<f64, ScoreError> {
+pub fn gaussian_crps(mean: f64, std_dev: f64, y: f64) -> Result<Qty<ScoreValue>, ScoreError> {
     check_gaussian(mean, std_dev, y)?;
     let z = standardized_residual(mean, std_dev, y);
     let inv_sqrt_pi = 1.0 / std::f64::consts::PI.sqrt();
     if !z.is_finite() {
         // DESIGN: an overflowing standardized residual has Gaussian tail terms below f64 precision.
         // The absolute error may still be representable when the forecast scale is subnormal.
-        return finite_score((y - mean).abs() - std_dev * inv_sqrt_pi, "Gaussian CRPS");
+        return finite_score((y - mean).abs() - std_dev * inv_sqrt_pi, "Gaussian CRPS")
+            .map(Qty::new);
     }
     let phi_cdf = norm_cdf(z);
     let phi_pdf = det::exp(-0.5 * z * z) / (2.0 * std::f64::consts::PI).sqrt();
@@ -110,6 +142,7 @@ pub fn gaussian_crps(mean: f64, std_dev: f64, y: f64) -> Result<f64, ScoreError>
         std_dev * (z * (2.0 * phi_cdf - 1.0) + 2.0 * phi_pdf - inv_sqrt_pi),
         "Gaussian CRPS",
     )
+    .map(Qty::new)
 }
 
 /// $\ln 2\pi$ as the literal `det::ln(2π)` returns (`test_ln_2pi_literal_matches_det` pins the bits). It is 0.525
@@ -117,13 +150,14 @@ pub fn gaussian_crps(mean: f64, std_dev: f64, y: f64) -> Result<f64, ScoreError>
 const LN_2PI: f64 = 1.837_877_066_409_345_6;
 
 /// Negative log predictive density (`NLL`) for $\mathcal{N}(\mu, \sigma^2)$ at $y$.
-pub fn gaussian_log_score(mean: f64, std_dev: f64, y: f64) -> Result<f64, ScoreError> {
+pub fn gaussian_log_score(mean: f64, std_dev: f64, y: f64) -> Result<Qty<ScoreValue>, ScoreError> {
     check_gaussian(mean, std_dev, y)?;
     let z = standardized_residual(mean, std_dev, y);
     finite_score(
         0.5 * LN_2PI + det::ln(std_dev) + 0.5 * z * z,
         "Gaussian log score",
     )
+    .map(Qty::new)
 }
 
 fn standardized_residual(mean: f64, std_dev: f64, y: f64) -> f64 {
@@ -158,7 +192,9 @@ pub const SCORE_DIGEST_KEY: RngKey = RngKey {
 /// log-uniform on [1e-3, 1e3] (through `det`), and `y = mean + z·std_dev` with `z` uniform on [−12, 12], so
 /// |z| > 8 is a third of them.
 #[must_use]
-pub fn score_digest_inputs(key: RngKey) -> Vec<(f64, f64, f64)> {
+pub fn score_digest_inputs(
+    key: RngKey,
+) -> Vec<(Qty<ForecastValue>, Qty<ForecastValue>, Qty<ForecastValue>)> {
     let mut rng = PhiloxStream::new(key);
     let (lo, hi) = (det::ln(1e-3), det::ln(1e3));
     (0..10_000)
@@ -166,16 +202,25 @@ pub fn score_digest_inputs(key: RngKey) -> Vec<(f64, f64, f64)> {
             let mean = 200.0 * rng.next_f64_open01() - 100.0;
             let std_dev = det::exp(lo + rng.next_f64_open01() * (hi - lo));
             let z = 24.0 * rng.next_f64_open01() - 12.0;
-            (mean, std_dev, mean + z * std_dev)
+            (
+                Qty::new(mean),
+                Qty::new(std_dev),
+                Qty::new(mean + z * std_dev),
+            )
         })
         .collect()
 }
 
 /// BLAKE3 over each score's little-endian bits over [`score_digest_inputs`]; a refusal hashes as `u64::MAX`.
-fn digest_scores(key: RngKey, score: fn(f64, f64, f64) -> Result<f64, ScoreError>) -> String {
+fn digest_scores(
+    key: RngKey,
+    score: fn(f64, f64, f64) -> Result<Qty<ScoreValue>, ScoreError>,
+) -> String {
     let bytes: Vec<u8> = score_digest_inputs(key)
         .into_iter()
-        .map(|(m, s, y)| score(m, s, y).map_or(u64::MAX, f64::to_bits))
+        .map(|(m, s, y)| {
+            score(m.value(), s.value(), y.value()).map_or(u64::MAX, |v| v.value().to_bits())
+        })
         .flat_map(u64::to_le_bytes)
         .collect();
     blake3_hash(&bytes).to_hex()
@@ -199,10 +244,11 @@ fn calib_rest_bits(key: RngKey) -> Vec<u64> {
     let mut bits = Vec::with_capacity(34_104);
     let prior = ReferenceClassPrior::GREENFIELD_PORPHYRY_CAPEX;
     for &(mean, std_dev, y) in &inputs {
+        let (mean, std_dev, y) = (mean.value(), std_dev.value(), y.value());
         let (lo, hi) = (mean - 1.28 * std_dev, mean + 1.28 * std_dev);
-        bits.push(winkler_interval_score(lo, hi, 0.2, y).map_or(u64::MAX, f64::to_bits));
+        bits.push(winkler_interval_score(lo, hi, 0.2, y).map_or(u64::MAX, |v| v.value().to_bits()));
         match prior.blend(mean, std_dev) {
-            Ok((m, s)) => bits.extend([m.to_bits(), s.to_bits()]),
+            Ok((m, s)) => bits.extend([m.value().to_bits(), s.value().to_bits()]),
             Err(_) => bits.extend([u64::MAX; 2]),
         }
     }
@@ -210,8 +256,8 @@ fn calib_rest_bits(key: RngKey) -> Vec<u64> {
     for (i, &(mean, std_dev, y)) in inputs.iter().step_by(100).enumerate() {
         let t = 3 * i as i64;
         let scored = ledger
-            .register("digest", t, t + 1, mean, std_dev)
-            .and_then(|id| ledger.record_outcome(id, t + 2, y));
+            .register("digest", t, t + 1, mean.value(), std_dev.value())
+            .and_then(|id| ledger.record_outcome(id, t + 2, y.value()));
         bits.push(scored.map_or(u64::MAX, |()| 0));
     }
     // The frozen probe predates strict registration; retain its historical reduction order only.
@@ -220,7 +266,7 @@ fn calib_rest_bits(key: RngKey) -> Vec<u64> {
             return record.forecast_id;
         };
         let t = record.registered_ns / 3;
-        let ordering_label = format!("digest:{t}:{t}:{mean:.8}:{std_dev:.8}");
+        let ordering_label = format!("digest:{t}:{t}:{:.8}:{:.8}", mean.value(), std_dev.value());
         fmine_core::id::ObjectId::from_canonical_bytes(
             fmine_core::id::PrefixKind::Forecast,
             ordering_label.as_bytes(),
@@ -229,10 +275,10 @@ fn calib_rest_bits(key: RngKey) -> Vec<u64> {
     match report {
         Ok(r) => bits.extend(
             [
-                r.mean_crps,
-                r.mean_winkler_80,
-                r.empirical_coverage_80,
-                r.mean_standardized_bias,
+                r.mean_crps.value(),
+                r.mean_winkler_80.value(),
+                r.empirical_coverage_80.value(),
+                r.mean_standardized_bias.value(),
             ]
             .map(f64::to_bits),
         ),
@@ -247,15 +293,15 @@ fn calib_rest_bits(key: RngKey) -> Vec<u64> {
                 // the alarm.
                 let bias = if i < 200 { 3.0 } else { -3.0 };
                 let sample = SpatialSample {
-                    x: 500.0 * unit(),
-                    y: 500.0 * unit(),
-                    z: 100.0 * unit(),
-                    prior_mean: 5.0,
-                    observed_value: 3.0 + bias + 4.0 * unit(),
+                    x: Qty::new(500.0 * unit()),
+                    y: Qty::new(500.0 * unit()),
+                    z: Qty::new(100.0 * unit()),
+                    prior_mean: Qty::new(5.0),
+                    observed_value: Qty::new(3.0 + bias + 4.0 * unit()),
                 };
                 match monitor.observe_sample(sample) {
                     Ok((u, alarm)) => bits.extend([
-                        u.to_bits(),
+                        u.value().to_bits(),
                         u64::from(alarm),
                         monitor.location_eproc.log_wealth().to_bits(),
                         monitor.dispersion_eproc.log_wealth().to_bits(),
@@ -305,15 +351,23 @@ pub fn golden_digest_gaussian_log_score_10k() -> String {
 /// Winkler interval score for the central $(1 - \alpha)$ interval $[l, u]$ at realization $y$.
 ///
 /// Refuses `alpha` outside `(0, 1)`, an inverted interval, non-finite inputs and unrepresentable scores.
-pub fn winkler_interval_score(lo: f64, hi: f64, alpha: f64, y: f64) -> Result<f64, ScoreError> {
+pub fn winkler_interval_score(
+    lo: f64,
+    hi: f64,
+    alpha: f64,
+    y: f64,
+) -> Result<Qty<ScoreValue>, ScoreError> {
     if !(lo.is_finite() && hi.is_finite() && alpha.is_finite() && y.is_finite()) {
         return Err(ScoreError::NonFinite);
     }
     if !(alpha > 0.0 && alpha < 1.0) {
-        return Err(ScoreError::AlphaOutOfDomain(alpha));
+        return Err(ScoreError::AlphaOutOfDomain(Qty::new(alpha)));
     }
     if lo > hi {
-        return Err(ScoreError::InvertedInterval { lo, hi });
+        return Err(ScoreError::InvertedInterval {
+            lo: Qty::new(lo),
+            hi: Qty::new(hi),
+        });
     }
     let width = hi - lo;
     let penalty = |distance| {
@@ -332,7 +386,7 @@ pub fn winkler_interval_score(lo: f64, hi: f64, alpha: f64, y: f64) -> Result<f6
     } else {
         width
     };
-    finite_score(score, "Winkler interval score")
+    finite_score(score, "Winkler interval score").map(Qty::new)
 }
 
 /// Why a proper score refused (`bd-8wrk`): out-of-domain inputs are never floored or clamped (AGENTS rule 5).
@@ -341,13 +395,19 @@ pub enum ScoreError {
     /// A mean, bound, level or realization is NaN or infinite.
     NonFinite,
     /// The predictive standard deviation is not positive.
-    NonPositiveStdDev(f64),
+    NonPositiveStdDev(Qty<Scalar>),
     /// The interval level `alpha` is outside `(0, 1)`.
-    AlphaOutOfDomain(f64),
+    AlphaOutOfDomain(Qty<Probability>),
     /// The interval's lower bound exceeds its upper bound.
-    InvertedInterval { lo: f64, hi: f64 },
+    InvertedInterval {
+        lo: Qty<ForecastValue>,
+        hi: Qty<ForecastValue>,
+    },
     /// A model parameter is outside its documented domain.
-    InvalidParameter { name: &'static str, value: f64 },
+    InvalidParameter {
+        name: &'static str,
+        value: Qty<Scalar>,
+    },
     /// Valid inputs produce a score component that cannot be represented reliably.
     Arithmetic { quantity: &'static str },
 }
@@ -356,15 +416,30 @@ impl std::fmt::Display for ScoreError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NonFinite => write!(f, "score inputs must be finite"),
-            Self::NonPositiveStdDev(s) => write!(f, "predictive std_dev must be positive, got {s}"),
+            Self::NonPositiveStdDev(s) => {
+                write!(f, "predictive std_dev must be positive, got {}", s.value())
+            }
             Self::AlphaOutOfDomain(a) => {
-                write!(f, "interval level alpha must lie in (0, 1), got {a}")
+                write!(
+                    f,
+                    "interval level alpha must lie in (0, 1), got {}",
+                    a.value()
+                )
             }
             Self::InvertedInterval { lo, hi } => {
-                write!(f, "interval is inverted: lo {lo} > hi {hi}")
+                write!(
+                    f,
+                    "interval is inverted: lo {} > hi {}",
+                    lo.value(),
+                    hi.value()
+                )
             }
             Self::InvalidParameter { name, value } => {
-                write!(f, "parameter {name} = {value} is outside its domain")
+                write!(
+                    f,
+                    "parameter {name} = {} is outside its domain",
+                    value.value()
+                )
             }
             Self::Arithmetic { quantity } => {
                 write!(f, "score arithmetic cannot represent {quantity}")
@@ -380,7 +455,7 @@ fn check_gaussian(mean: f64, std_dev: f64, y: f64) -> Result<(), ScoreError> {
         return Err(ScoreError::NonFinite);
     }
     if std_dev <= 0.0 {
-        return Err(ScoreError::NonPositiveStdDev(std_dev));
+        return Err(ScoreError::NonPositiveStdDev(Qty::new(std_dev)));
     }
     Ok(())
 }
@@ -393,60 +468,66 @@ fn check_gaussian(mean: f64, std_dev: f64, y: f64) -> Result<(), ScoreError> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ReferenceClassPrior {
     pub class_id: &'static str,
-    pub ref_mean_multiplier: f64,
-    pub ref_std_multiplier: f64,
-    pub epsilon: f64,
+    pub ref_mean_multiplier: Qty<ScaleFactor>,
+    pub ref_std_multiplier: Qty<ScaleFactor>,
+    pub epsilon: Qty<Probability>,
 }
 
 impl ReferenceClassPrior {
     /// Outside-view greenfield porphyry Cu-Au project capex overrun prior (`REFCLASS-CAPEX-GREENFIELD`).
     pub const GREENFIELD_PORPHYRY_CAPEX: Self = Self {
         class_id: "REFCLASS-CAPEX-GREENFIELD",
-        ref_mean_multiplier: 1.28,
-        ref_std_multiplier: 0.35,
-        epsilon: 0.25,
+        ref_mean_multiplier: Qty::new(1.28),
+        ref_std_multiplier: Qty::new(0.35),
+        epsilon: Qty::new(0.25),
     };
 
     /// Computes the moment-matched blended mean and standard deviation for an internal baseline `base`.
     ///
     /// Refuses an `epsilon` outside `[0, 1]`, a negative `base_std` and non-finite inputs (bd-8wrk: `epsilon` was
     /// clamped).
-    pub fn blend(&self, base_mean: f64, base_std: f64) -> Result<(f64, f64), ScoreError> {
-        let eps = self.epsilon;
+    pub fn blend(
+        &self,
+        base_mean: f64,
+        base_std: f64,
+    ) -> Result<(Qty<ForecastValue>, Qty<ForecastValue>), ScoreError> {
+        let eps = self.epsilon.value();
+        let ref_mean_mult = self.ref_mean_multiplier.value();
+        let ref_std_mult = self.ref_std_multiplier.value();
         if !(eps.is_finite() && (0.0..=1.0).contains(&eps)) {
             return Err(ScoreError::InvalidParameter {
                 name: "epsilon",
-                value: eps,
+                value: Qty::new(eps),
             });
         }
         if !(base_mean.is_finite()
             && base_std.is_finite()
-            && self.ref_mean_multiplier.is_finite()
-            && self.ref_std_multiplier.is_finite())
+            && ref_mean_mult.is_finite()
+            && ref_std_mult.is_finite())
         {
             return Err(ScoreError::NonFinite);
         }
         if base_std < 0.0 {
-            return Err(ScoreError::NonPositiveStdDev(base_std));
+            return Err(ScoreError::NonPositiveStdDev(Qty::new(base_std)));
         }
-        if self.ref_std_multiplier < 0.0 {
+        if ref_std_mult < 0.0 {
             return Err(ScoreError::InvalidParameter {
                 name: "ref_std_multiplier",
-                value: self.ref_std_multiplier,
+                value: Qty::new(ref_std_mult),
             });
         }
         if eps == 0.0 {
-            return Ok((base_mean, base_std));
+            return Ok((Qty::new(base_mean), Qty::new(base_std)));
         }
-        let ref_mean = base_mean * self.ref_mean_multiplier;
-        let ref_std = base_mean.abs() * self.ref_std_multiplier;
+        let ref_mean = base_mean * ref_mean_mult;
+        let ref_std = base_mean.abs() * ref_std_mult;
         if !(ref_mean.is_finite() && ref_std.is_finite()) {
             return Err(ScoreError::Arithmetic {
                 quantity: "reference component moments",
             });
         }
         if eps == 1.0 || (ref_mean == base_mean && ref_std == base_std) {
-            return Ok((ref_mean, ref_std));
+            return Ok((Qty::new(ref_mean), Qty::new(ref_std)));
         }
 
         let blended_mean = (1.0 - eps) * base_mean + eps * ref_mean;
@@ -475,7 +556,7 @@ impl ReferenceClassPrior {
                 quantity: "blended moments",
             });
         }
-        Ok((blended_mean, sd))
+        Ok((Qty::new(blended_mean), Qty::new(sd)))
     }
 }
 
@@ -484,11 +565,11 @@ impl ReferenceClassPrior {
 /// 3D spatial sample observed at an advancing mining face or blast-hole pattern (`BD-311`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SpatialSample {
-    pub x: f64,
-    pub y: f64,
-    pub z: f64,
-    pub prior_mean: f64,
-    pub observed_value: f64,
+    pub x: Qty<Length>,
+    pub y: Qty<Length>,
+    pub z: Qty<Length>,
+    pub prior_mean: Qty<ForecastValue>,
+    pub observed_value: Qty<ForecastValue>,
 }
 
 /// $c_0 = \mathbb{E}_0[\tanh((Z^2 - 1)/2)]$ for $Z \sim N(0, 1)$, the centre of the dispersion score (plan §10.4).
@@ -529,8 +610,8 @@ fn dispersion_score(z: f64) -> f64 {
 /// probability over any horizon is at most `alpha`.
 #[derive(Debug, Clone)]
 pub struct SpatialFrontPitMonitor {
-    pub nugget_var: f64,
-    pub sill_var: f64,
+    pub nugget_var: Qty<Variance>,
+    pub sill_var: Qty<Variance>,
     pub range_m: Qty<Length>,
     pub max_neighbors: usize,
     pub history: Vec<SpatialSample>,
@@ -555,7 +636,10 @@ impl SpatialFrontPitMonitor {
             if value.is_finite() && ok {
                 Ok(())
             } else {
-                Err(ScoreError::InvalidParameter { name, value })
+                Err(ScoreError::InvalidParameter {
+                    name,
+                    value: Qty::new(value),
+                })
             }
         };
         check("nugget_var", nugget_var, nugget_var >= 1e-6)?;
@@ -567,16 +651,16 @@ impl SpatialFrontPitMonitor {
             (1..=16).contains(&max_neighbors),
         )?;
         if !(alpha.is_finite() && alpha > 0.0 && alpha < 1.0) {
-            return Err(ScoreError::AlphaOutOfDomain(alpha));
+            return Err(ScoreError::AlphaOutOfDomain(Qty::new(alpha)));
         }
         // Each monitor gets half of `alpha`. Only a subnormal `alpha` whose half rounds to 0 is refused here.
         let eproc = |(lo, hi), second_moment| {
             ScoreBettingEProcess::new(lo, hi, second_moment, STAKE_TRUNCATION, alpha * 0.5)
-                .map_err(|_| ScoreError::AlphaOutOfDomain(alpha))
+                .map_err(|_| ScoreError::AlphaOutOfDomain(Qty::new(alpha)))
         };
         Ok(Self {
-            nugget_var,
-            sill_var,
+            nugget_var: Qty::new(nugget_var),
+            sill_var: Qty::new(sill_var),
             range_m,
             max_neighbors,
             history: Vec::new(),
@@ -586,14 +670,14 @@ impl SpatialFrontPitMonitor {
     }
 
     fn covariance(&self, a: &SpatialSample, b: &SpatialSample) -> f64 {
-        let dx = a.x - b.x;
-        let dy = a.y - b.y;
-        let dz = a.z - b.z;
+        let dx = a.x.value() - b.x.value();
+        let dy = a.y.value() - b.y.value();
+        let dz = a.z.value() - b.z.value();
         let h = (dx * dx + dy * dy + dz * dz).sqrt();
         if h < 1e-9 {
-            self.nugget_var + self.sill_var
+            self.nugget_var.value() + self.sill_var.value()
         } else {
-            self.sill_var * det::exp(-h / self.range_m.value())
+            self.sill_var.value() * det::exp(-h / self.range_m.value())
         }
     }
 
@@ -612,24 +696,24 @@ impl SpatialFrontPitMonitor {
             ));
         }
         let sample = SpatialSample {
-            x,
-            y,
-            z,
-            prior_mean,
-            observed_value: prior_mean,
+            x: Qty::new(x),
+            y: Qty::new(y),
+            z: Qty::new(z),
+            prior_mean: Qty::new(prior_mean),
+            observed_value: Qty::new(prior_mean),
         };
-        let total_var = self.nugget_var + self.sill_var;
+        let total_var = self.nugget_var.value() + self.sill_var.value();
         if self.history.is_empty() {
-            Ok((sample.prior_mean, det::sqrt(total_var)))
+            Ok((sample.prior_mean.value(), det::sqrt(total_var)))
         } else {
             let mut indexed_dists: Vec<(f64, usize)> = self
                 .history
                 .iter()
                 .enumerate()
                 .map(|(idx, prev)| {
-                    let dx = sample.x - prev.x;
-                    let dy = sample.y - prev.y;
-                    let dz = sample.z - prev.z;
+                    let dx = sample.x.value() - prev.x.value();
+                    let dy = sample.y.value() - prev.y.value();
+                    let dz = sample.z.value() - prev.z.value();
                     (dx * dx + dy * dy + dz * dz, idx)
                 })
                 .collect();
@@ -662,13 +746,14 @@ impl SpatialFrontPitMonitor {
             }
 
             let weights = cholesky_solve(&k_mat, &k_vec, k)?;
-            let mut mu = sample.prior_mean;
+            let mut mu = sample.prior_mean.value();
             let mut var_red = 0.0_f64;
             for i in 0..k {
-                mu += weights[i] * (neighbors[i].observed_value - neighbors[i].prior_mean);
+                mu += weights[i]
+                    * (neighbors[i].observed_value.value() - neighbors[i].prior_mean.value());
                 var_red += weights[i] * k_vec[i];
             }
-            let c_var = (total_var - var_red).max(self.nugget_var);
+            let c_var = (total_var - var_red).max(self.nugget_var.value());
             Ok((mu, det::sqrt(c_var)))
         }
     }
@@ -680,24 +765,32 @@ impl SpatialFrontPitMonitor {
     /// Refuses with `FMINE-REF-109` a sample with a NaN or infinite coordinate, prior mean or value, and changes
     /// nothing (bd-a482). An infinite value used to give a PIT of 1 and join the history, so every later sample
     /// conditioned on it. A refusal from either e-process also changes nothing.
-    pub fn observe_sample(&mut self, sample: SpatialSample) -> Result<(f64, bool), Refusal> {
-        if !sample.observed_value.is_finite() {
+    pub fn observe_sample(
+        &mut self,
+        sample: SpatialSample,
+    ) -> Result<(Qty<Probability>, bool), Refusal> {
+        let obs = sample.observed_value.value();
+        if !obs.is_finite() {
             return Err(Refusal::new(
                 RefusalCode::OutsidePhysicalDomain109,
-                format!("spatial sample observed_value is {}", sample.observed_value),
+                format!("spatial sample observed_value is {obs}"),
             ));
         }
-        let (cond_mean, cond_std) =
-            self.predictive(sample.x, sample.y, sample.z, sample.prior_mean)?;
-        let z_star = (sample.observed_value - cond_mean) / cond_std;
+        let (cond_mean, cond_std) = self.predictive(
+            sample.x.value(),
+            sample.y.value(),
+            sample.z.value(),
+            sample.prior_mean.value(),
+        )?;
+        let z_star = (obs - cond_mean) / cond_std;
         // Finite inputs can still overflow the conditional mean and give a NaN residual. Refuse it before either
         // e-process moves.
         if z_star.is_nan() {
             return Err(Refusal::new(
                 RefusalCode::NumericalCertificateFailed207,
                 format!(
-                    "spatial residual is NaN (observed {}, prior mean {})",
-                    sample.observed_value, sample.prior_mean
+                    "spatial residual is NaN (observed {obs}, prior mean {})",
+                    sample.prior_mean.value()
                 ),
             ));
         }
@@ -716,7 +809,7 @@ impl SpatialFrontPitMonitor {
         self.history.push(sample);
 
         let alarm = self.location_eproc.rejected_null() || self.dispersion_eproc.rejected_null();
-        Ok((norm_cdf(z_star), alarm))
+        Ok((Qty::new(norm_cdf(z_star)), alarm))
     }
 }
 
@@ -724,15 +817,15 @@ impl SpatialFrontPitMonitor {
 
 /// Dimensionless standardized innovation residual `z = (y - mu) / sigma` (`BD-051`).
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct StandardizedResidual(pub f64);
+pub struct StandardizedResidual(pub Qty<ZScore>);
 
 /// Explicit configuration for [`DualSurpriseMonitor`] (`BD-051`, `GATE-PLUMB-E5`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DualSurpriseConfig {
-    pub eproc_alpha: f64,
-    pub cusum_k: f64,
-    pub cusum_h: f64,
-    pub alarm_scale: f64,
+    pub eproc_alpha: Qty<Probability>,
+    pub cusum_k: Qty<ZScore>,
+    pub cusum_h: Qty<ZScore>,
+    pub alarm_scale: Qty<ScaleFactor>,
 }
 
 /// Point-in-time snapshot of [`DualSurpriseMonitor`].
@@ -748,7 +841,7 @@ pub struct DualSurpriseSnapshot {
     pub first_cusum_alarm: Option<u64>,
     pub first_any_alarm: Option<u64>,
     /// Causal L3 predictive scale multiplier (`1.0` while quiet; `alarm_scale` once alarmed).
-    pub l3_scale: f64,
+    pub l3_scale: Qty<ScaleFactor>,
 }
 
 /// Paired sequential surprise monitor combining:
@@ -772,41 +865,39 @@ pub struct DualSurpriseMonitor {
 impl DualSurpriseMonitor {
     /// Construct a dual surprise monitor; refuses any out-of-domain parameter without clamping.
     pub fn new(config: DualSurpriseConfig) -> Result<Self, ScoreError> {
-        let DualSurpriseConfig {
-            eproc_alpha,
-            cusum_k,
-            cusum_h,
-            alarm_scale,
-        } = config;
+        let eproc_alpha = config.eproc_alpha.value();
+        let cusum_k = config.cusum_k.value();
+        let cusum_h = config.cusum_h.value();
+        let alarm_scale = config.alarm_scale.value();
         if !(eproc_alpha.is_finite() && eproc_alpha > 0.0 && eproc_alpha < 1.0) {
-            return Err(ScoreError::AlphaOutOfDomain(eproc_alpha));
+            return Err(ScoreError::AlphaOutOfDomain(Qty::new(eproc_alpha)));
         }
         if !(cusum_k.is_finite() && cusum_k > 0.0) {
             return Err(ScoreError::InvalidParameter {
                 name: "cusum_k",
-                value: cusum_k,
+                value: Qty::new(cusum_k),
             });
         }
         if !(cusum_h.is_finite() && cusum_h > 0.0) {
             return Err(ScoreError::InvalidParameter {
                 name: "cusum_h",
-                value: cusum_h,
+                value: Qty::new(cusum_h),
             });
         }
         if !(alarm_scale.is_finite() && alarm_scale >= 1.0) {
             return Err(ScoreError::InvalidParameter {
                 name: "alarm_scale",
-                value: alarm_scale,
+                value: Qty::new(alarm_scale),
             });
         }
         let eproc = |(lo, hi), second_moment| {
             ScoreBettingEProcess::new(lo, hi, second_moment, STAKE_TRUNCATION, eproc_alpha * 0.5)
-                .map_err(|_| ScoreError::AlphaOutOfDomain(eproc_alpha))
+                .map_err(|_| ScoreError::AlphaOutOfDomain(Qty::new(eproc_alpha)))
         };
         let cusum =
             TwoSidedCusum::new(cusum_k, cusum_h).map_err(|_| ScoreError::InvalidParameter {
                 name: "cusum",
-                value: cusum_h,
+                value: Qty::new(cusum_h),
             })?;
         Ok(Self {
             location_eproc: eproc((-1.0, 1.0), LOCATION_SCORE_SECOND_MOMENT)?,
@@ -821,12 +912,14 @@ impl DualSurpriseMonitor {
 
     /// Current causal Layer-3 predictive scale factor (`1.0` before any alarm; `alarm_scale` after).
     #[must_use]
-    pub fn l3_scale(&self) -> f64 {
-        if self.first_eproc_alarm.is_some() || self.first_cusum_alarm.is_some() {
-            self.alarm_scale
-        } else {
-            1.0
-        }
+    pub fn l3_scale(&self) -> Qty<ScaleFactor> {
+        Qty::new(
+            if self.first_eproc_alarm.is_some() || self.first_cusum_alarm.is_some() {
+                self.alarm_scale
+            } else {
+                1.0
+            },
+        )
     }
 
     /// Current sticky alarm and scale snapshot.
@@ -861,7 +954,7 @@ impl DualSurpriseMonitor {
         &mut self,
         residual: StandardizedResidual,
     ) -> Result<DualSurpriseSnapshot, Refusal> {
-        let z = residual.0;
+        let z = residual.0.value();
         if !z.is_finite() {
             return Err(Refusal::new(
                 RefusalCode::NumericalCertificateFailed207,
@@ -907,27 +1000,28 @@ impl DualSurpriseMonitor {
 /// Raw L1/L2 Gaussian predictive forecast handed into [`LayeredRecalibrator`] (`BD-259`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RawForecast {
-    pub mean: f64,
-    pub std_dev: f64,
+    pub mean: Qty<ForecastValue>,
+    pub std_dev: Qty<ForecastValue>,
 }
 
 /// Realized scalar outcome in the same unit as [`RawForecast`] (`BD-259`).
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ForecastOutcome(pub f64);
+pub struct ForecastOutcome(pub Qty<ForecastValue>);
 
 /// Two-sided 80% central predictive interval (`alpha = 0.20`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PredictiveInterval80 {
-    pub center: f64,
-    pub lower: f64,
-    pub upper: f64,
-    pub half_width: f64,
+    pub center: Qty<ForecastValue>,
+    pub lower: Qty<ForecastValue>,
+    pub upper: Qty<ForecastValue>,
+    pub half_width: Qty<ForecastValue>,
 }
 
 impl PredictiveInterval80 {
     #[must_use]
     pub fn contains(&self, y: ForecastOutcome) -> bool {
-        y.0.is_finite() && y.0 >= self.lower && y.0 <= self.upper
+        let v = y.0.value();
+        v.is_finite() && v >= self.lower.value() && v <= self.upper.value()
     }
 }
 
@@ -936,11 +1030,11 @@ impl PredictiveInterval80 {
 pub struct LayeredConfig {
     pub monitor: DualSurpriseConfig,
     /// Weak conjugate prior pseudo-count on post-alarm mean error (`> 0`).
-    pub prior_kappa: f64,
+    pub prior_kappa: Qty<Scalar>,
     /// Conjugate Inverse-Gamma shape (`>= 0.5`, so prior degrees of freedom `2 * prior_alpha >= 1`).
-    pub prior_alpha: f64,
+    pub prior_alpha: Qty<Scalar>,
     /// Anchor multiplier on `raw.std_dev` for the prior variance scale (`> 0`).
-    pub prior_scale_mult: f64,
+    pub prior_scale_mult: Qty<ScaleFactor>,
 }
 
 /// Dual-surface prediction emitted by [`LayeredRecalibrator::predict`] so the calibration ledger
@@ -1165,8 +1259,9 @@ impl ConjugateResidualSegment {
             ));
         }
         let t_crit = student_t_quantile_90(nu);
-        let half_width = t_crit * det::sqrt(pred_var_z) * raw.std_dev;
-        let center = raw.mean + mu_z * raw.std_dev;
+        let (raw_mean, raw_sd) = (raw.mean.value(), raw.std_dev.value());
+        let half_width = t_crit * det::sqrt(pred_var_z) * raw_sd;
+        let center = raw_mean + mu_z * raw_sd;
         let lower = center - half_width;
         let upper = center + half_width;
         if !(center.is_finite()
@@ -1181,44 +1276,47 @@ impl ConjugateResidualSegment {
             ));
         }
         Ok(PredictiveInterval80 {
-            center,
-            lower,
-            upper,
-            half_width,
+            center: Qty::new(center),
+            lower: Qty::new(lower),
+            upper: Qty::new(upper),
+            half_width: Qty::new(half_width),
         })
     }
 }
 
 fn validate_prior(config: LayeredConfig) -> Result<(), ScoreError> {
-    if !(config.prior_kappa.is_finite() && config.prior_kappa > 0.0) {
+    let (kappa, alpha, mult) = (
+        config.prior_kappa.value(),
+        config.prior_alpha.value(),
+        config.prior_scale_mult.value(),
+    );
+    if !(kappa.is_finite() && kappa > 0.0) {
         return Err(ScoreError::InvalidParameter {
             name: "prior_kappa",
             value: config.prior_kappa,
         });
     }
-    if !(config.prior_alpha.is_finite() && config.prior_alpha >= 0.5) {
+    if !(alpha.is_finite() && alpha >= 0.5) {
         return Err(ScoreError::InvalidParameter {
             name: "prior_alpha",
             value: config.prior_alpha,
         });
     }
-    if !(config.prior_scale_mult.is_finite() && config.prior_scale_mult > 0.0) {
+    if !(mult.is_finite() && mult > 0.0) {
         return Err(ScoreError::InvalidParameter {
             name: "prior_scale_mult",
-            value: config.prior_scale_mult,
+            value: Qty::new(mult),
         });
     }
     Ok(())
 }
 
 fn validate_raw_forecast(raw: RawForecast) -> Result<(), Refusal> {
-    if !(raw.mean.is_finite() && raw.std_dev.is_finite() && raw.std_dev > 0.0) {
+    let (mean, sd) = (raw.mean.value(), raw.std_dev.value());
+    if !(mean.is_finite() && sd.is_finite() && sd > 0.0) {
         return Err(Refusal::new(
             RefusalCode::NumericalCertificateFailed207,
-            format!(
-                "invalid RawForecast (mean={}, std_dev={})",
-                raw.mean, raw.std_dev
-            ),
+            format!("invalid RawForecast (mean={mean}, std_dev={sd})"),
         ));
     }
     Ok(())
@@ -1245,9 +1343,9 @@ impl LayeredRecalibrator {
         Ok(Self {
             monitor,
             post_alarm: ConjugateResidualSegment::new(
-                config.prior_kappa,
-                config.prior_alpha,
-                config.prior_scale_mult,
+                config.prior_kappa.value(),
+                config.prior_alpha.value(),
+                config.prior_scale_mult.value(),
             ),
         })
     }
@@ -1261,9 +1359,10 @@ impl LayeredRecalibrator {
     /// Emit strictly causal raw L1/L2 and published L3 80% predictive intervals for the next period.
     pub fn predict(&self, raw: RawForecast) -> Result<LayeredPrediction, Refusal> {
         validate_raw_forecast(raw)?;
-        let raw_half = Q90_NORMAL * raw.std_dev;
-        let raw_lower = raw.mean - raw_half;
-        let raw_upper = raw.mean + raw_half;
+        let (mean, sd) = (raw.mean.value(), raw.std_dev.value());
+        let raw_half = Q90_NORMAL * sd;
+        let raw_lower = mean - raw_half;
+        let raw_upper = mean + raw_half;
         if !(raw_half.is_finite()
             && raw_half > 0.0
             && raw_lower.is_finite()
@@ -1276,9 +1375,9 @@ impl LayeredRecalibrator {
         }
         let raw_interval_80 = PredictiveInterval80 {
             center: raw.mean,
-            lower: raw_lower,
-            upper: raw_upper,
-            half_width: raw_half,
+            lower: Qty::new(raw_lower),
+            upper: Qty::new(raw_upper),
+            half_width: Qty::new(raw_half),
         };
         let alarmed = self.monitor.snapshot().any_alarm;
         let published_interval_80 = if alarmed {
@@ -1303,14 +1402,15 @@ impl LayeredRecalibrator {
         outcome: ForecastOutcome,
     ) -> Result<DualSurpriseSnapshot, Refusal> {
         validate_raw_forecast(raw)?;
-        if !outcome.0.is_finite() {
+        let y = outcome.0.value();
+        if !y.is_finite() {
             return Err(Refusal::new(
                 RefusalCode::NumericalCertificateFailed207,
-                format!("non-finite ForecastOutcome {}", outcome.0),
+                format!("non-finite ForecastOutcome {y}"),
             ));
         }
-        let err = outcome.0 - raw.mean;
-        let z = err / raw.std_dev;
+        let err = y - raw.mean.value();
+        let z = err / raw.std_dev.value();
         if !(err.is_finite() && z.is_finite()) {
             return Err(Refusal::new(
                 RefusalCode::NumericalCertificateFailed207,
@@ -1323,7 +1423,7 @@ impl LayeredRecalibrator {
             next_post.try_observe_z(z)?;
         }
         // L5 logs the resolution; if L5 fails, neither monitor nor post_alarm is mutated.
-        let snap = self.monitor.observe(StandardizedResidual(z))?;
+        let snap = self.monitor.observe(StandardizedResidual(Qty::new(z)))?;
         self.post_alarm = next_post;
         Ok(snap)
     }
@@ -1342,9 +1442,9 @@ impl GlobalPosteriorBaseline {
         validate_prior(config)?;
         Ok(Self {
             segment: ConjugateResidualSegment::new(
-                config.prior_kappa,
-                config.prior_alpha,
-                config.prior_scale_mult,
+                config.prior_kappa.value(),
+                config.prior_alpha.value(),
+                config.prior_scale_mult.value(),
             ),
         })
     }
@@ -1360,14 +1460,15 @@ impl GlobalPosteriorBaseline {
         outcome: ForecastOutcome,
     ) -> Result<(), Refusal> {
         validate_raw_forecast(raw)?;
-        if !outcome.0.is_finite() {
+        let y = outcome.0.value();
+        if !y.is_finite() {
             return Err(Refusal::new(
                 RefusalCode::NumericalCertificateFailed207,
-                format!("non-finite ForecastOutcome {}", outcome.0),
+                format!("non-finite ForecastOutcome {y}"),
             ));
         }
-        let err = outcome.0 - raw.mean;
-        let z = err / raw.std_dev;
+        let err = y - raw.mean.value();
+        let z = err / raw.std_dev.value();
         if !(err.is_finite() && z.is_finite()) {
             return Err(Refusal::new(
                 RefusalCode::NumericalCertificateFailed207,
@@ -1412,40 +1513,40 @@ mod tests {
     fn test_layered_recalibrator_pass_through_before_alarm_and_atomic_refusal() {
         let base_cfg = LayeredConfig {
             monitor: DualSurpriseConfig {
-                eproc_alpha: 0.04,
-                cusum_k: 0.5,
-                cusum_h: 8.5,
-                alarm_scale: 1.5,
+                eproc_alpha: Qty::new(0.04),
+                cusum_k: Qty::new(0.5),
+                cusum_h: Qty::new(8.5),
+                alarm_scale: Qty::new(1.5),
             },
-            prior_kappa: 0.25,
-            prior_alpha: 1.0,
-            prior_scale_mult: 1.0,
+            prior_kappa: Qty::new(0.25),
+            prior_alpha: Qty::new(1.0),
+            prior_scale_mult: Qty::new(1.0),
         };
         // Invalid prior parameters must fail closed.
         assert!(
             LayeredRecalibrator::new(LayeredConfig {
-                prior_kappa: 0.0,
+                prior_kappa: Qty::new(0.0),
                 ..base_cfg
             })
             .is_err()
         );
         assert!(
             LayeredRecalibrator::new(LayeredConfig {
-                prior_alpha: 0.25,
+                prior_alpha: Qty::new(0.25),
                 ..base_cfg
             })
             .is_err()
         );
         assert!(
             LayeredRecalibrator::new(LayeredConfig {
-                prior_scale_mult: -1.0,
+                prior_scale_mult: Qty::new(-1.0),
                 ..base_cfg
             })
             .is_err()
         );
         assert!(
             GlobalPosteriorBaseline::new(LayeredConfig {
-                prior_kappa: f64::NAN,
+                prior_kappa: Qty::new(f64::NAN),
                 ..base_cfg
             })
             .is_err()
@@ -1454,8 +1555,8 @@ mod tests {
         let mut stack = LayeredRecalibrator::new(base_cfg).expect("valid layered stack");
         let mut global = GlobalPosteriorBaseline::new(base_cfg).expect("valid global baseline");
         let raw = RawForecast {
-            mean: 2.0,
-            std_dev: 0.2,
+            mean: Qty::new(2.0),
+            std_dev: Qty::new(0.2),
         };
         let pred = stack.predict(raw).expect("predict");
         assert!(!pred.alarmed);
@@ -1463,8 +1564,8 @@ mod tests {
 
         // Interval bound overflow refuses cleanly instead of returning +/-inf bounds.
         let huge = RawForecast {
-            mean: 1e308,
-            std_dev: 1e308,
+            mean: Qty::new(1e308),
+            std_dev: Qty::new(1e308),
         };
         assert_eq!(
             stack.predict(huge).unwrap_err().code,
@@ -1479,7 +1580,7 @@ mod tests {
         let before = stack.monitor_snapshot();
         assert_eq!(
             stack
-                .observe_resolution(raw, ForecastOutcome(f64::NAN))
+                .observe_resolution(raw, ForecastOutcome(Qty::new(f64::NAN)))
                 .unwrap_err()
                 .code,
             RefusalCode::NumericalCertificateFailed207.as_str()
@@ -1487,7 +1588,7 @@ mod tests {
         assert_eq!(stack.monitor_snapshot(), before);
         assert_eq!(
             global
-                .observe_resolution(raw, ForecastOutcome(f64::NAN))
+                .observe_resolution(raw, ForecastOutcome(Qty::new(f64::NAN)))
                 .unwrap_err()
                 .code,
             RefusalCode::NumericalCertificateFailed207.as_str()
@@ -1499,10 +1600,10 @@ mod tests {
             global
                 .observe_resolution(
                     RawForecast {
-                        mean: 0.0,
-                        std_dev: 1e-100,
+                        mean: Qty::new(0.0),
+                        std_dev: Qty::new(1e-100),
                     },
-                    ForecastOutcome(1e100),
+                    ForecastOutcome(Qty::new(1e100)),
                 )
                 .unwrap_err()
                 .code,
@@ -1514,10 +1615,10 @@ mod tests {
         global
             .observe_resolution(
                 RawForecast {
-                    mean: 0.0,
-                    std_dev: 1e199,
+                    mean: Qty::new(0.0),
+                    std_dev: Qty::new(1e199),
                 },
-                ForecastOutcome(1e200),
+                ForecastOutcome(Qty::new(1e200)),
             )
             .expect("dimensionless z=10 succeeds");
     }
@@ -1526,23 +1627,23 @@ mod tests {
     fn test_dispersion_recalibration_uses_segment_scatter_after_two_resolutions() {
         let cfg = LayeredConfig {
             monitor: DualSurpriseConfig {
-                eproc_alpha: 0.04,
-                cusum_k: 0.5,
-                cusum_h: 8.5,
-                alarm_scale: 1.5,
+                eproc_alpha: Qty::new(0.04),
+                cusum_k: Qty::new(0.5),
+                cusum_h: Qty::new(8.5),
+                alarm_scale: Qty::new(1.5),
             },
-            prior_kappa: 0.25,
-            prior_alpha: 1.0,
-            prior_scale_mult: 1.0,
+            prior_kappa: Qty::new(0.25),
+            prior_alpha: Qty::new(1.0),
+            prior_scale_mult: Qty::new(1.0),
         };
         let raw = RawForecast {
-            mean: 10.0,
-            std_dev: 2.0,
+            mean: Qty::new(10.0),
+            std_dev: Qty::new(2.0),
         };
         let mut layered = LayeredRecalibrator::new(cfg).expect("layered stack");
         let mut global = GlobalPosteriorBaseline::new(cfg).expect("global baseline");
         let alarm = layered
-            .observe_resolution(raw, ForecastOutcome(42.0))
+            .observe_resolution(raw, ForecastOutcome(Qty::new(42.0)))
             .expect("planted alarm");
         assert_eq!(alarm.first_any_alarm, Some(1));
         let check = |layered: &LayeredRecalibrator,
@@ -1557,36 +1658,36 @@ mod tests {
                 point.published_interval_80,
                 global.predict(raw).expect("comparator interval")
             );
-            assert!((point.published_interval_80.center - center).abs() < 1e-12);
-            assert!((point.published_interval_80.half_width - width).abs() < 1e-10);
+            assert!((point.published_interval_80.center.value() - center).abs() < 1e-12);
+            assert!((point.published_interval_80.half_width.value() - width).abs() < 1e-10);
         };
 
         // FACT: Known widths integrate the Student-t density over the central 0.8 mass.
         // For z = [-1, 3], mean = 1, M2 = 8 and the predictive scale squared is 8.02 * 1.5 / 1.02.
         check(&layered, &global, 0, 10.0, 8.432_740_427_116);
         layered
-            .observe_resolution(raw, ForecastOutcome(8.0))
+            .observe_resolution(raw, ForecastOutcome(Qty::new(8.0)))
             .expect("first post-alarm residual");
         global
-            .observe_resolution(raw, ForecastOutcome(8.0))
+            .observe_resolution(raw, ForecastOutcome(Qty::new(8.0)))
             .expect("first comparator residual");
         check(&layered, &global, 1, 8.4, 3.763_250_015_529);
 
         let mut repeated = layered.clone();
         let mut repeated_global = global.clone();
         repeated
-            .observe_resolution(raw, ForecastOutcome(8.0))
+            .observe_resolution(raw, ForecastOutcome(Qty::new(8.0)))
             .expect("identical residual");
         repeated_global
-            .observe_resolution(raw, ForecastOutcome(8.0))
+            .observe_resolution(raw, ForecastOutcome(Qty::new(8.0)))
             .expect("identical comparator residual");
         check(&repeated, &repeated_global, 2, 8.0, 1.033_754_476_646);
 
         layered
-            .observe_resolution(raw, ForecastOutcome(16.0))
+            .observe_resolution(raw, ForecastOutcome(Qty::new(16.0)))
             .expect("dispersed residual");
         global
-            .observe_resolution(raw, ForecastOutcome(16.0))
+            .observe_resolution(raw, ForecastOutcome(Qty::new(16.0)))
             .expect("dispersed comparator residual");
         check(&layered, &global, 2, 12.0, 20.700_917_262_581);
     }
@@ -1595,14 +1696,14 @@ mod tests {
     fn test_layered_recalibrator_scale_equivariance_heteroscedasticity_and_determinism() {
         let cfg = LayeredConfig {
             monitor: DualSurpriseConfig {
-                eproc_alpha: 0.04,
-                cusum_k: 0.5,
-                cusum_h: 8.5,
-                alarm_scale: 1.5,
+                eproc_alpha: Qty::new(0.04),
+                cusum_k: Qty::new(0.5),
+                cusum_h: Qty::new(8.5),
+                alarm_scale: Qty::new(1.5),
             },
-            prior_kappa: 0.25,
-            prior_alpha: 1.0,
-            prior_scale_mult: 1.0,
+            prior_kappa: Qty::new(0.25),
+            prior_alpha: Qty::new(1.0),
+            prior_scale_mult: Qty::new(1.0),
         };
         let scale = 1_000_000.0;
         let mut a = LayeredRecalibrator::new(cfg).expect("stack a");
@@ -1620,10 +1721,13 @@ mod tests {
         for t in 0..50 {
             let sd = if t % 2 == 0 { 0.05 } else { 0.50 };
             let mean = 10.0 + 0.1 * (t as f64);
-            let raw_a = RawForecast { mean, std_dev: sd };
+            let raw_a = RawForecast {
+                mean: Qty::new(mean),
+                std_dev: Qty::new(sd),
+            };
             let raw_b = RawForecast {
-                mean: mean * scale,
-                std_dev: sd * scale,
+                mean: Qty::new(mean * scale),
+                std_dev: Qty::new(sd * scale),
             };
             let pred_a = a.predict(raw_a).expect("pred a");
             let pred_dup = a_dup.predict(raw_a).expect("pred dup");
@@ -1631,25 +1735,27 @@ mod tests {
 
             // Bitwise determinism across identical runs.
             assert_eq!(
-                pred_a.published_interval_80.center.to_bits(),
-                pred_dup.published_interval_80.center.to_bits()
+                pred_a.published_interval_80.center.value().to_bits(),
+                pred_dup.published_interval_80.center.value().to_bits()
             );
             assert_eq!(
-                pred_a.published_interval_80.half_width.to_bits(),
-                pred_dup.published_interval_80.half_width.to_bits()
+                pred_a.published_interval_80.half_width.value().to_bits(),
+                pred_dup.published_interval_80.half_width.value().to_bits()
             );
 
             // Exact scale equivariance across 10^6 unit rescaling.
             assert_eq!(pred_a.alarmed, pred_b.alarmed);
             assert_eq!(pred_a.post_alarm_resolutions, pred_b.post_alarm_resolutions);
-            let rel_center = (pred_b.published_interval_80.center
-                - pred_a.published_interval_80.center * scale)
-                .abs()
-                / (pred_a.published_interval_80.center.abs() * scale).max(1.0);
-            let rel_hw = (pred_b.published_interval_80.half_width
-                - pred_a.published_interval_80.half_width * scale)
-                .abs()
-                / (pred_a.published_interval_80.half_width * scale);
+            let (ac, ah) = (
+                pred_a.published_interval_80.center.value(),
+                pred_a.published_interval_80.half_width.value(),
+            );
+            let (bc, bh) = (
+                pred_b.published_interval_80.center.value(),
+                pred_b.published_interval_80.half_width.value(),
+            );
+            let rel_center = (bc - ac * scale).abs() / (ac.abs() * scale).max(1.0);
+            let rel_hw = (bh - ah * scale).abs() / (ah * scale);
             assert!(
                 rel_center < 1e-12 && rel_hw < 1e-12,
                 "t={t}: scale equivariance drift rel_center={rel_center}, rel_hw={rel_hw}"
@@ -1661,8 +1767,8 @@ mod tests {
             } else {
                 2.0 + rng.next_normal()
             };
-            let y_a = ForecastOutcome(mean + z_true * sd);
-            let y_b = ForecastOutcome((mean + z_true * sd) * scale);
+            let y_a = ForecastOutcome(Qty::new(mean + z_true * sd));
+            let y_b = ForecastOutcome(Qty::new((mean + z_true * sd) * scale));
             a.observe_resolution(raw_a, y_a).expect("obs a");
             a_dup.observe_resolution(raw_a, y_a).expect("obs dup");
             b.observe_resolution(raw_b, y_b).expect("obs b");
@@ -1673,19 +1779,19 @@ mod tests {
         assert!(a.monitor_snapshot().any_alarm);
         let iv_small = a
             .predict(RawForecast {
-                mean: 10.0,
-                std_dev: 0.05,
+                mean: Qty::new(10.0),
+                std_dev: Qty::new(0.05),
             })
             .expect("small sd")
             .published_interval_80;
         let iv_large = a
             .predict(RawForecast {
-                mean: 10.0,
-                std_dev: 0.50,
+                mean: Qty::new(10.0),
+                std_dev: Qty::new(0.50),
             })
             .expect("large sd")
             .published_interval_80;
-        let ratio = iv_large.half_width / iv_small.half_width;
+        let ratio = iv_large.half_width.value() / iv_small.half_width.value();
         assert!(
             (ratio - 10.0).abs() < 1e-12,
             "heteroscedastic half-width ratio expected 10.0, got {ratio}"
@@ -1735,10 +1841,10 @@ mod tests {
     #[test]
     fn test_dual_surprise_monitor_atomic_refusal_and_sticky_alarms() {
         let cfg = |eproc_alpha, cusum_k, cusum_h, alarm_scale| DualSurpriseConfig {
-            eproc_alpha,
-            cusum_k,
-            cusum_h,
-            alarm_scale,
+            eproc_alpha: Qty::new(eproc_alpha),
+            cusum_k: Qty::new(cusum_k),
+            cusum_h: Qty::new(cusum_h),
+            alarm_scale: Qty::new(alarm_scale),
         };
         assert!(DualSurpriseMonitor::new(cfg(0.0, 0.5, 6.8, 1.5)).is_err());
         assert!(DualSurpriseMonitor::new(cfg(1.0, 0.5, 6.8, 1.5)).is_err());
@@ -1747,12 +1853,12 @@ mod tests {
         assert!(DualSurpriseMonitor::new(cfg(0.05, 0.5, 6.8, 0.99)).is_err());
 
         let mut mon = DualSurpriseMonitor::new(cfg(0.05, 0.5, 4.0, 1.5)).expect("valid monitor");
-        assert_eq!(mon.l3_scale(), 1.0);
+        assert_eq!(mon.l3_scale().value(), 1.0);
         assert!(!mon.snapshot().any_alarm);
 
         let before = mon.snapshot();
         assert_eq!(
-            mon.observe(StandardizedResidual(f64::NAN))
+            mon.observe(StandardizedResidual(Qty::new(f64::NAN)))
                 .unwrap_err()
                 .code,
             RefusalCode::NumericalCertificateFailed207.as_str()
@@ -1761,28 +1867,30 @@ mod tests {
 
         // Sustained positive mean shift trips CUSUM quickly; quiet observations afterward never erase it.
         for _ in 0..10 {
-            mon.observe(StandardizedResidual(2.0)).expect("finite");
+            mon.observe(StandardizedResidual(Qty::new(2.0)))
+                .expect("finite");
         }
         let alarmed = mon.snapshot();
         assert!(alarmed.cusum_alarm && alarmed.any_alarm);
-        assert_eq!(mon.l3_scale(), 1.5);
+        assert_eq!(mon.l3_scale().value(), 1.5);
         let first_cu = alarmed.first_cusum_alarm.expect("cusum crossing");
         for _ in 0..20 {
-            mon.observe(StandardizedResidual(0.0)).expect("finite");
+            mon.observe(StandardizedResidual(Qty::new(0.0)))
+                .expect("finite");
         }
         let after_quiet = mon.snapshot();
         assert!(after_quiet.cusum_alarm && after_quiet.any_alarm);
         assert_eq!(after_quiet.first_cusum_alarm, Some(first_cu));
-        assert_eq!(mon.l3_scale(), 1.5);
+        assert_eq!(mon.l3_scale().value(), 1.5);
     }
 
     #[test]
     fn test_dual_surprise_monitor_catches_variance_inflation_via_dispersion_eproc() {
         let mut mon = DualSurpriseMonitor::new(DualSurpriseConfig {
-            eproc_alpha: 0.05,
-            cusum_k: 0.5,
-            cusum_h: 6.8,
-            alarm_scale: 1.5,
+            eproc_alpha: Qty::new(0.05),
+            cusum_k: Qty::new(0.5),
+            cusum_h: Qty::new(6.8),
+            alarm_scale: Qty::new(1.5),
         })
         .expect("valid monitor");
         let mut rng = PhiloxStream::new(RngKey {
@@ -1796,7 +1904,8 @@ mod tests {
         // Pure zero-mean 2.2x variance explosion: dispersion e-process must alarm.
         for _ in 0..200 {
             let z = 2.2 * rng.next_normal();
-            mon.observe(StandardizedResidual(z)).expect("finite");
+            mon.observe(StandardizedResidual(Qty::new(z)))
+                .expect("finite");
         }
         let snap = mon.snapshot();
         assert!(
@@ -1891,9 +2000,15 @@ mod tests {
     #[test]
     fn test_score_digest_inputs_cover_tails_and_change_with_key() {
         let inputs = score_digest_inputs(SCORE_DIGEST_KEY);
-        let z = |&(m, s, y): &(f64, f64, f64)| (y - m) / s;
+        let z = |&(m, s, y): &(Qty<ForecastValue>, Qty<ForecastValue>, Qty<ForecastValue>)| {
+            (y.value() - m.value()) / s.value()
+        };
         assert!(inputs.iter().any(|t| z(t) > 8.0) && inputs.iter().any(|t| z(t) < -8.0));
-        assert!(inputs.iter().all(|t| gaussian_crps(t.0, t.1, t.2).is_ok()));
+        assert!(
+            inputs
+                .iter()
+                .all(|t| gaussian_crps(t.0.value(), t.1.value(), t.2.value()).is_ok())
+        );
         let other = RngKey {
             seed_root: SCORE_DIGEST_KEY.seed_root + 1,
             ..SCORE_DIGEST_KEY
@@ -1972,13 +2087,17 @@ mod tests {
     #[test]
     fn test_proper_scoring_rules_crps_and_winkler() {
         // Perfect mean has lower CRPS than biased mean.
-        let c_good = gaussian_crps(2.0, 0.5, 2.0).expect("valid");
-        let c_bad = gaussian_crps(4.0, 0.5, 2.0).expect("valid");
+        let c_good = gaussian_crps(2.0, 0.5, 2.0).expect("valid").value();
+        let c_bad = gaussian_crps(4.0, 0.5, 2.0).expect("valid").value();
         assert!(c_good < c_bad);
 
         // Winkler score penalizes observations outside [lo, hi]: width 2 plus (2 / 0.2) * 1 = 12.
-        let w_in = winkler_interval_score(1.0, 3.0, 0.20, 2.0).expect("valid");
-        let w_out = winkler_interval_score(1.0, 3.0, 0.20, 4.0).expect("valid");
+        let w_in = winkler_interval_score(1.0, 3.0, 0.20, 2.0)
+            .expect("valid")
+            .value();
+        let w_out = winkler_interval_score(1.0, 3.0, 0.20, 4.0)
+            .expect("valid")
+            .value();
         assert!((w_in - 2.0).abs() < 1e-12);
         assert!((w_out - 12.0).abs() < 1e-12);
     }
@@ -2036,12 +2155,12 @@ mod tests {
         ];
         let close = |got: f64, want: f64| (got - want).abs() <= 1e-12 * want.abs();
         for (mean, sd, y, crps, log) in rows {
-            let got = gaussian_crps(mean, sd, y).expect("valid");
+            let got = gaussian_crps(mean, sd, y).expect("valid").value();
             assert!(
                 close(got, crps),
                 "CRPS N({mean}, {sd}) at {y}: {got} vs {crps}"
             );
-            let got = gaussian_log_score(mean, sd, y).expect("valid");
+            let got = gaussian_log_score(mean, sd, y).expect("valid").value();
             assert!(
                 close(got, log),
                 "log score N({mean}, {sd}) at {y}: {got} vs {log}"
@@ -2055,15 +2174,18 @@ mod tests {
     fn test_scores_refuse_out_of_domain_inputs() {
         assert_eq!(
             winkler_interval_score(1.0, 3.0, 0.0, 2.0),
-            Err(ScoreError::AlphaOutOfDomain(0.0))
+            Err(ScoreError::AlphaOutOfDomain(Qty::new(0.0)))
         );
         assert_eq!(
             winkler_interval_score(1.0, 3.0, 1.0, 2.0),
-            Err(ScoreError::AlphaOutOfDomain(1.0))
+            Err(ScoreError::AlphaOutOfDomain(Qty::new(1.0)))
         );
         assert_eq!(
             winkler_interval_score(3.0, 1.0, 0.2, 2.0),
-            Err(ScoreError::InvertedInterval { lo: 3.0, hi: 1.0 })
+            Err(ScoreError::InvertedInterval {
+                lo: Qty::new(3.0),
+                hi: Qty::new(1.0)
+            })
         );
         assert_eq!(
             winkler_interval_score(1.0, 3.0, 0.2, f64::NAN),
@@ -2071,18 +2193,21 @@ mod tests {
         );
         assert_eq!(
             gaussian_crps(2.0, 0.0, 2.0),
-            Err(ScoreError::NonPositiveStdDev(0.0))
+            Err(ScoreError::NonPositiveStdDev(Qty::new(0.0)))
         );
         assert_eq!(
             gaussian_log_score(2.0, -1.0, 2.0),
-            Err(ScoreError::NonPositiveStdDev(-1.0))
+            Err(ScoreError::NonPositiveStdDev(Qty::new(-1.0)))
         );
         assert_eq!(
             gaussian_log_score(f64::INFINITY, 1.0, 2.0),
             Err(ScoreError::NonFinite)
         );
         // A degenerate interval (lo == hi) is valid and scores its miss penalty only.
-        assert_eq!(winkler_interval_score(2.0, 2.0, 0.5, 3.0), Ok(4.0));
+        assert_eq!(
+            winkler_interval_score(2.0, 2.0, 0.5, 3.0),
+            Ok(Qty::new(4.0))
+        );
     }
 
     /// BD-048: independent limiting answers; no candidate-generated oracle or clamped input.
@@ -2091,22 +2216,31 @@ mod tests {
         let tiny = f64::from_bits(1);
         // The interval has zero width and the miss is alpha, so the penalty is exactly two.
         for alpha in [tiny, 1e-310] {
-            assert_eq!(winkler_interval_score(0.0, 0.0, alpha, alpha), Ok(2.0));
-            assert_eq!(winkler_interval_score(0.0, 0.0, alpha, -alpha), Ok(2.0));
-            assert_eq!(winkler_interval_score(0.0, 0.0, alpha, 0.0), Ok(0.0));
+            assert_eq!(
+                winkler_interval_score(0.0, 0.0, alpha, alpha),
+                Ok(Qty::new(2.0))
+            );
+            assert_eq!(
+                winkler_interval_score(0.0, 0.0, alpha, -alpha),
+                Ok(Qty::new(2.0))
+            );
+            assert_eq!(
+                winkler_interval_score(0.0, 0.0, alpha, 0.0),
+                Ok(Qty::new(0.0))
+            );
         }
         // At these scales the CRPS differs from absolute error by less than one ulp.
         for sd in [tiny, 1e-310] {
             for y in [-1.0, 1.0, f64::MAX] {
-                assert_eq!(gaussian_crps(0.0, sd, y), Ok(y.abs()));
+                assert_eq!(gaussian_crps(0.0, sd, y), Ok(Qty::new(y.abs())));
             }
         }
         // FACT: CPython math.erfc/log at standardized residual two give these independent answers.
         // The unscaled endpoint subtraction overflows, but both proper scores are representable.
         for (mean, y) in [(-1e308, 1e308), (1e308, -1e308)] {
-            let crps = gaussian_crps(mean, 1e308, y).unwrap() / 1e308;
+            let crps = gaussian_crps(mean, 1e308, y).unwrap().value() / 1e308;
             assert!((crps - 1.452_791_821_685_903_3).abs() < 1e-12);
-            let log = gaussian_log_score(mean, 1e308, y).unwrap();
+            let log = gaussian_log_score(mean, 1e308, y).unwrap().value();
             assert!((log - 712.115_147_175_370_8).abs() < 1e-12);
         }
     }
@@ -2147,13 +2281,13 @@ mod tests {
         }
         let report = ledger.evaluate_model("m").expect("scorable");
         assert_eq!(report.n_scored, 3);
-        assert!((report.empirical_coverage_80 - 2.0 / 3.0).abs() < 1e-12);
-        assert!((report.mean_standardized_bias - 5.5 / 3.0).abs() < 1e-12);
+        assert!((report.empirical_coverage_80.value() - 2.0 / 3.0).abs() < 1e-12);
+        assert!((report.mean_standardized_bias.value() - 5.5 / 3.0).abs() < 1e-12);
         assert_eq!(report.flag, CalibrationFlag::Descriptive);
         let z80 = 1.281_551_565_544_600_4_f64;
         let width = 2.0 * z80;
         let expected_winkler = (3.0 * width + (2.0 / 0.2) * (35.0 - (30.0 + z80))) / 3.0;
-        assert!((report.mean_winkler_80 - expected_winkler).abs() < 1e-9);
+        assert!((report.mean_winkler_80.value() - expected_winkler).abs() < 1e-9);
         assert_eq!(
             ledger.evaluate_model("absent").expect("empty").flag,
             CalibrationFlag::Unscored
@@ -2189,46 +2323,55 @@ mod tests {
     fn reference_blend_preserves_spread_across_cost_scales_and_refuses_bad_components() {
         let prior = ReferenceClassPrior {
             class_id: "synthetic",
-            epsilon: 0.5,
-            ref_mean_multiplier: 1.0,
-            ref_std_multiplier: 1e-12,
+            epsilon: Qty::new(0.5),
+            ref_mean_multiplier: Qty::new(1.0),
+            ref_std_multiplier: Qty::new(1e-12),
         };
         let (mean, sd) = prior.blend(1e12, 1.0).expect("identical components");
-        assert_eq!(mean, 1e12);
-        assert!((sd - 1.0).abs() < 1e-15, "{sd}");
+        assert_eq!(mean.value(), 1e12);
+        assert!((sd.value() - 1.0).abs() < 1e-15, "{}", sd.value());
         let (_, different) = prior.blend(1e12, 7.0).expect("two different spreads");
-        assert!((different - 5.0).abs() < 2e-15);
+        assert!((different.value() - 5.0).abs() < 2e-15);
         let (_, tiny) = prior.blend(0.0, 1e-200).expect("finite weighted spread");
-        assert!((tiny / 1e-200 - 0.5_f64.sqrt()).abs() < 1e-15);
+        assert!((tiny.value() / 1e-200 - 0.5_f64.sqrt()).abs() < 1e-15);
         let huge = ReferenceClassPrior {
-            ref_std_multiplier: 0.5,
+            ref_std_multiplier: Qty::new(0.5),
             ..prior
         };
         let (mean, sd) = huge
             .blend(1e300, 5e299)
             .expect("representable despite squared overflow");
-        assert_eq!(mean, 1e300);
-        assert!((sd / 5e299 - 1.0).abs() < 1e-15);
+        assert_eq!(mean.value(), 1e300);
+        assert!((sd.value() / 5e299 - 1.0).abs() < 1e-15);
         let opposite = ReferenceClassPrior {
-            ref_mean_multiplier: -1.0,
-            ref_std_multiplier: 0.0,
+            ref_mean_multiplier: Qty::new(-1.0),
+            ref_std_multiplier: Qty::new(0.0),
             ..prior
         };
-        assert_eq!(opposite.blend(f64::MAX, 0.0), Ok((0.0, f64::MAX)));
+        assert_eq!(
+            opposite.blend(f64::MAX, 0.0),
+            Ok((Qty::new(0.0), Qty::new(f64::MAX)))
+        );
         let zero = ReferenceClassPrior {
-            epsilon: 0.0,
-            ref_mean_multiplier: 2.0,
+            epsilon: Qty::new(0.0),
+            ref_mean_multiplier: Qty::new(2.0),
             ..prior
         };
-        assert_eq!(zero.blend(f64::MAX, 1.0), Ok((f64::MAX, 1.0)));
+        assert_eq!(
+            zero.blend(f64::MAX, 1.0),
+            Ok((Qty::new(f64::MAX), Qty::new(1.0)))
+        );
         let one = ReferenceClassPrior {
-            epsilon: 1.0,
+            epsilon: Qty::new(1.0),
             ..prior
         };
-        assert_eq!(one.blend(1e12, f64::MAX), Ok((1e12, 1.0)));
+        assert_eq!(
+            one.blend(1e12, f64::MAX),
+            Ok((Qty::new(1e12), Qty::new(1.0)))
+        );
         assert!(
             ReferenceClassPrior {
-                ref_std_multiplier: -1.0,
+                ref_std_multiplier: Qty::new(-1.0),
                 ..prior
             }
             .blend(1.0, 1.0)
@@ -2236,7 +2379,7 @@ mod tests {
         );
         assert!(
             ReferenceClassPrior {
-                ref_mean_multiplier: f64::NAN,
+                ref_mean_multiplier: Qty::new(f64::NAN),
                 ..prior
             }
             .blend(1.0, 1.0)
@@ -2244,7 +2387,7 @@ mod tests {
         );
         assert!(
             ReferenceClassPrior {
-                ref_mean_multiplier: 2.0,
+                ref_mean_multiplier: Qty::new(2.0),
                 ..prior
             }
             .blend(f64::MAX, 0.0)
@@ -2258,15 +2401,16 @@ mod tests {
         let (mean, std) = ReferenceClassPrior::GREENFIELD_PORPHYRY_CAPEX
             .blend(5_600.0, 400.0)
             .expect("valid");
+        let (mean, std) = (mean.value(), std.value());
         let bad = ReferenceClassPrior {
-            epsilon: 1.5,
+            epsilon: Qty::new(1.5),
             ..ReferenceClassPrior::GREENFIELD_PORPHYRY_CAPEX
         };
         assert_eq!(
             bad.blend(5_600.0, 400.0),
             Err(ScoreError::InvalidParameter {
                 name: "epsilon",
-                value: 1.5
+                value: Qty::new(1.5)
             })
         );
         assert!(
@@ -2391,7 +2535,12 @@ mod tests {
     /// neighbourhood to 1..=16. Out-of-domain parameters now refuse.
     #[test]
     fn test_spatial_monitor_refuses_out_of_domain_parameters() {
-        let p = |name: &'static str, value: f64| Err(ScoreError::InvalidParameter { name, value });
+        let p = |name: &'static str, value: f64| {
+            Err(ScoreError::InvalidParameter {
+                name,
+                value: Qty::new(value),
+            })
+        };
         assert_eq!(
             SpatialFrontPitMonitor::new(0.0, 0.75, Qty::new(30.0), 6, 0.02).map(|_| ()),
             p("nugget_var", 0.0)
@@ -2414,13 +2563,13 @@ mod tests {
         );
         assert_eq!(
             SpatialFrontPitMonitor::new(0.25, 0.75, Qty::new(30.0), 6, 1.0).map(|_| ()),
-            Err(ScoreError::AlphaOutOfDomain(1.0))
+            Err(ScoreError::AlphaOutOfDomain(Qty::new(1.0)))
         );
         // bd-a482: half of the smallest subnormal rounds to 0, which the e-processes refuse instead of clamping.
         assert_eq!(
             SpatialFrontPitMonitor::new(0.25, 0.75, Qty::new(30.0), 6, f64::from_bits(1))
                 .map(|_| ()),
-            Err(ScoreError::AlphaOutOfDomain(f64::from_bits(1)))
+            Err(ScoreError::AlphaOutOfDomain(Qty::new(f64::from_bits(1))))
         );
     }
 
@@ -2431,11 +2580,11 @@ mod tests {
         let mut monitor = SpatialFrontPitMonitor::new(0.25, 0.75, Qty::new(30.0), 6, 0.05)
             .expect("valid parameters");
         let sample = |x, observed_value| SpatialSample {
-            x,
-            y: 0.0,
-            z: 0.0,
-            prior_mean: 1.0,
-            observed_value,
+            x: Qty::new(x),
+            y: Qty::new(0.0),
+            z: Qty::new(0.0),
+            prior_mean: Qty::new(1.0),
+            observed_value: Qty::new(observed_value),
         };
         monitor
             .observe_sample(sample(0.0, 1.4))
@@ -2529,11 +2678,11 @@ mod tests {
             (2.5, total.sqrt())
         );
         let at = |x, y, prior_mean, observed_value| SpatialSample {
-            x,
-            y,
-            z: 0.0,
-            prior_mean,
-            observed_value,
+            x: Qty::new(x),
+            y: Qty::new(y),
+            z: Qty::new(0.0),
+            prior_mean: Qty::new(prior_mean),
+            observed_value: Qty::new(observed_value),
         };
         monitor
             .observe_sample(at(0.0, 0.0, 1.0, 1.6))
@@ -2611,16 +2760,17 @@ mod tests {
             let z = draw();
             let (u, alarm) = monitor
                 .observe_sample(SpatialSample {
-                    x,
-                    y,
-                    z: 0.0,
-                    prior_mean,
-                    observed_value: mean + sd * z,
+                    x: Qty::new(x),
+                    y: Qty::new(y),
+                    z: Qty::new(0.0),
+                    prior_mean: Qty::new(prior_mean),
+                    observed_value: Qty::new(mean + sd * z),
                 })
                 .expect("finite");
             assert!(
-                (u - norm_cdf(z)).abs() <= 1e-12,
-                "polygon {k}: PIT {u}, Phi(z) {}",
+                (u.value() - norm_cdf(z)).abs() <= 1e-12,
+                "polygon {k}: PIT {}, Phi(z) {}",
+                u.value(),
                 norm_cdf(z)
             );
             zs.push(z);
@@ -2793,11 +2943,11 @@ mod tests {
             let y = rng.next_normal();
             let (_, alarm) = monitor_ok
                 .observe_sample(SpatialSample {
-                    x,
-                    y: 0.0,
-                    z: 0.0,
-                    prior_mean: 0.0,
-                    observed_value: y,
+                    x: Qty::new(x),
+                    y: Qty::new(0.0),
+                    z: Qty::new(0.0),
+                    prior_mean: Qty::new(0.0),
+                    observed_value: Qty::new(y),
                 })
                 .unwrap();
             assert!(!alarm, "unexpected false alarm under null at step {i}");
@@ -2811,11 +2961,11 @@ mod tests {
             let x = (i as f64) * 10.0;
             let (_, alarm) = monitor_shift
                 .observe_sample(SpatialSample {
-                    x,
-                    y: 0.0,
-                    z: 0.0,
-                    prior_mean: 1.0,
-                    observed_value: 2.8,
+                    x: Qty::new(x),
+                    y: Qty::new(0.0),
+                    z: Qty::new(0.0),
+                    prior_mean: Qty::new(1.0),
+                    observed_value: Qty::new(2.8),
                 })
                 .unwrap();
             if alarm {

@@ -89,13 +89,13 @@ fn registered(root: &Path, target: Target, registered_ns: i64) -> (Prepared, Rep
     (prepared, state)
 }
 
-fn population(state: &Replay) -> (&[f64], &[ExactQty]) {
+fn population(state: &Replay) -> (Vec<f64>, &[ExactQty]) {
     let id = state.forecasts["production-1"];
     let row = state.ledger.forecast(id).expect("registered forecast");
     let ForecastPayload::WeightedEmpirical { samples, weights } = &row.payload else {
         panic!("complete weighted populations must not become three quantiles or uniform draws")
     };
-    (samples, weights)
+    (samples.iter().map(|s| s.value()).collect(), weights)
 }
 
 fn near(actual: f64, expected: f64) {
@@ -256,11 +256,13 @@ fn arbitrary_exact_probability_mass_is_not_replaced_by_uniform_member_counts() {
         ]
     );
     let (lo, hi) =
-        fmine_calib::scoring::weighted_empirical_interval(samples, weights, 0.2).unwrap();
-    near(lo, 0.288);
-    near(hi, 0.288);
+        fmine_calib::scoring::weighted_empirical_interval(&samples, weights, 0.2).unwrap();
+    near(lo.value(), 0.288);
+    near(hi.value(), 0.288);
     near(
-        fmine_calib::scoring::weighted_empirical_crps(samples, weights, 0.3).unwrap(),
+        fmine_calib::scoring::weighted_empirical_crps(&samples, weights, 0.3)
+            .unwrap()
+            .value(),
         0.01224,
     );
     assert!(
@@ -429,12 +431,12 @@ fn offline_verification_rejects_self_consistent_forged_populations_receipts_and_
             .receipt()
             .points()
             .iter()
-            .map(|p| p.recovered_metal.value())
+            .map(|p| Qty::new(p.recovered_metal.value()))
             .collect();
         let mut weights: Vec<_> = loaded.receipt().points().iter().map(|p| p.weight).collect();
         let mut source = loaded.to_json();
         match alteration {
-            "samples" => samples = vec![0.1, 0.2],
+            "samples" => samples = vec![Qty::new(0.1), Qty::new(0.2)],
             "weights" => weights = vec![ExactQty::new(1, 4).unwrap(), ExactQty::new(3, 4).unwrap()],
             "truncation" => {
                 samples.truncate(1);

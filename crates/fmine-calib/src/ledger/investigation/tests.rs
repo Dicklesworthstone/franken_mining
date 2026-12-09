@@ -5,7 +5,7 @@ use super::*;
 use crate::ledger::CusumMonitorPolicy;
 use crate::{
     AssessmentPolicy, CohortSpec, CoverageMonitorPolicy, ForecastPayload, OutcomeCitation,
-    OutcomeKind, OutcomeSelector,
+    OutcomeKind, OutcomeSelector, Qty,
 };
 use fmine_core::hash::sha256;
 
@@ -33,8 +33,8 @@ fn cohort(
                     registered_ns,
                     due_ns,
                     ForecastPayload::Gaussian {
-                        mean: 0.0,
-                        std_dev: 1.0,
+                        mean: Qty::new(0.0),
+                        std_dev: Qty::new(1.0),
                     },
                 )
                 .expect("synthetic forecast")
@@ -42,14 +42,14 @@ fn cohort(
         .collect::<Vec<_>>();
     let policy = AssessmentPolicy {
         coverage_monitor: monitored.then(|| CoverageMonitorPolicy {
-            alarm_alpha: 0.05,
+            alarm_alpha: Qty::new(0.05),
             support: "synthetic period totals".into(),
             conditional_null: "declared independent Gaussian errors".into(),
             order: ids.clone(),
         }),
         cusum_monitor: monitored.then(|| CusumMonitorPolicy {
-            reference_value: 0.5,
-            threshold: 2.0,
+            reference_value: Qty::new(0.5),
+            threshold: Qty::new(2.0),
             support: "synthetic period totals".into(),
             reference_assumption: "declared independent standard Gaussian errors".into(),
             tuning_basis: "arithmetic control; no false-alarm qualification".into(),
@@ -80,7 +80,7 @@ fn source() -> (ForecastLedger, Assessment, Vec<ObjectId>) {
                 101,
                 102,
                 OutcomeKind::Published {
-                    value: if index < 4 { 2.0 } else { 0.0 },
+                    value: Qty::new(if index < 4 { 2.0 } else { 0.0 }),
                     citation: citation("original"),
                 },
             )
@@ -154,7 +154,7 @@ fn cases_bind_first_original_crossing_and_deduplicate_across_restatements() {
         assert!(matches!(
             &trigger.member.outcome,
             MemberOutcome::Resolved { value, citation, .. }
-                if *value == 2.0 && citation.vintage == "original"
+                if value.value() == 2.0 && citation.vintage == "original"
         ));
         assert!(!case.is_overdue(case.deadline_ns));
         assert!(case.is_overdue(case.deadline_ns + 1));
@@ -166,7 +166,7 @@ fn cases_bind_first_original_crossing_and_deduplicate_across_restatements() {
                 105,
                 106,
                 OutcomeKind::Restated {
-                    value: 0.0,
+                    value: Qty::new(0.0),
                     citation: citation("restated"),
                     supersedes: 1,
                 },
@@ -180,7 +180,7 @@ fn cases_bind_first_original_crossing_and_deduplicate_across_restatements() {
     assert_ne!(latest.digest, assessment.digest);
     assert!(latest.per_member.iter().all(|member| matches!(
         &member.outcome,
-        MemberOutcome::Resolved { value, .. } if *value == 0.0
+        MemberOutcome::Resolved { value, .. } if value.value() == 0.0
     )));
     for monitor in [MonitorKind::Coverage, MonitorKind::Cusum] {
         let before = cases.clone();
@@ -279,7 +279,7 @@ fn unavailable_and_not_alarmed_monitors_cannot_open_cases() {
                 101,
                 102,
                 OutcomeKind::Published {
-                    value: 0.0,
+                    value: Qty::new(0.0),
                     citation: citation("null"),
                 },
             )
@@ -409,7 +409,7 @@ fn rearm_requires_resolved_case_and_a_fresh_prospective_monitor_cohort() {
             301,
             302,
             OutcomeKind::Published {
-                value: 5.0,
+                value: Qty::new(5.0),
                 citation: citation("new-observation"),
             },
         )

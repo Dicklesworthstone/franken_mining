@@ -18,7 +18,7 @@
 //!    genuinely catches `> 1.0` false alarms per site per quarter and fails closed!
 
 use fmine_calib::{
-    DualSurpriseConfig, ForecastOutcome, LayeredConfig, LayeredRecalibrator, RawForecast,
+    DualSurpriseConfig, ForecastOutcome, LayeredConfig, LayeredRecalibrator, Qty, RawForecast,
 };
 use fmine_core::codec::Encoder;
 use fmine_core::det::{ln, sqrt};
@@ -93,14 +93,14 @@ fn run_control_mine_monitors(
                 .map(|_| {
                     LayeredRecalibrator::new(LayeredConfig {
                         monitor: DualSurpriseConfig {
-                            eproc_alpha,
-                            cusum_k,
-                            cusum_h,
-                            alarm_scale: 1.50,
+                            eproc_alpha: Qty::new(eproc_alpha),
+                            cusum_k: Qty::new(cusum_k),
+                            cusum_h: Qty::new(cusum_h),
+                            alarm_scale: Qty::new(1.50),
                         },
-                        prior_kappa: 0.25,
-                        prior_alpha: 1.0,
-                        prior_scale_mult: 1.50,
+                        prior_kappa: Qty::new(0.25),
+                        prior_alpha: Qty::new(1.0),
+                        prior_scale_mult: Qty::new(1.50),
                     })
                     .map_err(|e| format!("recalibrator init: {e}"))
                 })
@@ -126,11 +126,11 @@ fn run_control_mine_monitors(
 
                 for k in 0..STREAMS_PER_SITE {
                     let raw = RawForecast {
-                        mean: 0.0,
-                        std_dev: sigmas[k],
+                        mean: Qty::new(0.0),
+                        std_dev: Qty::new(sigmas[k]),
                     };
                     let snap = stacks[k]
-                        .observe_resolution(raw, ForecastOutcome(y[k]))
+                        .observe_resolution(raw, ForecastOutcome(Qty::new(y[k])))
                         .map_err(|e| format!("observe stream {k}: {e}"))?;
                     if snap.any_alarm {
                         stream_triggered[k] = true;

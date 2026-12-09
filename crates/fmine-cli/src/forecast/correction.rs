@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 use fmine_calib::ledger::correction::{
     CorrectionMember, CorrectionMethod, CorrectionProposal, CorrectionSeriesProposal,
 };
-use fmine_calib::{Cohort, ForecastPayload, FrozenForecast, MemberOutcome};
+use fmine_calib::{Cohort, ForecastPayload, ForecastValue, FrozenForecast, MemberOutcome, Qty};
 use fmine_core::{Digest32, ObjectId};
 use fmine_evidence::Refusal;
 
@@ -46,8 +46,8 @@ impl Proposal {
 
     pub(super) fn alpha(&self) -> f64 {
         match self {
-            Self::Single(report) => report.alpha,
-            Self::Series(report) => report.alpha,
+            Self::Single(report) => report.alpha.value(),
+            Self::Series(report) => report.alpha.value(),
         }
     }
 
@@ -92,8 +92,8 @@ pub(super) fn proposal(
     }
 }
 
-fn bounds(value: (f64, f64)) -> String {
-    format!("[{},{}]", value.0, value.1)
+fn bounds(value: (Qty<ForecastValue>, Qty<ForecastValue>)) -> String {
+    format!("[{},{}]", value.0.value(), value.1.value())
 }
 
 fn version(method: CorrectionMethod) -> u16 {
@@ -134,7 +134,7 @@ fn members_json(
         Ok(format!(
             "{{\"forecast\":{},\"forecast_id\":{},\"raw\":{},\"selected\":{},\"{error_key}\":{},\"raw_inside\":{},\"corrected_interval\":{},\"corrected_inside\":{}}}",
             js(state.alias(member.raw.forecast_id)), js(&member.raw.forecast_id.to_string()),
-            payload_json(&member.raw.payload), state.member_json(&member.selected)?, member.error,
+            payload_json(&member.raw.payload), state.member_json(&member.selected)?, member.error.value(),
             member.raw_inside, bounds(member.corrected_interval), member.corrected_inside,
         ))
     }).collect::<Result<Vec<_>, Refusal>>().map(|members| members.join(","))
@@ -145,9 +145,9 @@ pub(super) fn json(state: &Replay, report: &CorrectionProposal) -> Result<String
     let version = version(report.method);
     let fit = fit_fields(
         report.method,
-        report.mean_error,
-        report.sample_error_std_dev,
-        report.adjustment,
+        report.mean_error.value(),
+        report.sample_error_std_dev.value(),
+        report.adjustment.value(),
         &report.metadata.unit,
     );
     Ok(format!(
@@ -159,11 +159,11 @@ pub(super) fn json(state: &Replay, report: &CorrectionProposal) -> Result<String
         js(&report.cohort_digest.to_hex()),
         utc(report.training_as_of_ns),
         js(selector_name(report.selector)),
-        report.alpha,
+        report.alpha.value(),
         js(&report.raw.model_key),
         super::segments::metadata_field(Some(&report.metadata)),
         report.members.len(),
-        report.inflation,
+        report.inflation.value(),
         report.required_training_hits,
         report.raw_training_hits,
         report.corrected_training_hits,
@@ -181,7 +181,11 @@ pub(super) fn json(state: &Replay, report: &CorrectionProposal) -> Result<String
 fn distribution(value: &ForecastPayload) -> String {
     match value {
         ForecastPayload::Gaussian { mean, std_dev } => {
-            format!("mean {mean}; standard deviation {std_dev}")
+            format!(
+                "mean {}; standard deviation {}",
+                mean.value(),
+                std_dev.value()
+            )
         }
         _ => "unsupported".into(),
     }
@@ -241,13 +245,13 @@ pub(super) fn markdown(state: &Replay, report: &CorrectionProposal) -> String {
         utc(report.raw.freeze_time_ns).trim_matches('"'),
         distribution(&report.raw.payload),
         bounds(report.raw_interval),
-        report.mean_error,
-        report.sample_error_std_dev,
-        report.adjustment,
-        report.inflation,
+        report.mean_error.value(),
+        report.sample_error_std_dev.value(),
+        report.adjustment.value(),
+        report.inflation.value(),
         distribution(&report.corrected),
         bounds(report.corrected_interval),
-        report.alpha,
+        report.alpha.value(),
         report.raw_training_hits,
         report.members.len(),
         report.corrected_training_hits,
@@ -260,7 +264,7 @@ pub(super) fn markdown(state: &Replay, report: &CorrectionProposal) -> String {
             "| {} | {} | {} | {} | {} | {} |",
             text(state.alias(member.raw.forecast_id)),
             distribution(&member.raw.payload),
-            member.error,
+            member.error.value(),
             member.raw_inside,
             bounds(member.corrected_interval),
             member.corrected_inside
@@ -279,7 +283,7 @@ pub(super) fn markdown(state: &Replay, report: &CorrectionProposal) -> String {
                 out,
                 "- {}: value {} {}; {} / {} / {}; SHA-256 `{}`; selected event {} (`{}`).",
                 text(state.alias(member.raw.forecast_id)),
-                value,
+                value.value(),
                 text(&metadata.unit),
                 text(&citation.source),
                 text(&citation.vintage),
@@ -336,9 +340,9 @@ fn series_json(state: &Replay, report: &CorrectionSeriesProposal) -> Result<Stri
     let version = version(report.method);
     let fit = fit_fields(
         report.method,
-        report.mean_error,
-        report.sample_error_std_dev,
-        report.adjustment,
+        report.mean_error.value(),
+        report.sample_error_std_dev.value(),
+        report.adjustment.value(),
         &report.metadata.unit,
     );
     Ok(format!(
@@ -348,12 +352,12 @@ fn series_json(state: &Replay, report: &CorrectionSeriesProposal) -> Result<Stri
         js(report.method.series_no_claim()),
         utc(report.training_as_of_ns),
         js(selector_name(report.selector)),
-        report.alpha,
+        report.alpha.value(),
         js(&report.raw.model_key),
         super::segments::metadata_field(Some(&report.metadata)),
         report.parents.len(),
         report.members.len(),
-        report.inflation,
+        report.inflation.value(),
         report.required_training_hits,
         report.raw_training_hits,
         report.corrected_training_hits,
@@ -420,13 +424,13 @@ fn series_markdown(state: &Replay, report: &CorrectionSeriesProposal) -> String 
         utc(report.raw.freeze_time_ns).trim_matches('"'),
         distribution(&report.raw.payload),
         bounds(report.raw_interval),
-        report.mean_error,
-        report.sample_error_std_dev,
-        report.adjustment,
-        report.inflation,
+        report.mean_error.value(),
+        report.sample_error_std_dev.value(),
+        report.adjustment.value(),
+        report.inflation.value(),
         distribution(&report.corrected),
         bounds(report.corrected_interval),
-        report.alpha,
+        report.alpha.value(),
         report.raw_training_hits,
         report.members.len(),
         report.corrected_training_hits,
@@ -439,7 +443,7 @@ fn series_markdown(state: &Replay, report: &CorrectionSeriesProposal) -> String 
             "| {} | {} | {} | {} | {} | {} |",
             text(state.alias(member.raw.forecast_id)),
             distribution(&member.raw.payload),
-            member.error,
+            member.error.value(),
             member.raw_inside,
             bounds(member.corrected_interval),
             member.corrected_inside
@@ -477,7 +481,7 @@ fn series_markdown(state: &Replay, report: &CorrectionSeriesProposal) -> String 
                 out,
                 "- {}: value {} {}; {} / {} / {}; SHA-256 `{}`; selected event {} (`{}`).",
                 text(state.alias(member.raw.forecast_id)),
-                value,
+                value.value(),
                 text(&metadata.unit),
                 text(&citation.source),
                 text(&citation.vintage),

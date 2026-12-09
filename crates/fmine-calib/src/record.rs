@@ -1835,8 +1835,9 @@ mod tests {
         // The ledger's float rule and the record's exact rule are the same formula.
         for y in [37_i32, 40, 45, 50, 52] {
             let exact = interval_score(i(40), i(50), r(1, 5), i(y.into())).expect("score");
-            let float =
-                crate::winkler_interval_score(40.0, 50.0, 0.2, f64::from(y)).expect("winkler");
+            let float = crate::winkler_interval_score(40.0, 50.0, 0.2, f64::from(y))
+                .expect("winkler")
+                .value();
             assert!((exact.to_f64() - float).abs() < 1e-9, "y = {y}");
         }
     }

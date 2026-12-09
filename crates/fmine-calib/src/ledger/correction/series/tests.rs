@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::Qty;
 use crate::ledger::binding::{
     PublicMetric, PublicOwnership, PublicPeriod, PublicResolutionPolicy, PublicVintagePolicy,
 };
@@ -83,7 +84,7 @@ fn freeze(ledger: &mut ForecastLedger, spec: &Spec, id: ObjectId, name: &str, at
             resolution_rule: rule,
             eligible_sources: vec![spec.issuer.clone()],
             policy: AssessmentPolicy {
-                alpha: spec.alpha,
+                alpha: Qty::new(spec.alpha),
                 ..AssessmentPolicy::default()
             },
         })
@@ -122,8 +123,8 @@ fn fixture(
                 early + i as i64,
                 ends[i],
                 ForecastPayload::Gaussian {
-                    mean: s.mean,
-                    std_dev: s.std_dev,
+                    mean: Qty::new(s.mean),
+                    std_dev: Qty::new(s.std_dev),
                 },
                 s.metadata.clone(),
             )
@@ -158,7 +159,7 @@ fn fixture(
                     ends[i] + 1,
                     ends[i] + 2,
                     OutcomeKind::Published {
-                        value,
+                        value: Qty::new(value),
                         citation: citation(s),
                     },
                 )
@@ -181,8 +182,8 @@ fn fixture(
             ends[0].max(ends[1]) + 20,
             ends[2],
             ForecastPayload::Gaussian {
-                mean: spec[2].mean,
-                std_dev: spec[2].std_dev,
+                mean: Qty::new(spec[2].mean),
+                std_dev: Qty::new(spec[2].std_dev),
             },
             spec[2].metadata.clone(),
         )
@@ -240,15 +241,15 @@ fn two_public_quarters_fit_one_later_target_and_order_is_canonical() {
             .correction_series_proposal(&[reports[1], reports[0]], target)
             .expect("permuted series")
     );
-    close(result.adjustment, 2.0);
-    close(result.mean_error, std::f64::consts::LN_2);
-    close(result.sample_error_std_dev, 0.0);
-    assert_eq!(result.inflation, 1.0);
+    close(result.adjustment.value(), 2.0);
+    close(result.mean_error.value(), std::f64::consts::LN_2);
+    close(result.sample_error_std_dev.value(), 0.0);
+    assert_eq!(result.inflation, Qty::new(1.0));
     let ForecastPayload::Gaussian { mean, std_dev } = result.corrected else {
         panic!("Gaussian");
     };
-    close(mean, 60.0);
-    close(std_dev, 6.0);
+    close(mean.value(), 60.0);
+    close(std_dev.value(), 6.0);
     assert_eq!(
         (
             result.required_training_hits,
@@ -285,14 +286,14 @@ fn series_reuses_the_same_inverse_empirical_inflation_known_answer() {
         .correction_series_proposal(&reports, target)
         .expect("series");
     // Ratios 1/2 and 2: mu=0, sample log SD=sqrt(2)*ln(2), max residual/(raw sigma)=10.
-    close(result.adjustment, 1.0);
+    close(result.adjustment.value(), 1.0);
     close(
-        result.sample_error_std_dev,
+        result.sample_error_std_dev.value(),
         2.0_f64.sqrt() * std::f64::consts::LN_2,
     );
-    close(result.inflation, 10.0 / 1.281_551_565_544_600_4);
-    close(result.corrected_interval.0, 0.0);
-    close(result.corrected_interval.1, 60.0);
+    close(result.inflation.value(), 10.0 / 1.281_551_565_544_600_4);
+    close(result.corrected_interval.0.value(), 0.0);
+    close(result.corrected_interval.1.value(), 60.0);
 }
 
 #[test]
@@ -311,7 +312,7 @@ fn saved_series_does_not_reselect_a_later_restatement_or_count_it_twice() {
             registered + 30,
             registered + 31,
             OutcomeKind::Restated {
-                value: 200.0,
+                value: Qty::new(200.0),
                 citation: revised_source,
                 supersedes: predecessor,
             },
@@ -495,7 +496,7 @@ fn public_target_needs_a_compatible_frozen_definition_and_no_outcome() {
             due + 1,
             due + 2,
             OutcomeKind::Published {
-                value: 60.0,
+                value: Qty::new(60.0),
                 citation: citation(&specs()[2]),
             },
         )
@@ -540,15 +541,15 @@ fn additive_cost_series_preserves_signed_sources_public_definitions_and_canonica
             )
             .expect("signed public cost series");
         assert_eq!(result.method, CorrectionMethod::AdditiveResidual);
-        close(result.mean_error, 2.0);
-        close(result.adjustment, 2.0);
-        close(result.sample_error_std_dev, 0.0);
-        assert_eq!(result.inflation, 1.0);
+        close(result.mean_error.value(), 2.0);
+        close(result.adjustment.value(), 2.0);
+        close(result.sample_error_std_dev.value(), 0.0);
+        assert_eq!(result.inflation, Qty::new(1.0));
         assert_eq!(
             result.corrected,
             ForecastPayload::Gaussian {
-                mean: 1.0,
-                std_dev: 1.0,
+                mean: Qty::new(1.0),
+                std_dev: Qty::new(1.0),
             }
         );
         assert_eq!(result.metadata.unit, metric.unit());
@@ -576,7 +577,7 @@ fn additive_cost_series_preserves_signed_sources_public_definitions_and_canonica
         for ((parent, member), id) in result.parents.iter().zip(&result.members).zip(&ids) {
             assert_eq!(parent.cohort.spec.members, [*id]);
             assert_eq!(member.raw.forecast_id, *id);
-            close(member.error, 2.0);
+            close(member.error.value(), 2.0);
             let (policy, _) = PublicResolutionPolicy::parse_resolution_rule_with_vintages(
                 &parent.cohort.spec.resolution_rule,
             )
@@ -596,7 +597,7 @@ fn additive_cost_series_preserves_signed_sources_public_definitions_and_canonica
                 registered + 1,
                 registered + 2,
                 OutcomeKind::Restated {
-                    value: -20.0,
+                    value: Qty::new(-20.0),
                     citation: revised_source,
                     supersedes: predecessor,
                 },

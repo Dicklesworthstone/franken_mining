@@ -9,7 +9,7 @@ use fmine_evidence::Refusal;
 use fmine_numerics::norm_cdf;
 use fmine_units::ExactQty;
 
-use crate::CalibrationFlag;
+use crate::{CalibrationFlag, ForecastValue, Probability, Qty, ScoreValue};
 
 use super::{
     Assessment, ForecastLedger, ForecastPayload, MemberAssessment, MemberOutcome, OutcomeSelector,
@@ -31,9 +31,9 @@ const EDGES: [f64; 11] = [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum DiagnosticValue {
     /// Absent only when this Gaussian member has no selected outcome.
-    GaussianPit(Option<f64>),
+    GaussianPit(Option<Qty<Probability>>),
     /// The unchanged forecast probability, including for unresolved members.
-    EventProbability(f64),
+    EventProbability(Qty<Probability>),
     /// Exact finite-sample CDF bounds; absent counts retain an unresolved forecast's sample size.
     EmpiricalRank {
         n_samples: usize,
@@ -102,11 +102,11 @@ pub struct DiagnosticMember {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PitBin {
-    pub lower: f64,
-    pub upper: f64,
+    pub lower: Qty<Probability>,
+    pub upper: Qty<Probability>,
     pub count: usize,
     /// Bounds on this bin's final fraction of the complete Gaussian population, not a confidence interval.
-    pub whole_population_fraction: (f64, f64),
+    pub whole_population_fraction: (Qty<Probability>, Qty<Probability>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -124,24 +124,24 @@ pub struct GaussianCalibrationScore {
     pub n_resolved: usize,
     pub inside_80: usize,
     /// Two-sided distance to the uniform CDF, computed only for complete cohorts.
-    pub pit_ks: Option<f64>,
+    pub pit_ks: Option<Qty<Probability>>,
     pub flag: CalibrationFlag,
-    pub score: f64,
+    pub score: Qty<ScoreValue>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ReliabilityBin {
-    pub lower: f64,
-    pub upper: f64,
+    pub lower: Qty<Probability>,
+    pub upper: Qty<Probability>,
     pub n_members: usize,
     pub n_resolved: usize,
     pub n_events: usize,
-    pub mean_probability: Option<f64>,
+    pub mean_probability: Option<Qty<Probability>>,
     /// Use this alongside the observed event frequency: both have the same resolved population.
-    pub mean_resolved_probability: Option<f64>,
-    pub observed_frequency: Option<f64>,
+    pub mean_resolved_probability: Option<Qty<Probability>>,
+    pub observed_frequency: Option<Qty<Probability>>,
     /// Absent for an empty bin. Missing outcomes may be either 0 or 1; forecast probabilities are not imputations.
-    pub whole_bin_frequency: Option<(f64, f64)>,
+    pub whole_bin_frequency: Option<(Qty<Probability>, Qty<Probability>)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -182,12 +182,13 @@ fn bin_index(probability: f64) -> Result<usize, Refusal> {
 
 // Forecast admission already bounds nonempty finite samples at MAX_EMPIRICAL_SAMPLES (4096).
 // A single pass needs no sorting, scratch copy, subtraction or interpolation, including at f64 extremes.
-fn empirical_counts(samples: &[f64], outcome: f64) -> EmpiricalRankCounts {
+fn empirical_counts(samples: &[Qty<ForecastValue>], outcome: f64) -> EmpiricalRankCounts {
     let (mut below, mut equal) = (0, 0);
     for sample in samples {
-        if *sample < outcome {
+        let s = sample.value();
+        if s < outcome {
             below += 1;
-        } else if *sample == outcome {
+        } else if s == outcome {
             equal += 1;
         }
     }
@@ -204,7 +205,7 @@ fn empirical_bin(numerator: usize, n_samples: usize) -> usize {
 }
 
 fn weighted_masses(
-    samples: &[f64],
+    samples: &[Qty<ForecastValue>],
     weights: &[ExactQty],
     outcome: f64,
 ) -> Result<WeightedRankMasses, Refusal> {
@@ -216,9 +217,10 @@ fn weighted_masses(
     // Admission checked finite samples and positive masses summing exactly to one. Comparing values
     // needs no subtraction, sorting or interpolation, including signed zero and extreme outcomes.
     for (&sample, &weight) in samples.iter().zip(weights) {
-        let mass = if sample < outcome {
+        let s = sample.value();
+        let mass = if s < outcome {
             &mut masses.below
-        } else if sample == outcome {
+        } else if s == outcome {
             &mut masses.equal
         } else {
             &mut masses.above
@@ -260,7 +262,7 @@ impl ForecastLedger {
         histogram: &PitHistogram,
     ) -> Option<GaussianCalibrationScore> {
         if histogram.n_members != members.len()
-            || self.cohort(assessment.cohort)?.spec.policy.alpha != 0.2
+            || self.cohort(assessment.cohort)?.spec.policy.alpha.value() != 0.2
         {
             return None;
         }
@@ -281,7 +283,7 @@ impl ForecastLedger {
             let mut values = members
                 .iter()
                 .map(|item| match item.value {
-                    DiagnosticValue::GaussianPit(pit) => pit,
+                    DiagnosticValue::GaussianPit(pit) => pit.map(Qty::value),
                     _ => None,
                 })
                 .collect::<Option<Vec<_>>>()?;
@@ -302,9 +304,9 @@ impl ForecastLedger {
             n_members: histogram.n_members,
             n_resolved: histogram.n_resolved,
             inside_80,
-            pit_ks,
+            pit_ks: pit_ks.map(Qty::new),
             flag,
-            score,
+            score: Qty::new(score),
         })
     }
 
@@ -333,8 +335,8 @@ impl ForecastLedger {
         });
         let mut weighted_bins = rank_bins;
         let mut reliability = std::array::from_fn(|i| ReliabilityBin {
-            lower: EDGES[i],
-            upper: EDGES[i + 1],
+            lower: Qty::new(EDGES[i]),
+            upper: Qty::new(EDGES[i + 1]),
             n_members: 0,
             n_resolved: 0,
             n_events: 0,
@@ -350,7 +352,7 @@ impl ForecastLedger {
                 .get(&member.forecast_id)
                 .ok_or_else(|| absent("diagnostic member's frozen forecast is unavailable"))?;
             let outcome = match &member.outcome {
-                MemberOutcome::Resolved { value, .. } => Some(*value),
+                MemberOutcome::Resolved { value, .. } => Some(value.value()),
                 MemberOutcome::Unresolved { .. } => None,
             };
             let value = match &forecast.payload {
@@ -358,7 +360,7 @@ impl ForecastLedger {
                     gaussian_n += 1;
                     let pit = outcome
                         .map(|y| {
-                            let z = (y - mean) / std_dev;
+                            let z = (y - mean.value()) / std_dev.value();
                             if !z.is_finite() {
                                 return Err(domain(
                                     "Gaussian diagnostic standardization is not finite",
@@ -367,23 +369,24 @@ impl ForecastLedger {
                             let pit = norm_cdf(z);
                             pit_counts[bin_index(pit)?] += 1;
                             gaussian_resolved += 1;
-                            Ok(pit)
+                            Ok(Qty::new(pit))
                         })
                         .transpose()?;
                     DiagnosticValue::GaussianPit(pit)
                 }
                 ForecastPayload::Bernoulli { probability } => {
-                    let index = bin_index(*probability)?;
+                    let p = probability.value();
+                    let index = bin_index(p)?;
                     let bin = &mut reliability[index];
                     bin.n_members += 1;
-                    probability_sums[index] += probability;
+                    probability_sums[index] += p;
                     if let Some(y) = outcome {
                         if y != 0.0 && y != 1.0 {
                             return Err(domain("Bernoulli diagnostic outcomes must be 0 or 1"));
                         }
                         bin.n_resolved += 1;
                         bin.n_events += usize::from(y == 1.0);
-                        resolved_sums[index] += probability;
+                        resolved_sums[index] += p;
                     }
                     DiagnosticValue::EventProbability(*probability)
                 }
@@ -444,27 +447,33 @@ impl ForecastLedger {
                 n_resolved: gaussian_resolved,
                 n_unresolved,
                 bins: std::array::from_fn(|i| PitBin {
-                    lower: EDGES[i],
-                    upper: EDGES[i + 1],
+                    lower: Qty::new(EDGES[i]),
+                    upper: Qty::new(EDGES[i + 1]),
                     count: pit_counts[i],
                     whole_population_fraction: (
-                        pit_counts[i] as f64 / gaussian_n as f64,
-                        (pit_counts[i] + n_unresolved) as f64 / gaussian_n as f64,
+                        Qty::new(pit_counts[i] as f64 / gaussian_n as f64),
+                        Qty::new((pit_counts[i] + n_unresolved) as f64 / gaussian_n as f64),
                     ),
                 }),
             }
         });
         for (index, bin) in reliability.iter_mut().enumerate() {
             if bin.n_members > 0 {
-                bin.mean_probability = Some(probability_sums[index] / bin.n_members as f64);
+                bin.mean_probability =
+                    Some(Qty::new(probability_sums[index] / bin.n_members as f64));
                 bin.whole_bin_frequency = Some((
-                    bin.n_events as f64 / bin.n_members as f64,
-                    (bin.n_events + (bin.n_members - bin.n_resolved)) as f64 / bin.n_members as f64,
+                    Qty::new(bin.n_events as f64 / bin.n_members as f64),
+                    Qty::new(
+                        (bin.n_events + (bin.n_members - bin.n_resolved)) as f64
+                            / bin.n_members as f64,
+                    ),
                 ));
             }
             if bin.n_resolved > 0 {
-                bin.mean_resolved_probability = Some(resolved_sums[index] / bin.n_resolved as f64);
-                bin.observed_frequency = Some(bin.n_events as f64 / bin.n_resolved as f64);
+                bin.mean_resolved_probability =
+                    Some(Qty::new(resolved_sums[index] / bin.n_resolved as f64));
+                bin.observed_frequency =
+                    Some(Qty::new(bin.n_events as f64 / bin.n_resolved as f64));
             }
         }
         let event_n = reliability.iter().map(|bin| bin.n_members).sum::<usize>();
@@ -544,11 +553,11 @@ impl AssessmentDiagnostics {
             match &item.value {
                 DiagnosticValue::GaussianPit(pit) => {
                     enc.put_u8(0);
-                    optional_float(&mut enc, *pit);
+                    optional_float(&mut enc, pit.map(Qty::value));
                 }
                 DiagnosticValue::EventProbability(p) => {
                     enc.put_u8(1);
-                    floats(&mut enc, &[*p]);
+                    floats(&mut enc, &[p.value()]);
                 }
                 DiagnosticValue::Unsupported(kind) => {
                     enc.put_u8(2);
@@ -583,13 +592,13 @@ impl AssessmentDiagnostics {
                 enc.put_u64(count as u64);
             }
             for bin in &pit.bins {
-                floats(&mut enc, &[bin.lower, bin.upper]);
+                floats(&mut enc, &[bin.lower.value(), bin.upper.value()]);
                 enc.put_u64(bin.count as u64);
                 floats(
                     &mut enc,
                     &[
-                        bin.whole_population_fraction.0,
-                        bin.whole_population_fraction.1,
+                        bin.whole_population_fraction.0.value(),
+                        bin.whole_population_fraction.1.value(),
                     ],
                 );
             }
@@ -604,7 +613,7 @@ impl AssessmentDiagnostics {
                 enc.put_u64(count as u64);
             }
             for bin in &reliability.bins {
-                floats(&mut enc, &[bin.lower, bin.upper]);
+                floats(&mut enc, &[bin.lower.value(), bin.upper.value()]);
                 for count in [bin.n_members, bin.n_resolved, bin.n_events] {
                     enc.put_u64(count as u64);
                 }
@@ -613,11 +622,11 @@ impl AssessmentDiagnostics {
                     bin.mean_resolved_probability,
                     bin.observed_frequency,
                 ] {
-                    optional_float(&mut enc, value);
+                    optional_float(&mut enc, value.map(Qty::value));
                 }
                 enc.put_u8(u8::from(bin.whole_bin_frequency.is_some()));
                 if let Some((lower, upper)) = bin.whole_bin_frequency {
-                    floats(&mut enc, &[lower, upper]);
+                    floats(&mut enc, &[lower.value(), upper.value()]);
                 }
             }
         }
@@ -679,7 +688,7 @@ mod tests {
 
     #[test]
     fn weighted_ties_signed_zero_and_extremes_require_no_value_arithmetic() {
-        let samples = [-f64::MAX, -0.0, 0.0, f64::MAX];
+        let samples = [-f64::MAX, -0.0, 0.0, f64::MAX].map(Qty::new);
         let weights = [1, 2, 5, 2].map(|n| ExactQty::new(n, 10).unwrap());
         for zero in [-0.0, 0.0] {
             let mass = weighted_masses(&samples, &weights, zero).unwrap();
@@ -707,7 +716,7 @@ mod tests {
         }
         assert_eq!(empirical_bin(1, 3), 3);
         assert_eq!(empirical_bin(2, 3), 6);
-        let samples = [-f64::MAX, -0.0, 0.0, f64::MAX];
+        let samples = [-f64::MAX, -0.0, 0.0, f64::MAX].map(Qty::new);
         for zero in [-0.0, 0.0] {
             assert_eq!(
                 empirical_counts(&samples, zero),

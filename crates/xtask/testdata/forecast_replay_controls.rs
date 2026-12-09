@@ -152,19 +152,19 @@ fn synthetic_restatements_keep_the_frozen_denominator_and_change_the_selected_sc
     );
     assert_eq!(
         first.summary.coverage.expect("coverage").whole_cohort,
-        (2.0 / 3.0, 1.0)
+        (Qty::new(2.0 / 3.0), Qty::new(1.0))
     );
     assert_eq!(
         latest.summary.coverage.expect("coverage").whole_cohort,
-        (1.0 / 3.0, 2.0 / 3.0)
+        (Qty::new(1.0 / 3.0), Qty::new(2.0 / 3.0))
     );
     assert_eq!(
         first.summary.interval_score.expect("score").observed_mean,
-        Some(17.0)
+        Some(Qty::new(17.0))
     );
     assert_eq!(
         latest.summary.interval_score.expect("score").observed_mean,
-        Some(27.0)
+        Some(Qty::new(27.0))
     );
     assert_eq!(
         first
@@ -173,7 +173,7 @@ fn synthetic_restatements_keep_the_frozen_denominator_and_change_the_selected_sc
             .expect("score")
             .whole_cohort
             .lower,
-        18.0
+        Qty::new(18.0)
     );
     assert_eq!(
         latest
@@ -182,7 +182,7 @@ fn synthetic_restatements_keep_the_frozen_denominator_and_change_the_selected_sc
             .expect("score")
             .whole_cohort
             .lower,
-        74.0 / 3.0
+        Qty::new(74.0 / 3.0)
     );
     assert_eq!(
         latest
@@ -193,8 +193,8 @@ fn synthetic_restatements_keep_the_frozen_denominator_and_change_the_selected_sc
             .upper,
         None
     );
-    assert_eq!(latest.summary.effective_n.lower, 2.0 / 1.5);
-    assert_eq!(latest.summary.effective_n.upper, 2.0);
+    assert_eq!(latest.summary.effective_n.lower, Qty::new(2.0 / 1.5));
+    assert_eq!(latest.summary.effective_n.upper, Qty::new(2.0));
     assert_eq!(latest.summary.flag, CalibrationFlag::Descriptive);
     let id = replay.forecast_id("north-unit-cost").expect("north");
     let value = |a: &Assessment| match a
@@ -206,7 +206,7 @@ fn synthetic_restatements_keep_the_frozen_denominator_and_change_the_selected_sc
     {
         MemberOutcome::Resolved {
             value, event_seq, ..
-        } => (value, event_seq),
+        } => (value.value(), event_seq),
         _ => panic!("published member"),
     };
     assert_eq!(value(&first), (1479.0, 1));
@@ -309,16 +309,19 @@ fn event_log_floor_is_reachable_and_reported_with_missing_completion_bounds() {
     let text = single(payload, policy, &published("1"));
     let (replay, assessment) = report(&text, CUT, OutcomeSelector::FirstPublished);
     let log = assessment.summary.event_log.expect("declared log loss");
-    assert_eq!(log.probability_floor, 0.01);
+    assert_eq!(log.probability_floor, Qty::new(0.01));
     assert_eq!(log.score.n_scored, 1);
-    assert!((log.score.observed_mean.expect("observed") - 1.386_294_361_119_890_6).abs() < 1e-12);
+    assert!(
+        (log.score.observed_mean.expect("observed").value() - 1.386_294_361_119_890_6).abs()
+            < 1e-12
+    );
     assert_eq!(
         assessment
             .summary
             .brier
             .expect("unchanged proper Brier")
             .observed_mean,
-        Some(0.5625)
+        Some(Qty::new(0.5625))
     );
     let json = replay
         .render(&assessment, sha256(text.as_bytes()))
@@ -346,9 +349,14 @@ fn event_log_floor_is_reachable_and_reported_with_missing_completion_bounds() {
     assert_eq!(missing.summary.n_unresolved, 1);
     assert_eq!(score.n_scored, 0);
     assert_eq!(score.observed_mean, None);
-    assert!((score.whole_cohort.lower - 0.287_682_072_451_780_9).abs() < 1e-12);
+    assert!((score.whole_cohort.lower.value() - 0.287_682_072_451_780_9).abs() < 1e-12);
     assert!(
-        (score.whole_cohort.upper.expect("bounded missing outcome") - 1.386_294_361_119_890_6)
+        (score
+            .whole_cohort
+            .upper
+            .expect("bounded missing outcome")
+            .value()
+            - 1.386_294_361_119_890_6)
             .abs()
             < 1e-12
     );
@@ -388,6 +396,7 @@ fn event_log_adapter_caps_certain_errors_and_refuses_invalid_or_incompatible_pol
             .score
             .observed_mean
             .expect("score")
+            .value()
             - 4.605_170_185_988_091)
             .abs()
             < 1e-12
@@ -419,10 +428,10 @@ fn all_distribution_types_use_the_existing_kernel_and_frozen_policy() {
     );
     let (_, a) = report(&gaussian, CUT, OutcomeSelector::LatestAsOf);
     let crps = a.summary.crps.expect("CRPS").observed_mean.expect("scored");
-    assert!((crps - 0.233_694_977_255_109_13).abs() < 1e-12);
+    assert!((crps.value() - 0.233_694_977_255_109_13).abs() < 1e-12);
     assert_eq!(
         a.summary.coverage.expect("coverage").observed_fraction,
-        Some(1.0)
+        Some(Qty::new(1.0))
     );
     let quantiles = single(
         "kind = \"quantiles\"\nlevels = \"0.1,0.5,0.9\"\nvalues = \"-1,0,1\"",
@@ -432,7 +441,7 @@ fn all_distribution_types_use_the_existing_kernel_and_frozen_policy() {
     let (replay, a) = report(&quantiles, CUT, OutcomeSelector::LatestAsOf);
     assert_eq!(
         a.summary.interval_score.expect("score").observed_mean,
-        Some(2.0)
+        Some(Qty::new(2.0))
     );
     assert_eq!(a.summary.crps, None);
     assert!(
@@ -447,7 +456,10 @@ fn all_distribution_types_use_the_existing_kernel_and_frozen_policy() {
         &published("1"),
     );
     let (_, a) = report(&bernoulli, CUT, OutcomeSelector::LatestAsOf);
-    assert_eq!(a.summary.brier.expect("Brier").observed_mean, Some(0.5625));
+    assert_eq!(
+        a.summary.brier.expect("Brier").observed_mean,
+        Some(Qty::new(0.5625))
+    );
     assert_eq!(a.summary.coverage, None);
     assert_eq!(a.summary.flag, CalibrationFlag::Descriptive);
     let bounded = single(
@@ -459,8 +471,8 @@ fn all_distribution_types_use_the_existing_kernel_and_frozen_policy() {
     let score = a.summary.interval_score.expect("bounded score");
     assert_eq!(score.n_scored, 0);
     assert_eq!(score.observed_mean, None);
-    assert_eq!(score.whole_cohort.lower, 2.0);
-    assert_eq!(score.whole_cohort.upper, Some(12.0));
+    assert_eq!(score.whole_cohort.lower, Qty::new(2.0));
+    assert_eq!(score.whole_cohort.upper, Some(Qty::new(12.0)));
     assert_eq!(a.summary.flag, CalibrationFlag::Unscored);
 }
 
@@ -479,8 +491,8 @@ fn unobserved_members_remain_pending_or_overdue_with_bounded_brier() {
     );
     assert_eq!(overdue.per_member[0].selected_event, None);
     let score = overdue.summary.brier.expect("Brier bounds");
-    assert_eq!(score.whole_cohort.lower, 0.0625);
-    assert_eq!(score.whole_cohort.upper, Some(0.5625));
+    assert_eq!(score.whole_cohort.lower, Qty::new(0.0625));
+    assert_eq!(score.whole_cohort.upper, Some(Qty::new(0.5625)));
     assert_eq!(score.observed_mean, None);
 }
 

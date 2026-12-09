@@ -9,8 +9,7 @@
 #    allowing 122 bare `f64` return types and 1,816 bare `pub f64` struct/enum fields across 22 K/E crates.
 # 4. Retirement condition: lower each row as bare fields/returns migrate to `fmine-units` / `Claim<T>`;
 #    remove each row once `0/0` (`check-claims` refuses explicit `0/0` rows); retire this file when empty.
-
-[[debt]]
-crate = "fmine-calib"
-max_returns = 14
-max_fields = 136
+#
+# Status: 0 `[[debt]]` rows remain. All 22/22 non-`fmine-numerics` K/E crates are locked at `0/0` bare `f64`
+# `pub fn` returns and public struct/enum fields (`GATE-LAYERS-00` / L-6 enforced across the workspace).
+# File retained as comment-only per AGENTS.md Rule 1 (no file deletion without explicit permission).

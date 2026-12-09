@@ -191,8 +191,10 @@ fn render(report: &TrackRecordReport) -> String {
         if let Some((lo, hi)) = s.binomial_90 {
             let _ = writeln!(
                 out,
-                "Conditional binomial interval at the ninety-percent level: approximately {lo:.6} to {hi:.6}. \
-                 This assumes independent, identically distributed hits among resolved members. Shared site and year shocks may invalidate that assumption.\n"
+                "Conditional binomial interval at the ninety-percent level: approximately {:.6} to {:.6}. \
+                 This assumes independent, identically distributed hits among resolved members. Shared site and year shocks may invalidate that assumption.\n",
+                lo.value(),
+                hi.value(),
             );
         }
         if let Some(bounds) = s.binomial_90_exact {

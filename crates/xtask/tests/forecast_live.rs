@@ -12,7 +12,7 @@ use fmine_calib::ledger::correction::CorrectionMethod;
 use fmine_calib::record::{parse_hex32, parse_utc};
 use fmine_calib::{
     AssessmentPolicy, CohortSpec, ForecastLedger, ForecastPayload, OutcomeCitation, OutcomeKind,
-    OutcomeSelector,
+    OutcomeSelector, Qty,
 };
 use fmine_claim::forecast_journal::{Entry, Record, validate_chain};
 use fmine_cli::Envelope;
@@ -1626,9 +1626,9 @@ fn legacy_observed_ids_and_assessment_digest_survive_v2_appends_with_mixed_label
             registered,
             ns(DUE),
             ForecastPayload::Interval {
-                lo: 40.0,
-                hi: 50.0,
-                nominal: Some(0.8),
+                lo: Qty::new(40.0),
+                hi: Qty::new(50.0),
+                nominal: Some(Qty::new(0.8)),
             },
         )
         .expect("legacy forecast");
@@ -1640,7 +1640,7 @@ fn legacy_observed_ids_and_assessment_digest_survive_v2_appends_with_mixed_label
             resolution_rule: "Synthetic annual output on a fixed basis".into(),
             eligible_sources: vec!["synthetic:issuer".into()],
             policy: AssessmentPolicy {
-                outcome_bounds: Some((0.0, 100.0)),
+                outcome_bounds: Some((Qty::new(0.0), Qty::new(100.0))),
                 ..AssessmentPolicy::default()
             },
         })
@@ -1651,7 +1651,7 @@ fn legacy_observed_ids_and_assessment_digest_survive_v2_appends_with_mixed_label
             ns("2031-01-02T00:00:00Z"),
             published,
             OutcomeKind::Published {
-                value: 52.0,
+                value: Qty::new(52.0),
                 citation: OutcomeCitation {
                     source: "synthetic:issuer".into(),
                     vintage: "synthetic-published".into(),

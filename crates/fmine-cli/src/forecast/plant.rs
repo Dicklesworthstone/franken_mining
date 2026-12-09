@@ -7,6 +7,7 @@ pub(in crate::forecast) mod outcome;
 
 use std::path::Path;
 
+use fmine_calib::Qty;
 use fmine_calib::ledger::{ForecastMetadata, ForecastPayload};
 use fmine_calib::record::format_utc;
 use fmine_claim::forecast_journal::MAX_OPERATION_BYTES;
@@ -263,7 +264,7 @@ fn from_receipt(
         samples: receipt
             .points()
             .iter()
-            .map(|point| registration.target.sample(point, elapsed))
+            .map(|point| registration.target.sample(point, elapsed).map(Qty::new))
             .collect::<Result<_, _>>()?,
         weights: receipt.points().iter().map(|point| point.weight).collect(),
     };
@@ -277,8 +278,13 @@ fn legacy_from_receipt(
     source_json: &str,
 ) -> Result<Prepared, Refusal> {
     let payload = ForecastPayload::Quantiles {
-        levels: vec![0.1, 0.5, 0.9],
-        values: registration.target.quantiles(receipt)?.to_vec(),
+        levels: vec![Qty::new(0.1), Qty::new(0.5), Qty::new(0.9)],
+        values: registration
+            .target
+            .quantiles(receipt)?
+            .into_iter()
+            .map(Qty::new)
+            .collect(),
     };
     from_projection(registration, receipt, source_json, payload)
 }
@@ -317,7 +323,7 @@ fn from_projection(
                 "kind = \"weighted_empirical\"\nsamples = {}\nweights = {}\n",
                 js(&samples
                     .iter()
-                    .map(f64::to_string)
+                    .map(|x| x.value().to_string())
                     .collect::<Vec<_>>()
                     .join(",")),
                 js(&weights
@@ -334,7 +340,7 @@ fn from_projection(
                 "kind = \"quantiles\"\nlevels = \"0.1,0.5,0.9\"\nvalues = {}\n",
                 js(&values
                     .iter()
-                    .map(f64::to_string)
+                    .map(|x| x.value().to_string())
                     .collect::<Vec<_>>()
                     .join(",")),
             ),
@@ -416,9 +422,11 @@ fn validate_projection(target: Target, payload: &ForecastPayload) -> Result<(), 
             if matches!(target, Target::PeriodThroughput | Target::HeadGrade) {
                 return Err(target.weighted_projection_required());
             }
-            if levels != &[0.1, 0.5, 0.9]
+            if levels != &[Qty::new(0.1), Qty::new(0.5), Qty::new(0.9)]
                 || values.len() != 3
-                || values.windows(2).any(|pair| pair[0] > pair[1])
+                || values
+                    .windows(2)
+                    .any(|pair| pair[0].value() > pair[1].value())
             {
                 return Err(invalid(
                     "legacy plant forecast requires its original p10/p50/p90 projection",
@@ -429,10 +437,11 @@ fn validate_projection(target: Target, payload: &ForecastPayload) -> Result<(), 
         _ => return Err(invalid("unsupported plant forecast projection")),
     };
     if values.iter().any(|value| {
+        let value = value.value();
         !value.is_finite()
-            || *value < 0.0
-            || (target == Target::Recovery && *value > 1.0)
-            || (target == Target::HeadGrade && *value > 1_000_000.0)
+            || value < 0.0
+            || (target == Target::Recovery && value > 1.0)
+            || (target == Target::HeadGrade && value > 1_000_000.0)
     }) {
         return Err(invalid(
             "plant forecast values violate the target's physical domain",
@@ -475,11 +484,16 @@ fn projection_header(
             js(NO_CLAIM),
         )),
         ForecastPayload::Quantiles { values, .. } => {
-            let values: [f64; 3] = values
-                .as_slice()
-                .try_into()
-                .map_err(|_| invalid("legacy plant projection requires three quantiles"))?;
-            Ok(legacy_evidence_header(digest, target, start, end, values))
+            let [a, b, c] = values.as_slice() else {
+                return Err(invalid("legacy plant projection requires three quantiles"));
+            };
+            Ok(legacy_evidence_header(
+                digest,
+                target,
+                start,
+                end,
+                [a.value(), b.value(), c.value()],
+            ))
         }
         _ => Err(invalid("unsupported plant forecast projection")),
     }
@@ -505,15 +519,15 @@ pub(super) fn registration_start(row: &Row<'_>, operation: &str) -> Result<i64, 
             LEGACY_EVIDENCE_PREFIX,
             LEGACY_FAMILY,
             ForecastPayload::Quantiles {
-                levels: row.numbers("levels")?,
-                values: row.numbers("values")?,
+                levels: row.numbers("levels")?.into_iter().map(Qty::new).collect(),
+                values: row.numbers("values")?.into_iter().map(Qty::new).collect(),
             },
         ),
         "weighted_empirical" => (
             EVIDENCE_PREFIX,
             FAMILY,
             ForecastPayload::WeightedEmpirical {
-                samples: row.numbers("samples")?,
+                samples: row.numbers("samples")?.into_iter().map(Qty::new).collect(),
                 weights: row.exact_weights()?,
             },
         ),
