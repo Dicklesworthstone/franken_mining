@@ -33,6 +33,8 @@ This directory holds machine- and human-verifiable admission records (`INT-*`), 
 - [`DECISION-bd-lf4q-confidentiality-product-lattice.md`](./DECISION-bd-lf4q-confidentiality-product-lattice.md) — the owner's acceptance of confidentiality labels as a product of an internal flag, venture set and wall set, so that ventures and walls stay incomparable (§31.1, `bd-lf4q`).
 - [`DECISION-bd-uua9-qp-roles-only.md`](./DECISION-bd-uua9-qp-roles-only.md) — roles-only qualified-person entries in tracked evidence notes (`E671`, `C1 §3.2`, `bd-uua9`).
 - [`DECISION-2026-12-08-loc-budget-telemetry.md`](./DECISION-2026-12-08-loc-budget-telemetry.md) — retires hard per-crate LOC amendment gating in `xtask check-all` to non-blocking telemetry under the owner's standing waiver (`BUDGET-AMEND-017` + 2026-12-08 Rule 0 authorization).
+- [`DECISION-2026-12-08-owner-gate-approvals.md`](./DECISION-2026-12-08-owner-gate-approvals.md) — owner approval of M0 human/legal/external gate waivers and `/dsr`-only CI/release policy under `AGENTS.md` Rule 0.
+- [`DECISION-bd-ztci-risk-17-license.md`](./DECISION-bd-ztci-risk-17-license.md) — retains `MIT License (with OpenAI/Anthropic Rider)` and aligns workspace Cargo license metadata (`LicenseRef-MIT-OpenAI-Anthropic-Rider`, `bd-ztci`, `RISK-17`).
 
 ## Budget amendments
 
