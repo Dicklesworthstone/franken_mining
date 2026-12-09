@@ -2584,3 +2584,182 @@ fn schedule_exports_a_source_bound_certificate_with_the_same_value_scale() {
         Some(2)
     );
 }
+
+#[test]
+fn lane_balancing_binary_solves_optimal_policy_and_refuses_incomplete_declarations() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let input = "tests/planning/lane_balancing.json";
+    let original = std::fs::read_to_string(root.join(input)).unwrap();
+    let output = lane(&root, input, "json");
+    let report = lane_json(&output);
+    assert!(output.status.success(), "{report:?}");
+    let flags = report.get("flags").unwrap();
+    for flag in [
+        "reserve_disclosure_claim",
+        "execution_authorized",
+        "geotechnical_signoff",
+        "regulatory_compliance_claim",
+    ] {
+        assert_eq!(flags.get(flag).and_then(Json::as_bool), Some(false));
+    }
+    let payload = report.get("payload").unwrap();
+    let policy = payload.get("lane_policy").unwrap();
+    assert_eq!(
+        policy.get("total_mined_dry_tonnes").and_then(Json::as_str),
+        Some("40/1")
+    );
+    assert_eq!(
+        policy.get("waste_dry_tonnes").and_then(Json::as_str),
+        Some("15/1")
+    );
+    assert_eq!(
+        policy.get("duration_periods").and_then(Json::as_str),
+        Some("5/2")
+    );
+    assert_eq!(
+        policy.get("increment_value").and_then(Json::as_str),
+        Some("775/1")
+    );
+    assert_eq!(
+        policy.get("value_per_period").and_then(Json::as_str),
+        Some("310/1")
+    );
+    assert_eq!(
+        policy.get("value_per_mined_tonne").and_then(Json::as_str),
+        Some("155/8")
+    );
+    let binding = policy.get("binding_stages").unwrap();
+    assert_eq!(binding.get("mine").and_then(Json::as_bool), Some(true));
+    assert_eq!(binding.get("mill").and_then(Json::as_bool), Some(true));
+    assert_eq!(binding.get("market").and_then(Json::as_bool), Some(false));
+    let mh = policy
+        .get("balancing_cutoffs")
+        .unwrap()
+        .get("mine_mill")
+        .unwrap();
+    assert_eq!(mh.get("status").and_then(Json::as_str), Some("at_boundary"));
+    assert_eq!(
+        mh.get("grade_per_dry_tonne").and_then(Json::as_str),
+        Some("1/4")
+    );
+    assert_eq!(
+        mh.get("selected_fraction").and_then(Json::as_str),
+        Some("1/2")
+    );
+    // Byte-identical rerun determinism (INV-010).
+    assert_eq!(lane(&root, input, "json").stdout, output.stdout);
+    let md = lane(&root, input, "markdown");
+    assert!(md.status.success());
+    let markdown = String::from_utf8(md.stdout).unwrap();
+    assert!(markdown.contains("## Lane balancing cut-offs and optimal policy"));
+    assert!(markdown.contains("binding **mine+mill**"));
+    assert!(markdown.contains("**775/1 USD**"));
+
+    // Negative controls: incomplete pair, zero mine capacity, and missing grade_tonnage.
+    let scratch = std::env::temp_dir().join(format!(
+        "fmine-lane-balancing-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&scratch).unwrap();
+    for (name, mutated, expected_code) in [
+        (
+            "missing_mining_cost.json",
+            original.replace("  \"mining_cost_per_dry_tonne\": \"5\",\n", ""),
+            "FMINE-REF-107",
+        ),
+        (
+            "zero_mine_cap.json",
+            original.replace(
+                "\"mine_dry_tonnes_per_period\": \"16\"",
+                "\"mine_dry_tonnes_per_period\": \"0\"",
+            ),
+            "FMINE-REF-109",
+        ),
+    ] {
+        std::fs::write(scratch.join(name), mutated).unwrap();
+        let out = lane(&scratch, name, "json");
+        assert_eq!(out.status.code(), Some(3), "{name}");
+        let env = lane_json(&out);
+        assert_eq!(
+            env.get("refusal")
+                .unwrap()
+                .get("code")
+                .and_then(Json::as_str),
+            Some(expected_code),
+            "{name}: {env:?}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&scratch);
+}
+
+#[test]
+fn lane_multi_parcel_blend_binary_certifies_strong_duality_and_shadow_prices() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let input = "tests/planning/lane_multi_blend.json";
+    let output = lane(&root, input, "json");
+    let report = lane_json(&output);
+    assert!(output.status.success(), "{report:?}");
+    let blend = report
+        .get("payload")
+        .unwrap()
+        .get("impurity_constrained_blend")
+        .unwrap();
+    let bins = blend.get("selected_bins").unwrap().as_array().unwrap();
+    assert_eq!(bins.len(), 4);
+    for (bin, expected_tonnes) in bins.iter().zip(["24/5", "12/5", "14/5", "0/1"]) {
+        assert_eq!(
+            bin.get("selected_dry_tonnes").and_then(Json::as_str),
+            Some(expected_tonnes)
+        );
+    }
+    assert_eq!(blend.get("dry_tonnes").and_then(Json::as_str), Some("10/1"));
+    assert_eq!(
+        blend.get("recovered_metal").and_then(Json::as_str),
+        Some("104/25")
+    );
+    assert_eq!(
+        blend.get("blended_mass_fraction").and_then(Json::as_str),
+        Some("1/50")
+    );
+    assert_eq!(
+        blend.get("incremental_contribution").and_then(Json::as_str),
+        Some("216/1")
+    );
+    let energy = blend.get("energy").unwrap();
+    assert_eq!(energy.get("used_kwh").and_then(Json::as_str), Some("150/1"));
+    assert_eq!(
+        energy.get("remaining_kwh").and_then(Json::as_str),
+        Some("0/1")
+    );
+    // Exact hand-verified strong-duality certificate: 10*(72/5) + 150*(12/25) = 144 + 72 = 216.
+    let cert = blend.get("dual_certificate").unwrap();
+    assert_eq!(
+        cert.get("primal_objective").and_then(Json::as_str),
+        Some("216/1")
+    );
+    assert_eq!(
+        cert.get("dual_objective").and_then(Json::as_str),
+        Some("216/1")
+    );
+    assert_eq!(
+        cert.get("mill_shadow_price").and_then(Json::as_str),
+        Some("72/5")
+    );
+    assert_eq!(
+        cert.get("market_shadow_price").and_then(Json::as_str),
+        Some("0/1")
+    );
+    assert_eq!(
+        cert.get("impurity_shadow_price").and_then(Json::as_str),
+        Some("1280/1")
+    );
+    assert_eq!(
+        cert.get("energy_shadow_price").and_then(Json::as_str),
+        Some("12/25")
+    );
+    assert_eq!(lane(&root, input, "json").stdout, output.stdout);
+}

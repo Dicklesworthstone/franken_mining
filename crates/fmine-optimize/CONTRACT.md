@@ -77,10 +77,17 @@ The Pushback optimisation crate. Five solver slices, four readers and an LP brid
   be nondecreasing and is interpolated linearly over the closed declared grade range.
 - The optional `GradeTonnageBin` population represents one period's available dry tonnes at distinct,
   strictly increasing grades. Each bin uses the same constant or supported recovery curve as the
-  economic cut-offs. The grade-tonnage population has at most 128 bins. With `BlendConstraints`, the
-  population is exactly two already-mined, divisible bins in nondecreasing grade order. Optional
-  impurity and contained-metal mass fractions fit within the dry mass. Optional energy uses a
-  nonnegative period budget in kWh and nonnegative specific energy in kWh per dry tonne for each bin.
+  economic cut-offs. The grade-tonnage population has at most 128 bins. With `MineStage`
+  (`mine_dry_tonnes_per_period > 0`, `mining_cost_per_dry_tonne >= 0`), `optimize_lane_policy` solves
+  Ken Lane's exact pairwise balancing cut-offs (`mine_mill`, `mine_market`, `mill_market`, reporting
+  unattainable ratios honestly without clamping) and the exact global-optimum single-period policy
+  over the piecewise-linear concave increment value `V = (p-s)·Q - c_h·T_h - c_m·T_m - (F+O)·τ`.
+  With `BlendConstraints`, the population holds 2 to 16 already-mined, divisible bins in
+  nondecreasing grade order, solved via exact rational Bland's-rule Simplex with lexicographic
+  minimum-tonnage tie-breaking and a machine-checked strong-duality certificate (`c·x == b·y` plus
+  exact shadow prices). Optional impurity and contained-metal mass fractions fit within the dry
+  mass. Optional energy uses a nonnegative period budget in kWh and nonnegative specific energy in
+  kWh per dry tonne for each bin.
 - `toposort::pcpsp::planning::solve`: a parsed PCPSP model, bounded `Options` (0–1,000 search rounds,
   1–4,096 bound steps, 0–9 share decimals), and an optional exact `candidate::SplitSchedule` at that
   scale. It builds a deterministic TopoSort start, improves periods/destinations, and automatically

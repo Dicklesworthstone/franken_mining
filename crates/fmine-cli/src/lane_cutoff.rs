@@ -6,9 +6,10 @@ use std::path::Path;
 use fmine_evidence::{Refusal, RefusalCode};
 use fmine_io::omf::json::{self, Json};
 use fmine_optimize::cutoff::{
-    BlendAllocation, BlendConstraints, CapacityBalance, CurveCutoff, EnergyLimit, GradeRecovery,
-    GradeScreen, GradeTonnageBin, ImpurityLimit, LaneCutoffs, LaneTerms, MAX_GRADE_BINS,
-    MAX_RECOVERY_KNOTS, RecoveryCurve, screen_grade,
+    BalancingCutoff, BlendAllocation, BlendConstraints, CapacityBalance, CurveCutoff, EnergyLimit,
+    GradeRecovery, GradeScreen, GradeTonnageBin, ImpurityLimit, LaneCutoffs, LaneOptimalPolicy,
+    LaneTerms, MAX_BLEND_BINS, MAX_GRADE_BINS, MAX_RECOVERY_KNOTS, MineStage, RecoveryCurve,
+    UnattainableBalance, screen_grade,
 };
 use fmine_units::ExactQty;
 
@@ -24,10 +25,11 @@ pub(super) const ROBOT_DOCS_JSON: &str = concat!(
     r#""input":"Exact decimal strings for price_per_metal_unit, selling_cost_per_metal_unit, milling_cost_per_dry_tonne, fixed_cost_per_period, opportunity_cost_per_period, mill_dry_tonnes_per_period and market_metal_units_per_period. Optional feed_grade_per_dry_tonne object with lower and upper decimal strings. Evidence is assumed or synthetic.","#,
     r#""recovery":"Declare exactly one of recovery_fraction or recovery_curve. A curve has 2 to 128 ordered grade_per_dry_tonne and recovery_fraction knots using exact decimal strings. Recovered grade is grade times recovery, rises or stays flat, and is interpolated linearly. The feed band must lie entirely inside the curve. A crossing at a plateau uses the first grade.","#,
     r#""grade_tonnage":"Optional array of 1 to 128 already-mined inventory bins with increasing grade_per_dry_tonne and positive dry_tonnes as exact decimal strings. Every bin must lie within recovery support. The screen takes highest grades first and permits partial bins. Reports each physical cap alone, both caps together and the positive-contribution allocation under both caps.","#,
-    r#""blend_impurity_limit":"Optional object with element and maximum_mass_fraction. Supply exactly two grade_tonnage bins with impurity_mass_fraction values in [0,1] on a dry-mass basis. Equal grades are permitted in this mode. Maximizes contribution subject to both caps and the mass-weighted impurity ceiling under fixed additive parcel recovery. Fixed and opportunity charges enter the separate Lane limiting grades.","#,
-    r#""blend_energy_budget_kwh":"Optional nonnegative exact decimal total for one period. Supply exactly two grade_tonnage bins with nonnegative specific_energy_kwh_per_dry_tonne. May be supplied alone or with blend_impurity_limit. Energy is the sum of selected dry tonnes times declared specific energy for each parcel. The constrained result gives the exact budget, used and remaining kWh.","#,
+    r#""blend_impurity_limit":"Optional object with element and maximum_mass_fraction. Supply 2 to 16 grade_tonnage bins with impurity_mass_fraction values in [0,1] on a dry-mass basis. Equal grades are permitted in this mode. Maximizes contribution via exact rational Simplex with a machine-checked strong-duality certificate (c*x == b*y) and shadow prices subject to both caps and the mass-weighted impurity ceiling under fixed additive parcel recovery. Fixed and opportunity charges enter the separate Lane limiting grades.","#,
+    r#""blend_energy_budget_kwh":"Optional nonnegative exact decimal total for one period. Supply 2 to 16 grade_tonnage bins with nonnegative specific_energy_kwh_per_dry_tonne. May be supplied alone or with blend_impurity_limit. Energy is the sum of selected dry tonnes times declared specific energy for each parcel. The constrained result gives the exact budget, used and remaining kWh plus dual shadow prices.","#,
+    r#""balancing":"Optional pair mine_dry_tonnes_per_period (> 0) and mining_cost_per_dry_tonne (>= 0) with strictly increasing grade_tonnage bins. Solves Ken Lane's exact pairwise balancing cut-offs (mine_mill, mine_market, mill_market) and exact single-period optimal policy maximizing increment economic value (p-s)*Q - c_h*T_h - c_m*T_m - (F+O)*tau in exact rational arithmetic. Unattainable balances are typed honestly, never clamped.","#,
     r#""output":"Separate mine-, mill- and market-limited cases. Curve reports distinguish an exact cutoff, all_supported_grades_clear, and no_supported_grade_clears. Equality clears. Retains source SHA-256, units, period and uncalibrated status.","#,
-    r#""example":"tests/planning/lane_cutoff.json","curve_example":"tests/planning/lane_recovery_curve.json","grade_tonnage_example":"tests/planning/lane_grade_tonnage.json","impurity_blend_example":"tests/planning/lane_impurity_blend.json","energy_blend_example":"tests/planning/lane_energy_blend.json"}"#,
+    r#""example":"tests/planning/lane_cutoff.json","curve_example":"tests/planning/lane_recovery_curve.json","grade_tonnage_example":"tests/planning/lane_grade_tonnage.json","balancing_example":"tests/planning/lane_balancing.json","impurity_blend_example":"tests/planning/lane_impurity_blend.json","energy_blend_example":"tests/planning/lane_energy_blend.json","multi_blend_example":"tests/planning/lane_multi_blend.json"}"#,
 );
 
 const ECONOMIC_FIELDS: [&str; 8] = [
@@ -112,6 +114,7 @@ struct ScenarioCutoffs {
     limits: LaneCutoffs<CurveCutoff>,
     support: Option<(ExactQty, ExactQty)>,
     balance: Option<CapacityBalance>,
+    policy: Option<LaneOptimalPolicy>,
 }
 
 struct Inventory {
@@ -152,15 +155,21 @@ fn parse_grade_tonnage(
             constraints: None,
         });
     }
-    let [low, high] = rows else {
-        return Err(declaration("a constrained blend requires exactly two bins"));
+    if !(2..=MAX_BLEND_BINS).contains(&rows.len()) {
+        return Err(declaration(format!(
+            "a constrained blend requires 2 to {MAX_BLEND_BINS} bins"
+        )));
+    }
+    let collect_field = |field| {
+        rows.iter()
+            .map(|row| quantity(row, field))
+            .collect::<Result<Vec<_>, Refusal>>()
     };
-    let pair = |field| Ok::<_, Refusal>([quantity(low, field)?, quantity(high, field)?]);
     let impurity = maximum
         .map(|maximum_mass_fraction| {
             Ok::<_, Refusal>(ImpurityLimit {
                 maximum_mass_fraction,
-                bin_mass_fractions: pair("impurity_mass_fraction")?,
+                bin_mass_fractions: collect_field("impurity_mass_fraction")?,
             })
         })
         .transpose()?;
@@ -168,7 +177,7 @@ fn parse_grade_tonnage(
         .map(|budget_kwh| {
             Ok::<_, Refusal>(EnergyLimit {
                 budget_kwh,
-                bin_kwh_per_dry_tonne: pair("specific_energy_kwh_per_dry_tonne")?,
+                bin_kwh_per_dry_tonne: collect_field("specific_energy_kwh_per_dry_tonne")?,
             })
         })
         .transpose()?;
@@ -185,6 +194,7 @@ fn evaluate_cutoffs(
     grades: Option<(ExactQty, ExactQty)>,
     impurity_maximum: Option<ExactQty>,
     energy_budget: Option<ExactQty>,
+    mine_stage: Option<MineStage>,
 ) -> Result<ScenarioCutoffs, Refusal> {
     let bins = doc
         .get("grade_tonnage")
@@ -193,16 +203,27 @@ fn evaluate_cutoffs(
     if (impurity_maximum.is_some() || energy_budget.is_some()) && bins.is_none() {
         return Err(declaration("blend limits require grade_tonnage"));
     }
+    if mine_stage.is_some() && bins.is_none() {
+        return Err(declaration("Lane balancing requires grade_tonnage"));
+    }
     let screen = |recovery| {
         bins.as_ref()
-            .map(|inventory| match inventory.constraints {
+            .map(|inventory| match &inventory.constraints {
                 Some(limits) => terms.balance_feed_with_constraints(
                     &inventory.bins,
                     max_grade,
                     recovery,
-                    limits,
+                    limits.clone(),
                 ),
                 None => terms.balance_feed(&inventory.bins, max_grade, recovery),
+            })
+            .transpose()
+    };
+    let solve_policy = |recovery| {
+        mine_stage
+            .zip(bins.as_ref())
+            .map(|(mine, inventory)| {
+                terms.optimize_lane_policy(mine, &inventory.bins, max_grade, recovery)
             })
             .transpose()
     };
@@ -211,6 +232,7 @@ fn evaluate_cutoffs(
             let recovery = quantity(doc, "recovery_fraction")?;
             let c = terms.evaluate_constant(recovery)?;
             let balance = screen(GradeRecovery::Constant(recovery))?;
+            let policy = solve_policy(GradeRecovery::Constant(recovery))?;
             // A break-even grade above one tonne of metal per dry tonne is one no ore can carry.
             let bounded = |grade: ExactQty| -> Result<CurveCutoff, Refusal> {
                 let above = grade
@@ -236,6 +258,7 @@ fn evaluate_cutoffs(
                 },
                 support: None,
                 balance,
+                policy,
             })
         }
         (None, Some(raw)) => {
@@ -258,10 +281,12 @@ fn evaluate_cutoffs(
                 curve.check_band(lower, upper)?;
             }
             let balance = screen(GradeRecovery::Curve(&curve))?;
+            let policy = solve_policy(GradeRecovery::Curve(&curve))?;
             Ok(ScenarioCutoffs {
                 limits: terms.evaluate_curve(&curve)?,
                 support: Some(curve.support()),
                 balance,
+                policy,
             })
         }
         _ => Err(declaration(
@@ -271,7 +296,7 @@ fn evaluate_cutoffs(
 }
 
 fn render_balance(
-    balance: CapacityBalance,
+    balance: &CapacityBalance,
     terms: LaneTerms,
     unit: &str,
     currency: &str,
@@ -339,7 +364,7 @@ fn render_balance(
 }
 
 fn render_blend(
-    blend: BlendAllocation,
+    blend: &BlendAllocation,
     impurity: Option<(&str, ExactQty)>,
     unit: &str,
     currency: &str,
@@ -399,22 +424,138 @@ fn render_blend(
         markdown,
         "\n## {title}\n\n{assay_text}Select **{dry} dry tonnes** for **{metal} {unit}** and **{contribution} {currency}** of incremental contribution. {assumptions}{energy_text}\n\n| Feed grade ({unit}/dry t) | Selected dry tonnes |\n|---:|---:|"
     );
-    let bins = blend.selected_bins.map(|bin| {
-        let grade = exact(bin.grade);
-        let tonnes = exact(bin.dry_tonnes);
-        let _ = writeln!(markdown, "| {grade} | {tonnes} |");
-        format!(
-            "{{\"grade_per_dry_tonne\":{},\"selected_dry_tonnes\":{}}}",
-            js(&grade),
-            js(&tonnes)
-        )
-    });
+    let bins: Vec<String> = blend
+        .selected_bins
+        .iter()
+        .map(|bin| {
+            let grade = exact(bin.grade);
+            let tonnes = exact(bin.dry_tonnes);
+            let _ = writeln!(markdown, "| {grade} | {tonnes} |");
+            format!(
+                "{{\"grade_per_dry_tonne\":{},\"selected_dry_tonnes\":{}}}",
+                js(&grade),
+                js(&tonnes)
+            )
+        })
+        .collect();
+    let cert = blend.dual_certificate;
+    let opt_rat = |v: Option<ExactQty>| v.map_or_else(|| "null".into(), |r| js(&exact(r)));
+    let dual_json = format!(
+        ",\"dual_certificate\":{{\"primal_objective\":{},\"dual_objective\":{},\"mill_shadow_price\":{},\"market_shadow_price\":{},\"impurity_shadow_price\":{},\"energy_shadow_price\":{}}}",
+        js(&exact(cert.primal_objective)),
+        js(&exact(cert.dual_objective)),
+        js(&exact(cert.mill_shadow_price)),
+        js(&exact(cert.market_shadow_price)),
+        opt_rat(cert.impurity_shadow_price),
+        opt_rat(cert.energy_shadow_price)
+    );
     format!(
-        ",\"{key}\":{{{assay_json}\"dry_tonnes\":{},\"recovered_metal\":{},\"incremental_contribution\":{},\"selected_bins\":[{}]{energy_json}}}",
+        ",\"{key}\":{{{assay_json}\"dry_tonnes\":{},\"recovered_metal\":{},\"incremental_contribution\":{},\"selected_bins\":[{}]{energy_json}{dual_json}}}",
         js(&dry),
         js(&metal),
         js(&contribution),
         bins.join(",")
+    )
+}
+
+fn render_balancing_cutoff(cutoff: BalancingCutoff) -> (String, String) {
+    match cutoff {
+        BalancingCutoff::AtBoundary(b) => {
+            let grade = exact(b.grade);
+            let frac = exact(b.fraction);
+            (
+                format!(
+                    "{{\"status\":\"at_boundary\",\"grade_per_dry_tonne\":{},\"selected_fraction\":{}}}",
+                    js(&grade),
+                    js(&frac)
+                ),
+                format!("{grade} (share {frac})"),
+            )
+        }
+        BalancingCutoff::Unattainable(reason) => {
+            let code = match reason {
+                UnattainableBalance::MillExceedsMine => "mill_exceeds_mine",
+                UnattainableBalance::MetalBelowMineMarketRatio => "metal_below_mine_market_ratio",
+                UnattainableBalance::HighestGradeBelowMillMarketRatio => {
+                    "highest_grade_below_mill_market_ratio"
+                }
+                UnattainableBalance::AverageGradeAboveMillMarketRatio => {
+                    "average_grade_above_mill_market_ratio"
+                }
+            };
+            (
+                format!("{{\"status\":\"unattainable\",\"reason\":{}}}", js(code)),
+                format!("unattainable ({code})"),
+            )
+        }
+    }
+}
+
+fn render_lane_policy(
+    policy: LaneOptimalPolicy,
+    mine: MineStage,
+    unit: &str,
+    currency: &str,
+    markdown: &mut String,
+) -> String {
+    let (mh_json, mh_cell) = render_balancing_cutoff(policy.balancing.mine_mill);
+    let (mk_json, mk_cell) = render_balancing_cutoff(policy.balancing.mine_market);
+    let (hk_json, hk_cell) = render_balancing_cutoff(policy.balancing.mill_market);
+    let mined = exact(policy.total_mined_dry_tonnes);
+    let ore = exact(policy.selected_ore.dry_tonnes);
+    let waste = exact(policy.waste_dry_tonnes);
+    let metal = exact(policy.selected_ore.recovered_metal);
+    let dur = exact(policy.duration_periods);
+    let val = exact(policy.increment_value);
+    let vpp = exact(policy.value_per_period);
+    let vpt = exact(policy.value_per_mined_tonne);
+    let m_cap = exact(mine.mine_dry_tonnes_per_period);
+    let m_cost = exact(mine.mining_cost_per_dry_tonne);
+    let (opt_boundary_json, opt_boundary_md) = policy.selected_ore.boundary.map_or_else(
+        || ("null".into(), "waste only (0 ore)".into()),
+        |b| {
+            let g = exact(b.grade);
+            let f = exact(b.fraction);
+            (
+                format!(
+                    "{{\"grade_per_dry_tonne\":{},\"selected_fraction\":{}}}",
+                    js(&g),
+                    js(&f)
+                ),
+                format!("{g} (share {f})"),
+            )
+        },
+    );
+    let mut stages = Vec::new();
+    if policy.binding_stages.mine {
+        stages.push("mine");
+    }
+    if policy.binding_stages.mill {
+        stages.push("mill");
+    }
+    if policy.binding_stages.market {
+        stages.push("market");
+    }
+    let _ = writeln!(
+        markdown,
+        "\n## Lane balancing cut-offs and optimal policy\n\nMine capacity **{m_cap} dry t/period**, mining cost **{m_cost} {currency}/dry t**.\n\n| Stage pair | Balancing cut-off |\n|---|---|\n| mine_mill | {mh_cell} |\n| mine_market | {mk_cell} |\n| mill_market | {hk_cell} |\n\nOptimal policy selects **{ore} dry t** ore ({waste} dry t waste of {mined} dry t mined) yielding **{metal} {unit}** at boundary **{opt_boundary_md}**, binding **{}** for duration **{dur} periods**. Exact increment value **{val} {currency}** (**{vpp} {currency}/period**, **{vpt} {currency}/dry t mined**).",
+        stages.join("+")
+    );
+    format!(
+        ",\"lane_policy\":{{\"mine_dry_tonnes_per_period\":{},\"mining_cost_per_dry_tonne\":{},\"balancing_cutoffs\":{{\"mine_mill\":{mh_json},\"mine_market\":{mk_json},\"mill_market\":{hk_json}}},\"total_mined_dry_tonnes\":{},\"selected_ore\":{{\"dry_tonnes\":{},\"recovered_metal\":{},\"boundary\":{opt_boundary_json}}},\"waste_dry_tonnes\":{},\"duration_periods\":{},\"binding_stages\":{{\"mine\":{},\"mill\":{},\"market\":{}}},\"increment_value\":{},\"value_per_period\":{},\"value_per_mined_tonne\":{}}}",
+        js(&m_cap),
+        js(&m_cost),
+        js(&mined),
+        js(&ore),
+        js(&metal),
+        js(&waste),
+        js(&dur),
+        policy.binding_stages.mine,
+        policy.binding_stages.mill,
+        policy.binding_stages.market,
+        js(&val),
+        js(&vpp),
+        js(&vpt)
     )
 }
 
@@ -434,6 +575,8 @@ fn evaluate(text: &str, source: &fmine_core::anchor::SourceAnchor) -> Result<Env
         "grade_tonnage",
         "blend_impurity_limit",
         "blend_energy_budget_kwh",
+        "mine_dry_tonnes_per_period",
+        "mining_cost_per_dry_tonne",
     ];
     let members = doc
         .as_object()
@@ -515,6 +658,21 @@ fn evaluate(text: &str, source: &fmine_core::anchor::SourceAnchor) -> Result<Env
             Ok((lower, upper))
         })
         .transpose()?;
+    let mine_stage = match (
+        doc.get("mine_dry_tonnes_per_period"),
+        doc.get("mining_cost_per_dry_tonne"),
+    ) {
+        (Some(_), Some(_)) => Some(MineStage {
+            mine_dry_tonnes_per_period: quantity(&doc, "mine_dry_tonnes_per_period")?,
+            mining_cost_per_dry_tonne: quantity(&doc, "mining_cost_per_dry_tonne")?,
+        }),
+        (None, None) => None,
+        _ => {
+            return Err(declaration(
+                "mine_dry_tonnes_per_period and mining_cost_per_dry_tonne must be declared together",
+            ));
+        }
+    };
     let terms = LaneTerms {
         price_per_metal_unit: quantity(&doc, "price_per_metal_unit")?,
         selling_cost_per_metal_unit: quantity(&doc, "selling_cost_per_metal_unit")?,
@@ -528,6 +686,7 @@ fn evaluate(text: &str, source: &fmine_core::anchor::SourceAnchor) -> Result<Env
         limits: cutoffs,
         support,
         balance,
+        policy,
     } = evaluate_cutoffs(
         &doc,
         terms,
@@ -535,6 +694,7 @@ fn evaluate(text: &str, source: &fmine_core::anchor::SourceAnchor) -> Result<Env
         grades,
         impurity.map(|(_, maximum)| maximum),
         energy_budget,
+        mine_stage,
     )?;
     let source_json = worksheet_input::source_json(source, text.len());
     let mut markdown = format!(
@@ -617,17 +777,21 @@ fn evaluate(text: &str, source: &fmine_core::anchor::SourceAnchor) -> Result<Env
             js(case),
         ));
     }
-    let balance_json = balance.map_or_else(String::new, |balance| {
+    let balance_json = balance.as_ref().map_or_else(String::new, |balance| {
         render_balance(balance, terms, metal_unit, currency, &mut markdown)
     });
     let blend_json = balance
-        .and_then(|balance| balance.constrained_blend)
+        .as_ref()
+        .and_then(|balance| balance.constrained_blend.as_ref())
         .map_or_else(String::new, |blend| {
             render_blend(blend, impurity, metal_unit, currency, &mut markdown)
         });
+    let policy_json = policy.zip(mine_stage).map_or_else(String::new, |(p, m)| {
+        render_lane_policy(p, m, metal_unit, currency, &mut markdown)
+    });
     let _ = writeln!(markdown, "\n{no_claim}");
     let payload = format!(
-        "{{\"schema\":\"{SCHEMA}\",\"period\":{},\"currency\":{},\"metal\":{},\"metal_unit\":{},\"ore_mass_basis\":{},\"ownership_basis\":{},\"input_evidence\":{},\"calibration\":\"uncalibrated\",\"source\":{source_json},\"feed_grade_per_dry_tonne\":{grade_json}{curve_json},\"limiting_cutoffs\":[{}]{balance_json}{blend_json}}}",
+        "{{\"schema\":\"{SCHEMA}\",\"period\":{},\"currency\":{},\"metal\":{},\"metal_unit\":{},\"ore_mass_basis\":{},\"ownership_basis\":{},\"input_evidence\":{},\"calibration\":\"uncalibrated\",\"source\":{source_json},\"feed_grade_per_dry_tonne\":{grade_json}{curve_json},\"limiting_cutoffs\":[{}]{balance_json}{blend_json}{policy_json}}}",
         js(period),
         js(currency),
         js(metal),

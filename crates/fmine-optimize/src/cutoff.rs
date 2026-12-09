@@ -6,10 +6,18 @@ use std::cmp::Ordering;
 use fmine_evidence::{Refusal, RefusalCode};
 use fmine_numerics::exact_feas::Rat;
 
+mod balancing;
 mod blend;
 pub mod refractory;
 pub mod routing;
-pub use blend::{BlendAllocation, BlendConstraints, EnergyLimit, EnergyUse, ImpurityLimit};
+pub use balancing::{
+    BalancingCutoff, BindingStages, LaneBalancingCutoffs, LaneOptimalPolicy, MineStage,
+    UnattainableBalance,
+};
+pub use blend::{
+    BlendAllocation, BlendConstraints, BlendDualCertificate, EnergyLimit, EnergyUse, ImpurityLimit,
+    MAX_BLEND_BINS,
+};
 
 /// One declared period on one project basis. All money uses the same currency,
 /// all recovered and contained metal uses the same mass unit, and all ore
@@ -102,7 +110,7 @@ pub struct GradeAllocation {
 }
 
 /// Physical capacity and positive-contribution screens on the same population.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CapacityBalance {
     pub available_dry_tonnes: Rat,
     pub available_recovered_metal: Rat,
@@ -311,7 +319,8 @@ impl LaneTerms {
         self.screen_feed(bins, max_grade, recovery, None)
     }
 
-    /// Also allocate two parcels under the declared additive blend limits.
+    /// Also allocate 2 to 16 parcels under the declared additive blend limits,
+    /// returning a machine-checked exact rational primal-dual strong-duality certificate.
     ///
     /// # Errors
     /// Refuses invalid feed or blend limits, and exact overflow.
@@ -322,7 +331,24 @@ impl LaneTerms {
         recovery: GradeRecovery<'_>,
         limits: BlendConstraints,
     ) -> Result<CapacityBalance, Refusal> {
-        self.screen_feed(bins, max_grade, recovery, Some(limits))
+        self.screen_feed(bins, max_grade, recovery, Some(&limits))
+    }
+
+    /// Solve Ken Lane's exact pairwise stage-balancing cut-offs (`mine_mill`, `mine_market`,
+    /// `mill_market`) and exact single-period optimal policy over a declared grade-tonnage
+    /// increment with finite mine, mill, and market capacities.
+    ///
+    /// # Errors
+    /// Refuses invalid mine/mill/market capacities, negative costs, nonpositive net margins,
+    /// invalid or non-increasing bins, recovery extrapolation, and exact arithmetic overflow.
+    pub fn optimize_lane_policy(
+        self,
+        mine: MineStage,
+        bins: &[GradeTonnageBin],
+        max_grade: Rat,
+        recovery: GradeRecovery<'_>,
+    ) -> Result<LaneOptimalPolicy, Refusal> {
+        balancing::solve_lane_policy(self, mine, bins, max_grade, recovery)
     }
 
     fn screen_feed(
@@ -330,7 +356,7 @@ impl LaneTerms {
         bins: &[GradeTonnageBin],
         max_grade: Rat,
         recovery: GradeRecovery<'_>,
-        constraints: Option<BlendConstraints>,
+        constraints: Option<&BlendConstraints>,
     ) -> Result<CapacityBalance, Refusal> {
         if !(1..=MAX_GRADE_BINS).contains(&bins.len()) {
             return Err(domain("grade-tonnage inventory requires 1 to 128 bins"));
