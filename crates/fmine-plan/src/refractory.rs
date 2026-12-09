@@ -8,8 +8,10 @@ use fmine_core::codec::Encoder;
 use fmine_core::det::exp;
 use fmine_core::hash::blake3_hash;
 use fmine_evidence::{Refusal, RefusalCode};
+use fmine_units::{Dry, Mass, Neutral, Qty};
 
 use crate::cutoff::GPT_PER_OPT;
+use crate::{Fraction, GramsPerTonne, OuncesPerShortTon, Percent, Ppm, Usd, UsdPerOz, UsdPerTonne};
 
 fn domain_err(msg: impl Into<String>) -> Refusal {
     Refusal::new(RefusalCode::OutsidePhysicalDomain109, msg.into())
@@ -37,19 +39,19 @@ fn check_nonneg(v: f64, field: &str) -> Result<(), Refusal> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct FourCornersInput {
     pub block_id: String,
-    pub grade_opt: f64,
-    pub arsenic_ppm: f64,
+    pub grade_opt: Qty<OuncesPerShortTon>,
+    pub arsenic_ppm: Qty<Ppm>,
 }
 
 /// Exact Four Corners affine tail & recovered grade (`Table 13-16`, `E661`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct FourCornersRecoveryReport {
     pub block_id: String,
-    pub tail_grade_opt: f64,
+    pub tail_grade_opt: Qty<OuncesPerShortTon>,
     /// Affine recovered grade `0.873 * g - 1.821e-5 * As + 4.890e-4` (opt), ready for direct LP entry.
-    pub recovered_grade_opt: f64,
-    pub recovered_grade_gpt: f64,
-    pub recovery_fraction: f64,
+    pub recovered_grade_opt: Qty<OuncesPerShortTon>,
+    pub recovered_grade_gpt: Qty<GramsPerTonne>,
+    pub recovery_fraction: Qty<Fraction>,
     pub reserve_disclosure_claim: bool,
     pub execution_authorized: bool,
     pub regulatory_compliance_claim: bool,
@@ -65,25 +67,26 @@ pub fn evaluate_four_corners_roaster(
             "fmine-plan::refractory: block_id must be non-empty",
         ));
     }
-    check_pos(input.grade_opt, "grade_opt")?;
-    check_nonneg(input.arsenic_ppm, "arsenic_ppm")?;
+    let grade_opt = input.grade_opt.value();
+    let arsenic_ppm = input.arsenic_ppm.value();
+    check_pos(grade_opt, "grade_opt")?;
+    check_nonneg(arsenic_ppm, "arsenic_ppm")?;
 
-    let tail_grade_opt = 1.821e-5 * input.arsenic_ppm + 0.127 * input.grade_opt - 4.890e-4;
-    let recovered_grade_opt = 0.873 * input.grade_opt - 1.821e-5 * input.arsenic_ppm + 4.890e-4;
-    if tail_grade_opt < 0.0 || recovered_grade_opt < 0.0 || recovered_grade_opt > input.grade_opt {
+    let tail_grade_opt = 1.821e-5 * arsenic_ppm + 0.127 * grade_opt - 4.890e-4;
+    let recovered_grade_opt = 0.873 * grade_opt - 1.821e-5 * arsenic_ppm + 4.890e-4;
+    if tail_grade_opt < 0.0 || recovered_grade_opt < 0.0 || recovered_grade_opt > grade_opt {
         return Err(domain_err(format!(
-            "fmine-plan::refractory: Four Corners (g={} opt, As={} ppm) lies outside fitted affine domain (T={tail_grade_opt:.6})",
-            input.grade_opt, input.arsenic_ppm
+            "fmine-plan::refractory: Four Corners (g={grade_opt} opt, As={arsenic_ppm} ppm) lies outside fitted affine domain (T={tail_grade_opt:.6})",
         )));
     }
-    let recovery_fraction = recovered_grade_opt / input.grade_opt;
+    let recovery_fraction = recovered_grade_opt / grade_opt;
 
     Ok(FourCornersRecoveryReport {
         block_id: input.block_id.clone(),
-        tail_grade_opt,
-        recovered_grade_opt,
-        recovered_grade_gpt: recovered_grade_opt * GPT_PER_OPT,
-        recovery_fraction,
+        tail_grade_opt: Qty::new(tail_grade_opt),
+        recovered_grade_opt: Qty::new(recovered_grade_opt),
+        recovered_grade_gpt: Qty::new(recovered_grade_opt * GPT_PER_OPT),
+        recovery_fraction: Qty::new(recovery_fraction),
         reserve_disclosure_claim: false,
         execution_authorized: false,
         regulatory_compliance_claim: false,
@@ -97,18 +100,18 @@ pub fn evaluate_four_corners_roaster(
 #[derive(Debug, Clone, PartialEq)]
 pub struct CurvatureCorrectionInput {
     pub domain_id: String,
-    pub mean_grade_opt: f64,
-    pub grade_std_opt: f64,
-    pub a_pct: f64,
-    pub b_pct: f64,
-    pub k_per_opt: f64,
+    pub mean_grade_opt: Qty<OuncesPerShortTon>,
+    pub grade_std_opt: Qty<OuncesPerShortTon>,
+    pub a_pct: Qty<Percent>,
+    pub b_pct: Qty<Percent>,
+    pub k_per_opt: Qty<Neutral>,
 }
 
 /// Grade moments `(mean, std)` in troy ounces per short ton (`opt`) for curvature evaluation.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GradeMomentsOpt {
-    pub mean_grade_opt: f64,
-    pub grade_std_opt: f64,
+    pub mean_grade_opt: Qty<OuncesPerShortTon>,
+    pub grade_std_opt: Qty<OuncesPerShortTon>,
 }
 
 impl CurvatureCorrectionInput {
@@ -119,9 +122,9 @@ impl CurvatureCorrectionInput {
             domain_id: domain_id.into(),
             mean_grade_opt: moments.mean_grade_opt,
             grade_std_opt: moments.grade_std_opt,
-            a_pct: 92.03,
-            b_pct: 37.36,
-            k_per_opt: 12.94,
+            a_pct: Qty::new(92.03),
+            b_pct: Qty::new(37.36),
+            k_per_opt: Qty::new(12.94),
         }
     }
 }
@@ -129,16 +132,16 @@ impl CurvatureCorrectionInput {
 #[derive(Debug, Clone, PartialEq)]
 pub struct CurvatureCorrectionReport {
     pub domain_id: String,
-    pub mean_grade_gpt: f64,
-    pub inflection_grade_opt: f64,
-    pub inflection_grade_gpt: f64,
+    pub mean_grade_gpt: Qty<GramsPerTonne>,
+    pub inflection_grade_opt: Qty<OuncesPerShortTon>,
+    pub inflection_grade_gpt: Qty<GramsPerTonne>,
     /// Naive recovered grade `f(g_hat) = g_hat * R(g_hat)` (opt).
-    pub plug_in_recovered_opt: f64,
+    pub plug_in_recovered_opt: Qty<OuncesPerShortTon>,
     /// Exact second derivative `f''(g_hat)` (`> 0` convex below ~5.30 g/t, `< 0` concave above).
-    pub second_derivative_f2: f64,
+    pub second_derivative_f2: Qty<Neutral>,
     /// Second-order Jensen correction `0.5 * f''(g_hat) * sigma_g^2` (opt).
-    pub jensen_correction_opt: f64,
-    pub corrected_expected_recovered_opt: f64,
+    pub jensen_correction_opt: Qty<OuncesPerShortTon>,
+    pub corrected_expected_recovered_opt: Qty<OuncesPerShortTon>,
     /// True when `f'' > 0` (plug-in block average UNDERSTATES expected recovered metal).
     pub plug_in_understates_recovery: bool,
     pub reserve_disclosure_claim: bool,
@@ -155,16 +158,19 @@ pub fn evaluate_roaster_curvature_correction(
             "fmine-plan::refractory: domain_id must be non-empty",
         ));
     }
-    check_pos(input.mean_grade_opt, "mean_grade_opt")?;
-    check_nonneg(input.grade_std_opt, "grade_std_opt")?;
-    check_pos(input.a_pct, "a_pct")?;
-    check_nonneg(input.b_pct, "b_pct")?;
-    check_pos(input.k_per_opt, "k_per_opt")?;
+    let g = input.mean_grade_opt.value();
+    let grade_std_opt = input.grade_std_opt.value();
+    let a_pct = input.a_pct.value();
+    let b_pct = input.b_pct.value();
+    let k = input.k_per_opt.value();
+    check_pos(g, "mean_grade_opt")?;
+    check_nonneg(grade_std_opt, "grade_std_opt")?;
+    check_pos(a_pct, "a_pct")?;
+    check_nonneg(b_pct, "b_pct")?;
+    check_pos(k, "k_per_opt")?;
 
-    let a = input.a_pct / 100.0;
-    let b = input.b_pct / 100.0;
-    let k = input.k_per_opt;
-    let g = input.mean_grade_opt;
+    let a = a_pct / 100.0;
+    let b = b_pct / 100.0;
 
     let e_kg = exp(-k * g);
     let r_hat = a - b * e_kg;
@@ -176,20 +182,19 @@ pub fn evaluate_roaster_curvature_correction(
     let plug_in_recovered_opt = g * r_hat;
     // f(g) = g*(a - b*e^(-k*g)) => f'(g) = a + b*(k*g - 1)*e^(-k*g) => f''(g) = b*k*e^(-k*g)*(2 - k*g)
     let second_derivative_f2 = b * k * e_kg * (2.0 - k * g);
-    let jensen_correction_opt =
-        0.5 * second_derivative_f2 * input.grade_std_opt * input.grade_std_opt;
+    let jensen_correction_opt = 0.5 * second_derivative_f2 * grade_std_opt * grade_std_opt;
     let corrected_expected_recovered_opt = plug_in_recovered_opt + jensen_correction_opt;
     let inflection_grade_opt = 2.0 / k;
 
     Ok(CurvatureCorrectionReport {
         domain_id: input.domain_id.clone(),
-        mean_grade_gpt: g * GPT_PER_OPT,
-        inflection_grade_opt,
-        inflection_grade_gpt: inflection_grade_opt * GPT_PER_OPT,
-        plug_in_recovered_opt,
-        second_derivative_f2,
-        jensen_correction_opt,
-        corrected_expected_recovered_opt,
+        mean_grade_gpt: Qty::new(g * GPT_PER_OPT),
+        inflection_grade_opt: Qty::new(inflection_grade_opt),
+        inflection_grade_gpt: Qty::new(inflection_grade_opt * GPT_PER_OPT),
+        plug_in_recovered_opt: Qty::new(plug_in_recovered_opt),
+        second_derivative_f2: Qty::new(second_derivative_f2),
+        jensen_correction_opt: Qty::new(jensen_correction_opt),
+        corrected_expected_recovered_opt: Qty::new(corrected_expected_recovered_opt),
         plug_in_understates_recovery: second_derivative_f2 > 0.0,
         reserve_disclosure_claim: false,
         execution_authorized: false,
@@ -210,14 +215,14 @@ pub enum AutoclaveMode {
 #[derive(Debug, Clone, PartialEq)]
 pub struct AutoclavePeriodFeed {
     pub period_id: String,
-    pub tonnes: f64,
-    pub grade_opt: f64,
-    pub sulfide_sulfur_pct: f64,
-    pub co3_pct: f64,
+    pub tonnes: Qty<Mass, Dry>,
+    pub grade_opt: Qty<OuncesPerShortTon>,
+    pub sulfide_sulfur_pct: Qty<Percent>,
+    pub co3_pct: Qty<Percent>,
     /// Base alkaline recovery fraction (e.g. `0.78`). Acidic adds `acidic_recovery_uplift` (`0.0809`).
-    pub alkaline_recovery_fraction: f64,
-    pub alkaline_cost_usd_per_t: f64,
-    pub acidic_cost_usd_per_t: f64,
+    pub alkaline_recovery_fraction: Qty<Fraction>,
+    pub alkaline_cost_usd_per_t: Qty<UsdPerTonne>,
+    pub acidic_cost_usd_per_t: Qty<UsdPerTonne>,
     /// If true, feed can be acidulated/blended to satisfy either mode; if false, strict chemistry gate applies.
     pub flexible_feed_chemistry: bool,
 }
@@ -226,11 +231,11 @@ pub struct AutoclavePeriodFeed {
 pub struct AutoclaveCampaignInput {
     pub circuit_id: String,
     pub initial_mode: AutoclaveMode,
-    pub metal_price_usd_per_oz: f64,
+    pub metal_price_usd_per_oz: Qty<UsdPerOz>,
     /// Acidic over alkaline recovery uplift (`0.0809` per Tables 13-13/13-14, `E659`).
-    pub acidic_recovery_uplift: f64,
+    pub acidic_recovery_uplift: Qty<Fraction>,
     /// Mode switch changeover cost `c_switch` (USD per switch `|y_t - y_{t-1}|`).
-    pub mode_switch_cost_usd: f64,
+    pub mode_switch_cost_usd: Qty<Usd>,
     pub periods: Vec<AutoclavePeriodFeed>,
 }
 
@@ -239,15 +244,15 @@ pub struct AutoclavePeriodDecision {
     pub period_id: String,
     pub mode: AutoclaveMode,
     pub switched_from_prior: bool,
-    pub recovery_fraction: f64,
-    pub period_net_margin_usd: f64,
+    pub recovery_fraction: Qty<Fraction>,
+    pub period_net_margin_usd: Qty<Usd>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct AutoclaveCampaignPlanReport {
     pub circuit_id: String,
-    pub total_net_margin_usd: f64,
-    pub total_switch_cost_usd: f64,
+    pub total_net_margin_usd: Qty<Usd>,
+    pub total_switch_cost_usd: Qty<Usd>,
     pub switch_count: usize,
     pub decisions: Vec<AutoclavePeriodDecision>,
     pub digest_hex: String,
@@ -261,8 +266,10 @@ fn mode_feasible(feed: &AutoclavePeriodFeed, mode: AutoclaveMode) -> bool {
         return true;
     }
     match mode {
-        AutoclaveMode::Alkaline => feed.co3_pct > 8.0,
-        AutoclaveMode::Acidic => feed.sulfide_sulfur_pct < 2.8 && feed.co3_pct < 8.0,
+        AutoclaveMode::Alkaline => feed.co3_pct.value() > 8.0,
+        AutoclaveMode::Acidic => {
+            feed.sulfide_sulfur_pct.value() < 2.8 && feed.co3_pct.value() < 8.0
+        }
     }
 }
 
@@ -273,18 +280,20 @@ fn period_margin_usd(
     acidic_uplift: f64,
 ) -> (f64, f64) {
     let rec = match mode {
-        AutoclaveMode::Alkaline => feed.alkaline_recovery_fraction,
-        AutoclaveMode::Acidic => feed.alkaline_recovery_fraction + acidic_uplift,
+        AutoclaveMode::Alkaline => feed.alkaline_recovery_fraction.value(),
+        AutoclaveMode::Acidic => feed.alkaline_recovery_fraction.value() + acidic_uplift,
     };
     let cost_per_t = match mode {
-        AutoclaveMode::Alkaline => feed.alkaline_cost_usd_per_t,
-        AutoclaveMode::Acidic => feed.acidic_cost_usd_per_t,
+        AutoclaveMode::Alkaline => feed.alkaline_cost_usd_per_t.value(),
+        AutoclaveMode::Acidic => feed.acidic_cost_usd_per_t.value(),
     };
     // grade_opt is troy oz per short ton; convert metric tonnes -> short tons? Wait:
     // Use exact `grade_opt * (1 / 0.90718474)` = `grade_opt * GPT_PER_OPT / GRAMS_PER_TROY_OZ` oz/metric-tonne.
-    let oz_per_metric_tonne = feed.grade_opt * (GPT_PER_OPT / crate::cutoff::GRAMS_PER_TROY_OZ);
-    let rev = feed.tonnes * oz_per_metric_tonne * rec * price_usd_per_oz;
-    let cost = feed.tonnes * cost_per_t;
+    let oz_per_metric_tonne =
+        feed.grade_opt.value() * (GPT_PER_OPT / crate::cutoff::GRAMS_PER_TROY_OZ);
+    let tonnes = feed.tonnes.value();
+    let rev = tonnes * oz_per_metric_tonne * rec * price_usd_per_oz;
+    let cost = tonnes * cost_per_t;
     (rec, rev - cost)
 }
 
@@ -297,35 +306,41 @@ pub fn optimize_autoclave_campaign_modes(
             "fmine-plan::refractory: circuit_id and periods must be non-empty",
         ));
     }
-    check_pos(input.metal_price_usd_per_oz, "metal_price_usd_per_oz")?;
-    check_nonneg(input.acidic_recovery_uplift, "acidic_recovery_uplift")?;
-    check_nonneg(input.mode_switch_cost_usd, "mode_switch_cost_usd")?;
+    let metal_price_usd_per_oz = input.metal_price_usd_per_oz.value();
+    let acidic_recovery_uplift = input.acidic_recovery_uplift.value();
+    let mode_switch_cost_usd = input.mode_switch_cost_usd.value();
+    check_pos(metal_price_usd_per_oz, "metal_price_usd_per_oz")?;
+    check_nonneg(acidic_recovery_uplift, "acidic_recovery_uplift")?;
+    check_nonneg(mode_switch_cost_usd, "mode_switch_cost_usd")?;
 
     let modes = [AutoclaveMode::Alkaline, AutoclaveMode::Acidic];
     let n = input.periods.len();
     for p in &input.periods {
-        check_pos(p.tonnes, "period.tonnes")?;
-        check_nonneg(p.grade_opt, "period.grade_opt")?;
-        check_nonneg(p.sulfide_sulfur_pct, "period.sulfide_sulfur_pct")?;
-        check_nonneg(p.co3_pct, "period.co3_pct")?;
-        if !p.alkaline_recovery_fraction.is_finite()
-            || !(0.0..=1.0).contains(&p.alkaline_recovery_fraction)
-        {
+        check_pos(p.tonnes.value(), "period.tonnes")?;
+        check_nonneg(p.grade_opt.value(), "period.grade_opt")?;
+        check_nonneg(p.sulfide_sulfur_pct.value(), "period.sulfide_sulfur_pct")?;
+        check_nonneg(p.co3_pct.value(), "period.co3_pct")?;
+        let alk_rec = p.alkaline_recovery_fraction.value();
+        if !alk_rec.is_finite() || !(0.0..=1.0).contains(&alk_rec) {
             return Err(domain_err(
                 "fmine-plan::refractory: alkaline_recovery_fraction must lie in [0, 1]",
             ));
         }
-        if mode_feasible(p, AutoclaveMode::Acidic)
-            && p.alkaline_recovery_fraction + input.acidic_recovery_uplift > 1.0
-        {
+        if mode_feasible(p, AutoclaveMode::Acidic) && alk_rec + acidic_recovery_uplift > 1.0 {
             return Err(domain_err(format!(
                 "fmine-plan::refractory: period '{}' acidic recovery ({:.4}) exceeds 1.0",
                 p.period_id,
-                p.alkaline_recovery_fraction + input.acidic_recovery_uplift
+                alk_rec + acidic_recovery_uplift
             )));
         }
-        check_nonneg(p.alkaline_cost_usd_per_t, "period.alkaline_cost_usd_per_t")?;
-        check_nonneg(p.acidic_cost_usd_per_t, "period.acidic_cost_usd_per_t")?;
+        check_nonneg(
+            p.alkaline_cost_usd_per_t.value(),
+            "period.alkaline_cost_usd_per_t",
+        )?;
+        check_nonneg(
+            p.acidic_cost_usd_per_t.value(),
+            "period.acidic_cost_usd_per_t",
+        )?;
     }
 
     let init_idx = match input.initial_mode {
@@ -343,17 +358,13 @@ pub fn optimize_autoclave_campaign_modes(
             if !mode_feasible(feed, mode) {
                 continue;
             }
-            let (_, margin) = period_margin_usd(
-                feed,
-                mode,
-                input.metal_price_usd_per_oz,
-                input.acidic_recovery_uplift,
-            );
+            let (_, margin) =
+                period_margin_usd(feed, mode, metal_price_usd_per_oz, acidic_recovery_uplift);
             if t == 0 {
                 let sw = if m_idx == init_idx {
                     0.0
                 } else {
-                    input.mode_switch_cost_usd
+                    mode_switch_cost_usd
                 };
                 dp[0][m_idx] = margin - sw;
                 prev[0][m_idx] = init_idx;
@@ -368,7 +379,7 @@ pub fn optimize_autoclave_campaign_modes(
                     let sw = if p_idx == m_idx {
                         0.0
                     } else {
-                        input.mode_switch_cost_usd
+                        mode_switch_cost_usd
                     };
                     let cand = prev_dp + margin - sw;
                     if cand > best_val {
@@ -414,19 +425,19 @@ pub fn optimize_autoclave_campaign_modes(
         let (rec, margin) = period_margin_usd(
             &input.periods[t],
             mode,
-            input.metal_price_usd_per_oz,
-            input.acidic_recovery_uplift,
+            metal_price_usd_per_oz,
+            acidic_recovery_uplift,
         );
         decisions.push(AutoclavePeriodDecision {
             period_id: input.periods[t].period_id.clone(),
             mode,
             switched_from_prior: switched,
-            recovery_fraction: rec,
-            period_net_margin_usd: margin,
+            recovery_fraction: Qty::new(rec),
+            period_net_margin_usd: Qty::new(margin),
         });
         prior = m_idx;
     }
-    let total_switch_cost_usd = (switch_count as f64) * input.mode_switch_cost_usd;
+    let total_switch_cost_usd = (switch_count as f64) * mode_switch_cost_usd;
 
     let mut enc = Encoder::new_frame(*b"POXC", 1);
     enc.put_str(&input.circuit_id);
@@ -443,8 +454,8 @@ pub fn optimize_autoclave_campaign_modes(
 
     Ok(AutoclaveCampaignPlanReport {
         circuit_id: input.circuit_id.clone(),
-        total_net_margin_usd,
-        total_switch_cost_usd,
+        total_net_margin_usd: Qty::new(total_net_margin_usd),
+        total_switch_cost_usd: Qty::new(total_switch_cost_usd),
         switch_count,
         decisions,
         digest_hex,

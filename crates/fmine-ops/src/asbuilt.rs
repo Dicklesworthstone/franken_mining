@@ -17,6 +17,9 @@ use fmine_core::det::sqrt;
 use fmine_core::hash::blake3_hash;
 use fmine_evidence::{Refusal, RefusalCode};
 use fmine_time::QuadTemporalStamp;
+use fmine_units::{Dry, Length, Mass, Neutral, Qty, Volume};
+
+use crate::{AreaM2, BankDensity, BankVolume, LooseDensity, LooseVolume};
 
 fn domain_err(msg: impl Into<String>) -> Refusal {
     Refusal::new(RefusalCode::OutsidePhysicalDomain109, msg.into())
@@ -47,12 +50,12 @@ pub struct SurfaceDtmEpoch {
     pub stamp: QuadTemporalStamp,
     pub nx: usize,
     pub ny: usize,
-    pub cell_dx_m: f64,
-    pub cell_dy_m: f64,
+    pub cell_dx_m: Qty<Length>,
+    pub cell_dy_m: Qty<Length>,
     /// Row-major cell elevations `z(x, y)` in metres (length `nx * ny`).
-    pub elevations_m: Vec<f64>,
+    pub elevations_m: Vec<Qty<Length>>,
     /// Per-cell 1-sigma vertical registration uncertainty in metres (length `nx * ny`).
-    pub vertical_sigma_m: Vec<f64>,
+    pub vertical_sigma_m: Vec<Qty<Length>>,
 }
 
 /// Request to compute surface-to-surface cut and fill volumes between two aligned DTM epochs.
@@ -62,7 +65,7 @@ pub struct SurfaceVolumeInput {
     pub prior_epoch: SurfaceDtmEpoch,
     pub current_epoch: SurfaceDtmEpoch,
     /// Half-width multiplier `k` for interval enclosure (e.g. `2.0` for ~95% correlated bound).
-    pub enclosure_sigma_multiplier: f64,
+    pub enclosure_sigma_multiplier: Qty<Neutral>,
 }
 
 /// Surface-to-surface cut/fill volume with independent-cell quadrature std AND correlated
@@ -73,19 +76,19 @@ pub struct SurfaceVolumeReport {
     pub prior_epoch_id: String,
     pub current_epoch_id: String,
     pub cell_count: usize,
-    pub total_area_m2: f64,
+    pub total_area_m2: Qty<AreaM2>,
     /// Nominal excavated (cut) volume where `z_prior > z_current` (m^3).
-    pub cut_volume_nominal_m3: f64,
+    pub cut_volume_nominal_m3: Qty<Volume>,
     /// Lower bound of cut-volume interval enclosure under correlated vertical uncertainty (m^3).
-    pub cut_volume_min_m3: f64,
+    pub cut_volume_min_m3: Qty<Volume>,
     /// Upper bound of cut-volume interval enclosure under correlated vertical uncertainty (m^3).
-    pub cut_volume_max_m3: f64,
+    pub cut_volume_max_m3: Qty<Volume>,
     /// Nominal deposited (fill) volume where `z_current > z_prior` (m^3).
-    pub fill_volume_nominal_m3: f64,
+    pub fill_volume_nominal_m3: Qty<Volume>,
     /// Net volume change `cut - fill` (positive = net excavation, m^3).
-    pub net_excavation_m3: f64,
+    pub net_excavation_m3: Qty<Volume>,
     /// Independent-cell quadrature 1-sigma volume uncertainty (m^3).
-    pub independent_volume_sigma_m3: f64,
+    pub independent_volume_sigma_m3: Qty<Volume>,
     pub digest_hex: String,
     pub reserve_disclosure_claim: bool,
     pub execution_authorized: bool,
@@ -103,8 +106,8 @@ fn validate_epoch(ep: &SurfaceDtmEpoch, label: &str) -> Result<(), Refusal> {
             "fmine-ops::asbuilt: {label} grid dimensions must be non-zero"
         )));
     }
-    check_pos(ep.cell_dx_m, &format!("{label}.cell_dx_m"))?;
-    check_pos(ep.cell_dy_m, &format!("{label}.cell_dy_m"))?;
+    check_pos(ep.cell_dx_m.value(), &format!("{label}.cell_dx_m"))?;
+    check_pos(ep.cell_dy_m.value(), &format!("{label}.cell_dy_m"))?;
     let expected = ep
         .nx
         .checked_mul(ep.ny)
@@ -115,14 +118,14 @@ fn validate_epoch(ep: &SurfaceDtmEpoch, label: &str) -> Result<(), Refusal> {
         )));
     }
     for &z in &ep.elevations_m {
-        if !z.is_finite() {
+        if !z.value().is_finite() {
             return Err(domain_err(format!(
                 "fmine-ops::asbuilt: {label} contains non-finite elevation"
             )));
         }
     }
     for &s in &ep.vertical_sigma_m {
-        check_nonneg(s, &format!("{label}.vertical_sigma_m"))?;
+        check_nonneg(s.value(), &format!("{label}.vertical_sigma_m"))?;
     }
     Ok(())
 }
@@ -138,14 +141,14 @@ pub fn evaluate_surface_to_surface_volume(
     }
     validate_epoch(&input.prior_epoch, "prior_epoch")?;
     validate_epoch(&input.current_epoch, "current_epoch")?;
-    check_nonneg(
-        input.enclosure_sigma_multiplier,
-        "enclosure_sigma_multiplier",
-    )?;
+    let k = input.enclosure_sigma_multiplier.value();
+    check_nonneg(k, "enclosure_sigma_multiplier")?;
     if input.prior_epoch.nx != input.current_epoch.nx
         || input.prior_epoch.ny != input.current_epoch.ny
-        || (input.prior_epoch.cell_dx_m - input.current_epoch.cell_dx_m).abs() > 1e-12
-        || (input.prior_epoch.cell_dy_m - input.current_epoch.cell_dy_m).abs() > 1e-12
+        || (input.prior_epoch.cell_dx_m.value() - input.current_epoch.cell_dx_m.value()).abs()
+            > 1e-12
+        || (input.prior_epoch.cell_dy_m.value() - input.current_epoch.cell_dy_m.value()).abs()
+            > 1e-12
     {
         return Err(Refusal::new(
             RefusalCode::SupportMismatch102,
@@ -160,9 +163,8 @@ pub fn evaluate_surface_to_surface_volume(
         ));
     }
 
-    let cell_area = input.prior_epoch.cell_dx_m * input.prior_epoch.cell_dy_m;
+    let cell_area = input.prior_epoch.cell_dx_m.value() * input.prior_epoch.cell_dy_m.value();
     let n = input.prior_epoch.elevations_m.len();
-    let k = input.enclosure_sigma_multiplier;
 
     let mut cut_nom = 0.0_f64;
     let mut cut_min = 0.0_f64;
@@ -171,9 +173,10 @@ pub fn evaluate_surface_to_surface_volume(
     let mut sum_var = 0.0_f64;
 
     for i in 0..n {
-        let dz = input.prior_epoch.elevations_m[i] - input.current_epoch.elevations_m[i];
-        let s0 = input.prior_epoch.vertical_sigma_m[i];
-        let s1 = input.current_epoch.vertical_sigma_m[i];
+        let dz =
+            input.prior_epoch.elevations_m[i].value() - input.current_epoch.elevations_m[i].value();
+        let s0 = input.prior_epoch.vertical_sigma_m[i].value();
+        let s1 = input.current_epoch.vertical_sigma_m[i].value();
         let combined_sigma = sqrt(s0 * s0 + s1 * s1);
         let half_band = k * combined_sigma;
 
@@ -205,13 +208,13 @@ pub fn evaluate_surface_to_surface_volume(
         prior_epoch_id: input.prior_epoch.epoch_id.clone(),
         current_epoch_id: input.current_epoch.epoch_id.clone(),
         cell_count: n,
-        total_area_m2: (n as f64) * cell_area,
-        cut_volume_nominal_m3: cut_nom,
-        cut_volume_min_m3: cut_min,
-        cut_volume_max_m3: cut_max,
-        fill_volume_nominal_m3: fill_nom,
-        net_excavation_m3,
-        independent_volume_sigma_m3,
+        total_area_m2: Qty::new((n as f64) * cell_area),
+        cut_volume_nominal_m3: Qty::new(cut_nom),
+        cut_volume_min_m3: Qty::new(cut_min),
+        cut_volume_max_m3: Qty::new(cut_max),
+        fill_volume_nominal_m3: Qty::new(fill_nom),
+        net_excavation_m3: Qty::new(net_excavation_m3),
+        independent_volume_sigma_m3: Qty::new(independent_volume_sigma_m3),
         digest_hex,
         reserve_disclosure_claim: false,
         execution_authorized: false,
@@ -222,9 +225,9 @@ pub fn evaluate_surface_to_surface_volume(
 /// 3D vertex `(x, y, z)` in local mine metres.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Point3D {
-    pub x_m: f64,
-    pub y_m: f64,
-    pub z_m: f64,
+    pub x_m: Qty<Length>,
+    pub y_m: Qty<Length>,
+    pub z_m: Qty<Length>,
 }
 
 /// Triangle face referencing vertex indices with outward counter-clockwise winding.
@@ -250,9 +253,9 @@ pub struct ClosedMeshVolumeReport {
     pub vertex_count: usize,
     pub face_count: usize,
     pub watertight_manifold: bool,
-    pub signed_volume_m3: f64,
-    pub volume_m3: f64,
-    pub surface_area_m2: f64,
+    pub signed_volume_m3: Qty<Volume>,
+    pub volume_m3: Qty<Volume>,
+    pub surface_area_m2: Qty<AreaM2>,
     pub digest_hex: String,
     pub reserve_disclosure_claim: bool,
     pub execution_authorized: bool,
@@ -273,7 +276,7 @@ pub fn evaluate_closed_mesh_volume(
         ));
     }
     for v in &input.vertices {
-        if !v.x_m.is_finite() || !v.y_m.is_finite() || !v.z_m.is_finite() {
+        if !v.x_m.value().is_finite() || !v.y_m.value().is_finite() || !v.z_m.value().is_finite() {
             return Err(domain_err("fmine-ops::asbuilt: mesh vertex must be finite"));
         }
     }
@@ -305,21 +308,24 @@ pub fn evaluate_closed_mesh_volume(
 
     // Translate origin to vertex 0 for numerical stability on large mine UTM coordinates!
     let o = input.vertices[0];
+    let ox = o.x_m.value();
+    let oy = o.y_m.value();
+    let oz = o.z_m.value();
     let mut signed_six_v = 0.0_f64;
     let mut area = 0.0_f64;
     for f in &input.faces {
         let a = input.vertices[f.i0];
         let b = input.vertices[f.i1];
         let c = input.vertices[f.i2];
-        let ax = a.x_m - o.x_m;
-        let ay = a.y_m - o.y_m;
-        let az = a.z_m - o.z_m;
-        let bx = b.x_m - o.x_m;
-        let by = b.y_m - o.y_m;
-        let bz = b.z_m - o.z_m;
-        let cx = c.x_m - o.x_m;
-        let cy = c.y_m - o.y_m;
-        let cz = c.z_m - o.z_m;
+        let ax = a.x_m.value() - ox;
+        let ay = a.y_m.value() - oy;
+        let az = a.z_m.value() - oz;
+        let bx = b.x_m.value() - ox;
+        let by = b.y_m.value() - oy;
+        let bz = b.z_m.value() - oz;
+        let cx = c.x_m.value() - ox;
+        let cy = c.y_m.value() - oy;
+        let cz = c.z_m.value() - oz;
 
         // Signed 6*V contribution: a . (b x c)
         let cross_bc_x = by * cz - bz * cy;
@@ -361,9 +367,9 @@ pub fn evaluate_closed_mesh_volume(
         vertex_count: input.vertices.len(),
         face_count: input.faces.len(),
         watertight_manifold: true,
-        signed_volume_m3,
-        volume_m3: signed_volume_m3,
-        surface_area_m2: area,
+        signed_volume_m3: Qty::new(signed_volume_m3),
+        volume_m3: Qty::new(signed_volume_m3),
+        surface_area_m2: Qty::new(area),
         digest_hex,
         reserve_disclosure_claim: false,
         execution_authorized: false,
@@ -375,26 +381,26 @@ pub fn evaluate_closed_mesh_volume(
 #[derive(Debug, Clone, PartialEq)]
 pub struct SwellBulkingInput {
     pub domain_id: String,
-    pub loose_volume_lcm: f64,
-    pub loose_volume_sigma_lcm: f64,
+    pub loose_volume_lcm: Qty<LooseVolume>,
+    pub loose_volume_sigma_lcm: Qty<LooseVolume>,
     /// In-situ dry bank density `rho_bank` (t/bcm).
-    pub in_situ_dry_density_t_per_bcm: f64,
-    pub density_sigma_t_per_bcm: f64,
+    pub in_situ_dry_density_t_per_bcm: Qty<BankDensity>,
+    pub density_sigma_t_per_bcm: Qty<BankDensity>,
     /// Swell/bulking factor `SF = LCM / BCM >= 1.0` (e.g. `1.30` for 30% blast swell).
-    pub swell_factor_lcm_per_bcm: f64,
-    pub swell_factor_sigma: f64,
+    pub swell_factor_lcm_per_bcm: Qty<Neutral>,
+    pub swell_factor_sigma: Qty<Neutral>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SwellBulkingReport {
     pub domain_id: String,
-    pub bank_volume_bcm: f64,
-    pub loose_dry_density_t_per_lcm: f64,
-    pub dry_tonnes_nominal: f64,
+    pub bank_volume_bcm: Qty<BankVolume>,
+    pub loose_dry_density_t_per_lcm: Qty<LooseDensity>,
+    pub dry_tonnes_nominal: Qty<Mass, Dry>,
     /// First-order propagated 1-sigma uncertainty across volume, density, AND swell factor.
-    pub dry_tonnes_sigma: f64,
+    pub dry_tonnes_sigma: Qty<Mass, Dry>,
     /// Naive error if swell factor were ignored (`LCM * rho_bank - dry_tonnes_nominal`).
-    pub unswelled_overstatement_tonnes: f64,
+    pub unswelled_overstatement_tonnes: Qty<Mass, Dry>,
     pub reserve_disclosure_claim: bool,
     pub execution_authorized: bool,
     pub regulatory_compliance_claim: bool,
@@ -409,39 +415,44 @@ pub fn evaluate_swell_bulking_tonnes(
             "fmine-ops::asbuilt: domain_id must be non-empty",
         ));
     }
-    check_pos(input.loose_volume_lcm, "loose_volume_lcm")?;
-    check_nonneg(input.loose_volume_sigma_lcm, "loose_volume_sigma_lcm")?;
+    let loose_volume_lcm = input.loose_volume_lcm.value();
+    let loose_volume_sigma_lcm = input.loose_volume_sigma_lcm.value();
+    let in_situ_dry_density_t_per_bcm = input.in_situ_dry_density_t_per_bcm.value();
+    let density_sigma_t_per_bcm = input.density_sigma_t_per_bcm.value();
+    let swell_factor_lcm_per_bcm = input.swell_factor_lcm_per_bcm.value();
+    let swell_factor_sigma = input.swell_factor_sigma.value();
+    check_pos(loose_volume_lcm, "loose_volume_lcm")?;
+    check_nonneg(loose_volume_sigma_lcm, "loose_volume_sigma_lcm")?;
     check_pos(
-        input.in_situ_dry_density_t_per_bcm,
+        in_situ_dry_density_t_per_bcm,
         "in_situ_dry_density_t_per_bcm",
     )?;
-    check_nonneg(input.density_sigma_t_per_bcm, "density_sigma_t_per_bcm")?;
-    if !input.swell_factor_lcm_per_bcm.is_finite() || input.swell_factor_lcm_per_bcm < 1.0 {
+    check_nonneg(density_sigma_t_per_bcm, "density_sigma_t_per_bcm")?;
+    if !swell_factor_lcm_per_bcm.is_finite() || swell_factor_lcm_per_bcm < 1.0 {
         return Err(domain_err(
             "fmine-ops::asbuilt: swell_factor_lcm_per_bcm must be finite and >= 1.0",
         ));
     }
-    check_nonneg(input.swell_factor_sigma, "swell_factor_sigma")?;
+    check_nonneg(swell_factor_sigma, "swell_factor_sigma")?;
 
-    let bank_volume_bcm = input.loose_volume_lcm / input.swell_factor_lcm_per_bcm;
-    let loose_dry_density_t_per_lcm =
-        input.in_situ_dry_density_t_per_bcm / input.swell_factor_lcm_per_bcm;
-    let dry_tonnes_nominal = bank_volume_bcm * input.in_situ_dry_density_t_per_bcm;
+    let bank_volume_bcm = loose_volume_lcm / swell_factor_lcm_per_bcm;
+    let loose_dry_density_t_per_lcm = in_situ_dry_density_t_per_bcm / swell_factor_lcm_per_bcm;
+    let dry_tonnes_nominal = bank_volume_bcm * in_situ_dry_density_t_per_bcm;
 
-    let rel_v = input.loose_volume_sigma_lcm / input.loose_volume_lcm;
-    let rel_d = input.density_sigma_t_per_bcm / input.in_situ_dry_density_t_per_bcm;
-    let rel_s = input.swell_factor_sigma / input.swell_factor_lcm_per_bcm;
+    let rel_v = loose_volume_sigma_lcm / loose_volume_lcm;
+    let rel_d = density_sigma_t_per_bcm / in_situ_dry_density_t_per_bcm;
+    let rel_s = swell_factor_sigma / swell_factor_lcm_per_bcm;
     let dry_tonnes_sigma = dry_tonnes_nominal * sqrt(rel_v * rel_v + rel_d * rel_d + rel_s * rel_s);
     let unswelled_overstatement_tonnes =
-        input.loose_volume_lcm * input.in_situ_dry_density_t_per_bcm - dry_tonnes_nominal;
+        loose_volume_lcm * in_situ_dry_density_t_per_bcm - dry_tonnes_nominal;
 
     Ok(SwellBulkingReport {
         domain_id: input.domain_id.clone(),
-        bank_volume_bcm,
-        loose_dry_density_t_per_lcm,
-        dry_tonnes_nominal,
-        dry_tonnes_sigma,
-        unswelled_overstatement_tonnes,
+        bank_volume_bcm: Qty::new(bank_volume_bcm),
+        loose_dry_density_t_per_lcm: Qty::new(loose_dry_density_t_per_lcm),
+        dry_tonnes_nominal: Qty::new(dry_tonnes_nominal),
+        dry_tonnes_sigma: Qty::new(dry_tonnes_sigma),
+        unswelled_overstatement_tonnes: Qty::new(unswelled_overstatement_tonnes),
         reserve_disclosure_claim: false,
         execution_authorized: false,
         regulatory_compliance_claim: false,

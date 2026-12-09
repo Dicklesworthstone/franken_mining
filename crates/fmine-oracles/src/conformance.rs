@@ -127,11 +127,11 @@ pub fn run_non_claim_conformance_suite() -> Result<ConformanceSuiteReport, Refus
     let fly = evaluate_flyrock_exclusion(&FlyrockExclusionInput {
         blast_id: "CONF-B1".to_string(),
         policy_pack_id: "POL-1".to_string(),
-        site_throw_constant: 20.0,
-        hole_diameter_mm: 200.0,
-        minimum_burden_or_stemming_m: 3.5,
-        personnel_factor_of_margin: 2.0,
-        equipment_factor_of_margin: 1.3,
+        site_throw_constant: Qty::new(20.0),
+        hole_diameter_mm: Qty::new(200.0),
+        minimum_burden_or_stemming_m: Qty::new(3.5),
+        personnel_factor_of_margin: Qty::new(2.0),
+        equipment_factor_of_margin: Qty::new(1.3),
     })?;
     rows.push(ConformanceCheckRow {
         check_id: "CONF-BLAST-FLYROCK-NO-CLEAR".to_string(),
@@ -145,24 +145,24 @@ pub fn run_non_claim_conformance_suite() -> Result<ConformanceSuiteReport, Refus
         adjacent_primary_stope_id: "CONF-PRI".to_string(),
         fill_curve: FillStrengthCurve {
             mix_id: "LOULO-E233".to_string(),
-            binder_percent: 3.5,
+            binder_percent: Qty::new(3.5),
             checkpoints: vec![
                 FillAgeStrengthPoint {
-                    age_days: 56.0,
-                    ucs_mpa: 2.65,
+                    age_days: Qty::new(56.0),
+                    ucs_mpa: Qty::new(2.65),
                 },
                 FillAgeStrengthPoint {
-                    age_days: 112.0,
-                    ucs_mpa: 1.10,
+                    age_days: Qty::new(112.0),
+                    ucs_mpa: Qty::new(1.10),
                 },
             ],
         },
         qa_state: BackfillQaState::Validated,
-        blast_age_days: 112.0,
-        exposed_wall_height_m: 30.0,
-        exposed_span_m: 15.0,
+        blast_age_days: Qty::new(112.0),
+        exposed_wall_height_m: Qty::new(30.0),
+        exposed_span_m: Qty::new(15.0),
         exposed_face_count: 1,
-        ucs_design_mpa: 1.50,
+        ucs_design_mpa: Qty::new(1.50),
     });
     rows.push(ConformanceCheckRow {
         check_id: "CONF-OPS-GHEAD7-REF504".to_string(),
@@ -175,13 +175,13 @@ pub fn run_non_claim_conformance_suite() -> Result<ConformanceSuiteReport, Refus
     // 6. Pushback (`fmine-plan`): G-UNIT-4 percent sulfur refused with FMINE-REF-105.
     let plan_err = evaluate_pueblo_viejo_float_pox_cost(&PuebloViejoCostInput {
         parcel_id: "CONF-PV".to_string(),
-        total_sulfur_value: 9.04,
+        total_sulfur_value: Qty::new(9.04),
         sulfur_basis: SulfurBasis::WeightPercent,
-        power_price_usd_per_kwh: 0.07912,
-        ore_mining_cost_usd_per_t: 3.20,
-        waste_mining_cost_usd_per_t: 3.68,
-        ore_tsf_sustaining_usd_per_t: 5.96,
-        waste_tsf_sustaining_usd_per_t: 2.25,
+        power_price_usd_per_kwh: Qty::new(0.07912),
+        ore_mining_cost_usd_per_t: Qty::new(3.20),
+        waste_mining_cost_usd_per_t: Qty::new(3.68),
+        ore_tsf_sustaining_usd_per_t: Qty::new(5.96),
+        waste_tsf_sustaining_usd_per_t: Qty::new(2.25),
     });
     rows.push(ConformanceCheckRow {
         check_id: "CONF-PLAN-GUNIT4-REF105".to_string(),

@@ -5,6 +5,12 @@
 use fmine_core::codec::Encoder;
 use fmine_core::hash::blake3_hash;
 use fmine_evidence::{Refusal, RefusalCode};
+use fmine_units::{Dry, Mass, Neutral, Qty};
+
+use crate::{
+    AirflowM3PerSec, AirflowPerKw, Fraction, Hours, Kilowatts, MegatonnesPerYear, RatePerHour,
+    Seconds,
+};
 
 fn domain_err(msg: impl Into<String>) -> Refusal {
     Refusal::new(RefusalCode::OutsidePhysicalDomain109, msg.into())
@@ -34,16 +40,16 @@ fn check_unit_interval(v: f64, field: &str) -> Result<(), Refusal> {
 pub struct ShaftHoistCapacityInput {
     pub site_id: String,
     pub shaft_id: String,
-    pub skip_payload_tonnes: f64,
-    pub skip_cycle_time_seconds: f64,
-    pub availability_fraction: f64,
-    pub utilisation_fraction: f64,
-    pub fill_factor: f64,
-    pub calendar_hours_per_year: f64,
+    pub skip_payload_tonnes: Qty<Mass, Dry>,
+    pub skip_cycle_time_seconds: Qty<Seconds>,
+    pub availability_fraction: Qty<Fraction>,
+    pub utilisation_fraction: Qty<Fraction>,
+    pub fill_factor: Qty<Fraction>,
+    pub calendar_hours_per_year: Qty<Hours>,
     /// Optional stated annual capacity (Mtpa) to back-calculate any unstated effective factor (`E231`).
-    pub stated_annual_capacity_mtpa: Option<f64>,
+    pub stated_annual_capacity_mtpa: Option<Qty<MegatonnesPerYear>>,
     /// Scheduled underground ore demand (Mtpa) checked for hoist upgrade dependency (`E232`).
-    pub scheduled_annual_demand_mtpa: f64,
+    pub scheduled_annual_demand_mtpa: Qty<MegatonnesPerYear>,
     /// Optional registered hoist upgrade project ID when demand exceeds current capacity.
     pub registered_upgrade_project_id: Option<String>,
 }
@@ -53,11 +59,11 @@ pub struct ShaftHoistCapacityInput {
 pub struct ShaftHoistCapacityReport {
     pub site_id: String,
     pub shaft_id: String,
-    pub skips_per_hour_nameplate: f64,
-    pub nameplate_annual_mtpa: f64,
-    pub effective_annual_mtpa: f64,
+    pub skips_per_hour_nameplate: Qty<RatePerHour>,
+    pub nameplate_annual_mtpa: Qty<MegatonnesPerYear>,
+    pub effective_annual_mtpa: Qty<MegatonnesPerYear>,
     /// `stated_annual_capacity_mtpa / effective_annual_mtpa` (Kibali: `3.2 / 3.968 ≈ 0.806`, `E231`).
-    pub implied_additional_factor: Option<f64>,
+    pub implied_additional_factor: Option<Qty<Neutral>>,
     pub requires_hoist_upgrade_dependency: bool,
     pub upgrade_dependency_registered: bool,
     pub execution_authorized: bool,
@@ -71,36 +77,38 @@ pub fn evaluate_shaft_hoist_capacity(
     if input.site_id.trim().is_empty() || input.shaft_id.trim().is_empty() {
         return Err(domain_err("hoist: site_id and shaft_id must be non-empty"));
     }
-    check_pos_finite(input.skip_payload_tonnes, "skip_payload_tonnes")?;
-    check_pos_finite(input.skip_cycle_time_seconds, "skip_cycle_time_seconds")?;
-    check_unit_interval(input.availability_fraction, "availability_fraction")?;
-    check_unit_interval(input.utilisation_fraction, "utilisation_fraction")?;
-    check_unit_interval(input.fill_factor, "fill_factor")?;
-    check_pos_finite(input.calendar_hours_per_year, "calendar_hours_per_year")?;
-    if !input.scheduled_annual_demand_mtpa.is_finite() || input.scheduled_annual_demand_mtpa < 0.0 {
+    let skip_payload_tonnes = input.skip_payload_tonnes.value();
+    let skip_cycle_time_seconds = input.skip_cycle_time_seconds.value();
+    let availability_fraction = input.availability_fraction.value();
+    let utilisation_fraction = input.utilisation_fraction.value();
+    let fill_factor = input.fill_factor.value();
+    let calendar_hours_per_year = input.calendar_hours_per_year.value();
+    let scheduled_annual_demand_mtpa = input.scheduled_annual_demand_mtpa.value();
+    let stated_annual_capacity_mtpa = input.stated_annual_capacity_mtpa.map(Qty::value);
+    check_pos_finite(skip_payload_tonnes, "skip_payload_tonnes")?;
+    check_pos_finite(skip_cycle_time_seconds, "skip_cycle_time_seconds")?;
+    check_unit_interval(availability_fraction, "availability_fraction")?;
+    check_unit_interval(utilisation_fraction, "utilisation_fraction")?;
+    check_unit_interval(fill_factor, "fill_factor")?;
+    check_pos_finite(calendar_hours_per_year, "calendar_hours_per_year")?;
+    if !scheduled_annual_demand_mtpa.is_finite() || scheduled_annual_demand_mtpa < 0.0 {
         return Err(domain_err(
             "hoist: scheduled_annual_demand_mtpa must be >= 0",
         ));
     }
-    if let Some(st) = input.stated_annual_capacity_mtpa {
+    if let Some(st) = stated_annual_capacity_mtpa {
         check_pos_finite(st, "stated_annual_capacity_mtpa")?;
     }
 
-    let skips_per_hour_nameplate = 3_600.0 / input.skip_cycle_time_seconds;
+    let skips_per_hour_nameplate = 3_600.0 / skip_cycle_time_seconds;
     let nameplate_annual_mtpa =
-        (skips_per_hour_nameplate * input.skip_payload_tonnes * input.calendar_hours_per_year)
-            / 1_000_000.0;
-    let effective_annual_mtpa = nameplate_annual_mtpa
-        * input.availability_fraction
-        * input.utilisation_fraction
-        * input.fill_factor;
-    let implied_additional_factor = input
-        .stated_annual_capacity_mtpa
-        .map(|s| s / effective_annual_mtpa);
-    let governing_capacity = input
-        .stated_annual_capacity_mtpa
-        .unwrap_or(effective_annual_mtpa);
-    let requires_hoist_upgrade_dependency = input.scheduled_annual_demand_mtpa > governing_capacity;
+        (skips_per_hour_nameplate * skip_payload_tonnes * calendar_hours_per_year) / 1_000_000.0;
+    let effective_annual_mtpa =
+        nameplate_annual_mtpa * availability_fraction * utilisation_fraction * fill_factor;
+    let implied_additional_factor =
+        stated_annual_capacity_mtpa.map(|s| Qty::new(s / effective_annual_mtpa));
+    let governing_capacity = stated_annual_capacity_mtpa.unwrap_or(effective_annual_mtpa);
+    let requires_hoist_upgrade_dependency = scheduled_annual_demand_mtpa > governing_capacity;
     let upgrade_dependency_registered = input
         .registered_upgrade_project_id
         .as_deref()
@@ -116,9 +124,9 @@ pub fn evaluate_shaft_hoist_capacity(
     Ok(ShaftHoistCapacityReport {
         site_id: input.site_id.clone(),
         shaft_id: input.shaft_id.clone(),
-        skips_per_hour_nameplate,
-        nameplate_annual_mtpa,
-        effective_annual_mtpa,
+        skips_per_hour_nameplate: Qty::new(skips_per_hour_nameplate),
+        nameplate_annual_mtpa: Qty::new(nameplate_annual_mtpa),
+        effective_annual_mtpa: Qty::new(effective_annual_mtpa),
         implied_additional_factor,
         requires_hoist_upgrade_dependency,
         upgrade_dependency_registered,
@@ -136,9 +144,9 @@ pub struct VentilationRequirementInput {
     pub adopted_standard: String,
     /// Declared unit basis (must be `"m3_per_s_per_kw"`; empty refuses with `FMINE-REF-107`, `E238`).
     pub diesel_dilution_unit_basis: String,
-    pub diesel_dilution_rate: f64,
-    pub active_diesel_fleet_kw: f64,
-    pub installed_primary_airflow_m3_per_s: f64,
+    pub diesel_dilution_rate: Qty<AirflowPerKw>,
+    pub active_diesel_fleet_kw: Qty<Kilowatts>,
+    pub installed_primary_airflow_m3_per_s: Qty<AirflowM3PerSec>,
 }
 
 /// Underground ventilation capacity evidence (`INV-002`: evidence only, never compliance claim).
@@ -147,8 +155,8 @@ pub struct VentilationEvidenceReport {
     pub site_id: String,
     pub jurisdiction: String,
     pub adopted_standard: String,
-    pub required_diesel_airflow_m3_per_s: f64,
-    pub airflow_margin_m3_per_s: f64,
+    pub required_diesel_airflow_m3_per_s: Qty<AirflowM3PerSec>,
+    pub airflow_margin_m3_per_s: Qty<AirflowM3PerSec>,
     pub meets_adopted_standard_airflow: bool,
     pub regulatory_compliance_claim: bool,
     pub execution_authorized: bool,
@@ -178,24 +186,24 @@ pub fn evaluate_ventilation_evidence(
             ),
         ));
     }
-    check_pos_finite(input.diesel_dilution_rate, "diesel_dilution_rate")?;
-    if !input.active_diesel_fleet_kw.is_finite() || input.active_diesel_fleet_kw < 0.0 {
+    let diesel_dilution_rate = input.diesel_dilution_rate.value();
+    let active_diesel_fleet_kw = input.active_diesel_fleet_kw.value();
+    let installed_primary_airflow_m3_per_s = input.installed_primary_airflow_m3_per_s.value();
+    check_pos_finite(diesel_dilution_rate, "diesel_dilution_rate")?;
+    if !active_diesel_fleet_kw.is_finite() || active_diesel_fleet_kw < 0.0 {
         return Err(domain_err(
             "ventilation: active_diesel_fleet_kw must be >= 0",
         ));
     }
-    if !input.installed_primary_airflow_m3_per_s.is_finite()
-        || input.installed_primary_airflow_m3_per_s < 0.0
-    {
+    if !installed_primary_airflow_m3_per_s.is_finite() || installed_primary_airflow_m3_per_s < 0.0 {
         return Err(domain_err(
             "ventilation: installed_primary_airflow_m3_per_s must be >= 0",
         ));
     }
 
-    let required_diesel_airflow_m3_per_s =
-        input.diesel_dilution_rate * input.active_diesel_fleet_kw;
+    let required_diesel_airflow_m3_per_s = diesel_dilution_rate * active_diesel_fleet_kw;
     let airflow_margin_m3_per_s =
-        input.installed_primary_airflow_m3_per_s - required_diesel_airflow_m3_per_s;
+        installed_primary_airflow_m3_per_s - required_diesel_airflow_m3_per_s;
 
     let mut enc = Encoder::new_frame(*b"VENT", 1);
     enc.put_str(&input.site_id);
@@ -208,8 +216,8 @@ pub fn evaluate_ventilation_evidence(
         site_id: input.site_id.clone(),
         jurisdiction: input.jurisdiction.clone(),
         adopted_standard: input.adopted_standard.clone(),
-        required_diesel_airflow_m3_per_s,
-        airflow_margin_m3_per_s,
+        required_diesel_airflow_m3_per_s: Qty::new(required_diesel_airflow_m3_per_s),
+        airflow_margin_m3_per_s: Qty::new(airflow_margin_m3_per_s),
         meets_adopted_standard_airflow: airflow_margin_m3_per_s >= 0.0,
         regulatory_compliance_claim: false,
         execution_authorized: false,

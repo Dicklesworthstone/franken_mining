@@ -15,6 +15,11 @@ use fmine_core::det::{exp, ln, sin_cos, sqrt};
 use fmine_core::hash::blake3_hash;
 use fmine_core::rand::{PhiloxStream, RngKey};
 use fmine_evidence::{Refusal, RefusalCode};
+use fmine_units::{Dry, Length, Mass, Neutral, Qty};
+
+use crate::{
+    Fraction, MegatonnesPerYear, MetresPerSec, MetresPerSec2, Minutes, RatePerMin, Seconds,
+};
 
 fn domain_err(msg: impl Into<String>) -> Refusal {
     Refusal::new(RefusalCode::OutsidePhysicalDomain109, msg.into())
@@ -50,22 +55,22 @@ fn check_prob(v: f64, field: &str) -> Result<(), Refusal> {
 /// Kinematic inputs for FrontRunner longitudinal safety-bubble and intersection-token service time.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AhsSafetyBubbleInput {
-    pub cruise_speed_m_per_s: f64,
-    pub braking_decel_m_per_s2: f64,
-    pub comms_latency_s: f64,
-    pub intersection_clearance_s: f64,
-    pub static_buffer_m: f64,
+    pub cruise_speed_m_per_s: Qty<MetresPerSec>,
+    pub braking_decel_m_per_s2: Qty<MetresPerSec2>,
+    pub comms_latency_s: Qty<Seconds>,
+    pub intersection_clearance_s: Qty<Seconds>,
+    pub static_buffer_m: Qty<Length>,
 }
 
 /// Computed longitudinal safety-bubble envelope and exact token service time
 /// `s = tau_clear + v0 / (2 * a_brake) + tau_comms` (plan §16.11 `GB-40`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct AhsSafetyBubbleReport {
-    pub stopping_distance_m: f64,
-    pub comms_travel_m: f64,
-    pub min_safety_bubble_m: f64,
-    pub braking_time_s: f64,
-    pub token_service_min: f64,
+    pub stopping_distance_m: Qty<Length>,
+    pub comms_travel_m: Qty<Length>,
+    pub min_safety_bubble_m: Qty<Length>,
+    pub braking_time_s: Qty<Seconds>,
+    pub token_service_min: Qty<Minutes>,
     pub execution_authorized: bool,
     pub regulatory_compliance_claim: bool,
 }
@@ -74,14 +79,17 @@ pub struct AhsSafetyBubbleReport {
 pub fn evaluate_safety_bubble(
     input: &AhsSafetyBubbleInput,
 ) -> Result<AhsSafetyBubbleReport, Refusal> {
-    check_nonneg_finite(input.cruise_speed_m_per_s, "cruise_speed_m_per_s")?;
-    check_pos_finite(input.braking_decel_m_per_s2, "braking_decel_m_per_s2")?;
-    check_nonneg_finite(input.comms_latency_s, "comms_latency_s")?;
-    check_nonneg_finite(input.intersection_clearance_s, "intersection_clearance_s")?;
-    check_nonneg_finite(input.static_buffer_m, "static_buffer_m")?;
+    let v0 = input.cruise_speed_m_per_s.value();
+    let a = input.braking_decel_m_per_s2.value();
+    let comms_latency_s = input.comms_latency_s.value();
+    let intersection_clearance_s = input.intersection_clearance_s.value();
+    let static_buffer_m = input.static_buffer_m.value();
+    check_nonneg_finite(v0, "cruise_speed_m_per_s")?;
+    check_pos_finite(a, "braking_decel_m_per_s2")?;
+    check_nonneg_finite(comms_latency_s, "comms_latency_s")?;
+    check_nonneg_finite(intersection_clearance_s, "intersection_clearance_s")?;
+    check_nonneg_finite(static_buffer_m, "static_buffer_m")?;
 
-    let v0 = input.cruise_speed_m_per_s;
-    let a = input.braking_decel_m_per_s2;
     // DESIGN (bd-38jh): divide before multiplying to avoid squaring the speed, and
     // halve the ratio when doubling the deceleration would overflow.
     let braking_time_s = if a > f64::MAX / 2.0 {
@@ -90,29 +98,29 @@ pub fn evaluate_safety_bubble(
         v0 / (2.0 * a)
     };
     let stopping_distance_m = v0 * braking_time_s;
-    let comms_travel_m = v0 * input.comms_latency_s;
-    let min_safety_bubble_m = stopping_distance_m + comms_travel_m + input.static_buffer_m;
+    let comms_travel_m = v0 * comms_latency_s;
+    let min_safety_bubble_m = stopping_distance_m + comms_travel_m + static_buffer_m;
     if !min_safety_bubble_m.is_finite()
         || (v0 > 0.0
             && (braking_time_s == 0.0
                 || stopping_distance_m == 0.0
-                || (input.comms_latency_s > 0.0 && comms_travel_m == 0.0)))
+                || (comms_latency_s > 0.0 && comms_travel_m == 0.0)))
     {
         return Err(Refusal::new(
             RefusalCode::NumericalCertificateFailed207,
             "fmine-ops::ahs: safety-bubble spacing is outside the representable range",
         ));
     }
-    let token_service_s = input.intersection_clearance_s + braking_time_s + input.comms_latency_s;
+    let token_service_s = intersection_clearance_s + braking_time_s + comms_latency_s;
     let token_service_min = token_service_s / 60.0;
     check_pos_finite(token_service_min, "token_service_min")?;
 
     Ok(AhsSafetyBubbleReport {
-        stopping_distance_m,
-        comms_travel_m,
-        min_safety_bubble_m,
-        braking_time_s,
-        token_service_min,
+        stopping_distance_m: Qty::new(stopping_distance_m),
+        comms_travel_m: Qty::new(comms_travel_m),
+        min_safety_bubble_m: Qty::new(min_safety_bubble_m),
+        braking_time_s: Qty::new(braking_time_s),
+        token_service_min: Qty::new(token_service_min),
         execution_authorized: false,
         regulatory_compliance_claim: false,
     })
@@ -123,19 +131,19 @@ pub fn evaluate_safety_bubble(
 pub struct AhsTokenHaulConfig {
     pub site_id: String,
     pub fleet_trucks: usize,
-    pub base_cycle_min: f64,
+    pub base_cycle_min: Qty<Minutes>,
     pub token_points_per_cycle: usize,
     pub lanes_per_point: usize,
-    pub token_service_min: f64,
-    pub service_cv2: f64,
-    pub lv_rate_per_min: f64,
-    pub lv_overlap_prob: f64,
-    pub lv_stop_min: f64,
-    pub baseline_annual_mt: f64,
-    pub payload_tonnes: f64,
-    pub leg_transit_cv: f64,
-    pub shift_duration_min: f64,
-    pub warmup_min: f64,
+    pub token_service_min: Qty<Minutes>,
+    pub service_cv2: Qty<Neutral>,
+    pub lv_rate_per_min: Qty<RatePerMin>,
+    pub lv_overlap_prob: Qty<Fraction>,
+    pub lv_stop_min: Qty<Minutes>,
+    pub baseline_annual_mt: Qty<MegatonnesPerYear>,
+    pub payload_tonnes: Qty<Mass, Dry>,
+    pub leg_transit_cv: Qty<Neutral>,
+    pub shift_duration_min: Qty<Minutes>,
+    pub warmup_min: Qty<Minutes>,
     pub num_shifts: usize,
     pub seed_root: u64,
 }
@@ -147,19 +155,19 @@ impl AhsTokenHaulConfig {
         Self {
             site_id: "CARLIN-AHS-SINGLE-LANE".to_string(),
             fleet_trucks: 40,
-            base_cycle_min: 24.0,
+            base_cycle_min: Qty::new(24.0),
             token_points_per_cycle: 2,
             lanes_per_point: 1,
-            token_service_min: 11.0 / 30.0,
-            service_cv2: 0.25,
-            lv_rate_per_min: 0.05,
-            lv_overlap_prob: 0.25,
-            lv_stop_min: 3.5,
-            baseline_annual_mt: 55.0,
-            payload_tonnes: 290.0,
-            leg_transit_cv: 0.15,
-            shift_duration_min: 720.0,
-            warmup_min: 120.0,
+            token_service_min: Qty::new(11.0 / 30.0),
+            service_cv2: Qty::new(0.25),
+            lv_rate_per_min: Qty::new(0.05),
+            lv_overlap_prob: Qty::new(0.25),
+            lv_stop_min: Qty::new(3.5),
+            baseline_annual_mt: Qty::new(55.0),
+            payload_tonnes: Qty::new(290.0),
+            leg_transit_cv: Qty::new(0.15),
+            shift_duration_min: Qty::new(720.0),
+            warmup_min: Qty::new(120.0),
             num_shifts: 80,
             seed_root,
         }
@@ -171,7 +179,7 @@ impl AhsTokenHaulConfig {
         let mut cfg = Self::carlin_single_lane(seed_root);
         cfg.site_id = "CARLIN-AHS-WIDENED-C2".to_string();
         cfg.lanes_per_point = 2;
-        cfg.lv_rate_per_min = 0.01;
+        cfg.lv_rate_per_min = Qty::new(0.01);
         cfg
     }
 
@@ -181,19 +189,19 @@ impl AhsTokenHaulConfig {
         Self {
             site_id: "CORTEZ-AHS-RAMP-SINGLE".to_string(),
             fleet_trucks: 28,
-            base_cycle_min: 26.0,
+            base_cycle_min: Qty::new(26.0),
             token_points_per_cycle: 3,
             lanes_per_point: 1,
-            token_service_min: 0.50,
-            service_cv2: 0.30,
-            lv_rate_per_min: 0.04,
-            lv_overlap_prob: 0.25,
-            lv_stop_min: 3.0,
-            baseline_annual_mt: 36.0,
-            payload_tonnes: 290.0,
-            leg_transit_cv: 0.15,
-            shift_duration_min: 720.0,
-            warmup_min: 120.0,
+            token_service_min: Qty::new(0.50),
+            service_cv2: Qty::new(0.30),
+            lv_rate_per_min: Qty::new(0.04),
+            lv_overlap_prob: Qty::new(0.25),
+            lv_stop_min: Qty::new(3.0),
+            baseline_annual_mt: Qty::new(36.0),
+            payload_tonnes: Qty::new(290.0),
+            leg_transit_cv: Qty::new(0.15),
+            shift_duration_min: Qty::new(720.0),
+            warmup_min: Qty::new(120.0),
             num_shifts: 80,
             seed_root,
         }
@@ -205,7 +213,7 @@ impl AhsTokenHaulConfig {
         let mut cfg = Self::cortez_ramp_single_lane(seed_root);
         cfg.site_id = "CORTEZ-AHS-RAMP-WIDENED".to_string();
         cfg.lanes_per_point = 2;
-        cfg.lv_rate_per_min = 0.008;
+        cfg.lv_rate_per_min = Qty::new(0.008);
         cfg
     }
 }
@@ -213,15 +221,15 @@ impl AhsTokenHaulConfig {
 /// Analytic Pollaczek–Khinchine (`c = 1`) / Lee–Longton M/G/c (`c >= 2`) bound.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AhsAnalyticBound {
-    pub arrival_rate_per_min: f64,
-    pub per_lane_utilization: f64,
-    pub wait_per_pass_min: f64,
-    pub wait_per_cycle_min: f64,
-    pub lv_delay_per_cycle_min: f64,
-    pub effective_cycle_min: f64,
-    pub capacity_change_fraction: f64,
-    pub annual_loss_mt: f64,
-    pub smooth_staffed_cycle_min: f64,
+    pub arrival_rate_per_min: Qty<RatePerMin>,
+    pub per_lane_utilization: Qty<Fraction>,
+    pub wait_per_pass_min: Qty<Minutes>,
+    pub wait_per_cycle_min: Qty<Minutes>,
+    pub lv_delay_per_cycle_min: Qty<Minutes>,
+    pub effective_cycle_min: Qty<Minutes>,
+    pub capacity_change_fraction: Qty<Fraction>,
+    pub annual_loss_mt: Qty<MegatonnesPerYear>,
+    pub smooth_staffed_cycle_min: Qty<Minutes>,
     pub execution_authorized: bool,
     pub regulatory_compliance_claim: bool,
 }
@@ -233,16 +241,16 @@ pub struct AhsDesReport {
     pub analytic: AhsAnalyticBound,
     pub num_shifts: usize,
     pub scored_cycles: u64,
-    pub smooth_shift_tonnes: f64,
-    pub ahs_shift_tonnes_p10: f64,
-    pub ahs_shift_tonnes_p50: f64,
-    pub ahs_shift_tonnes_p90: f64,
-    pub ahs_mean_shift_tonnes: f64,
-    pub ahs_mean_cycle_min: f64,
-    pub ahs_mean_token_wait_per_cycle_min: f64,
-    pub ahs_mean_lv_delay_per_cycle_min: f64,
-    pub des_capacity_change_fraction: f64,
-    pub smooth_overprediction_fraction: f64,
+    pub smooth_shift_tonnes: Qty<Mass, Dry>,
+    pub ahs_shift_tonnes_p10: Qty<Mass, Dry>,
+    pub ahs_shift_tonnes_p50: Qty<Mass, Dry>,
+    pub ahs_shift_tonnes_p90: Qty<Mass, Dry>,
+    pub ahs_mean_shift_tonnes: Qty<Mass, Dry>,
+    pub ahs_mean_cycle_min: Qty<Minutes>,
+    pub ahs_mean_token_wait_per_cycle_min: Qty<Minutes>,
+    pub ahs_mean_lv_delay_per_cycle_min: Qty<Minutes>,
+    pub des_capacity_change_fraction: Qty<Fraction>,
+    pub smooth_overprediction_fraction: Qty<Fraction>,
     pub digest_hex: String,
     pub execution_authorized: bool,
     pub regulatory_compliance_claim: bool,
@@ -272,19 +280,19 @@ fn validate_config(cfg: &AhsTokenHaulConfig) -> Result<(), Refusal> {
             "fmine-ops::ahs: num_shifts must lie in 1..=2000",
         ));
     }
-    check_pos_finite(cfg.base_cycle_min, "base_cycle_min")?;
-    check_pos_finite(cfg.token_service_min, "token_service_min")?;
-    check_nonneg_finite(cfg.service_cv2, "service_cv2")?;
-    check_nonneg_finite(cfg.lv_rate_per_min, "lv_rate_per_min")?;
-    check_prob(cfg.lv_overlap_prob, "lv_overlap_prob")?;
-    check_nonneg_finite(cfg.lv_stop_min, "lv_stop_min")?;
-    check_pos_finite(cfg.baseline_annual_mt, "baseline_annual_mt")?;
-    check_pos_finite(cfg.payload_tonnes, "payload_tonnes")?;
-    check_nonneg_finite(cfg.leg_transit_cv, "leg_transit_cv")?;
-    check_pos_finite(cfg.shift_duration_min, "shift_duration_min")?;
-    check_nonneg_finite(cfg.warmup_min, "warmup_min")?;
-    let total_token_service = (cfg.token_points_per_cycle as f64) * cfg.token_service_min;
-    if total_token_service >= cfg.base_cycle_min {
+    check_pos_finite(cfg.base_cycle_min.value(), "base_cycle_min")?;
+    check_pos_finite(cfg.token_service_min.value(), "token_service_min")?;
+    check_nonneg_finite(cfg.service_cv2.value(), "service_cv2")?;
+    check_nonneg_finite(cfg.lv_rate_per_min.value(), "lv_rate_per_min")?;
+    check_prob(cfg.lv_overlap_prob.value(), "lv_overlap_prob")?;
+    check_nonneg_finite(cfg.lv_stop_min.value(), "lv_stop_min")?;
+    check_pos_finite(cfg.baseline_annual_mt.value(), "baseline_annual_mt")?;
+    check_pos_finite(cfg.payload_tonnes.value(), "payload_tonnes")?;
+    check_nonneg_finite(cfg.leg_transit_cv.value(), "leg_transit_cv")?;
+    check_pos_finite(cfg.shift_duration_min.value(), "shift_duration_min")?;
+    check_nonneg_finite(cfg.warmup_min.value(), "warmup_min")?;
+    let total_token_service = (cfg.token_points_per_cycle as f64) * cfg.token_service_min.value();
+    if total_token_service >= cfg.base_cycle_min.value() {
         return Err(domain_err(
             "fmine-ops::ahs: m * token_service_min must be strictly less than base_cycle_min",
         ));
@@ -295,9 +303,17 @@ fn validate_config(cfg: &AhsTokenHaulConfig) -> Result<(), Refusal> {
 /// Evaluate the Pollaczek–Khinchine (`c = 1`) / Lee–Longton M/G/c (`c >= 2`) bound.
 pub fn evaluate_ahs_analytic(cfg: &AhsTokenHaulConfig) -> Result<AhsAnalyticBound, Refusal> {
     validate_config(cfg)?;
-    let lambda = (cfg.fleet_trucks as f64) / cfg.base_cycle_min;
+    let base_cycle_min = cfg.base_cycle_min.value();
+    let token_service_min = cfg.token_service_min.value();
+    let service_cv2 = cfg.service_cv2.value();
+    let lv_rate_per_min = cfg.lv_rate_per_min.value();
+    let lv_overlap_prob = cfg.lv_overlap_prob.value();
+    let lv_stop_min = cfg.lv_stop_min.value();
+    let baseline_annual_mt = cfg.baseline_annual_mt.value();
+
+    let lambda = (cfg.fleet_trucks as f64) / base_cycle_min;
     let c = cfg.lanes_per_point;
-    let offered = lambda * cfg.token_service_min;
+    let offered = lambda * token_service_min;
     let rho = offered / (c as f64);
     if rho >= 1.0 {
         return Err(domain_err(format!(
@@ -305,7 +321,7 @@ pub fn evaluate_ahs_analytic(cfg: &AhsTokenHaulConfig) -> Result<AhsAnalyticBoun
         )));
     }
     let wait_per_pass_min = if c == 1 {
-        rho * cfg.token_service_min * (1.0 + cfg.service_cv2) / (2.0 * (1.0 - rho))
+        rho * token_service_min * (1.0 + service_cv2) / (2.0 * (1.0 - rho))
     } else {
         let mut sum = 0.0_f64;
         let mut term = 1.0_f64;
@@ -317,25 +333,24 @@ pub fn evaluate_ahs_analytic(cfg: &AhsTokenHaulConfig) -> Result<AhsAnalyticBoun
         }
         let tail = (term * offered / (c as f64)) / (1.0 - rho);
         let p_wait = tail / (sum + tail);
-        let w_mmc = p_wait * cfg.token_service_min / ((c as f64) * (1.0 - rho));
-        0.5 * (1.0 + cfg.service_cv2) * w_mmc
+        let w_mmc = p_wait * token_service_min / ((c as f64) * (1.0 - rho));
+        0.5 * (1.0 + service_cv2) * w_mmc
     };
     let wait_per_cycle_min = (cfg.token_points_per_cycle as f64) * wait_per_pass_min;
-    let lv_delay_per_cycle_min =
-        cfg.lv_rate_per_min * cfg.lv_overlap_prob * cfg.lv_stop_min * cfg.base_cycle_min;
-    let effective_cycle_min = cfg.base_cycle_min + wait_per_cycle_min + lv_delay_per_cycle_min;
-    let capacity_change_fraction = cfg.base_cycle_min / effective_cycle_min - 1.0;
-    let annual_loss_mt = cfg.baseline_annual_mt * (-capacity_change_fraction);
+    let lv_delay_per_cycle_min = lv_rate_per_min * lv_overlap_prob * lv_stop_min * base_cycle_min;
+    let effective_cycle_min = base_cycle_min + wait_per_cycle_min + lv_delay_per_cycle_min;
+    let capacity_change_fraction = base_cycle_min / effective_cycle_min - 1.0;
+    let annual_loss_mt = baseline_annual_mt * (-capacity_change_fraction);
 
     Ok(AhsAnalyticBound {
-        arrival_rate_per_min: lambda,
-        per_lane_utilization: rho,
-        wait_per_pass_min,
-        wait_per_cycle_min,
-        lv_delay_per_cycle_min,
-        effective_cycle_min,
-        capacity_change_fraction,
-        annual_loss_mt,
+        arrival_rate_per_min: Qty::new(lambda),
+        per_lane_utilization: Qty::new(rho),
+        wait_per_pass_min: Qty::new(wait_per_pass_min),
+        wait_per_cycle_min: Qty::new(wait_per_cycle_min),
+        lv_delay_per_cycle_min: Qty::new(lv_delay_per_cycle_min),
+        effective_cycle_min: Qty::new(effective_cycle_min),
+        capacity_change_fraction: Qty::new(capacity_change_fraction),
+        annual_loss_mt: Qty::new(annual_loss_mt),
         smooth_staffed_cycle_min: cfg.base_cycle_min,
         execution_authorized: false,
         regulatory_compliance_claim: false,
@@ -410,9 +425,19 @@ pub fn run_ahs_token_des(cfg: &AhsTokenHaulConfig) -> Result<AhsDesReport, Refus
     let n = cfg.fleet_trucks;
     let m = cfg.token_points_per_cycle;
     let c = cfg.lanes_per_point;
-    let total_horizon = cfg.warmup_min + (cfg.num_shifts as f64) * cfg.shift_duration_min;
-    let leg_free_mean = cfg.base_cycle_min / (m as f64) - cfg.token_service_min;
-    let leg_cv2 = cfg.leg_transit_cv * cfg.leg_transit_cv;
+    let base_cycle_min = cfg.base_cycle_min.value();
+    let token_service_min = cfg.token_service_min.value();
+    let service_cv2 = cfg.service_cv2.value();
+    let lv_rate_per_min = cfg.lv_rate_per_min.value();
+    let lv_overlap_prob = cfg.lv_overlap_prob.value();
+    let lv_stop_min = cfg.lv_stop_min.value();
+    let payload_tonnes = cfg.payload_tonnes.value();
+    let leg_transit_cv = cfg.leg_transit_cv.value();
+    let shift_duration_min = cfg.shift_duration_min.value();
+    let warmup_min = cfg.warmup_min.value();
+    let total_horizon = warmup_min + (cfg.num_shifts as f64) * shift_duration_min;
+    let leg_free_mean = base_cycle_min / (m as f64) - token_service_min;
+    let leg_cv2 = leg_transit_cv * leg_transit_cv;
 
     let mut rng_lv = PhiloxStream::new(RngKey {
         seed_root: cfg.seed_root,
@@ -432,11 +457,11 @@ pub fn run_ahs_token_des(cfg: &AhsTokenHaulConfig) -> Result<AhsDesReport, Refus
     });
 
     let mut lv_times: Vec<f64> = Vec::new();
-    if cfg.lv_rate_per_min > 0.0 && cfg.lv_overlap_prob > 0.0 && cfg.lv_stop_min > 0.0 {
+    if lv_rate_per_min > 0.0 && lv_overlap_prob > 0.0 && lv_stop_min > 0.0 {
         let mut t = 0.0_f64;
         while t < total_horizon {
             let u = rng_lv.next_f64_open01();
-            let dt = -ln(u) / cfg.lv_rate_per_min;
+            let dt = -ln(u) / lv_rate_per_min;
             t += dt;
             if t < total_horizon {
                 lv_times.push(t);
@@ -456,7 +481,7 @@ pub fn run_ahs_token_des(cfg: &AhsTokenHaulConfig) -> Result<AhsDesReport, Refus
 
     let mut trucks: Vec<TruckState> = (0..n)
         .map(|i| {
-            let t0 = ((i as f64) / (n as f64)) * cfg.base_cycle_min;
+            let t0 = ((i as f64) / (n as f64)) * base_cycle_min;
             let lv_cursor = lv_times.partition_point(|&lt| lt < t0);
             TruckState {
                 next_arrival: t0,
@@ -503,7 +528,7 @@ pub fn run_ahs_token_des(cfg: &AhsTokenHaulConfig) -> Result<AhsDesReport, Refus
         }
         let start = if arr_t > lane_free { arr_t } else { lane_free };
         let wait = start - arr_t;
-        let service = draw_positive_gamma(&mut rng_ops, cfg.token_service_min, cfg.service_cv2)?;
+        let service = draw_positive_gamma(&mut rng_ops, token_service_min, service_cv2)?;
         let depart = start + service;
         server_free[pt][lane_idx] = depart;
 
@@ -512,8 +537,8 @@ pub fn run_ahs_token_des(cfg: &AhsTokenHaulConfig) -> Result<AhsDesReport, Refus
         let mut lv_added = 0.0_f64;
         while tr.lv_cursor < lv_times.len() && lv_times[tr.lv_cursor] < nominal_end {
             tr.lv_cursor += 1;
-            if rng_ops.next_f64_open01() < cfg.lv_overlap_prob {
-                lv_added += cfg.lv_stop_min;
+            if rng_ops.next_f64_open01() < lv_overlap_prob {
+                lv_added += lv_stop_min;
             }
         }
         let next_t = nominal_end + lv_added;
@@ -521,12 +546,12 @@ pub fn run_ahs_token_des(cfg: &AhsTokenHaulConfig) -> Result<AhsDesReport, Refus
         tr.cycle_lv += lv_added;
 
         if pt + 1 == m {
-            if next_t >= cfg.warmup_min && next_t < total_horizon {
-                let shift_idx = ((next_t - cfg.warmup_min) / cfg.shift_duration_min) as usize;
+            if next_t >= warmup_min && next_t < total_horizon {
+                let shift_idx = ((next_t - warmup_min) / shift_duration_min) as usize;
                 if shift_idx < cfg.num_shifts {
                     shift_cycles[shift_idx] += 1;
                 }
-                if tr.cycle_start >= cfg.warmup_min {
+                if tr.cycle_start >= warmup_min {
                     scored_cycles += 1;
                     sum_cycle_min += next_t - tr.cycle_start;
                     sum_wait_min += tr.cycle_wait;
@@ -552,7 +577,7 @@ pub fn run_ahs_token_des(cfg: &AhsTokenHaulConfig) -> Result<AhsDesReport, Refus
 
     let mut shift_tonnes: Vec<f64> = shift_cycles
         .iter()
-        .map(|&cyc| (cyc as f64) * cfg.payload_tonnes)
+        .map(|&cyc| (cyc as f64) * payload_tonnes)
         .collect();
     let ahs_mean_shift_tonnes = shift_tonnes.iter().sum::<f64>() / (shift_tonnes.len() as f64);
     shift_tonnes.sort_by(f64::total_cmp);
@@ -560,9 +585,8 @@ pub fn run_ahs_token_des(cfg: &AhsTokenHaulConfig) -> Result<AhsDesReport, Refus
     let ahs_shift_tonnes_p50 = percentile_sorted(&shift_tonnes, 0.50);
     let ahs_shift_tonnes_p90 = percentile_sorted(&shift_tonnes, 0.90);
 
-    let smooth_shift_tonnes = (cfg.fleet_trucks as f64)
-        * (cfg.shift_duration_min / cfg.base_cycle_min)
-        * cfg.payload_tonnes;
+    let smooth_shift_tonnes =
+        (cfg.fleet_trucks as f64) * (shift_duration_min / base_cycle_min) * payload_tonnes;
     let ahs_mean_cycle_min = sum_cycle_min / (scored_cycles as f64);
     let ahs_mean_token_wait_per_cycle_min = sum_wait_min / (scored_cycles as f64);
     let ahs_mean_lv_delay_per_cycle_min = sum_lv_min / (scored_cycles as f64);
@@ -586,16 +610,16 @@ pub fn run_ahs_token_des(cfg: &AhsTokenHaulConfig) -> Result<AhsDesReport, Refus
         analytic,
         num_shifts: cfg.num_shifts,
         scored_cycles,
-        smooth_shift_tonnes,
-        ahs_shift_tonnes_p10,
-        ahs_shift_tonnes_p50,
-        ahs_shift_tonnes_p90,
-        ahs_mean_shift_tonnes,
-        ahs_mean_cycle_min,
-        ahs_mean_token_wait_per_cycle_min,
-        ahs_mean_lv_delay_per_cycle_min,
-        des_capacity_change_fraction,
-        smooth_overprediction_fraction,
+        smooth_shift_tonnes: Qty::new(smooth_shift_tonnes),
+        ahs_shift_tonnes_p10: Qty::new(ahs_shift_tonnes_p10),
+        ahs_shift_tonnes_p50: Qty::new(ahs_shift_tonnes_p50),
+        ahs_shift_tonnes_p90: Qty::new(ahs_shift_tonnes_p90),
+        ahs_mean_shift_tonnes: Qty::new(ahs_mean_shift_tonnes),
+        ahs_mean_cycle_min: Qty::new(ahs_mean_cycle_min),
+        ahs_mean_token_wait_per_cycle_min: Qty::new(ahs_mean_token_wait_per_cycle_min),
+        ahs_mean_lv_delay_per_cycle_min: Qty::new(ahs_mean_lv_delay_per_cycle_min),
+        des_capacity_change_fraction: Qty::new(des_capacity_change_fraction),
+        smooth_overprediction_fraction: Qty::new(smooth_overprediction_fraction),
         digest_hex,
         execution_authorized: false,
         regulatory_compliance_claim: false,

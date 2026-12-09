@@ -13,7 +13,7 @@ Headframe operations-twin kernel crate implementing non-monotone paste backfill 
 - Non-monotone paste/CRF `FillStrength(t)` cure-and-degradation curves (`E233`, `E234`), cylinder/binder QA state, stope exposure geometry, planned `DilutionMatrix` entries (`E235`), and reactive-ground classification + ground temperature (`SecondaryStopeBlastInput`, `ReactiveGroundInput`).
 - Separate hoist capacity factors (`skip_payload`, `cycle_time`, `availability`, `utilisation`, `fill_factor`, `E231–E232`), planned underground tonnage demand, and ventilation `jurisdiction` + `adopted_standard` + diesel dilution basis (`E237–E238`).
 - Piecewise-linear supply tiers (hydro, solar, grid/SAPP import, BESS, diesel) plus active/reactive demand (`MW / MVAr`), STATCOM/capacitor compensation, and BESS spinning-reserve rules (`EnergyEnvelopeInput`, Lumwana `E668`, Kibali `E669`).
-- Dependencies: `fmine-core`, `fmine-units`, `fmine-time`, `fmine-evidence`, `fmine-claim`, `fmine-numerics`, `fmine-calib` (downward-only `K3 → K0/S0`, zero I/O, zero bare `f64` parameters in `pub fn` signatures per `L-6`, zero OT write paths per `INV-011`).
+- Dependencies: `fmine-core`, `fmine-units`, `fmine-time`, `fmine-evidence`, `fmine-claim`, `fmine-numerics`, `fmine-calib` (downward-only `K3 → K0/S0`, zero I/O, zero bare `f64` parameters, return types, or public struct/enum fields via `fmine_units::Qty` per `L-6` and `INV-001`, zero OT write paths per `INV-011`).
 
 ## 3. Outputs
 - `SecondaryStopeClearanceReport` (or `FMINE-REF-504` refusal), `DilutionLookupReport`, and `ReactiveGroundClearanceReport` (or `FMINE-REF-401` refusal).

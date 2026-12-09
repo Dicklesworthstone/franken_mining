@@ -19,6 +19,9 @@ use fmine_core::codec::Encoder;
 use fmine_core::det::sqrt;
 use fmine_core::hash::blake3_hash;
 use fmine_evidence::{EvidenceClass, Refusal, RefusalCode};
+use fmine_units::Qty;
+
+use crate::{Fraction, RatePerYear, Usd};
 
 fn domain_err(msg: impl Into<String>) -> Refusal {
     Refusal::new(RefusalCode::OutsidePhysicalDomain109, msg.into())
@@ -32,7 +35,7 @@ pub struct CandidateLomPlan {
     pub is_deterministic_mean_plan: bool,
     /// Per-realization period cash flows: outer index = realization `w` (`0..M`), inner index =
     /// period `t` (`0..T`, end-of-period USD, already including recourse shortfall/rehandle costs).
-    pub realization_period_cashflows_usd: Vec<Vec<f64>>,
+    pub realization_period_cashflows_usd: Vec<Vec<Qty<Usd>>>,
 }
 
 /// Inputs for stochastic LOM evaluation (`BD-270`).
@@ -40,7 +43,7 @@ pub struct CandidateLomPlan {
 pub struct StochasticLomInput {
     pub study_id: String,
     /// Annual real discount rate `r >= 0` (e.g. `0.08` for 8% WACC).
-    pub discount_rate: f64,
+    pub discount_rate: Qty<RatePerYear>,
     /// True ONLY when the Strata realizations are calibrated by M2–M5 reconciliation (`INV-006`).
     pub reconciliation_calibrated: bool,
     pub candidate_plans: Vec<CandidateLomPlan>,
@@ -51,21 +54,21 @@ pub struct StochasticLomInput {
 pub struct PlanNpvDistribution {
     pub plan_id: String,
     pub is_deterministic_mean_plan: bool,
-    pub expected_npv_usd: f64,
-    pub npv_std_usd: f64,
-    pub npv_p10_usd: f64,
-    pub npv_p50_usd: f64,
-    pub npv_p90_usd: f64,
-    pub prob_negative_npv: f64,
+    pub expected_npv_usd: Qty<Usd>,
+    pub npv_std_usd: Qty<Usd>,
+    pub npv_p10_usd: Qty<Usd>,
+    pub npv_p50_usd: Qty<Usd>,
+    pub npv_p90_usd: Qty<Usd>,
+    pub prob_negative_npv: Qty<Fraction>,
 }
 
 /// Paired confidence interval (`[lo, hi]` at nominal 95% normal half-width `1.96 * SE`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PairedCi95 {
-    pub mean_usd: f64,
-    pub std_error_usd: f64,
-    pub ci95_low_usd: f64,
-    pub ci95_high_usd: f64,
+    pub mean_usd: Qty<Usd>,
+    pub std_error_usd: Qty<Usd>,
+    pub ci95_low_usd: Qty<Usd>,
+    pub ci95_high_usd: Qty<Usd>,
 }
 
 /// Complete stochastic LOM evaluation emitting `EEV`, `RP`, `WS`, `VSS`, and `EVPI` with CIs.
@@ -76,11 +79,11 @@ pub struct StochasticLomReport {
     pub deterministic_plan_id: String,
     pub best_stochastic_plan_id: String,
     /// Expected Value of the Expected-Value solution (`EEV`, USD).
-    pub eev_usd: f64,
+    pub eev_usd: Qty<Usd>,
     /// Optimal Recourse Problem expected NPV (`RP`, USD).
-    pub rp_usd: f64,
+    pub rp_usd: Qty<Usd>,
     /// Wait-and-See perfect-information expected NPV (`WS`, USD).
-    pub ws_usd: f64,
+    pub ws_usd: Qty<Usd>,
     /// Value of the Stochastic Solution (`VSS = RP - EEV >= 0`) with paired 95% CI.
     pub vss: PairedCi95,
     /// Expected Value of Perfect Information (`EVPI = WS - RP >= 0`) with paired 95% CI.
@@ -117,18 +120,19 @@ fn paired_ci95(diffs: &[f64]) -> PairedCi95 {
     };
     let half = 1.959_963_984_540_054 * se;
     PairedCi95 {
-        mean_usd: mean,
-        std_error_usd: se,
-        ci95_low_usd: mean - half,
-        ci95_high_usd: mean + half,
+        mean_usd: Qty::new(mean),
+        std_error_usd: Qty::new(se),
+        ci95_low_usd: Qty::new(mean - half),
+        ci95_high_usd: Qty::new(mean + half),
     }
 }
 
-fn discounted_npv(cfs: &[f64], discount_rate: f64) -> Result<f64, Refusal> {
+fn discounted_npv(cfs: &[Qty<Usd>], discount_rate: f64) -> Result<f64, Refusal> {
     let mut npv = 0.0_f64;
     let mut df = 1.0_f64;
     let step = 1.0 / (1.0 + discount_rate);
-    for &cf in cfs {
+    for cf_q in cfs {
+        let cf = cf_q.value();
         if !cf.is_finite() {
             return Err(domain_err(
                 "fmine-plan::stochastic: period cash flow must be finite",
@@ -147,7 +151,8 @@ pub fn evaluate_stochastic_lom(input: &StochasticLomInput) -> Result<StochasticL
             "fmine-plan::stochastic: study_id and candidate_plans must be non-empty",
         ));
     }
-    if !input.discount_rate.is_finite() || !(0.0..=1.0).contains(&input.discount_rate) {
+    let discount_rate = input.discount_rate.value();
+    if !discount_rate.is_finite() || !(0.0..=1.0).contains(&discount_rate) {
         return Err(domain_err(
             "fmine-plan::stochastic: discount_rate must lie in [0, 1]",
         ));
@@ -201,7 +206,7 @@ pub fn evaluate_stochastic_lom(input: &StochasticLomInput) -> Result<StochasticL
                     plan.plan_id
                 )));
             }
-            plan_npvs.push(discounted_npv(cfs, input.discount_rate)?);
+            plan_npvs.push(discounted_npv(cfs, discount_rate)?);
         }
         let mean = plan_npvs.iter().sum::<f64>() / (m as f64);
         let var = plan_npvs
@@ -216,12 +221,12 @@ pub fn evaluate_stochastic_lom(input: &StochasticLomInput) -> Result<StochasticL
         plan_distributions.push(PlanNpvDistribution {
             plan_id: plan.plan_id.clone(),
             is_deterministic_mean_plan: plan.is_deterministic_mean_plan,
-            expected_npv_usd: mean,
-            npv_std_usd: sqrt(var),
-            npv_p10_usd: percentile_sorted(&sorted, 0.10),
-            npv_p50_usd: percentile_sorted(&sorted, 0.50),
-            npv_p90_usd: percentile_sorted(&sorted, 0.90),
-            prob_negative_npv: (neg_count as f64) / (m as f64),
+            expected_npv_usd: Qty::new(mean),
+            npv_std_usd: Qty::new(sqrt(var)),
+            npv_p10_usd: Qty::new(percentile_sorted(&sorted, 0.10)),
+            npv_p50_usd: Qty::new(percentile_sorted(&sorted, 0.50)),
+            npv_p90_usd: Qty::new(percentile_sorted(&sorted, 0.90)),
+            prob_negative_npv: Qty::new((neg_count as f64) / (m as f64)),
         });
         npvs.push(plan_npvs);
     }
@@ -231,7 +236,8 @@ pub fn evaluate_stochastic_lom(input: &StochasticLomInput) -> Result<StochasticL
     for i in 1..plan_distributions.len() {
         let cmp = plan_distributions[i]
             .expected_npv_usd
-            .total_cmp(&plan_distributions[best_idx].expected_npv_usd);
+            .value()
+            .total_cmp(&plan_distributions[best_idx].expected_npv_usd.value());
         if cmp == core::cmp::Ordering::Greater
             || (cmp == core::cmp::Ordering::Equal
                 && plan_distributions[i].plan_id < plan_distributions[best_idx].plan_id)
@@ -252,8 +258,8 @@ pub fn evaluate_stochastic_lom(input: &StochasticLomInput) -> Result<StochasticL
         ws_npvs.push(best_w);
     }
 
-    let eev_usd = plan_distributions[det_idx].expected_npv_usd;
-    let rp_usd = plan_distributions[best_idx].expected_npv_usd;
+    let eev_usd = plan_distributions[det_idx].expected_npv_usd.value();
+    let rp_usd = plan_distributions[best_idx].expected_npv_usd.value();
     let ws_usd = ws_npvs.iter().sum::<f64>() / (m as f64);
 
     let vss_diffs: Vec<f64> = (0..m)
@@ -272,7 +278,7 @@ pub fn evaluate_stochastic_lom(input: &StochasticLomInput) -> Result<StochasticL
     enc.put_u64(norm(eev_usd).to_bits());
     enc.put_u64(norm(rp_usd).to_bits());
     enc.put_u64(norm(ws_usd).to_bits());
-    enc.put_u64(norm(vss.mean_usd).to_bits());
+    enc.put_u64(norm(vss.mean_usd.value()).to_bits());
     let digest_hex = blake3_hash(&enc.finish()).to_hex();
 
     Ok(StochasticLomReport {
@@ -280,12 +286,12 @@ pub fn evaluate_stochastic_lom(input: &StochasticLomInput) -> Result<StochasticL
         realization_count: m,
         deterministic_plan_id: plan_distributions[det_idx].plan_id.clone(),
         best_stochastic_plan_id: plan_distributions[best_idx].plan_id.clone(),
-        eev_usd,
-        rp_usd,
-        ws_usd,
+        eev_usd: Qty::new(eev_usd),
+        rp_usd: Qty::new(rp_usd),
+        ws_usd: Qty::new(ws_usd),
         vss,
         evpi,
-        vss_statistically_positive_95: vss.ci95_low_usd > 0.0,
+        vss_statistically_positive_95: vss.ci95_low_usd.value() > 0.0,
         plan_distributions,
         evidence_class: if input.reconciliation_calibrated {
             EvidenceClass::ModelledCalibrated

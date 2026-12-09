@@ -11,11 +11,6 @@
 #    remove each row once `0/0` (`check-claims` refuses explicit `0/0` rows); retire this file when empty.
 
 [[debt]]
-crate = "fmine-blast"
-max_returns = 0
-max_fields = 101
-
-[[debt]]
 crate = "fmine-calib"
 max_returns = 14
 max_fields = 136
@@ -35,7 +30,6 @@ crate = "fmine-geostat"
 max_returns = 14
 max_fields = 129
 
-
 [[debt]]
 crate = "fmine-infer"
 max_returns = 42
@@ -52,19 +46,9 @@ max_returns = 4
 max_fields = 44
 
 [[debt]]
-crate = "fmine-ops"
-max_returns = 0
-max_fields = 161
-
-[[debt]]
 crate = "fmine-optimize"
 max_returns = 2
 max_fields = 12
-
-[[debt]]
-crate = "fmine-plan"
-max_returns = 0
-max_fields = 155
 
 [[debt]]
 crate = "fmine-plant"

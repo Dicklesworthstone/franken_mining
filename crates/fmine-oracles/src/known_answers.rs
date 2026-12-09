@@ -76,16 +76,16 @@ pub fn run_known_answer_suite() -> Result<OracleSuiteReport, Refusal> {
     // 1. Kuz-Ram exact 19/30 exponent (plan §16.3, Appendix G row 6).
     let kr = evaluate_kuz_ram(&KuzRamInput {
         domain_id: "ORACLE-KR".to_string(),
-        rock_factor_a: 10.0,
-        powder_factor_kg_per_m3: 1.0,
-        charge_mass_kg: 64.0, // 64^(1/6) = 2.0 exactly!
-        rws_anfo_100: 100.0,  // (115/100)^(19/30)
-        burden_m: 4.0,
-        spacing_m: 4.0,
-        hole_diameter_mm: 200.0,
-        drilling_accuracy_sd_m: 0.0,
-        charge_length_m: 10.0,
-        bench_height_m: 10.0,
+        rock_factor_a: Qty::new(10.0),
+        powder_factor_kg_per_m3: Qty::new(1.0),
+        charge_mass_kg: Qty::new(64.0), // 64^(1/6) = 2.0 exactly!
+        rws_anfo_100: Qty::new(100.0),  // (115/100)^(19/30)
+        burden_m: Qty::new(4.0),
+        spacing_m: Qty::new(4.0),
+        hole_diameter_mm: Qty::new(200.0),
+        drilling_accuracy_sd_m: Qty::new(0.0),
+        charge_length_m: Qty::new(10.0),
+        bench_height_m: Qty::new(10.0),
         staggered_pattern: false,
         domain_calibrated: false,
     })?;
@@ -96,25 +96,25 @@ pub fn run_known_answer_suite() -> Result<OracleSuiteReport, Refusal> {
         OracleClaimKind::KnownAnswers,
         "Plan §16.3, Appendix G row 6",
         expected_kr,
-        kr.x50_cm,
+        kr.x50_cm.value(),
         1e-10,
     );
 
     // 2. GB-18 Blast-movement monitoring value (plan §16.11).
     let gb18 = evaluate_gb18_blast_movement_value(&BlastMovementValueInput {
         blast_id: "ORACLE-GB18".to_string(),
-        ore_width_m: 40.0,
-        strike_length_m: 100.0,
-        bench_height_m: 10.0,
-        dry_density_t_per_m3: 2.7,
-        horizontal_movement_m: 3.0,
-        ore_grade_gpt: 1.5,
-        waste_grade_gpt: 0.1,
-        metallurgical_recovery: 0.90,
-        metal_price_usd_per_oz: 3_000.0,
-        processing_cost_usd_per_t: 22.0,
-        shift_recoverable_fraction: 0.60,
-        monitoring_cost_usd: 15_000.0,
+        ore_width_m: Qty::new(40.0),
+        strike_length_m: Qty::new(100.0),
+        bench_height_m: Qty::new(10.0),
+        dry_density_t_per_m3: Qty::new(2.7),
+        horizontal_movement_m: Qty::new(3.0),
+        ore_grade_gpt: Qty::new(1.5),
+        waste_grade_gpt: Qty::new(0.1),
+        metallurgical_recovery: Qty::new(0.90),
+        metal_price_usd_per_oz: Qty::new(3_000.0),
+        processing_cost_usd_per_t: Qty::new(22.0),
+        shift_recoverable_fraction: Qty::new(0.60),
+        monitoring_cost_usd: Qty::new(15_000.0),
     })?;
     push_check(
         &mut rows,
@@ -122,7 +122,7 @@ pub fn run_known_answer_suite() -> Result<OracleSuiteReport, Refusal> {
         OracleClaimKind::KnownAnswers,
         "Plan §16.11 GB-18",
         8_100.0,
-        gb18.misallocated_tonnes_per_side,
+        gb18.misallocated_tonnes_per_side.value(),
         1e-9,
     );
 
@@ -134,7 +134,7 @@ pub fn run_known_answer_suite() -> Result<OracleSuiteReport, Refusal> {
         OracleClaimKind::KnownAnswers,
         "Plan §16.11 GB-17",
         0.832,
-        gb17.finite_source_loader_utilization,
+        gb17.finite_source_loader_utilization.value(),
         0.005,
     );
 
@@ -146,7 +146,7 @@ pub fn run_known_answer_suite() -> Result<OracleSuiteReport, Refusal> {
         OracleClaimKind::KnownAnswers,
         "Plan §16.11 GB-40, E619",
         25.77,
-        gb40.effective_cycle_min,
+        gb40.effective_cycle_min.value(),
         0.02,
     );
 
@@ -154,14 +154,14 @@ pub fn run_known_answer_suite() -> Result<OracleSuiteReport, Refusal> {
     let hoist = evaluate_shaft_hoist_capacity(&ShaftHoistCapacityInput {
         site_id: "KIBALI-ORAC".to_string(),
         shaft_id: "SHAFT-1".to_string(),
-        skip_payload_tonnes: 14.8,
-        skip_cycle_time_seconds: 3_600.0 / 34.0,
-        availability_fraction: 0.90,
-        utilisation_fraction: 1.0,
-        fill_factor: 1.0,
-        calendar_hours_per_year: 8_760.0,
-        stated_annual_capacity_mtpa: Some(3.2),
-        scheduled_annual_demand_mtpa: 3.5,
+        skip_payload_tonnes: Qty::new(14.8),
+        skip_cycle_time_seconds: Qty::new(3_600.0 / 34.0),
+        availability_fraction: Qty::new(0.90),
+        utilisation_fraction: Qty::new(1.0),
+        fill_factor: Qty::new(1.0),
+        calendar_hours_per_year: Qty::new(8_760.0),
+        stated_annual_capacity_mtpa: Some(Qty::new(3.2)),
+        scheduled_annual_demand_mtpa: Qty::new(3.5),
         registered_upgrade_project_id: None,
     })?;
     push_check(
@@ -170,20 +170,20 @@ pub fn run_known_answer_suite() -> Result<OracleSuiteReport, Refusal> {
         OracleClaimKind::Parity,
         "Plan §16.5, E231-E232",
         3.967_228_8,
-        hoist.effective_annual_mtpa,
+        hoist.effective_annual_mtpa.value(),
         1e-6,
     );
 
     // 6. Pueblo Viejo Table 15-4 / Table 15-8 quartic sulfur cost ($14.76/t at S = 0.0904, E664).
     let pv = evaluate_pueblo_viejo_float_pox_cost(&PuebloViejoCostInput {
         parcel_id: "PV-T15-8".to_string(),
-        total_sulfur_value: 0.0904,
+        total_sulfur_value: Qty::new(0.0904),
         sulfur_basis: SulfurBasis::MassFraction,
-        power_price_usd_per_kwh: 0.07912,
-        ore_mining_cost_usd_per_t: 3.20,
-        waste_mining_cost_usd_per_t: 3.68,
-        ore_tsf_sustaining_usd_per_t: 5.96,
-        waste_tsf_sustaining_usd_per_t: 2.25,
+        power_price_usd_per_kwh: Qty::new(0.07912),
+        ore_mining_cost_usd_per_t: Qty::new(3.20),
+        waste_mining_cost_usd_per_t: Qty::new(3.68),
+        ore_tsf_sustaining_usd_per_t: Qty::new(5.96),
+        waste_tsf_sustaining_usd_per_t: Qty::new(2.25),
     })?;
     push_check(
         &mut rows,
@@ -191,7 +191,7 @@ pub fn run_known_answer_suite() -> Result<OracleSuiteReport, Refusal> {
         OracleClaimKind::Parity,
         "Plan §15.6, Pueblo Viejo Table 15-4/15-8, E664",
         14.76,
-        pv.total_float_pox_variable_cost_usd_per_t,
+        pv.total_float_pox_variable_cost_usd_per_t.value(),
         0.01,
     );
 
@@ -200,8 +200,8 @@ pub fn run_known_answer_suite() -> Result<OracleSuiteReport, Refusal> {
         evaluate_roaster_curvature_correction(&CurvatureCorrectionInput::goldstrike_roaster(
             "GS-ORAC",
             GradeMomentsOpt {
-                mean_grade_opt: 0.10,
-                grade_std_opt: 0.02,
+                mean_grade_opt: Qty::new(0.10),
+                grade_std_opt: Qty::new(0.02),
             },
         ))?;
     push_check(
@@ -210,15 +210,15 @@ pub fn run_known_answer_suite() -> Result<OracleSuiteReport, Refusal> {
         OracleClaimKind::KnownAnswers,
         "Plan §15.6, Carlin Table 13-12, E660",
         5.299_183_042_614_264,
-        curv.inflection_grade_gpt,
+        curv.inflection_grade_gpt.value(),
         1e-9,
     );
 
     // 8. Four Corners roaster affine recovery (Table 13-16, E661).
     let fc = evaluate_four_corners_roaster(&FourCornersInput {
         block_id: "FC-ORAC".to_string(),
-        grade_opt: 0.20,
-        arsenic_ppm: 500.0,
+        grade_opt: Qty::new(0.20),
+        arsenic_ppm: Qty::new(500.0),
     })?;
     push_check(
         &mut rows,
@@ -226,7 +226,7 @@ pub fn run_known_answer_suite() -> Result<OracleSuiteReport, Refusal> {
         OracleClaimKind::Parity,
         "Plan §15.6, Carlin Table 13-16, E661",
         0.165_984,
-        fc.recovered_grade_opt,
+        fc.recovered_grade_opt.value(),
         1e-9,
     );
 

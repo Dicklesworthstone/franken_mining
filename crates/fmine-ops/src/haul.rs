@@ -16,6 +16,9 @@ use fmine_core::det::{exp, ln, sin_cos, sqrt};
 use fmine_core::hash::blake3_hash;
 use fmine_core::rand::{PhiloxStream, RngKey};
 use fmine_evidence::{EvidenceClass, Refusal, RefusalCode};
+use fmine_units::{Dry, Mass, Neutral, Qty};
+
+use crate::{Fraction, Hours, Minutes, RatePerHour};
 
 fn domain_err(msg: impl Into<String>) -> Refusal {
     Refusal::new(RefusalCode::OutsidePhysicalDomain109, msg.into())
@@ -55,24 +58,24 @@ pub enum OeeTimeBasis {
 pub struct GmgTimeUsageInput {
     pub fleet_id: String,
     pub oee_basis: OeeTimeBasis,
-    pub calendar_hours: f64,
-    pub available_hours: f64,
-    pub utilized_hours: f64,
-    pub productive_hours: f64,
+    pub calendar_hours: Qty<Hours>,
+    pub available_hours: Qty<Hours>,
+    pub utilized_hours: Qty<Hours>,
+    pub productive_hours: Qty<Hours>,
     /// Actual vs nameplate rate factor (payload / cycle efficiency in `(0, 1.5]`).
-    pub performance_rate_factor: f64,
+    pub performance_rate_factor: Qty<Neutral>,
     /// Quality / valid-ore-delivery factor in `[0, 1]`.
-    pub quality_factor: f64,
+    pub quality_factor: Qty<Fraction>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct GmgTimeUsageReport {
     pub fleet_id: String,
-    pub availability: f64,
-    pub use_of_availability: f64,
-    pub asset_utilization_of_calendar: f64,
-    pub effective_utilization_of_calendar: f64,
-    pub calendar_oee: f64,
+    pub availability: Qty<Fraction>,
+    pub use_of_availability: Qty<Fraction>,
+    pub asset_utilization_of_calendar: Qty<Fraction>,
+    pub effective_utilization_of_calendar: Qty<Fraction>,
+    pub calendar_oee: Qty<Fraction>,
     pub execution_authorized: bool,
     pub regulatory_compliance_claim: bool,
 }
@@ -97,43 +100,48 @@ pub fn evaluate_gmg_time_usage(input: &GmgTimeUsageInput) -> Result<GmgTimeUsage
             ));
         }
     }
-    check_pos(input.calendar_hours, "calendar_hours")?;
-    check_nonneg(input.available_hours, "available_hours")?;
-    check_nonneg(input.utilized_hours, "utilized_hours")?;
-    check_nonneg(input.productive_hours, "productive_hours")?;
-    if input.available_hours > input.calendar_hours + 1e-9
-        || input.utilized_hours > input.available_hours + 1e-9
-        || input.productive_hours > input.utilized_hours + 1e-9
+    let calendar_hours = input.calendar_hours.value();
+    let available_hours = input.available_hours.value();
+    let utilized_hours = input.utilized_hours.value();
+    let productive_hours = input.productive_hours.value();
+    let performance_rate_factor = input.performance_rate_factor.value();
+    let quality_factor = input.quality_factor.value();
+    check_pos(calendar_hours, "calendar_hours")?;
+    check_nonneg(available_hours, "available_hours")?;
+    check_nonneg(utilized_hours, "utilized_hours")?;
+    check_nonneg(productive_hours, "productive_hours")?;
+    if available_hours > calendar_hours + 1e-9
+        || utilized_hours > available_hours + 1e-9
+        || productive_hours > utilized_hours + 1e-9
     {
         return Err(domain_err(
             "fmine-ops::haul: GMG hierarchy requires productive <= utilized <= available <= calendar",
         ));
     }
-    check_pos(input.performance_rate_factor, "performance_rate_factor")?;
-    if !input.quality_factor.is_finite() || !(0.0..=1.0).contains(&input.quality_factor) {
+    check_pos(performance_rate_factor, "performance_rate_factor")?;
+    if !quality_factor.is_finite() || !(0.0..=1.0).contains(&quality_factor) {
         return Err(domain_err(
             "fmine-ops::haul: quality_factor must lie in [0, 1]",
         ));
     }
 
-    let availability = input.available_hours / input.calendar_hours;
-    let use_of_availability = if input.available_hours > 0.0 {
-        input.utilized_hours / input.available_hours
+    let availability = available_hours / calendar_hours;
+    let use_of_availability = if available_hours > 0.0 {
+        utilized_hours / available_hours
     } else {
         0.0
     };
-    let asset_utilization_of_calendar = input.utilized_hours / input.calendar_hours;
-    let effective_utilization_of_calendar = input.productive_hours / input.calendar_hours;
-    let calendar_oee =
-        effective_utilization_of_calendar * input.performance_rate_factor * input.quality_factor;
+    let asset_utilization_of_calendar = utilized_hours / calendar_hours;
+    let effective_utilization_of_calendar = productive_hours / calendar_hours;
+    let calendar_oee = effective_utilization_of_calendar * performance_rate_factor * quality_factor;
 
     Ok(GmgTimeUsageReport {
         fleet_id: input.fleet_id.clone(),
-        availability,
-        use_of_availability,
-        asset_utilization_of_calendar,
-        effective_utilization_of_calendar,
-        calendar_oee,
+        availability: Qty::new(availability),
+        use_of_availability: Qty::new(use_of_availability),
+        asset_utilization_of_calendar: Qty::new(asset_utilization_of_calendar),
+        effective_utilization_of_calendar: Qty::new(effective_utilization_of_calendar),
+        calendar_oee: Qty::new(calendar_oee),
         execution_authorized: false,
         regulatory_compliance_claim: false,
     })
@@ -146,19 +154,19 @@ pub struct LoadHaulFleetConfig {
     pub num_trucks: usize,
     pub num_loaders: usize,
     /// Mean shovel loading time `t_load` (minutes; `GB-17` = `2.5`).
-    pub mean_load_min: f64,
+    pub mean_load_min: Qty<Minutes>,
     /// Coefficient of variation of loading time (real mine `0.2–0.4`; exponential = `1.0`).
-    pub load_cv: f64,
+    pub load_cv: Qty<Neutral>,
     /// Mean haul + dump + return + spot time `t_travel` (minutes; `GB-17` = `22.5`).
-    pub mean_travel_min: f64,
+    pub mean_travel_min: Qty<Minutes>,
     /// Coefficient of variation of travel cycle time (`0.2–0.4`).
-    pub travel_cv: f64,
+    pub travel_cv: Qty<Neutral>,
     /// Nominal truck payload (dry tonnes per load).
-    pub payload_tonnes: f64,
+    pub payload_tonnes: Qty<Mass, Dry>,
     /// Shift productive duration (minutes, e.g. `600.0` for 10 productive hours of a 12h shift).
-    pub shift_duration_min: f64,
+    pub shift_duration_min: Qty<Minutes>,
     /// Warmup period discarded before shift scoring (minutes).
-    pub warmup_min: f64,
+    pub warmup_min: Qty<Minutes>,
     pub num_shifts: usize,
     pub seed_root: u64,
 }
@@ -171,13 +179,13 @@ impl LoadHaulFleetConfig {
             fleet_id: format!("GB17-SHOVEL-N{num_trucks}"),
             num_trucks,
             num_loaders: 1,
-            mean_load_min: 2.5,
-            load_cv: 0.25,
-            mean_travel_min: 22.5,
-            travel_cv: 0.25,
-            payload_tonnes: 290.0,
-            shift_duration_min: 600.0,
-            warmup_min: 120.0,
+            mean_load_min: Qty::new(2.5),
+            load_cv: Qty::new(0.25),
+            mean_travel_min: Qty::new(22.5),
+            travel_cv: Qty::new(0.25),
+            payload_tonnes: Qty::new(290.0),
+            shift_duration_min: Qty::new(600.0),
+            warmup_min: Qty::new(120.0),
             num_shifts: 60,
             seed_root,
         }
@@ -188,15 +196,15 @@ impl LoadHaulFleetConfig {
 #[derive(Debug, Clone, PartialEq)]
 pub struct FleetQueueBoundsReport {
     pub fleet_id: String,
-    pub match_factor: f64,
-    pub deterministic_loads_per_hour: f64,
-    pub deterministic_shift_tonnes: f64,
+    pub match_factor: Qty<Neutral>,
+    pub deterministic_loads_per_hour: Qty<RatePerHour>,
+    pub deterministic_shift_tonnes: Qty<Mass, Dry>,
     /// Finite-source M/M/c//N loader utilization `U = sum_busy / c`.
-    pub finite_source_loader_utilization: f64,
-    pub finite_source_loads_per_hour: f64,
-    pub finite_source_loads_per_truck_hour: f64,
-    pub finite_source_mean_queue_min: f64,
-    pub finite_source_shift_tonnes: f64,
+    pub finite_source_loader_utilization: Qty<Fraction>,
+    pub finite_source_loads_per_hour: Qty<RatePerHour>,
+    pub finite_source_loads_per_truck_hour: Qty<RatePerHour>,
+    pub finite_source_mean_queue_min: Qty<Minutes>,
+    pub finite_source_shift_tonnes: Qty<Mass, Dry>,
     pub execution_authorized: bool,
     pub regulatory_compliance_claim: bool,
 }
@@ -220,13 +228,13 @@ fn validate_fleet_cfg(cfg: &LoadHaulFleetConfig) -> Result<(), Refusal> {
             "fmine-ops::haul: num_shifts must lie in 1..=2000",
         ));
     }
-    check_pos(cfg.mean_load_min, "mean_load_min")?;
-    check_nonneg(cfg.load_cv, "load_cv")?;
-    check_pos(cfg.mean_travel_min, "mean_travel_min")?;
-    check_nonneg(cfg.travel_cv, "travel_cv")?;
-    check_pos(cfg.payload_tonnes, "payload_tonnes")?;
-    check_pos(cfg.shift_duration_min, "shift_duration_min")?;
-    check_nonneg(cfg.warmup_min, "warmup_min")?;
+    check_pos(cfg.mean_load_min.value(), "mean_load_min")?;
+    check_nonneg(cfg.load_cv.value(), "load_cv")?;
+    check_pos(cfg.mean_travel_min.value(), "mean_travel_min")?;
+    check_nonneg(cfg.travel_cv.value(), "travel_cv")?;
+    check_pos(cfg.payload_tonnes.value(), "payload_tonnes")?;
+    check_pos(cfg.shift_duration_min.value(), "shift_duration_min")?;
+    check_nonneg(cfg.warmup_min.value(), "warmup_min")?;
     Ok(())
 }
 
@@ -237,16 +245,17 @@ pub fn evaluate_fleet_queue_bounds(
     validate_fleet_cfg(cfg)?;
     let n = cfg.num_trucks;
     let c = cfg.num_loaders;
-    let t_load = cfg.mean_load_min;
-    let t_travel = cfg.mean_travel_min;
+    let t_load = cfg.mean_load_min.value();
+    let t_travel = cfg.mean_travel_min.value();
+    let shift_duration_min = cfg.shift_duration_min.value();
+    let payload_tonnes = cfg.payload_tonnes.value();
     let base_cycle = t_load + t_travel;
     let match_factor = ((n as f64) * t_load) / ((c as f64) * base_cycle);
 
     // Deterministic ceiling: bounded by either loaders (c / t_load) or trucks (N / base_cycle).
     let det_loads_per_min = ((c as f64) / t_load).min((n as f64) / base_cycle);
     let deterministic_loads_per_hour = det_loads_per_min * 60.0;
-    let deterministic_shift_tonnes =
-        det_loads_per_min * cfg.shift_duration_min * cfg.payload_tonnes;
+    let deterministic_shift_tonnes = det_loads_per_min * shift_duration_min * payload_tonnes;
 
     // Exact finite-source M/M/c//N birth-death equilibrium in log-sum-exp form (overflow-proof
     // for up to 500 trucks):
@@ -280,18 +289,18 @@ pub fn evaluate_fleet_queue_bounds(
     // Little's Law on closed network: T_eff = N / lambda => W_q = T_eff - (t_load + t_travel).
     let t_eff = (n as f64) / fs_loads_per_min;
     let finite_source_mean_queue_min = (t_eff - base_cycle).max(0.0);
-    let finite_source_shift_tonnes = fs_loads_per_min * cfg.shift_duration_min * cfg.payload_tonnes;
+    let finite_source_shift_tonnes = fs_loads_per_min * shift_duration_min * payload_tonnes;
 
     Ok(FleetQueueBoundsReport {
         fleet_id: cfg.fleet_id.clone(),
-        match_factor,
-        deterministic_loads_per_hour,
-        deterministic_shift_tonnes,
-        finite_source_loader_utilization,
-        finite_source_loads_per_hour,
-        finite_source_loads_per_truck_hour,
-        finite_source_mean_queue_min,
-        finite_source_shift_tonnes,
+        match_factor: Qty::new(match_factor),
+        deterministic_loads_per_hour: Qty::new(deterministic_loads_per_hour),
+        deterministic_shift_tonnes: Qty::new(deterministic_shift_tonnes),
+        finite_source_loader_utilization: Qty::new(finite_source_loader_utilization),
+        finite_source_loads_per_hour: Qty::new(finite_source_loads_per_hour),
+        finite_source_loads_per_truck_hour: Qty::new(finite_source_loads_per_truck_hour),
+        finite_source_mean_queue_min: Qty::new(finite_source_mean_queue_min),
+        finite_source_shift_tonnes: Qty::new(finite_source_shift_tonnes),
         execution_authorized: false,
         regulatory_compliance_claim: false,
     })
@@ -366,12 +375,12 @@ pub struct LoadHaulDesReport {
     pub bounds: FleetQueueBoundsReport,
     pub num_shifts: usize,
     pub scored_loads: u64,
-    pub des_loads_per_hour: f64,
-    pub des_mean_queue_min: f64,
-    pub shift_tonnes_p10: f64,
-    pub shift_tonnes_p50: f64,
-    pub shift_tonnes_p90: f64,
-    pub shift_tonnes_mean: f64,
+    pub des_loads_per_hour: Qty<RatePerHour>,
+    pub des_mean_queue_min: Qty<Minutes>,
+    pub shift_tonnes_p10: Qty<Mass, Dry>,
+    pub shift_tonnes_p50: Qty<Mass, Dry>,
+    pub shift_tonnes_p90: Qty<Mass, Dry>,
+    pub shift_tonnes_mean: Qty<Mass, Dry>,
     pub evidence_class: EvidenceClass,
     pub digest_hex: String,
     pub execution_authorized: bool,
@@ -383,8 +392,15 @@ pub fn run_load_and_haul_des(cfg: &LoadHaulFleetConfig) -> Result<LoadHaulDesRep
     let bounds = evaluate_fleet_queue_bounds(cfg)?;
     let n = cfg.num_trucks;
     let c = cfg.num_loaders;
-    let total_horizon = cfg.warmup_min + (cfg.num_shifts as f64) * cfg.shift_duration_min;
-    let base_cycle = cfg.mean_load_min + cfg.mean_travel_min;
+    let mean_load_min = cfg.mean_load_min.value();
+    let load_cv = cfg.load_cv.value();
+    let mean_travel_min = cfg.mean_travel_min.value();
+    let travel_cv = cfg.travel_cv.value();
+    let payload_tonnes = cfg.payload_tonnes.value();
+    let shift_duration_min = cfg.shift_duration_min.value();
+    let warmup_min = cfg.warmup_min.value();
+    let total_horizon = warmup_min + (cfg.num_shifts as f64) * shift_duration_min;
+    let base_cycle = mean_load_min + mean_travel_min;
 
     let mut rng = PhiloxStream::new(RngKey {
         seed_root: cfg.seed_root,
@@ -429,12 +445,12 @@ pub fn run_load_and_haul_des(cfg: &LoadHaulFleetConfig) -> Result<LoadHaulDesRep
 
         let start_load = if best_t > l_free { best_t } else { l_free };
         let queue_wait = start_load - best_t;
-        let load_dur = draw_duration(&mut rng, cfg.mean_load_min, cfg.load_cv)?;
+        let load_dur = draw_duration(&mut rng, mean_load_min, load_cv)?;
         let depart_load = start_load + load_dur;
         loader_free[l_idx] = depart_load;
 
-        if depart_load >= cfg.warmup_min && depart_load < total_horizon {
-            let shift_idx = ((depart_load - cfg.warmup_min) / cfg.shift_duration_min) as usize;
+        if depart_load >= warmup_min && depart_load < total_horizon {
+            let shift_idx = ((depart_load - warmup_min) / shift_duration_min) as usize;
             if shift_idx < cfg.num_shifts {
                 shift_loads[shift_idx] += 1;
             }
@@ -442,7 +458,7 @@ pub fn run_load_and_haul_des(cfg: &LoadHaulFleetConfig) -> Result<LoadHaulDesRep
             sum_queue_min += queue_wait;
         }
 
-        let travel_dur = draw_duration(&mut rng, cfg.mean_travel_min, cfg.travel_cv)?;
+        let travel_dur = draw_duration(&mut rng, mean_travel_min, travel_cv)?;
         truck_arrival[idx] = depart_load + travel_dur;
     }
 
@@ -455,7 +471,7 @@ pub fn run_load_and_haul_des(cfg: &LoadHaulFleetConfig) -> Result<LoadHaulDesRep
 
     let mut shift_tonnes: Vec<f64> = shift_loads
         .iter()
-        .map(|&l| (l as f64) * cfg.payload_tonnes)
+        .map(|&l| (l as f64) * payload_tonnes)
         .collect();
     let shift_tonnes_mean = shift_tonnes.iter().sum::<f64>() / (shift_tonnes.len() as f64);
     shift_tonnes.sort_by(f64::total_cmp);
@@ -463,7 +479,7 @@ pub fn run_load_and_haul_des(cfg: &LoadHaulFleetConfig) -> Result<LoadHaulDesRep
     let shift_tonnes_p50 = percentile_sorted(&shift_tonnes, 0.50);
     let shift_tonnes_p90 = percentile_sorted(&shift_tonnes, 0.90);
 
-    let total_scored_hours = ((cfg.num_shifts as f64) * cfg.shift_duration_min) / 60.0;
+    let total_scored_hours = ((cfg.num_shifts as f64) * shift_duration_min) / 60.0;
     let des_loads_per_hour = (scored_loads as f64) / total_scored_hours;
     let des_mean_queue_min = sum_queue_min / (scored_loads as f64);
 
@@ -480,12 +496,12 @@ pub fn run_load_and_haul_des(cfg: &LoadHaulFleetConfig) -> Result<LoadHaulDesRep
         bounds,
         num_shifts: cfg.num_shifts,
         scored_loads,
-        des_loads_per_hour,
-        des_mean_queue_min,
-        shift_tonnes_p10,
-        shift_tonnes_p50,
-        shift_tonnes_p90,
-        shift_tonnes_mean,
+        des_loads_per_hour: Qty::new(des_loads_per_hour),
+        des_mean_queue_min: Qty::new(des_mean_queue_min),
+        shift_tonnes_p10: Qty::new(shift_tonnes_p10),
+        shift_tonnes_p50: Qty::new(shift_tonnes_p50),
+        shift_tonnes_p90: Qty::new(shift_tonnes_p90),
+        shift_tonnes_mean: Qty::new(shift_tonnes_mean),
         // Uncalibrated until scored against actual shift production in `evaluate_gate_head_02_calibration`!
         evidence_class: EvidenceClass::ModelledUncalibrated,
         digest_hex,
@@ -501,18 +517,18 @@ pub struct GateHead02CalibrationInput {
     pub fleet_id: String,
     pub des_report: LoadHaulDesReport,
     /// Observed actual shift dry tonnes across the evaluation window (e.g. 12 months of shifts).
-    pub observed_shift_tonnes: Vec<f64>,
+    pub observed_shift_tonnes: Vec<Qty<Mass, Dry>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct GateHead02CalibrationReport {
     pub fleet_id: String,
     pub observed_shift_count: usize,
-    pub observed_median_tonnes: f64,
-    pub des_median_tonnes: f64,
-    pub median_relative_error: f64,
+    pub observed_median_tonnes: Qty<Mass, Dry>,
+    pub des_median_tonnes: Qty<Mass, Dry>,
+    pub median_relative_error: Qty<Fraction>,
     pub covered_shift_count: usize,
-    pub empirical_80pct_coverage: f64,
+    pub empirical_80pct_coverage: Qty<Fraction>,
     pub gate_head_02_passed: bool,
     pub resulting_evidence_class: EvidenceClass,
     pub execution_authorized: bool,
@@ -531,18 +547,22 @@ pub fn evaluate_gate_head_02_calibration(
             "fmine-ops::haul: GATE-HEAD-02 requires at least 12 observed shifts",
         ));
     }
-    let mut obs = input.observed_shift_tonnes.clone();
+    let mut obs: Vec<f64> = input
+        .observed_shift_tonnes
+        .iter()
+        .map(|q| q.value())
+        .collect();
     for &t in &obs {
         check_pos(t, "observed_shift_tonnes")?;
     }
     obs.sort_by(f64::total_cmp);
     let observed_median_tonnes = percentile_sorted(&obs, 0.50);
-    let des_median_tonnes = input.des_report.shift_tonnes_p50;
+    let des_median_tonnes = input.des_report.shift_tonnes_p50.value();
     let median_relative_error =
         (des_median_tonnes - observed_median_tonnes) / observed_median_tonnes;
 
-    let lo = input.des_report.shift_tonnes_p10;
-    let hi = input.des_report.shift_tonnes_p90;
+    let lo = input.des_report.shift_tonnes_p10.value();
+    let hi = input.des_report.shift_tonnes_p90.value();
     let covered_shift_count = obs.iter().filter(|&&v| v >= lo && v <= hi).count();
     let empirical_80pct_coverage = (covered_shift_count as f64) / (obs.len() as f64);
 
@@ -557,11 +577,11 @@ pub fn evaluate_gate_head_02_calibration(
     Ok(GateHead02CalibrationReport {
         fleet_id: input.fleet_id.clone(),
         observed_shift_count: obs.len(),
-        observed_median_tonnes,
-        des_median_tonnes,
-        median_relative_error,
+        observed_median_tonnes: Qty::new(observed_median_tonnes),
+        des_median_tonnes: Qty::new(des_median_tonnes),
+        median_relative_error: Qty::new(median_relative_error),
         covered_shift_count,
-        empirical_80pct_coverage,
+        empirical_80pct_coverage: Qty::new(empirical_80pct_coverage),
         gate_head_02_passed,
         resulting_evidence_class,
         execution_authorized: false,

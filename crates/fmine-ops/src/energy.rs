@@ -7,6 +7,11 @@ use fmine_core::codec::Encoder;
 use fmine_core::det::sqrt;
 use fmine_core::hash::blake3_hash;
 use fmine_evidence::{Refusal, RefusalCode};
+use fmine_units::{Dry, Mass, Neutral, Qty};
+
+use crate::{
+    Fraction, Hours, KgPerMwh, Megavars, MegavoltAmps, MegawattHours, Megawatts, Usd, UsdPerMwh,
+};
 
 fn domain_err(msg: impl Into<String>) -> Refusal {
     Refusal::new(RefusalCode::OutsidePhysicalDomain109, msg.into())
@@ -36,11 +41,11 @@ pub struct PowerSupplyTier {
     pub tier_id: String,
     pub kind: PowerTierKind,
     /// Available active power capacity in this period (MW >= 0).
-    pub available_mw: f64,
+    pub available_mw: Qty<Megawatts>,
     /// Marginal operating cost in USD/MWh (>= 0).
-    pub marginal_cost_usd_per_mwh: f64,
+    pub marginal_cost_usd_per_mwh: Qty<UsdPerMwh>,
     /// Marginal emissions intensity in kg CO2e / MWh (>= 0).
-    pub co2_kg_per_mwh: f64,
+    pub co2_kg_per_mwh: Qty<KgPerMwh>,
 }
 
 /// Period-level active/reactive power dispatch and curtailment request (`BD-320`, `E668–E669`).
@@ -48,15 +53,15 @@ pub struct PowerSupplyTier {
 pub struct EnergyEnvelopeInput {
     pub site_id: String,
     pub period_label: String,
-    pub period_hours: f64,
+    pub period_hours: Qty<Hours>,
     /// Site active power demand (MW > 0: comminution, hoisting, electrified shovels, POX, dewatering).
-    pub active_demand_mw: f64,
+    pub active_demand_mw: Qty<Megawatts>,
     /// Uncompensated site reactive power demand (MVAr >= 0).
-    pub reactive_demand_mvar: f64,
+    pub reactive_demand_mvar: Qty<Megavars>,
     /// Installed STATCOM + switched capacitor bank reactive compensation (MVAr >= 0; Lumwana `E668`).
-    pub statcom_compensation_mvar: f64,
+    pub statcom_compensation_mvar: Qty<Megavars>,
     /// Transmission / weak-grid apparent-power ceiling (MVA > 0).
-    pub apparent_power_ceiling_mva: f64,
+    pub apparent_power_ceiling_mva: Qty<MegavoltAmps>,
     /// Baseline diesel spinning-reserve generator count without BESS (`Kibali`: `9`, `E669`).
     pub baseline_spinning_reserve_gens: u32,
     /// Spinning-reserve generator count achieved with BESS online (`Kibali`: `4`, `E669`).
@@ -69,10 +74,10 @@ pub struct EnergyEnvelopeInput {
 pub struct DispatchedTierRow {
     pub tier_id: String,
     pub kind: PowerTierKind,
-    pub dispatched_mw: f64,
-    pub energy_mwh: f64,
-    pub cost_usd: f64,
-    pub co2_tonnes: f64,
+    pub dispatched_mw: Qty<Megawatts>,
+    pub energy_mwh: Qty<MegawattHours>,
+    pub cost_usd: Qty<Usd>,
+    pub co2_tonnes: Qty<Mass, Dry>,
 }
 
 /// Evaluated `EnergyEnvelope` merit-order dispatch, reactive-power curtailment, and marginal
@@ -81,19 +86,19 @@ pub struct DispatchedTierRow {
 pub struct EnergyEnvelopeReport {
     pub site_id: String,
     pub period_label: String,
-    pub active_demand_mw: f64,
-    pub net_reactive_mvar: f64,
-    pub max_active_mw_under_mva_limit: f64,
-    pub dispatched_active_mw: f64,
-    pub curtailed_active_mw: f64,
-    pub reactive_induced_curtailment_mw: f64,
-    pub apparent_power_mva: f64,
-    pub effective_power_factor: f64,
-    pub renewable_energy_share: f64,
+    pub active_demand_mw: Qty<Megawatts>,
+    pub net_reactive_mvar: Qty<Megavars>,
+    pub max_active_mw_under_mva_limit: Qty<Megawatts>,
+    pub dispatched_active_mw: Qty<Megawatts>,
+    pub curtailed_active_mw: Qty<Megawatts>,
+    pub reactive_induced_curtailment_mw: Qty<Megawatts>,
+    pub apparent_power_mva: Qty<MegavoltAmps>,
+    pub effective_power_factor: Qty<Neutral>,
+    pub renewable_energy_share: Qty<Fraction>,
     pub marginal_tier_id: Option<String>,
-    pub marginal_cost_usd_per_mwh: Option<f64>,
-    pub total_cost_usd: f64,
-    pub total_co2_tonnes: f64,
+    pub marginal_cost_usd_per_mwh: Option<Qty<UsdPerMwh>>,
+    pub total_cost_usd: Qty<Usd>,
+    pub total_co2_tonnes: Qty<Mass, Dry>,
     pub spinning_reserve_gens_saved: u32,
     pub tiers: Vec<DispatchedTierRow>,
     pub execution_authorized: bool,
@@ -111,21 +116,26 @@ pub fn evaluate_energy_envelope(
             "energy: site_id and period_label must be non-empty",
         ));
     }
-    if !input.period_hours.is_finite() || input.period_hours <= 0.0 {
+    let period_hours = input.period_hours.value();
+    let active_demand_mw = input.active_demand_mw.value();
+    let reactive_demand_mvar = input.reactive_demand_mvar.value();
+    let statcom_compensation_mvar = input.statcom_compensation_mvar.value();
+    let apparent_power_ceiling_mva = input.apparent_power_ceiling_mva.value();
+    if !period_hours.is_finite() || period_hours <= 0.0 {
         return Err(domain_err("energy: period_hours must be finite and > 0"));
     }
-    if !input.active_demand_mw.is_finite() || input.active_demand_mw <= 0.0 {
+    if !active_demand_mw.is_finite() || active_demand_mw <= 0.0 {
         return Err(domain_err(
             "energy: active_demand_mw must be finite and > 0",
         ));
     }
-    if !input.reactive_demand_mvar.is_finite() || input.reactive_demand_mvar < 0.0 {
+    if !reactive_demand_mvar.is_finite() || reactive_demand_mvar < 0.0 {
         return Err(domain_err("energy: reactive_demand_mvar must be >= 0"));
     }
-    if !input.statcom_compensation_mvar.is_finite() || input.statcom_compensation_mvar < 0.0 {
+    if !statcom_compensation_mvar.is_finite() || statcom_compensation_mvar < 0.0 {
         return Err(domain_err("energy: statcom_compensation_mvar must be >= 0"));
     }
-    if !input.apparent_power_ceiling_mva.is_finite() || input.apparent_power_ceiling_mva <= 0.0 {
+    if !apparent_power_ceiling_mva.is_finite() || apparent_power_ceiling_mva <= 0.0 {
         return Err(domain_err(
             "energy: apparent_power_ceiling_mva must be finite and > 0",
         ));
@@ -137,34 +147,34 @@ pub fn evaluate_energy_envelope(
     let mut sorted = input.supply_tiers.clone();
     for t in &sorted {
         if t.tier_id.trim().is_empty()
-            || !t.available_mw.is_finite()
-            || t.available_mw < 0.0
-            || !t.marginal_cost_usd_per_mwh.is_finite()
-            || t.marginal_cost_usd_per_mwh < 0.0
-            || !t.co2_kg_per_mwh.is_finite()
-            || t.co2_kg_per_mwh < 0.0
+            || !t.available_mw.value().is_finite()
+            || t.available_mw.value() < 0.0
+            || !t.marginal_cost_usd_per_mwh.value().is_finite()
+            || t.marginal_cost_usd_per_mwh.value() < 0.0
+            || !t.co2_kg_per_mwh.value().is_finite()
+            || t.co2_kg_per_mwh.value() < 0.0
         {
             return Err(domain_err(format!("energy: invalid tier '{}'", t.tier_id)));
         }
     }
     sorted.sort_by(|a, b| {
         a.marginal_cost_usd_per_mwh
-            .total_cmp(&b.marginal_cost_usd_per_mwh)
+            .value()
+            .total_cmp(&b.marginal_cost_usd_per_mwh.value())
             .then_with(|| a.tier_id.cmp(&b.tier_id))
     });
 
     // Net uncompensated reactive power constrains deliverable active MW under apparent-power ceiling:
     // P_max = sqrt(max(0, S_max^2 - Q_net^2)).
-    let net_reactive_mvar = (input.reactive_demand_mvar - input.statcom_compensation_mvar).max(0.0);
-    let s2 = input.apparent_power_ceiling_mva * input.apparent_power_ceiling_mva;
+    let net_reactive_mvar = (reactive_demand_mvar - statcom_compensation_mvar).max(0.0);
+    let s2 = apparent_power_ceiling_mva * apparent_power_ceiling_mva;
     let q2 = net_reactive_mvar * net_reactive_mvar;
     let max_active_mw_under_mva_limit = if s2 > q2 { sqrt(s2 - q2) } else { 0.0 };
 
-    let total_supply_mw: f64 = sorted.iter().map(|t| t.available_mw).sum();
-    let target_active_mw = input.active_demand_mw.min(max_active_mw_under_mva_limit);
-    let reactive_induced_curtailment_mw = (input.active_demand_mw.min(total_supply_mw)
-        - target_active_mw.min(total_supply_mw))
-    .max(0.0);
+    let total_supply_mw: f64 = sorted.iter().map(|t| t.available_mw.value()).sum();
+    let target_active_mw = active_demand_mw.min(max_active_mw_under_mva_limit);
+    let reactive_induced_curtailment_mw =
+        (active_demand_mw.min(total_supply_mw) - target_active_mw.min(total_supply_mw)).max(0.0);
 
     let mut remaining_mw = target_active_mw;
     let mut tiers = Vec::with_capacity(sorted.len());
@@ -176,11 +186,11 @@ pub fn evaluate_energy_envelope(
     let mut marginal_cost_usd_per_mwh = None;
 
     for t in &sorted {
-        let take = remaining_mw.min(t.available_mw).max(0.0);
+        let take = remaining_mw.min(t.available_mw.value()).max(0.0);
         remaining_mw = (remaining_mw - take).max(0.0);
-        let energy_mwh = take * input.period_hours;
-        let cost_usd = energy_mwh * t.marginal_cost_usd_per_mwh;
-        let co2_tonnes = (energy_mwh * t.co2_kg_per_mwh) / 1_000.0;
+        let energy_mwh = take * period_hours;
+        let cost_usd = energy_mwh * t.marginal_cost_usd_per_mwh.value();
+        let co2_tonnes = (energy_mwh * t.co2_kg_per_mwh.value()) / 1_000.0;
         dispatched_active_mw += take;
         if t.kind.is_renewable() {
             renewable_mw += take;
@@ -194,14 +204,14 @@ pub fn evaluate_energy_envelope(
         tiers.push(DispatchedTierRow {
             tier_id: t.tier_id.clone(),
             kind: t.kind,
-            dispatched_mw: take,
-            energy_mwh,
-            cost_usd,
-            co2_tonnes,
+            dispatched_mw: Qty::new(take),
+            energy_mwh: Qty::new(energy_mwh),
+            cost_usd: Qty::new(cost_usd),
+            co2_tonnes: Qty::new(co2_tonnes),
         });
     }
 
-    let curtailed_active_mw = (input.active_demand_mw - dispatched_active_mw).max(0.0);
+    let curtailed_active_mw = (active_demand_mw - dispatched_active_mw).max(0.0);
     let apparent_power_mva =
         sqrt(dispatched_active_mw * dispatched_active_mw + net_reactive_mvar * net_reactive_mvar);
     let effective_power_factor = if apparent_power_mva > 0.0 {
@@ -230,18 +240,18 @@ pub fn evaluate_energy_envelope(
         site_id: input.site_id.clone(),
         period_label: input.period_label.clone(),
         active_demand_mw: input.active_demand_mw,
-        net_reactive_mvar,
-        max_active_mw_under_mva_limit,
-        dispatched_active_mw,
-        curtailed_active_mw,
-        reactive_induced_curtailment_mw,
-        apparent_power_mva,
-        effective_power_factor,
-        renewable_energy_share,
+        net_reactive_mvar: Qty::new(net_reactive_mvar),
+        max_active_mw_under_mva_limit: Qty::new(max_active_mw_under_mva_limit),
+        dispatched_active_mw: Qty::new(dispatched_active_mw),
+        curtailed_active_mw: Qty::new(curtailed_active_mw),
+        reactive_induced_curtailment_mw: Qty::new(reactive_induced_curtailment_mw),
+        apparent_power_mva: Qty::new(apparent_power_mva),
+        effective_power_factor: Qty::new(effective_power_factor),
+        renewable_energy_share: Qty::new(renewable_energy_share),
         marginal_tier_id,
         marginal_cost_usd_per_mwh,
-        total_cost_usd,
-        total_co2_tonnes,
+        total_cost_usd: Qty::new(total_cost_usd),
+        total_co2_tonnes: Qty::new(total_co2_tonnes),
         spinning_reserve_gens_saved,
         tiers,
         execution_authorized: false,

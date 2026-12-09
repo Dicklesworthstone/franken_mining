@@ -32,44 +32,44 @@ pub struct MetamorphicSuiteReport {
 fn cube_mesh(ox: f64, oy: f64, oz: f64, side: f64) -> ClosedMeshVolumeInput {
     let verts = vec![
         Point3D {
-            x_m: ox,
-            y_m: oy,
-            z_m: oz,
+            x_m: Qty::new(ox),
+            y_m: Qty::new(oy),
+            z_m: Qty::new(oz),
         },
         Point3D {
-            x_m: ox + side,
-            y_m: oy,
-            z_m: oz,
+            x_m: Qty::new(ox + side),
+            y_m: Qty::new(oy),
+            z_m: Qty::new(oz),
         },
         Point3D {
-            x_m: ox + side,
-            y_m: oy + side,
-            z_m: oz,
+            x_m: Qty::new(ox + side),
+            y_m: Qty::new(oy + side),
+            z_m: Qty::new(oz),
         },
         Point3D {
-            x_m: ox,
-            y_m: oy + side,
-            z_m: oz,
+            x_m: Qty::new(ox),
+            y_m: Qty::new(oy + side),
+            z_m: Qty::new(oz),
         },
         Point3D {
-            x_m: ox,
-            y_m: oy,
-            z_m: oz + side,
+            x_m: Qty::new(ox),
+            y_m: Qty::new(oy),
+            z_m: Qty::new(oz + side),
         },
         Point3D {
-            x_m: ox + side,
-            y_m: oy,
-            z_m: oz + side,
+            x_m: Qty::new(ox + side),
+            y_m: Qty::new(oy),
+            z_m: Qty::new(oz + side),
         },
         Point3D {
-            x_m: ox + side,
-            y_m: oy + side,
-            z_m: oz + side,
+            x_m: Qty::new(ox + side),
+            y_m: Qty::new(oy + side),
+            z_m: Qty::new(oz + side),
         },
         Point3D {
-            x_m: ox,
-            y_m: oy + side,
-            z_m: oz + side,
+            x_m: Qty::new(ox),
+            y_m: Qty::new(oy + side),
+            z_m: Qty::new(oz + side),
         },
     ];
     let faces = vec![
@@ -150,57 +150,57 @@ pub fn run_metamorphic_suite() -> Result<MetamorphicSuiteReport, Refusal> {
     let c_mt = solve_fixed_point_cutoff(&FixedPointCutoffInput {
         site_label: "META-MT".to_string(),
         cost_mass_basis: MassBasis::MetricTonne,
-        total_cost_usd_per_mass_unit: cost_t,
-        metal_price_usd_per_oz: 2_000.0,
-        refining_cost_usd_per_oz: 10.0,
-        royalty_fraction: 0.03,
-        payable_fraction: 0.99,
+        total_cost_usd_per_mass_unit: Qty::new(cost_t),
+        metal_price_usd_per_oz: Qty::new(2_000.0),
+        refining_cost_usd_per_oz: Qty::new(10.0),
+        royalty_fraction: Qty::new(0.03),
+        payable_fraction: Qty::new(0.99),
         recovery_model: RecoveryCurveModel::ExponentialSaturation {
-            a: 0.92,
-            b: 0.35,
-            k_per_gpt: 0.40,
+            a: Qty::new(0.92),
+            b: Qty::new(0.35),
+            k_per_gpt: Qty::new(0.40),
         },
-        initial_guess_gpt: 2.0,
-        tolerance_gpt: 1e-11,
+        initial_guess_gpt: Qty::new(2.0),
+        tolerance_gpt: Qty::new(1e-11),
         max_iterations: 100,
     })?;
     let c_st = solve_fixed_point_cutoff(&FixedPointCutoffInput {
         site_label: "META-ST".to_string(),
         cost_mass_basis: MassBasis::ShortTon,
-        total_cost_usd_per_mass_unit: cost_t * METRIC_TONNES_PER_SHORT_TON,
-        metal_price_usd_per_oz: 2_000.0,
-        refining_cost_usd_per_oz: 10.0,
-        royalty_fraction: 0.03,
-        payable_fraction: 0.99,
+        total_cost_usd_per_mass_unit: Qty::new(cost_t * METRIC_TONNES_PER_SHORT_TON),
+        metal_price_usd_per_oz: Qty::new(2_000.0),
+        refining_cost_usd_per_oz: Qty::new(10.0),
+        royalty_fraction: Qty::new(0.03),
+        payable_fraction: Qty::new(0.99),
         recovery_model: RecoveryCurveModel::ExponentialSaturation {
-            a: 0.92,
-            b: 0.35,
-            k_per_gpt: 0.40,
+            a: Qty::new(0.92),
+            b: Qty::new(0.35),
+            k_per_gpt: Qty::new(0.40),
         },
-        initial_guess_gpt: 2.0,
-        tolerance_gpt: 1e-11,
+        initial_guess_gpt: Qty::new(2.0),
+        tolerance_gpt: Qty::new(1e-11),
         max_iterations: 100,
     })?;
-    let unit_ok = (c_mt.cutoff_grade_gpt - c_st.cutoff_grade_gpt).abs() < 1e-10;
+    let unit_ok = (c_mt.cutoff_grade_gpt.value() - c_st.cutoff_grade_gpt.value()).abs() < 1e-10;
     rows.push(MetamorphicCheckRow {
         relation_id: "META-PLAN-UNIT-BASIS-CUTOFF".to_string(),
         passed: unit_ok,
         detail: format!(
             "delta_gpt={:.3e}",
-            (c_mt.cutoff_grade_gpt - c_st.cutoff_grade_gpt).abs()
+            (c_mt.cutoff_grade_gpt.value() - c_st.cutoff_grade_gpt.value()).abs()
         ),
     });
 
     // 2. Closed-mesh divergence volume is invariant under 10^6 m UTM translation (BD-254).
     let v_origin = evaluate_closed_mesh_volume(&cube_mesh(0.0, 0.0, 0.0, 12.0))?;
     let v_utm = evaluate_closed_mesh_volume(&cube_mesh(650_000.0, 4_850_000.0, 1_450.0, 12.0))?;
-    let trans_ok = (v_origin.volume_m3 - v_utm.volume_m3).abs() < 1e-9;
+    let trans_ok = (v_origin.volume_m3.value() - v_utm.volume_m3.value()).abs() < 1e-9;
     rows.push(MetamorphicCheckRow {
         relation_id: "META-OPS-MESH-UTM-TRANSLATION".to_string(),
         passed: trans_ok,
         detail: format!(
             "delta_m3={:.3e}",
-            (v_origin.volume_m3 - v_utm.volume_m3).abs()
+            (v_origin.volume_m3.value() - v_utm.volume_m3.value()).abs()
         ),
     });
 
@@ -227,13 +227,23 @@ pub fn run_metamorphic_suite() -> Result<MetamorphicSuiteReport, Refusal> {
     // 4. Swebrec CDF is strictly monotone non-decreasing across sieve sizes (fmine-blast).
     let sw = evaluate_swebrec(&SwebrecInput {
         domain_id: "META-SW".to_string(),
-        x50_mm: 180.0,
-        x_max_mm: 1_000.0,
-        undulation_b: 2.1,
-        eval_sizes_mm: vec![5.0, 20.0, 80.0, 180.0, 400.0, 850.0],
+        x50_mm: Qty::new(180.0),
+        x_max_mm: Qty::new(1_000.0),
+        undulation_b: Qty::new(2.1),
+        eval_sizes_mm: vec![
+            Qty::new(5.0),
+            Qty::new(20.0),
+            Qty::new(80.0),
+            Qty::new(180.0),
+            Qty::new(400.0),
+            Qty::new(850.0),
+        ],
         domain_calibrated: false,
     })?;
-    let sw_mono = sw.passing_curve.windows(2).all(|w| w[0].1 < w[1].1);
+    let sw_mono = sw
+        .passing_curve
+        .windows(2)
+        .all(|w| w[0].1.value() < w[1].1.value());
     rows.push(MetamorphicCheckRow {
         relation_id: "META-BLAST-SWEBREC-MONOTONE".to_string(),
         passed: sw_mono,
@@ -244,62 +254,67 @@ pub fn run_metamorphic_suite() -> Result<MetamorphicSuiteReport, Refusal> {
     let q8 = evaluate_fleet_queue_bounds(&LoadHaulFleetConfig::gb17_single_shovel(8, 1))?;
     let q10 = evaluate_fleet_queue_bounds(&LoadHaulFleetConfig::gb17_single_shovel(10, 1))?;
     let q14 = evaluate_fleet_queue_bounds(&LoadHaulFleetConfig::gb17_single_shovel(14, 1))?;
-    let q_mono = q8.finite_source_mean_queue_min < q10.finite_source_mean_queue_min
-        && q10.finite_source_mean_queue_min < q14.finite_source_mean_queue_min;
+    let q_mono = q8.finite_source_mean_queue_min.value() < q10.finite_source_mean_queue_min.value()
+        && q10.finite_source_mean_queue_min.value() < q14.finite_source_mean_queue_min.value();
     rows.push(MetamorphicCheckRow {
         relation_id: "META-OPS-QUEUE-MONOTONE-FLEET".to_string(),
         passed: q_mono,
         detail: format!(
             "W8={:.2}<W10={:.2}<W14={:.2}",
-            q8.finite_source_mean_queue_min,
-            q10.finite_source_mean_queue_min,
-            q14.finite_source_mean_queue_min
+            q8.finite_source_mean_queue_min.value(),
+            q10.finite_source_mean_queue_min.value(),
+            q14.finite_source_mean_queue_min.value()
         ),
     });
 
     // 6. Stochastic LOM positive cash-flow scaling scales VSS & EVPI linearly (BD-270).
     let base_slom = evaluate_stochastic_lom(&StochasticLomInput {
         study_id: "META-SLOM".to_string(),
-        discount_rate: 0.08,
+        discount_rate: Qty::new(0.08),
         reconciliation_calibrated: true,
         candidate_plans: vec![
             CandidateLomPlan {
                 plan_id: "DET".to_string(),
                 is_deterministic_mean_plan: true,
-                realization_period_cashflows_usd: vec![vec![10.0], vec![30.0]],
+                realization_period_cashflows_usd: vec![vec![Qty::new(10.0)], vec![Qty::new(30.0)]],
             },
             CandidateLomPlan {
                 plan_id: "STOCH".to_string(),
                 is_deterministic_mean_plan: false,
-                realization_period_cashflows_usd: vec![vec![20.0], vec![26.0]],
+                realization_period_cashflows_usd: vec![vec![Qty::new(20.0)], vec![Qty::new(26.0)]],
             },
         ],
     })?;
     let scaled_slom = evaluate_stochastic_lom(&StochasticLomInput {
         study_id: "META-SLOM".to_string(),
-        discount_rate: 0.08,
+        discount_rate: Qty::new(0.08),
         reconciliation_calibrated: true,
         candidate_plans: vec![
             CandidateLomPlan {
                 plan_id: "DET".to_string(),
                 is_deterministic_mean_plan: true,
-                realization_period_cashflows_usd: vec![vec![50.0], vec![150.0]],
+                realization_period_cashflows_usd: vec![vec![Qty::new(50.0)], vec![Qty::new(150.0)]],
             },
             CandidateLomPlan {
                 plan_id: "STOCH".to_string(),
                 is_deterministic_mean_plan: false,
-                realization_period_cashflows_usd: vec![vec![100.0], vec![130.0]],
+                realization_period_cashflows_usd: vec![
+                    vec![Qty::new(100.0)],
+                    vec![Qty::new(130.0)],
+                ],
             },
         ],
     })?;
-    let scale_ok = (scaled_slom.vss.mean_usd - 5.0 * base_slom.vss.mean_usd).abs() < 1e-10
-        && (scaled_slom.evpi.mean_usd - 5.0 * base_slom.evpi.mean_usd).abs() < 1e-10;
+    let scale_ok = (scaled_slom.vss.mean_usd.value() - 5.0 * base_slom.vss.mean_usd.value()).abs()
+        < 1e-10
+        && (scaled_slom.evpi.mean_usd.value() - 5.0 * base_slom.evpi.mean_usd.value()).abs()
+            < 1e-10;
     rows.push(MetamorphicCheckRow {
         relation_id: "META-PLAN-STOCHASTIC-HOMOGENEITY".to_string(),
         passed: scale_ok,
         detail: format!(
             "vss_ratio={:.6}",
-            scaled_slom.vss.mean_usd / base_slom.vss.mean_usd
+            scaled_slom.vss.mean_usd.value() / base_slom.vss.mean_usd.value()
         ),
     });
 

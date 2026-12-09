@@ -14,7 +14,7 @@ Headframe drill-and-blast kernel crate implementing Kuz-Ram (`19/30` exponent) a
 - Ore/waste geometry, horizontal BMM heave vectors, recovery, metal price, processing cost, shift-recoverable fraction, mixing kernel width, and BMM monitoring cost (`GB-18`).
 - Paired blast-monitoring distance `D`, charge-per-delay `W`, and measured peak particle velocity `PPV` observations, receptor limit, exceedance multiplier, and flyrock policy parameters.
 - Rotary MWD telemetry (thrust `F`, RPM `N`, torque `T`, bit area `A`, penetration rate `ROP`, rig/bit hierarchical bias) and underground round design vs surveyed advance/profile.
-- Dependencies: `fmine-core`, `fmine-units`, `fmine-time`, `fmine-evidence`, `fmine-claim`, `fmine-numerics`, `fmine-calib` (downward-only `K2 → K0/S0`, zero I/O, zero bare `f64` parameters in `pub fn` per `L-6`, zero OT write paths per `INV-011`).
+- Dependencies: `fmine-core`, `fmine-units`, `fmine-time`, `fmine-evidence`, `fmine-claim`, `fmine-numerics`, `fmine-calib` (downward-only `K2 → K0/S0`, zero I/O, zero bare `f64` parameters, return types, or public struct/enum fields via `fmine_units::Qty` per `L-6` and `INV-001`, zero OT write paths per `INV-011`).
 
 ## 3. Outputs
 - `KuzRamReport`, `SwebrecCurveReport`, and `ImageFinesBiasReport`.
