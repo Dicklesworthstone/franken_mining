@@ -1,7 +1,7 @@
 //! DESIGN (BD-347): exercise the real binary from issuance to withdrawal and attempted reuse.
 //! The workbooks and owner key are invented; these are known-answer protocol tests, not live issuer proof.
 
-#![cfg(target_os = "linux")]
+#![cfg(unix)]
 #![allow(clippy::expect_used)] // Test fixtures fail with context; production keeps the workspace ban.
 
 use std::fs;
@@ -15,15 +15,21 @@ use fmine_claim::reliance::{IssuanceLane, IssuanceRecord, RoleId};
 use fmine_core::hash::{Digest32, blake3_hash};
 use fmine_io::reliance::Journal;
 
+#[cfg(target_os = "linux")]
 const CREATED: &str = "2030-01-01T00:00:00Z";
+#[cfg(target_os = "linux")]
 const ISSUED: &str = "2030-01-01T00:00:01Z";
+#[cfg(target_os = "linux")]
 const CHECKED: &str = "2030-01-01T00:00:02Z";
+#[cfg(target_os = "linux")]
 const WITHDRAWN: &str = "2030-01-01T00:00:03Z";
+#[cfg(target_os = "linux")]
 const AFTER: &str = "2030-01-01T00:00:04Z";
 
 struct Workspace(PathBuf);
 
 impl Workspace {
+    #[cfg(target_os = "linux")]
     fn new() -> Self {
         Self::with_policy(CREATED, 60_000_000_000, 2)
     }
@@ -147,6 +153,7 @@ impl Workspace {
             .collect()
     }
 
+    #[cfg(target_os = "linux")]
     fn issue(&self, output: &str, role: &str, time: &str, key: &str, expected: i32) -> String {
         self.run(
             &[
@@ -174,6 +181,7 @@ impl Workspace {
         )
     }
 
+    #[cfg(target_os = "linux")]
     fn issue_registered(
         &self,
         output: &str,
@@ -210,6 +218,7 @@ impl Workspace {
         self.run(&args, expected)
     }
 
+    #[cfg(target_os = "linux")]
     fn check(&self, target: &str, now: &str, extra: &[&str]) -> String {
         let head = self.head().to_hex();
         let mut args = vec![
@@ -229,6 +238,7 @@ impl Workspace {
         self.run(&args, 0)
     }
 
+    #[cfg(target_os = "linux")]
     fn export(&self, source: &str, output: &str, now: &str, expected: i32) -> String {
         self.run(
             &[
@@ -258,6 +268,7 @@ impl Drop for Workspace {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn status(text: &str, expected: &str, reusable: bool) {
     assert!(
         text.contains(&format!("\"reliance_status\":\"{expected}\"")),
@@ -269,6 +280,7 @@ fn status(text: &str, expected: &str, reusable: bool) {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn issued_copies_are_recallable_and_withdrawal_blocks_reuse_without_destroying_evidence() {
     let w = Workspace::new();
@@ -407,6 +419,7 @@ fn issued_copies_are_recallable_and_withdrawal_blocks_reuse_without_destroying_e
     assert_eq!(fs::read(w.path("reliance.log")).unwrap(), journal_bytes);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn missing_stale_future_or_uncertain_trust_cannot_authorize_current_reuse() {
     let w = Workspace::new();
@@ -543,6 +556,7 @@ fn missing_stale_future_or_uncertain_trust_cannot_authorize_current_reuse() {
     assert!(stale_pin.contains("trusted_head_mismatch"), "{stale_pin}");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn invalid_authority_and_existing_destinations_leave_journal_and_artifacts_unchanged() {
     let w = Workspace::new();
@@ -602,6 +616,7 @@ fn invalid_authority_and_existing_destinations_leave_journal_and_artifacts_uncha
     assert_eq!(fs::read(w.path("reliance.log")).unwrap(), issued_journal);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn registered_source_issuance_preserves_lane_verifies_bytes_and_supports_supersession() {
     const FIRST: &str = "2030-07-01T00:00:01Z";
@@ -697,6 +712,7 @@ fn registered_source_issuance_preserves_lane_verifies_bytes_and_supports_superse
     assert_eq!(fs::read(w.path("q2.json")).unwrap(), second_bytes);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn explicit_and_host_clock_commands_share_issuances_and_withdrawal_authority() {
     let seconds = i64::try_from(
@@ -1012,6 +1028,7 @@ fn ordinary_assurance_output_registers_the_exact_selected_format() {
     assert_eq!(w.records().len(), 2);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn explicit_receipt_alias_forwards_original_provenance_and_withdrawal_blocks_new_recipient() {
     let (w, created) = Workspace::with_live_clock();
@@ -1180,4 +1197,36 @@ fn explicit_receipt_alias_forwards_original_provenance_and_withdrawal_blocks_new
     assert_eq!(w.records(), records);
     assert_eq!(fs::read(w.path("original.json")).unwrap(), bytes);
     assert_eq!(fs::read(w.path("forwarded.json")).unwrap(), bytes);
+}
+
+#[test]
+fn e2e_reliance_script_runs_protocol_and_tamper_checks_against_binary() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let script = root.join("scripts/e2e/reliance.sh");
+    let output = Command::new("bash")
+        .arg(&script)
+        .current_dir(&root)
+        .env("FMINE_BIN", env!("CARGO_BIN_EXE_fmine"))
+        .output()
+        .expect("execute scripts/e2e/reliance.sh");
+    assert!(
+        output.status.success(),
+        "scripts/e2e/reliance.sh failed ({:?})\nstdout:\n{}\nstderr:\n{}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    for step in [
+        "\"step\":\"issue_synthetic\"",
+        "\"step\":\"check_current\"",
+        "\"step\":\"recall_revision_and_claim\"",
+        "\"step\":\"check_stale_offline\"",
+        "\"step\":\"withdraw_output\"",
+        "\"step\":\"supersede_and_withdraw_replacement\"",
+        "\"step\":\"unauthorized_withdrawal_refused\"",
+        "\"step\":\"tamper_chain_refused\"",
+    ] {
+        assert!(stdout.contains(step), "missing log step {step}\n{stdout}");
+    }
 }

@@ -2067,3 +2067,29 @@ against them and run on the 18 registered workbooks (BD-321, BD-322).
     interval [103.5, 104.5] under the printed annual step of US$0.001M. The three unshifted
     timing conventions and the two shifted mid-year candidates do not match. This is an
     inference from the cited arithmetic. The publisher's model and spreadsheet are separate evidence.
+
+- **E877** Barrick public-lane same-quarter YoY AISC waterfall census over the registered 20-workbook
+  corpus (`2024Q1`–`2026Q3`) via `repro/barrick/waterfall_census.py` and `xtask::public_waterfall`
+  (FACT, verified 2026-12-09 UTC, BD-333.S3).
+  - Independent Python census (`repro/barrick/waterfall_census.py`, verifying all 20 registered
+    workbook SHA-256 digests in `registries/sources/barrick.toml`) and Rust `fmine-public::waterfall`
+    (`test:xtask::public_waterfall::barrick_waterfall_counts_and_north_mara_match_independent_census`,
+    31/31 PASS) agree on every pair classification, exact rate/gap value, fallback effect, LMDI bar,
+    rounding enclosure, and sign flag (`0` unclassified pairs).
+  - **20-workbook (`2024Q1`–`2026Q3`) counts:** `98` gold-site YoY pairs (`49` LMDI, `5` signed
+    Veladero `additive_fallback` for `"R not published"`, `44` refused; `64` pairs with both
+    first-published AISC tables); `83/294` LMDI bars `sign_not_determined`. Excluded by scope: `21`
+    copper pairs (`7` Jabal Sayid, `7` Lumwana, `7` Zaldívar) and `7` copper aggregate pairs (`Total
+    Copper`), plus regional/company exclusions in full assurance inventory. (Through 18-workbook
+    `2026Q2`: `84` gold-site pairs = `40` LMDI, `4` Veladero fallback, `40` refused; `70/240`
+    indeterminate signs.)
+  - **North Mara `2025Q2 → 2026Q2` known answer:** printed AISC delta `2,577 − 1,292 = 1,285`
+    splits exactly into LMDI bar sum `45640/37` (`1,233.5135…`) + printed-rate gap `1905/37`
+    (`51.4865…`). In-memory `+10%` grade control (`1.80 → 1.98 g/t`, `Minestats3!H18`) shifts the
+    grade bar by `−174.21850713853705…` USD/oz and the balance bar `B` by `+174.21850713853705…`
+    USD/oz (`closure_error = 0`, `non_identifying = true`).
+  - **Comparison to E699 (`26/127` non-factorable, `72/606` sign indeterminate):** E699's historical
+    row manifest is unavailable; differences reflect current first-published-only vintage discipline
+    (`2024Q1`/`2024Q2` lack original AISC workbooks), copper/aggregate exclusions, strict
+    same-release selected-operand consistency and ownership guards, and conservative `k/2` interval
+    bounds. No figures were tuned to match E699.
