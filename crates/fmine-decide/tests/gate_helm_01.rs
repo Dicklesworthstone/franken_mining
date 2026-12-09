@@ -35,7 +35,7 @@ use fmine_evidence::{EpistemicStatus, EvidenceClass, KnowledgeState};
 use fmine_numerics::exact_feas::Rat;
 use fmine_numerics::voi::VoiProblem;
 use fmine_time::{Anchor, RecordTime, TimeEvidence};
-use fmine_units::{Currency, ExactQty, ImportedValue, Money};
+use fmine_units::{Currency, ExactQty, ImportedValue, Money, Qty};
 
 const SECOND_NS: i64 = 1_000_000_000;
 
@@ -366,8 +366,11 @@ fn build_loulo_2023_retrospective() -> RetrospectiveFixture {
             campaign_id: "reagent_power_audit".into(),
             description: "90-day reagent & power cost verification audit ($4M test + $2M delay)"
                 .into(),
-            cost_usd_m: 6.0,
-            likelihood: vec![vec![0.8, 0.2], vec![0.2, 0.8]],
+            cost_usd_m: Qty::new(6.0),
+            likelihood: vec![
+                vec![Qty::new(0.8), Qty::new(0.2)],
+                vec![Qty::new(0.2), Qty::new(0.8)],
+            ],
         }],
     )
     .expect("VOI campaign ranks");
@@ -715,8 +718,11 @@ fn build_lumwana_2025_retrospective() -> RetrospectiveFixture {
             description:
                 "180-day Super Pit bulk variability metallurgical testwork ($12M + $8M delay)"
                     .into(),
-            cost_usd_m: 20.0,
-            likelihood: vec![vec![0.15, 0.85], vec![0.85, 0.15]],
+            cost_usd_m: Qty::new(20.0),
+            likelihood: vec![
+                vec![Qty::new(0.15), Qty::new(0.85)],
+                vec![Qty::new(0.85), Qty::new(0.15)],
+            ],
         }],
     )
     .expect("Lumwana VOI campaign ranks");

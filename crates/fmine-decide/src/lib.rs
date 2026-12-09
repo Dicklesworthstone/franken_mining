@@ -12,7 +12,15 @@ use fmine_core::codec::Encoder;
 use fmine_core::id::{ObjectId, PrefixKind};
 use fmine_evidence::{Color, Refusal, RefusalCode};
 use fmine_numerics::voi::{VoiAnalysis, VoiError, VoiExperiment, VoiProblem, VoiSummary};
-use fmine_units::{Currency, ExactQty, ImportedValue, UNREGISTERED_UNIT};
+use fmine_units::{Currency, ExactQty, ImportedValue, Neutral, Qty, UNREGISTERED_UNIT};
+
+/// Zero-sized phantom dimension marker for monetary quantities in USD millions (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UsdMillions;
+
+/// Zero-sized phantom dimension marker for conditional signal-likelihood probabilities (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SignalLikelihood;
 
 pub mod bounds;
 pub mod card;
@@ -99,8 +107,8 @@ impl FlipMargin {
 pub struct VoiCampaign {
     pub campaign_id: String,
     pub description: String,
-    pub cost_usd_m: f64,
-    pub likelihood: Vec<Vec<f64>>,
+    pub cost_usd_m: Qty<UsdMillions>,
+    pub likelihood: Vec<Vec<Qty<SignalLikelihood>>>,
 }
 
 /// Evaluated and ranked VOI campaign (`GATE-HELM-02`).
@@ -108,12 +116,12 @@ pub struct VoiCampaign {
 pub struct VoiRankedItem {
     pub campaign_id: String,
     pub description: String,
-    pub cost_usd_m: f64,
+    pub cost_usd_m: Qty<UsdMillions>,
     pub summary: VoiSummary,
     /// Full conditional decision policy from the same evaluation as `summary`.
     pub analysis: VoiAnalysis,
     /// Undefined for every zero-cost campaign, including one with zero EVSI.
-    pub benefit_cost_ratio: Option<f64>,
+    pub benefit_cost_ratio: Option<Qty<Neutral>>,
 }
 
 /// Evaluates and ranks candidate `VoiCampaign`s by descending `net_voi` (`EVSI - cost`),
@@ -139,14 +147,20 @@ pub fn rank_voi_campaigns(
     let mut items = campaigns
         .iter()
         .map(|c| {
+            let cost = c.cost_usd_m.value();
+            let raw_likelihood: Vec<Vec<f64>> = c
+                .likelihood
+                .iter()
+                .map(|row| row.iter().map(|p| p.value()).collect())
+                .collect();
             let analysis = validated
                 .evaluate(VoiExperiment {
-                    likelihood: &c.likelihood,
-                    cost: c.cost_usd_m,
+                    likelihood: &raw_likelihood,
+                    cost,
                 })
                 .map_err(voi_refusal)?;
-            let benefit_cost_ratio = if c.cost_usd_m > 0.0 {
-                let ratio = analysis.summary.evsi / c.cost_usd_m;
+            let benefit_cost_ratio = if cost > 0.0 {
+                let ratio = analysis.summary.evsi / cost;
                 if !ratio.is_finite() || (analysis.summary.evsi > 0.0 && ratio == 0.0) {
                     return Err(Refusal::new(
                         RefusalCode::NumericalCertificateFailed207,
@@ -156,7 +170,7 @@ pub fn rank_voi_campaigns(
                         ),
                     ));
                 }
-                Some(ratio)
+                Some(Qty::new(ratio))
             } else {
                 None
             };
@@ -439,11 +453,9 @@ impl DecisionCard {
         enc.put_u64(self.top_voi_items.len() as u64);
         for item in &self.top_voi_items {
             enc.put_str(&item.description);
-            enc.put_u64(item.cost_usd_m.to_bits());
-            encode_optional_values(
-                &mut enc,
-                item.benefit_cost_ratio.as_ref().map(std::slice::from_ref),
-            );
+            enc.put_u64(item.cost_usd_m.value().to_bits());
+            let bcr_val = item.benefit_cost_ratio.map(Qty::value);
+            encode_optional_values(&mut enc, bcr_val.as_ref().map(std::slice::from_ref));
             encode_voi_summary(&mut enc, item.summary);
             encode_voi_summary(&mut enc, item.analysis.summary);
             encode_values(&mut enc, &item.analysis.prior_action_values);
@@ -522,7 +534,7 @@ impl DecisionCard {
         for v in &self.top_voi_items {
             let ratio = v.benefit_cost_ratio.map_or_else(
                 || "undefined (zero campaign cost)".to_string(),
-                |ratio| format!("{ratio:.2}x"),
+                |ratio| format!("{:.2}x", ratio.value()),
             );
             out.push_str(&format!(
                 "### {}\n\n{}\n\n\
@@ -533,7 +545,7 @@ impl DecisionCard {
                 v.campaign_id,
                 v.description,
                 v.summary.evsi,
-                v.cost_usd_m,
+                v.cost_usd_m.value(),
                 v.summary.net_voi,
                 ratio,
                 v.analysis.prior_best_actions,
@@ -1164,6 +1176,12 @@ mod tests {
         assert_eq!(card.color.rank(), ColorRank::Validated);
     }
 
+    fn likelihood_matrix(rows: &[&[f64]]) -> Vec<Vec<Qty<SignalLikelihood>>> {
+        rows.iter()
+            .map(|r| r.iter().copied().map(Qty::new).collect())
+            .collect()
+    }
+
     #[test]
     fn voi_campaigns_rank_by_net_value() {
         let problem = VoiProblem {
@@ -1174,14 +1192,14 @@ mod tests {
             VoiCampaign {
                 campaign_id: "CAMP-LOW".to_string(),
                 description: "Single scout hole".to_string(),
-                cost_usd_m: 1.5,
-                likelihood: vec![vec![0.65, 0.35], vec![0.35, 0.65]],
+                cost_usd_m: Qty::new(1.5),
+                likelihood: likelihood_matrix(&[&[0.65, 0.35], &[0.35, 0.65]]),
             },
             VoiCampaign {
                 campaign_id: "CAMP-HIGH".to_string(),
                 description: "3-hole HQ fence + met locked-cycle".to_string(),
-                cost_usd_m: 3.0,
-                likelihood: vec![vec![0.92, 0.08], vec![0.08, 0.92]],
+                cost_usd_m: Qty::new(3.0),
+                likelihood: likelihood_matrix(&[&[0.92, 0.08], &[0.08, 0.92]]),
             },
         ];
         let ranked = rank_voi_campaigns(&problem, &campaigns).expect("valid finite campaigns");
@@ -1200,8 +1218,8 @@ mod tests {
         VoiCampaign {
             campaign_id: id.into(),
             description: "Synthetic GB-29 metallurgical testwork and delay".into(),
-            cost_usd_m: cost,
-            likelihood: vec![vec![0.85, 0.15], vec![0.15, 0.85]],
+            cost_usd_m: Qty::new(cost),
+            likelihood: likelihood_matrix(&[&[0.85, 0.15], &[0.15, 0.85]]),
         }
     }
 
@@ -1215,7 +1233,7 @@ mod tests {
     #[test]
     fn gb29_ranking_exposes_the_observation_that_changes_the_action() {
         let mut useless = testwork_campaign("uninformative", 1.0);
-        useless.likelihood = vec![vec![0.5, 0.5], vec![0.5, 0.5]];
+        useless.likelihood = likelihood_matrix(&[&[0.5, 0.5], &[0.5, 0.5]]);
         let ranked = rank_voi_campaigns(
             &testwork_problem(),
             &[useless, testwork_campaign("testwork", 9.8)],
@@ -1229,7 +1247,7 @@ mod tests {
         close(testwork.summary.evsi, 41.0);
         close(testwork.summary.net_voi, 31.2);
         close(
-            testwork.benefit_cost_ratio.expect("positive cost"),
+            testwork.benefit_cost_ratio.expect("positive cost").value(),
             41.0 / 9.8,
         );
         assert_eq!(testwork.analysis.prior_best_actions, [0]);
@@ -1280,7 +1298,7 @@ mod tests {
             payoffs: vec![vec![10.0, 10.0, 0.0], vec![-10.0, -10.0, 0.0]],
         };
         let mut campaign = testwork_campaign("beta", 0.0);
-        campaign.likelihood = vec![vec![1.0, 0.0, 0.0], vec![0.0, 1.0, 0.0]];
+        campaign.likelihood = likelihood_matrix(&[&[1.0, 0.0, 0.0], &[0.0, 1.0, 0.0]]);
         let mut alpha = campaign.clone();
         alpha.campaign_id = "alpha".into();
         let ranked = rank_voi_campaigns(&problem, &[campaign, alpha]).expect("valid ties");
@@ -1309,7 +1327,7 @@ mod tests {
         ));
 
         let mut free_useless = testwork_campaign("free-useless", 0.0);
-        free_useless.likelihood = vec![vec![1.0], vec![1.0]];
+        free_useless.likelihood = likelihood_matrix(&[&[1.0], &[1.0]]);
         let ranked =
             rank_voi_campaigns(&problem, &[free_useless]).expect("free uninformative test");
         close(ranked[0].summary.evsi, 0.0);
@@ -1336,7 +1354,10 @@ mod tests {
             vec![vec![f64::NAN, 0.5], vec![0.5, 0.5]],
         ] {
             let mut campaign = testwork_campaign("bad-likelihood", 1.0);
-            campaign.likelihood = likelihood;
+            campaign.likelihood = likelihood
+                .into_iter()
+                .map(|r| r.into_iter().map(Qty::new).collect())
+                .collect();
             invalid.push(campaign);
         }
         for campaign in invalid {
@@ -1363,7 +1384,10 @@ mod tests {
             &[testwork_campaign("small-cost", 1e-10)],
         )
         .expect("positive cost is not treated as free");
-        close(ranked[0].benefit_cost_ratio.expect("defined"), 41.0 / 1e-10);
+        close(
+            ranked[0].benefit_cost_ratio.expect("defined").value(),
+            41.0 / 1e-10,
+        );
         assert_eq!(
             rank_voi_campaigns(
                 &testwork_problem(),
@@ -1380,8 +1404,8 @@ mod tests {
         let costly_perfect_test = VoiCampaign {
             campaign_id: "underflow".into(),
             description: "Synthetic representable gain with an unrepresentable ratio".into(),
-            cost_usd_m: f64::MAX,
-            likelihood: vec![vec![1.0, 0.0], vec![0.0, 1.0]],
+            cost_usd_m: Qty::new(f64::MAX),
+            likelihood: likelihood_matrix(&[&[1.0, 0.0], &[0.0, 1.0]]),
         };
         assert_eq!(
             rank_voi_campaigns(&tiny_payoffs, &[costly_perfect_test])

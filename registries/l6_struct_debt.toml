@@ -26,24 +26,9 @@ max_returns = 14
 max_fields = 136
 
 [[debt]]
-crate = "fmine-decide"
-max_returns = 0
-max_fields = 4
-
-[[debt]]
 crate = "fmine-drill"
 max_returns = 4
 max_fields = 90
-
-[[debt]]
-crate = "fmine-econ"
-max_returns = 0
-max_fields = 3
-
-[[debt]]
-crate = "fmine-estimate"
-max_returns = 0
-max_fields = 8
 
 [[debt]]
 crate = "fmine-geom"
@@ -114,8 +99,3 @@ max_fields = 387
 crate = "fmine-tailings"
 max_returns = 0
 max_fields = 65
-
-[[debt]]
-crate = "fmine-workforce"
-max_returns = 0
-max_fields = 9
