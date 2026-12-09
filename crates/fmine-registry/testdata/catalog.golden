@@ -74,7 +74,7 @@ FMINE-REF-505
 FMINE-REF-506
 FMINE-REF-507
 FMINE-REF-508
-[verbs] 117
+[verbs] 128
 decide card
 decide production
 decide investment
@@ -191,4 +191,15 @@ plant met-import
 decide scheme
 report public
 reserves rollforward
+geotech tarp
+tailings gistm
+workforce roster
+ops haul
+ops blast
+plan refractory
+strata krige
+strata estimate
+explore portfolio
+view export
+acct check
 reserves render

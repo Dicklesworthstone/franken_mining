@@ -139,3 +139,7 @@ to = "fmine-decide"
 [[allowed_same_layer_edge]]
 from = "fmine-cli"
 to = "fmine-report"
+
+[[allowed_same_layer_edge]]
+from = "fmine-cli"
+to = "fmine-view"

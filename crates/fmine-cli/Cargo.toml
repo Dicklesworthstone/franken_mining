@@ -47,6 +47,21 @@ fmine-plant = { path = "../fmine-plant" }
 fmine-reserves = { path = "../fmine-reserves" }
 fmine-acctpack = { path = "../fmine-acctpack" }
 fmine-metalacct = { path = "../fmine-metalacct" }
+fmine-materials = { path = "../fmine-materials" }
+fmine-geostat = { path = "../fmine-geostat" }
+fmine-geotech = { path = "../fmine-geotech" }
+fmine-tailings = { path = "../fmine-tailings" }
+fmine-blast = { path = "../fmine-blast" }
+fmine-workforce = { path = "../fmine-workforce" }
+fmine-belief = { path = "../fmine-belief" }
+fmine-plan = { path = "../fmine-plan" }
+fmine-ops = { path = "../fmine-ops" }
+fmine-estimate = { path = "../fmine-estimate" }
+fmine-infer = { path = "../fmine-infer" }
+fmine-prospect = { path = "../fmine-prospect" }
+fmine-view = { path = "../fmine-view" }
+fmine-geom = { path = "../fmine-geom" }
+fmine-fa-bridge = { path = "../fmine-fa-bridge" }
 
 [dev-dependencies]
 fmine-authz = { path = "../fmine-authz" }

@@ -1,5 +1,6 @@
 //! FrankenMining CLI (`fmine`) implementation (`WP-06`, `BD-111`–`BD-117`, `BD-071`).
 
+mod acct;
 #[path = "assure_report/figures.rs"]
 mod assure_figures;
 pub mod assure_html;
@@ -20,8 +21,10 @@ pub mod drill_monitor;
 pub mod drill_qaqc;
 pub mod drill_quality;
 pub mod drill_verify_index;
+mod explore;
 mod forecast;
 pub mod geo;
+mod geotech;
 mod guidance;
 mod guidance_capacity;
 pub mod html;
@@ -34,6 +37,7 @@ mod lint_html;
 mod lint_publicness;
 mod lint_reserve;
 pub mod mirror;
+mod ops;
 pub mod packet;
 pub mod pit;
 mod plan_certificate;
@@ -51,7 +55,9 @@ pub mod schedule;
 mod screen_target;
 mod spatial;
 mod stock_value;
+mod strata;
 mod tables;
+mod tailings;
 mod track_record;
 mod track_record_as_of;
 pub mod track_record_binding;
@@ -60,7 +66,9 @@ mod track_record_data;
 mod track_record_price;
 mod triage;
 pub mod verb_catalog;
+mod view;
 pub mod waterfall;
+mod workforce;
 mod worksheet_input;
 
 pub use decision::journal as decision_journal;
@@ -232,6 +240,28 @@ pub enum CliCommand {
         docs: PathBuf,
         table_as_of: Option<String>,
     },
+    /// Highwall TARP stream & limit-equilibrium section evaluation (`BD-9VSU`).
+    GeotechTarp(geotech::SliceInput),
+    /// Freeboard GISTM evidence matrix & B-bar rate-of-rise TARP (`BD-9VSU`).
+    TailingsGistm(geotech::SliceInput),
+    /// Muster pseudonymous shift-roster feasibility & MUE CCV streams (`BD-9VSU`).
+    WorkforceRoster(geotech::SliceInput),
+    /// Headframe GMG time usage, queue bounds, and load-and-haul DES (`BD-9VSU`).
+    OpsHaul(geotech::SliceInput),
+    /// Headframe Kuz-Ram/Swebrec fragmentation and PPV charge-limit model (`BD-9VSU`).
+    OpsBlast(geotech::SliceInput),
+    /// Pushback Four Corners roaster, PV Float+POX cost, and stochastic LOM (`BD-9VSU`).
+    PlanRefractory(geotech::SliceInput),
+    /// Strata ordinary kriging & sealed geomaterial corpus (`BD-9VSU`).
+    StrataKrige(geotech::SliceInput),
+    /// Strata belief estimation, tonnage-grade certificate, and QP replay (`BD-9VSU`).
+    StrataEstimate(geotech::SliceInput),
+    /// Lodestar public-basis drill-portfolio optimization & MCMC diagnostics (`BD-9VSU`).
+    ExplorePortfolio(geotech::SliceInput),
+    /// Adit in-memory 3D voxel mesh & GLB 2.0 / static HTML digests (`BD-9VSU`).
+    ViewExport(geotech::SliceInput),
+    /// Bullion posting automaton A1, FMT-POST-1 fold, ERP I2 match, trunk guard (`BD-9VSU`).
+    AcctCheck(geotech::SliceInput),
     /// Inspect workbook identities, or explicitly declared PDF sums and reserve roll-forwards.
     CheckTables {
         /// `None` selects the invented workbook known answers.
@@ -749,6 +779,7 @@ fn verb_hint(args: &[String]) -> &'static str {
                         "blend" => return route_blend::VERB,
                         "shells" => return "plan shells",
                         "design" => return "plan design",
+                        "refractory" => return ops::PLAN_VERB,
                         _ => return "plan pit",
                     }
                 }
@@ -790,6 +821,36 @@ fn verb_hint(args: &[String]) -> &'static str {
             "mirror" => return "mirror",
             "reserve" => return "reserve replacement",
             "screen" => return screen_target::VERB,
+            "geotech" => return geotech::VERB,
+            "tailings" => return tailings::VERB,
+            "workforce" => return workforce::VERB,
+            "ops" => {
+                let mut next = i + 1;
+                while let Some(word) = args.get(next) {
+                    match word.as_str() {
+                        "--format" | "--workspace" => next += 2,
+                        "--json" => next += 1,
+                        "blast" => return ops::BLAST_VERB,
+                        _ => return ops::HAUL_VERB,
+                    }
+                }
+                return ops::HAUL_VERB;
+            }
+            "strata" => {
+                let mut next = i + 1;
+                while let Some(word) = args.get(next) {
+                    match word.as_str() {
+                        "--format" | "--workspace" => next += 2,
+                        "--json" => next += 1,
+                        "estimate" => return strata::ESTIMATE_VERB,
+                        _ => return strata::KRIGE_VERB,
+                    }
+                }
+                return strata::KRIGE_VERB;
+            }
+            "explore" => return explore::VERB,
+            "view" => return view::VERB,
+            "acct" => return acct::VERB,
             "check" => {
                 let mut next = i + 1;
                 while let Some(word) = args.get(next) {
@@ -1420,6 +1481,17 @@ pub fn parse_args(
             | capital::npv_replay::VERB
             | citation_check::VERB
             | screen_target::VERB
+            | geotech::VERB
+            | tailings::VERB
+            | workforce::VERB
+            | ops::HAUL_VERB
+            | ops::BLAST_VERB
+            | ops::PLAN_VERB
+            | strata::KRIGE_VERB
+            | strata::ESTIMATE_VERB
+            | explore::VERB
+            | view::VERB
+            | acct::VERB
             | "compare"
             | "plan pit"
             | lane_cutoff::VERB
@@ -1477,6 +1549,17 @@ pub fn parse_args(
             }
             decision::scheme::VERB => CliCommand::DecideScheme(decision::scheme::parse(&words)?),
             screen_target::VERB => screen_target::parse(&words)?,
+            geotech::VERB => CliCommand::GeotechTarp(geotech::parse(&words)?),
+            tailings::VERB => CliCommand::TailingsGistm(tailings::parse(&words)?),
+            workforce::VERB => CliCommand::WorkforceRoster(workforce::parse(&words)?),
+            ops::HAUL_VERB => CliCommand::OpsHaul(ops::parse_haul(&words)?),
+            ops::BLAST_VERB => CliCommand::OpsBlast(ops::parse_blast(&words)?),
+            ops::PLAN_VERB => CliCommand::PlanRefractory(ops::parse_plan(&words)?),
+            strata::KRIGE_VERB => CliCommand::StrataKrige(strata::parse_krige(&words)?),
+            strata::ESTIMATE_VERB => CliCommand::StrataEstimate(strata::parse_estimate(&words)?),
+            explore::VERB => CliCommand::ExplorePortfolio(explore::parse(&words)?),
+            view::VERB => CliCommand::ViewExport(view::parse(&words)?),
+            acct::VERB => CliCommand::AcctCheck(acct::parse(&words)?),
             citation_check::VERB => citation_check::parse(&words)?,
             capital::drill_release::VERB | capital::npv_replay::VERB => match words.as_slice() {
                 [check, mode, path]
@@ -3008,6 +3091,17 @@ fn execute_command_with_counts(
         CliCommand::ScreenTarget { docs, table_as_of } => {
             screen_target::execute(docs, workspace_root, table_as_of.as_deref())
         }
+        CliCommand::GeotechTarp(input) => geotech::execute(input, workspace_root),
+        CliCommand::TailingsGistm(input) => tailings::execute(input, workspace_root),
+        CliCommand::WorkforceRoster(input) => workforce::execute(input, workspace_root),
+        CliCommand::OpsHaul(input) => ops::execute_haul(input, workspace_root),
+        CliCommand::OpsBlast(input) => ops::execute_blast(input, workspace_root),
+        CliCommand::PlanRefractory(input) => ops::execute_plan(input, workspace_root),
+        CliCommand::StrataKrige(input) => strata::execute_krige(input, workspace_root),
+        CliCommand::StrataEstimate(input) => strata::execute_estimate(input, workspace_root),
+        CliCommand::ExplorePortfolio(input) => explore::execute(input, workspace_root),
+        CliCommand::ViewExport(input) => view::execute(input, workspace_root),
+        CliCommand::AcctCheck(input) => acct::execute(input, workspace_root),
         CliCommand::CheckTables {
             issuer,
             through,
@@ -3492,6 +3586,17 @@ fn execute_command_with_counts(
                 capital::drill_release::USAGE,
                 capital::npv_replay::USAGE,
                 screen_target::USAGE,
+                geotech::USAGE,
+                tailings::USAGE,
+                workforce::USAGE,
+                ops::HAUL_USAGE,
+                ops::BLAST_USAGE,
+                ops::PLAN_USAGE,
+                strata::KRIGE_USAGE,
+                strata::ESTIMATE_USAGE,
+                explore::USAGE,
+                view::USAGE,
+                acct::USAGE,
                 "assure issue (--issuer <issuer> [--through YYYYQn] | --synthetic) --output <path> --journal <path> --expected-head <hex> --key <path> --role <generic-role> --purpose <text> --now <UTC> --uncertainty-ns <n>",
                 "reliance init --journal <path> --key <path> --now <UTC> --uncertainty-ns <n> --max-age-ns <n> --max-skew-ns <n>",
                 "reliance check <digest|file> --journal <path> [--head <hex>] [--now <UTC> --uncertainty-ns <n>] [--as-of <UTC>]",
