@@ -40,6 +40,7 @@ use std::time::Instant;
 
 use fmine_lp::pdlp::{LpProblem, PdlpOptions, PdlpStatus, solve_observed};
 use fmine_numerics::sparse::Coo;
+use fmine_units::Qty;
 
 /// MineLib's "CPIT LP upper bound: objective value of the optimal LP relaxation of each CPIT instance", in whole
 /// units, from its Results page (Results.xhtml, mirrored at github.com/borelian/minelib, read 2026-11-01).
@@ -292,7 +293,7 @@ fn kill_push_pdlp_on_minelib_cpit_lp_relaxations() {
         let build_s = t0.elapsed().as_secs_f64();
         let t1 = Instant::now();
         let options = PdlpOptions {
-            tolerance: tol,
+            tolerance: Qty::new(tol),
             max_iterations: u64::MAX,
             threads,
         };
@@ -307,7 +308,7 @@ fn kill_push_pdlp_on_minelib_cpit_lp_relaxations() {
         let s = solve_observed(&p, &options, &mut |pr| {
             evals += 1;
             let secs = t1.elapsed().as_secs_f64();
-            let dual = -pr.dual_objective;
+            let dual = -pr.dual_objective.value();
             if let Some(pubd) = published
                 && dual_within_gap_s.is_none()
                 && (dual - pubd - 1.0) / pubd <= KILL_GAP
@@ -317,7 +318,12 @@ fn kill_push_pdlp_on_minelib_cpit_lp_relaxations() {
             if evals.is_power_of_two() || evals.is_multiple_of(500) {
                 println!(
                     "{{\"progress\":\"{name}\",\"s\":{secs:.1},\"it\":{},\"restarts\":{},\"rel_p\":{:.2e},\"rel_d\":{:.2e},\"rel_gap\":{:.2e},\"value\":{:.1},\"dual\":{dual:.1}}}",
-                    pr.iterations, pr.restarts, pr.relative_primal_residual, pr.relative_dual_residual, pr.relative_gap, -pr.primal_objective
+                    pr.iterations,
+                    pr.restarts,
+                    pr.relative_primal_residual.value(),
+                    pr.relative_dual_residual.value(),
+                    pr.relative_gap.value(),
+                    -pr.primal_objective.value()
                 );
             }
             secs < max_seconds
@@ -325,8 +331,9 @@ fn kill_push_pdlp_on_minelib_cpit_lp_relaxations() {
         .unwrap();
         let solve_s = t1.elapsed().as_secs_f64();
         let pr = s.progress();
-        let ub = s.bound().map(|b| -b.value());
-        let violation = p.max_violation(s.x()).unwrap();
+        let ub = s.bound().map(|b| -b.value().value());
+        let sx: Vec<f64> = s.x().iter().map(|v| v.value()).collect();
+        let violation = p.max_violation(&sx).unwrap().value();
         println!(
             "{{\"bead\":\"BD-251\",\"instance\":\"{name}\",\"blocks\":{},\"periods\":{},\"rows\":{},\"cols\":{},\"nnz\":{},\"build_s\":{build_s:.1},\"solve_s\":{solve_s:.1},\"status\":\"{:?}\",\"iterations\":{},\"restarts\":{},\"rel_p\":{:.2e},\"rel_d\":{:.2e},\"rel_gap\":{:.2e},\"lp_value\":{:.3},\"certified_ub\":{},\"published\":{},\"ub_rel_to_published\":{},\"dual_within_gap_s\":{},\"max_violation\":{violation:.3e},\"tol\":{tol},\"discount_from\":{from}}}",
             cpit.blocks,
@@ -337,10 +344,10 @@ fn kill_push_pdlp_on_minelib_cpit_lp_relaxations() {
             s.status(),
             pr.iterations,
             pr.restarts,
-            pr.relative_primal_residual,
-            pr.relative_dual_residual,
-            pr.relative_gap,
-            -pr.primal_objective,
+            pr.relative_primal_residual.value(),
+            pr.relative_dual_residual.value(),
+            pr.relative_gap.value(),
+            -pr.primal_objective.value(),
             ub.map_or("null".to_string(), |v| format!("{v:.3}")),
             published.map_or("null".to_string(), |v| format!("{v:.0}")),
             match (ub, published) {

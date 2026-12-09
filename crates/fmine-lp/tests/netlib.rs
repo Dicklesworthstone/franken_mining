@@ -26,6 +26,7 @@ use std::time::Instant;
 
 use fmine_lp::mps;
 use fmine_lp::pdlp::{PdlpOptions, PdlpStatus, certified_bound, certified_infeasibility, solve};
+use fmine_units::Qty;
 
 /// netlib's published optimal values, by file name.
 const PUBLISHED: &[(&str, f64)] = &[
@@ -123,7 +124,7 @@ fn read_checked(dir: &Path, name: &str) -> Result<mps::MpsModel, String> {
 
 fn options() -> PdlpOptions {
     PdlpOptions {
-        tolerance: 1e-9,
+        tolerance: Qty::new(1e-9),
         max_iterations: 1_000_000,
         threads: 1,
     }
@@ -157,26 +158,28 @@ fn run(dir: &Path, name: &str, published: f64) -> Result<(), String> {
     let s = solve(p, &options()).map_err(|e| format!("solve: {}", e.what))?;
     let seconds = t.elapsed().as_secs_f64();
     let bound = s.bound();
-    let value = bound.map(|b| b.value());
+    let value = bound.map(|b| b.value().value());
     let gap = value.map(|b| (published - b) / published.abs());
     // Which multipliers the bound came from: the final ones certify on their own, or not.
-    let final_y = certified_bound(p, s.y()).unwrap().map(|b| b.value());
+    let sy: Vec<f64> = s.y().iter().map(|v| v.value()).collect();
+    let sx: Vec<f64> = s.x().iter().map(|v| v.value()).collect();
+    let final_y = certified_bound(p, &sy).unwrap().map(|b| b.value().value());
     println!(
         r#"{{"test":"netlib","instance":"{name}","rows":{},"cols":{},"nnz":{},"offset":{},"status":"{:?}","iterations":{},"seconds":{seconds:.3},"bound":{},"implied_columns":{},"repaired_rows":{},"final_y_bound":{},"dual_objective":{},"relative_dual_residual":{:e},"primal":{},"max_violation":{:e},"published":{published},"gap":{}}}"#,
         p.rows(),
         p.cols(),
         p.nnz(),
-        m.offset,
+        m.offset.value(),
         s.status(),
         s.progress().iterations,
         json(value),
         json(bound.map(|b| b.implied_columns())),
         json(bound.map(|b| b.repaired_rows())),
         json(final_y),
-        s.progress().dual_objective,
-        s.progress().relative_dual_residual,
-        p.objective(s.x()).unwrap(),
-        p.max_violation(s.x()).unwrap(),
+        s.progress().dual_objective.value(),
+        s.progress().relative_dual_residual.value(),
+        p.objective(&sx).unwrap().value(),
+        p.max_violation(&sx).unwrap().value(),
         json(gap),
     );
     let known_gap = KNOWN_GAPS.contains(&name);
@@ -197,10 +200,13 @@ fn run(dir: &Path, name: &str, published: f64) -> Result<(), String> {
             "certified bound {value} is {gap:e} below the published optimum"
         ));
     }
-    if name == "e226" && m.offset != 7.113 {
+    if name == "e226" && m.offset.value() != 7.113 {
         // The RHS on E226's objective row gives the constant 7.113. The published optimum leaves it out: the
         // bound on c·x alone is within the pinned gap of it, and c·x with the constant is −11.64.
-        return Err(format!("objective constant {}, not 7.113", m.offset));
+        return Err(format!(
+            "objective constant {}, not 7.113",
+            m.offset.value()
+        ));
     }
     Ok(())
 }
@@ -239,10 +245,11 @@ fn run_infeasible(dir: &Path, name: &str) -> Result<(), String> {
     let t = Instant::now();
     let s = solve(p, &options()).map_err(|e| format!("solve: {}", e.what))?;
     let seconds = t.elapsed().as_secs_f64();
-    let proof = s
-        .infeasibility_ray()
-        .map(|ray| certified_infeasibility(p, ray).unwrap());
-    let margin = proof.flatten().map(|b| b.value());
+    let proof = s.infeasibility_ray().map(|ray| {
+        let raw: Vec<f64> = ray.iter().map(|v| v.value()).collect();
+        certified_infeasibility(p, &raw).unwrap()
+    });
+    let margin = proof.flatten().map(|b| b.value().value());
     println!(
         r#"{{"test":"netlib_infeasible","instance":"{name}","rows":{},"cols":{},"nnz":{},"status":"{:?}","iterations":{},"restarts":{},"seconds":{seconds:.3},"margin":{},"implied_columns":{},"repaired_rows":{},"relative_primal_residual":{:e}}}"#,
         p.rows(),
@@ -254,7 +261,7 @@ fn run_infeasible(dir: &Path, name: &str) -> Result<(), String> {
         json(margin),
         json(proof.flatten().map(|b| b.implied_columns())),
         json(proof.flatten().map(|b| b.repaired_rows())),
-        s.progress().relative_primal_residual,
+        s.progress().relative_primal_residual.value(),
     );
     if s.status() == PdlpStatus::Optimal {
         return Err("reported optimal".into());

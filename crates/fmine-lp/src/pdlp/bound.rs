@@ -34,8 +34,10 @@
 //! here.
 
 use fmine_evidence::Refusal;
+use fmine_units::Qty;
 
 use super::{LpProblem, refuse};
+use crate::ObjectiveValue;
 
 /// Below this magnitude a product's `mul_add` residual may itself have underflowed.
 const EFT_PRODUCT_MIN: f64 = 1.0e-289;
@@ -58,8 +60,8 @@ pub struct DualBound {
 impl DualBound {
     /// No feasible `x` has `c·x` below this.
     #[must_use]
-    pub fn value(&self) -> f64 {
-        self.value
+    pub fn value(&self) -> Qty<ObjectiveValue> {
+        Qty::new(self.value)
     }
 
     /// Multipliers set to zero because their sign needed an infinite row bound.
@@ -603,8 +605,8 @@ mod tests {
             &[0.0, 0.0],
             &[inf, inf],
         );
-        assert_eq!(proof(&p, &[-1.0]).map(|b| b.value()), Some(1.0));
-        assert_eq!(proof(&p, &[-3.0]).map(|b| b.value()), Some(3.0));
+        assert_eq!(proof(&p, &[-1.0]).map(|b| b.value().value()), Some(1.0));
+        assert_eq!(proof(&p, &[-3.0]).map(|b| b.value().value()), Some(3.0));
         assert_eq!(proof(&p, &[1.0]), None);
         // x0 + x1 >= 3 and x0 + x1 <= 2 over the box [0, 5]: only the two rows together prove it.
         let p = problem(
@@ -615,7 +617,10 @@ mod tests {
             &[0.0, 0.0],
             &[5.0, 5.0],
         );
-        assert_eq!(proof(&p, &[1.0, -1.0]).map(|b| b.value()), Some(1.0));
+        assert_eq!(
+            proof(&p, &[1.0, -1.0]).map(|b| b.value().value()),
+            Some(1.0)
+        );
         assert_eq!(proof(&p, &[1.0, 0.0]), None);
         // A free column certifies when its reduced cost is exactly zero: x0 − x1 in [1, ∞) and (−∞, 0].
         let p = problem(
@@ -626,13 +631,16 @@ mod tests {
             &[-inf, 0.0],
             &[inf, 1.0],
         );
-        assert_eq!(proof(&p, &[1.0, -1.0]).map(|b| b.value()), Some(1.0));
+        assert_eq!(
+            proof(&p, &[1.0, -1.0]).map(|b| b.value().value()),
+            Some(1.0)
+        );
         // x0 + x1 <= 4 and x1 >= 5 over x >= 0. At (−1, 2), x1's reduced cost is −1 with no top, so its term uses
         // the top 4 that the first row implies: 6 − 4 = 2.
         let rows: [Row; 2] = [(&[(0, 1.0), (1, 1.0)], -inf, 4.0), (&[(1, 1.0)], 5.0, inf)];
         let p = problem(&rows, &[0.0, 0.0], &[inf, inf]);
         let b = proof(&p, &[-1.0, 2.0]).unwrap();
-        assert_eq!((b.value(), b.implied_columns()), (2.0, 1));
+        assert_eq!((b.value().value(), b.implied_columns()), (2.0, 1));
         // With x1 >= 3 instead the problem is feasible, and nothing proves otherwise.
         let p = problem(
             &[rows[0], (&[(1, 1.0)], 3.0, inf)],

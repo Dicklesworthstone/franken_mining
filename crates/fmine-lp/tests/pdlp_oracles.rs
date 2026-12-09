@@ -6,10 +6,11 @@ mod common;
 
 use common::{Dense, Rng, random_closure, random_cpit, random_dense, random_integer_lp};
 use fmine_lp::pdlp::{PdlpOptions, PdlpStatus, certified_bound, certified_infeasibility, solve};
+use fmine_units::Qty;
 
 fn tight() -> PdlpOptions {
     PdlpOptions {
-        tolerance: 1e-9,
+        tolerance: Qty::new(1e-9),
         max_iterations: 400_000,
         threads: 1,
     }
@@ -36,19 +37,21 @@ fn tiny_lps_match_vertex_enumeration() {
             "case {case}: {d:?} {:?}",
             s.progress()
         );
-        let got = s.progress().primal_objective;
+        let got = s.progress().primal_objective.value();
         assert!(
             close(got, opt, 1e-6),
             "case {case}: pdlp {got}, vertices {opt}, {d:?}"
         );
+        let x_raw: Vec<f64> = s.x().iter().map(|v| v.value()).collect();
         assert!(
-            p.max_violation(s.x()).unwrap() <= 1e-6,
+            p.max_violation(&x_raw).unwrap().value() <= 1e-6,
             "case {case}: x violates by {}",
-            p.max_violation(s.x()).unwrap()
+            p.max_violation(&x_raw).unwrap().value()
         );
         let b = s
             .bound()
             .unwrap_or_else(|| panic!("case {case}: no bound"))
+            .value()
             .value();
         assert!(
             b <= opt + 1e-9 * (1.0 + opt.abs()),
@@ -71,12 +74,12 @@ fn closure_lps_match_the_best_closure() {
         let p = d.problem();
         let s = solve(&p, &tight()).unwrap();
         assert_eq!(s.status(), PdlpStatus::Optimal, "case {case}");
-        let got = -s.progress().primal_objective;
+        let got = -s.progress().primal_objective.value();
         assert!(
             close(got, best, 1e-6),
             "case {case}: pdlp {got}, brute force {best}"
         );
-        let ub = -s.bound().unwrap().value();
+        let ub = -s.bound().unwrap().value().value();
         assert!(
             ub >= best - 1e-9 * (1.0 + best.abs()),
             "case {case}: bound {ub} below the best closure {best}"
@@ -111,9 +114,9 @@ fn certified_bound_is_valid_at_any_multipliers() {
                 Some(b) => {
                     bounds += 1;
                     assert!(
-                        b.value() <= opt + 1e-9 * (1.0 + opt.abs()),
+                        b.value().value() <= opt + 1e-9 * (1.0 + opt.abs()),
                         "case {case}: bound {} above {opt} at y = {y:?}, {d:?}",
-                        b.value()
+                        b.value().value()
                     );
                 }
                 None => none += 1,
@@ -166,9 +169,9 @@ fn implied_column_bounds_hold_at_every_feasible_point() {
                         implied += 1;
                         assert_eq!(b.implied_columns(), 1);
                         assert!(
-                            b.value() <= opt + 1e-9 * (1.0 + opt.abs()),
+                            b.value().value() <= opt + 1e-9 * (1.0 + opt.abs()),
                             "case {case}, column {j}, sign {sign}: bound {} above {opt}, {lp:?}",
-                            b.value()
+                            b.value().value()
                         );
                     }
                     None => none += 1,
@@ -195,7 +198,7 @@ fn bound_is_the_best_seen_and_reproducible_from_its_multipliers() {
     let (mut fell, mut certified) = (0, 0);
     let run = |p: &fmine_lp::pdlp::LpProblem, evals: u64| {
         let o = PdlpOptions {
-            tolerance: 1e-12,
+            tolerance: Qty::new(1e-12),
             max_iterations: 64 * evals,
             threads: 1,
         };
@@ -221,19 +224,22 @@ fn bound_is_the_best_seen_and_reproducible_from_its_multipliers() {
             }
         };
         let s = run(&p, STEPS);
+        let bm: Vec<f64> = s.bound_multipliers().iter().map(|v| v.value()).collect();
+        let sy: Vec<f64> = s.y().iter().map(|v| v.value()).collect();
         assert_eq!(
-            certified_bound(&p, s.bound_multipliers()).unwrap(),
+            certified_bound(&p, &bm).unwrap(),
             s.bound(),
             "case {case}: the bound does not come from its multipliers"
         );
-        let b = s.bound().map_or(f64::NEG_INFINITY, |b| b.value());
-        let end = certified_bound(&p, s.y())
+        let b = s.bound().map_or(f64::NEG_INFINITY, |b| b.value().value());
+        let end = certified_bound(&p, &sy)
             .unwrap()
-            .map_or(f64::NEG_INFINITY, |e| e.value());
+            .map_or(f64::NEG_INFINITY, |e| e.value().value());
         let mut best_shorter = f64::NEG_INFINITY;
         for k in 1..STEPS {
-            if let Some(e) = certified_bound(&p, run(&p, k).y()).unwrap() {
-                best_shorter = best_shorter.max(e.value());
+            let ky: Vec<f64> = run(&p, k).y().iter().map(|v| v.value()).collect();
+            if let Some(e) = certified_bound(&p, &ky).unwrap() {
+                best_shorter = best_shorter.max(e.value().value());
             }
         }
         let slack = |v: f64| 1e-9 * (1.0 + v.abs());
@@ -274,7 +280,7 @@ fn infeasible_problems_never_report_optimal() {
         u: vec![1.0, 1.0],
     };
     let o = PdlpOptions {
-        tolerance: 1e-6,
+        tolerance: Qty::new(1e-6),
         max_iterations: 20_000,
         threads: 1,
     };
@@ -282,11 +288,13 @@ fn infeasible_problems_never_report_optimal() {
     let s = solve(&p, &o).unwrap();
     // Before bd-gj80 this ran to the iteration limit; now a Farkas ray proves it.
     assert_eq!(s.status(), PdlpStatus::Infeasible, "{:?}", s.progress());
-    assert!(
-        certified_infeasibility(&p, s.infeasibility_ray().unwrap())
-            .unwrap()
-            .is_some()
-    );
+    let ray: Vec<f64> = s
+        .infeasibility_ray()
+        .unwrap()
+        .iter()
+        .map(|v| v.value())
+        .collect();
+    assert!(certified_infeasibility(&p, &ray).unwrap().is_some());
 }
 
 /// No multipliers prove infeasible an LP that has a feasible point (bd-gj80). Each LP here has an integer point
@@ -297,7 +305,7 @@ fn infeasible_problems_never_report_optimal() {
 fn farkas_rays_never_certify_a_feasible_lp() {
     let mut rng = Rng(0x5eed_0007);
     let o = PdlpOptions {
-        tolerance: 1e-9,
+        tolerance: Qty::new(1e-9),
         max_iterations: 20_000,
         threads: 1,
     };
@@ -307,7 +315,13 @@ fn farkas_rays_never_certify_a_feasible_lp() {
         let p = d.problem();
         let s = solve(&p, &o).unwrap();
         assert_ne!(s.status(), PdlpStatus::Infeasible, "case {case}: {d:?}");
-        let mut ys = vec![s.y().to_vec(), s.bound_multipliers().to_vec()];
+        let mut ys = vec![
+            s.y().iter().map(|v| v.value()).collect::<Vec<_>>(),
+            s.bound_multipliers()
+                .iter()
+                .map(|v| v.value())
+                .collect::<Vec<_>>(),
+        ];
         for k in 0..20 {
             let scale = [1e-6, 1e-2, 1.0, 1e2, 1e6][k % 5];
             ys.push(
@@ -349,11 +363,16 @@ fn infeasible_lps_end_with_a_certified_ray() {
             "case {case}: {:?}, {d:?}",
             s.progress()
         );
-        let ray = s.infeasibility_ray().unwrap();
+        let ray: Vec<f64> = s
+            .infeasibility_ray()
+            .unwrap()
+            .iter()
+            .map(|v| v.value())
+            .collect();
         assert!(
-            certified_infeasibility(&p, ray)
+            certified_infeasibility(&p, &ray)
                 .unwrap()
-                .is_some_and(|b| b.value() > 0.0),
+                .is_some_and(|b| b.value().value() > 0.0),
             "case {case}"
         );
         steps += s.progress().iterations;
@@ -371,7 +390,7 @@ fn infeasible_lps_end_with_a_certified_ray() {
 fn infeasible_lps_with_open_columns_end_with_a_certified_ray() {
     let mut rng = Rng(0x5eed_0009);
     let o = PdlpOptions {
-        tolerance: 1e-9,
+        tolerance: Qty::new(1e-9),
         max_iterations: 50_000,
         threads: 1,
     };
@@ -383,10 +402,14 @@ fn infeasible_lps_with_open_columns_end_with_a_certified_ray() {
         let s = solve(&p, &o).unwrap();
         assert_ne!(s.status(), PdlpStatus::Optimal, "case {case}: {d:?}");
         if s.status() == PdlpStatus::Infeasible {
+            let ray: Vec<f64> = s
+                .infeasibility_ray()
+                .unwrap()
+                .iter()
+                .map(|v| v.value())
+                .collect();
             assert!(
-                certified_infeasibility(&p, s.infeasibility_ray().unwrap())
-                    .unwrap()
-                    .is_some(),
+                certified_infeasibility(&p, &ray).unwrap().is_some(),
                 "case {case}"
             );
             proved += 1;
@@ -447,7 +470,7 @@ fn any_thread_count_gives_the_same_bits() {
     );
     let run = |threads| {
         let o = PdlpOptions {
-            tolerance: 1e-7,
+            tolerance: Qty::new(1e-7),
             max_iterations: 640,
             threads,
         };
@@ -457,7 +480,9 @@ fn any_thread_count_gives_the_same_bits() {
     for t in [2, 5] {
         let other = run(t);
         assert_eq!(one.progress().iterations, other.progress().iterations);
-        let bits = |v: &[f64]| v.iter().map(|f| f.to_bits()).collect::<Vec<_>>();
+        let bits = |v: &[Qty<fmine_lp::LpScalar>]| {
+            v.iter().map(|f| f.value().to_bits()).collect::<Vec<_>>()
+        };
         assert_eq!(bits(one.x()), bits(other.x()), "x differs at {t} threads");
         assert_eq!(bits(one.y()), bits(other.y()), "y differs at {t} threads");
     }

@@ -55,7 +55,7 @@ The Pushback linear-programming crate. Two slices so far:
 - `mps::MpsModel`: the `NAME` text, the objective row's name, the row and column names in file order, whether the file maximised, the objective constant in the file's sense, and the `LpProblem`. A maximisation is stored as the minimisation of `−c`.
 - `mps::write`'s text: rows `R0`, `R1`, … under the objective `OBJ`, columns `C0`, `C1`, …, numbers in their shortest round-trip form. A row with two different finite bounds is written as `G` or `L` with a range, whichever reads back exactly.
 
-None is a Claim.
+None is a Claim. All public solver scalar outputs and struct fields (`MpsModel::offset`, `PdlpOptions::tolerance`, `Progress`, `DualBound::value`, `PdlpSolution::{x, y, bound_multipliers, infeasibility_ray}`, `LpProblem::{objective, max_violation}`, `mps::read_values`) are phantom-typed with `fmine_units::Qty<...>` (`ObjectiveValue`, `LpScalar`, `Tolerance`, `RelativeResidual`, `StepSize`, `PrimalWeight`) per `L-6`.
 
 ## 4. Invariants
 - **The method.** Applegate et al. (2021), as cuPDLP (Lu and Yang, 2023) runs it:

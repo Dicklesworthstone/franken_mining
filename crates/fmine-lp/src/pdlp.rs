@@ -39,7 +39,9 @@ pub use bound::{DualBound, certified_bound, certified_infeasibility};
 
 use fmine_evidence::{Refusal, RefusalCode};
 use fmine_numerics::sparse::Csr;
+use fmine_units::Qty;
 
+use crate::{LpScalar, ObjectiveValue, PrimalWeight, RelativeResidual, StepSize, Tolerance};
 use mat::Mat;
 
 fn refuse(detail: impl Into<String>) -> Refusal {
@@ -133,7 +135,7 @@ impl LpProblem {
     ///
     /// # Errors
     /// `FMINE-REF-207` when `x` is not one value per column.
-    pub fn objective(&self, x: &[f64]) -> Result<f64, Refusal> {
+    pub fn objective(&self, x: &[f64]) -> Result<Qty<ObjectiveValue>, Refusal> {
         if x.len() != self.cols() {
             return Err(refuse(format!(
                 "{} values for {} columns",
@@ -141,14 +143,14 @@ impl LpProblem {
                 self.cols()
             )));
         }
-        Ok(self.c.iter().zip(x).map(|(c, v)| c * v).sum())
+        Ok(Qty::new(self.c.iter().zip(x).map(|(c, v)| c * v).sum()))
     }
 
     /// The largest violation of a row or column bound by `x`, in the problem's own units.
     ///
     /// # Errors
     /// `FMINE-REF-207` when `x` is not one value per column.
-    pub fn max_violation(&self, x: &[f64]) -> Result<f64, Refusal> {
+    pub fn max_violation(&self, x: &[f64]) -> Result<Qty<LpScalar>, Refusal> {
         if x.len() != self.cols() {
             return Err(refuse(format!(
                 "{} values for {} columns",
@@ -169,7 +171,7 @@ impl LpProblem {
                 .sum();
             worst = worst.max(self.row_lo[r] - ax).max(ax - self.row_hi[r]);
         }
-        Ok(worst)
+        Ok(Qty::new(worst))
     }
 }
 
@@ -179,7 +181,7 @@ pub struct PdlpOptions {
     /// Relative tolerance ε of the stopping rule, in `(0, 1)`. Default `1e-4`, cuPDLP's. ε does not bound the
     /// certified bound's distance from the optimum: on MineLib's CPIT LPs at 1e-4 that distance reached 1.05%,
     /// and at 1e-6 it stayed within 1e-4 (CONTRACT §8).
-    pub tolerance: f64,
+    pub tolerance: Qty<Tolerance>,
     /// Accepted PDHG steps before giving up, at least 1. Default 1,000,000.
     pub max_iterations: u64,
     /// Worker threads; 0 picks the machine's parallelism, at most 16. Small problems use one regardless. The
@@ -190,7 +192,7 @@ pub struct PdlpOptions {
 impl Default for PdlpOptions {
     fn default() -> Self {
         PdlpOptions {
-            tolerance: 1e-4,
+            tolerance: Qty::new(1e-4),
             max_iterations: 1_000_000,
             threads: 0,
         }
@@ -216,28 +218,28 @@ pub enum PdlpStatus {
 pub struct Progress {
     pub iterations: u64,
     pub restarts: u64,
-    pub primal_objective: f64,
-    pub dual_objective: f64,
+    pub primal_objective: Qty<ObjectiveValue>,
+    pub dual_objective: Qty<ObjectiveValue>,
     /// `‖primal residual‖ / (1 + ‖b‖)`.
-    pub relative_primal_residual: f64,
+    pub relative_primal_residual: Qty<RelativeResidual>,
     /// `‖dual residual‖ / (1 + ‖c‖)`.
-    pub relative_dual_residual: f64,
+    pub relative_dual_residual: Qty<RelativeResidual>,
     /// `|c·x − dual objective| / (1 + |c·x| + |dual objective|)`.
-    pub relative_gap: f64,
-    pub step_size: f64,
-    pub primal_weight: f64,
+    pub relative_gap: Qty<RelativeResidual>,
+    pub step_size: Qty<StepSize>,
+    pub primal_weight: Qty<PrimalWeight>,
 }
 
 /// The solver's result, in the problem's own units.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PdlpSolution {
     status: PdlpStatus,
-    x: Vec<f64>,
-    y: Vec<f64>,
+    x: Vec<Qty<LpScalar>>,
+    y: Vec<Qty<LpScalar>>,
     last: Progress,
     bound: Option<DualBound>,
-    bound_y: Vec<f64>,
-    ray: Option<Vec<f64>>,
+    bound_y: Vec<Qty<LpScalar>>,
+    ray: Option<Vec<Qty<LpScalar>>>,
 }
 
 impl PdlpSolution {
@@ -248,13 +250,13 @@ impl PdlpSolution {
 
     /// One value per column, within the column bounds.
     #[must_use]
-    pub fn x(&self) -> &[f64] {
+    pub fn x(&self) -> &[Qty<LpScalar>] {
         &self.x
     }
 
     /// One multiplier per row.
     #[must_use]
-    pub fn y(&self) -> &[f64] {
+    pub fn y(&self) -> &[Qty<LpScalar>] {
         &self.y
     }
 
@@ -278,14 +280,14 @@ impl PdlpSolution {
     /// The multipliers [`PdlpSolution::bound`] came from, one per row: `certified_bound(problem,
     /// bound_multipliers())` gives it again.
     #[must_use]
-    pub fn bound_multipliers(&self) -> &[f64] {
+    pub fn bound_multipliers(&self) -> &[Qty<LpScalar>] {
         &self.bound_y
     }
 
     /// With [`PdlpStatus::Infeasible`], the row multipliers that prove no `x` meets the rows and column bounds:
     /// `certified_infeasibility(problem, ray)` certifies them again. `None` with any other status.
     #[must_use]
-    pub fn infeasibility_ray(&self) -> Option<&[f64]> {
+    pub fn infeasibility_ray(&self) -> Option<&[Qty<LpScalar>]> {
         self.ray.as_deref()
     }
 }
@@ -308,11 +310,9 @@ pub fn solve_observed(
     options: &PdlpOptions,
     observer: &mut dyn FnMut(&Progress) -> bool,
 ) -> Result<PdlpSolution, Refusal> {
-    if !(options.tolerance > 0.0 && options.tolerance < 1.0) {
-        return Err(refuse(format!(
-            "tolerance {} is outside (0, 1)",
-            options.tolerance
-        )));
+    let tol = options.tolerance.value();
+    if !(tol > 0.0 && tol < 1.0) {
+        return Err(refuse(format!("tolerance {tol} is outside (0, 1)")));
     }
     if options.max_iterations == 0 {
         return Err(refuse("max_iterations is 0"));
@@ -329,7 +329,7 @@ pub fn solve_observed(
     let mut chosen: Option<(DualBound, usize)> = None;
     for (k, candidate) in candidates.iter().enumerate() {
         if let Some(b) = certified_bound(problem, candidate)?
-            && chosen.is_none_or(|(c, _)| b.value() > c.value())
+            && chosen.is_none_or(|(c, _)| b.value().value() > c.value().value())
         {
             chosen = Some((b, k));
         }
@@ -340,12 +340,12 @@ pub fn solve_observed(
     };
     Ok(PdlpSolution {
         status,
-        x,
-        y,
+        x: x.into_iter().map(Qty::new).collect(),
+        y: y.into_iter().map(Qty::new).collect(),
         last,
         bound,
-        bound_y,
-        ray,
+        bound_y: bound_y.into_iter().map(Qty::new).collect(),
+        ray: ray.map(|r| r.into_iter().map(Qty::new).collect()),
     })
 }
 
@@ -364,7 +364,7 @@ mod tests {
 
     fn opts() -> PdlpOptions {
         PdlpOptions {
-            tolerance: 1e-9,
+            tolerance: Qty::new(1e-9),
             max_iterations: 200_000,
             threads: 1,
         }
@@ -389,9 +389,14 @@ mod tests {
         let p = lp(1.5);
         let s = solve(&p, &opts()).unwrap();
         assert_eq!(s.status(), PdlpStatus::Infeasible, "{:?}", s.progress());
-        let ray = s.infeasibility_ray().unwrap();
-        let proof = certified_infeasibility(&p, ray).unwrap().unwrap();
-        assert!(proof.value() > 0.0, "{proof:?}");
+        let ray: Vec<f64> = s
+            .infeasibility_ray()
+            .unwrap()
+            .iter()
+            .map(|v| v.value())
+            .collect();
+        let proof = certified_infeasibility(&p, &ray).unwrap().unwrap();
+        assert!(proof.value().value() > 0.0, "{proof:?}");
         assert!(s.progress().iterations < 10_000, "{:?}", s.progress());
 
         let p = lp(0.5);
@@ -399,7 +404,7 @@ mod tests {
         assert_eq!(s.status(), PdlpStatus::Optimal);
         assert_eq!(s.infeasibility_ray(), None);
         assert!(
-            (s.progress().primal_objective - 1.0).abs() < 1e-6,
+            (s.progress().primal_objective.value() - 1.0).abs() < 1e-6,
             "{:?}",
             s.progress()
         );
@@ -423,20 +428,24 @@ mod tests {
         let s = solve(&p, &opts()).unwrap();
         assert_eq!(s.status(), PdlpStatus::Optimal);
         assert!(
-            (s.x()[0] - 1.6).abs() < 1e-6 && (s.x()[1] - 1.2).abs() < 1e-6,
+            (s.x()[0].value() - 1.6).abs() < 1e-6 && (s.x()[1].value() - 1.2).abs() < 1e-6,
             "{:?}",
             s.x()
         );
         // Duals of the two rows: 2/5 and 1/5, as multipliers of a ≤ row in a minimisation they are negative.
         assert!(
-            (s.y()[0] + 0.4).abs() < 1e-6 && (s.y()[1] + 0.2).abs() < 1e-6,
+            (s.y()[0].value() + 0.4).abs() < 1e-6 && (s.y()[1].value() + 0.2).abs() < 1e-6,
             "{:?}",
             s.y()
         );
-        let b = s.bound().unwrap().value();
+        let b = s.bound().unwrap().value().value();
         assert!(b <= -2.8 && b > -2.8 - 1e-6, "{b}");
         // The exact duals leave zero reduced costs, so the bound is the optimum itself, rounded down once.
-        let exact = certified_bound(&p, &[-0.4, -0.2]).unwrap().unwrap().value();
+        let exact = certified_bound(&p, &[-0.4, -0.2])
+            .unwrap()
+            .unwrap()
+            .value()
+            .value();
         assert!(
             exact <= -2.8 && exact >= (-2.8f64).next_down().next_down(),
             "{exact}"
@@ -463,9 +472,9 @@ mod tests {
         let b = certified_bound(&p, &[-0.4, -0.2 + 1e-9]).unwrap().unwrap();
         assert_eq!(b.implied_columns(), 2);
         assert!(
-            b.value() <= -2.8 - 1.9e-9 && b.value() > -2.8 - 2.1e-9,
+            b.value().value() <= -2.8 - 1.9e-9 && b.value().value() > -2.8 - 2.1e-9,
             "{}",
-            b.value()
+            b.value().value()
         );
         // y slightly too large: both reduced costs positive, a valid (weaker) bound, with no implied top used.
         let b = certified_bound(&p, &[-0.4 - 1e-9, -0.2 - 1e-9])
@@ -473,13 +482,13 @@ mod tests {
             .unwrap();
         assert_eq!(b.implied_columns(), 0);
         assert!(
-            b.value() <= -2.8 && b.value() > -2.8 - 1e-6,
+            b.value().value() <= -2.8 && b.value().value() > -2.8 - 1e-6,
             "{}",
-            b.value()
+            b.value().value()
         );
         let s = solve(&p, &opts()).unwrap();
         assert_eq!(s.status(), PdlpStatus::Optimal);
-        let b = s.bound().unwrap().value();
+        let b = s.bound().unwrap().value().value();
         assert!(b <= -2.8 && b > -2.8 - 1e-6, "{b}");
 
         // min x0 + x1 s.t. x0 + x1 >= 1 over x >= 0: no row bounds either column above.
@@ -495,19 +504,23 @@ mod tests {
         assert_eq!(certified_bound(&p, &[1.0 + 1e-9]).unwrap(), None);
         let b = certified_bound(&p, &[1.0 - 1e-9]).unwrap().unwrap();
         assert!(
-            b.value() <= 1.0 - 1e-9 && b.value() > 1.0 - 1e-8,
+            b.value().value() <= 1.0 - 1e-9 && b.value().value() > 1.0 - 1e-8,
             "{}",
-            b.value()
+            b.value().value()
         );
         // Moving the multiplier to about 1 − 3e-11 gives both reduced costs the margin, and a bound.
         let moved = bound::shift_for_open_columns(&p, &[1.0 + 1e-9]).unwrap();
         assert!(moved[0] < 1.0 && moved[0] > 1.0 - 1e-10, "{moved:?}");
         let b = certified_bound(&p, &moved).unwrap().unwrap();
-        assert!(b.value() <= 1.0 && b.value() > 1.0 - 1e-10, "{}", b.value());
+        assert!(
+            b.value().value() <= 1.0 && b.value().value() > 1.0 - 1e-10,
+            "{}",
+            b.value().value()
+        );
         // Multipliers already of the right sign by the margin are left as they are.
         assert_eq!(bound::shift_for_open_columns(&p, &[0.5]), None);
         let s = solve(&p, &opts()).unwrap();
-        let b = s.bound().unwrap().value();
+        let b = s.bound().unwrap().value().value();
         assert!(b <= 1.0 && b > 1.0 - 1e-6, "{b}");
     }
 
@@ -562,19 +575,19 @@ mod tests {
         .unwrap();
         let s = solve(&p, &opts()).unwrap();
         assert_eq!(s.status(), PdlpStatus::Optimal);
-        assert!((s.progress().primal_objective - 2.0).abs() < 1e-6);
+        assert!((s.progress().primal_objective.value() - 2.0).abs() < 1e-6);
         // The exact multiplier 1 leaves zero reduced costs, so even the free column certifies, at exactly 2.
         let b = certified_bound(&p, &[1.0]).unwrap().unwrap();
-        assert_eq!(b.value(), 2.0);
+        assert_eq!(b.value().value(), 2.0);
         assert_eq!(b.implied_columns(), 0);
         // 1 + 1e-12 leaves the free column the reduced cost −1e-12, met by the top 2 the row implies (x1 = 2 − x2):
         // about 2 + 2e-12 − 2e-12 − 5e-12.
         let b = certified_bound(&p, &[1.0 + 1e-12]).unwrap().unwrap();
         assert_eq!(b.implied_columns(), 1);
         assert!(
-            b.value() <= 2.0 - 4.9e-12 && b.value() > 2.0 - 5.1e-12,
+            b.value().value() <= 2.0 - 4.9e-12 && b.value().value() > 2.0 - 5.1e-12,
             "{}",
-            b.value()
+            b.value().value()
         );
     }
 
@@ -593,7 +606,11 @@ mod tests {
         .unwrap();
         let b = certified_bound(&p, &[7.0]).unwrap().unwrap();
         assert_eq!(b.repaired_rows(), 1);
-        assert!(b.value() <= 0.0 && b.value() > -1e-300, "{}", b.value());
+        assert!(
+            b.value().value() <= 0.0 && b.value().value() > -1e-300,
+            "{}",
+            b.value().value()
+        );
     }
 
     #[test]
@@ -636,15 +653,15 @@ mod tests {
         let p = ok(vec![1.0, 1.0], 0.0, 1.0, 0.0, 1.0).unwrap();
         for o in [
             PdlpOptions {
-                tolerance: 0.0,
+                tolerance: Qty::new(0.0),
                 ..PdlpOptions::default()
             },
             PdlpOptions {
-                tolerance: 1.0,
+                tolerance: Qty::new(1.0),
                 ..PdlpOptions::default()
             },
             PdlpOptions {
-                tolerance: f64::NAN,
+                tolerance: Qty::new(f64::NAN),
                 ..PdlpOptions::default()
             },
             PdlpOptions {

@@ -37,8 +37,10 @@ use std::collections::{HashMap, HashSet};
 
 use fmine_evidence::{Refusal, RefusalCode};
 use fmine_numerics::sparse::Csr;
+use fmine_units::Qty;
 
 use crate::pdlp::LpProblem;
+use crate::{LpScalar, ObjectiveValue};
 
 fn refuse(line: usize, detail: impl std::fmt::Display) -> Refusal {
     Refusal::new(
@@ -61,7 +63,7 @@ pub struct MpsModel {
     /// Whether the file maximises. `problem` then minimises `−c`.
     pub maximise: bool,
     /// The objective constant, in the file's sense: the file's objective is `c·x + offset`.
-    pub offset: f64,
+    pub offset: Qty<ObjectiveValue>,
     /// The constraints and costs, as a minimisation.
     pub problem: LpProblem,
 }
@@ -364,7 +366,7 @@ impl Builder {
             rows: self.rows.into_iter().map(|(name, _)| name).collect(),
             columns: self.columns,
             maximise: self.maximise,
-            offset: self.offset.map_or(0.0, |b| -b),
+            offset: Qty::new(self.offset.map_or(0.0, |b| -b)),
             problem,
         })
     }
@@ -664,7 +666,11 @@ pub enum Names {
 /// `FMINE-REF-506`, naming the line, for a line that is not a name and a value, a name that is not one of `names`
 /// (`C7` for column 7; no leading zeros), a value that is not a finite number, or a name given twice; and, naming
 /// the first, for names given no value.
-pub fn read_values(text: &str, names: Names, problem: &LpProblem) -> Result<Vec<f64>, Refusal> {
+pub fn read_values(
+    text: &str,
+    names: Names,
+    problem: &LpProblem,
+) -> Result<Vec<Qty<LpScalar>>, Refusal> {
     let (prefix, count, what) = match names {
         Names::Columns => ('C', problem.c.len(), "column"),
         Names::Rows => ('R', problem.row_lo.len(), "row"),
@@ -711,7 +717,7 @@ pub fn read_values(text: &str, names: Names, problem: &LpProblem) -> Result<Vec<
             "{missing} of the problem's {count} {what}s have no value, the first {prefix}{first}"
         )));
     }
-    Ok(values.into_iter().flatten().collect())
+    Ok(values.into_iter().flatten().map(Qty::new).collect())
 }
 
 #[cfg(test)]
@@ -817,7 +823,7 @@ ENDATA
         );
         assert_eq!(m.columns, ["X1", "X2", "X3", "X4", "X5", "X6", "X7"]);
         assert!(m.maximise);
-        assert_eq!(m.offset, 2.5);
+        assert_eq!(m.offset.value(), 2.5);
         let inf = f64::INFINITY;
         let want = LpProblem::new(
             vec![-1.0, -2.0, 1.0, -0.0, -0.0, -3.0, -0.0],
@@ -906,14 +912,15 @@ ENDATA
         let s = solve(
             &m.problem,
             &PdlpOptions {
-                tolerance: 1e-9,
+                tolerance: Qty::new(1e-9),
                 max_iterations: 200_000,
                 threads: 1,
             },
         )
         .unwrap();
-        let bound = s.bound().unwrap().value();
-        let best = m.problem.objective(s.x()).unwrap();
+        let bound = s.bound().unwrap().value().value();
+        let x_raw: Vec<f64> = s.x().iter().map(|v| v.value()).collect();
+        let best = m.problem.objective(&x_raw).unwrap().value();
         println!(
             r#"{{"test":"mps_small","status":"{:?}","bound":{bound},"objective":{best}}}"#,
             s.status()
@@ -1075,14 +1082,21 @@ ENDATA
             vec![3.0, 5.0, 1.0],
         )
         .unwrap();
-        let x = read_values(
+        let x: Vec<f64> = read_values(
             "# Objective value = -11\nC2 0\n\n  C0\t3\nC1 1e0\n# done\n",
             Names::Columns,
             &p,
         )
-        .unwrap();
+        .unwrap()
+        .into_iter()
+        .map(Qty::value)
+        .collect();
         assert_eq!(bits(&x), bits(&[3.0, 1.0, 0.0]));
-        let y = read_values("R1 -0.25\nR0 -2.5\n", Names::Rows, &p).unwrap();
+        let y: Vec<f64> = read_values("R1 -0.25\nR0 -2.5\n", Names::Rows, &p)
+            .unwrap()
+            .into_iter()
+            .map(Qty::value)
+            .collect();
         assert_eq!(bits(&y), bits(&[-2.5, -0.25]));
 
         // PDLP's multipliers, written in Rust's shortest round-trip form and read back, certify the same bound bit
@@ -1090,16 +1104,21 @@ ENDATA
         let s = solve(&p, &PdlpOptions::default()).unwrap();
         assert!(s.bound().is_some());
         let mut file = String::from("# from fmine-lp\n");
-        for (i, v) in s.bound_multipliers().iter().enumerate() {
+        let mults: Vec<f64> = s.bound_multipliers().iter().map(|v| v.value()).collect();
+        for (i, v) in mults.iter().enumerate() {
             let _ = writeln!(file, "R{i} {v:?}");
         }
-        let back = read_values(&file, Names::Rows, &p).unwrap();
-        assert_eq!(bits(&back), bits(s.bound_multipliers()));
+        let back: Vec<f64> = read_values(&file, Names::Rows, &p)
+            .unwrap()
+            .into_iter()
+            .map(Qty::value)
+            .collect();
+        assert_eq!(bits(&back), bits(&mults));
         assert_eq!(
             certified_bound(&p, &back)
                 .unwrap()
-                .map(|b| b.value().to_bits()),
-            s.bound().map(|b| b.value().to_bits())
+                .map(|b| b.value().value().to_bits()),
+            s.bound().map(|b| b.value().value().to_bits())
         );
 
         let refused = |text: &str, names: Names, why: &str| {

@@ -4,6 +4,7 @@
 use std::ops::Range;
 
 use fmine_evidence::Refusal;
+use fmine_units::Qty;
 
 use super::bound::{Implied, infeasibility};
 use super::mat::{Mat, chunks, even_pieces, fold, nnz_pieces, run, spmv, workers};
@@ -417,7 +418,7 @@ pub(super) fn run_pdlp(
     };
     let mut prev_candidate = f64::INFINITY;
     let (mut x0, mut y0, mut kty0) = (x.clone(), y.clone(), kty.clone());
-    let eps = o.tolerance;
+    let eps = o.tolerance.value();
     // Farkas rays: evaluations still to skip, the current skip length, and the implied bounds once derived.
     let (mut ray_wait, mut ray_skip) = (0u64, 0u64);
     let mut implied: Implied = None;
@@ -425,13 +426,13 @@ pub(super) fn run_pdlp(
     let progress = |me: &Measures, iters: u64, restarts: u64, eta: f64, omega: f64| Progress {
         iterations: iters,
         restarts,
-        primal_objective: me.pobj,
-        dual_objective: me.dobj,
-        relative_primal_residual: me.rel_p,
-        relative_dual_residual: me.rel_d,
-        relative_gap: me.rel_gap,
-        step_size: eta,
-        primal_weight: omega,
+        primal_objective: Qty::new(me.pobj),
+        dual_objective: Qty::new(me.dobj),
+        relative_primal_residual: Qty::new(me.rel_p),
+        relative_dual_residual: Qty::new(me.rel_d),
+        relative_gap: Qty::new(me.rel_gap),
+        step_size: Qty::new(eta),
+        primal_weight: Qty::new(omega),
     };
 
     let status = loop {
