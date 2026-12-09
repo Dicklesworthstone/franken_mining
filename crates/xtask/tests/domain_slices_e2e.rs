@@ -192,8 +192,11 @@ fn all_11_domain_slices_synthetic_deterministic_and_inv002() {
             &[
                 "\"schema\":\"fmine.explore-portfolio.v1\"",
                 "\"evaluation_basis\":\"public\"",
+                "\"sampler\":\"hmc_nuts_poisson_gamma\"",
+                "\"verdict\":\"certified\"",
                 "\"submodularity_verified\":true",
                 "\"detection_probability\":",
+                "\"posterior_mean_hazard\":",
             ],
         ),
         (

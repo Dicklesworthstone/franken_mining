@@ -8,13 +8,12 @@
 
 use std::path::Path;
 
-use fmine_core::det::cos;
-use fmine_evidence::Refusal;
-use fmine_infer::ad::Real;
+use fmine_core::det::{exp, ln, sqrt};
+use fmine_evidence::{Refusal, RefusalCode};
+use fmine_infer::ad::{LogDensity, Real};
 use fmine_infer::cox::detection_probability_from_hazard;
-use fmine_infer::diagnostics::{
-    ChainRuntimeStats, DiagnosticThresholds, DiagnosticVerdict, certify_chains,
-};
+use fmine_infer::diagnostics::DiagnosticVerdict;
+use fmine_infer::nuts::{NutsConfig, sample_nuts};
 use fmine_prospect::fourmile::{
     build_fourmile_problem, evaluate_fourmile_refractory_split, fourmile_intercept_anchors,
 };
@@ -92,34 +91,45 @@ fn parse_worksheet(doc: &TomlDoc) -> Result<ExploreParams, Refusal> {
     })
 }
 
-/// Deterministic well-mixed 4-chain pseudo-posterior draws to exercise `fmine_infer::certify_chains`
-/// (rank-normalized split-R-hat, bulk/tail ESS, and E-BFMI).
-fn build_reference_chains(hazard: f64) -> (Vec<Vec<Vec<f64>>>, Vec<ChainRuntimeStats>) {
-    let n_chains = 4usize;
-    let n_draws = 160usize;
-    let mut chains = Vec::with_capacity(n_chains);
-    let mut stats = Vec::with_capacity(n_chains);
-    for c in 0..n_chains {
-        let mut draws = Vec::with_capacity(n_draws);
-        let mut energies = Vec::with_capacity(n_draws);
-        let phase = (c as f64) * std::f64::consts::FRAC_PI_2;
-        for d in 0..n_draws {
-            let t = (d as f64) * 2.399_963_229_728_653 + phase;
-            let u = cos(t) + 0.35 * cos(t * std::f64::consts::E);
-            draws.push(vec![hazard + 0.04 * u]);
-            energies.push(1.2 + 0.9 * cos(t * 1.732_05 + (c as f64) * 0.4));
-        }
-        chains.push(draws);
-        stats.push(ChainRuntimeStats {
-            chain_id: c,
-            adapted_step_size: 0.18,
-            post_warmup_divergences: 0,
-            max_treedepth_hits: 0,
-            mean_accept_prob: 0.82,
-            post_warmup_energies: energies,
-        });
+/// Conjugate Poisson-Gamma exploration discovery log-hazard posterior (`z = ln(lambda)`),
+/// sampled directly by `fmine_infer::nuts::sample_nuts` (reverse-mode-free exact analytic gradient
+/// using bitwise-portable `fmine_core::det::exp`).
+///
+/// Prior `lambda ~ Gamma(alpha0, beta0)` with mean `hazard_intensity`; likelihood
+/// `hits ~ Poisson(effort * lambda)` gives exact posterior `Gamma(alpha, beta)` with
+/// `log p(z) = alpha * z - beta * exp(z) + const` (including Jacobian `+z`).
+struct PoissonGammaLogHazard {
+    alpha: f64,
+    beta: f64,
+}
+
+impl LogDensity for PoissonGammaLogHazard {
+    fn dim(&self) -> usize {
+        1
     }
-    (chains, stats)
+
+    fn param_names(&self) -> Vec<String> {
+        vec!["log_hazard".to_string()]
+    }
+
+    fn log_density_and_grad(&self, z: &[f64]) -> Result<(f64, Vec<f64>), Refusal> {
+        let x = match z.first().copied() {
+            Some(v) if v.is_finite() => v,
+            _ => {
+                return Err(Refusal::new(
+                    RefusalCode::OutsidePhysicalDomain109,
+                    "log_hazard must be a finite 1D coordinate",
+                ));
+            }
+        };
+        if x > 50.0 {
+            return Ok((f64::NEG_INFINITY, vec![f64::NEG_INFINITY]));
+        }
+        let lam = exp(x);
+        let lp = self.alpha * x - self.beta * lam;
+        let grad = self.alpha - self.beta * lam;
+        Ok((lp, vec![grad]))
+    }
 }
 
 pub(super) fn execute(input: &SliceInput, root: &Path) -> Envelope {
@@ -139,16 +149,73 @@ pub(super) fn execute(input: &SliceInput, root: &Path) -> Envelope {
         Ok(p) => p,
         Err(r) => return Envelope::refused(VERB, r, default_next_actions()),
     };
-    let (chains, chain_stats) = build_reference_chains(params.hazard_intensity);
-    let diag = match certify_chains(
-        &chains,
-        &["log_hazard_proxy".to_string()],
-        &chain_stats,
-        &DiagnosticThresholds::default(),
-    ) {
-        Ok(d) => d,
+    if !params.hazard_intensity.is_finite() || params.hazard_intensity <= 0.0 {
+        return Envelope::refused(
+            VERB,
+            Refusal::new(
+                RefusalCode::OutsidePhysicalDomain109,
+                format!(
+                    "hazard_intensity must be finite and strictly positive, got {}",
+                    params.hazard_intensity
+                ),
+            ),
+            default_next_actions(),
+        );
+    }
+    // Gamma(4, 4/h) prior updated with 6 hits over 6/h effort -> posterior Gamma(10, 10/h), E[lambda] = h.
+    let alpha = 10.0;
+    let beta = 10.0 / params.hazard_intensity;
+    let model = PoissonGammaLogHazard { alpha, beta };
+    let z0 = ln(params.hazard_intensity);
+    let inits = [
+        vec![z0 - 0.35],
+        vec![z0 - 0.10],
+        vec![z0 + 0.10],
+        vec![z0 + 0.35],
+    ];
+    let nuts_cfg = NutsConfig {
+        seed_root: params.seed_root,
+        num_warmup: 400,
+        num_draws: 800,
+        ..NutsConfig::default()
+    };
+    let nuts_res = match sample_nuts(&model, &inits, &nuts_cfg) {
+        Ok(r) => r,
         Err(r) => return Envelope::refused(VERB, r, default_next_actions()),
     };
+    let Some(lambda_draws) = nuts_res
+        .chains
+        .iter()
+        .flat_map(|chain| chain.iter())
+        .map(|draw| draw.first().copied().map(exp))
+        .collect::<Option<Vec<f64>>>()
+    else {
+        return Envelope::refused(
+            VERB,
+            Refusal::new(
+                RefusalCode::OutsidePhysicalDomain109,
+                "NUTS sampler returned an empty parameter vector",
+            ),
+            default_next_actions(),
+        );
+    };
+    let n_total = lambda_draws.len().max(1) as f64;
+    let post_mean_hazard: f64 = lambda_draws.iter().sum::<f64>() / n_total;
+    let post_var_hazard: f64 = lambda_draws
+        .iter()
+        .map(|&v| {
+            let d = v - post_mean_hazard;
+            d * d
+        })
+        .sum::<f64>()
+        / n_total;
+    let post_sd_hazard = sqrt(post_var_hazard);
+    let analytic_mean_hazard = alpha / beta;
+    let post_det_prob = match detection_probability_from_hazard(Real(post_mean_hazard)) {
+        Ok(p) => p,
+        Err(r) => return Envelope::refused(VERB, r, default_next_actions()),
+    };
+    let diag = &nuts_res.certificate;
     let diag_verdict = match &diag.verdict {
         DiagnosticVerdict::Certified => "certified",
         DiagnosticVerdict::Refused(_) => "refused",
@@ -218,13 +285,18 @@ pub(super) fn execute(input: &SliceInput, root: &Path) -> Envelope {
     let cert_hex = cert.certificate_digest.to_string();
 
     let payload = format!(
-        "{{\"schema\":{},\"mode\":{},\"evaluation_basis\":\"public\",\"source\":{source_json},\"infer_kernel\":{{\"hazard_intensity\":{},\"detection_probability\":{},\"num_chains\":{},\"draws_per_chain\":{},\"verdict\":{},\"split_rhat\":{split_rhat},\"bulk_ess\":{bulk_ess},\"tail_ess\":{tail_ess}}},\"portfolio\":{{\"budget_usd_m\":{},\"total_cost_usd_m\":{},\"expected_value_usd_m\":{},\"upper_bound_usd_m\":{},\"optimality_gap_usd_m\":{},\"optimality_gap_ratio\":{},\"lagrangian_dual_lambda\":{},\"submodularity_checks_run\":{},\"submodularity_verified\":{},\"activated_pad_count\":{},\"expected_value_by_feed\":{{{by_feed_json}}},\"certificate_digest\":{}}},\"refractory_split\":{{\"unconstrained_single_refractory_share\":{},\"binding_single_refractory_share\":{},\"portfolio_flipped_under_roaster_constraint\":{}}},\"public_intercept_anchors\":[{anchors_json}]}}",
+        "{{\"schema\":{},\"mode\":{},\"evaluation_basis\":\"public\",\"source\":{source_json},\"infer_kernel\":{{\"sampler\":\"hmc_nuts_poisson_gamma\",\"hazard_intensity\":{},\"analytic_mean_hazard\":{},\"posterior_mean_hazard\":{},\"posterior_sd_hazard\":{},\"detection_probability\":{},\"posterior_detection_probability\":{},\"num_chains\":{},\"draws_per_chain\":{},\"total_divergences\":{},\"verdict\":{},\"split_rhat\":{split_rhat},\"bulk_ess\":{bulk_ess},\"tail_ess\":{tail_ess}}},\"portfolio\":{{\"budget_usd_m\":{},\"total_cost_usd_m\":{},\"expected_value_usd_m\":{},\"upper_bound_usd_m\":{},\"optimality_gap_usd_m\":{},\"optimality_gap_ratio\":{},\"lagrangian_dual_lambda\":{},\"submodularity_checks_run\":{},\"submodularity_verified\":{},\"activated_pad_count\":{},\"expected_value_by_feed\":{{{by_feed_json}}},\"certificate_digest\":{}}},\"refractory_split\":{{\"unconstrained_single_refractory_share\":{},\"binding_single_refractory_share\":{},\"portfolio_flipped_under_roaster_constraint\":{}}},\"public_intercept_anchors\":[{anchors_json}]}}",
         js(SCHEMA),
         js(mode),
         fmt_f64(params.hazard_intensity),
+        fmt_f64(analytic_mean_hazard),
+        fmt_f64(post_mean_hazard),
+        fmt_f64(post_sd_hazard),
         fmt_f64(det_prob),
+        fmt_f64(post_det_prob),
         diag.num_chains,
         diag.draws_per_chain,
+        diag.total_divergences,
         js(diag_verdict),
         fmt_f64(cert.budget_usd_m),
         fmt_f64(cert.total_cost_usd_m),
