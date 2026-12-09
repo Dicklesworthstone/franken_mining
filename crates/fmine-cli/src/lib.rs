@@ -2871,7 +2871,55 @@ fn report_envelope_with_counts(
         next_actions,
     );
     envelope.rendered_markdown = Some(markdown);
-    envelope
+    if count_format == AssuranceCountFormat::Cited && source_cutoffs.is_none() {
+        enforce_cited_assurance_envelope(envelope)
+    } else {
+        envelope
+    }
+}
+
+/// Pre-emission structural citation gate (`bd-sjrh.2` / `BD-329.S2`, `FMINE-REF-508`, exit `8`).
+///
+/// Audits an emitted `assure public` envelope before printing and refuses if any numeric value lacks
+/// a valid extracted locator+sha256 or registered derivation rule+version+inputs, naming the first
+/// offending JSON paths.
+#[must_use]
+pub fn enforce_cited_assurance_envelope(envelope: Envelope) -> Envelope {
+    let serialized = envelope.to_json();
+    let findings = fmine_public::citation::uncited(&serialized);
+    if findings.is_empty() {
+        return envelope;
+    }
+    const MAX_SHOWN: usize = 16;
+    let shown: Vec<String> = findings
+        .iter()
+        .take(MAX_SHOWN)
+        .map(|f| format!("{} ({})", f.path, f.kind))
+        .collect();
+    let overflow = findings.len().saturating_sub(MAX_SHOWN);
+    let suffix = if overflow > 0 {
+        format!("; +{overflow} more")
+    } else {
+        String::new()
+    };
+    let verb = envelope.verb;
+    let next = if envelope.next_actions.is_empty() {
+        to_doctor()
+    } else {
+        envelope.next_actions
+    };
+    Envelope::refused(
+        verb,
+        Refusal::new(
+            RefusalCode::UncitedOutput508,
+            format!(
+                "pre-emission citation gate found {} uncited or invalid numeric item(s): {}{suffix}",
+                findings.len(),
+                shown.join(", ")
+            ),
+        ),
+        next,
+    )
 }
 
 fn challenge_envelope(report: &fmine_public::PublicAssuranceReport) -> Result<Envelope, Refusal> {

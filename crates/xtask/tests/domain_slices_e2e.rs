@@ -451,3 +451,52 @@ amount_minor = 50000
     assert_ne!(code, 0);
     assert!(out.contains("FMINE-REF-105"));
 }
+
+#[test]
+fn assure_public_pre_emission_citation_gate_refuses_injected_uncited_numbers() {
+    let root = workspace_root();
+    let clean = fmine_cli::execute_command(&fmine_cli::CliCommand::AssureSynthetic, &root);
+    assert_eq!(
+        clean.exit_code, 0,
+        "clean synthetic assure failed: {:?}",
+        clean.refusal
+    );
+    assert_eq!(clean.status, "ok");
+
+    // Injecting `"rogue":1637` at the payload root refuses with FMINE-REF-508 (exit 8) naming `$.payload.rogue`.
+    let mut rogue = clean.clone();
+    assert!(rogue.payload_json.ends_with('}'));
+    rogue.payload_json.pop();
+    rogue.payload_json.push_str(",\"rogue\":1637}");
+    let refused_rogue = fmine_cli::enforce_cited_assurance_envelope(rogue);
+    assert_eq!(refused_rogue.exit_code, 8);
+    assert_eq!(refused_rogue.status, "refused");
+    let r = refused_rogue.refusal.expect("expected refusal");
+    assert_eq!(r.code, "FMINE-REF-508");
+    assert!(
+        r.what.contains("$.payload.rogue"),
+        "unexpected refusal message: {}",
+        r.what
+    );
+
+    // Injecting a naked number inside `exceptions[0]` refuses with FMINE-REF-508 naming the exact path.
+    let mut exc = clean;
+    let needle = "\"exceptions\":[{";
+    assert!(
+        exc.payload_json.contains(needle),
+        "expected exceptions[0] in synthetic payload"
+    );
+    exc.payload_json = exc
+        .payload_json
+        .replacen(needle, "\"exceptions\":[{\"injected\":42,", 1);
+    let refused_exc = fmine_cli::enforce_cited_assurance_envelope(exc);
+    assert_eq!(refused_exc.exit_code, 8);
+    let r2 = refused_exc.refusal.expect("expected refusal");
+    assert_eq!(r2.code, "FMINE-REF-508");
+    assert!(
+        r2.what
+            .contains("$.payload.identity_ledger.exceptions[0].injected"),
+        "unexpected refusal message: {}",
+        r2.what
+    );
+}
