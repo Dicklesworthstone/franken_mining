@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 use fmine_core::codec::Encoder;
 use fmine_core::hash::blake3_hash;
 use fmine_evidence::{EvidenceClass, Refusal, RefusalCode};
+use fmine_units::{Contained, Dry, Mass, MassFraction, Neutral, Qty};
 
 fn domain_err(msg: impl Into<String>) -> Refusal {
     Refusal::new(RefusalCode::OutsidePhysicalDomain109, msg.into())
@@ -19,9 +20,9 @@ fn domain_err(msg: impl Into<String>) -> Refusal {
 #[derive(Debug, Clone, PartialEq)]
 pub struct PanelIntervalCheck {
     pub panel_id: String,
-    pub true_metal_oz: f64,
-    pub interval_p10_oz: f64,
-    pub interval_p90_oz: f64,
+    pub true_metal_oz: Qty<Mass, Dry, Contained>,
+    pub interval_p10_oz: Qty<Mass, Dry, Contained>,
+    pub interval_p90_oz: Qty<Mass, Dry, Contained>,
 }
 
 /// Inputs for `GATE-STRATA-G3` synthetic-truth calibration verification (`BD-268`).
@@ -29,9 +30,9 @@ pub struct PanelIntervalCheck {
 pub struct GateStrataG3Input {
     pub benchmark_id: String,
     pub panels: Vec<PanelIntervalCheck>,
-    pub injected_f2_bias: f64,
-    pub recovered_f2_bias: f64,
-    pub post_12_period_residual_resource_bias: f64,
+    pub injected_f2_bias: Qty<Neutral>,
+    pub recovered_f2_bias: Qty<Neutral>,
+    pub post_12_period_residual_resource_bias: Qty<Neutral>,
 }
 
 /// Gate verdict per plan §13.12 (`GATE-STRATA-G3` pass vs declared-estimator-only kill fallback).
@@ -46,9 +47,9 @@ pub struct GateStrataG3Report {
     pub benchmark_id: String,
     pub panel_count: usize,
     pub covered_panel_count: usize,
-    pub empirical_80pct_coverage: f64,
+    pub empirical_80pct_coverage: MassFraction,
     pub coverage_within_target_band: bool,
-    pub f2_bias_recovery_error: f64,
+    pub f2_bias_recovery_error: Qty<Neutral>,
     pub f2_bias_check_passed: bool,
     pub resource_bias_check_passed: bool,
     pub verdict: GateStrataG3Verdict,
@@ -73,10 +74,10 @@ pub fn evaluate_gate_strata_g3(input: &GateStrataG3Input) -> Result<GateStrataG3
             input.panels.len()
         )));
     }
-    if !input.injected_f2_bias.is_finite()
-        || !input.recovered_f2_bias.is_finite()
-        || !input.post_12_period_residual_resource_bias.is_finite()
-    {
+    let injected_f2 = input.injected_f2_bias.value();
+    let recovered_f2 = input.recovered_f2_bias.value();
+    let residual_res = input.post_12_period_residual_resource_bias.value();
+    if !injected_f2.is_finite() || !recovered_f2.is_finite() || !residual_res.is_finite() {
         return Err(domain_err(
             "fmine-estimate::calibration: bias inputs must be finite",
         ));
@@ -91,27 +92,28 @@ pub fn evaluate_gate_strata_g3(input: &GateStrataG3Input) -> Result<GateStrataG3
                 p.panel_id
             )));
         }
-        if !p.true_metal_oz.is_finite()
-            || !p.interval_p10_oz.is_finite()
-            || !p.interval_p90_oz.is_finite()
-            || p.interval_p10_oz > p.interval_p90_oz
-        {
+        let truth = p.true_metal_oz.value();
+        let p10 = p.interval_p10_oz.value();
+        let p90 = p.interval_p90_oz.value();
+        if !truth.is_finite() || !p10.is_finite() || !p90.is_finite() || p10 > p90 {
             return Err(domain_err(format!(
                 "fmine-estimate::calibration: invalid interval on panel '{}'",
                 p.panel_id
             )));
         }
-        if p.true_metal_oz >= p.interval_p10_oz && p.true_metal_oz <= p.interval_p90_oz {
+        if truth >= p10 && truth <= p90 {
             covered += 1;
         }
     }
 
     let n = input.panels.len();
     let empirical_80pct_coverage = (covered as f64) / (n as f64);
+    let empirical_coverage = MassFraction::new(empirical_80pct_coverage)
+        .map_err(|_| domain_err("fmine-estimate::calibration: empirical coverage out of [0, 1]"))?;
     let coverage_within_target_band = (0.72..=0.88).contains(&empirical_80pct_coverage);
-    let f2_bias_recovery_error = (input.recovered_f2_bias - input.injected_f2_bias).abs();
+    let f2_bias_recovery_error = (recovered_f2 - injected_f2).abs();
     let f2_bias_check_passed = f2_bias_recovery_error <= 0.02 + 1e-12;
-    let resource_bias_check_passed = input.post_12_period_residual_resource_bias.abs() < 0.02;
+    let resource_bias_check_passed = residual_res.abs() < 0.02;
 
     let passed = coverage_within_target_band && f2_bias_check_passed && resource_bias_check_passed;
     let verdict = if passed {
@@ -138,9 +140,9 @@ pub fn evaluate_gate_strata_g3(input: &GateStrataG3Input) -> Result<GateStrataG3
         benchmark_id: input.benchmark_id.clone(),
         panel_count: n,
         covered_panel_count: covered,
-        empirical_80pct_coverage,
+        empirical_80pct_coverage: empirical_coverage,
         coverage_within_target_band,
-        f2_bias_recovery_error,
+        f2_bias_recovery_error: Qty::new(f2_bias_recovery_error),
         f2_bias_check_passed,
         resource_bias_check_passed,
         verdict,
@@ -194,10 +196,12 @@ pub(crate) fn is_verified_passing_g3(g3: &GateStrataG3Report) -> bool {
         return false;
     }
     let expected_cov = (g3.covered_panel_count as f64) / (g3.panel_count as f64);
+    let cov = g3.empirical_80pct_coverage.value();
+    let f2_err = g3.f2_bias_recovery_error.value();
     if !(0.72..=0.88).contains(&expected_cov)
-        || (g3.empirical_80pct_coverage - expected_cov).abs() > 1e-12
-        || !g3.f2_bias_recovery_error.is_finite()
-        || g3.f2_bias_recovery_error > 0.02 + 1e-12
+        || (cov - expected_cov).abs() > 1e-12
+        || !f2_err.is_finite()
+        || f2_err > 0.02 + 1e-12
     {
         return false;
     }
@@ -205,8 +209,8 @@ pub(crate) fn is_verified_passing_g3(g3: &GateStrataG3Report) -> bool {
         &g3.benchmark_id,
         g3.panel_count,
         g3.covered_panel_count,
-        g3.empirical_80pct_coverage,
-        g3.f2_bias_recovery_error,
+        cov,
+        f2_err,
         true,
     );
     g3.digest_hex == expected_digest

@@ -19,8 +19,8 @@ use fmine_numerics::exact_feas::{
 };
 use fmine_numerics::{RootError, brent_root};
 use fmine_units::{
-    ExactQty, OZ_PER_ST_TO_G_PER_T_DEN, OZ_PER_ST_TO_G_PER_T_NUM, TROY_OZ_TO_GRAMS_DEN,
-    TROY_OZ_TO_GRAMS_NUM,
+    Contained, ExactQty, Grade, MassFraction, Neutral, OZ_PER_ST_TO_G_PER_T_DEN,
+    OZ_PER_ST_TO_G_PER_T_NUM, Qty, TROY_OZ_TO_GRAMS_DEN, TROY_OZ_TO_GRAMS_NUM,
 };
 
 use crate::EconError;
@@ -706,8 +706,10 @@ pub struct CutoffSolveRequest {
 /// Converged cut-off fixed-point result (`BD-350.S3`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct CutoffFixedPointReport {
-    pub grade_gpt: f64,
-    pub recovery_pct: f64,
+    /// Non-additive contained cut-off grade in `g/t` dry (`INV-014`).
+    pub grade_gpt: Grade<Contained>,
+    /// Validated metallurgical recovery fraction in `(0, 1]` (`recovery_pct / 100`).
+    pub recovery_fraction: MassFraction,
     /// Exact rational grade when solved via `CutoffMethod::ClosedForm`.
     pub grade_exact_gpt: Option<ExactQty>,
     /// Exact rational recovery (%) when solved via `CutoffMethod::ClosedForm`.
@@ -715,7 +717,7 @@ pub struct CutoffFixedPointReport {
     pub method: CutoffMethod,
     pub iterations: usize,
     /// Residual `|g * R(g)/100 - cost / net_per_g|`.
-    pub residual: f64,
+    pub residual: Qty<Neutral>,
     /// Structured JSON E2E log line (`{"event":"cutoff",...}`).
     pub log_line: String,
     pub reserve_disclosure_claim: bool,
@@ -820,14 +822,19 @@ pub fn cutoff_fixed_point(req: &CutoffSolveRequest) -> Result<CutoffFixedPointRe
                 let log_line = format!(
                     "{{\"event\":\"cutoff\",\"g\":{g_f:.6},\"r\":{r_f:.4},\"method\":\"closed_form\",\"outcome\":\"reproduces\"}}"
                 );
+                let recovery_fraction =
+                    MassFraction::new(r_f / 100.0).map_err(|_| EconError::InvalidDomain {
+                        field: "recovery_pct",
+                        detail: format!("recovery {r_f:.4}% is outside (0, 100]% (never clamped)"),
+                    })?;
                 return Ok(CutoffFixedPointReport {
-                    grade_gpt: g_f,
-                    recovery_pct: r_f,
+                    grade_gpt: Grade::from_g_per_t(g_f),
+                    recovery_fraction,
                     grade_exact_gpt: Some(g_exact),
                     recovery_exact_pct: Some(r_pct),
                     method: CutoffMethod::ClosedForm,
                     iterations: 0,
-                    residual: 0.0,
+                    residual: Qty::new(0.0),
                     log_line,
                     reserve_disclosure_claim: false,
                     no_claim: RESOURCE_NO_CLAIM,
@@ -867,14 +874,21 @@ pub fn cutoff_fixed_point(req: &CutoffSolveRequest) -> Result<CutoffFixedPointRe
                 let log_line = format!(
                     "{{\"event\":\"cutoff\",\"g\":{g_f:.6},\"r\":{r_f:.4},\"method\":\"closed_form\",\"outcome\":\"reproduces\"}}"
                 );
+                let recovery_fraction =
+                    MassFraction::new(r_f / 100.0).map_err(|_| EconError::InvalidDomain {
+                        field: "recovery_pct",
+                        detail: format!(
+                            "closed-form recovery {r_f:.4}% is outside (0, 100]% (never clamped)"
+                        ),
+                    })?;
                 return Ok(CutoffFixedPointReport {
-                    grade_gpt: g_f,
-                    recovery_pct: r_f,
+                    grade_gpt: Grade::from_g_per_t(g_f),
+                    recovery_fraction,
                     grade_exact_gpt: Some(g_exact),
                     recovery_exact_pct: Some(r_exact),
                     method: CutoffMethod::ClosedForm,
                     iterations: 0,
-                    residual: 0.0,
+                    residual: Qty::new(0.0),
                     log_line,
                     reserve_disclosure_claim: false,
                     no_claim: RESOURCE_NO_CLAIM,
@@ -942,14 +956,19 @@ pub fn cutoff_fixed_point(req: &CutoffSolveRequest) -> Result<CutoffFixedPointRe
         root.x, r_pct
     );
 
+    let recovery_fraction =
+        MassFraction::new(r_pct / 100.0).map_err(|_| EconError::InvalidDomain {
+            field: "recovery_pct",
+            detail: format!("solved recovery {r_pct:.4}% is outside (0, 100]% (never clamped)"),
+        })?;
     Ok(CutoffFixedPointReport {
-        grade_gpt: root.x,
-        recovery_pct: r_pct,
+        grade_gpt: Grade::from_g_per_t(root.x),
+        recovery_fraction,
         grade_exact_gpt: None,
         recovery_exact_pct: None,
         method: CutoffMethod::RootFinder,
         iterations: root.iterations,
-        residual,
+        residual: Qty::new(residual),
         log_line,
         reserve_disclosure_claim: false,
         no_claim: RESOURCE_NO_CLAIM,
@@ -1619,11 +1638,11 @@ pub fn evaluate_resource_worksheet_toml(
     let cutoff_json = match &cutoff {
         Some(co) => format!(
             "{{\"grade_gpt\":{:.6},\"recovery_pct\":{:.4},\"method\":\"{}\",\"iterations\":{},\"residual\":{:.3e}}}",
-            co.grade_gpt,
-            co.recovery_pct,
+            co.grade_gpt.g_per_t(),
+            co.recovery_fraction.value() * 100.0,
             co.method.as_str(),
             co.iterations,
-            co.residual
+            co.residual.value()
         ),
         None => "null".to_string(),
     };
@@ -1697,8 +1716,8 @@ pub fn evaluate_resource_worksheet_toml(
             md,
             "\nCut-off fixed point ({}): `{:.3} g/t` at `{:.1}%` recovery.",
             co.method.as_str(),
-            co.grade_gpt,
-            co.recovery_pct
+            co.grade_gpt.g_per_t(),
+            co.recovery_fraction.value() * 100.0
         );
     }
     if let Some(pr) = &price {
@@ -1761,14 +1780,14 @@ mod tests {
         let rep = cutoff_fixed_point(&trug_e182_request(false)).expect("E182 reproduces");
         assert_eq!(rep.method, CutoffMethod::ClosedForm);
         assert!(
-            (rep.grade_gpt - 5.665).abs() < 5e-4,
+            (rep.grade_gpt.g_per_t() - 5.665).abs() < 5e-4,
             "expected g = 5.665 to 3 decimals, got {:.6}",
-            rep.grade_gpt
+            rep.grade_gpt.g_per_t()
         );
         assert!(
-            (rep.recovery_pct - 79.6).abs() < 5e-2,
+            (rep.recovery_fraction.value() * 100.0 - 79.6).abs() < 5e-2,
             "expected R = 79.6%, got {:.4}%",
-            rep.recovery_pct
+            rep.recovery_fraction.value() * 100.0
         );
         assert!(!rep.reserve_disclosure_claim);
         assert!(rep.log_line.contains("\"event\":\"cutoff\""));
@@ -1782,16 +1801,17 @@ mod tests {
         assert_eq!(closed.method, CutoffMethod::ClosedForm);
         assert_eq!(root.method, CutoffMethod::RootFinder);
         assert!(
-            (closed.grade_gpt - root.grade_gpt).abs() < 1e-8,
+            (closed.grade_gpt.g_per_t() - root.grade_gpt.g_per_t()).abs() < 1e-8,
             "closed={:.10} vs root={:.10}",
-            closed.grade_gpt,
-            root.grade_gpt
+            closed.grade_gpt.g_per_t(),
+            root.grade_gpt.g_per_t()
         );
         assert!(
-            (closed.recovery_pct - root.recovery_pct).abs() < 1e-7,
+            (closed.recovery_fraction.value() - root.recovery_fraction.value()).abs() * 100.0
+                < 1e-7,
             "closed_r={:.8} vs root_r={:.8}",
-            closed.recovery_pct,
-            root.recovery_pct
+            closed.recovery_fraction.value() * 100.0,
+            root.recovery_fraction.value() * 100.0
         );
     }
 

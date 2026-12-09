@@ -18,6 +18,7 @@ use fmine_estimate::certificate::{ReplayVerificationInput, SnapshotTriple, verif
 use fmine_estimate::runner::{EstimationRunInput, execute_estimation_run};
 use fmine_evidence::{EvidenceClass, RefusalCode};
 use fmine_time::{Anchor, QuadTemporalStamp, RecordTime, TimeEvidence, ValidTime};
+use fmine_units::{MassFraction, Qty};
 
 fn sample_run_input(t0: i64, cutoff_ns: i64, assay_avail_ns: i64) -> EstimationRunInput {
     let smu = SpatialSupport::SmuBlock {
@@ -209,17 +210,17 @@ fn test_bd268_gate_strata_g3_calibration_pass_and_uncalibrated_fallback() {
         let covered = i < 40;
         panels_ok.push(PanelIntervalCheck {
             panel_id: format!("P-{i:02}"),
-            true_metal_oz: if covered { 1_000.0 } else { 1_300.0 },
-            interval_p10_oz: 850.0,
-            interval_p90_oz: 1_150.0,
+            true_metal_oz: Qty::new(if covered { 1_000.0 } else { 1_300.0 }),
+            interval_p10_oz: Qty::new(850.0),
+            interval_p90_oz: Qty::new(1_150.0),
         });
     }
     let g3_ok = evaluate_gate_strata_g3(&GateStrataG3Input {
         benchmark_id: "SYNTH-PORPHYRY-G3".to_string(),
         panels: panels_ok,
-        injected_f2_bias: 0.05,
-        recovered_f2_bias: 0.042,
-        post_12_period_residual_resource_bias: 0.012,
+        injected_f2_bias: Qty::new(0.05),
+        recovered_f2_bias: Qty::new(0.042),
+        post_12_period_residual_resource_bias: Qty::new(0.012),
     })
     .expect("G3 passes");
     assert_eq!(g3_ok.verdict, GateStrataG3Verdict::Passed);
@@ -235,17 +236,17 @@ fn test_bd268_gate_strata_g3_calibration_pass_and_uncalibrated_fallback() {
     for i in 0..50 {
         panels_bad.push(PanelIntervalCheck {
             panel_id: format!("P-{i:02}"),
-            true_metal_oz: if i < 25 { 1_000.0 } else { 1_400.0 },
-            interval_p10_oz: 950.0,
-            interval_p90_oz: 1_050.0,
+            true_metal_oz: Qty::new(if i < 25 { 1_000.0 } else { 1_400.0 }),
+            interval_p10_oz: Qty::new(950.0),
+            interval_p90_oz: Qty::new(1_050.0),
         });
     }
     let g3_fail = evaluate_gate_strata_g3(&GateStrataG3Input {
         benchmark_id: "SYNTH-UNDERDISPERSED".to_string(),
         panels: panels_bad,
-        injected_f2_bias: 0.05,
-        recovered_f2_bias: 0.048,
-        post_12_period_residual_resource_bias: 0.010,
+        injected_f2_bias: Qty::new(0.05),
+        recovered_f2_bias: Qty::new(0.048),
+        post_12_period_residual_resource_bias: Qty::new(0.010),
     })
     .expect("G3 fails honestly");
     assert_eq!(
@@ -263,13 +264,13 @@ fn test_bd268_gate_strata_g3_calibration_pass_and_uncalibrated_fallback() {
         benchmark_id: "TOO-FEW".to_string(),
         panels: vec![PanelIntervalCheck {
             panel_id: "P-0".to_string(),
-            true_metal_oz: 100.0,
-            interval_p10_oz: 80.0,
-            interval_p90_oz: 120.0,
+            true_metal_oz: Qty::new(100.0),
+            interval_p10_oz: Qty::new(80.0),
+            interval_p90_oz: Qty::new(120.0),
         }],
-        injected_f2_bias: 0.05,
-        recovered_f2_bias: 0.05,
-        post_12_period_residual_resource_bias: 0.0,
+        injected_f2_bias: Qty::new(0.05),
+        recovered_f2_bias: Qty::new(0.05),
+        post_12_period_residual_resource_bias: Qty::new(0.0),
     })
     .expect_err("< 50 panels must refuse");
     assert_eq!(
@@ -280,17 +281,17 @@ fn test_bd268_gate_strata_g3_calibration_pass_and_uncalibrated_fallback() {
     let dup_panels: Vec<PanelIntervalCheck> = (0..50)
         .map(|_| PanelIntervalCheck {
             panel_id: "DUP-PANEL".to_string(),
-            true_metal_oz: 100.0,
-            interval_p10_oz: 80.0,
-            interval_p90_oz: 120.0,
+            true_metal_oz: Qty::new(100.0),
+            interval_p10_oz: Qty::new(80.0),
+            interval_p90_oz: Qty::new(120.0),
         })
         .collect();
     let dup_err = evaluate_gate_strata_g3(&GateStrataG3Input {
         benchmark_id: "DUP-IDS".to_string(),
         panels: dup_panels,
-        injected_f2_bias: 0.05,
-        recovered_f2_bias: 0.05,
-        post_12_period_residual_resource_bias: 0.0,
+        injected_f2_bias: Qty::new(0.05),
+        recovered_f2_bias: Qty::new(0.05),
+        post_12_period_residual_resource_bias: Qty::new(0.0),
     })
     .expect_err("duplicate panel IDs must refuse");
     assert_eq!(dup_err.code, RefusalCode::OutsidePhysicalDomain109.as_str());
@@ -321,9 +322,9 @@ fn test_bd269_gate_strata_g5_qp_replay_anti_laundering_and_inv_016_lookahead() {
         benchmark_id: "FORGED".to_string(),
         panel_count: 50,
         covered_panel_count: 40,
-        empirical_80pct_coverage: 0.80,
+        empirical_80pct_coverage: MassFraction::new(0.80).expect("valid fraction"),
         coverage_within_target_band: true,
-        f2_bias_recovery_error: 0.0,
+        f2_bias_recovery_error: Qty::new(0.0),
         f2_bias_check_passed: true,
         resource_bias_check_passed: true,
         verdict: GateStrataG3Verdict::Passed,

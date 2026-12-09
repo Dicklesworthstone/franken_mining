@@ -9,6 +9,7 @@ use std::path::Path;
 
 use fmine_evidence::Refusal;
 use fmine_registry::toml_subset::TomlDoc;
+use fmine_units::Qty;
 use fmine_workforce::ccv::{
     CcvControlState, CcvSuppressionAlarm, MueCcvPortfolioInput, MueCcvStream, MueFreshnessPolicy,
     evaluate_mue_ccv_portfolio,
@@ -58,9 +59,9 @@ fn synthetic_inputs() -> (ShiftRosterFeasibilityInput, MueCcvPortfolioInput) {
         site_id: "SYN-SITE-01".to_string(),
         shift_id: "2026-12-08-D".to_string(),
         fatigue_policy: FatigueEnvelopePolicy {
-            max_shift_hours: 12.0,
+            max_shift_hours: Qty::new(12.0),
             max_consecutive_night_shifts: 4,
-            min_rest_between_shifts_hours: 11.0,
+            min_rest_between_shifts_hours: Qty::new(11.0),
         },
         required_statutory_roles: vec![
             StatutoryRoleRequirement {
@@ -78,26 +79,26 @@ fn synthetic_inputs() -> (ShiftRosterFeasibilityInput, MueCcvPortfolioInput) {
                 role_code: "SHIFT-BOSS".to_string(),
                 competency_status: CompetencyStatus::Current,
                 statutory_appointment_active: true,
-                scheduled_shift_hours: 12.0,
+                scheduled_shift_hours: Qty::new(12.0),
                 consecutive_night_shifts: 0,
-                rest_since_prior_shift_hours: 12.0,
+                rest_since_prior_shift_hours: Qty::new(12.0),
             },
             ShiftSeatAssignment {
                 seat_token: "SEAT-0002".to_string(),
                 role_code: "SHOTFIRER".to_string(),
                 competency_status: CompetencyStatus::Current,
                 statutory_appointment_active: true,
-                scheduled_shift_hours: 11.5,
+                scheduled_shift_hours: Qty::new(11.5),
                 consecutive_night_shifts: 0,
-                rest_since_prior_shift_hours: 12.5,
+                rest_since_prior_shift_hours: Qty::new(12.5),
             },
         ],
     };
     let policy = MueFreshnessPolicy {
         max_verification_age_hours: 24,
         safety_function_attestation_ref: "SYN-SAFE-ATT-2026-01".to_string(),
-        min_answer_entropy_bits: 0.8,
-        audit_alpha: 0.05,
+        min_answer_entropy_bits: Qty::new(0.8),
+        audit_alpha: Qty::new(0.05),
     };
     let ccv = MueCcvPortfolioInput {
         site_id: "SYN-SITE-01".to_string(),
@@ -135,13 +136,13 @@ fn parse_worksheet(
     let site_id = top_req_str(doc, "site_id")?.to_string();
     let shift_id = top_req_str(doc, "shift_id")?.to_string();
     let fatigue_policy = FatigueEnvelopePolicy {
-        max_shift_hours: top_req_f64(doc, "max_shift_hours")?,
+        max_shift_hours: Qty::new(top_req_f64(doc, "max_shift_hours")?),
         max_consecutive_night_shifts: u32::try_from(top_req_u64(
             doc,
             "max_consecutive_night_shifts",
         )?)
         .map_err(|_| invalid_input("max_consecutive_night_shifts overflows u32"))?,
-        min_rest_between_shifts_hours: top_req_f64(doc, "min_rest_between_shifts_hours")?,
+        min_rest_between_shifts_hours: Qty::new(top_req_f64(doc, "min_rest_between_shifts_hours")?),
     };
     let mut required_statutory_roles = Vec::new();
     for row in doc.rows_of("role") {
@@ -169,10 +170,13 @@ fn parse_worksheet(
             role_code: row_req_str(row, "role_code")?.to_string(),
             competency_status,
             statutory_appointment_active: row_req_bool(row, "statutory_appointment_active")?,
-            scheduled_shift_hours: row_req_f64(row, "scheduled_shift_hours")?,
+            scheduled_shift_hours: Qty::new(row_req_f64(row, "scheduled_shift_hours")?),
             consecutive_night_shifts: u32::try_from(row_req_u64(row, "consecutive_night_shifts")?)
                 .map_err(|_| invalid_input("consecutive_night_shifts overflows u32"))?,
-            rest_since_prior_shift_hours: row_req_f64(row, "rest_since_prior_shift_hours")?,
+            rest_since_prior_shift_hours: Qty::new(row_req_f64(
+                row,
+                "rest_since_prior_shift_hours",
+            )?),
         });
     }
     let roster = ShiftRosterFeasibilityInput {
@@ -204,8 +208,8 @@ fn parse_worksheet(
                     "safety_function_attestation_ref",
                 )?
                 .to_string(),
-                min_answer_entropy_bits: row_req_f64(row, "min_answer_entropy_bits")?,
-                audit_alpha: row_req_f64(row, "audit_alpha")?,
+                min_answer_entropy_bits: Qty::new(row_req_f64(row, "min_answer_entropy_bits")?),
+                audit_alpha: Qty::new(row_req_f64(row, "audit_alpha")?),
             },
             routine_checks_n: row_req_u64(row, "routine_checks_n")?,
             routine_defects_x: row_req_u64(row, "routine_defects_x")?,
@@ -266,9 +270,9 @@ pub(super) fn execute(input: &SliceInput, root: &Path) -> Envelope {
                         js(&e.critical_control_id),
                         js(ccv_state_str(&e.state)),
                         e.routine_checks_n,
-                        fmt_opt_f64(e.qp_upper_95),
-                        fmt_opt_f64(e.e_value_conservative),
-                        fmt_f64(e.answer_entropy_bits),
+                        fmt_opt_f64(e.qp_upper_95.map(fmine_units::MassFraction::value)),
+                        fmt_opt_f64(e.e_value_conservative.map(Qty::value)),
+                        fmt_f64(e.answer_entropy_bits.value()),
                         fmt_str_array(&e.reasons),
                     )
                 })

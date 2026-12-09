@@ -8,6 +8,15 @@ use fmine_core::codec::Encoder;
 use fmine_core::det::{exp, ln};
 use fmine_core::hash::blake3_hash;
 use fmine_evidence::{Refusal, RefusalCode};
+use fmine_units::{MassFraction, Neutral, Qty};
+
+/// Zero-sized phantom dimension marker for Shannon entropy in bits (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Bits;
+
+/// Zero-sized phantom dimension marker for Type-I significance level `alpha in (0, 1)` (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SignificanceAlpha;
 
 /// Minimum distinct MUEs required by `GATE-MUST-02` / `BD-249`.
 pub const GATE_MUST_02_MIN_MUES: usize = 3;
@@ -145,8 +154,8 @@ pub struct MueFreshnessPolicy {
     pub max_verification_age_hours: u64,
     /// Non-empty attestation identifier from the site's safety function (`FMINE-REF-201` if empty).
     pub safety_function_attestation_ref: String,
-    pub min_answer_entropy_bits: f64,
-    pub audit_alpha: f64,
+    pub min_answer_entropy_bits: Qty<Bits>,
+    pub audit_alpha: Qty<SignificanceAlpha>,
 }
 
 /// One MUE's routine CCV stream and optional blinded independent random audit (`BD-249`).
@@ -179,9 +188,9 @@ pub struct MueCcvEvaluation {
     pub critical_control_id: String,
     pub state: CcvControlState,
     pub routine_checks_n: u64,
-    pub qp_upper_95: Option<f64>,
-    pub e_value_conservative: Option<f64>,
-    pub answer_entropy_bits: f64,
+    pub qp_upper_95: Option<MassFraction>,
+    pub e_value_conservative: Option<Qty<Neutral>>,
+    pub answer_entropy_bits: Qty<Bits>,
     pub investigation_case_id: Option<String>,
     pub reasons: Vec<String>,
 }
@@ -238,14 +247,12 @@ pub fn evaluate_mue_ccv_portfolio(
         if st.policy.max_verification_age_hours == 0 {
             return Err(domain_err("max_verification_age_hours must be > 0"));
         }
-        if !(st.policy.audit_alpha.is_finite()
-            && st.policy.audit_alpha > 0.0
-            && st.policy.audit_alpha < 1.0)
-        {
+        let audit_alpha = st.policy.audit_alpha.value();
+        let min_entropy = st.policy.min_answer_entropy_bits.value();
+        if !(audit_alpha.is_finite() && audit_alpha > 0.0 && audit_alpha < 1.0) {
             return Err(domain_err("audit_alpha must lie in (0, 1)"));
         }
-        if !st.policy.min_answer_entropy_bits.is_finite() || st.policy.min_answer_entropy_bits < 0.0
-        {
+        if !min_entropy.is_finite() || min_entropy < 0.0 {
             return Err(domain_err("min_answer_entropy_bits must be >= 0"));
         }
         if st.routine_defects_x > st.routine_checks_n {
@@ -289,11 +296,10 @@ pub fn evaluate_mue_ccv_portfolio(
                     exp(xf * ln(q1) + (n_f - xf) * (ln(1.0 - q1 * p_lo) - ln(1.0 - p_lo)))
                 };
                 e_val = Some(e);
-                let ville = 1.0 / st.policy.audit_alpha;
-                if st.routine_defects_x == 0 && p_zero_lo < st.policy.audit_alpha {
+                let ville = 1.0 / audit_alpha;
+                if st.routine_defects_x == 0 && p_zero_lo < audit_alpha {
                     conflict_reasons.push(format!(
-                        "G-MUST-6: zero-defect streak P(X=0|p_lo={p_lo:.4})={p_zero_lo:.3e} < alpha={:.3}",
-                        st.policy.audit_alpha
+                        "G-MUST-6: zero-defect streak P(X=0|p_lo={p_lo:.4})={p_zero_lo:.3e} < alpha={audit_alpha:.3}"
                     ));
                 }
                 if e >= ville {
@@ -302,10 +308,9 @@ pub fn evaluate_mue_ccv_portfolio(
                     ));
                 }
             }
-            if entropy < st.policy.min_answer_entropy_bits {
+            if entropy < min_entropy {
                 conflict_reasons.push(format!(
-                    "G-MUST-6: checklist answer entropy {entropy:.3} bits < {:.3} bits",
-                    st.policy.min_answer_entropy_bits
+                    "G-MUST-6: checklist answer entropy {entropy:.3} bits < {min_entropy:.3} bits"
                 ));
             }
             if !st.photo_timestamps_valid {
@@ -363,14 +368,20 @@ pub fn evaluate_mue_ccv_portfolio(
             }
         };
 
+        let qp_upper_95_typed = qp_upper_95
+            .map(|q| {
+                MassFraction::new(q)
+                    .map_err(|_| domain_err(format!("qp_upper_95 out of [0, 1]: {q}")))
+            })
+            .transpose()?;
         evaluations.push(MueCcvEvaluation {
             mue_id: st.mue_id.clone(),
             critical_control_id: st.critical_control_id.clone(),
             state,
             routine_checks_n: st.routine_checks_n,
-            qp_upper_95,
-            e_value_conservative: e_val,
-            answer_entropy_bits: entropy,
+            qp_upper_95: qp_upper_95_typed,
+            e_value_conservative: e_val.map(Qty::new),
+            answer_entropy_bits: Qty::new(entropy),
             investigation_case_id,
             reasons,
         });

@@ -8,6 +8,11 @@ use std::collections::BTreeSet;
 use fmine_core::codec::Encoder;
 use fmine_core::hash::blake3_hash;
 use fmine_evidence::{Refusal, RefusalCode};
+use fmine_units::Qty;
+
+/// Zero-sized phantom dimension marker for shift and rest durations in hours (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hours;
 
 fn domain_err(msg: impl Into<String>) -> Refusal {
     Refusal::new(RefusalCode::OutsidePhysicalDomain109, msg.into())
@@ -36,18 +41,18 @@ pub struct ShiftSeatAssignment {
     pub role_code: String,
     pub competency_status: CompetencyStatus,
     pub statutory_appointment_active: bool,
-    pub scheduled_shift_hours: f64,
+    pub scheduled_shift_hours: Qty<Hours>,
     pub consecutive_night_shifts: u32,
-    pub rest_since_prior_shift_hours: f64,
+    pub rest_since_prior_shift_hours: Qty<Hours>,
 }
 
 /// Hard statutory and enterprise-agreement fatigue envelope (`G-MUST-4`, `GB-23`: hard bounds,
 /// NEVER soft penalty terms traded against mill-hour dollars).
 #[derive(Debug, Clone, PartialEq)]
 pub struct FatigueEnvelopePolicy {
-    pub max_shift_hours: f64,
+    pub max_shift_hours: Qty<Hours>,
     pub max_consecutive_night_shifts: u32,
-    pub min_rest_between_shifts_hours: f64,
+    pub min_rest_between_shifts_hours: Qty<Hours>,
 }
 
 /// Input for deterministic shift feasibility checking (`PO-MUST-1`).
@@ -87,17 +92,12 @@ pub fn evaluate_shift_roster_feasibility(
     if input.site_id.trim().is_empty() || input.shift_id.trim().is_empty() {
         return Err(domain_err("roster: site_id and shift_id must be non-empty"));
     }
-    if !input.fatigue_policy.max_shift_hours.is_finite()
-        || input.fatigue_policy.max_shift_hours <= 0.0
-    {
+    let max_shift_h = input.fatigue_policy.max_shift_hours.value();
+    let min_rest_h = input.fatigue_policy.min_rest_between_shifts_hours.value();
+    if !max_shift_h.is_finite() || max_shift_h <= 0.0 {
         return Err(domain_err("roster: max_shift_hours must be finite and > 0"));
     }
-    if !input
-        .fatigue_policy
-        .min_rest_between_shifts_hours
-        .is_finite()
-        || input.fatigue_policy.min_rest_between_shifts_hours < 0.0
-    {
+    if !min_rest_h.is_finite() || min_rest_h < 0.0 {
         return Err(domain_err(
             "roster: min_rest_between_shifts_hours must be finite and >= 0",
         ));
@@ -118,11 +118,12 @@ pub fn evaluate_shift_roster_feasibility(
                 seat.seat_token
             )));
         }
-        if !seat.scheduled_shift_hours.is_finite() || seat.scheduled_shift_hours <= 0.0 {
+        let shift_h = seat.scheduled_shift_hours.value();
+        let rest_h = seat.rest_since_prior_shift_hours.value();
+        if !shift_h.is_finite() || shift_h <= 0.0 {
             return Err(domain_err("roster: scheduled_shift_hours must be > 0"));
         }
-        if !seat.rest_since_prior_shift_hours.is_finite() || seat.rest_since_prior_shift_hours < 0.0
-        {
+        if !rest_h.is_finite() || rest_h < 0.0 {
             return Err(domain_err(
                 "roster: rest_since_prior_shift_hours must be >= 0",
             ));
@@ -133,10 +134,10 @@ pub fn evaluate_shift_roster_feasibility(
                 seat.seat_token, seat.role_code, seat.competency_status
             ));
         }
-        if seat.scheduled_shift_hours > input.fatigue_policy.max_shift_hours {
+        if shift_h > max_shift_h {
             violations.push(format!(
                 "seat '{}' shift {:.2}h exceeds hard cap {:.2}h (G-MUST-4)",
-                seat.seat_token, seat.scheduled_shift_hours, input.fatigue_policy.max_shift_hours
+                seat.seat_token, shift_h, max_shift_h
             ));
         }
         if seat.consecutive_night_shifts > input.fatigue_policy.max_consecutive_night_shifts {
@@ -147,12 +148,10 @@ pub fn evaluate_shift_roster_feasibility(
                 input.fatigue_policy.max_consecutive_night_shifts
             ));
         }
-        if seat.rest_since_prior_shift_hours < input.fatigue_policy.min_rest_between_shifts_hours {
+        if rest_h < min_rest_h {
             violations.push(format!(
                 "seat '{}' rest {:.2}h below hard minimum {:.2}h (G-MUST-4)",
-                seat.seat_token,
-                seat.rest_since_prior_shift_hours,
-                input.fatigue_policy.min_rest_between_shifts_hours
+                seat.seat_token, rest_h, min_rest_h
             ));
         }
     }

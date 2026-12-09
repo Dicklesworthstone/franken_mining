@@ -24,6 +24,7 @@ use fmine_tailings::closure::{
     ClosureAuditInput, ClosureInventoryItem, ClosureMeasurandAmount, ClosureMeasurandKind,
     HazardousInventoryKind, evaluate_closure_audit,
 };
+use fmine_units::Qty;
 use fmine_workforce::roster::{
     CompetencyStatus, FatigueEnvelopePolicy, RosterFeasibilityState, ShiftRosterFeasibilityInput,
     ShiftSeatAssignment, StatutoryRoleRequirement, evaluate_shift_roster_feasibility,
@@ -96,9 +97,9 @@ pub fn run_non_claim_conformance_suite() -> Result<ConformanceSuiteReport, Refus
         site_id: "SITE-CONF".to_string(),
         shift_id: "CONF-SHIFT".to_string(),
         fatigue_policy: FatigueEnvelopePolicy {
-            max_shift_hours: 12.0,
+            max_shift_hours: Qty::new(12.0),
             max_consecutive_night_shifts: 4,
-            min_rest_between_shifts_hours: 10.0,
+            min_rest_between_shifts_hours: Qty::new(10.0),
         },
         required_statutory_roles: vec![StatutoryRoleRequirement {
             role_code: "STAT-MINE-MGR".to_string(),
@@ -109,9 +110,9 @@ pub fn run_non_claim_conformance_suite() -> Result<ConformanceSuiteReport, Refus
             role_code: "HAUL-TRUCK".to_string(),
             competency_status: CompetencyStatus::Current,
             statutory_appointment_active: false,
-            scheduled_shift_hours: 10.0,
+            scheduled_shift_hours: Qty::new(10.0),
             consecutive_night_shifts: 1,
-            rest_since_prior_shift_hours: 12.0,
+            rest_since_prior_shift_hours: Qty::new(12.0),
         }],
     })?;
     rows.push(ConformanceCheckRow {
@@ -216,17 +217,17 @@ pub fn run_non_claim_conformance_suite() -> Result<ConformanceSuiteReport, Refus
     let bad_panels: Vec<PanelIntervalCheck> = (0..50)
         .map(|i| PanelIntervalCheck {
             panel_id: format!("P-{i:02}"),
-            true_metal_oz: if i < 20 { 100.0 } else { 200.0 },
-            interval_p10_oz: 90.0,
-            interval_p90_oz: 110.0,
+            true_metal_oz: Qty::new(if i < 20 { 100.0 } else { 200.0 }),
+            interval_p10_oz: Qty::new(90.0),
+            interval_p90_oz: Qty::new(110.0),
         })
         .collect();
     let g3 = evaluate_gate_strata_g3(&GateStrataG3Input {
         benchmark_id: "CONF-G3-FAIL".to_string(),
         panels: bad_panels,
-        injected_f2_bias: 0.05,
-        recovered_f2_bias: 0.05,
-        post_12_period_residual_resource_bias: 0.005,
+        injected_f2_bias: Qty::new(0.05),
+        recovered_f2_bias: Qty::new(0.05),
+        post_12_period_residual_resource_bias: Qty::new(0.005),
     })?;
     rows.push(ConformanceCheckRow {
         check_id: "CONF-ESTIMATE-G3-ANTI-LAUNDER".to_string(),

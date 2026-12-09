@@ -3,6 +3,7 @@
 //! `G-MUST-1`..`G-MUST-6`, `GB-43`, `INV-002`).
 
 use fmine_evidence::RefusalCode;
+use fmine_units::Qty;
 use fmine_workforce::ccv::{
     CcvControlState, CcvSuppressionAlarm, MueCcvPortfolioInput, MueCcvStream, MueFreshnessPolicy,
     evaluate_mue_ccv_portfolio,
@@ -17,8 +18,8 @@ fn test_bd249_gate_must_02_ccv_three_mues_and_g_must_6_suppression() {
     let policy = MueFreshnessPolicy {
         max_verification_age_hours: 24,
         safety_function_attestation_ref: "SITE-SAFETY-ATTEST-2026-01".to_string(),
-        min_answer_entropy_bits: 0.5,
-        audit_alpha: 0.05,
+        min_answer_entropy_bits: Qty::new(0.5),
+        audit_alpha: Qty::new(0.05),
     };
 
     // 4 distinct MUEs (>= 3 for GATE-MUST-02):
@@ -90,7 +91,7 @@ fn test_bd249_gate_must_02_ccv_three_mues_and_g_must_6_suppression() {
         CcvControlState::Conflicted(CcvSuppressionAlarm::TickAndFlickSuppressionAlarm)
     );
     assert!(rpt.evaluations[0].investigation_case_id.is_some());
-    assert!(rpt.evaluations[0].e_value_conservative.unwrap() > 2.4e4);
+    assert!(rpt.evaluations[0].e_value_conservative.unwrap().value() > 2.4e4);
     assert_eq!(rpt.evaluations[1].state, CcvControlState::VerifiedCurrent);
     assert_eq!(rpt.evaluations[2].state, CcvControlState::Stale);
     assert_eq!(
@@ -122,9 +123,9 @@ fn test_bd249_gate_must_02_ccv_three_mues_and_g_must_6_suppression() {
 #[test]
 fn test_po_must_1_hard_competency_statutory_and_fatigue_feasibility() {
     let base_policy = FatigueEnvelopePolicy {
-        max_shift_hours: 12.0,
+        max_shift_hours: Qty::new(12.0),
         max_consecutive_night_shifts: 4,
-        min_rest_between_shifts_hours: 10.0,
+        min_rest_between_shifts_hours: Qty::new(10.0),
     };
     let reqs = vec![StatutoryRoleRequirement {
         role_code: "STAT-MINE-MANAGER-DEPUTY".to_string(),
@@ -135,9 +136,9 @@ fn test_po_must_1_hard_competency_statutory_and_fatigue_feasibility() {
         role_code: "STAT-MINE-MANAGER-DEPUTY".to_string(),
         competency_status: CompetencyStatus::Current,
         statutory_appointment_active: true,
-        scheduled_shift_hours: 12.0,
+        scheduled_shift_hours: Qty::new(12.0),
         consecutive_night_shifts: 3,
-        rest_since_prior_shift_hours: 12.0,
+        rest_since_prior_shift_hours: Qty::new(12.0),
     };
 
     let ok = evaluate_shift_roster_feasibility(&ShiftRosterFeasibilityInput {
