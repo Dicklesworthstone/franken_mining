@@ -233,6 +233,75 @@ impl<'a> Audit<'a> {
                 }
             }
         }
+        self.read_embedded_pdf_documents(&path);
+    }
+
+    fn read_embedded_pdf_documents(&mut self, sources_path: &str) {
+        let root = self.root;
+        if root.get("schema").and_then(Json::as_str) == Some(crate::figures::SCHEMA) {
+            return;
+        }
+        let Some(rr) = root.get("reserve_replacement") else {
+            return;
+        };
+        if rr.get("schema").and_then(Json::as_str) != Some("fmine.reserve-replacement.report.v1") {
+            return;
+        }
+        let Some(series) = rr
+            .get("checks")
+            .and_then(|c| c.get("series"))
+            .and_then(Json::as_array)
+        else {
+            return;
+        };
+        let mut register = |doc: &'a Json, doc_path: &str| {
+            let (Some(file), Some(digest), Some(pages)) = (
+                doc.get("file")
+                    .and_then(Json::as_str)
+                    .filter(|s| !s.is_empty()),
+                doc.get("sha256")
+                    .and_then(Json::as_str)
+                    .filter(|s| valid_digest(s)),
+                doc.get("pages")
+                    .and_then(canonical_u64_num)
+                    .filter(|&p| p > 0),
+            ) else {
+                return;
+            };
+            let escaped = Locator::format_citation(file, "");
+            if let Some(&(prev_digest, prev_pages)) = self.documents.get(&escaped) {
+                if !prev_digest.eq_ignore_ascii_case(digest) || prev_pages != pages {
+                    self.flag(doc_path, "source_digest_mismatch", file);
+                }
+            } else {
+                self.documents.insert(escaped, (digest, pages));
+            }
+        };
+        let base = sources_path
+            .strip_suffix(".sources")
+            .unwrap_or(sources_path);
+        for (i, s) in series.iter().enumerate() {
+            if let Some(docs) = s.get("documents").and_then(Json::as_array) {
+                for (j, d) in docs.iter().enumerate() {
+                    register(
+                        d,
+                        &format!("{base}.reserve_replacement.checks.series[{i}].documents[{j}]"),
+                    );
+                }
+            }
+            if let Some(d) = s
+                .get("headline")
+                .and_then(|h| h.get("reading"))
+                .and_then(|r| r.get("document"))
+            {
+                register(
+                    d,
+                    &format!(
+                        "{base}.reserve_replacement.checks.series[{i}].headline.reading.document"
+                    ),
+                );
+            }
+        }
     }
 
     fn check_count_scope(
@@ -1240,7 +1309,7 @@ impl<'a> Audit<'a> {
         parent_path: &str,
         key: &str,
         field: &Json,
-        _next: &str,
+        next: &str,
     ) -> bool {
         let Some(sc) = self.root.get("source_cutoffs") else {
             return false;
@@ -1263,6 +1332,16 @@ impl<'a> Audit<'a> {
         if !is_canonical_index(row_idx) {
             return false;
         }
+        let Ok(row_i) = row_idx.parse::<usize>() else {
+            return false;
+        };
+        let Some(row_obj) = sc
+            .get("rows")
+            .and_then(Json::as_array)
+            .and_then(|arr| arr.get(row_i))
+        else {
+            return false;
+        };
         if let Some(doc_idx) = tail
             .strip_prefix(".documents[")
             .and_then(|s| s.strip_suffix(']'))
@@ -1286,11 +1365,66 @@ impl<'a> Audit<'a> {
             && is_canonical_index(ev_idx)
             && key == "page"
         {
-            let has_sha = parent
-                .get("doc_sha256")
+            let Some(page) = canonical_u64_num(field).filter(|&p| p >= 1) else {
+                return false;
+            };
+            let (Some(doc_name), Some(sha), Some(locator)) = (
+                parent.get("doc").and_then(Json::as_str),
+                parent.get("sha256").and_then(Json::as_str),
+                parent.get("locator").and_then(Json::as_str),
+            ) else {
+                return false;
+            };
+            let Some(doc_entry) =
+                row_obj
+                    .get("documents")
+                    .and_then(Json::as_array)
+                    .and_then(|docs| {
+                        docs.iter()
+                            .find(|d| d.get("file").and_then(Json::as_str) == Some(doc_name))
+                    })
+            else {
+                return false;
+            };
+            let max_pages = doc_entry
+                .get("pages")
+                .and_then(canonical_u64_num)
+                .unwrap_or(0);
+            let doc_sha = doc_entry
+                .get("sha256")
                 .and_then(Json::as_str)
-                .is_some_and(is_hex64);
-            return has_sha && canonical_u64_num(field).is_some_and(|p| p >= 1);
+                .unwrap_or_default();
+            if !sha.eq_ignore_ascii_case(doc_sha) {
+                self.flag(
+                    &format!("{}.sha256", next.trim_end_matches(".page")),
+                    "source_digest_mismatch",
+                    doc_name,
+                );
+            }
+            let prefix = format!("{doc_name}:p{page}:");
+            if page > max_pages || !locator.starts_with(&prefix) {
+                self.flag(next, "invalid_source_locator", locator);
+            }
+            return true;
+        }
+        if let Some(after_ev) = tail.strip_prefix(".evidence[")
+            && let Some((ev_idx_s, ev_tail)) = after_ev.split_once(']')
+            && is_canonical_index(ev_idx_s)
+            && key == "scale"
+            && let Some(slot) = ev_tail.strip_prefix(".admitted_value.")
+            && matches!(slot, "value" | "lo" | "hi" | "upper" | "lower")
+        {
+            let Ok(ev_idx) = ev_idx_s.parse::<usize>() else {
+                return false;
+            };
+            let Some(ev_obj) = row_obj
+                .get("evidence")
+                .and_then(Json::as_array)
+                .and_then(|arr| arr.get(ev_idx))
+            else {
+                return false;
+            };
+            return self.check_admitted_decimal_scale(ev_obj, slot, parent, field, next);
         }
         if matches!(tail, ".result" | ".claims.derived.value") {
             return match key {
@@ -1303,6 +1437,38 @@ impl<'a> Audit<'a> {
             };
         }
         false
+    }
+
+    pub(super) fn check_admitted_decimal_scale(
+        &mut self,
+        source_obj: &Json,
+        slot: &str,
+        decimal_obj: &Json,
+        field: &Json,
+        path: &str,
+    ) -> bool {
+        let Some(scale_u64) = canonical_u64_num(field).filter(|&s| s <= 18) else {
+            return false;
+        };
+        let Ok(scale) = u32::try_from(scale_u64) else {
+            return false;
+        };
+        let Some(mantissa_s) = decimal_obj.get("mantissa").and_then(Json::as_str) else {
+            return false;
+        };
+        let Ok(mantissa) = mantissa_s.parse::<i128>() else {
+            return false;
+        };
+        let Some(token) = source_obj.get("token").and_then(Json::as_str) else {
+            return false;
+        };
+        if slot == "value" {
+            match summaries::parse_decimal_exact(token) {
+                Some((tm, ts)) if summaries::decimals_equal(tm, ts, mantissa, scale) => {}
+                _ => self.flag(path, "invalid_cited_value", token),
+            }
+        }
+        true
     }
 }
 
@@ -1359,7 +1525,8 @@ fn is_sources_row_reconciliation(path: &str, object: &Json, fields: &[(String, J
             .get("pdf_sha256")
             .and_then(Json::as_str)
             .is_some_and(valid_digest)
-        && non_empty_str(object, "accession")
+        && (matches!(object.get("accession"), Some(Json::Null))
+            || non_empty_str(object, "accession"))
         && object
             .get("page")
             .and_then(canonical_u64_num)

@@ -582,14 +582,24 @@ fn assure_public_pre_emission_citation_gate_refuses_injected_uncited_numbers() {
         "tampered doctor findings_count must fail with count_mismatch"
     );
 
-    // `source_cutoffs` (`fmine.source-cutoffs.v1`) admits verified page/bytes/iteration metadata and refuses rogue numbers.
+    // `source_cutoffs` (`fmine.source-cutoffs.v1`) admits verified page/bytes/scale/iteration metadata and refuses rogue numbers or scale tampering.
     let sc_ok = format!(
-        "{{\"sources\":[],\"source_cutoffs\":{{\"schema\":\"fmine.source-cutoffs.v1\",\"gate_eligible\":false,\"rows\":[{{\"id\":\"c1\",\"documents\":[{{\"file\":\"R.pdf\",\"sha256\":\"{valid_sha}\",\"pages\":40,\"bytes\":1234}}],\"evidence\":[{{\"doc_sha256\":\"{valid_sha}\",\"page\":12}}],\"result\":{{\"document\":\"R.pdf\",\"page\":12,\"solver_iterations\":4,\"published\":\"0.5\"}}}}]}}}}",
+        "{{\"sources\":[],\"source_cutoffs\":{{\"schema\":\"fmine.source-cutoffs.v1\",\"gate_eligible\":false,\"rows\":[{{\"id\":\"c1\",\"documents\":[{{\"file\":\"R.pdf\",\"sha256\":\"{valid_sha}\",\"pages\":40,\"bytes\":1234}}],\"evidence\":[{{\"locator\":\"R.pdf:p12:T1:r/c\",\"doc\":\"R.pdf\",\"sha256\":\"{valid_sha}\",\"page\":12,\"token\":\"0.5\",\"admitted_value\":{{\"kind\":\"point\",\"value\":{{\"mantissa\":\"5\",\"scale\":1}}}}}}],\"result\":{{\"document\":\"R.pdf\",\"page\":12,\"solver_iterations\":4,\"published\":\"0.5\"}}}}]}}}}",
     );
     assert!(
         fmine_public::citation::uncited(&sc_ok).is_empty(),
         "valid source_cutoffs failed: {:?}",
         fmine_public::citation::uncited(&sc_ok)
+    );
+    let sc_bad_scale = sc_ok.replacen("\"scale\":1", "\"scale\":2", 1);
+    assert!(
+        fmine_public::citation::uncited(&sc_bad_scale)
+            .iter()
+            .any(
+                |f| f.path == "$.source_cutoffs.rows[0].evidence[0].admitted_value.value.scale"
+                    && f.kind == "invalid_cited_value"
+            ),
+        "tampered source_cutoffs decimal scale must fail with invalid_cited_value"
     );
     let sc_bad = sc_ok.replacen(
         "\"solver_iterations\":4",

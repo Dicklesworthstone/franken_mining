@@ -84,7 +84,7 @@ fn valid_a1(cell: &str) -> bool {
         && parse_a1_ref(cell).is_some()
 }
 
-fn parse_decimal_exact(raw: &str) -> Option<(i128, u32)> {
+pub(super) fn parse_decimal_exact(raw: &str) -> Option<(i128, u32)> {
     let s = raw.trim();
     if s.is_empty() {
         return None;
@@ -125,7 +125,7 @@ fn parse_decimal_exact(raw: &str) -> Option<(i128, u32)> {
     Some((signed, scale))
 }
 
-fn decimals_equal(m1: i128, s1: u32, m2: i128, s2: u32) -> bool {
+pub(super) fn decimals_equal(m1: i128, s1: u32, m2: i128, s2: u32) -> bool {
     if s1 == s2 {
         return m1 == m2;
     }
@@ -1510,6 +1510,69 @@ impl<'a> Audit<'a> {
         }
     }
 
+    fn check_reserve_reading_field(
+        &mut self,
+        reading: &Json,
+        sub_tail: &str,
+        parent: &Json,
+        key: &str,
+        field: &Json,
+        path: &str,
+    ) -> bool {
+        if sub_tail == ".document" && matches!(key, "bytes" | "pages") {
+            return canonical_u64_num(field).is_some_and(|n| n > 0)
+                && non_empty_str(parent, "file")
+                && parent
+                    .get("sha256")
+                    .and_then(Json::as_str)
+                    .is_some_and(valid_digest);
+        }
+        if sub_tail == ".source" && key == "page" {
+            let Some(page) = canonical_u64_num(field).filter(|&p| p > 0) else {
+                return false;
+            };
+            let (Some(doc_name), Some(sha), Some(locator), Some(doc_entry)) = (
+                parent.get("doc").and_then(Json::as_str),
+                parent.get("sha256").and_then(Json::as_str),
+                parent.get("locator").and_then(Json::as_str),
+                reading.get("document"),
+            ) else {
+                return false;
+            };
+            if doc_entry.get("file").and_then(Json::as_str) != Some(doc_name) {
+                return false;
+            }
+            let max_pages = doc_entry
+                .get("pages")
+                .and_then(canonical_u64_num)
+                .unwrap_or(0);
+            let doc_sha = doc_entry
+                .get("sha256")
+                .and_then(Json::as_str)
+                .unwrap_or_default();
+            if !sha.eq_ignore_ascii_case(doc_sha) {
+                self.flag(
+                    &format!("{}.sha256", path.trim_end_matches(".page")),
+                    "source_digest_mismatch",
+                    doc_name,
+                );
+            }
+            let prefix = format!("{doc_name}:p{page}:");
+            if page > max_pages || !locator.starts_with(&prefix) {
+                self.flag(path, "invalid_source_locator", locator);
+            }
+            return true;
+        }
+        if let Some(slot) = sub_tail.strip_prefix(".source.admitted_value.")
+            && key == "scale"
+            && matches!(slot, "value" | "lo" | "hi" | "upper" | "lower")
+            && let Some(src_obj) = reading.get("source")
+        {
+            return self.check_admitted_decimal_scale(src_obj, slot, parent, field, path);
+        }
+        false
+    }
+
     fn check_reserve_replacement_field(
         &mut self,
         rel_parent: &str,
@@ -1518,6 +1581,57 @@ impl<'a> Audit<'a> {
         field: &Json,
         path: &str,
     ) -> bool {
+        if let Some(claims_rest) = rel_parent.strip_prefix("reserve_replacement.claims[")
+            && let Some((c_idx_s, c_tail)) = claims_rest.split_once(']')
+            && is_canonical_index(c_idx_s)
+        {
+            let Ok(c_idx) = c_idx_s.parse::<usize>() else {
+                return false;
+            };
+            let Some(claim_obj) = self
+                .root
+                .get("reserve_replacement")
+                .and_then(|r| r.get("claims"))
+                .and_then(Json::as_array)
+                .and_then(|arr| arr.get(c_idx))
+            else {
+                return false;
+            };
+            if c_tail == ".derived.value" && matches!(key, "start_year" | "end_year") {
+                let (Some(start), Some(end)) = (
+                    parent.get("start_year").and_then(canonical_u64_num),
+                    parent.get("end_year").and_then(canonical_u64_num),
+                ) else {
+                    return false;
+                };
+                return start <= end
+                    && (1900..=2100).contains(&start)
+                    && (1900..=2100).contains(&end);
+            }
+            if let Some(sub) = c_tail.strip_prefix(".derived.value.headline.reading")
+                && let Some(reading) = claim_obj
+                    .get("derived")
+                    .and_then(|d| d.get("value"))
+                    .and_then(|v| v.get("headline"))
+                    .and_then(|h| h.get("reading"))
+            {
+                return self.check_reserve_reading_field(reading, sub, parent, key, field, path);
+            }
+            if let Some(after_in) = c_tail.strip_prefix(".inputs[")
+                && let Some((in_idx_s, in_tail)) = after_in.split_once(']')
+                && is_canonical_index(in_idx_s)
+                && let Some(sub) = in_tail.strip_prefix(".reading")
+                && let Ok(in_idx) = in_idx_s.parse::<usize>()
+                && let Some(reading) = claim_obj
+                    .get("inputs")
+                    .and_then(Json::as_array)
+                    .and_then(|arr| arr.get(in_idx))
+                    .and_then(|inp| inp.get("reading"))
+            {
+                return self.check_reserve_reading_field(reading, sub, parent, key, field, path);
+            }
+            return false;
+        }
         let Some(rest) = rel_parent.strip_prefix("reserve_replacement.checks.") else {
             return false;
         };
@@ -1721,6 +1835,75 @@ impl<'a> Audit<'a> {
                 _ => self.flag(path, "invalid_cited_value", token),
             }
             return true;
+        }
+        if tail == ".rule" && key == "window_years" {
+            let Some(win) = canonical_u64_num(field).filter(|&w| w > 0 && w <= 50) else {
+                return false;
+            };
+            if let Some(yrs) = series_obj
+                .get("selection")
+                .and_then(|s| s.get("years"))
+                .and_then(Json::as_array)
+                && yrs.len() as u64 != win
+            {
+                self.flag(path, "count_mismatch", "");
+            }
+            return true;
+        }
+        if let Some(after_y) = tail.strip_prefix(".years[")
+            && let Some((y_idx_s, y_tail)) = after_y.split_once(']')
+            && is_canonical_index(y_idx_s)
+            && let Ok(y_idx) = y_idx_s.parse::<usize>()
+            && let Some(year_obj) = series_obj
+                .get("years")
+                .and_then(Json::as_array)
+                .and_then(|arr| arr.get(y_idx))
+        {
+            if y_tail.is_empty() && key == "year" {
+                let Some(got) = canonical_u64_num(field) else {
+                    return false;
+                };
+                let Some(start) = series_obj
+                    .get("selection")
+                    .and_then(|s| s.get("start_year"))
+                    .and_then(canonical_u64_num)
+                else {
+                    return false;
+                };
+                if got != start.saturating_add(y_idx as u64) {
+                    self.flag(path, "count_mismatch", "");
+                }
+                return true;
+            }
+            if y_tail == ".geo_deck" && key == "year" {
+                return canonical_u64_num(field).is_some_and(|y| (1900..=2100).contains(&y))
+                    && non_empty_str(parent, "definition")
+                    && non_empty_str(parent, "gold_usd_per_oz")
+                    && non_empty_str(parent, "copper_usd_per_lb");
+            }
+            for rk in ["net_change", "depletion"] {
+                let prefix = format!(".{rk}");
+                if let Some(sub) = y_tail.strip_prefix(&prefix)
+                    && let Some(reading) = year_obj.get(rk)
+                {
+                    return self
+                        .check_reserve_reading_field(reading, sub, parent, key, field, path);
+                }
+            }
+            return false;
+        }
+        for rk in ["net_change", "depletion"] {
+            let prefix = format!(".aggregate.{rk}");
+            if let Some(sub) = tail.strip_prefix(&prefix)
+                && let Some(reading) = series_obj.get("aggregate").and_then(|a| a.get(rk))
+            {
+                return self.check_reserve_reading_field(reading, sub, parent, key, field, path);
+            }
+        }
+        if let Some(sub) = tail.strip_prefix(".headline.reading")
+            && let Some(reading) = series_obj.get("headline").and_then(|h| h.get("reading"))
+        {
+            return self.check_reserve_reading_field(reading, sub, parent, key, field, path);
         }
         false
     }
