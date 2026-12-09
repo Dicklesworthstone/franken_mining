@@ -303,7 +303,7 @@ fn solver_check(
         id: case.id.clone(),
         detail: e.to_string(),
     })?;
-    let gap = (solved.grade - exact_g_per_t.to_f64()).abs();
+    let gap = (solved.grade.value() - exact_g_per_t.to_f64()).abs();
     if gap > SOLVER_AGREEMENT_G_PER_T {
         return Err(CutoffFailure::Solver {
             id: case.id.clone(),

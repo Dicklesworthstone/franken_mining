@@ -16,9 +16,13 @@ use fmine_evidence::{
     EpistemicStatus, EvidenceClass, KnowledgeState, KuKind, Refusal, RefusalCode,
 };
 use fmine_numerics::exact_feas::{Interval, Rat};
-use fmine_units::UnitsError;
+use fmine_units::{Qty, UnitsError};
 
 pub use crate::guidance::{Ownership, Period};
+
+/// Marker for residual standard deviation of implied tails grade in percent metal (`% Cu`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TailsPercentSd;
 
 pub mod render;
 pub mod sensitivity;
@@ -105,8 +109,8 @@ pub struct Estimate {
 /// rounding-sensitivity range, confidence interval or prediction interval.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SquareRoot {
-    pub approx: f64,
-    pub enclosure: [f64; 2],
+    pub approx: Qty<TailsPercentSd>,
+    pub enclosure: [Qty<TailsPercentSd>; 2],
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -435,28 +439,26 @@ fn square_root(x: Rat) -> Result<SquareRoot> {
     }
     if x == ZERO {
         return Ok(SquareRoot {
-            approx: 0.0,
-            enclosure: [0.0, 0.0],
+            approx: Qty::new(0.0),
+            enclosure: [Qty::new(0.0), Qty::new(0.0)],
         });
     }
     let (n, d) = (x.num() as f64, x.den() as f64);
     let lower = (n.next_down() / d.next_up()).next_down();
     let upper = (n.next_up() / d.next_down()).next_up();
-    let out = SquareRoot {
-        approx: det::sqrt(x.to_f64()),
-        enclosure: [det::sqrt(lower).next_down(), det::sqrt(upper).next_up()],
-    };
-    if !out.approx.is_finite()
-        || !out.enclosure.iter().all(|v| v.is_finite())
-        || out.enclosure[0] > out.approx
-        || out.enclosure[1] < out.approx
-    {
+    let approx = det::sqrt(x.to_f64());
+    let lo = det::sqrt(lower).next_down();
+    let hi = det::sqrt(upper).next_up();
+    if !approx.is_finite() || !lo.is_finite() || !hi.is_finite() || lo > approx || hi < approx {
         return fail(
             RefusalCode::NumericalCertificateFailed207,
             "invalid numerical square-root enclosure",
         );
     }
-    Ok(out)
+    Ok(SquareRoot {
+        approx: Qty::new(approx),
+        enclosure: [Qty::new(lo), Qty::new(hi)],
+    })
 }
 
 /// Aggregate heterogeneous source envelopes without strengthening evidence or dropping confidentiality.
@@ -550,9 +552,9 @@ impl Fit {
             ),
         ] {
             put_rat(&mut e, variance);
-            e.put_u64(sd.approx.to_bits());
+            e.put_u64(sd.approx.value().to_bits());
             for end in sd.enclosure {
-                e.put_u64(end.to_bits());
+                e.put_u64(end.value().to_bits());
             }
         }
         blake3_hash(&e.finish()).to_hex()

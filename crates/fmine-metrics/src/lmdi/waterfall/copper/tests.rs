@@ -77,7 +77,8 @@ fn exact_usd_per_pound_bridge_closes_with_separate_reported_gaps() {
         result.rates.reported_rate_gap
     );
     assert!(result.bars.iter().all(|bar| {
-        bar.point.as_f64() >= bar.enclosure[0] && bar.point.as_f64() <= bar.enclosure[1]
+        bar.point.as_qty().value() >= bar.enclosure[0].value()
+            && bar.point.as_qty().value() <= bar.enclosure[1].value()
     }));
 }
 
@@ -222,8 +223,8 @@ fn component_and_sales_rounding_enclosures_contain_all_exact_corners() {
                 .checked_div(TWO)
                 .unwrap();
             let bar = report.bars.iter().find(|bar| bar.id == id).unwrap();
-            assert!(bar.enclosure[0] <= expected.to_f64());
-            assert!(expected.to_f64() <= bar.enclosure[1]);
+            assert!(bar.enclosure[0].value() <= expected.to_f64());
+            assert!(expected.to_f64() <= bar.enclosure[1].value());
         }
         let expected_volume = a
             .cost
@@ -248,8 +249,8 @@ fn component_and_sales_rounding_enclosures_contain_all_exact_corners() {
             .iter()
             .find(|bar| bar.id == "sold_volume")
             .unwrap();
-        assert!(volume.enclosure[0] <= expected_volume.to_f64());
-        assert!(expected_volume.to_f64() <= volume.enclosure[1]);
+        assert!(volume.enclosure[0].value() <= expected_volume.to_f64());
+        assert!(expected_volume.to_f64() <= volume.enclosure[1].value());
     }
 }
 

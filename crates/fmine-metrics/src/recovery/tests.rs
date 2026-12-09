@@ -130,7 +130,7 @@ fn independent_exact_fit_and_two_model_known_answers() {
     assert_eq!(fitted.value.regression_error_variance_at_printed, ZERO);
     assert_eq!(
         fitted.value.residual_sample_sd_at_printed.enclosure,
-        [0.0, 0.0]
+        [Qty::new(0.0), Qty::new(0.0)]
     );
     let result = project(&fitted, &operating()).unwrap();
     let a = estimates(&result.constant_tails.value);
@@ -178,8 +178,10 @@ fn residual_sample_sd_and_regression_error_use_distinct_denominators() {
         (f.residual_sample_sd_at_printed, 0.057_735_026_918_962_576),
         (f.regression_error_sd_at_printed, 0.081_649_658_092_772_61),
     ] {
-        assert!(root.enclosure[0] <= independent && independent <= root.enclosure[1]);
-        assert!((root.approx - independent).abs() < 1e-16);
+        assert!(
+            root.enclosure[0].value() <= independent && independent <= root.enclosure[1].value()
+        );
+        assert!((root.approx.value() - independent).abs() < 1e-16);
     }
 }
 

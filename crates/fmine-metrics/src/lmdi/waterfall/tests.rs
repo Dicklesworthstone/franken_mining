@@ -47,7 +47,7 @@ fn bar_named<'a>(bridge: &'a Bridge, id: &str) -> &'a Bar {
 }
 
 fn sum(bridge: &Bridge) -> f64 {
-    bridge.bars().iter().map(|b| b.point.as_f64()).sum()
+    bridge.bars().iter().map(|b| b.point.as_qty().value()).sum()
 }
 
 #[test]
@@ -107,7 +107,10 @@ fn test_synthetic_total_1285_sales_timing_536_915() {
     assert_eq!(bridge.gap().total_delta, r("1285"));
     assert_eq!(bridge.gap().printed_rate_gap, ZERO);
     // Independent 60-digit Decimal result already established for the legacy API, not a kernel snapshot.
-    assert!((bar_named(&bridge, "sales_timing").point.as_f64() + 536.9148672729303).abs() < 1e-9);
+    assert!(
+        (bar_named(&bridge, "sales_timing").point.as_qty().value() + 536.9148672729303).abs()
+            < 1e-9
+    );
     assert!((sum(&bridge) - 1285.0).abs() < 1e-9);
     assert_eq!(
         bar_named(&bridge, "grade").inputs,
@@ -169,8 +172,8 @@ fn test_north_mara_gap_1905_over_37_and_independent_bar_answers() {
         ("sales_timing", -494.7811454379121),
     ] {
         let bar = bar_named(&bridge, id);
-        assert!((bar.point.as_f64() - expected).abs() < 1e-9, "{id}");
-        assert!(bar.enclosure[0] <= expected && expected <= bar.enclosure[1]);
+        assert!((bar.point.as_qty().value() - expected).abs() < 1e-9, "{id}");
+        assert!(bar.enclosure[0].value() <= expected && expected <= bar.enclosure[1].value());
     }
     assert!((sum(&bridge) + bridge.gap().printed_rate_gap.to_f64() - 1285.0).abs() < 1e-9);
     assert_eq!(
@@ -192,10 +195,10 @@ fn test_north_mara_grade_control_is_non_identifying() {
     };
     grade.value = r("1.98"); // Explicit counterfactual +10% input perturbation, not a source correction.
     let edited = decompose_aisc_waterfall(&p0, &p1).unwrap();
-    let grade_shift =
-        bar_named(&edited, "grade").point.as_f64() - bar_named(&original, "grade").point.as_f64();
-    let balance_shift = bar_named(&edited, "balance").point.as_f64()
-        - bar_named(&original, "balance").point.as_f64();
+    let grade_shift = bar_named(&edited, "grade").point.as_qty().value()
+        - bar_named(&original, "grade").point.as_qty().value();
+    let balance_shift = bar_named(&edited, "balance").point.as_qty().value()
+        - bar_named(&original, "balance").point.as_qty().value();
     // Independent 80-digit oracle: L(93000/37,1280)*ln(1.1), not the stale plan's approximate $177.
     assert!((grade_shift + 174.21850713853705).abs() < 1e-9);
     assert!((balance_shift - 174.21850713853705).abs() < 1e-9);
@@ -254,7 +257,7 @@ fn test_printed_gaps_never_change_bars_and_equal_gaps_survive() {
     assert_eq!(bridge.gap().printed_rate_gap_0, r("3"));
     assert_eq!(bridge.gap().printed_rate_gap_1, r("3"));
     assert_eq!(bridge.gap().printed_rate_gap, ZERO);
-    assert!((bar_named(&bridge, "cost").point.as_f64() - 1000.0).abs() < 1e-9);
+    assert!((bar_named(&bridge, "cost").point.as_qty().value() - 1000.0).abs() < 1e-9);
     p1.printed_rate.value = r("2003");
     let edited = decompose_aisc_waterfall(&p0, &p1).unwrap();
     assert_eq!(bridge.bars(), edited.bars());
@@ -400,8 +403,8 @@ fn test_straddling_bar_flagged_and_nonpositive_physical_box_falls_back() {
     let p1 = period("p1", "100.05", "50", "2001");
     let bridge = decompose_aisc_waterfall(&p0, &p1).unwrap();
     let cost = bar_named(&bridge, "cost");
-    assert!(cost.point.as_f64() > 0.0);
-    assert!(cost.enclosure[0] < 0.0 && cost.enclosure[1] > 0.0);
+    assert!(cost.point.as_qty().value() > 0.0);
+    assert!(cost.enclosure[0].value() < 0.0 && cost.enclosure[1].value() > 0.0);
     assert!(cost.sign_not_determined);
     let p2 = period("p1", "200", "50", "4000");
     assert!(!bar_named(&decompose_aisc_waterfall(&p0, &p2).unwrap(), "cost").sign_not_determined);
@@ -479,7 +482,10 @@ fn test_property_fallback_exact_random_lines_with_negatives() {
             };
             assert_eq!(point, expected[&b.id]);
             exact_sum = exact_sum.checked_add(point).unwrap();
-            assert!(b.enclosure[0] <= point.to_f64() && point.to_f64() <= b.enclosure[1]);
+            assert!(
+                b.enclosure[0].value() <= point.to_f64()
+                    && point.to_f64() <= b.enclosure[1].value()
+            );
         }
         assert_eq!(exact_sum, expected_delta);
         if case < 100 {
@@ -515,23 +521,23 @@ fn test_property_lmdi_order_independent_and_enclosure_contains_point() {
             panic!("positive input refused LMDI")
         };
         assert_eq!(
-            closure_residual,
+            closure_residual.value(),
             bridge.gap().total_delta.to_f64() - sum(&bridge)
         );
         let mut bars = bridge.bars().to_vec();
         for b in &bars {
-            let point = b.point.as_f64();
-            assert!(b.enclosure[0] <= point && point <= b.enclosure[1]);
+            let point = b.point.as_qty().value();
+            assert!(b.enclosure[0].value() <= point && point <= b.enclosure[1].value());
             assert_eq!(
                 b.sign_not_determined,
-                b.enclosure[0] <= 0.0 && b.enclosure[1] >= 0.0
+                b.enclosure[0].value() <= 0.0 && b.enclosure[1].value() >= 0.0
             );
         }
         for _ in 0..8 {
             for i in (1..bars.len()).rev() {
                 bars.swap(i, (rng.next_u64() % (i as u64 + 1)) as usize);
             }
-            let reordered: f64 = bars.iter().map(|b| b.point.as_f64()).sum();
+            let reordered: f64 = bars.iter().map(|b| b.point.as_qty().value()).sum();
             assert!((reordered - bridge.gap().total_delta.to_f64()).abs() < 1e-9);
         }
     }
@@ -574,9 +580,9 @@ fn test_lmdi_rounding_enclosures_contain_all_4096_input_corners() {
         }
         let corner = decompose_aisc_waterfall(&c0, &c1).unwrap();
         for (inside, bound) in corner.bars().iter().zip(outer.bars()) {
-            let v = inside.point.as_f64();
+            let v = inside.point.as_qty().value();
             assert!(
-                bound.enclosure[0] <= v && v <= bound.enclosure[1],
+                bound.enclosure[0].value() <= v && v <= bound.enclosure[1].value(),
                 "mask={mask}, bar={}",
                 bound.id
             );
@@ -622,9 +628,9 @@ fn test_additive_rounding_enclosures_contain_all_64_input_corners() {
         }
         let corner = decompose_aisc_waterfall(&c0, &c1).unwrap();
         for (inside, bound) in corner.bars().iter().zip(outer.bars()) {
-            let v = inside.point.as_f64();
+            let v = inside.point.as_qty().value();
             assert!(
-                bound.enclosure[0] <= v && v <= bound.enclosure[1],
+                bound.enclosure[0].value() <= v && v <= bound.enclosure[1].value(),
                 "mask={mask}, bar={}",
                 bound.id
             );

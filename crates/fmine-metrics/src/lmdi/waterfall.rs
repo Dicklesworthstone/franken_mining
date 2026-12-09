@@ -16,9 +16,10 @@ use std::collections::BTreeMap;
 use fmine_core::det;
 use fmine_evidence::{Refusal, RefusalCode};
 use fmine_numerics::exact_feas::Rat;
-use fmine_units::UnitsError;
+use fmine_units::{Qty, UnitsError};
 
 use super::{log_ratio, logarithmic_mean};
+use crate::CostPerUnit;
 
 pub const WATERFALL_RULES_VERSION: &str = "m0-waterfall/1";
 pub const WATERFALL_NO_CLAIM: &str =
@@ -109,16 +110,16 @@ pub struct GoldCostBridge {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum BarPoint {
-    Approx(f64),
+    Approx(Qty<CostPerUnit>),
     Exact(Rat),
 }
 
 impl BarPoint {
     #[must_use]
-    pub fn as_f64(self) -> f64 {
+    pub fn as_qty(self) -> Qty<CostPerUnit> {
         match self {
             Self::Approx(v) => v,
-            Self::Exact(v) => v.to_f64(),
+            Self::Exact(v) => Qty::new(v.to_f64()),
         }
     }
 }
@@ -129,7 +130,7 @@ pub struct Bar {
     pub id: String,
     pub rule: &'static str,
     pub point: BarPoint,
-    pub enclosure: [f64; 2],
+    pub enclosure: [Qty<CostPerUnit>; 2],
     pub sign_not_determined: bool,
     /// All direct source dependencies, including the cost/sales inputs to an LMDI weight.
     pub inputs: Vec<String>,
@@ -155,7 +156,7 @@ pub enum Bridge {
         bars: Vec<Bar>,
         gap: RateReconciliation,
         /// Measured midpoint residual, at most 1e-9 USD/oz; never allocated to a factor.
-        closure_residual: f64,
+        closure_residual: Qty<CostPerUnit>,
     },
     AdditiveFallback {
         reason: String,
@@ -500,7 +501,7 @@ fn bar(
     enclosure: Iv,
     inputs: Vec<String>,
 ) -> Calc<Bar> {
-    let value = point.as_f64();
+    let value = point.as_qty().value();
     if !value.is_finite() || value < enclosure.lo || value > enclosure.hi {
         return Err(numerical(format!(
             "waterfall {id} midpoint is non-finite or outside its numerical enclosure"
@@ -510,7 +511,7 @@ fn bar(
         id: id.to_owned(),
         rule,
         point,
-        enclosure: [enclosure.lo, enclosure.hi],
+        enclosure: [Qty::new(enclosure.lo), Qty::new(enclosure.hi)],
         sign_not_determined: enclosure.lo <= 0.0 && enclosure.hi >= 0.0,
         inputs,
     })
@@ -535,7 +536,7 @@ fn lmdi(p0: &WaterfallPeriod, p1: &WaterfallPeriod, gap: RateReconciliation) -> 
         .mul(Iv::point(1000.0)?)?
         .div(Iv::qty(&p1.oz_sold)?)?;
     let weight_box = mean_box(a1, a0)?;
-    let weight = logarithmic_mean(gap.aisc_1.to_f64(), gap.aisc_0.to_f64());
+    let weight = logarithmic_mean(gap.aisc_1.to_f64(), gap.aisc_0.to_f64()).value();
     if !weight.is_finite() || weight <= 0.0 {
         return Err(numerical(
             "waterfall logarithmic mean is not finite and positive",
@@ -615,13 +616,13 @@ fn lmdi(p0: &WaterfallPeriod, p1: &WaterfallPeriod, gap: RateReconciliation) -> 
         bars.push(bar(
             id,
             rule,
-            BarPoint::Approx(weight * log_change),
+            BarPoint::Approx(Qty::new(weight * log_change)),
             weight_box.mul(log_box)?,
             locators(inputs),
         )?);
     }
     let closure_residual =
-        gap.total_delta.to_f64() - bars.iter().map(|b| b.point.as_f64()).sum::<f64>();
+        gap.total_delta.to_f64() - bars.iter().map(|b| b.point.as_qty().value()).sum::<f64>();
     if !closure_residual.is_finite() || closure_residual.abs() > 1e-9 {
         return Err(numerical(
             "waterfall LMDI closure residual exceeds 1e-9 USD/oz",
@@ -630,7 +631,7 @@ fn lmdi(p0: &WaterfallPeriod, p1: &WaterfallPeriod, gap: RateReconciliation) -> 
     Ok(Bridge::Lmdi {
         bars,
         gap,
-        closure_residual,
+        closure_residual: Qty::new(closure_residual),
     })
 }
 

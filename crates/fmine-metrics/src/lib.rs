@@ -26,9 +26,34 @@ pub mod valuation;
 
 use fmine_core::anchor::SourceAnchor;
 use fmine_evidence::{Refusal, RefusalCode};
-use fmine_units::{ExactQty, UnitsError};
+use fmine_units::{ExactQty, Qty, UnitsError};
 
-pub use lmdi::{LmdiState, LmdiWaterfall, decompose_aisc_lmdi, logarithmic_mean};
+pub use lmdi::{
+    HeadGrade, LmdiState, LmdiWaterfall, LogMeanValue, SpendAmount, decompose_aisc_lmdi,
+    logarithmic_mean,
+};
+
+// --- Phantom Unit Markers for Public Metric Quantities (L-6) ---
+
+/// Marker for monetary amounts denominated in USD millions (`$M`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UsdMillion;
+
+/// Marker for metal sales volume (`koz` for gold, `Mlb` for copper) on one declared basis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SalesVolume;
+
+/// Marker for unit cost rates or cost-rate effects (`USD/oz` for gold, `USD/lb` for copper).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CostPerUnit;
+
+/// Marker for floating-point cut-off grade, step, or fixed-point residual in the caller's grade unit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CutoffGradeScalar;
+
+/// Marker for dimensionless metallurgical recovery fraction in `(0, 1]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecoveryRatio;
 
 // --- Typed Exact Unit Wrappers (L-6 / PO-UNIT-2, bd-u56b) ---
 
@@ -141,9 +166,9 @@ fn exact_overflow(context: &str, err: UnitsError) -> Refusal {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SiteAiscRow {
     pub site_name: String,
-    pub aisc_numerator_usd_m: f64,
-    pub sales_volume_koz_or_mlb: f64,
-    pub reported_aisc_per_unit: f64,
+    pub aisc_numerator_usd_m: Qty<UsdMillion>,
+    pub sales_volume_koz_or_mlb: Qty<SalesVolume>,
+    pub reported_aisc_per_unit: Qty<CostPerUnit>,
     pub numerator_anchor: SourceAnchor,
 }
 
@@ -153,18 +178,18 @@ pub struct AiscConsolidationBridge {
     pub metal: String,
     pub period_label: String,
     pub site_rows: Vec<SiteAiscRow>,
-    pub site_numerator_sum_usd_m: f64,
+    pub site_numerator_sum_usd_m: Qty<UsdMillion>,
     /// `L_corp`: Corporate sustaining capex + exploration + consolidation eliminations (`$M`).
-    pub l_corp_numerator_adj_usd_m: f64,
-    pub consolidated_numerator_usd_m: f64,
-    pub site_sales_sum: f64,
+    pub l_corp_numerator_adj_usd_m: Qty<UsdMillion>,
+    pub consolidated_numerator_usd_m: Qty<UsdMillion>,
+    pub site_sales_sum: Qty<SalesVolume>,
     /// `L_JV`: Equity/third-party sales volume reconciliation between site rows and consolidated denominator.
-    pub l_jv_sales_adj: f64,
-    pub consolidated_sales: f64,
-    pub computed_consolidated_aisc: f64,
-    pub reported_consolidated_aisc: f64,
+    pub l_jv_sales_adj: Qty<SalesVolume>,
+    pub consolidated_sales: Qty<SalesVolume>,
+    pub computed_consolidated_aisc: Qty<CostPerUnit>,
+    pub reported_consolidated_aisc: Qty<CostPerUnit>,
     /// Sub-million rounding discrepancy (`reported_consolidated_aisc - computed_consolidated_aisc`).
-    pub rounding_bridge_per_unit: f64,
+    pub rounding_bridge_per_unit: Qty<CostPerUnit>,
     pub consolidated_anchor: SourceAnchor,
 }
 
@@ -175,10 +200,10 @@ impl AiscConsolidationBridge {
     /// non-finite).
     pub fn verify_rollup(&self, include_l_corp: bool) -> Result<(), Refusal> {
         let gap = if include_l_corp {
-            (self.site_numerator_sum_usd_m + self.l_corp_numerator_adj_usd_m)
-                - self.consolidated_numerator_usd_m
+            (self.site_numerator_sum_usd_m.value() + self.l_corp_numerator_adj_usd_m.value())
+                - self.consolidated_numerator_usd_m.value()
         } else {
-            self.site_numerator_sum_usd_m - self.consolidated_numerator_usd_m
+            self.site_numerator_sum_usd_m.value() - self.consolidated_numerator_usd_m.value()
         };
         if !gap.is_finite() || gap.abs() > 0.5 {
             return Err(Refusal::new(
@@ -187,9 +212,9 @@ impl AiscConsolidationBridge {
                     "{} {} site-sum (${:.1}M) != consolidated (${:.1}M) without L_corp=${:.1}M",
                     self.metal,
                     self.period_label,
-                    self.site_numerator_sum_usd_m,
-                    self.consolidated_numerator_usd_m,
-                    self.l_corp_numerator_adj_usd_m
+                    self.site_numerator_sum_usd_m.value(),
+                    self.consolidated_numerator_usd_m.value(),
+                    self.l_corp_numerator_adj_usd_m.value()
                 ),
             ));
         }
@@ -396,11 +421,11 @@ pub const CUTOFF_TOL: f64 = 1e-10;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CutoffSolution {
     /// The cut-off grade `g` with `g = cost / (price · recovery(g))`.
-    pub grade: f64,
+    pub grade: Qty<CutoffGradeScalar>,
     /// Iterations used (at most [`CUTOFF_MAX_ITER`]).
     pub iterations: usize,
     /// `|g − cost / (price · recovery(g))|` evaluated at the returned grade (guaranteed `< CUTOFF_TOL`).
-    pub residual: f64,
+    pub residual: Qty<CutoffGradeScalar>,
 }
 
 /// Why [`solve_cutoff_grade`] refused. No input is floored or clamped into its domain (AGENTS rule 5).
@@ -415,9 +440,15 @@ pub enum CutoffError {
     /// A positive exact input overflowed or underflowed finite positive `f64` precision.
     NonRepresentableInput,
     /// The recovery function returned a value outside `(0, 1]` (or a non-finite value) at `at_grade`.
-    RecoveryOutOfDomain { at_grade: f64, value: f64 },
+    RecoveryOutOfDomain {
+        at_grade: Qty<CutoffGradeScalar>,
+        value: Qty<RecoveryRatio>,
+    },
     /// The iteration reached [`CUTOFF_MAX_ITER`] without step and fixed-point residual falling below [`CUTOFF_TOL`].
-    NotConverged { iterations: usize, last_step: f64 },
+    NotConverged {
+        iterations: usize,
+        last_step: Qty<CutoffGradeScalar>,
+    },
 }
 
 impl std::fmt::Display for CutoffError {
@@ -448,7 +479,12 @@ impl std::fmt::Display for CutoffError {
                 "positive cut-off input cannot be represented as a finite positive f64"
             ),
             Self::RecoveryOutOfDomain { at_grade, value } => {
-                write!(f, "recovery {value} at grade {at_grade} is outside (0, 1]")
+                write!(
+                    f,
+                    "recovery {} at grade {} is outside (0, 1]",
+                    value.value(),
+                    at_grade.value()
+                )
             }
             Self::NotConverged {
                 iterations,
@@ -456,7 +492,8 @@ impl std::fmt::Display for CutoffError {
             } => {
                 write!(
                     f,
-                    "no convergence after {iterations} iterations (last step {last_step})"
+                    "no convergence after {iterations} iterations (last step {})",
+                    last_step.value()
                 )
             }
         }
@@ -504,8 +541,8 @@ where
             Ok(rec)
         } else {
             Err(CutoffError::RecoveryOutOfDomain {
-                at_grade: grade,
-                value: rec,
+                at_grade: Qty::new(grade),
+                value: Qty::new(rec),
             })
         }
     };
@@ -516,7 +553,7 @@ where
         if !positive_f64(next_g) {
             return Err(CutoffError::NotConverged {
                 iterations: iter,
-                last_step: f64::INFINITY,
+                last_step: Qty::new(f64::INFINITY),
             });
         }
         last_step = (next_g - g).abs();
@@ -526,9 +563,9 @@ where
                 let residual = (next_g - check_g).abs();
                 if residual.is_finite() && residual < CUTOFF_TOL {
                     return Ok(CutoffSolution {
-                        grade: next_g,
+                        grade: Qty::new(next_g),
                         iterations: iter,
-                        residual,
+                        residual: Qty::new(residual),
                     });
                 }
                 last_step = if residual.is_finite() {
@@ -544,7 +581,7 @@ where
     }
     Err(CutoffError::NotConverged {
         iterations: CUTOFF_MAX_ITER,
-        last_step,
+        last_step: Qty::new(last_step),
     })
 }
 

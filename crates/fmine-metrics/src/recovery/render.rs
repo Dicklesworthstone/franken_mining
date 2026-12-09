@@ -61,9 +61,9 @@ pub fn estimate(value: Estimate) -> String {
 pub fn sqrt(value: SquareRoot) -> String {
     format!(
         "{{\"approx\":{},\"lo\":{},\"hi\":{},\"interpretation\":\"numerical square-root enclosure only\"}}",
-        finite(value.approx),
-        finite(value.enclosure[0]),
-        finite(value.enclosure[1])
+        finite(value.approx.value()),
+        finite(value.enclosure[0].value()),
+        finite(value.enclosure[1].value())
     )
 }
 

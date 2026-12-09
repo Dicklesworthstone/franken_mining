@@ -9,6 +9,21 @@ use fmine_core::det;
 use fmine_core::hash::blake3_hash;
 use fmine_core::rand::{PhiloxStream, RngKey};
 use fmine_evidence::{Refusal, RefusalCode};
+use fmine_units::{Dry, Mass, Produced, Qty, Sold};
+
+use crate::{CostPerUnit, RecoveryRatio};
+
+/// Marker for supplied AISC spend on the same scale as ounces sold (`USD` or `$k`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpendAmount;
+
+/// Marker for ore head grade (`g/t`) in the legacy LMDI accounting state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeadGrade;
+
+/// Marker for a positive logarithmic-mean scalar or digest test input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LogMeanValue;
 
 pub mod waterfall;
 pub use waterfall::{
@@ -34,13 +49,13 @@ pub use waterfall::{
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LmdiState {
     /// Printed rate, retained for reconciliation; it never supplies a factor or the logarithmic-mean weight.
-    pub aisc_per_oz: f64,
-    pub total_aisc_spend: f64,
-    pub tonnes_processed: f64,
-    pub head_grade_g_t: f64,
-    pub recovery_fraction: f64,
-    pub oz_produced: f64,
-    pub oz_sold: f64,
+    pub aisc_per_oz: Qty<CostPerUnit>,
+    pub total_aisc_spend: Qty<SpendAmount>,
+    pub tonnes_processed: Qty<Mass, Dry>,
+    pub head_grade_g_t: Qty<HeadGrade>,
+    pub recovery_fraction: Qty<RecoveryRatio>,
+    pub oz_produced: Qty<Mass, Dry, Produced>,
+    pub oz_sold: Qty<Mass, Dry, Sold>,
 }
 
 /// Descriptive LMDI decomposition of the recomputed rate change, with printed gaps and numerical residual.
@@ -48,38 +63,38 @@ pub struct LmdiState {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LmdiWaterfall {
     /// Recomputed endpoint rates, each supplied spend / ounces sold.
-    pub aisc_0: f64,
-    pub aisc_1: f64,
-    pub printed_aisc_0: f64,
-    pub printed_aisc_1: f64,
+    pub aisc_0: Qty<CostPerUnit>,
+    pub aisc_1: Qty<CostPerUnit>,
+    pub printed_aisc_0: Qty<CostPerUnit>,
+    pub printed_aisc_1: Qty<CostPerUnit>,
     /// Change in recomputed rates; the six factors sum to this up to `closure_residual`.
-    pub total_delta: f64,
+    pub total_delta: Qty<CostPerUnit>,
     /// Each observed endpoint discrepancy, printed minus recomputed. Equal nonzero gaps remain visible.
-    pub printed_rate_gap_0: f64,
-    pub printed_rate_gap_1: f64,
+    pub printed_rate_gap_0: Qty<CostPerUnit>,
+    pub printed_rate_gap_1: Qty<CostPerUnit>,
     /// Printed rate change minus recomputed rate change. A reconciliation item, never a factor bar.
-    pub printed_rate_gap: f64,
+    pub printed_rate_gap: Qty<CostPerUnit>,
     /// Measured `total_delta - sum_of_factors()`, never forced to zero or allocated to a bar.
-    pub closure_residual: f64,
+    pub closure_residual: Qty<CostPerUnit>,
     /// Effect of total AISC spend change: $+L(\text{AISC}_1, \text{AISC}_0) \ln(C_1 / C_0)$.
-    pub spend_effect: f64,
+    pub spend_effect: Qty<CostPerUnit>,
     /// Effect of throughput change: $-L(\text{AISC}_1, \text{AISC}_0) \ln(T_1 / T_0)$.
-    pub throughput_effect: f64,
+    pub throughput_effect: Qty<CostPerUnit>,
     /// Effect of head grade change: $-L(\text{AISC}_1, \text{AISC}_0) \ln(G_1 / G_0)$.
-    pub grade_effect: f64,
+    pub grade_effect: Qty<CostPerUnit>,
     /// Effect of metallurgical recovery change: $-L(\text{AISC}_1, \text{AISC}_0) \ln(R_1 / R_0)$.
-    pub recovery_effect: f64,
+    pub recovery_effect: Qty<CostPerUnit>,
     /// Effect of sales/production timing ratio $S = O_{\text{sold}} / O_{\text{prod}}$:
     /// $-L(\text{AISC}_1, \text{AISC}_0) \ln(S_1 / S_0)$.
-    pub sales_timing_effect: f64,
+    pub sales_timing_effect: Qty<CostPerUnit>,
     /// Effect of $B = O_{\text{prod}} / (T \cdot G \cdot R)$, not a plug for printed-rate discrepancies.
-    pub circuit_inventory_effect: f64,
+    pub circuit_inventory_effect: Qty<CostPerUnit>,
 }
 
 impl LmdiWaterfall {
     /// Sum of the six factor effects. Printed-rate gaps are deliberately excluded.
     #[must_use]
-    pub fn sum_of_factors(&self) -> f64 {
+    pub fn sum_of_factors(&self) -> Qty<CostPerUnit> {
         self.spend_effect
             + self.throughput_effect
             + self.grade_effect
@@ -125,12 +140,12 @@ fn log_branch(a: f64, b: f64) -> f64 {
 /// Logarithmic mean $L(a, b) = (a - b) / (\ln a - \ln b)$ for positive finite inputs, else NaN.
 /// The near-equality test is relative at every scale; an absolute floor would misclassify tiny wide ratios.
 #[must_use]
-pub fn logarithmic_mean(a: f64, b: f64) -> f64 {
+pub fn logarithmic_mean(a: f64, b: f64) -> Qty<LogMeanValue> {
     if !a.is_finite() || !b.is_finite() || a <= 0.0 || b <= 0.0 {
-        return f64::NAN;
+        return Qty::new(f64::NAN);
     }
     if a == b {
-        return a;
+        return Qty::new(a);
     }
     let sum = a + b;
     let mean = if sum.is_finite() {
@@ -138,11 +153,12 @@ pub fn logarithmic_mean(a: f64, b: f64) -> f64 {
     } else {
         0.5 * a + 0.5 * b
     };
-    if (a - b).abs() / mean < SERIES_SWITCH {
+    let val = if (a - b).abs() / mean < SERIES_SWITCH {
         series_branch(a, b)
     } else {
         log_branch(a, b)
-    }
+    };
+    Qty::new(val)
 }
 
 /// `ln(a/b)` without overflowing or underflowing a positive input ratio. In the ordinary range the ratio
@@ -163,13 +179,13 @@ pub fn decompose_aisc_lmdi(s0: &LmdiState, s1: &LmdiState) -> Result<LmdiWaterfa
     let in_domain = |x: f64| x.is_finite() && x > 0.0;
     for (period, st) in [s0, s1].into_iter().enumerate() {
         let vars = [
-            ("aisc_per_oz", st.aisc_per_oz),
-            ("total_aisc_spend", st.total_aisc_spend),
-            ("tonnes_processed", st.tonnes_processed),
-            ("head_grade_g_t", st.head_grade_g_t),
-            ("recovery_fraction", st.recovery_fraction),
-            ("oz_produced", st.oz_produced),
-            ("oz_sold", st.oz_sold),
+            ("aisc_per_oz", st.aisc_per_oz.value()),
+            ("total_aisc_spend", st.total_aisc_spend.value()),
+            ("tonnes_processed", st.tonnes_processed.value()),
+            ("head_grade_g_t", st.head_grade_g_t.value()),
+            ("recovery_fraction", st.recovery_fraction.value()),
+            ("oz_produced", st.oz_produced.value()),
+            ("oz_sold", st.oz_sold.value()),
         ];
         if let Some((name, _)) = vars.into_iter().find(|(_, x)| !in_domain(*x)) {
             return Err(Refusal::new(
@@ -177,7 +193,7 @@ pub fn decompose_aisc_lmdi(s0: &LmdiState, s1: &LmdiState) -> Result<LmdiWaterfa
                 format!("LMDI period {period} {name} must be finite and strictly positive"),
             ));
         }
-        if st.recovery_fraction > 1.0 {
+        if st.recovery_fraction.value() > 1.0 {
             return Err(Refusal::new(
                 RefusalCode::OutsidePhysicalDomain109,
                 format!("LMDI period {period} recovery_fraction must not exceed one"),
@@ -185,8 +201,8 @@ pub fn decompose_aisc_lmdi(s0: &LmdiState, s1: &LmdiState) -> Result<LmdiWaterfa
         }
     }
 
-    let aisc_0 = s0.total_aisc_spend / s0.oz_sold;
-    let aisc_1 = s1.total_aisc_spend / s1.oz_sold;
+    let aisc_0 = s0.total_aisc_spend.value() / s0.oz_sold.value();
+    let aisc_1 = s1.total_aisc_spend.value() / s1.oz_sold.value();
     for (period, rate) in [aisc_0, aisc_1].into_iter().enumerate() {
         if !in_domain(rate) {
             return Err(Refusal::new(
@@ -197,18 +213,19 @@ pub fn decompose_aisc_lmdi(s0: &LmdiState, s1: &LmdiState) -> Result<LmdiWaterfa
             ));
         }
     }
-    let l_weight = logarithmic_mean(aisc_1, aisc_0);
+    let l_weight = logarithmic_mean(aisc_1, aisc_0).value();
     let total_delta = aisc_1 - aisc_0;
-    let printed_rate_gap_0 = s0.aisc_per_oz - aisc_0;
-    let printed_rate_gap_1 = s1.aisc_per_oz - aisc_1;
-    let printed_rate_gap = (s1.aisc_per_oz - s0.aisc_per_oz) - total_delta;
+    let printed_rate_gap_0 = s0.aisc_per_oz.value() - aisc_0;
+    let printed_rate_gap_1 = s1.aisc_per_oz.value() - aisc_1;
+    let printed_rate_gap = (s1.aisc_per_oz.value() - s0.aisc_per_oz.value()) - total_delta;
 
-    let spend_effect = l_weight * log_ratio(s1.total_aisc_spend, s0.total_aisc_spend);
-    let tonnes = log_ratio(s1.tonnes_processed, s0.tonnes_processed);
-    let grade = log_ratio(s1.head_grade_g_t, s0.head_grade_g_t);
-    let recovery = log_ratio(s1.recovery_fraction, s0.recovery_fraction);
-    let produced = log_ratio(s1.oz_produced, s0.oz_produced);
-    let sold = log_ratio(s1.oz_sold, s0.oz_sold);
+    let spend_effect =
+        l_weight * log_ratio(s1.total_aisc_spend.value(), s0.total_aisc_spend.value());
+    let tonnes = log_ratio(s1.tonnes_processed.value(), s0.tonnes_processed.value());
+    let grade = log_ratio(s1.head_grade_g_t.value(), s0.head_grade_g_t.value());
+    let recovery = log_ratio(s1.recovery_fraction.value(), s0.recovery_fraction.value());
+    let produced = log_ratio(s1.oz_produced.value(), s0.oz_produced.value());
+    let sold = log_ratio(s1.oz_sold.value(), s0.oz_sold.value());
     let throughput_effect = -l_weight * tonnes;
     let grade_effect = -l_weight * grade;
     let recovery_effect = -l_weight * recovery;
@@ -245,21 +262,21 @@ pub fn decompose_aisc_lmdi(s0: &LmdiState, s1: &LmdiState) -> Result<LmdiWaterfa
     }
 
     Ok(LmdiWaterfall {
-        aisc_0,
-        aisc_1,
+        aisc_0: Qty::new(aisc_0),
+        aisc_1: Qty::new(aisc_1),
         printed_aisc_0: s0.aisc_per_oz,
         printed_aisc_1: s1.aisc_per_oz,
-        total_delta,
-        printed_rate_gap_0,
-        printed_rate_gap_1,
-        printed_rate_gap,
-        closure_residual,
-        spend_effect,
-        throughput_effect,
-        grade_effect,
-        recovery_effect,
-        sales_timing_effect,
-        circuit_inventory_effect,
+        total_delta: Qty::new(total_delta),
+        printed_rate_gap_0: Qty::new(printed_rate_gap_0),
+        printed_rate_gap_1: Qty::new(printed_rate_gap_1),
+        printed_rate_gap: Qty::new(printed_rate_gap),
+        closure_residual: Qty::new(closure_residual),
+        spend_effect: Qty::new(spend_effect),
+        throughput_effect: Qty::new(throughput_effect),
+        grade_effect: Qty::new(grade_effect),
+        recovery_effect: Qty::new(recovery_effect),
+        sales_timing_effect: Qty::new(sales_timing_effect),
+        circuit_inventory_effect: Qty::new(circuit_inventory_effect),
     })
 }
 
@@ -291,7 +308,7 @@ fn digest_bits(bits: impl IntoIterator<Item = u64>) -> String {
 /// below 1e-7 (the series branch), from 1e-7 to 1 (both branches), ratios up to e^300, and magnitudes from
 /// 1e-307 to 1e-290, next to the subnormals.
 #[must_use]
-pub fn logarithmic_mean_digest_inputs(key: RngKey) -> Vec<(f64, f64)> {
+pub fn logarithmic_mean_digest_inputs(key: RngKey) -> Vec<(Qty<LogMeanValue>, Qty<LogMeanValue>)> {
     let mut rng = PhiloxStream::new(key);
     (0..10_000)
         .map(|i| {
@@ -318,7 +335,7 @@ pub fn logarithmic_mean_digest_inputs(key: RngKey) -> Vec<(f64, f64)> {
             } else {
                 a / (1.0 + r)
             };
-            (a, b)
+            (Qty::new(a), Qty::new(b))
         })
         .collect()
 }
@@ -329,7 +346,7 @@ pub fn digest_logarithmic_mean(key: RngKey) -> String {
     digest_bits(
         logarithmic_mean_digest_inputs(key)
             .into_iter()
-            .map(|(a, b)| logarithmic_mean(a, b).to_bits()),
+            .map(|(a, b)| logarithmic_mean(a.value(), b.value()).value().to_bits()),
     )
 }
 
@@ -347,13 +364,13 @@ fn digest_state(rng: &mut PhiloxStream) -> LmdiState {
     let recovery_fraction = 0.5 + 0.5 * rng.next_f64_open01();
     let oz_produced = oz_sold * log_uniform(rng, 0.5, 2.0);
     LmdiState {
-        aisc_per_oz,
-        total_aisc_spend: aisc_per_oz * oz_sold * log_uniform(rng, 0.8, 1.2),
-        tonnes_processed,
-        head_grade_g_t,
-        recovery_fraction,
-        oz_produced,
-        oz_sold,
+        aisc_per_oz: Qty::new(aisc_per_oz),
+        total_aisc_spend: Qty::new(aisc_per_oz * oz_sold * log_uniform(rng, 0.8, 1.2)),
+        tonnes_processed: Qty::new(tonnes_processed),
+        head_grade_g_t: Qty::new(head_grade_g_t),
+        recovery_fraction: Qty::new(recovery_fraction),
+        oz_produced: Qty::new(oz_produced),
+        oz_sold: Qty::new(oz_sold),
     }
 }
 
@@ -386,7 +403,7 @@ pub fn digest_decompose_aisc_lmdi(key: RngKey) -> String {
                     w.sales_timing_effect,
                     w.circuit_inventory_effect,
                 ]
-                .map(f64::to_bits),
+                .map(|q| q.value().to_bits()),
             ),
             Err(_) => bits.push(u64::MAX),
         }
