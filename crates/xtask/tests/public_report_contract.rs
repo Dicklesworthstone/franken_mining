@@ -2993,24 +2993,24 @@ mod tests {
             );
         }
 
-        fn barrick() -> (IssuerProfile, Vec<LoadedSource>) {
+        fn barrick_through(quarter: &str) -> (IssuerProfile, Vec<LoadedSource>) {
             let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("..")
                 .join("..");
             let profile = load_issuer_profile(&root, "barrick")
-                .and_then(|p| p.through("2026Q2"))
+                .and_then(|p| p.through(quarter))
                 .expect("registry");
             let sources = load_registered_sources(&profile, &root)
                 .expect("registered files present and unaltered");
             (profile, sources)
         }
 
-        /// BD-338.S3, leaves, on the real lane: one planned perturbation per instance.
-        /// Prints the summary and any failure. Both carry locators, codes and counts, never cell values (RISK-31).
-        #[test]
-        #[ignore = "needs the registered Barrick workbooks (through 2026Q2) under corpus_of_input_docs/downloaded/mine_stats/"]
-        fn barrick_live_leaves_one_per_instance() {
-            let (profile, sources) = barrick();
+        fn barrick() -> (IssuerProfile, Vec<LoadedSource>) {
+            barrick_through("2026Q2")
+        }
+
+        fn run_barrick_live_leaves(quarter: &str, expected_instances: usize) {
+            let (profile, sources) = barrick_through(quarter);
             // Most leaves are AISC cells, so the Mine Stats section is reused (bd-r7lp). A leaf in a Mine Stats file
             // (a printed share label) recomputes it.
             let memo = MineStatsMemo::default();
@@ -3031,7 +3031,8 @@ mod tests {
                 })
                 .count();
             println!(
-                "{{\"frame\":\"one_leaf_per_instance_with_planned_fallback\",\"summary\":{summary},\
+                "{{\"frame\":\"one_leaf_per_instance_with_planned_fallback\",\"through\":\"{quarter}\",\
+                 \"summary\":{summary},\
                  \"mine_stats_memo\":{{\"hits\":{},\"misses\":{},\"mine_stats_leaf_runs\":{stats_runs}}}}}",
                 memo.hits(),
                 memo.misses()
@@ -3039,7 +3040,7 @@ mod tests {
             for check in checks.iter().filter(|check| !check.pass()) {
                 println!("{}", check.to_json());
             }
-            assert_eq!(checks.len(), 2595);
+            assert_eq!(checks.len(), expected_instances);
             assert_eq!(
                 checks
                     .iter()
@@ -3047,27 +3048,22 @@ mod tests {
                         && check.perturbation.is_some()
                         && check.root_moved)
                     .count(),
-                2595
+                expected_instances
             );
             // The base run and each Mine Stats leaf compute the section; every other run reuses it.
             assert_eq!(memo.misses(), 1 + stats_runs as u64);
         }
 
-        /// BD-338.S3, files, on the real lane: 18 registered workbooks × {absent, zero bytes, foreign xlsx} = 54
-        /// checks, each refusing with its kind's code (an absent file `FMINE-REF-506`, exit 5; a changed one
-        /// `FMINE-REF-505`, exit 8), "1 of 18 registered", naming only that file.
-        #[test]
-        #[ignore = "needs the registered Barrick workbooks (through 2026Q2) under corpus_of_input_docs/downloaded/mine_stats/"]
-        fn barrick_live_files_all_refuse() {
+        fn run_barrick_live_files(quarter: &str, expected_sources: usize, tag: &str) {
             let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("..")
                 .join("..");
             let profile = load_issuer_profile(&root, "barrick")
-                .and_then(|p| p.through("2026Q2"))
+                .and_then(|p| p.through(quarter))
                 .expect("registry");
-            assert_eq!(profile.sources.len(), 18);
-            let scratch =
-                std::env::temp_dir().join(format!("fmine-live-barrick-{}", std::process::id()));
+            assert_eq!(profile.sources.len(), expected_sources);
+            let scratch = std::env::temp_dir()
+                .join(format!("fmine-live-barrick-{tag}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&scratch);
             let checks = prove_files(&profile, &root, &scratch, &load_registered_sources)
                 .expect("scratch workspaces");
@@ -3075,17 +3071,13 @@ mod tests {
             for c in &checks {
                 println!("{}", c.to_json());
             }
-            assert_eq!(checks.len(), 54);
+            assert_eq!(checks.len(), expected_sources * 3);
             let failures: Vec<&str> = checks.iter().filter_map(|c| c.failure.as_deref()).collect();
             assert!(failures.is_empty(), "{failures:?}");
         }
 
-        /// BD-338.S3, labels, on the real lane: the seven anchor labels of the current-quarter table in each of the 8
-        /// AISC workbooks (`'Q2 2026'` in `Barrick_Q2_2026_AISC.xlsx`, and so on): 56 runs, none without effect.
-        #[test]
-        #[ignore = "needs the registered Barrick workbooks (through 2026Q2) under corpus_of_input_docs/downloaded/mine_stats/"]
-        fn barrick_live_label_sample_never_no_effect() {
-            let (profile, sources) = barrick();
+        fn run_barrick_live_labels(quarter: &str, expected_tables: usize) {
+            let (profile, sources) = barrick_through(quarter);
             let tables: Vec<(String, String)> = sources
                 .iter()
                 .filter(|s| s.kind == fmine_public::sources::SourceKind::AiscReconciliation)
@@ -3094,7 +3086,7 @@ mod tests {
                     Some((s.file_name.clone(), format!("Q{q} {year}")))
                 })
                 .collect();
-            assert_eq!(tables.len(), 8);
+            assert_eq!(tables.len(), expected_tables);
             let memo = MineStatsMemo::default();
             let run =
                 |s: Vec<LoadedSource>| fmine_public::assess_memo(&profile, Lane::Public, s, &memo);
@@ -3102,7 +3094,7 @@ mod tests {
             for c in &checks {
                 println!("{}", c.to_json());
             }
-            assert_eq!(checks.len(), 56);
+            assert_eq!(checks.len(), expected_tables * 7);
             // Each table is on its release's own quarter sheet, so every broken anchor refuses it by name, the
             // cost-of-sales label included.
             let other: Vec<String> = checks
@@ -3111,6 +3103,58 @@ mod tests {
                 .map(LabelCheck::to_json)
                 .collect();
             assert!(other.is_empty(), "{other:#?}");
+        }
+
+        /// BD-338.S3, leaves, on the real lane (through 2026Q2, 18 workbooks, 2,595 instances):
+        /// one planned perturbation per instance.
+        /// Prints the summary and any failure. Both carry locators, codes and counts, never cell values (RISK-31).
+        #[test]
+        #[ignore = "needs the registered Barrick workbooks (through 2026Q2) under corpus_of_input_docs/downloaded/mine_stats/"]
+        fn barrick_live_leaves_one_per_instance() {
+            run_barrick_live_leaves("2026Q2", 2595);
+        }
+
+        /// BD-338.S3, leaves, on the full Q3 2026 registered cohort (20 workbooks, 2,915 instances):
+        /// one planned perturbation per instance.
+        /// Prints the summary and any failure. Both carry locators, codes and counts, never cell values (RISK-31).
+        #[test]
+        #[ignore = "needs the registered Barrick workbooks (through 2026Q3) under corpus_of_input_docs/downloaded/mine_stats/"]
+        fn barrick_live_leaves_one_per_instance_q3() {
+            run_barrick_live_leaves("2026Q3", 2915);
+        }
+
+        /// BD-338.S3, files, on the real lane: 18 registered workbooks × {absent, zero bytes, foreign xlsx} = 54
+        /// checks, each refusing with its kind's code (an absent file `FMINE-REF-506`, exit 5; a changed one
+        /// `FMINE-REF-505`, exit 8), "1 of 18 registered", naming only that file.
+        #[test]
+        #[ignore = "needs the registered Barrick workbooks (through 2026Q2) under corpus_of_input_docs/downloaded/mine_stats/"]
+        fn barrick_live_files_all_refuse() {
+            run_barrick_live_files("2026Q2", 18, "q2");
+        }
+
+        /// BD-338.S3, files, on the full Q3 2026 registered cohort: 20 registered workbooks × {absent, zero bytes,
+        /// foreign xlsx} = 60 checks, each refusing with its kind's code, "1 of 20 registered", naming only that file.
+        #[test]
+        #[ignore = "needs the registered Barrick workbooks (through 2026Q3) under corpus_of_input_docs/downloaded/mine_stats/"]
+        fn barrick_live_files_all_refuse_q3() {
+            run_barrick_live_files("2026Q3", 20, "q3");
+        }
+
+        /// BD-338.S3, labels, on the real lane: the seven anchor labels of the current-quarter table in each of the 8
+        /// AISC workbooks (`'Q2 2026'` in `Barrick_Q2_2026_AISC.xlsx`, and so on): 56 runs, none without effect.
+        #[test]
+        #[ignore = "needs the registered Barrick workbooks (through 2026Q2) under corpus_of_input_docs/downloaded/mine_stats/"]
+        fn barrick_live_label_sample_never_no_effect() {
+            run_barrick_live_labels("2026Q2", 8);
+        }
+
+        /// BD-338.S3, labels, on the full Q3 2026 registered cohort: the seven anchor labels of the current-quarter
+        /// table in each of the 9 AISC workbooks (`'Q3 2026'` in `Barrick_Q3_2026_AISC.xlsx`, and so on): 63 runs,
+        /// none without effect.
+        #[test]
+        #[ignore = "needs the registered Barrick workbooks (through 2026Q3) under corpus_of_input_docs/downloaded/mine_stats/"]
+        fn barrick_live_label_sample_never_no_effect_q3() {
+            run_barrick_live_labels("2026Q3", 9);
         }
 
         /// The real M1 (B7 H-P3-6): Kibali's `'Q2 2024'!O11` in `Barrick_Q3_2024_AISC.xlsx` kept at its literal value,

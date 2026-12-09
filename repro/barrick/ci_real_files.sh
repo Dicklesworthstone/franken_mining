@@ -83,6 +83,8 @@ stage test_public_integration cargo test -p xtask \
 stage test_gen cargo test -p fmine-gen --lib -- --ignored
 stage live_leaves cargo test --release -p xtask --test public_report_contract -- --ignored --exact \
   tests::live_dependency::barrick_live_leaves_one_per_instance --nocapture
+stage live_leaves_q3 cargo test --release -p xtask --test public_report_contract -- --ignored --exact \
+  tests::live_dependency::barrick_live_leaves_one_per_instance_q3 --nocapture
 stage test_cli cargo test -p fmine-cli -- --ignored \
   --skip test_real_recovery_is_embedded_in_assurance_with_separate_digest \
   --skip barrick_pdf_packets_cover_registered_conflicts \
