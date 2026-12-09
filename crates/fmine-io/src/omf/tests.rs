@@ -1689,7 +1689,10 @@ fn a_wireframe_against_a_block_model_gives_each_parent_block_its_proportion() {
     let p = read(&b.file(&[design, model].join(","))).unwrap();
     let volume = surface_mesh(&p, "pit shell").unwrap().volume();
     let exact = 1.75 * 0.75 * 1.5;
-    assert!(volume.lo() <= exact && exact <= volume.hi(), "{volume:?}");
+    assert!(
+        volume.lo().value() <= exact && exact <= volume.hi().value(),
+        "{volume:?}"
+    );
 
     let fx = [0.5, 1.0, 0.25];
     let fz = [1.0, 0.5];
@@ -1700,7 +1703,7 @@ fn a_wireframe_against_a_block_model_gives_each_parent_block_its_proportion() {
             for (k, z) in fz.iter().enumerate() {
                 let exact = x * 0.75 * z;
                 let ijk = [i as u32, 0, k as u32];
-                let [lo, hi] = props.bounds(ijk);
+                let [lo, hi] = props.bounds(ijk).map(fmine_units::Qty::value);
                 assert!(
                     lo <= exact && exact <= hi,
                     "depth {depth} block {ijk:?}: {exact} not in [{lo}, {hi}]"
@@ -1805,19 +1808,20 @@ fn a_turned_or_mirrored_block_model_gives_the_box_its_proportions_in_its_own_fra
         // In the model's frame the box is 1.75 x 0.75 x 1.5 = 1.96875; the tilted frame rounds every coordinate.
         let local = surface_mesh_in(&p, "pit shell", "model").unwrap().volume();
         assert!(
-            (local.lo() - 1.96875).abs() < 1e-12 && (local.hi() - 1.96875).abs() < 1e-12,
+            (local.lo().value() - 1.96875).abs() < 1e-12
+                && (local.hi().value() - 1.96875).abs() < 1e-12,
             "{name}: {local:?}"
         );
         if name != "tilted" {
             assert!(
-                local.lo() <= 1.96875 && 1.96875 <= local.hi(),
+                local.lo().value() <= 1.96875 && 1.96875 <= local.hi().value(),
                 "{name}: {local:?}"
             );
         }
         let mut widths = Vec::new();
         for depth in 0..=3u8 {
             let props = proportions_in_surface(&p, "pit shell", "model", depth).unwrap();
-            assert_eq!(props.grid().origin(), [0.0; 3]);
+            assert_eq!(props.grid().origin().map(fmine_units::Qty::value), [0.0; 3]);
             let mut width = 0.0;
             for ijk in [
                 [0, 0, 0],
@@ -1827,7 +1831,7 @@ fn a_turned_or_mirrored_block_model_gives_the_box_its_proportions_in_its_own_fra
                 [1, 0, 1],
                 [2, 0, 1],
             ] {
-                let [l, h] = props.bounds(ijk);
+                let [l, h] = props.bounds(ijk).map(fmine_units::Qty::value);
                 assert!(
                     l <= exact(ijk) && exact(ijk) <= h,
                     "{name} depth {depth} block {ijk:?}: {} not in [{l}, {h}]",
@@ -1842,8 +1846,8 @@ fn a_turned_or_mirrored_block_model_gives_the_box_its_proportions_in_its_own_fra
         }
         println!(
             r#"{{"test":"omf_turned_proportions","frame":"{name}","world_volume":[{},{}],"band_by_depth":{widths:?}}}"#,
-            world.lo(),
-            world.hi()
+            world.lo().value(),
+            world.hi().value()
         );
         // The tilted box's faces sit within rounding of sub-cell planes, so at depth 3 at most the two layers of
         // eighth-cells beside each face are in the band: the faces cross 10.125 block faces' worth of area.
@@ -2373,7 +2377,7 @@ fn an_lp_guided_omf_schedule_lies_under_its_certified_bound() {
         max_rounds: 100,
     };
     let pdlp = PdlpOptions {
-        tolerance: 1e-6,
+        tolerance: fmine_units::Qty::new(1e-6),
         ..PdlpOptions::default()
     };
     let s = m.lp_schedule(&spec, &pdlp).unwrap();
@@ -2469,22 +2473,27 @@ fn the_schedule_lp_goes_out_as_mps_and_its_solution_comes_back_as_a_checked_sche
         // Back: PDLP's own solution and multipliers, as files under the MPS names, give lp_schedule's schedule and
         // bound bit for bit.
         let pdlp = PdlpOptions {
-            tolerance: 1e-6,
+            tolerance: fmine_units::Qty::new(1e-6),
             ..PdlpOptions::default()
         };
         let s = m.lp_schedule(spec, &pdlp).unwrap();
-        let x = mps::read_values(
-            &solution_file('C', s.lp().x()),
-            Names::Columns,
-            &back.problem,
-        )
-        .unwrap();
-        let y = mps::read_values(
-            &solution_file('R', s.lp().bound_multipliers()),
-            Names::Rows,
-            &back.problem,
-        )
-        .unwrap();
+        let sx: Vec<f64> = s.lp().x().iter().map(|v| v.value()).collect();
+        let sm: Vec<f64> = s
+            .lp()
+            .bound_multipliers()
+            .iter()
+            .map(|v| v.value())
+            .collect();
+        let x: Vec<f64> = mps::read_values(&solution_file('C', &sx), Names::Columns, &back.problem)
+            .unwrap()
+            .into_iter()
+            .map(fmine_units::Qty::value)
+            .collect();
+        let y: Vec<f64> = mps::read_values(&solution_file('R', &sm), Names::Rows, &back.problem)
+            .unwrap()
+            .into_iter()
+            .map(fmine_units::Qty::value)
+            .collect();
         let g = m.guided_schedule(spec, x).unwrap();
         assert_eq!(g.incumbent(), s.incumbent());
         assert_eq!((g.problem(), g.factors()), (s.problem(), s.factors()));
@@ -2510,7 +2519,7 @@ fn the_schedule_lp_goes_out_as_mps_and_its_solution_comes_back_as_a_checked_sche
         );
 
         // Refused, not clamped: a share just above 1, and counts that do not match the problem.
-        let mut over = s.lp().x().to_vec();
+        let mut over = sx;
         over[0] = f64::from_bits(1.0_f64.to_bits() + 1);
         refused_as(
             m.guided_schedule(spec, over),
@@ -2558,9 +2567,17 @@ fn highs_solution_of_the_exported_schedule_lp_comes_back_as_a_checked_schedule_a
             "the exported LP is no longer the one HiGHS solved: put this text in \
              crates/fmine-io/testdata/omf_section_schedule.mps and capture both fixtures again (CONTRACT §9)\n{text}"
         );
-        let x = mps::read_values(HIGHS_COLUMNS, Names::Columns, &lp).unwrap();
-        let y = mps::read_values(HIGHS_ROWS, Names::Rows, &lp).unwrap();
-        let violation = lp.max_violation(&x).unwrap();
+        let x: Vec<f64> = mps::read_values(HIGHS_COLUMNS, Names::Columns, &lp)
+            .unwrap()
+            .into_iter()
+            .map(fmine_units::Qty::value)
+            .collect();
+        let y: Vec<f64> = mps::read_values(HIGHS_ROWS, Names::Rows, &lp)
+            .unwrap()
+            .into_iter()
+            .map(fmine_units::Qty::value)
+            .collect();
+        let violation = lp.max_violation(&x).unwrap().value();
         let g = m.guided_schedule(spec, x).unwrap();
         let found = &g.incumbent().searched[g.incumbent().best];
         let c = check(g.problem(), g.incumbent().schedule()).unwrap();
@@ -2624,7 +2641,7 @@ fn a_clients_schedule_in_the_omf_is_checked_then_improved_and_a_broken_one_is_re
         assert_eq!(improved.period_values, vec![-16, 21, 0]);
         // Both lie under PDLP's certified bound.
         let pdlp = PdlpOptions {
-            tolerance: 1e-6,
+            tolerance: fmine_units::Qty::new(1e-6),
             ..PdlpOptions::default()
         };
         let bound = m.lp_schedule(spec, &pdlp).unwrap().upper_bound().unwrap();

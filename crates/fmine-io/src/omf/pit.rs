@@ -534,7 +534,8 @@ impl<'p> PitModel<'p> {
     ) -> Result<LpSchedule, Refusal> {
         let (problem, factors) = self.schedule_problem(spec)?;
         let lp = solve_lp(&relaxed(&problem, spec)?, pdlp)?;
-        let incumbent = guide(&problem, &factors, spec, lp.x().to_vec())?;
+        let x: Vec<f64> = lp.x().iter().map(|v| v.value()).collect();
+        let incumbent = guide(&problem, &factors, spec, x)?;
         Ok(LpSchedule {
             problem,
             factors,
@@ -587,7 +588,7 @@ impl<'p> PitModel<'p> {
         spec: &ScheduleSpec<'_>,
         y: &[f64],
     ) -> Result<Option<f64>, Refusal> {
-        Ok(certified_bound(&self.schedule_lp(spec)?, y)?.map(|b| -b.value()))
+        Ok(certified_bound(&self.schedule_lp(spec)?, y)?.map(|b| -b.value().value()))
     }
 
     /// The periods in the Number attribute `attribute` on the parent blocks, such as the schedule a client's planning
@@ -744,8 +745,8 @@ impl<'p> PitModel<'p> {
         let name = &self.element.name;
         let mesh = surface_mesh_in(self.project, design, name)?;
         let grid = parent_grid(self.project, name)?;
-        let [lo, hi] = mesh.bounds();
-        let (size, counts) = (grid.size(), grid.counts());
+        let [lo, hi] = mesh.bounds().map(|p| p.map(fmine_units::Qty::value));
+        let (size, counts) = (grid.size().map(fmine_units::Qty::value), grid.counts());
         let top = std::array::from_fn::<f64, 3, _>(|a| size[a] * f64::from(counts[a]));
         if !(0..3).all(|a| lo[a] >= 0.0 && hi[a] <= top[a]) {
             return Err(outside(format!(
@@ -951,7 +952,7 @@ impl LpSchedule {
     /// `(1 + rate)^−t`, exceeds it. `None` when PDLP certified no bound.
     #[must_use]
     pub fn upper_bound(&self) -> Option<f64> {
-        self.lp.bound().map(|b| -b.value())
+        self.lp.bound().map(|b| -b.value().value())
     }
 
     /// The searched starts and the best of them.
@@ -1044,7 +1045,12 @@ impl CandidateSchedule {
 /// `toposort::lp::relaxation` of `problem` at `spec`'s rate, with the values' own scale, as an `LpProblem`.
 fn relaxed(problem: &ScheduleProblem, spec: &ScheduleSpec<'_>) -> Result<LpProblem, Refusal> {
     let r = relaxation(problem, spec.discount[0], spec.discount[1], 0)?;
-    LpProblem::new(r.cost, &r.matrix, r.row_lo, r.row_hi, r.col_lo, r.col_hi)
+    let cost: Vec<f64> = r.cost.into_iter().map(fmine_units::Qty::value).collect();
+    let row_lo: Vec<f64> = r.row_lo.into_iter().map(fmine_units::Qty::value).collect();
+    let row_hi: Vec<f64> = r.row_hi.into_iter().map(fmine_units::Qty::value).collect();
+    let col_lo: Vec<f64> = r.col_lo.into_iter().map(fmine_units::Qty::value).collect();
+    let col_hi: Vec<f64> = r.col_hi.into_iter().map(fmine_units::Qty::value).collect();
+    LpProblem::new(cost, &r.matrix, row_lo, row_hi, col_lo, col_hi)
 }
 
 /// `lp::starts` from the shares `x`, each searched by `lp::incumbent`.

@@ -904,7 +904,7 @@ fn the_bunny_surface_proportions_agree_with_the_octree_bunnys_body_blocks() {
     for i in 0..8 {
         for j in 0..6 {
             for k in 0..8 {
-                let [lo, hi] = props.bounds([i, j, k]);
+                let [lo, hi] = props.bounds([i, j, k]).map(fmine_units::Qty::value);
                 let [air, body] = cells.get(&[i, j, k]).copied().unwrap_or_default();
                 assert!(air + body <= 64, "parent {i} {j} {k}: {air} + {body} cells");
                 if hi == 0.0 {
@@ -925,21 +925,21 @@ fn the_bunny_surface_proportions_agree_with_the_octree_bunnys_body_blocks() {
         }
     }
     assert!(
-        sure <= volume.hi() && volume.lo() <= maybe,
+        sure <= volume.hi().value() && volume.lo().value() <= maybe,
         "{sure} {maybe} {volume:?}"
     );
     assert!(outside > 0 && inside > 0 && crossed > 0);
     println!(
         r#"{{"test":"omf_bunny_proportions","depth":{depth},"volume":[{},{}],"world_volume":[{},{}],"sure":{sure},"band":{},"vendor_body":{vendor},"vendor_vs_volume":{},"parents":{{"outside":{outside},"inside":{inside},"crossed":{crossed}}},"vendor_beyond_bounds":{beyond}}}"#,
-        volume.lo(),
-        volume.hi(),
-        world.lo(),
-        world.hi(),
+        volume.lo().value(),
+        volume.hi().value(),
+        world.lo().value(),
+        world.hi().value(),
         maybe - sure,
-        vendor / volume.lo() - 1.0,
+        vendor / volume.lo().value() - 1.0,
     );
     // Observed on the first run (2026-11-03), not implied by any published rule, and kept as a regression check:
     // every parent's Body share lies within its certified bounds, and the Body total is within 0.1% of the volume.
     assert_eq!(beyond, 0.0);
-    assert!((vendor / volume.lo() - 1.0).abs() < 1e-3);
+    assert!((vendor / volume.lo().value() - 1.0).abs() < 1e-3);
 }

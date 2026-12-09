@@ -214,7 +214,10 @@ pub(super) fn evaluate(
     }
     let denominator = i128::from(spec.per_unit) * i128::from(search::DISCOUNT_SCALE);
     let (guidance, primal_json) = if let Some((text, _)) = primal {
-        let values = mps::read_values(text, mps::Names::Columns, &problem)?;
+        let values: Vec<f64> = mps::read_values(text, mps::Names::Columns, &problem)?
+            .into_iter()
+            .map(fmine_units::Qty::value)
+            .collect();
         let guided = model.guided_schedule(spec, values)?;
         let schedule = guided.incumbent().schedule();
         let assessment = check(guided.problem(), schedule)?;
@@ -236,9 +239,12 @@ pub(super) fn evaluate(
         (None, "null".into())
     };
     let (dual_json, bound_note) = if let Some((text, _)) = dual {
-        let values = mps::read_values(text, mps::Names::Rows, &problem)?;
+        let values: Vec<f64> = mps::read_values(text, mps::Names::Rows, &problem)?
+            .into_iter()
+            .map(fmine_units::Qty::value)
+            .collect();
         let bound = certified_bound(&problem, &values)?;
-        let value = bound.map_or_else(|| "null".into(), |b| (-b.value()).to_string());
+        let value = bound.map_or_else(|| "null".into(), |b| (-b.value().value()).to_string());
         let status = if bound.is_some() {
             "certified"
         } else {

@@ -258,7 +258,7 @@ fn dxf_reader_matches_ezdxf_entity_for_entity_and_refuses_by_name() {
             let mesh = doc
                 .certify_closed_mesh(Some(layer))
                 .unwrap_or_else(|e| panic!("{} {layer}: {e}", case.name));
-            let (lo, hi) = (mesh.volume().lo(), mesh.volume().hi());
+            let (lo, hi) = (mesh.volume().lo().value(), mesh.volume().hi().value());
             // lo and hi are binary64 values around the exact volume, so its nearest binary64 lies between them.
             assert!(
                 lo <= *exact && *exact <= hi && hi - lo <= 1e-12 * exact,

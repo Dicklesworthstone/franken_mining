@@ -1018,8 +1018,11 @@ mod tests {
 
         let mesh = doc.certify_closed_mesh(Some("PIT_SHELL")).unwrap();
         let vol = mesh.volume();
-        assert!(vol.lo() <= 1000.0 && 1000.0 <= vol.hi(), "vol={vol:?}");
-        assert!((vol.hi() - vol.lo()) < 1e-9);
+        assert!(
+            vol.lo().value() <= 1000.0 && 1000.0 <= vol.hi().value(),
+            "vol={vol:?}"
+        );
+        assert!((vol.hi().value() - vol.lo().value()) < 1e-9);
         let soup = doc.to_triangle_soup(Some("PIT_SHELL")).unwrap();
         assert_eq!(soup.triangles().len(), 12);
     }
@@ -1043,7 +1046,7 @@ mod tests {
 0\nENDSEC\n0\nEOF\n";
         let doc = parse_ascii_dxf(pface.as_bytes(), CrsId::REKO_DIQ_UTM41N).unwrap();
         let mesh = doc.certify_closed_mesh(Some("STOPE")).unwrap();
-        assert!(mesh.volume().lo() <= 36.0 && 36.0 <= mesh.volume().hi());
+        assert!(mesh.volume().lo().value() <= 36.0 && 36.0 <= mesh.volume().hi().value());
 
         // 1. Feet ($INSUNITS = 2) fails require_metres with FMINE-REF-107 (no silent conversion!).
         let feet_dxf = "0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n2\n0\nENDSEC\n0\nEOF\n";
