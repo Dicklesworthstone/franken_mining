@@ -4,6 +4,7 @@
 
 use fmine_core::det;
 use fmine_evidence::{Refusal, RefusalCode};
+use fmine_units::Qty;
 
 use crate::ad::{Real, Tape, Var, sigmoid_f64, softplus_f64};
 
@@ -34,8 +35,8 @@ impl Bijector {
                 Ok(())
             }
             Self::Bounded { lower, upper } => {
-                let lo = lower.validate()?.0;
-                let hi = upper.validate()?.0;
+                let lo = lower.validate()?.raw();
+                let hi = upper.validate()?.raw();
                 if !(hi > lo && (hi - lo).is_finite()) {
                     return Err(Refusal::new(
                         RefusalCode::OutsidePhysicalDomain109,
@@ -50,13 +51,15 @@ impl Bijector {
     /// Map unconstrained $z \in \mathbb{R}$ to constrained $x$.
     pub fn forward(&self, z: Real) -> Result<Real, Refusal> {
         self.validate()?;
-        let zv = z.validate()?.0;
+        let zv = z.validate()?.raw();
         let x = match *self {
             Self::Identity => zv,
             Self::Positive => det::exp(zv),
             Self::UnitInterval => sigmoid_f64(zv),
-            Self::LowerBounded { lower } => lower.0 + det::exp(zv),
-            Self::Bounded { lower, upper } => lower.0 + (upper.0 - lower.0) * sigmoid_f64(zv),
+            Self::LowerBounded { lower } => lower.raw() + det::exp(zv),
+            Self::Bounded { lower, upper } => {
+                lower.raw() + (upper.raw() - lower.raw()) * sigmoid_f64(zv)
+            }
         };
         if !x.is_finite() {
             return Err(Refusal::new(
@@ -64,13 +67,13 @@ impl Bijector {
                 format!("bijector forward overflow at z={zv}"),
             ));
         }
-        Ok(Real(if x == 0.0 { 0.0 } else { x }))
+        Ok(Real(Qty::new(if x == 0.0 { 0.0 } else { x })))
     }
 
     /// Map constrained $x$ back to unconstrained $z \in \mathbb{R}$, refusing boundary/outside values.
     pub fn inverse(&self, x: Real) -> Result<Real, Refusal> {
         self.validate()?;
-        let xv = x.validate()?.0;
+        let xv = x.validate()?.raw();
         let z = match *self {
             Self::Identity => xv,
             Self::Positive => {
@@ -92,26 +95,30 @@ impl Bijector {
                 det::ln(xv) - det::ln(1.0 - xv)
             }
             Self::LowerBounded { lower } => {
-                let d = xv - lower.0;
+                let d = xv - lower.raw();
                 if d <= 0.0 {
                     return Err(Refusal::new(
                         RefusalCode::OutsidePhysicalDomain109,
-                        format!("LowerBounded inverse requires x > {}, got {xv}", lower.0),
+                        format!(
+                            "LowerBounded inverse requires x > {}, got {xv}",
+                            lower.raw()
+                        ),
                     ));
                 }
                 det::ln(d)
             }
             Self::Bounded { lower, upper } => {
-                if !(xv > lower.0 && xv < upper.0) {
+                if !(xv > lower.raw() && xv < upper.raw()) {
                     return Err(Refusal::new(
                         RefusalCode::OutsidePhysicalDomain109,
                         format!(
                             "Bounded inverse requires x in ({}, {}), got {xv}",
-                            lower.0, upper.0
+                            lower.raw(),
+                            upper.raw()
                         ),
                     ));
                 }
-                det::ln(xv - lower.0) - det::ln(upper.0 - xv)
+                det::ln(xv - lower.raw()) - det::ln(upper.raw() - xv)
             }
         };
         if !z.is_finite() {
@@ -120,19 +127,19 @@ impl Bijector {
                 format!("bijector inverse non-finite at x={xv}"),
             ));
         }
-        Ok(Real(if z == 0.0 { 0.0 } else { z }))
+        Ok(Real(Qty::new(if z == 0.0 { 0.0 } else { z })))
     }
 
     /// Exact log absolute determinant of the Jacobian $\log |\mathrm{d}x / \mathrm{d}z|$ at $z$.
     pub fn log_det_jacobian(&self, z: Real) -> Result<Real, Refusal> {
         self.validate()?;
-        let zv = z.validate()?.0;
+        let zv = z.validate()?.raw();
         let ladj = match *self {
             Self::Identity => 0.0,
             Self::Positive | Self::LowerBounded { .. } => zv,
             Self::UnitInterval => -softplus_f64(-zv) - softplus_f64(zv),
             Self::Bounded { lower, upper } => {
-                det::ln(upper.0 - lower.0) - softplus_f64(-zv) - softplus_f64(zv)
+                det::ln(upper.raw() - lower.raw()) - softplus_f64(-zv) - softplus_f64(zv)
             }
         };
         if !ladj.is_finite() {
@@ -141,7 +148,7 @@ impl Bijector {
                 format!("bijector log_det_jacobian non-finite at z={zv}"),
             ));
         }
-        Ok(Real(if ladj == 0.0 { 0.0 } else { ladj }))
+        Ok(Real(Qty::new(if ladj == 0.0 { 0.0 } else { ladj })))
     }
 
     /// Tape-differentiated forward transform returning `(constrained_x, log_abs_det_jacobian)`.
@@ -149,7 +156,7 @@ impl Bijector {
         self.validate()?;
         match *self {
             Self::Identity => {
-                let zero = tape.constant(Real(0.0))?;
+                let zero = tape.constant(Real(Qty::new(0.0)))?;
                 Ok((z, zero))
             }
             Self::Positive => {
@@ -170,14 +177,14 @@ impl Bijector {
                 Ok((x, z))
             }
             Self::Bounded { lower, upper } => {
-                let span = Real(upper.0 - lower.0).validate()?;
+                let span = Real(Qty::new(upper.raw() - lower.raw())).validate()?;
                 let sig = tape.sigmoid(z)?;
                 let span_v = tape.constant(span)?;
                 let scaled = tape.mul(span_v, sig)?;
                 let lo_v = tape.constant(lower)?;
                 let x = tape.add(lo_v, scaled)?;
 
-                let ln_span = tape.constant(Real(det::ln(span.0)).validate()?)?;
+                let ln_span = tape.constant(Real(Qty::new(det::ln(span.raw()))).validate()?)?;
                 let ls1 = tape.log_sigmoid(z)?;
                 let ls2 = tape.log_one_minus_sigmoid(z)?;
                 let unit_ladj = tape.add(ls1, ls2)?;

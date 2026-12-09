@@ -4,27 +4,48 @@
 
 use fmine_core::det;
 use fmine_evidence::{Refusal, RefusalCode};
+use fmine_units::Qty;
+
+use crate::Scalar;
 
 /// Dimensionless unconstrained real scalar at the public inference boundary (`L-6`).
-#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
-pub struct Real(pub f64);
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Real(pub Qty<Scalar>);
+
+impl PartialOrd for Real {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        self.0.value().partial_cmp(&other.0.value())
+    }
+}
 
 impl Real {
-    /// Validate that this dimensionless scalar is finite and normalize `-0.0` to `+0.0`.
-    pub fn validate(self) -> Result<Self, Refusal> {
-        if !self.0.is_finite() {
-            return Err(Refusal::new(
-                RefusalCode::OutsidePhysicalDomain109,
-                format!("non-finite scalar input: {}", self.0),
-            ));
-        }
-        Ok(Self(if self.0 == 0.0 { 0.0 } else { self.0 }))
+    /// Construct a `Real` from a typed dimensionless [`Qty<Scalar>`].
+    #[must_use]
+    pub const fn new(value: Qty<Scalar>) -> Self {
+        Self(value)
     }
 
-    /// Underlying `f64` value.
+    /// Validate that this dimensionless scalar is finite and normalize `-0.0` to `+0.0`.
+    pub fn validate(self) -> Result<Self, Refusal> {
+        let v = self.0.value();
+        if !v.is_finite() {
+            return Err(Refusal::new(
+                RefusalCode::OutsidePhysicalDomain109,
+                format!("non-finite scalar input: {v}"),
+            ));
+        }
+        Ok(Self(Qty::new(if v == 0.0 { 0.0 } else { v })))
+    }
+
+    /// Underlying typed [`Qty<Scalar>`] value.
     #[must_use]
-    pub const fn get(self) -> f64 {
+    pub const fn get(self) -> Qty<Scalar> {
         self.0
+    }
+
+    #[inline]
+    pub(crate) const fn raw(self) -> f64 {
+        self.0.value()
     }
 }
 
@@ -32,7 +53,7 @@ impl TryFrom<f64> for Real {
     type Error = Refusal;
 
     fn try_from(value: f64) -> Result<Self, Self::Error> {
-        Self(value).validate()
+        Self(Qty::new(value)).validate()
     }
 }
 
@@ -68,18 +89,18 @@ impl Tape {
 
     /// Current primal value of a variable node (`None` if `v` does not belong to this tape).
     #[must_use]
-    pub fn try_value(&self, v: Var) -> Option<f64> {
-        self.nodes.get(v.index).map(|n| n.value)
+    pub fn try_value(&self, v: Var) -> Option<Qty<Scalar>> {
+        self.nodes.get(v.index).map(|n| Qty::new(n.value))
     }
 
     /// Current primal value of a variable node (panics only if `v` is from another tape).
     #[must_use]
-    pub fn value(&self, v: Var) -> f64 {
-        self.nodes[v.index].value
+    pub fn value(&self, v: Var) -> Qty<Scalar> {
+        Qty::new(self.nodes[v.index].value)
     }
 
     fn get_val(&self, v: Var) -> Result<f64, Refusal> {
-        self.try_value(v).ok_or_else(|| {
+        self.nodes.get(v.index).map(|n| n.value).ok_or_else(|| {
             Refusal::new(
                 RefusalCode::OutsidePhysicalDomain109,
                 format!("AD variable index {} out of bounds for tape", v.index),
@@ -89,7 +110,7 @@ impl Tape {
 
     /// Record an independent input variable.
     pub fn input(&mut self, value: Real) -> Result<Var, Refusal> {
-        let v = check_finite("ad_input", value.0)?;
+        let v = check_finite("ad_input", value.raw())?;
         Ok(self.push(Node {
             value: v,
             parents: [0, 0],
@@ -99,7 +120,7 @@ impl Tape {
     }
 
     /// Record a slice of independent input variables.
-    pub fn inputs(&mut self, values: &[f64]) -> Result<Vec<Var>, Refusal> {
+    pub fn inputs(&mut self, values: &[Qty<Scalar>]) -> Result<Vec<Var>, Refusal> {
         let mut out = Vec::with_capacity(values.len());
         for &raw in values {
             let r = Real(raw).validate()?;
@@ -307,7 +328,11 @@ impl Tape {
     }
 
     /// Reverse-mode backpropagation from scalar `output` to the requested `wrt` input variables.
-    pub fn value_and_grad(&self, output: Var, wrt: &[Var]) -> Result<(f64, Vec<f64>), Refusal> {
+    pub fn value_and_grad(
+        &self,
+        output: Var,
+        wrt: &[Var],
+    ) -> Result<(Qty<Scalar>, Vec<Qty<Scalar>>), Refusal> {
         let n = self.nodes.len();
         if output.index >= n {
             return Err(Refusal::new(
@@ -348,9 +373,9 @@ impl Tape {
                 ));
             }
             let g = check_finite("ad_grad", adjoints[v.index])?;
-            grads.push(g);
+            grads.push(Qty::new(g));
         }
-        Ok((val, grads))
+        Ok((Qty::new(val), grads))
     }
 
     fn push(&mut self, node: Node) -> Var {
@@ -430,7 +455,10 @@ pub trait LogDensity {
     fn param_names(&self) -> Vec<String>;
 
     /// Evaluate `(log_density(z), grad_z log_density(z))`.
-    fn log_density_and_grad(&self, z: &[f64]) -> Result<(f64, Vec<f64>), Refusal>;
+    fn log_density_and_grad(
+        &self,
+        z: &[Qty<Scalar>],
+    ) -> Result<(Qty<Scalar>, Vec<Qty<Scalar>>), Refusal>;
 }
 
 /// Convenience adapter that wraps any reverse-mode [`Tape`] log-density closure as a [`LogDensity`].
@@ -478,7 +506,10 @@ where
         self.names.clone()
     }
 
-    fn log_density_and_grad(&self, z: &[f64]) -> Result<(f64, Vec<f64>), Refusal> {
+    fn log_density_and_grad(
+        &self,
+        z: &[Qty<Scalar>],
+    ) -> Result<(Qty<Scalar>, Vec<Qty<Scalar>>), Refusal> {
         if z.len() != self.dim {
             return Err(Refusal::new(
                 RefusalCode::OutsidePhysicalDomain109,

@@ -11,14 +11,23 @@ use fmine_explore::model::{CoverageConfidence, Ingredient};
 use fmine_infer::{
     DetectionHypothesis, DiagnosticThresholds, EconomicMarkFilter, GradeTonnageMarkModel,
     IngredientProxy, LaplaceBackend, LaplaceConfig, MineralSystemsPrior, NegativeDrillSpec,
-    NodeObservation, NutsConfig, Polygon2D, PolygonQueryConfig, Real, RegularMesh2D, SearchMode,
-    SpdeParams, SplicedLognormalGpd, ThinnedCoxModel, TierOneDefinition, apply_k_matrix_free,
-    apply_negative_drill_update, apply_q_matrix_free, assemble_k_csr, assemble_q_plus_diag_csr,
-    detection_probability_from_hazard, diag_q_exact, fit_cox_laplace, fit_cox_nuts,
-    half_quadratic_form_q, query_polygon, sample_spde_prior_direct, sample_spde_prior_pcg,
-    solve_hessian_pcg, solve_k_pcg,
+    NodeObservation, NutsConfig, Polygon2D, PolygonQueryConfig, Qty, Real, RegularMesh2D, Scalar,
+    SearchMode, SpdeParams, SplicedLognormalGpd, ThinnedCoxModel, TierOneDefinition,
+    apply_k_matrix_free, apply_negative_drill_update, apply_q_matrix_free, assemble_k_csr,
+    assemble_q_plus_diag_csr, detection_probability_from_hazard, diag_q_exact, fit_cox_laplace,
+    fit_cox_nuts, half_quadratic_form_q, query_polygon, sample_spde_prior_direct,
+    sample_spde_prior_pcg, solve_hessian_pcg, solve_k_pcg,
 };
 use fmine_numerics::sparse::direct::{DirectOrdering, Inertia, LdltOptions, SymbolicLdlt};
+
+#[inline]
+const fn r(v: f64) -> Real {
+    Real::new(Qty::new(v))
+}
+
+fn qs_vec(xs: &[f64]) -> Vec<Qty<Scalar>> {
+    xs.iter().copied().map(Qty::new).collect()
+}
 
 fn rng_key(seed_root: u64, partition: u32) -> RngKey {
     RngKey {
@@ -57,33 +66,26 @@ fn matern_nu1_corr(kappa_d: f64) -> f64 {
 
 #[test]
 fn test_spde_matern_interior_covariance_and_operator_identities() {
-    let mesh = RegularMesh2D::new(
-        CrsId::NGM_UTM11N,
-        Real(0.0),
-        Real(0.0),
-        33,
-        33,
-        Real(1.0),
-        Real(1.0),
-    )
-    .expect("valid planar mesh");
-    let params = SpdeParams::new(Real(6.0), Real(1.5)).expect("valid SPDE params");
+    let mesh = RegularMesh2D::new(CrsId::NGM_UTM11N, r(0.0), r(0.0), 33, 33, r(1.0), r(1.0))
+        .expect("valid planar mesh");
+    let params = SpdeParams::new(r(6.0), r(1.5)).expect("valid SPDE params");
     let n = mesh.n_nodes();
 
     // 1. Exact mass conservation: sum(C_ii) == total_area.
     let areas = mesh.lump_mass_diag();
-    let area_sum: f64 = areas.iter().sum();
-    assert!((area_sum - mesh.total_area()).abs() < 1.0e-12);
+    let area_sum: f64 = areas.iter().map(|a| a.value()).sum();
+    assert!((area_sum - mesh.total_area().value()).abs() < 1.0e-12);
 
     // 2. Neumann nullspace of stiffness G: K * 1 == kappa^2 * C * 1.
     let k_csr = assemble_k_csr(&mesh, &params).expect("assemble K");
     let ones = vec![1.0; n];
     let mut k_ones = vec![0.0; n];
     k_csr.spmv(&ones, &mut k_ones).expect("K * 1");
-    let kappa_sq = params.kappa() * params.kappa();
+    let kappa = params.kappa().value();
+    let kappa_sq = kappa * kappa;
     for i in 0..n {
         assert!(
-            (k_ones[i] - kappa_sq * areas[i]).abs() < 1.0e-12,
+            (k_ones[i] - kappa_sq * areas[i].value()).abs() < 1.0e-12,
             "Neumann row-sum mismatch at {i}"
         );
     }
@@ -95,30 +97,34 @@ fn test_spde_matern_interior_covariance_and_operator_identities() {
     let x: Vec<f64> = (0..n)
         .map(|_| ((rng.next_u64() >> 11) as f64) / ((1u64 << 53) as f64) - 0.5)
         .collect();
+    let x_q = qs_vec(&x);
     let mut qx_csr = vec![0.0; n];
     q_csr.spmv(&x, &mut qx_csr).expect("Q * x");
-    let mut tmp = vec![0.0; n];
-    let mut qx_mf = vec![0.0; n];
-    apply_q_matrix_free(&mesh, &params, &x, &mut tmp, &mut qx_mf).expect("apply Q matrix-free");
+    let mut tmp = vec![Qty::new(0.0); n];
+    let mut qx_mf = vec![Qty::new(0.0); n];
+    apply_q_matrix_free(&mesh, &params, &x_q, &mut tmp, &mut qx_mf).expect("apply Q matrix-free");
     for i in 0..n {
         assert!(
-            (qx_csr[i] - qx_mf[i]).abs() < 1.0e-12,
+            (qx_csr[i] - qx_mf[i].value()).abs() < 1.0e-12,
             "Q spmv vs matrix-free mismatch at {i}: {} vs {}",
             qx_csr[i],
-            qx_mf[i]
+            qx_mf[i].value()
         );
     }
 
     let q_diag = diag_q_exact(&mesh, &params);
-    for (i, &di) in q_diag.iter().enumerate() {
+    for (i, di) in q_diag.iter().enumerate() {
         let csr_di = q_csr.get(i, i).expect("Q diagonal present");
         assert!(
-            (di - csr_di).abs() < 1.0e-12,
-            "diag_q_exact mismatch at {i}: {di} vs {csr_di}"
+            (di.value() - csr_di).abs() < 1.0e-12,
+            "diag_q_exact mismatch at {i}: {} vs {csr_di}",
+            di.value()
         );
     }
 
-    let hq_mf = half_quadratic_form_q(&mesh, &params, &x, &mut tmp).expect("quadratic form");
+    let hq_mf = half_quadratic_form_q(&mesh, &params, &x_q, &mut tmp)
+        .expect("quadratic form")
+        .value();
     let hq_csr = 0.5 * x.iter().zip(qx_csr.iter()).map(|(a, b)| a * b).sum::<f64>();
     assert!((hq_mf - hq_csr).abs() < 1.0e-11);
 
@@ -141,8 +147,8 @@ fn test_spde_matern_interior_covariance_and_operator_identities() {
     let mut e_c = vec![0.0; n];
     e_c[center] = 1.0;
     let cov_col = fac.solve(&e_c).expect("solve Q c = e_center");
-    let sigma_sq = params.marginal_sd * params.marginal_sd;
-    let kappa = params.kappa();
+    let sd = params.marginal_sd.value();
+    let sigma_sq = sd * sd;
     let coarse_err_0 = (cov_col[center] - sigma_sq).abs() / sigma_sq;
     assert!(
         coarse_err_0 < 0.09,
@@ -152,7 +158,7 @@ fn test_spde_matern_interior_covariance_and_operator_identities() {
     // Exact 2D infinite-lattice Fourier integral for the discrete 5-point SPDE at h=1.0:
     // C_lat(dx) = (1 / tau^2) * (1 / M^2) * sum_{kx,ky} cos(2*pi*kx*dx/M) / (kappa^2 + 4 - 2cos - 2cos)^2.
     let m_fft = 128usize;
-    let inv_tau_sq = 1.0 / params.tau_sq();
+    let inv_tau_sq = 1.0 / params.tau_sq().value();
     let k2 = kappa * kappa;
     for dx in 0..=4usize {
         let mut lat_sum = 0.0_f64;
@@ -176,16 +182,8 @@ fn test_spde_matern_interior_covariance_and_operator_identities() {
 
     // Refine h -> 0.5 on the same [0, 32] x [0, 32] domain (65x65 mesh): discretization bias
     // must drop by ~4x (O(h^2)) and match continuous Matern(nu=1) within <3% across d in [0, 6].
-    let fine_mesh = RegularMesh2D::new(
-        CrsId::NGM_UTM11N,
-        Real(0.0),
-        Real(0.0),
-        65,
-        65,
-        Real(0.5),
-        Real(0.5),
-    )
-    .expect("65x65 fine mesh");
+    let fine_mesh = RegularMesh2D::new(CrsId::NGM_UTM11N, r(0.0), r(0.0), 65, 65, r(0.5), r(0.5))
+        .expect("65x65 fine mesh");
     let q_fine = assemble_q_plus_diag_csr(&fine_mesh, &params, None).expect("assemble fine Q");
     let sym_f = SymbolicLdlt::analyze(&q_fine, DirectOrdering::Amd).expect("analyze fine Q");
     let fac_f = sym_f
@@ -215,39 +213,31 @@ fn test_spde_matern_interior_covariance_and_operator_identities() {
     // 5. Prior sampler direct vs PCG parity + empirical variance recovery on 9x9 grid.
     let small = RegularMesh2D::new(
         CrsId::MineGrid { grid_code: 7 },
-        Real(0.0),
-        Real(0.0),
+        r(0.0),
+        r(0.0),
         9,
         9,
-        Real(1.0),
-        Real(1.0),
+        r(1.0),
+        r(1.0),
     )
     .expect("small mesh");
-    let small_params = SpdeParams::new(Real(3.0), Real(1.2)).expect("params");
+    let small_params = SpdeParams::new(r(3.0), r(1.2)).expect("params");
     let w_dir = sample_spde_prior_direct(&small, &small_params, 12345, 0).expect("prior direct");
-    let w_pcg = sample_spde_prior_pcg(&small, &small_params, 12345, 0, Real(1e-11), 1000)
-        .expect("prior pcg");
+    let w_pcg =
+        sample_spde_prior_pcg(&small, &small_params, 12345, 0, r(1e-11), 1000).expect("prior pcg");
     for i in 0..small.n_nodes() {
-        assert!((w_dir[i] - w_pcg[i]).abs() < 1.0e-8);
+        assert!((w_dir[i].value() - w_pcg[i].value()).abs() < 1.0e-8);
     }
 }
 
 #[test]
 fn test_po_lode_4_laplace_direct_vs_pcg_vs_nuts_and_perturb_map_cov() {
     // 1. Differential parity: DirectLdlt (with Sylvester inertia) vs MatrixFreePcg on an 8x8 grid.
-    let mesh = RegularMesh2D::new(
-        CrsId::NGM_UTM11N,
-        Real(0.0),
-        Real(0.0),
-        8,
-        8,
-        Real(1.0),
-        Real(1.0),
-    )
-    .expect("8x8 mesh");
+    let mesh = RegularMesh2D::new(CrsId::NGM_UTM11N, r(0.0), r(0.0), 8, 8, r(1.0), r(1.0))
+        .expect("8x8 mesh");
     let n = mesh.n_nodes();
-    let spde = SpdeParams::new(Real(3.5), Real(0.8)).expect("spde");
-    let prior = MineralSystemsPrior::constant(Real(-1.2)).expect("prior");
+    let spde = SpdeParams::new(r(3.5), r(0.8)).expect("spde");
+    let prior = MineralSystemsPrior::constant(r(-1.2)).expect("prior");
     let mut obs = Vec::with_capacity(n);
     for iy in 0..mesh.ny {
         for ix in 0..mesh.nx {
@@ -260,9 +250,9 @@ fn test_po_lode_4_laplace_direct_vs_pcg_vs_nuts_and_perturb_map_cov() {
                 0
             };
             obs.push(NodeObservation {
-                cumulative_hazard: hazard,
+                cumulative_hazard: Qty::new(hazard),
                 coverage: CoverageConfidence::High,
-                manski_era_pi_max: 0.0,
+                manski_era_pi_max: Qty::new(0.0),
                 observed_deposits: count,
             });
         }
@@ -276,13 +266,13 @@ fn test_po_lode_4_laplace_direct_vs_pcg_vs_nuts_and_perturb_map_cov() {
 
     let cfg_direct = LaplaceConfig {
         backend: LaplaceBackend::DirectLdlt,
-        grad_inf_tol: 1.0e-10,
+        grad_inf_tol: Qty::new(1.0e-10),
         ..LaplaceConfig::default()
     };
     let cfg_pcg = LaplaceConfig {
         backend: LaplaceBackend::MatrixFreePcg,
-        grad_inf_tol: 1.0e-10,
-        pcg_rel_tol: 1.0e-11,
+        grad_inf_tol: Qty::new(1.0e-10),
+        pcg_rel_tol: Qty::new(1.0e-11),
         ..LaplaceConfig::default()
     };
 
@@ -292,29 +282,30 @@ fn test_po_lode_4_laplace_direct_vs_pcg_vs_nuts_and_perturb_map_cov() {
     // PO-LODE-4 certification assertions.
     fit_direct
         .certificate
-        .require_certified(Real(1.0e-10))
+        .require_certified(r(1.0e-10))
         .expect("direct certified");
     fit_pcg
         .certificate
-        .require_certified(Real(1.0e-10))
+        .require_certified(r(1.0e-10))
         .expect("pcg certified");
     assert_eq!(fit_direct.certificate.ldlt_inertia, Some((n, 0)));
     assert!(fit_direct.certificate.all_pivots_positive);
-    assert!(fit_direct.certificate.grad_inf_norm < 1.0e-10);
-    assert!(fit_pcg.certificate.grad_inf_norm < 1.0e-10);
+    assert!(fit_direct.certificate.grad_inf_norm.value() < 1.0e-10);
+    assert!(fit_pcg.certificate.grad_inf_norm.value() < 1.0e-10);
 
     // Direct vs MatrixFreePcg agreement.
     for i in 0..n {
         assert!(
-            (fit_direct.mode_w[i] - fit_pcg.mode_w[i]).abs() < 1.0e-8,
+            (fit_direct.mode_w[i].value() - fit_pcg.mode_w[i].value()).abs() < 1.0e-8,
             "mode mismatch at {i}: {} vs {}",
-            fit_direct.mode_w[i],
-            fit_pcg.mode_w[i]
+            fit_direct.mode_w[i].value(),
+            fit_pcg.mode_w[i].value()
         );
     }
     assert!(
-        (fit_direct.certificate.log_posterior_at_mode - fit_pcg.certificate.log_posterior_at_mode)
-            .abs()
+        (fit_direct.certificate.log_posterior_at_mode.value()
+            - fit_pcg.certificate.log_posterior_at_mode.value())
+        .abs()
             < 1.0e-10
     );
 
@@ -340,21 +331,21 @@ fn test_po_lode_4_laplace_direct_vs_pcg_vs_nuts_and_perturb_map_cov() {
     let n_draws = 1500usize;
     let mut mean_c = 0.0_f64;
     let mut m2_c = 0.0_f64;
-    for r in 0..n_draws {
+    for r_idx in 0..n_draws {
         let draw = fit_direct
-            .sample_latent_posterior(999, r as u64)
+            .sample_latent_posterior(999, r_idx as u64)
             .expect("posterior draw");
-        let val = draw[center];
+        let val = draw[center].value();
         let delta = val - mean_c;
-        mean_c += delta / ((r + 1) as f64);
+        mean_c += delta / ((r_idx + 1) as f64);
         m2_c += delta * (val - mean_c);
     }
     let emp_var = m2_c / ((n_draws - 1) as f64);
     let se_mean = (exact_var / (n_draws as f64)).sqrt();
     assert!(
-        (mean_c - fit_direct.mode_w[center]).abs() < 4.0 * se_mean,
+        (mean_c - fit_direct.mode_w[center].value()).abs() < 4.0 * se_mean,
         "Perturb-and-Map mean {mean_c} drifted from mode {} (se={se_mean})",
-        fit_direct.mode_w[center]
+        fit_direct.mode_w[center].value()
     );
     let rel_var_err = (emp_var - exact_var).abs() / exact_var;
     assert!(
@@ -363,46 +354,47 @@ fn test_po_lode_4_laplace_direct_vs_pcg_vs_nuts_and_perturb_map_cov() {
     );
 
     // 3. Independent NUTS district-scale MCMC fallback agreement on a 3x3 mesh (9 parameters).
-    let tiny_mesh = RegularMesh2D::new(
-        CrsId::NGM_UTM11N,
-        Real(0.0),
-        Real(0.0),
-        3,
-        3,
-        Real(1.0),
-        Real(1.0),
-    )
-    .expect("3x3 mesh");
+    let tiny_mesh = RegularMesh2D::new(CrsId::NGM_UTM11N, r(0.0), r(0.0), 3, 3, r(1.0), r(1.0))
+        .expect("3x3 mesh");
     let tiny_n = tiny_mesh.n_nodes();
     let tiny_obs: Vec<NodeObservation> = (0..tiny_n)
         .map(|i| NodeObservation {
-            cumulative_hazard: 0.8,
+            cumulative_hazard: Qty::new(0.8),
             coverage: CoverageConfidence::High,
-            manski_era_pi_max: 0.0,
+            manski_era_pi_max: Qty::new(0.0),
             observed_deposits: u64::from(i == 4),
         })
         .collect();
     let tiny_model = ThinnedCoxModel {
         mesh: tiny_mesh,
-        spde: SpdeParams::new(Real(2.0), Real(0.5)).expect("spde"),
-        prior: MineralSystemsPrior::constant(Real(-0.8)).expect("prior"),
+        spde: SpdeParams::new(r(2.0), r(0.5)).expect("spde"),
+        prior: MineralSystemsPrior::constant(r(-0.8)).expect("prior"),
         observations: tiny_obs,
     };
     let lap = fit_cox_laplace(&tiny_model, &LaplaceConfig::default()).expect("tiny laplace");
     let init = vec![
         lap.mode_w.clone(),
-        lap.mode_w.iter().map(|v| v + 0.05).collect(),
-        lap.mode_w.iter().map(|v| v - 0.05).collect(),
-        lap.mode_w.iter().map(|v| v + 0.02).collect(),
+        lap.mode_w
+            .iter()
+            .map(|v| Qty::new(v.value() + 0.05))
+            .collect(),
+        lap.mode_w
+            .iter()
+            .map(|v| Qty::new(v.value() - 0.05))
+            .collect(),
+        lap.mode_w
+            .iter()
+            .map(|v| Qty::new(v.value() + 0.02))
+            .collect(),
     ];
     let nuts_cfg = NutsConfig {
         seed_root: 0x2026_0233,
         num_warmup: 300,
         num_draws: 400,
         thresholds: DiagnosticThresholds {
-            max_rhat: 1.02,
-            min_bulk_ess: 200.0,
-            min_tail_ess: 200.0,
+            max_rhat: Qty::new(1.02),
+            min_bulk_ess: Qty::new(200.0),
+            min_tail_ess: Qty::new(200.0),
             ..DiagnosticThresholds::default()
         },
         ..NutsConfig::default()
@@ -412,11 +404,11 @@ fn test_po_lode_4_laplace_direct_vs_pcg_vs_nuts_and_perturb_map_cov() {
         .require_certified()
         .expect("NUTS Rhat/ESS certificate passes");
     // Center node posterior mean from exact NUTS agrees closely with Laplace mode.
-    let nuts_center_mean = nuts.certificate.parameters[4].mean;
+    let nuts_center_mean = nuts.certificate.parameters[4].mean.value();
     assert!(
-        (nuts_center_mean - lap.mode_w[4]).abs() < 0.15,
+        (nuts_center_mean - lap.mode_w[4].value()).abs() < 0.15,
         "NUTS center mean {nuts_center_mean:.4} vs Laplace mode {:.4}",
-        lap.mode_w[4]
+        lap.mode_w[4].value()
     );
 }
 
@@ -427,18 +419,10 @@ fn test_po_lode_1_effort_monotonicity_gb01_cover_thinning_and_gate_p4() {
     //    (0.1 shallow half with H=1.0, 0.1 deep-cover half with soil A1 q=0 and mag+aircore H=0.25).
     //    Use a 21x21 grid with hx=hy=1.0 km (total area = 400 km^2), constant log-intensity ln(0.0005),
     //    very tight SPDE sigma=1e-4 so w* ≈ 0 (isolating pure GB-01 thinning integral).
-    let mesh = RegularMesh2D::new(
-        CrsId::NGM_UTM11N,
-        Real(0.0),
-        Real(0.0),
-        21,
-        21,
-        Real(1.0),
-        Real(1.0),
-    )
-    .expect("400 km^2 mesh");
-    let prior = MineralSystemsPrior::constant(Real(det::ln(0.0005))).expect("prior 0.5/1000 km2");
-    let spde = SpdeParams::new(Real(5.0), Real(1.0e-4)).expect("tight prior");
+    let mesh = RegularMesh2D::new(CrsId::NGM_UTM11N, r(0.0), r(0.0), 21, 21, r(1.0), r(1.0))
+        .expect("400 km^2 mesh");
+    let prior = MineralSystemsPrior::constant(r(det::ln(0.0005))).expect("prior 0.5/1000 km2");
+    let spde = SpdeParams::new(r(5.0), r(1.0e-4)).expect("tight prior");
     let mut obs = Vec::with_capacity(mesh.n_nodes());
     for _iy in 0..mesh.ny {
         for ix in 0..mesh.nx {
@@ -450,14 +434,18 @@ fn test_po_lode_1_effort_monotonicity_gb01_cover_thinning_and_gate_p4() {
             } else {
                 // Exact hazard whose pi = 0.5 * (pi(1.0) + pi(0.25)) so boundary column splits evenly.
                 let pi_mid = 0.5
-                    * (detection_probability_from_hazard(Real(1.0)).expect("pi1")
-                        + detection_probability_from_hazard(Real(0.25)).expect("pi2"));
+                    * (detection_probability_from_hazard(r(1.0))
+                        .expect("pi1")
+                        .value()
+                        + detection_probability_from_hazard(r(0.25))
+                            .expect("pi2")
+                            .value());
                 -det::ln(1.0 - pi_mid)
             };
             obs.push(NodeObservation {
-                cumulative_hazard: h,
+                cumulative_hazard: Qty::new(h),
                 coverage: CoverageConfidence::High,
-                manski_era_pi_max: 0.0,
+                manski_era_pi_max: Qty::new(0.0),
                 observed_deposits: 0,
             });
         }
@@ -469,38 +457,27 @@ fn test_po_lode_1_effort_monotonicity_gb01_cover_thinning_and_gate_p4() {
         observations: obs,
     };
     let fit = fit_cox_laplace(&model, &LaplaceConfig::default()).expect("GB-01 fit");
-    let full_rect = Polygon2D::rect(
-        CrsId::NGM_UTM11N,
-        Real(0.0),
-        Real(0.0),
-        Real(20.0),
-        Real(20.0),
-    )
-    .expect("full rect");
+    let full_rect =
+        Polygon2D::rect(CrsId::NGM_UTM11N, r(0.0), r(0.0), r(20.0), r(20.0)).expect("full rect");
     let rep = query_polygon(&fit, &full_rect, &PolygonQueryConfig::default()).expect("GB-01 query");
     // Expected GB-01 values: Lambda_undisc = 0.1*e^-1 + 0.1*e^-0.25 = 0.03679 + 0.07788 = 0.11467
     // P(>=1) = 1 - e^-0.11467 = 0.10834 ("0.108" in GB-01!).
     assert!(
-        (rep.expected_n_undisc_at_mode - 0.11467).abs() < 1.0e-3,
+        (rep.expected_n_undisc_at_mode.value() - 0.11467).abs() < 1.0e-3,
         "GB-01 Lambda_undisc = {:.5}, expected 0.11467",
-        rep.expected_n_undisc_at_mode
+        rep.expected_n_undisc_at_mode.value()
     );
     assert!(
-        (rep.prob_at_least_one_undisc - 0.10834).abs() < 1.0e-3,
+        (rep.prob_at_least_one_undisc.value() - 0.10834).abs() < 1.0e-3,
         "GB-01 P(>=1) = {:.5}, expected 0.10834",
-        rep.prob_at_least_one_undisc
+        rep.prob_at_least_one_undisc.value()
     );
-    let deep_rect = Polygon2D::rect(
-        CrsId::NGM_UTM11N,
-        Real(10.0),
-        Real(0.0),
-        Real(20.0),
-        Real(20.0),
-    )
-    .expect("deep rect");
+    let deep_rect =
+        Polygon2D::rect(CrsId::NGM_UTM11N, r(10.0), r(0.0), r(20.0), r(20.0)).expect("deep rect");
     let rep_deep =
         query_polygon(&fit, &deep_rect, &PolygonQueryConfig::default()).expect("deep query");
-    let deep_share = rep_deep.expected_n_undisc_at_mode / rep.expected_n_undisc_at_mode;
+    let deep_share =
+        rep_deep.expected_n_undisc_at_mode.value() / rep.expected_n_undisc_at_mode.value();
     assert!(
         (deep_share - 0.679).abs() < 0.02,
         "GB-01 deep-cover share = {deep_share:.3}, expected ~0.68"
@@ -509,41 +486,27 @@ fn test_po_lode_1_effort_monotonicity_gb01_cover_thinning_and_gate_p4() {
     // 2. PO-LODE-1 metamorphic property test: adding effort with zero new discoveries never
     //    increases undiscovered intensity at added-effort cells and strictly reduces total
     //    expected undiscovered deposits across 20 seeded perturbations.
-    let small_mesh = RegularMesh2D::new(
-        CrsId::NGM_UTM11N,
-        Real(0.0),
-        Real(0.0),
-        7,
-        7,
-        Real(1.0),
-        Real(1.0),
-    )
-    .expect("7x7");
+    let small_mesh =
+        RegularMesh2D::new(CrsId::NGM_UTM11N, r(0.0), r(0.0), 7, 7, r(1.0), r(1.0)).expect("7x7");
     let small_n = small_mesh.n_nodes();
     let base_obs: Vec<NodeObservation> = (0..small_n)
         .map(|i| NodeObservation {
-            cumulative_hazard: 0.4,
+            cumulative_hazard: Qty::new(0.4),
             coverage: CoverageConfidence::High,
-            manski_era_pi_max: 0.0,
+            manski_era_pi_max: Qty::new(0.0),
             observed_deposits: u64::from(i == 10 || i == 36),
         })
         .collect();
     let base_model = ThinnedCoxModel {
         mesh: small_mesh.clone(),
-        spde: SpdeParams::new(Real(2.5), Real(0.7)).expect("spde"),
-        prior: MineralSystemsPrior::constant(Real(-1.0)).expect("prior"),
+        spde: SpdeParams::new(r(2.5), r(0.7)).expect("spde"),
+        prior: MineralSystemsPrior::constant(r(-1.0)).expect("prior"),
         observations: base_obs.clone(),
     };
     let base_fit = fit_cox_laplace(&base_model, &LaplaceConfig::default()).expect("base fit");
     let base_undisc = base_fit.mode_undiscovered_intensity();
-    let base_full = Polygon2D::rect(
-        CrsId::NGM_UTM11N,
-        Real(0.0),
-        Real(0.0),
-        Real(6.0),
-        Real(6.0),
-    )
-    .expect("6x6 rect");
+    let base_full =
+        Polygon2D::rect(CrsId::NGM_UTM11N, r(0.0), r(0.0), r(6.0), r(6.0)).expect("6x6 rect");
     let base_rep =
         query_polygon(&base_fit, &base_full, &PolygonQueryConfig::default()).expect("base rep");
 
@@ -554,7 +517,7 @@ fn test_po_lode_1_effort_monotonicity_gb01_cover_thinning_and_gate_p4() {
         for (i, cell) in perturbed.iter_mut().enumerate() {
             if rng.next_u64().is_multiple_of(3) {
                 let add_h = 0.2 + ((rng.next_u64() % 100) as f64) * 0.02;
-                cell.cumulative_hazard += add_h;
+                cell.cumulative_hazard = Qty::new(cell.cumulative_hazard.value() + add_h);
                 bumped_cells.push(i);
             }
         }
@@ -567,19 +530,19 @@ fn test_po_lode_1_effort_monotonicity_gb01_cover_thinning_and_gate_p4() {
         let pert_undisc = pert_fit.mode_undiscovered_intensity();
         for &c in &bumped_cells {
             assert!(
-                pert_undisc[c] <= base_undisc[c] + 1.0e-12,
+                pert_undisc[c].value() <= base_undisc[c].value() + 1.0e-12,
                 "PO-LODE-1 violated at bumped cell {c}: {} > {}",
-                pert_undisc[c],
-                base_undisc[c]
+                pert_undisc[c].value(),
+                base_undisc[c].value()
             );
         }
         let pert_rep =
             query_polygon(&pert_fit, &base_full, &PolygonQueryConfig::default()).expect("pert rep");
         assert!(
-            pert_rep.expected_n_undisc_at_mode < base_rep.expected_n_undisc_at_mode,
+            pert_rep.expected_n_undisc_at_mode.value() < base_rep.expected_n_undisc_at_mode.value(),
             "PO-LODE-1 total E[N_undisc] did not decrease: {} vs {}",
-            pert_rep.expected_n_undisc_at_mode,
-            base_rep.expected_n_undisc_at_mode
+            pert_rep.expected_n_undisc_at_mode.value(),
+            base_rep.expected_n_undisc_at_mode.value()
         );
     }
 
@@ -587,14 +550,14 @@ fn test_po_lode_1_effort_monotonicity_gb01_cover_thinning_and_gate_p4() {
     let mut low_cov_obs = base_obs;
     for cell in low_cov_obs.iter_mut().take(35) {
         cell.coverage = CoverageConfidence::Low;
-        cell.manski_era_pi_max = 0.45;
+        cell.manski_era_pi_max = Qty::new(0.45);
     }
     let low_cov_model = ThinnedCoxModel {
         observations: low_cov_obs,
         ..base_model
     };
     let low_fit = fit_cox_laplace(&low_cov_model, &LaplaceConfig::default()).expect("low cov fit");
-    assert!(low_fit.digitized_effort_fraction < 0.60);
+    assert!(low_fit.digitized_effort_fraction.value() < 0.60);
     let err = query_polygon(
         &low_fit,
         &base_full,
@@ -620,23 +583,21 @@ fn test_po_lode_1_effort_monotonicity_gb01_cover_thinning_and_gate_p4() {
     let (p_lo, p_hi) = manski_rep
         .manski_prob_bounds
         .expect("Manski bounds must be emitted for A4 ground");
-    assert!(p_lo < p_hi && p_lo >= 0.0 && p_hi <= 1.0);
+    assert!(p_lo.value() < p_hi.value() && p_lo.value() >= 0.0 && p_hi.value() <= 1.0);
 }
 
 #[test]
 fn test_po_lode_2_identity_po_lode_3_mesh_refinement_and_gb03_jensen() {
     // 3-level refinement ladder: 17x17 (h=1.0), 33x33 (h=0.5), 65x65 (h=0.25) on [0, 16] x [0, 16].
-    let rect = Polygon2D::rect(
-        CrsId::NGM_UTM11N,
-        Real(3.0),
-        Real(4.0),
-        Real(11.0),
-        Real(12.0),
-    )
-    .expect("rect");
+    let rect = Polygon2D::rect(CrsId::NGM_UTM11N, r(3.0), r(4.0), r(11.0), r(12.0)).expect("rect");
     let diamond = Polygon2D::simple(
         CrsId::NGM_UTM11N,
-        vec![(8.0, 3.0), (13.0, 8.0), (8.0, 13.0), (3.0, 8.0)],
+        vec![
+            (Qty::new(8.0), Qty::new(3.0)),
+            (Qty::new(13.0), Qty::new(8.0)),
+            (Qty::new(8.0), Qty::new(13.0)),
+            (Qty::new(3.0), Qty::new(8.0)),
+        ],
     )
     .expect("diamond");
 
@@ -646,12 +607,12 @@ fn test_po_lode_2_identity_po_lode_3_mesh_refinement_and_gb03_jensen() {
         let h = 16.0 / (steps as f64);
         let mesh = RegularMesh2D::new(
             CrsId::NGM_UTM11N,
-            Real(0.0),
-            Real(0.0),
+            r(0.0),
+            r(0.0),
             steps + 1,
             steps + 1,
-            Real(h),
-            Real(h),
+            r(h),
+            r(h),
         )
         .expect("ladder mesh");
         let n = mesh.n_nodes();
@@ -663,19 +624,19 @@ fn test_po_lode_2_identity_po_lode_3_mesh_refinement_and_gb03_jensen() {
                 let (x, y) = mesh.node_coord(ix, iy);
                 // Smooth spatially varying mineral-systems proxies where Trap is strictly weaker
                 // than Source everywhere in the query polygon.
-                source_odds.push(1.5 + 0.05 * (x - 8.0));
-                trap_odds.push(-0.6 + 0.04 * (y - 8.0));
-                let haz = 0.3 + 0.03 * x;
+                source_odds.push(Qty::new(1.5 + 0.05 * (x.value() - 8.0)));
+                trap_odds.push(Qty::new(-0.6 + 0.04 * (y.value() - 8.0)));
+                let haz = 0.3 + 0.03 * x.value();
                 obs.push(NodeObservation {
-                    cumulative_hazard: haz,
+                    cumulative_hazard: Qty::new(haz),
                     coverage: CoverageConfidence::High,
-                    manski_era_pi_max: 0.0,
+                    manski_era_pi_max: Qty::new(0.0),
                     observed_deposits: 0,
                 });
             }
         }
         let prior = MineralSystemsPrior::with_ingredients(
-            Real(-2.0),
+            r(-2.0),
             vec![
                 IngredientProxy {
                     ingredient: Ingredient::Source,
@@ -690,14 +651,14 @@ fn test_po_lode_2_identity_po_lode_3_mesh_refinement_and_gb03_jensen() {
         .expect("mineral systems prior");
         let model = ThinnedCoxModel {
             mesh,
-            spde: SpdeParams::new(Real(4.0), Real(0.25)).expect("spde"),
+            spde: SpdeParams::new(r(4.0), r(0.25)).expect("spde"),
             prior,
             observations: obs,
         };
         let cfg = LaplaceConfig {
             backend: LaplaceBackend::MatrixFreePcg,
-            grad_inf_tol: 1.0e-7,
-            pcg_rel_tol: 1.0e-9,
+            grad_inf_tol: Qty::new(1.0e-7),
+            pcg_rel_tol: Qty::new(1.0e-9),
             ..LaplaceConfig::default()
         };
         let fit = fit_cox_laplace(&model, &cfg).expect("ladder fit");
@@ -707,15 +668,17 @@ fn test_po_lode_2_identity_po_lode_3_mesh_refinement_and_gb03_jensen() {
             query_polygon(&fit, &diamond, &PolygonQueryConfig::default()).expect("diamond query");
 
         // PO-LODE-2 exact identity: E[N_obs(A)] + E[N_undisc(A)] == E[N(A)] within 1e-12 relative.
-        let rect_rel = ((r_rep.expected_n_obs_at_mode + r_rep.expected_n_undisc_at_mode)
-            - r_rep.expected_n_total_at_mode)
-            .abs()
-            / r_rep.expected_n_total_at_mode;
+        let rect_rel = ((r_rep.expected_n_obs_at_mode.value()
+            + r_rep.expected_n_undisc_at_mode.value())
+            - r_rep.expected_n_total_at_mode.value())
+        .abs()
+            / r_rep.expected_n_total_at_mode.value();
         assert!(rect_rel < 1.0e-12, "PO-LODE-2 rect rel error = {rect_rel}");
-        let diam_rel = ((d_rep.expected_n_obs_at_mode + d_rep.expected_n_undisc_at_mode)
-            - d_rep.expected_n_total_at_mode)
-            .abs()
-            / d_rep.expected_n_total_at_mode;
+        let diam_rel = ((d_rep.expected_n_obs_at_mode.value()
+            + d_rep.expected_n_undisc_at_mode.value())
+            - d_rep.expected_n_total_at_mode.value())
+        .abs()
+            / d_rep.expected_n_total_at_mode.value();
         assert!(
             diam_rel < 1.0e-12,
             "PO-LODE-2 diamond rel error = {diam_rel}"
@@ -725,8 +688,8 @@ fn test_po_lode_2_identity_po_lode_3_mesh_refinement_and_gb03_jensen() {
         assert_eq!(r_rep.limiting_ingredient, Some(Ingredient::Trap));
         assert_eq!(d_rep.limiting_ingredient, Some(Ingredient::Trap));
 
-        rect_totals.push(r_rep.expected_n_undisc_at_mode);
-        diamond_totals.push(d_rep.expected_n_undisc_at_mode);
+        rect_totals.push(r_rep.expected_n_undisc_at_mode.value());
+        diamond_totals.push(d_rep.expected_n_undisc_at_mode.value());
     }
 
     // PO-LODE-3 mesh refinement invariance within 2% between coarse/medium and medium/fine.
@@ -744,40 +707,26 @@ fn test_po_lode_2_identity_po_lode_3_mesh_refinement_and_gb03_jensen() {
 
     // GB-03 Jensen's inequality check: 1 - E[exp(-Lambda)] < 1 - exp(-E[Lambda]) strictly when
     // latent posterior has non-zero variance.
-    let j_mesh = RegularMesh2D::new(
-        CrsId::NGM_UTM11N,
-        Real(0.0),
-        Real(0.0),
-        6,
-        6,
-        Real(1.0),
-        Real(1.0),
-    )
-    .expect("6x6");
+    let j_mesh =
+        RegularMesh2D::new(CrsId::NGM_UTM11N, r(0.0), r(0.0), 6, 6, r(1.0), r(1.0)).expect("6x6");
     let j_obs = vec![
         NodeObservation {
-            cumulative_hazard: 0.2,
+            cumulative_hazard: Qty::new(0.2),
             coverage: CoverageConfidence::High,
-            manski_era_pi_max: 0.0,
+            manski_era_pi_max: Qty::new(0.0),
             observed_deposits: 0,
         };
         j_mesh.n_nodes()
     ];
     let j_model = ThinnedCoxModel {
         mesh: j_mesh,
-        spde: SpdeParams::new(Real(3.0), Real(1.2)).expect("high variance spde"),
-        prior: MineralSystemsPrior::constant(Real(-2.5)).expect("prior"),
+        spde: SpdeParams::new(r(3.0), r(1.2)).expect("high variance spde"),
+        prior: MineralSystemsPrior::constant(r(-2.5)).expect("prior"),
         observations: j_obs,
     };
     let j_fit = fit_cox_laplace(&j_model, &LaplaceConfig::default()).expect("jensen fit");
-    let j_rect = Polygon2D::rect(
-        CrsId::NGM_UTM11N,
-        Real(0.0),
-        Real(0.0),
-        Real(5.0),
-        Real(5.0),
-    )
-    .expect("5x5 rect");
+    let j_rect =
+        Polygon2D::rect(CrsId::NGM_UTM11N, r(0.0), r(0.0), r(5.0), r(5.0)).expect("5x5 rect");
     let draws = 400usize;
     let q_rep = query_polygon(
         &j_fit,
@@ -792,14 +741,16 @@ fn test_po_lode_2_identity_po_lode_3_mesh_refinement_and_gb03_jensen() {
     // Recompute mean(Lambda) over the exact same draws to verify strict Jensen gap.
     let weights = j_fit.mesh.polygon_node_weights(&j_rect).expect("weights");
     let mut sum_lam = 0.0_f64;
-    for r in 0..draws {
+    for r_idx in 0..draws {
         let w = j_fit
-            .sample_latent_posterior(0x6B03, r as u64)
+            .sample_latent_posterior(0x6B03, r_idx as u64)
             .expect("draw");
         let lam: f64 = weights
             .iter()
             .map(|&(idx, a)| {
-                a * det::exp(j_fit.prior_offset[idx] + w[idx]) * (1.0 - j_fit.pi_lo[idx])
+                a.value()
+                    * det::exp(j_fit.prior_offset[idx].value() + w[idx].value())
+                    * (1.0 - j_fit.pi_lo[idx].value())
             })
             .sum();
         sum_lam += lam;
@@ -807,38 +758,29 @@ fn test_po_lode_2_identity_po_lode_3_mesh_refinement_and_gb03_jensen() {
     let mean_lam = sum_lam / (draws as f64);
     let plug_in_naive = 1.0 - det::exp(-mean_lam);
     assert!(
-        q_rep.prob_at_least_one_undisc < plug_in_naive - 1.0e-3,
+        q_rep.prob_at_least_one_undisc.value() < plug_in_naive - 1.0e-3,
         "GB-03 Jensen gap expected: outside={:.5} vs naive inside={:.5}",
-        q_rep.prob_at_least_one_undisc,
+        q_rep.prob_at_least_one_undisc.value(),
         plug_in_naive
     );
-    assert!(q_rep.prob_p10 <= q_rep.prob_p50 && q_rep.prob_p50 <= q_rep.prob_p90);
+    assert!(
+        q_rep.prob_p10.value() <= q_rep.prob_p50.value()
+            && q_rep.prob_p50.value() <= q_rep.prob_p90.value()
+    );
 }
 
 #[test]
 fn test_gb05_spliced_lognormal_gpd_marks_and_compound_cox() {
-    let dist = SplicedLognormalGpd::new(
-        Real(det::ln(40.0)),
-        Real(1.2),
-        Real(200.0),
-        Real(0.25),
-        Real(120.0),
-    )
-    .expect("valid spliced lognormal-GPD");
+    let dist = SplicedLognormalGpd::new(r(det::ln(40.0)), r(1.2), r(200.0), r(0.25), r(120.0))
+        .expect("valid spliced lognormal-GPD");
 
     // Refuses xi >= 1 (infinite mean).
-    let bad = SplicedLognormalGpd::new(
-        Real(det::ln(40.0)),
-        Real(1.2),
-        Real(200.0),
-        Real(1.0),
-        Real(120.0),
-    )
-    .expect_err("xi >= 1 must refuse");
+    let bad = SplicedLognormalGpd::new(r(det::ln(40.0)), r(1.2), r(200.0), r(1.0), r(120.0))
+        .expect_err("xi >= 1 must refuse");
     assert_eq!(bad.code, RefusalCode::OutsidePhysicalDomain109.as_str());
 
-    let analytic_mean = dist.exact_mean_tonnes();
-    let median = dist.quantile(Real(0.5)).expect("median");
+    let analytic_mean = dist.exact_mean_tonnes().value();
+    let median = dist.quantile(r(0.5)).expect("median").value();
     // GB-05: heavy-tailed mean strictly dominates median.
     assert!(
         analytic_mean > 1.8 * median,
@@ -851,7 +793,7 @@ fn test_gb05_spliced_lognormal_gpd_marks_and_compound_cox() {
     let mut sum = 0.0_f64;
     for _ in 0..n_mc {
         let u = ((rng.next_u64() >> 11) as f64 + 0.5) * (1.0 / ((1u64 << 53) as f64));
-        sum += dist.quantile(Real(u)).expect("quantile");
+        sum += dist.quantile(r(u)).expect("quantile").value();
     }
     let mc_mean = sum / (n_mc as f64);
     let rel_err = (mc_mean - analytic_mean).abs() / analytic_mean;
@@ -861,56 +803,41 @@ fn test_gb05_spliced_lognormal_gpd_marks_and_compound_cox() {
     );
 
     // Compound Cox contained-metal query retains explicit deck_id and tier_one_definition_id.
-    let mesh = RegularMesh2D::new(
-        CrsId::NGM_UTM11N,
-        Real(0.0),
-        Real(0.0),
-        5,
-        5,
-        Real(1.0),
-        Real(1.0),
-    )
-    .expect("5x5");
+    let mesh =
+        RegularMesh2D::new(CrsId::NGM_UTM11N, r(0.0), r(0.0), 5, 5, r(1.0), r(1.0)).expect("5x5");
     let model = ThinnedCoxModel {
         mesh: mesh.clone(),
-        spde: SpdeParams::new(Real(2.5), Real(0.4)).expect("spde"),
-        prior: MineralSystemsPrior::constant(Real(-1.5)).expect("prior"),
+        spde: SpdeParams::new(r(2.5), r(0.4)).expect("spde"),
+        prior: MineralSystemsPrior::constant(r(-1.5)).expect("prior"),
         observations: vec![
             NodeObservation {
-                cumulative_hazard: 0.2,
+                cumulative_hazard: Qty::new(0.2),
                 coverage: CoverageConfidence::High,
-                manski_era_pi_max: 0.0,
+                manski_era_pi_max: Qty::new(0.0),
                 observed_deposits: 0,
             };
             mesh.n_nodes()
         ],
     };
     let fit = fit_cox_laplace(&model, &LaplaceConfig::default()).expect("fit");
-    let rect = Polygon2D::rect(
-        CrsId::NGM_UTM11N,
-        Real(0.0),
-        Real(0.0),
-        Real(4.0),
-        Real(4.0),
-    )
-    .expect("rect");
+    let rect = Polygon2D::rect(CrsId::NGM_UTM11N, r(0.0), r(0.0), r(4.0), r(4.0)).expect("rect");
     let mark = GradeTonnageMarkModel {
         tonnage: dist,
-        log_grade_mean: det::ln(2.0),
-        log_grade_sd: 0.35,
-        grade_tonnage_corr: -0.2,
-        max_depth_m: 600.0,
-        post_discovery_growth: 1.5,
+        log_grade_mean: Qty::new(det::ln(2.0)),
+        log_grade_sd: Qty::new(0.35),
+        grade_tonnage_corr: Qty::new(-0.2),
+        max_depth_m: Qty::new(600.0),
+        post_discovery_growth: Qty::new(1.5),
     };
     let filter = EconomicMarkFilter {
         deck_id: "deck-2026-base-v1".into(),
-        min_contained_metal: 50.0,
-        min_grade: 0.8,
-        max_depth_m: 500.0,
+        min_contained_metal: Qty::new(50.0),
+        min_grade: Qty::new(0.8),
+        max_depth_m: Qty::new(500.0),
     };
     let t1 = TierOneDefinition {
         definition_id: "industry_5moz_equiv".into(),
-        min_contained_metal: 500.0,
+        min_contained_metal: Qty::new(500.0),
     };
     let rep = query_polygon(
         &fit,
@@ -933,10 +860,13 @@ fn test_gb05_spliced_lognormal_gpd_marks_and_compound_cox() {
         cm.tier_one_definition_id.as_deref(),
         Some("industry_5moz_equiv")
     );
-    assert!(cm.mean_contained_metal > 0.0);
-    assert!(cm.p10_contained_metal <= cm.p50_contained_metal);
-    assert!(cm.p50_contained_metal <= cm.p90_contained_metal);
-    let p_t1 = cm.prob_at_least_one_tier_one.expect("tier one prob");
+    assert!(cm.mean_contained_metal.value() > 0.0);
+    assert!(cm.p10_contained_metal.value() <= cm.p50_contained_metal.value());
+    assert!(cm.p50_contained_metal.value() <= cm.p90_contained_metal.value());
+    let p_t1 = cm
+        .prob_at_least_one_tier_one
+        .expect("tier one prob")
+        .value();
     assert!((0.0..=1.0).contains(&p_t1));
 }
 
@@ -950,52 +880,52 @@ fn test_po_lode_6_and_gb02_bayesian_search_cox_vs_single_target_and_af447() {
         target_cell: 0,
         dry_hole_count: 3,
         detection_hypotheses: vec![DetectionHypothesis {
-            weight: 1.0,
-            hole_detection_prob: 0.35,
+            weight: Qty::new(1.0),
+            hole_detection_prob: Qty::new(0.35),
         }],
     };
 
     // 1. Cox mode: Lambda' = 0.06128, P' = 0.05944 ("0.059"), elsewhere strictly unchanged.
-    let cox_before = vec![lam0, 0.30, 0.15];
+    let cox_before = qs_vec(&[lam0, 0.30, 0.15]);
     let cox_upd =
         apply_negative_drill_update(SearchMode::Cox, &cox_before, &spec_35).expect("Cox update");
-    assert!((cox_upd.target_prob_before - 0.20).abs() < 1.0e-12);
+    assert!((cox_upd.target_prob_before.value() - 0.20).abs() < 1.0e-12);
     assert!(
-        (cox_upd.target_prob_after - 0.059_441).abs() < 1.0e-4,
+        (cox_upd.target_prob_after.value() - 0.059_441).abs() < 1.0e-4,
         "GB-02 Cox P' = {:.6}",
-        cox_upd.target_prob_after
+        cox_upd.target_prob_after.value()
     );
-    assert_eq!(cox_upd.mass_moved_elsewhere, 0.0);
+    assert_eq!(cox_upd.mass_moved_elsewhere.value(), 0.0);
     assert_eq!(cox_upd.after[1], cox_before[1]);
     assert_eq!(cox_upd.after[2], cox_before[2]);
 
     // 2. Single-target Koopman mode (PO-LODE-6): p' = 0.06425 ("0.064"), others x1.1697 ("x1.17"),
     //    exact total mass conservation sum(after) == 1.0.
-    let st_before = vec![0.20, 0.50, 0.30];
+    let st_before = qs_vec(&[0.20, 0.50, 0.30]);
     let st_upd = apply_negative_drill_update(
         SearchMode::SingleTarget {
-            anomaly_exists_prob: 1.0,
+            anomaly_exists_prob: Qty::new(1.0),
         },
         &st_before,
         &spec_35,
     )
     .expect("SingleTarget update");
     assert!(
-        (st_upd.target_prob_after - 0.064_245).abs() < 1.0e-4,
+        (st_upd.target_prob_after.value() - 0.064_245).abs() < 1.0e-4,
         "GB-02 SingleTarget p' = {:.6}",
-        st_upd.target_prob_after
+        st_upd.target_prob_after.value()
     );
-    let scale_other = st_upd.after[1] / st_before[1];
+    let scale_other = st_upd.after[1].value() / st_before[1].value();
     assert!(
         (scale_other - 1.169_69).abs() < 1.0e-3,
         "GB-02 SingleTarget scale = {scale_other:.5}"
     );
-    let mass_sum: f64 = st_upd.after.iter().sum();
+    let mass_sum: f64 = st_upd.after.iter().map(|v| v.value()).sum();
     assert!(
         (mass_sum - 1.0).abs() < 1.0e-14,
         "PO-LODE-6 mass conservation failed"
     );
-    assert!(st_upd.mass_moved_elsewhere > 0.13);
+    assert!(st_upd.mass_moved_elsewhere.value() > 0.13);
 
     // 3. AF447 hierarchical detection check: 50/50 on {0.35, 0.15} prevents over-clearing.
     let spec_af447 = NegativeDrillSpec {
@@ -1003,71 +933,49 @@ fn test_po_lode_6_and_gb02_bayesian_search_cox_vs_single_target_and_af447() {
         dry_hole_count: 3,
         detection_hypotheses: vec![
             DetectionHypothesis {
-                weight: 0.5,
-                hole_detection_prob: 0.35,
+                weight: Qty::new(0.5),
+                hole_detection_prob: Qty::new(0.35),
             },
             DetectionHypothesis {
-                weight: 0.5,
-                hole_detection_prob: 0.15,
+                weight: Qty::new(0.5),
+                hole_detection_prob: Qty::new(0.15),
             },
         ],
     };
     let af_upd = apply_negative_drill_update(SearchMode::Cox, &cox_before, &spec_af447)
         .expect("AF447 update");
     assert!(
-        (af_upd.target_prob_after - 0.095_05).abs() < 1.0e-3,
+        (af_upd.target_prob_after.value() - 0.095_05).abs() < 1.0e-3,
         "GB-02 AF447 posterior P' = {:.5}",
-        af_upd.target_prob_after
+        af_upd.target_prob_after.value()
     );
     // Dry holes shift posterior belief slightly toward the lower-detection hypothesis (d = 0.15).
-    assert!(af_upd.detection_posterior_weights[1] > 0.5);
+    assert!(af_upd.detection_posterior_weights[1].value() > 0.5);
 
     // 4. Hard refusals: detection == 1.0 ("Detection is never 1") and CRS errors (G-CRS-1).
     let bad_det = NegativeDrillSpec {
         target_cell: 0,
         dry_hole_count: 1,
         detection_hypotheses: vec![DetectionHypothesis {
-            weight: 1.0,
-            hole_detection_prob: 1.0,
+            weight: Qty::new(1.0),
+            hole_detection_prob: Qty::new(1.0),
         }],
     };
     let det_err = apply_negative_drill_update(SearchMode::Cox, &cox_before, &bad_det)
         .expect_err("d_h == 1.0 must refuse");
     assert_eq!(det_err.code, RefusalCode::OutsidePhysicalDomain109.as_str());
 
-    let crs_err = RegularMesh2D::new(
-        CrsId::Epsg4326,
-        Real(0.0),
-        Real(0.0),
-        4,
-        4,
-        Real(1.0),
-        Real(1.0),
-    )
-    .expect_err("Epsg4326 geographic CRS must refuse");
+    let crs_err = RegularMesh2D::new(CrsId::Epsg4326, r(0.0), r(0.0), 4, 4, r(1.0), r(1.0))
+        .expect_err("Epsg4326 geographic CRS must refuse");
     assert_eq!(
         crs_err.code,
         RefusalCode::CrsUnregisteredOrIncompatible106.as_str()
     );
 
-    let utm_mesh = RegularMesh2D::new(
-        CrsId::NGM_UTM11N,
-        Real(0.0),
-        Real(0.0),
-        4,
-        4,
-        Real(1.0),
-        Real(1.0),
-    )
-    .expect("utm11n");
-    let wrong_poly = Polygon2D::rect(
-        CrsId::REKO_DIQ_UTM41N,
-        Real(0.0),
-        Real(0.0),
-        Real(2.0),
-        Real(2.0),
-    )
-    .expect("utm41n");
+    let utm_mesh = RegularMesh2D::new(CrsId::NGM_UTM11N, r(0.0), r(0.0), 4, 4, r(1.0), r(1.0))
+        .expect("utm11n");
+    let wrong_poly =
+        Polygon2D::rect(CrsId::REKO_DIQ_UTM41N, r(0.0), r(0.0), r(2.0), r(2.0)).expect("utm41n");
     let mismatch = utm_mesh
         .polygon_node_weights(&wrong_poly)
         .expect_err("CRS mismatch must refuse");
@@ -1078,29 +986,30 @@ fn test_po_lode_6_and_gb02_bayesian_search_cox_vs_single_target_and_af447() {
 
     // 5. Fresh-eyes hardening regressions:
     //    (a) Cox negative-drill log-sum-exp survives extreme lam0=5000 without underflow/NaN.
-    let extreme_cox = apply_negative_drill_update(SearchMode::Cox, &[5000.0, 1.0], &spec_af447)
-        .expect("log-sum-exp Cox survives lam0=5000");
-    assert!(extreme_cox.target_prob_after.is_finite());
+    let extreme_cox =
+        apply_negative_drill_update(SearchMode::Cox, &qs_vec(&[5000.0, 1.0]), &spec_af447)
+            .expect("log-sum-exp Cox survives lam0=5000");
+    assert!(extreme_cox.target_prob_after.value().is_finite());
     assert!(
         extreme_cox
             .detection_posterior_weights
             .iter()
-            .all(|w| w.is_finite())
+            .all(|w| w.value().is_finite())
     );
     //    (b) SingleTarget with p_t=1.0 and underflowing (1-0.9)^1000 refuses with 207 instead of NaN.
     let underflow_spec = NegativeDrillSpec {
         target_cell: 0,
         dry_hole_count: 1000,
         detection_hypotheses: vec![DetectionHypothesis {
-            weight: 1.0,
-            hole_detection_prob: 0.9,
+            weight: Qty::new(1.0),
+            hole_detection_prob: Qty::new(0.9),
         }],
     };
     let uf_err = apply_negative_drill_update(
         SearchMode::SingleTarget {
-            anomaly_exists_prob: 1.0,
+            anomaly_exists_prob: Qty::new(1.0),
         },
-        &[1.0, 0.0],
+        &qs_vec(&[1.0, 0.0]),
         &underflow_spec,
     )
     .expect_err("SingleTarget likelihood underflow must refuse with 207");
@@ -1110,15 +1019,15 @@ fn test_po_lode_6_and_gb02_bayesian_search_cox_vs_single_target_and_af447() {
     );
     //    (c) Duplicate mineral-systems ingredients refuse with 109.
     let dup_prior = MineralSystemsPrior::with_ingredients(
-        Real(0.0),
+        r(0.0),
         vec![
             IngredientProxy {
                 ingredient: Ingredient::Trap,
-                log_odds_per_node: vec![0.0; 16],
+                log_odds_per_node: vec![Qty::new(0.0); 16],
             },
             IngredientProxy {
                 ingredient: Ingredient::Trap,
-                log_odds_per_node: vec![0.0; 16],
+                log_odds_per_node: vec![Qty::new(0.0); 16],
             },
         ],
     )
@@ -1131,22 +1040,14 @@ fn test_po_lode_6_and_gb02_bayesian_search_cox_vs_single_target_and_af447() {
 
 #[test]
 fn test_matrix_free_pcg_10k_nodes_scale_and_subsecond_polygon_query() {
-    let mesh = RegularMesh2D::new(
-        CrsId::NGM_UTM11N,
-        Real(0.0),
-        Real(0.0),
-        100,
-        100,
-        Real(1.0),
-        Real(1.0),
-    )
-    .expect("100x100 mesh");
+    let mesh = RegularMesh2D::new(CrsId::NGM_UTM11N, r(0.0), r(0.0), 100, 100, r(1.0), r(1.0))
+        .expect("100x100 mesh");
     let n = mesh.n_nodes();
     let mut obs = vec![
         NodeObservation {
-            cumulative_hazard: 0.5,
+            cumulative_hazard: Qty::new(0.5),
             coverage: CoverageConfidence::High,
-            manski_era_pi_max: 0.0,
+            manski_era_pi_max: Qty::new(0.0),
             observed_deposits: 0,
         };
         n
@@ -1156,23 +1057,17 @@ fn test_matrix_free_pcg_10k_nodes_scale_and_subsecond_polygon_query() {
     }
     let model = ThinnedCoxModel {
         mesh: mesh.clone(),
-        spde: SpdeParams::new(Real(4.0), Real(0.6)).expect("spde"),
-        prior: MineralSystemsPrior::constant(Real(-7.5)).expect("prior"),
+        spde: SpdeParams::new(r(4.0), r(0.6)).expect("spde"),
+        prior: MineralSystemsPrior::constant(r(-7.5)).expect("prior"),
         observations: obs,
     };
     let fit = fit_cox_laplace(&model, &LaplaceConfig::matrix_free_large_scale()).expect("10k fit");
     fit.certificate
-        .require_certified(Real(1.0e-6))
+        .require_certified(r(1.0e-6))
         .expect("10k certified");
 
-    let poly = Polygon2D::rect(
-        CrsId::NGM_UTM11N,
-        Real(15.0),
-        Real(20.0),
-        Real(65.0),
-        Real(75.0),
-    )
-    .expect("poly");
+    let poly =
+        Polygon2D::rect(CrsId::NGM_UTM11N, r(15.0), r(20.0), r(65.0), r(75.0)).expect("poly");
     let t0 = Instant::now();
     let rep = query_polygon(&fit, &poly, &PolygonQueryConfig::default()).expect("10k query");
     let elapsed = t0.elapsed();
@@ -1180,10 +1075,10 @@ fn test_matrix_free_pcg_10k_nodes_scale_and_subsecond_polygon_query() {
         elapsed.as_secs_f64() < 1.0,
         "10k polygon query took {elapsed:?}"
     );
-    let rel = ((rep.expected_n_obs_at_mode + rep.expected_n_undisc_at_mode)
-        - rep.expected_n_total_at_mode)
-        .abs()
-        / rep.expected_n_total_at_mode;
+    let rel = ((rep.expected_n_obs_at_mode.value() + rep.expected_n_undisc_at_mode.value())
+        - rep.expected_n_total_at_mode.value())
+    .abs()
+        / rep.expected_n_total_at_mode.value();
     assert!(rel < 1.0e-12);
 }
 
@@ -1192,21 +1087,21 @@ fn test_matrix_free_pcg_10k_nodes_scale_and_subsecond_polygon_query() {
 fn test_gate_lode_p6_one_million_nodes_laplace_and_polygon_query() {
     let mesh = RegularMesh2D::new(
         CrsId::NGM_UTM11N,
-        Real(0.0),
-        Real(0.0),
+        r(0.0),
+        r(0.0),
         1000,
         1000,
-        Real(1.0),
-        Real(1.0),
+        r(1.0),
+        r(1.0),
     )
     .expect("1000x1000 (1,000,000-node) mesh");
     let n = mesh.n_nodes();
     assert_eq!(n, 1_000_000);
     let mut obs = vec![
         NodeObservation {
-            cumulative_hazard: 0.4,
+            cumulative_hazard: Qty::new(0.4),
             coverage: CoverageConfidence::High,
-            manski_era_pi_max: 0.0,
+            manski_era_pi_max: Qty::new(0.0),
             observed_deposits: 0,
         };
         n
@@ -1218,8 +1113,8 @@ fn test_gate_lode_p6_one_million_nodes_laplace_and_polygon_query() {
     }
     let model = ThinnedCoxModel {
         mesh,
-        spde: SpdeParams::new(Real(4.0), Real(0.5)).expect("spde"),
-        prior: MineralSystemsPrior::constant(Real(-10.5)).expect("prior"),
+        spde: SpdeParams::new(r(4.0), r(0.5)).expect("spde"),
+        prior: MineralSystemsPrior::constant(r(-10.5)).expect("prior"),
         observations: obs,
     };
 
@@ -1228,17 +1123,11 @@ fn test_gate_lode_p6_one_million_nodes_laplace_and_polygon_query() {
         .expect("1M-node Laplace fit");
     let fit_secs = t_fit.elapsed().as_secs_f64();
     fit.certificate
-        .require_certified(Real(1.0e-6))
+        .require_certified(r(1.0e-6))
         .expect("1M-node PO-LODE-4 certified");
 
-    let poly = Polygon2D::rect(
-        CrsId::NGM_UTM11N,
-        Real(100.0),
-        Real(100.0),
-        Real(450.0),
-        Real(450.0),
-    )
-    .expect("1M-node query polygon");
+    let poly = Polygon2D::rect(CrsId::NGM_UTM11N, r(100.0), r(100.0), r(450.0), r(450.0))
+        .expect("1M-node query polygon");
     let t_query = Instant::now();
     let rep = query_polygon(&fit, &poly, &PolygonQueryConfig::default()).expect("1M-node query");
     let query_secs = t_query.elapsed().as_secs_f64();
@@ -1247,10 +1136,10 @@ fn test_gate_lode_p6_one_million_nodes_laplace_and_polygon_query() {
         "GATE-LODE-P6 benchmark: n_nodes={}, newton_iters={}, grad_inf={:.3e}, fit_secs={:.3}s (<3600s), polygon_query_secs={:.6}s (<1.0s), E[N_undisc]={:.4}",
         n,
         fit.certificate.iterations,
-        fit.certificate.grad_inf_norm,
+        fit.certificate.grad_inf_norm.value(),
         fit_secs,
         query_secs,
-        rep.expected_n_undisc_at_mode
+        rep.expected_n_undisc_at_mode.value()
     );
     assert!(
         fit_secs < 3600.0,
@@ -1267,14 +1156,14 @@ fn test_fresh_eyes_regressions_struct_bypass_partial_marks_overflow_and_digests(
     // 1. Struct-literal bypass of RegularMesh2D, SpdeParams, and SplicedLognormalGpd must refuse.
     let bad_mesh = RegularMesh2D {
         crs: CrsId::NGM_UTM11N,
-        origin_x: 0.0,
-        origin_y: 0.0,
+        origin_x: Qty::new(0.0),
+        origin_y: Qty::new(0.0),
         nx: 0,
         ny: 4,
-        hx: 1.0,
-        hy: 1.0,
+        hx: Qty::new(1.0),
+        hy: Qty::new(1.0),
     };
-    let good_spde = SpdeParams::new(Real(3.0), Real(0.5)).expect("valid spde");
+    let good_spde = SpdeParams::new(r(3.0), r(0.5)).expect("valid spde");
     assert_eq!(
         assemble_k_csr(&bad_mesh, &good_spde)
             .expect_err("nx=0 must refuse")
@@ -1282,19 +1171,11 @@ fn test_fresh_eyes_regressions_struct_bypass_partial_marks_overflow_and_digests(
         RefusalCode::OutsidePhysicalDomain109.as_str()
     );
 
-    let good_mesh = RegularMesh2D::new(
-        CrsId::NGM_UTM11N,
-        Real(0.0),
-        Real(0.0),
-        4,
-        4,
-        Real(1.0),
-        Real(1.0),
-    )
-    .expect("4x4 mesh");
+    let good_mesh = RegularMesh2D::new(CrsId::NGM_UTM11N, r(0.0), r(0.0), 4, 4, r(1.0), r(1.0))
+        .expect("4x4 mesh");
     let bad_spde = SpdeParams {
-        range_m: -2.0,
-        marginal_sd: 0.5,
+        range_m: Qty::new(-2.0),
+        marginal_sd: Qty::new(0.5),
     };
     assert_eq!(
         assemble_q_plus_diag_csr(&good_mesh, &bad_spde, None)
@@ -1302,7 +1183,7 @@ fn test_fresh_eyes_regressions_struct_bypass_partial_marks_overflow_and_digests(
             .code,
         RefusalCode::OutsidePhysicalDomain109.as_str()
     );
-    let mut out = vec![0.0; good_mesh.n_nodes()];
+    let mut out = vec![Qty::new(0.0); good_mesh.n_nodes()];
     assert_eq!(
         apply_k_matrix_free(&good_mesh, &bad_spde, &out.clone(), &mut out)
             .expect_err("apply_k_matrix_free must refuse invalid spde")
@@ -1311,15 +1192,15 @@ fn test_fresh_eyes_regressions_struct_bypass_partial_marks_overflow_and_digests(
     );
 
     // 2. Huge finite rhs causing L2 norm overflow in PCG must refuse (never fake rel=0.0).
-    let huge_rhs = vec![1.0e200; good_mesh.n_nodes()];
+    let huge_rhs = vec![Qty::new(1.0e200); good_mesh.n_nodes()];
     assert_eq!(
-        solve_k_pcg(&good_mesh, &good_spde, &huge_rhs, Real(1.0e-8), 20)
+        solve_k_pcg(&good_mesh, &good_spde, &huge_rhs, r(1.0e-8), 20)
             .expect_err("overflowing rhs norm must refuse")
             .code,
         RefusalCode::NumericalCertificateFailed207.as_str()
     );
     let q_diag = diag_q_exact(&good_mesh, &good_spde);
-    let zero_d = vec![0.0; good_mesh.n_nodes()];
+    let zero_d = vec![Qty::new(0.0); good_mesh.n_nodes()];
     assert_eq!(
         solve_hessian_pcg(
             &good_mesh,
@@ -1327,7 +1208,7 @@ fn test_fresh_eyes_regressions_struct_bypass_partial_marks_overflow_and_digests(
             &zero_d,
             &q_diag,
             &huge_rhs,
-            Real(1.0e-8),
+            r(1.0e-8),
             20
         )
         .expect_err("overflowing hessian rhs norm must refuse")
@@ -1337,15 +1218,15 @@ fn test_fresh_eyes_regressions_struct_bypass_partial_marks_overflow_and_digests(
 
     // 3. Struct-literal SplicedLognormalGpd with xi >= 1 must refuse in quantile() and validate().
     let bad_tonnage = SplicedLognormalGpd {
-        mu_log_tonnes: 3.0,
-        sigma_log_tonnes: 0.8,
-        splice_threshold_tonnes: 100.0,
-        gpd_xi: 1.2,
-        gpd_beta: 50.0,
+        mu_log_tonnes: Qty::new(3.0),
+        sigma_log_tonnes: Qty::new(0.8),
+        splice_threshold_tonnes: Qty::new(100.0),
+        gpd_xi: Qty::new(1.2),
+        gpd_beta: Qty::new(50.0),
     };
     assert_eq!(
         bad_tonnage
-            .quantile(Real(0.5))
+            .quantile(r(0.5))
             .expect_err("xi>=1 struct literal must refuse")
             .code,
         RefusalCode::OutsidePhysicalDomain109.as_str()
@@ -1356,47 +1237,35 @@ fn test_fresh_eyes_regressions_struct_bypass_partial_marks_overflow_and_digests(
     let model = ThinnedCoxModel {
         mesh: good_mesh.clone(),
         spde: good_spde,
-        prior: MineralSystemsPrior::constant(Real(-1.5)).expect("prior"),
+        prior: MineralSystemsPrior::constant(r(-1.5)).expect("prior"),
         observations: vec![
             NodeObservation {
-                cumulative_hazard: 0.25,
+                cumulative_hazard: Qty::new(0.25),
                 coverage: CoverageConfidence::High,
-                manski_era_pi_max: 0.0,
+                manski_era_pi_max: Qty::new(0.0),
                 observed_deposits: 0,
             };
             good_mesh.n_nodes()
         ],
     };
     let fit = fit_cox_laplace(&model, &LaplaceConfig::default()).expect("fit");
-    let poly = Polygon2D::rect(
-        CrsId::NGM_UTM11N,
-        Real(0.0),
-        Real(0.0),
-        Real(3.0),
-        Real(3.0),
-    )
-    .expect("poly");
-    let valid_tonnage = SplicedLognormalGpd::new(
-        Real(det::ln(30.0)),
-        Real(0.9),
-        Real(120.0),
-        Real(0.2),
-        Real(60.0),
-    )
-    .expect("valid tonnage");
+    let poly = Polygon2D::rect(CrsId::NGM_UTM11N, r(0.0), r(0.0), r(3.0), r(3.0)).expect("poly");
+    let valid_tonnage =
+        SplicedLognormalGpd::new(r(det::ln(30.0)), r(0.9), r(120.0), r(0.2), r(60.0))
+            .expect("valid tonnage");
     let mark = GradeTonnageMarkModel {
         tonnage: valid_tonnage,
-        log_grade_mean: det::ln(2.0),
-        log_grade_sd: 0.3,
-        grade_tonnage_corr: -0.1,
-        max_depth_m: 500.0,
-        post_discovery_growth: 1.0,
+        log_grade_mean: Qty::new(det::ln(2.0)),
+        log_grade_sd: Qty::new(0.3),
+        grade_tonnage_corr: Qty::new(-0.1),
+        max_depth_m: Qty::new(500.0),
+        post_discovery_growth: Qty::new(1.0),
     };
     let filter_a = EconomicMarkFilter {
         deck_id: "DECK-A".to_string(),
-        min_contained_metal: 10.0,
-        min_grade: 0.5,
-        max_depth_m: 500.0,
+        min_contained_metal: Qty::new(10.0),
+        min_grade: Qty::new(0.5),
+        max_depth_m: Qty::new(500.0),
     };
     let filter_b = EconomicMarkFilter {
         deck_id: "DECK-B".to_string(),
@@ -1428,7 +1297,7 @@ fn test_fresh_eyes_regressions_struct_bypass_partial_marks_overflow_and_digests(
                 n_posterior_draws: 16,
                 tier_one: Some(TierOneDefinition {
                     definition_id: "T1".to_string(),
-                    min_contained_metal: 500.0,
+                    min_contained_metal: Qty::new(500.0),
                 }),
                 ..PolygonQueryConfig::default()
             }
@@ -1486,21 +1355,21 @@ fn test_fresh_eyes_regressions_struct_bypass_partial_marks_overflow_and_digests(
 
     // 5. SRCH digest sensitivity to detection hypotheses even when dry_hole_count == 0
     //    (where before/after/probs are identical, so digest MUST still commit hypotheses).
-    let before = vec![0.4, 0.6];
+    let before = qs_vec(&[0.4, 0.6]);
     let spec_1 = NegativeDrillSpec {
         target_cell: 0,
         dry_hole_count: 0,
         detection_hypotheses: vec![DetectionHypothesis {
-            weight: 1.0,
-            hole_detection_prob: 0.25,
+            weight: Qty::new(1.0),
+            hole_detection_prob: Qty::new(0.25),
         }],
     };
     let spec_2 = NegativeDrillSpec {
         target_cell: 0,
         dry_hole_count: 0,
         detection_hypotheses: vec![DetectionHypothesis {
-            weight: 1.0,
-            hole_detection_prob: 0.50,
+            weight: Qty::new(1.0),
+            hole_detection_prob: Qty::new(0.50),
         }],
     };
     let u1 = apply_negative_drill_update(SearchMode::Cox, &before, &spec_1).expect("u1");

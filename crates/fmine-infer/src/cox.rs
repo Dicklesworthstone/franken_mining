@@ -16,22 +16,28 @@ use fmine_explore::model::{CoverageConfidence, Ingredient};
 use fmine_numerics::sparse::direct::{
     DirectOrdering, Inertia, LdltFactor, LdltOptions, SymbolicLdlt,
 };
+use fmine_units::{Length, Mass, Qty};
 
 use crate::ad::{LogDensity, Real};
 use crate::nuts::{NutsConfig, NutsResult, sample_nuts};
 use crate::spde::{
-    Polygon2D, RegularMesh2D, SpdeParams, apply_q_matrix_free, assemble_q_plus_diag_csr,
-    canon_f64_bits, diag_q_exact, dot, half_quadratic_form_q, sample_laplace_posterior_pcg,
-    sample_laplace_posterior_with_factor, solve_hessian_pcg,
+    Polygon2D, RegularMesh2D, SpdeParams, apply_q_matrix_free_raw, assemble_q_plus_diag_csr_raw,
+    canon_f64_bits, diag_q_exact_raw, dot, half_quadratic_form_q_raw,
+    sample_laplace_posterior_pcg_raw, sample_laplace_posterior_with_factor_raw,
+    solve_hessian_pcg_raw,
+};
+use crate::{
+    Area, AreaFraction, ContainedMetal, ExpectedCount, GradeValue, Hazard, Intensity, Precision,
+    Probability, Scalar, Tolerance,
 };
 
 /// Minimum area-weighted fraction of effort at `CoverageConfidence >= Medium` required by
 /// `GATE-LODE-P4` before emitting an unguarded absolute probability (§11.10).
-pub const GATE_LODE_P4_MIN_DIGITIZED_FRACTION: f64 = 0.60;
+pub const GATE_LODE_P4_MIN_DIGITIZED_FRACTION: Qty<AreaFraction> = Qty::new(0.60);
 
 /// Area fraction of unknown-effort (`A4`) ground within a polygon above which Manski bounds are
 /// mandatory (§11.5(A)).
-pub const MANSKI_UNKNOWN_AREA_THRESHOLD: f64 = 0.10;
+pub const MANSKI_UNKNOWN_AREA_THRESHOLD: Qty<AreaFraction> = Qty::new(0.10);
 
 /// Maximum log-intensity exponent permitted in any trial Newton evaluation before line-search
 /// backtracking rejects the step (prevents `exp` overflow without clamping the model).
@@ -63,15 +69,15 @@ fn log_sigmoid(z: f64) -> f64 {
 /// Stable detection probability $\pi(H) = 1 - e^{-H}$ for cumulative hazard $H \ge 0$.
 ///
 /// Uses exact 4-term Taylor expansion for small $H < 10^{-5}$ to prevent catastrophic cancellation.
-pub fn detection_probability_from_hazard(hazard: Real) -> Result<f64, Refusal> {
-    let h = hazard.validate()?.get();
+pub fn detection_probability_from_hazard(hazard: Real) -> Result<Qty<Probability>, Refusal> {
+    let h = hazard.validate()?.raw();
     if h < 0.0 {
         return Err(Refusal::new(
             RefusalCode::OutsidePhysicalDomain109,
             format!("cumulative detection hazard must be non-negative, got {h}"),
         ));
     }
-    Ok(pi_from_hazard_unchecked(h))
+    Ok(Qty::new(pi_from_hazard_unchecked(h)))
 }
 
 #[inline]
@@ -100,7 +106,7 @@ fn std_normal_cdf(z: f64) -> f64 {
 pub struct IngredientProxy {
     pub ingredient: Ingredient,
     /// Linear predictor $\gamma_{k,i,\tau}^T z_i(s)$ at each mesh node.
-    pub log_odds_per_node: Vec<f64>,
+    pub log_odds_per_node: Vec<Qty<Scalar>>,
 }
 
 /// Mineral-systems noisy-AND log-intensity prior:
@@ -110,7 +116,7 @@ pub struct IngredientProxy {
 #[derive(Debug, Clone, PartialEq)]
 pub struct MineralSystemsPrior {
     /// Baseline log-intensity intercept $\alpha_{k,\tau}$ (per unit area).
-    pub baseline_log_intensity: f64,
+    pub baseline_log_intensity: Qty<Scalar>,
     /// Mineral-systems ingredient proxy layers (source, pathway, trap, preservation, ...).
     pub ingredients: Vec<IngredientProxy>,
 }
@@ -136,16 +142,15 @@ impl MineralSystemsPrior {
         })
     }
 
-    /// Validate dimensions and finite predictors against `n_nodes`, returning the per-node prior
-    /// log-intensity offset $\mu_i = \alpha + \sum_m \log p_m(s_i)$.
-    pub fn evaluate_log_offset(&self, n_nodes: usize) -> Result<Vec<f64>, Refusal> {
-        if !self.baseline_log_intensity.is_finite() {
+    pub(crate) fn evaluate_log_offset_raw(&self, n_nodes: usize) -> Result<Vec<f64>, Refusal> {
+        let base = self.baseline_log_intensity.value();
+        if !base.is_finite() {
             return Err(Refusal::new(
                 RefusalCode::OutsidePhysicalDomain109,
                 "baseline_log_intensity must be finite",
             ));
         }
-        let mut mu = vec![self.baseline_log_intensity; n_nodes];
+        let mut mu = vec![base; n_nodes];
         let mut seen_ingredients = BTreeSet::new();
         for layer in &self.ingredients {
             if !seen_ingredients.insert(layer.ingredient) {
@@ -167,7 +172,8 @@ impl MineralSystemsPrior {
                     ),
                 ));
             }
-            for (idx, &z) in layer.log_odds_per_node.iter().enumerate() {
+            for (idx, z_qty) in layer.log_odds_per_node.iter().enumerate() {
+                let z = z_qty.value();
                 if !z.is_finite() {
                     return Err(Refusal::new(
                         RefusalCode::OutsidePhysicalDomain109,
@@ -183,16 +189,29 @@ impl MineralSystemsPrior {
         Ok(mu)
     }
 
+    /// Validate dimensions and finite predictors against `n_nodes`, returning the per-node prior
+    /// log-intensity offset $\mu_i = \alpha + \sum_m \log p_m(s_i)$.
+    pub fn evaluate_log_offset(&self, n_nodes: usize) -> Result<Vec<Qty<Scalar>>, Refusal> {
+        Ok(self
+            .evaluate_log_offset_raw(n_nodes)?
+            .into_iter()
+            .map(Qty::new)
+            .collect())
+    }
+
     /// Area-weighted limiting ingredient $\arg\min_m \bar{p}_m(A)$ over a polygon's `(node, weight)`
     /// pairs (§11.5(A): "the trap proxy is the binding constraint here").
     #[must_use]
-    pub fn limiting_ingredient_in_region(&self, weights: &[(usize, f64)]) -> Option<Ingredient> {
+    pub fn limiting_ingredient_in_region(
+        &self,
+        weights: &[(usize, Qty<Area>)],
+    ) -> Option<Ingredient> {
         if self.ingredients.is_empty() || weights.is_empty() {
             return None;
         }
         let mut total_w = 0.0_f64;
         for &(_, w) in weights {
-            total_w += w;
+            total_w += w.value();
         }
         if total_w <= 0.0 {
             return None;
@@ -202,8 +221,8 @@ impl MineralSystemsPrior {
         for layer in &self.ingredients {
             let mut mean_p = 0.0_f64;
             for &(idx, w) in weights {
-                let p = det::exp(log_sigmoid(layer.log_odds_per_node[idx]));
-                mean_p += w * p;
+                let p = det::exp(log_sigmoid(layer.log_odds_per_node[idx].value()));
+                mean_p += w.value() * p;
             }
             mean_p /= total_w;
             scores
@@ -237,14 +256,14 @@ impl MineralSystemsPrior {
 pub struct NodeObservation {
     /// Cumulative recorded detection hazard $H_i = \sum_j e_{i,j} q_j(\text{cover}_i, \text{DOI}_j) \ge 0$.
     /// Zero for `A0NotLooked` and `A1LookedInsensitive` (cover thicker than DOI).
-    pub cumulative_hazard: f64,
+    pub cumulative_hazard: Qty<Hazard>,
     /// Digitization confidence for this cell's historical effort (`GATE-LODE-P4`).
     /// `Low` or `Unknown` activates `A4EffortSuspectedUnrecorded` Manski bounds.
     pub coverage: CoverageConfidence,
     /// Era-typical upper detection probability $\pi_{\text{era\_max}} \in [0, 1]$ for suspected
     /// unrecorded effort (`A4`). Must be `0.0` for `High`/`Medium` and strictly in `(0, 1]` for
     /// `Low`/`Unknown`.
-    pub manski_era_pi_max: f64,
+    pub manski_era_pi_max: Qty<Probability>,
     /// Count of observed (discovered) deposits attributed to this mesh node.
     pub observed_deposits: u64,
 }
@@ -252,30 +271,23 @@ pub struct NodeObservation {
 impl NodeObservation {
     /// Validate physical/probability bounds without clamping.
     pub fn validate(&self, node_idx: usize) -> Result<(), Refusal> {
-        if !self.cumulative_hazard.is_finite() || self.cumulative_hazard < 0.0 {
+        let hazard = self.cumulative_hazard.value();
+        let pi_max = self.manski_era_pi_max.value();
+        if !hazard.is_finite() || hazard < 0.0 {
             return Err(Refusal::new(
                 RefusalCode::OutsidePhysicalDomain109,
-                format!(
-                    "node {node_idx}: cumulative_hazard must be finite and >= 0, got {}",
-                    self.cumulative_hazard
-                ),
+                format!("node {node_idx}: cumulative_hazard must be finite and >= 0, got {hazard}"),
             ));
         }
-        if !self.manski_era_pi_max.is_finite()
-            || self.manski_era_pi_max < 0.0
-            || self.manski_era_pi_max > 1.0
-        {
+        if !pi_max.is_finite() || !(0.0..=1.0).contains(&pi_max) {
             return Err(Refusal::new(
                 RefusalCode::OutsidePhysicalDomain109,
-                format!(
-                    "node {node_idx}: manski_era_pi_max must lie in [0, 1], got {}",
-                    self.manski_era_pi_max
-                ),
+                format!("node {node_idx}: manski_era_pi_max must lie in [0, 1], got {pi_max}"),
             ));
         }
         match self.coverage {
             CoverageConfidence::High | CoverageConfidence::Medium => {
-                if self.manski_era_pi_max != 0.0 {
+                if pi_max != 0.0 {
                     return Err(Refusal::new(
                         RefusalCode::OutsidePhysicalDomain109,
                         format!(
@@ -286,7 +298,7 @@ impl NodeObservation {
                 }
             }
             CoverageConfidence::Low | CoverageConfidence::Unknown => {
-                if self.manski_era_pi_max <= 0.0 {
+                if pi_max <= 0.0 {
                     return Err(Refusal::new(
                         RefusalCode::OutsidePhysicalDomain109,
                         format!(
@@ -297,10 +309,7 @@ impl NodeObservation {
                 }
             }
         }
-        if self.observed_deposits > 0
-            && self.cumulative_hazard == 0.0
-            && self.manski_era_pi_max == 0.0
-        {
+        if self.observed_deposits > 0 && hazard == 0.0 && pi_max == 0.0 {
             return Err(Refusal::new(
                 RefusalCode::OutsidePhysicalDomain109,
                 format!(
@@ -312,23 +321,33 @@ impl NodeObservation {
         Ok(())
     }
 
+    #[inline]
+    pub(crate) fn pi_lower_raw(&self) -> f64 {
+        pi_from_hazard_unchecked(self.cumulative_hazard.value())
+    }
+
+    #[inline]
+    pub(crate) fn pi_upper_raw(&self) -> f64 {
+        let pi_lo = self.pi_lower_raw();
+        match self.coverage {
+            CoverageConfidence::High | CoverageConfidence::Medium => pi_lo,
+            CoverageConfidence::Low | CoverageConfidence::Unknown => {
+                1.0 - (1.0 - pi_lo) * (1.0 - self.manski_era_pi_max.value())
+            }
+        }
+    }
+
     /// Lower-bound detection probability from recorded effort alone: $\pi_{\text{lo}} = 1 - e^{-H}$.
     #[must_use]
-    pub fn pi_lower(&self) -> f64 {
-        pi_from_hazard_unchecked(self.cumulative_hazard)
+    pub fn pi_lower(&self) -> Qty<Probability> {
+        Qty::new(self.pi_lower_raw())
     }
 
     /// Upper-bound detection probability admitting suspected unrecorded effort (`A4`):
     /// $\pi_{\text{hi}} = 1 - (1 - \pi_{\text{lo}})(1 - \pi_{\text{era\_max}})$.
     #[must_use]
-    pub fn pi_upper(&self) -> f64 {
-        let pi_lo = self.pi_lower();
-        match self.coverage {
-            CoverageConfidence::High | CoverageConfidence::Medium => pi_lo,
-            CoverageConfidence::Low | CoverageConfidence::Unknown => {
-                1.0 - (1.0 - pi_lo) * (1.0 - self.manski_era_pi_max)
-            }
-        }
+    pub fn pi_upper(&self) -> Qty<Probability> {
+        Qty::new(self.pi_upper_raw())
     }
 }
 
@@ -343,8 +362,7 @@ pub struct ThinnedCoxModel {
 }
 
 impl ThinnedCoxModel {
-    /// Validate mesh, SPDE hyperparameters, mineral-systems prior, and per-node observations.
-    pub fn validate(&self) -> Result<Vec<f64>, Refusal> {
+    pub(crate) fn validate_raw(&self) -> Result<Vec<f64>, Refusal> {
         self.mesh.validate()?;
         self.spde.validate()?;
         let n = self.mesh.n_nodes();
@@ -357,22 +375,27 @@ impl ThinnedCoxModel {
                 ),
             ));
         }
-        let mu = self.prior.evaluate_log_offset(n)?;
+        let mu = self.prior.evaluate_log_offset_raw(n)?;
         for (idx, obs) in self.observations.iter().enumerate() {
             obs.validate(idx)?;
         }
         Ok(mu)
     }
 
+    /// Validate mesh, SPDE hyperparameters, mineral-systems prior, and per-node observations.
+    pub fn validate(&self) -> Result<Vec<Qty<Scalar>>, Refusal> {
+        Ok(self.validate_raw()?.into_iter().map(Qty::new).collect())
+    }
+
     /// Area-weighted fraction of mesh domain with effort coverage `>= Medium` (`GATE-LODE-P4`).
     #[must_use]
-    pub fn digitized_effort_fraction(&self) -> f64 {
+    pub fn digitized_effort_fraction(&self) -> Qty<AreaFraction> {
         let mut covered = 0.0_f64;
         let mut total = 0.0_f64;
         for iy in 0..self.mesh.ny {
             for ix in 0..self.mesh.nx {
                 let idx = self.mesh.node_index(ix, iy);
-                let area = self.mesh.node_area(ix, iy);
+                let area = self.mesh.node_area_raw(ix, iy);
                 total += area;
                 if matches!(
                     self.observations[idx].coverage,
@@ -382,7 +405,7 @@ impl ThinnedCoxModel {
                 }
             }
         }
-        if total == 0.0 { 0.0 } else { covered / total }
+        Qty::new(if total == 0.0 { 0.0 } else { covered / total })
     }
 }
 
@@ -398,11 +421,11 @@ impl ThinnedCoxModel {
 /// - For $T > u$: $T = u + Y$ with $Y \sim \text{GPD}(\xi, \beta)$, $0 \le \xi < 1$, $\beta > 0$.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SplicedLognormalGpd {
-    pub mu_log_tonnes: f64,
-    pub sigma_log_tonnes: f64,
-    pub splice_threshold_tonnes: f64,
-    pub gpd_xi: f64,
-    pub gpd_beta: f64,
+    pub mu_log_tonnes: Qty<Scalar>,
+    pub sigma_log_tonnes: Qty<Scalar>,
+    pub splice_threshold_tonnes: Qty<Mass>,
+    pub gpd_xi: Qty<Scalar>,
+    pub gpd_beta: Qty<Mass>,
 }
 
 impl SplicedLognormalGpd {
@@ -416,12 +439,12 @@ impl SplicedLognormalGpd {
         gpd_xi: Real,
         gpd_beta: Real,
     ) -> Result<Self, Refusal> {
-        let mu = mu_log_tonnes.validate()?.get();
-        let sigma = sigma_log_tonnes.validate()?.get();
-        let u = splice_threshold_tonnes.validate()?.get();
-        let xi = gpd_xi.validate()?.get();
-        let beta = gpd_beta.validate()?.get();
-        if sigma <= 0.0 || u <= 0.0 || beta <= 0.0 || xi < 0.0 || xi >= 1.0 {
+        let mu = mu_log_tonnes.validate()?.raw();
+        let sigma = sigma_log_tonnes.validate()?.raw();
+        let u = splice_threshold_tonnes.validate()?.raw();
+        let xi = gpd_xi.validate()?.raw();
+        let beta = gpd_beta.validate()?.raw();
+        if sigma <= 0.0 || u <= 0.0 || beta <= 0.0 || !(0.0..1.0).contains(&xi) {
             return Err(Refusal::new(
                 RefusalCode::OutsidePhysicalDomain109,
                 format!(
@@ -430,70 +453,76 @@ impl SplicedLognormalGpd {
             ));
         }
         Ok(Self {
-            mu_log_tonnes: mu,
-            sigma_log_tonnes: sigma,
-            splice_threshold_tonnes: u,
-            gpd_xi: xi,
-            gpd_beta: beta,
+            mu_log_tonnes: Qty::new(mu),
+            sigma_log_tonnes: Qty::new(sigma),
+            splice_threshold_tonnes: Qty::new(u),
+            gpd_xi: Qty::new(xi),
+            gpd_beta: Qty::new(beta),
         })
     }
 
     /// Validate an existing [`SplicedLognormalGpd`] (guards against struct-literal bypass of `new`).
     pub fn validate(&self) -> Result<(), Refusal> {
-        if !(self.mu_log_tonnes.is_finite()
-            && self.sigma_log_tonnes.is_finite()
-            && self.sigma_log_tonnes > 0.0
-            && self.splice_threshold_tonnes.is_finite()
-            && self.splice_threshold_tonnes > 0.0
-            && self.gpd_xi.is_finite()
-            && self.gpd_xi >= 0.0
-            && self.gpd_xi < 1.0
-            && self.gpd_beta.is_finite()
-            && self.gpd_beta > 0.0)
+        let mu = self.mu_log_tonnes.value();
+        let sigma = self.sigma_log_tonnes.value();
+        let u = self.splice_threshold_tonnes.value();
+        let xi = self.gpd_xi.value();
+        let beta = self.gpd_beta.value();
+        if !(mu.is_finite()
+            && sigma.is_finite()
+            && sigma > 0.0
+            && u.is_finite()
+            && u > 0.0
+            && xi.is_finite()
+            && (0.0..1.0).contains(&xi)
+            && beta.is_finite()
+            && beta > 0.0)
         {
             return Err(Refusal::new(
                 RefusalCode::OutsidePhysicalDomain109,
                 format!(
-                    "SplicedLognormalGpd requires finite mu, sigma>0, threshold>0, beta>0, xi in [0,1); got mu={}, sigma={}, u={}, beta={}, xi={}",
-                    self.mu_log_tonnes,
-                    self.sigma_log_tonnes,
-                    self.splice_threshold_tonnes,
-                    self.gpd_beta,
-                    self.gpd_xi
+                    "SplicedLognormalGpd requires finite mu, sigma>0, threshold>0, beta>0, xi in [0,1); got mu={mu}, sigma={sigma}, u={u}, beta={beta}, xi={xi}"
                 ),
             ));
         }
         Ok(())
     }
 
+    #[inline]
+    fn body_probability_raw(&self) -> f64 {
+        let z = (det::ln(self.splice_threshold_tonnes.value()) - self.mu_log_tonnes.value())
+            / self.sigma_log_tonnes.value();
+        std_normal_cdf(z)
+    }
+
     /// Probability mass in the lognormal body $T \le u$: $p_{\text{body}} = \Phi((\ln u - \mu)/\sigma)$.
     #[must_use]
-    pub fn body_probability(&self) -> f64 {
-        let z =
-            (det::ln(self.splice_threshold_tonnes) - self.mu_log_tonnes) / self.sigma_log_tonnes;
-        std_normal_cdf(z)
+    pub fn body_probability(&self) -> Qty<Probability> {
+        Qty::new(self.body_probability_raw())
     }
 
     /// Exact analytical expectation $\mathbb{E}[T]$ combining the exact right-truncated lognormal
     /// body expectation and the exact GPD tail expectation $u + \beta / (1 - \xi)$ (`GB-05`).
     #[must_use]
-    pub fn exact_mean_tonnes(&self) -> f64 {
-        let z_u =
-            (det::ln(self.splice_threshold_tonnes) - self.mu_log_tonnes) / self.sigma_log_tonnes;
+    pub fn exact_mean_tonnes(&self) -> Qty<Mass> {
+        let mu = self.mu_log_tonnes.value();
+        let sigma = self.sigma_log_tonnes.value();
+        let u = self.splice_threshold_tonnes.value();
+        let xi = self.gpd_xi.value();
+        let beta = self.gpd_beta.value();
+        let z_u = (det::ln(u) - mu) / sigma;
         let p_body = std_normal_cdf(z_u);
         let p_tail = 1.0 - p_body;
         // E[T * 1_{T <= u}] = exp(mu + 0.5 * sigma^2) * Phi(z_u - sigma)
-        let body_contrib =
-            det::exp(self.mu_log_tonnes + 0.5 * self.sigma_log_tonnes * self.sigma_log_tonnes)
-                * std_normal_cdf(z_u - self.sigma_log_tonnes);
-        let tail_mean = self.splice_threshold_tonnes + self.gpd_beta / (1.0 - self.gpd_xi);
-        body_contrib + p_tail * tail_mean
+        let body_contrib = det::exp(mu + 0.5 * sigma * sigma) * std_normal_cdf(z_u - sigma);
+        let tail_mean = u + beta / (1.0 - xi);
+        Qty::new(body_contrib + p_tail * tail_mean)
     }
 
     /// Exact inverse-CDF evaluation at $q \in (0, 1)$.
-    pub fn quantile(&self, q: Real) -> Result<f64, Refusal> {
+    pub fn quantile(&self, q: Real) -> Result<Qty<Mass>, Refusal> {
         self.validate()?;
-        let p = q.validate()?.get();
+        let p = q.validate()?.raw();
         if p <= 0.0 || p >= 1.0 {
             return Err(Refusal::new(
                 RefusalCode::OutsidePhysicalDomain109,
@@ -507,23 +536,28 @@ impl SplicedLognormalGpd {
                 format!("SplicedLognormalGpd quantile at p={p} overflowed to {val}"),
             ));
         }
-        Ok(val)
+        Ok(Qty::new(val))
     }
 
     #[inline]
     fn quantile_unchecked(&self, p: f64) -> f64 {
-        let p_body = self.body_probability();
+        let mu = self.mu_log_tonnes.value();
+        let sigma = self.sigma_log_tonnes.value();
+        let u = self.splice_threshold_tonnes.value();
+        let xi = self.gpd_xi.value();
+        let beta = self.gpd_beta.value();
+        let p_body = self.body_probability_raw();
         if p < p_body {
-            det::exp(self.mu_log_tonnes + self.sigma_log_tonnes * det::norm_ppf(p))
+            det::exp(mu + sigma * det::norm_ppf(p))
         } else {
             let tail_mass = (1.0 - p_body).max(1.0e-15);
             let u_tail = ((p - p_body) / tail_mass).clamp(0.0, 1.0 - 1.0e-15);
-            if self.gpd_xi < 1.0e-12 {
-                self.splice_threshold_tonnes - self.gpd_beta * det::ln(1.0 - u_tail)
+            if xi < 1.0e-12 {
+                u - beta * det::ln(1.0 - u_tail)
             } else {
                 // (1 - u_tail)^(-xi) = exp(-xi * ln(1 - u_tail))
-                let pow_term = det::exp(-self.gpd_xi * det::ln(1.0 - u_tail));
-                self.splice_threshold_tonnes + (self.gpd_beta / self.gpd_xi) * (pow_term - 1.0)
+                let pow_term = det::exp(-xi * det::ln(1.0 - u_tail));
+                u + (beta / xi) * (pow_term - 1.0)
             }
         }
     }
@@ -535,31 +569,36 @@ impl SplicedLognormalGpd {
 pub struct GradeTonnageMarkModel {
     pub tonnage: SplicedLognormalGpd,
     /// Marginal log-grade mean $\mu_G$.
-    pub log_grade_mean: f64,
+    pub log_grade_mean: Qty<Scalar>,
     /// Marginal log-grade standard deviation $\sigma_G > 0$.
-    pub log_grade_sd: f64,
+    pub log_grade_sd: Qty<Scalar>,
     /// Linear correlation $\rho_{GT} \in (-1, 1)$ between $\log G$ and standardized $\log T$.
-    pub grade_tonnage_corr: f64,
+    pub grade_tonnage_corr: Qty<Scalar>,
     /// Maximum deposit depth $z_{\max} > 0$ (meters).
-    pub max_depth_m: f64,
+    pub max_depth_m: Qty<Length>,
     /// Post-discovery tonnage growth factor $\ge 1.0$ (observed = true × growth, §11.4).
-    pub post_discovery_growth: f64,
+    pub post_discovery_growth: Qty<Scalar>,
 }
 
 impl GradeTonnageMarkModel {
     /// Validate mark parameters without clamping.
     pub fn validate(&self) -> Result<(), Refusal> {
         self.tonnage.validate()?;
-        if !(self.log_grade_mean.is_finite()
-            && self.log_grade_sd.is_finite()
-            && self.log_grade_sd > 0.0
-            && self.grade_tonnage_corr.is_finite()
-            && self.grade_tonnage_corr > -1.0
-            && self.grade_tonnage_corr < 1.0
-            && self.max_depth_m.is_finite()
-            && self.max_depth_m > 0.0
-            && self.post_discovery_growth.is_finite()
-            && self.post_discovery_growth >= 1.0)
+        let lgm = self.log_grade_mean.value();
+        let lgs = self.log_grade_sd.value();
+        let corr = self.grade_tonnage_corr.value();
+        let depth = self.max_depth_m.value();
+        let growth = self.post_discovery_growth.value();
+        if !(lgm.is_finite()
+            && lgs.is_finite()
+            && lgs > 0.0
+            && corr.is_finite()
+            && corr > -1.0
+            && corr < 1.0
+            && depth.is_finite()
+            && depth > 0.0
+            && growth.is_finite()
+            && growth >= 1.0)
         {
             return Err(Refusal::new(
                 RefusalCode::OutsidePhysicalDomain109,
@@ -574,21 +613,24 @@ impl GradeTonnageMarkModel {
 #[derive(Debug, Clone, PartialEq)]
 pub struct EconomicMarkFilter {
     pub deck_id: String,
-    pub min_contained_metal: f64,
-    pub min_grade: f64,
-    pub max_depth_m: f64,
+    pub min_contained_metal: Qty<ContainedMetal>,
+    pub min_grade: Qty<GradeValue>,
+    pub max_depth_m: Qty<Length>,
 }
 
 impl EconomicMarkFilter {
     /// Validate economic filter thresholds.
     pub fn validate(&self) -> Result<(), Refusal> {
+        let min_m = self.min_contained_metal.value();
+        let min_g = self.min_grade.value();
+        let max_d = self.max_depth_m.value();
         if self.deck_id.trim().is_empty()
-            || !self.min_contained_metal.is_finite()
-            || self.min_contained_metal < 0.0
-            || !self.min_grade.is_finite()
-            || self.min_grade < 0.0
-            || !self.max_depth_m.is_finite()
-            || self.max_depth_m <= 0.0
+            || !min_m.is_finite()
+            || min_m < 0.0
+            || !min_g.is_finite()
+            || min_g < 0.0
+            || !max_d.is_finite()
+            || max_d <= 0.0
         {
             return Err(Refusal::new(
                 RefusalCode::OutsidePhysicalDomain109,
@@ -603,16 +645,14 @@ impl EconomicMarkFilter {
 #[derive(Debug, Clone, PartialEq)]
 pub struct TierOneDefinition {
     pub definition_id: String,
-    pub min_contained_metal: f64,
+    pub min_contained_metal: Qty<ContainedMetal>,
 }
 
 impl TierOneDefinition {
     /// Validate Tier-One threshold and explicit definition identifier.
     pub fn validate(&self) -> Result<(), Refusal> {
-        if self.definition_id.trim().is_empty()
-            || !self.min_contained_metal.is_finite()
-            || self.min_contained_metal <= 0.0
-        {
+        let min_m = self.min_contained_metal.value();
+        if self.definition_id.trim().is_empty() || !min_m.is_finite() || min_m <= 0.0 {
             return Err(Refusal::new(
                 RefusalCode::OutsidePhysicalDomain109,
                 "TierOneDefinition requires non-empty definition_id and min_contained_metal > 0",
@@ -651,10 +691,10 @@ impl LaplaceBackend {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LaplaceConfig {
     pub backend: LaplaceBackend,
-    pub grad_inf_tol: f64,
+    pub grad_inf_tol: Qty<Tolerance>,
     pub max_newton_iters: usize,
     pub max_line_search_steps: usize,
-    pub pcg_rel_tol: f64,
+    pub pcg_rel_tol: Qty<Tolerance>,
     pub pcg_max_iters: usize,
 }
 
@@ -662,10 +702,10 @@ impl Default for LaplaceConfig {
     fn default() -> Self {
         Self {
             backend: LaplaceBackend::DirectLdlt,
-            grad_inf_tol: 1.0e-8,
+            grad_inf_tol: Qty::new(1.0e-8),
             max_newton_iters: 50,
             max_line_search_steps: 40,
-            pcg_rel_tol: 1.0e-9,
+            pcg_rel_tol: Qty::new(1.0e-9),
             pcg_max_iters: 2000,
         }
     }
@@ -677,22 +717,24 @@ impl LaplaceConfig {
     pub fn matrix_free_large_scale() -> Self {
         Self {
             backend: LaplaceBackend::MatrixFreePcg,
-            grad_inf_tol: 1.0e-6,
+            grad_inf_tol: Qty::new(1.0e-6),
             max_newton_iters: 30,
             max_line_search_steps: 40,
-            pcg_rel_tol: 1.0e-7,
+            pcg_rel_tol: Qty::new(1.0e-7),
             pcg_max_iters: 1500,
         }
     }
 
     /// Validate solver tolerances and iteration limits.
     pub fn validate(&self) -> Result<(), Refusal> {
-        if !(self.grad_inf_tol.is_finite()
-            && self.grad_inf_tol > 0.0
+        let gtol = self.grad_inf_tol.value();
+        let ptol = self.pcg_rel_tol.value();
+        if !(gtol.is_finite()
+            && gtol > 0.0
             && self.max_newton_iters > 0
             && self.max_line_search_steps > 0
-            && self.pcg_rel_tol.is_finite()
-            && self.pcg_rel_tol > 0.0
+            && ptol.is_finite()
+            && ptol > 0.0
             && self.pcg_max_iters > 0)
         {
             return Err(Refusal::new(
@@ -713,15 +755,15 @@ impl LaplaceConfig {
 pub struct LaplaceCertificate {
     pub n_nodes: usize,
     pub iterations: usize,
-    pub grad_inf_norm: f64,
-    pub log_posterior_at_mode: f64,
-    pub newton_step_inf_norm: f64,
+    pub grad_inf_norm: Qty<Scalar>,
+    pub log_posterior_at_mode: Qty<Scalar>,
+    pub newton_step_inf_norm: Qty<Scalar>,
     /// Exact Sylvester inertia `(positive, negative)` of $H(w^*)$ under `DirectLdlt`.
     pub ldlt_inertia: Option<(usize, usize)>,
     /// True iff `DirectLdlt` certified `(positive == n_nodes, negative == 0)` OR `MatrixFreePcg`
     /// certified `min_spectral_lower_bound > 0` with strictly positive CG curvatures.
     pub all_pivots_positive: bool,
-    pub min_spectral_lower_bound: f64,
+    pub min_spectral_lower_bound: Qty<Precision>,
     pub backend: LaplaceBackend,
     pub converged: bool,
     pub certificate_digest: Digest32,
@@ -730,17 +772,14 @@ pub struct LaplaceCertificate {
 impl LaplaceCertificate {
     /// Fail-closed `PO-LODE-4` check refusing any uncertified or non-SPD Laplace fit (`FMINE-REF-207`).
     pub fn require_certified(&self, grad_tol: Real) -> Result<(), Refusal> {
-        let tol = grad_tol.validate()?.get();
-        if !self.converged
-            || !self.all_pivots_positive
-            || !self.grad_inf_norm.is_finite()
-            || self.grad_inf_norm >= tol
-        {
+        let tol = grad_tol.validate()?.raw();
+        let g_inf = self.grad_inf_norm.value();
+        if !self.converged || !self.all_pivots_positive || !g_inf.is_finite() || g_inf >= tol {
             return Err(Refusal::new(
                 RefusalCode::NumericalCertificateFailed207,
                 format!(
-                    "PO-LODE-4 LaplaceCertificate failed: converged={}, all_pivots_positive={}, grad_inf={:.3e} (tol={:.3e})",
-                    self.converged, self.all_pivots_positive, self.grad_inf_norm, tol
+                    "PO-LODE-4 LaplaceCertificate failed: converged={}, all_pivots_positive={}, grad_inf={g_inf:.3e} (tol={tol:.3e})",
+                    self.converged, self.all_pivots_positive
                 ),
             ));
         }
@@ -766,16 +805,16 @@ pub struct CoxLaplaceFit {
     pub mesh: RegularMesh2D,
     pub spde: SpdeParams,
     pub prior: MineralSystemsPrior,
-    pub prior_offset: Vec<f64>,
-    pub pi_lo: Vec<f64>,
-    pub pi_hi: Vec<f64>,
+    pub prior_offset: Vec<Qty<Scalar>>,
+    pub pi_lo: Vec<Qty<Probability>>,
+    pub pi_hi: Vec<Qty<Probability>>,
     pub coverage: Vec<CoverageConfidence>,
     pub observed_deposits: Vec<u64>,
     /// Unique global maximum a posteriori latent field $w^*$.
-    pub mode_w: Vec<f64>,
+    pub mode_w: Vec<Qty<Scalar>>,
     /// Poisson Hessian diagonal $d_i = a_i \pi_i \exp(\mu_i + w^*_i) \ge 0$ at mode.
-    pub hessian_diag_add: Vec<f64>,
-    pub digitized_effort_fraction: f64,
+    pub hessian_diag_add: Vec<Qty<Precision>>,
+    pub digitized_effort_fraction: Qty<AreaFraction>,
     pub certificate: LaplaceCertificate,
     h_factor: Option<LdltFactor>,
     q_diag: Option<Vec<f64>>,
@@ -784,33 +823,33 @@ pub struct CoxLaplaceFit {
 }
 
 impl CoxLaplaceFit {
-    /// Draw one posterior latent-field realization $w \sim \mathcal{N}(w^*, H(w^*)^{-1})$ via exact
-    /// Papandreou–Yuille Perturb-and-Map reusing the retained Hessian factor (or matrix-free PCG).
-    pub fn sample_latent_posterior(
+    fn sample_latent_posterior_raw(
         &self,
+        mode_raw: &[f64],
+        diag_raw: &[f64],
         seed_root: u64,
         realization: u64,
     ) -> Result<Vec<f64>, Refusal> {
         if let Some(fac) = &self.h_factor {
-            sample_laplace_posterior_with_factor(
+            sample_laplace_posterior_with_factor_raw(
                 &self.mesh,
                 &self.spde,
-                &self.mode_w,
-                &self.hessian_diag_add,
+                mode_raw,
+                diag_raw,
                 fac,
                 seed_root,
                 realization,
             )
         } else if let Some(qd) = &self.q_diag {
-            sample_laplace_posterior_pcg(
+            sample_laplace_posterior_pcg_raw(
                 &self.mesh,
                 &self.spde,
-                &self.mode_w,
-                &self.hessian_diag_add,
+                mode_raw,
+                diag_raw,
                 qd,
                 seed_root,
                 realization,
-                Real(self.pcg_rel_tol),
+                Real::new(Qty::new(self.pcg_rel_tol)),
                 self.pcg_max_iters,
             )
         } else {
@@ -821,9 +860,23 @@ impl CoxLaplaceFit {
         }
     }
 
+    /// Draw one posterior latent-field realization $w \sim \mathcal{N}(w^*, H(w^*)^{-1})$ via exact
+    /// Papandreou–Yuille Perturb-and-Map reusing the retained Hessian factor (or matrix-free PCG).
+    pub fn sample_latent_posterior(
+        &self,
+        seed_root: u64,
+        realization: u64,
+    ) -> Result<Vec<Qty<Scalar>>, Refusal> {
+        let mode_raw: Vec<f64> = self.mode_w.iter().map(|v| v.value()).collect();
+        let diag_raw: Vec<f64> = self.hessian_diag_add.iter().map(|v| v.value()).collect();
+        let draw =
+            self.sample_latent_posterior_raw(&mode_raw, &diag_raw, seed_root, realization)?;
+        Ok(draw.into_iter().map(Qty::new).collect())
+    }
+
     /// Evaluate the exact unnormalized SPDE–Cox log-posterior $\ell_{\text{post}}(w)$ at latent
     /// field `w`.
-    pub fn log_posterior_at(&self, w: &[f64]) -> Result<f64, Refusal> {
+    pub fn log_posterior_at(&self, w: &[Qty<Scalar>]) -> Result<Qty<Scalar>, Refusal> {
         let n = self.mesh.n_nodes();
         if w.len() != n {
             return Err(Refusal::new(
@@ -831,21 +884,25 @@ impl CoxLaplaceFit {
                 format!("log_posterior_at expected length {n}, got {}", w.len()),
             ));
         }
-        let areas = self.mesh.lump_mass_diag();
+        let areas = self.mesh.lump_mass_diag_raw();
+        let mu_raw: Vec<f64> = self.prior_offset.iter().map(|v| v.value()).collect();
+        let pi_raw: Vec<f64> = self.pi_lo.iter().map(|v| v.value()).collect();
+        let w_raw: Vec<f64> = w.iter().map(|v| v.value()).collect();
         let mut tmp = vec![0.0_f64; n];
-        eval_cox_log_posterior(
+        let lp = eval_cox_log_posterior(
             &self.mesh,
             &self.spde,
             &areas,
-            &self.prior_offset,
-            &self.pi_lo,
+            &mu_raw,
+            &pi_raw,
             &self.observed_deposits,
-            w,
+            &w_raw,
             &mut tmp,
             None,
             None,
             None,
-        )
+        )?;
+        Ok(Qty::new(lp))
     }
 
     /// Draw `n_draws` exact importance-corrected posterior latent fields from `n_proposals`
@@ -854,12 +911,13 @@ impl CoxLaplaceFit {
     ///
     /// Exact log importance weight cancels the Gaussian quadratic term identically:
     /// $\log \omega_m = \ell_{\text{post}}(w^{(m)}) + \frac{1}{2}(w^{(m)} - w^*)^T H(w^*)(w^{(m)} - w^*)$.
+    #[allow(clippy::type_complexity)]
     pub fn sample_importance_weighted_posterior(
         &self,
         n_proposals: usize,
         n_draws: usize,
         seed_root: u64,
-    ) -> Result<(Vec<Vec<f64>>, f64), Refusal> {
+    ) -> Result<(Vec<Vec<Qty<Scalar>>>, Qty<Scalar>), Refusal> {
         if n_proposals == 0 || n_draws == 0 {
             return Err(Refusal::new(
                 RefusalCode::OutsidePhysicalDomain109,
@@ -867,7 +925,11 @@ impl CoxLaplaceFit {
             ));
         }
         let n = self.mesh.n_nodes();
-        let areas = self.mesh.lump_mass_diag();
+        let areas = self.mesh.lump_mass_diag_raw();
+        let mu_raw: Vec<f64> = self.prior_offset.iter().map(|v| v.value()).collect();
+        let pi_raw: Vec<f64> = self.pi_lo.iter().map(|v| v.value()).collect();
+        let mode_raw: Vec<f64> = self.mode_w.iter().map(|v| v.value()).collect();
+        let diag_raw: Vec<f64> = self.hessian_diag_add.iter().map(|v| v.value()).collect();
         let mut tmp = vec![0.0_f64; n];
         let mut diff = vec![0.0_f64; n];
         let mut proposals = Vec::with_capacity(n_proposals);
@@ -875,13 +937,14 @@ impl CoxLaplaceFit {
         let mut max_lw = f64::NEG_INFINITY;
 
         for m in 0..n_proposals {
-            let w_m = self.sample_latent_posterior(seed_root, m as u64)?;
+            let w_m =
+                self.sample_latent_posterior_raw(&mode_raw, &diag_raw, seed_root, m as u64)?;
             let lp_target = eval_cox_log_posterior(
                 &self.mesh,
                 &self.spde,
                 &areas,
-                &self.prior_offset,
-                &self.pi_lo,
+                &mu_raw,
+                &pi_raw,
                 &self.observed_deposits,
                 &w_m,
                 &mut tmp,
@@ -890,12 +953,12 @@ impl CoxLaplaceFit {
                 None,
             )?;
             for i in 0..n {
-                diff[i] = w_m[i] - self.mode_w[i];
+                diff[i] = w_m[i] - mode_raw[i];
             }
-            let quad_q = half_quadratic_form_q(&self.mesh, &self.spde, &diff, &mut tmp)?;
+            let quad_q = half_quadratic_form_q_raw(&self.mesh, &self.spde, &diff, &mut tmp)?;
             let mut quad_d = 0.0_f64;
             for i in 0..n {
-                quad_d += 0.5 * self.hessian_diag_add[i] * diff[i] * diff[i];
+                quad_d += 0.5 * diag_raw[i] * diff[i] * diff[i];
             }
             let lw = lp_target + quad_q + quad_d;
             if !lw.is_finite() {
@@ -952,29 +1015,29 @@ impl CoxLaplaceFit {
                 idx += 1;
                 cdf += weights[idx];
             }
-            out.push(proposals[idx].clone());
+            out.push(proposals[idx].iter().copied().map(Qty::new).collect());
         }
-        Ok((out, ess_ratio))
+        Ok((out, Qty::new(ess_ratio)))
     }
 
     /// Per-node mode intensity $\lambda^*(s_i) = \exp(\mu_i + w^*_i)$.
     #[must_use]
-    pub fn mode_intensity(&self) -> Vec<f64> {
+    pub fn mode_intensity(&self) -> Vec<Qty<Intensity>> {
         self.prior_offset
             .iter()
             .zip(self.mode_w.iter())
-            .map(|(&m, &w)| det::exp(m + w))
+            .map(|(m, w)| Qty::new(det::exp(m.value() + w.value())))
             .collect()
     }
 
     /// Per-node undiscovered mode intensity $\lambda_{\text{undisc}}^*(s_i) = \lambda^*(s_i)(1 - \pi_{\text{lo}, i})$.
     #[must_use]
-    pub fn mode_undiscovered_intensity(&self) -> Vec<f64> {
+    pub fn mode_undiscovered_intensity(&self) -> Vec<Qty<Intensity>> {
         self.prior_offset
             .iter()
             .zip(self.mode_w.iter())
             .zip(self.pi_lo.iter())
-            .map(|((&m, &w), &pi)| det::exp(m + w) * (1.0 - pi))
+            .map(|((m, w), pi)| Qty::new(det::exp(m.value() + w.value()) * (1.0 - pi.value())))
             .collect()
     }
 }
@@ -1012,7 +1075,7 @@ fn eval_cox_log_posterior(
             diag[i] = rate;
         }
     }
-    let quad = half_quadratic_form_q(mesh, spde, w, tmp)?;
+    let quad = half_quadratic_form_q_raw(mesh, spde, w, tmp)?;
     let obj = lik - quad;
     if !obj.is_finite() {
         return Err(Refusal::new(
@@ -1021,7 +1084,7 @@ fn eval_cox_log_posterior(
         ));
     }
     if let (Some(qw), Some(grad), Some(diag)) = (qw_out, grad_out, diag_out.as_deref()) {
-        apply_q_matrix_free(mesh, spde, w, tmp, qw)?;
+        apply_q_matrix_free_raw(mesh, spde, w, tmp, qw)?;
         for i in 0..n {
             grad[i] = (y[i] as f64) - diag[i] - qw[i];
         }
@@ -1053,26 +1116,28 @@ pub fn fit_cox_laplace(
     config: &LaplaceConfig,
 ) -> Result<CoxLaplaceFit, Refusal> {
     config.validate()?;
-    let mu = model.validate()?;
+    let grad_inf_tol = config.grad_inf_tol.value();
+    let pcg_rel_tol = config.pcg_rel_tol.value();
+    let mu = model.validate_raw()?;
     let n = model.mesh.n_nodes();
-    let areas = model.mesh.lump_mass_diag();
+    let areas = model.mesh.lump_mass_diag_raw();
     let mut pi_lo = Vec::with_capacity(n);
     let mut pi_hi = Vec::with_capacity(n);
     let mut coverage = Vec::with_capacity(n);
     let mut y = Vec::with_capacity(n);
     for obs in &model.observations {
-        pi_lo.push(obs.pi_lower());
-        pi_hi.push(obs.pi_upper());
+        pi_lo.push(obs.pi_lower_raw());
+        pi_hi.push(obs.pi_upper_raw());
         coverage.push(obs.coverage);
         y.push(obs.observed_deposits);
     }
     let digitized_effort_fraction = model.digitized_effort_fraction();
-    let min_spectral_lb = model.spde.spectral_lower_bound(&model.mesh);
+    let min_spectral_lb = model.spde.spectral_lower_bound(&model.mesh).value();
 
     // Precompute symbolic LDLT pattern (once) or exact Q diagonal (once).
     let symbolic_ldlt = match config.backend {
         LaplaceBackend::DirectLdlt => {
-            let q_csr = assemble_q_plus_diag_csr(&model.mesh, &model.spde, None)?;
+            let q_csr = assemble_q_plus_diag_csr_raw(&model.mesh, &model.spde, None)?;
             Some(
                 SymbolicLdlt::analyze(&q_csr, DirectOrdering::Amd).map_err(|e| {
                     Refusal::new(
@@ -1086,7 +1151,7 @@ pub fn fit_cox_laplace(
     };
     let q_diag = match config.backend {
         LaplaceBackend::DirectLdlt => None,
-        LaplaceBackend::MatrixFreePcg => Some(diag_q_exact(&model.mesh, &model.spde)),
+        LaplaceBackend::MatrixFreePcg => Some(diag_q_exact_raw(&model.mesh, &model.spde)),
     };
 
     let mut w = vec![0.0_f64; n];
@@ -1118,10 +1183,10 @@ pub fn fit_cox_laplace(
 
     for iter in 0..=config.max_newton_iters {
         // Factor or prepare solve at current iterate.
-        if g_inf < config.grad_inf_tol {
+        if g_inf < grad_inf_tol {
             iters_taken = iter;
             if let Some(sym) = &symbolic_ldlt {
-                let h_csr = assemble_q_plus_diag_csr(&model.mesh, &model.spde, Some(&diag))?;
+                let h_csr = assemble_q_plus_diag_csr_raw(&model.mesh, &model.spde, Some(&diag))?;
                 let fac = sym.factor(&h_csr, &LdltOptions::default()).map_err(|e| {
                     Refusal::new(
                         RefusalCode::NumericalCertificateFailed207,
@@ -1150,8 +1215,8 @@ pub fn fit_cox_laplace(
             return Err(Refusal::new(
                 RefusalCode::NumericalCertificateFailed207,
                 format!(
-                    "SPDE–Cox Newton failed to converge in {} iterations (grad_inf={g_inf:.3e} >= tol={:.3e})",
-                    config.max_newton_iters, config.grad_inf_tol
+                    "SPDE–Cox Newton failed to converge in {} iterations (grad_inf={g_inf:.3e} >= tol={grad_inf_tol:.3e})",
+                    config.max_newton_iters
                 ),
             ));
         }
@@ -1164,7 +1229,7 @@ pub fn fit_cox_laplace(
                         "missing symbolic LDLT",
                     )
                 })?;
-                let h_csr = assemble_q_plus_diag_csr(&model.mesh, &model.spde, Some(&diag))?;
+                let h_csr = assemble_q_plus_diag_csr_raw(&model.mesh, &model.spde, Some(&diag))?;
                 let fac = sym.factor(&h_csr, &LdltOptions::default()).map_err(|e| {
                     Refusal::new(
                         RefusalCode::NumericalCertificateFailed207,
@@ -1201,14 +1266,14 @@ pub fn fit_cox_laplace(
                 })?;
                 // Eisenstat–Walker forcing bounded below by config.pcg_rel_tol so early Newton steps
                 // do not over-solve while final steps achieve full quadratic accuracy.
-                let forcing = (0.1 * g_inf).clamp(config.pcg_rel_tol, 1.0e-3);
-                let (sol, _) = solve_hessian_pcg(
+                let forcing = (0.1 * g_inf).clamp(pcg_rel_tol, 1.0e-3);
+                let (sol, _) = solve_hessian_pcg_raw(
                     &model.mesh,
                     &model.spde,
                     &diag,
                     qd,
                     &grad,
-                    Real(forcing),
+                    Real::new(Qty::new(forcing)),
                     config.pcg_max_iters,
                 )?;
                 sol
@@ -1312,8 +1377,8 @@ pub fn fit_cox_laplace(
 
     let mut enc = Encoder::new_frame(*b"LPCE", 1);
     enc.put_fixed(&model.mesh.digest().0);
-    enc.put_u64(canon_f64_bits(model.spde.range_m));
-    enc.put_u64(canon_f64_bits(model.spde.marginal_sd));
+    enc.put_u64(canon_f64_bits(model.spde.range_m.value()));
+    enc.put_u64(canon_f64_bits(model.spde.marginal_sd.value()));
     enc.put_u8(config.backend.tag());
     enc.put_u64(n as u64);
     enc.put_u64(iters_taken as u64);
@@ -1337,34 +1402,34 @@ pub fn fit_cox_laplace(
     let certificate = LaplaceCertificate {
         n_nodes: n,
         iterations: iters_taken,
-        grad_inf_norm: g_inf,
-        log_posterior_at_mode: obj,
-        newton_step_inf_norm: step_inf,
+        grad_inf_norm: Qty::new(g_inf),
+        log_posterior_at_mode: Qty::new(obj),
+        newton_step_inf_norm: Qty::new(step_inf),
         ldlt_inertia,
         all_pivots_positive,
-        min_spectral_lower_bound: min_spectral_lb,
+        min_spectral_lower_bound: Qty::new(min_spectral_lb),
         backend: config.backend,
         converged: true,
         certificate_digest,
     };
-    certificate.require_certified(Real(config.grad_inf_tol))?;
+    certificate.require_certified(Real::new(Qty::new(grad_inf_tol)))?;
 
     Ok(CoxLaplaceFit {
         mesh: model.mesh.clone(),
         spde: model.spde,
         prior: model.prior.clone(),
-        prior_offset: mu,
-        pi_lo,
-        pi_hi,
+        prior_offset: mu.into_iter().map(Qty::new).collect(),
+        pi_lo: pi_lo.into_iter().map(Qty::new).collect(),
+        pi_hi: pi_hi.into_iter().map(Qty::new).collect(),
         coverage,
         observed_deposits: y,
-        mode_w: w,
-        hessian_diag_add: diag,
+        mode_w: w.into_iter().map(Qty::new).collect(),
+        hessian_diag_add: diag.into_iter().map(Qty::new).collect(),
         digitized_effort_fraction,
         certificate,
         h_factor: final_factor,
         q_diag,
-        pcg_rel_tol: config.pcg_rel_tol,
+        pcg_rel_tol,
         pcg_max_iters: config.pcg_max_iters,
     })
 }
@@ -1387,12 +1452,12 @@ pub struct CoxLatentLogDensity {
 impl CoxLatentLogDensity {
     /// Construct a validated `LogDensity` target from a [`ThinnedCoxModel`].
     pub fn from_model(model: &ThinnedCoxModel) -> Result<Self, Refusal> {
-        let mu = model.validate()?;
-        let areas = model.mesh.lump_mass_diag();
+        let mu = model.validate_raw()?;
+        let areas = model.mesh.lump_mass_diag_raw();
         let pi_lo = model
             .observations
             .iter()
-            .map(NodeObservation::pi_lower)
+            .map(NodeObservation::pi_lower_raw)
             .collect();
         let y = model
             .observations
@@ -1421,7 +1486,10 @@ impl LogDensity for CoxLatentLogDensity {
             .collect()
     }
 
-    fn log_density_and_grad(&self, w: &[f64]) -> Result<(f64, Vec<f64>), Refusal> {
+    fn log_density_and_grad(
+        &self,
+        w: &[Qty<Scalar>],
+    ) -> Result<(Qty<Scalar>, Vec<Qty<Scalar>>), Refusal> {
         let n = self.mesh.n_nodes();
         if w.len() != n {
             return Err(Refusal::new(
@@ -1429,6 +1497,7 @@ impl LogDensity for CoxLatentLogDensity {
                 format!("CoxLatentLogDensity expected dim {n}, got {}", w.len()),
             ));
         }
+        let w_raw: Vec<f64> = w.iter().map(|v| v.value()).collect();
         let mut tmp = vec![0.0_f64; n];
         let mut qw = vec![0.0_f64; n];
         let mut grad = vec![0.0_f64; n];
@@ -1440,13 +1509,13 @@ impl LogDensity for CoxLatentLogDensity {
             &self.mu,
             &self.pi_lo,
             &self.y,
-            w,
+            &w_raw,
             &mut tmp,
             Some(&mut qw),
             Some(&mut grad),
             Some(&mut diag),
         )?;
-        Ok((lp, grad))
+        Ok((Qty::new(lp), grad.into_iter().map(Qty::new).collect()))
     }
 }
 
@@ -1454,7 +1523,7 @@ impl LogDensity for CoxLatentLogDensity {
 /// (`§11.4`, `PO-LODE-4` fallback), returning certified posterior chains and `RhatEssCertificate`.
 pub fn fit_cox_nuts(
     model: &ThinnedCoxModel,
-    initial_positions: &[Vec<f64>],
+    initial_positions: &[Vec<Qty<Scalar>>],
     config: &NutsConfig,
 ) -> Result<NutsResult, Refusal> {
     let target = CoxLatentLogDensity::from_model(model)?;
@@ -1501,37 +1570,37 @@ pub struct ContainedMetalSummary {
     pub deck_id: String,
     pub tier_one_definition_id: Option<String>,
     pub n_draws: usize,
-    pub mean_contained_metal: f64,
-    pub p10_contained_metal: f64,
-    pub p50_contained_metal: f64,
-    pub p90_contained_metal: f64,
-    pub prob_at_least_one_tier_one: Option<f64>,
-    pub economic_mark_pass_rate: f64,
+    pub mean_contained_metal: Qty<ContainedMetal>,
+    pub p10_contained_metal: Qty<ContainedMetal>,
+    pub p50_contained_metal: Qty<ContainedMetal>,
+    pub p90_contained_metal: Qty<ContainedMetal>,
+    pub prob_at_least_one_tier_one: Option<Qty<Probability>>,
+    pub economic_mark_pass_rate: Qty<Probability>,
 }
 
 /// Decision report for a polygon query $A$ (`§11.5(A)-(B)`, `PO-LODE-2`, `PO-LODE-3`, `GB-03`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct PolygonDecisionReport {
-    pub polygon_area: f64,
+    pub polygon_area: Qty<Area>,
     pub n_intersecting_nodes: usize,
     /// Expected observed discoveries in $A$ at the Laplace mode: $\sum_{i \in A} a_i \lambda_i \pi_i$.
-    pub expected_n_obs_at_mode: f64,
+    pub expected_n_obs_at_mode: Qty<ExpectedCount>,
     /// Expected undiscovered deposits in $A$ at the Laplace mode: $\sum_{i \in A} a_i \lambda_i (1 - \pi_i)$.
-    pub expected_n_undisc_at_mode: f64,
+    pub expected_n_undisc_at_mode: Qty<ExpectedCount>,
     /// Total expected deposits in $A$ at the Laplace mode: $\sum_{i \in A} a_i \lambda_i$.
     /// Satisfies `PO-LODE-2`: `expected_n_obs_at_mode + expected_n_undisc_at_mode == expected_n_total_at_mode`.
-    pub expected_n_total_at_mode: f64,
+    pub expected_n_total_at_mode: Qty<ExpectedCount>,
     /// `GB-03`: $P(N_{\text{undisc}}(A) \ge 1) = 1 - \mathbb{E}_{\text{post}}[\exp(-\Lambda_{\text{undisc}}(A))]$
     /// (expectation strictly OUTSIDE the exponential).
-    pub prob_at_least_one_undisc: f64,
-    pub prob_p10: f64,
-    pub prob_p50: f64,
-    pub prob_p90: f64,
+    pub prob_at_least_one_undisc: Qty<Probability>,
+    pub prob_p10: Qty<Probability>,
+    pub prob_p50: Qty<Probability>,
+    pub prob_p90: Qty<Probability>,
     /// Area fraction of $A$ with `CoverageConfidence ∈ {Low, Unknown}` (`A4`).
-    pub unknown_effort_area_fraction: f64,
+    pub unknown_effort_area_fraction: Qty<AreaFraction>,
     /// Explicit Manski interval `[p_lo, p_hi]` on $P(N_{\text{undisc}}(A) \ge 1)$ whenever `A4`
     /// unknown-effort cells intersect $A$ (mandatory when `unknown_effort_area_fraction > 0.10`).
-    pub manski_prob_bounds: Option<(f64, f64)>,
+    pub manski_prob_bounds: Option<(Qty<Probability>, Qty<Probability>)>,
     pub gate_lode_p4_passed: bool,
     /// Mineral-systems binding constraint $\arg\min_m \bar{p}_m(A)$ (§11.5(A)).
     pub limiting_ingredient: Option<Ingredient>,
@@ -1619,13 +1688,15 @@ pub fn query_polygon(
     if let Some(t) = &config.tier_one {
         t.validate()?;
     }
-    let gate_p4 = fit.digitized_effort_fraction >= GATE_LODE_P4_MIN_DIGITIZED_FRACTION;
+    let gate_p4 =
+        fit.digitized_effort_fraction.value() >= GATE_LODE_P4_MIN_DIGITIZED_FRACTION.value();
     if config.enforce_gate_lode_p4 && !gate_p4 {
         return Err(Refusal::new(
             RefusalCode::OutsidePhysicalDomain109,
             format!(
                 "GATE-LODE-P4 refused absolute probability: digitized effort fraction {:.3} < {:.2} (NoClaimInDomain)",
-                fit.digitized_effort_fraction, GATE_LODE_P4_MIN_DIGITIZED_FRACTION
+                fit.digitized_effort_fraction.value(),
+                GATE_LODE_P4_MIN_DIGITIZED_FRACTION.value()
             ),
         ));
     }
@@ -1638,7 +1709,8 @@ pub fn query_polygon(
     let mut n_undisc_pi_hi_mode = 0.0_f64;
     let mut n_total_mode = 0.0_f64;
 
-    for &(idx, w_area) in &weights {
+    for &(idx, w_qty) in &weights {
+        let w_area = w_qty.value();
         poly_area += w_area;
         if matches!(
             fit.coverage[idx],
@@ -1646,10 +1718,10 @@ pub fn query_polygon(
         ) {
             unknown_area += w_area;
         }
-        let lam = det::exp(fit.prior_offset[idx] + fit.mode_w[idx]);
+        let lam = det::exp(fit.prior_offset[idx].value() + fit.mode_w[idx].value());
         let cell_total = w_area * lam;
-        let pi_lo = fit.pi_lo[idx];
-        let pi_hi = fit.pi_hi[idx];
+        let pi_lo = fit.pi_lo[idx].value();
+        let pi_hi = fit.pi_hi[idx].value();
         n_total_mode += cell_total;
         n_obs_mode += cell_total * pi_lo;
         n_undisc_mode += cell_total * (1.0 - pi_lo);
@@ -1662,59 +1734,65 @@ pub fn query_polygon(
     };
 
     // Posterior ensemble for GB-03 (expectation OUTSIDE the exponential) and Manski bounds.
-    let (prob_mean, prob_p10, prob_p50, prob_p90, manski_bounds, undisc_draws) =
-        if config.n_posterior_draws == 0 {
-            let p_hi = 1.0 - det::exp(-n_undisc_mode);
-            let p_lo = 1.0 - det::exp(-n_undisc_pi_hi_mode);
-            let manski = if unknown_area > 0.0 {
-                Some((p_lo.min(p_hi), p_hi.max(p_lo)))
-            } else {
-                None
-            };
-            (p_hi, p_hi, p_hi, p_hi, manski, vec![n_undisc_mode])
+    let (prob_mean, prob_p10, prob_p50, prob_p90, manski_bounds, undisc_draws) = if config
+        .n_posterior_draws
+        == 0
+    {
+        let p_hi = 1.0 - det::exp(-n_undisc_mode);
+        let p_lo = 1.0 - det::exp(-n_undisc_pi_hi_mode);
+        let manski = if unknown_area > 0.0 {
+            Some((p_lo.min(p_hi), p_hi.max(p_lo)))
         } else {
-            let mut probs_hi = Vec::with_capacity(config.n_posterior_draws);
-            let mut sum_surv_hi = 0.0_f64;
-            let mut sum_surv_lo = 0.0_f64;
-            let mut lambda_draws = Vec::with_capacity(config.n_posterior_draws);
-
-            for r in 0..config.n_posterior_draws {
-                let w_draw = fit.sample_latent_posterior(config.seed_root, r as u64)?;
-                let mut lam_undisc_hi = 0.0_f64;
-                let mut lam_undisc_lo = 0.0_f64;
-                for &(idx, w_area) in &weights {
-                    let eta = fit.prior_offset[idx] + w_draw[idx];
-                    if !eta.is_finite() || eta > MAX_SAFE_LOG_INTENSITY {
-                        return Err(Refusal::new(
-                            RefusalCode::NumericalCertificateFailed207,
-                            format!("posterior draw {r} node {idx} log-intensity {eta} overflowed"),
-                        ));
-                    }
-                    let lam = det::exp(eta);
-                    lam_undisc_hi += w_area * lam * (1.0 - fit.pi_lo[idx]);
-                    lam_undisc_lo += w_area * lam * (1.0 - fit.pi_hi[idx]);
-                }
-                lambda_draws.push(lam_undisc_hi);
-                let surv_hi = det::exp(-lam_undisc_hi);
-                let surv_lo = det::exp(-lam_undisc_lo);
-                sum_surv_hi += surv_hi;
-                sum_surv_lo += surv_lo;
-                probs_hi.push(1.0 - surv_hi);
-            }
-            let denom = config.n_posterior_draws as f64;
-            let p_mean_hi = 1.0 - (sum_surv_hi / denom);
-            let p_mean_lo = 1.0 - (sum_surv_lo / denom);
-            probs_hi.sort_by(|a, b| a.total_cmp(b));
-            let p10 = sorted_quantile(&probs_hi, 0.10);
-            let p50 = sorted_quantile(&probs_hi, 0.50);
-            let p90 = sorted_quantile(&probs_hi, 0.90);
-            let manski = if unknown_area > 0.0 || unknown_frac > MANSKI_UNKNOWN_AREA_THRESHOLD {
-                Some((p_mean_lo.min(p_mean_hi), p_mean_hi.max(p_mean_lo)))
-            } else {
-                None
-            };
-            (p_mean_hi, p10, p50, p90, manski, lambda_draws)
+            None
         };
+        (p_hi, p_hi, p_hi, p_hi, manski, vec![n_undisc_mode])
+    } else {
+        let mode_raw: Vec<f64> = fit.mode_w.iter().map(|v| v.value()).collect();
+        let diag_raw: Vec<f64> = fit.hessian_diag_add.iter().map(|v| v.value()).collect();
+        let mut probs_hi = Vec::with_capacity(config.n_posterior_draws);
+        let mut sum_surv_hi = 0.0_f64;
+        let mut sum_surv_lo = 0.0_f64;
+        let mut lambda_draws = Vec::with_capacity(config.n_posterior_draws);
+
+        for r in 0..config.n_posterior_draws {
+            let w_draw =
+                fit.sample_latent_posterior_raw(&mode_raw, &diag_raw, config.seed_root, r as u64)?;
+            let mut lam_undisc_hi = 0.0_f64;
+            let mut lam_undisc_lo = 0.0_f64;
+            for &(idx, w_qty) in &weights {
+                let w_area = w_qty.value();
+                let eta = fit.prior_offset[idx].value() + w_draw[idx];
+                if !eta.is_finite() || eta > MAX_SAFE_LOG_INTENSITY {
+                    return Err(Refusal::new(
+                        RefusalCode::NumericalCertificateFailed207,
+                        format!("posterior draw {r} node {idx} log-intensity {eta} overflowed"),
+                    ));
+                }
+                let lam = det::exp(eta);
+                lam_undisc_hi += w_area * lam * (1.0 - fit.pi_lo[idx].value());
+                lam_undisc_lo += w_area * lam * (1.0 - fit.pi_hi[idx].value());
+            }
+            lambda_draws.push(lam_undisc_hi);
+            let surv_hi = det::exp(-lam_undisc_hi);
+            let surv_lo = det::exp(-lam_undisc_lo);
+            sum_surv_hi += surv_hi;
+            sum_surv_lo += surv_lo;
+            probs_hi.push(1.0 - surv_hi);
+        }
+        let denom = config.n_posterior_draws as f64;
+        let p_mean_hi = 1.0 - (sum_surv_hi / denom);
+        let p_mean_lo = 1.0 - (sum_surv_lo / denom);
+        probs_hi.sort_by(|a, b| a.total_cmp(b));
+        let p10 = sorted_quantile(&probs_hi, 0.10);
+        let p50 = sorted_quantile(&probs_hi, 0.50);
+        let p90 = sorted_quantile(&probs_hi, 0.90);
+        let manski = if unknown_area > 0.0 || unknown_frac > MANSKI_UNKNOWN_AREA_THRESHOLD.value() {
+            Some((p_mean_lo.min(p_mean_hi), p_mean_hi.max(p_mean_lo)))
+        } else {
+            None
+        };
+        (p_mean_hi, p10, p50, p90, manski, lambda_draws)
+    };
 
     // Optional compound Cox contained-metal Monte Carlo (§11.5(B)).
     let contained_metal = if let (Some(mark), Some(filter)) =
@@ -1733,7 +1811,16 @@ pub fn query_polygon(
         let mut tier_one_hits = 0usize;
         let mut total_sampled_deposits = 0u64;
         let mut econ_passed_deposits = 0u64;
-        let sqrt_one_minus_r2 = det::sqrt(1.0 - mark.grade_tonnage_corr * mark.grade_tonnage_corr);
+        let corr = mark.grade_tonnage_corr.value();
+        let sqrt_one_minus_r2 = det::sqrt(1.0 - corr * corr);
+        let mu_t = mark.tonnage.mu_log_tonnes.value();
+        let sd_t = mark.tonnage.sigma_log_tonnes.value();
+        let mu_g = mark.log_grade_mean.value();
+        let sd_g = mark.log_grade_sd.value();
+        let mark_max_depth = mark.max_depth_m.value();
+        let min_metal = filter.min_contained_metal.value();
+        let min_grade = filter.min_grade.value();
+        let filter_max_depth = filter.max_depth_m.value();
 
         for &lam_u in &undisc_draws {
             if !lam_u.is_finite() || lam_u > MAX_COMPOUND_COX_EXPECTED_DEPOSITS {
@@ -1752,12 +1839,11 @@ pub fn query_polygon(
                 let u_t = ((rng.next_u64() >> 11) as f64 + 0.5) * (1.0 / ((1u64 << 53) as f64));
                 let u_g = ((rng.next_u64() >> 11) as f64 + 0.5) * (1.0 / ((1u64 << 53) as f64));
                 let u_z = ((rng.next_u64() >> 11) as f64 + 0.5) * (1.0 / ((1u64 << 53) as f64));
-                let tonnes = mark.tonnage.quantile(Real(u_t))?;
-                let z_t =
-                    (det::ln(tonnes) - mark.tonnage.mu_log_tonnes) / mark.tonnage.sigma_log_tonnes;
-                let z_g = mark.grade_tonnage_corr * z_t + sqrt_one_minus_r2 * det::norm_ppf(u_g);
-                let grade = det::exp(mark.log_grade_mean + mark.log_grade_sd * z_g);
-                let depth = u_z * mark.max_depth_m;
+                let tonnes = mark.tonnage.quantile(Real::new(Qty::new(u_t)))?.value();
+                let z_t = (det::ln(tonnes) - mu_t) / sd_t;
+                let z_g = corr * z_t + sqrt_one_minus_r2 * det::norm_ppf(u_g);
+                let grade = det::exp(mu_g + sd_g * z_g);
+                let depth = u_z * mark_max_depth;
                 let metal = tonnes * grade;
                 if !grade.is_finite() || !metal.is_finite() {
                     return Err(Refusal::new(
@@ -1765,10 +1851,7 @@ pub fn query_polygon(
                         "compound Cox mark draw overflowed f64",
                     ));
                 }
-                if metal >= filter.min_contained_metal
-                    && grade >= filter.min_grade
-                    && depth <= filter.max_depth_m
-                {
+                if metal >= min_metal && grade >= min_grade && depth <= filter_max_depth {
                     econ_passed_deposits += 1;
                     sum_metal += metal;
                     if !sum_metal.is_finite() {
@@ -1778,7 +1861,7 @@ pub fn query_polygon(
                         ));
                     }
                     if let Some(t1) = &config.tier_one
-                        && metal >= t1.min_contained_metal
+                        && metal >= t1.min_contained_metal.value()
                     {
                         has_tier_one = true;
                     }
@@ -1806,15 +1889,15 @@ pub fn query_polygon(
             deck_id: filter.deck_id.clone(),
             tier_one_definition_id: config.tier_one.as_ref().map(|t| t.definition_id.clone()),
             n_draws,
-            mean_contained_metal: mean_metal,
-            p10_contained_metal: sorted_quantile(&metals, 0.10),
-            p50_contained_metal: sorted_quantile(&metals, 0.50),
-            p90_contained_metal: sorted_quantile(&metals, 0.90),
+            mean_contained_metal: Qty::new(mean_metal),
+            p10_contained_metal: Qty::new(sorted_quantile(&metals, 0.10)),
+            p50_contained_metal: Qty::new(sorted_quantile(&metals, 0.50)),
+            p90_contained_metal: Qty::new(sorted_quantile(&metals, 0.90)),
             prob_at_least_one_tier_one: config
                 .tier_one
                 .as_ref()
-                .map(|_| (tier_one_hits as f64) / (n_draws as f64)),
-            economic_mark_pass_rate: pass_rate,
+                .map(|_| Qty::new((tier_one_hits as f64) / (n_draws as f64))),
+            economic_mark_pass_rate: Qty::new(pass_rate),
         })
     } else {
         None
@@ -1866,34 +1949,34 @@ pub fn query_polygon(
             enc.put_u8(0);
         }
         enc.put_u64(cm.n_draws as u64);
-        enc.put_u64(canon_f64_bits(cm.mean_contained_metal));
-        enc.put_u64(canon_f64_bits(cm.p10_contained_metal));
-        enc.put_u64(canon_f64_bits(cm.p50_contained_metal));
-        enc.put_u64(canon_f64_bits(cm.p90_contained_metal));
+        enc.put_u64(canon_f64_bits(cm.mean_contained_metal.value()));
+        enc.put_u64(canon_f64_bits(cm.p10_contained_metal.value()));
+        enc.put_u64(canon_f64_bits(cm.p50_contained_metal.value()));
+        enc.put_u64(canon_f64_bits(cm.p90_contained_metal.value()));
         if let Some(p_t1) = cm.prob_at_least_one_tier_one {
             enc.put_u8(1);
-            enc.put_u64(canon_f64_bits(p_t1));
+            enc.put_u64(canon_f64_bits(p_t1.value()));
         } else {
             enc.put_u8(0);
         }
-        enc.put_u64(canon_f64_bits(cm.economic_mark_pass_rate));
+        enc.put_u64(canon_f64_bits(cm.economic_mark_pass_rate.value()));
     } else {
         enc.put_u8(0);
     }
     let report_digest = blake3_hash(&enc.finish());
 
     Ok(PolygonDecisionReport {
-        polygon_area: poly_area,
+        polygon_area: Qty::new(poly_area),
         n_intersecting_nodes: weights.len(),
-        expected_n_obs_at_mode: n_obs_mode,
-        expected_n_undisc_at_mode: n_undisc_mode,
-        expected_n_total_at_mode: n_total_mode,
-        prob_at_least_one_undisc: prob_mean,
-        prob_p10,
-        prob_p50,
-        prob_p90,
-        unknown_effort_area_fraction: unknown_frac,
-        manski_prob_bounds: manski_bounds,
+        expected_n_obs_at_mode: Qty::new(n_obs_mode),
+        expected_n_undisc_at_mode: Qty::new(n_undisc_mode),
+        expected_n_total_at_mode: Qty::new(n_total_mode),
+        prob_at_least_one_undisc: Qty::new(prob_mean),
+        prob_p10: Qty::new(prob_p10),
+        prob_p50: Qty::new(prob_p50),
+        prob_p90: Qty::new(prob_p90),
+        unknown_effort_area_fraction: Qty::new(unknown_frac),
+        manski_prob_bounds: manski_bounds.map(|(lo, hi)| (Qty::new(lo), Qty::new(hi))),
         gate_lode_p4_passed: gate_p4,
         limiting_ingredient,
         contained_metal,
@@ -1916,16 +1999,18 @@ pub enum SearchMode {
     /// Single-target mode: one causative body is asserted to exist (`anomaly_exists_prob` in `(0, 1]`).
     /// Koopman update $p'_i = p_i (1 - d_i) / (1 - \sum_j p_j d_j)$ preserves total probability mass
     /// (`PO-LODE-6`) and shifts mass elsewhere by $1 / (1 - \sum p_j d_j)$.
-    SingleTarget { anomaly_exists_prob: f64 },
+    SingleTarget {
+        anomaly_exists_prob: Qty<Probability>,
+    },
 }
 
 /// Discrete prior/posterior hypothesis over per-hole detection probability $d_h \in [0, 1)$
 /// (`GB-02` AF447 check: e.g., 50/50 on `{0.35, 0.15}`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DetectionHypothesis {
-    pub weight: f64,
+    pub weight: Qty<Probability>,
     /// Per-hole detection probability $d_h \in [0, 1)$. Detection is NEVER 1 (§11.5(D)).
-    pub hole_detection_prob: f64,
+    pub hole_detection_prob: Qty<Probability>,
 }
 
 /// Negative drill program evaluated against a target cell (`GB-02`, §11.5(D)).
@@ -1943,20 +2028,20 @@ pub struct SearchUpdate {
     pub mode: SearchMode,
     pub target_cell: usize,
     /// Prior cell values (intensities $\Lambda_i$ for `Cox`, probabilities $p_i$ for `SingleTarget`).
-    pub before: Vec<f64>,
+    pub before: Vec<Qty<Scalar>>,
     /// Posterior cell values after negative drilling (marginalized over detection hypotheses).
-    pub after: Vec<f64>,
+    pub after: Vec<Qty<Scalar>>,
     /// Prior probability $P(\ge 1 \text{ in target})$ before drilling.
-    pub target_prob_before: f64,
+    pub target_prob_before: Qty<Probability>,
     /// Posterior probability $P(\ge 1 \text{ in target})$ after negative drilling.
-    pub target_prob_after: f64,
+    pub target_prob_after: Qty<Probability>,
     /// Total probability mass shifted to cells other than `target_cell`.
     /// Identically `0.0` under `SearchMode::Cox`; strictly positive under `SearchMode::SingleTarget`
     /// when `d > 0` and other cells hold positive mass.
-    pub mass_moved_elsewhere: f64,
+    pub mass_moved_elsewhere: Qty<Probability>,
     /// Posterior weights on each detection hypothesis after observing `dry_hole_count` dry holes
     /// (Bayesian updating of the AF447 detection model, `GB-02`).
-    pub detection_posterior_weights: Vec<f64>,
+    pub detection_posterior_weights: Vec<Qty<Probability>>,
     pub update_digest: Digest32,
 }
 
@@ -1971,7 +2056,7 @@ pub struct SearchUpdate {
 ///   $p'_i = p_i (1 - D_i) / (1 - \sum_j p_j D_j)$ with exact total mass conservation (`PO-LODE-6`).
 pub fn apply_negative_drill_update(
     mode: SearchMode,
-    before: &[f64],
+    before: &[Qty<Scalar>],
     spec: &NegativeDrillSpec,
 ) -> Result<SearchUpdate, Refusal> {
     if before.is_empty() || spec.target_cell >= before.len() {
@@ -1984,7 +2069,8 @@ pub fn apply_negative_drill_update(
             ),
         ));
     }
-    if before.iter().any(|&v| !v.is_finite() || v < 0.0) {
+    let before_raw: Vec<f64> = before.iter().map(|v| v.value()).collect();
+    if before_raw.iter().any(|&v| !v.is_finite() || v < 0.0) {
         return Err(Refusal::new(
             RefusalCode::OutsidePhysicalDomain109,
             "before vector must contain finite non-negative values",
@@ -1998,25 +2084,23 @@ pub fn apply_negative_drill_update(
     }
     let mut weight_sum = 0.0_f64;
     for (idx, h) in spec.detection_hypotheses.iter().enumerate() {
-        if !h.weight.is_finite() || h.weight <= 0.0 {
+        let hw = h.weight.value();
+        let hdp = h.hole_detection_prob.value();
+        if !hw.is_finite() || hw <= 0.0 {
             return Err(Refusal::new(
                 RefusalCode::OutsidePhysicalDomain109,
                 format!("detection hypothesis {idx} weight must be finite and > 0"),
             ));
         }
-        if !h.hole_detection_prob.is_finite()
-            || h.hole_detection_prob < 0.0
-            || h.hole_detection_prob >= 1.0
-        {
+        if !hdp.is_finite() || !(0.0..1.0).contains(&hdp) {
             return Err(Refusal::new(
                 RefusalCode::OutsidePhysicalDomain109,
                 format!(
-                    "detection hypothesis {idx}: hole_detection_prob {} must lie in [0, 1) (detection is never 1)",
-                    h.hole_detection_prob
+                    "detection hypothesis {idx}: hole_detection_prob {hdp} must lie in [0, 1) (detection is never 1)"
                 ),
             ));
         }
-        weight_sum += h.weight;
+        weight_sum += hw;
     }
     if (weight_sum - 1.0).abs() > 1.0e-9 {
         return Err(Refusal::new(
@@ -2025,7 +2109,7 @@ pub fn apply_negative_drill_update(
         ));
     }
 
-    let n = before.len();
+    let n = before_raw.len();
     let t = spec.target_cell;
     let mut after = vec![0.0_f64; n];
     let mut post_hyp_weights = vec![0.0_f64; spec.detection_hypotheses.len()];
@@ -2035,7 +2119,7 @@ pub fn apply_negative_drill_update(
 
     match mode {
         SearchMode::Cox => {
-            let lam0 = before[t];
+            let lam0 = before_raw[t];
             target_prob_before = 1.0 - det::exp(-lam0);
             // Exact log-sum-exp Bayesian posterior over detection hypotheses h:
             // log P(dry | d_h) = -lam0 * D_prog(d_h), preventing underflow even at large lam0.
@@ -2043,9 +2127,9 @@ pub fn apply_negative_drill_update(
             let mut log_w_liks = Vec::with_capacity(spec.detection_hypotheses.len());
             let mut max_log_w_lik = f64::NEG_INFINITY;
             for h in &spec.detection_hypotheses {
-                let miss = pow_u32(1.0 - h.hole_detection_prob, spec.dry_hole_count);
+                let miss = pow_u32(1.0 - h.hole_detection_prob.value(), spec.dry_hole_count);
                 let d_prog = 1.0 - miss;
-                let log_wl = det::ln(h.weight) - lam0 * d_prog;
+                let log_wl = det::ln(h.weight.value()) - lam0 * d_prog;
                 if log_wl > max_log_w_lik {
                     max_log_w_lik = log_wl;
                 }
@@ -2074,7 +2158,7 @@ pub fn apply_negative_drill_update(
                 lam_after_mean += wp * lam_h;
                 p_after += wp * (1.0 - det::exp(-lam_h));
             }
-            after.copy_from_slice(before);
+            after.copy_from_slice(&before_raw);
             after[t] = lam_after_mean;
             target_prob_after = p_after;
             mass_moved_elsewhere = 0.0;
@@ -2082,27 +2166,23 @@ pub fn apply_negative_drill_update(
         SearchMode::SingleTarget {
             anomaly_exists_prob,
         } => {
-            if !anomaly_exists_prob.is_finite()
-                || anomaly_exists_prob <= 0.0
-                || anomaly_exists_prob > 1.0
-            {
+            let aep = anomaly_exists_prob.value();
+            if !aep.is_finite() || aep <= 0.0 || aep > 1.0 {
+                return Err(Refusal::new(
+                    RefusalCode::OutsidePhysicalDomain109,
+                    format!("SingleTarget anomaly_exists_prob must lie in (0, 1], got {aep}"),
+                ));
+            }
+            let sum_before: f64 = before_raw.iter().sum();
+            if (sum_before - aep).abs() > 1.0e-9 {
                 return Err(Refusal::new(
                     RefusalCode::OutsidePhysicalDomain109,
                     format!(
-                        "SingleTarget anomaly_exists_prob must lie in (0, 1], got {anomaly_exists_prob}"
+                        "SingleTarget cell probabilities sum to {sum_before}, expected anomaly_exists_prob={aep}"
                     ),
                 ));
             }
-            let sum_before: f64 = before.iter().sum();
-            if (sum_before - anomaly_exists_prob).abs() > 1.0e-9 {
-                return Err(Refusal::new(
-                    RefusalCode::OutsidePhysicalDomain109,
-                    format!(
-                        "SingleTarget cell probabilities sum to {sum_before}, expected anomaly_exists_prob={anomaly_exists_prob}"
-                    ),
-                ));
-            }
-            let p_t = before[t];
+            let p_t = before_raw[t];
             target_prob_before = p_t;
             // Given hypothesis h, miss probability m_h = (1 - d_h)^k and program detection D_h = 1 - m_h.
             // Likelihood of dry program written without cancellation: P(dry | h) = (1 - p_t) + p_t * m_h.
@@ -2110,7 +2190,7 @@ pub fn apply_negative_drill_update(
             let mut miss_probs = Vec::with_capacity(spec.detection_hypotheses.len());
             let mut liks = Vec::with_capacity(spec.detection_hypotheses.len());
             for h in &spec.detection_hypotheses {
-                let miss = pow_u32(1.0 - h.hole_detection_prob, spec.dry_hole_count);
+                let miss = pow_u32(1.0 - h.hole_detection_prob.value(), spec.dry_hole_count);
                 let lik = (1.0 - p_t) + p_t * miss;
                 if !lik.is_finite() || lik <= 0.0 {
                     return Err(Refusal::new(
@@ -2120,7 +2200,7 @@ pub fn apply_negative_drill_update(
                 }
                 miss_probs.push(miss);
                 liks.push(lik);
-                evidence_z += h.weight * lik;
+                evidence_z += h.weight.value() * lik;
             }
             if !evidence_z.is_finite() || evidence_z <= 0.0 {
                 return Err(Refusal::new(
@@ -2129,14 +2209,14 @@ pub fn apply_negative_drill_update(
                 ));
             }
             for (i, h) in spec.detection_hypotheses.iter().enumerate() {
-                let wp = (h.weight * liks[i]) / evidence_z;
+                let wp = (h.weight.value() * liks[i]) / evidence_z;
                 post_hyp_weights[i] = wp;
                 let denom = liks[i];
                 for cell in 0..n {
                     let updated = if cell == t {
-                        before[cell] * miss_probs[i] / denom
+                        before_raw[cell] * miss_probs[i] / denom
                     } else {
-                        before[cell] / denom
+                        before_raw[cell] / denom
                     };
                     after[cell] += wp * updated;
                 }
@@ -2145,7 +2225,7 @@ pub fn apply_negative_drill_update(
             let mut moved = 0.0_f64;
             for cell in 0..n {
                 if cell != t {
-                    moved += after[cell] - before[cell];
+                    moved += after[cell] - before_raw[cell];
                 }
             }
             mass_moved_elsewhere = moved;
@@ -2159,13 +2239,13 @@ pub fn apply_negative_drill_update(
             anomaly_exists_prob,
         } => {
             enc.put_u8(2);
-            enc.put_u64(canon_f64_bits(anomaly_exists_prob));
+            enc.put_u64(canon_f64_bits(anomaly_exists_prob.value()));
         }
     }
     enc.put_u64(t as u64);
     enc.put_u32(spec.dry_hole_count);
     enc.put_u64(n as u64);
-    for &b in before {
+    for &b in &before_raw {
         enc.put_u64(canon_f64_bits(b));
     }
     for &a in &after {
@@ -2180,8 +2260,8 @@ pub fn apply_negative_drill_update(
         .iter()
         .zip(post_hyp_weights.iter())
     {
-        enc.put_u64(canon_f64_bits(h.weight));
-        enc.put_u64(canon_f64_bits(h.hole_detection_prob));
+        enc.put_u64(canon_f64_bits(h.weight.value()));
+        enc.put_u64(canon_f64_bits(h.hole_detection_prob.value()));
         enc.put_u64(canon_f64_bits(wp));
     }
     let update_digest = blake3_hash(&enc.finish());
@@ -2190,11 +2270,11 @@ pub fn apply_negative_drill_update(
         mode,
         target_cell: t,
         before: before.to_vec(),
-        after,
-        target_prob_before,
-        target_prob_after,
-        mass_moved_elsewhere,
-        detection_posterior_weights: post_hyp_weights,
+        after: after.into_iter().map(Qty::new).collect(),
+        target_prob_before: Qty::new(target_prob_before),
+        target_prob_after: Qty::new(target_prob_after),
+        mass_moved_elsewhere: Qty::new(mass_moved_elsewhere),
+        detection_posterior_weights: post_hyp_weights.into_iter().map(Qty::new).collect(),
         update_digest,
     })
 }

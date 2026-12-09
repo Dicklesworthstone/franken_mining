@@ -17,7 +17,7 @@ Lodestar Bayesian inference engine (`BD-232`, `BD-233`, plan §11.4, §27.3, §2
 - [`NutsConfig`] (deterministic `seed_root`, warmup/draw counts, `target_accept`, `max_treedepth`, `max_delta_h`, optional fixed step size, [`DiagnosticThresholds`]) and initial chain coordinates (`>= 2` chains).
 - Smooth [`Bijector`] specifications (`Identity`, `Positive`, `UnitInterval`, `LowerBounded`, `Bounded`) with finite [`Real`] coordinates.
 - Planar CRS-checked [`RegularMesh2D`], [`SpdeParams`] (range $\rho > 0$, marginal SD $\sigma > 0$), [`MineralSystemsPrior`], per-node [`NodeObservation`] (`cumulative_hazard`, `CoverageConfidence`, `manski_era_pi_max`, `observed_deposits`), [`Polygon2D`], [`GradeTonnageMarkModel`] / [`EconomicMarkFilter`], and [`NegativeDrillSpec`].
-- Dependencies: `fmine-core`, `fmine-crs`, `fmine-evidence`, `fmine-numerics`, `fmine-explore` (`E -> K1/K0/S0`; zero external crates in workspace closure per `FD-FJ-00` fallback; `frankenjax@fa93fb77` `fj-ad` verified out-of-band as a `GATE-ORACLE-01` gradient parity oracle).
+- Dependencies: `fmine-core`, `fmine-crs`, `fmine-evidence`, `fmine-units`, `fmine-numerics`, `fmine-explore` (`E -> K1/K0/S0`; zero external crates in workspace closure per `FD-FJ-00` fallback; `frankenjax@fa93fb77` `fj-ad` verified out-of-band as a `GATE-ORACLE-01` gradient parity oracle).
 
 ## 3. Outputs
 - [`NutsResult`] carrying unconstrained posterior draws (`chains[chain][draw][param]`), per-chain [`ChainRuntimeStats`] (adapted step size, divergences, max-treedepth hits, acceptance probability, Hamiltonian energies), and [`RhatEssCertificate`].
@@ -35,7 +35,7 @@ Lodestar Bayesian inference engine (`BD-232`, `BD-233`, plan §11.4, §27.3, §2
 - `PO-LODE-6`: `SearchMode::SingleTarget` satisfies exact Koopman update $p'_i = p_i(1 - D_i)/(1 - \sum p_j D_j)$ and conserves total mass; `SearchMode::Cox` moves identically `0.0` mass elsewhere; detection probability $d_h = 1$ is refused.
 - `G-CRS-1`: Geographic `Epsg4326` or mismatched CRS between mesh and polygon refuses with `FMINE-REF-106`.
 - `INV-010`: Same `seed_root`, inputs, and config produce bitwise-identical outputs on the same ISA (`BitwisePortable` for `ad`/`bijector`/`diagnostics`/`nuts`; `DeterministicPerIsa` for `spde`/`cox` due to `fmine-numerics::sparse` FMA).
-- `L-6`: Zero bare `f64` parameters in `pub fn` signatures (`xtask check-claims`).
+- `L-6`: Zero bare `f64` parameters, return types, or public struct/enum fields across the crate (`0/0` in `xtask check-claims`); all public physical and dimensionless scalars use typed `Qty<...>` markers (`Length`, `Mass`, `Area`, `InverseLength`, `Precision`, `Probability`, `AreaFraction`, `Hazard`, `Intensity`, `ExpectedCount`, `ContainedMetal`, `GradeValue`, `Rhat`, `Ess`, `Ebfmi`, `Tolerance`, `Scalar`).
 - `GATE-ORACLE-01`: `fixtures/fmine-infer/fj_ad_gradients.txt` is captured directly from pinned `frankenjax@fa93fb77` (`fj-core`, `fj-lax`, `fj-ad`) with a 9-field `.capture.toml` record and verified against `fmine-infer::ad::Tape`.
 
 ## 5. Refusals
@@ -71,7 +71,7 @@ Lodestar Bayesian inference engine (`BD-232`, `BD-233`, plan §11.4, §27.3, §2
 - `nuts`: `NutsConfig`, `NutsResult`, `sample_nuts`
 - `spde`: `MAX_MESH_NODES`, `RegularMesh2D`, `Polygon2D`, `SpdeParams`, `PcgStats`, `check_same_crs`, `assemble_k_csr`, `assemble_q_plus_diag_csr`, `apply_k_matrix_free`, `apply_q_matrix_free`, `half_quadratic_form_q`, `diag_q_exact`, `solve_hessian_pcg`, `solve_k_pcg`, `sample_spde_prior_direct`, `sample_spde_prior_with_factor`, `sample_spde_prior_pcg`, `sample_laplace_posterior_with_factor`, `sample_laplace_posterior_pcg`
 - `cox`: `GATE_LODE_P4_MIN_DIGITIZED_FRACTION`, `MANSKI_UNKNOWN_AREA_THRESHOLD`, `IngredientProxy`, `MineralSystemsPrior`, `NodeObservation`, `ThinnedCoxModel`, `SplicedLognormalGpd`, `GradeTonnageMarkModel`, `EconomicMarkFilter`, `TierOneDefinition`, `LaplaceBackend`, `LaplaceConfig`, `LaplaceCertificate`, `CoxLaplaceFit` (incl. `log_posterior_at`, `sample_importance_weighted_posterior`), `CoxLatentLogDensity`, `PolygonQueryConfig`, `ContainedMetalSummary`, `PolygonDecisionReport`, `SearchMode`, `DetectionHypothesis`, `NegativeDrillSpec`, `SearchUpdate`, `detection_probability_from_hazard`, `fit_cox_laplace`, `fit_cox_nuts`, `query_polygon`, `apply_negative_drill_update`
-- Crate root: `FJ_PIN_REV`, `FJ_ORACLE_FIXTURE_SHA256`, `FjGradOracleRow`, `parse_fj_oracle_fixture`, `verify_fj_oracle_fixture`
+- Crate root: `FJ_PIN_REV`, `FJ_ORACLE_FIXTURE_SHA256`, `FjGradOracleRow`, `parse_fj_oracle_fixture`, `verify_fj_oracle_fixture`, `Length`, `Mass`, `Qty`, `Scalar`, `Area`, `InverseLength`, `Precision`, `Probability`, `AreaFraction`, `Hazard`, `Intensity`, `ExpectedCount`, `ContainedMetal`, `GradeValue`, `Rhat`, `Ess`, `Ebfmi`, `Tolerance`
 
 ## 12. Proof obligations
 - `BD-232` & `PO-TOUCH-4`: conjugate posterior recovery within Monte Carlo error with certified $\hat{R} < 1.01$ and Bulk/Tail ESS $\ge 400$; planted non-convergent/divergent refusal (`FMINE-REF-207`); SBC rank uniformity; AR(1) exact ESS known answer; pinned `frankenjax@fa93fb77` AD gradient parity (`< 1e-13`); bitwise determinism across reruns.

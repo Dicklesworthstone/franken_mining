@@ -14,6 +14,7 @@ use fmine_infer::ad::{LogDensity, Real};
 use fmine_infer::cox::detection_probability_from_hazard;
 use fmine_infer::diagnostics::DiagnosticVerdict;
 use fmine_infer::nuts::{NutsConfig, sample_nuts};
+use fmine_infer::{Qty, Scalar};
 use fmine_prospect::fourmile::{
     build_fourmile_problem, evaluate_fourmile_refractory_split, fourmile_intercept_anchors,
 };
@@ -112,8 +113,11 @@ impl LogDensity for PoissonGammaLogHazard {
         vec!["log_hazard".to_string()]
     }
 
-    fn log_density_and_grad(&self, z: &[f64]) -> Result<(f64, Vec<f64>), Refusal> {
-        let x = match z.first().copied() {
+    fn log_density_and_grad(
+        &self,
+        z: &[Qty<Scalar>],
+    ) -> Result<(Qty<Scalar>, Vec<Qty<Scalar>>), Refusal> {
+        let x = match z.first().map(|v| v.value()) {
             Some(v) if v.is_finite() => v,
             _ => {
                 return Err(Refusal::new(
@@ -123,44 +127,44 @@ impl LogDensity for PoissonGammaLogHazard {
             }
         };
         if x > 50.0 {
-            return Ok((f64::NEG_INFINITY, vec![f64::NEG_INFINITY]));
+            return Ok((
+                Qty::new(f64::NEG_INFINITY),
+                vec![Qty::new(f64::NEG_INFINITY)],
+            ));
         }
         let lam = exp(x);
         let lp = self.alpha * x - self.beta * lam;
         let grad = self.alpha - self.beta * lam;
-        Ok((lp, vec![grad]))
+        Ok((Qty::new(lp), vec![Qty::new(grad)]))
     }
 }
 
 pub(super) fn execute(input: &SliceInput, root: &Path) -> Envelope {
+    match execute_inner(input, root) {
+        Ok(env) => env,
+        Err(r) => Envelope::refused(VERB, r, default_next_actions()),
+    }
+}
+
+fn execute_inner(input: &SliceInput, root: &Path) -> Result<Envelope, Refusal> {
     let (mode, source_json, params) = match input {
         SliceInput::Synthetic => ("synthetic", "null".to_string(), synthetic_params()),
         SliceInput::Worksheet(path) => {
-            match load_worksheet(root, path, "explore portfolio worksheet", SCHEMA)
-                .and_then(|(doc, src)| parse_worksheet(&doc).map(|p| (src, p)))
-            {
-                Ok((src, p)) => ("worksheet", src, p),
-                Err(r) => return Envelope::refused(VERB, r, default_next_actions()),
-            }
+            let (doc, src) = load_worksheet(root, path, "explore portfolio worksheet", SCHEMA)?;
+            ("worksheet", src, parse_worksheet(&doc)?)
         }
     };
 
-    let det_prob = match detection_probability_from_hazard(Real(params.hazard_intensity)) {
-        Ok(p) => p,
-        Err(r) => return Envelope::refused(VERB, r, default_next_actions()),
-    };
+    let det_prob =
+        detection_probability_from_hazard(Real::new(Qty::new(params.hazard_intensity)))?.value();
     if !params.hazard_intensity.is_finite() || params.hazard_intensity <= 0.0 {
-        return Envelope::refused(
-            VERB,
-            Refusal::new(
-                RefusalCode::OutsidePhysicalDomain109,
-                format!(
-                    "hazard_intensity must be finite and strictly positive, got {}",
-                    params.hazard_intensity
-                ),
+        return Err(Refusal::new(
+            RefusalCode::OutsidePhysicalDomain109,
+            format!(
+                "hazard_intensity must be finite and strictly positive, got {}",
+                params.hazard_intensity
             ),
-            default_next_actions(),
-        );
+        ));
     }
     // Gamma(4, 4/h) prior updated with 6 hits over 6/h effort -> posterior Gamma(10, 10/h), E[lambda] = h.
     let alpha = 10.0;
@@ -168,10 +172,10 @@ pub(super) fn execute(input: &SliceInput, root: &Path) -> Envelope {
     let model = PoissonGammaLogHazard { alpha, beta };
     let z0 = ln(params.hazard_intensity);
     let inits = [
-        vec![z0 - 0.35],
-        vec![z0 - 0.10],
-        vec![z0 + 0.10],
-        vec![z0 + 0.35],
+        vec![Qty::new(z0 - 0.35)],
+        vec![Qty::new(z0 - 0.10)],
+        vec![Qty::new(z0 + 0.10)],
+        vec![Qty::new(z0 + 0.35)],
     ];
     let nuts_cfg = NutsConfig {
         seed_root: params.seed_root,
@@ -179,26 +183,19 @@ pub(super) fn execute(input: &SliceInput, root: &Path) -> Envelope {
         num_draws: 800,
         ..NutsConfig::default()
     };
-    let nuts_res = match sample_nuts(&model, &inits, &nuts_cfg) {
-        Ok(r) => r,
-        Err(r) => return Envelope::refused(VERB, r, default_next_actions()),
-    };
-    let Some(lambda_draws) = nuts_res
+    let nuts_res = sample_nuts(&model, &inits, &nuts_cfg)?;
+    let lambda_draws = nuts_res
         .chains
         .iter()
         .flat_map(|chain| chain.iter())
-        .map(|draw| draw.first().copied().map(exp))
+        .map(|draw| draw.first().map(|v| exp(v.value())))
         .collect::<Option<Vec<f64>>>()
-    else {
-        return Envelope::refused(
-            VERB,
+        .ok_or_else(|| {
             Refusal::new(
                 RefusalCode::OutsidePhysicalDomain109,
                 "NUTS sampler returned an empty parameter vector",
-            ),
-            default_next_actions(),
-        );
-    };
+            )
+        })?;
     let n_total = lambda_draws.len().max(1) as f64;
     let post_mean_hazard: f64 = lambda_draws.iter().sum::<f64>() / n_total;
     let post_var_hazard: f64 = lambda_draws
@@ -211,10 +208,8 @@ pub(super) fn execute(input: &SliceInput, root: &Path) -> Envelope {
         / n_total;
     let post_sd_hazard = sqrt(post_var_hazard);
     let analytic_mean_hazard = alpha / beta;
-    let post_det_prob = match detection_probability_from_hazard(Real(post_mean_hazard)) {
-        Ok(p) => p,
-        Err(r) => return Envelope::refused(VERB, r, default_next_actions()),
-    };
+    let post_det_prob =
+        detection_probability_from_hazard(Real::new(Qty::new(post_mean_hazard)))?.value();
     let diag = &nuts_res.certificate;
     let diag_verdict = match &diag.verdict {
         DiagnosticVerdict::Certified => "certified",
@@ -223,40 +218,23 @@ pub(super) fn execute(input: &SliceInput, root: &Path) -> Envelope {
 
     let shadows = ProcessingShadowValues {
         roaster_binding: params.roaster_binding,
-        oxide_value_per_oz_usd: fmine_units::Qty::new(params.oxide_usd_per_oz),
-        single_refractory_value_per_oz_usd: fmine_units::Qty::new(
-            params.single_refractory_usd_per_oz,
-        ),
-        double_refractory_value_per_oz_usd: fmine_units::Qty::new(
-            params.double_refractory_usd_per_oz,
-        ),
+        oxide_value_per_oz_usd: Qty::new(params.oxide_usd_per_oz),
+        single_refractory_value_per_oz_usd: Qty::new(params.single_refractory_usd_per_oz),
+        double_refractory_value_per_oz_usd: Qty::new(params.double_refractory_usd_per_oz),
     };
-    let problem = match build_fourmile_problem(shadows, false) {
-        Ok(p) => p,
-        Err(r) => return Envelope::refused(VERB, r, default_next_actions()),
-    };
+    let problem = build_fourmile_problem(shadows, false)?;
     let cfg = PortfolioOptimizerConfig {
         seed_root: params.seed_root,
         submodularity_spot_checks: params.submodularity_spot_checks,
     };
-    let cert = match optimize_drill_portfolio(
-        &problem,
-        UsdM(fmine_units::Qty::new(params.budget_usd_m)),
+    let cert = optimize_drill_portfolio(&problem, UsdM(Qty::new(params.budget_usd_m)), &cfg)?;
+    let split = evaluate_fourmile_refractory_split(
+        UsdM(Qty::new(params.budget_usd_m)),
+        UsdPerOz(Qty::new(params.oxide_usd_per_oz)),
+        UsdPerOz(Qty::new(params.single_refractory_usd_per_oz)),
+        UsdPerOz(Qty::new(params.double_refractory_usd_per_oz)),
         &cfg,
-    ) {
-        Ok(c) => c,
-        Err(r) => return Envelope::refused(VERB, r, default_next_actions()),
-    };
-    let split = match evaluate_fourmile_refractory_split(
-        UsdM(fmine_units::Qty::new(params.budget_usd_m)),
-        UsdPerOz(fmine_units::Qty::new(params.oxide_usd_per_oz)),
-        UsdPerOz(fmine_units::Qty::new(params.single_refractory_usd_per_oz)),
-        UsdPerOz(fmine_units::Qty::new(params.double_refractory_usd_per_oz)),
-        &cfg,
-    ) {
-        Ok(s) => s,
-        Err(r) => return Envelope::refused(VERB, r, default_next_actions()),
-    };
+    )?;
 
     let anchors = fourmile_intercept_anchors();
     let anchors_json = anchors
@@ -284,9 +262,10 @@ pub(super) fn execute(input: &SliceInput, root: &Path) -> Envelope {
     let diag_param = diag.parameters.first();
     let (split_rhat, bulk_ess, tail_ess) = match diag_param {
         Some(p) => (
-            p.split_rhat.map_or_else(|| "null".to_string(), fmt_f64),
-            fmt_f64(p.bulk_ess),
-            fmt_f64(p.tail_ess),
+            p.split_rhat
+                .map_or_else(|| "null".to_string(), |v| fmt_f64(v.value())),
+            fmt_f64(p.bulk_ess.value()),
+            fmt_f64(p.tail_ess.value()),
         ),
         None => ("null".to_string(), "null".to_string(), "null".to_string()),
     };
@@ -338,5 +317,5 @@ pub(super) fn execute(input: &SliceInput, root: &Path) -> Envelope {
     env.certificate = Some(cert_hex);
     env.no_claim = Some(NO_CLAIM);
     env.rendered_markdown = Some(md);
-    env
+    Ok(env)
 }

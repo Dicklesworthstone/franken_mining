@@ -6,30 +6,33 @@ use std::cmp::Ordering;
 
 use fmine_core::det;
 use fmine_evidence::{Refusal, RefusalCode};
+use fmine_units::Qty;
+
+use crate::{Ebfmi, Ess, Probability, Rhat, Scalar};
 
 /// Publication gate thresholds for [`RhatEssCertificate`] (`PO-TOUCH-4`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DiagnosticThresholds {
-    /// Maximum permitted rank-normalized split-$\hat{R}$ (default `1.01`, Vehtari et al. 2021 & `PO-TOUCH-4`).
-    pub max_rhat: f64,
+    /// Maximum permitted rank-normalized split-R-hat (default `1.01`, Vehtari et al. 2021 & `PO-TOUCH-4`).
+    pub max_rhat: Qty<Rhat>,
     /// Minimum permitted Bulk ESS across all chains (default `400.0`).
-    pub min_bulk_ess: f64,
+    pub min_bulk_ess: Qty<Ess>,
     /// Minimum permitted Tail ESS across all chains (default `400.0`).
-    pub min_tail_ess: f64,
+    pub min_tail_ess: Qty<Ess>,
     /// Maximum permitted post-warmup Hamiltonian divergences (default `0`).
     pub max_divergences: usize,
     /// Minimum permitted per-chain Energy-BFMI (default `0.3`, Betancourt 2016).
-    pub min_ebfmi: f64,
+    pub min_ebfmi: Qty<Ebfmi>,
 }
 
 impl Default for DiagnosticThresholds {
     fn default() -> Self {
         Self {
-            max_rhat: 1.01,
-            min_bulk_ess: 400.0,
-            min_tail_ess: 400.0,
+            max_rhat: Qty::new(1.01),
+            min_bulk_ess: Qty::new(400.0),
+            min_tail_ess: Qty::new(400.0),
             max_divergences: 0,
-            min_ebfmi: 0.3,
+            min_ebfmi: Qty::new(0.3),
         }
     }
 }
@@ -37,24 +40,26 @@ impl Default for DiagnosticThresholds {
 impl DiagnosticThresholds {
     /// Validate threshold values.
     pub fn validate(&self) -> Result<(), Refusal> {
-        if !(self.max_rhat.is_finite() && self.max_rhat > 1.0) {
+        let max_rhat = self.max_rhat.value();
+        if !(max_rhat.is_finite() && max_rhat > 1.0) {
             return Err(Refusal::new(
                 RefusalCode::OutsidePhysicalDomain109,
-                format!("max_rhat must be finite and > 1.0, got {}", self.max_rhat),
+                format!("max_rhat must be finite and > 1.0, got {max_rhat}"),
             ));
         }
-        if !(self.min_bulk_ess.is_finite() && self.min_bulk_ess > 0.0)
-            || !(self.min_tail_ess.is_finite() && self.min_tail_ess > 0.0)
-        {
+        let min_bulk = self.min_bulk_ess.value();
+        let min_tail = self.min_tail_ess.value();
+        if !(min_bulk.is_finite() && min_bulk > 0.0) || !(min_tail.is_finite() && min_tail > 0.0) {
             return Err(Refusal::new(
                 RefusalCode::OutsidePhysicalDomain109,
                 "min_bulk_ess and min_tail_ess must be strictly positive and finite",
             ));
         }
-        if !(self.min_ebfmi.is_finite() && self.min_ebfmi >= 0.0 && self.min_ebfmi <= 1.0) {
+        let min_ebfmi = self.min_ebfmi.value();
+        if !(min_ebfmi.is_finite() && (0.0..=1.0).contains(&min_ebfmi)) {
             return Err(Refusal::new(
                 RefusalCode::OutsidePhysicalDomain109,
-                format!("min_ebfmi must lie in [0, 1], got {}", self.min_ebfmi),
+                format!("min_ebfmi must lie in [0, 1], got {min_ebfmi}"),
             ));
         }
         Ok(())
@@ -65,31 +70,31 @@ impl DiagnosticThresholds {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChainRuntimeStats {
     pub chain_id: usize,
-    pub adapted_step_size: f64,
+    pub adapted_step_size: Qty<Scalar>,
     pub post_warmup_divergences: usize,
     pub max_treedepth_hits: usize,
-    pub mean_accept_prob: f64,
-    /// Post-warmup Hamiltonian energies $H_n$ for E-BFMI computation.
-    pub post_warmup_energies: Vec<f64>,
+    pub mean_accept_prob: Qty<Probability>,
+    /// Post-warmup Hamiltonian energies H_n for E-BFMI computation.
+    pub post_warmup_energies: Vec<Qty<Scalar>>,
 }
 
 /// Posterior summary and Vehtari et al. (2021) convergence diagnostics for one scalar parameter.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParameterDiagnostics {
     pub name: String,
-    pub mean: f64,
-    pub sd: f64,
-    pub q05: f64,
-    pub q50: f64,
-    pub q95: f64,
+    pub mean: Qty<Scalar>,
+    pub sd: Qty<Scalar>,
+    pub q05: Qty<Scalar>,
+    pub q50: Qty<Scalar>,
+    pub q95: Qty<Scalar>,
     /// `max(split_rhat_bulk, split_rhat_folded)`; `None` only when draws are constant/degenerate.
-    pub split_rhat: Option<f64>,
-    pub split_rhat_bulk: Option<f64>,
-    pub split_rhat_folded: Option<f64>,
-    pub bulk_ess: f64,
-    pub tail_ess: f64,
-    pub raw_ess: f64,
-    pub mcse_mean: Option<f64>,
+    pub split_rhat: Option<Qty<Rhat>>,
+    pub split_rhat_bulk: Option<Qty<Rhat>>,
+    pub split_rhat_folded: Option<Qty<Rhat>>,
+    pub bulk_ess: Qty<Ess>,
+    pub tail_ess: Qty<Ess>,
+    pub raw_ess: Qty<Ess>,
+    pub mcse_mean: Option<Qty<Scalar>>,
 }
 
 /// Specific reason a [`RhatEssCertificate`] failed certification.
@@ -100,18 +105,18 @@ pub enum DiagnosticFailure {
     },
     RhatExceeded {
         param: String,
-        rhat: f64,
-        limit: f64,
+        rhat: Qty<Rhat>,
+        limit: Qty<Rhat>,
     },
     BulkEssInsufficient {
         param: String,
-        bulk_ess: f64,
-        limit: f64,
+        bulk_ess: Qty<Ess>,
+        limit: Qty<Ess>,
     },
     TailEssInsufficient {
         param: String,
-        tail_ess: f64,
-        limit: f64,
+        tail_ess: Qty<Ess>,
+        limit: Qty<Ess>,
     },
     DivergencesExceeded {
         total_divergences: usize,
@@ -119,8 +124,8 @@ pub enum DiagnosticFailure {
     },
     EbfmiTooLow {
         chain_id: usize,
-        ebfmi: f64,
-        limit: f64,
+        ebfmi: Qty<Ebfmi>,
+        limit: Qty<Ebfmi>,
     },
 }
 
@@ -138,7 +143,7 @@ pub struct RhatEssCertificate {
     pub draws_per_chain: usize,
     pub total_divergences: usize,
     pub total_max_treedepth_hits: usize,
-    pub per_chain_ebfmi: Vec<Option<f64>>,
+    pub per_chain_ebfmi: Vec<Option<Qty<Ebfmi>>>,
     pub thresholds: DiagnosticThresholds,
     pub parameters: Vec<ParameterDiagnostics>,
     pub verdict: DiagnosticVerdict,
@@ -165,16 +170,16 @@ impl RhatEssCertificate {
 /// Compute Energy Bayesian Fraction of Missing Information (E-BFMI, Betancourt 2016) for one chain.
 /// Returns `None` if fewer than 2 finite energies exist or energy variance is zero.
 #[must_use]
-pub fn compute_ebfmi(energies: &[f64]) -> Option<f64> {
+pub fn compute_ebfmi(energies: &[Qty<Scalar>]) -> Option<Qty<Ebfmi>> {
     let n = energies.len();
-    if n < 2 || energies.iter().any(|e| !e.is_finite()) {
+    if n < 2 || energies.iter().any(|e| !e.value().is_finite()) {
         return None;
     }
-    let mean = energies.iter().sum::<f64>() / (n as f64);
+    let mean = energies.iter().map(|e| e.value()).sum::<f64>() / (n as f64);
     let denom: f64 = energies
         .iter()
         .map(|&e| {
-            let d = e - mean;
+            let d = e.value() - mean;
             d * d
         })
         .sum();
@@ -184,19 +189,19 @@ pub fn compute_ebfmi(energies: &[f64]) -> Option<f64> {
     let numer: f64 = energies
         .windows(2)
         .map(|w| {
-            let d = w[1] - w[0];
+            let d = w[1].value() - w[0].value();
             d * d
         })
         .sum();
     if !numer.is_finite() {
         return None;
     }
-    Some(numer / denom)
+    Some(Qty::new(numer / denom))
 }
 
 /// Certify multi-chain posterior draws (`chains[chain][draw][param]`) against `thresholds`.
 pub fn certify_chains(
-    chains: &[Vec<Vec<f64>>],
+    chains: &[Vec<Vec<Qty<Scalar>>>],
     param_names: &[String],
     chain_stats: &[ChainRuntimeStats],
     thresholds: &DiagnosticThresholds,
@@ -254,7 +259,7 @@ pub fn certify_chains(
             ));
         }
         for (d_idx, draw) in chain.iter().enumerate() {
-            if draw.len() != dim || draw.iter().any(|v| !v.is_finite()) {
+            if draw.len() != dim || draw.iter().any(|v| !v.value().is_finite()) {
                 return Err(Refusal::new(
                     RefusalCode::OutsidePhysicalDomain109,
                     format!("chain {c_idx} draw {d_idx} has wrong dimension or non-finite value"),
@@ -283,17 +288,17 @@ pub fn certify_chains(
     for stats in chain_stats {
         let ebfmi = compute_ebfmi(&stats.post_warmup_energies);
         match ebfmi {
-            Some(val) if val < thresholds.min_ebfmi => {
+            Some(val) if val.value() < thresholds.min_ebfmi.value() => {
                 failures.push(DiagnosticFailure::EbfmiTooLow {
                     chain_id: stats.chain_id,
                     ebfmi: val,
                     limit: thresholds.min_ebfmi,
                 });
             }
-            None if thresholds.min_ebfmi > 0.0 => {
+            None if thresholds.min_ebfmi.value() > 0.0 => {
                 failures.push(DiagnosticFailure::EbfmiTooLow {
                     chain_id: stats.chain_id,
-                    ebfmi: 0.0,
+                    ebfmi: Qty::new(0.0),
                     limit: thresholds.min_ebfmi,
                 });
             }
@@ -304,7 +309,7 @@ pub fn certify_chains(
 
     let mut parameters = Vec::with_capacity(dim);
     for (p_idx, name) in param_names.iter().enumerate() {
-        let scalar_chains: Vec<Vec<f64>> = chains
+        let scalar_chains: Vec<Vec<Qty<Scalar>>> = chains
             .iter()
             .map(|c| c.iter().map(|d| d[p_idx]).collect())
             .collect();
@@ -314,7 +319,7 @@ pub fn certify_chains(
                 param: name.clone(),
             }),
             Some(rhat) => {
-                if rhat > thresholds.max_rhat {
+                if rhat.value() > thresholds.max_rhat.value() {
                     failures.push(DiagnosticFailure::RhatExceeded {
                         param: name.clone(),
                         rhat,
@@ -323,14 +328,14 @@ pub fn certify_chains(
                 }
             }
         }
-        if diag.bulk_ess < thresholds.min_bulk_ess {
+        if diag.bulk_ess.value() < thresholds.min_bulk_ess.value() {
             failures.push(DiagnosticFailure::BulkEssInsufficient {
                 param: name.clone(),
                 bulk_ess: diag.bulk_ess,
                 limit: thresholds.min_bulk_ess,
             });
         }
-        if diag.tail_ess < thresholds.min_tail_ess {
+        if diag.tail_ess.value() < thresholds.min_tail_ess.value() {
             failures.push(DiagnosticFailure::TailEssInsufficient {
                 param: name.clone(),
                 tail_ess: diag.tail_ess,
@@ -358,25 +363,32 @@ pub fn certify_chains(
     })
 }
 
-/// Compute Vehtari et al. (2021) summary statistics, rank-normalized split-$\hat{R}$, Bulk ESS,
+/// Compute Vehtari et al. (2021) summary statistics, rank-normalized split-R-hat, Bulk ESS,
 /// Tail ESS, and MCSE for one scalar parameter across `chains` (`M >= 2`, `N >= 4`).
 #[must_use]
-pub fn compute_parameter_diagnostics(name: &str, chains: &[Vec<f64>]) -> ParameterDiagnostics {
-    let mut pooled: Vec<f64> = chains.iter().flat_map(|c| c.iter().copied()).collect();
+pub fn compute_parameter_diagnostics(
+    name: &str,
+    chains: &[Vec<Qty<Scalar>>],
+) -> ParameterDiagnostics {
+    let raw_chains: Vec<Vec<f64>> = chains
+        .iter()
+        .map(|c| c.iter().map(|v| v.value()).collect())
+        .collect();
+    let mut pooled: Vec<f64> = raw_chains.iter().flat_map(|c| c.iter().copied()).collect();
     if pooled.is_empty() || pooled.iter().any(|v| !v.is_finite()) {
         return ParameterDiagnostics {
             name: name.to_string(),
-            mean: 0.0,
-            sd: 0.0,
-            q05: 0.0,
-            q50: 0.0,
-            q95: 0.0,
+            mean: Qty::new(0.0),
+            sd: Qty::new(0.0),
+            q05: Qty::new(0.0),
+            q50: Qty::new(0.0),
+            q95: Qty::new(0.0),
             split_rhat: None,
             split_rhat_bulk: None,
             split_rhat_folded: None,
-            bulk_ess: 0.0,
-            tail_ess: 0.0,
-            raw_ess: 0.0,
+            bulk_ess: Qty::new(0.0),
+            tail_ess: Qty::new(0.0),
+            raw_ess: Qty::new(0.0),
             mcse_mean: None,
         };
     }
@@ -401,28 +413,28 @@ pub fn compute_parameter_diagnostics(name: &str, chains: &[Vec<f64>]) -> Paramet
     let q95 = linear_quantile_sorted(&pooled, 0.95);
 
     // Require >= 2 equal-length chains with >= 4 draws each for split-R-hat and split-ESS.
-    let equal_len = chains.first().map_or(0, Vec::len);
+    let equal_len = raw_chains.first().map_or(0, Vec::len);
     let well_formed =
-        chains.len() >= 2 && equal_len >= 4 && chains.iter().all(|c| c.len() == equal_len);
+        raw_chains.len() >= 2 && equal_len >= 4 && raw_chains.iter().all(|c| c.len() == equal_len);
     if !well_formed {
         return ParameterDiagnostics {
             name: name.to_string(),
-            mean,
-            sd,
-            q05,
-            q50,
-            q95,
+            mean: Qty::new(mean),
+            sd: Qty::new(sd),
+            q05: Qty::new(q05),
+            q50: Qty::new(q50),
+            q95: Qty::new(q95),
             split_rhat: None,
             split_rhat_bulk: None,
             split_rhat_folded: None,
-            bulk_ess: 0.0,
-            tail_ess: 0.0,
-            raw_ess: 0.0,
+            bulk_ess: Qty::new(0.0),
+            tail_ess: Qty::new(0.0),
+            raw_ess: Qty::new(0.0),
             mcse_mean: None,
         };
     }
 
-    let split_raw = split_chains(chains);
+    let split_raw = split_chains(&raw_chains);
     let rank_bulk = rank_normalize(&split_raw);
     let folded_raw: Vec<Vec<f64>> = split_raw
         .iter()
@@ -459,24 +471,24 @@ pub fn compute_parameter_diagnostics(name: &str, chains: &[Vec<f64>]) -> Paramet
     let tail_ess = split_ess(&ind_lo).min(split_ess(&ind_hi));
 
     let mcse_mean = if raw_ess > 0.0 && sd.is_finite() {
-        Some(sd / det::sqrt(raw_ess))
+        Some(Qty::new(sd / det::sqrt(raw_ess)))
     } else {
         None
     };
 
     ParameterDiagnostics {
         name: name.to_string(),
-        mean,
-        sd,
-        q05,
-        q50,
-        q95,
-        split_rhat,
-        split_rhat_bulk,
-        split_rhat_folded,
-        bulk_ess,
-        tail_ess,
-        raw_ess,
+        mean: Qty::new(mean),
+        sd: Qty::new(sd),
+        q05: Qty::new(q05),
+        q50: Qty::new(q50),
+        q95: Qty::new(q95),
+        split_rhat: split_rhat.map(Qty::new),
+        split_rhat_bulk: split_rhat_bulk.map(Qty::new),
+        split_rhat_folded: split_rhat_folded.map(Qty::new),
+        bulk_ess: Qty::new(bulk_ess),
+        tail_ess: Qty::new(tail_ess),
+        raw_ess: Qty::new(raw_ess),
         mcse_mean,
     }
 }

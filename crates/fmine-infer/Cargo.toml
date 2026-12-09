@@ -16,6 +16,7 @@ fmine-crs = { path = "../fmine-crs" }
 fmine-evidence = { path = "../fmine-evidence" }
 fmine-explore = { path = "../fmine-explore" }
 fmine-numerics = { path = "../fmine-numerics" }
+fmine-units = { path = "../fmine-units" }
 
 [lints]
 workspace = true

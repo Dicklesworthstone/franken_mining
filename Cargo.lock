@@ -964,6 +964,7 @@ dependencies = [
  "fmine-evidence",
  "fmine-explore",
  "fmine-numerics",
+ "fmine-units",
 ]
 
 [[package]]

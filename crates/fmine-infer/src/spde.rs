@@ -11,8 +11,10 @@ use fmine_crs::CrsId;
 use fmine_evidence::{Refusal, RefusalCode};
 use fmine_numerics::sparse::direct::{DirectOrdering, LdltFactor, LdltOptions, SymbolicLdlt};
 use fmine_numerics::sparse::{Coo, Csr};
+use fmine_units::{Length, Qty};
 
 use crate::ad::Real;
+use crate::{Area, InverseLength, Precision, Scalar, Tolerance};
 
 /// Upper bound on mesh node count (`4_000_000` allows `2000 x 2000` and `1000 x 1000` `GATE-LODE-P6`
 /// runs while refusing hostile allocation sizes).
@@ -56,12 +58,12 @@ pub fn check_same_crs(left: CrsId, right: CrsId) -> Result<(), Refusal> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct RegularMesh2D {
     pub crs: CrsId,
-    pub origin_x: f64,
-    pub origin_y: f64,
+    pub origin_x: Qty<Length>,
+    pub origin_y: Qty<Length>,
     pub nx: usize,
     pub ny: usize,
-    pub hx: f64,
-    pub hy: f64,
+    pub hx: Qty<Length>,
+    pub hy: Qty<Length>,
 }
 
 impl RegularMesh2D {
@@ -76,10 +78,10 @@ impl RegularMesh2D {
         hy: Real,
     ) -> Result<Self, Refusal> {
         validate_planar_crs(crs)?;
-        let ox = origin_x.validate()?.get();
-        let oy = origin_y.validate()?.get();
-        let dx = hx.validate()?.get();
-        let dy = hy.validate()?.get();
+        let ox = origin_x.validate()?.raw();
+        let oy = origin_y.validate()?.raw();
+        let dx = hx.validate()?.raw();
+        let dy = hy.validate()?.raw();
         if nx < 2 || ny < 2 {
             return Err(Refusal::new(
                 RefusalCode::OutsidePhysicalDomain109,
@@ -114,24 +116,30 @@ impl RegularMesh2D {
         }
         Ok(Self {
             crs,
-            origin_x: ox,
-            origin_y: oy,
+            origin_x: Qty::new(ox),
+            origin_y: Qty::new(oy),
             nx,
             ny,
-            hx: dx,
-            hy: dy,
+            hx: Qty::new(dx),
+            hy: Qty::new(dy),
         })
     }
 
     /// Validate an existing [`RegularMesh2D`] (guards against mutated or literal-constructed structs).
     pub fn validate(&self) -> Result<(), Refusal> {
         validate_planar_crs(self.crs)?;
-        if !(self.origin_x.is_finite()
-            && self.origin_y.is_finite()
-            && self.hx.is_finite()
-            && self.hy.is_finite()
-            && self.hx > 0.0
-            && self.hy > 0.0)
+        let (ox, oy, hx, hy) = (
+            self.origin_x.value(),
+            self.origin_y.value(),
+            self.hx.value(),
+            self.hy.value(),
+        );
+        if !(ox.is_finite()
+            && oy.is_finite()
+            && hx.is_finite()
+            && hy.is_finite()
+            && hx > 0.0
+            && hy > 0.0)
         {
             return Err(Refusal::new(
                 RefusalCode::OutsidePhysicalDomain109,
@@ -162,9 +170,10 @@ impl RegularMesh2D {
                 format!("RegularMesh2D node count {n} exceeds MAX_MESH_NODES ({MAX_MESH_NODES})"),
             ));
         }
-        let x_extent = self.origin_x + ((self.nx - 1) as f64) * self.hx;
-        let y_extent = self.origin_y + ((self.ny - 1) as f64) * self.hy;
-        if !x_extent.is_finite() || !y_extent.is_finite() || !self.total_area().is_finite() {
+        let x_extent = ox + ((self.nx - 1) as f64) * hx;
+        let y_extent = oy + ((self.ny - 1) as f64) * hy;
+        if !x_extent.is_finite() || !y_extent.is_finite() || !self.total_area().value().is_finite()
+        {
             return Err(Refusal::new(
                 RefusalCode::OutsidePhysicalDomain109,
                 "RegularMesh2D domain extents or area overflow f64",
@@ -187,36 +196,35 @@ impl RegularMesh2D {
 
     /// Planar coordinates `(x, y)` of vertex `(ix, iy)`.
     #[must_use]
-    pub fn node_coord(&self, ix: usize, iy: usize) -> (f64, f64) {
+    pub fn node_coord(&self, ix: usize, iy: usize) -> (Qty<Length>, Qty<Length>) {
         (
-            self.origin_x + (ix as f64) * self.hx,
-            self.origin_y + (iy as f64) * self.hy,
+            Qty::new(self.origin_x.value() + (ix as f64) * self.hx.value()),
+            Qty::new(self.origin_y.value() + (iy as f64) * self.hy.value()),
         )
     }
 
     /// Maximum x-coordinate of the mesh domain.
     #[must_use]
-    pub fn x_max(&self) -> f64 {
-        self.origin_x + ((self.nx - 1) as f64) * self.hx
+    pub fn x_max(&self) -> Qty<Length> {
+        Qty::new(self.origin_x.value() + ((self.nx - 1) as f64) * self.hx.value())
     }
 
     /// Maximum y-coordinate of the mesh domain.
     #[must_use]
-    pub fn y_max(&self) -> f64 {
-        self.origin_y + ((self.ny - 1) as f64) * self.hy
+    pub fn y_max(&self) -> Qty<Length> {
+        Qty::new(self.origin_y.value() + ((self.ny - 1) as f64) * self.hy.value())
     }
 
     /// Total planar area of the mesh domain `(nx - 1) * (ny - 1) * hx * hy`.
     #[must_use]
-    pub fn total_area(&self) -> f64 {
-        ((self.nx - 1) as f64) * ((self.ny - 1) as f64) * self.hx * self.hy
+    pub fn total_area(&self) -> Qty<Area> {
+        Qty::new(
+            ((self.nx - 1) as f64) * ((self.ny - 1) as f64) * self.hx.value() * self.hy.value(),
+        )
     }
 
-    /// Exact dual-cell mass-lumped area weight $\tilde{C}_{ii} = a_i$ for vertex `(ix, iy)`.
-    ///
-    /// Interior nodes receive `hx * hy`, edge nodes `0.5 * hx * hy`, and corner nodes `0.25 * hx * hy`.
-    #[must_use]
-    pub fn node_area(&self, ix: usize, iy: usize) -> f64 {
+    #[inline]
+    pub(crate) fn node_area_raw(&self, ix: usize, iy: usize) -> f64 {
         let wx = if ix == 0 || ix + 1 == self.nx {
             0.5
         } else {
@@ -227,38 +235,50 @@ impl RegularMesh2D {
         } else {
             1.0
         };
-        wx * wy * self.hx * self.hy
+        wx * wy * self.hx.value() * self.hy.value()
+    }
+
+    /// Exact dual-cell mass-lumped area weight C_ii = a_i for vertex `(ix, iy)`.
+    ///
+    /// Interior nodes receive `hx * hy`, edge nodes `0.5 * hx * hy`, and corner nodes `0.25 * hx * hy`.
+    #[must_use]
+    pub fn node_area(&self, ix: usize, iy: usize) -> Qty<Area> {
+        Qty::new(self.node_area_raw(ix, iy))
     }
 
     /// Minimum dual-cell area weight (achieved at the four corners).
     #[must_use]
-    pub fn min_node_area(&self) -> f64 {
-        0.25 * self.hx * self.hy
+    pub fn min_node_area(&self) -> Qty<Area> {
+        Qty::new(0.25 * self.hx.value() * self.hy.value())
+    }
+
+    #[inline]
+    fn node_dual_rect_raw(&self, ix: usize, iy: usize) -> (f64, f64, f64, f64) {
+        let hx = self.hx.value();
+        let hy = self.hy.value();
+        let x = self.origin_x.value() + (ix as f64) * hx;
+        let y = self.origin_y.value() + (iy as f64) * hy;
+        let x0 = if ix == 0 { x } else { x - 0.5 * hx };
+        let x1 = if ix + 1 == self.nx { x } else { x + 0.5 * hx };
+        let y0 = if iy == 0 { y } else { y - 0.5 * hy };
+        let y1 = if iy + 1 == self.ny { y } else { y + 0.5 * hy };
+        (x0, y0, x1, y1)
     }
 
     /// Dual-cell bounding rectangle `(x0, y0, x1, y1)` owned by node `(ix, iy)`.
     #[must_use]
-    pub fn node_dual_rect(&self, ix: usize, iy: usize) -> (f64, f64, f64, f64) {
-        let (x, y) = self.node_coord(ix, iy);
-        let x0 = if ix == 0 { x } else { x - 0.5 * self.hx };
-        let x1 = if ix + 1 == self.nx {
-            x
-        } else {
-            x + 0.5 * self.hx
-        };
-        let y0 = if iy == 0 { y } else { y - 0.5 * self.hy };
-        let y1 = if iy + 1 == self.ny {
-            y
-        } else {
-            y + 0.5 * self.hy
-        };
-        (x0, y0, x1, y1)
+    pub fn node_dual_rect(
+        &self,
+        ix: usize,
+        iy: usize,
+    ) -> (Qty<Length>, Qty<Length>, Qty<Length>, Qty<Length>) {
+        let (x0, y0, x1, y1) = self.node_dual_rect_raw(ix, iy);
+        (Qty::new(x0), Qty::new(y0), Qty::new(x1), Qty::new(y1))
     }
 
-    /// Vector of all dual-cell area weights $\tilde{C}_{ii}$ in canonical node order.
-    #[must_use]
-    pub fn lump_mass_diag(&self) -> Vec<f64> {
+    pub(crate) fn lump_mass_diag_raw(&self) -> Vec<f64> {
         let mut out = Vec::with_capacity(self.n_nodes());
+        let cell_area = self.hx.value() * self.hy.value();
         for iy in 0..self.ny {
             let wy = if iy == 0 || iy + 1 == self.ny {
                 0.5
@@ -271,10 +291,19 @@ impl RegularMesh2D {
                 } else {
                     1.0
                 };
-                out.push(wx * wy * self.hx * self.hy);
+                out.push(wx * wy * cell_area);
             }
         }
         out
+    }
+
+    /// Vector of all dual-cell area weights C_ii in canonical node order.
+    #[must_use]
+    pub fn lump_mass_diag(&self) -> Vec<Qty<Area>> {
+        self.lump_mass_diag_raw()
+            .into_iter()
+            .map(Qty::new)
+            .collect()
     }
 
     /// Canonical BLAKE3 mesh fingerprint binding CRS, origin, counts, and spacings.
@@ -295,12 +324,12 @@ impl RegularMesh2D {
                 enc.put_u32(grid_code);
             }
         }
-        enc.put_u64(canon_f64_bits(self.origin_x));
-        enc.put_u64(canon_f64_bits(self.origin_y));
+        enc.put_u64(canon_f64_bits(self.origin_x.value()));
+        enc.put_u64(canon_f64_bits(self.origin_y.value()));
         enc.put_u64(self.nx as u64);
         enc.put_u64(self.ny as u64);
-        enc.put_u64(canon_f64_bits(self.hx));
-        enc.put_u64(canon_f64_bits(self.hy));
+        enc.put_u64(canon_f64_bits(self.hx.value()));
+        enc.put_u64(canon_f64_bits(self.hy.value()));
         blake3_hash(&enc.finish())
     }
 
@@ -312,7 +341,7 @@ impl RegularMesh2D {
         } else {
             1.0
         };
-        scale * (self.hy / self.hx)
+        scale * (self.hy.value() / self.hx.value())
     }
 
     /// Vertical stiffness edge weight for the edge `(ix, iy) -- (ix, iy + 1)`.
@@ -323,18 +352,18 @@ impl RegularMesh2D {
         } else {
             1.0
         };
-        scale * (self.hx / self.hy)
+        scale * (self.hx.value() / self.hy.value())
     }
 
     /// Returns the up-to-5 nonzero `(col, val)` entries of row `(ix, iy)` of
-    /// $K = \kappa^2 \tilde{C} + G$ in strictly ascending column order.
+    /// K = kappa^2 * C + G in strictly ascending column order.
     #[inline]
     fn k_row_entries(&self, ix: usize, iy: usize, kappa_sq: f64) -> ([usize; 5], [f64; 5], usize) {
         let mut cols = [0usize; 5];
         let mut vals = [0.0f64; 5];
         let mut len = 0usize;
         let idx = self.node_index(ix, iy);
-        let mut diag = kappa_sq * self.node_area(ix, iy);
+        let mut diag = kappa_sq * self.node_area_raw(ix, iy);
 
         if iy > 0 {
             let w = self.vert_edge_weight(ix);
@@ -374,17 +403,24 @@ impl RegularMesh2D {
     }
 
     /// Computes exact `(node_idx, overlap_area)` pairs for all mesh nodes whose dual cell overlaps
-    /// `polygon`. Uses AABB index clipping so querying a sub-region on a $10^6$-node mesh visits
+    /// `polygon`. Uses AABB index clipping so querying a sub-region on a 10^6-node mesh visits
     /// only nodes inside the polygon's bounding box (`GATE-LODE-P6`).
-    pub fn polygon_node_weights(&self, polygon: &Polygon2D) -> Result<Vec<(usize, f64)>, Refusal> {
+    pub fn polygon_node_weights(
+        &self,
+        polygon: &Polygon2D,
+    ) -> Result<Vec<(usize, Qty<Area>)>, Refusal> {
         self.validate()?;
         polygon.validate()?;
         check_same_crs(self.crs, polygon.crs())?;
-        let (bx0, by0, bx1, by1) = polygon.aabb();
-        let x_dom0 = self.origin_x;
-        let x_dom1 = self.x_max();
-        let y_dom0 = self.origin_y;
-        let y_dom1 = self.y_max();
+        let (bx0, by0, bx1, by1) = polygon.aabb_raw();
+        let ox = self.origin_x.value();
+        let oy = self.origin_y.value();
+        let hx = self.hx.value();
+        let hy = self.hy.value();
+        let x_dom0 = ox;
+        let x_dom1 = self.x_max().value();
+        let y_dom0 = oy;
+        let y_dom1 = self.y_max().value();
         if bx1 <= x_dom0 || bx0 >= x_dom1 || by1 <= y_dom0 || by0 >= y_dom1 {
             return Ok(Vec::new());
         }
@@ -393,7 +429,7 @@ impl RegularMesh2D {
         let ix_min = if bx0 <= x_dom0 {
             0
         } else {
-            let f = ((bx0 - x_dom0) / self.hx - 0.5).floor();
+            let f = ((bx0 - x_dom0) / hx - 0.5).floor();
             if f <= 0.0 {
                 0
             } else {
@@ -403,7 +439,7 @@ impl RegularMesh2D {
         let ix_max = if bx1 >= x_dom1 {
             self.nx - 1
         } else {
-            let f = ((bx1 - x_dom0) / self.hx + 0.5).ceil();
+            let f = ((bx1 - x_dom0) / hx + 0.5).ceil();
             if f <= 0.0 {
                 0
             } else {
@@ -413,7 +449,7 @@ impl RegularMesh2D {
         let iy_min = if by0 <= y_dom0 {
             0
         } else {
-            let f = ((by0 - y_dom0) / self.hy - 0.5).floor();
+            let f = ((by0 - y_dom0) / hy - 0.5).floor();
             if f <= 0.0 {
                 0
             } else {
@@ -423,7 +459,7 @@ impl RegularMesh2D {
         let iy_max = if by1 >= y_dom1 {
             self.ny - 1
         } else {
-            let f = ((by1 - y_dom0) / self.hy + 0.5).ceil();
+            let f = ((by1 - y_dom0) / hy + 0.5).ceil();
             if f <= 0.0 {
                 0
             } else {
@@ -440,40 +476,38 @@ impl RegularMesh2D {
                 y_max,
                 ..
             } => {
+                let (rx0, ry0, rx1, ry1) =
+                    (x_min.value(), y_min.value(), x_max.value(), y_max.value());
                 for iy in iy_min..=iy_max {
-                    let y = self.origin_y + (iy as f64) * self.hy;
-                    let cy0 = if iy == 0 { y } else { y - 0.5 * self.hy };
-                    let cy1 = if iy + 1 == self.ny {
-                        y
-                    } else {
-                        y + 0.5 * self.hy
-                    };
-                    let dy = cy1.min(*y_max) - cy0.max(*y_min);
+                    let y = oy + (iy as f64) * hy;
+                    let cy0 = if iy == 0 { y } else { y - 0.5 * hy };
+                    let cy1 = if iy + 1 == self.ny { y } else { y + 0.5 * hy };
+                    let dy = cy1.min(ry1) - cy0.max(ry0);
                     if dy <= 0.0 {
                         continue;
                     }
                     for ix in ix_min..=ix_max {
-                        let x = self.origin_x + (ix as f64) * self.hx;
-                        let cx0 = if ix == 0 { x } else { x - 0.5 * self.hx };
-                        let cx1 = if ix + 1 == self.nx {
-                            x
-                        } else {
-                            x + 0.5 * self.hx
-                        };
-                        let dx = cx1.min(*x_max) - cx0.max(*x_min);
+                        let x = ox + (ix as f64) * hx;
+                        let cx0 = if ix == 0 { x } else { x - 0.5 * hx };
+                        let cx1 = if ix + 1 == self.nx { x } else { x + 0.5 * hx };
+                        let dx = cx1.min(rx1) - cx0.max(rx0);
                         if dx > 0.0 {
-                            out.push((self.node_index(ix, iy), dx * dy));
+                            out.push((self.node_index(ix, iy), Qty::new(dx * dy)));
                         }
                     }
                 }
             }
             Polygon2D::Simple { vertices, .. } => {
+                let raw_verts: Vec<(f64, f64)> = vertices
+                    .iter()
+                    .map(|&(x, y)| (x.value(), y.value()))
+                    .collect();
                 for iy in iy_min..=iy_max {
                     for ix in ix_min..=ix_max {
-                        let (cx0, cy0, cx1, cy1) = self.node_dual_rect(ix, iy);
-                        let area = simple_polygon_rect_overlap(vertices, cx0, cy0, cx1, cy1);
+                        let (cx0, cy0, cx1, cy1) = self.node_dual_rect_raw(ix, iy);
+                        let area = simple_polygon_rect_overlap(&raw_verts, cx0, cy0, cx1, cy1);
                         if area > 0.0 {
-                            out.push((self.node_index(ix, iy), area));
+                            out.push((self.node_index(ix, iy), Qty::new(area)));
                         }
                     }
                 }
@@ -489,15 +523,15 @@ pub enum Polygon2D {
     /// Axis-aligned rectangle `[x_min, x_max] x [y_min, y_max]` (exact analytical dual-cell clipping).
     Rect {
         crs: CrsId,
-        x_min: f64,
-        y_min: f64,
-        x_max: f64,
-        y_max: f64,
+        x_min: Qty<Length>,
+        y_min: Qty<Length>,
+        x_max: Qty<Length>,
+        y_max: Qty<Length>,
     },
     /// General simple closed polygon with `>= 3` planar vertices in ring order.
     Simple {
         crs: CrsId,
-        vertices: Vec<(f64, f64)>,
+        vertices: Vec<(Qty<Length>, Qty<Length>)>,
     },
 }
 
@@ -512,17 +546,17 @@ impl Polygon2D {
     ) -> Result<Self, Refusal> {
         let p = Self::Rect {
             crs,
-            x_min: x_min.validate()?.get(),
-            y_min: y_min.validate()?.get(),
-            x_max: x_max.validate()?.get(),
-            y_max: y_max.validate()?.get(),
+            x_min: Qty::new(x_min.validate()?.raw()),
+            y_min: Qty::new(y_min.validate()?.raw()),
+            x_max: Qty::new(x_max.validate()?.raw()),
+            y_max: Qty::new(y_max.validate()?.raw()),
         };
         p.validate()?;
         Ok(p)
     }
 
     /// Construct a validated general simple planar polygon from vertex pairs.
-    pub fn simple(crs: CrsId, vertices: Vec<(f64, f64)>) -> Result<Self, Refusal> {
+    pub fn simple(crs: CrsId, vertices: Vec<(Qty<Length>, Qty<Length>)>) -> Result<Self, Refusal> {
         let p = Self::Simple { crs, vertices };
         p.validate()?;
         Ok(p)
@@ -547,12 +581,13 @@ impl Polygon2D {
                 y_max,
                 ..
             } => {
-                if !(x_min.is_finite()
-                    && y_min.is_finite()
-                    && x_max.is_finite()
-                    && y_max.is_finite()
-                    && x_max > x_min
-                    && y_max > y_min)
+                let (x0, y0, x1, y1) = (x_min.value(), y_min.value(), x_max.value(), y_max.value());
+                if !(x0.is_finite()
+                    && y0.is_finite()
+                    && x1.is_finite()
+                    && y1.is_finite()
+                    && x1 > x0
+                    && y1 > y0)
                 {
                     return Err(Refusal::new(
                         RefusalCode::OutsidePhysicalDomain109,
@@ -567,15 +602,18 @@ impl Polygon2D {
                         "Polygon2D::Simple requires at least 3 vertices",
                     ));
                 }
+                let mut raw = Vec::with_capacity(vertices.len());
                 for &(x, y) in vertices {
-                    if !x.is_finite() || !y.is_finite() {
+                    let (xv, yv) = (x.value(), y.value());
+                    if !xv.is_finite() || !yv.is_finite() {
                         return Err(Refusal::new(
                             RefusalCode::OutsidePhysicalDomain109,
                             "Polygon2D::Simple contains non-finite vertex coordinate",
                         ));
                     }
+                    raw.push((xv, yv));
                 }
-                let area = polygon_signed_area(vertices).abs();
+                let area = polygon_signed_area(&raw).abs();
                 if !area.is_finite() || area <= 0.0 {
                     return Err(Refusal::new(
                         RefusalCode::OutsidePhysicalDomain109,
@@ -587,9 +625,7 @@ impl Polygon2D {
         Ok(())
     }
 
-    /// Axis-aligned bounding box `(x_min, y_min, x_max, y_max)`.
-    #[must_use]
-    pub fn aabb(&self) -> (f64, f64, f64, f64) {
+    fn aabb_raw(&self) -> (f64, f64, f64, f64) {
         match self {
             Self::Rect {
                 x_min,
@@ -597,13 +633,14 @@ impl Polygon2D {
                 x_max,
                 y_max,
                 ..
-            } => (*x_min, *y_min, *x_max, *y_max),
+            } => (x_min.value(), y_min.value(), x_max.value(), y_max.value()),
             Self::Simple { vertices, .. } => {
                 let mut x0 = f64::INFINITY;
                 let mut y0 = f64::INFINITY;
                 let mut x1 = f64::NEG_INFINITY;
                 let mut y1 = f64::NEG_INFINITY;
-                for &(x, y) in vertices {
+                for &(xq, yq) in vertices {
+                    let (x, y) = (xq.value(), yq.value());
                     if x < x0 {
                         x0 = x;
                     }
@@ -620,6 +657,13 @@ impl Polygon2D {
                 (x0, y0, x1, y1)
             }
         }
+    }
+
+    /// Axis-aligned bounding box `(x_min, y_min, x_max, y_max)`.
+    #[must_use]
+    pub fn aabb(&self) -> (Qty<Length>, Qty<Length>, Qty<Length>, Qty<Length>) {
+        let (x0, y0, x1, y1) = self.aabb_raw();
+        (Qty::new(x0), Qty::new(y0), Qty::new(x1), Qty::new(y1))
     }
 }
 
@@ -741,17 +785,17 @@ fn simple_polygon_rect_overlap(verts: &[(f64, f64)], x0: f64, y0: f64, x1: f64, 
 /// - $Q = \tau^2 K \tilde{C}^{-1} K$.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SpdeParams {
-    /// Practical spatial correlation range $\rho > 0$ (meters).
-    pub range_m: f64,
-    /// Marginal standard deviation $\sigma > 0$ of the latent log-intensity field $w(s)$.
-    pub marginal_sd: f64,
+    /// Practical spatial correlation range rho > 0 (meters).
+    pub range_m: Qty<Length>,
+    /// Marginal standard deviation sigma > 0 of the latent log-intensity field w(s).
+    pub marginal_sd: Qty<Scalar>,
 }
 
 impl SpdeParams {
-    /// Validate and construct Matérn($\nu = 1$) SPDE hyperparameters.
+    /// Validate and construct Matérn(nu = 1) SPDE hyperparameters.
     pub fn new(range_m: Real, marginal_sd: Real) -> Result<Self, Refusal> {
-        let rho = range_m.validate()?.get();
-        let sd = marginal_sd.validate()?.get();
+        let rho = range_m.validate()?.raw();
+        let sd = marginal_sd.validate()?.raw();
         if rho <= 0.0 || sd <= 0.0 {
             return Err(Refusal::new(
                 RefusalCode::OutsidePhysicalDomain109,
@@ -759,11 +803,11 @@ impl SpdeParams {
             ));
         }
         let params = Self {
-            range_m: rho,
-            marginal_sd: sd,
+            range_m: Qty::new(rho),
+            marginal_sd: Qty::new(sd),
         };
-        let k = params.kappa();
-        let t2 = params.tau_sq();
+        let k = params.kappa_raw();
+        let t2 = params.tau_sq_raw();
         if !k.is_finite() || !t2.is_finite() || k <= 0.0 || t2 <= 0.0 {
             return Err(Refusal::new(
                 RefusalCode::OutsidePhysicalDomain109,
@@ -775,21 +819,17 @@ impl SpdeParams {
 
     /// Validate an existing [`SpdeParams`] (guards against struct-literal bypass of `new`).
     pub fn validate(&self) -> Result<(), Refusal> {
-        if !(self.range_m.is_finite()
-            && self.marginal_sd.is_finite()
-            && self.range_m > 0.0
-            && self.marginal_sd > 0.0)
-        {
+        let (rho, sd) = (self.range_m.value(), self.marginal_sd.value());
+        if !(rho.is_finite() && sd.is_finite() && rho > 0.0 && sd > 0.0) {
             return Err(Refusal::new(
                 RefusalCode::OutsidePhysicalDomain109,
                 format!(
-                    "SPDE range_m ({}) and marginal_sd ({}) must be finite and strictly positive",
-                    self.range_m, self.marginal_sd
+                    "SPDE range_m ({rho}) and marginal_sd ({sd}) must be finite and strictly positive",
                 ),
             ));
         }
-        let k = self.kappa();
-        let t2 = self.tau_sq();
+        let k = self.kappa_raw();
+        let t2 = self.tau_sq_raw();
         if !k.is_finite() || !t2.is_finite() || k <= 0.0 || t2 <= 0.0 {
             return Err(Refusal::new(
                 RefusalCode::OutsidePhysicalDomain109,
@@ -799,43 +839,51 @@ impl SpdeParams {
         Ok(())
     }
 
-    /// Spatial inverse-range scale $\kappa = \sqrt{8} / \rho$.
-    #[must_use]
-    pub fn kappa(&self) -> f64 {
-        det::sqrt(8.0) / self.range_m
+    #[inline]
+    pub(crate) fn kappa_raw(&self) -> f64 {
+        det::sqrt(8.0) / self.range_m.value()
     }
 
-    /// Precision scaling factor $\tau^2 = \frac{1}{4 \pi \kappa^2 \sigma^2} = \frac{\rho^2}{32 \pi \sigma^2}$.
+    /// Spatial inverse-range scale kappa = sqrt(8) / rho.
     #[must_use]
-    pub fn tau_sq(&self) -> f64 {
-        (self.range_m * self.range_m)
-            / (32.0 * core::f64::consts::PI * self.marginal_sd * self.marginal_sd)
+    pub fn kappa(&self) -> Qty<InverseLength> {
+        Qty::new(self.kappa_raw())
     }
 
-    /// Positive square root $\tau = \sqrt{\tau^2}$.
-    #[must_use]
-    pub fn tau(&self) -> f64 {
-        det::sqrt(self.tau_sq())
+    #[inline]
+    pub(crate) fn tau_sq_raw(&self) -> f64 {
+        let r = self.range_m.value();
+        let s = self.marginal_sd.value();
+        (r * r) / (32.0 * core::f64::consts::PI * s * s)
     }
 
-    /// Analytic spectral lower bound $\lambda_{\min}(Q) \ge \tau^2 \kappa^4 \min_i \tilde{C}_{ii} > 0$.
-    ///
-    /// Proof: $Q = \tau^2(\kappa^4 \tilde{C} + 2\kappa^2 G + G \tilde{C}^{-1} G)$ with $G \succeq 0$
-    /// and $G \tilde{C}^{-1} G \succeq 0$.
+    /// Precision scaling factor tau^2 = 1 / (4 pi kappa^2 sigma^2) = rho^2 / (32 pi sigma^2).
     #[must_use]
-    pub fn spectral_lower_bound(&self, mesh: &RegularMesh2D) -> f64 {
-        let k = self.kappa();
+    pub fn tau_sq(&self) -> Qty<Precision> {
+        Qty::new(self.tau_sq_raw())
+    }
+
+    /// Positive square root tau = sqrt(tau^2).
+    #[must_use]
+    pub fn tau(&self) -> Qty<Scalar> {
+        Qty::new(det::sqrt(self.tau_sq_raw()))
+    }
+
+    /// Analytic spectral lower bound lambda_min(Q) >= tau^2 * kappa^4 * min_i C_ii > 0.
+    #[must_use]
+    pub fn spectral_lower_bound(&self, mesh: &RegularMesh2D) -> Qty<Precision> {
+        let k = self.kappa_raw();
         let k4 = (k * k) * (k * k);
-        self.tau_sq() * k4 * mesh.min_node_area()
+        Qty::new(self.tau_sq_raw() * k4 * mesh.min_node_area().value())
     }
 }
 
-/// Assemble the strictly SPD 5-point operator $K = \kappa^2 \tilde{C} + G$ as canonical CSR.
+/// Assemble the strictly SPD 5-point operator K = kappa^2 * C + G as canonical CSR.
 pub fn assemble_k_csr(mesh: &RegularMesh2D, params: &SpdeParams) -> Result<Csr, Refusal> {
     mesh.validate()?;
     params.validate()?;
     let n = mesh.n_nodes();
-    let kappa = params.kappa();
+    let kappa = params.kappa_raw();
     let kappa_sq = kappa * kappa;
     let mut coo = Coo::new(n, n).map_err(|e| {
         Refusal::new(
@@ -860,13 +908,7 @@ pub fn assemble_k_csr(mesh: &RegularMesh2D, params: &SpdeParams) -> Result<Csr, 
     Ok(coo.assemble())
 }
 
-/// Assemble the strictly SPD 13-point Matérn($\nu = 1$) precision matrix
-/// $Q = \tau^2 K \tilde{C}^{-1} K$ plus an optional non-negative diagonal vector `diag_add`
-/// (such as the Cox Poisson Hessian diagonal $d_i = a_i \pi_i \exp(\eta_i) \ge 0$).
-///
-/// The sparsity pattern depends ONLY on `mesh` (never on `diag_add`), enabling a single
-/// [`SymbolicLdlt::analyze`] to be reused across all Newton iterations (`PO-LODE-4`).
-pub fn assemble_q_plus_diag_csr(
+pub(crate) fn assemble_q_plus_diag_csr_raw(
     mesh: &RegularMesh2D,
     params: &SpdeParams,
     diag_add: Option<&[f64]>,
@@ -892,9 +934,9 @@ pub fn assemble_q_plus_diag_csr(
             ));
         }
     }
-    let kappa = params.kappa();
+    let kappa = params.kappa_raw();
     let kappa_sq = kappa * kappa;
-    let tau_sq = params.tau_sq();
+    let tau_sq = params.tau_sq_raw();
     let mut coo = Coo::new(n, n).map_err(|e| {
         Refusal::new(
             RefusalCode::OutsidePhysicalDomain109,
@@ -905,7 +947,7 @@ pub fn assemble_q_plus_diag_csr(
     // Since K is symmetric, column j equals row j.
     for iy in 0..mesh.ny {
         for ix in 0..mesh.nx {
-            let inv_area = tau_sq / mesh.node_area(ix, iy);
+            let inv_area = tau_sq / mesh.node_area_raw(ix, iy);
             let (cols, vals, len) = mesh.k_row_entries(ix, iy, kappa_sq);
             for a in 0..len {
                 let row = cols[a];
@@ -936,8 +978,19 @@ pub fn assemble_q_plus_diag_csr(
     Ok(coo.assemble())
 }
 
-/// Matrix-free application `out = K * x` in $O(N)$ time and zero auxiliary allocations.
-pub fn apply_k_matrix_free(
+/// Assemble the strictly SPD 13-point Matérn(nu = 1) precision matrix
+/// Q = tau^2 * K * C^{-1} * K plus an optional non-negative diagonal vector `diag_add`
+/// (such as the Cox Poisson Hessian diagonal d_i = a_i * pi_i * exp(eta_i) >= 0).
+pub fn assemble_q_plus_diag_csr(
+    mesh: &RegularMesh2D,
+    params: &SpdeParams,
+    diag_add: Option<&[Qty<Precision>]>,
+) -> Result<Csr, Refusal> {
+    let raw: Option<Vec<f64>> = diag_add.map(|d| d.iter().map(|v| v.value()).collect());
+    assemble_q_plus_diag_csr_raw(mesh, params, raw.as_deref())
+}
+
+pub(crate) fn apply_k_matrix_free_raw(
     mesh: &RegularMesh2D,
     params: &SpdeParams,
     x: &[f64],
@@ -956,12 +1009,12 @@ pub fn apply_k_matrix_free(
             ),
         ));
     }
-    let kappa = params.kappa();
+    let kappa = params.kappa_raw();
     let kappa_sq = kappa * kappa;
     let nx = mesh.nx;
     let ny = mesh.ny;
-    let hx = mesh.hx;
-    let hy = mesh.hy;
+    let hx = mesh.hx.value();
+    let hy = mesh.hy.value();
     let cell_area = hx * hy;
     let hy_over_hx = hy / hx;
     let hx_over_hy = hx / hy;
@@ -996,9 +1049,23 @@ pub fn apply_k_matrix_free(
     Ok(())
 }
 
-/// Matrix-free application `out = Q * x = tau^2 * K * (C^{-1} * (K * x))` using caller-supplied
-/// scratch buffer `tmp` of length `mesh.n_nodes()`.
-pub fn apply_q_matrix_free(
+/// Matrix-free application `out = K * x` in O(N) time.
+pub fn apply_k_matrix_free(
+    mesh: &RegularMesh2D,
+    params: &SpdeParams,
+    x: &[Qty<Scalar>],
+    out: &mut [Qty<Scalar>],
+) -> Result<(), Refusal> {
+    let x_raw: Vec<f64> = x.iter().map(|v| v.value()).collect();
+    let mut out_raw = vec![0.0_f64; out.len()];
+    apply_k_matrix_free_raw(mesh, params, &x_raw, &mut out_raw)?;
+    for (dst, src) in out.iter_mut().zip(out_raw) {
+        *dst = Qty::new(src);
+    }
+    Ok(())
+}
+
+pub(crate) fn apply_q_matrix_free_raw(
     mesh: &RegularMesh2D,
     params: &SpdeParams,
     x: &[f64],
@@ -1014,11 +1081,11 @@ pub fn apply_q_matrix_free(
             "apply_q_matrix_free slice length mismatch",
         ));
     }
-    apply_k_matrix_free(mesh, params, x, tmp)?;
-    let tau_sq = params.tau_sq();
+    apply_k_matrix_free_raw(mesh, params, x, tmp)?;
+    let tau_sq = params.tau_sq_raw();
     let nx = mesh.nx;
     let ny = mesh.ny;
-    let cell_area = mesh.hx * mesh.hy;
+    let cell_area = mesh.hx.value() * mesh.hy.value();
     for iy in 0..ny {
         let wy = if iy == 0 || iy + 1 == ny { 0.5 } else { 1.0 };
         let row_base = iy * nx;
@@ -1028,12 +1095,32 @@ pub fn apply_q_matrix_free(
             tmp[idx] *= tau_sq / (wx * wy * cell_area);
         }
     }
-    apply_k_matrix_free(mesh, params, tmp, out)
+    apply_k_matrix_free_raw(mesh, params, tmp, out)
 }
 
-/// Exact non-negative quadratic form $\frac{1}{2} w^T Q w = \frac{1}{2} \tau^2 \sum_i \frac{(K w)_i^2}{\tilde{C}_{ii}}$
-/// in ONE $O(N)$ matrix-free pass of $K w$ (avoids cancellation and guarantees $\ge 0$).
-pub fn half_quadratic_form_q(
+/// Matrix-free application `out = Q * x = tau^2 * K * (C^{-1} * (K * x))` using caller-supplied
+/// scratch buffer `tmp` of length `mesh.n_nodes()`.
+pub fn apply_q_matrix_free(
+    mesh: &RegularMesh2D,
+    params: &SpdeParams,
+    x: &[Qty<Scalar>],
+    tmp: &mut [Qty<Scalar>],
+    out: &mut [Qty<Scalar>],
+) -> Result<(), Refusal> {
+    let x_raw: Vec<f64> = x.iter().map(|v| v.value()).collect();
+    let mut tmp_raw = vec![0.0_f64; tmp.len()];
+    let mut out_raw = vec![0.0_f64; out.len()];
+    apply_q_matrix_free_raw(mesh, params, &x_raw, &mut tmp_raw, &mut out_raw)?;
+    for (dst, src) in tmp.iter_mut().zip(tmp_raw) {
+        *dst = Qty::new(src);
+    }
+    for (dst, src) in out.iter_mut().zip(out_raw) {
+        *dst = Qty::new(src);
+    }
+    Ok(())
+}
+
+pub(crate) fn half_quadratic_form_q_raw(
     mesh: &RegularMesh2D,
     params: &SpdeParams,
     w: &[f64],
@@ -1041,11 +1128,11 @@ pub fn half_quadratic_form_q(
 ) -> Result<f64, Refusal> {
     mesh.validate()?;
     params.validate()?;
-    apply_k_matrix_free(mesh, params, w, tmp)?;
-    let tau_sq = params.tau_sq();
+    apply_k_matrix_free_raw(mesh, params, w, tmp)?;
+    let tau_sq = params.tau_sq_raw();
     let nx = mesh.nx;
     let ny = mesh.ny;
-    let cell_area = mesh.hx * mesh.hy;
+    let cell_area = mesh.hx.value() * mesh.hy.value();
     let mut sum = 0.0_f64;
     for iy in 0..ny {
         let wy = if iy == 0 || iy + 1 == ny { 0.5 } else { 1.0 };
@@ -1066,18 +1153,32 @@ pub fn half_quadratic_form_q(
     Ok(res)
 }
 
-/// Exact diagonal entries $Q_{ii} = \tau^2 \sum_{j \in \mathcal{N}_5(i)} K_{ij}^2 / \tilde{C}_{jj}$
-/// in $O(N)$ time without assembling $Q$, used as the exact Jacobi preconditioner for Newton–PCG.
-#[must_use]
-pub fn diag_q_exact(mesh: &RegularMesh2D, params: &SpdeParams) -> Vec<f64> {
+/// Exact non-negative quadratic form 0.5 * w^T Q w = 0.5 * tau^2 * sum_i (K w)_i^2 / C_ii
+/// in ONE O(N) matrix-free pass of K w (avoids cancellation and guarantees >= 0).
+pub fn half_quadratic_form_q(
+    mesh: &RegularMesh2D,
+    params: &SpdeParams,
+    w: &[Qty<Scalar>],
+    tmp: &mut [Qty<Scalar>],
+) -> Result<Qty<Scalar>, Refusal> {
+    let w_raw: Vec<f64> = w.iter().map(|v| v.value()).collect();
+    let mut tmp_raw = vec![0.0_f64; tmp.len()];
+    let res = half_quadratic_form_q_raw(mesh, params, &w_raw, &mut tmp_raw)?;
+    for (dst, src) in tmp.iter_mut().zip(tmp_raw) {
+        *dst = Qty::new(src);
+    }
+    Ok(Qty::new(res))
+}
+
+pub(crate) fn diag_q_exact_raw(mesh: &RegularMesh2D, params: &SpdeParams) -> Vec<f64> {
     let n = mesh.n_nodes();
-    let kappa = params.kappa();
+    let kappa = params.kappa_raw();
     let kappa_sq = kappa * kappa;
-    let tau_sq = params.tau_sq();
+    let tau_sq = params.tau_sq_raw();
     let mut diag = vec![0.0_f64; n];
     for iy in 0..mesh.ny {
         for ix in 0..mesh.nx {
-            let inv_area = tau_sq / mesh.node_area(ix, iy);
+            let inv_area = tau_sq / mesh.node_area_raw(ix, iy);
             let (cols, vals, len) = mesh.k_row_entries(ix, iy, kappa_sq);
             for slot in 0..len {
                 let v = vals[slot];
@@ -1088,18 +1189,24 @@ pub fn diag_q_exact(mesh: &RegularMesh2D, params: &SpdeParams) -> Vec<f64> {
     diag
 }
 
+/// Exact diagonal entries Q_ii = tau^2 * sum_j K_ij^2 / C_jj in O(N) time without assembling Q,
+/// used as the exact Jacobi preconditioner for Newton-PCG.
+#[must_use]
+pub fn diag_q_exact(mesh: &RegularMesh2D, params: &SpdeParams) -> Vec<Qty<Precision>> {
+    diag_q_exact_raw(mesh, params)
+        .into_iter()
+        .map(Qty::new)
+        .collect()
+}
+
 /// Solution telemetry returned by [`solve_hessian_pcg`] and [`solve_k_pcg`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PcgStats {
     pub iterations: usize,
-    pub rel_residual: f64,
+    pub rel_residual: Qty<Tolerance>,
 }
 
-/// Matrix-free Jacobi-preconditioned Conjugate Gradient solver for
-/// $(Q + \text{diag}(d)) x = b$ (`d_i >= 0`, guaranteed strictly SPD).
-///
-/// Refuses non-convergence, non-finite vectors, or non-positive curvature with `FMINE-REF-207`.
-pub fn solve_hessian_pcg(
+pub(crate) fn solve_hessian_pcg_raw(
     mesh: &RegularMesh2D,
     params: &SpdeParams,
     diag_add: &[f64],
@@ -1111,7 +1218,7 @@ pub fn solve_hessian_pcg(
     mesh.validate()?;
     params.validate()?;
     let n = mesh.n_nodes();
-    let tol = rel_tol.validate()?.get();
+    let tol = rel_tol.validate()?.raw();
     if tol <= 0.0 || max_iters == 0 {
         return Err(Refusal::new(
             RefusalCode::OutsidePhysicalDomain109,
@@ -1142,7 +1249,7 @@ pub fn solve_hessian_pcg(
             vec![0.0; n],
             PcgStats {
                 iterations: 0,
-                rel_residual: 0.0,
+                rel_residual: Qty::new(0.0),
             },
         ));
     }
@@ -1177,7 +1284,7 @@ pub fn solve_hessian_pcg(
     let mut tmp = vec![0.0_f64; n];
 
     for iter in 1..=max_iters {
-        apply_q_matrix_free(mesh, params, &p, &mut tmp, &mut ap)?;
+        apply_q_matrix_free_raw(mesh, params, &p, &mut tmp, &mut ap)?;
         for i in 0..n {
             ap[i] += diag_add[i] * p[i];
         }
@@ -1206,7 +1313,7 @@ pub fn solve_hessian_pcg(
                 x,
                 PcgStats {
                     iterations: iter,
-                    rel_residual: rel,
+                    rel_residual: Qty::new(rel),
                 },
             ));
         }
@@ -1236,8 +1343,26 @@ pub fn solve_hessian_pcg(
     ))
 }
 
-/// Matrix-free Jacobi-preconditioned CG solver for the 5-point SPD M-matrix $K x = b$.
-pub fn solve_k_pcg(
+/// Matrix-free Jacobi-preconditioned Conjugate Gradient solver for
+/// (Q + diag(d)) x = b (`d_i >= 0`, guaranteed strictly SPD).
+pub fn solve_hessian_pcg(
+    mesh: &RegularMesh2D,
+    params: &SpdeParams,
+    diag_add: &[Qty<Precision>],
+    q_diag: &[Qty<Precision>],
+    rhs: &[Qty<Scalar>],
+    rel_tol: Real,
+    max_iters: usize,
+) -> Result<(Vec<Qty<Scalar>>, PcgStats), Refusal> {
+    let d_raw: Vec<f64> = diag_add.iter().map(|v| v.value()).collect();
+    let q_raw: Vec<f64> = q_diag.iter().map(|v| v.value()).collect();
+    let r_raw: Vec<f64> = rhs.iter().map(|v| v.value()).collect();
+    let (x, stats) =
+        solve_hessian_pcg_raw(mesh, params, &d_raw, &q_raw, &r_raw, rel_tol, max_iters)?;
+    Ok((x.into_iter().map(Qty::new).collect(), stats))
+}
+
+fn solve_k_pcg_raw(
     mesh: &RegularMesh2D,
     params: &SpdeParams,
     rhs: &[f64],
@@ -1247,7 +1372,7 @@ pub fn solve_k_pcg(
     mesh.validate()?;
     params.validate()?;
     let n = mesh.n_nodes();
-    let tol = rel_tol.validate()?.get();
+    let tol = rel_tol.validate()?.raw();
     if tol <= 0.0 || max_iters == 0 {
         return Err(Refusal::new(
             RefusalCode::OutsidePhysicalDomain109,
@@ -1272,11 +1397,11 @@ pub fn solve_k_pcg(
             vec![0.0; n],
             PcgStats {
                 iterations: 0,
-                rel_residual: 0.0,
+                rel_residual: Qty::new(0.0),
             },
         ));
     }
-    let kappa = params.kappa();
+    let kappa = params.kappa_raw();
     let kappa_sq = kappa * kappa;
     let mut inv_m = Vec::with_capacity(n);
     for iy in 0..mesh.ny {
@@ -1317,7 +1442,7 @@ pub fn solve_k_pcg(
     let mut kp = vec![0.0_f64; n];
 
     for iter in 1..=max_iters {
-        apply_k_matrix_free(mesh, params, &p, &mut kp)?;
+        apply_k_matrix_free_raw(mesh, params, &p, &mut kp)?;
         let pkp = dot(&p, &kp);
         if !pkp.is_finite() || pkp <= 0.0 {
             return Err(Refusal::new(
@@ -1342,7 +1467,7 @@ pub fn solve_k_pcg(
                 x,
                 PcgStats {
                     iterations: iter,
-                    rel_residual: rel,
+                    rel_residual: Qty::new(rel),
                 },
             ));
         }
@@ -1372,6 +1497,19 @@ pub fn solve_k_pcg(
     ))
 }
 
+/// Matrix-free Jacobi-preconditioned CG solver for the 5-point SPD M-matrix K x = b.
+pub fn solve_k_pcg(
+    mesh: &RegularMesh2D,
+    params: &SpdeParams,
+    rhs: &[Qty<Scalar>],
+    rel_tol: Real,
+    max_iters: usize,
+) -> Result<(Vec<Qty<Scalar>>, PcgStats), Refusal> {
+    let r_raw: Vec<f64> = rhs.iter().map(|v| v.value()).collect();
+    let (x, stats) = solve_k_pcg_raw(mesh, params, &r_raw, rel_tol, max_iters)?;
+    Ok((x.into_iter().map(Qty::new).collect(), stats))
+}
+
 /// Draw one exact standard-normal vector using keyed `PhiloxStream` + `det::norm_ppf`.
 pub(crate) fn draw_standard_normal_vec(
     seed_root: u64,
@@ -1397,16 +1535,14 @@ pub(crate) fn draw_standard_normal_vec(
     out
 }
 
-/// Draw an exact SPDE–Matérn($\nu = 1$) GMRF prior sample $w \sim \mathcal{N}(0, Q^{-1})$ by solving
-/// $K w = \tau^{-1} \tilde{C}^{1/2} z$ using a direct AMD LDLᵀ factorization of $K$.
-///
-/// Exact covariance: $\text{Cov}(w) = \tau^{-2} K^{-1} \tilde{C} K^{-1} = Q^{-1}$.
+/// Draw an exact SPDE-Matérn(nu = 1) GMRF prior sample w ~ N(0, Q^{-1}) by solving
+/// K w = tau^{-1} C^{1/2} z using a direct AMD LDLT factorization of K.
 pub fn sample_spde_prior_direct(
     mesh: &RegularMesh2D,
     params: &SpdeParams,
     seed_root: u64,
     realization: u64,
-) -> Result<Vec<f64>, Refusal> {
+) -> Result<Vec<Qty<Scalar>>, Refusal> {
     let k_csr = assemble_k_csr(mesh, params)?;
     let sym = SymbolicLdlt::analyze(&k_csr, DirectOrdering::Amd).map_err(|e| {
         Refusal::new(
@@ -1423,33 +1559,34 @@ pub fn sample_spde_prior_direct(
     sample_spde_prior_with_factor(mesh, params, &fac, seed_root, realization)
 }
 
-/// Draw an exact SPDE–Matérn($\nu = 1$) prior sample reusing a pre-factored `LdltFactor` of $K$.
+/// Draw an exact SPDE-Matérn(nu = 1) prior sample reusing a pre-factored `LdltFactor` of K.
 pub fn sample_spde_prior_with_factor(
     mesh: &RegularMesh2D,
     params: &SpdeParams,
     k_factor: &LdltFactor,
     seed_root: u64,
     realization: u64,
-) -> Result<Vec<f64>, Refusal> {
+) -> Result<Vec<Qty<Scalar>>, Refusal> {
     mesh.validate()?;
     params.validate()?;
     let n = mesh.n_nodes();
     let z = draw_standard_normal_vec(seed_root, SPDE_PRIOR_PARTITION, 0, realization, n);
-    let inv_tau = 1.0 / params.tau();
-    let areas = mesh.lump_mass_diag();
+    let inv_tau = 1.0 / params.tau().value();
+    let areas = mesh.lump_mass_diag_raw();
     let mut rhs = Vec::with_capacity(n);
     for i in 0..n {
         rhs.push(inv_tau * det::sqrt(areas[i]) * z[i]);
     }
-    k_factor.solve(&rhs).map_err(|e| {
+    let w = k_factor.solve(&rhs).map_err(|e| {
         Refusal::new(
             RefusalCode::NumericalCertificateFailed207,
             format!("SPDE K LDLT solve failed: {e}"),
         )
-    })
+    })?;
+    Ok(w.into_iter().map(Qty::new).collect())
 }
 
-/// Draw an exact SPDE–Matérn($\nu = 1$) prior sample $w \sim \mathcal{N}(0, Q^{-1})$ matrix-free via PCG.
+/// Draw an exact SPDE-Matérn(nu = 1) prior sample w ~ N(0, Q^{-1}) matrix-free via PCG.
 pub fn sample_spde_prior_pcg(
     mesh: &RegularMesh2D,
     params: &SpdeParams,
@@ -1457,24 +1594,23 @@ pub fn sample_spde_prior_pcg(
     realization: u64,
     rel_tol: Real,
     max_iters: usize,
-) -> Result<Vec<f64>, Refusal> {
+) -> Result<Vec<Qty<Scalar>>, Refusal> {
     mesh.validate()?;
     params.validate()?;
     let n = mesh.n_nodes();
     let z = draw_standard_normal_vec(seed_root, SPDE_PRIOR_PARTITION, 0, realization, n);
-    let inv_tau = 1.0 / params.tau();
-    let areas = mesh.lump_mass_diag();
+    let inv_tau = 1.0 / params.tau().value();
+    let areas = mesh.lump_mass_diag_raw();
     let mut rhs = Vec::with_capacity(n);
     for i in 0..n {
         rhs.push(inv_tau * det::sqrt(areas[i]) * z[i]);
     }
-    let (w, _) = solve_k_pcg(mesh, params, &rhs, rel_tol, max_iters)?;
-    Ok(w)
+    let (w, _) = solve_k_pcg_raw(mesh, params, &rhs, rel_tol, max_iters)?;
+    Ok(w.into_iter().map(Qty::new).collect())
 }
 
-/// Build the exact Papandreou–Yuille (2010) Perturb-and-Map right-hand side
-/// $b = \tau K (\tilde{C}^{-1/2} z_1) + D^{1/2} z_2$ whose covariance is identically
-/// $\text{Cov}(b) = Q + D = H$.
+/// Build the exact Papandreou-Yuille (2010) Perturb-and-Map right-hand side
+/// b = tau * K (C^{-1/2} z_1) + D^{1/2} z_2 whose covariance is identically Cov(b) = Q + D = H.
 pub(crate) fn perturb_and_map_rhs(
     mesh: &RegularMesh2D,
     params: &SpdeParams,
@@ -1493,14 +1629,14 @@ pub(crate) fn perturb_and_map_rhs(
     }
     let z1 = draw_standard_normal_vec(seed_root, SPDE_POSTERIOR_PARTITION, 1, realization, n);
     let z2 = draw_standard_normal_vec(seed_root, SPDE_POSTERIOR_PARTITION, 2, realization, n);
-    let areas = mesh.lump_mass_diag();
-    let tau = params.tau();
+    let areas = mesh.lump_mass_diag_raw();
+    let tau = params.tau().value();
     let mut scaled_z1 = Vec::with_capacity(n);
     for i in 0..n {
         scaled_z1.push(tau * z1[i] / det::sqrt(areas[i]));
     }
     let mut rhs = vec![0.0_f64; n];
-    apply_k_matrix_free(mesh, params, &scaled_z1, &mut rhs)?;
+    apply_k_matrix_free_raw(mesh, params, &scaled_z1, &mut rhs)?;
     for i in 0..n {
         if diag_add[i] > 0.0 {
             rhs[i] += det::sqrt(diag_add[i]) * z2[i];
@@ -1509,9 +1645,7 @@ pub(crate) fn perturb_and_map_rhs(
     Ok(rhs)
 }
 
-/// Draw an exact Gaussian Laplace posterior realization $w \sim \mathcal{N}(w^*, H^{-1})$ via
-/// Papandreou–Yuille Perturb-and-Map reusing the direct LDLᵀ factor of $H = Q + \text{diag}(d)$.
-pub fn sample_laplace_posterior_with_factor(
+pub(crate) fn sample_laplace_posterior_with_factor_raw(
     mesh: &RegularMesh2D,
     params: &SpdeParams,
     mode: &[f64],
@@ -1541,10 +1675,33 @@ pub fn sample_laplace_posterior_with_factor(
     Ok(draw)
 }
 
-/// Draw a Gaussian Laplace posterior realization $w \sim \mathcal{N}(w^*, H^{-1})$ matrix-free via
-/// Papandreou–Yuille Perturb-and-Map + Jacobi-PCG (supports meshes up to $10^6$ nodes).
+/// Draw an exact Gaussian Laplace posterior realization w ~ N(w*, H^{-1}) via
+/// Papandreou-Yuille Perturb-and-Map reusing the direct LDLT factor of H = Q + diag(d).
+pub fn sample_laplace_posterior_with_factor(
+    mesh: &RegularMesh2D,
+    params: &SpdeParams,
+    mode: &[Qty<Scalar>],
+    diag_add: &[Qty<Precision>],
+    h_factor: &LdltFactor,
+    seed_root: u64,
+    realization: u64,
+) -> Result<Vec<Qty<Scalar>>, Refusal> {
+    let m_raw: Vec<f64> = mode.iter().map(|v| v.value()).collect();
+    let d_raw: Vec<f64> = diag_add.iter().map(|v| v.value()).collect();
+    let draw = sample_laplace_posterior_with_factor_raw(
+        mesh,
+        params,
+        &m_raw,
+        &d_raw,
+        h_factor,
+        seed_root,
+        realization,
+    )?;
+    Ok(draw.into_iter().map(Qty::new).collect())
+}
+
 #[allow(clippy::too_many_arguments)]
-pub fn sample_laplace_posterior_pcg(
+pub(crate) fn sample_laplace_posterior_pcg_raw(
     mesh: &RegularMesh2D,
     params: &SpdeParams,
     mode: &[f64],
@@ -1563,12 +1720,43 @@ pub fn sample_laplace_posterior_pcg(
         ));
     }
     let rhs = perturb_and_map_rhs(mesh, params, diag_add, seed_root, realization)?;
-    let (eps, _) = solve_hessian_pcg(mesh, params, diag_add, q_diag, &rhs, rel_tol, max_iters)?;
+    let (eps, _) = solve_hessian_pcg_raw(mesh, params, diag_add, q_diag, &rhs, rel_tol, max_iters)?;
     let mut draw = Vec::with_capacity(n);
     for i in 0..n {
         draw.push(mode[i] + eps[i]);
     }
     Ok(draw)
+}
+
+/// Draw a Gaussian Laplace posterior realization w ~ N(w*, H^{-1}) matrix-free via
+/// Papandreou-Yuille Perturb-and-Map + Jacobi-PCG (supports meshes up to 10^6 nodes).
+#[allow(clippy::too_many_arguments)]
+pub fn sample_laplace_posterior_pcg(
+    mesh: &RegularMesh2D,
+    params: &SpdeParams,
+    mode: &[Qty<Scalar>],
+    diag_add: &[Qty<Precision>],
+    q_diag: &[Qty<Precision>],
+    seed_root: u64,
+    realization: u64,
+    rel_tol: Real,
+    max_iters: usize,
+) -> Result<Vec<Qty<Scalar>>, Refusal> {
+    let m_raw: Vec<f64> = mode.iter().map(|v| v.value()).collect();
+    let d_raw: Vec<f64> = diag_add.iter().map(|v| v.value()).collect();
+    let q_raw: Vec<f64> = q_diag.iter().map(|v| v.value()).collect();
+    let draw = sample_laplace_posterior_pcg_raw(
+        mesh,
+        params,
+        &m_raw,
+        &d_raw,
+        &q_raw,
+        seed_root,
+        realization,
+        rel_tol,
+        max_iters,
+    )?;
+    Ok(draw.into_iter().map(Qty::new).collect())
 }
 
 #[inline]

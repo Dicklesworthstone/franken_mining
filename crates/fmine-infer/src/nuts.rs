@@ -6,11 +6,13 @@
 use fmine_core::det;
 use fmine_core::rand::{PhiloxStream, RngKey};
 use fmine_evidence::{Refusal, RefusalCode};
+use fmine_units::Qty;
 
 use crate::ad::{LogDensity, log_add_exp};
 use crate::diagnostics::{
     ChainRuntimeStats, DiagnosticThresholds, RhatEssCertificate, certify_chains,
 };
+use crate::{Probability, Scalar};
 
 /// Configuration for multi-chain NUTS sampling (`BD-232`).
 #[derive(Debug, Clone, PartialEq)]
@@ -22,13 +24,13 @@ pub struct NutsConfig {
     /// Number of post-warmup draws retained per chain.
     pub num_draws: usize,
     /// Target Metropolis acceptance probability for dual averaging (default `0.80`).
-    pub target_accept: f64,
+    pub target_accept: Qty<Probability>,
     /// Maximum binary tree depth per transition (`2^max_treedepth` max leapfrog steps, default `10`).
     pub max_treedepth: usize,
     /// Hamiltonian energy jump threshold for declaring a divergence (default `1000.0`, Stan).
-    pub max_delta_h: f64,
+    pub max_delta_h: Qty<Scalar>,
     /// Optional fixed step size; when `Some(eps)`, disables step-size adaptation (useful for planted-negative tests).
-    pub fixed_step_size: Option<f64>,
+    pub fixed_step_size: Option<Qty<Scalar>>,
     /// Whether to adapt the diagonal mass matrix during warmup (default `true`).
     pub adapt_mass_matrix: bool,
     /// Publication gate thresholds for the returned [`RhatEssCertificate`].
@@ -41,9 +43,9 @@ impl Default for NutsConfig {
             seed_root: 0x464D_494E_455F_4E55,
             num_warmup: 500,
             num_draws: 500,
-            target_accept: 0.80,
+            target_accept: Qty::new(0.80),
             max_treedepth: 10,
-            max_delta_h: 1000.0,
+            max_delta_h: Qty::new(1000.0),
             fixed_step_size: None,
             adapt_mass_matrix: true,
             thresholds: DiagnosticThresholds::default(),
@@ -61,14 +63,11 @@ impl NutsConfig {
                 format!("num_draws must be >= 4, got {}", self.num_draws),
             ));
         }
-        if !(self.target_accept.is_finite() && self.target_accept > 0.0 && self.target_accept < 1.0)
-        {
+        let target_accept = self.target_accept.value();
+        if !(target_accept.is_finite() && target_accept > 0.0 && target_accept < 1.0) {
             return Err(Refusal::new(
                 RefusalCode::OutsidePhysicalDomain109,
-                format!(
-                    "target_accept must lie in (0, 1), got {}",
-                    self.target_accept
-                ),
+                format!("target_accept must lie in (0, 1), got {target_accept}"),
             ));
         }
         if self.max_treedepth == 0 || self.max_treedepth > 14 {
@@ -80,18 +79,19 @@ impl NutsConfig {
                 ),
             ));
         }
-        if !(self.max_delta_h.is_finite() && self.max_delta_h > 0.0) {
+        let max_delta_h = self.max_delta_h.value();
+        if !(max_delta_h.is_finite() && max_delta_h > 0.0) {
             return Err(Refusal::new(
                 RefusalCode::OutsidePhysicalDomain109,
-                format!("max_delta_h must be > 0, got {}", self.max_delta_h),
+                format!("max_delta_h must be > 0, got {max_delta_h}"),
             ));
         }
         if let Some(eps) = self.fixed_step_size
-            && !(eps.is_finite() && eps > 0.0)
+            && !(eps.value().is_finite() && eps.value() > 0.0)
         {
             return Err(Refusal::new(
                 RefusalCode::OutsidePhysicalDomain109,
-                format!("fixed_step_size must be > 0, got {eps}"),
+                format!("fixed_step_size must be > 0, got {}", eps.value()),
             ));
         }
         Ok(())
@@ -102,7 +102,7 @@ impl NutsConfig {
 #[derive(Debug, Clone, PartialEq)]
 pub struct NutsResult {
     /// Unconstrained posterior draws indexed as `chains[chain_id][draw_idx][param_idx]`.
-    pub chains: Vec<Vec<Vec<f64>>>,
+    pub chains: Vec<Vec<Vec<Qty<Scalar>>>>,
     /// Per-chain runtime telemetry (step sizes, divergences, treedepth hits, energies).
     pub chain_stats: Vec<ChainRuntimeStats>,
     /// Automated Vehtari et al. (2021) convergence and ESS certificate (`PO-TOUCH-4`).
@@ -110,10 +110,10 @@ pub struct NutsResult {
 }
 
 /// Run multi-chain `BitwisePortable` NUTS on `model` starting from `initial_positions` (one per
-/// chain, requiring `>= 2` chains for split-$\hat{R}$ certification).
+/// chain, requiring `>= 2` chains for split-R-hat certification).
 pub fn sample_nuts<M: LogDensity>(
     model: &M,
-    initial_positions: &[Vec<f64>],
+    initial_positions: &[Vec<Qty<Scalar>>],
     config: &NutsConfig,
 ) -> Result<NutsResult, Refusal> {
     config.validate()?;
@@ -135,7 +135,7 @@ pub fn sample_nuts<M: LogDensity>(
         ));
     }
     for (ci, init) in initial_positions.iter().enumerate() {
-        if init.len() != dim || init.iter().any(|v| !v.is_finite()) {
+        if init.len() != dim || init.iter().any(|v| !v.value().is_finite()) {
             return Err(Refusal::new(
                 RefusalCode::OutsidePhysicalDomain109,
                 format!("chain {ci} initial position has wrong dimension or non-finite coordinate"),
@@ -146,7 +146,8 @@ pub fn sample_nuts<M: LogDensity>(
     let mut chains = Vec::with_capacity(initial_positions.len());
     let mut chain_stats = Vec::with_capacity(initial_positions.len());
     for (chain_id, init) in initial_positions.iter().enumerate() {
-        let (draws, stats) = run_single_chain(model, chain_id, init, config)?;
+        let raw_init: Vec<f64> = init.iter().map(|v| v.value()).collect();
+        let (draws, stats) = run_single_chain(model, chain_id, &raw_init, config)?;
         chains.push(draws);
         chain_stats.push(stats);
     }
@@ -339,9 +340,12 @@ fn leapfrog_step<M: LogDensity>(
         p_half.push(ph);
         q_new.push(qn);
     }
-    let Ok((log_p_new, grad_new)) = model.log_density_and_grad(&q_new) else {
+    let q_qty: Vec<Qty<Scalar>> = q_new.iter().copied().map(Qty::new).collect();
+    let Ok((log_p_q, grad_q)) = model.log_density_and_grad(&q_qty) else {
         return None;
     };
+    let log_p_new = log_p_q.value();
+    let grad_new: Vec<f64> = grad_q.into_iter().map(|g| g.value()).collect();
     if grad_new.len() != dim || !log_p_new.is_finite() || grad_new.iter().any(|g| !g.is_finite()) {
         return None;
     }
@@ -708,12 +712,14 @@ fn nuts_transition<M: LogDensity>(
     }
 }
 
+type ChainDraws = Vec<Vec<Qty<Scalar>>>;
+
 fn run_single_chain<M: LogDensity>(
     model: &M,
     chain_id: usize,
     init: &[f64],
     config: &NutsConfig,
-) -> Result<(Vec<Vec<f64>>, ChainRuntimeStats), Refusal> {
+) -> Result<(ChainDraws, ChainRuntimeStats), Refusal> {
     let dim = model.dim();
     let rng_key = RngKey {
         seed_root: config.seed_root,
@@ -725,7 +731,10 @@ fn run_single_chain<M: LogDensity>(
     };
     let mut rng = PhiloxStream::new(rng_key);
 
-    let (mut log_p, mut grad) = model.log_density_and_grad(init)?;
+    let init_qty: Vec<Qty<Scalar>> = init.iter().copied().map(Qty::new).collect();
+    let (log_p_q, grad_q) = model.log_density_and_grad(&init_qty)?;
+    let mut log_p = log_p_q.value();
+    let mut grad: Vec<f64> = grad_q.into_iter().map(|g| g.value()).collect();
     if grad.len() != dim || !log_p.is_finite() || grad.iter().any(|g| !g.is_finite()) {
         return Err(Refusal::new(
             RefusalCode::OutsidePhysicalDomain109,
@@ -738,10 +747,10 @@ fn run_single_chain<M: LogDensity>(
     let mut q = init.to_vec();
     let mut inv_mass = vec![1.0_f64; dim];
     let mut step_size = match config.fixed_step_size {
-        Some(eps) => eps,
+        Some(eps) => eps.value(),
         None => find_reasonable_step_size(model, &q, log_p, &grad, &inv_mass, &mut rng),
     };
-    let mut da = DualAveraging::new(step_size, config.target_accept);
+    let mut da = DualAveraging::new(step_size, config.target_accept.value());
     let mut welford = WelfordDiag::new(dim);
     let (slow_start, metric_ends) = if config.adapt_mass_matrix {
         metric_schedule(config.num_warmup)
@@ -760,7 +769,7 @@ fn run_single_chain<M: LogDensity>(
             TransitionParams {
                 step_size,
                 max_treedepth: config.max_treedepth,
-                max_delta_h: config.max_delta_h,
+                max_delta_h: config.max_delta_h.value(),
                 inv_mass: &inv_mass,
             },
             &mut rng,
@@ -787,7 +796,7 @@ fn run_single_chain<M: LogDensity>(
     }
 
     let final_step_size = match config.fixed_step_size {
-        Some(eps) => eps,
+        Some(eps) => eps.value(),
         None => da.final_step_size(),
     };
 
@@ -806,7 +815,7 @@ fn run_single_chain<M: LogDensity>(
             TransitionParams {
                 step_size: final_step_size,
                 max_treedepth: config.max_treedepth,
-                max_delta_h: config.max_delta_h,
+                max_delta_h: config.max_delta_h.value(),
                 inv_mass: &inv_mass,
             },
             &mut rng,
@@ -821,16 +830,16 @@ fn run_single_chain<M: LogDensity>(
             treedepth_hits += 1;
         }
         accept_sum += out.accept_stat;
-        energies.push(out.energy);
-        draws.push(q.clone());
+        energies.push(Qty::new(out.energy));
+        draws.push(q.iter().copied().map(Qty::new).collect());
     }
 
     let stats = ChainRuntimeStats {
         chain_id,
-        adapted_step_size: final_step_size,
+        adapted_step_size: Qty::new(final_step_size),
         post_warmup_divergences: divergences,
         max_treedepth_hits: treedepth_hits,
-        mean_accept_prob: accept_sum / (config.num_draws as f64),
+        mean_accept_prob: Qty::new(accept_sum / (config.num_draws as f64)),
         post_warmup_energies: energies,
     };
     Ok((draws, stats))

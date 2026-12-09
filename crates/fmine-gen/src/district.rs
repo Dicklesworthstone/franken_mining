@@ -19,10 +19,15 @@ use fmine_crs::CrsId;
 use fmine_explore::model::{CoverageConfidence, Ingredient};
 use fmine_infer::{
     GradeTonnageMarkModel, IngredientProxy, LaplaceConfig, MineralSystemsPrior, NodeObservation,
-    Polygon2D, Real, RegularMesh2D, SpdeParams, SplicedLognormalGpd, ThinnedCoxModel,
+    Polygon2D, Qty, Real, RegularMesh2D, SpdeParams, SplicedLognormalGpd, ThinnedCoxModel,
     assemble_k_csr, detection_probability_from_hazard, fit_cox_laplace,
     sample_spde_prior_with_factor,
 };
+
+#[inline]
+const fn real(v: f64) -> Real {
+    Real::new(Qty::new(v))
+}
 use fmine_numerics::sparse::direct::{DirectOrdering, LdltFactor, LdltOptions, SymbolicLdlt};
 
 use crate::GenError;
@@ -67,12 +72,12 @@ impl SyntheticDistrictConfig {
     pub fn canonical_district() -> Result<Self, GenError> {
         let mesh = RegularMesh2D::new(
             CrsId::NGM_UTM11N,
-            Real(0.0),
-            Real(0.0),
+            real(0.0),
+            real(0.0),
             5,
             5,
-            Real(10.0),
-            Real(10.0),
+            real(10.0),
+            real(10.0),
         )
         .map_err(|e| GenError::InvalidConfig {
             field: "district.mesh",
@@ -85,8 +90,8 @@ impl SyntheticDistrictConfig {
         for iy in 0..mesh.ny {
             for ix in 0..mesh.nx {
                 let (x, y) = mesh.node_coord(ix, iy);
-                source_odds.push(1.5 + 0.01 * (x - 20.0));
-                trap_odds.push(1.0 + 0.01 * (y - 20.0));
+                source_odds.push(Qty::new(1.5 + 0.01 * (x.value() - 20.0)));
+                trap_odds.push(Qty::new(1.0 + 0.01 * (y.value() - 20.0)));
                 // Shallow western ground (H = 1.2, pi ≈ 0.70) vs deep transported cover east (H = 0.35, pi ≈ 0.30).
                 let h = if ix < 2 {
                     1.2
@@ -100,7 +105,7 @@ impl SyntheticDistrictConfig {
         }
         // Baseline calibrated so expected total deposits ≈ 40 across 1,600 km^2 (~20 observed, ~20 undiscovered).
         let prior = MineralSystemsPrior::with_ingredients(
-            Real(-3.175),
+            real(-3.175),
             vec![
                 IngredientProxy {
                     ingredient: Ingredient::Source,
@@ -117,16 +122,16 @@ impl SyntheticDistrictConfig {
             detail: e.what,
         })?;
         let spde =
-            SpdeParams::new(Real(20.0), Real(0.45)).map_err(|e| GenError::InvalidConfig {
+            SpdeParams::new(real(20.0), real(0.45)).map_err(|e| GenError::InvalidConfig {
                 field: "district.spde",
                 detail: e.what,
             })?;
         let tonnage = SplicedLognormalGpd::new(
-            Real(det::ln(25.0)),
-            Real(0.9),
-            Real(100.0),
-            Real(0.20),
-            Real(60.0),
+            real(det::ln(25.0)),
+            real(0.9),
+            real(100.0),
+            real(0.20),
+            real(60.0),
         )
         .map_err(|e| GenError::InvalidConfig {
             field: "district.tonnage",
@@ -134,11 +139,11 @@ impl SyntheticDistrictConfig {
         })?;
         let mark_model = GradeTonnageMarkModel {
             tonnage,
-            log_grade_mean: det::ln(2.0),
-            log_grade_sd: 0.30,
-            grade_tonnage_corr: -0.15,
-            max_depth_m: 600.0,
-            post_discovery_growth: 1.0,
+            log_grade_mean: Qty::new(det::ln(2.0)),
+            log_grade_sd: Qty::new(0.30),
+            grade_tonnage_corr: Qty::new(-0.15),
+            max_depth_m: Qty::new(600.0),
+            post_discovery_growth: Qty::new(1.0),
         };
         mark_model.validate().map_err(|e| GenError::InvalidConfig {
             field: "district.mark_model",
@@ -146,10 +151,10 @@ impl SyntheticDistrictConfig {
         })?;
         let query_polygon = Polygon2D::rect(
             CrsId::NGM_UTM11N,
-            Real(0.0),
-            Real(0.0),
-            Real(40.0),
-            Real(40.0),
+            real(0.0),
+            real(0.0),
+            real(40.0),
+            real(40.0),
         )
         .map_err(|e| GenError::InvalidConfig {
             field: "district.query_polygon",
@@ -290,18 +295,24 @@ fn sample_contained_metal(
     mark: &GradeTonnageMarkModel,
     count: u64,
 ) -> Result<f64, GenError> {
-    let sqrt_one_minus_r2 = det::sqrt(1.0 - mark.grade_tonnage_corr * mark.grade_tonnage_corr);
+    let corr = mark.grade_tonnage_corr.value();
+    let sqrt_one_minus_r2 = det::sqrt(1.0 - corr * corr);
+    let mu_t = mark.tonnage.mu_log_tonnes.value();
+    let sd_t = mark.tonnage.sigma_log_tonnes.value();
+    let mu_g = mark.log_grade_mean.value();
+    let sd_g = mark.log_grade_sd.value();
     let mut sum_metal = 0.0_f64;
     for _ in 0..count {
         let u_t = ((rng.next_u64() >> 11) as f64 + 0.5) * (1.0 / ((1u64 << 53) as f64));
         let u_g = ((rng.next_u64() >> 11) as f64 + 0.5) * (1.0 / ((1u64 << 53) as f64));
         let tonnes = mark
             .tonnage
-            .quantile(Real(u_t))
-            .map_err(|e| GenError::InvalidPrediction { detail: e.what })?;
-        let z_t = (det::ln(tonnes) - mark.tonnage.mu_log_tonnes) / mark.tonnage.sigma_log_tonnes;
-        let z_g = mark.grade_tonnage_corr * z_t + sqrt_one_minus_r2 * det::norm_ppf(u_g);
-        let grade = det::exp(mark.log_grade_mean + mark.log_grade_sd * z_g);
+            .quantile(real(u_t))
+            .map_err(|e| GenError::InvalidPrediction { detail: e.what })?
+            .value();
+        let z_t = (det::ln(tonnes) - mu_t) / sd_t;
+        let z_g = corr * z_t + sqrt_one_minus_r2 * det::norm_ppf(u_g);
+        let grade = det::exp(mu_g + sd_g * z_g);
         let metal = tonnes * grade;
         if !grade.is_finite() || !metal.is_finite() {
             return Err(GenError::InvalidPrediction {
@@ -338,14 +349,17 @@ fn simulate_one_district(
     GenError,
 > {
     let n = config.mesh.n_nodes();
-    let w_true = sample_spde_prior_with_factor(
+    let w_true: Vec<f64> = sample_spde_prior_with_factor(
         &config.mesh,
         &config.spde,
         k_factor,
         seed_root,
         replicate as u64,
     )
-    .map_err(|e| GenError::InvalidPrediction { detail: e.what })?;
+    .map_err(|e| GenError::InvalidPrediction { detail: e.what })?
+    .into_iter()
+    .map(Qty::value)
+    .collect();
 
     let mut rng = PhiloxStream::new(RngKey {
         seed_root,
@@ -435,30 +449,43 @@ fn run_district_sbc_internal(
     }
 
     let n = config.mesh.n_nodes();
-    let areas = config.mesh.lump_mass_diag();
-    let mu = config
+    let areas: Vec<f64> = config
+        .mesh
+        .lump_mass_diag()
+        .into_iter()
+        .map(Qty::value)
+        .collect();
+    let mu: Vec<f64> = config
         .prior
         .evaluate_log_offset(n)
         .map_err(|e| GenError::InvalidConfig {
             field: "district.prior",
             detail: e.what,
-        })?;
+        })?
+        .into_iter()
+        .map(Qty::value)
+        .collect();
     let mut pi = Vec::with_capacity(n);
     for &h in &config.hazards {
-        pi.push(detection_probability_from_hazard(Real(h)).map_err(|e| {
-            GenError::InvalidConfig {
-                field: "district.hazards",
-                detail: e.what,
-            }
-        })?);
+        pi.push(
+            detection_probability_from_hazard(real(h))
+                .map_err(|e| GenError::InvalidConfig {
+                    field: "district.hazards",
+                    detail: e.what,
+                })?
+                .value(),
+        );
     }
-    let poly_weights = config
+    let poly_weights: Vec<(usize, f64)> = config
         .mesh
         .polygon_node_weights(&config.query_polygon)
         .map_err(|e| GenError::InvalidConfig {
             field: "district.query_polygon",
             detail: e.what,
-        })?;
+        })?
+        .into_iter()
+        .map(|(i, a)| (i, a.value()))
+        .collect();
     let center_idx = config
         .mesh
         .node_index(config.mesh.nx / 2, config.mesh.ny / 2);
@@ -516,9 +543,9 @@ fn run_district_sbc_internal(
                 obs.hazards[i]
             };
             model_obs.push(NodeObservation {
-                cumulative_hazard: engine_hazard,
+                cumulative_hazard: Qty::new(engine_hazard),
                 coverage: CoverageConfidence::High,
-                manski_era_pi_max: 0.0,
+                manski_era_pi_max: Qty::new(0.0),
                 observed_deposits: obs.observed_deposits[i],
             });
         }
@@ -531,7 +558,7 @@ fn run_district_sbc_internal(
         let fit = fit_cox_laplace(&model, &lap_cfg)
             .map_err(|e| GenError::InvalidPrediction { detail: e.what })?;
         fit.certificate
-            .require_certified(Real(lap_cfg.grad_inf_tol))
+            .require_certified(real(lap_cfg.grad_inf_tol.value()))
             .map_err(|e| GenError::InvalidPrediction { detail: e.what })?;
 
         let rep_seed = seed_root ^ ((rep as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
@@ -542,7 +569,7 @@ fn run_district_sbc_internal(
                 rep_seed,
             )
             .map_err(|e| GenError::InvalidPrediction { detail: e.what })?;
-        ess_ratio_sum += ess_ratio;
+        ess_ratio_sum += ess_ratio.value();
 
         let mut pred_rng = PhiloxStream::new(RngKey {
             seed_root,
@@ -559,10 +586,10 @@ fn run_district_sbc_internal(
         let mut met_draws = Vec::with_capacity(sbc_config.posterior_draws);
 
         for w_draw in &post_draws {
-            center_draws.push(w_draw[center_idx]);
+            center_draws.push(w_draw[center_idx].value());
             let mut lam_u = 0.0_f64;
             for &(idx, w_area) in &poly_weights {
-                lam_u += w_area * det::exp(mu[idx] + w_draw[idx]) * (1.0 - pi[idx]);
+                lam_u += w_area * det::exp(mu[idx] + w_draw[idx].value()) * (1.0 - pi[idx]);
             }
             lam_draws.push(lam_u);
             let pred_cnt = sample_poisson(&mut pred_rng, lam_u)?;
@@ -857,10 +884,10 @@ mod tests {
         let mut disjoint_cfg = cfg.clone();
         disjoint_cfg.query_polygon = Polygon2D::rect(
             CrsId::NGM_UTM11N,
-            Real(500.0),
-            Real(500.0),
-            Real(600.0),
-            Real(600.0),
+            real(500.0),
+            real(500.0),
+            real(600.0),
+            real(600.0),
         )
         .expect("disjoint rect");
         assert!(matches!(
@@ -872,7 +899,7 @@ mod tests {
         ));
 
         let mut bad_spde_cfg = cfg;
-        bad_spde_cfg.spde.range_m = -10.0;
+        bad_spde_cfg.spde.range_m = Qty::new(-10.0);
         assert!(matches!(
             bad_spde_cfg.validate(),
             Err(GenError::InvalidConfig {
