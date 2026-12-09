@@ -2871,7 +2871,7 @@ fn report_envelope_with_counts(
         next_actions,
     );
     envelope.rendered_markdown = Some(markdown);
-    if count_format == AssuranceCountFormat::Cited && source_cutoffs.is_none() {
+    if count_format == AssuranceCountFormat::Cited {
         enforce_cited_assurance_envelope(envelope)
     } else {
         envelope

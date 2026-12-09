@@ -48,11 +48,17 @@ pub(super) fn canonical_pos_u64(value: &Json) -> Option<u64> {
 pub fn uncited(text: &str) -> Vec<CitationFinding> {
     match parse_document(text) {
         Ok(root) => match payload(&root) {
-            Ok((value, path)) => findings(value, path),
+            Ok((value, path)) => findings_with_verb(value, path, envelope_verb(&root)),
             Err(error) => vec![error],
         },
         Err(error) => vec![error],
     }
+}
+
+pub(super) fn envelope_verb(root: &Json) -> Option<&str> {
+    (root.get("schema_version").and_then(Json::as_str) == Some("fmine.env.v1"))
+        .then(|| root.get("verb").and_then(Json::as_str))
+        .flatten()
 }
 
 pub(super) fn parse_document(text: &str) -> Result<Json, CitationFinding> {
@@ -78,8 +84,17 @@ pub(super) fn payload(root: &Json) -> Result<(&Json, &'static str), CitationFind
 }
 
 pub(super) fn findings(payload: &Json, path: &str) -> Vec<CitationFinding> {
+    findings_with_verb(payload, path, None)
+}
+
+pub(super) fn findings_with_verb(
+    payload: &Json,
+    path: &str,
+    verb: Option<&str>,
+) -> Vec<CitationFinding> {
     let mut audit = Audit {
         root: payload,
+        verb,
         sources: BTreeMap::new(),
         documents: BTreeMap::new(),
         ms_stats: None,
@@ -128,6 +143,9 @@ pub(super) fn child_path(path: &str, key: &str) -> String {
 
 struct Audit<'a> {
     root: &'a Json,
+    /// Envelope `verb` when auditing an `fmine.env.v1` wrapper (enables strict closed-list metadata
+    /// verification for `doctor` and `robot-docs` without loosening assurance payload checks).
+    verb: Option<&'a str>,
     sources: BTreeMap<&'a str, &'a str>,
     /// Escaped document names map to their digest and declared page count.
     documents: BTreeMap<String, (&'a str, u64)>,
@@ -568,6 +586,12 @@ impl<'a> Audit<'a> {
                     if key == "page" && is_sources_row_reconciliation(path, value, fields) {
                         continue;
                     }
+                    if self.check_diagnostic_envelope_field(value, path, key, field, &next) {
+                        continue;
+                    }
+                    if self.check_source_cutoffs_field(value, path, key, field, &next) {
+                        continue;
+                    }
                     if self.check_summary_field(value, path, key, field, &next) {
                         continue;
                     }
@@ -575,7 +599,11 @@ impl<'a> Audit<'a> {
                         key.as_str(),
                         "reason" | "why" | "no_claim" | "rule_text" | "missing_fact"
                     ) && field.as_str().is_some_and(|text| {
-                        contains_unexplained_digit(text)
+                        let robot_docs_guard = self.verb == Some("robot-docs")
+                            && next == "$.payload.scheme_exposure.no_claim"
+                            && !contains_unexplained_digit(&text.replace("(G-HELM-1)", ""));
+                        !robot_docs_guard
+                            && contains_unexplained_digit(text)
                             && !(key == "reason"
                                 && self.is_verified_prose_reason(value, path, text))
                     }) {
@@ -1085,6 +1113,203 @@ impl<'a> Audit<'a> {
         }
         true
     }
+
+    /// Strict closed-list non-figure metadata checks for `doctor` and `robot-docs` envelopes
+    /// (`bd-sjrh.2` / `BD-329.S2`). Any unlisted numeric key (e.g. injected `"rogue": 1637`)
+    /// returns `false` and is flagged as `uncited_number` at its exact JSON path.
+    fn check_diagnostic_envelope_field(
+        &mut self,
+        parent: &Json,
+        parent_path: &str,
+        key: &str,
+        field: &Json,
+        next: &str,
+    ) -> bool {
+        match self.verb {
+            Some("doctor") => {
+                if next == "$.payload.findings_count" {
+                    let Some(got) = canonical_u64_num(field) else {
+                        return false;
+                    };
+                    let Some(arr) = self.root.get("findings").and_then(Json::as_array) else {
+                        self.flag(next, "count_mismatch", "");
+                        return true;
+                    };
+                    if got != arr.len() as u64 {
+                        self.flag(next, "count_mismatch", "");
+                    }
+                    return true;
+                }
+                if matches!(
+                    next,
+                    "$.payload.units_count"
+                        | "$.payload.crs_count"
+                        | "$.payload.refusals_count"
+                        | "$.payload.verbs_count"
+                        | "$.payload.budgets.crates_checked"
+                        | "$.payload.lifts.entries"
+                        | "$.payload.pins.foundations"
+                        | "$.payload.forecasts.rules_files"
+                        | "$.payload.forecasts.tsr_proofs"
+                        | "$.payload.forecasts.records"
+                ) {
+                    return canonical_u64_num(field).is_some();
+                }
+                if let Some(idx) = parent_path
+                    .strip_prefix("$.payload.issuers[")
+                    .and_then(|s| s.strip_suffix(']'))
+                    && is_canonical_index(idx)
+                    && matches!(
+                        key,
+                        "sources_registered" | "sources_present" | "sources_verified"
+                    )
+                {
+                    let Some(got) = canonical_u64_num(field) else {
+                        return false;
+                    };
+                    let want = match parent.get("sources").and_then(Json::as_array) {
+                        Some(rows) => match key {
+                            "sources_registered" => rows.len() as u64,
+                            "sources_present" => rows
+                                .iter()
+                                .filter(|r| r.get("present") == Some(&Json::Bool(true)))
+                                .count() as u64,
+                            "sources_verified" => rows
+                                .iter()
+                                .filter(|r| {
+                                    r.get("present") == Some(&Json::Bool(true))
+                                        && r.get("bytes_ok") == Some(&Json::Bool(true))
+                                        && r.get("digest_ok") == Some(&Json::Bool(true))
+                                })
+                                .count() as u64,
+                            _ => return false,
+                        },
+                        None => 0,
+                    };
+                    if got != want {
+                        self.flag(next, "count_mismatch", "");
+                    }
+                    return true;
+                }
+                false
+            }
+            Some("robot-docs") => {
+                if let Some(idx) = parent_path
+                    .strip_prefix("$.payload.refusals[")
+                    .and_then(|s| s.strip_suffix(']'))
+                    && is_canonical_index(idx)
+                    && key == "exit_code"
+                {
+                    match canonical_u64_num(field) {
+                        Some(code) if (1..=9).contains(&code) => return true,
+                        _ => {
+                            self.flag(next, "invalid_metadata_value", "");
+                            return true;
+                        }
+                    }
+                }
+                if matches!(
+                    next,
+                    "$.payload.forecast_spatial_monitor.limits.bytes"
+                        | "$.payload.forecast_spatial_monitor.limits.observations"
+                        | "$.payload.recon_hindcast.limits.bytes"
+                        | "$.payload.recon_hindcast.limits.observations"
+                        | "$.payload.recon_hindcast.limits.origins"
+                        | "$.payload.recon_hindcast.limits.parameters"
+                ) {
+                    match canonical_u64_num(field) {
+                        Some(n) if n >= 1 => return true,
+                        _ => {
+                            self.flag(next, "invalid_metadata_value", "");
+                            return true;
+                        }
+                    }
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
+    /// Strict structural metadata validation for `source_cutoffs` (`fmine.source-cutoffs.v1`)
+    /// inside an `assure public` envelope (`bd-sjrh.2`). Economic/physical cutoff quantities are
+    /// serialized as exact rational strings; only document/page/solver-iteration metadata are numbers.
+    fn check_source_cutoffs_field(
+        &mut self,
+        parent: &Json,
+        parent_path: &str,
+        key: &str,
+        field: &Json,
+        _next: &str,
+    ) -> bool {
+        let Some(sc) = self.root.get("source_cutoffs") else {
+            return false;
+        };
+        if sc.get("schema").and_then(Json::as_str) != Some("fmine.source-cutoffs.v1") {
+            return false;
+        }
+        let rel = parent_path
+            .strip_prefix("$.payload.source_cutoffs.")
+            .or_else(|| parent_path.strip_prefix("$.source_cutoffs."));
+        let Some(rel) = rel else {
+            return false;
+        };
+        let Some(after_rows) = rel.strip_prefix("rows[") else {
+            return false;
+        };
+        let Some((row_idx, tail)) = after_rows.split_once(']') else {
+            return false;
+        };
+        if !is_canonical_index(row_idx) {
+            return false;
+        }
+        if let Some(doc_idx) = tail
+            .strip_prefix(".documents[")
+            .and_then(|s| s.strip_suffix(']'))
+            && is_canonical_index(doc_idx)
+        {
+            let has_doc = non_empty_str(parent, "file")
+                && parent
+                    .get("sha256")
+                    .and_then(Json::as_str)
+                    .is_some_and(is_hex64);
+            return has_doc
+                && match key {
+                    "pages" => canonical_u64_num(field).is_some_and(|p| p >= 1),
+                    "bytes" => canonical_u64_num(field).is_some(),
+                    _ => false,
+                };
+        }
+        if let Some(ev_idx) = tail
+            .strip_prefix(".evidence[")
+            .and_then(|s| s.strip_suffix(']'))
+            && is_canonical_index(ev_idx)
+            && key == "page"
+        {
+            let has_sha = parent
+                .get("doc_sha256")
+                .and_then(Json::as_str)
+                .is_some_and(is_hex64);
+            return has_sha && canonical_u64_num(field).is_some_and(|p| p >= 1);
+        }
+        if matches!(tail, ".result" | ".claims.derived.value") {
+            return match key {
+                "page" => {
+                    non_empty_str(parent, "document")
+                        && canonical_u64_num(field).is_some_and(|p| p >= 1)
+                }
+                "solver_iterations" => canonical_u64_num(field).is_some(),
+                _ => false,
+            };
+        }
+        false
+    }
+}
+
+fn is_hex64(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 pub(super) fn is_canonical_index(s: &str) -> bool {

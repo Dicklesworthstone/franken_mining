@@ -502,4 +502,139 @@ fn assure_public_pre_emission_citation_gate_refuses_injected_uncited_numbers() {
         "unexpected refusal message: {}",
         r2.what
     );
+
+    // Negative controls covering all bd-sjrh.2 / bd-sjrh acceptance items:
+    // (a) cited object missing sha256; (b) unregistered file in `at`; (c) unknown rule;
+    // (d) digit in `reason`; (e) dropping `in` from a derived number.
+    let valid_sha = "1".repeat(64);
+    let base_sources = format!("[{{\"file\":\"Book.xlsx\",\"sha256\":\"{valid_sha}\"}}]");
+    for (label, json, expected_substr) in [
+        (
+            "missing_sha256",
+            format!("{{\"sources\":{base_sources},\"x\":{{\"v\":10,\"at\":\"Book.xlsx:S1!A1\"}}}}"),
+            "$.x",
+        ),
+        (
+            "unregistered_file",
+            format!(
+                "{{\"sources\":{base_sources},\"x\":{{\"v\":10,\"at\":\"Ghost.xlsx:S1!A1\",\"sha256\":\"{valid_sha}\"}}}}"
+            ),
+            "$.x",
+        ),
+        (
+            "unknown_rule",
+            format!(
+                "{{\"sources\":{base_sources},\"x\":{{\"v\":10,\"rule\":\"bogus.rule\",\"rules_version\":\"m0-ledger/1\",\"in\":[\"Book.xlsx:S1!A1\"]}}}}"
+            ),
+            "$.x",
+        ),
+        (
+            "digit_in_reason",
+            format!("{{\"sources\":{base_sources},\"reason\":\"off by 42 ounces\"}}"),
+            "$.reason",
+        ),
+        (
+            "dropped_in_derived",
+            format!(
+                "{{\"sources\":{base_sources},\"x\":{{\"v\":10,\"rule\":\"aisc.footing.component_sum\",\"rules_version\":\"m0-ledger/1\"}}}}"
+            ),
+            "$.x",
+        ),
+    ] {
+        let findings = fmine_public::citation::uncited(&json);
+        assert!(
+            findings.iter().any(|f| f.path.starts_with(expected_substr)),
+            "{label}: expected finding under {expected_substr}, got {findings:?}"
+        );
+    }
+
+    // `doctor` and `robot-docs` pass uncited() cleanly, and reject injected rogue numbers or tampered metadata.
+    let (d_code, d_out, d_err) = run_fmine(&["doctor"]);
+    assert_eq!(d_code, 0, "doctor failed: {d_err}");
+    assert_inv002_all_false(&d_out, "doctor");
+    let d_findings = fmine_public::citation::uncited(&d_out);
+    assert!(
+        d_findings.is_empty(),
+        "doctor should have 0 citation findings, got: {d_findings:?}"
+    );
+    let d_rogue = d_out.replacen("\"payload\":{", "\"payload\":{\"rogue\":1637,", 1);
+    assert!(
+        fmine_public::citation::uncited(&d_rogue)
+            .iter()
+            .any(|f| f.path == "$.payload.rogue"),
+        "tampered doctor missing $.payload.rogue finding"
+    );
+    let fc_key = "\"findings_count\":";
+    let fc_pos = d_out.find(fc_key).expect("doctor findings_count");
+    let fc_val_start = fc_pos + fc_key.len();
+    let fc_val_end = fc_val_start
+        + d_out[fc_val_start..]
+            .find(',')
+            .expect("comma after findings_count");
+    let d_bad_count = format!("{}999999{}", &d_out[..fc_val_start], &d_out[fc_val_end..]);
+    assert!(
+        fmine_public::citation::uncited(&d_bad_count)
+            .iter()
+            .any(|f| f.path == "$.payload.findings_count" && f.kind == "count_mismatch"),
+        "tampered doctor findings_count must fail with count_mismatch"
+    );
+
+    // `source_cutoffs` (`fmine.source-cutoffs.v1`) admits verified page/bytes/iteration metadata and refuses rogue numbers.
+    let sc_ok = format!(
+        "{{\"sources\":[],\"source_cutoffs\":{{\"schema\":\"fmine.source-cutoffs.v1\",\"gate_eligible\":false,\"rows\":[{{\"id\":\"c1\",\"documents\":[{{\"file\":\"R.pdf\",\"sha256\":\"{valid_sha}\",\"pages\":40,\"bytes\":1234}}],\"evidence\":[{{\"doc_sha256\":\"{valid_sha}\",\"page\":12}}],\"result\":{{\"document\":\"R.pdf\",\"page\":12,\"solver_iterations\":4,\"published\":\"0.5\"}}}}]}}}}",
+    );
+    assert!(
+        fmine_public::citation::uncited(&sc_ok).is_empty(),
+        "valid source_cutoffs failed: {:?}",
+        fmine_public::citation::uncited(&sc_ok)
+    );
+    let sc_bad = sc_ok.replacen(
+        "\"solver_iterations\":4",
+        "\"solver_iterations\":4,\"rogue\":99",
+        1,
+    );
+    assert!(
+        fmine_public::citation::uncited(&sc_bad)
+            .iter()
+            .any(|f| f.path == "$.source_cutoffs.rows[0].result.rogue"),
+        "tampered source_cutoffs rogue field must fail"
+    );
+
+    let (r_code, r_out, r_err) = run_fmine(&["robot-docs"]);
+    assert_eq!(r_code, 0, "robot-docs failed: {r_err}");
+    assert_inv002_all_false(&r_out, "robot-docs");
+    let r_findings = fmine_public::citation::uncited(&r_out);
+    assert!(
+        r_findings.is_empty(),
+        "robot-docs should have 0 citation findings, got: {r_findings:?}"
+    );
+    let r_rogue = r_out.replacen("\"payload\":{", "\"payload\":{\"rogue\":1637,", 1);
+    assert!(
+        fmine_public::citation::uncited(&r_rogue)
+            .iter()
+            .any(|f| f.path == "$.payload.rogue"),
+        "tampered robot-docs missing $.payload.rogue finding"
+    );
+    let r_bad_exit = r_out.replacen("\"exit_code\":3", "\"exit_code\":99", 1);
+    assert!(
+        fmine_public::citation::uncited(&r_bad_exit)
+            .iter()
+            .any(|f| f.kind == "invalid_metadata_value"),
+        "tampered robot-docs refusal exit_code=99 must fail"
+    );
+
+    // PO-ADIT-1 envelope contract on refused assure call: all four INV-002 false flags + required envelope fields.
+    let (bad_code, bad_out, _) = run_fmine(&["assure", "public", "--issuer", "unknown_issuer_xyz"]);
+    assert_eq!(bad_code, 2);
+    assert_inv002_all_false(&bad_out, "assure usage_error");
+    for field in [
+        "\"schema_version\":\"fmine.env.v1\"",
+        "\"certificate\":",
+        "\"warnings\":",
+        "\"next_actions\":[",
+        "\"payload\":",
+        "\"refusal\":",
+    ] {
+        assert!(bad_out.contains(field), "missing {field} in {bad_out}");
+    }
 }
