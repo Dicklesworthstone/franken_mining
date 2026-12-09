@@ -45,6 +45,7 @@ use fmine_recon::linear::{
     reconcile_partial_flow_graph, refuse_direct_grade_reconciliation,
     require_identifiable_attribution,
 };
+use fmine_units::Qty;
 
 fn next_std_normal(rng: &mut PhiloxStream) -> f64 {
     let u1 = rng.next_f64_open01();
@@ -153,18 +154,18 @@ fn test_gb24_linear_wls_reconciliation_and_guards() {
         measurements: vec![
             MeasuredVariable {
                 key: k_trucks.clone(),
-                observed: 1_000_000.0,
-                std_dev: 30_000.0,
+                observed: Qty::new(1_000_000.0),
+                std_dev: Qty::new(30_000.0),
             },
             MeasuredVariable {
                 key: k_mill.clone(),
-                observed: 960_000.0,
-                std_dev: 9_600.0,
+                observed: Qty::new(960_000.0),
+                std_dev: Qty::new(9_600.0),
             },
             MeasuredVariable {
                 key: k_rom.clone(),
-                observed: 25_000.0,
-                std_dev: 15_000.0,
+                observed: Qty::new(25_000.0),
+                std_dev: Qty::new(15_000.0),
             },
         ],
         off_diagonal_covariances: Vec::new(),
@@ -184,20 +185,20 @@ fn test_gb24_linear_wls_reconciliation_and_guards() {
     //   mill   =   960_000 + 15_000 * (9.216e7 / 1.21716e9) = 961_135.7586512867
     //   rom    =    25_000 + 15_000 * (2.25e8 / 1.21716e9)  = 27_772.8482697427
     //   chi_sq = 15_000^2 / 1.21716e9 = 0.18485655131617865
-    let trucks_hat = res.estimate_for(&k_trucks).expect("trucks");
-    let mill_hat = res.estimate_for(&k_mill).expect("mill");
-    let rom_hat = res.estimate_for(&k_rom).expect("rom");
+    let trucks_hat = res.estimate_for(&k_trucks).expect("trucks").value();
+    let mill_hat = res.estimate_for(&k_mill).expect("mill").value();
+    let rom_hat = res.estimate_for(&k_rom).expect("rom").value();
 
     assert!((trucks_hat - 988_908.606_920_996).abs() < 1e-5);
     assert!((mill_hat - 961_135.758_651_287).abs() < 1e-5);
     assert!((rom_hat - 27_772.848_269_743).abs() < 1e-5);
-    assert!(res.max_relative_closure_error < 1e-12, "PO-TOUCH-1");
-    assert!((res.chi_square - 0.184_856_551_316).abs() < 1e-9);
+    assert!(res.max_relative_closure_error.value() < 1e-12, "PO-TOUCH-1");
+    assert!((res.chi_square.value() - 0.184_856_551_316).abs() < 1e-9);
     assert_eq!(res.degrees_of_freedom, 1);
 
     let ge = evaluate_gross_errors(&res, &GrossErrorPolicy::default()).expect("gross error");
     assert_eq!(ge.disposition, CommitDisposition::Admit);
-    assert!((ge.global_p_value - 0.667_232).abs() < 1e-3);
+    assert!((ge.global_p_value.value() - 0.667_232).abs() < 1e-3);
     enforce_commit_gate(&ge).expect("GB-24 admits commit");
 
     // Guard G-TOUCH-1: direct grade reconciliation unconditionally refuses (FMINE-REF-103).
@@ -244,55 +245,58 @@ fn test_amira_p754_multi_node_wls_covariance_and_partial_observability() {
         measurements: vec![
             MeasuredVariable {
                 key: key("feed"),
-                observed: 102.4,
-                std_dev: 2.0,
+                observed: Qty::new(102.4),
+                std_dev: Qty::new(2.0),
             },
             MeasuredVariable {
                 key: key("rc_conc"),
-                observed: 90.8,
-                std_dev: 1.5,
+                observed: Qty::new(90.8),
+                std_dev: Qty::new(1.5),
             },
             MeasuredVariable {
                 key: key("r_tail"),
-                observed: 8.3,
-                std_dev: 0.4,
+                observed: Qty::new(8.3),
+                std_dev: Qty::new(0.4),
             },
             MeasuredVariable {
                 key: key("final_conc"),
-                observed: 85.2,
-                std_dev: 0.5,
+                observed: Qty::new(85.2),
+                std_dev: Qty::new(0.5),
             },
             MeasuredVariable {
                 key: key("c_tail"),
-                observed: 6.8,
-                std_dev: 0.35,
+                observed: Qty::new(6.8),
+                std_dev: Qty::new(0.35),
             },
         ],
         off_diagonal_covariances: vec![CovarianceOffDiagonal {
             a: key("feed"),
             b: key("rc_conc"),
-            covariance: 0.40,
+            covariance: Qty::new(0.40),
         }],
         enforce_non_negative_streams: true,
     };
 
     let res = reconcile_flow_graph(&req).expect("AMIRA P754 2-node Cu balance");
     assert_eq!(res.degrees_of_freedom, 2);
-    assert!(res.max_relative_closure_error < 1e-12);
+    assert!(res.max_relative_closure_error.value() < 1e-12);
 
     // Verify exact conservation at both nodes:
-    let feed = res.estimate_for(&key("feed")).expect("feed");
-    let rc_conc = res.estimate_for(&key("rc_conc")).expect("rc_conc");
-    let r_tail = res.estimate_for(&key("r_tail")).expect("r_tail");
-    let final_conc = res.estimate_for(&key("final_conc")).expect("final_conc");
-    let c_tail = res.estimate_for(&key("c_tail")).expect("c_tail");
+    let feed = res.estimate_for(&key("feed")).expect("feed").value();
+    let rc_conc = res.estimate_for(&key("rc_conc")).expect("rc_conc").value();
+    let r_tail = res.estimate_for(&key("r_tail")).expect("r_tail").value();
+    let final_conc = res
+        .estimate_for(&key("final_conc"))
+        .expect("final_conc")
+        .value();
+    let c_tail = res.estimate_for(&key("c_tail")).expect("c_tail").value();
     assert!((feed - (rc_conc + r_tail)).abs() < 1e-11);
     assert!((rc_conc - (final_conc + c_tail)).abs() < 1e-11);
 
     // Every posterior variance is strictly smaller than its prior variance (variance reduction).
     for (i, k) in res.variables.iter().enumerate() {
-        let prior_v = res.prior_covariance[i * res.variables.len() + i];
-        let post_v = res.posterior_covariance[i * res.variables.len() + i];
+        let prior_v = res.prior_covariance[i * res.variables.len() + i].value();
+        let post_v = res.posterior_covariance[i * res.variables.len() + i].value();
         assert!(
             post_v < prior_v,
             "variable '{}' did not reduce variance ({post_v} >= {prior_v})",
@@ -307,23 +311,23 @@ fn test_amira_p754_multi_node_wls_covariance_and_partial_observability() {
         measured: vec![
             MeasuredVariable {
                 key: key("feed"),
-                observed: 100.0,
-                std_dev: 2.0,
+                observed: Qty::new(100.0),
+                std_dev: Qty::new(2.0),
             },
             MeasuredVariable {
                 key: key("rc_conc"),
-                observed: 92.0,
-                std_dev: 1.5,
+                observed: Qty::new(92.0),
+                std_dev: Qty::new(1.5),
             },
             MeasuredVariable {
                 key: key("final_conc"),
-                observed: 85.0,
-                std_dev: 0.5,
+                observed: Qty::new(85.0),
+                std_dev: Qty::new(0.5),
             },
             MeasuredVariable {
                 key: key("c_tail"),
-                observed: 7.0,
-                std_dev: 0.35,
+                observed: Qty::new(7.0),
+                std_dev: Qty::new(0.35),
             },
         ],
         off_diagonal_covariances: Vec::new(),
@@ -332,8 +336,8 @@ fn test_amira_p754_multi_node_wls_covariance_and_partial_observability() {
     })
     .expect("single unmeasured r_tail is observable");
     assert_eq!(partial_ok.degrees_of_freedom, 1);
-    assert!((partial_ok.latent_estimates[0] - 8.0).abs() < 1e-11);
-    assert!(partial_ok.max_relative_closure_error < 1e-12);
+    assert!((partial_ok.latent_estimates[0].value() - 8.0).abs() < 1e-11);
+    assert!(partial_ok.max_relative_closure_error.value() < 1e-12);
 
     // Unobservable pair: BOTH r_tail and c_tail unmeasured across two nodes -> Wait, r_tail is on
     // rougher and c_tail is on cleaner, so both ARE observable (df = 0)!
@@ -346,18 +350,18 @@ fn test_amira_p754_multi_node_wls_covariance_and_partial_observability() {
         measured: vec![
             MeasuredVariable {
                 key: key("feed"),
-                observed: 100.0,
-                std_dev: 2.0,
+                observed: Qty::new(100.0),
+                std_dev: Qty::new(2.0),
             },
             MeasuredVariable {
                 key: key("rc_conc"),
-                observed: 92.0,
-                std_dev: 1.5,
+                observed: Qty::new(92.0),
+                std_dev: Qty::new(1.5),
             },
             MeasuredVariable {
                 key: key("r_tail"),
-                observed: 8.0,
-                std_dev: 0.4,
+                observed: Qty::new(8.0),
+                std_dev: Qty::new(0.4),
             },
         ],
         off_diagonal_covariances: Vec::new(),
@@ -379,42 +383,45 @@ fn test_gb25_bias_identifiability_refusal_and_audit_resolution() {
     let priors = vec![
         BiasPriorSpec {
             name: "b_gc".to_string(),
-            prior_mean: 0.0,
-            prior_sd: 0.05,
+            prior_mean: Qty::new(0.0),
+            prior_sd: Qty::new(0.05),
         },
         BiasPriorSpec {
             name: "b_mill".to_string(),
-            prior_mean: 0.0,
-            prior_sd: 0.05,
+            prior_mean: Qty::new(0.0),
+            prior_sd: Qty::new(0.05),
         },
     ];
     let obs_f2 = BiasLinearObservation {
         label: "F2_log_ratio".to_string(),
-        design_row: vec![1.0, -1.0],
-        observed: -0.096,
-        obs_sd: 0.015,
+        design_row: vec![Qty::new(1.0), Qty::new(-1.0)],
+        observed: Qty::new(-0.096),
+        obs_sd: Qty::new(0.015),
     };
 
     let rep_f2 = analyze_bias_identifiability(&BiasIdentifiabilityRequest {
         priors: priors.clone(),
         observations: vec![obs_f2.clone()],
-        determined_contrast: Some(("b_gc - b_mill".to_string(), vec![1.0, -1.0])),
-        confidence_level: 0.95,
+        determined_contrast: Some((
+            "b_gc - b_mill".to_string(),
+            vec![Qty::new(1.0), Qty::new(-1.0)],
+        )),
+        confidence_level: Qty::new(0.95),
     })
     .expect("GB-25 F2-only posterior");
 
     // Exact posterior: b_gc = -0.04593 +/- 0.03612, b_mill = +0.04593 +/- 0.03612, corr = +0.9173 > 0.80.
-    assert!((rep_f2.estimates[0].posterior_mean - (-0.045_933)).abs() < 1e-4);
-    assert!((rep_f2.estimates[0].posterior_sd - 0.036_118).abs() < 1e-4);
-    assert!((rep_f2.estimates[1].posterior_mean - 0.045_933).abs() < 1e-4);
+    assert!((rep_f2.estimates[0].posterior_mean.value() - (-0.045_933)).abs() < 1e-4);
+    assert!((rep_f2.estimates[0].posterior_sd.value() - 0.036_118).abs() < 1e-4);
+    assert!((rep_f2.estimates[1].posterior_mean.value() - 0.045_933).abs() < 1e-4);
     assert!(!rep_f2.attribution_admissible);
     assert_eq!(rep_f2.confounded_pairs.len(), 1);
-    assert!((rep_f2.confounded_pairs[0].2 - 0.9173).abs() < 1e-3);
+    assert!((rep_f2.confounded_pairs[0].2.value() - 0.9173).abs() < 1e-3);
 
     // Determined contrast b_gc - b_mill is tight (~ -0.092 +/- 0.015).
     let contrast = rep_f2.determined_contrast.as_ref().expect("contrast");
-    assert!((contrast.mean - (-0.091_866)).abs() < 1e-4);
-    assert!((contrast.sd - 0.014_674).abs() < 1e-4);
+    assert!((contrast.mean.value() - (-0.091_866)).abs() < 1e-4);
+    assert!((contrast.sd.value() - 0.014_674).abs() < 1e-4);
 
     // Guard G-TOUCH-2 refuses individual attribution (FMINE-REF-104).
     let err = require_identifiable_attribution(&rep_f2).expect_err("G-TOUCH-2 refuses attribution");
@@ -427,25 +434,28 @@ fn test_gb25_bias_identifiability_refusal_and_audit_resolution() {
     // b_gc = -0.0713 +/- 0.0224 (95% CI excludes 0!), b_mill = +0.0182 +/- 0.0178.
     let obs_audit = BiasLinearObservation {
         label: "mill_sampler_audit".to_string(),
-        design_row: vec![0.0, 1.0],
-        observed: 0.010,
-        obs_sd: 0.020,
+        design_row: vec![Qty::new(0.0), Qty::new(1.0)],
+        observed: Qty::new(0.010),
+        obs_sd: Qty::new(0.020),
     };
     let rep_audited = analyze_bias_identifiability(&BiasIdentifiabilityRequest {
         priors,
         observations: vec![obs_f2, obs_audit],
-        determined_contrast: Some(("b_gc - b_mill".to_string(), vec![1.0, -1.0])),
-        confidence_level: 0.95,
+        determined_contrast: Some((
+            "b_gc - b_mill".to_string(),
+            vec![Qty::new(1.0), Qty::new(-1.0)],
+        )),
+        confidence_level: Qty::new(0.95),
     })
     .expect("GB-25 audited posterior");
 
     assert!(rep_audited.attribution_admissible);
     require_identifiable_attribution(&rep_audited).expect("audit resolves identifiability");
-    assert!((rep_audited.estimates[0].posterior_mean - (-0.0713)).abs() < 1e-3);
-    assert!((rep_audited.estimates[0].posterior_sd - 0.0224).abs() < 1e-3);
+    assert!((rep_audited.estimates[0].posterior_mean.value() - (-0.0713)).abs() < 1e-3);
+    assert!((rep_audited.estimates[0].posterior_sd.value() - 0.0224).abs() < 1e-3);
     assert!(rep_audited.estimates[0].excludes_zero);
-    assert!((rep_audited.estimates[1].posterior_mean - 0.0182).abs() < 1e-3);
-    assert!((rep_audited.estimates[1].posterior_sd - 0.0178).abs() < 1e-3);
+    assert!((rep_audited.estimates[1].posterior_mean.value() - 0.0182).abs() < 1e-3);
+    assert!((rep_audited.estimates[1].posterior_sd.value() - 0.0178).abs() < 1e-3);
 }
 
 #[test]
@@ -500,8 +510,8 @@ fn test_po_touch_2_monte_carlo_posterior_covariance_match() {
         let measurements: Vec<MeasuredVariable> = (0..n)
             .map(|i| MeasuredVariable {
                 key: keys[i].clone(),
-                observed: truth[i] + sds[i] * zs[i],
-                std_dev: sds[i],
+                observed: Qty::new(truth[i] + sds[i] * zs[i]),
+                std_dev: Qty::new(sds[i]),
             })
             .collect();
 
@@ -512,22 +522,22 @@ fn test_po_touch_2_monte_carlo_posterior_covariance_match() {
             off_diagonal_covariances: vec![CovarianceOffDiagonal {
                 a: keys[1].clone(),
                 b: keys[4].clone(),
-                covariance: cov_14,
+                covariance: Qty::new(cov_14),
             }],
             enforce_non_negative_streams: true,
         })
         .expect("MC rep reconciles");
 
         if rep == 0 {
-            analytical_cov = res.posterior_covariance.clone();
-            analytical_sds = res.posterior_std_devs.clone();
+            analytical_cov = res.posterior_covariance.iter().map(|v| v.value()).collect();
+            analytical_sds = res.posterior_std_devs.iter().map(|v| v.value()).collect();
         }
         let mut errs = vec![0.0_f64; n];
         for i in 0..n {
-            let e = res.estimates[i] - truth[i];
+            let e = res.estimates[i].value() - truth[i];
             errs[i] = e;
             sum_err[i] += e;
-            if e.abs() <= z90 * res.posterior_std_devs[i] {
+            if e.abs() <= z90 * res.posterior_std_devs[i].value() {
                 covered_90[i] += 1;
             }
         }
@@ -588,10 +598,10 @@ fn test_gross_error_power_curves_match_exact_theory_and_quarterly_mdb() {
         .collect();
 
     let policy = GrossErrorPolicy {
-        global_alpha: 0.05,
-        measurement_alpha: 0.05,
+        global_alpha: Qty::new(0.05),
+        measurement_alpha: Qty::new(0.05),
         multiplicity: MultiplicityCorrection::Sidak,
-        target_power: 0.80,
+        target_power: Qty::new(0.80),
         periods_per_quarter: 3,
     };
 
@@ -602,8 +612,8 @@ fn test_gross_error_power_curves_match_exact_theory_and_quarterly_mdb() {
         measurements: (0..5)
             .map(|i| MeasuredVariable {
                 key: keys[i].clone(),
-                observed: truth[i],
-                std_dev: sds[i],
+                observed: Qty::new(truth[i]),
+                std_dev: Qty::new(sds[i]),
             })
             .collect(),
         off_diagonal_covariances: Vec::new(),
@@ -617,12 +627,16 @@ fn test_gross_error_power_curves_match_exact_theory_and_quarterly_mdb() {
     // Check quarterly MDB scaling and exact inversion at target_power = 0.80 for every redundant variable!
     for mdb in &base_ge.detectable_biases {
         assert!(
-            (mdb.measurement_mdb_quarter - mdb.measurement_mdb_single_period / det::sqrt(3.0))
-                .abs()
+            (mdb.measurement_mdb_quarter.value()
+                - mdb.measurement_mdb_single_period.value() / det::sqrt(3.0))
+            .abs()
                 < 1e-10
         );
         assert!(
-            (mdb.global_mdb_quarter - mdb.global_mdb_single_period / det::sqrt(3.0)).abs() < 1e-10
+            (mdb.global_mdb_quarter.value()
+                - mdb.global_mdb_single_period.value() / det::sqrt(3.0))
+            .abs()
+                < 1e-10
         );
         // Plugging single-period measurement MDB into analyze_bias_power must recover exact 0.80 power!
         let p_meas = analyze_bias_power(
@@ -640,10 +654,10 @@ fn test_gross_error_power_curves_match_exact_theory_and_quarterly_mdb() {
             .find(|v| v.variable == mdb.variable)
             .expect("variable power");
         assert!(
-            (vp.detection_power - policy.target_power).abs() < 1e-6,
+            (vp.detection_power.value() - policy.target_power.value()).abs() < 1e-6,
             "meas MDB inversion error: got {} vs {}",
-            vp.detection_power,
-            policy.target_power
+            vp.detection_power.value(),
+            policy.target_power.value()
         );
 
         let p_glob = analyze_bias_power(
@@ -656,10 +670,10 @@ fn test_gross_error_power_curves_match_exact_theory_and_quarterly_mdb() {
         )
         .expect("power at global MDB");
         assert!(
-            (p_glob.global_power - policy.target_power).abs() < 1e-6,
+            (p_glob.global_power.value() - policy.target_power.value()).abs() < 1e-6,
             "global MDB inversion error: got {} vs {}",
-            p_glob.global_power,
-            policy.target_power
+            p_glob.global_power.value(),
+            policy.target_power.value()
         );
     }
 
@@ -672,7 +686,7 @@ fn test_gross_error_power_curves_match_exact_theory_and_quarterly_mdb() {
             &baseline,
             &policy,
             &BiasVectorSpec {
-                biases: vec![(feed_key.clone(), delta_feed)],
+                biases: vec![(feed_key.clone(), Qty::new(delta_feed))],
                 periods: 1,
             },
         )
@@ -682,7 +696,8 @@ fn test_gross_error_power_curves_match_exact_theory_and_quarterly_mdb() {
             .iter()
             .find(|v| v.variable == feed_key)
             .expect("feed power")
-            .detection_power;
+            .detection_power
+            .value();
 
         let mut rng = PhiloxStream::new(RngKey {
             seed_root: 150_2026,
@@ -700,8 +715,8 @@ fn test_gross_error_power_curves_match_exact_theory_and_quarterly_mdb() {
                     let bias = if i == 1 { delta_feed } else { 0.0 };
                     MeasuredVariable {
                         key: keys[i].clone(),
-                        observed: truth[i] + bias + sds[i] * next_std_normal(&mut rng),
-                        std_dev: sds[i],
+                        observed: Qty::new(truth[i] + bias + sds[i] * next_std_normal(&mut rng)),
+                        std_dev: Qty::new(sds[i]),
                     }
                 })
                 .collect();
@@ -729,9 +744,9 @@ fn test_gross_error_power_curves_match_exact_theory_and_quarterly_mdb() {
         let emp_feed = (feed_rej as f64) / (n_reps as f64);
 
         assert!(
-            (emp_global - theory.global_power).abs() < 0.035,
+            (emp_global - theory.global_power.value()).abs() < 0.035,
             "bias={bias_mult}σ global power mismatch: emp={emp_global:.4} vs theory={:.4}",
-            theory.global_power
+            theory.global_power.value()
         );
         assert!(
             (emp_feed - theory_feed_power).abs() < 0.035,
@@ -744,11 +759,11 @@ fn test_gross_error_power_curves_match_exact_theory_and_quarterly_mdb() {
     let mut gross_meas: Vec<MeasuredVariable> = (0..5)
         .map(|i| MeasuredVariable {
             key: keys[i].clone(),
-            observed: truth[i],
-            std_dev: sds[i],
+            observed: Qty::new(truth[i]),
+            std_dev: Qty::new(sds[i]),
         })
         .collect();
-    gross_meas[1].observed += 150.0;
+    gross_meas[1].observed = Qty::new(gross_meas[1].observed.value() + 150.0);
     let gross_rec = reconcile_flow_graph(&LinearFlowRequest {
         graph: &graph,
         channel: ch,
@@ -794,20 +809,23 @@ fn test_bilinear_two_product_exact_and_noisy_cu_au_concentrator() {
         grades.insert(
             "Cu".to_string(),
             ObservedGrade {
-                grade: GradeValue::Percent(cu.0),
-                std_dev: GradeValue::Percent(cu.1),
+                grade: GradeValue::Percent(Qty::new(cu.0)),
+                std_dev: GradeValue::Percent(Qty::new(cu.1)),
             },
         );
         grades.insert(
             "Au".to_string(),
             ObservedGrade {
-                grade: GradeValue::GramsPerTonne(au.0),
-                std_dev: GradeValue::GramsPerTonne(au.1),
+                grade: GradeValue::GramsPerTonne(Qty::new(au.0)),
+                std_dev: GradeValue::GramsPerTonne(Qty::new(au.1)),
             },
         );
         BilinearStreamObservation {
             stream_id: id.to_string(),
-            dry_mass: dm.map(|(observed, std_dev)| ObservedScalar { observed, std_dev }),
+            dry_mass: dm.map(|(observed, std_dev)| ObservedScalar {
+                observed: Qty::new(observed),
+                std_dev: Qty::new(std_dev),
+            }),
             element_grades: grades,
         }
     };
@@ -823,26 +841,33 @@ fn test_bilinear_two_product_exact_and_noisy_cu_au_concentrator() {
         ],
         observation_correlations: Vec::new(),
         max_iterations: 64,
-        relative_closure_tolerance: 1e-10,
+        relative_closure_tolerance: Qty::new(1e-10),
     })
     .expect("exact bilinear reconciles");
 
     assert_eq!(exact_res.degrees_of_freedom, 2);
-    assert!(exact_res.objective < 1e-16);
-    assert!(exact_res.max_relative_closure_error < 1e-12);
+    assert!(exact_res.objective.value() < 1e-16);
+    assert!(exact_res.max_relative_closure_error.value() < 1e-12);
     assert!(!exact_res.streams["tails"].dry_mass_was_measured);
-    assert!((exact_res.streams["tails"].dry_mass - t_m).abs() < 1e-6);
-    assert!((exact_res.streams["feed"].elements["Cu"].grade_pct - f_cu).abs() < 1e-10);
-    assert!((exact_res.streams["conc"].elements["Au"].grade_g_per_t - c_au).abs() < 1e-9);
+    assert!((exact_res.streams["tails"].dry_mass.value() - t_m).abs() < 1e-6);
+    assert!((exact_res.streams["feed"].elements["Cu"].grade_pct.value() - f_cu).abs() < 1e-10);
+    assert!(
+        (exact_res.streams["conc"].elements["Au"]
+            .grade_g_per_t
+            .value()
+            - c_au)
+            .abs()
+            < 1e-9
+    );
 
     let conc_rec = exact_res
         .recoveries
         .iter()
         .find(|r| r.stream_id == "conc")
         .expect("conc recovery");
-    assert!((conc_rec.mass_pull - 0.03).abs() < 1e-10);
-    assert!((conc_rec.element_recoveries["Cu"] - 0.90).abs() < 1e-10);
-    assert!((conc_rec.element_recoveries["Au"] - 0.80).abs() < 1e-10);
+    assert!((conc_rec.mass_pull.value() - 0.03).abs() < 1e-10);
+    assert!((conc_rec.element_recoveries["Cu"].value() - 0.90).abs() < 1e-10);
+    assert!((conc_rec.element_recoveries["Au"].value() - 0.80).abs() < 1e-10);
 
     // 2. Perturbed noisy measurements with correlated Cu/Au feed-sampler error (rho = 0.4) close
     //    exactly and produce replay-stable BLAKE3 digest.
@@ -873,16 +898,21 @@ fn test_bilinear_two_product_exact_and_noisy_cu_au_concentrator() {
                 stream_id: "feed".to_string(),
                 element: "Au".to_string(),
             },
-            correlation: 0.4,
+            correlation: Qty::new(0.4),
         }],
         max_iterations: 64,
-        relative_closure_tolerance: 1e-10,
+        relative_closure_tolerance: Qty::new(1e-10),
     };
     let noisy_1 = reconcile_bilinear_flow(&noisy_req).expect("noisy bilinear");
     let noisy_2 = reconcile_bilinear_flow(&noisy_req).expect("noisy bilinear replay");
     assert_eq!(noisy_1.digest_hex, noisy_2.digest_hex);
-    assert!(noisy_1.max_relative_closure_error < 1e-10);
-    assert!(noisy_1.streams["feed"].elements["Cu"].grade_mass_fraction_sd > 0.0);
+    assert!(noisy_1.max_relative_closure_error.value() < 1e-10);
+    assert!(
+        noisy_1.streams["feed"].elements["Cu"]
+            .grade_mass_fraction_sd
+            .value()
+            > 0.0
+    );
 
     // 3. Unobservable dry masses (both conc and tails unmeasured at a single node) refuse FMINE-REF-104.
     let unobs = reconcile_bilinear_flow(&BilinearFlowRequest {
@@ -895,7 +925,7 @@ fn test_bilinear_two_product_exact_and_noisy_cu_au_concentrator() {
         ],
         observation_correlations: Vec::new(),
         max_iterations: 64,
-        relative_closure_tolerance: 1e-9,
+        relative_closure_tolerance: Qty::new(1e-9),
     })
     .expect_err("unobservable masses must refuse");
     assert_eq!(
@@ -920,20 +950,23 @@ fn test_bilinear_two_node_rougher_cleaner_circuit() {
         grades.insert(
             "Cu".to_string(),
             ObservedGrade {
-                grade: GradeValue::Percent(cu.0),
-                std_dev: GradeValue::Percent(cu.1),
+                grade: GradeValue::Percent(Qty::new(cu.0)),
+                std_dev: GradeValue::Percent(Qty::new(cu.1)),
             },
         );
         grades.insert(
             "Au".to_string(),
             ObservedGrade {
-                grade: GradeValue::GramsPerTonne(au.0),
-                std_dev: GradeValue::GramsPerTonne(au.1),
+                grade: GradeValue::GramsPerTonne(Qty::new(au.0)),
+                std_dev: GradeValue::GramsPerTonne(Qty::new(au.1)),
             },
         );
         BilinearStreamObservation {
             stream_id: id.to_string(),
-            dry_mass: dm.map(|(observed, std_dev)| ObservedScalar { observed, std_dev }),
+            dry_mass: dm.map(|(observed, std_dev)| ObservedScalar {
+                observed: Qty::new(observed),
+                std_dev: Qty::new(std_dev),
+            }),
             element_grades: grades,
         }
     };
@@ -993,19 +1026,19 @@ fn test_bilinear_two_node_rougher_cleaner_circuit() {
             stream_observations: obs,
             observation_correlations: Vec::new(),
             max_iterations: 64,
-            relative_closure_tolerance: 1e-10,
+            relative_closure_tolerance: Qty::new(1e-10),
         })
         .expect("2-node bilinear reconciles");
 
-        assert!(res.max_relative_closure_error < 1e-10);
+        assert!(res.max_relative_closure_error.value() < 1e-10);
         assert!(!res.streams["rc_conc"].dry_mass_was_measured);
         assert!(!res.streams["r_tail"].dry_mass_was_measured);
         assert_eq!(res.degrees_of_freedom, 4); // 13 obs + 6 balances - 15 states = 4
 
-        let cu_rec = res.streams["final_conc"].elements["Cu"].metal_mass
-            / res.streams["feed"].elements["Cu"].metal_mass;
-        let au_rec = res.streams["final_conc"].elements["Au"].metal_mass
-            / res.streams["feed"].elements["Au"].metal_mass;
+        let cu_rec = res.streams["final_conc"].elements["Cu"].metal_mass.value()
+            / res.streams["feed"].elements["Cu"].metal_mass.value();
+        let au_rec = res.streams["final_conc"].elements["Au"].metal_mass.value()
+            / res.streams["feed"].elements["Au"].metal_mass.value();
         sum_cu_rec += cu_rec;
         sum_au_rec += au_rec;
     }
@@ -1038,25 +1071,25 @@ fn test_recon_fresh_eyes_hardening_trace_scale_and_physicality() {
         measurements: vec![
             MeasuredVariable {
                 key: key("feed"),
-                observed: 1.02e-6,
-                std_dev: 2.0e-8, // variance = 4e-16!
+                observed: Qty::new(1.02e-6),
+                std_dev: Qty::new(2.0e-8), // variance = 4e-16!
             },
             MeasuredVariable {
                 key: key("conc"),
-                observed: 0.80e-6,
-                std_dev: 0.5e-8,
+                observed: Qty::new(0.80e-6),
+                std_dev: Qty::new(0.5e-8),
             },
             MeasuredVariable {
                 key: key("tails"),
-                observed: 0.20e-6,
-                std_dev: 1.0e-8,
+                observed: Qty::new(0.20e-6),
+                std_dev: Qty::new(1.0e-8),
             },
         ],
         off_diagonal_covariances: Vec::new(),
         enforce_non_negative_streams: true,
     })
     .expect("trace Au reconciles");
-    assert!(trace_rec.max_relative_closure_error < 1e-12);
+    assert!(trace_rec.max_relative_closure_error.value() < 1e-12);
     let trace_ge = evaluate_gross_errors(&trace_rec, &GrossErrorPolicy::default())
         .expect("trace Au gross-error evaluation succeeds despite variance 4e-16");
     assert_eq!(trace_ge.disposition, CommitDisposition::Admit);
@@ -1067,31 +1100,31 @@ fn test_recon_fresh_eyes_hardening_trace_scale_and_physicality() {
     g_ok.insert(
         "Cu".to_string(),
         ObservedGrade {
-            grade: GradeValue::Percent(1.0),
-            std_dev: GradeValue::Percent(0.02),
+            grade: GradeValue::Percent(Qty::new(1.0)),
+            std_dev: GradeValue::Percent(Qty::new(0.02)),
         },
     );
     g_ok.insert(
         "Au".to_string(),
         ObservedGrade {
-            grade: GradeValue::GramsPerTonne(1.0),
-            std_dev: GradeValue::GramsPerTonne(0.02),
+            grade: GradeValue::GramsPerTonne(Qty::new(1.0)),
+            std_dev: GradeValue::GramsPerTonne(Qty::new(0.02)),
         },
     );
     let obs_base = vec![
         BilinearStreamObservation {
             stream_id: "feed".to_string(),
             dry_mass: Some(ObservedScalar {
-                observed: 100.0,
-                std_dev: 1.0,
+                observed: Qty::new(100.0),
+                std_dev: Qty::new(1.0),
             }),
             element_grades: g_ok.clone(),
         },
         BilinearStreamObservation {
             stream_id: "conc".to_string(),
             dry_mass: Some(ObservedScalar {
-                observed: 10.0,
-                std_dev: 0.1,
+                observed: Qty::new(10.0),
+                std_dev: Qty::new(0.1),
             }),
             element_grades: g_ok.clone(),
         },
@@ -1108,7 +1141,7 @@ fn test_recon_fresh_eyes_hardening_trace_scale_and_physicality() {
             stream_observations: obs_base.clone(),
             observation_correlations: Vec::new(),
             max_iterations: 64,
-            relative_closure_tolerance: 1e-9,
+            relative_closure_tolerance: Qty::new(1e-9),
         })
         .is_err()
     );
@@ -1118,15 +1151,15 @@ fn test_recon_fresh_eyes_hardening_trace_scale_and_physicality() {
     g_bad.insert(
         "Cu".to_string(),
         ObservedGrade {
-            grade: GradeValue::Percent(60.0),
-            std_dev: GradeValue::Percent(1.0),
+            grade: GradeValue::Percent(Qty::new(60.0)),
+            std_dev: GradeValue::Percent(Qty::new(1.0)),
         },
     );
     g_bad.insert(
         "Au".to_string(),
         ObservedGrade {
-            grade: GradeValue::Percent(50.0),
-            std_dev: GradeValue::Percent(1.0),
+            grade: GradeValue::Percent(Qty::new(50.0)),
+            std_dev: GradeValue::Percent(Qty::new(1.0)),
         },
     );
     let mut obs_bad = obs_base;
@@ -1138,7 +1171,7 @@ fn test_recon_fresh_eyes_hardening_trace_scale_and_physicality() {
             stream_observations: obs_bad,
             observation_correlations: Vec::new(),
             max_iterations: 64,
-            relative_closure_tolerance: 1e-9,
+            relative_closure_tolerance: Qty::new(1e-9),
         })
         .is_err()
     );
@@ -1162,14 +1195,14 @@ fn test_bd152_hierarchical_bias_pooling_porgera_sources_and_safeguards() {
     let req = HierarchicalBiasRequest {
         evidence_cut_id: "cut-2026Q1-001".to_string(),
         surprise_alarm_active: false,
-        confidence_level: 0.90,
+        confidence_level: Qty::new(0.90),
         groups: vec![HierarchicalGroupPrior {
             group_id: "op_domains".to_string(),
             source: MiningSourceKind::OpenPit,
             target: BiasTargetKind::InSituMetal,
-            hyper_mean: 0.0,
-            hyper_sd: sigma_mu,
-            between_node_sd: tau,
+            hyper_mean: Qty::new(0.0),
+            hyper_sd: Qty::new(sigma_mu),
+            between_node_sd: Qty::new(tau),
             refclass_id: Some(rc_id.clone()),
         }],
         nodes: vec![
@@ -1193,9 +1226,9 @@ fn test_bd152_hierarchical_bias_pooling_porgera_sources_and_safeguards() {
         observations: vec![BiasObservation {
             label: "domain_12_q1".to_string(),
             period_index: 0,
-            terms: vec![("domain_12".to_string(), 1.0)],
-            observed: y1,
-            obs_sd: sigma_y,
+            terms: vec![("domain_12".to_string(), Qty::new(1.0))],
+            observed: Qty::new(y1),
+            obs_sd: Qty::new(sigma_y),
         }],
     };
     let res = fit_hierarchical_bias_posteriors(&req).expect("hierarchical fit");
@@ -1206,9 +1239,9 @@ fn test_bd152_hierarchical_bias_pooling_porgera_sources_and_safeguards() {
 
     let d12 = res.node_posterior("domain_12").expect("domain_12");
     let d13 = res.node_posterior("domain_13").expect("domain_13");
-    assert!((d12.posterior_mean - expected_b1_mean).abs() < 1e-12);
-    assert!((d13.posterior_mean - expected_b2_mean).abs() < 1e-12);
-    assert!((d13.posterior_sd - det::sqrt(expected_b2_var)).abs() < 1e-12);
+    assert!((d12.posterior_mean.value() - expected_b1_mean).abs() < 1e-12);
+    assert!((d13.posterior_mean.value() - expected_b2_mean).abs() < 1e-12);
+    assert!((d13.posterior_sd.value() - det::sqrt(expected_b2_var)).abs() < 1e-12);
     assert_eq!(d12.direct_observation_count, 1);
     assert_eq!(d13.direct_observation_count, 0);
     assert!(!res.update_event.requires_investigation_case);
@@ -1219,24 +1252,24 @@ fn test_bd152_hierarchical_bias_pooling_porgera_sources_and_safeguards() {
     let porgera = fit_hierarchical_bias_posteriors(&HierarchicalBiasRequest {
         evidence_cut_id: "cut-porgera-2011".to_string(),
         surprise_alarm_active: true,
-        confidence_level: 0.95,
+        confidence_level: Qty::new(0.95),
         groups: vec![
             HierarchicalGroupPrior {
                 group_id: "open_pit".to_string(),
                 source: MiningSourceKind::OpenPit,
                 target: BiasTargetKind::InSituMetal,
-                hyper_mean: 0.0,
-                hyper_sd: 0.25,
-                between_node_sd: 0.05,
+                hyper_mean: Qty::new(0.0),
+                hyper_sd: Qty::new(0.25),
+                between_node_sd: Qty::new(0.05),
                 refclass_id: None,
             },
             HierarchicalGroupPrior {
                 group_id: "underground".to_string(),
                 source: MiningSourceKind::Underground,
                 target: BiasTargetKind::InSituMetal,
-                hyper_mean: 0.0,
-                hyper_sd: 0.25,
-                between_node_sd: 0.05,
+                hyper_mean: Qty::new(0.0),
+                hyper_sd: Qty::new(0.25),
+                between_node_sd: Qty::new(0.05),
                 refclass_id: None,
             },
         ],
@@ -1262,16 +1295,16 @@ fn test_bd152_hierarchical_bias_pooling_porgera_sources_and_safeguards() {
             BiasObservation {
                 label: "op_2007_2011".to_string(),
                 period_index: 0,
-                terms: vec![("op_main".to_string(), 1.0)],
-                observed: -0.08,
-                obs_sd: 0.015,
+                terms: vec![("op_main".to_string(), Qty::new(1.0))],
+                observed: Qty::new(-0.08),
+                obs_sd: Qty::new(0.015),
             },
             BiasObservation {
                 label: "ug_2007_2011".to_string(),
                 period_index: 0,
-                terms: vec![("ug_zone7".to_string(), 1.0)],
-                observed: 0.36,
-                obs_sd: 0.025,
+                terms: vec![("ug_zone7".to_string(), Qty::new(1.0))],
+                observed: Qty::new(0.36),
+                obs_sd: Qty::new(0.025),
             },
         ],
     })
@@ -1281,6 +1314,7 @@ fn test_bd152_hierarchical_bias_pooling_porgera_sources_and_safeguards() {
             .node_posterior("op_main")
             .expect("op")
             .posterior_mean
+            .value()
             < -0.05
     );
     assert!(
@@ -1288,6 +1322,7 @@ fn test_bd152_hierarchical_bias_pooling_porgera_sources_and_safeguards() {
             .node_posterior("ug_zone7")
             .expect("ug")
             .posterior_mean
+            .value()
             > 0.30
     );
     assert!(porgera.update_event.requires_investigation_case);
@@ -1295,7 +1330,7 @@ fn test_bd152_hierarchical_bias_pooling_porgera_sources_and_safeguards() {
     // 3. Guard G-TOUCH-5 refuses factor multiplier application.
     let mult_err = refuse_factor_multiplier_application(&FactorMultiplierAttempt {
         factor_name: "F2".to_string(),
-        multiplier: 0.93,
+        multiplier: Qty::new(0.93),
         target_context: "next_month_gc_forecast".to_string(),
     })
     .expect_err("G-TOUCH-5 must refuse multiplier");
@@ -1321,14 +1356,19 @@ fn test_bd152_hierarchical_bias_pooling_porgera_sources_and_safeguards() {
     )
     .expect("sample draws");
     let d13_draws = draws.draws_for("domain_13").expect("domain_13 draws");
-    let mean_emp = d13_draws.iter().sum::<f64>() / 4_000.0;
+    let mean_emp = d13_draws.iter().map(|v| v.value()).sum::<f64>() / 4_000.0;
     let var_emp = d13_draws
         .iter()
-        .map(|&v| (v - mean_emp) * (v - mean_emp))
+        .map(|v| (v.value() - mean_emp) * (v.value() - mean_emp))
         .sum::<f64>()
         / 3_999.0;
-    assert!((mean_emp - d13.posterior_mean).abs() < 3.5 * d13.posterior_sd / det::sqrt(4_000.0));
-    assert!((det::sqrt(var_emp) - d13.posterior_sd).abs() / d13.posterior_sd < 0.06);
+    assert!(
+        (mean_emp - d13.posterior_mean.value()).abs()
+            < 3.5 * d13.posterior_sd.value() / det::sqrt(4_000.0)
+    );
+    assert!(
+        (det::sqrt(var_emp) - d13.posterior_sd.value()).abs() / d13.posterior_sd.value() < 0.06
+    );
 }
 
 #[test]
@@ -1336,12 +1376,17 @@ fn test_bd153_observation_rank_nullspace_and_measurement_voi() {
     // 1. GB-25 confounded system: H = [[1, -1]], rank 1 < 2, nullspace dim 1.
     let rep = analyze_identifiability(&IdentifiabilityRequest {
         parameter_names: vec!["b_gc".to_string(), "b_mill".to_string()],
-        prior_means: vec![0.0, 0.0],
-        prior_covariance: vec![0.0025, 0.0, 0.0, 0.0025], // sd = 0.05 each
-        observation_design: vec![1.0, -1.0],
-        observed: vec![-0.096],
-        obs_sds: vec![0.015],
-        confidence_level: 0.95,
+        prior_means: vec![Qty::new(0.0), Qty::new(0.0)],
+        prior_covariance: vec![
+            Qty::new(0.0025),
+            Qty::new(0.0),
+            Qty::new(0.0),
+            Qty::new(0.0025),
+        ], // sd = 0.05 each
+        observation_design: vec![Qty::new(1.0), Qty::new(-1.0)],
+        observed: vec![Qty::new(-0.096)],
+        obs_sds: vec![Qty::new(0.015)],
+        confidence_level: Qty::new(0.95),
     })
     .expect("GB-25 identifiability");
     assert_eq!(rep.observation_rank, 1);
@@ -1349,18 +1394,20 @@ fn test_bd153_observation_rank_nullspace_and_measurement_voi() {
     assert!(!rep.is_fully_identifiable);
     assert_eq!(rep.confounded_pairs.len(), 1);
     assert!(rep.confounded_pairs[0].rank_deficient_split);
-    assert!((rep.confounded_pairs[0].correlation - 0.917_431).abs() < 0.005);
+    assert!((rep.confounded_pairs[0].correlation.value() - 0.917_431).abs() < 0.005);
     assert_eq!(rep.identifiable_contrasts.len(), 1);
     assert_eq!(rep.nullspace_directions.len(), 1);
     // Contrast c = [1/sqrt(2), -1/sqrt(2)] -> c^T b = (b_gc - b_mill) / sqrt(2).
     let inv_s2 = 1.0 / det::sqrt(2.0);
-    assert!((rep.identifiable_contrasts[0].weights[0].abs() - inv_s2).abs() < 1e-12);
-    assert!((rep.identifiable_contrasts[0].weights[1].abs() - inv_s2).abs() < 1e-12);
+    assert!((rep.identifiable_contrasts[0].weights[0].value().abs() - inv_s2).abs() < 1e-12);
+    assert!((rep.identifiable_contrasts[0].weights[1].value().abs() - inv_s2).abs() < 1e-12);
     assert!(
-        (rep.identifiable_contrasts[0].weights[0] * rep.identifiable_contrasts[0].weights[1]) < 0.0
+        (rep.identifiable_contrasts[0].weights[0].value()
+            * rep.identifiable_contrasts[0].weights[1].value())
+            < 0.0
     );
     // Nullspace direction v = [1/sqrt(2), 1/sqrt(2)] satisfies H v = 0.
-    let h_dot_v = rep.nullspace_directions[0][0] - rep.nullspace_directions[0][1];
+    let h_dot_v = rep.nullspace_directions[0][0].value() - rep.nullspace_directions[0][1].value();
     assert!(h_dot_v.abs() < 1e-12);
 
     let err = require_full_identifiability(&rep).expect_err("must refuse FMINE-REF-104");
@@ -1374,23 +1421,23 @@ fn test_bd153_observation_rank_nullspace_and_measurement_voi() {
     let voi = evaluate_measurement_voi(&MeasurementVoiRequest {
         baseline: &rep,
         target_indices: vec![0, 1],
-        unit_error_value_usd: 50_000_000.0, // $50M/yr revenue exposure
+        unit_error_value_usd: Qty::new(50_000_000.0), // $50M/yr revenue exposure
         candidates: vec![
             CandidateMeasurement {
                 id: "repeat_f2_ratio".to_string(),
                 kind: CandidateMeasurementKind::CheckAssayRoundRobin,
                 description: "Another F2 difference measurement along [1, -1]".to_string(),
-                design_row: vec![1.0, -1.0],
-                obs_sd: 0.015,
-                cost_usd: 10_000.0,
+                design_row: vec![Qty::new(1.0), Qty::new(-1.0)],
+                obs_sd: Qty::new(0.015),
+                cost_usd: Qty::new(10_000.0),
             },
             CandidateMeasurement {
                 id: "mill_stopped_belt_audit".to_string(),
                 kind: CandidateMeasurementKind::SamplerAudit,
                 description: "Gy stopped-belt bias test on mill head sampler".to_string(),
-                design_row: vec![0.0, 1.0],
-                obs_sd: 0.02,
-                cost_usd: 35_000.0,
+                design_row: vec![Qty::new(0.0), Qty::new(1.0)],
+                obs_sd: Qty::new(0.02),
+                cost_usd: Qty::new(35_000.0),
             },
         ],
     })
@@ -1398,8 +1445,8 @@ fn test_bd153_observation_rank_nullspace_and_measurement_voi() {
     assert_eq!(voi[0].id, "mill_stopped_belt_audit");
     assert!(voi[0].resolves_identifiability);
     assert_eq!(voi[0].post_rank, 2);
-    assert!(voi[0].max_abs_corr_after <= 0.80);
-    assert!(voi[0].net_voi_usd > 500_000.0);
+    assert!(voi[0].max_abs_corr_after.value() <= 0.80);
+    assert!(voi[0].net_voi_usd.value() > 500_000.0);
     assert!(!voi[1].resolves_identifiability);
     assert_eq!(voi[1].post_rank, 1);
 
@@ -1408,7 +1455,7 @@ fn test_bd153_observation_rank_nullspace_and_measurement_voi() {
     let hier = fit_hierarchical_bias_posteriors(&HierarchicalBiasRequest {
         evidence_cut_id: "cut-partial-id".to_string(),
         surprise_alarm_active: false,
-        confidence_level: 0.90,
+        confidence_level: Qty::new(0.90),
         groups: Vec::new(),
         nodes: vec![
             NodeBiasSpec {
@@ -1417,8 +1464,8 @@ fn test_bd153_observation_rank_nullspace_and_measurement_voi() {
                 target: BiasTargetKind::InSituMetal,
                 group_id: None,
                 standalone_prior: Some(StandaloneNodePrior {
-                    mean: 0.0,
-                    std_dev: 0.05,
+                    mean: Qty::new(0.0),
+                    std_dev: Qty::new(0.05),
                 }),
                 refclass_id: None,
             },
@@ -1428,8 +1475,8 @@ fn test_bd153_observation_rank_nullspace_and_measurement_voi() {
                 target: BiasTargetKind::MillSampler,
                 group_id: None,
                 standalone_prior: Some(StandaloneNodePrior {
-                    mean: 0.0,
-                    std_dev: 0.05,
+                    mean: Qty::new(0.0),
+                    std_dev: Qty::new(0.05),
                 }),
                 refclass_id: None,
             },
@@ -1439,8 +1486,8 @@ fn test_bd153_observation_rank_nullspace_and_measurement_voi() {
                 target: BiasTargetKind::Moisture,
                 group_id: None,
                 standalone_prior: Some(StandaloneNodePrior {
-                    mean: 0.0,
-                    std_dev: 0.05,
+                    mean: Qty::new(0.0),
+                    std_dev: Qty::new(0.05),
                 }),
                 refclass_id: None,
             },
@@ -1449,16 +1496,19 @@ fn test_bd153_observation_rank_nullspace_and_measurement_voi() {
             BiasObservation {
                 label: "f2_diff".to_string(),
                 period_index: 0,
-                terms: vec![("b0".to_string(), 1.0), ("b1".to_string(), -1.0)],
-                observed: -0.06,
-                obs_sd: 0.01,
+                terms: vec![
+                    ("b0".to_string(), Qty::new(1.0)),
+                    ("b1".to_string(), Qty::new(-1.0)),
+                ],
+                observed: Qty::new(-0.06),
+                obs_sd: Qty::new(0.01),
             },
             BiasObservation {
                 label: "moisture_audit".to_string(),
                 period_index: 0,
-                terms: vec![("b2".to_string(), 1.0)],
-                observed: 0.03,
-                obs_sd: 0.008,
+                terms: vec![("b2".to_string(), Qty::new(1.0))],
+                observed: Qty::new(0.03),
+                obs_sd: Qty::new(0.008),
             },
         ],
     })
@@ -1499,52 +1549,52 @@ fn test_bd156_reconciliation_certificate_roundtrip_and_guards() {
         )],
         parity_notes: vec![ParityExplanation {
             metric_id: "F2_Au".to_string(),
-            site_value: 0.904,
-            recomputed_value: 0.9042,
+            site_value: Qty::new(0.904),
+            recomputed_value: Qty::new(0.9042),
             status: ParityDifferenceStatus::Explained,
             rationale: "0.0002 rounding to 3 decimals in site monthly pack".to_string(),
         }],
         balance: BalanceCertificateSummary {
             node_residuals: vec![NodeBalanceRecord {
                 node_label: "node:rom:dry_mass".to_string(),
-                raw_residual: 15_000.0,
-                reconciled_residual: 0.0,
+                raw_residual: Qty::new(15_000.0),
+                reconciled_residual: Qty::new(0.0),
             }],
-            chi_square: 0.1849,
+            chi_square: Qty::new(0.1849),
             degrees_of_freedom: 1,
-            global_p_value: 0.6672,
-            max_relative_closure_error: 1.2e-16,
+            global_p_value: Qty::new(0.6672),
+            max_relative_closure_error: Qty::new(1.2e-16),
             disposition: CommitDisposition::Admit,
             flagged_suspects: Vec::new(),
         },
         posteriors: PosteriorCertificateSummary {
             node_quantities: vec![CertifiedQuantityInterval {
                 id: "stream:mill_feed:dry_mass".to_string(),
-                mean: 961_135.76,
-                std_dev: 9_192.0,
-                ci_lower: 946_016.0,
-                ci_upper: 976_255.0,
+                mean: Qty::new(961_135.76),
+                std_dev: Qty::new(9_192.0),
+                ci_lower: Qty::new(946_016.0),
+                ci_upper: Qty::new(976_255.0),
             }],
             f_factors: vec![CertifiedFactorInterval {
                 registry_key: "site:demo:F2_au_metal".to_string(),
                 definition_version: "v2.0".to_string(),
-                mean: 0.9042,
-                ci_lower: 0.879,
-                ci_upper: 0.929,
+                mean: Qty::new(0.9042),
+                ci_lower: Qty::new(0.879),
+                ci_upper: Qty::new(0.929),
             }],
             bias_terms: vec![CertifiedQuantityInterval {
                 id: "bias:mill_sampler".to_string(),
-                mean: 0.018,
-                std_dev: 0.018,
-                ci_lower: -0.012,
-                ci_upper: 0.048,
+                mean: Qty::new(0.018),
+                std_dev: Qty::new(0.018),
+                ci_lower: Qty::new(-0.012),
+                ci_upper: Qty::new(0.048),
             }],
             latent_inventories: vec![CertifiedQuantityInterval {
                 id: "inv:rom_pad:dry_mass".to_string(),
-                mean: 27_772.85,
-                std_dev: 13_416.0,
-                ci_lower: 5_705.0,
-                ci_upper: 49_840.0,
+                mean: Qty::new(27_772.85),
+                std_dev: Qty::new(13_416.0),
+                ci_lower: Qty::new(5_705.0),
+                ci_upper: Qty::new(49_840.0),
             }],
         },
         identifiability: IdentifiabilityCertificateSummary {
@@ -1553,19 +1603,19 @@ fn test_bd156_reconciliation_certificate_roundtrip_and_guards() {
             refused_pairs: vec![RefusedPairVoiRecord {
                 first: "b_gc".to_string(),
                 second: "b_mill".to_string(),
-                correlation: 0.917,
+                correlation: Qty::new(0.917),
                 determined_contrast: "+0.7071*b_gc -0.7071*b_mill".to_string(),
                 separating_measurement: "mill_stopped_belt_audit".to_string(),
-                net_voi_usd: 745_000.0,
+                net_voi_usd: Qty::new(745_000.0),
             }],
         },
         forecast_scores: vec![RegisteredForecastScore {
             forecast_id: "fcst-2026Q1-au".to_string(),
             forecast_digest_hex: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
                 .to_string(),
-            realized_mean: 33_991.0,
+            realized_mean: Qty::new(33_991.0),
             interval_covered: true,
-            crps: 412.5,
+            crps: Qty::new(412.5),
         }],
         attestation: AttestationStatus::ReviewedAgainst {
             reviewer_role: "Site Metallurgical Accountant".to_string(),
@@ -1659,16 +1709,16 @@ fn test_fresh_eyes_hardening_guards_and_large_lambda_power() {
                     stream_id: "in_s".to_string(),
                     channel: ch.clone(),
                 },
-                observed: 100.0,
-                std_dev: 1.0,
+                observed: Qty::new(100.0),
+                std_dev: Qty::new(1.0),
             },
             MeasuredVariable {
                 key: VariableKey::Stream {
                     stream_id: "out_s".to_string(),
                     channel: ch.clone(),
                 },
-                observed: 98.0,
-                std_dev: 1.0,
+                observed: Qty::new(98.0),
+                std_dev: Qty::new(1.0),
             },
         ],
         off_diagonal_covariances: Vec::new(),
@@ -1688,14 +1738,14 @@ fn test_fresh_eyes_hardening_guards_and_large_lambda_power() {
     let cancel_err = reconcile_named_system(&NamedLinearRequest {
         measurements: vec![MeasuredVariable {
             key: k_x.clone(),
-            observed: 100.0,
-            std_dev: 1.0,
+            observed: Qty::new(100.0),
+            std_dev: Qty::new(1.0),
         }],
         off_diagonal_covariances: Vec::new(),
         constraints: vec![NamedLinearConstraint {
             label: "canceling".to_string(),
-            terms: vec![(k_x.clone(), 1.0), (k_x, -1.0)],
-            target: 0.0,
+            terms: vec![(k_x.clone(), Qty::new(1.0)), (k_x, Qty::new(-1.0))],
+            target: Qty::new(0.0),
         }],
     })
     .expect_err("canceling terms must refuse");
@@ -1706,9 +1756,9 @@ fn test_fresh_eyes_hardening_guards_and_large_lambda_power() {
 
     // 3. GrossErrorPolicy refuses target_power <= alpha.
     let bad_policy = GrossErrorPolicy {
-        global_alpha: 0.05,
-        measurement_alpha: 0.10,
-        target_power: 0.08,
+        global_alpha: Qty::new(0.05),
+        measurement_alpha: Qty::new(0.10),
+        target_power: Qty::new(0.08),
         ..GrossErrorPolicy::default()
     };
     assert_eq!(
@@ -1733,24 +1783,24 @@ fn test_fresh_eyes_hardening_guards_and_large_lambda_power() {
         measurements: vec![
             MeasuredVariable {
                 key: feed_k.clone(),
-                observed: 1000.0,
-                std_dev: 10.0,
+                observed: Qty::new(1000.0),
+                std_dev: Qty::new(10.0),
             },
             MeasuredVariable {
                 key: VariableKey::Stream {
                     stream_id: "conc".to_string(),
                     channel: ch.clone(),
                 },
-                observed: 100.0,
-                std_dev: 1.0,
+                observed: Qty::new(100.0),
+                std_dev: Qty::new(1.0),
             },
             MeasuredVariable {
                 key: VariableKey::Stream {
                     stream_id: "tails".to_string(),
                     channel: ch,
                 },
-                observed: 900.0,
-                std_dev: 10.0,
+                observed: Qty::new(900.0),
+                std_dev: Qty::new(10.0),
             },
         ],
         off_diagonal_covariances: Vec::new(),
@@ -1761,16 +1811,16 @@ fn test_fresh_eyes_hardening_guards_and_large_lambda_power() {
         &rec,
         &GrossErrorPolicy::default(),
         &BiasVectorSpec {
-            biases: vec![(feed_k, 1.0e6)], // ~70,000 sigma -> lambda ~ 5e9!
+            biases: vec![(feed_k, Qty::new(1.0e6))], // ~70,000 sigma -> lambda ~ 5e9!
             periods: 3,
         },
     )
     .expect("large lambda power");
-    assert!(huge.global_non_centrality > 1.0e8);
+    assert!(huge.global_non_centrality.value() > 1.0e8);
     assert!(
-        (huge.global_power - 1.0).abs() < 1e-12,
+        (huge.global_power.value() - 1.0).abs() < 1e-12,
         "large lambda global power must be 1.0, got {}",
-        huge.global_power
+        huge.global_power.value()
     );
 }
 
@@ -1779,7 +1829,7 @@ fn test_fresh_eyes_pass2_bias_identifiability_and_certificate_hardening() {
     // 1. Huge obs_sd = 1e200 must refuse precision underflow rather than silently dropping the obs.
     let huge_sd_err = fit_hierarchical_bias_posteriors(&HierarchicalBiasRequest {
         evidence_cut_id: "cut-huge-sd".to_string(),
-        confidence_level: 0.90,
+        confidence_level: Qty::new(0.90),
         surprise_alarm_active: false,
         groups: Vec::new(),
         nodes: vec![NodeBiasSpec {
@@ -1788,17 +1838,17 @@ fn test_fresh_eyes_pass2_bias_identifiability_and_certificate_hardening() {
             target: BiasTargetKind::MillSampler,
             group_id: None,
             standalone_prior: Some(StandaloneNodePrior {
-                mean: 0.0,
-                std_dev: 0.05,
+                mean: Qty::new(0.0),
+                std_dev: Qty::new(0.05),
             }),
             refclass_id: None,
         }],
         observations: vec![BiasObservation {
             label: "underflow_obs".to_string(),
             period_index: 0,
-            terms: vec![("n0".to_string(), 1.0)],
-            observed: 0.02,
-            obs_sd: 1.0e200,
+            terms: vec![("n0".to_string(), Qty::new(1.0))],
+            observed: Qty::new(0.02),
+            obs_sd: Qty::new(1.0e200),
         }],
     })
     .expect_err("obs_sd = 1e200 must refuse rather than silently zeroing precision");
@@ -1810,15 +1860,15 @@ fn test_fresh_eyes_pass2_bias_identifiability_and_certificate_hardening() {
     // 2. Pooling a Moisture node into an InSituMetal group must refuse (target mismatch).
     let mismatch_err = fit_hierarchical_bias_posteriors(&HierarchicalBiasRequest {
         evidence_cut_id: "cut-mismatch".to_string(),
-        confidence_level: 0.90,
+        confidence_level: Qty::new(0.90),
         surprise_alarm_active: false,
         groups: vec![HierarchicalGroupPrior {
             group_id: "pit_metal".to_string(),
             source: MiningSourceKind::OpenPit,
             target: BiasTargetKind::InSituMetal,
-            hyper_mean: 0.0,
-            hyper_sd: 0.05,
-            between_node_sd: 0.02,
+            hyper_mean: Qty::new(0.0),
+            hyper_sd: Qty::new(0.05),
+            between_node_sd: Qty::new(0.02),
             refclass_id: None,
         }],
         nodes: vec![NodeBiasSpec {
@@ -1840,12 +1890,17 @@ fn test_fresh_eyes_pass2_bias_identifiability_and_certificate_hardening() {
     // 3. Asymmetric prior_covariance in analyze_identifiability must refuse.
     let asym_err = analyze_identifiability(&IdentifiabilityRequest {
         parameter_names: vec!["a".to_string(), "b".to_string()],
-        prior_means: vec![0.0, 0.0],
-        prior_covariance: vec![0.04, 0.01, -0.01, 0.04],
-        observation_design: vec![1.0, -1.0],
-        observed: vec![0.02],
-        obs_sds: vec![0.01],
-        confidence_level: 0.90,
+        prior_means: vec![Qty::new(0.0), Qty::new(0.0)],
+        prior_covariance: vec![
+            Qty::new(0.04),
+            Qty::new(0.01),
+            Qty::new(-0.01),
+            Qty::new(0.04),
+        ],
+        observation_design: vec![Qty::new(1.0), Qty::new(-1.0)],
+        observed: vec![Qty::new(0.02)],
+        obs_sds: vec![Qty::new(0.01)],
+        confidence_level: Qty::new(0.90),
     })
     .expect_err("asymmetric prior_covariance must refuse");
     assert_eq!(
@@ -1856,25 +1911,25 @@ fn test_fresh_eyes_pass2_bias_identifiability_and_certificate_hardening() {
     // 4. Duplicate target_indices in evaluate_measurement_voi must refuse (prevents VOI double-counting).
     let base_id = analyze_identifiability(&IdentifiabilityRequest {
         parameter_names: vec!["a".to_string(), "b".to_string()],
-        prior_means: vec![0.0, 0.0],
-        prior_covariance: vec![0.04, 0.0, 0.0, 0.04],
-        observation_design: vec![1.0, -1.0],
-        observed: vec![0.02],
-        obs_sds: vec![0.01],
-        confidence_level: 0.90,
+        prior_means: vec![Qty::new(0.0), Qty::new(0.0)],
+        prior_covariance: vec![Qty::new(0.04), Qty::new(0.0), Qty::new(0.0), Qty::new(0.04)],
+        observation_design: vec![Qty::new(1.0), Qty::new(-1.0)],
+        observed: vec![Qty::new(0.02)],
+        obs_sds: vec![Qty::new(0.01)],
+        confidence_level: Qty::new(0.90),
     })
     .expect("baseline identifiability");
     let dup_voi_err = evaluate_measurement_voi(&MeasurementVoiRequest {
         baseline: &base_id,
-        unit_error_value_usd: 1_000_000.0,
+        unit_error_value_usd: Qty::new(1_000_000.0),
         target_indices: vec![0, 0],
         candidates: vec![CandidateMeasurement {
             id: "audit_a".to_string(),
             kind: CandidateMeasurementKind::SamplerAudit,
             description: "direct audit of a".to_string(),
-            design_row: vec![1.0, 0.0],
-            obs_sd: 0.01,
-            cost_usd: 10_000.0,
+            design_row: vec![Qty::new(1.0), Qty::new(0.0)],
+            obs_sd: Qty::new(0.01),
+            cost_usd: Qty::new(10_000.0),
         }],
     })
     .expect_err("duplicate target_indices must refuse");
@@ -1897,21 +1952,21 @@ fn test_fresh_eyes_pass2_bias_identifiability_and_certificate_hardening() {
         inputs: vec![InputDigest::new("raw", "a.csv", sha256(b"x"))],
         parity_notes: vec![ParityExplanation {
             metric_id: "F2".to_string(),
-            site_value: 0.95,
-            recomputed_value: 0.95,
+            site_value: Qty::new(0.95),
+            recomputed_value: Qty::new(0.95),
             status: ParityDifferenceStatus::Explained,
             rationale: "matched".to_string(),
         }],
         balance: BalanceCertificateSummary {
             node_residuals: vec![NodeBalanceRecord {
                 node_label: "rom".to_string(),
-                raw_residual: 1.0,
-                reconciled_residual: 0.0,
+                raw_residual: Qty::new(1.0),
+                reconciled_residual: Qty::new(0.0),
             }],
-            chi_square: 0.5,
+            chi_square: Qty::new(0.5),
             degrees_of_freedom: 1,
-            global_p_value: 0.48,
-            max_relative_closure_error: 1e-15,
+            global_p_value: Qty::new(0.48),
+            max_relative_closure_error: Qty::new(1e-15),
             disposition: CommitDisposition::Admit,
             flagged_suspects: Vec::new(),
         },
@@ -1939,7 +1994,7 @@ fn test_fresh_eyes_pass2_bias_identifiability_and_certificate_hardening() {
     );
     let mut bad_parity = valid_req;
     bad_parity.identifiability.observation_rank = 2;
-    bad_parity.parity_notes[0].site_value = f64::NAN;
+    bad_parity.parity_notes[0].site_value = Qty::new(f64::NAN);
     assert_eq!(
         ReconciliationCertificate::build(bad_parity)
             .expect_err("NaN parity note must refuse")

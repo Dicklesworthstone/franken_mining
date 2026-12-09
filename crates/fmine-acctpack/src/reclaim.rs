@@ -5,7 +5,7 @@ use fmine_core::codec::Encoder;
 use fmine_evidence::{Refusal, RefusalCode};
 use fmine_recon::stockpile::{MetallurgicalStateRequest, evaluate_stockpile_metallurgical_state};
 use fmine_time::NS_PER_DAY;
-use fmine_units::ExactQty;
+use fmine_units::{ExactQty, Qty};
 
 use super::arithmetic;
 
@@ -40,18 +40,18 @@ impl ReclaimRecovery {
         enc.put_str(&card.card_id);
         enc.put_str(&card.ore_type);
         for value in [
-            state.stot_pct_mean,
-            state.stot_pct_sd,
-            state.sulfide_s_pct_mean,
-            state.corg_pct_mean,
-            state.exposure_days,
-            state.oxidation_rate_per_day,
-            card.l1_max_stot_pct,
-            card.l2_max_stot_pct,
-            card.recovery_l1,
-            card.recovery_l2,
-            card.recovery_l3,
-            card.oxidation_penalty_per_unit,
+            state.stot_pct_mean.value(),
+            state.stot_pct_sd.value(),
+            state.sulfide_s_pct_mean.value(),
+            state.corg_pct_mean.value(),
+            state.exposure_days.value(),
+            state.oxidation_rate_per_day.value(),
+            card.l1_max_stot_pct.value(),
+            card.l2_max_stot_pct.value(),
+            card.recovery_l1.value(),
+            card.recovery_l2.value(),
+            card.recovery_l3.value(),
+            card.oxidation_penalty_per_unit.value(),
         ] {
             enc.put_u64(value.to_bits());
         }
@@ -69,9 +69,9 @@ impl ReclaimRecovery {
             ));
         }
         let mut state = self.metallurgy.clone();
-        if !state.exposure_days.is_finite()
-            || state.exposure_days < 0.0
-            || state.sulfide_s_pct_mean > state.stot_pct_mean
+        if !state.exposure_days.value().is_finite()
+            || state.exposure_days.value() < 0.0
+            || state.sulfide_s_pct_mean.value() > state.stot_pct_mean.value()
             || state.card.ore_type.trim().is_empty()
         {
             return Err(Refusal::new(
@@ -80,16 +80,19 @@ impl ReclaimRecovery {
             ));
         }
         let elapsed_ns = i128::from(self.reclaim_at_ns) - i128::from(close_ns);
-        state.exposure_days += elapsed_ns as f64 / NS_PER_DAY as f64;
+        state.exposure_days =
+            Qty::new(state.exposure_days.value() + elapsed_ns as f64 / NS_PER_DAY as f64);
         let evaluated =
             evaluate_stockpile_metallurgical_state(&state).map_err(|error| error.to_refusal())?;
         // DESIGN: The valuation admits the card only on its unclipped branch.
-        let penalty = state.card.oxidation_penalty_per_unit * evaluated.oxidation_exposure_theta;
+        let penalty = state.card.oxidation_penalty_per_unit.value()
+            * evaluated.oxidation_exposure_theta.value();
         let min_recovery = state
             .card
             .recovery_l1
-            .min(state.card.recovery_l2)
-            .min(state.card.recovery_l3);
+            .value()
+            .min(state.card.recovery_l2.value())
+            .min(state.card.recovery_l3.value());
         if penalty > min_recovery {
             return Err(Refusal::new(
                 RefusalCode::OutsidePhysicalDomain109,
@@ -99,15 +102,19 @@ impl ReclaimRecovery {
         let max_recovery = state
             .card
             .recovery_l1
-            .max(state.card.recovery_l2)
-            .max(state.card.recovery_l3);
+            .value()
+            .max(state.card.recovery_l2.value())
+            .max(state.card.recovery_l3.value());
         let low = min_recovery - penalty;
         let high = max_recovery - penalty;
         // DESIGN: Identical class recoveries have zero spread and need no weighted sum.
         let (mean, sd) = if low == high {
             (low, 0.0)
         } else {
-            (evaluated.expected_recovery, evaluated.recovery_sd)
+            (
+                evaluated.expected_recovery.value(),
+                evaluated.recovery_sd.value(),
+            )
         };
         let expected_fraction = quantize_fraction(mean)?;
         if mean > 0.0 && expected_fraction.signum() == 0 {

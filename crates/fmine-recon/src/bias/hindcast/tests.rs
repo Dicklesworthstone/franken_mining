@@ -34,7 +34,10 @@ fn node(name: &str, mean: f64, sd: f64) -> NodeBiasSpec {
         source: MiningSourceKind::Plant,
         target: BiasTargetKind::MillSampler,
         group_id: None,
-        standalone_prior: Some(StandaloneNodePrior { mean, std_dev: sd }),
+        standalone_prior: Some(StandaloneNodePrior {
+            mean: Qty::new(mean),
+            std_dev: Qty::new(sd),
+        }),
         refclass_id: None,
     }
 }
@@ -42,7 +45,7 @@ fn node(name: &str, mean: f64, sd: f64) -> NodeBiasSpec {
 fn model() -> HindcastModel {
     HindcastModel {
         root: id("model"),
-        confidence_level: 0.8,
+        confidence_level: Qty::new(0.8),
         surprise_alarm_active: false,
         groups: vec![],
         nodes: vec![node("sampler", 0.0, 2.0)],
@@ -68,9 +71,9 @@ fn observation(
         observation: BiasObservation {
             label: name.into(),
             period_index: seq as u32,
-            terms: vec![("sampler".into(), 1.0)],
-            observed: value,
-            obs_sd: 1.0,
+            terms: vec![("sampler".into(), Qty::new(1.0))],
+            observed: Qty::new(value),
+            obs_sd: Qty::new(1.0),
         },
     }
 }
@@ -86,8 +89,8 @@ fn origin(name: &str, cut: i64, mark: u64) -> HindcastOrigin {
             id: format!("target-{name}"),
             root: id("recipe"),
             physical_window: ValidTime::new(cut + 1, cut + 10).unwrap(),
-            terms: vec![("sampler".into(), 1.0)],
-            observation_sd: 0.5,
+            terms: vec![("sampler".into(), Qty::new(1.0))],
+            observation_sd: Qty::new(0.5),
         },
     }
 }
@@ -136,30 +139,33 @@ fn rolling_origins_match_conjugate_answers_and_count_each_observation_once() {
         ["first", "second", "third"]
     );
     for f in &forecasts[..2] {
-        near(f.mean, 8.0 / 5.0);
-        near(f.parameter_variance, 4.0 / 5.0);
-        near(f.standard_deviation * f.standard_deviation, 21.0 / 20.0);
-        near(f.prior_mean, 0.0);
-        near(f.prior_parameter_variance, 4.0);
+        near(f.mean.value(), 8.0 / 5.0);
+        near(f.parameter_variance.value(), 4.0 / 5.0);
         near(
-            f.prior_standard_deviation * f.prior_standard_deviation,
+            f.standard_deviation.value() * f.standard_deviation.value(),
+            21.0 / 20.0,
+        );
+        near(f.prior_mean.value(), 0.0);
+        near(f.prior_parameter_variance.value(), 4.0);
+        near(
+            f.prior_standard_deviation.value() * f.prior_standard_deviation.value(),
             17.0 / 4.0,
         );
         assert_eq!(f.admitted_observations.len(), 1);
         assert_eq!(f.withheld_observations, 1);
         assert_eq!(f.admitted_observations[0].label, "early");
-        assert_eq!(f.confidence_level, 0.8);
+        assert_eq!(f.confidence_level.value(), 0.8);
     }
-    near(forecasts[2].mean, 4.0 / 9.0);
-    near(forecasts[2].parameter_variance, 4.0 / 9.0);
+    near(forecasts[2].mean.value(), 4.0 / 9.0);
+    near(forecasts[2].parameter_variance.value(), 4.0 / 9.0);
     near(
-        forecasts[2].standard_deviation * forecasts[2].standard_deviation,
+        forecasts[2].standard_deviation.value() * forecasts[2].standard_deviation.value(),
         25.0 / 36.0,
     );
     assert_eq!(forecasts[2].admitted_observations.len(), 2);
-    let radius = det::norm_ppf(0.9) * forecasts[2].standard_deviation;
-    near(forecasts[2].lower, 4.0 / 9.0 - radius);
-    near(forecasts[2].upper, 4.0 / 9.0 + radius);
+    let radius = det::norm_ppf(0.9) * forecasts[2].standard_deviation.value();
+    near(forecasts[2].lower.value(), 4.0 / 9.0 - radius);
+    near(forecasts[2].upper.value(), 4.0 / 9.0 + radius);
 }
 
 #[test]
@@ -170,7 +176,7 @@ fn appending_changing_or_deleting_later_evidence_preserves_earlier_forecast_dige
     ];
     let origins = [origin("first", 12, 2), origin("second", 20, 2)];
     let original = freeze_rolling_origins(&model(), &rows, &origins, &graph(&rows)).unwrap();
-    rows[1].observation.observed = 99.0;
+    rows[1].observation.observed = Qty::new(99.0);
     let changed = freeze_rolling_origins(&model(), &rows, &origins, &graph(&rows)).unwrap();
     assert_eq!(original[0].digest, changed[0].digest);
     assert_eq!(original[0].posterior, changed[0].posterior);
@@ -226,7 +232,7 @@ fn twelve_origins_match_an_independent_scalar_precision_sum() {
                 i as u64 + 1,
                 f64::from((i % 5) as i32 - 2),
             );
-            row.observation.obs_sd = (i % 3 + 1) as f64;
+            row.observation.obs_sd = Qty::new((i % 3 + 1) as f64);
             row
         })
         .collect();
@@ -242,13 +248,14 @@ fn twelve_origins_match_an_independent_scalar_precision_sum() {
                 && row.stamp.physical_valid_time().end_ns <= at.cut.decision_ns
                 && row.stamp.record_time().seq() <= at.cut.anchor.mark("synthetic").unwrap()
             {
-                let weight = 1.0 / (row.observation.obs_sd * row.observation.obs_sd);
+                let sd = row.observation.obs_sd.value();
+                let weight = 1.0 / (sd * sd);
                 precision += weight;
-                rhs += weight * row.observation.observed;
+                rhs += weight * row.observation.observed.value();
             }
         }
-        near(forecast.mean, rhs / precision);
-        near(forecast.parameter_variance, 1.0 / precision);
+        near(forecast.mean.value(), rhs / precision);
+        near(forecast.parameter_variance.value(), 1.0 / precision);
     }
 }
 
@@ -259,9 +266,9 @@ fn signed_predictive_contrasts_keep_full_posterior_and_hierarchical_prior_covari
         group_id: "plant".into(),
         source: MiningSourceKind::Plant,
         target: BiasTargetKind::MillSampler,
-        hyper_mean: 0.0,
-        hyper_sd: 1.0,
-        between_node_sd: 1.0,
+        hyper_mean: Qty::new(0.0),
+        hyper_sd: Qty::new(1.0),
+        between_node_sd: Qty::new(1.0),
         refclass_id: None,
     }];
     m.nodes = vec![node("a", 0.0, 1.0), node("b", 0.0, 1.0)];
@@ -270,9 +277,9 @@ fn signed_predictive_contrasts_keep_full_posterior_and_hierarchical_prior_covari
         n.standalone_prior = None;
     }
     let mut row = observation("sum", (0, 5), 8, 1, 2.0);
-    row.observation.terms = vec![("a".into(), 1.0), ("b".into(), 1.0)];
+    row.observation.terms = vec![("a".into(), Qty::new(1.0)), ("b".into(), Qty::new(1.0))];
     let mut difference = origin("difference", 10, 1);
-    difference.target.terms = vec![("a".into(), 1.0), ("b".into(), -1.0)];
+    difference.target.terms = vec![("a".into(), Qty::new(1.0)), ("b".into(), Qty::new(-1.0))];
     let mut sum = origin("sum", 10, 1);
     sum.target.terms = row.observation.terms.clone();
     let forecasts = freeze_rolling_origins(
@@ -282,13 +289,13 @@ fn signed_predictive_contrasts_keep_full_posterior_and_hierarchical_prior_covari
         &graph(std::slice::from_ref(&row)),
     )
     .unwrap();
-    near(forecasts[0].mean, 0.0);
-    near(forecasts[0].parameter_variance, 2.0);
-    near(forecasts[0].prior_parameter_variance, 2.0);
-    near(forecasts[0].standard_deviation, 1.5);
-    near(forecasts[1].mean, 12.0 / 7.0);
-    near(forecasts[1].parameter_variance, 6.0 / 7.0);
-    near(forecasts[1].prior_parameter_variance, 6.0);
+    near(forecasts[0].mean.value(), 0.0);
+    near(forecasts[0].parameter_variance.value(), 2.0);
+    near(forecasts[0].prior_parameter_variance.value(), 2.0);
+    near(forecasts[0].standard_deviation.value(), 1.5);
+    near(forecasts[1].mean.value(), 12.0 / 7.0);
+    near(forecasts[1].parameter_variance.value(), 6.0 / 7.0);
+    near(forecasts[1].prior_parameter_variance.value(), 6.0);
     m.nodes.reverse();
     row.observation.terms.reverse();
     sum.target.terms.reverse();
@@ -316,8 +323,11 @@ fn prior_only_anchor_withholding_and_future_physical_windows_are_explicit() {
         .remove(0);
     assert!(f.admitted_observations.is_empty());
     assert_eq!(f.withheld_observations, 2);
-    near(f.mean, f.prior_mean);
-    near(f.standard_deviation, f.prior_standard_deviation);
+    near(f.mean.value(), f.prior_mean.value());
+    near(
+        f.standard_deviation.value(),
+        f.prior_standard_deviation.value(),
+    );
 }
 
 #[test]
@@ -384,17 +394,17 @@ fn numerical_inputs_and_non_numerical_prior_metadata_bind_the_forecast() {
                     .standalone_prior
                     .as_mut()
                     .unwrap()
-                    .std_dev = 3.0
+                    .std_dev = Qty::new(3.0)
             }
             1 => changed_model.nodes[0].source = MiningSourceKind::Underground,
             2 => {
                 changed_model.nodes[0].refclass_id =
                     Some(RefClassId::parse("REFCLASS-SYNTHETIC").unwrap())
             }
-            3 => changed_rows[0].observation.obs_sd = 2.0,
-            4 => changed_rows[0].observation.observed = 3.0,
-            5 => changed_origin.target.observation_sd = 1.0,
-            6 => changed_origin.target.terms[0].1 = 2.0,
+            3 => changed_rows[0].observation.obs_sd = Qty::new(2.0),
+            4 => changed_rows[0].observation.observed = Qty::new(3.0),
+            5 => changed_origin.target.observation_sd = Qty::new(1.0),
+            6 => changed_origin.target.terms[0].1 = Qty::new(2.0),
             _ => unreachable!(),
         }
         let changed =
@@ -443,11 +453,14 @@ fn duplicate_evidence_nonfuture_targets_and_invalid_operators_refuse() {
     );
     for terms in [
         vec![],
-        vec![("unknown".into(), 1.0)],
-        vec![("sampler".into(), f64::NAN)],
-        vec![("sampler".into(), 0.0)],
-        vec![("sampler".into(), 1.0), ("sampler".into(), 1.0)],
-        vec![("sampler".into(), f64::MAX)],
+        vec![("unknown".into(), Qty::new(1.0))],
+        vec![("sampler".into(), Qty::new(f64::NAN))],
+        vec![("sampler".into(), Qty::new(0.0))],
+        vec![
+            ("sampler".into(), Qty::new(1.0)),
+            ("sampler".into(), Qty::new(1.0)),
+        ],
+        vec![("sampler".into(), Qty::new(f64::MAX))],
     ] {
         let mut changed = at.clone();
         changed.target.terms = terms;
@@ -455,7 +468,7 @@ fn duplicate_evidence_nonfuture_targets_and_invalid_operators_refuse() {
     }
     for noise in [0.0, -1.0, f64::NAN, f64::INFINITY, 1e200, 1e-200] {
         let mut changed = at.clone();
-        changed.target.observation_sd = noise;
+        changed.target.observation_sd = Qty::new(noise);
         assert!(freeze_rolling_origins(&m, &[], &[changed], &evidence).is_err());
     }
 }

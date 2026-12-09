@@ -10,9 +10,14 @@ use fmine_core::codec::Encoder;
 use fmine_core::det;
 use fmine_core::hash::blake3_hash;
 use fmine_flow::graph::StockpileMixingModel;
+use fmine_units::{Contained, Dry, Mass, Neutral, Qty};
 
 use crate::error::ReconError;
 use crate::linear::solve_equilibrated_spd;
+use crate::{
+    Correlation, Days, ExtensiveUnit, FactorRatio, GramsPerTonne, LogLikelihood, Percent,
+    Probability, RatePerDay, Statistic, VarianceUnit,
+};
 
 pub mod voxel;
 
@@ -27,15 +32,15 @@ pub const MAX_STOCKPILE_PERIODS: usize = 48;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StockpileStatePrior {
     /// Opening dry tonnage mean (`> 0`).
-    pub opening_tonnes: f64,
+    pub opening_tonnes: Qty<Mass, Dry>,
     /// Opening contained metal mean (`>= 0`, in declared metal units).
-    pub opening_metal: f64,
+    pub opening_metal: Qty<Mass, Dry, Contained>,
     /// Prior standard deviation on opening dry tonnage (`> 0`).
-    pub tonnes_sd: f64,
+    pub tonnes_sd: Qty<Mass, Dry>,
     /// Prior standard deviation on opening contained metal (`> 0`).
-    pub metal_sd: f64,
+    pub metal_sd: Qty<Mass, Dry, Contained>,
     /// Prior Pearson correlation between opening tonnes and opening metal in `(-0.9999, 0.9999)`.
-    pub tonnes_metal_corr: f64,
+    pub tonnes_metal_corr: Qty<Correlation>,
 }
 
 /// Physical observation on the latent stockpile state `[M_t, m_t]^T` at period boundary `t`.
@@ -44,18 +49,21 @@ pub enum StockpileObservation {
     /// Volumetric survey (`H = [1, 0]`): updates tonnage uncertainty while preserving conditional
     /// grade uncertainty (§20.8).
     VolumetricSurvey {
-        observed_tonnes: f64,
-        survey_sd: f64,
+        observed_tonnes: Qty<Mass, Dry>,
+        survey_sd: Qty<Mass, Dry>,
     },
     /// Contained-metal stocktake / sonic-drill metal estimate (`H = [0, 1]`).
-    MetalStocktake { observed_metal: f64, metal_sd: f64 },
+    MetalStocktake {
+        observed_metal: Qty<Mass, Dry, Contained>,
+        metal_sd: Qty<Mass, Dry, Contained>,
+    },
     /// Joint tonnage + contained-metal observation (`H = I_2`, e.g. survey + sonic-drill grid `E194`).
     JointStocktake {
-        observed_tonnes: f64,
-        observed_metal: f64,
-        tonnes_sd: f64,
-        metal_sd: f64,
-        corr: f64,
+        observed_tonnes: Qty<Mass, Dry>,
+        observed_metal: Qty<Mass, Dry, Contained>,
+        tonnes_sd: Qty<Mass, Dry>,
+        metal_sd: Qty<Mass, Dry, Contained>,
+        corr: Qty<Correlation>,
     },
 }
 
@@ -65,25 +73,25 @@ pub struct StockpileFlowStep {
     /// Period label (e.g. `"2025Q1"`).
     pub period_label: String,
     /// Measured/declared dry tonnage added to stockpile (`>= 0`).
-    pub inflow_tonnes: f64,
+    pub inflow_tonnes: Qty<Mass, Dry>,
     /// Tonnage uncertainty SD on inflow (`>= 0`).
-    pub inflow_tonnes_sd: f64,
+    pub inflow_tonnes_sd: Qty<Mass, Dry>,
     /// Grade-control grade of inflow (in `metal_unit * grade_scale / tonne`, e.g. `g/t`).
-    pub inflow_grade: f64,
+    pub inflow_grade: Qty<GramsPerTonne>,
     /// Grade-control grade uncertainty SD (`>= 0`).
-    pub inflow_grade_sd: f64,
+    pub inflow_grade_sd: Qty<GramsPerTonne>,
     /// Measured/declared dry tonnage reclaimed from stockpile (`>= 0`).
-    pub reclaim_tonnes: f64,
+    pub reclaim_tonnes: Qty<Mass, Dry>,
     /// Tonnage uncertainty SD on reclaim (`>= 0`).
-    pub reclaim_tonnes_sd: f64,
+    pub reclaim_tonnes_sd: Qty<Mass, Dry>,
     /// Declared reclaim grade (same grade unit as `inflow_grade`).
-    pub reclaim_grade: f64,
+    pub reclaim_grade: Qty<GramsPerTonne>,
     /// Reclaim grade uncertainty SD (`>= 0`).
-    pub reclaim_grade_sd: f64,
+    pub reclaim_grade_sd: Qty<GramsPerTonne>,
     /// Additional unmodelled process tonnage SD (`> 0` if flow SDs are zero).
-    pub process_tonnes_sd: f64,
+    pub process_tonnes_sd: Qty<Mass, Dry>,
     /// Additional unmodelled process metal SD (`> 0` if flow SDs are zero).
-    pub process_metal_sd: f64,
+    pub process_metal_sd: Qty<Mass, Dry, Contained>,
 }
 
 /// Request to run the exact multi-period R2 latent stockpile Kalman filter + RTS smoother
@@ -94,7 +102,7 @@ pub struct StockpileStateSpaceRequest {
     pub stockpile_id: String,
     /// Conversion denominator from `tonnes * grade` to `contained_metal` (`31.1034768` for `kt * g/t -> koz`,
     /// `1.0` for `t * mass_fraction -> t`).
-    pub grade_to_metal_divisor: f64,
+    pub grade_to_metal_divisor: Qty<Neutral>,
     /// Opening latent state prior at `t = 0`.
     pub prior: StockpileStatePrior,
     /// Period-by-period flow transitions (`len = T >= 1`).
@@ -102,7 +110,7 @@ pub struct StockpileStateSpaceRequest {
     /// Observations at each period boundary `0..=T` (`len = T + 1`; each period may have 0 or more observations).
     pub observations_by_time: Vec<Vec<StockpileObservation>>,
     /// Central credible interval level in `(0, 1)` (e.g. `0.90`).
-    pub confidence_level: f64,
+    pub confidence_level: Qty<Probability>,
 }
 
 /// Smoothed posterior state summary at one period boundary `t`.
@@ -111,29 +119,29 @@ pub struct StockpilePeriodEstimate {
     /// Time index `t in 0..=T`.
     pub time_index: usize,
     /// Smoothed dry tonnage mean `E[M_t | y_{0:T}]`.
-    pub tonnes_mean: f64,
+    pub tonnes_mean: Qty<Mass, Dry>,
     /// Smoothed dry tonnage SD `sqrt(Var(M_t | y_{0:T}))`.
-    pub tonnes_sd: f64,
+    pub tonnes_sd: Qty<Mass, Dry>,
     /// Filtered (forward-only) dry tonnage SD `sqrt(Var(M_t | y_{0:t}))`.
-    pub filtered_tonnes_sd: f64,
+    pub filtered_tonnes_sd: Qty<Mass, Dry>,
     /// Smoothed contained metal mean `E[m_t | y_{0:T}]`.
-    pub metal_mean: f64,
+    pub metal_mean: Qty<Mass, Dry, Contained>,
     /// Smoothed contained metal SD `sqrt(Var(m_t | y_{0:T}))`.
-    pub metal_sd: f64,
+    pub metal_sd: Qty<Mass, Dry, Contained>,
     /// Smoothed `[M_t, m_t]` 2×2 row-major posterior covariance `[p00, p01, p10, p11]`.
-    pub covariance_2x2: [f64; 4],
+    pub covariance_2x2: [Qty<VarianceUnit>; 4],
     /// Derived smoothed grade `grade_to_metal_divisor * m_t / M_t` (never reconciled directly; `G-TOUCH-1`).
-    pub derived_grade_mean: f64,
+    pub derived_grade_mean: Qty<GramsPerTonne>,
     /// First-order delta-method posterior SD of `derived_grade`.
-    pub derived_grade_sd: f64,
+    pub derived_grade_sd: Qty<GramsPerTonne>,
     /// Lower central credible bound on dry tonnage.
-    pub tonnes_ci_lower: f64,
+    pub tonnes_ci_lower: Qty<Mass, Dry>,
     /// Upper central credible bound on dry tonnage.
-    pub tonnes_ci_upper: f64,
+    pub tonnes_ci_upper: Qty<Mass, Dry>,
     /// Lower central credible bound on contained metal.
-    pub metal_ci_lower: f64,
+    pub metal_ci_lower: Qty<Mass, Dry, Contained>,
     /// Upper central credible bound on contained metal.
-    pub metal_ci_upper: f64,
+    pub metal_ci_upper: Qty<Mass, Dry, Contained>,
 }
 
 /// Smoothed net inventory change `Delta s_t = s_{t+1} - s_t` over period `t -> t+1`.
@@ -142,13 +150,13 @@ pub struct StockpilePeriodDelta {
     /// Period label.
     pub period_label: String,
     /// Smoothed `M_{t+1} - M_t`.
-    pub delta_tonnes_mean: f64,
+    pub delta_tonnes_mean: Qty<Mass, Dry>,
     /// Exact smoothed SD incorporating lag-1 cross-covariance `Cov(s_{t+1}, s_t | y_{0:T})`.
-    pub delta_tonnes_sd: f64,
+    pub delta_tonnes_sd: Qty<Mass, Dry>,
     /// Smoothed `m_{t+1} - m_t`.
-    pub delta_metal_mean: f64,
+    pub delta_metal_mean: Qty<Mass, Dry, Contained>,
     /// Exact smoothed SD of `m_{t+1} - m_t`.
-    pub delta_metal_sd: f64,
+    pub delta_metal_sd: Qty<Mass, Dry, Contained>,
 }
 
 /// Complete exact Kalman/RTS smoother posterior over a multi-period latent stockpile (`BD-154`).
@@ -158,7 +166,7 @@ pub struct StockpileTrajectoryPosterior {
     pub periods: Vec<StockpilePeriodEstimate>,
     pub deltas: Vec<StockpilePeriodDelta>,
     /// Exact Gaussian marginal log-likelihood `ln p(y_{0:T})`.
-    pub log_likelihood: f64,
+    pub log_likelihood: Qty<LogLikelihood>,
     /// Replay-stable BLAKE3 hex digest.
     pub digest_hex: String,
 }
@@ -167,9 +175,9 @@ pub struct StockpileTrajectoryPosterior {
 #[derive(Clone, Debug, PartialEq)]
 pub struct BatchGaussianStockpileSolution {
     /// Stacked joint posterior mean `[M_0, m_0, M_1, m_1, ..., M_T, m_T]`.
-    pub joint_mean: Vec<f64>,
+    pub joint_mean: Vec<Qty<ExtensiveUnit>>,
     /// Stacked `2(T+1) x 2(T+1)` row-major joint posterior covariance.
-    pub joint_covariance: Vec<f64>,
+    pub joint_covariance: Vec<Qty<VarianceUnit>>,
 }
 
 /// Exact 2×2 SPD inverse with determinant validation.
@@ -264,17 +272,27 @@ fn step_control_and_cov(
             "period_label must not be empty",
         ));
     }
+    let inflow_tonnes = step.inflow_tonnes.value();
+    let inflow_tonnes_sd = step.inflow_tonnes_sd.value();
+    let inflow_grade = step.inflow_grade.value();
+    let inflow_grade_sd = step.inflow_grade_sd.value();
+    let reclaim_tonnes = step.reclaim_tonnes.value();
+    let reclaim_tonnes_sd = step.reclaim_tonnes_sd.value();
+    let reclaim_grade = step.reclaim_grade.value();
+    let reclaim_grade_sd = step.reclaim_grade_sd.value();
+    let process_tonnes_sd = step.process_tonnes_sd.value();
+    let process_metal_sd = step.process_metal_sd.value();
     let vals = [
-        step.inflow_tonnes,
-        step.inflow_tonnes_sd,
-        step.inflow_grade,
-        step.inflow_grade_sd,
-        step.reclaim_tonnes,
-        step.reclaim_tonnes_sd,
-        step.reclaim_grade,
-        step.reclaim_grade_sd,
-        step.process_tonnes_sd,
-        step.process_metal_sd,
+        inflow_tonnes,
+        inflow_tonnes_sd,
+        inflow_grade,
+        inflow_grade_sd,
+        reclaim_tonnes,
+        reclaim_tonnes_sd,
+        reclaim_grade,
+        reclaim_grade_sd,
+        process_tonnes_sd,
+        process_metal_sd,
     ];
     if vals.iter().any(|v| !v.is_finite() || *v < 0.0) {
         return Err(ReconError::invalid(
@@ -285,16 +303,15 @@ fn step_control_and_cov(
             ),
         ));
     }
-    let u_t = step.inflow_tonnes - step.reclaim_tonnes;
-    let u_m = (step.inflow_tonnes * step.inflow_grade - step.reclaim_tonnes * step.reclaim_grade)
-        / divisor;
+    let u_t = inflow_tonnes - reclaim_tonnes;
+    let u_m = (inflow_tonnes * inflow_grade - reclaim_tonnes * reclaim_grade) / divisor;
 
     // First-order extensive metal covariance from independent tonnage & grade errors on inflow and reclaim:
     // dm = (g * dM + M * dg) / divisor => Var(dm) = (g^2 Var(dM) + M^2 Var(dg)) / divisor^2, Cov(dM, dm) = g * Var(dM) / divisor.
-    let v_in_t = step.inflow_tonnes_sd * step.inflow_tonnes_sd;
-    let v_in_g = step.inflow_grade_sd * step.inflow_grade_sd;
-    let v_rec_t = step.reclaim_tonnes_sd * step.reclaim_tonnes_sd;
-    let v_rec_g = step.reclaim_grade_sd * step.reclaim_grade_sd;
+    let v_in_t = inflow_tonnes_sd * inflow_tonnes_sd;
+    let v_in_g = inflow_grade_sd * inflow_grade_sd;
+    let v_rec_t = reclaim_tonnes_sd * reclaim_tonnes_sd;
+    let v_rec_g = reclaim_grade_sd * reclaim_grade_sd;
 
     let inv_div = 1.0 / divisor;
     let inv_div2 = inv_div * inv_div;
@@ -306,14 +323,14 @@ fn step_control_and_cov(
             ),
         });
     }
-    let q00 = v_in_t + v_rec_t + step.process_tonnes_sd * step.process_tonnes_sd;
-    let q11 = (step.inflow_grade * step.inflow_grade * v_in_t
-        + step.inflow_tonnes * step.inflow_tonnes * v_in_g
-        + step.reclaim_grade * step.reclaim_grade * v_rec_t
-        + step.reclaim_tonnes * step.reclaim_tonnes * v_rec_g)
+    let q00 = v_in_t + v_rec_t + process_tonnes_sd * process_tonnes_sd;
+    let q11 = (inflow_grade * inflow_grade * v_in_t
+        + inflow_tonnes * inflow_tonnes * v_in_g
+        + reclaim_grade * reclaim_grade * v_rec_t
+        + reclaim_tonnes * reclaim_tonnes * v_rec_g)
         * inv_div2
-        + step.process_metal_sd * step.process_metal_sd;
-    let q01 = (step.inflow_grade * v_in_t + step.reclaim_grade * v_rec_t) * inv_div;
+        + process_metal_sd * process_metal_sd;
+    let q01 = (inflow_grade * v_in_t + reclaim_grade * v_rec_t) * inv_div;
 
     let q = [q00, q01, q01, q11];
     if !q.iter().all(|v| v.is_finite()) {
@@ -332,7 +349,8 @@ fn validate_request(req: &StockpileStateSpaceRequest) -> Result<[f64; 4], ReconE
             "stockpile_id must not be empty",
         ));
     }
-    if !(req.grade_to_metal_divisor.is_finite() && req.grade_to_metal_divisor > 0.0) {
+    let div = req.grade_to_metal_divisor.value();
+    if !(div.is_finite() && div > 0.0) {
         return Err(ReconError::invalid(
             "stockpile.grade_to_metal_divisor",
             "grade_to_metal_divisor must be finite and > 0",
@@ -354,29 +372,25 @@ fn validate_request(req: &StockpileStateSpaceRequest) -> Result<[f64; 4], ReconE
             ),
         ));
     }
-    if !(req.confidence_level.is_finite()
-        && req.confidence_level > 0.0
-        && req.confidence_level < 1.0)
-    {
+    let conf = req.confidence_level.value();
+    if !(conf.is_finite() && conf > 0.0 && conf < 1.0) {
         return Err(ReconError::invalid(
             "stockpile.confidence_level",
             "confidence_level must lie in (0, 1)",
         ));
     }
-    if !(req.prior.opening_tonnes.is_finite()
-        && req.prior.opening_tonnes > 0.0
-        && req.prior.opening_metal.is_finite()
-        && req.prior.opening_metal >= 0.0)
-    {
+    let open_t = req.prior.opening_tonnes.value();
+    let open_m = req.prior.opening_metal.value();
+    if !(open_t.is_finite() && open_t > 0.0 && open_m.is_finite() && open_m >= 0.0) {
         return Err(ReconError::invalid(
             "stockpile.prior",
             "opening_tonnes must be finite > 0 and opening_metal finite >= 0",
         ));
     }
     let p0 = build_cov_2x2(
-        req.prior.tonnes_sd,
-        req.prior.metal_sd,
-        req.prior.tonnes_metal_corr,
+        req.prior.tonnes_sd.value(),
+        req.prior.metal_sd.value(),
+        req.prior.tonnes_metal_corr.value(),
         "stockpile.prior",
     )?;
     for (t, obs_list) in req.observations_by_time.iter().enumerate() {
@@ -386,11 +400,13 @@ fn validate_request(req: &StockpileStateSpaceRequest) -> Result<[f64; 4], ReconE
                     observed_tonnes,
                     survey_sd,
                 } => {
-                    let var = survey_sd * survey_sd;
-                    if !(observed_tonnes.is_finite()
-                        && observed_tonnes >= 0.0
-                        && survey_sd.is_finite()
-                        && survey_sd > 0.0
+                    let ot = observed_tonnes.value();
+                    let sd = survey_sd.value();
+                    let var = sd * sd;
+                    if !(ot.is_finite()
+                        && ot >= 0.0
+                        && sd.is_finite()
+                        && sd > 0.0
                         && var.is_finite()
                         && var > 0.0
                         && (1.0 / var).is_finite())
@@ -405,11 +421,13 @@ fn validate_request(req: &StockpileStateSpaceRequest) -> Result<[f64; 4], ReconE
                     observed_metal,
                     metal_sd,
                 } => {
-                    let var = metal_sd * metal_sd;
-                    if !(observed_metal.is_finite()
-                        && observed_metal >= 0.0
-                        && metal_sd.is_finite()
-                        && metal_sd > 0.0
+                    let om = observed_metal.value();
+                    let sd = metal_sd.value();
+                    let var = sd * sd;
+                    if !(om.is_finite()
+                        && om >= 0.0
+                        && sd.is_finite()
+                        && sd > 0.0
                         && var.is_finite()
                         && var > 0.0
                         && (1.0 / var).is_finite())
@@ -427,18 +445,20 @@ fn validate_request(req: &StockpileStateSpaceRequest) -> Result<[f64; 4], ReconE
                     metal_sd,
                     corr,
                 } => {
-                    if !(observed_tonnes.is_finite()
-                        && observed_tonnes >= 0.0
-                        && observed_metal.is_finite()
-                        && observed_metal >= 0.0)
-                    {
+                    let ot = observed_tonnes.value();
+                    let om = observed_metal.value();
+                    if !(ot.is_finite() && ot >= 0.0 && om.is_finite() && om >= 0.0) {
                         return Err(ReconError::invalid(
                             "stockpile.observations",
                             format!("invalid JointStocktake values at t={t}"),
                         ));
                     }
-                    let _ =
-                        build_cov_2x2(tonnes_sd, metal_sd, corr, &format!("JointStocktake t={t}"))?;
+                    let _ = build_cov_2x2(
+                        tonnes_sd.value(),
+                        metal_sd.value(),
+                        corr.value(),
+                        &format!("JointStocktake t={t}"),
+                    )?;
                 }
             }
         }
@@ -532,10 +552,11 @@ pub fn run_stockpile_kalman_smoother(
     let t_steps = req.steps.len();
     let n_times = t_steps + 1;
 
+    let div = req.grade_to_metal_divisor.value();
     let mut controls = Vec::with_capacity(t_steps);
     let mut q_mats = Vec::with_capacity(t_steps);
     for step in &req.steps {
-        let (u, q) = step_control_and_cov(step, req.grade_to_metal_divisor)?;
+        let (u, q) = step_control_and_cov(step, div)?;
         controls.push(u);
         q_mats.push(q);
     }
@@ -546,7 +567,10 @@ pub fn run_stockpile_kalman_smoother(
     let mut filt_p = vec![[0.0_f64; 4]; n_times];
     let mut log_likelihood = 0.0_f64;
 
-    pred_mu[0] = [req.prior.opening_tonnes, req.prior.opening_metal];
+    pred_mu[0] = [
+        req.prior.opening_tonnes.value(),
+        req.prior.opening_metal.value(),
+    ];
     pred_p[0] = p0;
 
     for t in 0..n_times {
@@ -565,12 +589,16 @@ pub fn run_stockpile_kalman_smoother(
                     observed_tonnes,
                     survey_sd,
                 } => {
-                    kalman_update_scalar(mu, p, [1.0, 0.0], observed_tonnes, survey_sd * survey_sd)?
+                    let sd = survey_sd.value();
+                    kalman_update_scalar(mu, p, [1.0, 0.0], observed_tonnes.value(), sd * sd)?
                 }
                 StockpileObservation::MetalStocktake {
                     observed_metal,
                     metal_sd,
-                } => kalman_update_scalar(mu, p, [0.0, 1.0], observed_metal, metal_sd * metal_sd)?,
+                } => {
+                    let sd = metal_sd.value();
+                    kalman_update_scalar(mu, p, [0.0, 1.0], observed_metal.value(), sd * sd)?
+                }
                 StockpileObservation::JointStocktake {
                     observed_tonnes,
                     observed_metal,
@@ -578,8 +606,18 @@ pub fn run_stockpile_kalman_smoother(
                     metal_sd,
                     corr,
                 } => {
-                    let r_mat = build_cov_2x2(tonnes_sd, metal_sd, corr, "JointStocktake R")?;
-                    kalman_update_joint(mu, p, [observed_tonnes, observed_metal], r_mat)?
+                    let r_mat = build_cov_2x2(
+                        tonnes_sd.value(),
+                        metal_sd.value(),
+                        corr.value(),
+                        "JointStocktake R",
+                    )?;
+                    kalman_update_joint(
+                        mu,
+                        p,
+                        [observed_tonnes.value(), observed_metal.value()],
+                        r_mat,
+                    )?
                 }
             };
             mu = m_next;
@@ -614,7 +652,7 @@ pub fn run_stockpile_kalman_smoother(
         ));
     }
 
-    let z_crit = det::norm_ppf(0.5 + 0.5 * req.confidence_level);
+    let z_crit = det::norm_ppf(0.5 + 0.5 * req.confidence_level.value());
     let mut periods = Vec::with_capacity(n_times);
     for t in 0..n_times {
         let m_t = smooth_mu[t][0];
@@ -637,9 +675,9 @@ pub fn run_stockpile_kalman_smoother(
         let filt_sd_t = det::sqrt(filt_p[t][0].max(0.0));
 
         // Derived grade g = divisor * metal / tonnes + exact first-order delta-method variance.
-        let grade = req.grade_to_metal_divisor * metal_t / m_t;
-        let dg_dm = -req.grade_to_metal_divisor * metal_t / (m_t * m_t);
-        let dg_dmetal = req.grade_to_metal_divisor / m_t;
+        let grade = div * metal_t / m_t;
+        let dg_dm = -div * metal_t / (m_t * m_t);
+        let dg_dmetal = div / m_t;
         let var_g = (dg_dm * dg_dm * smooth_p[t][0]
             + 2.0 * dg_dm * dg_dmetal * smooth_p[t][1]
             + dg_dmetal * dg_dmetal * smooth_p[t][3])
@@ -659,18 +697,18 @@ pub fn run_stockpile_kalman_smoother(
 
         periods.push(StockpilePeriodEstimate {
             time_index: t,
-            tonnes_mean: m_t,
-            tonnes_sd: sd_t,
-            filtered_tonnes_sd: filt_sd_t,
-            metal_mean: metal_t,
-            metal_sd: sd_m,
-            covariance_2x2: smooth_p[t],
-            derived_grade_mean: grade,
-            derived_grade_sd: sd_g,
-            tonnes_ci_lower: m_t - z_crit * sd_t,
-            tonnes_ci_upper: m_t + z_crit * sd_t,
-            metal_ci_lower: metal_t - z_crit * sd_m,
-            metal_ci_upper: metal_t + z_crit * sd_m,
+            tonnes_mean: Qty::new(m_t),
+            tonnes_sd: Qty::new(sd_t),
+            filtered_tonnes_sd: Qty::new(filt_sd_t),
+            metal_mean: Qty::new(metal_t),
+            metal_sd: Qty::new(sd_m),
+            covariance_2x2: smooth_p[t].map(Qty::new),
+            derived_grade_mean: Qty::new(grade),
+            derived_grade_sd: Qty::new(sd_g),
+            tonnes_ci_lower: Qty::new(m_t - z_crit * sd_t),
+            tonnes_ci_upper: Qty::new(m_t + z_crit * sd_t),
+            metal_ci_lower: Qty::new(metal_t - z_crit * sd_m),
+            metal_ci_upper: Qty::new(metal_t + z_crit * sd_m),
         });
     }
 
@@ -690,10 +728,10 @@ pub fn run_stockpile_kalman_smoother(
         }
         deltas.push(StockpilePeriodDelta {
             period_label: req.steps[t].period_label.clone(),
-            delta_tonnes_mean: smooth_mu[t + 1][0] - smooth_mu[t][0],
-            delta_tonnes_sd: det::sqrt(cov_delta[0].max(0.0)),
-            delta_metal_mean: smooth_mu[t + 1][1] - smooth_mu[t][1],
-            delta_metal_sd: det::sqrt(cov_delta[3].max(0.0)),
+            delta_tonnes_mean: Qty::new(smooth_mu[t + 1][0] - smooth_mu[t][0]),
+            delta_tonnes_sd: Qty::new(det::sqrt(cov_delta[0].max(0.0))),
+            delta_metal_mean: Qty::new(smooth_mu[t + 1][1] - smooth_mu[t][1]),
+            delta_metal_sd: Qty::new(det::sqrt(cov_delta[3].max(0.0))),
         });
     }
     if !log_likelihood.is_finite() {
@@ -713,10 +751,10 @@ pub fn run_stockpile_kalman_smoother(
         }
     };
     for p in &periods {
-        enc.put_u64(canon(p.tonnes_mean));
-        enc.put_u64(canon(p.metal_mean));
+        enc.put_u64(canon(p.tonnes_mean.value()));
+        enc.put_u64(canon(p.metal_mean.value()));
         for c in p.covariance_2x2 {
-            enc.put_u64(canon(c));
+            enc.put_u64(canon(c.value()));
         }
     }
     let digest_hex = blake3_hash(&enc.finish()).to_hex();
@@ -725,7 +763,7 @@ pub fn run_stockpile_kalman_smoother(
         stockpile_id: req.stockpile_id.clone(),
         periods,
         deltas,
-        log_likelihood,
+        log_likelihood: Qty::new(log_likelihood),
         digest_hex,
     })
 }
@@ -745,7 +783,10 @@ pub fn solve_batch_gaussian_stockpile(
 
     // Prior block at t = 0: Lambda_0 = P_0^{-1}, rhs_0 = Lambda_0 * mu_0.
     let p0_inv = inv_2x2(p0, "batch prior P_0")?;
-    let mu0 = [req.prior.opening_tonnes, req.prior.opening_metal];
+    let mu0 = [
+        req.prior.opening_tonnes.value(),
+        req.prior.opening_metal.value(),
+    ];
     let eta0 = mv_2x2(p0_inv, mu0);
     for a in 0..2 {
         rhs[a] += eta0[a];
@@ -755,8 +796,9 @@ pub fn solve_batch_gaussian_stockpile(
     }
 
     // Transition blocks (s_{t+1} - s_t - u_t)^T Q_t^{-1} (s_{t+1} - s_t - u_t).
+    let div = req.grade_to_metal_divisor.value();
     for (t, step) in req.steps.iter().enumerate() {
-        let (u, q) = step_control_and_cov(step, req.grade_to_metal_divisor)?;
+        let (u, q) = step_control_and_cov(step, div)?;
         let q_inv = inv_2x2(q, "batch transition Q_t")?;
         let qinv_u = mv_2x2(q_inv, u);
         let i0 = 2 * t;
@@ -783,17 +825,19 @@ pub fn solve_batch_gaussian_stockpile(
                     observed_tonnes,
                     survey_sd,
                 } => {
-                    let inv_v = 1.0 / (survey_sd * survey_sd);
+                    let sd = survey_sd.value();
+                    let inv_v = 1.0 / (sd * sd);
                     prec[base * dim + base] += inv_v;
-                    rhs[base] += inv_v * observed_tonnes;
+                    rhs[base] += inv_v * observed_tonnes.value();
                 }
                 StockpileObservation::MetalStocktake {
                     observed_metal,
                     metal_sd,
                 } => {
-                    let inv_v = 1.0 / (metal_sd * metal_sd);
+                    let sd = metal_sd.value();
+                    let inv_v = 1.0 / (sd * sd);
                     prec[(base + 1) * dim + (base + 1)] += inv_v;
-                    rhs[base + 1] += inv_v * observed_metal;
+                    rhs[base + 1] += inv_v * observed_metal.value();
                 }
                 StockpileObservation::JointStocktake {
                     observed_tonnes,
@@ -802,9 +846,14 @@ pub fn solve_batch_gaussian_stockpile(
                     metal_sd,
                     corr,
                 } => {
-                    let r_mat = build_cov_2x2(tonnes_sd, metal_sd, corr, "batch JointStocktake R")?;
+                    let r_mat = build_cov_2x2(
+                        tonnes_sd.value(),
+                        metal_sd.value(),
+                        corr.value(),
+                        "batch JointStocktake R",
+                    )?;
                     let r_inv = inv_2x2(r_mat, "batch JointStocktake R_inv")?;
-                    let rinv_y = mv_2x2(r_inv, [observed_tonnes, observed_metal]);
+                    let rinv_y = mv_2x2(r_inv, [observed_tonnes.value(), observed_metal.value()]);
                     for a in 0..2 {
                         rhs[base + a] += rinv_y[a];
                         for b in 0..2 {
@@ -835,8 +884,8 @@ pub fn solve_batch_gaussian_stockpile(
     }
 
     Ok(BatchGaussianStockpileSolution {
-        joint_mean,
-        joint_covariance,
+        joint_mean: joint_mean.into_iter().map(Qty::new).collect(),
+        joint_covariance: joint_covariance.into_iter().map(Qty::new).collect(),
     })
 }
 
@@ -845,20 +894,20 @@ pub fn solve_batch_gaussian_stockpile(
 pub struct StockpileParcel {
     pub parcel_id: String,
     pub dump_period: usize,
-    pub dry_tonnes: f64,
-    pub grade: f64,
-    pub stot_pct: f64,
-    pub sulfide_s_pct: f64,
-    pub corg_pct: f64,
+    pub dry_tonnes: Qty<Mass, Dry>,
+    pub grade: Qty<GramsPerTonne>,
+    pub stot_pct: Qty<Percent>,
+    pub sulfide_s_pct: Qty<Percent>,
+    pub corg_pct: Qty<Percent>,
 }
 
 /// One observed reclaim event used to score competing stockpile mixing models (§20.8).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReclaimObservation {
     pub period: usize,
-    pub reclaim_tonnes: f64,
-    pub observed_grade: f64,
-    pub obs_grade_sd: f64,
+    pub reclaim_tonnes: Qty<Mass, Dry>,
+    pub observed_grade: Qty<GramsPerTonne>,
+    pub obs_grade_sd: Qty<GramsPerTonne>,
 }
 
 /// Request to score all three declared [`StockpileMixingModel`] candidates on predictive accuracy.
@@ -874,13 +923,13 @@ pub struct MixingComparisonRequest {
 pub struct MixingModelScore {
     pub model: StockpileMixingModel,
     /// Predicted reclaim grades per reclaim event in chronological order.
-    pub predicted_grades: Vec<f64>,
+    pub predicted_grades: Vec<Qty<GramsPerTonne>>,
     /// Total Gaussian one-step-ahead predictive log-likelihood (higher is better).
-    pub predictive_log_likelihood: f64,
+    pub predictive_log_likelihood: Qty<LogLikelihood>,
     /// Mean Gaussian CRPS across reclaim events (lower is better).
-    pub mean_crps: f64,
+    pub mean_crps: Qty<Statistic>,
     /// Root mean squared grade prediction error.
-    pub rmse_grade: f64,
+    pub rmse_grade: Qty<GramsPerTonne>,
 }
 
 /// Ranked predictive comparison across `WellMixed`, `Fifo`, and `Layered` mixing models (§20.8).
@@ -889,7 +938,7 @@ pub struct MixingModelComparison {
     /// Candidate models ranked descending by `predictive_log_likelihood`.
     pub ranked_models: Vec<MixingModelScore>,
     /// Log-likelihood margin between top-ranked and second-ranked mixing model.
-    pub top_log_likelihood_margin: f64,
+    pub top_log_likelihood_margin: Qty<LogLikelihood>,
 }
 
 fn gaussian_crps(y: f64, mu: f64, sigma: f64) -> f64 {
@@ -913,11 +962,9 @@ pub fn compare_mixing_models(
         ));
     }
     for p in req.opening_parcels.iter().chain(&req.dumped_parcels) {
-        if !(p.dry_tonnes.is_finite()
-            && p.dry_tonnes > 0.0
-            && p.grade.is_finite()
-            && p.grade >= 0.0)
-        {
+        let dt = p.dry_tonnes.value();
+        let gr = p.grade.value();
+        if !(dt.is_finite() && dt > 0.0 && gr.is_finite() && gr >= 0.0) {
             return Err(ReconError::invalid(
                 "stockpile.mixing.parcels",
                 format!("parcel '{}' has invalid dry_tonnes or grade", p.parcel_id),
@@ -925,13 +972,16 @@ pub fn compare_mixing_models(
         }
     }
     for r in &req.reclaims {
-        let s2 = r.obs_grade_sd * r.obs_grade_sd;
-        if !(r.reclaim_tonnes.is_finite()
-            && r.reclaim_tonnes > 0.0
-            && r.observed_grade.is_finite()
-            && r.observed_grade >= 0.0
-            && r.obs_grade_sd.is_finite()
-            && r.obs_grade_sd > 0.0
+        let rt = r.reclaim_tonnes.value();
+        let og = r.observed_grade.value();
+        let sd = r.obs_grade_sd.value();
+        let s2 = sd * sd;
+        if !(rt.is_finite()
+            && rt > 0.0
+            && og.is_finite()
+            && og >= 0.0
+            && sd.is_finite()
+            && sd > 0.0
             && s2.is_finite()
             && s2 > 0.0
             && (1.0 / s2).is_finite())
@@ -959,7 +1009,7 @@ pub fn compare_mixing_models(
         let mut queue: VecDeque<(f64, f64)> = req
             .opening_parcels
             .iter()
-            .map(|p| (p.dry_tonnes, p.grade))
+            .map(|p| (p.dry_tonnes.value(), p.grade.value()))
             .collect();
         let mut dump_idx = 0usize;
         let mut predicted_grades = Vec::with_capacity(reclaims_sorted.len());
@@ -968,22 +1018,22 @@ pub fn compare_mixing_models(
         let mut sq_err_sum = 0.0_f64;
 
         for rec in &reclaims_sorted {
+            let rec_t = rec.reclaim_tonnes.value();
+            let rec_g = rec.observed_grade.value();
+            let rec_sd = rec.obs_grade_sd.value();
             while dump_idx < dumps_sorted.len() && dumps_sorted[dump_idx].dump_period <= rec.period
             {
                 let p = &dumps_sorted[dump_idx];
-                queue.push_back((p.dry_tonnes, p.grade));
+                queue.push_back((p.dry_tonnes.value(), p.grade.value()));
                 dump_idx += 1;
             }
             let total_t: f64 = queue.iter().map(|(t, _)| *t).sum();
-            if !(total_t.is_finite()
-                && total_t > 0.0
-                && total_t + 1.0e-9 * rec.reclaim_tonnes >= rec.reclaim_tonnes)
-            {
+            if !(total_t.is_finite() && total_t > 0.0 && total_t + 1.0e-9 * rec_t >= rec_t) {
                 return Err(ReconError::invalid(
                     "stockpile.mixing.reclaims",
                     format!(
-                        "reclaim {:.6} t at period {} exceeds available stockpile {:.6} t",
-                        rec.reclaim_tonnes, rec.period, total_t
+                        "reclaim {rec_t:.6} t at period {} exceeds available stockpile {total_t:.6} t",
+                        rec.period
                     ),
                 ));
             }
@@ -991,7 +1041,7 @@ pub fn compare_mixing_models(
                 StockpileMixingModel::WellMixed => {
                     let total_metal: f64 = queue.iter().map(|(t, g)| t * g).sum();
                     let g_mix = total_metal / total_t;
-                    let rem_t = (total_t - rec.reclaim_tonnes).max(0.0);
+                    let rem_t = (total_t - rec_t).max(0.0);
                     queue.clear();
                     if rem_t > 0.0 {
                         queue.push_back((rem_t, g_mix));
@@ -999,10 +1049,10 @@ pub fn compare_mixing_models(
                     g_mix
                 }
                 StockpileMixingModel::Fifo => {
-                    let mut need = rec.reclaim_tonnes;
+                    let mut need = rec_t;
                     let mut taken_metal = 0.0_f64;
                     let mut taken_t = 0.0_f64;
-                    while need > 1.0e-12 * rec.reclaim_tonnes {
+                    while need > 1.0e-12 * rec_t {
                         let Some((mut t_front, g_front)) = queue.pop_front() else {
                             break;
                         };
@@ -1011,17 +1061,17 @@ pub fn compare_mixing_models(
                         taken_t += take;
                         t_front -= take;
                         need -= take;
-                        if t_front > 1.0e-12 * rec.reclaim_tonnes {
+                        if t_front > 1.0e-12 * rec_t {
                             queue.push_front((t_front, g_front));
                         }
                     }
                     taken_metal / taken_t
                 }
                 StockpileMixingModel::Layered => {
-                    let mut need = rec.reclaim_tonnes;
+                    let mut need = rec_t;
                     let mut taken_metal = 0.0_f64;
                     let mut taken_t = 0.0_f64;
-                    while need > 1.0e-12 * rec.reclaim_tonnes {
+                    while need > 1.0e-12 * rec_t {
                         let Some((mut t_top, g_top)) = queue.pop_back() else {
                             break;
                         };
@@ -1030,7 +1080,7 @@ pub fn compare_mixing_models(
                         taken_t += take;
                         t_top -= take;
                         need -= take;
-                        if t_top > 1.0e-12 * rec.reclaim_tonnes {
+                        if t_top > 1.0e-12 * rec_t {
                             queue.push_back((t_top, g_top));
                         }
                     }
@@ -1038,10 +1088,10 @@ pub fn compare_mixing_models(
                 }
             };
 
-            let err = rec.observed_grade - pred_grade;
-            let s2 = rec.obs_grade_sd * rec.obs_grade_sd;
+            let err = rec_g - pred_grade;
+            let s2 = rec_sd * rec_sd;
             ll_sum += -0.5 * (det::ln(2.0 * std::f64::consts::PI * s2) + (err * err) / s2);
-            crps_sum += gaussian_crps(rec.observed_grade, pred_grade, rec.obs_grade_sd);
+            crps_sum += gaussian_crps(rec_g, pred_grade, rec_sd);
             sq_err_sum += err * err;
             if !(pred_grade.is_finite()
                 && ll_sum.is_finite()
@@ -1055,33 +1105,34 @@ pub fn compare_mixing_models(
                     ),
                 });
             }
-            predicted_grades.push(pred_grade);
+            predicted_grades.push(Qty::new(pred_grade));
         }
 
         let n = reclaims_sorted.len() as f64;
         scores.push(MixingModelScore {
             model,
             predicted_grades,
-            predictive_log_likelihood: ll_sum,
-            mean_crps: crps_sum / n,
-            rmse_grade: det::sqrt(sq_err_sum / n),
+            predictive_log_likelihood: Qty::new(ll_sum),
+            mean_crps: Qty::new(crps_sum / n),
+            rmse_grade: Qty::new(det::sqrt(sq_err_sum / n)),
         });
     }
 
     scores.sort_by(|a, b| {
         b.predictive_log_likelihood
-            .total_cmp(&a.predictive_log_likelihood)
+            .value()
+            .total_cmp(&a.predictive_log_likelihood.value())
             .then_with(|| a.model.cmp(&b.model))
     });
     let top_log_likelihood_margin = if scores.len() >= 2 {
-        scores[0].predictive_log_likelihood - scores[1].predictive_log_likelihood
+        scores[0].predictive_log_likelihood.value() - scores[1].predictive_log_likelihood.value()
     } else {
         0.0
     };
 
     Ok(MixingModelComparison {
         ranked_models: scores,
-        top_log_likelihood_margin,
+        top_log_likelihood_margin: Qty::new(top_log_likelihood_margin),
     })
 }
 
@@ -1091,13 +1142,13 @@ pub fn compare_mixing_models(
 pub struct SulfurDegradationCard {
     pub card_id: String,
     pub ore_type: String,
-    pub l1_max_stot_pct: f64,
-    pub l2_max_stot_pct: f64,
-    pub recovery_l1: f64,
-    pub recovery_l2: f64,
-    pub recovery_l3: f64,
+    pub l1_max_stot_pct: Qty<Percent>,
+    pub l2_max_stot_pct: Qty<Percent>,
+    pub recovery_l1: Qty<FactorRatio>,
+    pub recovery_l2: Qty<FactorRatio>,
+    pub recovery_l3: Qty<FactorRatio>,
     /// Additional recovery penalty per unit oxidation index `theta_ox` (`>= 0`).
-    pub oxidation_penalty_per_unit: f64,
+    pub oxidation_penalty_per_unit: Qty<FactorRatio>,
 }
 
 impl SulfurDegradationCard {
@@ -1107,12 +1158,12 @@ impl SulfurDegradationCard {
         Self {
             card_id: "pv.pox.bsd.e255@v1".to_string(),
             ore_type: "BSD".to_string(),
-            l1_max_stot_pct: 7.0,
-            l2_max_stot_pct: 8.5,
-            recovery_l1: 0.87,
-            recovery_l2: 0.87,
-            recovery_l3: 0.74,
-            oxidation_penalty_per_unit: 0.0,
+            l1_max_stot_pct: Qty::new(7.0),
+            l2_max_stot_pct: Qty::new(8.5),
+            recovery_l1: Qty::new(0.87),
+            recovery_l2: Qty::new(0.87),
+            recovery_l3: Qty::new(0.74),
+            oxidation_penalty_per_unit: Qty::new(0.0),
         }
     }
 
@@ -1122,12 +1173,12 @@ impl SulfurDegradationCard {
         Self {
             card_id: "pv.pox.vcl_sp.e255@v1".to_string(),
             ore_type: "VCL/SP".to_string(),
-            l1_max_stot_pct: 7.0,
-            l2_max_stot_pct: 8.5,
-            recovery_l1: 0.88,
-            recovery_l2: 0.82,
-            recovery_l3: 0.82,
-            oxidation_penalty_per_unit: 0.0,
+            l1_max_stot_pct: Qty::new(7.0),
+            l2_max_stot_pct: Qty::new(8.5),
+            recovery_l1: Qty::new(0.88),
+            recovery_l2: Qty::new(0.82),
+            recovery_l3: Qty::new(0.82),
+            oxidation_penalty_per_unit: Qty::new(0.0),
         }
     }
 }
@@ -1136,12 +1187,12 @@ impl SulfurDegradationCard {
 #[derive(Clone, Debug, PartialEq)]
 pub struct MetallurgicalStateRequest {
     pub stockpile_id: String,
-    pub stot_pct_mean: f64,
-    pub stot_pct_sd: f64,
-    pub sulfide_s_pct_mean: f64,
-    pub corg_pct_mean: f64,
-    pub exposure_days: f64,
-    pub oxidation_rate_per_day: f64,
+    pub stot_pct_mean: Qty<Percent>,
+    pub stot_pct_sd: Qty<Percent>,
+    pub sulfide_s_pct_mean: Qty<Percent>,
+    pub corg_pct_mean: Qty<Percent>,
+    pub exposure_days: Qty<Days>,
+    pub oxidation_rate_per_day: Qty<RatePerDay>,
     pub card: SulfurDegradationCard,
 }
 
@@ -1151,15 +1202,15 @@ pub struct StockpileMetallurgicalState {
     pub stockpile_id: String,
     pub card_id: String,
     /// Integrated oxidation exposure `theta_ox = rate * exposure_days * (sulfide_s_pct / 100)`.
-    pub oxidation_exposure_theta: f64,
+    pub oxidation_exposure_theta: Qty<Neutral>,
     /// Posterior probability mass in L1 (`Stot < l1_max`), L2 (`[l1_max, l2_max]`), L3 (`> l2_max`).
-    pub prob_l1: f64,
-    pub prob_l2: f64,
-    pub prob_l3: f64,
+    pub prob_l1: Qty<Probability>,
+    pub prob_l2: Qty<Probability>,
+    pub prob_l3: Qty<Probability>,
     /// Expected recovery integrating over sulphur-class uncertainty and oxidation penalty.
-    pub expected_recovery: f64,
+    pub expected_recovery: Qty<FactorRatio>,
     /// Recovery standard deviation induced by sulphur-class boundary uncertainty.
-    pub recovery_sd: f64,
+    pub recovery_sd: Qty<FactorRatio>,
 }
 
 impl StockpileMetallurgicalState {
@@ -1181,41 +1232,53 @@ pub fn evaluate_stockpile_metallurgical_state(
             "stockpile_id and card_id must not be empty",
         ));
     }
-    if !(req.stot_pct_mean.is_finite()
-        && (0.0..=100.0).contains(&req.stot_pct_mean)
-        && req.stot_pct_sd.is_finite()
-        && req.stot_pct_sd > 0.0
-        && req.sulfide_s_pct_mean.is_finite()
-        && (0.0..=100.0).contains(&req.sulfide_s_pct_mean)
-        && req.corg_pct_mean.is_finite()
-        && (0.0..=100.0).contains(&req.corg_pct_mean)
-        && req.exposure_days.is_finite()
-        && req.exposure_days >= 0.0
-        && req.oxidation_rate_per_day.is_finite()
-        && req.oxidation_rate_per_day >= 0.0
-        && req.card.l1_max_stot_pct.is_finite()
-        && req.card.l2_max_stot_pct.is_finite()
-        && req.card.l1_max_stot_pct > 0.0
-        && req.card.l1_max_stot_pct < req.card.l2_max_stot_pct
-        && req.card.l2_max_stot_pct < 100.0
-        && req.card.recovery_l1.is_finite()
-        && (0.0..=1.0).contains(&req.card.recovery_l1)
-        && req.card.recovery_l2.is_finite()
-        && (0.0..=1.0).contains(&req.card.recovery_l2)
-        && req.card.recovery_l3.is_finite()
-        && (0.0..=1.0).contains(&req.card.recovery_l3)
-        && req.card.oxidation_penalty_per_unit.is_finite()
-        && req.card.oxidation_penalty_per_unit >= 0.0)
+    let stot_mean = req.stot_pct_mean.value();
+    let stot_sd = req.stot_pct_sd.value();
+    let sulf_mean = req.sulfide_s_pct_mean.value();
+    let corg_mean = req.corg_pct_mean.value();
+    let exp_days = req.exposure_days.value();
+    let ox_rate = req.oxidation_rate_per_day.value();
+    let l1_max = req.card.l1_max_stot_pct.value();
+    let l2_max = req.card.l2_max_stot_pct.value();
+    let rec_l1 = req.card.recovery_l1.value();
+    let rec_l2 = req.card.recovery_l2.value();
+    let rec_l3 = req.card.recovery_l3.value();
+    let ox_pen = req.card.oxidation_penalty_per_unit.value();
+    if !(stot_mean.is_finite()
+        && (0.0..=100.0).contains(&stot_mean)
+        && stot_sd.is_finite()
+        && stot_sd > 0.0
+        && sulf_mean.is_finite()
+        && (0.0..=100.0).contains(&sulf_mean)
+        && corg_mean.is_finite()
+        && (0.0..=100.0).contains(&corg_mean)
+        && exp_days.is_finite()
+        && exp_days >= 0.0
+        && ox_rate.is_finite()
+        && ox_rate >= 0.0
+        && l1_max.is_finite()
+        && l2_max.is_finite()
+        && l1_max > 0.0
+        && l1_max < l2_max
+        && l2_max < 100.0
+        && rec_l1.is_finite()
+        && (0.0..=1.0).contains(&rec_l1)
+        && rec_l2.is_finite()
+        && (0.0..=1.0).contains(&rec_l2)
+        && rec_l3.is_finite()
+        && (0.0..=1.0).contains(&rec_l3)
+        && ox_pen.is_finite()
+        && ox_pen >= 0.0)
     {
         return Err(ReconError::invalid(
             "stockpile.metallurgical",
             "invalid sulphur, carbon, exposure, or degradation card parameters",
         ));
     }
-    let z1 = (req.card.l1_max_stot_pct - req.stot_pct_mean) / req.stot_pct_sd;
-    let z2 = (req.card.l2_max_stot_pct - req.stot_pct_mean) / req.stot_pct_sd;
-    let theta = req.oxidation_rate_per_day * req.exposure_days * (req.sulfide_s_pct_mean / 100.0);
-    let pen = req.card.oxidation_penalty_per_unit * theta;
+    let z1 = (l1_max - stot_mean) / stot_sd;
+    let z2 = (l2_max - stot_mean) / stot_sd;
+    let theta = ox_rate * exp_days * (sulf_mean / 100.0);
+    let pen = ox_pen * theta;
     if !(z1.is_finite() && z2.is_finite() && theta.is_finite() && pen.is_finite()) {
         return Err(ReconError::NumericalFailure {
             detail: "metallurgical sulphur-class z-scores or oxidation penalty overflowed"
@@ -1227,9 +1290,9 @@ pub fn evaluate_stockpile_metallurgical_state(
     let p_l2 = (p_le_l2 - p_l1).max(0.0);
     let p_l3 = (1.0 - p_le_l2).max(0.0);
 
-    let r1 = (req.card.recovery_l1 - pen).clamp(0.0, 1.0);
-    let r2 = (req.card.recovery_l2 - pen).clamp(0.0, 1.0);
-    let r3 = (req.card.recovery_l3 - pen).clamp(0.0, 1.0);
+    let r1 = (rec_l1 - pen).clamp(0.0, 1.0);
+    let r2 = (rec_l2 - pen).clamp(0.0, 1.0);
+    let r3 = (rec_l3 - pen).clamp(0.0, 1.0);
 
     let mean_r = p_l1 * r1 + p_l2 * r2 + p_l3 * r3;
     let var_r = (p_l1 * (r1 - mean_r).powi(2)
@@ -1240,12 +1303,12 @@ pub fn evaluate_stockpile_metallurgical_state(
     Ok(StockpileMetallurgicalState {
         stockpile_id: req.stockpile_id.clone(),
         card_id: req.card.card_id.clone(),
-        oxidation_exposure_theta: theta,
-        prob_l1: p_l1,
-        prob_l2: p_l2,
-        prob_l3: p_l3,
-        expected_recovery: mean_r,
-        recovery_sd: det::sqrt(var_r),
+        oxidation_exposure_theta: Qty::new(theta),
+        prob_l1: Qty::new(p_l1),
+        prob_l2: Qty::new(p_l2),
+        prob_l3: Qty::new(p_l3),
+        expected_recovery: Qty::new(mean_r),
+        recovery_sd: Qty::new(det::sqrt(var_r)),
     })
 }
 
@@ -1255,25 +1318,25 @@ pub fn evaluate_stockpile_metallurgical_state(
 pub struct StockpileAdditionInferenceRequest {
     pub site_id: String,
     pub period_id: String,
-    pub grade_to_metal_divisor: f64,
-    pub opening_tonnes: f64,
-    pub opening_tonnes_sd: f64,
-    pub opening_metal: f64,
-    pub opening_metal_sd: f64,
-    pub closing_tonnes: f64,
-    pub closing_tonnes_sd: f64,
-    pub closing_metal: f64,
-    pub closing_metal_sd: f64,
-    pub reclaim_to_crusher_tonnes: f64,
-    pub reclaim_to_crusher_tonnes_sd: f64,
-    pub reclaim_to_crusher_metal: f64,
-    pub reclaim_to_crusher_metal_sd: f64,
-    pub pit_to_crusher_tonnes: f64,
-    pub cone_opening_tonnes: f64,
-    pub cone_opening_grade: f64,
-    pub cone_closing_tonnes: f64,
-    pub cone_closing_grade: f64,
-    pub confidence_level: f64,
+    pub grade_to_metal_divisor: Qty<Neutral>,
+    pub opening_tonnes: Qty<Mass, Dry>,
+    pub opening_tonnes_sd: Qty<Mass, Dry>,
+    pub opening_metal: Qty<Mass, Dry, Contained>,
+    pub opening_metal_sd: Qty<Mass, Dry, Contained>,
+    pub closing_tonnes: Qty<Mass, Dry>,
+    pub closing_tonnes_sd: Qty<Mass, Dry>,
+    pub closing_metal: Qty<Mass, Dry, Contained>,
+    pub closing_metal_sd: Qty<Mass, Dry, Contained>,
+    pub reclaim_to_crusher_tonnes: Qty<Mass, Dry>,
+    pub reclaim_to_crusher_tonnes_sd: Qty<Mass, Dry>,
+    pub reclaim_to_crusher_metal: Qty<Mass, Dry, Contained>,
+    pub reclaim_to_crusher_metal_sd: Qty<Mass, Dry, Contained>,
+    pub pit_to_crusher_tonnes: Qty<Mass, Dry>,
+    pub cone_opening_tonnes: Qty<Mass, Dry>,
+    pub cone_opening_grade: Qty<GramsPerTonne>,
+    pub cone_closing_tonnes: Qty<Mass, Dry>,
+    pub cone_closing_grade: Qty<GramsPerTonne>,
+    pub confidence_level: Qty<Probability>,
 }
 
 /// Exact conservation-inferred unreported stockpile additions and plant surge-cone swing (`E258`, `E666`).
@@ -1281,17 +1344,17 @@ pub struct StockpileAdditionInferenceRequest {
 pub struct StockpileAdditionInference {
     pub site_id: String,
     pub period_id: String,
-    pub inferred_addition_tonnes: f64,
-    pub inferred_addition_tonnes_sd: f64,
-    pub inferred_addition_metal: f64,
-    pub inferred_addition_metal_sd: f64,
-    pub inferred_addition_grade: f64,
-    pub inferred_addition_grade_sd: f64,
-    pub reclaim_share_of_crusher_feed_pct: f64,
-    pub cone_delta_tonnes: f64,
-    pub cone_delta_metal: f64,
-    pub addition_tonnes_ci: (f64, f64),
-    pub addition_metal_ci: (f64, f64),
+    pub inferred_addition_tonnes: Qty<Mass, Dry>,
+    pub inferred_addition_tonnes_sd: Qty<Mass, Dry>,
+    pub inferred_addition_metal: Qty<Mass, Dry, Contained>,
+    pub inferred_addition_metal_sd: Qty<Mass, Dry, Contained>,
+    pub inferred_addition_grade: Qty<GramsPerTonne>,
+    pub inferred_addition_grade_sd: Qty<GramsPerTonne>,
+    pub reclaim_share_of_crusher_feed_pct: Qty<Percent>,
+    pub cone_delta_tonnes: Qty<Mass, Dry>,
+    pub cone_delta_metal: Qty<Mass, Dry, Contained>,
+    pub addition_tonnes_ci: (Qty<Mass, Dry>, Qty<Mass, Dry>),
+    pub addition_metal_ci: (Qty<Mass, Dry, Contained>, Qty<Mass, Dry, Contained>),
 }
 
 /// Infers unreported stockpile additions (`M_add = M_close - M_open + M_reclaim`,
@@ -1306,35 +1369,49 @@ pub fn infer_stockpile_additions_and_cone(
             "site_id and period_id must not be empty",
         ));
     }
-    if !(req.grade_to_metal_divisor.is_finite()
-        && req.grade_to_metal_divisor > 0.0
-        && req.confidence_level.is_finite()
-        && req.confidence_level > 0.0
-        && req.confidence_level < 1.0)
-    {
+    let div = req.grade_to_metal_divisor.value();
+    let conf = req.confidence_level.value();
+    if !(div.is_finite() && div > 0.0 && conf.is_finite() && conf > 0.0 && conf < 1.0) {
         return Err(ReconError::invalid(
             "stockpile.addition_inference",
             "invalid grade_to_metal_divisor or confidence_level",
         ));
     }
+    let open_t = req.opening_tonnes.value();
+    let open_t_sd = req.opening_tonnes_sd.value();
+    let open_m = req.opening_metal.value();
+    let open_m_sd = req.opening_metal_sd.value();
+    let close_t = req.closing_tonnes.value();
+    let close_t_sd = req.closing_tonnes_sd.value();
+    let close_m = req.closing_metal.value();
+    let close_m_sd = req.closing_metal_sd.value();
+    let rec_t = req.reclaim_to_crusher_tonnes.value();
+    let rec_t_sd = req.reclaim_to_crusher_tonnes_sd.value();
+    let rec_m = req.reclaim_to_crusher_metal.value();
+    let rec_m_sd = req.reclaim_to_crusher_metal_sd.value();
+    let pit_t = req.pit_to_crusher_tonnes.value();
+    let cone_open_t = req.cone_opening_tonnes.value();
+    let cone_open_g = req.cone_opening_grade.value();
+    let cone_close_t = req.cone_closing_tonnes.value();
+    let cone_close_g = req.cone_closing_grade.value();
     let all_nonneg = [
-        req.opening_tonnes,
-        req.opening_tonnes_sd,
-        req.opening_metal,
-        req.opening_metal_sd,
-        req.closing_tonnes,
-        req.closing_tonnes_sd,
-        req.closing_metal,
-        req.closing_metal_sd,
-        req.reclaim_to_crusher_tonnes,
-        req.reclaim_to_crusher_tonnes_sd,
-        req.reclaim_to_crusher_metal,
-        req.reclaim_to_crusher_metal_sd,
-        req.pit_to_crusher_tonnes,
-        req.cone_opening_tonnes,
-        req.cone_opening_grade,
-        req.cone_closing_tonnes,
-        req.cone_closing_grade,
+        open_t,
+        open_t_sd,
+        open_m,
+        open_m_sd,
+        close_t,
+        close_t_sd,
+        close_m,
+        close_m_sd,
+        rec_t,
+        rec_t_sd,
+        rec_m,
+        rec_m_sd,
+        pit_t,
+        cone_open_t,
+        cone_open_g,
+        cone_close_t,
+        cone_close_g,
     ];
     if all_nonneg.iter().any(|v| !v.is_finite() || *v < 0.0) {
         return Err(ReconError::invalid(
@@ -1342,7 +1419,7 @@ pub fn infer_stockpile_additions_and_cone(
             "all stock, flow, and SD inputs must be finite and >= 0",
         ));
     }
-    let crusher_total = req.reclaim_to_crusher_tonnes + req.pit_to_crusher_tonnes;
+    let crusher_total = rec_t + pit_t;
     if crusher_total <= 0.0 {
         return Err(ReconError::invalid(
             "stockpile.addition_inference",
@@ -1350,33 +1427,28 @@ pub fn infer_stockpile_additions_and_cone(
         ));
     }
 
-    let add_t = req.closing_tonnes - req.opening_tonnes + req.reclaim_to_crusher_tonnes;
-    let add_m = req.closing_metal - req.opening_metal + req.reclaim_to_crusher_metal;
+    let add_t = close_t - open_t + rec_t;
+    let add_m = close_m - open_m + rec_m;
     if !(add_t.is_finite() && add_m.is_finite()) || add_t <= 0.0 || add_m < 0.0 {
         return Err(ReconError::invalid(
             "stockpile.addition_inference",
             format!("implied stockpile addition (tonnes={add_t}, metal={add_m}) is non-physical"),
         ));
     }
-    let var_t = req.closing_tonnes_sd.powi(2)
-        + req.opening_tonnes_sd.powi(2)
-        + req.reclaim_to_crusher_tonnes_sd.powi(2);
-    let var_m = req.closing_metal_sd.powi(2)
-        + req.opening_metal_sd.powi(2)
-        + req.reclaim_to_crusher_metal_sd.powi(2);
+    let var_t = close_t_sd.powi(2) + open_t_sd.powi(2) + rec_t_sd.powi(2);
+    let var_m = close_m_sd.powi(2) + open_m_sd.powi(2) + rec_m_sd.powi(2);
     let sd_t = det::sqrt(var_t);
     let sd_m = det::sqrt(var_m);
 
-    let add_g = req.grade_to_metal_divisor * add_m / add_t;
-    let dg_dt = -req.grade_to_metal_divisor * add_m / (add_t * add_t);
-    let dg_dm = req.grade_to_metal_divisor / add_t;
+    let add_g = div * add_m / add_t;
+    let dg_dt = -div * add_m / (add_t * add_t);
+    let dg_dm = div / add_t;
     let sd_g = det::sqrt((dg_dt * dg_dt * var_t + dg_dm * dg_dm * var_m).max(0.0));
 
-    let cone_open_m = req.cone_opening_tonnes * req.cone_opening_grade / req.grade_to_metal_divisor;
-    let cone_close_m =
-        req.cone_closing_tonnes * req.cone_closing_grade / req.grade_to_metal_divisor;
+    let cone_open_m = cone_open_t * cone_open_g / div;
+    let cone_close_m = cone_close_t * cone_close_g / div;
 
-    let z = det::norm_ppf(0.5 + 0.5 * req.confidence_level);
+    let z = det::norm_ppf(0.5 + 0.5 * conf);
     let ci_t = (add_t - z * sd_t, add_t + z * sd_t);
     let ci_m = (add_m - z * sd_m, add_m + z * sd_m);
     if !((add_t * add_t) > 0.0
@@ -1400,16 +1472,16 @@ pub fn infer_stockpile_additions_and_cone(
     Ok(StockpileAdditionInference {
         site_id: req.site_id.clone(),
         period_id: req.period_id.clone(),
-        inferred_addition_tonnes: add_t,
-        inferred_addition_tonnes_sd: sd_t,
-        inferred_addition_metal: add_m,
-        inferred_addition_metal_sd: sd_m,
-        inferred_addition_grade: add_g,
-        inferred_addition_grade_sd: sd_g,
-        reclaim_share_of_crusher_feed_pct: 100.0 * req.reclaim_to_crusher_tonnes / crusher_total,
-        cone_delta_tonnes: req.cone_closing_tonnes - req.cone_opening_tonnes,
-        cone_delta_metal: cone_close_m - cone_open_m,
-        addition_tonnes_ci: ci_t,
-        addition_metal_ci: ci_m,
+        inferred_addition_tonnes: Qty::new(add_t),
+        inferred_addition_tonnes_sd: Qty::new(sd_t),
+        inferred_addition_metal: Qty::new(add_m),
+        inferred_addition_metal_sd: Qty::new(sd_m),
+        inferred_addition_grade: Qty::new(add_g),
+        inferred_addition_grade_sd: Qty::new(sd_g),
+        reclaim_share_of_crusher_feed_pct: Qty::new(100.0 * rec_t / crusher_total),
+        cone_delta_tonnes: Qty::new(cone_close_t - cone_open_t),
+        cone_delta_metal: Qty::new(cone_close_m - cone_open_m),
+        addition_tonnes_ci: (Qty::new(ci_t.0), Qty::new(ci_t.1)),
+        addition_metal_ci: (Qty::new(ci_m.0), Qty::new(ci_m.1)),
     })
 }

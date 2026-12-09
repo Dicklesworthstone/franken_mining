@@ -2,15 +2,17 @@
 //! Determinism: DeterministicPerIsa
 
 use super::{ExtensiveChannel, LinearReconResult, VariableKey};
+use crate::{FactorRatio, Probability, ZScore};
 use fmine_core::det;
 use fmine_evidence::{Refusal, RefusalCode};
+use fmine_units::Qty;
 
 #[derive(Debug)]
 pub struct FactorBounds {
     /// Ratio of reconciled point estimates.
-    pub estimate: f64,
-    pub lower: f64,
-    pub upper: f64,
+    pub estimate: Qty<FactorRatio>,
+    pub lower: Qty<FactorRatio>,
+    pub upper: Qty<FactorRatio>,
 }
 
 fn channel(key: &VariableKey) -> &ExtensiveChannel {
@@ -55,9 +57,18 @@ impl TryFrom<f64> for GaussianConfidence {
     }
 }
 
+impl TryFrom<Qty<Probability>> for GaussianConfidence {
+    type Error = Refusal;
+
+    fn try_from(level: Qty<Probability>) -> Result<Self, Refusal> {
+        Self::try_from(level.value())
+    }
+}
+
 impl GaussianConfidence {
-    pub fn critical_value(self) -> f64 {
-        self.critical_value
+    #[must_use]
+    pub fn critical_value(self) -> Qty<ZScore> {
+        Qty::new(self.critical_value)
     }
 }
 
@@ -88,12 +99,12 @@ pub fn posterior_factor(
     let j = index(denominator)?;
     let count = fit.variables.len();
     bounded_ratio(
-        fit.estimates[i],
-        fit.estimates[j],
-        fit.posterior_covariance[i * count + i],
-        fit.posterior_covariance[j * count + j],
-        fit.posterior_covariance[i * count + j],
-        confidence.critical_value(),
+        fit.estimates[i].value(),
+        fit.estimates[j].value(),
+        fit.posterior_covariance[i * count + i].value(),
+        fit.posterior_covariance[j * count + j].value(),
+        fit.posterior_covariance[i * count + j].value(),
+        confidence.critical_value().value(),
     )
 }
 
@@ -151,9 +162,9 @@ fn bounded_ratio(
     }
     if scale == 0.0 {
         return Ok(FactorBounds {
-            estimate,
-            lower: 0.0,
-            upper: 0.0,
+            estimate: Qty::new(estimate),
+            lower: Qty::new(0.0),
+            upper: Qty::new(0.0),
         });
     }
     // Normalize before squaring. For A*r² - 2B*r + C = 0, calculate the smaller root
@@ -179,9 +190,9 @@ fn bounded_ratio(
         ));
     }
     Ok(FactorBounds {
-        estimate,
-        lower: r1.min(r2),
-        upper: r1.max(r2),
+        estimate: Qty::new(estimate),
+        lower: Qty::new(r1.min(r2)),
+        upper: Qty::new(r1.max(r2)),
     })
 }
 
@@ -192,9 +203,9 @@ mod tests {
     fn endpoints_invert_the_joint_gaussian_contrast_under_both_covariance_signs() {
         for covariance in [-0.12, 0.0, 0.12] {
             let r = bounded_ratio(5.0, 2.0, 0.64, 0.09, covariance, 1.96).unwrap();
-            assert_eq!(r.estimate, 2.5);
-            assert!(r.lower < 2.5 && 2.5 < r.upper);
-            for x in [r.lower, r.upper] {
+            assert_eq!(r.estimate.value(), 2.5);
+            assert!(r.lower.value() < 2.5 && 2.5 < r.upper.value());
+            for x in [r.lower.value(), r.upper.value()] {
                 let residual = (5.0 - 2.0 * x).powi(2)
                     - 1.96_f64.powi(2) * (0.64 - 2.0 * x * covariance + x * x * 0.09);
                 assert!(residual.abs() < 1e-12);
@@ -204,9 +215,11 @@ mod tests {
     #[test]
     fn deterministic_perfectly_correlated_and_weak_denominator_controls() {
         let fixed = bounded_ratio(2.0, 4.0, 0.25, 0.0, 0.0, 2.0).unwrap();
-        assert_eq!((fixed.lower, fixed.upper), (0.25, 0.75));
+        assert_eq!((fixed.lower.value(), fixed.upper.value()), (0.25, 0.75));
         let equal = bounded_ratio(7.0e80, 7.0e80, 1.0e160, 1.0e160, 1.0e160, 2.0).unwrap();
-        assert!((equal.lower - 1.0).abs() < 1e-14 && (equal.upper - 1.0).abs() < 1e-14);
+        assert!(
+            (equal.lower.value() - 1.0).abs() < 1e-14 && (equal.upper.value() - 1.0).abs() < 1e-14
+        );
         for d in [1.0, 2.0] {
             assert_eq!(
                 bounded_ratio(2.0, d, 1.0, 1.0, 0.0, 2.0).unwrap_err().code,

@@ -8,9 +8,11 @@ use fmine_core::anchor::LedgerAnchor;
 use fmine_core::cert::{Certificate, DeterminismClass, InputDigest};
 use fmine_core::codec::{Decoder, Encoder};
 use fmine_core::hash::{Digest32, blake3_hash, sha256};
+use fmine_units::{Neutral, Qty};
 
 use crate::error::ReconError;
 use crate::gross_error::CommitDisposition;
+use crate::{Correlation, ExtensiveUnit, FactorRatio, Probability, Statistic, Usd};
 
 /// Format tag for canonical `ReconciliationCertificate` binary frames (`FMNE` + `RCRT`).
 pub const TAG_RECON_CERT: [u8; 4] = *b"RCRT";
@@ -55,9 +57,9 @@ pub struct ParityExplanation {
     /// Metric or line item compared (e.g. `"F2_gold_oz"`).
     pub metric_id: String,
     /// Site pack published value.
-    pub site_value: f64,
+    pub site_value: Qty<Neutral>,
     /// FrankenMining recomputed value.
-    pub recomputed_value: f64,
+    pub recomputed_value: Qty<Neutral>,
     /// Explained vs refused status.
     pub status: ParityDifferenceStatus,
     /// Concise provenance explanation or discrepancy reference.
@@ -70,9 +72,9 @@ pub struct NodeBalanceRecord {
     /// Constraint or node identifier.
     pub node_label: String,
     /// Pre-reconciliation residual `A y - b`.
-    pub raw_residual: f64,
+    pub raw_residual: Qty<ExtensiveUnit>,
     /// Post-reconciliation residual `A x_hat - b`.
-    pub reconciled_residual: f64,
+    pub reconciled_residual: Qty<ExtensiveUnit>,
 }
 
 /// Balance and gross-error summary embedded in the certificate (§20.9 Balance row).
@@ -81,13 +83,13 @@ pub struct BalanceCertificateSummary {
     /// Per-node pre/post residuals.
     pub node_residuals: Vec<NodeBalanceRecord>,
     /// Global chi-square statistic.
-    pub chi_square: f64,
+    pub chi_square: Qty<Statistic>,
     /// Degrees of freedom.
     pub degrees_of_freedom: u32,
     /// Upper-tail chi-square p-value.
-    pub global_p_value: f64,
+    pub global_p_value: Qty<Probability>,
     /// Maximum relative closure error (`PO-TOUCH-1`).
-    pub max_relative_closure_error: f64,
+    pub max_relative_closure_error: Qty<Neutral>,
     /// Gross-error commit disposition (`Admit` vs `RefuseForInvestigation`).
     pub disposition: CommitDisposition,
     /// Top ranked suspect labels (empty if admitted cleanly).
@@ -102,11 +104,11 @@ pub struct CertifiedFactorInterval {
     /// Non-empty definition version (`G-TOUCH-4` refuses empty version).
     pub definition_version: String,
     /// Factor point estimate (ratio of reconciled estimates for Gaussian worksheet factors).
-    pub mean: f64,
+    pub mean: Qty<FactorRatio>,
     /// Lower interval bound (`<= upper`).
-    pub ci_lower: f64,
+    pub ci_lower: Qty<FactorRatio>,
     /// Upper interval bound (`>= lower`).
-    pub ci_upper: f64,
+    pub ci_upper: Qty<FactorRatio>,
 }
 
 /// One certified bias posterior or latent inventory entry (§20.9 Posteriors row).
@@ -115,13 +117,13 @@ pub struct CertifiedQuantityInterval {
     /// Canonical quantity or bias ID.
     pub id: String,
     /// Posterior mean.
-    pub mean: f64,
+    pub mean: Qty<Neutral>,
     /// Posterior standard deviation (`>= 0`).
-    pub std_dev: f64,
+    pub std_dev: Qty<Neutral>,
     /// Lower central credible bound.
-    pub ci_lower: f64,
+    pub ci_lower: Qty<Neutral>,
     /// Upper central credible bound.
-    pub ci_upper: f64,
+    pub ci_upper: Qty<Neutral>,
 }
 
 /// Posterior quantities, F-factors, bias terms, and latent inventories (§20.9 Posteriors row).
@@ -145,13 +147,13 @@ pub struct RefusedPairVoiRecord {
     /// Second bias parameter.
     pub second: String,
     /// Posterior correlation (`|corr| > 0.80`).
-    pub correlation: f64,
+    pub correlation: Qty<Correlation>,
     /// Determined linear contrast formula.
     pub determined_contrast: String,
     /// Recommended separating measurement ID or description.
     pub separating_measurement: String,
     /// Expected net VOI in USD.
-    pub net_voi_usd: f64,
+    pub net_voi_usd: Qty<Usd>,
 }
 
 /// Identifiability summary embedded in the certificate (§20.9 Identifiability row).
@@ -173,11 +175,11 @@ pub struct RegisteredForecastScore {
     /// Hex digest of the pre-period frozen forecast.
     pub forecast_digest_hex: String,
     /// Realized reconciliation posterior mean.
-    pub realized_mean: f64,
+    pub realized_mean: Qty<Neutral>,
     /// Whether the forecast credible interval covered the realized posterior mean.
     pub interval_covered: bool,
     /// Continuous Ranked Probability Score (`>= 0`).
-    pub crps: f64,
+    pub crps: Qty<Statistic>,
 }
 
 /// Human attestation state (§20.9 Attestation row; FrankenMining never signs).
@@ -327,7 +329,7 @@ impl ReconciliationCertificate {
         for p in &self.parity_notes {
             check_str("certificate.parity_notes.metric_id", &p.metric_id)?;
             check_str("certificate.parity_notes.rationale", &p.rationale)?;
-            if !(p.site_value.is_finite() && p.recomputed_value.is_finite()) {
+            if !(p.site_value.value().is_finite() && p.recomputed_value.value().is_finite()) {
                 return Err(ReconError::invalid(
                     "certificate.parity_notes",
                     format!("parity note '{}' has non-finite values", p.metric_id),
@@ -341,7 +343,8 @@ impl ReconciliationCertificate {
         )?;
         for nr in &self.balance.node_residuals {
             check_str("certificate.balance.node_label", &nr.node_label)?;
-            if !(nr.raw_residual.is_finite() && nr.reconciled_residual.is_finite()) {
+            if !(nr.raw_residual.value().is_finite() && nr.reconciled_residual.value().is_finite())
+            {
                 return Err(ReconError::invalid(
                     "certificate.balance.node_residuals",
                     format!("node residual '{}' has non-finite values", nr.node_label),
@@ -355,12 +358,12 @@ impl ReconciliationCertificate {
         for s in &self.balance.flagged_suspects {
             check_str("certificate.balance.flagged_suspects", s)?;
         }
-        if !(self.balance.chi_square.is_finite()
-            && self.balance.chi_square >= 0.0
-            && self.balance.global_p_value.is_finite()
-            && (0.0..=1.0).contains(&self.balance.global_p_value)
-            && self.balance.max_relative_closure_error.is_finite()
-            && self.balance.max_relative_closure_error >= 0.0)
+        if !(self.balance.chi_square.value().is_finite()
+            && self.balance.chi_square.value() >= 0.0
+            && self.balance.global_p_value.value().is_finite()
+            && (0.0..=1.0).contains(&self.balance.global_p_value.value())
+            && self.balance.max_relative_closure_error.value().is_finite()
+            && self.balance.max_relative_closure_error.value() >= 0.0)
         {
             return Err(ReconError::invalid(
                 "certificate.balance",
@@ -387,10 +390,10 @@ impl ReconciliationCertificate {
                     ),
                 });
             }
-            if !(f.mean.is_finite()
-                && f.ci_lower.is_finite()
-                && f.ci_upper.is_finite()
-                && f.ci_lower <= f.ci_upper)
+            if !(f.mean.value().is_finite()
+                && f.ci_lower.value().is_finite()
+                && f.ci_upper.value().is_finite()
+                && f.ci_lower.value() <= f.ci_upper.value())
             {
                 return Err(ReconError::MissingDefinitionVersion {
                     detail: format!(
@@ -420,12 +423,12 @@ impl ReconciliationCertificate {
             .chain(&self.posteriors.latent_inventories)
         {
             check_str("certificate.posteriors.id", &q.id)?;
-            if !(q.mean.is_finite()
-                && q.std_dev.is_finite()
-                && q.std_dev >= 0.0
-                && q.ci_lower.is_finite()
-                && q.ci_upper.is_finite()
-                && q.ci_lower <= q.ci_upper)
+            if !(q.mean.value().is_finite()
+                && q.std_dev.value().is_finite()
+                && q.std_dev.value() >= 0.0
+                && q.ci_lower.value().is_finite()
+                && q.ci_upper.value().is_finite()
+                && q.ci_lower.value() <= q.ci_upper.value())
             {
                 return Err(ReconError::invalid(
                     "certificate.posteriors",
@@ -458,9 +461,9 @@ impl ReconciliationCertificate {
                 "certificate.identifiability.separating_measurement",
                 &rp.separating_measurement,
             )?;
-            if !(rp.correlation.is_finite()
-                && (-1.0..=1.0).contains(&rp.correlation)
-                && rp.net_voi_usd.is_finite())
+            if !(rp.correlation.value().is_finite()
+                && (-1.0..=1.0).contains(&rp.correlation.value())
+                && rp.net_voi_usd.value().is_finite())
             {
                 return Err(ReconError::invalid(
                     "certificate.identifiability.refused_pairs",
@@ -479,7 +482,10 @@ impl ReconciliationCertificate {
                 "certificate.forecast_scores.forecast_digest_hex",
                 &fs.forecast_digest_hex,
             )?;
-            if !(fs.realized_mean.is_finite() && fs.crps.is_finite() && fs.crps >= 0.0) {
+            if !(fs.realized_mean.value().is_finite()
+                && fs.crps.value().is_finite()
+                && fs.crps.value() >= 0.0)
+            {
                 return Err(ReconError::invalid(
                     "certificate.forecast_scores",
                     format!("forecast score '{}' has invalid fields", fs.forecast_id),
@@ -572,21 +578,21 @@ impl ReconciliationCertificate {
         enc.put_u32(self.parity_notes.len() as u32);
         for p in &self.parity_notes {
             enc.put_str(&p.metric_id);
-            enc.put_u64(p.site_value.to_bits());
-            enc.put_u64(p.recomputed_value.to_bits());
+            enc.put_u64(p.site_value.value().to_bits());
+            enc.put_u64(p.recomputed_value.value().to_bits());
             enc.put_u8(p.status as u8);
             enc.put_str(&p.rationale);
         }
         enc.put_u32(self.balance.node_residuals.len() as u32);
         for nr in &self.balance.node_residuals {
             enc.put_str(&nr.node_label);
-            enc.put_u64(nr.raw_residual.to_bits());
-            enc.put_u64(nr.reconciled_residual.to_bits());
+            enc.put_u64(nr.raw_residual.value().to_bits());
+            enc.put_u64(nr.reconciled_residual.value().to_bits());
         }
-        enc.put_u64(self.balance.chi_square.to_bits());
+        enc.put_u64(self.balance.chi_square.value().to_bits());
         enc.put_u32(self.balance.degrees_of_freedom);
-        enc.put_u64(self.balance.global_p_value.to_bits());
-        enc.put_u64(self.balance.max_relative_closure_error.to_bits());
+        enc.put_u64(self.balance.global_p_value.value().to_bits());
+        enc.put_u64(self.balance.max_relative_closure_error.value().to_bits());
         enc.put_u8(match self.balance.disposition {
             CommitDisposition::Admit => 1,
             CommitDisposition::RefuseForInvestigation => 2,
@@ -600,9 +606,9 @@ impl ReconciliationCertificate {
         for f in &self.posteriors.f_factors {
             enc.put_str(&f.registry_key);
             enc.put_str(&f.definition_version);
-            enc.put_u64(f.mean.to_bits());
-            enc.put_u64(f.ci_lower.to_bits());
-            enc.put_u64(f.ci_upper.to_bits());
+            enc.put_u64(f.mean.value().to_bits());
+            enc.put_u64(f.ci_lower.value().to_bits());
+            enc.put_u64(f.ci_upper.value().to_bits());
         }
         encode_qty_list(&mut enc, &self.posteriors.bias_terms);
         encode_qty_list(&mut enc, &self.posteriors.latent_inventories);
@@ -612,18 +618,18 @@ impl ReconciliationCertificate {
         for rp in &self.identifiability.refused_pairs {
             enc.put_str(&rp.first);
             enc.put_str(&rp.second);
-            enc.put_u64(rp.correlation.to_bits());
+            enc.put_u64(rp.correlation.value().to_bits());
             enc.put_str(&rp.determined_contrast);
             enc.put_str(&rp.separating_measurement);
-            enc.put_u64(rp.net_voi_usd.to_bits());
+            enc.put_u64(rp.net_voi_usd.value().to_bits());
         }
         enc.put_u32(self.forecast_scores.len() as u32);
         for fs in &self.forecast_scores {
             enc.put_str(&fs.forecast_id);
             enc.put_str(&fs.forecast_digest_hex);
-            enc.put_u64(fs.realized_mean.to_bits());
+            enc.put_u64(fs.realized_mean.value().to_bits());
             enc.put_u8(u8::from(fs.interval_covered));
-            enc.put_u64(fs.crps.to_bits());
+            enc.put_u64(fs.crps.value().to_bits());
         }
         match &self.attestation {
             AttestationStatus::DraftUnreviewed => enc.put_u8(0),
@@ -816,8 +822,8 @@ impl ReconciliationCertificate {
         let mut parity_notes = Vec::with_capacity(n_parity.min(64));
         for _ in 0..n_parity {
             let metric_id = get_s(&mut dec)?;
-            let site_value = f64::from_bits(get_u64(&mut dec)?);
-            let recomputed_value = f64::from_bits(get_u64(&mut dec)?);
+            let site_value = Qty::new(f64::from_bits(get_u64(&mut dec)?));
+            let recomputed_value = Qty::new(f64::from_bits(get_u64(&mut dec)?));
             let status = ParityDifferenceStatus::from_u8(get_u8(&mut dec)?)?;
             let rationale = get_s(&mut dec)?;
             parity_notes.push(ParityExplanation {
@@ -833,18 +839,18 @@ impl ReconciliationCertificate {
         let mut node_residuals = Vec::with_capacity(n_res.min(64));
         for _ in 0..n_res {
             let node_label = get_s(&mut dec)?;
-            let raw_residual = f64::from_bits(get_u64(&mut dec)?);
-            let reconciled_residual = f64::from_bits(get_u64(&mut dec)?);
+            let raw_residual = Qty::new(f64::from_bits(get_u64(&mut dec)?));
+            let reconciled_residual = Qty::new(f64::from_bits(get_u64(&mut dec)?));
             node_residuals.push(NodeBalanceRecord {
                 node_label,
                 raw_residual,
                 reconciled_residual,
             });
         }
-        let chi_square = f64::from_bits(get_u64(&mut dec)?);
+        let chi_square = Qty::new(f64::from_bits(get_u64(&mut dec)?));
         let degrees_of_freedom = get_u32(&mut dec)?;
-        let global_p_value = f64::from_bits(get_u64(&mut dec)?);
-        let max_relative_closure_error = f64::from_bits(get_u64(&mut dec)?);
+        let global_p_value = Qty::new(f64::from_bits(get_u64(&mut dec)?));
+        let max_relative_closure_error = Qty::new(f64::from_bits(get_u64(&mut dec)?));
         let disposition = match get_u8(&mut dec)? {
             1 => CommitDisposition::Admit,
             2 => CommitDisposition::RefuseForInvestigation,
@@ -875,9 +881,9 @@ impl ReconciliationCertificate {
         for _ in 0..n_ff {
             let registry_key = get_s(&mut dec)?;
             let definition_version = get_s(&mut dec)?;
-            let mean = f64::from_bits(get_u64(&mut dec)?);
-            let ci_lower = f64::from_bits(get_u64(&mut dec)?);
-            let ci_upper = f64::from_bits(get_u64(&mut dec)?);
+            let mean = Qty::new(f64::from_bits(get_u64(&mut dec)?));
+            let ci_lower = Qty::new(f64::from_bits(get_u64(&mut dec)?));
+            let ci_upper = Qty::new(f64::from_bits(get_u64(&mut dec)?));
             f_factors.push(CertifiedFactorInterval {
                 registry_key,
                 definition_version,
@@ -902,10 +908,10 @@ impl ReconciliationCertificate {
         for _ in 0..n_rp {
             let first = get_s(&mut dec)?;
             let second = get_s(&mut dec)?;
-            let correlation = f64::from_bits(get_u64(&mut dec)?);
+            let correlation = Qty::new(f64::from_bits(get_u64(&mut dec)?));
             let determined_contrast = get_s(&mut dec)?;
             let separating_measurement = get_s(&mut dec)?;
-            let net_voi_usd = f64::from_bits(get_u64(&mut dec)?);
+            let net_voi_usd = Qty::new(f64::from_bits(get_u64(&mut dec)?));
             refused_pairs.push(RefusedPairVoiRecord {
                 first,
                 second,
@@ -926,7 +932,7 @@ impl ReconciliationCertificate {
         for _ in 0..n_fs {
             let forecast_id = get_s(&mut dec)?;
             let forecast_digest_hex = get_s(&mut dec)?;
-            let realized_mean = f64::from_bits(get_u64(&mut dec)?);
+            let realized_mean = Qty::new(f64::from_bits(get_u64(&mut dec)?));
             let interval_covered = match get_u8(&mut dec)? {
                 0 => false,
                 1 => true,
@@ -936,7 +942,7 @@ impl ReconciliationCertificate {
                     });
                 }
             };
-            let crps = f64::from_bits(get_u64(&mut dec)?);
+            let crps = Qty::new(f64::from_bits(get_u64(&mut dec)?));
             forecast_scores.push(RegisteredForecastScore {
                 forecast_id,
                 forecast_digest_hex,
@@ -1009,10 +1015,10 @@ fn encode_qty_list(enc: &mut Encoder, items: &[CertifiedQuantityInterval]) {
     enc.put_u32(items.len() as u32);
     for q in items {
         enc.put_str(&q.id);
-        enc.put_u64(q.mean.to_bits());
-        enc.put_u64(q.std_dev.to_bits());
-        enc.put_u64(q.ci_lower.to_bits());
-        enc.put_u64(q.ci_upper.to_bits());
+        enc.put_u64(q.mean.value().to_bits());
+        enc.put_u64(q.std_dev.value().to_bits());
+        enc.put_u64(q.ci_lower.value().to_bits());
+        enc.put_u64(q.ci_upper.value().to_bits());
     }
 }
 
@@ -1032,21 +1038,26 @@ fn decode_qty_list(dec: &mut Decoder<'_>) -> Result<Vec<CertifiedQuantityInterva
                 detail: format!("quantity id decode failed: {e}"),
             }
         })?;
-        let mean = f64::from_bits(dec.get_u64().map_err(|e| ReconError::CertificateTampered {
-            detail: format!("quantity mean decode failed: {e}"),
-        })?);
-        let std_dev =
-            f64::from_bits(dec.get_u64().map_err(|e| ReconError::CertificateTampered {
+        let mean = Qty::new(f64::from_bits(dec.get_u64().map_err(|e| {
+            ReconError::CertificateTampered {
+                detail: format!("quantity mean decode failed: {e}"),
+            }
+        })?));
+        let std_dev = Qty::new(f64::from_bits(dec.get_u64().map_err(|e| {
+            ReconError::CertificateTampered {
                 detail: format!("quantity std_dev decode failed: {e}"),
-            })?);
-        let ci_lower =
-            f64::from_bits(dec.get_u64().map_err(|e| ReconError::CertificateTampered {
+            }
+        })?));
+        let ci_lower = Qty::new(f64::from_bits(dec.get_u64().map_err(|e| {
+            ReconError::CertificateTampered {
                 detail: format!("quantity ci_lower decode failed: {e}"),
-            })?);
-        let ci_upper =
-            f64::from_bits(dec.get_u64().map_err(|e| ReconError::CertificateTampered {
+            }
+        })?));
+        let ci_upper = Qty::new(f64::from_bits(dec.get_u64().map_err(|e| {
+            ReconError::CertificateTampered {
                 detail: format!("quantity ci_upper decode failed: {e}"),
-            })?);
+            }
+        })?));
         out.push(CertifiedQuantityInterval {
             id,
             mean,

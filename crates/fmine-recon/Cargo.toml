@@ -19,3 +19,4 @@ fmine-flow = { path = "../fmine-flow" }
 fmine-geom = { path = "../fmine-geom" }
 fmine-numerics = { path = "../fmine-numerics" }
 fmine-time = { path = "../fmine-time" }
+fmine-units = { path = "../fmine-units" }

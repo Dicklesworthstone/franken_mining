@@ -35,6 +35,7 @@ use fmine_recon::linear::{
     VariableKey, analyze_bias_identifiability, reconcile_flow_graph,
     refuse_direct_grade_reconciliation, require_identifiable_attribution,
 };
+use fmine_units::Qty;
 
 fn next_std_normal(rng: &mut PhiloxStream) -> f64 {
     let u1 = rng.next_f64_open01();
@@ -139,30 +140,30 @@ fn test_gate_touch_01_synthetic_flowsheets_and_mill_balance() {
             measurements: (0..5)
                 .map(|i| MeasuredVariable {
                     key: keys[i].clone(),
-                    observed: truth[i] + sds[i] * zs[i],
-                    std_dev: sds[i],
+                    observed: Qty::new(truth[i] + sds[i] * zs[i]),
+                    std_dev: Qty::new(sds[i]),
                 })
                 .collect(),
             off_diagonal_covariances: vec![CovarianceOffDiagonal {
                 a: keys[1].clone(),
                 b: keys[4].clone(),
-                covariance: cov_14,
+                covariance: Qty::new(cov_14),
             }],
             enforce_non_negative_streams: true,
         })
         .expect("Part A rep reconciles");
 
-        max_closure = max_closure.max(rec.max_relative_closure_error);
+        max_closure = max_closure.max(rec.max_relative_closure_error.value());
         if rep == 0 {
-            ana_cov = rec.posterior_covariance.clone();
-            ana_sds = rec.posterior_std_devs.clone();
+            ana_cov = rec.posterior_covariance.iter().map(|v| v.value()).collect();
+            ana_sds = rec.posterior_std_devs.iter().map(|v| v.value()).collect();
             gate_enc.put_str(&rec.digest_hex);
         }
         let mut e_vec = [0.0_f64; 5];
         for i in 0..5 {
-            let e = rec.estimates[i] - truth[i];
+            let e = rec.estimates[i].value() - truth[i];
             e_vec[i] = e;
-            if e.abs() <= z90 * rec.posterior_std_devs[i] {
+            if e.abs() <= z90 * rec.posterior_std_devs[i].value() {
                 cov_90_hits[i] += 1;
             }
         }
@@ -202,10 +203,10 @@ fn test_gate_touch_01_synthetic_flowsheets_and_mill_balance() {
     // Part B: 2,000-replicate gross-error power vs exact theory (BD-150)
     // =========================================================================
     let policy = GrossErrorPolicy {
-        global_alpha: 0.05,
-        measurement_alpha: 0.05,
+        global_alpha: Qty::new(0.05),
+        measurement_alpha: Qty::new(0.05),
         multiplicity: MultiplicityCorrection::Sidak,
-        target_power: 0.80,
+        target_power: Qty::new(0.80),
         periods_per_quarter: 3,
     };
     let baseline = reconcile_flow_graph(&LinearFlowRequest {
@@ -214,8 +215,8 @@ fn test_gate_touch_01_synthetic_flowsheets_and_mill_balance() {
         measurements: (0..5)
             .map(|i| MeasuredVariable {
                 key: keys[i].clone(),
-                observed: truth[i],
-                std_dev: sds[i],
+                observed: Qty::new(truth[i]),
+                std_dev: Qty::new(sds[i]),
             })
             .collect(),
         off_diagonal_covariances: Vec::new(),
@@ -230,7 +231,7 @@ fn test_gate_touch_01_synthetic_flowsheets_and_mill_balance() {
             &baseline,
             &policy,
             &BiasVectorSpec {
-                biases: vec![(keys[1].clone(), delta)],
+                biases: vec![(keys[1].clone(), Qty::new(delta))],
                 periods: 1,
             },
         )
@@ -252,10 +253,12 @@ fn test_gate_touch_01_synthetic_flowsheets_and_mill_balance() {
                 measurements: (0..5)
                     .map(|i| MeasuredVariable {
                         key: keys[i].clone(),
-                        observed: truth[i]
-                            + if i == 1 { delta } else { 0.0 }
-                            + sds[i] * next_std_normal(&mut rng_b),
-                        std_dev: sds[i],
+                        observed: Qty::new(
+                            truth[i]
+                                + if i == 1 { delta } else { 0.0 }
+                                + sds[i] * next_std_normal(&mut rng_b),
+                        ),
+                        std_dev: Qty::new(sds[i]),
                     })
                     .collect(),
                 off_diagonal_covariances: Vec::new(),
@@ -269,11 +272,11 @@ fn test_gate_touch_01_synthetic_flowsheets_and_mill_balance() {
         }
         let emp = (g_hits as f64) / (n_reps as f64);
         assert!(
-            (emp - theory.global_power).abs() < 0.035,
+            (emp - theory.global_power.value()).abs() < 0.035,
             "Part B bias={mult}σ emp={emp:.4} vs theory={:.4}",
-            theory.global_power
+            theory.global_power.value()
         );
-        power_summary.push((mult, emp, theory.global_power));
+        power_summary.push((mult, emp, theory.global_power.value()));
         gate_enc.put_u64(emp.to_bits());
     }
 
@@ -303,47 +306,53 @@ fn test_gate_touch_01_synthetic_flowsheets_and_mill_balance() {
         feed_g.insert(
             "Cu".to_string(),
             ObservedGrade {
-                grade: GradeValue::Percent(p.obs_feed_cu_pct),
-                std_dev: GradeValue::Percent(p.obs_feed_cu_pct * cfg.assay_rel_sigma),
+                grade: GradeValue::Percent(Qty::new(p.obs_feed_cu_pct)),
+                std_dev: GradeValue::Percent(Qty::new(p.obs_feed_cu_pct * cfg.assay_rel_sigma)),
             },
         );
         feed_g.insert(
             "Au".to_string(),
             ObservedGrade {
-                grade: GradeValue::GramsPerTonne(p.obs_feed_au_g_per_t),
-                std_dev: GradeValue::GramsPerTonne(p.obs_feed_au_g_per_t * cfg.assay_rel_sigma),
+                grade: GradeValue::GramsPerTonne(Qty::new(p.obs_feed_au_g_per_t)),
+                std_dev: GradeValue::GramsPerTonne(Qty::new(
+                    p.obs_feed_au_g_per_t * cfg.assay_rel_sigma,
+                )),
             },
         );
         let mut conc_g = BTreeMap::new();
         conc_g.insert(
             "Cu".to_string(),
             ObservedGrade {
-                grade: GradeValue::Percent(p.obs_conc_cu_pct),
-                std_dev: GradeValue::Percent(p.obs_conc_cu_pct * 0.25 * cfg.assay_rel_sigma),
+                grade: GradeValue::Percent(Qty::new(p.obs_conc_cu_pct)),
+                std_dev: GradeValue::Percent(Qty::new(
+                    p.obs_conc_cu_pct * 0.25 * cfg.assay_rel_sigma,
+                )),
             },
         );
         conc_g.insert(
             "Au".to_string(),
             ObservedGrade {
-                grade: GradeValue::GramsPerTonne(p.obs_conc_au_g_per_t),
-                std_dev: GradeValue::GramsPerTonne(
+                grade: GradeValue::GramsPerTonne(Qty::new(p.obs_conc_au_g_per_t)),
+                std_dev: GradeValue::GramsPerTonne(Qty::new(
                     p.obs_conc_au_g_per_t * 0.25 * cfg.assay_rel_sigma,
-                ),
+                )),
             },
         );
         let mut tail_g = BTreeMap::new();
         tail_g.insert(
             "Cu".to_string(),
             ObservedGrade {
-                grade: GradeValue::Percent(p.obs_tail_cu_pct),
-                std_dev: GradeValue::Percent(p.obs_tail_cu_pct * cfg.assay_rel_sigma),
+                grade: GradeValue::Percent(Qty::new(p.obs_tail_cu_pct)),
+                std_dev: GradeValue::Percent(Qty::new(p.obs_tail_cu_pct * cfg.assay_rel_sigma)),
             },
         );
         tail_g.insert(
             "Au".to_string(),
             ObservedGrade {
-                grade: GradeValue::GramsPerTonne(p.obs_tail_au_g_per_t),
-                std_dev: GradeValue::GramsPerTonne(p.obs_tail_au_g_per_t * cfg.assay_rel_sigma),
+                grade: GradeValue::GramsPerTonne(Qty::new(p.obs_tail_au_g_per_t)),
+                std_dev: GradeValue::GramsPerTonne(Qty::new(
+                    p.obs_tail_au_g_per_t * cfg.assay_rel_sigma,
+                )),
             },
         );
         reconcile_bilinear_flow(&BilinearFlowRequest {
@@ -353,16 +362,18 @@ fn test_gate_touch_01_synthetic_flowsheets_and_mill_balance() {
                 BilinearStreamObservation {
                     stream_id: "feed".to_string(),
                     dry_mass: Some(ObservedScalar {
-                        observed: p.obs_feed_dry_tonnes,
-                        std_dev: p.obs_feed_dry_tonnes * cfg.feed_weightometer_sigma,
+                        observed: Qty::new(p.obs_feed_dry_tonnes),
+                        std_dev: Qty::new(p.obs_feed_dry_tonnes * cfg.feed_weightometer_sigma),
                     }),
                     element_grades: feed_g,
                 },
                 BilinearStreamObservation {
                     stream_id: "conc".to_string(),
                     dry_mass: Some(ObservedScalar {
-                        observed: p.obs_conc_dry_tonnes,
-                        std_dev: p.obs_conc_dry_tonnes * 0.25 * cfg.feed_weightometer_sigma,
+                        observed: Qty::new(p.obs_conc_dry_tonnes),
+                        std_dev: Qty::new(
+                            p.obs_conc_dry_tonnes * 0.25 * cfg.feed_weightometer_sigma,
+                        ),
                     }),
                     element_grades: conc_g,
                 },
@@ -374,7 +385,7 @@ fn test_gate_touch_01_synthetic_flowsheets_and_mill_balance() {
             ],
             observation_correlations: Vec::new(),
             max_iterations: 64,
-            relative_closure_tolerance: 1e-10,
+            relative_closure_tolerance: Qty::new(1e-10),
         })
         .expect("mill period bilinear reconciles")
     };
@@ -389,8 +400,8 @@ fn test_gate_touch_01_synthetic_flowsheets_and_mill_balance() {
 
     for (obs_p, truth_p) in obs_unb.periods.iter().zip(&truth_unb.periods) {
         let res = run_period(obs_p, &cfg_unbiased);
-        max_bilin_closure = max_bilin_closure.max(res.max_relative_closure_error);
-        sum_obj_unb += res.objective;
+        max_bilin_closure = max_bilin_closure.max(res.max_relative_closure_error.value());
+        sum_obj_unb += res.objective.value();
         gate_enc.put_str(&res.digest_hex);
 
         let conc = res
@@ -398,8 +409,8 @@ fn test_gate_touch_01_synthetic_flowsheets_and_mill_balance() {
             .iter()
             .find(|r| r.stream_id == "conc")
             .expect("conc recovery");
-        let e_cu = conc.element_recoveries["Cu"] - truth_p.true_cu_recovery;
-        let e_au = conc.element_recoveries["Au"] - truth_p.true_au_recovery;
+        let e_cu = conc.element_recoveries["Cu"].value() - truth_p.true_cu_recovery;
+        let e_au = conc.element_recoveries["Au"].value() - truth_p.true_au_recovery;
         let raw_e_cu = obs_p.obs_two_product_cu_recovery - truth_p.true_cu_recovery;
         sum_cu_rec_err += e_cu;
         sum_au_rec_err += e_au;
@@ -409,8 +420,8 @@ fn test_gate_touch_01_synthetic_flowsheets_and_mill_balance() {
 
     for obs_p in &obs_bia.periods {
         let res = run_period(obs_p, &cfg_biased);
-        max_bilin_closure = max_bilin_closure.max(res.max_relative_closure_error);
-        sum_obj_bia += res.objective;
+        max_bilin_closure = max_bilin_closure.max(res.max_relative_closure_error.value());
+        sum_obj_bia += res.objective.value();
     }
 
     let n_p = obs_unb.periods.len() as f64;
@@ -466,23 +477,26 @@ fn test_gate_touch_01_planted_faults_and_guards() {
         priors: vec![
             BiasPriorSpec {
                 name: "b_gc".to_string(),
-                prior_mean: 0.0,
-                prior_sd: 0.05,
+                prior_mean: Qty::new(0.0),
+                prior_sd: Qty::new(0.05),
             },
             BiasPriorSpec {
                 name: "b_mill".to_string(),
-                prior_mean: 0.0,
-                prior_sd: 0.05,
+                prior_mean: Qty::new(0.0),
+                prior_sd: Qty::new(0.05),
             },
         ],
         observations: vec![BiasLinearObservation {
             label: "F2".to_string(),
-            design_row: vec![1.0, -1.0],
-            observed: -0.096,
-            obs_sd: 0.015,
+            design_row: vec![Qty::new(1.0), Qty::new(-1.0)],
+            observed: Qty::new(-0.096),
+            obs_sd: Qty::new(0.015),
         }],
-        determined_contrast: Some(("b_gc - b_mill".to_string(), vec![1.0, -1.0])),
-        confidence_level: 0.95,
+        determined_contrast: Some((
+            "b_gc - b_mill".to_string(),
+            vec![Qty::new(1.0), Qty::new(-1.0)],
+        )),
+        confidence_level: Qty::new(0.95),
     })
     .expect("GB-25");
     let g2 = require_identifiable_attribution(&rep).expect_err("G-TOUCH-2");
@@ -517,7 +531,7 @@ fn test_gate_touch_01_planted_faults_and_guards() {
         stream_observations: Vec::new(),
         observation_correlations: Vec::new(),
         max_iterations: 64,
-        relative_closure_tolerance: 1e-9,
+        relative_closure_tolerance: Qty::new(1e-9),
     })
     .expect_err("G-TOUCH-3");
     assert_eq!(
@@ -537,24 +551,24 @@ fn test_gate_touch_01_planted_faults_and_guards() {
                     stream_id: "feed".to_string(),
                     channel: ch.clone(),
                 },
-                observed: 1200.0, // +200 t = +8 sigma gross error!
-                std_dev: 25.0,
+                observed: Qty::new(1200.0), // +200 t = +8 sigma gross error!
+                std_dev: Qty::new(25.0),
             },
             MeasuredVariable {
                 key: VariableKey::Stream {
                     stream_id: "conc".to_string(),
                     channel: ch.clone(),
                 },
-                observed: 50.0,
-                std_dev: 1.0,
+                observed: Qty::new(50.0),
+                std_dev: Qty::new(1.0),
             },
             MeasuredVariable {
                 key: VariableKey::Stream {
                     stream_id: "tails".to_string(),
                     channel: ch,
                 },
-                observed: 950.0,
-                std_dev: 15.0,
+                observed: Qty::new(950.0),
+                std_dev: Qty::new(15.0),
             },
         ],
         off_diagonal_covariances: Vec::new(),

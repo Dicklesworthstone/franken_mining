@@ -9,10 +9,12 @@ use std::collections::BTreeSet;
 use fmine_core::codec::Encoder;
 use fmine_core::det;
 use fmine_core::hash::blake3_hash;
+use fmine_units::{Neutral, Qty};
 
 use crate::bias::HierarchicalBiasResult;
 use crate::error::ReconError;
 use crate::linear::{IDENTIFIABILITY_CORRELATION_LIMIT, solve_equilibrated_spd};
+use crate::{Correlation, PrecisionUnit, Probability, Usd, VarianceUnit};
 
 /// `sqrt(2 / pi)`: exact expected reduction in absolute error `E[|X|]` per unit SD reduction
 /// under a zero-mean Gaussian posterior (normal linear-loss EVSI coefficient).
@@ -57,17 +59,17 @@ pub struct IdentifiabilityRequest {
     /// Parameter names (`len = k`, unique non-empty).
     pub parameter_names: Vec<String>,
     /// Prior means (`len = k`).
-    pub prior_means: Vec<f64>,
+    pub prior_means: Vec<Qty<Neutral>>,
     /// Row-major `k x k` SPD prior covariance matrix `Sigma_0`.
-    pub prior_covariance: Vec<f64>,
+    pub prior_covariance: Vec<Qty<VarianceUnit>>,
     /// Row-major `n_obs x k` linear observation operator `H` restricted to the bias parameters.
-    pub observation_design: Vec<f64>,
+    pub observation_design: Vec<Qty<Neutral>>,
     /// Observed scalar values `y` (`len = n_obs`).
-    pub observed: Vec<f64>,
+    pub observed: Vec<Qty<Neutral>>,
     /// Observation standard deviations `sigma` (`len = n_obs`, all `> 0`).
-    pub obs_sds: Vec<f64>,
+    pub obs_sds: Vec<Qty<Neutral>>,
     /// Credible level in `(0, 1)` (e.g. `0.90` or `0.95`).
-    pub confidence_level: f64,
+    pub confidence_level: Qty<Probability>,
 }
 
 /// Posterior summary of one orthonormal contrast `c^T b` spanning `row(H)` (always determined by
@@ -75,13 +77,13 @@ pub struct IdentifiabilityRequest {
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeterminedContrastBasis {
     /// Orthonormal unit contrast vector `c` (`len = k`, `||c||_2 = 1`).
-    pub weights: Vec<f64>,
+    pub weights: Vec<Qty<Neutral>>,
     /// Human-readable formula naming non-zero parameter weights.
     pub formula: String,
     /// Posterior mean `c^T mu_post`.
-    pub posterior_mean: f64,
+    pub posterior_mean: Qty<Neutral>,
     /// Posterior standard deviation `sqrt(c^T Sigma_post c)`.
-    pub posterior_sd: f64,
+    pub posterior_sd: Qty<Neutral>,
 }
 
 /// Per-parameter identifiability status and marginal posterior summary.
@@ -90,19 +92,19 @@ pub struct ParameterIdentifiability {
     /// Parameter name.
     pub name: String,
     /// Posterior mean.
-    pub posterior_mean: f64,
+    pub posterior_mean: Qty<Neutral>,
     /// Posterior standard deviation.
-    pub posterior_sd: f64,
+    pub posterior_sd: Qty<Neutral>,
     /// Lower central credible bound.
-    pub ci_lower: f64,
+    pub ci_lower: Qty<Neutral>,
     /// Upper central credible bound.
-    pub ci_upper: f64,
+    pub ci_upper: Qty<Neutral>,
     /// Fraction of marginal prior variance reduced by data: `1 - var_post / var_prior`.
-    pub variance_reduction_fraction: f64,
+    pub variance_reduction_fraction: Qty<Neutral>,
     /// Squared projection of `e_i` onto `ker(H)` (`0.0` iff `e_i` lies in `row(H)`).
-    pub nullspace_weight: f64,
+    pub nullspace_weight: Qty<Neutral>,
     /// Maximum `|posterior_corr(i, j)|` across all `j != i`.
-    pub max_abs_pair_correlation: f64,
+    pub max_abs_pair_correlation: Qty<Correlation>,
     /// `true` iff `nullspace_weight <= 1e-10` AND `max_abs_pair_correlation <= 0.80`.
     pub identifiable: bool,
 }
@@ -115,7 +117,7 @@ pub struct ConfoundedBiasPair {
     /// Second parameter name.
     pub second: String,
     /// Posterior Pearson correlation (`|corr| > 0.80`).
-    pub correlation: f64,
+    pub correlation: Qty<Correlation>,
     /// `true` iff the pair also participates in a non-trivial nullspace of `H`.
     pub rank_deficient_split: bool,
 }
@@ -138,13 +140,13 @@ pub struct IdentifiabilityReport {
     /// Orthonormal basis of `row(H)` — every linear contrast genuinely determined by observations.
     pub identifiable_contrasts: Vec<DeterminedContrastBasis>,
     /// Orthonormal basis of `ker(H)` — unobservable bias directions driven strictly by the prior.
-    pub nullspace_directions: Vec<Vec<f64>>,
+    pub nullspace_directions: Vec<Vec<Qty<Neutral>>>,
     /// Full `k x k` posterior precision matrix `Lambda_post` (retained for exact VOI updates).
-    pub posterior_precision: Vec<f64>,
+    pub posterior_precision: Vec<Qty<PrecisionUnit>>,
     /// Full `k x k` posterior covariance matrix `Sigma_post`.
-    pub posterior_covariance: Vec<f64>,
+    pub posterior_covariance: Vec<Qty<VarianceUnit>>,
     /// Weighted observation matrix `R^{-1/2} H` (`n_obs x k`) retained for exact post-measurement rank.
-    pub weighted_design: Vec<f64>,
+    pub weighted_design: Vec<Qty<Neutral>>,
     /// `true` iff `observation_rank == parameter_count` AND `confounded_pairs.is_empty()`.
     pub is_fully_identifiable: bool,
     /// Deterministic BLAKE3 hex digest.
@@ -173,11 +175,11 @@ pub struct CandidateMeasurement {
     /// Human-readable description of the campaign.
     pub description: String,
     /// Linear design row `h_cand` aligned with `parameter_names` (`len = k`).
-    pub design_row: Vec<f64>,
+    pub design_row: Vec<Qty<Neutral>>,
     /// Expected 1-sigma measurement precision (`> 0`).
-    pub obs_sd: f64,
+    pub obs_sd: Qty<Neutral>,
     /// Direct campaign cost in USD (`>= 0`).
-    pub cost_usd: f64,
+    pub cost_usd: Qty<Usd>,
 }
 
 /// Request to score and rank candidate separating measurements by exact posterior-variance
@@ -189,7 +191,7 @@ pub struct MeasurementVoiRequest<'a> {
     /// Parameter indices (`0..k`) whose unresolved bias error drives decision value (empty = all).
     pub target_indices: Vec<usize>,
     /// Annualized decision value exposure in USD per `1.0` unit of bias error (e.g. annual revenue).
-    pub unit_error_value_usd: f64,
+    pub unit_error_value_usd: Qty<Usd>,
     /// Candidate measurements to evaluate and rank.
     pub candidates: Vec<CandidateMeasurement>,
 }
@@ -206,19 +208,19 @@ pub struct MeasurementVoiScore {
     /// Observation operator rank after adding this measurement.
     pub post_rank: usize,
     /// Maximum `|posterior_corr|` among pairs before the measurement.
-    pub max_abs_corr_before: f64,
+    pub max_abs_corr_before: Qty<Correlation>,
     /// Maximum `|posterior_corr|` among pairs after the measurement.
-    pub max_abs_corr_after: f64,
+    pub max_abs_corr_after: Qty<Correlation>,
     /// `true` iff adding this measurement yields full rank and `max_abs_corr_after <= 0.80`.
     pub resolves_identifiability: bool,
     /// Mean fractional posterior variance reduction `1 - var_after / var_before` across targets.
-    pub mean_variance_reduction_fraction: f64,
+    pub mean_variance_reduction_fraction: Qty<Neutral>,
     /// Expected decision value of information in USD (`sum_i sqrt(2/pi) * V * (sd_before - sd_after)`).
-    pub expected_value_usd: f64,
+    pub expected_value_usd: Qty<Usd>,
     /// Campaign direct cost in USD.
-    pub cost_usd: f64,
+    pub cost_usd: Qty<Usd>,
     /// Net Value of Information (`expected_value_usd - cost_usd`).
-    pub net_voi_usd: f64,
+    pub net_voi_usd: Qty<Usd>,
 }
 
 struct OperatorSubspaces {
@@ -520,13 +522,11 @@ pub fn analyze_identifiability(
             "observation_design, observed, or obs_sds dimensions mismatch",
         ));
     }
-    if !(request.confidence_level.is_finite()
-        && request.confidence_level > 0.0
-        && request.confidence_level < 1.0)
-    {
+    let conf_level = request.confidence_level.value();
+    if !(conf_level.is_finite() && conf_level > 0.0 && conf_level < 1.0) {
         return Err(ReconError::invalid(
             "identifiability.confidence_level",
-            format!("must lie in (0, 1), got {}", request.confidence_level),
+            format!("must lie in (0, 1), got {conf_level}"),
         ));
     }
 
@@ -539,12 +539,20 @@ pub fn analyze_identifiability(
             ));
         }
     }
-    if request
-        .prior_means
+    let prior_means: Vec<f64> = request.prior_means.iter().map(|v| v.value()).collect();
+    let prior_cov: Vec<f64> = request.prior_covariance.iter().map(|v| v.value()).collect();
+    let obs_design: Vec<f64> = request
+        .observation_design
         .iter()
-        .chain(&request.prior_covariance)
-        .chain(&request.observation_design)
-        .chain(&request.observed)
+        .map(|v| v.value())
+        .collect();
+    let observed: Vec<f64> = request.observed.iter().map(|v| v.value()).collect();
+    let obs_sds: Vec<f64> = request.obs_sds.iter().map(|v| v.value()).collect();
+    if prior_means
+        .iter()
+        .chain(&prior_cov)
+        .chain(&obs_design)
+        .chain(&observed)
         .any(|v| !v.is_finite())
     {
         return Err(ReconError::invalid(
@@ -552,7 +560,7 @@ pub fn analyze_identifiability(
             "all prior and observation inputs must be finite",
         ));
     }
-    if request.obs_sds.iter().any(|s| !s.is_finite() || *s <= 0.0) {
+    if obs_sds.iter().any(|s| !s.is_finite() || *s <= 0.0) {
         return Err(ReconError::invalid(
             "identifiability.obs_sds",
             "all observation standard deviations must be finite and > 0",
@@ -560,18 +568,14 @@ pub fn analyze_identifiability(
     }
 
     // Prior precision Lambda_0 = Sigma_0^-1 and prior RHS Lambda_0 * mu_0.
-    validate_symmetric_matrix(
-        &request.prior_covariance,
-        k,
-        "identifiability.prior_covariance",
-    )?;
-    let prior_prec = invert_spd(&request.prior_covariance, k)?;
+    validate_symmetric_matrix(&prior_cov, k, "identifiability.prior_covariance")?;
+    let prior_prec = invert_spd(&prior_cov, k)?;
     let mut post_prec = prior_prec.clone();
     let mut post_rhs = vec![0.0_f64; k];
     for i in 0..k {
         let mut s = 0.0_f64;
         for j in 0..k {
-            s += prior_prec[i * k + j] * request.prior_means[j];
+            s += prior_prec[i * k + j] * prior_means[j];
         }
         if !s.is_finite() {
             return Err(ReconError::NumericalFailure {
@@ -584,11 +588,11 @@ pub fn analyze_identifiability(
     let mut weighted_design = vec![0.0_f64; n_obs * k];
     for row_idx in 0..n_obs {
         let (inv_sd, inv_v) = checked_inv_sd_and_var(
-            request.obs_sds[row_idx],
+            obs_sds[row_idx],
             &format!("identifiability.obs_sds[{row_idx}]"),
         )?;
         for i in 0..k {
-            let h_i = request.observation_design[row_idx * k + i];
+            let h_i = obs_design[row_idx * k + i];
             let wh_i = h_i * inv_sd;
             if !wh_i.is_finite() {
                 return Err(ReconError::NumericalFailure {
@@ -596,14 +600,14 @@ pub fn analyze_identifiability(
                 });
             }
             weighted_design[row_idx * k + i] = wh_i;
-            post_rhs[i] += inv_v * h_i * request.observed[row_idx];
+            post_rhs[i] += inv_v * h_i * observed[row_idx];
             if !post_rhs[i].is_finite() {
                 return Err(ReconError::NumericalFailure {
                     detail: format!("posterior RHS overflow at obs {row_idx}, param {i}"),
                 });
             }
             for j in 0..k {
-                let h_j = request.observation_design[row_idx * k + j];
+                let h_j = obs_design[row_idx * k + j];
                 post_prec[i * k + j] += inv_v * h_i * h_j;
                 if !post_prec[i * k + j].is_finite() {
                     return Err(ReconError::NumericalFailure {
@@ -621,13 +625,13 @@ pub fn analyze_identifiability(
 
     build_identifiability_report(
         request.parameter_names.clone(),
-        &request.prior_covariance,
+        &prior_cov,
         post_prec,
         mu_post,
         post_cov,
         weighted_design,
         n_obs,
-        request.confidence_level,
+        conf_level,
     )
 }
 
@@ -650,45 +654,52 @@ pub fn analyze_hierarchical_identifiability(
                 .to_string(),
         });
     }
-    if !(hier.confidence_level.is_finite()
-        && hier.confidence_level > 0.0
-        && hier.confidence_level < 1.0)
-    {
+    let conf_level = hier.confidence_level.value();
+    if !(conf_level.is_finite() && conf_level > 0.0 && conf_level < 1.0) {
         return Err(ReconError::invalid(
             "identifiability.confidence_level",
-            format!("must lie in (0, 1), got {}", hier.confidence_level),
+            format!("must lie in (0, 1), got {conf_level}"),
         ));
     }
-    if hier.observation_design.iter().any(|v| !v.is_finite())
+    if hier
+        .observation_design
+        .iter()
+        .any(|v| !v.value().is_finite())
         || hier
             .node_posteriors
             .iter()
-            .any(|p| !p.posterior_mean.is_finite())
+            .any(|p| !p.posterior_mean.value().is_finite())
     {
         return Err(ReconError::NumericalFailure {
             detail: "hierarchical bias result contains non-finite design or posterior means"
                 .to_string(),
         });
     }
+    let node_prior_cov: Vec<f64> = hier
+        .node_prior_covariance
+        .iter()
+        .map(|v| v.value())
+        .collect();
+    let node_post_cov: Vec<f64> = hier
+        .node_posterior_covariance
+        .iter()
+        .map(|v| v.value())
+        .collect();
+    validate_symmetric_matrix(&node_prior_cov, k, "identifiability.node_prior_covariance")?;
     validate_symmetric_matrix(
-        &hier.node_prior_covariance,
-        k,
-        "identifiability.node_prior_covariance",
-    )?;
-    validate_symmetric_matrix(
-        &hier.node_posterior_covariance,
+        &node_post_cov,
         k,
         "identifiability.node_posterior_covariance",
     )?;
     let mu_post: Vec<f64> = hier
         .node_posteriors
         .iter()
-        .map(|p| p.posterior_mean)
+        .map(|p| p.posterior_mean.value())
         .collect();
-    let node_post_prec = invert_spd(&hier.node_posterior_covariance, k)?;
+    let node_post_prec = invert_spd(&node_post_cov, k)?;
     let mut weighted_design = vec![0.0_f64; n_obs * k];
     for r in 0..n_obs {
-        let obs_sd = hier.observation_sds[r];
+        let obs_sd = hier.observation_sds[r].value();
         if !(obs_sd.is_finite() && obs_sd > 0.0) {
             return Err(ReconError::invalid(
                 "identifiability.observation_sds",
@@ -698,7 +709,7 @@ pub fn analyze_hierarchical_identifiability(
         let (inv_sd, _) =
             checked_inv_sd_and_var(obs_sd, &format!("identifiability.observation_sds[{r}]"))?;
         for c in 0..k {
-            let w = hier.observation_design[r * k + c] * inv_sd;
+            let w = hier.observation_design[r * k + c].value() * inv_sd;
             if !w.is_finite() {
                 return Err(ReconError::NumericalFailure {
                     detail: format!("weighted design overflow at obs {r}, col {c}"),
@@ -710,13 +721,13 @@ pub fn analyze_hierarchical_identifiability(
 
     build_identifiability_report(
         hier.node_ids.clone(),
-        &hier.node_prior_covariance,
+        &node_prior_cov,
         node_post_prec,
         mu_post,
-        hier.node_posterior_covariance.clone(),
+        node_post_cov,
         weighted_design,
         n_obs,
-        hier.confidence_level,
+        conf_level,
     )
 }
 
@@ -772,7 +783,7 @@ fn build_identifiability_report(
                 confounded_pairs.push(ConfoundedBiasPair {
                     first: parameter_names[i].clone(),
                     second: parameter_names[j].clone(),
-                    correlation: corr,
+                    correlation: Qty::new(corr),
                     rank_deficient_split: rank_def,
                 });
             }
@@ -795,13 +806,13 @@ fn build_identifiability_report(
             && max_pair_corr[i] <= IDENTIFIABILITY_CORRELATION_LIMIT;
         parameters.push(ParameterIdentifiability {
             name: parameter_names[i].clone(),
-            posterior_mean: mu_post[i],
-            posterior_sd: sd_post,
-            ci_lower: lo,
-            ci_upper: hi,
-            variance_reduction_fraction: vrf,
-            nullspace_weight: null_weights[i],
-            max_abs_pair_correlation: max_pair_corr[i],
+            posterior_mean: Qty::new(mu_post[i]),
+            posterior_sd: Qty::new(sd_post),
+            ci_lower: Qty::new(lo),
+            ci_upper: Qty::new(hi),
+            variance_reduction_fraction: Qty::new(vrf),
+            nullspace_weight: Qty::new(null_weights[i]),
+            max_abs_pair_correlation: Qty::new(max_pair_corr[i]),
             identifiable,
         });
     }
@@ -817,10 +828,10 @@ fn build_identifiability_report(
         }
         let formula = format_contrast_formula(&parameter_names, &c);
         identifiable_contrasts.push(DeterminedContrastBasis {
-            weights: c,
+            weights: c.into_iter().map(Qty::new).collect(),
             formula,
-            posterior_mean: mean,
-            posterior_sd: det::sqrt(var.max(0.0)),
+            posterior_mean: Qty::new(mean),
+            posterior_sd: Qty::new(det::sqrt(var.max(0.0))),
         });
     }
 
@@ -831,15 +842,15 @@ fn build_identifiability_report(
     enc.put_u32(subspaces.rank as u32);
     for p in &parameters {
         enc.put_str(&p.name);
-        enc.put_u64(canonical_bits(p.posterior_mean));
-        enc.put_u64(canonical_bits(p.posterior_sd));
+        enc.put_u64(canonical_bits(p.posterior_mean.value()));
+        enc.put_u64(canonical_bits(p.posterior_sd.value()));
         enc.put_u8(u8::from(p.identifiable));
     }
     enc.put_u32(confounded_pairs.len() as u32);
     for pair in &confounded_pairs {
         enc.put_str(&pair.first);
         enc.put_str(&pair.second);
-        enc.put_u64(canonical_bits(pair.correlation));
+        enc.put_u64(canonical_bits(pair.correlation.value()));
     }
     let digest_hex = blake3_hash(&enc.finish()).to_hex();
 
@@ -851,10 +862,14 @@ fn build_identifiability_report(
         parameters,
         confounded_pairs,
         identifiable_contrasts,
-        nullspace_directions: subspaces.null_basis,
-        posterior_precision: post_prec,
-        posterior_covariance: post_cov,
-        weighted_design,
+        nullspace_directions: subspaces
+            .null_basis
+            .into_iter()
+            .map(|row| row.into_iter().map(Qty::new).collect())
+            .collect(),
+        posterior_precision: post_prec.into_iter().map(Qty::new).collect(),
+        posterior_covariance: post_cov.into_iter().map(Qty::new).collect(),
+        weighted_design: weighted_design.into_iter().map(Qty::new).collect(),
         is_fully_identifiable,
         digest_hex,
     })
@@ -873,7 +888,9 @@ pub fn require_full_identifiability(report: &IdentifiabilityReport) -> Result<()
         .map_or_else(String::new, |c| {
             format!(
                 "; determined contrast '{}' = {:.5} ± {:.5}",
-                c.formula, c.posterior_mean, c.posterior_sd
+                c.formula,
+                c.posterior_mean.value(),
+                c.posterior_sd.value()
             )
         });
     if let Some(pair) = report.confounded_pairs.first() {
@@ -884,7 +901,7 @@ pub fn require_full_identifiability(report: &IdentifiabilityReport) -> Result<()
                 report.parameter_count,
                 pair.first,
                 pair.second,
-                pair.correlation,
+                pair.correlation.value(),
                 IDENTIFIABILITY_CORRELATION_LIMIT
             ),
         });
@@ -914,8 +931,8 @@ pub fn require_parameter_identifiable<'a>(
             detail: format!(
                 "parameter '{}' is not separately identifiable (nullspace_weight={:.3}, max_abs_corr={:.3} > {:.2})",
                 param.name,
-                param.nullspace_weight,
-                param.max_abs_pair_correlation,
+                param.nullspace_weight.value(),
+                param.max_abs_pair_correlation.value(),
                 IDENTIFIABILITY_CORRELATION_LIMIT
             ),
         });
@@ -939,7 +956,8 @@ pub fn evaluate_measurement_voi(
             detail: "VOI baseline identifiability report has inconsistent dimensions".to_string(),
         });
     }
-    if !(request.unit_error_value_usd.is_finite() && request.unit_error_value_usd >= 0.0) {
+    let unit_error_value_usd = request.unit_error_value_usd.value();
+    if !(unit_error_value_usd.is_finite() && unit_error_value_usd >= 0.0) {
         return Err(ReconError::invalid(
             "voi.unit_error_value_usd",
             "unit_error_value_usd must be finite and >= 0",
@@ -972,8 +990,26 @@ pub fn evaluate_measurement_voi(
         request.target_indices.clone()
     };
 
-    let base_corr_max = max_abs_offdiag_corr(&request.baseline.posterior_covariance, k);
-    let base_n_obs = request.baseline.weighted_design.len() / k;
+    let base_post_cov: Vec<f64> = request
+        .baseline
+        .posterior_covariance
+        .iter()
+        .map(|v| v.value())
+        .collect();
+    let base_post_prec: Vec<f64> = request
+        .baseline
+        .posterior_precision
+        .iter()
+        .map(|v| v.value())
+        .collect();
+    let base_weighted_design: Vec<f64> = request
+        .baseline
+        .weighted_design
+        .iter()
+        .map(|v| v.value())
+        .collect();
+    let base_corr_max = max_abs_offdiag_corr(&base_post_cov, k);
+    let base_n_obs = base_weighted_design.len() / k;
     let mut seen_ids = BTreeSet::new();
     let mut scores = Vec::with_capacity(request.candidates.len());
 
@@ -984,9 +1020,10 @@ pub fn evaluate_measurement_voi(
                 format!("empty or duplicate candidate id '{}'", cand.id),
             ));
         }
-        if cand.design_row.len() != k
-            || cand.design_row.iter().any(|v| !v.is_finite())
-            || cand.design_row.iter().all(|&v| v == 0.0)
+        let design_row: Vec<f64> = cand.design_row.iter().map(|v| v.value()).collect();
+        if design_row.len() != k
+            || design_row.iter().any(|v| !v.is_finite())
+            || design_row.iter().all(|&v| v == 0.0)
         {
             return Err(ReconError::invalid(
                 "voi.candidates",
@@ -996,10 +1033,12 @@ pub fn evaluate_measurement_voi(
                 ),
             ));
         }
-        if !(cand.obs_sd.is_finite()
-            && cand.obs_sd > 0.0
-            && cand.cost_usd.is_finite()
-            && cand.cost_usd >= 0.0)
+        let cand_obs_sd = cand.obs_sd.value();
+        let cand_cost_usd = cand.cost_usd.value();
+        if !(cand_obs_sd.is_finite()
+            && cand_obs_sd > 0.0
+            && cand_cost_usd.is_finite()
+            && cand_cost_usd >= 0.0)
         {
             return Err(ReconError::invalid(
                 "voi.candidates",
@@ -1011,12 +1050,12 @@ pub fn evaluate_measurement_voi(
         }
 
         // Augmented precision: Lambda_new = Lambda_base + (1 / obs_sd^2) * h * h^T.
-        let mut aug_prec = request.baseline.posterior_precision.clone();
+        let mut aug_prec = base_post_prec.clone();
         let (inv_sd, inv_v) =
-            checked_inv_sd_and_var(cand.obs_sd, &format!("voi.candidate '{}'", cand.id))?;
+            checked_inv_sd_and_var(cand_obs_sd, &format!("voi.candidate '{}'", cand.id))?;
         for i in 0..k {
             for j in 0..k {
-                aug_prec[i * k + j] += inv_v * cand.design_row[i] * cand.design_row[j];
+                aug_prec[i * k + j] += inv_v * design_row[i] * design_row[j];
                 if !aug_prec[i * k + j].is_finite() {
                     return Err(ReconError::NumericalFailure {
                         detail: format!(
@@ -1031,8 +1070,8 @@ pub fn evaluate_measurement_voi(
 
         // Augmented weighted design for post-measurement rank check.
         let mut aug_design = Vec::with_capacity((base_n_obs + 1) * k);
-        aug_design.extend_from_slice(&request.baseline.weighted_design);
-        for &h_j in &cand.design_row {
+        aug_design.extend_from_slice(&base_weighted_design);
+        for &h_j in &design_row {
             let w = h_j * inv_sd;
             if !w.is_finite() {
                 return Err(ReconError::NumericalFailure {
@@ -1048,7 +1087,7 @@ pub fn evaluate_measurement_voi(
         let mut vrf_sum = 0.0_f64;
         let mut expected_value_usd = 0.0_f64;
         for &t in &targets {
-            let var_before = request.baseline.posterior_covariance[t * k + t].max(0.0);
+            let var_before = base_post_cov[t * k + t].max(0.0);
             let var_after = aug_cov[t * k + t].max(0.0);
             let sd_before = det::sqrt(var_before);
             let sd_after = det::sqrt(var_after);
@@ -1056,30 +1095,30 @@ pub fn evaluate_measurement_voi(
                 vrf_sum += (1.0 - var_after / var_before).clamp(0.0, 1.0);
             }
             let sd_reduction = (sd_before - sd_after).max(0.0);
-            expected_value_usd += SQRT_TWO_OVER_PI * request.unit_error_value_usd * sd_reduction;
+            expected_value_usd += SQRT_TWO_OVER_PI * unit_error_value_usd * sd_reduction;
         }
         let mean_vrf = vrf_sum / (targets.len() as f64);
-        let net_voi_usd = expected_value_usd - cand.cost_usd;
+        let net_voi_usd = expected_value_usd - cand_cost_usd;
 
         scores.push(MeasurementVoiScore {
             id: cand.id.clone(),
             kind: cand.kind,
             description: cand.description.clone(),
             post_rank,
-            max_abs_corr_before: base_corr_max,
-            max_abs_corr_after: post_corr_max,
+            max_abs_corr_before: Qty::new(base_corr_max),
+            max_abs_corr_after: Qty::new(post_corr_max),
             resolves_identifiability: resolves,
-            mean_variance_reduction_fraction: mean_vrf,
-            expected_value_usd,
+            mean_variance_reduction_fraction: Qty::new(mean_vrf),
+            expected_value_usd: Qty::new(expected_value_usd),
             cost_usd: cand.cost_usd,
-            net_voi_usd,
+            net_voi_usd: Qty::new(net_voi_usd),
         });
     }
 
     scores.sort_by(|a, b| {
         b.resolves_identifiability
             .cmp(&a.resolves_identifiability)
-            .then_with(|| b.net_voi_usd.total_cmp(&a.net_voi_usd))
+            .then_with(|| b.net_voi_usd.value().total_cmp(&a.net_voi_usd.value()))
             .then_with(|| a.id.cmp(&b.id))
     });
 

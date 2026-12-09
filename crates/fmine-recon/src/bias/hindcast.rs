@@ -13,12 +13,13 @@ use fmine_claim::dag::{CheckedCone, ConeCut, TemporalGraph};
 use fmine_core::{Digest32, Encoder, ObjectId, blake3_hash, det};
 use fmine_evidence::{Refusal, RefusalCode};
 use fmine_time::{QuadTemporalStamp, ValidTime};
+use fmine_units::{Neutral, Qty};
 
 use super::{
     BiasObservation, HierarchicalBiasRequest, HierarchicalBiasResult, HierarchicalGroupPrior,
     MAX_HIERARCHICAL_PARAMS, NodeBiasSpec, fit_hierarchical_bias_posteriors,
 };
-use crate::ReconError;
+use crate::{Probability, ReconError, VarianceUnit};
 
 /// Most origins admitted in a single bounded replay.
 pub const MAX_ORIGINS: usize = 128;
@@ -31,7 +32,7 @@ pub struct HindcastModel {
     /// Temporal root covering all priors, fitted parameters and model-selection inputs.
     pub root: ObjectId,
     /// Central predictive interval level, strictly between zero and one.
-    pub confidence_level: f64,
+    pub confidence_level: Qty<Probability>,
     /// Retained investigation safeguard; this operation never applies a posterior update.
     pub surprise_alarm_active: bool,
     pub groups: Vec<HierarchicalGroupPrior>,
@@ -53,9 +54,9 @@ pub struct PredictionTarget {
     /// Root covering the target operator, error scale and all recipe-selection inputs.
     pub root: ObjectId,
     pub physical_window: ValidTime,
-    pub terms: Vec<(String, f64)>,
+    pub terms: Vec<(String, Qty<Neutral>)>,
     /// Known future observation noise, independent of the fitted history, strictly positive.
-    pub observation_sd: f64,
+    pub observation_sd: Qty<Neutral>,
 }
 
 /// One explicit historical decision cut and the prediction it is allowed to make.
@@ -81,19 +82,19 @@ pub struct FrozenBiasForecast {
     pub target_id: String,
     pub origin_cut_ns: i64,
     pub physical_window: ValidTime,
-    pub mean: f64,
-    pub standard_deviation: f64,
-    pub parameter_variance: f64,
-    pub observation_variance: f64,
-    pub lower: f64,
-    pub upper: f64,
-    pub confidence_level: f64,
+    pub mean: Qty<Neutral>,
+    pub standard_deviation: Qty<Neutral>,
+    pub parameter_variance: Qty<VarianceUnit>,
+    pub observation_variance: Qty<VarianceUnit>,
+    pub lower: Qty<Neutral>,
+    pub upper: Qty<Neutral>,
+    pub confidence_level: Qty<Probability>,
     /// Fixed prior predictive baseline, with the same target operator and future noise.
-    pub prior_mean: f64,
-    pub prior_standard_deviation: f64,
-    pub prior_parameter_variance: f64,
-    pub prior_lower: f64,
-    pub prior_upper: f64,
+    pub prior_mean: Qty<Neutral>,
+    pub prior_standard_deviation: Qty<Neutral>,
+    pub prior_parameter_variance: Qty<VarianceUnit>,
+    pub prior_lower: Qty<Neutral>,
+    pub prior_upper: Qty<Neutral>,
     pub admitted_observations: Vec<AdmittedObservation>,
     /// Diagnostic only: deliberately excluded from `digest` so future append/delete cannot rewrite it.
     pub withheld_observations: usize,
@@ -124,21 +125,23 @@ fn label(field: &str, value: &str) -> Result<(), ReconError> {
     Ok(())
 }
 
-fn ordered_terms(terms: &[(String, f64)]) -> Result<Vec<(String, f64)>, ReconError> {
+fn ordered_terms(
+    terms: &[(String, Qty<Neutral>)],
+) -> Result<Vec<(String, Qty<Neutral>)>, ReconError> {
     if terms.is_empty() || terms.len() > MAX_HIERARCHICAL_PARAMS {
         return Err(invalid("hindcast.terms", "empty or excessive operator"));
     }
     let mut seen = BTreeMap::new();
     for (node, value) in terms {
         label("hindcast.terms.node", node)?;
-        if !value.is_finite() || seen.insert(node.clone(), *value).is_some() {
+        if !value.value().is_finite() || seen.insert(node.clone(), *value).is_some() {
             return Err(invalid(
                 "hindcast.terms",
                 "non-finite coefficient or repeated node",
             ));
         }
     }
-    if seen.values().all(|&v| v == 0.0) {
+    if seen.values().all(|v| v.value() == 0.0) {
         return Err(invalid("hindcast.terms", "all-zero operator"));
     }
     Ok(seen.into_iter().collect())
@@ -282,7 +285,7 @@ fn freeze_one<'a>(
             "hindcast target must begin strictly after the origin cut and have an ordered physical window",
         ).into());
     }
-    let noise = origin.target.observation_sd;
+    let noise = origin.target.observation_sd.value();
     if !noise.is_finite() || noise <= 0.0 || !(noise * noise).is_finite() || noise * noise == 0.0 {
         return Err(invalid(
             "hindcast.target.observation_sd",
@@ -340,23 +343,25 @@ fn freeze_one<'a>(
             .node_ids
             .binary_search(id)
             .map_err(|_| invalid("hindcast.target.terms", format!("unknown bias node '{id}'")))?;
-        h[index] = *coefficient;
+        h[index] = coefficient.value();
     }
     let mut mean = 0.0;
     let mut parameter_variance = 0.0;
     let mut prior_mean = 0.0;
     let mut prior_parameter_variance = 0.0;
     for i in 0..k {
-        mean += h[i] * posterior.node_posteriors[i].posterior_mean;
-        prior_mean += h[i] * posterior.node_posteriors[i].prior_mean;
+        mean += h[i] * posterior.node_posteriors[i].posterior_mean.value();
+        prior_mean += h[i] * posterior.node_posteriors[i].prior_mean.value();
         for j in 0..k {
-            parameter_variance += h[i] * posterior.node_posterior_covariance[i * k + j] * h[j];
-            prior_parameter_variance += h[i] * posterior.node_prior_covariance[i * k + j] * h[j];
+            parameter_variance +=
+                h[i] * posterior.node_posterior_covariance[i * k + j].value() * h[j];
+            prior_parameter_variance +=
+                h[i] * posterior.node_prior_covariance[i * k + j].value() * h[j];
         }
     }
     let observation_variance = noise * noise;
     let standard_deviation = det::sqrt(parameter_variance + observation_variance);
-    let z = det::norm_ppf(0.5 + 0.5 * model.confidence_level);
+    let z = det::norm_ppf(0.5 + 0.5 * model.confidence_level.value());
     let lower = mean - z * standard_deviation;
     let upper = mean + z * standard_deviation;
     let prior_standard_deviation = det::sqrt(prior_parameter_variance + observation_variance);
@@ -390,18 +395,18 @@ fn freeze_one<'a>(
         target_id: origin.target.id.clone(),
         origin_cut_ns: origin.cut.decision_ns,
         physical_window: window,
-        mean,
-        standard_deviation,
-        parameter_variance,
-        observation_variance,
-        lower,
-        upper,
+        mean: Qty::new(mean),
+        standard_deviation: Qty::new(standard_deviation),
+        parameter_variance: Qty::new(parameter_variance),
+        observation_variance: Qty::new(observation_variance),
+        lower: Qty::new(lower),
+        upper: Qty::new(upper),
         confidence_level: model.confidence_level,
-        prior_mean,
-        prior_standard_deviation,
-        prior_parameter_variance,
-        prior_lower,
-        prior_upper,
+        prior_mean: Qty::new(prior_mean),
+        prior_standard_deviation: Qty::new(prior_standard_deviation),
+        prior_parameter_variance: Qty::new(prior_parameter_variance),
+        prior_lower: Qty::new(prior_lower),
+        prior_upper: Qty::new(prior_upper),
         admitted_observations: admitted
             .iter()
             .map(|(row, _, cone)| AdmittedObservation {
@@ -430,18 +435,18 @@ fn put_float(e: &mut Encoder, value: f64) {
     e.put_u64(value.to_bits());
 }
 
-fn put_terms(e: &mut Encoder, terms: &[(String, f64)]) {
+fn put_terms(e: &mut Encoder, terms: &[(String, Qty<Neutral>)]) {
     e.put_u64(terms.len() as u64);
     for (id, value) in terms {
         e.put_str(id);
-        put_float(e, *value);
+        put_float(e, value.value());
     }
 }
 
 fn forecast_digest(
     model: &HindcastModel,
     origin: &HindcastOrigin,
-    target_terms: &[(String, f64)],
+    target_terms: &[(String, Qty<Neutral>)],
     model_cone: &CheckedCone,
     target_cone: &CheckedCone,
     admitted: &[(&DatedBiasObservation, BiasObservation, CheckedCone)],
@@ -452,7 +457,7 @@ fn forecast_digest(
     e.put_i64(origin.cut.decision_ns);
     e.put_fixed(model_cone.digest().as_bytes());
     e.put_fixed(target_cone.digest().as_bytes());
-    put_float(&mut e, model.confidence_level);
+    put_float(&mut e, model.confidence_level.value());
     e.put_u8(u8::from(model.surprise_alarm_active));
     let mut groups: Vec<_> = model.groups.iter().collect();
     groups.sort_by(|a, b| a.group_id.cmp(&b.group_id));
@@ -461,9 +466,9 @@ fn forecast_digest(
         e.put_str(&group.group_id);
         e.put_str(group.source.as_str());
         e.put_str(group.target.as_str());
-        put_float(&mut e, group.hyper_mean);
-        put_float(&mut e, group.hyper_sd);
-        put_float(&mut e, group.between_node_sd);
+        put_float(&mut e, group.hyper_mean.value());
+        put_float(&mut e, group.hyper_sd.value());
+        put_float(&mut e, group.between_node_sd.value());
         e.put_str(group.refclass_id.as_ref().map_or("", |id| id.as_str()));
     }
     let mut nodes: Vec<_> = model.nodes.iter().collect();
@@ -476,8 +481,8 @@ fn forecast_digest(
         e.put_str(node.group_id.as_deref().unwrap_or(""));
         e.put_u8(u8::from(node.standalone_prior.is_some()));
         if let Some(prior) = node.standalone_prior {
-            put_float(&mut e, prior.mean);
-            put_float(&mut e, prior.std_dev);
+            put_float(&mut e, prior.mean.value());
+            put_float(&mut e, prior.std_dev.value());
         }
         e.put_str(node.refclass_id.as_ref().map_or("", |id| id.as_str()));
     }
@@ -485,32 +490,32 @@ fn forecast_digest(
     e.put_i64(origin.target.physical_window.start_ns);
     e.put_i64(origin.target.physical_window.end_ns);
     put_terms(&mut e, target_terms);
-    put_float(&mut e, origin.target.observation_sd);
+    put_float(&mut e, origin.target.observation_sd.value());
     e.put_u64(admitted.len() as u64);
     for (dated, row, cone) in admitted {
         e.put_fixed(cone.digest().as_bytes());
         e.put_str(&row.label);
         e.put_u32(row.period_index);
         put_terms(&mut e, &row.terms);
-        put_float(&mut e, row.observed);
-        put_float(&mut e, row.obs_sd);
+        put_float(&mut e, row.observed.value());
+        put_float(&mut e, row.obs_sd.value());
         e.put_i64(dated.stamp.physical_valid_time().start_ns);
         e.put_i64(dated.stamp.physical_valid_time().end_ns);
         e.put_i64(dated.stamp.collection_time());
         e.put_i64(dated.stamp.availability_time());
     }
     for value in [
-        forecast.mean,
-        forecast.standard_deviation,
-        forecast.parameter_variance,
-        forecast.observation_variance,
-        forecast.lower,
-        forecast.upper,
-        forecast.prior_mean,
-        forecast.prior_standard_deviation,
-        forecast.prior_parameter_variance,
-        forecast.prior_lower,
-        forecast.prior_upper,
+        forecast.mean.value(),
+        forecast.standard_deviation.value(),
+        forecast.parameter_variance.value(),
+        forecast.observation_variance.value(),
+        forecast.lower.value(),
+        forecast.upper.value(),
+        forecast.prior_mean.value(),
+        forecast.prior_standard_deviation.value(),
+        forecast.prior_parameter_variance.value(),
+        forecast.prior_lower.value(),
+        forecast.prior_upper.value(),
     ] {
         put_float(&mut e, value);
     }

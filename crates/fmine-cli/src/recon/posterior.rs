@@ -42,6 +42,7 @@ use fmine_recon::linear::{
     reconcile_named_system, refuse_direct_grade_reconciliation,
 };
 use fmine_registry::toml_subset::{TomlField, TomlValue, parse_subset};
+use fmine_units::Qty;
 
 use crate::worksheet_input::markdown_cell;
 use crate::{Envelope, NextAction, json_string as quote, worksheet_input};
@@ -618,7 +619,10 @@ fn evaluate_posterior(
                     independent_periods: req_str(f, "independent_periods")?
                         .parse()
                         .map_err(|_| input_err("independent_periods must be a positive u32"))?,
-                    shifts: parse_terms(req_str(f, "shifts")?, "shifts")?,
+                    shifts: parse_terms(req_str(f, "shifts")?, "shifts")?
+                        .into_iter()
+                        .map(|(k, v)| (k, Qty::new(v)))
+                        .collect(),
                 };
                 if scenario_specs.insert(id.to_owned(), scenario).is_some() {
                     return Err(input_err(format!("duplicate bias_scenario id '{id}'")));
@@ -659,8 +663,8 @@ fn evaluate_posterior(
                 }
                 measurements.push(MeasuredVariable {
                     key,
-                    observed,
-                    std_dev,
+                    observed: Qty::new(observed),
+                    std_dev: Qty::new(std_dev),
                 });
             }
             "covariance" => {
@@ -683,7 +687,7 @@ fn evaluate_posterior(
                 covariances.push(CovarianceOffDiagonal {
                     a: first,
                     b: second,
-                    covariance: value,
+                    covariance: Qty::new(value),
                 });
             }
             "constraint" => {
@@ -699,12 +703,12 @@ fn evaluate_posterior(
                             row.line
                         ))
                     })?;
-                    terms.push((key, coeff));
+                    terms.push((key, Qty::new(coeff)));
                 }
                 constraints.push(NamedLinearConstraint {
                     label,
                     terms,
-                    target,
+                    target: Qty::new(target),
                 });
             }
             "f_factor" => {
@@ -778,8 +782,8 @@ fn evaluate_posterior(
                 };
                 parity_notes.push(ParityExplanation {
                     metric_id: req_str(f, "metric_id")?.to_string(),
-                    site_value: req_f64(f, "site_value")?,
-                    recomputed_value: req_f64(f, "recomputed_value")?,
+                    site_value: Qty::new(req_f64(f, "site_value")?),
+                    recomputed_value: Qty::new(req_f64(f, "recomputed_value")?),
                     status,
                     rationale: req_str(f, "rationale")?.to_string(),
                 });
@@ -801,9 +805,9 @@ fn evaluate_posterior(
                     group_id: req_str(f, "group_id")?.to_string(),
                     source: parse_mining_source(req_str(f, "source")?)?,
                     target: parse_bias_target(req_str(f, "target")?)?,
-                    hyper_mean: req_f64(f, "hyper_mean")?,
-                    hyper_sd: req_f64(f, "hyper_sd")?,
-                    between_node_sd: req_f64(f, "between_node_sd")?,
+                    hyper_mean: Qty::new(req_f64(f, "hyper_mean")?),
+                    hyper_sd: Qty::new(req_f64(f, "hyper_sd")?),
+                    between_node_sd: Qty::new(req_f64(f, "between_node_sd")?),
                     refclass_id: None,
                 });
             }
@@ -817,8 +821,8 @@ fn evaluate_posterior(
                 let standalone_prior =
                     if get_field(f, "prior_mean").is_some() || get_field(f, "prior_sd").is_some() {
                         Some(StandaloneNodePrior {
-                            mean: req_f64(f, "prior_mean")?,
-                            std_dev: req_f64(f, "prior_sd")?,
+                            mean: Qty::new(req_f64(f, "prior_mean")?),
+                            std_dev: Qty::new(req_f64(f, "prior_sd")?),
                         })
                     } else {
                         None
@@ -848,9 +852,12 @@ fn evaluate_posterior(
                 bias_obs.push(BiasObservation {
                     label: req_str(f, "label")?.to_string(),
                     period_index,
-                    terms: parse_terms(req_str(f, "terms")?, "bias_obs.terms")?,
-                    observed: req_f64(f, "observed")?,
-                    obs_sd: req_f64(f, "obs_sd")?,
+                    terms: parse_terms(req_str(f, "terms")?, "bias_obs.terms")?
+                        .into_iter()
+                        .map(|(k, v)| (k, Qty::new(v)))
+                        .collect(),
+                    observed: Qty::new(req_f64(f, "observed")?),
+                    obs_sd: Qty::new(req_f64(f, "obs_sd")?),
                 });
             }
             "voi_candidate" => {
@@ -897,9 +904,9 @@ fn evaluate_posterior(
                 forecast_scores.push(RegisteredForecastScore {
                     forecast_id,
                     forecast_digest_hex,
-                    realized_mean: req_f64(f, "realized_mean")?,
+                    realized_mean: Qty::new(req_f64(f, "realized_mean")?),
                     interval_covered: parse_bool_field(f, "interval_covered", None)?,
-                    crps: req_f64(f, "crps")?,
+                    crps: Qty::new(req_f64(f, "crps")?),
                 });
             }
             other => {
@@ -925,10 +932,10 @@ fn evaluate_posterior(
     .map_err(|e| e.to_refusal())?;
 
     let policy = GrossErrorPolicy {
-        global_alpha,
-        measurement_alpha,
+        global_alpha: Qty::new(global_alpha),
+        measurement_alpha: Qty::new(measurement_alpha),
         multiplicity: MultiplicityCorrection::Sidak,
-        target_power: 0.80,
+        target_power: Qty::new(0.80),
         periods_per_quarter: 3,
     };
     let gross_error = evaluate_gross_errors(&linear, &policy).map_err(|e| e.to_refusal())?;
@@ -942,13 +949,13 @@ fn evaluate_posterior(
         })
         .collect::<Result<_, _>>()?;
     let confidence = GaussianConfidence::try_from(confidence_level)?;
-    let z_crit = confidence.critical_value();
+    let z_crit = confidence.critical_value().value();
 
     let mut node_quantities = Vec::new();
     let mut latent_inventories = Vec::new();
     for (idx, key) in linear.variables.iter().enumerate() {
-        let mean = linear.estimates[idx];
-        let sd = linear.posterior_std_devs[idx];
+        let mean = linear.estimates[idx].value();
+        let sd = linear.posterior_std_devs[idx].value();
         let ci_lower = mean - z_crit * sd;
         let ci_upper = mean + z_crit * sd;
         if !(mean.is_finite() && sd.is_finite() && ci_lower.is_finite() && ci_upper.is_finite()) {
@@ -962,10 +969,10 @@ fn evaluate_posterior(
         }
         let entry = CertifiedQuantityInterval {
             id: var_label(key),
-            mean,
-            std_dev: sd,
-            ci_lower,
-            ci_upper,
+            mean: Qty::new(mean),
+            std_dev: Qty::new(sd),
+            ci_lower: Qty::new(ci_lower),
+            ci_upper: Qty::new(ci_upper),
         };
         if matches!(key, VariableKey::InventoryDelta { .. }) {
             latent_inventories.push(entry);
@@ -1019,7 +1026,7 @@ fn evaluate_posterior(
     if !bias_nodes.is_empty() {
         let fit = fit_hierarchical_bias_posteriors(&HierarchicalBiasRequest {
             evidence_cut_id: evidence_cut_id.clone(),
-            confidence_level,
+            confidence_level: Qty::new(confidence_level),
             surprise_alarm_active,
             groups: bias_groups,
             nodes: bias_nodes,
@@ -1056,14 +1063,14 @@ fn evaluate_posterior(
                     id: vc.id.clone(),
                     kind: vc.kind,
                     description: vc.description.clone(),
-                    design_row,
-                    obs_sd: vc.obs_sd,
-                    cost_usd: vc.cost_usd,
+                    design_row: design_row.into_iter().map(Qty::new).collect(),
+                    obs_sd: Qty::new(vc.obs_sd),
+                    cost_usd: Qty::new(vc.cost_usd),
                 });
             }
             voi_scores = evaluate_measurement_voi(&MeasurementVoiRequest {
                 baseline: &id_rep,
-                unit_error_value_usd,
+                unit_error_value_usd: Qty::new(unit_error_value_usd),
                 target_indices: Vec::new(),
                 candidates,
             })
@@ -1071,7 +1078,7 @@ fn evaluate_posterior(
         }
 
         let best_sep = voi_scores.first().map_or_else(
-            || ("none_declared".to_string(), 0.0_f64),
+            || ("none_declared".to_string(), Qty::new(0.0_f64)),
             |s| (s.id.clone(), s.net_voi_usd),
         );
         let contrast = id_rep
@@ -1220,26 +1227,26 @@ fn render_markdown(
     let _ = writeln!(
         md,
         "## Balance & Gross-Error Diagnostics\n\n- Global chi-square: `{:.4}` (df = {}, p = `{:.4}`, crit = `{:.4}`)\n- Max relative closure error: `{:.3e}` (`PO-TOUCH-1`)\n- Commit disposition (`INV-005`): `{disp_str}`\n",
-        eval.gross_error.global_chi_square,
+        eval.gross_error.global_chi_square.value(),
         eval.gross_error.degrees_of_freedom,
-        eval.gross_error.global_p_value,
-        eval.gross_error.global_critical_value,
-        eval.linear.max_relative_closure_error,
+        eval.gross_error.global_p_value.value(),
+        eval.gross_error.global_critical_value.value(),
+        eval.linear.max_relative_closure_error.value(),
     );
     md.push_str(
         "\n| Variable | Observed | Reconciled | Adjustment | Posterior SD | Norm Adj (z) |\n|---|---:|---:|---:|---:|---:|\n",
     );
     for (i, key) in eval.linear.variables.iter().enumerate() {
         let z_str = eval.linear.normalized_adjustments[i]
-            .map_or_else(|| "n/a".to_string(), |z| format!("{z:+.3}"));
+            .map_or_else(|| "n/a".to_string(), |z| format!("{:+.3}", z.value()));
         let _ = writeln!(
             md,
             "| {} | {:.4} | {:.4} | {:+.4} | {:.4} | {} |",
             markdown_cell(&var_label(key)),
-            eval.linear.observed[i],
-            eval.linear.estimates[i],
-            eval.linear.adjustments[i],
-            eval.linear.posterior_std_devs[i],
+            eval.linear.observed[i].value(),
+            eval.linear.estimates[i].value(),
+            eval.linear.adjustments[i].value(),
+            eval.linear.posterior_std_devs[i].value(),
             z_str,
         );
     }
@@ -1251,7 +1258,7 @@ fn render_markdown(
                 md,
                 "\n### {}\n\nGlobal rejection probability {:.2}% over {} independent period(s).\n",
                 markdown_cell(id),
-                100.0 * scenario.analysis.global_power,
+                100.0 * scenario.analysis.global_power.value(),
                 scenario.independent_periods
             );
             md.push_str("| Shifted measurement | Declared shift | Basis | Channel-unit change |\n|---|---:|---|---:|\n");
@@ -1260,9 +1267,9 @@ fn render_markdown(
                     md,
                     "| {} | {} | {} | {} |",
                     markdown_cell(&var_label(&shift.variable)),
-                    shift.declared,
+                    shift.declared.value(),
                     scenario.basis.label(),
-                    shift.channel_delta
+                    shift.channel_delta.value()
                 );
             }
             md.push_str("\n| Measurement test | Rejection probability |\n|---|---:|\n");
@@ -1271,7 +1278,7 @@ fn render_markdown(
                     md,
                     "| {} | {:.2}% |",
                     markdown_cell(&var_label(&test.variable)),
-                    100.0 * test.detection_power
+                    100.0 * test.detection_power.value()
                 );
             }
         }
@@ -1291,9 +1298,9 @@ fn render_markdown(
                 "| {} | {} | {:.5} | {:.5} | {:.5} |",
                 markdown_cell(&ff.registry_key),
                 markdown_cell(&ff.definition_version),
-                ff.mean,
-                ff.ci_lower,
-                ff.ci_upper,
+                ff.mean.value(),
+                ff.ci_lower.value(),
+                ff.ci_upper.value(),
             );
         }
     }
@@ -1322,10 +1329,10 @@ fn render_markdown(
                     "| {} / {} | {:.3} | {} | {} | {:.2} |",
                     markdown_cell(&rp.first),
                     markdown_cell(&rp.second),
-                    rp.correlation,
+                    rp.correlation.value(),
                     markdown_cell(&rp.determined_contrast),
                     markdown_cell(&rp.separating_measurement),
-                    rp.net_voi_usd,
+                    rp.net_voi_usd.value(),
                 );
             }
         }
@@ -1383,14 +1390,14 @@ fn posterior_core_json(eval: &EvaluatedPosterior, source_json: &str) -> String {
         .enumerate()
         .map(|(i, k)| {
             let z = eval.linear.normalized_adjustments[i]
-                .map_or_else(|| "null".to_string(), json_f64);
+                .map_or_else(|| "null".to_string(), |v| json_f64(v.value()));
             format!(
                 "{{\"variable\":{},\"observed\":{},\"reconciled\":{},\"adjustment\":{},\"posterior_sd\":{},\"normalized_adjustment\":{z}}}",
                 quote(&var_label(k)),
-                json_f64(eval.linear.observed[i]),
-                json_f64(eval.linear.estimates[i]),
-                json_f64(eval.linear.adjustments[i]),
-                json_f64(eval.linear.posterior_std_devs[i]),
+                json_f64(eval.linear.observed[i].value()),
+                json_f64(eval.linear.estimates[i].value()),
+                json_f64(eval.linear.adjustments[i].value()),
+                json_f64(eval.linear.posterior_std_devs[i].value()),
             )
         })
         .collect();
@@ -1402,9 +1409,9 @@ fn posterior_core_json(eval: &EvaluatedPosterior, source_json: &str) -> String {
                 "{{\"registry_key\":{},\"definition_version\":{},\"mean\":{},\"ci_lower\":{},\"ci_upper\":{}}}",
                 quote(&f.registry_key),
                 quote(&f.definition_version),
-                json_f64(f.mean),
-                json_f64(f.ci_lower),
-                json_f64(f.ci_upper),
+                json_f64(f.mean.value()),
+                json_f64(f.ci_lower.value()),
+                json_f64(f.ci_upper.value()),
             )
         })
         .collect();
@@ -1420,10 +1427,10 @@ fn posterior_core_json(eval: &EvaluatedPosterior, source_json: &str) -> String {
                 "{{\"first\":{},\"second\":{},\"correlation\":{},\"refusal_code\":\"FMINE-REF-104\",\"determined_contrast\":{},\"separating_measurement\":{},\"net_voi_usd\":{}}}",
                 quote(&rp.first),
                 quote(&rp.second),
-                json_f64(rp.correlation),
+                json_f64(rp.correlation.value()),
                 quote(&rp.determined_contrast),
                 quote(&rp.separating_measurement),
-                json_f64(rp.net_voi_usd),
+                json_f64(rp.net_voi_usd.value()),
             )
         })
         .collect();
@@ -1434,12 +1441,12 @@ fn posterior_core_json(eval: &EvaluatedPosterior, source_json: &str) -> String {
         .map(|m| {
             let q_pct = m
                 .measurement_mdb_quarter_pct
-                .map_or_else(|| "null".to_string(), json_f64);
+                .map_or_else(|| "null".to_string(), |v| json_f64(v.value()));
             format!(
                 "{{\"variable\":{},\"single_period_mdb\":{},\"quarter_mdb\":{},\"quarter_mdb_pct\":{q_pct}}}",
                 quote(&var_label(&m.variable)),
-                json_f64(m.measurement_mdb_single_period),
-                json_f64(m.measurement_mdb_quarter),
+                json_f64(m.measurement_mdb_single_period.value()),
+                json_f64(m.measurement_mdb_quarter.value()),
             )
         })
         .collect();
@@ -1452,9 +1459,9 @@ fn posterior_core_json(eval: &EvaluatedPosterior, source_json: &str) -> String {
                 format!(
                     r#"{{"variable":{},"declared":{},"observed":{},"channel_delta":{}}}"#,
                     quote(&var_label(&shift.variable)),
-                    shift.declared,
-                    shift.observed,
-                    shift.channel_delta
+                    shift.declared.value(),
+                    shift.observed.value(),
+                    shift.channel_delta.value()
                 )
             })
             .collect();
@@ -1463,15 +1470,15 @@ fn posterior_core_json(eval: &EvaluatedPosterior, source_json: &str) -> String {
             tests.push(format!(
                 r#"{{"variable":{},"expected_z":{},"power":{}}}"#,
                 quote(&var_label(&test.variable)),
-                test.non_centrality_mean,
-                test.detection_power
+                test.non_centrality_mean.value(),
+                test.detection_power.value()
             ));
         }
         let analysis = &scenario.analysis;
         scenarios.push(format!(r#"{{"id":{},"basis":{},"independent_periods":{},"shifts":[{}],"global_noncentrality":{},"global_critical_value":{},"global_power":{},"measurement_z_critical":{},"measurement_tests":[{}]}}"#,
             quote(id),quote(scenario.basis.label()),scenario.independent_periods,shifts.join(","),
-            analysis.global_non_centrality,analysis.global_critical_value,analysis.global_power,
-            analysis.measurement_z_critical,tests.join(",")));
+            analysis.global_non_centrality.value(),analysis.global_critical_value.value(),analysis.global_power.value(),
+            analysis.measurement_z_critical.value(),tests.join(",")));
     }
     let voi_json: Vec<String> = eval
         .voi_scores
@@ -1483,10 +1490,10 @@ fn posterior_core_json(eval: &EvaluatedPosterior, source_json: &str) -> String {
                 quote(s.kind.as_str()),
                 s.resolves_identifiability,
                 s.post_rank,
-                json_f64(s.max_abs_corr_after),
-                json_f64(s.expected_value_usd),
-                json_f64(s.cost_usd),
-                json_f64(s.net_voi_usd),
+                json_f64(s.max_abs_corr_after.value()),
+                json_f64(s.expected_value_usd.value()),
+                json_f64(s.cost_usd.value()),
+                json_f64(s.net_voi_usd.value()),
             )
         })
         .collect();
@@ -1507,11 +1514,11 @@ fn posterior_core_json(eval: &EvaluatedPosterior, source_json: &str) -> String {
         eval.review_target_digest
             .as_deref()
             .map_or_else(|| "null".into(), quote),
-        json_f64(eval.gross_error.global_chi_square),
+        json_f64(eval.gross_error.global_chi_square.value()),
         eval.gross_error.degrees_of_freedom,
-        json_f64(eval.gross_error.global_p_value),
-        json_f64(eval.gross_error.global_critical_value),
-        json_f64(eval.linear.max_relative_closure_error),
+        json_f64(eval.gross_error.global_p_value.value()),
+        json_f64(eval.gross_error.global_critical_value.value()),
+        json_f64(eval.linear.max_relative_closure_error.value()),
         quote(disp),
         eval.cert_balance
             .flagged_suspects

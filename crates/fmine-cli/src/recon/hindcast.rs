@@ -85,25 +85,30 @@ impl Scores {
     fn calculate(forecast: &FrozenBiasForecast, value: f64, prior: bool) -> Result<Self, Refusal> {
         let (mean, sd, lo, hi) = if prior {
             (
-                forecast.prior_mean,
-                forecast.prior_standard_deviation,
-                forecast.prior_lower,
-                forecast.prior_upper,
+                forecast.prior_mean.value(),
+                forecast.prior_standard_deviation.value(),
+                forecast.prior_lower.value(),
+                forecast.prior_upper.value(),
             )
         } else {
             (
-                forecast.mean,
-                forecast.standard_deviation,
-                forecast.lower,
-                forecast.upper,
+                forecast.mean.value(),
+                forecast.standard_deviation.value(),
+                forecast.lower.value(),
+                forecast.upper.value(),
             )
         };
         let failure = |error| domain_err(format!("{} score: {error}", forecast.origin_id));
         Ok(Self {
             crps: gaussian_crps(mean, sd, value).map_err(failure)?,
             negative_log_density: gaussian_log_score(mean, sd, value).map_err(failure)?,
-            interval: winkler_interval_score(lo, hi, 1.0 - forecast.confidence_level, value)
-                .map_err(failure)?,
+            interval: winkler_interval_score(
+                lo,
+                hi,
+                1.0 - forecast.confidence_level.value(),
+                value,
+            )
+            .map_err(failure)?,
             covered: value >= lo && value <= hi,
         })
     }
@@ -122,8 +127,8 @@ fn forecast_claim(f: &FrozenBiasForecast, source: &SourceAnchor) -> String {
         (),
         &f.digest.to_hex(),
         Representation::Gaussian {
-            mean: f.mean,
-            std_dev: f.standard_deviation,
+            mean: f.mean.value(),
+            std_dev: f.standard_deviation.value(),
         },
         SpatialSupport::PeriodAggregate,
         AdditivityClass::NonAdditive,
@@ -210,16 +215,16 @@ fn render(
             "\"lower\":{},\"upper\":{},\"confidence_level\":{},\"prior\":{{\"mean\":{},\"standard_deviation\":{},\"lower\":{},\"upper\":{}}},",
             "\"admitted_observations\":[{}],\"withheld_observations\":{},\"requires_investigation_case\":{},\"outcome\":{}}}"),
             quote(&f.origin_id), quote(&f.target_id), f.origin_cut_ns, f.physical_window.start_ns, f.physical_window.end_ns,
-            quote(&f.digest.to_hex()), quote(&forecast_claim(f, source)), f.mean, f.standard_deviation, f.parameter_variance,
-            f.observation_variance, f.lower, f.upper, f.confidence_level, f.prior_mean, f.prior_standard_deviation, f.prior_lower, f.prior_upper,
+            quote(&f.digest.to_hex()), quote(&forecast_claim(f, source)), f.mean.value(), f.standard_deviation.value(), f.parameter_variance.value(),
+            f.observation_variance.value(), f.lower.value(), f.upper.value(), f.confidence_level.value(), f.prior_mean.value(), f.prior_standard_deviation.value(), f.prior_lower.value(), f.prior_upper.value(),
             admitted, f.withheld_observations, f.posterior.update_event.requires_investigation_case, score_json));
         markdown.push_str(&format!(
             "| {} | {} | {} | [{}, {}] | {} | {} | {} |\n",
             markdown_cell(&f.origin_id),
             f.admitted_observations.len(),
-            f.mean,
-            f.lower,
-            f.upper,
+            f.mean.value(),
+            f.lower.value(),
+            f.upper.value(),
             outcome_text,
             learned_text,
             prior_text

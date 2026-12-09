@@ -18,30 +18,35 @@ use fmine_core::det;
 use fmine_core::hash::blake3_hash;
 use fmine_flow::graph::{FlowGraph, NodeClass};
 use fmine_numerics::reconciliation::nonlinear::{NonlinearProblem, reconcile_nonlinear};
+use fmine_units::{Contained, Dry, Mass, Neutral, Qty};
 
 use crate::error::ReconError;
 use crate::linear::PO_TOUCH_1_RELATIVE_TOLERANCE;
+use crate::{
+    Correlation, ExtensiveUnit, FactorRatio, GramsPerTonne, MassFractionDim, Percent, Statistic,
+    VarianceUnit,
+};
 
 /// Typed elemental grade value converted explicitly to dimensionless mass fraction `(0, 1)`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum GradeValue {
     /// Dimensionless mass fraction (`0.01` = 1%, `1e-6` = 1 g/t = 1 ppm).
-    MassFraction(f64),
+    MassFraction(Qty<MassFractionDim>),
     /// Weight percent (`%`, divided by `100.0` to obtain mass fraction).
-    Percent(f64),
+    Percent(Qty<Percent>),
     /// Grams per dry metric tonne (`g/t` = ppm, divided by `1_000_000.0` to obtain mass fraction).
-    GramsPerTonne(f64),
+    GramsPerTonne(Qty<GramsPerTonne>),
 }
 
 impl GradeValue {
     /// Converts this typed grade to dimensionless mass fraction.
     #[must_use]
-    pub fn to_mass_fraction(self) -> f64 {
-        match self {
-            Self::MassFraction(x) => x,
-            Self::Percent(pct) => pct * 1.0e-2,
-            Self::GramsPerTonne(gt) => gt * 1.0e-6,
-        }
+    pub fn to_mass_fraction(self) -> Qty<MassFractionDim> {
+        Qty::new(match self {
+            Self::MassFraction(x) => x.value(),
+            Self::Percent(pct) => pct.value() * 1.0e-2,
+            Self::GramsPerTonne(gt) => gt.value() * 1.0e-6,
+        })
     }
 }
 
@@ -49,9 +54,9 @@ impl GradeValue {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ObservedScalar {
     /// Observed value (`> 0`).
-    pub observed: f64,
+    pub observed: Qty<Mass, Dry>,
     /// Measurement standard deviation (`> 0`).
-    pub std_dev: f64,
+    pub std_dev: Qty<Mass, Dry>,
 }
 
 /// Measured elemental assay grade observation with 1-sigma uncertainty.
@@ -81,7 +86,7 @@ pub struct BilinearObsCorrelation {
     /// Second raw observation (distinct from `a`).
     pub b: BilinearObsRef,
     /// Correlation coefficient `rho in (-1, 1)`.
-    pub correlation: f64,
+    pub correlation: Qty<Correlation>,
 }
 
 /// Raw measurements attached to one stream of a metallurgical circuit.
@@ -109,24 +114,24 @@ pub struct BilinearFlowRequest<'a> {
     /// Maximum Gauss–Newton SQP iterations (`1..=128`, default `64`).
     pub max_iterations: usize,
     /// Relative closure tolerance on every mass & metal balance (default `1e-9`).
-    pub relative_closure_tolerance: f64,
+    pub relative_closure_tolerance: Qty<Neutral>,
 }
 
 /// Post-reconciliation derived grade for one `(stream, element)` (`G-TOUCH-1`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ReconciledGrade {
     /// Reconciled contained elemental metal mass `m_hat` (same mass unit as `dry_mass`).
-    pub metal_mass: f64,
+    pub metal_mass: Qty<Mass, Dry, Contained>,
     /// Local standard deviation of `m_hat`.
-    pub metal_mass_sd: f64,
+    pub metal_mass_sd: Qty<Mass, Dry, Contained>,
     /// Derived reconciled grade `g_hat = m_hat / M_hat` as dimensionless mass fraction.
-    pub grade_mass_fraction: f64,
+    pub grade_mass_fraction: Qty<MassFractionDim>,
     /// Derived reconciled grade in `%` (`100 * g_hat`).
-    pub grade_pct: f64,
+    pub grade_pct: Qty<Percent>,
     /// Derived reconciled grade in `g/t` (`1e6 * g_hat`).
-    pub grade_g_per_t: f64,
+    pub grade_g_per_t: Qty<GramsPerTonne>,
     /// First-order delta-method local standard deviation of `g_hat` (mass fraction).
-    pub grade_mass_fraction_sd: f64,
+    pub grade_mass_fraction_sd: Qty<MassFractionDim>,
 }
 
 /// Reconciled extensive and derived intensive state of one stream.
@@ -137,9 +142,9 @@ pub struct ReconciledStreamState {
     /// Whether this stream's dry mass was directly measured (`false` if inferred from conservation).
     pub dry_mass_was_measured: bool,
     /// Reconciled dry solid mass `M_hat`.
-    pub dry_mass: f64,
+    pub dry_mass: Qty<Mass, Dry>,
     /// Local standard deviation of `M_hat`.
-    pub dry_mass_sd: f64,
+    pub dry_mass_sd: Qty<Mass, Dry>,
     /// Reconciled elemental metal masses and post-reconciliation derived grades by element.
     pub elements: BTreeMap<String, ReconciledGrade>,
 }
@@ -152,9 +157,9 @@ pub struct NodeElementRecovery {
     /// Outgoing stream ID (e.g. concentrate stream).
     pub stream_id: String,
     /// Reconciled dry mass pull `M_out / sum(M_in)`.
-    pub mass_pull: f64,
+    pub mass_pull: Qty<FactorRatio>,
     /// Reconciled elemental metal recoveries `m_{out,e} / sum(m_{in,e})` keyed by element.
-    pub element_recoveries: BTreeMap<String, f64>,
+    pub element_recoveries: BTreeMap<String, Qty<FactorRatio>>,
 }
 
 /// Complete result of bilinear tonnes × grade metallurgical reconciliation (`BD-151`).
@@ -167,17 +172,17 @@ pub struct BilinearReconResult {
     /// Full canonical state labels (all stream dry masses followed by `(stream, element)` metal masses).
     pub state_labels: Vec<String>,
     /// Full reconciled extensive state vector matching `state_labels`.
-    pub full_estimates: Vec<f64>,
+    pub full_estimates: Vec<Qty<ExtensiveUnit>>,
     /// Full row-major local tangent covariance matching `state_labels`.
-    pub full_local_covariance: Vec<f64>,
+    pub full_local_covariance: Vec<Qty<VarianceUnit>>,
     /// Squared Mahalanobis measurement objective `r(x)^T R^-1 r(x)`.
-    pub objective: f64,
+    pub objective: Qty<Statistic>,
     /// Number of independent balance equations reconciled (`dry_mass + elemental_metal` across interior nodes).
     pub total_balance_equations: usize,
     /// Net statistical redundancy (`raw_observations + total_balance_equations - total_extensive_states`).
     pub degrees_of_freedom: usize,
     /// Maximum relative closure error across all interior mass and metal balances (`<= tol`).
-    pub max_relative_closure_error: f64,
+    pub max_relative_closure_error: Qty<Neutral>,
     /// Gauss–Newton SQP iterations taken to converge.
     pub iterations: usize,
     /// Line-search backtracks taken.
@@ -203,15 +208,16 @@ pub fn reconcile_bilinear_flow(
             format!("must lie in 1..=128, got {}", request.max_iterations),
         ));
     }
-    if !(request.relative_closure_tolerance.is_finite()
-        && request.relative_closure_tolerance > 0.0
-        && request.relative_closure_tolerance <= PO_TOUCH_1_RELATIVE_TOLERANCE)
+    let rel_closure_tol = request.relative_closure_tolerance.value();
+    if !(rel_closure_tol.is_finite()
+        && rel_closure_tol > 0.0
+        && rel_closure_tol <= PO_TOUCH_1_RELATIVE_TOLERANCE)
     {
         return Err(ReconError::invalid(
             "bilinear.relative_closure_tolerance",
             format!(
-                "must lie in (0, {:.1e}] (PO-TOUCH-1), got {}",
-                PO_TOUCH_1_RELATIVE_TOLERANCE, request.relative_closure_tolerance
+                "must lie in (0, {:.1e}] (PO-TOUCH-1), got {rel_closure_tol}",
+                PO_TOUCH_1_RELATIVE_TOLERANCE
             ),
         ));
     }
@@ -295,11 +301,9 @@ pub fn reconcile_bilinear_flow(
             ));
         };
         if let Some(dm) = obs.dry_mass {
-            if !(dm.observed.is_finite()
-                && dm.observed > 0.0
-                && dm.std_dev.is_finite()
-                && dm.std_dev > 0.0)
-            {
+            let dm_obs = dm.observed.value();
+            let dm_sd = dm.std_dev.value();
+            if !(dm_obs.is_finite() && dm_obs > 0.0 && dm_sd.is_finite() && dm_sd > 0.0) {
                 return Err(ReconError::invalid(
                     "bilinear.dry_mass",
                     format!("stream '{sid}' requires finite dry_mass > 0 and std_dev > 0"),
@@ -307,7 +311,7 @@ pub fn reconcile_bilinear_flow(
             }
             let slot = measured_mass_streams.len();
             measured_mass_streams.push(s_i);
-            mass_obs_vals.push((dm.observed, dm.std_dev));
+            mass_obs_vals.push((dm_obs, dm_sd));
             stream_to_meas_mass_slot[s_i] = Some(slot);
         }
     }
@@ -339,8 +343,8 @@ pub fn reconcile_bilinear_flow(
                     format!("missing '{el}' assay grade observation on stream '{sid}'"),
                 ));
             };
-            let g = og.grade.to_mass_fraction();
-            let sd = og.std_dev.to_mass_fraction();
+            let g = og.grade.to_mass_fraction().value();
+            let sd = og.std_dev.to_mass_fraction().value();
             if !(g.is_finite() && g > 0.0 && g < 1.0 && sd.is_finite() && sd > 0.0) {
                 return Err(ReconError::invalid(
                     "bilinear.element_grades",
@@ -508,7 +512,7 @@ pub fn reconcile_bilinear_flow(
                     *v *= inv_scale;
                 }
                 constraint_rows.push(row);
-                tolerances.push((0.5 * request.relative_closure_tolerance).max(1e-14));
+                tolerances.push((0.5 * rel_closure_tol).max(1e-14));
                 total_balance_equations += 1;
             }
         }
@@ -540,7 +544,7 @@ pub fn reconcile_bilinear_flow(
                     *v *= inv_scale;
                 }
                 constraint_rows.push(row);
-                tolerances.push((0.5 * request.relative_closure_tolerance).max(1e-14));
+                tolerances.push((0.5 * rel_closure_tol).max(1e-14));
                 total_balance_equations += 1;
             }
         }
@@ -585,10 +589,11 @@ pub fn reconcile_bilinear_flow(
     }
     let mut seen_corr = BTreeSet::new();
     for corr in &request.observation_correlations {
-        if !(corr.correlation.is_finite() && corr.correlation > -1.0 && corr.correlation < 1.0) {
+        let rho = corr.correlation.value();
+        if !(rho.is_finite() && rho > -1.0 && rho < 1.0) {
             return Err(ReconError::invalid(
                 "bilinear.observation_correlations",
-                format!("correlation {} must lie in (-1, 1)", corr.correlation),
+                format!("correlation {rho} must lie in (-1, 1)"),
             ));
         }
         let Some(&ia) = obs_index.get(&corr.a) else {
@@ -616,8 +621,8 @@ pub fn reconcile_bilinear_flow(
                 "duplicate observation correlation entry",
             ));
         }
-        correlation[ia * p_obs + ib] = corr.correlation;
-        correlation[ib * p_obs + ia] = corr.correlation;
+        correlation[ia * p_obs + ib] = rho;
+        correlation[ib * p_obs + ia] = rho;
     }
 
     // Solve constrained nonlinear WLS via fmine-numerics::reconciliation::nonlinear.
@@ -797,11 +802,10 @@ pub fn reconcile_bilinear_flow(
             }
         }
     }
-    if !max_rel_err.is_finite() || max_rel_err > request.relative_closure_tolerance {
+    if !max_rel_err.is_finite() || max_rel_err > rel_closure_tol {
         return Err(ReconError::NumericalFailure {
             detail: format!(
-                "bilinear conservation audit failed: max relative closure error {max_rel_err:.3e} > {:.1e}",
-                request.relative_closure_tolerance
+                "bilinear conservation audit failed: max relative closure error {max_rel_err:.3e} > {rel_closure_tol:.1e}",
             ),
         });
     }
@@ -830,12 +834,12 @@ pub fn reconcile_bilinear_flow(
                 elem_map.insert(
                     el.clone(),
                     ReconciledGrade {
-                        metal_mass,
-                        metal_mass_sd: det::sqrt(metal_var),
-                        grade_mass_fraction: g_mf,
-                        grade_pct: g_mf * 100.0,
-                        grade_g_per_t: g_mf * 1.0e6,
-                        grade_mass_fraction_sd: det::sqrt(g_var),
+                        metal_mass: Qty::new(metal_mass),
+                        metal_mass_sd: Qty::new(det::sqrt(metal_var)),
+                        grade_mass_fraction: Qty::new(g_mf),
+                        grade_pct: Qty::new(g_mf * 100.0),
+                        grade_g_per_t: Qty::new(g_mf * 1.0e6),
+                        grade_mass_fraction_sd: Qty::new(det::sqrt(g_var)),
                     },
                 );
             }
@@ -845,8 +849,8 @@ pub fn reconcile_bilinear_flow(
             ReconciledStreamState {
                 stream_id: sid.clone(),
                 dry_mass_was_measured: stream_to_meas_mass_slot[s_i].is_some(),
-                dry_mass,
-                dry_mass_sd,
+                dry_mass: Qty::new(dry_mass),
+                dry_mass_sd: Qty::new(dry_mass_sd),
                 elements: elem_map,
             },
         );
@@ -891,13 +895,13 @@ pub fn reconcile_bilinear_flow(
                     && let Some(&in_e) = total_in_elem.get(el.as_str())
                     && in_e > 0.0
                 {
-                    elem_recs.insert(el.clone(), full_estimates[slot] / in_e);
+                    elem_recs.insert(el.clone(), Qty::new(full_estimates[slot] / in_e));
                 }
             }
             recoveries.push(NodeElementRecovery {
                 node_id: node.id.clone(),
                 stream_id: s.id.clone(),
-                mass_pull,
+                mass_pull: Qty::new(mass_pull),
                 element_recoveries: elem_recs,
             });
         }
@@ -931,12 +935,12 @@ pub fn reconcile_bilinear_flow(
         streams,
         recoveries,
         state_labels,
-        full_estimates,
-        full_local_covariance,
-        objective: nl.objective,
+        full_estimates: full_estimates.into_iter().map(Qty::new).collect(),
+        full_local_covariance: full_local_covariance.into_iter().map(Qty::new).collect(),
+        objective: Qty::new(nl.objective),
         total_balance_equations,
         degrees_of_freedom,
-        max_relative_closure_error: max_rel_err,
+        max_relative_closure_error: Qty::new(max_rel_err),
         iterations: nl.iterations,
         backtracks: nl.backtracks,
         digest_hex,

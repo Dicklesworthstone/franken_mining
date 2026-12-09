@@ -64,6 +64,7 @@ use fmine_recon::identifiability::{
 use fmine_recon::linear::{
     ExtensiveChannel, LinearFlowRequest, MeasuredVariable, VariableKey, reconcile_flow_graph,
 };
+use fmine_units::Qty;
 use fmine_verify::checks::{verify_certificate_bytes, verify_certificate_file};
 use fmine_verify::run_cli;
 
@@ -215,84 +216,87 @@ fn test_gate_touch_02_bias_recovery_sbc_identifiability_and_5pct_power() {
                 label: format!("f1_dom_a_p{period}"),
                 period_index: period,
                 terms: vec![
-                    ("domain_a_rm".to_string(), 1.0),
-                    ("dilution".to_string(), 1.0),
+                    ("domain_a_rm".to_string(), Qty::new(1.0)),
+                    ("dilution".to_string(), Qty::new(1.0)),
                 ],
-                observed: b_dom_a + b_dil + OBS_SD_RATIO * next_std_normal(&mut rng_gen),
-                obs_sd: OBS_SD_RATIO,
+                observed: Qty::new(b_dom_a + b_dil + OBS_SD_RATIO * next_std_normal(&mut rng_gen)),
+                obs_sd: Qty::new(OBS_SD_RATIO),
             });
             observations.push(BiasObservation {
                 label: format!("f1_dom_b_p{period}"),
                 period_index: period,
                 terms: vec![
-                    ("domain_b_rm".to_string(), 1.0),
-                    ("dilution".to_string(), 1.0),
+                    ("domain_b_rm".to_string(), Qty::new(1.0)),
+                    ("dilution".to_string(), Qty::new(1.0)),
                 ],
-                observed: b_dom_b + b_dil + OBS_SD_RATIO * next_std_normal(&mut rng_gen),
-                obs_sd: OBS_SD_RATIO,
+                observed: Qty::new(b_dom_b + b_dil + OBS_SD_RATIO * next_std_normal(&mut rng_gen)),
+                obs_sd: Qty::new(OBS_SD_RATIO),
             });
             // F2 resource vs mill head sampler.
             observations.push(BiasObservation {
                 label: format!("f2_sampler_p{period}"),
                 period_index: period,
                 terms: vec![
-                    ("domain_a_rm".to_string(), 1.0),
-                    ("sampler".to_string(), -1.0),
+                    ("domain_a_rm".to_string(), Qty::new(1.0)),
+                    ("sampler".to_string(), Qty::new(-1.0)),
                 ],
-                observed: b_dom_a - b_sam + OBS_SD_RATIO * next_std_normal(&mut rng_gen),
-                obs_sd: OBS_SD_RATIO,
+                observed: Qty::new(b_dom_a - b_sam + OBS_SD_RATIO * next_std_normal(&mut rng_gen)),
+                obs_sd: Qty::new(OBS_SD_RATIO),
             });
             // Stockpile dry tonnage balance: survey + density.
             observations.push(BiasObservation {
                 label: format!("stockpile_tonnes_p{period}"),
                 period_index: period,
-                terms: vec![("survey".to_string(), 1.0), ("density".to_string(), 1.0)],
-                observed: b_sur + b_den + OBS_SD_RATIO * next_std_normal(&mut rng_gen),
-                obs_sd: OBS_SD_RATIO,
+                terms: vec![
+                    ("survey".to_string(), Qty::new(1.0)),
+                    ("density".to_string(), Qty::new(1.0)),
+                ],
+                observed: Qty::new(b_sur + b_den + OBS_SD_RATIO * next_std_normal(&mut rng_gen)),
+                obs_sd: Qty::new(OBS_SD_RATIO),
             });
             // Oven-dry moisture audit.
             observations.push(BiasObservation {
                 label: format!("moisture_audit_p{period}"),
                 period_index: period,
-                terms: vec![("moisture".to_string(), 1.0)],
-                observed: b_moi + OBS_SD_AUDIT * next_std_normal(&mut rng_gen),
-                obs_sd: OBS_SD_AUDIT,
+                terms: vec![("moisture".to_string(), Qty::new(1.0))],
+                observed: Qty::new(b_moi + OBS_SD_AUDIT * next_std_normal(&mut rng_gen)),
+                obs_sd: Qty::new(OBS_SD_AUDIT),
             });
         }
         // Separating quarterly audits (blast-movement pickup, stopped-belt Gy test, core SG wax).
         observations.push(BiasObservation {
             label: "bmm_pickup_audit".to_string(),
             period_index: 2,
-            terms: vec![("dilution".to_string(), 1.0)],
-            observed: b_dil + OBS_SD_AUDIT * next_std_normal(&mut rng_gen),
-            obs_sd: OBS_SD_AUDIT,
+            terms: vec![("dilution".to_string(), Qty::new(1.0))],
+            observed: Qty::new(b_dil + OBS_SD_AUDIT * next_std_normal(&mut rng_gen)),
+            obs_sd: Qty::new(OBS_SD_AUDIT),
         });
         observations.push(BiasObservation {
             label: "gy_stopped_belt_audit".to_string(),
             period_index: 2,
-            terms: vec![("sampler".to_string(), 1.0)],
-            observed: b_sam + OBS_SD_AUDIT * next_std_normal(&mut rng_gen),
-            obs_sd: OBS_SD_AUDIT,
+            terms: vec![("sampler".to_string(), Qty::new(1.0))],
+            observed: Qty::new(b_sam + OBS_SD_AUDIT * next_std_normal(&mut rng_gen)),
+            obs_sd: Qty::new(OBS_SD_AUDIT),
         });
         observations.push(BiasObservation {
             label: "core_sg_wax_audit".to_string(),
             period_index: 2,
-            terms: vec![("density".to_string(), 1.0)],
-            observed: b_den + OBS_SD_AUDIT * next_std_normal(&mut rng_gen),
-            obs_sd: OBS_SD_AUDIT,
+            terms: vec![("density".to_string(), Qty::new(1.0))],
+            observed: Qty::new(b_den + OBS_SD_AUDIT * next_std_normal(&mut rng_gen)),
+            obs_sd: Qty::new(OBS_SD_AUDIT),
         });
 
         let fit = fit_hierarchical_bias_posteriors(&HierarchicalBiasRequest {
             evidence_cut_id: format!("gate-touch-02-rep-{rep}"),
             surprise_alarm_active: false,
-            confidence_level: 0.90,
+            confidence_level: Qty::new(0.90),
             groups: vec![HierarchicalGroupPrior {
                 group_id: "site_grade_group".to_string(),
                 source: MiningSourceKind::OpenPit,
                 target: BiasTargetKind::InSituMetal,
-                hyper_mean: 0.0,
-                hyper_sd: HYPER_SD,
-                between_node_sd: TAU_SD,
+                hyper_mean: Qty::new(0.0),
+                hyper_sd: Qty::new(HYPER_SD),
+                between_node_sd: Qty::new(TAU_SD),
                 refclass_id: None,
             }],
             nodes: vec![
@@ -318,8 +322,8 @@ fn test_gate_touch_02_bias_recovery_sbc_identifiability_and_5pct_power() {
                     target: BiasTargetKind::Dilution,
                     group_id: None,
                     standalone_prior: Some(StandaloneNodePrior {
-                        mean: 0.0,
-                        std_dev: STANDALONE_SD,
+                        mean: Qty::new(0.0),
+                        std_dev: Qty::new(STANDALONE_SD),
                     }),
                     refclass_id: None,
                 },
@@ -329,8 +333,8 @@ fn test_gate_touch_02_bias_recovery_sbc_identifiability_and_5pct_power() {
                     target: BiasTargetKind::StockpileSurvey,
                     group_id: None,
                     standalone_prior: Some(StandaloneNodePrior {
-                        mean: 0.0,
-                        std_dev: STANDALONE_SD,
+                        mean: Qty::new(0.0),
+                        std_dev: Qty::new(STANDALONE_SD),
                     }),
                     refclass_id: None,
                 },
@@ -340,8 +344,8 @@ fn test_gate_touch_02_bias_recovery_sbc_identifiability_and_5pct_power() {
                     target: BiasTargetKind::MillSampler,
                     group_id: None,
                     standalone_prior: Some(StandaloneNodePrior {
-                        mean: 0.0,
-                        std_dev: STANDALONE_SD,
+                        mean: Qty::new(0.0),
+                        std_dev: Qty::new(STANDALONE_SD),
                     }),
                     refclass_id: None,
                 },
@@ -351,8 +355,8 @@ fn test_gate_touch_02_bias_recovery_sbc_identifiability_and_5pct_power() {
                     target: BiasTargetKind::Density,
                     group_id: None,
                     standalone_prior: Some(StandaloneNodePrior {
-                        mean: 0.0,
-                        std_dev: STANDALONE_SD,
+                        mean: Qty::new(0.0),
+                        std_dev: Qty::new(STANDALONE_SD),
                     }),
                     refclass_id: None,
                 },
@@ -362,8 +366,8 @@ fn test_gate_touch_02_bias_recovery_sbc_identifiability_and_5pct_power() {
                     target: BiasTargetKind::Moisture,
                     group_id: None,
                     standalone_prior: Some(StandaloneNodePrior {
-                        mean: 0.0,
-                        std_dev: STANDALONE_SD,
+                        mean: Qty::new(0.0),
+                        std_dev: Qty::new(STANDALONE_SD),
                     }),
                     refclass_id: None,
                 },
@@ -397,7 +401,7 @@ fn test_gate_touch_02_bias_recovery_sbc_identifiability_and_5pct_power() {
                 .group_posterior(name)
                 .or_else(|| fit.node_posterior(name))
                 .expect("tracked parameter");
-            if truth_val >= summary.ci_lower && truth_val <= summary.ci_upper {
+            if truth_val >= summary.ci_lower.value() && truth_val <= summary.ci_upper.value() {
                 *analytical_cov90_hits.get_mut(name).expect("hit slot") += 1;
             }
             sbc_reps
@@ -405,7 +409,12 @@ fn test_gate_touch_02_bias_recovery_sbc_identifiability_and_5pct_power() {
                 .expect("sbc slot")
                 .push(SbcReplicate {
                     prior_draw: truth_val,
-                    posterior_draws: draws.draws_for(name).expect("param draws").to_vec(),
+                    posterior_draws: draws
+                        .draws_for(name)
+                        .expect("param draws")
+                        .iter()
+                        .map(|v| v.value())
+                        .collect(),
                 });
         }
     }
@@ -464,24 +473,30 @@ fn test_gate_touch_02_bias_recovery_sbc_identifiability_and_5pct_power() {
         fg.insert(
             "Cu".to_string(),
             ObservedGrade {
-                grade: GradeValue::Percent(p_obs.obs_feed_cu_pct),
-                std_dev: GradeValue::Percent(p_obs.obs_feed_cu_pct * mb_cfg.assay_rel_sigma),
+                grade: GradeValue::Percent(Qty::new(p_obs.obs_feed_cu_pct)),
+                std_dev: GradeValue::Percent(Qty::new(
+                    p_obs.obs_feed_cu_pct * mb_cfg.assay_rel_sigma,
+                )),
             },
         );
         let mut cg = BTreeMap::new();
         cg.insert(
             "Cu".to_string(),
             ObservedGrade {
-                grade: GradeValue::Percent(p_obs.obs_conc_cu_pct),
-                std_dev: GradeValue::Percent(p_obs.obs_conc_cu_pct * 0.25 * mb_cfg.assay_rel_sigma),
+                grade: GradeValue::Percent(Qty::new(p_obs.obs_conc_cu_pct)),
+                std_dev: GradeValue::Percent(Qty::new(
+                    p_obs.obs_conc_cu_pct * 0.25 * mb_cfg.assay_rel_sigma,
+                )),
             },
         );
         let mut tg = BTreeMap::new();
         tg.insert(
             "Cu".to_string(),
             ObservedGrade {
-                grade: GradeValue::Percent(p_obs.obs_tail_cu_pct),
-                std_dev: GradeValue::Percent(p_obs.obs_tail_cu_pct * mb_cfg.assay_rel_sigma),
+                grade: GradeValue::Percent(Qty::new(p_obs.obs_tail_cu_pct)),
+                std_dev: GradeValue::Percent(Qty::new(
+                    p_obs.obs_tail_cu_pct * mb_cfg.assay_rel_sigma,
+                )),
             },
         );
         let bil = reconcile_bilinear_flow(&BilinearFlowRequest {
@@ -491,16 +506,20 @@ fn test_gate_touch_02_bias_recovery_sbc_identifiability_and_5pct_power() {
                 BilinearStreamObservation {
                     stream_id: "feed".to_string(),
                     dry_mass: Some(ObservedScalar {
-                        observed: p_obs.obs_feed_dry_tonnes,
-                        std_dev: p_obs.obs_feed_dry_tonnes * mb_cfg.feed_weightometer_sigma,
+                        observed: Qty::new(p_obs.obs_feed_dry_tonnes),
+                        std_dev: Qty::new(
+                            p_obs.obs_feed_dry_tonnes * mb_cfg.feed_weightometer_sigma,
+                        ),
                     }),
                     element_grades: fg,
                 },
                 BilinearStreamObservation {
                     stream_id: "conc".to_string(),
                     dry_mass: Some(ObservedScalar {
-                        observed: p_obs.obs_conc_dry_tonnes,
-                        std_dev: p_obs.obs_conc_dry_tonnes * 0.25 * mb_cfg.feed_weightometer_sigma,
+                        observed: Qty::new(p_obs.obs_conc_dry_tonnes),
+                        std_dev: Qty::new(
+                            p_obs.obs_conc_dry_tonnes * 0.25 * mb_cfg.feed_weightometer_sigma,
+                        ),
                     }),
                     element_grades: cg,
                 },
@@ -512,13 +531,13 @@ fn test_gate_touch_02_bias_recovery_sbc_identifiability_and_5pct_power() {
             ],
             observation_correlations: Vec::new(),
             max_iterations: 64,
-            relative_closure_tolerance: 1e-10,
+            relative_closure_tolerance: Qty::new(1e-10),
         })
         .expect("bilinear balance");
-        max_metal_closure = max_metal_closure.max(bil.max_relative_closure_error);
+        max_metal_closure = max_metal_closure.max(bil.max_relative_closure_error.value());
         let feed_cu = bil.streams["feed"].elements["Cu"];
         let true_feed_cu_t = p_true.true_feed_dry_tonnes * (p_true.true_feed_cu_pct * 0.01);
-        let z = (feed_cu.metal_mass - true_feed_cu_t).abs() / feed_cu.metal_mass_sd;
+        let z = (feed_cu.metal_mass.value() - true_feed_cu_t).abs() / feed_cu.metal_mass_sd.value();
         if z <= 2.2 {
             metal_z_covered_95 += 1;
         }
@@ -565,12 +584,17 @@ fn test_gate_touch_02_bias_recovery_sbc_identifiability_and_5pct_power() {
     for (p1, p2, obs_row, audit_row, kind) in confounded_cases {
         let id_rep = analyze_identifiability(&IdentifiabilityRequest {
             parameter_names: vec![p1.to_string(), p2.to_string()],
-            prior_means: vec![0.0, 0.0],
-            prior_covariance: vec![0.0025, 0.0, 0.0, 0.0025],
-            observation_design: obs_row.to_vec(),
-            observed: vec![-0.07],
-            obs_sds: vec![0.012],
-            confidence_level: 0.90,
+            prior_means: vec![Qty::new(0.0), Qty::new(0.0)],
+            prior_covariance: vec![
+                Qty::new(0.0025),
+                Qty::new(0.0),
+                Qty::new(0.0),
+                Qty::new(0.0025),
+            ],
+            observation_design: obs_row.into_iter().map(Qty::new).collect(),
+            observed: vec![Qty::new(-0.07)],
+            obs_sds: vec![Qty::new(0.012)],
+            confidence_level: Qty::new(0.90),
         })
         .expect("confounded analysis");
         assert_eq!(id_rep.observation_rank, 1);
@@ -583,14 +607,14 @@ fn test_gate_touch_02_bias_recovery_sbc_identifiability_and_5pct_power() {
         let voi = evaluate_measurement_voi(&MeasurementVoiRequest {
             baseline: &id_rep,
             target_indices: vec![0, 1],
-            unit_error_value_usd: 40_000_000.0,
+            unit_error_value_usd: Qty::new(40_000_000.0),
             candidates: vec![CandidateMeasurement {
                 id: format!("separate_{p1}_{p2}"),
                 kind,
                 description: format!("Separating audit for ({p1}, {p2})"),
-                design_row: audit_row.to_vec(),
-                obs_sd: 0.015,
-                cost_usd: 25_000.0,
+                design_row: audit_row.into_iter().map(Qty::new).collect(),
+                obs_sd: Qty::new(0.015),
+                cost_usd: Qty::new(25_000.0),
             }],
         })
         .expect("VOI");
@@ -598,7 +622,7 @@ fn test_gate_touch_02_bias_recovery_sbc_identifiability_and_5pct_power() {
             voi[0].resolves_identifiability,
             "separating audit for ({p1}, {p2}) must resolve FMINE-REF-104"
         );
-        assert!(voi[0].net_voi_usd > 0.0);
+        assert!(voi[0].net_voi_usd.value() > 0.0);
     }
 
     // =========================================================================
@@ -621,10 +645,10 @@ fn test_gate_touch_02_bias_recovery_sbc_identifiability_and_5pct_power() {
     // Baseline monthly Cu metal balance (100,000 t @ 1.0% = 1,000 t Cu feed; 880 t conc; 120 t tails).
     // A 5% head sampler bias shifts observed feed Cu metal by delta = 50.0 t/month.
     let policy_05 = GrossErrorPolicy {
-        global_alpha: 0.05,
-        measurement_alpha: 0.05,
+        global_alpha: Qty::new(0.05),
+        measurement_alpha: Qty::new(0.05),
         multiplicity: MultiplicityCorrection::Sidak,
-        target_power: 0.80,
+        target_power: Qty::new(0.80),
         periods_per_quarter: 3,
     };
     let mut power_5pct_results = Vec::new();
@@ -638,18 +662,18 @@ fn test_gate_touch_02_bias_recovery_sbc_identifiability_and_5pct_power() {
             measurements: vec![
                 MeasuredVariable {
                     key: feed_key.clone(),
-                    observed: 1_000.0,
-                    std_dev: sd_feed,
+                    observed: Qty::new(1_000.0),
+                    std_dev: Qty::new(sd_feed),
                 },
                 MeasuredVariable {
                     key: conc_key.clone(),
-                    observed: 880.0,
-                    std_dev: sd_conc,
+                    observed: Qty::new(880.0),
+                    std_dev: Qty::new(sd_conc),
                 },
                 MeasuredVariable {
                     key: tail_key.clone(),
-                    observed: 120.0,
-                    std_dev: sd_tail,
+                    observed: Qty::new(120.0),
+                    std_dev: Qty::new(sd_tail),
                 },
             ],
             off_diagonal_covariances: Vec::new(),
@@ -667,8 +691,8 @@ fn test_gate_touch_02_bias_recovery_sbc_identifiability_and_5pct_power() {
             &base_rec,
             &policy_05,
             &BiasVectorSpec {
-                biases: vec![(feed_key.clone(), -50.0)], // -5% sampler bias!
-                periods: 3,                              // 1 quarter = 3 monthly periods
+                biases: vec![(feed_key.clone(), Qty::new(-50.0))], // -5% sampler bias!
+                periods: 3,                                        // 1 quarter = 3 monthly periods
             },
         )
         .expect("5% quarterly sampler power");
@@ -694,18 +718,20 @@ fn test_gate_touch_02_bias_recovery_sbc_identifiability_and_5pct_power() {
                 measurements: vec![
                     MeasuredVariable {
                         key: feed_key.clone(),
-                        observed: 1_000.0 - 50.0 + q_sd_feed * next_std_normal(&mut rng_pwr),
-                        std_dev: q_sd_feed,
+                        observed: Qty::new(
+                            1_000.0 - 50.0 + q_sd_feed * next_std_normal(&mut rng_pwr),
+                        ),
+                        std_dev: Qty::new(q_sd_feed),
                     },
                     MeasuredVariable {
                         key: conc_key.clone(),
-                        observed: 880.0 + q_sd_conc * next_std_normal(&mut rng_pwr),
-                        std_dev: q_sd_conc,
+                        observed: Qty::new(880.0 + q_sd_conc * next_std_normal(&mut rng_pwr)),
+                        std_dev: Qty::new(q_sd_conc),
                     },
                     MeasuredVariable {
                         key: tail_key.clone(),
-                        observed: 120.0 + q_sd_tail * next_std_normal(&mut rng_pwr),
-                        std_dev: q_sd_tail,
+                        observed: Qty::new(120.0 + q_sd_tail * next_std_normal(&mut rng_pwr)),
+                        std_dev: Qty::new(q_sd_tail),
                     },
                 ],
                 off_diagonal_covariances: Vec::new(),
@@ -719,13 +745,16 @@ fn test_gate_touch_02_bias_recovery_sbc_identifiability_and_5pct_power() {
         }
         let emp_power = (mc_hits as f64) / (mc_reps as f64);
         assert!(
-            (emp_power - pwr.global_power).abs() < 0.035,
+            (emp_power - pwr.global_power.value()).abs() < 0.035,
             "BD-159 5% sampler bias at rel_sigma={rel_sigma}: emp={emp_power:.4} vs theory={:.4}",
-            pwr.global_power
+            pwr.global_power.value()
         );
-        let mdb_q_pct = feed_mdb.measurement_mdb_quarter_pct.expect("mdb pct");
-        power_5pct_results.push((rel_sigma, pwr.global_power, emp_power, mdb_q_pct));
-        gate_enc.put_u64(pwr.global_power.to_bits());
+        let mdb_q_pct = feed_mdb
+            .measurement_mdb_quarter_pct
+            .expect("mdb pct")
+            .value();
+        power_5pct_results.push((rel_sigma, pwr.global_power.value(), emp_power, mdb_q_pct));
+        gate_enc.put_u64(pwr.global_power.value().to_bits());
     }
     // At nominal 1.5% and 2.0% monthly feed assay SD, a 5% sampler bias is detected at > 95% power/qtr.
     assert!(power_5pct_results[0].1 > 0.99);
@@ -771,52 +800,52 @@ fn test_bd156_reconciliation_certificate_fmine_verify_roundtrip_and_tamper() {
         )],
         parity_notes: vec![ParityExplanation {
             metric_id: "F2_Au".to_string(),
-            site_value: 0.904,
-            recomputed_value: 0.904,
+            site_value: Qty::new(0.904),
+            recomputed_value: Qty::new(0.904),
             status: ParityDifferenceStatus::Explained,
             rationale: "Exact match to site reconciliation pack".to_string(),
         }],
         balance: BalanceCertificateSummary {
             node_residuals: vec![NodeBalanceRecord {
                 node_label: "node:rom:dry_mass".to_string(),
-                raw_residual: 15_000.0,
-                reconciled_residual: 0.0,
+                raw_residual: Qty::new(15_000.0),
+                reconciled_residual: Qty::new(0.0),
             }],
-            chi_square: 0.1849,
+            chi_square: Qty::new(0.1849),
             degrees_of_freedom: 1,
-            global_p_value: 0.6672,
-            max_relative_closure_error: 1.0e-16,
+            global_p_value: Qty::new(0.6672),
+            max_relative_closure_error: Qty::new(1.0e-16),
             disposition: CommitDisposition::Admit,
             flagged_suspects: Vec::new(),
         },
         posteriors: PosteriorCertificateSummary {
             node_quantities: vec![CertifiedQuantityInterval {
                 id: "stream:mill:dry_mass".to_string(),
-                mean: 961_135.76,
-                std_dev: 9_192.0,
-                ci_lower: 946_016.0,
-                ci_upper: 976_255.0,
+                mean: Qty::new(961_135.76),
+                std_dev: Qty::new(9_192.0),
+                ci_lower: Qty::new(946_016.0),
+                ci_upper: Qty::new(976_255.0),
             }],
             f_factors: vec![CertifiedFactorInterval {
                 registry_key: "site:demo:F2_au".to_string(),
                 definition_version: "v1.0".to_string(),
-                mean: 0.904,
-                ci_lower: 0.880,
-                ci_upper: 0.928,
+                mean: Qty::new(0.904),
+                ci_lower: Qty::new(0.880),
+                ci_upper: Qty::new(0.928),
             }],
             bias_terms: vec![CertifiedQuantityInterval {
                 id: "bias:mill_sampler".to_string(),
-                mean: 0.018,
-                std_dev: 0.018,
-                ci_lower: -0.012,
-                ci_upper: 0.048,
+                mean: Qty::new(0.018),
+                std_dev: Qty::new(0.018),
+                ci_lower: Qty::new(-0.012),
+                ci_upper: Qty::new(0.048),
             }],
             latent_inventories: vec![CertifiedQuantityInterval {
                 id: "inv:rom:dry_mass".to_string(),
-                mean: 27_772.85,
-                std_dev: 13_416.0,
-                ci_lower: 5_705.0,
-                ci_upper: 49_840.0,
+                mean: Qty::new(27_772.85),
+                std_dev: Qty::new(13_416.0),
+                ci_lower: Qty::new(5_705.0),
+                ci_upper: Qty::new(49_840.0),
             }],
         },
         identifiability: IdentifiabilityCertificateSummary {
@@ -828,9 +857,9 @@ fn test_bd156_reconciliation_certificate_fmine_verify_roundtrip_and_tamper() {
             forecast_id: "fcst-2026Q1".to_string(),
             forecast_digest_hex: "1111111111111111111111111111111111111111111111111111111111111111"
                 .to_string(),
-            realized_mean: 33_991.0,
+            realized_mean: Qty::new(33_991.0),
             interval_covered: true,
-            crps: 390.0,
+            crps: Qty::new(390.0),
         }],
         attestation: AttestationStatus::DraftUnreviewed,
         require_admitted_balance: true,

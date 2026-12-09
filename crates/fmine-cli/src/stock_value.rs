@@ -19,7 +19,7 @@ use fmine_metalacct::{AccountOpening, Movement, Route, StockBasis, StockClass, S
 use fmine_recon::stockpile::{MetallurgicalStateRequest, SulfurDegradationCard};
 use fmine_registry::toml_subset::{TomlField, TomlValue, parse_subset};
 use fmine_time::NS_PER_SEC;
-use fmine_units::{Currency, ExactQty, Money};
+use fmine_units::{Currency, ExactQty, Money, Qty};
 
 use crate::{Envelope, NextAction, json_string, worksheet_input};
 
@@ -181,25 +181,30 @@ fn recovery(row: &mut Fields<'_>, account: &str) -> Result<NrvRecovery, Refusal>
                 reclaim_at_ns: row.instant("reclaim_at_ns")?,
                 metallurgy: MetallurgicalStateRequest {
                     stockpile_id: account.into(),
-                    stot_pct_mean: stot.to_f64(),
-                    stot_pct_sd: row.model_input("stot_pct_sd", None)?.to_f64(),
-                    sulfide_s_pct_mean: sulfide.to_f64(),
-                    corg_pct_mean: row.model_input("corg_pct_mean", Some(100))?.to_f64(),
-                    exposure_days: row.model_input("exposure_days", None)?.to_f64(),
-                    oxidation_rate_per_day: row
-                        .model_input("oxidation_rate_per_day", None)?
-                        .to_f64(),
+                    stot_pct_mean: Qty::new(stot.to_f64()),
+                    stot_pct_sd: Qty::new(row.model_input("stot_pct_sd", None)?.to_f64()),
+                    sulfide_s_pct_mean: Qty::new(sulfide.to_f64()),
+                    corg_pct_mean: Qty::new(row.model_input("corg_pct_mean", Some(100))?.to_f64()),
+                    exposure_days: Qty::new(row.model_input("exposure_days", None)?.to_f64()),
+                    oxidation_rate_per_day: Qty::new(
+                        row.model_input("oxidation_rate_per_day", None)?.to_f64(),
+                    ),
                     card: SulfurDegradationCard {
                         card_id: row.text("card_id")?.into(),
                         ore_type: row.text("ore_type")?.into(),
-                        l1_max_stot_pct: row.model_input("l1_max_stot_pct", Some(100))?.to_f64(),
-                        l2_max_stot_pct: row.model_input("l2_max_stot_pct", Some(100))?.to_f64(),
-                        recovery_l1: row.model_input("recovery_l1", Some(1))?.to_f64(),
-                        recovery_l2: row.model_input("recovery_l2", Some(1))?.to_f64(),
-                        recovery_l3: row.model_input("recovery_l3", Some(1))?.to_f64(),
-                        oxidation_penalty_per_unit: row
-                            .model_input("oxidation_penalty_per_unit", None)?
-                            .to_f64(),
+                        l1_max_stot_pct: Qty::new(
+                            row.model_input("l1_max_stot_pct", Some(100))?.to_f64(),
+                        ),
+                        l2_max_stot_pct: Qty::new(
+                            row.model_input("l2_max_stot_pct", Some(100))?.to_f64(),
+                        ),
+                        recovery_l1: Qty::new(row.model_input("recovery_l1", Some(1))?.to_f64()),
+                        recovery_l2: Qty::new(row.model_input("recovery_l2", Some(1))?.to_f64()),
+                        recovery_l3: Qty::new(row.model_input("recovery_l3", Some(1))?.to_f64()),
+                        oxidation_penalty_per_unit: Qty::new(
+                            row.model_input("oxidation_penalty_per_unit", None)?
+                                .to_f64(),
+                        ),
                     },
                 },
             }))

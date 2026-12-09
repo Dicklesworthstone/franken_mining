@@ -11,8 +11,8 @@ Touchstone reconciliation kernel (`BD-149`, `BD-150`, `BD-151`, `BD-152`, `BD-15
 
 ## 2. Inputs
 - Validated `fmine_flow::graph::FlowGraph` topologies and typed domain requests (`LinearFlowRequest`, `NamedLinearRequest`, `PartialFlowRequest`, `BiasIdentifiabilityRequest`, `GrossErrorPolicy`, `BiasVectorSpec`, `BilinearFlowRequest`, `DirectGradeReconciliationAttempt`, `HierarchicalBiasRequest`, `PosteriorSampleRequest`, `FactorMultiplierAttempt`, `IdentifiabilityRequest`, `MeasurementVoiRequest`, `ReconciliationCertificateRequest`).
-- Zero bare `f64` parameters in public functions (`L-6`).
-- Strictly downward dependencies: `fmine-claim`, `fmine-core`, `fmine-evidence`, `fmine-time` (`S0`), `fmine-geom`, `fmine-numerics` (`K0`), `fmine-flow` (`K1`). Zero external crates; zero I/O, network, or ambient clock APIs (`L-3`).
+- Zero bare `f64` parameters, return types, or public struct/enum fields (`L-6`, `INV-001`); all physical, statistical, and monetary quantities travel as `fmine-units::Qty<...>` (with crate-local phantom dimension markers).
+- Strictly downward dependencies: `fmine-claim`, `fmine-core`, `fmine-evidence`, `fmine-time`, `fmine-units` (`S0`), `fmine-geom`, `fmine-numerics` (`K0`), `fmine-flow` (`K1`). Zero external crates; zero I/O, network, or ambient clock APIs (`L-3`).
 
 ## 3. Outputs
 - `linear::LinearReconResult` and `linear::PartialReconResult`: reconciled extensive estimates, adjustments, full prior/posterior/adjustment covariances, raw and reconciled residuals, max relative closure error (`PO-TOUCH-1`), global `chi_square`, degrees of freedom, normalized adjustments, `|corr| > 0.8` high-correlation diagnostics, and BLAKE3 determinism digest (`PO-TOUCH-6`).

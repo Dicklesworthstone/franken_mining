@@ -15,8 +15,10 @@ use fmine_flow::graph::{FlowGraph, NodeClass};
 use fmine_numerics::cholesky_solve;
 use fmine_numerics::reconciliation::partial::reconcile_with_unmeasured;
 use fmine_numerics::reconciliation::reconcile_linear;
+use fmine_units::{Neutral, Qty};
 
 use crate::error::ReconError;
+use crate::{Correlation, ExtensiveUnit, Probability, Statistic, VarianceUnit, ZScore};
 
 /// Posterior correlation threshold above which attribution between two parameters is refused as
 /// non-identifiable (`G-TOUCH-2`, plan §20.6: `|corr| > 0.8`).
@@ -101,9 +103,9 @@ pub struct MeasuredVariable {
     /// Variable identifier.
     pub key: VariableKey,
     /// Observed value (same consistent mass unit across all variables in a channel).
-    pub observed: f64,
+    pub observed: Qty<ExtensiveUnit>,
     /// Declared 1-sigma measurement uncertainty (`> 0`).
-    pub std_dev: f64,
+    pub std_dev: Qty<ExtensiveUnit>,
 }
 
 /// Symmetric off-diagonal covariance entry `Cov(a, b) = Cov(b, a)` between two measured variables.
@@ -114,7 +116,7 @@ pub struct CovarianceOffDiagonal {
     /// Second variable key (distinct from `a`).
     pub b: VariableKey,
     /// Covariance value in squared channel units.
-    pub covariance: f64,
+    pub covariance: Qty<VarianceUnit>,
 }
 
 /// Attempt to reconcile intensive grades directly instead of extensive tonnes and metal (`G-TOUCH-1`).
@@ -162,9 +164,9 @@ pub struct NamedLinearConstraint {
     /// Human-readable balance label (e.g. `"node:mill:dry_mass"`).
     pub label: String,
     /// Non-zero `(variable, coefficient)` terms.
-    pub terms: Vec<(VariableKey, f64)>,
+    pub terms: Vec<(VariableKey, Qty<Neutral>)>,
     /// Right-hand side target `b` (usually `0.0` for steady conservation).
-    pub target: f64,
+    pub target: Qty<ExtensiveUnit>,
 }
 
 /// Explicit linear extensive balance request (supports multi-channel or coupled extensive balances).
@@ -186,7 +188,7 @@ pub struct CorrelatedVariablePair {
     /// Second variable.
     pub second: VariableKey,
     /// Posterior Pearson correlation `Cov(x_i, x_j) / (sd_i * sd_j)`.
-    pub correlation: f64,
+    pub correlation: Qty<Correlation>,
 }
 
 /// Complete result of R1 linear WLS reconciliation (`BD-149`, `PO-TOUCH-1`, `PO-TOUCH-2`).
@@ -195,37 +197,37 @@ pub struct LinearReconResult {
     /// Variables in deterministic canonical order (`len = n`).
     pub variables: Vec<VariableKey>,
     /// Original observed values `y` (`len = n`).
-    pub observed: Vec<f64>,
+    pub observed: Vec<Qty<ExtensiveUnit>>,
     /// Declared row-major `n x n` measurement error covariance `V`.
-    pub prior_covariance: Vec<f64>,
+    pub prior_covariance: Vec<Qty<VarianceUnit>>,
     /// Row-major `m x n` conservation incidence matrix `A`.
-    pub constraints: Vec<f64>,
+    pub constraints: Vec<Qty<Neutral>>,
     /// Labels of the `m` conservation equations.
     pub constraint_names: Vec<String>,
     /// Right-hand side targets `b` (`len = m`).
-    pub targets: Vec<f64>,
+    pub targets: Vec<Qty<ExtensiveUnit>>,
     /// Reconciled WLS estimates `x_hat` (`len = n`).
-    pub estimates: Vec<f64>,
+    pub estimates: Vec<Qty<ExtensiveUnit>>,
     /// Adjustments `a = x_hat - y` (`len = n`).
-    pub adjustments: Vec<f64>,
+    pub adjustments: Vec<Qty<ExtensiveUnit>>,
     /// Row-major `n x n` Joseph-form posterior covariance `cov(x_hat) = V - W`.
-    pub posterior_covariance: Vec<f64>,
+    pub posterior_covariance: Vec<Qty<VarianceUnit>>,
     /// Marginal posterior standard deviations `sqrt(diag(cov(x_hat)))` (`len = n`).
-    pub posterior_std_devs: Vec<f64>,
+    pub posterior_std_devs: Vec<Qty<ExtensiveUnit>>,
     /// Row-major `n x n` adjustment covariance `W = V A^T (A V A^T)^-1 A V`.
-    pub adjustment_covariance: Vec<f64>,
+    pub adjustment_covariance: Vec<Qty<VarianceUnit>>,
     /// Pre-reconciliation balance residuals `A y - b` (`len = m`).
-    pub raw_residuals: Vec<f64>,
+    pub raw_residuals: Vec<Qty<ExtensiveUnit>>,
     /// Post-reconciliation balance residuals `A x_hat - b` (`len = m`).
-    pub reconciled_residuals: Vec<f64>,
+    pub reconciled_residuals: Vec<Qty<ExtensiveUnit>>,
     /// Maximum relative closure error across all constraints (audited `<= 1e-9`, `PO-TOUCH-1`).
-    pub max_relative_closure_error: f64,
+    pub max_relative_closure_error: Qty<Neutral>,
     /// Global chi-square statistic `(A y - b)^T (A V A^T)^-1 (A y - b)`.
-    pub chi_square: f64,
+    pub chi_square: Qty<Statistic>,
     /// Degrees of freedom `m = rank(A)`.
     pub degrees_of_freedom: usize,
     /// Per-measurement normalized adjustments `a_i / sqrt(W_ii)` (`None` if non-redundant).
-    pub normalized_adjustments: Vec<Option<f64>>,
+    pub normalized_adjustments: Vec<Option<Qty<ZScore>>>,
     /// Variable pairs with posterior `|correlation| > 0.8` flagged under `G-TOUCH-2`.
     pub high_posterior_correlations: Vec<CorrelatedVariablePair>,
     /// Replay-stable BLAKE3 hex digest over variables, estimates, posterior covariance, and chi-square (`PO-TOUCH-6`).
@@ -241,13 +243,13 @@ impl LinearReconResult {
 
     /// Looks up the reconciled estimate for `key`.
     #[must_use]
-    pub fn estimate_for(&self, key: &VariableKey) -> Option<f64> {
+    pub fn estimate_for(&self, key: &VariableKey) -> Option<Qty<ExtensiveUnit>> {
         self.index_of(key).map(|i| self.estimates[i])
     }
 
     /// Looks up the marginal posterior standard deviation for `key`.
     #[must_use]
-    pub fn posterior_sd_for(&self, key: &VariableKey) -> Option<f64> {
+    pub fn posterior_sd_for(&self, key: &VariableKey) -> Option<Qty<ExtensiveUnit>> {
         self.index_of(key).map(|i| self.posterior_std_devs[i])
     }
 }
@@ -276,27 +278,27 @@ pub struct PartialReconResult {
     /// Measured variables in canonical order (`len = n_meas`).
     pub measured_variables: Vec<VariableKey>,
     /// Reconciled estimates of measured variables (`len = n_meas`).
-    pub measured_estimates: Vec<f64>,
+    pub measured_estimates: Vec<Qty<ExtensiveUnit>>,
     /// Adjustments `x_m - y` (`len = n_meas`).
-    pub measured_adjustments: Vec<f64>,
+    pub measured_adjustments: Vec<Qty<ExtensiveUnit>>,
     /// Observable unmeasured variables in canonical order (`len = n_latent`).
     pub latent_variables: Vec<VariableKey>,
     /// Inferred estimates of unmeasured variables (`len = n_latent`).
-    pub latent_estimates: Vec<f64>,
+    pub latent_estimates: Vec<Qty<ExtensiveUnit>>,
     /// Joint row-major `(n_meas + n_latent)^2` posterior covariance.
-    pub posterior_covariance: Vec<f64>,
+    pub posterior_covariance: Vec<Qty<VarianceUnit>>,
     /// Joint marginal posterior standard deviations (`measured` followed by `latent`).
-    pub posterior_std_devs: Vec<f64>,
+    pub posterior_std_devs: Vec<Qty<ExtensiveUnit>>,
     /// Post-reconciliation residuals `A_m x_m + A_u x_u - b`.
-    pub reconciled_residuals: Vec<f64>,
+    pub reconciled_residuals: Vec<Qty<ExtensiveUnit>>,
     /// Maximum relative closure error (`<= 1e-9`, `PO-TOUCH-1`).
-    pub max_relative_closure_error: f64,
+    pub max_relative_closure_error: Qty<Neutral>,
     /// Conditional chi-square objective (`0.0` when `degrees_of_freedom == 0`).
-    pub chi_square: f64,
+    pub chi_square: Qty<Statistic>,
     /// Remaining redundancy `m - n_latent`.
     pub degrees_of_freedom: usize,
     /// Per-measured normalized adjustments.
-    pub normalized_adjustments: Vec<Option<f64>>,
+    pub normalized_adjustments: Vec<Option<Qty<ZScore>>>,
     /// High posterior correlation pairs (`|corr| > 0.8`) across measured + latent variables.
     pub high_posterior_correlations: Vec<CorrelatedVariablePair>,
     /// BLAKE3 determinism digest.
@@ -397,7 +399,9 @@ fn validate_and_build_covariance(
     // Canonical sort by VariableKey for replay-stable matrix assembly.
     let mut ordered: BTreeMap<VariableKey, (f64, f64)> = BTreeMap::new();
     for m in measurements {
-        if !m.observed.is_finite() {
+        let obs = m.observed.value();
+        let sd = m.std_dev.value();
+        if !obs.is_finite() {
             return Err(ReconError::invalid(
                 "measurement.observed",
                 format!(
@@ -406,20 +410,16 @@ fn validate_and_build_covariance(
                 ),
             ));
         }
-        if !(m.std_dev.is_finite() && m.std_dev > 0.0) {
+        if !(sd.is_finite() && sd > 0.0) {
             return Err(ReconError::invalid(
                 "measurement.std_dev",
                 format!(
-                    "variable '{}' requires finite std_dev > 0, got {}",
+                    "variable '{}' requires finite std_dev > 0, got {sd}",
                     m.key.canonical_id(),
-                    m.std_dev
                 ),
             ));
         }
-        if ordered
-            .insert(m.key.clone(), (m.observed, m.std_dev))
-            .is_some()
-        {
+        if ordered.insert(m.key.clone(), (obs, sd)).is_some() {
             return Err(ReconError::invalid(
                 "measurements",
                 format!("duplicate variable '{}'", m.key.canonical_id()),
@@ -452,7 +452,8 @@ fn validate_and_build_covariance(
 
     let mut seen_pairs = BTreeSet::new();
     for od in off_diagonals {
-        if !od.covariance.is_finite() {
+        let cov_val = od.covariance.value();
+        if !cov_val.is_finite() {
             return Err(ReconError::invalid(
                 "off_diagonal_covariances",
                 "covariance must be finite",
@@ -490,8 +491,8 @@ fn validate_and_build_covariance(
                 ),
             ));
         }
-        cov[ia * n + ib] = od.covariance;
-        cov[ib * n + ia] = od.covariance;
+        cov[ia * n + ib] = cov_val;
+        cov[ib * n + ia] = cov_val;
     }
 
     Ok(PreparedCovariance {
@@ -525,7 +526,7 @@ fn find_high_correlations(
                 out.push(CorrelatedVariablePair {
                     first: variables[i].clone(),
                     second: variables[j].clone(),
-                    correlation: corr,
+                    correlation: Qty::new(corr),
                 });
             }
         }
@@ -588,14 +589,16 @@ pub fn reconcile_named_system(
                 "constraint label must not be empty",
             ));
         }
-        if !c.target.is_finite() {
+        let target_val = c.target.value();
+        if !target_val.is_finite() {
             return Err(ReconError::invalid(
                 "constraint.target",
                 format!("constraint '{}' has non-finite target", c.label),
             ));
         }
         for (var, coeff) in &c.terms {
-            if !coeff.is_finite() {
+            let coeff_val = coeff.value();
+            if !coeff_val.is_finite() {
                 return Err(ReconError::invalid(
                     "constraint.coeff",
                     format!("constraint '{}' has non-finite coefficient", c.label),
@@ -611,7 +614,7 @@ pub fn reconcile_named_system(
                     ),
                 ));
             };
-            constraints[r * n + idx] += *coeff;
+            constraints[r * n + idx] += coeff_val;
         }
         // Audit after accumulating all terms so canceling duplicates like [(x, +1), (x, -1)]
         // are caught as an all-zero constraint row.
@@ -622,7 +625,7 @@ pub fn reconcile_named_system(
             ));
         }
         constraint_names.push(c.label.clone());
-        targets.push(c.target);
+        targets.push(target_val);
     }
 
     let sol = reconcile_linear(&observed, &prior_covariance, &constraints, &targets)?;
@@ -653,8 +656,8 @@ pub fn reconcile_named_system(
         }
     }
 
-    let posterior_std_devs: Vec<f64> = (0..n)
-        .map(|i| det::sqrt(sol.posterior_covariance[i * n + i].max(0.0)))
+    let posterior_std_devs: Vec<Qty<ExtensiveUnit>> = (0..n)
+        .map(|i| Qty::new(det::sqrt(sol.posterior_covariance[i * n + i].max(0.0))))
         .collect();
     let high_posterior_correlations = find_high_correlations(&variables, &sol.posterior_covariance);
     let digest_hex = compute_recon_digest(
@@ -667,22 +670,30 @@ pub fn reconcile_named_system(
 
     Ok(LinearReconResult {
         variables,
-        observed,
-        prior_covariance,
-        constraints,
+        observed: observed.into_iter().map(Qty::new).collect(),
+        prior_covariance: prior_covariance.into_iter().map(Qty::new).collect(),
+        constraints: constraints.into_iter().map(Qty::new).collect(),
         constraint_names,
-        targets,
-        estimates: sol.estimates,
-        adjustments: sol.adjustments,
-        posterior_covariance: sol.posterior_covariance,
+        targets: targets.into_iter().map(Qty::new).collect(),
+        estimates: sol.estimates.into_iter().map(Qty::new).collect(),
+        adjustments: sol.adjustments.into_iter().map(Qty::new).collect(),
+        posterior_covariance: sol.posterior_covariance.into_iter().map(Qty::new).collect(),
         posterior_std_devs,
-        adjustment_covariance: sol.adjustment_covariance,
-        raw_residuals: sol.raw_residuals,
-        reconciled_residuals: sol.reconciled_residuals,
-        max_relative_closure_error: max_rel_err,
-        chi_square: sol.chi_square,
+        adjustment_covariance: sol
+            .adjustment_covariance
+            .into_iter()
+            .map(Qty::new)
+            .collect(),
+        raw_residuals: sol.raw_residuals.into_iter().map(Qty::new).collect(),
+        reconciled_residuals: sol.reconciled_residuals.into_iter().map(Qty::new).collect(),
+        max_relative_closure_error: Qty::new(max_rel_err),
+        chi_square: Qty::new(sol.chi_square),
         degrees_of_freedom: sol.degrees_of_freedom,
-        normalized_adjustments: sol.normalized_adjustments,
+        normalized_adjustments: sol
+            .normalized_adjustments
+            .into_iter()
+            .map(|o| o.map(Qty::new))
+            .collect(),
         high_posterior_correlations,
         digest_hex,
     })
@@ -727,12 +738,12 @@ fn validate_flow_measurement_keys(
                         ),
                     ));
                 }
-                if enforce_non_negative_streams && m.observed < 0.0 {
+                if enforce_non_negative_streams && m.observed.value() < 0.0 {
                     return Err(ReconError::invalid(
                         "measurement.observed",
                         format!(
                             "stream '{stream_id}' flow {} cannot be negative",
-                            m.observed
+                            m.observed.value()
                         ),
                     ));
                 }
@@ -831,7 +842,7 @@ pub fn reconcile_flow_graph(
                     ),
                 ));
             }
-            terms.push((key, 1.0));
+            terms.push((key, Qty::new(1.0)));
         }
         for s in outgoing {
             let key = VariableKey::Stream {
@@ -847,14 +858,14 @@ pub fn reconcile_flow_graph(
                     ),
                 ));
             }
-            terms.push((key, -1.0));
+            terms.push((key, Qty::new(-1.0)));
         }
         let inv_key = VariableKey::InventoryDelta {
             node_id: node.id.clone(),
             channel: request.channel.clone(),
         };
         if measured_keys.contains(&inv_key) {
-            terms.push((inv_key, -1.0));
+            terms.push((inv_key, Qty::new(-1.0)));
         } else if node.class == NodeClass::StockpileOrPad || node.holds_inventory {
             return Err(ReconError::StockpileDecouplingRefused {
                 detail: format!(
@@ -866,7 +877,7 @@ pub fn reconcile_flow_graph(
         constraints.push(NamedLinearConstraint {
             label: format!("node:{}:{}", node.id, request.channel.label()),
             terms,
-            target: 0.0,
+            target: Qty::new(0.0),
         });
     }
 
@@ -1138,8 +1149,8 @@ pub fn reconcile_partial_flow_graph(
         }
     }
 
-    let posterior_std_devs: Vec<f64> = (0..states)
-        .map(|i| det::sqrt(sol.posterior_covariance[i * states + i].max(0.0)))
+    let posterior_std_devs: Vec<Qty<ExtensiveUnit>> = (0..states)
+        .map(|i| Qty::new(det::sqrt(sol.posterior_covariance[i * states + i].max(0.0))))
         .collect();
     let high_posterior_correlations =
         find_high_correlations(&joint_vars, &sol.posterior_covariance);
@@ -1153,17 +1164,21 @@ pub fn reconcile_partial_flow_graph(
 
     Ok(PartialReconResult {
         measured_variables,
-        measured_estimates: sol.measured_estimates,
-        measured_adjustments: sol.measured_adjustments,
+        measured_estimates: sol.measured_estimates.into_iter().map(Qty::new).collect(),
+        measured_adjustments: sol.measured_adjustments.into_iter().map(Qty::new).collect(),
         latent_variables,
-        latent_estimates: sol.latent_estimates,
-        posterior_covariance: sol.posterior_covariance,
+        latent_estimates: sol.latent_estimates.into_iter().map(Qty::new).collect(),
+        posterior_covariance: sol.posterior_covariance.into_iter().map(Qty::new).collect(),
         posterior_std_devs,
-        reconciled_residuals: sol.reconciled_residuals,
-        max_relative_closure_error: max_rel_err,
-        chi_square: sol.chi_square,
+        reconciled_residuals: sol.reconciled_residuals.into_iter().map(Qty::new).collect(),
+        max_relative_closure_error: Qty::new(max_rel_err),
+        chi_square: Qty::new(sol.chi_square),
         degrees_of_freedom: sol.degrees_of_freedom,
-        normalized_adjustments: sol.normalized_adjustments,
+        normalized_adjustments: sol
+            .normalized_adjustments
+            .into_iter()
+            .map(|o| o.map(Qty::new))
+            .collect(),
         high_posterior_correlations,
         digest_hex,
     })
@@ -1179,9 +1194,9 @@ pub struct BiasPriorSpec {
     /// Parameter name (e.g. `"b_gc"`, `"b_mill"`).
     pub name: String,
     /// Prior mean (typically `0.0`).
-    pub prior_mean: f64,
+    pub prior_mean: Qty<Neutral>,
     /// Prior standard deviation (`> 0`).
-    pub prior_sd: f64,
+    pub prior_sd: Qty<Neutral>,
 }
 
 /// Linear Gaussian observation `sum_j h_j * b_j + eps = observed`, `eps ~ N(0, obs_sd^2)`.
@@ -1190,11 +1205,11 @@ pub struct BiasLinearObservation {
     /// Observation label (e.g. `"F2_log_ratio"`, `"mill_sampler_audit"`).
     pub label: String,
     /// Design vector `h` aligned with `priors` (`len == priors.len()`).
-    pub design_row: Vec<f64>,
+    pub design_row: Vec<Qty<Neutral>>,
     /// Observed scalar value.
-    pub observed: f64,
+    pub observed: Qty<Neutral>,
     /// Measurement standard deviation (`> 0`).
-    pub obs_sd: f64,
+    pub obs_sd: Qty<Neutral>,
 }
 
 /// Request for Bayesian linear-Gaussian bias identifiability & attribution analysis (`G-TOUCH-2`, `GB-25`).
@@ -1206,9 +1221,9 @@ pub struct BiasIdentifiabilityRequest {
     pub observations: Vec<BiasLinearObservation>,
     /// Optional linear contrast `c^T b` that IS determined even when individuals are confounded
     /// (e.g. `[1.0, -1.0]` for `b_gc - b_mill` in `GB-25`).
-    pub determined_contrast: Option<(String, Vec<f64>)>,
+    pub determined_contrast: Option<(String, Vec<Qty<Neutral>>)>,
     /// Confidence level for marginal posterior intervals (default `0.95`).
-    pub confidence_level: f64,
+    pub confidence_level: Qty<Probability>,
 }
 
 /// Marginal posterior estimate of one bias parameter.
@@ -1217,17 +1232,17 @@ pub struct BiasPosteriorEstimate {
     /// Parameter name.
     pub name: String,
     /// Posterior mean.
-    pub posterior_mean: f64,
+    pub posterior_mean: Qty<Neutral>,
     /// Posterior standard deviation.
-    pub posterior_sd: f64,
+    pub posterior_sd: Qty<Neutral>,
     /// Lower normal quantile bound at `confidence_level`.
-    pub ci_lower: f64,
+    pub ci_lower: Qty<Neutral>,
     /// Upper normal quantile bound at `confidence_level`.
-    pub ci_upper: f64,
+    pub ci_upper: Qty<Neutral>,
     /// `true` when `[ci_lower, ci_upper]` excludes `0.0`.
     pub excludes_zero: bool,
     /// Fraction of prior variance reduced by the observations: `1 - var_post / var_prior`.
-    pub variance_reduction_fraction: f64,
+    pub variance_reduction_fraction: Qty<Neutral>,
 }
 
 /// Posterior estimate of a determined linear contrast `c^T b`.
@@ -1236,9 +1251,9 @@ pub struct ContrastEstimate {
     /// Contrast label (e.g. `"b_gc - b_mill"`).
     pub label: String,
     /// Posterior mean `c^T mu_post`.
-    pub mean: f64,
+    pub mean: Qty<Neutral>,
     /// Posterior SD `sqrt(c^T Sigma_post c)`.
-    pub sd: f64,
+    pub sd: Qty<Neutral>,
 }
 
 /// Result of Bayesian linear-Gaussian bias identifiability analysis (`G-TOUCH-2`, `GB-25`).
@@ -1247,9 +1262,9 @@ pub struct BiasIdentifiabilityReport {
     /// Marginal posteriors for all parameters.
     pub estimates: Vec<BiasPosteriorEstimate>,
     /// Full row-major posterior covariance matrix `Sigma_post`.
-    pub posterior_covariance: Vec<f64>,
+    pub posterior_covariance: Vec<Qty<VarianceUnit>>,
     /// Pairs `(name_i, name_j, corr)` whose `|posterior_corr| > 0.8`.
-    pub confounded_pairs: Vec<(String, String, f64)>,
+    pub confounded_pairs: Vec<(String, String, Qty<Correlation>)>,
     /// Optional determined contrast `c^T b` (always reported even when individuals are confounded).
     pub determined_contrast: Option<ContrastEstimate>,
     /// `true` iff no pair exceeds `|corr| > 0.8` (individual attribution is admissible).
@@ -1272,13 +1287,11 @@ pub fn analyze_bias_identifiability(
             format!("require 1..=64 bias parameters, got {k}"),
         ));
     }
-    if !(request.confidence_level.is_finite()
-        && request.confidence_level > 0.0
-        && request.confidence_level < 1.0)
-    {
+    let conf_level = request.confidence_level.value();
+    if !(conf_level.is_finite() && conf_level > 0.0 && conf_level < 1.0) {
         return Err(ReconError::invalid(
             "bias.confidence_level",
-            format!("must lie in (0, 1), got {}", request.confidence_level),
+            format!("must lie in (0, 1), got {conf_level}"),
         ));
     }
     if request.observations.is_empty() {
@@ -1298,15 +1311,17 @@ pub fn analyze_bias_identifiability(
                 format!("empty or duplicate bias name '{}'", p.name),
             ));
         }
-        if !(p.prior_mean.is_finite() && p.prior_sd.is_finite() && p.prior_sd > 0.0) {
+        let pm = p.prior_mean.value();
+        let psd = p.prior_sd.value();
+        if !(pm.is_finite() && psd.is_finite() && psd > 0.0) {
             return Err(ReconError::invalid(
                 "bias.priors",
                 format!("invalid prior for '{}'", p.name),
             ));
         }
-        let inv_var = 1.0 / (p.prior_sd * p.prior_sd);
+        let inv_var = 1.0 / (psd * psd);
         prec[i * k + i] = inv_var;
-        rhs[i] = inv_var * p.prior_mean;
+        rhs[i] = inv_var * pm;
     }
 
     for obs in &request.observations {
@@ -1320,10 +1335,12 @@ pub fn analyze_bias_identifiability(
                 ),
             ));
         }
-        if !(obs.observed.is_finite()
-            && obs.obs_sd.is_finite()
-            && obs.obs_sd > 0.0
-            && obs.design_row.iter().all(|v| v.is_finite()))
+        let obs_val = obs.observed.value();
+        let obs_sd = obs.obs_sd.value();
+        if !(obs_val.is_finite()
+            && obs_sd.is_finite()
+            && obs_sd > 0.0
+            && obs.design_row.iter().all(|v| v.value().is_finite()))
         {
             return Err(ReconError::invalid(
                 "bias.observations",
@@ -1333,11 +1350,12 @@ pub fn analyze_bias_identifiability(
                 ),
             ));
         }
-        let w = 1.0 / (obs.obs_sd * obs.obs_sd);
+        let w = 1.0 / (obs_sd * obs_sd);
         for i in 0..k {
-            rhs[i] += w * obs.design_row[i] * obs.observed;
+            let hi = obs.design_row[i].value();
+            rhs[i] += w * hi * obs_val;
             for j in 0..k {
-                prec[i * k + j] += w * obs.design_row[i] * obs.design_row[j];
+                prec[i * k + j] += w * hi * obs.design_row[j].value();
             }
         }
     }
@@ -1362,33 +1380,34 @@ pub fn analyze_bias_identifiability(
         }
     }
 
-    let z_crit = det::norm_ppf(0.5 + 0.5 * request.confidence_level);
+    let z_crit = det::norm_ppf(0.5 + 0.5 * conf_level);
     let mut estimates = Vec::with_capacity(k);
     for (i, p) in request.priors.iter().enumerate() {
         let var_post = post_cov[i * k + i].max(0.0);
         let sd_post = det::sqrt(var_post);
         let lo = mu[i] - z_crit * sd_post;
         let hi = mu[i] + z_crit * sd_post;
-        let var_prior = p.prior_sd * p.prior_sd;
+        let psd = p.prior_sd.value();
+        let var_prior = psd * psd;
         estimates.push(BiasPosteriorEstimate {
             name: p.name.clone(),
-            posterior_mean: mu[i],
-            posterior_sd: sd_post,
-            ci_lower: lo,
-            ci_upper: hi,
+            posterior_mean: Qty::new(mu[i]),
+            posterior_sd: Qty::new(sd_post),
+            ci_lower: Qty::new(lo),
+            ci_upper: Qty::new(hi),
             excludes_zero: lo > 0.0 || hi < 0.0,
-            variance_reduction_fraction: (1.0 - var_post / var_prior).clamp(0.0, 1.0),
+            variance_reduction_fraction: Qty::new((1.0 - var_post / var_prior).clamp(0.0, 1.0)),
         });
     }
 
     let mut confounded_pairs = Vec::new();
     for i in 0..k {
-        let si = estimates[i].posterior_sd;
+        let si = estimates[i].posterior_sd.value();
         if si <= 0.0 {
             continue;
         }
         for j in (i + 1)..k {
-            let sj = estimates[j].posterior_sd;
+            let sj = estimates[j].posterior_sd.value();
             if sj <= 0.0 {
                 continue;
             }
@@ -1397,30 +1416,31 @@ pub fn analyze_bias_identifiability(
                 confounded_pairs.push((
                     request.priors[i].name.clone(),
                     request.priors[j].name.clone(),
-                    corr,
+                    Qty::new(corr),
                 ));
             }
         }
     }
 
     let determined_contrast = if let Some((label, c)) = &request.determined_contrast {
-        if c.len() != k || c.iter().any(|v| !v.is_finite()) {
+        if c.len() != k || c.iter().any(|v| !v.value().is_finite()) {
             return Err(ReconError::invalid(
                 "bias.determined_contrast",
                 format!("contrast '{label}' must have length {k} with finite entries"),
             ));
         }
-        let mean: f64 = c.iter().zip(&mu).map(|(&ci, &mi)| ci * mi).sum();
+        let mean: f64 = c.iter().zip(&mu).map(|(ci, &mi)| ci.value() * mi).sum();
         let mut var = 0.0_f64;
         for i in 0..k {
+            let ci = c[i].value();
             for j in 0..k {
-                var += c[i] * post_cov[i * k + j] * c[j];
+                var += ci * post_cov[i * k + j] * c[j].value();
             }
         }
         Some(ContrastEstimate {
             label: label.clone(),
-            mean,
-            sd: det::sqrt(var.max(0.0)),
+            mean: Qty::new(mean),
+            sd: Qty::new(det::sqrt(var.max(0.0))),
         })
     } else {
         None
@@ -1429,7 +1449,7 @@ pub fn analyze_bias_identifiability(
     let attribution_admissible = confounded_pairs.is_empty();
     Ok(BiasIdentifiabilityReport {
         estimates,
-        posterior_covariance: post_cov,
+        posterior_covariance: post_cov.into_iter().map(Qty::new).collect(),
         confounded_pairs,
         determined_contrast,
         attribution_admissible,
@@ -1445,13 +1465,16 @@ pub fn require_identifiable_attribution(
         let contrast_note = match &report.determined_contrast {
             Some(c) => format!(
                 "; determined contrast '{}' = {:.5} ± {:.5}",
-                c.label, c.mean, c.sd
+                c.label,
+                c.mean.value(),
+                c.sd.value()
             ),
             None => String::new(),
         };
         return Err(ReconError::NonIdentifiable {
             detail: format!(
-                "bias pair ('{a}', '{b}') has posterior correlation {corr:.3} (|corr| > {:.2}); individual attribution refused{contrast_note}",
+                "bias pair ('{a}', '{b}') has posterior correlation {:.3} (|corr| > {:.2}); individual attribution refused{contrast_note}",
+                corr.value(),
                 IDENTIFIABILITY_CORRELATION_LIMIT
             ),
         });

@@ -28,7 +28,7 @@ use fmine_recon::stockpile::{
     SulfurDegradationCard, evaluate_stockpile_metallurgical_state,
     infer_stockpile_additions_and_cone,
 };
-use fmine_units::ExactQty;
+use fmine_units::{ExactQty, Qty};
 
 #[test]
 fn test_gate_touch_06_kibali_pueblo_viejo_and_porgera_public_known_answers() {
@@ -170,31 +170,31 @@ fn test_gate_touch_06_kibali_pueblo_viejo_and_porgera_public_known_answers() {
     let pv_add = infer_stockpile_additions_and_cone(&StockpileAdditionInferenceRequest {
         site_id: "pueblo_viejo".to_string(),
         period_id: "2025".to_string(),
-        grade_to_metal_divisor: GRAMS_PER_TROY_OZ,
-        opening_tonnes: 95_811.0,
-        opening_tonnes_sd: 958.0,
-        opening_metal: 6_382.0,
-        opening_metal_sd: 95.0,
-        closing_tonnes: 92_340.0,
-        closing_tonnes_sd: 923.0,
-        closing_metal: 6_035.0,
-        closing_metal_sd: 90.0,
-        reclaim_to_crusher_tonnes: 8_030.5,
-        reclaim_to_crusher_tonnes_sd: 160.0,
-        reclaim_to_crusher_metal: 557.1,
-        reclaim_to_crusher_metal_sd: 16.0,
-        pit_to_crusher_tonnes: 3_346.8,
-        cone_opening_tonnes: 281.7,
-        cone_opening_grade: 2.41,
-        cone_closing_tonnes: 352.1,
-        cone_closing_grade: 2.44,
-        confidence_level: 0.90,
+        grade_to_metal_divisor: Qty::new(GRAMS_PER_TROY_OZ),
+        opening_tonnes: Qty::new(95_811.0),
+        opening_tonnes_sd: Qty::new(958.0),
+        opening_metal: Qty::new(6_382.0),
+        opening_metal_sd: Qty::new(95.0),
+        closing_tonnes: Qty::new(92_340.0),
+        closing_tonnes_sd: Qty::new(923.0),
+        closing_metal: Qty::new(6_035.0),
+        closing_metal_sd: Qty::new(90.0),
+        reclaim_to_crusher_tonnes: Qty::new(8_030.5),
+        reclaim_to_crusher_tonnes_sd: Qty::new(160.0),
+        reclaim_to_crusher_metal: Qty::new(557.1),
+        reclaim_to_crusher_metal_sd: Qty::new(16.0),
+        pit_to_crusher_tonnes: Qty::new(3_346.8),
+        cone_opening_tonnes: Qty::new(281.7),
+        cone_opening_grade: Qty::new(2.41),
+        cone_closing_tonnes: Qty::new(352.1),
+        cone_closing_grade: Qty::new(2.44),
+        confidence_level: Qty::new(0.90),
     })
-    .expect("PV 2025 addition & cone inference");
-    assert!((pv_add.inferred_addition_tonnes - 4_559.5).abs() < 1.0);
-    assert!((pv_add.inferred_addition_grade - 1.433).abs() < 0.01);
-    assert!((pv_add.reclaim_share_of_crusher_feed_pct - 70.58).abs() < 0.05);
-    assert!((pv_add.cone_delta_tonnes - 70.4).abs() < 0.1);
+    .expect("PV 2025 addition inference");
+    assert!((pv_add.inferred_addition_tonnes.value() - 4_559.5).abs() < 1.0);
+    assert!((pv_add.inferred_addition_grade.value() - 1.433).abs() < 0.01);
+    assert!((pv_add.reclaim_share_of_crusher_feed_pct.value() - 70.58).abs() < 0.05);
+    assert!((pv_add.cone_delta_tonnes.value() - 70.4).abs() < 0.1);
 
     // G-TOUCH-3: verify naive pit -> mill ratio across PV's stockpile refuses with FMINE-REF-102.
     let pv_graph = FlowGraph::build(
@@ -254,16 +254,16 @@ fn test_gate_touch_06_kibali_pueblo_viejo_and_porgera_public_known_answers() {
     // PV E255 sulphur degradation check (> 8.5% Stot BSD -> 74% recovery).
     let pv_met = evaluate_stockpile_metallurgical_state(&MetallurgicalStateRequest {
         stockpile_id: "pv_stockpile_l3".to_string(),
-        stot_pct_mean: 9.04,
-        stot_pct_sd: 0.25,
-        sulfide_s_pct_mean: 8.3,
-        corg_pct_mean: 0.7,
-        exposure_days: 365.0,
-        oxidation_rate_per_day: 0.0005,
+        stot_pct_mean: Qty::new(9.04),
+        stot_pct_sd: Qty::new(0.25),
+        sulfide_s_pct_mean: Qty::new(8.3),
+        corg_pct_mean: Qty::new(0.7),
+        exposure_days: Qty::new(365.0),
+        oxidation_rate_per_day: Qty::new(0.0005),
         card: SulfurDegradationCard::pueblo_viejo_e255_bsd(),
     })
     .expect("PV metallurgical state");
-    assert!((pv_met.expected_recovery - 0.742).abs() < 0.01);
+    assert!((pv_met.expected_recovery.value() - 0.742).abs() < 0.01);
 
     // =========================================================================
     // 3. PORGERA 2007-2011 DOM vs OR SOURCE TABLES (C4 §2.4 p.146-147, E298)
@@ -306,25 +306,25 @@ fn test_gate_touch_06_kibali_pueblo_viejo_and_porgera_public_known_answers() {
     // Porgera source-keyed hierarchical bias posteriors preserve opposite signs (UG +36%, OP -8%).
     let porgera_bias = fit_hierarchical_bias_posteriors(&HierarchicalBiasRequest {
         evidence_cut_id: "porgera-2007-2011-tr".to_string(),
-        confidence_level: 0.90,
+        confidence_level: Qty::new(0.90),
         surprise_alarm_active: false,
         groups: vec![
             HierarchicalGroupPrior {
                 group_id: "ug_group".to_string(),
                 source: MiningSourceKind::Underground,
                 target: BiasTargetKind::InSituMetal,
-                hyper_mean: 0.0,
-                hyper_sd: 0.25,
-                between_node_sd: 0.05,
+                hyper_mean: Qty::new(0.0),
+                hyper_sd: Qty::new(0.25),
+                between_node_sd: Qty::new(0.05),
                 refclass_id: None,
             },
             HierarchicalGroupPrior {
                 group_id: "op_group".to_string(),
                 source: MiningSourceKind::OpenPit,
                 target: BiasTargetKind::InSituMetal,
-                hyper_mean: 0.0,
-                hyper_sd: 0.25,
-                between_node_sd: 0.05,
+                hyper_mean: Qty::new(0.0),
+                hyper_sd: Qty::new(0.25),
+                between_node_sd: Qty::new(0.05),
                 refclass_id: None,
             },
         ],
@@ -350,16 +350,16 @@ fn test_gate_touch_06_kibali_pueblo_viejo_and_porgera_public_known_answers() {
             BiasObservation {
                 label: "porgera_ug_5yr".to_string(),
                 period_index: 0,
-                terms: vec![("porgera_ug_dom".to_string(), 1.0)],
-                observed: ug_oz_var,
-                obs_sd: 0.03,
+                terms: vec![("porgera_ug_dom".to_string(), Qty::new(1.0))],
+                observed: Qty::new(ug_oz_var),
+                obs_sd: Qty::new(0.03),
             },
             BiasObservation {
                 label: "porgera_op_5yr".to_string(),
                 period_index: 0,
-                terms: vec![("porgera_op_dom".to_string(), 1.0)],
-                observed: op_oz_var,
-                obs_sd: 0.02,
+                terms: vec![("porgera_op_dom".to_string(), Qty::new(1.0))],
+                observed: Qty::new(op_oz_var),
+                obs_sd: Qty::new(0.02),
             },
         ],
     })
@@ -370,8 +370,8 @@ fn test_gate_touch_06_kibali_pueblo_viejo_and_porgera_public_known_answers() {
     let op_post = porgera_bias
         .node_posterior("porgera_op_dom")
         .expect("OP posterior");
-    assert!(ug_post.posterior_mean > 0.30 && ug_post.excludes_zero);
-    assert!(op_post.posterior_mean < -0.06 && op_post.excludes_zero);
+    assert!(ug_post.posterior_mean.value() > 0.30 && ug_post.excludes_zero);
+    assert!(op_post.posterior_mean.value() < -0.06 && op_post.excludes_zero);
 
     // Porgera 2011 reserve rows verbatim metal-mass identity check (C4 §2.4 p.138).
     for (label, t, g_n, g_d, oz) in [
@@ -405,8 +405,8 @@ fn test_gate_touch_06_kibali_pueblo_viejo_and_porgera_public_known_answers() {
         enc.put_str(&d.printed_value);
         enc.put_str(&d.recomputed_value);
     }
-    enc.put_u64(pv_add.inferred_addition_tonnes.to_bits());
-    enc.put_u64(pv_add.cone_delta_tonnes.to_bits());
+    enc.put_u64(pv_add.inferred_addition_tonnes.value().to_bits());
+    enc.put_u64(pv_add.cone_delta_tonnes.value().to_bits());
     enc.put_str(&porgera_bias.update_event.digest_hex);
     let gate_digest = blake3_hash(&enc.finish()).to_hex();
 
@@ -417,12 +417,12 @@ fn test_gate_touch_06_kibali_pueblo_viejo_and_porgera_public_known_answers() {
     );
     println!(
         "GATE-TOUCH-06 PASS | kibali_10y_bias=-6.50% | pv_inferred_add_kt={:.1} | pv_add_grade={:.3} | pv_reclaim_share={:.2}% | pv_cone_delta_kt={:.1} | porgera_ug_post={:+.4} | porgera_op_post={:+.4} | discrepancies_filed={} | digest={gate_digest}",
-        pv_add.inferred_addition_tonnes,
-        pv_add.inferred_addition_grade,
-        pv_add.reclaim_share_of_crusher_feed_pct,
-        pv_add.cone_delta_tonnes,
-        ug_post.posterior_mean,
-        op_post.posterior_mean,
+        pv_add.inferred_addition_tonnes.value(),
+        pv_add.inferred_addition_grade.value(),
+        pv_add.reclaim_share_of_crusher_feed_pct.value(),
+        pv_add.cone_delta_tonnes.value(),
+        ug_post.posterior_mean.value(),
+        op_post.posterior_mean.value(),
         all_discrepancies.len(),
     );
 }

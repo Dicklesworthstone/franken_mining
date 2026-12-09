@@ -80,8 +80,3 @@ max_fields = 39
 crate = "fmine-qaqc"
 max_returns = 6
 max_fields = 159
-
-[[debt]]
-crate = "fmine-recon"
-max_returns = 5
-max_fields = 387

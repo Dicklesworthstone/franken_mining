@@ -3,9 +3,11 @@
 
 use std::collections::BTreeMap;
 
+use fmine_units::{Neutral, Qty};
+
 use super::{BiasPowerAnalysis, BiasVectorSpec, GrossErrorPolicy, analyze_bias_power};
-use crate::ReconError;
 use crate::linear::{LinearReconResult, VariableKey};
+use crate::{ExtensiveUnit, ReconError};
 
 /// Signed shifts may use each variable's own units, or a percent of its signed observed reading.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,15 +39,15 @@ impl ShiftBasis {
 pub struct BiasScenario {
     pub basis: ShiftBasis,
     pub independent_periods: u32,
-    pub shifts: Vec<(String, f64)>,
+    pub shifts: Vec<(String, Qty<Neutral>)>,
 }
 
 #[derive(Debug)]
 pub struct AppliedShift {
     pub variable: VariableKey,
-    pub declared: f64,
-    pub observed: f64,
-    pub channel_delta: f64,
+    pub declared: Qty<Neutral>,
+    pub observed: Qty<ExtensiveUnit>,
+    pub channel_delta: Qty<ExtensiveUnit>,
 }
 
 #[derive(Debug)]
@@ -81,11 +83,12 @@ impl BiasScenario {
                     format!("'{id}' is absent from the fitted balance"),
                 )
             })?;
-            let observed = fit.observed[index];
+            let observed = fit.observed[index].value();
+            let declared_v = declared.value();
             let channel_delta = match self.basis {
-                ShiftBasis::ChannelUnits => *declared,
+                ShiftBasis::ChannelUnits => declared_v,
                 ShiftBasis::PercentOfObserved => {
-                    if observed == 0.0 && *declared != 0.0 {
+                    if observed == 0.0 && declared_v != 0.0 {
                         return Err(ReconError::invalid(
                             "bias_scenario.shifts",
                             format!(
@@ -93,10 +96,10 @@ impl BiasScenario {
                             ),
                         ));
                     }
-                    observed * (*declared / 100.0)
+                    observed * (declared_v / 100.0)
                 }
             };
-            if !channel_delta.is_finite() || !declared.is_finite() {
+            if !channel_delta.is_finite() || !declared_v.is_finite() {
                 return Err(ReconError::invalid(
                     "bias_scenario.shifts",
                     format!("non-finite shift for '{id}'"),
@@ -105,8 +108,8 @@ impl BiasScenario {
             let shift = AppliedShift {
                 variable: variable.clone(),
                 declared: *declared,
-                observed,
-                channel_delta,
+                observed: Qty::new(observed),
+                channel_delta: Qty::new(channel_delta),
             };
             if applied.insert(variable, shift).is_some() {
                 return Err(ReconError::invalid(

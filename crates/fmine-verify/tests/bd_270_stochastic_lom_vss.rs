@@ -27,6 +27,7 @@ use fmine_recon::bias::{
     BiasObservation, BiasTargetKind, HierarchicalBiasRequest, MiningSourceKind, NodeBiasSpec,
     StandaloneNodePrior, fit_hierarchical_bias_posteriors,
 };
+use fmine_units::Qty;
 use fmine_verify::checks::{VerifyError, verify_plan_cert_file};
 
 struct TempDir(PathBuf);
@@ -212,15 +213,15 @@ fn test_bd270_calibrated_strata_stochastic_lom_vss_and_plancert_verify() {
         .map(|p| BiasObservation {
             label: format!("m5_period_{p:02}"),
             period_index: p,
-            terms: vec![("strata_dom_1".into(), 1.0)],
-            observed: true_bias + obs_sd * std_normal(&mut rng),
-            obs_sd,
+            terms: vec![("strata_dom_1".into(), Qty::new(1.0))],
+            observed: Qty::new(true_bias + obs_sd * std_normal(&mut rng)),
+            obs_sd: Qty::new(obs_sd),
         })
         .collect();
     let bias_res = fit_hierarchical_bias_posteriors(&HierarchicalBiasRequest {
         evidence_cut_id: "cut-m5-p12".into(),
         surprise_alarm_active: false,
-        confidence_level: 0.90,
+        confidence_level: Qty::new(0.90),
         groups: vec![],
         nodes: vec![NodeBiasSpec {
             node_id: "strata_dom_1".into(),
@@ -228,8 +229,8 @@ fn test_bd270_calibrated_strata_stochastic_lom_vss_and_plancert_verify() {
             target: BiasTargetKind::InSituMetal,
             group_id: None,
             standalone_prior: Some(StandaloneNodePrior {
-                mean: 0.0,
-                std_dev: 0.15,
+                mean: Qty::new(0.0),
+                std_dev: Qty::new(0.15),
             }),
             refclass_id: None,
         }],
@@ -237,8 +238,8 @@ fn test_bd270_calibrated_strata_stochastic_lom_vss_and_plancert_verify() {
     })
     .expect("fit bias");
     let dom1 = bias_res.node_posterior("strata_dom_1").expect("dom1");
-    assert!((dom1.posterior_mean - true_bias).abs() <= 0.015);
-    let cal_factor = 1.0 + dom1.posterior_mean;
+    assert!((dom1.posterior_mean.value() - true_bias).abs() <= 0.015);
+    let cal_factor = 1.0 + dom1.posterior_mean.value();
     let applied_factor_bps = (cal_factor * 10_000.0).round() as u32;
     assert!((9_000..=9_400).contains(&applied_factor_bps));
 
@@ -311,7 +312,7 @@ fn test_bd270_calibrated_strata_stochastic_lom_vss_and_plancert_verify() {
             ledger_ref: "touchstone-cut-m5-p12".into(),
             n_resolved: 12,
             cov80_bps: 8_333,
-            bias_bps: (dom1.posterior_mean * 10_000.0).round() as i32,
+            bias_bps: (dom1.posterior_mean.value() * 10_000.0).round() as i32,
         },
         inputs: vec![InputDigest::new(
             "strata_sgs_eval_set",

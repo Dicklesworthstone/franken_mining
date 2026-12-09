@@ -29,3 +29,72 @@ mod stats;
 pub mod stockpile;
 
 pub use error::ReconError;
+
+/// Channel-generic extensive quantity (dry mass, water mass, or contained elemental mass) in
+/// linear/bilinear balances and gross-error diagnostics (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExtensiveUnit;
+
+/// Variance or covariance in squared parameter/channel units (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VarianceUnit;
+
+/// Precision (inverse variance) in inverse squared parameter units (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PrecisionUnit;
+
+/// Probability, confidence level, significance alpha, p-value, or statistical power in `[0, 1]` (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Probability;
+
+/// Pearson correlation coefficient in `[-1, 1]` (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Correlation;
+
+/// Test statistic, non-centrality parameter, squared Mahalanobis objective, or CRPS (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Statistic;
+
+/// Standardized normal Z-score, critical Z-threshold, or unit-bias Z sensitivity (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ZScore;
+
+/// Dimensionless reconciliation F-factor, recovery, mass pull, or fraction ratio (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FactorRatio;
+
+/// Percentage (`%`, i.e. 100 × fraction) (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Percent;
+
+/// Elemental grade in grams per dry metric tonne (`g/t` = ppm) (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GramsPerTonne;
+
+/// Dimensionless elemental mass fraction (`0..1`) (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MassFractionDim;
+
+/// Elapsed duration, timestamp, age, horizon, or residence time in days (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Days;
+
+/// Kinetic rate or flow rate per day (`day^-1` or `oz/day`) (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RatePerDay;
+
+/// Dry bulk density in dry tonnes per cubic metre (`t/m^3`) (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DryDensity;
+
+/// Plane angle in degrees (`deg`) (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Degrees;
+
+/// Monetary amount in US dollars (`USD`) (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Usd;
+
+/// Log-likelihood or log-likelihood margin (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LogLikelihood;

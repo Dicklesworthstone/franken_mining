@@ -24,9 +24,11 @@ use fmine_core::codec::Encoder;
 use fmine_core::det;
 use fmine_core::hash::blake3_hash;
 use fmine_core::rand::{PhiloxStream, RngKey};
+use fmine_units::{Neutral, Qty};
 
 use crate::error::ReconError;
 use crate::linear::solve_equilibrated_spd;
+use crate::{FactorRatio, PrecisionUnit, Probability, VarianceUnit};
 
 pub mod hindcast;
 
@@ -105,7 +107,7 @@ pub struct FactorMultiplierAttempt {
     /// Factor identifier (e.g. `"F1"`, `"F2"`, `"MCF"`).
     pub factor_name: String,
     /// Proposed multiplier value (e.g. `0.93`).
-    pub multiplier: f64,
+    pub multiplier: Qty<FactorRatio>,
     /// Target forecast or future estimate context.
     pub target_context: String,
 }
@@ -119,7 +121,9 @@ pub fn refuse_factor_multiplier_application(
     Err(ReconError::FactorMultiplierRefused {
         detail: format!(
             "cannot apply factor '{}' (multiplier {:.4}) directly to '{}'; publish a hierarchical bias posterior prior with evidence cut instead (§20.5)",
-            attempt.factor_name, attempt.multiplier, attempt.target_context
+            attempt.factor_name,
+            attempt.multiplier.value(),
+            attempt.target_context
         ),
     })
 }
@@ -135,11 +139,11 @@ pub struct HierarchicalGroupPrior {
     /// Upstream bias target updated by this group.
     pub target: BiasTargetKind,
     /// Hyperprior mean for group bias `mu_g`.
-    pub hyper_mean: f64,
+    pub hyper_mean: Qty<Neutral>,
     /// Hyperprior SD (`> 0`) for group bias `mu_g`.
-    pub hyper_sd: f64,
+    pub hyper_sd: Qty<Neutral>,
     /// Between-node heterogeneity SD (`tau_g > 0`) governing partial pooling strength.
-    pub between_node_sd: f64,
+    pub between_node_sd: Qty<Neutral>,
     /// Optional reference-class ID from `registries/refclass.toml` backing this prior (`BD-050`).
     pub refclass_id: Option<RefClassId>,
 }
@@ -148,9 +152,9 @@ pub struct HierarchicalGroupPrior {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StandaloneNodePrior {
     /// Prior mean.
-    pub mean: f64,
+    pub mean: Qty<Neutral>,
     /// Prior standard deviation (`> 0`).
-    pub std_dev: f64,
+    pub std_dev: Qty<Neutral>,
 }
 
 /// One node/domain bias parameter in a hierarchical reconciliation bias model (`BD-152`).
@@ -178,11 +182,11 @@ pub struct BiasObservation {
     /// Period index (0-based or monotonic period sequence).
     pub period_index: u32,
     /// Linear combination of node bias IDs `(node_id, coefficient)`.
-    pub terms: Vec<(String, f64)>,
+    pub terms: Vec<(String, Qty<Neutral>)>,
     /// Observed scalar residual / log-ratio / audit value.
-    pub observed: f64,
+    pub observed: Qty<Neutral>,
     /// Observation standard deviation (`> 0`).
-    pub obs_sd: f64,
+    pub obs_sd: Qty<Neutral>,
 }
 
 /// Request to fit exact hierarchical bias posteriors across nodes and pooling groups (`BD-152`).
@@ -194,7 +198,7 @@ pub struct HierarchicalBiasRequest {
     /// update is flagged `requires_investigation_case = true` so silent retraining never occurs.
     pub surprise_alarm_active: bool,
     /// Credible interval level in `(0, 1)` (e.g. `0.90` for `GATE-TOUCH-02`, `0.95` for `GB-25`).
-    pub confidence_level: f64,
+    pub confidence_level: Qty<Probability>,
     /// Pooling groups (may be empty if all nodes are standalone).
     pub groups: Vec<HierarchicalGroupPrior>,
     /// Node/domain bias parameters (`>= 1`).
@@ -215,21 +219,21 @@ pub struct HierarchicalPosteriorSummary {
     /// Upstream bias target.
     pub target: BiasTargetKind,
     /// Marginal prior mean.
-    pub prior_mean: f64,
+    pub prior_mean: Qty<Neutral>,
     /// Marginal prior standard deviation.
-    pub prior_sd: f64,
+    pub prior_sd: Qty<Neutral>,
     /// Posterior mean.
-    pub posterior_mean: f64,
+    pub posterior_mean: Qty<Neutral>,
     /// Posterior standard deviation.
-    pub posterior_sd: f64,
+    pub posterior_sd: Qty<Neutral>,
     /// Lower central credible bound at `confidence_level`.
-    pub ci_lower: f64,
+    pub ci_lower: Qty<Neutral>,
     /// Upper central credible bound at `confidence_level`.
-    pub ci_upper: f64,
+    pub ci_upper: Qty<Neutral>,
     /// `true` iff `[ci_lower, ci_upper]` excludes `0.0`.
     pub excludes_zero: bool,
     /// Fraction of marginal prior variance reduced by the observations: `1 - var_post / var_prior`.
-    pub variance_reduction_fraction: f64,
+    pub variance_reduction_fraction: Qty<Neutral>,
     /// Number of observations directly touching this node (or its member nodes for a group).
     pub direct_observation_count: usize,
 }
@@ -263,21 +267,21 @@ pub struct HierarchicalBiasResult {
     /// Marginal summaries for nodes (`len = K`, matching `node_ids`).
     pub node_posteriors: Vec<HierarchicalPosteriorSummary>,
     /// Joint posterior mean vector `[groups..., nodes...]` (`len = G + K`).
-    pub joint_mean: Vec<f64>,
+    pub joint_mean: Vec<Qty<Neutral>>,
     /// Joint row-major `(G + K) x (G + K)` posterior covariance matrix.
-    pub joint_covariance: Vec<f64>,
+    pub joint_covariance: Vec<Qty<VarianceUnit>>,
     /// Joint row-major `(G + K) x (G + K)` posterior precision matrix `Lambda_post`.
-    pub joint_precision: Vec<f64>,
+    pub joint_precision: Vec<Qty<PrecisionUnit>>,
     /// Marginal node-only `K x K` posterior covariance block.
-    pub node_posterior_covariance: Vec<f64>,
+    pub node_posterior_covariance: Vec<Qty<VarianceUnit>>,
     /// Marginal node-only `K x K` prior covariance block.
-    pub node_prior_covariance: Vec<f64>,
+    pub node_prior_covariance: Vec<Qty<VarianceUnit>>,
     /// Row-major `n_obs x K` observation design matrix over `node_ids` (used by `BD-153`).
-    pub observation_design: Vec<f64>,
+    pub observation_design: Vec<Qty<Neutral>>,
     /// Observation standard deviations aligned with rows of `observation_design`.
-    pub observation_sds: Vec<f64>,
+    pub observation_sds: Vec<Qty<Neutral>>,
     /// Credible level used for `[ci_lower, ci_upper]`.
-    pub confidence_level: f64,
+    pub confidence_level: Qty<Probability>,
     /// Logged update event carrying evidence cut and surprise-monitor safeguard (§20.5).
     pub update_event: BiasUpdateEvent,
 }
@@ -312,13 +316,13 @@ pub struct HierarchicalPosteriorDraws {
     /// Parameter IDs (`group_ids` followed by `node_ids`, `len = D`).
     pub parameter_ids: Vec<String>,
     /// Per-parameter draw vectors (`draws_by_param[p].len() == draw_count`).
-    pub draws_by_param: Vec<Vec<f64>>,
+    pub draws_by_param: Vec<Vec<Qty<Neutral>>>,
 }
 
 impl HierarchicalPosteriorDraws {
     /// Returns the `L` posterior draws for a named group or node parameter.
     #[must_use]
-    pub fn draws_for(&self, id: &str) -> Option<&[f64]> {
+    pub fn draws_for(&self, id: &str) -> Option<&[Qty<Neutral>]> {
         self.parameter_ids
             .iter()
             .position(|p| p == id)
@@ -413,13 +417,11 @@ pub fn fit_hierarchical_bias_posteriors(
             "evidence cut identifier must not be empty",
         ));
     }
-    if !(request.confidence_level.is_finite()
-        && request.confidence_level > 0.0
-        && request.confidence_level < 1.0)
-    {
+    let conf_level = request.confidence_level.value();
+    if !(conf_level.is_finite() && conf_level > 0.0 && conf_level < 1.0) {
         return Err(ReconError::invalid(
             "bias.confidence_level",
-            format!("must lie in (0, 1), got {}", request.confidence_level),
+            format!("must lie in (0, 1), got {conf_level}"),
         ));
     }
     if request.nodes.is_empty() {
@@ -435,12 +437,10 @@ pub fn fit_hierarchical_bias_posteriors(
         if g.group_id.trim().is_empty() {
             return Err(ReconError::invalid("bias.groups", "empty group_id"));
         }
-        if !(g.hyper_mean.is_finite()
-            && g.hyper_sd.is_finite()
-            && g.hyper_sd > 0.0
-            && g.between_node_sd.is_finite()
-            && g.between_node_sd > 0.0)
-        {
+        let hm = g.hyper_mean.value();
+        let hsd = g.hyper_sd.value();
+        let bsd = g.between_node_sd.value();
+        if !(hm.is_finite() && hsd.is_finite() && hsd > 0.0 && bsd.is_finite() && bsd > 0.0) {
             return Err(ReconError::invalid(
                 "bias.groups",
                 format!(
@@ -507,7 +507,9 @@ pub fn fit_hierarchical_bias_posteriors(
                 ));
             }
             (None, Some(sp)) => {
-                if !(sp.mean.is_finite() && sp.std_dev.is_finite() && sp.std_dev > 0.0) {
+                let sp_mean = sp.mean.value();
+                let sp_sd = sp.std_dev.value();
+                if !(sp_mean.is_finite() && sp_sd.is_finite() && sp_sd > 0.0) {
                     return Err(ReconError::invalid(
                         "bias.nodes",
                         format!(
@@ -576,8 +578,9 @@ pub fn fit_hierarchical_bias_posteriors(
     for (g_i, gid) in group_ids.iter().enumerate() {
         let g = group_map[gid];
         let (var_g, inv_v) =
-            checked_var_and_inv_var(g.hyper_sd, &format!("group '{gid}' hyper_sd"))?;
-        let rhs_term = inv_v * g.hyper_mean;
+            checked_var_and_inv_var(g.hyper_sd.value(), &format!("group '{gid}' hyper_sd"))?;
+        let hm = g.hyper_mean.value();
+        let rhs_term = inv_v * hm;
         if !rhs_term.is_finite() {
             return Err(ReconError::NumericalFailure {
                 detail: format!("group '{gid}' prior RHS overflow"),
@@ -585,7 +588,7 @@ pub fn fit_hierarchical_bias_posteriors(
         }
         prior_prec[g_i * dim + g_i] += inv_v;
         prior_rhs[g_i] += rhs_term;
-        prior_means[g_i] = g.hyper_mean;
+        prior_means[g_i] = hm;
         prior_vars[g_i] = var_g;
     }
 
@@ -596,7 +599,7 @@ pub fn fit_hierarchical_bias_posteriors(
             let g_i = group_idx[gid.as_str()];
             let g = group_map[gid];
             let (tau_var, inv_tau2) = checked_var_and_inv_var(
-                g.between_node_sd,
+                g.between_node_sd.value(),
                 &format!("group '{gid}' between_node_sd"),
             )?;
             let marginal_var = prior_vars[g_i] + tau_var;
@@ -617,12 +620,15 @@ pub fn fit_hierarchical_bias_posteriors(
                     detail: format!("node '{nid}' hierarchical prior precision overflow"),
                 });
             }
-            prior_means[slot] = g.hyper_mean;
+            prior_means[slot] = g.hyper_mean.value();
             prior_vars[slot] = marginal_var;
         } else if let Some(sp) = node.standalone_prior {
-            let (sp_var, inv_v) =
-                checked_var_and_inv_var(sp.std_dev, &format!("node '{nid}' standalone_prior"))?;
-            let rhs_term = inv_v * sp.mean;
+            let (sp_var, inv_v) = checked_var_and_inv_var(
+                sp.std_dev.value(),
+                &format!("node '{nid}' standalone_prior"),
+            )?;
+            let sp_mean = sp.mean.value();
+            let rhs_term = inv_v * sp_mean;
             if !rhs_term.is_finite() {
                 return Err(ReconError::NumericalFailure {
                     detail: format!("node '{nid}' standalone prior RHS overflow"),
@@ -630,7 +636,7 @@ pub fn fit_hierarchical_bias_posteriors(
             }
             prior_prec[slot * dim + slot] += inv_v;
             prior_rhs[slot] += rhs_term;
-            prior_means[slot] = sp.mean;
+            prior_means[slot] = sp_mean;
             prior_vars[slot] = sp_var;
         }
     }
@@ -642,7 +648,8 @@ pub fn fit_hierarchical_bias_posteriors(
         node_prior_covariance[i * n_nodes + i] = prior_vars[n_groups + i];
         let ni = node_map[&node_ids[i]];
         if let Some(gi) = &ni.group_id {
-            let g_var = group_map[gi].hyper_sd * group_map[gi].hyper_sd;
+            let hsd = group_map[gi].hyper_sd.value();
+            let g_var = hsd * hsd;
             for j in (i + 1)..n_nodes {
                 let nj = node_map[&node_ids[j]];
                 if nj.group_id.as_deref() == Some(gi.as_str()) {
@@ -667,7 +674,9 @@ pub fn fit_hierarchical_bias_posteriors(
                 "observation label must not be empty",
             ));
         }
-        if !(obs.observed.is_finite() && obs.obs_sd.is_finite() && obs.obs_sd > 0.0) {
+        let obs_val = obs.observed.value();
+        let obs_sd = obs.obs_sd.value();
+        if !(obs_val.is_finite() && obs_sd.is_finite() && obs_sd > 0.0) {
             return Err(ReconError::invalid(
                 "bias.observations",
                 format!(
@@ -678,7 +687,8 @@ pub fn fit_hierarchical_bias_posteriors(
         }
         let mut row = vec![0.0_f64; n_nodes];
         for (nid, coeff) in &obs.terms {
-            if !coeff.is_finite() {
+            let c = coeff.value();
+            if !c.is_finite() {
                 return Err(ReconError::invalid(
                     "bias.observations",
                     format!("observation '{}' has non-finite coefficient", obs.label),
@@ -693,7 +703,7 @@ pub fn fit_hierarchical_bias_posteriors(
                     ),
                 ));
             };
-            row[k_i] += *coeff;
+            row[k_i] += c;
         }
         if row.iter().all(|&v| v == 0.0) {
             return Err(ReconError::invalid(
@@ -701,13 +711,12 @@ pub fn fit_hierarchical_bias_posteriors(
                 format!("observation '{}' has all-zero net design row", obs.label),
             ));
         }
-        let (_, inv_v) =
-            checked_var_and_inv_var(obs.obs_sd, &format!("observation '{}'", obs.label))?;
+        let (_, inv_v) = checked_var_and_inv_var(obs_sd, &format!("observation '{}'", obs.label))?;
         for i in 0..n_nodes {
             if row[i] != 0.0 {
                 node_obs_counts[i] += 1;
                 let si = n_groups + i;
-                post_rhs[si] += inv_v * row[i] * obs.observed;
+                post_rhs[si] += inv_v * row[i] * obs_val;
                 if !post_rhs[si].is_finite() {
                     return Err(ReconError::NumericalFailure {
                         detail: format!("observation '{}' RHS accumulation overflow", obs.label),
@@ -730,7 +739,7 @@ pub fn fit_hierarchical_bias_posteriors(
             }
         }
         observation_design.extend_from_slice(&row);
-        observation_sds.push(obs.obs_sd);
+        observation_sds.push(obs_sd);
     }
 
     // Solve exact joint posterior mean & covariance via equilibrated SPD Cholesky.
@@ -760,7 +769,7 @@ pub fn fit_hierarchical_bias_posteriors(
         }
     }
 
-    let z_crit = det::norm_ppf(0.5 + 0.5 * request.confidence_level);
+    let z_crit = det::norm_ppf(0.5 + 0.5 * conf_level);
     let mut group_obs_counts = vec![0usize; n_groups];
     for (k_i, nid) in node_ids.iter().enumerate() {
         if let Some(gid) = &node_map[nid].group_id {
@@ -780,14 +789,16 @@ pub fn fit_hierarchical_bias_posteriors(
             is_group_hyper: true,
             source: g.source,
             target: g.target,
-            prior_mean: prior_means[g_i],
-            prior_sd: det::sqrt(prior_vars[g_i]),
-            posterior_mean: joint_mean[g_i],
-            posterior_sd: sd_post,
-            ci_lower: lo,
-            ci_upper: hi,
+            prior_mean: Qty::new(prior_means[g_i]),
+            prior_sd: Qty::new(det::sqrt(prior_vars[g_i])),
+            posterior_mean: Qty::new(joint_mean[g_i]),
+            posterior_sd: Qty::new(sd_post),
+            ci_lower: Qty::new(lo),
+            ci_upper: Qty::new(hi),
             excludes_zero: lo > 0.0 || hi < 0.0,
-            variance_reduction_fraction: (1.0 - var_post / prior_vars[g_i]).clamp(0.0, 1.0),
+            variance_reduction_fraction: Qty::new(
+                (1.0 - var_post / prior_vars[g_i]).clamp(0.0, 1.0),
+            ),
             direct_observation_count: group_obs_counts[g_i],
         });
     }
@@ -805,14 +816,16 @@ pub fn fit_hierarchical_bias_posteriors(
             is_group_hyper: false,
             source: node.source,
             target: node.target,
-            prior_mean: prior_means[slot],
-            prior_sd: det::sqrt(prior_vars[slot]),
-            posterior_mean: joint_mean[slot],
-            posterior_sd: sd_post,
-            ci_lower: lo,
-            ci_upper: hi,
+            prior_mean: Qty::new(prior_means[slot]),
+            prior_sd: Qty::new(det::sqrt(prior_vars[slot])),
+            posterior_mean: Qty::new(joint_mean[slot]),
+            posterior_sd: Qty::new(sd_post),
+            ci_lower: Qty::new(lo),
+            ci_upper: Qty::new(hi),
             excludes_zero: lo > 0.0 || hi < 0.0,
-            variance_reduction_fraction: (1.0 - var_post / prior_vars[slot]).clamp(0.0, 1.0),
+            variance_reduction_fraction: Qty::new(
+                (1.0 - var_post / prior_vars[slot]).clamp(0.0, 1.0),
+            ),
             direct_observation_count: node_obs_counts[k_i],
         });
     }
@@ -867,13 +880,16 @@ pub fn fit_hierarchical_bias_posteriors(
         node_ids,
         group_posteriors,
         node_posteriors,
-        joint_mean,
-        joint_covariance,
-        joint_precision: post_prec,
-        node_posterior_covariance,
-        node_prior_covariance,
-        observation_design,
-        observation_sds,
+        joint_mean: joint_mean.into_iter().map(Qty::new).collect(),
+        joint_covariance: joint_covariance.into_iter().map(Qty::new).collect(),
+        joint_precision: post_prec.into_iter().map(Qty::new).collect(),
+        node_posterior_covariance: node_posterior_covariance
+            .into_iter()
+            .map(Qty::new)
+            .collect(),
+        node_prior_covariance: node_prior_covariance.into_iter().map(Qty::new).collect(),
+        observation_design: observation_design.into_iter().map(Qty::new).collect(),
+        observation_sds: observation_sds.into_iter().map(Qty::new).collect(),
         confidence_level: request.confidence_level,
         update_event,
     })
@@ -896,20 +912,24 @@ pub fn sample_hierarchical_posterior(
     if dim == 0
         || result.joint_covariance.len() != dim * dim
         || result.group_ids.len() + result.node_ids.len() != dim
-        || result.joint_mean.iter().any(|v| !v.is_finite())
-        || result.joint_covariance.iter().any(|v| !v.is_finite())
+        || result.joint_mean.iter().any(|v| !v.value().is_finite())
+        || result
+            .joint_covariance
+            .iter()
+            .any(|v| !v.value().is_finite())
     {
         return Err(ReconError::NumericalFailure {
             detail: "hierarchical bias result has inconsistent or non-finite joint parameters"
                 .to_string(),
         });
     }
-    let lower = cholesky_lower_equilibrated(&result.joint_covariance, dim)?;
+    let joint_cov_raw: Vec<f64> = result.joint_covariance.iter().map(|v| v.value()).collect();
+    let lower = cholesky_lower_equilibrated(&joint_cov_raw, dim)?;
     let mut parameter_ids = Vec::with_capacity(dim);
     parameter_ids.extend(result.group_ids.iter().cloned());
     parameter_ids.extend(result.node_ids.iter().cloned());
 
-    let mut draws_by_param: Vec<Vec<f64>> = (0..dim)
+    let mut draws_by_param: Vec<Vec<Qty<Neutral>>> = (0..dim)
         .map(|_| Vec::with_capacity(request.draw_count))
         .collect();
     let mut rng = PhiloxStream::new(request.seed);
@@ -922,11 +942,11 @@ pub fn sample_hierarchical_posterior(
             *zi = det::sqrt(-2.0 * det::ln(u1)) * det::cos(2.0 * std::f64::consts::PI * u2);
         }
         for i in 0..dim {
-            let mut val = result.joint_mean[i];
+            let mut val = result.joint_mean[i].value();
             for j in 0..=i {
                 val += lower[i * dim + j] * z[j];
             }
-            draws_by_param[i].push(val);
+            draws_by_param[i].push(Qty::new(val));
         }
     }
 

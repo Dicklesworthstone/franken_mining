@@ -18,6 +18,7 @@ use fmine_recon::bias::{
 };
 use fmine_registry::toml_subset::{TomlField, TomlRow, TomlValue, parse_subset};
 use fmine_time::{Anchor, QuadTemporalStamp, RecordTime, TimeEvidence, ValidTime};
+use fmine_units::Qty;
 
 use super::super::posterior::{
     check_keys, domain_err, get_field, input_err, opt_str, parse_bias_target, parse_bool_field,
@@ -251,9 +252,9 @@ pub(super) fn parse(text: &str) -> Result<Input, Refusal> {
             group_id: req_str(f, "id")?.to_owned(),
             source: parse_mining_source(req_str(f, "source")?)?,
             target: parse_bias_target(req_str(f, "target")?)?,
-            hyper_mean: req_f64(f, "hyper_mean")?,
-            hyper_sd: req_f64(f, "hyper_sd")?,
-            between_node_sd: req_f64(f, "between_node_sd")?,
+            hyper_mean: Qty::new(req_f64(f, "hyper_mean")?),
+            hyper_sd: Qty::new(req_f64(f, "hyper_sd")?),
+            between_node_sd: Qty::new(req_f64(f, "between_node_sd")?),
             refclass_id: None,
         });
     }
@@ -274,8 +275,8 @@ pub(super) fn parse(text: &str) -> Result<Input, Refusal> {
             None
         } else {
             Some(StandaloneNodePrior {
-                mean: req_f64(f, "prior_mean")?,
-                std_dev: req_f64(f, "prior_sd")?,
+                mean: Qty::new(req_f64(f, "prior_mean")?),
+                std_dev: Qty::new(req_f64(f, "prior_sd")?),
             })
         };
         nodes.push(NodeBiasSpec {
@@ -320,7 +321,7 @@ pub(super) fn parse(text: &str) -> Result<Input, Refusal> {
     ));
     let model = HindcastModel {
         root: model_root,
-        confidence_level: req_f64(&doc.top, "confidence_level")?,
+        confidence_level: Qty::new(req_f64(&doc.top, "confidence_level")?),
         surprise_alarm_active: parse_bool_field(&doc.top, "surprise_alarm_active", Some(false))?,
         groups,
         nodes,
@@ -367,9 +368,12 @@ pub(super) fn parse(text: &str) -> Result<Input, Refusal> {
                 label: req_str(f, "id")?.to_owned(),
                 period_index: u32::try_from(sequence(f, "period_index")?)
                     .map_err(|_| input_err("period_index exceeds u32"))?,
-                terms: parse_terms(req_str(f, "terms")?, "terms")?,
-                observed: req_f64(f, "value")?,
-                obs_sd: req_f64(f, "sd")?,
+                terms: parse_terms(req_str(f, "terms")?, "terms")?
+                    .into_iter()
+                    .map(|(k, v)| (k, Qty::new(v)))
+                    .collect(),
+                observed: Qty::new(req_f64(f, "value")?),
+                obs_sd: Qty::new(req_f64(f, "sd")?),
             },
         });
     }
@@ -412,8 +416,11 @@ pub(super) fn parse(text: &str) -> Result<Input, Refusal> {
                 id: req_str(f, "target_id")?.to_owned(),
                 root,
                 physical_window: window(f)?,
-                terms: parse_terms(req_str(f, "terms")?, "terms")?,
-                observation_sd: req_f64(f, "observation_sd")?,
+                terms: parse_terms(req_str(f, "terms")?, "terms")?
+                    .into_iter()
+                    .map(|(k, v)| (k, Qty::new(v)))
+                    .collect(),
+                observation_sd: Qty::new(req_f64(f, "observation_sd")?),
             },
         });
     }

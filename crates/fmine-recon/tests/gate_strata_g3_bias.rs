@@ -17,6 +17,7 @@ use fmine_recon::bias::{
     fit_hierarchical_bias_posteriors, refuse_factor_multiplier_application,
 };
 use fmine_recon::error::ReconError;
+use fmine_units::Qty;
 
 fn std_normal(stream: &mut PhiloxStream) -> f64 {
     // Open-interval uniform in (0, 1) via canonical Philox draw -> BitwisePortable inverse CDF.
@@ -40,7 +41,7 @@ fn test_gate_strata_g3_clause2_injected_5pct_f2_bias_recovered_within_2pct() {
     // Guard G-TOUCH-5: applying an F2 factor directly as a future multiplier must refuse.
     let mult_err = refuse_factor_multiplier_application(&FactorMultiplierAttempt {
         factor_name: "F2".into(),
-        multiplier: 1.05,
+        multiplier: Qty::new(1.05),
         target_context: "next-quarter open-pit ore forecast".into(),
     })
     .unwrap_err();
@@ -63,23 +64,23 @@ fn test_gate_strata_g3_clause2_injected_5pct_f2_bias_recovered_within_2pct() {
         biased_obs.push(BiasObservation {
             label: format!("period_{period:02}_f2"),
             period_index: period,
-            terms: vec![("open_pit_f2".into(), 1.0)],
-            observed: true_f2_bias + eps,
-            obs_sd,
+            terms: vec![("open_pit_f2".into(), Qty::new(1.0))],
+            observed: Qty::new(true_f2_bias + eps),
+            obs_sd: Qty::new(obs_sd),
         });
         zero_obs.push(BiasObservation {
             label: format!("period_{period:02}_f2_ctrl"),
             period_index: period,
-            terms: vec![("open_pit_f2".into(), 1.0)],
-            observed: eps,
-            obs_sd,
+            terms: vec![("open_pit_f2".into(), Qty::new(1.0))],
+            observed: Qty::new(eps),
+            obs_sd: Qty::new(obs_sd),
         });
     }
 
     let make_req = |cut: &str, observations: Vec<BiasObservation>| HierarchicalBiasRequest {
         evidence_cut_id: cut.into(),
         surprise_alarm_active: false,
-        confidence_level: 0.90,
+        confidence_level: Qty::new(0.90),
         groups: vec![],
         nodes: vec![NodeBiasSpec {
             node_id: "open_pit_f2".into(),
@@ -87,8 +88,8 @@ fn test_gate_strata_g3_clause2_injected_5pct_f2_bias_recovered_within_2pct() {
             target: BiasTargetKind::InSituMetal,
             group_id: None,
             standalone_prior: Some(StandaloneNodePrior {
-                mean: 0.0,
-                std_dev: 0.15,
+                mean: Qty::new(0.0),
+                std_dev: Qty::new(0.15),
             }),
             refclass_id: None,
         }],
@@ -98,26 +99,28 @@ fn test_gate_strata_g3_clause2_injected_5pct_f2_bias_recovered_within_2pct() {
     let res = fit_hierarchical_bias_posteriors(&make_req("cut-g3-f2-p12", biased_obs))
         .expect("fit F2 bias posterior");
     let f2_post = res.node_posterior("open_pit_f2").expect("open_pit_f2 node");
-    let err_abs = (f2_post.posterior_mean - true_f2_bias).abs();
+    let err_abs = (f2_post.posterior_mean.value() - true_f2_bias).abs();
     assert!(
         err_abs <= 0.02,
         "GATE-STRATA-G3 Clause 2 failed: recovered F2 bias {:.4} vs true {:.4} (|err|={:.4} > 0.02)",
-        f2_post.posterior_mean,
+        f2_post.posterior_mean.value(),
         true_f2_bias,
         err_abs
     );
     assert!(
         f2_post.excludes_zero,
         "90% CI [{:.4}, {:.4}] should exclude zero for +5% bias over 12 periods",
-        f2_post.ci_lower, f2_post.ci_upper
+        f2_post.ci_lower.value(),
+        f2_post.ci_upper.value()
     );
-    let z_single = (f2_post.posterior_mean - true_f2_bias).abs() / f2_post.posterior_sd;
+    let z_single =
+        (f2_post.posterior_mean.value() - true_f2_bias).abs() / f2_post.posterior_sd.value();
     assert!(
         z_single <= 2.6,
         "single-mine F2 posterior z-score {:.2} exceeded 2.6 sigma (mean={:.4}, sd={:.4})",
         z_single,
-        f2_post.posterior_mean,
-        f2_post.posterior_sd
+        f2_post.posterior_mean.value(),
+        f2_post.posterior_sd.value()
     );
 
     let ctrl_res = fit_hierarchical_bias_posteriors(&make_req("cut-g3-f2-ctrl", zero_obs))
@@ -126,11 +129,11 @@ fn test_gate_strata_g3_clause2_injected_5pct_f2_bias_recovered_within_2pct() {
         .node_posterior("open_pit_f2")
         .expect("open_pit_f2 ctrl");
     assert!(
-        ctrl_post.posterior_mean.abs() <= 0.02,
+        ctrl_post.posterior_mean.value().abs() <= 0.02,
         "zero-bias control drifted: {:.4}",
-        ctrl_post.posterior_mean
+        ctrl_post.posterior_mean.value()
     );
-    let z_ctrl = ctrl_post.posterior_mean.abs() / ctrl_post.posterior_sd;
+    let z_ctrl = ctrl_post.posterior_mean.value().abs() / ctrl_post.posterior_sd.value();
     assert!(
         z_ctrl <= 2.6,
         "single-mine zero-bias control z-score {:.2} exceeded 2.6 sigma",
@@ -153,26 +156,26 @@ fn test_gate_strata_g3_clause2_injected_5pct_f2_bias_recovered_within_2pct() {
             obs.push(BiasObservation {
                 label: format!("rep{r}_p{period}"),
                 period_index: period,
-                terms: vec![("open_pit_f2".into(), 1.0)],
-                observed: true_f2_bias + eps,
-                obs_sd,
+                terms: vec![("open_pit_f2".into(), Qty::new(1.0))],
+                observed: Qty::new(true_f2_bias + eps),
+                obs_sd: Qty::new(obs_sd),
             });
             ctrl_obs_rep.push(BiasObservation {
                 label: format!("ctrl{r}_p{period}"),
                 period_index: period,
-                terms: vec![("open_pit_f2".into(), 1.0)],
-                observed: eps,
-                obs_sd,
+                terms: vec![("open_pit_f2".into(), Qty::new(1.0))],
+                observed: Qty::new(eps),
+                obs_sd: Qty::new(obs_sd),
             });
         }
         let fit = fit_hierarchical_bias_posteriors(&make_req(&format!("cut-rep-{r}"), obs))
             .expect("replicate fit");
         let p = fit.node_posterior("open_pit_f2").expect("node");
-        mean_bias_sum += p.posterior_mean;
-        if (p.posterior_mean - true_f2_bias).abs() <= 0.02 {
+        mean_bias_sum += p.posterior_mean.value();
+        if (p.posterior_mean.value() - true_f2_bias).abs() <= 0.02 {
             recovered_within_2pct += 1;
         }
-        if p.ci_lower <= true_f2_bias && true_f2_bias <= p.ci_upper {
+        if p.ci_lower.value() <= true_f2_bias && true_f2_bias <= p.ci_upper.value() {
             ci90_covered += 1;
         }
 
@@ -180,8 +183,8 @@ fn test_gate_strata_g3_clause2_injected_5pct_f2_bias_recovered_within_2pct() {
             fit_hierarchical_bias_posteriors(&make_req(&format!("cut-ctrl-rep-{r}"), ctrl_obs_rep))
                 .expect("control replicate fit");
         let cp = ctrl_fit.node_posterior("open_pit_f2").expect("ctrl node");
-        ctrl_mean_sum += cp.posterior_mean;
-        if cp.ci_lower <= 0.0 && 0.0 <= cp.ci_upper {
+        ctrl_mean_sum += cp.posterior_mean.value();
+        if cp.ci_lower.value() <= 0.0 && 0.0 <= cp.ci_upper.value() {
             ctrl_ci90_covered += 1;
         }
     }
@@ -226,14 +229,14 @@ fn test_gate_strata_g3_clause3_injected_8pct_resource_bias_reduced_below_2pct_af
         |cut: &str, alarm: bool, observations: Vec<BiasObservation>| HierarchicalBiasRequest {
             evidence_cut_id: cut.into(),
             surprise_alarm_active: alarm,
-            confidence_level: 0.90,
+            confidence_level: Qty::new(0.90),
             groups: vec![HierarchicalGroupPrior {
                 group_id: "open_pit_resource".into(),
                 source: MiningSourceKind::OpenPit,
                 target: BiasTargetKind::InSituMetal,
-                hyper_mean: 0.0,
-                hyper_sd: 0.15,
-                between_node_sd: 0.02,
+                hyper_mean: Qty::new(0.0),
+                hyper_sd: Qty::new(0.15),
+                between_node_sd: Qty::new(0.02),
                 refclass_id: None,
             }],
             nodes: domain_offsets
@@ -256,8 +259,8 @@ fn test_gate_strata_g3_clause3_injected_8pct_resource_bias_reduced_below_2pct_af
     let group_p0 = prior_fit
         .group_posterior("open_pit_resource")
         .expect("group prior");
-    assert_eq!(group_p0.posterior_mean, 0.0);
-    assert!((true_resource_bias - group_p0.posterior_mean - 0.08).abs() < 1e-12);
+    assert_eq!(group_p0.posterior_mean.value(), 0.0);
+    assert!((true_resource_bias - group_p0.posterior_mean.value() - 0.08).abs() < 1e-12);
 
     // Run 12 consecutive monthly reconciliation periods with cumulative logged evidence cuts.
     let mut stream = PhiloxStream::new(key(10, 0));
@@ -268,9 +271,9 @@ fn test_gate_strata_g3_clause3_injected_8pct_resource_bias_reduced_below_2pct_af
             cumulative_obs.push(BiasObservation {
                 label: format!("p{period:02}_{dom_id}"),
                 period_index: period,
-                terms: vec![(dom_id.into(), 1.0)],
-                observed: dom_true_bias + obs_sd * std_normal(&mut stream),
-                obs_sd,
+                terms: vec![(dom_id.into(), Qty::new(1.0))],
+                observed: Qty::new(dom_true_bias + obs_sd * std_normal(&mut stream)),
+                obs_sd: Qty::new(obs_sd),
             });
         }
         let fit = fit_hierarchical_bias_posteriors(&make_request(
@@ -282,7 +285,7 @@ fn test_gate_strata_g3_clause3_injected_8pct_resource_bias_reduced_below_2pct_af
         let grp = fit
             .group_posterior("open_pit_resource")
             .expect("group posterior");
-        group_sd_by_period.push(grp.posterior_sd);
+        group_sd_by_period.push(grp.posterior_sd.value());
     }
 
     // Posterior SD shrinks monotonically across periods 1 -> 12.
@@ -302,14 +305,14 @@ fn test_gate_strata_g3_clause3_injected_8pct_resource_bias_reduced_below_2pct_af
     let final_group = final_fit
         .group_posterior("open_pit_resource")
         .expect("final group");
-    let group_residual = (true_resource_bias - final_group.posterior_mean).abs();
+    let group_residual = (true_resource_bias - final_group.posterior_mean.value()).abs();
     assert!(
         group_residual < 0.02,
         "GATE-STRATA-G3 Clause 3 failed: period-12 group residual bias {:.4} >= 0.02 (est={:.4})",
         group_residual,
-        final_group.posterior_mean
+        final_group.posterior_mean.value()
     );
-    assert!(final_group.variance_reduction_fraction > 0.90);
+    assert!(final_group.variance_reduction_fraction.value() > 0.90);
     assert_eq!(
         final_fit.update_event.updated_targets,
         vec![BiasTargetKind::InSituMetal]
@@ -319,12 +322,12 @@ fn test_gate_strata_g3_clause3_injected_8pct_resource_bias_reduced_below_2pct_af
 
     for &(dom_id, dom_true_bias) in &domain_offsets {
         let node = final_fit.node_posterior(dom_id).expect("domain node");
-        let residual = (dom_true_bias - node.posterior_mean).abs();
+        let residual = (dom_true_bias - node.posterior_mean.value()).abs();
         assert!(
             residual < 0.02,
             "domain {dom_id} period-12 residual bias {:.4} >= 0.02 (est={:.4}, true={:.4})",
             residual,
-            node.posterior_mean,
+            node.posterior_mean.value(),
             dom_true_bias
         );
     }
@@ -347,9 +350,9 @@ fn test_gate_strata_g3_clause3_injected_8pct_resource_bias_reduced_below_2pct_af
                 obs.push(BiasObservation {
                     label: format!("m{m}_p{period:02}_{dom_id}"),
                     period_index: period,
-                    terms: vec![(dom_id.into(), 1.0)],
-                    observed: dom_true_bias + obs_sd * std_normal(&mut s),
-                    obs_sd,
+                    terms: vec![(dom_id.into(), Qty::new(1.0))],
+                    observed: Qty::new(dom_true_bias + obs_sd * std_normal(&mut s)),
+                    obs_sd: Qty::new(obs_sd),
                 });
             }
         }
@@ -357,7 +360,7 @@ fn test_gate_strata_g3_clause3_injected_8pct_resource_bias_reduced_below_2pct_af
             fit_hierarchical_bias_posteriors(&make_request(&format!("cut-m{m}-p12"), false, obs))
                 .expect("mine fit");
         let grp = fit.group_posterior("open_pit_resource").expect("grp");
-        if (true_resource_bias - grp.posterior_mean).abs() < 0.02 {
+        if (true_resource_bias - grp.posterior_mean.value()).abs() < 0.02 {
             reduced_below_2pct += 1;
         }
     }

@@ -648,6 +648,7 @@ mod tests {
     use fmine_metalacct::{AccountOpening, Movement};
     use fmine_recon::stockpile::{MetallurgicalStateRequest, SulfurDegradationCard};
     use fmine_time::NS_PER_DAY;
+    use fmine_units::Qty;
 
     fn qty(decimal: &str) -> ExactQty {
         ExactQty::from_decimal_str(decimal).unwrap()
@@ -814,21 +815,21 @@ mod tests {
             reclaim_at_ns,
             metallurgy: MetallurgicalStateRequest {
                 stockpile_id: "pile".into(),
-                stot_pct_mean: 7.0,
-                stot_pct_sd: 0.1,
-                sulfide_s_pct_mean: 4.0,
-                corg_pct_mean: 1.0,
-                exposure_days: 5.0,
-                oxidation_rate_per_day: 0.05,
+                stot_pct_mean: Qty::new(7.0),
+                stot_pct_sd: Qty::new(0.1),
+                sulfide_s_pct_mean: Qty::new(4.0),
+                corg_pct_mean: Qty::new(1.0),
+                exposure_days: Qty::new(5.0),
+                oxidation_rate_per_day: Qty::new(0.05),
                 card: SulfurDegradationCard {
                     card_id: "synthetic-sulphur@1".into(),
                     ore_type: "synthetic sulphide".into(),
-                    l1_max_stot_pct: 7.0,
-                    l2_max_stot_pct: 8.5,
-                    recovery_l1: 0.9,
-                    recovery_l2: 0.7,
-                    recovery_l3: 0.7,
-                    oxidation_penalty_per_unit: 1.0,
+                    l1_max_stot_pct: Qty::new(7.0),
+                    l2_max_stot_pct: Qty::new(8.5),
+                    recovery_l1: Qty::new(0.9),
+                    recovery_l2: Qty::new(0.7),
+                    recovery_l3: Qty::new(0.7),
+                    oxidation_penalty_per_unit: Qty::new(1.0),
                 },
             },
         }
@@ -932,17 +933,17 @@ mod tests {
     fn test_reclaim_distinguishes_true_zero_from_subresolution_recovery() {
         let stock = physical();
         let mut model = synthetic_reclaim(stock.value.end_ns);
-        model.metallurgy.card.oxidation_penalty_per_unit = 0.0;
-        model.metallurgy.card.recovery_l1 = 0.000_000_000_4;
-        model.metallurgy.card.recovery_l2 = 0.0;
-        model.metallurgy.card.recovery_l3 = 0.0;
+        model.metallurgy.card.oxidation_penalty_per_unit = Qty::new(0.0);
+        model.metallurgy.card.recovery_l1 = Qty::new(0.000_000_000_4);
+        model.metallurgy.card.recovery_l2 = Qty::new(0.0);
+        model.metallurgy.card.recovery_l3 = Qty::new(0.0);
         let tiny = term_claim(terms_at_reclaim(&stock, model.clone()));
         assert_eq!(
             value_stocks(&stock, &tiny).unwrap_err().code,
             "FMINE-REF-207"
         );
 
-        model.metallurgy.card.recovery_l1 = 0.0;
+        model.metallurgy.card.recovery_l1 = Qty::new(0.0);
         let zero = value_stocks(&stock, &term_claim(terms_at_reclaim(&stock, model))).unwrap();
         let nrv = zero.value.accounts["pile"].nrv.as_ref().unwrap();
         assert_eq!(nrv.reclaim_by_element["Au"].recoverable_kg, ZERO);
@@ -957,11 +958,11 @@ mod tests {
     fn test_equal_class_recoveries_have_a_single_monetary_value() {
         let stock = physical();
         let mut model = synthetic_reclaim(stock.value.end_ns);
-        model.metallurgy.stot_pct_mean = 7.75;
-        model.metallurgy.stot_pct_sd = 1.5;
+        model.metallurgy.stot_pct_mean = Qty::new(7.75);
+        model.metallurgy.stot_pct_sd = Qty::new(1.5);
         let card = &mut model.metallurgy.card;
-        card.oxidation_penalty_per_unit = 0.0;
-        card.recovery_l1 = 0.75;
+        card.oxidation_penalty_per_unit = Qty::new(0.0);
+        card.recovery_l1 = Qty::new(0.75);
         card.recovery_l2 = card.recovery_l1;
         card.recovery_l3 = card.recovery_l1;
         let result = value_stocks(&stock, &term_claim(terms_at_reclaim(&stock, model))).unwrap();
@@ -1046,10 +1047,10 @@ mod tests {
         model.reclaim_at_ns = stock.value.end_ns - 1;
         assert_eq!(refusal(model), "FMINE-REF-102");
         let mut model = valid.clone();
-        model.metallurgy.exposure_days = -1.0;
+        model.metallurgy.exposure_days = Qty::new(-1.0);
         assert_eq!(refusal(model), "FMINE-REF-109");
         let mut model = valid.clone();
-        model.metallurgy.sulfide_s_pct_mean = 8.0;
+        model.metallurgy.sulfide_s_pct_mean = Qty::new(8.0);
         assert_eq!(refusal(model), "FMINE-REF-109");
         let mut model = valid;
         model.reclaim_at_ns += 400 * NS_PER_DAY;
@@ -1064,7 +1065,7 @@ mod tests {
         let mut changed_date = model.clone();
         changed_date.reclaim_at_ns += NS_PER_DAY;
         let mut changed_card = model;
-        changed_card.metallurgy.card.recovery_l1 = 0.8;
+        changed_card.metallurgy.card.recovery_l1 = Qty::new(0.8);
         for model in [changed_date, changed_card] {
             let mut mutated = terms.clone();
             mutated.value = terms_at_reclaim(&stock, model);
