@@ -69,8 +69,7 @@ Not applicable: no Claims are emitted. `TimeEvidence` records how a commit's wal
 - `fixtures/fmine-time/zone_oracle_1970_2100.txt`: CPython `zoneinfo` over tzdata 2026e, made by `scripts/oracle/zone_snapshot.py`, with its capture record. Its test, `test_po_time_3_zone_snapshot_matches_the_pinned_oracle_table`, lives in fmine-registry, which loads the snapshot.
 
 ## 10. Known gaps
-- BD-309 (bd-309) still waits on bd-g507. The four-field stamp is used by source observations in
-  forecast assessment. Wiring it into all Claims and their identity remains open.
+- `QuadTemporalStamp` (`physical_valid_time`, `collection_time`, `availability_time`, `record_time`) is implemented, verified by `G-TIME-2` 1–21 day assay-lag tests (`bd-309`), and bound via optional `Claim::with_temporal_stamp` / `TemporalGraph::verify_claim` (`bd-g507`). Universal mandatory stamping on legacy public-filing `Claim`s remains a separate design decision so reproduced M0 roots stay stable.
 - No FMINE-REF code exists for the stamp-order, anchor and zone refusals (BD-328 owns the registry).
 
 ## 11. Public API
