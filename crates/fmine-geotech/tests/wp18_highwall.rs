@@ -23,6 +23,7 @@ use fmine_geotech::tarp::{
     CreepDecelerationClaim, RadarVelocityPoint, StreamReadingState, TarpEvaluationInput, TarpLevel,
     TarpState, TarpStreamObservation, evaluate_coupled_vwp_radar_hazard, evaluate_tarp,
 };
+use fmine_units::Qty;
 
 #[test]
 fn test_bd305_cards_water_double_count_q_floor_ucs_and_model_currency() {
@@ -30,7 +31,7 @@ fn test_bd305_cards_water_double_count_q_floor_ucs_and_model_currency() {
     let wet = StrengthCardInput {
         card_id: "RMR-SAPROLITE-01".to_string(),
         water_basis: WaterBasis::AsLogged,
-        q_jw: Some(0.66),
+        q_jw: Some(Qty::new(0.66)),
         lem_has_explicit_pore_pressure: true,
     };
     let err = lint_water_basis_for_lem(&wet).expect_err("AsLogged with explicit u must fail");
@@ -40,7 +41,7 @@ fn test_bd305_cards_water_double_count_q_floor_ucs_and_model_currency() {
     let bad_jw = StrengthCardInput {
         card_id: "Q-BASALT-01".to_string(),
         water_basis: WaterBasis::DryNormalised,
-        q_jw: Some(0.66),
+        q_jw: Some(Qty::new(0.66)),
         lem_has_explicit_pore_pressure: true,
     };
     assert_eq!(
@@ -51,7 +52,7 @@ fn test_bd305_cards_water_double_count_q_floor_ucs_and_model_currency() {
     let dry = StrengthCardInput {
         card_id: "RMR-DRY-01".to_string(),
         water_basis: WaterBasis::DryNormalised,
-        q_jw: Some(1.0),
+        q_jw: Some(Qty::new(1.0)),
         lem_has_explicit_pore_pressure: true,
     };
     lint_water_basis_for_lem(&dry).expect("DryNormalised with Jw=1 passes");
@@ -61,17 +62,17 @@ fn test_bd305_cards_water_double_count_q_floor_ucs_and_model_currency() {
         domain_id: "UG-FAULT-ZONE".to_string(),
         excavation_domain: ExcavationDomain::TunnelSupport,
         site_calibration_ref: None,
-        rqd_percent: 3.0,
-        jn: 9.0,
-        jr: 1.5,
-        ja: 2.0,
-        jw: 1.0,
-        srf: 2.5,
+        rqd_percent: Qty::new(3.0),
+        jn: Qty::new(9.0),
+        jr: Qty::new(1.5),
+        ja: Qty::new(2.0),
+        jw: Qty::new(1.0),
+        srf: Qty::new(2.5),
     };
     let q_rpt = evaluate_q_card(&q_tunnel).expect("tunnel Q succeeds");
     assert!(q_rpt.rqd_floor_applied);
-    assert!((q_rpt.rqd_effective_percent - 10.0).abs() < 1e-12);
-    assert!((q_rpt.q_value - (10.0 / 9.0) * (1.5 / 2.0) * (1.0 / 2.5)).abs() < 1e-12);
+    assert!((q_rpt.rqd_effective_percent.value() - 10.0).abs() < 1e-12);
+    assert!((q_rpt.q_value.value() - (10.0 / 9.0) * (1.5 / 2.0) * (1.0 / 2.5)).abs() < 1e-12);
     assert_eq!(q_rpt.additivity, AdditivityClass::NonAdditive);
     assert!(!q_rpt.sole_design_input_allowed);
     assert!(!q_rpt.geotechnical_signoff);
@@ -89,21 +90,21 @@ fn test_bd305_cards_water_double_count_q_floor_ucs_and_model_currency() {
     // 3. UCS(Is50) card: textbook prior k=20 ±20% is Assumed (E396); out-of-box refuses (G-HIGH-3).
     let ucs_prior = UcsFromIs50Input {
         domain_id: "DOM-GRANODIORITE".to_string(),
-        is50_mpa: 4.0,
-        k_factor: 20.0,
-        rel_error_fraction: 0.20,
-        min_is50_mpa: 0.5,
-        max_is50_mpa: 10.0,
+        is50_mpa: Qty::new(4.0),
+        k_factor: Qty::new(20.0),
+        rel_error_fraction: Qty::new(0.20),
+        min_is50_mpa: Qty::new(0.5),
+        max_is50_mpa: Qty::new(10.0),
         domain_calibration_ref: None,
     };
     let ucs_rpt = evaluate_ucs_from_is50(&ucs_prior).expect("in-box prior");
-    assert!((ucs_rpt.ucs_point_mpa - 80.0).abs() < 1e-12);
-    assert!((ucs_rpt.ucs_lo_mpa - 64.0).abs() < 1e-12);
-    assert!((ucs_rpt.ucs_hi_mpa - 96.0).abs() < 1e-12);
+    assert!((ucs_rpt.ucs_point_mpa.value() - 80.0).abs() < 1e-12);
+    assert!((ucs_rpt.ucs_lo_mpa.value() - 64.0).abs() < 1e-12);
+    assert!((ucs_rpt.ucs_hi_mpa.value() - 96.0).abs() < 1e-12);
     assert_eq!(ucs_rpt.evidence_class, EvidenceClass::Assumed);
 
     let mut ucs_oob = ucs_prior;
-    ucs_oob.is50_mpa = 15.0;
+    ucs_oob.is50_mpa = Qty::new(15.0);
     assert_eq!(
         evaluate_ucs_from_is50(&ucs_oob).unwrap_err().code,
         RefusalCode::OutsideAoa203.as_str()
@@ -131,23 +132,23 @@ fn test_bd305_highwall_acceptance_policy_dac_basis_and_g_high_2() {
         site_id: "KIBALI-SYNTH".to_string(),
         sector_class: "CTSF3".to_string(),
         dac_basis: DacBasis::FoS,
-        min_fos_static: Some(1.5),
-        min_fos_pseudostatic: Some(1.1),
+        min_fos_static: Some(Qty::new(1.5)),
+        min_fos_pseudostatic: Some(Qty::new(1.1)),
         pof_threshold: None,
         citation: "E215".to_string(),
     };
     let ev = SectorStabilityInput {
         sector_id: "SEC-NORTH".to_string(),
-        fos_static: 1.62,
-        fos_pseudostatic: Some(1.18),
-        candidate_pof: Some(0.03),
+        fos_static: Qty::new(1.62),
+        fos_pseudostatic: Some(Qty::new(1.18)),
+        candidate_pof: Some(Qty::new(0.03)),
         inputs_calibrated: true,
         uu_flip_margin_note: "FoS reaches 1.0 if r_u > 0.38".to_string(),
     };
     let rpt = evaluate_acceptance_policy(&kibali_ctsf3, &ev).expect("FoS policy");
     assert_eq!(rpt.verdict, AcceptanceVerdict::MeetsRegisteredPolicy);
     assert!(rpt.pof_is_advisory_evidence_only);
-    assert_eq!(rpt.stated_pof, Some(0.03));
+    assert_eq!(rpt.stated_pof.map(Qty::value), Some(0.03));
     assert!(!rpt.geotechnical_signoff);
     assert!(!rpt.regulatory_compliance_claim);
 
@@ -156,16 +157,16 @@ fn test_bd305_highwall_acceptance_policy_dac_basis_and_g_high_2() {
         site_id: "SYNTH-PIT".to_string(),
         sector_class: "OVERALL-HIGH".to_string(),
         dac_basis: DacBasis::FoSAndPoF,
-        min_fos_static: Some(1.3),
+        min_fos_static: Some(Qty::new(1.3)),
         min_fos_pseudostatic: None,
-        pof_threshold: Some(0.05),
+        pof_threshold: Some(Qty::new(0.05)),
         citation: "ReadStacey2009".to_string(),
     };
     let uncal = SectorStabilityInput {
         sector_id: "SEC-EAST".to_string(),
-        fos_static: 1.45,
+        fos_static: Qty::new(1.45),
         fos_pseudostatic: None,
-        candidate_pof: Some(0.02),
+        candidate_pof: Some(Qty::new(0.02)),
         inputs_calibrated: false,
         uu_flip_margin_note: "reaches FoS 1.0 if pore pressure rises +45 kPa".to_string(),
     };
@@ -184,44 +185,44 @@ fn test_gate_high_01_planar_slide_metamorphic_and_bd318_bishop_jacobian_vs_fd() 
     //    and Fellenius ALL reproduce exact closed-form planar FoS to < 1e-11 (E393).
     let planar_slices = vec![
         SliceSpec {
-            width_m: 4.0,
-            weight_kn_per_m: 420.0,
-            base_angle_deg: 32.0,
-            cohesion_kpa: 18.0,
-            phi_prime_deg: 29.0,
-            piezometer_weights: vec![1.0, 0.0],
+            width_m: Qty::new(4.0),
+            weight_kn_per_m: Qty::new(420.0),
+            base_angle_deg: Qty::new(32.0),
+            cohesion_kpa: Qty::new(18.0),
+            phi_prime_deg: Qty::new(29.0),
+            piezometer_weights: vec![Qty::new(1.0), Qty::new(0.0)],
         },
         SliceSpec {
-            width_m: 5.5,
-            weight_kn_per_m: 780.0,
-            base_angle_deg: 32.0,
-            cohesion_kpa: 18.0,
-            phi_prime_deg: 29.0,
-            piezometer_weights: vec![0.6, 0.4],
+            width_m: Qty::new(5.5),
+            weight_kn_per_m: Qty::new(780.0),
+            base_angle_deg: Qty::new(32.0),
+            cohesion_kpa: Qty::new(18.0),
+            phi_prime_deg: Qty::new(29.0),
+            piezometer_weights: vec![Qty::new(0.6), Qty::new(0.4)],
         },
         SliceSpec {
-            width_m: 6.0,
-            weight_kn_per_m: 950.0,
-            base_angle_deg: 32.0,
-            cohesion_kpa: 18.0,
-            phi_prime_deg: 29.0,
-            piezometer_weights: vec![0.3, 0.7],
+            width_m: Qty::new(6.0),
+            weight_kn_per_m: Qty::new(950.0),
+            base_angle_deg: Qty::new(32.0),
+            cohesion_kpa: Qty::new(18.0),
+            phi_prime_deg: Qty::new(29.0),
+            piezometer_weights: vec![Qty::new(0.3), Qty::new(0.7)],
         },
         SliceSpec {
-            width_m: 4.5,
-            weight_kn_per_m: 610.0,
-            base_angle_deg: 32.0,
-            cohesion_kpa: 18.0,
-            phi_prime_deg: 29.0,
-            piezometer_weights: vec![0.1, 0.9],
+            width_m: Qty::new(4.5),
+            weight_kn_per_m: Qty::new(610.0),
+            base_angle_deg: Qty::new(32.0),
+            cohesion_kpa: Qty::new(18.0),
+            phi_prime_deg: Qty::new(29.0),
+            piezometer_weights: vec![Qty::new(0.1), Qty::new(0.9)],
         },
         SliceSpec {
-            width_m: 3.0,
-            weight_kn_per_m: 260.0,
-            base_angle_deg: 32.0,
-            cohesion_kpa: 18.0,
-            phi_prime_deg: 29.0,
-            piezometer_weights: vec![0.0, 1.0],
+            width_m: Qty::new(3.0),
+            weight_kn_per_m: Qty::new(260.0),
+            base_angle_deg: Qty::new(32.0),
+            cohesion_kpa: Qty::new(18.0),
+            phi_prime_deg: Qty::new(29.0),
+            piezometer_weights: vec![Qty::new(0.0), Qty::new(1.0)],
         },
     ];
     let mk_planar = |method: LemMethod| LemSectionInput {
@@ -233,14 +234,16 @@ fn test_gate_high_01_planar_slide_metamorphic_and_bd318_bishop_jacobian_vs_fd() 
         strength_card: Some(StrengthCardInput {
             card_id: "CARD-DRY".to_string(),
             water_basis: WaterBasis::DryNormalised,
-            q_jw: Some(1.0),
+            q_jw: Some(Qty::new(1.0)),
             lem_has_explicit_pore_pressure: true,
         }),
         piezometer_ids: vec!["VWP-1".to_string(), "VWP-2".to_string()],
-        piezometer_u_kpa: vec![35.0, 52.0],
+        piezometer_u_kpa: vec![Qty::new(35.0), Qty::new(52.0)],
         slices: planar_slices.clone(),
     };
-    let exact = solve_planar_closed_form(&mk_planar(LemMethod::BishopSimplified)).expect("exact");
+    let exact = solve_planar_closed_form(&mk_planar(LemMethod::BishopSimplified))
+        .expect("exact")
+        .value();
     for method in [
         LemMethod::BishopSimplified,
         LemMethod::JanbuSimplified,
@@ -248,9 +251,9 @@ fn test_gate_high_01_planar_slide_metamorphic_and_bd318_bishop_jacobian_vs_fd() 
     ] {
         let solved = solve_lem_section(&mk_planar(method)).expect("planar solve");
         assert!(
-            (solved.fos - exact).abs() < 1e-11,
+            (solved.fos.value() - exact).abs() < 1e-11,
             "{method:?} FoS {:.12} != exact planar {:.12}",
-            solved.fos,
+            solved.fos.value(),
             exact
         );
     }
@@ -282,64 +285,64 @@ fn test_gate_high_01_planar_slide_metamorphic_and_bd318_bishop_jacobian_vs_fd() 
             "VWP-MID".to_string(),
             "VWP-CREST".to_string(),
         ],
-        piezometer_u_kpa: vec![40.0, 85.0, 60.0],
+        piezometer_u_kpa: vec![Qty::new(40.0), Qty::new(85.0), Qty::new(60.0)],
         slices: vec![
             SliceSpec {
-                width_m: 8.0,
-                weight_kn_per_m: 1_100.0,
-                base_angle_deg: -6.0,
-                cohesion_kpa: 25.0,
-                phi_prime_deg: 31.0,
-                piezometer_weights: vec![0.9, 0.1, 0.0],
+                width_m: Qty::new(8.0),
+                weight_kn_per_m: Qty::new(1_100.0),
+                base_angle_deg: Qty::new(-6.0),
+                cohesion_kpa: Qty::new(25.0),
+                phi_prime_deg: Qty::new(31.0),
+                piezometer_weights: vec![Qty::new(0.9), Qty::new(0.1), Qty::new(0.0)],
             },
             SliceSpec {
-                width_m: 9.0,
-                weight_kn_per_m: 2_350.0,
-                base_angle_deg: 8.0,
-                cohesion_kpa: 25.0,
-                phi_prime_deg: 31.0,
-                piezometer_weights: vec![0.5, 0.5, 0.0],
+                width_m: Qty::new(9.0),
+                weight_kn_per_m: Qty::new(2_350.0),
+                base_angle_deg: Qty::new(8.0),
+                cohesion_kpa: Qty::new(25.0),
+                phi_prime_deg: Qty::new(31.0),
+                piezometer_weights: vec![Qty::new(0.5), Qty::new(0.5), Qty::new(0.0)],
             },
             SliceSpec {
-                width_m: 10.0,
-                weight_kn_per_m: 3_400.0,
-                base_angle_deg: 21.0,
-                cohesion_kpa: 22.0,
-                phi_prime_deg: 30.0,
-                piezometer_weights: vec![0.1, 0.7, 0.2],
+                width_m: Qty::new(10.0),
+                weight_kn_per_m: Qty::new(3_400.0),
+                base_angle_deg: Qty::new(21.0),
+                cohesion_kpa: Qty::new(22.0),
+                phi_prime_deg: Qty::new(30.0),
+                piezometer_weights: vec![Qty::new(0.1), Qty::new(0.7), Qty::new(0.2)],
             },
             SliceSpec {
-                width_m: 10.0,
-                weight_kn_per_m: 3_150.0,
-                base_angle_deg: 34.0,
-                cohesion_kpa: 22.0,
-                phi_prime_deg: 30.0,
-                piezometer_weights: vec![0.0, 0.4, 0.6],
+                width_m: Qty::new(10.0),
+                weight_kn_per_m: Qty::new(3_150.0),
+                base_angle_deg: Qty::new(34.0),
+                cohesion_kpa: Qty::new(22.0),
+                phi_prime_deg: Qty::new(30.0),
+                piezometer_weights: vec![Qty::new(0.0), Qty::new(0.4), Qty::new(0.6)],
             },
             SliceSpec {
-                width_m: 8.0,
-                weight_kn_per_m: 1_850.0,
-                base_angle_deg: 48.0,
-                cohesion_kpa: 20.0,
-                phi_prime_deg: 28.0,
-                piezometer_weights: vec![0.0, 0.1, 0.9],
+                width_m: Qty::new(8.0),
+                weight_kn_per_m: Qty::new(1_850.0),
+                base_angle_deg: Qty::new(48.0),
+                cohesion_kpa: Qty::new(20.0),
+                phi_prime_deg: Qty::new(28.0),
+                piezometer_weights: vec![Qty::new(0.0), Qty::new(0.1), Qty::new(0.9)],
             },
         ],
     };
     let base = solve_lem_section(&curved).expect("curved Bishop");
-    assert!(base.fos > 1.0 && base.fos < 2.5);
+    assert!(base.fos.value() > 1.0 && base.fos.value() < 2.5);
     assert!(!base.geotechnical_signoff);
 
     let h = 1e-4_f64;
     for k in 0..3 {
         let mut plus = curved.clone();
-        plus.piezometer_u_kpa[k] += h;
+        plus.piezometer_u_kpa[k] = Qty::new(plus.piezometer_u_kpa[k].value() + h);
         let mut minus = curved.clone();
-        minus.piezometer_u_kpa[k] -= h;
-        let f_plus = solve_lem_section(&plus).expect("plus").fos;
-        let f_minus = solve_lem_section(&minus).expect("minus").fos;
+        minus.piezometer_u_kpa[k] = Qty::new(minus.piezometer_u_kpa[k].value() - h);
+        let f_plus = solve_lem_section(&plus).expect("plus").fos.value();
+        let f_minus = solve_lem_section(&minus).expect("minus").fos.value();
         let fd = (f_plus - f_minus) / (2.0 * h);
-        let analytic = base.jacobian_dfos_du[k];
+        let analytic = base.jacobian_dfos_du[k].value();
         let rel_err = (analytic - fd).abs() / fd.abs();
         assert!(
             rel_err < 1e-7,
@@ -347,7 +350,7 @@ fn test_gate_high_01_planar_slide_metamorphic_and_bd318_bishop_jacobian_vs_fd() 
         );
         // Implicit m_alpha(F) denominator term increases |J_u| materially over naive explicit form.
         assert!(
-            analytic.abs() > base.naive_explicit_dfos_du[k].abs() * 1.08,
+            analytic.abs() > base.naive_explicit_dfos_du[k].value().abs() * 1.08,
             "implicit Jacobian must exceed naive explicit form by >8% (plan §14.5)"
         );
     }
@@ -355,26 +358,29 @@ fn test_gate_high_01_planar_slide_metamorphic_and_bd318_bishop_jacobian_vs_fd() 
     // Real-time VWP delta propagation & drain VOI ranking (BD-318 / GB-39).
     let small_prop = propagate_vwp_deltas(&VwpDeltaInput {
         baseline: base.clone(),
-        delta_u_kpa: vec![1.0, 2.0, 1.0],
+        delta_u_kpa: vec![Qty::new(1.0), Qty::new(2.0), Qty::new(1.0)],
     })
     .expect("small delta");
     assert!(!small_prop.requires_full_resolve);
 
     let big_prop = propagate_vwp_deltas(&VwpDeltaInput {
         baseline: base.clone(),
-        delta_u_kpa: vec![15.0, 25.0, 15.0],
+        delta_u_kpa: vec![Qty::new(15.0), Qty::new(25.0), Qty::new(15.0)],
     })
     .expect("big delta");
     assert!(big_prop.requires_full_resolve);
-    assert!(big_prop.linearized_delta_fos < -0.02);
+    assert!(big_prop.linearized_delta_fos.value() < -0.02);
 
     let ranked = rank_drain_and_piezometer_voi(&PiezometerUncertainty {
         baseline: base,
-        sigma_u_kpa: vec![10.0, 25.0, 12.0],
+        sigma_u_kpa: vec![Qty::new(10.0), Qty::new(25.0), Qty::new(12.0)],
     })
     .expect("VOI rank");
     assert_eq!(ranked[0].piezometer_id, "VWP-MID");
-    assert!(ranked[0].fos_uncertainty_contribution > ranked[1].fos_uncertainty_contribution);
+    assert!(
+        ranked[0].fos_uncertainty_contribution.value()
+            > ranked[1].fos_uncertainty_contribution.value()
+    );
 }
 
 #[test]
@@ -382,9 +388,9 @@ fn test_bd248_gate_high_02_tarp_automaton_and_bd318_coupled_vwp_radar_hazard() {
     let mk_stream = |id: &str, reading: StreamReadingState| TarpStreamObservation {
         stream_id: id.to_string(),
         max_staleness_seconds: 3_600,
-        level1_threshold: 10.0,
-        level2_threshold: 25.0,
-        level3_threshold: 50.0,
+        level1_threshold: Qty::new(10.0),
+        level2_threshold: Qty::new(25.0),
+        level3_threshold: Qty::new(50.0),
         trigger_below_threshold: false,
         reading,
     };
@@ -396,7 +402,7 @@ fn test_bd248_gate_high_02_tarp_automaton_and_bd318_coupled_vwp_radar_hazard() {
             vec![mk_stream(
                 "VWP-1",
                 StreamReadingState::Observed {
-                    value: 4.0,
+                    value: Qty::new(4.0),
                     age_seconds: 600,
                 },
             )],
@@ -409,7 +415,7 @@ fn test_bd248_gate_high_02_tarp_automaton_and_bd318_coupled_vwp_radar_hazard() {
             vec![mk_stream(
                 "VWP-1",
                 StreamReadingState::Observed {
-                    value: 30.0,
+                    value: Qty::new(30.0),
                     age_seconds: 120,
                 },
             )],
@@ -422,7 +428,7 @@ fn test_bd248_gate_high_02_tarp_automaton_and_bd318_coupled_vwp_radar_hazard() {
             vec![mk_stream(
                 "VWP-1",
                 StreamReadingState::Observed {
-                    value: 2.0,
+                    value: Qty::new(2.0),
                     age_seconds: 7_200,
                 },
             )],
@@ -447,7 +453,7 @@ fn test_bd248_gate_high_02_tarp_automaton_and_bd318_coupled_vwp_radar_hazard() {
             vec![mk_stream(
                 "VWP-1",
                 StreamReadingState::Conflicted {
-                    values: vec![5.0, 42.0],
+                    values: vec![Qty::new(5.0), Qty::new(42.0)],
                     detail: "redundant gauges diverge".to_string(),
                 },
             )],
@@ -485,18 +491,18 @@ fn test_bd248_gate_high_02_tarp_automaton_and_bd318_coupled_vwp_radar_hazard() {
         streams: vec![mk_stream(
             "VWP-1",
             StreamReadingState::Observed {
-                value: 3.0,
+                value: Qty::new(3.0),
                 age_seconds: 300,
             },
         )],
         antecedent_rainfall: Some(AntecedentRainfallObservation {
             window_days: 60,
-            cumulative_mm: Some(265.0),
+            cumulative_mm: Some(Qty::new(265.0)),
             age_seconds: 300,
             max_staleness_seconds: 3_600,
-            level1_mm: 150.0,
-            level2_mm: 240.0,
-            level3_mm: 350.0,
+            level1_mm: Qty::new(150.0),
+            level2_mm: Qty::new(240.0),
+            level3_mm: Qty::new(350.0),
         }),
         creep_claim: None,
     })
@@ -509,7 +515,7 @@ fn test_bd248_gate_high_02_tarp_automaton_and_bd318_coupled_vwp_radar_hazard() {
         streams: vec![mk_stream(
             "PRISM-1",
             StreamReadingState::Observed {
-                value: 3.0,
+                value: Qty::new(3.0),
                 age_seconds: 300,
             },
         )],
@@ -529,26 +535,26 @@ fn test_bd248_gate_high_02_tarp_automaton_and_bd318_coupled_vwp_radar_hazard() {
     //    Exact synthetic 1/v(t) = 1.0 - 0.1 * t -> reaches 0 at t = 10.0 h (2.0 h past t = 8.0 h).
     let radar = vec![
         RadarVelocityPoint {
-            time_hours: 0.0,
-            velocity_mm_per_hr: 1.0 / 1.0,
+            time_hours: Qty::new(0.0),
+            velocity_mm_per_hr: Qty::new(1.0 / 1.0),
         },
         RadarVelocityPoint {
-            time_hours: 4.0,
-            velocity_mm_per_hr: 1.0 / 0.6,
+            time_hours: Qty::new(4.0),
+            velocity_mm_per_hr: Qty::new(1.0 / 0.6),
         },
         RadarVelocityPoint {
-            time_hours: 8.0,
-            velocity_mm_per_hr: 1.0 / 0.2,
+            time_hours: Qty::new(8.0),
+            velocity_mm_per_hr: Qty::new(1.0 / 0.2),
         },
     ];
     let uncal_hazard = CoupledHazardInput {
         sector_id: "SEC-WEST-WALL".to_string(),
-        vwp_delta_u_kpa: Some(28.0),
+        vwp_delta_u_kpa: Some(Qty::new(28.0)),
         vwp_age_seconds: 600,
         vwp_max_staleness_seconds: 3_600,
-        vwp_tarp_step_kpa: 20.0,
-        drain_flow_drop_fraction: Some(0.10),
-        drain_drop_threshold: Some(0.30),
+        vwp_tarp_step_kpa: Qty::new(20.0),
+        drain_flow_drop_fraction: Some(Qty::new(0.10)),
+        drain_drop_threshold: Some(Qty::new(0.30)),
         radar_points: radar,
         radar_age_seconds: 300,
         radar_max_staleness_seconds: 3_600,
@@ -566,14 +572,14 @@ fn test_bd248_gate_high_02_tarp_automaton_and_bd318_coupled_vwp_radar_hazard() {
     cal_hazard.calibration_record = Some(CalibrationTrackRecord {
         ledger_cohort_id: "HIGHWALL-INV-VEL-COHORT-2026".to_string(),
         scored_events: 14,
-        empirical_coverage_80: 0.785,
+        empirical_coverage_80: Qty::new(0.785),
     });
     let hz = evaluate_coupled_vwp_radar_hazard(&cal_hazard).expect("coupled precursor");
     assert_eq!(hz.state, CoupledHazardState::HydroMechanicalPrecursorAlert);
     assert!(hz.escalates_notification);
     assert!(hz.vwp_or_drain_triggered);
     assert!(hz.radar_accelerating);
-    assert!((hz.projected_tof_horizon_hours.unwrap() - 2.0).abs() < 1e-9);
+    assert!((hz.projected_tof_horizon_hours.unwrap().value() - 2.0).abs() < 1e-9);
     assert!(!hz.execution_authorized);
     assert!(!hz.geotechnical_signoff);
 

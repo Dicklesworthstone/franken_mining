@@ -5,6 +5,9 @@ use fmine_claim::AdditivityClass;
 use fmine_core::codec::Encoder;
 use fmine_core::hash::blake3_hash;
 use fmine_evidence::{EvidenceClass, Refusal, RefusalCode};
+use fmine_units::{Neutral, Qty};
+
+use crate::{Percent, StressMpa};
 
 fn domain_err(msg: impl Into<String>) -> Refusal {
     Refusal::new(RefusalCode::OutsidePhysicalDomain109, msg.into())
@@ -42,7 +45,7 @@ pub struct StrengthCardInput {
     pub card_id: String,
     pub water_basis: WaterBasis,
     /// Optional Q-system joint water reduction factor `Jw`; must equal `1.0` when `DryNormalised`.
-    pub q_jw: Option<f64>,
+    pub q_jw: Option<Qty<Neutral>>,
     /// Whether explicit §14.5 pore-pressure field is also supplied to the LEM run.
     pub lem_has_explicit_pore_pressure: bool,
 }
@@ -54,7 +57,7 @@ pub fn lint_water_basis_for_lem(input: &StrengthCardInput) -> Result<(), Refusal
     if input.card_id.trim().is_empty() {
         return Err(domain_err("highwall card: card_id must be non-empty"));
     }
-    if let Some(jw) = input.q_jw {
+    if let Some(jw) = input.q_jw.map(Qty::value) {
         check_pos_finite(jw, "q_jw")?;
     }
     if input.lem_has_explicit_pore_pressure {
@@ -68,7 +71,7 @@ pub fn lint_water_basis_for_lem(input: &StrengthCardInput) -> Result<(), Refusal
                 ),
             ));
         }
-        if let Some(jw) = input.q_jw
+        if let Some(jw) = input.q_jw.map(Qty::value)
             && (jw - 1.0).abs() > 1e-12
         {
             return Err(Refusal::new(
@@ -93,21 +96,21 @@ pub struct QCardInput {
     /// Site-specific open-pit calibration citation; `None` triggers `FMINE-REF-203` on open pits.
     pub site_calibration_ref: Option<String>,
     /// Rock Quality Designation percentage in `[0, 100]` (floored at `10.0` per Barton `E397`).
-    pub rqd_percent: f64,
-    pub jn: f64,
-    pub jr: f64,
-    pub ja: f64,
-    pub jw: f64,
-    pub srf: f64,
+    pub rqd_percent: Qty<Percent>,
+    pub jn: Qty<Neutral>,
+    pub jr: Qty<Neutral>,
+    pub ja: Qty<Neutral>,
+    pub jw: Qty<Neutral>,
+    pub srf: Qty<Neutral>,
 }
 
 /// Evaluated Q-system card output (strictly `NonAdditive` ordinal index per `INV-014`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct QCardReport {
     pub domain_id: String,
-    pub rqd_effective_percent: f64,
+    pub rqd_effective_percent: Qty<Percent>,
     pub rqd_floor_applied: bool,
-    pub q_value: f64,
+    pub q_value: Qty<Neutral>,
     pub water_basis: WaterBasis,
     pub additivity: AdditivityClass,
     pub evidence_class: EvidenceClass,
@@ -122,17 +125,22 @@ pub fn evaluate_q_card(input: &QCardInput) -> Result<QCardReport, Refusal> {
     if input.domain_id.trim().is_empty() {
         return Err(domain_err("Q card: domain_id must be non-empty"));
     }
-    if !input.rqd_percent.is_finite() || !(0.0..=100.0).contains(&input.rqd_percent) {
+    let rqd_percent = input.rqd_percent.value();
+    let jn = input.jn.value();
+    let jr = input.jr.value();
+    let ja = input.ja.value();
+    let jw = input.jw.value();
+    let srf = input.srf.value();
+    if !rqd_percent.is_finite() || !(0.0..=100.0).contains(&rqd_percent) {
         return Err(domain_err(format!(
-            "Q card: rqd_percent ({}) must lie in [0, 100]",
-            input.rqd_percent
+            "Q card: rqd_percent ({rqd_percent}) must lie in [0, 100]"
         )));
     }
-    check_pos_finite(input.jn, "jn")?;
-    check_pos_finite(input.jr, "jr")?;
-    check_pos_finite(input.ja, "ja")?;
-    check_pos_finite(input.jw, "jw")?;
-    check_pos_finite(input.srf, "srf")?;
+    check_pos_finite(jn, "jn")?;
+    check_pos_finite(jr, "jr")?;
+    check_pos_finite(ja, "ja")?;
+    check_pos_finite(jw, "jw")?;
+    check_pos_finite(srf, "srf")?;
 
     let has_site_cal = input
         .site_calibration_ref
@@ -149,17 +157,16 @@ pub fn evaluate_q_card(input: &QCardInput) -> Result<QCardReport, Refusal> {
         ));
     }
 
-    let rqd_floor_applied = input.rqd_percent < 10.0;
-    let rqd_effective_percent = input.rqd_percent.max(10.0);
-    let q_value =
-        (rqd_effective_percent / input.jn) * (input.jr / input.ja) * (input.jw / input.srf);
+    let rqd_floor_applied = rqd_percent < 10.0;
+    let rqd_effective_percent = rqd_percent.max(10.0);
+    let q_value = (rqd_effective_percent / jn) * (jr / ja) * (jw / srf);
     if !q_value.is_finite() {
         return Err(Refusal::new(
             RefusalCode::NumericalCertificateFailed207,
             "Q card evaluation overflowed binary64",
         ));
     }
-    let water_basis = if (input.jw - 1.0).abs() <= 1e-12 {
+    let water_basis = if (jw - 1.0).abs() <= 1e-12 {
         WaterBasis::DryNormalised
     } else {
         WaterBasis::AsLogged
@@ -179,9 +186,9 @@ pub fn evaluate_q_card(input: &QCardInput) -> Result<QCardReport, Refusal> {
 
     Ok(QCardReport {
         domain_id: input.domain_id.clone(),
-        rqd_effective_percent,
+        rqd_effective_percent: Qty::new(rqd_effective_percent),
         rqd_floor_applied,
-        q_value,
+        q_value: Qty::new(q_value),
         water_basis,
         additivity: AdditivityClass::NonAdditive,
         evidence_class,
@@ -196,15 +203,15 @@ pub fn evaluate_q_card(input: &QCardInput) -> Result<QCardReport, Refusal> {
 pub struct UcsFromIs50Input {
     pub domain_id: String,
     /// Point-load strength index `Is50` in MPa (must lie inside `[min_is50_mpa, max_is50_mpa]`).
-    pub is50_mpa: f64,
+    pub is50_mpa: Qty<StressMpa>,
     /// Conversion factor `k` (e.g. textbook prior `20.0`, or domain-calibrated `k`).
-    pub k_factor: f64,
+    pub k_factor: Qty<Neutral>,
     /// Relative test/conversion uncertainty fraction (e.g. `0.20` for textbook `±20%`, `E396`).
-    pub rel_error_fraction: f64,
+    pub rel_error_fraction: Qty<Neutral>,
     /// Valid lower bound of `Is50` in MPa for this card's validity box.
-    pub min_is50_mpa: f64,
+    pub min_is50_mpa: Qty<StressMpa>,
     /// Valid upper bound of `Is50` in MPa for this card's validity box.
-    pub max_is50_mpa: f64,
+    pub max_is50_mpa: Qty<StressMpa>,
     /// Domain-specific calibration study reference (`None` marks output `EvidenceClass::Assumed`).
     pub domain_calibration_ref: Option<String>,
 }
@@ -213,10 +220,10 @@ pub struct UcsFromIs50Input {
 #[derive(Debug, Clone, PartialEq)]
 pub struct UcsFromIs50Report {
     pub domain_id: String,
-    pub ucs_point_mpa: f64,
-    pub ucs_lo_mpa: f64,
-    pub ucs_hi_mpa: f64,
-    pub k_factor: f64,
+    pub ucs_point_mpa: Qty<StressMpa>,
+    pub ucs_lo_mpa: Qty<StressMpa>,
+    pub ucs_hi_mpa: Qty<StressMpa>,
+    pub k_factor: Qty<Neutral>,
     pub evidence_class: EvidenceClass,
     pub additivity: AdditivityClass,
     pub geotechnical_signoff: bool,
@@ -229,34 +236,39 @@ pub fn evaluate_ucs_from_is50(input: &UcsFromIs50Input) -> Result<UcsFromIs50Rep
     if input.domain_id.trim().is_empty() {
         return Err(domain_err("UCS(Is50): domain_id must be non-empty"));
     }
-    check_pos_finite(input.is50_mpa, "is50_mpa")?;
-    check_pos_finite(input.k_factor, "k_factor")?;
-    check_pos_finite(input.min_is50_mpa, "min_is50_mpa")?;
-    check_pos_finite(input.max_is50_mpa, "max_is50_mpa")?;
-    if input.min_is50_mpa >= input.max_is50_mpa {
+    let is50_mpa = input.is50_mpa.value();
+    let k_factor = input.k_factor.value();
+    let rel_error_fraction = input.rel_error_fraction.value();
+    let min_is50_mpa = input.min_is50_mpa.value();
+    let max_is50_mpa = input.max_is50_mpa.value();
+    check_pos_finite(is50_mpa, "is50_mpa")?;
+    check_pos_finite(k_factor, "k_factor")?;
+    check_pos_finite(min_is50_mpa, "min_is50_mpa")?;
+    check_pos_finite(max_is50_mpa, "max_is50_mpa")?;
+    if min_is50_mpa >= max_is50_mpa {
         return Err(domain_err(
             "UCS(Is50): min_is50_mpa must be strictly less than max_is50_mpa",
         ));
     }
-    if !input.rel_error_fraction.is_finite() || !(0.0..1.0).contains(&input.rel_error_fraction) {
+    if !rel_error_fraction.is_finite() || !(0.0..1.0).contains(&rel_error_fraction) {
         return Err(domain_err(
             "UCS(Is50): rel_error_fraction must lie in [0, 1)",
         ));
     }
-    if input.is50_mpa < input.min_is50_mpa || input.is50_mpa > input.max_is50_mpa {
+    if is50_mpa < min_is50_mpa || is50_mpa > max_is50_mpa {
         return Err(Refusal::new(
             RefusalCode::OutsideAoa203,
             format!(
                 "G-HIGH-3 OutsideValidity: Is50={:.3} MPa for domain '{}' lies outside validity box \
                  [{:.3}, {:.3}] MPa",
-                input.is50_mpa, input.domain_id, input.min_is50_mpa, input.max_is50_mpa
+                is50_mpa, input.domain_id, min_is50_mpa, max_is50_mpa
             ),
         ));
     }
 
-    let ucs_point_mpa = input.k_factor * input.is50_mpa;
-    let ucs_lo_mpa = ucs_point_mpa * (1.0 - input.rel_error_fraction);
-    let ucs_hi_mpa = ucs_point_mpa * (1.0 + input.rel_error_fraction);
+    let ucs_point_mpa = k_factor * is50_mpa;
+    let ucs_lo_mpa = ucs_point_mpa * (1.0 - rel_error_fraction);
+    let ucs_hi_mpa = ucs_point_mpa * (1.0 + rel_error_fraction);
     let has_cal = input
         .domain_calibration_ref
         .as_deref()
@@ -277,9 +289,9 @@ pub fn evaluate_ucs_from_is50(input: &UcsFromIs50Input) -> Result<UcsFromIs50Rep
 
     Ok(UcsFromIs50Report {
         domain_id: input.domain_id.clone(),
-        ucs_point_mpa,
-        ucs_lo_mpa,
-        ucs_hi_mpa,
+        ucs_point_mpa: Qty::new(ucs_point_mpa),
+        ucs_lo_mpa: Qty::new(ucs_lo_mpa),
+        ucs_hi_mpa: Qty::new(ucs_hi_mpa),
         k_factor: input.k_factor,
         evidence_class,
         additivity: AdditivityClass::NonAdditive,

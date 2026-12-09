@@ -12,6 +12,54 @@
 //!   where `Indeterminate` escalates identically to `Triggered`, `PO-HIGH-1`/`GATE-HIGH-02`),
 //!   antecedent-rainfall triggers (`E394`/`E395`), and coupled VWP + radar inverse-velocity hazard.
 
+/// Phantom dimension marker for Factor of Safety, margin, or linearized delta FoS (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FactorOfSafety;
+
+/// Phantom dimension marker for probability (PoF) or empirical coverage in `[0, 1]` (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Probability;
+
+/// Phantom dimension marker for percentage values in `[0, 100]`, e.g. RQD % (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Percent;
+
+/// Phantom dimension marker for rock strength / point-load stress in MPa (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StressMpa;
+
+/// Phantom dimension marker for pore pressure or effective cohesion in kPa (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PressureKpa;
+
+/// Phantom dimension marker for 2D slice force per unit out-of-plane thickness in kN / m (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ForcePerMetre;
+
+/// Phantom dimension marker for plane angle in degrees (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Degrees;
+
+/// Phantom dimension marker for slope FoS pore-pressure sensitivity in 1 / kPa (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FosPerKpa;
+
+/// Phantom dimension marker for cumulative rainfall depth in mm (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Millimetres;
+
+/// Phantom dimension marker for monitoring elapsed time or forecast horizon in hours (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hours;
+
+/// Phantom dimension marker for slope radar displacement velocity in mm / hr (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VelocityMmPerHr;
+
+/// Phantom dimension marker for inverse-velocity OLS slope `d(1/v)/dt` in (hr / mm) / hr (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InvVelocitySlope;
+
 pub mod cards;
 pub mod lem;
 pub mod policy;

@@ -6,6 +6,7 @@
 use fmine_core::codec::Encoder;
 use fmine_core::hash::blake3_hash;
 use fmine_evidence::{Refusal, RefusalCode};
+use fmine_units::{Neutral, Qty};
 
 use crate::gistm::ConsequenceClass;
 
@@ -73,8 +74,8 @@ pub struct GateValveObservation {
 pub struct FacilityTriggerLimit {
     pub parameter_id: String,
     pub unit: String,
-    pub max_permitted_value: f64,
-    pub observed_value: Option<f64>,
+    pub max_permitted_value: Qty<Neutral>,
+    pub observed_value: Option<Qty<Neutral>>,
     pub age_seconds: u64,
     pub max_staleness_seconds: u64,
     pub required_response_on_breach: String,
@@ -175,7 +176,8 @@ pub fn evaluate_facility_evidence(
     }
 
     for lim in &input.trigger_limits {
-        if lim.parameter_id.trim().is_empty() || !lim.max_permitted_value.is_finite() {
+        let max_permitted = lim.max_permitted_value.value();
+        if lim.parameter_id.trim().is_empty() || !max_permitted.is_finite() {
             return Err(domain_err("facility: invalid trigger limit specification"));
         }
         if lim.age_seconds > lim.max_staleness_seconds {
@@ -185,20 +187,20 @@ pub fn evaluate_facility_evidence(
             ));
             continue;
         }
-        match lim.observed_value {
+        match lim.observed_value.map(Qty::value) {
             None => stale_or_unknown_items.push(format!("limit '{}' missing", lim.parameter_id)),
             Some(v) if !v.is_finite() => {
                 return Err(domain_err(
                     "facility: observed trigger value must be finite",
                 ));
             }
-            Some(v) if v > lim.max_permitted_value => {
+            Some(v) if v > max_permitted => {
                 breached_limits.push(format!(
                     "{} {:.2} {} > limit {:.2} {} -> {}",
                     lim.parameter_id,
                     v,
                     lim.unit,
-                    lim.max_permitted_value,
+                    max_permitted,
                     lim.unit,
                     lim.required_response_on_breach
                 ));

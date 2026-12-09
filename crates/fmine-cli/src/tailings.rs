@@ -17,6 +17,7 @@ use fmine_tailings::gistm::{
     ConsequenceClass, DocApproval, FacilityProfile, GistmCellEvidence, GistmMatrixInput,
     evaluate_gistm_matrix,
 };
+use fmine_units::Qty;
 
 use crate::geotech::{
     SliceInput, default_next_actions, fmt_f64, fmt_opt_f64, invalid_input, load_worksheet,
@@ -99,24 +100,24 @@ fn synthetic_inputs() -> (GistmMatrixInput, BbarTarpInput) {
     };
     let bbar = BbarTarpInput {
         facility_id: "SYN-TSF-01".to_string(),
-        raise_height_m: 2.5,
-        fill_unit_weight_kn_m3: 20.0,
+        raise_height_m: Qty::new(2.5),
+        fill_unit_weight_kn_m3: Qty::new(20.0),
         piezometers: vec![
             PiezometerBbarReading {
                 piezometer_id: "TSF-VWP-01".to_string(),
-                delta_u_kpa: Some(12.5),
+                delta_u_kpa: Some(Qty::new(12.5)),
                 age_seconds: 1800,
                 max_staleness_seconds: 86_400,
-                b_bar_crit: 0.45,
-                linked_fos_jacobian_per_kpa: Some(-0.0042),
+                b_bar_crit: Qty::new(0.45),
+                linked_fos_jacobian_per_kpa: Some(Qty::new(-0.0042)),
             },
             PiezometerBbarReading {
                 piezometer_id: "TSF-VWP-02".to_string(),
-                delta_u_kpa: Some(15.0),
+                delta_u_kpa: Some(Qty::new(15.0)),
                 age_seconds: 1800,
                 max_staleness_seconds: 86_400,
-                b_bar_crit: 0.45,
-                linked_fos_jacobian_per_kpa: Some(-0.0038),
+                b_bar_crit: Qty::new(0.45),
+                linked_fos_jacobian_per_kpa: Some(Qty::new(-0.0038)),
             },
         ],
     };
@@ -199,19 +200,20 @@ fn parse_worksheet(doc: &TomlDoc) -> Result<(GistmMatrixInput, Option<BbarTarpIn
     for row in piezo_rows {
         piezometers.push(PiezometerBbarReading {
             piezometer_id: row_req_str(row, "piezometer_id")?.to_string(),
-            delta_u_kpa: row_opt_f64(row, "delta_u_kpa")?,
+            delta_u_kpa: row_opt_f64(row, "delta_u_kpa")?.map(Qty::new),
             age_seconds: row_req_u64(row, "age_seconds")?,
             max_staleness_seconds: row_req_u64(row, "max_staleness_seconds")?,
-            b_bar_crit: row_req_f64(row, "b_bar_crit")?,
-            linked_fos_jacobian_per_kpa: row_opt_f64(row, "linked_fos_jacobian_per_kpa")?,
+            b_bar_crit: Qty::new(row_req_f64(row, "b_bar_crit")?),
+            linked_fos_jacobian_per_kpa: row_opt_f64(row, "linked_fos_jacobian_per_kpa")?
+                .map(Qty::new),
         });
     }
     Ok((
         matrix,
         Some(BbarTarpInput {
             facility_id,
-            raise_height_m,
-            fill_unit_weight_kn_m3,
+            raise_height_m: Qty::new(raise_height_m),
+            fill_unit_weight_kn_m3: Qty::new(fill_unit_weight_kn_m3),
             piezometers,
         }),
     ))
@@ -270,10 +272,10 @@ pub(super) fn execute(input: &SliceInput, root: &Path) -> Envelope {
                     format!(
                         "{{\"piezometer_id\":{},\"b_bar\":{},\"b_bar_crit\":{},\"exceeded\":{},\"linearized_delta_fos\":{}}}",
                         js(&p.piezometer_id),
-                        fmt_f64(p.b_bar),
-                        fmt_f64(p.b_bar_crit),
+                        fmt_f64(p.b_bar.value()),
+                        fmt_f64(p.b_bar_crit.value()),
                         p.exceeded,
-                        fmt_opt_f64(p.linearized_delta_fos),
+                        fmt_opt_f64(p.linearized_delta_fos.map(Qty::value)),
                     )
                 })
                 .collect::<Vec<_>>()
@@ -281,11 +283,11 @@ pub(super) fn execute(input: &SliceInput, root: &Path) -> Envelope {
             format!(
                 "{{\"facility_id\":{},\"delta_sigma_v_kpa\":{},\"max_b_bar\":{},\"state\":{},\"escalates_notification\":{},\"total_linearized_delta_fos\":{},\"is_liquefaction_criterion\":{},\"piezometers\":[{ps}],\"digest_hex\":{}}}",
                 js(&b.facility_id),
-                fmt_f64(b.delta_sigma_v_kpa),
-                fmt_f64(b.max_b_bar),
+                fmt_f64(b.delta_sigma_v_kpa.value()),
+                fmt_f64(b.max_b_bar.value()),
                 js(bbar_state_str(b.state)),
                 b.escalates_notification,
-                fmt_opt_f64(b.total_linearized_delta_fos),
+                fmt_opt_f64(b.total_linearized_delta_fos.map(Qty::value)),
                 b.is_liquefaction_criterion,
                 js(&b.digest_hex),
             )
@@ -304,7 +306,7 @@ pub(super) fn execute(input: &SliceInput, root: &Path) -> Envelope {
         matrix_rep.resolved_cells,
         matrix_rep.unresolved_cells,
         matrix_rep.draft_capped_cells,
-        fmt_f64(matrix_rep.resolved_ratio),
+        fmt_f64(matrix_rep.resolved_ratio.value()),
         matrix_rep.meets_gate_free_01_resolution_bar,
         js(&matrix_rep.digest_hex),
     );
@@ -322,7 +324,7 @@ pub(super) fn execute(input: &SliceInput, root: &Path) -> Envelope {
             "- B-bar TARP (`{}`): state `{}`, max `B_bar = {}`, `is_liquefaction_criterion = {}` (digest `{}`)",
             b.facility_id,
             bbar_state_str(b.state),
-            fmt_f64(b.max_b_bar),
+            fmt_f64(b.max_b_bar.value()),
             b.is_liquefaction_criterion,
             b.digest_hex,
         );

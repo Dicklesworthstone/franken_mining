@@ -8,8 +8,10 @@ use fmine_core::codec::Encoder;
 use fmine_core::det::sin_cos;
 use fmine_core::hash::blake3_hash;
 use fmine_evidence::{Refusal, RefusalCode};
+use fmine_units::{Length, Neutral, Qty};
 
 use crate::cards::{StrengthCardInput, lint_water_basis_for_lem};
+use crate::{Degrees, FactorOfSafety, ForcePerMetre, FosPerKpa, PressureKpa};
 
 /// Maximum slices per 2D limit-equilibrium section.
 pub const MAX_LEM_SLICES: usize = 512;
@@ -47,18 +49,18 @@ pub enum LemMethod {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SliceSpec {
     /// Horizontal slice width `b_i` (m, > 0).
-    pub width_m: f64,
+    pub width_m: Qty<Length>,
     /// Total slice weight `W_i` (kN/m, > 0).
-    pub weight_kn_per_m: f64,
+    pub weight_kn_per_m: Qty<ForcePerMetre>,
     /// Slip-base inclination angle `α_i` in degrees (`-80 < α_i < 80`).
-    pub base_angle_deg: f64,
+    pub base_angle_deg: Qty<Degrees>,
     /// Effective cohesion `c'_i` (kPa, >= 0).
-    pub cohesion_kpa: f64,
+    pub cohesion_kpa: Qty<PressureKpa>,
     /// Effective friction angle `φ'_i` in degrees (`0 <= φ'_i < 65`).
-    pub phi_prime_deg: f64,
+    pub phi_prime_deg: Qty<Degrees>,
     /// Linear interpolation weights `w_ik` from piezometer/phreatic control nodes `k` to slice
     /// base pore pressure `u_i = sum_k w_ik * u_k` (length must match `piezometer_u_kpa.len()`).
-    pub piezometer_weights: Vec<f64>,
+    pub piezometer_weights: Vec<Qty<Neutral>>,
 }
 
 /// Complete input specification for one 2D LEM section solve + sensitivity Jacobian `J_u`.
@@ -72,7 +74,7 @@ pub struct LemSectionInput {
     /// Control-node identifiers `k = 0..K-1`.
     pub piezometer_ids: Vec<String>,
     /// Control-node pore pressures `u_k` (kPa, finite).
-    pub piezometer_u_kpa: Vec<f64>,
+    pub piezometer_u_kpa: Vec<Qty<PressureKpa>>,
     /// Vertical slices ordered toe-to-crest.
     pub slices: Vec<SliceSpec>,
 }
@@ -83,16 +85,16 @@ pub struct LemSectionInput {
 pub struct LemSolveReport {
     pub sector_id: String,
     pub method: LemMethod,
-    pub fos: f64,
+    pub fos: Qty<FactorOfSafety>,
     pub iterations: usize,
-    pub driving_term: f64,
-    pub min_m_alpha: f64,
+    pub driving_term: Qty<ForcePerMetre>,
+    pub min_m_alpha: Qty<Neutral>,
     /// Control-node IDs corresponding 1-to-1 with `jacobian_dfos_du`.
     pub piezometer_ids: Vec<String>,
     /// Exact `∂FoS / ∂u_k` (per kPa) computed analytically via implicit differentiation (`BD-318`).
-    pub jacobian_dfos_du: Vec<f64>,
+    pub jacobian_dfos_du: Vec<Qty<FosPerKpa>>,
     /// Exact `∂FoS / ∂u_k` WITHOUT the implicit `m_α(F)` denominator term (diagnostic comparison).
-    pub naive_explicit_dfos_du: Vec<f64>,
+    pub naive_explicit_dfos_du: Vec<Qty<FosPerKpa>>,
     /// Permanently `false` (`INV-002`).
     pub geotechnical_signoff: bool,
     /// Permanently `false` (`INV-002`).
@@ -144,30 +146,35 @@ fn validate_lem_input(input: &LemSectionInput) -> Result<(), Refusal> {
         ));
     }
     for &u in &input.piezometer_u_kpa {
-        if !u.is_finite() {
+        if !u.value().is_finite() {
             return Err(domain_err("lem: piezometer_u_kpa must be finite"));
         }
     }
     for (idx, s) in input.slices.iter().enumerate() {
-        if !s.width_m.is_finite() || s.width_m <= 0.0 {
+        let width_m = s.width_m.value();
+        let weight_kn_per_m = s.weight_kn_per_m.value();
+        let base_angle_deg = s.base_angle_deg.value();
+        let cohesion_kpa = s.cohesion_kpa.value();
+        let phi_prime_deg = s.phi_prime_deg.value();
+        if !width_m.is_finite() || width_m <= 0.0 {
             return Err(domain_err(format!("lem: slice {idx} width_m must be > 0")));
         }
-        if !s.weight_kn_per_m.is_finite() || s.weight_kn_per_m <= 0.0 {
+        if !weight_kn_per_m.is_finite() || weight_kn_per_m <= 0.0 {
             return Err(domain_err(format!(
                 "lem: slice {idx} weight_kn_per_m must be > 0"
             )));
         }
-        if !s.base_angle_deg.is_finite() || s.base_angle_deg <= -80.0 || s.base_angle_deg >= 80.0 {
+        if !base_angle_deg.is_finite() || base_angle_deg <= -80.0 || base_angle_deg >= 80.0 {
             return Err(domain_err(format!(
                 "lem: slice {idx} base_angle_deg must lie in (-80, 80)"
             )));
         }
-        if !s.cohesion_kpa.is_finite() || s.cohesion_kpa < 0.0 {
+        if !cohesion_kpa.is_finite() || cohesion_kpa < 0.0 {
             return Err(domain_err(format!(
                 "lem: slice {idx} cohesion_kpa must be >= 0"
             )));
         }
-        if !s.phi_prime_deg.is_finite() || !(0.0..65.0).contains(&s.phi_prime_deg) {
+        if !phi_prime_deg.is_finite() || !(0.0..65.0).contains(&phi_prime_deg) {
             return Err(domain_err(format!(
                 "lem: slice {idx} phi_prime_deg must lie in [0, 65)"
             )));
@@ -179,7 +186,7 @@ fn validate_lem_input(input: &LemSectionInput) -> Result<(), Refusal> {
             )));
         }
         for &w in &s.piezometer_weights {
-            if !w.is_finite() {
+            if !w.value().is_finite() {
                 return Err(domain_err(format!(
                     "lem: slice {idx} piezometer weight must be finite"
                 )));
@@ -207,24 +214,27 @@ fn precompute_slices(input: &LemSectionInput) -> Vec<PrecomputedSlice> {
         .slices
         .iter()
         .map(|s| {
-            let (sin_a, cos_a) = sin_cos(s.base_angle_deg * deg_to_rad);
+            let b = s.width_m.value();
+            let w = s.weight_kn_per_m.value();
+            let c = s.cohesion_kpa.value();
+            let (sin_a, cos_a) = sin_cos(s.base_angle_deg.value() * deg_to_rad);
             let tan_a = sin_a / cos_a;
-            let (sin_p, cos_p) = sin_cos(s.phi_prime_deg * deg_to_rad);
+            let (sin_p, cos_p) = sin_cos(s.phi_prime_deg.value() * deg_to_rad);
             let tan_phi = sin_p / cos_p;
             let u: f64 = s
                 .piezometer_weights
                 .iter()
                 .zip(input.piezometer_u_kpa.iter())
-                .map(|(&wik, &uk)| wik * uk)
+                .map(|(&wik, &uk)| wik.value() * uk.value())
                 .sum();
-            let t_i = s.cohesion_kpa * s.width_m + (s.weight_kn_per_m - u * s.width_m) * tan_phi;
+            let t_i = c * b + (w - u * b) * tan_phi;
             PrecomputedSlice {
-                b: s.width_m,
-                w: s.weight_kn_per_m,
+                b,
+                w,
                 sin_a,
                 cos_a,
                 tan_a,
-                c: s.cohesion_kpa,
+                c,
                 tan_phi,
                 u,
                 t_i,
@@ -268,7 +278,8 @@ pub fn solve_lem_section(input: &LemSectionInput) -> Result<LemSolveReport, Refu
                 for (i, s) in slices.iter().enumerate() {
                     let ell = s.b / s.cos_a;
                     for (k, slot) in jac.iter_mut().enumerate() {
-                        *slot += -input.slices[i].piezometer_weights[k] * ell * s.tan_phi / driving;
+                        *slot += -input.slices[i].piezometer_weights[k].value() * ell * s.tan_phi
+                            / driving;
                     }
                 }
                 (f, 1, driving, 1.0, jac.clone(), jac)
@@ -346,7 +357,8 @@ pub fn solve_lem_section(input: &LemSectionInput) -> Result<LemSolveReport, Refu
                     }
                     implicit_correction += s.t_i * s.sin_a * s.tan_phi / (f * f * m_a * m_a);
                     for (k, num_k) in numerators.iter_mut().enumerate() {
-                        *num_k += -input.slices[i].piezometer_weights[k] * s.b * s.tan_phi / m_a;
+                        *num_k +=
+                            -input.slices[i].piezometer_weights[k].value() * s.b * s.tan_phi / m_a;
                     }
                 }
                 let denom_implicit = driving - implicit_correction;
@@ -432,7 +444,8 @@ pub fn solve_lem_section(input: &LemSectionInput) -> Result<LemSolveReport, Refu
                     implicit_correction +=
                         s.t_i * s.cos_a * s.sin_a * s.tan_phi / (f * f * n_a * n_a);
                     for (k, num_k) in numerators.iter_mut().enumerate() {
-                        *num_k += -input.slices[i].piezometer_weights[k] * s.b * s.tan_phi / n_a;
+                        *num_k +=
+                            -input.slices[i].piezometer_weights[k].value() * s.b * s.tan_phi / n_a;
                     }
                 }
                 let denom_implicit = driving - implicit_correction;
@@ -465,13 +478,13 @@ pub fn solve_lem_section(input: &LemSectionInput) -> Result<LemSolveReport, Refu
     Ok(LemSolveReport {
         sector_id: input.sector_id.clone(),
         method: input.method,
-        fos,
+        fos: Qty::new(fos),
         iterations,
-        driving_term,
-        min_m_alpha,
+        driving_term: Qty::new(driving_term),
+        min_m_alpha: Qty::new(min_m_alpha),
         piezometer_ids: input.piezometer_ids.clone(),
-        jacobian_dfos_du,
-        naive_explicit_dfos_du,
+        jacobian_dfos_du: jacobian_dfos_du.into_iter().map(Qty::new).collect(),
+        naive_explicit_dfos_du: naive_explicit_dfos_du.into_iter().map(Qty::new).collect(),
         geotechnical_signoff: false,
         regulatory_compliance_claim: false,
         digest_hex,
@@ -480,16 +493,16 @@ pub fn solve_lem_section(input: &LemSectionInput) -> Result<LemSolveReport, Refu
 
 /// Exact analytical closed-form planar-slide oracle (`GATE-HIGH-01`, `E393`):
 /// `FoS = (c' * A + (W * cos alpha - U) * tan phi') / (W * sin alpha)`.
-pub fn solve_planar_closed_form(input: &LemSectionInput) -> Result<f64, Refusal> {
+pub fn solve_planar_closed_form(input: &LemSectionInput) -> Result<Qty<FactorOfSafety>, Refusal> {
     validate_lem_input(input)?;
     let slices = precompute_slices(input);
-    let alpha0 = input.slices[0].base_angle_deg;
-    let c0 = input.slices[0].cohesion_kpa;
-    let phi0 = input.slices[0].phi_prime_deg;
+    let alpha0 = input.slices[0].base_angle_deg.value();
+    let c0 = input.slices[0].cohesion_kpa.value();
+    let phi0 = input.slices[0].phi_prime_deg.value();
     for s in &input.slices[1..] {
-        if (s.base_angle_deg - alpha0).abs() > 1e-12
-            || (s.cohesion_kpa - c0).abs() > 1e-12
-            || (s.phi_prime_deg - phi0).abs() > 1e-12
+        if (s.base_angle_deg.value() - alpha0).abs() > 1e-12
+            || (s.cohesion_kpa.value() - c0).abs() > 1e-12
+            || (s.phi_prime_deg.value() - phi0).abs() > 1e-12
         {
             return Err(domain_err(
                 "planar closed-form oracle requires uniform base_angle_deg, cohesion_kpa, and phi_prime_deg",
@@ -508,7 +521,9 @@ pub fn solve_planar_closed_form(input: &LemSectionInput) -> Result<f64, Refusal>
             "planar closed-form oracle requires sin(alpha) > 0",
         ));
     }
-    Ok((c0 * total_area + (total_w * cos_a - total_u_force) * tan_phi) / driving)
+    Ok(Qty::new(
+        (c0 * total_area + (total_w * cos_a - total_u_force) * tan_phi) / driving,
+    ))
 }
 
 /// Real-time VWP pore-pressure delta input propagated via `J_u` (`BD-318`, §14.5).
@@ -516,16 +531,16 @@ pub fn solve_planar_closed_form(input: &LemSectionInput) -> Result<f64, Refusal>
 pub struct VwpDeltaInput {
     pub baseline: LemSolveReport,
     /// Pore-pressure changes `Δu_k` (kPa) aligned 1-to-1 with `baseline.piezometer_ids`.
-    pub delta_u_kpa: Vec<f64>,
+    pub delta_u_kpa: Vec<Qty<PressureKpa>>,
 }
 
 /// Linearized FoS update from VWP deltas with automatic full-re-solve trigger when `|ΔFoS| > 0.02`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct VwpDeltaPropagation {
     pub sector_id: String,
-    pub baseline_fos: f64,
-    pub linearized_delta_fos: f64,
-    pub linearized_fos: f64,
+    pub baseline_fos: Qty<FactorOfSafety>,
+    pub linearized_delta_fos: Qty<FactorOfSafety>,
+    pub linearized_fos: Qty<FactorOfSafety>,
     /// True whenever `|linearized_delta_fos| > 0.02` (`FULL_RESOLVE_DELTA_FOS_THRESHOLD`, §14.5).
     pub requires_full_resolve: bool,
     pub geotechnical_signoff: bool,
@@ -545,17 +560,18 @@ pub fn propagate_vwp_deltas(input: &VwpDeltaInput) -> Result<VwpDeltaPropagation
         .iter()
         .zip(input.delta_u_kpa.iter())
     {
-        if !duk.is_finite() {
+        let du = duk.value();
+        if !du.is_finite() {
             return Err(domain_err("vwp propagation: delta_u_kpa must be finite"));
         }
-        delta_fos += jk * duk;
+        delta_fos += jk.value() * du;
     }
-    let linearized_fos = input.baseline.fos + delta_fos;
+    let linearized_fos = input.baseline.fos.value() + delta_fos;
     Ok(VwpDeltaPropagation {
         sector_id: input.baseline.sector_id.clone(),
         baseline_fos: input.baseline.fos,
-        linearized_delta_fos: delta_fos,
-        linearized_fos,
+        linearized_delta_fos: Qty::new(delta_fos),
+        linearized_fos: Qty::new(linearized_fos),
         requires_full_resolve: delta_fos.abs() > FULL_RESOLVE_DELTA_FOS_THRESHOLD,
         geotechnical_signoff: false,
     })
@@ -566,16 +582,16 @@ pub fn propagate_vwp_deltas(input: &VwpDeltaInput) -> Result<VwpDeltaPropagation
 pub struct PiezometerUncertainty {
     pub baseline: LemSolveReport,
     /// Standard deviation `σ_{u,k}` (kPa, >= 0) aligned 1-to-1 with `baseline.piezometer_ids`.
-    pub sigma_u_kpa: Vec<f64>,
+    pub sigma_u_kpa: Vec<Qty<PressureKpa>>,
 }
 
 /// Ranked drain-hole / replacement-piezometer target ordered by descending `|J_{u,k}| * σ_{u,k}`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DrainVoiRank {
     pub piezometer_id: String,
-    pub jacobian_dfos_du: f64,
-    pub sigma_u_kpa: f64,
-    pub fos_uncertainty_contribution: f64,
+    pub jacobian_dfos_du: Qty<FosPerKpa>,
+    pub sigma_u_kpa: Qty<PressureKpa>,
+    pub fos_uncertainty_contribution: Qty<FactorOfSafety>,
 }
 
 /// Rank drain holes and replacement piezometers by `|J_{u,k}| * σ_{u,k}` (`BD-318`, §14.5, `GB-39`).
@@ -595,7 +611,8 @@ pub fn rank_drain_and_piezometer_voi(
         .zip(input.baseline.jacobian_dfos_du.iter())
         .zip(input.sigma_u_kpa.iter())
     {
-        if !sig.is_finite() || sig < 0.0 {
+        let sig_val = sig.value();
+        if !sig_val.is_finite() || sig_val < 0.0 {
             return Err(domain_err(
                 "drain VOI ranking: sigma_u_kpa must be finite and non-negative",
             ));
@@ -604,12 +621,13 @@ pub fn rank_drain_and_piezometer_voi(
             piezometer_id: id.clone(),
             jacobian_dfos_du: jk,
             sigma_u_kpa: sig,
-            fos_uncertainty_contribution: jk.abs() * sig,
+            fos_uncertainty_contribution: Qty::new(jk.value().abs() * sig_val),
         });
     }
     rows.sort_by(|a, b| {
         b.fos_uncertainty_contribution
-            .total_cmp(&a.fos_uncertainty_contribution)
+            .value()
+            .total_cmp(&a.fos_uncertainty_contribution.value())
             .then_with(|| a.piezometer_id.cmp(&b.piezometer_id))
     });
     Ok(rows)

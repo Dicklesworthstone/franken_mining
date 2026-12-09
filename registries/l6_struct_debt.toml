@@ -35,10 +35,6 @@ crate = "fmine-geostat"
 max_returns = 14
 max_fields = 129
 
-[[debt]]
-crate = "fmine-geotech"
-max_returns = 1
-max_fields = 65
 
 [[debt]]
 crate = "fmine-infer"
@@ -89,8 +85,3 @@ max_fields = 159
 crate = "fmine-recon"
 max_returns = 5
 max_fields = 387
-
-[[debt]]
-crate = "fmine-tailings"
-max_returns = 0
-max_fields = 65

@@ -9,6 +9,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use fmine_core::codec::Encoder;
 use fmine_core::hash::blake3_hash;
 use fmine_evidence::{Refusal, RefusalCode};
+use fmine_units::{Neutral, Qty};
+
+use crate::{CubicMetresPerDay, MgPerLitre};
 
 /// Exact IUPAC molar-mass conversion factor from Nitrate-as-N (`NO3-N`) to Nitrate (`NO3`):
 /// `M(NO3) / M(N) = 62.0049 / 14.0067` (`E322–E324`, plan §18.4).
@@ -41,10 +44,10 @@ pub enum AveragingWindow {
 pub struct ChemicalLimitCheckInput {
     pub sample_id: String,
     pub sample_basis: WaterChemBasis,
-    pub sample_value_mg_l: f64,
+    pub sample_value_mg_l: Qty<MgPerLitre>,
     pub sample_window: AveragingWindow,
     pub limit_basis: WaterChemBasis,
-    pub limit_value_mg_l: f64,
+    pub limit_value_mg_l: Qty<MgPerLitre>,
     pub limit_window: AveragingWindow,
     /// Must be `true` to perform stoichiometric conversion (e.g. `NO3-N -> NO3`); if `false` on
     /// differing bases, refuses with `FMINE-REF-105` (`BasisMismatch105`).
@@ -55,9 +58,9 @@ pub struct ChemicalLimitCheckInput {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChemicalLimitCheckReport {
     pub sample_id: String,
-    pub converted_value_mg_l: f64,
-    pub conversion_factor_applied: f64,
-    pub limit_value_mg_l: f64,
+    pub converted_value_mg_l: Qty<MgPerLitre>,
+    pub conversion_factor_applied: Qty<Neutral>,
+    pub limit_value_mg_l: Qty<MgPerLitre>,
     pub exceeds_limit: bool,
     pub regulatory_compliance_claim: bool,
 }
@@ -69,12 +72,14 @@ pub fn check_chemical_basis_limit(
     if input.sample_id.trim().is_empty() {
         return Err(domain_err("water chem: sample_id must be non-empty"));
     }
-    if !input.sample_value_mg_l.is_finite() || input.sample_value_mg_l < 0.0 {
+    let sample_value_mg_l = input.sample_value_mg_l.value();
+    let limit_value_mg_l = input.limit_value_mg_l.value();
+    if !sample_value_mg_l.is_finite() || sample_value_mg_l < 0.0 {
         return Err(domain_err(
             "water chem: sample_value_mg_l must be finite and >= 0",
         ));
     }
-    if !input.limit_value_mg_l.is_finite() || input.limit_value_mg_l <= 0.0 {
+    if !limit_value_mg_l.is_finite() || limit_value_mg_l <= 0.0 {
         return Err(domain_err(
             "water chem: limit_value_mg_l must be finite and > 0",
         ));
@@ -116,13 +121,13 @@ pub fn check_chemical_basis_limit(
         ));
     };
 
-    let converted_value_mg_l = input.sample_value_mg_l * factor;
+    let converted_value_mg_l = sample_value_mg_l * factor;
     Ok(ChemicalLimitCheckReport {
         sample_id: input.sample_id.clone(),
-        converted_value_mg_l,
-        conversion_factor_applied: factor,
+        converted_value_mg_l: Qty::new(converted_value_mg_l),
+        conversion_factor_applied: Qty::new(factor),
         limit_value_mg_l: input.limit_value_mg_l,
-        exceeds_limit: converted_value_mg_l > input.limit_value_mg_l,
+        exceeds_limit: converted_value_mg_l > limit_value_mg_l,
         regulatory_compliance_claim: false,
     })
 }
@@ -132,7 +137,7 @@ pub fn check_chemical_basis_limit(
 pub struct LabCertificateSample {
     pub certificate_sample_id: String,
     pub sample_day_ordinal: i32,
-    pub value_mg_l: f64,
+    pub value_mg_l: Qty<MgPerLitre>,
     pub qualifier: Option<String>,
 }
 
@@ -140,7 +145,7 @@ pub struct LabCertificateSample {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReportedTableRow {
     pub table_sample_id: String,
-    pub reported_value_mg_l: f64,
+    pub reported_value_mg_l: Qty<MgPerLitre>,
 }
 
 /// Discrepancy kind filed when reconciling lab certificates against reported tables (`E325–E328`).
@@ -166,7 +171,7 @@ pub struct CertificateReconciliationInput {
     pub certificate_id: String,
     pub campaign_start_day: i32,
     pub campaign_end_day: i32,
-    pub tolerance_mg_l: f64,
+    pub tolerance_mg_l: Qty<MgPerLitre>,
     pub certificate_samples: Vec<LabCertificateSample>,
     pub reported_rows: Vec<ReportedTableRow>,
     /// Optional explicit alias map `certificate_sample_id -> table_sample_id`.
@@ -194,7 +199,8 @@ pub fn reconcile_lab_certificate_to_table(
             "cert recon: campaign_start_day > campaign_end_day",
         ));
     }
-    if !input.tolerance_mg_l.is_finite() || input.tolerance_mg_l < 0.0 {
+    let tolerance_mg_l = input.tolerance_mg_l.value();
+    if !tolerance_mg_l.is_finite() || tolerance_mg_l < 0.0 {
         return Err(domain_err(
             "cert recon: tolerance_mg_l must be finite and >= 0",
         ));
@@ -202,10 +208,11 @@ pub fn reconcile_lab_certificate_to_table(
 
     let mut table_map: BTreeMap<&str, f64> = BTreeMap::new();
     for r in &input.reported_rows {
-        if !r.reported_value_mg_l.is_finite() {
+        let rep = r.reported_value_mg_l.value();
+        if !rep.is_finite() {
             return Err(domain_err("cert recon: reported_value_mg_l must be finite"));
         }
-        table_map.insert(r.table_sample_id.as_str(), r.reported_value_mg_l);
+        table_map.insert(r.table_sample_id.as_str(), rep);
     }
 
     let mut discrepancies = Vec::new();
@@ -213,7 +220,8 @@ pub fn reconcile_lab_certificate_to_table(
     let mut seen_cert = BTreeSet::new();
 
     for s in &input.certificate_samples {
-        if !s.value_mg_l.is_finite() || !seen_cert.insert(s.certificate_sample_id.as_str()) {
+        let val = s.value_mg_l.value();
+        if !val.is_finite() || !seen_cert.insert(s.certificate_sample_id.as_str()) {
             return Err(domain_err(
                 "cert recon: duplicate or non-finite certificate sample",
             ));
@@ -247,13 +255,13 @@ pub fn reconcile_lab_certificate_to_table(
                 });
             }
             Some(&rep_val) => {
-                if (rep_val - s.value_mg_l).abs() > input.tolerance_mg_l {
+                if (rep_val - val).abs() > tolerance_mg_l {
                     discrepancies.push(CertificateDiscrepancy {
                         sample_id: s.certificate_sample_id.clone(),
                         kind: CertificateDiscrepancyKind::ValueMismatch,
                         detail: format!(
                             "reported {:.4} mg/L != certificate {:.4} mg/L (tol {:.4})",
-                            rep_val, s.value_mg_l, input.tolerance_mg_l
+                            rep_val, val, tolerance_mg_l
                         ),
                     });
                 } else {
@@ -282,12 +290,12 @@ pub fn reconcile_lab_certificate_to_table(
 #[derive(Debug, Clone, PartialEq)]
 pub struct AbstractionWaterNodeInput {
     pub borefield_id: String,
-    pub permit_limit_m3_per_day: f64,
-    pub installed_capacity_m3_per_day: f64,
-    pub raw_abstraction_m3_per_day: f64,
-    pub ro_product_m3_per_day: f64,
-    pub ro_reject_m3_per_day: f64,
-    pub balance_tolerance_m3_per_day: f64,
+    pub permit_limit_m3_per_day: Qty<CubicMetresPerDay>,
+    pub installed_capacity_m3_per_day: Qty<CubicMetresPerDay>,
+    pub raw_abstraction_m3_per_day: Qty<CubicMetresPerDay>,
+    pub ro_product_m3_per_day: Qty<CubicMetresPerDay>,
+    pub ro_reject_m3_per_day: Qty<CubicMetresPerDay>,
+    pub balance_tolerance_m3_per_day: Qty<CubicMetresPerDay>,
     pub active_piezometer_streams: usize,
     pub community_well_baselines_recorded: usize,
 }
@@ -296,7 +304,7 @@ pub struct AbstractionWaterNodeInput {
 #[derive(Debug, Clone, PartialEq)]
 pub struct AbstractionWaterNodeReport {
     pub borefield_id: String,
-    pub ro_balance_residual_m3_per_day: f64,
+    pub ro_balance_residual_m3_per_day: Qty<CubicMetresPerDay>,
     pub exceeds_permit: bool,
     pub exceeds_installed_capacity: bool,
     /// `true` when piezometers AND community-well baselines exist (`E330–E333`); `false` forces
@@ -315,22 +323,20 @@ pub fn evaluate_abstraction_water_node(
     if input.borefield_id.trim().is_empty() {
         return Err(domain_err("water node: borefield_id must be non-empty"));
     }
+    let permit_limit = input.permit_limit_m3_per_day.value();
+    let installed_capacity = input.installed_capacity_m3_per_day.value();
+    let raw_abstraction = input.raw_abstraction_m3_per_day.value();
+    let ro_product = input.ro_product_m3_per_day.value();
+    let ro_reject = input.ro_reject_m3_per_day.value();
+    let balance_tolerance = input.balance_tolerance_m3_per_day.value();
+
     for (v, name) in [
-        (input.permit_limit_m3_per_day, "permit_limit_m3_per_day"),
-        (
-            input.installed_capacity_m3_per_day,
-            "installed_capacity_m3_per_day",
-        ),
-        (
-            input.raw_abstraction_m3_per_day,
-            "raw_abstraction_m3_per_day",
-        ),
-        (input.ro_product_m3_per_day, "ro_product_m3_per_day"),
-        (input.ro_reject_m3_per_day, "ro_reject_m3_per_day"),
-        (
-            input.balance_tolerance_m3_per_day,
-            "balance_tolerance_m3_per_day",
-        ),
+        (permit_limit, "permit_limit_m3_per_day"),
+        (installed_capacity, "installed_capacity_m3_per_day"),
+        (raw_abstraction, "raw_abstraction_m3_per_day"),
+        (ro_product, "ro_product_m3_per_day"),
+        (ro_reject, "ro_reject_m3_per_day"),
+        (balance_tolerance, "balance_tolerance_m3_per_day"),
     ] {
         if !v.is_finite() || v < 0.0 {
             return Err(domain_err(format!(
@@ -340,39 +346,37 @@ pub fn evaluate_abstraction_water_node(
     }
 
     // INV-005 conservation: raw_abstraction = ro_product + ro_reject within tolerance.
-    let residual = input.raw_abstraction_m3_per_day
-        - (input.ro_product_m3_per_day + input.ro_reject_m3_per_day);
-    if residual.abs() > input.balance_tolerance_m3_per_day {
+    let residual = raw_abstraction - (ro_product + ro_reject);
+    if residual.abs() > balance_tolerance {
         return Err(Refusal::new(
             RefusalCode::Conservation101,
             format!(
                 "INV-005 / G-FREE-4 water balance failed on '{}': raw {:.2} != RO product {:.2} + \
                  RO reject {:.2} (residual {:.3} > tol {:.3} m³/d)",
                 input.borefield_id,
-                input.raw_abstraction_m3_per_day,
-                input.ro_product_m3_per_day,
-                input.ro_reject_m3_per_day,
+                raw_abstraction,
+                ro_product,
+                ro_reject,
                 residual,
-                input.balance_tolerance_m3_per_day
+                balance_tolerance
             ),
         ));
     }
 
     let groundwater_tarp_data_gate_ready =
         input.active_piezometer_streams > 0 && input.community_well_baselines_recorded > 0;
-    let exceeds_permit = input.raw_abstraction_m3_per_day > input.permit_limit_m3_per_day;
-    let exceeds_installed_capacity =
-        input.raw_abstraction_m3_per_day > input.installed_capacity_m3_per_day;
+    let exceeds_permit = raw_abstraction > permit_limit;
+    let exceeds_installed_capacity = raw_abstraction > installed_capacity;
 
     let mut enc = Encoder::new_frame(*b"WABS", 1);
     enc.put_str(&input.borefield_id);
-    enc.put_u64(input.raw_abstraction_m3_per_day.to_bits());
+    enc.put_u64(raw_abstraction.to_bits());
     enc.put_u8(u8::from(groundwater_tarp_data_gate_ready));
     let digest_hex = blake3_hash(&enc.finish()).to_hex();
 
     Ok(AbstractionWaterNodeReport {
         borefield_id: input.borefield_id.clone(),
-        ro_balance_residual_m3_per_day: residual,
+        ro_balance_residual_m3_per_day: Qty::new(residual),
         exceeds_permit,
         exceeds_installed_capacity,
         groundwater_tarp_data_gate_ready,

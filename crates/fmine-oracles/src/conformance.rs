@@ -53,7 +53,7 @@ pub fn run_non_claim_conformance_suite() -> Result<ConformanceSuiteReport, Refus
     let geo_err = lint_water_basis_for_lem(&StrengthCardInput {
         card_id: "CONF-HW-CARD".to_string(),
         water_basis: WaterBasis::AsLogged,
-        q_jw: Some(0.66),
+        q_jw: Some(Qty::new(0.66)),
         lem_has_explicit_pore_pressure: true,
     });
     rows.push(ConformanceCheckRow {
@@ -70,8 +70,8 @@ pub fn run_non_claim_conformance_suite() -> Result<ConformanceSuiteReport, Refus
         regulator_bond: None,
         ifrs_provision: Some(ClosureMeasurandAmount {
             kind: ClosureMeasurandKind::IfrsProvisionIas37,
-            undiscounted_usd_m: 150.0,
-            discounted_usd_m: Some(120.0),
+            undiscounted_usd_m: Qty::new(150.0),
+            discounted_usd_m: Some(Qty::new(120.0)),
             ownership_basis: "100%".to_string(),
             source_citation: "E285".to_string(),
         }),

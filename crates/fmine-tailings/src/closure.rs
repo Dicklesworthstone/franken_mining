@@ -9,6 +9,9 @@ use std::collections::BTreeSet;
 use fmine_core::codec::Encoder;
 use fmine_core::hash::blake3_hash;
 use fmine_evidence::{Refusal, RefusalCode};
+use fmine_units::{Neutral, Qty, Volume};
+
+use crate::{DryDensity, MassRateMtPerYr, UsdMillions, VolumeRateMm3PerYr, Years};
 
 fn domain_err(msg: impl Into<String>) -> Refusal {
     Refusal::new(RefusalCode::OutsidePhysicalDomain109, msg.into())
@@ -38,8 +41,8 @@ pub enum ClosureMeasurandKind {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClosureMeasurandAmount {
     pub kind: ClosureMeasurandKind,
-    pub undiscounted_usd_m: f64,
-    pub discounted_usd_m: Option<f64>,
+    pub undiscounted_usd_m: Qty<UsdMillions>,
+    pub discounted_usd_m: Option<Qty<UsdMillions>>,
     pub ownership_basis: String,
     pub source_citation: String,
 }
@@ -88,9 +91,9 @@ pub struct ClosureAuditReport {
     pub ifrs_provision: Option<ClosureMeasurandAmount>,
     pub stochastic_lom_estimate: Option<ClosureMeasurandAmount>,
     /// `regulator_bond / stochastic_lom_estimate` when both are positive (e.g. Carlin `~2.7x`, `E188`).
-    pub bond_to_operator_ratio: Option<f64>,
+    pub bond_to_operator_ratio: Option<Qty<Neutral>>,
     /// `regulator_bond / ifrs_provision_undiscounted` when both are positive.
-    pub bond_to_ifrs_undiscounted_ratio: Option<f64>,
+    pub bond_to_ifrs_undiscounted_ratio: Option<Qty<Neutral>>,
     pub mapped_inventory_count: usize,
     pub regulatory_compliance_claim: bool,
     pub geotechnical_signoff: bool,
@@ -107,9 +110,9 @@ fn validate_measurand(
             m.kind
         )));
     }
-    check_nonneg_finite(m.undiscounted_usd_m, "undiscounted_usd_m")?;
+    check_nonneg_finite(m.undiscounted_usd_m.value(), "undiscounted_usd_m")?;
     if let Some(d) = m.discounted_usd_m {
-        check_nonneg_finite(d, "discounted_usd_m")?;
+        check_nonneg_finite(d.value(), "discounted_usd_m")?;
     }
     if m.ownership_basis.trim().is_empty() || m.source_citation.trim().is_empty() {
         return Err(domain_err(
@@ -169,14 +172,14 @@ pub fn evaluate_closure_audit(input: &ClosureAuditInput) -> Result<ClosureAuditR
     }
 
     let bond_to_operator_ratio = match (&input.regulator_bond, &input.stochastic_lom_estimate) {
-        (Some(b), Some(s)) if s.undiscounted_usd_m > 0.0 => {
-            Some(b.undiscounted_usd_m / s.undiscounted_usd_m)
+        (Some(b), Some(s)) if s.undiscounted_usd_m.value() > 0.0 => {
+            Some(b.undiscounted_usd_m.value() / s.undiscounted_usd_m.value())
         }
         _ => None,
     };
     let bond_to_ifrs_undiscounted_ratio = match (&input.regulator_bond, &input.ifrs_provision) {
-        (Some(b), Some(p)) if p.undiscounted_usd_m > 0.0 => {
-            Some(b.undiscounted_usd_m / p.undiscounted_usd_m)
+        (Some(b), Some(p)) if p.undiscounted_usd_m.value() > 0.0 => {
+            Some(b.undiscounted_usd_m.value() / p.undiscounted_usd_m.value())
         }
         _ => None,
     };
@@ -197,8 +200,8 @@ pub fn evaluate_closure_audit(input: &ClosureAuditInput) -> Result<ClosureAuditR
         regulator_bond: input.regulator_bond.clone(),
         ifrs_provision: input.ifrs_provision.clone(),
         stochastic_lom_estimate: input.stochastic_lom_estimate.clone(),
-        bond_to_operator_ratio,
-        bond_to_ifrs_undiscounted_ratio,
+        bond_to_operator_ratio: bond_to_operator_ratio.map(Qty::new),
+        bond_to_ifrs_undiscounted_ratio: bond_to_ifrs_undiscounted_ratio.map(Qty::new),
         mapped_inventory_count: input.inventory_items.len(),
         regulatory_compliance_claim: false,
         geotechnical_signoff: false,
@@ -212,25 +215,25 @@ pub struct TailingsRunwayInput {
     pub facility_id: String,
     pub as_of_year: u16,
     /// Total permitted tailings storage capacity in million m³ (> 0).
-    pub permitted_capacity_mm3: f64,
+    pub permitted_capacity_mm3: Qty<Volume>,
     /// Cumulative deposited tailings volume to date in million m³ (>= 0).
-    pub deposited_to_date_mm3: f64,
+    pub deposited_to_date_mm3: Qty<Volume>,
     /// Dry tailings tonnage rate in Mt/yr (> 0).
-    pub annual_dry_tonnes_mt: f64,
+    pub annual_dry_tonnes_mt: Qty<MassRateMtPerYr>,
     /// Settled in-situ tailings dry density in t/m³ (> 0, e.g. `1.35..1.55`).
-    pub settled_dry_density_t_m3: f64,
+    pub settled_dry_density_t_m3: Qty<DryDensity>,
     /// Required freeboard + storm pond reserve volume in million m³ (>= 0).
-    pub reserved_water_and_freeboard_mm3: f64,
+    pub reserved_water_and_freeboard_mm3: Qty<Volume>,
 }
 
 /// Volumetric tailings capacity runway output (`BD-304`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct TailingsRunwayReport {
     pub facility_id: String,
-    pub remaining_tailings_volume_mm3: f64,
-    pub annual_tailings_volume_mm3: f64,
-    pub runway_years: f64,
-    pub exhaustion_year_estimate: f64,
+    pub remaining_tailings_volume_mm3: Qty<Volume>,
+    pub annual_tailings_volume_mm3: Qty<VolumeRateMm3PerYr>,
+    pub runway_years: Qty<Years>,
+    pub exhaustion_year_estimate: Qty<Years>,
     pub capacity_exhausted: bool,
     pub geotechnical_signoff: bool,
     pub digest_hex: String,
@@ -243,29 +246,35 @@ pub fn evaluate_tailings_runway(
     if input.facility_id.trim().is_empty() {
         return Err(domain_err("runway: facility_id must be non-empty"));
     }
-    if !input.permitted_capacity_mm3.is_finite() || input.permitted_capacity_mm3 <= 0.0 {
+    let permitted_capacity_mm3 = input.permitted_capacity_mm3.value();
+    let deposited_to_date_mm3 = input.deposited_to_date_mm3.value();
+    let annual_dry_tonnes_mt = input.annual_dry_tonnes_mt.value();
+    let settled_dry_density_t_m3 = input.settled_dry_density_t_m3.value();
+    let reserved_water_and_freeboard_mm3 = input.reserved_water_and_freeboard_mm3.value();
+
+    if !permitted_capacity_mm3.is_finite() || permitted_capacity_mm3 <= 0.0 {
         return Err(domain_err("runway: permitted_capacity_mm3 must be > 0"));
     }
-    check_nonneg_finite(input.deposited_to_date_mm3, "deposited_to_date_mm3")?;
-    if !input.annual_dry_tonnes_mt.is_finite() || input.annual_dry_tonnes_mt <= 0.0 {
+    check_nonneg_finite(deposited_to_date_mm3, "deposited_to_date_mm3")?;
+    if !annual_dry_tonnes_mt.is_finite() || annual_dry_tonnes_mt <= 0.0 {
         return Err(domain_err("runway: annual_dry_tonnes_mt must be > 0"));
     }
-    if !input.settled_dry_density_t_m3.is_finite() || input.settled_dry_density_t_m3 <= 0.0 {
+    if !settled_dry_density_t_m3.is_finite() || settled_dry_density_t_m3 <= 0.0 {
         return Err(domain_err("runway: settled_dry_density_t_m3 must be > 0"));
     }
     check_nonneg_finite(
-        input.reserved_water_and_freeboard_mm3,
+        reserved_water_and_freeboard_mm3,
         "reserved_water_and_freeboard_mm3",
     )?;
-    if input.reserved_water_and_freeboard_mm3 > input.permitted_capacity_mm3 {
+    if reserved_water_and_freeboard_mm3 > permitted_capacity_mm3 {
         return Err(domain_err(
             "runway: reserved_water_and_freeboard_mm3 cannot exceed permitted_capacity_mm3",
         ));
     }
 
-    let usable = input.permitted_capacity_mm3 - input.reserved_water_and_freeboard_mm3;
-    let remaining_tailings_volume_mm3 = usable - input.deposited_to_date_mm3;
-    let annual_tailings_volume_mm3 = input.annual_dry_tonnes_mt / input.settled_dry_density_t_m3;
+    let usable = permitted_capacity_mm3 - reserved_water_and_freeboard_mm3;
+    let remaining_tailings_volume_mm3 = usable - deposited_to_date_mm3;
+    let annual_tailings_volume_mm3 = annual_dry_tonnes_mt / settled_dry_density_t_m3;
     let capacity_exhausted = remaining_tailings_volume_mm3 <= 0.0;
     let runway_years = if capacity_exhausted {
         0.0
@@ -282,10 +291,10 @@ pub fn evaluate_tailings_runway(
 
     Ok(TailingsRunwayReport {
         facility_id: input.facility_id.clone(),
-        remaining_tailings_volume_mm3,
-        annual_tailings_volume_mm3,
-        runway_years,
-        exhaustion_year_estimate,
+        remaining_tailings_volume_mm3: Qty::new(remaining_tailings_volume_mm3),
+        annual_tailings_volume_mm3: Qty::new(annual_tailings_volume_mm3),
+        runway_years: Qty::new(runway_years),
+        exhaustion_year_estimate: Qty::new(exhaustion_year_estimate),
         capacity_exhausted,
         geotechnical_signoff: false,
         digest_hex,

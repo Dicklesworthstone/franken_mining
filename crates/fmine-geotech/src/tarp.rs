@@ -6,6 +6,9 @@
 use fmine_core::codec::Encoder;
 use fmine_core::hash::blake3_hash;
 use fmine_evidence::{Refusal, RefusalCode};
+use fmine_units::{Neutral, Qty};
+
+use crate::{Hours, InvVelocitySlope, Millimetres, PressureKpa, Probability, VelocityMmPerHr};
 
 fn domain_err(msg: impl Into<String>) -> Refusal {
     Refusal::new(RefusalCode::OutsidePhysicalDomain109, msg.into())
@@ -41,11 +44,17 @@ pub enum TarpLevel {
 #[derive(Debug, Clone, PartialEq)]
 pub enum StreamReadingState {
     /// Valid single reading observed at `age_seconds` ago.
-    Observed { value: f64, age_seconds: u64 },
+    Observed {
+        value: Qty<Neutral>,
+        age_seconds: u64,
+    },
     /// Sensor offline, coverage gap, or missing required baseline (`E333`).
     MissingOrOffline { reason: String },
     /// Multiple instruments or lab-vs-table readings disagree beyond tolerance.
-    Conflicted { values: Vec<f64>, detail: String },
+    Conflicted {
+        values: Vec<Qty<Neutral>>,
+        detail: String,
+    },
 }
 
 /// One monitored TARP stream evaluated against site-registered Level 1/2/3 thresholds.
@@ -53,9 +62,9 @@ pub enum StreamReadingState {
 pub struct TarpStreamObservation {
     pub stream_id: String,
     pub max_staleness_seconds: u64,
-    pub level1_threshold: f64,
-    pub level2_threshold: f64,
-    pub level3_threshold: f64,
+    pub level1_threshold: Qty<Neutral>,
+    pub level2_threshold: Qty<Neutral>,
+    pub level3_threshold: Qty<Neutral>,
     /// When `true`, lower values trigger (e.g. horizontal drain flow drop or freeboard loss).
     pub trigger_below_threshold: bool,
     pub reading: StreamReadingState,
@@ -65,12 +74,12 @@ pub struct TarpStreamObservation {
 #[derive(Debug, Clone, PartialEq)]
 pub struct AntecedentRainfallObservation {
     pub window_days: u32,
-    pub cumulative_mm: Option<f64>,
+    pub cumulative_mm: Option<Qty<Millimetres>>,
     pub age_seconds: u64,
     pub max_staleness_seconds: u64,
-    pub level1_mm: f64,
-    pub level2_mm: f64,
-    pub level3_mm: f64,
+    pub level1_mm: Qty<Millimetres>,
+    pub level2_mm: Qty<Millimetres>,
+    pub level3_mm: Qty<Millimetres>,
 }
 
 /// Anti-Vaiont guard (`E395`): any assumption that creep will decelerate must be an explicitly
@@ -226,17 +235,18 @@ pub fn evaluate_tarp(input: &TarpEvaluationInput) -> Result<TarpEvaluationReport
                         st.stream_id, st.max_staleness_seconds
                     ));
                 } else {
+                    let v = value.value();
                     let lvl = classify_threshold_level(
-                        *value,
-                        st.level1_threshold,
-                        st.level2_threshold,
-                        st.level3_threshold,
+                        v,
+                        st.level1_threshold.value(),
+                        st.level2_threshold.value(),
+                        st.level3_threshold.value(),
                         st.trigger_below_threshold,
                     )?;
                     if lvl > TarpLevel::Normal {
                         triggered.push(st.stream_id.clone());
                         reasons.push(format!(
-                            "stream '{}' value {value:.4} reached {lvl:?}",
+                            "stream '{}' value {v:.4} reached {lvl:?}",
                             st.stream_id
                         ));
                         if lvl > max_level {
@@ -253,7 +263,7 @@ pub fn evaluate_tarp(input: &TarpEvaluationInput) -> Result<TarpEvaluationReport
             return Err(domain_err("antecedent_rainfall window_days must be > 0"));
         }
         let label = format!("antecedent_rainfall_{}d", rain.window_days);
-        match rain.cumulative_mm {
+        match rain.cumulative_mm.map(Qty::value) {
             None => {
                 stale_or_missing.push(label.clone());
                 reasons.push(format!("{label} missing -> Indeterminate (FMINE-REF-404)"));
@@ -271,9 +281,9 @@ pub fn evaluate_tarp(input: &TarpEvaluationInput) -> Result<TarpEvaluationReport
                 }
                 let lvl = classify_threshold_level(
                     mm,
-                    rain.level1_mm,
-                    rain.level2_mm,
-                    rain.level3_mm,
+                    rain.level1_mm.value(),
+                    rain.level2_mm.value(),
+                    rain.level3_mm.value(),
                     false,
                 )?;
                 if lvl > TarpLevel::Normal {
@@ -354,14 +364,14 @@ pub fn evaluate_tarp(input: &TarpEvaluationInput) -> Result<TarpEvaluationReport
 pub struct CalibrationTrackRecord {
     pub ledger_cohort_id: String,
     pub scored_events: u32,
-    pub empirical_coverage_80: f64,
+    pub empirical_coverage_80: Qty<Probability>,
 }
 
 /// One slope-stability radar velocity sample `(time_hours, velocity_mm_per_hour)`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RadarVelocityPoint {
-    pub time_hours: f64,
-    pub velocity_mm_per_hr: f64,
+    pub time_hours: Qty<Hours>,
+    pub velocity_mm_per_hr: Qty<VelocityMmPerHr>,
 }
 
 /// Inputs for the Joint VWP + Radar Inverse-Velocity Hazard Automaton (`BD-318`, §14.4).
@@ -369,15 +379,15 @@ pub struct RadarVelocityPoint {
 pub struct CoupledHazardInput {
     pub sector_id: String,
     /// VWP pore-pressure rise step `Δu` (kPa) over the monitoring window (`None` -> `Indeterminate`).
-    pub vwp_delta_u_kpa: Option<f64>,
+    pub vwp_delta_u_kpa: Option<Qty<PressureKpa>>,
     pub vwp_age_seconds: u64,
     pub vwp_max_staleness_seconds: u64,
     /// Site-registered VWP TARP rise step threshold (kPa, > 0).
-    pub vwp_tarp_step_kpa: f64,
+    pub vwp_tarp_step_kpa: Qty<PressureKpa>,
     /// Optional horizontal-drain flow drop fraction in `[0, 1]` (e.g. `0.35` = 35% drop).
-    pub drain_flow_drop_fraction: Option<f64>,
+    pub drain_flow_drop_fraction: Option<Qty<Neutral>>,
     /// Optional drain-drop trigger threshold in `(0, 1]`.
-    pub drain_drop_threshold: Option<f64>,
+    pub drain_drop_threshold: Option<Qty<Neutral>>,
     /// Chronological radar velocity points (`>= 2` fresh points for acceleration & `1/v` fit).
     pub radar_points: Vec<RadarVelocityPoint>,
     pub radar_age_seconds: u64,
@@ -406,10 +416,10 @@ pub struct CoupledHazardReport {
     pub vwp_or_drain_triggered: bool,
     pub radar_accelerating: bool,
     /// OLS slope of inverse velocity `d(1/v)/dt` (hr/mm per hr); negative means accelerating.
-    pub inv_velocity_slope: Option<f64>,
+    pub inv_velocity_slope: Option<Qty<InvVelocitySlope>>,
     /// Projected horizon to `1/v = 0` in hours from the latest radar sample (ONLY emitted when
     /// accelerating AND `calibration_record` is attached per `G-HIGH-4`).
-    pub projected_tof_horizon_hours: Option<f64>,
+    pub projected_tof_horizon_hours: Option<Qty<Hours>>,
     pub calibration_record: Option<CalibrationTrackRecord>,
     pub refusal_code: Option<&'static str>,
     pub execution_authorized: bool,
@@ -424,7 +434,8 @@ pub fn evaluate_coupled_vwp_radar_hazard(
     if input.sector_id.trim().is_empty() {
         return Err(domain_err("coupled hazard: sector_id must be non-empty"));
     }
-    if !input.vwp_tarp_step_kpa.is_finite() || input.vwp_tarp_step_kpa <= 0.0 {
+    let vwp_tarp_step_kpa = input.vwp_tarp_step_kpa.value();
+    if !vwp_tarp_step_kpa.is_finite() || vwp_tarp_step_kpa <= 0.0 {
         return Err(domain_err(
             "coupled hazard: vwp_tarp_step_kpa must be finite and > 0",
         ));
@@ -443,19 +454,19 @@ pub fn evaluate_coupled_vwp_radar_hazard(
         }
     }
 
-    if let Some(du) = input.vwp_delta_u_kpa
+    if let Some(du) = input.vwp_delta_u_kpa.map(Qty::value)
         && !du.is_finite()
     {
         return Err(domain_err("coupled hazard: vwp_delta_u_kpa must be finite"));
     }
-    if let Some(drop_f) = input.drain_flow_drop_fraction
+    if let Some(drop_f) = input.drain_flow_drop_fraction.map(Qty::value)
         && (!drop_f.is_finite() || !(0.0..=1.0).contains(&drop_f))
     {
         return Err(domain_err(
             "coupled hazard: drain_flow_drop_fraction must lie in [0, 1]",
         ));
     }
-    if let Some(thr) = input.drain_drop_threshold
+    if let Some(thr) = input.drain_drop_threshold.map(Qty::value)
         && (!thr.is_finite() || thr <= 0.0 || thr > 1.0)
     {
         return Err(domain_err(
@@ -489,12 +500,14 @@ pub fn evaluate_coupled_vwp_radar_hazard(
         });
     }
 
-    let vwp_du = input.vwp_delta_u_kpa.unwrap_or(0.0);
+    let vwp_du = input.vwp_delta_u_kpa.map_or(0.0, Qty::value);
     if !vwp_du.is_finite() {
         return Err(domain_err("coupled hazard: vwp_delta_u_kpa must be finite"));
     }
     let drain_triggered = match (input.drain_flow_drop_fraction, input.drain_drop_threshold) {
-        (Some(drop_f), Some(thr)) => {
+        (Some(drop_q), Some(thr_q)) => {
+            let drop_f = drop_q.value();
+            let thr = thr_q.value();
             if !drop_f.is_finite() || !thr.is_finite() {
                 return Err(domain_err(
                     "coupled hazard: drain drop values must be finite",
@@ -504,7 +517,7 @@ pub fn evaluate_coupled_vwp_radar_hazard(
         }
         _ => false,
     };
-    let vwp_or_drain_triggered = vwp_du >= input.vwp_tarp_step_kpa || drain_triggered;
+    let vwp_or_drain_triggered = vwp_du >= vwp_tarp_step_kpa || drain_triggered;
 
     // Fit OLS line to (t_i, y_i = 1 / v_i) across strictly increasing timestamps.
     let n = input.radar_points.len() as f64;
@@ -512,18 +525,16 @@ pub fn evaluate_coupled_vwp_radar_hazard(
     let mut ts = Vec::with_capacity(input.radar_points.len());
     let mut inv_vs = Vec::with_capacity(input.radar_points.len());
     for pt in &input.radar_points {
-        if !pt.time_hours.is_finite()
-            || !pt.velocity_mm_per_hr.is_finite()
-            || pt.velocity_mm_per_hr <= 0.0
-            || pt.time_hours <= prev_t
-        {
+        let t_hr = pt.time_hours.value();
+        let vel = pt.velocity_mm_per_hr.value();
+        if !t_hr.is_finite() || !vel.is_finite() || vel <= 0.0 || t_hr <= prev_t {
             return Err(domain_err(
                 "coupled hazard: radar_points require strictly increasing finite time_hours and velocity > 0",
             ));
         }
-        prev_t = pt.time_hours;
-        ts.push(pt.time_hours);
-        inv_vs.push(1.0 / pt.velocity_mm_per_hr);
+        prev_t = t_hr;
+        ts.push(t_hr);
+        inv_vs.push(1.0 / vel);
     }
     let mt = ts.iter().sum::<f64>() / n;
     let my = inv_vs.iter().sum::<f64>() / n;
@@ -542,7 +553,7 @@ pub fn evaluate_coupled_vwp_radar_hazard(
     let projected_tof_horizon_hours = if input.emit_inverse_velocity_tof && radar_accelerating {
         let t_zero = -intercept / slope;
         let horizon = t_zero - last_t;
-        (horizon.is_finite() && horizon > 0.0).then_some(horizon)
+        (horizon.is_finite() && horizon > 0.0).then_some(Qty::new(horizon))
     } else {
         None
     };
@@ -573,7 +584,7 @@ pub fn evaluate_coupled_vwp_radar_hazard(
         escalates_notification,
         vwp_or_drain_triggered,
         radar_accelerating,
-        inv_velocity_slope: Some(slope),
+        inv_velocity_slope: Some(Qty::new(slope)),
         projected_tof_horizon_hours,
         calibration_record: input.calibration_record.clone(),
         refusal_code: None,

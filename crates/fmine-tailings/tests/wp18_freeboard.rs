@@ -33,6 +33,7 @@ use fmine_tailings::water::{
     NO3_N_TO_NO3_FACTOR, ReportedTableRow, WaterChemBasis, check_chemical_basis_limit,
     evaluate_abstraction_water_node, reconcile_lab_certificate_to_table,
 };
+use fmine_units::Qty;
 
 #[test]
 fn test_bd247_gate_free_01_gistm_77_requirement_matrix_and_draft_cap() {
@@ -110,7 +111,7 @@ fn test_bd304_carlin_pueblo_viejo_veladero_closure_fixtures_and_tailings_runway(
         site_id: "CARLIN-SYNTH".to_string(),
         regulator_bond: Some(ClosureMeasurandAmount {
             kind: ClosureMeasurandKind::RegulatorBond,
-            undiscounted_usd_m: 1_080.0,
+            undiscounted_usd_m: Qty::new(1_080.0),
             discounted_usd_m: None,
             ownership_basis: "100% project basis (NGM 61.5% Barrick / 38.5% Newmont)".to_string(),
             source_citation: "Carlin_TR_2025:E188".to_string(),
@@ -118,7 +119,7 @@ fn test_bd304_carlin_pueblo_viejo_veladero_closure_fixtures_and_tailings_runway(
         ifrs_provision: None,
         stochastic_lom_estimate: Some(ClosureMeasurandAmount {
             kind: ClosureMeasurandKind::StochasticClosureEstimate,
-            undiscounted_usd_m: 400.0,
+            undiscounted_usd_m: Qty::new(400.0),
             discounted_usd_m: None,
             ownership_basis: "100% project basis".to_string(),
             source_citation: "Carlin_TR_2025:E188".to_string(),
@@ -127,7 +128,7 @@ fn test_bd304_carlin_pueblo_viejo_veladero_closure_fixtures_and_tailings_runway(
         aro_lines: vec![],
     })
     .expect("Carlin closure");
-    assert!((carlin.bond_to_operator_ratio.unwrap() - 2.7).abs() < 1e-12);
+    assert!((carlin.bond_to_operator_ratio.unwrap().value() - 2.7).abs() < 1e-12);
     assert!(!carlin.regulatory_compliance_claim);
 
     // 2. Pueblo Viejo fixture (E271): $569M LOM, $273M undiscounted / $126M discounted IAS 37, $250M bond.
@@ -135,21 +136,21 @@ fn test_bd304_carlin_pueblo_viejo_veladero_closure_fixtures_and_tailings_runway(
         site_id: "PUEBLO-VIEJO-SYNTH".to_string(),
         regulator_bond: Some(ClosureMeasurandAmount {
             kind: ClosureMeasurandKind::RegulatorBond,
-            undiscounted_usd_m: 250.0,
+            undiscounted_usd_m: Qty::new(250.0),
             discounted_usd_m: None,
             ownership_basis: "100% project basis (60% Barrick / 40% Newmont)".to_string(),
             source_citation: "PuebloViejo_TR:E271".to_string(),
         }),
         ifrs_provision: Some(ClosureMeasurandAmount {
             kind: ClosureMeasurandKind::IfrsProvisionIas37,
-            undiscounted_usd_m: 273.0,
-            discounted_usd_m: Some(126.0),
+            undiscounted_usd_m: Qty::new(273.0),
+            discounted_usd_m: Some(Qty::new(126.0)),
             ownership_basis: "100% project basis".to_string(),
             source_citation: "PuebloViejo_TR:E271".to_string(),
         }),
         stochastic_lom_estimate: Some(ClosureMeasurandAmount {
             kind: ClosureMeasurandKind::StochasticClosureEstimate,
-            undiscounted_usd_m: 569.0,
+            undiscounted_usd_m: Qty::new(569.0),
             discounted_usd_m: None,
             ownership_basis: "100% project basis".to_string(),
             source_citation: "PuebloViejo_TR:E271".to_string(),
@@ -159,18 +160,27 @@ fn test_bd304_carlin_pueblo_viejo_veladero_closure_fixtures_and_tailings_runway(
     })
     .expect("Pueblo Viejo closure");
     assert_eq!(
-        pv.regulator_bond.as_ref().unwrap().undiscounted_usd_m,
+        pv.regulator_bond
+            .as_ref()
+            .unwrap()
+            .undiscounted_usd_m
+            .value(),
         250.0
     );
     assert_eq!(
-        pv.ifrs_provision.as_ref().unwrap().discounted_usd_m,
+        pv.ifrs_provision
+            .as_ref()
+            .unwrap()
+            .discounted_usd_m
+            .map(Qty::value),
         Some(126.0)
     );
     assert_eq!(
         pv.stochastic_lom_estimate
             .as_ref()
             .unwrap()
-            .undiscounted_usd_m,
+            .undiscounted_usd_m
+            .value(),
         569.0
     );
 
@@ -231,16 +241,16 @@ fn test_bd304_carlin_pueblo_viejo_veladero_closure_fixtures_and_tailings_runway(
     let rwy = evaluate_tailings_runway(&TailingsRunwayInput {
         facility_id: "EL-LLAGAL-SYNTH".to_string(),
         as_of_year: 2026,
-        permitted_capacity_mm3: 140.0,
-        deposited_to_date_mm3: 100.0,
-        annual_dry_tonnes_mt: 10.5,
-        settled_dry_density_t_m3: 1.40, // 7.5 Mm3/yr
-        reserved_water_and_freeboard_mm3: 10.0,
+        permitted_capacity_mm3: Qty::new(140.0),
+        deposited_to_date_mm3: Qty::new(100.0),
+        annual_dry_tonnes_mt: Qty::new(10.5),
+        settled_dry_density_t_m3: Qty::new(1.40), // 7.5 Mm3/yr
+        reserved_water_and_freeboard_mm3: Qty::new(10.0),
     })
     .expect("runway");
-    assert!((rwy.remaining_tailings_volume_mm3 - 30.0).abs() < 1e-12);
-    assert!((rwy.runway_years - 4.0).abs() < 1e-12);
-    assert!((rwy.exhaustion_year_estimate - 2030.0).abs() < 1e-12);
+    assert!((rwy.remaining_tailings_volume_mm3.value() - 30.0).abs() < 1e-12);
+    assert!((rwy.runway_years.value() - 4.0).abs() < 1e-12);
+    assert!((rwy.exhaustion_year_estimate.value() - 2030.0).abs() < 1e-12);
     assert!(!rwy.capacity_exhausted);
     assert!(!rwy.geotechnical_signoff);
 }
@@ -250,45 +260,45 @@ fn test_bd318_bbar_tarp_and_naranjo_subaqueous_pag_codisposal() {
     // 1. B_bar rate-of-rise TARP linked to J_u (triggered vs not triggered vs stale FMINE-REF-404).
     let bbar_trig = evaluate_bbar_rate_of_rise_tarp(&BbarTarpInput {
         facility_id: "TSF-CONTR-01".to_string(),
-        raise_height_m: 5.0,
-        fill_unit_weight_kn_m3: 18.0, // dSigma_v = 90 kPa
+        raise_height_m: Qty::new(5.0),
+        fill_unit_weight_kn_m3: Qty::new(18.0), // dSigma_v = 90 kPa
         piezometers: vec![
             PiezometerBbarReading {
                 piezometer_id: "VWP-SLIMES-1".to_string(),
-                delta_u_kpa: Some(64.8), // B_bar = 0.72 >= 0.40
+                delta_u_kpa: Some(Qty::new(64.8)), // B_bar = 0.72 >= 0.40
                 age_seconds: 600,
                 max_staleness_seconds: 3_600,
-                b_bar_crit: 0.40,
-                linked_fos_jacobian_per_kpa: Some(-0.0045),
+                b_bar_crit: Qty::new(0.40),
+                linked_fos_jacobian_per_kpa: Some(Qty::new(-0.0045)),
             },
             PiezometerBbarReading {
                 piezometer_id: "VWP-FOUND-2".to_string(),
-                delta_u_kpa: Some(18.0), // B_bar = 0.20 < 0.40
+                delta_u_kpa: Some(Qty::new(18.0)), // B_bar = 0.20 < 0.40
                 age_seconds: 600,
                 max_staleness_seconds: 3_600,
-                b_bar_crit: 0.40,
-                linked_fos_jacobian_per_kpa: Some(-0.0010),
+                b_bar_crit: Qty::new(0.40),
+                linked_fos_jacobian_per_kpa: Some(Qty::new(-0.0010)),
             },
         ],
     })
     .expect("B_bar triggered");
-    assert!((bbar_trig.max_b_bar - 0.72).abs() < 1e-12);
+    assert!((bbar_trig.max_b_bar.value() - 0.72).abs() < 1e-12);
     assert_eq!(bbar_trig.state, BbarTarpState::Triggered);
     assert!(bbar_trig.escalates_notification);
     assert!(!bbar_trig.is_liquefaction_criterion);
     assert!(!bbar_trig.geotechnical_signoff);
-    assert!(bbar_trig.total_linearized_delta_fos.unwrap() < -0.30);
+    assert!(bbar_trig.total_linearized_delta_fos.unwrap().value() < -0.30);
 
     let stale_err = evaluate_bbar_rate_of_rise_tarp(&BbarTarpInput {
         facility_id: "TSF-CONTR-01".to_string(),
-        raise_height_m: 5.0,
-        fill_unit_weight_kn_m3: 18.0,
+        raise_height_m: Qty::new(5.0),
+        fill_unit_weight_kn_m3: Qty::new(18.0),
         piezometers: vec![PiezometerBbarReading {
             piezometer_id: "VWP-SLIMES-1".to_string(),
-            delta_u_kpa: Some(10.0),
+            delta_u_kpa: Some(Qty::new(10.0)),
             age_seconds: 9_000,
             max_staleness_seconds: 3_600,
-            b_bar_crit: 0.40,
+            b_bar_crit: Qty::new(0.40),
             linked_fos_jacobian_per_kpa: None,
         }],
     })
@@ -302,71 +312,71 @@ fn test_bd318_bbar_tarp_and_naranjo_subaqueous_pag_codisposal() {
     //    temp-dump rehandle before Naranjo ready in 2030, >= 10 m final tailings cover).
     let naranjo = NaranjoCoDisposalInput {
         facility_id: "NARANJO-TSF-E667-SYNTH".to_string(),
-        pag_submergence_footprint_mm2: 2.5,
-        final_submergence_tailings_cap_mm3: 30.0, // 30 / 2.5 = 12.0 m >= 10 m
-        marginal_storage_cost_usd_per_m3: 3.40,
-        pag_rehandle_cost_usd_per_m3: 2.80,
+        pag_submergence_footprint_mm2: Qty::new(2.5),
+        final_submergence_tailings_cap_mm3: Qty::new(30.0), // 30 / 2.5 = 12.0 m >= 10 m
+        marginal_storage_cost_usd_per_m3: Qty::new(3.40),
+        pag_rehandle_cost_usd_per_m3: Qty::new(2.80),
         years: vec![
             CoDisposalYearPlan {
                 year: 2028,
-                tailings_added_mm3: 0.0,
-                pag_direct_added_mm3: 0.0,
-                pag_temp_dump_added_mm3: 6.0,
-                pag_rehandled_in_mm3: 0.0,
-                min_water_volume_mm3: 0.0,
-                permitted_volume_mm3: 0.0,
+                tailings_added_mm3: Qty::new(0.0),
+                pag_direct_added_mm3: Qty::new(0.0),
+                pag_temp_dump_added_mm3: Qty::new(6.0),
+                pag_rehandled_in_mm3: Qty::new(0.0),
+                min_water_volume_mm3: Qty::new(0.0),
+                permitted_volume_mm3: Qty::new(0.0),
             },
             CoDisposalYearPlan {
                 year: 2029,
-                tailings_added_mm3: 0.0,
-                pag_direct_added_mm3: 0.0,
-                pag_temp_dump_added_mm3: 6.0,
-                pag_rehandled_in_mm3: 0.0,
-                min_water_volume_mm3: 0.0,
-                permitted_volume_mm3: 0.0,
+                tailings_added_mm3: Qty::new(0.0),
+                pag_direct_added_mm3: Qty::new(0.0),
+                pag_temp_dump_added_mm3: Qty::new(6.0),
+                pag_rehandled_in_mm3: Qty::new(0.0),
+                min_water_volume_mm3: Qty::new(0.0),
+                permitted_volume_mm3: Qty::new(0.0),
             },
             CoDisposalYearPlan {
                 year: 2030,
-                tailings_added_mm3: 10.0,
-                pag_direct_added_mm3: 8.0,
-                pag_temp_dump_added_mm3: 0.0,
-                pag_rehandled_in_mm3: 6.0,
-                min_water_volume_mm3: 8.0,
-                permitted_volume_mm3: 60.0,
+                tailings_added_mm3: Qty::new(10.0),
+                pag_direct_added_mm3: Qty::new(8.0),
+                pag_temp_dump_added_mm3: Qty::new(0.0),
+                pag_rehandled_in_mm3: Qty::new(6.0),
+                min_water_volume_mm3: Qty::new(8.0),
+                permitted_volume_mm3: Qty::new(60.0),
             },
             CoDisposalYearPlan {
                 year: 2035,
-                tailings_added_mm3: 50.0,
-                pag_direct_added_mm3: 35.0,
-                pag_temp_dump_added_mm3: 0.0,
-                pag_rehandled_in_mm3: 6.0,
-                min_water_volume_mm3: 10.0,
-                permitted_volume_mm3: 150.0,
+                tailings_added_mm3: Qty::new(50.0),
+                pag_direct_added_mm3: Qty::new(35.0),
+                pag_temp_dump_added_mm3: Qty::new(0.0),
+                pag_rehandled_in_mm3: Qty::new(6.0),
+                min_water_volume_mm3: Qty::new(10.0),
+                permitted_volume_mm3: Qty::new(150.0),
             },
             CoDisposalYearPlan {
                 year: 2045,
-                tailings_added_mm3: 80.0,
-                pag_direct_added_mm3: 45.0,
-                pag_temp_dump_added_mm3: 0.0,
-                pag_rehandled_in_mm3: 0.0,
-                min_water_volume_mm3: 12.0,
-                permitted_volume_mm3: 270.0,
+                tailings_added_mm3: Qty::new(80.0),
+                pag_direct_added_mm3: Qty::new(45.0),
+                pag_temp_dump_added_mm3: Qty::new(0.0),
+                pag_rehandled_in_mm3: Qty::new(0.0),
+                min_water_volume_mm3: Qty::new(12.0),
+                permitted_volume_mm3: Qty::new(270.0),
             },
         ],
     };
     let nr = evaluate_naranjo_pag_codisposal(&naranjo).expect("Naranjo valid");
-    assert!((nr.final_cum_tailings_mm3 - 140.0).abs() < 1e-12);
-    assert!((nr.final_cum_pag_in_tsf_mm3 - 100.0).abs() < 1e-12);
-    assert!(nr.un_rehandled_temp_pag_mm3.abs() < 1e-12);
-    assert!((nr.final_tailings_cover_thickness_m - 12.0).abs() < 1e-12);
+    assert!((nr.final_cum_tailings_mm3.value() - 140.0).abs() < 1e-12);
+    assert!((nr.final_cum_pag_in_tsf_mm3.value() - 100.0).abs() < 1e-12);
+    assert!(nr.un_rehandled_temp_pag_mm3.value().abs() < 1e-12);
+    assert!((nr.final_tailings_cover_thickness_m.value() - 12.0).abs() < 1e-12);
     assert!(nr.meets_10m_submergence_cover);
-    assert!((nr.total_rehandle_cost_usd_m - 12.0 * 2.80).abs() < 1e-9);
+    assert!((nr.total_rehandle_cost_usd_m.value() - 12.0 * 2.80).abs() < 1e-9);
     assert!(!nr.geotechnical_signoff);
     assert!(!nr.regulatory_compliance_claim);
 
     // Insufficient cover (< 10 m) refuses with INV-005 Conservation101.
     let mut thin_cover = naranjo.clone();
-    thin_cover.final_submergence_tailings_cap_mm3 = 20.0; // 20 / 2.5 = 8 m < 10 m
+    thin_cover.final_submergence_tailings_cap_mm3 = Qty::new(20.0); // 20 / 2.5 = 8 m < 10 m
     assert_eq!(
         evaluate_naranjo_pag_codisposal(&thin_cover)
             .unwrap_err()
@@ -376,7 +386,7 @@ fn test_bd318_bbar_tarp_and_naranjo_subaqueous_pag_codisposal() {
 
     // Exceeding permitted storage volume refuses with INV-005 Conservation101.
     let mut overfull = naranjo;
-    overfull.years[4].permitted_volume_mm3 = 245.0; // occupied = 252 > 245
+    overfull.years[4].permitted_volume_mm3 = Qty::new(245.0); // occupied = 252 > 245
     assert_eq!(
         evaluate_naranjo_pag_codisposal(&overfull).unwrap_err().code,
         RefusalCode::Conservation101.as_str()
@@ -505,8 +515,8 @@ fn test_bd302_veladero_vlf_trigger_limits_stale_gate_and_riverine_framing() {
             FacilityTriggerLimit {
                 parameter_id: "PSSA_LEVEL".to_string(),
                 unit: "MASL".to_string(),
-                max_permitted_value: 3_927.0,
-                observed_value: Some(3_924.5),
+                max_permitted_value: Qty::new(3_927.0),
+                observed_value: Some(Qty::new(3_924.5)),
                 age_seconds: 600,
                 max_staleness_seconds: 3_600,
                 required_response_on_breach: "Restrict water make-up and cyanide addition"
@@ -515,8 +525,8 @@ fn test_bd302_veladero_vlf_trigger_limits_stale_gate_and_riverine_framing() {
             FacilityTriggerLimit {
                 parameter_id: "LCRS_PUMP".to_string(),
                 unit: "m3/day".to_string(),
-                max_permitted_value: 270.0,
-                observed_value: Some(180.0),
+                max_permitted_value: Qty::new(270.0),
+                observed_value: Some(Qty::new(180.0)),
                 age_seconds: 600,
                 max_staleness_seconds: 3_600,
                 required_response_on_breach: "Restrict water make-up and cyanide addition"
@@ -556,8 +566,8 @@ fn test_bd302_veladero_vlf_trigger_limits_stale_gate_and_riverine_framing() {
         trigger_limits: vec![FacilityTriggerLimit {
             parameter_id: "PSSA_LEVEL".to_string(),
             unit: "MASL".to_string(),
-            max_permitted_value: 3_927.0,
-            observed_value: Some(3_928.2),
+            max_permitted_value: Qty::new(3_927.0),
+            observed_value: Some(Qty::new(3_928.2)),
             age_seconds: 300,
             max_staleness_seconds: 3_600,
             required_response_on_breach: "Restrict water make-up and cyanide addition".to_string(),
@@ -578,10 +588,10 @@ fn test_bd303_chemical_basis_lab_certificate_reconciliation_and_abstraction_node
     let raw_err = check_chemical_basis_limit(&ChemicalLimitCheckInput {
         sample_id: "GW-BH04".to_string(),
         sample_basis: WaterChemBasis::NitrateAsN,
-        sample_value_mg_l: 12.0,
+        sample_value_mg_l: Qty::new(12.0),
         sample_window: AveragingWindow::GrabSample,
         limit_basis: WaterChemBasis::NitrateAsNo3,
-        limit_value_mg_l: 50.0,
+        limit_value_mg_l: Qty::new(50.0),
         limit_window: AveragingWindow::GrabSample,
         allow_explicit_stoichiometric_conversion: false,
     })
@@ -591,25 +601,25 @@ fn test_bd303_chemical_basis_lab_certificate_reconciliation_and_abstraction_node
     let conv = check_chemical_basis_limit(&ChemicalLimitCheckInput {
         sample_id: "GW-BH04".to_string(),
         sample_basis: WaterChemBasis::NitrateAsN,
-        sample_value_mg_l: 12.0,
+        sample_value_mg_l: Qty::new(12.0),
         sample_window: AveragingWindow::GrabSample,
         limit_basis: WaterChemBasis::NitrateAsNo3,
-        limit_value_mg_l: 50.0,
+        limit_value_mg_l: Qty::new(50.0),
         limit_window: AveragingWindow::GrabSample,
         allow_explicit_stoichiometric_conversion: true,
     })
     .expect("explicit stoichiometric conversion");
-    assert!((conv.converted_value_mg_l - 12.0 * NO3_N_TO_NO3_FACTOR).abs() < 1e-9);
+    assert!((conv.converted_value_mg_l.value() - 12.0 * NO3_N_TO_NO3_FACTOR).abs() < 1e-9);
     assert!(conv.exceeds_limit); // 53.12 > 50.0 (would have looked "below" if unconverted!)
 
     // Averaging-window mismatch (2-week vs annual) refuses with FMINE-REF-105.
     let win_err = check_chemical_basis_limit(&ChemicalLimitCheckInput {
         sample_id: "GW-BH04".to_string(),
         sample_basis: WaterChemBasis::NitrateAsNo3,
-        sample_value_mg_l: 30.0,
+        sample_value_mg_l: Qty::new(30.0),
         sample_window: AveragingWindow::TwoWeekComposite,
         limit_basis: WaterChemBasis::NitrateAsNo3,
-        limit_value_mg_l: 50.0,
+        limit_value_mg_l: Qty::new(50.0),
         limit_window: AveragingWindow::AnnualMean,
         allow_explicit_stoichiometric_conversion: false,
     })
@@ -621,35 +631,35 @@ fn test_bd303_chemical_basis_lab_certificate_reconciliation_and_abstraction_node
         certificate_id: "LAB-CERT-2026-04".to_string(),
         campaign_start_day: 100,
         campaign_end_day: 130,
-        tolerance_mg_l: 0.05,
+        tolerance_mg_l: Qty::new(0.05),
         certificate_samples: vec![
             LabCertificateSample {
                 certificate_sample_id: "CERT-S1".to_string(),
                 sample_day_ordinal: 110,
-                value_mg_l: 14.2,
+                value_mg_l: Qty::new(14.2),
                 qualifier: None,
             },
             LabCertificateSample {
                 certificate_sample_id: "CERT-S2-OMITTED".to_string(),
                 sample_day_ordinal: 112,
-                value_mg_l: 58.4,
+                value_mg_l: Qty::new(58.4),
                 qualifier: None,
             },
             LabCertificateSample {
                 certificate_sample_id: "CERT-S3-MISMATCH".to_string(),
                 sample_day_ordinal: 140, // out of window AND mismatched value!
-                value_mg_l: 45.0,
+                value_mg_l: Qty::new(45.0),
                 qualifier: Some("<DL".to_string()),
             },
         ],
         reported_rows: vec![
             ReportedTableRow {
                 table_sample_id: "TBL-S1".to_string(),
-                reported_value_mg_l: 14.2,
+                reported_value_mg_l: Qty::new(14.2),
             },
             ReportedTableRow {
                 table_sample_id: "CERT-S3-MISMATCH".to_string(),
-                reported_value_mg_l: 12.0,
+                reported_value_mg_l: Qty::new(12.0),
             },
         ],
         sample_aliases: BTreeMap::from([("CERT-S1".to_string(), "TBL-S1".to_string())]),
@@ -678,12 +688,12 @@ fn test_bd303_chemical_basis_lab_certificate_reconciliation_and_abstraction_node
     // 3. E312-E318 / E330-E333: Abstraction RO balance conservation + groundwater TARP data gate.
     let no_baseline = evaluate_abstraction_water_node(&AbstractionWaterNodeInput {
         borefield_id: "BOREFIELD-NORTH".to_string(),
-        permit_limit_m3_per_day: 25_000.0,
-        installed_capacity_m3_per_day: 30_000.0,
-        raw_abstraction_m3_per_day: 20_000.0,
-        ro_product_m3_per_day: 14_000.0,
-        ro_reject_m3_per_day: 6_000.0,
-        balance_tolerance_m3_per_day: 1.0,
+        permit_limit_m3_per_day: Qty::new(25_000.0),
+        installed_capacity_m3_per_day: Qty::new(30_000.0),
+        raw_abstraction_m3_per_day: Qty::new(20_000.0),
+        ro_product_m3_per_day: Qty::new(14_000.0),
+        ro_reject_m3_per_day: Qty::new(6_000.0),
+        balance_tolerance_m3_per_day: Qty::new(1.0),
         active_piezometer_streams: 4,
         community_well_baselines_recorded: 0, // E333 missing baseline -> Indeterminate!
     })
@@ -693,12 +703,12 @@ fn test_bd303_chemical_basis_lab_certificate_reconciliation_and_abstraction_node
 
     let bad_balance = evaluate_abstraction_water_node(&AbstractionWaterNodeInput {
         borefield_id: "BOREFIELD-NORTH".to_string(),
-        permit_limit_m3_per_day: 25_000.0,
-        installed_capacity_m3_per_day: 30_000.0,
-        raw_abstraction_m3_per_day: 20_000.0,
-        ro_product_m3_per_day: 14_000.0,
-        ro_reject_m3_per_day: 4_000.0, // 2,000 m3/d missing -> INV-005 refusal!
-        balance_tolerance_m3_per_day: 1.0,
+        permit_limit_m3_per_day: Qty::new(25_000.0),
+        installed_capacity_m3_per_day: Qty::new(30_000.0),
+        raw_abstraction_m3_per_day: Qty::new(20_000.0),
+        ro_product_m3_per_day: Qty::new(14_000.0),
+        ro_reject_m3_per_day: Qty::new(4_000.0), // 2,000 m3/d missing -> INV-005 refusal!
+        balance_tolerance_m3_per_day: Qty::new(1.0),
         active_piezometer_streams: 4,
         community_well_baselines_recorded: 3,
     })

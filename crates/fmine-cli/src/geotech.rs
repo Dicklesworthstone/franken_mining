@@ -17,6 +17,7 @@ use fmine_geotech::tarp::{
     TarpLevel, TarpState, TarpStreamObservation, evaluate_tarp,
 };
 use fmine_registry::toml_subset::{TomlDoc, TomlRow, TomlValue, parse_subset};
+use fmine_units::Qty;
 
 use crate::{Envelope, NextAction, ROBOT_DOCS_WHY, json_string as js, worksheet_input};
 
@@ -366,36 +367,36 @@ fn synthetic_inputs() -> (TarpEvaluationInput, LemSectionInput) {
             TarpStreamObservation {
                 stream_id: "SSR-RADAR-01".to_string(),
                 max_staleness_seconds: 3600,
-                level1_threshold: 2.0,
-                level2_threshold: 5.0,
-                level3_threshold: 10.0,
+                level1_threshold: Qty::new(2.0),
+                level2_threshold: Qty::new(5.0),
+                level3_threshold: Qty::new(10.0),
                 trigger_below_threshold: false,
                 reading: StreamReadingState::Observed {
-                    value: 1.4,
+                    value: Qty::new(1.4),
                     age_seconds: 900,
                 },
             },
             TarpStreamObservation {
                 stream_id: "VWP-EAST-102".to_string(),
                 max_staleness_seconds: 7200,
-                level1_threshold: 180.0,
-                level2_threshold: 240.0,
-                level3_threshold: 300.0,
+                level1_threshold: Qty::new(180.0),
+                level2_threshold: Qty::new(240.0),
+                level3_threshold: Qty::new(300.0),
                 trigger_below_threshold: false,
                 reading: StreamReadingState::Observed {
-                    value: 145.0,
+                    value: Qty::new(145.0),
                     age_seconds: 1200,
                 },
             },
         ],
         antecedent_rainfall: Some(AntecedentRainfallObservation {
             window_days: 7,
-            cumulative_mm: Some(24.5),
+            cumulative_mm: Some(Qty::new(24.5)),
             age_seconds: 1800,
             max_staleness_seconds: 86_400,
-            level1_mm: 50.0,
-            level2_mm: 90.0,
-            level3_mm: 140.0,
+            level1_mm: Qty::new(50.0),
+            level2_mm: Qty::new(90.0),
+            level3_mm: Qty::new(140.0),
         }),
         creep_claim: Some(CreepDecelerationClaim {
             assumed_deceleration: false,
@@ -410,31 +411,31 @@ fn synthetic_inputs() -> (TarpEvaluationInput, LemSectionInput) {
         },
         strength_card: None,
         piezometer_ids: vec!["VWP-EAST-102".to_string(), "VWP-EAST-103".to_string()],
-        piezometer_u_kpa: vec![45.0, 60.0],
+        piezometer_u_kpa: vec![Qty::new(45.0), Qty::new(60.0)],
         slices: vec![
             SliceSpec {
-                width_m: 10.0,
-                weight_kn_per_m: 1800.0,
-                base_angle_deg: 12.0,
-                cohesion_kpa: 38.0,
-                phi_prime_deg: 31.0,
-                piezometer_weights: vec![0.8, 0.2],
+                width_m: Qty::new(10.0),
+                weight_kn_per_m: Qty::new(1800.0),
+                base_angle_deg: Qty::new(12.0),
+                cohesion_kpa: Qty::new(38.0),
+                phi_prime_deg: Qty::new(31.0),
+                piezometer_weights: vec![Qty::new(0.8), Qty::new(0.2)],
             },
             SliceSpec {
-                width_m: 10.0,
-                weight_kn_per_m: 2600.0,
-                base_angle_deg: 24.0,
-                cohesion_kpa: 38.0,
-                phi_prime_deg: 31.0,
-                piezometer_weights: vec![0.5, 0.5],
+                width_m: Qty::new(10.0),
+                weight_kn_per_m: Qty::new(2600.0),
+                base_angle_deg: Qty::new(24.0),
+                cohesion_kpa: Qty::new(38.0),
+                phi_prime_deg: Qty::new(31.0),
+                piezometer_weights: vec![Qty::new(0.5), Qty::new(0.5)],
             },
             SliceSpec {
-                width_m: 10.0,
-                weight_kn_per_m: 2100.0,
-                base_angle_deg: 36.0,
-                cohesion_kpa: 38.0,
-                phi_prime_deg: 31.0,
-                piezometer_weights: vec![0.2, 0.8],
+                width_m: Qty::new(10.0),
+                weight_kn_per_m: Qty::new(2100.0),
+                base_angle_deg: Qty::new(36.0),
+                cohesion_kpa: Qty::new(38.0),
+                phi_prime_deg: Qty::new(31.0),
+                piezometer_weights: vec![Qty::new(0.2), Qty::new(0.8)],
             },
         ],
     };
@@ -450,14 +451,17 @@ fn parse_worksheet(
         let reading_state = row_req_str(row, "reading_state")?;
         let reading = match reading_state {
             "observed" => StreamReadingState::Observed {
-                value: row_req_f64(row, "value")?,
+                value: Qty::new(row_req_f64(row, "value")?),
                 age_seconds: row_req_u64(row, "age_seconds")?,
             },
             "missing" => StreamReadingState::MissingOrOffline {
                 reason: row_req_str(row, "reason")?.to_string(),
             },
             "conflicted" => StreamReadingState::Conflicted {
-                values: parse_f64_csv(row_req_str(row, "values_csv")?, "values_csv")?,
+                values: parse_f64_csv(row_req_str(row, "values_csv")?, "values_csv")?
+                    .into_iter()
+                    .map(Qty::new)
+                    .collect(),
                 detail: row_req_str(row, "reason")?.to_string(),
             },
             other => {
@@ -469,9 +473,9 @@ fn parse_worksheet(
         streams.push(TarpStreamObservation {
             stream_id: row_req_str(row, "stream_id")?.to_string(),
             max_staleness_seconds: row_req_u64(row, "max_staleness_seconds")?,
-            level1_threshold: row_req_f64(row, "level1_threshold")?,
-            level2_threshold: row_req_f64(row, "level2_threshold")?,
-            level3_threshold: row_req_f64(row, "level3_threshold")?,
+            level1_threshold: Qty::new(row_req_f64(row, "level1_threshold")?),
+            level2_threshold: Qty::new(row_req_f64(row, "level2_threshold")?),
+            level3_threshold: Qty::new(row_req_f64(row, "level3_threshold")?),
             trigger_below_threshold: row_opt_bool(row, "trigger_below_threshold", false)?,
             reading,
         });
@@ -505,7 +509,10 @@ fn parse_worksheet(
     let piezo_u = parse_f64_csv(
         top_req_str(doc, "piezometer_u_kpa_csv")?,
         "piezometer_u_kpa_csv",
-    )?;
+    )?
+    .into_iter()
+    .map(Qty::new)
+    .collect();
     let provenance = match top_req_str(doc, "pore_pressure_provenance")? {
         "piezometer_evidence" => PorePressureProvenance::PiezometerEvidence {
             stream_ids: piezo_ids.clone(),
@@ -523,15 +530,18 @@ fn parse_worksheet(
     let mut slices = Vec::with_capacity(slice_rows.len());
     for row in slice_rows {
         slices.push(SliceSpec {
-            width_m: row_req_f64(row, "width_m")?,
-            weight_kn_per_m: row_req_f64(row, "weight_kn_per_m")?,
-            base_angle_deg: row_req_f64(row, "base_angle_deg")?,
-            cohesion_kpa: row_req_f64(row, "cohesion_kpa")?,
-            phi_prime_deg: row_req_f64(row, "phi_prime_deg")?,
+            width_m: Qty::new(row_req_f64(row, "width_m")?),
+            weight_kn_per_m: Qty::new(row_req_f64(row, "weight_kn_per_m")?),
+            base_angle_deg: Qty::new(row_req_f64(row, "base_angle_deg")?),
+            cohesion_kpa: Qty::new(row_req_f64(row, "cohesion_kpa")?),
+            phi_prime_deg: Qty::new(row_req_f64(row, "phi_prime_deg")?),
             piezometer_weights: parse_f64_csv(
                 row_req_str(row, "piezometer_weights_csv")?,
                 "piezometer_weights_csv",
-            )?,
+            )?
+            .into_iter()
+            .map(Qty::new)
+            .collect(),
         });
     }
     Ok((
@@ -588,19 +598,23 @@ pub(super) fn execute(input: &SliceInput, root: &Path) -> Envelope {
         None => "null".to_string(),
     };
     let lem_json = match &lem_rep {
-        Some(l) => format!(
-            "{{\"sector_id\":{},\"method\":{},\"fos\":{},\"iterations\":{},\"driving_term\":{},\"min_m_alpha\":{},\"piezometer_ids\":{},\"jacobian_dfos_du\":{},\"naive_explicit_dfos_du\":{},\"digest_hex\":{}}}",
-            js(&l.sector_id),
-            js(lem_method_str(l.method)),
-            fmt_f64(l.fos),
-            l.iterations,
-            fmt_f64(l.driving_term),
-            fmt_f64(l.min_m_alpha),
-            fmt_str_array(&l.piezometer_ids),
-            fmt_f64_array(&l.jacobian_dfos_du),
-            fmt_f64_array(&l.naive_explicit_dfos_du),
-            js(&l.digest_hex),
-        ),
+        Some(l) => {
+            let jac: Vec<f64> = l.jacobian_dfos_du.iter().map(|q| q.value()).collect();
+            let naive: Vec<f64> = l.naive_explicit_dfos_du.iter().map(|q| q.value()).collect();
+            format!(
+                "{{\"sector_id\":{},\"method\":{},\"fos\":{},\"iterations\":{},\"driving_term\":{},\"min_m_alpha\":{},\"piezometer_ids\":{},\"jacobian_dfos_du\":{},\"naive_explicit_dfos_du\":{},\"digest_hex\":{}}}",
+                js(&l.sector_id),
+                js(lem_method_str(l.method)),
+                fmt_f64(l.fos.value()),
+                l.iterations,
+                fmt_f64(l.driving_term.value()),
+                fmt_f64(l.min_m_alpha.value()),
+                fmt_str_array(&l.piezometer_ids),
+                fmt_f64_array(&jac),
+                fmt_f64_array(&naive),
+                js(&l.digest_hex),
+            )
+        }
         None => "null".to_string(),
     };
 
@@ -630,7 +644,7 @@ pub(super) fn execute(input: &SliceInput, root: &Path) -> Envelope {
             md,
             "- LEM ({}) FoS: `{}` ({} iterations, digest `{}`)",
             lem_method_str(l.method),
-            fmt_f64(l.fos),
+            fmt_f64(l.fos.value()),
             l.iterations,
             l.digest_hex,
         );

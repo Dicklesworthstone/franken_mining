@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use fmine_core::codec::Encoder;
 use fmine_core::hash::blake3_hash;
 use fmine_evidence::{KnowledgeState, Refusal, RefusalCode};
+use fmine_units::{Neutral, Qty};
 
 /// Standard count of Global Industry Standard on Tailings Management (GISTM 2020) requirements.
 pub const GISTM_REQUIREMENT_COUNT: usize = 77;
@@ -94,7 +95,7 @@ pub struct GistmMatrixReport {
     pub resolved_cells: usize,
     pub unresolved_cells: usize,
     pub draft_capped_cells: usize,
-    pub resolved_ratio: f64,
+    pub resolved_ratio: Qty<Neutral>,
     pub meets_gate_free_01_resolution_bar: bool,
     pub cells: Vec<GistmResolvedCell>,
     /// Permanently `false` (`INV-002`): FrankenMining assembles evidence, never asserts compliance.
@@ -255,7 +256,7 @@ pub fn evaluate_gistm_matrix(input: &GistmMatrixInput) -> Result<GistmMatrixRepo
         resolved_cells,
         unresolved_cells,
         draft_capped_cells,
-        resolved_ratio,
+        resolved_ratio: Qty::new(resolved_ratio),
         meets_gate_free_01_resolution_bar,
         cells: resolved,
         regulatory_compliance_claim: false,

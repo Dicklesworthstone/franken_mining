@@ -5,6 +5,9 @@
 use fmine_core::codec::Encoder;
 use fmine_core::hash::blake3_hash;
 use fmine_evidence::{Refusal, RefusalCode};
+use fmine_units::Qty;
+
+use crate::{FactorOfSafety, Probability};
 
 fn domain_err(msg: impl Into<String>) -> Refusal {
     Refusal::new(RefusalCode::OutsidePhysicalDomain109, msg.into())
@@ -28,11 +31,11 @@ pub struct HighwallAcceptancePolicy {
     pub sector_class: String,
     pub dac_basis: DacBasis,
     /// Static minimum Factor of Safety threshold (required for `FoS` and `FoSAndPoF`).
-    pub min_fos_static: Option<f64>,
+    pub min_fos_static: Option<Qty<FactorOfSafety>>,
     /// Optional pseudo-static minimum FoS threshold (e.g. Kibali CTSF3 `> 1.1`, `E215`).
-    pub min_fos_pseudostatic: Option<f64>,
+    pub min_fos_pseudostatic: Option<Qty<FactorOfSafety>>,
     /// Nullable maximum Probability of Failure threshold (required for `PoF` and `FoSAndPoF`).
-    pub pof_threshold: Option<f64>,
+    pub pof_threshold: Option<Qty<Probability>>,
     pub citation: String,
 }
 
@@ -40,10 +43,10 @@ pub struct HighwallAcceptancePolicy {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SectorStabilityInput {
     pub sector_id: String,
-    pub fos_static: f64,
-    pub fos_pseudostatic: Option<f64>,
+    pub fos_static: Qty<FactorOfSafety>,
+    pub fos_pseudostatic: Option<Qty<FactorOfSafety>>,
     /// Candidate PoF = `P(FoS < 1)` if computed over a realization ensemble.
-    pub candidate_pof: Option<f64>,
+    pub candidate_pof: Option<Qty<Probability>>,
     /// True ONLY when inputs have a vetted/calibrated reference class (`G-HIGH-2`, §9.3).
     pub inputs_calibrated: bool,
     /// Explicit UU flip margin stated whenever PoF is uncalibrated or suppressed (`G-HIGH-2`).
@@ -67,10 +70,10 @@ pub struct AcceptanceEvaluationReport {
     pub sector_id: String,
     pub dac_basis: DacBasis,
     pub verdict: AcceptanceVerdict,
-    pub fos_static_margin: Option<f64>,
-    pub fos_pseudostatic_margin: Option<f64>,
+    pub fos_static_margin: Option<Qty<FactorOfSafety>>,
+    pub fos_pseudostatic_margin: Option<Qty<FactorOfSafety>>,
     /// Reported calibrated PoF; `None` if uncalibrated (`G-HIGH-2` suppresses uncalibrated PoF!).
-    pub stated_pof: Option<f64>,
+    pub stated_pof: Option<Qty<Probability>>,
     /// True when `stated_pof` is displayed purely as side-by-side evidence on an `FoS`-only policy.
     pub pof_is_advisory_evidence_only: bool,
     /// Explicit UU flip margin always retained for uncalibrated or boundary governance (`G-HIGH-2`).
@@ -93,19 +96,20 @@ pub fn evaluate_acceptance_policy(
             "acceptance policy: site_id and sector_id must be non-empty",
         ));
     }
-    if !input.fos_static.is_finite() || input.fos_static <= 0.0 {
+    let fos_static = input.fos_static.value();
+    if !fos_static.is_finite() || fos_static <= 0.0 {
         return Err(domain_err(
             "acceptance policy: fos_static must be finite and > 0",
         ));
     }
-    if let Some(fp) = input.fos_pseudostatic
+    if let Some(fp) = input.fos_pseudostatic.map(Qty::value)
         && (!fp.is_finite() || fp <= 0.0)
     {
         return Err(domain_err(
             "acceptance policy: fos_pseudostatic must be finite and > 0",
         ));
     }
-    if let Some(pof) = input.candidate_pof
+    if let Some(pof) = input.candidate_pof.map(Qty::value)
         && (!pof.is_finite() || !(0.0..=1.0).contains(&pof))
     {
         return Err(domain_err(
@@ -138,25 +142,27 @@ pub fn evaluate_acceptance_policy(
             }
         }
     }
-    if let Some(t) = policy.min_fos_static
+    if let Some(t) = policy.min_fos_static.map(Qty::value)
         && (!t.is_finite() || t <= 0.0)
     {
         return Err(domain_err("min_fos_static must be finite and > 0"));
     }
-    if let Some(t) = policy.min_fos_pseudostatic
+    if let Some(t) = policy.min_fos_pseudostatic.map(Qty::value)
         && (!t.is_finite() || t <= 0.0)
     {
         return Err(domain_err("min_fos_pseudostatic must be finite and > 0"));
     }
-    if let Some(t) = policy.pof_threshold
+    if let Some(t) = policy.pof_threshold.map(Qty::value)
         && (!t.is_finite() || !(0.0..=1.0).contains(&t))
     {
         return Err(domain_err("pof_threshold must lie in [0, 1]"));
     }
 
-    let fos_static_margin = policy.min_fos_static.map(|req| input.fos_static - req);
+    let fos_static_margin = policy
+        .min_fos_static
+        .map(|req| Qty::new(fos_static - req.value()));
     let fos_pseudostatic_margin = match (policy.min_fos_pseudostatic, input.fos_pseudostatic) {
-        (Some(req), Some(obs)) => Some(obs - req),
+        (Some(req), Some(obs)) => Some(Qty::new(obs.value() - req.value())),
         (Some(_), None) => {
             return Err(Refusal::new(
                 RefusalCode::NotObservable202,
@@ -174,8 +180,8 @@ pub fn evaluate_acceptance_policy(
     };
     let pof_is_advisory_evidence_only = policy.dac_basis == DacBasis::FoS;
 
-    let fos_ok = fos_static_margin.is_none_or(|m| m >= 0.0)
-        && fos_pseudostatic_margin.is_none_or(|m| m >= 0.0);
+    let fos_ok = fos_static_margin.is_none_or(|m| m.value() >= 0.0)
+        && fos_pseudostatic_margin.is_none_or(|m| m.value() >= 0.0);
 
     let verdict = match policy.dac_basis {
         DacBasis::FoS => {
@@ -186,7 +192,9 @@ pub fn evaluate_acceptance_policy(
             }
         }
         DacBasis::PoF => match (stated_pof, policy.pof_threshold) {
-            (Some(p), Some(thr)) if p <= thr => AcceptanceVerdict::MeetsRegisteredPolicy,
+            (Some(p), Some(thr)) if p.value() <= thr.value() => {
+                AcceptanceVerdict::MeetsRegisteredPolicy
+            }
             (Some(_), Some(_)) => AcceptanceVerdict::BelowRegisteredPolicy,
             _ => AcceptanceVerdict::IndeterminateUncalibratedPof,
         },
@@ -195,7 +203,9 @@ pub fn evaluate_acceptance_policy(
                 AcceptanceVerdict::BelowRegisteredPolicy
             } else {
                 match (stated_pof, policy.pof_threshold) {
-                    (Some(p), Some(thr)) if p <= thr => AcceptanceVerdict::MeetsRegisteredPolicy,
+                    (Some(p), Some(thr)) if p.value() <= thr.value() => {
+                        AcceptanceVerdict::MeetsRegisteredPolicy
+                    }
                     (Some(_), Some(_)) => AcceptanceVerdict::BelowRegisteredPolicy,
                     _ => AcceptanceVerdict::IndeterminateUncalibratedPof,
                 }
@@ -206,7 +216,7 @@ pub fn evaluate_acceptance_policy(
     let mut enc = Encoder::new_frame(*b"HDAC", 1);
     enc.put_str(&policy.site_id);
     enc.put_str(&input.sector_id);
-    enc.put_u64(input.fos_static.to_bits());
+    enc.put_u64(fos_static.to_bits());
     enc.put_u8(match verdict {
         AcceptanceVerdict::MeetsRegisteredPolicy => 1,
         AcceptanceVerdict::BelowRegisteredPolicy => 2,
