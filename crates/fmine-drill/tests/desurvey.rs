@@ -11,6 +11,7 @@
 use fmine_drill::desurvey::{CollarFrom, Direction, Point, Trace, desurvey};
 use fmine_drill::records::{self, DrillError, Orientation, Survey, SurveyInstrument};
 use fmine_evidence::RefusalCode;
+use fmine_units::Qty;
 
 #[allow(dead_code)]
 #[path = "common/fixtures.rs"]
@@ -59,10 +60,10 @@ fn orientation(t: V) -> Orientation {
         azimuth -= 360.0;
     }
     Orientation {
-        azimuth_deg: azimuth,
-        dip_deg: t[2].clamp(-1.0, 1.0).asin().to_degrees(),
-        sigma_azimuth_deg: 0.5,
-        sigma_dip_deg: 0.25,
+        azimuth_deg: Qty::new(azimuth),
+        dip_deg: Qty::new(t[2].clamp(-1.0, 1.0).asin().to_degrees()),
+        sigma_azimuth_deg: Qty::new(0.5),
+        sigma_dip_deg: Qty::new(0.25),
     }
 }
 
@@ -75,9 +76,9 @@ fn station(id: &str, depth_mm: u64, o: Orientation) -> Survey {
 
 fn distance(p: Point, q: Point) -> f64 {
     let d = [
-        p.easting_m - q.easting_m,
-        p.northing_m - q.northing_m,
-        p.elevation_m - q.elevation_m,
+        p.easting_m.value() - q.easting_m.value(),
+        p.northing_m.value() - q.northing_m.value(),
+        p.elevation_m.value() - q.elevation_m.value(),
     ];
     dot(d, d).sqrt()
 }
@@ -93,9 +94,9 @@ fn collar_point() -> Point {
 
 fn shifted(p: Point, offset: V) -> Point {
     Point {
-        easting_m: p.easting_m + offset[0],
-        northing_m: p.northing_m + offset[1],
-        elevation_m: p.elevation_m + offset[2],
+        easting_m: Qty::new(p.easting_m.value() + offset[0]),
+        northing_m: Qty::new(p.northing_m.value() + offset[1]),
+        elevation_m: Qty::new(p.elevation_m.value() + offset[2]),
     }
 }
 
@@ -238,7 +239,7 @@ fn worst_error(trace: &Trace, path: &Path, what: &str) -> f64 {
             tolerance_m(depth_m)
         );
         let d = located.direction;
-        let turn = 1.0 - dot([d.east, d.north, d.up], tangent);
+        let turn = 1.0 - dot([d.east.value(), d.north.value(), d.up.value()], tangent);
         assert!(
             turn < 1e-12,
             "{what}: direction off by 1 - cos = {turn:e} at {depth_m} m"
@@ -307,8 +308,8 @@ fn textbook(surveys: &[Survey], ratio_factor: bool) -> Vec<V> {
     for s in surveys {
         let o = s.orientation.unwrap();
         let md = s.depth_mm as f64 / 1000.0;
-        let i2 = (90.0 + o.dip_deg).to_radians();
-        let a2 = o.azimuth_deg.to_radians();
+        let i2 = (90.0 + o.dip_deg.value()).to_radians();
+        let a2 = o.azimuth_deg.value().to_radians();
         let next = match (prev, out.last()) {
             (Some((md1, i1, a1)), Some(at)) => {
                 let cos_beta = (i2 - i1).cos() - i1.sin() * i2.sin() * (1.0 - (a2 - a1).cos());
@@ -378,10 +379,10 @@ fn test_random_two_kilometre_holes_match_the_textbook_form() {
                 &format!("S-{depth}"),
                 depth,
                 Orientation {
-                    azimuth_deg: azimuth,
-                    dip_deg: dip,
-                    sigma_azimuth_deg: 1.0,
-                    sigma_dip_deg: 0.5,
+                    azimuth_deg: Qty::new(azimuth),
+                    dip_deg: Qty::new(dip),
+                    sigma_azimuth_deg: Qty::new(1.0),
+                    sigma_dip_deg: Qty::new(0.5),
                 },
             ));
             azimuth = wrap(azimuth + rng.between(-swing, swing));
@@ -441,8 +442,8 @@ fn test_a_station_added_on_the_trace_moves_nothing_and_input_order_does_not_matt
             Orientation {
                 azimuth_deg: o.0,
                 dip_deg: o.1,
-                sigma_azimuth_deg: 0.5,
-                sigma_dip_deg: 0.25,
+                sigma_azimuth_deg: Qty::new(0.5),
+                sigma_dip_deg: Qty::new(0.25),
             },
         ));
     }
@@ -473,7 +474,10 @@ fn test_beyond_the_stations_the_hole_runs_straight_and_says_so() {
     ] {
         let located = trace.at(mm);
         let d = mm as f64 / 1000.0;
-        let expected = shifted(origin, [t.east * d, t.north * d, t.up * d]);
+        let expected = shifted(
+            origin,
+            [t.east.value() * d, t.north.value() * d, t.up.value() * d],
+        );
         assert!(distance(located.point, expected) < 1e-8, "{mm} mm");
         assert_eq!(located.extrapolated, extrapolated, "{mm} mm");
     }
@@ -482,15 +486,15 @@ fn test_beyond_the_stations_the_hole_runs_straight_and_says_so() {
     let vertical = station("S-1", 0, orientation([0.0, 0.0, -1.0]));
     let trace = desurvey(&collar(HOLE), &[vertical]).unwrap();
     let bottom = trace.at(1_000_000).point;
-    assert!((bottom.elevation_m - (origin.elevation_m - 1000.0)).abs() < 1e-9);
+    assert!((bottom.elevation_m.value() - (origin.elevation_m.value() - 1000.0)).abs() < 1e-9);
     assert!(
         distance(
             Point {
-                elevation_m: 0.0,
+                elevation_m: Qty::new(0.0),
                 ..bottom
             },
             Point {
-                elevation_m: 0.0,
+                elevation_m: Qty::new(0.0),
                 ..origin
             }
         ) < 1e-9
@@ -533,7 +537,7 @@ fn test_holes_that_cannot_be_desurveyed_are_refused() {
     let mut other_run = survey("S-2b", HOLE, 30_000);
     other_run.run = records::RunDirection::In;
     let mut out_of_range = survey("S-9", HOLE, 90_000);
-    out_of_range.orientation.as_mut().unwrap().azimuth_deg = 360.0;
+    out_of_range.orientation.as_mut().unwrap().azimuth_deg = Qty::new(360.0);
     let cases: Vec<(&str, Vec<Survey>, &str)> = vec![
         ("no stations", vec![], "surveys"),
         ("declared unsurveyed", vec![unsurveyed.clone()], "surveys"),

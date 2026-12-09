@@ -24,6 +24,7 @@ use fmine_qaqc::verification_index::{
     QaqcRegime, SiteVisitRecord, TechnicalReportStandard, UmpireBatchSummary,
     build_data_verification_index, refuse_classification_label, render_verification_index_markdown,
 };
+use fmine_units::Qty;
 
 #[test]
 fn test_bd174_data_verification_index_wires_live_qaqc_and_renders_all_standards() {
@@ -45,7 +46,9 @@ fn test_bd174_data_verification_index_wires_live_qaqc_and_renders_all_standards(
             sample_id: format!("CRM-S{i}"),
             lab: "ALS-Primary".to_string(),
             lab_batch: "B001".to_string(),
-            value: AssayValue::Measured { mass_fraction: v },
+            value: AssayValue::Measured {
+                mass_fraction: Qty::new(v),
+            },
             received_at_ns: (i as i64) * 1_000_000_000,
         })
         .collect();
@@ -71,7 +74,9 @@ fn test_bd174_data_verification_index_wires_live_qaqc_and_renders_all_standards(
                 stage: BlankStage::Coarse,
                 lab: "ALS-Primary".to_string(),
                 lab_batch: "B001".to_string(),
-                value: AssayValue::BelowDetection { limit: 5.0e-9 },
+                value: AssayValue::BelowDetection {
+                    limit: Qty::new(5.0e-9),
+                },
                 preceding_sample_grade: Some(PrecedingSampleGrade::Measured(1.0e-6)),
             },
             BlankObservation {
@@ -81,7 +86,7 @@ fn test_bd174_data_verification_index_wires_live_qaqc_and_renders_all_standards(
                 lab: "ALS-Primary".to_string(),
                 lab_batch: "B001".to_string(),
                 value: AssayValue::Measured {
-                    mass_fraction: 4.0e-8,
+                    mass_fraction: Qty::new(4.0e-8),
                 },
                 preceding_sample_grade: Some(PrecedingSampleGrade::Measured(1.0e-6)),
             },
@@ -98,10 +103,10 @@ fn test_bd174_data_verification_index_wires_live_qaqc_and_renders_all_standards(
             stage: DuplicateStage::CoarseReject,
             grade_band: Some("1-5ppm".to_string()),
             original: AssayValue::Measured {
-                mass_fraction: 2.0e-6 + (i as f64) * 1.0e-7,
+                mass_fraction: Qty::new(2.0e-6 + (i as f64) * 1.0e-7),
             },
             duplicate: AssayValue::Measured {
-                mass_fraction: 2.05e-6 + (i as f64) * 1.0e-7,
+                mass_fraction: Qty::new(2.05e-6 + (i as f64) * 1.0e-7),
             },
             original_sample_type: Some(SampleType::HalfCore),
             duplicate_sample_type: Some(SampleType::HalfCore),
@@ -117,7 +122,7 @@ fn test_bd174_data_verification_index_wires_live_qaqc_and_renders_all_standards(
             fmine_drill::records::Sample {
                 sample_id: "R1".to_string(),
                 interval_ids: vec!["INT-1".to_string()],
-                mass_g: Some(2500.0),
+                mass_g: Some(Qty::new(2500.0)),
                 sample_type: SampleType::HalfCore,
                 splitter: "diamond_saw".to_string(),
                 custody: Vec::new(),
@@ -125,7 +130,7 @@ fn test_bd174_data_verification_index_wires_live_qaqc_and_renders_all_standards(
             fmine_drill::records::Sample {
                 sample_id: "C1".to_string(),
                 interval_ids: Vec::new(),
-                mass_g: Some(100.0),
+                mass_g: Some(Qty::new(100.0)),
                 sample_type: SampleType::QcMaterial,
                 splitter: "packet".to_string(),
                 custody: Vec::new(),
@@ -136,9 +141,9 @@ fn test_bd174_data_verification_index_wires_live_qaqc_and_renders_all_standards(
             sample_id: "C1".to_string(),
             kind: fmine_drill::records::QcKind::Crm {
                 crm_id: "OREAS-264".to_string(),
-                certified_mass_fraction: 2.0e-6,
-                sigma_c: 0.08e-6,
-                sigma_l: 0.12e-6,
+                certified_mass_fraction: Qty::new(2.0e-6),
+                sigma_c: Qty::new(0.08e-6),
+                sigma_l: Qty::new(0.12e-6),
                 certificate_source: "OREAS-264 cert v1".to_string(),
             },
         }],

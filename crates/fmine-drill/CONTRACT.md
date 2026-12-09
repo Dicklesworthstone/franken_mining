@@ -8,6 +8,7 @@ Corebox drillhole records on the authority ledger (`BD-163`, plan §12.1): colla
 - **Subsystem:** Corebox
 - **LOC budget:** 15,000 planned / 17,000 ceiling
 - **Allowed Module Families:** `["checks", "composite", "desurvey", "embargo", "join", "lab", "qaqc", "records", "stats", "store", "survey_error", "twin"]`
+- **L-6 status:** zero bare `f64` public returns or struct/enum fields; all public physical and statistical quantities carry `fmine-units::Qty<...>` phantom markers (`Length`, `Mass`, `Degrees`, `RecoveryPercent`, `Grams`, `MassFraction`, `UnitComponent`, `MetresSquared`, `VarianceShare`, `CompositeValue`, `CompositeWeight`, `RelativeError`, `Concentration`, `SigmaMultiple`, `Probability`, `TestStatistic`, `GradeValue`, `Percent`, `RmaSlope`, `Correlation`, `LimitRatio`). `DRLR` v1 wire frames remain bit-identical.
 
 ## 2. Inputs
 - Typed records (`records::DrillRecord`) from importers, and corrections with their reasons (`store::Change`).

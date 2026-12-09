@@ -26,9 +26,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use fmine_claim::{AdditivityClass, SpatialSupport};
+use fmine_units::{Mass, Qty};
 
 use crate::join::{Span, overlaps, self_overlaps};
 use crate::records::{AssayResult, AssayValue, DrillError, Interval, Sample};
+use crate::{CompositeValue, CompositeWeight, RelativeError};
 
 /// Largest relative difference allowed between the input and composite totals (PO-CORE-2).
 pub const CONSERVATION_TOLERANCE: f64 = 1e-12;
@@ -37,9 +39,9 @@ pub const CONSERVATION_TOLERANCE: f64 = 1e-12;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Bounds {
     /// Lower bound.
-    pub lo: f64,
+    pub lo: Qty<CompositeValue>,
     /// Upper bound.
-    pub hi: f64,
+    pub hi: Qty<CompositeValue>,
 }
 
 impl Bounds {
@@ -48,11 +50,17 @@ impl Bounds {
     pub const fn of(value: &AssayValue) -> Self {
         match *value {
             AssayValue::Measured { mass_fraction } => Self {
-                lo: mass_fraction,
-                hi: mass_fraction,
+                lo: Qty::new(mass_fraction.value()),
+                hi: Qty::new(mass_fraction.value()),
             },
-            AssayValue::BelowDetection { limit } => Self { lo: 0.0, hi: limit },
-            AssayValue::AboveUpper { limit } => Self { lo: limit, hi: 1.0 },
+            AssayValue::BelowDetection { limit } => Self {
+                lo: Qty::new(0.0),
+                hi: Qty::new(limit.value()),
+            },
+            AssayValue::AboveUpper { limit } => Self {
+                lo: Qty::new(limit.value()),
+                hi: Qty::new(1.0),
+            },
         }
     }
 }
@@ -65,7 +73,7 @@ pub struct Input {
     /// Its value.
     pub value: Bounds,
     /// Its dry mass, kg; needed for mass weighting.
-    pub mass_kg: Option<f64>,
+    pub mass_kg: Option<Qty<Mass>>,
 }
 
 /// A domain run along the hole.
@@ -131,7 +139,7 @@ pub struct Composite {
     pub sampled_mm: u64,
     /// The weight its value rests on: sampled length (mm) or sampled mass (kg) for an intensive value, sampled
     /// length (mm) for an extensive one.
-    pub weight: f64,
+    pub weight: Qty<CompositeWeight>,
     /// Its value; none when no core in it was sampled.
     pub value: Option<Bounds>,
     /// Its support.
@@ -148,7 +156,7 @@ pub struct Conservation {
     /// The same over the composites, dropped ones included.
     pub composites: Bounds,
     /// The larger relative difference of the two.
-    pub relative_error: f64,
+    pub relative_error: Qty<RelativeError>,
 }
 
 /// The composites of one hole.
@@ -227,19 +235,18 @@ fn check_inputs(inputs: &[Input], rule: &Rule) -> Result<(), DrillError> {
         ));
     }
     for (i, input) in inputs.iter().enumerate() {
-        let v = input.value;
-        if !v.lo.is_finite() || !v.hi.is_finite() || v.lo > v.hi {
+        let (lo, hi) = (input.value.lo.value(), input.value.hi.value());
+        if !lo.is_finite() || !hi.is_finite() || lo > hi {
             return Err(DrillError::invalid(
                 "composite.inputs",
-                format!(
-                    "input {i} has bounds [{}, {}]; finite bounds with lo <= hi",
-                    v.lo, v.hi
-                ),
+                format!("input {i} has bounds [{lo}, {hi}]; finite bounds with lo <= hi"),
             ));
         }
         if rule.weighting == Weighting::Mass
             && rule.additivity == AdditivityClass::IntensiveWeighted
-            && !input.mass_kg.is_some_and(|m| m.is_finite() && m > 0.0)
+            && !input
+                .mass_kg
+                .is_some_and(|m| m.value().is_finite() && m.value() > 0.0)
         {
             return Err(DrillError::invalid(
                 "composite.inputs",
@@ -287,19 +294,18 @@ fn pieces(run: Span, rule: &Rule) -> Vec<(Span, bool)> {
 /// The weight and the bounds-times-weight an input adds for `shared` core of it.
 fn share(input: &Input, shared: Span, rule: &Rule) -> (f64, f64, f64) {
     let fraction = mm(shared.length_mm()) / mm(input.span.length_mm());
+    let (lo, hi) = (input.value.lo.value(), input.value.hi.value());
     match rule.additivity {
         AdditivityClass::IntensiveWeighted => {
             let w = match rule.weighting {
                 Weighting::Length => mm(shared.length_mm()),
-                Weighting::Mass => input.mass_kg.unwrap_or(0.0) * fraction,
+                Weighting::Mass => input.mass_kg.map_or(0.0, Qty::value) * fraction,
             };
-            (w, w * input.value.lo, w * input.value.hi)
+            (w, w * lo, w * hi)
         }
-        AdditivityClass::ExtensiveAdditive | AdditivityClass::NonAdditive => (
-            mm(shared.length_mm()),
-            input.value.lo * fraction,
-            input.value.hi * fraction,
-        ),
+        AdditivityClass::ExtensiveAdditive | AdditivityClass::NonAdditive => {
+            (mm(shared.length_mm()), lo * fraction, hi * fraction)
+        }
     }
 }
 
@@ -408,7 +414,7 @@ pub fn sample_inputs(
             Input {
                 span,
                 value,
-                mass_kg: s.mass_g.map(|g| g / 1000.0),
+                mass_kg: s.mass_g.map(|g| Qty::new(g.value() / 1000.0)),
             },
         ));
     }
@@ -479,7 +485,7 @@ pub fn composite(
                 domain: domains[d].code.clone(),
                 span,
                 sampled_mm: 0,
-                weight: 0.0,
+                weight: Qty::new(0.0),
                 value: None,
                 support,
                 inputs: Vec::new(),
@@ -501,26 +507,27 @@ pub fn composite(
     let mut out_lo = Sum::default();
     let mut out_hi = Sum::default();
     for ((c, _), (w, lo, hi)) in built.iter_mut().zip(&sums) {
-        c.weight = w.value();
+        let weight = w.value();
+        c.weight = Qty::new(weight);
         if c.inputs.is_empty() {
             continue;
         }
         let value = match rule.additivity {
             AdditivityClass::IntensiveWeighted => Bounds {
-                lo: lo.value() / c.weight,
-                hi: hi.value() / c.weight,
+                lo: Qty::new(lo.value() / weight),
+                hi: Qty::new(hi.value() / weight),
             },
             AdditivityClass::ExtensiveAdditive | AdditivityClass::NonAdditive => Bounds {
-                lo: lo.value(),
-                hi: hi.value(),
+                lo: Qty::new(lo.value()),
+                hi: Qty::new(hi.value()),
             },
         };
         let k = match rule.additivity {
-            AdditivityClass::IntensiveWeighted => c.weight,
+            AdditivityClass::IntensiveWeighted => weight,
             AdditivityClass::ExtensiveAdditive | AdditivityClass::NonAdditive => 1.0,
         };
-        out_lo.add(k * value.lo);
-        out_hi.add(k * value.hi);
+        out_lo.add(k * value.lo.value());
+        out_hi.add(k * value.hi.value());
         c.value = Some(value);
     }
 
@@ -532,28 +539,28 @@ pub fn composite(
         in_lo.add(lo);
         in_hi.add(hi);
     }
+    let rel_err =
+        relative(in_lo.value(), out_lo.value()).max(relative(in_hi.value(), out_hi.value()));
     let conservation = Conservation {
         inputs: Bounds {
-            lo: in_lo.value(),
-            hi: in_hi.value(),
+            lo: Qty::new(in_lo.value()),
+            hi: Qty::new(in_hi.value()),
         },
         composites: Bounds {
-            lo: out_lo.value(),
-            hi: out_hi.value(),
+            lo: Qty::new(out_lo.value()),
+            hi: Qty::new(out_hi.value()),
         },
-        relative_error: relative(in_lo.value(), out_lo.value())
-            .max(relative(in_hi.value(), out_hi.value())),
+        relative_error: Qty::new(rel_err),
     };
-    if conservation.relative_error.is_nan() || conservation.relative_error > CONSERVATION_TOLERANCE
-    {
+    if rel_err.is_nan() || rel_err > CONSERVATION_TOLERANCE {
         return Err(DrillError::Conservation {
             detail: format!(
                 "inputs total [{}, {}], composites [{}, {}]: relative error {:e}",
-                conservation.inputs.lo,
-                conservation.inputs.hi,
-                conservation.composites.lo,
-                conservation.composites.hi,
-                conservation.relative_error
+                conservation.inputs.lo.value(),
+                conservation.inputs.hi.value(),
+                conservation.composites.lo.value(),
+                conservation.composites.hi.value(),
+                rel_err
             ),
         });
     }

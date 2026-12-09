@@ -206,6 +206,7 @@ pub fn evaluate_duplicates(
                 AssayValue::Measured { mass_fraction: a },
                 AssayValue::Measured { mass_fraction: b },
             ) => {
+                let (a, b) = (a.value(), b.value());
                 if a + b == 0.0 {
                     excluded_zero_pairs += 1;
                     verdict.status = DuplicatePairStatus::BothZero;
@@ -329,12 +330,17 @@ fn validate_pairs(pairs: &[DuplicatePair], same_stage: bool) -> Result<(), QaqcE
         for value in [p.original, p.duplicate] {
             let valid = match value {
                 AssayValue::Measured { mass_fraction } => {
+                    let mass_fraction = mass_fraction.value();
                     mass_fraction.is_finite() && (0.0..=1.0).contains(&mass_fraction)
                 }
                 AssayValue::BelowDetection { limit } => {
+                    let limit = limit.value();
                     limit.is_finite() && limit > 0.0 && limit <= 1.0
                 }
-                AssayValue::AboveUpper { limit } => limit.is_finite() && limit > 0.0 && limit < 1.0,
+                AssayValue::AboveUpper { limit } => {
+                    let limit = limit.value();
+                    limit.is_finite() && limit > 0.0 && limit < 1.0
+                }
             };
             if !valid {
                 return Err(QaqcError::invalid(

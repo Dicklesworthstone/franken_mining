@@ -14,6 +14,7 @@ use fmine_evidence::{
     EpistemicStatus, EvidenceClass, KnowledgeState, KuKind, Refusal, RefusalCode,
 };
 use fmine_registry::toml_subset::{TomlField, TomlValue, parse_subset};
+use fmine_units::Qty;
 
 use crate::{Envelope, NextAction, journal_arguments, json_string as js, worksheet_input};
 
@@ -172,7 +173,7 @@ fn declaration(text: &str) -> Result<Declaration, Refusal> {
             ));
         }
         observations.push((id.to_owned(), row.line));
-        values.push(number(&fields, "value")?);
+        values.push(Qty::new(number(&fields, "value")?));
     }
     Ok(Declaration {
         crm_id: top["crm_id"].into(),
@@ -185,16 +186,16 @@ fn declaration(text: &str) -> Result<Declaration, Refusal> {
         omitted_uncertainty: top["omitted_uncertainty"].into(),
         observations,
         batch: CrmBatch {
-            certified_mean: number(&top, "certified_mean")?,
-            sigma_c: number(&top, "sigma_c")?,
-            sigma_l: number(&top, "sigma_l")?,
-            lab_running_sw: number(&top, "lab_running_sw")?,
+            certified_mean: Qty::new(number(&top, "certified_mean")?),
+            sigma_c: Qty::new(number(&top, "sigma_c")?),
+            sigma_l: Qty::new(number(&top, "sigma_l")?),
+            lab_running_sw: Qty::new(number(&top, "lab_running_sw")?),
             values,
         },
         policy: CrmPolicy {
-            warning_k: number(&top, "warning_k")?,
-            failure_k: number(&top, "failure_k")?,
-            confidence: number(&top, "confidence")?,
+            warning_k: Qty::new(number(&top, "warning_k")?),
+            failure_k: Qty::new(number(&top, "failure_k")?),
+            confidence: Qty::new(number(&top, "confidence")?),
         },
     })
 }
@@ -223,26 +224,26 @@ fn render(
         worksheet_input::markdown_cell(&input.unit),
         input.lane,
         result.n,
-        input.batch.certified_mean,
-        result.mean,
-        result.sample_sd,
-        result.standard_error,
+        input.batch.certified_mean.value(),
+        result.mean.value(),
+        result.sample_sd.value(),
+        result.standard_error.value(),
     );
     for basis in &result.single_value {
         let rows = basis.results.iter().map(|check| {
             let (id, line) = &input.observations[check.index];
             format!("{{\"index\":{},\"sample_id\":{},\"source_line\":{line},\"value\":{},\"deviation\":{},\"state\":{}}}",
-                check.index, js(id), input.batch.values[check.index], check.deviation, js(state(&check.state)))
+                check.index, js(id), input.batch.values[check.index].value(), check.deviation.value(), js(state(&check.state)))
         }).collect::<Vec<_>>().join(",");
         bases.push(format!("{{\"basis\":{},\"sd\":{},\"warning_limit\":{},\"failure_limit\":{},\"warnings\":{},\"failures\":{},\"n\":{},\"observations\":[{rows}]}}",
-            js(basis.basis.code()), basis.sd, basis.warning_limit, basis.failure_limit, basis.warnings, basis.failures, result.n));
+            js(basis.basis.code()), basis.sd.value(), basis.warning_limit.value(), basis.failure_limit.value(), basis.warnings, basis.failures, result.n));
         let _ = writeln!(
             markdown,
             "| {} | {} | {} | {} | {} | {} | {} |",
             basis.basis.code(),
-            basis.sd,
-            basis.warning_limit,
-            basis.failure_limit,
+            basis.sd.value(),
+            basis.warning_limit.value(),
+            basis.failure_limit.value(),
             basis.warnings,
             basis.failures,
             result.n
@@ -254,13 +255,13 @@ fn render(
         markdown,
         "\nSD bases: sigma_c is certified within-lab; sigma_l is certified between-lab; lab_running_sw is the supplied lab running SD. Exceedance is strict on computed binary64 values without an extra rounding tolerance; equality passes the corresponding threshold.\n\n**CANMET:** {}. Absolute bias {} versus limit {} = 2 × sqrt(sigma_l² + lab_running_sw² / N).\n\n**Signed bias:** {} (magnitude {}), with a {:.3}% Student t interval [{}, {}], {} degrees of freedom. This interval conditions on a fixed certified mean and independent normal replicates; it does not include the certificate's uncertainty.\n\n| Sample ID | Value | Deviation | sigma_c | sigma_l | lab_running_sw | Source line |\n|---|---:|---:|---|---|---|---:|\n",
         if canmet.passed { "pass" } else { "failure" },
-        canmet.absolute_bias,
-        canmet.limit,
-        bias.signed_bias,
-        bias.magnitude,
-        100.0 * bias.confidence,
-        bias.lower,
-        bias.upper,
+        canmet.absolute_bias.value(),
+        canmet.limit.value(),
+        bias.signed_bias.value(),
+        bias.magnitude.value(),
+        100.0 * bias.confidence.value(),
+        bias.lower.value(),
+        bias.upper.value(),
         bias.degrees_of_freedom
     );
     for (index, (id, line)) in input.observations.iter().enumerate() {
@@ -268,8 +269,8 @@ fn render(
             markdown,
             "| {} | {} | {} | {} | {} | {} | {line} |",
             worksheet_input::markdown_cell(id),
-            input.batch.values[index],
-            result.single_value[0].results[index].deviation,
+            input.batch.values[index].value(),
+            result.single_value[0].results[index].deviation.value(),
             state(&result.single_value[0].results[index].state),
             state(&result.single_value[1].results[index].state),
             state(&result.single_value[2].results[index].state)
@@ -294,28 +295,28 @@ fn render(
         js(&input.certificate_source),
         worksheet_input::source_json(source, bytes),
         js(&input.omitted_uncertainty),
-        input.batch.certified_mean,
-        input.batch.sigma_c,
-        input.batch.sigma_l,
-        input.batch.lab_running_sw,
-        input.policy.warning_k,
-        input.policy.failure_k,
-        input.policy.confidence,
+        input.batch.certified_mean.value(),
+        input.batch.sigma_c.value(),
+        input.batch.sigma_l.value(),
+        input.batch.lab_running_sw.value(),
+        input.policy.warning_k.value(),
+        input.policy.failure_k.value(),
+        input.policy.confidence.value(),
         result.n,
-        result.mean,
-        result.sample_sd,
-        result.standard_error,
+        result.mean.value(),
+        result.sample_sd.value(),
+        result.standard_error.value(),
         bases.join(","),
-        canmet.limit,
-        canmet.absolute_bias,
+        canmet.limit.value(),
+        canmet.absolute_bias.value(),
         canmet.passed,
-        bias.signed_bias,
-        bias.magnitude,
-        bias.lower,
-        bias.upper,
-        bias.confidence,
+        bias.signed_bias.value(),
+        bias.magnitude.value(),
+        bias.lower.value(),
+        bias.upper.value(),
+        bias.confidence.value(),
         bias.degrees_of_freedom,
-        bias.t_critical,
+        bias.t_critical.value(),
     );
     (report, markdown)
 }
@@ -328,8 +329,8 @@ pub fn execute(command: &Command, root: &Path) -> Envelope {
         let result = score_crm_batch(&input.batch, &input.policy).map_err(|e| e.to_refusal())?;
         let (report, mut markdown) = render(&input, &result, &source, text.len());
         let interval = Representation::Interval {
-            lo: result.bias.lower,
-            hi: result.bias.upper,
+            lo: result.bias.lower.value(),
+            hi: result.bias.upper.value(),
         };
         let claim = Claim::new(
             "drill.crm-batch/1",

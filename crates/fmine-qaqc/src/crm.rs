@@ -509,6 +509,7 @@ pub fn evaluate_crm_batch(
     for obs in &input.observations {
         match obs.value {
             AssayValue::Measured { mass_fraction } => {
+                let mass_fraction = mass_fraction.value();
                 if !(mass_fraction.is_finite() && (0.0..=1.0).contains(&mass_fraction)) {
                     return Err(QaqcError::invalid(
                         "crm.observation.value",
@@ -524,14 +525,15 @@ pub fn evaluate_crm_batch(
                 return Err(QaqcError::UnusableInput {
                     context: format!("crm.result '{}'", obs.result_id),
                     detail: format!(
-                        "CRM result is below detection (<{limit}); G-CENS forbids substituting DL/2"
+                        "CRM result is below detection (<{}); G-CENS forbids substituting DL/2",
+                        limit.value()
                     ),
                 });
             }
             AssayValue::AboveUpper { limit } => {
                 return Err(QaqcError::UnusableInput {
                     context: format!("crm.result '{}'", obs.result_id),
-                    detail: format!("CRM result is above upper limit (>{limit})"),
+                    detail: format!("CRM result is above upper limit (>{})", limit.value()),
                 });
             }
         }

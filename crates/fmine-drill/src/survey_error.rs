@@ -21,11 +21,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use fmine_core::det;
+use fmine_units::{Length, Qty};
 
 use crate::desurvey::{
     CollarFrom, DEG, Direction, Trace, add, desurvey, metres, scale, step, sub, turn,
 };
 use crate::records::{Collar, DrillError, RunDirection, Survey, SurveyInstrument};
+use crate::{MetresSquared, VarianceShare};
 
 /// Central-difference step on each angle, rad.
 const STEP_RAD: f64 = 1e-5;
@@ -70,7 +72,7 @@ pub struct ErrorTerm {
     /// How it is shared between stations.
     pub propagation: Propagation,
     /// Its share of the angle's stated variance, in (0, 1].
-    pub variance_share: f64,
+    pub variance_share: Qty<VarianceShare>,
 }
 
 /// The declared error terms of a hole's surveys.
@@ -98,7 +100,7 @@ impl ErrorModel {
             code: format!("{name}-{suffix}"),
             angle,
             propagation,
-            variance_share: 1.0,
+            variance_share: Qty::new(1.0),
         };
         Self {
             terms: vec![term(Angle::Dip, "DIP"), term(Angle::Azimuth, "AZ")],
@@ -117,16 +119,14 @@ impl ErrorModel {
                     format!("term code '{}' is empty or repeated", t.code),
                 ));
             }
-            if !(t.variance_share > 0.0 && t.variance_share <= 1.0) {
+            let share = t.variance_share.value();
+            if !(share > 0.0 && share <= 1.0) {
                 return Err(DrillError::invalid(
                     field,
-                    format!(
-                        "term '{}': share {} is not in (0, 1]",
-                        t.code, t.variance_share
-                    ),
+                    format!("term '{}': share {share} is not in (0, 1]", t.code),
                 ));
             }
-            shares[t.angle.index()] += t.variance_share;
+            shares[t.angle.index()] += share;
             covered[t.angle.index()] = true;
         }
         for angle in [Angle::Dip, Angle::Azimuth] {
@@ -149,42 +149,42 @@ impl ErrorModel {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Covariance {
     /// The symmetric matrix, m².
-    pub enu_m2: [[f64; 3]; 3],
+    pub enu_m2: [[Qty<MetresSquared>; 3]; 3],
 }
 
 impl Covariance {
     /// No uncertainty.
     pub const ZERO: Self = Self {
-        enu_m2: [[0.0; 3]; 3],
+        enu_m2: [[Qty::new(0.0); 3]; 3],
     };
 
     /// One-sigma east, north and up, m.
     #[must_use]
-    pub fn sigma_m(&self) -> [f64; 3] {
+    pub fn sigma_m(&self) -> [Qty<Length>; 3] {
         [
-            det::sqrt(self.enu_m2[0][0]),
-            det::sqrt(self.enu_m2[1][1]),
-            det::sqrt(self.enu_m2[2][2]),
+            Qty::new(det::sqrt(self.enu_m2[0][0].value())),
+            Qty::new(det::sqrt(self.enu_m2[1][1].value())),
+            Qty::new(det::sqrt(self.enu_m2[2][2].value())),
         ]
     }
 
     /// The variance along `direction`, m².
     #[must_use]
-    pub fn variance_along(&self, direction: Direction) -> f64 {
+    pub fn variance_along(&self, direction: Direction) -> Qty<MetresSquared> {
         let v = direction.v();
         let mut sum = 0.0;
         for (i, row) in self.enu_m2.iter().enumerate() {
             for (j, m) in row.iter().enumerate() {
-                sum += v[i] * m * v[j];
+                sum += v[i] * m.value() * v[j];
             }
         }
-        sum
+        Qty::new(sum)
     }
 
     fn add_outer(&mut self, v: [f64; 3], weight: f64) {
         for (i, row) in self.enu_m2.iter_mut().enumerate() {
             for (j, m) in row.iter_mut().enumerate() {
-                *m += weight * v[i] * v[j];
+                *m = Qty::new(m.value() + weight * v[i] * v[j]);
             }
         }
     }
@@ -192,7 +192,7 @@ impl Covariance {
     fn add(&mut self, other: &Self) {
         for (row, other_row) in self.enu_m2.iter_mut().zip(&other.enu_m2) {
             for (m, o) in row.iter_mut().zip(other_row) {
-                *m += o;
+                *m = Qty::new(m.value() + o.value());
             }
         }
     }
@@ -247,9 +247,9 @@ impl StationAngles {
         let (sin_dip, cos_dip) = det::sin_cos(dip);
         let (sin_az, cos_az) = det::sin_cos(azimuth);
         Direction {
-            east: cos_dip * sin_az,
-            north: cos_dip * cos_az,
-            up: sin_dip,
+            east: Qty::new(cos_dip * sin_az),
+            north: Qty::new(cos_dip * cos_az),
+            up: Qty::new(sin_dip),
         }
     }
 
@@ -302,9 +302,16 @@ pub fn propagate(
         CollarFrom::Planned => collar.planned.as_ref(),
     }
     .ok_or_else(|| DrillError::invalid("collar.actual", "a collar needs a position"))?;
-    let (h, v) = (position.sigma_horizontal_m, position.sigma_vertical_m);
+    let (h, v) = (
+        position.sigma_horizontal_m.value(),
+        position.sigma_vertical_m.value(),
+    );
     let collar_covariance = Covariance {
-        enu_m2: [[h * h, 0.0, 0.0], [0.0, h * h, 0.0], [0.0, 0.0, v * v]],
+        enu_m2: [
+            [Qty::new(h * h), Qty::new(0.0), Qty::new(0.0)],
+            [Qty::new(0.0), Qty::new(h * h), Qty::new(0.0)],
+            [Qty::new(0.0), Qty::new(0.0), Qty::new(v * v)],
+        ],
     };
 
     // desurvey keeps one oriented station per depth.
@@ -326,9 +333,12 @@ pub fn propagate(
         let next = runs.len();
         let run = *runs.entry((survey.instrument, survey.run)).or_insert(next);
         stations.push(StationAngles {
-            dip_rad: o.dip_deg * DEG,
-            azimuth_rad: o.azimuth_deg * DEG,
-            sigma_rad: [o.sigma_dip_deg * DEG, o.sigma_azimuth_deg * DEG],
+            dip_rad: o.dip_deg.value() * DEG,
+            azimuth_rad: o.azimuth_deg.value() * DEG,
+            sigma_rad: [
+                o.sigma_dip_deg.value() * DEG,
+                o.sigma_azimuth_deg.value() * DEG,
+            ],
             run,
         });
     }
@@ -388,7 +398,10 @@ impl UncertainTrace {
             match term.propagation {
                 Propagation::Random => {
                     for (s, columns) in self.stations.iter().zip(&jacobian) {
-                        part.add_outer(scale(columns[a], s.sigma_rad[a]), term.variance_share);
+                        part.add_outer(
+                            scale(columns[a], s.sigma_rad[a]),
+                            term.variance_share.value(),
+                        );
                     }
                 }
                 Propagation::Systematic => {
@@ -397,7 +410,7 @@ impl UncertainTrace {
                         sums[s.run] = add(sums[s.run], scale(columns[a], s.sigma_rad[a]));
                     }
                     for v in sums {
-                        part.add_outer(v, term.variance_share);
+                        part.add_outer(v, term.variance_share.value());
                     }
                 }
             }
@@ -430,7 +443,7 @@ impl UncertainTrace {
                 .enu_m2
                 .iter()
                 .flatten()
-                .any(|value| !value.is_finite())
+                .any(|value| !value.value().is_finite())
             {
                 return Err(DrillError::invalid(
                     "survey_error.covariance",
@@ -451,7 +464,7 @@ impl UncertainTrace {
         &self,
         depth_mm: u64,
         direction: Direction,
-    ) -> Result<f64, DrillError> {
+    ) -> Result<Qty<MetresSquared>, DrillError> {
         let u = direction.v();
         if u.iter().any(|value| !value.is_finite()) {
             return Err(DrillError::invalid(
@@ -461,13 +474,13 @@ impl UncertainTrace {
         }
         let mut variance = 0.0;
         for (axis, component) in u.iter().enumerate() {
-            let projected = component * det::sqrt(self.collar.enu_m2[axis][axis]);
+            let projected = component * det::sqrt(self.collar.enu_m2[axis][axis].value());
             variance += projected * projected;
         }
         let jacobian = self.jacobian(depth_mm);
         for term in &self.model.terms {
             let angle = term.angle.index();
-            let root_share = det::sqrt(term.variance_share);
+            let root_share = det::sqrt(term.variance_share.value());
             let projected_square = |v: [f64; 3]| {
                 let projection = root_share * (u[0] * v[0] + u[1] * v[1] + u[2] * v[2]);
                 projection * projection
@@ -499,7 +512,7 @@ impl UncertainTrace {
                 "declared model exceeds finite projected variance arithmetic",
             ));
         }
-        Ok(variance)
+        Ok(Qty::new(variance))
     }
 
     /// The covariance at every station, by depth.

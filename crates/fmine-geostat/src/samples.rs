@@ -239,7 +239,7 @@ pub fn from_composites(
                 continue;
             }
             let value = if bounds.lo == bounds.hi {
-                bounds.lo
+                bounds.lo.value()
             } else {
                 out.censored += 1;
                 match censored {
@@ -249,20 +249,25 @@ pub fn from_composites(
                             trace.hole_id(),
                             c.span.from_mm,
                             c.span.to_mm,
-                            bounds.lo,
-                            bounds.hi
+                            bounds.lo.value(),
+                            bounds.hi.value()
                         )));
                     }
-                    Censored::Lower => bounds.lo,
-                    Censored::Upper => bounds.hi,
-                    Censored::Midpoint => 0.5 * (bounds.lo + bounds.hi),
+                    Censored::Lower => bounds.lo.value(),
+                    Censored::Upper => bounds.hi.value(),
+                    Censored::Midpoint => 0.5 * (bounds.lo.value() + bounds.hi.value()),
                 }
             };
             let mid_mm = c.span.from_mm + (c.span.to_mm - c.span.from_mm) / 2;
             let p = trace.at(mid_mm).point;
-            if ![p.easting_m, p.northing_m, p.elevation_m, value]
-                .iter()
-                .all(|v| v.is_finite())
+            if ![
+                p.easting_m.value(),
+                p.northing_m.value(),
+                p.elevation_m.value(),
+                value,
+            ]
+            .iter()
+            .all(|v| v.is_finite())
             {
                 return Err(GeostatError::invalid(
                     "composites",
@@ -281,9 +286,9 @@ pub fn from_composites(
                 ));
             }
             out.set.samples.push(Sample {
-                east_m: p.easting_m,
-                north_m: p.northing_m,
-                up_m: p.elevation_m,
+                east_m: p.easting_m.value(),
+                north_m: p.northing_m.value(),
+                up_m: p.elevation_m.value(),
                 value,
                 hole,
             });

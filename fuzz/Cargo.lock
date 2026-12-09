@@ -323,6 +323,7 @@ dependencies = [
  "fmine-evidence",
  "fmine-ledger",
  "fmine-runtime",
+ "fmine-units",
 ]
 
 [[package]]
@@ -432,6 +433,7 @@ dependencies = [
  "fmine-drill",
  "fmine-evidence",
  "fmine-numerics",
+ "fmine-units",
 ]
 
 [[package]]
@@ -637,6 +639,7 @@ dependencies = [
  "fmine-drill",
  "fmine-evidence",
  "fmine-numerics",
+ "fmine-units",
 ]
 
 [[package]]

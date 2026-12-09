@@ -30,6 +30,7 @@ use fmine_qaqc::insertion::{
     InsertionDenominator, InsertionTargetSpec, PrecedingSampleGrade, SiteBlankRule, TargetBasis,
     compute_insertion_rates, evaluate_blanks, evaluate_campaign_qaqc,
 };
+use fmine_units::Qty;
 
 fn next_std_normal(rng: &mut PhiloxStream) -> f64 {
     let u1 = rng.next_f64_open01();
@@ -41,7 +42,7 @@ fn routine_sample(id: &str, interval: &str, sample_type: SampleType, mass_g: f64
     Sample {
         sample_id: id.to_string(),
         interval_ids: vec![interval.to_string()],
-        mass_g: Some(mass_g),
+        mass_g: Some(Qty::new(mass_g)),
         sample_type,
         splitter: "riffle".to_string(),
         custody: Vec::new(),
@@ -52,7 +53,7 @@ fn qc_sample(id: &str) -> Sample {
     Sample {
         sample_id: id.to_string(),
         interval_ids: Vec::new(),
-        mass_g: Some(100.0),
+        mass_g: Some(Qty::new(100.0)),
         sample_type: SampleType::QcMaterial,
         splitter: "lab".to_string(),
         custody: Vec::new(),
@@ -108,7 +109,7 @@ fn test_fx2_crm_multi_basis_canmet_and_bias_interval() {
             lab: "LAB-A".to_string(),
             lab_batch: "B-FX2".to_string(),
             value: AssayValue::Measured {
-                mass_fraction: pct / 100.0,
+                mass_fraction: Qty::new(pct / 100.0),
             },
             received_at_ns: (i as i64 + 1) * 1_000,
         })
@@ -151,7 +152,9 @@ fn test_fx2_crm_multi_basis_canmet_and_bias_interval() {
 
     // G-CENS: a censored CRM observation is refused, never substituted with DL/2.
     let mut bad_input = input;
-    bad_input.observations[0].value = AssayValue::BelowDetection { limit: 0.0001 };
+    bad_input.observations[0].value = AssayValue::BelowDetection {
+        limit: Qty::new(0.0001),
+    };
     let err = evaluate_crm_batch(
         &bad_input,
         &SiteCrmRule::single_value_default(SdBasis::CertifiedWithinLabSigmaC),
@@ -186,7 +189,7 @@ fn test_site_crm_rules_kibali_loulo_ngm_and_grade_reassay_windows() {
                 lab: "ALS".to_string(),
                 lab_batch: "B1".to_string(),
                 value: AssayValue::Measured {
-                    mass_fraction: mu + z * sd,
+                    mass_fraction: Qty::new(mu + z * sd),
                 },
                 received_at_ns: i as i64 * 100,
             })
@@ -267,7 +270,9 @@ fn test_blanks_carlin_and_vs_turquoise_ridge_or_and_g_cens() {
             stage: BlankStage::Coarse,
             lab: "ALS".to_string(),
             lab_batch: "B-1".to_string(),
-            value: AssayValue::BelowDetection { limit: 5.0e-9 },
+            value: AssayValue::BelowDetection {
+                limit: Qty::new(5.0e-9),
+            },
             preceding_sample_grade: Some(PrecedingSampleGrade::Measured(5.0e-6)),
         },
         BlankObservation {
@@ -277,7 +282,7 @@ fn test_blanks_carlin_and_vs_turquoise_ridge_or_and_g_cens() {
             lab: "ALS".to_string(),
             lab_batch: "B-1".to_string(),
             value: AssayValue::Measured {
-                mass_fraction: 2.5e-8,
+                mass_fraction: Qty::new(2.5e-8),
             },
             preceding_sample_grade: Some(PrecedingSampleGrade::Measured(5.0e-6)),
         },
@@ -287,7 +292,9 @@ fn test_blanks_carlin_and_vs_turquoise_ridge_or_and_g_cens() {
             stage: BlankStage::Pulp,
             lab: "ALS".to_string(),
             lab_batch: "B-2".to_string(),
-            value: AssayValue::AboveUpper { limit: 1.0e-4 },
+            value: AssayValue::AboveUpper {
+                limit: Qty::new(1.0e-4),
+            },
             preceding_sample_grade: Some(PrecedingSampleGrade::Measured(1.0e-6)),
         },
     ];
@@ -357,7 +364,9 @@ fn campaign_rejects_repeated_result_identity_but_allows_distinct_assays() {
         "ALS",
         "batch",
         AssayMethod::FireAssayAas,
-        AssayValue::Measured { mass_fraction: 0.0 },
+        AssayValue::Measured {
+            mass_fraction: Qty::new(0.0),
+        },
         100,
     );
     let assess = |results: &[AssayResult]| {
@@ -419,9 +428,9 @@ fn test_insertion_rates_denominators_control_absent_and_campaign_cascade() {
             sample_id: "QC-CRM-1".to_string(),
             kind: QcKind::Crm {
                 crm_id: "CRM-A".to_string(),
-                certified_mass_fraction: 1.0e-6,
-                sigma_c: 0.05e-6,
-                sigma_l: 0.10e-6,
+                certified_mass_fraction: Qty::new(1.0e-6),
+                sigma_c: Qty::new(0.05e-6),
+                sigma_l: Qty::new(0.10e-6),
                 certificate_source: "cert-A".to_string(),
             },
         },
@@ -476,7 +485,7 @@ fn test_insertion_rates_denominators_control_absent_and_campaign_cascade() {
             "B-FAIL",
             AssayMethod::FireAssayAas,
             AssayValue::Measured {
-                mass_fraction: 1.5e-6,
+                mass_fraction: Qty::new(1.5e-6),
             },
             100,
         ),
@@ -487,7 +496,7 @@ fn test_insertion_rates_denominators_control_absent_and_campaign_cascade() {
             "B-FAIL",
             AssayMethod::FireAssayAas,
             AssayValue::Measured {
-                mass_fraction: 2.0e-6,
+                mass_fraction: Qty::new(2.0e-6),
             },
             110,
         ),
@@ -498,7 +507,7 @@ fn test_insertion_rates_denominators_control_absent_and_campaign_cascade() {
             "B-FAIL",
             AssayMethod::FireAssayAas,
             AssayValue::Measured {
-                mass_fraction: 1.25e-6, // +5 sigma_c failure!
+                mass_fraction: Qty::new(1.25e-6), // +5 sigma_c failure!
             },
             120,
         ),
@@ -508,7 +517,9 @@ fn test_insertion_rates_denominators_control_absent_and_campaign_cascade() {
             "ALS",
             "B-OK",
             AssayMethod::FireAssayAas,
-            AssayValue::BelowDetection { limit: 5.0e-9 },
+            AssayValue::BelowDetection {
+                limit: Qty::new(5.0e-9),
+            },
             130,
         ),
         result(
@@ -518,7 +529,7 @@ fn test_insertion_rates_denominators_control_absent_and_campaign_cascade() {
             "B-OK",
             AssayMethod::FireAssayAas,
             AssayValue::Measured {
-                mass_fraction: 0.8e-6,
+                mass_fraction: Qty::new(0.8e-6),
             },
             140,
         ),
@@ -569,9 +580,9 @@ fn test_po_core_3_refuses_mixed_methods_and_disaggregates_by_lab() {
             sample_id: s.sample_id.clone(),
             kind: QcKind::Crm {
                 crm_id: "OREAS-264".to_string(),
-                certified_mass_fraction: 1.0e-6,
-                sigma_c: 0.05e-6,
-                sigma_l: 0.10e-6,
+                certified_mass_fraction: Qty::new(1.0e-6),
+                sigma_c: Qty::new(0.05e-6),
+                sigma_l: Qty::new(0.10e-6),
                 certificate_source: "OREAS".to_string(),
             },
         })
@@ -586,7 +597,7 @@ fn test_po_core_3_refuses_mixed_methods_and_disaggregates_by_lab() {
             "B1",
             AssayMethod::FireAssayAas,
             AssayValue::Measured {
-                mass_fraction: 1.0e-6,
+                mass_fraction: Qty::new(1.0e-6),
             },
             10,
         ),
@@ -597,7 +608,7 @@ fn test_po_core_3_refuses_mixed_methods_and_disaggregates_by_lab() {
             "B1",
             AssayMethod::PhotonAssay,
             AssayValue::Measured {
-                mass_fraction: 1.027e-6,
+                mass_fraction: Qty::new(1.027e-6),
             },
             20,
         ),
@@ -627,7 +638,7 @@ fn test_po_core_3_refuses_mixed_methods_and_disaggregates_by_lab() {
             "B1",
             AssayMethod::FireAssayAas,
             AssayValue::Measured {
-                mass_fraction: 1.30e-6,
+                mass_fraction: Qty::new(1.30e-6),
             },
             10,
         ),
@@ -638,7 +649,7 @@ fn test_po_core_3_refuses_mixed_methods_and_disaggregates_by_lab() {
             "B2",
             AssayMethod::FireAssayAas,
             AssayValue::Measured {
-                mass_fraction: 0.70e-6,
+                mass_fraction: Qty::new(0.70e-6),
             },
             20,
         ),
@@ -649,7 +660,7 @@ fn test_po_core_3_refuses_mixed_methods_and_disaggregates_by_lab() {
             "B3",
             AssayMethod::FireAssayAas,
             AssayValue::Measured {
-                mass_fraction: 1.01e-6,
+                mass_fraction: Qty::new(1.01e-6),
             },
             30,
         ),
@@ -660,7 +671,7 @@ fn test_po_core_3_refuses_mixed_methods_and_disaggregates_by_lab() {
             "B3",
             AssayMethod::FireAssayAas,
             AssayValue::Measured {
-                mass_fraction: 0.99e-6,
+                mass_fraction: Qty::new(0.99e-6),
             },
             40,
         ),
@@ -671,7 +682,7 @@ fn test_po_core_3_refuses_mixed_methods_and_disaggregates_by_lab() {
             "B4",
             AssayMethod::FireAssayAas,
             AssayValue::Measured {
-                mass_fraction: 1.02e-6,
+                mass_fraction: Qty::new(1.02e-6),
             },
             50,
         ),
@@ -710,7 +721,7 @@ fn test_po_core_3_refuses_mixed_methods_and_disaggregates_by_lab() {
             "B1",
             AssayMethod::FireAssayAas,
             AssayValue::Measured {
-                mass_fraction: 1.30e-6,
+                mass_fraction: Qty::new(1.30e-6),
             },
             10,
         ),
@@ -721,7 +732,7 @@ fn test_po_core_3_refuses_mixed_methods_and_disaggregates_by_lab() {
             "B1",
             AssayMethod::FireAssayAas,
             AssayValue::Measured {
-                mass_fraction: 1.35e-6,
+                mass_fraction: Qty::new(1.35e-6),
             },
             20,
         ),
@@ -772,7 +783,7 @@ fn test_po_core_3_refuses_mixed_methods_and_disaggregates_by_lab() {
             "B-CO",
             AssayMethod::FireAssayAas,
             AssayValue::Measured {
-                mass_fraction: 2.5e-8,
+                mass_fraction: Qty::new(2.5e-8),
             },
             30,
         ),
@@ -782,7 +793,9 @@ fn test_po_core_3_refuses_mixed_methods_and_disaggregates_by_lab() {
             "ALS",
             "B-CO",
             AssayMethod::FireAssayAas,
-            AssayValue::BelowDetection { limit: 5.0e-9 },
+            AssayValue::BelowDetection {
+                limit: Qty::new(5.0e-9),
+            },
             20,
         ),
         result(
@@ -792,7 +805,7 @@ fn test_po_core_3_refuses_mixed_methods_and_disaggregates_by_lab() {
             "B-CO",
             AssayMethod::FireAssayAas,
             AssayValue::Measured {
-                mass_fraction: 10.0e-6,
+                mass_fraction: Qty::new(10.0e-6),
             },
             10,
         ),
@@ -826,10 +839,10 @@ fn test_duplicates_cv_avr_hard_ampd_mass_guard_thompson_howarth_and_field_absent
             duplicate_sample_id: "D1".to_string(),
             stage: DuplicateStage::Pulp,
             original: AssayValue::Measured {
-                mass_fraction: 0.00010,
+                mass_fraction: Qty::new(0.00010),
             },
             duplicate: AssayValue::Measured {
-                mass_fraction: 0.00012,
+                mass_fraction: Qty::new(0.00012),
             },
             original_sample_type: Some(SampleType::HalfCore),
             duplicate_sample_type: Some(SampleType::HalfCore),
@@ -842,10 +855,10 @@ fn test_duplicates_cv_avr_hard_ampd_mass_guard_thompson_howarth_and_field_absent
             duplicate_sample_id: "D2".to_string(),
             stage: DuplicateStage::Pulp,
             original: AssayValue::Measured {
-                mass_fraction: 0.00020,
+                mass_fraction: Qty::new(0.00020),
             },
             duplicate: AssayValue::Measured {
-                mass_fraction: 0.00016,
+                mass_fraction: Qty::new(0.00016),
             },
             original_sample_type: Some(SampleType::HalfCore),
             duplicate_sample_type: Some(SampleType::HalfCore),
@@ -867,10 +880,10 @@ fn test_duplicates_cv_avr_hard_ampd_mass_guard_thompson_howarth_and_field_absent
         duplicate_sample_id: "D-QUARTER".to_string(),
         stage: DuplicateStage::Field,
         original: AssayValue::Measured {
-            mass_fraction: 0.00010,
+            mass_fraction: Qty::new(0.00010),
         },
         duplicate: AssayValue::Measured {
-            mass_fraction: 0.00011,
+            mass_fraction: Qty::new(0.00011),
         },
         original_sample_type: Some(SampleType::HalfCore),
         duplicate_sample_type: Some(SampleType::QuarterCore),
@@ -920,8 +933,12 @@ fn test_duplicates_cv_avr_hard_ampd_mass_guard_thompson_howarth_and_field_absent
             original_sample_id: format!("O{i}"),
             duplicate_sample_id: format!("P{i}"),
             stage: DuplicateStage::Pulp,
-            original: AssayValue::Measured { mass_fraction: a },
-            duplicate: AssayValue::Measured { mass_fraction: b },
+            original: AssayValue::Measured {
+                mass_fraction: Qty::new(a),
+            },
+            duplicate: AssayValue::Measured {
+                mass_fraction: Qty::new(b),
+            },
             original_sample_type: None,
             duplicate_sample_type: None,
             original_mass_g: None,
@@ -1122,10 +1139,14 @@ fn test_censored_mle_and_ros_recover_seeded_lognormal_and_refuse_dl_half() {
         let x = det::exp(true_mu + true_sigma * next_std_normal(&mut rng));
         let dl = if i % 2 == 0 { 3.0e-6 } else { 6.0e-6 };
         if x < dl {
-            values.push(AssayValue::BelowDetection { limit: dl });
+            values.push(AssayValue::BelowDetection {
+                limit: Qty::new(dl),
+            });
             naive_dl_half.push(0.5 * dl);
         } else {
-            values.push(AssayValue::Measured { mass_fraction: x });
+            values.push(AssayValue::Measured {
+                mass_fraction: Qty::new(x),
+            });
             naive_dl_half.push(x);
         }
     }
@@ -1194,12 +1215,14 @@ fn test_censored_mle_and_ros_recover_seeded_lognormal_and_refuse_dl_half() {
     let right_cens = CensoredDataset {
         values: vec![
             AssayValue::Measured {
-                mass_fraction: 1.0e-5,
+                mass_fraction: Qty::new(1.0e-5),
             },
             AssayValue::Measured {
-                mass_fraction: 2.0e-5,
+                mass_fraction: Qty::new(2.0e-5),
             },
-            AssayValue::AboveUpper { limit: 1.0e-4 },
+            AssayValue::AboveUpper {
+                limit: Qty::new(1.0e-4),
+            },
         ],
     };
     let rc_err = fit_censored_lognormal_mle(&right_cens).expect_err("AboveUpper refused");
@@ -1263,7 +1286,9 @@ fn test_fresh_eyes_hardening_regressions() {
             "ALS",
             "B-OVL",
             AssayMethod::FireAssayAas,
-            AssayValue::AboveUpper { limit: 10.0e-6 },
+            AssayValue::AboveUpper {
+                limit: Qty::new(10.0e-6),
+            },
             10,
         ),
         result(
@@ -1273,7 +1298,7 @@ fn test_fresh_eyes_hardening_regressions() {
             "B-OVL",
             AssayMethod::FireAssayAas,
             AssayValue::Measured {
-                mass_fraction: 0.05e-6,
+                mass_fraction: Qty::new(0.05e-6),
             },
             20,
         ),
@@ -1284,7 +1309,7 @@ fn test_fresh_eyes_hardening_regressions() {
             "B-OVL",
             AssayMethod::FireAssayAas,
             AssayValue::Measured {
-                mass_fraction: 0.15e-6,
+                mass_fraction: Qty::new(0.15e-6),
             },
             30,
         ),
@@ -1317,12 +1342,14 @@ fn test_fresh_eyes_hardening_regressions() {
 
     // A <DL predecessor carries its range into the campaign instead of becoming a missing grade.
     let mut below_results = results.clone();
-    below_results[0].value = AssayValue::BelowDetection { limit: 0.5 };
+    below_results[0].value = AssayValue::BelowDetection {
+        limit: Qty::new(0.5),
+    };
     below_results[1].value = AssayValue::Measured {
-        mass_fraction: 0.125,
+        mass_fraction: Qty::new(0.125),
     };
     below_results[2].value = AssayValue::Measured {
-        mass_fraction: 0.1875,
+        mass_fraction: Qty::new(0.1875),
     };
     let below_rep = evaluate_campaign_qaqc(&CampaignQaqcInput {
         analyte: "Au".to_string(),
@@ -1389,9 +1416,9 @@ fn test_fresh_eyes_hardening_regressions() {
         sample_id: "S-OVL".to_string(),
         kind: QcKind::Crm {
             crm_id: "CRM".to_string(),
-            certified_mass_fraction: 1.0e-6,
-            sigma_c: 0.05e-6,
-            sigma_l: 0.1e-6,
+            certified_mass_fraction: Qty::new(1.0e-6),
+            sigma_c: Qty::new(0.05e-6),
+            sigma_l: Qty::new(0.1e-6),
             certificate_source: "cert".to_string(),
         },
     }];
@@ -1408,14 +1435,20 @@ fn test_fresh_eyes_hardening_regressions() {
     //    while tied uncensored values with censored limits >= the tied value refuse.
     let tied_valid = CensoredDataset {
         values: vec![
-            AssayValue::BelowDetection { limit: 1.0e-6 },
-            AssayValue::BelowDetection { limit: 1.0e-6 },
-            AssayValue::BelowDetection { limit: 1.0e-6 },
-            AssayValue::Measured {
-                mass_fraction: 2.0e-6,
+            AssayValue::BelowDetection {
+                limit: Qty::new(1.0e-6),
+            },
+            AssayValue::BelowDetection {
+                limit: Qty::new(1.0e-6),
+            },
+            AssayValue::BelowDetection {
+                limit: Qty::new(1.0e-6),
             },
             AssayValue::Measured {
-                mass_fraction: 2.0e-6,
+                mass_fraction: Qty::new(2.0e-6),
+            },
+            AssayValue::Measured {
+                mass_fraction: Qty::new(2.0e-6),
             },
         ],
     };
@@ -1424,12 +1457,14 @@ fn test_fresh_eyes_hardening_regressions() {
 
     let tied_degenerate = CensoredDataset {
         values: vec![
-            AssayValue::BelowDetection { limit: 5.0e-6 },
-            AssayValue::Measured {
-                mass_fraction: 2.0e-6,
+            AssayValue::BelowDetection {
+                limit: Qty::new(5.0e-6),
             },
             AssayValue::Measured {
-                mass_fraction: 2.0e-6,
+                mass_fraction: Qty::new(2.0e-6),
+            },
+            AssayValue::Measured {
+                mass_fraction: Qty::new(2.0e-6),
             },
         ],
     };

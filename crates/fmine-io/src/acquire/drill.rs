@@ -13,7 +13,7 @@ use fmine_drill::records::{
     SurveyInstrument,
 };
 use fmine_evidence::{Refusal, RefusalCode};
-use fmine_units::ExactQty;
+use fmine_units::{ExactQty, Qty};
 
 use super::{AcquireAssayInterval, AcquireExportBundle};
 use crate::dialects::{ColumnBasis, ColumnSupport, ResolvedUnit};
@@ -257,12 +257,12 @@ pub fn prepare_geometry(
         })?;
         let position = Position {
             crs: source.crs.clone(),
-            easting_m: coordinate(source.easting_m, "EAST")?,
-            northing_m: coordinate(source.northing_m, "NORTH")?,
-            elevation_m: coordinate(source.rl_m, "RL")?,
+            easting_m: Qty::new(coordinate(source.easting_m, "EAST")?),
+            northing_m: Qty::new(coordinate(source.northing_m, "NORTH")?),
+            elevation_m: Qty::new(coordinate(source.rl_m, "RL")?),
             method: declared.position_method,
-            sigma_horizontal_m: declared.sigma_horizontal_m,
-            sigma_vertical_m: declared.sigma_vertical_m,
+            sigma_horizontal_m: Qty::new(declared.sigma_horizontal_m),
+            sigma_vertical_m: Qty::new(declared.sigma_vertical_m),
         };
         let (planned, actual) = match declared.collar_from {
             CollarFrom::Actual => (None, Some(position)),
@@ -336,10 +336,10 @@ pub fn prepare_geometry(
             depth_mm,
             instrument: declared.instrument,
             orientation: Some(Orientation {
-                azimuth_deg: coordinate(source.azimuth_deg, "AZIMUTH")?,
-                dip_deg: coordinate(source.dip_deg, "DIP")?,
-                sigma_azimuth_deg: declared.sigma_azimuth_deg,
-                sigma_dip_deg: declared.sigma_dip_deg,
+                azimuth_deg: Qty::new(coordinate(source.azimuth_deg, "AZIMUTH")?),
+                dip_deg: Qty::new(coordinate(source.dip_deg, "DIP")?),
+                sigma_azimuth_deg: Qty::new(declared.sigma_azimuth_deg),
+                sigma_dip_deg: Qty::new(declared.sigma_dip_deg),
             }),
             magnetic_interference: declared.magnetic_interference,
             run: declared.run,

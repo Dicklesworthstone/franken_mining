@@ -26,6 +26,7 @@ use fmine_drill::twin::{
 };
 use fmine_evidence::RefusalCode;
 use fmine_ledger::l0::L0Ledger;
+use fmine_units::Qty;
 
 #[allow(dead_code)]
 #[path = "common/fixtures.rs"]
@@ -47,10 +48,10 @@ fn hole(hole_id: &str, easting_m: f64, hole_type: HoleType) -> Collar {
 fn station(hole_id: &str, depth_mm: u64, azimuth_deg: f64, dip_deg: f64) -> Survey {
     Survey {
         orientation: Some(Orientation {
-            azimuth_deg,
-            dip_deg,
-            sigma_azimuth_deg: 0.5,
-            sigma_dip_deg: 0.25,
+            azimuth_deg: Qty::new(azimuth_deg),
+            dip_deg: Qty::new(dip_deg),
+            sigma_azimuth_deg: Qty::new(0.5),
+            sigma_dip_deg: Qty::new(0.25),
         }),
         ..survey(&format!("{hole_id}-S{depth_mm}"), hole_id, depth_mm)
     }
@@ -94,12 +95,12 @@ fn pair(twin_id: &str, original: &str, twin: &str) -> TwinPair {
 
 const GRADES: [PairGrade; 2] = [
     PairGrade {
-        original: 1.2,
-        twin: 1.0,
+        original: Qty::new(1.2),
+        twin: Qty::new(1.0),
     },
     PairGrade {
-        original: 4.0,
-        twin: 3.1,
+        original: Qty::new(4.0),
+        twin: Qty::new(3.1),
     },
 ];
 
@@ -127,11 +128,11 @@ fn test_a_twin_more_than_five_metres_away_on_its_trace_is_a_weak_twin() {
         .unwrap();
         assert_eq!(got.state, state, "offset {offset} m");
         assert!(
-            (got.separation_m - offset).abs() < 1e-9,
+            (got.separation_m.value() - offset).abs() < 1e-9,
             "{} vs {offset}",
-            got.separation_m
+            got.separation_m.value()
         );
-        assert_eq!(got.limit_m, 5.0);
+        assert_eq!(got.limit_m.value(), 5.0);
         assert!(got.pairs.iter().all(|p| !p.extrapolated));
     }
 
@@ -155,16 +156,16 @@ fn test_a_twin_more_than_five_metres_away_on_its_trace_is_a_weak_twin() {
         (east * east + down * down).sqrt()
     };
     assert!(
-        (got.pairs[0].separation_m - expect(11.0)).abs() < 1e-9,
+        (got.pairs[0].separation_m.value() - expect(11.0)).abs() < 1e-9,
         "{:?}",
         got.pairs[0]
     );
     assert!(
-        (got.pairs[1].separation_m - expect(101.0)).abs() < 1e-9,
+        (got.pairs[1].separation_m.value() - expect(101.0)).abs() < 1e-9,
         "{:?}",
         got.pairs[1]
     );
-    assert!(got.pairs[0].separation_m < 5.0 && got.separation_m > 10.0);
+    assert!(got.pairs[0].separation_m.value() < 5.0 && got.separation_m.value() > 10.0);
     assert_eq!(got.state, TwinState::WeakTwin);
     // A wider policy limit makes the same pair a twin.
     let wide = TwinPolicy {
@@ -206,7 +207,10 @@ fn assess(grades: &[PairGrade]) -> fmine_drill::twin::TwinAssessment {
 }
 
 fn g(original: f64, twin: f64) -> PairGrade {
-    PairGrade { original, twin }
+    PairGrade {
+        original: Qty::new(original),
+        twin: Qty::new(twin),
+    }
 }
 
 #[test]
@@ -215,7 +219,7 @@ fn test_cv_avr_rma_slope_and_the_paired_test_have_their_known_answers() {
     let got = assess(&[g(1.0, 3.0), g(2.0, 2.0), g(0.0, 0.0), g(5.0, 15.0)]);
     let p = got.precision.unwrap();
     assert!(
-        (p.cv_avr_percent - 100.0 / 3.0_f64.sqrt()).abs() < 1e-12,
+        (p.cv_avr_percent.value() - 100.0 / 3.0_f64.sqrt()).abs() < 1e-12,
         "{p:?}"
     );
     assert_eq!((p.pairs_used, p.both_zero), (3, 1));
@@ -223,9 +227,9 @@ fn test_cv_avr_rma_slope_and_the_paired_test_have_their_known_answers() {
 
     // RMA slope of twin on original: exactly 2 for b = 2a + 1, −1 for b = 10 − a.
     let up = assess(&[g(1.0, 3.0), g(2.0, 5.0), g(3.0, 7.0), g(4.0, 9.0)]);
-    assert_eq!(up.rma_slope, Some(2.0));
+    assert_eq!(up.rma_slope, Some(Qty::new(2.0)));
     let down = assess(&[g(1.0, 9.0), g(2.0, 8.0), g(3.0, 7.0), g(4.0, 6.0)]);
-    assert_eq!(down.rma_slope, Some(-1.0));
+    assert_eq!(down.rma_slope, Some(Qty::new(-1.0)));
     assert_eq!(
         assess(&[g(1.0, 2.0), g(1.0, 3.0)]).rma_slope,
         None,
@@ -244,24 +248,30 @@ fn test_cv_avr_rma_slope_and_the_paired_test_have_their_known_answers() {
     .paired
     .unwrap();
     assert_eq!((t.n, t.degrees_of_freedom), (5, 4));
-    assert!((t.mean_difference - 3.0).abs() < 1e-15);
-    assert!((t.sd_difference - 2.5_f64.sqrt()).abs() < 1e-15);
-    assert!((t.t_statistic - 18.0_f64.sqrt()).abs() < 1e-12, "{t:?}");
+    assert!((t.mean_difference.value() - 3.0).abs() < 1e-15);
+    assert!((t.sd_difference.value() - 2.5_f64.sqrt()).abs() < 1e-15);
+    assert!(
+        (t.t_statistic.value() - 18.0_f64.sqrt()).abs() < 1e-12,
+        "{t:?}"
+    );
     let x: f64 = 18.0;
     let u = 1.0 + x / 4.0;
     let cdf = 0.5 + 0.375 * (x.sqrt() / u.sqrt()) * (1.0 - x / (12.0 * u));
     assert!(
-        (t.p_two_sided - 2.0 * (1.0 - cdf)).abs() < 1e-13,
+        (t.p_two_sided.value() - 2.0 * (1.0 - cdf)).abs() < 1e-13,
         "{} vs {}",
-        t.p_two_sided,
+        t.p_two_sided.value(),
         2.0 * (1.0 - cdf)
     );
     // No difference at all, and a constant non-zero one.
     let same = assess(&[g(1.0, 1.0), g(2.0, 2.0)]).paired.unwrap();
-    assert_eq!((same.t_statistic, same.p_two_sided), (0.0, 1.0));
+    assert_eq!(
+        (same.t_statistic.value(), same.p_two_sided.value()),
+        (0.0, 1.0)
+    );
     let shifted = assess(&[g(1.0, 1.5), g(2.0, 2.5)]).paired.unwrap();
     assert_eq!(
-        (shifted.t_statistic, shifted.p_two_sided),
+        (shifted.t_statistic.value(), shifted.p_two_sided.value()),
         (f64::INFINITY, 0.0)
     );
     assert_eq!(assess(&[g(1.0, 1.5)]).paired, None);
@@ -620,7 +630,7 @@ fn rc_hole(grade_at: impl Fn(usize) -> f64) -> Vec<DownholeGrade> {
                 from_mm: m * 1_000,
                 to_mm: (m + 1) * 1_000,
             },
-            value: grade_at(usize::try_from(m).unwrap()),
+            value: Qty::new(grade_at(usize::try_from(m).unwrap())),
         })
         .collect()
 }
@@ -702,7 +712,7 @@ fn test_the_smearing_statistic_has_its_known_answers_and_refuses_what_it_cannot_
         (10, -45, SmearingState::Decline)
     );
     assert!(
-        (c.z.unwrap() + 44.0 / 125.0_f64.sqrt()).abs() < 1e-12,
+        (c.z.unwrap().value() + 44.0 / 125.0_f64.sqrt()).abs() < 1e-12,
         "{c:?}"
     );
     // Constant: S = 0, no variance left after the ties, no decline.
@@ -712,7 +722,12 @@ fn test_the_smearing_statistic_has_its_known_answers_and_refuses_what_it_cannot_
         .checks[0];
     assert_eq!(
         (c.kendall_s, c.z, c.p_decline, c.state),
-        (0, Some(0.0), Some(0.5), SmearingState::NoDecline)
+        (
+            0,
+            Some(Qty::new(0.0)),
+            Some(Qty::new(0.5)),
+            SmearingState::NoDecline
+        )
     );
     // Ties: 3, 1, 2, 2 gives S = −1, Var = (4·3·13 − 2·1·9)/18; the continuity correction makes z = 0.
     let four = Span {
@@ -732,7 +747,7 @@ fn test_the_smearing_statistic_has_its_known_answers_and_refuses_what_it_cannot_
     let c = smearing_monitor(&rc, &[four], &tied, &small)
         .unwrap()
         .checks[0];
-    assert_eq!((c.n, c.kendall_s, c.z), (4, -1, Some(0.0)));
+    assert_eq!((c.n, c.kendall_s, c.z), (4, -1, Some(Qty::new(0.0))));
     // Too few with the default policy; samples crossing the interval's edge are not inside it.
     let c = smearing_monitor(&rc, &[four], &tied, &policy)
         .unwrap()
@@ -761,11 +776,11 @@ fn test_the_smearing_statistic_has_its_known_answers_and_refuses_what_it_cannot_
     );
     for bad in [
         SmearingPolicy {
-            alpha: 0.0,
+            alpha: Qty::new(0.0),
             ..policy
         },
         SmearingPolicy {
-            alpha: 0.6,
+            alpha: Qty::new(0.6),
             ..policy
         },
         SmearingPolicy {
@@ -789,7 +804,7 @@ fn test_the_smearing_statistic_has_its_known_answers_and_refuses_what_it_cannot_
         "smearing.mineralized"
     );
     let mut negative = flat;
-    negative[3].value = -1.0;
+    negative[3].value = Qty::new(-1.0);
     assert_eq!(
         field(smearing_monitor(&rc, &[ORE], &negative, &policy)),
         "smearing.grades"
@@ -840,8 +855,8 @@ fn test_a_twin_separation_carries_the_two_holes_survey_error() {
             &desurvey(&twin, &twin_surveys).unwrap(),
             &ivs,
             &[PairGrade {
-                original: 1.0,
-                twin: 1.1,
+                original: Qty::new(1.0),
+                twin: Qty::new(1.1),
             }],
             &TwinPolicy::default(),
         )
@@ -850,29 +865,31 @@ fn test_a_twin_separation_carries_the_two_holes_survey_error() {
         let u = separation_uncertainty(&assessment, &o, &t, &ivs).unwrap();
         assert_eq!(u.len(), 1);
         let got = &u[0];
-        assert!((got.separation_m - offset).abs() < 1e-9, "{got:?}");
+        assert!((got.separation_m.value() - offset).abs() < 1e-9, "{got:?}");
         assert!(
-            (got.sigma_m - want_sigma).abs() < 1e-9 * want_sigma,
+            (got.sigma_m.value() - want_sigma).abs() < 1e-9 * want_sigma,
             "{} vs {want_sigma}",
-            got.sigma_m
+            got.sigma_m.value()
         );
-        let z = (got.separation_m - 5.0) / got.sigma_m;
+        let z = (got.separation_m.value() - 5.0) / got.sigma_m.value();
         if z > -3.0 {
-            assert_eq!(got.p_beyond_limit, fmine_core::det::norm_cdf(z));
+            assert_eq!(got.p_beyond_limit.value(), fmine_core::det::norm_cdf(z));
         } else {
             assert!(
-                got.p_beyond_limit > 0.0 && got.p_beyond_limit < 1e-50,
+                got.p_beyond_limit.value() > 0.0 && got.p_beyond_limit.value() < 1e-50,
                 "{got:?}"
             );
         }
         println!(
             "offset {offset} m: {:?}, sigma {:.4} m, P(beyond 5 m) {:.4e}",
-            assessment.state, got.sigma_m, got.p_beyond_limit
+            assessment.state,
+            got.sigma_m.value(),
+            got.p_beyond_limit.value()
         );
         if offset == 4.9 {
             // A twin by the limit, with even odds of being weak: 4.9 m is 0.55 sigma inside it.
             assert_eq!(assessment.state, TwinState::Twin);
-            assert!(got.p_beyond_limit > 0.25 && got.p_beyond_limit < 0.35);
+            assert!(got.p_beyond_limit.value() > 0.25 && got.p_beyond_limit.value() < 0.35);
         }
 
         // An assessment made from other surveys, or intervals of another hole, are refused.
@@ -897,11 +914,11 @@ fn test_separation_uncertainty_handles_null_variance_and_refuses_undefined_or_ov
     let make = |id: &str, north_offset: f64, sigma_horizontal_m: f64| {
         let mut c = hole(id, E0, HoleType::Diamond);
         let p = c.actual.as_mut().unwrap();
-        p.northing_m += north_offset;
-        p.sigma_horizontal_m = sigma_horizontal_m;
-        p.sigma_vertical_m = 0.0;
+        p.northing_m = Qty::new(p.northing_m.value() + north_offset);
+        p.sigma_horizontal_m = Qty::new(sigma_horizontal_m);
+        p.sigma_vertical_m = Qty::new(0.0);
         let mut s = station(id, 0, 0.0, 0.0);
-        s.orientation.as_mut().unwrap().sigma_dip_deg = 0.0;
+        s.orientation.as_mut().unwrap().sigma_dip_deg = Qty::new(0.0);
         propagate(&c, &[s], &ErrorModel::systematic()).unwrap()
     };
     let ivs = intervals("O", "T");
@@ -933,13 +950,17 @@ fn test_separation_uncertainty_handles_null_variance_and_refuses_undefined_or_ov
             let uncertainties = result.unwrap();
             for u in uncertainties {
                 assert_eq!(
-                    (u.separation_m, u.sigma_m, u.p_beyond_limit),
+                    (
+                        u.separation_m.value(),
+                        u.sigma_m.value(),
+                        u.p_beyond_limit.value()
+                    ),
                     (4.0, 0.0, 0.0)
                 );
             }
             for limit_m in [f64::NAN, f64::INFINITY, -1.0] {
                 let invalid = fmine_drill::twin::TwinAssessment {
-                    limit_m,
+                    limit_m: Qty::new(limit_m),
                     ..assessment.clone()
                 };
                 assert_eq!(

@@ -78,7 +78,7 @@ fn every_record_kind_and_variant_round_trips_with_one_encoding() {
     for &m in RecoveryMethod::ALL {
         round_trip(&DrillRecord::Interval(Interval {
             recovery: Some(Recovery {
-                percent: 104.0,
+                percent: Qty::new(104.0),
                 method: m,
             }),
             ..interval("I", "H", 0, 1)
@@ -130,10 +130,18 @@ fn every_record_kind_and_variant_round_trips_with_one_encoding() {
         }
     }
     for value in [
-        AssayValue::Measured { mass_fraction: 0.0 },
-        AssayValue::Measured { mass_fraction: 1.0 },
-        AssayValue::BelowDetection { limit: 5e-9 },
-        AssayValue::AboveUpper { limit: 0.1 },
+        AssayValue::Measured {
+            mass_fraction: Qty::new(0.0),
+        },
+        AssayValue::Measured {
+            mass_fraction: Qty::new(1.0),
+        },
+        AssayValue::BelowDetection {
+            limit: Qty::new(5e-9),
+        },
+        AssayValue::AboveUpper {
+            limit: Qty::new(0.1),
+        },
     ] {
         round_trip(&DrillRecord::AssayResult(AssayResult {
             value,
@@ -144,9 +152,9 @@ fn every_record_kind_and_variant_round_trips_with_one_encoding() {
     let mut kinds = vec![
         QcKind::Crm {
             crm_id: "OREAS 503d".to_string(),
-            certified_mass_fraction: 6.95e-7,
-            sigma_c: 2.0e-8,
-            sigma_l: 1.1e-8,
+            certified_mass_fraction: Qty::new(6.95e-7),
+            sigma_c: Qty::new(2.0e-8),
+            sigma_l: Qty::new(1.1e-8),
             certificate_source: "OREAS certificate 2024".to_string(),
         },
         QcKind::Umpire {
@@ -172,7 +180,9 @@ fn every_record_kind_and_variant_round_trips_with_one_encoding() {
 fn negative_zero_is_written_as_zero() {
     let zero = |v: f64| {
         DrillRecord::AssayResult(AssayResult {
-            value: AssayValue::Measured { mass_fraction: v },
+            value: AssayValue::Measured {
+                mass_fraction: Qty::new(v),
+            },
             ..result("R", "S", "D", "LAB", None)
         })
     };
@@ -185,7 +195,7 @@ fn negative_zero_is_written_as_zero() {
     let AssayValue::Measured { mass_fraction } = r.value else {
         panic!("value");
     };
-    assert_eq!(mass_fraction.to_bits(), 0.0_f64.to_bits());
+    assert_eq!(mass_fraction.value().to_bits(), 0.0_f64.to_bits());
 }
 
 #[test]
@@ -206,10 +216,10 @@ fn records_that_cannot_be_true_are_refused() {
     let bad_orientation = |azimuth_deg: f64, dip_deg: f64| {
         DrillRecord::Survey(Survey {
             orientation: Some(Orientation {
-                azimuth_deg,
-                dip_deg,
-                sigma_azimuth_deg: 0.5,
-                sigma_dip_deg: 0.5,
+                azimuth_deg: Qty::new(azimuth_deg),
+                dip_deg: Qty::new(dip_deg),
+                sigma_azimuth_deg: Qty::new(0.5),
+                sigma_dip_deg: Qty::new(0.5),
             }),
             ..survey("S", "H", 0)
         })
@@ -296,7 +306,7 @@ fn records_that_cannot_be_true_are_refused() {
         (
             DrillRecord::Collar(Collar {
                 actual: Some(Position {
-                    sigma_horizontal_m: -0.01,
+                    sigma_horizontal_m: Qty::new(-0.01),
                     ..position(1.0)
                 }),
                 ..collar("H")
@@ -307,7 +317,7 @@ fn records_that_cannot_be_true_are_refused() {
         (
             DrillRecord::Collar(Collar {
                 actual: Some(Position {
-                    northing_m: f64::INFINITY,
+                    northing_m: Qty::new(f64::INFINITY),
                     ..position(1.0)
                 }),
                 ..collar("H")
@@ -338,7 +348,7 @@ fn records_that_cannot_be_true_are_refused() {
         (
             DrillRecord::Interval(Interval {
                 recovery: Some(Recovery {
-                    percent: -1.0,
+                    percent: Qty::new(-1.0),
                     method: RecoveryMethod::Mass,
                 }),
                 ..interval("I", "H", 0, 1)
@@ -379,7 +389,7 @@ fn records_that_cannot_be_true_are_refused() {
         ),
         (
             DrillRecord::Sample(Sample {
-                mass_g: Some(0.0),
+                mass_g: Some(Qty::new(0.0)),
                 ..sample("S", &["I1"])
             }),
             "sample.mass_g",
@@ -402,7 +412,7 @@ fn records_that_cannot_be_true_are_refused() {
             DrillRecord::AssayResult(AssayResult {
                 // Porgera's database held S > 100% (plan §12.1).
                 value: AssayValue::Measured {
-                    mass_fraction: 1.02,
+                    mass_fraction: Qty::new(1.02),
                 },
                 ..result("R", "S", "D", "LAB", None)
             }),
@@ -411,7 +421,9 @@ fn records_that_cannot_be_true_are_refused() {
         ),
         (
             DrillRecord::AssayResult(AssayResult {
-                value: AssayValue::BelowDetection { limit: 0.0 },
+                value: AssayValue::BelowDetection {
+                    limit: Qty::new(0.0),
+                },
                 ..result("R", "S", "D", "LAB", None)
             }),
             "result.value.limit",
@@ -426,9 +438,9 @@ fn records_that_cannot_be_true_are_refused() {
             DrillRecord::QcInsertion(QcInsertion {
                 kind: QcKind::Crm {
                     crm_id: "OREAS 503d".to_string(),
-                    certified_mass_fraction: 6.95e-7,
-                    sigma_c: -1e-9,
-                    sigma_l: 1e-9,
+                    certified_mass_fraction: Qty::new(6.95e-7),
+                    sigma_c: Qty::new(-1e-9),
+                    sigma_l: Qty::new(1e-9),
                     certificate_source: "x".to_string(),
                 },
                 ..duplicate("Q", "S1", "S0")
@@ -515,7 +527,7 @@ fn decoding_refuses_torn_tampered_and_non_canonical_bytes() {
     let canonical = encode_version(
         &DrillRecord::AssayResult(AssayResult {
             value: AssayValue::Measured {
-                mass_fraction: marker,
+                mass_fraction: Qty::new(marker),
             },
             ..result("R", "S", "D", "LAB", None)
         }),

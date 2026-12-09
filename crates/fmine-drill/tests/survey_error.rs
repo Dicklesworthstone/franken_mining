@@ -14,6 +14,7 @@ use fmine_drill::records::{
     self, Collar, DrillError, Orientation, RunDirection, Survey, SurveyInstrument,
 };
 use fmine_drill::survey_error::{Angle, Covariance, ErrorModel, ErrorTerm, Propagation, propagate};
+use fmine_units::Qty;
 
 #[allow(dead_code)]
 #[path = "common/fixtures.rs"]
@@ -38,10 +39,10 @@ fn station(
         instrument,
         run,
         orientation: Some(Orientation {
-            azimuth_deg,
-            dip_deg,
-            sigma_azimuth_deg: sigma.1,
-            sigma_dip_deg: sigma.0,
+            azimuth_deg: Qty::new(azimuth_deg),
+            dip_deg: Qty::new(dip_deg),
+            sigma_azimuth_deg: Qty::new(sigma.1),
+            sigma_dip_deg: Qty::new(sigma.0),
         }),
         ..survey(id, hole, depth_mm)
     }
@@ -52,7 +53,7 @@ fn term(code: &str, angle: Angle, propagation: Propagation, variance_share: f64)
         code: code.to_string(),
         angle,
         propagation,
-        variance_share,
+        variance_share: Qty::new(variance_share),
     }
 }
 
@@ -147,7 +148,7 @@ fn closed_form(
             Propagation::Random => random,
             Propagation::Systematic => systematic,
         };
-        m = plus(m, outer(u, u, t.variance_share * s * s * w2));
+        m = plus(m, outer(u, u, t.variance_share.value() * s * s * w2));
     }
     m
 }
@@ -157,7 +158,7 @@ fn worst_relative(got: &Covariance, want: &[[f64; 3]; 3]) -> f64 {
     let mut worst = 0.0_f64;
     for i in 0..3 {
         for j in 0..3 {
-            worst = worst.max((got.enu_m2[i][j] - want[i][j]).abs() / scale);
+            worst = worst.max((got.enu_m2[i][j].value() - want[i][j]).abs() / scale);
         }
     }
     worst
@@ -218,33 +219,40 @@ fn test_a_straight_hole_has_its_closed_form_covariance_at_stations_and_between_t
             assert!(r < 1e-9, "{model:?} at {d} mm: {got:?} vs {want:?} ({r:e})");
             worst = worst.max(r);
             // The terms and the collar add up to the total.
-            let mut sum = got.collar.enu_m2;
+            let mut sum = got.collar.enu_m2.map(|row| row.map(Qty::value));
             for t in &got.terms {
-                sum = plus(sum, t.covariance.enu_m2);
+                sum = plus(sum, t.covariance.enu_m2.map(|row| row.map(Qty::value)));
             }
             assert!(worst_relative(&got.total, &sum) < 1e-15);
             // Along a straight hole the angles move nothing: only the collar's accuracy is left.
             let t = Direction::of(&Orientation {
-                azimuth_deg: azimuth,
-                dip_deg: dip,
-                sigma_azimuth_deg: 0.0,
-                sigma_dip_deg: 0.0,
+                azimuth_deg: Qty::new(azimuth),
+                dip_deg: Qty::new(dip),
+                sigma_azimuth_deg: Qty::new(0.0),
+                sigma_dip_deg: Qty::new(0.0),
             });
-            let along = collar_sigma.0.powi(2) * (t.east * t.east + t.north * t.north)
-                + collar_sigma.1.powi(2) * t.up * t.up;
+            let along = collar_sigma.0.powi(2)
+                * (t.east.value() * t.east.value() + t.north.value() * t.north.value())
+                + collar_sigma.1.powi(2) * t.up.value() * t.up.value();
             assert!(
-                (got.total.variance_along(t) - along).abs() < 1e-9 * along,
+                (got.total.variance_along(t).value() - along).abs() < 1e-9 * along,
                 "{d}"
             );
-            assert!((hole.checked_variance_along(d, t).unwrap() - along).abs() < 1e-9 * along);
+            assert!(
+                (hole.checked_variance_along(d, t).unwrap().value() - along).abs() < 1e-9 * along
+            );
             // An oblique linear projection exercises every covariance component under each model.
             let u = Direction {
-                east: 0.3,
-                north: -0.4,
-                up: 0.5,
+                east: Qty::new(0.3),
+                north: Qty::new(-0.4),
+                up: Qty::new(0.5),
             };
-            let want_variance = Covariance { enu_m2: want }.variance_along(u);
-            let got_variance = hole.checked_variance_along(d, u).unwrap();
+            let want_variance = Covariance {
+                enu_m2: want.map(|row| row.map(Qty::new)),
+            }
+            .variance_along(u)
+            .value();
+            let got_variance = hole.checked_variance_along(d, u).unwrap().value();
             assert!((got_variance - want_variance).abs() < 1e-9 * want_variance);
         }
         // At 300 m, all random: σ_dip·h·√(n − ½) across the hole, ten 30 m legs.
@@ -254,14 +262,14 @@ fn test_a_straight_hole_has_its_closed_form_covariance_at_stations_and_between_t
             let (sd, cd) = (dip * DEG).sin_cos();
             let (sa, ca) = (azimuth * DEG).sin_cos();
             let across = Direction {
-                east: -sd * sa,
-                north: -sd * ca,
-                up: cd,
+                east: Qty::new(-sd * sa),
+                north: Qty::new(-sd * ca),
+                up: Qty::new(cd),
             };
             let want = lateral * lateral
                 + collar_sigma.0.powi(2) * (sd * sd)
                 + collar_sigma.1.powi(2) * cd * cd;
-            assert!((p.total.variance_along(across) - want).abs() < 1e-9 * want);
+            assert!((p.total.variance_along(across).value() - want).abs() < 1e-9 * want);
         }
     }
 
@@ -327,9 +335,9 @@ impl Rng {
 
 fn offset(p: Point, nominal: Point) -> [f64; 3] {
     [
-        p.easting_m - nominal.easting_m,
-        p.northing_m - nominal.northing_m,
-        p.elevation_m - nominal.elevation_m,
+        p.easting_m.value() - nominal.easting_m.value(),
+        p.northing_m.value() - nominal.northing_m.value(),
+        p.elevation_m.value() - nominal.elevation_m.value(),
     ]
 }
 
@@ -340,8 +348,11 @@ fn worst_z(sample: &[[f64; 3]; 3], model: &Covariance, n: usize) -> f64 {
     let mut worst = 0.0_f64;
     for i in 0..3 {
         for j in 0..3 {
-            let se = ((m[i][i] * m[j][j] + m[i][j] * m[i][j]) / n as f64).sqrt();
-            worst = worst.max((sample[i][j] - m[i][j]).abs() / se);
+            let mii = m[i][i].value();
+            let mjj = m[j][j].value();
+            let mij = m[i][j].value();
+            let se = ((mii * mjj + mij * mij) / n as f64).sqrt();
+            worst = worst.max((sample[i][j] - mij).abs() / se);
         }
     }
     worst
@@ -404,19 +415,22 @@ fn test_a_curved_hole_matches_a_monte_carlo_of_perturbed_surveys() {
                 let mut s = s.clone();
                 let o = s.orientation.as_mut().unwrap();
                 let sys = shared[run_of(k)];
-                o.dip_deg +=
-                    o.sigma_dip_deg * (0.5_f64.sqrt() * rng.normal() + 0.5_f64.sqrt() * sys[0]);
-                o.azimuth_deg +=
-                    o.sigma_azimuth_deg * (0.5 * rng.normal() + 0.75_f64.sqrt() * sys[1]);
-                o.azimuth_deg = o.azimuth_deg.rem_euclid(360.0);
+                o.dip_deg = Qty::new(
+                    o.dip_deg.value()
+                        + o.sigma_dip_deg.value()
+                            * (0.5_f64.sqrt() * rng.normal() + 0.5_f64.sqrt() * sys[0]),
+                );
+                let az = o.azimuth_deg.value()
+                    + o.sigma_azimuth_deg.value() * (0.5 * rng.normal() + 0.75_f64.sqrt() * sys[1]);
+                o.azimuth_deg = Qty::new(az.rem_euclid(360.0));
                 s
             })
             .collect();
         let mut moved: Collar = c.clone();
         let p = moved.actual.as_mut().unwrap();
-        p.easting_m += p.sigma_horizontal_m * rng.normal();
-        p.northing_m += p.sigma_horizontal_m * rng.normal();
-        p.elevation_m += p.sigma_vertical_m * rng.normal();
+        p.easting_m = Qty::new(p.easting_m.value() + p.sigma_horizontal_m.value() * rng.normal());
+        p.northing_m = Qty::new(p.northing_m.value() + p.sigma_horizontal_m.value() * rng.normal());
+        p.elevation_m = Qty::new(p.elevation_m.value() + p.sigma_vertical_m.value() * rng.normal());
         let trace = desurvey(&moved, &perturbed).unwrap();
         for (k, &d) in probes.iter().enumerate() {
             let x = offset(trace.at(d).point, nominal[k]);
@@ -520,8 +534,8 @@ fn test_a_model_that_does_not_use_each_sigma_whole_is_refused() {
 fn test_checked_projection_preserves_a_rank_one_null_direction() {
     let mut c = collar("H1");
     let p = c.actual.as_mut().unwrap();
-    p.sigma_horizontal_m = 0.0;
-    p.sigma_vertical_m = 0.0;
+    p.sigma_horizontal_m = Qty::new(0.0);
+    p.sigma_vertical_m = Qty::new(0.0);
     // Only azimuth is uncertain: the positional covariance is rank one. A matrix quadratic form in
     // its null direction can round below zero; projecting the original error vectors cannot.
     let s = station(
@@ -537,17 +551,28 @@ fn test_checked_projection_preserves_a_rank_one_null_direction() {
     let tangent = Direction::of(s.orientation.as_ref().unwrap());
     for model in [ErrorModel::random(), ErrorModel::systematic(), mixed()] {
         let hole = propagate(&c, std::slice::from_ref(&s), &model).unwrap();
-        let variance = hole.checked_variance_along(100_000, tangent).unwrap();
+        let variance = hole
+            .checked_variance_along(100_000, tangent)
+            .unwrap()
+            .value();
         assert!((0.0..1e-18).contains(&variance), "{model:?}: {variance:e}");
         let across = Direction {
             east: tangent.north,
-            north: -tangent.east,
-            up: 0.0,
+            north: Qty::new(-tangent.east.value()),
+            up: Qty::new(0.0),
         };
         let want = (100.0 * DEG).powi(2);
-        assert!((hole.checked_variance_along(100_000, across).unwrap() - want).abs() < 1e-9 * want);
+        assert!(
+            (hole
+                .checked_variance_along(100_000, across)
+                .unwrap()
+                .value()
+                - want)
+                .abs()
+                < 1e-9 * want
+        );
         let invalid = Direction {
-            east: f64::INFINITY,
+            east: Qty::new(f64::INFINITY),
             ..across
         };
         assert!(hole.checked_variance_along(100_000, invalid).is_err());
@@ -568,18 +593,18 @@ fn test_checked_covariance_refuses_sigma_and_extrapolation_overflow() {
         RunDirection::In,
     );
     let across = Direction {
-        east: 1.0,
-        north: 0.0,
-        up: 0.0,
+        east: Qty::new(1.0),
+        north: Qty::new(0.0),
+        up: Qty::new(0.0),
     };
-    c.actual.as_mut().unwrap().sigma_horizontal_m = 1e200;
+    c.actual.as_mut().unwrap().sigma_horizontal_m = Qty::new(1e200);
     let hole = propagate(&c, std::slice::from_ref(&s), &ErrorModel::random()).unwrap();
     assert!(hole.checked_covariance_at(0).is_err());
     assert!(hole.checked_variance_along(0, across).is_err());
 
     let c = collar("H1");
     let mut s = s;
-    s.orientation.as_mut().unwrap().sigma_azimuth_deg = 1e140;
+    s.orientation.as_mut().unwrap().sigma_azimuth_deg = Qty::new(1e140);
     for model in [ErrorModel::random(), ErrorModel::systematic()] {
         let hole = propagate(&c, std::slice::from_ref(&s), &model).unwrap();
         assert!(hole.checked_covariance_at(100_000).is_ok());

@@ -28,6 +28,7 @@ use fmine_drill::store::{Change, commit};
 use fmine_ledger::batch::DeltaOp;
 use fmine_ledger::cell::CellLease;
 use fmine_ledger::l0::L0Ledger;
+use fmine_units::Qty;
 
 use super::sharded::ShardedDrillStore;
 use super::*;
@@ -78,12 +79,12 @@ fn hole_id(h: usize) -> String {
 fn position(h: usize, rng: &mut Rng, method: PositionMethod) -> Position {
     Position {
         crs: if h == HOLES - 1 { OTHER_CRS } else { CRS }.to_string(),
-        easting_m: 421_000.0 + 40.0 * h as f64 + 5.0 * rng.unit(),
-        northing_m: 8_652_100.25 + 25.0 * (h % 3) as f64 + 5.0 * rng.unit(),
-        elevation_m: 1_300.0 + 3.0 * rng.unit(),
+        easting_m: Qty::new(421_000.0 + 40.0 * h as f64 + 5.0 * rng.unit()),
+        northing_m: Qty::new(8_652_100.25 + 25.0 * (h % 3) as f64 + 5.0 * rng.unit()),
+        elevation_m: Qty::new(1_300.0 + 3.0 * rng.unit()),
         method,
-        sigma_horizontal_m: 0.05,
-        sigma_vertical_m: 0.1,
+        sigma_horizontal_m: Qty::new(0.05),
+        sigma_vertical_m: Qty::new(0.1),
     }
 }
 
@@ -112,10 +113,10 @@ fn survey(h: usize, k: usize, rng: &mut Rng) -> Survey {
         depth_mm: 25_000 * slot as u64,
         instrument: SurveyInstrument::Gyro,
         orientation: Some(Orientation {
-            azimuth_deg: (60.0 + 80.0 * rng.unit()).min(359.0),
-            dip_deg: -85.0 + 40.0 * rng.unit(),
-            sigma_azimuth_deg: 0.5,
-            sigma_dip_deg: 0.25,
+            azimuth_deg: Qty::new((60.0 + 80.0 * rng.unit()).min(359.0)),
+            dip_deg: Qty::new(-85.0 + 40.0 * rng.unit()),
+            sigma_azimuth_deg: Qty::new(0.5),
+            sigma_dip_deg: Qty::new(0.25),
         }),
         magnetic_interference: false,
         run: RunDirection::Out,
@@ -130,7 +131,7 @@ fn interval(i: usize, h: usize, rng: &mut Rng) -> Interval {
         from_mm,
         to_mm: from_mm + 500 + 500 * rng.below(6) as u64,
         recovery: Some(Recovery {
-            percent: 90.0 + 10.0 * rng.unit(),
+            percent: Qty::new(90.0 + 10.0 * rng.unit()),
             method: RecoveryMethod::Length,
         }),
         lithology: rng.pick(&LITHOLOGY).to_string(),
@@ -987,7 +988,7 @@ fn lab_sample(id: &str, interval_ids: &[&str]) -> Sample {
     Sample {
         sample_id: id.to_string(),
         interval_ids: interval_ids.iter().map(|i| (*i).to_string()).collect(),
-        mass_g: Some(1_000.0),
+        mass_g: Some(Qty::new(1_000.0)),
         sample_type: SampleType::HalfCore,
         splitter: "core saw".to_string(),
         custody: vec![CustodyEvent {
@@ -1005,7 +1006,7 @@ fn lab_result(id: &str, sample_id: &str, dispatch_id: &str, certificate_id: &str
         analyte: "Au".to_string(),
         method: AssayMethod::FireAssayAas,
         value: AssayValue::Measured {
-            mass_fraction: 1.0 / 524_288.0,
+            mass_fraction: Qty::new(1.0 / 524_288.0),
         },
         lab: LAB.to_string(),
         lab_batch: "B1".to_string(),
@@ -1473,10 +1474,10 @@ fn test_a_text_index_the_engine_cannot_write_fails_alone() {
         depth_mm: 0,
         instrument: SurveyInstrument::Gyro,
         orientation: Some(Orientation {
-            azimuth_deg: 90.0,
-            dip_deg: -60.0,
-            sigma_azimuth_deg: 0.5,
-            sigma_dip_deg: 0.25,
+            azimuth_deg: Qty::new(90.0),
+            dip_deg: Qty::new(-60.0),
+            sigma_azimuth_deg: Qty::new(0.5),
+            sigma_dip_deg: Qty::new(0.25),
         }),
         magnetic_interference: false,
         run: RunDirection::Out,

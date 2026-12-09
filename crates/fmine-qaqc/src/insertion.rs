@@ -9,6 +9,7 @@ use fmine_drill::records::{
     AssayMethod, AssayResult, AssayValue, BlankStage, DuplicateStage, QcInsertion, QcKind, Sample,
     SampleType,
 };
+use fmine_units::Qty;
 
 use crate::crm::{
     CrmBatchEvaluation, CrmBatchInput, CrmCertificateSpec, CrmObservation, SiteCrmRule,
@@ -516,23 +517,26 @@ impl BlankBounds {
     fn assay(value: AssayValue, field: &str) -> Result<Self, QaqcError> {
         match value {
             AssayValue::Measured { mass_fraction }
-                if mass_fraction.is_finite() && (0.0..=1.0).contains(&mass_fraction) =>
+                if mass_fraction.value().is_finite()
+                    && (0.0..=1.0).contains(&mass_fraction.value()) =>
             {
-                Ok(Self::point(mass_fraction))
+                Ok(Self::point(mass_fraction.value()))
             }
             AssayValue::BelowDetection { limit }
-                if limit.is_finite() && limit > 0.0 && limit <= 1.0 =>
+                if limit.value().is_finite() && limit.value() > 0.0 && limit.value() <= 1.0 =>
             {
                 Ok(Self {
                     lower: 0.0,
-                    upper: limit,
+                    upper: limit.value(),
                     lower_exclusive: false,
                     upper_exclusive: true,
                 })
             }
-            AssayValue::AboveUpper { limit } if limit.is_finite() && limit > 0.0 && limit < 1.0 => {
+            AssayValue::AboveUpper { limit }
+                if limit.value().is_finite() && limit.value() > 0.0 && limit.value() < 1.0 =>
+            {
                 Ok(Self {
-                    lower: limit,
+                    lower: limit.value(),
                     upper: 1.0,
                     lower_exclusive: true,
                     upper_exclusive: false,
@@ -606,15 +610,21 @@ pub fn evaluate_blanks(
         let value = BlankBounds::assay(obs.value, "blank.value")?;
         let preceding = match obs.preceding_sample_grade {
             Some(PrecedingSampleGrade::Measured(mass_fraction)) => BlankBounds::assay(
-                AssayValue::Measured { mass_fraction },
+                AssayValue::Measured {
+                    mass_fraction: Qty::new(mass_fraction),
+                },
                 "blank.preceding_sample_grade",
             )?,
             Some(PrecedingSampleGrade::AboveUpper { limit }) => BlankBounds::assay(
-                AssayValue::AboveUpper { limit },
+                AssayValue::AboveUpper {
+                    limit: Qty::new(limit),
+                },
                 "blank.preceding_sample_grade",
             )?,
             Some(PrecedingSampleGrade::BelowDetection { limit }) => BlankBounds::assay(
-                AssayValue::BelowDetection { limit },
+                AssayValue::BelowDetection {
+                    limit: Qty::new(limit),
+                },
                 "blank.preceding_sample_grade",
             )?,
             None => BlankBounds {
@@ -639,7 +649,7 @@ pub fn evaluate_blanks(
             } => preceding.scale(carryover_fraction)?.minimum(abs_threshold),
         };
         let measured_mass_fraction = match obs.value {
-            AssayValue::Measured { mass_fraction } => Some(mass_fraction),
+            AssayValue::Measured { mass_fraction } => Some(mass_fraction.value()),
             AssayValue::BelowDetection { .. } | AssayValue::AboveUpper { .. } => None,
         };
         below_detection_count +=
@@ -1056,7 +1066,9 @@ pub fn evaluate_campaign_qaqc(
         {
             let support_type_mismatch = orig.sample_type != dup.sample_type;
             let mass_mismatch = match (orig.mass_g, dup.mass_g) {
-                (Some(om), Some(dm)) if om > 0.0 => ((dm - om).abs() / om) > 0.25,
+                (Some(om), Some(dm)) if om.value() > 0.0 => {
+                    ((dm.value() - om.value()).abs() / om.value()) > 0.25
+                }
                 _ => false,
             };
             if support_type_mismatch || mass_mismatch {
@@ -1125,9 +1137,9 @@ pub fn evaluate_campaign_qaqc(
                         crm_id: crm_id.clone(),
                         analyte: input.analyte.clone(),
                         method: input.method,
-                        certified_mean: *certified_mass_fraction,
-                        sigma_c: *sigma_c,
-                        sigma_l: *sigma_l,
+                        certified_mean: certified_mass_fraction.value(),
+                        sigma_c: sigma_c.value(),
+                        sigma_l: sigma_l.value(),
                         certificate_source: certificate_source.clone(),
                     };
                     if let Some(existing) = crm_specs.get(&key)
@@ -1175,18 +1187,28 @@ pub fn evaluate_campaign_qaqc(
                 .push((res.result_id.as_str(), res.sample_id.as_str()));
             match res.value {
                 AssayValue::Measured { mass_fraction } => {
-                    prev_routine_grade_by_batch
-                        .insert(batch_key, PrecedingSampleGrade::Measured(mass_fraction));
+                    prev_routine_grade_by_batch.insert(
+                        batch_key,
+                        PrecedingSampleGrade::Measured(mass_fraction.value()),
+                    );
                 }
                 AssayValue::AboveUpper { limit } => {
                     // Over-limit ore is the highest-risk carryover source: preserve its lower bound `limit`.
-                    prev_routine_grade_by_batch
-                        .insert(batch_key, PrecedingSampleGrade::AboveUpper { limit });
+                    prev_routine_grade_by_batch.insert(
+                        batch_key,
+                        PrecedingSampleGrade::AboveUpper {
+                            limit: limit.value(),
+                        },
+                    );
                 }
                 AssayValue::BelowDetection { limit } => {
                     // Retain the current censored predecessor instead of an older grade or an invented zero.
-                    prev_routine_grade_by_batch
-                        .insert(batch_key, PrecedingSampleGrade::BelowDetection { limit });
+                    prev_routine_grade_by_batch.insert(
+                        batch_key,
+                        PrecedingSampleGrade::BelowDetection {
+                            limit: limit.value(),
+                        },
+                    );
                 }
             }
         }

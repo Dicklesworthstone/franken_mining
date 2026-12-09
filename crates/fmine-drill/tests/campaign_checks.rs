@@ -24,6 +24,7 @@ use fmine_drill::store::{Change, commit};
 use fmine_drill::survey_error::ErrorModel;
 use fmine_evidence::RefusalCode;
 use fmine_ledger::l0::L0Ledger;
+use fmine_units::Qty;
 
 #[allow(dead_code)]
 #[path = "common/fixtures.rs"]
@@ -92,10 +93,10 @@ fn station(
     Survey {
         run,
         orientation: Some(Orientation {
-            azimuth_deg,
-            dip_deg,
-            sigma_azimuth_deg: 0.5,
-            sigma_dip_deg: 0.25,
+            azimuth_deg: Qty::new(azimuth_deg),
+            dip_deg: Qty::new(dip_deg),
+            sigma_azimuth_deg: Qty::new(0.5),
+            sigma_dip_deg: Qty::new(0.25),
         }),
         ..survey(&format!("{hole_id}-{tag}-{depth_mm}"), hole_id, depth_mm)
     }
@@ -140,8 +141,8 @@ fn campaign(seed: u64) -> Campaign {
                 0.15 * rng.normal()
             };
             c.dtm.push(DtmElevation {
-                elevation_m: 1_312.5 - residual,
-                sigma_m: 0.3,
+                elevation_m: Qty::new(1_312.5 - residual),
+                sigma_m: Qty::new(0.3),
             });
             let runs: &[RunDirection] = if hole_type == HoleType::Diamond {
                 &[RunDirection::In, RunDirection::Out]
@@ -180,11 +181,11 @@ fn campaign(seed: u64) -> Campaign {
                 let recovery = match m {
                     22 | 45 => None,
                     28 | 57 => Some(Recovery {
-                        percent: 90.0,
+                        percent: Qty::new(90.0),
                         method: RecoveryMethod::Unknown,
                     }),
                     _ => Some(Recovery {
-                        percent: low + (100.0 - low) * u,
+                        percent: Qty::new(low + (100.0 - low) * u),
                         method,
                     }),
                 };
@@ -195,7 +196,7 @@ fn campaign(seed: u64) -> Campaign {
                 c.grades.push(IntervalGrade {
                     interval_id: interval_id.clone(),
                     domain: domain.to_string(),
-                    grade,
+                    grade: Qty::new(grade),
                 });
                 let sample_id = format!("S-{interval_id}");
                 c.samples.push(sample(&sample_id, &[&interval_id]));
@@ -208,7 +209,7 @@ fn campaign(seed: u64) -> Campaign {
                 c.results.push(AssayResult {
                     analyte: "Au".to_string(),
                     value: AssayValue::Measured {
-                        mass_fraction: grade * 1e-6,
+                        mass_fraction: Qty::new(grade * 1e-6),
                     },
                     lab_batch: format!("B-{:04}", n / BATCH),
                     qaqc_regime: regime,
@@ -282,7 +283,7 @@ fn test_each_check_fires_on_its_planted_defect_in_a_seeded_campaign() {
         )
     );
     assert!(
-        planted.rho.unwrap() > 0.5 && planted.p_two_sided.unwrap() < 1e-12,
+        planted.rho.unwrap().value() > 0.5 && planted.p_two_sided.unwrap().value() < 1e-12,
         "{planted:?}"
     );
     // 30 fresh-rock metres a hole, less the two whose recovery is missing or of unknown method.
@@ -306,7 +307,13 @@ fn test_each_check_fires_on_its_planted_defect_in_a_seeded_campaign() {
     for k in &cmp.comparisons {
         println!(
             "compare {} {} vs {}: means {:.3} {:.3} p {:?} {:?}",
-            k.domain, k.campaign, k.other, k.mean.0, k.mean.1, k.p_two_sided, k.state
+            k.domain,
+            k.campaign,
+            k.other,
+            k.mean.0.value(),
+            k.mean.1.value(),
+            k.p_two_sided,
+            k.state
         );
         assert_eq!(k.qq.len(), 9);
     }
@@ -335,13 +342,17 @@ fn test_each_check_fires_on_its_planted_defect_in_a_seeded_campaign() {
         let check = survey_runs(collar, &surveys, &policy).unwrap();
         states.push((collar.hole_id.clone(), check.state));
         if collar.hole_id == "D07" {
-            let worst = check.pairs.iter().map(|p| p.ratio).fold(0.0, f64::max);
+            let worst = check
+                .pairs
+                .iter()
+                .map(|p| p.ratio.value())
+                .fold(0.0, f64::max);
             println!(
                 "D07: worst ratio {worst:.2}, runs {:.3} m apart at {:?} mm",
-                check.separation_m.unwrap(),
+                check.separation_m.unwrap().value(),
                 check.at_depth_mm
             );
-            assert!(check.separation_m.unwrap() > 0.5);
+            assert!(check.separation_m.unwrap().value() > 0.5);
         }
     }
     let inconsistent: Vec<&str> = states
@@ -373,7 +384,10 @@ fn test_each_check_fires_on_its_planted_defect_in_a_seeded_campaign() {
                 if collar.hole_id == "D07" {
                     println!(
                         "D07 runs: {:.3} m apart at {} mm, sigma {:.3} m, ratio {:.2}",
-                        r.separation_m, r.at_depth_mm, r.sigma_m, r.ratio
+                        r.separation_m.value(),
+                        r.at_depth_mm,
+                        r.sigma_m.value(),
+                        r.ratio.value()
                     );
                 }
                 if r.state == RunState::Inconsistent {
@@ -490,10 +504,10 @@ fn test_the_statistical_checks_hold_their_level_and_find_their_defects_across_se
 
 fn orient(azimuth_deg: f64, dip_deg: f64) -> Option<Orientation> {
     Some(Orientation {
-        azimuth_deg,
-        dip_deg,
-        sigma_azimuth_deg: 0.5,
-        sigma_dip_deg: 0.25,
+        azimuth_deg: Qty::new(azimuth_deg),
+        dip_deg: Qty::new(dip_deg),
+        sigma_azimuth_deg: Qty::new(0.5),
+        sigma_dip_deg: Qty::new(0.25),
     })
 }
 
@@ -518,12 +532,12 @@ fn test_the_survey_and_collar_checks_have_their_hand_worked_answers() {
     };
     // Dip limit 3·√(0.25² + 0.25²) = 1.0607°.
     let ok = pair(-60.0, -59.0, 90.0, 90.0);
-    assert!((ok.pairs[0].ratio - 1.0 / (3.0 * 0.125_f64.sqrt())).abs() < 1e-12);
+    assert!((ok.pairs[0].ratio.value() - 1.0 / (3.0 * 0.125_f64.sqrt())).abs() < 1e-12);
     assert_eq!(ok.state, RunState::Consistent);
     assert_eq!(pair(-60.0, -58.9, 90.0, 90.0).state, RunState::Inconsistent);
     // Azimuth wraps through north: 359.5° to 0.3° is 0.8°; the limit is 3·√(0.5² + 0.5²) = 2.12°.
     let wrap = pair(-60.0, -60.0, 359.5, 0.3);
-    assert!((wrap.pairs[0].azimuth_difference_deg.unwrap() - 0.8).abs() < 1e-9);
+    assert!((wrap.pairs[0].azimuth_difference_deg.unwrap().value() - 0.8).abs() < 1e-9);
     assert_eq!(pair(-60.0, -60.0, 359.5, 2.5).state, RunState::Inconsistent);
     // Near vertical the azimuth says nothing and is not compared.
     let steep = pair(-88.0, -88.0, 10.0, 200.0);
@@ -564,7 +578,7 @@ fn test_the_survey_and_collar_checks_have_their_hand_worked_answers() {
     );
     assert_eq!(runs.at_depth_mm, Some(100_000));
     assert!(
-        (runs.separation_m.unwrap() - h.hypot(v)).abs() < 1e-9,
+        (runs.separation_m.unwrap().value() - h.hypot(v)).abs() < 1e-9,
         "{runs:?} vs {}",
         h.hypot(v)
     );
@@ -578,27 +592,27 @@ fn test_the_survey_and_collar_checks_have_their_hand_worked_answers() {
     assert_eq!(apart.separation_m, runs.separation_m.unwrap());
     let per_run = 0.25_f64.to_radians() * 5_000.0_f64.sqrt();
     assert!(
-        (apart.sigma_m - per_run * 2.0_f64.sqrt()).abs() < 2e-3,
+        (apart.sigma_m.value() - per_run * 2.0_f64.sqrt()).abs() < 2e-3,
         "{apart:?} vs {}",
         per_run * 2.0_f64.sqrt()
     );
     assert_eq!(apart.state, RunState::Consistent);
 
     // Collar against DTM: limit 3·√(0.1² + 0.3²) = 0.9487 m.
-    let elevation = hole.actual.as_ref().unwrap().elevation_m;
+    let elevation = hole.actual.as_ref().unwrap().elevation_m.value();
     let at = |residual: f64| {
         collar_dtm(
             &hole,
             &DtmElevation {
-                elevation_m: elevation - residual,
-                sigma_m: 0.3,
+                elevation_m: Qty::new(elevation - residual),
+                sigma_m: Qty::new(0.3),
             },
             &policy,
         )
         .unwrap()
     };
     let near = at(0.9);
-    assert!((near.limit_m.unwrap() - 3.0 * 0.1_f64.hypot(0.3)).abs() < 1e-12);
+    assert!((near.limit_m.unwrap().value() - 3.0 * 0.1_f64.hypot(0.3)).abs() < 1e-12);
     assert_eq!(
         (near.state, at(-1.0).state),
         (CollarDtmState::Agrees, CollarDtmState::Disagrees)
@@ -608,8 +622,8 @@ fn test_the_survey_and_collar_checks_have_their_hand_worked_answers() {
         ..collar("H2")
     };
     let dtm = DtmElevation {
-        elevation_m: elevation,
-        sigma_m: 0.3,
+        elevation_m: Qty::new(elevation),
+        sigma_m: Qty::new(0.3),
     };
     assert_eq!(
         collar_dtm(&planned_only, &dtm, &policy).unwrap().state,
@@ -621,7 +635,7 @@ fn test_the_survey_and_collar_checks_have_their_hand_worked_answers() {
         other => panic!("{other:?}"),
     };
     let bad_dtm = DtmElevation {
-        sigma_m: -0.1,
+        sigma_m: Qty::new(-0.1),
         ..dtm
     };
     assert_eq!(
@@ -633,7 +647,7 @@ fn test_the_survey_and_collar_checks_have_their_hand_worked_answers() {
         "checks.surveys"
     );
     let bad = CheckPolicy {
-        sigma_multiple: 0.0,
+        sigma_multiple: Qty::new(0.0),
         ..policy
     };
     assert_eq!(
@@ -675,7 +689,7 @@ fn test_the_index_and_grades_refuse_what_does_not_belong() {
         "checks.grades"
     );
     let mut grades = c.grades.clone();
-    grades[5].grade = f64::NAN;
+    grades[5].grade = Qty::new(f64::NAN);
     assert_eq!(
         field(compare_campaigns(&index, &grades, &policy).unwrap_err()),
         "checks.grades"

@@ -17,10 +17,12 @@
 //! importer's (plan §12.1).
 
 use fmine_core::det;
+use fmine_units::{Length, Qty};
 
 use crate::records::{
     Collar, DrillError, Orientation, Survey, SurveyInstrument, validate_collar, validate_survey,
 };
+use crate::{Degrees, UnitComponent};
 
 pub(crate) const DEG: f64 = core::f64::consts::PI / 180.0;
 
@@ -34,62 +36,62 @@ const ANTIPARALLEL: f64 = 1e-6;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Point {
     /// Easting, m.
-    pub easting_m: f64,
+    pub easting_m: Qty<Length>,
     /// Northing, m.
-    pub northing_m: f64,
+    pub northing_m: Qty<Length>,
     /// Elevation, m.
-    pub elevation_m: f64,
+    pub elevation_m: Qty<Length>,
 }
 
 /// A unit direction down the hole, by east, north and up components.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Direction {
     /// East component.
-    pub east: f64,
+    pub east: Qty<UnitComponent>,
     /// North component.
-    pub north: f64,
+    pub north: Qty<UnitComponent>,
     /// Up component; negative down the hole.
-    pub up: f64,
+    pub up: Qty<UnitComponent>,
 }
 
 impl Direction {
     /// The direction of a survey orientation (dip from horizontal, negative downward).
     #[must_use]
     pub fn of(orientation: &Orientation) -> Self {
-        let (sin_dip, cos_dip) = det::sin_cos(orientation.dip_deg * DEG);
-        let (sin_az, cos_az) = det::sin_cos(orientation.azimuth_deg * DEG);
+        let (sin_dip, cos_dip) = det::sin_cos(orientation.dip_deg.value() * DEG);
+        let (sin_az, cos_az) = det::sin_cos(orientation.azimuth_deg.value() * DEG);
         Self {
-            east: cos_dip * sin_az,
-            north: cos_dip * cos_az,
-            up: sin_dip,
+            east: Qty::new(cos_dip * sin_az),
+            north: Qty::new(cos_dip * cos_az),
+            up: Qty::new(sin_dip),
         }
     }
 
     /// Azimuth in [0, 360) and dip in [−90, 90], degrees. A vertical direction has azimuth 0.
     #[must_use]
-    pub fn azimuth_dip_deg(&self) -> (f64, f64) {
-        let horizontal = det::hypot(self.east, self.north);
-        let dip = det::atan2(self.up, horizontal) / DEG;
-        let mut azimuth = det::atan2(self.east, self.north) / DEG;
+    pub fn azimuth_dip_deg(&self) -> (Qty<Degrees>, Qty<Degrees>) {
+        let horizontal = det::hypot(self.east.value(), self.north.value());
+        let dip = det::atan2(self.up.value(), horizontal) / DEG;
+        let mut azimuth = det::atan2(self.east.value(), self.north.value()) / DEG;
         if azimuth < 0.0 {
             azimuth += 360.0;
         }
         if azimuth >= 360.0 {
             azimuth = 0.0;
         }
-        (azimuth, dip)
+        (Qty::new(azimuth), Qty::new(dip))
     }
 
     pub(crate) const fn v(self) -> [f64; 3] {
-        [self.east, self.north, self.up]
+        [self.east.value(), self.north.value(), self.up.value()]
     }
 
     fn from_v(v: [f64; 3]) -> Self {
         let n = norm(v);
         Self {
-            east: v[0] / n,
-            north: v[1] / n,
-            up: v[2] / n,
+            east: Qty::new(v[0] / n),
+            north: Qty::new(v[1] / n),
+            up: Qty::new(v[2] / n),
         }
     }
 }
@@ -357,9 +359,9 @@ fn norm(a: [f64; 3]) -> f64 {
 
 fn shifted(p: Point, offset: [f64; 3]) -> Point {
     Point {
-        easting_m: p.easting_m + offset[0],
-        northing_m: p.northing_m + offset[1],
-        elevation_m: p.elevation_m + offset[2],
+        easting_m: Qty::new(p.easting_m.value() + offset[0]),
+        northing_m: Qty::new(p.northing_m.value() + offset[1]),
+        elevation_m: Qty::new(p.elevation_m.value() + offset[2]),
     }
 }
 

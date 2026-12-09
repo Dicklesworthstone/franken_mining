@@ -21,6 +21,7 @@ use fmine_io::acquire::{
 use fmine_io::dialects::{ColumnBasis, IoDialectRegistry};
 use fmine_object::store::CasStore;
 use fmine_registry::RegistryCatalog;
+use fmine_units::Qty;
 
 const COLLARS: &[u8] =
     b"HOLEID,EAST,NORTH,RL,MAXDEPTH\nH1,500000,4500000,1500,6\nH2,500010,4500000,1500,4\n";
@@ -162,18 +163,24 @@ fn imported_composites_respect_domains_and_keep_every_source_and_missing_span() 
             }
         );
         assert_eq!(c.sampled_mm, sampled);
-        assert_eq!(c.value, Some(Bounds { lo, hi }));
+        assert_eq!(
+            c.value,
+            Some(Bounds {
+                lo: Qty::new(lo),
+                hi: Qty::new(hi),
+            })
+        );
         assert_eq!(c.inputs, indices);
     }
     assert_eq!(
         h.set.conservation.inputs,
         Bounds {
-            lo: 12_000.0,
-            hi: 14_000.0
+            lo: Qty::new(12_000.0),
+            hi: Qty::new(14_000.0),
         }
     );
     assert_eq!(h.set.conservation.composites, h.set.conservation.inputs);
-    assert_eq!(h.set.conservation.relative_error, 0.0);
+    assert_eq!(h.set.conservation.relative_error.value(), 0.0);
     assert_eq!((out[1].sampled_mm, out[1].unsampled_mm), (0, 4000));
     assert_eq!(out[1].missing.len(), 1);
     assert!(
@@ -207,11 +214,17 @@ fn censoring_is_bounded_missing_is_unweighted_and_residuals_still_conserve() {
     let out = prepare_composites(&holes, &spec(), &domains).expect("bounded composite");
     assert_eq!(
         out[0].set.composites[1].value,
-        Some(Bounds { lo: 1.5, hi: 2.5 })
+        Some(Bounds {
+            lo: Qty::new(1.5),
+            hi: Qty::new(2.5),
+        })
     );
     assert_eq!(
         out[0].set.composites[2].value,
-        Some(Bounds { lo: 5.0, hi: 5.0 })
+        Some(Bounds {
+            lo: Qty::new(5.0),
+            hi: Qty::new(5.0),
+        })
     );
     assert_eq!(
         out[0].set.composites[2].sampled_mm, 1000,
@@ -255,11 +268,11 @@ fn censoring_is_bounded_missing_is_unweighted_and_residuals_still_conserve() {
         assert_eq!(
             set.conservation.inputs,
             Bounds {
-                lo: 12_000.0,
-                hi: 14_000.0
+                lo: Qty::new(12_000.0),
+                hi: Qty::new(14_000.0),
             }
         );
-        assert!(set.conservation.relative_error <= 1e-12);
+        assert!(set.conservation.relative_error.value() <= 1e-12);
     }
 }
 

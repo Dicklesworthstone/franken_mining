@@ -18,6 +18,7 @@ use fmine_ledger::l0::L0Ledger;
 use fmine_projection::drill::DrillStore;
 use fmine_projection::drill::sharded::ShardedDrillStore;
 use fmine_projection::projection::Projection;
+use fmine_units::Qty;
 
 fn build_ledger(include_hidden: bool) -> L0Ledger {
     let mut ledger = L0Ledger::new();
@@ -36,12 +37,12 @@ fn build_ledger(include_hidden: bool) -> L0Ledger {
             planned: None,
             actual: Some(Position {
                 crs: "EPSG:32735".to_string(),
-                easting_m: 421_000.0,
-                northing_m: 8_652_000.0,
-                elevation_m: 1_300.0,
+                easting_m: Qty::new(421_000.0),
+                northing_m: Qty::new(8_652_000.0),
+                elevation_m: Qty::new(1_300.0),
                 method: PositionMethod::TotalStation,
-                sigma_horizontal_m: 0.05,
-                sigma_vertical_m: 0.1,
+                sigma_horizontal_m: Qty::new(0.05),
+                sigma_vertical_m: Qty::new(0.1),
             }),
         })),
         Change::Put(DrillRecord::Interval(Interval {
@@ -61,7 +62,7 @@ fn build_ledger(include_hidden: bool) -> L0Ledger {
         Change::Put(DrillRecord::Sample(Sample {
             sample_id: "S-1".to_string(),
             interval_ids: vec!["I-1".to_string()],
-            mass_g: Some(2_500.0),
+            mass_g: Some(Qty::new(2_500.0)),
             sample_type: SampleType::HalfCore,
             splitter: "saw".to_string(),
             custody: Vec::new(),
@@ -87,7 +88,7 @@ fn build_ledger(include_hidden: bool) -> L0Ledger {
             analyte: "Au".to_string(),
             method: AssayMethod::FireAssayAas,
             value: AssayValue::Measured {
-                mass_fraction: 1.5e-6,
+                mass_fraction: Qty::new(1.5e-6),
             },
             lab: "ALS-Reno".to_string(),
             lab_batch: "B-1".to_string(),
@@ -138,7 +139,7 @@ fn build_ledger(include_hidden: bool) -> L0Ledger {
         batch0.push(Change::Put(DrillRecord::Sample(Sample {
             sample_id: "S-2".to_string(),
             interval_ids: vec!["I-2".to_string()],
-            mass_g: Some(2_500.0),
+            mass_g: Some(Qty::new(2_500.0)),
             sample_type: SampleType::HalfCore,
             splitter: "saw".to_string(),
             custody: Vec::new(),
@@ -146,7 +147,7 @@ fn build_ledger(include_hidden: bool) -> L0Ledger {
         batch0.push(Change::Put(DrillRecord::Sample(Sample {
             sample_id: "S-3".to_string(),
             interval_ids: vec!["I-3".to_string()],
-            mass_g: Some(2_500.0),
+            mass_g: Some(Qty::new(2_500.0)),
             sample_type: SampleType::HalfCore,
             splitter: "saw".to_string(),
             custody: Vec::new(),
@@ -158,7 +159,7 @@ fn build_ledger(include_hidden: bool) -> L0Ledger {
             analyte: "Au".to_string(),
             method: AssayMethod::FireAssayAas,
             value: AssayValue::Measured {
-                mass_fraction: 45.0e-6,
+                mass_fraction: Qty::new(45.0e-6),
             },
             lab: "ALS-Reno".to_string(),
             lab_batch: "B-1".to_string(),
@@ -182,7 +183,7 @@ fn build_ledger(include_hidden: bool) -> L0Ledger {
             analyte: "Au".to_string(),
             method: AssayMethod::FireAssayAas,
             value: AssayValue::Measured {
-                mass_fraction: 12.0e-6,
+                mass_fraction: Qty::new(12.0e-6),
             },
             lab: "ALS-Reno".to_string(),
             lab_batch: "B-1".to_string(),

@@ -13,13 +13,17 @@ use fmine_drill::composite::{
 use fmine_drill::join::Span;
 use fmine_drill::records::{AssayValue, DrillError};
 use fmine_evidence::RefusalCode;
+use fmine_units::Qty;
 
 fn span(from_mm: u64, to_mm: u64) -> Span {
     Span { from_mm, to_mm }
 }
 
 fn exact(v: f64) -> Bounds {
-    Bounds { lo: v, hi: v }
+    Bounds {
+        lo: Qty::new(v),
+        hi: Qty::new(v),
+    }
 }
 
 fn input(from_mm: u64, to_mm: u64, v: f64) -> Input {
@@ -56,7 +60,7 @@ fn values(cs: &[Composite]) -> Vec<Option<f64>> {
         .map(|c| {
             c.value.map(|b| {
                 assert_eq!(b.lo, b.hi);
-                b.lo
+                b.lo.value()
             })
         })
         .collect()
@@ -82,7 +86,7 @@ fn test_length_weighted_composites_have_their_known_values_and_respect_domains()
         SpatialSupport::Composite { length_mm: 2000 }
     );
     assert_eq!(set.conservation.inputs, exact(2250.0));
-    assert_eq!(set.conservation.relative_error, 0.0);
+    assert_eq!(set.conservation.relative_error.value(), 0.0);
 
     // An input across a contact is shared between the two domains; no composite crosses it.
     let set = composite(
@@ -208,11 +212,11 @@ fn test_unsampled_core_mass_weighting_censoring_and_extensive_quantities() {
 
     // Mass weighting: (3 kg × 0.25 + 1 kg × 1.0) / 4 kg, where length weighting gives 0.625.
     let heavy = Input {
-        mass_kg: Some(3.0),
+        mass_kg: Some(Qty::new(3.0)),
         ..input(0, 1000, 0.25)
     };
     let light = Input {
-        mass_kg: Some(1.0),
+        mass_kg: Some(Qty::new(1.0)),
         ..input(1000, 2000, 1.0)
     };
     let mass = Rule {
@@ -221,7 +225,7 @@ fn test_unsampled_core_mass_weighting_censoring_and_extensive_quantities() {
     };
     let set = composite(&[domain("A", 0, 2000)], &[heavy, light], &mass).unwrap();
     assert_eq!(values(&set.composites), [Some(0.4375)]);
-    assert_eq!(set.composites[0].weight, 4.0);
+    assert_eq!(set.composites[0].weight.value(), 4.0);
     assert_eq!(set.conservation.inputs, exact(1.75));
     let set = composite(
         &[domain("A", 0, 2000)],
@@ -232,7 +236,7 @@ fn test_unsampled_core_mass_weighting_censoring_and_extensive_quantities() {
     assert_eq!(values(&set.composites), [Some(0.625)]);
     // An input split between composites lends each the mass of its share.
     let split = Input {
-        mass_kg: Some(4.0),
+        mass_kg: Some(Qty::new(4.0)),
         ..input(0, 2000, 0.5)
     };
     let set = composite(
@@ -247,32 +251,48 @@ fn test_unsampled_core_mass_weighting_censoring_and_extensive_quantities() {
     assert!(
         set.composites
             .iter()
-            .all(|c| c.weight == 1.0 && c.value == Some(exact(0.5)))
+            .all(|c| c.weight.value() == 1.0 && c.value == Some(exact(0.5)))
     );
 
     // Censored inputs give bounds; nothing is substituted.
     assert_eq!(
-        Bounds::of(&AssayValue::Measured { mass_fraction: 0.5 }),
+        Bounds::of(&AssayValue::Measured {
+            mass_fraction: Qty::new(0.5),
+        }),
         exact(0.5)
     );
     assert_eq!(
-        Bounds::of(&AssayValue::BelowDetection { limit: 0.25 }),
-        Bounds { lo: 0.0, hi: 0.25 }
+        Bounds::of(&AssayValue::BelowDetection {
+            limit: Qty::new(0.25),
+        }),
+        Bounds {
+            lo: Qty::new(0.0),
+            hi: Qty::new(0.25),
+        }
     );
     assert_eq!(
-        Bounds::of(&AssayValue::AboveUpper { limit: 0.75 }),
-        Bounds { lo: 0.75, hi: 1.0 }
+        Bounds::of(&AssayValue::AboveUpper {
+            limit: Qty::new(0.75),
+        }),
+        Bounds {
+            lo: Qty::new(0.75),
+            hi: Qty::new(1.0),
+        }
     );
     let set = composite(
         &[domain("A", 0, 4000)],
         &[
             input(0, 1000, 0.5),
             Input {
-                value: Bounds::of(&AssayValue::BelowDetection { limit: 0.25 }),
+                value: Bounds::of(&AssayValue::BelowDetection {
+                    limit: Qty::new(0.25),
+                }),
                 ..input(1000, 2000, 0.0)
             },
             Input {
-                value: Bounds::of(&AssayValue::AboveUpper { limit: 0.75 }),
+                value: Bounds::of(&AssayValue::AboveUpper {
+                    limit: Qty::new(0.75),
+                }),
                 ..input(2000, 4000, 0.0)
             },
         ],
@@ -284,17 +304,20 @@ fn test_unsampled_core_mass_weighting_censoring_and_extensive_quantities() {
         bounds,
         [
             Bounds {
-                lo: 0.25,
-                hi: 0.375
+                lo: Qty::new(0.25),
+                hi: Qty::new(0.375),
             },
-            Bounds { lo: 0.75, hi: 1.0 }
+            Bounds {
+                lo: Qty::new(0.75),
+                hi: Qty::new(1.0),
+            }
         ]
     );
     assert_eq!(
         set.conservation.inputs,
         Bounds {
-            lo: 2000.0,
-            hi: 2750.0
+            lo: Qty::new(2000.0),
+            hi: Qty::new(2750.0),
         }
     );
 
@@ -383,24 +406,27 @@ fn brute(c: &Composite, inputs: &[Input], rule: &Rule) -> Option<Bounds> {
             AdditivityClass::IntensiveWeighted => {
                 let wi = match rule.weighting {
                     Weighting::Length => shared,
-                    Weighting::Mass => i.mass_kg.unwrap() * fraction,
+                    Weighting::Mass => i.mass_kg.unwrap().value() * fraction,
                 };
                 w += wi;
-                lo += wi * i.value.lo;
-                hi += wi * i.value.hi;
+                lo += wi * i.value.lo.value();
+                hi += wi * i.value.hi.value();
             }
             _ => {
-                lo += i.value.lo * fraction;
-                hi += i.value.hi * fraction;
+                lo += i.value.lo.value() * fraction;
+                hi += i.value.hi.value() * fraction;
             }
         }
     }
     any.then(|| match rule.additivity {
         AdditivityClass::IntensiveWeighted => Bounds {
-            lo: lo / w,
-            hi: hi / w,
+            lo: Qty::new(lo / w),
+            hi: Qty::new(hi / w),
         },
-        _ => Bounds { lo, hi },
+        _ => Bounds {
+            lo: Qty::new(lo),
+            hi: Qty::new(hi),
+        },
     })
 }
 
@@ -408,8 +434,8 @@ fn total(cs: &[Composite], rule: &Rule) -> f64 {
     cs.iter()
         .filter_map(|c| {
             c.value.map(|v| match rule.additivity {
-                AdditivityClass::IntensiveWeighted => c.weight * v.lo,
-                _ => v.lo,
+                AdditivityClass::IntensiveWeighted => c.weight.value() * v.lo.value(),
+                _ => v.lo.value(),
             })
         })
         .sum()
@@ -496,17 +522,20 @@ fn test_seeded_random_holes_conserve_tile_their_domains_and_match_brute_force() 
             .map(|s| {
                 let g = rng.unit() * 0.05;
                 let value = match rng.below(10) {
-                    0 => Bounds { lo: 0.0, hi: 0.001 },
+                    0 => Bounds {
+                        lo: Qty::new(0.0),
+                        hi: Qty::new(0.001),
+                    },
                     1 => Bounds {
-                        lo: g,
-                        hi: (g * 3.0).min(1.0),
+                        lo: Qty::new(g),
+                        hi: Qty::new((g * 3.0).min(1.0)),
                     },
                     _ => exact(g),
                 };
                 Input {
                     span: s,
                     value,
-                    mass_kg: Some(0.5 + rng.unit() * 6.0),
+                    mass_kg: Some(Qty::new(0.5 + rng.unit() * 6.0)),
                 }
             })
             .collect();
@@ -534,29 +563,33 @@ fn test_seeded_random_holes_conserve_tile_their_domains_and_match_brute_force() 
                             (None, None) => assert_eq!(c.sampled_mm, 0, "{what}"),
                             (Some(v), Some(b)) => {
                                 worst_value = worst_value
-                                    .max(relative(v.lo, b.lo))
-                                    .max(relative(v.hi, b.hi));
+                                    .max(relative(v.lo.value(), b.lo.value()))
+                                    .max(relative(v.hi.value(), b.hi.value()));
                             }
                             (v, b) => panic!("{what}: {v:?} against brute force {b:?}"),
                         }
                     }
                     let c = set.conservation;
-                    assert!(c.relative_error <= CONSERVATION_TOLERANCE, "{what}: {c:?}");
-                    worst = worst.max(c.relative_error);
+                    assert!(
+                        c.relative_error.value() <= CONSERVATION_TOLERANCE,
+                        "{what}: {c:?}"
+                    );
+                    worst = worst.max(c.relative_error.value());
                     // The totals the check compares are what they say: recomputed here from the composites.
                     let all: Vec<Composite> =
                         set.composites.iter().chain(&set.dropped).cloned().collect();
                     assert!(
-                        relative(total(&all, &rule), c.composites.lo) < 1e-13,
+                        relative(total(&all, &rule), c.composites.lo.value()) < 1e-13,
                         "{what}"
                     );
                     // Control: leaving the dropped pieces out of the total loses core the check would catch.
                     if set
                         .dropped
                         .iter()
-                        .any(|d| d.value.is_some_and(|v| v.lo > 0.0))
+                        .any(|d| d.value.is_some_and(|v| v.lo.value() > 0.0))
                     {
-                        control = control.max(relative(total(&set.composites, &rule), c.inputs.lo));
+                        control = control
+                            .max(relative(total(&set.composites, &rule), c.inputs.lo.value()));
                     }
                 }
             }
@@ -637,7 +670,10 @@ fn test_what_cannot_be_composited_is_refused() {
             "bounds out of order",
             a.to_vec(),
             vec![Input {
-                value: Bounds { lo: 0.5, hi: 0.25 },
+                value: Bounds {
+                    lo: Qty::new(0.5),
+                    hi: Qty::new(0.25),
+                },
                 ..input(0, 4000, 0.0)
             }],
             rule(1000, Residual::Keep),

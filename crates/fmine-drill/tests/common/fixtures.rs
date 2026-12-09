@@ -2,6 +2,7 @@
 //! the ones it names.
 
 use fmine_core::hash::sha256;
+use fmine_units::Qty;
 
 use super::records::{
     Alteration, AssayMethod, AssayResult, AssayValue, CertificateRef, Collar, CustodyEvent,
@@ -13,12 +14,12 @@ use super::records::{
 pub fn position(easting_m: f64) -> Position {
     Position {
         crs: "EPSG:32735".to_string(),
-        easting_m,
-        northing_m: 8_652_100.25,
-        elevation_m: 1_312.5,
+        easting_m: Qty::new(easting_m),
+        northing_m: Qty::new(8_652_100.25),
+        elevation_m: Qty::new(1_312.5),
         method: PositionMethod::DifferentialGnss,
-        sigma_horizontal_m: 0.05,
-        sigma_vertical_m: 0.1,
+        sigma_horizontal_m: Qty::new(0.05),
+        sigma_vertical_m: Qty::new(0.1),
     }
 }
 
@@ -29,8 +30,8 @@ pub fn collar(hole_id: &str) -> Collar {
         program: "2026 infill".to_string(),
         planned: Some(Position {
             method: PositionMethod::Design,
-            sigma_horizontal_m: 1.0,
-            sigma_vertical_m: 1.0,
+            sigma_horizontal_m: Qty::new(1.0),
+            sigma_vertical_m: Qty::new(1.0),
             ..position(421_000.0)
         }),
         actual: Some(position(421_000.4)),
@@ -44,10 +45,10 @@ pub fn survey(survey_id: &str, hole_id: &str, depth_mm: u64) -> Survey {
         depth_mm,
         instrument: SurveyInstrument::Gyro,
         orientation: Some(Orientation {
-            azimuth_deg: 87.5,
-            dip_deg: -62.0,
-            sigma_azimuth_deg: 0.5,
-            sigma_dip_deg: 0.25,
+            azimuth_deg: Qty::new(87.5),
+            dip_deg: Qty::new(-62.0),
+            sigma_azimuth_deg: Qty::new(0.5),
+            sigma_dip_deg: Qty::new(0.25),
         }),
         magnetic_interference: false,
         run: RunDirection::Out,
@@ -61,7 +62,7 @@ pub fn interval(interval_id: &str, hole_id: &str, from_mm: u64, to_mm: u64) -> I
         from_mm,
         to_mm,
         recovery: Some(Recovery {
-            percent: 97.5,
+            percent: Qty::new(97.5),
             method: RecoveryMethod::Length,
         }),
         lithology: "SCHIST".to_string(),
@@ -81,7 +82,7 @@ pub fn sample(sample_id: &str, interval_ids: &[&str]) -> Sample {
     Sample {
         sample_id: sample_id.to_string(),
         interval_ids: interval_ids.iter().map(|s| (*s).to_string()).collect(),
-        mass_g: Some(3_250.0),
+        mass_g: Some(Qty::new(3_250.0)),
         sample_type: SampleType::HalfCore,
         splitter: "core saw".to_string(),
         custody: vec![
@@ -131,7 +132,7 @@ pub fn result(
         analyte: "Cu".to_string(),
         method: AssayMethod::FourAcidIcpOes,
         value: AssayValue::Measured {
-            mass_fraction: 0.0062,
+            mass_fraction: Qty::new(0.0062),
         },
         lab: lab.to_string(),
         lab_batch: "LB-2211".to_string(),
@@ -171,7 +172,7 @@ pub fn qc_material(sample_id: &str) -> Sample {
     Sample {
         sample_id: sample_id.to_string(),
         interval_ids: Vec::new(),
-        mass_g: Some(60.0),
+        mass_g: Some(Qty::new(60.0)),
         sample_type: SampleType::QcMaterial,
         splitter: String::new(),
         custody: Vec::new(),
@@ -184,9 +185,9 @@ pub fn crm(insertion_id: &str, sample_id: &str) -> QcInsertion {
         sample_id: sample_id.to_string(),
         kind: QcKind::Crm {
             crm_id: "CRM-CU-1".to_string(),
-            certified_mass_fraction: 0.0048,
-            sigma_c: 0.000_12,
-            sigma_l: 0.000_09,
+            certified_mass_fraction: Qty::new(0.0048),
+            sigma_c: Qty::new(0.000_12),
+            sigma_l: Qty::new(0.000_09),
             certificate_source: "supplier certificate 2025".to_string(),
         },
     }

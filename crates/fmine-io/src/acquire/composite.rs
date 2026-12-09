@@ -13,7 +13,7 @@ use fmine_drill::composite::{
 };
 use fmine_drill::join::Span;
 use fmine_evidence::{Refusal, RefusalCode};
-use fmine_units::ExactQty;
+use fmine_units::{ExactQty, Qty};
 
 use super::AssayReading;
 use super::drill::{PreparedAssay, PreparedHole};
@@ -191,8 +191,8 @@ fn value(reading: &AssayReading, spec: &CompositeSpec) -> Result<Option<Bounds>,
         ));
     }
     Ok(Some(Bounds {
-        lo: if censored { 0.0 } else { projected },
-        hi: projected,
+        lo: Qty::new(if censored { 0.0 } else { projected }),
+        hi: Qty::new(projected),
     }))
 }
 

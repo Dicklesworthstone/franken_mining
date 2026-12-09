@@ -11,6 +11,7 @@ use fmine_ledger::batch::{DeltaKind, DeltaOp};
 use fmine_ledger::cell::CellLease;
 use fmine_ledger::l0::L0Ledger;
 use fmine_ledger::segment::SemanticSegmentWriter;
+use fmine_units::Qty;
 
 use fmine_core::hash::Digest32;
 use fmine_drill::lab::LabBook;
@@ -219,9 +220,9 @@ fn resurveyed(east_shift_m: f64) -> Collar {
     let mut c = collar("H1");
     let actual = c.actual.as_mut().unwrap();
     *actual = Position {
-        easting_m: actual.easting_m + east_shift_m,
+        easting_m: Qty::new(actual.easting_m.value() + east_shift_m),
         method: PositionMethod::TotalStation,
-        sigma_horizontal_m: 0.01,
+        sigma_horizontal_m: Qty::new(0.01),
         ..actual.clone()
     };
     c

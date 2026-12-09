@@ -7,6 +7,7 @@ use fmine_qaqc::insertion::{
     BlankFailureMode, BlankObservation, BlankStatus, PrecedingSampleGrade, SiteBlankRule,
     evaluate_blanks,
 };
+use fmine_units::Qty;
 
 fn observation(value: AssayValue, preceding: Option<PrecedingSampleGrade>) -> BlankObservation {
     BlankObservation {
@@ -23,7 +24,7 @@ fn observation(value: AssayValue, preceding: Option<PrecedingSampleGrade>) -> Bl
 fn measured(value: f64, preceding: Option<PrecedingSampleGrade>) -> BlankObservation {
     observation(
         AssayValue::Measured {
-            mass_fraction: value,
+            mass_fraction: Qty::new(value),
         },
         preceding,
     )
@@ -50,16 +51,30 @@ fn statuses(rows: &[BlankObservation], mode: BlankFailureMode) -> Vec<BlankStatu
 #[test]
 fn censored_blanks_are_classified_against_the_policy_without_substitution() {
     let values = [
-        AssayValue::BelowDetection { limit: 0.125 },
-        AssayValue::BelowDetection { limit: 0.25 },
-        AssayValue::BelowDetection { limit: 0.5 },
-        AssayValue::Measured {
-            mass_fraction: 0.25,
+        AssayValue::BelowDetection {
+            limit: Qty::new(0.125),
         },
-        AssayValue::Measured { mass_fraction: 0.5 },
-        AssayValue::AboveUpper { limit: 0.125 },
-        AssayValue::AboveUpper { limit: 0.25 },
-        AssayValue::AboveUpper { limit: 0.75 },
+        AssayValue::BelowDetection {
+            limit: Qty::new(0.25),
+        },
+        AssayValue::BelowDetection {
+            limit: Qty::new(0.5),
+        },
+        AssayValue::Measured {
+            mass_fraction: Qty::new(0.25),
+        },
+        AssayValue::Measured {
+            mass_fraction: Qty::new(0.5),
+        },
+        AssayValue::AboveUpper {
+            limit: Qty::new(0.125),
+        },
+        AssayValue::AboveUpper {
+            limit: Qty::new(0.25),
+        },
+        AssayValue::AboveUpper {
+            limit: Qty::new(0.75),
+        },
     ];
     let rows: Vec<_> = values
         .into_iter()
@@ -247,7 +262,12 @@ fn physical_upper_bound_can_prove_censored_pass_and_empty_batches_have_no_rate()
         dl_multiple: 2.0,
     });
     let result = evaluate_blanks(
-        &[observation(AssayValue::AboveUpper { limit: 0.75 }, None)],
+        &[observation(
+            AssayValue::AboveUpper {
+                limit: Qty::new(0.75),
+            },
+            None,
+        )],
         &policy,
     )
     .unwrap();
@@ -280,14 +300,24 @@ fn invalid_ranges_and_lost_positive_thresholds_refuse() {
     for limit in [0.0, -0.1, 1.1, f64::NAN, f64::INFINITY] {
         assert!(
             evaluate_blanks(
-                &[observation(AssayValue::BelowDetection { limit }, None)],
+                &[observation(
+                    AssayValue::BelowDetection {
+                        limit: Qty::new(limit),
+                    },
+                    None
+                )],
                 &policy
             )
             .is_err()
         );
         assert!(
             evaluate_blanks(
-                &[observation(AssayValue::AboveUpper { limit }, None)],
+                &[observation(
+                    AssayValue::AboveUpper {
+                        limit: Qty::new(limit),
+                    },
+                    None
+                )],
                 &policy
             )
             .is_err()
@@ -306,7 +336,12 @@ fn invalid_ranges_and_lost_positive_thresholds_refuse() {
     // There is no mass fraction strictly above one.
     assert!(
         evaluate_blanks(
-            &[observation(AssayValue::AboveUpper { limit: 1.0 }, None)],
+            &[observation(
+                AssayValue::AboveUpper {
+                    limit: Qty::new(1.0),
+                },
+                None
+            )],
             &policy
         )
         .is_err()

@@ -23,6 +23,7 @@ use fmine_drill::records::{
 use fmine_geostat::GeostatError;
 use fmine_geostat::experimental::{Direction, Lag, Lags, Pairs, experimental};
 use fmine_geostat::samples::{Censored, Sample, SampleSet, from_composites};
+use fmine_units::Qty;
 
 const CRS: &str = "EPSG:32735";
 
@@ -243,12 +244,12 @@ fn collar(hole_id: &str, easting_m: f64) -> Collar {
         planned: None,
         actual: Some(Position {
             crs: CRS.to_string(),
-            easting_m,
-            northing_m: 8_652_100.0,
-            elevation_m: 1_300.0,
+            easting_m: Qty::new(easting_m),
+            northing_m: Qty::new(8_652_100.0),
+            elevation_m: Qty::new(1_300.0),
             method: PositionMethod::DifferentialGnss,
-            sigma_horizontal_m: 0.05,
-            sigma_vertical_m: 0.1,
+            sigma_horizontal_m: Qty::new(0.05),
+            sigma_vertical_m: Qty::new(0.1),
         }),
     }
 }
@@ -260,10 +261,10 @@ fn vertical(hole_id: &str) -> Survey {
         depth_mm: 0,
         instrument: SurveyInstrument::Gyro,
         orientation: Some(Orientation {
-            azimuth_deg: 0.0,
-            dip_deg: -90.0,
-            sigma_azimuth_deg: 0.5,
-            sigma_dip_deg: 0.25,
+            azimuth_deg: Qty::new(0.0),
+            dip_deg: Qty::new(-90.0),
+            sigma_azimuth_deg: Qty::new(0.5),
+            sigma_dip_deg: Qty::new(0.25),
         }),
         magnetic_interference: false,
         run: RunDirection::Out,
@@ -276,7 +277,10 @@ fn metre(from_m: u64, lo: f64, hi: f64) -> Input {
             from_mm: 1_000 * from_m,
             to_mm: 1_000 * (from_m + 1),
         },
-        value: Bounds { lo, hi },
+        value: Bounds {
+            lo: Qty::new(lo),
+            hi: Qty::new(hi),
+        },
         mass_kg: None,
     }
 }

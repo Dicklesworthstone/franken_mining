@@ -39,6 +39,7 @@ use fmine_ledger::batch::{DeltaBatch, FMT_LEDGER_V2, GENESIS_PREV_HASH};
 use fmine_projection::drill::boxes::Box3;
 use fmine_projection::drill::{DrillStore, DrillStoreError, Index, IndexState};
 use fmine_projection::projection::Projection;
+use fmine_units::Qty;
 
 const CELL: &str = "CELL-SITE(drill-scale)";
 const CRS: &str = "EPSG:32735";
@@ -71,12 +72,12 @@ fn hole_changes(h: usize, side: usize, relog: Option<u64>) -> Vec<Change> {
             planned: None,
             actual: Some(Position {
                 crs: CRS.to_string(),
-                easting_m: 400_000.0 + SPACING_M * col as f64,
-                northing_m: 8_640_000.0 + SPACING_M * row as f64,
-                elevation_m: 1_300.0,
+                easting_m: Qty::new(400_000.0 + SPACING_M * col as f64),
+                northing_m: Qty::new(8_640_000.0 + SPACING_M * row as f64),
+                elevation_m: Qty::new(1_300.0),
                 method: PositionMethod::DifferentialGnss,
-                sigma_horizontal_m: 0.05,
-                sigma_vertical_m: 0.1,
+                sigma_horizontal_m: Qty::new(0.05),
+                sigma_vertical_m: Qty::new(0.1),
             }),
         })));
         for (k, dip) in [-60.0, -70.0, -80.0].into_iter().enumerate() {
@@ -86,10 +87,10 @@ fn hole_changes(h: usize, side: usize, relog: Option<u64>) -> Vec<Change> {
                 depth_mm: 40_000 * k as u64,
                 instrument: SurveyInstrument::Gyro,
                 orientation: Some(Orientation {
-                    azimuth_deg: 45.0 + 5.0 * k as f64,
-                    dip_deg: dip,
-                    sigma_azimuth_deg: 0.5,
-                    sigma_dip_deg: 0.25,
+                    azimuth_deg: Qty::new(45.0 + 5.0 * k as f64),
+                    dip_deg: Qty::new(dip),
+                    sigma_azimuth_deg: Qty::new(0.5),
+                    sigma_dip_deg: Qty::new(0.25),
                 }),
                 magnetic_interference: false,
                 run: RunDirection::Out,

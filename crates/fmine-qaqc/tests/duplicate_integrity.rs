@@ -8,14 +8,19 @@ use fmine_qaqc::duplicates::{
     DuplicatePair, DuplicatePairStatus, DuplicatePolicy, StageDecompositionStatus,
     decompose_duplicate_stages, evaluate_duplicates,
 };
+use fmine_units::Qty;
 
 fn pair(id: usize, a: f64, b: f64) -> DuplicatePair {
     DuplicatePair {
         original_sample_id: format!("S{id}"),
         duplicate_sample_id: format!("D{id}"),
         stage: DuplicateStage::Pulp,
-        original: AssayValue::Measured { mass_fraction: a },
-        duplicate: AssayValue::Measured { mass_fraction: b },
+        original: AssayValue::Measured {
+            mass_fraction: Qty::new(a),
+        },
+        duplicate: AssayValue::Measured {
+            mass_fraction: Qty::new(b),
+        },
         original_sample_type: Some(SampleType::HalfCore),
         duplicate_sample_type: Some(SampleType::HalfCore),
         original_mass_g: Some(500.0),
@@ -39,7 +44,9 @@ fn precision_keeps_every_exclusion_and_marks_missing_support_unverified() {
         pair(5, 0.1, 0.2),
     ];
     pairs[2].original_mass_g = None;
-    pairs[3].original = AssayValue::BelowDetection { limit: 0.1 };
+    pairs[3].original = AssayValue::BelowDetection {
+        limit: Qty::new(0.1),
+    };
     pairs[5].duplicate_sample_type = Some(SampleType::QuarterCore);
     let got = evaluate_duplicates(&pairs, &DuplicatePolicy::default()).unwrap();
     assert_eq!((got.input_pairs, got.valid_pairs), (6, 3));
@@ -85,7 +92,9 @@ fn precision_keeps_every_exclusion_and_marks_missing_support_unverified() {
 fn invalid_values_cannot_hide_behind_censoring_or_support_exclusions() {
     for bad in [f64::NAN, f64::INFINITY, -0.1, 1.1] {
         let mut p = pair(1, bad, 0.1);
-        p.duplicate = AssayValue::BelowDetection { limit: 0.1 };
+        p.duplicate = AssayValue::BelowDetection {
+            limit: Qty::new(0.1),
+        };
         assert!(matches!(
             evaluate_duplicates(&[pair(0, 0.1, 0.2), p], &DuplicatePolicy::default()),
             Err(QaqcError::InvalidParameter { .. })
@@ -93,8 +102,12 @@ fn invalid_values_cannot_hide_behind_censoring_or_support_exclusions() {
     }
     for limit in [f64::NAN, f64::INFINITY, 0.0, -0.1, 1.1] {
         for value in [
-            AssayValue::BelowDetection { limit },
-            AssayValue::AboveUpper { limit },
+            AssayValue::BelowDetection {
+                limit: Qty::new(limit),
+            },
+            AssayValue::AboveUpper {
+                limit: Qty::new(limit),
+            },
         ] {
             let mut p = pair(1, 0.1, 0.2);
             p.duplicate = value;
@@ -115,7 +128,9 @@ fn invalid_values_cannot_hide_behind_censoring_or_support_exclusions() {
         ));
     }
     let mut impossible = pair(1, 0.1, 0.2);
-    impossible.duplicate = AssayValue::AboveUpper { limit: 1.0 };
+    impossible.duplicate = AssayValue::AboveUpper {
+        limit: Qty::new(1.0),
+    };
     assert!(
         evaluate_duplicates(
             &[pair(0, 0.1, 0.2), impossible],
@@ -184,7 +199,9 @@ fn stage_attribution_requires_its_actual_components_and_retains_unavailable_stag
         StageDecompositionStatus::IncompleteStages
     );
     assert_eq!(missing_coarse.field_incremental_rel_var, None);
-    field.original = AssayValue::BelowDetection { limit: 0.5 };
+    field.original = AssayValue::BelowDetection {
+        limit: Qty::new(0.5),
+    };
     let unavailable =
         decompose_duplicate_stages(&[field, pulp], &DuplicatePolicy::default()).unwrap();
     assert_eq!(
@@ -229,7 +246,7 @@ fn thompson_howarth_is_scale_invariant_and_reports_the_fitted_denominator() {
             let AssayValue::Measured { mass_fraction: b } = p.duplicate else {
                 panic!()
             };
-            pair(i, a * 1e-250, b * 1e-250)
+            pair(i, a.value() * 1e-250, b.value() * 1e-250)
         })
         .collect();
     let tiny_result = evaluate_duplicates(&tiny, &DuplicatePolicy::default()).unwrap();

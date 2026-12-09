@@ -22,6 +22,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use fmine_core::det;
+use fmine_units::{Length, Qty};
 
 use crate::desurvey::{Direction, Point, desurvey};
 use crate::records::{
@@ -30,39 +31,42 @@ use crate::records::{
 };
 use crate::stats::{mann_whitney, quantile, spearman};
 use crate::survey_error::{Covariance, ErrorModel, propagate};
+use crate::{Correlation, Degrees, GradeValue, LimitRatio, Probability, SigmaMultiple};
 
 /// Thresholds the checks share.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CheckPolicy {
     /// Two-sided significance level of the recovery–grade and campaign tests, in (0, 0.5].
-    pub alpha: f64,
+    pub alpha: Qty<Probability>,
     /// Fewest values in a group for a test; at least 3.
     pub min_samples: usize,
     /// Multiple of the combined one-sigma beyond which a survey or collar difference is reported; above 0.
-    pub sigma_multiple: f64,
+    pub sigma_multiple: Qty<SigmaMultiple>,
 }
 
 impl Default for CheckPolicy {
     fn default() -> Self {
         Self {
-            alpha: 0.05,
+            alpha: Qty::new(0.05),
             min_samples: 10,
-            sigma_multiple: 3.0,
+            sigma_multiple: Qty::new(3.0),
         }
     }
 }
 
 impl CheckPolicy {
     fn check(&self) -> Result<(), DrillError> {
-        if !(self.alpha > 0.0 && self.alpha <= 0.5)
+        let alpha = self.alpha.value();
+        let sigma_multiple = self.sigma_multiple.value();
+        if !(alpha > 0.0 && alpha <= 0.5)
             || self.min_samples < 3
-            || !(self.sigma_multiple > 0.0 && self.sigma_multiple.is_finite())
+            || !(sigma_multiple > 0.0 && sigma_multiple.is_finite())
         {
             return Err(DrillError::invalid(
                 "checks.policy",
                 format!(
-                    "alpha {} in (0, 0.5], min_samples {} at least 3, sigma_multiple {} above 0",
-                    self.alpha, self.min_samples, self.sigma_multiple
+                    "alpha {alpha} in (0, 0.5], min_samples {} at least 3, sigma_multiple {sigma_multiple} above 0",
+                    self.min_samples
                 ),
             ));
         }
@@ -175,16 +179,17 @@ pub struct IntervalGrade {
     /// Its domain code.
     pub domain: String,
     /// Its grade, in one unit across the call; finite and at least 0.
-    pub grade: f64,
+    pub grade: Qty<GradeValue>,
 }
 
 fn check_grades(grades: &[IntervalGrade]) -> Result<(), DrillError> {
     let mut seen = BTreeSet::new();
     for g in grades {
-        if !g.grade.is_finite() || g.grade < 0.0 {
+        let grade = g.grade.value();
+        if !grade.is_finite() || grade < 0.0 {
             return Err(DrillError::invalid(
                 "checks.grades",
-                format!("interval '{}': grade {}", g.interval_id, g.grade),
+                format!("interval '{}': grade {grade}", g.interval_id),
             ));
         }
         if !seen.insert(g.interval_id.as_str()) {
@@ -222,9 +227,9 @@ pub struct RecoveryGradeCheck {
     /// The group's intervals, ascending.
     pub interval_ids: Vec<String>,
     /// Spearman's ρ of grade with recovery; `None` when not tested or a side is constant.
-    pub rho: Option<f64>,
+    pub rho: Option<Qty<Correlation>>,
     /// Its two-sided p.
-    pub p_two_sided: Option<f64>,
+    pub p_two_sided: Option<Qty<Probability>>,
     /// The outcome.
     pub state: DependenceState,
 }
@@ -275,7 +280,7 @@ pub fn recovery_grade(
                         r.method,
                     ))
                     .or_default()
-                    .push((g.interval_id.as_str(), r.percent, g.grade));
+                    .push((g.interval_id.as_str(), r.percent.value(), g.grade.value()));
             }
             _ => unmeasured.push(g.interval_id.clone()),
         }
@@ -292,12 +297,14 @@ pub fn recovery_grade(
                     let recovery: Vec<f64> = rows.iter().map(|r| r.1).collect();
                     let grade: Vec<f64> = rows.iter().map(|r| r.2).collect();
                     match spearman(&recovery, &grade) {
-                        Some(c) if c.p_two_sided < policy.alpha => {
-                            (Some(c.rho), Some(c.p_two_sided), DependenceState::Dependent)
-                        }
+                        Some(c) if c.p_two_sided < policy.alpha.value() => (
+                            Some(Qty::new(c.rho)),
+                            Some(Qty::new(c.p_two_sided)),
+                            DependenceState::Dependent,
+                        ),
                         Some(c) => (
-                            Some(c.rho),
-                            Some(c.p_two_sided),
+                            Some(Qty::new(c.rho)),
+                            Some(Qty::new(c.p_two_sided)),
                             DependenceState::Independent,
                         ),
                         None => (None, None, DependenceState::Independent),
@@ -342,11 +349,11 @@ pub struct CampaignComparison {
     /// Intervals of each in the domain.
     pub n: (usize, usize),
     /// Mean grade of each.
-    pub mean: (f64, f64),
+    pub mean: (Qty<GradeValue>, Qty<GradeValue>),
     /// Q–Q points `(campaign, other)` at 10%, 20% … 90%.
-    pub qq: Vec<(f64, f64)>,
+    pub qq: Vec<(Qty<GradeValue>, Qty<GradeValue>)>,
     /// Two-sided Mann–Whitney p; `None` when not tested or every value is equal.
-    pub p_two_sided: Option<f64>,
+    pub p_two_sided: Option<Qty<Probability>>,
     /// The outcome.
     pub state: ComparisonState,
 }
@@ -402,7 +409,7 @@ pub fn compare_campaigns(
             .or_default()
             .entry(collar.program.as_str())
             .or_default()
-            .push(g.grade);
+            .push(g.grade.value());
     }
     let mut comparisons = Vec::new();
     for (domain, campaigns) in &mut by_domain {
@@ -415,17 +422,17 @@ pub fn compare_campaigns(
                 let qq = (1..=9_u32)
                     .filter_map(|k| {
                         let p = f64::from(k) / 10.0;
-                        Some((quantile(a, p)?, quantile(b, p)?))
+                        Some((Qty::new(quantile(a, p)?), Qty::new(quantile(b, p)?)))
                     })
                     .collect();
                 let (p, state) = if a.len() < policy.min_samples || b.len() < policy.min_samples {
                     (None, ComparisonState::TooFewIntervals)
                 } else {
                     match mann_whitney(a, b) {
-                        Some(r) if r.p_two_sided < policy.alpha => {
-                            (Some(r.p_two_sided), ComparisonState::Differs)
+                        Some(r) if r.p_two_sided < policy.alpha.value() => {
+                            (Some(Qty::new(r.p_two_sided)), ComparisonState::Differs)
                         }
-                        Some(r) => (Some(r.p_two_sided), ComparisonState::Comparable),
+                        Some(r) => (Some(Qty::new(r.p_two_sided)), ComparisonState::Comparable),
                         None => (None, ComparisonState::Comparable),
                     }
                 };
@@ -434,7 +441,10 @@ pub fn compare_campaigns(
                     campaign: (*campaign).to_string(),
                     other: (*other).to_string(),
                     n: (a.len(), b.len()),
-                    mean: (mean(a).unwrap_or(0.0), mean(b).unwrap_or(0.0)),
+                    mean: (
+                        Qty::new(mean(a).unwrap_or(0.0)),
+                        Qty::new(mean(b).unwrap_or(0.0)),
+                    ),
                     qq,
                     p_two_sided: p,
                     state,
@@ -456,13 +466,13 @@ pub struct StationPair {
     /// Depth along the hole, mm.
     pub depth_mm: u64,
     /// Out-run dip minus in-run dip, degrees.
-    pub dip_difference_deg: f64,
+    pub dip_difference_deg: Qty<Degrees>,
     /// Out-run azimuth minus in-run azimuth, wrapped to (−180, 180], degrees; `None` within 5° of vertical,
     /// where azimuth carries no direction.
-    pub azimuth_difference_deg: Option<f64>,
+    pub azimuth_difference_deg: Option<Qty<Degrees>>,
     /// The larger of the two differences as a multiple of `k` times its combined one-sigma; above 1 is
     /// inconsistent.
-    pub ratio: f64,
+    pub ratio: Qty<LimitRatio>,
 }
 
 /// In/out run consistency.
@@ -485,7 +495,7 @@ pub struct RunCheck {
     pub pairs: Vec<StationPair>,
     /// Distance between the two runs' desurveyed traces at their deepest shared depth, m; `None` unless both runs
     /// have surveyed stations.
-    pub separation_m: Option<f64>,
+    pub separation_m: Option<Qty<Length>>,
     /// That depth, mm.
     pub at_depth_mm: Option<u64>,
     /// The outcome.
@@ -530,12 +540,15 @@ pub fn survey_runs(
         let (Some(oa), Some(ob)) = (a.orientation, b.orientation) else {
             continue;
         };
-        let k = policy.sigma_multiple;
-        let dip = ob.dip_deg - oa.dip_deg;
-        let dip_ratio = ratio(dip, k * det::hypot(oa.sigma_dip_deg, ob.sigma_dip_deg));
-        let steep = oa.dip_deg.abs().max(ob.dip_deg.abs()) > 85.0;
+        let k = policy.sigma_multiple.value();
+        let dip = ob.dip_deg.value() - oa.dip_deg.value();
+        let dip_ratio = ratio(
+            dip,
+            k * det::hypot(oa.sigma_dip_deg.value(), ob.sigma_dip_deg.value()),
+        );
+        let steep = oa.dip_deg.value().abs().max(ob.dip_deg.value().abs()) > 85.0;
         let azimuth = (!steep).then(|| {
-            let mut d = ob.azimuth_deg - oa.azimuth_deg;
+            let mut d = ob.azimuth_deg.value() - oa.azimuth_deg.value();
             if d > 180.0 {
                 d -= 360.0;
             } else if d <= -180.0 {
@@ -546,14 +559,14 @@ pub fn survey_runs(
         let azimuth_ratio = azimuth.map_or(0.0, |d| {
             ratio(
                 d,
-                k * det::hypot(oa.sigma_azimuth_deg, ob.sigma_azimuth_deg),
+                k * det::hypot(oa.sigma_azimuth_deg.value(), ob.sigma_azimuth_deg.value()),
             )
         });
         pairs.push(StationPair {
             depth_mm: a.depth_mm,
-            dip_difference_deg: dip,
-            azimuth_difference_deg: azimuth,
-            ratio: dip_ratio.max(azimuth_ratio),
+            dip_difference_deg: Qty::new(dip),
+            azimuth_difference_deg: azimuth.map(Qty::new),
+            ratio: Qty::new(dip_ratio.max(azimuth_ratio)),
         });
     }
     let (separation_m, at_depth_mm) = match (inward.last(), outward.last()) {
@@ -561,7 +574,7 @@ pub fn survey_runs(
             let depth = a.depth_mm.min(b.depth_mm);
             let (ta, tb) = (desurvey(collar, &inward)?, desurvey(collar, &outward)?);
             (
-                Some(distance(ta.at(depth).point, tb.at(depth).point)),
+                Some(Qty::new(distance(ta.at(depth).point, tb.at(depth).point))),
                 Some(depth),
             )
         }
@@ -569,7 +582,7 @@ pub fn survey_runs(
     };
     let state = if pairs.is_empty() {
         RunState::NoPairedStations
-    } else if pairs.iter().any(|p| p.ratio > 1.0) {
+    } else if pairs.iter().any(|p| p.ratio.value() > 1.0) {
         RunState::Inconsistent
     } else {
         RunState::Consistent
@@ -596,8 +609,11 @@ fn ratio(difference: f64, limit: f64) -> f64 {
 
 fn distance(a: Point, b: Point) -> f64 {
     det::hypot(
-        det::hypot(a.easting_m - b.easting_m, a.northing_m - b.northing_m),
-        a.elevation_m - b.elevation_m,
+        det::hypot(
+            a.easting_m.value() - b.easting_m.value(),
+            a.northing_m.value() - b.northing_m.value(),
+        ),
+        a.elevation_m.value() - b.elevation_m.value(),
     )
 }
 
@@ -609,12 +625,12 @@ pub struct RunSeparation {
     /// The deepest depth both runs surveyed, mm.
     pub at_depth_mm: u64,
     /// The distance between the runs' points there, m.
-    pub separation_m: f64,
+    pub separation_m: Qty<Length>,
     /// Its one-sigma along the line between them from both runs' angle errors, m; the runs' errors are taken as
     /// independent. At zero separation, the root of the summed covariance's trace.
-    pub sigma_m: f64,
+    pub sigma_m: Qty<Length>,
     /// `separation / (k·σ)`; above 1 is inconsistent.
-    pub ratio: f64,
+    pub ratio: Qty<LimitRatio>,
     /// [`RunState::Consistent`] or [`RunState::Inconsistent`].
     pub state: RunState,
 }
@@ -664,7 +680,7 @@ pub fn run_separation(
         let mut m = c.total;
         for (row, collar_row) in m.enu_m2.iter_mut().zip(&c.collar.enu_m2) {
             for (v, k) in row.iter_mut().zip(collar_row) {
-                *v -= k;
+                *v = Qty::new(v.value() - k.value());
             }
         }
         m
@@ -675,22 +691,24 @@ pub fn run_separation(
     );
     let variance = if separation > 0.0 {
         let u = Direction {
-            east: (po.easting_m - pi.easting_m) / separation,
-            north: (po.northing_m - pi.northing_m) / separation,
-            up: (po.elevation_m - pi.elevation_m) / separation,
+            east: Qty::new((po.easting_m.value() - pi.easting_m.value()) / separation),
+            north: Qty::new((po.northing_m.value() - pi.northing_m.value()) / separation),
+            up: Qty::new((po.elevation_m.value() - pi.elevation_m.value()) / separation),
         };
-        ci.variance_along(u) + co.variance_along(u)
+        ci.variance_along(u).value() + co.variance_along(u).value()
     } else {
-        (0..3).map(|i| ci.enu_m2[i][i] + co.enu_m2[i][i]).sum()
+        (0..3)
+            .map(|i| ci.enu_m2[i][i].value() + co.enu_m2[i][i].value())
+            .sum()
     };
     let sigma = det::sqrt(variance.max(0.0));
-    let r = ratio(separation, policy.sigma_multiple * sigma);
+    let r = ratio(separation, policy.sigma_multiple.value() * sigma);
     Ok(Some(RunSeparation {
         hole_id: collar.hole_id.clone(),
         at_depth_mm: depth,
-        separation_m: separation,
-        sigma_m: sigma,
-        ratio: r,
+        separation_m: Qty::new(separation),
+        sigma_m: Qty::new(sigma),
+        ratio: Qty::new(r),
         state: if r > 1.0 {
             RunState::Inconsistent
         } else {
@@ -703,9 +721,9 @@ pub fn run_separation(
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DtmElevation {
     /// Elevation, m, in the collar's vertical datum.
-    pub elevation_m: f64,
+    pub elevation_m: Qty<Length>,
     /// One-sigma accuracy, m; at least 0.
-    pub sigma_m: f64,
+    pub sigma_m: Qty<Length>,
 }
 
 /// A collar against the DTM.
@@ -725,9 +743,9 @@ pub struct CollarDtmCheck {
     /// The hole.
     pub hole_id: String,
     /// Surveyed collar elevation minus DTM elevation, m.
-    pub residual_m: Option<f64>,
+    pub residual_m: Option<Qty<Length>>,
     /// `k·√(σ_collar² + σ_DTM²)`, m.
-    pub limit_m: Option<f64>,
+    pub limit_m: Option<Qty<Length>>,
     /// The outcome.
     pub state: CollarDtmState,
 }
@@ -743,13 +761,12 @@ pub fn collar_dtm(
     policy: &CheckPolicy,
 ) -> Result<CollarDtmCheck, DrillError> {
     policy.check()?;
-    if !dtm.elevation_m.is_finite() || !dtm.sigma_m.is_finite() || dtm.sigma_m < 0.0 {
+    let dtm_elev = dtm.elevation_m.value();
+    let dtm_sigma = dtm.sigma_m.value();
+    if !dtm_elev.is_finite() || !dtm_sigma.is_finite() || dtm_sigma < 0.0 {
         return Err(DrillError::invalid(
             "checks.dtm",
-            format!(
-                "elevation {} and sigma {} must be finite, sigma at least 0",
-                dtm.elevation_m, dtm.sigma_m
-            ),
+            format!("elevation {dtm_elev} and sigma {dtm_sigma} must be finite, sigma at least 0"),
         ));
     }
     let Some(actual) = &collar.actual else {
@@ -760,12 +777,13 @@ pub fn collar_dtm(
             state: CollarDtmState::NoActualPosition,
         });
     };
-    let residual = actual.elevation_m - dtm.elevation_m;
-    let limit = policy.sigma_multiple * det::hypot(actual.sigma_vertical_m, dtm.sigma_m);
+    let residual = actual.elevation_m.value() - dtm_elev;
+    let limit =
+        policy.sigma_multiple.value() * det::hypot(actual.sigma_vertical_m.value(), dtm_sigma);
     Ok(CollarDtmCheck {
         hole_id: collar.hole_id.clone(),
-        residual_m: Some(residual),
-        limit_m: Some(limit),
+        residual_m: Some(Qty::new(residual)),
+        limit_m: Some(Qty::new(limit)),
         state: if ratio(residual, limit) > 1.0 {
             CollarDtmState::Disagrees
         } else {

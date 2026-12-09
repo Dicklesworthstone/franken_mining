@@ -12,6 +12,7 @@
 use fmine_core::hash::sha256;
 use fmine_drill::desurvey::desurvey;
 use fmine_drill::records::{self, Orientation, Survey};
+use fmine_units::Qty;
 
 #[allow(dead_code)]
 #[path = "common/fixtures.rs"]
@@ -53,8 +54,8 @@ fn cases() -> Vec<Case> {
                 let id = format!("S{}", case.surveys.len());
                 let mut s = fixtures::survey(&id, HOLE, f[1].parse().unwrap());
                 s.orientation = Some(Orientation {
-                    azimuth_deg: num(f[2]),
-                    dip_deg: num(f[3]),
+                    azimuth_deg: Qty::new(num(f[2])),
+                    dip_deg: Qty::new(num(f[3])),
                     ..s.orientation.unwrap()
                 });
                 case.surveys.push(s);
@@ -94,9 +95,9 @@ fn test_desurvey_reproduces_wellpathpy_minimum_curvature() {
             let at = trace.at(*depth_mm);
             assert!(!at.extrapolated, "{} at {depth_mm} mm", case.name);
             let got = [
-                at.point.easting_m - origin.easting_m,
-                at.point.northing_m - origin.northing_m,
-                at.point.elevation_m - origin.elevation_m,
+                at.point.easting_m.value() - origin.easting_m.value(),
+                at.point.northing_m.value() - origin.northing_m.value(),
+                at.point.elevation_m.value() - origin.elevation_m.value(),
             ];
             let err = got
                 .iter()

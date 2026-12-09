@@ -30,6 +30,82 @@ pub mod store;
 pub mod survey_error;
 pub mod twin;
 
+/// Phantom marker for angular measurements and uncertainties in degrees.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Degrees;
+
+/// Phantom marker for core recovery percentage (`>= 0`, may exceed 100%).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecoveryPercent;
+
+/// Phantom marker for sample mass in grams.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Grams;
+
+/// Phantom marker for dimensionless assay or CRM mass fraction in `[0, 1]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MassFraction;
+
+/// Phantom marker for a dimensionless component of a unit direction vector.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnitComponent;
+
+/// Phantom marker for positional covariance or projected variance in square metres (`m²`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MetresSquared;
+
+/// Phantom marker for an ISCWSA error-term variance share in `(0, 1]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VarianceShare;
+
+/// Phantom marker for a composited quantity value bound in the caller's declared unit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CompositeValue;
+
+/// Phantom marker for a composite weight (sampled length in mm or sampled mass in kg).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CompositeWeight;
+
+/// Phantom marker for a dimensionless relative conservation error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RelativeError;
+
+/// Phantom marker for a CRM concentration, SD, bias, or limit in one caller-declared unit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Concentration;
+
+/// Phantom marker for a dimensionless sigma-limit multiplier (`k`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SigmaMultiple;
+
+/// Phantom marker for a dimensionless probability, significance level, or confidence level in `[0, 1]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Probability;
+
+/// Phantom marker for a dimensionless test statistic (`t`, `z`, or critical value).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TestStatistic;
+
+/// Phantom marker for a drill-interval grade or grade difference in one caller-declared unit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GradeValue;
+
+/// Phantom marker for a dimensionless percentage (e.g., `CV_AVR%`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Percent;
+
+/// Phantom marker for a dimensionless reduced-major-axis slope.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RmaSlope;
+
+/// Phantom marker for a dimensionless rank correlation coefficient (`rho` in `[-1, 1]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Correlation;
+
+/// Phantom marker for a dimensionless discrepancy-to-limit ratio (`|diff| / (k * sigma)`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LimitRatio;
+
 #[cfg(test)]
 #[path = "../tests/common/fixtures.rs"]
 mod fixtures;

@@ -18,6 +18,9 @@ use std::fmt;
 use fmine_core::codec::{Decoder, Encoder};
 use fmine_core::hash::Digest32;
 use fmine_evidence::{Refusal, RefusalCode};
+use fmine_units::{Length, Qty};
+
+use crate::{Degrees, Grams, MassFraction, RecoveryPercent};
 
 /// Frame tag of one record version.
 pub const RECORD_TAG: [u8; 4] = *b"DRLR";
@@ -387,17 +390,17 @@ pub struct Position {
     /// Registered CRS code, for example `EPSG:32735`.
     pub crs: String,
     /// Easting, m.
-    pub easting_m: f64,
+    pub easting_m: Qty<Length>,
     /// Northing, m.
-    pub northing_m: f64,
+    pub northing_m: Qty<Length>,
     /// Elevation, m.
-    pub elevation_m: f64,
+    pub elevation_m: Qty<Length>,
     /// How the position was obtained.
     pub method: PositionMethod,
     /// One-sigma horizontal accuracy, m.
-    pub sigma_horizontal_m: f64,
+    pub sigma_horizontal_m: Qty<Length>,
     /// One-sigma vertical accuracy, m.
-    pub sigma_vertical_m: f64,
+    pub sigma_vertical_m: Qty<Length>,
 }
 
 /// `Collar` (plan §12.1).
@@ -419,13 +422,13 @@ pub struct Collar {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Orientation {
     /// Azimuth, degrees in [0, 360).
-    pub azimuth_deg: f64,
+    pub azimuth_deg: Qty<Degrees>,
     /// Dip, degrees in [−90, 90].
-    pub dip_deg: f64,
+    pub dip_deg: Qty<Degrees>,
     /// One-sigma azimuth accuracy, degrees.
-    pub sigma_azimuth_deg: f64,
+    pub sigma_azimuth_deg: Qty<Degrees>,
     /// One-sigma dip accuracy, degrees.
-    pub sigma_dip_deg: f64,
+    pub sigma_dip_deg: Qty<Degrees>,
 }
 
 /// `Survey` station (plan §12.1).
@@ -463,7 +466,7 @@ impl Survey {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Recovery {
     /// Recovery, percent (finite and at least 0; above 100 is possible and kept).
-    pub percent: f64,
+    pub percent: Qty<RecoveryPercent>,
     /// How it was measured.
     pub method: RecoveryMethod,
 }
@@ -541,7 +544,7 @@ pub struct Sample {
     /// The intervals it was taken from, ascending and without repeats; none for [`SampleType::QcMaterial`].
     pub interval_ids: Vec<String>,
     /// Mass, g, if weighed.
-    pub mass_g: Option<f64>,
+    pub mass_g: Option<Qty<Grams>>,
     /// Sample type.
     pub sample_type: SampleType,
     /// Splitter used, as recorded.
@@ -570,17 +573,17 @@ pub enum AssayValue {
     /// A measured mass fraction.
     Measured {
         /// Mass fraction in [0, 1].
-        mass_fraction: f64,
+        mass_fraction: Qty<MassFraction>,
     },
     /// Below the detection limit.
     BelowDetection {
         /// Detection limit as a mass fraction in (0, 1].
-        limit: f64,
+        limit: Qty<MassFraction>,
     },
     /// Above the upper limit.
     AboveUpper {
         /// Upper limit as a mass fraction in (0, 1].
-        limit: f64,
+        limit: Qty<MassFraction>,
     },
 }
 
@@ -751,11 +754,11 @@ pub enum QcKind {
         /// CRM id.
         crm_id: String,
         /// Certified mean, mass fraction in [0, 1].
-        certified_mass_fraction: f64,
+        certified_mass_fraction: Qty<MassFraction>,
         /// Certified within-lab sigma, mass fraction (σ_C; plan §12.4, E364–E366).
-        sigma_c: f64,
+        sigma_c: Qty<MassFraction>,
         /// Certified between-lab sigma, mass fraction (σ_L; plan §12.4, E364–E366).
-        sigma_l: f64,
+        sigma_l: Qty<MassFraction>,
         /// Source of the certificate.
         certificate_source: String,
     },
@@ -1177,11 +1180,17 @@ pub(crate) fn check_ids(field: &str, ids: &[String]) -> Result<(), DrillError> {
 
 fn validate_position(field: &str, p: &Position) -> Result<(), DrillError> {
     check_name(&format!("{field}.crs"), &p.crs)?;
-    check_finite(&format!("{field}.easting_m"), p.easting_m)?;
-    check_finite(&format!("{field}.northing_m"), p.northing_m)?;
-    check_finite(&format!("{field}.elevation_m"), p.elevation_m)?;
-    check_non_negative(&format!("{field}.sigma_horizontal_m"), p.sigma_horizontal_m)?;
-    check_non_negative(&format!("{field}.sigma_vertical_m"), p.sigma_vertical_m)
+    check_finite(&format!("{field}.easting_m"), p.easting_m.value())?;
+    check_finite(&format!("{field}.northing_m"), p.northing_m.value())?;
+    check_finite(&format!("{field}.elevation_m"), p.elevation_m.value())?;
+    check_non_negative(
+        &format!("{field}.sigma_horizontal_m"),
+        p.sigma_horizontal_m.value(),
+    )?;
+    check_non_negative(
+        &format!("{field}.sigma_vertical_m"),
+        p.sigma_vertical_m.value(),
+    )
 }
 
 pub(crate) fn validate_collar(r: &Collar) -> Result<(), DrillError> {
@@ -1221,22 +1230,24 @@ pub(crate) fn validate_survey(r: &Survey) -> Result<(), DrillError> {
             "a surveyed station needs its orientation; record instrument none for an unsurveyed hole",
         )),
         (_, Some(o)) => {
-            check_finite("survey.azimuth_deg", o.azimuth_deg)?;
-            if !(0.0..360.0).contains(&o.azimuth_deg) {
+            let az = o.azimuth_deg.value();
+            let dip = o.dip_deg.value();
+            check_finite("survey.azimuth_deg", az)?;
+            if !(0.0..360.0).contains(&az) {
                 return Err(DrillError::invalid(
                     "survey.azimuth_deg",
-                    format!("{} is outside [0, 360)", o.azimuth_deg),
+                    format!("{az} is outside [0, 360)"),
                 ));
             }
-            check_finite("survey.dip_deg", o.dip_deg)?;
-            if !(-90.0..=90.0).contains(&o.dip_deg) {
+            check_finite("survey.dip_deg", dip)?;
+            if !(-90.0..=90.0).contains(&dip) {
                 return Err(DrillError::invalid(
                     "survey.dip_deg",
-                    format!("{} is outside [-90, 90]", o.dip_deg),
+                    format!("{dip} is outside [-90, 90]"),
                 ));
             }
-            check_non_negative("survey.sigma_azimuth_deg", o.sigma_azimuth_deg)?;
-            check_non_negative("survey.sigma_dip_deg", o.sigma_dip_deg)
+            check_non_negative("survey.sigma_azimuth_deg", o.sigma_azimuth_deg.value())?;
+            check_non_negative("survey.sigma_dip_deg", o.sigma_dip_deg.value())
         }
     }
 }
@@ -1264,7 +1275,7 @@ fn validate_interval(r: &Interval) -> Result<(), DrillError> {
         ));
     }
     if let Some(rec) = &r.recovery {
-        check_non_negative("interval.recovery.percent", rec.percent)?;
+        check_non_negative("interval.recovery.percent", rec.percent.value())?;
     }
     check_text("interval.lithology", &r.lithology)?;
     if let Some(a) = &r.alteration {
@@ -1288,7 +1299,7 @@ fn validate_sample(r: &Sample) -> Result<(), DrillError> {
     } else {
         check_ids("sample.interval_ids", &r.interval_ids)?;
     }
-    if let Some(m) = r.mass_g {
+    if let Some(m) = r.mass_g.map(Qty::value) {
         check_finite("sample.mass_g", m)?;
         if m <= 0.0 {
             return Err(DrillError::invalid(
@@ -1329,10 +1340,10 @@ fn validate_result(r: &AssayResult) -> Result<(), DrillError> {
     check_name("result.analyte", &r.analyte)?;
     match r.value {
         AssayValue::Measured { mass_fraction } => {
-            check_fraction("result.value", mass_fraction, true)?;
+            check_fraction("result.value", mass_fraction.value(), true)?;
         }
         AssayValue::BelowDetection { limit } | AssayValue::AboveUpper { limit } => {
-            check_fraction("result.value.limit", limit, false)?;
+            check_fraction("result.value.limit", limit.value(), false)?;
         }
     }
     check_name("result.lab", &r.lab)?;
@@ -1355,9 +1366,13 @@ fn validate_qc(r: &QcInsertion) -> Result<(), DrillError> {
             certificate_source,
         } => {
             check_name("qc.crm_id", crm_id)?;
-            check_fraction("qc.certified_mass_fraction", *certified_mass_fraction, true)?;
-            check_non_negative("qc.sigma_c", *sigma_c)?;
-            check_non_negative("qc.sigma_l", *sigma_l)?;
+            check_fraction(
+                "qc.certified_mass_fraction",
+                certified_mass_fraction.value(),
+                true,
+            )?;
+            check_non_negative("qc.sigma_c", sigma_c.value())?;
+            check_non_negative("qc.sigma_l", sigma_l.value())?;
             check_name("qc.certificate_source", certificate_source)
         }
         QcKind::Blank { .. } => Ok(()),
@@ -1409,12 +1424,12 @@ fn put_opt<T: ?Sized>(enc: &mut Encoder, v: Option<&T>, write: impl FnOnce(&mut 
 
 fn put_position(enc: &mut Encoder, p: &Position) {
     enc.put_str(&p.crs);
-    put_f64(enc, p.easting_m);
-    put_f64(enc, p.northing_m);
-    put_f64(enc, p.elevation_m);
+    put_f64(enc, p.easting_m.value());
+    put_f64(enc, p.northing_m.value());
+    put_f64(enc, p.elevation_m.value());
     enc.put_u8(p.method.tag());
-    put_f64(enc, p.sigma_horizontal_m);
-    put_f64(enc, p.sigma_vertical_m);
+    put_f64(enc, p.sigma_horizontal_m.value());
+    put_f64(enc, p.sigma_vertical_m.value());
 }
 
 fn put_ids(enc: &mut Encoder, ids: &[String]) -> Result<(), DrillError> {
@@ -1438,10 +1453,10 @@ fn put_record(enc: &mut Encoder, record: &DrillRecord) -> Result<(), DrillError>
             enc.put_u64(r.depth_mm);
             enc.put_u8(r.instrument.tag());
             put_opt(enc, r.orientation.as_ref(), |e, o| {
-                put_f64(e, o.azimuth_deg);
-                put_f64(e, o.dip_deg);
-                put_f64(e, o.sigma_azimuth_deg);
-                put_f64(e, o.sigma_dip_deg);
+                put_f64(e, o.azimuth_deg.value());
+                put_f64(e, o.dip_deg.value());
+                put_f64(e, o.sigma_azimuth_deg.value());
+                put_f64(e, o.sigma_dip_deg.value());
             });
             enc.put_u8(u8::from(r.magnetic_interference));
             enc.put_u8(r.run.tag());
@@ -1452,7 +1467,7 @@ fn put_record(enc: &mut Encoder, record: &DrillRecord) -> Result<(), DrillError>
             enc.put_u64(r.from_mm);
             enc.put_u64(r.to_mm);
             put_opt(enc, r.recovery.as_ref(), |e, rec| {
-                put_f64(e, rec.percent);
+                put_f64(e, rec.percent.value());
                 e.put_u8(rec.method.tag());
             });
             enc.put_str(&r.lithology);
@@ -1481,7 +1496,7 @@ fn put_record(enc: &mut Encoder, record: &DrillRecord) -> Result<(), DrillError>
         DrillRecord::Sample(r) => {
             enc.put_str(&r.sample_id);
             put_ids(enc, &r.interval_ids)?;
-            put_opt(enc, r.mass_g.as_ref(), |e, m| put_f64(e, *m));
+            put_opt(enc, r.mass_g.as_ref(), |e, m| put_f64(e, m.value()));
             enc.put_u8(r.sample_type.tag());
             enc.put_str(&r.splitter);
             enc.put_canonical_seq(&r.custody, |e, c| {
@@ -1503,9 +1518,9 @@ fn put_record(enc: &mut Encoder, record: &DrillRecord) -> Result<(), DrillError>
             enc.put_str(&r.analyte);
             enc.put_u8(r.method.tag());
             let (tag, v) = match r.value {
-                AssayValue::Measured { mass_fraction } => (1, mass_fraction),
-                AssayValue::BelowDetection { limit } => (2, limit),
-                AssayValue::AboveUpper { limit } => (3, limit),
+                AssayValue::Measured { mass_fraction } => (1, mass_fraction.value()),
+                AssayValue::BelowDetection { limit } => (2, limit.value()),
+                AssayValue::AboveUpper { limit } => (3, limit.value()),
             };
             enc.put_u8(tag);
             put_f64(enc, v);
@@ -1534,9 +1549,9 @@ fn put_record(enc: &mut Encoder, record: &DrillRecord) -> Result<(), DrillError>
                 } => {
                     enc.put_u8(1);
                     enc.put_str(crm_id);
-                    put_f64(enc, *certified_mass_fraction);
-                    put_f64(enc, *sigma_c);
-                    put_f64(enc, *sigma_l);
+                    put_f64(enc, certified_mass_fraction.value());
+                    put_f64(enc, sigma_c.value());
+                    put_f64(enc, sigma_l.value());
                     enc.put_str(certificate_source);
                 }
                 QcKind::Blank { stage } => {
@@ -1717,12 +1732,12 @@ impl Reader<'_, '_> {
     fn position(&mut self) -> Result<Position, DrillError> {
         Ok(Position {
             crs: self.text()?,
-            easting_m: self.f64()?,
-            northing_m: self.f64()?,
-            elevation_m: self.f64()?,
+            easting_m: Qty::new(self.f64()?),
+            northing_m: Qty::new(self.f64()?),
+            elevation_m: Qty::new(self.f64()?),
             method: PositionMethod::from_tag(self.u8()?)?,
-            sigma_horizontal_m: self.f64()?,
-            sigma_vertical_m: self.f64()?,
+            sigma_horizontal_m: Qty::new(self.f64()?),
+            sigma_vertical_m: Qty::new(self.f64()?),
         })
     }
 
@@ -1743,10 +1758,10 @@ impl Reader<'_, '_> {
                 instrument: SurveyInstrument::from_tag(self.u8()?)?,
                 orientation: self.opt(|r| {
                     Ok(Orientation {
-                        azimuth_deg: r.f64()?,
-                        dip_deg: r.f64()?,
-                        sigma_azimuth_deg: r.f64()?,
-                        sigma_dip_deg: r.f64()?,
+                        azimuth_deg: Qty::new(r.f64()?),
+                        dip_deg: Qty::new(r.f64()?),
+                        sigma_azimuth_deg: Qty::new(r.f64()?),
+                        sigma_dip_deg: Qty::new(r.f64()?),
                     })
                 })?,
                 magnetic_interference: self.bool()?,
@@ -1759,7 +1774,7 @@ impl Reader<'_, '_> {
                 to_mm: self.u64()?,
                 recovery: self.opt(|r| {
                     Ok(Recovery {
-                        percent: r.f64()?,
+                        percent: Qty::new(r.f64()?),
                         method: RecoveryMethod::from_tag(r.u8()?)?,
                     })
                 })?,
@@ -1789,7 +1804,7 @@ impl Reader<'_, '_> {
             RecordKind::Sample => DrillRecord::Sample(Sample {
                 sample_id: self.text()?,
                 interval_ids: self.ids()?,
-                mass_g: self.opt(Self::f64)?,
+                mass_g: self.opt(|r| Ok(Qty::new(r.f64()?)))?,
                 sample_type: SampleType::from_tag(self.u8()?)?,
                 splitter: self.text()?,
                 custody: self
@@ -1816,7 +1831,7 @@ impl Reader<'_, '_> {
                 method: AssayMethod::from_tag(self.u8()?)?,
                 value: {
                     let tag = self.u8()?;
-                    let v = self.f64()?;
+                    let v = Qty::new(self.f64()?);
                     match tag {
                         1 => AssayValue::Measured { mass_fraction: v },
                         2 => AssayValue::BelowDetection { limit: v },
@@ -1844,9 +1859,9 @@ impl Reader<'_, '_> {
                 kind: match self.u8()? {
                     1 => QcKind::Crm {
                         crm_id: self.text()?,
-                        certified_mass_fraction: self.f64()?,
-                        sigma_c: self.f64()?,
-                        sigma_l: self.f64()?,
+                        certified_mass_fraction: Qty::new(self.f64()?),
+                        sigma_c: Qty::new(self.f64()?),
+                        sigma_l: Qty::new(self.f64()?),
                         certificate_source: self.text()?,
                     },
                     2 => QcKind::Blank {

@@ -522,6 +522,7 @@ fn test_native_drill_projection_refuses_corruption_and_rebuilds_without_overwrit
         Collar, DrillRecord, HoleType, Position, PositionMethod, encode_version,
     };
     use fmine_projection::drill::DrillStore;
+    use fmine_units::Qty;
 
     const KEY: &str = "drill/collar/H1";
     let record = |program: &str| {
@@ -531,12 +532,12 @@ fn test_native_drill_projection_refuses_corruption_and_rebuilds_without_overwrit
             program: program.into(),
             planned: Some(Position {
                 crs: "EPSG:32735".into(),
-                easting_m: 421_000.0,
-                northing_m: 8_652_100.0,
-                elevation_m: 1_300.0,
+                easting_m: Qty::new(421_000.0),
+                northing_m: Qty::new(8_652_100.0),
+                elevation_m: Qty::new(1_300.0),
                 method: PositionMethod::Design,
-                sigma_horizontal_m: 1.0,
-                sigma_vertical_m: 1.0,
+                sigma_horizontal_m: Qty::new(1.0),
+                sigma_vertical_m: Qty::new(1.0),
             }),
             actual: None,
         })

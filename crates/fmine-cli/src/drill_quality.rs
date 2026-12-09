@@ -15,6 +15,7 @@ use fmine_evidence::{
     EpistemicStatus, EvidenceClass, KnowledgeState, KuKind, Refusal, RefusalCode,
 };
 use fmine_registry::toml_subset::{TomlField, TomlValue};
+use fmine_units::Qty;
 
 use crate::{Envelope, NextAction, journal_arguments, json_string as js, worksheet_input};
 
@@ -157,10 +158,14 @@ fn assay(token: &str) -> Result<AssayValue, Refusal> {
         ));
     }
     Ok(match prefix {
-        '<' => AssayValue::BelowDetection { limit: value },
-        '>' => AssayValue::AboveUpper { limit: value },
+        '<' => AssayValue::BelowDetection {
+            limit: Qty::new(value),
+        },
+        '>' => AssayValue::AboveUpper {
+            limit: Qty::new(value),
+        },
         _ => AssayValue::Measured {
-            mass_fraction: value,
+            mass_fraction: Qty::new(value),
         },
     })
 }
@@ -168,13 +173,22 @@ fn assay(token: &str) -> Result<AssayValue, Refusal> {
 fn assay_json(value: AssayValue) -> String {
     match value {
         AssayValue::Measured { mass_fraction } => {
-            format!("{{\"kind\":\"measured\",\"value\":{mass_fraction}}}")
+            format!(
+                "{{\"kind\":\"measured\",\"value\":{}}}",
+                mass_fraction.value()
+            )
         }
         AssayValue::BelowDetection { limit } => {
-            format!("{{\"kind\":\"below_detection\",\"limit\":{limit},\"substitution\":null}}")
+            format!(
+                "{{\"kind\":\"below_detection\",\"limit\":{},\"substitution\":null}}",
+                limit.value()
+            )
         }
         AssayValue::AboveUpper { limit } => {
-            format!("{{\"kind\":\"above_upper\",\"limit\":{limit},\"substitution\":null}}")
+            format!(
+                "{{\"kind\":\"above_upper\",\"limit\":{},\"substitution\":null}}",
+                limit.value()
+            )
         }
     }
 }

@@ -10,6 +10,7 @@ use fmine_drill::composite::{
 };
 use fmine_drill::join::Span;
 use fmine_drill::records::{self, AssayResult, AssayValue, DrillError, Interval, Sample};
+use fmine_units::Qty;
 
 #[allow(dead_code)]
 #[path = "common/fixtures.rs"]
@@ -34,7 +35,7 @@ fn intervals() -> Vec<Interval> {
 
 fn sample(id: &str, interval_ids: &[&str], mass_g: f64) -> Sample {
     Sample {
-        mass_g: Some(mass_g),
+        mass_g: Some(Qty::new(mass_g)),
         ..fixtures::sample(id, interval_ids)
     }
 }
@@ -48,7 +49,9 @@ fn result(id: &str, sample_id: &str, analyte: &str, value: AssayValue) -> AssayR
 }
 
 fn measured(mass_fraction: f64) -> AssayValue {
-    AssayValue::Measured { mass_fraction }
+    AssayValue::Measured {
+        mass_fraction: Qty::new(mass_fraction),
+    }
 }
 
 /// P2 spans two intervals, P3 has no gold result, Q1 is QC material and R3 is copper: two inputs, in depth order.
@@ -65,7 +68,9 @@ fn hole() -> (Vec<Sample>, Vec<AssayResult>) {
             "R2",
             "P2",
             "Au",
-            AssayValue::BelowDetection { limit: LIMIT },
+            AssayValue::BelowDetection {
+                limit: Qty::new(LIMIT),
+            },
         ),
         result("R3", "P1", "Cu", measured(0.25)),
         result("RQ", "Q1", "Au", measured(GRADE)),
@@ -83,22 +88,31 @@ fn test_a_holes_samples_become_inputs_in_depth_order() {
             Input {
                 span: span(0, 1_000),
                 value: Bounds {
-                    lo: GRADE,
-                    hi: GRADE
+                    lo: Qty::new(GRADE),
+                    hi: Qty::new(GRADE),
                 },
-                mass_kg: Some(2.0),
+                mass_kg: Some(Qty::new(2.0)),
             },
             Input {
                 span: span(1_000, 4_000),
-                value: Bounds { lo: 0.0, hi: LIMIT },
-                mass_kg: Some(3.0),
+                value: Bounds {
+                    lo: Qty::new(0.0),
+                    hi: Qty::new(LIMIT),
+                },
+                mass_kg: Some(Qty::new(3.0)),
             },
         ]
     );
     // Copper has one input: P1's.
     let copper = sample_inputs("H1", &intervals(), &samples, &results, "Cu").unwrap();
     assert_eq!(copper.len(), 1);
-    assert_eq!(copper[0].value, Bounds { lo: 0.25, hi: 0.25 });
+    assert_eq!(
+        copper[0].value,
+        Bounds {
+            lo: Qty::new(0.25),
+            hi: Qty::new(0.25),
+        }
+    );
 }
 
 /// The inputs composite to known values: 2 m composites over one 5 m domain, length weighted. The first takes P1's
@@ -134,19 +148,24 @@ fn test_the_inputs_composite_to_known_values() {
                 span(0, 2_000),
                 2_000,
                 Some(Bounds {
-                    lo: GRADE / 2.0,
-                    hi: (GRADE + LIMIT) / 2.0
+                    lo: Qty::new(GRADE / 2.0),
+                    hi: Qty::new((GRADE + LIMIT) / 2.0),
                 })
             ),
             (
                 span(2_000, 4_000),
                 2_000,
-                Some(Bounds { lo: 0.0, hi: LIMIT })
+                Some(Bounds {
+                    lo: Qty::new(0.0),
+                    hi: Qty::new(LIMIT),
+                })
             ),
             (span(4_000, 5_000), 0, None),
         ]
     );
-    assert!(set.conservation.relative_error <= fmine_drill::composite::CONSERVATION_TOLERANCE);
+    assert!(
+        set.conservation.relative_error.value() <= fmine_drill::composite::CONSERVATION_TOLERANCE
+    );
 }
 
 #[test]

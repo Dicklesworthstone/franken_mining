@@ -15,6 +15,7 @@ use fmine_qaqc::censored::{
     CensoredDataset, LognormalMleFit, RosFit, fit_censored_lognormal_mle, fit_censored_ros,
 };
 use fmine_registry::toml_subset::{TomlField, TomlValue, parse_subset};
+use fmine_units::Qty;
 
 use crate::{Envelope, NextAction, journal_arguments, json_string as js, worksheet_input};
 
@@ -111,10 +112,12 @@ fn assay(token: &str) -> Result<AssayValue, Refusal> {
         ));
     }
     Ok(if censored {
-        AssayValue::BelowDetection { limit: value }
+        AssayValue::BelowDetection {
+            limit: Qty::new(value),
+        }
     } else {
         AssayValue::Measured {
-            mass_fraction: value,
+            mass_fraction: Qty::new(value),
         }
     })
 }
@@ -333,11 +336,14 @@ pub fn execute(command: &Command, root: &Path) -> Envelope {
             let value = assay(f["value"])?;
             let value_json = match value {
                 AssayValue::Measured { mass_fraction } => {
-                    format!("\"kind\":\"measured\",\"value\":{mass_fraction}")
+                    format!("\"kind\":\"measured\",\"value\":{}", mass_fraction.value())
                 }
                 AssayValue::BelowDetection { limit } => {
                     n_censored += 1;
-                    format!("\"kind\":\"below_detection\",\"limit\":{limit},\"substitution\":null")
+                    format!(
+                        "\"kind\":\"below_detection\",\"limit\":{},\"substitution\":null",
+                        limit.value()
+                    )
                 }
                 AssayValue::AboveUpper { .. } => {
                     return Err(invalid("right censoring is unsupported"));

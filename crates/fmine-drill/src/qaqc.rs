@@ -10,9 +10,11 @@
 //! These are fixed-batch checks, not an anytime-valid monitor, a compliance finding or a release decision.
 
 use fmine_core::det;
+use fmine_units::Qty;
 
 use crate::records::DrillError;
 use crate::stats::t_two_sided_p;
+use crate::{Concentration, Probability, SigmaMultiple, TestStatistic};
 
 /// Bound on one fixed CRM batch; at least two observations are needed for the sample SD and interval.
 pub const MAX_CRM_OBSERVATIONS: usize = 4096;
@@ -20,25 +22,25 @@ pub const MAX_CRM_OBSERVATIONS: usize = 4096;
 /// All numeric inputs in one common concentration unit. Values retain caller order.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CrmBatch {
-    pub certified_mean: f64,
+    pub certified_mean: Qty<Concentration>,
     /// Certified within-lab SD, σ_C, as named by plan §12.4.
-    pub sigma_c: f64,
+    pub sigma_c: Qty<Concentration>,
     /// Certified between-lab SD, σ_L, as named by plan §12.4.
-    pub sigma_l: f64,
+    pub sigma_l: Qty<Concentration>,
     /// Independently supplied running within-lab SD, S_W; not estimated from this batch.
-    pub lab_running_sw: f64,
+    pub lab_running_sw: Qty<Concentration>,
     /// Uncensored observations; every value participates in the assessment.
-    pub values: Vec<f64>,
+    pub values: Vec<Qty<Concentration>>,
 }
 
 /// Explicit policy: a strict exceedance warns or fails; equality remains inside the limit.
 /// Comparisons use the computed binary64 values; no decimal rounding tolerance is assumed.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CrmPolicy {
-    pub warning_k: f64,
-    pub failure_k: f64,
+    pub warning_k: Qty<SigmaMultiple>,
+    pub failure_k: Qty<SigmaMultiple>,
     /// Central two-sided confidence level for the signed bias interval, strictly between zero and one.
-    pub confidence: f64,
+    pub confidence: Qty<Probability>,
 }
 
 /// The three distinct SD interpretations; none is inferred from another.
@@ -84,18 +86,18 @@ impl CrmState {
 pub struct ObservationCheck {
     pub index: usize,
     /// Signed observation minus certified mean, in the supplied concentration unit.
-    pub deviation: f64,
+    pub deviation: Qty<Concentration>,
     pub state: CrmState,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct BasisAssessment {
     pub basis: SdBasis,
-    pub sd: f64,
+    pub sd: Qty<Concentration>,
     /// Absolute deviation at the warning boundary, `warning_k × sd`.
-    pub warning_limit: f64,
+    pub warning_limit: Qty<Concentration>,
     /// Absolute deviation at the failure boundary, `failure_k × sd`.
-    pub failure_limit: f64,
+    pub failure_limit: Qty<Concentration>,
     /// All results exceeding the warning limit, INCLUDING the failures.
     pub warnings: usize,
     /// Results exceeding the failure limit; a subset of `warnings`.
@@ -106,22 +108,22 @@ pub struct BasisAssessment {
 /// Signed mean bias and its conditional, central Student-t interval.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BiasInterval {
-    pub signed_bias: f64,
-    pub magnitude: f64,
+    pub signed_bias: Qty<Concentration>,
+    pub magnitude: Qty<Concentration>,
     /// Lower bound on the SIGNED bias, not a nonnegative magnitude bound.
-    pub lower: f64,
+    pub lower: Qty<Concentration>,
     /// Upper bound on the SIGNED bias; negative values are retained.
-    pub upper: f64,
-    pub confidence: f64,
+    pub upper: Qty<Concentration>,
+    pub confidence: Qty<Probability>,
     pub degrees_of_freedom: u32,
-    pub t_critical: f64,
+    pub t_critical: Qty<TestStatistic>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CanmetAssessment {
     /// `2 × sqrt(sigma_l² + lab_running_sw² / n)` in the supplied concentration unit.
-    pub limit: f64,
-    pub absolute_bias: f64,
+    pub limit: Qty<Concentration>,
+    pub absolute_bias: Qty<Concentration>,
     /// `absolute_bias <= limit`; this result does not override any single-value warning or failure.
     pub passed: bool,
 }
@@ -129,11 +131,11 @@ pub struct CanmetAssessment {
 #[derive(Clone, Debug, PartialEq)]
 pub struct CrmAssessment {
     pub n: usize,
-    pub mean: f64,
+    pub mean: Qty<Concentration>,
     /// Observed sample SD with `n − 1` denominator.
-    pub sample_sd: f64,
+    pub sample_sd: Qty<Concentration>,
     /// `sample_sd / sqrt(n)`, used only in the conditional bias interval.
-    pub standard_error: f64,
+    pub standard_error: Qty<Concentration>,
     pub bias: BiasInterval,
     /// Certified within-lab, certified between-lab, then lab running SD, in that order.
     pub single_value: [BasisAssessment; 3],
@@ -228,8 +230,8 @@ fn assess_basis(
     basis: SdBasis,
     sd: f64,
 ) -> Result<BasisAssessment, DrillError> {
-    let warning_limit = policy.warning_k * sd;
-    let failure_limit = policy.failure_k * sd;
+    let warning_limit = policy.warning_k.value() * sd;
+    let failure_limit = policy.failure_k.value() * sd;
     if !warning_limit.is_finite()
         || !failure_limit.is_finite()
         || (sd > 0.0 && warning_limit == 0.0)
@@ -241,22 +243,23 @@ fn assess_basis(
     }
     let mut assessment = BasisAssessment {
         basis,
-        sd,
-        warning_limit,
-        failure_limit,
+        sd: Qty::new(sd),
+        warning_limit: Qty::new(warning_limit),
+        failure_limit: Qty::new(failure_limit),
         warnings: 0,
         failures: 0,
         results: Vec::with_capacity(batch.values.len()),
     };
+    let certified_mean = batch.certified_mean.value();
     for (index, value) in batch.values.iter().enumerate() {
-        let deviation = value - batch.certified_mean;
+        let deviation = value.value() - certified_mean;
         let warns = deviation.abs() > warning_limit;
         let fails = deviation.abs() > failure_limit;
         assessment.warnings += usize::from(warns);
         assessment.failures += usize::from(fails);
         assessment.results.push(ObservationCheck {
             index,
-            deviation,
+            deviation: Qty::new(deviation),
             state: if fails {
                 CrmState::Failure
             } else if warns {
@@ -288,11 +291,15 @@ pub fn score_crm_batch(batch: &CrmBatch, policy: &CrmPolicy) -> Result<CrmAssess
             format!("a CRM batch requires 2..={MAX_CRM_OBSERVATIONS} observations; got {n}"),
         ));
     }
+    let certified_mean = batch.certified_mean.value();
+    let sigma_c = batch.sigma_c.value();
+    let sigma_l = batch.sigma_l.value();
+    let lab_running_sw = batch.lab_running_sw.value();
     for (field, value) in [
-        ("qaqc.certified_mean", batch.certified_mean),
-        ("qaqc.sigma_c", batch.sigma_c),
-        ("qaqc.sigma_l", batch.sigma_l),
-        ("qaqc.lab_running_sw", batch.lab_running_sw),
+        ("qaqc.certified_mean", certified_mean),
+        ("qaqc.sigma_c", sigma_c),
+        ("qaqc.sigma_l", sigma_l),
+        ("qaqc.lab_running_sw", lab_running_sw),
     ] {
         if !value.is_finite() || value < 0.0 {
             return Err(invalid(
@@ -301,25 +308,29 @@ pub fn score_crm_batch(batch: &CrmBatch, policy: &CrmPolicy) -> Result<CrmAssess
             ));
         }
     }
-    if let Some(index) = batch.values.iter().position(|x| !x.is_finite() || *x < 0.0) {
+    let raw_values: Vec<f64> = batch.values.iter().map(|x| x.value()).collect();
+    if let Some(index) = raw_values.iter().position(|x| !x.is_finite() || *x < 0.0) {
         return Err(invalid(
             "qaqc.values",
             format!("observation {index} must be finite and nonnegative"),
         ));
     }
-    if !policy.warning_k.is_finite()
-        || !policy.failure_k.is_finite()
-        || policy.warning_k <= 0.0
-        || policy.failure_k <= policy.warning_k
+    let warning_k = policy.warning_k.value();
+    let failure_k = policy.failure_k.value();
+    if !warning_k.is_finite()
+        || !failure_k.is_finite()
+        || warning_k <= 0.0
+        || failure_k <= warning_k
     {
         return Err(invalid(
             "qaqc.policy",
             "finite multipliers require 0 < warning_k < failure_k",
         ));
     }
-    let tail = 1.0 - policy.confidence;
-    if !policy.confidence.is_finite()
-        || !(policy.confidence > 0.0 && policy.confidence < 1.0)
+    let confidence = policy.confidence.value();
+    let tail = 1.0 - confidence;
+    if !confidence.is_finite()
+        || !(confidence > 0.0 && confidence < 1.0)
         || tail == 0.0
         || tail == 1.0
     {
@@ -331,11 +342,11 @@ pub fn score_crm_batch(batch: &CrmBatch, policy: &CrmPolicy) -> Result<CrmAssess
     let count = u32::try_from(n).map_err(|e| invalid("qaqc.values", e.to_string()))?;
     let degrees_of_freedom = count - 1;
     let nf = f64::from(count);
-    let (mean, sample_sd) = moments(&batch.values, nf);
+    let (mean, sample_sd) = moments(&raw_values, nf);
     let root_n = det::sqrt(nf);
     let standard_error = sample_sd / root_n;
-    if (mean == 0.0 && batch.values.iter().any(|x| *x > 0.0))
-        || (sample_sd == 0.0 && batch.values.iter().any(|x| *x != mean))
+    if (mean == 0.0 && raw_values.iter().any(|x| *x > 0.0))
+        || (sample_sd == 0.0 && raw_values.iter().any(|x| *x != mean))
         || (sample_sd > 0.0 && standard_error == 0.0)
     {
         return Err(invalid(
@@ -343,22 +354,22 @@ pub fn score_crm_batch(batch: &CrmBatch, policy: &CrmPolicy) -> Result<CrmAssess
             "nonzero batch moments underflow finite arithmetic",
         ));
     }
-    let t_critical = critical_t(degrees_of_freedom, policy.confidence)?;
-    let signed_bias = mean - batch.certified_mean;
+    let t_critical = critical_t(degrees_of_freedom, confidence)?;
+    let signed_bias = mean - certified_mean;
     let margin = t_critical * standard_error;
     let lower = signed_bias - margin;
     let upper = signed_bias + margin;
-    let running_standard_error = batch.lab_running_sw / root_n;
+    let running_standard_error = lab_running_sw / root_n;
     if (standard_error > 0.0 && t_critical > 0.0 && margin == 0.0)
         || (margin > 0.0 && lower == upper)
-        || (batch.lab_running_sw > 0.0 && running_standard_error == 0.0)
+        || (lab_running_sw > 0.0 && running_standard_error == 0.0)
     {
         return Err(invalid(
             "qaqc.arithmetic",
             "a nonzero uncertainty term or bias interval is lost to finite precision",
         ));
     }
-    let limit = 2.0 * det::hypot(batch.sigma_l, running_standard_error);
+    let limit = 2.0 * det::hypot(sigma_l, running_standard_error);
     if [
         mean,
         sample_sd,
@@ -380,26 +391,26 @@ pub fn score_crm_batch(batch: &CrmBatch, policy: &CrmPolicy) -> Result<CrmAssess
     let magnitude = signed_bias.abs();
     Ok(CrmAssessment {
         n,
-        mean,
-        sample_sd,
-        standard_error,
+        mean: Qty::new(mean),
+        sample_sd: Qty::new(sample_sd),
+        standard_error: Qty::new(standard_error),
         bias: BiasInterval {
-            signed_bias,
-            magnitude,
-            lower,
-            upper,
+            signed_bias: Qty::new(signed_bias),
+            magnitude: Qty::new(magnitude),
+            lower: Qty::new(lower),
+            upper: Qty::new(upper),
             confidence: policy.confidence,
             degrees_of_freedom,
-            t_critical,
+            t_critical: Qty::new(t_critical),
         },
         single_value: [
-            assess_basis(batch, policy, SdBasis::CertifiedWithinLab, batch.sigma_c)?,
-            assess_basis(batch, policy, SdBasis::CertifiedBetweenLab, batch.sigma_l)?,
-            assess_basis(batch, policy, SdBasis::LabRunning, batch.lab_running_sw)?,
+            assess_basis(batch, policy, SdBasis::CertifiedWithinLab, sigma_c)?,
+            assess_basis(batch, policy, SdBasis::CertifiedBetweenLab, sigma_l)?,
+            assess_basis(batch, policy, SdBasis::LabRunning, lab_running_sw)?,
         ],
         canmet: CanmetAssessment {
-            limit,
-            absolute_bias: magnitude,
+            limit: Qty::new(limit),
+            absolute_bias: Qty::new(magnitude),
             passed: magnitude <= limit,
         },
     })

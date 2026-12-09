@@ -17,3 +17,4 @@ fmine-core = { path = "../fmine-core" }
 fmine-evidence = { path = "../fmine-evidence" }
 fmine-ledger = { path = "../fmine-ledger" }
 fmine-runtime = { path = "../fmine-runtime" }
+fmine-units = { path = "../fmine-units" }

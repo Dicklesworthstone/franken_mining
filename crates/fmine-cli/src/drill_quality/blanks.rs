@@ -148,12 +148,14 @@ pub(super) fn evaluate(text: &str, source: SourceAnchor) -> Result<Envelope, Ref
                 }
                 Some(match assay(value)? {
                     AssayValue::Measured { mass_fraction } => {
-                        PrecedingSampleGrade::Measured(mass_fraction)
+                        PrecedingSampleGrade::Measured(mass_fraction.value())
                     }
-                    AssayValue::BelowDetection { limit } => {
-                        PrecedingSampleGrade::BelowDetection { limit }
-                    }
-                    AssayValue::AboveUpper { limit } => PrecedingSampleGrade::AboveUpper { limit },
+                    AssayValue::BelowDetection { limit } => PrecedingSampleGrade::BelowDetection {
+                        limit: limit.value(),
+                    },
+                    AssayValue::AboveUpper { limit } => PrecedingSampleGrade::AboveUpper {
+                        limit: limit.value(),
+                    },
                 })
             }
             _ => {

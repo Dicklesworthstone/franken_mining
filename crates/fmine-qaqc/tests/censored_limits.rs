@@ -3,6 +3,7 @@
 use fmine_drill::records::AssayValue;
 use fmine_qaqc::QaqcError;
 use fmine_qaqc::censored::{CensoredDataset, fit_censored_lognormal_mle, fit_censored_ros};
+use fmine_units::Qty;
 
 #[test]
 fn ros_refuses_a_positive_modeled_order_statistic_that_underflows_to_zero() {
@@ -12,10 +13,14 @@ fn ros_refuses_a_positive_modeled_order_statistic_that_underflows_to_zero() {
     let dataset = CensoredDataset {
         values: vec![
             AssayValue::Measured {
-                mass_fraction: 1e-300,
+                mass_fraction: Qty::new(1e-300),
             },
-            AssayValue::Measured { mass_fraction: 1.0 },
-            AssayValue::BelowDetection { limit: 1e-310 },
+            AssayValue::Measured {
+                mass_fraction: Qty::new(1.0),
+            },
+            AssayValue::BelowDetection {
+                limit: Qty::new(1e-310),
+            },
         ],
     };
     let before = dataset.clone();
@@ -34,7 +39,9 @@ fn ros_refuses_a_positive_modeled_order_statistic_that_underflows_to_zero() {
 fn ros_keeps_representable_small_sample_dispersion_without_squaring_raw_units() {
     let dataset = CensoredDataset {
         values: [1e-200, 2e-200, 4e-200]
-            .map(|mass_fraction| AssayValue::Measured { mass_fraction })
+            .map(|mass_fraction| AssayValue::Measured {
+                mass_fraction: Qty::new(mass_fraction),
+            })
             .into(),
     };
     let fit = fit_censored_ros(&dataset).expect("positive representable moments");
@@ -64,7 +71,9 @@ fn ros_normal_score_regression_recovers_independent_normal_decile_values() {
         0.027898303925216854,
         0.03476221641543794,
     ]
-    .map(|mass_fraction| AssayValue::Measured { mass_fraction })
+    .map(|mass_fraction| AssayValue::Measured {
+        mass_fraction: Qty::new(mass_fraction),
+    })
     .into();
     let fit = fit_censored_ros(&CensoredDataset { values }).expect("normal-score regression");
     assert!((fit.mu_log + 4.0).abs() < 2e-13);

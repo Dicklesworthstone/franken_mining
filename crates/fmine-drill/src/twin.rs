@@ -23,6 +23,7 @@ use std::collections::BTreeSet;
 
 use fmine_core::det;
 use fmine_ledger::l0::L0Ledger;
+use fmine_units::{Length, Qty};
 
 use crate::desurvey::{Direction, Point, Trace};
 use crate::join::{Span, self_overlaps};
@@ -33,6 +34,7 @@ use crate::records::{
 use crate::stats::{normal_cdf, t_two_sided_p};
 use crate::store::{StoreError, current};
 use crate::survey_error::UncertainTrace;
+use crate::{GradeValue, Percent, Probability, RmaSlope, TestStatistic};
 
 /// The default separation above which a pair is a [`TwinState::WeakTwin`], mm (plan §12.1).
 pub const DEFAULT_SEPARATION_LIMIT_MM: u64 = 5_000;
@@ -56,9 +58,9 @@ impl Default for TwinPolicy {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PairGrade {
     /// The original hole's interval.
-    pub original: f64,
+    pub original: Qty<GradeValue>,
     /// The twin's interval.
-    pub twin: f64,
+    pub twin: Qty<GradeValue>,
 }
 
 /// Whether a pair is close enough to count as a twin.
@@ -78,7 +80,7 @@ pub struct MatchedPair {
     /// The twin's interval.
     pub twin_interval_id: String,
     /// Distance between the intervals' midpoints on the desurveyed traces, m.
-    pub separation_m: f64,
+    pub separation_m: Qty<Length>,
     /// Either midpoint is above the first survey station or below the last one, where the trace is extended.
     pub extrapolated: bool,
     /// The grades.
@@ -89,7 +91,7 @@ pub struct MatchedPair {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Precision {
     /// `100·√((2/N)·Σ(a−b)²/(a+b)²)`.
-    pub cv_avr_percent: f64,
+    pub cv_avr_percent: Qty<Percent>,
     /// `N`: pairs with `a + b > 0`.
     pub pairs_used: usize,
     /// Pairs where both grades are zero, left out.
@@ -102,15 +104,15 @@ pub struct PairedTest {
     /// Pairs.
     pub n: usize,
     /// Mean of twin − original.
-    pub mean_difference: f64,
+    pub mean_difference: Qty<GradeValue>,
     /// Sample standard deviation of the differences (`n − 1` denominator).
-    pub sd_difference: f64,
+    pub sd_difference: Qty<GradeValue>,
     /// `mean / (sd / √n)`; infinite when every difference is the same non-zero value.
-    pub t_statistic: f64,
+    pub t_statistic: Qty<TestStatistic>,
     /// `n − 1`.
     pub degrees_of_freedom: u32,
     /// Two-sided p-value.
-    pub p_two_sided: f64,
+    pub p_two_sided: Qty<Probability>,
 }
 
 /// What a twin pair shows.
@@ -121,16 +123,16 @@ pub struct TwinAssessment {
     /// Close twin or weak.
     pub state: TwinState,
     /// The largest midpoint separation, m.
-    pub separation_m: f64,
+    pub separation_m: Qty<Length>,
     /// The policy limit, m.
-    pub limit_m: f64,
+    pub limit_m: Qty<Length>,
     /// Each matched pair.
     pub pairs: Vec<MatchedPair>,
     /// `None` when every pair is zero on both sides.
     pub precision: Option<Precision>,
     /// Reduced-major-axis slope of twin on original; `None` with fewer than two pairs, or with either side
     /// constant, or uncorrelated.
-    pub rma_slope: Option<f64>,
+    pub rma_slope: Option<Qty<RmaSlope>>,
     /// `None` with fewer than two pairs.
     pub paired: Option<PairedTest>,
 }
@@ -197,7 +199,7 @@ pub fn assess_twin(
     };
     let mut pairs = Vec::with_capacity(grades.len());
     for (m, grade) in pair.matches.iter().zip(grades) {
-        for v in [grade.original, grade.twin] {
+        for v in [grade.original.value(), grade.twin.value()] {
             if !v.is_finite() || v < 0.0 {
                 return Err(DrillError::invalid(
                     "twin.grades",
@@ -219,12 +221,15 @@ pub fn assess_twin(
         pairs.push(MatchedPair {
             original_interval_id: m.original_interval_id.clone(),
             twin_interval_id: m.twin_interval_id.clone(),
-            separation_m: distance(a.point, b.point),
+            separation_m: Qty::new(distance(a.point, b.point)),
             extrapolated: a.extrapolated || b.extrapolated,
             grade: *grade,
         });
     }
-    let separation_m = pairs.iter().map(|p| p.separation_m).fold(0.0, f64::max);
+    let separation_m = pairs
+        .iter()
+        .map(|p| p.separation_m.value())
+        .fold(0.0, f64::max);
     let limit_m = mm_to_m(policy.separation_limit_mm);
     Ok(TwinAssessment {
         twin_id: pair.twin_id.clone(),
@@ -233,10 +238,10 @@ pub fn assess_twin(
         } else {
             TwinState::Twin
         },
-        separation_m,
-        limit_m,
+        separation_m: Qty::new(separation_m),
+        limit_m: Qty::new(limit_m),
         precision: precision(grades),
-        rma_slope: rma_slope(grades),
+        rma_slope: rma_slope(grades).map(Qty::new),
         paired: paired_test(grades),
         pairs,
     })
@@ -250,13 +255,13 @@ pub struct SeparationUncertainty {
     /// The twin's interval.
     pub twin_interval_id: String,
     /// The separation, m, as assessed.
-    pub separation_m: f64,
+    pub separation_m: Qty<Length>,
     /// One-sigma of the separation along the line between the midpoints, m: the two holes' errors are taken as
     /// independent. Defined only for positive nominal separation.
-    pub sigma_m: f64,
+    pub sigma_m: Qty<Length>,
     /// `Φ((separation − limit)/σ)`, the normal approximation to the probability that the true separation is
     /// beyond the policy limit; 0 or 1 when `σ` is zero.
-    pub p_beyond_limit: f64,
+    pub p_beyond_limit: Qty<Probability>,
 }
 
 /// The survey-error uncertainty of each matched pair's separation in `assessment` (`bd-zx57`), from the two
@@ -278,7 +283,8 @@ pub fn separation_uncertainty(
     if original.trace().crs() != twin.trace().crs() {
         return Err(DrillError::invalid("twin.crs", "one CRS is required"));
     }
-    if !assessment.limit_m.is_finite() || assessment.limit_m < 0.0 {
+    let limit_m = assessment.limit_m.value();
+    if !limit_m.is_finite() || limit_m < 0.0 {
         return Err(DrillError::invalid(
             "twin.limit",
             "separation limit must be finite and nonnegative",
@@ -308,24 +314,26 @@ pub fn separation_uncertainty(
                 "first-order separation uncertainty requires a finite positive separation",
             ));
         }
-        if separation.to_bits() != pair.separation_m.to_bits() {
+        if separation.to_bits() != pair.separation_m.value().to_bits() {
             return Err(DrillError::invalid(
                 "twin.separation",
                 format!(
                     "pair '{}'/'{}' is {separation} m apart on these traces, {} m as assessed",
-                    pair.original_interval_id, pair.twin_interval_id, pair.separation_m
+                    pair.original_interval_id,
+                    pair.twin_interval_id,
+                    pair.separation_m.value()
                 ),
             ));
         }
         original.checked_covariance_at(da)?;
         twin.checked_covariance_at(db)?;
         let u = Direction {
-            east: (b.easting_m - a.easting_m) / separation,
-            north: (b.northing_m - a.northing_m) / separation,
-            up: (b.elevation_m - a.elevation_m) / separation,
+            east: Qty::new((b.easting_m.value() - a.easting_m.value()) / separation),
+            north: Qty::new((b.northing_m.value() - a.northing_m.value()) / separation),
+            up: Qty::new((b.elevation_m.value() - a.elevation_m.value()) / separation),
         };
-        let variance =
-            original.checked_variance_along(da, u)? + twin.checked_variance_along(db, u)?;
+        let variance = original.checked_variance_along(da, u)?.value()
+            + twin.checked_variance_along(db, u)?.value();
         if !variance.is_finite() {
             return Err(DrillError::invalid(
                 "twin.variance",
@@ -333,19 +341,19 @@ pub fn separation_uncertainty(
             ));
         }
         let sigma = det::sqrt(variance);
-        let beyond = separation - assessment.limit_m;
+        let beyond = separation - limit_m;
         out.push(SeparationUncertainty {
             original_interval_id: pair.original_interval_id.clone(),
             twin_interval_id: pair.twin_interval_id.clone(),
-            separation_m: separation,
-            sigma_m: sigma,
-            p_beyond_limit: if sigma > 0.0 {
+            separation_m: Qty::new(separation),
+            sigma_m: Qty::new(sigma),
+            p_beyond_limit: Qty::new(if sigma > 0.0 {
                 normal_cdf(beyond / sigma)
             } else if beyond > 0.0 {
                 1.0
             } else {
                 0.0
-            },
+            }),
         });
     }
     Ok(out)
@@ -362,8 +370,11 @@ fn mm_to_m(mm: u64) -> f64 {
 
 fn distance(a: Point, b: Point) -> f64 {
     det::hypot(
-        det::hypot(a.easting_m - b.easting_m, a.northing_m - b.northing_m),
-        a.elevation_m - b.elevation_m,
+        det::hypot(
+            a.easting_m.value() - b.easting_m.value(),
+            a.northing_m.value() - b.northing_m.value(),
+        ),
+        a.elevation_m.value() - b.elevation_m.value(),
     )
 }
 
@@ -372,15 +383,16 @@ fn precision(grades: &[PairGrade]) -> Option<Precision> {
     let mut sum = 0.0;
     let mut used = 0_usize;
     for g in grades {
-        let total = g.original + g.twin;
+        let (orig, twin) = (g.original.value(), g.twin.value());
+        let total = orig + twin;
         if total > 0.0 {
-            let d = (g.original - g.twin) / total;
+            let d = (orig - twin) / total;
             sum += d * d;
             used += 1;
         }
     }
     (used > 0).then(|| Precision {
-        cv_avr_percent: 100.0 * det::sqrt(2.0 * sum / used as f64),
+        cv_avr_percent: Qty::new(100.0 * det::sqrt(2.0 * sum / used as f64)),
         pairs_used: used,
         both_zero: grades.len() - used,
     })
@@ -392,11 +404,11 @@ fn rma_slope(grades: &[PairGrade]) -> Option<f64> {
         return None;
     }
     let n = grades.len() as f64;
-    let mean_a = grades.iter().map(|g| g.original).sum::<f64>() / n;
-    let mean_b = grades.iter().map(|g| g.twin).sum::<f64>() / n;
+    let mean_a = grades.iter().map(|g| g.original.value()).sum::<f64>() / n;
+    let mean_b = grades.iter().map(|g| g.twin.value()).sum::<f64>() / n;
     let (mut saa, mut sbb, mut sab) = (0.0, 0.0, 0.0);
     for g in grades {
-        let (da, db) = (g.original - mean_a, g.twin - mean_b);
+        let (da, db) = (g.original.value() - mean_a, g.twin.value() - mean_b);
         saa += da * da;
         sbb += db * db;
         sab += da * db;
@@ -409,11 +421,15 @@ fn paired_test(grades: &[PairGrade]) -> Option<PairedTest> {
     let n = grades.len();
     let df = u32::try_from(n.checked_sub(1)?).ok().filter(|&df| df > 0)?;
     let nf = n as f64;
-    let mean = grades.iter().map(|g| g.twin - g.original).sum::<f64>() / nf;
+    let mean = grades
+        .iter()
+        .map(|g| g.twin.value() - g.original.value())
+        .sum::<f64>()
+        / nf;
     let ss: f64 = grades
         .iter()
         .map(|g| {
-            let e = g.twin - g.original - mean;
+            let e = g.twin.value() - g.original.value() - mean;
             e * e
         })
         .sum();
@@ -428,11 +444,11 @@ fn paired_test(grades: &[PairGrade]) -> Option<PairedTest> {
     };
     Some(PairedTest {
         n,
-        mean_difference: mean,
-        sd_difference: sd,
-        t_statistic: t,
+        mean_difference: Qty::new(mean),
+        sd_difference: Qty::new(sd),
+        t_statistic: Qty::new(t),
         degrees_of_freedom: df,
-        p_two_sided: p,
+        p_two_sided: Qty::new(p),
     })
 }
 
@@ -545,7 +561,7 @@ pub fn admit_twin_correction(
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SmearingPolicy {
     /// One-sided significance level, in (0, 0.5].
-    pub alpha: f64,
+    pub alpha: Qty<Probability>,
     /// Fewest samples in a mineralized interval for a test; at least 3.
     pub min_samples: usize,
 }
@@ -553,7 +569,7 @@ pub struct SmearingPolicy {
 impl Default for SmearingPolicy {
     fn default() -> Self {
         Self {
-            alpha: 0.05,
+            alpha: Qty::new(0.05),
             min_samples: 10,
         }
     }
@@ -565,7 +581,7 @@ pub struct DownholeGrade {
     /// The sample's span.
     pub span: Span,
     /// Its grade.
-    pub value: f64,
+    pub value: Qty<GradeValue>,
 }
 
 /// What one mineralized interval shows.
@@ -589,9 +605,9 @@ pub struct SmearingCheck {
     /// Mann–Kendall `S = Σ_{i<j} sign(x_j − x_i)`, samples in depth order; negative for a decline.
     pub kendall_s: i64,
     /// The continuity-corrected normal score, with the tie-corrected variance; `None` when not tested.
-    pub z: Option<f64>,
+    pub z: Option<Qty<TestStatistic>>,
     /// One-sided p-value for a decline, `Φ(z)`; `None` when not tested.
-    pub p_decline: Option<f64>,
+    pub p_decline: Option<Qty<Probability>>,
     /// The outcome.
     pub state: SmearingState,
 }
@@ -636,22 +652,23 @@ pub fn smearing_monitor(
             ),
         ));
     }
-    if !(policy.alpha > 0.0 && policy.alpha <= 0.5) || policy.min_samples < 3 {
+    let alpha = policy.alpha.value();
+    if !(alpha > 0.0 && alpha <= 0.5) || policy.min_samples < 3 {
         return Err(DrillError::invalid(
             "smearing.policy",
             format!(
-                "alpha {} must be in (0, 0.5] and min_samples {} at least 3",
-                policy.alpha, policy.min_samples
+                "alpha {alpha} must be in (0, 0.5] and min_samples {} at least 3",
+                policy.min_samples
             ),
         ));
     }
     if let Some(g) = grades
         .iter()
-        .find(|g| !g.value.is_finite() || g.value < 0.0)
+        .find(|g| !g.value.value().is_finite() || g.value.value() < 0.0)
     {
         return Err(DrillError::invalid(
             "smearing.grades",
-            format!("grade {}", g.value),
+            format!("grade {}", g.value.value()),
         ));
     }
     let sample_spans: Vec<Span> = grades.iter().map(|g| g.span).collect();
@@ -682,7 +699,7 @@ pub fn smearing_monitor(
             let values: Vec<f64> = ordered
                 .iter()
                 .filter(|g| g.span.from_mm >= domain.from_mm && g.span.to_mm <= domain.to_mm)
-                .map(|g| g.value)
+                .map(|g| g.value.value())
                 .collect();
             mann_kendall(domain, &values, policy)
         })
@@ -735,9 +752,9 @@ fn mann_kendall(domain: Span, values: &[f64], policy: &SmearingPolicy) -> Smeari
         domain,
         n,
         kendall_s: s,
-        z: Some(z),
-        p_decline: Some(p),
-        state: if p < policy.alpha {
+        z: Some(Qty::new(z)),
+        p_decline: Some(Qty::new(p)),
+        state: if p < policy.alpha.value() {
             SmearingState::Decline
         } else {
             SmearingState::NoDecline

@@ -108,7 +108,12 @@ pub(super) fn sources(
 }
 
 fn covariance_json(covariance: &Covariance) -> Result<String, Refusal> {
-    if covariance.enu_m2.iter().flatten().any(|v| !v.is_finite()) {
+    if covariance
+        .enu_m2
+        .iter()
+        .flatten()
+        .any(|v| !v.value().is_finite())
+    {
         return Err(invalid("non-finite desurvey covariance"));
     }
     Ok(format!(
@@ -116,7 +121,7 @@ fn covariance_json(covariance: &Covariance) -> Result<String, Refusal> {
         covariance
             .enu_m2
             .iter()
-            .map(|row| format!("[{},{},{}]", row[0], row[1], row[2]))
+            .map(|row| format!("[{},{},{}]", row[0].value(), row[1].value(), row[2].value()))
             .collect::<Vec<_>>()
             .join(","),
     ))
@@ -128,14 +133,14 @@ pub(super) fn position(trace: &UncertainTrace, depth_mm: u64) -> Result<String, 
         .checked_covariance_at(depth_mm)
         .map_err(|e| e.to_refusal())?;
     let point = [
-        located.point.easting_m,
-        located.point.northing_m,
-        located.point.elevation_m,
+        located.point.easting_m.value(),
+        located.point.northing_m.value(),
+        located.point.elevation_m.value(),
     ];
     let direction = [
-        located.direction.east,
-        located.direction.north,
-        located.direction.up,
+        located.direction.east.value(),
+        located.direction.north.value(),
+        located.direction.up.value(),
     ];
     if point.iter().chain(direction.iter()).any(|v| !v.is_finite()) {
         return Err(invalid("non-finite desurvey coordinate or direction"));
@@ -275,7 +280,7 @@ pub(super) fn geometry(
                     Propagation::Random => "random",
                     Propagation::Systematic => "systematic",
                 }),
-                term.variance_share,
+                term.variance_share.value(),
             )
         })
         .collect::<Vec<_>>()
@@ -326,12 +331,12 @@ pub(super) fn geometry(
             hole.source.surveys.len(),
             hole.source.assays.len(),
             depth as f64 / 1000.0,
-            bottom.point.easting_m,
-            bottom.point.northing_m,
-            bottom.point.elevation_m,
-            sigma[0],
-            sigma[1],
-            sigma[2],
+            bottom.point.easting_m.value(),
+            bottom.point.northing_m.value(),
+            bottom.point.elevation_m.value(),
+            sigma[0].value(),
+            sigma[1].value(),
+            sigma[2].value(),
             bottom.extrapolated,
         );
         rendered.push(format!(

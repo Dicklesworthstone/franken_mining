@@ -16,6 +16,7 @@ fmine-core = { path = "../fmine-core" }
 fmine-drill = { path = "../fmine-drill" }
 fmine-evidence = { path = "../fmine-evidence" }
 fmine-ledger = { path = "../fmine-ledger" }
+fmine-units = { path = "../fmine-units" }
 
 # The fsqlite store (BD-121, FD-FSQL-00). Native only: `fsqlite::blocking` is not built for wasm32, and no wasm
 # build carries a projection store.

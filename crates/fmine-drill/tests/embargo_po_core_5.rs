@@ -32,6 +32,7 @@ use fmine_drill::records::{
 };
 use fmine_drill::store::{Change, commit, current};
 use fmine_ledger::l0::L0Ledger;
+use fmine_units::Qty;
 
 fn test_ring() -> FmKeyRing {
     FmKeyRing::with_derived_retired(
@@ -54,12 +55,12 @@ fn collar(hole_id: &str) -> Collar {
         planned: None,
         actual: Some(Position {
             crs: "EPSG:32735".to_string(),
-            easting_m: 421_000.0,
-            northing_m: 8_652_000.0,
-            elevation_m: 1_300.0,
+            easting_m: Qty::new(421_000.0),
+            northing_m: Qty::new(8_652_000.0),
+            elevation_m: Qty::new(1_300.0),
             method: PositionMethod::TotalStation,
-            sigma_horizontal_m: 0.05,
-            sigma_vertical_m: 0.1,
+            sigma_horizontal_m: Qty::new(0.05),
+            sigma_vertical_m: Qty::new(0.1),
         }),
     }
 }
@@ -85,7 +86,7 @@ fn sample(id: &str, interval_id: &str) -> Sample {
     Sample {
         sample_id: id.to_string(),
         interval_ids: vec![interval_id.to_string()],
-        mass_g: Some(2_500.0),
+        mass_g: Some(Qty::new(2_500.0)),
         sample_type: SampleType::HalfCore,
         splitter: "diamond-saw".to_string(),
         custody: Vec::new(),
@@ -111,7 +112,7 @@ fn assay(id: &str, sample_id: &str, dispatch_id: &str, grade_frac: f64) -> Assay
         analyte: "Au".to_string(),
         method: AssayMethod::FireAssayAas,
         value: AssayValue::Measured {
-            mass_fraction: grade_frac,
+            mass_fraction: Qty::new(grade_frac),
         },
         lab: "ALS-Reno".to_string(),
         lab_batch: "B-2026-01".to_string(),
@@ -367,7 +368,7 @@ fn test_po_core_5_wall_differential_public_and_unwalled_projections_and_composit
     let comp_clean = composite(&domains, &inputs_clean, &rule).expect("comp clean");
     assert_eq!(comp_with_mnpi, comp_clean);
     assert_eq!(comp_with_mnpi.composites[0].sampled_mm, 2_000);
-    assert!((comp_with_mnpi.composites[0].value.unwrap().lo - 1.5e-6).abs() < 1e-18);
+    assert!((comp_with_mnpi.composites[0].value.unwrap().lo.value() - 1.5e-6).abs() < 1e-18);
 }
 
 #[test]

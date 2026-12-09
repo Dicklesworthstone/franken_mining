@@ -124,7 +124,7 @@ pub(super) fn parse(doc: &TomlDoc) -> Result<Declaration, Refusal> {
 fn bounds(value: Option<Bounds>) -> String {
     value.map_or_else(
         || "null".into(),
-        |b| format!("{{\"lower\":{},\"upper\":{}}}", b.lo, b.hi),
+        |b| format!("{{\"lower\":{},\"upper\":{}}}", b.lo.value(), b.hi.value()),
     )
 }
 
@@ -193,12 +193,15 @@ fn piece(
         quoted(&spec.method),
         quoted(&spec.unit),
         quoted(&format!("{:?}", spec.basis)),
-        value.weight,
+        value.weight.value(),
         position(trace, value.span.from_mm)?,
         position(trace, value.span.to_mm)?,
     );
     let representation = match value.value {
-        Some(b) => Representation::Interval { lo: b.lo, hi: b.hi },
+        Some(b) => Representation::Interval {
+            lo: b.lo.value(),
+            hi: b.hi.value(),
+        },
         None => Representation::Placeholder {
             token: "no_assayed_support".into(),
         },
@@ -312,7 +315,7 @@ pub(super) fn render(
             hole.set.dropped.len(),
             hole.sampled_mm as f64 / 1000.0,
             hole.unsampled_mm as f64 / 1000.0,
-            conservation.relative_error,
+            conservation.relative_error.value(),
         );
         output.push(format!(
             "{{\"hole_id\":{},\"sampled_mm\":{},\"unsampled_mm\":{},\"inputs\":[{sources}],\"missing\":[{missing}],\"composites\":[{kept}],\"dropped\":[{dropped}],\"conservation\":{{\"basis\":\"assay_unit_times_mm\",\"includes_dropped\":true,\"input_total_bounds\":{},\"output_total_bounds\":{},\"relative_error\":{}}}}}",
@@ -321,7 +324,7 @@ pub(super) fn render(
             hole.unsampled_mm,
             bounds(Some(conservation.inputs)),
             bounds(Some(conservation.composites)),
-            conservation.relative_error,
+            conservation.relative_error.value(),
         ));
     }
     md.push_str("\nGrade bounds describe censoring over sampled support; they are not statistical confidence intervals. Conservation includes explicitly dropped residuals and is in assay-unit × millimetres, not metal mass. JSON retains each composite's actual support, input contribution lengths, source observations and endpoint covariance.\n");

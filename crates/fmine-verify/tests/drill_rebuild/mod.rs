@@ -59,6 +59,7 @@ use fmine_projection::drill::sharded::ShardedDrillStore;
 use fmine_projection::drill::{HoleRecords, IndexState, IntervalRef};
 use fmine_projection::mark::HighWaterMark;
 use fmine_projection::projection::Projection;
+use fmine_units::Qty;
 
 const CRS: &str = "EPSG:32735";
 /// The generator's grid starts at (0, 0); the campaign sits at this UTM offset.
@@ -172,12 +173,12 @@ pub fn hole_changes(cfg: &DrillholeCampaignConfig, first: u64, count: u64) -> Ve
             planned: None,
             actual: Some(Position {
                 crs: CRS.to_string(),
-                easting_m: ORIGIN[0] + gen_collar.easting_m,
-                northing_m: ORIGIN[1] + gen_collar.northing_m,
-                elevation_m: gen_collar.elevation_m,
+                easting_m: Qty::new(ORIGIN[0] + gen_collar.easting_m),
+                northing_m: Qty::new(ORIGIN[1] + gen_collar.northing_m),
+                elevation_m: Qty::new(gen_collar.elevation_m),
                 method: PositionMethod::DifferentialGnss,
-                sigma_horizontal_m: 0.05,
-                sigma_vertical_m: 0.1,
+                sigma_horizontal_m: Qty::new(0.05),
+                sigma_vertical_m: Qty::new(0.1),
             }),
         })));
         out.push(Change::Put(DrillRecord::Survey(Survey {
@@ -186,10 +187,10 @@ pub fn hole_changes(cfg: &DrillholeCampaignConfig, first: u64, count: u64) -> Ve
             depth_mm: 0,
             instrument: SurveyInstrument::Gyro,
             orientation: Some(Orientation {
-                azimuth_deg: 0.0,
-                dip_deg: -90.0,
-                sigma_azimuth_deg: 0.5,
-                sigma_dip_deg: 0.25,
+                azimuth_deg: Qty::new(0.0),
+                dip_deg: Qty::new(-90.0),
+                sigma_azimuth_deg: Qty::new(0.5),
+                sigma_dip_deg: Qty::new(0.25),
             }),
             magnetic_interference: false,
             run: RunDirection::Out,
@@ -226,7 +227,9 @@ pub fn hole_changes(cfg: &DrillholeCampaignConfig, first: u64, count: u64) -> Ve
             out.push(Change::Put(DrillRecord::Sample(Sample {
                 sample_id: sample_id.clone(),
                 interval_ids: vec![interval_id],
-                mass_g: Some(density * HALF_CORE_AREA_CM2 * f64::from(to_mm - from_mm) / 10.0),
+                mass_g: Some(Qty::new(
+                    density * HALF_CORE_AREA_CM2 * f64::from(to_mm - from_mm) / 10.0,
+                )),
                 sample_type: SampleType::HalfCore,
                 splitter: "core saw".to_string(),
                 custody: vec![CustodyEvent {
@@ -236,11 +239,11 @@ pub fn hole_changes(cfg: &DrillholeCampaignConfig, first: u64, count: u64) -> Ve
             })));
             let value = if qualifiers.contains(QualifierBits::BELOW_DL) {
                 AssayValue::BelowDetection {
-                    limit: cfg.detection_limit_g_per_t * 1e-6,
+                    limit: Qty::new(cfg.detection_limit_g_per_t * 1e-6),
                 }
             } else {
                 AssayValue::Measured {
-                    mass_fraction: grade_g_t * 1e-6,
+                    mass_fraction: Qty::new(grade_g_t * 1e-6),
                 }
             };
             out.push(Change::Put(DrillRecord::AssayResult(AssayResult {
@@ -302,7 +305,7 @@ pub fn reassay(cfg: &DrillholeCampaignConfig, h: u64) -> Vec<Change> {
             )) => Some(Change::Supersede {
                 record: DrillRecord::AssayResult(AssayResult {
                     value: AssayValue::Measured {
-                        mass_fraction: mass_fraction * REASSAY_FACTOR,
+                        mass_fraction: Qty::new(mass_fraction.value() * REASSAY_FACTOR),
                     },
                     received_at_ns: r.received_at_ns + 30 * NS_PER_DAY,
                     ..r
@@ -585,8 +588,9 @@ fn composite_every_hole(store: &ShardedDrillStore<'_>, threads: usize) -> Totals
                         t.results += records.results.len() as u64;
                         t.composites += set.composites.len() as u64;
                         t.sampled_mm += set.composites.iter().map(|c| c.sampled_mm).sum::<u64>();
-                        t.worst_conservation =
-                            t.worst_conservation.max(set.conservation.relative_error);
+                        t.worst_conservation = t
+                            .worst_conservation
+                            .max(set.conservation.relative_error.value());
                     }
                     t
                 })

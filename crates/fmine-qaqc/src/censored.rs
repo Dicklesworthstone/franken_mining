@@ -122,6 +122,7 @@ fn split_positive_and_censored(
     for (idx, val) in dataset.values.iter().enumerate() {
         match *val {
             AssayValue::Measured { mass_fraction } => {
+                let mass_fraction = mass_fraction.value();
                 if !(mass_fraction.is_finite() && mass_fraction > 0.0 && mass_fraction <= 1.0) {
                     return Err(QaqcError::invalid(
                         "censored.measured",
@@ -133,6 +134,7 @@ fn split_positive_and_censored(
                 uncensored.push(mass_fraction);
             }
             AssayValue::BelowDetection { limit } => {
+                let limit = limit.value();
                 if !(limit.is_finite() && limit > 0.0 && limit <= 1.0) {
                     return Err(QaqcError::invalid(
                         "censored.limit",
@@ -145,7 +147,8 @@ fn split_positive_and_censored(
                 return Err(QaqcError::UnusableInput {
                     context: format!("censored.observation[{idx}]"),
                     detail: format!(
-                        "right-censored AboveUpper (>{limit}) is not supported by left-censored lognormal fit"
+                        "right-censored AboveUpper (>{}) is not supported by left-censored lognormal fit",
+                        limit.value()
                     ),
                 });
             }

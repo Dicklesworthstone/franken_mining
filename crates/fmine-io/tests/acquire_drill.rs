@@ -111,12 +111,20 @@ fn imported_geometry_drives_the_existing_trace_and_preserves_exact_assay_support
         .collect::<Vec<_>>();
     let trace = desurvey(&hole.collar, &records).unwrap();
     let at = trace.at(50_000);
-    assert!((at.point.easting_m - 500_000.0).abs() < 1e-8);
-    assert!((at.point.northing_m - 4_100_000.0).abs() < 1e-8);
-    assert!((at.point.elevation_m - 50.0).abs() < 1e-8);
+    assert!((at.point.easting_m.value() - 500_000.0).abs() < 1e-8);
+    assert!((at.point.northing_m.value() - 4_100_000.0).abs() < 1e-8);
+    assert!((at.point.elevation_m.value() - 50.0).abs() < 1e-8);
     assert!(!at.extrapolated);
-    assert_eq!(hole.collar.actual.as_ref().unwrap().sigma_horizontal_m, 0.2);
-    assert_eq!(records[0].orientation.unwrap().sigma_dip_deg, 0.2);
+    assert_eq!(
+        hole.collar
+            .actual
+            .as_ref()
+            .unwrap()
+            .sigma_horizontal_m
+            .value(),
+        0.2
+    );
+    assert_eq!(records[0].orientation.unwrap().sigma_dip_deg.value(), 0.2);
     assert!(
         records[0]
             .survey_id

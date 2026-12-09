@@ -114,12 +114,20 @@ pub fn interval_box(trace: &Trace, from_mm: u64, to_mm: u64) -> Box3 {
 }
 
 const fn coords(p: &Point) -> [f64; 3] {
-    [p.easting_m, p.northing_m, p.elevation_m]
+    [
+        p.easting_m.value(),
+        p.northing_m.value(),
+        p.elevation_m.value(),
+    ]
 }
 
 /// |a − b| for two unit directions.
 fn gap(a: &Direction, b: &Direction) -> f64 {
-    let (e, n, u) = (a.east - b.east, a.north - b.north, a.up - b.up);
+    let (e, n, u) = (
+        a.east.value() - b.east.value(),
+        a.north.value() - b.north.value(),
+        a.up.value() - b.up.value(),
+    );
     (e * e + n * n + u * u).sqrt()
 }
 
@@ -139,6 +147,7 @@ mod tests {
         Collar, HoleType, Orientation, Position, PositionMethod, RunDirection, Survey,
         SurveyInstrument,
     };
+    use fmine_units::Qty;
 
     fn collar(e: f64, n: f64, z: f64) -> Collar {
         Collar {
@@ -148,12 +157,12 @@ mod tests {
             planned: None,
             actual: Some(Position {
                 crs: "EPSG:32735".to_string(),
-                easting_m: e,
-                northing_m: n,
-                elevation_m: z,
+                easting_m: Qty::new(e),
+                northing_m: Qty::new(n),
+                elevation_m: Qty::new(z),
                 method: PositionMethod::DifferentialGnss,
-                sigma_horizontal_m: 0.05,
-                sigma_vertical_m: 0.1,
+                sigma_horizontal_m: Qty::new(0.05),
+                sigma_vertical_m: Qty::new(0.1),
             }),
         }
     }
@@ -165,10 +174,10 @@ mod tests {
             depth_mm,
             instrument: SurveyInstrument::Gyro,
             orientation: Some(Orientation {
-                azimuth_deg,
-                dip_deg,
-                sigma_azimuth_deg: 0.5,
-                sigma_dip_deg: 0.25,
+                azimuth_deg: Qty::new(azimuth_deg),
+                dip_deg: Qty::new(dip_deg),
+                sigma_azimuth_deg: Qty::new(0.5),
+                sigma_dip_deg: Qty::new(0.25),
             }),
             magnetic_interference: false,
             run: RunDirection::Out,
