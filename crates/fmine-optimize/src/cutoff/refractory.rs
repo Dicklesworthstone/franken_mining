@@ -16,6 +16,19 @@ use fmine_core::det;
 use fmine_core::hash::{blake3_hash, sha256};
 use fmine_evidence::{Refusal, RefusalCode};
 use fmine_numerics::exact_feas::{LinearMaximumError, Rat, maximize_nonnegative};
+use fmine_units::Qty;
+
+/// Unit marker for metallurgical recovery fraction in `[0, 1]` at the mean grade (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecoveryFraction;
+
+/// Unit marker for recovered metal per tonne (`g * R(g)`) and its Jensen correction (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecoveredMetalPerTonne;
+
+/// Unit marker for second derivative `f''(g)` of recovered metal with respect to feed grade (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MetalCurvature;
 
 const ZERO: Rat = Rat::from_integer(0);
 const ONE: Rat = Rat::from_integer(1);
@@ -1408,12 +1421,12 @@ pub enum CurvatureRegime {
 #[derive(Clone, Debug, PartialEq)]
 pub struct CurvatureCorrectionResult {
     pub block_id: String,
-    pub recovery_at_mean: f64,
-    pub plug_in_recovered_metal: f64,
-    pub second_derivative_f: f64,
+    pub recovery_at_mean: Qty<RecoveryFraction>,
+    pub plug_in_recovered_metal: Qty<RecoveredMetalPerTonne>,
+    pub second_derivative_f: Qty<MetalCurvature>,
     /// `0.5 * f''(g_hat) * sigma_g^2`.
-    pub jensen_correction: f64,
-    pub adjusted_recovered_metal: f64,
+    pub jensen_correction: Qty<RecoveredMetalPerTonne>,
+    pub adjusted_recovered_metal: Qty<RecoveredMetalPerTonne>,
     pub regime: CurvatureRegime,
     pub digest_hex: String,
 }
@@ -1527,11 +1540,11 @@ pub fn evaluate_curvature_correction(
 
     Ok(CurvatureCorrectionResult {
         block_id: req.block_id.clone(),
-        recovery_at_mean: r_mean,
-        plug_in_recovered_metal: f_mean,
-        second_derivative_f: f_second,
-        jensen_correction: jensen,
-        adjusted_recovered_metal: adjusted,
+        recovery_at_mean: Qty::new(r_mean),
+        plug_in_recovered_metal: Qty::new(f_mean),
+        second_derivative_f: Qty::new(f_second),
+        jensen_correction: Qty::new(jensen),
+        adjusted_recovered_metal: Qty::new(adjusted),
         regime,
         digest_hex,
     })

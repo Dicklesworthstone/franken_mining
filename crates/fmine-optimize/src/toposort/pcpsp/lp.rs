@@ -42,6 +42,9 @@ use std::cmp::Reverse;
 
 use fmine_evidence::Refusal;
 use fmine_numerics::sparse::Coo;
+use fmine_units::Qty;
+
+use crate::toposort::lp::MiningShare;
 
 use super::{PcpspImprovement, PcpspModel, greedy, greedy_from, improve};
 use crate::pitflow::{ClosureProblem, solve, verify};
@@ -222,12 +225,12 @@ pub fn relaxation(
         }
     }
     Ok(Relaxation {
-        cost,
+        cost: cost.into_iter().map(Qty::new).collect(),
         matrix: coo.assemble(),
-        row_lo: lo,
-        row_hi: hi,
-        col_lo: vec![0.0; all],
-        col_hi: vec![1.0; all],
+        row_lo: lo.into_iter().map(Qty::new).collect(),
+        row_hi: hi.into_iter().map(Qty::new).collect(),
+        col_lo: vec![Qty::new(0.0); all],
+        col_hi: vec![Qty::new(1.0); all],
     })
 }
 
@@ -309,7 +312,7 @@ impl Solution {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Start {
     /// The final share below which a block was left out, one of [`THRESHOLDS`].
-    pub threshold: f64,
+    pub threshold: Qty<MiningShare>,
     /// Whether each block was released at its LP median period ([`super::greedy_from`]).
     pub released: bool,
     /// The schedule.
@@ -347,7 +350,7 @@ pub fn starts(model: &PcpspModel, solution: &Solution) -> Result<Vec<Start>, Ref
                 greedy(model, &rank, solution.destinations())?
             };
             out.push(Start {
-                threshold,
+                threshold: Qty::new(threshold),
                 released,
                 schedule,
                 destination,
@@ -557,15 +560,21 @@ mod tests {
         assert_eq!(row(3), [(4, -1.0), (5, 1.0)]);
         // Block 0's balance in period 1: y[0][0][1] + y[0][1][1] = w[0][1] − w[0][0].
         assert_eq!(row(10), [(0, 1.0), (3, -1.0), (12, 1.0), (13, 1.0)]);
-        assert_eq!((r.row_lo[10], r.row_hi[10]), (0.0, 0.0));
+        assert_eq!((r.row_lo[10].value(), r.row_hi[10].value()), (0.0, 0.0));
         // Mining in period 0 and the mill in period 0, at a tenth.
         assert_eq!(row(13), (6..12).map(|c| (c, 0.1)).collect::<Vec<_>>());
         assert_eq!(row(15), [(7, 0.1), (9, 0.1), (11, 0.1)]);
-        assert_eq!((r.row_hi[13], r.row_hi[15]), (0.2, 0.1));
+        assert_eq!((r.row_hi[13].value(), r.row_hi[15].value()), (0.2, 0.1));
         // Block 2 milled: 9.5 in period 0, 9.5 · 0.8 in period 1; the by shares cost nothing.
-        assert_eq!((r.cost[11], r.cost[17]), (-9.5, -9.5 * 0.8));
-        assert_eq!(&r.cost[..6], &[0.0; 6]);
-        assert_eq!(r.col_hi, vec![1.0; 18]);
+        assert_eq!((r.cost[11].value(), r.cost[17].value()), (-9.5, -9.5 * 0.8));
+        assert_eq!(
+            r.cost[..6].iter().map(|v| v.value()).collect::<Vec<_>>(),
+            vec![0.0; 6]
+        );
+        assert_eq!(
+            r.col_hi.iter().map(|v| v.value()).collect::<Vec<_>>(),
+            vec![1.0; 18]
+        );
     }
 
     #[test]
@@ -590,8 +599,8 @@ mod tests {
         let s = Solution::new(&m, &[0, 1, 2], &x()).unwrap();
         // Block 3 is outside the LP: never mined, and sent to its most valuable destination, the dump.
         assert_eq!(s.destinations(), [0, 0, 1, 0]);
-        assert_eq!(s.shares().share(3, 1), Some(0.0));
-        assert_eq!(s.shares().share(1, 0), Some(0.5));
+        assert_eq!(s.shares().share(3, 1).map(Qty::value), Some(0.0));
+        assert_eq!(s.shares().share(1, 0).map(Qty::value), Some(0.5));
         assert_eq!(s.shares().medians(), [0, 0, 0, 1]);
         // Block 1 half to each: the lower destination.
         let mut tied = x();

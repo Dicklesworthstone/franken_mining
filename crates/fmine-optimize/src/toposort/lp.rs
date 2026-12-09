@@ -46,6 +46,23 @@
 
 use fmine_evidence::Refusal;
 use fmine_numerics::sparse::{Coo, Csr};
+use fmine_units::Qty;
+
+/// Unit marker for LP relaxation objective cost coefficients (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LpCost;
+
+/// Unit marker for LP relaxation row and column bounds (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LpBound;
+
+/// Unit marker for dimensionless cumulative block mining share in `[0, 1]` (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MiningShare;
+
+/// Unit marker for expected number of scheduling periods before a block is mined (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExpectedPeriods;
 
 use super::search::{Improvement, improve};
 use super::{MAX_PERIODS, ScheduleProblem, greedy, greedy_from, id, refuse};
@@ -65,17 +82,17 @@ const RANK_SCALE: f64 = 1e9;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Relaxation {
     /// One cost per column.
-    pub cost: Vec<f64>,
+    pub cost: Vec<Qty<LpCost>>,
     /// The constraint matrix.
     pub matrix: Csr,
     /// Each row's lower bound; `-∞` when it has none.
-    pub row_lo: Vec<f64>,
+    pub row_lo: Vec<Qty<LpBound>>,
     /// Each row's upper bound.
-    pub row_hi: Vec<f64>,
+    pub row_hi: Vec<Qty<LpBound>>,
     /// Each column's lower bound.
-    pub col_lo: Vec<f64>,
+    pub col_lo: Vec<Qty<LpBound>>,
     /// Each column's upper bound.
-    pub col_hi: Vec<f64>,
+    pub col_hi: Vec<Qty<LpBound>>,
 }
 
 /// `base^exp` by repeated squaring, in the product order of `powi` (compiler-builtins' `__powidf2`), so the costs
@@ -212,12 +229,12 @@ pub fn relaxation(
         }
     }
     Ok(Relaxation {
-        cost,
+        cost: cost.into_iter().map(Qty::new).collect(),
         matrix: coo.assemble(),
-        row_lo: lo,
-        row_hi: hi,
-        col_lo: vec![0.0; columns],
-        col_hi: vec![1.0; columns],
+        row_lo: lo.into_iter().map(Qty::new).collect(),
+        row_hi: hi.into_iter().map(Qty::new).collect(),
+        col_lo: vec![Qty::new(0.0); columns],
+        col_hi: vec![Qty::new(1.0); columns],
     })
 }
 
@@ -278,13 +295,14 @@ impl Shares {
 
     /// The share of block `b` mined by period `t`, if both exist.
     #[must_use]
-    pub fn share(&self, b: usize, t: usize) -> Option<f64> {
+    pub fn share(&self, b: usize, t: usize) -> Option<Qty<MiningShare>> {
         if b >= self.blocks {
             return None;
         }
         self.by
             .get(t.checked_mul(self.blocks)?.checked_add(b)?)
             .copied()
+            .map(Qty::new)
     }
 
     fn at(&self, b: usize, t: u32) -> f64 {
@@ -293,8 +311,8 @@ impl Shares {
 
     /// Block `b`'s LP expected number of periods before it is mined, `Σ_t (1 − w[b][t])`.
     #[must_use]
-    pub fn expected(&self, b: usize) -> Option<f64> {
-        (b < self.blocks).then(|| (0..self.periods).map(|t| 1.0 - self.at(b, t)).sum())
+    pub fn expected(&self, b: usize) -> Option<Qty<ExpectedPeriods>> {
+        (b < self.blocks).then(|| Qty::new((0..self.periods).map(|t| 1.0 - self.at(b, t)).sum()))
     }
 
     /// Each block's rank for [`super::greedy`], its expected period at 10⁹ to the period, or `None` when the LP has
@@ -330,7 +348,7 @@ impl Shares {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Start {
     /// The final share below which a block was left out, one of [`THRESHOLDS`].
-    pub threshold: f64,
+    pub threshold: Qty<MiningShare>,
     /// Whether each block was released at its LP median period ([`super::greedy_from`]).
     pub released: bool,
     /// The schedule. It passes [`super::check`].
@@ -364,7 +382,7 @@ pub fn starts(problem: &ScheduleProblem, shares: &Shares) -> Result<Vec<Start>, 
                 greedy(problem, &rank)?
             };
             out.push(Start {
-                threshold,
+                threshold: Qty::new(threshold),
                 released,
                 schedule,
             });
@@ -925,20 +943,39 @@ mod tests {
                 (5, 1.0)
             ]
         );
-        assert_eq!(r.row_lo, [f64::NEG_INFINITY; 7]);
-        assert_eq!(r.row_hi, [0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 2.0]);
+        assert_eq!(
+            r.row_lo.iter().map(|v| v.value()).collect::<Vec<_>>(),
+            [f64::NEG_INFINITY; 7]
+        );
+        assert_eq!(
+            r.row_hi.iter().map(|v| v.value()).collect::<Vec<_>>(),
+            [0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 2.0]
+        );
         // f = [1, 0.8]: period 0 earns v·(1 − 0.8) for being mined by then, period 1 earns v·0.8.
         let expected = [0.2, -0.6, -1.0, 0.8, -2.4, -4.0];
         for (c, e) in r.cost.iter().zip(expected) {
-            assert!((c - e).abs() < 1e-15, "{:?}", r.cost);
+            assert!((c.value() - e).abs() < 1e-15, "{:?}", r.cost);
         }
-        assert_eq!((r.col_lo, r.col_hi), (vec![0.0; 6], vec![1.0; 6]));
+        assert_eq!(
+            (
+                r.col_lo.iter().map(|v| v.value()).collect::<Vec<_>>(),
+                r.col_hi.iter().map(|v| v.value()).collect::<Vec<_>>()
+            ),
+            (vec![0.0; 6], vec![1.0; 6])
+        );
         // At one decimal place the integers are tenths: limits and costs a tenth as large, the matrix unchanged
         // except for the uses.
         let tenths = relaxation(&small(), 1, 4, 1).unwrap();
-        assert_eq!((tenths.row_hi[5], tenths.row_hi[6]), (0.2, 0.2));
+        assert_eq!(
+            (tenths.row_hi[5].value(), tenths.row_hi[6].value()),
+            (0.2, 0.2)
+        );
         assert_eq!(tenths.matrix.get(5, 0), Some(0.1));
-        assert!((tenths.cost[5] - -0.4).abs() < 1e-15, "{:?}", tenths.cost);
+        assert!(
+            (tenths.cost[5].value() - -0.4).abs() < 1e-15,
+            "{:?}",
+            tenths.cost
+        );
     }
 
     #[test]
@@ -983,9 +1020,9 @@ mod tests {
             vec![1.0, 0.0, 0.0, 0.0, 1.0, 0.5, 0.0, 0.0, 1.0, 0.75, 0.1, 0.0],
         )
         .unwrap();
-        assert_eq!(s.expected(1), Some(1.75));
+        assert_eq!(s.expected(1).map(Qty::value), Some(1.75));
         assert_eq!(s.expected(4), None);
-        assert_eq!(s.share(2, 2), Some(0.1));
+        assert_eq!(s.share(2, 2).map(Qty::value), Some(0.1));
         assert_eq!(s.share(0, 3), None);
         assert_eq!(s.medians(), [0, 1, 2, 2]);
         assert_eq!(
@@ -1005,7 +1042,10 @@ mod tests {
         assert_eq!(s.medians(), [0, 0, 0]);
         let starts = starts(&p, &s).unwrap();
         assert_eq!(starts.len(), 6);
-        let labels: Vec<(f64, bool)> = starts.iter().map(|s| (s.threshold, s.released)).collect();
+        let labels: Vec<(f64, bool)> = starts
+            .iter()
+            .map(|s| (s.threshold.value(), s.released))
+            .collect();
         assert_eq!(
             labels,
             [

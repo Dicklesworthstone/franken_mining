@@ -433,14 +433,14 @@ fn test_bd319_four_corners_affine_recovery_e661_and_curvature_correction_e660() 
     })
     .unwrap();
     assert_eq!(low.regime, CurvatureRegime::ConvexUnderstatesPlugIn);
-    assert!(low.jensen_correction > 0.0);
+    assert!(low.jensen_correction.value() > 0.0);
     // Cross-check against symmetric 2-point realization average 0.5*(f(g-sd) + f(g+sd)) - f(g).
     let f_eval = |g: f64| g * (0.9203 - 0.3736 * (-12.94 * g).exp());
     let mc_low_shift = 0.5 * (f_eval(0.08) + f_eval(0.12)) - f_eval(0.10);
     assert!(
-        (low.jensen_correction - mc_low_shift).abs() < 1e-4,
+        (low.jensen_correction.value() - mc_low_shift).abs() < 1e-4,
         "2nd-order Jensen ({}) must match realization shift ({})",
-        low.jensen_correction,
+        low.jensen_correction.value(),
         mc_low_shift
     );
 
@@ -453,7 +453,7 @@ fn test_bd319_four_corners_affine_recovery_e661_and_curvature_correction_e660() 
     })
     .unwrap();
     assert_eq!(high.regime, CurvatureRegime::ConcaveOverstatesPlugIn);
-    assert!(high.jensen_correction < 0.0);
+    assert!(high.jensen_correction.value() < 0.0);
 
     // Hyperbolic R(g) = a - b/g => f(g) = a*g - b is strictly linear => exact ZERO Jensen bias!
     let lin = evaluate_curvature_correction(&CurvatureCorrectionRequest {
@@ -467,7 +467,7 @@ fn test_bd319_four_corners_affine_recovery_e661_and_curvature_correction_e660() 
     })
     .unwrap();
     assert_eq!(lin.regime, CurvatureRegime::LinearUnbiased);
-    assert_eq!(lin.jensen_correction, 0.0);
+    assert_eq!(lin.jensen_correction.value(), 0.0);
 }
 
 #[test]
