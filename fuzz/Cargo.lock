@@ -420,6 +420,7 @@ version = "0.1.0"
 dependencies = [
  "fmine-core",
  "fmine-evidence",
+ "fmine-units",
 ]
 
 [[package]]
@@ -493,6 +494,7 @@ version = "0.1.0"
 dependencies = [
  "fmine-evidence",
  "fmine-numerics",
+ "fmine-units",
 ]
 
 [[package]]
@@ -569,6 +571,7 @@ dependencies = [
  "fmine-core",
  "fmine-evidence",
  "fmine-numerics",
+ "fmine-units",
 ]
 
 [[package]]
@@ -605,6 +608,7 @@ dependencies = [
  "fmine-claim",
  "fmine-core",
  "fmine-evidence",
+ "fmine-units",
 ]
 
 [[package]]

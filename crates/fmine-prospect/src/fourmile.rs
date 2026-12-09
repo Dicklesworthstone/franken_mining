@@ -9,13 +9,14 @@ use fmine_claim::{
 use fmine_core::anchor::SourceAnchor;
 use fmine_core::hash::blake3_hash;
 use fmine_evidence::{EpistemicStatus, EvidenceClass, KnowledgeState, KuKind, Refusal};
+use fmine_units::{Length, Qty};
 
 use crate::portfolio::{
     DepositScenarioTarget, DrillPortfolioProblem, OreFeedClass, PadKind, PadSpec, ParentHoleSpec,
     PortfolioCertificate, PortfolioOptimizerConfig, PosteriorRealization, ProcessingShadowValues,
     WedgeHoleSpec, optimize_drill_portfolio,
 };
-use crate::{UsdM, UsdPerOz};
+use crate::{GramsPerTonne, UsdM, UsdMillion, UsdPerOz, ValueShare};
 
 /// Evidence register rows anchoring the Fourmile fixtures (`planning/mor/MOR_CASE.md`).
 /// - `E656`: FM24-200D (Wenban 5/8 Double Refractory Roaster feed, 1.3 m @ 16.25 g/t), FM24-209D
@@ -33,8 +34,8 @@ pub struct FourmileInterceptAnchor {
     pub evidence_id: &'static str,
     pub zone_label: &'static str,
     pub ore_feed: OreFeedClass,
-    pub interval_m: f64,
-    pub grade_g_per_t: f64,
+    pub interval_m: Qty<Length>,
+    pub grade_g_per_t: Qty<GramsPerTonne>,
     pub is_directional_daughter: bool,
 }
 
@@ -47,8 +48,8 @@ pub const fn fourmile_intercept_anchors() -> [FourmileInterceptAnchor; 3] {
             evidence_id: "E656",
             zone_label: "Wenban 5/8 contact - Double Refractory Roaster feed",
             ore_feed: OreFeedClass::DoubleRefractoryRoasterOnly,
-            interval_m: 1.3,
-            grade_g_per_t: 16.25,
+            interval_m: Qty::new(1.3),
+            grade_g_per_t: Qty::new(16.25),
             is_directional_daughter: false,
         },
         FourmileInterceptAnchor {
@@ -56,8 +57,8 @@ pub const fn fourmile_intercept_anchors() -> [FourmileInterceptAnchor; 3] {
             evidence_id: "E656",
             zone_label: "Silicified Structural controlled - Single Refractory Roaster or Autoclave feed",
             ore_feed: OreFeedClass::SingleRefractoryRoasterOrAutoclave,
-            interval_m: 16.3,
-            grade_g_per_t: 47.07,
+            interval_m: Qty::new(16.3),
+            grade_g_per_t: Qty::new(47.07),
             is_directional_daughter: false,
         },
         FourmileInterceptAnchor {
@@ -65,8 +66,8 @@ pub const fn fourmile_intercept_anchors() -> [FourmileInterceptAnchor; 3] {
             evidence_id: "E656",
             zone_label: "Silicified directional daughter wedge - Single Refractory Roaster or Autoclave feed",
             ore_feed: OreFeedClass::SingleRefractoryRoasterOrAutoclave,
-            interval_m: 3.4,
-            grade_g_per_t: 37.16,
+            interval_m: Qty::new(3.4),
+            grade_g_per_t: Qty::new(37.16),
             is_directional_daughter: true,
         },
     ]
@@ -98,44 +99,45 @@ pub fn build_fourmile_problem(
 
     // Pad 1: 2026 Surface directional rig fans (E657: 20 surface rigs in 2026).
     // Low pad setup, expensive deep mother holes (~700-1000m), directional wedge daughters.
+    let probs = |p: [f64; 4]| p.into_iter().map(Qty::new).collect();
     let surface_pad = PadSpec {
         pad_id: "PAD-FOURMILE-SURF-2026".to_string(),
         kind: PadKind::SurfacePad,
         earliest_year: 2026,
-        setup_cost_usd_m: 0.40,
+        setup_cost_usd_m: Qty::new(0.40),
         max_parents: None,
         parents: vec![
             ParentHoleSpec {
                 parent_id: "FM24-200D-PARENT".to_string(),
-                setup_cost_usd_m: 1.40,
+                setup_cost_usd_m: Qty::new(1.40),
                 max_wedges: Some(2),
                 wedges: vec![
                     WedgeHoleSpec {
                         hole_id: "FM24-200D".to_string(),
-                        incremental_cost_usd_m: 0.55,
-                        detection_probs: vec![0.42, 0.20, 0.05, 0.00],
+                        incremental_cost_usd_m: Qty::new(0.55),
+                        detection_probs: probs([0.42, 0.20, 0.05, 0.00]),
                     },
                     WedgeHoleSpec {
                         hole_id: "FM24-200DW1".to_string(),
-                        incremental_cost_usd_m: 0.45,
-                        detection_probs: vec![0.35, 0.38, 0.00, 0.05],
+                        incremental_cost_usd_m: Qty::new(0.45),
+                        detection_probs: probs([0.35, 0.38, 0.00, 0.05]),
                     },
                 ],
             },
             ParentHoleSpec {
                 parent_id: "FM24-209D-PARENT".to_string(),
-                setup_cost_usd_m: 1.50,
+                setup_cost_usd_m: Qty::new(1.50),
                 max_wedges: Some(2),
                 wedges: vec![
                     WedgeHoleSpec {
                         hole_id: "FM24-209D".to_string(),
-                        incremental_cost_usd_m: 0.60,
-                        detection_probs: vec![0.05, 0.00, 0.44, 0.22],
+                        incremental_cost_usd_m: Qty::new(0.60),
+                        detection_probs: probs([0.05, 0.00, 0.44, 0.22]),
                     },
                     WedgeHoleSpec {
                         hole_id: "FM25-260DW1".to_string(),
-                        incremental_cost_usd_m: 0.50,
-                        detection_probs: vec![0.00, 0.05, 0.34, 0.40],
+                        incremental_cost_usd_m: Qty::new(0.50),
+                        detection_probs: probs([0.00, 0.05, 0.34, 0.40]),
                     },
                 ],
             },
@@ -148,40 +150,40 @@ pub fn build_fourmile_problem(
         pad_id: "PAD-BULLION-HILL-DECLINE-2026".to_string(),
         kind: PadKind::UndergroundDeclineBay,
         earliest_year: 2026,
-        setup_cost_usd_m: 3.20,
+        setup_cost_usd_m: Qty::new(3.20),
         max_parents: Some(2),
         parents: vec![
             ParentHoleSpec {
                 parent_id: "BH26-WENBAN-FAN".to_string(),
-                setup_cost_usd_m: 0.45,
+                setup_cost_usd_m: Qty::new(0.45),
                 max_wedges: Some(2),
                 wedges: vec![
                     WedgeHoleSpec {
                         hole_id: "BH26-W58-1".to_string(),
-                        incremental_cost_usd_m: 0.35,
-                        detection_probs: vec![0.52, 0.48, 0.05, 0.00],
+                        incremental_cost_usd_m: Qty::new(0.35),
+                        detection_probs: probs([0.52, 0.48, 0.05, 0.00]),
                     },
                     WedgeHoleSpec {
                         hole_id: "BH26-W58-1W1".to_string(),
-                        incremental_cost_usd_m: 0.30,
-                        detection_probs: vec![0.40, 0.55, 0.00, 0.05],
+                        incremental_cost_usd_m: Qty::new(0.30),
+                        detection_probs: probs([0.40, 0.55, 0.00, 0.05]),
                     },
                 ],
             },
             ParentHoleSpec {
                 parent_id: "BH26-SILICIFIED-FAN".to_string(),
-                setup_cost_usd_m: 0.45,
+                setup_cost_usd_m: Qty::new(0.45),
                 max_wedges: Some(2),
                 wedges: vec![
                     WedgeHoleSpec {
                         hole_id: "BH26-SIL-1".to_string(),
-                        incremental_cost_usd_m: 0.35,
-                        detection_probs: vec![0.05, 0.00, 0.54, 0.46],
+                        incremental_cost_usd_m: Qty::new(0.35),
+                        detection_probs: probs([0.05, 0.00, 0.54, 0.46]),
                     },
                     WedgeHoleSpec {
                         hole_id: "BH26-SIL-1W1".to_string(),
-                        incremental_cost_usd_m: 0.30,
-                        detection_probs: vec![0.00, 0.05, 0.42, 0.54],
+                        incremental_cost_usd_m: Qty::new(0.30),
+                        detection_probs: probs([0.00, 0.05, 0.42, 0.54]),
                     },
                 ],
             },
@@ -194,40 +196,40 @@ pub fn build_fourmile_problem(
         pad_id: "PAD-GOLDRUSH-MPD-2027".to_string(),
         kind: PadKind::UndergroundDriftStation,
         earliest_year: 2027,
-        setup_cost_usd_m: 5.00,
+        setup_cost_usd_m: Qty::new(5.00),
         max_parents: Some(2),
         parents: vec![
             ParentHoleSpec {
                 parent_id: "MPD27-WENBAN-FAN".to_string(),
-                setup_cost_usd_m: 0.30,
+                setup_cost_usd_m: Qty::new(0.30),
                 max_wedges: Some(2),
                 wedges: vec![
                     WedgeHoleSpec {
                         hole_id: "MPD27-W58-1".to_string(),
-                        incremental_cost_usd_m: 0.25,
-                        detection_probs: vec![0.58, 0.62, 0.08, 0.05],
+                        incremental_cost_usd_m: Qty::new(0.25),
+                        detection_probs: probs([0.58, 0.62, 0.08, 0.05]),
                     },
                     WedgeHoleSpec {
                         hole_id: "MPD27-W58-1W1".to_string(),
-                        incremental_cost_usd_m: 0.22,
-                        detection_probs: vec![0.46, 0.65, 0.05, 0.08],
+                        incremental_cost_usd_m: Qty::new(0.22),
+                        detection_probs: probs([0.46, 0.65, 0.05, 0.08]),
                     },
                 ],
             },
             ParentHoleSpec {
                 parent_id: "MPD27-SILICIFIED-FAN".to_string(),
-                setup_cost_usd_m: 0.30,
+                setup_cost_usd_m: Qty::new(0.30),
                 max_wedges: Some(2),
                 wedges: vec![
                     WedgeHoleSpec {
                         hole_id: "MPD27-SIL-1".to_string(),
-                        incremental_cost_usd_m: 0.25,
-                        detection_probs: vec![0.08, 0.05, 0.62, 0.64],
+                        incremental_cost_usd_m: Qty::new(0.25),
+                        detection_probs: probs([0.08, 0.05, 0.62, 0.64]),
                     },
                     WedgeHoleSpec {
                         hole_id: "MPD27-SIL-1W1".to_string(),
-                        incremental_cost_usd_m: 0.22,
-                        detection_probs: vec![0.05, 0.08, 0.50, 0.66],
+                        incremental_cost_usd_m: Qty::new(0.22),
+                        detection_probs: probs([0.05, 0.08, 0.50, 0.66]),
                     },
                 ],
             },
@@ -245,92 +247,38 @@ pub fn build_fourmile_problem(
         (0.25, 0.50, 0.25)
     };
 
+    let target = |target_idx, ore_feed, oz_k| DepositScenarioTarget {
+        target_idx,
+        ore_feed,
+        contained_oz_k: Qty::new(oz_k),
+        deal_net_share: Qty::new(1.0),
+    };
     let realizations = vec![
         PosteriorRealization {
-            weight: w_base,
+            weight: Qty::new(w_base),
             targets: vec![
-                DepositScenarioTarget {
-                    target_idx: 0,
-                    ore_feed: OreFeedClass::DoubleRefractoryRoasterOnly,
-                    contained_oz_k: 950.0,
-                    deal_net_share: 1.0,
-                },
-                DepositScenarioTarget {
-                    target_idx: 1,
-                    ore_feed: OreFeedClass::DoubleRefractoryRoasterOnly,
-                    contained_oz_k: 1150.0,
-                    deal_net_share: 1.0,
-                },
-                DepositScenarioTarget {
-                    target_idx: 2,
-                    ore_feed: OreFeedClass::SingleRefractoryRoasterOrAutoclave,
-                    contained_oz_k: 820.0,
-                    deal_net_share: 1.0,
-                },
-                DepositScenarioTarget {
-                    target_idx: 3,
-                    ore_feed: OreFeedClass::SingleRefractoryRoasterOrAutoclave,
-                    contained_oz_k: 960.0,
-                    deal_net_share: 1.0,
-                },
+                target(0, OreFeedClass::DoubleRefractoryRoasterOnly, 950.0),
+                target(1, OreFeedClass::DoubleRefractoryRoasterOnly, 1150.0),
+                target(2, OreFeedClass::SingleRefractoryRoasterOrAutoclave, 820.0),
+                target(3, OreFeedClass::SingleRefractoryRoasterOrAutoclave, 960.0),
             ],
         },
         PosteriorRealization {
-            weight: w_high_sil,
+            weight: Qty::new(w_high_sil),
             targets: vec![
-                DepositScenarioTarget {
-                    target_idx: 0,
-                    ore_feed: OreFeedClass::DoubleRefractoryRoasterOnly,
-                    contained_oz_k: 700.0,
-                    deal_net_share: 1.0,
-                },
-                DepositScenarioTarget {
-                    target_idx: 1,
-                    ore_feed: OreFeedClass::DoubleRefractoryRoasterOnly,
-                    contained_oz_k: 850.0,
-                    deal_net_share: 1.0,
-                },
-                DepositScenarioTarget {
-                    target_idx: 2,
-                    ore_feed: OreFeedClass::SingleRefractoryRoasterOrAutoclave,
-                    contained_oz_k: 1100.0,
-                    deal_net_share: 1.0,
-                },
-                DepositScenarioTarget {
-                    target_idx: 3,
-                    ore_feed: OreFeedClass::SingleRefractoryRoasterOrAutoclave,
-                    contained_oz_k: 1450.0,
-                    deal_net_share: 1.0,
-                },
+                target(0, OreFeedClass::DoubleRefractoryRoasterOnly, 700.0),
+                target(1, OreFeedClass::DoubleRefractoryRoasterOnly, 850.0),
+                target(2, OreFeedClass::SingleRefractoryRoasterOrAutoclave, 1100.0),
+                target(3, OreFeedClass::SingleRefractoryRoasterOrAutoclave, 1450.0),
             ],
         },
         PosteriorRealization {
-            weight: w_high_wenban,
+            weight: Qty::new(w_high_wenban),
             targets: vec![
-                DepositScenarioTarget {
-                    target_idx: 0,
-                    ore_feed: OreFeedClass::DoubleRefractoryRoasterOnly,
-                    contained_oz_k: 1350.0,
-                    deal_net_share: 1.0,
-                },
-                DepositScenarioTarget {
-                    target_idx: 1,
-                    ore_feed: OreFeedClass::DoubleRefractoryRoasterOnly,
-                    contained_oz_k: 1550.0,
-                    deal_net_share: 1.0,
-                },
-                DepositScenarioTarget {
-                    target_idx: 2,
-                    ore_feed: OreFeedClass::SingleRefractoryRoasterOrAutoclave,
-                    contained_oz_k: 620.0,
-                    deal_net_share: 1.0,
-                },
-                DepositScenarioTarget {
-                    target_idx: 3,
-                    ore_feed: OreFeedClass::SingleRefractoryRoasterOrAutoclave,
-                    contained_oz_k: 720.0,
-                    deal_net_share: 1.0,
-                },
+                target(0, OreFeedClass::DoubleRefractoryRoasterOnly, 1350.0),
+                target(1, OreFeedClass::DoubleRefractoryRoasterOnly, 1550.0),
+                target(2, OreFeedClass::SingleRefractoryRoasterOrAutoclave, 620.0),
+                target(3, OreFeedClass::SingleRefractoryRoasterOrAutoclave, 720.0),
             ],
         },
     ];
@@ -349,13 +297,13 @@ pub fn build_fourmile_problem(
 /// binding NGM roaster capacity (`§11.7`, `§15.6`, `E656`–`E657`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct FourmileRefractorySplitReport {
-    pub budget_usd_m: f64,
+    pub budget_usd_m: Qty<UsdMillion>,
     pub unconstrained_roaster: PortfolioCertificate,
     pub binding_roaster: PortfolioCertificate,
     /// Single-refractory share of total expected value when roaster capacity is unconstrained.
-    pub unconstrained_single_refractory_share: f64,
+    pub unconstrained_single_refractory_share: Qty<ValueShare>,
     /// Single-refractory share of total expected value when roaster capacity binds.
-    pub binding_single_refractory_share: f64,
+    pub binding_single_refractory_share: Qty<ValueShare>,
     /// True iff binding roaster capacity changed the optimal hole selection set.
     pub portfolio_flipped_under_roaster_constraint: bool,
 }
@@ -389,12 +337,16 @@ pub fn evaluate_fourmile_refractory_split(
     let cert_unconstrained = optimize_drill_portfolio(&prob_unconstrained, UsdM(b), config)?;
     let cert_binding = optimize_drill_portfolio(&prob_binding, UsdM(b), config)?;
 
-    let share = |cert: &PortfolioCertificate| -> f64 {
-        if cert.expected_value_usd_m <= 0.0 {
-            0.0
+    let share = |cert: &PortfolioCertificate| -> Qty<ValueShare> {
+        let ev = cert.expected_value_usd_m.value();
+        if ev <= 0.0 {
+            Qty::new(0.0)
         } else {
-            cert.value_for_feed(OreFeedClass::SingleRefractoryRoasterOrAutoclave)
-                / cert.expected_value_usd_m
+            Qty::new(
+                cert.value_for_feed(OreFeedClass::SingleRefractoryRoasterOrAutoclave)
+                    .value()
+                    / ev,
+            )
         }
     };
     let unconstrained_share = share(&cert_unconstrained);
@@ -525,13 +477,18 @@ pub fn build_fourmile_dual_basis_program(
         "E658:transfer-price-wall",
     );
 
+    let pub_ev = public_certificate.expected_value_usd_m.value();
+    let pub_ub = public_certificate.upper_bound_usd_m.value();
+    let full_ev = full_certificate.expected_value_usd_m.value();
+    let full_ub = full_certificate.upper_bound_usd_m.value();
+
     let public_claim = Claim::new(
         "fourmile.drill_portfolio.expected_value_usd_m.public",
-        public_certificate.expected_value_usd_m,
-        &format!("{:.6}", public_certificate.expected_value_usd_m),
+        pub_ev,
+        &format!("{pub_ev:.6}"),
         Representation::Interval {
-            lo: public_certificate.expected_value_usd_m,
-            hi: public_certificate.upper_bound_usd_m,
+            lo: pub_ev,
+            hi: pub_ub,
         },
         SpatialSupport::PeriodAggregate,
         AdditivityClass::ExtensiveAdditive,
@@ -546,11 +503,11 @@ pub fn build_fourmile_dual_basis_program(
 
     let full_claim = Claim::new(
         "fourmile.drill_portfolio.expected_value_usd_m.full",
-        full_certificate.expected_value_usd_m,
-        &format!("{:.6}", full_certificate.expected_value_usd_m),
+        full_ev,
+        &format!("{full_ev:.6}"),
         Representation::Interval {
-            lo: full_certificate.expected_value_usd_m,
-            hi: full_certificate.upper_bound_usd_m,
+            lo: full_ev,
+            hi: full_ub,
         },
         SpatialSupport::PeriodAggregate,
         AdditivityClass::ExtensiveAdditive,
@@ -563,11 +520,9 @@ pub fn build_fourmile_dual_basis_program(
         vec![pub_anchor.clone(), full_anchor.clone()],
     );
 
-    let delta_val = full_certificate.expected_value_usd_m - public_certificate.expected_value_usd_m;
-    let delta_lo = (full_certificate.expected_value_usd_m - public_certificate.upper_bound_usd_m)
-        .min(delta_val);
-    let delta_hi = (full_certificate.upper_bound_usd_m - public_certificate.expected_value_usd_m)
-        .max(delta_val);
+    let delta_val = full_ev - pub_ev;
+    let delta_lo = (full_ev - pub_ub).min(delta_val);
+    let delta_hi = (full_ub - pub_ev).max(delta_val);
     let basis_delta_claim = Claim::new(
         "fourmile.drill_portfolio.basis_delta_usd_m",
         delta_val,

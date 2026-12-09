@@ -21,11 +21,6 @@ max_returns = 4
 max_fields = 90
 
 [[debt]]
-crate = "fmine-geom"
-max_returns = 11
-max_fields = 1
-
-[[debt]]
 crate = "fmine-geostat"
 max_returns = 14
 max_fields = 129
@@ -34,31 +29,6 @@ max_fields = 129
 crate = "fmine-infer"
 max_returns = 42
 max_fields = 103
-
-[[debt]]
-crate = "fmine-lp"
-max_returns = 8
-max_fields = 9
-
-[[debt]]
-crate = "fmine-metrics"
-max_returns = 4
-max_fields = 44
-
-[[debt]]
-crate = "fmine-optimize"
-max_returns = 2
-max_fields = 12
-
-[[debt]]
-crate = "fmine-plant"
-max_returns = 2
-max_fields = 74
-
-[[debt]]
-crate = "fmine-prospect"
-max_returns = 9
-max_fields = 39
 
 [[debt]]
 crate = "fmine-qaqc"

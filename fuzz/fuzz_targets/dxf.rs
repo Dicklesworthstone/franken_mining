@@ -50,7 +50,7 @@ fuzz_target!(|data: &[u8]| {
     match doc.certify_closed_mesh(None) {
         Ok(mesh) => {
             let v = mesh.volume();
-            assert!(v.lo() <= v.hi());
+            assert!(v.lo().value() <= v.hi().value());
         }
         Err(e) => {
             let _ = e.to_refusal();

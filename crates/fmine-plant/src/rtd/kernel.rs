@@ -12,10 +12,10 @@ use super::{Result, numerical};
 pub(super) const MAX_TURNOVER: f64 = 32.0;
 
 pub(super) struct Weights {
-    pub retained: Vec<f64>,
-    pub exited: Vec<f64>,
-    pub fed: Vec<f64>,
-    pub fed_exit: f64,
+    pub(super) retained: Vec<f64>,
+    pub(super) exited: Vec<f64>,
+    pub(super) fed: Vec<f64>,
+    pub(super) fed_exit: f64,
 }
 
 /// DESIGN: unit-agnostic compensated reduction, internal to RTD.
@@ -28,7 +28,7 @@ pub(super) struct Sum {
     correction: f64,
 }
 impl Sum {
-    pub fn add(&mut self, value: f64) -> Result<()> {
+    pub(super) fn add(&mut self, value: f64) -> Result<()> {
         let next = self.value + value;
         self.correction += if self.value.abs() >= value.abs() {
             (self.value - next) + value
@@ -41,7 +41,7 @@ impl Sum {
         }
         Ok(())
     }
-    pub fn finish(&self) -> Result<f64> {
+    pub(super) fn finish(&self) -> Result<f64> {
         let value = self.value + self.correction;
         if !value.is_finite() {
             return Err(numerical("RTD compensated sum is unrepresentable"));
