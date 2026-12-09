@@ -1566,7 +1566,54 @@ impl EstimateStatement {
 
 /// Public-lane imported issuer reserve assertion (plan §24.3, B7).
 /// Kept type-separate from [`EstimateStatement`] so unattested public filing rows can never
-/// enter the authoritative register (`G-HALL-3`).
+/// enter the authoritative register (`G-HALL-3`, `BD-335`).
+///
+/// An `IssuerReserveRow` has no conversion into [`EstimateStatement`]:
+///
+/// ```compile_fail,E0277
+/// use fmine_core::hash::Digest32;
+/// use fmine_reserves::register::{
+///     DateYmd, EstimateStatement, ExactQuantity, ExactRatio, IssuerReserveRow, MetalUnit,
+/// };
+///
+/// let row = IssuerReserveRow {
+///     issuer: "synthetic-issuer".to_string(),
+///     deposit_id: "dep-1".to_string(),
+///     filing_vintage: "2025-Q4".to_string(),
+///     price_deck_ref: "deck-2025".to_string(),
+///     effective_date: DateYmd { year: 2025, month: 12, day: 31 },
+///     metal: "Au".to_string(),
+///     quantity: ExactQuantity::new(ExactRatio::from_i64(100), MetalUnit::TroyOz),
+///     source_sha256: Digest32([7u8; 32]),
+///     locator: "MDA.pdf#p71".to_string(),
+/// };
+/// let _stmt: EstimateStatement = row.into();
+/// ```
+///
+/// Nor can an `IssuerReserveRow` be passed to authoritative `EstimateStatement` guards or renderers:
+///
+/// ```compile_fail,E0308
+/// use std::collections::BTreeMap;
+/// use fmine_core::hash::Digest32;
+/// use fmine_reserves::register::{
+///     DateYmd, ExactQuantity, ExactRatio, IssuerReserveRow, MetalUnit,
+///     verify_statement_cp_coverage,
+/// };
+///
+/// let row = IssuerReserveRow {
+///     issuer: "synthetic-issuer".to_string(),
+///     deposit_id: "dep-1".to_string(),
+///     filing_vintage: "2025-Q4".to_string(),
+///     price_deck_ref: "deck-2025".to_string(),
+///     effective_date: DateYmd { year: 2025, month: 12, day: 31 },
+///     metal: "Au".to_string(),
+///     quantity: ExactQuantity::new(ExactRatio::from_i64(100), MetalUnit::TroyOz),
+///     source_sha256: Digest32([7u8; 32]),
+///     locator: "MDA.pdf#p71".to_string(),
+/// };
+/// let acts = BTreeMap::new();
+/// let _ = verify_statement_cp_coverage(&row, &acts);
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IssuerReserveRow {
     pub issuer: String,
