@@ -647,6 +647,25 @@ impl<'a> Audit<'a> {
                     {
                         continue;
                     }
+                    if self.root.get("schema").and_then(Json::as_str)
+                        == Some("fmine.challenge_packets.v1")
+                        && key == "count"
+                        && matches!(next.as_str(), "$.count" | "$.payload.count")
+                    {
+                        let Some(got) = canonical_u64_num(field) else {
+                            self.flag(&next, "count_mismatch", "");
+                            continue;
+                        };
+                        let want = self
+                            .root
+                            .get("packets")
+                            .and_then(Json::as_array)
+                            .map(|rows| rows.len() as u64);
+                        if want != Some(got) {
+                            self.flag(&next, "count_mismatch", "");
+                        }
+                        continue;
+                    }
                     if key == "occurrence"
                         && self.is_keyed_occurrence_owner(path, value, fields, field)
                     {

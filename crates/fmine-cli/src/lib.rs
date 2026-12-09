@@ -2930,9 +2930,26 @@ fn challenge_envelope(report: &fmine_public::PublicAssuranceReport) -> Result<En
         .collect();
     let packet_set = format!("[{}]", bodies.join(","));
     let digest = sha256(packet_set.as_bytes()).to_hex();
+    let mut sources_map = std::collections::BTreeMap::new();
+    for s in &report.sources {
+        sources_map.insert(
+            s.file_name.as_str(),
+            fmine_core::Digest32(s.workbook.sha256).to_hex(),
+        );
+    }
+    let sources_json = sources_map
+        .iter()
+        .map(|(file, sha)| {
+            format!(
+                "{{\"file\":\"{}\",\"sha256\":\"{sha}\"}}",
+                escape_json(file)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
     let payload = format!(
         "{{\"schema\":\"fmine.challenge_packets.v1\",\"issuer\":\"{}\",\"lane\":\"{}\",\
-         \"source_state_root\":\"{}\",\"packet_set_sha256\":\"{digest}\",\"count\":{},\"packets\":{packet_set}}}",
+         \"source_state_root\":\"{}\",\"packet_set_sha256\":\"{digest}\",\"sources\":[{sources_json}],\"count\":{},\"packets\":{packet_set}}}",
         escape_json(&report.issuer),
         report.lane.as_str(),
         report.ledger_anchor.state_root.to_hex(),
@@ -2959,7 +2976,7 @@ fn challenge_envelope(report: &fmine_public::PublicAssuranceReport) -> Result<En
             .collect::<Vec<_>>()
             .join("\n---\n\n")
     ));
-    Ok(env)
+    Ok(enforce_cited_assurance_envelope(env))
 }
 
 fn guidance_envelope(

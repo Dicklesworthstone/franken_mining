@@ -636,6 +636,57 @@ fn assure_public_pre_emission_citation_gate_refuses_injected_uncited_numbers() {
         "tampered robot-docs refusal exit_code=99 must fail"
     );
 
+    // `assure challenges --synthetic` carries its verified `sources` manifest, passes the
+    // pre-emission BD-329 citation gate with 0 findings, and rejects tampered count / rogue / sha256.
+    let (c_code, c_out, c_err) = run_fmine(&["assure", "challenges", "--synthetic"]);
+    assert_eq!(c_code, 0, "assure challenges --synthetic failed: {c_err}");
+    assert_inv002_all_false(&c_out, "assure challenges");
+    assert!(
+        c_out.contains("\"schema\":\"fmine.challenge_packets.v1\""),
+        "missing challenge_packets schema"
+    );
+    let c_findings = fmine_public::citation::uncited(&c_out);
+    assert!(
+        c_findings.is_empty(),
+        "assure challenges --synthetic should have 0 citation findings, got {} (first: {:?})",
+        c_findings.len(),
+        c_findings.first()
+    );
+    let c_bad_count = c_out.replacen("\"count\":10,", "\"count\":999,", 1);
+    assert_ne!(
+        c_bad_count, c_out,
+        "synthetic challenges must have count:10"
+    );
+    assert!(
+        fmine_public::citation::uncited(&c_bad_count)
+            .iter()
+            .any(|f| f.path == "$.payload.count" && f.kind == "count_mismatch"),
+        "tampered challenge packet count must fail with count_mismatch"
+    );
+    let c_rogue = c_out.replacen("\"payload\":{", "\"payload\":{\"rogue\":99,", 1);
+    assert!(
+        fmine_public::citation::uncited(&c_rogue)
+            .iter()
+            .any(|f| f.path == "$.payload.rogue" && f.kind == "uncited_number"),
+        "injected rogue number in challenge envelope must fail"
+    );
+    let bad_sha = "f".repeat(64);
+    let src_pos = c_out
+        .find("\"sources\":[{")
+        .expect("challenge envelope must include sources manifest");
+    let sha_key_pos = c_out[src_pos..]
+        .find("\"sha256\":\"")
+        .map(|o| src_pos + o + "\"sha256\":\"".len())
+        .expect("source sha256 field");
+    let mut c_bad_sha = c_out.clone();
+    c_bad_sha.replace_range(sha_key_pos..sha_key_pos + 64, &bad_sha);
+    assert!(
+        fmine_public::citation::uncited(&c_bad_sha)
+            .iter()
+            .any(|f| f.kind == "source_digest_mismatch"),
+        "tampered challenge sources[0].sha256 must fail with source_digest_mismatch"
+    );
+
     // PO-ADIT-1 envelope contract on refused assure call: all four INV-002 false flags + required envelope fields.
     let (bad_code, bad_out, _) = run_fmine(&["assure", "public", "--issuer", "unknown_issuer_xyz"]);
     assert_eq!(bad_code, 2);
