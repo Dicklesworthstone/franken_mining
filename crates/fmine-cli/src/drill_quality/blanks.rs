@@ -31,8 +31,8 @@ fn rule(top: &BTreeMap<&str, &str>) -> Result<(SiteBlankRule, String), Refusal> 
             let dl_multiple = parameter("dl_multiple")?;
             (
                 BlankFailureMode::AboveMultipleOfDl {
-                    detection_limit,
-                    dl_multiple,
+                    detection_limit: Qty::new(detection_limit),
+                    dl_multiple: Qty::new(dl_multiple),
                 },
                 format!(
                     "{{\"mode\":\"dl_multiple\",\"detection_limit\":{detection_limit},\"dl_multiple\":{dl_multiple}}}"
@@ -50,13 +50,13 @@ fn rule(top: &BTreeMap<&str, &str>) -> Result<(SiteBlankRule, String), Refusal> 
             (
                 if mode == "carryover_and" {
                     BlankFailureMode::CarryoverAnd {
-                        abs_threshold,
-                        carryover_fraction,
+                        abs_threshold: Qty::new(abs_threshold),
+                        carryover_fraction: Qty::new(carryover_fraction),
                     }
                 } else {
                     BlankFailureMode::CarryoverOr {
-                        abs_threshold,
-                        carryover_fraction,
+                        abs_threshold: Qty::new(abs_threshold),
+                        carryover_fraction: Qty::new(carryover_fraction),
                     }
                 },
                 format!(
@@ -148,14 +148,12 @@ pub(super) fn evaluate(text: &str, source: SourceAnchor) -> Result<Envelope, Ref
                 }
                 Some(match assay(value)? {
                     AssayValue::Measured { mass_fraction } => {
-                        PrecedingSampleGrade::Measured(mass_fraction.value())
+                        PrecedingSampleGrade::Measured(mass_fraction)
                     }
-                    AssayValue::BelowDetection { limit } => PrecedingSampleGrade::BelowDetection {
-                        limit: limit.value(),
-                    },
-                    AssayValue::AboveUpper { limit } => PrecedingSampleGrade::AboveUpper {
-                        limit: limit.value(),
-                    },
+                    AssayValue::BelowDetection { limit } => {
+                        PrecedingSampleGrade::BelowDetection { limit }
+                    }
+                    AssayValue::AboveUpper { limit } => PrecedingSampleGrade::AboveUpper { limit },
                 })
             }
             _ => {
@@ -190,8 +188,8 @@ pub(super) fn evaluate(text: &str, source: SourceAnchor) -> Result<Envelope, Ref
         result.pass_count,
         result.failure_count,
         result.indeterminate_count,
-        optional_number(result.failure_rate_pct),
-        optional_number(result.possible_failure_rate_pct)
+        optional_number(result.failure_rate_pct.map(Qty::value)),
+        optional_number(result.possible_failure_rate_pct.map(Qty::value))
     );
     let mut rows = Vec::new();
     let mut labs: BTreeMap<&str, [usize; 4]> = BTreeMap::new();
@@ -215,7 +213,7 @@ pub(super) fn evaluate(text: &str, source: SourceAnchor) -> Result<Envelope, Ref
         };
         rows.push(format!("{{\"index\":{index},\"source_line\":{line},\"result_id\":{},\"sample_id\":{},\"lab\":{},\"batch\":{},\"stage\":{},\"value\":{},\"preceding_sample\":{predecessor},\"status\":{},\"threshold\":{{\"lower\":{},\"upper\":{},\"lower_exclusive\":{},\"upper_exclusive\":{}}}}}",
             js(&verdict.result_id), js(&verdict.sample_id), js(&verdict.lab), js(&verdict.lab_batch), js(verdict.stage.code()), assay_json(verdict.value), js(state),
-            verdict.threshold_lower, verdict.threshold_upper, verdict.threshold_lower_exclusive, verdict.threshold_upper_exclusive));
+            verdict.threshold_lower.value(), verdict.threshold_upper.value(), verdict.threshold_lower_exclusive, verdict.threshold_upper_exclusive));
         let cell = worksheet_input::markdown_cell;
         let _ = writeln!(
             markdown,
@@ -231,8 +229,8 @@ pub(super) fn evaluate(text: &str, source: SourceAnchor) -> Result<Envelope, Ref
             } else {
                 "["
             },
-            verdict.threshold_lower,
-            verdict.threshold_upper,
+            verdict.threshold_lower.value(),
+            verdict.threshold_upper.value(),
             if verdict.threshold_upper_exclusive {
                 ")"
             } else {
@@ -262,8 +260,8 @@ pub(super) fn evaluate(text: &str, source: SourceAnchor) -> Result<Envelope, Ref
         result.failure_count,
         result.indeterminate_count,
         result.below_detection_count,
-        optional_number(result.failure_rate_pct),
-        optional_number(result.possible_failure_rate_pct),
+        optional_number(result.failure_rate_pct.map(Qty::value)),
+        optional_number(result.possible_failure_rate_pct.map(Qty::value)),
         rows.join(",")
     );
     finish(Kind::Blanks, result, report, markdown, source)

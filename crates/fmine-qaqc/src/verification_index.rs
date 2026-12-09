@@ -8,16 +8,18 @@ use std::fmt::Write as _;
 
 use fmine_core::codec::Encoder;
 use fmine_core::hash::blake3_hash;
+use fmine_units::{Length, Qty};
 
 use crate::crm::{BiasInterval, CrmBatchEvaluation, SdBasis};
 use crate::duplicates::DuplicatePrecisionReport;
 use crate::error::QaqcError;
 use crate::insertion::{BlankBatchEvaluation, InsertionRateSummary};
 use crate::monitors::{AlarmScope, CrmMonitorSnapshot};
+use crate::{LogWealth, Percent, Ratio};
 
 /// Default laboratory density check fraction band (`E382`, plan §24.5: 5–10%).
-pub const DENSITY_LAB_CHECK_MIN_PCT: f64 = 5.0;
-pub const DENSITY_LAB_CHECK_MAX_PCT: f64 = 10.0;
+pub const DENSITY_LAB_CHECK_MIN_PCT: Qty<Percent> = Qty::new(5.0);
+pub const DENSITY_LAB_CHECK_MAX_PCT: Qty<Percent> = Qty::new(10.0);
 
 /// Target disclosure code / technical-report standard for the data-verification index skeleton.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -256,8 +258,8 @@ pub struct BlankEvidenceSummary {
     pub total_count: usize,
     pub failure_count: usize,
     pub indeterminate_count: usize,
-    pub failure_rate_pct: Option<f64>,
-    pub possible_failure_rate_pct: Option<f64>,
+    pub failure_rate_pct: Option<Qty<Percent>>,
+    pub possible_failure_rate_pct: Option<Qty<Percent>>,
 }
 
 impl BlankEvidenceSummary {
@@ -285,8 +287,8 @@ pub struct DuplicateEvidenceSummary {
     pub excluded_censored: usize,
     pub mass_mismatch_count: usize,
     pub unverified_support_pairs: usize,
-    pub cv_avr_pct: f64,
-    pub hard_from_cv_pct: f64,
+    pub cv_avr_pct: Qty<Percent>,
+    pub hard_from_cv_pct: Qty<Percent>,
 }
 
 impl DuplicateEvidenceSummary {
@@ -316,7 +318,7 @@ pub struct MonitorEvidenceSummary {
     pub crm_id: String,
     pub lab: String,
     pub steps_observed: usize,
-    pub eproc_max_log_wealth: f64,
+    pub eproc_max_log_wealth: Qty<LogWealth>,
     pub eproc_alarm_step: Option<usize>,
     pub dispersion_collapse_step: Option<usize>,
     pub integrity_alarm_count: usize,
@@ -365,14 +367,15 @@ pub struct LabFailureSummary {
 
 impl LabFailureSummary {
     #[must_use]
-    pub fn crm_failure_rate_pct(&self) -> Option<f64> {
-        (self.crm_total > 0).then(|| 100.0 * (self.crm_failures as f64) / (self.crm_total as f64))
+    pub fn crm_failure_rate_pct(&self) -> Option<Qty<Percent>> {
+        (self.crm_total > 0)
+            .then(|| Qty::new(100.0 * (self.crm_failures as f64) / (self.crm_total as f64)))
     }
 
     #[must_use]
-    pub fn blank_failure_rate_pct(&self) -> Option<f64> {
+    pub fn blank_failure_rate_pct(&self) -> Option<Qty<Percent>> {
         (self.blank_total > 0)
-            .then(|| 100.0 * (self.blank_failures as f64) / (self.blank_total as f64))
+            .then(|| Qty::new(100.0 * (self.blank_failures as f64) / (self.blank_total as f64)))
     }
 }
 
@@ -405,9 +408,12 @@ pub struct QaqcCampaignEvidence {
 impl QaqcCampaignEvidence {
     /// Percentage of assay batches lacking a linked signed lab certificate (`None` if `total_batches == 0`).
     #[must_use]
-    pub fn no_certificate_share_pct(&self) -> Option<f64> {
+    pub fn no_certificate_share_pct(&self) -> Option<Qty<Percent>> {
         (self.total_batches > 0).then(|| {
-            100.0 * (self.batches_without_signed_certificate as f64) / (self.total_batches as f64)
+            Qty::new(
+                100.0 * (self.batches_without_signed_certificate as f64)
+                    / (self.total_batches as f64),
+            )
         })
     }
 }
@@ -421,10 +427,10 @@ pub struct UmpireBatchSummary {
     pub analyte: String,
     pub method: String,
     pub pair_count: usize,
-    pub mean_bias_pct: f64,
-    pub bias_ci_lower_pct: f64,
-    pub bias_ci_upper_pct: f64,
-    pub cv_avr_pct: f64,
+    pub mean_bias_pct: Qty<Percent>,
+    pub bias_ci_lower_pct: Qty<Percent>,
+    pub bias_ci_upper_pct: Qty<Percent>,
+    pub cv_avr_pct: Qty<Percent>,
     pub original_refs: Vec<String>,
 }
 
@@ -434,8 +440,8 @@ pub struct DensityAndSurveyVerification {
     pub density_samples_total: usize,
     pub density_lab_checks: usize,
     pub grade_samples_total: usize,
-    pub nominal_density_spacing_m: f64,
-    pub optimal_grid_spacing_m: f64,
+    pub nominal_density_spacing_m: Qty<Length>,
+    pub optimal_grid_spacing_m: Qty<Length>,
     pub survey_holes_total: usize,
     pub survey_holes_checked: usize,
     pub survey_instrument: String,
@@ -444,15 +450,17 @@ pub struct DensityAndSurveyVerification {
 
 impl DensityAndSurveyVerification {
     #[must_use]
-    pub fn lab_check_fraction_pct(&self) -> Option<f64> {
-        (self.density_samples_total > 0)
-            .then(|| 100.0 * (self.density_lab_checks as f64) / (self.density_samples_total as f64))
+    pub fn lab_check_fraction_pct(&self) -> Option<Qty<Percent>> {
+        (self.density_samples_total > 0).then(|| {
+            Qty::new(100.0 * (self.density_lab_checks as f64) / (self.density_samples_total as f64))
+        })
     }
 
     #[must_use]
-    pub fn density_to_grade_ratio(&self) -> Option<f64> {
-        (self.grade_samples_total > 0)
-            .then(|| (self.density_samples_total as f64) / (self.grade_samples_total as f64))
+    pub fn density_to_grade_ratio(&self) -> Option<Qty<Ratio>> {
+        (self.grade_samples_total > 0).then(|| {
+            Qty::new((self.density_samples_total as f64) / (self.grade_samples_total as f64))
+        })
     }
 }
 
@@ -473,7 +481,7 @@ pub struct CheckSamplingRecord {
     pub sample_count: usize,
     pub analyte: String,
     pub method: String,
-    pub mean_relative_diff_pct: f64,
+    pub mean_relative_diff_pct: Qty<Percent>,
     pub original_refs: Vec<String>,
 }
 
@@ -595,8 +603,8 @@ pub struct DataVerificationIndex {
     pub synthesized_gaps: Vec<AuditFinding>,
     pub declared_findings: Vec<AuditFinding>,
     pub signed_originals: BTreeMap<String, CasOriginalRef>,
-    pub overall_no_certificate_share_pct: Option<f64>,
-    pub density_lab_check_fraction_pct: Option<f64>,
+    pub overall_no_certificate_share_pct: Option<Qty<Percent>>,
+    pub density_lab_check_fraction_pct: Option<Qty<Percent>>,
     pub unresolved_gap_count: usize,
     pub digest_hex: String,
 }
@@ -755,10 +763,10 @@ pub fn build_data_verification_index(
                 || !is_clean_text(&crm.rule_version)
                 || crm.failure_count > crm.sample_count
                 || crm.warning_count > crm.sample_count
-                || !crm.bias.bias.is_finite()
-                || crm.bias.ci_lower.is_some_and(|v| !v.is_finite())
-                || crm.bias.ci_upper.is_some_and(|v| !v.is_finite())
-                || matches!((crm.bias.ci_lower, crm.bias.ci_upper), (Some(lo), Some(hi)) if lo > hi)
+                || !crm.bias.bias.value().is_finite()
+                || crm.bias.ci_lower.is_some_and(|v| !v.value().is_finite())
+                || crm.bias.ci_upper.is_some_and(|v| !v.value().is_finite())
+                || matches!((crm.bias.ci_lower, crm.bias.ci_upper), (Some(lo), Some(hi)) if lo.value() > hi.value())
             {
                 return Err(QaqcError::invalid(
                     "verification_index.crm_summaries",
@@ -782,10 +790,10 @@ pub fn build_data_verification_index(
                 || sum_fail_indet > blk.total_count
                 || blk
                     .failure_rate_pct
-                    .is_some_and(|r| !r.is_finite() || !(0.0..=100.0).contains(&r))
+                    .is_some_and(|r| !r.value().is_finite() || !(0.0..=100.0).contains(&r.value()))
                 || blk
                     .possible_failure_rate_pct
-                    .is_some_and(|r| !r.is_finite() || !(0.0..=100.0).contains(&r))
+                    .is_some_and(|r| !r.value().is_finite() || !(0.0..=100.0).contains(&r.value()))
             {
                 return Err(QaqcError::invalid(
                     "verification_index.blank_summaries",
@@ -799,10 +807,10 @@ pub fn build_data_verification_index(
         for dup in &camp.duplicate_summaries {
             if !is_clean_text(&dup.stage_label)
                 || !is_clean_text(&dup.grade_band)
-                || !dup.cv_avr_pct.is_finite()
-                || dup.cv_avr_pct < 0.0
-                || !dup.hard_from_cv_pct.is_finite()
-                || dup.hard_from_cv_pct < 0.0
+                || !dup.cv_avr_pct.value().is_finite()
+                || dup.cv_avr_pct.value() < 0.0
+                || !dup.hard_from_cv_pct.value().is_finite()
+                || dup.hard_from_cv_pct.value() < 0.0
             {
                 return Err(QaqcError::invalid(
                     "verification_index.duplicate_summaries",
@@ -817,7 +825,7 @@ pub fn build_data_verification_index(
         for mon in &camp.monitor_summaries {
             if !is_clean_text(&mon.crm_id)
                 || !is_clean_text(&mon.lab)
-                || !mon.eproc_max_log_wealth.is_finite()
+                || !mon.eproc_max_log_wealth.value().is_finite()
                 || mon
                     .disposition_note
                     .as_deref()
@@ -909,12 +917,12 @@ pub fn build_data_verification_index(
                 format!("duplicate umpire batch_id '{}'", u.batch_id),
             ));
         }
-        if !(u.mean_bias_pct.is_finite()
-            && u.bias_ci_lower_pct.is_finite()
-            && u.bias_ci_upper_pct.is_finite()
-            && u.bias_ci_lower_pct <= u.bias_ci_upper_pct
-            && u.cv_avr_pct.is_finite()
-            && u.cv_avr_pct >= 0.0)
+        if !(u.mean_bias_pct.value().is_finite()
+            && u.bias_ci_lower_pct.value().is_finite()
+            && u.bias_ci_upper_pct.value().is_finite()
+            && u.bias_ci_lower_pct.value() <= u.bias_ci_upper_pct.value()
+            && u.cv_avr_pct.value().is_finite()
+            && u.cv_avr_pct.value() >= 0.0)
         {
             return Err(QaqcError::invalid(
                 "verification_index.umpire_batches",
@@ -930,10 +938,10 @@ pub fn build_data_verification_index(
         if !is_clean_text(&ds.survey_instrument)
             || ds.density_lab_checks > ds.density_samples_total
             || ds.survey_holes_checked > ds.survey_holes_total
-            || !(ds.nominal_density_spacing_m.is_finite()
-                && ds.nominal_density_spacing_m > 0.0
-                && ds.optimal_grid_spacing_m.is_finite()
-                && ds.optimal_grid_spacing_m > 0.0)
+            || !(ds.nominal_density_spacing_m.value().is_finite()
+                && ds.nominal_density_spacing_m.value() > 0.0
+                && ds.optimal_grid_spacing_m.value().is_finite()
+                && ds.optimal_grid_spacing_m.value() > 0.0)
         {
             return Err(QaqcError::invalid(
                 "verification_index.density_and_survey",
@@ -959,7 +967,7 @@ pub fn build_data_verification_index(
             || !is_clean_text(&cs.analyte)
             || !is_clean_text(&cs.method)
             || cs.sample_count == 0
-            || !cs.mean_relative_diff_pct.is_finite()
+            || !cs.mean_relative_diff_pct.value().is_finite()
         {
             return Err(QaqcError::invalid(
                 "verification_index.check_sampling",
@@ -1034,7 +1042,7 @@ pub fn build_data_verification_index(
                 source_ref: None,
             });
         }
-        if let Some(pct) = camp.no_certificate_share_pct()
+        if let Some(pct) = camp.no_certificate_share_pct().map(Qty::value)
             && pct > 0.0
         {
             synthesized_gaps.push(AuditFinding {
@@ -1127,7 +1135,7 @@ pub fn build_data_verification_index(
     }
 
     let overall_no_certificate_share_pct = (total_batches_all > 0)
-        .then(|| 100.0 * (uncertified_batches_all as f64) / (total_batches_all as f64));
+        .then(|| Qty::new(100.0 * (uncertified_batches_all as f64) / (total_batches_all as f64)));
 
     let density_lab_check_fraction_pct = req
         .density_and_survey
@@ -1135,8 +1143,8 @@ pub fn build_data_verification_index(
         .and_then(DensityAndSurveyVerification::lab_check_fraction_pct);
 
     if let Some(ds) = &req.density_and_survey {
-        if let Some(pct) = ds.lab_check_fraction_pct()
-            && pct < DENSITY_LAB_CHECK_MIN_PCT
+        if let Some(pct) = ds.lab_check_fraction_pct().map(Qty::value)
+            && pct < DENSITY_LAB_CHECK_MIN_PCT.value()
         {
             synthesized_gaps.push(AuditFinding {
                 finding_id: "GAP-DENSITY-LAB-CHECK-E382".to_string(),
@@ -1151,15 +1159,17 @@ pub fn build_data_verification_index(
                 source_ref: None,
             });
         }
-        if ds.nominal_density_spacing_m > ds.optimal_grid_spacing_m {
-            let ratio = ds.nominal_density_spacing_m / ds.optimal_grid_spacing_m;
+        if ds.nominal_density_spacing_m.value() > ds.optimal_grid_spacing_m.value() {
+            let ratio = ds.nominal_density_spacing_m.value() / ds.optimal_grid_spacing_m.value();
             synthesized_gaps.push(AuditFinding {
                 finding_id: "GAP-DENSITY-GRID-E383".to_string(),
                 category: FindingCategory::DensitySparsityGap,
                 severity: FindingSeverity::Moderate,
                 summary: format!(
                     "Nominal density spacing ({:.1} m) is {:.2}x sparser than optimal confidence-class grid ({:.1} m; E383)",
-                    ds.nominal_density_spacing_m, ratio, ds.optimal_grid_spacing_m
+                    ds.nominal_density_spacing_m.value(),
+                    ratio,
+                    ds.optimal_grid_spacing_m.value()
                 ),
                 resolved: false,
                 resolution_note: None,
@@ -1258,8 +1268,10 @@ pub fn build_data_verification_index(
             || "n/a (0 batches)".to_string(),
             |p| {
                 format!(
-                    "{p:.2}% ({}/{})",
-                    camp.batches_without_signed_certificate, camp.total_batches
+                    "{:.2}% ({}/{})",
+                    p.value(),
+                    camp.batches_without_signed_certificate,
+                    camp.total_batches
                 )
             },
         );
@@ -1270,8 +1282,9 @@ pub fn build_data_verification_index(
             camp.disclosure_depth.code()
         ));
         if let Some(ins) = &camp.insertion_rates {
-            let fmt_pct =
-                |p: Option<f64>| p.map_or_else(|| "n/a".to_string(), |v| format!("{v:.2}%"));
+            let fmt_pct = |p: Option<Qty<Percent>>| {
+                p.map_or_else(|| "n/a".to_string(), |v| format!("{:.2}%", v.value()))
+            };
             item_sections[idx_qaqc].evidence_lines.push(format!(
                 "  Insertion rates ({:?}, basis {:?}, routine={}, all_submitted={}): CRM {} ({}/{}), Blank {} ({}/{}), FieldDup {} ({}/{}), PulpDup {} ({}/{})",
                 ins.denominator_kind,
@@ -1294,7 +1307,7 @@ pub fn build_data_verification_index(
         }
         for crm in &camp.crm_summaries {
             let ci_str = match (crm.bias.ci_lower, crm.bias.ci_upper) {
-                (Some(lo), Some(hi)) => format!("[{lo:+.6}, {hi:+.6}]"),
+                (Some(lo), Some(hi)) => format!("[{:+.6}, {:+.6}]", lo.value(), hi.value()),
                 _ => "n/a (n<2)".to_string(),
             };
             item_sections[idx_qaqc].evidence_lines.push(format!(
@@ -1308,17 +1321,17 @@ pub fn build_data_verification_index(
                 crm.warning_count,
                 crm.failure_count,
                 crm.passed,
-                crm.bias.bias,
+                crm.bias.bias.value(),
                 crm.bias.excludes_zero
             ));
         }
         for blk in &camp.blank_summaries {
             let rate = blk
                 .failure_rate_pct
-                .map_or_else(|| "n/a".to_string(), |r| format!("{r:.2}%"));
+                .map_or_else(|| "n/a".to_string(), |r| format!("{:.2}%", r.value()));
             let poss = blk
                 .possible_failure_rate_pct
-                .map_or_else(|| "n/a".to_string(), |r| format!("{r:.2}%"));
+                .map_or_else(|| "n/a".to_string(), |r| format!("{:.2}%", r.value()));
             item_sections[idx_qaqc].evidence_lines.push(format!(
                 "  Blanks (rule {} v{}): total={}, fail={}, indeterminate={}, confirmed_fail_rate={rate}, possible_fail_rate={poss}",
                 blk.rule_id, blk.rule_version, blk.total_count, blk.failure_count, blk.indeterminate_count
@@ -1333,8 +1346,8 @@ pub fn build_data_verification_index(
                 dup.excluded_censored,
                 dup.mass_mismatch_count,
                 dup.unverified_support_pairs,
-                dup.cv_avr_pct,
-                dup.hard_from_cv_pct
+                dup.cv_avr_pct.value(),
+                dup.hard_from_cv_pct.value()
             ));
         }
         for mon in &camp.monitor_summaries {
@@ -1343,7 +1356,7 @@ pub fn build_data_verification_index(
                 mon.crm_id,
                 mon.lab,
                 mon.steps_observed,
-                mon.eproc_max_log_wealth,
+                mon.eproc_max_log_wealth.value(),
                 mon.eproc_alarm_step,
                 mon.dispersion_collapse_step,
                 mon.integrity_alarm_count,
@@ -1353,10 +1366,10 @@ pub fn build_data_verification_index(
         for lab in &camp.per_lab_failures {
             let crm_r = lab
                 .crm_failure_rate_pct()
-                .map_or_else(|| "n/a".to_string(), |r| format!("{r:.2}%"));
+                .map_or_else(|| "n/a".to_string(), |r| format!("{:.2}%", r.value()));
             let blk_r = lab
                 .blank_failure_rate_pct()
-                .map_or_else(|| "n/a".to_string(), |r| format!("{r:.2}%"));
+                .map_or_else(|| "n/a".to_string(), |r| format!("{:.2}%", r.value()));
             item_sections[idx_qaqc].evidence_lines.push(format!(
                 "  Lab '{}': CRM fail {}/{} ({crm_r}), Blank fail {}/{} ({blk_r}), cascaded_batches={}",
                 lab.lab,
@@ -1381,10 +1394,10 @@ pub fn build_data_verification_index(
             u.analyte,
             u.method,
             u.pair_count,
-            u.mean_bias_pct,
-            u.bias_ci_lower_pct,
-            u.bias_ci_upper_pct,
-            u.cv_avr_pct
+            u.mean_bias_pct.value(),
+            u.bias_ci_lower_pct.value(),
+            u.bias_ci_upper_pct.value(),
+            u.cv_avr_pct.value()
         ));
         item_sections[idx_verify]
             .linked_original_refs
@@ -1394,18 +1407,18 @@ pub fn build_data_verification_index(
     if let Some(ds) = &req.density_and_survey {
         let check_pct = ds
             .lab_check_fraction_pct()
-            .map_or_else(|| "n/a".to_string(), |p| format!("{p:.2}%"));
+            .map_or_else(|| "n/a".to_string(), |p| format!("{:.2}%", p.value()));
         let d_g = ds
             .density_to_grade_ratio()
-            .map_or_else(|| "n/a".to_string(), |r| format!("{r:.4}"));
+            .map_or_else(|| "n/a".to_string(), |r| format!("{:.4}", r.value()));
         item_sections[idx_verify].evidence_lines.push(format!(
             "Density verification: total={}, lab_checks={} ({check_pct}; E382 benchmark {}-{}%), density/grade_ratio={d_g}, spacing={:.1}m vs optimal {:.1}m (E383)",
             ds.density_samples_total,
             ds.density_lab_checks,
-            DENSITY_LAB_CHECK_MIN_PCT,
-            DENSITY_LAB_CHECK_MAX_PCT,
-            ds.nominal_density_spacing_m,
-            ds.optimal_grid_spacing_m
+            DENSITY_LAB_CHECK_MIN_PCT.value(),
+            DENSITY_LAB_CHECK_MAX_PCT.value(),
+            ds.nominal_density_spacing_m.value(),
+            ds.optimal_grid_spacing_m.value()
         ));
         item_sections[idx_drill].evidence_lines.push(format!(
             "Downhole survey verification ({}): checked {}/{} holes",
@@ -1429,7 +1442,11 @@ pub fn build_data_verification_index(
     for cs in &req.check_sampling {
         item_sections[idx_verify].evidence_lines.push(format!(
             "Check sampling (campaign '{}', {} / {}): n={}, mean_rel_diff={:+.2}%",
-            cs.campaign_id, cs.analyte, cs.method, cs.sample_count, cs.mean_relative_diff_pct
+            cs.campaign_id,
+            cs.analyte,
+            cs.method,
+            cs.sample_count,
+            cs.mean_relative_diff_pct.value()
         ));
         item_sections[idx_verify]
             .linked_original_refs

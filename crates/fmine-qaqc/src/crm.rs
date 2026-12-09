@@ -5,9 +5,11 @@
 
 use fmine_core::det;
 use fmine_drill::records::{AssayMethod, AssayValue};
+use fmine_units::Qty;
 
 use crate::error::QaqcError;
 use crate::stats::{mean_and_sample_sd, t_critical_two_sided, t_two_sided_p};
+use crate::{MassFraction, Percent, Probability, SigmaMultiple, TestStatistic};
 
 /// Named standard-deviation basis for CRM rules (plan §12.4, E364–E366).
 ///
@@ -41,9 +43,9 @@ pub enum CrmTestKind {
     /// Per-observation threshold `|X - μ| <= k * SD` on the rule's named [`SdBasis`].
     SingleValue {
         /// Warning threshold multiple (default `2.0`).
-        warn_k: f64,
+        warn_k: Qty<SigmaMultiple>,
         /// Failure threshold multiple (default `3.0`).
-        fail_k: f64,
+        fail_k: Qty<SigmaMultiple>,
     },
     /// Batch-mean CANMET tolerance test: `|m - μ| <= 2 * sqrt(σ_L^2 + S_W^2 / n)` (plan §12.4).
     CanmetBatchMean,
@@ -55,7 +57,7 @@ pub struct ConsecutiveBiasRule {
     /// Number of consecutive CRM results triggering failure (e.g. 2 for NGM, 3 for Loulo).
     pub count: usize,
     /// SD multiple exceeded by each consecutive point (e.g. `2.0`).
-    pub sd_multiple: f64,
+    pub sd_multiple: Qty<SigmaMultiple>,
     /// Whether all points in the run must lie on the same side of the certified mean.
     pub same_side: bool,
 }
@@ -64,7 +66,7 @@ pub struct ConsecutiveBiasRule {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GradeReassayWindow {
     /// Lower inclusive bound of the certified mass-fraction tier.
-    pub min_mass_fraction: f64,
+    pub min_mass_fraction: Qty<MassFraction>,
     /// Number of bracketing routine samples before and after the failed CRM to re-assay (`±N`).
     pub bracket_samples_each_side: usize,
 }
@@ -87,7 +89,7 @@ pub struct SiteCrmRule {
     /// Optional grade-tiered re-assay windows sorted ascending by `min_mass_fraction`.
     pub reassay_windows: Vec<GradeReassayWindow>,
     /// Confidence level for the mandatory [`BiasInterval`] (default `0.95`).
-    pub confidence_level: f64,
+    pub confidence_level: Qty<Probability>,
 }
 
 impl SiteCrmRule {
@@ -100,12 +102,12 @@ impl SiteCrmRule {
             source_doc: "plan §12.4 default (E364-E366)".to_string(),
             sd_basis,
             test: CrmTestKind::SingleValue {
-                warn_k: 2.0,
-                fail_k: 3.0,
+                warn_k: Qty::new(2.0),
+                fail_k: Qty::new(3.0),
             },
             consecutive_rule: None,
             reassay_windows: Vec::new(),
-            confidence_level: 0.95,
+            confidence_level: Qty::new(0.95),
         }
     }
 
@@ -120,7 +122,7 @@ impl SiteCrmRule {
             test: CrmTestKind::CanmetBatchMean,
             consecutive_rule: None,
             reassay_windows: Vec::new(),
-            confidence_level: 0.95,
+            confidence_level: Qty::new(0.95),
         }
     }
 
@@ -133,12 +135,12 @@ impl SiteCrmRule {
             source_doc: "Kibali Technical Report p.102 (E221)".to_string(),
             sd_basis,
             test: CrmTestKind::SingleValue {
-                warn_k: 2.0,
-                fail_k: 3.0,
+                warn_k: Qty::new(2.0),
+                fail_k: Qty::new(3.0),
             },
             consecutive_rule: None,
             reassay_windows: Vec::new(),
-            confidence_level: 0.95,
+            confidence_level: Qty::new(0.95),
         }
     }
 
@@ -151,16 +153,16 @@ impl SiteCrmRule {
             source_doc: "Loulo-Gounkoto Technical Report (E222)".to_string(),
             sd_basis,
             test: CrmTestKind::SingleValue {
-                warn_k: 2.0,
-                fail_k: 3.0,
+                warn_k: Qty::new(2.0),
+                fail_k: Qty::new(3.0),
             },
             consecutive_rule: Some(ConsecutiveBiasRule {
                 count: 3,
-                sd_multiple: 2.0,
+                sd_multiple: Qty::new(2.0),
                 same_side: true,
             }),
             reassay_windows: Vec::new(),
-            confidence_level: 0.95,
+            confidence_level: Qty::new(0.95),
         }
     }
 
@@ -174,26 +176,26 @@ impl SiteCrmRule {
             source_doc: "NGM Carlin 2025 p.113 / Turquoise Ridge 2024 p.128 (E166)".to_string(),
             sd_basis,
             test: CrmTestKind::SingleValue {
-                warn_k: 2.0,
-                fail_k: 3.0,
+                warn_k: Qty::new(2.0),
+                fail_k: Qty::new(3.0),
             },
             consecutive_rule: Some(ConsecutiveBiasRule {
                 count: 2,
-                sd_multiple: 2.0,
+                sd_multiple: Qty::new(2.0),
                 same_side: true,
             }),
             reassay_windows: vec![
                 GradeReassayWindow {
-                    min_mass_fraction: 0.0,
+                    min_mass_fraction: Qty::new(0.0),
                     bracket_samples_each_side: 5,
                 },
                 // High-grade tier (>= 1 ppm = 1e-6 mass fraction) expands re-assay bracket to ±10.
                 GradeReassayWindow {
-                    min_mass_fraction: 1.0e-6,
+                    min_mass_fraction: Qty::new(1.0e-6),
                     bracket_samples_each_side: 10,
                 },
             ],
-            confidence_level: 0.95,
+            confidence_level: Qty::new(0.95),
         }
     }
 
@@ -211,13 +213,11 @@ impl SiteCrmRule {
                 "must not be empty",
             ));
         }
-        if !(self.confidence_level.is_finite()
-            && self.confidence_level > 0.0
-            && self.confidence_level < 1.0)
-        {
+        let confidence_level = self.confidence_level.value();
+        if !(confidence_level.is_finite() && confidence_level > 0.0 && confidence_level < 1.0) {
             return Err(QaqcError::invalid(
                 "crm_rule.confidence_level",
-                format!("must lie in (0, 1), got {}", self.confidence_level),
+                format!("must lie in (0, 1), got {confidence_level}"),
             ));
         }
         if matches!(self.test, CrmTestKind::CanmetBatchMean)
@@ -231,31 +231,34 @@ impl SiteCrmRule {
                 ),
             ));
         }
-        if let CrmTestKind::SingleValue { warn_k, fail_k } = self.test
-            && !(warn_k.is_finite() && fail_k.is_finite() && warn_k > 0.0 && fail_k >= warn_k)
-        {
-            return Err(QaqcError::invalid(
-                "crm_rule.test",
-                format!("require 0 < warn_k ({warn_k}) <= fail_k ({fail_k})"),
-            ));
+        if let CrmTestKind::SingleValue { warn_k, fail_k } = self.test {
+            let (warn_k, fail_k) = (warn_k.value(), fail_k.value());
+            if !(warn_k.is_finite() && fail_k.is_finite() && warn_k > 0.0 && fail_k >= warn_k) {
+                return Err(QaqcError::invalid(
+                    "crm_rule.test",
+                    format!("require 0 < warn_k ({warn_k}) <= fail_k ({fail_k})"),
+                ));
+            }
         }
-        if let Some(c) = self.consecutive_rule
-            && (c.count < 2 || !(c.sd_multiple.is_finite() && c.sd_multiple > 0.0))
-        {
-            return Err(QaqcError::invalid(
-                "crm_rule.consecutive_rule",
-                format!(
-                    "require count >= 2 and sd_multiple > 0, got count={} sd_multiple={}",
-                    c.count, c.sd_multiple
-                ),
-            ));
+        if let Some(c) = self.consecutive_rule {
+            let sd_multiple = c.sd_multiple.value();
+            if c.count < 2 || !(sd_multiple.is_finite() && sd_multiple > 0.0) {
+                return Err(QaqcError::invalid(
+                    "crm_rule.consecutive_rule",
+                    format!(
+                        "require count >= 2 and sd_multiple > 0, got count={} sd_multiple={sd_multiple}",
+                        c.count
+                    ),
+                ));
+            }
         }
         let mut mins = Vec::with_capacity(self.reassay_windows.len());
         for w in &self.reassay_windows {
-            if !(w.min_mass_fraction.is_finite() && (0.0..=1.0).contains(&w.min_mass_fraction)) {
+            let min_mf = w.min_mass_fraction.value();
+            if !(min_mf.is_finite() && (0.0..=1.0).contains(&min_mf)) {
                 return Err(QaqcError::invalid(
                     "crm_rule.reassay_windows",
-                    format!("min_mass_fraction {} outside [0, 1]", w.min_mass_fraction),
+                    format!("min_mass_fraction {min_mf} outside [0, 1]"),
                 ));
             }
             if w.bracket_samples_each_side == 0 {
@@ -264,7 +267,7 @@ impl SiteCrmRule {
                     "bracket_samples_each_side must be > 0",
                 ));
             }
-            mins.push(w.min_mass_fraction);
+            mins.push(min_mf);
         }
         mins.sort_by(f64::total_cmp);
         for pair in mins.windows(2) {
@@ -281,8 +284,12 @@ impl SiteCrmRule {
     fn reassay_bracket_for(&self, certified_mass_fraction: f64) -> Option<usize> {
         self.reassay_windows
             .iter()
-            .filter(|w| certified_mass_fraction >= w.min_mass_fraction)
-            .max_by(|a, b| a.min_mass_fraction.total_cmp(&b.min_mass_fraction))
+            .filter(|w| certified_mass_fraction >= w.min_mass_fraction.value())
+            .max_by(|a, b| {
+                a.min_mass_fraction
+                    .value()
+                    .total_cmp(&b.min_mass_fraction.value())
+            })
             .map(|w| w.bracket_samples_each_side)
     }
 }
@@ -297,11 +304,11 @@ pub struct CrmCertificateSpec {
     /// Assay method defining the measurand (`PO-CORE-3`).
     pub method: AssayMethod,
     /// Certified mean `μ` (in mass fraction `[0, 1]`).
-    pub certified_mean: f64,
+    pub certified_mean: Qty<MassFraction>,
     /// Certified within-lab standard deviation `σ_C` (same unit as `certified_mean`).
-    pub sigma_c: f64,
+    pub sigma_c: Qty<MassFraction>,
     /// Certified between-lab standard deviation `σ_L` (same unit as `certified_mean`).
-    pub sigma_l: f64,
+    pub sigma_l: Qty<MassFraction>,
     /// Certificate source reference.
     pub certificate_source: String,
 }
@@ -315,25 +322,25 @@ impl CrmCertificateSpec {
         if self.analyte.trim().is_empty() {
             return Err(QaqcError::invalid("crm.analyte", "must not be empty"));
         }
-        if !(self.certified_mean.is_finite()
-            && self.certified_mean >= 0.0
-            && self.certified_mean <= 1.0)
-        {
+        let certified_mean = self.certified_mean.value();
+        if !(certified_mean.is_finite() && (0.0..=1.0).contains(&certified_mean)) {
             return Err(QaqcError::invalid(
                 "crm.certified_mean",
-                format!("mass fraction {} outside [0, 1]", self.certified_mean),
+                format!("mass fraction {certified_mean} outside [0, 1]"),
             ));
         }
-        if !(self.sigma_c.is_finite() && self.sigma_c >= 0.0 && self.sigma_c <= 1.0) {
+        let sigma_c = self.sigma_c.value();
+        if !(sigma_c.is_finite() && (0.0..=1.0).contains(&sigma_c)) {
             return Err(QaqcError::invalid(
                 "crm.sigma_c",
-                format!("sigma_c {} outside [0, 1]", self.sigma_c),
+                format!("sigma_c {sigma_c} outside [0, 1]"),
             ));
         }
-        if !(self.sigma_l.is_finite() && self.sigma_l >= 0.0 && self.sigma_l <= 1.0) {
+        let sigma_l = self.sigma_l.value();
+        if !(sigma_l.is_finite() && (0.0..=1.0).contains(&sigma_l)) {
             return Err(QaqcError::invalid(
                 "crm.sigma_l",
-                format!("sigma_l {} outside [0, 1]", self.sigma_l),
+                format!("sigma_l {sigma_l} outside [0, 1]"),
             ));
         }
         if self.certificate_source.trim().is_empty() {
@@ -395,11 +402,11 @@ pub struct CrmPointVerdict {
     /// Lab batch id.
     pub lab_batch: String,
     /// Measured value (mass fraction).
-    pub value: f64,
+    pub value: Qty<MassFraction>,
     /// Signed deviation `value - certified_mean`.
-    pub deviation: f64,
+    pub deviation: Qty<MassFraction>,
     /// Standardized residual `(value - certified_mean) / basis_sd`.
-    pub z_score: f64,
+    pub z_score: Qty<SigmaMultiple>,
     /// Verdict under the evaluated rule.
     pub status: CrmPointStatus,
 }
@@ -411,27 +418,27 @@ pub struct BiasInterval {
     /// Number of observations in the batch.
     pub n: usize,
     /// Sample mean `m`.
-    pub sample_mean: f64,
+    pub sample_mean: Qty<MassFraction>,
     /// Certified mean `μ`.
-    pub certified_mean: f64,
+    pub certified_mean: Qty<MassFraction>,
     /// Signed mean bias `m - μ`.
-    pub bias: f64,
+    pub bias: Qty<MassFraction>,
     /// Relative bias `100 * (m - μ) / μ`; `None` when `μ == 0`.
-    pub relative_bias_pct: Option<f64>,
+    pub relative_bias_pct: Option<Qty<Percent>>,
     /// Running within-lab sample SD `S_W` (`None` when `n < 2`).
-    pub running_sd: Option<f64>,
+    pub running_sd: Option<Qty<MassFraction>>,
     /// Standard error `S_W / sqrt(n)` (`None` when `n < 2`).
-    pub standard_error: Option<f64>,
+    pub standard_error: Option<Qty<MassFraction>>,
     /// Student-t statistic `bias / SE` (`None` when `n < 2` or `SE == 0`).
-    pub t_statistic: Option<f64>,
+    pub t_statistic: Option<Qty<TestStatistic>>,
     /// Two-sided Student-t p-value for `H_0: bias == 0` (`None` when `n < 2` or `SE == 0`).
-    pub two_sided_p: Option<f64>,
+    pub two_sided_p: Option<Qty<Probability>>,
     /// Confidence level (e.g. `0.95`).
-    pub confidence_level: f64,
+    pub confidence_level: Qty<Probability>,
     /// Lower confidence bound on `bias` (`None` when `n < 2`).
-    pub ci_lower: Option<f64>,
+    pub ci_lower: Option<Qty<MassFraction>>,
     /// Upper confidence bound on `bias` (`None` when `n < 2`).
-    pub ci_upper: Option<f64>,
+    pub ci_upper: Option<Qty<MassFraction>>,
     /// `true` when `n >= 2` and the confidence interval strictly excludes `0.0`.
     pub excludes_zero: bool,
 }
@@ -440,9 +447,9 @@ pub struct BiasInterval {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CanmetBatchDetail {
     /// Absolute bias `|m - μ|`.
-    pub abs_bias: f64,
+    pub abs_bias: Qty<MassFraction>,
     /// CANMET tolerance limit `2 * sqrt(σ_L^2 + S_W^2 / n)`.
-    pub tolerance_limit: f64,
+    pub tolerance_limit: Qty<MassFraction>,
     /// `true` when `abs_bias <= tolerance_limit`.
     pub passed: bool,
 }
@@ -459,7 +466,7 @@ pub struct CrmBatchEvaluation {
     /// Named SD basis used.
     pub sd_basis: SdBasis,
     /// Numeric SD value actually applied for z-scores (`None` only for pure CANMET if unused).
-    pub effective_sd: f64,
+    pub effective_sd: Qty<MassFraction>,
     /// Overall batch pass (`true` iff zero point/consecutive failures and CANMET passed if applied).
     pub passed: bool,
     /// Count of observations beyond `warn_k * SD` (includes single failures).
@@ -539,7 +546,10 @@ pub fn evaluate_crm_batch(
         }
     }
 
-    let bias = compute_bias_interval(&values, input.spec.certified_mean, rule.confidence_level);
+    let certified_mean = input.spec.certified_mean.value();
+    let sigma_c = input.spec.sigma_c.value();
+    let sigma_l = input.spec.sigma_l.value();
+    let bias = compute_bias_interval(&values, certified_mean, rule.confidence_level.value());
 
     let effective_sd = match rule.test {
         CrmTestKind::CanmetBatchMean => {
@@ -550,39 +560,42 @@ pub fn evaluate_crm_batch(
                     actual: values.len(),
                 });
             }
-            if input.spec.sigma_l <= 0.0 {
+            if sigma_l <= 0.0 {
                 return Err(QaqcError::invalid(
                     "crm.sigma_l",
                     "CANMET test requires certified between-lab sigma_l > 0",
                 ));
             }
-            input.spec.sigma_l
+            sigma_l
         }
         CrmTestKind::SingleValue { .. } => match rule.sd_basis {
             SdBasis::CertifiedWithinLabSigmaC => {
-                if input.spec.sigma_c <= 0.0 {
+                if sigma_c <= 0.0 {
                     return Err(QaqcError::invalid(
                         "crm.sigma_c",
                         "sigma_c basis requires certified within-lab sigma_c > 0",
                     ));
                 }
-                input.spec.sigma_c
+                sigma_c
             }
             SdBasis::CertifiedBetweenLabSigmaL => {
-                if input.spec.sigma_l <= 0.0 {
+                if sigma_l <= 0.0 {
                     return Err(QaqcError::invalid(
                         "crm.sigma_l",
                         "sigma_l basis requires certified between-lab sigma_l > 0",
                     ));
                 }
-                input.spec.sigma_l
+                sigma_l
             }
             SdBasis::RunningWithinLabSw => {
-                let sw = bias.running_sd.ok_or_else(|| QaqcError::InsufficientData {
-                    context: "crm.running_sw_basis".to_string(),
-                    required: 2,
-                    actual: values.len(),
-                })?;
+                let sw =
+                    bias.running_sd
+                        .map(Qty::value)
+                        .ok_or_else(|| QaqcError::InsufficientData {
+                            context: "crm.running_sw_basis".to_string(),
+                            required: 2,
+                            actual: values.len(),
+                        })?;
                 if sw <= 0.0 {
                     return Err(QaqcError::invalid(
                         "crm.running_sw",
@@ -603,12 +616,13 @@ pub fn evaluate_crm_batch(
     let mut consec_any = 0usize;
 
     for (obs, &val) in input.observations.iter().zip(&values) {
-        let deviation = val - input.spec.certified_mean;
+        let deviation = val - certified_mean;
         let z_score = deviation / effective_sd;
         let abs_z = z_score.abs();
 
         let mut status = match rule.test {
             CrmTestKind::SingleValue { warn_k, fail_k } => {
+                let (warn_k, fail_k) = (warn_k.value(), fail_k.value());
                 if abs_z > warn_k {
                     warning_count += 1;
                 }
@@ -625,7 +639,7 @@ pub fn evaluate_crm_batch(
         };
 
         if let Some(consec) = rule.consecutive_rule {
-            if abs_z > consec.sd_multiple {
+            if abs_z > consec.sd_multiple.value() {
                 consec_any += 1;
                 if deviation > 0.0 {
                     consec_pos += 1;
@@ -659,22 +673,21 @@ pub fn evaluate_crm_batch(
             result_id: obs.result_id.clone(),
             sample_id: obs.sample_id.clone(),
             lab_batch: obs.lab_batch.clone(),
-            value: val,
-            deviation,
-            z_score,
+            value: Qty::new(val),
+            deviation: Qty::new(deviation),
+            z_score: Qty::new(z_score),
             status,
         });
     }
 
     let canmet = if matches!(rule.test, CrmTestKind::CanmetBatchMean) {
-        let sw = bias.running_sd.unwrap_or(0.0);
+        let sw = bias.running_sd.map_or(0.0, Qty::value);
         let n_f = values.len() as f64;
-        let tolerance_limit =
-            2.0 * det::sqrt(input.spec.sigma_l * input.spec.sigma_l + (sw * sw) / n_f);
-        let abs_bias = bias.bias.abs();
+        let tolerance_limit = 2.0 * det::sqrt(sigma_l * sigma_l + (sw * sw) / n_f);
+        let abs_bias = bias.bias.value().abs();
         Some(CanmetBatchDetail {
-            abs_bias,
-            tolerance_limit,
+            abs_bias: Qty::new(abs_bias),
+            tolerance_limit: Qty::new(tolerance_limit),
             passed: abs_bias <= tolerance_limit,
         })
     } else {
@@ -698,7 +711,7 @@ pub fn evaluate_crm_batch(
     let reassay_bracket_each_side = if passed {
         None
     } else {
-        rule.reassay_bracket_for(input.spec.certified_mean)
+        rule.reassay_bracket_for(certified_mean)
     };
 
     Ok(CrmBatchEvaluation {
@@ -706,7 +719,7 @@ pub fn evaluate_crm_batch(
         rule_version: rule.version.clone(),
         rule_source_doc: rule.source_doc.clone(),
         sd_basis: rule.sd_basis,
-        effective_sd,
+        effective_sd: Qty::new(effective_sd),
         passed,
         warning_count,
         single_failure_count,
@@ -738,19 +751,19 @@ pub struct MultiBasisComparison {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MultiBasisConfig {
     /// Warning SD multiple for the single-value views (default `2.0`).
-    pub warn_k: f64,
+    pub warn_k: Qty<SigmaMultiple>,
     /// Failure SD multiple for the single-value views (default `3.0`).
-    pub fail_k: f64,
+    pub fail_k: Qty<SigmaMultiple>,
     /// Confidence level for the Student-t bias interval (default `0.95`).
-    pub confidence_level: f64,
+    pub confidence_level: Qty<Probability>,
 }
 
 impl Default for MultiBasisConfig {
     fn default() -> Self {
         Self {
-            warn_k: 2.0,
-            fail_k: 3.0,
-            confidence_level: 0.95,
+            warn_k: Qty::new(2.0),
+            fail_k: Qty::new(3.0),
+            confidence_level: Qty::new(0.95),
         }
     }
 }
@@ -762,26 +775,21 @@ pub fn evaluate_crm_all_bases(
     config: &MultiBasisConfig,
 ) -> Result<MultiBasisComparison, QaqcError> {
     input.spec.validate()?;
-    if !(config.warn_k.is_finite()
-        && config.fail_k.is_finite()
-        && config.warn_k > 0.0
-        && config.fail_k >= config.warn_k)
-    {
+    let (warn_k, fail_k, confidence_level) = (
+        config.warn_k.value(),
+        config.fail_k.value(),
+        config.confidence_level.value(),
+    );
+    if !(warn_k.is_finite() && fail_k.is_finite() && warn_k > 0.0 && fail_k >= warn_k) {
         return Err(QaqcError::invalid(
             "multi_basis.k",
-            format!(
-                "require 0 < warn_k ({}) <= fail_k ({})",
-                config.warn_k, config.fail_k
-            ),
+            format!("require 0 < warn_k ({warn_k}) <= fail_k ({fail_k})"),
         ));
     }
-    if !(config.confidence_level.is_finite()
-        && config.confidence_level > 0.0
-        && config.confidence_level < 1.0)
-    {
+    if !(confidence_level.is_finite() && confidence_level > 0.0 && confidence_level < 1.0) {
         return Err(QaqcError::invalid(
             "multi_basis.confidence_level",
-            format!("must lie in (0, 1), got {}", config.confidence_level),
+            format!("must lie in (0, 1), got {confidence_level}"),
         ));
     }
 
@@ -795,7 +803,7 @@ pub fn evaluate_crm_all_bases(
         r
     };
 
-    let on_sigma_c = if input.spec.sigma_c > 0.0 {
+    let on_sigma_c = if input.spec.sigma_c.value() > 0.0 {
         Some(evaluate_crm_batch(
             input,
             &make_single(SdBasis::CertifiedWithinLabSigmaC),
@@ -804,7 +812,7 @@ pub fn evaluate_crm_all_bases(
         None
     };
 
-    let on_sigma_l = if input.spec.sigma_l > 0.0 {
+    let on_sigma_l = if input.spec.sigma_l.value() > 0.0 {
         Some(evaluate_crm_batch(
             input,
             &make_single(SdBasis::CertifiedBetweenLabSigmaL),
@@ -823,7 +831,7 @@ pub fn evaluate_crm_all_bases(
         None
     };
 
-    let canmet = if input.observations.len() >= 2 && input.spec.sigma_l > 0.0 {
+    let canmet = if input.observations.len() >= 2 && input.spec.sigma_l.value() > 0.0 {
         let mut r = SiteCrmRule::canmet_v1();
         r.confidence_level = config.confidence_level;
         Some(evaluate_crm_batch(input, &r)?)
@@ -862,7 +870,7 @@ fn compute_bias_interval(
     let sample_mean = values.iter().sum::<f64>() / (n as f64);
     let bias = sample_mean - certified_mean;
     let relative_bias_pct = if certified_mean > 0.0 {
-        Some(100.0 * bias / certified_mean)
+        Some(Qty::new(100.0 * bias / certified_mean))
     } else {
         None
     };
@@ -875,42 +883,47 @@ fn compute_bias_interval(
             let t = bias_w / se;
             let p = t_two_sided_p(t, df);
             let crit = t_critical_two_sided(confidence_level, df);
-            (Some(t), Some(p), bias_w - crit * se, bias_w + crit * se)
+            (
+                Some(Qty::new(t)),
+                Some(Qty::new(p)),
+                bias_w - crit * se,
+                bias_w + crit * se,
+            )
         } else {
             (None, None, bias_w, bias_w)
         };
         let excludes_zero = ci_lo > 0.0 || ci_hi < 0.0;
         BiasInterval {
             n,
-            sample_mean: mean_w,
-            certified_mean,
-            bias: bias_w,
+            sample_mean: Qty::new(mean_w),
+            certified_mean: Qty::new(certified_mean),
+            bias: Qty::new(bias_w),
             relative_bias_pct: if certified_mean > 0.0 {
-                Some(100.0 * bias_w / certified_mean)
+                Some(Qty::new(100.0 * bias_w / certified_mean))
             } else {
                 None
             },
-            running_sd: Some(sd),
-            standard_error: Some(se),
+            running_sd: Some(Qty::new(sd)),
+            standard_error: Some(Qty::new(se)),
             t_statistic: t_stat,
             two_sided_p: p_val,
-            confidence_level,
-            ci_lower: Some(ci_lo),
-            ci_upper: Some(ci_hi),
+            confidence_level: Qty::new(confidence_level),
+            ci_lower: Some(Qty::new(ci_lo)),
+            ci_upper: Some(Qty::new(ci_hi)),
             excludes_zero,
         }
     } else {
         BiasInterval {
             n,
-            sample_mean,
-            certified_mean,
-            bias,
+            sample_mean: Qty::new(sample_mean),
+            certified_mean: Qty::new(certified_mean),
+            bias: Qty::new(bias),
             relative_bias_pct,
             running_sd: None,
             standard_error: None,
             t_statistic: None,
             two_sided_p: None,
-            confidence_level,
+            confidence_level: Qty::new(confidence_level),
             ci_lower: None,
             ci_upper: None,
             excludes_zero: false,

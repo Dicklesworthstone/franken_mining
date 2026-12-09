@@ -95,9 +95,9 @@ fn test_fx2_crm_multi_basis_canmet_and_bias_interval() {
         crm_id: "FX2-Fe-CRM".to_string(),
         analyte: "Fe".to_string(),
         method: AssayMethod::FusionXrf,
-        certified_mean: 0.6073,
-        sigma_c: 0.0009,
-        sigma_l: 0.0020,
+        certified_mean: Qty::new(0.6073),
+        sigma_c: Qty::new(0.0009),
+        sigma_l: Qty::new(0.0020),
         certificate_source: "Abzalov AMG Ex. 10.1.1.a (FX-2)".to_string(),
     };
     let observations: Vec<CrmObservation> = raw_pct
@@ -137,18 +137,18 @@ fn test_fx2_crm_multi_basis_canmet_and_bias_interval() {
     assert!(canmet.passed);
     let canmet_detail = canmet.canmet.expect("canmet detail");
     assert!(canmet_detail.passed);
-    assert!((canmet_detail.abs_bias - 0.00357).abs() < 1e-6);
-    assert!((canmet_detail.tolerance_limit - 0.004_042_0).abs() < 1e-5);
+    assert!((canmet_detail.abs_bias.value() - 0.00357).abs() < 1e-6);
+    assert!((canmet_detail.tolerance_limit.value() - 0.004_042_0).abs() < 1e-5);
 
     // E366: Mandatory bias interval beside pass/fail detects ~12.3 SE certain positive bias!
     let bias = &cmp.bias;
     assert_eq!(bias.n, 10);
-    assert!((bias.bias - 0.00357).abs() < 1e-6);
-    let t = bias.t_statistic.expect("t statistic");
+    assert!((bias.bias.value() - 0.00357).abs() < 1e-6);
+    let t = bias.t_statistic.expect("t statistic").value();
     assert!((t - 12.28).abs() < 0.15, "expected ~12.28 SE bias, got {t}");
     assert!(bias.excludes_zero, "95% Student-t CI must exclude 0");
-    assert!(bias.ci_lower.expect("ci_lower") > 0.0028);
-    assert!(bias.ci_upper.expect("ci_upper") < 0.0044);
+    assert!(bias.ci_lower.expect("ci_lower").value() > 0.0028);
+    assert!(bias.ci_upper.expect("ci_upper").value() < 0.0044);
 
     // G-CENS: a censored CRM observation is refused, never substituted with DL/2.
     let mut bad_input = input;
@@ -175,9 +175,9 @@ fn test_site_crm_rules_kibali_loulo_ngm_and_grade_reassay_windows() {
             crm_id: "OREAS-264".to_string(),
             analyte: "Au".to_string(),
             method: AssayMethod::FireAssayAas,
-            certified_mean: mu,
-            sigma_c: sd,
-            sigma_l: sd * 2.0,
+            certified_mean: Qty::new(mu),
+            sigma_c: Qty::new(sd),
+            sigma_l: Qty::new(sd * 2.0),
             certificate_source: "OREAS cert".to_string(),
         },
         observations: zs
@@ -273,7 +273,7 @@ fn test_blanks_carlin_and_vs_turquoise_ridge_or_and_g_cens() {
             value: AssayValue::BelowDetection {
                 limit: Qty::new(5.0e-9),
             },
-            preceding_sample_grade: Some(PrecedingSampleGrade::Measured(5.0e-6)),
+            preceding_sample_grade: Some(PrecedingSampleGrade::Measured(Qty::new(5.0e-6))),
         },
         BlankObservation {
             result_id: "RB-2".to_string(),
@@ -284,7 +284,7 @@ fn test_blanks_carlin_and_vs_turquoise_ridge_or_and_g_cens() {
             value: AssayValue::Measured {
                 mass_fraction: Qty::new(2.5e-8),
             },
-            preceding_sample_grade: Some(PrecedingSampleGrade::Measured(5.0e-6)),
+            preceding_sample_grade: Some(PrecedingSampleGrade::Measured(Qty::new(5.0e-6))),
         },
         BlankObservation {
             result_id: "RB-3".to_string(),
@@ -295,13 +295,13 @@ fn test_blanks_carlin_and_vs_turquoise_ridge_or_and_g_cens() {
             value: AssayValue::AboveUpper {
                 limit: Qty::new(1.0e-4),
             },
-            preceding_sample_grade: Some(PrecedingSampleGrade::Measured(1.0e-6)),
+            preceding_sample_grade: Some(PrecedingSampleGrade::Measured(Qty::new(1.0e-6))),
         },
     ];
 
     let thresholds = BlankCarryoverThresholds {
-        abs_threshold: 2.0e-8,
-        carryover_fraction: 0.01,
+        abs_threshold: Qty::new(2.0e-8),
+        carryover_fraction: Qty::new(0.01),
     };
     let carlin_rule = SiteBlankRule::carlin_and_v1(thresholds);
     let tr_rule = SiteBlankRule::turquoise_ridge_or_v1(thresholds);
@@ -379,8 +379,8 @@ fn campaign_rejects_repeated_result_identity_but_allows_distinct_assays() {
             insertion_targets: InsertionTargetSpec::textbook_policy_default(),
             crm_rule: SiteCrmRule::kibali_v1(SdBasis::CertifiedWithinLabSigmaC),
             blank_rule: SiteBlankRule::carlin_and_v1(BlankCarryoverThresholds {
-                abs_threshold: 0.125,
-                carryover_fraction: 0.5,
+                abs_threshold: Qty::new(0.125),
+                carryover_fraction: Qty::new(0.5),
             }),
         })
     };
@@ -461,7 +461,7 @@ fn test_insertion_rates_denominators_control_absent_and_campaign_cascade() {
     assert_eq!(rate_routine.routine_sample_count, 20);
     assert_eq!(rate_routine.all_submitted_sample_count, 23);
     assert_eq!(rate_routine.crm.denominator, 20);
-    assert!((rate_routine.crm.achieved_pct.expect("crm pct") - 5.0).abs() < 1e-12);
+    assert!((rate_routine.crm.achieved_pct.expect("crm pct").value() - 5.0).abs() < 1e-12);
     assert!(rate_routine.absent_controls.contains(&"umpire".to_string()));
     assert!(
         rate_routine
@@ -473,7 +473,7 @@ fn test_insertion_rates_denominators_control_absent_and_campaign_cascade() {
     let rate_all =
         compute_insertion_rates(&samples, &insertions, &targets_routine).expect("all denom");
     assert_eq!(rate_all.crm.denominator, 23);
-    assert!((rate_all.crm.achieved_pct.expect("crm pct") - (100.0 / 23.0)).abs() < 1e-12);
+    assert!((rate_all.crm.achieved_pct.expect("crm pct").value() - (100.0 / 23.0)).abs() < 1e-12);
 
     // Campaign evaluation: CRM fails (> 3 sigma_c) in batch B-FAIL; routine samples S-01 and S-02
     // in B-FAIL cascade to FailedBatchCascade (PO-CORE-4), while S-03 in B-OK is untouched.
@@ -704,12 +704,21 @@ fn test_po_core_3_refuses_mixed_methods_and_disaggregates_by_lab() {
         (rep.per_lab["GQ-INTERNAL"]
             .crm_failure_rate_pct
             .expect("gq rate")
+            .value()
             - 100.0)
             .abs()
             < 1e-12
     );
     assert_eq!(rep.per_lab["ALS"].crm_failures, 0);
-    assert!((rep.per_lab["ALS"].crm_failure_rate_pct.expect("als rate") - 0.0).abs() < 1e-12);
+    assert!(
+        (rep.per_lab["ALS"]
+            .crm_failure_rate_pct
+            .expect("als rate")
+            .value()
+            - 0.0)
+            .abs()
+            < 1e-12
+    );
 
     // Regression: simultaneous single (> 3 SD) + consecutive (> 2 SD) trigger under NGM rule must
     // NOT double-count failed CRM observations (> 100% failure rate).
@@ -754,6 +763,7 @@ fn test_po_core_3_refuses_mixed_methods_and_disaggregates_by_lab() {
         (ngm_rep.per_lab["GQ-INTERNAL"]
             .crm_failure_rate_pct
             .expect("rate")
+            .value()
             - 100.0)
             .abs()
             < 1e-12
@@ -819,8 +829,8 @@ fn test_po_core_3_refuses_mixed_methods_and_disaggregates_by_lab() {
         insertion_targets: InsertionTargetSpec::textbook_policy_default(),
         crm_rule: SiteCrmRule::kibali_v1(SdBasis::CertifiedWithinLabSigmaC),
         blank_rule: SiteBlankRule::carlin_and_v1(BlankCarryoverThresholds {
-            abs_threshold: 2.0e-8,
-            carryover_fraction: 0.01,
+            abs_threshold: Qty::new(2.0e-8),
+            carryover_fraction: Qty::new(0.01),
         }),
     })
     .expect("carryover order-invariance report");
@@ -846,8 +856,8 @@ fn test_duplicates_cv_avr_hard_ampd_mass_guard_thompson_howarth_and_field_absent
             },
             original_sample_type: Some(SampleType::HalfCore),
             duplicate_sample_type: Some(SampleType::HalfCore),
-            original_mass_g: Some(500.0),
-            duplicate_mass_g: Some(505.0),
+            original_mass_g: Some(Qty::new(500.0)),
+            duplicate_mass_g: Some(Qty::new(505.0)),
             grade_band: None,
         },
         DuplicatePair {
@@ -862,16 +872,16 @@ fn test_duplicates_cv_avr_hard_ampd_mass_guard_thompson_howarth_and_field_absent
             },
             original_sample_type: Some(SampleType::HalfCore),
             duplicate_sample_type: Some(SampleType::HalfCore),
-            original_mass_g: Some(500.0),
-            duplicate_mass_g: Some(495.0),
+            original_mass_g: Some(Qty::new(500.0)),
+            duplicate_mass_g: Some(Qty::new(495.0)),
             grade_band: None,
         },
     ];
     let rep = evaluate_duplicates(&exact_pairs, &DuplicatePolicy::default()).expect("exact dup");
     let expected_cv = 100.0 * det::sqrt(1.0 / 121.0 + 1.0 / 81.0);
-    assert!((rep.cv_avr_pct - expected_cv).abs() < 1e-12);
-    assert!((rep.hard_from_cv_pct - expected_cv / det::sqrt(2.0)).abs() < 1e-12);
-    assert!((rep.ampd_from_cv_pct - expected_cv * det::sqrt(2.0)).abs() < 1e-12);
+    assert!((rep.cv_avr_pct.value() - expected_cv).abs() < 1e-12);
+    assert!((rep.hard_from_cv_pct.value() - expected_cv / det::sqrt(2.0)).abs() < 1e-12);
+    assert!((rep.ampd_from_cv_pct.value() - expected_cv * det::sqrt(2.0)).abs() < 1e-12);
     assert!(rep.thompson_howarth.is_none()); // N = 2 < 50 (E369)
 
     // E374: quarter-core duplicate of half-core original refused in strict mode (FMINE-REF-102).
@@ -887,14 +897,14 @@ fn test_duplicates_cv_avr_hard_ampd_mass_guard_thompson_howarth_and_field_absent
         },
         original_sample_type: Some(SampleType::HalfCore),
         duplicate_sample_type: Some(SampleType::QuarterCore),
-        original_mass_g: Some(2000.0),
-        duplicate_mass_g: Some(1000.0),
+        original_mass_g: Some(Qty::new(2000.0)),
+        duplicate_mass_g: Some(Qty::new(1000.0)),
         grade_band: None,
     };
     let strict_err = evaluate_duplicates(
         &[unfit_pair],
         &DuplicatePolicy {
-            max_relative_mass_diff: 0.25,
+            max_relative_mass_diff: Qty::new(0.25),
             refuse_on_mass_mismatch: true,
         },
     )
@@ -957,9 +967,9 @@ fn test_duplicates_cv_avr_hard_ampd_mass_guard_thompson_howarth_and_field_absent
     assert_eq!(th.n_bins, 6);
     assert_eq!(th.caveat, THOMPSON_HOWARTH_CAVEAT);
     assert!(
-        (th.relative_sd_pct_at_median - 8.0).abs() < 4.5,
+        (th.relative_sd_pct_at_median.value() - 8.0).abs() < 4.5,
         "expected ~8% relative SD, got {}",
-        th.relative_sd_pct_at_median
+        th.relative_sd_pct_at_median.value()
     );
 
     // FX-4 reference levels registered strictly as PolicyDefault.
@@ -972,60 +982,63 @@ fn test_duplicates_cv_avr_hard_ampd_mass_guard_thompson_howarth_and_field_absent
 fn test_gy_fx1_calibration_nomogram_validity_and_nugget_split() {
     // FX-1 (AMG PDF 141, E361): rel_var = 9.41, mass = 2889 g, sphere_d = 12.25 cm -> d_N = 19.45 cm, K = 316.9.
     let cal_sphere = calibrate_thirty_pieces(&ThirtyPiecesInput {
-        relative_variance: 9.41,
-        mean_piece_mass_g: 2889.0,
-        diameter: ThirtyPiecesDiameter::EquivalentSphereCm(12.25),
-        alpha: 1.5,
-        calibration_grade: 2.0e-6,
-        valid_grade_min: 1.0e-6,
-        valid_grade_max: 4.0e-6,
+        relative_variance: Qty::new(9.41),
+        mean_piece_mass_g: Qty::new(2889.0),
+        diameter: ThirtyPiecesDiameter::EquivalentSphereCm(Qty::new(12.25)),
+        alpha: Qty::new(1.5),
+        calibration_grade: Qty::new(2.0e-6),
+        valid_grade_min: Qty::new(1.0e-6),
+        valid_grade_max: Qty::new(4.0e-6),
     })
     .expect("FX-1 calibration from sphere diameter");
-    assert!((cal_sphere.nominal_diameter_cm - 19.4457).abs() < 0.005);
-    assert!((cal_sphere.constants.k - 317.0).abs() < 0.2);
+    assert!((cal_sphere.nominal_diameter_cm.value() - 19.4457).abs() < 0.005);
+    assert!((cal_sphere.constants.k.value() - 317.0).abs() < 0.2);
     assert_eq!(
         cal_sphere.constants.method,
         GyCalibrationMethod::ThirtyPieces
     );
 
     let cal_rounded_dn = calibrate_thirty_pieces(&ThirtyPiecesInput {
-        relative_variance: 9.41,
-        mean_piece_mass_g: 2889.0,
-        diameter: ThirtyPiecesDiameter::NominalCm(19.45),
-        alpha: 1.5,
-        calibration_grade: 2.0e-6,
-        valid_grade_min: 1.0e-6,
-        valid_grade_max: 4.0e-6,
+        relative_variance: Qty::new(9.41),
+        mean_piece_mass_g: Qty::new(2889.0),
+        diameter: ThirtyPiecesDiameter::NominalCm(Qty::new(19.45)),
+        alpha: Qty::new(1.5),
+        calibration_grade: Qty::new(2.0e-6),
+        valid_grade_min: Qty::new(1.0e-6),
+        valid_grade_max: Qty::new(4.0e-6),
     })
     .expect("FX-1 calibration from d_N = 19.45");
-    assert!((cal_rounded_dn.constants.k - 316.925_917_861_148).abs() < 1e-9);
-    assert_eq!((cal_rounded_dn.constants.k * 10.0).round() / 10.0, 316.9);
+    assert!((cal_rounded_dn.constants.k.value() - 316.925_917_861_148).abs() < 1e-9);
+    assert_eq!(
+        (cal_rounded_dn.constants.k.value() * 10.0).round() / 10.0,
+        316.9
+    );
 
     // General Gy form exact hand check: (1/500 - 1/5000) * 100 * 0.5 * 0.25 * 0.8 * 0.2^3
     // = 0.0018 * 10 * 0.008 = 0.000144.
     let gen_var = gy_general_fse_variance(&GyGeneralInput {
-        sample_mass_g: 500.0,
-        lot_mass_g: 5000.0,
-        mineralogical_c_g_per_cm3: 100.0,
-        shape_f: 0.5,
-        granulometric_g: 0.25,
-        liberation_l: 0.8,
-        nominal_diameter_cm: 0.2,
+        sample_mass_g: Qty::new(500.0),
+        lot_mass_g: Qty::new(5000.0),
+        mineralogical_c_g_per_cm3: Qty::new(100.0),
+        shape_f: Qty::new(0.5),
+        granulometric_g: Qty::new(0.25),
+        liberation_l: Qty::new(0.8),
+        nominal_diameter_cm: Qty::new(0.2),
     })
     .expect("general Gy");
-    assert!((gen_var - 0.000_144).abs() < 1e-12);
+    assert!((gen_var.value() - 0.000_144).abs() < 1e-12);
 
     // Nomogram evaluated INSIDE calibration grade -> Derived + WithinValidity.
     let stage_ok = GySamplingStage {
         stage_name: "pulp_split".to_string(),
-        nominal_diameter_cm: 0.0075, // 75 um
-        lot_mass_g: 1000.0,
-        sample_mass_g: 50.0,
+        nominal_diameter_cm: Qty::new(0.0075), // 75 um
+        lot_mass_g: Qty::new(1000.0),
+        sample_mass_g: Qty::new(50.0),
         increments: 40,
     };
     let in_band = evaluate_gy_nomogram(&GyNomogramRequest {
         constants: cal_rounded_dn.constants.clone(),
-        evaluation_grade: 2.5e-6,
+        evaluation_grade: Qty::new(2.5e-6),
         safety_line_rel_var: GY_SAFETY_LINE_REL_VAR,
         stages: vec![stage_ok.clone()],
     })
@@ -1037,7 +1050,7 @@ fn test_gy_fx1_calibration_nomogram_validity_and_nugget_split() {
     // E359: Nomogram evaluated OFF its calibration grade -> OutsideValidity!
     let off_band = evaluate_gy_nomogram(&GyNomogramRequest {
         constants: cal_rounded_dn.constants,
-        evaluation_grade: 10.0e-6, // far outside [1e-6, 4e-6]
+        evaluation_grade: Qty::new(10.0e-6), // far outside [1e-6, 4e-6]
         safety_line_rel_var: GY_SAFETY_LINE_REL_VAR,
         stages: vec![stage_ok.clone()],
     })
@@ -1047,15 +1060,15 @@ fn test_gy_fx1_calibration_nomogram_validity_and_nugget_split() {
 
     // E362-E363: Assumed K=470, alpha=1.5 -> Speculative; < 30 increments flagged.
     let assumed = GyCalibratedConstants::francois_bongarcon_assumed(GyGradeWindow {
-        calibration_grade: 2.0e-6,
-        valid_grade_min: 1.0e-6,
-        valid_grade_max: 4.0e-6,
+        calibration_grade: Qty::new(2.0e-6),
+        valid_grade_min: Qty::new(1.0e-6),
+        valid_grade_max: Qty::new(4.0e-6),
     });
     let mut stage_few_inc = stage_ok;
     stage_few_inc.increments = 12;
     let spec_rep = evaluate_gy_nomogram(&GyNomogramRequest {
         constants: assumed,
-        evaluation_grade: 2.0e-6,
+        evaluation_grade: Qty::new(2.0e-6),
         safety_line_rel_var: GY_SAFETY_LINE_REL_VAR,
         stages: vec![stage_few_inc],
     })
@@ -1066,14 +1079,14 @@ fn test_gy_fx1_calibration_nomogram_validity_and_nugget_split() {
 
     // E390: Nugget split -> sampling share > policy proposes ImproveSamplingProtocol + InfillDrilling.
     let split_dom = evaluate_nugget_split(&NuggetSplitInput {
-        duplicate_rel_var_at_composite: 0.13,
-        variogram_relative_nugget: 0.20,
-        policy_share_threshold: 0.50,
+        duplicate_rel_var_at_composite: Qty::new(0.13),
+        variogram_relative_nugget: Qty::new(0.20),
+        policy_share_threshold: Qty::new(0.50),
     })
     .expect("sampling dominates nugget");
     assert!(split_dom.sampling_dominates);
-    assert!((split_dom.sampling_share - 0.65).abs() < 1e-12);
-    assert!((split_dom.geological_nugget - 0.07).abs() < 1e-12);
+    assert!((split_dom.sampling_share.value() - 0.65).abs() < 1e-12);
+    assert!((split_dom.geological_nugget.value() - 0.07).abs() < 1e-12);
     assert_eq!(
         split_dom.helm_options,
         vec![
@@ -1083,9 +1096,9 @@ fn test_gy_fx1_calibration_nomogram_validity_and_nugget_split() {
     );
 
     let split_geo = evaluate_nugget_split(&NuggetSplitInput {
-        duplicate_rel_var_at_composite: 0.04,
-        variogram_relative_nugget: 0.20,
-        policy_share_threshold: 0.50,
+        duplicate_rel_var_at_composite: Qty::new(0.04),
+        variogram_relative_nugget: Qty::new(0.20),
+        policy_share_threshold: Qty::new(0.50),
     })
     .expect("geology dominates nugget");
     assert!(!split_geo.sampling_dominates);
@@ -1096,9 +1109,9 @@ fn test_gy_fx1_calibration_nomogram_validity_and_nugget_split() {
 
     // Refuses duplicate variance > total variogram nugget (FMINE-REF-104, never clamps negative!).
     let split_bad = evaluate_nugget_split(&NuggetSplitInput {
-        duplicate_rel_var_at_composite: 0.25,
-        variogram_relative_nugget: 0.20,
-        policy_share_threshold: 0.50,
+        duplicate_rel_var_at_composite: Qty::new(0.25),
+        variogram_relative_nugget: Qty::new(0.20),
+        policy_share_threshold: Qty::new(0.50),
     })
     .expect_err("duplicate var > nugget must refuse");
     assert_eq!(
@@ -1110,8 +1123,10 @@ fn test_gy_fx1_calibration_nomogram_validity_and_nugget_split() {
 #[test]
 fn test_censored_mle_and_ros_recover_seeded_lognormal_and_refuse_dl_half() {
     // G-CENS: DL/2 substitution is unconditionally refused (FMINE-REF-109).
-    let sub_err = refuse_dl_substitution(&SubstitutionAttempt { dl_fraction: 0.5 })
-        .expect_err("G-CENS must refuse DL/2");
+    let sub_err = refuse_dl_substitution(&SubstitutionAttempt {
+        dl_fraction: Qty::new(0.5),
+    })
+    .expect_err("G-CENS must refuse DL/2");
     assert!(matches!(sub_err, QaqcError::SubstitutionRefused { .. }));
     assert_eq!(
         sub_err.to_refusal().code,
@@ -1157,38 +1172,42 @@ fn test_censored_mle_and_ros_recover_seeded_lognormal_and_refuse_dl_half() {
     assert!(mle.n_censored > 100 && mle.n_censored < 200);
     assert!(!mle.high_censoring_warning);
     assert!(
-        (mle.mu_log - true_mu).abs() < 0.12,
+        (mle.mu_log.value() - true_mu).abs() < 0.12,
         "MLE mu_log={} vs true={true_mu}",
-        mle.mu_log
+        mle.mu_log.value()
     );
     assert!(
-        (mle.sigma_log - true_sigma).abs() < 0.12,
+        (mle.sigma_log.value() - true_sigma).abs() < 0.12,
         "MLE sigma_log={} vs true={true_sigma}",
-        mle.sigma_log
+        mle.sigma_log.value()
     );
     assert!(
-        ((mle.arithmetic_mean - true_mean) / true_mean).abs() < 0.15,
+        ((mle.arithmetic_mean.value() - true_mean) / true_mean).abs() < 0.15,
         "MLE mean={} vs true={true_mean}",
-        mle.arithmetic_mean
+        mle.arithmetic_mean.value()
     );
 
     let ros = fit_censored_ros(&dataset).expect("ROS succeeds");
     assert_eq!(ros.n_total, 400);
-    assert!(ros.r_squared > 0.97, "ROS R^2 = {}", ros.r_squared);
     assert!(
-        (ros.mu_log - true_mu).abs() < 0.15,
+        ros.r_squared.value() > 0.97,
+        "ROS R^2 = {}",
+        ros.r_squared.value()
+    );
+    assert!(
+        (ros.mu_log.value() - true_mu).abs() < 0.15,
         "ROS mu_log={} vs true={true_mu}",
-        ros.mu_log
+        ros.mu_log.value()
     );
     assert!(
-        (ros.sigma_log - true_sigma).abs() < 0.15,
+        (ros.sigma_log.value() - true_sigma).abs() < 0.15,
         "ROS sigma_log={} vs true={true_sigma}",
-        ros.sigma_log
+        ros.sigma_log.value()
     );
     assert!(
-        ((ros.mean - true_mean) / true_mean).abs() < 0.15,
+        ((ros.mean.value() - true_mean) / true_mean).abs() < 0.15,
         "ROS mean={} vs true={true_mean}",
-        ros.mean
+        ros.mean.value()
     );
 
     // Control check: naive DL/2 substitution produces badly distorted log-SD (artificially low variance).
@@ -1205,9 +1224,9 @@ fn test_censored_mle_and_ros_recover_seeded_lognormal_and_refuse_dl_half() {
             / ((naive_dl_half.len() - 1) as f64),
     );
     assert!(
-        (naive_log_sd - true_sigma).abs() > (mle.sigma_log - true_sigma).abs(),
+        (naive_log_sd - true_sigma).abs() > (mle.sigma_log.value() - true_sigma).abs(),
         "MLE ({}) must beat naive DL/2 ({}) on log-SD recovery (true={true_sigma})",
-        mle.sigma_log,
+        mle.sigma_log.value(),
         naive_log_sd
     );
 
@@ -1244,7 +1263,7 @@ fn test_fresh_eyes_hardening_regressions() {
     // Reassay windows refuse min_mass_fraction > 1, bracket == 0, or duplicate tiers.
     let mut bad_tier = SiteCrmRule::ngm_v1(SdBasis::CertifiedWithinLabSigmaC);
     bad_tier.reassay_windows.push(GradeReassayWindow {
-        min_mass_fraction: 1.0e-6, // duplicate tier
+        min_mass_fraction: Qty::new(1.0e-6), // duplicate tier
         bracket_samples_each_side: 12,
     });
     assert!(bad_tier.validate().is_err());
@@ -1323,8 +1342,8 @@ fn test_fresh_eyes_hardening_regressions() {
         insertion_targets: InsertionTargetSpec::textbook_policy_default(),
         crm_rule: SiteCrmRule::kibali_v1(SdBasis::CertifiedWithinLabSigmaC),
         blank_rule: SiteBlankRule::carlin_and_v1(BlankCarryoverThresholds {
-            abs_threshold: 0.02e-6,
-            carryover_fraction: 0.01,
+            abs_threshold: Qty::new(0.02e-6),
+            carryover_fraction: Qty::new(0.01),
         }),
     })
     .expect("over-limit carryover evaluates");
@@ -1360,8 +1379,8 @@ fn test_fresh_eyes_hardening_regressions() {
         insertion_targets: InsertionTargetSpec::textbook_policy_default(),
         crm_rule: SiteCrmRule::kibali_v1(SdBasis::CertifiedWithinLabSigmaC),
         blank_rule: SiteBlankRule::carlin_and_v1(BlankCarryoverThresholds {
-            abs_threshold: 0.125,
-            carryover_fraction: 0.5,
+            abs_threshold: Qty::new(0.125),
+            carryover_fraction: Qty::new(0.5),
         }),
     })
     .expect("below-detection predecessor remains bounded");
@@ -1369,11 +1388,13 @@ fn test_fresh_eyes_hardening_regressions() {
     assert_eq!(below_eval.pass_count, 1);
     assert_eq!(below_eval.indeterminate_count, 1);
     assert_eq!(below_eval.failure_count, 0);
-    assert_eq!(below_eval.verdicts[1].threshold_upper, 0.25);
+    assert_eq!(below_eval.verdicts[1].threshold_upper.value(), 0.25);
     assert!(below_eval.verdicts[1].threshold_upper_exclusive);
     assert_eq!(
         below_eval.verdicts[1].preceding_sample_grade,
-        Some(PrecedingSampleGrade::BelowDetection { limit: 0.5 })
+        Some(PrecedingSampleGrade::BelowDetection {
+            limit: Qty::new(0.5)
+        })
     );
     assert!(below_rep.failed_batches.is_empty());
 
@@ -1453,7 +1474,7 @@ fn test_fresh_eyes_hardening_regressions() {
         ],
     };
     let tied_fit = fit_censored_lognormal_mle(&tied_valid).expect("tied uncensored with lower DL");
-    assert!(tied_fit.arithmetic_mean.is_finite() && tied_fit.sigma_log > 0.0);
+    assert!(tied_fit.arithmetic_mean.value().is_finite() && tied_fit.sigma_log.value() > 0.0);
 
     let tied_degenerate = CensoredDataset {
         values: vec![
@@ -1472,13 +1493,13 @@ fn test_fresh_eyes_hardening_regressions() {
 
     // 5. Extreme Gy FSE overflow refuses cleanly with NumericalFailure instead of returning inf.
     let gy_overflow = gy_general_fse_variance(&GyGeneralInput {
-        sample_mass_g: 1.0e-150,
-        lot_mass_g: 1.0,
-        mineralogical_c_g_per_cm3: 1.0e150,
-        shape_f: 1.0,
-        granulometric_g: 1.0,
-        liberation_l: 1.0,
-        nominal_diameter_cm: 1.0e50,
+        sample_mass_g: Qty::new(1.0e-150),
+        lot_mass_g: Qty::new(1.0),
+        mineralogical_c_g_per_cm3: Qty::new(1.0e150),
+        shape_f: Qty::new(1.0),
+        granulometric_g: Qty::new(1.0),
+        liberation_l: Qty::new(1.0),
+        nominal_diameter_cm: Qty::new(1.0e50),
     })
     .expect_err("overflow refused");
     assert_eq!(

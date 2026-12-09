@@ -5,17 +5,19 @@
 
 use fmine_core::det;
 use fmine_drill::records::AssayValue;
+use fmine_units::Qty;
 
 use crate::error::QaqcError;
 use crate::stats::{
     inverse_mills_lower, ln_normal_cdf, mean_and_sample_sd, normal_cdf, normal_pdf, sorted_quantile,
 };
+use crate::{LogLikelihood, LogMassFraction, MassFraction, Ratio};
 
 /// Attempted constant substitution of below-detection results, refused by guard `G-CENS`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SubstitutionAttempt {
     /// Proposed fraction of detection limit (e.g. `0.5` for `DL/2`).
-    pub dl_fraction: f64,
+    pub dl_fraction: Qty<Ratio>,
 }
 
 /// Guard `G-CENS` (plan §12.2): unconditionally refuses replacing `<DL` values with `DL/2` or any
@@ -24,7 +26,7 @@ pub fn refuse_dl_substitution(attempt: &SubstitutionAttempt) -> Result<(), QaqcE
     Err(QaqcError::SubstitutionRefused {
         detail: format!(
             "substituting {} * DL for below-detection assays is forbidden by guard G-CENS; use censored MLE or ROS",
-            attempt.dl_fraction
+            attempt.dl_fraction.value()
         ),
     })
 }
@@ -47,21 +49,21 @@ pub struct LognormalMleFit {
     /// Left-censored (`<DL`) observations.
     pub n_censored: usize,
     /// Censoring fraction (`n_censored / n_total`).
-    pub censored_fraction: f64,
+    pub censored_fraction: Qty<Ratio>,
     /// Fitted mean of `ln(X)` (`μ_ln`).
-    pub mu_log: f64,
+    pub mu_log: Qty<LogMassFraction>,
     /// Fitted standard deviation of `ln(X)` (`σ_ln > 0`).
-    pub sigma_log: f64,
+    pub sigma_log: Qty<LogMassFraction>,
     /// Fitted lognormal median `exp(μ_ln)` (same unit as input).
-    pub median: f64,
+    pub median: Qty<MassFraction>,
     /// Fitted lognormal arithmetic mean `exp(μ_ln + 0.5 * σ_ln^2)`.
-    pub arithmetic_mean: f64,
+    pub arithmetic_mean: Qty<MassFraction>,
     /// Fitted lognormal arithmetic SD `arithmetic_mean * sqrt(exp(σ_ln^2) - 1)`.
-    pub arithmetic_sd: f64,
+    pub arithmetic_sd: Qty<MassFraction>,
     /// Fitted 90th percentile `exp(μ_ln + Φ^-1(0.90) * σ_ln)`.
-    pub p90: f64,
+    pub p90: Qty<MassFraction>,
     /// Exact log-likelihood at the MLE on the original scale `X`.
-    pub log_likelihood: f64,
+    pub log_likelihood: Qty<LogLikelihood>,
     /// Newton–Raphson iterations taken to converge.
     pub iterations: usize,
     /// `true` when censoring exceeds 80% (Helsel reliability warning).
@@ -81,25 +83,25 @@ pub struct RosFit {
     /// Left-censored observations.
     pub n_censored: usize,
     /// Censoring fraction.
-    pub censored_fraction: f64,
+    pub censored_fraction: Qty<Ratio>,
     /// Regression intercept on log scale (`μ_ros`).
-    pub mu_log: f64,
+    pub mu_log: Qty<LogMassFraction>,
     /// Regression slope on log scale (`σ_ros > 0`).
-    pub sigma_log: f64,
+    pub sigma_log: Qty<LogMassFraction>,
     /// Regression `R²` of `ln(x_uncens)` against normal scores.
-    pub r_squared: f64,
+    pub r_squared: Qty<Ratio>,
     /// Robust ROS arithmetic mean (actual uncensored + modeled censored order statistics).
-    pub mean: f64,
+    pub mean: Qty<MassFraction>,
     /// Robust ROS sample SD (actual uncensored + modeled censored order statistics).
-    pub sd: f64,
+    pub sd: Qty<MassFraction>,
     /// Robust ROS 25th percentile.
-    pub p25: f64,
+    pub p25: Qty<MassFraction>,
     /// Robust ROS median.
-    pub median: f64,
+    pub median: Qty<MassFraction>,
     /// Robust ROS 75th percentile.
-    pub p75: f64,
+    pub p75: Qty<MassFraction>,
     /// Robust ROS 90th percentile.
-    pub p90: f64,
+    pub p90: Qty<MassFraction>,
     /// Number of modeled censored order statistics whose regression value exceeded their own DL
     /// (reported transparently without silent clamping).
     pub modeled_above_dl_count: usize,
@@ -408,14 +410,14 @@ fn build_mle_fit(
         n_total,
         n_uncensored,
         n_censored,
-        censored_fraction,
-        mu_log,
-        sigma_log,
-        median,
-        arithmetic_mean,
-        arithmetic_sd,
-        p90,
-        log_likelihood,
+        censored_fraction: Qty::new(censored_fraction),
+        mu_log: Qty::new(mu_log),
+        sigma_log: Qty::new(sigma_log),
+        median: Qty::new(median),
+        arithmetic_mean: Qty::new(arithmetic_mean),
+        arithmetic_sd: Qty::new(arithmetic_sd),
+        p90: Qty::new(p90),
+        log_likelihood: Qty::new(log_likelihood),
         iterations,
         high_censoring_warning: censored_fraction > 0.80,
     })
@@ -592,16 +594,16 @@ pub fn fit_censored_ros(dataset: &CensoredDataset) -> Result<RosFit, QaqcError> 
         n_total,
         n_uncensored: n_u,
         n_censored: n_c,
-        censored_fraction,
-        mu_log,
-        sigma_log,
-        r_squared,
-        mean,
-        sd,
-        p25,
-        median,
-        p75,
-        p90,
+        censored_fraction: Qty::new(censored_fraction),
+        mu_log: Qty::new(mu_log),
+        sigma_log: Qty::new(sigma_log),
+        r_squared: Qty::new(r_squared),
+        mean: Qty::new(mean),
+        sd: Qty::new(sd),
+        p25: Qty::new(p25),
+        median: Qty::new(median),
+        p75: Qty::new(p75),
+        p90: Qty::new(p90),
         modeled_above_dl_count,
         high_censoring_warning: censored_fraction > 0.80,
     })

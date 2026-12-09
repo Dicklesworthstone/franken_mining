@@ -17,6 +17,7 @@ use fmine_qaqc::verification_index::{
     render_verification_index_markdown,
 };
 use fmine_registry::toml_subset::{TomlField, TomlValue, parse_subset};
+use fmine_units::Qty;
 
 use crate::{Envelope, journal_arguments, json_string as quote, worksheet_input};
 
@@ -423,10 +424,10 @@ fn run_worksheet(text: &str, anchor: &SourceAnchor) -> Result<Envelope, Refusal>
                     analyte: req_str(f, "analyte")?.to_string(),
                     method: req_str(f, "method")?.to_string(),
                     pair_count: req_usize(f, "pair_count")?,
-                    mean_bias_pct: req_f64(f, "mean_bias_pct")?,
-                    bias_ci_lower_pct: req_f64(f, "bias_ci_lower_pct")?,
-                    bias_ci_upper_pct: req_f64(f, "bias_ci_upper_pct")?,
-                    cv_avr_pct: req_f64(f, "cv_avr_pct")?,
+                    mean_bias_pct: Qty::new(req_f64(f, "mean_bias_pct")?),
+                    bias_ci_lower_pct: Qty::new(req_f64(f, "bias_ci_lower_pct")?),
+                    bias_ci_upper_pct: Qty::new(req_f64(f, "bias_ci_upper_pct")?),
+                    cv_avr_pct: Qty::new(req_f64(f, "cv_avr_pct")?),
                     original_refs: parse_ref_list(f, "original_refs")?,
                 });
             }
@@ -452,8 +453,8 @@ fn run_worksheet(text: &str, anchor: &SourceAnchor) -> Result<Envelope, Refusal>
                     density_samples_total: req_usize(f, "density_samples_total")?,
                     density_lab_checks: req_usize(f, "density_lab_checks")?,
                     grade_samples_total: req_usize(f, "grade_samples_total")?,
-                    nominal_density_spacing_m: req_f64(f, "nominal_density_spacing_m")?,
-                    optimal_grid_spacing_m: req_f64(f, "optimal_grid_spacing_m")?,
+                    nominal_density_spacing_m: Qty::new(req_f64(f, "nominal_density_spacing_m")?),
+                    optimal_grid_spacing_m: Qty::new(req_f64(f, "optimal_grid_spacing_m")?),
                     survey_holes_total: req_usize(f, "survey_holes_total")?,
                     survey_holes_checked: req_usize(f, "survey_holes_checked")?,
                     survey_instrument: req_str(f, "survey_instrument")?.to_string(),
@@ -496,7 +497,7 @@ fn run_worksheet(text: &str, anchor: &SourceAnchor) -> Result<Envelope, Refusal>
                     sample_count: req_usize(f, "sample_count")?,
                     analyte: req_str(f, "analyte")?.to_string(),
                     method: req_str(f, "method")?.to_string(),
-                    mean_relative_diff_pct: req_f64(f, "mean_relative_diff_pct")?,
+                    mean_relative_diff_pct: Qty::new(req_f64(f, "mean_relative_diff_pct")?),
                     original_refs: parse_ref_list(f, "original_refs")?,
                 });
             }
@@ -598,10 +599,10 @@ fn run_worksheet(text: &str, anchor: &SourceAnchor) -> Result<Envelope, Refusal>
     let source_json = worksheet_input::source_json(anchor, text.len());
     let no_cert_json = index
         .overall_no_certificate_share_pct
-        .map_or_else(|| "null".to_string(), |v| format!("{v}"));
+        .map_or_else(|| "null".to_string(), |v| format!("{}", v.value()));
     let dens_check_json = index
         .density_lab_check_fraction_pct
-        .map_or_else(|| "null".to_string(), |v| format!("{v}"));
+        .map_or_else(|| "null".to_string(), |v| format!("{}", v.value()));
     let draft_json = index
         .draft_standard_banner
         .map_or_else(|| "null".to_string(), quote);

@@ -30,3 +30,52 @@ mod stats;
 pub mod verification_index;
 
 pub use error::QaqcError;
+pub use fmine_drill::{
+    Grams, MassFraction, Percent, Probability, RelativeError, SigmaMultiple, TestStatistic,
+};
+pub use fmine_units::{Length, Qty};
+
+/// Marker for dimensionless fractions, ratios, shares, coefficients of determination (`R²`),
+/// and Gy dimensionless shape/granulometric/liberation factors (`L-6`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ratio;
+
+/// Marker for detection-limit threshold multiples (`k * DL`, `L-6`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LimitMultiple;
+
+/// Marker for dimensionless relative variance (`CV²`, FSE variance, pairwise-relative variogram nugget, `L-6`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RelativeVariance;
+
+/// Marker for particle diameter in centimetres (`cm`, `L-6`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Centimetres;
+
+/// Marker for Gy mineralogical factor `c` in `g/cm³` (`L-6`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MineralogicalDensity;
+
+/// Marker for Gy calibrated sampling constant `K` in `g · cm^-α` (`L-6`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GyConstant;
+
+/// Marker for Gy granulometric exponent `α` (`L-6`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GyExponent;
+
+/// Marker for log-transformed mass-fraction location/scale parameters (`μ_ln`, `σ_ln`, `L-6`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LogMassFraction;
+
+/// Marker for natural log-likelihood in nats (`L-6`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LogLikelihood;
+
+/// Marker for sequential e-process log-wealth and log-threshold in nats (`L-6`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LogWealth;
+
+/// Marker for sequential e-process wealth and Ville threshold (`exp(ln E_t)`, `L-6`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Wealth;

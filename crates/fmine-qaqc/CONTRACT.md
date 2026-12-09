@@ -11,8 +11,8 @@ Corebox QA/QC kernel (`BD-167`, `BD-168`, `BD-169`, `BD-282`, `BD-283`, `BD-284`
 
 ## 2. Inputs
 - Canonical `fmine-drill::records` types (`Sample`, `QcInsertion`, `AssayResult`, `AssayValue`, `AssayMethod`, `BlankStage`, `DuplicateStage`, `SampleType`) and typed policy/input structs (`SiteCrmRule`, `CrmBatchInput`, `InsertionTargetSpec`, `SiteBlankRule`, `CrmMonitorConfig`, `DuplicatePair`, `GyCalibratedConstants`, `GyNomogramRequest`, `NuggetSplitInput`, `CensoredDataset`).
-- Zero bare `f64` parameters in public functions (`L-6`).
-- Dependencies: `fmine-core`, `fmine-evidence`, `fmine-claim`, `fmine-numerics` (`K1 -> K0 / S0`), and `fmine-drill` (registered intra-layer `K1` DAG edge in `registries/workspace_topology.toml`). Zero external crates; zero I/O, network, or ambient clock APIs (`L-3`).
+- Zero bare `f64` parameters, return types, or public struct/enum fields (`L-6`, `0/0`); all physical and statistical quantities travel as phantom-typed `fmine_units::Qty<...>` values (`MassFraction`, `Grams`, `Length`, `Percent`, `Probability`, `RelativeError`, `SigmaMultiple`, `TestStatistic`, `Ratio`, `LimitMultiple`, `RelativeVariance`, `Centimetres`, `MineralogicalDensity`, `GyConstant`, `GyExponent`, `LogMassFraction`, `LogLikelihood`, `LogWealth`, `Wealth`).
+- Dependencies: `fmine-core`, `fmine-units`, `fmine-evidence`, `fmine-claim`, `fmine-numerics` (`K1 -> K0 / S0`), and `fmine-drill` (registered intra-layer `K1` DAG edge in `registries/workspace_topology.toml`). Zero external crates; zero I/O, network, or ambient clock APIs (`L-3`).
 
 ## 3. Outputs
 - `crm::CrmBatchEvaluation` and `crm::MultiBasisComparison`: per-point verdicts, named SD basis, CANMET batch detail, grade-tiered re-assay brackets, and mandatory `BiasInterval` (mean bias, SE, Student-t statistic, two-sided p, confidence interval, and `excludes_zero`).
@@ -71,7 +71,7 @@ Derived analytical QA/QC diagnostics and error-model parameters (layer L0/Corebo
 - Umpire inter-laboratory hierarchical bias model (RMA + mixed-effects bias) remains downstream; technical-report Data-Verification Index skeleton (`BD-174`, §24.5) is implemented in `verification_index`.
 
 ## 11. Public API
-- `QaqcError` (`error::QaqcError`)
+- `QaqcError` (`error::QaqcError`), `Qty`, `Length`, `Grams`, `MassFraction`, `Percent`, `Probability`, `RelativeError`, `SigmaMultiple`, `TestStatistic`, `Ratio`, `LimitMultiple`, `RelativeVariance`, `Centimetres`, `MineralogicalDensity`, `GyConstant`, `GyExponent`, `LogMassFraction`, `LogLikelihood`, `LogWealth`, `Wealth`
 - `crm::{SdBasis, CrmTestKind, ConsecutiveBiasRule, GradeReassayWindow, SiteCrmRule, CrmCertificateSpec, CrmObservation, CrmBatchInput, CrmPointStatus, CrmPointVerdict, BiasInterval, CanmetBatchDetail, CrmBatchEvaluation, MultiBasisComparison, MultiBasisConfig, evaluate_crm_batch, evaluate_crm_all_bases}`
 - `insertion::{InsertionDenominator, TargetBasis, RateBandPct, InsertionTargetSpec, AchievedRate, InsertionRateSummary, BlankFailureMode, BlankCarryoverThresholds, SiteBlankRule, PrecedingSampleGrade, BlankObservation, BlankStatus, BlankVerdict, BlankBatchEvaluation, ControlAbsentPeriod, LabQaqcSummary, FailedBatchCascade, CampaignQaqcInput, CampaignQaqcReport, compute_insertion_rates, evaluate_campaign_qaqc}`
 - `monitors::{AlarmScope, MonitorKind, MonitorAlarm, CrmStreamKey, CrmReferenceParams, CrmMonitorConfig, CrmMonitorSnapshot, CrmStreamValue, CrmSequentialMonitor}`

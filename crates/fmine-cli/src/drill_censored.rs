@@ -125,22 +125,22 @@ fn assay(token: &str) -> Result<AssayValue, Refusal> {
 fn checked_mle(dataset: &CensoredDataset) -> Result<LognormalMleFit, Refusal> {
     let fit = fit_censored_lognormal_mle(dataset).map_err(|e| e.to_refusal())?;
     if [
-        fit.mu_log,
-        fit.sigma_log,
-        fit.log_likelihood,
-        fit.median,
-        fit.arithmetic_mean,
-        fit.arithmetic_sd,
-        fit.p90,
+        fit.mu_log.value(),
+        fit.sigma_log.value(),
+        fit.log_likelihood.value(),
+        fit.median.value(),
+        fit.arithmetic_mean.value(),
+        fit.arithmetic_sd.value(),
+        fit.p90.value(),
     ]
     .iter()
     .any(|x| !x.is_finite())
         || [
-            fit.sigma_log,
-            fit.median,
-            fit.arithmetic_mean,
-            fit.arithmetic_sd,
-            fit.p90,
+            fit.sigma_log.value(),
+            fit.median.value(),
+            fit.arithmetic_mean.value(),
+            fit.arithmetic_sd.value(),
+            fit.p90.value(),
         ]
         .iter()
         .any(|x| *x <= 0.0)
@@ -156,26 +156,26 @@ fn checked_mle(dataset: &CensoredDataset) -> Result<LognormalMleFit, Refusal> {
 fn checked_ros(dataset: &CensoredDataset) -> Result<RosFit, Refusal> {
     let fit = fit_censored_ros(dataset).map_err(|e| e.to_refusal())?;
     if [
-        fit.mu_log,
-        fit.sigma_log,
-        fit.r_squared,
-        fit.mean,
-        fit.sd,
-        fit.p25,
-        fit.median,
-        fit.p75,
-        fit.p90,
+        fit.mu_log.value(),
+        fit.sigma_log.value(),
+        fit.r_squared.value(),
+        fit.mean.value(),
+        fit.sd.value(),
+        fit.p25.value(),
+        fit.median.value(),
+        fit.p75.value(),
+        fit.p90.value(),
     ]
     .iter()
     .any(|x| !x.is_finite())
         || [
-            fit.sigma_log,
-            fit.mean,
-            fit.sd,
-            fit.p25,
-            fit.median,
-            fit.p75,
-            fit.p90,
+            fit.sigma_log.value(),
+            fit.mean.value(),
+            fit.sd.value(),
+            fit.p25.value(),
+            fit.median.value(),
+            fit.p75.value(),
+            fit.p90.value(),
         ]
         .iter()
         .any(|x| *x <= 0.0)
@@ -209,30 +209,30 @@ fn render_mle(result: &Result<LognormalMleFit, Refusal>, markdown: &mut String) 
             failure(error)
         }
         Ok(fit) => {
-            let tail = det::norm_cdf(fit.mu_log / fit.sigma_log);
+            let tail = det::norm_cdf(fit.mu_log.value() / fit.sigma_log.value());
             let _ = writeln!(
                 markdown,
                 "## Lognormal MLE\n\nLog mean {}; log SD {}. Fitted mean {}; SD {}; median {}; P90 {}. Log-likelihood {}; iterations {}. Fitted probability above mass fraction one: {}. High censoring: {}.\n",
-                fit.mu_log,
-                fit.sigma_log,
-                fit.arithmetic_mean,
-                fit.arithmetic_sd,
-                fit.median,
-                fit.p90,
-                fit.log_likelihood,
+                fit.mu_log.value(),
+                fit.sigma_log.value(),
+                fit.arithmetic_mean.value(),
+                fit.arithmetic_sd.value(),
+                fit.median.value(),
+                fit.p90.value(),
+                fit.log_likelihood.value(),
                 fit.iterations,
                 tail,
                 fit.high_censoring_warning
             );
             format!(
                 "{{\"status\":\"ok\",\"fit\":{{\"mu_log\":{},\"sigma_log\":{},\"mean\":{},\"sd\":{},\"median\":{},\"p90\":{},\"log_likelihood\":{},\"iterations\":{},\"fitted_lognormal_probability_above_one\":{},\"high_censoring_warning\":{},\"confidence_interval\":null}}}}",
-                fit.mu_log,
-                fit.sigma_log,
-                fit.arithmetic_mean,
-                fit.arithmetic_sd,
-                fit.median,
-                fit.p90,
-                fit.log_likelihood,
+                fit.mu_log.value(),
+                fit.sigma_log.value(),
+                fit.arithmetic_mean.value(),
+                fit.arithmetic_sd.value(),
+                fit.median.value(),
+                fit.p90.value(),
+                fit.log_likelihood.value(),
                 fit.iterations,
                 tail,
                 fit.high_censoring_warning
@@ -253,34 +253,34 @@ fn render_ros(result: &Result<RosFit, Refusal>, markdown: &mut String) -> String
             failure(error)
         }
         Ok(fit) => {
-            let tail = det::norm_cdf(fit.mu_log / fit.sigma_log);
+            let tail = det::norm_cdf(fit.mu_log.value() / fit.sigma_log.value());
             let _ = writeln!(
                 markdown,
                 "## Regression on Order Statistics\n\nLog intercept {}; log slope {}; R² {}. Descriptive mean {}; sample SD {}; P25 {}; median {}; P75 {}; P90 {}. Modeled censored values above their own detection limit: {}. Fitted lognormal probability above mass fraction one: {}. High censoring: {}.\n",
-                fit.mu_log,
-                fit.sigma_log,
-                fit.r_squared,
-                fit.mean,
-                fit.sd,
-                fit.p25,
-                fit.median,
-                fit.p75,
-                fit.p90,
+                fit.mu_log.value(),
+                fit.sigma_log.value(),
+                fit.r_squared.value(),
+                fit.mean.value(),
+                fit.sd.value(),
+                fit.p25.value(),
+                fit.median.value(),
+                fit.p75.value(),
+                fit.p90.value(),
                 fit.modeled_above_dl_count,
                 tail,
                 fit.high_censoring_warning
             );
             format!(
                 "{{\"status\":\"ok\",\"fit\":{{\"mu_log\":{},\"sigma_log\":{},\"r_squared\":{},\"mean\":{},\"sd\":{},\"p25\":{},\"median\":{},\"p75\":{},\"p90\":{},\"modeled_above_dl_count\":{},\"fitted_lognormal_probability_above_one\":{},\"high_censoring_warning\":{},\"confidence_interval\":null}}}}",
-                fit.mu_log,
-                fit.sigma_log,
-                fit.r_squared,
-                fit.mean,
-                fit.sd,
-                fit.p25,
-                fit.median,
-                fit.p75,
-                fit.p90,
+                fit.mu_log.value(),
+                fit.sigma_log.value(),
+                fit.r_squared.value(),
+                fit.mean.value(),
+                fit.sd.value(),
+                fit.p25.value(),
+                fit.median.value(),
+                fit.p75.value(),
+                fit.p90.value(),
                 fit.modeled_above_dl_count,
                 tail,
                 fit.high_censoring_warning

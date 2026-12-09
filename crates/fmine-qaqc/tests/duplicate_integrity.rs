@@ -23,8 +23,8 @@ fn pair(id: usize, a: f64, b: f64) -> DuplicatePair {
         },
         original_sample_type: Some(SampleType::HalfCore),
         duplicate_sample_type: Some(SampleType::HalfCore),
-        original_mass_g: Some(500.0),
-        duplicate_mass_g: Some(500.0),
+        original_mass_g: Some(Qty::new(500.0)),
+        duplicate_mass_g: Some(Qty::new(500.0)),
         grade_band: Some("declared_band".into()),
     }
 }
@@ -54,7 +54,7 @@ fn precision_keeps_every_exclusion_and_marks_missing_support_unverified() {
     assert_eq!(got.unfit_mass_mismatch_ids, ["D5"]);
     assert_eq!(got.unverified_support_pairs, 1);
     near(
-        got.cv_avr_pct,
+        got.cv_avr_pct.value(),
         100.0 * ((2.0_f64 / 3.0) * (1.0 / 121.0 + 1.0 / 81.0)).sqrt(),
         1e-12,
     );
@@ -80,10 +80,13 @@ fn precision_keeps_every_exclusion_and_marks_missing_support_unverified() {
     );
     pairs.reverse();
     let reverse = evaluate_duplicates(&pairs, &DuplicatePolicy::default()).unwrap();
-    assert_eq!(got.cv_avr_pct.to_bits(), reverse.cv_avr_pct.to_bits());
     assert_eq!(
-        got.mean_pair_ampd_pct.to_bits(),
-        reverse.mean_pair_ampd_pct.to_bits()
+        got.cv_avr_pct.value().to_bits(),
+        reverse.cv_avr_pct.value().to_bits()
+    );
+    assert_eq!(
+        got.mean_pair_ampd_pct.value().to_bits(),
+        reverse.mean_pair_ampd_pct.value().to_bits()
     );
     assert_eq!(reverse.pairs[0].duplicate_sample_id, "D5");
 }
@@ -120,7 +123,7 @@ fn invalid_values_cannot_hide_behind_censoring_or_support_exclusions() {
     }
     for mass in [f64::NAN, f64::INFINITY, 0.0, -1.0] {
         let mut p = pair(0, 0.1, 0.2);
-        p.original_mass_g = Some(mass);
+        p.original_mass_g = Some(Qty::new(mass));
         p.duplicate_mass_g = None;
         assert!(matches!(
             evaluate_duplicates(&[p], &DuplicatePolicy::default()),
@@ -181,9 +184,17 @@ fn stage_attribution_requires_its_actual_components_and_retains_unavailable_stag
     )
     .unwrap();
     assert_eq!(report.status, StageDecompositionStatus::Identified);
-    near(report.analytical_rel_var.unwrap(), 0.0008, 1e-16);
-    near(report.prep_incremental_rel_var.unwrap(), 0.0192, 1e-16);
-    near(report.field_incremental_rel_var.unwrap(), 0.06, 1e-16);
+    near(report.analytical_rel_var.unwrap().value(), 0.0008, 1e-16);
+    near(
+        report.prep_incremental_rel_var.unwrap().value(),
+        0.0192,
+        1e-16,
+    );
+    near(
+        report.field_incremental_rel_var.unwrap().value(),
+        0.06,
+        1e-16,
+    );
     let only_field =
         decompose_duplicate_stages(&[field.clone()], &DuplicatePolicy::default()).unwrap();
     assert_eq!(
@@ -217,7 +228,11 @@ fn stage_attribution_requires_its_actual_components_and_retains_unavailable_stag
         inverted.status,
         StageDecompositionStatus::NonMonotoneStageVariance
     );
-    near(inverted.field_incremental_rel_var.unwrap(), -0.0192, 1e-16);
+    near(
+        inverted.field_incremental_rel_var.unwrap().value(),
+        -0.0192,
+        1e-16,
+    );
 }
 
 #[test]
@@ -230,9 +245,9 @@ fn thompson_howarth_is_scale_invariant_and_reports_the_fitted_denominator() {
         .collect();
     let reference = evaluate_duplicates(&pairs, &DuplicatePolicy::default()).unwrap();
     let fit = reference.thompson_howarth.unwrap();
-    near(fit.slope_k, 0.16 / 0.953_872_552_408_939_7, 1e-14);
+    near(fit.slope_k.value(), 0.16 / 0.953_872_552_408_939_7, 1e-14);
     near(
-        fit.relative_sd_pct_at_median,
+        fit.relative_sd_pct_at_median.value(),
         100.0 * 0.16 / 0.953_872_552_408_939_7,
         1e-12,
     );
@@ -251,11 +266,15 @@ fn thompson_howarth_is_scale_invariant_and_reports_the_fitted_denominator() {
         .collect();
     let tiny_result = evaluate_duplicates(&tiny, &DuplicatePolicy::default()).unwrap();
     let tiny_fit = tiny_result.thompson_howarth.unwrap();
-    near(tiny_result.cv_avr_pct, reference.cv_avr_pct, 1e-13);
-    near(tiny_fit.slope_k, fit.slope_k, 1e-14);
     near(
-        tiny_fit.relative_sd_pct_at_median,
-        fit.relative_sd_pct_at_median,
+        tiny_result.cv_avr_pct.value(),
+        reference.cv_avr_pct.value(),
+        1e-13,
+    );
+    near(tiny_fit.slope_k.value(), fit.slope_k.value(), 1e-14);
+    near(
+        tiny_fit.relative_sd_pct_at_median.value(),
+        fit.relative_sd_pct_at_median.value(),
         1e-12,
     );
     let fifty = evaluate_duplicates(&pairs[..50], &DuplicatePolicy::default())
@@ -283,9 +302,9 @@ fn thompson_howarth_is_scale_invariant_and_reports_the_fitted_denominator() {
 #[test]
 fn strict_support_policy_and_zero_data_never_return_a_fabricated_precision() {
     let mut bad = pair(0, 0.1, 0.2);
-    bad.duplicate_mass_g = Some(200.0);
+    bad.duplicate_mass_g = Some(Qty::new(200.0));
     let strict = DuplicatePolicy {
-        max_relative_mass_diff: 0.25,
+        max_relative_mass_diff: Qty::new(0.25),
         refuse_on_mass_mismatch: true,
     };
     assert!(matches!(
@@ -301,7 +320,7 @@ fn strict_support_policy_and_zero_data_never_return_a_fabricated_precision() {
         Err(QaqcError::InsufficientData { .. })
     ));
     let invalid = DuplicatePolicy {
-        max_relative_mass_diff: f64::NAN,
+        max_relative_mass_diff: Qty::new(f64::NAN),
         refuse_on_mass_mismatch: false,
     };
     assert!(decompose_duplicate_stages(&[], &invalid).is_err());

@@ -13,6 +13,7 @@ use fmine_qaqc::monitors::{
     AlarmScope, CrmMonitorConfig, CrmReferenceParams, CrmSequentialMonitor, CrmStreamKey,
     CrmStreamValue, MonitorKind,
 };
+use fmine_units::Qty;
 
 fn next_std_normal(rng: &mut PhiloxStream) -> f64 {
     let u1 = rng.next_f64_open01();
@@ -29,8 +30,8 @@ fn stream_config() -> CrmMonitorConfig {
             sd_basis: SdBasis::CertifiedWithinLabSigmaC,
         },
         CrmReferenceParams {
-            certified_mean: 2.0e-6,
-            reference_sd: 0.1e-6,
+            certified_mean: Qty::new(2.0e-6),
+            reference_sd: Qty::new(0.1e-6),
         },
     )
 }
@@ -38,9 +39,9 @@ fn stream_config() -> CrmMonitorConfig {
 #[test]
 fn test_gate_core_02_eprocess_null_fpr_and_1sd_drift_detection_delay() {
     let cfg = stream_config();
-    let alpha = cfg.eproc_alpha;
-    let mu = cfg.certified_mean;
-    let sigma = cfg.reference_sd;
+    let alpha = cfg.eproc_alpha.value();
+    let mu = cfg.certified_mean.value();
+    let sigma = cfg.reference_sd.value();
 
     // 1. Null streams: 400 independent streams x 100 steps under H_0: X_t ~ N(mu, sigma^2).
     // Ville's inequality bounds anytime false-alarm rate <= alpha (0.05).
@@ -60,8 +61,10 @@ fn test_gate_core_02_eprocess_null_fpr_and_1sd_drift_detection_delay() {
         let mut mon = CrmSequentialMonitor::new(cfg.clone()).expect("monitor init");
         for _ in 0..horizon {
             let x = mu + sigma * next_std_normal(&mut rng);
-            mon.observe(CrmStreamValue { measured: x })
-                .expect("observe");
+            mon.observe(CrmStreamValue {
+                measured: Qty::new(x),
+            })
+            .expect("observe");
         }
         if mon.snapshot().eproc_alarm_step.is_some() {
             null_alarms += 1;
@@ -88,8 +91,10 @@ fn test_gate_core_02_eprocess_null_fpr_and_1sd_drift_detection_delay() {
         let mut mon = CrmSequentialMonitor::new(cfg.clone()).expect("monitor init");
         for _ in 0..horizon {
             let x = mu + 1.0 * sigma + sigma * next_std_normal(&mut rng);
-            mon.observe(CrmStreamValue { measured: x })
-                .expect("observe");
+            mon.observe(CrmStreamValue {
+                measured: Qty::new(x),
+            })
+            .expect("observe");
         }
         let snap = mon.snapshot();
         let step = snap
@@ -116,8 +121,8 @@ fn test_gate_core_02_eprocess_null_fpr_and_1sd_drift_detection_delay() {
 #[test]
 fn test_gate_core_02_dispersion_collapse_integrity_alarm_and_pattern_monitors() {
     let cfg = stream_config();
-    let mu = cfg.certified_mean;
-    let sigma = cfg.reference_sd;
+    let mu = cfg.certified_mean.value();
+    let sigma = cfg.reference_sd.value();
 
     // 1. Injected variance collapse (GATE-CORE-02: running SD at 0.3 of certified after 20 clean steps).
     let n_trials = 200usize;
@@ -138,14 +143,18 @@ fn test_gate_core_02_dispersion_collapse_integrity_alarm_and_pattern_monitors() 
         let mut mon = CrmSequentialMonitor::new(cfg.clone()).expect("monitor init");
         for _ in 0..warmup {
             let x = mu + sigma * next_std_normal(&mut rng);
-            mon.observe(CrmStreamValue { measured: x })
-                .expect("observe");
+            mon.observe(CrmStreamValue {
+                measured: Qty::new(x),
+            })
+            .expect("observe");
         }
         for _ in 0..post_steps {
             // Tampering: values tightly clustered around certified mean (0.3 * sigma).
             let x = mu + 0.3 * sigma * next_std_normal(&mut rng);
-            mon.observe(CrmStreamValue { measured: x })
-                .expect("observe");
+            mon.observe(CrmStreamValue {
+                measured: Qty::new(x),
+            })
+            .expect("observe");
         }
         let snap = mon.snapshot();
         if let Some(step) = snap.dispersion_collapse_step {
@@ -188,8 +197,10 @@ fn test_gate_core_02_dispersion_collapse_integrity_alarm_and_pattern_monitors() 
         let mut mon = CrmSequentialMonitor::new(cfg.clone()).expect("monitor init");
         for _ in 0..60 {
             let x = mu + sigma * next_std_normal(&mut rng);
-            mon.observe(CrmStreamValue { measured: x })
-                .expect("observe");
+            mon.observe(CrmStreamValue {
+                measured: Qty::new(x),
+            })
+            .expect("observe");
         }
         if mon.snapshot().dispersion_collapse_step.is_some() {
             clean_collapse_fp += 1;
@@ -211,7 +222,7 @@ fn test_gate_core_02_dispersion_collapse_integrity_alarm_and_pattern_monitors() 
     ];
     for &z in &zs {
         pat.observe(CrmStreamValue {
-            measured: mu + z * sigma,
+            measured: Qty::new(mu + z * sigma),
         })
         .expect("observe");
     }
@@ -236,7 +247,9 @@ fn test_gate_core_02_dispersion_collapse_integrity_alarm_and_pattern_monitors() 
     let mut copied = CrmSequentialMonitor::new(stream_config()).expect("copied monitor");
     for _ in 0..15 {
         copied
-            .observe(CrmStreamValue { measured: mu })
+            .observe(CrmStreamValue {
+                measured: Qty::new(mu),
+            })
             .expect("observe");
     }
     let copied_snap = copied.snapshot();
@@ -244,7 +257,7 @@ fn test_gate_core_02_dispersion_collapse_integrity_alarm_and_pattern_monitors() 
     assert!(copied_snap.alarms.iter().any(|a| {
         a.monitor == MonitorKind::DispersionCollapse
             && a.scope == AlarmScope::Integrity
-            && a.statistic == 0.0
+            && a.statistic.value() == 0.0
     }));
 
     // 5. Long-horizon (2,000-step) strongly drifted stream keeps log-wealth & display wealth
@@ -253,13 +266,16 @@ fn test_gate_core_02_dispersion_collapse_integrity_alarm_and_pattern_monitors() 
     for _ in 0..2_000 {
         long_mon
             .observe(CrmStreamValue {
-                measured: mu + 2.5 * sigma,
+                measured: Qty::new(mu + 2.5 * sigma),
             })
             .expect("observe");
     }
     let long_snap = long_mon.snapshot();
-    assert!(long_snap.eproc_log_wealth.is_finite() && long_snap.eproc_log_wealth > 500.0);
-    assert!(long_snap.eproc_max_log_wealth.is_finite());
-    assert!(long_snap.eproc_wealth.is_finite());
+    assert!(
+        long_snap.eproc_log_wealth.value().is_finite()
+            && long_snap.eproc_log_wealth.value() > 500.0
+    );
+    assert!(long_snap.eproc_max_log_wealth.value().is_finite());
+    assert!(long_snap.eproc_wealth.value().is_finite());
     assert!(long_snap.eproc_alarm_step.is_some());
 }

@@ -16,6 +16,7 @@ use crate::crm::{
     evaluate_crm_batch,
 };
 use crate::error::QaqcError;
+use crate::{LimitMultiple, MassFraction, Percent, Ratio};
 
 /// Explicit denominator for QC insertion percentages (E165, E226).
 ///
@@ -52,9 +53,9 @@ pub enum TargetBasis {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RateBandPct {
     /// Minimum target insertion percentage (e.g. `3.0` for 3%).
-    pub min_pct: f64,
+    pub min_pct: Qty<Percent>,
     /// Optional upper target percentage (e.g. `5.0` for 3–5%; `None` for lower-bounded like `>= 5%`).
-    pub max_pct: Option<f64>,
+    pub max_pct: Option<Qty<Percent>>,
 }
 
 /// Target insertion-rate policy across QC control types (plan §12.1, E373, FX-5).
@@ -73,7 +74,7 @@ pub struct InsertionTargetSpec {
     /// Pulp duplicate insertion target (default `3–5%`).
     pub pulp_duplicate_pct: RateBandPct,
     /// External/umpire share of duplicates (default `>= 5%` of duplicates, E373).
-    pub external_share_of_duplicates_min_pct: f64,
+    pub external_share_of_duplicates_min_pct: Qty<Percent>,
 }
 
 impl InsertionTargetSpec {
@@ -87,22 +88,22 @@ impl InsertionTargetSpec {
             },
             denominator: InsertionDenominator::RoutineSamples,
             crm_pct: RateBandPct {
-                min_pct: 3.0,
-                max_pct: Some(5.0),
+                min_pct: Qty::new(3.0),
+                max_pct: Some(Qty::new(5.0)),
             },
             blank_pct: RateBandPct {
-                min_pct: 3.0,
-                max_pct: Some(5.0),
+                min_pct: Qty::new(3.0),
+                max_pct: Some(Qty::new(5.0)),
             },
             field_duplicate_pct: RateBandPct {
-                min_pct: 5.0,
-                max_pct: Some(10.0),
+                min_pct: Qty::new(5.0),
+                max_pct: Some(Qty::new(10.0)),
             },
             pulp_duplicate_pct: RateBandPct {
-                min_pct: 3.0,
-                max_pct: Some(5.0),
+                min_pct: Qty::new(3.0),
+                max_pct: Some(Qty::new(5.0)),
             },
-            external_share_of_duplicates_min_pct: 5.0,
+            external_share_of_duplicates_min_pct: Qty::new(5.0),
         }
     }
 
@@ -114,30 +115,27 @@ impl InsertionTargetSpec {
             ("field_duplicate_pct", self.field_duplicate_pct),
             ("pulp_duplicate_pct", self.pulp_duplicate_pct),
         ] {
-            if !(band.min_pct.is_finite() && (0.0..=100.0).contains(&band.min_pct)) {
+            let min_pct = band.min_pct.value();
+            if !(min_pct.is_finite() && (0.0..=100.0).contains(&min_pct)) {
                 return Err(QaqcError::invalid(
                     name,
-                    format!("min_pct {} outside [0, 100]", band.min_pct),
+                    format!("min_pct {min_pct} outside [0, 100]"),
                 ));
             }
-            if let Some(max) = band.max_pct
-                && !(max.is_finite() && max >= band.min_pct && max <= 100.0)
+            if let Some(max) = band.max_pct.map(Qty::value)
+                && !(max.is_finite() && max >= min_pct && max <= 100.0)
             {
                 return Err(QaqcError::invalid(
                     name,
-                    format!("max_pct {max} outside [{}, 100]", band.min_pct),
+                    format!("max_pct {max} outside [{min_pct}, 100]"),
                 ));
             }
         }
-        if !(self.external_share_of_duplicates_min_pct.is_finite()
-            && (0.0..=100.0).contains(&self.external_share_of_duplicates_min_pct))
-        {
+        let ext_min = self.external_share_of_duplicates_min_pct.value();
+        if !(ext_min.is_finite() && (0.0..=100.0).contains(&ext_min)) {
             return Err(QaqcError::invalid(
                 "external_share_of_duplicates_min_pct",
-                format!(
-                    "{} outside [0, 100]",
-                    self.external_share_of_duplicates_min_pct
-                ),
+                format!("{ext_min} outside [0, 100]"),
             ));
         }
         Ok(())
@@ -152,7 +150,7 @@ pub struct AchievedRate {
     /// Denominator count under [`InsertionDenominator`].
     pub denominator: usize,
     /// Achieved percentage `100 * numerator / denominator`; `None` when `denominator == 0`.
-    pub achieved_pct: Option<f64>,
+    pub achieved_pct: Option<Qty<Percent>>,
     /// Target band.
     pub target: RateBandPct,
     /// `true` iff `achieved_pct` is present and at or above `target.min_pct`.
@@ -163,11 +161,11 @@ pub struct AchievedRate {
 
 fn rate_row(numerator: usize, denominator: usize, target: RateBandPct) -> AchievedRate {
     let achieved_pct = if denominator > 0 {
-        Some(100.0 * (numerator as f64) / (denominator as f64))
+        Some(Qty::new(100.0 * (numerator as f64) / (denominator as f64)))
     } else {
         None
     };
-    let meets_min_target = achieved_pct.is_some_and(|p| p >= target.min_pct);
+    let meets_min_target = achieved_pct.is_some_and(|p| p.value() >= target.min_pct.value());
     AchievedRate {
         numerator,
         denominator,
@@ -216,26 +214,26 @@ pub enum BlankFailureMode {
     /// (requires `detection_limit > 0`).
     AboveMultipleOfDl {
         /// Detection limit (mass fraction).
-        detection_limit: f64,
+        detection_limit: Qty<MassFraction>,
         /// Failure multiplier (e.g. `3.0` or `5.0`).
-        dl_multiple: f64,
+        dl_multiple: Qty<LimitMultiple>,
     },
     /// Carlin 2025 wording (`C p.115`, C2 §4.5b): fails when blank exceeds `abs_threshold`
     /// **AND** exceeds `carryover_fraction * preceding_grade`. A missing preceding grade is
     /// unknown in `[0, 1]`; it never silently removes the carryover condition.
     CarryoverAnd {
         /// Absolute contamination threshold (mass fraction).
-        abs_threshold: f64,
+        abs_threshold: Qty<MassFraction>,
         /// Fraction of the preceding routine sample grade (e.g. `0.01` = 1% carryover).
-        carryover_fraction: f64,
+        carryover_fraction: Qty<Ratio>,
     },
     /// Turquoise Ridge 2024 wording (`T p.128`, C2 §4.5b): fails when blank exceeds
     /// `abs_threshold` **OR** exceeds `carryover_fraction * preceding_grade`.
     CarryoverOr {
         /// Absolute contamination threshold (mass fraction).
-        abs_threshold: f64,
+        abs_threshold: Qty<MassFraction>,
         /// Fraction of the preceding routine sample grade (e.g. `0.01` = 1% carryover).
-        carryover_fraction: f64,
+        carryover_fraction: Qty<Ratio>,
     },
 }
 
@@ -256,9 +254,9 @@ pub struct SiteBlankRule {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BlankCarryoverThresholds {
     /// Absolute contamination threshold (mass fraction).
-    pub abs_threshold: f64,
+    pub abs_threshold: Qty<MassFraction>,
     /// Fraction of the preceding routine sample grade (e.g. `0.01` = 1% carryover).
-    pub carryover_fraction: f64,
+    pub carryover_fraction: Qty<Ratio>,
 }
 
 impl SiteBlankRule {
@@ -286,8 +284,8 @@ impl SiteBlankRule {
             "1",
             "Corebox policy default (> 5 * DL)",
             BlankFailureMode::AboveMultipleOfDl {
-                detection_limit: 5.0e-9,
-                dl_multiple: 5.0,
+                detection_limit: Qty::new(5.0e-9),
+                dl_multiple: Qty::new(5.0),
             },
         )
     }
@@ -336,6 +334,7 @@ impl SiteBlankRule {
                 detection_limit,
                 dl_multiple,
             } => {
+                let (detection_limit, dl_multiple) = (detection_limit.value(), dl_multiple.value());
                 if !(detection_limit.is_finite()
                     && detection_limit > 0.0
                     && detection_limit <= 1.0
@@ -365,6 +364,8 @@ impl SiteBlankRule {
                 abs_threshold,
                 carryover_fraction,
             } => {
+                let (abs_threshold, carryover_fraction) =
+                    (abs_threshold.value(), carryover_fraction.value());
                 if !(abs_threshold.is_finite()
                     && (0.0..=1.0).contains(&abs_threshold)
                     && carryover_fraction.is_finite()
@@ -388,16 +389,16 @@ impl SiteBlankRule {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PrecedingSampleGrade {
     /// Measured routine sample mass fraction in `[0, 1]`.
-    Measured(f64),
+    Measured(Qty<MassFraction>),
     /// Over-limit (`>UL`) routine sample whose true grade strictly exceeds `limit`.
     AboveUpper {
         /// Upper analytical reporting limit (mass fraction in `(0, 1]`).
-        limit: f64,
+        limit: Qty<MassFraction>,
     },
     /// Below-detection routine sample: its mass fraction is in `[0, limit)`.
     BelowDetection {
         /// Detection limit (mass fraction in `(0, 1]`).
-        limit: f64,
+        limit: Qty<MassFraction>,
     },
 }
 
@@ -451,15 +452,15 @@ pub struct BlankVerdict {
     /// Status under the evaluated blank rule.
     pub status: BlankStatus,
     /// Measured mass fraction, or `None` when censored.
-    pub measured_mass_fraction: Option<f64>,
+    pub measured_mass_fraction: Option<Qty<MassFraction>>,
     /// Original assay, including its exact censoring kind and bound.
     pub value: AssayValue,
     /// Original preceding grade declaration, including censoring or absence.
     pub preceding_sample_grade: Option<PrecedingSampleGrade>,
     /// Smallest possible effective failure threshold under the declared rule.
-    pub threshold_lower: f64,
+    pub threshold_lower: Qty<MassFraction>,
     /// Largest possible effective failure threshold under the declared rule.
-    pub threshold_upper: f64,
+    pub threshold_upper: Qty<MassFraction>,
     /// Whether `threshold_lower` is excluded by the preceding grade's censoring.
     pub threshold_lower_exclusive: bool,
     /// Whether `threshold_upper` is excluded by the preceding grade's censoring.
@@ -489,9 +490,9 @@ pub struct BlankBatchEvaluation {
     pub failure_count: usize,
     /// Confirmed failure percentage over all blanks; a lower bound when any are indeterminate.
     /// `None` if `total_count == 0`.
-    pub failure_rate_pct: Option<f64>,
+    pub failure_rate_pct: Option<Qty<Percent>>,
     /// Upper bound on failure percentage, counting indeterminate blanks as possibly failed.
-    pub possible_failure_rate_pct: Option<f64>,
+    pub possible_failure_rate_pct: Option<Qty<Percent>>,
     /// Per-blank verdicts in input order.
     pub verdicts: Vec<BlankVerdict>,
 }
@@ -610,21 +611,15 @@ pub fn evaluate_blanks(
         let value = BlankBounds::assay(obs.value, "blank.value")?;
         let preceding = match obs.preceding_sample_grade {
             Some(PrecedingSampleGrade::Measured(mass_fraction)) => BlankBounds::assay(
-                AssayValue::Measured {
-                    mass_fraction: Qty::new(mass_fraction),
-                },
+                AssayValue::Measured { mass_fraction },
                 "blank.preceding_sample_grade",
             )?,
             Some(PrecedingSampleGrade::AboveUpper { limit }) => BlankBounds::assay(
-                AssayValue::AboveUpper {
-                    limit: Qty::new(limit),
-                },
+                AssayValue::AboveUpper { limit },
                 "blank.preceding_sample_grade",
             )?,
             Some(PrecedingSampleGrade::BelowDetection { limit }) => BlankBounds::assay(
-                AssayValue::BelowDetection {
-                    limit: Qty::new(limit),
-                },
+                AssayValue::BelowDetection { limit },
                 "blank.preceding_sample_grade",
             )?,
             None => BlankBounds {
@@ -638,18 +633,22 @@ pub fn evaluate_blanks(
             BlankFailureMode::AboveMultipleOfDl {
                 detection_limit,
                 dl_multiple,
-            } => BlankBounds::point(detection_limit * dl_multiple),
+            } => BlankBounds::point(detection_limit.value() * dl_multiple.value()),
             BlankFailureMode::CarryoverAnd {
                 abs_threshold,
                 carryover_fraction,
-            } => preceding.scale(carryover_fraction)?.maximum(abs_threshold),
+            } => preceding
+                .scale(carryover_fraction.value())?
+                .maximum(abs_threshold.value()),
             BlankFailureMode::CarryoverOr {
                 abs_threshold,
                 carryover_fraction,
-            } => preceding.scale(carryover_fraction)?.minimum(abs_threshold),
+            } => preceding
+                .scale(carryover_fraction.value())?
+                .minimum(abs_threshold.value()),
         };
         let measured_mass_fraction = match obs.value {
-            AssayValue::Measured { mass_fraction } => Some(mass_fraction.value()),
+            AssayValue::Measured { mass_fraction } => Some(mass_fraction),
             AssayValue::BelowDetection { .. } | AssayValue::AboveUpper { .. } => None,
         };
         below_detection_count +=
@@ -682,8 +681,8 @@ pub fn evaluate_blanks(
             measured_mass_fraction,
             value: obs.value,
             preceding_sample_grade: obs.preceding_sample_grade,
-            threshold_lower: threshold.lower,
-            threshold_upper: threshold.upper,
+            threshold_lower: Qty::new(threshold.lower),
+            threshold_upper: Qty::new(threshold.upper),
             threshold_lower_exclusive: threshold.lower_exclusive,
             threshold_upper_exclusive: threshold.upper_exclusive,
         });
@@ -691,12 +690,16 @@ pub fn evaluate_blanks(
 
     let total_count = observations.len();
     let failure_rate_pct = if total_count > 0 {
-        Some(100.0 * (failure_count as f64) / (total_count as f64))
+        Some(Qty::new(
+            100.0 * (failure_count as f64) / (total_count as f64),
+        ))
     } else {
         None
     };
     let possible_failure_rate_pct = if total_count > 0 {
-        Some(100.0 * ((failure_count + indeterminate_count) as f64) / (total_count as f64))
+        Some(Qty::new(
+            100.0 * ((failure_count + indeterminate_count) as f64) / (total_count as f64),
+        ))
     } else {
         None
     };
@@ -738,7 +741,7 @@ pub struct LabQaqcSummary {
     /// Total CRM failures at this lab.
     pub crm_failures: usize,
     /// CRM failure rate percent (`None` if `crm_total == 0`).
-    pub crm_failure_rate_pct: Option<f64>,
+    pub crm_failure_rate_pct: Option<Qty<Percent>>,
     /// Total blank results evaluated at this lab.
     pub blank_total: usize,
     /// Total blank failures at this lab.
@@ -747,7 +750,7 @@ pub struct LabQaqcSummary {
     pub blank_indeterminate: usize,
     /// Confirmed blank failure percentage over all blanks (`None` if `blank_total == 0`).
     /// This is a lower bound when `blank_indeterminate > 0`.
-    pub blank_failure_rate_pct: Option<f64>,
+    pub blank_failure_rate_pct: Option<Qty<Percent>>,
     /// Per-CRM detailed evaluations at this lab, ordered by `crm_id`.
     pub crm_evaluations: BTreeMap<String, CrmBatchEvaluation>,
     /// Blank evaluation at this lab.
@@ -1137,9 +1140,9 @@ pub fn evaluate_campaign_qaqc(
                         crm_id: crm_id.clone(),
                         analyte: input.analyte.clone(),
                         method: input.method,
-                        certified_mean: certified_mass_fraction.value(),
-                        sigma_c: sigma_c.value(),
-                        sigma_l: sigma_l.value(),
+                        certified_mean: *certified_mass_fraction,
+                        sigma_c: *sigma_c,
+                        sigma_l: *sigma_l,
                         certificate_source: certificate_source.clone(),
                     };
                     if let Some(existing) = crm_specs.get(&key)
@@ -1187,28 +1190,18 @@ pub fn evaluate_campaign_qaqc(
                 .push((res.result_id.as_str(), res.sample_id.as_str()));
             match res.value {
                 AssayValue::Measured { mass_fraction } => {
-                    prev_routine_grade_by_batch.insert(
-                        batch_key,
-                        PrecedingSampleGrade::Measured(mass_fraction.value()),
-                    );
+                    prev_routine_grade_by_batch
+                        .insert(batch_key, PrecedingSampleGrade::Measured(mass_fraction));
                 }
                 AssayValue::AboveUpper { limit } => {
                     // Over-limit ore is the highest-risk carryover source: preserve its lower bound `limit`.
-                    prev_routine_grade_by_batch.insert(
-                        batch_key,
-                        PrecedingSampleGrade::AboveUpper {
-                            limit: limit.value(),
-                        },
-                    );
+                    prev_routine_grade_by_batch
+                        .insert(batch_key, PrecedingSampleGrade::AboveUpper { limit });
                 }
                 AssayValue::BelowDetection { limit } => {
                     // Retain the current censored predecessor instead of an older grade or an invented zero.
-                    prev_routine_grade_by_batch.insert(
-                        batch_key,
-                        PrecedingSampleGrade::BelowDetection {
-                            limit: limit.value(),
-                        },
-                    );
+                    prev_routine_grade_by_batch
+                        .insert(batch_key, PrecedingSampleGrade::BelowDetection { limit });
                 }
             }
         }
@@ -1257,7 +1250,7 @@ pub fn evaluate_campaign_qaqc(
                             "CRM '{crm_id}' result '{}' failed ({:?}, z={:.2} on {})",
                             pt.result_id,
                             pt.status,
-                            pt.z_score,
+                            pt.z_score.value(),
                             eval.sd_basis.code()
                         ));
                 }
@@ -1273,7 +1266,8 @@ pub fn evaluate_campaign_qaqc(
                         .or_default()
                         .push(format!(
                             "CRM '{crm_id}' failed CANMET batch mean (|bias|={} > limit={})",
-                            canmet.abs_bias, canmet.tolerance_limit
+                            canmet.abs_bias.value(),
+                            canmet.tolerance_limit.value()
                         ));
                 }
             }
@@ -1297,7 +1291,7 @@ pub fn evaluate_campaign_qaqc(
         }
 
         let crm_failure_rate_pct = if crm_total > 0 {
-            Some(100.0 * (crm_failures as f64) / (crm_total as f64))
+            Some(Qty::new(100.0 * (crm_failures as f64) / (crm_total as f64)))
         } else {
             None
         };

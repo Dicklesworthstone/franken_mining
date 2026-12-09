@@ -47,11 +47,15 @@ fn ros_keeps_representable_small_sample_dispersion_without_squaring_raw_units() 
     let fit = fit_censored_ros(&dataset).expect("positive representable moments");
     // Actual uncensored measurements are preserved in ROS; normalized mean=7/3,
     // sample variance=7/3 and median=2, all in units of 1e-200.
-    assert!((fit.mean / 1e-200 - 7.0 / 3.0).abs() < 1e-14);
-    assert!((fit.sd / 1e-200 - (7.0_f64 / 3.0).sqrt()).abs() < 1e-14);
-    assert_eq!(fit.median, 2e-200);
+    assert!((fit.mean.value() / 1e-200 - 7.0 / 3.0).abs() < 1e-14);
+    assert!((fit.sd.value() / 1e-200 - (7.0_f64 / 3.0).sqrt()).abs() < 1e-14);
+    assert_eq!(fit.median.value(), 2e-200);
     let mle = fit_censored_lognormal_mle(&dataset).expect("MLE moments are representable too");
-    assert!(mle.median > 0.0 && mle.arithmetic_mean > 0.0 && mle.arithmetic_sd > 0.0);
+    assert!(
+        mle.median.value() > 0.0
+            && mle.arithmetic_mean.value() > 0.0
+            && mle.arithmetic_sd.value() > 0.0
+    );
 }
 
 #[test]
@@ -76,7 +80,7 @@ fn ros_normal_score_regression_recovers_independent_normal_decile_values() {
     })
     .into();
     let fit = fit_censored_ros(&CensoredDataset { values }).expect("normal-score regression");
-    assert!((fit.mu_log + 4.0).abs() < 2e-13);
-    assert!((fit.sigma_log - 0.5).abs() < 2e-13);
-    assert!((fit.r_squared - 1.0).abs() < 2e-13);
+    assert!((fit.mu_log.value() + 4.0).abs() < 2e-13);
+    assert!((fit.sigma_log.value() - 0.5).abs() < 2e-13);
+    assert!((fit.r_squared.value() - 1.0).abs() < 2e-13);
 }

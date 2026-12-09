@@ -17,6 +17,7 @@ use fmine_qaqc::monitors::{
     CrmStreamValue, MonitorAlarm, MonitorKind,
 };
 use fmine_registry::toml_subset::{TomlField, TomlValue, parse_subset};
+use fmine_units::Qty;
 
 use crate::{Envelope, NextAction, journal_arguments, json_string as js, worksheet_input};
 
@@ -198,14 +199,14 @@ fn declaration(text: &str) -> Result<Declaration, Refusal> {
             method,
             sd_basis,
         },
-        certified_mean,
-        reference_sd: number(&top, "reference_sd")?,
-        eproc_alpha: number(&top, "eproc_alpha")?,
+        certified_mean: Qty::new(certified_mean),
+        reference_sd: Qty::new(number(&top, "reference_sd")?),
+        eproc_alpha: Qty::new(number(&top, "eproc_alpha")?),
         sign_min_samples: count(&top, "sign_min_samples")?,
-        sign_alpha: number(&top, "sign_alpha")?,
+        sign_alpha: Qty::new(number(&top, "sign_alpha")?),
         dispersion_window: count(&top, "dispersion_window")?,
-        collapse_ratio_threshold: number(&top, "collapse_ratio_threshold")?,
-        dispersion_alpha: number(&top, "dispersion_alpha")?,
+        collapse_ratio_threshold: Qty::new(number(&top, "collapse_ratio_threshold")?),
+        dispersion_alpha: Qty::new(number(&top, "dispersion_alpha")?),
     };
     config.validate().map_err(|e| e.to_refusal())?;
     if !(1..=MAX_OBSERVATIONS).contains(&doc.rows.len()) {
@@ -286,7 +287,7 @@ fn alarm_json(alarm: &MonitorAlarm, input: &Declaration) -> String {
         alarm.step - 1,
         js(&source.sample_id),
         source.source_line,
-        alarm.statistic,
+        alarm.statistic.value(),
         js(&alarm.detail)
     )
 }
@@ -307,8 +308,8 @@ fn replay(
         c.key.method.code(),
         input.basis,
         input.lane,
-        c.certified_mean,
-        c.reference_sd,
+        c.certified_mean.value(),
+        c.reference_sd.value(),
         c.key.sd_basis.code(),
         worksheet_input::markdown_cell(&input.policy_id),
         worksheet_input::markdown_cell(&input.policy_version)
@@ -316,21 +317,21 @@ fn replay(
     for (index, observation) in input.observations.iter().enumerate() {
         let alarms = monitor
             .observe(CrmStreamValue {
-                measured: observation.value,
+                measured: Qty::new(observation.value),
             })
             .map_err(|e| e.to_refusal())?;
         let snapshot = monitor.snapshot();
         if [
-            snapshot.eproc_log_wealth,
-            snapshot.eproc_max_log_wealth,
-            snapshot.eproc_log_threshold,
+            snapshot.eproc_log_wealth.value(),
+            snapshot.eproc_max_log_wealth.value(),
+            snapshot.eproc_log_threshold.value(),
         ]
         .iter()
         .any(|x| !x.is_finite())
             || snapshot
                 .latest_dispersion_ratio
-                .is_some_and(|x| !x.is_finite())
-            || alarms.iter().any(|x| !x.statistic.is_finite())
+                .is_some_and(|x| !x.value().is_finite())
+            || alarms.iter().any(|x| !x.statistic.value().is_finite())
         {
             return Err(invalid("monitor produced nonfinite diagnostics"));
         }
@@ -340,7 +341,7 @@ fn replay(
             .collect::<Vec<_>>()
             .join(",");
         prefixes.push(format!("{{\"index\":{index},\"step\":{},\"sample_id\":{},\"source_line\":{},\"value\":{},\"eproc_log_wealth\":{},\"eproc_max_log_wealth\":{},\"latest_dispersion_ratio\":{},\"new_alarms\":[{alarm_jsons}]}}",
-            index + 1, js(&observation.sample_id), observation.source_line, observation.value, snapshot.eproc_log_wealth, snapshot.eproc_max_log_wealth, optional_number(snapshot.latest_dispersion_ratio)));
+            index + 1, js(&observation.sample_id), observation.source_line, observation.value, snapshot.eproc_log_wealth.value(), snapshot.eproc_max_log_wealth.value(), optional_number(snapshot.latest_dispersion_ratio.map(Qty::value))));
         let names = alarms
             .iter()
             .map(|a| kind(a.monitor))
@@ -352,8 +353,8 @@ fn replay(
             index + 1,
             worksheet_input::markdown_cell(&observation.sample_id),
             observation.value,
-            snapshot.eproc_log_wealth,
-            snapshot.eproc_max_log_wealth,
+            snapshot.eproc_log_wealth.value(),
+            snapshot.eproc_max_log_wealth.value(),
             worksheet_input::markdown_cell(&names),
             observation.source_line
         );
@@ -370,7 +371,7 @@ fn replay(
         "\n{} observations; {} alarms. E-process log threshold: {}. First e-process alarm: {}. First dispersion-collapse alarm: {}.\n\n| Step | Monitor | Scope | Statistic | Reason |\n|---:|---|---|---:|---|\n",
         snapshot.n_steps,
         snapshot.alarms.len(),
-        snapshot.eproc_log_threshold,
+        snapshot.eproc_log_threshold.value(),
         option(snapshot.eproc_alarm_step),
         option(snapshot.dispersion_collapse_step)
     );
@@ -381,7 +382,7 @@ fn replay(
             alarm.step,
             worksheet_input::markdown_cell(kind(alarm.monitor)),
             scope(alarm.scope),
-            alarm.statistic,
+            alarm.statistic.value(),
             worksheet_input::markdown_cell(&alarm.detail)
         );
     }
@@ -398,23 +399,23 @@ fn replay(
         js(&input.policy_id),
         js(&input.policy_version),
         js(&input.policy_source),
-        c.eproc_alpha,
+        c.eproc_alpha.value(),
         c.sign_min_samples,
-        c.sign_alpha,
+        c.sign_alpha.value(),
         c.dispersion_window,
-        c.collapse_ratio_threshold,
-        c.dispersion_alpha,
-        c.certified_mean,
-        c.reference_sd,
+        c.collapse_ratio_threshold.value(),
+        c.dispersion_alpha.value(),
+        c.certified_mean.value(),
+        c.reference_sd.value(),
         js(c.key.sd_basis.code()),
         js(&input.omitted_uncertainty),
         snapshot.n_steps,
-        snapshot.eproc_log_wealth,
-        snapshot.eproc_max_log_wealth,
-        snapshot.eproc_log_threshold,
+        snapshot.eproc_log_wealth.value(),
+        snapshot.eproc_max_log_wealth.value(),
+        snapshot.eproc_log_threshold.value(),
         option(snapshot.eproc_alarm_step),
         option(snapshot.dispersion_collapse_step),
-        optional_number(snapshot.latest_dispersion_ratio),
+        optional_number(snapshot.latest_dispersion_ratio.map(Qty::value)),
         prefixes.join(",")
     );
     let _ = write!(

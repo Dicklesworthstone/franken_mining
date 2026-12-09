@@ -35,7 +35,7 @@ fn sample_type(token: &str) -> Result<SampleType, Refusal> {
 
 fn precision_json(report: &DuplicatePrecisionReport) -> String {
     let th = report.thompson_howarth.as_ref().map_or_else(|| "null".into(), |th| format!("{{\"n_pairs\":{},\"fitted_pairs\":{},\"unbinned_pairs\":{},\"n_bins\":{},\"intercept_s0\":{},\"slope_k\":{},\"relative_sd_pct_at_median\":{},\"caveat\":{}}}",
-        th.n_pairs, th.fitted_pairs, th.unbinned_pairs, th.n_bins, th.intercept_s0, th.slope_k, th.relative_sd_pct_at_median, js(&th.caveat)));
+        th.n_pairs, th.fitted_pairs, th.unbinned_pairs, th.n_bins, th.intercept_s0.value(), th.slope_k.value(), th.relative_sd_pct_at_median.value(), js(&th.caveat)));
     format!(
         "{{\"input_pairs\":{},\"valid_pairs\":{},\"excluded_censored\":{},\"excluded_zero_pairs\":{},\"mass_mismatches\":{},\"unverified_support_pairs\":{},\"cv_avr_pct\":{},\"relative_variance\":{},\"hard_from_cv_pct\":{},\"ampd_from_cv_pct\":{},\"median_pair_hard_pct\":{},\"p90_pair_hard_pct\":{},\"mean_pair_ampd_pct\":{},\"thompson_howarth\":{th}}}",
         report.input_pairs,
@@ -44,13 +44,13 @@ fn precision_json(report: &DuplicatePrecisionReport) -> String {
         report.excluded_zero_pairs,
         report.unfit_mass_mismatch_ids.len(),
         report.unverified_support_pairs,
-        report.cv_avr_pct,
-        report.relative_variance,
-        report.hard_from_cv_pct,
-        report.ampd_from_cv_pct,
-        report.median_pair_hard_pct,
-        report.p90_pair_hard_pct,
-        report.mean_pair_ampd_pct
+        report.cv_avr_pct.value(),
+        report.relative_variance.value(),
+        report.hard_from_cv_pct.value(),
+        report.ampd_from_cv_pct.value(),
+        report.median_pair_hard_pct.value(),
+        report.p90_pair_hard_pct.value(),
+        report.mean_pair_ampd_pct.value()
     )
 }
 
@@ -69,7 +69,7 @@ pub(super) fn evaluate(text: &str, source: SourceAnchor) -> Result<Envelope, Ref
         return Err(invalid("provide 1..4096 duplicate pairs"));
     }
     let policy = DuplicatePolicy {
-        max_relative_mass_diff: number(top["max_relative_mass_diff"])?,
+        max_relative_mass_diff: Qty::new(number(top["max_relative_mass_diff"])?),
         refuse_on_mass_mismatch: match top["refuse_on_mass_mismatch"] {
             "true" => true,
             "false" => false,
@@ -135,8 +135,8 @@ pub(super) fn evaluate(text: &str, source: SourceAnchor) -> Result<Envelope, Ref
             duplicate: assay(fields["duplicate"])?,
             original_sample_type: Some(sample_type(fields["original_sample_type"])?),
             duplicate_sample_type: Some(sample_type(fields["duplicate_sample_type"])?),
-            original_mass_g: Some(original_mass),
-            duplicate_mass_g: Some(duplicate_mass),
+            original_mass_g: Some(Qty::new(original_mass)),
+            duplicate_mass_g: Some(Qty::new(duplicate_mass)),
             grade_band: Some(band.into()),
         };
         rows.push(format!("{{\"index\":{index},\"source_line\":{},\"original_sample_id\":{},\"duplicate_sample_id\":{},\"stage\":{},\"grade_band\":{},\"original\":{},\"duplicate\":{},\"original_mass_g\":{original_mass},\"duplicate_mass_g\":{duplicate_mass},\"original_sample_type\":{},\"duplicate_sample_type\":{}}}",
@@ -182,10 +182,10 @@ pub(super) fn evaluate(text: &str, source: SourceAnchor) -> Result<Envelope, Ref
         match &result {
             Ok(report) => {
                 all_valid += report.valid_pairs;
-                let passed = report.cv_avr_pct <= cv_limit;
+                let passed = report.cv_avr_pct.value() <= cv_limit;
                 let dispositions = report.pairs.iter().map(|pair| {
                     let state = match pair.status { DuplicatePairStatus::Included => "included", DuplicatePairStatus::Censored => "excluded_censored", DuplicatePairStatus::BothZero => "excluded_both_zero", DuplicatePairStatus::MassSupportMismatch => "excluded_mass_support_mismatch" };
-                    format!("{{\"source_index\":{},\"status\":{},\"mass_support_verified\":{},\"pair_hard_pct\":{},\"detail\":{}}}", indices[pair.index], js(state), pair.mass_support_verified, optional_number(pair.pair_hard_pct), pair.detail.as_deref().map_or_else(|| "null".into(), js))
+                    format!("{{\"source_index\":{},\"status\":{},\"mass_support_verified\":{},\"pair_hard_pct\":{},\"detail\":{}}}", indices[pair.index], js(state), pair.mass_support_verified, optional_number(pair.pair_hard_pct.map(Qty::value)), pair.detail.as_deref().map_or_else(|| "null".into(), js))
                 }).collect::<Vec<_>>().join(",");
                 group_json.push(format!("{{{prefix},\"status\":\"scored\",\"precision_policy_passed\":{passed},\"statistics\":{},\"pairs\":[{dispositions}]}}", precision_json(report)));
                 let _ = writeln!(
@@ -195,7 +195,7 @@ pub(super) fn evaluate(text: &str, source: SourceAnchor) -> Result<Envelope, Ref
                     stage.code(),
                     report.input_pairs,
                     report.valid_pairs,
-                    report.cv_avr_pct,
+                    report.cv_avr_pct.value(),
                     if passed { "pass" } else { "failure" },
                     report.excluded_censored,
                     report.excluded_zero_pairs,
@@ -238,14 +238,14 @@ pub(super) fn evaluate(text: &str, source: SourceAnchor) -> Result<Envelope, Ref
             .map(|stage| js(stage.code()))
             .collect::<Vec<_>>()
             .join(",");
-        decomposition.push(format!("{{\"grade_band\":{},\"status\":{},\"unavailable_supplied_stages\":[{unavailable}],\"analytical_relative_variance\":{},\"preparation_incremental_relative_variance\":{},\"field_incremental_relative_variance\":{}}}", js(band), js(status), optional_number(stage.analytical_rel_var), optional_number(stage.prep_incremental_rel_var), optional_number(stage.field_incremental_rel_var)));
+        decomposition.push(format!("{{\"grade_band\":{},\"status\":{},\"unavailable_supplied_stages\":[{unavailable}],\"analytical_relative_variance\":{},\"preparation_incremental_relative_variance\":{},\"field_incremental_relative_variance\":{}}}", js(band), js(status), optional_number(stage.analytical_rel_var.map(Qty::value)), optional_number(stage.prep_incremental_rel_var.map(Qty::value)), optional_number(stage.field_incremental_rel_var.map(Qty::value))));
         let _ = writeln!(
             markdown,
             "\nStage decomposition for **{}**: {status}. Analytical {}, preparation incremental {}, field incremental {}. Missing stages remain unavailable.",
             worksheet_input::markdown_cell(band),
-            optional_number(stage.analytical_rel_var),
-            optional_number(stage.prep_incremental_rel_var),
-            optional_number(stage.field_incremental_rel_var)
+            optional_number(stage.analytical_rel_var.map(Qty::value)),
+            optional_number(stage.prep_incremental_rel_var.map(Qty::value)),
+            optional_number(stage.field_incremental_rel_var.map(Qty::value))
         );
     }
     markdown.push_str("\nCV_AVR uses only eligible uncensored positive-sum pairs. HARD and AMPD derived from CV are distinct from empirical pair summaries. Thompson–Howarth requires at least 50 usable pairs and an identifiable finite fit; its reported fitted count excludes incomplete bins. It assumes normal errors and is optimistic. Stage differences require comparable groups within each grade band; they do not establish a causal geological/sampling nugget split.\n");
@@ -253,7 +253,7 @@ pub(super) fn evaluate(text: &str, source: SourceAnchor) -> Result<Envelope, Ref
         "{{\"schema\":\"fmine.duplicate-batch-report.v1\",{metadata},\"lab\":{},\"source\":{},\"policy\":{{\"max_relative_mass_diff\":{},\"refuse_on_mass_mismatch\":{},\"cv_limit_pct\":{cv_limit}}},\"threshold_comparison\":\"strict_binary64_exceedance\",\"input_pairs\":{},\"valid_pairs\":{all_valid},\"pairs\":[{}],\"groups\":[{}],\"stage_decomposition\":[{}]}}",
         js(top["lab"]),
         worksheet_input::source_json(&source, text.len()),
-        policy.max_relative_mass_diff,
+        policy.max_relative_mass_diff.value(),
         policy.refuse_on_mass_mismatch,
         pairs.len(),
         rows.join(","),

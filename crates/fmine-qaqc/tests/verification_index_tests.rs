@@ -33,9 +33,9 @@ fn test_bd174_data_verification_index_wires_live_qaqc_and_renders_all_standards(
         crm_id: "OREAS-264".to_string(),
         analyte: "Au".to_string(),
         method: AssayMethod::FireAssayAas,
-        certified_mean: 2.0e-6,
-        sigma_c: 0.08e-6,
-        sigma_l: 0.12e-6,
+        certified_mean: Qty::new(2.0e-6),
+        sigma_c: Qty::new(0.08e-6),
+        sigma_l: Qty::new(0.12e-6),
         certificate_source: "OREAS-264 cert v1".to_string(),
     };
     let crm_obs: Vec<CrmObservation> = [2.01e-6, 1.98e-6, 2.05e-6, 2.02e-6, 1.97e-6, 2.04e-6]
@@ -63,8 +63,8 @@ fn test_bd174_data_verification_index_wires_live_qaqc_and_renders_all_standards(
 
     // 2. Live Blank evaluation (Carlin AND rule).
     let blank_rule = SiteBlankRule::carlin_and_v1(BlankCarryoverThresholds {
-        abs_threshold: 2.5e-8,
-        carryover_fraction: 0.01,
+        abs_threshold: Qty::new(2.5e-8),
+        carryover_fraction: Qty::new(0.01),
     });
     let blank_eval = evaluate_blanks(
         &[
@@ -77,7 +77,7 @@ fn test_bd174_data_verification_index_wires_live_qaqc_and_renders_all_standards(
                 value: AssayValue::BelowDetection {
                     limit: Qty::new(5.0e-9),
                 },
-                preceding_sample_grade: Some(PrecedingSampleGrade::Measured(1.0e-6)),
+                preceding_sample_grade: Some(PrecedingSampleGrade::Measured(Qty::new(1.0e-6))),
             },
             BlankObservation {
                 result_id: "BLK-2".to_string(),
@@ -88,7 +88,7 @@ fn test_bd174_data_verification_index_wires_live_qaqc_and_renders_all_standards(
                 value: AssayValue::Measured {
                     mass_fraction: Qty::new(4.0e-8),
                 },
-                preceding_sample_grade: Some(PrecedingSampleGrade::Measured(1.0e-6)),
+                preceding_sample_grade: Some(PrecedingSampleGrade::Measured(Qty::new(1.0e-6))),
             },
         ],
         &blank_rule,
@@ -110,8 +110,8 @@ fn test_bd174_data_verification_index_wires_live_qaqc_and_renders_all_standards(
             },
             original_sample_type: Some(SampleType::HalfCore),
             duplicate_sample_type: Some(SampleType::HalfCore),
-            original_mass_g: Some(2500.0),
-            duplicate_mass_g: Some(2480.0),
+            original_mass_g: Some(Qty::new(2500.0)),
+            duplicate_mass_g: Some(Qty::new(2480.0)),
         })
         .collect();
     let dup_rep = evaluate_duplicates(&dup_pairs, &DuplicatePolicy::default()).expect("dup eval");
@@ -160,8 +160,8 @@ fn test_bd174_data_verification_index_wires_live_qaqc_and_renders_all_standards(
             sd_basis: SdBasis::CertifiedWithinLabSigmaC,
         },
         CrmReferenceParams {
-            certified_mean: 2.0e-6,
-            reference_sd: 0.08e-6,
+            certified_mean: Qty::new(2.0e-6),
+            reference_sd: Qty::new(0.08e-6),
         },
     ))
     .expect("monitor");
@@ -169,7 +169,7 @@ fn test_bd174_data_verification_index_wires_live_qaqc_and_renders_all_standards(
         let tiny = if step % 2 == 0 { 0.004e-6 } else { -0.004e-6 };
         let _ = mon
             .observe(CrmStreamValue {
-                measured: 2.0e-6 + tiny,
+                measured: Qty::new(2.0e-6 + tiny),
             })
             .expect("observe");
     }
@@ -276,18 +276,18 @@ fn test_bd174_data_verification_index_wires_live_qaqc_and_renders_all_standards(
             analyte: "Au".to_string(),
             method: "FA-AAS".to_string(),
             pair_count: 100,
-            mean_bias_pct: -0.4,
-            bias_ci_lower_pct: -1.2,
-            bias_ci_upper_pct: 0.4,
-            cv_avr_pct: 5.8,
+            mean_bias_pct: Qty::new(-0.4),
+            bias_ci_lower_pct: Qty::new(-1.2),
+            bias_ci_upper_pct: Qty::new(0.4),
+            cv_avr_pct: Qty::new(5.8),
             original_refs: vec!["UMP-01".to_string()],
         }],
         density_and_survey: Some(DensityAndSurveyVerification {
             density_samples_total: 200,
             density_lab_checks: 6, // 3.0% < 5% E382 threshold -> triggers gap!
             grade_samples_total: 8200,
-            nominal_density_spacing_m: 90.0,
-            optimal_grid_spacing_m: 50.0, // E383 sparsity -> triggers gap!
+            nominal_density_spacing_m: Qty::new(90.0),
+            optimal_grid_spacing_m: Qty::new(50.0), // E383 sparsity -> triggers gap!
             survey_holes_total: 50,
             survey_holes_checked: 50,
             survey_instrument: "Gyro".to_string(),
@@ -305,7 +305,7 @@ fn test_bd174_data_verification_index_wires_live_qaqc_and_renders_all_standards(
             sample_count: 12,
             analyte: "Au".to_string(),
             method: "FA-AAS".to_string(),
-            mean_relative_diff_pct: 1.1,
+            mean_relative_diff_pct: Qty::new(1.1),
             original_refs: vec!["VISIT-01".to_string()],
         }],
         audit_findings: vec![AuditFinding {
@@ -403,11 +403,11 @@ fn test_bd174_data_verification_index_wires_live_qaqc_and_renders_all_standards(
 
     // Non-finite embedded QA/QC summary value (NaN in CRM bias or duplicate CV) must refuse.
     let mut nan_crm = req.clone();
-    nan_crm.qaqc_campaigns[0].crm_summaries[0].bias.bias = f64::NAN;
+    nan_crm.qaqc_campaigns[0].crm_summaries[0].bias.bias = Qty::new(f64::NAN);
     assert!(build_data_verification_index(&nan_crm).is_err());
 
     let mut nan_dup = req.clone();
-    nan_dup.qaqc_campaigns[0].duplicate_summaries[0].cv_avr_pct = f64::NAN;
+    nan_dup.qaqc_campaigns[0].duplicate_summaries[0].cv_avr_pct = Qty::new(f64::NAN);
     assert!(build_data_verification_index(&nan_dup).is_err());
 
     // Markdown table cells escape pipe/backtick characters and unlinked originals affect digest.

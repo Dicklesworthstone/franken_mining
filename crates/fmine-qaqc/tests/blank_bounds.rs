@@ -87,8 +87,8 @@ fn censored_blanks_are_classified_against_the_policy_without_substitution() {
         })
         .collect();
     let policy = rule(BlankFailureMode::AboveMultipleOfDl {
-        detection_limit: 0.125,
-        dl_multiple: 2.0,
+        detection_limit: Qty::new(0.125),
+        dl_multiple: Qty::new(2.0),
     });
     let result = evaluate_blanks(&rows, &policy).unwrap();
     use BlankStatus::{
@@ -109,8 +109,8 @@ fn censored_blanks_are_classified_against_the_policy_without_substitution() {
         ),
         (3, 3, 2)
     );
-    assert_eq!(result.failure_rate_pct, Some(37.5));
-    assert_eq!(result.possible_failure_rate_pct, Some(62.5));
+    assert_eq!(result.failure_rate_pct, Some(Qty::new(37.5)));
+    assert_eq!(result.possible_failure_rate_pct, Some(Qty::new(62.5)));
     assert_eq!(result.rule_mode, policy.mode);
     assert_eq!(result.rule_source_doc, policy.source_doc);
     for (row, verdict) in rows.iter().zip(&result.verdicts) {
@@ -118,7 +118,10 @@ fn censored_blanks_are_classified_against_the_policy_without_substitution() {
         assert_eq!(verdict.value, row.value);
         assert_eq!(verdict.preceding_sample_grade, row.preceding_sample_grade);
         assert_eq!(
-            (verdict.threshold_lower, verdict.threshold_upper),
+            (
+                verdict.threshold_lower.value(),
+                verdict.threshold_upper.value()
+            ),
             (0.25, 0.25)
         );
         assert!(!verdict.threshold_lower_exclusive && !verdict.threshold_upper_exclusive);
@@ -146,10 +149,12 @@ fn censored_blanks_are_classified_against_the_policy_without_substitution() {
 
 #[test]
 fn censored_predecessors_keep_and_or_rules_and_open_endpoints_distinct() {
-    let upper = Some(PrecedingSampleGrade::AboveUpper { limit: 0.5 });
+    let upper = Some(PrecedingSampleGrade::AboveUpper {
+        limit: Qty::new(0.5),
+    });
     let and = BlankFailureMode::CarryoverAnd {
-        abs_threshold: 0.125,
-        carryover_fraction: 0.5,
+        abs_threshold: Qty::new(0.125),
+        carryover_fraction: Qty::new(0.5),
     };
     let rows = [
         measured(0.25, upper),
@@ -165,15 +170,17 @@ fn censored_predecessors_keep_and_or_rules_and_open_endpoints_distinct() {
         ]
     );
     let result = evaluate_blanks(&rows, &rule(and)).unwrap();
-    assert_eq!(result.verdicts[0].threshold_lower, 0.25);
-    assert_eq!(result.verdicts[0].threshold_upper, 0.5);
+    assert_eq!(result.verdicts[0].threshold_lower.value(), 0.25);
+    assert_eq!(result.verdicts[0].threshold_upper.value(), 0.5);
     assert!(result.verdicts[0].threshold_lower_exclusive);
     assert!(!result.verdicts[0].threshold_upper_exclusive);
 
-    let below = Some(PrecedingSampleGrade::BelowDetection { limit: 0.5 });
+    let below = Some(PrecedingSampleGrade::BelowDetection {
+        limit: Qty::new(0.5),
+    });
     let or = BlankFailureMode::CarryoverOr {
-        abs_threshold: 0.75,
-        carryover_fraction: 0.5,
+        abs_threshold: Qty::new(0.75),
+        carryover_fraction: Qty::new(0.5),
     };
     // The carryover threshold is strictly below 0.25, so equality with its upper bound FAILS.
     assert_eq!(
@@ -197,8 +204,8 @@ fn censored_predecessors_keep_and_or_rules_and_open_endpoints_distinct() {
         statuses(
             &[measured(0.25, below)],
             BlankFailureMode::CarryoverAnd {
-                abs_threshold: 0.25,
-                carryover_fraction: 0.5,
+                abs_threshold: Qty::new(0.25),
+                carryover_fraction: Qty::new(0.5),
             }
         ),
         [BlankStatus::PassMeasured]
@@ -207,8 +214,8 @@ fn censored_predecessors_keep_and_or_rules_and_open_endpoints_distinct() {
         statuses(
             &[measured(0.25, upper)],
             BlankFailureMode::CarryoverOr {
-                abs_threshold: 0.25,
-                carryover_fraction: 0.5,
+                abs_threshold: Qty::new(0.25),
+                carryover_fraction: Qty::new(0.5),
             }
         ),
         [BlankStatus::PassMeasured]
@@ -227,8 +234,8 @@ fn missing_predecessors_are_unknown_and_never_silently_remove_a_rule_condition()
         statuses(
             &rows,
             BlankFailureMode::CarryoverAnd {
-                abs_threshold: 0.25,
-                carryover_fraction: 0.5,
+                abs_threshold: Qty::new(0.25),
+                carryover_fraction: Qty::new(0.5),
             }
         ),
         [
@@ -242,8 +249,8 @@ fn missing_predecessors_are_unknown_and_never_silently_remove_a_rule_condition()
         statuses(
             &rows,
             BlankFailureMode::CarryoverOr {
-                abs_threshold: 0.25,
-                carryover_fraction: 0.5,
+                abs_threshold: Qty::new(0.25),
+                carryover_fraction: Qty::new(0.5),
             }
         ),
         [
@@ -258,8 +265,8 @@ fn missing_predecessors_are_unknown_and_never_silently_remove_a_rule_condition()
 #[test]
 fn physical_upper_bound_can_prove_censored_pass_and_empty_batches_have_no_rate() {
     let policy = rule(BlankFailureMode::AboveMultipleOfDl {
-        detection_limit: 0.5,
-        dl_multiple: 2.0,
+        detection_limit: Qty::new(0.5),
+        dl_multiple: Qty::new(2.0),
     });
     let result = evaluate_blanks(
         &[observation(
@@ -273,8 +280,8 @@ fn physical_upper_bound_can_prove_censored_pass_and_empty_batches_have_no_rate()
     .unwrap();
     assert_eq!(result.verdicts[0].status, BlankStatus::PassCensored);
     assert_eq!(result.pass_count, 1);
-    assert_eq!(result.failure_rate_pct, Some(0.0));
-    assert_eq!(result.possible_failure_rate_pct, Some(0.0));
+    assert_eq!(result.failure_rate_pct, Some(Qty::new(0.0)));
+    assert_eq!(result.possible_failure_rate_pct, Some(Qty::new(0.0)));
     let empty = evaluate_blanks(&[], &policy).unwrap();
     assert_eq!(empty.total_count, 0);
     assert_eq!(empty.failure_rate_pct, None);
@@ -284,14 +291,17 @@ fn physical_upper_bound_can_prove_censored_pass_and_empty_batches_have_no_rate()
 #[test]
 fn invalid_ranges_and_lost_positive_thresholds_refuse() {
     let policy = rule(BlankFailureMode::AboveMultipleOfDl {
-        detection_limit: 0.125,
-        dl_multiple: 2.0,
+        detection_limit: Qty::new(0.125),
+        dl_multiple: Qty::new(2.0),
     });
     for value in [f64::NAN, f64::INFINITY, -0.1, 1.1] {
         assert!(evaluate_blanks(&[measured(value, None)], &policy).is_err());
         assert!(
             evaluate_blanks(
-                &[measured(0.0, Some(PrecedingSampleGrade::Measured(value)))],
+                &[measured(
+                    0.0,
+                    Some(PrecedingSampleGrade::Measured(Qty::new(value)))
+                )],
                 &policy
             )
             .is_err()
@@ -326,7 +336,9 @@ fn invalid_ranges_and_lost_positive_thresholds_refuse() {
             evaluate_blanks(
                 &[measured(
                     0.0,
-                    Some(PrecedingSampleGrade::BelowDetection { limit })
+                    Some(PrecedingSampleGrade::BelowDetection {
+                        limit: Qty::new(limit)
+                    })
                 )],
                 &policy
             )
@@ -350,7 +362,9 @@ fn invalid_ranges_and_lost_positive_thresholds_refuse() {
         evaluate_blanks(
             &[measured(
                 0.0,
-                Some(PrecedingSampleGrade::AboveUpper { limit: 1.0 })
+                Some(PrecedingSampleGrade::AboveUpper {
+                    limit: Qty::new(1.0)
+                })
             )],
             &policy
         )
@@ -358,17 +372,19 @@ fn invalid_ranges_and_lost_positive_thresholds_refuse() {
     );
     let tiny = f64::from_bits(1);
     let lost_dl = rule(BlankFailureMode::AboveMultipleOfDl {
-        detection_limit: tiny,
-        dl_multiple: 0.5,
+        detection_limit: Qty::new(tiny),
+        dl_multiple: Qty::new(0.5),
     });
     assert!(evaluate_blanks(&[measured(0.0, None)], &lost_dl).is_err());
     let lost_carryover = rule(BlankFailureMode::CarryoverAnd {
-        abs_threshold: 0.0,
-        carryover_fraction: 0.5,
+        abs_threshold: Qty::new(0.0),
+        carryover_fraction: Qty::new(0.5),
     });
     for preceding in [
-        PrecedingSampleGrade::Measured(tiny),
-        PrecedingSampleGrade::BelowDetection { limit: tiny },
+        PrecedingSampleGrade::Measured(Qty::new(tiny)),
+        PrecedingSampleGrade::BelowDetection {
+            limit: Qty::new(tiny),
+        },
     ] {
         assert!(evaluate_blanks(&[measured(0.0, Some(preceding))], &lost_carryover).is_err());
     }

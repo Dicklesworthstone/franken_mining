@@ -8,9 +8,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use fmine_core::det;
 use fmine_drill::records::{AssayValue, DuplicateStage, SampleType};
+use fmine_units::Qty;
 
 use crate::error::QaqcError;
 use crate::stats::{pow_pos, sorted_quantile};
+use crate::{
+    Centimetres, Grams, GyConstant, GyExponent, MassFraction, MineralogicalDensity, Percent, Ratio,
+    RelativeVariance,
+};
 
 /// Mandatory Thompson–Howarth caveat (plan §12.3, E369–E370).
 pub const THOMPSON_HOWARTH_CAVEAT: &str = "assumes normal errors; optimistic";
@@ -19,11 +24,11 @@ pub const THOMPSON_HOWARTH_CAVEAT: &str = "assumes normal errors; optimistic";
 pub const THOMPSON_HOWARTH_MIN_PAIRS: usize = 50;
 
 /// Default François-Bongarçon (1993) uncalibrated Gy constants (`E363`).
-pub const GY_DEFAULT_K: f64 = 470.0;
+pub const GY_DEFAULT_K: Qty<GyConstant> = Qty::new(470.0);
 /// Default François-Bongarçon (1993) uncalibrated Gy exponent (`E363`).
-pub const GY_DEFAULT_ALPHA: f64 = 1.5;
+pub const GY_DEFAULT_ALPHA: Qty<GyExponent> = Qty::new(1.5);
 /// Gy's default safety line: relative variance `0.01` = 10% relative error (`E360`).
-pub const GY_SAFETY_LINE_REL_VAR: f64 = 0.01;
+pub const GY_SAFETY_LINE_REL_VAR: Qty<RelativeVariance> = Qty::new(0.01);
 /// Minimum increments/cuts before a sampling protocol is flagged (AMG PDF 144, plan §12.3).
 pub const GY_MIN_INCREMENTS: usize = 30;
 
@@ -45,9 +50,9 @@ pub struct DuplicatePair {
     /// Duplicate sample type.
     pub duplicate_sample_type: Option<SampleType>,
     /// Original sample mass in grams, if weighed.
-    pub original_mass_g: Option<f64>,
+    pub original_mass_g: Option<Qty<Grams>>,
     /// Duplicate sample mass in grams, if weighed.
-    pub duplicate_mass_g: Option<f64>,
+    pub duplicate_mass_g: Option<Qty<Grams>>,
     /// Optional grade band label for grouped reporting.
     pub grade_band: Option<String>,
 }
@@ -56,7 +61,7 @@ pub struct DuplicatePair {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DuplicatePolicy {
     /// Maximum tolerated relative mass discrepancy `|m_dup - m_orig| / m_orig` (default `0.25`).
-    pub max_relative_mass_diff: f64,
+    pub max_relative_mass_diff: Qty<Ratio>,
     /// If `true`, any mass/support mismatch (`E374`) fails the call with
     /// [`QaqcError::DuplicateSupportMismatch`]; if `false`, unfit pairs are excluded and listed.
     pub refuse_on_mass_mismatch: bool,
@@ -65,7 +70,7 @@ pub struct DuplicatePolicy {
 impl Default for DuplicatePolicy {
     fn default() -> Self {
         Self {
-            max_relative_mass_diff: 0.25,
+            max_relative_mass_diff: Qty::new(0.25),
             refuse_on_mass_mismatch: false,
         }
     }
@@ -83,11 +88,11 @@ pub struct ThompsonHowarthEstimate {
     /// Number of 11-pair Thompson–Howarth bins formed.
     pub n_bins: usize,
     /// Fitted zero-concentration intercept `s_0` (absolute SD at grade 0).
-    pub intercept_s0: f64,
+    pub intercept_s0: Qty<MassFraction>,
     /// Fitted proportional slope `k` (`SD(c) = s_0 + k * c`).
-    pub slope_k: f64,
+    pub slope_k: Qty<Ratio>,
     /// Relative precision error (%) at the median pair mean (`100 * SD(c_med) / c_med`).
-    pub relative_sd_pct_at_median: f64,
+    pub relative_sd_pct_at_median: Qty<Percent>,
     /// Mandatory caveat: `"assumes normal errors; optimistic"` (`E370`).
     pub caveat: String,
 }
@@ -110,7 +115,7 @@ pub struct DuplicatePairVerdict {
     pub status: DuplicatePairStatus,
     pub detail: Option<String>,
     /// `100 * |a-b| / (a+b)` for an included pair, not a population precision estimate.
-    pub pair_hard_pct: Option<f64>,
+    pub pair_hard_pct: Option<Qty<Percent>>,
     /// Both sample types and both masses were declared and passed the supplied policy.
     /// Absent metadata never counts as verified support.
     pub mass_support_verified: bool,
@@ -134,19 +139,19 @@ pub struct DuplicatePrecisionReport {
     /// Every supplied pair, including each censored, zero-sum or mismatched exclusion.
     pub pairs: Vec<DuplicatePairVerdict>,
     /// Canonical relative precision: `CV_AVR% = 100 * sqrt((2/N) * sum((a-b)^2/(a+b)^2))` (`E371`).
-    pub cv_avr_pct: f64,
+    pub cv_avr_pct: Qty<Percent>,
     /// Relative variance `(CV_AVR% / 100)^2` feeding the stage/nugget decomposition.
-    pub relative_variance: f64,
+    pub relative_variance: Qty<RelativeVariance>,
     /// Derived HARD view: `CV_AVR% / sqrt(2)` (`E371`).
-    pub hard_from_cv_pct: f64,
+    pub hard_from_cv_pct: Qty<Percent>,
     /// Derived AMPD view: `sqrt(2) * CV_AVR%` (`E371`).
-    pub ampd_from_cv_pct: f64,
+    pub ampd_from_cv_pct: Qty<Percent>,
     /// Empirical median per-pair HARD (`100 * |a-b| / (a+b)`).
-    pub median_pair_hard_pct: f64,
+    pub median_pair_hard_pct: Qty<Percent>,
     /// Empirical 90th-percentile per-pair HARD (`100 * |a-b| / (a+b)`).
-    pub p90_pair_hard_pct: f64,
+    pub p90_pair_hard_pct: Qty<Percent>,
     /// Empirical mean per-pair AMPD (`200 * |a-b| / (a+b)`).
-    pub mean_pair_ampd_pct: f64,
+    pub mean_pair_ampd_pct: Qty<Percent>,
     /// Thompson–Howarth view when `valid_pairs >= 50` and the fitted relationship is identifiable
     /// and finite (always carries the optimistic caveat). An unavailable fit is `None`.
     pub thompson_howarth: Option<ThompsonHowarthEstimate>,
@@ -186,7 +191,8 @@ pub fn evaluate_duplicates(
                 && p.original_mass_g.is_some()
                 && p.duplicate_mass_g.is_some(),
         };
-        if let Some(reason) = check_mass_support_mismatch(p, policy.max_relative_mass_diff) {
+        if let Some(reason) = check_mass_support_mismatch(p, policy.max_relative_mass_diff.value())
+        {
             if policy.refuse_on_mass_mismatch {
                 return Err(QaqcError::DuplicateSupportMismatch {
                     original_sample_id: p.original_sample_id.clone(),
@@ -215,7 +221,7 @@ pub fn evaluate_duplicates(
                     );
                 } else {
                     valid_ab.push((a, b));
-                    verdict.pair_hard_pct = Some(100.0 * (a - b).abs() / (a + b));
+                    verdict.pair_hard_pct = Some(Qty::new(100.0 * (a - b).abs() / (a + b)));
                     unverified_support_pairs += usize::from(!verdict.mass_support_verified);
                 }
             }
@@ -273,13 +279,13 @@ pub fn evaluate_duplicates(
         unfit_mass_mismatch_ids,
         unverified_support_pairs,
         pairs: verdicts,
-        cv_avr_pct,
-        relative_variance,
-        hard_from_cv_pct,
-        ampd_from_cv_pct,
-        median_pair_hard_pct,
-        p90_pair_hard_pct,
-        mean_pair_ampd_pct,
+        cv_avr_pct: Qty::new(cv_avr_pct),
+        relative_variance: Qty::new(relative_variance),
+        hard_from_cv_pct: Qty::new(hard_from_cv_pct),
+        ampd_from_cv_pct: Qty::new(ampd_from_cv_pct),
+        median_pair_hard_pct: Qty::new(median_pair_hard_pct),
+        p90_pair_hard_pct: Qty::new(p90_pair_hard_pct),
+        mean_pair_ampd_pct: Qty::new(mean_pair_ampd_pct),
         thompson_howarth,
     })
 }
@@ -356,6 +362,7 @@ fn validate_pairs(pairs: &[DuplicatePair], same_stage: bool) -> Result<(), QaqcE
             .into_iter()
             .flatten()
         {
+            let mass = mass.value();
             if !mass.is_finite() || mass <= 0.0 {
                 return Err(QaqcError::invalid(
                     "duplicate.mass_g",
@@ -368,7 +375,8 @@ fn validate_pairs(pairs: &[DuplicatePair], same_stage: bool) -> Result<(), QaqcE
 }
 
 fn validate_policy(policy: &DuplicatePolicy) -> Result<(), QaqcError> {
-    if !(policy.max_relative_mass_diff.is_finite() && policy.max_relative_mass_diff >= 0.0) {
+    let max_diff = policy.max_relative_mass_diff.value();
+    if !(max_diff.is_finite() && max_diff >= 0.0) {
         return Err(QaqcError::invalid(
             "duplicate_policy.max_relative_mass_diff",
             "must be finite and nonnegative",
@@ -402,6 +410,7 @@ fn check_mass_support_mismatch(p: &DuplicatePair, max_rel_diff: f64) -> Option<S
         ));
     }
     if let (Some(orig_m), Some(dup_m)) = (p.original_mass_g, p.duplicate_mass_g) {
+        let (orig_m, dup_m) = (orig_m.value(), dup_m.value());
         let rel = (dup_m - orig_m).abs() / orig_m;
         if rel > max_rel_diff {
             return Some(format!(
@@ -489,9 +498,9 @@ fn compute_thompson_howarth(pairs: &[(f64, f64)]) -> Option<ThompsonHowarthEstim
         fitted_pairs: n_bins * GROUP_SIZE,
         unbinned_pairs: pairs.len() % GROUP_SIZE,
         n_bins,
-        intercept_s0,
-        slope_k,
-        relative_sd_pct_at_median,
+        intercept_s0: Qty::new(intercept_s0),
+        slope_k: Qty::new(slope_k),
+        relative_sd_pct_at_median: Qty::new(relative_sd_pct_at_median),
         caveat: THOMPSON_HOWARTH_CAVEAT.to_string(),
     })
 }
@@ -520,11 +529,11 @@ pub struct StageVarianceDecomposition {
     /// Supplied stages having no usable pairs; retained rather than silently discarded.
     pub unavailable_stages: Vec<DuplicateStage>,
     /// Pulp (analytical) relative variance (`σ²_pulp`), if pulp duplicates exist.
-    pub analytical_rel_var: Option<f64>,
+    pub analytical_rel_var: Option<Qty<RelativeVariance>>,
     /// Coarse-reject incremental variance (`σ²_coarse - σ²_pulp`), if both exist.
-    pub prep_incremental_rel_var: Option<f64>,
+    pub prep_incremental_rel_var: Option<Qty<RelativeVariance>>,
     /// Field incremental variance (`σ²_field - σ²_coarse`), only when both stages exist.
-    pub field_incremental_rel_var: Option<f64>,
+    pub field_incremental_rel_var: Option<Qty<RelativeVariance>>,
 }
 
 /// Decomposes duplicate pairs across stages (`Field`, `CoarseReject`, `Pulp`).
@@ -556,13 +565,13 @@ pub fn decompose_duplicate_stages(
 
     let pulp_v = by_stage
         .get(&DuplicateStage::Pulp)
-        .map(|r| r.relative_variance);
+        .map(|r| r.relative_variance.value());
     let coarse_v = by_stage
         .get(&DuplicateStage::CoarseReject)
-        .map(|r| r.relative_variance);
+        .map(|r| r.relative_variance.value());
     let field_v = by_stage
         .get(&DuplicateStage::Field)
-        .map(|r| r.relative_variance);
+        .map(|r| r.relative_variance.value());
 
     let prep_inc = match (coarse_v, pulp_v) {
         (Some(c), Some(p)) => Some(c - p),
@@ -587,9 +596,9 @@ pub fn decompose_duplicate_stages(
         status,
         by_stage,
         unavailable_stages,
-        analytical_rel_var: pulp_v,
-        prep_incremental_rel_var: prep_inc,
-        field_incremental_rel_var: field_inc,
+        analytical_rel_var: pulp_v.map(Qty::new),
+        prep_incremental_rel_var: prep_inc.map(Qty::new),
+        field_incremental_rel_var: field_inc.map(Qty::new),
     })
 }
 
@@ -602,9 +611,9 @@ pub struct PrecisionReferenceLevel {
     /// Stage (`CoarseReject` or `Pulp`).
     pub stage: DuplicateStage,
     /// Best-practice CV_AVR% level.
-    pub best_cv_avr_pct: f64,
+    pub best_cv_avr_pct: Qty<Percent>,
     /// Acceptable CV_AVR% level.
-    pub acceptable_cv_avr_pct: f64,
+    pub acceptable_cv_avr_pct: Qty<Percent>,
     /// Provenance notice confirming `PolicyDefault` status.
     pub basis: &'static str,
 }
@@ -618,57 +627,57 @@ pub fn reference_precision_policy_defaults() -> Vec<PrecisionReferenceLevel> {
         PrecisionReferenceLevel {
             deposit_and_analyte: "Gold (coarse to medium)",
             stage: DuplicateStage::CoarseReject,
-            best_cv_avr_pct: 20.0,
-            acceptable_cv_avr_pct: 30.0,
+            best_cv_avr_pct: Qty::new(20.0),
+            acceptable_cv_avr_pct: Qty::new(30.0),
             basis: BASIS,
         },
         PrecisionReferenceLevel {
             deposit_and_analyte: "Gold (coarse to medium)",
             stage: DuplicateStage::Pulp,
-            best_cv_avr_pct: 10.0,
-            acceptable_cv_avr_pct: 20.0,
+            best_cv_avr_pct: Qty::new(10.0),
+            acceptable_cv_avr_pct: Qty::new(20.0),
             basis: BASIS,
         },
         PrecisionReferenceLevel {
             deposit_and_analyte: "Cu-Mo-Au porphyry (Cu)",
             stage: DuplicateStage::CoarseReject,
-            best_cv_avr_pct: 5.0,
-            acceptable_cv_avr_pct: 10.0,
+            best_cv_avr_pct: Qty::new(5.0),
+            acceptable_cv_avr_pct: Qty::new(10.0),
             basis: BASIS,
         },
         PrecisionReferenceLevel {
             deposit_and_analyte: "Cu-Mo-Au porphyry (Cu)",
             stage: DuplicateStage::Pulp,
-            best_cv_avr_pct: 3.0,
-            acceptable_cv_avr_pct: 10.0,
+            best_cv_avr_pct: Qty::new(3.0),
+            acceptable_cv_avr_pct: Qty::new(10.0),
             basis: BASIS,
         },
         PrecisionReferenceLevel {
             deposit_and_analyte: "Cu-Mo-Au porphyry (Au)",
             stage: DuplicateStage::CoarseReject,
-            best_cv_avr_pct: 10.0,
-            acceptable_cv_avr_pct: 15.0,
+            best_cv_avr_pct: Qty::new(10.0),
+            acceptable_cv_avr_pct: Qty::new(15.0),
             basis: BASIS,
         },
         PrecisionReferenceLevel {
             deposit_and_analyte: "Cu-Mo-Au porphyry (Au)",
             stage: DuplicateStage::Pulp,
-            best_cv_avr_pct: 5.0,
-            acceptable_cv_avr_pct: 10.0,
+            best_cv_avr_pct: Qty::new(5.0),
+            acceptable_cv_avr_pct: Qty::new(10.0),
             basis: BASIS,
         },
         PrecisionReferenceLevel {
             deposit_and_analyte: "Cu-Au-Fe skarn / IOCG (Cu)",
             stage: DuplicateStage::CoarseReject,
-            best_cv_avr_pct: 7.5,
-            acceptable_cv_avr_pct: 15.0,
+            best_cv_avr_pct: Qty::new(7.5),
+            acceptable_cv_avr_pct: Qty::new(15.0),
             basis: BASIS,
         },
         PrecisionReferenceLevel {
             deposit_and_analyte: "Cu-Au-Fe skarn / IOCG (Au)",
             stage: DuplicateStage::CoarseReject,
-            best_cv_avr_pct: 15.0,
-            acceptable_cv_avr_pct: 25.0,
+            best_cv_avr_pct: Qty::new(15.0),
+            acceptable_cv_avr_pct: Qty::new(25.0),
             basis: BASIS,
         },
     ]
@@ -683,46 +692,50 @@ pub fn reference_precision_policy_defaults() -> Vec<PrecisionReferenceLevel> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GyGeneralInput {
     /// Sample mass `M_S` (g).
-    pub sample_mass_g: f64,
+    pub sample_mass_g: Qty<Grams>,
     /// Lot mass `M_L` (g); strictly greater than `M_S`.
-    pub lot_mass_g: f64,
+    pub lot_mass_g: Qty<Grams>,
     /// Mineralogical factor `c` (g/cm³).
-    pub mineralogical_c_g_per_cm3: f64,
+    pub mineralogical_c_g_per_cm3: Qty<MineralogicalDensity>,
     /// Shape factor `f` (dimensionless, `(0, 1]`, typically ~0.5).
-    pub shape_f: f64,
+    pub shape_f: Qty<Ratio>,
     /// Granulometric factor `g` (dimensionless, `(0, 1]`, typically ~0.25).
-    pub granulometric_g: f64,
+    pub granulometric_g: Qty<Ratio>,
     /// Liberation factor `l` (dimensionless, `(0, 1]`).
-    pub liberation_l: f64,
+    pub liberation_l: Qty<Ratio>,
     /// Nominal top particle size `d` (cm).
-    pub nominal_diameter_cm: f64,
+    pub nominal_diameter_cm: Qty<Centimetres>,
 }
 
 /// Evaluates Gy's general FSE variance `σ²_FSE = (1/M_S - 1/M_L) * c * f * g * l * d^3`.
-pub fn gy_general_fse_variance(input: &GyGeneralInput) -> Result<f64, QaqcError> {
-    if !(input.sample_mass_g.is_finite()
-        && input.lot_mass_g.is_finite()
-        && input.sample_mass_g > 0.0
-        && input.lot_mass_g > input.sample_mass_g)
+pub fn gy_general_fse_variance(input: &GyGeneralInput) -> Result<Qty<RelativeVariance>, QaqcError> {
+    let sample_mass_g = input.sample_mass_g.value();
+    let lot_mass_g = input.lot_mass_g.value();
+    let mineralogical_c = input.mineralogical_c_g_per_cm3.value();
+    let shape_f = input.shape_f.value();
+    let granulometric_g = input.granulometric_g.value();
+    let liberation_l = input.liberation_l.value();
+    let nominal_diameter_cm = input.nominal_diameter_cm.value();
+    if !(sample_mass_g.is_finite()
+        && lot_mass_g.is_finite()
+        && sample_mass_g > 0.0
+        && lot_mass_g > sample_mass_g)
     {
         return Err(QaqcError::invalid(
             "gy.mass",
-            format!(
-                "require 0 < sample_mass_g ({}) < lot_mass_g ({})",
-                input.sample_mass_g, input.lot_mass_g
-            ),
+            format!("require 0 < sample_mass_g ({sample_mass_g}) < lot_mass_g ({lot_mass_g})"),
         ));
     }
-    if !(input.mineralogical_c_g_per_cm3.is_finite() && input.mineralogical_c_g_per_cm3 > 0.0) {
+    if !(mineralogical_c.is_finite() && mineralogical_c > 0.0) {
         return Err(QaqcError::invalid(
             "gy.c",
-            format!("must be > 0, got {}", input.mineralogical_c_g_per_cm3),
+            format!("must be > 0, got {mineralogical_c}"),
         ));
     }
     for (name, val) in [
-        ("gy.f", input.shape_f),
-        ("gy.g", input.granulometric_g),
-        ("gy.l", input.liberation_l),
+        ("gy.f", shape_f),
+        ("gy.g", granulometric_g),
+        ("gy.l", liberation_l),
     ] {
         if !(val.is_finite() && val > 0.0 && val <= 1.0) {
             return Err(QaqcError::invalid(
@@ -731,18 +744,18 @@ pub fn gy_general_fse_variance(input: &GyGeneralInput) -> Result<f64, QaqcError>
             ));
         }
     }
-    if !(input.nominal_diameter_cm.is_finite() && input.nominal_diameter_cm > 0.0) {
+    if !(nominal_diameter_cm.is_finite() && nominal_diameter_cm > 0.0) {
         return Err(QaqcError::invalid(
             "gy.d_cm",
-            format!("must be > 0, got {}", input.nominal_diameter_cm),
+            format!("must be > 0, got {nominal_diameter_cm}"),
         ));
     }
-    let d3 = input.nominal_diameter_cm * input.nominal_diameter_cm * input.nominal_diameter_cm;
-    let var = (1.0 / input.sample_mass_g - 1.0 / input.lot_mass_g)
-        * input.mineralogical_c_g_per_cm3
-        * input.shape_f
-        * input.granulometric_g
-        * input.liberation_l
+    let d3 = nominal_diameter_cm * nominal_diameter_cm * nominal_diameter_cm;
+    let var = (1.0 / sample_mass_g - 1.0 / lot_mass_g)
+        * mineralogical_c
+        * shape_f
+        * granulometric_g
+        * liberation_l
         * d3;
     if !var.is_finite() {
         return Err(QaqcError::NumericalFailure {
@@ -750,7 +763,7 @@ pub fn gy_general_fse_variance(input: &GyGeneralInput) -> Result<f64, QaqcError>
             detail: "FSE relative variance overflowed to non-finite value".to_string(),
         });
     }
-    Ok(var)
+    Ok(Qty::new(var))
 }
 
 /// Calibration provenance of Gy's `(K, α)` constants (plan §12.3, E361–E363).
@@ -776,28 +789,28 @@ pub enum GyCalibrationMethod {
 #[derive(Clone, Debug, PartialEq)]
 pub struct GyCalibratedConstants {
     /// Sampling constant `K` (`g · cm^-α`).
-    pub k: f64,
+    pub k: Qty<GyConstant>,
     /// Granulometric exponent `α` (typically `1.5`, in `(0, 3]`).
-    pub alpha: f64,
+    pub alpha: Qty<GyExponent>,
     /// How `K` and `α` were obtained.
     pub method: GyCalibrationMethod,
     /// Reference grade at which `K` was calibrated (mass fraction or consistent positive grade unit).
-    pub calibration_grade: f64,
+    pub calibration_grade: Qty<MassFraction>,
     /// Valid lower grade bound for this calibration (`E359`).
-    pub valid_grade_min: f64,
+    pub valid_grade_min: Qty<MassFraction>,
     /// Valid upper grade bound for this calibration (`E359`).
-    pub valid_grade_max: f64,
+    pub valid_grade_max: Qty<MassFraction>,
 }
 
 /// Calibration grade validity window for [`GyCalibratedConstants`] (`E359`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GyGradeWindow {
     /// Reference grade at which `K` was calibrated.
-    pub calibration_grade: f64,
+    pub calibration_grade: Qty<MassFraction>,
     /// Valid lower grade bound.
-    pub valid_grade_min: f64,
+    pub valid_grade_min: Qty<MassFraction>,
     /// Valid upper grade bound.
-    pub valid_grade_max: f64,
+    pub valid_grade_max: Qty<MassFraction>,
 }
 
 impl GyCalibratedConstants {
@@ -818,31 +831,32 @@ impl GyCalibratedConstants {
 
     /// Validates Gy constants and grade validity bounds.
     pub fn validate(&self) -> Result<(), QaqcError> {
-        if !(self.k.is_finite() && self.k > 0.0) {
-            return Err(QaqcError::invalid(
-                "gy.k",
-                format!("must be > 0, got {}", self.k),
-            ));
+        let k = self.k.value();
+        let alpha = self.alpha.value();
+        let calibration_grade = self.calibration_grade.value();
+        let valid_grade_min = self.valid_grade_min.value();
+        let valid_grade_max = self.valid_grade_max.value();
+        if !(k.is_finite() && k > 0.0) {
+            return Err(QaqcError::invalid("gy.k", format!("must be > 0, got {k}")));
         }
-        if !(self.alpha.is_finite() && self.alpha > 0.0 && self.alpha <= 3.0) {
+        if !(alpha.is_finite() && alpha > 0.0 && alpha <= 3.0) {
             return Err(QaqcError::invalid(
                 "gy.alpha",
-                format!("must lie in (0, 3], got {}", self.alpha),
+                format!("must lie in (0, 3], got {alpha}"),
             ));
         }
-        if !(self.calibration_grade.is_finite()
-            && self.calibration_grade > 0.0
-            && self.valid_grade_min.is_finite()
-            && self.valid_grade_max.is_finite()
-            && self.valid_grade_min > 0.0
-            && self.valid_grade_min <= self.calibration_grade
-            && self.calibration_grade <= self.valid_grade_max)
+        if !(calibration_grade.is_finite()
+            && calibration_grade > 0.0
+            && valid_grade_min.is_finite()
+            && valid_grade_max.is_finite()
+            && valid_grade_min > 0.0
+            && valid_grade_min <= calibration_grade
+            && calibration_grade <= valid_grade_max)
         {
             return Err(QaqcError::invalid(
                 "gy.calibration_grade",
                 format!(
-                    "require 0 < valid_grade_min ({}) <= calibration_grade ({}) <= valid_grade_max ({})",
-                    self.valid_grade_min, self.calibration_grade, self.valid_grade_max
+                    "require 0 < valid_grade_min ({valid_grade_min}) <= calibration_grade ({calibration_grade}) <= valid_grade_max ({valid_grade_max})"
                 ),
             ));
         }
@@ -854,36 +868,36 @@ impl GyCalibratedConstants {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ThirtyPiecesInput {
     /// Observed relative variance of the 30 pieces (e.g. `9.41` in FX-1).
-    pub relative_variance: f64,
+    pub relative_variance: Qty<RelativeVariance>,
     /// Mean piece mass in grams (e.g. `2889.0` g in FX-1).
-    pub mean_piece_mass_g: f64,
+    pub mean_piece_mass_g: Qty<Grams>,
     /// Either equivalent sphere diameter (cm) to convert via `d_N = d_sphere / 0.25^(1/3)`,
     /// or direct nominal diameter `d_N` (cm).
     pub diameter: ThirtyPiecesDiameter,
     /// Exponent `α` (typically `1.5`).
-    pub alpha: f64,
+    pub alpha: Qty<GyExponent>,
     /// Grade at which the 30-pieces test was calibrated.
-    pub calibration_grade: f64,
+    pub calibration_grade: Qty<MassFraction>,
     /// Lower valid grade bound (`E359`).
-    pub valid_grade_min: f64,
+    pub valid_grade_min: Qty<MassFraction>,
     /// Upper valid grade bound (`E359`).
-    pub valid_grade_max: f64,
+    pub valid_grade_max: Qty<MassFraction>,
 }
 
 /// Diameter input convention for [`calibrate_thirty_pieces`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ThirtyPiecesDiameter {
     /// Equivalent sphere diameter `d_s` (cm), converted via `d_N = d_s / 0.25^(1/3)` (FX-1).
-    EquivalentSphereCm(f64),
+    EquivalentSphereCm(Qty<Centimetres>),
     /// Direct nominal diameter `d_N` (cm).
-    NominalCm(f64),
+    NominalCm(Qty<Centimetres>),
 }
 
 /// Result of calibrating Gy's `K` from a 30-pieces experiment (`FX-1`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ThirtyPiecesCalibration {
     /// Nominal particle diameter `d_N` (cm).
-    pub nominal_diameter_cm: f64,
+    pub nominal_diameter_cm: Qty<Centimetres>,
     /// Calibrated constants with `GyCalibrationMethod::ThirtyPieces`.
     pub constants: GyCalibratedConstants,
 }
@@ -892,26 +906,30 @@ pub struct ThirtyPiecesCalibration {
 pub fn calibrate_thirty_pieces(
     input: &ThirtyPiecesInput,
 ) -> Result<ThirtyPiecesCalibration, QaqcError> {
-    if !(input.relative_variance.is_finite() && input.relative_variance > 0.0) {
+    let relative_variance = input.relative_variance.value();
+    let mean_piece_mass_g = input.mean_piece_mass_g.value();
+    let alpha = input.alpha.value();
+    if !(relative_variance.is_finite() && relative_variance > 0.0) {
         return Err(QaqcError::invalid(
             "thirty_pieces.relative_variance",
-            format!("must be > 0, got {}", input.relative_variance),
+            format!("must be > 0, got {relative_variance}"),
         ));
     }
-    if !(input.mean_piece_mass_g.is_finite() && input.mean_piece_mass_g > 0.0) {
+    if !(mean_piece_mass_g.is_finite() && mean_piece_mass_g > 0.0) {
         return Err(QaqcError::invalid(
             "thirty_pieces.mean_piece_mass_g",
-            format!("must be > 0, got {}", input.mean_piece_mass_g),
+            format!("must be > 0, got {mean_piece_mass_g}"),
         ));
     }
-    if !(input.alpha.is_finite() && input.alpha > 0.0 && input.alpha <= 3.0) {
+    if !(alpha.is_finite() && alpha > 0.0 && alpha <= 3.0) {
         return Err(QaqcError::invalid(
             "thirty_pieces.alpha",
-            format!("must lie in (0, 3], got {}", input.alpha),
+            format!("must lie in (0, 3], got {alpha}"),
         ));
     }
     let nominal_diameter_cm = match input.diameter {
         ThirtyPiecesDiameter::EquivalentSphereCm(d_s) => {
+            let d_s = d_s.value();
             if !(d_s.is_finite() && d_s > 0.0) {
                 return Err(QaqcError::invalid(
                     "thirty_pieces.sphere_diameter_cm",
@@ -921,6 +939,7 @@ pub fn calibrate_thirty_pieces(
             d_s / pow_pos(0.25, 1.0 / 3.0)
         }
         ThirtyPiecesDiameter::NominalCm(d_n) => {
+            let d_n = d_n.value();
             if !(d_n.is_finite() && d_n > 0.0) {
                 return Err(QaqcError::invalid(
                     "thirty_pieces.nominal_diameter_cm",
@@ -931,10 +950,9 @@ pub fn calibrate_thirty_pieces(
         }
     };
 
-    let k = input.relative_variance * input.mean_piece_mass_g
-        / pow_pos(nominal_diameter_cm, input.alpha);
+    let k = relative_variance * mean_piece_mass_g / pow_pos(nominal_diameter_cm, alpha);
     let constants = GyCalibratedConstants {
-        k,
+        k: Qty::new(k),
         alpha: input.alpha,
         method: GyCalibrationMethod::ThirtyPieces,
         calibration_grade: input.calibration_grade,
@@ -944,7 +962,7 @@ pub fn calibrate_thirty_pieces(
     constants.validate()?;
 
     Ok(ThirtyPiecesCalibration {
-        nominal_diameter_cm,
+        nominal_diameter_cm: Qty::new(nominal_diameter_cm),
         constants,
     })
 }
@@ -955,11 +973,11 @@ pub struct GySamplingStage {
     /// Human-readable stage name (e.g. `"crush_2mm_split"`).
     pub stage_name: String,
     /// Nominal top particle size `d_N` (cm) entering the split.
-    pub nominal_diameter_cm: f64,
+    pub nominal_diameter_cm: Qty<Centimetres>,
     /// Input lot mass `M_L` (g).
-    pub lot_mass_g: f64,
+    pub lot_mass_g: Qty<Grams>,
     /// Output sample mass `M_S` (g), strictly less than `lot_mass_g`.
-    pub sample_mass_g: f64,
+    pub sample_mass_g: Qty<Grams>,
     /// Number of increments or cutter passes forming the split (flagged when `< 30`).
     pub increments: usize,
 }
@@ -970,9 +988,9 @@ pub struct GyNomogramRequest {
     /// Calibrated (or assumed) Gy constants with calibration grade range.
     pub constants: GyCalibratedConstants,
     /// Grade level at which the protocol is being evaluated (checked against calibration range, `E359`).
-    pub evaluation_grade: f64,
+    pub evaluation_grade: Qty<MassFraction>,
     /// Policy acceptance safety line on relative variance (default `0.01`, `E360`).
-    pub safety_line_rel_var: f64,
+    pub safety_line_rel_var: Qty<RelativeVariance>,
     /// Ordered sampling stages.
     pub stages: Vec<GySamplingStage>,
 }
@@ -1001,9 +1019,9 @@ pub struct GyStageOutcome {
     /// Stage name.
     pub stage_name: String,
     /// Stage FSE relative variance `K * d_N^α * (1/M_S - 1/M_L)`.
-    pub fse_rel_var: f64,
+    pub fse_rel_var: Qty<RelativeVariance>,
     /// Stage relative standard error `100 * sqrt(fse_rel_var)` (%).
-    pub fse_rel_sd_pct: f64,
+    pub fse_rel_sd_pct: Qty<Percent>,
     /// `true` when `fse_rel_var > safety_line_rel_var`.
     pub exceeds_safety_line: bool,
     /// `true` when `increments < 30` (AMG PDF 144).
@@ -1020,13 +1038,13 @@ pub struct GyNomogramReport {
     /// Calibration method provenance.
     pub calibration_method: GyCalibrationMethod,
     /// Policy safety line used (default `0.01`).
-    pub safety_line_rel_var: f64,
+    pub safety_line_rel_var: Qty<RelativeVariance>,
     /// Per-stage FSE breakdown.
     pub stages: Vec<GyStageOutcome>,
     /// Total cumulative FSE relative variance across stages (`Σ σ²_FSE,i`).
-    pub total_fse_rel_var: f64,
+    pub total_fse_rel_var: Qty<RelativeVariance>,
     /// Total cumulative FSE relative standard error `100 * sqrt(Σ σ²_FSE,i)` (%).
-    pub total_fse_rel_sd_pct: f64,
+    pub total_fse_rel_sd_pct: Qty<Percent>,
     /// `true` iff total FSE variance is within the safety line AND no stage has `< 30` increments
     /// AND `validity == WithinValidity`.
     pub protocol_within_policy: bool,
@@ -1035,16 +1053,18 @@ pub struct GyNomogramReport {
 /// Evaluates a Gy calibrated sampling protocol across one or more splitting stages (`BD-284`).
 pub fn evaluate_gy_nomogram(request: &GyNomogramRequest) -> Result<GyNomogramReport, QaqcError> {
     request.constants.validate()?;
-    if !(request.evaluation_grade.is_finite() && request.evaluation_grade > 0.0) {
+    let evaluation_grade = request.evaluation_grade.value();
+    let safety_line_rel_var = request.safety_line_rel_var.value();
+    if !(evaluation_grade.is_finite() && evaluation_grade > 0.0) {
         return Err(QaqcError::invalid(
             "gy.evaluation_grade",
-            format!("must be > 0, got {}", request.evaluation_grade),
+            format!("must be > 0, got {evaluation_grade}"),
         ));
     }
-    if !(request.safety_line_rel_var.is_finite() && request.safety_line_rel_var > 0.0) {
+    if !(safety_line_rel_var.is_finite() && safety_line_rel_var > 0.0) {
         return Err(QaqcError::invalid(
             "gy.safety_line_rel_var",
-            format!("must be > 0, got {}", request.safety_line_rel_var),
+            format!("must be > 0, got {safety_line_rel_var}"),
         ));
     }
     if request.stages.is_empty() {
@@ -1059,8 +1079,8 @@ pub fn evaluate_gy_nomogram(request: &GyNomogramRequest) -> Result<GyNomogramRep
         GyCalibrationMethod::Assumed { .. } => NomogramEvidence::Speculative,
         _ => NomogramEvidence::Derived,
     };
-    let validity = if request.evaluation_grade >= request.constants.valid_grade_min
-        && request.evaluation_grade <= request.constants.valid_grade_max
+    let validity = if evaluation_grade >= request.constants.valid_grade_min.value()
+        && evaluation_grade <= request.constants.valid_grade_max.value()
     {
         NomogramValidity::WithinValidity
     } else {
@@ -1075,28 +1095,31 @@ pub fn evaluate_gy_nomogram(request: &GyNomogramRequest) -> Result<GyNomogramRep
         if st.stage_name.trim().is_empty() {
             return Err(QaqcError::invalid("gy.stage.name", "must not be empty"));
         }
-        if !(st.nominal_diameter_cm.is_finite() && st.nominal_diameter_cm > 0.0) {
+        let nominal_diameter_cm = st.nominal_diameter_cm.value();
+        let sample_mass_g = st.sample_mass_g.value();
+        let lot_mass_g = st.lot_mass_g.value();
+        if !(nominal_diameter_cm.is_finite() && nominal_diameter_cm > 0.0) {
             return Err(QaqcError::invalid(
                 "gy.stage.nominal_diameter_cm",
                 format!("stage '{}': diameter must be > 0", st.stage_name),
             ));
         }
-        if !(st.sample_mass_g.is_finite()
-            && st.lot_mass_g.is_finite()
-            && st.sample_mass_g > 0.0
-            && st.lot_mass_g > st.sample_mass_g)
+        if !(sample_mass_g.is_finite()
+            && lot_mass_g.is_finite()
+            && sample_mass_g > 0.0
+            && lot_mass_g > sample_mass_g)
         {
             return Err(QaqcError::invalid(
                 "gy.stage.mass",
                 format!(
-                    "stage '{}': require 0 < sample_mass_g ({}) < lot_mass_g ({})",
-                    st.stage_name, st.sample_mass_g, st.lot_mass_g
+                    "stage '{}': require 0 < sample_mass_g ({sample_mass_g}) < lot_mass_g ({lot_mass_g})",
+                    st.stage_name
                 ),
             ));
         }
-        let var = request.constants.k
-            * pow_pos(st.nominal_diameter_cm, request.constants.alpha)
-            * (1.0 / st.sample_mass_g - 1.0 / st.lot_mass_g);
+        let var = request.constants.k.value()
+            * pow_pos(nominal_diameter_cm, request.constants.alpha.value())
+            * (1.0 / sample_mass_g - 1.0 / lot_mass_g);
         if !var.is_finite() {
             return Err(QaqcError::NumericalFailure {
                 context: format!("gy.stage '{}'", st.stage_name),
@@ -1117,15 +1140,15 @@ pub fn evaluate_gy_nomogram(request: &GyNomogramRequest) -> Result<GyNomogramRep
         }
         stage_outcomes.push(GyStageOutcome {
             stage_name: st.stage_name.clone(),
-            fse_rel_var: var,
-            fse_rel_sd_pct: 100.0 * det::sqrt(var),
-            exceeds_safety_line: var > request.safety_line_rel_var,
+            fse_rel_var: Qty::new(var),
+            fse_rel_sd_pct: Qty::new(100.0 * det::sqrt(var)),
+            exceeds_safety_line: var > safety_line_rel_var,
             insufficient_increments,
         });
     }
 
     let protocol_within_policy = validity == NomogramValidity::WithinValidity
-        && total_fse_rel_var <= request.safety_line_rel_var
+        && total_fse_rel_var <= safety_line_rel_var
         && !any_increment_flag;
 
     Ok(GyNomogramReport {
@@ -1134,8 +1157,8 @@ pub fn evaluate_gy_nomogram(request: &GyNomogramRequest) -> Result<GyNomogramRep
         calibration_method: request.constants.method.clone(),
         safety_line_rel_var: request.safety_line_rel_var,
         stages: stage_outcomes,
-        total_fse_rel_var,
-        total_fse_rel_sd_pct: 100.0 * det::sqrt(total_fse_rel_var),
+        total_fse_rel_var: Qty::new(total_fse_rel_var),
+        total_fse_rel_sd_pct: Qty::new(100.0 * det::sqrt(total_fse_rel_var)),
         protocol_within_policy,
     })
 }
@@ -1158,22 +1181,22 @@ pub enum InformationOption {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct NuggetSplitInput {
     /// Duplicate relative variance at composite support (`σ²_samp >= 0`).
-    pub duplicate_rel_var_at_composite: f64,
+    pub duplicate_rel_var_at_composite: Qty<RelativeVariance>,
     /// Pairwise-relative-variogram total nugget (`C_0 > 0`).
-    pub variogram_relative_nugget: f64,
+    pub variogram_relative_nugget: Qty<RelativeVariance>,
     /// Policy threshold share above which `ImproveSamplingProtocol` enters Helm's options (e.g. `0.50`).
-    pub policy_share_threshold: f64,
+    pub policy_share_threshold: Qty<Ratio>,
 }
 
 /// Output of the nugget split feeding Helm's EVSI options (`E390`, plan §12.3).
 #[derive(Clone, Debug, PartialEq)]
 pub struct NuggetSplitDecision {
     /// Sampling share of the total nugget (`σ²_samp / C_0`, in `[0, 1]`).
-    pub sampling_share: f64,
+    pub sampling_share: Qty<Ratio>,
     /// Geological share of the total nugget (`1 - sampling_share`).
-    pub geological_share: f64,
+    pub geological_share: Qty<Ratio>,
     /// Implied geological nugget (`C_0 - σ²_samp >= 0`).
-    pub geological_nugget: f64,
+    pub geological_nugget: Qty<RelativeVariance>,
     /// Whether `sampling_share > policy_share_threshold`.
     pub sampling_dominates: bool,
     /// Candidate information options forwarded to Helm for equal-basis EVSI pricing.
@@ -1185,42 +1208,42 @@ pub struct NuggetSplitDecision {
 /// Refuses (`FMINE-REF-104` `NonIdentifiable`) when duplicate variance exceeds the total variogram
 /// nugget rather than clamping the geological nugget to zero.
 pub fn evaluate_nugget_split(input: &NuggetSplitInput) -> Result<NuggetSplitDecision, QaqcError> {
-    if !(input.duplicate_rel_var_at_composite.is_finite()
-        && input.duplicate_rel_var_at_composite >= 0.0)
-    {
+    let dup_var = input.duplicate_rel_var_at_composite.value();
+    let var_nugget = input.variogram_relative_nugget.value();
+    let policy_share_threshold = input.policy_share_threshold.value();
+    if !(dup_var.is_finite() && dup_var >= 0.0) {
         return Err(QaqcError::invalid(
             "nugget_split.duplicate_rel_var_at_composite",
-            format!("must be >= 0, got {}", input.duplicate_rel_var_at_composite),
+            format!("must be >= 0, got {dup_var}"),
         ));
     }
-    if !(input.variogram_relative_nugget.is_finite() && input.variogram_relative_nugget > 0.0) {
+    if !(var_nugget.is_finite() && var_nugget > 0.0) {
         return Err(QaqcError::invalid(
             "nugget_split.variogram_relative_nugget",
-            format!("must be > 0, got {}", input.variogram_relative_nugget),
+            format!("must be > 0, got {var_nugget}"),
         ));
     }
-    if !(input.policy_share_threshold.is_finite()
-        && input.policy_share_threshold > 0.0
-        && input.policy_share_threshold < 1.0)
+    if !(policy_share_threshold.is_finite()
+        && policy_share_threshold > 0.0
+        && policy_share_threshold < 1.0)
     {
         return Err(QaqcError::invalid(
             "nugget_split.policy_share_threshold",
-            format!("must lie in (0, 1), got {}", input.policy_share_threshold),
+            format!("must lie in (0, 1), got {policy_share_threshold}"),
         ));
     }
-    if input.duplicate_rel_var_at_composite > input.variogram_relative_nugget {
+    if dup_var > var_nugget {
         return Err(QaqcError::NonIdentifiable {
             detail: format!(
-                "composite duplicate relative variance ({}) exceeds pairwise-relative variogram nugget ({}); geological nugget cannot be negative",
-                input.duplicate_rel_var_at_composite, input.variogram_relative_nugget
+                "composite duplicate relative variance ({dup_var}) exceeds pairwise-relative variogram nugget ({var_nugget}); geological nugget cannot be negative"
             ),
         });
     }
 
-    let sampling_share = input.duplicate_rel_var_at_composite / input.variogram_relative_nugget;
-    let geological_nugget = input.variogram_relative_nugget - input.duplicate_rel_var_at_composite;
+    let sampling_share = dup_var / var_nugget;
+    let geological_nugget = var_nugget - dup_var;
     let geological_share = 1.0 - sampling_share;
-    let sampling_dominates = sampling_share > input.policy_share_threshold;
+    let sampling_dominates = sampling_share > policy_share_threshold;
 
     let helm_options = if sampling_dominates {
         vec![
@@ -1232,9 +1255,9 @@ pub fn evaluate_nugget_split(input: &NuggetSplitInput) -> Result<NuggetSplitDeci
     };
 
     Ok(NuggetSplitDecision {
-        sampling_share,
-        geological_share,
-        geological_nugget,
+        sampling_share: Qty::new(sampling_share),
+        geological_share: Qty::new(geological_share),
+        geological_nugget: Qty::new(geological_nugget),
         sampling_dominates,
         helm_options,
     })

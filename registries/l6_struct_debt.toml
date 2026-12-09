@@ -24,8 +24,3 @@ max_fields = 129
 crate = "fmine-infer"
 max_returns = 42
 max_fields = 103
-
-[[debt]]
-crate = "fmine-qaqc"
-max_returns = 6
-max_fields = 159
