@@ -209,15 +209,15 @@ mod tests {
             metal: "Gold".to_string(),
             period_label: "SYNTHETIC-FY".to_string(),
             site_rows: Vec::new(),
-            site_numerator_sum_usd_m: 5931.0,
-            l_corp_numerator_adj_usd_m: -49.0,
-            consolidated_numerator_usd_m: 5882.0,
-            site_sales_sum: 3956.0,
-            l_jv_sales_adj: 17.0,
-            consolidated_sales: 3973.0,
-            computed_consolidated_aisc: 5_882_000.0 / 3973.0,
-            reported_consolidated_aisc: 1484.0,
-            rounding_bridge_per_unit: 1484.0 - (5_882_000.0 / 3973.0),
+            site_numerator_sum_usd_m: Qty::new(5931.0),
+            l_corp_numerator_adj_usd_m: Qty::new(-49.0),
+            consolidated_numerator_usd_m: Qty::new(5882.0),
+            site_sales_sum: Qty::new(3956.0),
+            l_jv_sales_adj: Qty::new(17.0),
+            consolidated_sales: Qty::new(3973.0),
+            computed_consolidated_aisc: Qty::new(5_882_000.0 / 3973.0),
+            reported_consolidated_aisc: Qty::new(1484.0),
+            rounding_bridge_per_unit: Qty::new(1484.0 - (5_882_000.0 / 3973.0)),
             consolidated_anchor: anchor,
         };
         let err = fy24
@@ -388,11 +388,11 @@ mod tests {
         )
         .expect("converges");
         assert!(sol.iterations < 50);
-        assert!(sol.grade > 0.0015 && sol.grade < 0.0030);
+        assert!(sol.grade.value() > 0.0015 && sol.grade.value() < 0.0030);
         assert!(
-            sol.residual < CUTOFF_TOL,
+            sol.residual.value() < CUTOFF_TOL,
             "fixed-point residual {}",
-            sol.residual
+            sol.residual.value()
         );
     }
 
@@ -446,8 +446,8 @@ mod tests {
                 |_| 1.2
             ),
             Err(CutoffError::RecoveryOutOfDomain {
-                at_grade: 0.0025,
-                value: 1.2
+                at_grade: Qty::new(0.0025),
+                value: Qty::new(1.2)
             })
         );
         assert_eq!(
@@ -458,8 +458,8 @@ mod tests {
                 |_| 0.0
             ),
             Err(CutoffError::RecoveryOutOfDomain {
-                at_grade: 0.0025,
-                value: 0.0
+                at_grade: Qty::new(0.0025),
+                value: Qty::new(0.0)
             })
         );
         assert!(matches!(
@@ -479,7 +479,7 @@ mod tests {
             |_| 1.0,
         )
         .expect("recovery 1 is valid");
-        assert!((one.grade - 14.5 / 8_500.0).abs() < 1e-12);
+        assert!((one.grade.value() - 14.5 / 8_500.0).abs() < 1e-12);
 
         // A jump discontinuity right at the candidate fixed point has last_step == 0 on one call
         // but residual >= CUTOFF_TOL on the fixed-point check, so it must never return Ok.
@@ -505,7 +505,7 @@ mod tests {
                 last_step,
             } => {
                 assert_eq!(iterations, CUTOFF_MAX_ITER);
-                assert!(last_step >= CUTOFF_TOL);
+                assert!(last_step.value() >= CUTOFF_TOL);
             }
             other => panic!("expected NotConverged for discontinuous residual, got {other:?}"),
         }
@@ -533,7 +533,7 @@ mod tests {
                 last_step,
             } => {
                 assert_eq!(iterations, CUTOFF_MAX_ITER);
-                assert!(last_step >= CUTOFF_TOL);
+                assert!(last_step.value() >= CUTOFF_TOL);
             }
             other => panic!("expected NotConverged, got {other:?}"),
         }
@@ -570,12 +570,13 @@ mod tests {
                 recovery,
             ) {
                 Ok(sol) => {
-                    let implied = cost / (price * recovery(sol.grade));
+                    let implied = cost / (price * recovery(sol.grade.value()));
                     assert!(
-                        (sol.grade - implied).abs() < 1e-8 && sol.residual < CUTOFF_TOL,
+                        (sol.grade.value() - implied).abs() < 1e-8
+                            && sol.residual.value() < CUTOFF_TOL,
                         "case {case}: grade {} vs implied {implied} (residual {})",
-                        sol.grade,
-                        sol.residual
+                        sol.grade.value(),
+                        sol.residual.value()
                     );
                 }
                 Err(CutoffError::NotConverged { .. } | CutoffError::RecoveryOutOfDomain { .. }) => {

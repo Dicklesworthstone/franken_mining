@@ -101,7 +101,12 @@ fn env_or<T: std::str::FromStr>(key: &str, default: T) -> T {
 
 /// `toposort::pcpsp::lp`'s relaxation, handed to PDLP.
 fn to_lp(r: lp::Relaxation) -> LpProblem {
-    LpProblem::new(r.cost, &r.matrix, r.row_lo, r.row_hi, r.col_lo, r.col_hi).unwrap()
+    let cost: Vec<f64> = r.cost.into_iter().map(fmine_units::Qty::value).collect();
+    let row_lo: Vec<f64> = r.row_lo.into_iter().map(fmine_units::Qty::value).collect();
+    let row_hi: Vec<f64> = r.row_hi.into_iter().map(fmine_units::Qty::value).collect();
+    let col_lo: Vec<f64> = r.col_lo.into_iter().map(fmine_units::Qty::value).collect();
+    let col_hi: Vec<f64> = r.col_hi.into_iter().map(fmine_units::Qty::value).collect();
+    LpProblem::new(cost, &r.matrix, row_lo, row_hi, col_lo, col_hi).unwrap()
 }
 
 /// What MineLib's own split schedule is worth here, in `f64`, and how far it is from whole and within limits.
@@ -237,7 +242,7 @@ fn minelib_pcpsp_schedules_pass_the_checker_and_report_gate_push_topo() {
             let relaxed = to_lp(relaxation(&model, pit, DECIMALS).unwrap());
             let t0 = Instant::now();
             let options = PdlpOptions {
-                tolerance: tol,
+                tolerance: fmine_units::Qty::new(tol),
                 max_iterations: u64::MAX,
                 threads,
             };
@@ -246,17 +251,18 @@ fn minelib_pcpsp_schedules_pass_the_checker_and_report_gate_push_topo() {
             })
             .unwrap();
             let lp_s = t0.elapsed().as_secs_f64();
-            let certified = s.bound().map(|b| -b.value());
+            let certified = s.bound().map(|b| -b.value().value());
+            let sx: Vec<f64> = s.x().iter().map(|v| v.value()).collect();
             if let Some(path) = &cache {
                 let head = [certified.unwrap_or(f64::NAN), lp_s];
                 let bytes: Vec<u8> = head
                     .iter()
-                    .chain(s.x())
+                    .chain(&sx)
                     .flat_map(|v| v.to_le_bytes())
                     .collect();
                 std::fs::write(path, bytes).unwrap();
             }
-            (s.x().to_vec(), certified, lp_s, format!("{:?}", s.status()))
+            (sx, certified, lp_s, format!("{:?}", s.status()))
         };
         // A block outside the pit has no column: it is never mined in the LP.
         let solution = Solution::new(&model, pit, &x).unwrap();
@@ -278,7 +284,7 @@ fn minelib_pcpsp_schedules_pass_the_checker_and_report_gate_push_topo() {
         for (start, i) in starts.iter().zip(&found.searched) {
             let at = format!(
                 "threshold {}{}",
-                start.threshold,
+                start.threshold.value(),
                 if start.released { ", LP release" } else { "" }
             );
             let c = check(

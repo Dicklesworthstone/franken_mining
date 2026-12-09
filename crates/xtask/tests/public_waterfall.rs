@@ -418,8 +418,8 @@ fn selected_aggregate_bridges_recover_exact_cost_and_sales_effects_with_source_p
             assert_eq!(exact_sum, Rat::from_integer(expected));
             for bar in bridge.bars() {
                 assert!(
-                    bar.enclosure[0] <= bar.point.as_f64()
-                        && bar.point.as_f64() <= bar.enclosure[1]
+                    bar.enclosure[0].value() <= bar.point.as_qty().value()
+                        && bar.point.as_qty().value() <= bar.enclosure[1].value()
                 );
                 let share_cells = if subject == "Region B" {
                     ["2030_stats.xlsx:QTD!A7", "2030_stats.xlsx:QTD!A8"]
@@ -663,10 +663,20 @@ fn tcc_waterfall_recovers_selected_rate_and_signed_first_block_known_answers() {
         assert_eq!(result.gap().printed_rate_gap_0, Rat::from_integer(0));
         assert_eq!(result.gap().printed_rate_gap_1, Rat::from_integer(0));
         assert_eq!(result.gap().printed_rate_gap, Rat::from_integer(0));
-        assert!((result.bars().iter().map(|b| b.point.as_f64()).sum::<f64>() - 250.0).abs() < 1e-9);
+        assert!(
+            (result
+                .bars()
+                .iter()
+                .map(|b| b.point.as_qty().value())
+                .sum::<f64>()
+                - 250.0)
+                .abs()
+                < 1e-9
+        );
         for bar in result.bars() {
             assert!(
-                bar.enclosure[0] <= bar.point.as_f64() && bar.point.as_f64() <= bar.enclosure[1]
+                bar.enclosure[0].value() <= bar.point.as_qty().value()
+                    && bar.point.as_qty().value() <= bar.enclosure[1].value()
             );
         }
     }
@@ -813,7 +823,7 @@ fn tcc_waterfall_moves_with_reconciled_first_block_source_values() {
         (result
             .bars()
             .iter()
-            .map(|bar| bar.point.as_f64())
+            .map(|bar| bar.point.as_qty().value())
             .sum::<f64>()
             - 500.0)
             .abs()
@@ -905,7 +915,14 @@ fn explicit_quarter_bridges_recover_known_effects_across_calendar_boundaries() {
             assert_eq!(bridge.gap().total_delta, Rat::from_integer(300));
             assert_eq!(bridge.gap().printed_rate_gap, Rat::from_integer(0));
             assert!(
-                (bridge.bars().iter().map(|b| b.point.as_f64()).sum::<f64>() - 300.0).abs() < 1e-9
+                (bridge
+                    .bars()
+                    .iter()
+                    .map(|b| b.point.as_qty().value())
+                    .sum::<f64>()
+                    - 300.0)
+                    .abs()
+                    < 1e-9
             );
             assert!(site(&selected, name).inputs.iter().all(|c| {
                 c.key.valid_period.code() == c.key.reporting_vintage.release
@@ -1255,10 +1272,19 @@ fn test_synthetic_four_seeded_outcomes_and_exact_gap() {
         assert_eq!(g.printed_rate_gap_0, Rat::from_integer(1));
         assert_eq!(g.printed_rate_gap_1, Rat::from_integer(1));
         assert_eq!(g.printed_rate_gap, Rat::from_integer(0));
-        assert!((b.bars().iter().map(|b| b.point.as_f64()).sum::<f64>() - 300.0).abs() < 1e-9);
+        assert!(
+            (b.bars()
+                .iter()
+                .map(|b| b.point.as_qty().value())
+                .sum::<f64>()
+                - 300.0)
+                .abs()
+                < 1e-9
+        );
         for bar in b.bars() {
             assert!(
-                bar.enclosure[0] <= bar.point.as_f64() && bar.point.as_f64() <= bar.enclosure[1]
+                bar.enclosure[0].value() <= bar.point.as_qty().value()
+                    && bar.point.as_qty().value() <= bar.enclosure[1].value()
             );
         }
     }
@@ -1448,7 +1474,11 @@ fn test_component_rounding_uses_each_displayed_precision() {
     ];
     for (bar, expected) in [(cash, expected_cash), (volume, expected_volume)] {
         for (bound, hand_answer) in bar.enclosure.iter().zip(expected) {
-            assert!((bound - hand_answer).abs() < 1e-9, "{}: {bar:?}", bar.id);
+            assert!(
+                (bound.value() - hand_answer).abs() < 1e-9,
+                "{}: {bar:?}",
+                bar.id
+            );
         }
     }
     // Formatting changes the uncertainty and source identity, never the nominal bridge or gap.
@@ -1464,7 +1494,10 @@ fn test_component_rounding_uses_each_displayed_precision() {
     let precise = bridge(&decimal, "Lmdi Site");
     let a = original.bars().iter().find(|b| b.id == "cost").unwrap();
     let b = precise.bars().iter().find(|b| b.id == "cost").unwrap();
-    assert!(b.enclosure[0] > a.enclosure[0] && b.enclosure[1] < a.enclosure[1]);
+    assert!(
+        b.enclosure[0].value() > a.enclosure[0].value()
+            && b.enclosure[1].value() < a.enclosure[1].value()
+    );
     assert_ne!(base.waterfall.digest(), decimal.digest());
 }
 
@@ -1512,7 +1545,7 @@ fn test_formatted_zero_keeps_numeric_radius_and_negative_lines_stay_signed() {
             .find(|b| b.id.contains("minesite sustaining"))
             .unwrap();
         assert_eq!(line.point, BarPoint::Exact(Rat::from_integer(0)));
-        widths.push(line.enclosure[1] - line.enclosure[0]);
+        widths.push(line.enclosure[1].value() - line.enclosure[0].value());
         let negative = site(&report.waterfall, "Heap Site")
             .inputs
             .iter()
@@ -1545,7 +1578,8 @@ fn test_grade_control_preserves_closure_without_identification() {
             .find(|b| b.id == id)
             .unwrap()
             .point
-            .as_f64()
+            .as_qty()
+            .value()
     };
     let grade_shift = effect(&b, "grade") - effect(&a, "grade");
     let balance_shift = effect(&b, "balance") - effect(&a, "balance");
@@ -1553,7 +1587,15 @@ fn test_grade_control_preserves_closure_without_identification() {
     assert!((grade_shift - independent).abs() < 1e-9);
     assert!((grade_shift + balance_shift).abs() < 1e-9);
     assert_eq!(a.gap(), b.gap());
-    assert!((b.bars().iter().map(|b| b.point.as_f64()).sum::<f64>() - 300.0).abs() < 1e-9);
+    assert!(
+        (b.bars()
+            .iter()
+            .map(|b| b.point.as_qty().value())
+            .sum::<f64>()
+            - 300.0)
+            .abs()
+            < 1e-9
+    );
     assert!(
         changed
             .waterfall
@@ -1774,7 +1816,10 @@ fn barrick_waterfall_counts_and_north_mara_match_independent_census() {
     assert_eq!(b.gap().total_delta, Rat::new(45640, 37).unwrap());
     assert_eq!(b.gap().printed_rate_gap, Rat::new(1905, 37).unwrap());
     assert!(
-        (b.bars().iter().map(|b| b.point.as_f64()).sum::<f64>()
+        (b.bars()
+            .iter()
+            .map(|b| b.point.as_qty().value())
+            .sum::<f64>()
             + b.gap().printed_rate_gap.to_f64()
             - 1285.0)
             .abs()

@@ -1256,8 +1256,8 @@ fn real_lumwana_matches_independent_source_oracle() {
             0.003_093_869_024_859_718_5,
         ),
     ] {
-        assert!((sd.approx - independent).abs() < 1e-17);
-        assert!(sd.enclosure[0] <= independent && independent <= sd.enclosure[1]);
+        assert!((sd.approx.value() - independent).abs() < 1e-17);
+        assert!(sd.enclosure[0].value() <= independent && independent <= sd.enclosure[1].value());
     }
     // These derived rational gaps were frozen from PDF + raw XLSX reads before inspecting Rust.
     let expected = [

@@ -182,12 +182,18 @@ fn cumulative_originals_keep_lmdi_signed_fallback_gaps_and_source_perimeters() {
                 assert_eq!(bridge.gap().total_delta, Rat::from_integer(expected));
                 assert_eq!(bridge.gap().printed_rate_gap, Rat::from_integer(0));
                 assert!(
-                    (bridge.bars().iter().map(|b| b.point.as_f64()).sum::<f64>() - expected as f64)
+                    (bridge
+                        .bars()
+                        .iter()
+                        .map(|b| b.point.as_qty().value())
+                        .sum::<f64>()
+                        - expected as f64)
                         .abs()
                         < 1e-8
                 );
                 assert!(bridge.bars().iter().all(|bar| {
-                    bar.enclosure[0] <= bar.point.as_f64() && bar.point.as_f64() <= bar.enclosure[1]
+                    bar.enclosure[0].value() <= bar.point.as_qty().value()
+                        && bar.point.as_qty().value() <= bar.enclosure[1].value()
                 }));
                 assert!(pair.inputs.iter().all(|input| {
                     input.key.valid_period == period(input.key.valid_period.year, quarter)
@@ -219,11 +225,9 @@ fn cumulative_originals_keep_lmdi_signed_fallback_gaps_and_source_perimeters() {
                     );
                 }
             } else {
-                assert!(
-                    heap.bars()
-                        .iter()
-                        .any(|bar| { bar.id.starts_with("line:") && bar.point.as_f64() < 0.0 })
-                );
+                assert!(heap.bars().iter().any(|bar| {
+                    bar.id.starts_with("line:") && bar.point.as_qty().value() < 0.0
+                }));
             }
             let company = site(&picked, "Total Gold");
             assert_eq!(company.aggregate_perimeters.len(), 2);
@@ -284,7 +288,7 @@ fn cumulative_production_moves_balance_and_sales_timing_with_exact_rate_closure(
     let effect = 300.0 / (1500.0_f64.ln() - 1200.0_f64.ln()) * 1.2_f64.ln();
     for (id, expected) in [("balance", -effect), ("sales_timing", effect)] {
         let bar = bridge.bars().iter().find(|bar| bar.id == id).unwrap();
-        assert!((bar.point.as_f64() - expected).abs() < 1e-8);
+        assert!((bar.point.as_qty().value() - expected).abs() < 1e-8);
         assert!(
             bar.inputs
                 .iter()
