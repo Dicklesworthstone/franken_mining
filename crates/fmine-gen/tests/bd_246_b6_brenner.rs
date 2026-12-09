@@ -15,6 +15,7 @@ use fmine_gen::b6_brenner::{
 use fmine_plant::measurements::sampler::{
     McfCheckInOutInput, P754TrainingStatus, PlantCapacityRecord,
 };
+use fmine_units::Qty;
 
 fn assert_close(actual: f64, expected: f64, tol: f64, label: &str) {
     assert!(
@@ -180,15 +181,15 @@ fn test_bd246_t6_2_gb41_live_rtd_deconvolution_and_g_cruc_6_tautological_mcf() {
     let loulo_shared = McfCheckInOutInput {
         site_id: "LOULO-SYNTH".to_string(),
         period_label: "2026Q2".to_string(),
-        check_in_feed_metal: 150_000.0,
-        check_out_accounted_metal: 150_000.0,
-        produced_metal: 138_000.0,
+        check_in_feed_metal: Qty::new(150_000.0),
+        check_out_accounted_metal: Qty::new(150_000.0),
+        produced_metal: Qty::new(138_000.0),
         plant_feed_flowmeter_id: "FM-MILL-01".to_string(),
         tonnage_mcf_flowmeter_id: "FM-MILL-01".to_string(),
         capacity: PlantCapacityRecord {
             site_id: "LOULO-SYNTH".to_string(),
-            nameplate_mtpa: 4.8,
-            demonstrated_mtpa: 5.1,
+            nameplate_mtpa: Qty::new(4.8),
+            demonstrated_mtpa: Qty::new(5.1),
             target_mtpa: None,
             peak_mtpa: None,
         },
@@ -214,15 +215,15 @@ fn test_bd246_t6_2_gb41_live_rtd_deconvolution_and_g_cruc_6_tautological_mcf() {
     let kibali_indep = McfCheckInOutInput {
         site_id: "KIBALI-SYNTH".to_string(),
         period_label: "2025FY".to_string(),
-        check_in_feed_metal: 700_000.0,
-        check_out_accounted_metal: 718_200.0,
-        produced_metal: 650_000.0,
+        check_in_feed_metal: Qty::new(700_000.0),
+        check_out_accounted_metal: Qty::new(718_200.0),
+        produced_metal: Qty::new(650_000.0),
         plant_feed_flowmeter_id: "FM-SAG-FEED".to_string(),
         tonnage_mcf_flowmeter_id: "WT-MINE-TRUCK-SCALE".to_string(),
         capacity: PlantCapacityRecord {
             site_id: "KIBALI-SYNTH".to_string(),
-            nameplate_mtpa: 7.2,
-            demonstrated_mtpa: 8.1,
+            nameplate_mtpa: Qty::new(7.2),
+            demonstrated_mtpa: Qty::new(8.1),
             target_mtpa: None,
             peak_mtpa: None,
         },
@@ -232,7 +233,7 @@ fn test_bd246_t6_2_gb41_live_rtd_deconvolution_and_g_cruc_6_tautological_mcf() {
         enforce_g_cruc_6_tonnage_mcf(&kibali_indep, true).expect("distinct flowmeters allowed");
     assert!(!kibali_rpt.shared_flowmeter_bias_blind);
     assert_close(
-        kibali_rpt.unaccounted_gain_fraction,
+        kibali_rpt.unaccounted_gain_fraction.value(),
         0.026,
         1e-6,
         "E210 +2.6%",

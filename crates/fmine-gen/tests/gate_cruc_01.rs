@@ -28,6 +28,7 @@ use fmine_plant::measurements::sampler::{
     evaluate_stream_precision, run_sampler_drift_monitor,
 };
 use fmine_plant::raw_measurements::balance;
+use fmine_units::Qty;
 
 fn draw_normal(stream: &mut PhiloxStream) -> f64 {
     let u = ((stream.next_u64() >> 11) as f64 + 0.5) * (1.0 / ((1u64 << 53) as f64));
@@ -316,12 +317,12 @@ fn test_gate_cruc_01_twelve_month_synthetic_plant_balance_and_live_gross_error_d
 
         // Feed monthly standardized feed-assay observation residual into the eproc drift monitor.
         let obs_feed_cu_frac = obs.obs_feed_cu_pct / 100.0;
-        let recon_feed_cu_frac = summary.streams[feed_s].derived_dry_element_fraction;
+        let recon_feed_cu_frac = summary.streams[feed_s].derived_dry_element_fraction.value();
         clean_drift_obs.push(DriftCheckObservation {
             period_label: format!("month-{:02}", p + 1),
-            observed_value: obs_feed_cu_frac,
-            expected_value: recon_feed_cu_frac,
-            expected_sd: recon_feed_cu_frac * cfg.assay_rel_sigma,
+            observed_value: Qty::new(obs_feed_cu_frac),
+            expected_value: Qty::new(recon_feed_cu_frac),
+            expected_sd: Qty::new(recon_feed_cu_frac * cfg.assay_rel_sigma),
         });
 
         // 2. Planted live gross-error test on Month 7: +20% corrupted feed Cu assay (~10 sigma)
@@ -354,9 +355,9 @@ fn test_gate_cruc_01_twelve_month_synthetic_plant_balance_and_live_gross_error_d
                 .diagnostics()
                 .expect("rejected gross-error month must retain diagnostics");
             assert!(
-                diag.standardized_misfit > chi2_limit,
+                diag.standardized_misfit.value() > chi2_limit,
                 "expected gross-error misfit > {chi2_limit}, got {}",
-                diag.standardized_misfit
+                diag.standardized_misfit.value()
             );
         }
     }
@@ -382,7 +383,7 @@ fn test_gate_cruc_01_twelve_month_synthetic_plant_balance_and_live_gross_error_d
     // Clean 12-month sampler eproc drift monitor stays quiet (no false InvestigationCase).
     let clean_drift = run_sampler_drift_monitor(&SamplerDriftRequest {
         instrument_id: "head-cu-sampler".into(),
-        alpha: 0.01,
+        alpha: Qty::new(0.01),
         observations: clean_drift_obs,
     })
     .unwrap();
@@ -393,11 +394,11 @@ fn test_gate_cruc_01_twelve_month_synthetic_plant_balance_and_live_gross_error_d
     let feed_prec = evaluate_stream_precision(&StreamPrecisionSpec {
         stream_id: "feed-cu".into(),
         measurand: "Cu_dry".into(),
-        mass_rel_sd: cfg.feed_weightometer_sigma,
-        sampling_rel_sd: cfg.assay_rel_sigma,
-        prep_rel_sd: 0.005,
-        analytical_rel_sd: 0.005,
-        target_rel_precision: 0.04,
+        mass_rel_sd: Qty::new(cfg.feed_weightometer_sigma),
+        sampling_rel_sd: Qty::new(cfg.assay_rel_sigma),
+        prep_rel_sd: Qty::new(0.005),
+        analytical_rel_sd: Qty::new(0.005),
+        target_rel_precision: Qty::new(0.04),
         coverage_factor: P754CoverageFactor::TwoSigma,
     })
     .unwrap();
@@ -406,22 +407,22 @@ fn test_gate_cruc_01_twelve_month_synthetic_plant_balance_and_live_gross_error_d
     let mcf = evaluate_mcf_check_in_out(&McfCheckInOutInput {
         site_id: "synth-concentrator-g1".into(),
         period_label: "12M-SYNTH".into(),
-        check_in_feed_metal: total_recon_feed_cu_kg,
-        check_out_accounted_metal: total_recon_feed_cu_kg,
-        produced_metal: total_recon_conc_cu_kg,
+        check_in_feed_metal: Qty::new(total_recon_feed_cu_kg),
+        check_out_accounted_metal: Qty::new(total_recon_feed_cu_kg),
+        produced_metal: Qty::new(total_recon_conc_cu_kg),
         plant_feed_flowmeter_id: "feed-belt-scale-01".into(),
         tonnage_mcf_flowmeter_id: "independent-truck-scales".into(),
         capacity: PlantCapacityRecord {
             site_id: "synth-concentrator-g1".into(),
-            nameplate_mtpa: 12.0,
-            demonstrated_mtpa: 12.6,
-            target_mtpa: Some(12.5),
-            peak_mtpa: Some(13.1),
+            nameplate_mtpa: Qty::new(12.0),
+            demonstrated_mtpa: Qty::new(12.6),
+            target_mtpa: Some(Qty::new(12.5)),
+            peak_mtpa: Some(Qty::new(13.1)),
         },
         p754_training: P754TrainingStatus::FormalTrainingCompleted,
     })
     .unwrap();
-    assert!(mcf.unaccounted_gain_fraction.abs() < 1e-12);
+    assert!(mcf.unaccounted_gain_fraction.value().abs() < 1e-12);
     assert!(!mcf.shared_flowmeter_bias_blind);
 }
 
@@ -459,42 +460,42 @@ fn test_gate_cruc_01_sustained_biased_head_sampler_triggers_eproc_and_paired_bia
         // Compare routine biased feed Cu assay against unbiased check-reference (stopped belt / reconciled).
         drift_obs.push(DriftCheckObservation {
             period_label: format!("month-{:02}", p + 1),
-            observed_value: obs.obs_feed_cu_pct,
-            expected_value: tr.true_feed_cu_pct,
-            expected_sd: tr.true_feed_cu_pct * cfg.assay_rel_sigma,
+            observed_value: Qty::new(obs.obs_feed_cu_pct),
+            expected_value: Qty::new(tr.true_feed_cu_pct),
+            expected_sd: Qty::new(tr.true_feed_cu_pct * cfg.assay_rel_sigma),
         });
         bias_pairs.push(SamplerBiasPair {
             pair_id: format!("audit-m{:02}", p + 1),
-            routine_value: obs.obs_feed_cu_pct,
-            reference_value: tr.true_feed_cu_pct,
+            routine_value: Qty::new(obs.obs_feed_cu_pct),
+            reference_value: Qty::new(tr.true_feed_cu_pct),
         });
     }
 
     let drift = run_sampler_drift_monitor(&SamplerDriftRequest {
         instrument_id: "head-cu-sampler-biased".into(),
-        alpha: 0.01,
+        alpha: Qty::new(0.01),
         observations: drift_obs,
     })
     .unwrap();
     assert!(
         drift.alarm_triggered,
         "sustained -6% sampler bias must trigger eproc alarm (max_wealth={:.2})",
-        drift.max_wealth
+        drift.max_wealth.value()
     );
     assert!(drift.opens_investigation_case);
 
     let paired = evaluate_paired_sampler_bias(&SamplerBiasTestRequest {
         sampler_id: "head-cu-sampler-biased".into(),
         measurand: "Cu_pct".into(),
-        alpha: 0.05,
+        alpha: Qty::new(0.05),
         pairs: bias_pairs,
     })
     .unwrap();
     assert!(paired.bias_detected);
     assert!(paired.opens_investigation_case);
     assert!(
-        (paired.mean_rel_bias - (-0.06)).abs() < 0.015,
+        (paired.mean_rel_bias.value() - (-0.06)).abs() < 0.015,
         "expected recovered sampler bias near -0.06, got {:.4}",
-        paired.mean_rel_bias
+        paired.mean_rel_bias.value()
     );
 }

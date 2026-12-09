@@ -28,7 +28,7 @@ use fmine_plant::flowsheet::{ElementKey, FlowsheetScope, MaterialAmounts};
 use fmine_plant::measurements::sampler::{
     McfCheckInOutInput, McfCheckInOutReport, evaluate_mcf_check_in_out,
 };
-use fmine_plant::reconciliation::Kilograms;
+use fmine_plant::reconciliation::{Fraction, Kilograms};
 use fmine_plant::rtd::{
     self, CubicMetres, CubicMetresPerSecond, MaterialChannel, RtdFeed, RtdModel, RtdOpening,
     recovery::{RecoveryDeclaration, TailObservation, compare_recovery},
@@ -653,8 +653,8 @@ pub fn run_t6_2_rtd_vs_shift_pairing() -> Result<RtdPulseComparisonReport, Refus
         elements: BTreeSet::from([au.clone()]),
         tanks: 8,
         volume_m3: CubicMetres::new(24.0),
-        bypass_fraction: 0.0,
-        dead_fraction: 0.0,
+        bypass_fraction: Fraction::new(0.0),
+        dead_fraction: Fraction::new(0.0),
         total_flow_domain_m3_per_s: [
             CubicMetresPerSecond::new(0.0),
             CubicMetresPerSecond::new(1000.0),
@@ -761,8 +761,8 @@ pub fn run_t6_2_rtd_vs_shift_pairing() -> Result<RtdPulseComparisonReport, Refus
                 "missing lag-aligned recovery in GB-41 pulse",
             )
         })?;
-        shift_paired_recoveries.push(naive);
-        rtd_deconvolved_recoveries.push(decon);
+        shift_paired_recoveries.push(naive.value());
+        rtd_deconvolved_recoveries.push(decon.value());
     }
 
     let rmse = |vals: &[f64]| -> f64 {

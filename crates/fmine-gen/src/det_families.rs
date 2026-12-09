@@ -110,13 +110,17 @@ fn digest_geom_volcert_and_winding() -> Result<String, String> {
     ];
     let mesh = ClosedMesh::certify(positions.clone(), tris.clone()).map_err(|e| e.to_string())?;
     let soup = Soup::new(positions, tris).map_err(|e| e.to_string())?;
-    let w_in = winding_exact(&soup, [5.0, 5.0, 5.0]).map_err(|e| e.to_string())?;
-    let w_out = winding_exact(&soup, [20.0, 5.0, 5.0]).map_err(|e| e.to_string())?;
+    let w_in = winding_exact(&soup, [5.0, 5.0, 5.0])
+        .map_err(|e| e.to_string())?
+        .value();
+    let w_out = winding_exact(&soup, [20.0, 5.0, 5.0])
+        .map_err(|e| e.to_string())?
+        .value();
 
     let mut buf = Vec::new();
     buf.extend_from_slice(b"fmine:gate-det-01:geom:v1\0");
-    push_f64_canon(&mut buf, mesh.volume().lo());
-    push_f64_canon(&mut buf, mesh.volume().hi());
+    push_f64_canon(&mut buf, mesh.volume().lo().value());
+    push_f64_canon(&mut buf, mesh.volume().hi().value());
     push_f64_canon(&mut buf, w_in);
     push_f64_canon(&mut buf, w_out);
     Ok(blake3_hash(&buf).to_hex())
@@ -467,8 +471,8 @@ fn digest_io_dxf_and_las14() -> Result<String, String> {
     let mut buf = Vec::new();
     buf.extend_from_slice(b"fmine:gate-det-01:io-dxf-las:v1\0");
     buf.extend_from_slice(dxf.source_sha256.as_bytes());
-    push_f64_canon(&mut buf, mesh.volume().lo());
-    push_f64_canon(&mut buf, mesh.volume().hi());
+    push_f64_canon(&mut buf, mesh.volume().lo().value());
+    push_f64_canon(&mut buf, mesh.volume().hi().value());
     buf.extend_from_slice(cloud.source_sha256.as_bytes());
     push_f64_canon(&mut buf, cloud.points[0].x);
     push_f64_canon(&mut buf, cloud.points[0].y);
