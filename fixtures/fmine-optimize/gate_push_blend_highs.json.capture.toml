@@ -1,0 +1,10 @@
+# Capture record (§33.2, GATE-ORACLE-01) for gate_push_blend_highs.json: GATE-PUSH-BLEND independent HiGHS oracle (BD-252).
+oracle = "SciPy HiGHS linear programming solver (scipy.optimize.linprog method='highs', zero shared Rust code)"
+version = "scipy 1.18.1 (Python 3)"
+platform = "aarch64-apple-darwin"
+inputs_digest = "sha256:c0d1bd86766ce830541fe0e04bdbb0cfae6c5daf5cb7535fa5ada30d8111a999"
+outputs_digest = "sha256:0ed578b7a2ddb921855db962fb64167113eb5bfaa6a37155f65be92b9e2c4eca"
+command = "python3 -I scripts/oracle/gate_push_blend_highs.py"
+captured_by = "jemanuel (independent Python lab-lane HiGHS capture)"
+date = "2026-12-10"
+licence = "BSD-3-Clause (SciPy) / MIT (HiGHS & this repository)"

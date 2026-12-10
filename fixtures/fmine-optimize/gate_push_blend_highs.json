@@ -1,0 +1,152 @@
+{
+  "schema": "fmine.gate_push_blend_highs.v1",
+  "oracle": "scipy 1.18.1 linprog(method='highs')",
+  "generator": "scripts/oracle/gate_push_blend_highs.py",
+  "tolerance": 1e-07,
+  "mccormick_gap_threshold": 0.01,
+  "cases": [
+    {
+      "name": "lane_multi_blend_4parcel",
+      "kind": "lane_multi_blend",
+      "parcels": 4,
+      "objective": 215.99999999999994,
+      "mill_shadow_price": 14.399999999999988,
+      "market_shadow_price": 0.0,
+      "impurity_shadow_price": 1280.0,
+      "energy_shadow_price": 0.48000000000000065,
+      "primal": [
+        4.800000000000001,
+        2.4000000000000004,
+        2.799999999999999,
+        0.0
+      ]
+    },
+    {
+      "name": "lane_multi_blend_8parcel",
+      "kind": "lane_multi_blend",
+      "parcels": 8,
+      "objective": 864.1304347826087,
+      "mill_shadow_price": 0.0,
+      "market_shadow_price": 20.217391304347828,
+      "impurity_shadow_price": 260.8695652173914,
+      "energy_shadow_price": 0.0,
+      "primal": [
+        0.0,
+        0.0,
+        0.14492753623188304,
+        5.0,
+        5.0,
+        5.0,
+        0.3442028985507252,
+        0.0
+      ]
+    },
+    {
+      "name": "lane_multi_blend_16parcel",
+      "kind": "lane_multi_blend",
+      "parcels": 16,
+      "objective": 1806.712315270936,
+      "mill_shadow_price": 5.1085714285714,
+      "market_shadow_price": 0.0,
+      "impurity_shadow_price": 1582.7586206896544,
+      "energy_shadow_price": 2.5248768472906407,
+      "primal": [
+        4.0,
+        0.0,
+        4.0,
+        4.0,
+        0.5369458128078839,
+        0.403940886699506,
+        0.0,
+        4.0,
+        0.0,
+        0.0,
+        4.0,
+        4.0,
+        4.0,
+        0.0,
+        1.05911330049261,
+        0.0
+      ]
+    },
+    {
+      "name": "carlin_goldstrike_roaster_table_13_7_4parcel",
+      "kind": "carlin_refractory_blend",
+      "objective": 112291.66666666667,
+      "primal": [
+        500.0,
+        208.33333333333343,
+        291.6666666666666,
+        0.0
+      ]
+    },
+    {
+      "name": "pueblo_viejo_pox_split_3parcel",
+      "kind": "pueblo_viejo_pox_split",
+      "objective": 89138.3296460176,
+      "primal": [
+        599.9999999999982,
+        0.0,
+        0.0,
+        266.1780973451345,
+        0.0,
+        499.9999999999989
+      ]
+    },
+    {
+      "name": "stockpile_dense_k1",
+      "kind": "stockpile_binned_vs_mccormick",
+      "bin_count": 1,
+      "binned_lp_objective": 57275.97580645161,
+      "binned_exact_replay_objective": 48745.5,
+      "mccormick_upper_bound": 62357.36518636004,
+      "absolute_gap": 13611.865186360039,
+      "relative_gap": 0.21828801049691365,
+      "meets_one_percent_gate": false
+    },
+    {
+      "name": "stockpile_dense_k4",
+      "kind": "stockpile_binned_vs_mccormick",
+      "bin_count": 4,
+      "binned_lp_objective": 57723.11538461538,
+      "binned_exact_replay_objective": 55821.0,
+      "mccormick_upper_bound": 57109.5,
+      "absolute_gap": 1288.5,
+      "relative_gap": 0.022561920521104194,
+      "meets_one_percent_gate": false
+    },
+    {
+      "name": "stockpile_dense_k8",
+      "kind": "stockpile_binned_vs_mccormick",
+      "bin_count": 8,
+      "binned_lp_objective": 56991.432692307695,
+      "binned_exact_replay_objective": 56311.5,
+      "mccormick_upper_bound": 56761.5,
+      "absolute_gap": 450.0,
+      "relative_gap": 0.007927908881900585,
+      "meets_one_percent_gate": true
+    },
+    {
+      "name": "stockpile_opening_partial_k4",
+      "kind": "stockpile_binned_vs_mccormick",
+      "bin_count": 4,
+      "binned_lp_objective": 52151.57692307692,
+      "binned_exact_replay_objective": 50921.0,
+      "mccormick_upper_bound": 51632.0,
+      "absolute_gap": 711.0,
+      "relative_gap": 0.013770529903935545,
+      "meets_one_percent_gate": false
+    },
+    {
+      "name": "stockpile_opening_partial_k8",
+      "kind": "stockpile_binned_vs_mccormick",
+      "bin_count": 8,
+      "binned_lp_objective": 51904.857142857145,
+      "binned_exact_replay_objective": 51442.0,
+      "mccormick_upper_bound": 51532.0,
+      "absolute_gap": 90.0,
+      "relative_gap": 0.0017464876193433207,
+      "meets_one_percent_gate": true
+    }
+  ]
+}

@@ -8,6 +8,7 @@ use fmine_numerics::exact_feas::Rat;
 
 mod balancing;
 mod blend;
+pub mod mccormick;
 pub mod refractory;
 pub mod routing;
 pub use balancing::{
@@ -17,6 +18,12 @@ pub use balancing::{
 pub use blend::{
     BlendAllocation, BlendConstraints, BlendDualCertificate, EnergyLimit, EnergyUse, ImpurityLimit,
     MAX_BLEND_BINS,
+};
+pub use mccormick::{
+    BilinearReplayReport, ExactLpFormulation, MAX_PARCELS_PER_PERIOD, MAX_STOCKPILE_BINS,
+    MAX_STOCKPILE_PERIODS, PeriodBlendDecision, StockpileBlendComparison, StockpileBlendProblem,
+    StockpileGradeBin, StockpileParcel, StockpilePeriod, compare_binned_vs_mccormick,
+    replay_exact_bilinear_mixing, uniform_grade_bins,
 };
 
 /// One declared period on one project basis. All money uses the same currency,

@@ -83,6 +83,13 @@ The Pushback optimisation crate. Five solver slices, four readers and an LP brid
   unattainable ratios honestly without clamping) and the exact global-optimum single-period policy
   over the piecewise-linear concave increment value `V = (p-s)·Q - c_h·T_h - c_m·T_m - (F+O)·τ`.
   With `BlendConstraints`, the population holds 2 to 16 already-mined, divisible bins in
+  exact rational Bland's-rule Simplex (`cutoff::blend`) with lexicographic minimum-tonnage tie-break
+  and a machine-checked strong-duality certificate (`c·x == b·y`).
+- `cutoff::mccormick` (DESIGN, BD-252, plan §15.5 item 3 & `GATE-PUSH-BLEND`): multi-period
+  stockpile blending over 1–6 periods, 1–12 fixed grade bins, and 1–16 parcels per period,
+  comparing fixed-grade binned LPs (plus exact nonlinear homogeneous-mixing replay) against the
+  exact rational McCormick bilinear relaxation upper bound (`z = g·r`, `Q = g·I`), with free-format
+  MPS export (`ExactLpFormulation::to_mps`) for lab-lane HiGHS oracle parity verification.
   nondecreasing grade order, solved via exact rational Bland's-rule Simplex with lexicographic
   minimum-tonnage tie-breaking and a machine-checked strong-duality certificate (`c·x == b·y` plus
   exact shadow prices). Optional impurity and contained-metal mass fractions fit within the dry
