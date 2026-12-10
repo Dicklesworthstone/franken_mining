@@ -12,6 +12,7 @@ import {
   monitor,
   philoxGoldenDigest,
   pit,
+  poNum2DownstreamDigests,
   schedule,
   shells,
   voi,
@@ -279,5 +280,17 @@ describe("PO-NUM-2 determinism on wasm32", () => {
 
   test("Philox4x32-10, Box-Muller normals, and Sobol/Owen match native Rust bitwise", async () => {
     expect(await philoxGoldenDigest()).toBe("817bcc16278b93bfd12b6a6bfd372570359834ab0b65bf00034553f12c244342");
+  });
+
+  test("all 7 downstream INT-NUM-001 10k digests (numerics, calib, metrics::lmdi) match native Rust bitwise", async () => {
+    expect(await poNum2DownstreamDigests()).toEqual({
+      numerics_norm_cdf_inv_10k: "c597baa370caa8d34160bf165d9dc13aa6c6fee3c50d44541d6a01c2ab6a993a",
+      numerics_cholesky_brent_10k: "b7e9a3f30c520bfcb6cf55e7c8306348252ee2753ac53a5440cddf34c96c63f0",
+      calib_gaussian_crps_10k: "d3a20c177f23259db387f4451373c8662dbd4d3178ec2b24e6b0e05d05b75f65",
+      calib_gaussian_log_score_10k: "b59d447a25e88d6a669ac00492a8bb883be9a28ac4db057865be3cf659a8b1a8",
+      calib_rest_10k: "9b06b492532266132b0df763ea0937e90f56bde07ef230789678c7a36134aedd",
+      metrics_log_mean_10k: "bf89571e2deb3f4510a7d1184f812376fa81e899443f9b25e9aab6d183f3e490",
+      metrics_aisc_lmdi_10k: "ae31929c9609d83a39953010f652a8dbb4a64bbb905f01c3552be834f92d8656",
+    });
   });
 });

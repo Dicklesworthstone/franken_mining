@@ -45,10 +45,40 @@ name = "fmine-core"
 version = "0.1.0"
 
 [[package]]
+name = "fmine-decide"
+version = "0.1.0"
+dependencies = [
+ "fmine-calib",
+ "fmine-claim",
+ "fmine-core",
+ "fmine-evidence",
+ "fmine-numerics",
+ "fmine-plant",
+ "fmine-registry",
+ "fmine-time",
+ "fmine-units",
+]
+
+[[package]]
 name = "fmine-evidence"
 version = "0.1.0"
 dependencies = [
  "fmine-core",
+]
+
+[[package]]
+name = "fmine-metrics"
+version = "0.1.0"
+dependencies = [
+ "fmine-claim",
+ "fmine-core",
+ "fmine-decide",
+ "fmine-evidence",
+ "fmine-numerics",
+ "fmine-plant",
+ "fmine-registry",
+ "fmine-time",
+ "fmine-units",
 ]
 
 [[package]]
@@ -116,6 +146,7 @@ dependencies = [
  "fmine-claim",
  "fmine-core",
  "fmine-evidence",
+ "fmine-metrics",
  "fmine-numerics",
  "fmine-optimize",
  "fmine-plant",

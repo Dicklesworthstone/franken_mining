@@ -19,6 +19,7 @@ fmine-calib = { path = "../../crates/fmine-calib" }
 fmine-claim = { path = "../../crates/fmine-claim" }
 fmine-core = { path = "../../crates/fmine-core" }
 fmine-evidence = { path = "../../crates/fmine-evidence" }
+fmine-metrics = { path = "../../crates/fmine-metrics" }
 fmine-numerics = { path = "../../crates/fmine-numerics" }
 fmine-optimize = { path = "../../crates/fmine-optimize" }
 fmine-plant = { path = "../../crates/fmine-plant" }

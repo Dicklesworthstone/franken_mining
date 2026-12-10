@@ -342,6 +342,54 @@ pub fn philox_golden_digest() -> Result<Output, String> {
     })
 }
 
+/// `PO-NUM-2` third-target witness over all seven downstream 10k `BitwisePortable` digests
+/// (`INT-NUM-001.md`: `fmine-numerics`, `fmine-calib`, and `fmine-metrics::lmdi`), emitted as
+/// `name=hex\n` ASCII lines in `Output::u8s`.
+pub fn po_num_2_downstream_digests() -> Result<Output, String> {
+    let entries = [
+        (
+            "numerics_norm_cdf_inv_10k",
+            fmine_numerics::golden_digest_norm_cdf_inv_10k(),
+        ),
+        (
+            "numerics_cholesky_brent_10k",
+            fmine_numerics::golden_digest_cholesky_brent_10k(),
+        ),
+        (
+            "calib_gaussian_crps_10k",
+            fmine_calib::golden_digest_gaussian_crps_10k(),
+        ),
+        (
+            "calib_gaussian_log_score_10k",
+            fmine_calib::golden_digest_gaussian_log_score_10k(),
+        ),
+        (
+            "calib_rest_10k",
+            fmine_calib::golden_digest_calib_rest_10k(),
+        ),
+        (
+            "metrics_log_mean_10k",
+            fmine_metrics::lmdi::golden_digest_logarithmic_mean_10k(),
+        ),
+        (
+            "metrics_aisc_lmdi_10k",
+            fmine_metrics::lmdi::golden_digest_decompose_aisc_lmdi_10k(),
+        ),
+    ];
+    let mut text = String::with_capacity(entries.len() * 100);
+    for (name, hex) in entries {
+        text.push_str(name);
+        text.push('=');
+        text.push_str(&hex);
+        text.push('\n');
+    }
+    Ok(Output {
+        f64s: Vec::new(),
+        i32s: Vec::new(),
+        u8s: text.into_bytes(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -373,6 +421,20 @@ mod tests {
         assert_eq!(
             std::str::from_utf8(&rng_out.u8s).unwrap(),
             "817bcc16278b93bfd12b6a6bfd372570359834ab0b65bf00034553f12c244342"
+        );
+        let downstream = po_num_2_downstream_digests().unwrap();
+        let body = std::str::from_utf8(&downstream.u8s).unwrap();
+        assert_eq!(
+            body,
+            concat!(
+                "numerics_norm_cdf_inv_10k=c597baa370caa8d34160bf165d9dc13aa6c6fee3c50d44541d6a01c2ab6a993a\n",
+                "numerics_cholesky_brent_10k=b7e9a3f30c520bfcb6cf55e7c8306348252ee2753ac53a5440cddf34c96c63f0\n",
+                "calib_gaussian_crps_10k=d3a20c177f23259db387f4451373c8662dbd4d3178ec2b24e6b0e05d05b75f65\n",
+                "calib_gaussian_log_score_10k=b59d447a25e88d6a669ac00492a8bb883be9a28ac4db057865be3cf659a8b1a8\n",
+                "calib_rest_10k=9b06b492532266132b0df763ea0937e90f56bde07ef230789678c7a36134aedd\n",
+                "metrics_log_mean_10k=bf89571e2deb3f4510a7d1184f812376fa81e899443f9b25e9aab6d183f3e490\n",
+                "metrics_aisc_lmdi_10k=ae31929c9609d83a39953010f652a8dbb4a64bbb905f01c3552be834f92d8656\n",
+            )
         );
     }
 }

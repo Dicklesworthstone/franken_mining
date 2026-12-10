@@ -344,4 +344,10 @@ pub mod exports {
     pub extern "C" fn fm_philox_golden_digest() -> i32 {
         run(extras::philox_golden_digest)
     }
+
+    /// No input. Output `u8s`: 7 `name=hex\n` ASCII lines for all downstream `INT-NUM-001` 10k `BitwisePortable` digests.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn fm_po_num_2_downstream_digests() -> i32 {
+        run(extras::po_num_2_downstream_digests)
+    }
 }

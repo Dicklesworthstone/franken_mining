@@ -1,3 +1,4 @@
+//! Determinism: BitwisePortable
 //! Phantom-typed physical quantities, moisture/recovery bases, exact statutory conversions,
 //! `Money`, chemical basis tags, and hazardous byproduct guards (`WP-01`).
 
@@ -21,6 +22,8 @@ pub enum UnitsError {
     ConcentrationOutOfDomain(f64),
     /// Currency mismatch in `Money` arithmetic.
     CurrencyMismatch { left: Currency, right: Currency },
+    /// `FMINE-REF-109` (outside its physical domain): FX rate must be strictly positive (`rate_num > 0`, `rate_den > 0`).
+    InvalidFxRate { rate_num: i128, rate_den: i128 },
     /// Cannot compute mass-weighted grade when total dry mass is `<= 0`.
     ZeroMassWeight,
     /// Arithmetic overflow in `ExactQty` or `Money`.
@@ -39,7 +42,8 @@ impl UnitsError {
         match self {
             Self::MoistureOutOfBounds(_)
             | Self::FractionOutOfBounds(_)
-            | Self::ConcentrationOutOfDomain(_) => Some("FMINE-REF-109"),
+            | Self::ConcentrationOutOfDomain(_)
+            | Self::InvalidFxRate { .. } => Some("FMINE-REF-109"),
             Self::ChemicalBasisMismatch { .. }
             | Self::CurrencyMismatch { .. }
             | Self::UnitMismatch { .. } => Some("FMINE-REF-105"),
@@ -71,6 +75,12 @@ impl fmt::Display for UnitsError {
                 write!(
                     f,
                     "FMINE-REF-105: currency mismatch ({left:?} vs {right:?})"
+                )
+            }
+            Self::InvalidFxRate { rate_num, rate_den } => {
+                write!(
+                    f,
+                    "FMINE-REF-109: FX rate {rate_num}/{rate_den} must be strictly positive"
                 )
             }
             Self::UnregisteredUnit { declared } => {
@@ -118,7 +128,7 @@ pub struct Neutral;
 /// Contained metal in ore before metallurgical recovery loss.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Contained;
-/// Recoverable metal after applying process recovery factor (`INV-012`).
+/// Recoverable metal after applying process recovery factor (`INV-014`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Recoverable;
 /// Produced metal at plant / doré / concentrate output.
@@ -247,7 +257,7 @@ pub fn wet_to_dry(
 
 /// Ore grade (intensive quantity, e.g., g/t dry or mass fraction).
 ///
-/// Intentionally does **not** implement `std::ops::Add` (`INV-012`): grades are non-additive
+/// Intentionally does **not** implement `std::ops::Add` (`INV-014`): grades are non-additive
 /// without dry-mass weighting (`BD-277`). The only average is [`mass_weighted_mean`]:
 ///
 /// ```compile_fail,E0369
@@ -291,7 +301,7 @@ impl Grade<Contained> {
 /// A dry mass with the grade it carries.
 pub type DryMassGrade<R> = (Qty<Mass, Dry, Neutral>, Grade<R>);
 
-/// Computes the mass-weighted mean grade across `(dry_tonnes, grade)` pairs (`INV-012`).
+/// Computes the mass-weighted mean grade across `(dry_tonnes, grade)` pairs (`INV-014`).
 pub fn mass_weighted_mean<R: Copy>(
     samples: &[DryMassGrade<R>],
 ) -> Result<DryMassGrade<R>, UnitsError> {
@@ -664,10 +674,32 @@ impl Money {
     }
 
     /// Constructs `Money` from `USD` millions (`$M`), where `1.0 $M = 10_000_000_000` minor units.
+    ///
+    /// Prefer [`Money::try_from_millions_f64`] for untrusted inputs: this infallible helper casts
+    /// via `as i128` (mapping `NaN` to `0` and saturating infinities).
     #[must_use]
     pub fn from_millions_f64(ccy: Currency, millions: f64) -> Self {
         let minor = (millions * 1.0e10_f64).round() as i128;
         Self { ccy, minor }
+    }
+
+    /// Checked construction of `Money` from millions (`$M`), refusing `NaN`, infinities, and
+    /// values whose rounded minor-unit representation exceeds `i128` bounds (`UnitsError::Overflow`).
+    pub fn try_from_millions_f64(ccy: Currency, millions: f64) -> Result<Self, UnitsError> {
+        if !millions.is_finite() {
+            return Err(UnitsError::Overflow);
+        }
+        let scaled = (millions * 1.0e10_f64).round();
+        // 2^127 is exact in IEEE-754 f64; every f64 strictly below 2^127 fits in i128::MAX,
+        // and -2^127 equals i128::MIN exactly.
+        const TWO_POW_127: f64 = 170_141_183_460_469_231_731_687_303_715_884_105_728.0;
+        if !scaled.is_finite() || !(-TWO_POW_127..TWO_POW_127).contains(&scaled) {
+            return Err(UnitsError::Overflow);
+        }
+        Ok(Self {
+            ccy,
+            minor: scaled as i128,
+        })
     }
 
     /// Checked addition requiring identical currencies.
@@ -761,7 +793,26 @@ pub struct FxRate {
 }
 
 impl FxRate {
-    /// Converts `money` from `self.from` into `self.to`.
+    /// Constructs a validated strictly-positive FX rate (`rate_num > 0`, `rate_den > 0`).
+    pub fn try_new(
+        from: Currency,
+        to: Currency,
+        rate_num: i128,
+        rate_den: i128,
+    ) -> Result<Self, UnitsError> {
+        if rate_num <= 0 || rate_den <= 0 {
+            return Err(UnitsError::InvalidFxRate { rate_num, rate_den });
+        }
+        Ok(Self {
+            from,
+            to,
+            rate_num,
+            rate_den,
+        })
+    }
+
+    /// Converts `money` from `self.from` into `self.to`, refusing currency mismatch or non-positive
+    /// FX rates (`FMINE-REF-105` / `FMINE-REF-109`).
     pub fn convert(self, money: Money) -> Result<Money, UnitsError> {
         if money.ccy != self.from {
             return Err(UnitsError::CurrencyMismatch {
@@ -769,8 +820,11 @@ impl FxRate {
                 right: self.from,
             });
         }
-        if self.rate_den == 0 {
-            return Err(UnitsError::Overflow);
+        if self.rate_num <= 0 || self.rate_den <= 0 {
+            return Err(UnitsError::InvalidFxRate {
+                rate_num: self.rate_num,
+                rate_den: self.rate_den,
+            });
         }
         let minor = money
             .minor
@@ -852,7 +906,7 @@ impl ImportedValue {
     }
 }
 
-// --- Chemical Species Basis Tags (BD-026, INV-012, FMINE-REF-105) ---
+// --- Chemical Species Basis Tags (BD-026, INV-014, FMINE-REF-105) ---
 
 /// Explicit chemical reporting basis for environmental and metallurgical concentrations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1614,5 +1668,46 @@ mod tests {
         assert_eq!(schedule.cumulative_tonnes, 109.0);
         assert_eq!(schedule.horizon_years, 30);
         assert!(schedule.annual_stewardship_cost.minor > 0);
+    }
+
+    #[test]
+    fn test_money_try_from_millions_f64_and_fx_rate_positive_guards() {
+        let m = Money::try_from_millions_f64(Currency::USD, 12.345).unwrap();
+        assert_eq!(m.minor, 123_450_000_000);
+        assert_eq!(
+            Money::try_from_millions_f64(Currency::USD, -0.5)
+                .unwrap()
+                .minor,
+            -5_000_000_000
+        );
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1.0e29, -1.0e29] {
+            assert_eq!(
+                Money::try_from_millions_f64(Currency::USD, bad),
+                Err(UnitsError::Overflow),
+                "expected Overflow refusal for {bad:?}"
+            );
+        }
+
+        let fx = FxRate::try_new(Currency::USD, Currency::CAD, 135, 100).unwrap();
+        let cad = fx.convert(Money::from_major(Currency::USD, 200)).unwrap();
+        assert_eq!(cad, Money::from_major(Currency::CAD, 270));
+
+        for (num, den) in [(0, 100), (-135, 100), (135, 0), (135, -100), (-1, -1)] {
+            let err = FxRate::try_new(Currency::USD, Currency::CAD, num, den).unwrap_err();
+            assert_eq!(err.refusal_code(), Some("FMINE-REF-109"));
+            let raw = FxRate {
+                from: Currency::USD,
+                to: Currency::CAD,
+                rate_num: num,
+                rate_den: den,
+            };
+            assert_eq!(
+                raw.convert(Money::from_major(Currency::USD, 100)),
+                Err(UnitsError::InvalidFxRate {
+                    rate_num: num,
+                    rate_den: den,
+                })
+            );
+        }
     }
 }

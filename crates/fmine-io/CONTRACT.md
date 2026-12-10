@@ -286,6 +286,9 @@ for current reuse; an unpinned replay establishes only internal consistency of t
   `AttributeData::item_count` give the counts the location lengths follow from.
 - `omf::{surface_mesh, parent_grid, proportions_in_surface}` (bd-aqfl) and `omf::surface_mesh_in` (bd-wn57),
   returning `fmine_geom::volcert`'s `ClosedMesh`, `BlockGrid` and `Proportions`.
+- `dxf::DxfDocument::{to_triangle_soup, certify_closed_mesh, proportions_in_surface}` (`BD-195`, `PO-STRATA-8`):
+  bridges metric (`$INSUNITS == 6`, refusing non-metric/unitless with `FMINE-REF-107`) ASCII DXF 3DFACE/polyface
+  surfaces directly into `fmine_geom::volcert::block_proportions` (`crates/xtask/tests/dxf_volcert_proportions.rs`).
 - `omf::pit::{PitModel, value_attribute, MAX_SIZE_SCALE}` (bd-joiv). `PitModel::{new, new_bounded, grid, size_scale, arc_count, weights,
   ultimate_pit, shells, omf_order}` return `fmine_optimize::pitflow`'s `BlockGrid`, `PitSolution` and
   `NestedShells`.

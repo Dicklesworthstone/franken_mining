@@ -46,6 +46,7 @@ Typed quantities, grades, exact values, money and concentrations, plus `UnitsErr
   - `MoistureOutOfBounds`: outside `[0, 1)`, or not finite.
   - `FractionOutOfBounds`: outside `[0, 1]`, or not finite. Test: `test_fraction_outside_unit_interval_refuses_109_never_clamps`.
   - `ConcentrationOutOfDomain`: a `Conc<B>` that is negative or not finite, including a conversion that would overflow. Test: `test_concentration_outside_its_domain_refuses_109`.
+  - `InvalidFxRate`: an `FxRate` whose numerator or denominator is `<= 0` (`FxRate::try_new` and `FxRate::convert`). Test: `test_money_try_from_millions_f64_and_fx_rate_positive_guards`.
 - FMINE-REF-105 (basis mismatch, exit 3, active) covers three variants:
   - `ChemicalBasisMismatch` (G-ENV-1): a comparison across bases without the law, or typing a `ChemConc` as another basis. Test: `test_nitrate_basis_conversion`.
   - `CurrencyMismatch`: in `Money::checked_add` and `checked_sub`, and in `FxRate::convert`. Test: `test_money_checked_add_refuses_a_currency_mismatch`.
@@ -55,7 +56,7 @@ Typed quantities, grades, exact values, money and concentrations, plus `UnitsErr
 `SimplexSumInvalid`, `ZeroMassWeight` and `Overflow` carry no code.
 
 ## 6. Determinism class
-Undeclared: `src/lib.rs` has no `//! Determinism:` header, which `xtask check-det` requires only in the K and E layers. `ExactQty` and `Money` are integer arithmetic. The `f64` paths use only `+ - * /`, and production code calls no transcendental.
+`BitwisePortable`: declared on `src/lib.rs` and checked by `xtask check-det`. `ExactQty` and `Money` are integer arithmetic. The `f64` paths use only `+ - * /` and IEEE-754 `round`, and production code calls no transcendental.
 
 ## 7. Evidence class of outputs
 Not applicable: no Claims are emitted, so no `EvidenceClass` or `KnowledgeState` is assigned.
@@ -64,7 +65,7 @@ Not applicable: no Claims are emitted, so no `EvidenceClass` or `KnowledgeState`
 - `Qty::new` and `Grade::from_g_per_t` accept any `f64`, including negative and NaN values. Only `MoistureFraction`, `MassFraction`, `SimplexVector` (components in `[0, 1]`, sum `1 ± 1e-9`) and `Conc<B>` check their domain.
 - `mass_weighted_mean` refuses a negative or non-finite mass, a non-finite grade, and a zero total mass. All of these come back as `ZeroMassWeight`, and a negative grade is accepted.
 - `ExactQty` holds an `i128` numerator and denominator, and refuses anything past them. It reports a zero denominator in `new` as `Overflow`.
-- `Money` holds `i128` minor units at `SCALE = 10,000` per major unit. `from_millions_f64` casts with `as i128`: NaN becomes 0 and infinities saturate, without an error. `FxRate::convert` truncates toward zero. It reports a zero `rate_den` as `Overflow`, and it accepts negative rates.
+- `Money` holds `i128` minor units at `SCALE = 10,000` per major unit. `try_from_millions_f64` refuses `NaN`, infinities, and out-of-range values with `UnitsError::Overflow`; legacy infallible `from_millions_f64` casts with `as i128`. `FxRate::try_new` and `FxRate::convert` enforce strictly positive `rate_num > 0` and `rate_den > 0` (`InvalidFxRate`, `FMINE-REF-109`), truncating toward zero on integer division.
 
 ## 9. Oracles
 - The exact constants are the definitions: 1 troy oz = 31.1034768 g and 1 lb = 453.59237 g, so 1 oz/st = 240/7 g/t. `test_exact_statutory_conversions_10k_roundtrip` round-trips 10,000 values (i/100 oz, i/50 lb, i/10 oz/st, a sweep, not random draws) with zero residual.
@@ -72,9 +73,8 @@ Not applicable: no Claims are emitted, so no `EvidenceClass` or `KnowledgeState`
 
 ## 10. Known gaps
 - BD-023 (bd-023), BD-024 (bd-024), BD-025 (bd-025), BD-026 (bd-026), BD-027 (bd-027) and BD-277 (bd-277): the code and tests exist, but each stays open behind the GATE-LAYERS-00 chain. bd-023 waits on bd-016; the others wait on bd-023, bd-024 or bd-025.
-- Unchecked constructors, `ZeroMassWeight` standing for several distinct errors, and the `Money` and `FxRate` behaviour above (see Validity domain). Nothing in the workspace outside this crate calls `from_millions_f64` or `FxRate`, and no bead covers them yet.
+- Unchecked constructors (`Qty::new`, `Grade::from_g_per_t`, legacy `Money::from_millions_f64`) and `ZeroMassWeight` standing for several distinct errors in `mass_weighted_mean` remain for existing callers; fallible `Money::try_from_millions_f64` and positive-rate `FxRate::{try_new, convert}` guards are now enforced.
 - The dimension and moisture-basis guards are compile-time types or typed errors, not §8.4 codes. G-BYPROD-1 is a type, not a refusal: `HazardousByproduct` converts only to a `StorageLiabilitySchedule` (`test_hazardous_byproduct_cannot_monetize`).
-- The doc comment on `Grade` cites INV-012 for non-additivity; the plan's invariant is INV-014.
 
 ## 11. Public API
 - `UnitsError` (`refusal_code`)
@@ -89,7 +89,7 @@ Not applicable: no Claims are emitted, so no `EvidenceClass` or `KnowledgeState`
   - arithmetic `checked_{add, sub, neg, mul, div, cmp}`, `signum`;
   - conversions `troy_oz_to_grams`, `grams_to_troy_oz`, `avdp_lb_to_grams`, `grams_to_avdp_lb`, `oz_per_st_to_g_per_t`, `g_per_t_to_oz_per_st`, `to_f64`;
   - the `*_NUM` and `*_DEN` constants.
-- `Currency`, `Money` (`from_minor`, `from_major`, `from_millions_f64`, `checked_add`, `checked_sub`, `to_major_f64`, `allocate_pro_rata`), `FxRate` (`convert`)
+- `Currency`, `Money` (`from_minor`, `from_major`, `from_millions_f64`, `try_from_millions_f64`, `checked_add`, `checked_sub`, `to_major_f64`, `allocate_pro_rata`), `FxRate` (`try_new`, `convert`)
 - `UNREGISTERED_UNIT`, `ImportedValue` (`import`, `value`, `unit`, `declared`, `checked_add`)
 - `ChemBasis`, `NO3_TO_N_STOICHIOMETRIC_RATIO`, `ChemConc` (`convert_basis`, `exceeds_strict`, `typed`)
 - `ChemBasisTag`, `StoichLaw<T>` (only between `AsN` and `AsNO3`), `Conc<B>` (`new`, `exceeds`, `convert`, `untyped`)

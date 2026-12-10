@@ -603,7 +603,7 @@ The other modules have local errors with no refusal code:
 ## 6. Determinism class
 **DeterministicPerIsa** for the crate, the weakest of its files' `//! Determinism:` headers:
 - **Exact:** `capacity.rs`, `definitions/claims.rs`, `definitions/geo.rs`, `definitions/geo/worksheet.rs`, `definitions/worksheet.rs`, `guidance.rs`, `guidance/quarters.rs`, `mirror.rs`, `mirror/capex.rs`, `mirror/transcriptions.rs`, `public_derivation.rs`, `reserve_replacement.rs`, `reserves.rs`, `reserves/geo.rs` and `roll_forward/quarter.rs`. These use checked rational arithmetic, canonical input tags and sorted identities. The Claim and GEO receipts bind inherited colour and UU metadata by its exact floating-point bits.
-- **BitwisePortable:** `lmdi.rs`. Its two golden digests, `golden_digest_logarithmic_mean_10k` and `golden_digest_decompose_aisc_lmdi_10k`, agreed on x86_64-linux and aarch64-macos in CI run 41237993223 at 84f32ac (bd-hp2j.3). `test_golden_digest_logarithmic_mean_10k` and `test_golden_digest_decompose_aisc_lmdi_10k` pin them.
+- **BitwisePortable:** `lmdi.rs`. Its two golden digests, `golden_digest_logarithmic_mean_10k` and `golden_digest_decompose_aisc_lmdi_10k`, agreed on x86_64-linux and aarch64-macos in CI run 41237993223 at 84f32ac (bd-hp2j.3) and on `wasm32-unknown-unknown` (`crates/xtask/tests/po_num_2_wasm32.rs`, `web/src/engine.test.ts`). `test_golden_digest_logarithmic_mean_10k` and `test_golden_digest_decompose_aisc_lmdi_10k` pin them.
 - **DeterministicPerIsa:**
   - `lib.rs` has no cross-host digest test (plan §29.2, bd-hp2j.1);
   - `cutoff.rs`, `cutoff/source.rs` and `cutoff/source/claims.rs` have exact grades and bounds, but their solver cross-check uses floats;

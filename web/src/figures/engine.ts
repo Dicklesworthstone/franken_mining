@@ -53,6 +53,7 @@ interface Exports {
   fm_cvar(alpha: number): number;
   fm_det_golden_digest_10k(): number;
   fm_philox_golden_digest(): number;
+  fm_po_num_2_downstream_digests(): number;
 }
 
 // --- Loading ---
@@ -719,4 +720,16 @@ export async function detGoldenDigest10k(): Promise<string> {
 export async function philoxGoldenDigest(): Promise<string> {
   const e = await load();
   return decoder.decode(invoke(e, null, () => e.fm_philox_golden_digest()).u8);
+}
+
+/** PO-NUM-2 wasm32 witness: all 7 downstream INT-NUM-001 10k BitwisePortable digests (numerics, calib, metrics::lmdi). */
+export async function poNum2DownstreamDigests(): Promise<Record<string, string>> {
+  const e = await load();
+  const text = decoder.decode(invoke(e, null, () => e.fm_po_num_2_downstream_digests()).u8);
+  const out: Record<string, string> = {};
+  for (const line of text.trim().split("\n")) {
+    const [k, v] = line.split("=");
+    if (k && v) out[k] = v;
+  }
+  return out;
 }

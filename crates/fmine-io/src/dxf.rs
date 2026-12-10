@@ -33,7 +33,7 @@ use std::fmt;
 use fmine_core::hash::{Digest32, sha256};
 use fmine_crs::CrsId;
 use fmine_evidence::{Refusal, RefusalCode};
-use fmine_geom::volcert::ClosedMesh;
+use fmine_geom::volcert::{BlockGrid, ClosedMesh, Proportions, block_proportions};
 use fmine_geom::winding::Soup;
 
 /// Maximum admitted ASCII DXF byte length (32 MiB, `PO-PORT-1`).
@@ -301,6 +301,23 @@ impl DxfDocument {
         }
         ClosedMesh::certify(positions, indices)
             .map_err(|r| DxfError::GeometryRefusal(r.to_string()))
+    }
+
+    /// Compute certified block-model proportions inside a metric closed DXF surface (`PO-STRATA-8`,
+    /// `fmine_geom::volcert::block_proportions`).
+    ///
+    /// Refuses non-metric or unitless DXF files (`FMINE-REF-107` via [`DxfDocument::require_metres`]),
+    /// missing/empty layers (`FMINE-REF-109`), and non-closed or inconsistently oriented surfaces
+    /// (`FMINE-REF-207`).
+    pub fn proportions_in_surface(
+        &self,
+        layer_filter: Option<&str>,
+        grid: &BlockGrid,
+        depth: u8,
+    ) -> Result<Proportions, DxfError> {
+        self.require_metres()?;
+        let mesh = self.certify_closed_mesh(layer_filter)?;
+        block_proportions(&mesh, grid, depth).map_err(|r| DxfError::GeometryRefusal(r.to_string()))
     }
 }
 
