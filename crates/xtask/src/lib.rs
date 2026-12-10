@@ -1170,6 +1170,9 @@ pub fn check_all(root: &Path) -> Result<LocReport, Vec<String>> {
         Ok(report) => all_errors.extend(report.errors),
         Err(e) => all_errors.extend(e),
     }
+    if let Err(e) = contracts::check_docs_drift(root) {
+        all_errors.extend(e);
+    }
     if let Err(e) = check_auxiliary_licenses(root) {
         all_errors.extend(e);
     }

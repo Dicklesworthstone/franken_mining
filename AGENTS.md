@@ -131,7 +131,8 @@ After publishing `main`, fast-forward both local and remote `master` to the same
 ## Project Truth Sources
 
 - `COMPREHENSIVE_PLAN_FOR_THE_DESIGN_OF_FRANKENMINING.md` is the technical constitution. It sets architecture,
-  claims, invariants, gates, milestones, crates, budgets and the 320 plan beads (§39).
+  claims, invariants, gates, milestones, crates, budgets and the plan beads (§39: originally 320 rows, now 357
+  mapped §39 rows plus live follow-up beads tracked in `.beads/issues.jsonl`).
 - `planning/mor/MOR_CASE.md` is the evidence register (E001–E876). Every FACT in the plan cites an E id, and the
   E rows cite a file, page, sheet and cell, or a URL and date.
 - `planning/corpus/C1–C6` hold the corpus evidence notes. `planning/research/R1–R8` and `W1–W5` hold the research
@@ -147,9 +148,10 @@ When this file and the plan disagree on a technical rule, the plan wins; flag th
 
 ## FrankenMining - This Project
 
-FrankenMining is an evidence-native, asupersync-based operating system of record for integrated gold, copper,
-silver and tin miners. It covers the chain from the first soil sample to the board's capital decision. Every
-number it emits carries:
+FrankenMining is an evidence-native, `asupersync`-verified operating system of record for integrated gold, copper,
+silver and tin miners (production M0–M2 binaries run synchronously on `std` per `docs/adr/ADR-RUNTIME-POSTURE-01.md`
+while `asupersync =0.6.2` verifies protocol determinism and powers `fsqlite`). It covers the chain from the first
+soil sample to the board's capital decision. Every number it emits carries:
 - its support;
 - its evidence class;
 - its calibration record;
@@ -384,8 +386,9 @@ map without explicit user approval. Phase A (M0–M2) slices 35 of them. The fir
   - give byte-identical reruns;
   - hash the FY2026 per-site forecasts before the February 2027 release.
 - **The ladder.** M1–M6 and their kill gates are in plan §37. The program gate is at month 12 (§34.5).
-- **Work order.** The work packages WP-00 … WP-20 and beads BD-001 … BD-320 (§38–§39) are the order of work. The
-  critical path is 29 beads long, starting at BD-001.
+- **Work order.** The work packages WP-00 … WP-20 and §39 plan beads (originally BD-001 … BD-320, expanded to 357
+  mapped §39 rows plus live follow-up beads in `.beads/issues.jsonl`) are the order of work. The critical path is
+  29 beads long, starting at BD-001.
 
 ---
 
@@ -423,8 +426,10 @@ cargo test --workspace
 cargo run -p xtask -- check-all
 ```
 
-`fuzz/` is a separate workspace with its own `Cargo.lock`, and CI's lint job fails when it is stale. When a crate it
-builds on gains or changes a dependency, commit the minimal update this writes along with the change:
+`fuzz/` is a separate workspace with its own `Cargo.lock`, and `--locked` fuzz verification fails when it is stale
+(releases and verification run locally/over RCH and `/dsr`; hosted GitHub Actions workflows were retired per
+`docs/delivery/DECISION-2026-12-08-owner-gate-approvals.md`). When a crate it builds on gains or changes a
+dependency, commit the minimal update this writes along with the change:
 `cargo metadata --manifest-path fuzz/Cargo.toml --format-version 1 --offline >/dev/null`.
 
 Use RCH for heavy Cargo work. Never bypass the `rch` cargo shim.

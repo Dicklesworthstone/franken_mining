@@ -502,6 +502,185 @@ pub fn write_budget(root: &Path) -> Result<Vec<String>, Vec<String>> {
     Ok(lines)
 }
 
+/// Summary emitted by `xtask check-docs-drift` (`NB-19.3`, `bd-c36z.3`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocsDriftReport {
+    pub docs_checked: usize,
+    pub crate_count: usize,
+    pub verb_count: usize,
+    pub fuzz_targets: usize,
+    pub violations: usize,
+}
+
+impl DocsDriftReport {
+    /// Structured JSONL summary emitted by `xtask check-all` and `xtask check-docs-drift`.
+    #[must_use]
+    pub fn log_line(&self) -> String {
+        let verdict = if self.violations == 0 { "PASS" } else { "FAIL" };
+        format!(
+            "{{\"check\":\"check-docs-drift\",\"docs_checked\":{},\"crate_count\":{},\"verb_count\":{},\"fuzz_targets\":{},\"violations\":{},\"verdict\":\"{verdict}\"}}",
+            self.docs_checked,
+            self.crate_count,
+            self.verb_count,
+            self.fuzz_targets,
+            self.violations
+        )
+    }
+}
+
+fn count_workspace_members(root: &Path) -> Result<usize, String> {
+    let text = fs::read_to_string(root.join("Cargo.toml"))
+        .map_err(|e| format!("check-docs-drift: cannot read Cargo.toml: {e}"))?;
+    let mut in_members = false;
+    let mut count = 0usize;
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.starts_with("members = [") {
+            in_members = true;
+            if line.ends_with(']') {
+                count += line
+                    .trim_start_matches("members = [")
+                    .trim_end_matches(']')
+                    .split(',')
+                    .map(|s| s.trim().trim_matches('"'))
+                    .filter(|s| !s.is_empty())
+                    .count();
+                in_members = false;
+            }
+        } else if in_members {
+            if line.starts_with(']') {
+                in_members = false;
+            } else {
+                let m = line.trim_end_matches(',').trim().trim_matches('"');
+                if !m.is_empty() && !m.starts_with('#') {
+                    count += 1;
+                }
+            }
+        }
+    }
+    Ok(count)
+}
+
+fn count_registered_verbs(root: &Path) -> Result<usize, String> {
+    let text = fs::read_to_string(root.join("registries/verbs.toml"))
+        .map_err(|e| format!("check-docs-drift: cannot read registries/verbs.toml: {e}"))?;
+    Ok(text.lines().filter(|l| l.trim() == "[[verb]]").count())
+}
+
+fn count_fuzz_targets(root: &Path) -> Result<usize, String> {
+    let dir = root.join("fuzz/fuzz_targets");
+    let entries = fs::read_dir(&dir)
+        .map_err(|e| format!("check-docs-drift: cannot read fuzz/fuzz_targets: {e}"))?;
+    Ok(entries
+        .flatten()
+        .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("rs"))
+        .count())
+}
+
+/// Verify key active truth docs stay aligned with live workspace metadata and contain zero
+/// non-historical instructions to run deleted `.github/workflows/*.yml` (`NB-19.3`, `bd-c36z.3`).
+pub fn check_docs_drift(root: &Path) -> Result<DocsDriftReport, Vec<String>> {
+    let mut errors = Vec::new();
+    let crate_count = match count_workspace_members(root) {
+        Ok(n) => n,
+        Err(e) => {
+            errors.push(e);
+            0
+        }
+    };
+    let verb_count = match count_registered_verbs(root) {
+        Ok(n) => n,
+        Err(e) => {
+            errors.push(e);
+            0
+        }
+    };
+    let fuzz_targets = match count_fuzz_targets(root) {
+        Ok(n) => n,
+        Err(e) => {
+            errors.push(e);
+            0
+        }
+    };
+
+    let active_guides = ["README.md", "AGENTS.md", "repro/barrick/README.md"];
+    let mut docs_checked = 0usize;
+    for rel in active_guides {
+        let p = root.join(rel);
+        let Ok(text) = fs::read_to_string(&p) else {
+            errors.push(format!("check-docs-drift: missing active guide {rel}"));
+            continue;
+        };
+        docs_checked += 1;
+        for (idx, line) in text.lines().enumerate() {
+            if line.contains(".github/workflows/") {
+                let low = line.to_ascii_lowercase();
+                let historical =
+                    low.contains("removed") || low.contains("deleted") || low.contains("retired");
+                if !historical {
+                    errors.push(format!(
+                        "check-docs-drift: {rel}:{} references deleted .github/workflows/ outside a retirement note",
+                        idx + 1
+                    ));
+                }
+            }
+        }
+        if rel == "README.md" {
+            let crate_needle = format!("`{crate_count}` member crates");
+            if !text.contains(&crate_needle) {
+                errors.push(format!(
+                    "check-docs-drift: README.md missing live workspace crate count ({crate_needle})"
+                ));
+            }
+            let verb_needle = format!("registers `{verb_count}` verbs");
+            if !text.contains(&verb_needle) {
+                errors.push(format!(
+                    "check-docs-drift: README.md missing live verb count ({verb_needle})"
+                ));
+            }
+            let fuzz_needle = format!("contains `{fuzz_targets}` compiling libFuzzer targets");
+            if !text.contains(&fuzz_needle) {
+                errors.push(format!(
+                    "check-docs-drift: README.md missing live fuzz-target count ({fuzz_needle})"
+                ));
+            }
+        }
+    }
+
+    let threat_rel = "docs/security/THREAT-MODEL-M0.md";
+    match fs::read_to_string(root.join(threat_rel)) {
+        Ok(text) => {
+            docs_checked += 1;
+            let fuzz_needle = format!("**{fuzz_targets}** compiling libFuzzer targets");
+            if !text.contains(&fuzz_needle) {
+                errors.push(format!(
+                    "check-docs-drift: {threat_rel} missing live fuzz-target count ({fuzz_needle})"
+                ));
+            }
+            let verb_needle = format!("**{verb_count} registered verbs**");
+            if !text.contains(&verb_needle) {
+                errors.push(format!(
+                    "check-docs-drift: {threat_rel} missing live verb count ({verb_needle})"
+                ));
+            }
+        }
+        Err(e) => errors.push(format!("check-docs-drift: cannot read {threat_rel}: {e}")),
+    }
+
+    let report = DocsDriftReport {
+        docs_checked,
+        crate_count,
+        verb_count,
+        fuzz_targets,
+        violations: errors.len(),
+    };
+    if errors.is_empty() {
+        Ok(report)
+    } else {
+        Err(errors)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -907,5 +1086,105 @@ mod tests {
         // A crate with no row is refused, whatever its text.
         let text = rewrite_budget_lines("fmine-nope", old_cli, None).expect_err("no row");
         assert!(text.contains("`fmine-nope` has no row"), "{text}");
+    }
+
+    fn setup_docs_drift_fixture(tag: &str) -> (PathBuf, Cleanup) {
+        let (root, guard) = scratch(tag);
+        fs::create_dir_all(root.join("registries")).expect("reg");
+        fs::create_dir_all(root.join("fuzz/fuzz_targets")).expect("fuzz");
+        fs::create_dir_all(root.join("repro/barrick")).expect("barrick");
+        fs::create_dir_all(root.join("docs/security")).expect("sec");
+        fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\n  \"crates/a\",\n  \"crates/b\",\n]\n",
+        )
+        .expect("cargo");
+        fs::write(
+            root.join("registries/verbs.toml"),
+            "schema_version = 1\n[[verb]]\npath = \"doctor\"\n[[verb]]\npath = \"lint\"\n[[verb]]\npath = \"recall\"\n",
+        )
+        .expect("verbs");
+        fs::write(root.join("fuzz/fuzz_targets/f1.rs"), "").expect("f1");
+        fs::write(root.join("fuzz/fuzz_targets/f2.rs"), "").expect("f2");
+        fs::write(
+            root.join("README.md"),
+            "The workspace has `2` member crates, registers `3` verbs, and contains `2` compiling libFuzzer targets.\n",
+        )
+        .expect("readme");
+        fs::write(root.join("AGENTS.md"), "Use /dsr for releases.\n").expect("agents");
+        fs::write(
+            root.join("repro/barrick/README.md"),
+            "Build and sign the blind binary via `/dsr`.\n",
+        )
+        .expect("barrick");
+        fs::write(
+            root.join("docs/security/THREAT-MODEL-M0.md"),
+            "Has **3 registered verbs** and **2** compiling libFuzzer targets.\n",
+        )
+        .expect("threat");
+        (root, guard)
+    }
+
+    #[test]
+    fn test_docs_drift_passes_on_real_workspace() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let rep = check_docs_drift(&root).expect("real workspace docs must pass check-docs-drift");
+        assert_eq!(rep.docs_checked, 4);
+        assert_eq!(rep.crate_count, 60);
+        assert_eq!(rep.verb_count, 128);
+        assert_eq!(rep.fuzz_targets, 41);
+        assert_eq!(rep.violations, 0);
+        assert!(rep.log_line().contains("\"verdict\":\"PASS\""));
+    }
+
+    #[test]
+    fn test_docs_drift_catches_stale_fuzz_count_deleted_workflow_and_stale_verb_count() {
+        let (root, _g) = setup_docs_drift_fixture("mutants");
+        assert!(check_docs_drift(&root).is_ok());
+
+        // Mutant (a): stale fuzz-target count in THREAT-MODEL-M0.md fails.
+        fs::write(
+            root.join("docs/security/THREAT-MODEL-M0.md"),
+            "Has **3 registered verbs** and **99** compiling libFuzzer targets.\n",
+        )
+        .expect("stale fuzz");
+        let errs = check_docs_drift(&root).expect_err("stale fuzz count must fail");
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("THREAT-MODEL-M0.md") && e.contains("fuzz")),
+            "{errs:?}"
+        );
+
+        // Mutant (b): instruction to run deleted .github/workflows/blind-binary.yml fails.
+        fs::write(
+            root.join("docs/security/THREAT-MODEL-M0.md"),
+            "Has **3 registered verbs** and **2** compiling libFuzzer targets.\n",
+        )
+        .expect("restore threat");
+        fs::write(
+            root.join("repro/barrick/README.md"),
+            "Run `.github/workflows/blind-binary.yml` by hand.\n",
+        )
+        .expect("deleted wf");
+        let errs = check_docs_drift(&root).expect_err("deleted workflow instruction must fail");
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("repro/barrick/README.md") && e.contains(".github/workflows/")),
+            "{errs:?}"
+        );
+
+        // Mutant (c): stale verb count in README.md fails.
+        fs::write(root.join("repro/barrick/README.md"), "Use `/dsr`.\n").expect("restore barrick");
+        fs::write(
+            root.join("README.md"),
+            "The workspace has `2` member crates, registers `999` verbs, and contains `2` compiling libFuzzer targets.\n",
+        )
+        .expect("stale verbs");
+        let errs = check_docs_drift(&root).expect_err("stale verb count must fail");
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("README.md") && e.contains("verb")),
+            "{errs:?}"
+        );
     }
 }

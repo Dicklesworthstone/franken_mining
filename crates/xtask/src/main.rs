@@ -498,6 +498,18 @@ fn main() -> ExitCode {
                 ExitCode::from(2)
             }
         },
+        "check-docs-drift" => match xtask::contracts::check_docs_drift(&root) {
+            Ok(report) => {
+                println!("{}", report.log_line());
+                ExitCode::SUCCESS
+            }
+            Err(errs) => {
+                for e in errs {
+                    eprintln!("ERROR [check-docs-drift]: {e}");
+                }
+                ExitCode::from(2)
+            }
+        },
         "check-int-honesty" => match xtask::int_as::check_int_honesty(&root) {
             Ok(report) => {
                 println!("{}", report.log_line());
@@ -587,6 +599,9 @@ fn main() -> ExitCode {
                     && let Some(summary) = report.lines.last()
                 {
                     println!("{summary}");
+                }
+                if let Ok(report) = xtask::contracts::check_docs_drift(&root) {
+                    println!("{}", report.log_line());
                 }
                 match xtask::loc::check_amend(&root, "HEAD", false) {
                     Ok(report) => {

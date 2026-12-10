@@ -6,7 +6,8 @@ This directory holds machine- and human-verifiable admission records (`INT-*`), 
 
 - FACT. The `asupersync =0.6.2` dependency and adapter checks and the live criteria 1–8 matrix have separate
   PASS records. Plan §34.2 still labels the admission rows `0.5.0`. [Closure and adapters](./INT-AS-001.md) ·
-  [Live runtime](./INT-AS-001b.md) · [Current pins](../../franken-stack.lock)
+  [Live runtime](./INT-AS-001b.md) · [Security S3(a)–S3(d)](./INT-AS-SEC-001.md) · [Coordinated 0.6.x bump](./GATE-PIN-06.md) ·
+  [Current pins](../../franken-stack.lock)
 - DESIGN. The numerics stack has its own closure and cross-ISA qualification scope. [INT-NUM-001](./INT-NUM-001.md)
 - FACT. Lineage and scoped text search use the recorded `fsqlite` fallbacks. [Lineage](./INT-FGDB-001.md) ·
   [Search](./INT-FSEARCH-001.md)
@@ -15,6 +16,8 @@ This directory holds machine- and human-verifiable admission records (`INT-*`), 
 - FACT. The layering checks passed locally at `2f87dfd` and on both operating systems in dev and release at `eddeb7d`. [GATE-LAYERS-00](./GATE-LAYERS-00.md)
 - FACT. All 18 pinned families matched across the four hosted ISA/profile combinations at `26c065c`. [GATE-DET-01](./GATE-DET-01.md)
 - FACT. No oracle crate is in the production closure (191 packages), and all 11 fixtures have capture records, measured locally at `e9400927`; check-all re-measures it in every CI job. [GATE-ORACLE-01](./GATE-ORACLE-01.md)
+- [`GATE-GEN-01.md`](./GATE-GEN-01.md) — sealed synthetic-truth isolation (`SealedTruth<T>` compile-fail doctests + seeded recovery harness, `BD-127`): PASS (solo-verified at `1e2e958`).
+- [`GATE-FSIM-DRIFT.md`](./GATE-FSIM-DRIFT.md) — upstream `frankensim` lift-drift governance (`xtask check-lift-drift`, `bd-d2l5`): PASS (solo-verified at `f89b738`; hosted cron retired under `/dsr`-only policy).
 - [`GATE-BM-01.md`](./GATE-BM-01.md) — lifted `VdbGrid` at 10⁸ active cells (`BD-191`): PASS measured locally at `ef49fcf` (ratio 1.352 ≤ 2.5); self-verified; the test is ignored in CI.
 - [`GATE-PUSH-PIT1.md`](./GATE-PUSH-PIT1.md) — MineLib UPIT exact with verified closure (`BD-250`): PASS measured locally at `ef49fcf` on all 11 instances; self-verified; MineLib's files are not committed, so CI cannot run it.
 - [`GATE-CORE-01.md`](./GATE-CORE-01.md) — 10⁵ holes / 2 × 10⁷ intervals rebuilt from ledger segments, desurveyed and composited (`BD-173`): PASS measured locally at `a2fb2bc0`, rebuild 652.8 s and 633.2 s against 900 s on a loaded host; self-verified; the test is ignored in CI.

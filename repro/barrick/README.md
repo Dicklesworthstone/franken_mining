@@ -142,12 +142,13 @@ the files existed (bd-s9j3; GATE-BULL-01's blind-layout clause). Barrick's Quart
    - Run `repro/barrick/fetch.sh` against the current registry to verify every historical workbook for the
      independent census.
    - Push the revision that will run.
-   - Build it on GitHub: the Blind binary workflow (`.github/workflows/blind-binary.yml`, run by hand) builds
-     `fmine` for aarch64-apple-darwin from the pushed commit, prints its SHA-256 and keeps it as an artifact for 90
-     days, so the digest has a timestamp from outside this machine.
-   - Write `repro/barrick/blind_record.json` with the commit, the run, the artifact and `binary_sha256`. Download
-     the artifact with `gh run download <run id>` and pass it to step 5 as `FMINE_BIN`. For Q3 2026 the record names
-     run 41222758273 at 6a46b96 (E854).
+   - Build and sign the blind binary via `/dsr` (Doodlestein Self-Releaser, per
+     `docs/delivery/DECISION-2026-12-08-owner-gate-approvals.md`; hosted GitHub Actions workflows were retired on
+     `2026-12-08`), producing a locked release `fmine` binary for `aarch64-apple-darwin` from the pushed commit with
+     an external release/timestamp digest.
+   - Write `repro/barrick/blind_2026Q4.json` (or the next quarter's pin file) with the commit, `/dsr` release
+     provenance, and `binary_sha256`, and pass that binary to step 5 as `FMINE_BIN`. *(Historical Q3 2026 record in
+     `repro/barrick/blind_record.json` preserves legacy GitHub run `41222758273` at `6a46b96`, E854, untouched.)*
 2. **On release day, take each URL** from the issuer's quarterly results page. Never construct one: the naming
    rule has already changed once (`Barrick_Q3_2024_AISC.xlsx`, then `AISC_Q1_2025.xlsx`, and Q1 2025 sits under
    `2025/01/`).
