@@ -715,6 +715,8 @@ def cmd_run_step(ns: argparse.Namespace) -> int:
 
     if ns.digest_out:
         Path(ns.digest_out).write_text(stdout_digest + "\n", encoding="utf-8")
+    if ns.stdout_out:
+        Path(ns.stdout_out).write_bytes(stdout_bytes)
 
     return 0 if ok else 1
 
@@ -1110,6 +1112,7 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--want-cert", default=None)
     r.add_argument("--assert-stdout-sha256", default=None)
     r.add_argument("--digest-out", default=None)
+    r.add_argument("--stdout-out", default=None)
     r.add_argument("--git-sha", default=None)
     r.add_argument("--cwd", default=None)
     r.add_argument("--timeout", type=float, default=None)
