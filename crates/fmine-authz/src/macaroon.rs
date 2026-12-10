@@ -399,6 +399,14 @@ pub fn decode_macaroon(bytes: &[u8]) -> Result<Macaroon, AuthzError> {
             detail: format!("caveat count {count} exceeds limit {MAX_CAVEATS}"),
         });
     }
+    if count.saturating_mul(2) > dec.remaining() {
+        return Err(AuthzError::WireFormat {
+            detail: format!(
+                "caveat count {count} exceeds remaining frame bytes {}",
+                dec.remaining()
+            ),
+        });
+    }
     let mut caveats = Vec::with_capacity(count);
     for _ in 0..count {
         let class_tag = dec.get_u8().map_err(wire_err)?;

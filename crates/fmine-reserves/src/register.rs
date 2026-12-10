@@ -1010,7 +1010,7 @@ impl CompetentPersonAct {
         if n > MAX_ITEMS {
             return Err(ReservesError::corrupt("decision count exceeds MAX_ITEMS"));
         }
-        let mut decisions = Vec::with_capacity(n);
+        let mut decisions = Vec::with_capacity(n.min(dec.remaining() / 16));
         for _ in 0..n {
             let domain = get_str(&mut dec, MAX_ID_BYTES)?;
             let assigned_class = ClassificationLabel::from_tag(get_u8(&mut dec)?)?;
@@ -1362,7 +1362,7 @@ impl EstimateStatement {
         if nh > MAX_ITEMS {
             return Err(ReservesError::corrupt("projection_receipt_hashes overflow"));
         }
-        let mut projection_receipt_hashes = Vec::with_capacity(nh);
+        let mut projection_receipt_hashes = Vec::with_capacity(nh.min(dec.remaining() / 32));
         for _ in 0..nh {
             projection_receipt_hashes.push(Digest32(
                 dec.get_fixed::<32>()
@@ -1385,7 +1385,7 @@ impl EstimateStatement {
         if n_cut > MAX_ITEMS {
             return Err(ReservesError::corrupt("cutoffs count overflow"));
         }
-        let mut cutoffs = Vec::with_capacity(n_cut);
+        let mut cutoffs = Vec::with_capacity(n_cut.min(dec.remaining() / 16));
         for _ in 0..n_cut {
             let domain = get_str(&mut dec, MAX_ID_BYTES)?;
             let metal = get_str(&mut dec, MAX_ID_BYTES)?;
@@ -1434,7 +1434,7 @@ impl EstimateStatement {
         if nr > MAX_ITEMS {
             return Err(ReservesError::corrupt("statement row count overflow"));
         }
-        let mut rows = Vec::with_capacity(nr);
+        let mut rows = Vec::with_capacity(nr.min(dec.remaining() / 32));
         for _ in 0..nr {
             let row_id = get_str(&mut dec, MAX_ID_BYTES)?;
             let domain = get_str(&mut dec, MAX_ID_BYTES)?;
@@ -1481,7 +1481,7 @@ impl EstimateStatement {
             if n_co > MAX_ITEMS {
                 return Err(ReservesError::corrupt("co_metals count overflow"));
             }
-            let mut co_metals = Vec::with_capacity(n_co);
+            let mut co_metals = Vec::with_capacity(n_co.min(dec.remaining() / 16));
             for _ in 0..n_co {
                 let cm_metal = get_str(&mut dec, MAX_ID_BYTES)?;
                 let cm_amount = get_ratio(&mut dec)?;

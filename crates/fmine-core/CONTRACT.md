@@ -30,7 +30,7 @@ Byte slices (hashing, frame decoding), ID strings (`ObjectId` parsing), `f64` ar
 No `FMINE-REF-nnn` code is emitted here; callers map these typed errors.
 - `IdParseError`: `UnknownPrefix`, `InvalidHexLength`, `InvalidHexChar` (`src/id.rs:111`); `test_invalid_ids_refused`.
 - `CodecError`: `InvalidMagic`, `UnexpectedTag`, `UnsupportedVersion`, `UnexpectedEof`, `LengthOutOfBounds`, `InvalidUtf8`, `NonCanonicalOrder`, `TrailingBytes`, `CrcMismatch` (`src/codec.rs:14`). Each has a test that triggers it: `test_each_header_error_is_its_own_variant`, `test_each_body_error_is_its_own_variant`, `test_canonical_seq_round_trips_and_refuses_disorder`, `test_frame_roundtrip_and_tamper_detection`.
-- `Encoder::put_canonical_seq` refuses elements that are not strictly ascending (`NonCanonicalOrder`) and writes nothing; `Encoder::try_put_bytes`, `try_put_str`, and `try_put_bytes_bounded` refuse slices exceeding `MAX_FRAME_BYTES` (or the tighter caller cap) with `LengthOutOfBounds` and write nothing (`test_try_put_bytes_and_str_roundtrip_and_refuse_oversized`). `Decoder::get_canonical_seq` refuses a count over its bound (`LengthOutOfBounds`) and a repeated or out-of-order element (`NonCanonicalOrder`), and reserves memory for no more elements than there are bytes left.
+- `Encoder::put_canonical_seq` refuses elements that are not strictly ascending (`NonCanonicalOrder`) and writes nothing; `Encoder::try_put_bytes`, `try_put_str`, and `try_put_bytes_bounded` refuse slices exceeding `MAX_FRAME_BYTES` (or the tighter caller cap) with `LengthOutOfBounds` and write nothing (`test_try_put_bytes_and_str_roundtrip_and_refuse_oversized`). `Decoder::remaining` exposes unread body bytes so wire decoders can reject hostile counts before `Vec::with_capacity`. `Decoder::get_canonical_seq` refuses a count over its bound (`LengthOutOfBounds`) and a repeated or out-of-order element (`NonCanonicalOrder`), and reserves memory for no more elements than there are bytes left.
 
 ## 6. Determinism class
 All seven files declare `//! Determinism: BitwisePortable`: `lib.rs`, `anchor.rs`, `codec.rs`, `det.rs`, `hash.rs`, `id.rs`, `rand.rs`. `xtask check-det` checks that none calls a std transcendental (PO-NUM-2); `det.rs` is its one exemption (`DET_EXEMPT`), being the replacement for them.
@@ -49,7 +49,7 @@ Not applicable: the crate emits digests, identifiers and numbers, not Claims, so
 - `det` golden digest over 10^4 inputs, pinned in `test_golden_hash_10k_inputs` (`927a7106…1684`). Verified bit-identical across all three `PO-NUM-2` targets: `x86_64-unknown-linux-gnu`, `aarch64-apple-darwin`, and `wasm32-unknown-unknown` (`crates/xtask/tests/po_num_2_wasm32.rs` + `web/src/engine.test.ts`, executing `web/wasm/pkg/engine.wasm` with zero imports).
 
 ## 10. Known gaps
-- BD-017 (bd-017): the codec has coverage-guided fuzz targets (`fuzz/fuzz_targets/codec.rs`, `anchor.rs` and `journal.rs`, run by `scripts/fuzz.sh`), but no 24 h run and no record of one yet.
+- BD-017 (bd-017): the codec and certificate/outbox frames have coverage-guided fuzz targets (`fuzz/fuzz_targets/codec.rs`, `anchor.rs`, `journal.rs`, and `core_certs.rs` covering `FMT-CERT-1`, `FMT-PCERT-1`, `FOUT`, and `split_signed_fa_outbox`, run by `scripts/fuzz.sh`; `core_certs` 10 s release+debug-assertions smoke run: `3,428,561` executions, `cov 616`, `ft 835`, `29 MiB` peak RSS, `0` findings), but no 24 h `PO-PORT-1` run and no record of one yet.
 - Legacy infallible `Encoder::put_bytes` / `put_str` retain clamping at `u32::MAX` for existing callers; new or untrusted callers should use the fallible `Encoder::try_put_bytes`, `try_put_str`, and `try_put_bytes_bounded` (capped at `MAX_FRAME_BYTES`, zero bytes written on refusal).
 - BD-016, BD-018, BD-019, BD-020 (bd-016, bd-018, bd-019, bd-020): the code and tests exist, but each stays open behind the GATE-LAYERS-00 chain (bd-016 waits on bd-015, which waits on bd-012). BD-021 (bd-021) also waits on BD-017.
 - Cross-ISA `PO-NUM-2` coverage on `wasm32-unknown-unknown` now exercises all ten `INT-NUM-001` `BitwisePortable` files (9 digests total: `fmine-core::det::golden_digest_10k`, `fmine-core::rand` Philox4x32-10/Box-Muller/Sobol witness, and all 7 downstream 10k digests across `fmine-numerics`, `fmine-calib`, and `fmine-metrics::lmdi`) bit-for-bit in `crates/xtask/tests/po_num_2_wasm32.rs` and `web/src/engine.test.ts`.
@@ -58,7 +58,7 @@ Not applicable: the crate emits digests, identifiers and numbers, not Claims, so
 ## 11. Public API
 - `outbox::{FaOutboxIntent, MAX_FA_OUTBOX_BYTES, signed_fa_outbox_bytes, split_signed_fa_outbox}`
 - `id::{PrefixKind, ObjectId, IdParseError}`
-- `codec::{MAGIC_FMNE, MAX_FRAME_BYTES, CodecError, Encoder, Decoder, crc32c}` (`Encoder::{try_put_bytes, try_put_str, try_put_bytes_bounded}` refuse slices above `MAX_FRAME_BYTES`)
+- `codec::{MAGIC_FMNE, MAX_FRAME_BYTES, CodecError, Encoder, Decoder, crc32c}` (`Encoder::{try_put_bytes, try_put_str, try_put_bytes_bounded}` refuse slices above `MAX_FRAME_BYTES`; `Decoder::remaining` returns unread body bytes)
 - `hash::{Blake3, Digest32, blake3_hash, sha256, mmr_parent}`
 - `det::{exp, expm1, ln, sin, cos, sin_cos, tanh, atan, atan2, erf, norm_cdf, norm_ppf, powi, hypot, sqrt, golden_digest_10k}`
 - `rand::{RngKey, PhiloxStream, philox4x32_10, sobol_owen_2d}`

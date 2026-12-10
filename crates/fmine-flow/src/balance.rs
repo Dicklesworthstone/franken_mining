@@ -709,7 +709,7 @@ impl PeriodBalanceRecord {
                 detail: format!("flow count {flow_count} exceeds {MAX_FLOW_ENTRIES}"),
             });
         }
-        let mut flows = Vec::with_capacity(flow_count);
+        let mut flows = Vec::with_capacity(flow_count.min(dec.remaining() / 8));
         let mut prev_stream: Option<String> = None;
         for _ in 0..flow_count {
             let stream_id = dec

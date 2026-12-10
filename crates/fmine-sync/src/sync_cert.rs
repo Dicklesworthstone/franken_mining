@@ -6,7 +6,7 @@
 //! MMR root at `from_seq` is an exact append-only prefix of the writer's MMR root at `to_seq`.
 //! If verification fails, the apply refuses and marks the cell stale without mutating state.
 
-use fmine_core::codec::{Decoder, Encoder};
+use fmine_core::codec::{CodecError, Decoder, Encoder};
 use fmine_core::hash::Digest32;
 use fmine_ledger::mmr::{Mmr, verify_consistency};
 
@@ -113,6 +113,13 @@ impl SyncCert {
             return Err(SyncError::SyncCertInvalid {
                 detail: format!("proof length {count} exceeds {MAX_PROOF_HASHES}"),
             });
+        }
+        let needed = count.saturating_mul(32);
+        if needed > dec.remaining() {
+            return Err(SyncError::Codec(CodecError::UnexpectedEof {
+                needed,
+                remaining: dec.remaining(),
+            }));
         }
         let mut consistency_proof = Vec::with_capacity(count);
         for _ in 0..count {

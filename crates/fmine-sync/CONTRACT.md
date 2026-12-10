@@ -34,7 +34,7 @@ Bedrock's S1 offline-first site-to-enterprise replication and anti-entropy layer
 - `IntermittentLinkProfile`, `MultiSiteCatchupInput`, `MultiSiteCatchupReport` (`catchup.rs`, `BD-267`, `GATE-SYNC-02`).
 
 ## 4. Invariants
-- **GB-36 plain manifest superiority (`BD-104`):** `WantHaveManifest` encodes a 2,048-chunk (8 GiB block model) manifest in ~64 KiB against a ~0.94 MB Merkle set-diff at 30% change rate, and 12-cell version-vector anti-entropy in ~9.5 KB (`test_chunk_want_have_anti_entropy_and_gb36_wire_sizes`).
+- **GB-36 plain manifest superiority & hostile-wire hardening (`BD-104`):** `WantHaveManifest` encodes a 2,048-chunk (8 GiB block model) manifest in ~64 KiB against a ~0.94 MB Merkle set-diff at 30% change rate, and 12-cell version-vector anti-entropy in ~9.5 KB (`test_chunk_want_have_anti_entropy_and_gb36_wire_sizes`). `WantHaveManifest::from_bytes` and `SyncCert::from_bytes` enforce `1..=MAX_CHUNK_BYTES` (`chunk_size`), `1..=chunk_size` (`chunk.len`), and check serialized entry bytes against `Decoder::remaining()` before `Vec::with_capacity` to refuse pre-allocation OOM frames (`test_want_have_manifest_from_bytes_rejects_oom_count_and_invalid_chunk_size`).
 - **Plaintext transport banned (`BD-105`, `S3(d)`):** any non-QUIC/TLS-1.3 transport scheme, non-TLS-1.3 handshake, zero peer certificate, wrong ALPN, or invalid/expired/wrong-site macaroon is refused before session establishment (`test_quic_tls_atp_transport_refuses_plaintext_and_verifies_macaroon`).
 - **Per-cell version vectors (`BD-102`, `F1`):** lag detection identifies behind, ahead, epoch-diverged, and stale-partitioned cells without silently merging conflicting epochs (`test_version_vector_lag_detection_and_stale_partition_f1`).
 - **Prefix consistency (`BD-103`, `PO-BED-2`):** every `SyncCert` is verified against `fmine_ledger::mmr::verify_consistency`; tampered roots or forged proofs refuse without mutating replica state (`test_sync_cert_po_bed_2_verifies_prefix_and_refuses_forged_history`).
@@ -74,6 +74,7 @@ Replication manifests, sync certificates, residency plans, and transfer receipts
 ## 10. Known gaps
 - Live network socket / ATP 0.6.0 wire adapter waits on `INT-ATP-001` (`BD-110`) and `asupersync` 0.5.0 linkage (`BD-099`).
 - 1,000-seed LabRuntime partition & crash chaos matrix belongs to `GATE-SYNC-01` (`BD-109`).
+- `fuzz/fuzz_targets/sync_wire.rs` exercises all four wire decoders (`SYNM`, `VVER`, `SCER`, `OBSR`) with canonical round-trip assertions (10 s release+debug-assertions smoke run: `1,081,286` executions, `cov 517`, `ft 828`, `29 MiB` peak RSS, `0` findings); 24 h `PO-PORT-1` soak remains open under `bd-197`.
 - Self-verified only; no independent review or multi-ISA CI run yet.
 
 ## 11. Public API

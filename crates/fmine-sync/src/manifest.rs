@@ -9,9 +9,9 @@
 
 use std::collections::BTreeSet;
 
-use fmine_core::codec::{Decoder, Encoder};
+use fmine_core::codec::{CodecError, Decoder, Encoder};
 use fmine_core::hash::Digest32;
-use fmine_object::cas::{CasManifest, MAX_CHUNKS_PER_MANIFEST};
+use fmine_object::cas::{CasManifest, MAX_CHUNK_BYTES, MAX_CHUNKS_PER_MANIFEST};
 use fmine_object::merkle::{FANOUT, fanout16_root};
 
 use crate::SyncError;
@@ -48,10 +48,10 @@ impl WantHaveManifest {
         chunk_size: u32,
         chunks: Vec<(Digest32, u32)>,
     ) -> Result<Self, SyncError> {
-        if chunk_size == 0 {
+        if chunk_size == 0 || (chunk_size as usize) > MAX_CHUNK_BYTES {
             return Err(SyncError::InvalidField {
                 field: "chunk_size",
-                detail: "must be > 0".to_string(),
+                detail: format!("chunk_size {chunk_size} outside 1..={MAX_CHUNK_BYTES}"),
             });
         }
         if chunks.len() > MAX_CHUNKS_PER_MANIFEST {
@@ -63,10 +63,10 @@ impl WantHaveManifest {
         let mut total_bytes = 0u64;
         let mut digests = Vec::with_capacity(chunks.len());
         for &(d, len) in &chunks {
-            if len == 0 {
+            if len == 0 || len > chunk_size {
                 return Err(SyncError::InvalidField {
                     field: "chunk.len",
-                    detail: "must be > 0".to_string(),
+                    detail: format!("chunk.len {len} outside 1..={chunk_size}"),
                 });
             }
             total_bytes =
@@ -112,6 +112,12 @@ impl WantHaveManifest {
         let root_digest = Digest32(dec.get_fixed::<32>()?);
         let total_bytes = dec.get_u64()?;
         let chunk_size = dec.get_u32()?;
+        if chunk_size == 0 || (chunk_size as usize) > MAX_CHUNK_BYTES {
+            return Err(SyncError::InvalidField {
+                field: "chunk_size",
+                detail: format!("chunk_size {chunk_size} outside 1..={MAX_CHUNK_BYTES}"),
+            });
+        }
         let count = dec.get_u32()? as usize;
         if count > MAX_CHUNKS_PER_MANIFEST {
             return Err(SyncError::InvalidField {
@@ -119,16 +125,23 @@ impl WantHaveManifest {
                 detail: format!("count {count} exceeds {MAX_CHUNKS_PER_MANIFEST}"),
             });
         }
+        let needed = count.saturating_mul(36);
+        if needed > dec.remaining() {
+            return Err(SyncError::Codec(CodecError::UnexpectedEof {
+                needed,
+                remaining: dec.remaining(),
+            }));
+        }
         let mut chunks = Vec::with_capacity(count);
         let mut digests = Vec::with_capacity(count);
         let mut sum_bytes = 0u64;
         for _ in 0..count {
             let d = Digest32(dec.get_fixed::<32>()?);
             let len = dec.get_u32()?;
-            if len == 0 {
+            if len == 0 || len > chunk_size {
                 return Err(SyncError::InvalidField {
                     field: "chunk.len",
-                    detail: "must be > 0".to_string(),
+                    detail: format!("chunk.len {len} outside 1..={chunk_size}"),
                 });
             }
             sum_bytes =
@@ -319,5 +332,60 @@ mod tests {
         assert_eq!(want.missing_chunks.len(), 614);
         assert_eq!(want.missing_bytes, 614 * u64::from(chunk_size));
         assert_eq!(want.root_digest, manifest.root_digest);
+    }
+
+    #[test]
+    fn test_want_have_manifest_from_bytes_rejects_oom_count_and_invalid_chunk_size() {
+        // 1. Hostile 62-byte frame claiming MAX_CHUNKS_PER_MANIFEST chunks must refuse before reserving.
+        let mut enc = Encoder::new_frame(TAG_SYNC_MANIFEST, FMT_SYNC_MANIFEST_V1);
+        enc.put_fixed(&[0u8; 32]);
+        enc.put_u64(0);
+        enc.put_u32(4_096);
+        enc.put_u32(MAX_CHUNKS_PER_MANIFEST as u32);
+        let oom_frame = enc.finish();
+        assert!(matches!(
+            WantHaveManifest::from_bytes(&oom_frame),
+            Err(SyncError::Codec(CodecError::UnexpectedEof { .. }))
+        ));
+
+        // 2. chunk_size == 0 and chunk_size > MAX_CHUNK_BYTES must refuse on decode.
+        for bad_chunk_size in [0u32, (MAX_CHUNK_BYTES as u32) + 1] {
+            let mut enc = Encoder::new_frame(TAG_SYNC_MANIFEST, FMT_SYNC_MANIFEST_V1);
+            enc.put_fixed(fanout16_root(&[]).as_bytes());
+            enc.put_u64(0);
+            enc.put_u32(bad_chunk_size);
+            enc.put_u32(0);
+            assert!(matches!(
+                WantHaveManifest::from_bytes(&enc.finish()),
+                Err(SyncError::InvalidField {
+                    field: "chunk_size",
+                    ..
+                })
+            ));
+        }
+
+        // 3. chunk.len > chunk_size must refuse on both construct and decode.
+        let d = sha256(b"oversized-chunk");
+        assert!(matches!(
+            WantHaveManifest::from_chunk_digests(1024, vec![(d, 2048)]),
+            Err(SyncError::InvalidField {
+                field: "chunk.len",
+                ..
+            })
+        ));
+        let mut enc = Encoder::new_frame(TAG_SYNC_MANIFEST, FMT_SYNC_MANIFEST_V1);
+        enc.put_fixed(fanout16_root(&[d]).as_bytes());
+        enc.put_u64(2048);
+        enc.put_u32(1024);
+        enc.put_u32(1);
+        enc.put_fixed(d.as_bytes());
+        enc.put_u32(2048);
+        assert!(matches!(
+            WantHaveManifest::from_bytes(&enc.finish()),
+            Err(SyncError::InvalidField {
+                field: "chunk.len",
+                ..
+            })
+        ));
     }
 }

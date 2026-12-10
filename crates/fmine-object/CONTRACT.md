@@ -45,7 +45,7 @@ Chunk sizes `1..=16 MiB` (default 4 MiB), up to `1,048,576` chunks per manifest,
 - Known-answer multi-height fanout-16 Merkle proof tests (`1..=257` chunks), 1-bit manifest tamper sweeps, crash-boundary `PO-BED-3` tests, and shared-chunk GC tests.
 
 ## 10. Known gaps
-- `BD-104` chunk want/have sync anti-entropy and `BD-056` CLI/public-lane filing ingest into `CasStore` are not yet wired to `fmine-object`.
+- `BD-104` chunk want/have sync anti-entropy (`fmine-sync::manifest`, `fmine-sync::receipt`) and operational ingest (`fmine-io::{cas_ingest, quarantine, lab_certificate, met_balance}`, `fmine-cli::drill`) are wired to `fmine-object`; public-lane filing ingest (`fmine-public`) still reads workbooks directly from disk rather than staging through `CasStore`.
 - `fuzz/fuzz_targets/cas.rs` covers the `FMT-CAS-1` manifest decoder: an accepted manifest must re-encode byte for byte, and its inclusion proofs must verify its chunks and refuse a flipped digest. It has had a 2-minute run only (9,150,643 executions, clean), not the 24 h of plan §32.4. LabRuntime DPOR crash injection remains under `BD-101`.
 - GC takes no store lock. The re-plan in `apply_gc` catches writes made before it runs, but a writer that publishes during the removals, or an object whose ledger root is not yet committed when GC runs, can still lose a chunk. Run GC with writers stopped until a lock or a retention epoch exists.
 - Self-verified only; no independent review or multi-ISA CI run yet.

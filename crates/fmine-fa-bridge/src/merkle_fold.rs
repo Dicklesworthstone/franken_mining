@@ -773,15 +773,20 @@ pub fn decode_fmt_post_1(bytes: &[u8]) -> Result<FoldedBatch, Refusal> {
         ));
     }
     let mut unit_decimals = BTreeMap::new();
+    let mut prev_unit: Option<String> = None;
     for _ in 0..unit_count {
         let u = dec.get_str(16).map_err(codec_err)?.to_string();
         let scale = dec.get_u8().map_err(codec_err)?;
-        if unit_decimals.insert(u, scale).is_some() {
+        if let Some(prev) = &prev_unit
+            && prev.as_str() >= u.as_str()
+        {
             return Err(Refusal::new(
                 RefusalCode::OutsidePhysicalDomain109,
-                "FMT-POST-1 duplicate currency in unit_decimals",
+                "FMT-POST-1 duplicate or non-canonical currency order in unit_decimals",
             ));
         }
+        prev_unit = Some(u.clone());
+        unit_decimals.insert(u, scale);
     }
 
     let row_count = dec.get_u32().map_err(codec_err)? as usize;
@@ -789,6 +794,12 @@ pub fn decode_fmt_post_1(bytes: &[u8]) -> Result<FoldedBatch, Refusal> {
         return Err(Refusal::new(
             RefusalCode::OutsidePhysicalDomain109,
             format!("FMT-POST-1 row count {row_count} outside 1..={MAX_DETAIL_ROWS}"),
+        ));
+    }
+    if row_count.saturating_mul(52) > dec.remaining() {
+        return Err(Refusal::new(
+            RefusalCode::DigestMismatch505,
+            "FMT-POST-1 row count exceeds remaining frame bytes",
         ));
     }
     let mut rows = Vec::with_capacity(row_count);
@@ -801,6 +812,12 @@ pub fn decode_fmt_post_1(bytes: &[u8]) -> Result<FoldedBatch, Refusal> {
             return Err(Refusal::new(
                 RefusalCode::OutsidePhysicalDomain109,
                 "FMT-POST-1 leaf proof count outside bounds",
+            ));
+        }
+        if proof_count.saturating_mul(72) > dec.remaining() {
+            return Err(Refusal::new(
+                RefusalCode::DigestMismatch505,
+                "FMT-POST-1 leaf proof count exceeds remaining frame bytes",
             ));
         }
         let mut leaf_proofs = Vec::with_capacity(proof_count);
@@ -819,6 +836,12 @@ pub fn decode_fmt_post_1(bytes: &[u8]) -> Result<FoldedBatch, Refusal> {
                 return Err(Refusal::new(
                     RefusalCode::OutsidePhysicalDomain109,
                     "FMT-POST-1 proof path depth exceeded",
+                ));
+            }
+            if path_len.saturating_mul(32) > dec.remaining() {
+                return Err(Refusal::new(
+                    RefusalCode::DigestMismatch505,
+                    "FMT-POST-1 proof path exceeds remaining frame bytes",
                 ));
             }
             let mut proof_path = Vec::with_capacity(path_len);
@@ -848,6 +871,12 @@ pub fn decode_fmt_post_1(bytes: &[u8]) -> Result<FoldedBatch, Refusal> {
         return Err(Refusal::new(
             RefusalCode::OutsidePhysicalDomain109,
             format!("FMT-POST-1 summary leg count {leg_count} outside 1..={MAX_SUMMARY_LEGS}"),
+        ));
+    }
+    if leg_count.saturating_mul(20) > dec.remaining() {
+        return Err(Refusal::new(
+            RefusalCode::DigestMismatch505,
+            "FMT-POST-1 summary leg count exceeds remaining frame bytes",
         ));
     }
     let mut summary_legs = Vec::with_capacity(leg_count);
@@ -2200,5 +2229,46 @@ mod tests {
             err_date.code,
             RefusalCode::OutsidePhysicalDomain109.as_str()
         );
+    }
+
+    #[test]
+    fn test_fmt_post_1_rejects_oom_counts_and_non_canonical_unit_order() {
+        // 1. Out-of-order unit_decimals keys must be refused before accepting non-canonical wire bytes.
+        let mut enc = Encoder::new_frame(FMT_POST_1_TAG, FMT_POST_1_VERSION);
+        enc.put_str("fmine1:BK:post:SYN1:2027-P01:g0");
+        enc.put_str("bullion");
+        enc.put_str("b0");
+        enc.put_str("2027-01-31");
+        enc.put_str("split0");
+        enc.put_u32(2);
+        enc.put_str("USD");
+        enc.put_u8(2);
+        enc.put_str("CAD");
+        enc.put_u8(2);
+        enc.put_u32(1);
+        let err = decode_fmt_post_1(&enc.finish()).expect_err("unsorted units must refuse");
+        assert_eq!(err.code, RefusalCode::OutsidePhysicalDomain109.as_str());
+
+        // 2. Hostile short frame claiming MAX_PROOFS_PER_ROW refuses before reserving.
+        let mut enc = Encoder::new_frame(FMT_POST_1_TAG, FMT_POST_1_VERSION);
+        enc.put_str("fmine1:BK:post:SYN1:2027-P01:g0");
+        enc.put_str("bullion");
+        enc.put_str("b0");
+        enc.put_str("2027-01-31");
+        enc.put_str("split0");
+        enc.put_u32(1);
+        enc.put_str("USD");
+        enc.put_u8(2);
+        enc.put_u32(1); // row_count = 1
+        enc.put_fixed(&[0x11; 32]); // source_digest
+        enc.put_str("1000"); // account
+        enc.put_u8(PostingSide::Debit.tag()); // side
+        enc.put_str("USD"); // unit
+        enc.put_u32(0); // dimensions
+        enc.put_i128(100); // amount_minor
+        enc.put_u32(MAX_PROOFS_PER_ROW as u32);
+        let err = decode_fmt_post_1(&enc.finish()).expect_err("truncated proof_count must refuse");
+        assert_eq!(err.code, RefusalCode::DigestMismatch505.as_str());
+        assert!(err.what.contains("leaf proof count exceeds remaining"));
     }
 }

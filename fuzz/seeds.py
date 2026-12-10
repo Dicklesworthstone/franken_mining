@@ -458,7 +458,8 @@ def main() -> None:
                                       "segment", "cas", "dxf", "las", "csv", "quarantine", "acquire",
                                       "strings", "numtok", "lint", "zip_inflate", "intercept",
                                       "met_balance", "lab_certificate", "redact", "minelib_report",
-                                      "evidence_rows", "col_array")}
+                                      "evidence_rows", "col_array", "macaroon", "sync_wire",
+                                      "core_certs", "fmt_post_1")}
 
     # omf: every geometry and attribute type in v1 and v2 pages, then with pages and row groups split small and
     # bit-packed levels; then the omf-rust samples, when FMINE_OMF_DIR names a checkout.
@@ -953,6 +954,69 @@ def main() -> None:
         bytes([0]) + frame(b"COL1", 1, empty_col_body),
         bytes([2]) + col_2hole_body,
         bytes([0]) + frame(b"COL1", 1, col_2hole_body),
+    ]
+
+    # macaroon: FMT-MAC-1 v1 token with 1 first-party Scope caveat + non-zero sig, plus third-party tag probe.
+    mac_body = (
+        put_str("k-fuzz") + put_str("tok-001") + put_str("site:syn")
+        + struct.pack("<I", 1) + bytes([1, 2]) + put_str("read:public")
+        + bytes([0xAB] * 32)
+    )
+    mac_third = (
+        put_str("k-fuzz") + put_str("tok-002") + put_str("site:syn")
+        + struct.pack("<I", 1) + bytes([2])
+        + bytes([0xCD] * 32)
+    )
+    seeds["macaroon"] += [
+        bytes([2]) + mac_body,
+        bytes([0]) + frame(b"MAC1", 1, mac_body),
+        bytes([2]) + mac_third,
+    ]
+
+    # sync_wire: SYNM (kind 0), VVER (kind 1), SCER (kind 2), OBSR (kind 3); shape_mode=2 -> mode = (2<<2)|kind.
+    chunk_d = hashlib.sha256(b"syn-chunk-0").digest()
+    synm_empty = hashlib.sha256(b"FMINE:CAS:EMPTY").digest() + struct.pack("<QII", 0, 4096, 0)
+    vver_body = (
+        struct.pack("<I", 1) + put_str("cell/syn/01")
+        + struct.pack("<QQ", 1, 5) + chunk_d + struct.pack("<q", 1_796_860_000_000_000_000)
+    )
+    scer_body = (
+        put_str("cell/syn/01") + struct.pack("<QQQ", 1, 1, 5)
+        + chunk_d + chunk_d + struct.pack("<I", 0)
+    )
+    seeds["sync_wire"] += [
+        bytes([(2 << 2) | 0]) + synm_empty,
+        bytes([(0 << 2) | 0]) + frame(b"SYNM", 1, synm_empty),
+        bytes([(2 << 2) | 1]) + vver_body,
+        bytes([(0 << 2) | 1]) + frame(b"VVER", 1, vver_body),
+        bytes([(2 << 2) | 2]) + scer_body,
+        bytes([(2 << 2) | 3]) + put_str("tx-1") + put_str("lease-1") + bytes([0]),
+    ]
+
+    # core_certs: CERT (kind 0), PCERT (kind 1), FOUT (kind 2); shape_mode=2 -> mode = 2*3 + kind.
+    fout_body = (
+        put_str("BK-SYN") + put_str("SYN1") + put_str("LE-SYN")
+        + put_str("2027-P01") + put_str("fmine1:BK-SYN:post:2027-P01:g0")
+        + put_str("2027-01-31") + put_str('{"ok":true}')
+        + bytes([0x11] * 16) + bytes([0x22] * 32)
+    )
+    seeds["core_certs"] += [
+        bytes([2 * 3 + 0]) + put_str("syn") + put_str("rev") + bytes([0]) + struct.pack("<QI", 1, 0),
+        bytes([2 * 3 + 1]) + put_str("plan-1") + bytes([0]) + put_str("rev"),
+        bytes([2 * 3 + 2]) + fout_body,
+        bytes([0 * 3 + 2]) + frame(b"FOUT", 1, fout_body),
+    ]
+
+    # fmt_post_1: FMT-POST-1 header + unit_decimals probe (mode=2 frames payload with valid CRC32C).
+    post_probe = (
+        put_str("fmine1:BK:post:SYN1:2027-P01:g0") + put_str("bullion")
+        + put_str("b0") + put_str("2027-01-31") + put_str("split0")
+        + struct.pack("<I", 1) + put_str("USD") + bytes([2])
+        + struct.pack("<I", 1)
+    )
+    seeds["fmt_post_1"] += [
+        bytes([2]) + post_probe,
+        bytes([0]) + frame(b"POST", 1, post_probe),
     ]
 
     for target, items in seeds.items():

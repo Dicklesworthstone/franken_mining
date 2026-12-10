@@ -329,6 +329,12 @@ impl<'a> Decoder<'a> {
         self.version
     }
 
+    /// Number of unread payload bytes remaining before the trailing CRC32C.
+    #[must_use]
+    pub const fn remaining(&self) -> usize {
+        self.buf.len().saturating_sub(self.pos)
+    }
+
     /// Read a Fixed slice of `N` bytes.
     pub fn get_fixed<const N: usize>(&mut self) -> Result<[u8; N], CodecError> {
         let rem = self.buf.len().saturating_sub(self.pos);
@@ -701,9 +707,11 @@ mod tests {
         let frame = enc.finish();
 
         let mut dec = Decoder::open_frame(&frame, *b"TEST", 1, 1).unwrap();
+        assert_eq!(dec.remaining(), 4 + 8 + 4 + 10 + 4 + 2);
         assert_eq!(dec.get_bytes(64).unwrap(), b"gold-ore");
         assert_eq!(dec.get_str(64).unwrap(), "NGM Carlin");
         assert_eq!(dec.get_bytes(2).unwrap(), b"ok");
+        assert_eq!(dec.remaining(), 0);
         dec.finish().unwrap();
 
         // Caller cap exceeded: refuses with LengthOutOfBounds and writes zero payload bytes.

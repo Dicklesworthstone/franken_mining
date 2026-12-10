@@ -67,6 +67,7 @@ Policy authorization verdicts and audit events (`AccessEvent`, `VerifiedHumanGra
 - `asupersync` 0.5.0 is not yet linked into `fmine-runtime` (`BD-077` / `INT-AS-001` posture), so `FmKeyRing` implements the standalone pure-Rust HMAC-SHA256 first-party macaroon layer with the exact S3(b)/S3(c) mitigations; once `asupersync` is admitted, a bridge test will wrap `asupersync::security::MacaroonKeyRing` under `INT-AS-SEC-001` (`bd-092`, `bd-099`).
 - `HumanTokenVerifier`'s consumed-nonce set is currently in-memory; durable nonce persistence across restarts will attach to `fmine-ledger` / `fmined` (`bd-119`, `bd-180`).
 - Full 10^4 generated cross-wall query-pair sweep belongs to `GATE-WALL-01` (`bd-258`, blocked on `bd-093` and `bd-135`).
+- `fuzz/fuzz_targets/macaroon.rs` exercises `decode_macaroon` (`FMT-MAC-1`, `S3(b)` zero-sig ban, `S3(c)` third-party caveat refusal, canonical v1 re-encode, `FmKeyRing::verify`, and caveat pre-allocation bounds against `Decoder::remaining()`); 10 s release+debug-assertions smoke run: `1,479,483` executions, `cov 435`, `ft 681`, `29 MiB` peak RSS, `0` findings; 24 h `PO-PORT-1` soak remains open under `bd-197`.
 - Counsel sign-off on W3 §7 residency clauses (`OPEN-B4-01`) and listing-venue insider-list export schema (`OPEN-B4-07`) remain human/legal open decisions.
 
 ## 11. Public API

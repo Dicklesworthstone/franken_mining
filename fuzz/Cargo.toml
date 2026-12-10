@@ -14,6 +14,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 fmine-array = { path = "../crates/fmine-array" }
+fmine-authz = { path = "../crates/fmine-authz" }
 fmine-core = { path = "../crates/fmine-core" }
 fmine-crs = { path = "../crates/fmine-crs" }
 fmine-claim = { path = "../crates/fmine-claim" }
@@ -25,10 +26,12 @@ fmine-calib = { path = "../crates/fmine-calib" }
 fmine-cli = { path = "../crates/fmine-cli" }
 fmine-evidence = { path = "../crates/fmine-evidence" }
 fmine-explore = { path = "../crates/fmine-explore" }
+fmine-fa-bridge = { path = "../crates/fmine-fa-bridge" }
 fmine-ledger = { path = "../crates/fmine-ledger" }
 fmine-optimize = { path = "../crates/fmine-optimize" }
 fmine-object = { path = "../crates/fmine-object" }
 fmine-public = { path = "../crates/fmine-public" }
+fmine-sync = { path = "../crates/fmine-sync" }
 
 [workspace]
 members = ["."]
@@ -263,6 +266,34 @@ bench = false
 [[bin]]
 name = "col_array"
 path = "fuzz_targets/col_array.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "macaroon"
+path = "fuzz_targets/macaroon.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sync_wire"
+path = "fuzz_targets/sync_wire.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "core_certs"
+path = "fuzz_targets/core_certs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fmt_post_1"
+path = "fuzz_targets/fmt_post_1.rs"
 test = false
 doc = false
 bench = false
