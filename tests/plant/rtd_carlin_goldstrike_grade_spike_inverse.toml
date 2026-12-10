@@ -1,0 +1,207 @@
+# SYNTHETIC Carlin Goldstrike 4-tank POX/CIL inverse deconvolution with 5% bypass, 10% dead volume,
+# <90% availability upsets (50% on shift 3, 75% on shift 4), and an unmeasured 3x transient head-grade
+# spike on shift 2 (BD-313, §17.3, E170). Not observed plant measurements.
+# Exact true unmeasured shift feed masses: [0.162, 0.486, 0.081, 0.1215, 0.162, 0.162] kg Au.
+# Outlets computed independently via 75-digit Decimal Erlang-4 + bypass throughput-volume convolution.
+schema = "fmine.plant-rtd-inverse.v1"
+boundary = "synthetic-carlin-goldstrike-pox-cil-grade-spike/v1"
+element = "Au"
+measurand = "total-Au/all-phases"
+mass_basis = "kg-total/all-phases/full-physical-boundary"
+start_ns = "0"
+end_ns = "259200000000000"
+opening_ns = "0"
+tanks = "4"
+volume_m3 = "120"
+bypass_fraction = "0.05"
+dead_fraction = "0.10"
+min_flow_m3_per_s = "0"
+max_flow_m3_per_s = "0.003"
+common_conservative_transport = "true"
+piecewise_constant_feed_per_volume = "true"
+dry_tolerance_kg = "0.00001"
+water_tolerance_kg = "0.00001"
+element_tolerance_kg = "0.0000000001"
+max_kernel_steps = "128"
+error_model_basis = "synthetic independent shift-outlet observations under 5% bypass, 10% dead zone, and <90% availability upsets"
+fixed_transport_and_opening = "true"
+unbiased_gaussian_errors = "true"
+global_chi_square_limit = "12"
+closure_tolerance_kg = "0.00000001"
+
+[[opening]]
+tank = "1"
+dry_kg = "13500"
+water_kg = "27000"
+element_kg = "0.0405"
+
+[[opening]]
+tank = "2"
+dry_kg = "13500"
+water_kg = "27000"
+element_kg = "0.0405"
+
+[[opening]]
+tank = "3"
+dry_kg = "13500"
+water_kg = "27000"
+element_kg = "0.0405"
+
+[[opening]]
+tank = "4"
+dry_kg = "13500"
+water_kg = "27000"
+element_kg = "0.0405"
+
+[[opening]]
+tank = "dead"
+dry_kg = "6000"
+water_kg = "12000"
+element_kg = "0.018"
+
+[[interval]]
+start_ns = "0"
+end_ns = "43200000000000"
+slurry_volume_m3 = "108"
+feed_kg = "unmeasured"
+outlet_kg = "0.162"
+
+[[interval]]
+start_ns = "43200000000000"
+end_ns = "86400000000000"
+slurry_volume_m3 = "108"
+feed_kg = "unmeasured"
+outlet_kg = "0.23264269181666199233676"
+
+[[interval]]
+start_ns = "86400000000000"
+end_ns = "129600000000000"
+slurry_volume_m3 = "54"
+feed_kg = "unmeasured"
+outlet_kg = "0.182145753504544875650937"
+
+[[interval]]
+start_ns = "129600000000000"
+end_ns = "172800000000000"
+slurry_volume_m3 = "81"
+feed_kg = "unmeasured"
+outlet_kg = "0.235837196534596370015568"
+
+[[interval]]
+start_ns = "172800000000000"
+end_ns = "216000000000000"
+slurry_volume_m3 = "108"
+feed_kg = "unmeasured"
+outlet_kg = "0.196808376251119884136999"
+
+[[interval]]
+start_ns = "216000000000000"
+end_ns = "259200000000000"
+slurry_volume_m3 = "108"
+feed_kg = "unmeasured"
+outlet_kg = "0.16489595727126396452433"
+
+[[covariance]]
+left = "outlet/0/43200000000000"
+right = "outlet/0/43200000000000"
+kg2 = "0.0001"
+
+[[covariance]]
+left = "outlet/0/43200000000000"
+right = "outlet/43200000000000/86400000000000"
+kg2 = "0"
+
+[[covariance]]
+left = "outlet/0/43200000000000"
+right = "outlet/86400000000000/129600000000000"
+kg2 = "0"
+
+[[covariance]]
+left = "outlet/0/43200000000000"
+right = "outlet/129600000000000/172800000000000"
+kg2 = "0"
+
+[[covariance]]
+left = "outlet/0/43200000000000"
+right = "outlet/172800000000000/216000000000000"
+kg2 = "0"
+
+[[covariance]]
+left = "outlet/0/43200000000000"
+right = "outlet/216000000000000/259200000000000"
+kg2 = "0"
+
+[[covariance]]
+left = "outlet/43200000000000/86400000000000"
+right = "outlet/43200000000000/86400000000000"
+kg2 = "0.0001"
+
+[[covariance]]
+left = "outlet/43200000000000/86400000000000"
+right = "outlet/86400000000000/129600000000000"
+kg2 = "0"
+
+[[covariance]]
+left = "outlet/43200000000000/86400000000000"
+right = "outlet/129600000000000/172800000000000"
+kg2 = "0"
+
+[[covariance]]
+left = "outlet/43200000000000/86400000000000"
+right = "outlet/172800000000000/216000000000000"
+kg2 = "0"
+
+[[covariance]]
+left = "outlet/43200000000000/86400000000000"
+right = "outlet/216000000000000/259200000000000"
+kg2 = "0"
+
+[[covariance]]
+left = "outlet/86400000000000/129600000000000"
+right = "outlet/86400000000000/129600000000000"
+kg2 = "0.0001"
+
+[[covariance]]
+left = "outlet/86400000000000/129600000000000"
+right = "outlet/129600000000000/172800000000000"
+kg2 = "0"
+
+[[covariance]]
+left = "outlet/86400000000000/129600000000000"
+right = "outlet/172800000000000/216000000000000"
+kg2 = "0"
+
+[[covariance]]
+left = "outlet/86400000000000/129600000000000"
+right = "outlet/216000000000000/259200000000000"
+kg2 = "0"
+
+[[covariance]]
+left = "outlet/129600000000000/172800000000000"
+right = "outlet/129600000000000/172800000000000"
+kg2 = "0.0001"
+
+[[covariance]]
+left = "outlet/129600000000000/172800000000000"
+right = "outlet/172800000000000/216000000000000"
+kg2 = "0"
+
+[[covariance]]
+left = "outlet/129600000000000/172800000000000"
+right = "outlet/216000000000000/259200000000000"
+kg2 = "0"
+
+[[covariance]]
+left = "outlet/172800000000000/216000000000000"
+right = "outlet/172800000000000/216000000000000"
+kg2 = "0.0001"
+
+[[covariance]]
+left = "outlet/172800000000000/216000000000000"
+right = "outlet/216000000000000/259200000000000"
+kg2 = "0"
+
+[[covariance]]
+left = "outlet/216000000000000/259200000000000"
+right = "outlet/216000000000000/259200000000000"
+kg2 = "0.0001"

@@ -14,6 +14,8 @@ use fmine_io::omf::json::{Json, parse};
 
 const ONE: &str = include_str!("../../../tests/plant/rtd_one_tank.toml");
 const PULSE: &str = include_str!("../../../tests/plant/rtd_shift_pulse.toml");
+const CARLIN_UPSET: &str =
+    include_str!("../../../tests/plant/rtd_carlin_goldstrike_shift_upset.toml");
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 fn scratch() -> PathBuf {
@@ -392,4 +394,65 @@ fn source_tokens_and_recipe_mutations_change_receipts_and_docs_expose_the_comman
     let (usage, _) = invoke(&["plant".into(), "rtd".into()], &root);
     assert_eq!(usage.exit_code, 2);
     assert!(usage.to_json().contains("plant rtd --input"));
+}
+
+#[test]
+fn carlin_goldstrike_shift_upset_eliminates_steady_state_recovery_bias_with_bypass_and_dead_volume()
+{
+    let (envelope, json) = evaluate(CARLIN_UPSET);
+    admitted(&envelope);
+    conservation(&json);
+    assert_eq!(intervals(&json).len(), 6);
+    // Dead inventory stays strictly isolated at 0.036 kg Au across all <90% availability upsets.
+    close(
+        number(member(
+            member(result(&json), "dead_inventory_kg"),
+            "element_kg",
+        )),
+        0.036,
+        1e-12,
+    );
+    // Shift 2 has a 3x head-grade spike (0.486 kg Au) with 5% bypass = 0.0243 kg Au bypassing immediately.
+    close(
+        mass(&intervals(&json)[1], "bypass_kg", "element_kg"),
+        0.0243,
+        1e-12,
+    );
+
+    // Naive same-interval recovery exhibits 17.77 pp swing (77.78%..95.55%) during spike + <90% upsets;
+    // RTD lag-aligned recovery eliminates the hold-up bias completely (exact 88.00% on all 6 shifts).
+    let expected_naive = [
+        0.880000000000,
+        0.955509358376,
+        0.853771865848,
+        0.791749840722,
+        0.777818961790,
+        0.842330057266,
+    ];
+    let recs = recoveries(&json);
+    assert_eq!(recs.len(), 6);
+    for (row, naive) in recs.iter().zip(expected_naive) {
+        close(number(member(row, "same_interval_recovery")), naive, 1e-9);
+        close(number(member(row, "lag_aligned_recovery")), 0.88, 1e-12);
+    }
+    // Verify throughput-volume coordinate invariance: doubling Shift 3's upset clock duration
+    // (24 h outage at the same 54 m3 integrated throughput) preserves exact 0.88 recovery.
+    let slow_upset = CARLIN_UPSET
+        .replace(
+            "end_ns = \"259200000000000\"",
+            "end_ns = \"302400000000000\"",
+        )
+        .replace("\"129600000000000\"", "\"172800000000000_S3\"")
+        .replace("\"172800000000000\"", "\"216000000000000_S4\"")
+        .replace("\"216000000000000\"", "\"259200000000000_S5\"")
+        .replace("\"259200000000000\"", "\"302400000000000\"")
+        .replace("\"172800000000000_S3\"", "\"172800000000000\"")
+        .replace("\"216000000000000_S4\"", "\"216000000000000\"")
+        .replace("\"259200000000000_S5\"", "\"259200000000000\"");
+    let (slow_env, slow_json) = evaluate(&slow_upset);
+    admitted(&slow_env);
+    conservation(&slow_json);
+    for row in recoveries(&slow_json) {
+        close(number(member(row, "lag_aligned_recovery")), 0.88, 1e-12);
+    }
 }

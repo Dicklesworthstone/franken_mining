@@ -1,0 +1,168 @@
+# SYNTHETIC Carlin Goldstrike <90% availability shift-upset & transient head-grade spike fixture (BD-313, §17.3, E170).
+# Not observed plant measurements. Independent 75-digit Decimal analytical Erlang-8 + 5% bypass + 10% dead-volume
+# throughput-volume convolution over six 12-hour shifts (0..72 h):
+#   Shift 1 (0..12h):   100% avail (108 m3), 3 g/t Au baseline (0.162 kg)
+#   Shift 2 (12..24h):  100% avail (108 m3), 9 g/t Au 3x transient head-grade spike (0.486 kg)
+#   Shift 3 (24..36h):   50% avail (<90% upset, 54 m3), 3 g/t Au (0.081 kg)
+#   Shift 4 (36..48h):   75% avail (<90% upset, 81 m3), 3 g/t Au (0.1215 kg)
+#   Shift 5 (48..60h):  100% avail (108 m3), 3 g/t Au (0.162 kg)
+#   Shift 6 (60..72h):  100% avail (108 m3), 3 g/t Au (0.162 kg)
+# Seeded delay-then-separation recovery is 88.0% on every shift (tail = 0.12 * aligned_outflow).
+# Naive same-interval recovery swings 17.77 pp (77.78%..95.55%); lag-aligned RTD recovery is exactly 88.00%.
+schema = "fmine.plant-rtd.v1"
+boundary = "synthetic-carlin-goldstrike-cil-shift-upset/v1"
+element = "Au"
+measurand = "total-Au/all-phases"
+mass_basis = "kg-total/all-phases/full-physical-boundary"
+start_ns = "0"
+end_ns = "259200000000000"
+opening_ns = "0"
+tanks = "8"
+volume_m3 = "240"
+bypass_fraction = "0.05"
+dead_fraction = "0.10"
+min_flow_m3_per_s = "0"
+max_flow_m3_per_s = "0.003"
+common_conservative_transport = "true"
+piecewise_constant_feed_per_volume = "true"
+dry_tolerance_kg = "0.00001"
+water_tolerance_kg = "0.00001"
+element_tolerance_kg = "0.0000000001"
+max_kernel_steps = "128"
+
+[[opening]]
+tank = "1"
+dry_kg = "13500"
+water_kg = "27000"
+element_kg = "0.0405"
+
+[[opening]]
+tank = "2"
+dry_kg = "13500"
+water_kg = "27000"
+element_kg = "0.0405"
+
+[[opening]]
+tank = "3"
+dry_kg = "13500"
+water_kg = "27000"
+element_kg = "0.0405"
+
+[[opening]]
+tank = "4"
+dry_kg = "13500"
+water_kg = "27000"
+element_kg = "0.0405"
+
+[[opening]]
+tank = "5"
+dry_kg = "13500"
+water_kg = "27000"
+element_kg = "0.0405"
+
+[[opening]]
+tank = "6"
+dry_kg = "13500"
+water_kg = "27000"
+element_kg = "0.0405"
+
+[[opening]]
+tank = "7"
+dry_kg = "13500"
+water_kg = "27000"
+element_kg = "0.0405"
+
+[[opening]]
+tank = "8"
+dry_kg = "13500"
+water_kg = "27000"
+element_kg = "0.0405"
+
+[[opening]]
+tank = "dead"
+dry_kg = "12000"
+water_kg = "24000"
+element_kg = "0.036"
+
+[[feed]]
+start_ns = "0"
+end_ns = "43200000000000"
+slurry_volume_m3 = "108"
+dry_kg = "54000"
+water_kg = "108000"
+element_kg = "0.162"
+
+[[feed]]
+start_ns = "43200000000000"
+end_ns = "86400000000000"
+slurry_volume_m3 = "108"
+dry_kg = "54000"
+water_kg = "108000"
+element_kg = "0.486"
+
+[[feed]]
+start_ns = "86400000000000"
+end_ns = "129600000000000"
+slurry_volume_m3 = "54"
+dry_kg = "27000"
+water_kg = "54000"
+element_kg = "0.081"
+
+[[feed]]
+start_ns = "129600000000000"
+end_ns = "172800000000000"
+slurry_volume_m3 = "81"
+dry_kg = "40500"
+water_kg = "81000"
+element_kg = "0.1215"
+
+[[feed]]
+start_ns = "172800000000000"
+end_ns = "216000000000000"
+slurry_volume_m3 = "108"
+dry_kg = "54000"
+water_kg = "108000"
+element_kg = "0.162"
+
+[[feed]]
+start_ns = "216000000000000"
+end_ns = "259200000000000"
+slurry_volume_m3 = "108"
+dry_kg = "54000"
+water_kg = "108000"
+element_kg = "0.162"
+
+[[recovery]]
+delay_then_separation = "true"
+complete_tail_population = "true"
+all_non_tail_element_is_recovered = "true"
+
+[[tail]]
+start_ns = "0"
+end_ns = "43200000000000"
+element_kg = "0.01944"
+
+[[tail]]
+start_ns = "43200000000000"
+end_ns = "86400000000000"
+element_kg = "0.02162245182921524602428"
+
+[[tail]]
+start_ns = "86400000000000"
+end_ns = "129600000000000"
+element_kg = "0.011844478866344443488161"
+
+[[tail]]
+start_ns = "129600000000000"
+end_ns = "172800000000000"
+element_kg = "0.025302394352295271935244"
+
+[[tail]]
+start_ns = "172800000000000"
+end_ns = "216000000000000"
+element_kg = "0.035993328189980073694737"
+
+[[tail]]
+start_ns = "216000000000000"
+end_ns = "259200000000000"
+element_kg = "0.025542530722961453724055"

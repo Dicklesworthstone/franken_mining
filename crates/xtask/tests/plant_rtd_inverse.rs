@@ -16,6 +16,8 @@ const MEASURED_OPENING: &str = include_str!("../../../tests/plant/rtd_inverse_op
 const UNMEASURED_OPENING: &str =
     include_str!("../../../tests/plant/rtd_inverse_unmeasured_opening.toml");
 const MIXED_OPENING: &str = include_str!("../../../tests/plant/rtd_inverse_mixed_opening.toml");
+const CARLIN_SPIKE_INVERSE: &str =
+    include_str!("../../../tests/plant/rtd_carlin_goldstrike_grade_spike_inverse.toml");
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 fn scratch() -> PathBuf {
@@ -767,4 +769,59 @@ fn unmeasured_opening_command_refuses_fabricated_observations_and_retains_negati
         ),
         "FMINE-REF-104",
     );
+}
+
+#[test]
+fn carlin_goldstrike_inverse_deconvolves_unmeasured_grade_spike_across_availability_upsets() {
+    let (envelope, value) = evaluate(CARLIN_SPIKE_INVERSE);
+    assert_eq!(envelope.exit_code, 0, "{}", envelope.to_json());
+    assert_eq!(
+        at(&value, &["schema"]).as_str(),
+        Some("fmine.plant-rtd-inverse-result.v1")
+    );
+    // Recover all 6 exact unmeasured shift feeds including the 3x head-grade spike (0.486 kg)
+    // and the 50% / 75% (<90% availability) upset shifts under 5% bypass and 10% dead volume.
+    let expected_feeds = [
+        ("feed/0/43200000000000", 0.162),
+        ("feed/43200000000000/86400000000000", 0.486),
+        ("feed/86400000000000/129600000000000", 0.081),
+        ("feed/129600000000000/172800000000000", 0.1215),
+        ("feed/172800000000000/216000000000000", 0.162),
+        ("feed/216000000000000/259200000000000", 0.162),
+    ];
+    for (key, truth) in expected_feeds {
+        close(estimate(&value, key), truth);
+        // Every deconvolved feed has strictly positive posterior variance (uncertainty preserved).
+        assert!(covariance(&value, key, key) > 0.0, "zero variance on {key}");
+    }
+    // 1. Gross sensor bias (+0.001 kg on Shift 1 with tight variance kg2 = 1e-9 -> chi2 > 12
+    //    while keeping every fitted mass physically positive) trips FMINE-REF-101 rather than laundering bad data.
+    let biased_chi2 = changed(
+        &CARLIN_SPIKE_INVERSE.replace("kg2 = \"0.0001\"", "kg2 = \"0.000000001\""),
+        "start_ns = \"0\"\nend_ns = \"43200000000000\"\nslurry_volume_m3 = \"108\"\nfeed_kg = \"unmeasured\"",
+        "start_ns = \"0\"\nend_ns = \"43200000000000\"\nslurry_volume_m3 = \"108\"\nfeed_kg = \"0.163\"",
+    ) + "\n[[covariance]]\nleft = \"feed/0/43200000000000\"\nright = \"feed/0/43200000000000\"\nkg2 = \"0.000000001\"\n"
+        + "[[covariance]]\nleft = \"feed/0/43200000000000\"\nright = \"outlet/0/43200000000000\"\nkg2 = \"0\"\n"
+        + "[[covariance]]\nleft = \"feed/0/43200000000000\"\nright = \"outlet/43200000000000/86400000000000\"\nkg2 = \"0\"\n"
+        + "[[covariance]]\nleft = \"feed/0/43200000000000\"\nright = \"outlet/86400000000000/129600000000000\"\nkg2 = \"0\"\n"
+        + "[[covariance]]\nleft = \"feed/0/43200000000000\"\nright = \"outlet/129600000000000/172800000000000\"\nkg2 = \"0\"\n"
+        + "[[covariance]]\nleft = \"feed/0/43200000000000\"\nright = \"outlet/172800000000000/216000000000000\"\nkg2 = \"0\"\n"
+        + "[[covariance]]\nleft = \"feed/0/43200000000000\"\nright = \"outlet/216000000000000/259200000000000\"\nkg2 = \"0\"\n";
+    let (_, rejected_chi2) = refused(&biased_chi2, "FMINE-REF-101");
+    assert!(number(at(&rejected_chi2, &["result", "gross_error", "chi_square"])) > 12.0);
+
+    // 2. Extreme under-reporting of the Shift 2 spike (0.162 instead of 0.486 kg) drives an inferred
+    //    feed negative; the solver refuses FMINE-REF-109 instead of clamping negative mass.
+    let biased_neg = changed(
+        CARLIN_SPIKE_INVERSE,
+        "start_ns = \"43200000000000\"\nend_ns = \"86400000000000\"\nslurry_volume_m3 = \"108\"\nfeed_kg = \"unmeasured\"",
+        "start_ns = \"43200000000000\"\nend_ns = \"86400000000000\"\nslurry_volume_m3 = \"108\"\nfeed_kg = \"0.162\"",
+    ) + "\n[[covariance]]\nleft = \"feed/43200000000000/86400000000000\"\nright = \"feed/43200000000000/86400000000000\"\nkg2 = \"0.0001\"\n"
+        + "[[covariance]]\nleft = \"feed/43200000000000/86400000000000\"\nright = \"outlet/0/43200000000000\"\nkg2 = \"0\"\n"
+        + "[[covariance]]\nleft = \"feed/43200000000000/86400000000000\"\nright = \"outlet/43200000000000/86400000000000\"\nkg2 = \"0\"\n"
+        + "[[covariance]]\nleft = \"feed/43200000000000/86400000000000\"\nright = \"outlet/86400000000000/129600000000000\"\nkg2 = \"0\"\n"
+        + "[[covariance]]\nleft = \"feed/43200000000000/86400000000000\"\nright = \"outlet/129600000000000/172800000000000\"\nkg2 = \"0\"\n"
+        + "[[covariance]]\nleft = \"feed/43200000000000/86400000000000\"\nright = \"outlet/172800000000000/216000000000000\"\nkg2 = \"0\"\n"
+        + "[[covariance]]\nleft = \"feed/43200000000000/86400000000000\"\nright = \"outlet/216000000000000/259200000000000\"\nkg2 = \"0\"\n";
+    let _ = refused(&biased_neg, "FMINE-REF-109");
 }
