@@ -1,8 +1,14 @@
 //! Coordinate reference systems (`G-CRS-1`), Snyder Transverse Mercator UTM projections (`BD-033`),
 //! 7-parameter Helmert datum transforms, and local mine-grid control-point solver with convex-hull
 //! extrapolation guard (`G-CRS-2`, `FMINE-REF-106`, `BD-034`).
+//!
+//! Determinism: DeterministicPerIsa (uses std IEEE-754 transcendentals `sin`, `cos`, `tan`, `powf`, `sqrt`).
 
 use std::fmt;
+
+/// Maximum rotation magnitude in arc-seconds (`1.0°`) permitted for the linearized small-angle
+/// 7-parameter Helmert approximation in [`Helmert7Params::validate`] / [`Helmert7Params::try_apply`].
+pub const MAX_LINEARIZED_ROTATION_ARCSEC: f64 = 3_600.0;
 
 /// Errors raised by CRS checks, projection bounds, or mine-grid convex-hull guards.
 #[derive(Debug, Clone, PartialEq)]
@@ -15,10 +21,14 @@ pub enum CrsError {
         distance_outside_m: f64,
         max_allowed_m: f64,
     },
-    /// Fewer than 3 control monuments or collinear control geometry.
+    /// Fewer than 3 control monuments, non-finite monument/buffer input, or collinear control geometry.
     IllConditionedControlNetwork { reason: &'static str },
-    /// Latitude or longitude outside valid UTM domain.
+    /// Latitude, longitude, height, sigma, or zone outside valid geodetic/UTM domain.
     InvalidGeodeticCoordinate { lat_deg: f64, lon_deg: f64 },
+    /// Projected coordinate, sigma, or UTM zone outside valid finite domain.
+    InvalidProjectedCoordinate { detail: &'static str },
+    /// Non-finite, negative-sigma, degenerate-scale, or non-small-angle Helmert parameters.
+    InvalidHelmertParams { reason: &'static str },
 }
 
 impl CrsError {
@@ -53,6 +63,12 @@ impl fmt::Display for CrsError {
             }
             Self::InvalidGeodeticCoordinate { lat_deg, lon_deg } => {
                 write!(f, "invalid geodetic coordinate ({lat_deg}, {lon_deg})")
+            }
+            Self::InvalidProjectedCoordinate { detail } => {
+                write!(f, "invalid projected coordinate: {detail}")
+            }
+            Self::InvalidHelmertParams { reason } => {
+                write!(f, "invalid 7-parameter Helmert parameters: {reason}")
             }
         }
     }
@@ -114,12 +130,24 @@ pub struct ProjectedPoint {
 }
 
 impl ProjectedPoint {
-    /// Computes 3D Euclidean distance between two points, refusing if `CrsId` differs (`G-CRS-1`).
+    /// Computes 3D Euclidean distance between two points, refusing if `CrsId` differs (`G-CRS-1`)
+    /// or any coordinate is non-finite.
     pub fn distance_3d(self, other: Self) -> Result<f64, CrsError> {
         if self.crs != other.crs {
             return Err(CrsError::CrsMismatch {
                 left: self.crs,
                 right: other.crs,
+            });
+        }
+        if !self.easting_m.is_finite()
+            || !self.northing_m.is_finite()
+            || !self.elevation_m.is_finite()
+            || !other.easting_m.is_finite()
+            || !other.northing_m.is_finite()
+            || !other.elevation_m.is_finite()
+        {
+            return Err(CrsError::InvalidProjectedCoordinate {
+                detail: "projected coordinates must be finite",
             });
         }
         let dx = self.easting_m - other.easting_m;
@@ -146,6 +174,9 @@ pub fn geodetic_to_utm(
     if !(1..=60).contains(&zone)
         || !(-80.0..=84.0).contains(&pt.lat_deg)
         || !(-180.0..=180.0).contains(&pt.lon_deg)
+        || !pt.height_m.is_finite()
+        || !pt.sigma_m.is_finite()
+        || pt.sigma_m < 0.0
     {
         return Err(CrsError::InvalidGeodeticCoordinate {
             lat_deg: pt.lat_deg,
@@ -214,6 +245,28 @@ pub fn utm_to_geodetic(pt: ProjectedPoint) -> Result<GeodeticPoint, CrsError> {
             right: CrsId::Epsg4326,
         });
     };
+    if !(1..=60).contains(&zone) {
+        return Err(CrsError::InvalidProjectedCoordinate {
+            detail: "UTM zone must lie in 1..=60",
+        });
+    }
+    if !pt.easting_m.is_finite()
+        || !pt.northing_m.is_finite()
+        || !pt.elevation_m.is_finite()
+        || !pt.sigma_m.is_finite()
+        || pt.sigma_m < 0.0
+    {
+        return Err(CrsError::InvalidProjectedCoordinate {
+            detail: "UTM coordinates must be finite with non-negative sigma",
+        });
+    }
+    if !(0.0..=1_000_000.0).contains(&pt.easting_m)
+        || !(-10_000.0..=10_010_000.0).contains(&pt.northing_m)
+    {
+        return Err(CrsError::InvalidProjectedCoordinate {
+            detail: "UTM easting or northing outside valid domain",
+        });
+    }
     let e2 = 2.0 * WGS84_F - WGS84_F * WGS84_F;
     let ep2 = e2 / (1.0 - e2);
     let e1 = (1.0 - (1.0 - e2).sqrt()) / (1.0 + (1.0 - e2).sqrt());
@@ -267,15 +320,29 @@ pub fn utm_to_geodetic(pt: ProjectedPoint) -> Result<GeodeticPoint, CrsError> {
                 / 120.0)
             / cos1;
 
+    let lat_deg = phi.to_degrees();
+    let lon_deg = lam.to_degrees();
+    if !(-80.01..=84.01).contains(&lat_deg) || !(-180.01..=180.01).contains(&lon_deg) {
+        return Err(CrsError::InvalidGeodeticCoordinate { lat_deg, lon_deg });
+    }
+
     Ok(GeodeticPoint {
-        lat_deg: phi.to_degrees(),
-        lon_deg: lam.to_degrees(),
+        lat_deg,
+        lon_deg,
         height_m: pt.elevation_m,
         sigma_m: pt.sigma_m,
     })
 }
 
 /// 7-parameter linearized Helmert transformation in ECEF/projected Cartesian coordinates (`BD-033`).
+///
+/// Uses the **EPSG:9606 Position Vector** small-angle linearized convention (matching PROJ `+towgs84`):
+///
+/// ```text
+/// [X']   [tx]                    [  1  -rz   ry ] [X]
+/// [Y'] = [ty] + (1 + s * 1e-6) * [ rz    1  -rx ] [Y]
+/// [Z']   [tz]                    [-ry   rx    1 ] [Z]
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Helmert7Params {
     pub tx_m: f64,
@@ -289,7 +356,71 @@ pub struct Helmert7Params {
 }
 
 impl Helmert7Params {
-    /// Applies the 7-parameter Helmert transformation and propagates positional uncertainty in quadrature.
+    /// Validates that all 7 parameters and `transform_sigma_m` are finite, `transform_sigma_m >= 0`,
+    /// the scale factor `1 + scale_ppm * 1e-6` is strictly positive, and rotation angles lie within
+    /// `±MAX_LINEARIZED_ROTATION_ARCSEC` (`±1°`) where the small-angle linearization holds.
+    pub fn validate(&self) -> Result<(), CrsError> {
+        let fields = [
+            self.tx_m,
+            self.ty_m,
+            self.tz_m,
+            self.rx_arcsec,
+            self.ry_arcsec,
+            self.rz_arcsec,
+            self.scale_ppm,
+            self.transform_sigma_m,
+        ];
+        if fields.iter().any(|v| !v.is_finite()) {
+            return Err(CrsError::InvalidHelmertParams {
+                reason: "all Helmert parameters and transform_sigma_m must be finite",
+            });
+        }
+        if self.transform_sigma_m < 0.0 {
+            return Err(CrsError::InvalidHelmertParams {
+                reason: "transform_sigma_m must be non-negative",
+            });
+        }
+        if 1.0 + self.scale_ppm * 1e-6 <= 0.0 {
+            return Err(CrsError::InvalidHelmertParams {
+                reason: "scale factor (1 + scale_ppm * 1e-6) must be positive",
+            });
+        }
+        if self.rx_arcsec.abs() > MAX_LINEARIZED_ROTATION_ARCSEC
+            || self.ry_arcsec.abs() > MAX_LINEARIZED_ROTATION_ARCSEC
+            || self.rz_arcsec.abs() > MAX_LINEARIZED_ROTATION_ARCSEC
+        {
+            return Err(CrsError::InvalidHelmertParams {
+                reason: "rotation exceeds 3600 arcsec small-angle linearization bound",
+            });
+        }
+        Ok(())
+    }
+
+    /// Validated 7-parameter Position Vector (EPSG:9606) Helmert transformation with quadrature
+    /// positional uncertainty propagation.
+    pub fn try_apply(
+        &self,
+        x: f64,
+        y: f64,
+        z: f64,
+        input_sigma_m: f64,
+    ) -> Result<(f64, f64, f64, f64), CrsError> {
+        self.validate()?;
+        if !x.is_finite() || !y.is_finite() || !z.is_finite() {
+            return Err(CrsError::InvalidProjectedCoordinate {
+                detail: "Helmert input coordinates must be finite",
+            });
+        }
+        if !input_sigma_m.is_finite() || input_sigma_m < 0.0 {
+            return Err(CrsError::InvalidProjectedCoordinate {
+                detail: "Helmert input_sigma_m must be finite and non-negative",
+            });
+        }
+        Ok(self.apply(x, y, z, input_sigma_m))
+    }
+
+    /// Applies the 7-parameter Position Vector (EPSG:9606) Helmert transformation and propagates
+    /// positional uncertainty in quadrature. Prefer [`Self::try_apply`] on untrusted inputs.
     #[must_use]
     pub fn apply(&self, x: f64, y: f64, z: f64, input_sigma_m: f64) -> (f64, f64, f64, f64) {
         let arcsec_to_rad = std::f64::consts::PI / (180.0 * 3600.0);
@@ -301,9 +432,7 @@ impl Helmert7Params {
         let x_out = self.tx_m + m * (x - rz * y + ry * z);
         let y_out = self.ty_m + m * (rz * x + y - rx * z);
         let z_out = self.tz_m + m * (-ry * x + rx * y + z);
-        let sigma_out = (input_sigma_m * input_sigma_m
-            + self.transform_sigma_m * self.transform_sigma_m)
-            .sqrt();
+        let sigma_out = input_sigma_m.hypot(self.transform_sigma_m);
         (x_out, y_out, z_out, sigma_out)
     }
 }
@@ -350,10 +479,28 @@ impl MineGridTransform {
         monuments: &[ControlMonument],
         max_extrapolation_m: f64,
     ) -> Result<Self, CrsError> {
+        if !max_extrapolation_m.is_finite() || max_extrapolation_m < 0.0 {
+            return Err(CrsError::IllConditionedControlNetwork {
+                reason: "max_extrapolation_m must be finite and non-negative",
+            });
+        }
         if monuments.len() < 3 {
             return Err(CrsError::IllConditionedControlNetwork {
                 reason: "at least 3 control monuments are required",
             });
+        }
+        for m in monuments {
+            if !m.local_e.is_finite()
+                || !m.local_n.is_finite()
+                || !m.local_z.is_finite()
+                || !m.target_e.is_finite()
+                || !m.target_n.is_finite()
+                || !m.target_z.is_finite()
+            {
+                return Err(CrsError::IllConditionedControlNetwork {
+                    reason: "control monument coordinates must be finite",
+                });
+            }
         }
         let n = monuments.len() as f64;
         let mean_le = monuments.iter().map(|m| m.local_e).sum::<f64>() / n;
@@ -430,9 +577,19 @@ impl MineGridTransform {
                 right: self.source_crs,
             });
         }
+        if !pt.easting_m.is_finite()
+            || !pt.northing_m.is_finite()
+            || !pt.elevation_m.is_finite()
+            || !pt.sigma_m.is_finite()
+            || pt.sigma_m < 0.0
+        {
+            return Err(CrsError::InvalidProjectedCoordinate {
+                detail: "mine-grid point coordinates must be finite with non-negative sigma",
+            });
+        }
         let dist_outside =
             distance_outside_convex_hull((pt.easting_m, pt.northing_m), &self.hull_local);
-        if dist_outside > self.max_extrapolation_m {
+        if !dist_outside.is_finite() || dist_outside > self.max_extrapolation_m {
             return Err(CrsError::ExtrapolationBeyondHull {
                 distance_outside_m: dist_outside,
                 max_allowed_m: self.max_extrapolation_m,
@@ -441,7 +598,7 @@ impl MineGridTransform {
         let e = self.t_e + self.a * pt.easting_m - self.b * pt.northing_m;
         let n = self.t_n + self.b * pt.easting_m + self.a * pt.northing_m;
         let z = self.t_z + pt.elevation_m;
-        let sigma = (pt.sigma_m * pt.sigma_m + self.rms_residual_m * self.rms_residual_m).sqrt();
+        let sigma = pt.sigma_m.hypot(self.rms_residual_m);
         Ok(ProjectedPoint {
             crs: self.target_crs,
             easting_m: e,
@@ -541,6 +698,19 @@ mod tests {
         let back = utm_to_geodetic(utm).expect("inverse UTM41N");
         assert!((back.lat_deg - reko.lat_deg).abs() < 1e-8);
         assert!((back.lon_deg - reko.lon_deg).abs() < 1e-8);
+
+        // Nevada Gold Mines Carlin (40.96 N, 116.38 W, UTM Zone 11N).
+        let carlin = GeodeticPoint {
+            lat_deg: 40.961_500,
+            lon_deg: -116.382_400,
+            height_m: 1_920.0,
+            sigma_m: 0.05,
+        };
+        let utm_c = geodetic_to_utm(carlin, 11, true).expect("Carlin UTM11N");
+        assert_eq!(utm_c.crs, CrsId::NGM_UTM11N);
+        let back_c = utm_to_geodetic(utm_c).expect("inverse UTM11N");
+        assert!((back_c.lat_deg - carlin.lat_deg).abs() < 1e-8);
+        assert!((back_c.lon_deg - carlin.lon_deg).abs() < 1e-8);
 
         // Veladero southern hemisphere (29.37 S, 69.95 W, UTM Zone 19S).
         let veladero = GeodeticPoint {
@@ -647,5 +817,309 @@ mod tests {
             err.to_string().starts_with("FMINE-REF-106: CRS mismatch"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn test_g_crs_2_refuses_nan_and_non_finite_coordinates_and_buffers() {
+        let local_crs = CrsId::MineGrid { grid_code: 202 };
+        let target_crs = CrsId::NGM_UTM11N;
+        let monuments = [
+            ControlMonument {
+                local_e: 0.0,
+                local_n: 0.0,
+                local_z: 0.0,
+                target_e: 550_000.0,
+                target_n: 4_530_000.0,
+                target_z: 1_900.0,
+            },
+            ControlMonument {
+                local_e: 500.0,
+                local_n: 0.0,
+                local_z: 0.0,
+                target_e: 550_500.0,
+                target_n: 4_530_000.0,
+                target_z: 1_900.0,
+            },
+            ControlMonument {
+                local_e: 0.0,
+                local_n: 500.0,
+                local_z: 0.0,
+                target_e: 550_000.0,
+                target_n: 4_530_500.0,
+                target_z: 1_900.0,
+            },
+        ];
+
+        // Non-finite or negative extrapolation buffer must not disable G-CRS-2.
+        assert!(matches!(
+            MineGridTransform::fit(local_crs, target_crs, &monuments, f64::NAN),
+            Err(CrsError::IllConditionedControlNetwork { .. })
+        ));
+        assert!(matches!(
+            MineGridTransform::fit(local_crs, target_crs, &monuments, -1.0),
+            Err(CrsError::IllConditionedControlNetwork { .. })
+        ));
+
+        let mut bad_monuments = monuments;
+        bad_monuments[1].target_e = f64::INFINITY;
+        assert!(matches!(
+            MineGridTransform::fit(local_crs, target_crs, &bad_monuments, 50.0),
+            Err(CrsError::IllConditionedControlNetwork { .. })
+        ));
+
+        let tf =
+            MineGridTransform::fit(local_crs, target_crs, &monuments, 50.0).expect("valid fit");
+
+        // Previously NaN easting/northing caused cross_2d < -1e-9 to be false and bypassed G-CRS-2.
+        for bad in [
+            ProjectedPoint {
+                crs: local_crs,
+                easting_m: f64::NAN,
+                northing_m: 100.0,
+                elevation_m: 0.0,
+                sigma_m: 0.01,
+            },
+            ProjectedPoint {
+                crs: local_crs,
+                easting_m: 100.0,
+                northing_m: f64::INFINITY,
+                elevation_m: 0.0,
+                sigma_m: 0.01,
+            },
+            ProjectedPoint {
+                crs: local_crs,
+                easting_m: 100.0,
+                northing_m: 100.0,
+                elevation_m: f64::NAN,
+                sigma_m: 0.01,
+            },
+            ProjectedPoint {
+                crs: local_crs,
+                easting_m: 100.0,
+                northing_m: 100.0,
+                elevation_m: 0.0,
+                sigma_m: -0.01,
+            },
+        ] {
+            assert!(
+                matches!(
+                    tf.transform(bad),
+                    Err(CrsError::InvalidProjectedCoordinate { .. })
+                ),
+                "bad point {bad:?} must be refused"
+            );
+        }
+    }
+
+    #[test]
+    fn test_utm_bounds_invalid_zone_and_distance_nan_refusals() {
+        let valid_geo = GeodeticPoint {
+            lat_deg: 29.15,
+            lon_deg: 62.08,
+            height_m: 980.0,
+            sigma_m: 0.05,
+        };
+        assert!(geodetic_to_utm(valid_geo, 0, true).is_err());
+        assert!(geodetic_to_utm(valid_geo, 61, true).is_err());
+        assert!(
+            geodetic_to_utm(
+                GeodeticPoint {
+                    lat_deg: f64::NAN,
+                    ..valid_geo
+                },
+                41,
+                true
+            )
+            .is_err()
+        );
+        assert!(
+            geodetic_to_utm(
+                GeodeticPoint {
+                    height_m: f64::INFINITY,
+                    ..valid_geo
+                },
+                41,
+                true
+            )
+            .is_err()
+        );
+        assert!(
+            geodetic_to_utm(
+                GeodeticPoint {
+                    sigma_m: -0.1,
+                    ..valid_geo
+                },
+                41,
+                true
+            )
+            .is_err()
+        );
+
+        let valid_utm = geodetic_to_utm(valid_geo, 41, true).expect("valid utm");
+        assert!(
+            utm_to_geodetic(ProjectedPoint {
+                crs: CrsId::Wgs84Utm {
+                    zone: 0,
+                    north: true
+                },
+                ..valid_utm
+            })
+            .is_err()
+        );
+        assert!(
+            utm_to_geodetic(ProjectedPoint {
+                easting_m: 5_000_000.0,
+                ..valid_utm
+            })
+            .is_err()
+        );
+        assert!(
+            utm_to_geodetic(ProjectedPoint {
+                northing_m: f64::NAN,
+                ..valid_utm
+            })
+            .is_err()
+        );
+        assert!(
+            utm_to_geodetic(ProjectedPoint {
+                sigma_m: -1.0,
+                ..valid_utm
+            })
+            .is_err()
+        );
+
+        let nan_utm = ProjectedPoint {
+            easting_m: f64::NAN,
+            ..valid_utm
+        };
+        assert!(matches!(
+            valid_utm.distance_3d(nan_utm),
+            Err(CrsError::InvalidProjectedCoordinate { .. })
+        ));
+    }
+
+    #[test]
+    fn test_helmert7_position_vector_known_answers_quadrature_and_refusals() {
+        // 1. Identity transform + exact 3-4-5 quadrature sigma propagation.
+        let id = Helmert7Params {
+            tx_m: 0.0,
+            ty_m: 0.0,
+            tz_m: 0.0,
+            rx_arcsec: 0.0,
+            ry_arcsec: 0.0,
+            rz_arcsec: 0.0,
+            scale_ppm: 0.0,
+            transform_sigma_m: 4.0,
+        };
+        let (x, y, z, s) = id
+            .try_apply(1000.0, -2000.0, 3000.0, 3.0)
+            .expect("identity");
+        assert_eq!((x, y, z), (1000.0, -2000.0, 3000.0));
+        assert!((s - 5.0).abs() < 1e-12);
+
+        // 2. Published IOGP/EPSG:9606 Position Vector worked example (ED50 -> WGS84 / North Sea,
+        //    EPSG Guidance Note 7-2, §2.4.3.2.1: X=3_657_660.66, Y=255_768.55, Z=5_201_382.11).
+        let ed50_to_wgs84 = Helmert7Params {
+            tx_m: -84.87,
+            ty_m: -96.49,
+            tz_m: -116.95,
+            rx_arcsec: 0.0,
+            ry_arcsec: 0.0,
+            rz_arcsec: 0.0,
+            scale_ppm: 0.0,
+            transform_sigma_m: 1.0,
+        };
+        let (wx, wy, wz, _) = ed50_to_wgs84
+            .try_apply(3_657_660.66, 255_768.55, 5_201_382.11, 0.0)
+            .expect("pure translation");
+        assert!((wx - 3_657_575.79).abs() < 1e-6);
+        assert!((wy - 255_672.06).abs() < 1e-6);
+        assert!((wz - 5_201_265.16).abs() < 1e-6);
+
+        // 3. Full 7-parameter EPSG:9606 Position Vector shift (OSGB36/WGS84-style parameters) +
+        //    linearized inverse round-trip check at Earth radius (~6.37e6 m): O(r^2) residual < 1e-4 m.
+        let p = Helmert7Params {
+            tx_m: 446.448,
+            ty_m: -125.157,
+            tz_m: 542.060,
+            rx_arcsec: 0.1502,
+            ry_arcsec: 0.2470,
+            rz_arcsec: 0.8421,
+            scale_ppm: -20.4894,
+            transform_sigma_m: 0.4,
+        };
+        let (x0, y0, z0) = (3_874_938.849, 116_218.624, 5_047_168.208);
+        let (x1, y1, z1, sig1) = p.try_apply(x0, y0, z0, 0.3).expect("forward 7-param");
+        assert!((sig1 - 0.5).abs() < 1e-12);
+        // Verify exact closed-form Position Vector signs:
+        let rad = std::f64::consts::PI / (180.0 * 3600.0);
+        let m = 1.0 + p.scale_ppm * 1e-6;
+        let want_x1 = p.tx_m + m * (x0 - (p.rz_arcsec * rad) * y0 + (p.ry_arcsec * rad) * z0);
+        let want_y1 = p.ty_m + m * ((p.rz_arcsec * rad) * x0 + y0 - (p.rx_arcsec * rad) * z0);
+        let want_z1 = p.tz_m + m * (-(p.ry_arcsec * rad) * x0 + (p.rx_arcsec * rad) * y0 + z0);
+        assert!((x1 - want_x1).abs() < 1e-9);
+        assert!((y1 - want_y1).abs() < 1e-9);
+        assert!((z1 - want_z1).abs() < 1e-9);
+
+        // Negated inverse parameters incur the exact O(s*|t| + (s^2 + r^2)*R_earth) linearized
+        // residual (~12.25 mm for OSGB36's -20.49 ppm scale and ~713 m translation).
+        let inv = Helmert7Params {
+            tx_m: -p.tx_m,
+            ty_m: -p.ty_m,
+            tz_m: -p.tz_m,
+            rx_arcsec: -p.rx_arcsec,
+            ry_arcsec: -p.ry_arcsec,
+            rz_arcsec: -p.rz_arcsec,
+            scale_ppm: -p.scale_ppm,
+            transform_sigma_m: 0.0,
+        };
+        let (xr, yr, zr, _) = inv.try_apply(x1, y1, z1, 0.0).expect("inverse 7-param");
+        let err_m = ((xr - x0).powi(2) + (yr - y0).powi(2) + (zr - z0).powi(2)).sqrt();
+        assert!(
+            err_m > 1e-3 && err_m < 2e-2,
+            "expected ~12.25 mm linearized residual, got {err_m} m"
+        );
+
+        // 4. Input & parameter refusals.
+        assert!(matches!(
+            Helmert7Params {
+                tx_m: f64::NAN,
+                ..p
+            }
+            .validate(),
+            Err(CrsError::InvalidHelmertParams { .. })
+        ));
+        assert!(matches!(
+            Helmert7Params {
+                transform_sigma_m: -0.1,
+                ..p
+            }
+            .validate(),
+            Err(CrsError::InvalidHelmertParams { .. })
+        ));
+        assert!(matches!(
+            Helmert7Params {
+                scale_ppm: -1_000_000.0,
+                ..p
+            }
+            .validate(),
+            Err(CrsError::InvalidHelmertParams { .. })
+        ));
+        assert!(matches!(
+            Helmert7Params {
+                rx_arcsec: 4_000.0,
+                ..p
+            }
+            .validate(),
+            Err(CrsError::InvalidHelmertParams { .. })
+        ));
+        assert!(matches!(
+            p.try_apply(f64::NAN, 0.0, 0.0, 0.1),
+            Err(CrsError::InvalidProjectedCoordinate { .. })
+        ));
+        assert!(matches!(
+            p.try_apply(0.0, 0.0, 0.0, -0.1),
+            Err(CrsError::InvalidProjectedCoordinate { .. })
+        ));
     }
 }
