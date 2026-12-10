@@ -44,12 +44,17 @@ fuzz_target!(|data: &[u8]| {
         pitflow::verify(problem, pit.in_pit(), pit.arc_flow()).ok(),
         Some(pit.value())
     );
-    let own = candidate::check(problem, pit.in_pit()).expect("the solver's pit has one entry per block");
+    let own =
+        candidate::check(problem, pit.in_pit()).expect("the solver's pit has one entry per block");
     assert!(own.closed(), "the certified pit is not closed: {own:?}");
     assert_eq!(own.value, pit.value());
     if let Ok(in_set) = candidate::parse_ids(pick, problem.node_count()) {
         let other = candidate::check(problem, &in_set).expect("membership has one entry per block");
-        assert!(!other.closed() || other.value <= pit.value(), "{other:?} beats {}", pit.value());
+        assert!(
+            !other.closed() || other.value <= pit.value(),
+            "{other:?} beats {}",
+            pit.value()
+        );
     }
     let n = problem.node_count();
     if n <= ENUMERATE {

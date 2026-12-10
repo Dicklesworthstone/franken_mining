@@ -47,7 +47,10 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     let ranks = parts.next().unwrap_or(&[]);
-    let (Ok(cpit_text), Ok(prec_text)) = (std::str::from_utf8(cpit_bytes), std::str::from_utf8(prec_bytes)) else {
+    let (Ok(cpit_text), Ok(prec_text)) = (
+        std::str::from_utf8(cpit_bytes),
+        std::str::from_utf8(prec_bytes),
+    ) else {
         return;
     };
     let rounding = if selector & 0x10 == 0 {
