@@ -441,7 +441,8 @@ impl ObligationQueueSummary {
             match ev {
                 ObligationJournalEvent::Resolved { .. } => total_resolved += 1,
                 ObligationJournalEvent::Aborted { .. } => total_aborted += 1,
-                ObligationJournalEvent::Opened { .. } => {}
+                ObligationJournalEvent::Opened { .. }
+                | ObligationJournalEvent::Indeterminate { .. } => {}
             }
         }
         let mut open_items = Vec::new();
@@ -581,6 +582,7 @@ fn obligation_state_str(state: ObligationState) -> &'static str {
         ObligationState::Open => "open",
         ObligationState::Resolved => "resolved",
         ObligationState::Aborted => "aborted",
+        ObligationState::Indeterminate => "indeterminate",
     }
 }
 

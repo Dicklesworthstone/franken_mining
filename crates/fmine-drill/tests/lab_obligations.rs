@@ -348,6 +348,14 @@ fn durable(
             } => {
                 reg.abort(obligation_id, *at_ns, reason.clone()).unwrap();
             }
+            ObligationJournalEvent::Indeterminate {
+                obligation_id,
+                at_ns,
+                reason,
+            } => {
+                reg.mark_indeterminate(obligation_id, *at_ns, reason.clone())
+                    .unwrap();
+            }
         }
     }
     reg

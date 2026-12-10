@@ -230,6 +230,13 @@ impl LabBook {
                             r.received_at_ns,
                             format!("result '{}' received", r.result_id),
                         )?,
+                        Some(ObligationState::Indeterminate) => {
+                            self.conflicts.push(LabConflict::ResultAfterLoss {
+                                dispatch_id: r.dispatch_id.clone(),
+                                sample_id: r.sample_id.clone(),
+                                result_id: r.result_id.clone(),
+                            })
+                        }
                     }
                 }
                 DrillRecord::SampleLoss(l) if first => self.declare_lost(l)?,
@@ -264,6 +271,13 @@ impl LabBook {
                 l.declared_at_ns,
                 format!("declared lost ('{loss_id}'): {}", l.finding),
             )?,
+            Some(ObligationState::Indeterminate) => {
+                self.conflicts.push(LabConflict::RepeatedLoss {
+                    dispatch_id,
+                    sample_id,
+                    loss_id,
+                })
+            }
         }
         Ok(())
     }

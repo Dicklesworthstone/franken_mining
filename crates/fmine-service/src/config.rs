@@ -5,6 +5,9 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
+use fmine_runtime::obligations::{
+    DEFAULT_MAX_OBLIGATION_SEGMENT_BYTES, MIN_OBLIGATION_SEGMENT_BYTES,
+};
 use fmine_runtime::region::Role;
 use fmine_telemetry::backpressure::IngestPolicy;
 use fmine_telemetry::segment::{DEFAULT_MAX_SEGMENT_BYTES, DEFAULT_SEAL_INTERVAL_NS};
@@ -12,7 +15,7 @@ use fmine_telemetry::segment::{DEFAULT_MAX_SEGMENT_BYTES, DEFAULT_SEAL_INTERVAL_
 use crate::ServiceError;
 
 /// CLI usage summary for `fmined`.
-pub const USAGE: &str = "fmined --role <site|regional|enterprise|relay> --node-id <id> --data-dir <dir> [--socket <path>] [--cell <cell_id>]... [--peer <peer_id>]... [--telemetry-site <site_id> [--telemetry-max-batch <n>] [--telemetry-ring-capacity <n>] [--telemetry-stride <n>]] [--in-memory] [--once-status] | fmined --ipc-send <socket>";
+pub const USAGE: &str = "fmined --role <site|regional|enterprise|relay> --node-id <id> --data-dir <dir> [--socket <path>] [--cell <cell_id>]... [--peer <peer_id>]... [--clearance <path>] [--obligation-max-segment-bytes <bytes>] [--telemetry-site <site_id> [--telemetry-max-batch <n>] [--telemetry-ring-capacity <n>] [--telemetry-stride <n>]] [--in-memory] [--once-status] | fmined --ipc-send <socket>";
 
 /// Default per-batch telemetry admission bound when `--telemetry-site` is enabled without overrides.
 pub const DEFAULT_TELEMETRY_MAX_BATCH: usize = 1_000;
@@ -38,6 +41,11 @@ pub struct NodeConfig {
     pub persist_segments: bool,
     /// Optional site telemetry ingest policy (`Role::Site` only, §26.6–§26.8, `PO-BED-7`).
     pub telemetry_policy: Option<IngestPolicy>,
+    /// Optional `fmine doctor --emit-clearance` file verified at boot before clearing
+    /// `ReadOnlyAuditRequired` (`NB-20.1`).
+    pub clearance_path: Option<PathBuf>,
+    /// Rotation size threshold for `<data_dir>/obligations/ob_NNNNNN.seg` (default 16 MiB).
+    pub obligation_max_segment_bytes: u64,
 }
 
 impl NodeConfig {
@@ -58,6 +66,8 @@ impl NodeConfig {
             peers: Vec::new(),
             persist_segments: false,
             telemetry_policy: None,
+            clearance_path: None,
+            obligation_max_segment_bytes: DEFAULT_MAX_OBLIGATION_SEGMENT_BYTES,
         };
         cfg.validate()?;
         Ok(cfg)
@@ -118,6 +128,14 @@ impl NodeConfig {
             }
             policy.validate()?;
         }
+        if self.obligation_max_segment_bytes < MIN_OBLIGATION_SEGMENT_BYTES {
+            return Err(ServiceError::InvalidConfig {
+                detail: format!(
+                    "obligation_max_segment_bytes {} must be >= {MIN_OBLIGATION_SEGMENT_BYTES}",
+                    self.obligation_max_segment_bytes
+                ),
+            });
+        }
         Ok(())
     }
 }
@@ -170,6 +188,8 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliArgs, String> {
             peers: Vec::new(),
             persist_segments: false,
             telemetry_policy: None,
+            clearance_path: None,
+            obligation_max_segment_bytes: DEFAULT_MAX_OBLIGATION_SEGMENT_BYTES,
         };
         return Ok(CliArgs {
             config: placeholder,
@@ -192,6 +212,8 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliArgs, String> {
             peers: Vec::new(),
             persist_segments: false,
             telemetry_policy: None,
+            clearance_path: None,
+            obligation_max_segment_bytes: DEFAULT_MAX_OBLIGATION_SEGMENT_BYTES,
         };
         return Ok(CliArgs {
             config: placeholder,
@@ -213,6 +235,8 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliArgs, String> {
     let mut telemetry_max_batch: Option<usize> = None;
     let mut telemetry_ring_capacity: Option<usize> = None;
     let mut telemetry_stride: Option<usize> = None;
+    let mut clearance_path: Option<PathBuf> = None;
+    let mut obligation_max_segment_bytes: u64 = DEFAULT_MAX_OBLIGATION_SEGMENT_BYTES;
 
     let mut i = 0;
     while let Some(arg) = args.get(i) {
@@ -270,6 +294,28 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliArgs, String> {
             }
             "--in-memory" => {
                 persist_segments = false;
+            }
+            "--clearance" => {
+                i += 1;
+                let v = args
+                    .get(i)
+                    .filter(|s| !s.trim().is_empty() && !s.starts_with("--"))
+                    .ok_or_else(|| "missing value for --clearance".to_string())?;
+                if clearance_path.replace(PathBuf::from(v)).is_some() {
+                    return Err("duplicate --clearance".to_string());
+                }
+            }
+            "--obligation-max-segment-bytes" => {
+                i += 1;
+                let v = args
+                    .get(i)
+                    .filter(|s| !s.is_empty() && !s.starts_with("--"))
+                    .ok_or_else(|| {
+                        "missing value for --obligation-max-segment-bytes".to_string()
+                    })?;
+                obligation_max_segment_bytes = v
+                    .parse::<u64>()
+                    .map_err(|_| format!("invalid --obligation-max-segment-bytes '{v}'"))?;
             }
             "--telemetry-site" => {
                 i += 1;
@@ -366,6 +412,8 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliArgs, String> {
         peers,
         persist_segments,
         telemetry_policy,
+        clearance_path,
+        obligation_max_segment_bytes,
     };
     config.validate().map_err(|e| e.to_string())?;
 

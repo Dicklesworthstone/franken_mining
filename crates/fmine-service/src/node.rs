@@ -26,6 +26,7 @@ use fmine_authz::wall::{
 #[cfg(not(target_arch = "wasm32"))]
 use fmine_claim::{Confidentiality, LabelRegistry};
 use fmine_core::anchor::{FMT_ANCHOR_V1, LedgerAnchor};
+use fmine_core::cert::{RecoveryClearance, VerifiedHeadBinding};
 use fmine_core::hash::{Digest32, sha256};
 #[cfg(not(target_arch = "wasm32"))]
 use fmine_evidence::{Refusal, RefusalCode};
@@ -33,6 +34,7 @@ use fmine_ledger::batch::{DeltaBatch, DeltaKind, DeltaOp, FMT_LEDGER_V2, LedgerE
 use fmine_ledger::cell::{AdmitOutcome, CellLease};
 use fmine_ledger::l0::{L0Error, L0Ledger};
 use fmine_ledger::segment::SemanticSegmentWriter;
+use fmine_ledger::verify::verify_segment;
 use fmine_object::store::CasStore;
 #[cfg(not(target_arch = "wasm32"))]
 use fmine_projection::historical_read::{
@@ -44,8 +46,14 @@ use fmine_projection::lineage::{LineageNodeSpec, LineageStore};
 use fmine_projection::mark::{HighWaterMark, Status};
 #[cfg(not(target_arch = "wasm32"))]
 use fmine_projection::projection::Projection;
-use fmine_runtime::region::{RegionKind, Role};
-use fmine_runtime::supervise::{AppSpec, Child, CompiledSupervisor, Outcome};
+use fmine_runtime::budget::Meter;
+use fmine_runtime::obligations::{ObligationKind, ObligationRegistry, RotatingObligationStore};
+use fmine_runtime::region::{
+    LedgerWriterRegion, RegionHost, RegionKind, Role, default_budget_params,
+};
+use fmine_runtime::supervise::{
+    AppSpec, AuditMarkerState, Child, CompiledSupervisor, Outcome, ReadOnlyAuditMarker,
+};
 use fmine_sync::version_vector::{CellWatermark, LagReport, VersionVector, detect_lag};
 use fmine_telemetry::backpressure::{
     BoundedIngestEdge, ContinuityReceipt, DropReason, IngestBatchOutcome, IngestPolicy,
@@ -57,6 +65,8 @@ use crate::{ServiceError, escape_json};
 
 /// Machine-readable status schema identifier emitted by `fmined`.
 pub const STATUS_SCHEMA: &str = "fmine.fmined.status.v1";
+/// Canonical filename of the persisted `ReadOnlyAuditRequired` state marker under `<data_dir>`.
+pub const READ_ONLY_AUDIT_MARKER_FILE: &str = "read_only_audit_required.marker";
 const LEASE_RECORD_KEY: &str = "fmined/lease";
 
 /// Operational mode of a running `fmined` node.
@@ -101,10 +111,12 @@ pub struct WallCrossingLineageNode {
     pub spec: LineageNodeSpec,
 }
 
-/// Live `fmined` node state (supervisor + leases + ledger + optional disk persistence).
+/// Live `fmined` node state (supervisor + region host + leases + rotating obligation WAL +
+/// ledger + optional disk persistence).
 pub struct FminedNode {
     config: NodeConfig,
     supervisor: CompiledSupervisor,
+    region_host: RegionHost,
     mode: NodeMode,
     ledger: L0Ledger,
     known_cells: BTreeSet<String>,
@@ -112,6 +124,11 @@ pub struct FminedNode {
     active_leases: BTreeMap<String, CellLease>,
     segment_paths: BTreeMap<String, PathBuf>,
     segment_writers: BTreeMap<String, SemanticSegmentWriter>,
+    obligation_store: Option<RotatingObligationStore>,
+    in_memory_obligations: ObligationRegistry,
+    audit_marker_path: Option<PathBuf>,
+    last_clearance_digest: Option<Digest32>,
+    last_now_ns: u64,
     cas_store: Option<CasStore>,
     restarts_total: u64,
     telemetry_edge: Option<BoundedIngestEdge>,
@@ -185,25 +202,131 @@ impl FminedNode {
             supervisor.start(Child::one(region), start_ns)?;
         }
 
-        let cas_store = if config.persist_segments {
+        let mut region_host =
+            RegionHost::for_role(config.role, &default_budget_params()).map_err(|e| {
+                ServiceError::InvalidConfig {
+                    detail: format!("default budget table failed: {e:?}"),
+                }
+            })?;
+        open_base_region_scopes(&mut region_host, config.role, start_ns)?;
+
+        let mut initial_mode = NodeMode::Running;
+        let mut last_clearance_digest: Option<Digest32> = None;
+        let audit_marker_path = if config.persist_segments {
+            Some(config.data_dir.join(READ_ONLY_AUDIT_MARKER_FILE))
+        } else {
+            None
+        };
+
+        if let Some(ref marker_path) = audit_marker_path {
+            let marker = ReadOnlyAuditMarker::read_if_present(marker_path).map_err(|e| {
+                ServiceError::ClearanceInvalid {
+                    detail: format!(
+                        "read-only audit marker '{}' is corrupt or unreadable: {e}",
+                        marker_path.display()
+                    ),
+                }
+            })?;
+            match marker {
+                Some(m) if m.is_audit_required() => {
+                    if m.node_id != config.node_id {
+                        return Err(ServiceError::ClearanceInvalid {
+                            detail: format!(
+                                "audit marker belongs to node '{}', cannot boot as '{}'",
+                                m.node_id, config.node_id
+                            ),
+                        });
+                    }
+                    let failed_cell = match &m.state {
+                        AuditMarkerState::AuditRequired { failed_cell, .. } => failed_cell.clone(),
+                        AuditMarkerState::Cleared { .. } => String::new(),
+                    };
+                    if let Some(ref clrn_path) = config.clearance_path {
+                        let clrn = load_clearance_file(clrn_path)?;
+                        let live_segs =
+                            collect_live_segment_bindings(&config.data_dir.join("segments"))?;
+                        let (ob_head, ob_segs, ob_events) =
+                            inspect_live_obligation_dir(&config.data_dir.join("obligations"))?;
+                        m.verify_recovery_clearance(
+                            &clrn, &live_segs, ob_head, ob_segs, ob_events,
+                        )?;
+                        ReadOnlyAuditMarker::cleared(
+                            &config.node_id,
+                            &failed_cell,
+                            start_ns,
+                            clrn.clearance_digest,
+                        )
+                        .write_atomic(marker_path)?;
+                        last_clearance_digest = Some(clrn.clearance_digest);
+                    } else {
+                        initial_mode = NodeMode::ReadOnlyDegraded { failed_cell };
+                    }
+                }
+                _ => {
+                    if let Some(ref clrn_path) = config.clearance_path {
+                        let clrn = load_clearance_file(clrn_path)?;
+                        let live_segs =
+                            collect_live_segment_bindings(&config.data_dir.join("segments"))?;
+                        let (ob_head, ob_segs, ob_events) =
+                            inspect_live_obligation_dir(&config.data_dir.join("obligations"))?;
+                        clrn.verify_against_heads(
+                            &config.node_id,
+                            &live_segs,
+                            ob_head,
+                            ob_segs,
+                            ob_events,
+                        )
+                        .map_err(|e| ServiceError::ClearanceInvalid {
+                            detail: e.to_string(),
+                        })?;
+                        last_clearance_digest = Some(clrn.clearance_digest);
+                    }
+                }
+            }
+        } else if let Some(ref clrn_path) = config.clearance_path {
+            let clrn = load_clearance_file(clrn_path)?;
+            clrn.verify_against_heads(&config.node_id, &[], Digest32([0u8; 32]), 0, 0)
+                .map_err(|e| ServiceError::ClearanceInvalid {
+                    detail: e.to_string(),
+                })?;
+            last_clearance_digest = Some(clrn.clearance_digest);
+        }
+
+        let (cas_store, obligation_store) = if config.persist_segments {
             fs::create_dir_all(config.data_dir.join("segments")).map_err(|e| ServiceError::Io {
                 detail: format!("failed to create segments dir: {e}"),
             })?;
-            Some(CasStore::open(config.data_dir.join("cas"))?)
+            let cas = Some(CasStore::open(config.data_dir.join("cas"))?);
+            let ob_store = if initial_mode == NodeMode::Running {
+                Some(RotatingObligationStore::open_or_create(
+                    config.data_dir.join("obligations"),
+                    "CELL-OB(node-wal)",
+                    config.obligation_max_segment_bytes,
+                )?)
+            } else {
+                None
+            };
+            (cas, ob_store)
         } else {
-            None
+            (None, None)
         };
 
         let mut node = Self {
             config: config.clone(),
             supervisor,
-            mode: NodeMode::Running,
+            region_host,
+            mode: initial_mode,
             ledger: L0Ledger::new(),
             known_cells: BTreeSet::new(),
             known_peers: BTreeSet::new(),
             active_leases: BTreeMap::new(),
             segment_paths: BTreeMap::new(),
             segment_writers: BTreeMap::new(),
+            obligation_store,
+            in_memory_obligations: ObligationRegistry::new(),
+            audit_marker_path,
+            last_clearance_digest,
+            last_now_ns: start_ns,
             cas_store,
             restarts_total: 0,
             telemetry_edge: None,
@@ -223,14 +346,23 @@ impl FminedNode {
             lineage_open_marks: BTreeMap::new(),
         };
 
-        for cell in &config.cells {
-            node.register_cell(cell, start_ns)?;
-        }
-        for peer in &config.peers {
-            node.start_peer_session(peer, start_ns)?;
-        }
-        if let Some(policy) = config.telemetry_policy {
-            node.enable_telemetry_ingest(policy)?;
+        if node.mode == NodeMode::Running {
+            for cell in &config.cells {
+                node.register_cell(cell, start_ns)?;
+            }
+            for peer in &config.peers {
+                node.start_peer_session(peer, start_ns)?;
+            }
+            if let Some(policy) = config.telemetry_policy {
+                node.enable_telemetry_ingest(policy)?;
+            }
+        } else {
+            for cell in &config.cells {
+                node.known_cells.insert(cell.clone());
+            }
+            for peer in &config.peers {
+                node.known_peers.insert(peer.clone());
+            }
         }
 
         Ok(node)
@@ -284,6 +416,157 @@ impl FminedNode {
     #[must_use]
     pub fn restarts_total(&self) -> u64 {
         self.restarts_total
+    }
+
+    #[must_use]
+    pub fn region_host(&self) -> &RegionHost {
+        &self.region_host
+    }
+
+    /// Read-only view of the durable obligation registry (persisted `RotatingObligationStore` when
+    /// `persist_segments = true`, in-memory `ObligationRegistry` otherwise).
+    #[must_use]
+    pub fn durable_obligations(&self) -> &ObligationRegistry {
+        match &self.obligation_store {
+            Some(store) => store.registry(),
+            None => &self.in_memory_obligations,
+        }
+    }
+
+    /// Number of rotating obligation WAL segments currently persisted (`0` if in-memory or degraded).
+    #[must_use]
+    pub fn obligation_segment_count(&self) -> u32 {
+        self.obligation_store
+            .as_ref()
+            .map_or(0, RotatingObligationStore::segment_count)
+    }
+
+    /// Verified BLAKE3 head digest of the rotating obligation WAL (`Digest32([0; 32])` when empty/in-memory).
+    #[must_use]
+    pub fn obligation_head_digest(&self) -> Digest32 {
+        self.obligation_store
+            .as_ref()
+            .and_then(|s| s.head_digest().ok())
+            .unwrap_or(Digest32([0u8; 32]))
+    }
+
+    /// Clearance digest that unlocked the most recent `ReadOnlyAuditRequired` recovery, if any.
+    #[must_use]
+    pub fn last_clearance_digest(&self) -> Option<Digest32> {
+        self.last_clearance_digest
+    }
+
+    /// Open a durable obligation (`OB-SEAL`, `OB-SYNC-ACK`, `OB-POST`, `OB-LAB`, etc.) in the
+    /// node's rotating WAL (or in-memory journal when `--in-memory`). Refuses in read-only mode.
+    pub fn open_durable_obligation(
+        &mut self,
+        obligation_id: &str,
+        kind: ObligationKind,
+        owner_region: RegionKind,
+        at_ns: i64,
+    ) -> Result<(), ServiceError> {
+        self.ensure_writable()?;
+        if let Some(store) = self.obligation_store.as_mut() {
+            store.open_obligation(obligation_id, kind, owner_region, at_ns)?;
+        } else {
+            self.in_memory_obligations
+                .open(obligation_id, kind, owner_region, at_ns)?;
+        }
+        Ok(())
+    }
+
+    /// Resolve an open durable obligation (`PO-BED-5`).
+    pub fn resolve_durable_obligation(
+        &mut self,
+        obligation_id: &str,
+        at_ns: i64,
+        note: &str,
+    ) -> Result<(), ServiceError> {
+        self.ensure_writable()?;
+        if let Some(store) = self.obligation_store.as_mut() {
+            store.resolve(obligation_id, at_ns, note)?;
+        } else {
+            self.in_memory_obligations
+                .resolve(obligation_id, at_ns, note)?;
+        }
+        Ok(())
+    }
+
+    /// Explicitly abort an open durable obligation (`PO-BED-5`).
+    pub fn abort_durable_obligation(
+        &mut self,
+        obligation_id: &str,
+        at_ns: i64,
+        reason: &str,
+    ) -> Result<(), ServiceError> {
+        self.ensure_writable()?;
+        if let Some(store) = self.obligation_store.as_mut() {
+            store.abort(obligation_id, at_ns, reason)?;
+        } else {
+            self.in_memory_obligations
+                .abort(obligation_id, at_ns, reason)?;
+        }
+        Ok(())
+    }
+
+    /// Mark an open durable obligation as `Indeterminate` requiring reconciliation (`PO-BED-5`).
+    pub fn mark_indeterminate_obligation(
+        &mut self,
+        obligation_id: &str,
+        at_ns: i64,
+        reason: &str,
+    ) -> Result<(), ServiceError> {
+        self.ensure_writable()?;
+        if let Some(store) = self.obligation_store.as_mut() {
+            store.mark_indeterminate(obligation_id, at_ns, reason)?;
+        } else {
+            self.in_memory_obligations
+                .mark_indeterminate(obligation_id, at_ns, reason)?;
+        }
+        Ok(())
+    }
+
+    /// Convenience helper opening a domain `OB-SEAL` obligation owned by `ObjectStoreRegion`.
+    pub fn open_seal_obligation(&mut self, id: &str, at_ns: i64) -> Result<(), ServiceError> {
+        self.open_durable_obligation(id, ObligationKind::ObSeal, RegionKind::ObjectStore, at_ns)
+    }
+
+    /// Convenience helper opening a domain `OB-SYNC-ACK` obligation owned by `PeerSessionRegion`.
+    pub fn open_sync_obligation(&mut self, id: &str, at_ns: i64) -> Result<(), ServiceError> {
+        self.open_durable_obligation(
+            id,
+            ObligationKind::ObSyncAck,
+            RegionKind::PeerSession,
+            at_ns,
+        )
+    }
+
+    /// Convenience helper opening a domain `OB-POST` obligation owned by `FinanceBridgeRegion`.
+    pub fn open_post_obligation(&mut self, id: &str, at_ns: i64) -> Result<(), ServiceError> {
+        self.open_durable_obligation(id, ObligationKind::ObPost, RegionKind::FinanceBridge, at_ns)
+    }
+
+    /// Convenience helper opening a domain `OB-LAB` obligation owned by `IngestRegion` (on Site
+    /// nodes) or `ObjectStoreRegion` otherwise.
+    pub fn open_lab_obligation(&mut self, id: &str, at_ns: i64) -> Result<(), ServiceError> {
+        let region = if self.config.role == Role::Site {
+            RegionKind::Ingest
+        } else {
+            RegionKind::ObjectStore
+        };
+        self.open_durable_obligation(id, ObligationKind::ObLab, region, at_ns)
+    }
+
+    /// Close a region scope in [`RegionHost`], enforcing zero unclosed children and zero leaked
+    /// open obligations (`PO-BED-5`, `INT-AS-001` criterion 2).
+    pub fn close_region_scope(&mut self, scope_id: &str, now_ns: u64) -> Result<(), ServiceError> {
+        let obs = match &self.obligation_store {
+            Some(store) => store.registry(),
+            None => &self.in_memory_obligations,
+        };
+        self.region_host
+            .close_scope(scope_id, Some(obs), now_ns)
+            .map_err(ServiceError::from)
     }
 
     /// Ensures the node is currently permitted to accept authority writes; refuses with exit `4`
@@ -352,6 +635,16 @@ impl FminedNode {
         };
         let child = Child::keyed(RegionKind::LedgerWriter, cell_id);
         self.supervisor.start(child, now_ns)?;
+        let writer_scope = format!("writer:{cell_id}");
+        if !self.region_host.is_scope_open(&writer_scope) {
+            self.region_host.open_scope(
+                writer_scope,
+                RegionKind::LedgerWriter,
+                Some("authority"),
+                now_ns,
+            )?;
+        }
+        self.last_now_ns = now_ns;
         if let Some((seg_path, writer, recovered)) = prepared_segment {
             if recovered {
                 self.ledger.restore_cell_from(writer.ledger(), cell_id)?;
@@ -424,7 +717,17 @@ impl FminedNode {
         }
         self.supervisor
             .start(Child::keyed(RegionKind::PeerSession, peer), now_ns)?;
+        let peer_scope = format!("peer:{peer}");
+        if !self.region_host.is_scope_open(&peer_scope) {
+            self.region_host.open_scope(
+                peer_scope,
+                RegionKind::PeerSession,
+                Some("sync"),
+                now_ns,
+            )?;
+        }
         self.known_peers.insert(peer.to_string());
+        self.last_now_ns = now_ns;
         Ok(())
     }
 
@@ -440,6 +743,17 @@ impl FminedNode {
         }
         self.supervisor
             .start(Child::transfer(root_id, peer), now_ns)?;
+        let xfer_scope = format!("xfer:{root_id}@{peer}");
+        let peer_scope = format!("peer:{peer}");
+        if !self.region_host.is_scope_open(&xfer_scope) {
+            self.region_host.open_scope(
+                xfer_scope,
+                RegionKind::Transfer,
+                Some(&peer_scope),
+                now_ns,
+            )?;
+        }
+        self.last_now_ns = now_ns;
         Ok(())
     }
 
@@ -467,6 +781,28 @@ impl FminedNode {
         self.active_leases
             .insert(cell_id.to_string(), next_lease.clone());
         Ok(next_lease)
+    }
+
+    /// Commits a pre-constructed [`DeltaBatch`] inside [`RegionHost`]'s `LedgerWriterRegion`
+    /// scope metered by `meter` (`NB-20.1`, §26.7). If `meter` exhausts (`OnExhaust::RefuseBatch`,
+    /// exit `6`), refuses BEFORE mutating either the ledger or any disk segment.
+    pub fn commit_batch_metered(
+        &mut self,
+        lease: &CellLease,
+        batch: DeltaBatch,
+        meter: &mut Meter,
+        now_ns: u64,
+    ) -> Result<CommitReceipt, ServiceError> {
+        self.ensure_writable()?;
+        let scope_id = format!("writer:{}", batch.cell_id);
+        self.region_host.run_in_meter::<LedgerWriterRegion, (), _>(
+            &scope_id,
+            meter,
+            now_ns,
+            None,
+            |_cx, _m| Ok(()),
+        )?;
+        self.commit_batch(lease, batch, now_ns)
     }
 
     /// Commits a pre-constructed [`DeltaBatch`] under an explicit caller-supplied [`CellLease`].
@@ -705,14 +1041,35 @@ impl FminedNode {
         Ok(())
     }
 
-    // DESIGN. An uncertain append may separate the in-memory index from disk. Fence all writes
-    // and release the segment locks so a subsequent process can verify the durable prefix.
+    // DESIGN. An uncertain append may separate the in-memory index from disk. Fence all writes,
+    // cancel ledger writer scopes, release segment and obligation locks so `fmine doctor` can
+    // verify the durable prefix, and persist `read_only_audit_required.marker` atomically so
+    // `ReadOnlyAuditRequired` survives restart until a matching `RecoveryClearance` is verified.
     fn degrade_writes(&mut self, cell_id: &str) {
         self.active_leases.clear();
         self.segment_writers.clear();
+        self.obligation_store = None;
+        let writer_scopes: Vec<String> = self
+            .region_host
+            .active_scope_ids()
+            .into_iter()
+            .filter(|id| id.starts_with("writer:"))
+            .collect();
+        for scope in writer_scopes {
+            let _ = self.region_host.cancel_scope(&scope, self.last_now_ns);
+        }
         self.mode = NodeMode::ReadOnlyDegraded {
             failed_cell: cell_id.to_string(),
         };
+        if let Some(ref marker_path) = self.audit_marker_path {
+            let marker = ReadOnlyAuditMarker::audit_required(
+                &self.config.node_id,
+                cell_id,
+                self.last_now_ns,
+                "ledger writer escalation or uncertain segment append",
+            );
+            let _ = marker.write_atomic(marker_path);
+        }
     }
 
     /// Reports a child region failure at virtual timestamp `now_ns` and applies the compiled
@@ -721,13 +1078,17 @@ impl FminedNode {
         if self.mode == NodeMode::Stopped {
             return Err(ServiceError::Stopped);
         }
+        self.last_now_ns = now_ns;
         let outcome = self.supervisor.fail(child, now_ns)?;
         match &outcome {
             Outcome::Restart { .. } => {
                 self.restarts_total = self.restarts_total.saturating_add(1);
             }
-            Outcome::PeerStale { .. } => {
-                // Local authority writers and other peers continue untouched.
+            Outcome::PeerStale { peer, .. } => {
+                // Cancel and drain only the failed peer's scope and transfers; local writers run on.
+                let _ = self
+                    .region_host
+                    .cancel_scope(&format!("peer:{peer}"), now_ns);
             }
             Outcome::ReadOnly { cell, .. } => {
                 // Revoke all write leases and drop segment writers immediately so no further bytes
@@ -737,16 +1098,21 @@ impl FminedNode {
             Outcome::Shutdown => {
                 self.active_leases.clear();
                 self.segment_writers.clear();
+                self.obligation_store = None;
+                let _ = self.region_host.cancel_scope("node", now_ns);
                 self.mode = NodeMode::Stopped;
             }
         }
         Ok(outcome)
     }
 
-    /// Gracefully stops the node, releasing leases and closing open segment writers.
+    /// Gracefully stops the node, releasing leases, closing open segment writers, and draining
+    /// active [`RegionHost`] scopes.
     pub fn shutdown(&mut self) {
         self.active_leases.clear();
         self.segment_writers.clear();
+        self.obligation_store = None;
+        let _ = self.region_host.cancel_scope("node", self.last_now_ns);
         self.mode = NodeMode::Stopped;
     }
 
@@ -1336,17 +1702,36 @@ impl FminedNode {
                 }
             }
         }
+        for ob in self.durable_obligations().open_obligations() {
+            open_obligations_rows.push(format!(
+                "{{\"cell_id\":\"CELL-OB({})\",\"obligation_id\":\"{}\",\"kind\":\"{}\",\"region\":\"{:?}\"}}",
+                escape_json(&self.config.node_id),
+                escape_json(&ob.obligation_id),
+                ob.kind.code(),
+                ob.owner_region,
+            ));
+        }
         let open_obligations_count = open_obligations_rows.len();
+        let ob_counts = self.durable_obligations().counts();
+        let ob_wal_segments = self.obligation_segment_count();
+        let ob_wal_events = self.durable_obligations().journal().len();
+        let ob_wal_head = self.obligation_head_digest().to_hex();
+        let last_clearance_json = self
+            .last_clearance_digest
+            .map_or_else(|| "null".to_string(), |d| format!("\"{}\"", d.to_hex()));
         format!(
-            "{{\"schema\":\"{STATUS_SCHEMA}\",\"node_id\":\"{}\",\"role\":\"{}\",\"mode\":\"{}\",\"read_only_cell\":{read_only_cell},\"restarts_total\":{},\"running_regions_count\":{},\"running_regions\":[{}],\"stale_peers\":[{}],\"leases\":{leases_json},\"open_obligations_count\":{open_obligations_count},\"open_obligations\":[{}],\"version_vector_sha256\":\"{vv_digest}\",\"telemetry\":{telemetry_json},\"flags\":{{\"reserve_disclosure_claim\":false,\"execution_authorized\":false,\"geotechnical_signoff\":false,\"regulatory_compliance_claim\":false}}}}",
+            "{{\"schema\":\"{STATUS_SCHEMA}\",\"node_id\":\"{}\",\"role\":\"{}\",\"mode\":\"{}\",\"read_only_cell\":{read_only_cell},\"restarts_total\":{},\"running_regions_count\":{},\"running_regions\":[{}],\"region_host_active_scopes\":{},\"stale_peers\":[{}],\"leases\":{leases_json},\"open_obligations_count\":{open_obligations_count},\"open_obligations\":[{}],\"obligation_wal\":{{\"segments\":{ob_wal_segments},\"events\":{ob_wal_events},\"open\":{},\"indeterminate\":{},\"head_digest\":\"{ob_wal_head}\"}},\"last_clearance_digest\":{last_clearance_json},\"version_vector_sha256\":\"{vv_digest}\",\"telemetry\":{telemetry_json},\"flags\":{{\"reserve_disclosure_claim\":false,\"execution_authorized\":false,\"geotechnical_signoff\":false,\"regulatory_compliance_claim\":false}}}}",
             escape_json(&self.config.node_id),
             role_name(self.config.role),
             self.mode.as_str(),
             self.restarts_total,
             running_rows.len(),
             running_rows.join(","),
+            self.region_host.active_count(),
             stale_rows.join(","),
             open_obligations_rows.join(","),
+            ob_counts.open,
+            ob_counts.indeterminate,
         )
     }
 
@@ -1436,4 +1821,122 @@ fn sanitize_cell_filename(cell_id: &str) -> String {
     out.push('_');
     out.push_str(tag);
     out
+}
+
+fn open_base_region_scopes(
+    host: &mut RegionHost,
+    role: Role,
+    start_ns: u64,
+) -> Result<(), ServiceError> {
+    host.open_scope("node", RegionKind::Node, None, start_ns)?;
+    host.open_scope("authority", RegionKind::Authority, Some("node"), start_ns)?;
+    host.open_scope(
+        "object_store",
+        RegionKind::ObjectStore,
+        Some("authority"),
+        start_ns,
+    )?;
+    if role == Role::Site {
+        host.open_scope("ingest", RegionKind::Ingest, Some("node"), start_ns)?;
+    }
+    host.open_scope("compute", RegionKind::Compute, Some("node"), start_ns)?;
+    host.open_scope("law", RegionKind::Law, Some("compute"), start_ns)?;
+    host.open_scope("projection", RegionKind::Projection, Some("node"), start_ns)?;
+    host.open_scope("sync", RegionKind::Sync, Some("node"), start_ns)?;
+    if role == Role::Enterprise {
+        host.open_scope(
+            "finance_bridge",
+            RegionKind::FinanceBridge,
+            Some("node"),
+            start_ns,
+        )?;
+    }
+    host.open_scope("effect", RegionKind::Effect, Some("node"), start_ns)?;
+    host.open_scope("operations", RegionKind::Operations, Some("node"), start_ns)?;
+    Ok(())
+}
+
+fn load_clearance_file(path: &Path) -> Result<RecoveryClearance, ServiceError> {
+    let meta = fs::symlink_metadata(path).map_err(|e| ServiceError::ClearanceInvalid {
+        detail: format!("cannot inspect clearance '{}': {e}", path.display()),
+    })?;
+    if !meta.is_file() {
+        return Err(ServiceError::ClearanceInvalid {
+            detail: format!("clearance '{}' must be a regular file", path.display()),
+        });
+    }
+    if meta.len() > fmine_core::codec::MAX_FRAME_BYTES as u64 {
+        return Err(ServiceError::ClearanceInvalid {
+            detail: format!("clearance '{}' exceeds maximum frame bytes", path.display()),
+        });
+    }
+    let bytes = fs::read(path).map_err(|e| ServiceError::ClearanceInvalid {
+        detail: format!("cannot read clearance '{}': {e}", path.display()),
+    })?;
+    RecoveryClearance::from_bytes(&bytes).map_err(|e| ServiceError::ClearanceInvalid {
+        detail: format!("invalid clearance '{}': {e}", path.display()),
+    })
+}
+
+fn collect_live_segment_bindings(seg_dir: &Path) -> Result<Vec<VerifiedHeadBinding>, ServiceError> {
+    if !seg_dir.exists() {
+        return Ok(Vec::new());
+    }
+    let entries = fs::read_dir(seg_dir).map_err(|e| ServiceError::ClearanceInvalid {
+        detail: format!("cannot read segments dir '{}': {e}", seg_dir.display()),
+    })?;
+    let mut paths = Vec::new();
+    for entry_res in entries {
+        let entry = entry_res.map_err(|e| ServiceError::ClearanceInvalid {
+            detail: format!("failed reading segments dir entry: {e}"),
+        })?;
+        let p = entry.path();
+        if p.extension().and_then(|e| e.to_str()) == Some("fmseg") {
+            paths.push(p);
+        }
+    }
+    paths.sort();
+    let mut bindings = Vec::with_capacity(paths.len());
+    for p in paths {
+        let ver = verify_segment(&p).map_err(|e| ServiceError::ClearanceInvalid {
+            detail: format!("segment '{}' failed verification: {e}", p.display()),
+        })?;
+        if ver.torn_bytes > 0 {
+            return Err(ServiceError::ClearanceInvalid {
+                detail: format!(
+                    "segment '{}' has {} torn tail bytes; run fmine repair before recovery",
+                    p.display(),
+                    ver.torn_bytes
+                ),
+            });
+        }
+        bindings.push(VerifiedHeadBinding::new(
+            ver.cell_id,
+            ver.record_count,
+            ver.head_hash,
+            ver.mmr_root,
+            ver.file_sha256,
+        ));
+    }
+    bindings.sort();
+    Ok(bindings)
+}
+
+fn inspect_live_obligation_dir(ob_dir: &Path) -> Result<(Digest32, u32, u64), ServiceError> {
+    if !ob_dir.exists() {
+        return Ok((Digest32([0u8; 32]), 0, 0));
+    }
+    let inspected = RotatingObligationStore::inspect_dir(ob_dir).map_err(|e| {
+        ServiceError::ClearanceInvalid {
+            detail: format!(
+                "obligations dir '{}' failed verification: {e}",
+                ob_dir.display()
+            ),
+        }
+    })?;
+    Ok((
+        inspected.head_digest,
+        inspected.segment_count(),
+        inspected.total_events(),
+    ))
 }

@@ -125,23 +125,18 @@ Not applicable: it emits no Claim. A reading is not evidence of the true time, a
 No fixture. The clock tests are known answers at the conversion's edges: the epoch, one second before it, an exact sub-second value, `i64::MAX` and its successor, and `Duration::MAX`. The process tests run real children against pipe capacity and the output bounds (Invariants). The region table's oracle is the plan's own §26.6 drawing, read from `COMPREHENSIVE_PLAN_FOR_THE_DESIGN_OF_FRANKENMINING.md` by a test. An edit to either side that the other does not share fails it. The budget table's oracle is the same file's §26.7 table, with §30.1's exit codes.
 
 ## 10. Known gaps
-- **Most of the planned runtime is absent.** The registry charter and plan §28.3 list a region tree, CapSet profiles, an AppSpec per role, budgets and an obligation registry. The tree and the profiles exist as types (BD-077). The budget table and its meter (BD-078) and the AppSpec and its supervisor (BD-079) exist as decision procedures. Nothing runs, restarts or cancels a region yet. `obligations.rs` (BD-089) persists and replays the obligation journal, but nothing calls it yet: no region closes through it, and `OB-SEAL` staging (`fmine-object`) and chunk receipts (`fmine-sync`) keep their own durable markers. Its segment is a single unsealed `FMT-SEG-1` file, which grows with every transition; rotation and multi-segment replay are the ledger's open work. A meter reports an `OnExhaust`, and a supervisor reports an `Outcome`. Carrying them out is the caller's job: refusing the batch, sealing, cancelling, draining, reconciling, restarting, stopping, or refusing writes.
-- **Supervision rules the plan does not state.** These are this crate's reading:
-  - A child's intensity counts its own failures only, not restarts it shares with a failed sibling.
-  - A restart clears its descendants' histories, because they are fresh instances.
-  - An escalated writer stops every writer, because the node refuses all writes.
-  - A transfer belongs to the peer whose session carries it.
-  - The process root has no strategy, so a failure of the node itself shuts it down.
-  - Read-only mode lasts for the process. The plan's way out (`fmine doctor` verifies the hash chain, then a new process starts) is not here.
-  - The lab is this crate's own seeded schedule, not asupersync's LabRuntime, so there is no DPOR or crash-point chaos.
-- **Budget rules the plan does not state.** §26.7 says budgets compose by `meet` but not what that does to priority. Here it takes the higher, so a child never runs below its parent. The plan gives no poll quota, so every row's is `None`. No scheduler reads priority yet. Only the five §26.7 regions have rows; the others run on their parent's budget.
-- **The capability model binds only code that uses it.** `HostWallClock` and `process::output_with_input` are still public, and `fmine-cli` and `fmine-io` call them directly. `Cx::clock` and `Cx::run` are the capability paths, not the only paths. Moving those callers onto a `Cx` is later work. The `ambient_root` ban is a token check, like `open_child_region`'s. It cannot be dodged by renaming, because an associated function cannot be aliased with `use`.
-- **The plan's §26.6 text disagrees with its own rows on REMOTE.** The peer-session line says "the ONLY REMOTE-capable region besides FinanceBridge". But the finance bridge's row is `CapSet<0,1,0,1,0>` ("local socket only"), and the transfer region's is `CapSet<0,1,0,1,1>` ("CAS chunks over QUIC/ATP"). The code follows the rows, so REMOTE goes to the peer-session and transfer regions. Which is right is the owner's call.
-- **No asupersync.** The workspace pins it as the sole async runtime (`asupersync_pin = "=0.5.0"`), but it is not in `Cargo.lock`, so `check-all` reports INT-AS-001a as `NOT_APPLICABLE`.
-- **Bedrock obligations that name the runtime are not discharged here:** PO-BED-5 (obligation closure on region close) and PO-BED-8 (K/E crates never obtain IO or REMOTE). `check-caps` is the static half of PO-BED-8 only.
-- **No clock-quality validator, synchronisation service or authority ledger.** A trusted time comes only from the caller's own policy.
-- **No `clock` module.** The listed family `clock` is the code in `src/lib.rs`.
-- **Synchronous subprocesses.** The untimed helper joins its pipe workers. The Unix timed helper uses nonblocking pipes in the caller and reaps the child after killing its process group on failure. It drops the pipes even if a subprocess outside that group still holds a descriptor. It does not authenticate program output.
+- **Live synchronous `RegionHost`, linear `ObligationLease`, rotating `RotatingObligationStore`, and persisted `ReadOnlyAuditMarker` are now wired (`NB-20.1`, `bd-87xv.1`):**
+  - `region::RegionHost` opens, executes, meters (`BudgetMeter`), cancels, and drains child scopes with compile-time `Cx<CapSet>` narrowing and zero orphaned children, wired directly into `fmine-service::FminedNode`.
+  - `obligations::ObligationLease` enforces linear `#[must_use]` resolution (auto-logging `ObligationState::Indeterminate` on unexpected `Drop`, never silent drop), and `obligations::RotatingObligationStore` rotates across sealed `ob_NNNNNN.seg` `FMT-SEG-1` segments chained by `prev_segment_root` BLAKE3 digests with cross-segment open-obligation carry-forward and torn-tail/tamper/gap refusal.
+  - `supervise::ReadOnlyAuditMarker` (`FMNE` + `ROAM` v1) persists `ReadOnlyAuditRequired` across restarts and gates recovery on exact `fmine_core::RecoveryClearance` verification against live segment and obligation heads.
+- **Remaining supervision/runtime gaps:**
+  - `fmine-runtime` itself stays synchronous `std`-only per `docs/adr/ADR-RUNTIME-POSTURE-01.md`; `asupersync =0.6.2` `LabRuntime` multi-seed schedule equivalence is verified in the T-layer `fmine-verify` suite (`NB-20.2`, `bd-87xv.2`) rather than making `fmine-runtime` depend on an async executor.
+  - `OB-SEAL` staging (`fmine-object`) and chunk receipts (`fmine-sync`) retain their local crash markers in addition to the node-level `RotatingObligationStore` wired in `fmine-service`.
+  - `HostWallClock` and `process::output_with_input` remain public for existing CLI callers; migrating all remaining CLI paths onto `Cx` is later work.
+  - The plan's §26.6 text disagrees with its own rows on REMOTE (`FinanceBridge` row is `CapSet<0,1,0,1,0>` while `Transfer` row is `CapSet<0,1,0,1,1>`); the code follows the rows.
+  - `No clock-quality validator`: a trusted time comes only from the caller's own policy.
+  - No `clock` submodule: the listed family `clock` is the code in `src/lib.rs`.
+  - Synchronous subprocesses manage direct children only (no arbitrary descendant process tree authentication).
 
 ## 11. Public API
 - `trait WallClock { fn now_ns(&self) -> Result<i64, ClockError>; }`

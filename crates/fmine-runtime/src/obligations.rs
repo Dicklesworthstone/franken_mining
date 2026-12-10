@@ -14,13 +14,19 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::path::Path;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use fmine_core::anchor::{FMT_ANCHOR_V1, LedgerAnchor};
 use fmine_core::codec::{Decoder, Encoder};
+use fmine_core::hash::{Digest32, blake3_hash, sha256};
 use fmine_ledger::batch::{DeltaBatch, DeltaKind, DeltaOp, FMT_LEDGER_V2};
 use fmine_ledger::l0::L0Error;
-use fmine_ledger::segment::SemanticSegmentWriter;
+use fmine_ledger::segment::{
+    SegmentInspection, SegmentReader, SegmentState, SemanticSegmentWriter,
+};
+use fmine_ledger::verify::verify_segment;
 
 use crate::region::{REGIONS, RegionKind};
 
@@ -86,6 +92,18 @@ pub enum ObligationState {
     Open,
     Resolved,
     Aborted,
+    /// Recorded when a lease drops unresolved or an external effect times out (`PO-BED-5`,
+    /// `INT-AS-001` criterion 4): never silently dropped, always surfaced for reconciliation.
+    Indeterminate,
+}
+
+/// Summary counts of obligations by terminal/open state.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ObligationCounts {
+    pub open: usize,
+    pub resolved: usize,
+    pub aborted: usize,
+    pub indeterminate: usize,
 }
 
 /// Durable metadata for one obligation entry.
@@ -115,6 +133,11 @@ pub enum ObligationJournalEvent {
         note: String,
     },
     Aborted {
+        obligation_id: String,
+        at_ns: i64,
+        reason: String,
+    },
+    Indeterminate {
         obligation_id: String,
         at_ns: i64,
         reason: String,
@@ -240,6 +263,13 @@ impl ObligationRegistry {
                 } => {
                     reg.abort(obligation_id, *at_ns, reason.clone())?;
                 }
+                ObligationJournalEvent::Indeterminate {
+                    obligation_id,
+                    at_ns,
+                    reason,
+                } => {
+                    reg.mark_indeterminate(obligation_id, *at_ns, reason.clone())?;
+                }
             }
         }
         Ok(reg)
@@ -357,6 +387,69 @@ impl ObligationRegistry {
         Ok(())
     }
 
+    /// Mark an open obligation as `Indeterminate` (e.g. unresolved lease drop or timed-out
+    /// external effect requiring reconciliation, `PO-BED-5`).
+    pub fn mark_indeterminate(
+        &mut self,
+        obligation_id: &str,
+        at_ns: i64,
+        reason: impl Into<String>,
+    ) -> Result<(), ObligationError> {
+        let rec =
+            self.records
+                .get_mut(obligation_id)
+                .ok_or_else(|| ObligationError::UnknownId {
+                    obligation_id: obligation_id.to_string(),
+                })?;
+        if rec.state != ObligationState::Open {
+            return Err(ObligationError::AlreadyClosed {
+                obligation_id: obligation_id.to_string(),
+                state: rec.state,
+            });
+        }
+        if at_ns < rec.opened_at_ns {
+            return Err(ObligationError::TimeWentBack {
+                obligation_id: obligation_id.to_string(),
+                opened_at_ns: rec.opened_at_ns,
+                at_ns,
+            });
+        }
+        let reason = reason.into();
+        rec.state = ObligationState::Indeterminate;
+        rec.closed_at_ns = Some(at_ns);
+        rec.resolution_note = Some(reason.clone());
+        self.journal.push(ObligationJournalEvent::Indeterminate {
+            obligation_id: obligation_id.to_string(),
+            at_ns,
+            reason,
+        });
+        Ok(())
+    }
+
+    /// All obligations currently recorded as `Indeterminate` requiring reconciliation.
+    #[must_use]
+    pub fn indeterminate_obligations(&self) -> Vec<&ObligationRecord> {
+        self.records
+            .values()
+            .filter(|r| r.state == ObligationState::Indeterminate)
+            .collect()
+    }
+
+    /// Counts of obligations by lifecycle state.
+    #[must_use]
+    pub fn counts(&self) -> ObligationCounts {
+        let mut counts = ObligationCounts::default();
+        for rec in self.records.values() {
+            match rec.state {
+                ObligationState::Open => counts.open += 1,
+                ObligationState::Resolved => counts.resolved += 1,
+                ObligationState::Aborted => counts.aborted += 1,
+                ObligationState::Indeterminate => counts.indeterminate += 1,
+            }
+        }
+        counts
+    }
+
     /// Enforce `PO-BED-5`: closing `region` succeeds ONLY when zero obligations owned by `region`
     /// remain `Open`. Returns `Err(ObligationError::RegionLeak)` naming every leaked obligation.
     pub fn check_region_close(&self, region: RegionKind) -> Result<(), ObligationError> {
@@ -405,7 +498,8 @@ impl ObligationRegistry {
             }
             Some(
                 ObligationJournalEvent::Resolved { obligation_id, .. }
-                | ObligationJournalEvent::Aborted { obligation_id, .. },
+                | ObligationJournalEvent::Aborted { obligation_id, .. }
+                | ObligationJournalEvent::Indeterminate { obligation_id, .. },
             ) => {
                 if let Some(rec) = self.records.get_mut(&obligation_id) {
                     rec.state = ObligationState::Open;
@@ -481,6 +575,16 @@ fn encode_event(event: &ObligationJournalEvent) -> Vec<u8> {
             enc.put_i64(*at_ns);
             enc.put_str(reason);
         }
+        ObligationJournalEvent::Indeterminate {
+            obligation_id,
+            at_ns,
+            reason,
+        } => {
+            enc.put_u8(4);
+            enc.put_str(obligation_id);
+            enc.put_i64(*at_ns);
+            enc.put_str(reason);
+        }
     }
     enc.finish()
 }
@@ -512,7 +616,7 @@ fn decode_event(bytes: &[u8]) -> Result<ObligationJournalEvent, String> {
                 at_ns,
             }
         }
-        tag @ (2 | 3) => {
+        tag @ 2..=4 => {
             let obligation_id = text(&mut dec)?;
             let at_ns = dec.get_i64().map_err(|e| e.to_string())?;
             let words = text(&mut dec)?;
@@ -522,8 +626,14 @@ fn decode_event(bytes: &[u8]) -> Result<ObligationJournalEvent, String> {
                     at_ns,
                     note: words,
                 }
-            } else {
+            } else if tag == 3 {
                 ObligationJournalEvent::Aborted {
+                    obligation_id,
+                    at_ns,
+                    reason: words,
+                }
+            } else {
+                ObligationJournalEvent::Indeterminate {
                     obligation_id,
                     at_ns,
                     reason: words,
@@ -640,6 +750,40 @@ impl DurableObligationRegistry {
         self.persist_last(DeltaKind::ResolveObligation, obligation_id)
     }
 
+    /// Record an obligation as `Indeterminate` and persist it (`PO-BED-5`).
+    pub fn mark_indeterminate(
+        &mut self,
+        obligation_id: &str,
+        at_ns: i64,
+        reason: impl Into<String>,
+    ) -> Result<(), ObligationError> {
+        self.registry
+            .mark_indeterminate(obligation_id, at_ns, reason)?;
+        self.persist_last(DeltaKind::ResolveObligation, obligation_id)
+    }
+
+    /// Deterministic BLAKE3 digest binding this single-segment registry's ledger head and event count.
+    #[must_use]
+    pub fn head_digest(&self) -> Digest32 {
+        let cell_id = self.writer.cell_id();
+        let head = self
+            .writer
+            .ledger()
+            .head_hash(cell_id)
+            .unwrap_or(Digest32([0u8; 32]));
+        let mmr = self
+            .writer
+            .ledger()
+            .mmr_root(cell_id)
+            .unwrap_or(Digest32([0u8; 32]));
+        let mut enc = Encoder::new_frame(*b"OBHD", 1);
+        enc.put_str(cell_id);
+        enc.put_u64(self.registry.journal.len() as u64);
+        enc.put_fixed(head.as_bytes());
+        enc.put_fixed(mmr.as_bytes());
+        blake3_hash(&enc.finish())
+    }
+
     fn persist_last(
         &mut self,
         kind: DeltaKind,
@@ -703,6 +847,1267 @@ impl DurableObligationRegistry {
             .map(|_| ())
             .map_err(ObligationError::Store)
     }
+}
+
+/// Sink abstraction allowing [`ObligationLease`] to enforce linear resolution against an
+/// in-memory [`ObligationRegistry`], a single-segment [`DurableObligationRegistry`], a
+/// multi-segment [`RotatingObligationStore`], or a shared `Arc<Mutex<S>>`.
+pub trait ObligationSink {
+    fn sink_open(
+        &mut self,
+        obligation_id: &str,
+        kind: ObligationKind,
+        owner_region: RegionKind,
+        at_ns: i64,
+    ) -> Result<(), ObligationError>;
+
+    fn sink_resolve(
+        &mut self,
+        obligation_id: &str,
+        at_ns: i64,
+        note: &str,
+    ) -> Result<(), ObligationError>;
+
+    fn sink_abort(
+        &mut self,
+        obligation_id: &str,
+        at_ns: i64,
+        reason: &str,
+    ) -> Result<(), ObligationError>;
+
+    fn sink_indeterminate(
+        &mut self,
+        obligation_id: &str,
+        at_ns: i64,
+        reason: &str,
+    ) -> Result<(), ObligationError>;
+}
+
+impl ObligationSink for ObligationRegistry {
+    fn sink_open(
+        &mut self,
+        obligation_id: &str,
+        kind: ObligationKind,
+        owner_region: RegionKind,
+        at_ns: i64,
+    ) -> Result<(), ObligationError> {
+        self.open(obligation_id, kind, owner_region, at_ns)
+    }
+
+    fn sink_resolve(
+        &mut self,
+        obligation_id: &str,
+        at_ns: i64,
+        note: &str,
+    ) -> Result<(), ObligationError> {
+        self.resolve(obligation_id, at_ns, note)
+    }
+
+    fn sink_abort(
+        &mut self,
+        obligation_id: &str,
+        at_ns: i64,
+        reason: &str,
+    ) -> Result<(), ObligationError> {
+        self.abort(obligation_id, at_ns, reason)
+    }
+
+    fn sink_indeterminate(
+        &mut self,
+        obligation_id: &str,
+        at_ns: i64,
+        reason: &str,
+    ) -> Result<(), ObligationError> {
+        self.mark_indeterminate(obligation_id, at_ns, reason)
+    }
+}
+
+impl ObligationSink for DurableObligationRegistry {
+    fn sink_open(
+        &mut self,
+        obligation_id: &str,
+        kind: ObligationKind,
+        owner_region: RegionKind,
+        at_ns: i64,
+    ) -> Result<(), ObligationError> {
+        self.open_obligation(obligation_id, kind, owner_region, at_ns)
+    }
+
+    fn sink_resolve(
+        &mut self,
+        obligation_id: &str,
+        at_ns: i64,
+        note: &str,
+    ) -> Result<(), ObligationError> {
+        self.resolve(obligation_id, at_ns, note)
+    }
+
+    fn sink_abort(
+        &mut self,
+        obligation_id: &str,
+        at_ns: i64,
+        reason: &str,
+    ) -> Result<(), ObligationError> {
+        self.abort(obligation_id, at_ns, reason)
+    }
+
+    fn sink_indeterminate(
+        &mut self,
+        obligation_id: &str,
+        at_ns: i64,
+        reason: &str,
+    ) -> Result<(), ObligationError> {
+        self.mark_indeterminate(obligation_id, at_ns, reason)
+    }
+}
+
+impl<S: ObligationSink> ObligationSink for &mut S {
+    fn sink_open(
+        &mut self,
+        obligation_id: &str,
+        kind: ObligationKind,
+        owner_region: RegionKind,
+        at_ns: i64,
+    ) -> Result<(), ObligationError> {
+        (**self).sink_open(obligation_id, kind, owner_region, at_ns)
+    }
+
+    fn sink_resolve(
+        &mut self,
+        obligation_id: &str,
+        at_ns: i64,
+        note: &str,
+    ) -> Result<(), ObligationError> {
+        (**self).sink_resolve(obligation_id, at_ns, note)
+    }
+
+    fn sink_abort(
+        &mut self,
+        obligation_id: &str,
+        at_ns: i64,
+        reason: &str,
+    ) -> Result<(), ObligationError> {
+        (**self).sink_abort(obligation_id, at_ns, reason)
+    }
+
+    fn sink_indeterminate(
+        &mut self,
+        obligation_id: &str,
+        at_ns: i64,
+        reason: &str,
+    ) -> Result<(), ObligationError> {
+        (**self).sink_indeterminate(obligation_id, at_ns, reason)
+    }
+}
+
+impl<S: ObligationSink> ObligationSink for Arc<Mutex<S>> {
+    fn sink_open(
+        &mut self,
+        obligation_id: &str,
+        kind: ObligationKind,
+        owner_region: RegionKind,
+        at_ns: i64,
+    ) -> Result<(), ObligationError> {
+        let mut guard = self.lock().map_err(|_| ObligationError::Journal {
+            detail: "obligation sink mutex poisoned".to_string(),
+        })?;
+        guard.sink_open(obligation_id, kind, owner_region, at_ns)
+    }
+
+    fn sink_resolve(
+        &mut self,
+        obligation_id: &str,
+        at_ns: i64,
+        note: &str,
+    ) -> Result<(), ObligationError> {
+        let mut guard = self.lock().map_err(|_| ObligationError::Journal {
+            detail: "obligation sink mutex poisoned".to_string(),
+        })?;
+        guard.sink_resolve(obligation_id, at_ns, note)
+    }
+
+    fn sink_abort(
+        &mut self,
+        obligation_id: &str,
+        at_ns: i64,
+        reason: &str,
+    ) -> Result<(), ObligationError> {
+        let mut guard = self.lock().map_err(|_| ObligationError::Journal {
+            detail: "obligation sink mutex poisoned".to_string(),
+        })?;
+        guard.sink_abort(obligation_id, at_ns, reason)
+    }
+
+    fn sink_indeterminate(
+        &mut self,
+        obligation_id: &str,
+        at_ns: i64,
+        reason: &str,
+    ) -> Result<(), ObligationError> {
+        let mut guard = self.lock().map_err(|_| ObligationError::Journal {
+            detail: "obligation sink mutex poisoned".to_string(),
+        })?;
+        guard.sink_indeterminate(obligation_id, at_ns, reason)
+    }
+}
+
+/// Linear typestate lease for one open durable obligation (`NB-20.1`, `PO-BED-5`, `INT-AS-001`
+/// criterion 4).
+///
+/// Callers must explicitly consume the lease via [`Self::commit`], [`Self::abort`], or
+/// [`Self::mark_indeterminate`]. If the lease is dropped without being explicitly settled (for
+/// instance on early `?` return or cancellation unwind), its `Drop` implementation automatically
+/// records `ObligationState::Indeterminate` against the backing sink so no obligation is ever
+/// silently dropped.
+#[must_use = "ObligationLease must be explicitly resolved via commit, abort, or mark_indeterminate"]
+pub struct ObligationLease<S: ObligationSink> {
+    sink: S,
+    obligation_id: String,
+    kind: ObligationKind,
+    owner_region: RegionKind,
+    opened_at_ns: i64,
+    settled: bool,
+}
+
+impl<S: ObligationSink> ObligationLease<S> {
+    /// Open a new durable obligation and return its linear lease guard.
+    pub fn open(
+        mut sink: S,
+        obligation_id: impl Into<String>,
+        kind: ObligationKind,
+        owner_region: RegionKind,
+        opened_at_ns: i64,
+    ) -> Result<Self, ObligationError> {
+        let obligation_id = obligation_id.into();
+        sink.sink_open(&obligation_id, kind, owner_region, opened_at_ns)?;
+        Ok(Self {
+            sink,
+            obligation_id,
+            kind,
+            owner_region,
+            opened_at_ns,
+            settled: false,
+        })
+    }
+
+    #[must_use]
+    pub fn obligation_id(&self) -> &str {
+        &self.obligation_id
+    }
+
+    #[must_use]
+    pub const fn kind(&self) -> ObligationKind {
+        self.kind
+    }
+
+    #[must_use]
+    pub const fn owner_region(&self) -> RegionKind {
+        self.owner_region
+    }
+
+    /// Consume the lease and transition the obligation to `Resolved`.
+    pub fn commit(mut self, at_ns: i64, note: impl AsRef<str>) -> Result<(), ObligationError> {
+        self.sink
+            .sink_resolve(&self.obligation_id, at_ns, note.as_ref())?;
+        self.settled = true;
+        Ok(())
+    }
+
+    /// Consume the lease and transition the obligation to `Aborted`.
+    pub fn abort(mut self, at_ns: i64, reason: impl AsRef<str>) -> Result<(), ObligationError> {
+        self.sink
+            .sink_abort(&self.obligation_id, at_ns, reason.as_ref())?;
+        self.settled = true;
+        Ok(())
+    }
+
+    /// Consume the lease and transition the obligation to `Indeterminate`.
+    pub fn mark_indeterminate(
+        mut self,
+        at_ns: i64,
+        reason: impl AsRef<str>,
+    ) -> Result<(), ObligationError> {
+        self.sink
+            .sink_indeterminate(&self.obligation_id, at_ns, reason.as_ref())?;
+        self.settled = true;
+        Ok(())
+    }
+}
+
+impl<S: ObligationSink> Drop for ObligationLease<S> {
+    fn drop(&mut self) {
+        if !self.settled {
+            let _ = self.sink.sink_indeterminate(
+                &self.obligation_id,
+                self.opened_at_ns,
+                "obligation lease dropped without explicit resolution (PO-BED-5)",
+            );
+            self.settled = true;
+        }
+    }
+}
+
+/// Default per-segment byte threshold before rotating to the next `ob_NNNNNN.seg` file (16 MiB).
+pub const DEFAULT_MAX_OBLIGATION_SEGMENT_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Minimum allowed rotation threshold (`512` bytes) so deterministic tests can rotate across
+/// multiple segments rapidly.
+pub const MIN_OBLIGATION_SEGMENT_BYTES: u64 = 512;
+
+const CHAIN_META_KEY: &str = "meta/chain";
+const CHAIN_META_TAG: [u8; 4] = *b"OBCH";
+const CHAIN_META_VERSION: u16 = 1;
+const MAX_CARRIED_OPEN_IDS: usize = 65_536;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ObligationChainMeta {
+    base_cell_id: String,
+    segment_index: u32,
+    prev_segment_root: Digest32,
+    start_event_index: u64,
+    carried_open_ids: Vec<String>,
+}
+
+impl ObligationChainMeta {
+    fn encode(&self) -> Result<Vec<u8>, ObligationError> {
+        let mut enc = Encoder::new_frame(CHAIN_META_TAG, CHAIN_META_VERSION);
+        enc.put_str(&self.base_cell_id);
+        enc.put_u32(self.segment_index);
+        enc.put_fixed(self.prev_segment_root.as_bytes());
+        enc.put_u64(self.start_event_index);
+        enc.put_canonical_seq(&self.carried_open_ids, |e, id| e.put_str(id))
+            .map_err(|e| ObligationError::Journal {
+                detail: format!("failed to encode carried_open_ids: {e}"),
+            })?;
+        Ok(enc.finish())
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self, ObligationError> {
+        let journal = |detail: String| ObligationError::Journal { detail };
+        let mut dec = Decoder::open_frame(
+            bytes,
+            CHAIN_META_TAG,
+            CHAIN_META_VERSION,
+            CHAIN_META_VERSION,
+        )
+        .map_err(|e| journal(format!("chain meta frame: {e}")))?;
+        let max = bytes.len();
+        let base_cell_id = dec
+            .get_str(max)
+            .map_err(|e| journal(format!("chain meta base_cell_id: {e}")))?
+            .to_string();
+        let segment_index = dec
+            .get_u32()
+            .map_err(|e| journal(format!("chain meta segment_index: {e}")))?;
+        let prev_segment_root = Digest32(
+            dec.get_fixed::<32>()
+                .map_err(|e| journal(format!("chain meta prev_segment_root: {e}")))?,
+        );
+        let start_event_index = dec
+            .get_u64()
+            .map_err(|e| journal(format!("chain meta start_event_index: {e}")))?;
+        let carried_count = dec
+            .get_u32()
+            .map_err(|e| journal(format!("chain meta carried_count: {e}")))?
+            as usize;
+        if carried_count > MAX_CARRIED_OPEN_IDS {
+            return Err(journal(format!(
+                "carried_open_ids count {carried_count} exceeds cap {MAX_CARRIED_OPEN_IDS}"
+            )));
+        }
+        // Pre-allocation OOM guard: each carried string needs at least 5 bytes (4B len + 1B id).
+        if carried_count.saturating_mul(5) > dec.remaining() {
+            return Err(journal(format!(
+                "carried_open_ids count {carried_count} exceeds remaining {} bytes",
+                dec.remaining()
+            )));
+        }
+        let mut carried_open_ids: Vec<String> = Vec::with_capacity(carried_count);
+        for _ in 0..carried_count {
+            let id = dec
+                .get_str(max)
+                .map_err(|e| journal(format!("chain meta carried id: {e}")))?
+                .to_string();
+            if let Some(prev) = carried_open_ids.last()
+                && prev >= &id
+            {
+                return Err(journal(
+                    "carried_open_ids are not strictly ascending".to_string(),
+                ));
+            }
+            carried_open_ids.push(id);
+        }
+        dec.finish()
+            .map_err(|e| journal(format!("chain meta finish: {e}")))?;
+        Ok(Self {
+            base_cell_id,
+            segment_index,
+            prev_segment_root,
+            start_event_index,
+            carried_open_ids,
+        })
+    }
+}
+
+fn segment_filename(index: u32) -> String {
+    format!("ob_{index:06}.seg")
+}
+
+fn segment_cell_id(base_cell_id: &str, index: u32) -> String {
+    format!("{base_cell_id}#seg={index:06}")
+}
+
+fn parse_segment_filename(name: &str) -> Option<u32> {
+    let middle = name.strip_prefix("ob_")?.strip_suffix(".seg")?;
+    if middle.len() != 6 || !middle.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let idx = middle.parse::<u32>().ok()?;
+    (idx >= 1).then_some(idx)
+}
+
+fn segment_chain_root(
+    segment_index: u32,
+    head_hash: Digest32,
+    mmr_root: Digest32,
+    file_sha256: Digest32,
+) -> Digest32 {
+    let mut enc = Encoder::new_frame(*b"OBRT", 1);
+    enc.put_u32(segment_index);
+    enc.put_fixed(head_hash.as_bytes());
+    enc.put_fixed(mmr_root.as_bytes());
+    enc.put_fixed(file_sha256.as_bytes());
+    blake3_hash(&enc.finish())
+}
+
+fn compute_store_head_digest(
+    base_cell_id: &str,
+    segments: &[VerifiedObligationSegment],
+    total_events: u64,
+) -> Digest32 {
+    if segments.is_empty() {
+        return Digest32([0u8; 32]);
+    }
+    let mut enc = Encoder::new_frame(*b"OBSH", 1);
+    enc.put_str(base_cell_id);
+    enc.put_u32(segments.len() as u32);
+    enc.put_u64(total_events);
+    for seg in segments {
+        enc.put_u32(seg.segment_index);
+        enc.put_fixed(seg.chain_root.as_bytes());
+    }
+    blake3_hash(&enc.finish())
+}
+
+/// Read-only verification summary for one `ob_NNNNNN.seg` segment in a [`RotatingObligationStore`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedObligationSegment {
+    pub segment_index: u32,
+    pub path: PathBuf,
+    pub sealed: bool,
+    pub record_count: u64,
+    pub event_count: u64,
+    pub head_hash: Digest32,
+    pub mmr_root: Digest32,
+    pub file_sha256: Digest32,
+    pub chain_root: Digest32,
+}
+
+/// Complete read-only audit result for a rotating obligation WAL directory (`fmine doctor` /
+/// `fmined --clearance`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RotatingObligationInspection {
+    pub dir: PathBuf,
+    pub base_cell_id: String,
+    pub segments: Vec<VerifiedObligationSegment>,
+    pub registry: ObligationRegistry,
+    pub head_digest: Digest32,
+}
+
+impl RotatingObligationInspection {
+    #[must_use]
+    pub fn segment_count(&self) -> u32 {
+        self.segments.len() as u32
+    }
+
+    #[must_use]
+    pub fn total_events(&self) -> u64 {
+        self.registry.journal().len() as u64
+    }
+}
+
+/// Multi-segment rotating durable obligation WAL (`ob_000001.seg..N`, `NB-20.1`, `PO-BED-5`).
+///
+/// Every closed segment `1..N-1` is sealed with a verified `SEGF` footer and chained into
+/// segment `k+1`'s `meta/chain` (`OBCH` v1) via `prev_segment_root = BLAKE3(k, head, mmr, file_sha256)`.
+/// Open obligations are explicitly carried forward as `ReserveObligation` deltas in segment `k+1`'s
+/// header batch so each `FMT-SEG-1` segment remains independently verifiable by `verify_segment`
+/// while cross-segment resolution replays bit-identically across restarts and crashes.
+#[derive(Debug)]
+pub struct RotatingObligationStore {
+    dir: PathBuf,
+    base_cell_id: String,
+    max_segment_bytes: u64,
+    current_index: u32,
+    current_path: PathBuf,
+    current_segment_events: u64,
+    writer: Option<SemanticSegmentWriter>,
+    sealed_segments: Vec<VerifiedObligationSegment>,
+    registry: ObligationRegistry,
+}
+
+impl RotatingObligationStore {
+    /// Open an existing rotating obligation WAL directory, or create segment 1 (`ob_000001.seg`)
+    /// if the directory is empty or does not yet exist.
+    pub fn open_or_create(
+        dir: impl AsRef<Path>,
+        base_cell_id: impl Into<String>,
+        max_segment_bytes: u64,
+    ) -> Result<Self, ObligationError> {
+        let dir = dir.as_ref();
+        let base_cell_id = base_cell_id.into();
+        if max_segment_bytes < MIN_OBLIGATION_SEGMENT_BYTES {
+            return Err(ObligationError::Journal {
+                detail: format!(
+                    "max_segment_bytes {max_segment_bytes} below minimum {MIN_OBLIGATION_SEGMENT_BYTES}"
+                ),
+            });
+        }
+        if base_cell_id.trim().is_empty() || base_cell_id.trim() != base_cell_id {
+            return Err(ObligationError::Journal {
+                detail: format!("invalid obligation base_cell_id '{base_cell_id}'"),
+            });
+        }
+        fs::create_dir_all(dir).map_err(|e| ObligationError::Journal {
+            detail: format!("failed to create obligations dir '{}': {e}", dir.display()),
+        })?;
+        let discovered = discover_segment_files(dir)?;
+        if discovered.is_empty() {
+            Self::create_fresh(dir, base_cell_id, max_segment_bytes)
+        } else {
+            let store = Self::open(dir, max_segment_bytes)?;
+            if store.base_cell_id != base_cell_id {
+                return Err(ObligationError::Journal {
+                    detail: format!(
+                        "obligation store belongs to cell '{}', expected '{base_cell_id}'",
+                        store.base_cell_id
+                    ),
+                });
+            }
+            Ok(store)
+        }
+    }
+
+    fn create_fresh(
+        dir: &Path,
+        base_cell_id: String,
+        max_segment_bytes: u64,
+    ) -> Result<Self, ObligationError> {
+        let seg_path = dir.join(segment_filename(1));
+        let mut writer =
+            SemanticSegmentWriter::create(&seg_path, segment_cell_id(&base_cell_id, 1))
+                .map_err(ObligationError::Store)?;
+        let meta = ObligationChainMeta {
+            base_cell_id: base_cell_id.clone(),
+            segment_index: 1,
+            prev_segment_root: Digest32([0u8; 32]),
+            start_event_index: 0,
+            carried_open_ids: Vec::new(),
+        };
+        append_chain_header_batch(&mut writer, &meta)?;
+        Ok(Self {
+            dir: dir.to_path_buf(),
+            base_cell_id,
+            max_segment_bytes,
+            current_index: 1,
+            current_path: seg_path,
+            current_segment_events: 0,
+            writer: Some(writer),
+            sealed_segments: Vec::new(),
+            registry: ObligationRegistry::new(),
+        })
+    }
+
+    /// Read-only verification and replay of every `ob_NNNNNN.seg` file in `dir` (`fmine doctor` /
+    /// `fmined --clearance`). Refuses gaps, unexpected `.seg` files, 1-byte tampering, broken
+    /// `prev_segment_root` links, torn tails, or carried-open mismatches.
+    pub fn inspect_dir(dir: &Path) -> Result<RotatingObligationInspection, ObligationError> {
+        let discovered = discover_segment_files(dir)?;
+        if discovered.is_empty() {
+            return Ok(RotatingObligationInspection {
+                dir: dir.to_path_buf(),
+                base_cell_id: String::new(),
+                segments: Vec::new(),
+                registry: ObligationRegistry::new(),
+                head_digest: Digest32([0u8; 32]),
+            });
+        }
+        let journal = |detail: String| ObligationError::Journal { detail };
+        let mut base_cell_id: Option<String> = None;
+        let mut expected_prev_root = Digest32([0u8; 32]);
+        let mut expected_event_index: u64 = 0;
+        let mut registry = ObligationRegistry::new();
+        let mut verified_segments = Vec::with_capacity(discovered.len());
+
+        for (pos, (seg_index, seg_path)) in discovered.iter().enumerate() {
+            let expected_index = u32::try_from(pos + 1)
+                .map_err(|_| journal("obligation segment index overflowed u32".to_string()))?;
+            if *seg_index != expected_index {
+                return Err(journal(format!(
+                    "obligation segment gap: expected ob_{expected_index:06}.seg, found ob_{seg_index:06}.seg"
+                )));
+            }
+            let ver = verify_segment(seg_path).map_err(|e| {
+                journal(format!(
+                    "segment ob_{seg_index:06}.seg verification failed: {e}"
+                ))
+            })?;
+            if ver.torn_bytes > 0 {
+                return Err(journal(format!(
+                    "segment ob_{seg_index:06}.seg has {} torn tail byte(s) ({})",
+                    ver.torn_bytes,
+                    ver.issue.as_deref().unwrap_or("torn tail")
+                )));
+            }
+            let is_last = pos + 1 == discovered.len();
+            let sealed = ver.status == "sealed";
+            if !is_last && !sealed {
+                return Err(journal(format!(
+                    "non-final segment ob_{seg_index:06}.seg is '{}' instead of 'sealed'",
+                    ver.status
+                )));
+            }
+            let inspection: SegmentInspection = SegmentReader::open(seg_path).map_err(|e| {
+                journal(format!(
+                    "segment ob_{seg_index:06}.seg inspection failed: {e}"
+                ))
+            })?;
+            if matches!(inspection.state, SegmentState::TornTail { .. }) {
+                return Err(journal(format!(
+                    "segment ob_{seg_index:06}.seg has torn tail"
+                )));
+            }
+            let snapshot = inspection
+                .replay_semantics()
+                .map_err(ObligationError::Store)?;
+            let meta_ver = snapshot.live_keys.get(CHAIN_META_KEY).ok_or_else(|| {
+                journal(format!(
+                    "segment ob_{seg_index:06}.seg missing '{CHAIN_META_KEY}' chain header"
+                ))
+            })?;
+            if meta_ver.kind != DeltaKind::Put {
+                return Err(journal(format!(
+                    "segment ob_{seg_index:06}.seg '{CHAIN_META_KEY}' was superseded"
+                )));
+            }
+            let meta = ObligationChainMeta::decode(&meta_ver.payload)?;
+            if meta.segment_index != expected_index {
+                return Err(journal(format!(
+                    "segment ob_{seg_index:06}.seg meta segment_index {} != {expected_index}",
+                    meta.segment_index
+                )));
+            }
+            match &base_cell_id {
+                None => base_cell_id = Some(meta.base_cell_id.clone()),
+                Some(prev_base) if prev_base != &meta.base_cell_id => {
+                    return Err(journal(format!(
+                        "segment ob_{seg_index:06}.seg base_cell_id '{}' != '{prev_base}'",
+                        meta.base_cell_id
+                    )));
+                }
+                Some(_) => {}
+            }
+            let expected_cell = segment_cell_id(&meta.base_cell_id, expected_index);
+            if ver.cell_id != expected_cell {
+                return Err(journal(format!(
+                    "segment ob_{seg_index:06}.seg cell_id '{}' != '{expected_cell}'",
+                    ver.cell_id
+                )));
+            }
+            if meta.prev_segment_root != expected_prev_root {
+                return Err(journal(format!(
+                    "segment ob_{seg_index:06}.seg prev_segment_root mismatch: stored {}, expected {expected_prev_root}",
+                    meta.prev_segment_root
+                )));
+            }
+            if meta.start_event_index != expected_event_index {
+                return Err(journal(format!(
+                    "segment ob_{seg_index:06}.seg start_event_index {} != expected {expected_event_index}",
+                    meta.start_event_index
+                )));
+            }
+            let expected_carried: Vec<String> = registry
+                .open_obligations()
+                .iter()
+                .map(|r| r.obligation_id.clone())
+                .collect();
+            if meta.carried_open_ids != expected_carried {
+                return Err(journal(format!(
+                    "segment ob_{seg_index:06}.seg carried open obligations {:?} != replayed {expected_carried:?}",
+                    meta.carried_open_ids
+                )));
+            }
+
+            let mut seg_events = 0u64;
+            for (key, version) in &snapshot.live_keys {
+                if key == CHAIN_META_KEY {
+                    continue;
+                }
+                let expected_key = event_key(expected_event_index as usize);
+                if *key != expected_key {
+                    return Err(journal(format!(
+                        "segment ob_{seg_index:06}.seg unexpected key '{key}' where '{expected_key}' belongs"
+                    )));
+                }
+                if version.kind != DeltaKind::Put {
+                    return Err(journal(format!(
+                        "segment ob_{seg_index:06}.seg event '{key}' was superseded"
+                    )));
+                }
+                let ev = decode_event(&version.payload)
+                    .map_err(|e| journal(format!("ob_{seg_index:06}.seg {key}: {e}")))?;
+                apply_event(&mut registry, &ev)
+                    .map_err(|e| journal(format!("ob_{seg_index:06}.seg replay refused: {e}")))?;
+                expected_event_index = expected_event_index
+                    .checked_add(1)
+                    .ok_or_else(|| journal("obligation event index overflow".to_string()))?;
+                seg_events += 1;
+            }
+
+            let replayed_open: BTreeSet<String> = registry
+                .open_obligations()
+                .iter()
+                .map(|r| obligation_key(&r.obligation_id))
+                .collect();
+            if replayed_open != snapshot.open_obligations {
+                return Err(journal(format!(
+                    "segment ob_{seg_index:06}.seg ledger open obligations {:?} != journal {replayed_open:?}",
+                    snapshot.open_obligations
+                )));
+            }
+
+            let chain_root =
+                segment_chain_root(expected_index, ver.head_hash, ver.mmr_root, ver.file_sha256);
+            expected_prev_root = chain_root;
+            verified_segments.push(VerifiedObligationSegment {
+                segment_index: expected_index,
+                path: seg_path.clone(),
+                sealed,
+                record_count: ver.record_count,
+                event_count: seg_events,
+                head_hash: ver.head_hash,
+                mmr_root: ver.mmr_root,
+                file_sha256: ver.file_sha256,
+                chain_root,
+            });
+        }
+
+        let base = base_cell_id.unwrap_or_default();
+        let total_events = registry.journal().len() as u64;
+        let head_digest = compute_store_head_digest(&base, &verified_segments, total_events);
+        Ok(RotatingObligationInspection {
+            dir: dir.to_path_buf(),
+            base_cell_id: base,
+            segments: verified_segments,
+            registry,
+            head_digest,
+        })
+    }
+
+    /// Reopen an existing rotating obligation store at `dir`, verifying every segment and chain
+    /// link before acquiring the exclusive write lock on the active segment.
+    pub fn open(dir: &Path, max_segment_bytes: u64) -> Result<Self, ObligationError> {
+        if max_segment_bytes < MIN_OBLIGATION_SEGMENT_BYTES {
+            return Err(ObligationError::Journal {
+                detail: format!(
+                    "max_segment_bytes {max_segment_bytes} below minimum {MIN_OBLIGATION_SEGMENT_BYTES}"
+                ),
+            });
+        }
+        let inspection = Self::inspect_dir(dir)?;
+        let Some(last) = inspection.segments.last().cloned() else {
+            return Err(ObligationError::Journal {
+                detail: format!("no obligation segments found in '{}'", dir.display()),
+            });
+        };
+        if last.sealed {
+            // Crash occurred right after sealing segment k and before opening k+1: open k+1 cleanly.
+            let next_index =
+                last.segment_index
+                    .checked_add(1)
+                    .ok_or_else(|| ObligationError::Journal {
+                        detail: "obligation segment index overflowed u32".to_string(),
+                    })?;
+            let next_path = dir.join(segment_filename(next_index));
+            let mut writer = SemanticSegmentWriter::create(
+                &next_path,
+                segment_cell_id(&inspection.base_cell_id, next_index),
+            )
+            .map_err(ObligationError::Store)?;
+            let carried: Vec<String> = inspection
+                .registry
+                .open_obligations()
+                .iter()
+                .map(|r| r.obligation_id.clone())
+                .collect();
+            let meta = ObligationChainMeta {
+                base_cell_id: inspection.base_cell_id.clone(),
+                segment_index: next_index,
+                prev_segment_root: last.chain_root,
+                start_event_index: inspection.registry.journal().len() as u64,
+                carried_open_ids: carried,
+            };
+            append_chain_header_batch(&mut writer, &meta)?;
+            Ok(Self {
+                dir: dir.to_path_buf(),
+                base_cell_id: inspection.base_cell_id,
+                max_segment_bytes,
+                current_index: next_index,
+                current_path: next_path,
+                current_segment_events: 0,
+                writer: Some(writer),
+                sealed_segments: inspection.segments,
+                registry: inspection.registry,
+            })
+        } else {
+            let writer =
+                SemanticSegmentWriter::open_append(&last.path).map_err(ObligationError::Store)?;
+            let sealed_segments = inspection.segments[..inspection.segments.len() - 1].to_vec();
+            Ok(Self {
+                dir: dir.to_path_buf(),
+                base_cell_id: inspection.base_cell_id,
+                max_segment_bytes,
+                current_index: last.segment_index,
+                current_path: last.path,
+                current_segment_events: last.event_count,
+                writer: Some(writer),
+                sealed_segments,
+                registry: inspection.registry,
+            })
+        }
+    }
+
+    #[must_use]
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    #[must_use]
+    pub fn base_cell_id(&self) -> &str {
+        &self.base_cell_id
+    }
+
+    #[must_use]
+    pub const fn registry(&self) -> &ObligationRegistry {
+        &self.registry
+    }
+
+    #[must_use]
+    pub const fn segment_count(&self) -> u32 {
+        self.current_index
+    }
+
+    /// Recomputes the exact verified chain head digest across all sealed + active segments
+    /// without acquiring a second conflicting `flock` against the live exclusive writer handle.
+    pub fn head_digest(&self) -> Result<Digest32, ObligationError> {
+        let writer = self
+            .writer
+            .as_ref()
+            .ok_or_else(|| ObligationError::Journal {
+                detail: "obligation store writer is closed after a previous failure".to_string(),
+            })?;
+        let mut all = self.sealed_segments.clone();
+        let cell_id = writer.cell_id();
+        let ledger = writer.ledger();
+        let head_hash = ledger.head_hash(cell_id).map_err(ObligationError::Store)?;
+        let mmr_root = ledger.mmr_root(cell_id).map_err(ObligationError::Store)?;
+        let record_count = ledger
+            .committed_count(cell_id)
+            .map_err(ObligationError::Store)?;
+        let raw_bytes = fs::read(&self.current_path).map_err(|e| ObligationError::Journal {
+            detail: format!(
+                "failed to read active obligation segment '{}': {e}",
+                self.current_path.display()
+            ),
+        })?;
+        let file_sha256 = sha256(&raw_bytes);
+        let chain_root = segment_chain_root(self.current_index, head_hash, mmr_root, file_sha256);
+        all.push(VerifiedObligationSegment {
+            segment_index: self.current_index,
+            path: self.current_path.clone(),
+            sealed: false,
+            record_count,
+            event_count: self.current_segment_events,
+            head_hash,
+            mmr_root,
+            file_sha256,
+            chain_root,
+        });
+        Ok(compute_store_head_digest(
+            &self.base_cell_id,
+            &all,
+            self.registry.journal().len() as u64,
+        ))
+    }
+
+    pub fn check_region_close(&self, region: RegionKind) -> Result<(), ObligationError> {
+        self.registry.check_region_close(region)
+    }
+
+    pub fn open_obligation(
+        &mut self,
+        obligation_id: impl Into<String>,
+        kind: ObligationKind,
+        owner_region: RegionKind,
+        at_ns: i64,
+    ) -> Result<(), ObligationError> {
+        let obligation_id = obligation_id.into();
+        self.maybe_rotate()?;
+        self.registry
+            .open(obligation_id.clone(), kind, owner_region, at_ns)?;
+        self.persist_last(DeltaKind::ReserveObligation, &obligation_id)
+    }
+
+    pub fn resolve(
+        &mut self,
+        obligation_id: &str,
+        at_ns: i64,
+        note: impl Into<String>,
+    ) -> Result<(), ObligationError> {
+        self.maybe_rotate()?;
+        self.registry.resolve(obligation_id, at_ns, note)?;
+        self.persist_last(DeltaKind::ResolveObligation, obligation_id)
+    }
+
+    pub fn abort(
+        &mut self,
+        obligation_id: &str,
+        at_ns: i64,
+        reason: impl Into<String>,
+    ) -> Result<(), ObligationError> {
+        self.maybe_rotate()?;
+        self.registry.abort(obligation_id, at_ns, reason)?;
+        self.persist_last(DeltaKind::ResolveObligation, obligation_id)
+    }
+
+    pub fn mark_indeterminate(
+        &mut self,
+        obligation_id: &str,
+        at_ns: i64,
+        reason: impl Into<String>,
+    ) -> Result<(), ObligationError> {
+        self.maybe_rotate()?;
+        self.registry
+            .mark_indeterminate(obligation_id, at_ns, reason)?;
+        self.persist_last(DeltaKind::ResolveObligation, obligation_id)
+    }
+
+    fn maybe_rotate(&mut self) -> Result<(), ObligationError> {
+        if self.current_segment_events == 0 {
+            return Ok(());
+        }
+        let len = fs::metadata(&self.current_path)
+            .map_err(|e| ObligationError::Journal {
+                detail: format!(
+                    "failed to stat obligation segment '{}': {e}",
+                    self.current_path.display()
+                ),
+            })?
+            .len();
+        if len < self.max_segment_bytes {
+            return Ok(());
+        }
+        self.rotate_now()
+    }
+
+    /// Seal the active segment and chain a fresh `ob_{N+1:06}.seg` carrying forward all open
+    /// obligations and binding `prev_segment_root`. If sealing or successor creation fails, the
+    /// active writer handle stays closed (`None`) so no further writes can occur until reopened.
+    pub fn rotate_now(&mut self) -> Result<(), ObligationError> {
+        let next_index =
+            self.current_index
+                .checked_add(1)
+                .ok_or_else(|| ObligationError::Journal {
+                    detail: "obligation segment index overflowed u32".to_string(),
+                })?;
+        let writer = self.writer.take().ok_or_else(|| ObligationError::Journal {
+            detail: "obligation store writer is closed after a previous rotation or I/O failure"
+                .to_string(),
+        })?;
+        let prev_index = self.current_index;
+        let prev_path = self.current_path.clone();
+        let prev_events = self.current_segment_events;
+
+        let _footer = writer.seal().map_err(ObligationError::Store)?;
+        let ver = verify_segment(&prev_path).map_err(|e| ObligationError::Journal {
+            detail: format!(
+                "sealed segment ob_{prev_index:06}.seg failed post-seal verification: {e}"
+            ),
+        })?;
+        if ver.status != "sealed" || ver.torn_bytes > 0 {
+            return Err(ObligationError::Journal {
+                detail: format!(
+                    "sealed segment ob_{prev_index:06}.seg unexpected status '{}'",
+                    ver.status
+                ),
+            });
+        }
+        let prev_chain_root =
+            segment_chain_root(prev_index, ver.head_hash, ver.mmr_root, ver.file_sha256);
+
+        let next_path = self.dir.join(segment_filename(next_index));
+        let mut next_writer = SemanticSegmentWriter::create(
+            &next_path,
+            segment_cell_id(&self.base_cell_id, next_index),
+        )
+        .map_err(ObligationError::Store)?;
+        let carried: Vec<String> = self
+            .registry
+            .open_obligations()
+            .iter()
+            .map(|r| r.obligation_id.clone())
+            .collect();
+        let meta = ObligationChainMeta {
+            base_cell_id: self.base_cell_id.clone(),
+            segment_index: next_index,
+            prev_segment_root: prev_chain_root,
+            start_event_index: self.registry.journal().len() as u64,
+            carried_open_ids: carried,
+        };
+        append_chain_header_batch(&mut next_writer, &meta)?;
+
+        self.sealed_segments.push(VerifiedObligationSegment {
+            segment_index: prev_index,
+            path: prev_path,
+            sealed: true,
+            record_count: ver.record_count,
+            event_count: prev_events,
+            head_hash: ver.head_hash,
+            mmr_root: ver.mmr_root,
+            file_sha256: ver.file_sha256,
+            chain_root: prev_chain_root,
+        });
+        self.current_index = next_index;
+        self.current_path = next_path;
+        self.current_segment_events = 0;
+        self.writer = Some(next_writer);
+        Ok(())
+    }
+
+    fn persist_last(
+        &mut self,
+        kind: DeltaKind,
+        obligation_id: &str,
+    ) -> Result<(), ObligationError> {
+        let appended = self.append_last(kind, obligation_id);
+        if appended.is_err() {
+            self.registry.undo_last();
+        } else {
+            self.current_segment_events += 1;
+        }
+        appended
+    }
+
+    fn append_last(&mut self, kind: DeltaKind, obligation_id: &str) -> Result<(), ObligationError> {
+        let writer = self
+            .writer
+            .as_mut()
+            .ok_or_else(|| ObligationError::Journal {
+                detail: "obligation store writer is closed after a previous failure".to_string(),
+            })?;
+        let index =
+            self.registry
+                .journal
+                .len()
+                .checked_sub(1)
+                .ok_or_else(|| ObligationError::Journal {
+                    detail: "no transition to persist".to_string(),
+                })?;
+        let cell_id = writer.cell_id().to_string();
+        let state = writer.ledger();
+        let seq = state
+            .committed_count(&cell_id)
+            .map_err(ObligationError::Store)?;
+        let prev_hash = state.head_hash(&cell_id).map_err(ObligationError::Store)?;
+        let mut deltas = vec![
+            DeltaOp::new(
+                event_key(index),
+                DeltaKind::Put,
+                encode_event(&self.registry.journal[index]),
+            ),
+            DeltaOp::new(obligation_key(obligation_id), kind, Vec::new()),
+        ];
+        deltas.sort();
+        let batch = DeltaBatch {
+            format_version: FMT_LEDGER_V2,
+            cell_id: cell_id.clone(),
+            epoch: JOURNAL_EPOCH,
+            seq,
+            prev_hash,
+            anchor: LedgerAnchor {
+                format_version: FMT_ANCHOR_V1,
+                cell_id,
+                ledger_epoch: JOURNAL_EPOCH,
+                commit_sequence: seq,
+                adapter_registry_epoch: 1,
+                schema_epoch: 1,
+                policy_epoch: 1,
+                privacy_epoch: 1,
+                residency_epoch: 1,
+                state_root: prev_hash,
+            },
+            deltas,
+            witnesses: Vec::new(),
+            cross_cell_refs: Vec::new(),
+        };
+        writer
+            .append(&batch)
+            .map(|_| ())
+            .map_err(ObligationError::Store)
+    }
+}
+
+impl ObligationSink for RotatingObligationStore {
+    fn sink_open(
+        &mut self,
+        obligation_id: &str,
+        kind: ObligationKind,
+        owner_region: RegionKind,
+        at_ns: i64,
+    ) -> Result<(), ObligationError> {
+        self.open_obligation(obligation_id, kind, owner_region, at_ns)
+    }
+
+    fn sink_resolve(
+        &mut self,
+        obligation_id: &str,
+        at_ns: i64,
+        note: &str,
+    ) -> Result<(), ObligationError> {
+        self.resolve(obligation_id, at_ns, note)
+    }
+
+    fn sink_abort(
+        &mut self,
+        obligation_id: &str,
+        at_ns: i64,
+        reason: &str,
+    ) -> Result<(), ObligationError> {
+        self.abort(obligation_id, at_ns, reason)
+    }
+
+    fn sink_indeterminate(
+        &mut self,
+        obligation_id: &str,
+        at_ns: i64,
+        reason: &str,
+    ) -> Result<(), ObligationError> {
+        self.mark_indeterminate(obligation_id, at_ns, reason)
+    }
+}
+
+fn apply_event(
+    reg: &mut ObligationRegistry,
+    ev: &ObligationJournalEvent,
+) -> Result<(), ObligationError> {
+    match ev {
+        ObligationJournalEvent::Opened {
+            obligation_id,
+            kind,
+            owner_region,
+            at_ns,
+        } => reg.open(obligation_id.clone(), *kind, *owner_region, *at_ns),
+        ObligationJournalEvent::Resolved {
+            obligation_id,
+            at_ns,
+            note,
+        } => reg.resolve(obligation_id, *at_ns, note.clone()),
+        ObligationJournalEvent::Aborted {
+            obligation_id,
+            at_ns,
+            reason,
+        } => reg.abort(obligation_id, *at_ns, reason.clone()),
+        ObligationJournalEvent::Indeterminate {
+            obligation_id,
+            at_ns,
+            reason,
+        } => reg.mark_indeterminate(obligation_id, *at_ns, reason.clone()),
+    }
+}
+
+fn append_chain_header_batch(
+    writer: &mut SemanticSegmentWriter,
+    meta: &ObligationChainMeta,
+) -> Result<(), ObligationError> {
+    let cell_id = writer.cell_id().to_string();
+    let state = writer.ledger();
+    let seq = state
+        .committed_count(&cell_id)
+        .map_err(ObligationError::Store)?;
+    let prev_hash = state.head_hash(&cell_id).map_err(ObligationError::Store)?;
+    let mut deltas = Vec::with_capacity(1 + meta.carried_open_ids.len());
+    deltas.push(DeltaOp::new(CHAIN_META_KEY, DeltaKind::Put, meta.encode()?));
+    for open_id in &meta.carried_open_ids {
+        deltas.push(DeltaOp::new(
+            obligation_key(open_id),
+            DeltaKind::ReserveObligation,
+            Vec::new(),
+        ));
+    }
+    deltas.sort();
+    let batch = DeltaBatch {
+        format_version: FMT_LEDGER_V2,
+        cell_id: cell_id.clone(),
+        epoch: JOURNAL_EPOCH,
+        seq,
+        prev_hash,
+        anchor: LedgerAnchor {
+            format_version: FMT_ANCHOR_V1,
+            cell_id,
+            ledger_epoch: JOURNAL_EPOCH,
+            commit_sequence: seq,
+            adapter_registry_epoch: 1,
+            schema_epoch: 1,
+            policy_epoch: 1,
+            privacy_epoch: 1,
+            residency_epoch: 1,
+            state_root: prev_hash,
+        },
+        deltas,
+        witnesses: Vec::new(),
+        cross_cell_refs: Vec::new(),
+    };
+    writer
+        .append(&batch)
+        .map(|_| ())
+        .map_err(ObligationError::Store)
+}
+
+fn discover_segment_files(dir: &Path) -> Result<Vec<(u32, PathBuf)>, ObligationError> {
+    let entries = fs::read_dir(dir).map_err(|e| ObligationError::Journal {
+        detail: format!("cannot read obligations dir '{}': {e}", dir.display()),
+    })?;
+    let mut found = Vec::new();
+    for entry_res in entries {
+        let entry = entry_res.map_err(|e| ObligationError::Journal {
+            detail: format!("failed to read obligations dir entry: {e}"),
+        })?;
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !name.ends_with(".seg") {
+            continue;
+        }
+        let Some(idx) = parse_segment_filename(name) else {
+            return Err(ObligationError::Journal {
+                detail: format!("unexpected obligation segment filename '{name}'"),
+            });
+        };
+        found.push((idx, path));
+    }
+    found.sort_by_key(|(idx, _)| *idx);
+    Ok(found)
 }
 
 #[cfg(test)]
@@ -933,5 +2338,176 @@ mod tests {
             .check_region_close(RegionKind::FinanceBridge)
             .unwrap();
         assert!(recovered.open_obligations().is_empty());
+    }
+
+    #[test]
+    fn test_obligation_lease_drop_records_indeterminate_never_silent() {
+        let mut reg = ObligationRegistry::new();
+        // Explicit commit -> Resolved.
+        {
+            let lease = ObligationLease::open(
+                &mut reg,
+                "ob-seal-ok",
+                ObligationKind::ObSeal,
+                RegionKind::ObjectStore,
+                100,
+            )
+            .unwrap();
+            lease.commit(150, "root published").unwrap();
+        }
+        assert_eq!(
+            reg.get("ob-seal-ok").unwrap().state,
+            ObligationState::Resolved
+        );
+
+        // Dropped without explicit resolution -> automatically recorded as Indeterminate!
+        {
+            let _leaked_guard = ObligationLease::open(
+                &mut reg,
+                "ob-post-dropped",
+                ObligationKind::ObPost,
+                RegionKind::FinanceBridge,
+                200,
+            )
+            .unwrap();
+            // early return / scope drop without calling commit/abort!
+        }
+        let rec = reg.get("ob-post-dropped").unwrap();
+        assert_eq!(rec.state, ObligationState::Indeterminate);
+        assert!(
+            rec.resolution_note
+                .as_deref()
+                .unwrap_or_default()
+                .contains("dropped without explicit resolution")
+        );
+        assert_eq!(reg.indeterminate_obligations().len(), 1);
+        assert_eq!(reg.open_obligations().len(), 0);
+        // Journal round-trips the Indeterminate event faithfully.
+        let replayed = ObligationRegistry::replay(reg.journal()).unwrap();
+        assert_eq!(replayed, reg);
+    }
+
+    #[test]
+    fn test_rotating_obligation_store_multi_segment_replay_and_tamper_refusals() {
+        let dir =
+            std::env::temp_dir().join(format!("fmine-runtime-rotating-ob-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+
+        // Use MIN_OBLIGATION_SEGMENT_BYTES (512B) so writes naturally rotate across >= 3 segments.
+        let mut store = RotatingObligationStore::open_or_create(
+            &dir,
+            "CELL-OB(site-rot)",
+            MIN_OBLIGATION_SEGMENT_BYTES,
+        )
+        .unwrap();
+
+        // Open an obligation in segment 1 that stays open across rotations and resolves in segment >= 3.
+        store
+            .open_obligation(
+                "ob-long-lab",
+                ObligationKind::ObLab,
+                RegionKind::ObjectStore,
+                100,
+            )
+            .unwrap();
+        for i in 0..10i64 {
+            let id = format!("ob-seal-{i:02}");
+            store
+                .open_obligation(
+                    &id,
+                    ObligationKind::ObSeal,
+                    RegionKind::ObjectStore,
+                    200 + i * 10,
+                )
+                .unwrap();
+            store
+                .resolve(
+                    &id,
+                    205 + i * 10,
+                    format!("sealed batch {i} with canonical manifest"),
+                )
+                .unwrap();
+        }
+        assert!(
+            store.segment_count() >= 3,
+            "expected >= 3 rotated segments, got {}",
+            store.segment_count()
+        );
+
+        // Resolve the long-lived obligation originally opened in segment 1 now that we're in segment >= 3.
+        store
+            .resolve(
+                "ob-long-lab",
+                9_000,
+                "assay returned across segment rotation",
+            )
+            .unwrap();
+        // Exercise ObligationLease drop -> durable Indeterminate persisted across WAL!
+        {
+            let _dropped = ObligationLease::open(
+                &mut store,
+                "ob-post-timeout",
+                ObligationKind::ObPost,
+                RegionKind::FinanceBridge,
+                9_100,
+            )
+            .unwrap();
+        }
+        let expected_registry = store.registry().clone();
+        let expected_head = store.head_digest().unwrap();
+        let seg_count = store.segment_count();
+        drop(store);
+
+        // 1. Reopen & inspect_dir must replay bit-identically with identical head_digest.
+        let inspected = RotatingObligationStore::inspect_dir(&dir).unwrap();
+        assert_eq!(inspected.segment_count(), seg_count);
+        assert_eq!(inspected.registry, expected_registry);
+        assert_eq!(inspected.head_digest, expected_head);
+        assert_eq!(inspected.registry.indeterminate_obligations().len(), 1);
+        let reopened = RotatingObligationStore::open(&dir, MIN_OBLIGATION_SEGMENT_BYTES).unwrap();
+        assert_eq!(reopened.registry(), &expected_registry);
+        assert_eq!(reopened.head_digest().unwrap(), expected_head);
+        drop(reopened);
+
+        // 2. 1-byte tamper in segment 1 MUST be refused!
+        let seg1 = dir.join("ob_000001.seg");
+        let seg1_orig = fs::read(&seg1).unwrap();
+        let mut seg1_tampered = seg1_orig.clone();
+        let flip_pos = seg1_tampered.len() / 2;
+        seg1_tampered[flip_pos] ^= 0x01;
+        fs::write(&seg1, &seg1_tampered).unwrap();
+        assert!(
+            RotatingObligationStore::inspect_dir(&dir).is_err(),
+            "1-byte tamper in segment 1 must be refused"
+        );
+        assert!(RotatingObligationStore::open(&dir, MIN_OBLIGATION_SEGMENT_BYTES).is_err());
+        fs::write(&seg1, &seg1_orig).unwrap();
+        assert!(RotatingObligationStore::inspect_dir(&dir).is_ok());
+
+        // 3. Torn tail in final segment MUST be refused!
+        let last_seg = dir.join(segment_filename(seg_count));
+        let last_orig = fs::read(&last_seg).unwrap();
+        fs::write(&last_seg, &last_orig[..last_orig.len() - 7]).unwrap();
+        let torn_err = RotatingObligationStore::inspect_dir(&dir).unwrap_err();
+        assert!(
+            torn_err.to_string().contains("torn"),
+            "expected torn tail error, got {torn_err}"
+        );
+        fs::write(&last_seg, &last_orig).unwrap();
+        assert!(RotatingObligationStore::inspect_dir(&dir).is_ok());
+
+        // 4. Missing interior segment (gap) MUST be refused!
+        let seg2 = dir.join("ob_000002.seg");
+        let seg2_orig = fs::read(&seg2).unwrap();
+        fs::remove_file(&seg2).unwrap();
+        let gap_err = RotatingObligationStore::inspect_dir(&dir).unwrap_err();
+        assert!(
+            gap_err.to_string().contains("gap"),
+            "expected gap error, got {gap_err}"
+        );
+        fs::write(&seg2, &seg2_orig).unwrap();
+        assert!(RotatingObligationStore::inspect_dir(&dir).is_ok());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

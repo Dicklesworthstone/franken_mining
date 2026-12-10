@@ -12,6 +12,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use fmine_projection::historical_read::{HistoricalTraceQuery, parse_digest32_hex};
+use fmine_runtime::obligations::ObligationKind;
+use fmine_runtime::region::RegionKind;
 use fmine_runtime::{HostWallClock, WallClock};
 use fmine_telemetry::backpressure::DropReason;
 use fmine_telemetry::segment::TelemetrySample;
@@ -289,6 +291,29 @@ impl FminedServer {
             "claim_trace_historical" => (handle_claim_trace_historical(&node, line), false),
             "reserve_obligation" => (handle_obligation_op(&mut node, line, true), false),
             "resolve_obligation" => (handle_obligation_op(&mut node, line, false), false),
+            "open_durable_obligation" => (handle_durable_obligation_open(&mut node, line), false),
+            "resolve_durable_obligation" => (
+                handle_durable_obligation_close(&mut node, line, false),
+                false,
+            ),
+            "abort_durable_obligation" => (
+                handle_durable_obligation_close(&mut node, line, true),
+                false,
+            ),
+            "obligation_status" => {
+                let counts = node.durable_obligations().counts();
+                let out = format!(
+                    "{{\"ok\":true,\"exit_code\":0,\"segments\":{},\"events\":{},\"open\":{},\"resolved\":{},\"aborted\":{},\"indeterminate\":{},\"head_digest\":\"{}\"}}",
+                    node.obligation_segment_count(),
+                    node.durable_obligations().journal().len(),
+                    counts.open,
+                    counts.resolved,
+                    counts.aborted,
+                    counts.indeterminate,
+                    node.obligation_head_digest().to_hex(),
+                );
+                (cap_ipc_line("obligation_status", out), false)
+            }
             "commit" => {
                 let Some(cell_id) = extract_json_string(line, "cell_id") else {
                     return (
@@ -573,6 +598,98 @@ fn handle_obligation_op(node: &mut FminedNode, line: &str, reserve: bool) -> Str
                 receipt.seq,
                 receipt.batch_digest,
                 receipt.mmr_root,
+            ),
+        ),
+        Err(err) => {
+            let refusal = err.to_refusal();
+            error_json(err.exit_code(), refusal.code, &err.to_string())
+        }
+    }
+}
+
+fn handle_durable_obligation_open(node: &mut FminedNode, line: &str) -> String {
+    let Some(obligation_id) = extract_json_string(line, "obligation_id") else {
+        return error_json(
+            3,
+            "FMINE-REF-208",
+            "open_durable_obligation missing 'obligation_id'",
+        );
+    };
+    let Some(kind_code) = extract_json_string(line, "kind") else {
+        return error_json(3, "FMINE-REF-208", "open_durable_obligation missing 'kind'");
+    };
+    let Some(kind) = ObligationKind::from_code(&kind_code) else {
+        return error_json(
+            3,
+            "FMINE-REF-107",
+            &format!("unknown obligation kind '{kind_code}'"),
+        );
+    };
+    let owner_region = match kind {
+        ObligationKind::ObSyncAck => RegionKind::PeerSession,
+        ObligationKind::ObSeal | ObligationKind::ObLab => RegionKind::ObjectStore,
+        ObligationKind::ObPost => RegionKind::FinanceBridge,
+        ObligationKind::ObReview | ObligationKind::ObEffect | ObligationKind::ObCommit => {
+            RegionKind::Effect
+        }
+        ObligationKind::ObTarp => RegionKind::Operations,
+    };
+    let at_ns = match extract_optional_json_i64(line, "at_ns") {
+        Ok(Some(ts)) => ts,
+        Ok(None) => HostWallClock.now_ns().unwrap_or(0),
+        Err(detail) => return error_json(3, "FMINE-REF-208", &detail),
+    };
+    match node.open_durable_obligation(&obligation_id, kind, owner_region, at_ns) {
+        Ok(()) => cap_ipc_line(
+            "open_durable_obligation",
+            format!(
+                "{{\"ok\":true,\"exit_code\":0,\"obligation_id\":\"{}\",\"kind\":\"{}\",\"segments\":{},\"events\":{},\"head_digest\":\"{}\"}}",
+                escape_json(&obligation_id),
+                kind.code(),
+                node.obligation_segment_count(),
+                node.durable_obligations().journal().len(),
+                node.obligation_head_digest().to_hex(),
+            ),
+        ),
+        Err(err) => {
+            let refusal = err.to_refusal();
+            error_json(err.exit_code(), refusal.code, &err.to_string())
+        }
+    }
+}
+
+fn handle_durable_obligation_close(node: &mut FminedNode, line: &str, abort: bool) -> String {
+    let op = if abort {
+        "abort_durable_obligation"
+    } else {
+        "resolve_durable_obligation"
+    };
+    let Some(obligation_id) = extract_json_string(line, "obligation_id") else {
+        return error_json(3, "FMINE-REF-208", &format!("{op} missing 'obligation_id'"));
+    };
+    let note = match extract_optional_json_string(line, if abort { "reason" } else { "note" }) {
+        Ok(v) => v.unwrap_or_default(),
+        Err(detail) => return error_json(3, "FMINE-REF-208", &detail),
+    };
+    let at_ns = match extract_optional_json_i64(line, "at_ns") {
+        Ok(Some(ts)) => ts,
+        Ok(None) => HostWallClock.now_ns().unwrap_or(0),
+        Err(detail) => return error_json(3, "FMINE-REF-208", &detail),
+    };
+    let res = if abort {
+        node.abort_durable_obligation(&obligation_id, at_ns, &note)
+    } else {
+        node.resolve_durable_obligation(&obligation_id, at_ns, &note)
+    };
+    match res {
+        Ok(()) => cap_ipc_line(
+            op,
+            format!(
+                "{{\"ok\":true,\"exit_code\":0,\"obligation_id\":\"{}\",\"segments\":{},\"events\":{},\"head_digest\":\"{}\"}}",
+                escape_json(&obligation_id),
+                node.obligation_segment_count(),
+                node.durable_obligations().journal().len(),
+                node.obligation_head_digest().to_hex(),
             ),
         ),
         Err(err) => {

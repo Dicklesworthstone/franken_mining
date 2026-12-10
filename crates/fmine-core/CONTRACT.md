@@ -63,7 +63,7 @@ Not applicable: the crate emits digests, identifiers and numbers, not Claims, so
 - `det::{exp, expm1, ln, sin, cos, sin_cos, tanh, atan, atan2, erf, norm_cdf, norm_ppf, powi, hypot, sqrt, golden_digest_10k}`
 - `rand::{RngKey, PhiloxStream, philox4x32_10, sobol_owen_2d}`
 - `anchor::{LedgerAnchor, SourceAnchor, FMT_ANCHOR_V1}`
-- `cert::{Certificate, CertError, DeterminismClass, InputDigest, FMT_CERT_V1, FMT_CERT_MIN_VERSION, TAG_CERT}` (`BD-096`: `FMT-CERT-1` self-verifying execution certificate)
+- `cert::{Certificate, CertError, DeterminismClass, InputDigest, FMT_CERT_V1, FMT_CERT_MIN_VERSION, TAG_CERT, RecoveryClearance, VerifiedHeadBinding, FMT_CLEARANCE_V1, MAX_CLEARANCE_SEGMENTS, TAG_CLEARANCE}` (`BD-096`: `FMT-CERT-1` self-verifying execution certificate; `NB-20.1`: `FMT-CLRN-1` recovery clearance binding verified authority segment and obligation WAL heads with permanent `INV-002` all-false flags)
 - `plan_cert::{PlanCertificate, PlanCertificateRequest, PlanCertError, PlanHorizon, BoundKind, CertifiedBound, SaaGap, VssCertificate, PlanCalibrationStatus, PlanColor, FMT_PLANCERT_V1, FMT_PLANCERT_MIN_VERSION, TAG_PLAN_CERT}` (`BD-253`: `FMT-PCERT-1` three-gap mine-plan certificate)
 
 ## 12. Proof obligations

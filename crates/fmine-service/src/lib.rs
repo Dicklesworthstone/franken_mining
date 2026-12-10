@@ -15,7 +15,10 @@ use std::fmt;
 use fmine_evidence::{Refusal, RefusalCode};
 use fmine_ledger::l0::L0Error;
 use fmine_object::cas::CasError;
-use fmine_runtime::supervise::{Refused as SupervisorRefused, SpecError};
+use fmine_runtime::budget::Exhausted;
+use fmine_runtime::obligations::ObligationError;
+use fmine_runtime::region::{RegionHostError, RegionKind};
+use fmine_runtime::supervise::{AuditMarkerError, Refused as SupervisorRefused, SpecError};
 use fmine_telemetry::TelemetryError;
 
 /// Typed errors across `fmine-service` configuration, supervision, leasing, and socket IPC.
@@ -29,6 +32,19 @@ pub enum ServiceError {
     /// Node entered read-only degraded mode after `failed_cell`'s ledger writer escalated (exit `4`).
     ReadOnlyDegraded {
         failed_cell: String,
+    },
+    /// A region exhausted its §26.7 [`fmine_runtime::budget::Budget`] before mutating authority.
+    BudgetExhausted {
+        region: RegionKind,
+        exhausted: Exhausted,
+    },
+    /// Live [`fmine_runtime::region::RegionHost`] lifecycle, narrowing, or drain refusal.
+    RegionHost(RegionHostError),
+    /// Durable obligation journal (`OB-*`, `PO-BED-5`) validation, leak, or persistence error.
+    Obligation(ObligationError),
+    /// Missing, corrupted, tampered, or mismatched `fmine doctor` `RecoveryClearance` (`FMINE-REF-505`, exit `8`).
+    ClearanceInvalid {
+        detail: String,
     },
     /// Node was shut down; no further operations are admitted.
     Stopped,
@@ -64,6 +80,12 @@ impl ServiceError {
         match self {
             Self::ReadOnlyDegraded { .. } => 4,
             Self::Supervisor(SupervisorRefused::ReadOnly { .. }) => 4,
+            Self::BudgetExhausted { exhausted, .. } => {
+                exhausted.on_exhaust.exit_code().unwrap_or(6)
+            }
+            Self::RegionHost(err) => err
+                .exit_code()
+                .unwrap_or_else(|| self.to_refusal().exit_code),
             _ => self.to_refusal().exit_code,
         }
     }
@@ -76,12 +98,30 @@ impl ServiceError {
                 Refusal::new(RefusalCode::UndeclaredUnitBasisOrTz107, self.to_string())
             }
             Self::ReadOnlyDegraded { .. }
+            | Self::BudgetExhausted { .. }
             | Self::Stopped
             | Self::Supervisor(
                 SupervisorRefused::ReadOnly { .. }
                 | SupervisorRefused::Stopped
                 | SupervisorRefused::TimeWentBack,
             ) => Refusal::new(RefusalCode::StaleAnchor502, self.to_string()),
+            Self::RegionHost(RegionHostError::BudgetExhausted { .. }) => {
+                Refusal::new(RefusalCode::StaleAnchor502, self.to_string())
+            }
+            Self::RegionHost(RegionHostError::ObligationLeak(_))
+            | Self::Obligation(ObligationError::RegionLeak { .. }) => {
+                Refusal::new(RefusalCode::FrozenRecordMutation507, self.to_string())
+            }
+            Self::RegionHost(_) => {
+                Refusal::new(RefusalCode::UndeclaredUnitBasisOrTz107, self.to_string())
+            }
+            Self::Obligation(ObligationError::Store(e)) => e.to_refusal(),
+            Self::Obligation(ObligationError::Journal { .. }) | Self::ClearanceInvalid { .. } => {
+                Refusal::new(RefusalCode::DigestMismatch505, self.to_string())
+            }
+            Self::Obligation(_) => {
+                Refusal::new(RefusalCode::UndeclaredUnitBasisOrTz107, self.to_string())
+            }
             Self::Supervisor(_) => {
                 Refusal::new(RefusalCode::UndeclaredUnitBasisOrTz107, self.to_string())
             }
@@ -132,6 +172,35 @@ impl From<TelemetryError> for ServiceError {
     }
 }
 
+impl From<RegionHostError> for ServiceError {
+    fn from(value: RegionHostError) -> Self {
+        match value {
+            RegionHostError::BudgetExhausted { region, exhausted } => {
+                Self::BudgetExhausted { region, exhausted }
+            }
+            RegionHostError::ObligationLeak(err) => Self::Obligation(err),
+            other => Self::RegionHost(other),
+        }
+    }
+}
+
+impl From<ObligationError> for ServiceError {
+    fn from(value: ObligationError) -> Self {
+        Self::Obligation(value)
+    }
+}
+
+impl From<AuditMarkerError> for ServiceError {
+    fn from(value: AuditMarkerError) -> Self {
+        match value {
+            AuditMarkerError::Io { detail } => Self::Io { detail },
+            other => Self::ClearanceInvalid {
+                detail: other.to_string(),
+            },
+        }
+    }
+}
+
 impl fmt::Display for ServiceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -142,6 +211,16 @@ impl fmt::Display for ServiceError {
                 f,
                 "node is in read-only degraded mode after writer escalation on '{failed_cell}' (exit 4); run fmine doctor before restarting"
             ),
+            Self::BudgetExhausted { region, exhausted } => write!(
+                f,
+                "region {region:?} exhausted {:?} budget ({:?})",
+                exhausted.limit, exhausted.on_exhaust
+            ),
+            Self::RegionHost(e) => write!(f, "region host error: {e}"),
+            Self::Obligation(e) => write!(f, "durable obligation error: {e}"),
+            Self::ClearanceInvalid { detail } => {
+                write!(f, "recovery clearance invalid or mismatched: {detail}")
+            }
             Self::Stopped => write!(f, "fmined node has shut down"),
             Self::Ledger(e) => write!(f, "ledger error: {e}"),
             Self::Segment { cell_id, detail } => {

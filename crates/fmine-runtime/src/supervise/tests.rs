@@ -531,3 +531,80 @@ fn seeded_schedules_match_the_model_and_replay_the_same() {
     );
     assert!(seen.writer_refused > 0, "{seen:?}");
 }
+
+#[test]
+fn read_only_audit_marker_persists_atomically_and_gates_clearance() {
+    use fmine_core::cert::{RecoveryClearance, VerifiedHeadBinding};
+    use fmine_core::hash::{blake3_hash, sha256};
+
+    let dir =
+        std::env::temp_dir().join(format!("fmine-runtime-audit-marker-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join("read_only_audit_required.marker");
+
+    assert_eq!(ReadOnlyAuditMarker::read_if_present(&path).unwrap(), None);
+
+    let marker = ReadOnlyAuditMarker::audit_required(
+        "site-lumwana",
+        "CELL-SITE(lumwana)",
+        42_000,
+        "ledger writer restart intensity exceeded",
+    );
+    marker.write_atomic(&path).unwrap();
+    let loaded = ReadOnlyAuditMarker::read_if_present(&path)
+        .unwrap()
+        .expect("marker exists");
+    assert_eq!(loaded, marker);
+    assert!(loaded.is_audit_required());
+
+    let seg = VerifiedHeadBinding::new(
+        "CELL-SITE(lumwana)",
+        3,
+        sha256(b"h3"),
+        blake3_hash(b"m3"),
+        sha256(b"f3"),
+    );
+    let ob_head = blake3_hash(b"ob-head");
+    let valid_clrn = RecoveryClearance::build(
+        "site-lumwana",
+        "fmine doctor",
+        vec![seg.clone()],
+        ob_head,
+        2,
+        5,
+        0,
+    )
+    .unwrap();
+    loaded
+        .verify_recovery_clearance(&valid_clrn, std::slice::from_ref(&seg), ob_head, 2, 5)
+        .unwrap();
+
+    // Mismatched obligation head fails closed.
+    assert!(
+        loaded
+            .verify_recovery_clearance(&valid_clrn, &[seg], blake3_hash(b"wrong"), 2, 5)
+            .is_err()
+    );
+
+    // Cleared marker round-trips and reports is_audit_required() == false.
+    let cleared = ReadOnlyAuditMarker::cleared(
+        "site-lumwana",
+        "CELL-SITE(lumwana)",
+        99_000,
+        valid_clrn.clearance_digest,
+    );
+    cleared.write_atomic(&path).unwrap();
+    let loaded_cleared = ReadOnlyAuditMarker::read_if_present(&path)
+        .unwrap()
+        .expect("cleared marker exists");
+    assert_eq!(loaded_cleared, cleared);
+    assert!(!loaded_cleared.is_audit_required());
+
+    // 1-byte tamper of on-disk marker fails closed.
+    let mut raw = std::fs::read(&path).unwrap();
+    raw[12] ^= 0x01;
+    std::fs::write(&path, &raw).unwrap();
+    assert!(ReadOnlyAuditMarker::read_if_present(&path).is_err());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -446,7 +446,7 @@ pub const VERB_CATALOG: [VerbSpec; 128] = [
         path: "doctor",
         subsystem: "Adit",
         mutates_authority: false,
-        description: "Verify hash chains, high-water marks, foundation pins, LOC budgets, obligations, and Little's-law queues",
+        description: "Verify hash chains, high-water marks, foundation pins, LOC budgets, obligations, and Little's-law queues, with optional standalone recovery clearance emission",
     },
     VerbSpec {
         path: "repair plan",

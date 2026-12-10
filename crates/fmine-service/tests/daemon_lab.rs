@@ -1452,3 +1452,204 @@ fn test_unix_socket_ipc_ingest_telemetry_obligations_and_duplicate_key_refusal()
     let _ = FminedClient::send_request(&sock_path, r#"{"op":"shutdown"}"#);
     handle.join().expect("join server");
 }
+
+#[test]
+fn test_nb20_1_metered_budget_rotating_obligations_persisted_degraded_and_clearance_gate() {
+    use fmine_core::cert::{RecoveryClearance, VerifiedHeadBinding};
+    use fmine_core::hash::blake3_hash;
+    use fmine_runtime::budget::Budget;
+    use fmine_runtime::obligations::{
+        MIN_OBLIGATION_SEGMENT_BYTES, ObligationKind, RotatingObligationStore,
+    };
+    use fmine_service::node::READ_ONLY_AUDIT_MARKER_FILE;
+
+    let guard = temp_node_dir("nb20-clearance");
+    let data_dir = guard.0.join("site-node");
+    let cell = "CELL-SITE(reko-diq)";
+
+    let mut cfg = NodeConfig::new("site-rd-1", Role::Site, &data_dir).expect("cfg");
+    cfg.cells = vec![cell.to_string()];
+    cfg.persist_segments = true;
+    cfg.obligation_max_segment_bytes = MIN_OBLIGATION_SEGMENT_BYTES;
+
+    let mut node = FminedNode::boot(cfg.clone(), 1_000).expect("boot persistent site node");
+
+    // 1. Metered commit succeeds within budget, then refuses BEFORE mutating authority once
+    //    LedgerWriter's 250ms budget deadline expires (exit 6).
+    let receipt = node
+        .commit_put(cell, "k/initial", b"v0".to_vec(), 2_000)
+        .expect("initial commit");
+    let head_before = node.ledger().head_hash(cell).expect("head before");
+    let seq_before = node.ledger().committed_count(cell).expect("seq before");
+    assert_eq!(receipt.seq, 0);
+
+    let lease = node.active_leases().get(cell).expect("lease").clone();
+    let batch = DeltaBatch {
+        format_version: FMT_LEDGER_V2,
+        cell_id: cell.to_string(),
+        epoch: lease.epoch,
+        seq: seq_before,
+        prev_hash: head_before,
+        anchor: LedgerAnchor {
+            format_version: FMT_ANCHOR_V1,
+            cell_id: cell.to_string(),
+            ledger_epoch: lease.epoch,
+            commit_sequence: seq_before,
+            adapter_registry_epoch: 1,
+            schema_epoch: 1,
+            policy_epoch: 1,
+            privacy_epoch: 1,
+            residency_epoch: 1,
+            state_root: sha256(b"blocked-by-budget"),
+        },
+        deltas: vec![DeltaOp::new(
+            "k/blocked-budget",
+            DeltaKind::Put,
+            b"must-not-commit".to_vec(),
+        )],
+        witnesses: Vec::new(),
+        cross_cell_refs: Vec::new(),
+    };
+    let mut expired_meter =
+        node.region_host()
+            .meter_for(RegionKind::LedgerWriter, Budget::UNLIMITED, 5_000);
+    let budget_err = node
+        .commit_batch_metered(&lease, batch, &mut expired_meter, 5_000 + 250_000_000)
+        .expect_err("expired ledger writer meter must refuse batch");
+    assert_eq!(budget_err.exit_code(), 6);
+    assert!(matches!(budget_err, ServiceError::BudgetExhausted { .. }));
+    assert_eq!(
+        node.ledger().head_hash(cell).expect("head unchanged"),
+        head_before,
+        "authority head digest MUST remain untouched after budget exhaustion"
+    );
+    assert_eq!(
+        node.ledger().committed_count(cell).expect("seq unchanged"),
+        seq_before
+    );
+
+    // 2. Drive rotating durable obligations across >= 3 WAL segments & verify PO-BED-5 region leak guard.
+    node.open_seal_obligation("ob-seal-open", 10_000)
+        .expect("open seal ob");
+    let leak_err = node
+        .close_region_scope("object_store", 10_500)
+        .expect_err("closing object_store with open OB-SEAL must refuse");
+    assert_eq!(leak_err.exit_code(), 6);
+    assert!(matches!(leak_err, ServiceError::Obligation(_)));
+    node.resolve_durable_obligation("ob-seal-open", 11_000, "sealed root")
+        .expect("resolve seal ob");
+
+    for i in 0..8i64 {
+        let id = format!("ob-lab-{i:02}");
+        node.open_durable_obligation(
+            &id,
+            ObligationKind::ObLab,
+            RegionKind::Ingest,
+            20_000 + i * 10,
+        )
+        .expect("open lab");
+        node.resolve_durable_obligation(&id, 20_005 + i * 10, "assay certified")
+            .expect("resolve lab");
+    }
+    assert!(
+        node.obligation_segment_count() >= 3,
+        "expected >= 3 rotated WAL segments, got {}",
+        node.obligation_segment_count()
+    );
+
+    // 3. Escalate LedgerWriter restart intensity -> ReadOnlyDegraded persists on disk across restart!
+    let writer = Child::keyed(RegionKind::LedgerWriter, cell);
+    for i in 0..=RESTARTS {
+        let _ = node
+            .report_failure(&writer, 50_000 + (i as u64) * 1_000)
+            .expect("failure step");
+    }
+    assert!(matches!(node.mode(), NodeMode::ReadOnlyDegraded { .. }));
+    assert!(
+        data_dir.join(READ_ONLY_AUDIT_MARKER_FILE).is_file(),
+        "read_only_audit_required.marker must be persisted on disk"
+    );
+    drop(node);
+
+    // 4. Reboot WITHOUT clearance -> stays ReadOnlyDegraded and refuses writes (exit 4)!
+    let mut rebooted_no_clrn = FminedNode::boot(cfg.clone(), 90_000).expect("boot degraded");
+    assert!(matches!(
+        rebooted_no_clrn.mode(),
+        NodeMode::ReadOnlyDegraded { failed_cell } if failed_cell == cell
+    ));
+    let blocked = rebooted_no_clrn
+        .commit_put(cell, "k/after-reboot", b"no".to_vec(), 91_000)
+        .expect_err("writes must stay refused across reboot without clearance");
+    assert_eq!(blocked.exit_code(), 4);
+    drop(rebooted_no_clrn);
+
+    // 5. Reboot WITH stale/mismatched clearance -> refused with FMINE-REF-505 (exit 8)!
+    let stale_clrn = RecoveryClearance::build(
+        "site-rd-1",
+        "fmine doctor",
+        vec![],
+        blake3_hash(b"wrong-ob-head"),
+        1,
+        1,
+        0,
+    )
+    .expect("build stale clearance");
+    let stale_path = guard.0.join("stale.clrn");
+    fs::write(&stale_path, stale_clrn.to_bytes().expect("bytes")).expect("write stale");
+    let mut cfg_stale = cfg.clone();
+    cfg_stale.clearance_path = Some(stale_path);
+    let stale_err = FminedNode::boot(cfg_stale, 95_000)
+        .err()
+        .expect("stale clearance must refuse boot");
+    assert_eq!(stale_err.exit_code(), 8);
+    assert_eq!(stale_err.to_refusal().code, "FMINE-REF-505");
+
+    // 6. Build exact matching clearance from verified live segment & obligation heads -> unlocks Running!
+    let seg_dir = data_dir.join("segments");
+    let mut seg_bindings = Vec::new();
+    for entry in fs::read_dir(&seg_dir).expect("read seg dir") {
+        let p = entry.expect("entry").path();
+        if p.extension().and_then(|e| e.to_str()) == Some("fmseg") {
+            let v = verify_segment(&p).expect("verify seg");
+            seg_bindings.push(VerifiedHeadBinding::new(
+                v.cell_id,
+                v.record_count,
+                v.head_hash,
+                v.mmr_root,
+                v.file_sha256,
+            ));
+        }
+    }
+    let ob_inspected =
+        RotatingObligationStore::inspect_dir(&data_dir.join("obligations")).expect("inspect obs");
+    let valid_clrn = RecoveryClearance::build(
+        "site-rd-1",
+        "fmine doctor",
+        seg_bindings,
+        ob_inspected.head_digest,
+        ob_inspected.segment_count(),
+        ob_inspected.total_events(),
+        ob_inspected.registry.open_obligations().len() as u64,
+    )
+    .expect("build matching clearance");
+    let valid_path = guard.0.join("valid.clrn");
+    fs::write(&valid_path, valid_clrn.to_bytes().expect("bytes")).expect("write valid");
+
+    let mut cfg_valid = cfg.clone();
+    cfg_valid.clearance_path = Some(valid_path);
+    let mut recovered = FminedNode::boot(cfg_valid, 100_000).expect("valid clearance unlocks boot");
+    assert_eq!(recovered.mode(), &NodeMode::Running);
+    assert_eq!(
+        recovered.last_clearance_digest(),
+        Some(valid_clrn.clearance_digest)
+    );
+    let post_recovery = recovered
+        .commit_put(cell, "k/recovered", b"writable-again".to_vec(), 101_000)
+        .expect("writes resume after valid clearance");
+    assert!(post_recovery.seq >= 2);
+    assert!(
+        recovered
+            .status_json()
+            .contains(&valid_clrn.clearance_digest.to_hex())
+    );
+}

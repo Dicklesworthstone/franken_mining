@@ -664,3 +664,122 @@ fn test_doctor_daemon_ipc_rejects_malformed_multiline_and_error_envelopes() {
         "\"healthy\":false|1 open durable obligation(s)",
     );
 }
+
+#[test]
+fn test_doctor_emit_clearance_verifies_rotating_wal_and_refuses_tampered_chains() {
+    use fmine_core::cert::RecoveryClearance;
+    use fmine_runtime::obligations::{
+        MIN_OBLIGATION_SEGMENT_BYTES, ObligationKind, RotatingObligationStore,
+    };
+    use fmine_runtime::region::RegionKind;
+
+    let guard = build_clean_temp_workspace("emit_clearance");
+    let ws = &guard.0;
+
+    let seg_dir = ws.join("segments");
+    fs::create_dir_all(&seg_dir).expect("mkdir segments");
+    let seg_path = seg_dir.join("cell_site.fmseg");
+    write_valid_segment(&seg_path, "CELL-SITE(clrn)", 2);
+
+    let ob_dir = ws.join("obligations");
+    let mut store = RotatingObligationStore::open_or_create(
+        &ob_dir,
+        "CELL-OB(site-clrn)",
+        MIN_OBLIGATION_SEGMENT_BYTES,
+    )
+    .expect("create rotating ob store");
+    for i in 0..8i64 {
+        let id = format!("ob-seal-{i:02}");
+        store
+            .open_obligation(
+                &id,
+                ObligationKind::ObSeal,
+                RegionKind::ObjectStore,
+                100 + i * 10,
+            )
+            .expect("open");
+        store.resolve(&id, 105 + i * 10, "sealed").expect("resolve");
+    }
+    let expected_ob_segs = store.segment_count();
+    let expected_ob_head = store.head_digest().expect("head");
+    assert!(expected_ob_segs >= 3);
+    drop(store);
+
+    let clrn_path = ws.join("out/node.clrn");
+    let seg_s = seg_dir.to_string_lossy().into_owned();
+    let ob_s = ob_dir.to_string_lossy().into_owned();
+    let clrn_s = clrn_path.to_string_lossy().into_owned();
+
+    // 1. Clean segment dir + rotating obligation WAL dir -> emits valid CLRN!
+    let (out, code) = run_doctor(
+        ws,
+        &[
+            "--segment",
+            &seg_s,
+            "--obligations",
+            &ob_s,
+            "--emit-clearance",
+            &clrn_s,
+            "--node-id",
+            "site-clrn",
+        ],
+    );
+    assert_eq!(code, 0, "clean doctor --emit-clearance must exit 0: {out}");
+    assert_has(
+        &out,
+        "\"healthy\":true|\"kind\":\"rotating_wal\"|\"emitted\":true|\"node_id\":\"site-clrn\"|\"segments_bound\":1",
+    );
+    let clrn_bytes = fs::read(&clrn_path).expect("read clearance");
+    let parsed = RecoveryClearance::from_bytes(&clrn_bytes).expect("decode clearance");
+    assert_eq!(parsed.node_id, "site-clrn");
+    assert_eq!(parsed.segment_heads.len(), 1);
+    assert_eq!(parsed.segment_heads[0].cell_id, "CELL-SITE(clrn)");
+    assert_eq!(parsed.obligation_segment_count, expected_ob_segs);
+    assert_eq!(parsed.obligation_head_digest, expected_ob_head);
+
+    // 2. Refuses to overwrite existing clearance file (FMINE-REF-507, exit 6).
+    let (dup_out, dup_code) = run_doctor(
+        ws,
+        &[
+            "--segment",
+            &seg_s,
+            "--obligations",
+            &ob_s,
+            "--emit-clearance",
+            &clrn_s,
+            "--node-id",
+            "site-clrn",
+        ],
+    );
+    assert_eq!(dup_code, 6, "overwrite must refuse exit 6: {dup_out}");
+    assert!(dup_out.contains("FMINE-REF-507"), "{dup_out}");
+
+    // 3. Planted negative control: 1-byte tamper in ob_000001.seg -> refuses with FMINE-REF-505 (exit 8) and writes 0 bytes!
+    let seg1 = ob_dir.join("ob_000001.seg");
+    let mut tampered = fs::read(&seg1).expect("read seg1");
+    let mid = tampered.len() / 2;
+    tampered[mid] ^= 0x01;
+    fs::write(&seg1, &tampered).expect("write tamper");
+
+    let blocked_clrn = ws.join("out/must_not_exist.clrn");
+    let blocked_s = blocked_clrn.to_string_lossy().into_owned();
+    let (bad_out, bad_code) = run_doctor(
+        ws,
+        &[
+            "--segment",
+            &seg_s,
+            "--obligations",
+            &ob_s,
+            "--emit-clearance",
+            &blocked_s,
+            "--node-id",
+            "site-clrn",
+        ],
+    );
+    assert_eq!(bad_code, 8, "tampered WAL must refuse exit 8: {bad_out}");
+    assert!(bad_out.contains("FMINE-REF-505"), "{bad_out}");
+    assert!(
+        !blocked_clrn.exists(),
+        "refused clearance MUST write zero bytes to output path"
+    );
+}

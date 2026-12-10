@@ -282,3 +282,113 @@ fn mask_within_and_union_follow_the_bits() {
         }
     }
 }
+
+#[test]
+fn region_host_meters_budget_drains_children_and_enforces_obligation_close() {
+    use crate::budget::{Budget, Limit, OnExhaust};
+    use crate::obligations::{ObligationKind, ObligationRegistry};
+
+    let mut host = RegionHost::for_role(Role::Site, &default_budget_params()).unwrap();
+    // Enterprise-only region is refused on Role::Site.
+    assert!(matches!(
+        host.open_scope("fin", RegionKind::FinanceBridge, None, 10),
+        Err(RegionHostError::RoleMismatch { .. })
+    ));
+
+    host.open_scope("authority", RegionKind::Authority, None, 10)
+        .unwrap();
+    host.open_scope(
+        "writer:cell-a",
+        RegionKind::LedgerWriter,
+        Some("authority"),
+        11,
+    )
+    .unwrap();
+    host.open_scope("store", RegionKind::ObjectStore, Some("authority"), 12)
+        .unwrap();
+
+    // Narrowing check: ObjectStore (no TIME) cannot host LedgerWriter (requires TIME).
+    assert!(matches!(
+        host.open_scope("bad-child", RegionKind::LedgerWriter, Some("store"), 13),
+        Err(RegionHostError::CapabilityEscalation { .. })
+    ));
+
+    // Budget exhaustion refuses BEFORE invoking closure -> zero mutation!
+    let mut mutated = false;
+    let mut writer_meter = host.meter_for(RegionKind::LedgerWriter, Budget::UNLIMITED, 1_000);
+    // 250 ms elapsed == LedgerWriter deadline -> RefuseBatch (exit 6).
+    let exhaust_err = host
+        .run_in_meter::<LedgerWriterRegion, (), _>(
+            "writer:cell-a",
+            &mut writer_meter,
+            1_000 + 250_000_000,
+            None,
+            |_cx, _m| {
+                mutated = true;
+                Ok(())
+            },
+        )
+        .unwrap_err();
+    assert!(
+        !mutated,
+        "budget exhaustion must refuse before mutating authority"
+    );
+    assert_eq!(exhaust_err.exit_code(), Some(6));
+    assert!(matches!(
+        exhaust_err,
+        RegionHostError::BudgetExhausted {
+            region: RegionKind::LedgerWriter,
+            exhausted,
+        } if exhausted.limit == Limit::Deadline && exhausted.on_exhaust == OnExhaust::RefuseBatch
+    ));
+
+    // Parent cannot close while children are open.
+    assert!(matches!(
+        host.close_scope("authority", None, 20),
+        Err(RegionHostError::UnclosedChildren { .. })
+    ));
+
+    // PO-BED-5: ObjectStore cannot close while OB-SEAL is open.
+    let mut obs = ObligationRegistry::new();
+    obs.open(
+        "ob-seal-1",
+        ObligationKind::ObSeal,
+        RegionKind::ObjectStore,
+        20,
+    )
+    .unwrap();
+    assert!(matches!(
+        host.close_scope("store", Some(&obs), 21),
+        Err(RegionHostError::ObligationLeak(_))
+    ));
+    obs.resolve("ob-seal-1", 22, "sealed").unwrap();
+
+    // drain_all closes leaves before parents and leaves 0 orphaned scopes.
+    let closed = host.drain_all(Some(&obs), 25).unwrap();
+    assert_eq!(host.active_count(), 0);
+    assert_eq!(closed.last().map(String::as_str), Some("authority"));
+    assert!(
+        host.transitions()
+            .iter()
+            .all(|t| t.to_jsonl().starts_with('{'))
+    );
+}
+
+#[test]
+fn region_host_cancel_scope_drains_subtree_without_orphans() {
+    let mut host = RegionHost::for_role(Role::Site, &default_budget_params()).unwrap();
+    host.open_scope("sync", RegionKind::Sync, None, 100)
+        .unwrap();
+    host.open_scope("peer:ent", RegionKind::PeerSession, Some("sync"), 101)
+        .unwrap();
+    host.open_scope("xfer:root1", RegionKind::Transfer, Some("peer:ent"), 102)
+        .unwrap();
+    let drained = host.cancel_scope("peer:ent", 200);
+    assert_eq!(
+        drained,
+        vec!["xfer:root1".to_string(), "peer:ent".to_string()]
+    );
+    assert!(!host.is_scope_open("xfer:root1"));
+    assert!(!host.is_scope_open("peer:ent"));
+    assert!(host.is_scope_open("sync"));
+}

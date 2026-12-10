@@ -13,8 +13,9 @@ pub mod rand;
 
 pub use anchor::{FMT_ANCHOR_V1, LedgerAnchor, SourceAnchor};
 pub use cert::{
-    CertError, Certificate, DeterminismClass, FMT_CERT_MIN_VERSION, FMT_CERT_V1, InputDigest,
-    TAG_CERT,
+    CertError, Certificate, DeterminismClass, FMT_CERT_MIN_VERSION, FMT_CERT_V1, FMT_CLEARANCE_V1,
+    InputDigest, MAX_CLEARANCE_SEGMENTS, RecoveryClearance, TAG_CERT, TAG_CLEARANCE,
+    VerifiedHeadBinding,
 };
 pub use codec::{CodecError, Decoder, Encoder, MAGIC_FMNE, crc32c};
 pub use hash::{Blake3, Digest32, blake3_hash, sha256};

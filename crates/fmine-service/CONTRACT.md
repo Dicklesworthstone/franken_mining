@@ -10,9 +10,9 @@ Node composition crate producing the `fmined` daemon binary (`BD-119`, plan §26
 - **Allowed Module Families:** `["config", "node", "socket"]`
 
 ## 2. Inputs
-- CLI arguments / `config::NodeConfig`: `node_id`, `role` (`site | regional | enterprise | relay`), `data_dir`, optional `socket_path` (default `<data_dir>/fmined.sock`), initial local `cells`, initial `peers`, `persist_segments` toggle, and optional `Role::Site`-only `telemetry_policy` (`--telemetry-site`, `--telemetry-max-batch`, `--telemetry-ring-capacity`, `--telemetry-stride`).
+- CLI arguments / `config::NodeConfig`: `node_id`, `role` (`site | regional | enterprise | relay`), `data_dir`, optional `socket_path` (default `<data_dir>/fmined.sock`), initial local `cells`, initial `peers`, `persist_segments` toggle, optional `--clearance <path>` (`FMT-CLRN-1` recovery clearance verified at boot before clearing `ReadOnlyAuditRequired`), optional `--obligation-max-segment-bytes <bytes>` (rotating WAL threshold, default 16 MiB), and optional `Role::Site`-only `telemetry_policy` (`--telemetry-site`, `--telemetry-max-batch`, `--telemetry-ring-capacity`, `--telemetry-stride`).
 - Explicit monotonic virtual timestamps (`now_ns: u64`) on `node::FminedNode` state transitions (so lab tests drive restart windows and escalations deterministically without ambient wall clocks).
-- Bounded line-delimited JSON requests over `<node>/fmined.sock` (`ping`, `status`, `leases`, `version_vector`, `telemetry_status`, `ingest_telemetry`, `commit`, `reserve_obligation`, `resolve_obligation`, `claim_trace_historical`, `shutdown`; max 64 KiB per line).
+- Bounded line-delimited JSON requests over `<node>/fmined.sock` (`ping`, `status`, `leases`, `version_vector`, `telemetry_status`, `ingest_telemetry`, `commit`, `reserve_obligation`, `resolve_obligation`, `open_durable_obligation`, `resolve_durable_obligation`, `abort_durable_obligation`, `obligation_status`, `claim_trace_historical`, `shutdown`; max 64 KiB per line).
 - Dependencies: `fmine-authz`, `fmine-claim`, `fmine-core`, `fmine-evidence`, `fmine-ledger`, `fmine-object`, `fmine-projection`, `fmine-runtime`, `fmine-sync`, `fmine-telemetry` (`V -> S1 / S0` plus permitted V-layer DAG edge `fmine-service -> fmine-projection`). Dev-dependency: `fmine-lab` for `PO-BED-1` oracle verification in lab tests.
 
 ## 3. Outputs
@@ -39,7 +39,10 @@ Node composition crate producing the `fmined` daemon binary (`BD-119`, plan §26
   (`daemon_lab::test_unix_socket_recovers_abandoned_stream_and_preserves_replacement_on_drop`).
 
 ## 5. Refusals
-- `ServiceError::ReadOnlyDegraded` -> exit `4` (`FMINE-REF-502`): write, cell registration, or lease transfer attempted after ledger writer escalation.
+- `ServiceError::ReadOnlyDegraded` -> exit `4` (`FMINE-REF-502`): write, cell registration, or lease transfer attempted after ledger writer escalation (persisted across restart in `<data_dir>/read_only_audit_required.marker` until cleared by matching `--clearance`).
+- `ServiceError::BudgetExhausted` -> exit `6` (`OnExhaust::RefuseBatch`, `FMINE-REF-502`) or exit `9` (`OnExhaust::Reconcile`), refusing before any authority mutation.
+- `ServiceError::ClearanceInvalid` -> exit `8` (`FMINE-REF-505`): missing, corrupt, tampered, or head-mismatched `RecoveryClearance` on boot.
+- `ServiceError::Obligation` -> exit `6` (`FMINE-REF-507`) on `PO-BED-5` region close leak, exit `8` (`FMINE-REF-505`) on rotating WAL corruption/torn-tail/gap.
 - `ServiceError::Ledger` / `ServiceError::L0` -> preserves underlying `fmine-ledger` refusal codes (`FMINE-REF-502` on stale lease/epoch, `FMINE-REF-101` on conservation, `FMINE-REF-505` on chain/digest failure).
 - `ServiceError::Supervisor` -> exit `4` (`FMINE-REF-502`) for `ReadOnly`, `FMINE-REF-502` for stopped/lifecycle conflicts, `FMINE-REF-107` for invalid role/region shape.
 - `ServiceError::SocketInUse` / `ServiceError::Io` / `ServiceError::Protocol` -> `FMINE-REF-506` (foundation I/O) or `FMINE-REF-208` (malformed IPC request).
@@ -67,8 +70,9 @@ Operational node status and ledger commit receipts; emits no domain `Claim`s and
 - Virtual-time supervisor lab suite and real `fmined` binary execution tests in `tests/daemon_lab.rs`.
 
 ## 10. Known gaps
+- Live `RegionHost`, `BudgetMeter` (`commit_batch_metered`), rotating `RotatingObligationStore` (`<data_dir>/obligations/ob_NNNNNN.seg`), and persisted `ReadOnlyAuditMarker` + `--clearance` recovery gate are now wired (`NB-20.1`, `bd-87xv.1`).
 - Live peer QUIC/ATP sync sessions and remote replication scheduling await `INT-ATP-001` (`BD-110`).
-- Live `fmine doctor --socket` / `fmine-tui` streaming feed integration will attach to `fmined.sock` in downstream WP-12 / WP-17 beads (`BD-202`, `BD-245`).
+- Live `fmine-tui` streaming feed integration awaits downstream WP-17 beads (`BD-245`).
 
 ## 11. Public API
 - `ServiceError`

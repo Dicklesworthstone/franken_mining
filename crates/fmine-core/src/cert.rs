@@ -17,10 +17,25 @@ use core::fmt;
 
 use crate::anchor::LedgerAnchor;
 use crate::codec::{CodecError, Decoder, Encoder};
-use crate::hash::{Digest32, sha256};
+use crate::hash::{Digest32, blake3_hash, sha256};
 
 /// Format tag for `FMT-CERT-1` certificates (`FMNE` + `CERT`).
 pub const TAG_CERT: [u8; 4] = *b"CERT";
+
+/// Format tag for `FMT-CLRN-1` recovery clearances emitted by `fmine doctor` (`FMNE` + `CLRN`, `NB-20.1`).
+pub const TAG_CLEARANCE: [u8; 4] = *b"CLRN";
+
+/// Internal domain-separation tag for canonical clearance body hashing (`CLRB`).
+const TAG_CLEARANCE_BODY: [u8; 4] = *b"CLRB";
+
+/// Current schema version for `FMT-CLRN-1` recovery clearances.
+pub const FMT_CLEARANCE_V1: u16 = 1;
+
+/// Maximum number of verified segment bindings carried in one [`RecoveryClearance`].
+pub const MAX_CLEARANCE_SEGMENTS: usize = 4096;
+
+/// Minimum encoded byte size of one [`VerifiedHeadBinding`] (`4B len + 1B cell + 8B count + 3*32B digests`).
+const MIN_HEAD_BINDING_WIRE_BYTES: usize = 4 + 1 + 8 + 32 + 32 + 32;
 
 /// Internal domain-separation tag for canonical body hashing (`CRTB`).
 const TAG_CERT_BODY: [u8; 4] = *b"CRTB";
@@ -422,6 +437,389 @@ impl Certificate {
     }
 }
 
+/// Verified head binding for one authority cell segment inside a [`RecoveryClearance`] (`NB-20.1`).
+///
+/// Ordered strictly ascending by `cell_id` (then numeric/digest fields); duplicate `cell_id`
+/// entries are refused so every clearance binds an unambiguous set of verified authority heads.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct VerifiedHeadBinding {
+    /// Authority cell identifier verified by `fmine doctor`.
+    pub cell_id: String,
+    /// Number of verified batches in the segment.
+    pub record_count: u64,
+    /// Verified SHA-256 chain head hash.
+    pub head_hash: Digest32,
+    /// Verified RFC 6962 MMR root.
+    pub mmr_root: Digest32,
+    /// SHA-256 digest of the complete verified segment bytes on disk.
+    pub segment_file_sha256: Digest32,
+}
+
+impl VerifiedHeadBinding {
+    /// Construct a [`VerifiedHeadBinding`].
+    #[must_use]
+    pub fn new(
+        cell_id: impl Into<String>,
+        record_count: u64,
+        head_hash: Digest32,
+        mmr_root: Digest32,
+        segment_file_sha256: Digest32,
+    ) -> Self {
+        Self {
+            cell_id: cell_id.into(),
+            record_count,
+            head_hash,
+            mmr_root,
+            segment_file_sha256,
+        }
+    }
+
+    fn validate(&self) -> Result<(), CertError> {
+        if self.cell_id.is_empty()
+            || self.cell_id.len() > MAX_CERT_STR_BYTES
+            || self.cell_id.trim() != self.cell_id
+            || self.cell_id.chars().any(char::is_control)
+        {
+            return Err(CertError::InvalidField {
+                field: "segment_head.cell_id",
+                detail: format!(
+                    "must be a trimmed non-control string of length 1..={MAX_CERT_STR_BYTES}"
+                ),
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Canonical `FMNE` + `CLRN` v1 recovery clearance emitted by `fmine doctor` (`NB-20.1`, plan §26.7).
+///
+/// Binds the exact verified authority segment heads (`segment_heads`) and durable obligation WAL
+/// chain head (`obligation_head_digest`, `obligation_segment_count`, `obligation_event_count`) so
+/// `fmined --clearance <path>` leaves `ReadOnlyAuditRequired` ONLY when live on-disk chains match
+/// the verified state bit-for-bit. Carries permanent `INV-002` all-false authority flags.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecoveryClearance {
+    /// Format version (`FMT_CLEARANCE_V1 == 1`).
+    pub format_version: u16,
+    /// Target `fmined` node identifier bound by this clearance.
+    pub node_id: String,
+    /// Tool/operator label that verified the chains (e.g. `"fmine doctor"`).
+    pub issued_by: String,
+    /// Strictly ascending unique-by-`cell_id` verified authority segment bindings.
+    pub segment_heads: Vec<VerifiedHeadBinding>,
+    /// BLAKE3 head digest of the verified durable obligation journal chain (all-zero when empty).
+    pub obligation_head_digest: Digest32,
+    /// Number of verified obligation WAL segments (`0` when no obligation store is present).
+    pub obligation_segment_count: u32,
+    /// Total verified obligation journal events across all segments.
+    pub obligation_event_count: u64,
+    /// Number of `Open` obligations observed during audit (`PO-BED-5` visibility).
+    pub obligation_open_count: u64,
+    /// `INV-002`: unconditionally `false`.
+    pub reserve_disclosure_claim: bool,
+    /// `INV-002`: unconditionally `false`.
+    pub execution_authorized: bool,
+    /// `INV-002`: unconditionally `false`.
+    pub geotechnical_signoff: bool,
+    /// `INV-002`: unconditionally `false`.
+    pub regulatory_compliance_claim: bool,
+    /// Self-verifying BLAKE3 digest of the canonical `CLRB` body.
+    pub clearance_digest: Digest32,
+}
+
+impl RecoveryClearance {
+    /// Build a canonical verified [`RecoveryClearance`], sorting `segment_heads` ascending and
+    /// refusing duplicate `cell_id`s or invalid metadata.
+    #[allow(clippy::too_many_arguments)]
+    pub fn build(
+        node_id: impl Into<String>,
+        issued_by: impl Into<String>,
+        mut segment_heads: Vec<VerifiedHeadBinding>,
+        obligation_head_digest: Digest32,
+        obligation_segment_count: u32,
+        obligation_event_count: u64,
+        obligation_open_count: u64,
+    ) -> Result<Self, CertError> {
+        segment_heads.sort();
+        let mut clearance = Self {
+            format_version: FMT_CLEARANCE_V1,
+            node_id: node_id.into(),
+            issued_by: issued_by.into(),
+            segment_heads,
+            obligation_head_digest,
+            obligation_segment_count,
+            obligation_event_count,
+            obligation_open_count,
+            reserve_disclosure_claim: false,
+            execution_authorized: false,
+            geotechnical_signoff: false,
+            regulatory_compliance_claim: false,
+            clearance_digest: Digest32([0u8; 32]),
+        };
+        clearance.validate_fields()?;
+        clearance.clearance_digest = clearance.compute_digest()?;
+        Ok(clearance)
+    }
+
+    fn validate_fields(&self) -> Result<(), CertError> {
+        if self.format_version != FMT_CLEARANCE_V1 {
+            return Err(CertError::Codec(CodecError::UnsupportedVersion {
+                actual: self.format_version,
+                min_supported: FMT_CLEARANCE_V1,
+                max_supported: FMT_CLEARANCE_V1,
+            }));
+        }
+        if self.node_id.is_empty()
+            || self.node_id.len() > MAX_CERT_STR_BYTES
+            || self.node_id.trim() != self.node_id
+            || self.node_id.chars().any(char::is_control)
+        {
+            return Err(CertError::InvalidField {
+                field: "node_id",
+                detail: format!(
+                    "must be a trimmed non-control string of length 1..={MAX_CERT_STR_BYTES}"
+                ),
+            });
+        }
+        if self.issued_by.is_empty()
+            || self.issued_by.len() > MAX_CERT_STR_BYTES
+            || self.issued_by.trim() != self.issued_by
+            || self.issued_by.chars().any(char::is_control)
+        {
+            return Err(CertError::InvalidField {
+                field: "issued_by",
+                detail: format!(
+                    "must be a trimmed non-control string of length 1..={MAX_CERT_STR_BYTES}"
+                ),
+            });
+        }
+        if self.segment_heads.len() > MAX_CLEARANCE_SEGMENTS {
+            return Err(CertError::Codec(CodecError::LengthOutOfBounds {
+                len: self.segment_heads.len(),
+                max: MAX_CLEARANCE_SEGMENTS,
+            }));
+        }
+        for binding in &self.segment_heads {
+            binding.validate()?;
+        }
+        if self
+            .segment_heads
+            .windows(2)
+            .any(|w| w[0].cell_id >= w[1].cell_id)
+        {
+            return Err(CertError::NonCanonicalInputs);
+        }
+        if self.obligation_open_count > self.obligation_event_count {
+            return Err(CertError::InvalidField {
+                field: "obligation_open_count",
+                detail: format!(
+                    "open count {} exceeds total events {}",
+                    self.obligation_open_count, self.obligation_event_count
+                ),
+            });
+        }
+        if self.obligation_segment_count == 0
+            && (self.obligation_event_count != 0
+                || self.obligation_head_digest != Digest32([0u8; 32]))
+        {
+            return Err(CertError::InvalidField {
+                field: "obligation_segment_count",
+                detail: "zero obligation segments require zero events and zero head digest"
+                    .to_string(),
+            });
+        }
+        if self.reserve_disclosure_claim
+            || self.execution_authorized
+            || self.geotechnical_signoff
+            || self.regulatory_compliance_claim
+        {
+            return Err(CertError::InvalidField {
+                field: "inv_002_flags",
+                detail: "INV-002 forbids any authority flag from being true".to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    fn encode_body_fields(&self, enc: &mut Encoder) -> Result<(), CertError> {
+        enc.try_put_str(&self.node_id)?;
+        enc.try_put_str(&self.issued_by)?;
+        enc.put_canonical_seq(&self.segment_heads, |e, b| {
+            e.put_str(&b.cell_id);
+            e.put_u64(b.record_count);
+            e.put_fixed(b.head_hash.as_bytes());
+            e.put_fixed(b.mmr_root.as_bytes());
+            e.put_fixed(b.segment_file_sha256.as_bytes());
+        })?;
+        enc.put_fixed(self.obligation_head_digest.as_bytes());
+        enc.put_u32(self.obligation_segment_count);
+        enc.put_u64(self.obligation_event_count);
+        enc.put_u64(self.obligation_open_count);
+        // INV-002 flags bitmask: always 0x00 in every valid clearance.
+        enc.put_u8(0);
+        Ok(())
+    }
+
+    /// Recompute the canonical BLAKE3 digest over all clearance body fields.
+    pub fn compute_digest(&self) -> Result<Digest32, CertError> {
+        self.validate_fields()?;
+        let mut enc = Encoder::new_frame(TAG_CLEARANCE_BODY, self.format_version);
+        self.encode_body_fields(&mut enc)?;
+        Ok(blake3_hash(&enc.finish()))
+    }
+
+    /// Verify field invariants, `INV-002` flags, canonical ordering, and exact BLAKE3 binding.
+    pub fn verify(&self) -> Result<(), CertError> {
+        let actual = self.compute_digest()?;
+        if actual != self.clearance_digest {
+            return Err(CertError::DigestMismatch {
+                expected: self.clearance_digest,
+                actual,
+            });
+        }
+        Ok(())
+    }
+
+    /// Verify this clearance against a live node's identity, verified authority segment heads, and
+    /// verified obligation WAL head before permitting exit from `ReadOnlyAuditRequired`.
+    pub fn verify_against_heads(
+        &self,
+        expected_node_id: &str,
+        live_segments: &[VerifiedHeadBinding],
+        live_obligation_head: Digest32,
+        live_obligation_segments: u32,
+        live_obligation_events: u64,
+    ) -> Result<(), CertError> {
+        self.verify()?;
+        if self.node_id != expected_node_id {
+            return Err(CertError::InvalidField {
+                field: "node_id",
+                detail: format!(
+                    "clearance node_id '{}' does not match live node '{}'",
+                    self.node_id, expected_node_id
+                ),
+            });
+        }
+        let mut sorted_live = live_segments.to_vec();
+        sorted_live.sort();
+        if sorted_live.windows(2).any(|w| w[0].cell_id >= w[1].cell_id) {
+            return Err(CertError::NonCanonicalInputs);
+        }
+        if self.segment_heads != sorted_live {
+            return Err(CertError::InvalidField {
+                field: "segment_heads",
+                detail: format!(
+                    "clearance binds {} segment(s) that do not match live verified segment heads ({} segment(s))",
+                    self.segment_heads.len(),
+                    sorted_live.len()
+                ),
+            });
+        }
+        if self.obligation_head_digest != live_obligation_head
+            || self.obligation_segment_count != live_obligation_segments
+            || self.obligation_event_count != live_obligation_events
+        {
+            return Err(CertError::InvalidField {
+                field: "obligation_head_digest",
+                detail: format!(
+                    "clearance obligation binding (segs={}, events={}, head={}) does not match live store (segs={live_obligation_segments}, events={live_obligation_events}, head={live_obligation_head})",
+                    self.obligation_segment_count,
+                    self.obligation_event_count,
+                    self.obligation_head_digest
+                ),
+            });
+        }
+        Ok(())
+    }
+
+    /// Encode this verified clearance into a canonical `FMNE` + `CLRN` v1 + CRC32C frame.
+    pub fn to_bytes(&self) -> Result<Vec<u8>, CertError> {
+        self.verify()?;
+        let mut enc = Encoder::new_frame(TAG_CLEARANCE, self.format_version);
+        self.encode_body_fields(&mut enc)?;
+        enc.put_fixed(self.clearance_digest.as_bytes());
+        Ok(enc.finish())
+    }
+
+    /// Decode and verify an `FMNE` + `CLRN` v1 frame with pre-allocation `Decoder::remaining()`
+    /// OOM guards (`PO-PORT-1`, `NB-20.1`).
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, CertError> {
+        let mut dec =
+            Decoder::open_frame(bytes, TAG_CLEARANCE, FMT_CLEARANCE_V1, FMT_CLEARANCE_V1)?;
+        let format_version = dec.version();
+        let node_id = dec.get_str(MAX_CERT_STR_BYTES)?.to_string();
+        let issued_by = dec.get_str(MAX_CERT_STR_BYTES)?.to_string();
+        let seg_count = dec.get_u32()? as usize;
+        if seg_count > MAX_CLEARANCE_SEGMENTS {
+            return Err(CertError::Codec(CodecError::LengthOutOfBounds {
+                len: seg_count,
+                max: MAX_CLEARANCE_SEGMENTS,
+            }));
+        }
+        // Pre-allocation OOM guard: refuse declared counts that cannot physically fit in remaining bytes.
+        let min_needed = seg_count.saturating_mul(MIN_HEAD_BINDING_WIRE_BYTES);
+        let remaining = dec.remaining();
+        if min_needed > remaining {
+            return Err(CertError::Codec(CodecError::UnexpectedEof {
+                needed: min_needed,
+                remaining,
+            }));
+        }
+        let mut segment_heads: Vec<VerifiedHeadBinding> = Vec::with_capacity(seg_count);
+        for _ in 0..seg_count {
+            let cell_id = dec.get_str(MAX_CERT_STR_BYTES)?.to_string();
+            let record_count = dec.get_u64()?;
+            let head_hash = Digest32(dec.get_fixed::<32>()?);
+            let mmr_root = Digest32(dec.get_fixed::<32>()?);
+            let segment_file_sha256 = Digest32(dec.get_fixed::<32>()?);
+            let item = VerifiedHeadBinding {
+                cell_id,
+                record_count,
+                head_hash,
+                mmr_root,
+                segment_file_sha256,
+            };
+            if let Some(prev) = segment_heads.last()
+                && prev.cell_id >= item.cell_id
+            {
+                return Err(CertError::NonCanonicalInputs);
+            }
+            segment_heads.push(item);
+        }
+        let obligation_head_digest = Digest32(dec.get_fixed::<32>()?);
+        let obligation_segment_count = dec.get_u32()?;
+        let obligation_event_count = dec.get_u64()?;
+        let obligation_open_count = dec.get_u64()?;
+        let flags = dec.get_u8()?;
+        if flags != 0 {
+            return Err(CertError::InvalidField {
+                field: "inv_002_flags",
+                detail: format!("INV-002 authority flags byte must be 0x00, got {flags:#04x}"),
+            });
+        }
+        let clearance_digest = Digest32(dec.get_fixed::<32>()?);
+        dec.finish()?;
+
+        let clearance = Self {
+            format_version,
+            node_id,
+            issued_by,
+            segment_heads,
+            obligation_head_digest,
+            obligation_segment_count,
+            obligation_event_count,
+            obligation_open_count,
+            reserve_disclosure_claim: false,
+            execution_authorized: false,
+            geotechnical_signoff: false,
+            regulatory_compliance_claim: false,
+            clearance_digest,
+        };
+        clearance.verify()?;
+        Ok(clearance)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -557,5 +955,136 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn test_recovery_clearance_roundtrip_tamper_oom_and_head_binding() {
+        let b1 = VerifiedHeadBinding::new(
+            "CELL-SITE(lumwana)",
+            4,
+            sha256(b"head-lumwana"),
+            blake3_hash(b"mmr-lumwana"),
+            sha256(b"file-lumwana"),
+        );
+        let b2 = VerifiedHeadBinding::new(
+            "CELL-FLOW(lumwana)",
+            2,
+            sha256(b"head-flow"),
+            blake3_hash(b"mmr-flow"),
+            sha256(b"file-flow"),
+        );
+        let ob_head = blake3_hash(b"ob-wal-chain-3-segs");
+        let clearance = RecoveryClearance::build(
+            "site-lumwana",
+            "fmine doctor",
+            vec![b1.clone(), b2.clone()],
+            ob_head,
+            3,
+            12,
+            1,
+        )
+        .expect("build clearance");
+
+        // Canonical sort by cell_id.
+        assert_eq!(clearance.segment_heads[0].cell_id, "CELL-FLOW(lumwana)");
+        assert_eq!(clearance.segment_heads[1].cell_id, "CELL-SITE(lumwana)");
+        assert!(!clearance.reserve_disclosure_claim);
+        assert!(!clearance.execution_authorized);
+        assert!(!clearance.geotechnical_signoff);
+        assert!(!clearance.regulatory_compliance_claim);
+
+        // Exact byte-for-byte round-trip.
+        let bytes = clearance.to_bytes().expect("encode clearance");
+        let decoded = RecoveryClearance::from_bytes(&bytes).expect("decode clearance");
+        assert_eq!(clearance, decoded);
+        assert_eq!(decoded.to_bytes().expect("re-encode"), bytes);
+
+        // Single-bit flip in EVERY byte of the serialized frame must be refused.
+        for pos in 0..bytes.len() {
+            let mut tampered = bytes.clone();
+            tampered[pos] ^= 0x01;
+            assert!(
+                RecoveryClearance::from_bytes(&tampered).is_err(),
+                "bit flip at byte {pos} should have been refused"
+            );
+        }
+
+        // Exact head verification passes regardless of caller slice order.
+        clearance
+            .verify_against_heads("site-lumwana", &[b1.clone(), b2.clone()], ob_head, 3, 12)
+            .expect("exact head match passes");
+
+        // Mismatched node_id, missing segment, altered head, or altered obligation head MUST fail.
+        assert!(
+            clearance
+                .verify_against_heads("site-other", &[b1.clone(), b2.clone()], ob_head, 3, 12)
+                .is_err()
+        );
+        assert!(
+            clearance
+                .verify_against_heads("site-lumwana", std::slice::from_ref(&b1), ob_head, 3, 12)
+                .is_err()
+        );
+        let mut bad_b1 = b1.clone();
+        bad_b1.head_hash = sha256(b"tampered-head");
+        assert!(
+            clearance
+                .verify_against_heads("site-lumwana", &[bad_b1, b2.clone()], ob_head, 3, 12)
+                .is_err()
+        );
+        assert!(
+            clearance
+                .verify_against_heads(
+                    "site-lumwana",
+                    &[b1.clone(), b2.clone()],
+                    blake3_hash(b"other-ob-head"),
+                    3,
+                    12,
+                )
+                .is_err()
+        );
+
+        // Hostile OOM count (4096 segments declared in tiny frame) refused before allocation.
+        let mut hostile = Encoder::new_frame(TAG_CLEARANCE, FMT_CLEARANCE_V1);
+        hostile.put_str("site-lumwana");
+        hostile.put_str("fmine doctor");
+        hostile.put_u32(MAX_CLEARANCE_SEGMENTS as u32);
+        let hostile_bytes = hostile.finish();
+        assert!(matches!(
+            RecoveryClearance::from_bytes(&hostile_bytes),
+            Err(CertError::Codec(CodecError::UnexpectedEof { .. }))
+        ));
+
+        // Hostile non-zero INV-002 flag byte refused even with valid CRC32C.
+        let mut bad_flags = Encoder::new_frame(TAG_CLEARANCE, FMT_CLEARANCE_V1);
+        bad_flags.put_str("site-lumwana");
+        bad_flags.put_str("fmine doctor");
+        bad_flags.put_u32(0);
+        bad_flags.put_fixed(&[0u8; 32]);
+        bad_flags.put_u32(0);
+        bad_flags.put_u64(0);
+        bad_flags.put_u64(0);
+        bad_flags.put_u8(0x01); // illegal INV-002 bit
+        bad_flags.put_fixed(&[0u8; 32]);
+        let bad_flags_bytes = bad_flags.finish();
+        assert!(matches!(
+            RecoveryClearance::from_bytes(&bad_flags_bytes),
+            Err(CertError::InvalidField {
+                field: "inv_002_flags",
+                ..
+            })
+        ));
+
+        // Duplicate cell_id refused at build time.
+        let dup = RecoveryClearance::build(
+            "site-lumwana",
+            "fmine doctor",
+            vec![b1.clone(), b1],
+            Digest32([0u8; 32]),
+            0,
+            0,
+            0,
+        );
+        assert_eq!(dup, Err(CertError::NonCanonicalInputs));
     }
 }
