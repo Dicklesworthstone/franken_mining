@@ -1,0 +1,36 @@
+# registries/loc_includes_ratchet.toml — Non-Regressing Exiled Test Ratchet (NB-19.4, bd-c36z.4)
+#
+# Freezes external `include!()` / `#[path = "..."]` Rust files pulled from outside an owning crate
+# directory (e.g. `crates/xtask/testdata/`) at the 2026-12-10 baseline while `bd-qrnz` folds them
+# back into their owning crates. Every unlisted workspace crate is locked at 0 files / 0 external LOC.
+# Numbers here may ONLY move downward toward 0/0.
+
+schema_version = 1
+baseline_date = "2026-12-10"
+max_total_files = 98
+max_total_external_loc = 45796
+
+[[crate]]
+name = "fmine-cli"
+max_files = 59
+max_external_loc = 30056
+
+[[crate]]
+name = "fmine-metrics"
+max_files = 13
+max_external_loc = 6890
+
+[[crate]]
+name = "fmine-plant"
+max_files = 8
+max_external_loc = 2044
+
+[[crate]]
+name = "fmine-public"
+max_files = 16
+max_external_loc = 5555
+
+[[crate]]
+name = "fmine-registry"
+max_files = 2
+max_external_loc = 1251

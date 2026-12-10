@@ -19,7 +19,7 @@ Adit inline-mode operations console and `INT-FTUI-001` gate (`BD-245`, plan §30
 ## 3. Outputs
 - [`OpsSnapshot`] with canonical `TUI0` v1 BLAKE3 `snapshot_digest` (`INV-010`).
 - Deterministic inline-mode [`FrameBuffer`] (`PlainText` and `InlineAnsi`) with `TUIF` v1 BLAKE3 `frame_digest`, preserving terminal scrollback (never entering alternate screen) and carrying the permanent `INV-002` no-claim footer.
-- [`TuiGateReport`] (`INT-FTUI-001`) with structured violations and canonical `TUIG` v1 BLAKE3 `gate_digest`.
+- [`TuiGateReport`] (`INT-FTUI-001-STD-FALLBACK`, `frankentui_linked: false` while running on the pure-`std` inline backend; `NB-19.2`, Plan §34.2) with structured violations and canonical `TUIG` v1 BLAKE3 `gate_digest`.
 
 ## 4. Invariants
 - `INT-FTUI-001` inline mode: Rendered ANSI output NEVER emits alternate-screen enter/exit escapes (`\x1b[?1049h`, `\x1b[?47h`, `\x1b[?1047h`).
@@ -52,7 +52,7 @@ Adit inline-mode operations console and `INT-FTUI-001` gate (`BD-245`, plan §30
 - Planted `INT-FTUI-001` mutant tests (alternate-screen escape injection, missing `INV-002` footer, unregistered refusal code, mutating verb leak, ANSI escape injection in cell IDs, unauthorized MNPI/venture wall access) that MUST fail closed.
 
 ## 10. Known gaps
-- `frankentui` (`ftui =0.9.0` in `franken-stack.lock`, `0.11.1` locally, `FD-FTUI-00`) currently declares `LicenseRef-MIT-OpenAI-Anthropic-Rider` (pending `RISK-17` admission in `deny.toml`) and its optional `asupersync` feature pins `asupersync =0.5.0`/`0.7.0` rather than the workspace single-package-id `asupersync =0.6.2` (`INT-AS-001`). `fmine-tui` implements the Elm-architecture (`Model`/`Msg`/`update`/`view`) inline-mode terminal ops console directly in pure std Rust over `fmine-service`/`fmine-sync`/`fmine-telemetry`/`fmine-runtime` until `frankentui` aligns on `asupersync =0.6.2` and `deny.toml` admits it.
+- `frankentui` (`ftui =0.9.0` in `franken-stack.lock`, `0.11.1` locally, `FD-FTUI-00`) is not linked in `Cargo.lock` pending `asupersync =0.6.2` convergence (`bd-s7mp.5`). `fmine-tui` implements the Elm-architecture (`Model`/`Msg`/`update`/`view`) inline-mode terminal ops console directly in pure std Rust over `fmine-service`/`fmine-sync`/`fmine-telemetry`/`fmine-runtime` and honestly reports `"gate":"INT-FTUI-001-STD-FALLBACK"`, `"frankentui_linked":false`, `"mode":"std_inline_fallback"` on `--check-gate` (`NB-19.2`, `bd-c36z.2`).
 - Full raw-termios async keystroke polling over an `asupersync` terminal subscription loop will attach cleanly on top of [`OpsApp::update`] and [`render_frame`] once `FD-FTUI-00` lands.
 
 ## 11. Public API
@@ -60,7 +60,7 @@ Adit inline-mode operations console and `INT-FTUI-001` gate (`BD-245`, plan §30
 - `app`: `TuiPanel`, `RenderMode`, `PaletteMode`, `TuiAction`, `UpdateOutcome`, `OpsApp`, `parse_key_bytes`
 - `render`: `MIN_COLS`, `MAX_COLS`, `MIN_ROWS`, `MAX_ROWS`, `FrameBuffer`, `sanitize_terminal_text`, `render_frame`, `render_inline_update`
 - `daemon`: `snapshot_from_fmined_node`, `parse_fmined_status_json`, `parse_fmined_live_ipc_json`, `poll_fmined_socket` (`#[cfg(unix)]`), `demo_synthetic_snapshot`
-- `gate`: `GateViolation`, `TuiGateReport`, `verify_int_ftui_001`, `verify_workspace_int_ftui_001`
+- `gate`: `GATE_ID_STD_FALLBACK`, `RENDER_BACKEND_MODE`, `FRANKENTUI_LINKED`, `GateViolation`, `TuiGateReport`, `verify_int_ftui_001`, `verify_workspace_int_ftui_001`
 
 ## 12. Proof obligations
 - `BD-245`, `INT-FTUI-001`: all 5 plan §30.3 ops panels (`SyncLag`, `IngestRho`, `Obligations`, `PostingSlots`, `Refusals`) plus `Overview` render deterministically in inline mode with zero alternate-screen escapes, permanent `INV-002` footer, `CATALOG` refusal parity, `ContinuityReceipt` tamper refusal (`FMINE-REF-505`), `INV-007` MNPI/venture wall refusal (`FMINE-REF-301`/`302`), terminal escape neutralization, zero write verbs outside `registries/verbs.toml`, live `FminedServer` Unix-socket polling, and live `fmine-tui` binary `--check-gate` / `--demo --once` execution.

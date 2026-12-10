@@ -17,7 +17,10 @@ pub use daemon::{
     demo_synthetic_snapshot, parse_fmined_live_ipc_json, parse_fmined_status_json,
     snapshot_from_fmined_node,
 };
-pub use gate::{GateViolation, TuiGateReport, verify_int_ftui_001, verify_workspace_int_ftui_001};
+pub use gate::{
+    FRANKENTUI_LINKED, GATE_ID_STD_FALLBACK, GateViolation, RENDER_BACKEND_MODE, TuiGateReport,
+    verify_int_ftui_001, verify_workspace_int_ftui_001,
+};
 pub use render::{
     FrameBuffer, MAX_COLS, MAX_ROWS, MIN_COLS, MIN_ROWS, render_frame, render_inline_update,
     sanitize_terminal_text,

@@ -498,10 +498,33 @@ fn main() -> ExitCode {
                 ExitCode::from(2)
             }
         },
-        "check-loc-includes" => {
-            println!("{}", xtask::loc::audit_external_includes(&root).log_line());
-            ExitCode::SUCCESS
-        }
+        "check-int-honesty" => match xtask::int_as::check_int_honesty(&root) {
+            Ok(report) => {
+                println!("{}", report.log_line());
+                ExitCode::SUCCESS
+            }
+            Err(errs) => {
+                for e in errs {
+                    eprintln!("ERROR [check-int-honesty]: {e}");
+                }
+                ExitCode::from(2)
+            }
+        },
+        "check-loc-includes" => match xtask::loc::check_loc_includes_ratchet(&root) {
+            Ok(report) => {
+                println!("{}", report.log_line());
+                for hint in &report.burn_down_hints {
+                    println!("HINT [check-loc-includes]: {hint}");
+                }
+                ExitCode::SUCCESS
+            }
+            Err(errs) => {
+                for e in errs {
+                    eprintln!("ERROR [check-loc-includes]: {e}");
+                }
+                ExitCode::from(2)
+            }
+        },
         "check-all" => match xtask::check_all(&root) {
             Ok(report) => {
                 println!(
@@ -551,6 +574,9 @@ fn main() -> ExitCode {
                 if let Ok((report, lock)) = xtask::int_as::check_int_as_001a(&root) {
                     println!("{}", report.status_line(&lock));
                 }
+                if let Ok(report) = xtask::int_as::check_int_honesty(&root) {
+                    println!("{}", report.log_line());
+                }
                 if let Ok(report) = xtask::beads::check_beads(&root) {
                     println!("{}", report.log_line());
                     for w in &report.warnings {
@@ -575,8 +601,12 @@ fn main() -> ExitCode {
                         }
                     }
                 }
-                let ext_inc = xtask::loc::audit_external_includes(&root);
-                println!("{}", ext_inc.log_line());
+                if let Ok(ratchet) = xtask::loc::check_loc_includes_ratchet(&root) {
+                    println!("{}", ratchet.log_line());
+                    for hint in &ratchet.burn_down_hints {
+                        println!("HINT [check-loc-includes]: {hint}");
+                    }
+                }
                 ExitCode::SUCCESS
             }
             Err(errs) => {

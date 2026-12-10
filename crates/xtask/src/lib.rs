@@ -1146,7 +1146,13 @@ pub fn check_all(root: &Path) -> Result<LocReport, Vec<String>> {
     if let Err(e) = int_as::check_int_as_001a(root) {
         all_errors.extend(e);
     }
+    if let Err(e) = int_as::check_int_honesty(root) {
+        all_errors.extend(e);
+    }
     if let Err(e) = check_stack_lock(root) {
+        all_errors.extend(e);
+    }
+    if let Err(e) = loc::check_loc_includes_ratchet(root) {
         all_errors.extend(e);
     }
     // BD-324: check-beads runs on every real checkout, every CI run, and whenever `.beads` exists.
@@ -1384,7 +1390,7 @@ pub(crate) fn count_rust_loc(dir: &Path) -> usize {
     fmine_registry::catalog::count_rust_loc(dir)
 }
 
-fn collect_rs_files(dir: &Path) -> Vec<PathBuf> {
+pub(crate) fn collect_rs_files(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     if !dir.exists() {
         return out;

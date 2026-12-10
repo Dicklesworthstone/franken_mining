@@ -844,6 +844,224 @@ pub fn audit_external_includes(root: &Path) -> ExternalIncludeReport {
     }
 }
 
+/// Non-regressing exiled-test ratchet registry path (`NB-19.4`, `bd-c36z.4`).
+pub const INCLUDES_RATCHET_PATH: &str = "registries/loc_includes_ratchet.toml";
+
+/// Result of enforcing [`INCLUDES_RATCHET_PATH`] against live [`audit_external_includes`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExternalIncludeRatchetReport {
+    pub audit: ExternalIncludeReport,
+    pub max_total_files: usize,
+    pub max_total_external_loc: usize,
+    pub burn_down_hints: Vec<String>,
+}
+
+impl ExternalIncludeRatchetReport {
+    /// Structured JSONL summary emitted by `xtask check-all` and `xtask check-loc-includes`.
+    #[must_use]
+    pub fn log_line(&self) -> String {
+        let items: Vec<String> = self
+            .audit
+            .rows
+            .iter()
+            .map(|r| {
+                format!(
+                    "{{\"crate\":\"{}\",\"files\":{},\"external_loc\":{}}}",
+                    escape_json_str(&r.crate_name),
+                    r.files,
+                    r.external_loc
+                )
+            })
+            .collect();
+        format!(
+            "{{\"check\":\"loc-external-includes\",\"ratchet_ok\":true,\"crates_with_external\":{},\"external_files\":{},\"max_files\":{},\"external_loc\":{},\"max_loc\":{},\"xtask_loc\":{},\"crates\":[{}]}}",
+            self.audit.rows.len(),
+            self.audit.total_files,
+            self.max_total_files,
+            self.audit.total_external_loc,
+            self.max_total_external_loc,
+            self.audit.xtask_loc,
+            items.join(",")
+        )
+    }
+}
+
+struct ParsedIncludesRatchet {
+    max_total_files: usize,
+    max_total_loc: usize,
+    per_crate: BTreeMap<String, (usize, usize)>,
+}
+
+fn parse_includes_ratchet(text: &str) -> Result<ParsedIncludesRatchet, String> {
+    let mut max_total_files: Option<usize> = None;
+    let mut max_total_loc: Option<usize> = None;
+    let mut per_crate: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    let mut in_crate = false;
+    let mut cur_name: Option<String> = None;
+    let mut cur_files: Option<usize> = None;
+    let mut cur_loc: Option<usize> = None;
+
+    let flush = |in_crate: bool,
+                 name: &mut Option<String>,
+                 files: &mut Option<usize>,
+                 loc: &mut Option<usize>,
+                 out: &mut BTreeMap<String, (usize, usize)>|
+     -> Result<(), String> {
+        if !in_crate {
+            return Ok(());
+        }
+        let n = name.take().ok_or("[[crate]] entry missing name")?;
+        let f = files
+            .take()
+            .ok_or_else(|| format!("[[crate]] '{n}' missing max_files"))?;
+        let l = loc
+            .take()
+            .ok_or_else(|| format!("[[crate]] '{n}' missing max_external_loc"))?;
+        if out.insert(n.clone(), (f, l)).is_some() {
+            return Err(format!("duplicate [[crate]] ratchet entry '{n}'"));
+        }
+        Ok(())
+    };
+
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line == "[[crate]]" {
+            flush(
+                in_crate,
+                &mut cur_name,
+                &mut cur_files,
+                &mut cur_loc,
+                &mut per_crate,
+            )?;
+            in_crate = true;
+            continue;
+        }
+        if !in_crate {
+            if let Some(v) = crate::strip_kv_usize(line, "max_total_files") {
+                max_total_files = Some(v);
+            } else if let Some(v) = crate::strip_kv_usize(line, "max_total_external_loc") {
+                max_total_loc = Some(v);
+            }
+        } else if let Some(v) = crate::strip_kv_str(line, "name") {
+            cur_name = Some(v);
+        } else if let Some(v) = crate::strip_kv_usize(line, "max_files") {
+            cur_files = Some(v);
+        } else if let Some(v) = crate::strip_kv_usize(line, "max_external_loc") {
+            cur_loc = Some(v);
+        }
+    }
+    flush(
+        in_crate,
+        &mut cur_name,
+        &mut cur_files,
+        &mut cur_loc,
+        &mut per_crate,
+    )?;
+
+    let max_total_files = max_total_files.ok_or("missing max_total_files")?;
+    let max_total_loc = max_total_loc.ok_or("missing max_total_external_loc")?;
+    Ok(ParsedIncludesRatchet {
+        max_total_files,
+        max_total_loc,
+        per_crate,
+    })
+}
+
+/// Enforce the hard non-regressing external-include ratchet (`NB-19.4`, `bd-c36z.4`):
+/// fails closed whenever any crate exceeds its ratcheted `(max_files, max_external_loc)` or any
+/// unlisted crate introduces an external `include!()` / `#[path]` outside its own directory.
+pub fn check_loc_includes_ratchet(
+    root: &Path,
+) -> Result<ExternalIncludeRatchetReport, Vec<String>> {
+    let ratchet_path = root.join(INCLUDES_RATCHET_PATH);
+    let text = fs::read_to_string(&ratchet_path).map_err(|e| {
+        vec![format!(
+            "check-loc-includes: cannot read {INCLUDES_RATCHET_PATH}: {e}"
+        )]
+    })?;
+    let ParsedIncludesRatchet {
+        max_total_files,
+        max_total_loc: max_total_external_loc,
+        per_crate,
+    } = parse_includes_ratchet(&text).map_err(|e| {
+        vec![format!(
+            "check-loc-includes: malformed {INCLUDES_RATCHET_PATH}: {e}"
+        )]
+    })?;
+
+    let audit = audit_external_includes(root);
+    let mut errors = Vec::new();
+    let mut burn_down_hints = Vec::new();
+    let mut seen_crates = BTreeMap::new();
+
+    for row in &audit.rows {
+        seen_crates.insert(row.crate_name.as_str(), (row.files, row.external_loc));
+        match per_crate.get(&row.crate_name) {
+            None => errors.push(format!(
+                "check-loc-includes: unlisted crate '{}' introduced {} external include file(s) ({} LOC); \
+                 unlisted crates are locked at 0/0 — keep tests inside crates/{}/",
+                row.crate_name, row.files, row.external_loc, row.crate_name
+            )),
+            Some(&(max_f, max_l)) => {
+                if row.files > max_f {
+                    errors.push(format!(
+                        "check-loc-includes: crate '{}' has {} external include files > ratcheted max {} \
+                         ({INCLUDES_RATCHET_PATH})",
+                        row.crate_name, row.files, max_f
+                    ));
+                }
+                if row.external_loc > max_l {
+                    errors.push(format!(
+                        "check-loc-includes: crate '{}' has {} external include LOC > ratcheted max {} \
+                         ({INCLUDES_RATCHET_PATH})",
+                        row.crate_name, row.external_loc, max_l
+                    ));
+                }
+                if row.files < max_f || row.external_loc < max_l {
+                    burn_down_hints.push(format!(
+                        "crate '{}' burned down to {}/{} (ratchet {}/{}); tighten {INCLUDES_RATCHET_PATH}",
+                        row.crate_name, row.files, row.external_loc, max_f, max_l
+                    ));
+                }
+            }
+        }
+    }
+    for (name, &(max_f, max_l)) in &per_crate {
+        if !seen_crates.contains_key(name.as_str()) && (max_f > 0 || max_l > 0) {
+            burn_down_hints.push(format!(
+                "crate '{name}' reached 0/0 (ratchet {max_f}/{max_l}); remove or zero its row in {INCLUDES_RATCHET_PATH}"
+            ));
+        }
+    }
+
+    if audit.total_files > max_total_files {
+        errors.push(format!(
+            "check-loc-includes: workspace total external_files {} > ratcheted max {} ({INCLUDES_RATCHET_PATH})",
+            audit.total_files, max_total_files
+        ));
+    }
+    if audit.total_external_loc > max_total_external_loc {
+        errors.push(format!(
+            "check-loc-includes: workspace total external_loc {} > ratcheted max {} ({INCLUDES_RATCHET_PATH})",
+            audit.total_external_loc, max_total_external_loc
+        ));
+    }
+
+    if errors.is_empty() {
+        Ok(ExternalIncludeRatchetReport {
+            audit,
+            max_total_files,
+            max_total_external_loc,
+            burn_down_hints,
+        })
+    } else {
+        Err(errors)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1466,5 +1684,97 @@ mod tests {
             "{}",
             ctrl.log_line()
         );
+    }
+
+    fn setup_ratchet_fixture(tag: &str) -> std::path::PathBuf {
+        let root =
+            std::env::temp_dir().join(format!("xtask-loc-ratchet-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("registries")).expect("reg");
+        fs::create_dir_all(root.join("crates/alpha/tests")).expect("alpha");
+        fs::create_dir_all(root.join("crates/beta/tests")).expect("beta");
+        fs::create_dir_all(root.join("crates/xtask/testdata")).expect("ext");
+        fs::write(
+            root.join(BUDGET_PATH),
+            "[[crate]]\nname = \"alpha\"\nplanned_loc = 100\nceiling_loc = 115\n\n\
+             [[crate]]\nname = \"beta\"\nplanned_loc = 100\nceiling_loc = 115\n",
+        )
+        .expect("budget");
+        fs::write(
+            root.join("crates/alpha/tests/t.rs"),
+            "include!(\"../../xtask/testdata/ext_a.rs\");\n",
+        )
+        .expect("alpha test");
+        fs::write(
+            root.join("crates/xtask/testdata/ext_a.rs"),
+            "fn a() {}\nfn b() {}\n",
+        )
+        .expect("ext_a");
+        fs::write(
+            root.join(INCLUDES_RATCHET_PATH),
+            "schema_version = 1\nmax_total_files = 1\nmax_total_external_loc = 2\n\n\
+             [[crate]]\nname = \"alpha\"\nmax_files = 1\nmax_external_loc = 2\n",
+        )
+        .expect("ratchet");
+        root
+    }
+
+    #[test]
+    fn test_loc_includes_ratchet_passes_at_baseline() {
+        let root = setup_ratchet_fixture("baseline");
+        let rep = check_loc_includes_ratchet(&root).expect("passes at baseline");
+        assert_eq!(
+            (rep.audit.total_files, rep.audit.total_external_loc),
+            (1, 2)
+        );
+        assert!(rep.burn_down_hints.is_empty());
+        assert!(rep.log_line().contains("\"ratchet_ok\":true"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_loc_includes_ratchet_refuses_new_exiled_file_or_loc_increase() {
+        let root = setup_ratchet_fixture("increase");
+        fs::write(
+            root.join("crates/xtask/testdata/ext_a.rs"),
+            "fn a() {}\nfn b() {}\nfn c() {}\n",
+        )
+        .expect("grow ext_a");
+        let errs = check_loc_includes_ratchet(&root).expect_err("LOC growth must fail");
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("alpha") && e.contains("LOC")),
+            "{errs:?}"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_loc_includes_ratchet_refuses_unlisted_crate_exile() {
+        let root = setup_ratchet_fixture("unlisted");
+        fs::write(
+            root.join("crates/beta/tests/t.rs"),
+            "include!(\"../../xtask/testdata/ext_a.rs\");\n",
+        )
+        .expect("beta exile");
+        let errs = check_loc_includes_ratchet(&root).expect_err("unlisted crate exile must fail");
+        assert!(
+            errs.iter().any(|e| e.contains("unlisted crate 'beta'")),
+            "{errs:?}"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_loc_includes_ratchet_allows_burn_down_toward_zero() {
+        let root = setup_ratchet_fixture("burndown");
+        fs::write(root.join("crates/alpha/tests/t.rs"), "fn inline_now() {}\n").expect("inline");
+        let rep = check_loc_includes_ratchet(&root).expect("burn-down passes");
+        assert_eq!(
+            (rep.audit.total_files, rep.audit.total_external_loc),
+            (0, 0)
+        );
+        assert!(!rep.burn_down_hints.is_empty());
+        let _ = fs::remove_dir_all(&root);
     }
 }

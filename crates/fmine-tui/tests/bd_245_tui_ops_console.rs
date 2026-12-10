@@ -780,7 +780,8 @@ fn test_fmine_tui_binary_check_gate_demo_once_and_interactive_stdin() {
     let root = workspace_root();
     let bin = env!("CARGO_BIN_EXE_fmine-tui");
 
-    // 1. --check-gate exits 0 and emits passed=true INT-FTUI-001 JSON.
+    // 1. --check-gate exits 0 and emits honest INT-FTUI-001-STD-FALLBACK JSON (never bare INT-FTUI-001
+    //    while frankentui is absent from Cargo.lock; NB-19.2 / Plan §34.2).
     let gate_out = Command::new(bin)
         .arg("--workspace")
         .arg(&root)
@@ -793,8 +794,23 @@ fn test_fmine_tui_binary_check_gate_demo_once_and_interactive_stdin() {
         String::from_utf8_lossy(&gate_out.stderr)
     );
     let gate_stdout = String::from_utf8(gate_out.stdout).expect("utf8");
-    assert!(gate_stdout.contains("\"gate\":\"INT-FTUI-001\""));
-    assert!(gate_stdout.contains("\"passed\":true"));
+    assert!(
+        gate_stdout.contains("\"gate\":\"INT-FTUI-001-STD-FALLBACK\""),
+        "{gate_stdout}"
+    );
+    assert!(
+        !gate_stdout.contains("\"gate\":\"INT-FTUI-001\""),
+        "fallback binary must never claim bare INT-FTUI-001 pass: {gate_stdout}"
+    );
+    assert!(
+        gate_stdout.contains("\"frankentui_linked\":false"),
+        "{gate_stdout}"
+    );
+    assert!(
+        gate_stdout.contains("\"mode\":\"std_inline_fallback\""),
+        "{gate_stdout}"
+    );
+    assert!(gate_stdout.contains("\"passed\":true"), "{gate_stdout}");
 
     // 2. --demo --once renders inline ANSI frame with permanent INV-002 footer and zero alt-screen.
     let once_out = Command::new(bin)

@@ -25,6 +25,16 @@ use crate::snapshot::{OpsSnapshot, TUI_NO_CLAIM};
 /// Relative path to `registries/verbs.toml` inside a FrankenMining workspace.
 pub const VERBS_REGISTRY_REL_PATH: &str = "registries/verbs.toml";
 
+/// Honest gate identifier emitted while `fmine-tui` runs on the pure-`std` inline renderer
+/// without `frankentui` linked in `Cargo.lock` (`NB-19.2`, `bd-c36z.2`, Plan §34.2 `R7-C017`).
+pub const GATE_ID_STD_FALLBACK: &str = "INT-FTUI-001-STD-FALLBACK";
+
+/// Explicit backend mode label reported by `fmine-tui --check-gate`.
+pub const RENDER_BACKEND_MODE: &str = "std_inline_fallback";
+
+/// Compile-time truth flag: `frankentui` (`FD-FTUI-00`) is not linked in `Cargo.lock`.
+pub const FRANKENTUI_LINKED: bool = false;
+
 /// Read-only CLI verbs referenced by `fmine-tui` operator hints (`INT-FTUI-001`: every verb MUST
 /// exist in `registries/verbs.toml` with `mutates_authority = false`).
 pub const REFERENCED_READ_VERBS: [&str; 4] =
@@ -65,13 +75,16 @@ impl TuiGateReport {
         Err(Refusal::new(
             RefusalCode::NumericalCertificateFailed207,
             format!(
-                "INT-FTUI-001 gate failed with {} violation(s): {summary}",
+                "{GATE_ID_STD_FALLBACK} gate failed with {} violation(s): {summary}",
                 self.violations.len()
             ),
         ))
     }
 
     /// Canonical one-line JSON summary for CI and `fmine-tui --check-gate`.
+    ///
+    /// Emits `INT-FTUI-001-STD-FALLBACK` with `frankentui_linked: false` so an unlinked fallback
+    /// build never claims upstream `INT-FTUI-001` admission (`NB-19.2`, Plan §34.2).
     #[must_use]
     pub fn to_json_string(&self) -> String {
         let viols: Vec<String> = self
@@ -87,7 +100,7 @@ impl TuiGateReport {
             })
             .collect();
         format!(
-            "{{\"gate\":\"INT-FTUI-001\",\"passed\":{},\"panels_checked\":{},\"referenced_verbs_checked\":{},\"gate_digest\":\"{}\",\"violations\":[{}]}}",
+            "{{\"gate\":\"{GATE_ID_STD_FALLBACK}\",\"frankentui_linked\":{FRANKENTUI_LINKED},\"mode\":\"{RENDER_BACKEND_MODE}\",\"passed\":{},\"panels_checked\":{},\"referenced_verbs_checked\":{},\"gate_digest\":\"{}\",\"violations\":[{}]}}",
             self.passed,
             self.panels_checked,
             self.referenced_verbs_checked,

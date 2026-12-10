@@ -318,6 +318,243 @@ pub fn check_int_as_001a(root: &Path) -> Result<(Report, String), Vec<String>> {
     }
 }
 
+/// One `[[foundation]]` row parsed from `franken-stack.lock` for `check-int-honesty` (`NB-19.2`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StackFoundationRow {
+    name: String,
+    posture: String,
+    admission_gates: Vec<String>,
+    confined_to: Vec<String>,
+}
+
+/// Summary emitted by `xtask check-int-honesty` (`NB-19.2`, `bd-c36z.2`, Plan §34.2 `R7-C017`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IntHonestyReport {
+    pub consume_foundations: usize,
+    pub linked: usize,
+    pub unlinked: usize,
+    pub violations: usize,
+}
+
+impl IntHonestyReport {
+    /// Structured JSONL summary emitted by `xtask check-all` and `xtask check-int-honesty`.
+    #[must_use]
+    pub fn log_line(&self) -> String {
+        let verdict = if self.violations == 0 { "PASS" } else { "FAIL" };
+        format!(
+            "{{\"check\":\"check-int-honesty\",\"consume_foundations\":{},\"linked\":{},\"unlinked\":{},\"violations\":{},\"verdict\":\"{verdict}\"}}",
+            self.consume_foundations, self.linked, self.unlinked, self.violations
+        )
+    }
+}
+
+fn parse_stack_foundations(text: &str) -> Vec<StackFoundationRow> {
+    let mut rows = Vec::new();
+    let mut cur: Option<StackFoundationRow> = None;
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line == "[[foundation]]" {
+            if let Some(r) = cur.take() {
+                rows.push(r);
+            }
+            cur = Some(StackFoundationRow {
+                name: String::new(),
+                posture: String::new(),
+                admission_gates: Vec::new(),
+                confined_to: Vec::new(),
+            });
+            continue;
+        }
+        let Some(r) = cur.as_mut() else {
+            continue;
+        };
+        if let Some(v) = crate::strip_kv_str(line, "name") {
+            r.name = v;
+        } else if let Some(v) = crate::strip_kv_str(line, "posture") {
+            r.posture = v;
+        } else if let Some(v) = crate::strip_kv_str(line, "admission_gate") {
+            r.admission_gates = v
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+        } else if line.starts_with("confined_to")
+            && let Some((_, rhs)) = line.split_once('=')
+        {
+            r.confined_to = rhs
+                .split('"')
+                .skip(1)
+                .step_by(2)
+                .map(str::to_string)
+                .collect();
+        }
+    }
+    if let Some(r) = cur {
+        rows.push(r);
+    }
+    rows
+}
+
+fn parse_cargo_lock_packages(text: &str) -> BTreeSet<String> {
+    let mut pkgs = BTreeSet::new();
+    let mut in_pkg = false;
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line == "[[package]]" {
+            in_pkg = true;
+        } else if line.starts_with('[') {
+            in_pkg = false;
+        } else if in_pkg && let Some(name) = crate::strip_kv_str(line, "name") {
+            pkgs.insert(name);
+        }
+    }
+    pkgs
+}
+
+fn candidate_crates_for_foundation(foundation_name: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for part in foundation_name.split(',').map(str::trim) {
+        if part.is_empty() {
+            continue;
+        }
+        out.push(part.to_string());
+        match part {
+            "frankensqlite" => {
+                out.push("fsqlite".to_string());
+                out.push("fsqlite-core".to_string());
+            }
+            "frankentui" => out.push("ftui".to_string()),
+            "fastmcp-rust" => out.push("fastmcp".to_string()),
+            "frankenscipy" => out.push("fsci".to_string()),
+            "frankenpandas" => out.push("fp".to_string()),
+            "frankenjax" => out.push("fj-core".to_string()),
+            "frankengraphdb" => out.push("fgdb-types".to_string()),
+            "franken_networkx" => out.push("fnx-classes".to_string()),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn line_claims_unqualified_pass(line: &str) -> bool {
+    let upper = line.trim().to_ascii_uppercase();
+    if !upper.starts_with("VERDICT:") {
+        return false;
+    }
+    let qualifiers = [
+        "FALLBACK",
+        "KILL-",
+        "FAIL",
+        "DEFERRED",
+        "CONDITIONAL",
+        "UNLINKED",
+        "NOT_APPLICABLE",
+        "NOT APPLICABLE",
+        "PENDING",
+        "SKIPPED",
+    ];
+    if qualifiers.iter().any(|q| upper.contains(q)) {
+        return false;
+    }
+    upper.contains("PASS")
+}
+
+/// Verify Plan §34.2 (`R7-C017`/`R7-C083`) honesty: no `posture = "consume"` foundation absent
+/// from `Cargo.lock` may claim an unqualified `INT-*` PASS in `docs/delivery/INT-*.md` or emit
+/// a bare `"gate":"INT-..."` JSON label from its `confined_to` crate source (`NB-19.2`, `bd-c36z.2`).
+pub fn check_int_honesty(root: &Path) -> Result<IntHonestyReport, Vec<String>> {
+    let stack_text = fs::read_to_string(root.join("franken-stack.lock")).map_err(|e| {
+        vec![format!(
+            "check-int-honesty: cannot read franken-stack.lock: {e}"
+        )]
+    })?;
+    let lock_text = fs::read_to_string(root.join("Cargo.lock"))
+        .map_err(|e| vec![format!("check-int-honesty: cannot read Cargo.lock: {e}")])?;
+
+    let locked = parse_cargo_lock_packages(&lock_text);
+    let foundations = parse_stack_foundations(&stack_text);
+    let mut consume_foundations = 0usize;
+    let mut linked = 0usize;
+    let mut unlinked = 0usize;
+    let mut errors = Vec::new();
+
+    for row in &foundations {
+        if row.posture != "consume" {
+            continue;
+        }
+        consume_foundations += 1;
+        let candidates = candidate_crates_for_foundation(&row.name);
+        let is_linked = candidates.iter().any(|c| locked.contains(c));
+        if is_linked {
+            linked += 1;
+            continue;
+        }
+        unlinked += 1;
+
+        for gate in &row.admission_gates {
+            if !gate.starts_with("INT-") {
+                continue;
+            }
+            // 1. Check `docs/delivery/<GATE>.md` for an unqualified `Verdict: PASS`.
+            let record_rel = format!("docs/delivery/{gate}.md");
+            let record_path = root.join(&record_rel);
+            if let Ok(doc) = fs::read_to_string(&record_path) {
+                for (idx, line) in doc.lines().enumerate() {
+                    if line_claims_unqualified_pass(line) {
+                        errors.push(format!(
+                            "check-int-honesty: {record_rel}:{} claims unqualified PASS for {gate} \
+                             while consume foundation '{}' is absent from Cargo.lock",
+                            idx + 1,
+                            row.name
+                        ));
+                    }
+                }
+            }
+
+            // 2. Check confined_to crates' `src/` for bare `"gate":"<GATE>"` JSON emission
+            //    (escaped `\"gate\":\"<GATE>\"` or raw `"gate":"<GATE>"`), which fails to
+            //    distinguish an in-house fallback from a linked foundation admission.
+            let escaped_needle = format!("\\\"gate\\\":\\\"{gate}\\\"");
+            let raw_needle = format!("\"gate\":\"{gate}\"");
+            for krate in &row.confined_to {
+                let src_dir = root.join("crates").join(krate).join("src");
+                if !src_dir.is_dir() {
+                    continue;
+                }
+                for rs in crate::collect_rs_files(&src_dir) {
+                    let Ok(src) = fs::read_to_string(&rs) else {
+                        continue;
+                    };
+                    for (idx, line) in src.lines().enumerate() {
+                        if line.contains(&escaped_needle) || line.contains(&raw_needle) {
+                            let rel = rs.strip_prefix(root).unwrap_or(&rs).display();
+                            errors.push(format!(
+                                "check-int-honesty: {rel}:{} emits bare gate label '{gate}' \
+                                 while consume foundation '{}' is absent from Cargo.lock; \
+                                 use a '*-FALLBACK' label and explicit linked=false flag",
+                                idx + 1,
+                                row.name
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let report = IntHonestyReport {
+        consume_foundations,
+        linked,
+        unlinked,
+        violations: errors.len(),
+    };
+    if errors.is_empty() {
+        Ok(report)
+    } else {
+        Err(errors)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -541,5 +778,94 @@ mod tests {
             }
         }
         assert_eq!(listed.as_deref(), Some(&CLOSURE_TARGETS[..]));
+    }
+
+    #[test]
+    fn test_int_honesty_passes_on_real_workspace() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let report = check_int_honesty(&root).expect("real workspace must pass check-int-honesty");
+        assert!(report.consume_foundations >= 10);
+        assert!(report.linked >= 2, "asupersync + fsqlite linked");
+        assert_eq!(report.violations, 0);
+        assert!(report.log_line().contains("\"verdict\":\"PASS\""));
+    }
+
+    #[test]
+    fn test_int_honesty_fails_on_unlinked_delivery_record_claiming_pass() {
+        let dir =
+            std::env::temp_dir().join(format!("xtask-int-honesty-doc-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("docs/delivery")).expect("mkdir");
+        fs::write(
+            dir.join("franken-stack.lock"),
+            "[[foundation]]\nname = \"frankentui\"\nposture = \"consume\"\nadmission_gate = \"INT-FTUI-001\"\nconfined_to = [\"fmine-tui\"]\n",
+        )
+        .expect("stack");
+        fs::write(
+            dir.join("Cargo.lock"),
+            "[[package]]\nname = \"fmine-tui\"\n",
+        )
+        .expect("lock");
+        fs::write(
+            dir.join("docs/delivery/INT-FTUI-001.md"),
+            "# INT-FTUI-001\n\nVerdict: **PASS**\n",
+        )
+        .expect("doc");
+
+        let errs = check_int_honesty(&dir).expect_err("unlinked PASS must fail");
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("INT-FTUI-001.md") && e.contains("frankentui")),
+            "{errs:?}"
+        );
+
+        // Changing verdict to explicit FALLBACK clears the error.
+        fs::write(
+            dir.join("docs/delivery/INT-FTUI-001.md"),
+            "# INT-FTUI-001\n\nVerdict: **FALLBACK TAKEN** (std inline renderer)\n",
+        )
+        .expect("doc fallback");
+        let ok = check_int_honesty(&dir).expect("fallback verdict passes");
+        assert_eq!((ok.linked, ok.unlinked, ok.violations), (0, 1, 0));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_int_honesty_fails_on_unlinked_crate_emitting_false_gate_json() {
+        let dir =
+            std::env::temp_dir().join(format!("xtask-int-honesty-src-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("crates/fmine-tui/src")).expect("mkdir");
+        fs::write(
+            dir.join("franken-stack.lock"),
+            "[[foundation]]\nname = \"frankentui\"\nposture = \"consume\"\nadmission_gate = \"INT-FTUI-001\"\nconfined_to = [\"fmine-tui\"]\n",
+        )
+        .expect("stack");
+        fs::write(
+            dir.join("Cargo.lock"),
+            "[[package]]\nname = \"fmine-tui\"\n",
+        )
+        .expect("lock");
+        fs::write(
+            dir.join("crates/fmine-tui/src/gate.rs"),
+            "pub fn j() -> &'static str { \"{\\\"gate\\\":\\\"INT-FTUI-001\\\",\\\"passed\\\":true}\" }\n",
+        )
+        .expect("gate");
+
+        let errs = check_int_honesty(&dir).expect_err("false bare gate JSON must fail");
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("gate.rs") && e.contains("INT-FTUI-001")),
+            "{errs:?}"
+        );
+
+        // Using an explicit FALLBACK gate label passes while unlinked; linking `ftui` also passes.
+        fs::write(
+            dir.join("crates/fmine-tui/src/gate.rs"),
+            "pub fn j() -> &'static str { \"{\\\"gate\\\":\\\"INT-FTUI-001-STD-FALLBACK\\\",\\\"frankentui_linked\\\":false}\" }\n",
+        )
+        .expect("gate fallback");
+        assert!(check_int_honesty(&dir).is_ok());
+        let _ = fs::remove_dir_all(&dir);
     }
 }
