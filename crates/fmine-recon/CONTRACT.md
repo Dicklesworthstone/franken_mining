@@ -67,6 +67,7 @@ Derived state estimates, hierarchical bias posteriors, and statistical gross-err
 ## 10. Known gaps
 - The BD-161 rolling-origin slice below predicts declared stationary Gaussian bias contrasts; it does not reconstruct
   a historical mine model, estimate changing bias processes, or establish pilot hindcast performance.
+- `fuzz/fuzz_targets/recon_cert.rs` exercises `ReconciliationCertificate::from_bytes` (`RCRT`/`RCRB` v1) with SHA-256 + BLAKE3 outer framing, `INV-002` all-false assertions, and canonical round-trip checks (10 s release+debug-assertions smoke: `377,531` runs, `cov 480`, `ft 1,104`, `30 MiB` peak RSS, `0` findings); 24 h `PO-PORT-1` soak remains open under `bd-197`.
 - Live site pilot parity (`GATE-TOUCH-03`, `BD-206`) remains downstream.
 
 ## 11. Public API

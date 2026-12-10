@@ -415,8 +415,11 @@ dependencies = [
  "fmine-object",
  "fmine-optimize",
  "fmine-public",
+ "fmine-recon",
  "fmine-registry",
+ "fmine-reserves",
  "fmine-sync",
+ "fmine-telemetry",
  "fmine-units",
  "libfuzzer-sys",
 ]
@@ -581,6 +584,7 @@ dependencies = [
  "fmine-core",
  "fmine-evidence",
  "fmine-numerics",
+ "fmine-plan",
  "fmine-units",
 ]
 
@@ -723,6 +727,17 @@ dependencies = [
  "fmine-core",
  "fmine-evidence",
  "fmine-numerics",
+ "fmine-time",
+ "fmine-units",
+]
+
+[[package]]
+name = "fmine-telemetry"
+version = "0.1.0"
+dependencies = [
+ "fmine-array",
+ "fmine-core",
+ "fmine-evidence",
  "fmine-time",
  "fmine-units",
 ]

@@ -50,7 +50,7 @@ Modelled uncalibrated (`EvidenceClass::ModelledUncalibrated`) planning math (`IN
 - Four Corners roaster affine recovery (`Table 13-16`, `E661`) and Goldstrike autoclave alkaline vs acidic `+8.09` pp recovery uplift (`E659`).
 
 ## 10. Known gaps
-- Multi-period block precedence integration with `fmine-optimize::pitflow` / `bz` and full stockpile McCormick relaxation envelopes belong to subsequent Pushback slices.
+- Multi-period block-precedence scheduling with `fmine-plan::blend` two-sided stoichiometric windows, `toposort::greedy`/`search::improve`, global Lagrangian dual bounds, and `FMT-PCERT-1` sealing is wired in `fmine-optimize::toposort::plan_blend` (`crates/xtask/tests/pushback_plan_optimize.rs`); Bienstock–Zuckerberg decomposition and joint stockpile McCormick envelopes over multi-period precedence graphs remain downstream Pushback slices.
 
 ## 11. Public API
 - `blend::{BlendWindowForm, DeleteriousAttributes, DilutionMixInput, DilutedParcelReport, TrugCo3PenaltyInput, TrugCo3PenaltyReport, ElementWindowSpec, RefractoryFeedParcel, TwoSidedBlendInput, ElementBlendStatus, TwoSidedBlendReport, apply_dilution_preserving_attributes, evaluate_trug_co3_penalty, evaluate_two_sided_blend_window}`

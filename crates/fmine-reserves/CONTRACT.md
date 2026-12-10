@@ -61,6 +61,7 @@ Authoritative register records (`CompetentPersonAct`, `EstimateStatement`) carry
 
 ## 10. Known gaps
 - Live pilot QP disposition acceptance (`GATE-HALL-03`) and Strata `DeclaredOk` 1-day independent replay (`GATE-STRATA-G5` = `GATE-HALL-02`, `BD-269`) require human pilot evidence and upstream Strata estimators (`BD-240`); synthetic harness runs verify the replay pipeline and explicitly cannot satisfy `GATE-HALL-03`.
+- `fuzz/fuzz_targets/reserves_wire.rs` exercises all four Hallmark wire formats (`CPAC`, `ESTM`, `QPDP`, `RSLG`) with canonical round-trip checks and `Decoder::remaining()` pre-allocation guards across `register.rs` and `replay.rs` (`test_qpdp_decode_canonical_refuses_hostile_oom_unresolved_count`; 10 s release+debug-assertions smoke: `507,674` runs, `cov 500`, `ft 815`, `29 MiB` peak RSS, `0` findings); 24 h `PO-PORT-1` soak remains open under `bd-197`.
 - Public-lane Barrick 2019–2025 reserve roll-forward fixture verification (`GATE-HALL-01`) belongs to `fmine-verify` / M1 public assurance.
 
 ## 11. Public API

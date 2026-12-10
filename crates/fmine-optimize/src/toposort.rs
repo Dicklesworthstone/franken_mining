@@ -29,6 +29,7 @@
 pub mod cpit;
 pub mod lp;
 pub mod pcpsp;
+pub mod plan_blend;
 pub mod search;
 pub mod stochastic;
 

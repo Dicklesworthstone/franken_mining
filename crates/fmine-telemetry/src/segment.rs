@@ -4,10 +4,32 @@
 
 use std::collections::BTreeMap;
 
+use fmine_array::col::{ColumnarIntervalChunk, IntervalRow, QualifierBits};
 use fmine_core::Digest32;
+use fmine_core::codec::{Decoder, Encoder};
+use fmine_core::det;
 use fmine_core::hash::sha256;
 
 use crate::TelemetryError;
+
+/// Canonical `FMNE` frame tag for durable sealed telemetry segments (`CELL-TEL`, plan §26.8).
+pub const TAG_TELEMETRY_SEGMENT: [u8; 4] = *b"TELS";
+
+/// Current wire schema version for `FMNE` + `TELS` telemetry segment frames.
+pub const FMT_TEL_V1: u16 = 1;
+
+/// Maximum `site_id` byte length accepted in a `TELS` frame.
+pub const MAX_SITE_ID_BYTES: usize = 256;
+
+/// Maximum distinct `signal_id` columns admitted in one `TELS` frame.
+pub const MAX_SEGMENT_COLUMNS: usize = 65_536;
+
+/// Maximum total samples admitted in one `TELS` frame.
+pub const MAX_SEGMENT_SAMPLES: usize = 4_000_000;
+
+/// Quality-flag high bit (`0x8000`) marking an invalid/bad sensor sample that maps to a cleared
+/// validity bitmap bit in `FMT-COL-1` (preserved in storage, skipped by compositing rollups).
+pub const QUALITY_BAD_MASK: u16 = 0x8000;
 
 /// Default telemetry segment seal timer: 250 ms in nanoseconds (plan §26.8).
 pub const DEFAULT_SEAL_INTERVAL_NS: u64 = 250_000_000;
@@ -42,6 +64,20 @@ impl SealReason {
     #[must_use]
     pub const fn tag_byte(self) -> u8 {
         self as u8
+    }
+
+    /// Decode a canonical wire tag byte into [`SealReason`].
+    pub fn from_tag_byte(tag: u8) -> Result<Self, TelemetryError> {
+        match tag {
+            1 => Ok(Self::Timer250Ms),
+            2 => Ok(Self::CapacityReached),
+            3 => Ok(Self::EarlyBackpressureSeal),
+            4 => Ok(Self::ExplicitFlush),
+            other => Err(TelemetryError::DigestMismatch {
+                kind: "telemetry_segment",
+                detail: format!("unknown SealReason tag byte {other}"),
+            }),
+        }
     }
 }
 
@@ -290,6 +326,359 @@ impl TelemetrySegment {
                 ),
             })
         }
+    }
+
+    /// Encode this verified segment into a canonical CRC32C-checked `FMNE` (`TELS` v1) frame.
+    pub fn to_bytes(&self) -> Result<Vec<u8>, TelemetryError> {
+        self.verify_root()?;
+        if self.site_id.len() > MAX_SITE_ID_BYTES {
+            return Err(TelemetryError::InvalidConfig {
+                field: "site_id",
+                detail: format!(
+                    "site_id length {} exceeds MAX_SITE_ID_BYTES ({MAX_SITE_ID_BYTES})",
+                    self.site_id.len()
+                ),
+            });
+        }
+        if self.columns.len() > MAX_SEGMENT_COLUMNS {
+            return Err(TelemetryError::InvalidConfig {
+                field: "columns",
+                detail: format!(
+                    "column count {} exceeds MAX_SEGMENT_COLUMNS ({MAX_SEGMENT_COLUMNS})",
+                    self.columns.len()
+                ),
+            });
+        }
+        if self.sample_count > MAX_SEGMENT_SAMPLES as u64 {
+            return Err(TelemetryError::InvalidConfig {
+                field: "sample_count",
+                detail: format!(
+                    "sample_count {} exceeds MAX_SEGMENT_SAMPLES ({MAX_SEGMENT_SAMPLES})",
+                    self.sample_count
+                ),
+            });
+        }
+
+        let mut enc = Encoder::new_frame(TAG_TELEMETRY_SEGMENT, FMT_TEL_V1);
+        enc.try_put_str(&self.site_id)
+            .map_err(|e| TelemetryError::InvalidConfig {
+                field: "site_id",
+                detail: e.to_string(),
+            })?;
+        enc.put_u64(self.segment_seq);
+        enc.put_u8(self.seal_reason.tag_byte());
+        enc.put_u64(self.first_ts_ns);
+        enc.put_u64(self.last_ts_ns);
+        enc.put_u64(self.sample_count);
+
+        let col_count = u32::try_from(self.columns.len()).map_err(|_| TelemetryError::Overflow)?;
+        enc.put_u32(col_count);
+        for (&sig_id, col) in &self.columns {
+            if col.is_empty() {
+                return Err(TelemetryError::DigestMismatch {
+                    kind: "telemetry_segment",
+                    detail: format!("signal {sig_id} column is empty in canonical TELS frame"),
+                });
+            }
+            enc.put_u32(sig_id);
+            enc.put_u8(col.scale_exp10 as u8);
+            let n = u32::try_from(col.len()).map_err(|_| TelemetryError::Overflow)?;
+            enc.put_u32(n);
+            let mut prev_ts = 0_u64;
+            for i in 0..col.len() {
+                let ts = col.timestamps_ns[i];
+                let d_ts = if i == 0 {
+                    ts
+                } else {
+                    ts.checked_sub(prev_ts)
+                        .ok_or(TelemetryError::OutOfOrderTimestamp {
+                            signal_id: sig_id,
+                            prev_ts_ns: prev_ts,
+                            got_ts_ns: ts,
+                        })?
+                };
+                prev_ts = ts;
+                enc.put_u64(d_ts);
+                enc.put_i64(col.values_scaled[i]);
+                enc.put_u16(col.quality_flags[i]);
+            }
+        }
+        enc.put_fixed(&self.segment_root.0);
+        Ok(enc.finish())
+    }
+
+    /// Decode and verify a canonical `FMNE` (`TELS` v1) telemetry segment frame.
+    /// Enforces strictly ascending `signal_id` order, bounds collection pre-allocations against
+    /// `Decoder::remaining()`, and verifies exact `segment_root` integrity (`FMINE-REF-505`).
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, TelemetryError> {
+        let map_codec = |e: fmine_core::codec::CodecError| TelemetryError::DigestMismatch {
+            kind: "telemetry_segment",
+            detail: e.to_string(),
+        };
+        let mut dec = Decoder::open_frame(bytes, TAG_TELEMETRY_SEGMENT, FMT_TEL_V1, FMT_TEL_V1)
+            .map_err(map_codec)?;
+        let site_id = dec
+            .get_str(MAX_SITE_ID_BYTES)
+            .map_err(map_codec)?
+            .to_string();
+        let segment_seq = dec.get_u64().map_err(map_codec)?;
+        let seal_reason = SealReason::from_tag_byte(dec.get_u8().map_err(map_codec)?)?;
+        let first_ts_ns = dec.get_u64().map_err(map_codec)?;
+        let last_ts_ns = dec.get_u64().map_err(map_codec)?;
+        let sample_count = dec.get_u64().map_err(map_codec)?;
+        if sample_count > MAX_SEGMENT_SAMPLES as u64 {
+            return Err(TelemetryError::DigestMismatch {
+                kind: "telemetry_segment",
+                detail: format!(
+                    "sample_count {sample_count} exceeds MAX_SEGMENT_SAMPLES ({MAX_SEGMENT_SAMPLES})"
+                ),
+            });
+        }
+        let col_count = dec.get_u32().map_err(map_codec)? as usize;
+        if col_count > MAX_SEGMENT_COLUMNS {
+            return Err(TelemetryError::DigestMismatch {
+                kind: "telemetry_segment",
+                detail: format!(
+                    "column count {col_count} exceeds MAX_SEGMENT_COLUMNS ({MAX_SEGMENT_COLUMNS})"
+                ),
+            });
+        }
+        // Each column header is 9 bytes (4B signal_id + 1B scale + 4B len) plus 32B trailing root.
+        let min_col_bytes = col_count.saturating_mul(9).saturating_add(32);
+        if min_col_bytes > dec.remaining() {
+            return Err(TelemetryError::DigestMismatch {
+                kind: "telemetry_segment",
+                detail: format!(
+                    "column count {col_count} requires at least {min_col_bytes} bytes, {} remain",
+                    dec.remaining()
+                ),
+            });
+        }
+
+        let mut columns = BTreeMap::new();
+        let mut prev_sig_id: Option<u32> = None;
+        let mut decoded_samples = 0_usize;
+        for _ in 0..col_count {
+            let sig_id = dec.get_u32().map_err(map_codec)?;
+            if prev_sig_id.is_some_and(|prev| sig_id <= prev) {
+                return Err(TelemetryError::DigestMismatch {
+                    kind: "telemetry_segment",
+                    detail: format!(
+                        "non-canonical signal_id order in TELS frame at signal {sig_id}"
+                    ),
+                });
+            }
+            prev_sig_id = Some(sig_id);
+
+            let scale_exp10 = dec.get_u8().map_err(map_codec)? as i8;
+            if !(-MAX_ABS_SCALE_EXP10..=MAX_ABS_SCALE_EXP10).contains(&scale_exp10) {
+                return Err(TelemetryError::InvalidConfig {
+                    field: "scale_exp10",
+                    detail: format!(
+                        "column {sig_id} scale_exp10 {scale_exp10} outside [-{MAX_ABS_SCALE_EXP10}, {MAX_ABS_SCALE_EXP10}]"
+                    ),
+                });
+            }
+            let n = dec.get_u32().map_err(map_codec)? as usize;
+            if n == 0 {
+                return Err(TelemetryError::DigestMismatch {
+                    kind: "telemetry_segment",
+                    detail: format!("signal {sig_id} column has zero samples in TELS frame"),
+                });
+            }
+            let next_total = decoded_samples
+                .checked_add(n)
+                .ok_or(TelemetryError::Overflow)?;
+            if next_total > MAX_SEGMENT_SAMPLES {
+                return Err(TelemetryError::DigestMismatch {
+                    kind: "telemetry_segment",
+                    detail: format!(
+                        "total samples {next_total} exceeds MAX_SEGMENT_SAMPLES ({MAX_SEGMENT_SAMPLES})"
+                    ),
+                });
+            }
+            // Each sample occupies 18 bytes (8B d_ts + 8B val + 2B quality) plus 32B trailing root.
+            let min_sample_bytes = n.saturating_mul(18).saturating_add(32);
+            if min_sample_bytes > dec.remaining() {
+                return Err(TelemetryError::DigestMismatch {
+                    kind: "telemetry_segment",
+                    detail: format!(
+                        "signal {sig_id} sample count {n} requires {min_sample_bytes} bytes, {} remain",
+                        dec.remaining()
+                    ),
+                });
+            }
+            decoded_samples = next_total;
+
+            let mut timestamps_ns = Vec::with_capacity(n);
+            let mut values_scaled = Vec::with_capacity(n);
+            let mut quality_flags = Vec::with_capacity(n);
+            let mut prev_ts = 0_u64;
+            for i in 0..n {
+                let d_ts = dec.get_u64().map_err(map_codec)?;
+                let ts = if i == 0 {
+                    d_ts
+                } else {
+                    prev_ts.checked_add(d_ts).ok_or(TelemetryError::Overflow)?
+                };
+                prev_ts = ts;
+                let val = dec.get_i64().map_err(map_codec)?;
+                let q = dec.get_u16().map_err(map_codec)?;
+                timestamps_ns.push(ts);
+                values_scaled.push(val);
+                quality_flags.push(q);
+            }
+            columns.insert(
+                sig_id,
+                SignalColumn {
+                    signal_id: sig_id,
+                    scale_exp10,
+                    timestamps_ns,
+                    values_scaled,
+                    quality_flags,
+                },
+            );
+        }
+
+        let segment_root = Digest32(dec.get_fixed::<32>().map_err(map_codec)?);
+        dec.finish().map_err(map_codec)?;
+        let estimated_bytes = decoded_samples.saturating_mul(ESTIMATED_BYTES_PER_SAMPLE);
+        let segment = Self {
+            site_id,
+            segment_seq,
+            seal_reason,
+            first_ts_ns,
+            last_ts_ns,
+            sample_count,
+            estimated_bytes,
+            columns,
+            segment_root,
+        };
+        segment.verify_root()?;
+        Ok(segment)
+    }
+
+    /// Export this verified `CELL-TEL` segment into an S0 `FMT-COL-1` 64-byte-aligned columnar
+    /// chunk (`fmine-array::col::ColumnarIntervalChunk`, `BD-310`, plan §29.4).
+    ///
+    /// Mapping:
+    /// - Each `SignalColumn` maps to one canonical run `hole_id = "sig:{signal_id:010}"`.
+    /// - Intervals `[from_mm, to_mm)` encode elapsed milliseconds from `self.first_ts_ns` (minimum
+    ///   1 ms tick when consecutive timestamps are equal or on the trailing sample), so `FMT-COL-1`
+    ///   `composite_chunk_into` produces exact time-weighted rollups in seconds (`1000 ms = 1 s`).
+    /// - Fixed-point values convert deterministically via `fmine_core::det::powi(10.0, |scale|)`;
+    ///   samples with [`QUALITY_BAD_MASK`] (`0x8000`) set clear their validity bitmap bit without
+    ///   dropping the row; non-zero quality flags carry `QualifierBits::COMMITTED_FLAGGED`.
+    pub fn to_columnar_chunk(&self) -> Result<ColumnarIntervalChunk, TelemetryError> {
+        self.verify_root()?;
+        let row_cap = usize::try_from(self.sample_count).map_err(|_| TelemetryError::Overflow)?;
+        if row_cap > MAX_SEGMENT_SAMPLES {
+            return Err(TelemetryError::InvalidConfig {
+                field: "sample_count",
+                detail: format!(
+                    "sample_count {row_cap} exceeds MAX_SEGMENT_SAMPLES ({MAX_SEGMENT_SAMPLES})"
+                ),
+            });
+        }
+        let mut chunk = ColumnarIntervalChunk::with_capacity(row_cap, self.columns.len());
+        for (&sig_id, col) in &self.columns {
+            self.append_signal_column_to_chunk(&mut chunk, sig_id, col)?;
+        }
+        Ok(chunk)
+    }
+
+    /// Export a single `signal_id` column of this verified `CELL-TEL` segment into a homogeneous
+    /// `FMT-COL-1` chunk suitable for zero-allocation time-weighted `composite_chunk_into` rollups.
+    pub fn signal_to_columnar_chunk(
+        &self,
+        signal_id: u32,
+    ) -> Result<ColumnarIntervalChunk, TelemetryError> {
+        self.verify_root()?;
+        let col = self
+            .columns
+            .get(&signal_id)
+            .ok_or_else(|| TelemetryError::InvalidTraceRef {
+                detail: format!("signal {signal_id} absent from segment"),
+            })?;
+        let mut chunk = ColumnarIntervalChunk::with_capacity(col.len(), 1);
+        self.append_signal_column_to_chunk(&mut chunk, signal_id, col)?;
+        Ok(chunk)
+    }
+
+    fn append_signal_column_to_chunk(
+        &self,
+        chunk: &mut ColumnarIntervalChunk,
+        sig_id: u32,
+        col: &SignalColumn,
+    ) -> Result<(), TelemetryError> {
+        let hole_id = format!("sig:{sig_id:010}");
+        let measurand_id = (sig_id & 0x0fff) as u16;
+        let pow10 = det::powi(10.0, i32::from(col.scale_exp10).abs());
+        let mut prev_to_mm: Option<i32> = None;
+
+        for i in 0..col.len() {
+            let rel_ns = col.timestamps_ns[i]
+                .checked_sub(self.first_ts_ns)
+                .ok_or(TelemetryError::Overflow)?;
+            let rel_ms_i32 =
+                i32::try_from(rel_ns / 1_000_000).map_err(|_| TelemetryError::Overflow)?;
+            let from_mm = match prev_to_mm {
+                Some(prev) => prev.max(rel_ms_i32),
+                None => rel_ms_i32,
+            };
+            let to_mm = if i + 1 < col.len() {
+                let next_rel_ns = col.timestamps_ns[i + 1]
+                    .checked_sub(self.first_ts_ns)
+                    .ok_or(TelemetryError::Overflow)?;
+                let next_ms_i32 =
+                    i32::try_from(next_rel_ns / 1_000_000).map_err(|_| TelemetryError::Overflow)?;
+                if next_ms_i32 > from_mm {
+                    next_ms_i32
+                } else {
+                    from_mm.checked_add(1).ok_or(TelemetryError::Overflow)?
+                }
+            } else {
+                from_mm.checked_add(1).ok_or(TelemetryError::Overflow)?
+            };
+            prev_to_mm = Some(to_mm);
+
+            let raw_val = col.values_scaled[i] as f64;
+            let value = if col.scale_exp10 >= 0 {
+                raw_val * pow10
+            } else {
+                raw_val / pow10
+            };
+            if !value.is_finite() {
+                return Err(TelemetryError::Overflow);
+            }
+
+            let qflags = col.quality_flags[i];
+            let valid = (qflags & QUALITY_BAD_MASK) == 0;
+            let qualifiers = if qflags == 0 {
+                QualifierBits::NONE
+            } else {
+                QualifierBits::COMMITTED_FLAGGED
+            };
+
+            chunk
+                .push(IntervalRow {
+                    hole_id: &hole_id,
+                    from_mm,
+                    to_mm,
+                    measurand_id,
+                    qualifiers,
+                    valid,
+                    value,
+                    dry_density_t_m3: 1.0,
+                    error_variance: 0.0,
+                    xyz: None,
+                })
+                .map_err(|e| TelemetryError::InvalidConfig {
+                    field: "fmt_col_1",
+                    detail: e.to_string(),
+                })?;
+        }
+        Ok(())
     }
 }
 
@@ -800,5 +1189,126 @@ mod tests {
         assert_eq!(cross_sealed[0].first_ts_ns, 500_000_000);
         assert_eq!(cross_sealed[0].last_ts_ns, 500_000_000);
         cross_sealed[0].verify_root().unwrap();
+    }
+
+    #[test]
+    fn test_tels_wire_roundtrip_tamper_oom_refusal_and_fmt_col_1_export() {
+        let mut builder = SegmentLogBuilder::new(SegmentPolicy {
+            site_id: "barrick_nevada_cortez".to_string(),
+            seal_interval_ns: 1_000_000_000,
+            max_segment_samples: 100,
+            max_segment_bytes: DEFAULT_MAX_SEGMENT_BYTES,
+        })
+        .unwrap();
+
+        let samples = [
+            TelemetrySample {
+                signal_id: 7,
+                timestamp_ns: 1_000_000_000,
+                value_scaled: 12_345, // 123.45
+                scale_exp10: -2,
+                quality_flags: 0,
+            },
+            TelemetrySample {
+                signal_id: 7,
+                timestamp_ns: 1_100_000_000,
+                value_scaled: 20_000, // 200.00
+                scale_exp10: -2,
+                quality_flags: 0x0001, // flagged but valid
+            },
+            TelemetrySample {
+                signal_id: 7,
+                timestamp_ns: 1_200_000_000,
+                value_scaled: 99_999, // bad sensor reading masked via 0x8000
+                scale_exp10: -2,
+                quality_flags: QUALITY_BAD_MASK,
+            },
+            TelemetrySample {
+                signal_id: 19,
+                timestamp_ns: 1_050_000_000,
+                value_scaled: 500,
+                scale_exp10: 0,
+                quality_flags: 0,
+            },
+        ];
+        for s in samples {
+            assert!(builder.push(s).unwrap().is_empty());
+        }
+        let seg = builder
+            .seal_open(SealReason::ExplicitFlush)
+            .unwrap()
+            .unwrap();
+
+        // 1. Canonical TELS binary round-trip.
+        let bytes = seg.to_bytes().unwrap();
+        let decoded = TelemetrySegment::from_bytes(&bytes).unwrap();
+        assert_eq!(decoded, seg);
+        assert_eq!(decoded.to_bytes().unwrap(), bytes);
+
+        // 2. Single-bit tamper refusal (FMINE-REF-505).
+        let mut flipped = bytes.clone();
+        let mid = flipped.len() / 2;
+        flipped[mid] ^= 0x01;
+        assert_eq!(
+            TelemetrySegment::from_bytes(&flipped)
+                .unwrap_err()
+                .to_refusal()
+                .code,
+            RefusalCode::DigestMismatch505.spec().code
+        );
+
+        // 3. Hostile OOM pre-allocation count in TELS frame must refuse before reserving.
+        let mut hostile_col = Encoder::new_frame(TAG_TELEMETRY_SEGMENT, FMT_TEL_V1);
+        hostile_col.try_put_str("site_a").unwrap();
+        hostile_col.put_u64(0);
+        hostile_col.put_u8(SealReason::ExplicitFlush.tag_byte());
+        hostile_col.put_u64(0);
+        hostile_col.put_u64(0);
+        hostile_col.put_u64(0);
+        hostile_col.put_u32(60_000); // claims 60k columns in tiny frame
+        let err = TelemetrySegment::from_bytes(&hostile_col.finish()).unwrap_err();
+        assert_eq!(
+            err.to_refusal().code,
+            RefusalCode::DigestMismatch505.spec().code
+        );
+        assert!(err.to_string().contains("requires at least"), "{err}");
+
+        let mut hostile_samples = Encoder::new_frame(TAG_TELEMETRY_SEGMENT, FMT_TEL_V1);
+        hostile_samples.try_put_str("site_a").unwrap();
+        hostile_samples.put_u64(0);
+        hostile_samples.put_u8(SealReason::ExplicitFlush.tag_byte());
+        hostile_samples.put_u64(0);
+        hostile_samples.put_u64(0);
+        hostile_samples.put_u64(1_000_000);
+        hostile_samples.put_u32(1);
+        hostile_samples.put_u32(7);
+        hostile_samples.put_u8(0);
+        hostile_samples.put_u32(1_000_000); // claims 1M samples in tiny frame
+        hostile_samples.put_fixed(&[0u8; 32]); // passes col_count guard, hits sample-count guard
+        let err_s = TelemetrySegment::from_bytes(&hostile_samples.finish()).unwrap_err();
+        assert_eq!(
+            err_s.to_refusal().code,
+            RefusalCode::DigestMismatch505.spec().code
+        );
+        assert!(err_s.to_string().contains("sample count"), "{err_s}");
+
+        // 4. CELL-TEL -> FMT-COL-1 export preserves signal runs, exact physical scaling, quality
+        //    qualifiers, bad-sensor validity masking, and binary FMT-COL-1 round-trip.
+        let chunk = decoded.to_columnar_chunk().unwrap();
+        assert_eq!(chunk.len(), 4);
+        assert_eq!(chunk.hole_dict(), &["sig:0000000007", "sig:0000000019"]);
+        assert!(chunk.is_valid(0));
+        assert!(chunk.is_valid(1));
+        assert!(!chunk.is_valid(2)); // QUALITY_BAD_MASK clears validity bit
+        assert!(chunk.is_valid(3));
+        assert!((chunk.value_blocks()[0].0[0] - 123.45).abs() < 1e-12);
+        assert!((chunk.value_blocks()[0].0[1] - 200.0).abs() < 1e-12);
+        assert!((chunk.value_blocks()[0].0[3] - 500.0).abs() < 1e-12);
+        assert_eq!(chunk.from_mm_slice(), &[0, 100, 200, 50]);
+        assert_eq!(chunk.to_mm_slice(), &[100, 200, 201, 51]);
+
+        let col_bytes = chunk.to_bytes();
+        let col_rt = ColumnarIntervalChunk::from_bytes(&col_bytes).unwrap();
+        assert_eq!(col_rt, chunk);
     }
 }

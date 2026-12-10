@@ -459,7 +459,8 @@ def main() -> None:
                                       "strings", "numtok", "lint", "zip_inflate", "intercept",
                                       "met_balance", "lab_certificate", "redact", "minelib_report",
                                       "evidence_rows", "col_array", "macaroon", "sync_wire",
-                                      "core_certs", "fmt_post_1")}
+                                      "core_certs", "fmt_post_1", "telemetry_wire", "claim_repr",
+                                      "reserves_wire", "recon_cert")}
 
     # omf: every geometry and attribute type in v1 and v2 pages, then with pages and row groups split small and
     # bit-packed levels; then the omf-rust samples, when FMINE_OMF_DIR names a checkout.
@@ -1017,6 +1018,59 @@ def main() -> None:
     seeds["fmt_post_1"] += [
         bytes([2]) + post_probe,
         bytes([0]) + frame(b"POST", 1, post_probe),
+    ]
+
+    # telemetry_wire: mode 0 raw TELS, mode 1 framed TELS, mode 2 structured multi-signal builder input.
+    tels_probe = (
+        put_str("syn_site") + struct.pack("<Q", 0) + bytes([4])
+        + struct.pack("<QQQI", 1000, 2000, 1, 1)
+        + struct.pack("<I", 7) + bytes([0]) + struct.pack("<I", 1)
+        + struct.pack("<QqH", 1000, 42, 0)
+        + bytes([0xAA] * 32)
+    )
+    tels_synth = bytes([0]) + struct.pack("<H", 100) + struct.pack("<q", 12345) + bytes([254]) + struct.pack("<H", 0)
+    tels_synth += bytes([1]) + struct.pack("<H", 50) + struct.pack("<q", 500) + bytes([0]) + struct.pack("<H", 0x8000)
+    seeds["telemetry_wire"] += [
+        bytes([1]) + tels_probe,
+        bytes([0]) + frame(b"TELS", 1, tels_probe),
+        bytes([2]) + tels_synth,
+    ]
+
+    # claim_repr: selector bit 0 chooses DIST (0) vs REPR (1); bit 1 frames body with valid FMNE CRC32C.
+    dist_normal = bytes([2]) + struct.pack("<dd", 3.5, 0.4)
+    dist_dir = bytes([8]) + struct.pack("<I", 2) + struct.pack("<dd", 1.5, 2.5)
+    repr_dist = bytes([2]) + dist_normal
+    repr_interval = bytes([3]) + struct.pack("<dd", 1.0, 2.0) + bytes([0])
+    seeds["claim_repr"] += [
+        bytes([2]) + dist_normal,
+        bytes([0]) + frame(b"DIST", 1, dist_normal),
+        bytes([2]) + dist_dir,
+        bytes([3]) + repr_dist,
+        bytes([3]) + repr_interval,
+    ]
+
+    # reserves_wire: selector & 3 chooses CPAC (0), ESTM (1), QPDP (2), RSLG (3); bit 2 frames with valid CRC32C.
+    qpdp_probe = (
+        put_str("DISP-1") + put_str("DEP-SYN") + put_str("v1") + bytes([0x11] * 32)
+        + bytes([2]) + put_str("syn-harness") + bytes([1]) + struct.pack("<I", 0)
+        + struct.pack("<HBB", 2026, 12, 10) + bytes([0x22] * 32) + put_str("ok") + bytes([0])
+    )
+    seeds["reserves_wire"] += [
+        bytes([4 | 0]) + put_str("ACT-1") + put_str("DEP-SYN"),
+        bytes([4 | 1]) + put_str("EST-1") + put_str("DEP-SYN"),
+        bytes([4 | 2]) + qpdp_probe,
+        bytes([0 | 2]) + frame(b"QPDP", 1, qpdp_probe),
+        bytes([4 | 3]) + bytes([1]) + struct.pack("<I", 4) + b"FMNE" + bytes([0]),
+    ]
+
+    # recon_cert: mode 0 raw RCRT, mode 1 wraps inner RCRB body with matching SHA-256 + BLAKE3 inside RCRT.
+    rcrb_probe = (
+        put_str("SYN-SITE") + put_str("2026Q2") + put_str("rev-1")
+        + struct.pack("<Q", 42) + struct.pack("<I", 0)
+    )
+    seeds["recon_cert"] += [
+        bytes([1]) + rcrb_probe,
+        bytes([0]) + frame(b"RCRT", 1, rcrb_probe),
     ]
 
     for target, items in seeds.items():

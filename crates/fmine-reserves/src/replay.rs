@@ -583,6 +583,11 @@ impl QpIndexDisposition {
         if nu > MAX_ITEMS {
             return Err(ReservesError::corrupt("unresolved_entries overflow"));
         }
+        if nu.saturating_mul(9) > dec.remaining() {
+            return Err(ReservesError::corrupt(
+                "unresolved_entries count exceeds remaining frame bytes",
+            ));
+        }
         let mut unresolved_entries = Vec::with_capacity(nu);
         for _ in 0..nu {
             let item_code = dec
@@ -656,5 +661,28 @@ impl QpIndexDisposition {
 
     pub fn content_digest(&self) -> Result<Digest32, ReservesError> {
         Ok(blake3_hash(&self.canonical_bytes()?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_qpdp_decode_canonical_refuses_hostile_oom_unresolved_count() {
+        let mut enc = Encoder::new_frame(QP_DISPOSITION_TAG, REPLAY_FRAME_VERSION);
+        enc.put_str("DISP-001");
+        enc.put_str("DEP-SYN");
+        enc.put_str("v1");
+        enc.put_fixed(&[0x11; 32]);
+        enc.put_u8(2); // SyntheticHarness
+        enc.put_str("harness-syn");
+        enc.put_u8(1); // Approved / first verdict tag
+        enc.put_u32(MAX_ITEMS as u32); // hostile count in tiny frame
+        let err = QpIndexDisposition::decode_canonical(&enc.finish()).unwrap_err();
+        assert!(
+            err.to_string().contains("exceeds remaining frame bytes"),
+            "{err}"
+        );
     }
 }

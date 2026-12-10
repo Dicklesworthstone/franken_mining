@@ -54,7 +54,7 @@ Not applicable: S0 array substrate emits no `Claim`s.
 
 ## 10. Known gaps
 - Workspace `unsafe_code = "forbid"` prohibits a custom `#[global_allocator]` counting allocator inside workspace tests; zero per-interval heap allocation in `composite_chunk_into` is enforced structurally by taking only `&mut [HoleComposite]` with no allocating types or calls.
-- Coverage-guided fuzzing for `FMT-COL-1` is wired in `fuzz/fuzz_targets/col_array.rs` (seeds in `fuzz/seeds.py`, runner in `scripts/fuzz.sh`). `CELL-DRILL` export is wired via `fmine_drill::composite::to_columnar_chunk` (`crates/xtask/tests/drill_fmt_col_1.rs` verifies binary round-trip, `ChunkZoneMap` pruning, `G-CENS` refusal, and `< 1e-12` compositing parity); `CELL-TEL` (`WP-08`) is not wired yet.
+- Coverage-guided fuzzing for `FMT-COL-1` is wired in `fuzz/fuzz_targets/col_array.rs` (and `fuzz/fuzz_targets/telemetry_wire.rs` for `CELL-TEL` export; seeds in `fuzz/seeds.py`, runner in `scripts/fuzz.sh`). Both `CELL-DRILL` (`fmine_drill::composite::to_columnar_chunk`, `crates/xtask/tests/drill_fmt_col_1.rs`) and `CELL-TEL` (`fmine_telemetry::segment::TelemetrySegment::{to_columnar_chunk, signal_to_columnar_chunk}`, `crates/xtask/tests/telemetry_fmt_col_1.rs`) are wired to `FMT-COL-1` with binary round-trip, `ChunkZoneMap` pruning, validity-bitmap masking, and zero-allocation `composite_chunk_into` conservation tests.
 
 ## 11. Public API
 - `ArrayError`, `Grid2D<T>`, `Grid3D<T>`, `AlignedF64Block`, `ColumnarIntervalTable`, `CompositeInterval`

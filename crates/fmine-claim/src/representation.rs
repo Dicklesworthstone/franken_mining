@@ -411,6 +411,13 @@ impl DistSpec {
                         max: MAX_DIRICHLET_DIM,
                     }));
                 }
+                let needed = count.saturating_mul(8);
+                if needed > dec.remaining() {
+                    return Err(ReprError::Codec(CodecError::UnexpectedEof {
+                        needed,
+                        remaining: dec.remaining(),
+                    }));
+                }
                 let mut alphas = Vec::with_capacity(count);
                 for _ in 0..count {
                     alphas.push(get_f64(dec, "dirichlet.alpha")?);
@@ -1040,5 +1047,14 @@ mod tests {
         };
         assert_eq!(huge_ln.mean(), None);
         assert!(huge_ln.quantile(0.5).is_err());
+
+        // Hostile Dirichlet count exceeding remaining frame bytes must refuse before reserving.
+        let mut hostile_dir = Encoder::new_frame(TAG_DIST_SPEC, FMT_REPR_V1);
+        hostile_dir.put_u8(8); // DistSpec::Dirichlet
+        hostile_dir.put_u32(MAX_DIRICHLET_DIM as u32);
+        assert!(matches!(
+            DistSpec::from_bytes(&hostile_dir.finish()),
+            Err(ReprError::Codec(CodecError::UnexpectedEof { .. }))
+        ));
     }
 }

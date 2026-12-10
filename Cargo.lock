@@ -1104,6 +1104,7 @@ dependencies = [
  "fmine-core",
  "fmine-evidence",
  "fmine-numerics",
+ "fmine-plan",
  "fmine-units",
 ]
 
@@ -1303,6 +1304,7 @@ dependencies = [
 name = "fmine-telemetry"
 version = "0.1.0"
 dependencies = [
+ "fmine-array",
  "fmine-core",
  "fmine-evidence",
  "fmine-time",
@@ -3105,11 +3107,13 @@ dependencies = [
  "fmine-metrics",
  "fmine-numerics",
  "fmine-optimize",
+ "fmine-plan",
  "fmine-public",
  "fmine-registry",
  "fmine-report",
  "fmine-reserves",
  "fmine-runtime",
+ "fmine-telemetry",
  "fmine-time",
  "fmine-units",
 ]

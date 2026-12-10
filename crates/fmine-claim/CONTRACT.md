@@ -301,6 +301,7 @@ It does no I/O. Storage, locking and key custody belong to the callers in `fmine
 - **No `//! Determinism:` header** in four files, and the one in `reliance.rs` is not in the form `check-det` parses.
 - **No `claim` or `uu` module.** Those families are the code in `src/lib.rs`.
 - **The forecast journal is an integrity format**, not a forecast evaluator, authority service or external timestamp proof. An internally valid prefix cannot prove that no suffix was removed; rollback detection needs an independently retained final-head pin. Operation validity is enforced by the consuming calibration replay.
+- **Representation decoder fuzzing:** `fuzz/fuzz_targets/claim_repr.rs` exercises `DistSpec::from_bytes` (`DIST` v1) and `ClaimRepresentation::from_bytes` (`REPR` v1) with canonical round-trip checks and `Decoder::remaining()` pre-allocation guards on `DistSpec::Dirichlet` (10 s release+debug-assertions smoke: `1,336,099` runs, `cov 477`, `ft 719`, `28 MiB` peak RSS, `0` findings); 24 h `PO-PORT-1` soak remains open under `bd-197`.
 - **A code comment points at the old layout.** It sits on `canonical_body` in `src/lib.rs` and cites "CONTRACT §2". The hashed-body rule is now in Inputs.
 
 ## 11. Public API

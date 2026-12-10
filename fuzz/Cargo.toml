@@ -31,7 +31,10 @@ fmine-ledger = { path = "../crates/fmine-ledger" }
 fmine-optimize = { path = "../crates/fmine-optimize" }
 fmine-object = { path = "../crates/fmine-object" }
 fmine-public = { path = "../crates/fmine-public" }
+fmine-recon = { path = "../crates/fmine-recon" }
+fmine-reserves = { path = "../crates/fmine-reserves" }
 fmine-sync = { path = "../crates/fmine-sync" }
+fmine-telemetry = { path = "../crates/fmine-telemetry" }
 
 [workspace]
 members = ["."]
@@ -294,6 +297,34 @@ bench = false
 [[bin]]
 name = "fmt_post_1"
 path = "fuzz_targets/fmt_post_1.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "telemetry_wire"
+path = "fuzz_targets/telemetry_wire.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "claim_repr"
+path = "fuzz_targets/claim_repr.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "reserves_wire"
+path = "fuzz_targets/reserves_wire.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "recon_cert"
+path = "fuzz_targets/recon_cert.rs"
 test = false
 doc = false
 bench = false

@@ -28,7 +28,7 @@ root="$(cd "$here/.." && pwd)"
 secs="${1:-60}"
 shift $(($# > 0 ? 1 : 0))
 targets=("$@")
-[ "${#targets[@]}" -gt 0 ] || targets=(codec anchor journal xlsx numfmt registry record html cli cli_run pit cpit pcpsp omf ledger segment cas dxf las csv quarantine acquire strings numtok lint zip_inflate intercept met_balance lab_certificate redact minelib_report evidence_rows col_array macaroon sync_wire core_certs fmt_post_1)
+[ "${#targets[@]}" -gt 0 ] || targets=(codec anchor journal xlsx numfmt registry record html cli cli_run pit cpit pcpsp omf ledger segment cas dxf las csv quarantine acquire strings numtok lint zip_inflate intercept met_balance lab_certificate redact minelib_report evidence_rows col_array macaroon sync_wire core_certs fmt_post_1 telemetry_wire claim_repr reserves_wire recon_cert)
 
 base="${RCH_TARGET_BASE:-${TMPDIR:-/tmp}}"
 target_dir="$base/rch_target_fmine_fuzz"
