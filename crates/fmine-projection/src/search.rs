@@ -83,6 +83,25 @@ pub fn doc_key(doc_id: &str) -> String {
     format!("{KEY_PREFIX}{doc_id}")
 }
 
+/// Pre-flight guard refusing legacy `fsqlite 0.5.1` FTS5 loads past `max_rows` (`FMINE-REF-503`)
+/// so callers route high-scale or low-vocabulary workloads to
+/// [`crate::posting_index::WallPostingIndex`] instead of hitting the FTS5 segment-leaf crash cliff.
+///
+/// # Errors
+/// Returns `FMINE-REF-503` (`SiblingUnavailable503`) when `planned_rows > max_rows`.
+pub fn preflight_fts5_capacity(planned_rows: u64, max_rows: u64) -> Result<(), Refusal> {
+    if planned_rows > max_rows {
+        return Err(Refusal::new(
+            RefusalCode::SiblingUnavailable503,
+            format!(
+                "fsqlite 0.5.1 FTS5 pre-flight refused {planned_rows} rows (ceiling {max_rows}); \
+                 delegate to fmine_projection::posting_index::WallPostingIndex (FMT-POSTIDX-1)"
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// Canonical searchable document payload stored under `search/doc/<doc_id>`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SearchDocSpec {
@@ -536,6 +555,17 @@ impl WallSearchStore {
     pub const fn with_max_rows_per_wall(mut self, max_rows: u64) -> Self {
         self.max_rows_per_wall = max_rows;
         self
+    }
+
+    /// Pre-flight capacity guard preventing callers from hitting `fsqlite 0.5.1`'s low-vocabulary
+    /// FTS5 crash cliff (`NB-20.3`): returns `FMINE-REF-503` (`SiblingUnavailable503`) when the
+    /// planned wall document count exceeds `self.max_rows_per_wall`, directing high-scale workloads
+    /// to [`crate::posting_index::WallPostingIndex`].
+    ///
+    /// # Errors
+    /// Returns `FMINE-REF-503` when `planned_rows > self.max_rows_per_wall`.
+    pub fn preflight_fts5_capacity(&self, planned_rows: u64) -> Result<(), Refusal> {
+        preflight_fts5_capacity(planned_rows, self.max_rows_per_wall)
     }
 
     fn init(

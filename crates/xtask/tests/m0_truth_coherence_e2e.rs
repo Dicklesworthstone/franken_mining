@@ -167,7 +167,7 @@ fn m0_full_surface_truth_coherence_positive_and_four_planted_negative_controls()
     assert_eq!(drift_rep.violations, 0);
     assert_eq!(drift_rep.crate_count, 60);
     assert_eq!(drift_rep.verb_count, 128);
-    assert_eq!(drift_rep.fuzz_targets, 41);
+    assert_eq!(drift_rep.fuzz_targets, 42);
     logs.push(jsonl_record(
         "xtask_check_docs_drift",
         "positive",

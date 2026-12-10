@@ -7,7 +7,7 @@ Dense row-major 2D and 3D grids (`Grid2D<T>`, `Grid3D<T>`, BD-036), single-hole 
 - **Layer:** S0
 - **Subsystem:** Bedrock
 - **LOC budget:** 6,000 planned / 7,000 ceiling
-- **Allowed Module Families:** `["grid", "col", "interval"]`
+- **Allowed Module Families:** `["grid", "col", "interval", "postidx"]`
 
 ## 2. Inputs
 - Grid shapes and `(i, j[, k])` indices.
@@ -36,7 +36,7 @@ Errors are typed `ArrayError` (no `FMINE-REF-nnn` emitted in S0):
 - `OutputBufferTooSmall`: caller slice smaller than required composite bins.
 - DESIGN (bd-yfjq): `CompositeMeasurandMismatch` and `CensoredCompositeInput` reject mixed valid measurands
   or valid limit-only assays before point compositing writes any output. The chunk format retains such rows.
-- `InvalidHoleId`, `InvalidMeasurandId`, `InvalidQualifierBits`, `Codec(CodecError)`: malformed `FMT-COL-1` metadata or binary framing.
+- `InvalidHoleId`, `InvalidMeasurandId`, `InvalidQualifierBits`, `InvalidPostingRun`, `Codec(CodecError)`: malformed `FMT-COL-1` or `FMT-POSTIDX-1` metadata, binary framing, or Merkle root.
 
 ## 6. Determinism class
 `src/lib.rs` and `src/col.rs` use only integers, `FMNE` canonical framing, and deterministic IEEE-754 arithmetic with no transcendentals or hash-map iteration.
@@ -58,7 +58,8 @@ Not applicable: S0 array substrate emits no `Claim`s.
 
 ## 11. Public API
 - `ArrayError`, `Grid2D<T>`, `Grid3D<T>`, `AlignedF64Block`, `ColumnarIntervalTable`, `CompositeInterval`
-- `col::{ColumnarIntervalChunk, IntervalRow, HoleRun, HoleComposite, QualifierBits, ChunkZoneMap, pack_measurand_qualifier, unpack_measurand_qualifier, TAG_COL_CHUNK, FMT_COL_V1}`.
+- `col::{ColumnarIntervalChunk, IntervalRow, HoleRun, HoleComposite, QualifierBits, ChunkZoneMap, pack_measurand_qualifier, unpack_measurand_qualifier, TAG_COL_CHUNK, FMT_COL_V1}`
+- `postidx::{PostingRun, TermPosting, PostingList, RoaringBitmap, RoaringContainer, EliasFanoList, TAG_POSTIDX, FMT_POSTIDX_V1, MAX_DOCS_PER_RUN, MAX_TERMS_PER_RUN, MAX_TERM_BYTES}`.
 
 ## 12. Proof obligations
 - `BD-310` performance & conservation claim: `bench_fmt_col_1_10m_intervals_under_3s_single_core` composites 10^7 intervals across 100,000 holes on one core in `< 3 s` with mass/metal conservation `< 1e-10` relative error.

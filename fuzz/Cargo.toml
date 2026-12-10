@@ -329,3 +329,10 @@ path = "fuzz_targets/recon_cert.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "postidx_wire"
+path = "fuzz_targets/postidx_wire.rs"
+test = false
+doc = false
+bench = false

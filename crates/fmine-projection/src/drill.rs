@@ -850,6 +850,270 @@ impl DrillStore {
         }
     }
 
+    /// Flushes WAL frames into the main database file (`PRAGMA wal_checkpoint(TRUNCATE)`) so the
+    /// database file is self-contained prior to generational shadow-swap compaction.
+    pub(crate) fn checkpoint_truncate(&self) -> Result<(), DrillStoreError> {
+        let _ = self.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        Ok(())
+    }
+
+    /// Computes a deterministic BLAKE3 parity digest over all live relational state
+    /// (`projection_mark`, `drill_record`, `drill_hole`, `drill_interval`) and returns
+    /// `(live_records, live_intervals, parity_digest)` for generational shadow-swap compaction.
+    pub(crate) fn live_parity_snapshot(&self) -> Result<(u64, u64, Digest32), DrillStoreError> {
+        let mut enc = fmine_core::codec::Encoder::default();
+        enc.put_fixed(b"FMNE-DRILL-PARITY-V1");
+
+        let marks = self.stored_marks()?;
+        enc.put_u32(marks.len() as u32);
+        for (cell_id, mark) in &marks {
+            enc.put_str(cell_id);
+            enc.put_u64(mark.applied);
+            enc.put_fixed(&mark.head.0);
+        }
+
+        let mut rec_st = self
+            .conn
+            .prepare_cached(
+                "SELECT cell_id, key, kind, record_id, parent_id, versions, seq, payload \
+                 FROM drill_record ORDER BY cell_id, key",
+            )
+            .map_err(sql("prepare parity record scan"))?;
+        let recs = rec_st
+            .query_map(params![], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                    r.get::<_, i64>(5)?,
+                    r.get::<_, i64>(6)?,
+                    r.get::<_, Vec<u8>>(7)?,
+                ))
+            })
+            .map_err(sql("scan drill_record for parity"))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(sql("collect drill_record for parity"))?;
+        enc.put_u64(recs.len() as u64);
+        for (cell_id, key, kind, record_id, parent_id, versions, seq, payload) in &recs {
+            enc.put_str(cell_id);
+            enc.put_str(key);
+            enc.put_str(kind);
+            enc.put_str(record_id);
+            enc.put_str(parent_id.as_deref().unwrap_or(""));
+            enc.put_i64(*versions);
+            enc.put_i64(*seq);
+            enc.put_bytes(payload);
+        }
+
+        let mut hole_st = self
+            .conn
+            .prepare_cached(
+                "SELECT cell_id, hole_id, crs, located, reason \
+                 FROM drill_hole ORDER BY cell_id, hole_id",
+            )
+            .map_err(sql("prepare parity hole scan"))?;
+        let holes = hole_st
+            .query_map(params![], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                ))
+            })
+            .map_err(sql("scan drill_hole for parity"))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(sql("collect drill_hole for parity"))?;
+        enc.put_u64(holes.len() as u64);
+        for (cell_id, hole_id, crs, located, reason) in &holes {
+            enc.put_str(cell_id);
+            enc.put_str(hole_id);
+            enc.put_str(crs);
+            enc.put_i64(*located);
+            enc.put_str(reason.as_deref().unwrap_or(""));
+        }
+
+        let intervals = self.intervals()?;
+        enc.put_u64(intervals.len() as u64);
+        for row in &intervals {
+            enc.put_str(&row.at.cell_id);
+            enc.put_str(&row.at.interval_id);
+            enc.put_str(&row.at.hole_id);
+            enc.put_u64(row.from_mm);
+            enc.put_u64(row.to_mm);
+            enc.put_str(&row.body);
+            if let Some((ref crs, ref b)) = row.located {
+                enc.put_u8(1);
+                enc.put_str(crs);
+                for v in b.min().into_iter().chain(b.max()) {
+                    enc.put_u64(v.to_bits());
+                }
+            } else {
+                enc.put_u8(0);
+            }
+        }
+
+        Ok((
+            recs.len() as u64,
+            intervals.len() as u64,
+            fmine_core::hash::blake3_hash(&enc.finish()),
+        ))
+    }
+
+    /// Copies all live relational tables (`projection_mark`, `drill_record`, `drill_hole`,
+    /// `drill_interval`, and next-id counters with zero stale counts) into a freshly opened shadow
+    /// [`DrillStore`], ready for clean index materialization via [`Self::rebuild_indexes`].
+    pub(crate) fn copy_live_tables_into(&self, shadow: &mut Self) -> Result<(), DrillStoreError> {
+        let marks = self.stored_marks()?;
+        let next_bid = self.counters.next_bid;
+        let next_tid = self.counters.next_tid;
+        let next_rid = self.counters.next_rid;
+        shadow.text_limit = self.text_limit;
+
+        let recs = self
+            .conn
+            .prepare_cached(
+                "SELECT cell_id, key, kind, record_id, parent_id, versions, seq, payload \
+                 FROM drill_record ORDER BY cell_id, key",
+            )
+            .and_then(|mut st| {
+                st.query_map(params![], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, Option<String>>(4)?,
+                        r.get::<_, i64>(5)?,
+                        r.get::<_, i64>(6)?,
+                        r.get::<_, Vec<u8>>(7)?,
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()
+            })
+            .map_err(sql("read drill_record for shadow copy"))?;
+
+        let holes = self
+            .conn
+            .prepare_cached(
+                "SELECT cell_id, hole_id, crs, located, reason \
+                 FROM drill_hole ORDER BY cell_id, hole_id",
+            )
+            .and_then(|mut st| {
+                st.query_map(params![], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, i64>(3)?,
+                        r.get::<_, Option<String>>(4)?,
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()
+            })
+            .map_err(sql("read drill_hole for shadow copy"))?;
+
+        let intervals = self
+            .conn
+            .prepare_cached(
+                "SELECT rid, cell_id, interval_id, hole_id, from_mm, to_mm, body, tid, bid, crs, \
+                 min_e, max_e, min_n, max_n, min_z, max_z FROM drill_interval ORDER BY rid",
+            )
+            .and_then(|mut st| {
+                st.query_map(params![], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, i64>(4)?,
+                        r.get::<_, i64>(5)?,
+                        r.get::<_, String>(6)?,
+                        r.get::<_, i64>(7)?,
+                        r.get::<_, Option<i64>>(8)?,
+                        r.get::<_, Option<String>>(9)?,
+                        r.get::<_, Option<f64>>(10)?,
+                        r.get::<_, Option<f64>>(11)?,
+                        r.get::<_, Option<f64>>(12)?,
+                        r.get::<_, Option<f64>>(13)?,
+                        r.get::<_, Option<f64>>(14)?,
+                        r.get::<_, Option<f64>>(15)?,
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()
+            })
+            .map_err(sql("read drill_interval for shadow copy"))?;
+
+        shadow.in_transaction(|s| {
+            for (cell_id, mark) in &marks {
+                let applied = i64::try_from(mark.applied).map_err(|_| DrillStoreError::Range {
+                    what: "applied",
+                    value: mark.applied,
+                })?;
+                s.exec(
+                    "copy projection_mark",
+                    "INSERT INTO projection_mark(cell_id, applied, head) VALUES (?1, ?2, ?3)",
+                    params![cell_id, applied, mark.head.0.as_slice()],
+                )?;
+            }
+            for (cell_id, key, kind, record_id, parent_id, versions, seq, payload) in &recs {
+                s.exec(
+                    "copy drill_record",
+                    "INSERT INTO drill_record(cell_id, key, kind, record_id, parent_id, versions, seq, payload) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params![cell_id, key, kind, record_id, parent_id, versions, seq, payload.as_slice()],
+                )?;
+            }
+            for (cell_id, hole_id, crs, located, reason) in &holes {
+                s.exec(
+                    "copy drill_hole",
+                    "INSERT INTO drill_hole(cell_id, hole_id, crs, located, reason) \
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![cell_id, hole_id, crs, located, reason],
+                )?;
+            }
+            for (
+                rid,
+                cell_id,
+                interval_id,
+                hole_id,
+                from_mm,
+                to_mm,
+                body,
+                tid,
+                bid,
+                crs,
+                min_e,
+                max_e,
+                min_n,
+                max_n,
+                min_z,
+                max_z,
+            ) in &intervals
+            {
+                s.exec(
+                    "copy drill_interval",
+                    "INSERT INTO drill_interval(rid, cell_id, interval_id, hole_id, from_mm, to_mm, body, tid, bid, \
+                     crs, min_e, max_e, min_n, max_n, min_z, max_z) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                    params![
+                        rid, cell_id, interval_id, hole_id, from_mm, to_mm, body, tid, bid, crs,
+                        min_e, max_e, min_n, max_n, min_z, max_z
+                    ],
+                )?;
+            }
+            s.counters.next_bid = next_bid;
+            s.counters.next_tid = next_tid;
+            s.counters.next_rid = next_rid;
+            s.counters.stale_boxes = 0;
+            s.counters.stale_texts = 0;
+            s.write_counters()
+        })
+    }
+
     /// Drop the R-tree and text index and reload them from `drill_interval`, without superseded rows, marking each
     /// current once loaded; returns their states. fsqlite 0.5.1 cannot recreate a virtual table in the transaction
     /// that dropped it, so this is three transactions. The first marks both stale and drops them; the second

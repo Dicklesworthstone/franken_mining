@@ -460,7 +460,7 @@ def main() -> None:
                                       "met_balance", "lab_certificate", "redact", "minelib_report",
                                       "evidence_rows", "col_array", "macaroon", "sync_wire",
                                       "core_certs", "fmt_post_1", "telemetry_wire", "claim_repr",
-                                      "reserves_wire", "recon_cert")}
+                                      "reserves_wire", "recon_cert", "postidx_wire")}
 
     # omf: every geometry and attribute type in v1 and v2 pages, then with pages and row groups split small and
     # bit-packed levels; then the omf-rust samples, when FMINE_OMF_DIR names a checkout.
@@ -955,6 +955,18 @@ def main() -> None:
         bytes([0]) + frame(b"COL1", 1, empty_col_body),
         bytes([2]) + col_2hole_body,
         bytes([0]) + frame(b"COL1", 1, col_2hole_body),
+    ]
+
+    # postidx_wire: minimal FMT-POSTIDX-1 (PIDX v1) run + hostile OOM probe.
+    pidx_empty_body = (
+        struct.pack("<Q", 1) + put_str("public") + struct.pack("<IQ", 0, 0) + struct.pack("<I", 0)
+        + bytes(32)
+    )
+    pidx_oom_body = struct.pack("<Q", 1) + put_str("public") + struct.pack("<IQ", 10_000_000, 0)
+    seeds["postidx_wire"] += [
+        bytes([2]) + pidx_empty_body,
+        bytes([0]) + frame(b"PIDX", 1, pidx_empty_body),
+        bytes([2]) + pidx_oom_body,
     ]
 
     # macaroon: FMT-MAC-1 v1 token with 1 first-party Scope caveat + non-zero sig, plus third-party tag probe.

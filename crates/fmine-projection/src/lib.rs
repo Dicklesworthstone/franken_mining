@@ -8,12 +8,20 @@
 //! over logging text (`BD-121`).
 
 #[cfg(not(target_arch = "wasm32"))]
+pub mod catchup;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod compact;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod drill;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod drill_tables;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod historical_read;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod lineage;
 pub mod mark;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod posting_index;
 pub mod projection;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod search;

@@ -1,7 +1,10 @@
 //! Dense 2D/3D grids (`BD-036`), 64-byte SIMD-aligned columnar interval buffers (`FMT-COL-1`),
-//! and zero-allocation sweep-line interval compositing (`BD-310`).
+//! zero-allocation sweep-line interval compositing (`BD-310`), and `FMT-POSTIDX-1` immutable
+//! posting-index runs (`NB-20.3`).
+//! Determinism: BitwisePortable
 
 pub mod col;
+pub mod postidx;
 
 use std::fmt;
 
@@ -41,6 +44,8 @@ pub enum ArrayError {
     },
     /// A valid input row supplies a limit where the compositor needs a point value.
     CensoredCompositeInput { row: usize },
+    /// Malformed or tampered `FMT-POSTIDX-1` posting run payload or Merkle root.
+    InvalidPostingRun { detail: String },
     /// Underlying `FMNE` canonical binary codec error.
     Codec(CodecError),
 }
@@ -101,7 +106,10 @@ impl fmt::Display for ArrayError {
                     "composite row {row} supplies a detection or reporting limit"
                 )
             }
-            Self::Codec(err) => write!(f, "FMT-COL-1 codec error: {err}"),
+            Self::InvalidPostingRun { detail } => {
+                write!(f, "FMT-POSTIDX-1 posting run error: {detail}")
+            }
+            Self::Codec(err) => write!(f, "FMT-COL-1/FMT-POSTIDX-1 codec error: {err}"),
         }
     }
 }
