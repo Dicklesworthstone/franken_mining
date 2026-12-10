@@ -31,7 +31,7 @@
 //! evaluations. There is no presolve, feasibility polishing or unboundedness detection: an unbounded problem, and
 //! an infeasible one that no candidate proves, run to the iteration limit.
 
-mod bound;
+pub(crate) mod bound;
 mod engine;
 mod mat;
 
@@ -52,7 +52,7 @@ fn refuse(detail: impl Into<String>) -> Refusal {
 #[derive(Debug, Clone)]
 pub struct LpProblem {
     pub(crate) c: Vec<f64>,
-    a: Mat,
+    pub(crate) a: Mat,
     pub(crate) at: Mat,
     pub(crate) row_lo: Vec<f64>,
     pub(crate) row_hi: Vec<f64>,
@@ -210,6 +210,9 @@ pub enum PdlpStatus {
     Stopped,
     /// Row multipliers proved that no `x` meets the rows and column bounds: [`PdlpSolution::infeasibility_ray`].
     Infeasible,
+    /// A primal recession direction proved dual infeasibility / unboundedness (`c·d < 0`, `d ∈ rec(X)`):
+    /// [`PdlpSolution::unbounded_ray`].
+    Unbounded,
 }
 
 /// Where the run stands at an evaluation, every 64 steps; the measures are those of the better of the current and
@@ -240,6 +243,7 @@ pub struct PdlpSolution {
     bound: Option<DualBound>,
     bound_y: Vec<Qty<LpScalar>>,
     ray: Option<Vec<Qty<LpScalar>>>,
+    unbounded_ray: Option<Vec<Qty<LpScalar>>>,
 }
 
 impl PdlpSolution {
@@ -290,9 +294,255 @@ impl PdlpSolution {
     pub fn infeasibility_ray(&self) -> Option<&[Qty<LpScalar>]> {
         self.ray.as_deref()
     }
+
+    /// With [`PdlpStatus::Unbounded`], the primal recession direction `d` proving `c·d < 0` and
+    /// `d ∈ rec(X)`: [`crate::rays::certified_unboundedness`] certifies it again. `None` with any
+    /// other status.
+    #[must_use]
+    pub fn unbounded_ray(&self) -> Option<&[Qty<LpScalar>]> {
+        self.unbounded_ray.as_deref()
+    }
+
+    /// Computes the Neumaier–Shcherbina outward-directed `[lo, hi]` safe dual interval for the
+    /// multipliers [`Self::bound_multipliers`] against `problem`.
+    ///
+    /// # Errors
+    /// `FMINE-REF-207` when `problem` does not match this solution's dimensions.
+    pub fn certified_interval(
+        &self,
+        problem: &LpProblem,
+    ) -> Result<Option<crate::certify::SafeDualInterval>, Refusal> {
+        crate::certify::certified_dual_interval(problem, &self.bound_y)
+    }
+
+    /// INV-002: LP solutions never make a reserve disclosure claim.
+    #[must_use]
+    pub const fn reserve_disclosure_claim(&self) -> bool {
+        false
+    }
+
+    /// INV-002: LP solutions never authorize operational execution.
+    #[must_use]
+    pub const fn execution_authorized(&self) -> bool {
+        false
+    }
+
+    /// INV-002: LP solutions never constitute geotechnical sign-off.
+    #[must_use]
+    pub const fn geotechnical_signoff(&self) -> bool {
+        false
+    }
+
+    /// INV-002: LP solutions never assert regulatory compliance.
+    #[must_use]
+    pub const fn regulatory_compliance_claim(&self) -> bool {
+        false
+    }
+
+    pub(crate) fn from_presolve_infeasible(
+        problem: &LpProblem,
+        ray: Vec<f64>,
+    ) -> Result<Self, Refusal> {
+        let x: Vec<f64> = problem
+            .col_lo
+            .iter()
+            .zip(&problem.col_hi)
+            .map(|(l, u)| 0.0f64.max(*l).min(*u))
+            .collect();
+        let y = vec![0.0f64; problem.rows()];
+        let last = Progress {
+            iterations: 0,
+            restarts: 0,
+            primal_objective: problem.objective(&x)?,
+            dual_objective: Qty::new(0.0),
+            relative_primal_residual: Qty::new(0.0),
+            relative_dual_residual: Qty::new(0.0),
+            relative_gap: Qty::new(0.0),
+            step_size: Qty::new(0.0),
+            primal_weight: Qty::new(1.0),
+        };
+        let bound = certified_bound(problem, &y)?;
+        Ok(Self {
+            status: PdlpStatus::Infeasible,
+            x: x.into_iter().map(Qty::new).collect(),
+            y: y.iter().copied().map(Qty::new).collect(),
+            last,
+            bound,
+            bound_y: y.into_iter().map(Qty::new).collect(),
+            ray: Some(ray.into_iter().map(Qty::new).collect()),
+            unbounded_ray: None,
+        })
+    }
+
+    pub(crate) fn from_presolve_unbounded(
+        problem: &LpProblem,
+        unbounded_ray: Vec<f64>,
+    ) -> Result<Self, Refusal> {
+        let x: Vec<f64> = problem
+            .col_lo
+            .iter()
+            .zip(&problem.col_hi)
+            .map(|(l, u)| 0.0f64.max(*l).min(*u))
+            .collect();
+        let y = vec![0.0f64; problem.rows()];
+        let last = Progress {
+            iterations: 0,
+            restarts: 0,
+            primal_objective: problem.objective(&x)?,
+            dual_objective: Qty::new(0.0),
+            relative_primal_residual: Qty::new(0.0),
+            relative_dual_residual: Qty::new(0.0),
+            relative_gap: Qty::new(0.0),
+            step_size: Qty::new(0.0),
+            primal_weight: Qty::new(1.0),
+        };
+        let bound = certified_bound(problem, &y)?;
+        Ok(Self {
+            status: PdlpStatus::Unbounded,
+            x: x.into_iter().map(Qty::new).collect(),
+            y: y.iter().copied().map(Qty::new).collect(),
+            last,
+            bound,
+            bound_y: y.into_iter().map(Qty::new).collect(),
+            ray: None,
+            unbounded_ray: Some(unbounded_ray.into_iter().map(Qty::new).collect()),
+        })
+    }
+
+    pub(crate) fn from_presolve_point(
+        problem: &LpProblem,
+        status: PdlpStatus,
+        x_qty: Vec<Qty<LpScalar>>,
+        y_qty: Vec<Qty<LpScalar>>,
+        best_y_qty: Vec<Qty<LpScalar>>,
+        iterations: u64,
+        restarts: u64,
+    ) -> Result<Self, Refusal> {
+        let x: Vec<f64> = x_qty.iter().map(|v| v.value()).collect();
+        let y: Vec<f64> = y_qty.iter().map(|v| v.value()).collect();
+        let best_y: Vec<f64> = best_y_qty.iter().map(|v| v.value()).collect();
+
+        // Compute original-problem unscaled optimality residuals.
+        let mut p2 = 0.0f64;
+        let mut b2 = 0.0f64;
+        let mut g = 0.0f64;
+        for i in 0..problem.rows() {
+            let (cols, vals) = problem.a.row(i);
+            let ax: f64 = cols
+                .iter()
+                .zip(vals)
+                .map(|(&j, &a)| a * x[j as usize])
+                .sum();
+            let viol = (problem.row_lo[i] - ax)
+                .max(ax - problem.row_hi[i])
+                .max(0.0);
+            p2 += viol * viol;
+            let mut bi = 0.0f64;
+            for v in [problem.row_lo[i], problem.row_hi[i]] {
+                if v.is_finite() {
+                    bi = bi.max(v.abs());
+                }
+            }
+            b2 += bi * bi;
+            if y[i] > 0.0 && problem.row_lo[i].is_finite() {
+                g += y[i] * problem.row_lo[i];
+            } else if y[i] < 0.0 && problem.row_hi[i].is_finite() {
+                g += y[i] * problem.row_hi[i];
+            }
+        }
+        let mut d2 = 0.0f64;
+        let mut c2 = 0.0f64;
+        let mut dcol = 0.0f64;
+        let mut pobj = 0.0f64;
+        for j in 0..problem.cols() {
+            let (rows, vals) = problem.at.row(j);
+            let aty: f64 = rows
+                .iter()
+                .zip(vals)
+                .map(|(&i, &a)| a * y[i as usize])
+                .sum();
+            let r = problem.c[j] - aty;
+            pobj += problem.c[j] * x[j];
+            c2 += problem.c[j] * problem.c[j];
+            let end = if r > 0.0 {
+                problem.col_lo[j]
+            } else if r < 0.0 {
+                problem.col_hi[j]
+            } else {
+                0.0
+            };
+            if end.is_finite() {
+                dcol += r * end;
+            } else {
+                d2 += r * r;
+            }
+        }
+        let dobj = g + dcol;
+        let rel_p = p2.sqrt() / (1.0 + b2.sqrt());
+        let rel_d = d2.sqrt() / (1.0 + c2.sqrt());
+        let rel_gap = (pobj - dobj).abs() / (1.0 + pobj.abs() + dobj.abs());
+        let last = Progress {
+            iterations,
+            restarts,
+            primal_objective: Qty::new(pobj),
+            dual_objective: Qty::new(dobj),
+            relative_primal_residual: Qty::new(rel_p),
+            relative_dual_residual: Qty::new(rel_d),
+            relative_gap: Qty::new(rel_gap),
+            step_size: Qty::new(0.0),
+            primal_weight: Qty::new(1.0),
+        };
+        finish_outcome(
+            problem,
+            engine::RunOutcome {
+                status,
+                x,
+                y,
+                best_y,
+                last,
+                infeasibility_ray: None,
+                unbounded_ray: None,
+            },
+        )
+    }
 }
 
-/// Solves `problem`.
+fn finish_outcome(problem: &LpProblem, out: engine::RunOutcome) -> Result<PdlpSolution, Refusal> {
+    let mut candidates = vec![out.y.clone(), out.best_y];
+    for k in 0..2 {
+        if let Some(moved) = bound::shift_for_open_columns(problem, &candidates[k]) {
+            candidates.push(moved);
+        }
+    }
+    let mut chosen: Option<(DualBound, usize)> = None;
+    for (k, candidate) in candidates.iter().enumerate() {
+        if let Some(b) = certified_bound(problem, candidate)?
+            && chosen.is_none_or(|(c, _)| b.value().value() > c.value().value())
+        {
+            chosen = Some((b, k));
+        }
+    }
+    let (bound, bound_y) = match chosen {
+        Some((b, k)) => (Some(b), candidates.swap_remove(k)),
+        None => (None, out.y.clone()),
+    };
+    Ok(PdlpSolution {
+        status: out.status,
+        x: out.x.into_iter().map(Qty::new).collect(),
+        y: out.y.into_iter().map(Qty::new).collect(),
+        last: out.last,
+        bound,
+        bound_y: bound_y.into_iter().map(Qty::new).collect(),
+        ray: out
+            .infeasibility_ray
+            .map(|r| r.into_iter().map(Qty::new).collect()),
+        unbounded_ray: out
+            .unbounded_ray
+            .map(|r| r.into_iter().map(Qty::new).collect()),
+    })
+}
+
+/// Solves `problem` with classic restarted PDHG.
 ///
 /// # Errors
 /// `FMINE-REF-207` (proposed) for options outside their ranges or a worker thread that panicked.
@@ -310,6 +560,36 @@ pub fn solve_observed(
     options: &PdlpOptions,
     observer: &mut dyn FnMut(&Progress) -> bool,
 ) -> Result<PdlpSolution, Refusal> {
+    solve_with_mode(problem, options, engine::Mode::Standard, observer)
+}
+
+/// Solves `problem` with Halpern-anchored restarted PDHG (`rPDHG`, Lu & Yang 2024) and strict
+/// relative duality-gap convergence (`NB-22.1`).
+///
+/// # Errors
+/// `FMINE-REF-207` for options outside their ranges or a worker thread that panicked.
+pub fn solve_rpdhg(problem: &LpProblem, options: &PdlpOptions) -> Result<PdlpSolution, Refusal> {
+    solve_rpdhg_observed(problem, options, &mut |_| true)
+}
+
+/// As [`solve_rpdhg`], calling `observer` at each evaluation.
+///
+/// # Errors
+/// As [`solve_rpdhg`].
+pub fn solve_rpdhg_observed(
+    problem: &LpProblem,
+    options: &PdlpOptions,
+    observer: &mut dyn FnMut(&Progress) -> bool,
+) -> Result<PdlpSolution, Refusal> {
+    solve_with_mode(problem, options, engine::Mode::Halpern, observer)
+}
+
+fn solve_with_mode(
+    problem: &LpProblem,
+    options: &PdlpOptions,
+    mode: engine::Mode,
+    observer: &mut dyn FnMut(&Progress) -> bool,
+) -> Result<PdlpSolution, Refusal> {
     let tol = options.tolerance.value();
     if !(tol > 0.0 && tol < 1.0) {
         return Err(refuse(format!("tolerance {tol} is outside (0, 1)")));
@@ -317,36 +597,8 @@ pub fn solve_observed(
     if options.max_iterations == 0 {
         return Err(refuse("max_iterations is 0"));
     }
-    let (status, x, y, best_y, last, ray) = engine::run_pdlp(problem, options, observer)?;
-    // The final and the best-seen multipliers, then each moved for open columns (bd-tcp4): the highest certified
-    // bound wins, the earlier on a tie. On a boxed problem nothing is moved.
-    let mut candidates = vec![y.clone(), best_y];
-    for k in 0..2 {
-        if let Some(moved) = bound::shift_for_open_columns(problem, &candidates[k]) {
-            candidates.push(moved);
-        }
-    }
-    let mut chosen: Option<(DualBound, usize)> = None;
-    for (k, candidate) in candidates.iter().enumerate() {
-        if let Some(b) = certified_bound(problem, candidate)?
-            && chosen.is_none_or(|(c, _)| b.value().value() > c.value().value())
-        {
-            chosen = Some((b, k));
-        }
-    }
-    let (bound, bound_y) = match chosen {
-        Some((b, k)) => (Some(b), candidates.swap_remove(k)),
-        None => (None, y.clone()),
-    };
-    Ok(PdlpSolution {
-        status,
-        x: x.into_iter().map(Qty::new).collect(),
-        y: y.into_iter().map(Qty::new).collect(),
-        last,
-        bound,
-        bound_y: bound_y.into_iter().map(Qty::new).collect(),
-        ray: ray.map(|r| r.into_iter().map(Qty::new).collect()),
-    })
+    let outcome = engine::run_pdlp(problem, options, mode, observer)?;
+    finish_outcome(problem, outcome)
 }
 
 #[cfg(test)]

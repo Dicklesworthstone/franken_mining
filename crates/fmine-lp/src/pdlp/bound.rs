@@ -79,7 +79,7 @@ impl DualBound {
 }
 
 /// The largest double not above `a·b`.
-fn mul_lo(a: f64, b: f64) -> f64 {
+pub(crate) fn mul_lo(a: f64, b: f64) -> f64 {
     if a == 0.0 || b == 0.0 {
         return 0.0;
     }
@@ -98,7 +98,7 @@ fn mul_lo(a: f64, b: f64) -> f64 {
 }
 
 /// The smallest double not below `a·b`.
-fn mul_hi(a: f64, b: f64) -> f64 {
+pub(crate) fn mul_hi(a: f64, b: f64) -> f64 {
     -mul_lo(-a, b)
 }
 
@@ -110,7 +110,7 @@ fn sum_error(a: f64, b: f64, s: f64) -> Option<f64> {
 }
 
 /// The largest double not above `a + b`.
-fn add_lo(a: f64, b: f64) -> f64 {
+pub(crate) fn add_lo(a: f64, b: f64) -> f64 {
     let s = a + b;
     if s == f64::INFINITY {
         return f64::MAX;
@@ -125,12 +125,12 @@ fn add_lo(a: f64, b: f64) -> f64 {
 }
 
 /// The smallest double not below `a + b`.
-fn add_hi(a: f64, b: f64) -> f64 {
+pub(crate) fn add_hi(a: f64, b: f64) -> f64 {
     -add_lo(-a, -b)
 }
 
 /// The smallest double not below `a / b`, for `b > 0`; `±∞` or NaN when the quotient is not finite.
-fn div_hi(a: f64, b: f64) -> f64 {
+pub(crate) fn div_hi(a: f64, b: f64) -> f64 {
     let q = a / b;
     if !q.is_finite() || a == 0.0 {
         return q;
@@ -147,7 +147,7 @@ fn div_hi(a: f64, b: f64) -> f64 {
 }
 
 /// The largest double not above `a / b`, for `b > 0`.
-fn div_lo(a: f64, b: f64) -> f64 {
+pub(crate) fn div_lo(a: f64, b: f64) -> f64 {
     -div_hi(-a, b)
 }
 
@@ -181,7 +181,7 @@ impl Open {
 
 /// The column bounds, with each infinite one replaced where the rows allow by a finite bound that every feasible
 /// `x` meets (module notes). Finite bounds are kept as they are; one found here may be tightened by a later row.
-fn implied_bounds(problem: &LpProblem) -> (Vec<f64>, Vec<f64>) {
+pub(crate) fn implied_bounds(problem: &LpProblem) -> (Vec<f64>, Vec<f64>) {
     let mut lo = problem.col_lo.clone();
     let mut hi = problem.col_hi.clone();
     let open: Vec<(bool, bool)> = lo
@@ -281,6 +281,23 @@ fn implied_bounds(problem: &LpProblem) -> (Vec<f64>, Vec<f64>) {
 /// column open on both sides is left alone, since it needs a reduced cost of exactly zero. The arithmetic is plain:
 /// [`certified_bound`] checks the result.
 pub(crate) fn shift_for_open_columns(problem: &LpProblem, y: &[f64]) -> Option<Vec<f64>> {
+    shift_open_columns_inner(problem, y, false, 1)
+}
+
+/// Zero-cost variant of [`shift_for_open_columns`] for Farkas infeasibility rays (`r = −Aᵀy`).
+/// Runs up to four deterministic passes so coupled open columns can be repaired without violating
+/// row multiplier signs. The result is strictly a heuristic candidate checked by outward-interval
+/// certification before any `Infeasible` claim is emitted.
+pub(crate) fn shift_for_farkas_open_columns(problem: &LpProblem, y: &[f64]) -> Option<Vec<f64>> {
+    shift_open_columns_inner(problem, y, true, 4)
+}
+
+fn shift_open_columns_inner(
+    problem: &LpProblem,
+    y: &[f64],
+    zero_cost: bool,
+    max_passes: usize,
+) -> Option<Vec<f64>> {
     if y.len() != problem.rows() || y.iter().any(|v| !v.is_finite()) {
         return None;
     }
@@ -303,7 +320,8 @@ pub(crate) fn shift_for_open_columns(problem: &LpProblem, y: &[f64]) -> Option<V
     let (mut r, mut margin) = (vec![0.0f64; n], vec![0.0f64; n]);
     for j in 0..n {
         let (rows, vals) = problem.at.row(j);
-        let (mut rj, mut size) = (problem.c[j], 1.0 + problem.c[j].abs());
+        let cj = if zero_cost { 0.0 } else { problem.c[j] };
+        let (mut rj, mut size) = (cj, 1.0 + cj.abs());
         for (&i, &a) in rows.iter().zip(vals) {
             let t = a * y[i as usize];
             rj -= t;
@@ -320,46 +338,54 @@ pub(crate) fn shift_for_open_columns(problem: &LpProblem, y: &[f64]) -> Option<V
         _ => true,
     };
     let mut y = y.to_vec();
-    let mut moved = false;
-    for j in 0..n {
-        let target = match side[j] {
-            1 if r[j] < margin[j] => margin[j],
-            -1 if r[j] > -margin[j] => -margin[j],
-            _ => continue,
-        };
-        let (rows, vals) = problem.at.row(j);
-        let mut order: Vec<(u32, f64)> = rows.iter().copied().zip(vals.iter().copied()).collect();
-        order.sort_by(|p, q| q.1.abs().total_cmp(&p.1.abs()).then(p.0.cmp(&q.0)));
-        for (i, aij) in order {
-            let i = i as usize;
-            if aij == 0.0 {
-                continue;
+    let mut moved_any = false;
+    for _ in 0..max_passes {
+        let mut moved_pass = false;
+        for j in 0..n {
+            let target = match side[j] {
+                1 if r[j] < margin[j] => margin[j],
+                -1 if r[j] > -margin[j] => -margin[j],
+                _ => continue,
+            };
+            let (rows, vals) = problem.at.row(j);
+            let mut order: Vec<(u32, f64)> =
+                rows.iter().copied().zip(vals.iter().copied()).collect();
+            order.sort_by(|p, q| q.1.abs().total_cmp(&p.1.abs()).then(p.0.cmp(&q.0)));
+            for (i, aij) in order {
+                let i = i as usize;
+                if aij == 0.0 {
+                    continue;
+                }
+                let delta = (r[j] - target) / aij;
+                let yi = y[i] + delta;
+                if !delta.is_finite()
+                    || (yi > 0.0 && problem.row_lo[i] == f64::NEG_INFINITY)
+                    || (yi < 0.0 && problem.row_hi[i] == f64::INFINITY)
+                {
+                    continue;
+                }
+                let (cols, avals) = problem.a.row(i);
+                let fits = cols.iter().zip(avals).all(|(&k, &a)| {
+                    let k = k as usize;
+                    k == j || allowed(k, r[k], a * delta, margin[k])
+                });
+                if !fits {
+                    continue;
+                }
+                y[i] = yi;
+                for (&k, &a) in cols.iter().zip(avals) {
+                    r[k as usize] -= a * delta;
+                }
+                moved_pass = true;
+                moved_any = true;
+                break;
             }
-            let delta = (r[j] - target) / aij;
-            let yi = y[i] + delta;
-            if !delta.is_finite()
-                || (yi > 0.0 && problem.row_lo[i] == f64::NEG_INFINITY)
-                || (yi < 0.0 && problem.row_hi[i] == f64::INFINITY)
-            {
-                continue;
-            }
-            let (cols, avals) = problem.a.row(i);
-            let fits = cols.iter().zip(avals).all(|(&k, &a)| {
-                let k = k as usize;
-                k == j || allowed(k, r[k], a * delta, margin[k])
-            });
-            if !fits {
-                continue;
-            }
-            y[i] = yi;
-            for (&k, &a) in cols.iter().zip(avals) {
-                r[k as usize] -= a * delta;
-            }
-            moved = true;
+        }
+        if !moved_pass {
             break;
         }
     }
-    moved.then_some(y)
+    moved_any.then_some(y)
 }
 
 /// The bound from row multipliers `y`, or `None` when a column open on the side its reduced cost points to has no
@@ -399,7 +425,7 @@ pub(crate) fn infeasibility(
     certify(problem, true, y, implied).filter(|b| b.value > 0.0)
 }
 
-fn check_multipliers(problem: &LpProblem, y: &[f64]) -> Result<(), Refusal> {
+pub(crate) fn check_multipliers(problem: &LpProblem, y: &[f64]) -> Result<(), Refusal> {
     if y.len() != problem.rows() {
         return Err(refuse(format!(
             "{} multipliers for {} rows",
@@ -411,6 +437,102 @@ fn check_multipliers(problem: &LpProblem, y: &[f64]) -> Result<(), Refusal> {
         return Err(refuse(format!("multiplier {i} is {}", y[i])));
     }
     Ok(())
+}
+
+/// Outward-directed interval enclosure `[lo, hi]` of the exact Lagrangian value `L(y)` using the
+/// same dual repair, EFT rounding, and implied column bounds as [`certify`].
+///
+/// `lo` is guaranteed bit-identical to [`certify`]'s value whenever both bounds are finite and
+/// `lo <= hi`. Returns `(lo, hi, repaired_rows, implied_columns)`.
+pub(crate) fn certify_interval(
+    problem: &LpProblem,
+    zero_cost: bool,
+    y: &[f64],
+    implied: &mut Implied,
+) -> Option<(f64, f64, usize, usize)> {
+    let mut repaired_rows = 0;
+    let mut ys = Vec::with_capacity(y.len());
+    let mut total_lo = 0.0f64;
+    let mut total_hi = 0.0f64;
+    for ((&yi, &lo), &hi) in y.iter().zip(&problem.row_lo).zip(&problem.row_hi) {
+        let side = if yi > 0.0 {
+            lo
+        } else if yi < 0.0 {
+            hi
+        } else {
+            0.0
+        };
+        if side.is_finite() {
+            ys.push(yi);
+            total_lo = add_lo(total_lo, mul_lo(yi, side));
+            total_hi = add_hi(total_hi, mul_hi(yi, side));
+        } else {
+            repaired_rows += 1;
+            ys.push(0.0);
+        }
+    }
+    let mut implied_columns = 0;
+    for j in 0..problem.cols() {
+        let (rows, vals) = problem.at.row(j);
+        let cj = if zero_cost { 0.0 } else { problem.c[j] };
+        let (mut rlo, mut rhi) = (cj, cj);
+        for (&i, &a) in rows.iter().zip(vals) {
+            let yi = ys[i as usize];
+            rlo = add_lo(rlo, -mul_hi(a, yi));
+            rhi = add_hi(rhi, -mul_lo(a, yi));
+        }
+        if !(rlo.is_finite() && rhi.is_finite()) {
+            return None;
+        }
+        let (mut l, mut u) = (problem.col_lo[j], problem.col_hi[j]);
+        let (open_lo, open_hi) = (
+            l == f64::NEG_INFINITY && rhi > 0.0,
+            u == f64::INFINITY && rlo < 0.0,
+        );
+        if open_lo || open_hi {
+            let (il, iu) = implied.get_or_insert_with(|| implied_bounds(problem));
+            if open_lo {
+                l = il[j];
+            }
+            if open_hi {
+                u = iu[j];
+            }
+            if (l == f64::NEG_INFINITY && rhi > 0.0) || (u == f64::INFINITY && rlo < 0.0) {
+                return None;
+            }
+            implied_columns += 1;
+        }
+        let mut term_lo = f64::INFINITY;
+        for end in [l, u] {
+            if end.is_finite() {
+                term_lo = term_lo.min(mul_lo(rlo, end)).min(mul_lo(rhi, end));
+            }
+        }
+        if term_lo == f64::INFINITY {
+            term_lo = 0.0;
+        }
+        // Upper enclosure of the concave piecewise-linear term `f(r) = min_{t ∈ [l, u]} r·t` over
+        // `r ∈ [rlo, rhi]`: its maximum is attained at `rlo`, `rhi`, or `0` (when `0 ∈ [rlo, rhi]`).
+        let eval_hi = |r: f64| -> f64 {
+            if r > 0.0 {
+                mul_hi(r, l)
+            } else if r < 0.0 {
+                mul_hi(r, u)
+            } else {
+                0.0
+            }
+        };
+        let mut term_hi = eval_hi(rlo).max(eval_hi(rhi));
+        if rlo <= 0.0 && 0.0 <= rhi {
+            term_hi = term_hi.max(0.0);
+        }
+        total_lo = add_lo(total_lo, term_lo);
+        total_hi = add_hi(total_hi, term_hi);
+    }
+    if !(total_lo.is_finite() && total_hi.is_finite()) || total_lo > total_hi {
+        return None;
+    }
+    Some((total_lo, total_hi, repaired_rows, implied_columns))
 }
 
 /// The bound from finite multipliers `y`, one per row, with every cost taken as zero when `zero_cost` is set.

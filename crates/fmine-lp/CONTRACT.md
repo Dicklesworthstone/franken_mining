@@ -11,7 +11,7 @@ The Pushback linear-programming crate. Two slices so far:
 - **Layer:** E
 - **Subsystem:** Pushback
 - **LOC budget:** 25,000 planned / 29,000 ceiling
-- **Allowed Module Families:** `["pdlp", "mps"]`
+- **Allowed Module Families:** `["certify", "mps", "pdlp", "presolve", "rays"]`
 
 ## 2. Inputs
 - `LpProblem::new(c, a, row_lo, row_hi, col_lo, col_hi)`: `minimise c·x subject to row_lo ≤ A x ≤ row_hi and col_lo ≤ x ≤ col_hi`.
@@ -33,7 +33,7 @@ The Pushback linear-programming crate. Two slices so far:
 
 ## 3. Outputs
 - `PdlpSolution`:
-  - `status`: `Optimal` (the stopping rule held), `IterationLimit`, `Stopped`, or `Infeasible` (a Farkas ray certified that no `x` meets the rows and column bounds; bd-gj80);
+  - `status`: `Optimal` (the stopping rule held), `IterationLimit`, `Stopped`, `Infeasible` (a Farkas ray certified that no `x` meets the rows and column bounds; bd-gj80), or `Unbounded` (a primal recession ray certified `d ∈ rec(X)` and `c·d < 0`; NB-22.1);
   - `x`, one value per column, always within the column bounds;
   - `y`, one multiplier per row;
   - `progress`, the measures at the returned point;
@@ -42,7 +42,10 @@ The Pushback linear-programming crate. Two slices so far:
     - those with the highest dual objective seen at any evaluation (the current point and the average, every 64 steps). The dual objective is not monotone along a run, so these can be the tighter;
     - each of the two moved by the shift for open columns (§4, bd-tcp4). On a boxed problem nothing is moved;
   - `bound_multipliers`, the multipliers `bound` came from: `certified_bound(problem, bound_multipliers)` gives it again;
-  - `infeasibility_ray`, with `Infeasible` only: the row multipliers that prove it, which `certified_infeasibility` certifies again. The `bound` of an infeasible problem holds but says nothing.
+  - `infeasibility_ray`, with `Infeasible` only: the row multipliers that prove it, which `certified_infeasibility` / `rays::certified_farkas_ray` certifies again. The `bound` of an infeasible problem holds but says nothing;
+  - `unbounded_ray`, with `Unbounded` only: the primal recession direction `d` proving `c·d < 0` and `d ∈ rec(X)`, which `rays::certified_unboundedness` certifies again;
+  - `certified_interval(problem)`: Neumaier–Shcherbina outward-directed `[lo, hi]` interval enclosure (`certify::SafeDualInterval`) of `L(bound_multipliers)`;
+  - INV-002 all-false methods (`reserve_disclosure_claim`, `execution_authorized`, `geotechnical_signoff`, `regulatory_compliance_claim`) on `PdlpSolution`, `SafeDualInterval`, `RationalDualBound`, `FarkasCertificate`, `PrimalRayCertificate`, `EquilibrationSummary`, and `PresolvedLp`.
 - `Progress`: iterations, restarts, primal and dual objectives, relative primal residual, relative dual residual and relative gap (§4), step size and primal weight.
 - `DualBound`:
   - `value`: no feasible `x` has `c·x` below it;
@@ -264,9 +267,13 @@ Not applicable: no Claims are emitted, so no `EvidenceClass` or `KnowledgeState`
 
 ## 10. Known gaps
 - `BD-251`: one library caller, `fmine-io`'s `omf::pit::PitModel::lp_schedule` (bd-djb7), which solves `toposort::lp`'s relaxation of an OMF schedule and reports minus the dual bound as its upper bound. The MineLib harnesses in `crates/xtask/tests/` also call `pdlp::solve`. The plan's blend, SAA and CVaR uses have no caller.
-- No presolve, no feasibility polishing and no unboundedness detection: an unbounded LP runs to `max_iterations`. A primal ray would need equality rows met exactly, which floating point does not give.
-- Infeasibility is proved only where some candidate ray certifies. A column open on the side its term needs, with no implied bound, needs `−aⱼ·y` of the right sign exactly. 4 of netlib's 8 infeasible LPs ran to the step limit for that reason (§8). The random oracles' LPs are small and their infeasibility has a margin of at least 1, so they do not show how detection fares near the edge of feasibility.
-- The returned `x` is not feasible (§8). Nothing here turns it into a feasible point or a primal bound.
+- Presolve, unboundedness rays, outward-interval safe dual enclosures, and Halpern-anchored `rPDHG` (`NB-22.1`):
+  - `presolve::equilibrate`, `presolve::presolve`, and `presolve::solve_presolved` provide explicit Ruiz L∞ + Pock–Chambolle equilibration diagnostics, empty/free/singleton row elimination, fixed-variable elimination, multi-row outward implied-bound propagation with derivation-trace Farkas proof extraction, and exact reverse dual recovery on dropped singletons.
+  - `pdlp::solve_rpdhg` and `pdlp::solve_rpdhg_observed` run Halpern-anchored restarted PDHG with strict relative duality-gap stopping (`|pobj − dobj| / (1 + max(|pobj|, |dobj|)) ≤ ε`).
+  - `rays::certified_unboundedness` and live primal recession ray detection in `pdlp` detect planted unbounded LPs (including equality-row polishing followed by strict outward EFT verification) before `max_iterations`.
+  - `rays::certified_farkas_ray` adds multi-pass zero-cost open-column multiplier shifting for infeasible open-column LPs; external netlib `FMINE_NETLIB_DIR` (`BOX1`, `EX72A`, `KLEIN1`, `WOODINFE`) and MineLib `FMINE_MINELIB_DIR` corpora are not committed in this repo and were not re-run in this check.
+  - `certify::certified_dual_interval` and `certify::certify_rational_dual_bound` provide outward-directed `[lo, hi]` safe dual intervals and exact checked `i128` rational dual verification (`FMINE-REF-207` on overflow).
+- Primal feasibility polishing (turning an approximate PDHG primal iterate into a strictly feasible primal solution) is still absent (§8).
 - Implied bounds come from one row at a time over the column bounds, a single-row propagation. A column bounded only by a combination of rows gets no implied bound. Only the shift then helps, and it does not help a free column (§8). On netlib, 10 of 35 LPs certify nothing at multipliers whose dual objective is within 6e-7 of the optimum (§8).
 - At the default ε = 1e-4, the certified bound misses KILL-PUSH-PDLP's 1e-4 on three of ten MineLib instances, newman1, kd and sm2, even with the best-seen bound (§8). The default is cuPDLP's and is kept, and the MineLib test runs at 1e-6.
 - At 1e-6 the three largest MineLib instances do not meet the stopping rule within 30 minutes. Their bounds were within 1e-4, but the solver cannot tell that without an outside optimum or a feasible point.
@@ -281,12 +288,15 @@ Not applicable: no Claims are emitted, so no `EvidenceClass` or `KnowledgeState`
 ## 11. Public API
 - `pdlp::LpProblem`: `new`, `rows`, `cols`, `nnz`, `objective`, `max_violation`
 - `pdlp::PdlpOptions` (`tolerance`, `max_iterations`, `threads`; `Default`)
-- `pdlp::PdlpStatus` (`Optimal`, `IterationLimit`, `Stopped`, `Infeasible`)
+- `pdlp::PdlpStatus` (`Optimal`, `IterationLimit`, `Stopped`, `Infeasible`, `Unbounded`)
 - `pdlp::Progress` (public fields)
-- `pdlp::PdlpSolution`: `status`, `x`, `y`, `progress`, `bound`, `bound_multipliers`, `infeasibility_ray`
-- `pdlp::solve`, `pdlp::solve_observed`
+- `pdlp::PdlpSolution`: `status`, `x`, `y`, `progress`, `bound`, `bound_multipliers`, `infeasibility_ray`, `unbounded_ray`, `certified_interval`, plus INV-002 all-false methods
+- `pdlp::solve`, `pdlp::solve_observed`, `pdlp::solve_rpdhg`, `pdlp::solve_rpdhg_observed`
 - `pdlp::DualBound`: `value`, `repaired_rows`, `implied_columns`
 - `pdlp::certified_bound`, `pdlp::certified_infeasibility`
+- `certify::SafeDualInterval`, `certify::certified_dual_interval`, `certify::Rational`, `certify::RationalBound`, `certify::RationalLp`, `certify::RationalDualBound`, `certify::certify_rational_dual_bound`
+- `rays::FarkasCertificate`, `rays::PrimalRayCertificate`, `rays::certified_farkas_ray`, `rays::certified_unboundedness`
+- `presolve::EquilibrationSummary`, `presolve::equilibrate`, `presolve::PresolvedLp`, `presolve::PresolveOutcome`, `presolve::presolve`, `presolve::solve_presolved`
 - `mps::read`, `mps::write`, `mps::MpsModel` (public fields), `mps::read_values`, `mps::Names`
 
 ## 12. Proof obligations

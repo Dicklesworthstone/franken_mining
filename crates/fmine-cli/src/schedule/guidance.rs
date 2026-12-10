@@ -122,6 +122,11 @@ pub(super) fn solve(
                 "LP solver reported infeasibility although the empty schedule satisfies every admitted row",
             ));
         }
+        PdlpStatus::Unbounded => {
+            return Err(refuse(
+                "LP solver reported unboundedness although every block share variable is bounded in [0, 1]",
+            ));
+        }
     };
     guidance.iterations = solved.progress().iterations;
     let x_raw: Vec<f64> = solved.x().iter().map(|v| v.value()).collect();

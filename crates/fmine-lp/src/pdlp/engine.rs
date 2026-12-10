@@ -6,9 +6,19 @@ use std::ops::Range;
 use fmine_evidence::Refusal;
 use fmine_units::Qty;
 
-use super::bound::{Implied, infeasibility};
+use super::bound::Implied;
 use super::mat::{Mat, chunks, even_pieces, fold, nnz_pieces, run, spmv, workers};
 use super::{LpProblem, PdlpOptions, PdlpStatus, Progress, refuse};
+use crate::rays::{certify_farkas_raw, certify_unboundedness_raw};
+
+/// Iteration variant executed by [`run_pdlp`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Mode {
+    /// Classic restarted PDHG (Applegate et al. 2021 / cuPDLP).
+    Standard,
+    /// Halpern-anchored restarted PDHG (Lu & Yang 2024) with tightened gap termination.
+    Halpern,
+}
 
 const RUIZ_ROUNDS: usize = 10;
 const EVAL_EVERY: u64 = 64;
@@ -133,8 +143,14 @@ impl Measures {
         (omega * self.p2s + self.d2s / omega + gap * gap).sqrt()
     }
 
-    fn converged(&self, eps: f64) -> bool {
-        self.rel_p <= eps && self.rel_d <= eps && self.rel_gap <= eps
+    fn converged(&self, eps: f64, strict_gap: bool) -> bool {
+        let gap_ok = if strict_gap {
+            let denom = 1.0 + self.pobj.abs().max(self.dobj.abs());
+            (self.pobj - self.dobj).abs() / denom <= eps
+        } else {
+            self.rel_gap <= eps
+        };
+        self.rel_p <= eps && self.rel_d <= eps && gap_ok
     }
 
     fn finite(&self) -> bool {
@@ -150,6 +166,14 @@ struct Ray<'a> {
     from: Option<&'a [f64]>,
     kty: &'a [f64],
     kty_from: Option<&'a [f64]>,
+}
+
+/// A candidate primal recession ray in scaled units, `x − from` (or `x` alone), with `K` of each part.
+struct PrimalRay<'a> {
+    x: &'a [f64],
+    from: Option<&'a [f64]>,
+    kx: &'a [f64],
+    kx_from: Option<&'a [f64]>,
 }
 
 /// A point `(x, y)` with its products `Kx` and `Kᵀy`, each entry multiplied by `mult` as it is read (the
@@ -316,6 +340,62 @@ impl Solver<'_> {
             .map(|i| (ray.y[i] - ray.from.map_or(0.0, |f| f[i])) * self.s.dr[i])
             .collect()
     }
+
+    /// Cheap `O(n + m)` pre-filter checking whether a scaled primal direction `dx` has negative
+    /// objective slope `c·dx < 0` and small row recession violation relative to `‖dx‖₂`.
+    fn primal_ray_promising(&self, ray: &PrimalRay<'_>) -> Result<bool, Refusal> {
+        let s = &self.s;
+        let [cd, dx2] = fold(run(&self.cols, (), |range, ()| {
+            chunks(range)
+                .map(|ch| {
+                    let (mut cd, mut dx2) = (0.0f64, 0.0f64);
+                    for j in ch {
+                        let d = ray.x[j] - ray.from.map_or(0.0, |f| f[j]);
+                        // Respect column recession cone in the pre-filter.
+                        let d =
+                            if (d > 0.0 && s.u[j].is_finite()) || (d < 0.0 && s.l[j].is_finite()) {
+                                0.0
+                            } else {
+                                d
+                            };
+                        cd += s.c[j] * d;
+                        dx2 += d * d;
+                    }
+                    [cd, dx2]
+                })
+                .collect::<Vec<_>>()
+        })?);
+        if !(cd.is_finite() && dx2.is_finite()) || cd >= 0.0 || dx2 <= 0.0 {
+            return Ok(false);
+        }
+        let [rv2] = fold(run(&self.rows, (), |range, ()| {
+            chunks(range)
+                .map(|ch| {
+                    let mut acc = 0.0f64;
+                    for i in ch {
+                        let ad = ray.kx[i] - ray.kx_from.map_or(0.0, |f| f[i]);
+                        let mut v = 0.0f64;
+                        if s.hi[i].is_finite() && ad > 0.0 {
+                            v = v.max(ad);
+                        }
+                        if s.lo[i].is_finite() && ad < 0.0 {
+                            v = v.max(-ad);
+                        }
+                        acc += v * v;
+                    }
+                    [acc]
+                })
+                .collect::<Vec<_>>()
+        })?);
+        Ok(rv2.is_finite() && rv2 <= 1e-2 * dx2)
+    }
+
+    /// `ray`'s primal direction, unscaled (`d = D_c dx`).
+    fn unscale_primal_ray(&self, ray: &PrimalRay<'_>) -> Vec<f64> {
+        (0..ray.x.len())
+            .map(|j| (ray.x[j] - ray.from.map_or(0.0, |f| f[j])) * self.s.dc[j])
+            .collect()
+    }
 }
 
 /// The multipliers with the highest dual objective seen at any evaluation, scaled, with that objective. Any
@@ -336,23 +416,24 @@ impl BestDual {
     }
 }
 
-/// Status, `x`, `y`, the best-seen multipliers (all unscaled), the measures at the returned point, and with
-/// [`PdlpStatus::Infeasible`] the certified Farkas ray (unscaled).
-type Outcome = (
-    PdlpStatus,
-    Vec<f64>,
-    Vec<f64>,
-    Vec<f64>,
-    Progress,
-    Option<Vec<f64>>,
-);
+/// Result of running [`run_pdlp`], all coordinates unscaled.
+pub(super) struct RunOutcome {
+    pub(super) status: PdlpStatus,
+    pub(super) x: Vec<f64>,
+    pub(super) y: Vec<f64>,
+    pub(super) best_y: Vec<f64>,
+    pub(super) last: Progress,
+    pub(super) infeasibility_ray: Option<Vec<f64>>,
+    pub(super) unbounded_ray: Option<Vec<f64>>,
+}
 
-/// Runs PDLP on `p`.
+/// Runs PDLP (standard or Halpern-anchored) on `p`.
 pub(super) fn run_pdlp(
     p: &LpProblem,
     o: &PdlpOptions,
+    mode: Mode,
     observer: &mut dyn FnMut(&Progress) -> bool,
-) -> Result<Outcome, Refusal> {
+) -> Result<RunOutcome, Refusal> {
     let s = scale(p);
     let (m, n) = (p.rows(), p.cols());
     let w = workers(o.threads, p.nnz());
@@ -417,10 +498,12 @@ pub(super) fn run_pdlp(
         dobj: start.dobj,
     };
     let mut prev_candidate = f64::INFINITY;
-    let (mut x0, mut y0, mut kty0) = (x.clone(), y.clone(), kty.clone());
+    let (mut x0, mut y0, mut kx0, mut kty0) = (x.clone(), y.clone(), kx.clone(), kty.clone());
     let eps = o.tolerance.value();
-    // Farkas rays: evaluations still to skip, the current skip length, and the implied bounds once derived.
+    let strict_gap = mode == Mode::Halpern;
+    // Farkas & primal recession rays: evaluations still to skip, skip length, and shared implied bounds.
     let (mut ray_wait, mut ray_skip) = (0u64, 0u64);
+    let (mut primal_ray_wait, mut primal_ray_skip) = (0u64, 0u64);
     let mut implied: Implied = None;
 
     let progress = |me: &Measures, iters: u64, restarts: u64, eta: f64, omega: f64| Progress {
@@ -517,6 +600,36 @@ pub(super) fn run_pdlp(
             }
         };
 
+        if mode == Mode::Halpern {
+            // Halpern anchoring toward the restart point `(x0, y0)`:
+            // `z^{t+1} = (t/(t+1)) T_PDHG(z^t) + (1/(t+1)) z^{anchor}`.
+            let t = (since_restart + 1) as f64;
+            let beta = t / (t + 1.0);
+            let alpha = 1.0 / (t + 1.0);
+            run(
+                &solver.cols,
+                (&mut xn[..], &mut ktyn[..]),
+                |range, (vx, vkty): (&mut [f64], &mut [f64])| {
+                    let base = range.start;
+                    for j in range {
+                        vx[j - base] = beta * vx[j - base] + alpha * x0[j];
+                        vkty[j - base] = beta * vkty[j - base] + alpha * kty0[j];
+                    }
+                },
+            )?;
+            run(
+                &solver.rows,
+                (&mut yn[..], &mut kxn[..]),
+                |range, (vy, vkx): (&mut [f64], &mut [f64])| {
+                    let base = range.start;
+                    for i in range {
+                        vy[i - base] = beta * vy[i - base] + alpha * y0[i];
+                        vkx[i - base] = beta * vkx[i - base] + alpha * kx0[i];
+                    }
+                },
+            )?;
+        }
+
         run(
             &solver.cols,
             (&mut sx[..], &mut skty[..]),
@@ -573,34 +686,36 @@ pub(super) fn run_pdlp(
         }
         best.offer(&mc, &cur);
         best.offer(&ma, &avg);
-        if mc.converged(eps) {
+        if mc.converged(eps, strict_gap) {
             let (xo, yo) = solver.unscale(&cur);
-            return Ok((
-                PdlpStatus::Optimal,
-                xo,
-                yo,
-                solver.unscale_dual(&best.y),
-                progress(&mc, iters, restarts, eta, omega),
-                None,
-            ));
+            return Ok(RunOutcome {
+                status: PdlpStatus::Optimal,
+                x: xo,
+                y: yo,
+                best_y: solver.unscale_dual(&best.y),
+                last: progress(&mc, iters, restarts, eta, omega),
+                infeasibility_ray: None,
+                unbounded_ray: None,
+            });
         }
-        if ma.converged(eps) {
+        if ma.converged(eps, strict_gap) {
             let (xo, yo) = solver.unscale(&avg);
-            return Ok((
-                PdlpStatus::Optimal,
-                xo,
-                yo,
-                solver.unscale_dual(&best.y),
-                progress(&ma, iters, restarts, eta, omega),
-                None,
-            ));
+            return Ok(RunOutcome {
+                status: PdlpStatus::Optimal,
+                x: xo,
+                y: yo,
+                best_y: solver.unscale_dual(&best.y),
+                last: progress(&ma, iters, restarts, eta, omega),
+                infeasibility_ray: None,
+                unbounded_ray: None,
+            });
         }
         let (kc, ka) = (mc.kkt(omega), ma.kkt(omega));
         let use_avg = ka < kc;
         let (cand, cand_kkt) = if use_avg { (ma, ka) } else { (mc, kc) };
         // Farkas rays: on an infeasible problem `y` runs off along one (Applegate, Lubin and Schudel 2021), so the
         // last step's change, the change since the restart and `y` itself point along it. The first whose plain
-        // value is positive and that certifies ends the run.
+        // value is positive and that certifies (directly or after open-column shift) ends the run.
         if ray_wait > 0 {
             ray_wait -= 1;
         } else {
@@ -629,16 +744,18 @@ pub(super) fn run_pdlp(
                 if solver.ray_value(ray)? > 0.0 {
                     tried = true;
                     let r = solver.unscale_ray(ray);
-                    if infeasibility(p, &r, &mut implied).is_some() {
+                    if let Some((cert_ray, _, _, _, _, _)) = certify_farkas_raw(p, &r, &mut implied)
+                    {
                         let (xo, yo) = solver.unscale(&cur);
-                        return Ok((
-                            PdlpStatus::Infeasible,
-                            xo,
-                            yo,
-                            solver.unscale_dual(&best.y),
-                            progress(&mc, iters, restarts, eta, omega),
-                            Some(r),
-                        ));
+                        return Ok(RunOutcome {
+                            status: PdlpStatus::Infeasible,
+                            x: xo,
+                            y: yo,
+                            best_y: solver.unscale_dual(&best.y),
+                            last: progress(&mc, iters, restarts, eta, omega),
+                            infeasibility_ray: Some(cert_ray),
+                            unbounded_ray: None,
+                        });
                     }
                 }
             }
@@ -647,16 +764,65 @@ pub(super) fn run_pdlp(
                 ray_wait = ray_skip;
             }
         }
+        // Primal recession rays: on an unbounded problem `x` diverges along `d ∈ rec(X)` with `c·d < 0`.
+        if primal_ray_wait > 0 {
+            primal_ray_wait -= 1;
+        } else {
+            let mut pr_rays = vec![PrimalRay {
+                x: &x,
+                from: Some(&xn),
+                kx: &kx,
+                kx_from: Some(&kxn),
+            }];
+            if restarts > 0 {
+                pr_rays.push(PrimalRay {
+                    x: &x,
+                    from: Some(&x0),
+                    kx: &kx,
+                    kx_from: Some(&kx0),
+                });
+            }
+            pr_rays.push(PrimalRay {
+                x: &x,
+                from: None,
+                kx: &kx,
+                kx_from: None,
+            });
+            let mut tried = false;
+            for pr in &pr_rays {
+                if solver.primal_ray_promising(pr)? {
+                    tried = true;
+                    let d = solver.unscale_primal_ray(pr);
+                    if let Some((cert_ray, _, _, _, _)) = certify_unboundedness_raw(p, &d, true) {
+                        let (xo, yo) = solver.unscale(&cur);
+                        return Ok(RunOutcome {
+                            status: PdlpStatus::Unbounded,
+                            x: xo,
+                            y: yo,
+                            best_y: solver.unscale_dual(&best.y),
+                            last: progress(&mc, iters, restarts, eta, omega),
+                            infeasibility_ray: None,
+                            unbounded_ray: Some(cert_ray),
+                        });
+                    }
+                }
+            }
+            if tried {
+                primal_ray_skip = (2 * primal_ray_skip).clamp(1, RAY_WAIT_MAX);
+                primal_ray_wait = primal_ray_skip;
+            }
+        }
         if !observer(&progress(&cand, iters, restarts, eta, omega)) {
             let (xo, yo) = solver.unscale(if use_avg { &avg } else { &cur });
-            return Ok((
-                PdlpStatus::Stopped,
-                xo,
-                yo,
-                solver.unscale_dual(&best.y),
-                progress(&cand, iters, restarts, eta, omega),
-                None,
-            ));
+            return Ok(RunOutcome {
+                status: PdlpStatus::Stopped,
+                x: xo,
+                y: yo,
+                best_y: solver.unscale_dual(&best.y),
+                last: progress(&cand, iters, restarts, eta, omega),
+                infeasibility_ray: None,
+                unbounded_ray: None,
+            });
         }
         let restart = cand_kkt <= RESTART_SUFFICIENT * kkt_restart
             || (cand_kkt <= RESTART_NECESSARY * kkt_restart && cand_kkt > prev_candidate)
@@ -694,9 +860,17 @@ pub(super) fn run_pdlp(
             .sqrt();
         if dxr > WEIGHT_MIN_MOVE && dyr > WEIGHT_MIN_MOVE {
             omega = (omega * dyr / dxr).sqrt();
+            if mode == Mode::Halpern {
+                omega = omega.clamp(1e-6, 1e6);
+            }
+        }
+        if mode == Mode::Halpern {
+            spmv(&s.k, &solver.kp, &x, &mut kx)?;
+            spmv(&s.kt, &solver.ktp, &y, &mut kty)?;
         }
         x0.copy_from_slice(&x);
         y0.copy_from_slice(&y);
+        kx0.copy_from_slice(&kx);
         kty0.copy_from_slice(&kty);
         for v in [&mut sx, &mut sy, &mut skx, &mut skty] {
             v.iter_mut().for_each(|e| *e = 0.0);
@@ -730,24 +904,26 @@ pub(super) fn run_pdlp(
         if ma.kkt(omega) < mc.kkt(omega) {
             let (xo, yo) = solver.unscale(&avg);
             let by = solver.unscale_dual(&best.y);
-            return Ok((
+            return Ok(RunOutcome {
                 status,
-                xo,
-                yo,
-                by,
-                progress(&ma, iters, restarts, eta, omega),
-                None,
-            ));
+                x: xo,
+                y: yo,
+                best_y: by,
+                last: progress(&ma, iters, restarts, eta, omega),
+                infeasibility_ray: None,
+                unbounded_ray: None,
+            });
         }
     }
     let (xo, yo) = solver.unscale(&cur);
     let by = solver.unscale_dual(&best.y);
-    Ok((
+    Ok(RunOutcome {
         status,
-        xo,
-        yo,
-        by,
-        progress(&mc, iters, restarts, eta, omega),
-        None,
-    ))
+        x: xo,
+        y: yo,
+        best_y: by,
+        last: progress(&mc, iters, restarts, eta, omega),
+        infeasibility_ray: None,
+        unbounded_ray: None,
+    })
 }
