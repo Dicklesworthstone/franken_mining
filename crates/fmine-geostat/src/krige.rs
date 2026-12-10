@@ -27,6 +27,7 @@ use fmine_numerics::cholesky_solve;
 
 use crate::model::{Model, Ranges, Rotation, check_ranges, frame};
 use crate::samples::{Sample, SampleSet};
+use crate::spatial_index::{AnisotropicSpatialIndex, SearchConstraints};
 use crate::{GeostatError, KrigingWeight, Length, Qty, SampleValue, Variance, q3};
 
 /// Most samples a neighbourhood may take.
@@ -249,6 +250,54 @@ pub fn ordinary(
     }
     let all = samples.samples();
     let near = params.neighbours(all, target);
+    solve_ordinary_with_neighbours(params, all, target, &near)
+}
+
+/// Ordinary kriging accelerated by a prebuilt [`AnisotropicSpatialIndex`] with optional `kt3d`
+/// octant caps, per-hole caps, and canonical tie-breaking (`NB-21.1`).
+///
+/// With [`SearchConstraints::unconstrained`] matching `params.search`, returns 100% bit-identical
+/// neighbour sets, estimates, variances, Lagrange multipliers, and weights to [`ordinary`].
+///
+/// # Errors
+/// Same as [`ordinary`], plus [`GeostatError::Invalid`] if `constraints` is invalid or
+/// `index.len() != samples.samples().len()`.
+pub fn ordinary_indexed(
+    params: &OkParams,
+    index: &AnisotropicSpatialIndex,
+    samples: &SampleSet,
+    target: [Qty<Length>; 3],
+    constraints: &SearchConstraints,
+) -> Result<Kriged, GeostatError> {
+    let target_raw = q3(target);
+    if target_raw.iter().any(|c| !c.is_finite()) {
+        return Err(GeostatError::invalid(
+            "ok.target",
+            format!("{target_raw:?} is not a finite point"),
+        ));
+    }
+    let all = samples.samples();
+    if index.len() != all.len() {
+        return Err(GeostatError::invalid(
+            "ok.index",
+            format!(
+                "spatial index has {} points but sample set has {}",
+                index.len(),
+                all.len()
+            ),
+        ));
+    }
+    let (hits, _stats) = index.query(target, constraints)?;
+    let near: Vec<usize> = hits.into_iter().map(|h| h.sample_index).collect();
+    solve_ordinary_with_neighbours(params, all, target_raw, &near)
+}
+
+fn solve_ordinary_with_neighbours(
+    params: &OkParams,
+    all: &[Sample],
+    target: [f64; 3],
+    near: &[usize],
+) -> Result<Kriged, GeostatError> {
     let n = near.len();
     if n < params.search.min_samples.max(2) {
         return Ok(Kriged::Unestimated { found: n });

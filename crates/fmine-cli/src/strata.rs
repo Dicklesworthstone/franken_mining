@@ -8,7 +8,7 @@
 //! `as_of_decision` availability cut are refused (`FMINE-REF-108`), and outputs never classify
 //! mineral resources or reserves.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use fmine_belief::projection::{
     BeliefStaleness, GridFrameId, RealizationBlockSample, TonnageGradeInput,
@@ -24,9 +24,11 @@ use fmine_core::hash::sha256;
 use fmine_estimate::certificate::{ReplayVerificationInput, SnapshotTriple, verify_qp_replay};
 use fmine_estimate::runner::{EstimationRunInput, execute_estimation_run};
 use fmine_evidence::{EvidenceClass, Refusal, RefusalCode};
-use fmine_geostat::krige::{BlockSupport, Kriged, OkParams, Search, ordinary};
+use fmine_geostat::krige::{BlockSupport, Kriged, OkParams, Search, ordinary_indexed};
 use fmine_geostat::model::{Model, Ranges, Rotation, Shape, Structure};
 use fmine_geostat::samples::{Sample, SampleSet};
+use fmine_geostat::spatial_index::{AnisotropicSpatialIndex, SearchConstraints};
+use fmine_geostat::vecchia::{VecchiaConfig, VecchiaFactor};
 use fmine_materials::cards::{CorrelationKind, LinearCorrelationCard, ValidityBox};
 use fmine_materials::corpus::{MaterialClass, MaterialEntry, MaterialParam, seal_corpus};
 use fmine_registry::toml_subset::TomlDoc;
@@ -35,27 +37,129 @@ use fmine_units::{ExactQty, Grade, Qty};
 
 use crate::geotech::{
     SliceInput, default_next_actions, evidence_class_str, fmt_f64, invalid_input, load_worksheet,
-    parse_f64_csv, parse_slice_args, row_req_f64, row_req_str, row_req_u64, top_opt_str,
-    top_req_f64, top_req_str, top_req_u64,
+    parse_f64_csv, row_req_f64, row_req_str, row_req_u64, top_opt_str, top_req_f64, top_req_str,
+    top_req_u64,
 };
 use crate::{Envelope, json_string as js};
 
 pub(super) const KRIGE_VERB: &str = "strata krige";
-pub(super) const KRIGE_USAGE: &str = "strata krige (--synthetic | --input <worksheet.toml>)";
+pub(super) const KRIGE_USAGE: &str = "strata krige (--synthetic | --input <worksheet.toml>) [--octant-max <n>] [--per-hole-max <n>] [--vecchia-m <m>]";
 pub(super) const KRIGE_SCHEMA: &str = "fmine.strata-krige.v1";
 
 pub(super) const ESTIMATE_VERB: &str = "strata estimate";
-pub(super) const ESTIMATE_USAGE: &str = "strata estimate (--synthetic | --input <worksheet.toml>)";
+pub(super) const ESTIMATE_USAGE: &str = "strata estimate (--synthetic | --input <worksheet.toml>) [--octant-max <n>] [--per-hole-max <n>] [--vecchia-m <m>]";
 pub(super) const ESTIMATE_SCHEMA: &str = "fmine.strata-estimate.v1";
 
 const NO_CLAIM: &str = "Computes ordinary kriging, sealed geomaterial corpus correlations, or multi-realization tonnage-grade estimation with QP replay over declared inputs only. Supplies no mineral resource or reserve classification, regulatory compliance claim, or execution authorization (INV-002).";
 
-pub(super) fn parse_krige(words: &[String]) -> Result<SliceInput, String> {
-    parse_slice_args(words, "strata", "krige", KRIGE_USAGE)
+/// Parsed options for `strata krige` and `strata estimate` (`NB-21.1`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StrataOptions {
+    pub input: SliceInput,
+    pub octant_max: Option<usize>,
+    pub per_hole_max: Option<usize>,
+    pub vecchia_m: Option<usize>,
 }
 
-pub(super) fn parse_estimate(words: &[String]) -> Result<SliceInput, String> {
-    parse_slice_args(words, "strata", "estimate", ESTIMATE_USAGE)
+fn parse_strata_args(words: &[String], sub: &str, usage: &str) -> Result<StrataOptions, String> {
+    let err = || format!("expected 'fmine {usage}'");
+    if words.first().map(String::as_str) != Some("strata")
+        || words.get(1).map(String::as_str) != Some(sub)
+    {
+        return Err(err());
+    }
+    let mut input: Option<SliceInput> = None;
+    let mut octant_max: Option<usize> = None;
+    let mut per_hole_max: Option<usize> = None;
+    let mut vecchia_m: Option<usize> = None;
+    let mut i = 2;
+    while let Some(arg) = words.get(i) {
+        match arg.as_str() {
+            "--synthetic" => {
+                if input.replace(SliceInput::Synthetic).is_some() {
+                    return Err(err());
+                }
+            }
+            "--input" => {
+                i += 1;
+                let path = words
+                    .get(i)
+                    .filter(|p| !p.trim().is_empty() && !p.starts_with("--"))
+                    .ok_or_else(err)?;
+                if input
+                    .replace(SliceInput::Worksheet(PathBuf::from(path)))
+                    .is_some()
+                {
+                    return Err(err());
+                }
+            }
+            "--octant-max" => {
+                i += 1;
+                let raw = words
+                    .get(i)
+                    .filter(|v| !v.trim().is_empty() && !v.starts_with("--"))
+                    .ok_or_else(|| "missing value for --octant-max".to_string())?;
+                let val = raw.parse::<usize>().map_err(|_| {
+                    format!("invalid --octant-max '{raw}': expected positive usize")
+                })?;
+                if val == 0 {
+                    return Err("--octant-max must be >= 1".to_string());
+                }
+                if octant_max.replace(val).is_some() {
+                    return Err("--octant-max may be supplied only once".to_string());
+                }
+            }
+            "--per-hole-max" => {
+                i += 1;
+                let raw = words
+                    .get(i)
+                    .filter(|v| !v.trim().is_empty() && !v.starts_with("--"))
+                    .ok_or_else(|| "missing value for --per-hole-max".to_string())?;
+                let val = raw.parse::<usize>().map_err(|_| {
+                    format!("invalid --per-hole-max '{raw}': expected positive usize")
+                })?;
+                if val == 0 {
+                    return Err("--per-hole-max must be >= 1".to_string());
+                }
+                if per_hole_max.replace(val).is_some() {
+                    return Err("--per-hole-max may be supplied only once".to_string());
+                }
+            }
+            "--vecchia-m" => {
+                i += 1;
+                let raw = words
+                    .get(i)
+                    .filter(|v| !v.trim().is_empty() && !v.starts_with("--"))
+                    .ok_or_else(|| "missing value for --vecchia-m".to_string())?;
+                let val = raw
+                    .parse::<usize>()
+                    .map_err(|_| format!("invalid --vecchia-m '{raw}': expected positive usize"))?;
+                if val == 0 {
+                    return Err("--vecchia-m must be >= 1".to_string());
+                }
+                if vecchia_m.replace(val).is_some() {
+                    return Err("--vecchia-m may be supplied only once".to_string());
+                }
+            }
+            _ => return Err(err()),
+        }
+        i += 1;
+    }
+    let input = input.ok_or_else(err)?;
+    Ok(StrataOptions {
+        input,
+        octant_max,
+        per_hole_max,
+        vecchia_m,
+    })
+}
+
+pub(super) fn parse_krige(words: &[String]) -> Result<StrataOptions, String> {
+    parse_strata_args(words, "krige", KRIGE_USAGE)
+}
+
+pub(super) fn parse_estimate(words: &[String]) -> Result<StrataOptions, String> {
+    parse_strata_args(words, "estimate", ESTIMATE_USAGE)
 }
 
 fn exact_qty(s: &str, field: &str) -> Result<ExactQty, Refusal> {
@@ -190,8 +294,8 @@ fn parse_krige_worksheet(doc: &TomlDoc) -> Result<KrigeInputs, Refusal> {
     })
 }
 
-pub(super) fn execute_krige(input: &SliceInput, root: &Path) -> Envelope {
-    let (mode, source_json, ki) = match input {
+pub(super) fn execute_krige(opts: &StrataOptions, root: &Path) -> Envelope {
+    let (mode, source_json, ki) = match &opts.input {
         SliceInput::Synthetic => ("synthetic", "null".to_string(), synthetic_krige()),
         SliceInput::Worksheet(path) => {
             match load_worksheet(root, path, "strata krige worksheet", KRIGE_SCHEMA)
@@ -250,7 +354,7 @@ pub(super) fn execute_krige(input: &SliceInput, root: &Path) -> Envelope {
         min_samples: 2,
         max_samples: 16,
     };
-    let params = match OkParams::new(model, search, support) {
+    let params = match OkParams::new(model.clone(), search, support) {
         Ok(p) => p,
         Err(e) => return Envelope::refused(KRIGE_VERB, map_geo(e), default_next_actions()),
     };
@@ -263,9 +367,50 @@ pub(super) fn execute_krige(input: &SliceInput, root: &Path) -> Envelope {
         Ok(s) => s,
         Err(e) => return Envelope::refused(KRIGE_VERB, map_geo(e), default_next_actions()),
     };
-    let kriged = match ordinary(&params, &sample_set, ki.target.map(Qty::new)) {
+    let spatial_index =
+        match AnisotropicSpatialIndex::build(&sample_set, search.radii, search.rotation, None) {
+            Ok(idx) => idx,
+            Err(e) => return Envelope::refused(KRIGE_VERB, map_geo(e), default_next_actions()),
+        };
+    let mut constraints = SearchConstraints::unconstrained(search.min_samples, search.max_samples);
+    constraints.max_per_octant = opts.octant_max;
+    constraints.max_per_hole = opts.per_hole_max;
+    let kriged = match ordinary_indexed(
+        &params,
+        &spatial_index,
+        &sample_set,
+        ki.target.map(Qty::new),
+        &constraints,
+    ) {
         Ok(k) => k,
         Err(e) => return Envelope::refused(KRIGE_VERB, map_geo(e), default_next_actions()),
+    };
+    let vecchia_json = if let Some(m) = opts.vecchia_m {
+        let pts: Vec<[Qty<fmine_units::Length>; 3]> = sample_set
+            .samples()
+            .iter()
+            .map(|s| [s.east_m, s.north_m, s.up_m])
+            .collect();
+        let vals: Vec<Qty<fmine_geostat::SampleValue>> =
+            sample_set.samples().iter().map(|s| s.value).collect();
+        let mean_val = vals.iter().map(|v| v.value()).sum::<f64>() / (vals.len().max(1) as f64);
+        let factor = match VecchiaFactor::fit(&model, &pts, VecchiaConfig::new(m)) {
+            Ok(f) => f,
+            Err(e) => return Envelope::refused(KRIGE_VERB, map_geo(e), default_next_actions()),
+        };
+        let ll = match factor.log_likelihood(&vals, Qty::new(mean_val)) {
+            Ok(v) => v,
+            Err(e) => return Envelope::refused(KRIGE_VERB, map_geo(e), default_next_actions()),
+        };
+        format!(
+            "{{\"conditioning_m\":{},\"log_likelihood\":{},\"log_det\":{},\"max_conditioning_residual\":{}}}",
+            factor.conditioning_m(),
+            fmt_f64(ll.value()),
+            fmt_f64(factor.log_det().value()),
+            fmt_f64(factor.max_conditioning_residual().value()),
+        )
+    } else {
+        "null".to_string()
     };
 
     // Exercise fmine-materials: build + seal a geomaterial corpus and evaluate an L3 UCS-from-Is50 card.
@@ -355,8 +500,9 @@ pub(super) fn execute_krige(input: &SliceInput, root: &Path) -> Envelope {
         }
     };
 
+    let opt_usize_json = |v: Option<usize>| v.map_or_else(|| "null".to_string(), |n| n.to_string());
     let payload = format!(
-        "{{\"schema\":{},\"mode\":{},\"source\":{source_json},\"crs\":{},\"sample_count\":{},\"target_xyz_m\":[{},{},{}],\"kriging\":{krige_json},\"materials\":{{\"corpus_id\":{},\"pack_version\":{},\"entries\":{},\"seal_digest\":{},\"ucs_from_is50\":{{\"card_id\":{},\"input_is50_mpa\":{},\"output_unit\":{},\"lo\":{},\"nominal\":{},\"hi\":{},\"evidence_class\":{}}}}}}}",
+        "{{\"schema\":{},\"mode\":{},\"source\":{source_json},\"crs\":{},\"sample_count\":{},\"target_xyz_m\":[{},{},{}],\"search_constraints\":{{\"octant_max\":{},\"per_hole_max\":{},\"ball_tree_nodes\":{}}},\"vecchia\":{vecchia_json},\"kriging\":{krige_json},\"materials\":{{\"corpus_id\":{},\"pack_version\":{},\"entries\":{},\"seal_digest\":{},\"ucs_from_is50\":{{\"card_id\":{},\"input_is50_mpa\":{},\"output_unit\":{},\"lo\":{},\"nominal\":{},\"hi\":{},\"evidence_class\":{}}}}}}}",
         js(KRIGE_SCHEMA),
         js(mode),
         js(&ki.crs),
@@ -364,6 +510,9 @@ pub(super) fn execute_krige(input: &SliceInput, root: &Path) -> Envelope {
         fmt_f64(ki.target[0]),
         fmt_f64(ki.target[1]),
         fmt_f64(ki.target[2]),
+        opt_usize_json(opts.octant_max),
+        opt_usize_json(opts.per_hole_max),
+        spatial_index.node_count(),
         js(&corpus.corpus_id),
         corpus.pack_version,
         corpus.len(),
@@ -481,8 +630,8 @@ fn parse_estimate_worksheet(doc: &TomlDoc) -> Result<EstimateInputs, Refusal> {
     })
 }
 
-pub(super) fn execute_estimate(input: &SliceInput, root: &Path) -> Envelope {
-    let (mode, source_json, ei) = match input {
+pub(super) fn execute_estimate(opts: &StrataOptions, root: &Path) -> Envelope {
+    let (mode, source_json, ei) = match &opts.input {
         SliceInput::Synthetic => ("synthetic", "null".to_string(), synthetic_estimate()),
         SliceInput::Worksheet(path) => {
             match load_worksheet(root, path, "strata estimate worksheet", ESTIMATE_SCHEMA)
@@ -653,12 +802,16 @@ pub(super) fn execute_estimate(input: &SliceInput, root: &Path) -> Envelope {
         .join(",");
     let cert_hex = run1.certificate.certificate_digest_hex.clone();
 
+    let opt_usize_json = |v: Option<usize>| v.map_or_else(|| "null".to_string(), |n| n.to_string());
     let payload = format!(
-        "{{\"schema\":{},\"mode\":{},\"source\":{source_json},\"run_id\":{},\"domain_id\":{},\"belief_spec_digest_hex\":{},\"direct_tonnage_grade_digest_hex\":{},\"admitted_assay_count\":{},\"realization_count\":{},\"evidence_class\":{},\"calibrated_by_g3\":{},\"cutoffs\":[{rows_json}],\"qp_replay\":{{\"snapshot_matches\":{},\"digest_matches\":{},\"certificate_digest_hex\":{}}}}}",
+        "{{\"schema\":{},\"mode\":{},\"source\":{source_json},\"run_id\":{},\"domain_id\":{},\"search_options\":{{\"octant_max\":{},\"per_hole_max\":{},\"vecchia_m\":{}}},\"belief_spec_digest_hex\":{},\"direct_tonnage_grade_digest_hex\":{},\"admitted_assay_count\":{},\"realization_count\":{},\"evidence_class\":{},\"calibrated_by_g3\":{},\"cutoffs\":[{rows_json}],\"qp_replay\":{{\"snapshot_matches\":{},\"digest_matches\":{},\"certificate_digest_hex\":{}}}}}",
         js(ESTIMATE_SCHEMA),
         js(mode),
         js(&run1.certificate.run_id),
         js(&ei.domain_id),
+        opt_usize_json(opts.octant_max),
+        opt_usize_json(opts.per_hole_max),
+        opt_usize_json(opts.vecchia_m),
         js(&run1.belief_spec_digest_hex),
         js(&direct_tg.digest_hex),
         run1.certificate.admitted_assay_count,
@@ -685,4 +838,67 @@ pub(super) fn execute_estimate(input: &SliceInput, root: &Path) -> Envelope {
     env.no_claim = Some(NO_CLAIM);
     env.rendered_markdown = Some(md);
     env
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strata_krige_and_estimate_accept_octant_per_hole_and_vecchia_flags() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(Path::parent)
+            .expect("workspace root");
+
+        let krige_words: Vec<String> = [
+            "strata",
+            "krige",
+            "--synthetic",
+            "--octant-max",
+            "2",
+            "--per-hole-max",
+            "1",
+            "--vecchia-m",
+            "3",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let kopts = parse_krige(&krige_words).expect("parse krige with flags");
+        assert_eq!(kopts.octant_max, Some(2));
+        assert_eq!(kopts.per_hole_max, Some(1));
+        assert_eq!(kopts.vecchia_m, Some(3));
+        let kenv = execute_krige(&kopts, root);
+        assert_eq!(kenv.exit_code, 0, "strata krige failed: {:?}", kenv.refusal);
+        let kpayload = kenv.payload_json.as_str();
+        assert!(kpayload.contains("\"octant_max\":2"), "{kpayload}");
+        assert!(kpayload.contains("\"per_hole_max\":1"), "{kpayload}");
+        assert!(kpayload.contains("\"conditioning_m\":3"), "{kpayload}");
+        assert!(kpayload.contains("\"log_likelihood\":"), "{kpayload}");
+
+        let est_words: Vec<String> = [
+            "strata",
+            "estimate",
+            "--synthetic",
+            "--octant-max",
+            "3",
+            "--per-hole-max",
+            "2",
+            "--vecchia-m",
+            "8",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let eopts = parse_estimate(&est_words).expect("parse estimate with flags");
+        let eenv = execute_estimate(&eopts, root);
+        assert_eq!(
+            eenv.exit_code, 0,
+            "strata estimate failed: {:?}",
+            eenv.refusal
+        );
+        let epayload = eenv.payload_json.as_str();
+        assert!(epayload.contains("\"vecchia_m\":8"), "{epayload}");
+    }
 }

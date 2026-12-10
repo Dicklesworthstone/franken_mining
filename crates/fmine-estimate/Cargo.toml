@@ -17,6 +17,7 @@ fmine-numerics = { path = "../fmine-numerics" }
 fmine-calib = { path = "../fmine-calib" }
 fmine-geostat = { path = "../fmine-geostat" }
 fmine-belief = { path = "../fmine-belief" }
+fmine-runtime = { path = "../fmine-runtime" }
 
 [lints]
 workspace = true

@@ -7,7 +7,7 @@ Strata Layer-E estimation orchestration and certification crate (`fmine-estimate
 - **Layer:** E
 - **Subsystem:** Strata
 - **LOC budget:** 15,000 planned / 17,000 ceiling
-- **Allowed Module Families:** `["calibration", "certificate", "runner"]`
+- **Allowed Module Families:** `["calibration", "certificate", "runner", "scheduler"]`
 
 ## 2. Inputs
 - `SnapshotTriple` (`data_cut_digest_hex`, `code_rev`, `seed_root`), `BeliefSpecInput`, candidate `AssayCutCandidate`s (`INV-016`), `TonnageGradeInput`, and optional `ClassificationSupportInput`.
@@ -46,7 +46,7 @@ Strata Layer-E estimation orchestration and certification crate (`fmine-estimate
 - Exact `GATE-STRATA-G5` snapshot-triple replay digest identity and tamper refusal (`FMINE-REF-502`).
 
 ## 10. Known gaps
-- Distributed multi-core out-of-core brick scheduling (`GATE-STRATA-G4`) and CLI/daemon wiring belong to later Adit/Strata slices.
+- Deterministic single-node memory-bounded out-of-core brick tiling (`scheduler::execute_tiled_brick_schedule`, `NB-21.1`) with `SparseBrickSummaryGrid` (`<= 64 B/block`) and §26.7 `Budget` metering (`OnExhaust::Cancel`) is implemented and tile-partition-invariant; distributed multi-node 64-core wall-clock benchmarking (`GATE-STRATA-G2`) belongs to target-hardware verification.
 
 ## 11. Public API
 - `calibration::{PanelIntervalCheck, GateStrataG3Input, GateStrataG3Verdict, GateStrataG3Report, evaluate_gate_strata_g3}`

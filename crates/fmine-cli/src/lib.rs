@@ -252,10 +252,10 @@ pub enum CliCommand {
     OpsBlast(geotech::SliceInput),
     /// Pushback Four Corners roaster, PV Float+POX cost, and stochastic LOM (`BD-9VSU`).
     PlanRefractory(geotech::SliceInput),
-    /// Strata ordinary kriging & sealed geomaterial corpus (`BD-9VSU`).
-    StrataKrige(geotech::SliceInput),
-    /// Strata belief estimation, tonnage-grade certificate, and QP replay (`BD-9VSU`).
-    StrataEstimate(geotech::SliceInput),
+    /// Strata ordinary kriging & sealed geomaterial corpus (`BD-9VSU`, `NB-21.1`).
+    StrataKrige(strata::StrataOptions),
+    /// Strata belief estimation, tonnage-grade certificate, and QP replay (`BD-9VSU`, `NB-21.1`).
+    StrataEstimate(strata::StrataOptions),
     /// Lodestar public-basis drill-portfolio optimization & MCMC diagnostics (`BD-9VSU`).
     ExplorePortfolio(geotech::SliceInput),
     /// Adit in-memory 3D voxel mesh & GLB 2.0 / static HTML digests (`BD-9VSU`).

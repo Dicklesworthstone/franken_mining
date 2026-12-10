@@ -31,7 +31,9 @@ pub mod model;
 pub mod multisupport;
 pub mod samples;
 pub mod sim;
+pub mod spatial_index;
 pub mod validate;
+pub mod vecchia;
 
 pub use error::GeostatError;
 pub use fmine_drill::{Degrees, Probability, RelativeError, UnitComponent};
@@ -93,6 +95,22 @@ pub struct KrigingEfficiency;
 /// Phantom marker for a dimensionless regression or RMA slope scalar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SlopeUnit;
+
+/// Phantom marker for dimensionless distance in the whitened variogram ellipsoid metric `u = L⁻¹ R x`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WhitenedDistance;
+
+/// Phantom marker for Gaussian log-likelihood or log-determinant in nats (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LogLikelihood;
+
+/// Phantom marker for non-negative Kullback–Leibler divergence in nats (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KlDivergence;
+
+/// Phantom marker for sparse precision Cholesky factor entries `U_{i,j}` (`1 / √Variance`, `L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PrecisionEntry;
 
 #[inline]
 pub(crate) const fn q3(v: [Qty<Length>; 3]) -> [f64; 3] {

@@ -348,6 +348,7 @@ dependencies = [
  "fmine-evidence",
  "fmine-geostat",
  "fmine-numerics",
+ "fmine-runtime",
  "fmine-time",
  "fmine-units",
 ]

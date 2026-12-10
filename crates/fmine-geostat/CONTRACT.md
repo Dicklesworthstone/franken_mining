@@ -7,7 +7,7 @@ Strata variography, kriging, conditional simulation and validation (`BD-237`, `B
 - **Layer:** K2
 - **Subsystem:** Strata
 - **LOC budget:** 40,000 planned / 46,000 ceiling
-- **Allowed Module Families:** `["error", "experimental", "fit", "krige", "model", "multisupport", "samples", "sim", "validate"]`
+- **Allowed Module Families:** `["error", "experimental", "fit", "krige", "model", "multisupport", "samples", "sim", "spatial_index", "validate", "vecchia"]`
 
 ## 2. Inputs
 - Desurveyed traces (`fmine_drill::desurvey::Trace`) with each hole's composite set (`fmine_drill::composite::CompositeSet`), a domain code, the support to take (`fmine_claim::SpatialSupport`) and a rule for censored composites (`samples::Censored`: refuse, lower bound, upper bound or midpoint). Or a `samples::SampleSet` built directly: a CRS, one support, the hole names, and points with values.
@@ -70,7 +70,7 @@ Not applicable: no Claims are emitted, so no `EvidenceClass` or `KnowledgeState`
 
 ## 10. Known gaps
 - Change-of-support parity estimators (DGM, UC, LUC) and multivariate decorrelators (ILR, MAF, PPMT) are not yet implemented; `sim` provides univariate normal-score transform, `G-STRATA-11` physical-space regularization, SGS, 3D Turning Bands, `8×8×8` brick regeneration and soft-contact CRN blending, `multisupport` provides heteroscedastic multi-support DD + BH block-covariance kriging with product Gauss–Legendre quadrature and blasthole bias drift (`BD-316`), and `validate` provides typed slope / `Estimator::Luc` validity checks (`BD-298`).
-- Kriging offers `DeclaredOk` (ordinary kriging) and point `simple_krige`; drift, external drift, octant search, per-hole limit, cross-validation and indicator kriging (`kt3d`'s other options) are not yet implemented. The neighbourhood search scans every sample for each target; there is no spatial index yet.
+- Kriging offers `DeclaredOk` (ordinary kriging, both brute-force `ordinary` and `O(log N)` whitened-metric Morton/Ball-Tree `ordinary_indexed` with `kt3d` octant caps, per-hole caps, and canonical tie-breaking via `spatial_index`, `NB-21.1`) and point `simple_krige`, alongside maximin-ordered Vecchia DAG sparse precision Cholesky (`vecchia::VecchiaFactor`, `NB-21.1`); drift, external drift, cross-validation and indicator kriging (`kt3d`'s other options) are not yet implemented.
 - `GATE-STRATA-G2`'s 64-core throughput target (`10⁷` blocks × `100` realizations `≤ 3.3 min`) is not yet benchmarked on target hardware; the brick regeneration engine establishes bitwise reproducibility, face continuity, `G-STRATA-5` digest verification, and sparse `VdbGrid<SmuSummary>` leaf-aligned storage (`SparseBrickSummaryGrid`, `<= 64 B/block` including leaf bitmask and tree overhead).
 - Plan §13.1 calls `DeclaredOk`'s parity bit for bit. What is shown is agreement to rounding (10⁻¹⁰ against `kt3d` as distributed, 10⁻¹⁵ against a full-precision-π build), within GATE-STRATA-G1's 10⁻⁶ threshold: the system is solved by Cholesky where `kt3d` uses Gaussian elimination, so the bits differ.
 - The `kt3d` fixture was captured by the agent that wrote the code under test, on one machine, from a GSLIB port (pygslib) rather than the original GSLIB distribution, which is sold through Statios. Whether the original `cova3` writes the Gaussian as pygslib's does is not verified.
