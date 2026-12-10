@@ -198,6 +198,7 @@ fn half_open_tie_bounds_do_not_report_false_compatibility() {
     set_token(&mut readings, "new.pdf", "reserve_change", "2");
     let closed = assess(&registry, &readings, &docs);
     assert_eq!(closed.comparisons[0].status, "rounding_compatible");
+    assert!(closed.comparisons[0].tie_point_only());
     assert_eq!(
         closed.comparisons[0].overlap.unwrap().lo,
         Rat::new(3, 2).unwrap()
@@ -208,6 +209,133 @@ fn half_open_tie_bounds_do_not_report_false_compatibility() {
     let open = assess(&registry, &readings, &docs);
     assert_eq!(open.comparisons[0].status, "changed");
     assert!(open.comparisons[0].overlap.is_none());
+    assert!(!open.comparisons[0].tie_point_only());
+}
+
+#[test]
+fn e698_style_ties_retain_signed_source_assertions_without_explaining_the_discrepancy() {
+    // Synthetic sources exercise E698's printed arithmetic; they are not the registered issuer PDFs.
+    for (item, old_token, new_token, tie) in [
+        ("depletion", "(3.6)", "(3.7)", Rat::new(-73, 20).unwrap()),
+        ("net_change", "1.7", "1.8", Rat::new(7, 4).unwrap()),
+    ] {
+        let (mut registry, mut readings, mut docs) = fixture();
+        registry.reserve_rows.retain(|r| r.id != "deck");
+        for row in &mut registry.reserve_rows {
+            row.item = item.into();
+        }
+        docs[0].kind = "investor_deck".into();
+        set_token(&mut readings, "old.pdf", "reserve_change", old_token);
+        set_token(&mut readings, "new.pdf", "reserve_change", new_token);
+        let report = assess(&registry, &readings, &docs);
+        assert!(report.registry_refusal.is_none());
+        assert!(report.refused.is_empty());
+        let comparison = &report.comparisons[0];
+        assert_eq!(comparison.status, "rounding_compatible");
+        assert!(comparison.tie_point_only());
+        let overlap = comparison.overlap.unwrap();
+        assert_eq!((overlap.lo, overlap.hi), (tie, tie));
+        assert!(!overlap.lo_strict && !overlap.hi_strict);
+        assert_eq!(report.selections[0].current_id.as_deref(), Some("new"));
+        let old = report
+            .rows
+            .iter()
+            .find(|r| r.declaration.id == "old")
+            .unwrap();
+        let new = report
+            .rows
+            .iter()
+            .find(|r| r.declaration.id == "new")
+            .unwrap();
+        assert_eq!(old.source.source.token, old_token);
+        assert_eq!(new.source.source.token, new_token);
+        assert_eq!(old.source.source.doc_sha256, "a".repeat(64));
+        assert_eq!(new.source.source.doc_sha256, "b".repeat(64));
+        assert_eq!(old.declaration.convention, "closed");
+        assert_eq!(new.declaration.convention, "closed");
+        assert!(report.to_json().contains("\"tie_point_only\":true"));
+        assert!(
+            report
+                .to_markdown()
+                .contains("| rounding_compatible | tie point only |")
+        );
+        assert!(
+            report
+                .to_markdown()
+                .contains("does not establish the publishers' rounding rules")
+        );
+
+        let json = report.to_json();
+        registry.reserve_rows.reverse();
+        readings.reverse();
+        docs.reverse();
+        for reading in &mut readings {
+            reading.readers.reverse();
+        }
+        let reordered = assess(&registry, &readings, &docs);
+        assert_eq!(reordered.to_json(), json);
+        assert_eq!(reordered.to_markdown(), report.to_markdown());
+
+        for declared in ["half_up", "half_down", "half_even", "truncate"] {
+            for row in &mut registry.reserve_rows {
+                row.convention = declared.into();
+            }
+            let strict = assess(&registry, &readings, &docs);
+            assert!(strict.refused.is_empty());
+            assert_eq!(
+                strict.comparisons[0].status, "changed",
+                "{item}: {declared}"
+            );
+            assert!(!strict.comparisons[0].tie_point_only());
+            assert!(strict.comparisons[0].overlap.is_none());
+            // Conditional discovery must not replace a declared-convention contradiction.
+            assert!(!strict.rounding_discovery.is_empty());
+            assert!(strict.to_json().contains("\"tie_point_only\":false"));
+        }
+    }
+}
+
+#[test]
+fn tie_only_flag_does_not_conflate_width_unchanged_values_or_unproven_decks() {
+    let (mut registry, mut readings, docs) = fixture();
+    registry.reserve_rows.retain(|r| r.id != "deck");
+    set_token(&mut readings, "old.pdf", "reserve_change", "1.7");
+    for (token, status) in [
+        ("1.74", "rounding_compatible"),
+        ("1.7", "unchanged"),
+        ("1.9", "changed"),
+    ] {
+        set_token(&mut readings, "new.pdf", "reserve_change", token);
+        let report = assess(&registry, &readings, &docs);
+        let comparison = &report.comparisons[0];
+        assert_eq!(comparison.status, status);
+        assert!(!comparison.tie_point_only());
+        if let Some(overlap) = comparison.overlap {
+            assert!(overlap.lo.checked_cmp(overlap.hi).unwrap().is_lt());
+            assert!(report.to_markdown().contains("| positive width |"));
+        }
+    }
+
+    set_token(&mut readings, "new.pdf", "reserve_change", "1.8");
+    set_token(&mut readings, "new.pdf", "gold_price", "1600");
+    let changed_deck = assess(&registry, &readings, &docs);
+    assert_eq!(changed_deck.comparisons[0].status, "deck_differs");
+    assert!(!changed_deck.comparisons[0].tie_point_only());
+    assert!(changed_deck.comparisons[0].overlap.is_none());
+
+    for row in &mut registry.reserve_rows {
+        row.deck = "unstated".into();
+        row.deck_period = None;
+        row.deck_basis = None;
+        row.gold_price_quantity = None;
+        row.copper_price_quantity = None;
+    }
+    let unknown = assess(&registry, &readings, &docs);
+    assert_eq!(unknown.comparisons[0].status, "deck_unstated");
+    assert!(!unknown.comparisons[0].tie_point_only());
+    assert!(unknown.comparisons[0].overlap.is_none());
+    assert!(unknown.rounding_discovery.is_empty());
+    assert!(unknown.to_markdown().contains("| none established |"));
 }
 
 #[test]

@@ -441,6 +441,12 @@ The results are descriptive arithmetic. None identifies an operational cause, fo
   These are arithmetic enclosures; no disclosure permission or gate pass is claimed. Exact inverse controls
   and source-to-CLI tests are in `crates/xtask/tests/public_lint_derivations.rs`.
 - **`reserves::assess`** gives a `ReserveReport`: every admitted or refused `IssuerReserveRow`, the `CurrentSelection`, each `VintageComparison`, the `ReserveDeck` prices, the document metadata and `geo_checks`, with JSON, Markdown and digests over all of them. Each `reserves::geo::GeoCheckReport` gives the stated-deck result, the exact converted and reported bounds, every strict-convention fit, the declared and candidate sources and content digests. `fmine-cli`'s `tables.rs` calls it.
+- DESIGN (BD-331.S7): `VintageComparison::tie_point_only` distinguishes closed singleton intersections
+  from positive-width rounding overlap in JSON and Markdown. It uses the declared conventions and
+  retains the exact overlap and both cited assertions. Unknown or differing decks establish no
+  overlap; conditional convention discovery cannot turn a declared contradiction into an explanation.
+  Synthetic controls: `e698_style_ties_retain_signed_source_assertions_without_explaining_the_discrepancy`
+  and `tie_only_flag_does_not_conflate_width_unchanged_values_or_unproven_decks`.
 - **`mirror::compare`** gives a `MirrorReport` with a `MirrorVerdict`. `Consistent` carries a checked source-basis witness and a common full-basis Claim. `Conflict` carries the checked certificate/digest, blame status and inclusion-minimal source sets. `Indeterminate` has no common quantity. **`compare_capex`** gives a `CapexReport`: independent single-line checks in `lines`, and the separate `ComponentSum` assessment in `joint`. `fmine-cli`'s `mirror.rs` calls both.
 
 ## 4. Invariants
