@@ -54,7 +54,7 @@ Not applicable: S0 array substrate emits no `Claim`s.
 
 ## 10. Known gaps
 - Workspace `unsafe_code = "forbid"` prohibits a custom `#[global_allocator]` counting allocator inside workspace tests; zero per-interval heap allocation in `composite_chunk_into` is enforced structurally by taking only `&mut [HoleComposite]` with no allocating types or calls.
-- No fuzz target for `FMT-COL-1` yet; upstream consumers in `CELL-DRILL` / `CELL-TEL` (`WP-07`/`WP-08`) are not wired yet.
+- Coverage-guided fuzzing for `FMT-COL-1` is wired in `fuzz/fuzz_targets/col_array.rs` (seeds in `fuzz/seeds.py`, runner in `scripts/fuzz.sh`); upstream consumers in `CELL-DRILL` / `CELL-TEL` (`WP-07`/`WP-08`) are not wired yet.
 
 ## 11. Public API
 - `ArrayError`, `Grid2D<T>`, `Grid3D<T>`, `AlignedF64Block`, `ColumnarIntervalTable`, `CompositeInterval`

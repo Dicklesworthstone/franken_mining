@@ -458,7 +458,7 @@ def main() -> None:
                                       "segment", "cas", "dxf", "las", "csv", "quarantine", "acquire",
                                       "strings", "numtok", "lint", "zip_inflate", "intercept",
                                       "met_balance", "lab_certificate", "redact", "minelib_report",
-                                      "evidence_rows")}
+                                      "evidence_rows", "col_array")}
 
     # omf: every geometry and attribute type in v1 and v2 pages, then with pages and row groups split small and
     # bit-packed levels; then the omf-rust samples, when FMINE_OMF_DIR names a checkout.
@@ -900,10 +900,59 @@ def main() -> None:
                 + b"\x00" + b"\x00")
     dec_frame = frame(b"DECR", 1, dec_body)
     seeds["evidence_rows"] += [
-        bytes([0]) + ev_body,
-        bytes([2]) + ev_frame,
-        bytes([1]) + dec_body,
-        bytes([3]) + dec_frame,
+        bytes([4]) + ev_body,
+        bytes([0]) + ev_frame,
+        bytes([5]) + dec_body,
+        bytes([1]) + dec_frame,
+    ]
+
+    # col_array: canonical FMT-COL-1 (COL1 v1) chunks — empty chunk + 2-hole 3-row chunk with bbox & validity bitmap.
+    def uvarint(v: int) -> bytes:
+        out = bytearray()
+        while True:
+            b = v & 0x7F
+            v >>= 7
+            if v:
+                b |= 0x80
+            out.append(b)
+            if not v:
+                break
+        return bytes(out)
+
+    def svarint(v: int) -> bytes:
+        zz = ((v << 1) ^ (v >> 63)) & 0xFFFFFFFFFFFFFFFF
+        return uvarint(zz)
+
+    empty_col_body = (
+        struct.pack("<IIIII", 0, 0, 0, 0, 0)
+        + b"\x00"
+        + struct.pack("<ii", 0, 0)
+        + struct.pack("<6d", 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    )
+    delta_2hole = (
+        svarint(0) + uvarint(1500)
+        + svarint(500) + uvarint(1500)
+        + svarint(1000) + uvarint(3000)
+    )
+    col_2hole_body = (
+        struct.pack("<II", 3, 2)
+        + put_str("DDH-001") + put_str("DDH-002")
+        + struct.pack("<IIIII", 2, 0, 2, 1, 3)
+        + struct.pack("<I", len(delta_2hole)) + delta_2hole
+        + struct.pack("<HHH", 7, 7 | (0b101 << 12), 4095 | (0b010 << 12))
+        + struct.pack("<IQ", 1, 0b101)
+        + struct.pack("<3d", 1.25, 2.65, 0.04)
+        + struct.pack("<3d", 0.0, 2.70, 0.01)
+        + struct.pack("<3d", 12.5, 2.80, 0.25)
+        + b"\x01"
+        + struct.pack("<ii", 0, 4000)
+        + struct.pack("<6d", 100.0, 200.0, -52.0, 150.0, 250.0, -10.0)
+    )
+    seeds["col_array"] += [
+        bytes([2]) + empty_col_body,
+        bytes([0]) + frame(b"COL1", 1, empty_col_body),
+        bytes([2]) + col_2hole_body,
+        bytes([0]) + frame(b"COL1", 1, col_2hole_body),
     ]
 
     for target, items in seeds.items():

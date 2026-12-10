@@ -535,6 +535,7 @@ impl ColumnarIntervalChunk {
     /// Decode a canonical `FMNE` + `COL1` + CRC32C binary frame into a 64-byte aligned chunk.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, ArrayError> {
         let mut dec = Decoder::open_frame(bytes, TAG_COL_CHUNK, FMT_COL_V1, FMT_COL_V1)?;
+        let payload_bytes = bytes.len().saturating_sub(14);
         let len = dec.get_u32()? as usize;
         if len > MAX_CHUNK_ROWS {
             return Err(ArrayError::Codec(CodecError::LengthOutOfBounds {
@@ -542,12 +543,28 @@ impl ColumnarIntervalChunk {
                 max: MAX_CHUNK_ROWS,
             }));
         }
+        // Every row requires at least 2 delta varint bytes + 2 mq bytes + 24 f64 bytes on wire.
+        let min_row_bytes = len.saturating_mul(28);
+        if min_row_bytes > payload_bytes {
+            return Err(ArrayError::Codec(CodecError::UnexpectedEof {
+                needed: min_row_bytes,
+                remaining: payload_bytes,
+            }));
+        }
 
         let dict_len = dec.get_u32()? as usize;
-        if dict_len > MAX_HOLE_DICT {
+        if dict_len > MAX_HOLE_DICT || (len == 0 && dict_len > 0) || dict_len > len {
             return Err(ArrayError::Codec(CodecError::LengthOutOfBounds {
                 len: dict_len,
-                max: MAX_HOLE_DICT,
+                max: MAX_HOLE_DICT.min(len),
+            }));
+        }
+        // Each non-empty UTF-8 dictionary entry occupies at least 5 bytes (u32 len + >= 1 byte).
+        let min_dict_bytes = dict_len.saturating_mul(5);
+        if min_dict_bytes > payload_bytes {
+            return Err(ArrayError::Codec(CodecError::UnexpectedEof {
+                needed: min_dict_bytes,
+                remaining: payload_bytes,
             }));
         }
         let mut hole_dict = Vec::with_capacity(dict_len);
@@ -570,16 +587,35 @@ impl ColumnarIntervalChunk {
                 max: len,
             }));
         }
+        let min_runs_bytes = runs_len.saturating_mul(8);
+        if min_runs_bytes > payload_bytes {
+            return Err(ArrayError::Codec(CodecError::UnexpectedEof {
+                needed: min_runs_bytes,
+                remaining: payload_bytes,
+            }));
+        }
         let mut hole_runs = Vec::with_capacity(runs_len);
         let mut prev_end = 0u32;
+        let mut prev_hole_idx: Option<u32> = None;
+        let mut next_new_hole_idx = 0usize;
         for _ in 0..runs_len {
             let hole_idx = dec.get_u32()?;
             let end_row = dec.get_u32()?;
-            if (hole_idx as usize) >= dict_len || end_row <= prev_end || (end_row as usize) > len {
+            let hole_usize = hole_idx as usize;
+            if hole_usize >= dict_len
+                || hole_usize > next_new_hole_idx
+                || prev_hole_idx == Some(hole_idx)
+                || end_row <= prev_end
+                || (end_row as usize) > len
+            {
                 return Err(ArrayError::Codec(CodecError::NonCanonicalOrder));
+            }
+            if hole_usize == next_new_hole_idx {
+                next_new_hole_idx += 1;
             }
             hole_runs.push(HoleRun { hole_idx, end_row });
             prev_end = end_row;
+            prev_hole_idx = Some(hole_idx);
         }
         if (prev_end as usize) != len {
             return Err(ArrayError::Codec(CodecError::LengthOutOfBounds {
@@ -587,12 +623,17 @@ impl ColumnarIntervalChunk {
                 max: len,
             }));
         }
+        if next_new_hole_idx != dict_len {
+            return Err(ArrayError::Codec(CodecError::NonCanonicalOrder));
+        }
 
         // Decode delta-zigzag LEB128 depths.
         let delta_bytes = dec.get_bytes(len.saturating_mul(12).max(16))?;
         let mut dpos = 0usize;
         let mut from_mm = Vec::with_capacity(len);
         let mut to_mm = Vec::with_capacity(len);
+        let mut actual_min_depth = i32::MAX;
+        let mut actual_max_depth = i32::MIN;
         let mut run_start = 0usize;
         for run in &hole_runs {
             let run_end = run.end_row as usize;
@@ -643,6 +684,12 @@ impl ColumnarIntervalChunk {
                         prev_to_m: (prev_to as f64) * 0.001,
                     });
                 }
+                if f < actual_min_depth {
+                    actual_min_depth = f;
+                }
+                if t > actual_max_depth {
+                    actual_max_depth = t;
+                }
                 from_mm.push(f);
                 to_mm.push(t);
                 prev_to = i64::from(t);
@@ -674,13 +721,21 @@ impl ColumnarIntervalChunk {
         for _ in 0..words_len {
             validity_bitmap.push(dec.get_u64()?);
         }
+        let tail_bits = len % 64;
+        if tail_bits != 0
+            && let Some(&last_word) = validity_bitmap.last()
+            && (last_word & !((1u64 << tail_bits) - 1)) != 0
+        {
+            return Err(ArrayError::Codec(CodecError::NonCanonicalOrder));
+        }
 
         let blocks = len.div_ceil(8);
         let mut value_blocks = vec![AlignedF64Block([0.0; 8]); blocks];
         let mut density_blocks = vec![AlignedF64Block([0.0; 8]); blocks];
         let mut variance_blocks = vec![AlignedF64Block([0.0; 8]); blocks];
         for row in 0..len {
-            let v = f64::from_bits(dec.get_u64()?);
+            let v_bits = dec.get_u64()?;
+            let v = f64::from_bits(v_bits);
             let d = f64::from_bits(dec.get_u64()?);
             let var = f64::from_bits(dec.get_u64()?);
             let is_valid = (validity_bitmap[row / 64] & (1u64 << (row % 64))) != 0;
@@ -689,6 +744,7 @@ impl ColumnarIntervalChunk {
                 || !var.is_finite()
                 || var < 0.0
                 || (is_valid && !v.is_finite())
+                || (!is_valid && v_bits != 0.0_f64.to_bits())
             {
                 return Err(ArrayError::InvalidInterval {
                     row,
@@ -703,20 +759,55 @@ impl ColumnarIntervalChunk {
             variance_blocks[b].0[l] = var;
         }
 
-        let has_bbox = dec.get_u8()? != 0;
+        let has_bbox = match dec.get_u8()? {
+            0 => false,
+            1 => true,
+            _ => return Err(ArrayError::Codec(CodecError::NonCanonicalOrder)),
+        };
         let min_depth_mm = dec.get_u32()? as i32;
         let max_depth_mm = dec.get_u32()? as i32;
+        let bbox_min_bits = [dec.get_u64()?, dec.get_u64()?, dec.get_u64()?];
+        let bbox_max_bits = [dec.get_u64()?, dec.get_u64()?, dec.get_u64()?];
         let bbox_min = [
-            f64::from_bits(dec.get_u64()?),
-            f64::from_bits(dec.get_u64()?),
-            f64::from_bits(dec.get_u64()?),
+            f64::from_bits(bbox_min_bits[0]),
+            f64::from_bits(bbox_min_bits[1]),
+            f64::from_bits(bbox_min_bits[2]),
         ];
         let bbox_max = [
-            f64::from_bits(dec.get_u64()?),
-            f64::from_bits(dec.get_u64()?),
-            f64::from_bits(dec.get_u64()?),
+            f64::from_bits(bbox_max_bits[0]),
+            f64::from_bits(bbox_max_bits[1]),
+            f64::from_bits(bbox_max_bits[2]),
         ];
         dec.finish()?;
+
+        let (expected_min_depth, expected_max_depth) = if len == 0 {
+            (0, 0)
+        } else {
+            (actual_min_depth, actual_max_depth)
+        };
+        if min_depth_mm != expected_min_depth || max_depth_mm != expected_max_depth {
+            return Err(ArrayError::Codec(CodecError::NonCanonicalOrder));
+        }
+        if len == 0 && has_bbox {
+            return Err(ArrayError::Codec(CodecError::NonCanonicalOrder));
+        }
+        if has_bbox {
+            for axis in 0..3 {
+                if !bbox_min[axis].is_finite()
+                    || !bbox_max[axis].is_finite()
+                    || bbox_min[axis] > bbox_max[axis]
+                {
+                    return Err(ArrayError::Codec(CodecError::NonCanonicalOrder));
+                }
+            }
+        } else {
+            let zero_bits = 0.0_f64.to_bits();
+            if bbox_min_bits.iter().any(|&b| b != zero_bits)
+                || bbox_max_bits.iter().any(|&b| b != zero_bits)
+            {
+                return Err(ArrayError::Codec(CodecError::NonCanonicalOrder));
+            }
+        }
 
         Ok(Self {
             len,
@@ -909,11 +1000,14 @@ fn get_unsigned_varint(bytes: &[u8], pos: &mut usize) -> Result<u64, ArrayError>
             }));
         };
         *pos += 1;
-        if shift >= 64 {
+        if shift >= 64 || (shift == 63 && byte > 1) {
             return Err(ArrayError::Codec(CodecError::LengthOutOfBounds {
                 len: *pos,
                 max: 10,
             }));
+        }
+        if shift > 0 && byte == 0 {
+            return Err(ArrayError::Codec(CodecError::NonCanonicalOrder));
         }
         result |= u64::from(byte & 0x7F) << shift;
         if (byte & 0x80) == 0 {
@@ -1152,5 +1246,117 @@ mod tests {
             assert_eq!(out[0].length_m, 1.0);
             assert_eq!(out[0].mass_weighted_value, 4.0);
         }
+    }
+
+    #[test]
+    fn test_fmt_col_1_from_bytes_rejects_oom_counts_and_non_canonical_frames() {
+        // 1. Pre-allocation OOM DoS guard: huge declared row count in a tiny valid-CRC frame must refuse
+        //    immediately with UnexpectedEof instead of reserving hundreds of MiB.
+        let mut oom_enc = Encoder::new_frame(TAG_COL_CHUNK, FMT_COL_V1);
+        oom_enc.put_u32(MAX_CHUNK_ROWS as u32);
+        oom_enc.put_u32(MAX_HOLE_DICT as u32);
+        let oom_frame = oom_enc.finish();
+        assert!(matches!(
+            ColumnarIntervalChunk::from_bytes(&oom_frame),
+            Err(ArrayError::Codec(CodecError::UnexpectedEof { .. }))
+        ));
+
+        // Build a valid 1-row chunk as baseline to test targeted canonical mutations with re-signed CRC.
+        let mut base = ColumnarIntervalChunk::new();
+        base.push(IntervalRow {
+            hole_id: "H1",
+            from_mm: 0,
+            to_mm: 1000,
+            measurand_id: 1,
+            qualifiers: QualifierBits::NONE,
+            valid: false,
+            value: f64::NAN,
+            dry_density_t_m3: 2.6,
+            error_variance: 0.01,
+            xyz: None,
+        })
+        .expect("push");
+        let valid_bytes = base.to_bytes();
+        assert_eq!(
+            ColumnarIntervalChunk::from_bytes(&valid_bytes)
+                .expect("baseline decodes")
+                .to_bytes(),
+            valid_bytes
+        );
+
+        let resign = |payload_without_crc: &[u8]| -> Vec<u8> {
+            let mut enc = Encoder::new_frame(TAG_COL_CHUNK, FMT_COL_V1);
+            enc.put_fixed(&payload_without_crc[10..]);
+            enc.finish()
+        };
+
+        // 2. Non-canonical has_bbox byte (2 instead of 0/1) must refuse.
+        let mut bad_has_bbox = valid_bytes[..valid_bytes.len() - 4].to_vec();
+        let has_bbox_offset = bad_has_bbox.len() - (1 + 8 + 48);
+        bad_has_bbox[has_bbox_offset] = 2;
+        assert!(matches!(
+            ColumnarIntervalChunk::from_bytes(&resign(&bad_has_bbox)),
+            Err(ArrayError::Codec(CodecError::NonCanonicalOrder))
+        ));
+
+        // 3. Forged zone_map max_depth_mm must refuse.
+        let mut bad_zone = valid_bytes[..valid_bytes.len() - 4].to_vec();
+        let max_depth_offset = bad_zone.len() - (4 + 48);
+        bad_zone[max_depth_offset..max_depth_offset + 4].copy_from_slice(&9999i32.to_le_bytes());
+        assert!(matches!(
+            ColumnarIntervalChunk::from_bytes(&resign(&bad_zone)),
+            Err(ArrayError::Codec(CodecError::NonCanonicalOrder))
+        ));
+
+        // 4. Non-zero unused upper validity bitmap bit must refuse.
+        let mut bad_bitmap = valid_bytes[..valid_bytes.len() - 4].to_vec();
+        let bitmap_offset = has_bbox_offset - 24 - 8;
+        bad_bitmap[bitmap_offset..bitmap_offset + 8].copy_from_slice(&(1u64 << 63).to_le_bytes());
+        assert!(matches!(
+            ColumnarIntervalChunk::from_bytes(&resign(&bad_bitmap)),
+            Err(ArrayError::Codec(CodecError::NonCanonicalOrder))
+        ));
+
+        // 5. NaN smuggled inside masked (!is_valid) value slot must refuse.
+        let mut bad_masked_val = valid_bytes[..valid_bytes.len() - 4].to_vec();
+        let val_offset = has_bbox_offset - 24;
+        bad_masked_val[val_offset..val_offset + 8]
+            .copy_from_slice(&f64::NAN.to_bits().to_le_bytes());
+        assert!(matches!(
+            ColumnarIntervalChunk::from_bytes(&resign(&bad_masked_val)),
+            Err(ArrayError::InvalidInterval { row: 0, .. })
+        ));
+
+        // 6. Overlong non-canonical LEB128 varint `[0x80, 0x00]` must refuse.
+        let mut pos = 0;
+        assert!(matches!(
+            get_unsigned_varint(&[0x80, 0x00], &mut pos),
+            Err(ArrayError::Codec(CodecError::NonCanonicalOrder))
+        ));
+        let mut pos2 = 0;
+        assert!(matches!(
+            get_unsigned_varint(
+                &[0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x02],
+                &mut pos2
+            ),
+            Err(ArrayError::Codec(CodecError::LengthOutOfBounds { .. }))
+        ));
+
+        // 7. Empty chunk round-trips canonically, while empty chunk with has_bbox=1 refuses.
+        let empty = ColumnarIntervalChunk::new();
+        let empty_bytes = empty.to_bytes();
+        assert_eq!(
+            ColumnarIntervalChunk::from_bytes(&empty_bytes)
+                .expect("empty decodes")
+                .to_bytes(),
+            empty_bytes
+        );
+        let mut empty_bad_bbox = empty_bytes[..empty_bytes.len() - 4].to_vec();
+        let empty_has_bbox_off = empty_bad_bbox.len() - (1 + 8 + 48);
+        empty_bad_bbox[empty_has_bbox_off] = 1;
+        assert!(matches!(
+            ColumnarIntervalChunk::from_bytes(&resign(&empty_bad_bbox)),
+            Err(ArrayError::Codec(CodecError::NonCanonicalOrder))
+        ));
     }
 }

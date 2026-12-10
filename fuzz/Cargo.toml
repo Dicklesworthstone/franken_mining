@@ -13,6 +13,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+fmine-array = { path = "../crates/fmine-array" }
 fmine-core = { path = "../crates/fmine-core" }
 fmine-crs = { path = "../crates/fmine-crs" }
 fmine-claim = { path = "../crates/fmine-claim" }
@@ -255,6 +256,13 @@ bench = false
 [[bin]]
 name = "evidence_rows"
 path = "fuzz_targets/evidence_rows.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "col_array"
+path = "fuzz_targets/col_array.rs"
 test = false
 doc = false
 bench = false
