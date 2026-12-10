@@ -399,6 +399,7 @@ dependencies = [
 name = "fmine-fuzz"
 version = "0.0.0"
 dependencies = [
+ "fmine-array",
  "fmine-calib",
  "fmine-claim",
  "fmine-cli",
