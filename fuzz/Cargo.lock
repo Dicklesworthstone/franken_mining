@@ -317,6 +317,7 @@ dependencies = [
 name = "fmine-drill"
 version = "0.1.0"
 dependencies = [
+ "fmine-array",
  "fmine-authz",
  "fmine-claim",
  "fmine-core",

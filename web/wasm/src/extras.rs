@@ -9,7 +9,9 @@
 use crate::Output;
 use fmine_claim::{AdditivityClass, Claim, Confidentiality, Representation, SpatialSupport};
 use fmine_core::anchor::SourceAnchor;
-use fmine_core::hash::sha256;
+use fmine_core::det;
+use fmine_core::hash::{blake3_hash, sha256};
+use fmine_core::rand::{PhiloxStream, RngKey, philox4x32_10, sobol_owen_2d};
 use fmine_evidence::{EpistemicStatus, EvidenceClass, KnowledgeState};
 use fmine_numerics::risk::compute_cvar;
 use fmine_numerics::voi::VoiProblem;
@@ -288,6 +290,58 @@ pub fn cvar(losses: &[f64], alpha: f64) -> Result<Output, String> {
     })
 }
 
+/// `PO-NUM-2` third-target witness: `fmine_core::det::golden_digest_10k()` encoded as 64 lowercase ASCII hex bytes
+/// in `Output::u8s`. Must match `x86_64-unknown-linux-gnu` and `aarch64-apple-darwin` bit-for-bit.
+pub fn det_golden_digest_10k() -> Result<Output, String> {
+    Ok(Output {
+        f64s: Vec::new(),
+        i32s: Vec::new(),
+        u8s: det::golden_digest_10k().into_bytes(),
+    })
+}
+
+/// `PO-NUM-2` / `PO-BED-9` third-target witness over `fmine_core::rand`: hashes the three Random123
+/// `Philox4x32-10` reference outputs, 1,000 `PhiloxStream::next_normal()` draws (exercising BLAKE3 key
+/// derivation, Philox, `det::sqrt`, `det::ln`, and `det::cos`), and 256 Owen-scrambled Sobol 2D points, returning
+/// the 64-byte lowercase BLAKE3 hex digest in `Output::u8s`.
+pub fn philox_golden_digest() -> Result<Output, String> {
+    let mut bytes = Vec::with_capacity(3 * 16 + 1_000 * 8 + 256 * 16);
+    let vectors: [([u32; 4], [u32; 2]); 3] = [
+        ([0, 0, 0, 0], [0, 0]),
+        ([0xffff_ffff; 4], [0xffff_ffff; 2]),
+        (
+            [0x243f_6a88, 0x85a3_08d3, 0x1319_8a2e, 0x0370_7344],
+            [0xa409_3822, 0x299f_31d0],
+        ),
+    ];
+    for (ctr, key) in vectors {
+        for word in philox4x32_10(ctr, key) {
+            bytes.extend_from_slice(&word.to_le_bytes());
+        }
+    }
+    let mut stream = PhiloxStream::new(RngKey {
+        seed_root: 0x464d_494e_4530_3031,
+        partition: 1,
+        domain: 2,
+        var_group: 3,
+        realization: 4,
+        brick: 5,
+    });
+    for _ in 0..1_000 {
+        bytes.extend_from_slice(&stream.next_normal().to_bits().to_le_bytes());
+    }
+    for i in 0..256u32 {
+        let (u, v) = sobol_owen_2d(i, 42);
+        bytes.extend_from_slice(&u.to_bits().to_le_bytes());
+        bytes.extend_from_slice(&v.to_bits().to_le_bytes());
+    }
+    Ok(Output {
+        f64s: Vec::new(),
+        i32s: Vec::new(),
+        u8s: blake3_hash(&bytes).to_hex().into_bytes(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -306,5 +360,19 @@ mod tests {
         // Two equally likely states; action 0 pays 1 in state 0, action 1 pays 1 in state 1.
         let out = voi(&[0.5, 0.5, 1.0, 0.0, 0.0, 1.0], 2, 2, 0, 0.0).unwrap();
         assert!((out.f64s[3] - 0.5).abs() < 1e-12, "{:?}", out.f64s);
+    }
+
+    #[test]
+    fn po_num_2_golden_digests_are_stable() {
+        let det_out = det_golden_digest_10k().unwrap();
+        assert_eq!(
+            std::str::from_utf8(&det_out.u8s).unwrap(),
+            "927a71067fdd069d69fbd77ae7d0de54f0fb1ddf10bde992638ffdf86faa1684"
+        );
+        let rng_out = philox_golden_digest().unwrap();
+        assert_eq!(
+            std::str::from_utf8(&rng_out.u8s).unwrap(),
+            "817bcc16278b93bfd12b6a6bfd372570359834ab0b65bf00034553f12c244342"
+        );
     }
 }

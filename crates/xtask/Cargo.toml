@@ -23,6 +23,7 @@ fmine-reserves = { path = "../fmine-reserves" }
 fmine-time = { path = "../fmine-time" }
 
 [dev-dependencies]
+fmine-array = { path = "../fmine-array" }
 fmine-cli = { path = "../fmine-cli" }
 fmine-drill = { path = "../fmine-drill" }
 fmine-lp = { path = "../fmine-lp" }

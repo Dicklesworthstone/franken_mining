@@ -76,8 +76,8 @@ impl Pair {
     pub fn condition(&mut self, samples: impl IntoIterator<Item = SpatialSample>) {
         for s in samples {
             self.zero.history.push(SpatialSample {
-                prior_mean: 0.0,
-                observed_value: 0.0,
+                prior_mean: Qty::new(0.0),
+                observed_value: Qty::new(0.0),
                 ..s
             });
             self.real.history.push(s);
@@ -111,7 +111,9 @@ pub fn probe(mon: &mut SpatialFrontPitMonitor, sample: SpatialSample) -> Result<
     mon.history.truncate(len);
     mon.location_eproc = location;
     mon.dispersion_eproc = dispersion;
-    result.map(|(pit, _)| pit).map_err(|r| r.to_string())
+    result
+        .map(|(pit, _)| pit.value())
+        .map_err(|r| r.to_string())
 }
 
 const FRAC_1_SQRT_2PI: f64 = 0.398_942_280_401_432_7;
@@ -155,11 +157,11 @@ pub fn pit_to_z(p: f64) -> Option<f64> {
 
 fn sample(x: f64, y: f64, z: f64, prior: f64, value: f64) -> SpatialSample {
     SpatialSample {
-        x,
-        y,
-        z,
-        prior_mean: prior,
-        observed_value: value,
+        x: Qty::new(x),
+        y: Qty::new(y),
+        z: Qty::new(z),
+        prior_mean: Qty::new(prior),
+        observed_value: Qty::new(value),
     }
 }
 
@@ -171,7 +173,7 @@ fn recover_sd(
     z: f64,
     probes: &mut u32,
 ) -> Result<f64, String> {
-    let mut delta = -zero.nugget_var.sqrt();
+    let mut delta = -zero.nugget_var.value().sqrt();
     let mut sd = f64::NAN;
     for _ in 0..4 {
         *probes += 1;
@@ -360,6 +362,7 @@ pub fn monitor_observe(
             .real
             .observe_sample(sample(x, y, z, prior, value))
             .map_err(|r| r.to_string())?;
+        let pit = pit.value();
         pair.zero.history.push(sample(x, y, z, 0.0, 0.0));
         let zs = pit_to_z(pit).unwrap_or((value - p.mean) / p.sd);
         let (loc, disp) = (&pair.real.location_eproc, &pair.real.dispersion_eproc);
@@ -391,9 +394,15 @@ pub fn monitor_condition(h: usize, input: &[f64], count: usize) -> Result<Output
     }
     let samples = samples_from(input, count)?;
     if let Some(s) = samples.iter().find(|s| {
-        ![s.x, s.y, s.z, s.prior_mean, s.observed_value]
-            .iter()
-            .all(|v| v.is_finite())
+        ![
+            s.x.value(),
+            s.y.value(),
+            s.z.value(),
+            s.prior_mean.value(),
+            s.observed_value.value(),
+        ]
+        .iter()
+        .all(|v| v.is_finite())
     }) {
         return Err(format!("conditioning sample {s:?} is not finite"));
     }
@@ -448,14 +457,16 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(i, s)| {
-                let d = (s.x - q[0]).powi(2) + (s.y - q[1]).powi(2) + (s.z - q[2]).powi(2);
+                let d = (s.x.value() - q[0]).powi(2)
+                    + (s.y.value() - q[1]).powi(2)
+                    + (s.z.value() - q[2]).powi(2);
                 (d, i)
             })
             .collect();
         idx.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         let k = idx.len().min(m.neighbors);
         let nb: Vec<&SpatialSample> = idx[..k].iter().map(|&(_, i)| &hist[i]).collect();
-        let pos = |s: &SpatialSample| [s.x, s.y, s.z];
+        let pos = |s: &SpatialSample| [s.x.value(), s.y.value(), s.z.value()];
         let qp = [q[0], q[1], q[2]];
         // Augmented system [K | k].
         let mut a: Vec<Vec<f64>> = (0..k)
@@ -491,7 +502,7 @@ mod tests {
         let mut mu = q[3];
         let mut red = 0.0;
         for i in 0..k {
-            mu += w[i] * (nb[i].observed_value - nb[i].prior_mean);
+            mu += w[i] * (nb[i].observed_value.value() - nb[i].prior_mean.value());
             red += w[i] * cov(qp, pos(nb[i]));
         }
         (mu, (total - red).max(m.nugget).sqrt())
@@ -535,7 +546,7 @@ mod tests {
             let q = if qi % 7 == 0 {
                 // Exactly at a sample.
                 let s = hist[qi % hist.len()];
-                [s.x, s.y, s.z, s.prior_mean]
+                [s.x.value(), s.y.value(), s.z.value(), s.prior_mean.value()]
             } else {
                 [
                     600.0 * g.next() - 100.0,

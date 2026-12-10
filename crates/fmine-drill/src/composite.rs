@@ -25,12 +25,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use fmine_array::col::{ColumnarIntervalChunk, IntervalRow, QualifierBits};
 use fmine_claim::{AdditivityClass, SpatialSupport};
 use fmine_units::{Mass, Qty};
 
+use crate::desurvey::Trace;
 use crate::join::{Span, overlaps, self_overlaps};
 use crate::records::{AssayResult, AssayValue, DrillError, Interval, Sample};
-use crate::{CompositeValue, CompositeWeight, RelativeError};
+use crate::{CompositeValue, CompositeWeight, DryBulkDensity, RelativeError};
 
 /// Largest relative difference allowed between the input and composite totals (PO-CORE-2).
 pub const CONSERVATION_TOLERANCE: f64 = 1e-12;
@@ -570,4 +572,131 @@ pub fn composite(
         dropped: dropped.into_iter().map(|(c, _)| c).collect(),
         conservation,
     })
+}
+
+/// One hole's assay inputs prepared for `FMT-COL-1` columnar storage (`BD-310`, plan §29.4).
+#[derive(Clone, Copy, Debug)]
+pub struct ColumnarHoleInput<'a> {
+    /// Drillhole identifier (non-empty, `<= 128` UTF-8 bytes, unique across the chunk).
+    pub hole_id: &'a str,
+    /// Non-overlapping downhole inputs for one measurand, sorted by depth (`from_mm >= prev_to_mm`).
+    pub inputs: &'a [Input],
+    /// Positive finite dry bulk density in `t/m³` for this hole's rows.
+    pub dry_density: Qty<DryBulkDensity>,
+    /// Optional desurveyed trace whose 3D interval midpoints populate the chunk's `ChunkZoneMap`.
+    pub trace: Option<&'a Trace>,
+    /// Whether rows on this hole carry the `CommittedFlagged` QA/QC bit.
+    pub committed_flagged: bool,
+}
+
+/// Export multi-hole `CELL-DRILL` inputs into a 64-byte-aligned `FMT-COL-1` chunk (`BD-310`, plan §29.4).
+///
+/// Censored [`Bounds`] (`lo < hi`) are never substituted with a point value (`G-CENS`): below-detection
+/// intervals (`lo == 0`, `hi > 0`) carry `QualifierBits::BELOW_DL` with their upper limit, above-upper
+/// intervals (`lo > 0`, `hi == 1`) carry `QualifierBits::ABOVE_UL` with their lower cap, and any other
+/// non-degenerate interval carries `QualifierBits::BELOW_DL` so `ColumnarIntervalChunk::composite_chunk_into`
+/// refuses point compositing on censored rows.
+pub fn to_columnar_chunk(
+    holes: &[ColumnarHoleInput<'_>],
+    measurand_id: u16,
+) -> Result<ColumnarIntervalChunk, DrillError> {
+    let total_rows: usize = holes.iter().map(|h| h.inputs.len()).sum();
+    let mut chunk = ColumnarIntervalChunk::with_capacity(total_rows, holes.len());
+    let mut seen_holes = BTreeSet::new();
+
+    for hole in holes {
+        if !seen_holes.insert(hole.hole_id) {
+            return Err(DrillError::invalid(
+                "composite.columnar.hole_id",
+                format!("duplicate hole '{}' in columnar chunk export", hole.hole_id),
+            ));
+        }
+        if let Some(trace) = hole.trace
+            && trace.hole_id() != hole.hole_id
+        {
+            return Err(DrillError::invalid(
+                "composite.columnar.trace",
+                format!(
+                    "trace for hole '{}' does not match columnar input hole '{}'",
+                    trace.hole_id(),
+                    hole.hole_id
+                ),
+            ));
+        }
+        for (idx, input) in hole.inputs.iter().enumerate() {
+            let from_mm = i32::try_from(input.span.from_mm).map_err(|_| {
+                DrillError::invalid(
+                    "composite.columnar.from_mm",
+                    format!(
+                        "hole '{}' row {idx} from_mm {} exceeds FMT-COL-1 i32 range",
+                        hole.hole_id, input.span.from_mm
+                    ),
+                )
+            })?;
+            let to_mm = i32::try_from(input.span.to_mm).map_err(|_| {
+                DrillError::invalid(
+                    "composite.columnar.to_mm",
+                    format!(
+                        "hole '{}' row {idx} to_mm {} exceeds FMT-COL-1 i32 range",
+                        hole.hole_id, input.span.to_mm
+                    ),
+                )
+            })?;
+            if to_mm <= from_mm {
+                return Err(DrillError::invalid(
+                    "composite.columnar.span",
+                    format!(
+                        "hole '{}' row {idx} has to_mm {to_mm} <= from_mm {from_mm}",
+                        hole.hole_id
+                    ),
+                ));
+            }
+            let (lo, hi) = (input.value.lo.value(), input.value.hi.value());
+            if !lo.is_finite() || !hi.is_finite() || lo > hi {
+                return Err(DrillError::invalid(
+                    "composite.columnar.bounds",
+                    format!(
+                        "hole '{}' row {idx} has invalid bounds [{lo}, {hi}]",
+                        hole.hole_id
+                    ),
+                ));
+            }
+            let (value, mut qualifiers) = if lo == hi {
+                (lo, QualifierBits::NONE)
+            } else if lo == 0.0 && hi > 0.0 {
+                (hi, QualifierBits::BELOW_DL)
+            } else if lo > 0.0 && hi == 1.0 {
+                (lo, QualifierBits::ABOVE_UL)
+            } else {
+                (hi, QualifierBits::BELOW_DL)
+            };
+            if hole.committed_flagged {
+                qualifiers = qualifiers.union(QualifierBits::COMMITTED_FLAGGED);
+            }
+            let xyz = hole.trace.map(|t| {
+                let mid_mm = input.span.from_mm + (input.span.to_mm - input.span.from_mm) / 2;
+                let pt = t.at(mid_mm).point;
+                [
+                    pt.easting_m.value(),
+                    pt.northing_m.value(),
+                    pt.elevation_m.value(),
+                ]
+            });
+            chunk
+                .push(IntervalRow {
+                    hole_id: hole.hole_id,
+                    from_mm,
+                    to_mm,
+                    measurand_id,
+                    qualifiers,
+                    valid: true,
+                    value,
+                    dry_density_t_m3: hole.dry_density.value(),
+                    error_variance: 0.0,
+                    xyz,
+                })
+                .map_err(|err| DrillError::invalid("composite.columnar", err.to_string()))?;
+        }
+    }
+    Ok(chunk)
 }

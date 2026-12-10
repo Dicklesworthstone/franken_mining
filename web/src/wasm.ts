@@ -15,7 +15,9 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 const web = resolve(import.meta.dir, "..");
+const repo = resolve(web, "..");
 const crate = join(web, "wasm");
+const manifest = join("web", "wasm", "Cargo.toml");
 const pkg = join(crate, "pkg");
 const out = join(pkg, "engine.wasm");
 const base = process.env.RCH_TARGET_BASE || process.env.TMPDIR || tmpdir();
@@ -25,9 +27,9 @@ const built = join(targetDir, "wasm32-unknown-unknown", "release", "fmine_wasm.w
 const which = (name: string) => Bun.which(name);
 const wasmOpt = ["/opt/homebrew/bin/wasm-opt", which("wasm-opt")].find((p): p is string => !!p && existsSync(p));
 
-async function sh(cmd: string[], env: Record<string, string> = {}) {
+async function sh(cmd: string[], cwd: string, env: Record<string, string> = {}) {
   console.log("$ " + cmd.join(" "));
-  const p = Bun.spawn(cmd, { cwd: crate, env: { ...process.env, ...env }, stdout: "inherit", stderr: "inherit" });
+  const p = Bun.spawn(cmd, { cwd, env: { ...process.env, ...env }, stdout: "inherit", stderr: "inherit" });
   const code = await p.exited;
   if (code !== 0) throw Error(`${cmd[0]} exited with ${code}`);
 }
@@ -35,11 +37,22 @@ async function sh(cmd: string[], env: Record<string, string> = {}) {
 const kb = (bytes: number) => (bytes / 1024).toFixed(1) + " KB";
 
 const started = Date.now();
-const cargo = ["cargo", "build", "--release", "--target", "wasm32-unknown-unknown"];
+const cargo = [
+  "cargo",
+  "build",
+  "--release",
+  "-j",
+  "2",
+  "--target",
+  "wasm32-unknown-unknown",
+  "--manifest-path",
+  manifest,
+];
 if (which("rch")) {
-  await sh(["rch", "exec", "--", "env", `CARGO_TARGET_DIR=${targetDir}`, ...cargo]);
+  // Run from repo root so RCH syncs ../../crates/fmine-* alongside web/wasm.
+  await sh(["rch", "exec", "--", "env", `CARGO_TARGET_DIR=${targetDir}`, ...cargo], repo);
 } else {
-  await sh(cargo, { CARGO_TARGET_DIR: targetDir });
+  await sh(cargo, repo, { CARGO_TARGET_DIR: targetDir });
 }
 if (!existsSync(built)) throw Error(`the build reported success but ${built} is missing (did RCH copy it back?)`);
 // A no-op rebuild leaves an older file in place; that is fine when the sources are older still.
@@ -66,7 +79,7 @@ const features = [
   "--enable-sign-ext",
 ];
 if (wasmOpt && !process.argv.includes("--no-opt")) {
-  await sh([wasmOpt, "-Oz", ...features, "--strip-debug", "--strip-producers", built, "-o", out]);
+  await sh([wasmOpt, "-Oz", ...features, "--strip-debug", "--strip-producers", built, "-o", out], crate);
 } else {
   if (!process.argv.includes("--no-opt")) console.warn("wasm-opt not found; writing the unoptimised module");
   await Bun.write(out, Bun.file(built));

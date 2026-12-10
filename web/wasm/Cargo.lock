@@ -68,6 +68,7 @@ dependencies = [
  "fmine-core",
  "fmine-evidence",
  "fmine-numerics",
+ "fmine-units",
 ]
 
 [[package]]

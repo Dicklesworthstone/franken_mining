@@ -51,6 +51,8 @@ interface Exports {
   fm_grind(n: number, f80: number, p80: number, powerKw: number, utilization: number): number;
   fm_voi(states: number, actions: number, signals: number, cost: number): number;
   fm_cvar(alpha: number): number;
+  fm_det_golden_digest_10k(): number;
+  fm_philox_golden_digest(): number;
 }
 
 // --- Loading ---
@@ -705,4 +707,16 @@ export async function cvar(
   const e = await load();
   const f = invoke(e, Float64Array.from(losses), () => e.fm_cvar(alpha)).f64;
   return { alpha: at(f, 0), meanLoss: at(f, 1), var: at(f, 2), cvar: at(f, 3) };
+}
+
+/** PO-NUM-2 wasm32 witness: BLAKE3 hex digest over 10,000 fmine-core::det evaluations. */
+export async function detGoldenDigest10k(): Promise<string> {
+  const e = await load();
+  return decoder.decode(invoke(e, null, () => e.fm_det_golden_digest_10k()).u8);
+}
+
+/** PO-NUM-2 / PO-BED-9 wasm32 witness: BLAKE3 hex digest over Philox4x32-10, 1,000 Box-Muller normals, and Sobol/Owen. */
+export async function philoxGoldenDigest(): Promise<string> {
+  const e = await load();
+  return decoder.decode(invoke(e, null, () => e.fm_philox_golden_digest()).u8);
 }

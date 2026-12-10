@@ -330,4 +330,18 @@ pub mod exports {
     pub extern "C" fn fm_cvar(alpha: f64) -> i32 {
         run(|| extras::cvar(&take_input(), alpha))
     }
+
+    // --- fmine-core PO-NUM-2 / PO-BED-9 wasm32 determinism witnesses ---
+
+    /// No input. Output `u8s`: 64-byte ASCII hex of `fmine_core::det::golden_digest_10k()`.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn fm_det_golden_digest_10k() -> i32 {
+        run(extras::det_golden_digest_10k)
+    }
+
+    /// No input. Output `u8s`: 64-byte ASCII hex of the `Philox4x32-10` + `PhiloxStream::next_normal` + Sobol witness.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn fm_philox_golden_digest() -> i32 {
+        run(extras::philox_golden_digest)
+    }
 }

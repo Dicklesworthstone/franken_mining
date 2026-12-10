@@ -3,7 +3,19 @@
  * Run: cd web && bun test src/engine.test.ts
  */
 import { beforeAll, describe, expect, test } from "bun:test";
-import { cvar, estimate, grind, init, monitor, pit, schedule, shells, voi } from "./figures/engine";
+import {
+  cvar,
+  detGoldenDigest10k,
+  estimate,
+  grind,
+  init,
+  monitor,
+  philoxGoldenDigest,
+  pit,
+  schedule,
+  shells,
+  voi,
+} from "./figures/engine";
 
 const wasmPath = new URL("../wasm/pkg/engine.wasm", import.meta.url);
 
@@ -257,5 +269,15 @@ describe("plant and decisions", () => {
   test("CVaR", async () => {
     const c = await cvar([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 0.8);
     expect(c.cvar).toBeCloseTo(9.5, 12);
+  });
+});
+
+describe("PO-NUM-2 determinism on wasm32", () => {
+  test("det::golden_digest_10k matches x86_64-linux and aarch64-darwin bitwise", async () => {
+    expect(await detGoldenDigest10k()).toBe("927a71067fdd069d69fbd77ae7d0de54f0fb1ddf10bde992638ffdf86faa1684");
+  });
+
+  test("Philox4x32-10, Box-Muller normals, and Sobol/Owen match native Rust bitwise", async () => {
+    expect(await philoxGoldenDigest()).toBe("817bcc16278b93bfd12b6a6bfd372570359834ab0b65bf00034553f12c244342");
   });
 });

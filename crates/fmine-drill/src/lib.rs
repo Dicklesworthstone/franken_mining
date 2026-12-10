@@ -106,6 +106,10 @@ pub struct Correlation;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LimitRatio;
 
+/// Phantom marker for dry bulk density in tonnes per cubic metre (`t/m³`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DryBulkDensity;
+
 #[cfg(test)]
 #[path = "../tests/common/fixtures.rs"]
 mod fixtures;

@@ -178,15 +178,55 @@ impl Encoder {
     }
 
     /// Write length-prefixed byte slice (`u32` LE length + bytes).
+    ///
+    /// Prefer [`Encoder::try_put_bytes`] for caller-controlled or large slices: this infallible helper
+    /// saturates lengths above `u32::MAX` to `u32::MAX` and cannot signal [`CodecError::LengthOutOfBounds`].
     pub fn put_bytes(&mut self, bytes: &[u8]) {
         let len = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
         self.put_u32(len);
         self.buf.extend_from_slice(bytes);
     }
 
+    /// Write a length-prefixed byte slice, refusing slices longer than `max_len.min(MAX_FRAME_BYTES)`
+    /// without writing any bytes.
+    pub fn try_put_bytes_bounded(
+        &mut self,
+        bytes: &[u8],
+        max_len: usize,
+    ) -> Result<(), CodecError> {
+        let cap = max_len.min(MAX_FRAME_BYTES);
+        if bytes.len() > cap {
+            return Err(CodecError::LengthOutOfBounds {
+                len: bytes.len(),
+                max: cap,
+            });
+        }
+        let len = u32::try_from(bytes.len()).map_err(|_| CodecError::LengthOutOfBounds {
+            len: bytes.len(),
+            max: cap,
+        })?;
+        self.put_u32(len);
+        self.buf.extend_from_slice(bytes);
+        Ok(())
+    }
+
+    /// Write a length-prefixed byte slice (`u32` LE length + bytes), refusing slices longer than
+    /// [`MAX_FRAME_BYTES`] with [`CodecError::LengthOutOfBounds`] and writing nothing on refusal.
+    pub fn try_put_bytes(&mut self, bytes: &[u8]) -> Result<(), CodecError> {
+        self.try_put_bytes_bounded(bytes, MAX_FRAME_BYTES)
+    }
+
     /// Write length-prefixed UTF-8 string.
+    ///
+    /// Prefer [`Encoder::try_put_str`] for caller-controlled or large strings.
     pub fn put_str(&mut self, s: &str) {
         self.put_bytes(s.as_bytes());
+    }
+
+    /// Write a length-prefixed UTF-8 string, refusing strings longer than [`MAX_FRAME_BYTES`] bytes
+    /// with [`CodecError::LengthOutOfBounds`] and writing nothing on refusal.
+    pub fn try_put_str(&mut self, s: &str) -> Result<(), CodecError> {
+        self.try_put_bytes(s.as_bytes())
     }
 
     /// Write a sequence in canonical order: a `u32` count, then each element by `write_one`. The elements must
@@ -650,5 +690,51 @@ mod tests {
         let texts: std::collections::BTreeSet<String> =
             all.iter().map(ToString::to_string).collect();
         assert_eq!(texts.len(), all.len(), "two errors print the same text");
+    }
+
+    #[test]
+    fn test_try_put_bytes_and_str_roundtrip_and_refuse_oversized() {
+        let mut enc = Encoder::new_frame(*b"TEST", 1);
+        enc.try_put_bytes(b"gold-ore").unwrap();
+        enc.try_put_str("NGM Carlin").unwrap();
+        enc.try_put_bytes_bounded(b"ok", 2).unwrap();
+        let frame = enc.finish();
+
+        let mut dec = Decoder::open_frame(&frame, *b"TEST", 1, 1).unwrap();
+        assert_eq!(dec.get_bytes(64).unwrap(), b"gold-ore");
+        assert_eq!(dec.get_str(64).unwrap(), "NGM Carlin");
+        assert_eq!(dec.get_bytes(2).unwrap(), b"ok");
+        dec.finish().unwrap();
+
+        // Caller cap exceeded: refuses with LengthOutOfBounds and writes zero payload bytes.
+        let mut bounded = Encoder::new_frame(*b"TEST", 1);
+        assert_eq!(
+            bounded.try_put_bytes_bounded(b"abcd", 3),
+            Err(CodecError::LengthOutOfBounds { len: 4, max: 3 })
+        );
+        assert_eq!(bounded.finish().len(), 14);
+
+        // Global MAX_FRAME_BYTES cap exceeded: refuses instead of clamping, and writes nothing.
+        let oversized = vec![0u8; MAX_FRAME_BYTES + 1];
+        let mut capped = Encoder::new_frame(*b"TEST", 1);
+        assert_eq!(
+            capped.try_put_bytes(&oversized),
+            Err(CodecError::LengthOutOfBounds {
+                len: MAX_FRAME_BYTES + 1,
+                max: MAX_FRAME_BYTES,
+            })
+        );
+        assert_eq!(capped.finish().len(), 14);
+
+        // Even an unbounded caller limit still honors MAX_FRAME_BYTES.
+        let mut global = Encoder::new_frame(*b"TEST", 1);
+        assert_eq!(
+            global.try_put_bytes_bounded(&oversized, usize::MAX),
+            Err(CodecError::LengthOutOfBounds {
+                len: MAX_FRAME_BYTES + 1,
+                max: MAX_FRAME_BYTES,
+            })
+        );
+        assert_eq!(global.finish().len(), 14);
     }
 }
