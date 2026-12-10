@@ -24,6 +24,7 @@ fmine-registry = { path = "../crates/fmine-registry" }
 fmine-units = { path = "../crates/fmine-units" }
 fmine-calib = { path = "../crates/fmine-calib" }
 fmine-cli = { path = "../crates/fmine-cli" }
+fmine-drill = { path = "../crates/fmine-drill" }
 fmine-evidence = { path = "../crates/fmine-evidence" }
 fmine-explore = { path = "../crates/fmine-explore" }
 fmine-fa-bridge = { path = "../crates/fmine-fa-bridge" }

@@ -407,6 +407,7 @@ dependencies = [
  "fmine-cli",
  "fmine-core",
  "fmine-crs",
+ "fmine-drill",
  "fmine-evidence",
  "fmine-explore",
  "fmine-fa-bridge",

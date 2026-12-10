@@ -110,6 +110,27 @@ pub struct LimitRatio;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DryBulkDensity;
 
+/// Phantom marker for bulk density in tonnes per cubic metre (`t/m³`), paired with an explicit
+/// `DensityBasis` (`Wet` or `Dry`; `INV-014`, `FMINE-REF-105`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BulkDensity;
+
+/// Phantom marker for comminution work index (`BWi` or `RWi`) in kilowatt-hours per tonne (`kWh/t`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorkIndex;
+
+/// Phantom marker for JK drop-weight breakage impact parameter `A × b` (dimensionless).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ImpactParameter;
+
+/// Phantom marker for non-additive geotechnical rock-mass indices (`Q`-system, `RMR`; `FMINE-REF-103`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RockMassIndex;
+
+/// Phantom marker for Rock Quality Designation (`RQD`) percentage in `[0, 100]` (`FMINE-REF-103`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RqdPercent;
+
 #[cfg(test)]
 #[path = "../tests/common/fixtures.rs"]
 mod fixtures;

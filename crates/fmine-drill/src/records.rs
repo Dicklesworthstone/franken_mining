@@ -20,7 +20,10 @@ use fmine_core::hash::Digest32;
 use fmine_evidence::{Refusal, RefusalCode};
 use fmine_units::{Length, Qty};
 
-use crate::{Degrees, Grams, MassFraction, RecoveryPercent};
+use crate::{
+    BulkDensity, Degrees, DryBulkDensity, Grams, ImpactParameter, MassFraction, Percent,
+    RecoveryPercent, RockMassIndex, RqdPercent, WorkIndex,
+};
 
 /// Frame tag of one record version.
 pub const RECORD_TAG: [u8; 4] = *b"DRLR";
@@ -84,6 +87,12 @@ pub enum DrillError {
         /// Non-leaking explanation of the refusal.
         detail: String,
     },
+    /// Mixing incompatible physical bases, such as `Wet` and `Dry` bulk density (`INV-014`,
+    /// `FMINE-REF-105`).
+    BasisMismatch {
+        /// What bases conflicted.
+        detail: String,
+    },
 }
 
 impl DrillError {
@@ -112,6 +121,7 @@ impl DrillError {
             Self::Conservation { .. } => RefusalCode::Conservation101,
             Self::MissingAcceptance { .. } => RefusalCode::MissingHumanToken304,
             Self::MnpiEmbargoed { .. } => RefusalCode::MnpiWall301,
+            Self::BasisMismatch { .. } => RefusalCode::BasisMismatch105,
         };
         Refusal::new(code, self.to_string())
     }
@@ -135,6 +145,7 @@ impl fmt::Display for DrillError {
             Self::Conservation { detail } => write!(f, "conservation: {detail}"),
             Self::MissingAcceptance { detail } => write!(f, "G-TWIN: {detail}"),
             Self::MnpiEmbargoed { detail } => write!(f, "MNPI embargo: {detail}"),
+            Self::BasisMismatch { detail } => write!(f, "basis mismatch: {detail}"),
         }
     }
 }
@@ -212,6 +223,14 @@ tagged_enum! {
         BatchFlag = 13, "flag";
         /// [`ResultEmbargo`].
         ResultEmbargo = 14, "embargo";
+        /// [`StructureMeasurement`] (plan §12.1, `NB-23.6`).
+        Structure = 15, "structure";
+        /// [`DensityMeasurement`] (plan §12.1, `NB-23.6`).
+        Density = 16, "density";
+        /// [`GeometTest`] (plan §12.1, `NB-23.6`).
+        GeometTest = 17, "geomet";
+        /// [`GeotechLog`] (plan §12.1, `NB-23.6`).
+        GeotechLog = 18, "geotech";
     }
 }
 
@@ -812,6 +831,397 @@ pub struct LabCertificate {
     pub issued_at_ns: i64,
 }
 
+/// Quad-temporal stamp (`plan §6.3`, `INV-016`, `G-TIME-2`) carried on Corebox authority records.
+///
+/// Ordering invariants enforced at validation:
+/// - `physical_valid_end_ns >= physical_valid_start_ns`
+/// - `collection_time_ns >= physical_valid_start_ns`
+/// - `availability_time_ns >= collection_time_ns`
+/// - `record_time_ns >= collection_time_ns`
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RecordQuadTimestamp {
+    /// Start of physical validity interval (ns since Unix epoch, UTC).
+    pub physical_valid_start_ns: i64,
+    /// End of physical validity interval (ns since Unix epoch, UTC; equal to start for an instant).
+    pub physical_valid_end_ns: i64,
+    /// When the physical sample or measurement was collected (ns since Unix epoch, UTC).
+    pub collection_time_ns: i64,
+    /// When the record became available to decision-makers (`INV-016` / `G-TIME-2`).
+    pub availability_time_ns: i64,
+    /// When the record was recorded into the system (ns since Unix epoch, UTC).
+    pub record_time_ns: i64,
+}
+
+impl RecordQuadTimestamp {
+    /// Returns `true` when this measurement was available at or before `as_of_decision_ns`
+    /// (`INV-016` / `G-TIME-2`: never leak future measurements into historical decisions).
+    #[must_use]
+    pub const fn is_observable_as_of(&self, as_of_decision_ns: i64) -> bool {
+        self.availability_time_ns <= as_of_decision_ns
+    }
+}
+
+tagged_enum! {
+    /// Physical moisture basis for bulk density (`INV-014`, `FMINE-REF-105`).
+    DensityBasis {
+        /// Wet bulk density (includes pore moisture; cannot mix with `Dry` without moisture conversion).
+        Wet = 1, "wet";
+        /// Dry bulk density (moisture removed; canonical tonnage-conversion basis).
+        Dry = 2, "dry";
+    }
+}
+
+tagged_enum! {
+    /// Physical measurement method for core bulk density (plan §12.1).
+    DensityMethod {
+        /// Archimedes water immersion with wax sealing (for porous/vuggy core).
+        ArchimedesWax = 1, "archimedes_wax";
+        /// Archimedes water immersion without wax sealing (competent non-porous core).
+        ArchimedesUnwaxed = 2, "archimedes_unwaxed";
+        /// Helium or gas pycnometer (grain/skeletal density).
+        GasPycnometer = 3, "gas_pycnometer";
+        /// Direct caliper geometry and mass.
+        Caliper = 4, "caliper";
+        /// Multi-sensor core scanner gamma-ray attenuation.
+        CoreScanner = 5, "core_scanner";
+    }
+}
+
+/// `Structure` (plan §12.1, `NB-23.6`): oriented structural geology measurement on drill core.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StructureMeasurement {
+    /// Structure measurement id; the record's id.
+    pub structure_id: String,
+    /// The hole it sits on (`RecordKind::Collar`).
+    pub hole_id: String,
+    /// Depth along the hole, mm.
+    pub depth_mm: u64,
+    /// Core-axis alpha angle in `[0, 90]` degrees, if measured on oriented core.
+    pub alpha_deg: Option<Qty<Degrees>>,
+    /// Orientation-line beta angle in `[0, 360)` degrees, if measured on oriented core.
+    pub beta_deg: Option<Qty<Degrees>>,
+    /// True plane dip in `[0, 90]` degrees.
+    pub dip_deg: Qty<Degrees>,
+    /// True plane dip direction in `[0, 360)` degrees (grid north).
+    pub dip_direction_deg: Qty<Degrees>,
+    /// Structural feature kind (for example `"vein"`, `"fault"`, `"joint"`, `"foliation"`).
+    pub structure_kind: String,
+    /// Geological or structural domain code (may be empty if uncoded).
+    pub domain: String,
+    /// Quad-temporal stamp (`INV-016`).
+    pub stamp: RecordQuadTimestamp,
+}
+
+impl StructureMeasurement {
+    /// `INV-002`: always `false`.
+    #[must_use]
+    pub const fn reserve_disclosure_claim(&self) -> bool {
+        false
+    }
+    /// `INV-002`: always `false`.
+    #[must_use]
+    pub const fn execution_authorized(&self) -> bool {
+        false
+    }
+    /// `INV-002`: always `false`.
+    #[must_use]
+    pub const fn geotechnical_signoff(&self) -> bool {
+        false
+    }
+    /// `INV-002`: always `false`.
+    #[must_use]
+    pub const fn regulatory_compliance_claim(&self) -> bool {
+        false
+    }
+}
+
+/// `Density` (plan §12.1, `NB-23.6`): bulk density measurement with explicit `Wet`/`Dry` basis.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DensityMeasurement {
+    /// Density measurement id; the record's id.
+    pub density_id: String,
+    /// The hole it sits on (`RecordKind::Collar`).
+    pub hole_id: String,
+    /// Top depth along the hole, mm.
+    pub from_mm: u64,
+    /// Bottom depth along the hole, mm; strictly greater than `from_mm`.
+    pub to_mm: u64,
+    /// Explicit physical moisture basis (`Wet` or `Dry`; `INV-014`, `FMINE-REF-105`).
+    pub basis: DensityBasis,
+    /// Measurement method.
+    pub method: DensityMethod,
+    /// Bulk density in tonnes per cubic metre (`t/m³`), strictly positive and `<= 25.0`.
+    pub bulk_density_t_m3: Qty<BulkDensity>,
+    /// Optional measured moisture percentage in `[0, 100)`, required to convert `Wet` to `Dry`.
+    pub moisture_pct: Option<Qty<Percent>>,
+    /// Geological/lithological domain code (may be empty if uncoded).
+    pub domain: String,
+    /// Quad-temporal stamp (`INV-016`).
+    pub stamp: RecordQuadTimestamp,
+}
+
+impl DensityMeasurement {
+    /// `INV-002`: always `false`.
+    #[must_use]
+    pub const fn reserve_disclosure_claim(&self) -> bool {
+        false
+    }
+    /// `INV-002`: always `false`.
+    #[must_use]
+    pub const fn execution_authorized(&self) -> bool {
+        false
+    }
+    /// `INV-002`: always `false`.
+    #[must_use]
+    pub const fn geotechnical_signoff(&self) -> bool {
+        false
+    }
+    /// `INV-002`: always `false`.
+    #[must_use]
+    pub const fn regulatory_compliance_claim(&self) -> bool {
+        false
+    }
+}
+
+/// `GeometTest` (plan §12.1, `NB-23.6`): comminution and metallurgical test linked to interval support.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GeometTest {
+    /// Geometallurgical test id; the record's id.
+    pub geomet_id: String,
+    /// The hole it sits on (`RecordKind::Collar`).
+    pub hole_id: String,
+    /// Intervals composited into this test sample, sorted ascending without repeats (`RecordKind::Interval`).
+    pub interval_ids: Vec<String>,
+    /// Test method or protocol name (for example `"Bond_Ball_Mill"`, `"SMC"`, `"Bottle_Roll"`).
+    pub test_method: String,
+    /// Testing laboratory.
+    pub lab: String,
+    /// Bond Ball Mill Work Index `BWi` (`kWh/t`), strictly positive if measured.
+    pub bond_work_index_kwh_t: Option<Qty<WorkIndex>>,
+    /// Bond Rod Mill Work Index `RWi` (`kWh/t`), strictly positive if measured.
+    pub rod_work_index_kwh_t: Option<Qty<WorkIndex>>,
+    /// JK drop-weight breakage impact parameter `A × b`, strictly positive if measured.
+    pub a_times_b: Option<Qty<ImpactParameter>>,
+    /// Metallurgical recovery percentage in `[0, 100]`, if measured.
+    pub recovery_pct: Option<Qty<Percent>>,
+    /// Quad-temporal stamp (`INV-016`).
+    pub stamp: RecordQuadTimestamp,
+}
+
+impl GeometTest {
+    /// `INV-002`: always `false`.
+    #[must_use]
+    pub const fn reserve_disclosure_claim(&self) -> bool {
+        false
+    }
+    /// `INV-002`: always `false`.
+    #[must_use]
+    pub const fn execution_authorized(&self) -> bool {
+        false
+    }
+    /// `INV-002`: always `false`.
+    #[must_use]
+    pub const fn geotechnical_signoff(&self) -> bool {
+        false
+    }
+    /// `INV-002`: always `false`.
+    #[must_use]
+    pub const fn regulatory_compliance_claim(&self) -> bool {
+        false
+    }
+}
+
+/// `GeotechLog` (plan §12.1, `NB-23.6`): geotechnical core-logging interval (`RQD`, `Q`, `RMR`).
+///
+/// Unweighted averaging of `RQD`, `Q`, or `RMR`, and any arithmetic averaging of `Q` or `RMR`,
+/// are non-additive and refused with `FMINE-REF-103` (`INV-014`). Never confers geotechnical
+/// sign-off (`INV-002`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct GeotechLog {
+    /// Geotechnical log id; the record's id.
+    pub geotech_id: String,
+    /// The hole it sits on (`RecordKind::Collar`).
+    pub hole_id: String,
+    /// Top depth along the hole, mm.
+    pub from_mm: u64,
+    /// Bottom depth along the hole, mm; strictly greater than `from_mm`.
+    pub to_mm: u64,
+    /// Rock Quality Designation percentage in `[0, 100]`, if logged.
+    pub rqd_pct: Option<Qty<RqdPercent>>,
+    /// Barton Q-system rock-mass quality (`> 0`), if logged.
+    pub q_value: Option<Qty<RockMassIndex>>,
+    /// Bieniawski Rock Mass Rating (`RMR` in `[0, 100]`), if logged.
+    pub rmr: Option<Qty<RockMassIndex>>,
+    /// Geotechnical domain code (may be empty if uncoded).
+    pub domain: String,
+    /// Quad-temporal stamp (`INV-016`).
+    pub stamp: RecordQuadTimestamp,
+}
+
+impl GeotechLog {
+    /// `INV-002`: always `false`.
+    #[must_use]
+    pub const fn reserve_disclosure_claim(&self) -> bool {
+        false
+    }
+    /// `INV-002`: always `false`.
+    #[must_use]
+    pub const fn execution_authorized(&self) -> bool {
+        false
+    }
+    /// `INV-002`: always `false` — geotechnical logging never implies geotechnical sign-off.
+    #[must_use]
+    pub const fn geotechnical_signoff(&self) -> bool {
+        false
+    }
+    /// `INV-002`: always `false`.
+    #[must_use]
+    pub const fn regulatory_compliance_claim(&self) -> bool {
+        false
+    }
+}
+
+/// Verifies that every density measurement shares a single moisture basis (`Wet` or `Dry`).
+/// Refuses mixed `Wet` and `Dry` inputs with [`DrillError::BasisMismatch`] (`FMINE-REF-105`, `INV-014`).
+pub fn check_density_basis_compatible(
+    measurements: &[DensityMeasurement],
+) -> Result<DensityBasis, DrillError> {
+    let Some(first) = measurements.first() else {
+        return Err(DrillError::invalid(
+            "density.measurements",
+            "at least one density measurement is required",
+        ));
+    };
+    let basis = first.basis;
+    for m in measurements.iter().skip(1) {
+        if m.basis != basis {
+            return Err(DrillError::BasisMismatch {
+                detail: format!(
+                    "cannot mix {} density '{}' with {} density '{}' without explicit moisture conversion",
+                    basis.code(),
+                    first.density_id,
+                    m.basis.code(),
+                    m.density_id
+                ),
+            });
+        }
+    }
+    Ok(basis)
+}
+
+/// Converts a validated [`DensityMeasurement`] to [`DryBulkDensity`].
+/// A `Dry` record passes through directly; a `Wet` record requires an explicit `moisture_pct`
+/// (`dry = wet * (1 - moisture_pct / 100)`), refusing missing moisture with `FMINE-REF-105`.
+pub fn convert_wet_density_to_dry(
+    measurement: &DensityMeasurement,
+) -> Result<Qty<DryBulkDensity>, DrillError> {
+    validate_density(measurement)?;
+    match measurement.basis {
+        DensityBasis::Dry => Ok(Qty::new(measurement.bulk_density_t_m3.value())),
+        DensityBasis::Wet => {
+            let Some(moisture_pct) = measurement.moisture_pct else {
+                return Err(DrillError::BasisMismatch {
+                    detail: format!(
+                        "wet density '{}' cannot convert to dry basis without declared moisture_pct",
+                        measurement.density_id
+                    ),
+                });
+            };
+            let dry = measurement.bulk_density_t_m3.value() * (1.0 - moisture_pct.value() / 100.0);
+            if !dry.is_finite() || dry <= 0.0 {
+                return Err(DrillError::invalid(
+                    "density.bulk_density_t_m3",
+                    format!("derived dry bulk density {dry} t/m³ is not positive and finite"),
+                ));
+            }
+            Ok(Qty::new(dry))
+        }
+    }
+}
+
+/// Unconditionally refuses an unweighted arithmetic average of a non-additive geotechnical index
+/// (`RQD`, `Q`, or `RMR`) with [`DrillError::NonAdditive`] (`FMINE-REF-103`, `INV-014`).
+pub fn refuse_unweighted_geotech_average(metric: &str) -> Result<Qty<RockMassIndex>, DrillError> {
+    Err(DrillError::NonAdditive {
+        detail: format!(
+            "unweighted averaging of geotechnical metric '{metric}' is refused (FMINE-REF-103)"
+        ),
+    })
+}
+
+/// Checks whether a requested aggregation over [`GeotechLog`] records is physically admissible.
+/// Unweighted averaging is always refused (`FMINE-REF-103`); arithmetic averaging of `Q` or `RMR`
+/// is refused even when length-weighted because `Q` (log-scale quotient) and `RMR` (rating sum)
+/// are non-additive across unequal supports (`INV-014`).
+pub fn validate_geotech_aggregation(
+    logs: &[GeotechLog],
+    metric: &str,
+    weighted_by_length: bool,
+) -> Result<(), DrillError> {
+    if logs.is_empty() {
+        return Err(DrillError::invalid(
+            "geotech.logs",
+            "at least one geotechnical log is required",
+        ));
+    }
+    if !weighted_by_length {
+        return Err(DrillError::NonAdditive {
+            detail: format!(
+                "unweighted average of geotechnical metric '{metric}' is refused across support intervals"
+            ),
+        });
+    }
+    let normalized = metric.trim().to_ascii_lowercase();
+    if normalized != "rqd" && normalized != "rqd_pct" {
+        return Err(DrillError::NonAdditive {
+            detail: format!(
+                "geotechnical metric '{metric}' is non-additive even under length weighting (FMINE-REF-103)"
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// Computes the exact length-weighted `RQD` percentage over same-hole [`GeotechLog`] spans.
+/// Refuses empty input, mixed holes, or missing `rqd_pct` values cleanly (never substitutes 0).
+pub fn length_weighted_rqd(logs: &[GeotechLog]) -> Result<Qty<RqdPercent>, DrillError> {
+    validate_geotech_aggregation(logs, "rqd", true)?;
+    let hole = logs[0].hole_id.as_str();
+    let mut total_len_mm = 0_u128;
+    let mut weighted_sum = 0.0_f64;
+    for log in logs {
+        validate_geotech(log)?;
+        if log.hole_id != hole {
+            return Err(DrillError::SupportMismatch {
+                detail: format!(
+                    "cannot length-weight RQD across holes '{}' and '{}'",
+                    hole, log.hole_id
+                ),
+            });
+        }
+        let Some(rqd) = log.rqd_pct else {
+            return Err(DrillError::invalid(
+                "geotech.rqd_pct",
+                format!("geotech log '{}' has no rqd_pct", log.geotech_id),
+            ));
+        };
+        let len_mm = u128::from(log.to_mm - log.from_mm);
+        total_len_mm = total_len_mm
+            .checked_add(len_mm)
+            .ok_or_else(|| DrillError::invalid("geotech.length_mm", "total length overflow"))?;
+        weighted_sum += (len_mm as f64) * rqd.value();
+    }
+    if total_len_mm == 0 {
+        return Err(DrillError::invalid(
+            "geotech.length_mm",
+            "zero total logged length",
+        ));
+    }
+    let mean = weighted_sum / (total_len_mm as f64);
+    check_finite("geotech.rqd_pct", mean)?;
+    Ok(Qty::new(mean))
+}
+
 /// Any one drillhole record.
 #[derive(Clone, Debug, PartialEq)]
 pub enum DrillRecord {
@@ -843,9 +1253,41 @@ pub enum DrillRecord {
     BatchFlag(BatchFlag),
     /// [`ResultEmbargo`].
     ResultEmbargo(ResultEmbargo),
+    /// [`StructureMeasurement`].
+    Structure(StructureMeasurement),
+    /// [`DensityMeasurement`].
+    Density(DensityMeasurement),
+    /// [`GeometTest`].
+    GeometTest(GeometTest),
+    /// [`GeotechLog`].
+    GeotechLog(GeotechLog),
 }
 
 impl DrillRecord {
+    /// `INV-002`: always `false`.
+    #[must_use]
+    pub const fn reserve_disclosure_claim(&self) -> bool {
+        false
+    }
+
+    /// `INV-002`: always `false`.
+    #[must_use]
+    pub const fn execution_authorized(&self) -> bool {
+        false
+    }
+
+    /// `INV-002`: always `false`.
+    #[must_use]
+    pub const fn geotechnical_signoff(&self) -> bool {
+        false
+    }
+
+    /// `INV-002`: always `false`.
+    #[must_use]
+    pub const fn regulatory_compliance_claim(&self) -> bool {
+        false
+    }
+
     /// The record's kind.
     #[must_use]
     pub const fn kind(&self) -> RecordKind {
@@ -864,6 +1306,10 @@ impl DrillRecord {
             Self::SampleDiscard(_) => RecordKind::SampleDiscard,
             Self::BatchFlag(_) => RecordKind::BatchFlag,
             Self::ResultEmbargo(_) => RecordKind::ResultEmbargo,
+            Self::Structure(_) => RecordKind::Structure,
+            Self::Density(_) => RecordKind::Density,
+            Self::GeometTest(_) => RecordKind::GeometTest,
+            Self::GeotechLog(_) => RecordKind::GeotechLog,
         }
     }
 
@@ -885,6 +1331,10 @@ impl DrillRecord {
             Self::SampleDiscard(r) => &r.sample_id,
             Self::BatchFlag(r) => &r.flag_id,
             Self::ResultEmbargo(r) => &r.result_id,
+            Self::Structure(r) => &r.structure_id,
+            Self::Density(r) => &r.density_id,
+            Self::GeometTest(r) => &r.geomet_id,
+            Self::GeotechLog(r) => &r.geotech_id,
         }
     }
 
@@ -897,6 +1347,17 @@ impl DrillRecord {
             Self::SampleDiscard(r) => vec![(RecordKind::Sample, r.sample_id.as_str())],
             Self::Survey(r) => vec![(RecordKind::Collar, r.hole_id.as_str())],
             Self::Interval(r) => vec![(RecordKind::Collar, r.hole_id.as_str())],
+            Self::Structure(r) => vec![(RecordKind::Collar, r.hole_id.as_str())],
+            Self::Density(r) => vec![(RecordKind::Collar, r.hole_id.as_str())],
+            Self::GeotechLog(r) => vec![(RecordKind::Collar, r.hole_id.as_str())],
+            Self::GeometTest(r) => {
+                let mut refs = Vec::with_capacity(1 + r.interval_ids.len());
+                refs.push((RecordKind::Collar, r.hole_id.as_str()));
+                for id in &r.interval_ids {
+                    refs.push((RecordKind::Interval, id.as_str()));
+                }
+                refs
+            }
             Self::Sample(r) => r
                 .interval_ids
                 .iter()
@@ -995,8 +1456,225 @@ impl DrillRecord {
                 check_name("flag.finding", &r.finding)
             }
             Self::ResultEmbargo(r) => validate_result_embargo(r),
+            Self::Structure(r) => validate_structure(r),
+            Self::Density(r) => validate_density(r),
+            Self::GeometTest(r) => validate_geomet(r),
+            Self::GeotechLog(r) => validate_geotech(r),
         }
     }
+}
+
+fn validate_quad_timestamp(field: &str, s: &RecordQuadTimestamp) -> Result<(), DrillError> {
+    if s.physical_valid_end_ns < s.physical_valid_start_ns {
+        return Err(DrillError::invalid(
+            &format!("{field}.physical_valid_end_ns"),
+            format!(
+                "valid end {} precedes valid start {}",
+                s.physical_valid_end_ns, s.physical_valid_start_ns
+            ),
+        ));
+    }
+    if s.collection_time_ns < s.physical_valid_start_ns {
+        return Err(DrillError::invalid(
+            &format!("{field}.collection_time_ns"),
+            format!(
+                "collection_time {} precedes physical_valid_start {}",
+                s.collection_time_ns, s.physical_valid_start_ns
+            ),
+        ));
+    }
+    if s.availability_time_ns < s.collection_time_ns {
+        return Err(DrillError::invalid(
+            &format!("{field}.availability_time_ns"),
+            format!(
+                "availability_time {} precedes collection_time {}",
+                s.availability_time_ns, s.collection_time_ns
+            ),
+        ));
+    }
+    if s.record_time_ns < s.collection_time_ns {
+        return Err(DrillError::invalid(
+            &format!("{field}.record_time_ns"),
+            format!(
+                "record_time {} precedes collection_time {}",
+                s.record_time_ns, s.collection_time_ns
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_structure(r: &StructureMeasurement) -> Result<(), DrillError> {
+    check_id("structure.structure_id", &r.structure_id)?;
+    check_id("structure.hole_id", &r.hole_id)?;
+    if let Some(alpha) = r.alpha_deg.map(Qty::value) {
+        check_finite("structure.alpha_deg", alpha)?;
+        if !(0.0..=90.0).contains(&alpha) {
+            return Err(DrillError::invalid(
+                "structure.alpha_deg",
+                format!("{alpha} is outside [0, 90]"),
+            ));
+        }
+    }
+    if let Some(beta) = r.beta_deg.map(Qty::value) {
+        check_finite("structure.beta_deg", beta)?;
+        if !(0.0..360.0).contains(&beta) {
+            return Err(DrillError::invalid(
+                "structure.beta_deg",
+                format!("{beta} is outside [0, 360)"),
+            ));
+        }
+    }
+    let dip = r.dip_deg.value();
+    check_finite("structure.dip_deg", dip)?;
+    if !(0.0..=90.0).contains(&dip) {
+        return Err(DrillError::invalid(
+            "structure.dip_deg",
+            format!("{dip} is outside [0, 90]"),
+        ));
+    }
+    let dip_dir = r.dip_direction_deg.value();
+    check_finite("structure.dip_direction_deg", dip_dir)?;
+    if !(0.0..360.0).contains(&dip_dir) {
+        return Err(DrillError::invalid(
+            "structure.dip_direction_deg",
+            format!("{dip_dir} is outside [0, 360)"),
+        ));
+    }
+    check_name("structure.structure_kind", &r.structure_kind)?;
+    check_text("structure.domain", &r.domain)?;
+    validate_quad_timestamp("structure.stamp", &r.stamp)
+}
+
+fn validate_density(r: &DensityMeasurement) -> Result<(), DrillError> {
+    check_id("density.density_id", &r.density_id)?;
+    check_id("density.hole_id", &r.hole_id)?;
+    if r.to_mm <= r.from_mm {
+        return Err(DrillError::invalid(
+            "density.to_mm",
+            format!("to {} mm is not past from {} mm", r.to_mm, r.from_mm),
+        ));
+    }
+    let rho = r.bulk_density_t_m3.value();
+    check_finite("density.bulk_density_t_m3", rho)?;
+    if rho <= 0.0 || rho > 25.0 {
+        return Err(DrillError::invalid(
+            "density.bulk_density_t_m3",
+            format!("{rho} t/m³ is outside (0, 25]"),
+        ));
+    }
+    if let Some(m) = r.moisture_pct.map(Qty::value) {
+        check_finite("density.moisture_pct", m)?;
+        if !(0.0..100.0).contains(&m) {
+            return Err(DrillError::invalid(
+                "density.moisture_pct",
+                format!("{m}% is outside [0, 100)"),
+            ));
+        }
+    }
+    check_text("density.domain", &r.domain)?;
+    validate_quad_timestamp("density.stamp", &r.stamp)
+}
+
+fn validate_geomet(r: &GeometTest) -> Result<(), DrillError> {
+    check_id("geomet.geomet_id", &r.geomet_id)?;
+    check_id("geomet.hole_id", &r.hole_id)?;
+    check_ids("geomet.interval_ids", &r.interval_ids)?;
+    check_name("geomet.test_method", &r.test_method)?;
+    check_name("geomet.lab", &r.lab)?;
+    if r.bond_work_index_kwh_t.is_none()
+        && r.rod_work_index_kwh_t.is_none()
+        && r.a_times_b.is_none()
+        && r.recovery_pct.is_none()
+    {
+        return Err(DrillError::invalid(
+            "geomet",
+            "at least one geometallurgical parameter (BWi, RWi, A×b, or recovery) is required",
+        ));
+    }
+    if let Some(bwi) = r.bond_work_index_kwh_t.map(Qty::value) {
+        check_finite("geomet.bond_work_index_kwh_t", bwi)?;
+        if bwi <= 0.0 {
+            return Err(DrillError::invalid(
+                "geomet.bond_work_index_kwh_t",
+                format!("{bwi} kWh/t must be positive"),
+            ));
+        }
+    }
+    if let Some(rwi) = r.rod_work_index_kwh_t.map(Qty::value) {
+        check_finite("geomet.rod_work_index_kwh_t", rwi)?;
+        if rwi <= 0.0 {
+            return Err(DrillError::invalid(
+                "geomet.rod_work_index_kwh_t",
+                format!("{rwi} kWh/t must be positive"),
+            ));
+        }
+    }
+    if let Some(ab) = r.a_times_b.map(Qty::value) {
+        check_finite("geomet.a_times_b", ab)?;
+        if ab <= 0.0 {
+            return Err(DrillError::invalid(
+                "geomet.a_times_b",
+                format!("{ab} must be positive"),
+            ));
+        }
+    }
+    if let Some(rec) = r.recovery_pct.map(Qty::value) {
+        check_finite("geomet.recovery_pct", rec)?;
+        if !(0.0..=100.0).contains(&rec) {
+            return Err(DrillError::invalid(
+                "geomet.recovery_pct",
+                format!("{rec}% is outside [0, 100]"),
+            ));
+        }
+    }
+    validate_quad_timestamp("geomet.stamp", &r.stamp)
+}
+
+fn validate_geotech(r: &GeotechLog) -> Result<(), DrillError> {
+    check_id("geotech.geotech_id", &r.geotech_id)?;
+    check_id("geotech.hole_id", &r.hole_id)?;
+    if r.to_mm <= r.from_mm {
+        return Err(DrillError::invalid(
+            "geotech.to_mm",
+            format!("to {} mm is not past from {} mm", r.to_mm, r.from_mm),
+        ));
+    }
+    if r.rqd_pct.is_none() && r.q_value.is_none() && r.rmr.is_none() {
+        return Err(DrillError::invalid(
+            "geotech",
+            "at least one geotechnical index (RQD, Q, or RMR) is required",
+        ));
+    }
+    if let Some(rqd) = r.rqd_pct.map(Qty::value) {
+        check_finite("geotech.rqd_pct", rqd)?;
+        if !(0.0..=100.0).contains(&rqd) {
+            return Err(DrillError::invalid(
+                "geotech.rqd_pct",
+                format!("{rqd}% is outside [0, 100]"),
+            ));
+        }
+    }
+    if let Some(q) = r.q_value.map(Qty::value) {
+        check_finite("geotech.q_value", q)?;
+        if q <= 0.0 {
+            return Err(DrillError::invalid(
+                "geotech.q_value",
+                format!("Q={q} must be strictly positive"),
+            ));
+        }
+    }
+    if let Some(rmr) = r.rmr.map(Qty::value) {
+        check_finite("geotech.rmr", rmr)?;
+        if !(0.0..=100.0).contains(&rmr) {
+            return Err(DrillError::invalid(
+                "geotech.rmr",
+                format!("RMR={rmr} is outside [0, 100]"),
+            ));
+        }
+    }
+    check_text("geotech.domain", &r.domain)?;
+    validate_quad_timestamp("geotech.stamp", &r.stamp)
 }
 
 fn check_wall_id(field: &str, wall_id: &str) -> Result<(), DrillError> {
@@ -1437,6 +2115,14 @@ fn put_ids(enc: &mut Encoder, ids: &[String]) -> Result<(), DrillError> {
         .map_err(|e| DrillError::invalid("ids", e.to_string()))
 }
 
+fn put_quad_timestamp(enc: &mut Encoder, s: &RecordQuadTimestamp) {
+    enc.put_i64(s.physical_valid_start_ns);
+    enc.put_i64(s.physical_valid_end_ns);
+    enc.put_i64(s.collection_time_ns);
+    enc.put_i64(s.availability_time_ns);
+    enc.put_i64(s.record_time_ns);
+}
+
 fn put_record(enc: &mut Encoder, record: &DrillRecord) -> Result<(), DrillError> {
     enc.put_u8(record.kind().tag());
     match record {
@@ -1644,6 +2330,57 @@ fn put_record(enc: &mut Encoder, record: &DrillRecord) -> Result<(), DrillError>
                 }
             }
         }
+        DrillRecord::Structure(r) => {
+            enc.put_str(&r.structure_id);
+            enc.put_str(&r.hole_id);
+            enc.put_u64(r.depth_mm);
+            put_opt(enc, r.alpha_deg.as_ref(), |e, v| put_f64(e, v.value()));
+            put_opt(enc, r.beta_deg.as_ref(), |e, v| put_f64(e, v.value()));
+            put_f64(enc, r.dip_deg.value());
+            put_f64(enc, r.dip_direction_deg.value());
+            enc.put_str(&r.structure_kind);
+            enc.put_str(&r.domain);
+            put_quad_timestamp(enc, &r.stamp);
+        }
+        DrillRecord::Density(r) => {
+            enc.put_str(&r.density_id);
+            enc.put_str(&r.hole_id);
+            enc.put_u64(r.from_mm);
+            enc.put_u64(r.to_mm);
+            enc.put_u8(r.basis.tag());
+            enc.put_u8(r.method.tag());
+            put_f64(enc, r.bulk_density_t_m3.value());
+            put_opt(enc, r.moisture_pct.as_ref(), |e, v| put_f64(e, v.value()));
+            enc.put_str(&r.domain);
+            put_quad_timestamp(enc, &r.stamp);
+        }
+        DrillRecord::GeometTest(r) => {
+            enc.put_str(&r.geomet_id);
+            enc.put_str(&r.hole_id);
+            put_ids(enc, &r.interval_ids)?;
+            enc.put_str(&r.test_method);
+            enc.put_str(&r.lab);
+            put_opt(enc, r.bond_work_index_kwh_t.as_ref(), |e, v| {
+                put_f64(e, v.value());
+            });
+            put_opt(enc, r.rod_work_index_kwh_t.as_ref(), |e, v| {
+                put_f64(e, v.value());
+            });
+            put_opt(enc, r.a_times_b.as_ref(), |e, v| put_f64(e, v.value()));
+            put_opt(enc, r.recovery_pct.as_ref(), |e, v| put_f64(e, v.value()));
+            put_quad_timestamp(enc, &r.stamp);
+        }
+        DrillRecord::GeotechLog(r) => {
+            enc.put_str(&r.geotech_id);
+            enc.put_str(&r.hole_id);
+            enc.put_u64(r.from_mm);
+            enc.put_u64(r.to_mm);
+            put_opt(enc, r.rqd_pct.as_ref(), |e, v| put_f64(e, v.value()));
+            put_opt(enc, r.q_value.as_ref(), |e, v| put_f64(e, v.value()));
+            put_opt(enc, r.rmr.as_ref(), |e, v| put_f64(e, v.value()));
+            enc.put_str(&r.domain);
+            put_quad_timestamp(enc, &r.stamp);
+        }
     }
     Ok(())
 }
@@ -1727,6 +2464,16 @@ impl Reader<'_, '_> {
                 d.get_str(MAX_ID_BYTES).map(str::to_string)
             })
             .map_err(|e| DrillError::corrupt(e.to_string()))
+    }
+
+    fn quad_timestamp(&mut self) -> Result<RecordQuadTimestamp, DrillError> {
+        Ok(RecordQuadTimestamp {
+            physical_valid_start_ns: self.i64()?,
+            physical_valid_end_ns: self.i64()?,
+            collection_time_ns: self.i64()?,
+            availability_time_ns: self.i64()?,
+            record_time_ns: self.i64()?,
+        })
     }
 
     fn position(&mut self) -> Result<Position, DrillError> {
@@ -1950,6 +2697,53 @@ impl Reader<'_, '_> {
                     },
                     other => return Err(DrillError::corrupt(format!("embargo state tag {other}"))),
                 },
+            }),
+            RecordKind::Structure => DrillRecord::Structure(StructureMeasurement {
+                structure_id: self.text()?,
+                hole_id: self.text()?,
+                depth_mm: self.u64()?,
+                alpha_deg: self.opt(|r| Ok(Qty::new(r.f64()?)))?,
+                beta_deg: self.opt(|r| Ok(Qty::new(r.f64()?)))?,
+                dip_deg: Qty::new(self.f64()?),
+                dip_direction_deg: Qty::new(self.f64()?),
+                structure_kind: self.text()?,
+                domain: self.text()?,
+                stamp: self.quad_timestamp()?,
+            }),
+            RecordKind::Density => DrillRecord::Density(DensityMeasurement {
+                density_id: self.text()?,
+                hole_id: self.text()?,
+                from_mm: self.u64()?,
+                to_mm: self.u64()?,
+                basis: DensityBasis::from_tag(self.u8()?)?,
+                method: DensityMethod::from_tag(self.u8()?)?,
+                bulk_density_t_m3: Qty::new(self.f64()?),
+                moisture_pct: self.opt(|r| Ok(Qty::new(r.f64()?)))?,
+                domain: self.text()?,
+                stamp: self.quad_timestamp()?,
+            }),
+            RecordKind::GeometTest => DrillRecord::GeometTest(GeometTest {
+                geomet_id: self.text()?,
+                hole_id: self.text()?,
+                interval_ids: self.ids()?,
+                test_method: self.text()?,
+                lab: self.text()?,
+                bond_work_index_kwh_t: self.opt(|r| Ok(Qty::new(r.f64()?)))?,
+                rod_work_index_kwh_t: self.opt(|r| Ok(Qty::new(r.f64()?)))?,
+                a_times_b: self.opt(|r| Ok(Qty::new(r.f64()?)))?,
+                recovery_pct: self.opt(|r| Ok(Qty::new(r.f64()?)))?,
+                stamp: self.quad_timestamp()?,
+            }),
+            RecordKind::GeotechLog => DrillRecord::GeotechLog(GeotechLog {
+                geotech_id: self.text()?,
+                hole_id: self.text()?,
+                from_mm: self.u64()?,
+                to_mm: self.u64()?,
+                rqd_pct: self.opt(|r| Ok(Qty::new(r.f64()?)))?,
+                q_value: self.opt(|r| Ok(Qty::new(r.f64()?)))?,
+                rmr: self.opt(|r| Ok(Qty::new(r.f64()?)))?,
+                domain: self.text()?,
+                stamp: self.quad_timestamp()?,
             }),
         })
     }

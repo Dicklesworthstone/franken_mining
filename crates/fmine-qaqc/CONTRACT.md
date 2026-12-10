@@ -7,7 +7,7 @@ Corebox QA/QC kernel (`BD-167`, `BD-168`, `BD-169`, `BD-282`, `BD-283`, `BD-284`
 - **Layer:** K1
 - **Subsystem:** Corebox
 - **LOC budget:** 15,000 planned / 17,000 ceiling
-- **Allowed Module Families:** `["censored", "crm", "duplicates", "error", "insertion", "monitors", "stats", "verification_index"]`
+- **Allowed Module Families:** `["censored", "crm", "duplicates", "error", "insertion", "monitors", "stats", "umpire", "verification_index"]`
 
 ## 2. Inputs
 - Canonical `fmine-drill::records` types (`Sample`, `QcInsertion`, `AssayResult`, `AssayValue`, `AssayMethod`, `BlankStage`, `DuplicateStage`, `SampleType`) and typed policy/input structs (`SiteCrmRule`, `CrmBatchInput`, `InsertionTargetSpec`, `SiteBlankRule`, `CrmMonitorConfig`, `DuplicatePair`, `GyCalibratedConstants`, `GyNomogramRequest`, `NuggetSplitInput`, `CensoredDataset`).
@@ -68,7 +68,7 @@ Derived analytical QA/QC diagnostics and error-model parameters (layer L0/Corebo
 ## 10. Known gaps
 - Does not persist `BatchFlag` or `InvestigationCase` ledger records directly; emits `FailedBatchCascade` and `MonitorAlarm` values for `fmine-drill` / `fmine-calib` callers to commit.
 - Does not store CAS lab-certificate bytes (`BD-171` lives in ingest/CAS adapters).
-- Umpire inter-laboratory hierarchical bias model (RMA + mixed-effects bias) remains downstream; technical-report Data-Verification Index skeleton (`BD-174`, §24.5) is implemented in `verification_index`.
+- Umpire inter-laboratory RMA + DerSimonian–Laird hierarchical mixed-effects bias (`umpire::evaluate_umpire_bias`, `NB-23.6`) defaults strictly to `EvidenceClass::ModelledUncalibrated` (`calibrated = false`) until scored out-of-sample against reconciled truth; technical-report Data-Verification Index skeleton (`BD-174`, §24.5) is implemented in `verification_index`.
 
 ## 11. Public API
 - `QaqcError` (`error::QaqcError`), `Qty`, `Length`, `Grams`, `MassFraction`, `Percent`, `Probability`, `RelativeError`, `SigmaMultiple`, `TestStatistic`, `Ratio`, `LimitMultiple`, `RelativeVariance`, `Centimetres`, `MineralogicalDensity`, `GyConstant`, `GyExponent`, `LogMassFraction`, `LogLikelihood`, `LogWealth`, `Wealth`

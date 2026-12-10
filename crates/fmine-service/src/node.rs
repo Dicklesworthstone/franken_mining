@@ -47,7 +47,9 @@ use fmine_projection::mark::{HighWaterMark, Status};
 #[cfg(not(target_arch = "wasm32"))]
 use fmine_projection::projection::Projection;
 use fmine_runtime::budget::Meter;
-use fmine_runtime::obligations::{ObligationKind, ObligationRegistry, RotatingObligationStore};
+use fmine_runtime::obligations::{
+    ObligationJournalEvent, ObligationKind, ObligationRegistry, RotatingObligationStore,
+};
 use fmine_runtime::region::{
     LedgerWriterRegion, RegionHost, RegionKind, Role, default_budget_params,
 };
@@ -68,6 +70,15 @@ pub const STATUS_SCHEMA: &str = "fmine.fmined.status.v1";
 /// Canonical filename of the persisted `ReadOnlyAuditRequired` state marker under `<data_dir>`.
 pub const READ_ONLY_AUDIT_MARKER_FILE: &str = "read_only_audit_required.marker";
 const LEASE_RECORD_KEY: &str = "fmined/lease";
+
+/// One open `OB-LAB` obligation whose turnaround SLA deadline has passed as of `as_of_ns` (`NB-23.6`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OverdueLabObligation {
+    pub obligation_id: String,
+    pub opened_at_ns: i64,
+    pub deadline_ns: i64,
+    pub overdue_ns: i64,
+}
 
 /// Operational mode of a running `fmined` node.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -555,6 +566,93 @@ impl FminedNode {
             RegionKind::ObjectStore
         };
         self.open_durable_obligation(id, ObligationKind::ObLab, region, at_ns)
+    }
+
+    /// Commits a sequence of pure domain [`ObligationJournalEvent`]s (for example `OB-LAB`
+    /// transitions emitted by `fmine_drill::lab::LabBook::apply_strict`) into this node's
+    /// durable rotating obligation WAL (`PO-BED-5`, `NB-23.6`). Refuses writes when read-only.
+    pub fn apply_obligation_journal_events(
+        &mut self,
+        events: &[ObligationJournalEvent],
+    ) -> Result<usize, ServiceError> {
+        self.ensure_writable()?;
+        let mut applied = 0_usize;
+        for event in events {
+            match event {
+                ObligationJournalEvent::Opened {
+                    obligation_id,
+                    kind,
+                    owner_region,
+                    at_ns,
+                } => {
+                    self.open_durable_obligation(obligation_id, *kind, *owner_region, *at_ns)?;
+                }
+                ObligationJournalEvent::Resolved {
+                    obligation_id,
+                    at_ns,
+                    note,
+                } => {
+                    self.resolve_durable_obligation(obligation_id, *at_ns, note)?;
+                }
+                ObligationJournalEvent::Aborted {
+                    obligation_id,
+                    at_ns,
+                    reason,
+                } => {
+                    self.abort_durable_obligation(obligation_id, *at_ns, reason)?;
+                }
+                ObligationJournalEvent::Indeterminate {
+                    obligation_id,
+                    at_ns,
+                    reason,
+                } => {
+                    self.mark_indeterminate_obligation(obligation_id, *at_ns, reason)?;
+                }
+            }
+            applied += 1;
+        }
+        Ok(applied)
+    }
+
+    /// Pure, clock-free inspection of open `OB-LAB` obligations in this node's durable WAL
+    /// whose turnaround SLA (`turnaround_sla_hours`) has passed as of caller-supplied `as_of_ns`.
+    pub fn overdue_lab_obligations(
+        &self,
+        turnaround_sla_hours: u32,
+        as_of_ns: i64,
+    ) -> Result<Vec<OverdueLabObligation>, ServiceError> {
+        const NS_PER_HOUR: i64 = 3_600_000_000_000;
+        if turnaround_sla_hours == 0 {
+            return Err(ServiceError::InvalidConfig {
+                detail: "turnaround_sla_hours must be >= 1".to_string(),
+            });
+        }
+        let sla_ns = i64::from(turnaround_sla_hours)
+            .checked_mul(NS_PER_HOUR)
+            .ok_or_else(|| ServiceError::InvalidConfig {
+                detail: "turnaround SLA nanoseconds overflow".to_string(),
+            })?;
+        let mut overdue = Vec::new();
+        for rec in self.durable_obligations().open_obligations() {
+            if rec.kind != ObligationKind::ObLab {
+                continue;
+            }
+            let deadline_ns = rec.opened_at_ns.checked_add(sla_ns).ok_or_else(|| {
+                ServiceError::InvalidConfig {
+                    detail: format!("OB-LAB deadline overflow for '{}'", rec.obligation_id),
+                }
+            })?;
+            if as_of_ns > deadline_ns {
+                overdue.push(OverdueLabObligation {
+                    obligation_id: rec.obligation_id.clone(),
+                    opened_at_ns: rec.opened_at_ns,
+                    deadline_ns,
+                    overdue_ns: as_of_ns.saturating_sub(deadline_ns),
+                });
+            }
+        }
+        overdue.sort_by(|a, b| a.obligation_id.cmp(&b.obligation_id));
+        Ok(overdue)
     }
 
     /// Close a region scope in [`RegionHost`], enforcing zero unclosed children and zero leaked

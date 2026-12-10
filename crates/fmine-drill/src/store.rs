@@ -333,6 +333,38 @@ pub fn drill_law(ledger: &L0Ledger, batch: &DeltaBatch) -> Result<(), String> {
                 (DrillRecord::ResultEmbargo(old), DrillRecord::ResultEmbargo(new)) => {
                     check_embargo_transition(old, new)?;
                 }
+                (DrillRecord::Structure(old), DrillRecord::Structure(new))
+                    if old.hole_id != new.hole_id =>
+                {
+                    return Err(format!(
+                        "structure '{}': a correction cannot change its hole from '{}' to '{}'",
+                        new.structure_id, old.hole_id, new.hole_id
+                    ));
+                }
+                (DrillRecord::Density(old), DrillRecord::Density(new))
+                    if old.hole_id != new.hole_id =>
+                {
+                    return Err(format!(
+                        "density '{}': a correction cannot change its hole from '{}' to '{}'",
+                        new.density_id, old.hole_id, new.hole_id
+                    ));
+                }
+                (DrillRecord::GeometTest(old), DrillRecord::GeometTest(new))
+                    if old.hole_id != new.hole_id =>
+                {
+                    return Err(format!(
+                        "geomet '{}': a correction cannot change its hole from '{}' to '{}'",
+                        new.geomet_id, old.hole_id, new.hole_id
+                    ));
+                }
+                (DrillRecord::GeotechLog(old), DrillRecord::GeotechLog(new))
+                    if old.hole_id != new.hole_id =>
+                {
+                    return Err(format!(
+                        "geotech '{}': a correction cannot change its hole from '{}' to '{}'",
+                        new.geotech_id, old.hole_id, new.hole_id
+                    ));
+                }
                 _ => {}
             }
         }
@@ -466,6 +498,22 @@ pub fn drill_law(ledger: &L0Ledger, batch: &DeltaBatch) -> Result<(), String> {
                                      inserted QC material"
                                 ));
                             }
+                        }
+                    }
+                }
+            }
+            DrillRecord::GeometTest(geomet) => {
+                for id in &geomet.interval_ids {
+                    match live(RecordKind::Interval, id)? {
+                        DrillRecord::Interval(interval) if interval.hole_id == geomet.hole_id => {}
+                        DrillRecord::Interval(interval) => {
+                            return Err(format!(
+                                "'{key}': geomet interval '{id}' is in hole '{}', not '{}'",
+                                interval.hole_id, geomet.hole_id
+                            ));
+                        }
+                        other => {
+                            return Err(format!("'{key}': '{id}' holds a {}", other.kind().code()));
                         }
                     }
                 }

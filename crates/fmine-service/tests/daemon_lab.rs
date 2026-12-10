@@ -1653,3 +1653,62 @@ fn test_nb20_1_metered_budget_rotating_obligations_persisted_degraded_and_cleara
             .contains(&valid_clrn.clearance_digest.to_hex())
     );
 }
+
+#[test]
+fn test_ob_lab_journal_events_persist_and_detect_overdue_sla() {
+    use fmine_runtime::obligations::{ObligationJournalEvent, ObligationKind};
+
+    let guard = temp_node_dir("ob_lab_node");
+    let mut cfg = NodeConfig::new("site-lab-sla", Role::Site, guard.0.join("data")).unwrap();
+    cfg.persist_segments = true;
+    cfg.obligation_max_segment_bytes = 512;
+
+    let t0 = 1_790_000_000_000_000_000_i64;
+    let hour = 3_600_000_000_000_i64;
+    let events = vec![
+        ObligationJournalEvent::Opened {
+            obligation_id: "OB-LAB/D-01/S-1".to_string(),
+            kind: ObligationKind::ObLab,
+            owner_region: RegionKind::Ingest,
+            at_ns: t0,
+        },
+        ObligationJournalEvent::Opened {
+            obligation_id: "OB-LAB/D-01/S-2".to_string(),
+            kind: ObligationKind::ObLab,
+            owner_region: RegionKind::Ingest,
+            at_ns: t0,
+        },
+        ObligationJournalEvent::Resolved {
+            obligation_id: "OB-LAB/D-01/S-1".to_string(),
+            at_ns: t0 + 10 * hour,
+            note: "result R-1 received".to_string(),
+        },
+    ];
+
+    {
+        let mut node = FminedNode::boot(cfg.clone(), 10_000).expect("boot site");
+        let applied = node
+            .apply_obligation_journal_events(&events)
+            .expect("apply OB-LAB events");
+        assert_eq!(applied, 3);
+        let overdue = node
+            .overdue_lab_obligations(48, t0 + 72 * hour)
+            .expect("overdue query");
+        assert_eq!(overdue.len(), 1);
+        assert_eq!(overdue[0].obligation_id, "OB-LAB/D-01/S-2");
+        assert_eq!(overdue[0].overdue_ns, 24 * hour);
+        assert!(
+            node.overdue_lab_obligations(48, t0 + 48 * hour)
+                .expect("at exact deadline")
+                .is_empty()
+        );
+    }
+
+    // Reopen node from disk and confirm the overdue OB-LAB obligation survived restart.
+    let reopened = FminedNode::boot(cfg, 20_000).expect("reboot site");
+    let overdue = reopened
+        .overdue_lab_obligations(48, t0 + 72 * hour)
+        .expect("overdue after reboot");
+    assert_eq!(overdue.len(), 1);
+    assert_eq!(overdue[0].obligation_id, "OB-LAB/D-01/S-2");
+}

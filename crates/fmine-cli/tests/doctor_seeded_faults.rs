@@ -783,3 +783,76 @@ fn test_doctor_emit_clearance_verifies_rotating_wal_and_refuses_tampered_chains(
         "refused clearance MUST write zero bytes to output path"
     );
 }
+
+#[test]
+fn test_doctor_ob_lab_turnaround_sla_surfaces_overdue_samples() {
+    use fmine_runtime::obligations::{
+        MIN_OBLIGATION_SEGMENT_BYTES, ObligationKind, RotatingObligationStore,
+    };
+    use fmine_runtime::region::RegionKind;
+
+    let guard = build_clean_temp_workspace("ob_lab_sla");
+    let ws = &guard.0;
+
+    let ob_dir = ws.join("obligations");
+    let t0 = 1_790_000_000_000_000_000_i64;
+    let hour = 3_600_000_000_000_i64;
+    {
+        let mut store = RotatingObligationStore::open_or_create(
+            &ob_dir,
+            "CELL-OB(node-wal)",
+            MIN_OBLIGATION_SEGMENT_BYTES,
+        )
+        .expect("open ob wal");
+        store
+            .open_obligation(
+                "OB-LAB/D-01/S-DONE",
+                ObligationKind::ObLab,
+                RegionKind::Ingest,
+                t0,
+            )
+            .expect("open done");
+        store
+            .resolve("OB-LAB/D-01/S-DONE", t0 + 12 * hour, "result R-1")
+            .expect("resolve done");
+        store
+            .open_obligation(
+                "OB-LAB/D-01/S-LATE",
+                ObligationKind::ObLab,
+                RegionKind::Ingest,
+                t0,
+            )
+            .expect("open late");
+        store
+            .open_obligation(
+                "OB-LAB/D-02/S-FRESH",
+                ObligationKind::ObLab,
+                RegionKind::Ingest,
+                t0 + 40 * hour,
+            )
+            .expect("open fresh");
+    }
+
+    let ob_s = ob_dir.to_string_lossy().into_owned();
+    let as_of_s = (t0 + 60 * hour).to_string();
+    let (out, code) = run_doctor(
+        ws,
+        &[
+            "--obligations",
+            &ob_s,
+            "--ob-lab-sla-hours",
+            "48",
+            "--as-of-ns",
+            &as_of_s,
+        ],
+    );
+    assert_eq!(code, 0, "doctor SLA audit must exit 0: {out}");
+    assert_has(
+        &out,
+        "\"healthy\":false|\"overdue_ob_lab_count\":1|OB-LAB/D-01/S-LATE|1 OB-LAB obligation(s) overdue past 48h turnaround SLA",
+    );
+    assert!(
+        !out.contains("\"id\":\"OB-LAB/D-02/S-FRESH\",\"opened_at_ns\""),
+        "S-FRESH opened 20h ago must NOT appear in overdue_ob_labs: {out}"
+    );
+}

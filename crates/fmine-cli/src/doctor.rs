@@ -27,7 +27,9 @@ use fmine_io::omf::json::{Json, parse as parse_json};
 use fmine_ledger::verify::verify_segment;
 use fmine_public::sources::{load_issuer_profile, read_workbook_source, registered_issuers};
 use fmine_registry::RegistryCatalog;
-use fmine_runtime::obligations::{DurableObligationRegistry, RotatingObligationStore};
+use fmine_runtime::obligations::{
+    DurableObligationRegistry, ObligationKind, RotatingObligationStore,
+};
 use fmine_units::ExactQty;
 
 use crate::claim_inspection::resolve_fmined_bin;
@@ -38,14 +40,14 @@ const MAX_DAEMON_IPC_BYTES: usize = 64 * 1024;
 const DEFAULT_CLEARANCE_NODE_ID: &str = "fmined-local";
 
 /// CLI usage summary for `fmine doctor`.
-pub const USAGE: &str = "doctor [--segment <path>]... [--journal <path>]... [--obligations <path>]... [--hwm <cell_id>=<seq>]... [--little-queue <name>:<lambda>:<mu>:<occupancy>]... [--socket <fmined.sock> [--fmined-bin <path>]] [--emit-clearance <path> [--node-id <id>]]";
+pub const USAGE: &str = "doctor [--segment <path>]... [--journal <path>]... [--obligations <path>]... [--ob-lab-sla-hours <hours> --as-of-ns <ns>] [--hwm <cell_id>=<seq>]... [--little-queue <name>:<lambda>:<mu>:<occupancy>]... [--socket <fmined.sock> [--fmined-bin <path>]] [--emit-clearance <path> [--node-id <id>]]";
 
 /// Machine-readable documentation block for `fmine robot-docs`.
 pub const ROBOT_DOCS_JSON: &str = concat!(
     "{\"schema\":\"fmine.doctor.v2\",",
     "\"checks\":[\"registries\",\"issuers\",\"pins\",\"budgets\",\"lifts\",\"forecasts\",\"chains\",\"runtime\",\"findings\"],",
-    "\"flags\":[\"--segment <path>\",\"--journal <path>\",\"--obligations <path>\",\"--hwm <cell_id>=<seq>\",\"--little-queue <name>:<lambda>:<mu>:<occupancy>\",\"--socket <fmined.sock>\",\"--fmined-bin <path>\",\"--emit-clearance <path>\",\"--node-id <id>\"],",
-    "\"scope\":\"Read-only diagnostics across chains, HWMs, foundation pins, LOC budgets, durable OB-* obligations (single-file or rotating multi-segment WAL, PO-BED-5), Little's-law queues (PO-BED-7), and live fmined Unix socket status/version_vector/telemetry probes; tampers, torn tails, open obligations, lagging/ahead HWMs, overloaded queues, and degraded/unreachable daemons are reported as findings rather than silently fixed; optional --emit-clearance <path> writes a standalone FMT-CLRN-1 recovery clearance (mode 0600, atomic .partial+sync_all+rename, never mutating authority) only when all verified segment and obligation chains pass with zero integrity errors\"}"
+    "\"flags\":[\"--segment <path>\",\"--journal <path>\",\"--obligations <path>\",\"--ob-lab-sla-hours <hours>\",\"--as-of-ns <ns>\",\"--hwm <cell_id>=<seq>\",\"--little-queue <name>:<lambda>:<mu>:<occupancy>\",\"--socket <fmined.sock>\",\"--fmined-bin <path>\",\"--emit-clearance <path>\",\"--node-id <id>\"],",
+    "\"scope\":\"Read-only diagnostics across chains, HWMs, foundation pins, LOC budgets, durable OB-* obligations (single-file or rotating multi-segment WAL, PO-BED-5, including optional clock-free OB-LAB turnaround SLA overdue checks via --ob-lab-sla-hours + --as-of-ns), Little's-law queues (PO-BED-7), and live fmined Unix socket status/version_vector/telemetry probes; tampers, torn tails, open or overdue obligations, lagging/ahead HWMs, overloaded queues, and degraded/unreachable daemons are reported as findings rather than silently fixed; optional --emit-clearance <path> writes a standalone FMT-CLRN-1 recovery clearance (mode 0600, atomic .partial+sync_all+rename, never mutating authority) only when all verified segment and obligation chains pass with zero integrity errors\"}"
 );
 
 /// Projection high-water mark assertion (`--hwm <cell_id>=<projected_seq>`).
@@ -85,6 +87,10 @@ pub struct Command {
     pub emit_clearance: Option<PathBuf>,
     /// Optional target `fmined` node identifier bound into `--emit-clearance`.
     pub node_id: Option<String>,
+    /// Optional `OB-LAB` turnaround SLA threshold in hours (`NB-23.6`, paired with `--as-of-ns`).
+    pub ob_lab_sla_hours: Option<u32>,
+    /// Optional explicit evaluation timestamp in UTC nanoseconds (`L-3`, paired with `--ob-lab-sla-hours`).
+    pub as_of_ns: Option<i64>,
 }
 
 impl Command {
@@ -100,6 +106,8 @@ impl Command {
             && self.fmined_bin.is_none()
             && self.emit_clearance.is_none()
             && self.node_id.is_none()
+            && self.ob_lab_sla_hours.is_none()
+            && self.as_of_ns.is_none()
     }
 }
 
@@ -192,6 +200,35 @@ pub fn parse(words: &[String]) -> Result<Command, String> {
                     return Err("--node-id may be supplied only once".to_string());
                 }
             }
+            "--ob-lab-sla-hours" => {
+                i += 1;
+                let value = words
+                    .get(i)
+                    .filter(|v| !v.trim().is_empty() && !v.starts_with("--"))
+                    .ok_or("missing value for --ob-lab-sla-hours")?;
+                let hours = value.trim().parse::<u32>().map_err(|_| {
+                    format!("invalid --ob-lab-sla-hours '{value}': expected positive u32")
+                })?;
+                if hours == 0 {
+                    return Err("--ob-lab-sla-hours must be >= 1".to_string());
+                }
+                if cmd.ob_lab_sla_hours.replace(hours).is_some() {
+                    return Err("--ob-lab-sla-hours may be supplied only once".to_string());
+                }
+            }
+            "--as-of-ns" => {
+                i += 1;
+                let value = words
+                    .get(i)
+                    .filter(|v| !v.trim().is_empty() && !v.starts_with("--"))
+                    .ok_or("missing value for --as-of-ns")?;
+                let ts = value.trim().parse::<i64>().map_err(|_| {
+                    format!("invalid --as-of-ns '{value}': expected i64 nanoseconds")
+                })?;
+                if cmd.as_of_ns.replace(ts).is_some() {
+                    return Err("--as-of-ns may be supplied only once".to_string());
+                }
+            }
             flag if flag.starts_with("--") => return Err(format!("unknown flag '{flag}'")),
             extra => return Err(format!("unexpected argument '{extra}' after 'doctor'")),
         }
@@ -207,6 +244,15 @@ pub fn parse(words: &[String]) -> Result<Command, String> {
         return Err(
             "--emit-clearance requires at least one --segment or --obligations path".to_string(),
         );
+    }
+    if cmd.ob_lab_sla_hours.is_some() != cmd.as_of_ns.is_some() {
+        return Err(
+            "--ob-lab-sla-hours and --as-of-ns must be supplied together (zero ambient clock)"
+                .to_string(),
+        );
+    }
+    if cmd.ob_lab_sla_hours.is_some() && cmd.obligations.is_empty() {
+        return Err("--ob-lab-sla-hours requires at least one --obligations <path>".to_string());
     }
     Ok(cmd)
 }
@@ -1056,8 +1102,50 @@ fn diagnose_runtime(
                                     )
                                 })
                                 .collect();
+                            let overdue_lab_rows: Vec<String> =
+                                if let (Some(sla_hours), Some(as_of_ns)) =
+                                    (cmd.ob_lab_sla_hours, cmd.as_of_ns)
+                                {
+                                    let sla_ns = i64::from(sla_hours).saturating_mul(3_600_000_000_000);
+                                    let overdue: Vec<String> = open
+                                        .iter()
+                                        .filter(|rec| rec.kind == ObligationKind::ObLab)
+                                        .filter_map(|rec| {
+                                            let deadline = rec.opened_at_ns.saturating_add(sla_ns);
+                                            (as_of_ns > deadline).then(|| {
+                                                format!(
+                                                    "{{\"id\":\"{}\",\"opened_at_ns\":{},\"deadline_ns\":{},\"overdue_ns\":{}}}",
+                                                    escape_json(&rec.obligation_id),
+                                                    rec.opened_at_ns,
+                                                    deadline,
+                                                    as_of_ns.saturating_sub(deadline)
+                                                )
+                                            })
+                                        })
+                                        .collect();
+                                    if !overdue.is_empty() {
+                                        findings.push(format!(
+                                            "obligations:{}: {} OB-LAB obligation(s) overdue past {}h turnaround SLA",
+                                            raw.display(),
+                                            overdue.len(),
+                                            sla_hours
+                                        ));
+                                    }
+                                    overdue
+                                } else {
+                                    Vec::new()
+                                };
+                            let overdue_suffix = if cmd.ob_lab_sla_hours.is_some() {
+                                format!(
+                                    ",\"overdue_ob_lab_count\":{},\"overdue_ob_labs\":[{}]",
+                                    overdue_lab_rows.len(),
+                                    overdue_lab_rows.join(",")
+                                )
+                            } else {
+                                String::new()
+                            };
                             format!(
-                                "{{\"path\":\"{}\",\"kind\":\"rotating_wal\",\"ok\":{quiescent},\"status\":\"{}\",\"quiescent\":{quiescent},\"segments\":{},\"open_count\":{},\"indeterminate_count\":{},\"total_events\":{},\"head_digest\":\"{}\",\"open_obligations\":[{}]}}",
+                                "{{\"path\":\"{}\",\"kind\":\"rotating_wal\",\"ok\":{quiescent},\"status\":\"{}\",\"quiescent\":{quiescent},\"segments\":{},\"open_count\":{},\"indeterminate_count\":{},\"total_events\":{},\"head_digest\":\"{}\",\"open_obligations\":[{}]{overdue_suffix}}}",
                                 escape_json(&raw.to_string_lossy()),
                                 if quiescent { "quiescent" } else { "open_obligations" },
                                 inspected.segment_count(),
@@ -1112,8 +1200,50 @@ fn diagnose_runtime(
                                     )
                                 })
                                 .collect();
+                            let overdue_lab_rows: Vec<String> =
+                                if let (Some(sla_hours), Some(as_of_ns)) =
+                                    (cmd.ob_lab_sla_hours, cmd.as_of_ns)
+                                {
+                                    let sla_ns = i64::from(sla_hours).saturating_mul(3_600_000_000_000);
+                                    let overdue: Vec<String> = open
+                                        .iter()
+                                        .filter(|rec| rec.kind == ObligationKind::ObLab)
+                                        .filter_map(|rec| {
+                                            let deadline = rec.opened_at_ns.saturating_add(sla_ns);
+                                            (as_of_ns > deadline).then(|| {
+                                                format!(
+                                                    "{{\"id\":\"{}\",\"opened_at_ns\":{},\"deadline_ns\":{},\"overdue_ns\":{}}}",
+                                                    escape_json(&rec.obligation_id),
+                                                    rec.opened_at_ns,
+                                                    deadline,
+                                                    as_of_ns.saturating_sub(deadline)
+                                                )
+                                            })
+                                        })
+                                        .collect();
+                                    if !overdue.is_empty() {
+                                        findings.push(format!(
+                                            "obligations:{}: {} OB-LAB obligation(s) overdue past {}h turnaround SLA",
+                                            raw.display(),
+                                            overdue.len(),
+                                            sla_hours
+                                        ));
+                                    }
+                                    overdue
+                                } else {
+                                    Vec::new()
+                                };
+                            let overdue_suffix = if cmd.ob_lab_sla_hours.is_some() {
+                                format!(
+                                    ",\"overdue_ob_lab_count\":{},\"overdue_ob_labs\":[{}]",
+                                    overdue_lab_rows.len(),
+                                    overdue_lab_rows.join(",")
+                                )
+                            } else {
+                                String::new()
+                            };
                             format!(
-                                "{{\"path\":\"{}\",\"ok\":{quiescent},\"status\":\"{}\",\"quiescent\":{quiescent},\"open_count\":{},\"total_events\":{},\"open_obligations\":[{}]}}",
+                                "{{\"path\":\"{}\",\"ok\":{quiescent},\"status\":\"{}\",\"quiescent\":{quiescent},\"open_count\":{},\"total_events\":{},\"open_obligations\":[{}]{overdue_suffix}}}",
                                 escape_json(&raw.to_string_lossy()),
                                 if quiescent { "quiescent" } else { "open_obligations" },
                                 open.len(),

@@ -27,11 +27,13 @@ pub mod error;
 pub mod insertion;
 pub mod monitors;
 mod stats;
+pub mod umpire;
 pub mod verification_index;
 
 pub use error::QaqcError;
 pub use fmine_drill::{
-    Grams, MassFraction, Percent, Probability, RelativeError, SigmaMultiple, TestStatistic,
+    Correlation, Grams, MassFraction, Percent, Probability, RelativeError, RmaSlope, SigmaMultiple,
+    TestStatistic,
 };
 pub use fmine_units::{Length, Qty};
 
@@ -79,3 +81,7 @@ pub struct LogWealth;
 /// Marker for sequential e-process wealth and Ville threshold (`exp(ln E_t)`, `L-6`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Wealth;
+
+/// Marker for squared mass-fraction variance (`τ²` in hierarchical inter-laboratory bias, `L-6`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MassFractionSquared;
