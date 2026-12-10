@@ -44,6 +44,96 @@ FACT (updated 2026-12-08). **38** `BUDGET-AMEND-001`..`038` records exist in `do
 - **035–038** (2026-12-07/08 merge reconciliation and citation strengthening): [`035`](./BUDGET-AMEND-035-fmine-public.md) (`fmine-public` → 32,200), [`036`](./BUDGET-AMEND-036-fmine-cli.md) (`fmine-cli` → 75,400), [`037`](./BUDGET-AMEND-037-fmine-registry.md) (`fmine-registry` → 9,200, renumbered from unpushed `034-fmine-registry.md`), [`038`](./BUDGET-AMEND-038-fmine-public.md) (`fmine-public` → 32,600, `bd-sjrh.2`).
 - See `xtask check-loc-includes` (printed by `xtask check-all`, `bd-7o8o`) for external `include!()` / `#[path = "..."]` Rust LOC stored outside owning crate directories.
 
+## Project reality check, December 10, 2026
+
+**INFERENCE.** FrankenMining has crossed a substantial engineering threshold since the December 5 review: all 60
+workspace crates (`614,147` Rust LOC, 60 contracts, `0/0` `L-6` bare-`f64` debt on K/E signatures, 41 compiling
+libFuzzer targets) execute live domain workflows across every subsystem, M0 Barrick workbook assurance reproduces its
+pinned `2026Q3` state root byte-identically, both FY2026 and Q1 2027 forecast records carry offline-verified DigiCert
+RFC 3161 timestamps, `GATE-ROBOT-01` (20/20), `GATE-STRATA-G1`, and `GATE-PUSH-BLEND` passed, and GitHub Actions has
+been removed in favor of `/dsr`. However, live binary execution and `CONTRACT.md` §10 inspection uncovered two
+immediate M0 surface defects (`fmine doctor` returning `healthy: false` on retired LOC ceilings; `fmine-tui
+--check-gate` emitting `INT-FTUI-001` `passed: true` without `frankentui` in `Cargo.lock`), six drifted truth docs,
+four unrecorded verified gates, an unratcheted rise in exiled `include!()` tests (`98` files / `45,796` LOC), and
+untracked deep-architecture gaps in `fmine-runtime`, `fmine-projection`, `fmine-geostat`, `fmine-lp`/`fmine-optimize`,
+and M4–M6 operational engines. Supersede this snapshot once `NB-19` (`bd-c36z*`) closes, `/dsr` signs `v0.1.0-m0`,
+and the remaining M0 human/prospective gates (`bd-i7d6.3`, `bd-s9j3.4`) resolve.
+
+### Evidence from this review
+
+- **FACT.** Source baseline `1e23a73a` (clean `main`, 60 crates, 60 contracts, 128 verbs, 34 active refusals) passed
+  `cargo fmt --check`, the cached release `xtask check-all` (`GATE-LAYERS-00`, `check-det` 871 files / 0 violations,
+  `stack-lock` 15/15, `gate-oracle-01` 0 oracles in closure, `check-refusals` 0 warnings, `check-verbs` 128,
+  `INT-AS-001a`, `contracts` 60/0/0, `check-beads`), RCH Linux `cargo check --locked --manifest-path fuzz/Cargo.toml
+  --all-targets --offline` (41 fuzz targets on worker `vmi1227854`), `cd web && bun test src` (19/19 tests, 17,924
+  assertions including 3-ISA `wasm32` `PO-NUM-2`; `web/out/plan.md` = `842,526` B matching HEAD), and independent
+  `python3 -I scripts/oracle/fidelity.py` across all 20 registered Barrick Mine Stats workbooks (20/20 PASS).
+- **FACT.** Live `fmine assure public --issuer barrick --through 2026Q3 --json` exited `0` (`88,875,415` B, SHA-256
+  `b7a8d2bd3df519bb9c6af6ba1ea8e320d743b85975ef7ca374d9fad3314226cd`, certificate
+  `fa0d47067f89a851c28947f2d5b123f14eabce1bc7acbf9371520368d2114c43`, anchor `anc_d22409f6582f4c2124d8936a135cd8ac`,
+  all four `INV-002` flags `false`). `xtask forecast-record-verify` passed both `forecasts/fy2026` and
+  `forecasts/q1-2027` against DigiCert (`2026-12-08T20:52:31Z`; secondary FreeTSA receipts remain absent). Thirteen
+  synthetic domain verbs (`geotech tarp`, `tailings gistm`, `workforce roster`, `ops haul`, `ops blast`, `acct check`,
+  `explore portfolio`, `strata krige`, `strata estimate`, `plan refractory`, `view export`, `robot-docs`, `assure
+  public --synthetic`), `metrics waterfall`, `fmine-mcp` (`initialize` + `tools/list`, 128/128 verbs), and
+  `fmine-tui --demo --once --plain` all returned exit `0` with `INV-002` all-false; `recovery gap` and `track-record`
+  cleanly returned exit `3` (`refused`) pending PDF second-read ingestion.
+- **FACT.** Live verification caught two concrete M0 surface bugs and three governance drifts:
+  1. `fmine doctor --json` returned `"healthy": false, "findings_count": 2` on clean `HEAD` because
+     `crates/fmine-cli/src/doctor.rs:435-441` still fails on retired LOC ceilings contrary to
+     [DECISION-2026-12-08-loc-budget-telemetry.md](./DECISION-2026-12-08-loc-budget-telemetry.md).
+  2. `fmine-tui --check-gate` emitted `{"gate":"INT-FTUI-001","passed":true}` (`crates/fmine-tui/src/gate.rs:90`)
+     while `frankentui` is absent from `Cargo.lock` (only 2/15 `franken-stack.lock` foundations — `asupersync =0.6.2`
+     and `fsqlite =0.5.1` — are currently linked), violating Plan §34.2 (`R7-C017`) and `ADR-RUNTIME-POSTURE-01.md`.
+  3. External `include!()` / `#[path]` test files in `crates/xtask/testdata/` grew from `67` files / `31,709` LOC
+     (Dec 8) to `98` files / `45,796` LOC (Dec 10); six truth docs (`GATE-BULL-01.md`, `repro/barrick/README.md`,
+     `THREAT-MODEL-M0.md`, `README.md`, `AGENTS.md`, `docs/delivery/README.md`) drifted post-Dec-8 (notably
+     `repro/barrick/README.md` still instructing deleted `.github/workflows/blind-binary.yml`); and four verified
+     gates (`GATE-GEN-01`, `GATE-FSIM-DRIFT`, `GATE-PIN-06`, `INT-AS-SEC-001`) lack `docs/delivery/` records.
+- **FACT (disclosed checks not run).** Full workspace `cargo clippy --workspace --all-targets -- -D warnings` and
+  `cargo test --workspace` were not re-run locally during this audit (host load average ~120 and `sbh check --need
+  20G` flagged `/System/Volumes/Data` at 4.9% / 183.5 GiB free); `scripts/test_register_vintage.sh` was cancelled
+  under heavy host contention. No claim of fresh full-workspace test pass at `1e23a73a` is made here.
+
+### Bridge plan & newly created beads (27 beads under 5 epics, 5 refinement rounds)
+
+**DESIGN.** Eleven `NO_BEAD` gaps (`NB-A`..`NB-K`) complementing the 127 pre-existing non-closed beads were mapped into
+five epics (`NB-19`..`NB-23.7`, all labeled `reality-check-2026-12-10`) and refined across five plan-space convergence
+rounds to zero audit findings, zero `L-1..L-6` violations, zero priority inversions, and zero cycles:
+
+1. **Epic 1 `bd-c36z` (`NB-19`, P1 — M0 Truth Coherence & Zero-Drift Governance):** `bd-c36z.1` (`fmine doctor` fix +
+   shared S0 `fmine-registry` LOC scanner + 4 planted-fault controls), `bd-c36z.2` (`fmine-tui` `INT-FTUI-001` honesty
+   fix + `xtask check-int-honesty`), `bd-c36z.3` (sync 6 truth docs, emit 4 missing `docs/delivery/` gate records, add
+   `xtask check-docs-drift`), `bd-c36z.4` (`xtask check-loc-includes` ratchet ≤ 98 / 45,796, feeding `bd-qrnz`), and
+   `bd-c36z.5` (companion M0 full-surface E2E gating `bd-e6vz` and `bd-074`).
+2. **Epic 2 `bd-87xv` (`NB-20`, P1 — Bedrock Supervision, Obligation WAL & High-Scale Projections):** `bd-87xv.1`
+   (S0 `CLRN` clearance + S1 `RegionHost`/`BudgetMeter`/supervisor/rotating WAL + V `fmined` + U `doctor` wiring),
+   `bd-87xv.2` (256-seed `LabRuntime` + `SIGKILL` E2E gating `bd-202`, `bd-267`), `bd-87xv.3` (S0 `FMT-POSTIDX-1`
+   Elias–Fano/Roaring `WallPostingIndex` curing the `fsqlite` 10⁵-row low-vocab FTS5 crash, shadow-swap compaction,
+   structured assay sub-tables, multi-segment catch-up), and `bd-87xv.4` (10⁶-row scale, compaction property,
+   1,000-query wall non-interference & `SIGKILL` `ShardedDrillStore` E2E gating `bd-204`).
+3. **Epic 3 `bd-049v` (`NB-21`, P2 — Strata Scalability, Exact Hermite DGM/UC/LUC & Multivariate ILR/MAF/PPMT):**
+   `bd-049v.1` (anisotropic whitened-metric Morton/Ball-Tree, maximin Vecchia DAG sparse Cholesky, `fmine-estimate`
+   brick scheduler), `bd-049v.2` (Hermite DGM/UC/LUC + E029 conditional-bias certificate + ILR/MAF/PPMT +
+   `G-STRATA-11`), and `bd-049v.3` (companion parity/analytic/conservation/Vecchia E2E gating `bd-268`).
+4. **Epic 4 `bd-vlhi` (`NB-22`, P2 — Pushback Certified Optimization):** `bd-vlhi.1` (`fmine-lp` Ruiz+Pock–Chambolle
+   equilibration, presolve, Halpern rPDHG, Neumaier–Shcherbina outward-interval safe duals, Farkas infeasibility and
+   unboundedness rays), `bd-vlhi.2` (`fmine-optimize` Bienstock–Zuckerberg via `RmpLpOracle` over `pitflow` + TopoSort
+   primal polishing), and `bd-vlhi.3` (netlib 8/8, 1,000-LP safe-dual, MineLib 10/10 CPIT & BZ E2E gating `bd-270`).
+5. **Epic 5 `bd-s7mp` (`NB-23`, P3 — M4–M6 Deep-Physics Engines & Sibling Re-Admission, §34.5 Gated; Corebox M2 P2):**
+   `bd-s7mp.1` (Highwall Morgenstern–Price/Spencer GLE + IFT Jacobian + ACADS + 3D S² Fisher/Bingham MC), `bd-s7mp.2`
+   (Headframe strictly convex Atkinson co-content ventilation + 3D LiDAR `volcert` depletion), `bd-s7mp.3` (Muster
+   Callaway–Sant'Anna staggered DiD + Empirical-Bayes productivity, zero PII), `bd-s7mp.4` (Lodestar POMDP sequential
+   VOI via K1 `fmine-explore::posterior_grid` + `(1 − 1/e)` cert), `bd-s7mp.5` (governed FrankenSuite sibling
+   re-admission tracker), `bd-s7mp.6` (P2 Corebox `DRLR` v1 sibling kinds 15..18 in `fmine-drill/src/records.rs` + pure
+   K1 `lab.rs` `OB-LAB` SLA + umpire RMA bias, gating `bd-178` & `bd-204`), and `bd-s7mp.7` (companion cross-subsystem
+   E2E).
+
+**FACT.** The updated graph in `.beads/issues.jsonl` contains **764** records (`610` closed, `116` open, `35` in
+progress, `3` explicitly blocked; `842` blocking edges, `1,228` total edges). `br dep cycles --blocking-only
+--include-closed`, `bv --robot-insights`, `bv --robot-triage`, `bv --robot-plan` (5 parallel tracks, 60 actionable),
+and `xtask check-all` (`check-beads`: 764 rows, 0 errors) all passed with zero cycles.
+
 ## Project reality check, December 5, 2026
 
 **INFERENCE.** FrankenMining already runs useful public-file assurance and bounded planning and decision
