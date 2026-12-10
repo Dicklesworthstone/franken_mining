@@ -16,5 +16,6 @@ fmine-claim = { path = "../fmine-claim" }
 fmine-core = { path = "../fmine-core" }
 fmine-drill = { path = "../fmine-drill" }
 fmine-evidence = { path = "../fmine-evidence" }
+fmine-geom = { path = "../fmine-geom" }
 fmine-numerics = { path = "../fmine-numerics" }
 fmine-units = { path = "../fmine-units" }

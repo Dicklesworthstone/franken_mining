@@ -434,6 +434,7 @@ dependencies = [
  "fmine-core",
  "fmine-drill",
  "fmine-evidence",
+ "fmine-geom",
  "fmine-numerics",
  "fmine-units",
 ]

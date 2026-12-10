@@ -9,11 +9,14 @@
 //!
 //! Public functions obey `L-6` (no bare `f64` parameters in `pub fn` signatures).
 
+use std::collections::BTreeMap;
 use std::f64::consts::{FRAC_1_PI, PI, SQRT_2};
 
 use fmine_core::det;
 use fmine_core::hash::{Digest32, blake3_hash};
 use fmine_core::rand::{PhiloxStream, RngKey};
+use fmine_geom::vdb::VdbGrid;
+pub use fmine_geom::vdb::VdbStats;
 use fmine_numerics::cholesky_solve;
 
 use crate::krige::{MAX_NEIGHBOURS, Search};
@@ -1257,6 +1260,23 @@ impl BrickCoord {
         let z = (i64::from(self.bz) + bias) as u64;
         Ok(x | (y << 21) | (z << 42))
     }
+
+    /// Global voxel origin `[bx * 8, by * 8, bz * 8]` aligning 1-to-1 with a `VdbGrid` `8×8×8` leaf.
+    #[must_use]
+    pub const fn voxel_origin(self) -> [i32; 3] {
+        [
+            self.bx * (BRICK_EDGE as i32),
+            self.by * (BRICK_EDGE as i32),
+            self.bz * (BRICK_EDGE as i32),
+        ]
+    }
+
+    /// Global voxel coordinate for local node `(ix, iy, iz)` inside this `8×8×8` brick.
+    #[must_use]
+    pub const fn voxel_coord(self, ix: usize, iy: usize, iz: usize) -> [i32; 3] {
+        let [ox, oy, oz] = self.voxel_origin();
+        [ox + ix as i32, oy + iy as i32, oz + iz as i32]
+    }
 }
 
 /// Grid geometry for `8×8×8` realization bricks (`BD-240`).
@@ -1541,6 +1561,243 @@ pub struct SmuSummary {
 
 // Compile-time enforcement of plan §13.5 & BD-240 storage budget (<= 64 bytes per SMU block).
 const _: () = assert!(std::mem::size_of::<SmuSummary>() <= 64);
+
+impl SmuSummary {
+    /// Inactive background sentinel stored in unpopulated `VdbGrid` leaves (`flags == 0`).
+    pub const EMPTY: Self = Self {
+        e_type: 0.0,
+        cond_variance: 0.0,
+        p10_metal: 0.0,
+        p50_metal: 0.0,
+        p90_metal: 0.0,
+        distance_to_data_m: 0.0,
+        prob_above_cutoffs: [0.0; 4],
+        domain_probs_q16: [0; 4],
+        domain_ids: [0; 4],
+        realization_count: 0,
+        flags: 0,
+    };
+}
+
+/// Sparse `VdbGrid<SmuSummary>` brick summary store paired with per-brick `FMNEBRCK` digests for
+/// regenerate-don't-store verification (`BD-240`, `BD-191`, `G-STRATA-5`, plan §13.5).
+///
+/// Each active `8×8×8` [`BrickCoord`] maps 1-to-1 onto one `8×8×8` `VdbGrid` leaf (`512` SMU
+/// summaries, `<= 64 B/block` resident including leaf bitmask and tree overhead), while unpopulated
+/// waste/air bricks allocate zero leaves. Full realizations are never retained after a brick is
+/// summarized; callers regenerate any `(coord, realization)` on demand via
+/// [`Self::regenerate_verified_brick`].
+pub struct SparseBrickSummaryGrid {
+    spec_hash: Digest32,
+    grid: BrickGridSpec,
+    vdb: VdbGrid<SmuSummary>,
+    brick_digests: BTreeMap<(BrickCoord, u32), Digest32>,
+    active_bricks: BTreeMap<BrickCoord, u32>,
+}
+
+impl SparseBrickSummaryGrid {
+    /// Construct an empty sparse brick summary grid bound to `(spec_hash, grid)`.
+    ///
+    /// # Errors
+    /// [`GeostatError::Invalid`] if `grid` fails [`BrickGridSpec::new`] validation.
+    pub fn new(spec_hash: Digest32, grid: BrickGridSpec) -> Result<Self, GeostatError> {
+        let validated = BrickGridSpec::new(grid.origin_m, grid.node_spacing_m)?;
+        Ok(Self {
+            spec_hash,
+            grid: validated,
+            vdb: VdbGrid::new(SmuSummary::EMPTY),
+            brick_digests: BTreeMap::new(),
+            active_bricks: BTreeMap::new(),
+        })
+    }
+
+    /// Governing `BeliefSpec` content digest.
+    #[must_use]
+    pub const fn spec_hash(&self) -> Digest32 {
+        self.spec_hash
+    }
+
+    /// Validated `8×8×8` brick grid geometry.
+    #[must_use]
+    pub const fn grid_spec(&self) -> BrickGridSpec {
+        self.grid
+    }
+
+    /// Number of populated active `8×8×8` bricks.
+    #[must_use]
+    pub fn active_brick_count(&self) -> usize {
+        self.active_bricks.len()
+    }
+
+    /// Number of active SMU summary voxels in the underlying `VdbGrid`.
+    #[must_use]
+    pub fn active_voxel_count(&self) -> u64 {
+        self.vdb.active_count()
+    }
+
+    /// Layout-estimated resident memory and leaf topology statistics of the sparse `VdbGrid`.
+    #[must_use]
+    pub fn memory_stats(&self) -> VdbStats {
+        self.vdb.memory_stats()
+    }
+
+    /// Read the compact [`SmuSummary`] for an active voxel, or `None` if unpopulated.
+    #[must_use]
+    pub fn get_summary(&self, voxel: [i32; 3]) -> Option<SmuSummary> {
+        self.vdb.is_active(voxel).then(|| self.vdb.get(voxel))
+    }
+
+    /// Stored canonical `FMNEBRCK` digest for `(coord, realization)`, if populated.
+    #[must_use]
+    pub fn expected_brick_digest(&self, coord: BrickCoord, realization: u32) -> Option<Digest32> {
+        self.brick_digests.get(&(coord, realization)).copied()
+    }
+
+    /// Canonical Merkle root across all active bricks populated for `realization`.
+    #[must_use]
+    pub fn merkle_root_for_realization(&self, realization: u32) -> Digest32 {
+        let pairs: Vec<(BrickCoord, Digest32)> = self
+            .brick_digests
+            .iter()
+            .filter_map(|(&(coord, r), &digest)| (r == realization).then_some((coord, digest)))
+            .collect();
+        brick_merkle_root(&pairs)
+    }
+
+    /// Regenerate `realizations` (`0..realizations`) for one active `8×8×8` brick, back-transform to
+    /// physical space via `transform`, store its 512 compact [`SmuSummary`] values into one sparse
+    /// `VdbGrid` leaf, record each realization's `FMNEBRCK` digest, and drop the full realizations.
+    ///
+    /// Returns a BLAKE3 digest folding the `realizations` canonical `FMNEBRCK` digests of this brick.
+    ///
+    /// # Errors
+    /// - [`GeostatError::DigestMismatch`] (`FMINE-REF-505`) if `spec.spec_hash != self.spec_hash`.
+    /// - [`GeostatError::Invalid`] if `realizations == 0`, `spec.grid != self.grid`, `coord` is out
+    ///   of bounds, or summary/back-transform inputs are invalid.
+    pub fn populate_brick(
+        &mut self,
+        spec: &BrickRegenSpec,
+        coord: BrickCoord,
+        realizations: u32,
+        conditioning: &[ConditioningPoint],
+        transform: &NormalScoreTransform,
+        meta: &SmuSummaryMeta,
+    ) -> Result<Digest32, GeostatError> {
+        if spec.spec_hash != self.spec_hash {
+            return Err(GeostatError::DigestMismatch {
+                expected: self.spec_hash.to_hex(),
+                actual: spec.spec_hash.to_hex(),
+            });
+        }
+        if spec.grid != self.grid {
+            return Err(GeostatError::invalid(
+                "sparse_brick.grid",
+                "spec.grid does not match SparseBrickSummaryGrid geometry",
+            ));
+        }
+        if realizations == 0 {
+            return Err(GeostatError::invalid(
+                "sparse_brick.realizations",
+                "at least one realization is required",
+            ));
+        }
+        let _ = coord.pack_key()?;
+        check_conditioning(conditioning)?;
+
+        let r_count = realizations as usize;
+        let mut node_reals: Vec<Vec<Qty<SampleValue>>> = (0..BRICK_NODES)
+            .map(|_| Vec::with_capacity(r_count))
+            .collect();
+        let mut digests: Vec<(u32, Digest32)> = Vec::with_capacity(r_count);
+
+        for r in 0..realizations {
+            let brick = regenerate_brick(spec, r, coord, conditioning)?;
+            digests.push((r, brick.digest));
+            for (idx, &ns_val) in brick.values.iter().enumerate() {
+                let phys = transform.back_transform(NormalScore(ns_val))?;
+                node_reals[idx].push(phys.0);
+            }
+        }
+
+        let coords_raw = self.grid.brick_node_coords_raw(coord);
+        let mut summaries = Vec::with_capacity(BRICK_NODES);
+        for (idx, reals) in node_reals.iter().enumerate() {
+            let mut node_meta = *meta;
+            if !conditioning.is_empty() {
+                let p = coords_raw[idx];
+                let mut best_sq = f64::INFINITY;
+                for c in conditioning {
+                    let cp = q3(c.pos_m);
+                    let dx = p[0] - cp[0];
+                    let dy = p[1] - cp[1];
+                    let dz = p[2] - cp[2];
+                    let d2 = dx * dx + dy * dy + dz * dz;
+                    if d2 < best_sq {
+                        best_sq = d2;
+                    }
+                }
+                node_meta.distance_to_data_m = Qty::new(det::sqrt(best_sq));
+            }
+            summaries.push(summarize_smu_ensemble(reals, &node_meta)?);
+        }
+
+        // Commit atomically after every realization and summary has succeeded.
+        for ix in 0..BRICK_EDGE {
+            for iy in 0..BRICK_EDGE {
+                for iz in 0..BRICK_EDGE {
+                    let idx = ix * (BRICK_EDGE * BRICK_EDGE) + iy * BRICK_EDGE + iz;
+                    self.vdb.set(coord.voxel_coord(ix, iy, iz), summaries[idx]);
+                }
+            }
+        }
+        let mut fold_buf = Vec::with_capacity(8 + 12 + 4 + r_count * 32);
+        fold_buf.extend_from_slice(b"FMNEVDBB");
+        fold_buf.extend_from_slice(&coord.bx.to_le_bytes());
+        fold_buf.extend_from_slice(&coord.by.to_le_bytes());
+        fold_buf.extend_from_slice(&coord.bz.to_le_bytes());
+        fold_buf.extend_from_slice(&realizations.to_le_bytes());
+        for (r, d) in digests {
+            self.brick_digests.insert((coord, r), d);
+            fold_buf.extend_from_slice(d.as_bytes());
+        }
+        self.active_bricks.insert(coord, realizations);
+        Ok(blake3_hash(&fold_buf))
+    }
+
+    /// Regenerate `(coord, realization)` on demand and verify `G-STRATA-5` (`FMINE-REF-505`) against
+    /// the canonical `FMNEBRCK` digest stored when this brick was populated.
+    ///
+    /// # Errors
+    /// - [`GeostatError::Invalid`] if `(coord, realization)` was not populated in this store.
+    /// - [`GeostatError::DigestMismatch`] (`FMINE-REF-505`) if `spec.spec_hash` or the regenerated
+    ///   brick digest does not match the recorded digest.
+    pub fn regenerate_verified_brick(
+        &self,
+        spec: &BrickRegenSpec,
+        realization: u32,
+        coord: BrickCoord,
+        conditioning: &[ConditioningPoint],
+    ) -> Result<RegeneratedBrick, GeostatError> {
+        let Some(expected) = self.expected_brick_digest(coord, realization) else {
+            return Err(GeostatError::invalid(
+                "sparse_brick.coord",
+                format!(
+                    "brick ({}, {}, {}) realization {realization} is not populated",
+                    coord.bx, coord.by, coord.bz
+                ),
+            ));
+        };
+        if spec.spec_hash != self.spec_hash {
+            return Err(GeostatError::DigestMismatch {
+                expected: self.spec_hash.to_hex(),
+                actual: spec.spec_hash.to_hex(),
+            });
+        }
+        let brick = regenerate_brick(spec, realization, coord, conditioning)?;
+        verify_brick_regeneration(expected, &brick)?;
+        Ok(brick)
+    }
+}
 
 /// Inputs for computing a compact [`SmuSummary`] from an ensemble of physical-space SMU values.
 #[derive(Clone, Copy, Debug, PartialEq)]

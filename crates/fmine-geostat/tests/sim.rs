@@ -10,11 +10,11 @@ use fmine_geostat::model::{Model, Ranges, Rotation, Shape, Structure};
 use fmine_geostat::sim::{
     BRICK_NODES, BrickCoord, BrickGridSpec, BrickRegenSpec, ConditioningPoint, CrossCorrelation,
     GaussianMean, NormalScore, NormalScoreTransform, OriginalValue, SgsConfig, SignedDistanceM,
-    SkParams, SkResult, SmuSummary, SmuSummaryMeta, SoftContactSpec, SubCellNode, TailModel,
-    TransformedSubCell, TransitionWidthM, TurningBandsConfig, TurningBandsField, ValueSpace,
-    back_transform_and_regularize, background_rng_key, blend_soft_contact,
-    blend_soft_contact_fields, brick_merkle_root, regenerate_brick, regularize_subcells,
-    sgs_simulate, simple_krige, strata_bg_partition, summarize_smu_ensemble,
+    SkParams, SkResult, SmuSummary, SmuSummaryMeta, SoftContactSpec, SparseBrickSummaryGrid,
+    SubCellNode, TailModel, TransformedSubCell, TransitionWidthM, TurningBandsConfig,
+    TurningBandsField, ValueSpace, back_transform_and_regularize, background_rng_key,
+    blend_soft_contact, blend_soft_contact_fields, brick_merkle_root, regenerate_brick,
+    regularize_subcells, sgs_simulate, simple_krige, strata_bg_partition, summarize_smu_ensemble,
     turning_bands_simulate, verify_brick_regeneration,
 };
 use fmine_geostat::{GeostatError, Length, Qty};
@@ -981,4 +981,140 @@ fn test_bitwise_portable_golden_digests_sgs_turning_bands_and_bricks() {
         "7142557a987e8ca93c6d9e3b4328541d18d0604b01cce4ba03eddf4020285b20",
         "Brick Merkle root BitwisePortable golden digest drifted"
     );
+}
+
+#[test]
+fn test_vdb_sparse_brick_summary_grid_leaf_alignment_budget_and_g_strata_5() {
+    let model = Model::new(
+        Qty::new(0.05),
+        vec![Structure {
+            shape: Shape::Spherical,
+            sill: Qty::new(0.95),
+            ranges: iso_ranges(50.0),
+            rotation: Rotation::NONE,
+        }],
+    )
+    .unwrap();
+    let conditioning = vec![
+        ConditioningPoint {
+            pos_m: pt([15.0, 15.0, 15.0]),
+            value: Qty::new(0.8),
+        },
+        ConditioningPoint {
+            pos_m: pt([55.0, 25.0, 20.0]),
+            value: Qty::new(-0.5),
+        },
+    ];
+    let search = Search {
+        radii: iso_ranges(120.0),
+        rotation: Rotation::NONE,
+        min_samples: 1,
+        max_samples: 8,
+    };
+    let grid = BrickGridSpec::new(pt([0.0, 0.0, 0.0]), pt([5.0, 5.0, 5.0])).unwrap();
+    let spec_hash = blake3_hash(b"bd240-vdb-sparse-brick-spec-v1");
+    let spec = BrickRegenSpec {
+        spec_hash,
+        seed_root: 0xBD24_0001,
+        partition: 1,
+        domain: 3,
+        var_group: 1,
+        model,
+        n_lines: 32,
+        search,
+        prior_mean: GaussianMean(Qty::new(0.0)),
+        grid,
+    };
+
+    // Monotone physical-space grade samples for normal-score back-transform.
+    let samples: Vec<_> = (1..=32).map(|k| Qty::new(0.25 * f64::from(k))).collect();
+    let tails = TailModel::linear(OriginalValue(Qty::new(0.0)), OriginalValue(Qty::new(10.0)));
+    let nst = NormalScoreTransform::fit(&samples, tails).unwrap();
+    let meta = SmuSummaryMeta {
+        cutoffs: [
+            Qty::new(1.0),
+            Qty::new(2.0),
+            Qty::new(4.0),
+            Qty::new(f64::INFINITY),
+        ],
+        distance_to_data_m: Qty::new(0.0),
+        domain_probs: [Qty::new(1.0), Qty::new(0.0), Qty::new(0.0), Qty::new(0.0)],
+        domain_ids: [3, 0, 0, 0],
+        soft_contact: false,
+    };
+
+    let mut store = SparseBrickSummaryGrid::new(spec_hash, grid).unwrap();
+    let active_coords = [
+        BrickCoord::new(0, 0, 0).unwrap(),
+        BrickCoord::new(1, 0, 0).unwrap(),
+        BrickCoord::new(-1, 0, -1).unwrap(),
+    ];
+    for &c in &active_coords {
+        let _ = store
+            .populate_brick(&spec, c, 4, &conditioning, &nst, &meta)
+            .unwrap();
+    }
+
+    // 1. Exact 1-to-1 leaf alignment: 3 active 8x8x8 bricks => 3 VdbGrid leaves, 1536 active voxels.
+    assert_eq!(store.active_brick_count(), 3);
+    assert_eq!(store.active_voxel_count(), (3 * BRICK_NODES) as u64);
+    let stats = store.memory_stats();
+    assert_eq!(stats.leaves, 3);
+    assert_eq!(stats.active, 1_536);
+    assert!(
+        stats.bytes_per_active.value() <= 64.0,
+        "VdbGrid resident summary bytes/active {:.2} exceeded 64 B/block budget",
+        stats.bytes_per_active.value()
+    );
+
+    // 2. Unpopulated air/waste brick stays absent (0 wasted leaves); negative brick voxel is present.
+    assert!(store.get_summary([16, 0, 0]).is_none());
+    let neg_summary = store
+        .get_summary([-8, 0, -8])
+        .expect("negative brick (-1,0,-1) origin voxel must be active");
+    assert_eq!(neg_summary.realization_count, 4);
+    assert_eq!(neg_summary.flags & 1, 1);
+    assert!(neg_summary.p10_metal <= neg_summary.p50_metal);
+    assert!(neg_summary.p50_metal <= neg_summary.p90_metal);
+    assert!(neg_summary.distance_to_data_m > 0.0);
+
+    // 3. On-demand regeneration verifies G-STRATA-5 identically and matches brick_merkle_root.
+    let mut direct_pairs = Vec::new();
+    for &c in &active_coords {
+        let regen = store
+            .regenerate_verified_brick(&spec, 2, c, &conditioning)
+            .unwrap();
+        assert_eq!(regen.values.len(), BRICK_NODES);
+        direct_pairs.push((c, regen.digest));
+    }
+    assert_eq!(
+        store.merkle_root_for_realization(2),
+        brick_merkle_root(&direct_pairs)
+    );
+
+    // 4. Tampered seed or mismatched spec_hash refuses with G-STRATA-5 (FMINE-REF-505).
+    let mut tampered_seed = spec.clone();
+    tampered_seed.seed_root ^= 1;
+    let err_seed = store
+        .regenerate_verified_brick(&tampered_seed, 2, active_coords[0], &conditioning)
+        .unwrap_err();
+    assert_eq!(err_seed.to_refusal().code, "FMINE-REF-505");
+
+    let mut tampered_hash = spec;
+    tampered_hash.spec_hash = blake3_hash(b"wrong-spec-hash");
+    let err_hash = store
+        .regenerate_verified_brick(&tampered_hash, 2, active_coords[0], &conditioning)
+        .unwrap_err();
+    assert_eq!(err_hash.to_refusal().code, "FMINE-REF-505");
+
+    // Unpopulated brick refuses with Invalid.
+    let err_missing = store
+        .regenerate_verified_brick(
+            &tampered_seed,
+            0,
+            BrickCoord::new(5, 5, 5).unwrap(),
+            &conditioning,
+        )
+        .unwrap_err();
+    assert!(matches!(err_missing, GeostatError::Invalid { .. }));
 }
