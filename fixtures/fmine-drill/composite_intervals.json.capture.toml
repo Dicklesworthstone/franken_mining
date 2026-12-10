@@ -1,0 +1,10 @@
+# Capture record (§33.2, GATE-ORACLE-01) for composite_intervals.json: GATE-STRATA-G1 independent drillhole compositing oracle (BD-238).
+oracle = "Python 3 exact fractions.Fraction downhole drillhole compositor (zero shared Rust code)"
+version = "Python 3.12+ (stdlib fractions.Fraction)"
+platform = "aarch64-apple-darwin"
+inputs_digest = "sha256:3f04bb2fed8dcb54a5884bbf8d5b5514c2f61fc090428148b0c5d0caaf318340"
+outputs_digest = "sha256:0462fc4e303a692c83ebc9e69ceb369ad283eb7f86687b5c9c0ac648d5b694aa"
+command = "python3 -I scripts/oracle/drill_composite_oracle.py"
+captured_by = "jemanuel (independent Python exact-rational lab-lane capture)"
+date = "2026-12-10"
+licence = "MIT (this repository's licence)"

@@ -3091,6 +3091,7 @@ dependencies = [
  "fmine-claim",
  "fmine-cli",
  "fmine-core",
+ "fmine-drill",
  "fmine-evidence",
  "fmine-fa-bridge",
  "fmine-gen",

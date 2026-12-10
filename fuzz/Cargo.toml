@@ -23,6 +23,7 @@ fmine-units = { path = "../crates/fmine-units" }
 fmine-calib = { path = "../crates/fmine-calib" }
 fmine-cli = { path = "../crates/fmine-cli" }
 fmine-evidence = { path = "../crates/fmine-evidence" }
+fmine-explore = { path = "../crates/fmine-explore" }
 fmine-ledger = { path = "../crates/fmine-ledger" }
 fmine-optimize = { path = "../crates/fmine-optimize" }
 fmine-object = { path = "../crates/fmine-object" }
@@ -205,6 +206,48 @@ bench = false
 [[bin]]
 name = "lint"
 path = "fuzz_targets/lint.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "zip_inflate"
+path = "fuzz_targets/zip_inflate.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "intercept"
+path = "fuzz_targets/intercept.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "met_balance"
+path = "fuzz_targets/met_balance.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lab_certificate"
+path = "fuzz_targets/lab_certificate.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "redact"
+path = "fuzz_targets/redact.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "minelib_report"
+path = "fuzz_targets/minelib_report.rs"
 test = false
 doc = false
 bench = false

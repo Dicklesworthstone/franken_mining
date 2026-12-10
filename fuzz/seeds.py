@@ -456,7 +456,8 @@ def main() -> None:
                                      ("codec", "anchor", "journal", "xlsx", "numfmt", "registry", "record", "html",
                                       "cli", "cli_run", "pit", "cpit", "pcpsp", "omf", "ledger",
                                       "segment", "cas", "dxf", "las", "csv", "quarantine", "acquire",
-                                      "strings", "numtok", "lint")}
+                                      "strings", "numtok", "lint", "zip_inflate", "intercept",
+                                      "met_balance", "lab_certificate", "redact", "minelib_report")}
 
     # omf: every geometry and attribute type in v1 and v2 pages, then with pages and row groups split small and
     # bit-packed levels; then the omf-rust samples, when FMINE_OMF_DIR names a checkout.
@@ -833,6 +834,58 @@ def main() -> None:
              "Site Bb's AISC was $2,000/oz in Q1 2030; Region North AISC per ounce sold was $2,830/oz in Q1 2030."]
     seeds["lint"] += [bytes([s]) + d.encode() for d in cited for s in (0, 6)]
     seeds["lint"] += [bytes([s]) + d.encode() for d in plain + drafts for s in (1, 7)]
+
+    # zip_inflate: stored and deflated valid ZIP workbooks plus synthetic (name, body) pairs separated by 0xFF.
+    seeds["zip_inflate"] += [
+        b"\x00" + workbook(zipfile.ZIP_STORED),
+        b"\x00" + workbook(zipfile.ZIP_DEFLATED),
+        b"\x01a.txt\xffhello\xffdir/b.bin\xff\x00\x01\x02\x03",
+        b"\x01empty.dat\xff",
+    ]
+
+    # intercept: grammar phrases (including / within / single / default hole) and cited-mode NUL-separated rows.
+    seeds["intercept"] += [
+        b"\x00Hole FM24-209D: 1.6 m @ 30.6 g/t within 16.3 m @ 47.07 g/t",
+        b"\x00DDH-001: 18.5 m @ 6.40 g/t Au from 120.5 m to 139.0 m including 2.5 m @ 24.00 g/t Au",
+        b"\x00RC-14: 32.8 ft @ 0.45 oz/st AuEq",
+        b"\x0012.0 m @ 1.85% Cu\x00SYN-01",
+        b"\x01SYN-01\x00120.5\x00139.0\x0018.5\x006.40\x00Au",
+        b"\x07SYN-02\x00\x00\x0032.8\x000.45\x00AuEq",
+    ]
+
+    # met_balance: one synthetic CSV per recovery-led dialect family (Refuse and Strip policies) plus malformed tokens.
+    met_families = ("met_balance_month_v1", "met_sampler_record_v1", "met_assay_record_v1",
+                    "met_shipment_v1", "met_feed_tag_v1")
+    for fam_idx, fam_id in enumerate(met_families):
+        cols = dialects.get(fam_id, [])
+        if cols:
+            head = ",".join(c for c, _, _ in cols)
+            r1 = ",".join(cell(c, u, p, 1) for c, u, p in cols)
+            r2 = ",".join(cell(c, u, p, 2) for c, u, p in cols)
+            csv_body = f"{head}\n{r1}\n{r2}\n".encode()
+            seeds["met_balance"] += [
+                bytes([fam_idx]) + csv_body,
+                bytes([fam_idx | 0x08 | 0x10]) + csv_body,
+            ]
+    seeds["met_balance"].append(b"\x0091.9,91.67,1,234.50,-0.005%,bad..num,")
+
+    # lab_certificate: valid PDF/CSV payloads under None, matching, and mismatched stated SHA-256 selectors.
+    for sel in (0, 1, 2):
+        seeds["lab_certificate"].append(
+            bytes([sel]) + b"CERT-SYN-001\x00SYN-LAB\x00application/pdf\x00%PDF-1.4\n% synthetic lab cert\n"
+        )
+    seeds["lab_certificate"].append(b"\x00CERT-EMPTY\x00SYN-LAB\x00text/csv\x00")
+
+    # redact: inline emails, phones, GPS pairs, repeated uppercase clauses, UTM northings, and NUL-split rows.
+    seeds["redact"] += [
+        b"\x01Synthetic Person\x004500000\x002026-0001\x00CONTACT: Alice <alice@example.invalid>; tel: 555-123-4567; -12.3456,25.6789; SIGNED BY: Bob",
+        b"\x00\x004500000\x001045821\x00" + b"tel:555-0100; " * 32,
+        b"\x01Name\x0012345.6\x00DH-01\x00Clean operational summary with zero PII tokens.",
+    ]
+
+    # minelib_report: valid UPIT+PREC+candidate triples, rounding enabled, block listing, and tampered digest.
+    for sel, pick in ((2, ""), (0x52, "0 1 2 3"), (0x32, ""), (0x82, ""), (0x0f, "")):
+        seeds["minelib_report"].append(bytes([sel]) + f"{upit}\0{prec}\0{pick}".encode())
 
     for target, items in seeds.items():
         d = out / target

@@ -1,0 +1,975 @@
+{
+  "schema": "fmine.drill_composite_oracle.v1",
+  "oracle": "Python 3.15.0 exact fractions.Fraction downhole compositor",
+  "generator": "scripts/oracle/drill_composite_oracle.py",
+  "cases": [
+    {
+      "name": "bench_length_keep_multi_domain",
+      "rule": {
+        "length_mm": 2000,
+        "weighting": "Length",
+        "residual": {
+          "kind": "Keep"
+        },
+        "additivity": "IntensiveWeighted"
+      },
+      "domains": [
+        {
+          "code": "OX",
+          "from_mm": 0,
+          "to_mm": 5000
+        },
+        {
+          "code": "TR",
+          "from_mm": 5000,
+          "to_mm": 9500
+        },
+        {
+          "code": "FR",
+          "from_mm": 9500,
+          "to_mm": 14000
+        }
+      ],
+      "inputs": [
+        {
+          "from_mm": 0,
+          "to_mm": 1200,
+          "lo": "1.25",
+          "hi": "1.25",
+          "mass_kg": null
+        },
+        {
+          "from_mm": 1200,
+          "to_mm": 2700,
+          "lo": "2.40",
+          "hi": "2.40",
+          "mass_kg": null
+        },
+        {
+          "from_mm": 2700,
+          "to_mm": 4300,
+          "lo": "0.85",
+          "hi": "0.85",
+          "mass_kg": null
+        },
+        {
+          "from_mm": 4300,
+          "to_mm": 6100,
+          "lo": "3.60",
+          "hi": "3.60",
+          "mass_kg": null
+        },
+        {
+          "from_mm": 6100,
+          "to_mm": 8000,
+          "lo": "5.10",
+          "hi": "5.10",
+          "mass_kg": null
+        },
+        {
+          "from_mm": 8000,
+          "to_mm": 10200,
+          "lo": "2.95",
+          "hi": "2.95",
+          "mass_kg": null
+        },
+        {
+          "from_mm": 10200,
+          "to_mm": 12500,
+          "lo": "7.20",
+          "hi": "7.20",
+          "mass_kg": null
+        },
+        {
+          "from_mm": 12500,
+          "to_mm": 14000,
+          "lo": "4.05",
+          "hi": "4.05",
+          "mass_kg": null
+        }
+      ],
+      "composites": [
+        {
+          "domain": "OX",
+          "from_mm": 0,
+          "to_mm": 2000,
+          "sampled_mm": 2000,
+          "weight": 2000.0,
+          "lo": 1.71,
+          "hi": 1.71,
+          "inputs": [
+            0,
+            1
+          ]
+        },
+        {
+          "domain": "OX",
+          "from_mm": 2000,
+          "to_mm": 4000,
+          "sampled_mm": 2000,
+          "weight": 2000.0,
+          "lo": 1.3925,
+          "hi": 1.3925,
+          "inputs": [
+            1,
+            2
+          ]
+        },
+        {
+          "domain": "OX",
+          "from_mm": 4000,
+          "to_mm": 5000,
+          "sampled_mm": 1000,
+          "weight": 1000.0,
+          "lo": 2.775,
+          "hi": 2.775,
+          "inputs": [
+            2,
+            3
+          ]
+        },
+        {
+          "domain": "TR",
+          "from_mm": 5000,
+          "to_mm": 7000,
+          "sampled_mm": 2000,
+          "weight": 2000.0,
+          "lo": 4.275,
+          "hi": 4.275,
+          "inputs": [
+            3,
+            4
+          ]
+        },
+        {
+          "domain": "TR",
+          "from_mm": 7000,
+          "to_mm": 9000,
+          "sampled_mm": 2000,
+          "weight": 2000.0,
+          "lo": 4.025,
+          "hi": 4.025,
+          "inputs": [
+            4,
+            5
+          ]
+        },
+        {
+          "domain": "TR",
+          "from_mm": 9000,
+          "to_mm": 9500,
+          "sampled_mm": 500,
+          "weight": 500.0,
+          "lo": 2.95,
+          "hi": 2.95,
+          "inputs": [
+            5
+          ]
+        },
+        {
+          "domain": "FR",
+          "from_mm": 9500,
+          "to_mm": 11500,
+          "sampled_mm": 2000,
+          "weight": 2000.0,
+          "lo": 5.7125,
+          "hi": 5.7125,
+          "inputs": [
+            5,
+            6
+          ]
+        },
+        {
+          "domain": "FR",
+          "from_mm": 11500,
+          "to_mm": 13500,
+          "sampled_mm": 2000,
+          "weight": 2000.0,
+          "lo": 5.625,
+          "hi": 5.625,
+          "inputs": [
+            6,
+            7
+          ]
+        },
+        {
+          "domain": "FR",
+          "from_mm": 13500,
+          "to_mm": 14000,
+          "sampled_mm": 500,
+          "weight": 500.0,
+          "lo": 4.05,
+          "hi": 4.05,
+          "inputs": [
+            7
+          ]
+        }
+      ],
+      "dropped": [],
+      "conservation_inputs_lo": 51755.0,
+      "conservation_inputs_hi": 51755.0
+    },
+    {
+      "name": "residual_merge_below_boundary",
+      "rule": {
+        "length_mm": 2000,
+        "weighting": "Length",
+        "residual": {
+          "kind": "MergeBelow",
+          "min_mm": 1000
+        },
+        "additivity": "IntensiveWeighted"
+      },
+      "domains": [
+        {
+          "code": "SHORT_MERGE",
+          "from_mm": 0,
+          "to_mm": 4800
+        },
+        {
+          "code": "EXACT_KEEP",
+          "from_mm": 4800,
+          "to_mm": 9800
+        },
+        {
+          "code": "TINY_SOLE",
+          "from_mm": 9800,
+          "to_mm": 10500
+        }
+      ],
+      "inputs": [
+        {
+          "from_mm": 0,
+          "to_mm": 3000,
+          "lo": "1.50",
+          "hi": "1.50",
+          "mass_kg": null
+        },
+        {
+          "from_mm": 3000,
+          "to_mm": 6500,
+          "lo": "4.20",
+          "hi": "4.20",
+          "mass_kg": null
+        },
+        {
+          "from_mm": 6500,
+          "to_mm": 10500,
+          "lo": "2.80",
+          "hi": "2.80",
+          "mass_kg": null
+        }
+      ],
+      "composites": [
+        {
+          "domain": "SHORT_MERGE",
+          "from_mm": 0,
+          "to_mm": 2000,
+          "sampled_mm": 2000,
+          "weight": 2000.0,
+          "lo": 1.5,
+          "hi": 1.5,
+          "inputs": [
+            0
+          ]
+        },
+        {
+          "domain": "SHORT_MERGE",
+          "from_mm": 2000,
+          "to_mm": 4800,
+          "sampled_mm": 2800,
+          "weight": 2800.0,
+          "lo": 3.2357142857142858,
+          "hi": 3.2357142857142858,
+          "inputs": [
+            0,
+            1
+          ]
+        },
+        {
+          "domain": "EXACT_KEEP",
+          "from_mm": 4800,
+          "to_mm": 6800,
+          "sampled_mm": 2000,
+          "weight": 2000.0,
+          "lo": 3.99,
+          "hi": 3.99,
+          "inputs": [
+            1,
+            2
+          ]
+        },
+        {
+          "domain": "EXACT_KEEP",
+          "from_mm": 6800,
+          "to_mm": 8800,
+          "sampled_mm": 2000,
+          "weight": 2000.0,
+          "lo": 2.8,
+          "hi": 2.8,
+          "inputs": [
+            2
+          ]
+        },
+        {
+          "domain": "EXACT_KEEP",
+          "from_mm": 8800,
+          "to_mm": 9800,
+          "sampled_mm": 1000,
+          "weight": 1000.0,
+          "lo": 2.8,
+          "hi": 2.8,
+          "inputs": [
+            2
+          ]
+        },
+        {
+          "domain": "TINY_SOLE",
+          "from_mm": 9800,
+          "to_mm": 10500,
+          "sampled_mm": 700,
+          "weight": 700.0,
+          "lo": 2.8,
+          "hi": 2.8,
+          "inputs": [
+            2
+          ]
+        }
+      ],
+      "dropped": [],
+      "conservation_inputs_lo": 30400.0,
+      "conservation_inputs_hi": 30400.0
+    },
+    {
+      "name": "residual_drop_below_and_conservation",
+      "rule": {
+        "length_mm": 2000,
+        "weighting": "Length",
+        "residual": {
+          "kind": "DropBelow",
+          "min_mm": 1200
+        },
+        "additivity": "IntensiveWeighted"
+      },
+      "domains": [
+        {
+          "code": "HG",
+          "from_mm": 1000,
+          "to_mm": 6100
+        },
+        {
+          "code": "LG",
+          "from_mm": 6100,
+          "to_mm": 11300
+        }
+      ],
+      "inputs": [
+        {
+          "from_mm": 0,
+          "to_mm": 3500,
+          "lo": "6.30",
+          "hi": "6.30",
+          "mass_kg": null
+        },
+        {
+          "from_mm": 3500,
+          "to_mm": 7500,
+          "lo": "2.15",
+          "hi": "2.15",
+          "mass_kg": null
+        },
+        {
+          "from_mm": 7500,
+          "to_mm": 12000,
+          "lo": "0.95",
+          "hi": "0.95",
+          "mass_kg": null
+        }
+      ],
+      "composites": [
+        {
+          "domain": "HG",
+          "from_mm": 1000,
+          "to_mm": 3000,
+          "sampled_mm": 2000,
+          "weight": 2000.0,
+          "lo": 6.3,
+          "hi": 6.3,
+          "inputs": [
+            0
+          ]
+        },
+        {
+          "domain": "HG",
+          "from_mm": 3000,
+          "to_mm": 5000,
+          "sampled_mm": 2000,
+          "weight": 2000.0,
+          "lo": 3.1875,
+          "hi": 3.1875,
+          "inputs": [
+            0,
+            1
+          ]
+        },
+        {
+          "domain": "LG",
+          "from_mm": 6100,
+          "to_mm": 8100,
+          "sampled_mm": 2000,
+          "weight": 2000.0,
+          "lo": 1.79,
+          "hi": 1.79,
+          "inputs": [
+            1,
+            2
+          ]
+        },
+        {
+          "domain": "LG",
+          "from_mm": 8100,
+          "to_mm": 10100,
+          "sampled_mm": 2000,
+          "weight": 2000.0,
+          "lo": 0.95,
+          "hi": 0.95,
+          "inputs": [
+            2
+          ]
+        },
+        {
+          "domain": "LG",
+          "from_mm": 10100,
+          "to_mm": 11300,
+          "sampled_mm": 1200,
+          "weight": 1200.0,
+          "lo": 0.95,
+          "hi": 0.95,
+          "inputs": [
+            2
+          ]
+        }
+      ],
+      "dropped": [
+        {
+          "domain": "HG",
+          "from_mm": 5000,
+          "to_mm": 6100,
+          "sampled_mm": 1100,
+          "weight": 1100.0,
+          "lo": 2.15,
+          "hi": 2.15,
+          "inputs": [
+            1
+          ]
+        }
+      ],
+      "conservation_inputs_lo": 27960.0,
+      "conservation_inputs_hi": 27960.0
+    },
+    {
+      "name": "residual_distribute_equal_cuts",
+      "rule": {
+        "length_mm": 2000,
+        "weighting": "Length",
+        "residual": {
+          "kind": "Distribute"
+        },
+        "additivity": "IntensiveWeighted"
+      },
+      "domains": [
+        {
+          "code": "D1",
+          "from_mm": 0,
+          "to_mm": 5000
+        },
+        {
+          "code": "D2",
+          "from_mm": 5000,
+          "to_mm": 12300
+        },
+        {
+          "code": "D3",
+          "from_mm": 12300,
+          "to_mm": 13300
+        }
+      ],
+      "inputs": [
+        {
+          "from_mm": 0,
+          "to_mm": 2500,
+          "lo": "3.10",
+          "hi": "3.10",
+          "mass_kg": null
+        },
+        {
+          "from_mm": 2500,
+          "to_mm": 7000,
+          "lo": "1.75",
+          "hi": "1.75",
+          "mass_kg": null
+        },
+        {
+          "from_mm": 7000,
+          "to_mm": 11000,
+          "lo": "4.65",
+          "hi": "4.65",
+          "mass_kg": null
+        },
+        {
+          "from_mm": 11000,
+          "to_mm": 13300,
+          "lo": "2.25",
+          "hi": "2.25",
+          "mass_kg": null
+        }
+      ],
+      "composites": [
+        {
+          "domain": "D1",
+          "from_mm": 0,
+          "to_mm": 1667,
+          "sampled_mm": 1667,
+          "weight": 1667.0,
+          "lo": 3.1,
+          "hi": 3.1,
+          "inputs": [
+            0
+          ]
+        },
+        {
+          "domain": "D1",
+          "from_mm": 1667,
+          "to_mm": 3333,
+          "sampled_mm": 1666,
+          "weight": 1666.0,
+          "lo": 2.425,
+          "hi": 2.425,
+          "inputs": [
+            0,
+            1
+          ]
+        },
+        {
+          "domain": "D1",
+          "from_mm": 3333,
+          "to_mm": 5000,
+          "sampled_mm": 1667,
+          "weight": 1667.0,
+          "lo": 1.75,
+          "hi": 1.75,
+          "inputs": [
+            1
+          ]
+        },
+        {
+          "domain": "D2",
+          "from_mm": 5000,
+          "to_mm": 6825,
+          "sampled_mm": 1825,
+          "weight": 1825.0,
+          "lo": 1.75,
+          "hi": 1.75,
+          "inputs": [
+            1
+          ]
+        },
+        {
+          "domain": "D2",
+          "from_mm": 6825,
+          "to_mm": 8650,
+          "sampled_mm": 1825,
+          "weight": 1825.0,
+          "lo": 4.3719178082191785,
+          "hi": 4.3719178082191785,
+          "inputs": [
+            1,
+            2
+          ]
+        },
+        {
+          "domain": "D2",
+          "from_mm": 8650,
+          "to_mm": 10475,
+          "sampled_mm": 1825,
+          "weight": 1825.0,
+          "lo": 4.65,
+          "hi": 4.65,
+          "inputs": [
+            2
+          ]
+        },
+        {
+          "domain": "D2",
+          "from_mm": 10475,
+          "to_mm": 12300,
+          "sampled_mm": 1825,
+          "weight": 1825.0,
+          "lo": 2.9404109589041094,
+          "hi": 2.9404109589041094,
+          "inputs": [
+            2,
+            3
+          ]
+        },
+        {
+          "domain": "D3",
+          "from_mm": 12300,
+          "to_mm": 13300,
+          "sampled_mm": 1000,
+          "weight": 1000.0,
+          "lo": 2.25,
+          "hi": 2.25,
+          "inputs": [
+            3
+          ]
+        }
+      ],
+      "dropped": [],
+      "conservation_inputs_lo": 39400.0,
+      "conservation_inputs_hi": 39400.0
+    },
+    {
+      "name": "mass_weighted_variable_density",
+      "rule": {
+        "length_mm": 2000,
+        "weighting": "Mass",
+        "residual": {
+          "kind": "Keep"
+        },
+        "additivity": "IntensiveWeighted"
+      },
+      "domains": [
+        {
+          "code": "SULF",
+          "from_mm": 0,
+          "to_mm": 4500
+        }
+      ],
+      "inputs": [
+        {
+          "from_mm": 0,
+          "to_mm": 1000,
+          "lo": "1.00",
+          "hi": "1.00",
+          "mass_kg": "2.4"
+        },
+        {
+          "from_mm": 1000,
+          "to_mm": 2500,
+          "lo": "6.00",
+          "hi": "6.00",
+          "mass_kg": "6.15"
+        },
+        {
+          "from_mm": 2500,
+          "to_mm": 4500,
+          "lo": "2.50",
+          "hi": "2.50",
+          "mass_kg": "5.2"
+        }
+      ],
+      "composites": [
+        {
+          "domain": "SULF",
+          "from_mm": 0,
+          "to_mm": 2000,
+          "sampled_mm": 2000,
+          "weight": 6.5,
+          "lo": 4.153846153846154,
+          "hi": 4.153846153846154,
+          "inputs": [
+            0,
+            1
+          ]
+        },
+        {
+          "domain": "SULF",
+          "from_mm": 2000,
+          "to_mm": 4000,
+          "sampled_mm": 2000,
+          "weight": 5.95,
+          "lo": 3.7058823529411766,
+          "hi": 3.7058823529411766,
+          "inputs": [
+            1,
+            2
+          ]
+        },
+        {
+          "domain": "SULF",
+          "from_mm": 4000,
+          "to_mm": 4500,
+          "sampled_mm": 500,
+          "weight": 1.3,
+          "lo": 2.5,
+          "hi": 2.5,
+          "inputs": [
+            2
+          ]
+        }
+      ],
+      "dropped": [],
+      "conservation_inputs_lo": 52.3,
+      "conservation_inputs_hi": 52.3
+    },
+    {
+      "name": "unsampled_gaps_and_empty_composite",
+      "rule": {
+        "length_mm": 2000,
+        "weighting": "Length",
+        "residual": {
+          "kind": "Keep"
+        },
+        "additivity": "IntensiveWeighted"
+      },
+      "domains": [
+        {
+          "code": "VEIN",
+          "from_mm": 0,
+          "to_mm": 8000
+        }
+      ],
+      "inputs": [
+        {
+          "from_mm": 0,
+          "to_mm": 1500,
+          "lo": "4.50",
+          "hi": "4.50",
+          "mass_kg": null
+        },
+        {
+          "from_mm": 4500,
+          "to_mm": 6500,
+          "lo": "8.20",
+          "hi": "8.20",
+          "mass_kg": null
+        }
+      ],
+      "composites": [
+        {
+          "domain": "VEIN",
+          "from_mm": 0,
+          "to_mm": 2000,
+          "sampled_mm": 1500,
+          "weight": 1500.0,
+          "lo": 4.5,
+          "hi": 4.5,
+          "inputs": [
+            0
+          ]
+        },
+        {
+          "domain": "VEIN",
+          "from_mm": 2000,
+          "to_mm": 4000,
+          "sampled_mm": 0,
+          "weight": 0.0,
+          "lo": null,
+          "hi": null,
+          "inputs": []
+        },
+        {
+          "domain": "VEIN",
+          "from_mm": 4000,
+          "to_mm": 6000,
+          "sampled_mm": 1500,
+          "weight": 1500.0,
+          "lo": 8.2,
+          "hi": 8.2,
+          "inputs": [
+            1
+          ]
+        },
+        {
+          "domain": "VEIN",
+          "from_mm": 6000,
+          "to_mm": 8000,
+          "sampled_mm": 500,
+          "weight": 500.0,
+          "lo": 8.2,
+          "hi": 8.2,
+          "inputs": [
+            1
+          ]
+        }
+      ],
+      "dropped": [],
+      "conservation_inputs_lo": 23150.0,
+      "conservation_inputs_hi": 23150.0
+    },
+    {
+      "name": "censored_below_detection_and_above_upper",
+      "rule": {
+        "length_mm": 2000,
+        "weighting": "Length",
+        "residual": {
+          "kind": "Keep"
+        },
+        "additivity": "IntensiveWeighted"
+      },
+      "domains": [
+        {
+          "code": "CENS",
+          "from_mm": 0,
+          "to_mm": 4000
+        }
+      ],
+      "inputs": [
+        {
+          "from_mm": 0,
+          "to_mm": 1000,
+          "lo": "0",
+          "hi": "0.000005",
+          "mass_kg": null
+        },
+        {
+          "from_mm": 1000,
+          "to_mm": 2500,
+          "lo": "0.00002",
+          "hi": "0.00002",
+          "mass_kg": null
+        },
+        {
+          "from_mm": 2500,
+          "to_mm": 4000,
+          "lo": "0.005",
+          "hi": "1",
+          "mass_kg": null
+        }
+      ],
+      "composites": [
+        {
+          "domain": "CENS",
+          "from_mm": 0,
+          "to_mm": 2000,
+          "sampled_mm": 2000,
+          "weight": 2000.0,
+          "lo": 1e-05,
+          "hi": 1.25e-05,
+          "inputs": [
+            0,
+            1
+          ]
+        },
+        {
+          "domain": "CENS",
+          "from_mm": 2000,
+          "to_mm": 4000,
+          "sampled_mm": 2000,
+          "weight": 2000.0,
+          "lo": 0.003755,
+          "hi": 0.750005,
+          "inputs": [
+            1,
+            2
+          ]
+        }
+      ],
+      "dropped": [],
+      "conservation_inputs_lo": 7.53,
+      "conservation_inputs_hi": 1500.035
+    },
+    {
+      "name": "extensive_additive_contained_metal",
+      "rule": {
+        "length_mm": 2000,
+        "weighting": "Length",
+        "residual": {
+          "kind": "Keep"
+        },
+        "additivity": "ExtensiveAdditive"
+      },
+      "domains": [
+        {
+          "code": "EXT_A",
+          "from_mm": 0,
+          "to_mm": 3000
+        },
+        {
+          "code": "EXT_B",
+          "from_mm": 3000,
+          "to_mm": 6000
+        }
+      ],
+      "inputs": [
+        {
+          "from_mm": 0,
+          "to_mm": 2400,
+          "lo": "12.0",
+          "hi": "12.0",
+          "mass_kg": null
+        },
+        {
+          "from_mm": 2400,
+          "to_mm": 4800,
+          "lo": "18.0",
+          "hi": "18.0",
+          "mass_kg": null
+        },
+        {
+          "from_mm": 4800,
+          "to_mm": 6000,
+          "lo": "9.0",
+          "hi": "9.0",
+          "mass_kg": null
+        }
+      ],
+      "composites": [
+        {
+          "domain": "EXT_A",
+          "from_mm": 0,
+          "to_mm": 2000,
+          "sampled_mm": 2000,
+          "weight": 2000.0,
+          "lo": 10.0,
+          "hi": 10.0,
+          "inputs": [
+            0
+          ]
+        },
+        {
+          "domain": "EXT_A",
+          "from_mm": 2000,
+          "to_mm": 3000,
+          "sampled_mm": 1000,
+          "weight": 1000.0,
+          "lo": 6.5,
+          "hi": 6.5,
+          "inputs": [
+            0,
+            1
+          ]
+        },
+        {
+          "domain": "EXT_B",
+          "from_mm": 3000,
+          "to_mm": 5000,
+          "sampled_mm": 2000,
+          "weight": 2000.0,
+          "lo": 15.0,
+          "hi": 15.0,
+          "inputs": [
+            1,
+            2
+          ]
+        },
+        {
+          "domain": "EXT_B",
+          "from_mm": 5000,
+          "to_mm": 6000,
+          "sampled_mm": 1000,
+          "weight": 1000.0,
+          "lo": 7.5,
+          "hi": 7.5,
+          "inputs": [
+            2
+          ]
+        }
+      ],
+      "dropped": [],
+      "conservation_inputs_lo": 39.0,
+      "conservation_inputs_hi": 39.0
+    }
+  ]
+}

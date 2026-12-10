@@ -185,16 +185,22 @@ fn scrub_text_with_options(input: &str, scrub_phone_tokens: bool) -> (String, us
         "tel:",
         "address:",
     ] {
-        loop {
-            let lower = working.to_ascii_lowercase();
-            let Some(pos) = lower.find(marker) else {
-                break;
-            };
-            let suffix = &working[pos..];
-            let end = suffix.find(';').map_or(working.len(), |semi| pos + semi);
-            working.replace_range(pos..end, REDACTED_MARKER);
-            hits += 1;
+        let lower = working.to_ascii_lowercase();
+        if !lower.contains(marker) {
+            continue;
         }
+        let mut rebuilt = String::with_capacity(working.len());
+        let mut cursor = 0usize;
+        while let Some(rel) = lower[cursor..].find(marker) {
+            let pos = cursor + rel;
+            rebuilt.push_str(&working[cursor..pos]);
+            rebuilt.push_str(REDACTED_MARKER);
+            hits += 1;
+            let suffix = &working[pos..];
+            cursor = suffix.find(';').map_or(working.len(), |semi| pos + semi);
+        }
+        rebuilt.push_str(&working[cursor..]);
+        working = rebuilt;
     }
 
     // 2. Token-level scrub for emails, optional phone numbers (>=7 digits), and decimal GPS pairs.
@@ -458,5 +464,16 @@ mod tests {
         );
         assert_eq!(email_in_id.cells[0], REDACTED_MARKER);
         assert_eq!(email_in_id.cells[1], "1045822");
+    }
+
+    #[test]
+    fn test_scrub_free_text_is_linear_on_repeated_clauses_and_idempotent() {
+        let repeated = "tel:555-1234; ".repeat(2_000);
+        let (once, hits) = scrub_free_text(&repeated);
+        assert_eq!(hits, 2_000);
+        assert!(!once.contains("555-1234"));
+        let (twice, second_hits) = scrub_free_text(&once);
+        assert_eq!(twice, once);
+        assert_eq!(second_hits, 0);
     }
 }

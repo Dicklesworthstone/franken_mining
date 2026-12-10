@@ -837,3 +837,148 @@ fn test_simulation_refusals_cover_domain_and_singularity() {
         "FMINE-REF-109"
     );
 }
+
+#[test]
+fn test_bitwise_portable_golden_digests_sgs_turning_bands_and_bricks() {
+    // Pinned BitwisePortable golden digests (BD-239): verified bit-identical in debug and release on
+    // aarch64-apple-darwin (`xtask check-det` enforces zero std transcendentals) and pinned for
+    // cross-architecture verification on x86_64-unknown-linux-gnu.
+    let model = Model::new(
+        Qty::new(0.08),
+        vec![
+            Structure {
+                shape: Shape::Spherical,
+                sill: Qty::new(0.42),
+                ranges: Ranges {
+                    major_m: Qty::new(65.0),
+                    semi_m: Qty::new(35.0),
+                    minor_m: Qty::new(18.0),
+                },
+                rotation: Rotation {
+                    azimuth_deg: Qty::new(32.5),
+                    dip_deg: Qty::new(-18.0),
+                    rake_deg: Qty::new(11.0),
+                },
+            },
+            Structure {
+                shape: Shape::Exponential,
+                sill: Qty::new(0.30),
+                ranges: iso_ranges(45.0),
+                rotation: Rotation::NONE,
+            },
+            Structure {
+                shape: Shape::Gaussian,
+                sill: Qty::new(0.20),
+                ranges: iso_ranges(28.0),
+                rotation: Rotation::NONE,
+            },
+        ],
+    )
+    .unwrap();
+
+    let conditioning = [
+        ConditioningPoint {
+            pos_m: pt([500_000.0, 4_500_000.0, 1_200.0]),
+            value: Qty::new(1.45),
+        },
+        ConditioningPoint {
+            pos_m: pt([500_032.0, 4_500_014.0, 1_194.0]),
+            value: Qty::new(-0.85),
+        },
+        ConditioningPoint {
+            pos_m: pt([500_015.0, 4_500_040.0, 1_208.0]),
+            value: Qty::new(0.32),
+        },
+        ConditioningPoint {
+            pos_m: pt([500_048.0, 4_500_031.0, 1_189.0]),
+            value: Qty::new(-1.12),
+        },
+    ];
+    let targets = [
+        pt([500_000.0, 4_500_000.0, 1_200.0]),
+        pt([500_010.0, 4_500_005.0, 1_198.0]),
+        pt([500_022.0, 4_500_019.0, 1_195.0]),
+        pt([500_038.0, 4_500_027.0, 1_202.0]),
+        pt([500_005.0, 4_500_033.0, 1_206.0]),
+        pt([500_044.0, 4_500_008.0, 1_191.0]),
+        pt([500_019.0, 4_500_048.0, 1_211.0]),
+        pt([500_055.0, 4_500_042.0, 1_185.0]),
+    ];
+
+    let search = Search {
+        radii: Ranges {
+            major_m: Qty::new(120.0),
+            semi_m: Qty::new(90.0),
+            minor_m: Qty::new(60.0),
+        },
+        rotation: Rotation {
+            azimuth_deg: Qty::new(32.5),
+            dip_deg: Qty::new(-18.0),
+            rake_deg: Qty::new(11.0),
+        },
+        min_samples: 0,
+        max_samples: 16,
+    };
+
+    let sk = SkParams::new(model.clone(), search, GaussianMean(Qty::new(0.0))).unwrap();
+    let sgs = sgs_simulate(
+        &SgsConfig {
+            sk,
+            rng_key: base_key(17),
+        },
+        &conditioning,
+        &targets,
+    )
+    .unwrap();
+
+    let tb_cfg = TurningBandsConfig::new(
+        model.clone(),
+        64,
+        pt([500_000.0, 4_500_000.0, 1_200.0]),
+        base_key(17),
+    )
+    .unwrap();
+    let tb = turning_bands_simulate(
+        &tb_cfg,
+        &search,
+        GaussianMean(Qty::new(0.0)),
+        &conditioning,
+        &targets,
+    )
+    .unwrap();
+
+    let brick_spec = BrickRegenSpec {
+        spec_hash: blake3_hash(b"bd239-golden-belief-spec-v1"),
+        seed_root: 0x51A7_A239,
+        partition: 1,
+        domain: 7,
+        var_group: 1,
+        model,
+        n_lines: 64,
+        search,
+        prior_mean: GaussianMean(Qty::new(0.0)),
+        grid: BrickGridSpec::new(pt([500_000.0, 4_500_000.0, 1_180.0]), pt([5.0, 5.0, 5.0]))
+            .unwrap(),
+    };
+    let c0 = BrickCoord::new(0, 0, 0).unwrap();
+    let c1 = BrickCoord::new(1, 0, 0).unwrap();
+    let b0 = regenerate_brick(&brick_spec, 17, c0, &conditioning).unwrap();
+    let b1 = regenerate_brick(&brick_spec, 17, c1, &conditioning).unwrap();
+    let merkle = brick_merkle_root(&[(c0, b0.digest), (c1, b1.digest)]);
+
+    assert_eq!(
+        sgs.digest.to_hex(),
+        "f5ed3eb54e641f8448c8e1f615e8170d682bbbe031501fe690fb9fc83c4b50c6",
+        "SGS BitwisePortable golden digest drifted"
+    );
+    assert_eq!(
+        tb.digest.to_hex(),
+        "e2c99a4642dba92115e4c989b80a18729c137541dd38ed68ff4a10b9478db4aa",
+        "Turning-Bands BitwisePortable golden digest drifted"
+    );
+    assert_eq!(
+        merkle.to_hex(),
+        "7142557a987e8ca93c6d9e3b4328541d18d0604b01cce4ba03eddf4020285b20",
+        "Brick Merkle root BitwisePortable golden digest drifted"
+    );
+}

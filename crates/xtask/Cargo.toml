@@ -24,6 +24,7 @@ fmine-time = { path = "../fmine-time" }
 
 [dev-dependencies]
 fmine-cli = { path = "../fmine-cli" }
+fmine-drill = { path = "../fmine-drill" }
 fmine-lp = { path = "../fmine-lp" }
 fmine-metrics = { path = "../fmine-metrics" }
 fmine-numerics = { path = "../fmine-numerics" }

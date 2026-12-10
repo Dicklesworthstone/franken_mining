@@ -405,6 +405,7 @@ dependencies = [
  "fmine-core",
  "fmine-crs",
  "fmine-evidence",
+ "fmine-explore",
  "fmine-io",
  "fmine-ledger",
  "fmine-object",
