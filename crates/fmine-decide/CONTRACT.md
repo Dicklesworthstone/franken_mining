@@ -493,6 +493,10 @@ The CLI entry point is `fmine decide recovery-bounds <model-file> [--json|--form
 `crates/xtask/tests/recovery_bounds.rs` independently checks endpoint arithmetic with Python Fraction,
 strict threshold ties, source and UU identity, refusals and real-binary/library output agreement.
 
+DESIGN (`CELL-DEC`, §26.5, `BD-058`): `card::EvaluatedCard::{to_evidence_row, to_decision_row}` project a
+sealed draft comparison into durable S0 `fmine_evidence::{EvidenceRow, DecisionRow}` frames with
+`headline_color` capped at `Estimated` and `INV-002` `NoClaimBoundary` flags locked to `false`.
+
 ## 12. Proof obligations
 - `PO-DEC-1`: `DecisionCard::build` refuses a card whose claim has an empty `uu_terms` (`FMINE-REF-204`) or no colour
   (`FMINE-REF-205`).

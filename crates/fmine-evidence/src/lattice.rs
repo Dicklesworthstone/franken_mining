@@ -1,8 +1,9 @@
 //! Original FrankenMining code (not lifted). Upstream analogue: frankensim crates/fs-evidence/src/lib.rs @ 20463525d (not copied).
 //! The colour a class may carry: the last column of the `§7.1` table (`BD-037`, `BD-038`).
 
-use crate::color::{Color, ColorRank, validate_color_payload};
+use crate::color::{Color, ColorRank, IntervalOp, compose, validate_color_payload};
 use crate::epistemic::{AoaStatus, EvidenceClass};
+use crate::{Refusal, RefusalCode};
 
 /// Projects a class onto a colour, given the colour its anchor or inputs support.
 ///
@@ -47,6 +48,61 @@ pub fn project_color(evidence: EvidenceClass, basis: Option<&Color>) -> Option<C
         }
         _ => unbounded("class:unanchored"),
     }
+}
+
+/// NL-1 headline colour reduction (`§7.3`, plan line 662 & line 4823): returns the weakest
+/// [`ColorRank`] across all validated input colours.
+///
+/// Refuses an empty slice (`FMINE-REF-201`) or any malformed colour payload (`FMINE-REF-109`) so a
+/// headline can never launder strength past its weakest backing evidence.
+pub fn weakest_color_rank<'a>(
+    colors: impl IntoIterator<Item = &'a Color>,
+) -> Result<ColorRank, Refusal> {
+    let mut weakest: Option<ColorRank> = None;
+    for color in colors {
+        validate_color_payload(color).map_err(|e| {
+            Refusal::new(
+                RefusalCode::OutsidePhysicalDomain109,
+                format!("weakest_color_rank: {e}"),
+            )
+        })?;
+        let r = color.rank();
+        weakest = Some(match weakest {
+            Some(prev) => prev.min(r),
+            None => r,
+        });
+    }
+    weakest.ok_or_else(|| {
+        Refusal::new(
+            RefusalCode::NoClaimInDomain201,
+            "weakest_color_rank requires at least one backing colour",
+        )
+    })
+}
+
+/// NL-1 headline [`Color`] reduction (`§7.3`): validates every input colour and composes them
+/// conservatively via [`compose`] with [`IntervalOp::Hull`], never exceeding the weakest input rank
+/// and demoting disjoint validated regimes to [`Color::Estimated`].
+pub fn weakest_color<'a>(colors: impl IntoIterator<Item = &'a Color>) -> Result<Color, Refusal> {
+    let mut acc: Option<Color> = None;
+    for color in colors {
+        validate_color_payload(color).map_err(|e| {
+            Refusal::new(
+                RefusalCode::OutsidePhysicalDomain109,
+                format!("weakest_color: {e}"),
+            )
+        })?;
+        acc = Some(match acc {
+            None => color.clone(),
+            Some(prev) => compose(&prev, color, IntervalOp::Hull),
+        });
+    }
+    acc.ok_or_else(|| {
+        Refusal::new(
+            RefusalCode::NoClaimInDomain201,
+            "weakest_color requires at least one backing colour",
+        )
+    })
 }
 
 #[cfg(test)]
@@ -187,5 +243,54 @@ mod tests {
             let verified = Color::Verified { lo: 1.0, hi: 2.0 };
             assert!(is_unbounded(project_color(class, Some(&verified))));
         }
+    }
+
+    #[test]
+    fn test_weakest_color_enforces_nl1_and_refuses_empty_or_malformed() {
+        let v_ok = Color::Verified { lo: 1.0, hi: 2.0 };
+        let val_a = validated();
+        let val_disjoint = Color::Validated {
+            regime: ValidityDomain::unconstrained().with("feed_grade", 5.0, 9.0),
+            dataset: "qaqc-2026-b".to_string(),
+        };
+        let est = estimated();
+
+        assert_eq!(
+            weakest_color_rank(&[v_ok.clone(), val_a.clone(), est.clone()]),
+            Ok(ColorRank::Estimated)
+        );
+        assert_eq!(
+            weakest_color_rank(&[v_ok.clone(), val_a.clone()]),
+            Ok(ColorRank::Validated)
+        );
+        assert_eq!(
+            weakest_color_rank(std::slice::from_ref(&v_ok)),
+            Ok(ColorRank::Verified)
+        );
+
+        let composed_ok = weakest_color(&[v_ok.clone(), val_a.clone()]).expect("valid compose");
+        assert_eq!(composed_ok.rank(), ColorRank::Validated);
+
+        // Disjoint validated regimes auto-demote to Estimated under NL-1.
+        let disjoint = weakest_color(&[val_a, val_disjoint]).expect("disjoint compose");
+        assert_eq!(disjoint.rank(), ColorRank::Estimated);
+
+        // Empty set refuses (FMINE-REF-201).
+        let empty: [&Color; 0] = [];
+        assert_eq!(
+            weakest_color_rank(empty).expect_err("empty").code,
+            "FMINE-REF-201"
+        );
+        assert_eq!(
+            weakest_color(empty).expect_err("empty").code,
+            "FMINE-REF-201"
+        );
+
+        // Malformed payload refuses (FMINE-REF-109).
+        let bad = Color::Verified { lo: 5.0, hi: 1.0 };
+        assert_eq!(
+            weakest_color(&[v_ok, bad]).expect_err("malformed").code,
+            "FMINE-REF-109"
+        );
     }
 }

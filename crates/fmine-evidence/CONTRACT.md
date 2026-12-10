@@ -17,7 +17,7 @@ It stores no claim payloads or provenance DAGs; `fmine-claim` holds those and ap
 - **Layer:** S0
 - **Subsystem:** Plumb
 - **LOC budget:** 14,000 planned / 16,000 ceiling
-- **Allowed Module Families:** `["color", "claim_class", "useful_bound", "quantity_spec", "epistemic", "lattice", "refusal_catalog"]`
+- **Allowed Module Families:** `["color", "claim_class", "useful_bound", "quantity_spec", "epistemic", "lattice", "refusal_catalog", "rows"]`
 
 ## 2. Inputs
 - **Values of its own types.** Classes, states and statuses. `HypothesisSetId` wraps an `fmine_core::id::ObjectId`.
@@ -110,7 +110,7 @@ No external oracle or fixture.
   - **Structural hypothesis sets.** Two different `Structural` sets conjoin to the greater id.
 - **Proposed codes.** Eight codes await the plan amendment: bd-h0q1.1.
 - **BD-037 closure of 3 + `QuantitySpec` shim:** `color.rs`, `claim_class.rs`, and `useful_bound.rs` are lifted from `fs-evidence` with provenance headers verified against `registries/lifts.toml`, paired with the stable-Rust `QuantitySpec` shim (`quantity_spec.rs`). Typed-axis integration in `color.rs` uses `check_regime_typed` (`test_quantity_spec_shim_distinguishes_semantic_bases_and_roundtrips`).
-- **Not in the crate.** The registry charter also names `EvidenceRow`/`DecisionRow` schema types, which do not exist yet. NL-1's `weakest_color` for headlines is not here either. No bead covers either.
+- **S0 `CELL-DEC` rows & NL-1 headline helper (`rows.rs`, `lattice.rs`, `BD-058`):** `EvidenceRow` (`FMNE` + `EVDR` v1), `DecisionRow` (`FMNE` + `DECR` v1), `NoClaimBoundary` (locking all four `INV-002` flags to `false`), `weakest_color`, and `weakest_color_rank` are implemented in `fmine-evidence` with canonical round-trip, `INV-002` flag-bit rejection (`FMINE-REF-304`), and NL-1 anti-laundering enforcement.
 - **PO-PLUMB-1 is only partly here.** NL-2 and NL-5 are checked over 10⁵ DAGs. NL-1 is checked over 10⁴ random pairs, not over DAGs. NL-3, NL-4 and NL-6 to NL-8 belong to other crates (Proof obligations).
 
 ## 11. Public API
@@ -122,7 +122,8 @@ No external oracle or fixture.
   - functions `compose`, `check_regime`, `regime_demotion`, `intersect_domains`, `validate_color_payload`, `color_identity_reason` and `demotion_estimator_identity`;
   - `Color::{rank, name}`;
   - `ValidityDomain::{unconstrained, with, bounds, intersect, is_empty}`.
-- `lattice::project_color(evidence: EvidenceClass, basis: Option<&Color>) -> Option<Color>`, re-exported at the root.
+- `lattice::{project_color, weakest_color, weakest_color_rank}`, re-exported at the root.
+- `rows::{CELL_DEC_ID, TAG_EVIDENCE_ROW, TAG_DECISION_ROW, FMT_ROW_V1, NoClaimBoundary, EvidenceRow, DecisionRow, RowError, max_color_rank_for_class}`, re-exported at the root.
 - `Refusal` (`#[non_exhaustive]`) with `Refusal::new(code: RefusalCode, detail: impl Into<String>)`. Its `what` is the code's summary, then `: ` and the detail when there is one.
 - `RefusalCode` has one variant per registry row (`Conservation101`, …), with `ALL`, `spec`, `as_str`, `parse(&str) -> Option<Self>` and `Display`.
 - `CATALOG`, `RefusalSpec { code, key, exit_code, status, summary, fix }` and `RefusalStatus::{Active, Proposed, Reserved}` with `as_str`.

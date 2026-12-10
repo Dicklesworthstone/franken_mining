@@ -11,9 +11,12 @@ use fmine_claim::{
     AdditivityClass, Claim, Confidentiality, Representation, SpatialSupport, UuTerm,
 };
 use fmine_core::codec::Encoder;
-use fmine_core::hash::sha256;
+use fmine_core::hash::{Digest32, sha256};
 use fmine_evidence::color::{ColorRank, validate_color_payload};
-use fmine_evidence::{EpistemicStatus, EvidenceClass, KnowledgeState, Refusal, RefusalCode};
+use fmine_evidence::{
+    DecisionRow, EpistemicStatus, EvidenceClass, EvidenceRow, KnowledgeState, NoClaimBoundary,
+    Refusal, RefusalCode,
+};
 use fmine_numerics::exact_feas::Rat;
 use fmine_units::{Currency, Money, UnitsError};
 
@@ -213,6 +216,88 @@ impl EvaluatedCard {
     #[must_use]
     pub fn weakest_input_color(&self) -> ColorRank {
         self.weakest_input_color
+    }
+
+    /// Project this sealed draft comparison into a durable S0 `CELL-DEC` [`EvidenceRow`]
+    /// (`§26.5`, `BD-058`, `INV-002`).
+    ///
+    /// Because a finite-scenario draft comparison asserts no calibrated probability output, its
+    /// colour rank is capped at `Estimated` (`weakest_input_color.min(ColorRank::Estimated)`).
+    pub fn to_evidence_row(
+        &self,
+        row_id: impl Into<String>,
+        source_path: impl Into<String>,
+        recorded_at_ns: i64,
+        supersedes: Option<Digest32>,
+    ) -> Result<EvidenceRow> {
+        let json = self.to_json();
+        let summary = self.summary();
+        let row = EvidenceRow {
+            row_id: row_id.into(),
+            subject: summary.model_key.clone(),
+            evidence_class: EvidenceClass::Derived,
+            knowledge_state: KnowledgeState::Estimated,
+            color_rank: Some(self.weakest_input_color.min(ColorRank::Estimated)),
+            source_path: source_path.into(),
+            source_sha256: sha256(json.as_bytes()),
+            source_locator: format!("claim:{}", self.claim.claim_id),
+            recorded_at_ns,
+            supersedes,
+            summary: format!(
+                "Draft comparison '{}' ({}): primary '{}', {} action(s). {NO_CLAIM}",
+                summary.question,
+                summary.valuation_basis,
+                summary.expected_value_primary,
+                summary.alternatives.len(),
+            ),
+        };
+        row.validate().map_err(|e| e.to_refusal())?;
+        Ok(row)
+    }
+
+    /// Project this sealed draft comparison into a durable S0 `CELL-DEC` [`DecisionRow`]
+    /// (`§26.5`, `INV-002`, `INV-003`).
+    ///
+    /// Backing `evidence_digests` are deduplicated and canonically sorted; at least one backing
+    /// digest must be supplied. `headline_color` is capped at `Estimated` so an uncalibrated draft
+    /// comparison can never launder strength under NL-1.
+    pub fn to_decision_row(
+        &self,
+        decision_id: impl Into<String>,
+        bead_ref: impl Into<String>,
+        mut evidence_digests: Vec<Digest32>,
+        recorded_by: impl Into<String>,
+        recorded_at_ns: i64,
+        supersedes: Option<Digest32>,
+    ) -> Result<DecisionRow> {
+        evidence_digests.sort();
+        evidence_digests.dedup();
+        let summary = self.summary();
+        let row = DecisionRow {
+            decision_id: decision_id.into(),
+            bead_ref: bead_ref.into(),
+            subject: summary.model_key.clone(),
+            chosen_action: format!(
+                "primary:{} (co-winners:{})",
+                summary.expected_value_primary,
+                summary.expected_value_winners.join(",")
+            ),
+            rationale: format!(
+                "Model '{}' ({}): EV primary '{}', minimax-regret primary '{}'. {NO_CLAIM}",
+                summary.question,
+                summary.valuation_basis,
+                summary.expected_value_primary,
+                summary.minimax_regret_primary,
+            ),
+            evidence_digests,
+            headline_color: self.weakest_input_color.min(ColorRank::Estimated),
+            recorded_by: recorded_by.into(),
+            recorded_at_ns,
+            supersedes,
+            no_claim: NoClaimBoundary::new(),
+        };
+        row.validate().map_err(|e| e.to_refusal())?;
+        Ok(row)
     }
 }
 
@@ -1701,5 +1786,47 @@ mod tests {
             o.value.likelihoods.reverse();
         }
         assert_eq!(evaluate(&inputs).unwrap().to_json(), card.to_json());
+    }
+
+    #[test]
+    fn test_evaluated_card_converts_to_cell_dec_evidence_and_decision_rows() {
+        let inputs = fixture();
+        let card = evaluate(&inputs).unwrap();
+        let ev = card
+            .to_evidence_row(
+                "evid/card/synthetic-demo",
+                "synthetic://decision-card/demo",
+                1_796_860_000_000_000_000,
+                None,
+            )
+            .expect("evidence row");
+        let ev_digest = ev.content_digest().expect("ev digest");
+        assert_eq!(ev.color_rank, Some(ColorRank::Estimated));
+        assert_eq!(
+            EvidenceRow::from_bytes(&ev.to_bytes().unwrap()).unwrap(),
+            ev
+        );
+
+        let dec = card
+            .to_decision_row(
+                "dec/card/synthetic-demo",
+                "BD-225",
+                vec![ev_digest],
+                "role:capital-review",
+                1_796_860_000_000_000_000,
+                None,
+            )
+            .expect("decision row");
+        dec.validate_against_evidence(&[ev])
+            .expect("decision validates against card evidence row");
+        assert_eq!(dec.headline_color, ColorRank::Estimated);
+        assert!(!dec.no_claim.reserve_disclosure_claim());
+        assert!(!dec.no_claim.execution_authorized());
+        assert!(!dec.no_claim.geotechnical_signoff());
+        assert!(!dec.no_claim.regulatory_compliance_claim());
+        assert_eq!(
+            DecisionRow::from_bytes(&dec.to_bytes().unwrap()).unwrap(),
+            dec
+        );
     }
 }

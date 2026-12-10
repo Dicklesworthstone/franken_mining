@@ -7,6 +7,7 @@ pub mod epistemic;
 pub mod lattice;
 pub mod quantity_spec;
 mod refusal_catalog;
+pub mod rows;
 pub mod useful_bound;
 
 pub use claim_class::{ClaimClass, EvidenceRegime};
@@ -15,12 +16,16 @@ pub use epistemic::{
     AoaStatus, AssertionSource, EpistemicStatus, EvidenceClass, HypothesisSetId, KnowledgeState,
     KuKind,
 };
-pub use lattice::project_color;
+pub use lattice::{project_color, weakest_color, weakest_color_rank};
 pub use quantity_spec::{
     Dims, QUANTITY_SPEC_ENCODED_LEN, QUANTITY_SPEC_ENCODING_VERSION, QuantitySpec,
     QuantitySpecDecodeError, SemanticKind,
 };
 pub use refusal_catalog::{CATALOG, RefusalCode};
+pub use rows::{
+    CELL_DEC_ID, DecisionRow, EvidenceRow, FMT_ROW_V1, NoClaimBoundary, RowError, TAG_DECISION_ROW,
+    TAG_EVIDENCE_ROW, max_color_rank_for_class,
+};
 pub use useful_bound::{
     Bound, BoundInterval, BoundOutcome, NoUsefulBound, NoUsefulBoundCause, UsefulBoundError,
     UsefulnessCriterion,

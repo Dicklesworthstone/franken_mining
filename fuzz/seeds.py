@@ -457,7 +457,8 @@ def main() -> None:
                                       "cli", "cli_run", "pit", "cpit", "pcpsp", "omf", "ledger",
                                       "segment", "cas", "dxf", "las", "csv", "quarantine", "acquire",
                                       "strings", "numtok", "lint", "zip_inflate", "intercept",
-                                      "met_balance", "lab_certificate", "redact", "minelib_report")}
+                                      "met_balance", "lab_certificate", "redact", "minelib_report",
+                                      "evidence_rows")}
 
     # omf: every geometry and attribute type in v1 and v2 pages, then with pages and row groups split small and
     # bit-packed levels; then the omf-rust samples, when FMINE_OMF_DIR names a checkout.
@@ -886,6 +887,24 @@ def main() -> None:
     # minelib_report: valid UPIT+PREC+candidate triples, rounding enabled, block listing, and tampered digest.
     for sel, pick in ((2, ""), (0x52, "0 1 2 3"), (0x32, ""), (0x82, ""), (0x0f, "")):
         seeds["minelib_report"].append(bytes([sel]) + f"{upit}\0{prec}\0{pick}".encode())
+
+    # evidence_rows: canonical EVDR and DECR bodies (mode bit 0 selects DECR over EVDR; mode/2 selects shape mode).
+    ev_body = (put_str("evid/syn/1") + put_str("syn:subject") + bytes([1, 0, 0, 3])
+               + put_str("synthetic://source") + bytes(range(32)) + put_str("Table1!A1")
+               + struct.pack("<q", 1_796_860_000_000_000_000) + b"\x00" + put_str("Synthetic evidence summary."))
+    ev_frame = frame(b"EVDR", 1, ev_body)
+    dec_body = (put_str("dec/syn/1") + put_str("BD-058") + put_str("syn:subject")
+                + put_str("Adopt verified source") + put_str("Grounded in synthetic evidence.")
+                + struct.pack("<I", 1) + hashlib.sha256(ev_frame).digest()
+                + bytes([2]) + put_str("role:verifier") + struct.pack("<q", 1_796_860_000_000_000_000)
+                + b"\x00" + b"\x00")
+    dec_frame = frame(b"DECR", 1, dec_body)
+    seeds["evidence_rows"] += [
+        bytes([0]) + ev_body,
+        bytes([2]) + ev_frame,
+        bytes([1]) + dec_body,
+        bytes([3]) + dec_frame,
+    ]
 
     for target, items in seeds.items():
         d = out / target

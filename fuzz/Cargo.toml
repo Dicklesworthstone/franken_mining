@@ -251,3 +251,10 @@ path = "fuzz_targets/minelib_report.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "evidence_rows"
+path = "fuzz_targets/evidence_rows.rs"
+test = false
+doc = false
+bench = false
