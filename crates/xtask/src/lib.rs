@@ -60,104 +60,30 @@ pub struct LocReport {
     pub total_actual: usize,
 }
 
-/// Parse `registries/loc_budget.toml` and count actual Rust lines (`BD-003`, `BD-012`).
+/// Parse `registries/loc_budget.toml` and count actual Rust lines (`BD-003`, `BD-012`, `NB-19.1`).
+///
+/// Delegates crate LOC scanning to the shared S0 `fmine_registry::catalog::scan_workspace_loc_budgets`
+/// scanner so `xtask` and `fmine doctor` always observe identical counts.
 pub fn check_loc_budget(root: &Path) -> Result<LocReport, Vec<String>> {
-    let budget_path = root.join("registries/loc_budget.toml");
-    let content = fs::read_to_string(&budget_path)
-        .map_err(|e| vec![format!("failed to read {}: {e}", budget_path.display())])?;
-
-    let mut rows = Vec::new();
+    let scan = fmine_registry::catalog::scan_workspace_loc_budgets(root).map_err(|e| vec![e])?;
     let mut errors = Vec::new();
-    let mut header_planned: Option<usize> = None;
-    let mut header_ceiling: Option<usize> = None;
-    let mut cur_name = String::new();
-    let mut cur_layer = String::new();
-    let mut cur_subsystem = String::new();
-    let mut cur_planned = 0usize;
-    let mut cur_ceiling = 0usize;
-    let mut in_crate = false;
-
-    // The ceiling is `loc::evaluate`'s: §28.4.4 lets a change with net LOC ≤ 0 through, so it needs the change.
-    let flush = |name: &str,
-                 layer: &str,
-                 subsystem: &str,
-                 planned: usize,
-                 ceiling: usize,
-                 rows: &mut Vec<CrateBudgetRow>| {
-        if name.is_empty() {
-            return;
-        }
-        let crate_dir = root.join("crates").join(name);
-        let actual_loc = if crate_dir.exists() {
-            count_rust_loc(&crate_dir)
-        } else {
-            0
-        };
-        let warn_80_pct = planned > 0 && actual_loc * 100 >= planned * 80;
-        let over_planned = actual_loc > planned;
-        let over_ceiling = actual_loc > ceiling;
-        rows.push(CrateBudgetRow {
-            name: name.to_string(),
-            layer: layer.to_string(),
-            subsystem: subsystem.to_string(),
-            planned_loc: planned,
-            ceiling_loc: ceiling,
-            actual_loc,
-            warn_80_pct,
-            over_planned,
-            over_ceiling,
-        });
-    };
-
-    for raw_line in content.lines() {
-        let line = raw_line.trim();
-        if line == "[[crate]]" {
-            if in_crate {
-                flush(
-                    &cur_name,
-                    &cur_layer,
-                    &cur_subsystem,
-                    cur_planned,
-                    cur_ceiling,
-                    &mut rows,
-                );
-            }
-            cur_name.clear();
-            cur_layer.clear();
-            cur_subsystem.clear();
-            cur_planned = 0;
-            cur_ceiling = 0;
-            in_crate = true;
-        } else if !in_crate {
-            if let Some(val) = strip_kv_usize(line, "program_planned_loc") {
-                header_planned = Some(val);
-            } else if let Some(val) = strip_kv_usize(line, "program_ceiling_loc") {
-                header_ceiling = Some(val);
-            }
-        } else if in_crate {
-            if let Some(val) = strip_kv_str(line, "name") {
-                cur_name = val;
-            } else if let Some(val) = strip_kv_str(line, "layer") {
-                cur_layer = val;
-            } else if let Some(val) = strip_kv_str(line, "subsystem") {
-                cur_subsystem = val;
-            } else if let Some(val) = strip_kv_usize(line, "planned_loc") {
-                cur_planned = val;
-            } else if let Some(val) = strip_kv_usize(line, "ceiling_loc") {
-                cur_ceiling = val;
-            }
-        }
-    }
-    if in_crate {
-        flush(
-            &cur_name,
-            &cur_layer,
-            &cur_subsystem,
-            cur_planned,
-            cur_ceiling,
-            &mut rows,
-        );
-    }
+    let header_planned = scan.header_planned;
+    let header_ceiling = scan.header_ceiling;
+    let rows: Vec<CrateBudgetRow> = scan
+        .rows
+        .into_iter()
+        .map(|r| CrateBudgetRow {
+            name: r.name,
+            layer: r.layer,
+            subsystem: r.subsystem,
+            planned_loc: r.planned_loc,
+            ceiling_loc: r.ceiling_loc,
+            actual_loc: r.actual_loc,
+            warn_80_pct: r.warn_80_pct,
+            over_planned: r.over_planned,
+            over_ceiling: r.over_ceiling,
+        })
+        .collect();
 
     if rows.len() < 59 {
         errors.push(format!(
@@ -166,9 +92,9 @@ pub fn check_loc_budget(root: &Path) -> Result<LocReport, Vec<String>> {
         ));
     }
 
-    let total_planned: usize = rows.iter().map(|r| r.planned_loc).sum();
-    let total_ceiling: usize = rows.iter().map(|r| r.ceiling_loc).sum();
-    let total_actual: usize = rows.iter().map(|r| r.actual_loc).sum();
+    let total_planned = scan.total_planned;
+    let total_ceiling = scan.total_ceiling;
+    let total_actual = scan.total_actual;
 
     // The §28.3 totals include registered amendments through BUDGET-AMEND-038.
     const EXPECTED_PLANNED_LOC: usize = 1_235_200;
@@ -1455,14 +1381,7 @@ pub(crate) fn is_iso_date(value: &str) -> bool {
 }
 
 pub(crate) fn count_rust_loc(dir: &Path) -> usize {
-    collect_rs_files(dir)
-        .into_iter()
-        .map(|p| {
-            fs::read_to_string(p)
-                .map(|s| s.lines().filter(|l| !l.trim().is_empty()).count())
-                .unwrap_or(0)
-        })
-        .sum()
+    fmine_registry::catalog::count_rust_loc(dir)
 }
 
 fn collect_rs_files(dir: &Path) -> Vec<PathBuf> {

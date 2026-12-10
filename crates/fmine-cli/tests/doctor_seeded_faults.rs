@@ -286,15 +286,27 @@ fn test_doctor_finds_seeded_faults() {
         "\"healthy\":false|\"status\":\"over_target\"|\"status\":\"unstable\"|\"status\":\"stalled_backlog\"|\"implied_wait_s\":null",
     );
 
-    // 5-6. Seeded BUDGET fault (demo-crate > 15 LOC) + PINS fault (missing asupersync pin).
-    let bloated: String = (0..25)
+    // 5-6. Retired LOC ceiling telemetry (`DECISION-2026-12-08-loc-budget-telemetry.md`, `NB-19.1`):
+    // bloat demo-crate across BOTH src/ and tests/ (verifying full-crate parity with `xtask`),
+    // confirm `over_ceiling` + `telemetry_only:true` are emitted while `healthy` stays `true`,
+    // then plant a real PINS fault (missing asupersync pin) and verify `healthy:false`.
+    let bloated_src: String = (0..10)
         .map(|i| format!("pub const C{i}: u64 = {i};\n"))
         .collect();
-    fs::write(ws.join("crates/demo-crate/src/lib.rs"), bloated).expect("bloat crate");
-    check_doctor(
+    let bloated_test: String = (0..8)
+        .map(|i| format!("const T{i}: u64 = {i};\n"))
+        .collect();
+    fs::create_dir_all(ws.join("crates/demo-crate/tests")).expect("mkdir tests");
+    fs::write(ws.join("crates/demo-crate/src/lib.rs"), bloated_src).expect("bloat src");
+    fs::write(ws.join("crates/demo-crate/tests/extra.rs"), bloated_test).expect("bloat test");
+    let budget_out = check_doctor(
         ws,
         &[],
-        "\"healthy\":false|\"over_ceiling\":[\"demo-crate\"]|budget:demo-crate:",
+        "\"healthy\":true|\"findings_count\":0|\"telemetry_only\":true|\"total_actual_loc\":18|\"over_ceiling\":[\"demo-crate\"]",
+    );
+    assert!(
+        !budget_out.contains("budget:demo-crate:"),
+        "retired LOC ceiling must not emit a blocking finding: {budget_out}"
     );
     fs::write(
         ws.join("franken-stack.lock"),
@@ -306,6 +318,139 @@ fn test_doctor_finds_seeded_faults() {
         &[],
         "\"healthy\":false|\"asupersync_pin\":null|missing asupersync pin",
     );
+}
+
+#[test]
+fn test_doctor_real_workspace_healthy_and_four_planted_fault_controls() {
+    // 1. Real workspace root must emit `telemetry_only:true`, zero retired `budget:` findings,
+    //    INV-002 all-false flags, and exact `total_actual_loc` parity with the S0 `xtask` scanner.
+    //    When the gitignored Barrick workbook corpus is present (local dev checkout), `healthy:true`
+    //    and `findings_count:0` must also hold.
+    let real_root = real_workspace_root();
+    let scan = fmine_registry::catalog::scan_workspace_loc_budgets(&real_root)
+        .expect("S0 workspace LOC scan");
+    let (out, code) = run_doctor(&real_root, &[]);
+    assert_eq!(code, 0, "doctor failed on real workspace: {out}");
+    for needle in [
+        "\"telemetry_only\":true",
+        &format!("\"total_actual_loc\":{}", scan.total_actual),
+        "\"reserve_disclosure_claim\":false",
+        "\"execution_authorized\":false",
+        "\"geotechnical_signoff\":false",
+        "\"regulatory_compliance_claim\":false",
+    ] {
+        assert!(
+            out.contains(needle),
+            "real workspace doctor output missing {needle}: {out}"
+        );
+    }
+    assert!(
+        !out.contains("budget:"),
+        "real workspace doctor must emit zero retired budget findings: {out}"
+    );
+    if real_root
+        .join("corpus_of_input_docs/downloaded/mine_stats/Barrick_Q3_2026_Mine_Stats.xlsx")
+        .is_file()
+    {
+        assert_has(&out, "\"healthy\":true|\"findings_count\":0");
+    }
+
+    // 2. Four planted negative controls must each fail closed (`healthy:false` or exit 5 refusal).
+    let mut jsonl_log = Vec::new();
+
+    // (a) 1-byte registered workbook tamper.
+    let g_wb = build_clean_temp_workspace("neg_wb");
+    fmine_public::synthetic::write_issuer_workspace(&g_wb.0).expect("synthetic workspace");
+    let profile =
+        fmine_public::sources::load_issuer_profile(&g_wb.0, "synthetic").expect("profile");
+    let first = &profile.sources[0];
+    let wb_path = g_wb.0.join(&profile.corpus_dir).join(&first.file_name);
+    check_doctor(&g_wb.0, &[], "\"healthy\":true|\"findings_count\":0");
+    let mut tampered = fs::read(&wb_path).expect("read wb");
+    tampered[0] ^= 0x01;
+    fs::write(&wb_path, &tampered).expect("tamper wb");
+    let wb_out = check_doctor(&g_wb.0, &[], "\"healthy\":false|\"digest_ok\":false");
+    jsonl_log.push(format!(
+        "{{\"case\":\"workbook_1byte_tamper\",\"healthy\":false,\"verdict\":\"{}\"}}",
+        if wb_out.contains("\"healthy\":false") {
+            "PASS"
+        } else {
+            "FAIL"
+        }
+    ));
+
+    // (b) Broken ledger segment hash chain.
+    let g_seg = build_clean_temp_workspace("neg_seg");
+    let seg = g_seg.0.join("broken.fmseg");
+    write_valid_segment(&seg, "CELL-NEG", 2);
+    let mut seg_bytes = fs::read(&seg).expect("read seg");
+    let mid = seg_bytes.len() / 2;
+    seg_bytes[mid] ^= 0xff;
+    fs::write(&seg, &seg_bytes).expect("corrupt seg");
+    let seg_s = seg.to_string_lossy().into_owned();
+    let seg_out = check_doctor(
+        &g_seg.0,
+        &["--segment", &seg_s],
+        "\"healthy\":false|\"ok\":false",
+    );
+    jsonl_log.push(format!(
+        "{{\"case\":\"broken_segment_chain\",\"healthy\":false,\"verdict\":\"{}\"}}",
+        if seg_out.contains("\"healthy\":false") {
+            "PASS"
+        } else {
+            "FAIL"
+        }
+    ));
+
+    // (c) Open/unclosed durable OB-* obligation.
+    let g_ob = build_clean_temp_workspace("neg_ob");
+    let ob_path = g_ob.0.join("open.fmseg");
+    {
+        let mut reg = DurableObligationRegistry::create(&ob_path, "CELL-OB-NEG").expect("ob reg");
+        reg.open_obligation(
+            "ob-lab-77",
+            ObligationKind::ObLab,
+            RegionKind::Ingest,
+            1_000,
+        )
+        .expect("open ob");
+    }
+    let ob_s = ob_path.to_string_lossy().into_owned();
+    let ob_out = check_doctor(
+        &g_ob.0,
+        &["--obligations", &ob_s],
+        "\"healthy\":false|\"status\":\"open_obligations\"|ob-lab-77",
+    );
+    jsonl_log.push(format!(
+        "{{\"case\":\"open_obligation\",\"healthy\":false,\"verdict\":\"{}\"}}",
+        if ob_out.contains("\"healthy\":false") {
+            "PASS"
+        } else {
+            "FAIL"
+        }
+    ));
+
+    // (d) Malformed registry (corrupt units.toml duplicate code -> exit 5 refusal).
+    let g_reg = build_clean_temp_workspace("neg_reg");
+    fs::write(
+        g_reg.0.join("registries/units.toml"),
+        "[[unit]]\ncode = \"dup\"\n[[unit]]\ncode = \"dup\"\n",
+    )
+    .expect("corrupt units");
+    let (reg_out, reg_code) = run_doctor(&g_reg.0, &[]);
+    assert_eq!(
+        reg_code, 5,
+        "malformed registry must refuse with exit 5: {reg_out}"
+    );
+    assert!(reg_out.contains("FMINE-REF-506"), "{reg_out}");
+    jsonl_log.push(format!(
+        "{{\"case\":\"malformed_registry\",\"exit_code\":{reg_code},\"verdict\":\"PASS\"}}"
+    ));
+
+    assert_eq!(jsonl_log.len(), 4);
+    for line in &jsonl_log {
+        fmine_io::omf::json::parse(line.as_bytes()).expect("valid JSONL diagnostic log");
+    }
 }
 
 #[cfg(unix)]

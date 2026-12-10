@@ -250,7 +250,7 @@ pub fn execute(cmd: &Command, workspace_root: &Path) -> Envelope {
     let pins = diagnose_pins(workspace_root, &mut findings);
     let budgets = diagnose_budgets(workspace_root, &mut findings);
     let lifts = diagnose_lifts(workspace_root, &mut findings);
-    let forecasts = diagnose_forecasts(workspace_root);
+    let forecasts = diagnose_forecasts_with_findings(workspace_root, &mut findings);
     let (chains, authority_heads) = diagnose_chains(cmd, workspace_root, &mut findings);
     let runtime = diagnose_runtime(cmd, workspace_root, &authority_heads, &mut findings);
 
@@ -407,105 +407,42 @@ fn diagnose_pins(workspace_root: &Path, findings: &mut Vec<String>) -> String {
 }
 
 fn diagnose_budgets(workspace_root: &Path, findings: &mut Vec<String>) -> String {
-    let path = workspace_root.join("registries/loc_budget.toml");
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        findings.push("budgets: registries/loc_budget.toml missing or unreadable".to_string());
-        return "{\"present\":false,\"crates_checked\":0,\"warn_80_pct\":[],\"over_planned\":[],\"over_ceiling\":[]}"
-            .to_string();
+    // Per `docs/delivery/DECISION-2026-12-08-loc-budget-telemetry.md` (`NB-19.1`, `bd-c36z.1`),
+    // per-crate LOC ceilings are non-blocking telemetry and share the S0 scanner with `xtask`.
+    let scan = match fmine_registry::catalog::scan_workspace_loc_budgets(workspace_root) {
+        Ok(s) => s,
+        Err(msg) => {
+            findings.push(format!("budgets: {msg}"));
+            return "{\"present\":false,\"telemetry_only\":true,\"crates_checked\":0,\"total_actual_loc\":0,\"warn_80_pct\":[],\"over_planned\":[],\"over_ceiling\":[]}"
+                .to_string();
+        }
     };
-    let mut current_name: Option<String> = None;
-    let mut planned: Option<u64> = None;
-    let mut ceiling: Option<u64> = None;
     let mut checked = 0usize;
     let mut warn_80 = Vec::new();
     let mut over_planned = Vec::new();
     let mut over_ceiling = Vec::new();
 
-    let flush = |name: Option<String>,
-                 planned: Option<u64>,
-                 ceiling: Option<u64>,
-                 checked: &mut usize,
-                 warn_80: &mut Vec<String>,
-                 over_planned: &mut Vec<String>,
-                 over_ceiling: &mut Vec<String>,
-                 findings: &mut Vec<String>| {
-        if let (Some(crate_name), Some(p), Some(c)) = (name, planned, ceiling) {
-            let src = workspace_root.join("crates").join(&crate_name).join("src");
-            if src.is_dir() {
-                *checked += 1;
-                let actual = count_rs_lines(&src);
-                if actual > c {
-                    over_ceiling.push(format!("\"{}\"", escape_json(&crate_name)));
-                    findings.push(format!(
-                        "budget:{crate_name}: {actual} LOC exceeds ceiling {c}"
-                    ));
-                } else if actual > p {
-                    over_planned.push(format!("\"{}\"", escape_json(&crate_name)));
-                } else if actual.saturating_mul(100) >= p.saturating_mul(80) {
-                    warn_80.push(format!("\"{}\"", escape_json(&crate_name)));
-                }
-            }
+    for row in &scan.rows {
+        if !row.crate_dir_exists {
+            continue;
         }
-    };
-
-    for raw in text.lines() {
-        let line = raw.trim();
-        if line == "[[crate]]" {
-            flush(
-                current_name.take(),
-                planned.take(),
-                ceiling.take(),
-                &mut checked,
-                &mut warn_80,
-                &mut over_planned,
-                &mut over_ceiling,
-                findings,
-            );
-        } else if let Some(rest) = line.strip_prefix("name = \"") {
-            current_name = rest.strip_suffix('"').map(ToOwned::to_owned);
-        } else if let Some(rest) = line.strip_prefix("planned_loc = ") {
-            planned = rest.trim().parse::<u64>().ok();
-        } else if let Some(rest) = line.strip_prefix("ceiling_loc = ") {
-            ceiling = rest.trim().parse::<u64>().ok();
+        checked += 1;
+        if row.over_ceiling {
+            over_ceiling.push(format!("\"{}\"", escape_json(&row.name)));
+        } else if row.over_planned {
+            over_planned.push(format!("\"{}\"", escape_json(&row.name)));
+        } else if row.warn_80_pct {
+            warn_80.push(format!("\"{}\"", escape_json(&row.name)));
         }
     }
-    flush(
-        current_name,
-        planned,
-        ceiling,
-        &mut checked,
-        &mut warn_80,
-        &mut over_planned,
-        &mut over_ceiling,
-        findings,
-    );
 
     format!(
-        "{{\"present\":true,\"crates_checked\":{checked},\"warn_80_pct\":[{}],\"over_planned\":[{}],\"over_ceiling\":[{}]}}",
+        "{{\"present\":true,\"telemetry_only\":true,\"crates_checked\":{checked},\"total_actual_loc\":{},\"warn_80_pct\":[{}],\"over_planned\":[{}],\"over_ceiling\":[{}]}}",
+        scan.total_actual,
         warn_80.join(","),
         over_planned.join(","),
         over_ceiling.join(",")
     )
-}
-
-fn count_rs_lines(dir: &Path) -> u64 {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return 0;
-    };
-    let mut total = 0u64;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            total = total.saturating_add(count_rs_lines(&path));
-        } else if path.extension().is_some_and(|ext| ext == "rs")
-            && let Ok(text) = std::fs::read_to_string(&path)
-        {
-            // Match `xtask check-budget` (`count_rust_loc`): count non-blank Rust source lines.
-            let loc = text.lines().filter(|l| !l.trim().is_empty()).count() as u64;
-            total = total.saturating_add(loc);
-        }
-    }
-    total
 }
 
 fn diagnose_lifts(workspace_root: &Path, findings: &mut Vec<String>) -> String {
@@ -535,13 +472,20 @@ fn diagnose_lifts(workspace_root: &Path, findings: &mut Vec<String>) -> String {
 }
 
 pub(crate) fn diagnose_forecasts(workspace_root: &Path) -> String {
+    let mut ignored = Vec::new();
+    diagnose_forecasts_with_findings(workspace_root, &mut ignored)
+}
+
+fn diagnose_forecasts_with_findings(workspace_root: &Path, findings: &mut Vec<String>) -> String {
     let dir = workspace_root.join("forecasts");
     let Ok(entries) = std::fs::read_dir(&dir) else {
-        return "{\"present\":false,\"rules_files\":0,\"tsr_proofs\":0,\"records\":0}".to_string();
+        return "{\"present\":false,\"rules_files\":0,\"tsr_proofs\":0,\"records\":0,\"manifests\":0}"
+            .to_string();
     };
     let mut rules_files = 0usize;
     let mut tsr_proofs = 0usize;
     let mut records = 0usize;
+    let mut manifests = 0usize;
     let mut stack = vec![dir];
     while let Some(cur) = stack.pop() {
         let Ok(rd) = std::fs::read_dir(&cur) else {
@@ -558,13 +502,25 @@ pub(crate) fn diagnose_forecasts(workspace_root: &Path) -> String {
                     tsr_proofs += 1;
                 } else if name == "record.toml" || name == "forecasts.csv" {
                     records += 1;
+                } else if name == "manifest.toml" {
+                    manifests += 1;
+                    match std::fs::read_to_string(&p) {
+                        Ok(txt) if !txt.trim().is_empty() => {}
+                        Ok(_) => {
+                            findings.push(format!("forecasts: empty manifest '{}'", p.display()))
+                        }
+                        Err(e) => findings.push(format!(
+                            "forecasts: unreadable manifest '{}': {e}",
+                            p.display()
+                        )),
+                    }
                 }
             }
         }
     }
     let _ = entries;
     format!(
-        "{{\"present\":true,\"rules_files\":{rules_files},\"tsr_proofs\":{tsr_proofs},\"records\":{records}}}"
+        "{{\"present\":true,\"rules_files\":{rules_files},\"tsr_proofs\":{tsr_proofs},\"records\":{records},\"manifests\":{manifests}}}"
     )
 }
 
