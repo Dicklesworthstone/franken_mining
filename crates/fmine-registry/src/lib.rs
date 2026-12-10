@@ -2,6 +2,7 @@
 
 pub mod books;
 pub mod calendars;
+pub mod catalog;
 pub mod metrics;
 pub mod reserve_replacement;
 pub mod sources;

@@ -278,6 +278,7 @@ Read-only TOML subset validation for the workspace registries; never mutates reg
 
 ## 11. Public API
 - `RegistryCatalog::load_from_root`, `RegistryError`
+- `catalog::{CrateLocRow, WorkspaceLocScan, count_rust_loc, scan_workspace_loc_budgets}` (`NB-19.1`, `bd-c36z.1`)
 - `calendars::{load_site_calendars, parse_site_calendars, SiteCalendars}`
 - `metrics::{MetricRegistry, ReserveMetal, ReserveReplacementRule}`
 - `sources::{SourcesRegistry, SourcesEnrichment, HtmlSourceRow, SOURCES_ENRICH_SCHEMA, apply_sources_enrichment, enrichment_path}`
