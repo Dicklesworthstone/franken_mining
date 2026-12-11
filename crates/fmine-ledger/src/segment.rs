@@ -24,6 +24,12 @@ use crate::cell::AdmitOutcome;
 use crate::l0::{CellSnapshot, L0Error, L0Ledger};
 use crate::mmr::{Mmr, root_from_peaks};
 
+mod chain;
+pub use chain::{
+    DEFAULT_CHAIN_SEGMENT_BYTES, SegmentChainInspection, SegmentChainReadGuard, SegmentChainWriter,
+    VerifiedSegment,
+};
+
 /// Format tag for `FMT-SEG-1` segment header frames (`FMNE` + `SEGH`).
 pub const TAG_SEGMENT_HEADER: [u8; 4] = *b"SEGH";
 

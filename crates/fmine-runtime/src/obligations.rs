@@ -18,9 +18,12 @@ use std::path::Path;
 
 use fmine_core::anchor::{FMT_ANCHOR_V1, LedgerAnchor};
 use fmine_core::codec::{Decoder, Encoder};
+use fmine_core::hash::Digest32;
 use fmine_ledger::batch::{DeltaBatch, DeltaKind, DeltaOp, FMT_LEDGER_V2};
-use fmine_ledger::l0::L0Error;
-use fmine_ledger::segment::SemanticSegmentWriter;
+use fmine_ledger::l0::{CellSnapshot, L0Error, L0Ledger};
+use fmine_ledger::segment::{
+    SegmentChainInspection, SegmentChainWriter, SemanticSegmentWriter, VerifiedSegment,
+};
 
 use crate::region::{REGIONS, RegionKind};
 
@@ -536,18 +539,63 @@ fn decode_event(bytes: &[u8]) -> Result<ObligationJournalEvent, String> {
     Ok(event)
 }
 
-/// An [`ObligationRegistry`] whose journal lives in one ledger cell's `FMT-SEG-1` segment (`BD-089`, `PO-BED-5`).
+/// An [`ObligationRegistry`] whose journal lives in one ledger cell's `FMT-SEG-1` log (`BD-089`, `PO-BED-5`).
 ///
 /// Each transition is one ledger batch: a `Put` of the encoded event under `ev/<index>`, with a
 /// `ReserveObligation` (opened) or `ResolveObligation` (resolved or aborted) of `ob/<id>`. The registry checks the
 /// transition first; the batch is synced before the call returns, and a refused or failed append takes the
 /// transition back. [`Self::open`] replays the events in order and requires the ledger's own open-obligation set to
-/// equal the registry's. The segment brings its CRCs, hash chain, exclusive lock and torn-tail refusal: a torn
+/// equal the registry's. The log brings its CRCs, hash chain, exclusive lock and torn-tail refusal: a torn
 /// segment does not open until `fmine repair` has run, so a crash never drops an acknowledged transition silently.
+/// [`Self::create_segmented`] bounds individual files and preserves the same cell across rotations.
 #[derive(Debug)]
 pub struct DurableObligationRegistry {
-    writer: SemanticSegmentWriter,
+    writer: ObligationStore,
     registry: ObligationRegistry,
+}
+
+#[derive(Debug)]
+enum ObligationStore {
+    Single(Box<SemanticSegmentWriter>),
+    Segmented(Box<SegmentChainWriter>),
+}
+
+impl ObligationStore {
+    fn ledger(&self) -> &L0Ledger {
+        match self {
+            Self::Single(writer) => writer.ledger(),
+            Self::Segmented(writer) => writer.ledger(),
+        }
+    }
+
+    fn cell_id(&self) -> &str {
+        match self {
+            Self::Single(writer) => writer.cell_id(),
+            Self::Segmented(writer) => writer.cell_id(),
+        }
+    }
+
+    fn snapshot(&self) -> Result<CellSnapshot, L0Error> {
+        match self {
+            Self::Single(writer) => writer.snapshot(),
+            Self::Segmented(writer) => writer.snapshot(),
+        }
+    }
+
+    fn append(&mut self, batch: &DeltaBatch) -> Result<Digest32, L0Error> {
+        match self {
+            Self::Single(writer) => writer.append(batch),
+            Self::Segmented(writer) => writer.append(batch),
+        }
+    }
+}
+
+/// Read-only, physically and semantically verified journal state. Inspection never creates a segment.
+#[derive(Debug)]
+pub struct ObligationInspection {
+    pub registry: ObligationRegistry,
+    pub head_hash: Digest32,
+    pub segments: Vec<VerifiedSegment>,
 }
 
 impl DurableObligationRegistry {
@@ -556,7 +604,7 @@ impl DurableObligationRegistry {
         let writer =
             SemanticSegmentWriter::create(path, cell_id).map_err(ObligationError::Store)?;
         Ok(Self {
-            writer,
+            writer: ObligationStore::Single(Box::new(writer)),
             registry: ObligationRegistry::new(),
         })
     }
@@ -564,7 +612,91 @@ impl DurableObligationRegistry {
     /// Reopen the journal at `path` and replay it (`PO-BED-5` replay).
     pub fn open(path: &Path) -> Result<Self, ObligationError> {
         let writer = SemanticSegmentWriter::open_append(path).map_err(ObligationError::Store)?;
+        Self::from_store(ObligationStore::Single(Box::new(writer)))
+    }
+
+    /// Create a bounded, rotating journal in a new directory (`bd-87xv.1`).
+    /// `max_segment_bytes` includes headers, frames and the reserved sealing footer.
+    pub fn create_segmented(
+        directory: &Path,
+        cell_id: impl Into<String>,
+        max_segment_bytes: u64,
+    ) -> Result<Self, ObligationError> {
+        let writer = SegmentChainWriter::create(directory, cell_id, max_segment_bytes)
+            .map_err(ObligationError::Store)?;
+        Ok(Self {
+            writer: ObligationStore::Segmented(Box::new(writer)),
+            registry: ObligationRegistry::new(),
+        })
+    }
+
+    /// Verify and replay every segment before resuming the journal. A corrupt or torn segment refuses.
+    pub fn open_segmented(
+        directory: &Path,
+        max_segment_bytes: u64,
+    ) -> Result<Self, ObligationError> {
+        let mut registry = ObligationRegistry::new();
+        let mut replay_error = None;
+        let writer = SegmentChainWriter::open_validated(directory, max_segment_bytes, |snapshot| {
+            match Self::replay_snapshot(snapshot) {
+                Ok(replayed) => {
+                    registry = replayed;
+                    Ok(())
+                }
+                Err(error) => {
+                    let detail = error.to_string();
+                    replay_error = Some(error);
+                    Err(L0Error::ConservationViolation {
+                        cell_id: snapshot.cell_id.clone(),
+                        detail,
+                    })
+                }
+            }
+        });
+        if let Some(error) = replay_error {
+            return Err(error);
+        }
+        Ok(Self {
+            writer: ObligationStore::Segmented(Box::new(writer.map_err(ObligationError::Store)?)),
+            registry,
+        })
+    }
+
+    /// Verify the full chain and obligation lifecycle without writing to the journal directory.
+    pub fn inspect_segmented(directory: &Path) -> Result<ObligationInspection, ObligationError> {
+        let inspected = SegmentChainWriter::inspect(directory).map_err(ObligationError::Store)?;
+        Self::inspect_chain(&inspected)
+    }
+
+    /// Check obligation semantics in a chain that the caller has already physically verified.
+    /// Recovery callers retain the chain's inspection lock while using the returned state.
+    pub fn inspect_chain(
+        inspected: &SegmentChainInspection,
+    ) -> Result<ObligationInspection, ObligationError> {
+        let registry = Self::replay_snapshot(&inspected.snapshot)?;
+        Ok(ObligationInspection {
+            registry,
+            head_hash: inspected.snapshot.head_hash,
+            segments: inspected.segments.clone(),
+        })
+    }
+
+    /// Number of physical files in this journal, including its active segment.
+    #[must_use]
+    pub fn segment_count(&self) -> usize {
+        match &self.writer {
+            ObligationStore::Single(_) => 1,
+            ObligationStore::Segmented(writer) => writer.segment_count(),
+        }
+    }
+
+    fn from_store(writer: ObligationStore) -> Result<Self, ObligationError> {
         let snapshot = writer.snapshot().map_err(ObligationError::Store)?;
+        let registry = Self::replay_snapshot(&snapshot)?;
+        Ok(Self { writer, registry })
+    }
+
+    fn replay_snapshot(snapshot: &CellSnapshot) -> Result<ObligationRegistry, ObligationError> {
         let journal = |detail: String| ObligationError::Journal { detail };
         let mut events = Vec::with_capacity(snapshot.live_keys.len());
         for (index, (key, version)) in snapshot.live_keys.iter().enumerate() {
@@ -590,7 +722,7 @@ impl DurableObligationRegistry {
                 snapshot.open_obligations
             )));
         }
-        Ok(Self { writer, registry })
+        Ok(registry)
     }
 
     /// The replayed registry.
@@ -763,6 +895,139 @@ mod tests {
         assert_eq!(
             again.registry().get("OB-SYNC-ACK-0").unwrap().state,
             ObligationState::Resolved
+        );
+    }
+
+    #[test]
+    fn rotating_journal_replays_every_family_and_resolves_across_segments() {
+        let directory = scratch("rotating-replay").with_extension("chain");
+        let limit = 2_048;
+        let mut registry =
+            DurableObligationRegistry::create_segmented(&directory, CELL, limit).unwrap();
+        for (index, kind) in ObligationKind::ALL.into_iter().enumerate() {
+            registry
+                .open_obligation(format!("ob-{index}"), kind, REGIONS[index].kind, 10)
+                .unwrap();
+        }
+        registry.resolve("ob-1", 20, "manifest published").unwrap();
+        registry.abort("ob-2", 20, "confirmed refusal").unwrap();
+        assert!(registry.segment_count() >= 3);
+        let expected = registry.registry().clone();
+        drop(registry);
+
+        let inspected = DurableObligationRegistry::inspect_segmented(&directory).unwrap();
+        assert_eq!(inspected.registry, expected);
+        assert_eq!(inspected.registry.open_obligations().len(), 6);
+        for segment in &inspected.segments {
+            let bytes = std::fs::read(directory.join(&segment.file_name)).unwrap();
+            assert!(bytes.len() as u64 <= limit);
+            assert_eq!(segment.blake3_root, fmine_core::blake3_hash(&bytes));
+        }
+        let inventory: Vec<_> = inspected
+            .segments
+            .iter()
+            .map(|segment| fmine_core::RecoverySegmentHead {
+                segment_id: format!("obligations/{}", segment.file_name),
+                blake3_root: segment.blake3_root,
+            })
+            .collect();
+        let clearance =
+            fmine_core::RecoveryClearance::new(inventory.clone(), inspected.head_hash).unwrap();
+        clearance
+            .verify_against_heads(&inventory, inspected.head_hash)
+            .unwrap();
+
+        let mut reopened = DurableObligationRegistry::open_segmented(&directory, limit).unwrap();
+        assert_eq!(reopened.registry(), &expected);
+        assert!(reopened.check_region_close(REGIONS[0].kind).is_err());
+        reopened
+            .resolve("ob-0", 30, "enterprise ack received")
+            .unwrap();
+        reopened.check_region_close(REGIONS[0].kind).unwrap();
+        let resolved = reopened.registry().clone();
+        drop(reopened);
+        let after = DurableObligationRegistry::inspect_segmented(&directory).unwrap();
+        assert_eq!(after.registry, resolved);
+        assert_ne!(after.head_hash, inspected.head_hash);
+        assert!(
+            clearance
+                .verify_against_heads(&inventory, after.head_hash)
+                .is_err()
+        );
+        assert_eq!(
+            DurableObligationRegistry::open_segmented(&directory, limit)
+                .unwrap()
+                .registry(),
+            &resolved
+        );
+    }
+
+    #[test]
+    fn rotating_journal_refusals_do_not_change_files_or_registry() {
+        let directory = scratch("rotating-refusal").with_extension("chain");
+        let mut registry =
+            DurableObligationRegistry::create_segmented(&directory, CELL, 2_048).unwrap();
+        registry
+            .open_obligation(
+                "ob-seal",
+                ObligationKind::ObSeal,
+                RegionKind::ObjectStore,
+                10,
+            )
+            .unwrap();
+        let before = registry.registry().clone();
+        let count = registry.segment_count();
+        assert!(registry.resolve("ob-seal", 9, "premature").is_err());
+        assert!(
+            registry
+                .open_obligation(
+                    "x".repeat(fmine_ledger::batch::MAX_KEY_BYTES),
+                    ObligationKind::ObLab,
+                    RegionKind::ObjectStore,
+                    11,
+                )
+                .is_err()
+        );
+        assert!(registry.resolve("ob-seal", 12, "x".repeat(4_096)).is_err());
+        assert_eq!(registry.segment_count(), count);
+        assert_eq!(registry.registry(), &before);
+        drop(registry);
+        assert_eq!(
+            DurableObligationRegistry::inspect_segmented(&directory)
+                .unwrap()
+                .registry,
+            before
+        );
+    }
+
+    #[test]
+    fn rotating_journal_inspection_and_open_refuse_torn_tail_without_repair() {
+        let directory = scratch("rotating-torn").with_extension("chain");
+        let mut registry =
+            DurableObligationRegistry::create_segmented(&directory, CELL, 2_048).unwrap();
+        for index in 0..16 {
+            registry
+                .open_obligation(
+                    format!("ob-{index}"),
+                    ObligationKind::ObLab,
+                    RegionKind::ObjectStore,
+                    10,
+                )
+                .unwrap();
+        }
+        assert!(registry.segment_count() >= 3);
+        drop(registry);
+        let inspection = DurableObligationRegistry::inspect_segmented(&directory).unwrap();
+        let tail = directory.join(&inspection.segments.last().unwrap().file_name);
+        let bytes = std::fs::read(&tail).unwrap();
+        let torn = &bytes[..bytes.len() - 5];
+        std::fs::write(&tail, torn).unwrap();
+        assert!(DurableObligationRegistry::inspect_segmented(&directory).is_err());
+        assert!(DurableObligationRegistry::open_segmented(&directory, 2_048).is_err());
+        assert_eq!(std::fs::read(&tail).unwrap(), torn);
+        assert_eq!(
+            std::fs::read_dir(&directory).unwrap().count(),
+            inspection.segments.len() + 1
         );
     }
 
