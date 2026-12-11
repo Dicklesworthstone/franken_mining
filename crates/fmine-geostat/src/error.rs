@@ -53,6 +53,12 @@ pub enum GeostatError {
         /// Observed hex digest.
         actual: String,
     },
+    /// Element or dry-mass conservation failed beyond tolerance (`G-STRATA-11`, `INV-005`,
+    /// `FMINE-REF-101`).
+    ConservationFailure {
+        /// Which conservation invariant failed and by how much.
+        detail: String,
+    },
 }
 
 impl GeostatError {
@@ -81,6 +87,12 @@ impl GeostatError {
         }
     }
 
+    pub(crate) fn conservation_failure(detail: impl Into<String>) -> Self {
+        Self::ConservationFailure {
+            detail: detail.into(),
+        }
+    }
+
     /// The refusal this error stands for.
     #[must_use]
     pub fn to_refusal(&self) -> Refusal {
@@ -92,6 +104,7 @@ impl GeostatError {
             Self::NonAdditiveAverage { .. } => RefusalCode::NonAdditiveAverage103,
             Self::OutsideValidity { .. } => RefusalCode::OutsideAoa203,
             Self::DigestMismatch { .. } => RefusalCode::DigestMismatch505,
+            Self::ConservationFailure { .. } => RefusalCode::Conservation101,
         };
         Refusal::new(code, self.to_string())
     }
@@ -107,7 +120,8 @@ impl fmt::Display for GeostatError {
             Self::NotObservable { detail }
             | Self::NoConvergence { detail }
             | Self::NonAdditiveAverage { detail }
-            | Self::OutsideValidity { detail } => f.write_str(detail),
+            | Self::OutsideValidity { detail }
+            | Self::ConservationFailure { detail } => f.write_str(detail),
             Self::DigestMismatch { expected, actual } => {
                 write!(
                     f,
@@ -156,6 +170,10 @@ mod tests {
                     actual: "bb".to_string(),
                 },
                 "FMINE-REF-505",
+            ),
+            (
+                GeostatError::conservation_failure("element mass closure drift"),
+                "FMINE-REF-101",
             ),
         ];
         for (error, code) in cases {

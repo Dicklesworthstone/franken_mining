@@ -21,13 +21,25 @@ use fmine_belief::spec::{
 use fmine_claim::{Confidentiality, SpatialSupport};
 use fmine_core::anchor::SourceAnchor;
 use fmine_core::hash::sha256;
+use fmine_core::rand::{PhiloxStream, RngKey};
 use fmine_estimate::certificate::{ReplayVerificationInput, SnapshotTriple, verify_qp_replay};
 use fmine_estimate::runner::{EstimationRunInput, execute_estimation_run};
 use fmine_evidence::{EvidenceClass, Refusal, RefusalCode};
+use fmine_geostat::cos::{
+    DgmChangeOfSupport, HermiteAnamorphosis, LucDiagnosticInput, LucSmuRankInput,
+    MAX_HERMITE_ORDER, UcPanelInput, localize_uc, uniform_conditioning,
+};
 use fmine_geostat::krige::{BlockSupport, Kriged, OkParams, Search, ordinary_indexed};
 use fmine_geostat::model::{Model, Ranges, Rotation, Shape, Structure};
+use fmine_geostat::multivar::{
+    CensoredDetectionPolicy, IlrTransform, MafTransform, PpmtConfig, PpmtTransform,
+    back_transform_ilr_and_regularize, back_transform_maf_and_regularize,
+    back_transform_ppmt_and_regularize,
+};
 use fmine_geostat::samples::{Sample, SampleSet};
+use fmine_geostat::sim::{NormalScoreTransform, OriginalValue, TailModel};
 use fmine_geostat::spatial_index::{AnisotropicSpatialIndex, SearchConstraints};
+use fmine_geostat::validate::{GradeCutoff, RegressionSlopeThreshold};
 use fmine_geostat::vecchia::{VecchiaConfig, VecchiaFactor};
 use fmine_materials::cards::{CorrelationKind, LinearCorrelationCard, ValidityBox};
 use fmine_materials::corpus::{MaterialClass, MaterialEntry, MaterialParam, seal_corpus};
@@ -47,18 +59,37 @@ pub(super) const KRIGE_USAGE: &str = "strata krige (--synthetic | --input <works
 pub(super) const KRIGE_SCHEMA: &str = "fmine.strata-krige.v1";
 
 pub(super) const ESTIMATE_VERB: &str = "strata estimate";
-pub(super) const ESTIMATE_USAGE: &str = "strata estimate (--synthetic | --input <worksheet.toml>) [--octant-max <n>] [--per-hole-max <n>] [--vecchia-m <m>]";
+pub(super) const ESTIMATE_USAGE: &str = "strata estimate (--synthetic | --input <worksheet.toml>) [--octant-max <n>] [--per-hole-max <n>] [--vecchia-m <m>] [--cos-mode dgm|uc|luc] [--hermite-order <n>] [--multivar ilr|maf|ppmt]";
 pub(super) const ESTIMATE_SCHEMA: &str = "fmine.strata-estimate.v1";
 
 const NO_CLAIM: &str = "Computes ordinary kriging, sealed geomaterial corpus correlations, or multi-realization tonnage-grade estimation with QP replay over declared inputs only. Supplies no mineral resource or reserve classification, regulatory compliance claim, or execution authorization (INV-002).";
 
-/// Parsed options for `strata krige` and `strata estimate` (`NB-21.1`).
+/// Optional change-of-support estimator mode on `strata estimate` (`NB-21.2`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CosMode {
+    Dgm,
+    Uc,
+    Luc,
+}
+
+/// Optional multivariate decorrelator + `G-STRATA-11` regularization mode on `strata estimate` (`NB-21.2`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MultivarMode {
+    Ilr,
+    Maf,
+    Ppmt,
+}
+
+/// Parsed options for `strata krige` and `strata estimate` (`NB-21.1`, `NB-21.2`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StrataOptions {
     pub input: SliceInput,
     pub octant_max: Option<usize>,
     pub per_hole_max: Option<usize>,
     pub vecchia_m: Option<usize>,
+    pub cos_mode: Option<CosMode>,
+    pub hermite_order: Option<usize>,
+    pub multivar_mode: Option<MultivarMode>,
 }
 
 fn parse_strata_args(words: &[String], sub: &str, usage: &str) -> Result<StrataOptions, String> {
@@ -72,6 +103,9 @@ fn parse_strata_args(words: &[String], sub: &str, usage: &str) -> Result<StrataO
     let mut octant_max: Option<usize> = None;
     let mut per_hole_max: Option<usize> = None;
     let mut vecchia_m: Option<usize> = None;
+    let mut cos_mode: Option<CosMode> = None;
+    let mut hermite_order: Option<usize> = None;
+    let mut multivar_mode: Option<MultivarMode> = None;
     let mut i = 2;
     while let Some(arg) = words.get(i) {
         match arg.as_str() {
@@ -141,9 +175,68 @@ fn parse_strata_args(words: &[String], sub: &str, usage: &str) -> Result<StrataO
                     return Err("--vecchia-m may be supplied only once".to_string());
                 }
             }
+            "--cos-mode" if sub == "estimate" => {
+                i += 1;
+                let raw = words
+                    .get(i)
+                    .filter(|v| !v.trim().is_empty() && !v.starts_with("--"))
+                    .ok_or_else(|| "missing value for --cos-mode".to_string())?;
+                let parsed = match raw.as_str() {
+                    "dgm" => CosMode::Dgm,
+                    "uc" => CosMode::Uc,
+                    "luc" => CosMode::Luc,
+                    other => {
+                        return Err(format!("invalid --cos-mode '{other}': expected dgm|uc|luc"));
+                    }
+                };
+                if cos_mode.replace(parsed).is_some() {
+                    return Err("--cos-mode may be supplied only once".to_string());
+                }
+            }
+            "--hermite-order" if sub == "estimate" => {
+                i += 1;
+                let raw = words
+                    .get(i)
+                    .filter(|v| !v.trim().is_empty() && !v.starts_with("--"))
+                    .ok_or_else(|| "missing value for --hermite-order".to_string())?;
+                let val = raw.parse::<usize>().map_err(|_| {
+                    format!("invalid --hermite-order '{raw}': expected 1..={MAX_HERMITE_ORDER}")
+                })?;
+                if val == 0 || val > MAX_HERMITE_ORDER {
+                    return Err(format!(
+                        "--hermite-order must lie in 1..={MAX_HERMITE_ORDER}"
+                    ));
+                }
+                if hermite_order.replace(val).is_some() {
+                    return Err("--hermite-order may be supplied only once".to_string());
+                }
+            }
+            "--multivar" if sub == "estimate" => {
+                i += 1;
+                let raw = words
+                    .get(i)
+                    .filter(|v| !v.trim().is_empty() && !v.starts_with("--"))
+                    .ok_or_else(|| "missing value for --multivar".to_string())?;
+                let parsed = match raw.as_str() {
+                    "ilr" => MultivarMode::Ilr,
+                    "maf" => MultivarMode::Maf,
+                    "ppmt" => MultivarMode::Ppmt,
+                    other => {
+                        return Err(format!(
+                            "invalid --multivar '{other}': expected ilr|maf|ppmt"
+                        ));
+                    }
+                };
+                if multivar_mode.replace(parsed).is_some() {
+                    return Err("--multivar may be supplied only once".to_string());
+                }
+            }
             _ => return Err(err()),
         }
         i += 1;
+    }
+    if hermite_order.is_some() && cos_mode.is_none() {
+        return Err("--hermite-order requires --cos-mode dgm|uc|luc".to_string());
     }
     let input = input.ok_or_else(err)?;
     Ok(StrataOptions {
@@ -151,6 +244,9 @@ fn parse_strata_args(words: &[String], sub: &str, usage: &str) -> Result<StrataO
         octant_max,
         per_hole_max,
         vecchia_m,
+        cos_mode,
+        hermite_order,
+        multivar_mode,
     })
 }
 
@@ -731,6 +827,9 @@ pub(super) fn execute_estimate(opts: &StrataOptions, root: &Path) -> Envelope {
                 .collect()
         })
         .collect();
+    let cutoffs_for_cos = ei.cutoffs_gpt.clone();
+    let realizations_for_cos = ei.realizations.clone();
+    let seed_for_mv = ei.seed_root;
     let tg_input = TonnageGradeInput {
         region_id: ei.domain_id.clone(),
         expected_support: support,
@@ -802,9 +901,31 @@ pub(super) fn execute_estimate(opts: &StrataOptions, root: &Path) -> Envelope {
         .join(",");
     let cert_hex = run1.certificate.certificate_digest_hex.clone();
 
+    let cos_json = match opts.cos_mode {
+        None => "null".to_string(),
+        Some(cos_mode) => {
+            match run_estimate_cos(
+                cos_mode,
+                opts.hermite_order.unwrap_or(16),
+                &realizations_for_cos,
+                &cutoffs_for_cos,
+            ) {
+                Ok(j) => j,
+                Err(r) => return Envelope::refused(ESTIMATE_VERB, r, default_next_actions()),
+            }
+        }
+    };
+    let multivar_json = match opts.multivar_mode {
+        None => "null".to_string(),
+        Some(mv_mode) => match run_estimate_multivar(mv_mode, seed_for_mv, &realizations_for_cos) {
+            Ok(j) => j,
+            Err(r) => return Envelope::refused(ESTIMATE_VERB, r, default_next_actions()),
+        },
+    };
+
     let opt_usize_json = |v: Option<usize>| v.map_or_else(|| "null".to_string(), |n| n.to_string());
     let payload = format!(
-        "{{\"schema\":{},\"mode\":{},\"source\":{source_json},\"run_id\":{},\"domain_id\":{},\"search_options\":{{\"octant_max\":{},\"per_hole_max\":{},\"vecchia_m\":{}}},\"belief_spec_digest_hex\":{},\"direct_tonnage_grade_digest_hex\":{},\"admitted_assay_count\":{},\"realization_count\":{},\"evidence_class\":{},\"calibrated_by_g3\":{},\"cutoffs\":[{rows_json}],\"qp_replay\":{{\"snapshot_matches\":{},\"digest_matches\":{},\"certificate_digest_hex\":{}}}}}",
+        "{{\"schema\":{},\"mode\":{},\"source\":{source_json},\"run_id\":{},\"domain_id\":{},\"search_options\":{{\"octant_max\":{},\"per_hole_max\":{},\"vecchia_m\":{}}},\"change_of_support\":{cos_json},\"multivariate\":{multivar_json},\"belief_spec_digest_hex\":{},\"direct_tonnage_grade_digest_hex\":{},\"admitted_assay_count\":{},\"realization_count\":{},\"evidence_class\":{},\"calibrated_by_g3\":{},\"cutoffs\":[{rows_json}],\"qp_replay\":{{\"snapshot_matches\":{},\"digest_matches\":{},\"certificate_digest_hex\":{}}}}}",
         js(ESTIMATE_SCHEMA),
         js(mode),
         js(&run1.certificate.run_id),
@@ -838,6 +959,332 @@ pub(super) fn execute_estimate(opts: &StrataOptions, root: &Path) -> Envelope {
     env.no_claim = Some(NO_CLAIM);
     env.rendered_markdown = Some(md);
     env
+}
+
+fn run_estimate_cos(
+    mode: CosMode,
+    hermite_order: usize,
+    realizations: &[Vec<(String, f64, f64)>],
+    cutoffs_gpt: &[f64],
+) -> Result<String, Refusal> {
+    let mut all_grades: Vec<Qty<fmine_geostat::SampleValue>> = Vec::new();
+    let mut min_g = f64::INFINITY;
+    let mut max_g = f64::NEG_INFINITY;
+    for r in realizations {
+        for &(_, _, g) in r {
+            min_g = min_g.min(g);
+            max_g = max_g.max(g);
+            all_grades.push(Qty::new(g));
+        }
+    }
+    if all_grades.len() < 2 {
+        return Err(invalid_input(
+            "change-of-support requires at least 2 block grades",
+        ));
+    }
+    let lo_tail = (min_g * 0.5).min(0.0);
+    let hi_tail = (max_g * 1.5).max(max_g + 1.0);
+    let nst = NormalScoreTransform::fit(
+        &all_grades,
+        TailModel::linear(
+            OriginalValue(Qty::new(lo_tail)),
+            OriginalValue(Qty::new(hi_tail)),
+        ),
+    )
+    .map_err(|e| e.to_refusal())?;
+    let quad = (hermite_order * 2 + 4).clamp(24, 64);
+    let anam = HermiteAnamorphosis::fit_from_nscore(&nst, hermite_order, quad)
+        .map_err(|e| e.to_refusal())?;
+    let point_var = anam.variance().value();
+    let smu_var = 0.70 * point_var;
+    let panel_true_var = 0.45 * point_var;
+    let panel_est_var = 0.35 * point_var;
+    let dgm = DgmChangeOfSupport::solve(&anam, Qty::new(smu_var)).map_err(|e| e.to_refusal())?;
+
+    let inv002_json = format!(
+        "\"reserve_disclosure_claim\":{},\"execution_authorized\":{},\"geotechnical_signoff\":{},\"regulatory_compliance_claim\":{}",
+        dgm.reserve_disclosure_claim(),
+        dgm.execution_authorized(),
+        dgm.geotechnical_signoff(),
+        dgm.regulatory_compliance_claim(),
+    );
+
+    if mode == CosMode::Dgm {
+        return Ok(format!(
+            "{{\"mode\":\"dgm\",\"hermite_order\":{},\"r_factor\":{},\"point_variance\":{},\"block_variance\":{},\"tail_l2_residual\":{},\"cartier_max_abs_err\":{},{inv002_json}}}",
+            hermite_order,
+            fmt_f64(dgm.r_factor.value()),
+            fmt_f64(point_var),
+            fmt_f64(dgm.block_anamorphosis.variance().value()),
+            fmt_f64(anam.tail_l2_residual().value()),
+            fmt_f64(dgm.cartier_max_abs_err.value()),
+        ));
+    }
+
+    // Aggregate per-block mean tonnes and mean grade across realizations as panel/SMU ranking inputs.
+    let mut by_block: std::collections::BTreeMap<&str, (f64, f64, usize)> =
+        std::collections::BTreeMap::new();
+    for r in realizations {
+        for (bid, t, g) in r {
+            let entry = by_block.entry(bid.as_str()).or_insert((0.0, 0.0, 0));
+            entry.0 += *t;
+            entry.1 += *g;
+            entry.2 += 1;
+        }
+    }
+    let mut panel_tonnes = 0.0_f64;
+    let mut panel_metal = 0.0_f64;
+    let mut smu_ranks = Vec::with_capacity(by_block.len());
+    for (idx, (_, (sum_t, sum_g, cnt))) in by_block.into_iter().enumerate() {
+        let m = sum_t / (cnt as f64);
+        let g = sum_g / (cnt as f64);
+        panel_tonnes += m;
+        panel_metal += m * g;
+        smu_ranks.push(LucSmuRankInput {
+            smu_id: (idx as u32) + 1,
+            mass_t: Qty::new(m),
+            rank_score: Qty::new(g),
+        });
+    }
+    let panel_grade = panel_metal / panel_tonnes.max(1e-30);
+    let uc = uniform_conditioning(
+        &dgm,
+        &UcPanelInput {
+            panel_estimator_variance: Qty::new(panel_est_var),
+            panel_estimate: Qty::new(panel_grade),
+            panel_tonnes: Qty::new(panel_tonnes),
+            cutoffs: cutoffs_gpt
+                .iter()
+                .map(|&c| GradeCutoff(Qty::new(c)))
+                .collect(),
+        },
+    )
+    .map_err(|e| e.to_refusal())?;
+
+    let uc_rows_json = uc
+        .rows
+        .iter()
+        .map(|row| {
+            format!(
+                "{{\"cutoff_gpt\":{},\"proportion_above\":{},\"recoverable_tonnes\":{},\"recoverable_metal\":{}}}",
+                fmt_f64(row.cutoff.0.value()),
+                fmt_f64(row.proportion_above.value()),
+                fmt_f64(row.recoverable_tonnes.value()),
+                fmt_f64(row.recoverable_metal.value()),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+
+    if mode == CosMode::Uc {
+        return Ok(format!(
+            "{{\"mode\":\"uc\",\"hermite_order\":{},\"r_factor\":{},\"panel_s\":{},\"smu_panel_correlation\":{},\"unconditional_mean_residual\":{},\"uc_rows\":[{uc_rows_json}],{inv002_json}}}",
+            hermite_order,
+            fmt_f64(uc.smu_r.value()),
+            fmt_f64(uc.panel_s.value()),
+            fmt_f64(uc.smu_panel_correlation.value()),
+            fmt_f64(uc.unconditional_mean_residual.value()),
+        ));
+    }
+
+    let luc = localize_uc(
+        &dgm,
+        &uc,
+        &smu_ranks,
+        &LucDiagnosticInput {
+            smu_kriging_variance: Qty::new(0.45 * smu_var),
+            panel_true_variance: Qty::new(panel_true_var),
+            local_correlation_override: None,
+            min_regression_slope: RegressionSlopeThreshold::GB11_DEFAULT,
+            min_kriging_efficiency: Qty::new(0.50),
+        },
+    )
+    .map_err(|e| e.to_refusal())?;
+    let cb = &luc.conditional_bias;
+    Ok(format!(
+        "{{\"mode\":\"luc\",\"hermite_order\":{},\"r_factor\":{},\"smu_count\":{},\"mass_conservation_rel_err\":{},\"metal_conservation_rel_err\":{},\"conditional_bias_certificate\":{{\"kriging_efficiency\":{},\"slope_of_regression\":{},\"rma_slope\":{},\"local_correlation\":{},\"information_effect_factor\":{},\"e029_conditional_bias_warning\":{},\"e029_diagnostic\":{},\"reserve_disclosure_claim\":{},\"execution_authorized\":{},\"geotechnical_signoff\":{},\"regulatory_compliance_claim\":{}}},{inv002_json}}}",
+        hermite_order,
+        fmt_f64(uc.smu_r.value()),
+        luc.smus.len(),
+        fmt_f64(luc.mass_conservation_rel_err.value()),
+        fmt_f64(luc.metal_conservation_rel_err.value()),
+        fmt_f64(cb.kriging_efficiency.value()),
+        fmt_f64(cb.slope_of_regression.value().value()),
+        fmt_f64(cb.rma_slope.value().value()),
+        fmt_f64(cb.local_correlation.value()),
+        fmt_f64(cb.information_effect_factor.value()),
+        cb.e029_conditional_bias_warning,
+        js(&cb.e029_diagnostic),
+        cb.reserve_disclosure_claim(),
+        cb.execution_authorized(),
+        cb.geotechnical_signoff(),
+        cb.regulatory_compliance_claim(),
+    ))
+}
+
+fn run_estimate_multivar(
+    mode: MultivarMode,
+    seed_root: u64,
+    realizations: &[Vec<(String, f64, f64)>],
+) -> Result<String, Refusal> {
+    let mut volumes = Vec::new();
+    let mut densities = Vec::new();
+    let mut comps: Vec<Vec<Qty<fmine_geostat::SampleValue>>> = Vec::new();
+    for r in realizations {
+        for &(_, t, g) in r {
+            let rho = 2.70_f64;
+            let vol = (t / rho).max(1e-6);
+            let au = (g * 1e-6).clamp(1e-8, 0.05);
+            let sulf = (0.015 + 0.008 * g.max(0.0)).clamp(1e-4, 0.40);
+            let gangue = (1.0 - au - sulf).max(1e-4);
+            let sum = au + sulf + gangue;
+            volumes.push(Qty::new(vol));
+            densities.push(Qty::new(rho));
+            comps.push(vec![
+                Qty::new(au / sum),
+                Qty::new(sulf / sum),
+                Qty::new(gangue / sum),
+            ]);
+        }
+    }
+    if comps.len() < 2 {
+        return Err(invalid_input(
+            "multivariate regularization requires at least 2 block rows",
+        ));
+    }
+    match mode {
+        MultivarMode::Ilr => {
+            let ilr = IlrTransform::helmert(3, Qty::new(1.0), CensoredDetectionPolicy::Refuse)
+                .map_err(|e| e.to_refusal())?;
+            let mut nodes = Vec::with_capacity(comps.len());
+            for c in &comps {
+                nodes.push(ilr.forward(c).map_err(|e| e.to_refusal())?);
+            }
+            let reg = back_transform_ilr_and_regularize(
+                &ilr,
+                &volumes,
+                &densities,
+                &nodes,
+                Qty::new(1e-10),
+            )
+            .map_err(|e| e.to_refusal())?;
+            Ok(format!(
+                "{{\"mode\":\"ilr\",\"dimension\":3,\"ilr_coords_dim\":2,\"dry_mass_t\":{},\"mass_conservation_rel_err\":{},\"reserve_disclosure_claim\":{},\"execution_authorized\":{},\"geotechnical_signoff\":{},\"regulatory_compliance_claim\":{}}}",
+                fmt_f64(reg.dry_mass_t.value()),
+                fmt_f64(reg.element_mass_closure_rel_err.map_or(0.0, Qty::value)),
+                reg.reserve_disclosure_claim(),
+                reg.execution_authorized(),
+                reg.geotechnical_signoff(),
+                reg.regulatory_compliance_claim(),
+            ))
+        }
+        MultivarMode::Maf => {
+            let mean = [Qty::new(0.000_003), Qty::new(0.035), Qty::new(0.964_997)];
+            let c0 = [
+                1.0e-10,
+                2.0e-8,
+                -2.0e-8,
+                2.0e-8,
+                1.0e-4,
+                -1.0e-4 + 1.0e-6,
+                -2.0e-8,
+                -1.0e-4 + 1.0e-6,
+                1.02e-4,
+            ]
+            .map(Qty::new);
+            let ch = [
+                7.0e-11, 1.2e-8, -1.2e-8, 1.2e-8, 6.5e-5, -6.4e-5, -1.2e-8, -6.4e-5, 6.6e-5,
+            ]
+            .map(Qty::new);
+            let maf =
+                MafTransform::fit_from_covariances(&mean, &c0, &ch).map_err(|e| e.to_refusal())?;
+            let mut nodes = Vec::with_capacity(comps.len());
+            for c in &comps {
+                nodes.push(maf.forward(c).map_err(|e| e.to_refusal())?);
+            }
+            let reg = back_transform_maf_and_regularize(
+                &maf,
+                &volumes,
+                &densities,
+                &nodes,
+                Some(Qty::new(1.0)),
+                Qty::new(1e-9),
+            )
+            .map_err(|e| e.to_refusal())?;
+            Ok(format!(
+                "{{\"mode\":\"maf\",\"dimension\":3,\"lag0_diag_err\":{},\"lagh_offdiag_err\":{},\"dry_mass_t\":{},\"mass_conservation_rel_err\":{},\"reserve_disclosure_claim\":{},\"execution_authorized\":{},\"geotechnical_signoff\":{},\"regulatory_compliance_claim\":{}}}",
+                fmt_f64(maf.lag0_diag_err().value()),
+                fmt_f64(maf.lagh_offdiag_err().value()),
+                fmt_f64(reg.dry_mass_t.value()),
+                fmt_f64(reg.element_mass_closure_rel_err.map_or(0.0, Qty::value)),
+                reg.reserve_disclosure_claim(),
+                reg.execution_authorized(),
+                reg.geotechnical_signoff(),
+                reg.regulatory_compliance_claim(),
+            ))
+        }
+        MultivarMode::Ppmt => {
+            let mut rng = PhiloxStream::new(RngKey {
+                seed_root,
+                partition: 0x5050_4D54,
+                domain: 0,
+                var_group: 0,
+                realization: 0,
+                brick: 0,
+            });
+            let mut train = Vec::with_capacity(24);
+            for idx in 0..24usize {
+                let base = &comps[idx % comps.len()];
+                let a = (base[0].value() + 1e-7 * rng.next_normal()).max(1e-9);
+                let b = (base[1].value() + 0.005 * rng.next_normal()).max(1e-4);
+                let c = (base[2].value() + 0.005 * rng.next_normal()).max(1e-2);
+                train.push(vec![Qty::new(a), Qty::new(b), Qty::new(c)]);
+            }
+            let ppmt = PpmtTransform::fit(
+                &train,
+                PpmtConfig {
+                    max_iterations: 16,
+                    target_index_tol: Qty::new(5e-3),
+                    candidate_directions: 32,
+                    rng_key: RngKey {
+                        seed_root,
+                        partition: 0x5050_4D55,
+                        domain: 0,
+                        var_group: 0,
+                        realization: 0,
+                        brick: 0,
+                    },
+                },
+            )
+            .map_err(|e| e.to_refusal())?;
+            let mut nodes = Vec::with_capacity(comps.len());
+            for c in &comps {
+                nodes.push(ppmt.forward(c).map_err(|e| e.to_refusal())?);
+            }
+            let reg = back_transform_ppmt_and_regularize(
+                &ppmt,
+                &volumes,
+                &densities,
+                &nodes,
+                Some(Qty::new(1.0)),
+                Qty::new(1e-8),
+            )
+            .map_err(|e| e.to_refusal())?;
+            Ok(format!(
+                "{{\"mode\":\"ppmt\",\"dimension\":3,\"iterations\":{},\"initial_max_index\":{},\"final_max_index\":{},\"converged\":{},\"dry_mass_t\":{},\"mass_conservation_rel_err\":{},\"reserve_disclosure_claim\":{},\"execution_authorized\":{},\"geotechnical_signoff\":{},\"regulatory_compliance_claim\":{}}}",
+                ppmt.steps().len(),
+                fmt_f64(ppmt.initial_max_index().value()),
+                fmt_f64(ppmt.final_max_index().value()),
+                ppmt.converged(),
+                fmt_f64(reg.dry_mass_t.value()),
+                fmt_f64(reg.element_mass_closure_rel_err.map_or(0.0, Qty::value)),
+                reg.reserve_disclosure_claim(),
+                reg.execution_authorized(),
+                reg.geotechnical_signoff(),
+                reg.regulatory_compliance_claim(),
+            ))
+        }
+    }
 }
 
 #[cfg(test)]
@@ -900,5 +1347,73 @@ mod tests {
         );
         let epayload = eenv.payload_json.as_str();
         assert!(epayload.contains("\"vecchia_m\":8"), "{epayload}");
+    }
+
+    #[test]
+    fn strata_estimate_supports_dgm_uc_luc_and_ilr_maf_ppmt_modes() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(Path::parent)
+            .expect("workspace root");
+
+        for (cos_mode, expected_key) in [
+            ("dgm", "\"cartier_max_abs_err\":"),
+            ("uc", "\"uc_rows\":["),
+            ("luc", "\"e029_conditional_bias_warning\":"),
+        ] {
+            let words: Vec<String> = [
+                "strata",
+                "estimate",
+                "--synthetic",
+                "--cos-mode",
+                cos_mode,
+                "--hermite-order",
+                "12",
+            ]
+            .into_iter()
+            .map(String::from)
+            .collect();
+            let opts = parse_estimate(&words).expect("parse estimate cos mode");
+            let env = execute_estimate(&opts, root);
+            assert_eq!(env.exit_code, 0, "cos {cos_mode} failed: {:?}", env.refusal);
+            assert!(
+                env.payload_json.contains(expected_key),
+                "cos {cos_mode} missing {expected_key}: {}",
+                env.payload_json
+            );
+            assert!(
+                env.payload_json
+                    .contains("\"reserve_disclosure_claim\":false")
+            );
+        }
+
+        for mv in ["ilr", "maf", "ppmt"] {
+            let words: Vec<String> = ["strata", "estimate", "--synthetic", "--multivar", mv]
+                .into_iter()
+                .map(String::from)
+                .collect();
+            let opts = parse_estimate(&words).expect("parse estimate multivar mode");
+            let env = execute_estimate(&opts, root);
+            assert_eq!(env.exit_code, 0, "multivar {mv} failed: {:?}", env.refusal);
+            assert!(
+                env.payload_json.contains(&format!("\"mode\":\"{mv}\"")),
+                "multivar {mv} missing mode: {}",
+                env.payload_json
+            );
+            assert!(env.payload_json.contains("\"mass_conservation_rel_err\":"));
+        }
+
+        // Negative controls: --hermite-order without --cos-mode, and --cos-mode on strata krige.
+        let bad_order: Vec<String> = ["strata", "estimate", "--synthetic", "--hermite-order", "10"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        assert!(parse_estimate(&bad_order).is_err());
+
+        let bad_krige: Vec<String> = ["strata", "krige", "--synthetic", "--cos-mode", "dgm"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        assert!(parse_krige(&bad_krige).is_err());
     }
 }

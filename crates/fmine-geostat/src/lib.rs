@@ -19,16 +19,24 @@
 //! - [`sim`]: normal-score transform, `G-STRATA-11` physical-space regularization, Simple Kriging, keyed-stream
 //!   SGS and 3D continuous Turning-Bands simulation, `8×8×8` regenerate-don't-store bricks (`G-STRATA-5`),
 //!   `<= 64 B` SMU summaries, and variance-preserving soft-contact CRN blending (`BD-317`).
+//! - [`cos`]: exact Hermite Discrete Gaussian Model (DGM), Uniform Conditioning (UC), and
+//!   Localized UC (LUC) with mandatory `E029` conditional-bias and information-effect certificates
+//!   (`NB-21.2`, plan §1.1 `E029`, §13.3).
+//! - [`multivar`]: compositional Aitchison Isometric Log-Ratio (ILR), Switzer–Green MAF,
+//!   Barnett–Deutsch PPMT, and mandatory `G-STRATA-11` multi-element physical-space regularization
+//!   (`NB-21.2`, plan §13.4).
 //! - [`validate`]: typed regression vs. RMA slope validation (`GB-11`, `E354`, `E355`, `E358`), grade–tonnage
 //!   deviations at cut-offs, and `Estimator::Luc` validity domain (`E353`).
 #![forbid(unsafe_code)]
 
+pub mod cos;
 pub mod error;
 pub mod experimental;
 pub mod fit;
 pub mod krige;
 pub mod model;
 pub mod multisupport;
+pub mod multivar;
 pub mod samples;
 pub mod sim;
 pub mod spatial_index;
@@ -111,6 +119,34 @@ pub struct KlDivergence;
 /// Phantom marker for sparse precision Cholesky factor entries `U_{i,j}` (`1 / √Variance`, `L-6`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PrecisionEntry;
+
+/// Phantom marker for an orthonormal probabilists' Hermite anamorphosis coefficient `ψ_p` (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HermiteCoeff;
+
+/// Phantom marker for a dimensionless Discrete Gaussian Model support-change correlation `r ∈ (0, 1]` (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SupportChangeFactor;
+
+/// Phantom marker for an orthonormal Aitchison Isometric Log-Ratio (ILR) coordinate in `ℝ^{D−1}` (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IlrCoordinate;
+
+/// Phantom marker for a Switzer–Green Minimum/Maximum Autocorrelation Factor (MAF) score (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MafFactor;
+
+/// Phantom marker for a non-negative Friedman–Tukey projection pursuit non-Gaussianity index (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PpmtIndex;
+
+/// Phantom marker for a dimensionless lag-`h` spatial autocorrelation eigenvalue `1 − λ_k` (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Autocorrelation;
+
+/// Phantom marker for a dimensionless orthogonal/whitening matrix entry (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MatrixEntry;
 
 #[inline]
 pub(crate) const fn q3(v: [Qty<Length>; 3]) -> [f64; 3] {
