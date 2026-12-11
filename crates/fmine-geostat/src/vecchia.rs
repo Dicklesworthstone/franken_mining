@@ -28,7 +28,7 @@ use crate::{
 };
 
 /// Maximum control grid size admitted to exact `O(N³)` dense Cholesky KL-divergence verification.
-pub const MAX_DENSE_AUDIT_N: usize = 512;
+pub const MAX_DENSE_AUDIT_N: usize = 1_024;
 
 /// Maximum conditioning parents `m` allowed per Vecchia node.
 pub const MAX_VECCHIA_M: usize = 128;
@@ -387,14 +387,6 @@ impl VecchiaFactor {
                 "vecchia.values",
                 format!("expected {} values, got {}", self.len(), values.len()),
             ));
-        }
-        for (i, v) in values.iter().enumerate() {
-            if !v.value().is_finite() {
-                return Err(GeostatError::invalid(
-                    format!("vecchia.values[{i}]"),
-                    "observation value must be finite",
-                ));
-            }
         }
         for (i, v) in values.iter().enumerate() {
             if !v.value().is_finite() {

@@ -46,7 +46,7 @@ Strata Layer-E estimation orchestration and certification crate (`fmine-estimate
 - Exact `GATE-STRATA-G5` snapshot-triple replay digest identity and tamper refusal (`FMINE-REF-502`).
 
 ## 10. Known gaps
-- Deterministic single-node memory-bounded out-of-core brick tiling (`scheduler::execute_tiled_brick_schedule`, `NB-21.1`) with `SparseBrickSummaryGrid` (`<= 64 B/block`) and §26.7 `Budget` metering (`OnExhaust::Cancel`) is implemented and tile-partition-invariant; distributed multi-node 64-core wall-clock benchmarking (`GATE-STRATA-G2`) belongs to target-hardware verification.
+- Deterministic single-node memory-bounded out-of-core brick tiling (`scheduler::execute_tiled_brick_schedule`, `NB-21.1`) with `SparseBrickSummaryGrid` (`<= 64 B/block`) and §26.7 `Budget` metering (`OnExhaust::Cancel`) is implemented and tile-partition-invariant; end-to-end Strata verification across anisotropic ball-tree parity, Vecchia `N = 1,024` dense Cholesky audit, Hermite DGM/UC/LUC + E029, ILR/MAF/PPMT + `G-STRATA-11`, and live `fmine strata` CLI envelopes is covered by `NB-21.3` (`fmine-geostat::tests::strata_scalability_and_vecchia`, `fmine-verify::tests::strata_advanced_e2e`); distributed multi-node 64-core wall-clock benchmarking (`GATE-STRATA-G2`) belongs to target-hardware verification.
 
 ## 11. Public API
 - `calibration::{PanelIntervalCheck, GateStrataG3Input, GateStrataG3Verdict, GateStrataG3Report, evaluate_gate_strata_g3}`

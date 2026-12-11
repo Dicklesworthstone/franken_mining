@@ -138,3 +138,14 @@ Not applicable: no Claims are emitted, so no `EvidenceClass` or `KnowledgeState`
   - `multisupport::test_joint_dd_bh_kriging_passes_exact_synthetic_mass_conservation`
   - `multisupport::test_heteroscedastic_error_downweights_noisy_blasthole_and_filter_eliminates_bh_bias`
   - `multisupport::test_multisupport_refuses_non_identifiable_bh_only_bias_and_invalid_inputs`
+- `NB-21.1` / `NB-21.2` / `NB-21.3` (anisotropic ball-tree, Vecchia sparse precision, Hermite DGM/UC/LUC + E029, ILR/MAF/PPMT + `G-STRATA-11`, `tests/spatial_index_and_vecchia.rs`, `tests/cos_and_multivar.rs`, `tests/strata_scalability_and_vecchia.rs`):
+  - `strata_scalability_and_vecchia::nb21_3_ball_tree_1000_rotated_20_to_1_targets_bit_identical_parity`
+  - `strata_scalability_and_vecchia::nb21_3_ball_tree_50000_samples_parity_and_speedup_benchmark`
+  - `strata_scalability_and_vecchia::nb21_3_vecchia_1024_3d_grid_exact_dense_cholesky_kl_and_marginal_bounds`
+  - `cos_and_multivar::test_hermite_dgm_gaussian_and_lognormal_cartier_and_refusals`
+  - `cos_and_multivar::test_uc_exact_analytic_gaussian_and_lognormal_recovery_le_1e6`
+  - `cos_and_multivar::test_luc_mass_metal_conservation_and_e029_conditional_bias_certificate`
+  - `cos_and_multivar::test_aitchison_ilr_helmert_sbp_and_censored_negative_controls`
+  - `cos_and_multivar::test_switzer_green_maf_simultaneous_diagonalization_and_permutation_invariance`
+  - `cos_and_multivar::test_ppmt_gaussianity_improvement_invertibility_and_permutation_invariance`
+  - `cos_and_multivar::test_g_strata_11_multielement_regularization_and_refusals`
