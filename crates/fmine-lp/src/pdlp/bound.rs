@@ -331,9 +331,12 @@ fn shift_open_columns_inner(
         margin[j] = SHIFT_MARGIN * size;
     }
     // Whether column k's reduced cost may drop by `change` from `from`.
+    // For Farkas rays (`zero_cost`), free columns (`side == 2`) may move only if `|r[k]|` never
+    // grows (preserving already-zeroed free columns while allowing coupled free columns to cancel).
     let allowed = |k: usize, from: f64, change: f64, margin: f64| match side[k] {
         1 => from - change >= from.min(margin),
         -1 => from - change <= from.max(-margin),
+        2 if zero_cost => (from - change).abs() <= from.abs(),
         2 => change == 0.0,
         _ => true,
     };
@@ -345,6 +348,7 @@ fn shift_open_columns_inner(
             let target = match side[j] {
                 1 if r[j] < margin[j] => margin[j],
                 -1 if r[j] > -margin[j] => -margin[j],
+                2 if zero_cost && r[j] != 0.0 => 0.0,
                 _ => continue,
             };
             let (rows, vals) = problem.at.row(j);

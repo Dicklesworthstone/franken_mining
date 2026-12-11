@@ -379,3 +379,81 @@ fn kill_push_pdlp_on_minelib_cpit_lp_relaxations() {
     }
     assert!(failures.is_empty(), "{failures:#?}");
 }
+
+/// `NB-22.3` (`bd-vlhi.3`): MineLib 10/10 CPIT default-1e-4 verification via hardened
+/// `solve_presolved` (modified Ruiz + Pock–Chambolle equilibration + Halpern rPDHG +
+/// Neumaier–Shcherbina outward-interval certification).
+///
+/// Local-corpus `#[ignore]` test: requires `FMINE_MINELIB_DIR` containing the MineLib CPIT suite.
+#[test]
+#[ignore = "needs MineLib CPIT local corpus (FMINE_MINELIB_DIR); release build"]
+fn nb22_3_minelib_10_cpit_default_rpdhg_1e4() {
+    let dir = std::env::var("FMINE_MINELIB_DIR").expect("FMINE_MINELIB_DIR");
+    let default_ten = [
+        "newman1",
+        "zuck_small",
+        "kd",
+        "zuck_medium",
+        "p4hd",
+        "marvin",
+        "w23",
+        "zuck_large",
+        "sm2",
+        "mclaughlin_limit",
+    ];
+    let names: Vec<String> = match std::env::var("FMINE_MINELIB_INSTANCES") {
+        Ok(list) => list
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect(),
+        Err(_) => default_ten.iter().map(|s| (*s).to_string()).collect(),
+    };
+    let options = PdlpOptions {
+        tolerance: Qty::new(1e-4),
+        max_iterations: 2_000_000,
+        threads: env_or("FMINE_PDLP_THREADS", 1),
+    };
+    let mut failures = Vec::new();
+    for name in &names {
+        let base = Path::new(&dir).join(name);
+        let cpit = read_cpit(&std::fs::read_to_string(base.join(format!("{name}.cpit"))).unwrap());
+        let preds = read_prec(
+            &std::fs::read_to_string(base.join(format!("{name}.prec"))).unwrap(),
+            cpit.blocks,
+        );
+        let p = build(&cpit, &preds, 0);
+        let t0 = Instant::now();
+        let s = fmine_lp::presolve::solve_presolved(&p, &options).unwrap();
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1e3;
+        let ub = s.certified_interval(&p).unwrap().map(|iv| -iv.lo().value());
+        let primal = -s.progress().primal_objective.value();
+        let published = PUBLISHED_LP
+            .iter()
+            .find(|(n, _)| *n == name.as_str())
+            .map(|&(_, v)| v);
+        let rel_gap = match (ub, published) {
+            (Some(u), Some(pubd)) => (u - pubd).max(0.0) / pubd.abs().max(1.0),
+            _ => 1.0,
+        };
+        let ok = ub.is_some()
+            && published.is_some_and(|pubd| {
+                let u = ub.unwrap();
+                u >= pubd - 1.0 && (u - pubd - 1.0) / pubd <= KILL_GAP
+            });
+        println!(
+            "{{\"instance\":\"{name}\",\"solver\":\"rpdhg\",\"iters\":{},\"primal_obj\":{primal:.6e},\"safe_dual_bound\":{:.6e},\"rel_gap\":{rel_gap:.6e},\"elapsed_ms\":{elapsed_ms:.3},\"status\":\"{:?}\",\"verdict\":\"{}\"}}",
+            s.progress().iterations,
+            ub.unwrap_or(f64::NAN),
+            s.status(),
+            if ok { "PASS" } else { "FAIL" }
+        );
+        if !ok {
+            failures.push(format!(
+                "{name}: ub={ub:?}, published={published:?}, gap={rel_gap:.3e}"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
