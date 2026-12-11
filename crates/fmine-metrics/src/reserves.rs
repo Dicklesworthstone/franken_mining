@@ -130,6 +130,20 @@ pub struct VintageComparison {
     pub overlap: Option<Interval>,
 }
 
+impl VintageComparison {
+    /// DESIGN (BD-331.S7): equality of different printed assertions may require one exact tie
+    /// under the declared conventions. That is weaker than a positive-width overlap and does
+    /// not establish which convention either publisher used.
+    #[must_use]
+    pub fn tie_point_only(&self) -> bool {
+        self.status == "rounding_compatible"
+            && self
+                .overlap
+                .as_ref()
+                .is_some_and(|range| range.lo == range.hi && !range.lo_strict && !range.hi_strict)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReserveReport {
     pub issuer: String,
@@ -645,11 +659,12 @@ impl ReserveReport {
             .iter()
             .map(|c| {
                 format!(
-                    "{{\"left\":{},\"right\":{},\"status\":{},\"overlap\":{}}}",
+                    "{{\"left\":{},\"right\":{},\"status\":{},\"overlap\":{},\"tie_point_only\":{}}}",
                     js(&c.left),
                     js(&c.right),
                     js(c.status),
-                    c.overlap.as_ref().map_or_else(|| "null".into(), interval)
+                    c.overlap.as_ref().map_or_else(|| "null".into(), interval),
+                    c.tie_point_only()
                 )
             })
             .collect::<Vec<_>>()
@@ -784,14 +799,21 @@ impl ReserveReport {
             );
         }
         if !self.comparisons.is_empty() {
-            out.push_str("\n### Vintage and deck cross-checks\n\n| Earlier row | Later row | Comparison |\n|---|---|---|\n");
+            out.push_str("\n### Vintage and deck cross-checks\n\nComparisons use each row's declared rounding convention. A tie-point-only match admits a common value at exactly one endpoint; it does not establish the publishers' rounding rules or an explained discrepancy.\n\n| Earlier row | Later row | Comparison | Declared overlap |\n|---|---|---|---|\n");
             for c in &self.comparisons {
                 let _ = writeln!(
                     out,
-                    "| {} | {} | {} |",
+                    "| {} | {} | {} | {} |",
                     text(&c.left),
                     text(&c.right),
-                    c.status
+                    c.status,
+                    if c.tie_point_only() {
+                        "tie point only"
+                    } else if c.overlap.is_some() {
+                        "positive width"
+                    } else {
+                        "none established"
+                    }
                 );
             }
         }
