@@ -702,7 +702,7 @@ description = "Reconcile opening-to-closing reserve/resource statements in exact
 path = "geotech tarp"
 subsystem = "Highwall"
 mutates_authority = false
-description = "Evaluate Highwall TARP stream observations and Bishop/Janbu/Fellenius limit-equilibrium sections with analytical pore-pressure Jacobians without geotechnical signoff"
+description = "Evaluate Highwall TARP stream observations, Bishop/Janbu/Fellenius LEM and Morgenstern-Price/Spencer GLE sections (--gle-method) with analytical IFT pore-pressure Jacobians, and 3D S2 stereographic kinematic MC (--stereonet-samples) without geotechnical signoff"
 
 [[verb]]
 path = "tailings gistm"

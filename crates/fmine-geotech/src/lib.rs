@@ -60,7 +60,33 @@ pub struct VelocityMmPerHr;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InvVelocitySlope;
 
+/// Phantom dimension marker for dimensionless GLE interslice shear-to-normal scaling `λ` (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IntersliceLambda;
+
+/// Phantom dimension marker for GLE interslice scaling pore-pressure sensitivity `∂λ / ∂u` in 1 / kPa (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LambdaPerKpa;
+
+/// Phantom dimension marker for 2D slice moment per unit out-of-plane thickness in kN·m / m (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MomentPerMetre;
+
+/// Phantom dimension marker for relative interslice thrust-line elevation `η = (y_t - y_base) / H` (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ThrustHeightRatio;
+
+/// Phantom dimension marker for soil/rock unit weight `γ` in kN / m³ (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnitWeightKnPerM3;
+
+/// Phantom dimension marker for directional concentration parameter `κ` / Bingham `a_j` on `S²` (`L-6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FisherKappa;
+
 pub mod cards;
+pub mod gle;
 pub mod lem;
 pub mod policy;
+pub mod stereonet;
 pub mod tarp;

@@ -7,7 +7,7 @@ Highwall geotechnical kernel crate implementing rock-mass classification and emp
 - **Layer:** K2
 - **Subsystem:** Highwall
 - **LOC budget:** 22,000 planned / 25,000 ceiling
-- **Allowed Module Families:** `["cards", "policy", "lem", "tarp"]`
+- **Allowed Module Families:** `["cards", "gle", "lem", "policy", "stereonet", "tarp"]`
 
 ## 2. Inputs
 - Typed rock-mass card inputs (`StrengthCardInput`, `QCardInput`, `UcsFromIs50Input`, `ModelCurrencyInput`) with explicit `WaterBasis`, `ExcavationDomain`, calibration status, and review timestamps.
@@ -20,6 +20,8 @@ Highwall geotechnical kernel crate implementing rock-mass classification and emp
 - Typed card evaluations (`QCardReport`, `UcsFromIs50Report`, `ModelCurrencyReport`) retaining ordinal `NonAdditive` additivity and explicit `EvidenceClass`.
 - `AcceptanceEvaluationReport` reporting pass/margin on the site's declared `dac_basis`, showing calibrated PoF beside FoS-only criteria as evidence only, or suppressing uncalibrated PoF to an explicit UU flip margin (`G-HIGH-2`).
 - `LemSolveReport` carrying converged `FoS` (Bishop simplified, Janbu simplified, Fellenius, or exact planar), exact implicit pore-pressure sensitivity Jacobian $\mathbf{J}_u$, linearized VWP delta propagation (`requires_full_resolve` when $|\Delta\text{FoS}| > 0.02$), and drain-hole/piezometer VOI rankings $|J_{u,k}| \cdot \sigma_{u,k}$.
+- `GleSolveReport` carrying coupled Morgenstern–Price / Spencer `(FoS, λ)`, exact slice-by-slice forces & thrust-line elevation ratios `η_i`, exact analytical IFT pore-pressure sensitivity Jacobian `∂(FoS, λ)/∂u_k`, and `INV-002` permanently-false sign-off flags (`NB-23.1`).
+- `StereonetKinematicReport` emitting 3D `S²` Fisher/Bingham planar, wedge, and flexural-toppling probabilities tagged `EvidenceClass::ModelledUncalibrated` (`calibration_status = "uncalibrated"`), `INV-015` `uu_flip_margin`, and `INV-002` all-false (`NB-23.1`).
 - `TarpEvaluationReport` and `CoupledHazardReport` emitting three-valued `TarpState ∈ {NotTriggered, Triggered, Indeterminate}`, `OB-TARP` obligations, and registered hydro-mechanical precursor alerts. All outputs permanently carry `geotechnical_signoff = false`, `regulatory_compliance_claim = false`, and `execution_authorized = false` (`INV-002`).
 
 ## 4. Invariants
@@ -53,15 +55,18 @@ Modelled uncalibrated (`EvidenceClass::ModelledUncalibrated`) or `EvidenceClass:
 - Exact planar-slide analytical identity (`GATE-HIGH-01`, `E393`), central finite-difference verification of implicit Bishop $\mathbf{J}_u$ to `< 1e-6` relative (`BD-318`), and exhaustive synthetic three-valued TARP truth-table / scenario suite (`GATE-HIGH-02`, `PO-HIGH-1`).
 
 ## 10. Known gaps
-- 3D stereographic kinematic Monte Carlo, Spencer / Morgenstern–Price full interslice-force iteration, and ACADS benchmark suite fixtures follow in subsequent Highwall slices.
+- Full 3D limit-equilibrium column methods and coupled finite-element / continuum shear-strength reduction (SSR) remain outside the 2D rigid-slice + 3D stereographic kinematic Highwall kernel scope (`NB-23.1` closed Morgenstern–Price/Spencer GLE + IFT Jacobian + ACADS benchmarks + 3D `S²` Fisher/Bingham stereographic kinematic MC).
 
 ## 11. Public API
 - `cards::{WaterBasis, ExcavationDomain, StrengthCardInput, QCardInput, QCardReport, UcsFromIs50Input, UcsFromIs50Report, ModelCurrencyInput, ModelCurrencyStatus, ModelCurrencyReport, lint_water_basis_for_lem, evaluate_q_card, evaluate_ucs_from_is50, evaluate_model_currency}`
+- `gle::{MAX_GLE_ITERATIONS, IntersliceFunction, ThrustLinePolicy, GleSliceSpec, GleSectionInput, GleSliceForceReport, GleSolveReport, PolylineSliceStation, SegmentMaterial, build_gle_slices_from_polyline, build_circular_slope_slices, solve_gle_section}`
 - `policy::{DacBasis, HighwallAcceptancePolicy, SectorStabilityInput, AcceptanceVerdict, AcceptanceEvaluationReport, evaluate_acceptance_policy}`
 - `lem::{PorePressureProvenance, LemMethod, SliceSpec, LemSectionInput, LemSolveReport, VwpDeltaInput, VwpDeltaPropagation, PiezometerUncertainty, DrainVoiRank, solve_lem_section, solve_planar_closed_form, propagate_vwp_deltas, rank_drain_and_piezometer_voi}`
+- `stereonet::{MAX_STEREONET_SAMPLES, DipOrientation, UnitVec3, PoleDistribution, JointSetSpec, StereonetKinematicInput, KinematicModeEstimate, StereonetKinematicReport, orientation_to_upward_pole, pole_to_orientation, fisher_cone_exact_probability, is_planar_kinematically_feasible, is_wedge_kinematically_feasible, is_flexural_toppling_feasible, run_stereonet_kinematic_mc}`
 - `tarp::{TarpState, TarpLevel, StreamReadingState, TarpStreamObservation, AntecedentRainfallObservation, CreepDecelerationClaim, TarpEvaluationInput, TarpObligation, TarpEvaluationReport, CalibrationTrackRecord, RadarVelocityPoint, CoupledHazardInput, CoupledHazardState, CoupledHazardReport, evaluate_tarp, evaluate_coupled_vwp_radar_hazard}`
 
 ## 12. Proof obligations
 - `PO-HIGH-1` / `GATE-HIGH-02` (three-valued TARP automaton, stale/missing/conflicted -> `Indeterminate` escalates like `Triggered`, antecedent rainfall triggers, anti-Vaiont deceleration guard): `tarp::tests::*`, `tests/wp18_highwall.rs`.
 - `GATE-HIGH-01` metamorphic planar-slide invariant & `BD-305` card/policy rules (water double-count lint, Q floor & open-pit `OutsideAoa203`, `UCS(Is50)` assumed prior, `dac_basis` & `G-HIGH-2`): `cards::tests::*`, `policy::tests::*`, `lem::tests::*`, `tests/wp18_highwall.rs`.
 - `BD-318` (implicit Bishop $\mathbf{J}_u$ matches central finite differences to `< 1e-6` relative, VWP delta `|ΔFoS| > 0.02` trigger, drain VOI ranking, joint VWP + radar inverse-velocity hazard automaton & `G-HIGH-4`): `lem::tests::*`, `tarp::tests::*`, `tests/wp18_highwall.rs`.
+- `NB-23.1` / `bd-s7mp.1` (Morgenstern–Price & Spencer coupled GLE ACADS benchmark parity, exact IFT Jacobian `∂(FoS, λ)/∂u` vs centered finite differences `<= 1e-7`, negative effective normal / middle-third thrust-line refusal `FMINE-REF-109`, and 3D `S²` Fisher/Bingham stereographic kinematic MC with `uncalibrated` tagging & `INV-002` all-false): `gle::tests::*`, `stereonet::tests::*`, `tests/acads_gle_e2e.rs`.

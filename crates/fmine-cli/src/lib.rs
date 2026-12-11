@@ -240,8 +240,8 @@ pub enum CliCommand {
         docs: PathBuf,
         table_as_of: Option<String>,
     },
-    /// Highwall TARP stream & limit-equilibrium section evaluation (`BD-9VSU`).
-    GeotechTarp(geotech::SliceInput),
+    /// Highwall TARP stream, LEM/GLE, and 3D S2 stereographic kinematic evaluation (`BD-9VSU`, `NB-23.1`).
+    GeotechTarp(geotech::GeotechOptions),
     /// Freeboard GISTM evidence matrix & B-bar rate-of-rise TARP (`BD-9VSU`).
     TailingsGistm(geotech::SliceInput),
     /// Muster pseudonymous shift-roster feasibility & MUE CCV streams (`BD-9VSU`).

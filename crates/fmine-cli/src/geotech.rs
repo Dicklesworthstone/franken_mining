@@ -9,8 +9,15 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use fmine_evidence::{EvidenceClass, Refusal, RefusalCode};
+use fmine_geotech::gle::{
+    GleSectionInput, GleSliceSpec, IntersliceFunction, ThrustLinePolicy, solve_gle_section,
+};
 use fmine_geotech::lem::{
     LemMethod, LemSectionInput, PorePressureProvenance, SliceSpec, solve_lem_section,
+};
+use fmine_geotech::stereonet::{
+    DipOrientation, JointSetSpec, MAX_STEREONET_SAMPLES, PoleDistribution, StereonetKinematicInput,
+    run_stereonet_kinematic_mc,
 };
 use fmine_geotech::tarp::{
     AntecedentRainfallObservation, CreepDecelerationClaim, StreamReadingState, TarpEvaluationInput,
@@ -22,11 +29,19 @@ use fmine_units::Qty;
 use crate::{Envelope, NextAction, ROBOT_DOCS_WHY, json_string as js, worksheet_input};
 
 pub(super) const VERB: &str = "geotech tarp";
-pub(super) const USAGE: &str = "geotech tarp (--synthetic | --input <worksheet.toml>)";
+pub(super) const USAGE: &str = "geotech tarp (--synthetic | --input <worksheet.toml>) [--gle-method spencer|morgenstern-price] [--stereonet-samples <n>]";
 pub(super) const SCHEMA: &str = "fmine.geotech-tarp.v1";
 pub(super) const MAX_WORKSHEET_BYTES: u64 = 131_072;
 
-const NO_CLAIM: &str = "Evaluates declared synthetic or worksheet TARP and limit-equilibrium inputs only. Supplies no geotechnical signoff, execution authorization, reserve classification, or regulatory compliance claim (INV-002).";
+const NO_CLAIM: &str = "Evaluates declared synthetic or worksheet TARP, LEM/GLE, and 3D S2 stereographic kinematic inputs only. Supplies no geotechnical signoff, execution authorization, reserve classification, or regulatory compliance claim (INV-002).";
+
+/// Parsed options for `fmine geotech tarp` (`BD-9VSU`, `NB-23.1`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GeotechOptions {
+    pub input: SliceInput,
+    pub gle_method: Option<IntersliceFunction>,
+    pub stereonet_samples: Option<usize>,
+}
 
 /// Input mode shared across read-only domain CLI slices.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -331,8 +346,167 @@ pub(super) fn evidence_class_str(e: EvidenceClass) -> &'static str {
     }
 }
 
-pub(super) fn parse(words: &[String]) -> Result<SliceInput, String> {
-    parse_slice_args(words, "geotech", "tarp", USAGE)
+pub(super) fn parse(words: &[String]) -> Result<GeotechOptions, String> {
+    let err = || format!("expected 'fmine {USAGE}'");
+    if words.first().map(String::as_str) != Some("geotech")
+        || words.get(1).map(String::as_str) != Some("tarp")
+    {
+        return Err(err());
+    }
+    let mut input: Option<SliceInput> = None;
+    let mut gle_method: Option<IntersliceFunction> = None;
+    let mut stereonet_samples: Option<usize> = None;
+    let mut i = 2usize;
+    while i < words.len() {
+        match words[i].as_str() {
+            "--synthetic" => {
+                if input.is_some() {
+                    return Err(err());
+                }
+                input = Some(SliceInput::Synthetic);
+                i += 1;
+            }
+            "--input" => {
+                if input.is_some() {
+                    return Err(err());
+                }
+                let path = words.get(i + 1).ok_or_else(err)?;
+                if path.trim().is_empty() || path.starts_with("--") {
+                    return Err(err());
+                }
+                input = Some(SliceInput::Worksheet(PathBuf::from(path)));
+                i += 2;
+            }
+            "--gle-method" => {
+                if gle_method.is_some() {
+                    return Err(err());
+                }
+                let val = words.get(i + 1).ok_or_else(err)?;
+                gle_method = Some(match val.as_str() {
+                    "spencer" => IntersliceFunction::Constant,
+                    "morgenstern-price" => IntersliceFunction::HalfSine,
+                    _ => return Err(err()),
+                });
+                i += 2;
+            }
+            "--stereonet-samples" => {
+                if stereonet_samples.is_some() {
+                    return Err(err());
+                }
+                let val = words.get(i + 1).ok_or_else(err)?;
+                let n: usize = val.parse().map_err(|_| err())?;
+                if n == 0 || n > MAX_STEREONET_SAMPLES {
+                    return Err(format!(
+                        "--stereonet-samples must be in 1..={MAX_STEREONET_SAMPLES}"
+                    ));
+                }
+                stereonet_samples = Some(n);
+                i += 2;
+            }
+            _ => return Err(err()),
+        }
+    }
+    let input = input.ok_or_else(err)?;
+    Ok(GeotechOptions {
+        input,
+        gle_method,
+        stereonet_samples,
+    })
+}
+
+fn gle_method_str(f: IntersliceFunction) -> &'static str {
+    match f {
+        IntersliceFunction::Constant => "spencer",
+        IntersliceFunction::HalfSine => "morgenstern_price",
+    }
+}
+
+fn lem_to_gle_input(lem: &LemSectionInput, func: IntersliceFunction) -> GleSectionInput {
+    let deg_to_rad = core::f64::consts::PI / 180.0;
+    let mut x_cur = 0.0_f64;
+    let mut y_cur = 0.0_f64;
+    let mut gle_slices = Vec::with_capacity(lem.slices.len());
+    for (idx, s) in lem.slices.iter().enumerate() {
+        let b = s.width_m.value();
+        let (sin_a, cos_a) = fmine_core::det::sin_cos(s.base_angle_deg.value() * deg_to_rad);
+        let tan_a = sin_a / cos_a;
+        let x_mid = x_cur + 0.5 * b;
+        let y_mid = y_cur + 0.5 * b * tan_a;
+        let h_mid = (s.weight_kn_per_m.value() / (20.0 * b.max(1e-6))).max(1.0);
+        let right_h = if idx + 1 == lem.slices.len() {
+            0.0
+        } else {
+            h_mid
+        };
+        gle_slices.push(GleSliceSpec {
+            x_mid_m: Qty::new(x_mid),
+            width_m: s.width_m,
+            y_base_m: Qty::new(y_mid),
+            height_m: Qty::new(h_mid),
+            right_interface_height_m: Qty::new(right_h),
+            weight_kn_per_m: s.weight_kn_per_m,
+            base_angle_deg: s.base_angle_deg,
+            cohesion_kpa: s.cohesion_kpa,
+            phi_prime_deg: s.phi_prime_deg,
+            piezometer_weights: s.piezometer_weights.clone(),
+        });
+        x_cur += b;
+        y_cur += b * tan_a;
+    }
+    GleSectionInput {
+        sector_id: lem.sector_id.clone(),
+        interslice_function: func,
+        thrust_line_policy: ThrustLinePolicy::WithinSlice,
+        pore_pressure_provenance: lem.pore_pressure_provenance.clone(),
+        strength_card: lem.strength_card.clone(),
+        moment_center_x_m: Qty::new(0.4 * x_cur),
+        moment_center_y_m: Qty::new(y_cur + 0.8 * x_cur.max(10.0)),
+        piezometer_ids: lem.piezometer_ids.clone(),
+        piezometer_u_kpa: lem.piezometer_u_kpa.clone(),
+        slices: gle_slices,
+    }
+}
+
+fn synthetic_stereonet_input(domain_id: &str, sample_count: usize) -> StereonetKinematicInput {
+    StereonetKinematicInput {
+        domain_id: domain_id.to_string(),
+        bench_face: DipOrientation {
+            dip_deg: Qty::new(70.0),
+            dip_dir_deg: Qty::new(90.0),
+        },
+        planar_lateral_limit_deg: Qty::new(20.0),
+        toppling_lateral_limit_deg: Qty::new(20.0),
+        decision_threshold_pof: Qty::new(0.20),
+        declared_uu_allowance: Qty::new(0.05),
+        joint_sets: vec![
+            JointSetSpec {
+                set_id: "J1-BEDDING".to_string(),
+                distribution: PoleDistribution::Fisher {
+                    mean_plane: DipOrientation {
+                        dip_deg: Qty::new(48.0),
+                        dip_dir_deg: Qty::new(60.0),
+                    },
+                    kappa: Qty::new(40.0),
+                },
+                friction_angle_deg: Qty::new(28.0),
+            },
+            JointSetSpec {
+                set_id: "J2-CROSS".to_string(),
+                distribution: PoleDistribution::Bingham {
+                    mean_plane: DipOrientation {
+                        dip_deg: Qty::new(56.0),
+                        dip_dir_deg: Qty::new(130.0),
+                    },
+                    minor_axis_roll_deg: Qty::new(15.0),
+                    concentration_a1: Qty::new(45.0),
+                    concentration_a2: Qty::new(30.0),
+                },
+                friction_angle_deg: Qty::new(28.0),
+            },
+        ],
+        sample_count,
+        seed_root: 0x57E2_0023,
+    }
 }
 
 fn tarp_state_str(s: TarpState) -> &'static str {
@@ -558,8 +732,8 @@ fn parse_worksheet(
     ))
 }
 
-pub(super) fn execute(input: &SliceInput, root: &Path) -> Envelope {
-    let (mode, source_json, tarp_in, lem_in) = match input {
+pub(super) fn execute(opts: &GeotechOptions, root: &Path) -> Envelope {
+    let (mode, source_json, tarp_in, lem_in) = match &opts.input {
         SliceInput::Synthetic => {
             let (t, l) = synthetic_inputs();
             ("synthetic", "null".to_string(), t, Some(l))
@@ -583,6 +757,26 @@ pub(super) fn execute(input: &SliceInput, root: &Path) -> Envelope {
             Ok(r) => Some(r),
             Err(r) => return Envelope::refused(VERB, r, default_next_actions()),
         },
+        None => None,
+    };
+    let gle_rep = match (opts.gle_method, &lem_in) {
+        (Some(func), Some(l)) => {
+            let gle_in = lem_to_gle_input(l, func);
+            match solve_gle_section(&gle_in) {
+                Ok(r) => Some(r),
+                Err(r) => return Envelope::refused(VERB, r, default_next_actions()),
+            }
+        }
+        _ => None,
+    };
+    let stereonet_rep = match opts.stereonet_samples {
+        Some(n) => {
+            let st_in = synthetic_stereonet_input(&tarp_rep.domain_id, n);
+            match run_stereonet_kinematic_mc(&st_in) {
+                Ok(r) => Some(r),
+                Err(r) => return Envelope::refused(VERB, r, default_next_actions()),
+            }
+        }
         None => None,
     };
 
@@ -617,9 +811,52 @@ pub(super) fn execute(input: &SliceInput, root: &Path) -> Envelope {
         }
         None => "null".to_string(),
     };
+    let gle_json = match &gle_rep {
+        Some(g) => {
+            let df: Vec<f64> = g.jacobian_dfos_du.iter().map(|q| q.value()).collect();
+            let dl: Vec<f64> = g.jacobian_dlambda_du.iter().map(|q| q.value()).collect();
+            format!(
+                "{{\"sector_id\":{},\"interslice_function\":{},\"fos\":{},\"lambda\":{},\"iterations\":{},\"force_residual_kn_per_m\":{},\"moment_residual_knm_per_m\":{},\"jacobian_dfos_du\":{},\"jacobian_dlambda_du\":{},\"geotechnical_signoff\":{},\"regulatory_compliance_claim\":{},\"execution_authorized\":{},\"digest_hex\":{}}}",
+                js(&g.sector_id),
+                js(gle_method_str(g.interslice_function)),
+                fmt_f64(g.fos.value()),
+                fmt_f64(g.lambda.value()),
+                g.iterations,
+                fmt_f64(g.force_residual_kn_per_m.value()),
+                fmt_f64(g.moment_residual_knm_per_m.value()),
+                fmt_f64_array(&df),
+                fmt_f64_array(&dl),
+                g.geotechnical_signoff,
+                g.regulatory_compliance_claim,
+                g.execution_authorized,
+                js(&g.digest_hex),
+            )
+        }
+        None => "null".to_string(),
+    };
+    let stereonet_json = match &stereonet_rep {
+        Some(s) => format!(
+            "{{\"domain_id\":{},\"sample_count\":{},\"seed_root\":{},\"planar_pof\":{},\"wedge_pof\":{},\"flexural_toppling_pof\":{},\"any_mode_pof\":{},\"any_mode_uu_flip_margin\":{},\"calibration_status\":{},\"evidence_class\":{},\"geotechnical_signoff\":{},\"regulatory_compliance_claim\":{},\"execution_authorized\":{},\"digest_hex\":{}}}",
+            js(&s.domain_id),
+            s.sample_count,
+            s.seed_root,
+            fmt_f64(s.planar.probability.value()),
+            fmt_f64(s.wedge.probability.value()),
+            fmt_f64(s.flexural_toppling.probability.value()),
+            fmt_f64(s.any_kinematic_mode.probability.value()),
+            fmt_f64(s.any_kinematic_mode.uu_flip_margin.value()),
+            js(s.calibration_status),
+            js(evidence_class_str(s.evidence_class)),
+            s.geotechnical_signoff,
+            s.regulatory_compliance_claim,
+            s.execution_authorized,
+            js(&s.digest_hex),
+        ),
+        None => "null".to_string(),
+    };
 
     let payload = format!(
-        "{{\"schema\":{},\"mode\":{},\"source\":{source_json},\"tarp\":{{\"domain_id\":{},\"state\":{},\"level\":{},\"escalates_notification\":{},\"triggered_streams\":{},\"stale_or_missing_streams\":{},\"conflicted_streams\":{},\"obligation\":{obligation_json},\"digest_hex\":{}}},\"lem\":{lem_json}}}",
+        "{{\"schema\":{},\"mode\":{},\"source\":{source_json},\"tarp\":{{\"domain_id\":{},\"state\":{},\"level\":{},\"escalates_notification\":{},\"triggered_streams\":{},\"stale_or_missing_streams\":{},\"conflicted_streams\":{},\"obligation\":{obligation_json},\"digest_hex\":{}}},\"lem\":{lem_json},\"gle\":{gle_json},\"stereonet\":{stereonet_json}}}",
         js(SCHEMA),
         js(mode),
         js(&tarp_rep.domain_id),
@@ -649,6 +886,29 @@ pub(super) fn execute(input: &SliceInput, root: &Path) -> Envelope {
             l.digest_hex,
         );
     }
+    if let Some(g) = &gle_rep {
+        let _ = writeln!(
+            md,
+            "- GLE ({}) FoS: `{}`, λ: `{}` ({} iterations, digest `{}`)",
+            gle_method_str(g.interslice_function),
+            fmt_f64(g.fos.value()),
+            fmt_f64(g.lambda.value()),
+            g.iterations,
+            g.digest_hex,
+        );
+    }
+    if let Some(s) = &stereonet_rep {
+        let _ = writeln!(
+            md,
+            "- Stereonet S² MC (`{}` samples, `{}`): planar=`{}`, wedge=`{}`, toppling=`{}` (digest `{}`)",
+            s.sample_count,
+            s.calibration_status,
+            fmt_f64(s.planar.probability.value()),
+            fmt_f64(s.wedge.probability.value()),
+            fmt_f64(s.flexural_toppling.probability.value()),
+            s.digest_hex,
+        );
+    }
     let _ = writeln!(md, "\n{NO_CLAIM}");
 
     let mut env = Envelope::ok(VERB, payload, default_next_actions());
@@ -656,4 +916,48 @@ pub(super) fn execute(input: &SliceInput, root: &Path) -> Envelope {
     env.no_claim = Some(NO_CLAIM);
     env.rendered_markdown = Some(md);
     env
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn geotech_tarp_gle_and_stereonet_flags_parse_and_replay_deterministically() {
+        let words: Vec<String> = [
+            "geotech",
+            "tarp",
+            "--synthetic",
+            "--gle-method",
+            "morgenstern-price",
+            "--stereonet-samples",
+            "500",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+        let opts = parse(&words).expect("parse geotech flags");
+        assert_eq!(opts.gle_method, Some(IntersliceFunction::HalfSine));
+        assert_eq!(opts.stereonet_samples, Some(500));
+
+        let env1 = execute(&opts, Path::new("."));
+        let env2 = execute(&opts, Path::new("."));
+        assert_eq!(env1.status, "ok");
+        assert_eq!(env1.exit_code, 0);
+        assert_eq!(env1.payload_json, env2.payload_json);
+        assert!(
+            env1.payload_json
+                .contains("\"interslice_function\":\"morgenstern_price\"")
+        );
+        assert!(
+            env1.payload_json
+                .contains("\"calibration_status\":\"uncalibrated\"")
+        );
+        assert!(env1.payload_json.contains("\"geotechnical_signoff\":false"));
+        assert!(
+            env1.payload_json
+                .contains("\"regulatory_compliance_claim\":false")
+        );
+        assert!(env1.payload_json.contains("\"execution_authorized\":false"));
+    }
 }
