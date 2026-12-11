@@ -3,11 +3,15 @@
 //! Determinism: DeterministicPerIsa
 
 use fmine_evidence::{Refusal, RefusalCode};
+use fmine_io::omf::pit::PdlpRmpOracle;
 use fmine_lp::pdlp::{self, LpProblem, PdlpOptions, PdlpStatus};
+use fmine_optimize::bz::{BzConfig, BzPcpspSolution, solve_pcpsp_bz};
 use fmine_optimize::toposort::pcpsp::{PcpspModel, lp, planning::GuidanceSearch};
 
 pub(super) const DEFAULT_ITERATIONS: usize = 100_000;
 pub(super) const MAX_ITERATIONS: usize = 1_000_000;
+pub(super) const DEFAULT_BZ_ITERATIONS: usize = 128;
+pub(super) const MAX_BZ_ITERATIONS: usize = 2_048;
 const MAX_COLUMNS: u128 = 1_000_000;
 const MAX_ROWS: u128 = 2_000_000;
 const MAX_ENTRIES: u128 = 8_000_000;
@@ -162,6 +166,127 @@ impl Guidance {
             search.starts,
             search.searched,
             search.polished
+        )
+    }
+}
+
+pub(super) struct BzRun {
+    pub solution: BzPcpspSolution,
+    lp_limit: usize,
+    bz_limit: usize,
+}
+
+pub(super) fn solve_bz(
+    model: &PcpspModel,
+    decimals: u32,
+    lp_iterations: usize,
+    bz_iterations: usize,
+) -> Result<BzRun, Refusal> {
+    if !(1..=MAX_ITERATIONS).contains(&lp_iterations) {
+        return Err(refuse("lp-iterations must be 1..=1000000"));
+    }
+    if !(1..=MAX_BZ_ITERATIONS).contains(&bz_iterations) {
+        return Err(refuse("bz-iterations must be 1..=2048"));
+    }
+    let scope = lp::scope(model)?;
+    let cells = (scope.blocks.len() as u128) * (model.periods() as u128);
+    if cells > MAX_COLUMNS {
+        return Err(refuse(
+            "work budget exceeded: at most 1000000 scoped block-period cells for BZ",
+        ));
+    }
+    let oracle = PdlpRmpOracle::new(PdlpOptions {
+        tolerance: fmine_units::Qty::new(TOLERANCE),
+        max_iterations: lp_iterations as u64,
+        threads: 1,
+    });
+    let config = BzConfig {
+        tolerance: fmine_units::Qty::new(TOLERANCE),
+        max_iterations: bz_iterations,
+    };
+    let solution = solve_pcpsp_bz(model, decimals, &oracle, &config)?;
+    Ok(BzRun {
+        solution,
+        lp_limit: lp_iterations,
+        bz_limit: bz_iterations,
+    })
+}
+
+fn fmt_f64(v: f64) -> String {
+    if v.is_finite() {
+        format!("{v:.12}")
+    } else {
+        "null".into()
+    }
+}
+
+impl BzRun {
+    pub(super) fn json(
+        &self,
+        bz_bound_used: bool,
+        primal_polished: f64,
+        certified_gap: f64,
+    ) -> String {
+        let history_json = self
+            .solution
+            .history
+            .iter()
+            .map(|h| {
+                let rmp_dual = h
+                    .rmp_dual_ub
+                    .map_or_else(|| "null".to_string(), |v| fmt_f64(v.value()));
+                format!(
+                    "{{\"solver\":\"bz\",\"bz_iter\":{},\"partition_size\":{},\"rmp_cols\":{},\"rmp_rows\":{},\"rmp_dual\":{rmp_dual},\"pricing_rc\":{},\"primal_lb\":{},\"dual_ub_lo\":{},\"dual_ub_hi\":{},\"best_dual_ub_hi\":{},\"relative_gap\":{},\"cells_split\":{}}}",
+                    h.iteration,
+                    h.partition_cells,
+                    h.rmp_cols,
+                    h.rmp_rows,
+                    fmt_f64(h.pricing_reduced_cost.value()),
+                    fmt_f64(h.primal_lb.value()),
+                    fmt_f64(h.iter_dual_ub_lo.value()),
+                    fmt_f64(h.iter_dual_ub_hi.value()),
+                    fmt_f64(h.best_dual_ub_hi.value()),
+                    fmt_f64(h.relative_gap.value()),
+                    h.cells_split,
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        format!(
+            ",\"bz_decomposition\":{{\"solver\":\"bz\",\"converged\":{},\"iterations\":{},\"iteration_limit\":{},\"lp_iteration_limit\":{},\"tolerance\":0.000001,\"scoped_blocks\":{},\"final_partition_cells\":{},\"primal_objective\":{},\"safe_dual_upper_lo\":{},\"safe_dual_upper_hi\":{},\"relative_gap\":{},\"bz_bound_used\":{},\"primal_polished\":{},\"certified_gap\":{},\"verdict\":\"PASS\",\"reserve_disclosure_claim\":{},\"execution_authorized\":{},\"geotechnical_signoff\":{},\"regulatory_compliance_claim\":{},\"history\":[{history_json}]}}",
+            self.solution.converged,
+            self.solution.history.len(),
+            self.bz_limit,
+            self.lp_limit,
+            self.solution.scoped_blocks.len(),
+            self.solution.final_partition_cells,
+            fmt_f64(self.solution.primal_objective.value()),
+            fmt_f64(self.solution.safe_dual_upper_lo.value()),
+            fmt_f64(self.solution.safe_dual_upper_hi.value()),
+            fmt_f64(self.solution.relative_gap.value()),
+            bz_bound_used,
+            fmt_f64(primal_polished),
+            fmt_f64(certified_gap),
+            self.solution.reserve_disclosure_claim(),
+            self.solution.execution_authorized(),
+            self.solution.geotechnical_signoff(),
+            self.solution.regulatory_compliance_claim(),
+        )
+    }
+
+    pub(super) fn markdown(&self, bz_bound_used: bool) -> String {
+        format!(
+            "\nBienstock–Zuckerberg decomposition: converged={} after {} of {} iterations (final partition {} cells, LP RMP limit {} iters); outward safe dual upper bound [{:.6}, {:.6}] vs lifted LP primal {:.6} (rel gap {:.3e}); BZ full-model integer Lagrangian bound selected: {}.\n",
+            self.solution.converged,
+            self.solution.history.len(),
+            self.bz_limit,
+            self.solution.final_partition_cells,
+            self.lp_limit,
+            self.solution.safe_dual_upper_lo.value(),
+            self.solution.safe_dual_upper_hi.value(),
+            self.solution.primal_objective.value(),
+            self.solution.relative_gap.value(),
+            bz_bound_used,
         )
     }
 }

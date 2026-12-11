@@ -56,15 +56,25 @@
 //! design as placed. A block's quantity is taken as spread evenly through it. The design is not checked against the
 //! slopes: the loss is what its ramps and smoothing cost.
 
+use fmine_core::plan_cert::PlanCertificate;
 use fmine_evidence::{Refusal, RefusalCode};
 use fmine_geom::volcert::block_proportions;
-use fmine_lp::pdlp::{LpProblem, PdlpOptions, PdlpSolution, certified_bound, solve as solve_lp};
+use fmine_lp::pdlp::{
+    LpProblem, PdlpOptions, PdlpSolution, PdlpStatus, certified_bound, solve as solve_lp,
+};
+use fmine_lp::presolve::solve_presolved;
+use fmine_optimize::bz::{
+    BzConfig, BzCpitSolution, RmpDualSolution, RmpLpOracle, RmpProblem, solve_cpit_bz,
+};
 use fmine_optimize::pitflow::shells::{NestedShells, RevenueFactor, ShellModel, nested_shells};
 use fmine_optimize::pitflow::slope::{BlockGrid, SlopeTable, slope_arcs_bounded};
 use fmine_optimize::pitflow::{ClosureProblem, PitSolution, solve};
+use fmine_optimize::plan_cert::PlanCertMetadata;
+use fmine_optimize::polish::{PolishedCpitPlan, certify_bz_cpit_plan, polish_cpit_from_bz};
 use fmine_optimize::toposort::lp::{Incumbent, Shares, incumbent, relaxation, starts};
 use fmine_optimize::toposort::search::{Improvement, discount_factors, discounted_value, improve};
 use fmine_optimize::toposort::{ScheduleCheck, ScheduleProblem, check, greedy};
+use fmine_units::Qty;
 
 use super::proportions::{element, kind, missing, parent_grid, surface_mesh_in};
 use super::{
@@ -544,6 +554,39 @@ impl<'p> PitModel<'p> {
         })
     }
 
+    /// Bienstock–Zuckerberg partition-refinement schedule over certified `pitflow` (`NB-22.2`):
+    /// injects `fmine-lp` (`solve_presolved`) through [`PdlpRmpOracle`] to solve aggregated RMPs,
+    /// certifies outward-interval dual upper bounds plus exact `i128` full-model Lagrangian replay,
+    /// and polishes a strictly feasible whole-block schedule via TopoSort + local search.
+    ///
+    /// # Errors
+    /// Those of [`PitModel::schedule`] plus `solve_cpit_bz` and `polish_cpit_from_bz`.
+    pub fn bz_schedule(
+        &self,
+        spec: &ScheduleSpec<'_>,
+        pdlp: &PdlpOptions,
+        bz_config: &BzConfig,
+    ) -> Result<BzSchedule, Refusal> {
+        let (problem, factors) = self.schedule_problem(spec)?;
+        let oracle = PdlpRmpOracle::new(pdlp.clone());
+        let bz = solve_cpit_bz(
+            &problem,
+            spec.discount[0],
+            spec.discount[1],
+            0,
+            &oracle,
+            bz_config,
+        )?;
+        let polished = polish_cpit_from_bz(&problem, spec.discount, &bz, spec.max_rounds, None)?;
+        Ok(BzSchedule {
+            problem,
+            discount: spec.discount,
+            factors,
+            bz,
+            polished,
+        })
+    }
+
     /// [`PitModel::lp_schedule`]'s LP relaxation, for an outside solver (see the module notes): column `t·n + b` is
     /// the share of block `b`, in `pitflow`'s order, mined by period `t`.
     ///
@@ -959,6 +1002,96 @@ impl LpSchedule {
     #[must_use]
     pub fn incumbent(&self) -> &Incumbent {
         &self.incumbent
+    }
+}
+
+/// Layer-`V` [`RmpLpOracle`] adapter backed by `fmine-lp` deterministic presolve + Halpern rPDHG
+/// (`NB-22.1`/`NB-22.2`), keeping Layer `E` (`fmine-optimize` vs `fmine-lp`) strictly `L-1` clean.
+#[derive(Debug, Clone)]
+pub struct PdlpRmpOracle {
+    options: PdlpOptions,
+}
+
+impl PdlpRmpOracle {
+    #[must_use]
+    pub const fn new(options: PdlpOptions) -> Self {
+        Self { options }
+    }
+}
+
+impl RmpLpOracle for PdlpRmpOracle {
+    fn solve_rmp(&self, rmp: &RmpProblem) -> Result<RmpDualSolution, Refusal> {
+        let cost: Vec<f64> = rmp.cost.iter().map(|v| v.value()).collect();
+        let row_lo: Vec<f64> = rmp.row_lo.iter().map(|v| v.value()).collect();
+        let row_hi: Vec<f64> = rmp.row_hi.iter().map(|v| v.value()).collect();
+        let col_lo: Vec<f64> = rmp.col_lo.iter().map(|v| v.value()).collect();
+        let col_hi: Vec<f64> = rmp.col_hi.iter().map(|v| v.value()).collect();
+        let lp = LpProblem::new(cost, &rmp.matrix, row_lo, row_hi, col_lo, col_hi)?;
+        let solved = solve_presolved(&lp, &self.options)?;
+        match solved.status() {
+            PdlpStatus::Infeasible => Err(ill_posed(
+                "bz rmp oracle: aggregated RMP reported infeasible".into(),
+            )),
+            PdlpStatus::Unbounded => Err(ill_posed(
+                "bz rmp oracle: aggregated RMP reported unbounded".into(),
+            )),
+            PdlpStatus::Optimal | PdlpStatus::IterationLimit | PdlpStatus::Stopped => {
+                let safe_dual_bound = solved
+                    .certified_interval(&lp)?
+                    .map(|iv| Qty::new(iv.lo().value()));
+                Ok(RmpDualSolution {
+                    primal_x: solved.x().iter().map(|v| Qty::new(v.value())).collect(),
+                    dual_y: solved
+                        .bound_multipliers()
+                        .iter()
+                        .map(|v| Qty::new(v.value()))
+                        .collect(),
+                    safe_dual_bound,
+                    optimal: solved.status() == PdlpStatus::Optimal,
+                })
+            }
+        }
+    }
+}
+
+/// A Bienstock–Zuckerberg + TopoSort polished schedule from [`PitModel::bz_schedule`], in `pitflow`'s block order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BzSchedule {
+    problem: ScheduleProblem,
+    discount: [i64; 2],
+    factors: Vec<i64>,
+    bz: BzCpitSolution,
+    polished: PolishedCpitPlan,
+}
+
+impl BzSchedule {
+    #[must_use]
+    pub fn problem(&self) -> &ScheduleProblem {
+        &self.problem
+    }
+
+    #[must_use]
+    pub fn factors(&self) -> &[i64] {
+        &self.factors
+    }
+
+    #[must_use]
+    pub fn bz(&self) -> &BzCpitSolution {
+        &self.bz
+    }
+
+    #[must_use]
+    pub fn polished(&self) -> &PolishedCpitPlan {
+        &self.polished
+    }
+
+    /// Seal the polished schedule and its independently replayed full-model Lagrangian upper bound
+    /// into an offline-verifiable `FMT-PCERT-1` [`PlanCertificate`].
+    ///
+    /// # Errors
+    /// Propagates [`certify_bz_cpit_plan`] refusals (`FMINE-REF-109` / `FMINE-REF-207`).
+    pub fn certify(&self, meta: &PlanCertMetadata) -> Result<PlanCertificate, Refusal> {
+        certify_bz_cpit_plan(meta, &self.problem, self.discount, &self.polished)
     }
 }
 

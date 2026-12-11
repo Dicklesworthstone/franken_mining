@@ -11,6 +11,7 @@ use fmine_evidence::Refusal;
 use fmine_optimize::{
     pitflow::minelib::Rounding,
     plan_cert::certify_pcpsp_plan,
+    polish::{certify_bz_pcpsp_plan, polish_pcpsp_from_bz},
     toposort::{
         pcpsp::{self, candidate, planning},
         search::DISCOUNT_SCALE,
@@ -22,7 +23,7 @@ use std::path::{Path, PathBuf};
 mod guidance;
 pub mod omf;
 
-pub const USAGE: &str = "plan schedule --pcpsp <file.pcpsp> --prec <file.prec> [--candidate <file.sol>] [--decimals N] [--use-decimals N] [--share-decimals N] [--round] [--rounds N] [--bound-steps N] [--lp-guidance [--lp-iterations N]] [--list-schedule] [--certificate-currency CODE --certificate-horizon strategic|tactical|short_term]";
+pub const USAGE: &str = "plan schedule --pcpsp <file.pcpsp> --prec <file.prec> [--candidate <file.sol>] [--decimals N] [--use-decimals N] [--share-decimals N] [--round] [--rounds N] [--bound-steps N] [--solver lagrangian|pdlp|bz] [--bz-iterations N] [--lp-guidance [--lp-iterations N]] [--list-schedule] [--certificate-currency CODE --certificate-horizon strategic|tactical|short_term]";
 const NO_CLAIM: &str = "A checked schedule and upper bound for the supplied deterministic PCPSP model and explicit integer discount factors. Values, capacities and precedence are declarations; sampling error and input calibration are not measured. A positive gap may reflect a loose bound. No reserve, execution authority or operational feasibility beyond the declared rows is established.";
 pub const ROBOT_DOCS_JSON: &str = concat!(
     "{",
@@ -31,7 +32,8 @@ pub const ROBOT_DOCS_JSON: &str = concat!(
     r#""method":"TopoSort, period/destination local search with joint whole-route moves and alternative-route insertions, then exact fractional polishing of initial and improved whole schedules using bounded pricing directions. Fractional polishing preserves mining periods and is not a destination-LP optimum. The best split incumbent, including an imported candidate, receives single-block and atomic two-block common-period moves preserving every destination fraction and the mined set. All affected signed rows and external precedence must remain feasible; larger groups, different pair target periods and temporary loss/infeasibility are not searched. The subsequent joint fractional pass is described separately below. Final feasibility and value are independently checked, and the global full-model Lagrangian upper bound is replayed from its prices","#,
     r#""fractional_insertions":"For positive --rounds, search unmined predecessor-ready blocks even from an empty incumbent. Every period and destination pair is checked against exact signed resource rows. If pair insertion stalls, the same round tries triples: up to 256 resource/positive-share boundary pairs supply exact intersections whose adjacent integer third shares pass the full exact pair reducer; unrepresentable optional intersections are skipped. Up to 101 samples of the last destination's necessary share interval remain as a fallback. Only complete feasible blocks with strictly positive discounted gain are inserted. Existing assignments are preserved. Bounded candidate discovery is not a complete integer optimizer. Nontrivial precedence cycles, loss-making prerequisite bundles, simultaneous block admission and allocations across four or more destinations are outside this bounded search","#,
     r#""joint_fractional_moves":"After insertion, for positive --rounds and a nonempty incumbent, search each mined block's period and every destination pair together, including same-period rerouting. Exact signed resource inequalities determine an inclusive interval of integer fractions on the declared decimal grid. Only strict exact gains are retained. Both vacated and receiving periods and both precedence directions remain feasible. The mined set and original candidate assessment are preserved; each moved block uses at most two destinations. Existing larger splits remain unless a tested pair improves them. No global optimality is inferred","#,
-    r#""lp_guidance":"Opt-in --lp-guidance solves the relaxation with PDLP, fixed tolerance1e-6 and one worker. --lp-iterations1..1000000 default100000 requires --lp-guidance. Six threshold/release starts are searched and fractionally polished; duplicate starts/seeds are reused. Only a strict exact improvement replaces the baseline or external split. Iteration-limit shares are admitted as guidance after finite[0,1] checks; row feasibility and the LP objective are never trusted. Status optimal describes the LP stopping rule, not plan optimality. An empty LP scope skips the solver. Numerical infeasibility refuses because the empty schedule is feasible","#,
+    r#""lp_guidance":"Opt-in --lp-guidance (or --solver pdlp) solves the relaxation with PDLP, fixed tolerance1e-6 and one worker. --lp-iterations1..1000000 default100000 requires --lp-guidance, --solver pdlp or --solver bz. Six threshold/release starts are searched and fractionally polished; duplicate starts/seeds are reused. Only a strict exact improvement replaces the baseline or external split. Iteration-limit shares are admitted as guidance after finite[0,1] checks; row feasibility and the LP objective are never trusted. Status optimal describes the LP stopping rule, not plan optimality. An empty LP scope skips the solver. Numerical infeasibility refuses because the empty schedule is feasible","#,
+    r#""bz_decomposition":"Opt-in --solver bz runs Bienstock-Zuckerberg partition-refinement LP decomposition over certified Hochbaum pitflow closures with fmine-lp presolved Halpern rPDHG solving aggregated RMPs via RmpLpOracle (--bz-iterations1..2048 default128; --lp-iterations1..1000000 default100000). Emits outward-interval safe dual bounds, deterministic bz_decomposition convergence history, TopoSort-guided primal feasibility polishing, and independently replayed full-model integer Lagrangian bounds (upgrading plan.bound when tighter) sealed into FMT-PCERT-1 when --certificate-currency and --certificate-horizon are supplied","#,
     r#""work":"--rounds0..1000 default20; --bound-steps1..4096 default64; fractional pricing at most256 columns and1024 master steps per period/seed. Fixed-fraction period search, exact block insertion and joint fractional period/route search each share --rounds and each have a separate262144 work-unit limit. Fixed-fraction pairs consider at most64 following mined blocks in ID order. Exhaustion retains every complete feasible improvement. Zero rounds disables both period searches, exact block insertion and joint rerouting. LP guidance adds at most6 whole searches and12 fractional passes, with preallocation limits1000000 columns/full-model block-period cells,2000000 rows and8000000 sparse entries","#,
     r#""discount":"period0 factor2^40; each subsequent factor=floor(previous*rate_scale/(rate_scale+rate)); factors emitted","#,
     r#""output":"Exact rational discounted values and bound gap; model rounding counts, resource uses, original candidate infeasibility witnesses and value, certificate prices; --list-schedule emits canonical MineLib solution text. fractional_period_search retains fixed-fraction seed/value/work counters including pair_moves. fractional_insertion_search retains its immediate seed, exact before/after values, inserted block count, trials and work budget. joint_period_route_search retains its immediate seed, exact before/after values, period/route move counts, trials and budget exhaustion. With guidance, lp_guidance reports termination, iterations, dimensions, start counts and best exact guided value; selected.origin identifies the winning path. The numerical certificate remains the full-model integer Lagrangian replay","#,
@@ -44,6 +46,13 @@ pub const ROBOT_DOCS_JSON: &str = concat!(
     "}"
 );
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScheduleSolver {
+    Lagrangian,
+    Pdlp,
+    Bz,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Command {
     pub pcpsp: PathBuf,
@@ -54,7 +63,9 @@ pub struct Command {
     pub options: planning::Options,
     pub round: bool,
     pub list_schedule: bool,
+    pub solver: ScheduleSolver,
     pub lp_iterations: Option<usize>,
+    pub bz_iterations: Option<usize>,
     certificate: Option<CertificateBasis>,
 }
 
@@ -80,6 +91,8 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
                 | "--bound-steps"
                 | "--round"
                 | "--list-schedule"
+                | "--solver"
+                | "--bz-iterations"
                 | "--lp-guidance"
                 | "--lp-iterations"
                 | "--certificate-currency"
@@ -115,14 +128,58 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             .map(PathBuf::from)
             .ok_or_else(|| format!("plan schedule requires {flag}"))
     };
-    if fields.contains_key("--lp-iterations") && !fields.contains_key("--lp-guidance") {
-        return Err("plan schedule: --lp-iterations requires --lp-guidance".into());
+    let solver = match fields.get("--solver").copied() {
+        Some("lagrangian") => ScheduleSolver::Lagrangian,
+        Some("pdlp") => ScheduleSolver::Pdlp,
+        Some("bz") => ScheduleSolver::Bz,
+        Some(other) => {
+            return Err(format!(
+                "plan schedule: unsupported --solver '{other}'; expected lagrangian, pdlp or bz"
+            ));
+        }
+        None => {
+            if fields.contains_key("--lp-guidance") {
+                ScheduleSolver::Pdlp
+            } else {
+                ScheduleSolver::Lagrangian
+            }
+        }
+    };
+    if fields.contains_key("--lp-guidance") && solver != ScheduleSolver::Pdlp {
+        return Err("plan schedule: --lp-guidance cannot be combined with --solver lagrangian or --solver bz".into());
+    }
+    if fields.contains_key("--lp-iterations") && solver == ScheduleSolver::Lagrangian {
+        return Err(
+            "plan schedule: --lp-iterations requires --lp-guidance, --solver pdlp or --solver bz"
+                .into(),
+        );
+    }
+    if fields.contains_key("--bz-iterations") && solver != ScheduleSolver::Bz {
+        return Err("plan schedule: --bz-iterations requires --solver bz".into());
     }
     let certificate = CertificateBasis::parse(
         "plan schedule",
         fields.get("--certificate-currency").copied(),
         fields.get("--certificate-horizon").copied(),
     )?;
+    let lp_iterations = match solver {
+        ScheduleSolver::Lagrangian => None,
+        ScheduleSolver::Pdlp | ScheduleSolver::Bz => Some(count(
+            "--lp-iterations",
+            guidance::DEFAULT_ITERATIONS,
+            1,
+            guidance::MAX_ITERATIONS,
+        )?),
+    };
+    let bz_iterations = match solver {
+        ScheduleSolver::Bz => Some(count(
+            "--bz-iterations",
+            guidance::DEFAULT_BZ_ITERATIONS,
+            1,
+            guidance::MAX_BZ_ITERATIONS,
+        )?),
+        ScheduleSolver::Lagrangian | ScheduleSolver::Pdlp => None,
+    };
     Ok(Command {
         pcpsp: path("--pcpsp")?,
         prec: path("--prec")?,
@@ -136,17 +193,9 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         },
         round: fields.contains_key("--round"),
         list_schedule: fields.contains_key("--list-schedule"),
-        lp_iterations: fields
-            .contains_key("--lp-guidance")
-            .then(|| {
-                count(
-                    "--lp-iterations",
-                    guidance::DEFAULT_ITERATIONS,
-                    1,
-                    guidance::MAX_ITERATIONS,
-                )
-            })
-            .transpose()?,
+        solver,
+        lp_iterations,
+        bz_iterations,
         certificate,
     })
 }
@@ -342,19 +391,48 @@ pub fn execute(command: &Command, root: &Path) -> Envelope {
                 )
             })
             .transpose()?;
-        let guided = command
-            .lp_iterations
-            .map(|iterations| guidance::solve(&model, command.decimals, iterations))
-            .transpose()?;
         let external_schedule = outside.as_ref().map(|(s, _, _)| s);
-        let plan = match &guided {
-            Some(g) => planning::solve_with_guidance(
-                &model,
-                command.options,
-                external_schedule,
-                &g.solution,
-            )?,
-            None => planning::solve(&model, command.options, external_schedule)?,
+        let mut guided = None;
+        let mut bz_run = None;
+        let mut polished_bz = None;
+        let plan = match command.solver {
+            ScheduleSolver::Lagrangian => {
+                planning::solve(&model, command.options, external_schedule)?
+            }
+            ScheduleSolver::Pdlp => {
+                let iters = command
+                    .lp_iterations
+                    .unwrap_or(guidance::DEFAULT_ITERATIONS);
+                let g = guidance::solve(&model, command.decimals, iters)?;
+                let p = planning::solve_with_guidance(
+                    &model,
+                    command.options,
+                    external_schedule,
+                    &g.solution,
+                )?;
+                guided = Some(g);
+                p
+            }
+            ScheduleSolver::Bz => {
+                let lp_iters = command
+                    .lp_iterations
+                    .unwrap_or(guidance::DEFAULT_ITERATIONS);
+                let bz_iters = command
+                    .bz_iterations
+                    .unwrap_or(guidance::DEFAULT_BZ_ITERATIONS);
+                let run = guidance::solve_bz(&model, command.decimals, lp_iters, bz_iters)?;
+                let polished = polish_pcpsp_from_bz(
+                    &model,
+                    command.options,
+                    external_schedule,
+                    &run.solution,
+                    None,
+                )?;
+                let p = polished.plan.clone();
+                bz_run = Some(run);
+                polished_bz = Some(polished);
+                p
+            }
         };
         let denominator = 10_i128.pow(command.decimals)
             * i128::from(DISCOUNT_SCALE)
@@ -376,16 +454,37 @@ pub fn execute(command: &Command, root: &Path) -> Envelope {
             || (String::new(), String::new()),
             |(g, s)| (g.json(s, denominator), g.markdown(s)),
         );
+        let (bz_json, bz_markdown) = bz_run.as_ref().zip(polished_bz.as_ref()).map_or_else(
+            || (String::new(), String::new()),
+            |(run, pol)| {
+                let primal_f = plan.discounted_numerator as f64 / denominator as f64;
+                let gap_f = plan.gap_numerator as f64 / denominator as f64;
+                (
+                    run.json(pol.bz_bound_used, primal_f, gap_f),
+                    run.markdown(pol.bz_bound_used),
+                )
+            },
+        );
         let (fractional_json, fractional_markdown) = fractional_period_report(&plan, denominator);
         let (insertion_json, insertion_markdown) = fractional_insertion_report(&plan, denominator);
         let (joint_json, joint_markdown) = joint_period_route_report(&plan, denominator);
         let (cert_json, cert_markdown) = if let Some(meta) = cert_meta {
-            plan_certificate::render(&certify_pcpsp_plan(&meta, &model, &plan)?)?
+            let cert = if let Some(pol) = polished_bz.as_ref() {
+                certify_bz_pcpsp_plan(&meta, &model, pol)?
+            } else {
+                certify_pcpsp_plan(&meta, &model, &plan)?
+            };
+            plan_certificate::render(&cert)?
         } else {
             (String::new(), String::new())
         };
+        let bound_method = if polished_bz.as_ref().is_some_and(|p| p.bz_bound_used) {
+            "bz_lagrangian_full_model"
+        } else {
+            "lagrangian_full_model"
+        };
         let payload = format!(
-            "{{\"schema\":\"fmine.plan-schedule.v1\",\"model\":{{\"format\":\"minelib_pcpsp\",\"name\":\"{}\",\"pcpsp\":{},\"prec\":{},\"blocks\":{},\"periods\":{},\"destinations\":{},\"resources\":{}}},\"value_decimals\":{},\"use_decimals\":{},\"share_decimals\":{},\"rounding\":{{\"values\":{},\"uses_up\":{},\"limits_down\":{}}},\"discount_factors\":{},\"discount_scale\":\"{DISCOUNT_SCALE}\",\"selected\":{{\"origin\":\"{}\",\"check\":{},\"discounted_value\":{},\"solution\":{}}},\"candidate\":{external},\"bound\":{{\"method\":\"lagrangian_full_model\",\"verified\":true,\"value\":{},\"prices\":{},\"steps\":{},\"gap\":{}}},\"search\":{{\"cycles\":{},\"round_limit\":{},\"bound_step_limit\":{}}}{lp_json}{fractional_json}{insertion_json}{joint_json}{cert_json}}}",
+            "{{\"schema\":\"fmine.plan-schedule.v1\",\"model\":{{\"format\":\"minelib_pcpsp\",\"name\":\"{}\",\"pcpsp\":{},\"prec\":{},\"blocks\":{},\"periods\":{},\"destinations\":{},\"resources\":{}}},\"value_decimals\":{},\"use_decimals\":{},\"share_decimals\":{},\"rounding\":{{\"values\":{},\"uses_up\":{},\"limits_down\":{}}},\"discount_factors\":{},\"discount_scale\":\"{DISCOUNT_SCALE}\",\"selected\":{{\"origin\":\"{}\",\"check\":{},\"discounted_value\":{},\"solution\":{}}},\"candidate\":{external},\"bound\":{{\"method\":\"{bound_method}\",\"verified\":true,\"value\":{},\"prices\":{},\"steps\":{},\"gap\":{}}},\"search\":{{\"cycles\":{},\"round_limit\":{},\"bound_step_limit\":{}}}{lp_json}{bz_json}{fractional_json}{insertion_json}{joint_json}{cert_json}}}",
             escape_json(&model.name),
             worksheet_input::source_json(&source, text.len()),
             worksheet_input::source_json(&prec_source, prec.len()),
@@ -421,7 +520,7 @@ pub fn execute(command: &Command, root: &Path) -> Envelope {
         }
         let candidate_line = plan.candidate.as_ref().map_or_else(String::new, |c| format!("\nExternal candidate: feasible={}, incomplete blocks={}, unmet requirements={}, exceeded limits={}.\n", c.checked.feasible(), c.checked.incomplete, c.checked.unmet, c.checked.over_limit.len()));
         envelope.rendered_markdown = Some(format!(
-            "# Production schedule: {}\n\nSelected `{}`: {} mined blocks. Feasibility and discounted value checked.\n\n| Discounted value | Verified upper bound | Gap to bound |\n|---|---|---|\n| {}/{} | {}/{} | {}/{} |\n\nValues are exact fractions in the input model's currency units.\n{candidate_line}{lp_markdown}{fractional_markdown}{insertion_markdown}{joint_markdown}{cert_markdown}\n{}\n\n{NO_CLAIM}\n",
+            "# Production schedule: {}\n\nSelected `{}`: {} mined blocks. Feasibility and discounted value checked.\n\n| Discounted value | Verified upper bound | Gap to bound |\n|---|---|---|\n| {}/{} | {}/{} | {}/{} |\n\nValues are exact fractions in the input model's currency units.\n{candidate_line}{lp_markdown}{bz_markdown}{fractional_markdown}{insertion_markdown}{joint_markdown}{cert_markdown}\n{}\n\n{NO_CLAIM}\n",
             crate::guidance::text(&model.name),
             plan.origin,
             plan.checked.mined,
