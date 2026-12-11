@@ -6,17 +6,30 @@
 //! (`include_unreleased_mnpi_shift = false`, `FMINE-REF-301` wall respected). Supplies no mineral
 //! resource/reserve classification, investment advice, or drilling execution authorization.
 
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 use fmine_core::det::{exp, ln, sqrt};
+use fmine_crs::CrsId;
 use fmine_evidence::{Refusal, RefusalCode};
+use fmine_explore::model::CoverageConfidence;
+use fmine_explore::posterior_grid::SearchMode as GridSearchMode;
 use fmine_infer::ad::{LogDensity, Real};
-use fmine_infer::cox::detection_probability_from_hazard;
+use fmine_infer::cox::{
+    LaplaceConfig, MineralSystemsPrior, NodeObservation, ThinnedCoxModel,
+    detection_probability_from_hazard, fit_cox_laplace,
+};
 use fmine_infer::diagnostics::DiagnosticVerdict;
 use fmine_infer::nuts::{NutsConfig, sample_nuts};
+use fmine_infer::spde::{RegularMesh2D, SpdeParams};
 use fmine_infer::{Qty, Scalar};
 use fmine_prospect::fourmile::{
     build_fourmile_problem, evaluate_fourmile_refractory_split, fourmile_intercept_anchors,
+};
+use fmine_prospect::pomdp_voi::{
+    SequentialHoleCandidate, SequentialMatroidConstraints, SequentialVoiCertificate,
+    SequentialVoiConfig, SequentialVoiProblem, TargetEconomicSpec, UnknownUnknownAllowance,
+    optimize_sequential_voi_pomdp,
 };
 use fmine_prospect::portfolio::{
     OreFeedClass, PortfolioOptimizerConfig, ProcessingShadowValues, optimize_drill_portfolio,
@@ -25,19 +38,70 @@ use fmine_prospect::{UsdM, UsdPerOz};
 use fmine_registry::toml_subset::TomlDoc;
 
 use crate::geotech::{
-    SliceInput, default_next_actions, fmt_f64, invalid_input, load_worksheet, parse_slice_args,
-    top_opt_f64, top_req_bool, top_req_f64, top_req_u64,
+    SliceInput, default_next_actions, fmt_f64, invalid_input, load_worksheet, top_opt_f64,
+    top_req_bool, top_req_f64, top_req_u64,
 };
 use crate::{Envelope, json_string as js};
 
 pub(super) const VERB: &str = "explore portfolio";
-pub(super) const USAGE: &str = "explore portfolio (--synthetic | --input <worksheet.toml>)";
+pub(super) const USAGE: &str =
+    "explore portfolio (--synthetic | --input <worksheet.toml>) [--sequential-voi]";
 pub(super) const SCHEMA: &str = "fmine.explore-portfolio.v1";
 
-const NO_CLAIM: &str = "Evaluates public-basis Fourmile drill-portfolio tree-matroid optimization and thinned-Cox / MCMC diagnostic kernels only (no unreleased MNPI). Supplies no resource/reserve classification or execution authorization (INV-002).";
+const NO_CLAIM: &str = "Evaluates public-basis Fourmile drill-portfolio tree-matroid optimization, thinned-Cox / MCMC diagnostic kernels, and optional adaptive sequential POMDP VOI only (no unreleased MNPI). Supplies no resource/reserve classification or execution authorization (INV-002).";
 
-pub(super) fn parse(words: &[String]) -> Result<SliceInput, String> {
-    parse_slice_args(words, "explore", "portfolio", USAGE)
+/// Parsed CLI options for `fmine explore portfolio` (`BD-9VSU`, `NB-23.4`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExploreOptions {
+    pub input: SliceInput,
+    pub sequential_voi: bool,
+}
+
+pub(super) fn parse(words: &[String]) -> Result<ExploreOptions, String> {
+    let err = || format!("expected 'fmine {USAGE}'");
+    if words.first().map(String::as_str) != Some("explore")
+        || words.get(1).map(String::as_str) != Some("portfolio")
+    {
+        return Err(err());
+    }
+    let mut input: Option<SliceInput> = None;
+    let mut sequential_voi = false;
+    let mut i = 2usize;
+    while i < words.len() {
+        match words[i].as_str() {
+            "--synthetic" => {
+                if input.is_some() {
+                    return Err(err());
+                }
+                input = Some(SliceInput::Synthetic);
+                i += 1;
+            }
+            "--input" => {
+                if input.is_some() {
+                    return Err(err());
+                }
+                let path = words.get(i + 1).ok_or_else(err)?;
+                if path.trim().is_empty() || path.starts_with("--") {
+                    return Err(err());
+                }
+                input = Some(SliceInput::Worksheet(PathBuf::from(path)));
+                i += 2;
+            }
+            "--sequential-voi" => {
+                if sequential_voi {
+                    return Err(err());
+                }
+                sequential_voi = true;
+                i += 1;
+            }
+            _ => return Err(err()),
+        }
+    }
+    let input = input.ok_or_else(err)?;
+    Ok(ExploreOptions {
+        input,
+        sequential_voi,
+    })
 }
 
 fn feed_class_str(f: OreFeedClass) -> &'static str {
@@ -139,15 +203,236 @@ impl LogDensity for PoissonGammaLogHazard {
     }
 }
 
-pub(super) fn execute(input: &SliceInput, root: &Path) -> Envelope {
-    match execute_inner(input, root) {
+fn run_cox_sequential_voi(params: &ExploreParams) -> Result<SequentialVoiCertificate, Refusal> {
+    // 1. Fit a certified 3x2 SPDE-Cox Laplace posterior spanning A0, A2, A3, and A4 cells.
+    let mesh = RegularMesh2D::new(
+        CrsId::NGM_UTM11N,
+        Real::new(Qty::new(500_000.0)),
+        Real::new(Qty::new(4_500_000.0)),
+        3,
+        2,
+        Real::new(Qty::new(1_000.0)),
+        Real::new(Qty::new(1_000.0)),
+    )?;
+    let spde = SpdeParams::new(Real::new(Qty::new(2_500.0)), Real::new(Qty::new(0.75)))?;
+    let prior = MineralSystemsPrior::constant(Real::new(Qty::new(-14.2)))?;
+    let h = params.hazard_intensity;
+    let observations = vec![
+        NodeObservation {
+            cumulative_hazard: Qty::new(0.0),
+            coverage: CoverageConfidence::High,
+            manski_era_pi_max: Qty::new(0.0),
+            observed_deposits: 0,
+        },
+        NodeObservation {
+            cumulative_hazard: Qty::new(h),
+            coverage: CoverageConfidence::High,
+            manski_era_pi_max: Qty::new(0.0),
+            observed_deposits: 0,
+        },
+        NodeObservation {
+            cumulative_hazard: Qty::new(h * 1.5),
+            coverage: CoverageConfidence::High,
+            manski_era_pi_max: Qty::new(0.0),
+            observed_deposits: 1,
+        },
+        NodeObservation {
+            cumulative_hazard: Qty::new(h * 0.4),
+            coverage: CoverageConfidence::Unknown,
+            manski_era_pi_max: Qty::new(0.50),
+            observed_deposits: 0,
+        },
+        NodeObservation {
+            cumulative_hazard: Qty::new(0.0),
+            coverage: CoverageConfidence::Medium,
+            manski_era_pi_max: Qty::new(0.0),
+            observed_deposits: 0,
+        },
+        NodeObservation {
+            cumulative_hazard: Qty::new(h * 0.8),
+            coverage: CoverageConfidence::High,
+            manski_era_pi_max: Qty::new(0.0),
+            observed_deposits: 0,
+        },
+    ];
+    let cox_model = ThinnedCoxModel {
+        mesh,
+        spde,
+        prior,
+        observations,
+    };
+    let fit = fit_cox_laplace(&cox_model, &LaplaceConfig::default())?;
+    // 2. Export Layer-K1 SpatialIntensityGrid (E -> K1, zero E -> E coupling).
+    let grid = fit.to_posterior_grid("LODESTAR-SPDE-3X2", GridSearchMode::CoxRegional)?;
+
+    // 3. Couple K1 SpatialIntensityGrid directly into adaptive sequential POMDP VOI.
+    let value_scale = (params.single_refractory_usd_per_oz / 500.0).max(0.2);
+    let targets = vec![
+        TargetEconomicSpec {
+            target_id: "cell-0-0".to_string(),
+            net_value_if_discovered_usd_m: Qty::new(110.0 * value_scale),
+            development_option_cost_usd_m: Qty::new(0.0),
+        },
+        TargetEconomicSpec {
+            target_id: "cell-1-0".to_string(),
+            net_value_if_discovered_usd_m: Qty::new(95.0 * value_scale),
+            development_option_cost_usd_m: Qty::new(0.0),
+        },
+        TargetEconomicSpec {
+            target_id: "cell-2-0".to_string(),
+            net_value_if_discovered_usd_m: Qty::new(140.0 * value_scale),
+            development_option_cost_usd_m: Qty::new(0.0),
+        },
+        TargetEconomicSpec {
+            target_id: "cell-0-1".to_string(),
+            net_value_if_discovered_usd_m: Qty::new(125.0 * value_scale),
+            development_option_cost_usd_m: Qty::new(0.0),
+        },
+        TargetEconomicSpec {
+            target_id: "cell-1-1".to_string(),
+            net_value_if_discovered_usd_m: Qty::new(165.0 * value_scale),
+            development_option_cost_usd_m: Qty::new(0.0),
+        },
+    ];
+    let candidates = vec![
+        SequentialHoleCandidate {
+            hole_id: "COL-NORTH-01".to_string(),
+            pad_id: "PAD-NORTH".to_string(),
+            parent_id: String::new(),
+            is_wedge: false,
+            target_id: "cell-0-0".to_string(),
+            detection_prob: Qty::new(0.55),
+            drill_cost_usd_m: Qty::new(2.2),
+            pad_setup_cost_usd_m: Qty::new(0.8),
+            parent_setup_cost_usd_m: Qty::new(0.4),
+        },
+        SequentialHoleCandidate {
+            hole_id: "WDG-NORTH-01A".to_string(),
+            pad_id: "PAD-NORTH".to_string(),
+            parent_id: "COL-NORTH-01".to_string(),
+            is_wedge: true,
+            target_id: "cell-1-1".to_string(),
+            detection_prob: Qty::new(0.62),
+            drill_cost_usd_m: Qty::new(1.1),
+            pad_setup_cost_usd_m: Qty::new(0.0),
+            parent_setup_cost_usd_m: Qty::new(0.0),
+        },
+        SequentialHoleCandidate {
+            hole_id: "COL-EAST-01".to_string(),
+            pad_id: "PAD-EAST".to_string(),
+            parent_id: String::new(),
+            is_wedge: false,
+            target_id: "cell-2-0".to_string(),
+            detection_prob: Qty::new(0.58),
+            drill_cost_usd_m: Qty::new(2.4),
+            pad_setup_cost_usd_m: Qty::new(0.7),
+            parent_setup_cost_usd_m: Qty::new(0.4),
+        },
+        SequentialHoleCandidate {
+            hole_id: "COL-WEST-A4".to_string(),
+            pad_id: "PAD-WEST".to_string(),
+            parent_id: String::new(),
+            is_wedge: false,
+            target_id: "cell-0-1".to_string(),
+            detection_prob: Qty::new(0.50),
+            drill_cost_usd_m: Qty::new(2.0),
+            pad_setup_cost_usd_m: Qty::new(0.6),
+            parent_setup_cost_usd_m: Qty::new(0.3),
+        },
+    ];
+    let prob = SequentialVoiProblem {
+        grid,
+        targets,
+        candidates,
+        constraints: SequentialMatroidConstraints {
+            budget_usd_m: Qty::new(params.budget_usd_m),
+            max_holes: 3,
+            max_per_pad: BTreeMap::from([("PAD-NORTH".to_string(), 2)]),
+            max_wedges_per_parent: 2,
+        },
+        uu_allowance: Some(UnknownUnknownAllowance {
+            allowance_id: "UU-LODESTAR-PUBLIC-V1".to_string(),
+            uu_penalty_usd_m: Qty::new(1.5),
+            uu_detection_haircut: Qty::new(0.05),
+        }),
+    };
+    let cfg = SequentialVoiConfig {
+        rollout_horizon: 2,
+        crn_mc_samples: 512,
+        seed_root: params.seed_root,
+    };
+    optimize_sequential_voi_pomdp(&prob, &cfg)
+}
+
+fn format_sequential_voi_json(cert: &SequentialVoiCertificate) -> String {
+    let rec = cert
+        .recommended_first_hole_id
+        .as_deref()
+        .map_or_else(|| "null".to_string(), js);
+    let run = cert
+        .runner_up_first_hole_id
+        .as_deref()
+        .map_or_else(|| "null".to_string(), js);
+    let steps = cert
+        .selected_steps
+        .iter()
+        .map(|s| {
+            format!(
+                "{{\"step_index\":{},\"hole_id\":{},\"pad_id\":{},\"target_id\":{},\"is_wedge\":{},\"absence_class\":{},\"incremental_cost_usd_m\":{},\"marginal_evsi_usd_m\":{},\"cumulative_evsi_usd_m\":{}}}",
+                s.step_index,
+                js(&s.hole_id),
+                js(&s.pad_id),
+                js(&s.target_id),
+                s.is_wedge,
+                js(s.target_absence_class.as_str()),
+                fmt_f64(s.incremental_cost_usd_m.value()),
+                fmt_f64(s.marginal_evsi_usd_m.value()),
+                fmt_f64(s.cumulative_evsi_usd_m.value()),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        "{{\"grid_id\":{},\"search_mode\":{},\"rollout_horizon\":{},\"recommended_first_hole_id\":{rec},\"runner_up_first_hole_id\":{run},\"celf_expected_voi_usd_m\":{},\"myopic_expected_voi_usd_m\":{},\"adaptive_pomdp_voi_usd_m\":{},\"mc_expected_voi_usd_m\":{},\"mc_std_error_usd_m\":{},\"total_cost_usd_m\":{},\"celf_marginal_evals\":{},\"naive_greedy_marginal_evals\":{},\"submodular_curvature\":{},\"nemhauser_wolsey_ratio\":{},\"certified_approximation_ratio\":{},\"online_submodular_upper_bound_usd_m\":{},\"manski_voi_lower_usd_m\":{},\"manski_voi_upper_usd_m\":{},\"uu_allowance_id\":{},\"uu_flip_margin_usd_m\":{},\"decision_flips_under_uu\":{},\"calibration_status\":{},\"reserve_disclosure_claim\":{},\"execution_authorized\":{},\"geotechnical_signoff\":{},\"regulatory_compliance_claim\":{},\"source_grid_digest\":{},\"certificate_digest\":{},\"selected_steps\":[{steps}]}}",
+        js(&cert.grid_id),
+        js(cert.search_mode.as_str()),
+        cert.rollout_horizon,
+        fmt_f64(cert.celf_expected_voi_usd_m.value()),
+        fmt_f64(cert.myopic_expected_voi_usd_m.value()),
+        fmt_f64(cert.adaptive_pomdp_voi_usd_m.value()),
+        fmt_f64(cert.mc_expected_voi_usd_m.value()),
+        fmt_f64(cert.mc_std_error_usd_m.value()),
+        fmt_f64(cert.total_cost_usd_m.value()),
+        cert.celf_marginal_evals,
+        cert.naive_greedy_marginal_evals,
+        fmt_f64(cert.submodular_curvature.value()),
+        fmt_f64(cert.nemhauser_wolsey_ratio.value()),
+        fmt_f64(cert.certified_approximation_ratio.value()),
+        fmt_f64(cert.online_submodular_upper_bound_usd_m.value()),
+        fmt_f64(cert.manski_voi_lower_usd_m.value()),
+        fmt_f64(cert.manski_voi_upper_usd_m.value()),
+        js(&cert.uu_allowance_id),
+        fmt_f64(cert.uu_flip_margin_usd_m.value()),
+        cert.decision_flips_under_uu,
+        js(cert.calibration_status),
+        cert.reserve_disclosure_claim,
+        cert.execution_authorized,
+        cert.geotechnical_signoff,
+        cert.regulatory_compliance_claim,
+        js(&cert.source_grid_digest.to_string()),
+        js(&cert.certificate_digest.to_string()),
+    )
+}
+
+pub(super) fn execute(opts: &ExploreOptions, root: &Path) -> Envelope {
+    match execute_inner(opts, root) {
         Ok(env) => env,
         Err(r) => Envelope::refused(VERB, r, default_next_actions()),
     }
 }
 
-fn execute_inner(input: &SliceInput, root: &Path) -> Result<Envelope, Refusal> {
-    let (mode, source_json, params) = match input {
+fn execute_inner(opts: &ExploreOptions, root: &Path) -> Result<Envelope, Refusal> {
+    let (mode, source_json, params) = match &opts.input {
         SliceInput::Synthetic => ("synthetic", "null".to_string(), synthetic_params()),
         SliceInput::Worksheet(path) => {
             let (doc, src) = load_worksheet(root, path, "explore portfolio worksheet", SCHEMA)?;
@@ -270,9 +555,17 @@ fn execute_inner(input: &SliceInput, root: &Path) -> Result<Envelope, Refusal> {
         None => ("null".to_string(), "null".to_string(), "null".to_string()),
     };
     let cert_hex = cert.certificate_digest.to_string();
+    let seq_voi_cert = if opts.sequential_voi {
+        Some(run_cox_sequential_voi(&params)?)
+    } else {
+        None
+    };
+    let seq_voi_json = seq_voi_cert
+        .as_ref()
+        .map_or_else(|| "null".to_string(), format_sequential_voi_json);
 
     let payload = format!(
-        "{{\"schema\":{},\"mode\":{},\"evaluation_basis\":\"public\",\"source\":{source_json},\"infer_kernel\":{{\"sampler\":\"hmc_nuts_poisson_gamma\",\"hazard_intensity\":{},\"analytic_mean_hazard\":{},\"posterior_mean_hazard\":{},\"posterior_sd_hazard\":{},\"detection_probability\":{},\"posterior_detection_probability\":{},\"num_chains\":{},\"draws_per_chain\":{},\"total_divergences\":{},\"verdict\":{},\"split_rhat\":{split_rhat},\"bulk_ess\":{bulk_ess},\"tail_ess\":{tail_ess}}},\"portfolio\":{{\"budget_usd_m\":{},\"total_cost_usd_m\":{},\"expected_value_usd_m\":{},\"upper_bound_usd_m\":{},\"optimality_gap_usd_m\":{},\"optimality_gap_ratio\":{},\"lagrangian_dual_lambda\":{},\"submodularity_checks_run\":{},\"submodularity_verified\":{},\"activated_pad_count\":{},\"expected_value_by_feed\":{{{by_feed_json}}},\"certificate_digest\":{}}},\"refractory_split\":{{\"unconstrained_single_refractory_share\":{},\"binding_single_refractory_share\":{},\"portfolio_flipped_under_roaster_constraint\":{}}},\"public_intercept_anchors\":[{anchors_json}]}}",
+        "{{\"schema\":{},\"mode\":{},\"evaluation_basis\":\"public\",\"source\":{source_json},\"infer_kernel\":{{\"sampler\":\"hmc_nuts_poisson_gamma\",\"hazard_intensity\":{},\"analytic_mean_hazard\":{},\"posterior_mean_hazard\":{},\"posterior_sd_hazard\":{},\"detection_probability\":{},\"posterior_detection_probability\":{},\"num_chains\":{},\"draws_per_chain\":{},\"total_divergences\":{},\"verdict\":{},\"split_rhat\":{split_rhat},\"bulk_ess\":{bulk_ess},\"tail_ess\":{tail_ess}}},\"portfolio\":{{\"budget_usd_m\":{},\"total_cost_usd_m\":{},\"expected_value_usd_m\":{},\"upper_bound_usd_m\":{},\"optimality_gap_usd_m\":{},\"optimality_gap_ratio\":{},\"lagrangian_dual_lambda\":{},\"submodularity_checks_run\":{},\"submodularity_verified\":{},\"activated_pad_count\":{},\"expected_value_by_feed\":{{{by_feed_json}}},\"certificate_digest\":{}}},\"refractory_split\":{{\"unconstrained_single_refractory_share\":{},\"binding_single_refractory_share\":{},\"portfolio_flipped_under_roaster_constraint\":{}}},\"sequential_voi\":{seq_voi_json},\"public_intercept_anchors\":[{anchors_json}]}}",
         js(SCHEMA),
         js(mode),
         fmt_f64(params.hazard_intensity),
@@ -300,8 +593,20 @@ fn execute_inner(input: &SliceInput, root: &Path) -> Result<Envelope, Refusal> {
         fmt_f64(split.binding_single_refractory_share.value()),
         split.portfolio_flipped_under_roaster_constraint,
     );
+    let seq_md = seq_voi_cert.as_ref().map_or_else(String::new, |sv| {
+        format!(
+            "- Sequential POMDP VOI (horizon `{}`): adaptive `${}M` vs myopic `${}M` | first hole `{}` | certified ratio `{}` (`1-1/e` floor `{}`) | UU flip margin `${}M` (`uncalibrated`)\n",
+            sv.rollout_horizon,
+            fmt_f64(sv.adaptive_pomdp_voi_usd_m.value()),
+            fmt_f64(sv.myopic_expected_voi_usd_m.value()),
+            sv.recommended_first_hole_id.as_deref().unwrap_or("none"),
+            fmt_f64(sv.certified_approximation_ratio.value()),
+            fmt_f64(sv.nemhauser_wolsey_ratio.value()),
+            fmt_f64(sv.uu_flip_margin_usd_m.value()),
+        )
+    });
     let md = format!(
-        "# Lodestar Exploration Portfolio (Public Basis)\n\n- Mode: `{mode}` | Budget: `${}M` | Total cost: `${}M`\n- Expected value: `${}M` (dual upper bound `${}M`, gap `{}`)\n- Submodularity verified: `{}` (`{}` checks)\n- Cox detection probability (`h = {}`): `{}` | MCMC verdict: `{diag_verdict}`\n- Roaster split flipped portfolio: `{}`\n- Certificate digest: `{cert_hex}`\n\n{NO_CLAIM}\n",
+        "# Lodestar Exploration Portfolio (Public Basis)\n\n- Mode: `{mode}` | Budget: `${}M` | Total cost: `${}M`\n- Expected value: `${}M` (dual upper bound `${}M`, gap `{}`)\n- Submodularity verified: `{}` (`{}` checks)\n- Cox detection probability (`h = {}`): `{}` | MCMC verdict: `{diag_verdict}`\n- Roaster split flipped portfolio: `{}`\n{seq_md}- Certificate digest: `{cert_hex}`\n\n{NO_CLAIM}\n",
         fmt_f64(cert.budget_usd_m.value()),
         fmt_f64(cert.total_cost_usd_m.value()),
         fmt_f64(cert.expected_value_usd_m.value()),
@@ -318,4 +623,47 @@ fn execute_inner(input: &SliceInput, root: &Path) -> Result<Envelope, Refusal> {
     env.no_claim = Some(NO_CLAIM);
     env.rendered_markdown = Some(md);
     Ok(env)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explore_portfolio_parses_and_executes_sequential_voi() {
+        let words: Vec<String> = ["explore", "portfolio", "--synthetic", "--sequential-voi"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let opts = parse(&words).expect("parse --sequential-voi");
+        assert!(opts.sequential_voi);
+        let env = execute(&opts, Path::new("."));
+        assert_eq!(env.status, "ok");
+        assert!(env.payload_json.contains("\"sequential_voi\":{"));
+        assert!(
+            env.payload_json
+                .contains("\"search_mode\":\"cox_regional\"")
+        );
+        assert!(env.payload_json.contains("\"nemhauser_wolsey_ratio\":"));
+        assert!(
+            env.payload_json
+                .contains("\"calibration_status\":\"uncalibrated\"")
+        );
+        assert!(
+            env.payload_json
+                .contains("\"reserve_disclosure_claim\":false")
+        );
+        assert!(env.payload_json.contains("\"execution_authorized\":false"));
+
+        // Re-running without --sequential-voi emits null while keeping ok status.
+        let base_words: Vec<String> = ["explore", "portfolio", "--synthetic"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let base_opts = parse(&base_words).expect("parse base");
+        assert!(!base_opts.sequential_voi);
+        let base_env = execute(&base_opts, Path::new("."));
+        assert_eq!(base_env.status, "ok");
+        assert!(base_env.payload_json.contains("\"sequential_voi\":null"));
+    }
 }

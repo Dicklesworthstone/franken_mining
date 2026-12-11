@@ -8,6 +8,7 @@
 pub mod absence;
 pub mod intercept;
 pub mod model;
+pub mod posterior_grid;
 pub mod three_part;
 
 use core::fmt;

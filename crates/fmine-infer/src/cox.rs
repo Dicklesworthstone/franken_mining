@@ -11,8 +11,12 @@ use fmine_core::codec::Encoder;
 use fmine_core::det;
 use fmine_core::hash::{Digest32, blake3_hash};
 use fmine_core::rand::{PhiloxStream, RngKey};
-use fmine_evidence::{Refusal, RefusalCode};
+use fmine_evidence::{EvidenceClass, Refusal, RefusalCode};
 use fmine_explore::model::{CoverageConfidence, Ingredient};
+use fmine_explore::posterior_grid::{
+    AbsenceCode as GridAbsenceCode, CovarianceEntry, SearchMode as GridSearchMode,
+    SpatialIntensityGrid, TargetPosteriorCell,
+};
 use fmine_numerics::sparse::direct::{
     DirectOrdering, Inertia, LdltFactor, LdltOptions, SymbolicLdlt,
 };
@@ -1039,6 +1043,190 @@ impl CoxLaplaceFit {
             .zip(self.pi_lo.iter())
             .map(|((m, w), pi)| Qty::new(det::exp(m.value() + w.value()) * (1.0 - pi.value())))
             .collect()
+    }
+
+    /// Export this certified SPDE–Cox Laplace posterior into a Layer-`K1` [`SpatialIntensityGrid`]
+    /// for downstream sequential POMDP VOI optimization in `fmine-prospect` with zero `E -> E`
+    /// dependency (`NB-23.4`, `bd-s7mp.4`, `L-1`).
+    ///
+    /// - Enforces `PO-LODE-4` (`LaplaceCertificate::require_certified`, `FMINE-REF-207`).
+    /// - When `DirectLdlt` was retained and `n_nodes <= 64`, extracts the exact dense inverse
+    ///   Laplace Hessian columns `H^{-1} e_j` for exact posterior variances and symmetric
+    ///   off-diagonal covariances. For larger grids or matrix-free PCG, emits the exact diagonal
+    ///   precision lower-bound variance `1 / (Q_{ii} + d_i)`.
+    pub fn to_posterior_grid(
+        &self,
+        grid_id: &str,
+        search_mode: GridSearchMode,
+    ) -> Result<SpatialIntensityGrid, Refusal> {
+        self.certificate
+            .require_certified(Real::new(Qty::new(1.0e-4)))?;
+        let n = self.mesh.n_nodes();
+        if n == 0
+            || self.prior_offset.len() != n
+            || self.mode_w.len() != n
+            || self.pi_lo.len() != n
+            || self.pi_hi.len() != n
+            || self.coverage.len() != n
+            || self.observed_deposits.len() != n
+            || self.hessian_diag_add.len() != n
+        {
+            return Err(Refusal::new(
+                RefusalCode::NumericalCertificateFailed207,
+                "CoxLaplaceFit internal node vectors have inconsistent lengths",
+            ));
+        }
+
+        // Compute Laplace posterior variance diagonal and (for small DirectLdlt grids) exact off-diagonals.
+        let mut diag_vars = vec![0.0_f64; n];
+        let mut off_diag = Vec::new();
+        if let Some(fac) = &self.h_factor
+            && n <= 64
+        {
+            let mut cols = Vec::with_capacity(n);
+            let mut rhs = vec![0.0_f64; n];
+            for j in 0..n {
+                rhs[j] = 1.0;
+                let col = fac.solve(&rhs).map_err(|e| {
+                    Refusal::new(
+                        RefusalCode::NumericalCertificateFailed207,
+                        format!("LDLT inverse-Hessian column {j} solve failed: {e}"),
+                    )
+                })?;
+                rhs[j] = 0.0;
+                if col.len() != n || !col[j].is_finite() || col[j] <= 0.0 {
+                    return Err(Refusal::new(
+                        RefusalCode::NumericalCertificateFailed207,
+                        format!(
+                            "non-positive or non-finite Laplace posterior variance at node {j}"
+                        ),
+                    ));
+                }
+                diag_vars[j] = col[j];
+                cols.push(col);
+            }
+            for a in 0..n {
+                for b in (a + 1)..n {
+                    let sym = 0.5 * (cols[a][b] + cols[b][a]);
+                    if !sym.is_finite() {
+                        return Err(Refusal::new(
+                            RefusalCode::NumericalCertificateFailed207,
+                            format!("non-finite Laplace posterior covariance ({a}, {b})"),
+                        ));
+                    }
+                    if sym.abs() > 1.0e-12 {
+                        off_diag.push(CovarianceEntry {
+                            cell_a: a,
+                            cell_b: b,
+                            cov_log_intensity: Qty::new(sym),
+                        });
+                    }
+                }
+            }
+        } else {
+            let q_diag = match &self.q_diag {
+                Some(qd) if qd.len() == n => qd.clone(),
+                _ => diag_q_exact_raw(&self.mesh, &self.spde),
+            };
+            for i in 0..n {
+                let h_ii = q_diag[i] + self.hessian_diag_add[i].value();
+                if !h_ii.is_finite() || h_ii <= 0.0 {
+                    return Err(Refusal::new(
+                        RefusalCode::NumericalCertificateFailed207,
+                        format!("non-positive Hessian diagonal {h_ii} at node {i}"),
+                    ));
+                }
+                diag_vars[i] = 1.0 / h_ii;
+            }
+        }
+
+        let ox = self.mesh.origin_x.value();
+        let oy = self.mesh.origin_y.value();
+        let hx = self.mesh.hx.value();
+        let hy = self.mesh.hy.value();
+        let mut expected_counts = Vec::with_capacity(n);
+        let mut sum_expected = 0.0_f64;
+        for iy in 0..self.mesh.ny {
+            for ix in 0..self.mesh.nx {
+                let idx = self.mesh.node_index(ix, iy);
+                let area = self.mesh.node_area_raw(ix, iy);
+                let eta = self.prior_offset[idx].value() + self.mode_w[idx].value();
+                let pi_lo = self.pi_lo[idx].value();
+                let e_undisc = area * (1.0 - pi_lo) * det::exp(eta);
+                if !e_undisc.is_finite() || e_undisc < 0.0 {
+                    return Err(Refusal::new(
+                        RefusalCode::NumericalCertificateFailed207,
+                        format!("invalid expected undiscovered count {e_undisc} at node {idx}"),
+                    ));
+                }
+                expected_counts.push(e_undisc);
+                sum_expected += e_undisc;
+            }
+        }
+
+        let mut cells = Vec::with_capacity(n);
+        for iy in 0..self.mesh.ny {
+            for ix in 0..self.mesh.nx {
+                let idx = self.mesh.node_index(ix, iy);
+                let area = self.mesh.node_area_raw(ix, iy);
+                let eta = self.prior_offset[idx].value() + self.mode_w[idx].value();
+                let pi_lo = self.pi_lo[idx].value();
+                let pi_hi = self.pi_hi[idx].value();
+                let e_undisc = expected_counts[idx];
+                let prior_prob = match search_mode {
+                    GridSearchMode::CoxRegional => pi_from_hazard_unchecked(e_undisc),
+                    GridSearchMode::SingleTarget => {
+                        if sum_expected > 0.0 {
+                            e_undisc / sum_expected
+                        } else {
+                            0.0
+                        }
+                    }
+                };
+                let absence_class = match self.coverage[idx] {
+                    CoverageConfidence::Low | CoverageConfidence::Unknown => {
+                        GridAbsenceCode::A4EffortSuspectedUnrecorded
+                    }
+                    CoverageConfidence::High | CoverageConfidence::Medium => {
+                        if self.observed_deposits[idx] > 0 {
+                            GridAbsenceCode::A3FoundSubEconomic
+                        } else if pi_lo > 0.0 {
+                            GridAbsenceCode::A2LookedSensitiveNothing
+                        } else {
+                            GridAbsenceCode::A0NotLooked
+                        }
+                    }
+                };
+                cells.push(TargetPosteriorCell {
+                    target_id: format!("cell-{ix}-{iy}"),
+                    cell_index: idx,
+                    x_m: Qty::new(ox + (ix as f64) * hx),
+                    y_m: Qty::new(oy + (iy as f64) * hy),
+                    cell_area_m2: Qty::new(area),
+                    mode_log_intensity: Qty::new(eta),
+                    expected_undiscovered_count: Qty::new(e_undisc),
+                    prior_presence_prob: Qty::new(prior_prob),
+                    laplace_log_intensity_var: Qty::new(diag_vars[idx]),
+                    absence_class,
+                    manski_pi_lo: Qty::new(pi_lo),
+                    manski_pi_hi: Qty::new(pi_hi),
+                    observed_deposits: self.observed_deposits[idx],
+                });
+            }
+        }
+
+        let grid = SpatialIntensityGrid {
+            grid_id: grid_id.to_string(),
+            crs: self.mesh.crs,
+            search_mode,
+            digitized_effort_fraction: Qty::new(self.digitized_effort_fraction.value()),
+            source_certificate_digest: self.certificate.certificate_digest,
+            evidence_class: EvidenceClass::ModelledUncalibrated,
+            cells,
+            off_diagonal_covariances: off_diag,
+        };
+        grid.validate()?;
+        Ok(grid)
     }
 }
 
@@ -2290,4 +2478,125 @@ fn pow_u32(mut base: f64, mut exp: u32) -> f64 {
         exp >>= 1;
     }
     acc
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fmine_crs::CrsId;
+
+    #[test]
+    fn cox_laplace_fit_exports_exact_k1_posterior_grid_and_refuses_uncertified() {
+        let mesh = RegularMesh2D::new(
+            CrsId::NGM_UTM11N,
+            Real::new(Qty::new(500_000.0)),
+            Real::new(Qty::new(4_500_000.0)),
+            3,
+            2,
+            Real::new(Qty::new(1_000.0)),
+            Real::new(Qty::new(1_000.0)),
+        )
+        .expect("mesh");
+        let spde =
+            SpdeParams::new(Real::new(Qty::new(2_500.0)), Real::new(Qty::new(0.8))).expect("spde");
+        let prior = MineralSystemsPrior::constant(Real::new(Qty::new(-14.5))).expect("prior");
+        let observations = vec![
+            NodeObservation {
+                cumulative_hazard: Qty::new(0.0),
+                coverage: CoverageConfidence::High,
+                manski_era_pi_max: Qty::new(0.0),
+                observed_deposits: 0,
+            },
+            NodeObservation {
+                cumulative_hazard: Qty::new(0.8),
+                coverage: CoverageConfidence::High,
+                manski_era_pi_max: Qty::new(0.0),
+                observed_deposits: 0,
+            },
+            NodeObservation {
+                cumulative_hazard: Qty::new(1.2),
+                coverage: CoverageConfidence::High,
+                manski_era_pi_max: Qty::new(0.0),
+                observed_deposits: 1,
+            },
+            NodeObservation {
+                cumulative_hazard: Qty::new(0.2),
+                coverage: CoverageConfidence::Unknown,
+                manski_era_pi_max: Qty::new(0.45),
+                observed_deposits: 0,
+            },
+            NodeObservation {
+                cumulative_hazard: Qty::new(0.0),
+                coverage: CoverageConfidence::Medium,
+                manski_era_pi_max: Qty::new(0.0),
+                observed_deposits: 0,
+            },
+            NodeObservation {
+                cumulative_hazard: Qty::new(0.6),
+                coverage: CoverageConfidence::High,
+                manski_era_pi_max: Qty::new(0.0),
+                observed_deposits: 0,
+            },
+        ];
+        let model = ThinnedCoxModel {
+            mesh,
+            spde,
+            prior,
+            observations,
+        };
+        let mut fit = fit_cox_laplace(&model, &LaplaceConfig::default()).expect("fit");
+
+        let cox_grid = fit
+            .to_posterior_grid("CARLIN-3X2", GridSearchMode::CoxRegional)
+            .expect("cox grid");
+        assert_eq!(cox_grid.cell_count(), 6);
+        assert_eq!(
+            cox_grid.cells[0].absence_class,
+            GridAbsenceCode::A0NotLooked
+        );
+        assert_eq!(
+            cox_grid.cells[1].absence_class,
+            GridAbsenceCode::A2LookedSensitiveNothing
+        );
+        assert_eq!(
+            cox_grid.cells[2].absence_class,
+            GridAbsenceCode::A3FoundSubEconomic
+        );
+        assert_eq!(
+            cox_grid.cells[3].absence_class,
+            GridAbsenceCode::A4EffortSuspectedUnrecorded
+        );
+        // Exact H^{-1} extraction populates positive diagonal variances and spatial off-diagonals.
+        for c in &cox_grid.cells {
+            assert!(c.laplace_log_intensity_var.value() > 0.0);
+        }
+        assert!(
+            !cox_grid.off_diagonal_covariances.is_empty(),
+            "SPDE spatial field must produce non-zero off-diagonal Laplace covariances"
+        );
+        assert_eq!(
+            cox_grid.source_certificate_digest,
+            fit.certificate.certificate_digest
+        );
+
+        let st_grid = fit
+            .to_posterior_grid("CARLIN-3X2-ST", GridSearchMode::SingleTarget)
+            .expect("single-target grid");
+        let sum_p: f64 = st_grid
+            .cells
+            .iter()
+            .map(|c| c.prior_presence_prob.value())
+            .sum();
+        assert!((sum_p - 1.0).abs() <= 1.0e-12);
+
+        // Uncertified fit must be refused fail-closed with FMINE-REF-207.
+        fit.certificate.converged = false;
+        let err = fit
+            .to_posterior_grid("BAD-FIT", GridSearchMode::CoxRegional)
+            .unwrap_err();
+        assert_eq!(
+            err.code,
+            RefusalCode::NumericalCertificateFailed207.as_str()
+        );
+    }
 }

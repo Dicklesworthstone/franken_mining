@@ -257,7 +257,7 @@ pub enum CliCommand {
     /// Strata belief estimation, tonnage-grade certificate, and QP replay (`BD-9VSU`, `NB-21.1`).
     StrataEstimate(strata::StrataOptions),
     /// Lodestar public-basis drill-portfolio optimization & MCMC diagnostics (`BD-9VSU`).
-    ExplorePortfolio(geotech::SliceInput),
+    ExplorePortfolio(explore::ExploreOptions),
     /// Adit in-memory 3D voxel mesh & GLB 2.0 / static HTML digests (`BD-9VSU`).
     ViewExport(geotech::SliceInput),
     /// Bullion posting automaton A1, FMT-POST-1 fold, ERP I2 match, trunk guard (`BD-9VSU`).

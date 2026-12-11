@@ -1177,6 +1177,7 @@ dependencies = [
  "fmine-claim",
  "fmine-core",
  "fmine-evidence",
+ "fmine-explore",
  "fmine-units",
 ]
 

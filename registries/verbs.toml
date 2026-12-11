@@ -750,7 +750,7 @@ description = "Execute deterministic Strata belief estimation with as-of-decisio
 path = "explore portfolio"
 subsystem = "Lodestar"
 mutates_authority = false
-description = "Optimize public-basis Fourmile tree-matroid drill portfolios with Lagrangian dual bounds alongside thinned-Cox detection and MCMC R-hat/ESS diagnostics"
+description = "Optimize public-basis Fourmile tree-matroid drill portfolios with Lagrangian dual bounds alongside thinned-Cox detection, MCMC R-hat/ESS diagnostics, and optional --sequential-voi adaptive POMDP VOI coupled to CoxLaplaceFit with Nemhauser-Wolsey (1 - 1/e) certificates"
 
 [[verb]]
 path = "view export"

@@ -12,6 +12,7 @@ use fmine_evidence::{Refusal, RefusalCode};
 use fmine_units::Qty;
 
 pub mod fourmile;
+pub mod pomdp_voi;
 pub mod portfolio;
 
 /// Unit marker for monetary amounts in USD millions (`$M`, `L-6`).
@@ -140,6 +141,15 @@ pub use fourmile::{
     EvaluationBasis, FOURMILE_EVIDENCE_IDS, FourmileDualBasisProgram, FourmileInterceptAnchor,
     FourmileRefractorySplitReport, build_fourmile_dual_basis_program, build_fourmile_problem,
     evaluate_fourmile_refractory_split, fourmile_intercept_anchors,
+};
+pub use pomdp_voi::{
+    ApproxRatioUnit, CurvatureUnit, DryHoleBeliefUpdate, ExactSequentialVoiOracle,
+    GaussianConjugateEvsiInput, GaussianConjugateEvsiResult, MAX_EXACT_TREE_CANDIDATES,
+    MAX_EXACT_TREE_HORIZON, MAX_ROLLOUT_HORIZON, SequentialHoleCandidate,
+    SequentialMatroidConstraints, SequentialStepRecord, SequentialVoiCertificate,
+    SequentialVoiConfig, SequentialVoiProblem, StdErrorUsdM, TargetEconomicSpec,
+    UnknownUnknownAllowance, apply_dry_hole_update, evaluate_gaussian_conjugate_evsi,
+    optimize_sequential_voi_pomdp, solve_exact_sequential_voi_tree,
 };
 pub use portfolio::{
     ActivatedPad, ActivatedParent, ActivatedWedge, DepositScenarioTarget, DrillPortfolioProblem,

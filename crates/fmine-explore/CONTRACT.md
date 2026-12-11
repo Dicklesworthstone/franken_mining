@@ -10,7 +10,7 @@ Lodestar K1 exploration data model, effort accounting, five-class absence taxono
 - **Layer:** K1
 - **Subsystem:** Lodestar
 - **LOC budget:** 15,000 planned / 17,000 ceiling
-- **Allowed Module Families:** `["model", "absence", "three_part", "intercept"]`
+- **Allowed Module Families:** `["model", "absence", "three_part", "intercept", "posterior_grid"]`
 
 ## 2. Inputs
 - Exploration deposit records, historical effort records, tract definitions, and elicitation records expressed strictly in `fmine_crs::CrsId`, `fmine_units::ExactQty`, and `fmine_core::{ObjectId, SourceAnchor}` (zero bare `f64` parameters in public K-layer signatures; L-6).
@@ -48,7 +48,7 @@ Lodestar K1 exploration data model, effort accounting, five-class absence taxono
 - `ExploreError::MissingProvenance` → `FMINE-REF-107` (exit 3): empty source locator or missing aggregation rule.
 
 ## 6. Determinism class
-All files (`lib.rs`, `model.rs`, `absence.rs`, `three_part.rs`) declare `//! Determinism: BitwisePortable`. All coordinate, depth, detection, and simplex arithmetic uses exact `i128` rationals (`ExactQty`) over `BTreeMap` collections.
+All files (`lib.rs`, `model.rs`, `absence.rs`, `three_part.rs`, `intercept.rs`, `posterior_grid.rs`) declare `//! Determinism: BitwisePortable`. Coordinate, depth, detection, and simplex arithmetic uses exact `i128` rationals (`ExactQty`) over `BTreeMap` collections; `posterior_grid` uses `fmine_core::det` transcendentals and canonical `SPGR` v1 BLAKE3 digests.
 
 ## 7. Evidence class of outputs
 Data model and absence-class classifier preserve input provenance without upgrading evidence classes; `AbsenceClass` projects strictly to its §11.3 `KnowledgeState`.
@@ -62,12 +62,13 @@ Data model and absence-class classifier preserve input provenance without upgrad
 - Data model construction, Good–Turing simplex closure, CRS mismatch refusal, IDEA elicitation checks, and all five §11.3 absence-class scenarios (`A0..A4`, including 60 m cover masking soil geochemistry and unrecorded 1987 RAB drilling producing Manski bounds) in `model::tests::test_explore_data_model_simplex_crs_and_elicitation` and `absence::tests::test_all_five_absence_classes_and_cover_thinning_law`.
 
 ## 10. Known gaps
-- Thinned marked Cox process SPDE/GMRF inference (`BD-233`), USGS three-part MapMark4 parity (`BD-235`), and two-level Pad/Collar/Wedge drill portfolio optimization (`BD-315`) build on top of this crate in `fmine-infer` and `fmine-prospect`.
+- Thinned marked Cox process SPDE/GMRF inference (`BD-233`), USGS three-part MapMark4 parity (`BD-235`), and adaptive sequential POMDP drill-target VOI (`NB-23.4` / `bd-s7mp.4`) build on top of this crate's `K1` data model and `posterior_grid` exchange contract in `fmine-infer` and `fmine-prospect` with zero `E -> E` coupling (`L-1`).
 
 ## 11. Public API
 - `ExploreError`
 - `model::{ExploreMethod, Ingredient, CoverageConfidence, GeoCoord, DepositTypeProbs, MarkRecord, DiscoveryEvent, DepositRecord, MethodSpec, EffortRecord, ElicitationRecord, Tract, TractMap}` (`BD-231`)
 - `absence::{AbsenceClass, AbsenceAssessment, SiteAssessment, assess_site, effective_detection_q, classify_site_absence}` (`BD-231`, plan §11.3)
+- `posterior_grid::{GridProbability, GridExpectedCount, GridLogVariance, GridCovariance, GridArea, GridLogIntensity, SearchMode, AbsenceCode, TargetPosteriorCell, CovarianceEntry, SpatialIntensityGrid, TargetPosteriorGrid}` (`NB-23.4` / `bd-s7mp.4`, `K1` typed spatial posterior exchange contract decoupling `fmine-infer` and `fmine-prospect`)
 - `three_part::{MAPMARK4_DEGENERATE_FALLBACK_ID, UndiscoveredCountPmf, GradeTonnageDeposit, ThreePartEndowmentSummary, ThreePartClaimLineage, simulate_three_part_endowment, ks_two_sample_exact, compose_three_part_endowment_claim}` (`BD-235`, `BD-042`, N0 MapMark4-degenerate three-part endowment simulator and `Claim`/`ClaimDag` provenance composition, `PO-LODE-5`)
 
 ## 12. Proof obligations
@@ -75,3 +76,4 @@ Data model and absence-class classifier preserve input provenance without upgrad
 - `BD-231` / §11.3 (all five absence classes `A0..A4` and cover-vs-DOI detection thinning): `absence::tests::test_all_five_absence_classes_and_cover_thinning_law`.
 - `BD-235` / `PO-LODE-5` (N0 three-part endowment Wald mean & exact two-sample KS < 0.02): `three_part::tests::test_three_part_n0_endowment_wald_mean_and_ks_stability`.
 - `BD-042` / `NL-1..NL-8` (production K1 `compose_binary`/`ClaimDag`/MapMark4 fallback wiring): `three_part::tests::test_three_part_claim_composition_dag_and_mapmark_fallback`.
+- `NB-23.4` / `bd-s7mp.4` (`K1` `SpatialIntensityGrid` validation, CRS/simplex/Cauchy–Schwarz refusals, `SPGR` v1 digest determinism): `posterior_grid::tests::spatial_intensity_grid_validates_and_digests_deterministically` and `posterior_grid::tests::spatial_intensity_grid_refuses_crs_simplex_and_cauchy_schwarz_violations`.
