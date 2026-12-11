@@ -14,11 +14,22 @@ The public-filings assurance, five-state identity ledger, keyed public Claim ind
 - **Layer:** V
 - **Subsystem:** Portal
 - **LOC budget:** 32,600 planned / 32,600 ceiling
-- **Allowed Module Families:** `["sources", "aisc", "mine_stats", "mine_ledger", "synthetic", "live", "citation", "key", "lane", "consistency", "transcribe", "figures", "forecast", "guidance", "waterfall", "recovery", "lint", "html", "mirror", "markdown_lines"]`
+- **Allowed Module Families:** `["sources", "aisc", "mine_stats", "mine_ledger", "synthetic", "live", "citation", "key", "lane", "consistency", "transcribe", "pdf_tables", "figures", "forecast", "guidance", "waterfall", "recovery", "lint", "html", "mirror", "markdown_lines"]`
 
 ## 2. Inputs
 ### Mathematical & Domain Formulation
 The public lane of M0 (`fmine assure public`).
+
+- DESIGN (BD-331.S7): `pdf_tables::PdfTables` projects declared PDF identities into a separate
+  five-state population, retaining both individual and joint exact assessments. A joint conflict does
+  not accuse every individually feasible member. Missing agreed operands remain in state v; no state ii
+  explanation is inferred from rounding compatibility. Source definitions, readings, document metadata,
+  checked certificates, every conditional correction alternative and implied intervals enter the digest.
+  Cross-document comparisons require matching declared family, quantity, unit, basis and period, retain
+  signed values and strict endpoints, and distinguish singleton ties from positive-width overlap. GEO
+  equality remains undecidable without price-deck authority; reserve rows retain their existing evidence
+  and filed-vintage selection. Callers authenticate source bytes and reader agreement. The inline synthetic
+  controls establish neither an independent issuer census nor real-source acceptance for BD-331.S7.
 
 - DESIGN (BD-329.S2): `citation::uncited` checks the numeric declarations of a saved citation
   object. `citation::audit_workbook_citations` resolves its named files through an explicit issuer

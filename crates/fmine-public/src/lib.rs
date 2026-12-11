@@ -22,6 +22,7 @@ mod markdown_lines;
 pub mod mine_ledger;
 pub mod mine_stats;
 pub mod mirror;
+pub mod pdf_tables;
 pub mod recovery;
 pub mod sources;
 pub mod synthetic;
