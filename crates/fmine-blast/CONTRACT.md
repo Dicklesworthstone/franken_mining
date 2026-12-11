@@ -47,7 +47,7 @@ Modelled uncalibrated (`EvidenceClass::ModelledUncalibrated`) until linked to si
 - Exact noiseless PPV site-law parameter recovery (`k`, `β`, `W_max`).
 
 ## 10. Known gaps
-- Full 3D muckpile discrete-element heave simulation and stochastic drill-deviation ray-tracing belong to later Headframe slices.
+- Full 3D muckpile discrete-element heave simulation and stochastic drill-deviation ray-tracing belong to later Headframe slices (3D LiDAR/CMS stope overbreak/underbreak solid depletion & swell conservation via `fmine-geom::volcert` now live in `fmine-ops::depletion`, `NB-23.2`).
 
 ## 11. Public API
 - `fragmentation::{KuzRamInput, KuzRamReport, SwebrecInput, SwebrecCurveReport, ImageFinesBiasInput, ImageFinesBiasReport, evaluate_kuz_ram, evaluate_swebrec, evaluate_image_fines_bias}`

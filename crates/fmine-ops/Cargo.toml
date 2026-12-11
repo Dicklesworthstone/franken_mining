@@ -13,6 +13,7 @@ fmine-units = { path = "../fmine-units" }
 fmine-time = { path = "../fmine-time" }
 fmine-evidence = { path = "../fmine-evidence" }
 fmine-claim = { path = "../fmine-claim" }
+fmine-geom = { path = "../fmine-geom" }
 fmine-numerics = { path = "../fmine-numerics" }
 fmine-calib = { path = "../fmine-calib" }
 

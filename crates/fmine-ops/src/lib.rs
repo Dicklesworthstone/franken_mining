@@ -19,9 +19,11 @@
 pub mod ahs;
 pub mod asbuilt;
 pub mod backfill;
+pub mod depletion;
 pub mod energy;
 pub mod haul;
 pub mod hoist;
+pub mod ventilation;
 
 /// Zero-sized velocity marker (`m/s`, L-6 typed quantity).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -134,3 +136,27 @@ pub struct AirflowM3PerSec;
 /// Zero-sized diesel-dilution ventilation rate marker (`(m^3/s)/kW`, L-6 typed quantity).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AirflowPerKw;
+
+/// Zero-sized Atkinson airway resistance marker (`N·s^2 / m^8` = `Pa·s^2 / m^6`, L-6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct AtkinsonResistance;
+
+/// Zero-sized gauge/differential air pressure marker (`Pa`, L-6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PressurePa;
+
+/// Zero-sized linear fan-curve slope marker (`Pa / (m^3/s)`, L-6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FanLinearSlope;
+
+/// Zero-sized quadratic fan-curve curvature marker (`Pa / (m^3/s)^2`, L-6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FanQuadraticCoeff;
+
+/// Zero-sized ventilation co-content energy functional marker (`W` = `Pa·m^3/s`, L-6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CoContentWatts;
+
+/// Zero-sized airway flow-to-resistance sensitivity marker (`(m^3/s) / (Pa·s^2/m^6)`, L-6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FlowResistanceSens;

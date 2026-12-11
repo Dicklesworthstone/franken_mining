@@ -574,6 +574,7 @@ dependencies = [
  "fmine-claim",
  "fmine-core",
  "fmine-evidence",
+ "fmine-geom",
  "fmine-numerics",
  "fmine-time",
  "fmine-units",
