@@ -1595,6 +1595,19 @@ pub struct SparseBrickSummaryGrid {
     active_bricks: BTreeMap<BrickCoord, u32>,
 }
 
+/// Exact brick-level conditional tonnage/grade expectations accumulated in `f64` from the
+/// regenerated realization ensemble before discarding full realizations (`NB-21.1`, `L-6`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BrickCutoffAccumulation {
+    /// Folded BLAKE3 digest over all `realizations` canonical `FMNEBRCK` digests for this brick.
+    pub folded_brick_digest: Digest32,
+    /// Sum across all `512` SMU nodes in the brick of `P(Z_v > c_k) = (1/R) Σ_r 1_{Z_{v,r} > c_k}`.
+    pub sum_prob_above: [Qty<SampleValue>; 4],
+    /// Sum across all `512` SMU nodes in the brick of `E[Z_v · 1_{Z_v > c_k}]` (non-negative grade),
+    /// ensuring exact conditional metal recovery and `E[Z | Z > c_k] >= c_k`.
+    pub sum_grade_above: [Qty<SampleValue>; 4],
+}
+
 impl SparseBrickSummaryGrid {
     /// Construct an empty sparse brick summary grid bound to `(spec_hash, grid)`.
     ///
@@ -1664,17 +1677,14 @@ impl SparseBrickSummaryGrid {
         brick_merkle_root(&pairs)
     }
 
-    /// Regenerate `realizations` (`0..realizations`) for one active `8×8×8` brick, back-transform to
-    /// physical space via `transform`, store its 512 compact [`SmuSummary`] values into one sparse
-    /// `VdbGrid` leaf, record each realization's `FMNEBRCK` digest, and drop the full realizations.
-    ///
-    /// Returns a BLAKE3 digest folding the `realizations` canonical `FMNEBRCK` digests of this brick.
+    /// Regenerate `realizations` (`0..realizations`) for one active `8×8×8` brick, populate its
+    /// compact `<= 64 B` [`SmuSummary`] leaf, and return both the folded `FMNEBRCK` digest and
+    /// exact `f64` conditional metal/exceedance sums (`E[1_{Z > c_k}]`, `E[Z · 1_{Z > c_k}]`)
+    /// accumulated before dropping the full realizations.
     ///
     /// # Errors
-    /// - [`GeostatError::DigestMismatch`] (`FMINE-REF-505`) if `spec.spec_hash != self.spec_hash`.
-    /// - [`GeostatError::Invalid`] if `realizations == 0`, `spec.grid != self.grid`, `coord` is out
-    ///   of bounds, or summary/back-transform inputs are invalid.
-    pub fn populate_brick(
+    /// Same as [`Self::populate_brick`].
+    pub fn populate_brick_with_cutoffs(
         &mut self,
         spec: &BrickRegenSpec,
         coord: BrickCoord,
@@ -1682,7 +1692,7 @@ impl SparseBrickSummaryGrid {
         conditioning: &[ConditioningPoint],
         transform: &NormalScoreTransform,
         meta: &SmuSummaryMeta,
-    ) -> Result<Digest32, GeostatError> {
+    ) -> Result<BrickCutoffAccumulation, GeostatError> {
         if spec.spec_hash != self.spec_hash {
             return Err(GeostatError::DigestMismatch {
                 expected: self.spec_hash.to_hex(),
@@ -1721,6 +1731,9 @@ impl SparseBrickSummaryGrid {
 
         let coords_raw = self.grid.brick_node_coords_raw(coord);
         let mut summaries = Vec::with_capacity(BRICK_NODES);
+        let mut sum_prob_above = [0.0_f64; 4];
+        let mut sum_grade_above = [0.0_f64; 4];
+        let inv_r = 1.0 / (r_count as f64);
         for (idx, reals) in node_reals.iter().enumerate() {
             let mut node_meta = *meta;
             if !conditioning.is_empty() {
@@ -1739,6 +1752,22 @@ impl SparseBrickSummaryGrid {
                 node_meta.distance_to_data_m = Qty::new(det::sqrt(best_sq));
             }
             summaries.push(summarize_smu_ensemble(reals, &node_meta)?);
+            for (k, c_qty) in meta.cutoffs.iter().enumerate() {
+                let c = c_qty.value();
+                if c.is_finite() {
+                    let mut count_above = 0u64;
+                    let mut grade_sum = 0.0_f64;
+                    for &rv in reals {
+                        let v = rv.value();
+                        if v > c {
+                            count_above += 1;
+                            grade_sum += v.max(0.0);
+                        }
+                    }
+                    sum_prob_above[k] += (count_above as f64) * inv_r;
+                    sum_grade_above[k] += grade_sum * inv_r;
+                }
+            }
         }
 
         // Commit atomically after every realization and summary has succeeded.
@@ -1761,7 +1790,34 @@ impl SparseBrickSummaryGrid {
             fold_buf.extend_from_slice(d.as_bytes());
         }
         self.active_bricks.insert(coord, realizations);
-        Ok(blake3_hash(&fold_buf))
+        Ok(BrickCutoffAccumulation {
+            folded_brick_digest: blake3_hash(&fold_buf),
+            sum_prob_above: sum_prob_above.map(Qty::new),
+            sum_grade_above: sum_grade_above.map(Qty::new),
+        })
+    }
+
+    /// Regenerate `realizations` (`0..realizations`) for one active `8×8×8` brick, back-transform to
+    /// physical space via `transform`, store its 512 compact [`SmuSummary`] values into one sparse
+    /// `VdbGrid` leaf, record each realization's `FMNEBRCK` digest, and drop the full realizations.
+    ///
+    /// Returns a BLAKE3 digest folding the `realizations` canonical `FMNEBRCK` digests of this brick.
+    ///
+    /// # Errors
+    /// - [`GeostatError::DigestMismatch`] (`FMINE-REF-505`) if `spec.spec_hash != self.spec_hash`.
+    /// - [`GeostatError::Invalid`] if `realizations == 0`, `spec.grid != self.grid`, `coord` is out
+    ///   of bounds, or summary/back-transform inputs are invalid.
+    pub fn populate_brick(
+        &mut self,
+        spec: &BrickRegenSpec,
+        coord: BrickCoord,
+        realizations: u32,
+        conditioning: &[ConditioningPoint],
+        transform: &NormalScoreTransform,
+        meta: &SmuSummaryMeta,
+    ) -> Result<Digest32, GeostatError> {
+        self.populate_brick_with_cutoffs(spec, coord, realizations, conditioning, transform, meta)
+            .map(|acc| acc.folded_brick_digest)
     }
 
     /// Regenerate `(coord, realization)` on demand and verify `G-STRATA-5` (`FMINE-REF-505`) against

@@ -708,3 +708,120 @@ fn planted_unbounded_and_open_column_infeasible_lps_certify_early() {
     // Silence unused import check when compiling with default features.
     let _ = certified_bound(&lp_feas, &[-0.4, -0.2]).expect("bound ok");
 }
+
+#[test]
+fn presolve_fresh_eyes_regressions_infeasible_empty_rows_and_multi_round_farkas() {
+    let opts = PdlpOptions {
+        tolerance: Qty::new(1e-6),
+        max_iterations: 20_000,
+        threads: 1,
+    };
+
+    // 1. Infeasible empty row (0*x >= 1) with an open column MUST NEVER be dropped silently.
+    let lp_empty_inf = LpProblem::new(
+        vec![1.0],
+        &csr(1, 1, &[]),
+        vec![1.0],
+        vec![f64::INFINITY],
+        vec![0.0],
+        vec![f64::INFINITY],
+    )
+    .expect("empty infeasible LP");
+    match presolve(&lp_empty_inf).expect("presolve empty inf") {
+        PresolveOutcome::Infeasible(cert) => {
+            assert!(cert.bound_on_zero().value() > 0.0);
+        }
+        PresolveOutcome::Reduced(red) => {
+            assert_eq!(
+                red.reduced().rows(),
+                1,
+                "infeasible empty row must not be dropped"
+            );
+        }
+    }
+    let sol_empty = solve_presolved(&lp_empty_inf, &opts).expect("solve_presolved empty inf");
+    assert_eq!(sol_empty.status(), PdlpStatus::Infeasible);
+
+    // 2. Fixed column with all variables eliminated leaving a contradicted row MUST NOT return Optimal!
+    let lp_fixed_inf = LpProblem::new(
+        vec![1.0],
+        &csr(1, 1, &[(0, 0, 1.0)]),
+        vec![5.0],
+        vec![f64::INFINITY],
+        vec![2.0],
+        vec![2.0],
+    )
+    .expect("fixed infeasible LP");
+    let sol_fixed = solve_presolved(&lp_fixed_inf, &opts).expect("solve_presolved fixed inf");
+    assert_eq!(sol_fixed.status(), PdlpStatus::Infeasible);
+    let ray = sol_fixed.infeasibility_ray().expect("farkas ray");
+    assert!(
+        certified_farkas_ray(&lp_fixed_inf, ray)
+            .expect("cert check")
+            .is_some()
+    );
+
+    // 3. Multi-round bound re-tightening Farkas DAG:
+    //    x0 >= 0, x1 >= 0, x2 >= 0 (all open above!)
+    //    Row 0: x0 <= 10         (step 0: x0_hi = 10)
+    //    Row 1: x1 - x0 <= 1     (step 1: x1_hi = 11, depends on step 0!)
+    //    Row 2: x0 <= 4          (step 2: re-tightens x0_hi = 4! Overwrites hi_deriv[0]!)
+    //    Row 3: x2 - x1 <= 1     (step 3: x2_hi = 12, depends on step 1 -> step 0!)
+    //    Row 4: x2 >= 20         (contradicts x2_hi = 12!)
+    //    Under the old flat `hi_deriv` check, step 1's dependency on step 0 was lost when step 2
+    //    overwrote `hi_deriv[0]`. With exact DAG `step_demand`, presolve proves infeasibility!
+    let lp_multi = LpProblem::new(
+        vec![1.0, 1.0, 1.0],
+        &csr(
+            5,
+            3,
+            &[
+                (0, 0, 1.0),
+                (1, 1, 1.0),
+                (1, 0, -1.0),
+                (2, 0, 1.0),
+                (3, 2, 1.0),
+                (3, 1, -1.0),
+                (4, 2, 1.0),
+            ],
+        ),
+        vec![
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+            20.0,
+        ],
+        vec![10.0, 1.0, 4.0, 1.0, f64::INFINITY],
+        vec![0.0, 0.0, 0.0],
+        vec![f64::INFINITY, f64::INFINITY, f64::INFINITY],
+    )
+    .expect("multi-round infeasible LP");
+    match presolve(&lp_multi).expect("presolve multi-round") {
+        PresolveOutcome::Infeasible(cert) => {
+            assert!(cert.bound_on_zero().value() > 0.0);
+            let verified = certified_farkas_ray(&lp_multi, cert.ray())
+                .expect("verify ray")
+                .expect("strict Farkas proof");
+            assert!(verified.bound_on_zero().value() > 0.0);
+        }
+        PresolveOutcome::Reduced(_) => {
+            panic!("multi-round DAG presolve should certify infeasibility directly");
+        }
+    }
+
+    // 4. Extreme-bound fixed variable must never cause LpProblem::new overflow refusal.
+    let lp_extreme = LpProblem::new(
+        vec![1.0, 1.0],
+        &csr(1, 2, &[(0, 0, -1.0), (0, 1, 1.0)]),
+        vec![f64::NEG_INFINITY],
+        vec![1e308],
+        vec![1e308, 0.0],
+        vec![1e308, 10.0],
+    )
+    .expect("extreme bound LP");
+    assert!(
+        presolve(&lp_extreme).is_ok(),
+        "extreme fixed-column shift must skip unsafe substitution instead of overflowing to inf"
+    );
+}

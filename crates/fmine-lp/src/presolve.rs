@@ -295,14 +295,14 @@ impl Open {
 struct Derivation {
     /// Original row that produced this bound.
     row: usize,
-    /// Column whose bound was tightened.
-    col: usize,
-    /// `true` if `col`'s upper bound was tightened (`r_col = +1`), `false` if lower bound (`r_col = -1`).
+    /// `true` if the column's upper bound was tightened (`r_col < 0` demand), `false` if lower bound (`r_col > 0` demand).
     is_upper: bool,
     /// Coefficient `a_{row, col}` (non-zero).
     coeff: f64,
-    /// Dependent columns in `row` (`k != col`): `(k, a_{row, k}, used_upper_bound_of_k)`.
-    deps: Vec<(usize, f64, bool)>,
+    /// Dependent columns in `row` (`k != col`): `(k, a_{row, k}, dep_step_idx)` where `dep_step_idx`
+    /// captures the exact `trace` index that produced the bound of `k` consumed by this step (`None`
+    /// if `k`'s original bound was used).
+    deps: Vec<(usize, f64, Option<usize>)>,
 }
 
 /// A singleton row absorbed into column bounds, stored for exact reverse dual postsolve.
@@ -324,8 +324,10 @@ enum BoundKind {
     MultiRow,
 }
 
-/// Reconstructs an original-problem Farkas multiplier vector `y` by walking recorded derivations
-/// in reverse topological order, then verifies it strictly with [`certify_farkas_raw`].
+/// Reconstructs an original-problem Farkas multiplier vector `y` by walking the recorded
+/// derivation DAG in exact reverse topological order (`step_demand`), preserving multi-round
+/// derivation chains even when a column's bound was tightened multiple times, then verifies it
+/// strictly with [`certify_farkas_raw`].
 fn synthesize_and_certify_farkas(
     original: &LpProblem,
     trace: &[Derivation],
@@ -337,10 +339,9 @@ fn synthesize_and_certify_farkas(
     let m = original.rows();
     let n = original.cols();
     let mut y = vec![0.0f64; m];
-    // Pending reduced-cost demand `d_k` to neutralize via previously derived bounds:
-    // positive `d_k` means we currently have `r_k > 0` relying on a derived `lo[k]`;
-    // negative `d_k` means we currently have `r_k < 0` relying on a derived `hi[k]`.
-    let mut demand = vec![0.0f64; n];
+    // Per-step reduced-cost demand propagated strictly backwards along recorded derivation edges.
+    let mut step_demand = vec![0.0f64; trace.len()];
+    let mut seed_demand = vec![0.0f64; n];
 
     for &(row, mult) in seed_rows {
         if !mult.is_finite() {
@@ -349,21 +350,29 @@ fn synthesize_and_certify_farkas(
         y[row] += mult;
         let (cols, vals) = original.a.row(row);
         for (&k, &a) in cols.iter().zip(vals) {
-            demand[k as usize] -= a * mult;
+            seed_demand[k as usize] -= a * mult;
         }
     }
     for &(col, d) in seed_col_demands {
-        demand[col] += d;
+        seed_demand[col] += d;
+    }
+    // Route initial reduced-cost demands to the active derivation step currently owning each bound.
+    for (col, &dk) in seed_demand.iter().enumerate() {
+        if dk < 0.0
+            && let Some(step_idx) = hi_deriv[col]
+        {
+            step_demand[step_idx] += dk;
+        } else if dk > 0.0
+            && let Some(step_idx) = lo_deriv[col]
+        {
+            step_demand[step_idx] += dk;
+        }
     }
 
-    // Walk derivations strictly backwards so every dependency is resolved in topological order.
+    // Walk derivations strictly backwards so every dependency edge `(dep_step < step_idx)` resolves.
     for (step_idx, step) in trace.iter().enumerate().rev() {
-        let dk = demand[step.col];
-        let matches = if step.is_upper {
-            hi_deriv[step.col] == Some(step_idx) && dk < 0.0
-        } else {
-            lo_deriv[step.col] == Some(step_idx) && dk > 0.0
-        };
+        let dk = step_demand[step_idx];
+        let matches = if step.is_upper { dk < 0.0 } else { dk > 0.0 };
         if !matches {
             continue;
         }
@@ -380,9 +389,13 @@ fn synthesize_and_certify_farkas(
             continue;
         }
         y[step.row] += mult;
-        demand[step.col] = 0.0;
-        for &(dep_col, dep_a, _) in &step.deps {
-            demand[dep_col] -= dep_a * mult;
+        for &(dep_col, dep_a, dep_step) in &step.deps {
+            let delta = -dep_a * mult;
+            if let Some(prev_idx) = dep_step {
+                step_demand[prev_idx] += delta;
+            } else {
+                let _ = dep_col;
+            }
         }
     }
 
@@ -596,29 +609,33 @@ pub fn presolve(problem: &LpProblem) -> Result<PresolveOutcome, Refusal> {
         let (_, vals) = problem.a.row(r);
         let has_nz = vals.iter().any(|&v| v != 0.0);
         if !has_nz {
-            if row_lo[r] > 0.0
-                && let Some(cert) = synthesize_and_certify_farkas(
+            if row_lo[r] > 0.0 {
+                if let Some(cert) = synthesize_and_certify_farkas(
                     problem,
                     &trace,
                     &lo_deriv,
                     &hi_deriv,
                     &[(r, 1.0)],
                     &[],
-                )
-            {
-                return Ok(PresolveOutcome::Infeasible(cert));
+                ) {
+                    return Ok(PresolveOutcome::Infeasible(cert));
+                }
+                // Never drop an infeasible empty row if synthesis could not certify it.
+                continue;
             }
-            if row_hi[r] < 0.0
-                && let Some(cert) = synthesize_and_certify_farkas(
+            if row_hi[r] < 0.0 {
+                if let Some(cert) = synthesize_and_certify_farkas(
                     problem,
                     &trace,
                     &lo_deriv,
                     &hi_deriv,
                     &[(r, -1.0)],
                     &[],
-                )
-            {
-                return Ok(PresolveOutcome::Infeasible(cert));
+                ) {
+                    return Ok(PresolveOutcome::Infeasible(cert));
+                }
+                // Never drop an infeasible empty row if synthesis could not certify it.
+                continue;
             }
             row_dropped[r] = true;
         }
@@ -639,20 +656,43 @@ pub fn presolve(problem: &LpProblem) -> Result<PresolveOutcome, Refusal> {
                 && hi_kind[j] != BoundKind::MultiRow
             {
                 let v = col_lo[j];
+                let obj_term = problem.c[j] * v;
+                let new_obj_offset = objective_offset + obj_term;
+                if !obj_term.is_finite() || !new_obj_offset.is_finite() {
+                    continue;
+                }
                 let (rows, vals) = problem.at.row(j);
-                let mut exact_sub = true;
+                let mut safe_sub = true;
                 for (&r, &a) in rows.iter().zip(vals) {
                     let r = r as usize;
                     if row_dropped[r] || a == 0.0 {
                         continue;
                     }
-                    let shift = a * v;
-                    if !shift.is_finite() {
-                        exact_sub = false;
+                    let shift_lo = mul_lo(a, v);
+                    let shift_hi = mul_hi(a, v);
+                    if !shift_lo.is_finite() || !shift_hi.is_finite() {
+                        safe_sub = false;
+                        break;
+                    }
+                    let new_lo = if row_lo[r].is_finite() {
+                        add_lo(row_lo[r], -shift_hi)
+                    } else {
+                        row_lo[r]
+                    };
+                    let new_hi = if row_hi[r].is_finite() {
+                        add_hi(row_hi[r], -shift_lo)
+                    } else {
+                        row_hi[r]
+                    };
+                    if (row_lo[r].is_finite() && !new_lo.is_finite())
+                        || (row_hi[r].is_finite() && !new_hi.is_finite())
+                        || new_lo > new_hi
+                    {
+                        safe_sub = false;
                         break;
                     }
                 }
-                if !exact_sub {
+                if !safe_sub {
                     continue;
                 }
                 for (&r, &a) in rows.iter().zip(vals) {
@@ -660,15 +700,16 @@ pub fn presolve(problem: &LpProblem) -> Result<PresolveOutcome, Refusal> {
                     if row_dropped[r] || a == 0.0 {
                         continue;
                     }
-                    let shift = a * v;
+                    let shift_lo = mul_lo(a, v);
+                    let shift_hi = mul_hi(a, v);
                     if row_lo[r].is_finite() {
-                        row_lo[r] -= shift;
+                        row_lo[r] = add_lo(row_lo[r], -shift_hi);
                     }
                     if row_hi[r].is_finite() {
-                        row_hi[r] -= shift;
+                        row_hi[r] = add_hi(row_hi[r], -shift_lo);
                     }
                 }
-                objective_offset += problem.c[j] * v;
+                objective_offset = new_obj_offset;
                 col_fixed[j] = Some(v);
                 fixed_values.push((j, v));
                 changed = true;
@@ -717,29 +758,33 @@ pub fn presolve(problem: &LpProblem) -> Result<PresolveOutcome, Refusal> {
             }
 
             if active_count == 0 {
-                if rlo > 0.0
-                    && let Some(cert) = synthesize_and_certify_farkas(
+                if rlo > 0.0 {
+                    if let Some(cert) = synthesize_and_certify_farkas(
                         problem,
                         &trace,
                         &lo_deriv,
                         &hi_deriv,
                         &[(r, 1.0)],
                         &[],
-                    )
-                {
-                    return Ok(PresolveOutcome::Infeasible(cert));
+                    ) {
+                        return Ok(PresolveOutcome::Infeasible(cert));
+                    }
+                    // Never drop an infeasible row if Farkas synthesis could not certify it.
+                    continue;
                 }
-                if rhi < 0.0
-                    && let Some(cert) = synthesize_and_certify_farkas(
+                if rhi < 0.0 {
+                    if let Some(cert) = synthesize_and_certify_farkas(
                         problem,
                         &trace,
                         &lo_deriv,
                         &hi_deriv,
                         &[(r, -1.0)],
                         &[],
-                    )
-                {
-                    return Ok(PresolveOutcome::Infeasible(cert));
+                    ) {
+                        return Ok(PresolveOutcome::Infeasible(cert));
+                    }
+                    // Never drop an infeasible row if Farkas synthesis could not certify it.
+                    continue;
                 }
                 row_dropped[r] = true;
                 changed = true;
@@ -825,43 +870,55 @@ pub fn presolve(problem: &LpProblem) -> Result<PresolveOutcome, Refusal> {
                     continue;
                 }
 
-                // Collect fixed-column dependencies on this row for Farkas back-substitution.
-                let deps: Vec<(usize, f64, bool)> = cols
-                    .iter()
-                    .zip(vals)
-                    .filter_map(|(&k, &a)| {
-                        let k = k as usize;
-                        (k != single_col && a != 0.0).then_some((k, a, false))
-                    })
-                    .collect();
+                // Collect fixed-column dependencies on this row for exact Farkas DAG back-substitution.
+                let deps_for = |is_upper_bound: bool| -> Vec<(usize, f64, Option<usize>)> {
+                    cols.iter()
+                        .zip(vals)
+                        .filter_map(|(&k, &a)| {
+                            let k = k as usize;
+                            if k == single_col || a == 0.0 {
+                                return None;
+                            }
+                            let use_upper = if is_upper_bound {
+                                (single_a > 0.0) ^ (a > 0.0)
+                            } else {
+                                (single_a > 0.0) == (a > 0.0)
+                            };
+                            let dep_step = if use_upper { hi_deriv[k] } else { lo_deriv[k] };
+                            Some((k, a, dep_step))
+                        })
+                        .collect()
+                };
 
                 let mut tightened_lo = false;
                 let mut tightened_hi = false;
-                if new_l.is_finite() && new_l > col_lo[single_col] {
+                let need_lo = new_l.is_finite() && new_l > col_lo[single_col];
+                let need_hi = new_u.is_finite() && new_u < col_hi[single_col];
+                let deps_lo = if need_lo { deps_for(false) } else { Vec::new() };
+                let deps_hi = if need_hi { deps_for(true) } else { Vec::new() };
+                if need_lo {
                     col_lo[single_col] = new_l;
                     lo_kind[single_col] = BoundKind::Singleton;
                     let idx = trace.len();
                     trace.push(Derivation {
                         row: r,
-                        col: single_col,
                         is_upper: false,
                         coeff: single_a,
-                        deps: deps.clone(),
+                        deps: deps_lo,
                     });
                     lo_deriv[single_col] = Some(idx);
                     tightened_bounds += 1;
                     tightened_lo = true;
                 }
-                if new_u.is_finite() && new_u < col_hi[single_col] {
+                if need_hi {
                     col_hi[single_col] = new_u;
                     hi_kind[single_col] = BoundKind::Singleton;
                     let idx = trace.len();
                     trace.push(Derivation {
                         row: r,
-                        col: single_col,
                         is_upper: true,
                         coeff: single_a,
-                        deps,
+                        deps: deps_hi,
                     });
                     hi_deriv[single_col] = Some(idx);
                     tightened_bounds += 1;
@@ -946,12 +1003,17 @@ pub fn presolve(problem: &LpProblem) -> Result<PresolveOutcome, Refusal> {
                     } else if col_hi[j].is_infinite()
                         || u < col_hi[j] - 1e-12 * (1.0 + col_hi[j].abs())
                     {
-                        let deps: Vec<(usize, f64, bool)> = cols
+                        let deps: Vec<(usize, f64, Option<usize>)> = cols
                             .iter()
                             .zip(vals)
                             .filter_map(|(&k, &ak)| {
                                 let k = k as usize;
-                                (k != j && ak != 0.0).then_some((k, ak, (a > 0.0) ^ (ak > 0.0)))
+                                if k == j || ak == 0.0 {
+                                    return None;
+                                }
+                                let use_upper = (a > 0.0) ^ (ak > 0.0);
+                                let dep_step = if use_upper { hi_deriv[k] } else { lo_deriv[k] };
+                                Some((k, ak, dep_step))
                             })
                             .collect();
                         col_hi[j] = u;
@@ -959,7 +1021,6 @@ pub fn presolve(problem: &LpProblem) -> Result<PresolveOutcome, Refusal> {
                         let idx = trace.len();
                         trace.push(Derivation {
                             row: r,
-                            col: j,
                             is_upper: true,
                             coeff: a,
                             deps,
@@ -985,12 +1046,17 @@ pub fn presolve(problem: &LpProblem) -> Result<PresolveOutcome, Refusal> {
                     } else if col_lo[j].is_infinite()
                         || l > col_lo[j] + 1e-12 * (1.0 + col_lo[j].abs())
                     {
-                        let deps: Vec<(usize, f64, bool)> = cols
+                        let deps: Vec<(usize, f64, Option<usize>)> = cols
                             .iter()
                             .zip(vals)
                             .filter_map(|(&k, &ak)| {
                                 let k = k as usize;
-                                (k != j && ak != 0.0).then_some((k, ak, (a > 0.0) == (ak > 0.0)))
+                                if k == j || ak == 0.0 {
+                                    return None;
+                                }
+                                let use_upper = (a > 0.0) == (ak > 0.0);
+                                let dep_step = if use_upper { hi_deriv[k] } else { lo_deriv[k] };
+                                Some((k, ak, dep_step))
                             })
                             .collect();
                         col_lo[j] = l;
@@ -998,7 +1064,6 @@ pub fn presolve(problem: &LpProblem) -> Result<PresolveOutcome, Refusal> {
                         let idx = trace.len();
                         trace.push(Derivation {
                             row: r,
-                            col: j,
                             is_upper: false,
                             coeff: a,
                             deps,
@@ -1089,8 +1154,16 @@ pub fn solve_presolved(
             PdlpSolution::from_presolve_infeasible(problem, ray)
         }
         PresolveOutcome::Reduced(presolved) => {
-            // Closed-form box solution when all rows or columns were eliminated by presolve.
-            if presolved.reduced.rows() == 0 || presolved.reduced.cols() == 0 {
+            // Closed-form box solution when all rows were eliminated, OR when all columns were
+            // eliminated AND every surviving empty row contains 0.0.
+            let surviving_empty_rows_feasible = presolved.reduced.cols() == 0
+                && presolved
+                    .reduced
+                    .row_lo
+                    .iter()
+                    .zip(&presolved.reduced.row_hi)
+                    .all(|(&lo, &hi)| lo <= 0.0 && 0.0 <= hi);
+            if presolved.reduced.rows() == 0 || surviving_empty_rows_feasible {
                 let mut x_red = Vec::with_capacity(presolved.reduced.cols());
                 for j in 0..presolved.reduced.cols() {
                     let cj = presolved.reduced.c[j];
@@ -1127,7 +1200,7 @@ pub fn solve_presolved(
                 let x_orig = presolved.postsolve_primal(&x_red)?;
                 let y_red = vec![Qty::new(0.0); presolved.reduced.rows()];
                 let y_orig = presolved.postsolve_dual(problem, &y_red)?;
-                return PdlpSolution::from_presolve_point(
+                let candidate = PdlpSolution::from_presolve_point(
                     problem,
                     PdlpStatus::Optimal,
                     x_orig,
@@ -1135,7 +1208,22 @@ pub fn solve_presolved(
                     y_orig,
                     0,
                     0,
-                );
+                )?;
+                let pr = candidate.progress();
+                let pobj = pr.primal_objective.value();
+                let dobj = pr.dual_objective.value();
+                let strict_gap = (pobj - dobj).abs() / (1.0 + pobj.abs().max(dobj.abs()));
+                if pr.relative_primal_residual.value() <= tol
+                    && pr.relative_dual_residual.value() <= tol
+                    && strict_gap <= tol
+                {
+                    return Ok(candidate);
+                }
+                return crate::pdlp::solve_rpdhg(problem, options);
+            }
+            if presolved.reduced.cols() == 0 {
+                // Surviving empty row(s) do not contain 0.0 -> infeasible; solve original directly.
+                return crate::pdlp::solve_rpdhg(problem, options);
             }
 
             let sol = crate::pdlp::solve_rpdhg(&presolved.reduced, options)?;
@@ -1176,7 +1264,7 @@ pub fn solve_presolved(
                     let x_orig = presolved.postsolve_primal(sol.x())?;
                     let y_orig = presolved.postsolve_dual(problem, sol.y())?;
                     let best_y_orig = presolved.postsolve_dual(problem, sol.bound_multipliers())?;
-                    PdlpSolution::from_presolve_point(
+                    let candidate = PdlpSolution::from_presolve_point(
                         problem,
                         status,
                         x_orig,
@@ -1184,7 +1272,20 @@ pub fn solve_presolved(
                         best_y_orig,
                         sol.progress().iterations,
                         sol.progress().restarts,
-                    )
+                    )?;
+                    if status == PdlpStatus::Optimal {
+                        let pr = candidate.progress();
+                        let pobj = pr.primal_objective.value();
+                        let dobj = pr.dual_objective.value();
+                        let strict_gap = (pobj - dobj).abs() / (1.0 + pobj.abs().max(dobj.abs()));
+                        if pr.relative_primal_residual.value() > tol
+                            || pr.relative_dual_residual.value() > tol
+                            || strict_gap > tol
+                        {
+                            return crate::pdlp::solve_rpdhg(problem, options);
+                        }
+                    }
+                    Ok(candidate)
                 }
             }
         }

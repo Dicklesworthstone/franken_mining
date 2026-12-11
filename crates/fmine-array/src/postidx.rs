@@ -1154,6 +1154,88 @@ fn compute_run_merkle_root(
     blake3_hash(&enc.finish())
 }
 
+/// Checks that every document ID in `postings` exists in strictly ascending `doc_ids`.
+fn postings_subset_of_docs(postings: &PostingList, doc_ids: &[u32]) -> bool {
+    let p_len = postings.len();
+    if p_len > doc_ids.len() {
+        return false;
+    }
+    if p_len == 0 {
+        return true;
+    }
+    let first_doc = doc_ids[0];
+    let last_doc = doc_ids[doc_ids.len() - 1];
+    let is_contiguous = u64::from(last_doc) - u64::from(first_doc) + 1 == doc_ids.len() as u64;
+    if is_contiguous {
+        // Fast check when `doc_ids` is a dense contiguous range `first_doc..=last_doc`:
+        // every posting ID simply needs `first_doc <= id <= last_doc`.
+        let (min_id, max_id) = match postings {
+            PostingList::Roaring(r) => {
+                let first_chunk = &r.chunks[0];
+                let last_chunk = &r.chunks[r.chunks.len() - 1];
+                let min_low = match &first_chunk.1 {
+                    RoaringContainer::Array(a) => a[0],
+                    RoaringContainer::Run(runs) => runs[0].0,
+                    RoaringContainer::Bitset(bits) => {
+                        let mut first_low = 0u16;
+                        for (wi, &w) in bits.iter().enumerate() {
+                            if w != 0 {
+                                first_low = (wi * 64 + w.trailing_zeros() as usize) as u16;
+                                break;
+                            }
+                        }
+                        first_low
+                    }
+                };
+                let max_low = match &last_chunk.1 {
+                    RoaringContainer::Array(a) => a[a.len() - 1],
+                    RoaringContainer::Run(runs) => {
+                        let (s, l) = runs[runs.len() - 1];
+                        s + l
+                    }
+                    RoaringContainer::Bitset(bits) => {
+                        let mut last_low = 0u16;
+                        for (wi, &w) in bits.iter().enumerate().rev() {
+                            if w != 0 {
+                                last_low = (wi * 64 + (63 - w.leading_zeros() as usize)) as u16;
+                                break;
+                            }
+                        }
+                        last_low
+                    }
+                };
+                (
+                    (u32::from(first_chunk.0) << 16) | u32::from(min_low),
+                    (u32::from(last_chunk.0) << 16) | u32::from(max_low),
+                )
+            }
+            PostingList::EliasFano(ef) => {
+                let Some(min_id) = ef.get(0) else {
+                    return false;
+                };
+                let Some(max_id) = ef.get(p_len - 1) else {
+                    return false;
+                };
+                (min_id, max_id)
+            }
+        };
+        return min_id >= first_doc && max_id <= last_doc;
+    }
+    // General sparse `doc_ids`: linear sorted two-pointer subset check.
+    let ids = postings.to_vec();
+    let mut di = 0usize;
+    for id in ids {
+        while di < doc_ids.len() && doc_ids[di] < id {
+            di += 1;
+        }
+        if di >= doc_ids.len() || doc_ids[di] != id {
+            return false;
+        }
+        di += 1;
+    }
+    true
+}
+
 impl PostingRun {
     /// Constructs a validated, canonically ordered [`PostingRun`] and computes its BLAKE3 Merkle root.
     ///
@@ -1212,6 +1294,12 @@ impl PostingRun {
             {
                 return Err(invalid(format!(
                     "terms not strictly ascending: '{}' after '{pt}'",
+                    entry.term
+                )));
+            }
+            if !postings_subset_of_docs(&entry.postings, &doc_ids) {
+                return Err(invalid(format!(
+                    "term '{}' postings reference document ID(s) not present in run doc_ids",
                     entry.term
                 )));
             }
@@ -1379,6 +1467,9 @@ impl PostingRun {
                 return Err(ArrayError::Codec(CodecError::NonCanonicalOrder));
             }
             let postings = PostingList::decode_from(&mut dec)?;
+            if !postings_subset_of_docs(&postings, &doc_ids) {
+                return Err(ArrayError::Codec(CodecError::NonCanonicalOrder));
+            }
             prev_term = Some(term.clone());
             entries.push(TermPosting { term, postings });
         }
@@ -1535,5 +1626,50 @@ mod tests {
             PostingRun::from_bytes(&oom_frame),
             Err(ArrayError::Codec(CodecError::UnexpectedEof { .. }))
         ));
+
+        // Phantom doc_id inside postings that does not exist in `doc_ids` must be refused both on
+        // construction and on wire decode.
+        let phantom_err = PostingRun::new(
+            8,
+            "public".to_string(),
+            vec![0, 1, 2],
+            vec![1, 1, 1],
+            vec![TermPosting {
+                term: "phantom".to_string(),
+                postings: PostingList::from_roaring(&[0, 999]).unwrap(),
+            }],
+        )
+        .unwrap_err();
+        assert!(matches!(phantom_err, ArrayError::InvalidPostingRun { .. }));
+
+        // Sparse non-contiguous `doc_ids` with valid subset succeeds, out-of-set ID refuses.
+        let sparse_ok = PostingRun::new(
+            9,
+            "public".to_string(),
+            vec![10, 20, 30],
+            vec![2, 2, 2],
+            vec![TermPosting {
+                term: "ore".to_string(),
+                postings: PostingList::from_elias_fano(&[10, 30]).unwrap(),
+            }],
+        )
+        .unwrap();
+        assert_eq!(
+            PostingRun::from_bytes(&sparse_ok.to_bytes()).unwrap(),
+            sparse_ok
+        );
+        assert!(
+            PostingRun::new(
+                10,
+                "public".to_string(),
+                vec![10, 20, 30],
+                vec![2, 2, 2],
+                vec![TermPosting {
+                    term: "ore".to_string(),
+                    postings: PostingList::from_roaring(&[10, 15]).unwrap(),
+                }],
+            )
+            .is_err()
+        );
     }
 }

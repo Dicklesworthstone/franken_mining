@@ -18,7 +18,7 @@ use fmine_core::hash::{Digest32, blake3_hash};
 use fmine_evidence::{EvidenceClass, Refusal, RefusalCode};
 use fmine_geostat::DryBulkDensity;
 use fmine_geostat::sim::{
-    BRICK_EDGE, BRICK_NODES, BrickCoord, BrickRegenSpec, ConditioningPoint, NormalScoreTransform,
+    BRICK_NODES, BrickCoord, BrickRegenSpec, ConditioningPoint, NormalScoreTransform,
     SmuSummaryMeta, SparseBrickSummaryGrid,
 };
 use fmine_runtime::budget::{Budget, Meter, OnExhaust};
@@ -51,7 +51,7 @@ pub struct TiledCutoffSummary {
     pub cutoff_gpt: Grade<Contained>,
     /// Expected dry tonnes above cut-off (`Σ_v P(Z_v > c) · V_v · ρ_dry`).
     pub expected_dry_tonnes: Qty<Mass, Dry>,
-    /// Expected contained metal grams above cut-off (`Σ_v P(Z_v > c) · V_v · ρ_dry · E[Z_v]`).
+    /// Expected contained metal grams above cut-off (`Σ_v E[Z_v · 1_{Z_v > c}] · V_v · ρ_dry`).
     pub expected_metal_grams: Qty<Mass, Dry, Contained>,
     /// Derived ratio grade `expected_metal_grams / expected_dry_tonnes` (`g/t`, `INV-014`; `0` when
     /// `expected_dry_tonnes == 0`).
@@ -254,8 +254,8 @@ pub fn execute_tiled_brick_schedule(
 
         tiles_processed += 1;
         for &coord in tile_coords {
-            let folded_brick_digest = sparse
-                .populate_brick(
+            let acc = sparse
+                .populate_brick_with_cutoffs(
                     spec,
                     coord,
                     cfg.realizations,
@@ -265,32 +265,14 @@ pub fn execute_tiled_brick_schedule(
                 )
                 .map_err(|e| e.to_refusal())?;
 
-            let mut brick_t = vec![0.0_f64; n_cutoffs];
-            let mut brick_m = vec![0.0_f64; n_cutoffs];
-            for ix in 0..BRICK_EDGE {
-                for iy in 0..BRICK_EDGE {
-                    for iz in 0..BRICK_EDGE {
-                        let voxel = coord.voxel_coord(ix, iy, iz);
-                        if let Some(sum) = sparse.get_summary(voxel) {
-                            let e_grade = f64::from(sum.e_type).max(0.0);
-                            for k in 0..n_cutoffs {
-                                let p_above = f64::from(sum.prob_above_cutoffs[k]).clamp(0.0, 1.0);
-                                let dt = p_above * smu_dry_tonnes;
-                                brick_t[k] += dt;
-                                brick_m[k] += dt * e_grade;
-                            }
-                        }
-                    }
-                }
-            }
             for k in 0..n_cutoffs {
-                per_brick_tonnes[k].push(brick_t[k]);
-                per_brick_metal[k].push(brick_m[k]);
+                per_brick_tonnes[k].push(acc.sum_prob_above[k].value() * smu_dry_tonnes);
+                per_brick_metal[k].push(acc.sum_grade_above[k].value() * smu_dry_tonnes);
             }
             brick_records.push(ScheduledBrickRecord {
                 coord,
                 tile_index: tile_idx,
-                folded_brick_digest,
+                folded_brick_digest: acc.folded_brick_digest,
             });
         }
     }

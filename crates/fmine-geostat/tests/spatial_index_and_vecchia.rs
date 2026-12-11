@@ -433,4 +433,71 @@ fn vecchia_maximin_sparse_cholesky_matches_dense_oracle_and_refuses_non_spd() {
         audit_full.kl_divergence_nats.value(),
         v_large.len()
     );
+
+    // 6. Fresh-eyes regression: VecchiaFactor::predict must refuse NaN observation values cleanly.
+    let mut bad_vals = sim_a.clone();
+    bad_vals[0] = Qty::new(f64::NAN);
+    assert!(
+        v20.predict(&bad_vals, Qty::new(2.5), points[0]).is_err(),
+        "predict must reject non-finite observation values"
+    );
+}
+
+#[test]
+fn utm_scale_anisotropic_ball_tree_has_zero_false_pruning() {
+    // Realistic Nevada/Andes UTM coordinates (~500 km E, 4,500 km N) with 20:1 rotated anisotropy
+    // and 1 m minor range where uncentered `F*x - F*t` would lose ~1e-9 precision!
+    let origin = [523_456.78, 4_512_345.67, 1_842.5];
+    let radii = Ranges {
+        major_m: Qty::new(20.0),
+        semi_m: Qty::new(10.0),
+        minor_m: Qty::new(1.0),
+    };
+    let rotation = Rotation {
+        azimuth_deg: Qty::new(37.5),
+        dip_deg: Qty::new(-28.0),
+        rake_deg: Qty::new(14.0),
+    };
+
+    let holes: Vec<String> = (0..20).map(|h| format!("UTM-{h:02}")).collect();
+    let mut samples = Vec::with_capacity(600);
+    for i in 0..600usize {
+        let f = i as f64;
+        let dx = (f * 0.73).sin() * 45.0 + (i % 15) as f64 * 1.5;
+        let dy = (f * 1.19).cos() * 35.0 + ((i / 15) % 10) as f64 * 1.2;
+        let dz = (f * 2.31).sin() * 4.0;
+        samples.push(Sample {
+            east_m: Qty::new(origin[0] + dx),
+            north_m: Qty::new(origin[1] + dy),
+            up_m: Qty::new(origin[2] + dz),
+            value: Qty::new(1.0 + (f * 0.17).sin().abs()),
+            hole: (i % 20) as u32,
+        });
+    }
+    let ss = SampleSet::new(
+        "EPSG:32611",
+        SpatialSupport::Composite { length_mm: 2000 },
+        holes,
+        samples,
+    )
+    .expect("utm samples");
+    let idx = AnisotropicSpatialIndex::build(&ss, radii, rotation, None).expect("utm index");
+    let constraints = SearchConstraints::unconstrained(2, 16);
+
+    for t in 0..80usize {
+        let tf = t as f64;
+        let target = [
+            Qty::new(origin[0] + (tf * 0.91).cos() * 30.0),
+            Qty::new(origin[1] + (tf * 1.37).sin() * 25.0),
+            Qty::new(origin[2] + (tf * 0.63).sin() * 2.5),
+        ];
+        let (fast, _) = idx.query(target, &constraints).expect("fast query");
+        let brute = idx
+            .brute_force_query(&ss, target, &constraints)
+            .expect("brute query");
+        assert_eq!(
+            fast, brute,
+            "UTM target {t} mismatch between ball-tree and brute force"
+        );
+    }
 }

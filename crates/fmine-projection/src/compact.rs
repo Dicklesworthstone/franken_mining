@@ -128,9 +128,21 @@ pub fn compact_drill_store_shadow(
         .map_err(|e| refuse_io(format!("snapshot live store: {e}")))?;
     let ratio_before = index_garbage_ratio(live_intervals, garbage_before);
 
-    // Build shadow store on the same directory/volume as `live_db_path` (or inside `shadow_dir`,
-    // staged under live parent for atomic same-filesystem `rename`).
-    let shadow_path = shadow_dir.join(format!("drill.shadow.gen_{generation:06}.db"));
+    // Allocate a strictly fresh shadow file path so a leftover file from a prior crashed
+    // compaction attempt can never contaminate the new generation's tables or marks.
+    let mut shadow_path = shadow_dir.join(format!("drill.shadow.gen_{generation:06}.db"));
+    if shadow_path.exists() {
+        let mut attempt = 1u64;
+        loop {
+            let candidate =
+                shadow_dir.join(format!("drill.shadow.gen_{generation:06}.{attempt}.db"));
+            if !candidate.exists() {
+                shadow_path = candidate;
+                break;
+            }
+            attempt = attempt.saturating_add(1);
+        }
+    }
     let mut shadow = DrillStore::open(&shadow_path)
         .map_err(|e| refuse_io(format!("open shadow store {}: {e}", shadow_path.display())))?;
     live.copy_live_tables_into(&mut shadow)
@@ -206,7 +218,7 @@ pub fn compact_drill_store_shadow(
         let _ = dir.sync_all();
     }
 
-    // Re-open swapped file to confirm readable zero-garbage post-swap state.
+    // Re-open swapped file to confirm readable zero-garbage, bit-identical post-swap parity.
     let verified = DrillStore::open(live_db_path)
         .map_err(|e| refuse_io(format!("re-open swapped store: {e}")))?;
     let vg = verified.index_garbage();
@@ -214,6 +226,20 @@ pub fn compact_drill_store_shadow(
     if post_garbage != 0 {
         return Err(refuse_parity(format!(
             "post-swap store reported {post_garbage} garbage rows"
+        )));
+    }
+    let (post_records, post_intervals, post_digest) = verified
+        .live_parity_snapshot()
+        .map_err(|e| refuse_io(format!("snapshot post-swap store: {e}")))?;
+    if post_records != live_records
+        || post_intervals != live_intervals
+        || post_digest != digest_after
+    {
+        return Err(refuse_parity(format!(
+            "post-swap parity mismatch (records {post_records} vs {live_records}, \
+             intervals {post_intervals} vs {live_intervals}, digest {} vs {})",
+            post_digest.to_hex(),
+            digest_after.to_hex()
         )));
     }
 

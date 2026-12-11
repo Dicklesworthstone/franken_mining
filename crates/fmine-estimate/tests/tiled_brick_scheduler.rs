@@ -187,7 +187,8 @@ fn tiled_brick_scheduler_is_bit_identical_across_tile_sizes_and_enforces_budget_
     assert_eq!(rep_t1.schedule_digest, rep_t3.schedule_digest);
     assert_eq!(rep_t1.schedule_digest, rep_t8.schedule_digest);
 
-    // Monotone tonnage vs cut-off (tonnes at 0.5 g/t >= tonnes at 1.5 g/t >= tonnes at 3.0 g/t).
+    // Monotone tonnage vs cut-off (tonnes at 0.5 g/t >= tonnes at 1.5 g/t >= tonnes at 3.0 g/t)
+    // AND exact conditional metal: whenever expected_dry_tonnes > 0, derived_grade_gpt >= cutoff_gpt!
     assert!(
         rep_t1.cutoffs[0].expected_dry_tonnes.value()
             >= rep_t1.cutoffs[1].expected_dry_tonnes.value()
@@ -197,6 +198,29 @@ fn tiled_brick_scheduler_is_bit_identical_across_tile_sizes_and_enforces_budget_
             >= rep_t1.cutoffs[2].expected_dry_tonnes.value()
     );
     assert!(rep_t1.cutoffs[0].expected_dry_tonnes.value() > 0.0);
+    for row in &rep_t1.cutoffs {
+        if row.expected_dry_tonnes.value() > 0.0 {
+            assert!(
+                row.derived_grade_gpt.g_per_t() >= row.cutoff_gpt.g_per_t(),
+                "conditional head grade {:.6} g/t must be >= cutoff {:.6} g/t",
+                row.derived_grade_gpt.g_per_t(),
+                row.cutoff_gpt.g_per_t()
+            );
+        }
+    }
+    // Head grade above higher cutoff must be >= head grade above lower cutoff (monotone grade-tonnage curve!).
+    assert!(
+        rep_t1.cutoffs[2].derived_grade_gpt.g_per_t()
+            >= rep_t1.cutoffs[1].derived_grade_gpt.g_per_t()
+            && rep_t1.cutoffs[1].derived_grade_gpt.g_per_t()
+                >= rep_t1.cutoffs[0].derived_grade_gpt.g_per_t(),
+        "grade-tonnage curve head grades must be non-decreasing with cutoff: {:?}",
+        rep_t1
+            .cutoffs
+            .iter()
+            .map(|c| c.derived_grade_gpt.g_per_t())
+            .collect::<Vec<_>>()
+    );
 
     // 2. Sparse VdbGrid memory budget (<= 64 B/block) + INV-002 all-false + ModelledUncalibrated.
     assert_eq!(

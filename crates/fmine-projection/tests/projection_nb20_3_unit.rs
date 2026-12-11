@@ -638,3 +638,153 @@ fn multi_segment_catch_up_spans_rotated_segments_and_refuses_gaps() {
         );
     }
 }
+
+#[test]
+fn posting_index_multi_run_updates_and_absent_tombstones_stay_exact() {
+    let dir = TempDir::new("postidx_update_reg");
+    let pub_scope = Confidentiality::public();
+    let mut idx = WallPostingIndex::open(dir.path(), &pub_scope, 2).expect("open");
+
+    // Staged overwrite BEFORE flush must scrub old terms cleanly.
+    idx.ingest_doc(1, "granite vein").expect("d1 v1");
+    idx.ingest_doc(1, "basalt ore").expect("d1 v2 staged");
+    assert_eq!(idx.live_docs(), 1);
+    assert_eq!(idx.garbage_docs(), 0);
+    assert_eq!(idx.search_and("granite", 10).total_hits(), 0);
+    assert_eq!(idx.search_and("basalt", 10).total_hits(), 1);
+
+    // Tombstoning an absent or staged-only doc must NOT under-count live_docs or create phantom garbage.
+    idx.tombstone(999);
+    assert_eq!(idx.live_docs(), 1);
+    assert_eq!(idx.garbage_docs(), 0);
+
+    // Flush run 1 containing doc 1 ("basalt ore") and doc 2 ("quartz vein").
+    idx.ingest_doc(2, "quartz vein").expect("d2");
+    assert_eq!(idx.active_run_count(), 1);
+    assert_eq!(idx.live_docs(), 2);
+
+    // Update doc 1 AFTER flush (superseding run 1's copy without resurrecting "basalt"!).
+    idx.ingest_doc(1, "diorite sulfide")
+        .expect("d1 v3 post-flush");
+    idx.flush().expect("flush run 2");
+    assert_eq!(idx.active_run_count(), 2);
+    assert_eq!(idx.live_docs(), 2, "updated doc must not be double-counted");
+    assert_eq!(idx.garbage_docs(), 1, "superseded run-1 version is garbage");
+    assert_eq!(
+        idx.search_and("basalt", 10).total_hits(),
+        0,
+        "old run-1 term must not resurrect"
+    );
+    assert_eq!(idx.search_and("diorite", 10).total_hits(), 1);
+    assert_eq!(idx.count_term("diorite"), 1);
+    assert_eq!(idx.count_term("basalt"), 0);
+
+    // Reopen from disk and verify exact persistence of run-epoch superseding!
+    drop(idx);
+    let mut reopened = WallPostingIndex::open(dir.path(), &pub_scope, 2).expect("reopen");
+    assert_eq!(reopened.live_docs(), 2);
+    assert_eq!(reopened.garbage_docs(), 1);
+    assert_eq!(reopened.search_and("basalt", 10).total_hits(), 0);
+    assert_eq!(reopened.search_and("diorite", 10).total_hits(), 1);
+
+    // Compact: old run-1 version disappears completely without polluting doc 1's new terms!
+    let rep = reopened.compact().expect("compact");
+    assert_eq!(rep.live_docs, 2);
+    assert_eq!(rep.garbage_before, 1);
+    assert_eq!(rep.garbage_after, 0);
+    assert_eq!(reopened.search_and("basalt", 10).total_hits(), 0);
+    assert_eq!(reopened.search_and("diorite", 10).total_hits(), 1);
+    assert_eq!(reopened.search_and("quartz", 10).total_hits(), 1);
+}
+
+#[test]
+fn subtables_cascade_late_interval_hole_to_existing_assays() {
+    let cell = "CELL-SITE(cascade)";
+
+    let sample_rec = DrillRecord::Sample(Sample {
+        sample_id: "S-C1".to_string(),
+        interval_ids: vec!["IV-C1".to_string()],
+        mass_g: Some(Qty::new(1_000.0)),
+        sample_type: SampleType::HalfCore,
+        splitter: "riffle".to_string(),
+        custody: vec![CustodyEvent {
+            at_ns: 50,
+            holder: "shack".to_string(),
+        }],
+    });
+    let assay_rec = DrillRecord::AssayResult(AssayResult {
+        result_id: "R-C1".to_string(),
+        sample_id: "S-C1".to_string(),
+        dispatch_id: "D-C1".to_string(),
+        analyte: "Au".to_string(),
+        method: AssayMethod::FireAssayAas,
+        value: AssayValue::Measured {
+            mass_fraction: Qty::new(3.0e-6),
+        },
+        lab: "ALS".to_string(),
+        lab_batch: "B1".to_string(),
+        certificate: CertificateRef::LimsDirectNoCertificate,
+        qaqc_regime: QaqcRegime::Current,
+        received_at_ns: 100,
+    });
+    let interval_rec = DrillRecord::Interval(make_interval("IV-C1", "H-NEW", 0, 2_000, "BASALT"));
+
+    let make_batch = |seq: u64, prev: Digest32, recs: Vec<DrillRecord>| -> DeltaBatch {
+        let mut deltas: Vec<DeltaOp> = recs
+            .into_iter()
+            .map(|r| Change::Put(r).to_op().expect("to_op"))
+            .collect();
+        deltas.sort();
+        DeltaBatch {
+            format_version: FMT_LEDGER_V2,
+            cell_id: cell.to_string(),
+            epoch: 1,
+            seq,
+            prev_hash: prev,
+            anchor: LedgerAnchor {
+                format_version: FMT_ANCHOR_V1,
+                cell_id: cell.to_string(),
+                ledger_epoch: 1,
+                commit_sequence: seq,
+                adapter_registry_epoch: 1,
+                schema_epoch: 1,
+                policy_epoch: 1,
+                privacy_epoch: 1,
+                residency_epoch: 1,
+                state_root: prev,
+            },
+            deltas,
+            witnesses: Vec::new(),
+            cross_cell_refs: Vec::new(),
+        }
+    };
+
+    // Batch 0 arrives with Sample + Assay before Interval is known: hole_id starts as None.
+    let b0 = make_batch(0, GENESIS_PREV_HASH, vec![sample_rec, assay_rec]);
+    let b0_digest = b0.batch_digest().expect("b0 digest");
+    // Batch 1 arrives with Interval -> must cascade `hole_id = "H-NEW"` into BOTH samples & assays!
+    let b1 = make_batch(1, b0_digest, vec![interval_rec]);
+
+    let mut proj =
+        Projection::open(DrillSubTableStore::open_in_memory().expect("open")).expect("p");
+    proj.feed(&b0).expect("feed b0");
+    assert_eq!(
+        proj.projector()
+            .assays_as_of_decision(cell, Some("H-NEW"), 200, false)
+            .expect("before interval")
+            .rows
+            .len(),
+        0
+    );
+    proj.feed(&b1).expect("feed b1");
+    let env = proj
+        .projector()
+        .assays_as_of_decision(cell, Some("H-NEW"), 200, false)
+        .expect("query H-NEW after interval cascade");
+    assert_eq!(
+        env.rows.len(),
+        1,
+        "late interval arrival must cascade hole_id to existing drill_assays"
+    );
+    assert_eq!(env.rows[0].result_id, "R-C1");
+}

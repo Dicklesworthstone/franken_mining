@@ -396,6 +396,14 @@ impl VecchiaFactor {
                 ));
             }
         }
+        for (i, v) in values.iter().enumerate() {
+            if !v.value().is_finite() {
+                return Err(GeostatError::invalid(
+                    format!("vecchia.values[{i}]"),
+                    "observation value must be finite",
+                ));
+            }
+        }
 
         // Compute quad = ‖Uᵀ (z − μ)‖₂² in O(N m).
         let mut quad = 0.0_f64;
@@ -470,6 +478,14 @@ impl VecchiaFactor {
                 "vecchia.values",
                 format!("expected {} values, got {}", self.len(), values.len()),
             ));
+        }
+        for (i, v) in values.iter().enumerate() {
+            if !v.value().is_finite() {
+                return Err(GeostatError::invalid(
+                    format!("vecchia.values[{i}]"),
+                    "observation value must be finite",
+                ));
+            }
         }
         let t_raw = q3(target);
         if t_raw.iter().any(|c| !c.is_finite()) {
@@ -727,18 +743,24 @@ fn morton_coarse_to_fine_order(u_coords: &[[f64; 3]]) -> Vec<usize> {
         }
     }
     const MAX_Q: f64 = ((1_u32 << 21) - 1) as f64;
-    let mut keyed: Vec<(u64, usize)> = u_coords
+    // Step 1: sort points along the 3D whitened Morton Z-curve to obtain contiguous spatial ranks.
+    let mut z_ordered: Vec<(u64, usize)> = u_coords
         .iter()
         .enumerate()
         .map(|(i, u)| {
             let qx = (((u[0] - min_u[0]) / span[0]).clamp(0.0, 1.0) * MAX_Q) as u32;
             let qy = (((u[1] - min_u[1]) / span[1]).clamp(0.0, 1.0) * MAX_Q) as u32;
             let qz = (((u[2] - min_u[2]) / span[2]).clamp(0.0, 1.0) * MAX_Q) as u32;
-            // Bit-reversing the 63-bit Morton code yields a space-filling coarse-to-fine van der Corput
-            // ordering so every prefix covers the 3D anisotropic domain evenly!
-            let m = morton_3d(qx, qy, qz).reverse_bits();
-            (m, i)
+            (morton_3d(qx, qy, qz), i)
         })
+        .collect();
+    z_ordered.sort_unstable();
+    // Step 2: order by bit-reversed rank `rank.reverse_bits()` (van der Corput sequence over Z-curve
+    // ranks) so every prefix spans the full 3D anisotropic domain evenly regardless of grid parity.
+    let mut keyed: Vec<(u64, usize)> = z_ordered
+        .into_iter()
+        .enumerate()
+        .map(|(rank, (_, orig_idx))| ((rank as u64).reverse_bits(), orig_idx))
         .collect();
     keyed.sort_unstable();
     keyed.into_iter().map(|(_, i)| i).collect()

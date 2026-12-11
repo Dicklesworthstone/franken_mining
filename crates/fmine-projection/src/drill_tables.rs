@@ -732,6 +732,16 @@ impl Projector for DrillSubTableStore {
                                 params![cell_id, iv.interval_id, iv.hole_id],
                             )
                             .map_err(sql_err("propagate interval hole to samples"))?;
+                        self.conn
+                            .execute(
+                                "UPDATE drill_assays SET hole_id = ?3 \
+                                 WHERE cell_id = ?1 AND sample_id IN (\
+                                     SELECT sample_id FROM drill_samples \
+                                     WHERE cell_id = ?1 AND first_interval_id = ?2\
+                                 )",
+                                params![cell_id, iv.interval_id, iv.hole_id],
+                            )
+                            .map_err(sql_err("propagate interval hole to assays"))?;
                     }
                     DrillRecord::Sample(s) => {
                         let first_iv = s.interval_ids.first().cloned();

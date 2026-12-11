@@ -174,6 +174,8 @@ impl BallNode {
 #[derive(Clone, Debug)]
 pub struct AnisotropicSpatialIndex {
     frame: [[f64; 3]; 3],
+    /// Reference origin subtracted before whitening to avoid catastrophic cancellation in UTM frames.
+    origin_raw: [f64; 3],
     holes: Vec<String>,
     interval_ids: Vec<String>,
     points: Vec<IndexedPoint>,
@@ -216,13 +218,21 @@ impl AnisotropicSpatialIndex {
 
         let f = frame(&rotation, &radii);
         let holes = samples.holes().to_vec();
+        let origin_raw = raw_samples.first().map_or([0.0; 3], |s| {
+            [s.east_m.value(), s.north_m.value(), s.up_m.value()]
+        });
         let mut min_u = [f64::INFINITY; 3];
         let mut max_u = [f64::NEG_INFINITY; 3];
 
         let mut points: Vec<IndexedPoint> = Vec::with_capacity(raw_samples.len());
         for (idx, s) in raw_samples.iter().enumerate() {
             let pos = [s.east_m.value(), s.north_m.value(), s.up_m.value()];
-            let u = mat_mul_vec(&f, pos);
+            let rel = [
+                pos[0] - origin_raw[0],
+                pos[1] - origin_raw[1],
+                pos[2] - origin_raw[2],
+            ];
+            let u = mat_mul_vec(&f, rel);
             for axis in 0..3 {
                 if u[axis] < min_u[axis] {
                     min_u[axis] = u[axis];
@@ -270,6 +280,7 @@ impl AnisotropicSpatialIndex {
 
         Ok(Self {
             frame: f,
+            origin_raw,
             holes,
             interval_ids,
             points,
@@ -329,7 +340,12 @@ impl AnisotropicSpatialIndex {
             return Ok((Vec::new(), stats));
         }
 
-        let target_u = mat_mul_vec(&self.frame, target_raw);
+        let rel_target = [
+            target_raw[0] - self.origin_raw[0],
+            target_raw[1] - self.origin_raw[1],
+            target_raw[2] - self.origin_raw[2],
+        ];
+        let target_u = mat_mul_vec(&self.frame, rel_target);
         let max_r = constraints.search_radius_scale.value();
         let max_r2 = max_r * max_r;
         let max_r_prune = max_r * PRUNE_REL_SLACK + PRUNE_ABS_SLACK;
@@ -776,7 +792,17 @@ fn sq_dist_u(a: [f64; 3], b: [f64; 3]) -> f64 {
 #[inline]
 fn lower_bound_u(target_u: [f64; 3], center_u: [f64; 3], radius_u: f64) -> f64 {
     let d = det::sqrt(sq_dist_u(target_u, center_u));
-    (d - radius_u).max(0.0)
+    // Scale-aware rounding cushion accounts for IEEE-754 discrepancy between
+    // `F·(x - origin) - F·(t - origin)` and `F·(x - t)` even at extreme UTM offsets.
+    let coord_scale = target_u[0]
+        .abs()
+        .max(target_u[1].abs())
+        .max(target_u[2].abs())
+        .max(center_u[0].abs())
+        .max(center_u[1].abs())
+        .max(center_u[2].abs());
+    let cushion = 1e-10 * (1.0 + coord_scale);
+    (d - radius_u - cushion).max(0.0)
 }
 
 #[inline]

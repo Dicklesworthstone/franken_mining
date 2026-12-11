@@ -215,6 +215,8 @@ struct LoadedRun {
     file_name: String,
     run: PostingRun,
     uniform_doc_len: Option<u16>,
+    min_doc_id: u32,
+    max_doc_id: u32,
 }
 
 impl LoadedRun {
@@ -224,22 +226,34 @@ impl LoadedRun {
             .first()
             .copied()
             .filter(|&first| run.doc_lengths().iter().all(|&l| l == first));
+        let min_doc_id = run.doc_ids().first().copied().unwrap_or(u32::MAX);
+        let max_doc_id = run.doc_ids().last().copied().unwrap_or(0);
         Self {
             file_name,
             run,
             uniform_doc_len,
+            min_doc_id,
+            max_doc_id,
         }
+    }
+
+    #[inline]
+    fn may_contain(&self, doc_id: u32) -> bool {
+        !self.run.doc_ids().is_empty() && doc_id >= self.min_doc_id && doc_id <= self.max_doc_id
     }
 }
 
 /// On-disk atomic generation manifest (`PMAN` v1 + CRC32C).
+///
+/// Each entry `(doc_id, cutoff_run_id)` in `superseded_before` marks `doc_id` dead in every
+/// immutable run whose `run_id < cutoff_run_id` (`u64::MAX` means deleted across all runs).
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct WallManifest {
     generation: u64,
     next_run_id: u64,
     wall_tag: String,
     active_run_files: Vec<String>,
-    tombstones: Vec<u32>,
+    superseded_before: Vec<(u32, u64)>,
 }
 
 impl WallManifest {
@@ -252,9 +266,10 @@ impl WallManifest {
         for name in &self.active_run_files {
             enc.put_str(name);
         }
-        enc.put_u32(self.tombstones.len() as u32);
-        for &id in &self.tombstones {
+        enc.put_u32(self.superseded_before.len() as u32);
+        for &(id, cutoff_run_id) in &self.superseded_before {
             enc.put_u32(id);
+            enc.put_u64(cutoff_run_id);
         }
         enc.finish()
     }
@@ -291,15 +306,18 @@ impl WallManifest {
             .get_u32()
             .map_err(|e| refuse_integrity(format!("wall manifest tomb_count: {e}")))?
             as usize;
-        if tomb_count > 20_000_000 || tomb_count.saturating_mul(4) > dec.remaining() {
+        if tomb_count > 20_000_000 || tomb_count.saturating_mul(12) > dec.remaining() {
             return Err(refuse_integrity("wall manifest tomb_count out of bounds"));
         }
-        let mut tombstones = Vec::with_capacity(tomb_count);
+        let mut superseded_before = Vec::with_capacity(tomb_count);
         for _ in 0..tomb_count {
-            tombstones.push(
-                dec.get_u32()
-                    .map_err(|e| refuse_integrity(format!("wall manifest tombstone: {e}")))?,
-            );
+            let id = dec
+                .get_u32()
+                .map_err(|e| refuse_integrity(format!("wall manifest tombstone id: {e}")))?;
+            let cutoff = dec
+                .get_u64()
+                .map_err(|e| refuse_integrity(format!("wall manifest tombstone cutoff: {e}")))?;
+            superseded_before.push((id, cutoff));
         }
         dec.finish()
             .map_err(|e| refuse_integrity(format!("wall manifest trailing bytes: {e}")))?;
@@ -308,7 +326,7 @@ impl WallManifest {
             next_run_id,
             wall_tag,
             active_run_files,
-            tombstones,
+            superseded_before,
         })
     }
 }
@@ -352,7 +370,9 @@ pub struct WallPostingIndex {
     generation: u64,
     next_run_id: u64,
     runs: Vec<LoadedRun>,
-    tombstones: BTreeSet<u32>,
+    /// Run-epoch superseding map: `doc_id -> cutoff_run_id` means `doc_id` is dead in every
+    /// immutable run with `run_id < cutoff_run_id` (`u64::MAX` = tombstoned across all runs).
+    superseded_before: BTreeMap<u32, u64>,
     /// Active bounded in-memory staging buffer flushed to an immutable `FMT-POSTIDX-1` run when
     /// `staged_docs.len() >= flush_threshold_docs`.
     staged_docs: BTreeMap<u32, u16>,
@@ -404,7 +424,8 @@ impl WallPostingIndex {
                 }
                 runs.push(LoadedRun::from_run(file_name.clone(), run));
             }
-            let tombstones: BTreeSet<u32> = manifest.tombstones.into_iter().collect();
+            let superseded_before: BTreeMap<u32, u64> =
+                manifest.superseded_before.into_iter().collect();
             Ok(Self {
                 wall_dir,
                 wall_tag,
@@ -412,7 +433,7 @@ impl WallPostingIndex {
                 generation: manifest.generation,
                 next_run_id: manifest.next_run_id,
                 runs,
-                tombstones,
+                superseded_before,
                 staged_docs: BTreeMap::new(),
                 staged_terms: BTreeMap::new(),
             })
@@ -424,7 +445,7 @@ impl WallPostingIndex {
                 generation: 1,
                 next_run_id: 1,
                 runs: Vec::new(),
-                tombstones: BTreeSet::new(),
+                superseded_before: BTreeMap::new(),
                 staged_docs: BTreeMap::new(),
                 staged_terms: BTreeMap::new(),
             };
@@ -457,13 +478,46 @@ impl WallPostingIndex {
         self.runs.len()
     }
 
-    /// Number of tombstoned/superseded document versions awaiting compaction.
-    #[must_use]
-    pub fn garbage_docs(&self) -> u64 {
-        self.tombstones.len() as u64
+    #[inline]
+    fn is_dead_in_run(&self, doc_id: u32, run_id: u64) -> bool {
+        self.superseded_before
+            .get(&doc_id)
+            .is_some_and(|&cutoff| run_id < cutoff)
     }
 
-    /// Total document records across immutable runs plus staged buffer (excluding tombstones).
+    #[inline]
+    fn run_has_dead(&self, run_id: u64) -> bool {
+        self.superseded_before
+            .values()
+            .any(|&cutoff| run_id < cutoff)
+    }
+
+    fn doc_exists_in_flushed_runs(&self, doc_id: u32) -> bool {
+        self.runs
+            .iter()
+            .rev()
+            .any(|lr| lr.may_contain(doc_id) && lr.run.doc_length(doc_id).is_some())
+    }
+
+    /// Number of dead/superseded document versions stored inside immutable runs awaiting compaction.
+    #[must_use]
+    pub fn garbage_docs(&self) -> u64 {
+        if self.superseded_before.is_empty() || self.runs.is_empty() {
+            return 0;
+        }
+        let mut dead = 0u64;
+        for lr in &self.runs {
+            let rid = lr.run.run_id();
+            for (&doc_id, &cutoff) in &self.superseded_before {
+                if rid < cutoff && lr.may_contain(doc_id) && lr.run.doc_length(doc_id).is_some() {
+                    dead += 1;
+                }
+            }
+        }
+        dead
+    }
+
+    /// Total live document count across immutable runs plus staged buffer (excluding superseded/deleted versions).
     #[must_use]
     pub fn live_docs(&self) -> u64 {
         let total: u64 = self
@@ -472,7 +526,7 @@ impl WallPostingIndex {
             .map(|r| r.run.doc_count() as u64)
             .sum::<u64>()
             + self.staged_docs.len() as u64;
-        total.saturating_sub(self.tombstones.len() as u64)
+        total.saturating_sub(self.garbage_docs())
     }
 
     /// Ratio `garbage / (live + garbage)` in `[0.0, 1.0]`.
@@ -488,7 +542,7 @@ impl WallPostingIndex {
         }
     }
 
-    /// Deterministic BLAKE3 Merkle root committing to all flushed runs and tombstones in this wall.
+    /// Deterministic BLAKE3 Merkle root committing to all flushed runs and superseding tombstones in this wall.
     #[must_use]
     pub fn wall_merkle_root(&self) -> Digest32 {
         let mut enc = Encoder::default();
@@ -498,20 +552,42 @@ impl WallPostingIndex {
         for lr in &self.runs {
             enc.put_fixed(&lr.run.merkle_root().0);
         }
-        enc.put_u32(self.tombstones.len() as u32);
-        for &t in &self.tombstones {
+        enc.put_u32(self.superseded_before.len() as u32);
+        for (&t, &cutoff) in &self.superseded_before {
             enc.put_u32(t);
+            enc.put_u64(cutoff);
         }
         blake3_hash(&enc.finish())
+    }
+
+    fn scrub_staged_doc(&mut self, doc_id: u32) {
+        if self.staged_docs.remove(&doc_id).is_some() {
+            self.staged_terms.retain(|_, ids| {
+                ids.retain(|&id| id != doc_id);
+                !ids.is_empty()
+            });
+        }
     }
 
     /// Ingests one document `(doc_id, body)` into this wall's bounded staging buffer, flushing
     /// automatically to an immutable `FMT-POSTIDX-1` run when the buffer reaches `flush_threshold_docs`.
     ///
+    /// If `doc_id` already exists in staging or in an older immutable run, the older version is
+    /// superseded cleanly without resurrecting stale terms or double-counting `live_docs`.
+    ///
     /// # Errors
     /// Returns `FMINE-REF-506` / `FMINE-REF-505` if an automatic run flush fails.
     pub fn ingest_doc(&mut self, doc_id: u32, body: &str) -> Result<(), Refusal> {
-        self.tombstones.remove(&doc_id);
+        if self.staged_docs.contains_key(&doc_id) {
+            self.scrub_staged_doc(doc_id);
+        }
+        if self.doc_exists_in_flushed_runs(doc_id) {
+            // Supersede every already-flushed run (`run_id < self.next_run_id`) while leaving
+            // the newly staged version (and its upcoming run `>= self.next_run_id`) live!
+            self.superseded_before.insert(doc_id, self.next_run_id);
+        } else {
+            self.superseded_before.remove(&doc_id);
+        }
         // Fast ASCII lowercase path avoids per-document `String` heap allocations when terms are
         // already present in `staged_terms` (critical for 10^6+ low-vocabulary streaming ingest).
         let is_lower_ascii = body.bytes().all(|b| !b.is_ascii_uppercase());
@@ -562,10 +638,13 @@ impl WallPostingIndex {
     }
 
     /// Marks `doc_id` as superseded/deleted in this wall without rewriting immutable runs until
-    /// [`Self::compact`] runs.
+    /// [`Self::compact`] runs. A staged-only or absent `doc_id` is removed from staging without
+    /// inserting phantom garbage tombstones.
     pub fn tombstone(&mut self, doc_id: u32) {
-        self.staged_docs.remove(&doc_id);
-        self.tombstones.insert(doc_id);
+        self.scrub_staged_doc(doc_id);
+        if self.doc_exists_in_flushed_runs(doc_id) {
+            self.superseded_before.insert(doc_id, u64::MAX);
+        }
     }
 
     /// Flushes any staged documents into a new immutable `FMT-POSTIDX-1` run on disk and updates
@@ -623,15 +702,16 @@ impl WallPostingIndex {
         let mut merged_docs: BTreeMap<u32, u16> = BTreeMap::new();
         let mut merged_terms: BTreeMap<String, Vec<u32>> = BTreeMap::new();
         for lr in &self.runs {
+            let rid = lr.run.run_id();
             for (&doc_id, &len) in lr.run.doc_ids().iter().zip(lr.run.doc_lengths()) {
-                if !self.tombstones.contains(&doc_id) {
+                if !self.is_dead_in_run(doc_id, rid) {
                     merged_docs.insert(doc_id, len);
                 }
             }
             for entry in lr.run.entries() {
                 let dst = merged_terms.entry(entry.term.clone()).or_default();
                 for doc_id in entry.postings.to_vec() {
-                    if !self.tombstones.contains(&doc_id) {
+                    if !self.is_dead_in_run(doc_id, rid) {
                         dst.push(doc_id);
                     }
                 }
@@ -684,7 +764,7 @@ impl WallPostingIndex {
 
         self.generation = new_gen;
         self.runs = new_runs;
-        self.tombstones.clear();
+        self.superseded_before.clear();
         self.persist_manifest()?;
 
         let live_docs = self.live_docs();
@@ -708,7 +788,11 @@ impl WallPostingIndex {
             next_run_id: self.next_run_id,
             wall_tag: self.wall_tag.clone(),
             active_run_files: self.runs.iter().map(|r| r.file_name.clone()).collect(),
-            tombstones: self.tombstones.iter().copied().collect(),
+            superseded_before: self
+                .superseded_before
+                .iter()
+                .map(|(&id, &cutoff)| (id, cutoff))
+                .collect(),
         };
         let manifest_path = self.wall_dir.join("manifest.pman");
         atomic_write_synced(&manifest_path, &manifest.to_bytes())
@@ -727,11 +811,12 @@ impl WallPostingIndex {
     fn term_doc_freq(&self, term: &str) -> u64 {
         let mut df = 0u64;
         for lr in &self.runs {
+            let rid = lr.run.run_id();
             if let Some(pl) = lr.run.find_term(term) {
                 let mut count = pl.len() as u64;
-                if !self.tombstones.is_empty() {
-                    for &t in &self.tombstones {
-                        if pl.contains(t) {
+                if !self.superseded_before.is_empty() {
+                    for (&doc_id, &cutoff) in &self.superseded_before {
+                        if rid < cutoff && lr.may_contain(doc_id) && pl.contains(doc_id) {
                             count = count.saturating_sub(1);
                         }
                     }
@@ -741,7 +826,7 @@ impl WallPostingIndex {
         }
         if let Some(ids) = self.staged_terms.get(term) {
             for &id in ids {
-                if self.staged_docs.contains_key(&id) && !self.tombstones.contains(&id) {
+                if self.staged_docs.contains_key(&id) {
                     df += 1;
                 }
             }
@@ -760,11 +845,16 @@ impl WallPostingIndex {
             .values()
             .map(|&l| u64::from(l))
             .sum::<u64>();
-        for &t in &self.tombstones {
+        if !self.superseded_before.is_empty() {
             for lr in &self.runs {
-                if let Some(l) = lr.run.doc_length(t) {
-                    tokens = tokens.saturating_sub(u64::from(l));
-                    break;
+                let rid = lr.run.run_id();
+                for (&doc_id, &cutoff) in &self.superseded_before {
+                    if rid < cutoff
+                        && lr.may_contain(doc_id)
+                        && let Some(l) = lr.run.doc_length(doc_id)
+                    {
+                        tokens = tokens.saturating_sub(u64::from(l));
+                    }
                 }
             }
         }
@@ -821,9 +911,10 @@ impl WallPostingIndex {
 
         let mut total_hits = 0u64;
         let mut scored: Vec<PostingHit> = Vec::new();
-        let no_tombstones = self.tombstones.is_empty();
 
         for lr in &self.runs {
+            let rid = lr.run.run_id();
+            let run_clean = !self.run_has_dead(rid);
             let mut term_lists: Vec<&PostingList> = Vec::with_capacity(q_terms.len());
             let mut missing = false;
             for t in &q_terms {
@@ -844,7 +935,7 @@ impl WallPostingIndex {
             // entire run (the 10^6 low-vocab repeated-lithology regime!): every doc has the exact
             // same BM25 score and ties break by ascending `doc_id`.
             if let Some(u_len) = lr.uniform_doc_len
-                && no_tombstones
+                && run_clean
                 && term_lists.iter().all(|pl| pl.len() == lr.run.doc_count())
             {
                 total_hits += lr.run.doc_count() as u64;
@@ -864,8 +955,8 @@ impl WallPostingIndex {
                 }
                 cur
             };
-            if !no_tombstones {
-                matched.retain(|id| !self.tombstones.contains(id));
+            if !run_clean {
+                matched.retain(|&id| !self.is_dead_in_run(id, rid));
             }
             total_hits += matched.len() as u64;
             if let Some(u_len) = lr.uniform_doc_len {
@@ -901,7 +992,7 @@ impl WallPostingIndex {
                 let mut cur: Vec<u32> = staged_sets[0]
                     .iter()
                     .copied()
-                    .filter(|id| self.staged_docs.contains_key(id) && !self.tombstones.contains(id))
+                    .filter(|id| self.staged_docs.contains_key(id))
                     .collect();
                 cur.sort_unstable();
                 cur.dedup();

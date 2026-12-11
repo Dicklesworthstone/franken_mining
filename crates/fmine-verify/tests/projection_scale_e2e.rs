@@ -301,9 +301,10 @@ fn compaction_equivalence_500_batches_property_test() {
     ];
     let mut rng = Rng(0x500B_A7C4_2040);
 
-    // 1. 500 seeded batches of inserts + superseding tombstones on WallPostingIndex.
+    // 1. 500 seeded batches of inserts + superseding tombstones on WallPostingIndex
+    //    (flush threshold 40 ensures >1,000 superseded versions land in immutable runs before compaction).
     let mut live_idx =
-        WallPostingIndex::open(dir.path().join("live"), &pub_scope, 250).expect("open live wall");
+        WallPostingIndex::open(dir.path().join("live"), &pub_scope, 40).expect("open live wall");
     // Ground truth map: logical key -> (current doc_id, body).
     let mut truth: BTreeMap<u32, (u32, String)> = BTreeMap::new();
     let mut next_doc_id = 1u32;
@@ -328,6 +329,11 @@ fn compaction_equivalence_500_batches_property_test() {
         }
     }
     live_idx.flush().expect("flush 500 batches");
+    assert_eq!(
+        live_idx.live_docs(),
+        truth.len() as u64,
+        "live_docs must equal exact ground truth even before compaction"
+    );
     let garbage_before = live_idx.garbage_docs();
     assert!(
         garbage_before > 500,
