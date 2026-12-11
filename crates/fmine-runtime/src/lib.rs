@@ -2,8 +2,10 @@
 //! synchronization, bounded uncertainty, monotonicity, authority or external time proof.
 
 pub mod budget;
+pub mod host;
 pub mod obligations;
 pub mod process;
+pub mod recovery;
 pub mod region;
 pub mod supervise;
 
