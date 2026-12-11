@@ -714,7 +714,7 @@ description = "Assemble Freeboard GISTM evidence matrices with draft capping and
 path = "workforce roster"
 subsystem = "Muster"
 mutates_authority = false
-description = "Check pseudonymous shift-roster fatigue and statutory-role feasibility alongside MUE critical-control verification streams with zero personal data"
+description = "Check pseudonymous shift-roster fatigue and statutory-role feasibility alongside MUE critical-control verification streams and optional Callaway-Sant'Anna DiD / Empirical-Bayes crew productivity (--productivity) with zero personal data"
 
 [[verb]]
 path = "ops haul"

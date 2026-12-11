@@ -7,7 +7,7 @@ Muster workforce and critical-control kernel crate implementing Critical Control
 - **Layer:** K2
 - **Subsystem:** Muster
 - **LOC budget:** 16,000 planned / 18,000 ceiling
-- **Allowed Module Families:** `["ccv", "roster"]`
+- **Allowed Module Families:** `["ccv", "eb_shrinkage", "productivity", "roster"]`
 
 ## 2. Inputs
 - Site-attested MUE freshness policies, pseudonymous CCV verification records, independent random audit samples, and checklist answer-signature distributions (`MueCcvPortfolioInput`, `MueCcvStream`).
@@ -25,8 +25,11 @@ Muster workforce and critical-control kernel crate implementing Critical Control
 - **Site-attested freshness (`GATE-MUST-02`):** Freshness windows require an explicit safety-function attestation reference; unattested policies refuse with `FMINE-REF-201`.
 
 ## 5. Refusals
-- `FMINE-REF-109` (`OutsidePhysicalDomain109`): invalid counts, non-positive shift/window bounds, or out-of-range significance `alpha`.
+- `FMINE-REF-109` (`OutsidePhysicalDomain109`): invalid counts, non-positive shift/window bounds, out-of-range significance `alpha`, or `G-MUST-1` PII token detected (email, personal name, phone, SSN).
 - `FMINE-REF-201` (`NoClaimInDomain201`): missing safety-function freshness attestation reference on an MUE CCV policy.
+- `FMINE-REF-202` (`NotObservable202`): missing pre-treatment baseline periods, unbalanced panel, or `< 2` crews / `< 2` shifts per crew in Empirical-Bayes / Callaway–Sant'Anna estimators (`NB-23.3`).
+- `FMINE-REF-203` (`OutsideAoa203`): propensity overlap/positivity violation in Callaway–Sant'Anna doubly-robust DiD (`NB-23.3`).
+- `FMINE-REF-207` (`NumericalCertificateFailed207`): collinear control covariates in outcome regression (`NB-23.3`).
 
 ## 6. Determinism class
 `BitwisePortable` (plan §29.2): pure `fmine_core::det::{exp, ln}` Beta-quantile bisection, fixed-order `BTreeMap` reductions, and canonical BLAKE3 digest framing.
@@ -42,12 +45,15 @@ Operational verification evidence state (`EvidenceClass::Assumed` / `ModelledUnc
 - `GB-43` exact Jeffreys 90% Beta CI (`3.7%–21.7%`), `P(X=0) ≈ 1.2e-5`, `E ≈ 2.7e4 >> 20`, `qp_upper_95 ≈ 1.0%`, and `m = 50, k = 0` corroborated flip; `>= 3` MUE live evidence portfolio (`GATE-MUST-02`); hard statutory/competency/fatigue feasibility truth table (`PO-MUST-1`).
 
 ## 10. Known gaps
-- Hierarchical covariate-adjusted crew productivity and staggered-rollout DiD counterfactual scoring (§19.6) follow in subsequent Muster slices.
+- Multi-site hierarchical longitudinal Bayesian splines and continuous-treatment dose-response estimators remain outside the discrete staggered-rollout DiD + Empirical-Bayes shrinkage Muster kernel (`NB-23.3` closed Callaway & Sant'Anna 2021 staggered-rollout `ATT(g, t)` with uniform multiplier bootstrap and covariate-adjusted Empirical-Bayes crew productivity shrinkage).
 
 ## 11. Public API
 - `ccv::{GATE_MUST_02_MIN_MUES, CcvSuppressionAlarm, CcvControlState, MueFreshnessPolicy, MueCcvStream, MueCcvPortfolioInput, MueCcvEvaluation, MueCcvPortfolioReport, evaluate_mue_ccv_portfolio}`
+- `eb_shrinkage::{CrewShiftObservation, CrewProductivityInput, CrewEbEstimate, CrewProductivityReport, evaluate_crew_eb_productivity}`
+- `productivity::{MAX_BOOTSTRAP_REPLICATES, ControlGroup, PanelObservation, StaggeredDidInput, GroupTimeAttEstimate, StaggeredDidReport, enforce_pseudonymous_token, estimate_callaway_santanna_did}`
 - `roster::{CompetencyStatus, StatutoryRoleRequirement, ShiftSeatAssignment, FatigueEnvelopePolicy, ShiftRosterFeasibilityInput, RosterFeasibilityState, ShiftRosterFeasibilityReport, evaluate_shift_roster_feasibility}`
 
 ## 12. Proof obligations
 - `BD-249` / `GATE-MUST-02` & `G-MUST-6` (CCV evidence state across `>= 3` MUEs with attested freshness policies, stale detection, tick-and-flick suppression alarm vs corroborated flip, unattested freshness refusal): `tests/wp18_muster.rs`.
 - `PO-MUST-1` / `G-MUST-3` / `G-MUST-4` (deterministic competency, statutory appointment, max shift hours, consecutive night limit, and minimum rest hard feasibility): `tests/wp18_muster.rs`.
+- `NB-23.3` / `bd-s7mp.3` (Callaway–Sant'Anna staggered-rollout `ATT(g, t)` recovering true heterogeneous effects where naive TWFE flips negative, 200-replicate simultaneous 90% uniform multiplier bootstrap coverage, closed-form balanced Empirical-Bayes shrinkage + covariate recovery, `G-MUST-1` zero-PII & `FMINE-REF-202`/`203` refusals): `productivity::tests::*`, `eb_shrinkage::tests::*`, `tests/staggered_did_eb_e2e.rs`.

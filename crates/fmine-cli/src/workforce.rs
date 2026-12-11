@@ -5,7 +5,7 @@
 //! pseudonymous `seat_token`s (zero personal names). Emits no compliance assertion or dispatch order.
 
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use fmine_evidence::Refusal;
 use fmine_registry::toml_subset::TomlDoc;
@@ -14,6 +14,12 @@ use fmine_workforce::ccv::{
     CcvControlState, CcvSuppressionAlarm, MueCcvPortfolioInput, MueCcvStream, MueFreshnessPolicy,
     evaluate_mue_ccv_portfolio,
 };
+use fmine_workforce::eb_shrinkage::{
+    CrewProductivityInput, CrewShiftObservation, evaluate_crew_eb_productivity,
+};
+use fmine_workforce::productivity::{
+    ControlGroup, PanelObservation, StaggeredDidInput, estimate_callaway_santanna_did,
+};
 use fmine_workforce::roster::{
     CompetencyStatus, FatigueEnvelopePolicy, RosterFeasibilityState, ShiftRosterFeasibilityInput,
     ShiftSeatAssignment, StatutoryRoleRequirement, evaluate_shift_roster_feasibility,
@@ -21,19 +27,136 @@ use fmine_workforce::roster::{
 
 use crate::geotech::{
     SliceInput, default_next_actions, fmt_f64, fmt_opt_f64, fmt_str_array, invalid_input,
-    load_worksheet, parse_slice_args, parse_u64_csv, row_opt_u64, row_req_bool, row_req_f64,
-    row_req_str, row_req_u64, top_req_f64, top_req_str, top_req_u64,
+    load_worksheet, parse_u64_csv, row_opt_u64, row_req_bool, row_req_f64, row_req_str,
+    row_req_u64, top_req_f64, top_req_str, top_req_u64,
 };
 use crate::{Envelope, json_string as js};
 
 pub(super) const VERB: &str = "workforce roster";
-pub(super) const USAGE: &str = "workforce roster (--synthetic | --input <worksheet.toml>)";
+pub(super) const USAGE: &str =
+    "workforce roster (--synthetic | --input <worksheet.toml>) [--productivity]";
 pub(super) const SCHEMA: &str = "fmine.workforce-roster.v1";
 
-const NO_CLAIM: &str = "Evaluates pseudonymous shift-roster feasibility and MUE critical-control verification streams only. Contains zero personal data and supplies no regulatory compliance claim or execution authorization (INV-002).";
+const NO_CLAIM: &str = "Evaluates pseudonymous shift-roster feasibility, MUE critical-control verification streams, and optional Callaway-Sant'Anna DiD / Empirical-Bayes crew productivity only. Contains zero personal data and supplies no regulatory compliance claim or execution authorization (INV-002).";
 
-pub(super) fn parse(words: &[String]) -> Result<SliceInput, String> {
-    parse_slice_args(words, "workforce", "roster", USAGE)
+/// Parsed options for `fmine workforce roster` (`BD-9VSU`, `NB-23.3`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkforceOptions {
+    pub input: SliceInput,
+    pub include_productivity: bool,
+}
+
+pub(super) fn parse(words: &[String]) -> Result<WorkforceOptions, String> {
+    let err = || format!("expected 'fmine {USAGE}'");
+    if words.first().map(String::as_str) != Some("workforce")
+        || words.get(1).map(String::as_str) != Some("roster")
+    {
+        return Err(err());
+    }
+    let mut input: Option<SliceInput> = None;
+    let mut include_productivity = false;
+    let mut i = 2usize;
+    while i < words.len() {
+        match words[i].as_str() {
+            "--synthetic" => {
+                if input.is_some() {
+                    return Err(err());
+                }
+                input = Some(SliceInput::Synthetic);
+                i += 1;
+            }
+            "--input" => {
+                if input.is_some() {
+                    return Err(err());
+                }
+                let path = words.get(i + 1).ok_or_else(err)?;
+                if path.trim().is_empty() || path.starts_with("--") {
+                    return Err(err());
+                }
+                input = Some(SliceInput::Worksheet(PathBuf::from(path)));
+                i += 2;
+            }
+            "--productivity" => {
+                if include_productivity {
+                    return Err(err());
+                }
+                include_productivity = true;
+                i += 1;
+            }
+            _ => return Err(err()),
+        }
+    }
+    let input = input.ok_or_else(err)?;
+    Ok(WorkforceOptions {
+        input,
+        include_productivity,
+    })
+}
+
+fn synthetic_productivity_inputs(site_id: &str) -> (StaggeredDidInput, CrewProductivityInput) {
+    let mut panel = Vec::new();
+    for i in 0..18usize {
+        let g_opt = if i < 6 {
+            Some(2u64)
+        } else if i < 12 {
+            Some(3u64)
+        } else {
+            None
+        };
+        let tok = format!("CREW-{i:02}");
+        for t in 1..=4u64 {
+            let te = match (g_opt, t) {
+                (Some(2), 2) => 3.0,
+                (Some(2), 3) => 6.0,
+                (Some(2), 4) => 9.0,
+                (Some(3), 3) => 2.0,
+                (Some(3), 4) => 4.0,
+                _ => 0.0,
+            };
+            panel.push(PanelObservation {
+                unit_token: tok.clone(),
+                period: t,
+                first_treated_period: g_opt,
+                outcome: Qty::new(95.0 + (i % 3) as f64 + 1.2 * t as f64 + te),
+                covariates: Vec::new(),
+            });
+        }
+    }
+    let did = StaggeredDidInput {
+        study_id: format!("{site_id}-DID"),
+        control_group: ControlGroup::NeverTreated,
+        alpha: Qty::new(0.05),
+        overlap_min_propensity: Qty::new(0.02),
+        bootstrap_replicates: 200,
+        seed_root: 0xC5A0_2021,
+        observations: panel,
+    };
+    let mut shifts = Vec::new();
+    for (ci, (tok, base)) in [("CREW-A1", 108.0), ("CREW-B1", 100.0), ("CREW-C1", 94.0)]
+        .iter()
+        .enumerate()
+    {
+        for s in 0..4usize {
+            let haul = 3.5 + (s % 2) as f64 * 1.0;
+            let bwi = 13.0 + ((s + ci) % 3) as f64;
+            let avail = 0.84 + (s % 2) as f64 * 0.04;
+            shifts.push(CrewShiftObservation {
+                crew_token: (*tok).into(),
+                shift_id: format!("SH-{ci}-{s}"),
+                productivity: Qty::new(
+                    base - 3.0 * (haul - 4.0) - 0.5 * (bwi - 14.0) + 40.0 * (avail - 0.86),
+                ),
+                haul_distance_km: Qty::new(haul),
+                rock_hardness_bwi: Qty::new(bwi),
+                equipment_availability: Qty::new(avail),
+            });
+        }
+    }
+    let eb = CrewProductivityInput {
+        site_id: site_id.to_string(),
+        observations: shifts,
+    };
+    (did, eb)
 }
 
 fn roster_state_str(s: RosterFeasibilityState) -> &'static str {
@@ -230,8 +353,8 @@ fn parse_worksheet(
     Ok((roster, ccv))
 }
 
-pub(super) fn execute(input: &SliceInput, root: &Path) -> Envelope {
-    let (mode, source_json, roster_in, ccv_in) = match input {
+pub(super) fn execute(opts: &WorkforceOptions, root: &Path) -> Envelope {
+    let (mode, source_json, roster_in, ccv_in) = match &opts.input {
         SliceInput::Synthetic => {
             let (r, c) = synthetic_inputs();
             ("synthetic", "null".to_string(), r, Some(c))
@@ -256,6 +379,20 @@ pub(super) fn execute(input: &SliceInput, root: &Path) -> Envelope {
             Err(r) => return Envelope::refused(VERB, r, default_next_actions()),
         },
         None => None,
+    };
+    let prod_rep = if opts.include_productivity {
+        let (did_in, eb_in) = synthetic_productivity_inputs(&roster_rep.site_id);
+        let did = match estimate_callaway_santanna_did(&did_in) {
+            Ok(r) => r,
+            Err(r) => return Envelope::refused(VERB, r, default_next_actions()),
+        };
+        let eb = match evaluate_crew_eb_productivity(&eb_in) {
+            Ok(r) => r,
+            Err(r) => return Envelope::refused(VERB, r, default_next_actions()),
+        };
+        Some((did, eb))
+    } else {
+        None
     };
 
     let ccv_json = match &ccv_rep {
@@ -291,9 +428,32 @@ pub(super) fn execute(input: &SliceInput, root: &Path) -> Envelope {
         }
         None => "null".to_string(),
     };
+    let prod_json = match &prod_rep {
+        Some((did, eb)) => format!(
+            "{{\"staggered_did\":{{\"study_id\":{},\"unit_count\":{},\"period_count\":{},\"overall_post_att\":{},\"naive_twfe_estimate\":{},\"uniform_critical_value\":{},\"regulatory_compliance_claim\":{},\"execution_authorized\":{},\"digest_hex\":{}}},\"eb_shrinkage\":{{\"site_id\":{},\"crew_count\":{},\"grand_mean\":{},\"within_crew_variance\":{},\"between_crew_tau_sq\":{},\"regulatory_compliance_claim\":{},\"execution_authorized\":{},\"digest_hex\":{}}}}}",
+            js(&did.study_id),
+            did.unit_count,
+            did.period_count,
+            fmt_f64(did.overall_post_att.value()),
+            fmt_f64(did.naive_twfe_estimate.value()),
+            fmt_f64(did.uniform_critical_value.value()),
+            did.regulatory_compliance_claim,
+            did.execution_authorized,
+            js(&did.digest_hex),
+            js(&eb.site_id),
+            eb.crew_count,
+            fmt_f64(eb.grand_mean.value()),
+            fmt_f64(eb.within_crew_variance.value()),
+            fmt_f64(eb.between_crew_tau_sq.value()),
+            eb.regulatory_compliance_claim,
+            eb.execution_authorized,
+            js(&eb.digest_hex),
+        ),
+        None => "null".to_string(),
+    };
 
     let payload = format!(
-        "{{\"schema\":{},\"mode\":{},\"source\":{source_json},\"roster\":{{\"site_id\":{},\"shift_id\":{},\"state\":{},\"violations\":{},\"digest_hex\":{}}},\"ccv\":{ccv_json}}}",
+        "{{\"schema\":{},\"mode\":{},\"source\":{source_json},\"roster\":{{\"site_id\":{},\"shift_id\":{},\"state\":{},\"violations\":{},\"digest_hex\":{}}},\"ccv\":{ccv_json},\"productivity\":{prod_json}}}",
         js(SCHEMA),
         js(mode),
         js(&roster_rep.site_id),
@@ -317,6 +477,18 @@ pub(super) fn execute(input: &SliceInput, root: &Path) -> Envelope {
             c.verified_current_count, c.stale_or_unverified_count, c.conflicted_count, c.digest_hex,
         );
     }
+    if let Some((did, eb)) = &prod_rep {
+        let _ = writeln!(
+            md,
+            "- Callaway-Sant'Anna overall post ATT: `{}` (naive TWFE: `{}`; digest `{}`)\n- Empirical-Bayes crew grand mean: `{}` (`{}` pseudonymous crews; digest `{}`)",
+            fmt_f64(did.overall_post_att.value()),
+            fmt_f64(did.naive_twfe_estimate.value()),
+            did.digest_hex,
+            fmt_f64(eb.grand_mean.value()),
+            eb.crew_count,
+            eb.digest_hex,
+        );
+    }
     let _ = writeln!(md, "\n{NO_CLAIM}");
 
     let mut env = Envelope::ok(VERB, payload, default_next_actions());
@@ -324,4 +496,31 @@ pub(super) fn execute(input: &SliceInput, root: &Path) -> Envelope {
     env.no_claim = Some(NO_CLAIM);
     env.rendered_markdown = Some(md);
     env
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workforce_roster_productivity_flag_parses_and_replays_zero_pii() {
+        let words: Vec<String> = ["workforce", "roster", "--synthetic", "--productivity"]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        let opts = parse(&words).expect("parse workforce productivity flag");
+        assert!(opts.include_productivity);
+        let e1 = execute(&opts, Path::new("."));
+        let e2 = execute(&opts, Path::new("."));
+        assert_eq!(e1.status, "ok");
+        assert_eq!(e1.exit_code, 0);
+        assert_eq!(e1.payload_json, e2.payload_json);
+        assert!(e1.payload_json.contains("\"staggered_did\""));
+        assert!(e1.payload_json.contains("\"eb_shrinkage\""));
+        assert!(e1.payload_json.contains("\"execution_authorized\":false"));
+        assert!(
+            e1.payload_json
+                .contains("\"regulatory_compliance_claim\":false")
+        );
+    }
 }

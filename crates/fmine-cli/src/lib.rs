@@ -244,8 +244,8 @@ pub enum CliCommand {
     GeotechTarp(geotech::GeotechOptions),
     /// Freeboard GISTM evidence matrix & B-bar rate-of-rise TARP (`BD-9VSU`).
     TailingsGistm(geotech::SliceInput),
-    /// Muster pseudonymous shift-roster feasibility & MUE CCV streams (`BD-9VSU`).
-    WorkforceRoster(geotech::SliceInput),
+    /// Muster pseudonymous shift-roster feasibility, MUE CCV & optional DiD/EB productivity (`BD-9VSU`, `NB-23.3`).
+    WorkforceRoster(workforce::WorkforceOptions),
     /// Headframe GMG time usage, queue bounds, and load-and-haul DES (`BD-9VSU`).
     OpsHaul(geotech::SliceInput),
     /// Headframe Kuz-Ram/Swebrec fragmentation and PPV charge-limit model (`BD-9VSU`).
