@@ -23,7 +23,9 @@ This directory holds machine- and human-verifiable admission records (`INT-*`), 
 - [`GATE-CORE-01.md`](./GATE-CORE-01.md) — 10⁵ holes / 2 × 10⁷ intervals rebuilt from ledger segments, desurveyed and composited (`BD-173`): PASS measured locally at `a2fb2bc0`, rebuild 652.8 s and 633.2 s against 900 s on a loaded host; self-verified; the test is ignored in CI.
 - [`GATE-STORE-01.md`](./GATE-STORE-01.md) — ledger → fsqlite projection rebuild of 10⁵ holes / 10⁷ intervals, with as-known-at and bbox answers from one anchor (`BD-098`): PASS measured locally at `11c5ca27`, rebuild 695.6 s and 573.3 s against 900 s on a loaded workstation, not the reference site node (OPEN-B4-10); KILL-4 does not fire; self-verified; the test is ignored in CI.
 - [`GATE-ROBOT-01.md`](./GATE-ROBOT-01.md) — fresh agent 20-task suite bootstrapped from live `robot-docs` / `robot schema` / `fmine-mcp` (`BD-125`, `bd-125`): PASS measured locally at `ce375642` on 2026-12-09 (20/20, 0 authority writes, 0 wall breaches, 2.42 s in release with sibling `fmined`); deterministic harness, self-verified only (live external LLM session not separately run).
-- [`GATE-BULL-01.md`](./GATE-BULL-01.md) — M0 public-lane Barrick assurance run (`2024Q1`–`2026Q3`, `bd-jm5a`): **CONDITIONAL — PENDING HUMAN & PROSPECTIVE GATES** (all known-file technical criteria measured PASS on 2026-12-08, including 0/465 uncited findings on unbounded 88.9 MB envelope and 2,595/2,595 live leaf perturbations; `bd-i7d6.3` human filed-page check and `bd-s9j3.4` Feb 2027 Q4 blind trial remain open).
+- FACT. [GATE-BULL-01](./GATE-BULL-01.md) remains **CONDITIONAL**. The December 8–9 record covers 2,595/2,595
+  live dependency perturbations through Q2 and 2,915/2,915 through Q3. See the December 11 review below for
+  competing denominators, filing evidence and the prospective trial (`bd-jm5a`).
 
 ## Kill-gate records
 - [`KILL-PUSH-PDLP.md`](./KILL-PUSH-PDLP.md) — PDLP to a 1e-4 certified gap on real-size non-closure LPs (`BD-251`). PASS, so the kill does not fire, measured locally at `9b9fe28`:
@@ -46,6 +48,159 @@ FACT (updated 2026-12-08). **38** `BUDGET-AMEND-001`..`038` records exist in `do
 - **006–034** (subsequent crate expansions; records citing the `BUDGET-AMEND-017` standing waiver pending any future owner change to the rule): `006` (`fmine-cli`), `007` (`fmine-plant`), `008` (`fmine-metrics`), `009` (`fmine-calib`), `010` (`fmine-cli`), `011` (`fmine-cli`), `012` (`fmine-capital`), `013` (`fmine-calib`), `014` (`fmine-metrics`), `015` (`fmine-cli`), `016` (`fmine-registry`), `017` (`fmine-cli`), `018` (`fmine-public`), `019` (`fmine-cli`), `020` (`fmine-registry`), `021` (`fmine-plant`), `022` (`fmine-decide`), `023` (`fmine-metrics`), `024` (`fmine-fa-bridge`), `025` (`fmine-gen`), `026` (`fmine-verify`), `027` (`fmine-metrics`), `028` (`fmine-cli`), `029` (`fmine-public`), `030` (`fmine-registry`), `031` (`fmine-public`), `032` (`fmine-cli`), `033` (`fmine-cli` → 75,000, HTML assurance), `034` (`fmine-public` → 31,000, cumulative/annual waterfalls).
 - **035–038** (2026-12-07/08 merge reconciliation and citation strengthening): [`035`](./BUDGET-AMEND-035-fmine-public.md) (`fmine-public` → 32,200), [`036`](./BUDGET-AMEND-036-fmine-cli.md) (`fmine-cli` → 75,400), [`037`](./BUDGET-AMEND-037-fmine-registry.md) (`fmine-registry` → 9,200, renumbered from unpushed `034-fmine-registry.md`), [`038`](./BUDGET-AMEND-038-fmine-public.md) (`fmine-public` → 32,600, `bd-sjrh.2`).
 - See `xtask check-loc-includes` (printed by `xtask check-all`, `bd-7o8o`) for external `include!()` / `#[path = "..."]` Rust LOC stored outside owning crate directories.
+
+## Project reality check, December 11, 2026
+
+**INFERENCE.** A finance analyst can replay Barrick workbooks, trace an exception and challenge a changed
+number today. The same analyst cannot yet obtain an independently verified company bridge or assess forecast
+skill. Keep M0 conditional. No entire M0–M6 milestone has all seven §0.2 proofs here. Use this review to decide
+what to demonstrate and what to withhold until `bd-jm5a` records an independently reviewed run.
+
+### What the public run establishes
+
+- **FACT.** At intake local `main` was `bc260ce9`, 38 ahead and 8 behind `ba528487`. The GitHub API confirmed
+  both remote branches at `ba528487` with zero tags and zero releases on December 11. The eight remote-only
+  commits include PDF identity binding and runtime recovery. Their integrated behavior remains untested.
+  Concurrent edits included CLI dispatch, verb descriptions and a 44th fuzz target. The native debug CLI
+  (`764742bf176fb048c82bea98a3f2fc6f265d9e01564804bc59417423605bfebf`, SHA-256) came from that shared tree.
+  No signed release or deployed site was verified. The plan header's 15-crate scaffold is historical.
+- **FACT.** `fmine assure public --issuer barrick --json` with Q2, Q3 and no bound, followed by `check citations`
+  and `assure replay`, exercised three distinct scopes. Each repeated byte-for-byte. The earlier local release
+  executable also returned the same bytes. The counts below use [pinned epochs](../../repro/barrick/expected.toml)
+  and the independent [OOXML reader](../../scripts/oracle/fidelity.py). Digest prefixes identify each run.
+  Saved bytes include the final line feed. Removing only that byte matched the replay hash in all three scopes.
+
+| Scope | Visible numeric census | AISC population | Report bytes | Report SHA-256 | Certificate |
+|---|---:|---:|---:|---|---|
+| Through 2026Q2 | 30,388 in 18/18 books | 2,595 | 79,041,408 | `f4abd18e` | `d222631a` |
+| Through 2026Q3 | 33,722 in 20/20 books | 2,915 | 88,875,415 | `b7a8d2bd` | `fa0d4706` |
+| Default with local reserve appendix | Same Q3 books | 2,915 | 88,894,639 | `0f6210bd` | `206e2c12` |
+
+- **FACT.** Use `--through 2026Q3` for the workbook pin. The default can bind additional reserve evidence
+  ([selection](../../crates/fmine-cli/src/reserve.rs), [M0FQ frame](../../crates/fmine-cli/src/assure_report/figures.rs)).
+  The README's unqualified command therefore needs a scope check. Q3 returned states i–v of 2,737 / 3 / 4 / 101 / 0
+  plus 70 unpublished. Six hidden AISC tables (435 instances) were outside the visible scope. The Mine Stats
+  ledger retained 10,248 records, 29 infeasible components and two joint-only conflicts.
+- **FACT.** Q3 and default citation checks passed for 29,922 workbook values and 7,929 derivations each.
+  Changing state i from 2,737 to 2,738 in a saved copy triggered `FMINE-REF-508` and `FMINE-REF-505`, both exit 8.
+  **OPEN.** These checks cannot detect a population omitted on both sides. Reconcile all visible numeric cells,
+  the eligible numeric site-quarter keys and named exclusions independently (`bd-272`). Repeat the historical
+  leaf perturbations on the accepted build. The four state-iii cases need challenge packets (`bd-urub.2`).
+- **FACT.** All 11 registered PDF byte/hash pairs matched. Only 10/11 distinct filing link filenames were
+  located locally. `Barrick_Q3_2026_MD-A.pdf` was missing by that name. The default report lists 146 readings,
+  68 accepted items, ten single-reader keys and two ties. No `company_figures` block was present. Its seven
+  cutoff cases use reference arithmetic (six exact, one within rounding, zero source-verified). The cutoff
+  and reserve sections each report `gate_eligible=false` despite the workbook run's top-level `true`.
+- **FACT.** North Mara's 2026Q1→Q2 waterfall produced six bars, four with indeterminate sign. The selected
+  Barrick reserve replacement refused with `FMINE-REF-202`. Q2 recovery gap, North Mara guidance completion
+  as of October 31 and the Q2 track record refused with `FMINE-REF-201` for missing supporting reads.
+  Each exited 3. The last three synthetic controls ran. These refusals leave the requested answers unavailable.
+- **FACT.** The [FY2026 nowcast](../../forecasts/fy2026/manifest.toml) (22 rows) and
+  [Q1 2027 forecast](../../forecasts/q1-2027/manifest.toml) (three rows) passed record verification. Their
+  primary RFC 3161 record receipts both verified at 2026-12-08 20:52:31 UTC. The Q1 README's outstanding-proof
+  text predates issuance. In the synthetic cohort two of three resolved and both were inside, giving whole-cohort
+  coverage bounds of [2/3, 1]. **OPEN.** Actual outcomes and performance against both frozen baselines.
+
+### Vision checklist and next decisive tests
+
+**INFERENCE.** Each row assesses the full §4.1 goal. Partial means useful pieces exist. Unproven marks a
+missing demonstration of the claimed result. The middle column gives observed or recorded evidence. The right
+column gives the next test or decision, with §5 scenario numbers. Field work needs an authorized tenancy.
+
+| Goal | Status and evidence | Next decisive test |
+|---|---|---|
+| 001 Claims | Partial. Claim types and workbook replay work. Doctor citation testing fails. | Trace each admitted total and reject a one-unit change (`bd-xh5p`). |
+| 002 Forecasts | Partial. Two dated public cohorts, no measured skill. | NS-04. Score original vintages, expose missing outcomes and register Q2 on time (`bd-076`, `bd-zlqa`, `bd-8457`). |
+| 003 Uncertainty | Partial. Untested-blend bounds and paired alarms run on controls. | NS-12. Route the first F2 crossing to one dated review and test comprehension (`bd-1k70`, `bd-260`). |
+| 004 Exploration | Unproven. Effort, detection and three-part models exist. | NS-08/09. MapMark4 parity and held-out Nevada lift with effort masks and nulls (`bd-235`, `bd-n5xw`). |
+| 005 Drilling value | Partial. Synthetic EVSI, tree portfolios and sequential VOI exist. | Compare equal-accuracy holes used against myopic VOI, retain fallback below 20% saving (`bd-guus`). |
+| 006 Sample custody | Partial. Desurvey, QA/QC and live umpire worksheet. | Verify format parity, embargoes and dated corrections through the pilot overlay (`bd-198`, `bd-ou9p`, `bd-204`). |
+| 007 Subsurface | Partial. Grid and Strata G1 benchmarks are scoped. | Regenerate bricks, check panel coverage and independent QP replay within a day (`bd-240`, `bd-268`, `bd-269`). |
+| 008 Simulation | Partial. [KILL-3](./INT-FSIM-001.md) retains lift-only geometry. | Check lift drift and validate each physical use independently (`bd-d2l5`, `bd-246`, `bd-318`). |
+| 009 Geotechnics | Partial. Section calculations do not establish reliability. | NS-13. Exercise stale and conflicted triggers and one year of prospective mapping (`bd-248`, `bd-wpmy`). |
+| 010 Plan gaps | Partial. Historical local pit parity on 11/11 MineLib cases. | NS-16. Report bound, sampling error and reconciliation bias on the site's plan (`bd-6rf8`, `bd-270`). |
+| 011 Ore mix | Partial. The route-blend example runs. | Compare policy cost after disputed stock, untested ore and actual posting basis (`bd-bud6`, `bd-zpu6.2`, `bd-221`). |
+| 012 Twin | Unproven. Read-only event and fleet models exist. | NS-17. Measure joined cycles, calibrated shifts and cited material lineage (`bd-sw2g`, `bd-255`, `bd-6xti`). |
+| 013 Processing | Partial. Raw-balance example and scoped heap test. | NS-18. Run independent balance fixtures, mixed-lot controls and 12 months of scores (`bd-137`, `bd-177`, `bd-q7bu`, `bd-263`). |
+| 014 Tailings | Partial. Evidence and water calculations exist. | NS-13. Review full matrices, pond predictions and closure liabilities (`bd-247`, `bd-0pnt`, `bd-301`–`305`). |
+| 015 Workforce | Partial. Assigned-roster checks do not forecast shortfalls. | NS-19. Score joint absence risk with protected inputs and control evidence (`bd-g8t5`, `bd-k0zp`, `bd-ooix`, `bd-249`). |
+| 016 Reconciliation | Partial. TOUCH-01/02 recorded 2,000 linear and 400 bias replicates. | NS-03/10. Resolve or conflict the survey, dispatch and scale, then test site parity and findings (`bd-nss9`, `bd-206`–`210`). |
+| 017 Accounting | Partial. [FA admission](./INT-FA-001.md) still lacks release scale, crash and metal proof. | NS-14. Pinned FA, one ERP channel per amount and three sites × three synthetic months (`bd-213`, `bd-l7mc.3`, `bd-218`). |
+| 018 Metrics | Partial. Descriptive waterfall works, source coverage limits the reserve bridge. | NS-01/02. Bind two-reader filings, JV bases and site causes (`bd-bsw3`, `bd-070`, `bd-xzvb`, `bd-208`). |
+| 019 DecisionCards | Partial. EVSI controls and dated replay exist. | NS-06. Replay two actual choices with all ancestors cut at decision time and seek a decision-changing review (`bd-226`, `bd-2jow`). |
+| 020 Capital | Unproven. Scenario and option calculations run. | NS-07/20. Five approval hindcasts, paired synthetic decades and one live pre-decision deal (`bd-230`, `bd-leu7`, `bd-84gk`). |
+| 021 Disclosure | Partial. Register and verification index exist. | NS-05/11. Reprice dependent claims, preserve filed history, reproduce three filings and seek QP acceptance (`bd-22cw`, `bd-xoot`, `bd-mtr4`). |
+| 022 Federation | Unproven. SYNC-01 and WALL-01 record bounded tests. | Measure residency, no egress, sustained intake and seven-day catch-up at two sites (`bd-203`, `bd-243`, `bd-267`). |
+| 023 Interfaces | Partial. Doctor, CLI, std TUI and MCP agree on the tested surfaces. | NS-15. Qualify socket paths, release issuance and a real read-only pilot query (`bd-2l8y`, `bd-7obe`, `bd-onu6`). |
+| 024 Replay | Partial. CLI replay works. Offline verifier handles certificates, segments and CAS. | NS-14. Recompute AISC from folded postings without services and reject a same-sum substitution (`bd-k9sj`, `bd-ucir`). |
+| 025 Testpit | Partial. Sealed synthetic truth and selected recovery gates exist. | Exercise plant, district and panel misspecification against independent controls (`bd-184`, `bd-guus`, `bd-268`). |
+
+### Decisions in time order
+
+1. **DESIGN. Protect the blind trial now.** The Q3 importer refused `subtotal_member` before extraction.
+   There is no measured blind percentage. The [Q4 record](../../repro/barrick/blind_2026Q4.json) pins a 41,027-byte
+   registry prefix `9249005a`, prior root `a969738f` and protocol `506aef28`. The current prefix, bounded root and
+   protocol are `8f369bbb`, `fa0d4706` and `9b4cd38c`. Preserve the recovered combination below and test the
+   sealed extension (`bd-flsk` → `bd-ravk`). §37.3 requires public commit and binary hash before disclosure.
+   The final release `bd-e6vz` depends on `bd-jm5a`. Waiting for it risks losing the trial. Record the M1
+   deferral and actual outcome separately (`bd-s9j3.4`), including a late or inadmissible run.
+2. **DESIGN. Finish one reviewable M0 package.** Bind the exact executable, eligible keys, missing pages,
+   two independent readings, company labels, issuer conflicts and replay to the same cut (`bd-272`, `bd-504e`,
+   `bd-066`, `bd-bsw3`, `bd-i7d6.1`–`.3`, `bd-074`). Keep development [waivers](./DECISION-2026-12-08-owner-gate-approvals.md)
+   distinct from observed reviews. A measured blind result below 80% or two finance reviewers reporting
+   nothing new (`bd-075`) moves the public engine to fixtures and shifts priority to reconciliation and exploration.
+3. **DESIGN. Preserve the scoring clock.** Register Q2 before April 1 UTC if eligible. Score FY and Q1 on
+   their original publications even if Q2 is unavailable. Start guidance with `bd-bi9f.1`, then check completion,
+   JV differences and cited disclosure (`bd-230t`, `bd-xzvb`, `bd-vnik`). Carry nulls and unresolved cases.
+4. **DESIGN. Test the business premise.** Pursue a recovery-led Lumwana shadow pilot and fund the public
+   alternative from M1. Require agreement, security, no egress, 8–12 historical quarters, two forward quarters,
+   a reviewed new finding (≥1% contained metal or the agreed monetary threshold) and ≥50% effort reduction or
+   co-signature (`bd-199`–`212`, `bd-chwo`, `bd-waw3`). No agreement by month four triggers M2′ preparation.
+   Without data by month seven use public assurance, Nevada and deal cards. One null allows one more site.
+   At month 12 require a cited executive use on either path or rescope before M3 spending (§34.5).
+5. **DESIGN. Expand only the qualified uses.** Preserve the FA draft fallback, the no-lift exploration
+   fallback and the vendor optimizer on any parity miss. M5 needs three adopting sites, 24 site-quarters
+   and three complete facility matrices (`bd-2jfn`). M6 needs a calibrated plan comparison with intervals
+   and an actual external agent citing a certificate (`bd-kj90`). No system signature or operational control.
+
+### Verification boundary
+
+- **FACT.** Recovered [artifact 15325856520](https://github.com/Dicklesworthstone/franken_mining/actions/runs/46235868175/artifacts/15325856520)
+  from `6d933570` on December 11. The archive and Mac executable matched both SHA-256 pins. GitHub reports expiry
+  on **February 27, 2027 at 06:58:42 UTC**. Use the registry, expected values and seven protocol files from
+  `3977d7f7`. All four historical bindings matched. With network denied, the original executable read the 20
+  hash-verified workbooks twice and produced the exact pinned Q3 root and anchor. Both reports were 87,644,090
+  bytes, SHA-256 `65b63e48f1bf528e982c18f9e1dbdea46dc8ce2019ba819975dd80c78f14a6a8`. This establishes the
+  historical control only. Separately, `/bin/bash scripts/test_register_vintage.sh` passed 132/132 offline
+  synthetic cases with today's readers. Durable custody, signed release qualification and Q4 scoring remain open.
+- **FACT.** [Runtime posture](../adr/ADR-RUNTIME-POSTURE-01.md) specifies synchronous std binaries. Two of
+  15 foundation entries are linked, `asupersync` 0.6.2 and `fsqlite` 0.5.1 (two of 11 marked for consumption).
+  Adapter parity cannot confer sibling admission (`bd-s7mp.5`).
+  The [LOC decision](./DECISION-2026-12-08-loc-budget-telemetry.md) makes the ceiling
+  telemetry despite older §0.2 wording. Of 25 gate files, 23 describe passes of varying scope. BULL-01 and
+  PIN-06 remain conditional. Prior host measurements and owner waivers stay scoped to their records.
+- **FACT.** At intake 635 of 764 issues were closed. The 26 issues labelled `reality-check-2026-12-11` include
+  the completed parity repair and 25 open follow-ups. **INFERENCE.** Existing tasks alone left gaps between
+  capabilities, particularly independent trial retention, quarterly scoring, stockpile admission, deck changes,
+  offline posting replay, district lift, live deals, alarm review, feed lineage and crew risk. Even full
+  implementation cannot supply an independent reviewer, a future outcome or an adopting site.
+- **FACT.** Clean baseline `bc260ce9`, RCH Linux `trj` build `30149093326061618`, recovered exit 101.
+  `cargo test --workspace --locked --no-fail-fast` reported 5,425 passed, 16 failed and 88 ignored across
+  439 summaries. Six issuance paths refused an unavailable build revision. A seventh rejected `unknown` as
+  the caller-supplied Git SHA. Two tests hit Unix socket path limits.
+  Four concerned a stale inventory, two count assertions and invalid close references. Three more exposed
+  the SBOM expectation (`bd-fd2z`), a compile-fail example flagged as a write (`bd-ca4l`) and two unsupported
+  doctor counts (`bd-xh5p`). The last finding is outside the Barrick report. No full post-fix Linux pass.
+- **FACT.** `0696d523` and the receipt corrections under `bd-17y1` preserve the original gate verdicts.
+  Native Mac checks passed 111 registry/MCP tests, two documentation tests, two M0 integration tests and
+  all five shell steps. An equal-count tool substitution failed at 129/129. A short temp path passed both
+  socket suites and five supervision tests. Both applicable issuance tests passed on Mac. Six require Linux.
+- **FACT.** `cargo fmt --check` passed. Via RCH, `cargo clippy -j 2 --workspace --all-targets -- -D warnings`
+  passed on the four-file overlay (`ts1`, `30149093326061664`). `cargo check -j 2 --locked --manifest-path
+  fuzz/Cargo.toml --all-targets` passed on 43 committed targets (`vmi1152480`, `30149093326061634`).
+  `cargo run -j 3 --target aarch64-apple-darwin --locked -p xtask -- check-all` and its focused regression
+  passed on the shared workspace (60 contracts, 129 verbs, 44 fuzz sources counted, two closure-window warnings
+  and non-blocking LOC warnings). `cd web && bun test src` passed 19/19 with 17,924 assertions.
 
 ## Project reality check, December 10, 2026
 
