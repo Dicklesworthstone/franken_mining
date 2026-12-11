@@ -174,6 +174,14 @@ fn run_cli_json(root: &Path, args: &[&str]) -> (String, JsonValue, u8) {
     (stdout, parsed, code)
 }
 
+fn json_as_f64(v: &JsonValue) -> Option<f64> {
+    match v {
+        JsonValue::Int(i) => Some(*i as f64),
+        JsonValue::Number(s) => s.parse::<f64>().ok(),
+        _ => None,
+    }
+}
+
 fn assert_nested_inv002_false(obj: &JsonValue, context: &str) {
     for flag in [
         "reserve_disclosure_claim",
@@ -660,6 +668,78 @@ fn e2e_2_headframe_atkinson_ventilation_stall_and_lidar_volcert() {
         inv002_all_false: true,
         verdict: "PASS",
     });
+
+    // Live CLI E2E: fmine ops haul --synthetic --ventilation --depletion
+    let root = workspace_root();
+    let (raw1, env1, code1) = run_cli_json(
+        &root,
+        &["ops", "haul", "--synthetic", "--ventilation", "--depletion"],
+    );
+    let (raw2, _, code2) = run_cli_json(
+        &root,
+        &["ops", "haul", "--synthetic", "--ventilation", "--depletion"],
+    );
+    assert_eq!(code1, 0);
+    assert_eq!(code2, 0);
+    assert_eq!(
+        raw1, raw2,
+        "ops haul --ventilation --depletion CLI replay must be byte-identical"
+    );
+    let payload = env1.get("payload").expect("payload");
+    let vent_obj = payload
+        .get("ventilation")
+        .and_then(JsonValue::as_object)
+        .expect("ventilation object");
+    assert_eq!(
+        vent_obj
+            .get("execution_authorized")
+            .and_then(JsonValue::as_bool),
+        Some(false)
+    );
+    assert_eq!(
+        vent_obj
+            .get("geotechnical_signoff")
+            .and_then(JsonValue::as_bool),
+        Some(false)
+    );
+    assert_eq!(
+        vent_obj
+            .get("regulatory_compliance_claim")
+            .and_then(JsonValue::as_bool),
+        Some(false)
+    );
+    let loop_res = vent_obj
+        .get("max_kirchhoff_loop_residual_pa")
+        .and_then(json_as_f64)
+        .expect("loop residual");
+    assert!(
+        loop_res <= 1.0e-10,
+        "CLI ventilation loop residual {loop_res}"
+    );
+
+    let dep_obj = payload
+        .get("depletion")
+        .and_then(JsonValue::as_object)
+        .expect("depletion object");
+    assert_nested_inv002_false(
+        payload.get("depletion").expect("depletion"),
+        "ops.depletion",
+    );
+    let cli_ov = dep_obj
+        .get("overbreak_dilution_volume_m3")
+        .and_then(json_as_f64)
+        .expect("cli overbreak");
+    let cli_un = dep_obj
+        .get("underbreak_ore_loss_volume_m3")
+        .and_then(json_as_f64)
+        .expect("cli underbreak");
+    let cli_mass_res = dep_obj
+        .get("mass_conservation_rel_residual")
+        .and_then(json_as_f64)
+        .expect("cli mass res");
+    assert!((cli_ov - 600.0).abs() <= 1.0e-9);
+    assert!((cli_un - 600.0).abs() <= 1.0e-9);
+    assert!(cli_mass_res <= 1.0e-12);
 }
 
 // ---------------------------------------------------------------------------

@@ -7,7 +7,7 @@
 //! reserve classification, execution authorization, or regulatory compliance.
 
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use fmine_blast::fragmentation::{KuzRamInput, SwebrecInput, evaluate_kuz_ram, evaluate_swebrec};
 use fmine_blast::vibration::{
@@ -15,9 +15,17 @@ use fmine_blast::vibration::{
     fit_ppv_site_law,
 };
 use fmine_evidence::Refusal;
+use fmine_ops::depletion::{
+    StopeDepletionInput, StopeDepletionReport, build_closed_box_solid,
+    evaluate_stope_solid_depletion,
+};
 use fmine_ops::haul::{
     GmgTimeUsageInput, LoadHaulFleetConfig, OeeTimeBasis, evaluate_fleet_queue_bounds,
     evaluate_gmg_time_usage, run_load_and_haul_des,
+};
+use fmine_ops::ventilation::{
+    AirwayBranch, FanCurve, FanCurvePoint, NodeExternalFlow, VentilationNetworkInput,
+    VentilationNetworkReport, solve_ventilation_network,
 };
 use fmine_plan::refractory::{FourCornersInput, evaluate_four_corners_roaster};
 use fmine_plan::routes::{PuebloViejoCostInput, SulfurBasis, evaluate_pueblo_viejo_float_pox_cost};
@@ -33,7 +41,8 @@ use crate::geotech::{
 use crate::{Envelope, json_string as js};
 
 pub(super) const HAUL_VERB: &str = "ops haul";
-pub(super) const HAUL_USAGE: &str = "ops haul (--synthetic | --input <worksheet.toml>)";
+pub(super) const HAUL_USAGE: &str =
+    "ops haul (--synthetic | --input <worksheet.toml>) [--ventilation] [--depletion]";
 pub(super) const HAUL_SCHEMA: &str = "fmine.ops-haul.v1";
 
 pub(super) const BLAST_VERB: &str = "ops blast";
@@ -44,11 +53,71 @@ pub(super) const PLAN_VERB: &str = "plan refractory";
 pub(super) const PLAN_USAGE: &str = "plan refractory (--synthetic | --input <worksheet.toml>)";
 pub(super) const PLAN_SCHEMA: &str = "fmine.plan-refractory.v1";
 
-const NO_CLAIM_OPS: &str = "Evaluates declared synthetic or worksheet Headframe operational models only. Supplies no dispatch command, zone clearance, execution authorization, or regulatory compliance claim (INV-002, INV-011).";
+const NO_CLAIM_OPS: &str = "Evaluates declared synthetic or worksheet Headframe operational, Atkinson ventilation, and 3D LiDAR/CMS volcert solid-depletion models only. Supplies no dispatch or OT fan/regulator command, zone clearance, reserve disclosure, geotechnical signoff, execution authorization, or regulatory compliance claim (INV-002, INV-011).";
 const NO_CLAIM_PLAN: &str = "Evaluates declared synthetic or worksheet refractory recovery, flotation/POX cost, and stochastic LOM comparisons only. Supplies no mineral reserve disclosure, execution authorization, or regulatory compliance claim (INV-002).";
 
-pub(super) fn parse_haul(words: &[String]) -> Result<SliceInput, String> {
-    parse_slice_args(words, "ops", "haul", HAUL_USAGE)
+/// Parsed options for `fmine ops haul` (`BD-9VSU`, `NB-23.2`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpsHaulOptions {
+    pub input: SliceInput,
+    pub include_ventilation: bool,
+    pub include_depletion: bool,
+}
+
+pub(super) fn parse_haul(words: &[String]) -> Result<OpsHaulOptions, String> {
+    let err = || format!("expected 'fmine {HAUL_USAGE}'");
+    if words.first().map(String::as_str) != Some("ops")
+        || words.get(1).map(String::as_str) != Some("haul")
+    {
+        return Err(err());
+    }
+    let mut input: Option<SliceInput> = None;
+    let mut include_ventilation = false;
+    let mut include_depletion = false;
+    let mut i = 2usize;
+    while i < words.len() {
+        match words[i].as_str() {
+            "--synthetic" => {
+                if input.is_some() {
+                    return Err(err());
+                }
+                input = Some(SliceInput::Synthetic);
+                i += 1;
+            }
+            "--input" => {
+                if input.is_some() {
+                    return Err(err());
+                }
+                let path = words.get(i + 1).ok_or_else(err)?;
+                if path.trim().is_empty() || path.starts_with("--") {
+                    return Err(err());
+                }
+                input = Some(SliceInput::Worksheet(PathBuf::from(path)));
+                i += 2;
+            }
+            "--ventilation" => {
+                if include_ventilation {
+                    return Err(err());
+                }
+                include_ventilation = true;
+                i += 1;
+            }
+            "--depletion" => {
+                if include_depletion {
+                    return Err(err());
+                }
+                include_depletion = true;
+                i += 1;
+            }
+            _ => return Err(err()),
+        }
+    }
+    let input = input.ok_or_else(err)?;
+    Ok(OpsHaulOptions {
+        input,
+        include_ventilation,
+        include_depletion,
+    })
 }
 
 pub(super) fn parse_blast(words: &[String]) -> Result<SliceInput, String> {
@@ -139,8 +208,178 @@ fn parse_haul_worksheet(
     Ok((gmg, fleet))
 }
 
-pub(super) fn execute_haul(input: &SliceInput, root: &Path) -> Envelope {
-    let (mode, source_json, gmg_in, fleet_in) = match input {
+fn synthetic_ventilation(fleet_id: &str) -> VentilationNetworkInput {
+    VentilationNetworkInput {
+        network_id: format!("{fleet_id}-VENT-BRIDGE"),
+        node_ids: vec!["SURF".into(), "IN-BTM".into(), "WEST".into(), "EAST".into()],
+        branches: vec![
+            AirwayBranch {
+                branch_id: "MAIN-FAN".into(),
+                from_node: "EAST".into(),
+                to_node: "SURF".into(),
+                resistance_atkinson: Qty::new(0.012),
+                regulator_resistance_atkinson: Qty::new(0.0),
+                natural_vent_pressure_pa: Qty::new(75.0),
+                fan_curve: Some(FanCurve::PiecewiseLinear {
+                    points: vec![
+                        FanCurvePoint {
+                            flow_m3_per_s: Qty::new(0.0),
+                            pressure_pa: Qty::new(3000.0),
+                        },
+                        FanCurvePoint {
+                            flow_m3_per_s: Qty::new(150.0),
+                            pressure_pa: Qty::new(2100.0),
+                        },
+                        FanCurvePoint {
+                            flow_m3_per_s: Qty::new(300.0),
+                            pressure_pa: Qty::new(400.0),
+                        },
+                    ],
+                }),
+            },
+            AirwayBranch {
+                branch_id: "INTAKE".into(),
+                from_node: "SURF".into(),
+                to_node: "IN-BTM".into(),
+                resistance_atkinson: Qty::new(0.014),
+                regulator_resistance_atkinson: Qty::new(0.0),
+                natural_vent_pressure_pa: Qty::new(0.0),
+                fan_curve: None,
+            },
+            AirwayBranch {
+                branch_id: "WEST-DRIFT".into(),
+                from_node: "IN-BTM".into(),
+                to_node: "WEST".into(),
+                resistance_atkinson: Qty::new(0.045),
+                regulator_resistance_atkinson: Qty::new(0.010),
+                natural_vent_pressure_pa: Qty::new(0.0),
+                fan_curve: None,
+            },
+            AirwayBranch {
+                branch_id: "EAST-DRIFT".into(),
+                from_node: "IN-BTM".into(),
+                to_node: "EAST".into(),
+                resistance_atkinson: Qty::new(0.032),
+                regulator_resistance_atkinson: Qty::new(0.0),
+                natural_vent_pressure_pa: Qty::new(0.0),
+                fan_curve: None,
+            },
+            AirwayBranch {
+                branch_id: "CROSSCUT".into(),
+                from_node: "WEST".into(),
+                to_node: "EAST".into(),
+                resistance_atkinson: Qty::new(0.080),
+                regulator_resistance_atkinson: Qty::new(0.0),
+                natural_vent_pressure_pa: Qty::new(0.0),
+                fan_curve: None,
+            },
+        ],
+        external_flows: Vec::<NodeExternalFlow>::new(),
+    }
+}
+
+fn synthetic_depletion(fleet_id: &str) -> StopeDepletionInput {
+    let x0 = 540_000.0;
+    let y0 = 4_540_000.0;
+    let z0 = 1_200.0;
+    let planned = build_closed_box_solid(
+        "PLANNED-ST-800",
+        [Qty::new(x0), Qty::new(y0), Qty::new(z0)],
+        [
+            Qty::new(x0 + 20.0),
+            Qty::new(y0 + 10.0),
+            Qty::new(z0 + 30.0),
+        ],
+    );
+    let as_built = build_closed_box_solid(
+        "ASBUILT-ST-800",
+        [Qty::new(x0 + 2.0), Qty::new(y0), Qty::new(z0)],
+        [
+            Qty::new(x0 + 22.0),
+            Qty::new(y0 + 10.0),
+            Qty::new(z0 + 30.0),
+        ],
+    );
+    StopeDepletionInput {
+        stope_id: format!("{fleet_id}-ST-800"),
+        planned_stope: planned,
+        asbuilt_cavity: as_built,
+        ore_bank_density_t_per_bcm: Qty::new(2.75),
+        ore_density_sigma_t_per_bcm: Qty::new(0.05),
+        waste_bank_density_t_per_bcm: Qty::new(2.60),
+        waste_density_sigma_t_per_bcm: Qty::new(0.05),
+        swell_factor_lcm_per_bcm: Qty::new(1.35),
+        swell_factor_sigma: Qty::new(0.03),
+        grid_counts: [11, 2, 2],
+        refinement_depth: 1,
+    }
+}
+
+fn format_ventilation_json(v: &VentilationNetworkReport) -> String {
+    let branches = v
+        .branches
+        .iter()
+        .map(|b| {
+            format!(
+                "{{\"branch_id\":{},\"from_node\":{},\"to_node\":{},\"flow_m3_per_s\":{},\"friction_pressure_drop_pa\":{},\"fan_pressure_pa\":{},\"fan_air_power_kw\":{},\"self_resistance_sensitivity\":{}}}",
+                js(&b.branch_id),
+                js(&b.from_node),
+                js(&b.to_node),
+                fmt_f64(b.flow_m3_per_s.value()),
+                fmt_f64(b.friction_pressure_drop_pa.value()),
+                fmt_f64(b.fan_pressure_pa.value()),
+                fmt_f64(b.fan_air_power_kw.value()),
+                fmt_f64(b.self_resistance_sensitivity.value()),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        "{{\"network_id\":{},\"node_count\":{},\"branch_count\":{},\"fundamental_cycle_count\":{},\"iterations\":{},\"co_content_watts\":{},\"max_kirchhoff_node_residual_m3_per_s\":{},\"max_kirchhoff_loop_residual_pa\":{},\"total_fan_air_power_kw\":{},\"execution_authorized\":{},\"geotechnical_signoff\":{},\"regulatory_compliance_claim\":{},\"digest_hex\":{},\"branches\":[{branches}]}}",
+        js(&v.network_id),
+        v.node_count,
+        v.branch_count,
+        v.fundamental_cycle_count,
+        v.iterations,
+        fmt_f64(v.co_content_watts.value()),
+        fmt_f64(v.max_kirchhoff_node_residual_m3_per_s.value()),
+        fmt_f64(v.max_kirchhoff_loop_residual_pa.value()),
+        fmt_f64(v.total_fan_air_power_kw.value()),
+        v.execution_authorized,
+        v.geotechnical_signoff,
+        v.regulatory_compliance_claim,
+        js(&v.digest_hex),
+    )
+}
+
+fn format_depletion_json(d: &StopeDepletionReport) -> String {
+    format!(
+        "{{\"stope_id\":{},\"planned_volume_m3\":{},\"asbuilt_volume_m3\":{},\"mined_planned_volume_m3\":{},\"overbreak_dilution_volume_m3\":{},\"underbreak_ore_loss_volume_m3\":{},\"overbreak_dilution_fraction\":{},\"stope_recovery_fraction\":{},\"mined_ore_dry_tonnes\":{},\"overbreak_waste_dry_tonnes\":{},\"total_broken_dry_tonnes\":{},\"total_broken_dry_tonnes_sigma\":{},\"loose_bulked_volume_lcm\":{},\"loose_dry_density_t_per_lcm\":{},\"mass_conservation_rel_residual\":{},\"reserve_disclosure_claim\":{},\"execution_authorized\":{},\"geotechnical_signoff\":{},\"regulatory_compliance_claim\":{},\"digest_hex\":{}}}",
+        js(&d.stope_id),
+        fmt_f64(d.planned_volume.nominal_m3.value()),
+        fmt_f64(d.asbuilt_volume.nominal_m3.value()),
+        fmt_f64(d.mined_planned_volume.nominal_m3.value()),
+        fmt_f64(d.overbreak_dilution_volume.nominal_m3.value()),
+        fmt_f64(d.underbreak_ore_loss_volume.nominal_m3.value()),
+        fmt_f64(d.overbreak_dilution_fraction.value()),
+        fmt_f64(d.stope_recovery_fraction.value()),
+        fmt_f64(d.mined_ore_dry_tonnes.value()),
+        fmt_f64(d.overbreak_waste_dry_tonnes.value()),
+        fmt_f64(d.total_broken_dry_tonnes.value()),
+        fmt_f64(d.total_broken_dry_tonnes_sigma.value()),
+        fmt_f64(d.loose_bulked_volume_lcm.value()),
+        fmt_f64(d.loose_dry_density_t_per_lcm.value()),
+        fmt_f64(d.mass_conservation_rel_residual.value()),
+        d.reserve_disclosure_claim,
+        d.execution_authorized,
+        d.geotechnical_signoff,
+        d.regulatory_compliance_claim,
+        js(&d.digest_hex),
+    )
+}
+
+pub(super) fn execute_haul(opts: &OpsHaulOptions, root: &Path) -> Envelope {
+    let (mode, source_json, gmg_in, fleet_in) = match &opts.input {
         SliceInput::Synthetic => {
             let (g, f) = synthetic_haul();
             ("synthetic", "null".to_string(), g, f)
@@ -167,9 +406,36 @@ pub(super) fn execute_haul(input: &SliceInput, root: &Path) -> Envelope {
         Ok(r) => r,
         Err(r) => return Envelope::refused(HAUL_VERB, r, default_next_actions()),
     };
+    let vent = if opts.include_ventilation {
+        match solve_ventilation_network(&synthetic_ventilation(&gmg.fleet_id)) {
+            Ok(v) => Some(v),
+            Err(r) => return Envelope::refused(HAUL_VERB, r, default_next_actions()),
+        }
+    } else {
+        None
+    };
+    let dep = if opts.include_depletion {
+        match evaluate_stope_solid_depletion(&synthetic_depletion(&gmg.fleet_id)) {
+            Ok(d) => Some(d),
+            Err(r) => return Envelope::refused(HAUL_VERB, r, default_next_actions()),
+        }
+    } else {
+        None
+    };
 
+    let mut extra_json = String::new();
+    if let Some(v) = &vent {
+        let _ = write!(
+            extra_json,
+            ",\"ventilation\":{}",
+            format_ventilation_json(v)
+        );
+    }
+    if let Some(d) = &dep {
+        let _ = write!(extra_json, ",\"depletion\":{}", format_depletion_json(d));
+    }
     let payload = format!(
-        "{{\"schema\":{},\"mode\":{},\"source\":{source_json},\"gmg_time_usage\":{{\"fleet_id\":{},\"availability\":{},\"use_of_availability\":{},\"asset_utilization_of_calendar\":{},\"effective_utilization_of_calendar\":{},\"calendar_oee\":{}}},\"queue_bounds\":{{\"match_factor\":{},\"deterministic_loads_per_hour\":{},\"deterministic_shift_tonnes\":{},\"finite_source_loader_utilization\":{},\"finite_source_loads_per_hour\":{},\"finite_source_mean_queue_min\":{},\"finite_source_shift_tonnes\":{}}},\"des\":{{\"num_shifts\":{},\"scored_loads\":{},\"des_loads_per_hour\":{},\"des_mean_queue_min\":{},\"shift_tonnes_p10\":{},\"shift_tonnes_p50\":{},\"shift_tonnes_p90\":{},\"shift_tonnes_mean\":{},\"evidence_class\":{},\"digest_hex\":{}}}}}",
+        "{{\"schema\":{},\"mode\":{},\"source\":{source_json},\"gmg_time_usage\":{{\"fleet_id\":{},\"availability\":{},\"use_of_availability\":{},\"asset_utilization_of_calendar\":{},\"effective_utilization_of_calendar\":{},\"calendar_oee\":{}}},\"queue_bounds\":{{\"match_factor\":{},\"deterministic_loads_per_hour\":{},\"deterministic_shift_tonnes\":{},\"finite_source_loader_utilization\":{},\"finite_source_loads_per_hour\":{},\"finite_source_mean_queue_min\":{},\"finite_source_shift_tonnes\":{}}},\"des\":{{\"num_shifts\":{},\"scored_loads\":{},\"des_loads_per_hour\":{},\"des_mean_queue_min\":{},\"shift_tonnes_p10\":{},\"shift_tonnes_p50\":{},\"shift_tonnes_p90\":{},\"shift_tonnes_mean\":{},\"evidence_class\":{},\"digest_hex\":{}}}{extra_json}}}",
         js(HAUL_SCHEMA),
         js(mode),
         js(&gmg.fleet_id),
@@ -196,8 +462,8 @@ pub(super) fn execute_haul(input: &SliceInput, root: &Path) -> Envelope {
         js(evidence_class_str(des.evidence_class)),
         js(&des.digest_hex),
     );
-    let md = format!(
-        "# Headframe Load & Haul (`{}`)\n\n- Mode: `{mode}`\n- Calendar OEE: `{}`\n- Match factor: `{}` | Finite-source shift tonnes: `{}`\n- DES shift tonnes p10/p50/p90: `{}` / `{}` / `{}` (digest `{}`)\n\n{NO_CLAIM_OPS}\n",
+    let mut md = format!(
+        "# Headframe Load & Haul (`{}`)\n\n- Mode: `{mode}`\n- Calendar OEE: `{}`\n- Match factor: `{}` | Finite-source shift tonnes: `{}`\n- DES shift tonnes p10/p50/p90: `{}` / `{}` / `{}` (digest `{}`)\n",
         gmg.fleet_id,
         fmt_f64(gmg.calendar_oee.value()),
         fmt_f64(bounds.match_factor.value()),
@@ -207,6 +473,31 @@ pub(super) fn execute_haul(input: &SliceInput, root: &Path) -> Envelope {
         fmt_f64(des.shift_tonnes_p90.value()),
         des.digest_hex,
     );
+    if let Some(v) = &vent {
+        let _ = writeln!(
+            md,
+            "- Atkinson ventilation (`{}`): `{} kW` fan air power, max node residual `{}` m³/s, max loop residual `{}` Pa (digest `{}`)",
+            v.network_id,
+            fmt_f64(v.total_fan_air_power_kw.value()),
+            fmt_f64(v.max_kirchhoff_node_residual_m3_per_s.value()),
+            fmt_f64(v.max_kirchhoff_loop_residual_pa.value()),
+            v.digest_hex,
+        );
+    }
+    if let Some(d) = &dep {
+        let _ = writeln!(
+            md,
+            "- 3D LiDAR/CMS volcert depletion (`{}`): mined `{}` m³, overbreak `{}` m³, underbreak `{}` m³, broken dry `{}` t (mass rel residual `{}`, digest `{}`)",
+            d.stope_id,
+            fmt_f64(d.mined_planned_volume.nominal_m3.value()),
+            fmt_f64(d.overbreak_dilution_volume.nominal_m3.value()),
+            fmt_f64(d.underbreak_ore_loss_volume.nominal_m3.value()),
+            fmt_f64(d.total_broken_dry_tonnes.value()),
+            fmt_f64(d.mass_conservation_rel_residual.value()),
+            d.digest_hex,
+        );
+    }
+    let _ = writeln!(md, "\n{NO_CLAIM_OPS}");
     let mut env = Envelope::ok(HAUL_VERB, payload, default_next_actions());
     env.certificate = Some(des.digest_hex);
     env.no_claim = Some(NO_CLAIM_OPS);
@@ -644,4 +935,54 @@ pub(super) fn execute_plan(input: &SliceInput, root: &Path) -> Envelope {
     env.no_claim = Some(NO_CLAIM_PLAN);
     env.rendered_markdown = Some(md);
     env
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(items: &[&str]) -> Vec<String> {
+        items.iter().map(|v| (*v).to_string()).collect()
+    }
+
+    #[test]
+    fn parse_haul_handles_ventilation_and_depletion_flags_strictly() {
+        let base = parse_haul(&s(&["ops", "haul", "--synthetic"])).expect("base");
+        assert_eq!(base.input, SliceInput::Synthetic);
+        assert!(!base.include_ventilation && !base.include_depletion);
+
+        let both = parse_haul(&s(&[
+            "ops",
+            "haul",
+            "--depletion",
+            "--synthetic",
+            "--ventilation",
+        ]))
+        .expect("both flags any order");
+        assert!(both.include_ventilation && both.include_depletion);
+
+        // Duplicate flags, unknown flags, and missing input source refuse cleanly.
+        assert!(
+            parse_haul(&s(&[
+                "ops",
+                "haul",
+                "--synthetic",
+                "--ventilation",
+                "--ventilation"
+            ]))
+            .is_err()
+        );
+        assert!(
+            parse_haul(&s(&[
+                "ops",
+                "haul",
+                "--synthetic",
+                "--depletion",
+                "--depletion"
+            ]))
+            .is_err()
+        );
+        assert!(parse_haul(&s(&["ops", "haul", "--ventilation"])).is_err());
+        assert!(parse_haul(&s(&["ops", "haul", "--synthetic", "--bogus"])).is_err());
+    }
 }

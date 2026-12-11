@@ -336,3 +336,10 @@ path = "fuzz_targets/postidx_wire.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "drlr_wire"
+path = "fuzz_targets/drlr_wire.rs"
+test = false
+doc = false
+bench = false

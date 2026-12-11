@@ -720,7 +720,7 @@ description = "Check pseudonymous shift-roster fatigue and statutory-role feasib
 path = "ops haul"
 subsystem = "Headframe"
 mutates_authority = false
-description = "Compute Headframe GMG calendar-time OEE, finite-source M/M/c//N queue bounds, and deterministic Philox-seeded load-and-haul discrete-event simulation"
+description = "Compute Headframe GMG calendar-time OEE, finite-source M/M/c//N queue bounds, deterministic Philox-seeded load-and-haul DES, and optional Atkinson co-content ventilation (--ventilation) and 3D LiDAR volcert solid depletion (--depletion)"
 
 [[verb]]
 path = "ops blast"

@@ -460,7 +460,7 @@ def main() -> None:
                                       "met_balance", "lab_certificate", "redact", "minelib_report",
                                       "evidence_rows", "col_array", "macaroon", "sync_wire",
                                       "core_certs", "fmt_post_1", "telemetry_wire", "claim_repr",
-                                      "reserves_wire", "recon_cert", "postidx_wire")}
+                                      "reserves_wire", "recon_cert", "postidx_wire", "drlr_wire")}
 
     # omf: every geometry and attribute type in v1 and v2 pages, then with pages and row groups split small and
     # bit-packed levels; then the omf-rust samples, when FMINE_OMF_DIR names a checkout.
@@ -1083,6 +1083,48 @@ def main() -> None:
     seeds["recon_cert"] += [
         bytes([1]) + rcrb_probe,
         bytes([0]) + frame(b"RCRT", 1, rcrb_probe),
+    ]
+
+    # drlr_wire: DRLR v1 Corebox records (selector bit 0 = 1 wraps body with valid FMNE CRC32C).
+    quad_stamp = struct.pack("<qqqqq", 1000, 2000, 3000, 4000, 5000)
+    drlr_collar = (
+        bytes([1]) + put_str("DDH-SYN-01") + bytes([1]) + put_str("SYN-PROG")
+        + bytes([0, 0]) + bytes([0])
+    )
+    drlr_structure = (
+        bytes([15]) + put_str("STR-01") + put_str("DDH-SYN-01") + struct.pack("<Q", 125_000)
+        + bytes([1]) + struct.pack("<d", 45.0) + bytes([1]) + struct.pack("<d", 120.0)
+        + struct.pack("<dd", 55.0, 210.0) + put_str("fault") + put_str("DOM-1")
+        + quad_stamp + bytes([0])
+    )
+    drlr_density = (
+        bytes([16]) + put_str("DEN-01") + put_str("DDH-SYN-01") + struct.pack("<QQ", 100_000, 102_000)
+        + bytes([1, 1]) + struct.pack("<d", 2.75) + bytes([1]) + struct.pack("<d", 3.5)
+        + put_str("DOM-1") + quad_stamp + bytes([0])
+    )
+    drlr_geomet = (
+        bytes([17]) + put_str("GEO-01") + put_str("DDH-SYN-01")
+        + struct.pack("<I", 1) + put_str("INT-01") + put_str("BWI") + put_str("LAB-SYN")
+        + bytes([1]) + struct.pack("<d", 14.5) + bytes([0])
+        + bytes([1]) + struct.pack("<d", 42.0) + bytes([1]) + struct.pack("<d", 89.2)
+        + quad_stamp + bytes([0])
+    )
+    drlr_geotech = (
+        bytes([18]) + put_str("GTC-01") + put_str("DDH-SYN-01") + struct.pack("<QQ", 50_000, 53_000)
+        + bytes([1]) + struct.pack("<d", 82.0) + bytes([1]) + struct.pack("<d", 12.5)
+        + bytes([1]) + struct.pack("<d", 68.0) + put_str("DOM-1")
+        + quad_stamp + bytes([0])
+    )
+    drlr_oom_probe = bytes([17]) + put_str("GEO-OOM") + put_str("DDH-1") + struct.pack("<I", 10_000_000)
+    seeds["drlr_wire"] += [
+        bytes([1]) + drlr_collar,
+        bytes([0]) + frame(b"DRLR", 1, drlr_collar),
+        bytes([1]) + drlr_structure,
+        bytes([0]) + frame(b"DRLR", 1, drlr_structure),
+        bytes([1]) + drlr_density,
+        bytes([1]) + drlr_geomet,
+        bytes([1]) + drlr_geotech,
+        bytes([1]) + drlr_oom_probe,
     ]
 
     for target, items in seeds.items():
