@@ -3,6 +3,7 @@
 
 pub mod anchor;
 pub mod cert;
+pub mod clearance;
 pub mod codec;
 pub mod det;
 pub mod hash;
@@ -15,6 +16,9 @@ pub use anchor::{FMT_ANCHOR_V1, LedgerAnchor, SourceAnchor};
 pub use cert::{
     CertError, Certificate, DeterminismClass, FMT_CERT_MIN_VERSION, FMT_CERT_V1, InputDigest,
     TAG_CERT,
+};
+pub use clearance::{
+    ClearanceError, FMT_CLEARANCE_V1, RecoveryClearance, RecoverySegmentHead, TAG_CLEARANCE,
 };
 pub use codec::{CodecError, Decoder, Encoder, MAGIC_FMNE, crc32c};
 pub use hash::{Blake3, Digest32, blake3_hash, sha256};

@@ -1,11 +1,12 @@
-//! `fmine-core` certificate and outbox wire decoders (`FMT-CERT-1`, `FMT-PCERT-1`, `FOUT`;
-//! BD-096, BD-253, BD-216, PO-PORT-1).
+//! `fmine-core` certificate, recovery and outbox decoders (`FMT-CERT-1`, `FMT-PCERT-1`, `CLRN`, `FOUT`;
+//! BD-096, BD-253, bd-87xv.1, BD-216, PO-PORT-1).
 //!
-//! Every accepted certificate or outbox intent must decode identically twice, verify its own
+//! Every accepted certificate, clearance or outbox intent must decode identically twice, verify its own
 //! digest, re-encode byte-for-byte identically, and never violate `INV-002` authority boundaries.
 #![no_main]
 
 use fmine_core::cert::{Certificate, FMT_CERT_V1, TAG_CERT};
+use fmine_core::clearance::{FMT_CLEARANCE_V1, RecoveryClearance, TAG_CLEARANCE};
 use fmine_core::outbox::{FaOutboxIntent, split_signed_fa_outbox};
 use fmine_core::plan_cert::{FMT_PLANCERT_V1, PlanCertificate, TAG_PLAN_CERT};
 use fmine_fuzz::shape;
@@ -59,5 +60,25 @@ fuzz_target!(|data: &[u8]| {
                 );
             }
         }
+    }
+    // Keep the existing three-way corpus routing unchanged; every input also exercises CLRN.
+    let bytes = shape(shape_mode, TAG_CLEARANCE, FMT_CLEARANCE_V1, rest);
+    let first = RecoveryClearance::from_bytes(&bytes);
+    assert_eq!(first, RecoveryClearance::from_bytes(&bytes));
+    if let Ok(clearance) = first {
+        assert!(
+            clearance
+                .verify_against_heads(clearance.segment_heads(), clearance.obligation_head())
+                .is_ok()
+        );
+        assert!(!clearance.reserve_disclosure_claim());
+        assert!(!clearance.execution_authorized());
+        assert!(!clearance.geotechnical_signoff());
+        assert!(!clearance.regulatory_compliance_claim());
+        assert_eq!(
+            clearance.to_bytes().expect("accepted CLRN must re-encode"),
+            bytes,
+            "non-canonical CLRN frame accepted"
+        );
     }
 });

@@ -9,7 +9,7 @@ Three files are lifted from frankensim at `20463525d9775a18c1b237d2676f364f36717
 - **Layer:** S0
 - **Subsystem:** Bedrock
 - **LOC budget:** 12,000 planned / 14,000 ceiling
-- **Allowed Module Families:** `["id", "codec", "hash", "det", "rand", "anchor", "cert", "plan_cert", "outbox"]`
+- **Allowed Module Families:** `["id", "codec", "hash", "det", "rand", "anchor", "cert", "plan_cert", "outbox", "clearance"]`
 
 ## 2. Inputs
 Byte slices (hashing, frame decoding), ID strings (`ObjectId` parsing), `f64` arguments (`det`), `RngKey` 6-tuples `(seed_root, partition, domain, var_group, realization, brick)` (`rand`), and `LedgerAnchor` fields. It reads no files and no registries.
@@ -19,15 +19,24 @@ Byte slices (hashing, frame decoding), ID strings (`ObjectId` parsing), `f64` ar
 
 - DESIGN (BD-216). `FaOutboxIntent` frames the exact FA-mode Original draft and its slot and book
   scope with the `FOUT` v1 tag. The bridge adds a 64-byte Ed25519 signature over this frame.
+- DESIGN (bd-87xv.1). `RecoveryClearance` binds a complete, canonically ordered inventory of relative segment
+  paths and verified file BLAKE3 roots to the obligation journal's logical head. The `CLRN` v1 frame has a
+  BLAKE3 body digest, CRC32C, and four literal false `INV-002` flags. It does not authenticate its issuer or
+  verify files; consumers verify the live chains and compare the exact inventory before using it for recovery.
 
 ## 4. Invariants
 - A frame decodes only with its magic, tag, a supported version (N or N-1), in-bounds lengths, no trailing bytes and a matching CRC32C: `test_frame_roundtrip_and_tamper_detection`, `test_crc32c_iscsi_known_answer`.
 - A set written with `put_canonical_seq` has one encoding, and reads back equal: `test_canonical_seq_round_trips_and_refuses_disorder`.
 - ID text and bytes round-trip for all 16 prefixes, in a fixed order: `test_all_prefixes_roundtrip_and_order`, `test_id_display_and_parse_property_seeded` (10,000 seeded rounds).
 - A version-0 (N-1) anchor still decodes: `test_anchor_v1_and_n_minus_1_roundtrip`.
+- A recovery clearance refuses missing, extra, renamed or changed segment heads and a changed obligation head;
+  its decoder bounds the inventory count against remaining frame bytes before allocating. The empty inventory
+  matches only an empty live inventory, never every inventory (`clearance::tests`).
 
 ## 5. Refusals
 No `FMINE-REF-nnn` code is emitted here; callers map these typed errors.
+- `ClearanceError` separates malformed frames, invalid relative identifiers, duplicate/disordered inventory,
+  nonzero authority flags, altered body digests, segment inventory mismatches, and obligation head mismatches.
 - `IdParseError`: `UnknownPrefix`, `InvalidHexLength`, `InvalidHexChar` (`src/id.rs:111`); `test_invalid_ids_refused`.
 - `CodecError`: `InvalidMagic`, `UnexpectedTag`, `UnsupportedVersion`, `UnexpectedEof`, `LengthOutOfBounds`, `InvalidUtf8`, `NonCanonicalOrder`, `TrailingBytes`, `CrcMismatch` (`src/codec.rs:14`). Each has a test that triggers it: `test_each_header_error_is_its_own_variant`, `test_each_body_error_is_its_own_variant`, `test_canonical_seq_round_trips_and_refuses_disorder`, `test_frame_roundtrip_and_tamper_detection`.
 - `Encoder::put_canonical_seq` refuses elements that are not strictly ascending (`NonCanonicalOrder`) and writes nothing; `Encoder::try_put_bytes`, `try_put_str`, and `try_put_bytes_bounded` refuse slices exceeding `MAX_FRAME_BYTES` (or the tighter caller cap) with `LengthOutOfBounds` and write nothing (`test_try_put_bytes_and_str_roundtrip_and_refuse_oversized`). `Decoder::remaining` exposes unread body bytes so wire decoders can reject hostile counts before `Vec::with_capacity`. `Decoder::get_canonical_seq` refuses a count over its bound (`LengthOutOfBounds`) and a repeated or out-of-order element (`NonCanonicalOrder`), and reserves memory for no more elements than there are bytes left.
@@ -49,6 +58,8 @@ Not applicable: the crate emits digests, identifiers and numbers, not Claims, so
 - `det` golden digest over 10^4 inputs, pinned in `test_golden_hash_10k_inputs` (`927a7106…1684`). Verified bit-identical across all three `PO-NUM-2` targets: `x86_64-unknown-linux-gnu`, `aarch64-apple-darwin`, and `wasm32-unknown-unknown` (`crates/xtask/tests/po_num_2_wasm32.rs` + `web/src/engine.test.ts`, executing `web/wasm/pkg/engine.wasm` with zero imports).
 
 ## 10. Known gaps
+- Recovery-clearance serialization and exact comparison alone do not discharge runtime recovery or prove that
+  an inspector verified the chains. Daemon and `doctor` wiring remain part of `bd-87xv.1`.
 - BD-017 (bd-017): the codec and certificate/outbox frames have coverage-guided fuzz targets (`fuzz/fuzz_targets/codec.rs`, `anchor.rs`, `journal.rs`, and `core_certs.rs` covering `FMT-CERT-1`, `FMT-PCERT-1`, `FOUT`, and `split_signed_fa_outbox`, run by `scripts/fuzz.sh`; `core_certs` 10 s release+debug-assertions smoke run: `3,428,561` executions, `cov 616`, `ft 835`, `29 MiB` peak RSS, `0` findings), but no 24 h `PO-PORT-1` run and no record of one yet.
 - Legacy infallible `Encoder::put_bytes` / `put_str` retain clamping at `u32::MAX` for existing callers; new or untrusted callers should use the fallible `Encoder::try_put_bytes`, `try_put_str`, and `try_put_bytes_bounded` (capped at `MAX_FRAME_BYTES`, zero bytes written on refusal).
 - BD-016, BD-018, BD-019, BD-020 (bd-016, bd-018, bd-019, bd-020): the code and tests exist, but each stays open behind the GATE-LAYERS-00 chain (bd-016 waits on bd-015, which waits on bd-012). BD-021 (bd-021) also waits on BD-017.
@@ -56,6 +67,8 @@ Not applicable: the crate emits digests, identifiers and numbers, not Claims, so
 - No frame format uses `put_canonical_seq`/`get_canonical_seq` yet. `fmine-claim`'s reliance codec checks its Claim-id order by hand (`decode_claims`) and refuses disorder with FMINE-REF-107; moving it onto the shared reader would turn that into the 502 its codec errors map to, which is the reliance owner's call.
 
 ## 11. Public API
+- `clearance::{RecoveryClearance, RecoverySegmentHead, ClearanceError, FMT_CLEARANCE_V1, TAG_CLEARANCE,
+  MAX_CLEARANCE_SEGMENTS, MAX_CLEARANCE_ID_BYTES}`
 - `outbox::{FaOutboxIntent, MAX_FA_OUTBOX_BYTES, signed_fa_outbox_bytes, split_signed_fa_outbox}`
 - `id::{PrefixKind, ObjectId, IdParseError}`
 - `codec::{MAGIC_FMNE, MAX_FRAME_BYTES, CodecError, Encoder, Decoder, crc32c}` (`Encoder::{try_put_bytes, try_put_str, try_put_bytes_bounded}` refuse slices above `MAX_FRAME_BYTES`; `Decoder::remaining` returns unread body bytes)
