@@ -508,27 +508,53 @@ impl WallPostingIndex {
     /// Ingests one document `(doc_id, body)` into this wall's bounded staging buffer, flushing
     /// automatically to an immutable `FMT-POSTIDX-1` run when the buffer reaches `flush_threshold_docs`.
     ///
-    /// If `doc_id` already exists in a flushed run, the old version is tombstoned before staging
-    /// the replacement (wait: to keep per-run doc IDs cleanly versioned on update, pass a fresh
-    /// monotonic `doc_id` and call [`Self::tombstone`] on the superseded `doc_id`!).
-    ///
     /// # Errors
     /// Returns `FMINE-REF-506` / `FMINE-REF-505` if an automatic run flush fails.
     pub fn ingest_doc(&mut self, doc_id: u32, body: &str) -> Result<(), Refusal> {
         self.tombstones.remove(&doc_id);
-        let tokens = tokenize_ascii(body);
-        let doc_len = tokens.len().min(usize::from(u16::MAX)) as u16;
-        self.staged_docs.insert(doc_id, doc_len);
-        let mut uniq = BTreeSet::new();
-        for tok in tokens {
-            uniq.insert(tok);
-        }
-        for tok in uniq {
-            let list = self.staged_terms.entry(tok).or_default();
-            if list.last().copied() != Some(doc_id) {
-                list.push(doc_id);
+        // Fast ASCII lowercase path avoids per-document `String` heap allocations when terms are
+        // already present in `staged_terms` (critical for 10^6+ low-vocabulary streaming ingest).
+        let is_lower_ascii = body.bytes().all(|b| !b.is_ascii_uppercase());
+        let mut token_count = 0usize;
+        if is_lower_ascii {
+            let bytes = body.as_bytes();
+            let mut i = 0usize;
+            while i < bytes.len() {
+                while i < bytes.len() && !(bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    i += 1;
+                }
+                let start = i;
+                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    i += 1;
+                }
+                let len = i - start;
+                if len > 0 && len <= fmine_array::postidx::MAX_TERM_BYTES {
+                    token_count += 1;
+                    let tok = &body[start..i];
+                    if let Some(list) = self.staged_terms.get_mut(tok) {
+                        if list.last().copied() != Some(doc_id) {
+                            list.push(doc_id);
+                        }
+                    } else {
+                        self.staged_terms.insert(tok.to_string(), vec![doc_id]);
+                    }
+                }
+            }
+        } else {
+            let tokens = tokenize_ascii(body);
+            token_count = tokens.len();
+            for tok in tokens {
+                if let Some(list) = self.staged_terms.get_mut(&tok) {
+                    if list.last().copied() != Some(doc_id) {
+                        list.push(doc_id);
+                    }
+                } else {
+                    self.staged_terms.insert(tok, vec![doc_id]);
+                }
             }
         }
+        let doc_len = token_count.min(usize::from(u16::MAX)) as u16;
+        self.staged_docs.insert(doc_id, doc_len);
         if self.staged_docs.len() >= self.flush_threshold_docs {
             self.flush()?;
         }
