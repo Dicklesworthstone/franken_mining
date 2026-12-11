@@ -166,8 +166,13 @@ fn m0_full_surface_truth_coherence_positive_and_four_planted_negative_controls()
     let drift_rep = xtask::contracts::check_docs_drift(&root).expect("check-docs-drift pass");
     assert_eq!(drift_rep.violations, 0);
     assert_eq!(drift_rep.crate_count, 60);
-    assert_eq!(drift_rep.verb_count, 128);
-    assert_eq!(drift_rep.fuzz_targets, 42);
+    let catalog = xtask::verbs::check_verbs(&root).expect("CLI registry parity");
+    let manifest = fs::read_to_string(root.join("fuzz/Cargo.toml")).expect("fuzz manifest");
+    assert_eq!(drift_rep.verb_count, catalog.rows);
+    assert_eq!(
+        drift_rep.fuzz_targets,
+        manifest.lines().filter(|l| l.trim() == "[[bin]]").count()
+    );
     logs.push(jsonl_record(
         "xtask_check_docs_drift",
         "positive",

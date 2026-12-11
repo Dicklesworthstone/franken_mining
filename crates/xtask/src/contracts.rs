@@ -1131,8 +1131,11 @@ mod tests {
         let rep = check_docs_drift(&root).expect("real workspace docs must pass check-docs-drift");
         assert_eq!(rep.docs_checked, 4);
         assert_eq!(rep.crate_count, 60);
-        assert_eq!(rep.verb_count, 128);
-        assert_eq!(rep.fuzz_targets, 41);
+        let catalog = crate::verbs::check_verbs(&root).expect("registry and CLI catalog agree");
+        let manifest = fs::read_to_string(root.join("fuzz/Cargo.toml")).expect("fuzz manifest");
+        let binaries = manifest.lines().filter(|l| l.trim() == "[[bin]]").count();
+        assert_eq!(rep.verb_count, catalog.rows);
+        assert_eq!(rep.fuzz_targets, binaries);
         assert_eq!(rep.violations, 0);
         assert!(rep.log_line().contains("\"verdict\":\"PASS\""));
     }
@@ -1140,7 +1143,8 @@ mod tests {
     #[test]
     fn test_docs_drift_catches_stale_fuzz_count_deleted_workflow_and_stale_verb_count() {
         let (root, _g) = setup_docs_drift_fixture("mutants");
-        assert!(check_docs_drift(&root).is_ok());
+        let report = check_docs_drift(&root).expect("consistent fixture");
+        assert_eq!((report.verb_count, report.fuzz_targets), (3, 2));
 
         // Mutant (a): stale fuzz-target count in THREAT-MODEL-M0.md fails.
         fs::write(

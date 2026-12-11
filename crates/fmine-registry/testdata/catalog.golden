@@ -74,7 +74,7 @@ FMINE-REF-505
 FMINE-REF-506
 FMINE-REF-507
 FMINE-REF-508
-[verbs] 128
+[verbs] 129
 decide card
 decide production
 decide investment
@@ -183,6 +183,7 @@ drill composite
 drill qaqc
 drill blanks
 drill duplicates
+drill umpire
 drill monitor
 drill censored
 drill verify-index
