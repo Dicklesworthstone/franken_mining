@@ -4,9 +4,9 @@
 //!
 //! Tracks the plan's eight obligation families (`OB-SYNC-ACK`, `OB-SEAL`, `OB-POST`, `OB-REVIEW`, `OB-EFFECT`,
 //! `OB-LAB`, `OB-TARP`, `OB-COMMIT`) scoped to owning regions. Every state transition (`Opened`, `Resolved`,
-//! `Aborted`) is recorded in an append-only journal that replays deterministically. Closing a region while any
-//! obligation owned by that region remains `Open` refuses with [`ObligationError::RegionLeak`] (`PO-BED-5`: no
-//! silent obligation leak on region close).
+//! `Aborted`, `Indeterminate`) is recorded in an append-only journal that replays deterministically. Closing a
+//! region while an obligation remains unresolved refuses with [`ObligationError::RegionLeak`] (`PO-BED-5`).
+//! A linear [`ObligationLease`] records an indeterminate outcome when dropped without an explicit disposition.
 //!
 //! [`ObligationRegistry`] holds the journal in memory. [`DurableObligationRegistry`] writes each transition to a
 //! ledger segment through `fmine-ledger`'s `SemanticSegmentWriter` before it counts, so the journal survives a
@@ -17,9 +17,9 @@ use std::fmt;
 use std::path::Path;
 
 use fmine_core::anchor::{FMT_ANCHOR_V1, LedgerAnchor};
-use fmine_core::codec::{Decoder, Encoder};
 use fmine_core::hash::Digest32;
-use fmine_ledger::batch::{DeltaBatch, DeltaKind, DeltaOp, FMT_LEDGER_V2};
+use fmine_core::obligation_event::ObligationEvent;
+use fmine_ledger::batch::{DeltaBatch, DeltaKind, DeltaOp, FMT_LEDGER_V2, LedgerError};
 use fmine_ledger::l0::{CellSnapshot, L0Error, L0Ledger};
 use fmine_ledger::segment::{
     SegmentChainInspection, SegmentChainWriter, SemanticSegmentWriter, VerifiedSegment,
@@ -89,6 +89,16 @@ pub enum ObligationState {
     Open,
     Resolved,
     Aborted,
+    /// An effect may have happened; reconcile by the original id before closing the reservation.
+    Indeterminate,
+}
+
+impl ObligationState {
+    /// Both a live operation and an uncertain outcome retain their durable reservation.
+    #[must_use]
+    pub const fn is_unresolved(self) -> bool {
+        matches!(self, Self::Open | Self::Indeterminate)
+    }
 }
 
 /// Durable metadata for one obligation entry.
@@ -98,6 +108,8 @@ pub struct ObligationRecord {
     pub kind: ObligationKind,
     pub owner_region: RegionKind,
     pub opened_at_ns: i64,
+    /// Caller-supplied time of the last accepted transition, including an indeterminate outcome.
+    pub last_transition_at_ns: i64,
     pub closed_at_ns: Option<i64>,
     pub state: ObligationState,
     pub resolution_note: Option<String>,
@@ -122,6 +134,31 @@ pub enum ObligationJournalEvent {
         at_ns: i64,
         reason: String,
     },
+    Indeterminate {
+        obligation_id: String,
+        at_ns: i64,
+        reason: String,
+    },
+}
+
+impl ObligationJournalEvent {
+    fn obligation_id(&self) -> &str {
+        match self {
+            Self::Opened { obligation_id, .. }
+            | Self::Resolved { obligation_id, .. }
+            | Self::Aborted { obligation_id, .. }
+            | Self::Indeterminate { obligation_id, .. } => obligation_id,
+        }
+    }
+
+    const fn at_ns(&self) -> i64 {
+        match self {
+            Self::Opened { at_ns, .. }
+            | Self::Resolved { at_ns, .. }
+            | Self::Aborted { at_ns, .. }
+            | Self::Indeterminate { at_ns, .. } => *at_ns,
+        }
+    }
 }
 
 /// Typed errors raised by [`ObligationRegistry`].
@@ -143,7 +180,12 @@ pub enum ObligationError {
         opened_at_ns: i64,
         at_ns: i64,
     },
-    /// `PO-BED-5`: attempted to close `region` while obligations remained `Open`.
+    TransitionTimeWentBack {
+        obligation_id: String,
+        last_transition_at_ns: i64,
+        at_ns: i64,
+    },
+    /// `PO-BED-5`: attempted to close `region` while obligations remained unresolved.
     RegionLeak {
         region: RegionKind,
         open_obligation_ids: Vec<String>,
@@ -181,7 +223,15 @@ impl fmt::Display for ObligationError {
                 at_ns,
             } => write!(
                 f,
-                "obligation '{obligation_id}' close time {at_ns} precedes opened_at_ns {opened_at_ns}"
+                "obligation '{obligation_id}' transition time {at_ns} precedes opened_at_ns {opened_at_ns}"
+            ),
+            Self::TransitionTimeWentBack {
+                obligation_id,
+                last_transition_at_ns,
+                at_ns,
+            } => write!(
+                f,
+                "obligation '{obligation_id}' transition time {at_ns} precedes last_transition_at_ns {last_transition_at_ns}"
             ),
             Self::RegionLeak {
                 region,
@@ -220,30 +270,7 @@ impl ObligationRegistry {
     pub fn replay(events: &[ObligationJournalEvent]) -> Result<Self, ObligationError> {
         let mut reg = Self::new();
         for ev in events {
-            match ev {
-                ObligationJournalEvent::Opened {
-                    obligation_id,
-                    kind,
-                    owner_region,
-                    at_ns,
-                } => {
-                    reg.open(obligation_id.clone(), *kind, *owner_region, *at_ns)?;
-                }
-                ObligationJournalEvent::Resolved {
-                    obligation_id,
-                    at_ns,
-                    note,
-                } => {
-                    reg.resolve(obligation_id, *at_ns, note.clone())?;
-                }
-                ObligationJournalEvent::Aborted {
-                    obligation_id,
-                    at_ns,
-                    reason,
-                } => {
-                    reg.abort(obligation_id, *at_ns, reason.clone())?;
-                }
-            }
+            reg.apply_event(ev.clone())?;
         }
         Ok(reg)
     }
@@ -256,117 +283,63 @@ impl ObligationRegistry {
         owner_region: RegionKind,
         at_ns: i64,
     ) -> Result<(), ObligationError> {
-        let obligation_id = obligation_id.into();
-        if obligation_id.trim().is_empty() {
-            return Err(ObligationError::EmptyId);
-        }
-        if self.records.contains_key(&obligation_id) {
-            return Err(ObligationError::DuplicateId { obligation_id });
-        }
-        self.records.insert(
-            obligation_id.clone(),
-            ObligationRecord {
-                obligation_id: obligation_id.clone(),
-                kind,
-                owner_region,
-                opened_at_ns: at_ns,
-                closed_at_ns: None,
-                state: ObligationState::Open,
-                resolution_note: None,
-            },
-        );
-        self.journal.push(ObligationJournalEvent::Opened {
-            obligation_id,
+        self.apply_event(ObligationJournalEvent::Opened {
+            obligation_id: obligation_id.into(),
             kind,
             owner_region,
             at_ns,
-        });
-        Ok(())
+        })
     }
 
-    /// Mark an open obligation as `Resolved`.
+    /// Reconcile an unresolved obligation as `Resolved`.
     pub fn resolve(
         &mut self,
         obligation_id: &str,
         at_ns: i64,
         note: impl Into<String>,
     ) -> Result<(), ObligationError> {
-        let rec =
-            self.records
-                .get_mut(obligation_id)
-                .ok_or_else(|| ObligationError::UnknownId {
-                    obligation_id: obligation_id.to_string(),
-                })?;
-        if rec.state != ObligationState::Open {
-            return Err(ObligationError::AlreadyClosed {
-                obligation_id: obligation_id.to_string(),
-                state: rec.state,
-            });
-        }
-        if at_ns < rec.opened_at_ns {
-            return Err(ObligationError::TimeWentBack {
-                obligation_id: obligation_id.to_string(),
-                opened_at_ns: rec.opened_at_ns,
-                at_ns,
-            });
-        }
-        let note = note.into();
-        rec.state = ObligationState::Resolved;
-        rec.closed_at_ns = Some(at_ns);
-        rec.resolution_note = Some(note.clone());
-        self.journal.push(ObligationJournalEvent::Resolved {
+        self.apply_event(ObligationJournalEvent::Resolved {
             obligation_id: obligation_id.to_string(),
             at_ns,
-            note,
-        });
-        Ok(())
+            note: note.into(),
+        })
     }
 
-    /// Mark an open obligation as explicitly `Aborted` (never silently dropped).
+    /// Reconcile an unresolved obligation as explicitly `Aborted` (never silently dropped).
     pub fn abort(
         &mut self,
         obligation_id: &str,
         at_ns: i64,
         reason: impl Into<String>,
     ) -> Result<(), ObligationError> {
-        let rec =
-            self.records
-                .get_mut(obligation_id)
-                .ok_or_else(|| ObligationError::UnknownId {
-                    obligation_id: obligation_id.to_string(),
-                })?;
-        if rec.state != ObligationState::Open {
-            return Err(ObligationError::AlreadyClosed {
-                obligation_id: obligation_id.to_string(),
-                state: rec.state,
-            });
-        }
-        if at_ns < rec.opened_at_ns {
-            return Err(ObligationError::TimeWentBack {
-                obligation_id: obligation_id.to_string(),
-                opened_at_ns: rec.opened_at_ns,
-                at_ns,
-            });
-        }
-        let reason = reason.into();
-        rec.state = ObligationState::Aborted;
-        rec.closed_at_ns = Some(at_ns);
-        rec.resolution_note = Some(reason.clone());
-        self.journal.push(ObligationJournalEvent::Aborted {
+        self.apply_event(ObligationJournalEvent::Aborted {
             obligation_id: obligation_id.to_string(),
             at_ns,
-            reason,
-        });
-        Ok(())
+            reason: reason.into(),
+        })
+    }
+
+    /// Record uncertainty without closing the reservation or permitting region close.
+    pub fn indeterminate(
+        &mut self,
+        obligation_id: &str,
+        at_ns: i64,
+        reason: impl Into<String>,
+    ) -> Result<(), ObligationError> {
+        self.apply_event(ObligationJournalEvent::Indeterminate {
+            obligation_id: obligation_id.to_string(),
+            at_ns,
+            reason: reason.into(),
+        })
     }
 
     /// Enforce `PO-BED-5`: closing `region` succeeds ONLY when zero obligations owned by `region`
-    /// remain `Open`. Returns `Err(ObligationError::RegionLeak)` naming every leaked obligation.
+    /// remain unresolved. Returns `Err(ObligationError::RegionLeak)` naming every leaked obligation.
     pub fn check_region_close(&self, region: RegionKind) -> Result<(), ObligationError> {
         let open: Vec<String> = self
             .records
             .values()
-            .filter(|r| r.owner_region == region && r.state == ObligationState::Open)
+            .filter(|r| r.owner_region == region && r.state.is_unresolved())
             .map(|r| r.obligation_id.clone())
             .collect();
         if open.is_empty() {
@@ -379,12 +352,12 @@ impl ObligationRegistry {
         }
     }
 
-    /// All currently open obligations across all regions (for `fmine doctor` / crash recovery).
+    /// All unresolved obligations, including indeterminate outcomes (for doctor / crash recovery).
     #[must_use]
     pub fn open_obligations(&self) -> Vec<&ObligationRecord> {
         self.records
             .values()
-            .filter(|r| r.state == ObligationState::Open)
+            .filter(|r| r.state.is_unresolved())
             .collect()
     }
 
@@ -400,31 +373,97 @@ impl ObligationRegistry {
         self.records.get(obligation_id)
     }
 
-    /// Take back the last transition, which the durable store refused.
-    fn undo_last(&mut self) {
-        match self.journal.pop() {
-            Some(ObligationJournalEvent::Opened { obligation_id, .. }) => {
-                self.records.remove(&obligation_id);
+    fn apply_event(&mut self, event: ObligationJournalEvent) -> Result<(), ObligationError> {
+        let next = self.prepare_event(&event)?;
+        self.commit_event(next, event);
+        Ok(())
+    }
+
+    /// Prepare only the changed record. A durable caller publishes it after the append succeeds,
+    /// so a refused resolution preserves the entire prior indeterminate record without rollback.
+    fn prepare_event(
+        &self,
+        event: &ObligationJournalEvent,
+    ) -> Result<ObligationRecord, ObligationError> {
+        let obligation_id = event.obligation_id();
+        let at_ns = event.at_ns();
+        if let ObligationJournalEvent::Opened {
+            kind, owner_region, ..
+        } = event
+        {
+            if obligation_id.trim().is_empty() {
+                return Err(ObligationError::EmptyId);
             }
-            Some(
-                ObligationJournalEvent::Resolved { obligation_id, .. }
-                | ObligationJournalEvent::Aborted { obligation_id, .. },
-            ) => {
-                if let Some(rec) = self.records.get_mut(&obligation_id) {
-                    rec.state = ObligationState::Open;
-                    rec.closed_at_ns = None;
-                    rec.resolution_note = None;
-                }
+            if self.records.contains_key(obligation_id) {
+                return Err(ObligationError::DuplicateId {
+                    obligation_id: obligation_id.to_string(),
+                });
             }
-            None => {}
+            return Ok(ObligationRecord {
+                obligation_id: obligation_id.to_string(),
+                kind: *kind,
+                owner_region: *owner_region,
+                opened_at_ns: at_ns,
+                last_transition_at_ns: at_ns,
+                closed_at_ns: None,
+                state: ObligationState::Open,
+                resolution_note: None,
+            });
         }
+        let prior = self
+            .records
+            .get(obligation_id)
+            .ok_or_else(|| ObligationError::UnknownId {
+                obligation_id: obligation_id.to_string(),
+            })?;
+        if !prior.state.is_unresolved() {
+            return Err(ObligationError::AlreadyClosed {
+                obligation_id: obligation_id.to_string(),
+                state: prior.state,
+            });
+        }
+        if at_ns < prior.opened_at_ns {
+            return Err(ObligationError::TimeWentBack {
+                obligation_id: obligation_id.to_string(),
+                opened_at_ns: prior.opened_at_ns,
+                at_ns,
+            });
+        }
+        if at_ns < prior.last_transition_at_ns {
+            return Err(ObligationError::TransitionTimeWentBack {
+                obligation_id: obligation_id.to_string(),
+                last_transition_at_ns: prior.last_transition_at_ns,
+                at_ns,
+            });
+        }
+        let mut next = prior.clone();
+        let (state, note) = match event {
+            ObligationJournalEvent::Resolved { note, .. } => (ObligationState::Resolved, note),
+            ObligationJournalEvent::Aborted { reason, .. } => (ObligationState::Aborted, reason),
+            ObligationJournalEvent::Indeterminate { reason, .. } => {
+                (ObligationState::Indeterminate, reason)
+            }
+            ObligationJournalEvent::Opened { .. } => {
+                return Err(ObligationError::DuplicateId {
+                    obligation_id: obligation_id.to_string(),
+                });
+            }
+        };
+        next.state = state;
+        next.last_transition_at_ns = at_ns;
+        next.closed_at_ns = (!state.is_unresolved()).then_some(at_ns);
+        next.resolution_note = Some(note.clone());
+        Ok(next)
+    }
+
+    fn commit_event(&mut self, next: ObligationRecord, event: ObligationJournalEvent) {
+        self.records.insert(next.obligation_id.clone(), next);
+        self.journal.push(event);
     }
 }
 
 /// Every batch the registry writes is at this fencing epoch: one node owns its journal's segment.
 const JOURNAL_EPOCH: u64 = 1;
-const EVENT_TAG: [u8; 4] = *b"OBEV";
-const EVENT_VERSION: u16 = 1;
 
 /// The ledger key of journal event `index`. Zero-padded, so the keys sort in journal order.
 fn event_key(index: usize) -> String {
@@ -448,103 +487,113 @@ fn region_from_name(name: &str) -> Option<RegionKind> {
         .find(|kind| region_name(*kind) == name)
 }
 
-/// One journal event as an `FMNE` frame (`OBEV`, version 1, CRC32C).
-fn encode_event(event: &ObligationJournalEvent) -> Vec<u8> {
-    let mut enc = Encoder::new_frame(EVENT_TAG, EVENT_VERSION);
-    match event {
+/// Translate runtime names through the bounded S0 wire codec, preserving legacy v1 bytes.
+fn encode_event(event: &ObligationJournalEvent) -> Result<Vec<u8>, ObligationError> {
+    let region;
+    let wire = match event {
         ObligationJournalEvent::Opened {
             obligation_id,
             kind,
             owner_region,
             at_ns,
         } => {
-            enc.put_u8(1);
-            enc.put_str(obligation_id);
-            enc.put_str(kind.code());
-            enc.put_str(&region_name(*owner_region));
-            enc.put_i64(*at_ns);
+            region = region_name(*owner_region);
+            ObligationEvent::Opened {
+                obligation_id,
+                kind_code: kind.code(),
+                owner_region: &region,
+                at_ns: *at_ns,
+            }
         }
         ObligationJournalEvent::Resolved {
             obligation_id,
             at_ns,
             note,
-        } => {
-            enc.put_u8(2);
-            enc.put_str(obligation_id);
-            enc.put_i64(*at_ns);
-            enc.put_str(note);
-        }
+        } => ObligationEvent::Resolved {
+            obligation_id,
+            at_ns: *at_ns,
+            note,
+        },
         ObligationJournalEvent::Aborted {
             obligation_id,
             at_ns,
             reason,
-        } => {
-            enc.put_u8(3);
-            enc.put_str(obligation_id);
-            enc.put_i64(*at_ns);
-            enc.put_str(reason);
-        }
-    }
-    enc.finish()
+        } => ObligationEvent::Aborted {
+            obligation_id,
+            at_ns: *at_ns,
+            reason,
+        },
+        ObligationJournalEvent::Indeterminate {
+            obligation_id,
+            at_ns,
+            reason,
+        } => ObligationEvent::Indeterminate {
+            obligation_id,
+            at_ns: *at_ns,
+            reason,
+        },
+    };
+    wire.to_bytes().map_err(|error| ObligationError::Journal {
+        detail: error.to_string(),
+    })
 }
 
 fn decode_event(bytes: &[u8]) -> Result<ObligationJournalEvent, String> {
-    let mut dec = Decoder::open_frame(bytes, EVENT_TAG, EVENT_VERSION, EVENT_VERSION)
-        .map_err(|e| e.to_string())?;
-    // No string can be longer than the frame that holds it.
-    let max = bytes.len();
-    let text = |dec: &mut Decoder<'_>| {
-        dec.get_str(max)
-            .map(str::to_string)
-            .map_err(|e| e.to_string())
-    };
-    let event = match dec.get_u8().map_err(|e| e.to_string())? {
-        1 => {
-            let obligation_id = text(&mut dec)?;
-            let code = text(&mut dec)?;
-            let kind = ObligationKind::from_code(&code)
-                .ok_or_else(|| format!("unknown obligation family '{code}'"))?;
-            let name = text(&mut dec)?;
-            let owner_region =
-                region_from_name(&name).ok_or_else(|| format!("unknown region '{name}'"))?;
-            let at_ns = dec.get_i64().map_err(|e| e.to_string())?;
+    let wire = ObligationEvent::from_bytes(bytes).map_err(|error| error.to_string())?;
+    Ok(match wire {
+        ObligationEvent::Opened {
+            obligation_id,
+            kind_code,
+            owner_region,
+            at_ns,
+        } => {
+            let kind = ObligationKind::from_code(kind_code)
+                .ok_or_else(|| format!("unknown obligation family '{kind_code}'"))?;
+            let owner_region = region_from_name(owner_region)
+                .ok_or_else(|| format!("unknown region '{owner_region}'"))?;
             ObligationJournalEvent::Opened {
-                obligation_id,
+                obligation_id: obligation_id.to_string(),
                 kind,
                 owner_region,
                 at_ns,
             }
         }
-        tag @ (2 | 3) => {
-            let obligation_id = text(&mut dec)?;
-            let at_ns = dec.get_i64().map_err(|e| e.to_string())?;
-            let words = text(&mut dec)?;
-            if tag == 2 {
-                ObligationJournalEvent::Resolved {
-                    obligation_id,
-                    at_ns,
-                    note: words,
-                }
-            } else {
-                ObligationJournalEvent::Aborted {
-                    obligation_id,
-                    at_ns,
-                    reason: words,
-                }
-            }
-        }
-        tag => return Err(format!("unknown event tag {tag}")),
-    };
-    dec.finish().map_err(|e| e.to_string())?;
-    Ok(event)
+        ObligationEvent::Resolved {
+            obligation_id,
+            at_ns,
+            note,
+        } => ObligationJournalEvent::Resolved {
+            obligation_id: obligation_id.to_string(),
+            at_ns,
+            note: note.to_string(),
+        },
+        ObligationEvent::Aborted {
+            obligation_id,
+            at_ns,
+            reason,
+        } => ObligationJournalEvent::Aborted {
+            obligation_id: obligation_id.to_string(),
+            at_ns,
+            reason: reason.to_string(),
+        },
+        ObligationEvent::Indeterminate {
+            obligation_id,
+            at_ns,
+            reason,
+        } => ObligationJournalEvent::Indeterminate {
+            obligation_id: obligation_id.to_string(),
+            at_ns,
+            reason: reason.to_string(),
+        },
+    })
 }
 
 /// An [`ObligationRegistry`] whose journal lives in one ledger cell's `FMT-SEG-1` log (`BD-089`, `PO-BED-5`).
 ///
 /// Each transition is one ledger batch: a `Put` of the encoded event under `ev/<index>`, with a
-/// `ReserveObligation` (opened) or `ResolveObligation` (resolved or aborted) of `ob/<id>`. The registry checks the
-/// transition first; the batch is synced before the call returns, and a refused or failed append takes the
-/// transition back. [`Self::open`] replays the events in order and requires the ledger's own open-obligation set to
+/// `ReserveObligation` (opened) or `ResolveObligation` (resolved or aborted) of `ob/<id>`. Indeterminate outcomes
+/// add only their event and retain the reservation. The registry checks the transition first and publishes the
+/// new record only after the batch is synced. [`Self::open`] replays events and requires the open-obligation set to
 /// equal the registry's. The log brings its CRCs, hash chain, exclusive lock and torn-tail refusal: a torn
 /// segment does not open until `fmine repair` has run, so a crash never drops an acknowledged transition silently.
 /// [`Self::create_segmented`] bounds individual files and preserves the same cell across rotations.
@@ -552,6 +601,7 @@ fn decode_event(bytes: &[u8]) -> Result<ObligationJournalEvent, String> {
 pub struct DurableObligationRegistry {
     writer: ObligationStore,
     registry: ObligationRegistry,
+    persistence_error: Option<ObligationError>,
 }
 
 #[derive(Debug)]
@@ -606,6 +656,7 @@ impl DurableObligationRegistry {
         Ok(Self {
             writer: ObligationStore::Single(Box::new(writer)),
             registry: ObligationRegistry::new(),
+            persistence_error: None,
         })
     }
 
@@ -627,6 +678,7 @@ impl DurableObligationRegistry {
         Ok(Self {
             writer: ObligationStore::Segmented(Box::new(writer)),
             registry: ObligationRegistry::new(),
+            persistence_error: None,
         })
     }
 
@@ -659,7 +711,14 @@ impl DurableObligationRegistry {
         Ok(Self {
             writer: ObligationStore::Segmented(Box::new(writer.map_err(ObligationError::Store)?)),
             registry,
+            persistence_error: None,
         })
+    }
+
+    /// Adopt an already-locked chain without reopening it or changing any bytes.
+    /// This preserves the exclusive recovery lock through journal replay and writer activation.
+    pub fn from_segmented_writer(writer: SegmentChainWriter) -> Result<Self, ObligationError> {
+        Self::from_store(ObligationStore::Segmented(Box::new(writer)))
     }
 
     /// Verify the full chain and obligation lifecycle without writing to the journal directory.
@@ -693,7 +752,11 @@ impl DurableObligationRegistry {
     fn from_store(writer: ObligationStore) -> Result<Self, ObligationError> {
         let snapshot = writer.snapshot().map_err(ObligationError::Store)?;
         let registry = Self::replay_snapshot(&snapshot)?;
-        Ok(Self { writer, registry })
+        Ok(Self {
+            writer,
+            registry,
+            persistence_error: None,
+        })
     }
 
     fn replay_snapshot(snapshot: &CellSnapshot) -> Result<ObligationRegistry, ObligationError> {
@@ -731,9 +794,44 @@ impl DurableObligationRegistry {
         &self.registry
     }
 
+    /// An uncertain persistence outcome or a failed automatic lease disposition. The first error
+    /// remains observable; reopen and replay the journal before attempting another write.
+    #[must_use]
+    pub const fn persistence_error(&self) -> Option<&ObligationError> {
+        self.persistence_error.as_ref()
+    }
+
+    pub fn check_persistence(&self) -> Result<(), ObligationError> {
+        match &self.persistence_error {
+            Some(error) => Err(error.clone()),
+            None => Ok(()),
+        }
+    }
+
     /// See [`ObligationRegistry::check_region_close`].
     pub fn check_region_close(&self, region: RegionKind) -> Result<(), ObligationError> {
+        self.check_persistence()?;
         self.registry.check_region_close(region)
+    }
+
+    /// Persist the reservation before returning the unique handle used around the external effect.
+    /// Dropping this handle records uncertainty; a hard kill still leaves its prior reservation live.
+    pub fn lease(
+        &mut self,
+        obligation_id: impl Into<String>,
+        kind: ObligationKind,
+        owner_region: RegionKind,
+        at_ns: i64,
+    ) -> Result<ObligationLease<'_>, ObligationError> {
+        let obligation_id = obligation_id.into();
+        self.open_obligation(obligation_id.clone(), kind, owner_region, at_ns)?;
+        Ok(ObligationLease {
+            registry: self,
+            obligation_id,
+            kind,
+            last_known_at_ns: at_ns,
+            settled: false,
+        })
     }
 
     /// Open an obligation and persist it; see [`ObligationRegistry::open`].
@@ -744,10 +842,12 @@ impl DurableObligationRegistry {
         owner_region: RegionKind,
         at_ns: i64,
     ) -> Result<(), ObligationError> {
-        let obligation_id = obligation_id.into();
-        self.registry
-            .open(obligation_id.clone(), kind, owner_region, at_ns)?;
-        self.persist_last(DeltaKind::ReserveObligation, &obligation_id)
+        self.persist_event(ObligationJournalEvent::Opened {
+            obligation_id: obligation_id.into(),
+            kind,
+            owner_region,
+            at_ns,
+        })
     }
 
     /// Resolve an obligation and persist it; see [`ObligationRegistry::resolve`].
@@ -757,8 +857,11 @@ impl DurableObligationRegistry {
         at_ns: i64,
         note: impl Into<String>,
     ) -> Result<(), ObligationError> {
-        self.registry.resolve(obligation_id, at_ns, note)?;
-        self.persist_last(DeltaKind::ResolveObligation, obligation_id)
+        self.persist_event(ObligationJournalEvent::Resolved {
+            obligation_id: obligation_id.to_string(),
+            at_ns,
+            note: note.into(),
+        })
     }
 
     /// Abort an obligation and persist it; see [`ObligationRegistry::abort`].
@@ -768,45 +871,78 @@ impl DurableObligationRegistry {
         at_ns: i64,
         reason: impl Into<String>,
     ) -> Result<(), ObligationError> {
-        self.registry.abort(obligation_id, at_ns, reason)?;
-        self.persist_last(DeltaKind::ResolveObligation, obligation_id)
+        self.persist_event(ObligationJournalEvent::Aborted {
+            obligation_id: obligation_id.to_string(),
+            at_ns,
+            reason: reason.into(),
+        })
     }
 
-    fn persist_last(
+    /// Persist an uncertain outcome while retaining its L0 reservation and region leak guard.
+    pub fn indeterminate(
         &mut self,
-        kind: DeltaKind,
         obligation_id: &str,
+        at_ns: i64,
+        reason: impl Into<String>,
     ) -> Result<(), ObligationError> {
-        let appended = self.append_last(kind, obligation_id);
-        if appended.is_err() {
-            self.registry.undo_last();
-        }
-        appended
+        self.persist_event(ObligationJournalEvent::Indeterminate {
+            obligation_id: obligation_id.to_string(),
+            at_ns,
+            reason: reason.into(),
+        })
     }
 
-    fn append_last(&mut self, kind: DeltaKind, obligation_id: &str) -> Result<(), ObligationError> {
-        let index =
-            self.registry
-                .journal
-                .len()
-                .checked_sub(1)
-                .ok_or_else(|| ObligationError::Journal {
-                    detail: "no transition to persist".to_string(),
-                })?;
+    fn persist_event(&mut self, event: ObligationJournalEvent) -> Result<(), ObligationError> {
+        self.check_persistence()?;
+        let next = self.registry.prepare_event(&event)?;
+        if let Err(error) = self.append_event(&event) {
+            // Size/codec refusals happen before append. All other store errors require replay;
+            // an unacknowledged frame may already be on disk even though memory stays unchanged.
+            if matches!(&error, ObligationError::Store(store) if !matches!(
+                store,
+                L0Error::Ledger(LedgerError::Codec(_) | LedgerError::InvalidField { .. })
+            )) {
+                self.remember_persistence_error(error.clone());
+            }
+            return Err(error);
+        }
+        self.registry.commit_event(next, event);
+        Ok(())
+    }
+
+    fn remember_persistence_error(&mut self, error: ObligationError) {
+        if self.persistence_error.is_none() {
+            self.persistence_error = Some(error);
+        }
+    }
+
+    fn append_event(&mut self, event: &ObligationJournalEvent) -> Result<(), ObligationError> {
+        let index = self.registry.journal.len();
         let cell_id = self.writer.cell_id().to_string();
         let state = self.writer.ledger();
         let seq = state
             .committed_count(&cell_id)
             .map_err(ObligationError::Store)?;
         let prev_hash = state.head_hash(&cell_id).map_err(ObligationError::Store)?;
-        let mut deltas = vec![
-            DeltaOp::new(
-                event_key(index),
-                DeltaKind::Put,
-                encode_event(&self.registry.journal[index]),
-            ),
-            DeltaOp::new(obligation_key(obligation_id), kind, Vec::new()),
-        ];
+        let mut deltas = vec![DeltaOp::new(
+            event_key(index),
+            DeltaKind::Put,
+            encode_event(event)?,
+        )];
+        let obligation_delta = match event {
+            ObligationJournalEvent::Opened { .. } => Some(DeltaKind::ReserveObligation),
+            ObligationJournalEvent::Resolved { .. } | ObligationJournalEvent::Aborted { .. } => {
+                Some(DeltaKind::ResolveObligation)
+            }
+            ObligationJournalEvent::Indeterminate { .. } => None,
+        };
+        if let Some(kind) = obligation_delta {
+            deltas.push(DeltaOp::new(
+                obligation_key(event.obligation_id()),
+                kind,
+                Vec::new(),
+            ));
+        }
         deltas.sort();
         let batch = DeltaBatch {
             format_version: FMT_LEDGER_V2,
@@ -834,6 +970,83 @@ impl DurableObligationRegistry {
             .append(&batch)
             .map(|_| ())
             .map_err(ObligationError::Store)
+    }
+}
+
+/// A unique, durable reservation around one effect (`bd-87xv.1`, `PO-BED-5`).
+///
+/// The registry is exclusively borrowed until the lease is consumed or dropped. `committed`,
+/// `aborted` and `indeterminate` consume the lease; only a successful durable disposition disarms
+/// its drop guard. An unexpected drop (including panic unwinding) records `Indeterminate` at the
+/// last caller-supplied timestamp. No ambient clock is consulted. A failed drop write leaves the
+/// prior reservation unresolved and is exposed by [`DurableObligationRegistry::persistence_error`].
+/// A process killed before Drop runs also retains the reservation written by `lease`.
+#[derive(Debug)]
+#[must_use = "an obligation lease must be committed, aborted, or declared indeterminate"]
+pub struct ObligationLease<'a> {
+    registry: &'a mut DurableObligationRegistry,
+    obligation_id: String,
+    kind: ObligationKind,
+    last_known_at_ns: i64,
+    settled: bool,
+}
+
+impl ObligationLease<'_> {
+    #[must_use]
+    pub fn obligation_id(&self) -> &str {
+        &self.obligation_id
+    }
+
+    #[must_use]
+    pub const fn kind(&self) -> ObligationKind {
+        self.kind
+    }
+
+    /// Record the effect's confirmed result and release the obligation reservation.
+    pub fn committed(mut self, at_ns: i64, note: impl Into<String>) -> Result<(), ObligationError> {
+        self.last_known_at_ns = self.last_known_at_ns.max(at_ns);
+        let result = self.registry.resolve(&self.obligation_id, at_ns, note);
+        self.settled = result.is_ok();
+        result
+    }
+
+    /// Record a confirmed refusal or cancellation and release the reservation.
+    pub fn aborted(mut self, at_ns: i64, reason: impl Into<String>) -> Result<(), ObligationError> {
+        self.last_known_at_ns = self.last_known_at_ns.max(at_ns);
+        let result = self.registry.abort(&self.obligation_id, at_ns, reason);
+        self.settled = result.is_ok();
+        result
+    }
+
+    /// Record uncertainty. Reconciliation must later resolve or abort the same obligation id.
+    pub fn indeterminate(
+        mut self,
+        at_ns: i64,
+        reason: impl Into<String>,
+    ) -> Result<(), ObligationError> {
+        self.last_known_at_ns = self.last_known_at_ns.max(at_ns);
+        let result = self
+            .registry
+            .indeterminate(&self.obligation_id, at_ns, reason);
+        self.settled = result.is_ok();
+        result
+    }
+}
+
+impl Drop for ObligationLease<'_> {
+    fn drop(&mut self) {
+        if !self.settled {
+            let result = self.registry.indeterminate(
+                &self.obligation_id,
+                self.last_known_at_ns,
+                "lease dropped without a durable committed, aborted or indeterminate outcome",
+            );
+            if let Err(error) = result {
+                // Drop cannot return a failure. Preserve it in the registry and refuse subsequent
+                // operations, including a region close, until the persisted state is reopened.
+                self.registry.remember_persistence_error(error);
+            }
+        }
     }
 }
 
@@ -1137,13 +1350,344 @@ mod tests {
                 at_ns: 0,
                 reason: String::new(),
             },
+            ObligationJournalEvent::Indeterminate {
+                obligation_id: "ob-commit-3".to_string(),
+                at_ns: 7,
+                reason: "confirmation unavailable".to_string(),
+            },
         ];
         for event in &events {
-            assert_eq!(decode_event(&encode_event(event)).unwrap(), *event);
+            assert_eq!(decode_event(&encode_event(event).unwrap()).unwrap(), *event);
         }
-        let mut flipped = encode_event(&events[0]);
+        let mut flipped = encode_event(&events[0]).unwrap();
         flipped[16] ^= 1;
         assert!(decode_event(&flipped).is_err());
+    }
+
+    #[test]
+    fn dropped_leases_keep_all_families_reserved_and_reconcile_after_reopen() {
+        let directory = scratch("lease-drop").with_extension("chain");
+        let mut registry =
+            DurableObligationRegistry::create_segmented(&directory, CELL, 2_048).unwrap();
+        for (index, kind) in ObligationKind::ALL.into_iter().enumerate() {
+            let id = format!("lease-{index}");
+            let lease = registry.lease(&id, kind, REGIONS[index].kind, 10).unwrap();
+            assert_eq!(lease.obligation_id(), id);
+            assert_eq!(lease.kind(), kind);
+            // The operation receives its lease only after the reservation has committed to L0/L1.
+            assert!(
+                lease
+                    .registry
+                    .writer
+                    .snapshot()
+                    .unwrap()
+                    .open_obligations
+                    .contains(&obligation_key(&id))
+            );
+            drop(lease);
+            let record = registry.registry().get(&id).unwrap();
+            assert_eq!(record.state, ObligationState::Indeterminate);
+            assert_eq!(record.last_transition_at_ns, 10);
+            assert_eq!(record.closed_at_ns, None);
+            assert!(record.state.is_unresolved());
+            assert!(registry.check_region_close(REGIONS[index].kind).is_err());
+            registry.check_persistence().unwrap();
+        }
+        assert!(registry.segment_count() >= 3);
+        let expected = registry.registry().clone();
+        let reservations = registry.writer.snapshot().unwrap().open_obligations;
+        assert_eq!(reservations.len(), ObligationKind::ALL.len());
+        drop(registry);
+        let inspected = DurableObligationRegistry::inspect_segmented(&directory).unwrap();
+        assert_eq!(inspected.registry, expected);
+        let mut reopened = DurableObligationRegistry::open_segmented(&directory, 2_048).unwrap();
+        assert_eq!(reopened.registry(), &expected);
+        assert_eq!(
+            reopened.writer.snapshot().unwrap().open_obligations,
+            reservations
+        );
+        for (index, _) in ObligationKind::ALL.into_iter().enumerate() {
+            let id = format!("lease-{index}");
+            if index % 2 == 0 {
+                reopened
+                    .resolve(&id, 20, "confirmed by original effect key")
+                    .unwrap();
+            } else {
+                reopened
+                    .abort(&id, 20, "confirmed absent by original effect key")
+                    .unwrap();
+            }
+            reopened.check_region_close(REGIONS[index].kind).unwrap();
+        }
+        assert!(
+            reopened
+                .writer
+                .snapshot()
+                .unwrap()
+                .open_obligations
+                .is_empty()
+        );
+        let reconciled = reopened.registry().clone();
+        drop(reopened);
+        assert_eq!(
+            DurableObligationRegistry::inspect_segmented(&directory)
+                .unwrap()
+                .registry,
+            reconciled
+        );
+    }
+
+    #[test]
+    fn explicit_lease_outcomes_are_consumed_and_indeterminate_time_is_monotone() {
+        let path = scratch("lease-outcomes");
+        let mut registry = DurableObligationRegistry::create(&path, CELL).unwrap();
+        registry
+            .lease(
+                "committed",
+                ObligationKind::ObSeal,
+                RegionKind::ObjectStore,
+                10,
+            )
+            .unwrap()
+            .committed(20, "root published")
+            .unwrap();
+        registry
+            .lease(
+                "aborted",
+                ObligationKind::ObPost,
+                RegionKind::FinanceBridge,
+                10,
+            )
+            .unwrap()
+            .aborted(20, "confirmed refusal")
+            .unwrap();
+        registry
+            .lease(
+                "uncertain",
+                ObligationKind::ObSyncAck,
+                RegionKind::ObjectStore,
+                10,
+            )
+            .unwrap()
+            .indeterminate(20, "ack may have arrived")
+            .unwrap();
+        assert_eq!(registry.registry().journal().len(), 6);
+        assert_eq!(
+            registry.registry().get("committed").unwrap().state,
+            ObligationState::Resolved
+        );
+        assert_eq!(
+            registry.registry().get("aborted").unwrap().state,
+            ObligationState::Aborted
+        );
+        assert_eq!(
+            registry.registry().get("uncertain").unwrap().state,
+            ObligationState::Indeterminate
+        );
+        assert_eq!(registry.registry().open_obligations().len(), 1);
+        let before = registry.registry().clone();
+        for result in [
+            registry.resolve("uncertain", 19, "too early"),
+            registry.abort("uncertain", 19, "too early"),
+            registry.indeterminate("uncertain", 19, "too early"),
+        ] {
+            assert!(matches!(
+                result,
+                Err(ObligationError::TransitionTimeWentBack { .. })
+            ));
+        }
+        assert_eq!(registry.registry(), &before);
+        drop(registry);
+        let mut reopened = DurableObligationRegistry::open(&path).unwrap();
+        assert_eq!(reopened.registry(), &before);
+        reopened
+            .indeterminate("uncertain", 30, "reconciliation still unavailable")
+            .unwrap();
+        reopened
+            .resolve("uncertain", 40, "enterprise ack confirmed")
+            .unwrap();
+        assert_eq!(reopened.registry().journal().len(), 8);
+        reopened
+            .check_region_close(RegionKind::ObjectStore)
+            .unwrap();
+    }
+
+    #[test]
+    fn panic_unwinding_records_uncertainty_before_registry_reopen() {
+        let path = scratch("lease-panic");
+        let mut registry = DurableObligationRegistry::create(&path, CELL).unwrap();
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _lease = registry
+                .lease(
+                    "in-flight",
+                    ObligationKind::ObPost,
+                    RegionKind::FinanceBridge,
+                    50,
+                )
+                .unwrap();
+            panic!("injected cancellation after effect dispatch");
+        }));
+        assert!(panicked.is_err());
+        registry.check_persistence().unwrap();
+        let expected = registry.registry().clone();
+        assert_eq!(
+            expected.get("in-flight").unwrap().state,
+            ObligationState::Indeterminate
+        );
+        assert_eq!(expected.journal().len(), 2);
+        drop(registry);
+        let mut reopened = DurableObligationRegistry::open(&path).unwrap();
+        assert_eq!(reopened.registry(), &expected);
+        assert!(
+            reopened
+                .check_region_close(RegionKind::FinanceBridge)
+                .is_err()
+        );
+        reopened
+            .resolve("in-flight", 60, "confirmed original idempotency key")
+            .unwrap();
+        reopened
+            .check_region_close(RegionKind::FinanceBridge)
+            .unwrap();
+    }
+
+    #[test]
+    fn refused_reconciliation_preserves_prior_uncertainty_exactly() {
+        let directory = scratch("lease-refusal").with_extension("chain");
+        let mut registry =
+            DurableObligationRegistry::create_segmented(&directory, CELL, 2_048).unwrap();
+        registry
+            .lease(
+                "uncertain",
+                ObligationKind::ObLab,
+                RegionKind::ObjectStore,
+                10,
+            )
+            .unwrap()
+            .indeterminate(20, "shipment receipt unknown")
+            .unwrap();
+        let before = registry.registry().clone();
+        let snapshot = registry.writer.snapshot().unwrap();
+        let files: BTreeMap<_, _> = std::fs::read_dir(&directory)
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path();
+                let bytes = std::fs::read(&path).unwrap();
+                (path, bytes)
+            })
+            .collect();
+        assert!(
+            registry
+                .resolve("uncertain", 30, "x".repeat(4_096))
+                .is_err()
+        );
+        assert!(registry.abort("uncertain", 30, "x".repeat(4_096)).is_err());
+        assert_eq!(registry.registry(), &before);
+        assert_eq!(registry.writer.snapshot().unwrap(), snapshot);
+        registry.check_persistence().unwrap();
+        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), files.len());
+        for (path, expected) in files {
+            assert_eq!(std::fs::read(path).unwrap(), expected);
+        }
+        drop(registry);
+        let mut reopened = DurableObligationRegistry::open_segmented(&directory, 2_048).unwrap();
+        assert_eq!(reopened.registry(), &before);
+        reopened
+            .resolve("uncertain", 30, "assay receipt reconciled")
+            .unwrap();
+        reopened
+            .check_region_close(RegionKind::ObjectStore)
+            .unwrap();
+    }
+
+    #[test]
+    fn refused_lease_completion_still_records_an_indeterminate_outcome() {
+        let directory = scratch("lease-failed-complete").with_extension("chain");
+        let mut registry =
+            DurableObligationRegistry::create_segmented(&directory, CELL, 2_048).unwrap();
+        let lease = registry
+            .lease(
+                "uncertain",
+                ObligationKind::ObSeal,
+                RegionKind::ObjectStore,
+                10,
+            )
+            .unwrap();
+        assert!(lease.committed(25, "x".repeat(4_096)).is_err());
+        registry.check_persistence().unwrap();
+        let record = registry.registry().get("uncertain").unwrap();
+        assert_eq!(record.state, ObligationState::Indeterminate);
+        assert_eq!(record.last_transition_at_ns, 25);
+        assert_eq!(record.closed_at_ns, None);
+        assert_eq!(registry.registry().journal().len(), 2);
+        drop(registry);
+        let mut reopened = DurableObligationRegistry::open_segmented(&directory, 2_048).unwrap();
+        assert_eq!(
+            reopened.registry().get("uncertain").unwrap().state,
+            ObligationState::Indeterminate
+        );
+        reopened
+            .abort("uncertain", 30, "staged set confirmed unpublished")
+            .unwrap();
+        reopened
+            .check_region_close(RegionKind::ObjectStore)
+            .unwrap();
+    }
+
+    #[test]
+    fn drop_io_failure_is_observable_and_keeps_acknowledged_reservation() {
+        let directory = scratch("lease-drop-io").with_extension("chain");
+        let moved_directory = directory.with_extension("moved");
+        let obstacle = directory.with_extension("obstacle");
+        let mut registry =
+            DurableObligationRegistry::create_segmented(&directory, CELL, 1_024).unwrap();
+        let id = "x".repeat(64);
+        let lease = registry
+            .lease(&id, ObligationKind::ObPost, RegionKind::FinanceBridge, 10)
+            .unwrap();
+        let acknowledged = lease.registry.registry().clone();
+        let snapshot = lease.registry.writer.snapshot().unwrap();
+        // The next event needs rotation. Replacing the directory with a regular file makes the
+        // successor lookup fail with a real I/O error while the acknowledged segment stays intact.
+        std::fs::rename(&directory, &moved_directory).unwrap();
+        std::fs::write(&directory, b"injected I/O obstacle").unwrap();
+        drop(lease);
+        let failure = registry
+            .persistence_error()
+            .cloned()
+            .expect("drop failure must remain observable");
+        assert!(matches!(
+            failure,
+            ObligationError::Store(L0Error::Ledger(LedgerError::Io { .. }))
+        ));
+        assert_eq!(registry.registry(), &acknowledged);
+        assert_eq!(registry.writer.snapshot().unwrap(), snapshot);
+        assert_eq!(
+            registry.resolve(&id, 20, "must reopen first"),
+            Err(failure.clone())
+        );
+        assert_eq!(
+            registry.check_region_close(RegionKind::FinanceBridge),
+            Err(failure)
+        );
+        drop(registry);
+        // Restore the original directory without modifying or deleting its acknowledged bytes.
+        std::fs::rename(&directory, &obstacle).unwrap();
+        std::fs::rename(&moved_directory, &directory).unwrap();
+        let mut reopened = DurableObligationRegistry::open_segmented(&directory, 1_024).unwrap();
+        assert_eq!(reopened.registry(), &acknowledged);
+        assert!(reopened.registry().get(&id).unwrap().state.is_unresolved());
+        assert_eq!(
+            reopened.writer.snapshot().unwrap().open_obligations,
+            snapshot.open_obligations
+        );
+        reopened
+            .indeterminate(&id, 20, "recovered failed drop")
+            .unwrap();
+        reopened.resolve(&id, 30, "confirmed original key").unwrap();
+        reopened
+            .check_region_close(RegionKind::FinanceBridge)
+            .unwrap();
     }
 
     #[test]

@@ -7,6 +7,7 @@
 
 use fmine_core::cert::{Certificate, FMT_CERT_V1, TAG_CERT};
 use fmine_core::clearance::{FMT_CLEARANCE_V1, RecoveryClearance, TAG_CLEARANCE};
+use fmine_core::obligation_event::{ObligationEvent, TAG_OBLIGATION_EVENT};
 use fmine_core::outbox::{FaOutboxIntent, split_signed_fa_outbox};
 use fmine_core::plan_cert::{FMT_PLANCERT_V1, PlanCertificate, TAG_PLAN_CERT};
 use fmine_fuzz::shape;
@@ -61,7 +62,19 @@ fuzz_target!(|data: &[u8]| {
             }
         }
     }
-    // Keep the existing three-way corpus routing unchanged; every input also exercises CLRN.
+    // Keep the existing three-way corpus routing unchanged; exercise both durable event versions.
+    for version in [1, 2] {
+        let bytes = shape(shape_mode, TAG_OBLIGATION_EVENT, version, rest);
+        let first = ObligationEvent::from_bytes(&bytes);
+        assert_eq!(first, ObligationEvent::from_bytes(&bytes));
+        if let Ok(event) = first {
+            assert_eq!(
+                event.to_bytes().expect("accepted OBEV must re-encode"),
+                bytes
+            );
+        }
+    }
+    // Every input also exercises CLRN.
     let bytes = shape(shape_mode, TAG_CLEARANCE, FMT_CLEARANCE_V1, rest);
     let first = RecoveryClearance::from_bytes(&bytes);
     assert_eq!(first, RecoveryClearance::from_bytes(&bytes));

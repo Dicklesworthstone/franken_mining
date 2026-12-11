@@ -8,6 +8,7 @@ pub mod codec;
 pub mod det;
 pub mod hash;
 pub mod id;
+pub mod obligation_event;
 pub mod outbox;
 pub mod plan_cert;
 pub mod rand;

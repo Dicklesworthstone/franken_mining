@@ -225,11 +225,13 @@ impl LabBook {
                                 result_id: r.result_id.clone(),
                             })
                         }
-                        Some(ObligationState::Open) | None => self.registry.resolve(
-                            &id,
-                            r.received_at_ns,
-                            format!("result '{}' received", r.result_id),
-                        )?,
+                        Some(ObligationState::Open | ObligationState::Indeterminate) | None => {
+                            self.registry.resolve(
+                                &id,
+                                r.received_at_ns,
+                                format!("result '{}' received", r.result_id),
+                            )?
+                        }
                     }
                 }
                 DrillRecord::SampleLoss(l) if first => self.declare_lost(l)?,
@@ -259,11 +261,13 @@ impl LabBook {
                 sample_id,
                 loss_id,
             }),
-            Some(ObligationState::Open) | None => self.registry.abort(
-                &id,
-                l.declared_at_ns,
-                format!("declared lost ('{loss_id}'): {}", l.finding),
-            )?,
+            Some(ObligationState::Open | ObligationState::Indeterminate) | None => {
+                self.registry.abort(
+                    &id,
+                    l.declared_at_ns,
+                    format!("declared lost ('{loss_id}'): {}", l.finding),
+                )?
+            }
         }
         Ok(())
     }
