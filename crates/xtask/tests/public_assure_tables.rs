@@ -642,6 +642,240 @@ fn replay_binds_the_explicit_table_evidence_cut_even_when_both_cuts_admit_the_so
     assert!(changed.to_json().contains("declared_tables"));
 }
 
+const PDF_DEFINITIONS: &str = "registries/pdf_tables/synthetic.toml";
+
+fn register_pdf_population(root: &Path, sign: i8) {
+    std::fs::create_dir_all(root.join("registries/pdf_tables")).expect("PDF definitions directory");
+    // The registered population uses the existing identity schema; cutoffs retain their own registry.
+    let source = definitions(sign);
+    let identities = source
+        .split("\n[[cutoff]]")
+        .next()
+        .expect("identity definitions");
+    std::fs::write(root.join(PDF_DEFINITIONS), identities).expect("register PDF identities");
+}
+
+#[test]
+fn registered_pdf_population_binds_the_assurance_root_and_preserves_the_workbook_census() {
+    let root = workspace("agreed");
+    let workbook = successful(&root, &BASELINE);
+    register_pdf_population(&root, 1);
+    let combined = successful(&root, &BASELINE);
+    let payload = value(&combined);
+    let pdf = get(&payload, "pdf_tables");
+    let ledger = get(pdf, "ledger");
+    assert_ne!(combined.certificate, workbook.certificate);
+    assert_ne!(combined.anchor_id, workbook.anchor_id);
+    assert_eq!(
+        text(pdf, "workbook_state_root"),
+        workbook.certificate.as_deref().expect("workbook root")
+    );
+    assert_eq!(text(pdf, "schema"), "fmine.registered-pdf-ledger.v1");
+    assert_eq!(get(ledger, "gate_eligible"), &Json::Bool(false));
+    assert_eq!(get(get(ledger, "counts"), "i").u64(), Some(2));
+    assert_eq!(get(get(ledger, "counts"), "ii").u64(), Some(0));
+    assert_eq!(array(ledger, "instances").len(), 2);
+    assert_eq!(array(ledger, "documents").len(), 3);
+    assert_eq!(array(get(ledger, "issuer_reserves"), "rows").len(), 4);
+    let baseline = value(&workbook);
+    for key in ["extraction", "identity_ledger", "sources"] {
+        assert_eq!(
+            get(&payload, key),
+            get(&baseline, key),
+            "changed workbook {key}"
+        );
+    }
+    for (key, path) in [
+        ("definitions_sha256", PDF_DEFINITIONS),
+        ("transcriptions_sha256", READINGS),
+    ] {
+        assert_eq!(
+            text(pdf, key),
+            sha256(&std::fs::read(root.join(path)).expect("registered input")).to_hex()
+        );
+    }
+    assert!(fmine_public::citation::uncited(&combined.to_json()).is_empty());
+    let markdown = combined.rendered_markdown.as_deref().expect("Markdown");
+    assert!(markdown.contains("Registered PDF identity population"));
+    assert!(markdown.contains("Workbook extraction counts exclude these identities"));
+    assert!(markdown.contains("Filed.pdf"));
+    assert!(markdown.contains(&sha256(&document("Filed.pdf")).to_hex()));
+    assert_eq!(combined.to_json(), successful(&root, &BASELINE).to_json());
+
+    let profile = fmine_public::sources::load_issuer_profile(&root, "synthetic").expect("profile");
+    let mut typed = fmine_public::run_public_assurance(&profile, &root).expect("typed report");
+    typed.ledger_anchor.state_root = typed
+        .pdf_tables
+        .as_ref()
+        .expect("PDF ledger")
+        .workbook_state_root();
+    assert!(
+        fmine_public::citation::report_findings(&typed)
+            .iter()
+            .any(|finding| {
+                finding.path == "$.pdf_tables" && finding.kind == "projection_digest_mismatch"
+            })
+    );
+}
+
+#[test]
+fn registered_definition_changes_are_findings_and_invalidate_saved_replay() {
+    let root = workspace("agreed");
+    register_pdf_population(&root, 1);
+    let before = successful(&root, &BASELINE);
+    std::fs::write(root.join("registered.json"), before.to_json()).expect("save registered report");
+    let replay = [
+        "assure",
+        "replay",
+        "registered.json",
+        "--issuer",
+        "synthetic",
+    ];
+    successful(&root, &replay);
+    register_pdf_population(&root, -1);
+    let after = successful(&root, &BASELINE);
+    let old = value(&before);
+    let new = value(&after);
+    let (old_pdf, new_pdf) = (get(&old, "pdf_tables"), get(&new, "pdf_tables"));
+    assert_ne!(before.certificate, after.certificate);
+    assert_eq!(
+        get(old_pdf, "workbook_state_root"),
+        get(new_pdf, "workbook_state_root")
+    );
+    let ledger = get(new_pdf, "ledger");
+    assert_eq!(get(get(ledger, "counts"), "i").u64(), Some(1));
+    assert_eq!(get(get(ledger, "counts"), "iii").u64(), Some(1));
+    let balance = array(ledger, "instances")
+        .iter()
+        .find(|row| text(row, "id") == "balance")
+        .expect("balance identity");
+    assert_eq!(text(balance, "state"), "iii");
+    assert!(
+        after
+            .rendered_markdown
+            .as_deref()
+            .expect("Markdown")
+            .contains("Conditional correction alternative")
+    );
+    let mismatch = invoke(&root, &replay);
+    assert_ne!(mismatch.exit_code, 0);
+    assert!(mismatch.to_json().contains("FMINE-REF-505"));
+}
+
+#[test]
+fn pending_comparative_year_stays_in_the_pdf_population_and_its_raw_token_is_bound() {
+    let root = workspace("pending_year");
+    register_pdf_population(&root, 1);
+    let before = successful(&root, &BASELINE);
+    let payload = value(&before);
+    let pdf = get(&payload, "pdf_tables");
+    let ledger = get(pdf, "ledger");
+    assert_eq!(array(ledger, "instances").len(), 2);
+    assert_eq!(get(get(ledger, "counts"), "i").u64(), Some(1));
+    assert_eq!(get(get(ledger, "counts"), "v").u64(), Some(1));
+    assert_eq!(array(pdf, "pending_readings").len(), 1);
+    let annual = array(ledger, "instances")
+        .iter()
+        .find(|row| text(row, "id") == "annual_sum")
+        .expect("annual identity");
+    assert!(text(annual, "reason").contains("2023FY"));
+    assert_eq!(text(annual, "state"), "v");
+    let input = std::fs::read_to_string(root.join(READINGS)).expect("readings");
+    let needle = "row = \"annual_change\"\ncol = \"2023FY\"\ntoken = \"5.00\"";
+    assert_eq!(input.matches(needle).count(), 1);
+    std::fs::write(
+        root.join(READINGS),
+        input.replace(needle, &needle.replace("5.00", "6.00")),
+    )
+    .expect("change only the single-reader token");
+    let after = successful(&root, &BASELINE);
+    let new = value(&after);
+    let changed = get(&new, "pdf_tables");
+    assert_ne!(before.certificate, after.certificate);
+    assert_ne!(
+        get(pdf, "transcriptions_sha256"),
+        get(changed, "transcriptions_sha256")
+    );
+    assert_eq!(get(pdf, "ledger"), get(changed, "ledger"));
+    assert_eq!(
+        get(pdf, "workbook_state_root"),
+        get(changed, "workbook_state_root")
+    );
+}
+
+#[test]
+fn registered_population_refuses_bad_sources_and_same_period_competing_readings() {
+    for mode in [
+        "altered",
+        "missing",
+        "disagreement",
+        "pending_competitor",
+        "missing_readings",
+    ] {
+        let root = workspace(mode);
+        register_pdf_population(&root, 1);
+        let code = match mode {
+            "altered" => {
+                std::fs::write(root.join("documents/Filed.pdf"), b"altered fixture")
+                    .expect("alter source");
+                "FMINE-REF-505"
+            }
+            "missing" => {
+                std::fs::rename(
+                    root.join("documents/Filed.pdf"),
+                    root.join("documents/Filed.held"),
+                )
+                .expect("retain missing source");
+                "FMINE-REF-506"
+            }
+            "missing_readings" => {
+                std::fs::rename(root.join(READINGS), root.join("readings.held"))
+                    .expect("retain readings");
+                "FMINE-REF-506"
+            }
+            "pending_competitor" => {
+                let mut readings = std::fs::read_to_string(root.join(READINGS)).expect("readings");
+                let entry = readings
+                    .split("\n[[entry]]")
+                    .find(|row| {
+                        row.contains("row = \"opening\"") && row.contains("reader = \"reader_a\"")
+                    })
+                    .expect("accepted opening reading")
+                    .replace("row = \"opening\"", "row = \"competing opening\"");
+                readings.push_str("\n[[entry]]");
+                readings.push_str(&entry);
+                std::fs::write(root.join(READINGS), readings).expect("add pending competitor");
+                "FMINE-REF-202"
+            }
+            _ => "FMINE-REF-202",
+        };
+        assert_refusal(invoke(&root, &BASELINE), code);
+    }
+}
+
+#[test]
+fn historical_workbook_run_does_not_read_the_later_pdf_registry() {
+    let root = workspace("agreed");
+    let args = [
+        "assure",
+        "public",
+        "--issuer",
+        "synthetic",
+        "--through",
+        "2030Q1",
+    ];
+    let before = successful(&root, &args);
+    register_pdf_population(&root, 1);
+    std::fs::write(
+        root.join(PDF_DEFINITIONS),
+        "deliberately malformed later definitions",
+    )
+    .expect("replace later definitions");
+    let after = successful(&root, &args);
+    assert_eq!(before.to_json(), after.to_json());
+    assert!(value(&after).get("pdf_tables").is_none());
+}
+
 // Same existing real-binary seam as public_table_checks: an isolated run names FMINE_TEST_BINARY.
 fn binary() -> PathBuf {
     if let Some(path) = std::env::var_os("FMINE_TEST_BINARY") {

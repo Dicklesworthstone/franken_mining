@@ -19,6 +19,7 @@ use crate::aisc::IdentityFamily;
 use crate::{HIDDEN_SCOPE, STATE_CODES, js};
 
 mod consistency;
+mod pdf_tables;
 mod summaries;
 
 pub(super) use summaries::parse_share_mismatch_reason;
@@ -92,6 +93,7 @@ pub(super) fn findings_with_verb(
     path: &str,
     verb: Option<&str>,
 ) -> Vec<CitationFinding> {
+    let (pdf_tables, pdf_findings) = pdf_tables::check(payload, path);
     let mut audit = Audit {
         root: payload,
         verb,
@@ -99,7 +101,8 @@ pub(super) fn findings_with_verb(
         documents: BTreeMap::new(),
         ms_stats: None,
         vintage_cache: BTreeMap::new(),
-        findings: Vec::new(),
+        pdf_tables,
+        findings: pdf_findings,
     };
     audit.read_sources(path);
     audit.check_identity_groups(path);
@@ -151,6 +154,7 @@ struct Audit<'a> {
     documents: BTreeMap<String, (&'a str, u64)>,
     ms_stats: Option<Option<BTreeMap<&'a str, summaries::FileClaimStats>>>,
     vintage_cache: BTreeMap<&'static str, Option<summaries::RecomputedVintages>>,
+    pdf_tables: pdf_tables::Checked,
     findings: Vec<CitationFinding>,
 }
 
@@ -589,6 +593,7 @@ impl<'a> Audit<'a> {
             return;
         }
         match value {
+            Json::Number(_) if self.pdf_tables.numbers.contains(path) => {}
             Json::Number(_) => self.flag(path, "uncited_number", ""),
             Json::Array(values) => {
                 for (i, value) in values.iter().enumerate() {
@@ -599,7 +604,8 @@ impl<'a> Audit<'a> {
                 // DESIGN (BD-329.S1): in these state maps, v identifies a refusal count.
                 let has_value = value.get("v").is_some()
                     && !is_ledger_state_counts(path)
-                    && !summaries::is_mine_stats_ledger_family(path);
+                    && !summaries::is_mine_stats_ledger_family(path)
+                    && !self.pdf_tables.state_maps.contains(path);
                 if has_value {
                     self.citation(value, path);
                 }
@@ -692,6 +698,7 @@ impl<'a> Audit<'a> {
                             && !contains_unexplained_digit(&text.replace("(G-HELM-1)", ""));
                         !robot_docs_guard
                             && contains_unexplained_digit(text)
+                            && !self.pdf_tables.reasons.contains(&next)
                             && !(key == "reason"
                                 && self.is_verified_prose_reason(value, path, text))
                     }) {

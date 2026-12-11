@@ -14,22 +14,40 @@ The public-filings assurance, five-state identity ledger, keyed public Claim ind
 - **Layer:** V
 - **Subsystem:** Portal
 - **LOC budget:** 32,600 planned / 32,600 ceiling
-- **Allowed Module Families:** `["sources", "aisc", "mine_stats", "mine_ledger", "synthetic", "live", "citation", "key", "lane", "consistency", "transcribe", "pdf_tables", "figures", "forecast", "guidance", "waterfall", "recovery", "lint", "html", "mirror", "markdown_lines"]`
+- **Allowed Module Families:** `["sources", "aisc", "mine_stats", "mine_ledger", "synthetic", "live", "citation", "key", "lane", "consistency", "transcribe", "pdf_registry", "pdf_tables", "figures", "forecast", "guidance", "waterfall", "recovery", "lint", "html", "mirror", "markdown_lines"]`
 
 ## 2. Inputs
 ### Mathematical & Domain Formulation
 The public lane of M0 (`fmine assure public`).
 
-- DESIGN (BD-331.S7): `pdf_tables::PdfTables` projects declared PDF identities into a separate
-  five-state population, retaining both individual and joint exact assessments. A joint conflict does
-  not accuse every individually feasible member. Missing agreed operands remain in state v; no state ii
-  explanation is inferred from rounding compatibility. Source definitions, readings, document metadata,
-  checked certificates, every conditional correction alternative and implied intervals enter the digest.
-  Cross-document comparisons require matching declared family, quantity, unit, basis and period, retain
-  signed values and strict endpoints, and distinguish singleton ties from positive-width overlap. GEO
-  equality remains undecidable without price-deck authority; reserve rows retain their existing evidence
-  and filed-vintage selection. Callers authenticate source bytes and reader agreement. The inline synthetic
-  controls establish neither an independent issuer census nor real-source acceptance for BD-331.S7.
+- DESIGN (BD-331.S7): an optional `registries/pdf_tables/<issuer>.toml` uses the existing
+  `fmine.table-identities.v1` schema to register a PDF identity population for ordinary assurance.
+  `pdf_tables::PdfTables` assesses every declared identity individually and also retains the joint
+  exact assessment, checked conflict certificates, all correction alternatives and conditional implied
+  intervals. A joint conflict does not mark every individually feasible member as discrepant. The PDF
+  five-state counts and family counts are separate from workbook extraction and identity counts.
+  Missing agreed operands retain their identities in state v. No state ii explanation is inferred from
+  rounding compatibility. Cross-document equality is conditional on the declared family, quantity, unit,
+  basis and period naming the same quantity; GEO comparisons require the existing reserve model's
+  explicit price-deck evidence. Closed singleton overlap remains distinguishable from positive width.
+  `issuer_reserves` retains the existing filed-vintage selection and every source assertion.
+  - The loader verifies every declared document's bytes, including documents with no accepted readings,
+    and retains all readers at each selected locator. Comparative years may share a quantity name;
+    a pending reading competes only with an accepted reading at the same document/quantity/period.
+    Disagreements, same-period competing locations, missing sources and changed source bytes refuse.
+  - `RegisteredPdfTables` binds the original workbook root, exact definitions and transcription snapshot
+    SHA-256 digests, typed ledger, document metadata and pending locators. The `MPDF` v1 frame extends the
+    assurance root, so the normal saved-envelope replay detects changes to these inputs. The JSON
+    citation audit checks PDF counts and numerical metadata without exempting unknown numeric leaves.
+    The source schema and original source-byte checks still own authentication; JSON-only auditing does
+    not authenticate external documents or replay exact-feasibility proofs.
+  - Absent registrations and workbook `--through` runs retain existing roots and output bytes. An existing
+    unreadable registry is a refusal. Definitions and transcription snapshots are bounded to 16 MiB each.
+    Cutoff definitions retain their separate registry. The PDF population is not gate-eligible by itself:
+    real source files, independent readers and the complete issuer census remain required for BD-331.S7.
+    Controls are the `pdf_tables::tests` known-answer cases and the `registered_*`,
+    `pending_comparative_year_*` and `historical_workbook_run_*` cases in
+    `crates/xtask/tests/public_assure_tables.rs`; their source bytes are explicitly invented.
 
 - DESIGN (BD-329.S2): `citation::uncited` checks the numeric declarations of a saved citation
   object. `citation::audit_workbook_citations` resolves its named files through an explicit issuer
@@ -770,7 +788,8 @@ The public lane of M0 (`fmine assure public`).
   - The payload's `transcriptions` section, after `unit_discovery`, holds citations (file, kind,
     `published_at` and its basis, sha256), counts, the accepted-rows digest, pending locators, conflicts and each
     document's convention finding (FMINE-REF-104 when ambiguous); never a transcribed value. It is `null` when
-    the registry is absent and is not in the state root.
+    the registry is absent. This discovery-only section does not itself move the state root; an explicitly
+    registered PDF population separately binds its transcription input snapshot and typed assessment.
 - `aisc::{Operand, OperandRole, OperandValue, operand_at}` and `IdentityInstance::operands` (bd-sjrh.1, part 2
   of BD-329.S1). Each instance cites every cell its state was computed from, with its role (total, line,
   rate, ounces, numerator, NCI line, component, label check, member rate, member ounces) and its value as read.

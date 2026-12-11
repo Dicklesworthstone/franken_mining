@@ -557,6 +557,18 @@ pub fn report_findings(report: &PublicAssuranceReport) -> Vec<CitationFinding> {
     if (report.lane == Lane::Synthetic) != (report.issuer == crate::synthetic::SYNTHETIC_ISSUER) {
         add("$.lane".into(), "lane_issuer_mismatch", &report.issuer);
     }
+    if let Some(pdf) = &report.pdf_tables {
+        if pdf.state_root() != report.ledger_anchor.state_root {
+            add("$.pdf_tables".into(), "projection_digest_mismatch", "");
+        }
+        if pdf.ledger().issuer != report.issuer {
+            add(
+                "$.pdf_tables.ledger.issuer".into(),
+                "lane_issuer_mismatch",
+                &report.issuer,
+            );
+        }
+    }
     if report
         .company_figures
         .as_ref()

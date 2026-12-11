@@ -22,6 +22,7 @@ mod markdown_lines;
 pub mod mine_ledger;
 pub mod mine_stats;
 pub mod mirror;
+pub mod pdf_registry;
 pub mod pdf_tables;
 pub mod recovery;
 pub mod sources;
@@ -501,6 +502,9 @@ pub struct PublicAssuranceReport {
     /// workspace has a transcription registry and the run has no `--through` bound. Report-only; not in the
     /// state root.
     pub transcriptions: Option<transcribe::TranscriptionReport>,
+    /// Explicitly registered PDF identities, counted separately from workbook extraction and bound
+    /// into the assurance state root. Absent in historical `--through` and workbook-only runs.
+    pub pdf_tables: Option<pdf_registry::RegisteredPdfTables>,
     /// Reader-agreed company quotations retain full labels and their own source-bound digest.
     /// They remain outside the identity-ledger certificate and independent human approval.
     pub company_figures: Option<figures::CompanyFigures>,
@@ -1614,6 +1618,9 @@ impl PublicAssuranceReport {
         o.push_str(&transcribe::transcription_json(
             self.transcriptions.as_ref(),
         ));
+        if let Some(pdf) = &self.pdf_tables {
+            let _ = write!(o, "\"pdf_tables\":{},", pdf.to_json());
+        }
         if let Some(figures) = &self.company_figures {
             let _ = write!(o, "\"company_figures\":{},", figures.to_json());
         }
@@ -2500,6 +2507,7 @@ fn assess_inner(
         one_cell,
         ledger_anchor,
         transcriptions: None,
+        pdf_tables: None,
         company_figures: None,
         recovery: None,
     }
@@ -2797,7 +2805,12 @@ pub fn run_public_assurance(
     } else {
         transcribe::load_transcription_report_all_periods(profile, root)?
     };
-    assess_registered_sources(profile, sources, transcriptions)
+    let mut report = assess_registered_sources(profile, sources, transcriptions)?;
+    pdf_registry::attach(profile, root, &mut report)?;
+    if report.pdf_tables.is_some() {
+        citation::validate_report(&report)?;
+    }
+    Ok(report)
 }
 
 /// Assemble and validate assurance from the verified source snapshot captured by the caller.
