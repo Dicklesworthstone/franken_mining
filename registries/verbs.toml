@@ -432,7 +432,7 @@ description = "Trace the upstream provenance DAG of a Claim back to raw cells or
 path = "doctor"
 subsystem = "Adit"
 mutates_authority = false
-description = "Verify hash chains, high-water marks, foundation pins, LOC budgets, obligations, and Little's-law queues"
+description = "Verify hash chains and rotating segment directories, high-water marks, foundation pins, LOC budgets, obligations, and Little's-law queues; --emit-clearance writes a new diagnostic receipt after locked chain verification and zero unresolved obligations, without authorizing recovery"
 
 [[verb]]
 path = "repair plan"

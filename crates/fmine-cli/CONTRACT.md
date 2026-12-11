@@ -3,6 +3,15 @@
 ## 1. Purpose
 The `fmine` CLI binary and command-execution library (`WP-06`, `BD-111`–`BD-118`, `BD-071`) exposes the verbs in `registries/verbs.toml` over the `FMT-ENV-1` response envelope, including `doctor` diagnostics, `robot-docs` / `robot schema`, and `repair plan` / `repair apply <digest>` (`PO-ADIT-1`..`PO-ADIT-3`).
 
+- DESIGN (bd-87xv.1). `doctor --segment <directory> --obligations <directory>` verifies complete
+  rotating chains and replays obligation lifecycles without modifying inspected files. The optional
+  `--emit-clearance <new-path>` requires at least one authority chain and exactly one distinct
+  obligation chain, and delegates verification and publication to `fmine-runtime::recovery`.
+  It refuses unresolved authority or journal obligations, corrupt/torn chains, duplicate inventories,
+  existing outputs and outputs inside inspected chains. It publishes a standalone `CLRN` receipt
+  with exact verified file roots, a logical obligation head and four false authority flags. This
+  receipt does not clear daemon degradation or authorize execution. Legacy file inspection remains.
+
 - **Crate:** `fmine-cli`
 - **Layer:** U
 - **Subsystem:** Adit
@@ -2716,7 +2725,7 @@ populations, immutable evidence and repeated project contributions.
 
 ## 11. Public API
 - `OutputFormat`, `CliCommand`, `Envelope`, `NextAction`, `run`, `invoke`, `parse_args`, `execute_command`
-- bare `fmine` triage, `doctor` (`fmine doctor [--segment <path>]... [--journal <path>]... [--obligations <path>]... [--hwm <cell>=<seq>]... [--little-queue ...]... [--socket <fmined.sock> [--fmined-bin <path>]]`), `robot` (`fmine robot schema [target]`), `repair` (`fmine repair plan|apply ...`), `robot-docs`
+- bare `fmine` triage, `doctor` (`fmine doctor [--segment <file-or-directory>]... [--journal <path>]... [--obligations <file-or-directory>]... [--emit-clearance <new-path>] [--hwm <cell>=<seq>]... [--little-queue ...]... [--socket <fmined.sock> [--fmined-bin <path>]]`), `robot` (`fmine robot schema [target]`), `repair` (`fmine repair plan|apply ...`), `robot-docs`
 - All delegated surface modules (`assure_report`, `capital`, `compare`, `cost`, `decision`, `forecast`, `geo`, `guidance`, `html`, `investment`, `issued`, `lint`, `mirror`, `packet`, `pit`, `plant`, `recovery`, `reliance`, `reserve`, `schedule`, `tables`, `track_record`).
 
 ## 12. Proof obligations

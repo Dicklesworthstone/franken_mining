@@ -637,6 +637,14 @@ fn base_cluster_for_verb(row: &VerbRow) -> String {
 #[must_use]
 pub fn build_tool_input_schema(row: &VerbRow) -> JsonValue {
     let mut props = BTreeMap::new();
+    let args_description = if row.path == "doctor" {
+        "Ordered doctor flags: --segment <file-or-chain-directory> and --obligations <file-or-chain-directory> may repeat; --emit-clearance <new-path> requires authority chain directories and exactly one obligation chain directory. It creates a standalone diagnostic receipt only after locked verification and zero unresolved obligations; it never authorizes recovery or changes authority. No shell interpolation; --workspace/--json/--format are managed by fmine-mcp".to_string()
+    } else {
+        format!(
+            "Ordered CLI flags/arguments appended after `fmine {}` (no shell interpolation; --workspace/--json/--format are managed by fmine-mcp)",
+            row.path
+        )
+    };
     props.insert(
         "args".to_string(),
         JsonValue::object([
@@ -645,13 +653,7 @@ pub fn build_tool_input_schema(row: &VerbRow) -> JsonValue {
                 "items",
                 JsonValue::object([("type", JsonValue::Str("string".to_string()))]),
             ),
-            (
-                "description",
-                JsonValue::Str(format!(
-                    "Ordered CLI flags/arguments appended after `fmine {}` (no shell interpolation; --workspace/--json/--format are managed by fmine-mcp)",
-                    row.path
-                )),
-            ),
+            ("description", JsonValue::Str(args_description)),
         ]),
     );
     let mut required = Vec::new();

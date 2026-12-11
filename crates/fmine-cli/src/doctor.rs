@@ -21,10 +21,12 @@ use std::path::{Path, PathBuf};
 use fmine_core::hash::sha256;
 use fmine_evidence::{Refusal, RefusalCode};
 use fmine_io::omf::json::{Json, parse as parse_json};
+use fmine_ledger::segment::SegmentChainWriter;
 use fmine_ledger::verify::verify_segment;
 use fmine_public::sources::{load_issuer_profile, read_workbook_source, registered_issuers};
 use fmine_registry::RegistryCatalog;
-use fmine_runtime::obligations::DurableObligationRegistry;
+use fmine_runtime::obligations::{DurableObligationRegistry, ObligationError};
+use fmine_runtime::recovery::{RecoveryError, emit_recovery_clearance};
 use fmine_units::ExactQty;
 
 use crate::claim_inspection::resolve_fmined_bin;
@@ -34,14 +36,14 @@ use crate::{Envelope, NextAction, ROBOT_DOCS_WHY, escape_json};
 const MAX_DAEMON_IPC_BYTES: usize = 64 * 1024;
 
 /// CLI usage summary for `fmine doctor`.
-pub const USAGE: &str = "doctor [--segment <path>]... [--journal <path>]... [--obligations <path>]... [--hwm <cell_id>=<seq>]... [--little-queue <name>:<lambda>:<mu>:<occupancy>]... [--socket <fmined.sock> [--fmined-bin <path>]]";
+pub const USAGE: &str = "doctor [--segment <file-or-directory>]... [--journal <path>]... [--obligations <file-or-directory>]... [--emit-clearance <new-path>] [--hwm <cell_id>=<seq>]... [--little-queue <name>:<lambda>:<mu>:<occupancy>]... [--socket <fmined.sock> [--fmined-bin <path>]]";
 
 /// Machine-readable documentation block for `fmine robot-docs`.
 pub const ROBOT_DOCS_JSON: &str = concat!(
     "{\"schema\":\"fmine.doctor.v2\",",
     "\"checks\":[\"registries\",\"issuers\",\"pins\",\"budgets\",\"lifts\",\"forecasts\",\"chains\",\"runtime\",\"findings\"],",
-    "\"flags\":[\"--segment <path>\",\"--journal <path>\",\"--obligations <path>\",\"--hwm <cell_id>=<seq>\",\"--little-queue <name>:<lambda>:<mu>:<occupancy>\",\"--socket <fmined.sock>\",\"--fmined-bin <path>\"],",
-    "\"scope\":\"Read-only diagnostics across chains, HWMs, foundation pins, LOC budgets, durable OB-* obligations (PO-BED-5), Little's-law queues (PO-BED-7), and live fmined Unix socket status/version_vector/telemetry probes; tampers, torn tails, open obligations, lagging/ahead HWMs, overloaded queues, and degraded/unreachable daemons are reported as findings rather than silently fixed\"}"
+    "\"flags\":[\"--segment <file-or-directory>\",\"--journal <path>\",\"--obligations <file-or-directory>\",\"--emit-clearance <new-path>\",\"--hwm <cell_id>=<seq>\",\"--little-queue <name>:<lambda>:<mu>:<occupancy>\",\"--socket <fmined.sock>\",\"--fmined-bin <path>\"],",
+    "\"scope\":\"Diagnostics read authority and obligation chains without modifying them. --emit-clearance requires at least one complete --segment directory and exactly one distinct --obligations directory with zero unresolved obligations; it writes only a new standalone CLRN receipt outside those directories, using create_new, mode 0600, synced partial bytes and atomic no-replace publication. The receipt binds every verified segment's exact BLAKE3 root and the obligation head, grants no authority, and must be compared with a fresh locked live inventory before recovery. Other diagnostics cover HWMs, foundation pins, LOC budgets, Little's-law queues and live fmined Unix socket probes\"}"
 );
 
 /// Projection high-water mark assertion (`--hwm <cell_id>=<projected_seq>`).
@@ -63,12 +65,14 @@ pub struct LittleQueueSample {
 /// Parsed `fmine doctor` command.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Command {
-    /// Optional `FMT-SEG-1` Bedrock segment files to hash-chain and MMR verify.
+    /// Optional `FMT-SEG-1` files or complete chain directories to verify.
     pub segments: Vec<PathBuf>,
     /// Optional `FJR1` / `RLJ1` journal files to hash-chain verify.
     pub journals: Vec<PathBuf>,
-    /// Optional `FMT-SEG-1` durable `OB-*` obligation journal segments to audit (`PO-BED-5`).
+    /// Optional durable `OB-*` journal files or complete chain directories (`PO-BED-5`).
     pub obligations: Vec<PathBuf>,
+    /// Optional standalone `CLRN` receipt, requiring complete authority and obligation directories.
+    pub emit_clearance: Option<PathBuf>,
     /// Optional projection high-water marks to verify against `--segment` authority heads.
     pub hwms: Vec<HwmTarget>,
     /// Optional ingest queue observations to audit under Little's law (`PO-BED-7`, `ρ ≤ 0.7`).
@@ -86,6 +90,7 @@ impl Command {
         self.segments.is_empty()
             && self.journals.is_empty()
             && self.obligations.is_empty()
+            && self.emit_clearance.is_none()
             && self.hwms.is_empty()
             && self.little_queues.is_empty()
             && self.socket.is_none()
@@ -125,6 +130,16 @@ pub fn parse(words: &[String]) -> Result<Command, String> {
                     .filter(|v| !v.is_empty() && !v.starts_with("--"))
                     .ok_or("missing value for --obligations")?;
                 cmd.obligations.push(PathBuf::from(value));
+            }
+            "--emit-clearance" => {
+                i += 1;
+                let value = words
+                    .get(i)
+                    .filter(|value| !value.trim().is_empty() && !value.starts_with("--"))
+                    .ok_or("missing value for --emit-clearance")?;
+                if cmd.emit_clearance.replace(PathBuf::from(value)).is_some() {
+                    return Err("--emit-clearance may be supplied only once".to_string());
+                }
             }
             "--hwm" => {
                 i += 1;
@@ -169,6 +184,9 @@ pub fn parse(words: &[String]) -> Result<Command, String> {
     }
     if cmd.fmined_bin.is_some() && cmd.socket.is_none() {
         return Err("--fmined-bin requires --socket <fmined.sock>".to_string());
+    }
+    if cmd.emit_clearance.is_some() && (cmd.segments.is_empty() || cmd.obligations.len() != 1) {
+        return Err("--emit-clearance requires at least one --segment directory and exactly one --obligations directory".to_string());
     }
     Ok(cmd)
 }
@@ -253,6 +271,52 @@ pub fn execute(cmd: &Command, workspace_root: &Path) -> Envelope {
     let forecasts = diagnose_forecasts(workspace_root);
     let (chains, authority_heads) = diagnose_chains(cmd, workspace_root, &mut findings);
     let runtime = diagnose_runtime(cmd, workspace_root, &authority_heads, &mut findings);
+    let clearance_json = if let Some(output) = &cmd.emit_clearance {
+        let Some(obligations) = cmd
+            .obligations
+            .first()
+            .filter(|_| cmd.obligations.len() == 1)
+        else {
+            return Envelope::refused(
+                "doctor",
+                Refusal::new(
+                    RefusalCode::DigestMismatch505,
+                    "clearance requires exactly one obligation chain directory",
+                ),
+                vec![NextAction::new("fmine robot-docs", ROBOT_DOCS_WHY)],
+            );
+        };
+        let authorities: Vec<PathBuf> = cmd
+            .segments
+            .iter()
+            .map(|path| resolve_input_path(path, workspace_root))
+            .collect();
+        match emit_recovery_clearance(
+            &authorities,
+            &resolve_input_path(obligations, workspace_root),
+            &resolve_input_path(output, workspace_root),
+        ) {
+            Ok(clearance) => format!(
+                "{{\"path\":\"{}\",\"format\":\"CLRN/1\",\"clearance_digest\":\"{}\",\"segment_count\":{},\"obligation_head\":\"{}\",\"execution_authorized\":false,\"reserve_disclosure_claim\":false,\"geotechnical_signoff\":false,\"regulatory_compliance_claim\":false}}",
+                escape_json(&output.to_string_lossy()),
+                clearance.clearance_digest(),
+                clearance.segment_heads().len(),
+                clearance.obligation_head(),
+            ),
+            Err(error) => {
+                return Envelope::refused(
+                    "doctor",
+                    recovery_refusal(error),
+                    vec![NextAction::new(
+                        "fmine robot-docs",
+                        "inspect complete chain directories and resolve durable obligations before issuing a recovery receipt",
+                    )],
+                );
+            }
+        }
+    } else {
+        "null".to_string()
+    };
 
     let healthy = findings.is_empty();
     let findings_json: Vec<String> = findings
@@ -261,7 +325,7 @@ pub fn execute(cmd: &Command, workspace_root: &Path) -> Envelope {
         .collect();
 
     let payload = format!(
-        "{{\"registries_ok\":true,\"healthy\":{healthy},\"findings_count\":{},\"findings\":[{}],\"units_count\":{},\"crs_count\":{},\"refusals_count\":{},\"verbs_count\":{},\"issuers\":[{}],\"pins\":{pins},\"budgets\":{budgets},\"lifts\":{lifts},\"forecasts\":{forecasts},\"chains\":{chains},\"runtime\":{runtime}}}",
+        "{{\"registries_ok\":true,\"healthy\":{healthy},\"findings_count\":{},\"findings\":[{}],\"units_count\":{},\"crs_count\":{},\"refusals_count\":{},\"verbs_count\":{},\"issuers\":[{}],\"pins\":{pins},\"budgets\":{budgets},\"lifts\":{lifts},\"forecasts\":{forecasts},\"chains\":{chains},\"runtime\":{runtime},\"recovery_clearance\":{clearance_json}}}",
         findings.len(),
         findings_json.join(","),
         cat.unit_symbols.len(),
@@ -279,6 +343,22 @@ pub fn execute(cmd: &Command, workspace_root: &Path) -> Envelope {
             "known-answer run on synthetic workbooks that exercises every ledger state",
         )],
     )
+}
+
+fn recovery_refusal(error: RecoveryError) -> Refusal {
+    let code = match &error {
+        RecoveryError::Ledger(error) => return error.to_refusal(),
+        RecoveryError::Obligations(ObligationError::Store(error)) => return error.to_refusal(),
+        RecoveryError::Io { .. } => RefusalCode::InputMissingOrUnreadable506,
+        RecoveryError::UnresolvedObligations { .. }
+        | RecoveryError::UnresolvedAuthorityObligations { .. } => {
+            RefusalCode::FrozenRecordMutation507
+        }
+        RecoveryError::Inventory { .. }
+        | RecoveryError::Obligations(_)
+        | RecoveryError::Clearance(_) => RefusalCode::DigestMismatch505,
+    };
+    Refusal::new(code, error.to_string())
 }
 
 /// Each registered source of one issuer, as `(file, [present, bytes_ok, digest_ok])`, or why the issuer's
@@ -587,6 +667,9 @@ fn diagnose_chains(
         .iter()
         .map(|raw| {
             let path = resolve_input_path(raw, workspace_root);
+            if path.is_dir() {
+                return diagnose_chain_directory(raw, &path, &mut authority_heads, findings);
+            }
             match verify_segment(&path) {
                 Ok(v) => {
                     let ok = v.torn_bytes == 0;
@@ -709,6 +792,67 @@ fn diagnose_chains(
     )
 }
 
+fn diagnose_chain_directory(
+    raw: &Path,
+    path: &Path,
+    authority_heads: &mut BTreeMap<String, Result<u64, String>>,
+    findings: &mut Vec<String>,
+) -> String {
+    match SegmentChainWriter::inspect(path) {
+        Ok(inspected) => {
+            let snapshot = &inspected.snapshot;
+            match authority_heads.get(&snapshot.cell_id) {
+                None => {
+                    authority_heads.insert(snapshot.cell_id.clone(), Ok(snapshot.committed_count));
+                }
+                Some(Ok(previous)) if *previous != snapshot.committed_count => {
+                    let detail = format!(
+                        "conflicting authority counts for {}: {} vs {}",
+                        snapshot.cell_id, previous, snapshot.committed_count
+                    );
+                    findings.push(format!("chain:segment:{}: {detail}", raw.display()));
+                    authority_heads.insert(snapshot.cell_id.clone(), Err(detail));
+                }
+                Some(_) => {}
+            }
+            if !snapshot.open_obligations.is_empty() {
+                findings.push(format!(
+                    "chain:segment:{}: {} unresolved authority obligations",
+                    raw.display(),
+                    snapshot.open_obligations.len()
+                ));
+            }
+            let segments: Vec<String> = inspected.segments.iter().map(|segment| format!(
+                "{{\"file_name\":\"{}\",\"first_seq\":{},\"records\":{},\"head_hash\":\"{}\",\"blake3_root\":\"{}\",\"sealed\":{}}}",
+                escape_json(&segment.file_name), segment.first_seq, segment.record_count,
+                segment.head_hash, segment.blake3_root, segment.sealed,
+            )).collect();
+            format!(
+                "{{\"path\":\"{}\",\"kind\":\"fmt_seg_1_chain\",\"ok\":true,\"status\":\"clean\",\"cell_id\":\"{}\",\"records\":{},\"head_hash\":\"{}\",\"mmr_root\":\"{}\",\"segment_count\":{},\"torn_bytes\":0,\"open_obligations\":{},\"segments\":[{}]}}",
+                escape_json(&raw.to_string_lossy()),
+                escape_json(&snapshot.cell_id),
+                snapshot.committed_count,
+                snapshot.head_hash,
+                snapshot.mmr_root,
+                inspected.segments.len(),
+                snapshot.open_obligations.len(),
+                segments.join(","),
+            )
+        }
+        Err(error) => {
+            findings.push(format!(
+                "chain:segment:{}: corrupt or unreadable: {error}",
+                raw.display()
+            ));
+            format!(
+                "{{\"path\":\"{}\",\"kind\":\"fmt_seg_1_chain\",\"ok\":false,\"status\":\"corrupt\",\"error\":\"{}\"}}",
+                escape_json(&raw.to_string_lossy()),
+                escape_json(&error.to_string()),
+            )
+        }
+    }
+}
+
 fn diagnose_runtime(
     cmd: &Command,
     workspace_root: &Path,
@@ -788,9 +932,14 @@ fn diagnose_runtime(
             .iter()
             .map(|raw| {
                 let path = resolve_input_path(raw, workspace_root);
-                match DurableObligationRegistry::open(&path) {
+                let inspected = if path.is_dir() {
+                    DurableObligationRegistry::inspect_segmented(&path).map(|inspection| inspection.registry)
+                } else {
+                    DurableObligationRegistry::open(&path).map(|durable| durable.registry().clone())
+                };
+                match inspected {
                     Ok(reg) => {
-                        let open = reg.registry().open_obligations();
+                        let open = reg.open_obligations();
                         let quiescent = open.is_empty();
                         if !quiescent {
                             findings.push(format!(
@@ -816,7 +965,7 @@ fn diagnose_runtime(
                             escape_json(&raw.to_string_lossy()),
                             if quiescent { "quiescent" } else { "open_obligations" },
                             open.len(),
-                            reg.registry().journal().len(),
+                            reg.journal().len(),
                             open_rows.join(",")
                         )
                     }
@@ -1154,5 +1303,120 @@ fn audit_daemon_telemetry(sock: &str, parsed: &Json, findings: &mut Vec<String>)
         flag(format!(
             "telemetry backpressure active (dropped={drp}, receipts={rcp}, last_batch={last_batch:?})"
         ));
+    }
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use super::*;
+    use fmine_runtime::obligations::ObligationKind;
+    use fmine_runtime::region::RegionKind;
+
+    static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+
+    fn words(args: &[&str]) -> Vec<String> {
+        args.iter().map(|arg| (*arg).to_string()).collect()
+    }
+
+    #[test]
+    fn clearance_parser_requires_authority_and_one_obligation_directory() {
+        let command = parse(&words(&[
+            "doctor",
+            "--segment",
+            "authority",
+            "--obligations",
+            "obligations",
+            "--emit-clearance",
+            "receipt.clrn",
+        ]))
+        .unwrap();
+        assert_eq!(command.emit_clearance, Some(PathBuf::from("receipt.clrn")));
+        assert!(!command.is_default());
+        for invalid in [
+            vec!["doctor", "--emit-clearance", "receipt.clrn"],
+            vec![
+                "doctor",
+                "--segment",
+                "authority",
+                "--emit-clearance",
+                "receipt.clrn",
+            ],
+            vec![
+                "doctor",
+                "--segment",
+                "authority",
+                "--obligations",
+                "a",
+                "--obligations",
+                "b",
+                "--emit-clearance",
+                "receipt.clrn",
+            ],
+            vec![
+                "doctor",
+                "--segment",
+                "authority",
+                "--obligations",
+                "a",
+                "--emit-clearance",
+                "receipt.clrn",
+                "--emit-clearance",
+                "other.clrn",
+            ],
+        ] {
+            assert!(parse(&words(&invalid)).is_err());
+        }
+    }
+
+    #[test]
+    fn directory_diagnostics_replay_chains_without_creating_or_sealing_files() {
+        let root = std::env::temp_dir().join(format!(
+            "fmine-doctor-chains-{}-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+            NEXT_TEMP.fetch_add(1, Ordering::Relaxed),
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let authority = root.join("authority");
+        SegmentChainWriter::create(&authority, "CELL-AUTHORITY", 1024).unwrap();
+        let obligations = root.join("obligations");
+        let mut journal =
+            DurableObligationRegistry::create_segmented(&obligations, "CELL-OBLIGATIONS", 1024)
+                .unwrap();
+        for index in 0..4 {
+            let id = format!("ob/{index}");
+            journal
+                .open_obligation(
+                    &id,
+                    ObligationKind::ObSeal,
+                    RegionKind::LedgerWriter,
+                    index * 2,
+                )
+                .unwrap();
+            journal.resolve(&id, index * 2 + 1, "sealed").unwrap();
+        }
+        drop(journal);
+        let before = SegmentChainWriter::inspect(&obligations).unwrap();
+        assert!(before.segments.len() >= 3);
+        let command = Command {
+            segments: vec![authority],
+            obligations: vec![obligations.clone()],
+            ..Command::default()
+        };
+        let mut findings = Vec::new();
+        let (chains, heads) = diagnose_chains(&command, &root, &mut findings);
+        let runtime = diagnose_runtime(&command, &root, &heads, &mut findings);
+        assert!(findings.is_empty(), "{findings:?}");
+        assert!(chains.contains("\"kind\":\"fmt_seg_1_chain\""));
+        assert!(runtime.contains("\"quiescent\":true"));
+        parse_json(chains.as_bytes()).unwrap();
+        parse_json(runtime.as_bytes()).unwrap();
+        assert_eq!(SegmentChainWriter::inspect(&obligations).unwrap(), before);
     }
 }

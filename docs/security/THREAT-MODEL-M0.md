@@ -47,6 +47,19 @@ Each control below says how it is known: **enforced** (a check or the compiler f
 | Writes only through bounded journals, issuance outputs, and explicit repair/timestamp snapshots | **By search** (2026-11-25): outside test code, production file creation goes through `fmine-io` (`reliance.rs`, `forecast.rs`, temporary mode-`0600` trust-root snapshot in `forecast/timestamp.rs`), `fmine-ledger` (`segment.rs` segment files, and `verify.rs` repair evidence for segments and for journals repaired through `fmine-cli`'s `repair.rs`, mode `0600`; evidence is written to a `.partial` file, synced, then renamed into place) and `fmine-cli` (decision/capital journal writers). The file writers in `fmine-public` (`synthetic.rs`, `live.rs`) remain test/`xtask`-only. Journals and issued artifacts are created with `create_new`, mode `0600`, and `sync_all`. All read-only inspection and assurance verbs without `--output` only read and print |
 | The host clock is read only by three journal paths | **Enforced**: `xtask check-caps` bans `SystemTime::now` and `Instant::now` in production code outside `fmine-runtime` and `fmine-lab`. **By search** (2026-11-25): only `crates/fmine-cli/src/reliance.rs`, `crates/fmine-cli/src/forecast/live.rs`, and `crates/fmine-cli/src/decision/journal.rs` use `fmine_runtime::HostWallClock`. A reliance append refuses (FMINE-REF-202) unless that time was explicitly trusted. Forecast and decision journal records store host time with declared skew bounds, with no external trust step unless accompanied by an RFC 3161 receipt (T9) |
 
+`doctor --emit-clearance <new-path>` adds one explicit file-creation path through
+`fmine-runtime::recovery` (`bd-87xv.1`). It verifies complete authority and obligation segment
+chains while retaining shared directory and file locks, and refuses unresolved obligations,
+torn or corrupt chains, and duplicate inventories. The standalone `CLRN` receipt is written
+with `create_new` and mode `0600` to a `.partial` file, synced, then published without replacing
+an existing output; publication is an atomic no-replace rename on supported Unix platforms
+(a no-replace hard link retaining the partial on other platforms). The output must lie outside
+all inspected chain directories. Failures preserve partial evidence. The receipt has no issuer
+signature and all four authority flags remain false: any supervisor using it must compare the
+exact live inventory under locks and apply its own recovery policy. This does not repair a
+chain, clear a degraded-state marker, or authorize execution. Ordinary doctor inspection does
+not publish a receipt.
+
 ## 5. Threats
 
 | # | Threat | Present controls | Gap |
