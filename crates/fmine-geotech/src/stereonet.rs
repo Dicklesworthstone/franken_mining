@@ -423,9 +423,9 @@ pub fn is_flexural_toppling_feasible(
     let phi = friction_angle_deg.value();
     let lat = lateral_limit_deg.value();
     // Plane dips into the slope (~opposite bench face dip direction) and steep enough for
-    // interlayer slip: (90° - ψ_j) + φ <= ψ_f  <=>  ψ_j >= 90° - ψ_f + φ.
+    // interlayer slip: (90° - ψ_j) + φ <= ψ_f  <=>  ψ_j >= 90° - ψ_f + φ (excluding horizontal ψ_j == 0).
     let opp_dir = (alpha_j + 180.0) % 360.0;
-    wrap_angle_diff_deg(opp_dir, alpha_f) <= lat && psi_j >= (90.0 - psi_f + phi)
+    psi_j > 0.0 && wrap_angle_diff_deg(opp_dir, alpha_f) <= lat && psi_j >= (90.0 - psi_f + phi)
 }
 
 enum PreparedSampler {
@@ -676,14 +676,23 @@ pub fn run_stereonet_kinematic_mc(
     let flexural_toppling = build_mode_estimate(toppling_hits, input.sample_count, thresh, uu);
     let any_kinematic_mode = build_mode_estimate(any_hits, input.sample_count, thresh, uu);
 
+    #[inline]
+    fn canon_bits(v: f64) -> u64 {
+        if v == 0.0 {
+            0.0_f64.to_bits()
+        } else {
+            v.to_bits()
+        }
+    }
+
     let mut enc = Encoder::new_frame(*b"HSTR", 1);
     enc.put_str(&input.domain_id);
     enc.put_u64(input.sample_count as u64);
     enc.put_u64(input.seed_root);
-    enc.put_u64(planar.probability.value().to_bits());
-    enc.put_u64(wedge.probability.value().to_bits());
-    enc.put_u64(flexural_toppling.probability.value().to_bits());
-    enc.put_u64(any_kinematic_mode.probability.value().to_bits());
+    enc.put_u64(canon_bits(planar.probability.value()));
+    enc.put_u64(canon_bits(wedge.probability.value()));
+    enc.put_u64(canon_bits(flexural_toppling.probability.value()));
+    enc.put_u64(canon_bits(any_kinematic_mode.probability.value()));
     let digest_hex = blake3_hash(&enc.finish()).to_hex();
 
     Ok(StereonetKinematicReport {
@@ -850,5 +859,21 @@ mod tests {
         };
         let err = run_stereonet_kinematic_mc(&bad).expect_err("a1 < a2 must refuse");
         assert_eq!(err.code, RefusalCode::OutsidePhysicalDomain109.as_str());
+
+        // Horizontal bed (dip == 0°) cannot topple even on a vertical frictionless bench face.
+        let horiz = DipOrientation {
+            dip_deg: Qty::new(0.0),
+            dip_dir_deg: Qty::new(270.0),
+        };
+        let vert_face = DipOrientation {
+            dip_deg: Qty::new(90.0),
+            dip_dir_deg: Qty::new(90.0),
+        };
+        assert!(!is_flexural_toppling_feasible(
+            horiz,
+            vert_face,
+            Qty::new(0.0),
+            Qty::new(30.0)
+        ));
     }
 }

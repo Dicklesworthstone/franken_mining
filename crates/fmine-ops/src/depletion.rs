@@ -39,6 +39,15 @@ fn conservation_err(msg: impl Into<String>) -> Refusal {
     Refusal::new(RefusalCode::Conservation101, msg.into())
 }
 
+#[inline]
+fn canon_bits(v: f64) -> u64 {
+    if v == 0.0 {
+        0.0_f64.to_bits()
+    } else {
+        v.to_bits()
+    }
+}
+
 /// Closed triangle mesh representing a planned stope design solid or a surveyed LiDAR/CMS cavity.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SurveySolidMesh {
@@ -270,17 +279,10 @@ pub fn evaluate_stope_solid_depletion(
         }
     }
 
-    // Clamp midpoint partition consistently onto exact Shewchuk divergence volumes so
-    // mined_nom + over_nom == v_asb_nom and mined_nom + under_nom == v_plan_nom identically.
-    let mined_mid_raw = 0.5 * (mined_lo + mined_hi);
-    let mined_nom = mined_mid_raw
-        .clamp(mined_lo, mined_hi)
-        .min(v_asb_nom)
-        .min(v_plan_nom);
-    let over_nom = (v_asb_nom - mined_nom).max(0.0);
-    let under_nom = (v_plan_nom - mined_nom).max(0.0);
-
-    // Verify volumetric enclosure consistency against exact Shewchuk divergence volumes (INV-005).
+    // Verify volumetric enclosure consistency against exact Shewchuk divergence volumes (INV-005)
+    // and choose `mined_nom` from the intersection of all three certified intervals so
+    // `mined ∈ [mined_lo, mined_hi]`, `over ∈ [over_lo, over_hi]`, `under ∈ [under_lo, under_hi]`,
+    // `mined + over == v_asb_nom`, and `mined + under == v_plan_nom` hold simultaneously.
     let tol_vol = 1e-6 * v_asb_nom.max(v_plan_nom).max(1.0);
     if v_asb_nom + tol_vol < mined_lo + over_lo || v_asb_nom - tol_vol > mined_hi + over_hi {
         return Err(conservation_err(format!(
@@ -296,6 +298,27 @@ pub fn evaluate_stope_solid_depletion(
             mined_hi + under_hi
         )));
     }
+    let feas_lo = mined_lo
+        .max(v_asb_nom - over_hi)
+        .max(v_plan_nom - under_hi)
+        .max(0.0);
+    let feas_hi = mined_hi
+        .min(v_asb_nom - over_lo)
+        .min(v_plan_nom - under_lo)
+        .min(v_asb_nom)
+        .min(v_plan_nom);
+    if feas_lo > feas_hi + tol_vol {
+        return Err(conservation_err(format!(
+            "depletion: infeasible joint boolean volume enclosure [{feas_lo:.4}, {feas_hi:.4}]"
+        )));
+    }
+    let mined_nom = if feas_lo <= feas_hi {
+        0.5 * (feas_lo + feas_hi)
+    } else {
+        (0.5 * (feas_lo + feas_hi)).clamp(0.0, v_asb_nom.min(v_plan_nom))
+    };
+    let over_nom = (v_asb_nom - mined_nom).max(0.0);
+    let under_nom = (v_plan_nom - mined_nom).max(0.0);
 
     let overbreak_dilution_fraction = over_nom / v_asb_nom;
     let stope_recovery_fraction = mined_nom / v_plan_nom;
@@ -320,12 +343,12 @@ pub fn evaluate_stope_solid_depletion(
 
     let mut enc = Encoder::new_frame(*b"DEPL", 1);
     enc.put_str(&input.stope_id);
-    enc.put_u64(v_plan_nom.to_bits());
-    enc.put_u64(v_asb_nom.to_bits());
-    enc.put_u64(mined_nom.to_bits());
-    enc.put_u64(over_nom.to_bits());
-    enc.put_u64(under_nom.to_bits());
-    enc.put_u64(total_broken_t.to_bits());
+    enc.put_u64(canon_bits(v_plan_nom));
+    enc.put_u64(canon_bits(v_asb_nom));
+    enc.put_u64(canon_bits(mined_nom));
+    enc.put_u64(canon_bits(over_nom));
+    enc.put_u64(canon_bits(under_nom));
+    enc.put_u64(canon_bits(total_broken_t));
     let digest_hex = blake3_hash(&enc.finish()).to_hex();
 
     Ok(StopeDepletionReport {
@@ -586,5 +609,66 @@ mod tests {
         })
         .expect_err("open mesh must refuse");
         assert_eq!(err.code, RefusalCode::OutsidePhysicalDomain109.as_str());
+    }
+
+    #[test]
+    fn stope_depletion_non_aligned_coarse_mesh_keeps_all_nominals_inside_enclosures() {
+        // Deliberately non-grid-aligned coordinates with coarse grid_counts=[3,3,3], depth=0 so
+        // voxel enclosures have non-zero width; joint interval intersection must keep every nominal
+        // inside its [lo, hi] interval while preserving exact volumetric closure.
+        let planned = build_closed_box_solid(
+            "PLAN-OFFSET",
+            [Qty::new(0.0), Qty::new(0.0), Qty::new(0.0)],
+            [Qty::new(10.3), Qty::new(10.7), Qty::new(10.1)],
+        );
+        let asbuilt = build_closed_box_solid(
+            "CMS-OFFSET",
+            [Qty::new(1.7), Qty::new(-0.9), Qty::new(0.4)],
+            [Qty::new(12.4), Qty::new(9.8), Qty::new(10.9)],
+        );
+        let rep = evaluate_stope_solid_depletion(&StopeDepletionInput {
+            stope_id: "NON-ALIGNED-01".to_string(),
+            planned_stope: planned,
+            asbuilt_cavity: asbuilt,
+            ore_bank_density_t_per_bcm: Qty::new(2.8),
+            ore_density_sigma_t_per_bcm: Qty::new(0.05),
+            waste_bank_density_t_per_bcm: Qty::new(2.6),
+            waste_density_sigma_t_per_bcm: Qty::new(0.05),
+            swell_factor_lcm_per_bcm: Qty::new(1.32),
+            swell_factor_sigma: Qty::new(0.02),
+            grid_counts: [3, 3, 3],
+            refinement_depth: 0,
+        })
+        .expect("non-aligned coarse depletion");
+
+        let tol = 1e-6;
+        for (name, iv) in [
+            ("mined", rep.mined_planned_volume),
+            ("overbreak", rep.overbreak_dilution_volume),
+            ("underbreak", rep.underbreak_ore_loss_volume),
+        ] {
+            assert!(
+                iv.nominal_m3.value() >= iv.lo_m3.value() - tol
+                    && iv.nominal_m3.value() <= iv.hi_m3.value() + tol,
+                "{name} nominal {} outside [{}, {}]",
+                iv.nominal_m3.value(),
+                iv.lo_m3.value(),
+                iv.hi_m3.value()
+            );
+        }
+        assert!(
+            (rep.mined_planned_volume.nominal_m3.value()
+                + rep.overbreak_dilution_volume.nominal_m3.value()
+                - rep.asbuilt_volume.nominal_m3.value())
+            .abs()
+                <= 1e-9
+        );
+        assert!(
+            (rep.mined_planned_volume.nominal_m3.value()
+                + rep.underbreak_ore_loss_volume.nominal_m3.value()
+                - rep.planned_volume.nominal_m3.value())
+            .abs()
+                <= 1e-9
+        );
     }
 }

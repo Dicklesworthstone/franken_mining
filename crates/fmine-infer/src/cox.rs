@@ -1144,7 +1144,7 @@ impl CoxLaplaceFit {
         let oy = self.mesh.origin_y.value();
         let hx = self.mesh.hx.value();
         let hy = self.mesh.hy.value();
-        let mut expected_counts = Vec::with_capacity(n);
+        let mut expected_counts = vec![0.0_f64; n];
         let mut sum_expected = 0.0_f64;
         for iy in 0..self.mesh.ny {
             for ix in 0..self.mesh.nx {
@@ -1159,7 +1159,7 @@ impl CoxLaplaceFit {
                         format!("invalid expected undiscovered count {e_undisc} at node {idx}"),
                     ));
                 }
-                expected_counts.push(e_undisc);
+                expected_counts[idx] = e_undisc;
                 sum_expected += e_undisc;
             }
         }
@@ -1183,17 +1183,21 @@ impl CoxLaplaceFit {
                         }
                     }
                 };
-                let absence_class = match self.coverage[idx] {
-                    CoverageConfidence::Low | CoverageConfidence::Unknown => {
-                        GridAbsenceCode::A4EffortSuspectedUnrecorded
-                    }
-                    CoverageConfidence::High | CoverageConfidence::Medium => {
-                        if self.observed_deposits[idx] > 0 {
-                            GridAbsenceCode::A3FoundSubEconomic
-                        } else if pi_lo > 0.0 {
-                            GridAbsenceCode::A2LookedSensitiveNothing
-                        } else {
-                            GridAbsenceCode::A0NotLooked
+                // Canonical §11.3 precedence (matching `fmine_explore::absence::assess_site`):
+                // an observed occurrence (`A3`) always takes precedence over `A4` unrecorded-effort suspicion.
+                let absence_class = if self.observed_deposits[idx] > 0 {
+                    GridAbsenceCode::A3FoundSubEconomic
+                } else {
+                    match self.coverage[idx] {
+                        CoverageConfidence::Low | CoverageConfidence::Unknown => {
+                            GridAbsenceCode::A4EffortSuspectedUnrecorded
+                        }
+                        CoverageConfidence::High | CoverageConfidence::Medium => {
+                            if pi_lo > 0.0 {
+                                GridAbsenceCode::A2LookedSensitiveNothing
+                            } else {
+                                GridAbsenceCode::A0NotLooked
+                            }
                         }
                     }
                 };
@@ -2597,6 +2601,17 @@ mod tests {
         assert_eq!(
             err.code,
             RefusalCode::NumericalCertificateFailed207.as_str()
+        );
+
+        // Canonical §11.3 precedence: observed deposit under Low/Unknown coverage classifies as A3, not A4.
+        fit.certificate.converged = true;
+        fit.observed_deposits[3] = 1;
+        let prec_grid = fit
+            .to_posterior_grid("CARLIN-A3-PREC", GridSearchMode::CoxRegional)
+            .expect("precedence grid");
+        assert_eq!(
+            prec_grid.cells[3].absence_class,
+            GridAbsenceCode::A3FoundSubEconomic
         );
     }
 }

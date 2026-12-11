@@ -159,11 +159,20 @@ pub fn evaluate_gaussian_conjugate_evsi(
     }
 
     let baseline = (mu0 - k).max(0.0);
-    let total_var = s0 * s0 + se * se;
-    let total_sd = det::sqrt(total_var);
-    let gain = (s0 * s0) / total_var;
-    let v = (s0 * s0) / total_sd;
-    let z = (mu0 - k).abs() / v;
+    // Scale-normalized hypot formulation avoids underflow/overflow of s0^2 + se^2 at extreme scales.
+    let scale = s0.max(se);
+    let rs0 = s0 / scale;
+    let rse = se / scale;
+    let r_var = rs0 * rs0 + rse * rse;
+    let r_sd = det::sqrt(r_var);
+    let total_sd = scale * r_sd;
+    let gain = (rs0 * rs0) / r_var;
+    let v = s0 * (rs0 / r_sd);
+    let z = if v > 0.0 {
+        (mu0 - k).abs() / v
+    } else {
+        f64::INFINITY
+    };
     let evsi_exact = v * unit_normal_linear_loss(z);
     let z_pi = (mu0 - k).abs() / s0;
     let evpi = s0 * unit_normal_linear_loss(z_pi);
@@ -682,6 +691,7 @@ fn compile_and_validate(problem: &SequentialVoiProblem) -> Result<CompiledProble
     let mut cand_is_wedge = Vec::with_capacity(m);
     let mut has_setup_costs = false;
     let mut has_wedge_deps = false;
+    let mut pad_setup_by_pad: BTreeMap<&str, f64> = BTreeMap::new();
 
     for c in &problem.candidates {
         let &t_idx = cell_lookup.get(c.target_id.as_str()).ok_or_else(|| {
@@ -718,6 +728,21 @@ fn compile_and_validate(problem: &SequentialVoiProblem) -> Result<CompiledProble
                 format!("candidate '{}' has invalid costs", c.hole_id),
             ));
         }
+        if !c.is_wedge {
+            if let Some(&prev_ps) = pad_setup_by_pad.get(c.pad_id.as_str()) {
+                if (prev_ps - ps).abs() > 1.0e-12 * prev_ps.abs().max(ps.abs()).max(1.0) {
+                    return Err(Refusal::new(
+                        RefusalCode::OutsidePhysicalDomain109,
+                        format!(
+                            "pad '{}' has inconsistent pad_setup_cost_usd_m across parent candidates ({prev_ps} vs {ps})",
+                            c.pad_id
+                        ),
+                    ));
+                }
+            } else {
+                pad_setup_by_pad.insert(c.pad_id.as_str(), ps);
+            }
+        }
         if ps > 0.0 || prs > 0.0 {
             has_setup_costs = true;
         }
@@ -752,6 +777,15 @@ fn compile_and_validate(problem: &SequentialVoiProblem) -> Result<CompiledProble
             }
             Some(p_i)
         } else {
+            if !c.parent_id.is_empty() && c.parent_id != c.hole_id {
+                return Err(Refusal::new(
+                    RefusalCode::OutsidePhysicalDomain109,
+                    format!(
+                        "non-wedge parent collar '{}' must leave parent_id empty or equal to hole_id, got '{}'",
+                        c.hole_id, c.parent_id
+                    ),
+                ));
+            }
             None
         };
         cand_target_idx.push(t_idx);
@@ -2006,5 +2040,93 @@ mod tests {
         let expected_aposteriori =
             cert.celf_expected_voi_usd_m.value() / cert.online_submodular_upper_bound_usd_m.value();
         assert!((cert.certified_approximation_ratio.value() - expected_aposteriori).abs() <= 1e-12);
+    }
+
+    #[test]
+    fn pomdp_refuses_inconsistent_pad_setup_costs_and_evsi_handles_extreme_scale() {
+        let grid = make_test_grid(
+            SearchMode::CoxRegional,
+            &[
+                (0.35, AbsenceCode::A0NotLooked),
+                (0.40, AbsenceCode::A0NotLooked),
+            ],
+        );
+        let prob = SequentialVoiProblem {
+            grid,
+            targets: vec![
+                TargetEconomicSpec {
+                    target_id: "T0".into(),
+                    net_value_if_discovered_usd_m: Qty::new(100.0),
+                    development_option_cost_usd_m: Qty::new(0.0),
+                },
+                TargetEconomicSpec {
+                    target_id: "T1".into(),
+                    net_value_if_discovered_usd_m: Qty::new(100.0),
+                    development_option_cost_usd_m: Qty::new(0.0),
+                },
+            ],
+            candidates: vec![
+                SequentialHoleCandidate {
+                    hole_id: "H0".into(),
+                    pad_id: "PAD-SHARED".into(),
+                    parent_id: String::new(),
+                    is_wedge: false,
+                    target_id: "T0".into(),
+                    detection_prob: Qty::new(0.50),
+                    drill_cost_usd_m: Qty::new(1.0),
+                    pad_setup_cost_usd_m: Qty::new(0.5),
+                    parent_setup_cost_usd_m: Qty::new(0.0),
+                },
+                SequentialHoleCandidate {
+                    hole_id: "H1".into(),
+                    pad_id: "PAD-SHARED".into(),
+                    parent_id: String::new(),
+                    is_wedge: false,
+                    target_id: "T1".into(),
+                    detection_prob: Qty::new(0.50),
+                    drill_cost_usd_m: Qty::new(1.0),
+                    pad_setup_cost_usd_m: Qty::new(2.5), // inconsistent pad mobilization cost!
+                    parent_setup_cost_usd_m: Qty::new(0.0),
+                },
+            ],
+            constraints: SequentialMatroidConstraints {
+                budget_usd_m: Qty::new(10.0),
+                max_holes: 2,
+                max_per_pad: BTreeMap::new(),
+                max_wedges_per_parent: 1,
+            },
+            uu_allowance: Some(UnknownUnknownAllowance {
+                allowance_id: "UU-PAD".into(),
+                uu_penalty_usd_m: Qty::new(1.0),
+                uu_detection_haircut: Qty::new(0.0),
+            }),
+        };
+        let err = optimize_sequential_voi_pomdp(&prob, &SequentialVoiConfig::default())
+            .expect_err("inconsistent pad setup costs must refuse");
+        assert_eq!(err.code, RefusalCode::OutsidePhysicalDomain109.as_str());
+
+        // Non-wedge collar specifying a different parent_id must refuse fail-closed (FMINE-REF-109).
+        let mut bad_parent_flag = prob;
+        bad_parent_flag.candidates[1].pad_setup_cost_usd_m = Qty::new(0.5);
+        bad_parent_flag.candidates[1].parent_id = "H0".into(); // forgot is_wedge: true!
+        let err_pf =
+            optimize_sequential_voi_pomdp(&bad_parent_flag, &SequentialVoiConfig::default())
+                .expect_err("non-wedge with mismatched parent_id must refuse");
+        assert_eq!(err_pf.code, RefusalCode::OutsidePhysicalDomain109.as_str());
+
+        // Extreme small scale (1e-180) must remain finite without s0^2 underflow to NaN.
+        let tiny = evaluate_gaussian_conjugate_evsi(
+            &GaussianConjugateEvsiInput {
+                prior_mean_usd_m: Qty::new(0.0),
+                prior_sd_usd_m: Qty::new(1.0e-180),
+                noise_sd_usd_m: Qty::new(1.0e-180),
+                hurdle_usd_m: Qty::new(0.0),
+            },
+            64,
+            0xE751_0007,
+        )
+        .expect("tiny-scale EVSI");
+        assert!(tiny.evsi_exact_usd_m.value().is_finite());
+        assert!(tiny.evsi_exact_usd_m.value() > 0.0);
     }
 }

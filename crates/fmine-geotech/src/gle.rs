@@ -926,6 +926,15 @@ pub fn solve_gle_section(input: &GleSectionInput) -> Result<GleSolveReport, Refu
         (None, None)
     };
 
+    #[inline]
+    fn canon_bits(v: f64) -> u64 {
+        if v == 0.0 {
+            0.0_f64.to_bits()
+        } else {
+            v.to_bits()
+        }
+    }
+
     // Canonical BLAKE3 framing (`HGLE` v1).
     let mut enc = Encoder::new_frame(*b"HGLE", 1);
     enc.put_str(&input.sector_id);
@@ -937,14 +946,14 @@ pub fn solve_gle_section(input: &GleSectionInput) -> Result<GleSolveReport, Refu
         ThrustLinePolicy::MiddleThird => 1,
         ThrustLinePolicy::WithinSlice => 2,
     });
-    enc.put_u64(fos.to_bits());
-    enc.put_u64(lambda.to_bits());
+    enc.put_u64(canon_bits(fos));
+    enc.put_u64(canon_bits(lambda));
     enc.put_u64(dfos_du.len() as u64);
     for &j in &dfos_du {
-        enc.put_u64(j.to_bits());
+        enc.put_u64(canon_bits(j));
     }
     for &j in &dlam_du {
-        enc.put_u64(j.to_bits());
+        enc.put_u64(canon_bits(j));
     }
     let digest_hex = blake3_hash(&enc.finish()).to_hex();
 

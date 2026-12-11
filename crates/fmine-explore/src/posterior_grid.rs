@@ -13,7 +13,9 @@ use fmine_core::codec::Encoder;
 use fmine_core::det;
 use fmine_core::hash::{Digest32, blake3_hash};
 pub use fmine_crs::CrsId;
-use fmine_evidence::{EvidenceClass, KnowledgeState, Refusal, RefusalCode};
+use fmine_evidence::{
+    AoaStatus, AssertionSource, EvidenceClass, KnowledgeState, Refusal, RefusalCode,
+};
 use fmine_units::{Length, Qty};
 
 use crate::model::GeoCoord;
@@ -279,6 +281,12 @@ impl SpatialIntensityGrid {
                 format!("digitized_effort_fraction must lie in [0, 1], got {dig}"),
             ));
         }
+        if self.evidence_class == EvidenceClass::Measured {
+            return Err(Refusal::new(
+                RefusalCode::OutsidePhysicalDomain109,
+                "SpatialIntensityGrid posterior cannot carry EvidenceClass::Measured (INV-006)",
+            ));
+        }
         if self.cells.is_empty() {
             return Err(Refusal::new(
                 RefusalCode::OutsidePhysicalDomain109,
@@ -417,6 +425,33 @@ impl SpatialIntensityGrid {
             }
         }
         enc.put_u8(self.search_mode.tag());
+        let (ev_tag, ev_sub): (u8, u8) = match self.evidence_class {
+            EvidenceClass::Measured => (1, 0),
+            EvidenceClass::Derived => (2, 0),
+            EvidenceClass::ModelledCalibrated => (3, 0),
+            EvidenceClass::ModelledUncalibrated => (4, 0),
+            EvidenceClass::Elicited => (5, 0),
+            EvidenceClass::Transferred { aoa } => (
+                6,
+                match aoa {
+                    AoaStatus::Outside => 1,
+                    AoaStatus::NotAssessed => 2,
+                    AoaStatus::Inside => 3,
+                },
+            ),
+            EvidenceClass::Assumed => (7, 0),
+            EvidenceClass::Assertion { source } => (
+                8,
+                match source {
+                    AssertionSource::Agent => 1,
+                    AssertionSource::Extraction => 2,
+                    AssertionSource::Issuer => 3,
+                    AssertionSource::Secondary => 4,
+                },
+            ),
+        };
+        enc.put_u8(ev_tag);
+        enc.put_u8(ev_sub);
         enc.put_u64(canon_bits(self.digitized_effort_fraction.value()));
         enc.put_fixed(&self.source_certificate_digest.0);
         enc.put_u64(self.cells.len() as u64);
@@ -572,6 +607,19 @@ mod tests {
             cell_b: 1,
             cov_log_intensity: Qty::new(0.75),
         });
+        assert_eq!(
+            bad_crs.validate().unwrap_err().code,
+            RefusalCode::OutsidePhysicalDomain109.as_str()
+        );
+
+        // INV-006: model posterior grid cannot claim EvidenceClass::Measured; evidence_class also
+        // contributes to SPGR canonical digest.
+        bad_crs.off_diagonal_covariances.clear();
+        let d_uncal = bad_crs.canonical_digest();
+        bad_crs.evidence_class = EvidenceClass::ModelledCalibrated;
+        let d_cal = bad_crs.canonical_digest();
+        assert_ne!(d_uncal, d_cal, "SPGR digest must commit to evidence_class");
+        bad_crs.evidence_class = EvidenceClass::Measured;
         assert_eq!(
             bad_crs.validate().unwrap_err().code,
             RefusalCode::OutsidePhysicalDomain109.as_str()

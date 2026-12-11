@@ -56,6 +56,15 @@ fn numeric_err(msg: impl Into<String>) -> Refusal {
     Refusal::new(RefusalCode::NumericalCertificateFailed207, msg.into())
 }
 
+#[inline]
+fn canon_bits(v: f64) -> u64 {
+    if v == 0.0 {
+        0.0_f64.to_bits()
+    } else {
+        v.to_bits()
+    }
+}
+
 /// One `(Q, P)` knot on a piecewise-linear fan pressure-volume curve.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FanCurvePoint {
@@ -286,7 +295,7 @@ pub struct VentilationNetworkReport {
     pub digest_hex: String,
 }
 
-fn solve_spd_cholesky(a: &[f64], b: &[f64], n: usize) -> Option<Vec<f64>> {
+fn factor_spd_cholesky(a: &[f64], n: usize) -> Option<Vec<f64>> {
     let mut l = vec![0.0_f64; n * n];
     for i in 0..n {
         for j in 0..=i {
@@ -304,6 +313,10 @@ fn solve_spd_cholesky(a: &[f64], b: &[f64], n: usize) -> Option<Vec<f64>> {
             }
         }
     }
+    Some(l)
+}
+
+fn solve_spd_from_factor(l: &[f64], b: &[f64], n: usize) -> Vec<f64> {
     let mut y = vec![0.0_f64; n];
     for i in 0..n {
         let mut sum = b[i];
@@ -320,7 +333,12 @@ fn solve_spd_cholesky(a: &[f64], b: &[f64], n: usize) -> Option<Vec<f64>> {
         }
         x[i] = sum / l[i * n + i];
     }
-    Some(x)
+    x
+}
+
+fn solve_spd_cholesky(a: &[f64], b: &[f64], n: usize) -> Option<Vec<f64>> {
+    let l = factor_spd_cholesky(a, n)?;
+    Some(solve_spd_from_factor(&l, b, n))
 }
 
 /// Solve an underground ventilation network by minimizing its strictly convex Atkinson co-content
@@ -730,36 +748,47 @@ pub fn solve_ventilation_network(
 
     // Exact airway-resistance sensitivity matrix ∂Q_i / ∂R_j via Implicit Function Theorem:
     //   H(x*) (∂x*/∂R_j) = -(Q_j |Q_j|) C_{:, j},   ∂Q/∂R_j = Cᵀ (∂x*/∂R_j).
+    // Factor the c×c cycle Hessian ONCE and reuse its Cholesky factor across all m branches.
     let mut sens = vec![0.0_f64; m * m];
     if c > 0 {
         let mut reg = 0.0_f64;
         let max_d = d_star.iter().fold(0.0_f64, |acc, &v| acc.max(v));
-        for j in 0..m {
-            let rhs: Vec<f64> = (0..c)
-                .map(|row| -q_star[j] * q_star[j].abs() * cycles[row * m + j])
-                .collect();
-            let mut dx_dr = None;
-            for _ in 0..6 {
-                let hess = build_hessian(&d_star, reg);
-                if let Some(sol) = solve_spd_cholesky(&hess, &rhs, c) {
-                    dx_dr = Some(sol);
-                    break;
-                }
-                reg = if reg == 0.0 {
-                    1e-12 * max_d.max(1.0)
-                } else {
-                    reg * 100.0
-                };
+        let mut l_factor = None;
+        for _ in 0..6 {
+            let hess = build_hessian(&d_star, reg);
+            if let Some(l) = factor_spd_cholesky(&hess, c) {
+                l_factor = Some(l);
+                break;
             }
-            if let Some(sol) = dx_dr {
-                for i in 0..m {
-                    let mut dq = 0.0_f64;
-                    for row in 0..c {
-                        dq += cycles[row * m + i] * sol[row];
+            reg = if reg == 0.0 {
+                1e-12 * max_d.max(1.0)
+            } else {
+                reg * 100.0
+            };
+        }
+        let has_nonzero_flow = q_star.iter().any(|&q| q.abs() > 1e-12);
+        match l_factor {
+            Some(l) => {
+                for j in 0..m {
+                    let rhs: Vec<f64> = (0..c)
+                        .map(|row| -q_star[j] * q_star[j].abs() * cycles[row * m + j])
+                        .collect();
+                    let sol = solve_spd_from_factor(&l, &rhs, c);
+                    for i in 0..m {
+                        let mut dq = 0.0_f64;
+                        for row in 0..c {
+                            dq += cycles[row * m + i] * sol[row];
+                        }
+                        sens[i * m + j] = dq;
                     }
-                    sens[i * m + j] = dq;
                 }
             }
+            None if has_nonzero_flow => {
+                return Err(numeric_err(
+                    "ventilation: cycle Hessian singular at equilibrium; IFT resistance sensitivity unavailable",
+                ));
+            }
+            None => {}
         }
     }
 
@@ -791,9 +820,9 @@ pub fn solve_ventilation_network(
     enc.put_str(&input.network_id);
     enc.put_u64(n as u64);
     enc.put_u64(m as u64);
-    enc.put_u64(phi_star.to_bits());
+    enc.put_u64(canon_bits(phi_star));
     for &qe in &q_star {
-        enc.put_u64(qe.to_bits());
+        enc.put_u64(canon_bits(qe));
     }
     let digest_hex = blake3_hash(&enc.finish()).to_hex();
 

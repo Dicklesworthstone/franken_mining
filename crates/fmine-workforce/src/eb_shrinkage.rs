@@ -34,6 +34,15 @@ fn not_obs_err(msg: impl Into<String>) -> Refusal {
     Refusal::new(RefusalCode::NotObservable202, msg.into())
 }
 
+#[inline]
+fn canon_bits(v: f64) -> u64 {
+    if v == 0.0 {
+        0.0_f64.to_bits()
+    } else {
+        v.to_bits()
+    }
+}
+
 /// One shift-level crew productivity observation with strictly pseudonymous `crew_token`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CrewShiftObservation {
@@ -82,15 +91,22 @@ pub struct CrewProductivityReport {
     pub digest_hex: String,
 }
 
-/// Fit pooled within-centered OLS slopes `β` for non-constant covariates (dropping zero-variance
-/// columns cleanly so constant-covariate balanced panels retain exact closed-form shrinkage).
-fn fit_within_crew_covariate_betas(groups: &[Vec<(f64, [f64; 3])>]) -> [f64; 3] {
+/// Fit pooled within-centered OLS slopes `β` for non-constant covariates using rank-revealing
+/// Cholesky selection on the 3×3 symmetric PSD normal matrix `X'X`.
+///
+/// Returns `(betas, fitted_rank)` where linearly redundant / collinear covariates are dropped
+/// individually rather than zeroing out linearly independent covariates, and `fitted_rank` counts
+/// the exact number of linearly independent varying covariates fitted (for exact within-crew DF).
+fn fit_within_crew_covariate_betas(groups: &[Vec<(f64, [f64; 3])>]) -> ([f64; 3], usize) {
     // Within-crew demeaning removes crew fixed effects cleanly so β is unbiased even if covariates
     // correlate with crew assignments!
     let mut xtx = [0.0_f64; 9];
     let mut xty = [0.0_f64; 3];
     for obs in groups {
         let nf = obs.len() as f64;
+        if nf <= 1.0 {
+            continue;
+        }
         let y_bar: f64 = obs.iter().map(|(y, _)| *y).sum::<f64>() / nf;
         let mut x_bar = [0.0_f64; 3];
         for (_, x) in obs {
@@ -110,64 +126,62 @@ fn fit_within_crew_covariate_betas(groups: &[Vec<(f64, [f64; 3])>]) -> [f64; 3] 
         }
     }
 
-    let active: Vec<usize> = (0..3).filter(|&k| xtx[k * 3 + k] > 1e-12).collect();
-    if active.is_empty() {
-        return [0.0; 3];
-    }
-    let m = active.len();
-    let mut a = vec![0.0_f64; m * m];
-    let mut b = vec![0.0_f64; m];
-    for (ri, &r) in active.iter().enumerate() {
-        b[ri] = xty[r];
-        for (ci, &c) in active.iter().enumerate() {
-            a[ri * m + ci] = xtx[r * 3 + c];
+    // Greedily build a maximal linearly independent subset via incremental Cholesky on PSD X'X.
+    let mut selected = Vec::with_capacity(3);
+    let mut l_mat = Vec::<[f64; 3]>::with_capacity(3);
+    for k in 0..3 {
+        let diag_k = xtx[k * 3 + k];
+        if !diag_k.is_finite() || diag_k <= 1e-12 {
+            continue;
+        }
+        let r_idx = selected.len();
+        let mut row = [0.0_f64; 3];
+        let mut sq_sum = 0.0_f64;
+        for (j, &sel_j) in selected.iter().enumerate() {
+            let mut s = xtx[k * 3 + sel_j];
+            for p in 0..j {
+                s -= row[p] * l_mat[j][p];
+            }
+            let val = s / l_mat[j][j];
+            row[j] = val;
+            sq_sum += val * val;
+        }
+        let schur = diag_k - sq_sum;
+        if schur.is_finite() && schur > 1e-12 * diag_k.max(1.0) {
+            row[r_idx] = sqrt(schur);
+            selected.push(k);
+            l_mat.push(row);
         }
     }
 
-    // Partial-pivot Gaussian elimination on the active covariate block.
-    for col in 0..m {
-        let mut piv_row = col;
-        let mut best = a[col * m + col].abs();
-        for r in (col + 1)..m {
-            let v = a[r * m + col].abs();
-            if v > best {
-                best = v;
-                piv_row = r;
-            }
-        }
-        if !best.is_finite() || best <= 1e-12 {
-            return [0.0; 3];
-        }
-        if piv_row != col {
-            for c in col..m {
-                a.swap(col * m + c, piv_row * m + c);
-            }
-            b.swap(col, piv_row);
-        }
-        let piv = a[col * m + col];
-        for r in (col + 1)..m {
-            let f = a[r * m + col] / piv;
-            for c in col..m {
-                a[r * m + c] -= f * a[col * m + c];
-            }
-            b[r] -= f * b[col];
-        }
+    let m = selected.len();
+    if m == 0 {
+        return ([0.0; 3], 0);
     }
-    let mut sol = vec![0.0_f64; m];
-    for r in (0..m).rev() {
-        let mut s = b[r];
-        for c in (r + 1)..m {
-            s -= a[r * m + c] * sol[c];
+    let mut z = [0.0_f64; 3];
+    for i in 0..m {
+        let mut s = xty[selected[i]];
+        for j in 0..i {
+            s -= l_mat[i][j] * z[j];
         }
-        sol[r] = s / a[r * m + r];
+        z[i] = s / l_mat[i][i];
     }
+    let mut sol = [0.0_f64; 3];
+    for i in (0..m).rev() {
+        let mut s = z[i];
+        for j in (i + 1)..m {
+            s -= l_mat[j][i] * sol[j];
+        }
+        sol[i] = s / l_mat[i][i];
+    }
+
     let mut betas = [0.0_f64; 3];
-    for (idx, &k) in active.iter().enumerate() {
+    for (idx, &k) in selected.iter().enumerate() {
         if sol[idx].is_finite() {
             betas[k] = sol[idx];
         }
     }
-    betas
+    (betas, m)
 }
 
 /// Evaluate Hierarchical Empirical-Bayes covariate-adjusted crew productivity shrinkage (`NB-23.3`).
@@ -179,8 +193,7 @@ pub fn evaluate_crew_eb_productivity(
         return Err(not_obs_err("eb_shrinkage: observations must be non-empty"));
     }
 
-    let mut by_crew: BTreeMap<String, Vec<(f64, [f64; 3])>> = BTreeMap::new();
-    let mut x_global_sum = [0.0_f64; 3];
+    let mut by_crew: BTreeMap<String, BTreeMap<String, (f64, [f64; 3])>> = BTreeMap::new();
     for obs in &input.observations {
         enforce_pseudonymous_token(&obs.crew_token, "crew_token")?;
         enforce_pseudonymous_token(&obs.shift_id, "shift_id")?;
@@ -200,13 +213,13 @@ pub fn evaluate_crew_eb_productivity(
                 "eb_shrinkage: haul_distance >= 0, rock_hardness >= 0, equipment_availability in [0, 1]",
             ));
         }
-        for k in 0..3 {
-            x_global_sum[k] += x[k];
+        let shifts = by_crew.entry(obs.crew_token.clone()).or_default();
+        if shifts.insert(obs.shift_id.clone(), (y, x)).is_some() {
+            return Err(domain_err(format!(
+                "eb_shrinkage: duplicate observation for crew '{}' shift '{}'",
+                obs.crew_token, obs.shift_id
+            )));
         }
-        by_crew
-            .entry(obs.crew_token.clone())
-            .or_default()
-            .push((y, x));
     }
 
     let k_crews = by_crew.len();
@@ -216,13 +229,25 @@ pub fn evaluate_crew_eb_productivity(
             "eb_shrinkage: requires at least 2 pseudonymous crews for hierarchical partial pooling",
         ));
     }
-    for (crew, rows) in &by_crew {
-        if rows.len() < 2 {
+    let mut x_global_sum = [0.0_f64; 3];
+    let mut crew_keys = Vec::with_capacity(k_crews);
+    let mut crew_groups = Vec::with_capacity(k_crews);
+    for (crew, shift_map) in by_crew {
+        if shift_map.len() < 2 {
             return Err(not_obs_err(format!(
                 "eb_shrinkage: crew '{crew}' has {} shift (< 2 required for within-crew variance)",
-                rows.len()
+                shift_map.len()
             )));
         }
+        // Canonical (crew_token, shift_id) order ensures bit-identical summation under row permutations (INV-010).
+        let rows: Vec<(f64, [f64; 3])> = shift_map.into_values().collect();
+        for (_, x) in &rows {
+            for k in 0..3 {
+                x_global_sum[k] += x[k];
+            }
+        }
+        crew_keys.push(crew);
+        crew_groups.push(rows);
     }
 
     let x_global_mean = [
@@ -230,9 +255,7 @@ pub fn evaluate_crew_eb_productivity(
         x_global_sum[1] / total_n as f64,
         x_global_sum[2] / total_n as f64,
     ];
-    let crew_keys: Vec<String> = by_crew.keys().cloned().collect();
-    let crew_groups: Vec<Vec<(f64, [f64; 3])>> = by_crew.into_values().collect();
-    let betas = fit_within_crew_covariate_betas(&crew_groups);
+    let (betas, fitted_rank) = fit_within_crew_covariate_betas(&crew_groups);
 
     // Compute covariate-adjusted residuals r_{c,s} = Y_{c,s} - β·(x_{c,s} - x̄_global).
     let mut adj_means = Vec::with_capacity(k_crews);
@@ -260,9 +283,9 @@ pub fn evaluate_crew_eb_productivity(
         counts.push(nc);
     }
 
-    // Subtract active covariate df from within-group degrees of freedom when positive.
-    let active_covs = betas.iter().filter(|&&b| b.abs() > 1e-14).count();
-    let eff_df = df_within.saturating_sub(active_covs).max(1);
+    // Subtract exact fitted covariate rank from within-group degrees of freedom (even when an
+    // estimated OLS slope happens to equal zero).
+    let eff_df = df_within.saturating_sub(fitted_rank).max(1);
     let sigma_w_sq = ss_within / eff_df as f64;
 
     // One-way random-effects ANOVA / DerSimonian-Laird unbiased between-crew variance τ̂²:
@@ -335,13 +358,13 @@ pub fn evaluate_crew_eb_productivity(
     enc.put_str(&input.site_id);
     enc.put_u64(k_crews as u64);
     enc.put_u64(total_n as u64);
-    enc.put_u64(mu0.to_bits());
-    enc.put_u64(sigma_w_sq.to_bits());
-    enc.put_u64(tau_sq.to_bits());
+    enc.put_u64(canon_bits(mu0));
+    enc.put_u64(canon_bits(sigma_w_sq));
+    enc.put_u64(canon_bits(tau_sq));
     for est in &crew_estimates {
         enc.put_str(&est.crew_token);
-        enc.put_u64(est.eb_posterior_mean.value().to_bits());
-        enc.put_u64(est.shrinkage_weight.value().to_bits());
+        enc.put_u64(canon_bits(est.eb_posterior_mean.value()));
+        enc.put_u64(canon_bits(est.shrinkage_weight.value()));
     }
     let digest_hex = blake3_hash(&enc.finish()).to_hex();
 
@@ -439,5 +462,73 @@ mod tests {
         })
         .expect_err("single-shift crew must refuse");
         assert_eq!(err.code, RefusalCode::NotObservable202.as_str());
+    }
+
+    #[test]
+    fn eb_preserves_independent_slope_under_collinearity_counts_exact_df_and_refuses_duplicates() {
+        // Covariate 1 (rock_hardness_bwi) and Covariate 2 (equipment_availability) are perfectly
+        // collinear (bwi = 10 * avail), while Covariate 0 (haul_distance_km) is orthogonal with
+        // true slope -5.0. Rank-revealing selection must preserve beta_0 = -5.0 instead of zeroing all!
+        let mut obs = Vec::new();
+        for c in 0..3usize {
+            let base = 100.0 + c as f64 * 10.0;
+            let patterns = [
+                (2.0, 0.70, -1.0),
+                (4.0, 0.70, 1.0),
+                (2.0, 0.90, 1.0),
+                (4.0, 0.90, -1.0),
+            ];
+            for (s, &(haul, avail, eps)) in patterns.iter().enumerate() {
+                let bwi = 10.0 * avail;
+                obs.push(CrewShiftObservation {
+                    crew_token: format!("CREW-{c}"),
+                    shift_id: format!("SH-{s}"),
+                    productivity: Qty::new(base - 5.0 * haul + eps),
+                    haul_distance_km: Qty::new(haul),
+                    rock_hardness_bwi: Qty::new(bwi),
+                    equipment_availability: Qty::new(avail),
+                });
+            }
+        }
+        let rep = evaluate_crew_eb_productivity(&CrewProductivityInput {
+            site_id: "SITE-COLLIN".into(),
+            observations: obs.clone(),
+        })
+        .expect("collinear EB solve");
+        let mut rev_obs = obs.clone();
+        rev_obs.reverse();
+        let rep_rev = evaluate_crew_eb_productivity(&CrewProductivityInput {
+            site_id: "SITE-COLLIN".into(),
+            observations: rev_obs,
+        })
+        .expect("reversed EB solve");
+        assert_eq!(
+            rep.digest_hex, rep_rev.digest_hex,
+            "INV-010 bit-identical EB shrinkage under observation permutation"
+        );
+        assert!(
+            (rep.covariate_betas[0].value() + 5.0).abs() <= 1e-10,
+            "independent haul slope must be recovered: got {}",
+            rep.covariate_betas[0].value()
+        );
+        // 3 crews * (4 - 1) = 9 within-crew df, minus 2 linearly independent varying covariates
+        // (haul and bwi, even though bwi has true slope 0.0!) => eff_df = 7.
+        // Residual sum of squares = 3 * 4 * 1^2 = 12.0 => sigma_w_sq = 12 / 7.
+        let expected_sw2 = 12.0 / 7.0;
+        assert!(
+            (rep.within_crew_variance.value() - expected_sw2).abs() <= 1e-10,
+            "expected sigma_w^2 = {expected_sw2}, got {}",
+            rep.within_crew_variance.value()
+        );
+
+        // Duplicate (crew_token, shift_id) must refuse with FMINE-REF-109.
+        let mut dup = obs;
+        dup.push(dup[0].clone());
+        let err = evaluate_crew_eb_productivity(&CrewProductivityInput {
+            site_id: "SITE-DUP".into(),
+            observations: dup,
+        })
+        .expect_err("duplicate crew+shift must refuse");
+        assert_eq!(err.code, RefusalCode::OutsidePhysicalDomain109.as_str());
     }
 }

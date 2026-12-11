@@ -42,6 +42,15 @@ fn not_obs_err(msg: impl Into<String>) -> Refusal {
     Refusal::new(RefusalCode::NotObservable202, msg.into())
 }
 
+#[inline]
+fn canon_bits(v: f64) -> u64 {
+    if v == 0.0 {
+        0.0_f64.to_bits()
+    } else {
+        v.to_bits()
+    }
+}
+
 fn overlap_err(msg: impl Into<String>) -> Refusal {
     Refusal::new(RefusalCode::OutsideAoa203, msg.into())
 }
@@ -430,7 +439,16 @@ pub fn estimate_callaway_santanna_did(
                 obs.unit_token
             )));
         }
-        unit_cov.entry(obs.unit_token.clone()).or_insert(cov_raw);
+        if let Some(prev_cov) = unit_cov.get(&obs.unit_token) {
+            if prev_cov != &cov_raw {
+                return Err(domain_err(format!(
+                    "did: unit '{}' has time-varying covariates across panel rows (time-invariant baseline covariates required)",
+                    obs.unit_token
+                )));
+            }
+        } else {
+            unit_cov.insert(obs.unit_token.clone(), cov_raw);
+        }
         if panel_y
             .insert((obs.unit_token.clone(), obs.period), obs.outcome.value())
             .is_some()
@@ -494,6 +512,12 @@ pub fn estimate_callaway_santanna_did(
     let mut influence_cols: Vec<(Vec<f64>, f64)> = Vec::new(); // (psi[0..N], se)
 
     for &g in &treated_cohorts {
+        let cohort_size = groups_per_unit.iter().filter(|&&go| go == Some(g)).count();
+        if cohort_size < 2 {
+            return Err(not_obs_err(format!(
+                "did: treated cohort g={g} has {cohort_size} unit (< 2 required for inference)"
+            )));
+        }
         // Baseline period is strictly the latest panel period preceding treatment onset g.
         let Some(&base_period) = periods.iter().rfind(|&&p| p < g) else {
             return Err(not_obs_err(format!(
@@ -541,15 +565,17 @@ pub fn estimate_callaway_santanna_did(
                 }
             }
 
-            if n_treat < 2 || n_ctrl < dim + 1 {
-                // Skip post-periods where no not-yet-treated control remains ONLY if t > max cohort;
-                // if baseline post-period t == g has insufficient controls, refuse FMINE-REF-202!
-                if t == g {
-                    return Err(not_obs_err(format!(
-                        "did: cohort g={g} at adoption period t={t} has insufficient units (treated={n_treat}, control={n_ctrl})"
-                    )));
+            if n_ctrl < dim + 1 {
+                // Only late post-periods (t > g) in NotYetTreated mode may naturally run out of
+                // not-yet-treated controls; NeverTreated and baseline/pre-treatment cells must
+                // refuse fail-closed with FMINE-REF-202.
+                if input.control_group == ControlGroup::NotYetTreated && t > g {
+                    continue;
                 }
-                continue;
+                return Err(not_obs_err(format!(
+                    "did: cohort g={g} at period t={t} has insufficient comparison units (treated={n_treat}, control={n_ctrl}, required_ctrl={})",
+                    dim + 1
+                )));
             }
 
             // 1. Fit logistic propensity score p̂_g(Z) and enforce overlap/positivity FIRST
@@ -770,14 +796,14 @@ pub fn estimate_callaway_santanna_did(
     enc.put_str(&input.study_id);
     enc.put_u64(n_units as u64);
     enc.put_u64(n_periods as u64);
-    enc.put_u64(crit.to_bits());
-    enc.put_u64(overall_post_att.to_bits());
+    enc.put_u64(canon_bits(crit));
+    enc.put_u64(canon_bits(overall_post_att));
     enc.put_u64(cell_estimates.len() as u64);
     for est in &cell_estimates {
         enc.put_u64(est.group);
         enc.put_u64(est.period);
-        enc.put_u64(est.att.value().to_bits());
-        enc.put_u64(est.std_error.value().to_bits());
+        enc.put_u64(canon_bits(est.att.value()));
+        enc.put_u64(canon_bits(est.std_error.value()));
     }
     let digest_hex = blake3_hash(&enc.finish()).to_hex();
 
@@ -892,5 +918,75 @@ mod tests {
             assert_eq!(err.code, RefusalCode::OutsidePhysicalDomain109.as_str());
         }
         enforce_pseudonymous_token("CREW-A12", "unit_token").expect("valid pseudonymous token");
+    }
+
+    #[test]
+    fn did_refuses_time_varying_covariates_underpopulated_cohort_and_is_order_invariant() {
+        let mut obs = Vec::new();
+        for i in 0..8usize {
+            let g_opt = if i < 4 { Some(2u64) } else { None };
+            let cov_val = if i % 2 == 0 { 0.0 } else { 1.0 };
+            for t in 1..=2u64 {
+                obs.push(PanelObservation {
+                    unit_token: format!("CREW-{i:02}"),
+                    period: t,
+                    first_treated_period: g_opt,
+                    outcome: Qty::new(
+                        10.0 + 2.0 * cov_val + if g_opt == Some(2) && t == 2 { 3.0 } else { 0.0 },
+                    ),
+                    covariates: vec![Qty::new(cov_val)],
+                });
+            }
+        }
+        let base_in = StaggeredDidInput {
+            study_id: "INV-010-PERM".into(),
+            control_group: ControlGroup::NeverTreated,
+            alpha: Qty::new(0.05),
+            overlap_min_propensity: Qty::new(0.05),
+            bootstrap_replicates: 100,
+            seed_root: 0xD1D0_9999,
+            observations: obs.clone(),
+        };
+        let rep1 = estimate_callaway_santanna_did(&base_in).expect("ordered panel");
+        let mut rev_in = base_in.clone();
+        rev_in.observations.reverse();
+        let rep2 = estimate_callaway_santanna_did(&rev_in).expect("reversed panel");
+        assert_eq!(
+            rep1.digest_hex, rep2.digest_hex,
+            "INV-010 permutation invariance"
+        );
+
+        // Time-varying covariate must refuse with FMINE-REF-109 instead of silently using row order.
+        let mut bad_cov = base_in.clone();
+        bad_cov.observations[1].covariates[0] = Qty::new(9.5);
+        let err_cov =
+            estimate_callaway_santanna_did(&bad_cov).expect_err("time-varying cov must refuse");
+        assert_eq!(err_cov.code, RefusalCode::OutsidePhysicalDomain109.as_str());
+
+        // Single-unit treated cohort whose onset g=3 is not in periods=[1, 2, 4] must still refuse FMINE-REF-202.
+        let mut single_treat = Vec::new();
+        for i in 0..6usize {
+            let g_opt = if i == 0 { Some(3u64) } else { None };
+            for &t in &[1u64, 2u64, 4u64] {
+                single_treat.push(PanelObservation {
+                    unit_token: format!("UNIT-{i:02}"),
+                    period: t,
+                    first_treated_period: g_opt,
+                    outcome: Qty::new(20.0 + t as f64),
+                    covariates: Vec::new(),
+                });
+            }
+        }
+        let err_cohort = estimate_callaway_santanna_did(&StaggeredDidInput {
+            study_id: "SPARSE-COHORT".into(),
+            control_group: ControlGroup::NeverTreated,
+            alpha: Qty::new(0.05),
+            overlap_min_propensity: Qty::new(0.05),
+            bootstrap_replicates: 100,
+            seed_root: 1,
+            observations: single_treat,
+        })
+        .expect_err("single-unit cohort must refuse");
+        assert_eq!(err_cohort.code, RefusalCode::NotObservable202.as_str());
     }
 }
