@@ -1090,13 +1090,15 @@ fn is_hole_feasible(
 }
 
 /// Online Nemhauser–Wolsey submodular dual upper bound:
-/// `F(OPT) <= F(S) + max_{A in M} sum_{e in A} Delta(e | S)`.
+/// `F(OPT) <= F(S ∪ OPT) <= F(S) + max_{A in M, A ∩ S = ∅} sum_{e in A} Delta(e | S)`.
 fn compute_online_submodular_upper_bound(
     cp: &CompiledProblem,
     probs: &[f64],
     celf: &CelfRun,
 ) -> f64 {
+    let selected_set: BTreeSet<usize> = celf.selected_indices.iter().copied().collect();
     let mut gains: Vec<(f64, usize)> = (0..cp.cand_d.len())
+        .filter(|h| !selected_set.contains(h))
         .map(|h| (marginal_submodular_gain(cp, probs, &celf.miss_prod, h), h))
         .collect();
     gains.sort_by(|a, b| {
@@ -1467,17 +1469,36 @@ pub fn optimize_sequential_voi_pomdp(
     } else {
         (1.0 - det::exp(-curvature)) / curvature
     };
-    let has_binding_partition = !cp.max_per_pad.is_empty();
-    let certified_ratio = if !cp.has_setup_costs && !cp.has_wedge_deps && !has_binding_partition {
-        cc_ratio.max(nw_ratio)
-    } else if !cp.has_setup_costs && !cp.has_wedge_deps {
-        // Fisher–Nemhauser–Wolsey / Conforti–Cornuéjols matroid guarantee 1/(1 + c) >= 0.5.
-        1.0 / (1.0 + curvature)
-    } else {
-        // With fixed setup costs or wedge precedence, report Nemhauser–Wolsey baseline alongside online bound.
-        nw_ratio
-    };
     let online_ub = compute_online_submodular_upper_bound(&cp, &cp.target_probs, &celf);
+    let a_posteriori_ratio = if online_ub > 1.0e-15 {
+        (celf.total_voi / online_ub).clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    let min_cost = cp
+        .cand_drill_cost
+        .iter()
+        .copied()
+        .fold(f64::INFINITY, f64::min);
+    let max_cost = cp.cand_drill_cost.iter().copied().fold(0.0_f64, f64::max);
+    let uniform_costs = (max_cost - min_cost).abs() <= 1.0e-12 * max_cost.max(1.0);
+    let cardinality_dominates_budget =
+        (cp.max_holes as f64) * max_cost <= cp.budget + 1.0e-12 || uniform_costs;
+    let has_binding_partition = !cp.max_per_pad.is_empty();
+    let certified_ratio = if !cp.has_setup_costs
+        && !cp.has_wedge_deps
+        && !has_binding_partition
+        && cardinality_dominates_budget
+    {
+        cc_ratio.max(nw_ratio).max(a_posteriori_ratio)
+    } else if !cp.has_setup_costs && !cp.has_wedge_deps && cardinality_dominates_budget {
+        // Fisher–Nemhauser–Wolsey / Conforti–Cornuéjols matroid guarantee 1/(1 + c) >= 0.5.
+        (1.0 / (1.0 + curvature)).max(a_posteriori_ratio)
+    } else {
+        // Under non-uniform binding budget, fixed setup costs, or wedge precedence, certify the
+        // exact instance-specific a-posteriori ratio F(S) / U_online without overclaiming.
+        a_posteriori_ratio
+    };
 
     // Bounded-horizon adaptive POMDP rollout (H=1 myopic vs H=config.rollout_horizon).
     let init_belief = PomdpBelief::initial(&cp, &cp.target_probs);
@@ -1559,7 +1580,7 @@ pub fn optimize_sequential_voi_pomdp(
     let mut enc = Encoder::new_frame(*b"SVOI", 1);
     enc.put_str(&problem.grid.grid_id);
     enc.put_str(cp.search_mode.as_str());
-    enc.put_u64(config.rollout_horizon as u64);
+    enc.put_u64(eff_horizon as u64);
     enc.put_u64(config.seed_root);
     enc.put_fixed(&source_grid_digest.0);
     enc.put_u64(celf.steps.len() as u64);
@@ -1897,5 +1918,93 @@ mod tests {
                 .code,
             RefusalCode::NumericalCertificateFailed207.as_str()
         );
+    }
+
+    #[test]
+    fn non_uniform_budget_reports_honest_aposteriori_ratio_and_valid_online_bound() {
+        let grid = make_test_grid(
+            SearchMode::CoxRegional,
+            &[
+                (0.40, AbsenceCode::A0NotLooked),
+                (0.35, AbsenceCode::A1LookedInsensitive),
+                (0.30, AbsenceCode::A2LookedSensitiveNothing),
+            ],
+        );
+        let prob = SequentialVoiProblem {
+            grid,
+            targets: vec![
+                TargetEconomicSpec {
+                    target_id: "T0".into(),
+                    net_value_if_discovered_usd_m: Qty::new(100.0),
+                    development_option_cost_usd_m: Qty::new(0.0),
+                },
+                TargetEconomicSpec {
+                    target_id: "T1".into(),
+                    net_value_if_discovered_usd_m: Qty::new(80.0),
+                    development_option_cost_usd_m: Qty::new(0.0),
+                },
+                TargetEconomicSpec {
+                    target_id: "T2".into(),
+                    net_value_if_discovered_usd_m: Qty::new(60.0),
+                    development_option_cost_usd_m: Qty::new(0.0),
+                },
+            ],
+            candidates: vec![
+                SequentialHoleCandidate {
+                    hole_id: "H0".into(),
+                    pad_id: "P0".into(),
+                    parent_id: String::new(),
+                    is_wedge: false,
+                    target_id: "T0".into(),
+                    detection_prob: Qty::new(0.50),
+                    drill_cost_usd_m: Qty::new(4.0),
+                    pad_setup_cost_usd_m: Qty::new(0.0),
+                    parent_setup_cost_usd_m: Qty::new(0.0),
+                },
+                SequentialHoleCandidate {
+                    hole_id: "H1".into(),
+                    pad_id: "P1".into(),
+                    parent_id: String::new(),
+                    is_wedge: false,
+                    target_id: "T1".into(),
+                    detection_prob: Qty::new(0.50),
+                    drill_cost_usd_m: Qty::new(2.0),
+                    pad_setup_cost_usd_m: Qty::new(0.0),
+                    parent_setup_cost_usd_m: Qty::new(0.0),
+                },
+                SequentialHoleCandidate {
+                    hole_id: "H2".into(),
+                    pad_id: "P2".into(),
+                    parent_id: String::new(),
+                    is_wedge: false,
+                    target_id: "T2".into(),
+                    detection_prob: Qty::new(0.50),
+                    drill_cost_usd_m: Qty::new(1.5),
+                    pad_setup_cost_usd_m: Qty::new(0.0),
+                    parent_setup_cost_usd_m: Qty::new(0.0),
+                },
+            ],
+            constraints: SequentialMatroidConstraints {
+                budget_usd_m: Qty::new(5.5), // non-uniform budget binds before max_holes=3
+                max_holes: 3,
+                max_per_pad: BTreeMap::new(),
+                max_wedges_per_parent: 1,
+            },
+            uu_allowance: Some(UnknownUnknownAllowance {
+                allowance_id: "UU-NONUNIFORM".into(),
+                uu_penalty_usd_m: Qty::new(1.0),
+                uu_detection_haircut: Qty::new(0.0),
+            }),
+        };
+        let cert = optimize_sequential_voi_pomdp(&prob, &SequentialVoiConfig::default())
+            .expect("non-uniform budget");
+        let oracle = solve_exact_sequential_voi_tree(&prob).expect("oracle");
+        assert!(
+            cert.online_submodular_upper_bound_usd_m.value()
+                >= oracle.exact_non_adaptive_opt_usd_m.value() - 1.0e-9
+        );
+        let expected_aposteriori =
+            cert.celf_expected_voi_usd_m.value() / cert.online_submodular_upper_bound_usd_m.value();
+        assert!((cert.certified_approximation_ratio.value() - expected_aposteriori).abs() <= 1e-12);
     }
 }
